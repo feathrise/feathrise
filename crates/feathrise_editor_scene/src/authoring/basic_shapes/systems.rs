@@ -17,6 +17,7 @@ use bevy::{prelude::*, window::PrimaryWindow};
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct CreationContext<'w, 's> {
+    files: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
     commands: Commands<'w, 's>,
     asset_server: Res<'w, AssetServer>,
     layers: crate::ui::collision_layers::LayerSelection<'w>,
@@ -54,7 +55,7 @@ pub(super) fn control_menu(
         && !editor.close_requested && !editor.save_requested
         && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
         && !editor.new_scene_dialog_open && !editor.suppress_world_pick_this_frame
-        && editor.scene_switch_confirmation.is_none() && !session.saving
+        && !editor.unsaved_changes_confirmation_open() && !session.saving
         && !settings.as_ref().is_some_and(|state| state.open || state.owns_mouse_this_frame)
         && !windows.single().is_ok_and(|window| !window.focused)
         && session.draft.as_ref().is_some_and(|draft| editor.selected_scene_id.as_ref() == Some(&draft.scene_id));
@@ -88,6 +89,10 @@ pub(super) fn control_menu(
         || request.position.is_some_and(|point| !point.is_finite())
         || !session.draft.as_ref().is_some_and(|draft| request_identity.as_ref() == Some(&(draft.scene_id.clone(), session.revision)))
     {
+        return;
+    }
+    if context.files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+        editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into();
         return;
     }
     if !context.layers.available(request.layer) {

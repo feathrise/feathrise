@@ -14,6 +14,7 @@ mod types;
 mod visual_tests;
 
 pub(crate) use resources::{SceneDocumentSceneTarget, SceneDocuments};
+pub(crate) use history::SceneHistoryOrder;
 #[cfg(test)]
 pub(crate) use resources::SceneDocumentSnapshot;
 pub(crate) use session::{SceneDocumentLoad, SceneDocumentTransition, park_document, restore_document};

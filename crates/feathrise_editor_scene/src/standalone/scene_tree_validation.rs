@@ -35,6 +35,8 @@ use std::{fs, path::{Path, PathBuf}};
 mod air_wall;
 #[path = "scene_tree_validation/native_mesh.rs"]
 mod native_mesh;
+#[path = "scene_tree_validation/blender_handoff.rs"]
+mod blender_handoff;
 #[path = "scene_tree_validation/native_mesh_dense.rs"]
 mod native_mesh_dense;
 #[path = "scene_tree_validation/creation.rs"]
@@ -90,6 +92,7 @@ pub(super) enum Step {
     Open,
     AirWall(air_wall::Step),
     NativeMesh(native_mesh::Step),
+    BlenderHandoff(blender_handoff::Step),
     SelectMainMesh { press: u8, frame: u8, before: [u32; 4] },
     MainMeshFocused([u32; 4]),
     Environment(environment::Step),
@@ -191,6 +194,10 @@ pub(super) fn native_mesh_only() -> bool {
     matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("mesh" | "mesh-single" | "main-mesh" | "mesh-dense"))
 }
 
+pub(super) fn blender_handoff_only() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh-blender")
+}
+
 fn dense_mesh_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh-dense")
 }
@@ -243,6 +250,7 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
         return chosen_glb::reopened(world, paths.project_root(), &scene);
     }
     preflight(paths.project_root(), &scene).ok()?;
+    if blender_handoff_only() { return blender_handoff::reopened(world); }
     if native_mesh_only() { return native_mesh::reopened(world); }
     if air_wall_only() { return Some(json!({"air_walls": air_wall::walls(world)?})); }
     if environment::enabled() {
@@ -297,7 +305,7 @@ pub(super) fn advance(
     if session.revision != *revision && !(follow_only() && matches!(step, Step::Open))
         && !matches!(step, Step::SourceSpaceEdited | Step::MeshScaleApplied | Step::MeshRenamed
         | Step::FolderRenamed | Step::ChildFolderCreated | Step::CreateObjects(_) | Step::CreateLights(_) | Step::FolderDropped(_) | Step::StillWater(_)
-        | Step::AirWall(_) | Step::NativeMesh(_) | Step::Environment(_) | Step::Follow(_) | Step::CreateWindZone(_))
+        | Step::AirWall(_) | Step::NativeMesh(_) | Step::BlenderHandoff(_) | Step::Environment(_) | Step::Follow(_) | Step::CreateWindZone(_))
     {
         return Err(format!("切换视口工具和树行选择不应修改场景修订：{step:?}，{} → {}", *revision, session.revision));
     }
@@ -324,6 +332,8 @@ pub(super) fn advance(
                     Step::CreateWindZone(creation::begin_wind_zone())
                 } else if choose_glb_only() {
                     Step::CreateObjects(creation::begin())
+                } else if blender_handoff_only() {
+                    Step::BlenderHandoff(blender_handoff::begin(world)?)
                 } else if follow_only() {
                     Step::Follow(follow::begin(world, revision))
                 } else if main_mesh_only() {
@@ -351,6 +361,12 @@ pub(super) fn advance(
             let proof = native_mesh::advance(world, &mut current)?;
             *revision = world.resource::<EditorAuthoringSession>().revision;
             *step = Step::NativeMesh(current);
+            return Ok(proof);
+        }
+        Step::BlenderHandoff(mut current) => {
+            let proof = blender_handoff::advance(world, &mut current)?;
+            *revision = world.resource::<EditorAuthoringSession>().revision;
+            *step = Step::BlenderHandoff(current);
             return Ok(proof);
         }
         Step::SelectMainMesh { press, frame, before } => {
@@ -1089,6 +1105,12 @@ fn click_control(world: &mut World, entity: Entity, frame: u8) -> Result<Option<
 #[derive(Resource)]
 struct TreeRightPress { position: bevy::math::DVec2, target: Option<(Entity, SceneObjectTarget)> }
 
+fn tree_pointer_at(world: &World, window: Entity, row: Option<Entity>, position: bevy::math::DVec2) -> bool {
+    world.get::<Window>(window).and_then(Window::physical_cursor_position).map(Vec2::round) == Some(position.round().as_vec2())
+        && row.is_none_or(|entity| world.get::<feathrise_editor_ui::UiInteraction>(entity) == Some(&feathrise_editor_ui::UiInteraction::Hovered)
+            && world.get::<bevy::ui::RelativeCursorPosition>(entity).is_some_and(|cursor| cursor.cursor_over()))
+}
+
 /// 从可见名称、图标或树空白处发送真实右键；菜单必须冻结鼠标按下时所指的那条行。
 fn right_click_tree(world: &mut World, row: Option<Entity>, hit: Entity, frame: u8) -> Result<Option<u8>, String> {
     let (window, mut position) = pointer_context(world, hit)?;
@@ -1096,10 +1118,7 @@ fn right_click_tree(world: &mut World, row: Option<Entity>, hit: Entity, frame: 
         position.y += f64::from(world.get::<ComputedNode>(hit).ok_or("场景树尚未布局")?.size().y) * 0.5 - 14.0;
     }
     if frame == 1 {
-        let cursor = world.get::<Window>(window).and_then(Window::physical_cursor_position);
-        if cursor.map(Vec2::round) != Some(position.round().as_vec2()) || row.is_some_and(|entity|
-            world.get::<feathrise_editor_ui::UiInteraction>(entity) != Some(&feathrise_editor_ui::UiInteraction::Hovered)
-            || !world.get::<bevy::ui::RelativeCursorPosition>(entity).is_some_and(|cursor| cursor.cursor_over())) {
+        if !tree_pointer_at(world, window, row, position) {
             move_cursor(world, window, position);
             return Ok(Some(frame)); // 滚动/展开会复用行；等真实窗口和两种命中都落到当前布局。
         }

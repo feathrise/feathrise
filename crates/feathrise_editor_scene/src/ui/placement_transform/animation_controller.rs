@@ -75,6 +75,7 @@ pub(crate) fn edit(
     browser: Res<EditorGltfBrowserState>,
     mut open: MessageWriter<crate::OpenAnimationController>,
     diagnostic: Option<Res<crate::standalone::embedded_scene_tree::ProjectAnimationDiagnostic>>,
+    files: Option<Res<crate::ui::file_manager::FileWriteReservations>>,
     mut diagnostic_text: Query<&mut Text, With<DiagnosticText>>,
     mut current: Local<PanelState>,
 ) {
@@ -110,6 +111,10 @@ pub(crate) fn edit(
     let Some((_, target)) = current.0.as_ref() else { return };
     let Some((&action, _)) = buttons.iter().find(|(_, click)| click.is_clicked()) else { return };
     if session.saving || editor.close_requested || text.is_composing() { return; }
+    if matches!(action, Control::Apply | Control::UseSelected) && files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+        editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into();
+        return;
+    }
     let draft = session.draft.as_mut().unwrap();
     let record = &mut draft.placements.placements[target.record_index];
     match action {

@@ -59,7 +59,7 @@ pub(super) fn sync(
             || browser.dialog.is_some()
             || editor.scene_transition_in_progress
             || editor.pending_scene_transition.is_some()
-            || editor.scene_switch_confirmation.is_some()
+            || editor.unsaved_changes_confirmation_open()
             || sidebar
                 .as_ref()
                 .is_some_and(|sidebar| !sidebar.scene_browser_visible())

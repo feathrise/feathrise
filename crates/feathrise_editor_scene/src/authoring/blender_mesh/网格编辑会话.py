@@ -110,6 +110,13 @@ def initial_digest(path):
     return digest.hexdigest()
 
 
+def publish_receipt(directory, revision, state, baseline, detail=""):
+    # 就绪回执最后替换；Feathrise 依据它区分未保存、完整出件和导出失败。
+    temporary = directory / ".save.version.tmp"
+    temporary.write_text(f"{revision}\n{state}\n{baseline}\n{detail}", encoding="utf-8")
+    os.replace(temporary, directory / "save.version")
+
+
 def read_glb_json(path):
     with path.open("rb") as stream:
         stream.seek(12)
@@ -269,16 +276,19 @@ def open_main_scene(directory, source, plugin_path, scene_id, expected):
         raise RuntimeError("无法创建主场景工作副本。")
     if initial_digest(source) != expected:
         raise RuntimeError("导入期间主场景 GLB 已换代，请重新打开场景。")
+    baseline, revision = expected, 0
 
     @bpy.app.handlers.persistent
     def saved(*args):
         if saved_path(args) != blend:
             return
-        nonlocal expected
+        nonlocal expected, revision
+        revision += 1
         candidate = source.with_name(f".{source.stem}.{uuid.uuid4().hex}.glb")
         active = bpy.context.view_layer.objects.active
         mode = active.mode if active else "OBJECT"
         try:
+            publish_receipt(directory, revision, "writing", baseline)
             if initial_digest(source) != expected:
                 raise RuntimeError("主场景 GLB 已被其他程序修改。")
             # 只在本次保存临时导出。校验来源身份与输出完整性后替换同名主场景。
@@ -298,8 +308,10 @@ def open_main_scene(directory, source, plugin_path, scene_id, expected):
                 raise RuntimeError("导出期间主场景 GLB 已被其他程序修改。")
             os.replace(candidate, source)
             expected = next_digest
+            publish_receipt(directory, revision, "ready", baseline, expected)
             print(f"[Feathrise 建模] 已更新主场景：{source}", flush=True)
         except Exception as error:
+            publish_receipt(directory, revision, "error", baseline, str(error))
             print(f"[Feathrise 建模] 主场景导出失败：{error}", file=sys.stderr, flush=True)
             if not bpy.app.background and bpy.context.window is not None:
                 message = str(error)
@@ -313,6 +325,7 @@ def open_main_scene(directory, source, plugin_path, scene_id, expected):
             restore_mode(active, mode)
 
     bpy.app.handlers.save_post.append(saved)
+    publish_receipt(directory, revision, "ready", baseline)
     print(f"[Feathrise 建模] 已打开主场景：{blend}", flush=True)
 
 
@@ -323,10 +336,13 @@ def restore_mode(active, mode):
             bpy.ops.object.mode_set(mode=mode)
 
 
-def open_asset_file(source, plugin_path):
+def open_asset_file(directory, source, plugin_path, frozen=None):
     # 导入前冻结源版本；首次保存仍由 Blender 询问 Blend 路径。
     source = source.resolve()
     expected = initial_digest(source)
+    if frozen is not None and expected != frozen:
+        raise RuntimeError("打开前源 GLB 已换代，请回到 Feathrise 重新选择。")
+    baseline, revision = expected, 0
     original, _ = read_glb_json(source)
     plugin, export, saved_path = load_exporter(plugin_path)
     set_target = plugin.get("set_glb_export_path_override")
@@ -368,7 +384,7 @@ def open_asset_file(source, plugin_path):
         blend = saved_path(args)
         if blend is None or blend.suffix.casefold() != ".blend":
             return
-        nonlocal expected
+        nonlocal expected, revision
         target = blend.with_suffix(".glb")
         same_source = target.resolve() == source
         candidate = source.with_name(f".{source.stem}.{uuid.uuid4().hex}.glb") if same_source else None
@@ -376,6 +392,8 @@ def open_asset_file(source, plugin_path):
         mode = active.mode if active else "OBJECT"
         try:
             if same_source:
+                revision += 1
+                publish_receipt(directory, revision, "writing", baseline)
                 if initial_digest(source) != expected:
                     raise RuntimeError("源 GLB 已被其他程序修改，未覆盖原文件。")
                 # 插件捕获内部错误，所以校验新暂存文件，再核对源摘要后才原子替换。
@@ -399,6 +417,7 @@ def open_asset_file(source, plugin_path):
                     raise RuntimeError("导出期间源 GLB 已被其他程序修改，未覆盖原文件。")
                 os.replace(candidate, source)
                 expected = next_digest
+                publish_receipt(directory, revision, "ready", baseline, expected)
             else:
                 # 另存仍按插件约定写入 Blend 同目录；旧文件未更新即视为导出失败。
                 previous = file_identity(target)
@@ -406,6 +425,8 @@ def open_asset_file(source, plugin_path):
                 check_export(target, previous)
             print(f"[Feathrise 建模] 已更新 GLB：{target}", flush=True)
         except Exception as error:
+            if same_source:
+                publish_receipt(directory, revision, "error", baseline, str(error))
             print(f"[Feathrise 建模] GLB 导出失败：{error}", file=sys.stderr, flush=True)
             if not bpy.app.background:
                 message = str(error)
@@ -424,6 +445,7 @@ def open_asset_file(source, plugin_path):
             restore_mode(active, mode)
 
     bpy.app.handlers.save_post.append(saved)
+    publish_receipt(directory, revision, "ready", baseline)
     print(f"[Feathrise 建模] 已导入 GLB：{source}", flush=True)
 
 
@@ -437,8 +459,13 @@ def start_session(directory, source, plugin_path):
         bpy.app.use_userpref_skip_save_on_exit = True
     bpy.context.preferences.filepaths.temporary_directory = str(directory)
     builtin_seed = source == directory / "input.glb"
+    expected = os.environ.get("FEATHRISE_BLENDER_PLACEMENT_SHA256")
+    if expected is not None and initial_digest(source) != expected:
+        raise RuntimeError("打开前源 GLB 已换代，请回到 Feathrise 重新选择。")
     # 新建的独立 GLB 是合法空场景，从空白画布开始建模。内置种子仍须导入网格。
     span = import_model(source, builtin_seed, require_mesh=builtin_seed)
+    if expected is not None and initial_digest(source) != expected:
+        raise RuntimeError("导入期间 GLB 已被其他程序修改，请重新打开。")
     if span is not None:
         frame_model(span)
 
@@ -455,11 +482,6 @@ def start_session(directory, source, plugin_path):
     glb_path.unlink()  # 初始出件只验证插件就绪，不能进入场景历史。
     revision = 0
 
-    def publish(state, detail=""):
-        temporary = directory / ".save.version.tmp"
-        temporary.write_text(f"{revision}\n{state}\n{baseline}\n{detail}", encoding="utf-8")
-        os.replace(temporary, directory / "save.version")
-
     @bpy.app.handlers.persistent
     def saved(*args):
         if saved_path(args) != blend_path:
@@ -469,19 +491,19 @@ def start_session(directory, source, plugin_path):
         active = bpy.context.view_layer.objects.active
         mode = active.mode if active else "OBJECT"
         try:
-            publish("writing")
+            publish_receipt(directory, revision, "writing", baseline)
             previous = file_identity(glb_path)
             export(*args)
             check_export(glb_path, previous)
-            publish("ready")
+            publish_receipt(directory, revision, "ready", baseline)
         except Exception as error:
             print(f"[Feathrise 建模] 回传失败：{error}", file=sys.stderr, flush=True)
-            publish("error", str(error))
+            publish_receipt(directory, revision, "error", baseline, str(error))
         finally:
             restore_mode(active, mode)
 
     handlers.append(saved)
-    publish("ready")
+    publish_receipt(directory, revision, "ready", baseline)
     print(f"[Feathrise 建模] 已打开：{blend_path}", flush=True)
 
 
@@ -493,9 +515,12 @@ if __name__ == "__main__":
         raise RuntimeError("Blender 未能准备空白建模场景。")
     if len(arguments) == 6 and arguments[3] == "main_scene":
         open_main_scene(directory, source, plugin_path, arguments[4], arguments[5])
-    elif len(arguments) == 4 and arguments[3] == "asset_file":
-        open_asset_file(source, plugin_path)
+    elif len(arguments) in (4, 5) and arguments[3] == "asset_file":
+        open_asset_file(directory, source, plugin_path, arguments[4] if len(arguments) == 5 else None)
     else:
         window = bpy.context.window or next(iter(bpy.context.window_manager.windows), None)
         with bpy.context.temp_override(window=window):
             start_session(directory, source, plugin_path)
+    # 已发布初始回执，仍留在启动脚本内。Feathrise 完成草稿交接才开放这个窗口的编辑与保存。
+    if os.environ.get("FEATHRISE_BLENDER_AUTHOR_HANDOFF") == "1" and os.read(0, 1) != b"1":
+        raise RuntimeError("Feathrise 已取消本次 Blender 草稿交接。")

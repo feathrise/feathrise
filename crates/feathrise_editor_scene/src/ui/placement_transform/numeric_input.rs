@@ -29,6 +29,7 @@ type PlacementRoots<'w, 's> = Query<'w, 's, (Entity, &'static ScenePlacementInst
 /// 数值变换共同使用的只读运行时资源；分组只为保持系统参数数量有界。
 #[derive(SystemParam)]
 pub(crate) struct PlacementTransformRuntime<'w, 's> {
+    files: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
     asset_server: Res<'w, AssetServer>, // 缺根时补作者Scene0预览。
     clipmap_surface: Option<Res<'w, DynamicClipmapGroundSurface>>, // 跟随型Clipmap资产读取正式三角面。
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
@@ -111,7 +112,7 @@ fn input_context_valid(editor: &SceneEditorState, session: &EditorAuthoringSessi
         && !editor.new_scene_dialog_open
         && !editor.scene_transition_in_progress
         && editor.pending_scene_transition.is_none()
-        && !editor.scene_switch_confirmation_open()
+        && !editor.unsaved_changes_confirmation_open()
         && !session.saving
         && session
             .draft
@@ -460,9 +461,11 @@ pub(crate) fn handle_placement_transform_numeric_input(
     mut set_values: MessageWriter<NumericInputSetValue>, // 目标失效时取消旧字符缓冲。
 ) {
     let animation = &mut runtime.animation;
-    let mesh_edit_active = runtime.mesh_edit.as_ref().is_some_and(|state| state.active());
+    // 数值拖动先恢复原字段，再消费旧松手。主文件被占用时与网格模式共用同一退出路径。
+    let object_writes_blocked = runtime.mesh_edit.as_ref().is_some_and(|state| state.active())
+        || runtime.files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session));
     if state.animation_scrub.as_ref().is_some_and(|capture|
-        inputs.get(capture.entity).is_err() || mesh_edit_active || editor.close_requested
+        inputs.get(capture.entity).is_err() || object_writes_blocked || editor.close_requested
             || !input_context_valid(&editor, &session) || !target_is_current(&capture.target, &browser, &session)
             || capture.target.authoring_revision != session.revision
             || animation.as_deref().is_none_or(|workbench| workbench.frame_time() != capture.time
@@ -491,7 +494,7 @@ pub(crate) fn handle_placement_transform_numeric_input(
     if state.scrub.as_ref().is_some_and(|capture| {
         let pose_active = animation.as_deref().is_some_and(|workbench|
             workbench.owns(&capture.target.scene_id, &capture.target.placement_id));
-        mesh_edit_active || !input_context_valid(&editor, &session)
+        object_writes_blocked || !input_context_valid(&editor, &session)
             || pose_active && (capture.field.is_animation_pose() || !capture.field.available_in_mode(true))
     }) {
         let transaction = state.scrub.take().expect("上方已确认资产变换拖动存在");
@@ -514,7 +517,7 @@ pub(crate) fn handle_placement_transform_numeric_input(
             Err(error) => editor.status = format!("资产变换拖动中止恢复失败：{error}"),
         }
     }
-    if mesh_edit_active {
+    if object_writes_blocked {
         for event in committed.read() {
             if event.source == NumericInputCommitSource::Scrub && state.rejected_scrub == Some(event.entity) {
                 state.rejected_scrub = None;

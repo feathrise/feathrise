@@ -17,9 +17,9 @@ pub enum EditorCommand {
     /// 整条拼接关系及吸附姿态一次恢复；曲线正文由Arc共享，字节额度在后台预计算。
     ClipmapStitchesChanged {before:feathrise_scene_content::SceneTerrainCollection,after:feathrise_scene_content::SceneTerrainCollection,heap_bytes:usize},
     /// 对象画布命令仍按场景线性撤销，但必须先恢复明确所属的地形槽位。
-    TerrainCanvas { id: feathrise_scene_content::TerrainId, command: Box<EditorCommand> },
+    TerrainCanvas { id: feathrise_scene_content::TerrainId, command: Arc<EditorCommand> },
     /// 根静水独立于网格作者槽；撤销先恢复根水，不能将同名水层误写入当前兄弟网格。
-    RootWater(Box<EditorCommand>),
+    RootWater(Arc<EditorCommand>),
     TerrainObjectsChanged {
         before: feathrise_scene_content::SceneTerrainCollection,
         after: feathrise_scene_content::SceneTerrainCollection,
@@ -93,6 +93,8 @@ pub enum EditorCommand {
         before: super::source_glbs::SourceGlbEdits,
         after: super::source_glbs::SourceGlbEdits,
         bytes: usize,
+        /// 同时修改两份文件的来源，单文件交接据此保护跨文件撤销。
+        coupled: Option<[String; 2]>,
         /// 仅权重编码事务携带源文件、场景号和节点号，供同一历史的会话重建核验。
         weight_origin: Option<(String, usize, usize)>,
     },
@@ -203,6 +205,33 @@ pub enum EditorCommand {
 }
 
 impl EditorCommand {
+    pub(super) fn couples_main_glb(&self) -> bool {
+        match self.unscoped() {
+            Self::BuildingTerrainChanged(change) => !change.heights.is_empty(),
+            Self::BuildingSparseTerrainChanged(change) => !change.heights.is_empty(),
+            Self::VolumeSculptChanged(_) => true,
+            Self::CourtyardBatch(change) => change.model_vegetation.is_some() || change.glb_delete.is_some(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn coupled_sources(&self) -> Option<&[String; 2]> {
+        match self.unscoped() {
+            Self::SourceGlbsChanged { coupled, .. } => coupled.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// 主 GLB 的摆放、文件夹和场景动画共用写入权；植被画布有自己的作者文件。
+    pub(crate) fn edits_main_glb(&self) -> bool {
+        use EditorCommand::*;
+        matches!(self.unscoped(), SceneObjectsChanged(_) | PlacementFolderAdded(_) | PlacementFolderRemoved(_)
+            | PlacementFolderMoved(_) | PlacementAdded(_) | PlacementRemoved { .. } | PlacementChanged { .. }
+            | SceneMotionChanged { .. } | SceneMotionTimingChanged { .. } | SceneMotionNameChanged { .. }
+            | SceneMotionClipChanged(_) | SceneMotionRegionChanged { .. } | BuildingTerrainChanged(_)
+            | BuildingSparseTerrainChanged(_) | CourtyardBatch(_) | VolumeSculptChanged(_))
+    }
+
     /// 引用面板对不同历史载荷逐条读，包含批量复制和删除，避免在一帧摊开整组。
     pub(crate) fn placement_snapshot(&self, index: usize) -> Option<&ScenePlacementRecord> {
         match self {
@@ -705,7 +734,7 @@ pub fn command_uses_bounded_water_history(command: &EditorCommand) -> bool {
     }
 }
 
-fn water_history_usage(commands: &[EditorCommand]) -> WaterHistoryUsage {
+fn water_history_usage<'a>(commands: impl IntoIterator<Item = &'a EditorCommand>) -> WaterHistoryUsage {
     let mut usage = WaterHistoryUsage::default();
     let mut seen_masks = BTreeSet::new();
     let mut seen_terrain = BTreeSet::new(); // 连续整笔共享的前后GLB版本只计一次。
@@ -868,21 +897,21 @@ fn water_history_usage(commands: &[EditorCommand]) -> WaterHistoryUsage {
     usage
 }
 
-fn trim_water_history_to_budget(undo: &mut Vec<EditorCommand>) {
+fn trim_water_history_to_budget(undo: &mut super::HistoryStack) {
     trim_water_history_with_mask_budget(undo, MAX_RETAINED_WATER_MASK_SNAPSHOT_BYTES); // 正式容量保持原配置。
 }
 
-fn trim_water_history_with_mask_budget(undo: &mut Vec<EditorCommand>, mask_budget: usize) {
+fn trim_water_history_with_mask_budget(undo: &mut super::HistoryStack, mask_budget: usize) {
     trim_water_history(undo, mask_budget, |_| {});
 }
 
 fn trim_water_history(
-    undo: &mut Vec<EditorCommand>,
+    undo: &mut super::HistoryStack,
     mask_budget: usize,
-    mut retire: impl FnMut(std::vec::Drain<'_, EditorCommand>),
+    mut retire: impl FnMut(std::vec::Drain<'_, Arc<EditorCommand>>),
 ) {
     loop {
-        let usage = water_history_usage(undo);
+        let usage = water_history_usage(undo.iter());
         if usage.samples <= MAX_RETAINED_WATER_UNDO_SAMPLES
             && usage.mask_bytes <= mask_budget // 小测试预算复用同一生产裁剪路径。
             && usage.asset_bytes <= MAX_RETAINED_WATER_ASSET_BYTES
@@ -896,26 +925,26 @@ fn trim_water_history(
         };
         if oldest_water_index + 1 == undo.len() {
             // 水层、水网、绑定和笔划再大也保留最新完整事务，缓存预算不能变成作者容量门。
-            retire(undo.drain(..oldest_water_index)); // 超预算时只保留最新一笔，峰值受两代作者源大小约束。
+            retire(undo.drain_prefix(oldest_water_index)); // 超预算时只保留最新一笔，峰值受两代作者源大小约束。
             return; // 其余旧历史已释放，不能继续裁当前唯一事务。
         }
-        retire(undo.drain(..=oldest_water_index)); // 烘焙最旧水结果时同步删除其前方全部命令，保持线性撤销基线。
+        retire(undo.drain_prefix(oldest_water_index + 1)); // 烘焙最旧水结果时同步删除其前方全部命令，保持线性撤销基线。
     }
 }
 
 pub(super) fn push_bounded_history_retiring(
-    undo: &mut Vec<EditorCommand>,
-    command: EditorCommand,
-    retired: &mut Vec<EditorCommand>,
+    undo: &mut super::HistoryStack,
+    command: impl Into<Arc<EditorCommand>>,
+    retired: &mut Vec<Arc<EditorCommand>>,
 ) {
     undo.push(command);
     trim_water_history(undo, MAX_RETAINED_WATER_MASK_SNAPSHOT_BYTES, |prefix| retired.extend(prefix));
 }
 
-/// 会话入口与纯测试复用此Vec级裁剪；生产调用须由会话同步调整画布归属游标。
+/// 会话入口与纯测试复用此裁剪；生产调用须由会话同步调整画布归属游标。
 pub fn push_bounded_water_history(
-    undo: &mut Vec<EditorCommand>,
-    redo: &mut Vec<EditorCommand>,
+    undo: &mut super::HistoryStack,
+    redo: &mut super::HistoryStack,
     command: EditorCommand,
 ) {
     redo.clear(); // 新作者操作首先终止旧重做分支，释放其中可能保留的整图Arc。
@@ -923,10 +952,10 @@ pub fn push_bounded_water_history(
     trim_water_history_to_budget(undo);
 }
 
-/// Vec级重做保留后续redo链；生产调用须通过会话入口同步更新归属游标。
+/// 重做保留后续redo链；生产调用须通过会话入口同步更新归属游标。
 pub fn push_redone_bounded_water_history(
-    undo: &mut Vec<EditorCommand>,
-    command: EditorCommand,
+    undo: &mut super::HistoryStack,
+    command: impl Into<Arc<EditorCommand>>,
 ) {
     undo.push(command);
     trim_water_history_to_budget(undo);
@@ -960,8 +989,8 @@ mod tests {
         let usage = water_history_usage(std::slice::from_ref(&command));
         assert_eq!(usage.commands, 1);
         assert!(usage.asset_bytes > bytes); // 差分按容量、建筑按完整记录共同计费。
-        let mut undo = vec![EditorCommand::TerrainChanged(Vec::new())];
-        let mut redo = Vec::new();
+        let mut undo = super::super::HistoryStack::from(vec![EditorCommand::TerrainChanged(Vec::new())]);
+        let mut redo = super::super::HistoryStack::default();
         for _ in 0..=MAX_RETAINED_WATER_COMMANDS {
             push_bounded_water_history(&mut undo, &mut redo, command.clone());
         }
@@ -976,7 +1005,7 @@ mod tests {
     fn oversized_latest_stroke_retains_both_versions_and_evicts_older_prefix() {
         let before = Arc::new(vec![0; 8]); // 小预算即可验证完整版本保留，无需分配大画布。
         let after = Arc::new(vec![1; 8]); // 独立最终版本。
-        let mut undo = vec![
+        let mut undo = super::super::HistoryStack::from(vec![
             EditorCommand::TerrainChanged(Vec::new()), // 旧线性前缀不能独立残留。
             water_stroke(1),                           // 超预算时回收整条旧水命令。
             EditorCommand::WaterStrokeSnapshot(Box::new(WaterStrokeSnapshot {
@@ -985,7 +1014,7 @@ mod tests {
                 after_mask: after.clone(),   // 重做最终状态。
                 terrain: None,               // 擦除不含地形。
             })),
-        ];
+        ]);
         trim_water_history_with_mask_budget(&mut undo, 1); // 最新一笔自身也超过预算。
         assert_eq!(undo.len(), 1); // 仅保留最新完整事务。
         let EditorCommand::WaterStrokeSnapshot(change) = &undo[0] else {
@@ -1057,7 +1086,7 @@ mod tests {
     fn oversized_latest_water_layer_keeps_its_complete_undo_snapshot() {
         let before = Arc::new(vec![0; 8]);
         let after = Arc::new(vec![255; 8]);
-        let mut undo = vec![
+        let mut undo = super::super::HistoryStack::from(vec![
             water_stroke(1),
             EditorCommand::WaterLayersChanged(Box::new(WaterLayersChange {
                 before: SceneWaterAsset::default(),
@@ -1066,7 +1095,7 @@ mod tests {
                 after_masks: BTreeMap::from([("lake".into(), after.clone())]),
                 removed_controls: None,
             })),
-        ];
+        ]);
         trim_water_history_with_mask_budget(&mut undo, 1);
         assert_eq!(undo.len(), 1);
         let EditorCommand::WaterLayersChanged(change) = &undo[0] else {
@@ -1078,8 +1107,8 @@ mod tests {
 
     #[test]
     fn water_level_commands_share_the_same_count_bound_and_prefix_rule() {
-        let mut undo = vec![EditorCommand::TerrainChanged(Vec::new())];
-        let mut redo = Vec::new();
+        let mut undo = super::super::HistoryStack::from(vec![EditorCommand::TerrainChanged(Vec::new())]);
+        let mut redo = super::super::HistoryStack::default();
         for index in 0..=MAX_RETAINED_WATER_COMMANDS {
             push_bounded_water_history(
                 &mut undo,
@@ -1093,7 +1122,7 @@ mod tests {
         }
 
         assert_eq!(
-            water_history_usage(&undo).commands,
+            water_history_usage(undo.iter()).commands,
             MAX_RETAINED_WATER_COMMANDS
         );
         assert_eq!(undo.len(), MAX_RETAINED_WATER_COMMANDS); // 超限时地形前缀与最旧水位命令一起烘焙。

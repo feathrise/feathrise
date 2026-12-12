@@ -223,7 +223,7 @@ fn new_root_water_waits_for_all_private_history_before_parking_the_canvas() {
     let draft = session.draft.as_ref().unwrap();
     assert!(draft.terrain_documents.active.is_none());
     assert_eq!(draft.water.as_ref().unwrap().layers.len(), 1);
-    assert!(session.undo[..129].iter().all(|command| matches!(command,
+    assert!(session.undo.iter().take(129).all(|command| matches!(command,
         EditorCommand::TerrainCanvas { id, command } if id == &private && matches!(command.as_ref(), EditorCommand::WaterLevelChanged { .. }))));
     assert!(matches!(session.undo.last(), Some(EditorCommand::RootWater(_))));
     let parked = &draft.terrain_documents.values[&private];

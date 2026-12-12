@@ -91,6 +91,73 @@ fn dense(snapshot: &VolumeSnapshot) -> &VolumeData {
 }
 
 #[test]
+fn volume_brush_waits_for_its_main_glb_but_accepts_input_with_another_glb_leased() {
+    use crate::ui::file_manager::reserve_blender;
+    use crate::viewport::modes::{ViewportMode, ViewportModeState};
+
+    let (mut session, mut state, mut editor) = fixture();
+    let draft = session.draft.as_mut().unwrap();
+    draft.placement_glb_hash = Some("main".into());
+    let root = feathrise_editor_core::workspace_asset_root();
+    let path = root.join(draft.placements_path());
+    state.stroke = None;
+    editor.open = true;
+    editor.tool = crate::types::EditorTool::VolumeDig;
+    let mut mode = ViewportModeState::default();
+    mode.mode = ViewportMode::Edit;
+    let mut mouse = ButtonInput::<MouseButton>::default();
+    mouse.press(MouseButton::Left);
+    let mut world = World::new();
+    world.insert_resource(session);
+    world.insert_resource(state);
+    world.insert_resource(editor);
+    world.insert_resource(mode);
+    world.insert_resource(mouse);
+    world.init_resource::<ButtonInput<KeyCode>>();
+    world.init_resource::<Time<Real>>();
+    world.init_resource::<crate::viewport::VegetationGroundCursor>();
+    world.init_resource::<crate::authoring::WaterFileHandoff>();
+    world.init_resource::<feathrise_scene::TerrainVolumeStreamControl>();
+    let _other = reserve_blender(&mut world, &root.join("models/independent-volume-test.glb")).unwrap();
+    let main = reserve_blender(&mut world, &path).unwrap();
+    crate::authoring::volume_sculpt::run_brush_for_test(&mut world);
+    assert!(world.resource::<VolumeAuthoringState>().stroke.is_none());
+    drop(main);
+    crate::authoring::volume_sculpt::run_brush_for_test(&mut world);
+    assert!(world.resource::<VolumeAuthoringState>().stroke.is_some());
+    assert!(reserve_blender(&mut world, &path).is_err());
+}
+
+#[test]
+fn volume_ready_candidate_keeps_its_main_glb_until_cancellation() {
+    use crate::ui::file_manager::reserve_blender;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let (mut session, mut state, editor) = fixture();
+    let draft = session.draft.as_mut().unwrap();
+    draft.placement_glb_hash = Some("main".into());
+    let root = feathrise_editor_core::workspace_asset_root();
+    let path = root.join(draft.placements_path());
+    let mut world = World::new();
+    let preview = world.spawn_empty().id();
+    state.stroke = None;
+    state.adoption = Some(pending(&session, Some(snapshot(flat())), preview));
+    world.insert_resource(session);
+    world.insert_resource(editor);
+    world.insert_resource(state);
+    world.init_resource::<TerrainVolumePreviewRequest>();
+    world.init_resource::<Time<Real>>();
+    let _other = reserve_blender(&mut world, &root.join("models/independent-volume-test.glb")).unwrap();
+    assert!(reserve_blender(&mut world, &path).unwrap_err().contains("三维地形"));
+    assert!(world.resource::<VolumeAuthoringState>().adoption.is_some());
+    world.resource_mut::<EditorAuthoringSession>().revision += 1; // 作者上下文变更走原联合候选取消门。
+    world.run_system_once(validate).unwrap();
+    assert!(world.get_entity(preview).is_err());
+    assert!(world.resource::<EditorAuthoringSession>().undo.is_empty());
+    assert!(reserve_blender(&mut world, &path).is_ok());
+}
+
+#[test]
 fn volume_accepted_segments_update_one_history_command_and_release_does_not_duplicate_it() {
     let (mut session, mut state, mut editor) = fixture();
     let root = World::new().spawn_empty().id();

@@ -151,7 +151,8 @@ fn vegetation_batch_preset_change_rejects_partial_edits_and_restores_all_canvase
     }
     let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
     assert_eq!(session.undo.len(), 1);
-    let EditorCommand::VegetationPaintChanged(change) = session.undo.pop().unwrap() else {
+    let command = session.undo.pop().unwrap();
+    let EditorCommand::VegetationPaintChanged(change) = command.as_ref() else {
         panic!("应使用共同的跨画布历史");
     };
     let draft = session.draft.as_mut().unwrap();

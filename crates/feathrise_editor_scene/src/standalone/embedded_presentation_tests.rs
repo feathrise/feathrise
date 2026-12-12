@@ -69,8 +69,8 @@ fn fixture() -> (App, Entity, Entity, Entity) {
     app.insert_resource(EditorAuthoringSession {
         draft: Some(draft),
         revision: 17,
-        undo: vec![EditorCommand::PlacementAdded(record.clone())],
-        redo: vec![EditorCommand::PlacementAdded(record)],
+        undo: vec![EditorCommand::PlacementAdded(record.clone())].into(),
+        redo: vec![EditorCommand::PlacementAdded(record)].into(),
         ..default()
     })
     .insert_resource(SceneEditorState {

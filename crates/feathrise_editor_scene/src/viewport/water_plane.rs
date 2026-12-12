@@ -84,7 +84,7 @@ pub(crate) fn sync_water_plane_cursor(
     editor.brush_terrain_id = None;
     let available = editor.open && !editor.close_requested && !editor.save_requested && !session.saving
         && !editor.new_scene_dialog_open && !editor.suppress_world_pick_this_frame
-        && !editor.undo_requested && !editor.redo_requested && editor.scene_switch_confirmation.is_none()
+        && !editor.undo_requested && !editor.redo_requested && !editor.unsaved_changes_confirmation_open()
         && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
         && matches!(editor.view, EditorView::Perspective | EditorView::Top)
         && water_canvas::writable(&session, &editor)

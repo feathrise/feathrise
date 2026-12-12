@@ -80,7 +80,7 @@ pub(crate) fn handle_scene_config_input(
     clicks: Query<(&SceneConfigAction, &EditorButtonClick), Changed<EditorButtonClick>>,
 ) {
     if !editor.open || editor.close_requested || editor.new_scene_dialog_open
-        || editor.scene_switch_confirmation.is_some()
+        || editor.unsaved_changes_confirmation_open()
         || !gate.creation_buttons_allowed() || !sidebar.scene_tree_visible()
     {
         return;

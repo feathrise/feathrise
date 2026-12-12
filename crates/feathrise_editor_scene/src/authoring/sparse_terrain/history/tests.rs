@@ -263,7 +263,7 @@ fn independent_sparse_canvas_undo_redo_keeps_wrapper_and_real_source_pixels() {
         .undo
         .push(EditorCommand::TerrainCanvas {
             id: id.clone(),
-            command: Box::new(EditorCommand::SparseTerrainChanged(changes.clone())),
+            command: std::sync::Arc::new(EditorCommand::SparseTerrainChanged(changes.clone())),
         });
     for undoing in [true, false] {
         {
@@ -335,7 +335,7 @@ fn cancelled_or_stale_sparse_replay_restores_clean_and_dirty_pages_before_releas
             world.resource_mut::<EditorAuthoringSession>().undo.push(
                 EditorCommand::TerrainCanvas {
                     id,
-                    command: Box::new(EditorCommand::SparseTerrainChanged(changes.clone())),
+                    command: std::sync::Arc::new(EditorCommand::SparseTerrainChanged(changes.clone())),
                 },
             );
             world
@@ -417,7 +417,7 @@ fn foreign_sparse_history_leaves_request_and_current_canvas_untouched() {
         .undo
         .push(EditorCommand::TerrainCanvas {
             id: TerrainId::legacy(),
-            command: Box::new(EditorCommand::SparseTerrainChanged(changes)),
+            command: std::sync::Arc::new(EditorCommand::SparseTerrainChanged(changes)),
         });
     world.resource_mut::<SceneEditorState>().undo_requested = true;
     world
@@ -455,7 +455,7 @@ fn same_canvas_history_waits_until_author_source_path_matches_current_version() 
         .undo
         .push(EditorCommand::TerrainCanvas {
             id,
-            command: Box::new(EditorCommand::SparseTerrainChanged(Arc::new(Vec::new()))),
+            command: std::sync::Arc::new(EditorCommand::SparseTerrainChanged(Arc::new(Vec::new()))),
         });
     {
         let mut state = world.resource_mut::<SparseTerrainAuthoringState>();
@@ -638,7 +638,7 @@ fn sparse_save_completion_resets_history_scope_before_same_frame_canvas_stroke()
         let mut session = world.resource_mut::<EditorAuthoringSession>();
         session.undo.push(EditorCommand::TerrainCanvas {
             id: id.clone(),
-            command: Box::new(EditorCommand::SparseTerrainChanged(changes)),
+            command: std::sync::Arc::new(EditorCommand::SparseTerrainChanged(changes)),
         });
         session
             .draft

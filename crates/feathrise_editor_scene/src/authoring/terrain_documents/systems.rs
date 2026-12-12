@@ -25,7 +25,8 @@ pub(crate) fn scope_history(session: &mut EditorAuthoringSession) {
         .scoped_through
         .min(session.undo.len());
     let end = (start + 64).min(session.undo.len());
-    for command in &mut session.undo[start..end] {
+    for index in start..end {
+        let command = &session.undo[index];
         if matches!(command, EditorCommand::TerrainCanvas { .. } | EditorCommand::RootWater(_)) { continue; }
         if id.is_none() && (draft.manifest.terrains.is_some() || draft.manifest.terrain.is_empty())
             && (command.is_water_canvas() || matches!(command, EditorCommand::VegetationAuthoringChanged(_) | EditorCommand::ModelVegetationChanged { .. })) {
@@ -33,15 +34,13 @@ pub(crate) fn scope_history(session: &mut EditorAuthoringSession) {
                 super::root_vegetation::mark_registration(draft);
             }
             draft.terrain_documents.active_dirty = true; // 根水参数/结构历史在停放后仍有独立JSON保存责任。
-            let old = std::mem::replace(command, EditorCommand::TerrainChanged(Vec::new()));
-            *command = EditorCommand::RootWater(Box::new(old));
+            session.undo.scope(index, EditorCommand::RootWater);
         } else if let Some(id) = &id && command.is_terrain_canvas() {
             draft.terrain_documents.active_dirty = true;
-            let old = std::mem::replace(command, EditorCommand::TerrainChanged(Vec::new()));
-            *command = EditorCommand::TerrainCanvas {
+            session.undo.scope(index, |command| EditorCommand::TerrainCanvas {
                 id: id.clone(),
-                command: Box::new(old),
-            };
+                command,
+            });
         }
     }
     draft.terrain_documents.scoped_through = end;

@@ -68,6 +68,32 @@ fn consecutive_glb_saves_publish_distinct_sequences() {
 }
 
 #[test]
+fn saving_another_glb_keeps_each_files_adopted_disk_bytes() {
+    let (_folder, mut app, first, project) = real_save_fixture();
+    let second = project.asset_root.join("other.glb");
+    write_directory_clip_fixture(&second, "其他动作");
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    state.sessions.insert(second.clone(), Session::new(AnimationDocument::load(&second).unwrap()));
+    for (path, name) in [(&first, "已保存甲"), (&second, "已保存乙")] {
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        let session = state.sessions.get_mut(path).unwrap();
+        Arc::make_mut(&mut session.document).clips[0].name = name.into();
+        session.saved_cursor = None;
+        drive::launch_save(&mut state, path, Some(&project)).unwrap();
+        settle(&mut app);
+    }
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    let (first_id, a) = state.sessions[&first].adopted_disk_save().unwrap();
+    let (second_id, b) = state.sessions[&second].adopted_disk_save().unwrap();
+    assert!(second_id > first_id);
+    assert_eq!(a.as_ref(), std::fs::read(&first).unwrap().as_slice());
+    assert_eq!(b.as_ref(), std::fs::read(&second).unwrap().as_slice());
+    let session = state.sessions.get_mut(&first).unwrap();
+    Arc::make_mut(&mut session.document).clips[0].name = "新草稿".into();
+    assert!(session.adopted_disk_save().is_none(), "旧回执不能证明同一游标的新文档内容");
+}
+
+#[test]
 fn completed_disk_save_cannot_clear_a_new_edit_or_reopened_session() {
     for reopen in [false, true] {
         let (_folder, mut app, path, project) = real_save_fixture();

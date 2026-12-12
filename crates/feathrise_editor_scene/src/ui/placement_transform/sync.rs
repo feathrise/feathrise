@@ -194,7 +194,7 @@ pub(crate) fn sync_placement_transform_panel(
         && !editor.new_scene_dialog_open
         && !editor.scene_transition_in_progress
         && editor.pending_scene_transition.is_none()
-        && !editor.scene_switch_confirmation_open()
+        && !editor.unsaved_changes_confirmation_open()
         && !state.relocation_armed(); // 建筑只能走五点地基受检动作，禁用七个普通任意数值入口。
     let displayed_record = record.map(|record| target.as_ref().and_then(|target| moving?.light_preview(&target.scene_id, &record.id)).unwrap_or(record));
     for (entity, field, current, disabled, mut config, mut scrub) in &mut inputs {

@@ -223,12 +223,12 @@ fn prepare_numeric_scrub_record(
     Ok(Some(command)) // 调用方取得唯一完整候选，不在记录核心修改历史栈。
 }
 
-/// 纯记录回归保留原Vec接口；生产收口始终通过会话入口维护画布归属。
+/// 生产收口始终通过会话入口维护画布归属；纯记录回归复用同一个历史栈。
 #[cfg(test)]
 pub(super) fn finish_numeric_scrub_record(
     editor: &mut SceneEditorState,
-    undo: &mut Vec<EditorCommand>,
-    redo: &mut Vec<EditorCommand>,
+    undo: &mut crate::authoring::HistoryStack,
+    redo: &mut crate::authoring::HistoryStack,
     revision: u64,
     transaction: PlacementWaterNumericScrub,
     record: &ScenePlacementRecord,

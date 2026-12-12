@@ -23,6 +23,7 @@ use crate::authoring::{EditorAuthoringSession, EditorCommand}; // 场景记录�
 use crate::components::SceneEditorViewport; // 中央离屏视口是唯一落点入口。
 use crate::resources::SceneEditorState; // 真实光标世界点和场景编辑状态。
 use crate::ui::courtyard::{CourtyardUiRequest, CourtyardUiState, CourtyardViewportMode}; // 组合 UI 只提交操作意图。
+use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
 use crate::ui::gltf_browser::EditorGltfBrowserState;
 use feathrise_scene::DynamicClipmapGroundSurface; // 新副本选择转到第一条成员。
 
@@ -40,6 +41,7 @@ pub(super) fn request_viewport(
     mut ground_cursor: Option<ResMut<crate::viewport::VegetationGroundCursor>>,
     mut ui: ResMut<CourtyardUiState>,
     mut state: ResMut<CourtyardAuthoringState>,
+    files: Option<Res<FileWriteReservations>>,
 ) {
     let mode = ui.mode;
     let is_clipmap = session.draft.as_ref().is_some_and(|draft| {
@@ -73,6 +75,17 @@ pub(super) fn request_viewport(
             .is_ok_and(RelativeCursorPosition::cursor_over)
     {
         return; // 非本域模式、保存期或视口外点击不生成候选。
+    }
+    if files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+        // 旧落点属于主 GLB 的摆放操作，归还写入权后需要重新点击。
+        if let Some(ground) = ground_cursor.as_deref_mut() {
+            ground.cancel_courtyard_click();
+        }
+        if mouse.just_pressed(MouseButton::Left) {
+            ui.status = BLENDER_FILE_BLOCKER.into();
+            editor.status.clone_from(&ui.status);
+        }
+        return;
     }
     let clicked = if is_clipmap {
         let target = super::geometry::clipmap_cursor_target(
@@ -224,6 +237,7 @@ pub(super) fn request_rotation(
     clipmap: Option<Res<DynamicClipmapGroundSurface>>,
     mut ui: ResMut<CourtyardUiState>,
     mut state: ResMut<CourtyardAuthoringState>,
+    files: Option<Res<FileWriteReservations>>,
 ) {
     for request in requests.read() {
         let CourtyardUiRequest::RotateSelection {
@@ -236,6 +250,9 @@ pub(super) fn request_rotation(
         let result = (|| -> Result<(), String> {
             if !editor.open || session.saving {
                 return Err("场景正在保存或编辑器未打开".to_owned());
+            }
+            if files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+                return Err(BLENDER_FILE_BLOCKER.into());
             }
             if *quarter_turns == 0 || quarter_turns.unsigned_abs() > 4 {
                 return Err("整体旋转只接受四个九十度档位".to_owned());
@@ -542,6 +559,7 @@ pub(super) fn poll_operation(
     mut ui: ResMut<CourtyardUiState>,
     mut state: ResMut<CourtyardAuthoringState>,
     mut wall: Option<ResMut<super::wall::WallTool>>,
+    files: Option<Res<FileWriteReservations>>,
 ) {
     if let Some(task) = state.operation_task.as_mut() {
         let Some(result) = check_ready(task) else {
@@ -553,6 +571,7 @@ pub(super) fn poll_operation(
     let Some(mut result) = state.operation_waiting.take() else {
         return;
     };
+    let placements_locked = files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session));
     let valid = session
         .draft
         .as_ref()
@@ -569,7 +588,7 @@ pub(super) fn poll_operation(
             .is_some_and(|registry| registry.revision == result.identity.courtyard_revision))
         && result.wall.as_deref().is_none_or(|request| editor.tool == crate::types::EditorTool::WallLine
             && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
-            && editor.scene_switch_confirmation.is_none()
+            && !editor.unsaved_changes_confirmation_open()
             && wall.as_deref().is_some_and(|tool| tool.epoch == request.epoch) && request.matches(&session))
         && state.ticket == result.identity.ticket
         && result.required_mode.is_none_or(|mode| ui.mode == mode)
@@ -587,7 +606,7 @@ pub(super) fn poll_operation(
         && editor.open
         && !editor.close_requested
         && !editor.new_scene_dialog_open
-        && !session.saving;
+        && (!session.saving || placements_locked);
     if !valid {
         if let Some(request) = result.wall.as_deref() {
             if editor.tool == crate::types::EditorTool::WallLine && wall.as_deref().is_some_and(|w| w.epoch == request.epoch) {
@@ -598,6 +617,11 @@ pub(super) fn poll_operation(
         }
         ui.status = "院落校验结果已过期，请按当前场景和选择重新操作".to_owned();
         editor.status = ui.status.clone();
+        return;
+    }
+    if placements_locked {
+        // 只暂存仍匹配的完整候选。切图、取消及作者换代继续由上面的身份门处理。
+        state.operation_waiting = Some(result);
         return;
     }
     let draft = session.draft.as_ref().unwrap();

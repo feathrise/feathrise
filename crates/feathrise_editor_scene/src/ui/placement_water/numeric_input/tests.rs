@@ -226,8 +226,8 @@ fn scrub_returned_to_origin_preserves_history_and_dirty_state() {
     let (record, target) = record_and_target(); // 拖动终点回到相同字段值。
     let mut session = EditorAuthoringSession {
         revision: 4, // 事务身份仍连续，只是没有净数值变化。
-        undo: vec![EditorCommand::PlacementAdded(record.clone())], // 已有历史必须完整保留。
-        redo: vec![EditorCommand::PlacementAdded(record.clone())], // 无净变化不得切断redo链。
+        undo: vec![EditorCommand::PlacementAdded(record.clone())].into(), // 已有历史必须完整保留。
+        redo: vec![EditorCommand::PlacementAdded(record.clone())].into(), // 无净变化不得切断redo链。
         ..Default::default()
     };
     let mut editor = SceneEditorState {

@@ -21,6 +21,7 @@ pub(in crate::authoring::buildings) fn poll_validation(
     mut building_ui: ResMut<BuildingPresetEditorState>,
     mut sparse: Option<ResMut<crate::authoring::SparseTerrainAuthoringState>>,
     mut live: Option<ResMut<feathrise_scene_content::SparseHeightLiveOverride>>,
+    files: Option<Res<FileWriteReservations>>,
 ) {
     if let Some(task) = state.validation_task.as_mut() {
         let Some(output) = check_ready(task) else {
@@ -46,10 +47,11 @@ pub(in crate::authoring::buildings) fn poll_validation(
         return;
     };
     let current = current_identity(&session, registry);
+    let placements_locked = files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session));
     let operation_valid = editor.open
         && !editor.close_requested
         && !editor.new_scene_dialog_open
-        && !session.saving
+        && (!session.saving || placements_locked)
         && editor.selected_scene_id.as_ref() == Some(&result.request.identity.scene_id)
         && result
             .request
@@ -119,6 +121,11 @@ pub(in crate::authoring::buildings) fn poll_validation(
             "建筑校验结果已过期；场景、选择、预设或作者修订发生了变化，请重新操作",
         );
         return; // 迟到结果不得创建 ECS、作者记录或撤销命令。
+    }
+    if placements_locked {
+        // 保留单槽候选；切图、取消或作者换代仍立即失效，归还写权后按原身份重新验证。
+        state.validation_waiting = Some(result);
+        return;
     }
     if result.request.level_terrain && session.draft.as_ref().is_none_or(|draft|
         !super::super::terrain_coordinates::matches(draft, result.request.terrain_frame.as_ref())) {
@@ -658,6 +665,70 @@ mod tests {
             ground_content: None,
             input_controls: None,
         }
+    }
+
+    #[test]
+    fn building_candidate_waits_for_its_main_glb_lease_and_adopts_with_another_glb_leased() {
+        use crate::ui::file_manager::reserve_blender;
+        use bevy::world_serialization::WorldAsset;
+        use feathrise_scene_content::{
+            BUILDING_PRESET_SCHEMA_VERSION, BuildingPresetCatalogAsset, ResolvedBuildingPresetCatalog,
+        };
+
+        let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+        draft.placement_glb_hash = Some("main".into());
+        let scene_id = draft.scene_id.clone();
+        let asset_root = feathrise_editor_core::workspace_asset_root();
+        let main_path = asset_root.join(draft.placements_path());
+        let session = EditorAuthoringSession { draft: Some(draft), ..default() };
+        let mut request = leveling_request(&session);
+        request.level_terrain = false;
+        let preset_id = request.preset.id.clone();
+        let catalog = BuildingPresetCatalogAsset {
+            schema_version: BUILDING_PRESET_SCHEMA_VERSION,
+            presets: vec![request.preset.clone()],
+        };
+        let translation = Vec3::new(5., 0., 5.);
+        let footprint = request.preset.world_footprint(translation.to_array(), 0., [1.; 3]);
+        let state = BuildingAuthoringState {
+            active_identity: Some(request.identity.clone()),
+            next_ticket: request.ticket,
+            validation_waiting: Some(BuildingValidationResult {
+                request, footprint, entrance_clearance: footprint,
+                outcome: Ok(ValidatedBuildingPlacement { terrain_binding: None, translation,
+                    minimum_ground: 0., maximum_ground: 0. }),
+                terrain_leveling: None, ground_query: None, sparse_leveling: None,
+            }),
+            ..default()
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<WorldAsset>()
+            .insert_resource(session)
+            .insert_resource(state)
+            .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(scene_id),
+                building_selected_preset_id: Some(preset_id.clone()), tool: EditorTool::Building, ..default() })
+            .insert_resource(BuildingPresetRegistry { catalog: default(), revision: 1,
+                resolved: ResolvedBuildingPresetCatalog::build(&catalog).unwrap(), last_error: None })
+            .init_resource::<BuildingPlacementControls>()
+            .init_resource::<BuildingPresetEditorState>()
+            .init_resource::<EditorGltfBrowserState>()
+            .init_resource::<PlacementInstanceIndex>()
+            .add_systems(Update, poll_validation);
+        let _other = reserve_blender(app.world_mut(), &asset_root.join("gltf/test.glb")).unwrap();
+        let main = reserve_blender(app.world_mut(), &main_path).unwrap();
+        app.update();
+        assert!(app.world().resource::<BuildingAuthoringState>().validation_waiting.is_some());
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+        drop(main);
+        app.update();
+        app.update();
+        assert!(app.world().resource::<BuildingAuthoringState>().validation_waiting.is_none());
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert_eq!(session.undo.len(), 1);
+        let records = &session.draft.as_ref().unwrap().placements.placements;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].building_preset_id.as_deref(), Some(preset_id.as_str()));
     }
 
     #[test]

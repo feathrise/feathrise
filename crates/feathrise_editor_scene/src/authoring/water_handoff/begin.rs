@@ -15,6 +15,15 @@ use super::{
 }; // 摆放与水域共用同一资源和关闭门，但保留各自公开证据。
 
 impl WaterFileHandoff {
+    /// Blender 放弃确认只临时试装正式摆放。取消仅撤回原空票据的门，原预览始终由作者持有。
+    pub(crate) fn cancel_placement_probe(&mut self, scene: &SceneId, baseline: (u64, u64)) {
+        if self.placement.as_ref().is_some_and(|pending| &pending.gate.scene_id == scene
+            && (pending.gate.baseline_revision, pending.gate.baseline_attempt_revision) == baseline
+            && pending.editor_previews.is_empty() && pending.deleted.is_empty()) {
+            self.placement = None;
+        }
+    }
+
     /// 在正式摆放发布或显式重建请求之前登记严格的新Ready/Failed修订基线。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_placement(

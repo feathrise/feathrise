@@ -9,7 +9,6 @@ use bevy::{
         RenderApp, render_resource::AsBindGroup, renderer::RenderDevice, storage::ShaderBuffer,
     },
     shader::ShaderRef,
-    ui::UiSystems,
 };
 use feathrise_editor_core::{
     PresetWorkspaceTab, WorkspacePreviewModel,
@@ -67,8 +66,8 @@ pub(super) fn register(app: &mut App) {
     app.add_systems(
         PostUpdate,
         sync_sample
+            // 样块使用本帧已传播的画布显隐。说明文字交给下一次排版，GLB 发布可先收口资产事件。
             .after(VisibilitySystems::VisibilityPropagate)
-            .before(UiSystems::Content)
             .run_if(resource_exists::<TerrainSurfaceFallbackImages>),
     );
 }

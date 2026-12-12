@@ -85,7 +85,7 @@ impl StatusInputs<'_> {
             || self.editor.close_requested
             || self.editor.new_scene_dialog_open
             // 加载期间底栏只读诊断仍可打开、滚动和复制；作者输入继续由透明加载门隔离。
-            || self.editor.scene_switch_confirmation.is_some()
+            || self.editor.unsaved_changes_confirmation_open()
             || self.files.as_deref().is_some_and(FileManagerState::blocks_status_details)
             || self
                 .settings

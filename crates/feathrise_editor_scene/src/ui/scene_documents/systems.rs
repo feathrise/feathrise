@@ -149,7 +149,7 @@ pub(crate) fn handle_scene_document_buttons(
     if !editor.open
         || editor.scene_transition_in_progress
         || editor.pending_scene_transition.is_some()
-        || editor.scene_switch_confirmation.is_some()
+        || editor.unsaved_changes_confirmation_open()
         || editor.new_scene_dialog_open
         || editor.close_requested
         || deletion.busy()
@@ -280,7 +280,7 @@ pub(crate) fn finish_scene_document_close(
         return;
     };
     // 【功能设计】确认框持有关闭流程，只有按钮选择或保存回执才能推进；等待帧不重判脏位、改写文档或重复诊断。
-    if editor.scene_switch_confirmation.is_some()
+    if editor.unsaved_changes_confirmation_open()
         || editor.scene_transition_in_progress
         || editor.pending_scene_transition.is_some()
         || session.saving

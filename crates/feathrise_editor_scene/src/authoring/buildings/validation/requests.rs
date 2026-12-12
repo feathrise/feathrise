@@ -20,6 +20,7 @@ pub(in crate::authoring::buildings) fn request_from_viewport(
     mut ground_cursor: Option<ResMut<crate::viewport::VegetationGroundCursor>>,
     mut state: ResMut<BuildingAuthoringState>,
     mut building_ui: ResMut<BuildingPresetEditorState>,
+    files: Option<Res<FileWriteReservations>>,
 ) {
     let is_clipmap = session.draft.as_ref().is_some_and(|draft| {
         draft.uses_legacy_clipmap_cursor()
@@ -49,6 +50,16 @@ pub(in crate::authoring::buildings) fn request_from_viewport(
             .is_ok_and(RelativeCursorPosition::cursor_over)
     {
         return; // 非建筑工具、保存期、移动模式或视口外点击都不属于本域。
+    }
+    if files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+        // 拒绝新的冻结落点，解锁后需要重新点击。已受理的候选留给共同采用入口。
+        if let Some(ground) = ground_cursor.as_deref_mut() {
+            ground.cancel_building_click();
+        }
+        if editor.ground_click_world.take().is_some() || mouse.just_pressed(MouseButton::Left) {
+            report(&mut editor, &mut building_ui, BLENDER_FILE_BLOCKER);
+        }
+        return;
     }
     let click_snap = if is_clipmap {
         ground_cursor.as_ref().and_then(|ground| ground.frozen_click_snap())
@@ -295,6 +306,7 @@ pub(in crate::authoring::buildings) fn request_existing_edit(
     clipmap: Option<Res<DynamicClipmapGroundSurface>>,
     mut state: ResMut<BuildingAuthoringState>,
     mut building_ui: ResMut<BuildingPresetEditorState>,
+    files: Option<Res<FileWriteReservations>>,
 ) {
     let mut latest = None;
     for request in requests.read() {
@@ -303,6 +315,10 @@ pub(in crate::authoring::buildings) fn request_existing_edit(
     let Some(request) = latest else {
         return; // 稳定帧没有跨域操作。
     };
+    if files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+        report(&mut editor, &mut building_ui, BLENDER_FILE_BLOCKER);
+        return;
+    }
     if session.saving {
         report(
             &mut editor,

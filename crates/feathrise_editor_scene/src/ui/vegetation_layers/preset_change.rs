@@ -81,7 +81,7 @@ impl VegetationPresetChange {
 
     pub(crate) fn matches(&self, editor: &SceneEditorState, session: &EditorAuthoringSession) -> bool {
         editor.open && !editor.close_requested && !editor.scene_transition_in_progress && !editor.new_scene_dialog_open
-            && editor.pending_scene_transition.is_none() && editor.scene_switch_confirmation.is_none()
+            && editor.pending_scene_transition.is_none() && !editor.unsaved_changes_confirmation_open()
             && editor.selected_scene_id.as_ref() == Some(&self.scene)
             && editor.terrain_canvas_target == self.terrain
             && session.vegetation_structure_revision == self.structure_revision

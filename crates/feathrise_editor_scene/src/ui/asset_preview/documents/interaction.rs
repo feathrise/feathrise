@@ -53,7 +53,7 @@ pub(super) fn actions(
         || editor.new_scene_dialog_open
         || editor.scene_transition_in_progress
         || editor.pending_scene_transition.is_some()
-        || editor.scene_switch_confirmation.is_some()
+        || editor.unsaved_changes_confirmation_open()
         || settings.is_some_and(|settings| settings.open || settings.owns_mouse_this_frame)
         || mouse.blocked()
     {

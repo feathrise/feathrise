@@ -65,7 +65,7 @@ fn undo_and_redo_before_after_water_references_are_protected_without_discarding_
                         before, after, before_masks: Default::default(), after_masks: Default::default(), removed_controls: None,
                     }))
                 };
-                let scoped = EditorCommand::RootWater(Box::new(command));
+                let scoped = EditorCommand::RootWater(std::sync::Arc::new(command));
                 if redo { session.redo.push(scoped); } else { session.undo.push(scoped); }
                 let mut pending = WaterDeletePreflight::new(&session, &registry, "water-main".into());
                 assert!(pending.advance(&session, &registry, None, CHECKS_PER_FRAME).unwrap_err().contains("撤销/重做历史仍引用"));

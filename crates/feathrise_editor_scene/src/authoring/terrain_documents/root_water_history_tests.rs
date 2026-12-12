@@ -210,7 +210,7 @@ fn root_water_redo_scopes_all_private_history_before_parking_its_canvas() {
     for _ in 0..129 {
         session.undo.push(EditorCommand::TerrainChanged(Vec::new()));
     }
-    session.redo.push(EditorCommand::RootWater(Box::new(EditorCommand::WaterLevelChanged {
+    session.redo.push(EditorCommand::RootWater(std::sync::Arc::new(EditorCommand::WaterLevelChanged {
         layer_id: layer, before: 3.0, after: 7.0,
     })));
     let mut app = undo_app(session, &private);

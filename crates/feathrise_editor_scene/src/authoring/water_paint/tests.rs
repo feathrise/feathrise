@@ -261,7 +261,7 @@ fn two_checkpoints_and_revisited_samples_undo_and_redo_as_one_stroke() {
     finish_water_stroke(&mut SceneEditorState::default(), &mut session, &mut stroke); // 一次松开只压栈一次。
     assert_eq!(session.undo.len(), 1); // 原故障会出现三条历史。
     let command = session.undo.pop().unwrap(); // 模拟一次撤销按钮只取一个栈顶。
-    let EditorCommand::WaterStrokeSnapshot(change) = &command else {
+    let EditorCommand::WaterStrokeSnapshot(change) = command.as_ref() else {
         panic!("应当生成整笔快照")
     }; // 测试正式命令类型。
     let final_height = change.terrain.as_ref().unwrap().1.positions[0][1]; // 全笔最终河床值。
@@ -288,7 +288,7 @@ fn two_checkpoints_and_revisited_samples_undo_and_redo_as_one_stroke() {
     ); // 重复河床样本恢复第一次值。
     session.redo.push(command); // 整笔转入重做栈。
     let command = session.redo.pop().unwrap(); // 一次重做同样只取一条。
-    let EditorCommand::WaterStrokeSnapshot(change) = &command else {
+    let EditorCommand::WaterStrokeSnapshot(change) = command.as_ref() else {
         unreachable!()
     }; // 同一完整事务。
     crate::authoring::edit::apply_water_snapshot_for_tests(
@@ -321,7 +321,8 @@ fn two_checkpoints_and_revisited_samples_undo_and_redo_as_one_stroke() {
     mask[0] = 0; // 单独擦除一个像素。
     finish_water_stroke(&mut SceneEditorState::default(), &mut session, &mut stroke); // 第二次松手生成第二条。
     assert_eq!(session.undo.len(), 2); // 独立两笔不能合并。
-    let EditorCommand::WaterStrokeSnapshot(second) = session.undo.pop().unwrap() else {
+    let command = session.undo.pop().unwrap();
+    let EditorCommand::WaterStrokeSnapshot(second) = command.as_ref() else {
         unreachable!()
     }; // 单独撤销第二笔。
     assert!(second.terrain.is_none()); // Shift不复制或恢复地形。

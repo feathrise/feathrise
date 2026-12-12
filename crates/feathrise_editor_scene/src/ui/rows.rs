@@ -411,7 +411,7 @@ pub(crate) fn request_selected_scene_entry(
     }
     if editor.pending_scene_transition.is_some()
         || editor.scene_transition_in_progress
-        || editor.scene_switch_confirmation.is_some()
+        || editor.unsaved_changes_confirmation_open()
     {
         editor.status = "已有场景进入请求正在等待资源".to_owned(); // 稳定目标不被后一次点击覆盖。
         return;

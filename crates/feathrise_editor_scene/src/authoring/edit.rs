@@ -523,6 +523,7 @@ pub(crate) struct PlacementViewportContext<'w> {
     selection: Option<ResMut<'w, crate::resources::EditorViewportSelectionState>>,
     placements: Option<ResMut<'w, crate::viewport::multi_select::PlacementSelectionSet>>,
     candidates: Option<ResMut<'w, crate::viewport::LayerCandidateState>>,
+    files: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
 }
 
 pub(crate) fn place_from_viewport(
@@ -567,6 +568,13 @@ pub(crate) fn place_from_viewport(
             }
         }
         return; // 模态覆盖视口时，RelativeCursorPosition仍可报告hover，不能把弹框点击解释为GLB摆放。
+    }
+    if editor.tool == EditorTool::PlaceAsset
+        && context.files.as_ref().is_some_and(|writes| writes.blocks_scene_placements(&session))
+    {
+        if let Some(ground) = ground_cursor.as_mut() { ground.cancel_placement_click(); }
+        if clicked_in_viewport { editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into(); }
+        return;
     }
     if !clicked_in_viewport && session.draft.is_none() {
         return; // 没有草稿时也没有可在后续帧采用的Clipmap点击，稳定帧不得覆盖状态栏。

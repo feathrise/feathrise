@@ -212,5 +212,5 @@ impl super::SceneObjectState {
 
 fn accepts_history(editor: &SceneEditorState) -> bool {
     editor.open && !editor.close_requested && !editor.scene_transition_in_progress
-        && editor.pending_scene_transition.is_none() && editor.scene_switch_confirmation.is_none()
+        && editor.pending_scene_transition.is_none() && !editor.unsaved_changes_confirmation_open()
 }

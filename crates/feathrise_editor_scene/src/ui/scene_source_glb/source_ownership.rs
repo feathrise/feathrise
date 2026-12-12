@@ -89,6 +89,35 @@ pub(super) fn publish(world: &mut World, scene: &SceneId, session: &Arc<()>, pat
     Ok(())
 }
 
+pub(crate) fn verify_path(world: &World, scene: &SceneId, session: Option<&Arc<()>>, path: &str) -> Result<bool, String> {
+    let Some(previews) = world.get_resource::<SceneSourcePreviews>() else { return Ok(false); };
+    if previews.source(scene, path).is_none() { return Ok(false); }
+    let revision = previews.revision(scene);
+    let valid = world.get_resource::<SceneFrozenSources>()
+        .and_then(|state| state.active.get(scene)).is_some_and(|owned|
+            session.is_some_and(|session| Arc::ptr_eq(&owned.session, session))
+                && owned.revision == revision && owned.sources.contains_key(path));
+    if valid { Ok(true) } else { Err("原冻结预览已由其他场景会话接管".into()) }
+}
+
+/// 外部编辑交接只撤回该作者会话的目标预览，其他模型继续使用原冻结版本。
+pub(crate) fn clear_path(world: &mut World, scene: &SceneId, session: Option<&Arc<()>>, path: &str) -> Result<(), String> {
+    if !verify_path(world, scene, session, path)? { return Ok(()); }
+    let handle = world.resource_mut::<SceneSourcePreviews>().remove(scene, path);
+    let revision = world.resource::<SceneSourcePreviews>().revision(scene);
+    world.resource_scope(|world, mut state: Mut<SceneFrozenSources>| {
+        let owned = state.active.get_mut(scene).expect("已核对场景预览所有权");
+        owned.revision = revision;
+        let candidate = owned.sources.remove(path).expect("已核对目标冻结来源");
+        let mut retirement = world.get_resource_or_init::<AuthoringRetirement>();
+        let candidate = candidate.retire(&mut retirement);
+        retirement.push(handle);
+        *state.pending.entry(scene.clone()).or_default() += 1;
+        state.retired.push_back((Arc::new(scene.clone()), candidate));
+    });
+    Ok(())
+}
+
 /// 只撤销关闭回执所属的文档；新会话已接管或来源表被外部改写时不得清空它。
 pub(in crate::ui) fn close(world: &mut World, scene: SceneId, session: Arc<()>) {
     let Some(mut state) = world.remove_resource::<SceneFrozenSources>() else { return; };

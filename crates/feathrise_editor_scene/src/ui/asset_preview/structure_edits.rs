@@ -79,7 +79,8 @@ fn checked_source(binding: &TreeItemBinding, session: &EditorAuthoringSession, d
     -> Result<std::path::PathBuf, String>
 {
     let source = binding.asset_root.join(&binding.path);
-    if binding.asset_root.as_path() != documents.asset_root() || session.saving || documents.file_writes.blocks(&source)
+    if let Some(reason) = documents.file_writes.write_blocker(&source) { return Err(reason.into()); }
+    if binding.asset_root.as_path() != documents.asset_root() || session.saving
         || session.draft.as_ref().is_some_and(|draft| draft.source_glb_edits.version(&binding.path).is_some())
     {
         return Err("请先完成当前源 GLB 的保存或文件操作".into());

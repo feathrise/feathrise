@@ -523,7 +523,8 @@ fn surface_long_drag_advances_a_bounded_prefix_without_skipping_the_middle_and_u
         }
         finish_surface_stroke(&mut editor, &mut session, &mut stroke);
         assert_eq!(session.undo.len(), 1);
-        let Some(EditorCommand::SurfaceChanged { weight_changes, index_changes }) = session.undo.pop() else { panic!("应产生唯一地表命令"); };
+        let command = session.undo.pop().unwrap();
+        let EditorCommand::SurfaceChanged { weight_changes, index_changes } = command.as_ref() else { panic!("应产生唯一地表命令"); };
         let draft = session.draft.as_mut().unwrap();
         for change in weight_changes { Arc::get_mut(draft.surface_weights.as_mut().unwrap()).unwrap()[change.index] = change.before; }
         for change in index_changes { Arc::get_mut(draft.surface_indices.as_mut().unwrap()).unwrap()[change.index] = change.before; }

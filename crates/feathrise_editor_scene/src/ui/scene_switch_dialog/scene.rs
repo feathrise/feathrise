@@ -1,5 +1,6 @@
-//! 未保存切换场景模态的静态结构、冻结目标说明与增量显隐，复用编辑器水墨铜木主题。
+//! 切换与关闭场景、在 Blender 打开前共用一个未保存确认层。
 
+use feathrise_editor_ui::localization::EditorLocale;
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::metrics as ui_metrics;
 use bevy::input_focus::InputFocus;
@@ -77,7 +78,7 @@ pub(crate) fn scene_switch_dialog() -> impl Scene {
     }
 }
 
-/// 隐藏当帧主动释放根和固定三按钮的交互；保存等待态禁用重复提交，仍允许取消切换场景。
+/// 同一组三按钮按当前用途显示；等待时只允许取消后续操作。
 pub(crate) fn sync_scene_switch_dialog(
     mut commands: Commands,
     editor: Res<SceneEditorState>,
@@ -94,37 +95,43 @@ pub(crate) fn sync_scene_switch_dialog(
     mut focus: Option<ResMut<InputFocus>>,
     documents: Option<Res<crate::ui::scene_documents::SceneDocuments>>,
     mut button_labels: Query<&mut Text, Without<SceneSwitchDialogText>>,
+    locale: Option<Res<EditorLocale>>,
 ) {
     let request = editor
         .scene_switch_confirmation
         .as_ref()
         .filter(|_| editor.open);
-    if request.is_some()
+    let blender = editor.blender_prompt.as_ref().filter(|_| editor.open);
+    let visible = editor.open && editor.unsaved_changes_confirmation_open();
+    if visible
         && let Some(focus) = focus.as_mut()
         && focus.get().is_some()
     {
         focus.clear(); // 原数值/文本输入不能在下一帧官方键盘处理阶段继续编辑模态背后的字段。
     }
-    if !(editor.is_changed() || global.is_changed()) {
+    if !(editor.is_changed()
+        || global.is_changed()
+        || (blender.is_some() && locale.as_ref().is_some_and(|locale| locale.is_changed())))
+    {
         return;
     }
-    if request.is_none() {
+    if !visible {
         for mut body in &mut bodies {
             body.y = 0.0;
         } // 再次打开从冻结目标开始阅读，不继承上次失败信息的滚动位置。
     }
     for (entity, mut node, mut interaction, mut focus) in &mut roots {
-        node.display = if request.is_some() {
+        node.display = if visible {
             Display::Flex
         } else {
             Display::None
         };
-        *focus = if request.is_some() {
+        *focus = if visible {
             FocusPolicy::Block
         } else {
             FocusPolicy::Pass
         };
-        if request.is_none() {
+        if !visible {
             *interaction = UiInteraction::None;
             for descendant in children.iter_descendants(entity) {
                 if let Ok(mut interaction) = interactions.get_mut(descendant) {
@@ -136,65 +143,88 @@ pub(crate) fn sync_scene_switch_dialog(
     let closing = documents
         .as_ref()
         .is_some_and(|docs| docs.closing.is_some());
+    let locale = locale.as_deref().copied().unwrap_or_default();
+    let (save, discard, cancel) = if blender.is_some() {
+        ("保存后打开", "放弃修改后打开", "取消")
+    } else if closing {
+        ("保存并关闭", "放弃场景修改并关闭", "取消关闭")
+    } else {
+        ("保存并切换", "放弃修改并切换", "取消切换场景")
+    };
+    let waiting = blender.map_or_else(
+        || request.is_some_and(|request| request.stage != SceneSwitchStage::Choosing),
+        |prompt| prompt.waiting || prompt.choice.is_some(),
+    );
     for (entity, button, disabled) in &buttons {
-        let label = match (closing, button.0) {
-            (true, EditorAction::SaveAndSwitchScene) => Some("保存并关闭"),
-            (true, EditorAction::DiscardAndSwitchScene) => Some("放弃场景修改并关闭"),
-            (true, EditorAction::CancelSceneSwitch) => Some("取消关闭"),
-            (false, EditorAction::SaveAndSwitchScene) => Some("保存并切换"),
-            (false, EditorAction::DiscardAndSwitchScene) => Some("放弃修改并切换"),
-            (false, EditorAction::CancelSceneSwitch) => Some("取消切换场景"),
-            _ => None,
+        let (label, disable_while_waiting) = match button.0 {
+            EditorAction::SaveAndSwitchScene => (save, true),
+            EditorAction::DiscardAndSwitchScene => (discard, true),
+            EditorAction::CancelSceneSwitch => (cancel, false),
+            _ => continue,
         };
-        if let Some(label) = label {
-            for child in children.iter_descendants(entity) {
-                if let Ok(mut text) = button_labels.get_mut(child)
-                    && text.0 != label
-                {
-                    **text = label.to_owned();
-                }
+        let label = if blender.is_some() { locale.editor_label(label) } else { label };
+        for child in children.iter_descendants(entity) {
+            if let Ok(mut text) = button_labels.get_mut(child)
+                && text.0 != label
+            {
+                **text = label.to_owned();
             }
         }
-        if !matches!(
-            button.0,
-            EditorAction::SaveAndSwitchScene | EditorAction::DiscardAndSwitchScene
-        ) {
+        if !disable_while_waiting {
             continue;
         }
-        let waiting = request.is_some_and(|request| request.stage != SceneSwitchStage::Choosing);
         if waiting && !disabled {
             commands.entity(entity).insert(InteractionDisabled);
         } else if !waiting && disabled {
             commands.entity(entity).remove::<InteractionDisabled>();
         }
     }
-    let Some(request) = request else {
+    let message = if let Some(prompt) = blender {
+        let key = if prompt.waiting {
+            "scenes.unsaved.blender_waiting"
+        } else {
+            "scenes.unsaved.blender_open"
+        };
+        locale.format(
+            key,
+            &[
+                ("file", prompt.label.clone()),
+                ("detail", locale.editor_notice(&prompt.detail).into_owned()),
+            ],
+        )
+    } else if let Some(request) = request {
+        if closing {
+            format!(
+                "准备关闭场景“{}” [{}]。\n保存成功后关闭；放弃只丢弃这个场景的修改；取消则保留标签。其他场景草稿与共享全局环境继续保留。\n\n{}",
+                request.target_display_name,
+                request.target_scene_id,
+                request.diagnostic.as_deref().unwrap_or(""),
+            )
+        } else {
+            let scope = if global.dirty {
+                "当前场景及全局太阳/月光设置"
+            } else {
+                "当前场景"
+            };
+            format!(
+                "准备进入“{}” [{}]。\n{}的未保存修改需要先处理。保存成功后自动切换；放弃会丢弃这些修改；取消则继续编辑。\n\n{}",
+                request.target_display_name,
+                request.target_scene_id,
+                scope,
+                request.diagnostic.as_deref().unwrap_or(&editor.status),
+            )
+        }
+    } else {
         return;
-    };
-    let scope = if global.dirty {
-        "当前场景及全局太阳/月光设置"
-    } else {
-        "当前场景"
-    };
-    let message = if closing {
-        format!(
-            "准备关闭场景“{}” [{}]。\n保存成功后关闭；放弃只丢弃这个场景的修改；取消则保留标签。其他场景草稿与共享全局环境继续保留。\n\n{}",
-            request.target_display_name,
-            request.target_scene_id,
-            request.diagnostic.as_deref().unwrap_or(""),
-        )
-    } else {
-        format!(
-            "准备进入“{}” [{}]。\n{}的未保存修改需要先处理。保存成功后自动切换；放弃会丢弃这些修改；取消则继续编辑。\n\n{}",
-            request.target_display_name,
-            request.target_scene_id,
-            scope,
-            request.diagnostic.as_deref().unwrap_or(&editor.status),
-        )
     };
     for mut text in &mut texts {
         if text.0 != message {
             text.0 = message.clone();
+            if blender.is_some() {
+                for mut body in &mut bodies {
+                    body.y = 0.0; // 等待与失败的最新回执从首行可读。
+                }
+            }
         }
     }
 }

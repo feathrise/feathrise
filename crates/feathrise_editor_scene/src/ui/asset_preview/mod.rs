@@ -62,7 +62,7 @@ pub(crate) use resources::AssetPreviewFocus; // 资产点击与作者预览动�
 pub(crate) use resources::AssetPreviewNavigation; // 仅向统一鼠标门与外层滚动公开只读所有权判定。
 pub(crate) use resources::AssetPreviewWorkspace;
 pub(crate) use audio::AudioPreviewState;
-pub(crate) use animation::AnimationEditorState;
+pub(crate) use animation::{AnimationEditorState, sync_blender_writes};
 pub(crate) use types::{AssetPreviewFileKind, preview_file_kind};
 pub(crate) use tab_menu::{AssetTabMenuState, AssetTabMenuInputSet};
 pub(crate) use messages::{OpenAssetPreview, PickProjectAnimationClip};

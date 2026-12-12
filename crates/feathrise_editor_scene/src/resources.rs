@@ -458,6 +458,22 @@ impl VegetationEditorVisibility {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BlenderChoice {
+    Save,
+    Discard,
+    Cancel,
+}
+
+/// 共享确认层的显示与输入；Blender 协调器核对草稿身份及保存回执，再消费选择。
+#[derive(Debug)]
+pub(crate) struct BlenderPrompt {
+    pub(crate) label: String,
+    pub(crate) detail: String,
+    pub(crate) waiting: bool,
+    pub(crate) choice: Option<BlenderChoice>,
+}
+
 /// F12编辑器当前会话状态。
 #[derive(Resource, Debug)]
 pub struct SceneEditorState {
@@ -493,6 +509,7 @@ pub struct SceneEditorState {
     pub(crate) reset_reference_coordinates: bool,
     /// 未保存切换场景的冻结目标与一次性选择；目录高亮不能重定向这份请求。
     pub(crate) scene_switch_confirmation: Option<SceneSwitchConfirmation>,
+    pub(crate) blender_prompt: Option<BlenderPrompt>,
     /// 当前资产浏览器选中的资源路径。
     pub selected_asset: Option<String>,
     /// 左栏当前选中的全局建筑预设规范 ID；建筑摆放不依赖普通资产选择。
@@ -621,6 +638,7 @@ impl Default for SceneEditorState {
             pending_reference_coordinates: None,
             reset_reference_coordinates: false,
             scene_switch_confirmation: None,
+            blender_prompt: None,
             selected_asset: None,
             building_selected_preset_id: None,
             tool: EditorTool::Inspect,
@@ -684,6 +702,12 @@ impl Default for SceneEditorState {
 
 impl SceneEditorState {
     pub fn scene_switch_confirmation_open(&self) -> bool { self.scene_switch_confirmation.is_some() }
+
+    /// 同一个未保存确认层独占工作台输入，包括与场景无关的普通 GLB。
+    pub(crate) fn unsaved_changes_confirmation_open(&self) -> bool {
+        self.scene_switch_confirmation_open() || self.blender_prompt.is_some()
+    }
+
     /// 在原业务分支已经确认结果后附加只读回执；不改变保存票据、脏位或事务。
     pub fn record_status_result(&mut self, kind: crate::types::EditorStatusKind) {
         let id = self.selected_scene_id.as_ref().map_or("", |id| id.as_str());

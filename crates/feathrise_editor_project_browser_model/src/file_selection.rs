@@ -338,6 +338,15 @@ impl FileSources {
 
     pub fn overlaps_tree(&self, path: &Path) -> bool { self.overlaps_key(&path_key(path), true) }
 
+    /// 粘贴保留文件名，浮窗按目录名索引核对目的地，无需展开一个全选选区。
+    pub fn contains_name(&self, name: &OsStr) -> bool {
+        let key = name_key(name);
+        match &self.0 {
+            Selection::Paths(paths) => paths.iter().any(|entry| entry.key.file_name() == Some(key.as_os_str())),
+            Selection::Rows(rows) => rows.directory.matching_name(&key).iter().any(|&(_, index)| rows.contains(index)),
+        }
+    }
+
     fn overlaps_key(&self, key: &Path, tree: bool) -> bool {
         if self.is_empty() { return false; }
         match &self.0 {

@@ -14,6 +14,9 @@ pub mod retirement;
 pub use retirement::AuthoringRetirement;
 pub(crate) use retirement::poll as poll_authoring_retirement;
 mod commands; // 可撤销局部差分与作者图层结构快照普通类型。
+mod history_stack;
+pub use history_stack::HistoryStack;
+pub(crate) use history_stack::RetiredHistory;
 pub(crate) use commands::SceneObjectFolderRename;
 #[cfg(test)]
 pub(crate) use commands::ByteChange; // 有限窗口夹具的来源回归复用正式差分类型，不扩大生产接口。
@@ -120,7 +123,7 @@ pub use commands::{
 };
 pub(crate) use commands::ModelVegetationTransfer;
 #[cfg(test)]
-pub(crate) use commands::push_bounded_water_history; // 仅纯记录回归保留旧Vec接口；生产统一走会话入口。
+pub(crate) use commands::push_bounded_water_history; // 纯记录回归复用正式历史裁剪；生产统一走会话入口。
 pub(crate) use create::{poll_scene_creation, request_scene_creation};
 pub(crate) use delete::{scene_deletion_request, poll_scene_deletion};
 pub(crate) use density_overlay::{

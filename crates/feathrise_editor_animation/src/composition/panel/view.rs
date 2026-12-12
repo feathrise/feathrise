@@ -125,7 +125,8 @@ pub(super) fn sync(
         panel.pending_drop = None;
         panel.slot_drag = None;
     }
-    let controls = state.current().filter(|_| panel.slots_open).map_or((false,false,false), |s|
+    let writable = panel.path.as_ref().is_some_and(|path| !state.source_write_reserved(path));
+    let controls = state.current().filter(|_| panel.slots_open && writable).map_or((false,false,false), |s|
         (s.material_action(&PendingAction::Undo),s.material_action(&PendingAction::Redo),s.dirty()));
     if panel.slot_controls != controls { panel.slot_controls = controls; }
     if !panel.is_changed() && !refreshed && !selection.is_changed() {

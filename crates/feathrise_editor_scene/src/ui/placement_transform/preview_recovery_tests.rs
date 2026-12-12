@@ -244,7 +244,7 @@ fn terrain_patch_delete_stale_preview_addresses_preserve_other_owners_and_hide_a
             let session = app.world().resource::<EditorAuthoringSession>();
             assert!(session.draft.as_ref().unwrap().placements.placements.is_empty(), "{stale_address}");
             assert!(!session.placement_previews.contains_key(&record.id), "{stale_address}");
-            assert!(matches!(session.undo.as_slice(), [EditorCommand::CourtyardBatch(change)]
+            assert!(matches!(session.undo.commands_for_test(), [EditorCommand::CourtyardBatch(change)]
                 if change.removed.as_slice() == [(0, record.clone())]), "{stale_address}");
             assert_eq!(app.world().get::<Visibility>(active), Some(&Visibility::Hidden), "{stale_address}");
             if let Some((foreign_scene, foreign_id, transform, child)) = foreign {
@@ -274,7 +274,7 @@ fn terrain_patch_delete_owned_preview_still_despawns_root_and_preserves_rebuild_
         let session = app.world().resource::<EditorAuthoringSession>();
         assert!(session.draft.as_ref().unwrap().placements.placements.is_empty());
         assert!(!session.placement_previews.contains_key(&record.id));
-        assert!(matches!(session.undo.as_slice(), [EditorCommand::CourtyardBatch(change)]
+        assert!(matches!(session.undo.commands_for_test(), [EditorCommand::CourtyardBatch(change)]
             if change.removed.as_slice() == [(0, record.clone())]));
         assert!(app.world().get_entity(root).is_err());
         assert!(app.world().get_entity(child).is_err());

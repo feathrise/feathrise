@@ -209,6 +209,13 @@ pub(super) enum NativeOrigin {
 }
 
 impl NativeOrigin {
+    pub(super) fn file_path(&self) -> std::path::PathBuf {
+        match self {
+            Self::Asset { binding, .. } => binding.asset_root.join(&binding.path),
+            Self::Scene { source, .. } => feathrise_editor_core::workspace_asset_root().join(&source.path),
+        }
+    }
+
     pub fn same_target(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Asset { binding: a, .. }, Self::Asset { binding: b, .. }) =>

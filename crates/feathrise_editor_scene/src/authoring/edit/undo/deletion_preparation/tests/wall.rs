@@ -17,7 +17,7 @@ fn wall_app(base: usize, count: usize) -> (App, Vec<ScenePlacementRecord>) {
     let draft = session.draft.as_mut().unwrap();
     draft.placements.placements = records.clone();
     draft.placement_water_surface_count = 1;
-    session.undo = vec![EditorCommand::CourtyardBatch(change.into())];
+    session.undo = vec![EditorCommand::CourtyardBatch(change.into())].into();
     drop(session);
     (app, records)
 }

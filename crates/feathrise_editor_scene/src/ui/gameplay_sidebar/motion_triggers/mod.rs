@@ -10,7 +10,10 @@ use crate::{
     },
     resources::SceneEditorState,
     types::EditorTool,
-    ui::sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState},
+    ui::{
+        file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations},
+        sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState},
+    },
     viewport::{
         SceneEditorBrushGizmos, plane_pointer::PlanePointer as Pointer,
         modes::{ViewportMode, ViewportModeState},
@@ -189,10 +192,10 @@ fn change(
     session: &mut EditorAuthoringSession,
     editor: &mut SceneEditorState,
     retirement: &mut AuthoringRetirement,
+    files: Option<&FileWriteReservations>,
     target: &Binding,
     index: usize,
-    before: Option<MotionRegion>,
-    after: Option<MotionRegion>,
+    (before, after): (Option<MotionRegion>, Option<MotionRegion>),
 ) {
     if before == after || session.saving || session.revision != target.revision {
         return;
@@ -204,6 +207,11 @@ fn change(
     else {
         return;
     };
+    // 所有触发区写入都落到主 GLB，和时间轴共用同一来源的 Blender 租约。
+    if files.is_some_and(|files| files.blocks_main_scene(draft)) {
+        editor.status = BLENDER_FILE_BLOCKER.into();
+        return;
+    }
     match draft
         .motion
         .change_region(&target.clip, index, before, after)
@@ -240,13 +248,14 @@ fn input(
     buttons: Query<(&EditorButtonClick, &Action), Changed<EditorButtonClick>>,
     mut numbers: MessageReader<NumericInputCommitted>,
     fields: Query<&Dimension>,
+    files: Option<Res<FileWriteReservations>>,
 ) {
     let active = editor.open
         && !editor.close_requested
         && !editor.save_requested
         && !editor.new_scene_dialog_open
         && !editor.scene_transition_in_progress
-        && editor.scene_switch_confirmation.is_none()
+        && !editor.unsaved_changes_confirmation_open()
         && !session.saving
         && sidebar.tool_page_visible(EditorLeftSidebarTab::Gameplay)
         && pages.page == GameplaySidebarPage::MotionTrigger;
@@ -317,10 +326,10 @@ fn input(
                 &mut session,
                 &mut editor,
                 &mut retirement,
+                files.as_deref(),
                 &target,
                 target.index,
-                existing,
-                Some(after),
+                (existing, Some(after)),
             );
         }
     }
@@ -380,10 +389,10 @@ fn input(
                     &mut session,
                     &mut editor,
                     &mut retirement,
+                    files.as_deref(),
                     &target,
                     target.index,
-                    existing,
-                    None,
+                    (existing, None),
                 );
             }
             Action::Enter | Action::Exit => {
@@ -404,10 +413,10 @@ fn input(
                         &mut session,
                         &mut editor,
                         &mut retirement,
+                        files.as_deref(),
                         &target,
                         target.index,
-                        existing,
-                        Some(after),
+                        (existing, Some(after)),
                     );
                 }
             }
@@ -418,7 +427,7 @@ fn input(
         if let Some(before) = existing
             && let Some(after) = handles::update(&mut tool.drag, before, &pointer, &mouse, mode.pointer_over_controls)
         {
-            change(&mut session, &mut editor, &mut retirement, &target, target.index, Some(before), Some(after));
+            change(&mut session, &mut editor, &mut retirement, files.as_deref(), &target, target.index, (Some(before), Some(after)));
         }
         return;
     }
@@ -448,10 +457,10 @@ fn input(
             &mut session,
             &mut editor,
             &mut retirement,
+            files.as_deref(),
             &target,
             index,
-            if drawing.replace { existing } else { None },
-            Some(area),
+            (if drawing.replace { existing } else { None }, Some(area)),
         );
         tool.region = index;
         tool.drawing = None;
@@ -503,5 +512,54 @@ fn draw(
             Transform::from_translation(area.center).with_scale(area.half_extents * 2.0),
             Color::srgb(0.20, 0.86, 0.85),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authoring::{scene_motion::SceneMotionDocument, test_heightfield_draft};
+    use std::{path::Path, sync::Arc};
+
+    #[test]
+    fn motion_trigger_changes_respect_only_the_main_glb_lease() {
+        let mut draft = test_heightfield_draft(Arc::new(vec![0; 121]));
+        draft.placement_glb_hash = Some("fixture".into());
+        let relative = draft.placements_path();
+        let bytes = feathrise_scene_content::write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
+        draft.motion = SceneMotionDocument::from_glb(Path::new(&relative), bytes, &draft.placements).unwrap();
+        draft.motion.create("触发测试动作").unwrap();
+        let mut target = Binding {
+            scene: draft.scene_id.clone(), clip: draft.motion.active_clip_id().unwrap().to_owned(), index: 0, revision: 0,
+        };
+        let mut session = EditorAuthoringSession { draft: Some(draft), ..default() };
+        let mut editor = SceneEditorState::default();
+        let mut retirement = AuthoringRetirement::default();
+        let mut files = FileWriteReservations::default();
+        let root = feathrise_editor_core::workspace_asset_root();
+        let other_path = root.join("models/other.glb");
+        let other = Arc::new(());
+        files.extend_blender(&other_path, &other).unwrap();
+        let first = MotionRegion {
+            center: Vec3::ZERO, half_extents: Vec3::ONE, enter: MotionRegionAction::Play, exit: MotionRegionAction::Reverse,
+        };
+        let moved = MotionRegion { center: Vec3::X, ..first };
+
+        change(&mut session, &mut editor, &mut retirement, Some(&files), &target, 0, (None, Some(first)));
+        assert_eq!(session.undo.len(), 1, "另一份 GLB 的租约不能阻止当前场景");
+        target.revision = session.revision;
+
+        let main = Arc::new(());
+        files.extend_blender(&root.join(relative), &main).unwrap();
+        change(&mut session, &mut editor, &mut retirement, Some(&files), &target, 0, (Some(first), Some(moved)));
+        assert_eq!(editor.status, BLENDER_FILE_BLOCKER);
+        assert_eq!(session.draft.as_ref().unwrap().motion.clip_regions_at(0), &[first]);
+        assert_eq!((session.revision, session.undo.len()), (target.revision, 1));
+
+        drop(main);
+        assert!(files.blocks_blender(&other_path));
+        change(&mut session, &mut editor, &mut retirement, Some(&files), &target, 0, (Some(first), Some(moved)));
+        assert_eq!(session.draft.as_ref().unwrap().motion.clip_regions_at(0), &[moved]);
+        assert_eq!(session.undo.len(), 2, "原会话结束后同一入口恢复写入与历史");
     }
 }

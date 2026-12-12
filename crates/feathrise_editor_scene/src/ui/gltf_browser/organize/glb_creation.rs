@@ -9,7 +9,7 @@ use crate::{
     },
     resources::SceneEditorState,
     ui::{
-        file_manager::{FileManagerState, PickedSceneGlb},
+        file_manager::{BLENDER_FILE_BLOCKER, FileManagerState, FileWriteReservations, PickedSceneGlb},
         scene_context_menu::{SceneContextMenuState, SceneMenuAction, SceneObjectRequest, SceneObjectTarget},
     },
     workbench::WorkbenchModel,
@@ -114,6 +114,7 @@ pub(super) fn advance(
     mut picker: Local<Option<Picker>>,
     mut picked: MessageReader<PickedSceneGlb>,
     host: Option<Res<WorkbenchModel>>,
+    writes: Option<Res<FileWriteReservations>>,
 ) {
     let context = files.service_context();
     let draft = session.draft.as_ref().filter(|draft| {
@@ -144,12 +145,14 @@ pub(super) fn advance(
     let choice = picked.read().filter(|choice|
         picker.as_ref().is_some_and(|current| current.window == choice.window)).last();
     let Some(draft) = draft else { return; };
+    let placements_locked = writes.as_ref().is_some_and(|writes| writes.blocks_main_scene(draft));
     // 菜单请求只发布一帧。同场景继续使用共享队列，不等待前一份回执。
     if let Some(request) = menu.ready.as_ref().filter(|request| {
         matches!(request.action, SceneMenuAction::NewEmptyGlb | SceneMenuAction::ChooseExistingGlb)
             && request.target.allows(request.action)
             && request.target.current(&editor, &session)
     }) {
+        if placements_locked { editor.status = BLENDER_FILE_BLOCKER.into(); return; }
         if request.action == SceneMenuAction::ChooseExistingGlb {
             let root = host.as_ref().map_or_else(|| Some(feathrise_editor_core::workspace_asset_root()), |host| host.asset_root.clone());
             if let Some(window) = root.and_then(|root| files.open_glb_picker(root)) {
@@ -178,10 +181,11 @@ pub(super) fn advance(
         } else {
             let handle = assets.load(GltfAssetLabel::Scene(0).from_asset(choice.path.clone()));
             picker.selection = Some((choice.path.clone(), handle));
-            editor.status = "正在读取所选 GLB".into();
+            editor.status = if placements_locked { BLENDER_FILE_BLOCKER } else { "正在读取所选 GLB" }.into();
         }
     }
-    if session.saving || editor.save_requested || editor.scene_switch_confirmation.is_some() || menu.has_pending_interaction() { return; }
+    // 文件创建或加载期间也可能启动 Blender。保留结果，等主 GLB 归还写入权后再核对原目标并加入摆放。
+    if placements_locked || session.saving || editor.save_requested || editor.unsaved_changes_confirmation_open() || menu.has_pending_interaction() { return; }
     if let Some(picker) = picker.as_mut() {
         if let Some((path, handle)) = &picker.selection {
             match assets.get_load_states(handle.id()) {
@@ -259,8 +263,7 @@ fn adopt(
     let preview = spawn_placement_preview(commands, assets, &placement.destination.scene, &record);
     session.draft.as_mut().expect("已核对的场景草稿").placements.placements.push(record.clone());
     session.placement_previews.insert(id.clone(), preview);
-    let mut retired = std::mem::take(&mut session.redo);
-    session.push_bounded_history_retiring(EditorCommand::PlacementAdded(record), &mut retired);
+    let retired = session.push_history_branch(EditorCommand::PlacementAdded(record));
     retirement.push(retired);
     session.mark_placement_structure_changed(editor);
     browser.reveal_created(super::super::entries::CreatedItem::Placement(id), placement.destination.group.as_deref(),
@@ -270,8 +273,10 @@ fn adopt(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget};
-    use feathrise_editor_project_browser_model::file_operations::{FileOperationBackend, FileOperationSnapshot};
+    use crate::ui::{file_manager::reserve_blender, scene_context_menu::{SceneObjectKey, SceneObjectTarget}};
+    use feathrise_editor_project_browser_model::file_operations::{
+        FileOperationBackend, FileOperationChange, FileOperationKind, FileOperationReceipt, FileOperationSnapshot,
+    };
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
@@ -298,15 +303,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn accepts_another_creation_while_the_first_file_is_still_pending() {
-        let mut draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
-        Arc::make_mut(&mut draft.object_folders).insert("文件夹".into());
+    fn with_draft(draft: EditorSceneDraft, backend: Arc<HeldCreations>) -> App {
         let scene_id = draft.scene_id.clone();
-        let backend = Arc::new(HeldCreations::default());
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .insert_resource(FileOperationService(backend.clone()))
+            .init_asset::<WorldAsset>()
+            .insert_resource(FileOperationService(backend))
             .init_resource::<FileManagerState>()
             .init_resource::<SceneContextMenuState>()
             .add_message::<PickedSceneGlb>()
@@ -315,7 +317,16 @@ mod tests {
             .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(scene_id.clone()), ..default() })
             .insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() })
             .add_systems(Update, advance);
+        app
+    }
 
+    #[test]
+    fn accepts_another_creation_while_the_first_file_is_still_pending() {
+        let mut draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
+        Arc::make_mut(&mut draft.object_folders).insert("文件夹".into());
+        let scene_id = draft.scene_id.clone();
+        let backend = Arc::new(HeldCreations::default());
+        let mut app = with_draft(draft, backend.clone());
         let revision = app.world().resource::<EditorAuthoringSession>().revision;
         // 每次确认只发布一帧；第一次仍在等待回执时，第二次也须交给文件服务。
         for (name, key, target_name) in [
@@ -338,5 +349,56 @@ mod tests {
         app.world_mut().resource_mut::<SceneEditorState>().close_requested = true;
         app.update();
         assert_eq!(backend.cancelled.lock().unwrap().as_slice(), [1, 2]);
+    }
+
+    #[test]
+    fn blender_locked_main_glb_waits_for_release_before_adopting_a_file_receipt() {
+        let mut draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
+        draft.placement_glb_hash = Some("fixture".into());
+        let root = feathrise_editor_core::workspace_asset_root();
+        let main = root.join(draft.placements_path());
+        let relative = format!("{}/models/模型.glb", draft.folder.trim_end_matches('/'));
+        let scene_id = draft.scene_id.clone();
+        let backend = Arc::new(HeldCreations::default());
+        let mut app = with_draft(draft, backend.clone());
+        let revision = app.world().resource::<EditorAuthoringSession>().revision;
+        let request = |app: &mut App, action| {
+            app.world_mut().resource_mut::<SceneContextMenuState>().ready = Some(SceneObjectRequest {
+                target: SceneObjectTarget { scene_id: scene_id.clone(), revision,
+                    key: SceneObjectKey::PlacementTreeRoot, name: String::new(), hidden: false, locked: false, copyable: false },
+                action, name: "模型".into(),
+            });
+            app.update();
+        };
+        let lock = reserve_blender(app.world_mut(), &main).unwrap();
+        for action in [SceneMenuAction::NewEmptyGlb, SceneMenuAction::ChooseExistingGlb] {
+            request(&mut app, action);
+            assert_eq!(app.world().resource::<SceneEditorState>().status, BLENDER_FILE_BLOCKER);
+        }
+        assert!(backend.names.lock().unwrap().is_empty());
+        assert!(app.world().resource::<FileManagerState>().windows.is_empty());
+        drop(lock);
+
+        let _other = reserve_blender(app.world_mut(), &root.join("other.glb")).unwrap();
+        request(&mut app, SceneMenuAction::NewEmptyGlb);
+        assert_eq!(backend.names.lock().unwrap().as_slice(), ["模型.glb"]);
+        app.world_mut().resource_mut::<SceneContextMenuState>().ready = None;
+        let lock = reserve_blender(app.world_mut(), &main).unwrap();
+        let mut files = app.world_mut().resource_mut::<FileManagerState>();
+        let mut receipt = FileOperationReceipt::new(1, files.service_context(), FileOperationKind::CreateFile);
+        receipt.completed.push(FileOperationChange { source: None, destination: Some(root.join(&relative)), source_retained: false });
+        files.set_snapshot_for_tests(FileOperationSnapshot { completed: vec![Arc::new(receipt)], ..default() });
+        app.update();
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+        // 回执离开文件窗快照也必须由已有任务持有，解锁后只采用一次。
+        app.world_mut().resource_mut::<FileManagerState>().set_snapshot_for_tests(FileOperationSnapshot::default());
+        drop(lock);
+        app.update();
+        app.update();
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert_eq!(session.undo.len(), 1);
+        let placements = &session.draft.as_ref().unwrap().placements.placements;
+        assert_eq!(placements.len(), 1);
+        assert_eq!(placements[0].asset_path, relative);
     }
 }

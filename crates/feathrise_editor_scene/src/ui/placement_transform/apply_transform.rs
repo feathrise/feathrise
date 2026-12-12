@@ -76,6 +76,7 @@ enum Pending {
 
 #[derive(SystemParam)]
 pub(crate) struct ApplyGuards<'w> {
+    files: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
     browser: Res<'w, EditorGltfBrowserState>,
     transforms: Res<'w, PlacementTransformInputState>,
     numeric_mouse: Res<'w, SceneEditorNumericScrubMouseGuard>,
@@ -96,6 +97,7 @@ impl ApplyGuards<'_> {
             || editor.close_requested
             || editor.new_scene_dialog_open
             || session.saving
+            || self.files.as_ref().is_some_and(|files| files.blocks_scene_placements(session))
             || session.model_vegetation_busy
             || session.vegetation_cross_busy
             || self.batch.busy()

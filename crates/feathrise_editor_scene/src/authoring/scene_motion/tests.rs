@@ -7,6 +7,37 @@ use feathrise_scene_content::write_scene_placements_glb;
 const PATH: &str = "scenes/TEST/scene.glb";
 
 #[test]
+fn motion_save_snapshots_share_input_and_publish_independently_editable_clips() {
+    let path = Path::new(PATH);
+    let (placements, bytes) = scene();
+    let mut motion = SceneMotionDocument::from_glb(path, bytes.clone(), &placements).unwrap();
+    motion.create("保留片段").unwrap();
+    let first = motion.active_clip_id().unwrap().to_owned();
+    motion.create("改名片段").unwrap();
+    let second = motion.active_clip_id().unwrap().to_owned();
+    let frozen = motion.clone();
+    let first_name = motion.clip_name_for(&first).unwrap().as_ptr();
+    assert_eq!(first_name, frozen.clip_name_for(&first).unwrap().as_ptr(), "保存启动只共享原片段表");
+
+    let (saved, encoded) = frozen.encode_glb(path, bytes, &placements, false).unwrap();
+    assert_ne!(first_name, encoded.clip_name_for(&first).unwrap().as_ptr());
+    let mut refreshed = encoded.refresh_file(path, &saved, &placements).unwrap();
+    let refreshed_name = refreshed.clip_name_for(&first).unwrap().as_ptr();
+    assert_ne!(refreshed_name, encoded.clip_name_for(&first).unwrap().as_ptr());
+    refreshed.rename(&second, "保存后改名").unwrap();
+    assert_eq!(refreshed_name, refreshed.clip_name_for(&first).unwrap().as_ptr(), "旧回执仍存活时改名也无需复制其它片段");
+    assert_eq!(encoded.clip_name_for(&second), Some("改名片段"));
+    assert_eq!(frozen.clip_name_for(&second), Some("改名片段"));
+
+    let added = refreshed.create("撤销重做片段").unwrap();
+    refreshed.apply_clip_history(&added, true).unwrap();
+    assert_eq!(refreshed.tree_clip_count(), 2);
+    refreshed.apply_clip_history(&added, false).unwrap();
+    assert_eq!(refreshed.tree_clip_count(), 3);
+    assert_eq!(refreshed.clip_name_for(&second), Some("保存后改名"));
+}
+
+#[test]
 fn material_clip_round_trips_without_and_with_standard_channels() {
     use feathrise_scene_content::{SCENE_MOTION_MATERIAL_TRACKS_EXTRA, ScenePlacementAssetTarget};
 

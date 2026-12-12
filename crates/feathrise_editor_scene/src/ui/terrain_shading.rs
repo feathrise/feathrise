@@ -228,7 +228,7 @@ pub(crate) fn terrain_shading_controls() -> impl Scene {
 fn preview_controls_open(editor: &SceneEditorState, sidebar: &SceneEditorSidebarState, session: &TerrainShadingSession, host: &PreviewHost) -> bool {
     editor.open && !editor.close_requested && !editor.new_scene_dialog_open
         && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
-        && editor.scene_switch_confirmation.is_none()
+        && !editor.unsaved_changes_confirmation_open()
         && sidebar.scene_config_page() == Some(SceneConfigPage::Preview)
         && if host.glb().is_some() { host.glb_ready() } else {
             host.scene_active() && session.scene_id.is_some() && session.scene_id == editor.selected_scene_id

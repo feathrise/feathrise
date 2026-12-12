@@ -184,8 +184,8 @@ pub struct EditorAuthoringSession {
     pub scene_objects_revision: u64,
     /// 只在传送点增删、目标修改或草稿换代时递增，双列表稳定帧不扫描完整传送图。
     pub portal_revision: u64,
-    pub undo: Vec<EditorCommand>,
-    pub redo: Vec<EditorCommand>,
+    pub undo: super::HistoryStack,
+    pub redo: super::HistoryStack,
     pub placement_previews: BTreeMap<String, Entity>,
     pub(crate) placement_deletions: super::placement_deletion::PlacementDeletionIntents,
     pub portal_previews: BTreeMap<String, Entity>,
@@ -262,21 +262,28 @@ impl EditorAuthoringSession {
     }
 
     /// 重做保留后续重做链，同时仍按同一水域预算调整线性历史前缀。
-    pub fn push_redone_bounded_water_history(&mut self, command: EditorCommand) {
+    pub fn push_redone_bounded_water_history(&mut self, command: impl Into<Arc<EditorCommand>>) {
         let previous_len = self.undo.len();
         super::commands::push_redone_bounded_water_history(&mut self.undo, command);
         self.adjust_history_scope_after_append(previous_len);
     }
 
     /// 整组历史裁剪只转移旧命令所有权，大量元数据随管理事务退役槽后台析构。
-    pub(crate) fn push_bounded_history_retiring(&mut self, command: EditorCommand, retired: &mut Vec<EditorCommand>) {
+    pub(crate) fn push_bounded_history_retiring(&mut self, command: impl Into<Arc<EditorCommand>>, retired: &mut Vec<Arc<EditorCommand>>) {
         let previous_len = self.undo.len();
         super::commands::push_bounded_history_retiring(&mut self.undo, command, retired);
         self.adjust_history_scope_after_append(previous_len);
     }
 
+    /// 新操作终止旧重做分支，两个栈的退役内容一并交后台释放。
+    pub(crate) fn push_history_branch(&mut self, command: EditorCommand) -> super::RetiredHistory {
+        let mut retired = super::RetiredHistory { redo: std::mem::take(&mut self.redo), pruned: Vec::new() };
+        self.push_bounded_history_retiring(command, &mut retired.pruned);
+        retired
+    }
+
     /// 弹出撤销记录立即缩短已核对前缀，保护同帧从撤销状态起笔的新历史分支。
-    pub fn pop_undo(&mut self) -> Option<EditorCommand> {
+    pub fn pop_undo(&mut self) -> Option<Arc<EditorCommand>> {
         let command = self.undo.pop();
         if let Some(draft) = self.draft.as_mut() {
             draft.terrain_documents.scoped_through =
@@ -360,7 +367,7 @@ impl EditorAuthoringSession {
             || self
                 .undo
                 .iter()
-                .chain(&self.redo)
+                .chain(self.redo.iter())
                 .any(|command| !command.is_global_environment())
     }
 
@@ -403,7 +410,7 @@ impl EditorAuthoringSession {
             || self
                 .undo
                 .iter()
-                .chain(&self.redo)
+                .chain(self.redo.iter())
                 .any(|command| !command.is_global_environment() && !command.is_sparse_terrain())
     }
 }

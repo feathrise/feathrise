@@ -855,7 +855,7 @@ fn real_clipmap_xyz_rotation_preserves_source_and_records_complete_undo_redo() {
         before.apply(&mut restored);
     }
     assert_eq!(restored.terrains, initial.terrains);
-    for command in &session.undo {
+    for command in session.undo.iter() {
         let crate::authoring::EditorCommand::TerrainObjectsChanged { after, .. } = command else { unreachable!(); };
         after.apply(&mut restored);
     }

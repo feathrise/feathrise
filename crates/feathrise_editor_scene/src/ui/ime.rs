@@ -22,7 +22,7 @@ pub(crate) fn sync_scene_editor_ime(
         return;
     } // 主菜单仍由已验证姓名框控制。
     let enabled = !editor.close_requested
-        && editor.scene_switch_confirmation.is_none() // 三选一切换场景模态不接受文本；背后表单不能继续拥有中文候选窗口。
+        && !editor.unsaved_changes_confirmation_open() // 未保存确认不接受文本；背后表单不能继续拥有中文候选窗口。
         && numeric.entity.is_none()
         && focus.get().is_some_and(|entity| inputs.contains(entity)); // 真实焦点拥有原生候选窗口。
     super::actions::set_ime_enabled(&mut windows, enabled); // 不再依赖遗留预编辑字符串。

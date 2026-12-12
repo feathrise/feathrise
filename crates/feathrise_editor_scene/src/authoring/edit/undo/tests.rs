@@ -225,7 +225,7 @@ fn terrain_patch_redo_delete_rejects_invalid_source_without_mutating_author_or_h
             session.undo.clear();
             session.redo = vec![EditorCommand::PlacementRemoved {
                 index: 0, record: patch.clone(), had_author_preview: false,
-            }];
+            }].into();
             expected_revision = session.revision;
             expected_structure = session.placement_structure_revision;
         }

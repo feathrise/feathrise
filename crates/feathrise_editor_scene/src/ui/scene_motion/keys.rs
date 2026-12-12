@@ -221,6 +221,7 @@ pub(super) fn start(state: &mut Workbench, session: &EditorAuthoringSession, op:
 pub(super) fn finish(
     context: super::Context, mut state: ResMut<Workbench>, mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>, mut retirement: ResMut<AuthoringRetirement>,
+    files: Option<Res<crate::ui::file_manager::FileWriteReservations>>,
 ) {
     let Some(active) = state.pending_keys.as_mut() else { return; };
     if let Some(targets) = active.paste_targets.as_mut() {
@@ -254,6 +255,11 @@ pub(super) fn finish(
             editor.status = "已复制所选关键帧".into();
         }
         Ok(Outcome::Edited { after, selected }) => {
+            if files.as_ref().zip(session.draft.as_ref()).is_some_and(|(files, draft)| files.blocks_main_scene(draft)) {
+                retirement.push((work.before, after, selected));
+                editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into();
+                return; // 后台候选发起后若主 GLB 归于 Blender，当前动画仍保留原整笔结果。
+            }
             let motion = &mut session.draft.as_mut().unwrap().motion;
             let changed = !Arc::ptr_eq(&work.before, &after);
             if changed && let Err(reason) = motion.replace_tracks(&work.clip, &work.before, &after) {

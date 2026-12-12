@@ -37,7 +37,7 @@ impl AudioContext<'_, '_> {
             || self.editor.close_requested
             || self.editor.new_scene_dialog_open
             || self.editor.pending_scene_transition.is_some()
-            || self.editor.scene_switch_confirmation.is_some()
+            || self.editor.unsaved_changes_confirmation_open()
             || !matches!(preview.content, AssetPreviewContent::Audio { .. })
             || self.settings.as_ref().is_some_and(|state| state.open)
             || self

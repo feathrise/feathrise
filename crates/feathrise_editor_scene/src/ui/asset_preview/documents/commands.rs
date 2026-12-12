@@ -155,9 +155,11 @@ fn glb_status<'a>(
         (pending_save || session.structure_action(&PendingAction::Save), session.structure_action(&PendingAction::Undo),
             session.structure_action(&PendingAction::Redo))
     } else { (pending_save, false, false) };
-    if !author && !(dirty || undo || redo) { return None; }
-    let busy = animation.busy() || documents.file_writes.blocks(source);
-    let blocked = if busy { Some("GLB 文件操作尚未完成") }
+    let file_blocker = documents.file_writes.write_blocker(source);
+    if !author && !(dirty || undo || redo) && file_blocker.is_none() { return None; }
+    let busy = animation.busy() || file_blocker.is_some();
+    let blocked = if let Some(reason) = file_blocker { Some(reason) }
+        else if busy { Some("GLB 文件操作尚未完成") }
         else if animation.owns_mouse() { Some("请先结束当前动画操作") }
         else if !author && pose { Some("请先插入或还原当前临时姿势") }
         else if !author && session.source_changed { Some("GLB 源文件已变化，请先处理磁盘更新") }

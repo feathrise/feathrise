@@ -163,6 +163,7 @@ pub(super) fn drive(
         .and_then(|work| check_ready(&mut work.task));
     if let Some(completed) = completed {
         let work = state.work.take().unwrap();
+        state.composition_output = None; // 后台真正归还工作槽后，所选另存的目标才能交给其他作者。
         let moved_during_read = std::mem::take(&mut state.moved_during_read);
         let geometry_work = state.mesh_geometry_work.take();
         let composition_current = state.composition_ticket.take().is_some();
@@ -583,6 +584,7 @@ pub(super) fn drive(
                     state.project_save_receipt = Some((work.path.clone(), result.as_ref().map(|_| ()).map_err(Clone::clone)));
                     match result {
                     Ok(document) => {
+                        let request = state.save_request_id;
                         let current = state.sessions.get_mut(&work.path);
                         let Some((session, before)) = current.zip(saved_before)
                             .filter(|(session, before)| session.pose.is_none() && before.matches(session))
@@ -609,6 +611,7 @@ pub(super) fn drive(
                         session.saved_cursor = Some(before.cursor);
                         session.source_changed = stale_source;
                         session.external_change_confirmed = false;
+                        session.record_disk_save(request);
                         // 写入、重读和外链均由保存事务验证，并且视图交接只能采用同一份原草稿。
                         state.saved_document_transition = transition;
                         debug_assert!(state.retired.is_none());
@@ -820,6 +823,12 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
     // 任务采用前再核对当前权限。活动 GLB 退出编辑后，顶栏仍能保存已提交的草稿。
     let source = model.as_ref().map(|(path, _)| path.as_path()).or_else(|| state.author_path());
     let Some(path) = source.map(std::path::Path::to_path_buf) else { return; };
+    if state.source_write_reserved(&path) && !matches!(&action,
+        PendingAction::Reload | PendingAction::Command(super::editing::Command::Copy { .. }))
+    {
+        state.status = "此 GLB 正在 Blender 中编辑".into();
+        return;
+    }
     let Some(session) = state.sessions.get(&path) else { return; };
     let conflict_save = matches!(&action, PendingAction::Save)
         && session.source_changed && session.external_change_confirmed;
@@ -1033,6 +1042,7 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
 /// 单个源GLB的唯一保存启动分支；原动画按钮与工程保存全部共同使用。
 pub(super) fn launch_save(state: &mut AnimationEditorState, path: &std::path::Path,
     project: Option<&feathrise_editor_animation_model::host::AnimationProjectIdentity>) -> Result<(), String> {
+    if state.source_write_reserved(path) { return Err("此 GLB 正在 Blender 中编辑".into()); }
     if state.busy() { return Err("动画任务尚未完成，请等待后再保存".into()); }
     let session = state.sessions.get(path).ok_or("动画源会话已变化")?;
     if session.pose.is_some() { return Err("请先插入或重置未提交姿态，再保存动画".into()); }
@@ -1044,9 +1054,7 @@ pub(super) fn launch_save(state: &mut AnimationEditorState, path: &std::path::Pa
     let source = path.clone();
     let origin = project.map(|project| project.origin(&path).ok_or("GLB 保存目标不属于当前工程资产目录"))
         .transpose()?;
-    state.project_save_receipt = None;
-    state.pending_saved_document = Some(AnimationDocumentVersion::capture(session));
-    state.saved_document_transition = None;
+    state.begin_document_save(AnimationDocumentVersion::capture(session));
     state.status = if snapshot.has_material_draft() || snapshot.has_structure_draft() { "正在校验磁盘版本并保存 GLB" }
         else { "正在后台校验磁盘版本并保存动画" }.to_owned();
     state.work = Some(Work {

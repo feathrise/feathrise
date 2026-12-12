@@ -18,6 +18,7 @@ use crate::{
     types::EditorTool,
     ui::{
         building_sidebar::BuildingSidebarPage,
+        file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations},
         sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState},
     },
     viewport::{
@@ -164,12 +165,13 @@ fn input(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut gizmos: Gizmos<SceneEditorBrushGizmos>,
+    files: Option<Res<FileWriteReservations>>,
 ) {
     let visible = editor.open
         && !editor.close_requested
         && !editor.new_scene_dialog_open
         && !editor.scene_transition_in_progress
-        && editor.scene_switch_confirmation.is_none()
+        && !editor.unsaved_changes_confirmation_open()
         && *page == BuildingSidebarPage::Wall
         && side.tool_page_visible(EditorLeftSidebarTab::Building);
     let armed = mode.mode == ViewportMode::Edit && editor.tool == EditorTool::WallLine;
@@ -253,6 +255,9 @@ fn input(
             Cancel => {
                 tool.clear_route();
                 "已取消围墙预览".into()
+            }
+            Confirm if files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) => {
+                BLENDER_FILE_BLOCKER.into() // 预览路线可保留，只有确认铺设会改写主 GLB。
             }
             Confirm if tool.owner.is_some() && tool.plan.count > 0 => {
                 match submit(

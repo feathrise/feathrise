@@ -406,8 +406,11 @@ fn input(
             if edit.is_composing() {
                 return;
             }
-            let name = edit.value().to_string();
             let root = panel.root.clone();
+            let destination = match output::destination(&root, &edit.value().to_string()) {
+                Ok(path) => path,
+                Err(error) => { state.status = error; state.changed(); return; }
+            };
             let spans = selection.document_spans(&path, &doc);
             let overwrite = state
                 .export_overwrite
@@ -417,19 +420,27 @@ fn input(
                         && std::sync::Weak::ptr_eq(source, &Arc::downgrade(&doc))
                 })
                 .map(|(_, path, baseline)| (path, baseline));
+            // 已确认覆盖时，上一笔后台回执还提供了实际磁盘路径，目录别名也不能绕过租约。
+            let target = overwrite.as_ref().map_or(&destination, |(confirmed, _)| confirmed);
+            if state.source_write_reserved(&destination) || state.source_write_reserved(target) {
+                state.status = "目标 GLB 正在 Blender 中编辑".into();
+                state.changed();
+                return;
+            }
             let generation = state
                 .model_generation
                 .as_ref()
                 .filter(|(p, _)| p == &path)
                 .map(|(_, g)| *g);
             state.selection_written = false;
+            state.composition_output = Some(target.to_owned());
             let ticket = Arc::downgrade(state.composition_ticket.insert(Arc::new(())));
             state.work = Some(Work {
                 path,
                 generation,
                 saving: true,
                 task: IoTaskPool::get().spawn(async move {
-                    TaskResult::Exported(export(&root, &name, doc, spans, overwrite, ticket))
+                    TaskResult::Exported(export(&root, &destination, doc, spans, overwrite, ticket))
                 }),
             });
             panel.exporting = true;

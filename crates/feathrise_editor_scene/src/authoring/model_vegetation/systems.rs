@@ -285,7 +285,7 @@ fn finish(
             .as_ref()
             .is_some_and(|draft| draft.scene_id == stroke.source.scene)
     {
-        session.push_bounded_water_history(EditorCommand::RootWater(Box::new(
+        session.push_bounded_water_history(EditorCommand::RootWater(std::sync::Arc::new(
             EditorCommand::ModelVegetationChanged {
                 index: stroke.data_index,
                 object_id: stroke.source.id,

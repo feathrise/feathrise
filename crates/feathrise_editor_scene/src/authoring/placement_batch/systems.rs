@@ -87,12 +87,15 @@ fn current_failure(
     editor: &SceneEditorState,
     session: &EditorAuthoringSession,
     env: &BatchEnvironment,
+    writes_placements: bool,
 ) -> Option<&'static str> {
     [
         (editor.open && !editor.close_requested, "编辑器已关闭或请求关闭"),
         (!editor.new_scene_dialog_open, "场景弹框已打开"),
         (!editor.scene_transition_in_progress && editor.pending_scene_transition.is_none(), "场景正在切换"),
         (!session.saving, "场景已开始保存"),
+        (!writes_placements || !env.file_writes.as_ref().is_some_and(|files| files.blocks_scene_placements(session)),
+            crate::ui::file_manager::BLENDER_FILE_BLOCKER),
         (!session.model_vegetation_busy, "模型植被作者任务正在处理"),
         (editor.selected_scene_id.as_ref() == Some(&identity.scene_id)
             && session.draft.as_ref().is_some_and(|draft| draft.scene_id == identity.scene_id), "作者场景已变化"),
@@ -217,12 +220,12 @@ pub(crate) fn handle_placement_batch(
         env.commands.entity(entity).try_despawn();
     }
     let invalid = state.capture.as_ref().and_then(|capture| {
-        current_failure(&capture.identity, &editor, &session, &env)
+        current_failure(&capture.identity, &editor, &session, &env, capture.action != PlacementBatchAction::Copy)
             .or_else(|| capture.selection_revision.is_some_and(|revision| revision != selection.revision)
                 .then_some("对象选集已变化"))
             .or_else(|| (capture.selected_id != context.browser.selected_placement_id).then_some("当前对象选择已变化"))
     }).or_else(|| state.paste.as_ref().and_then(|paste| {
-        current_failure(&paste.identity, &editor, &session, &env)
+        current_failure(&paste.identity, &editor, &session, &env, true)
             .or_else(|| paste.building_revision.is_some_and(|revision| {
                 env.registry
                     .as_ref()
@@ -245,7 +248,7 @@ pub(crate) fn handle_placement_batch(
         let job = state.job.take().unwrap();
         if !matches!(output, BatchOutput::Retired) {
             let rejected = (job.ticket != state.ticket).then_some("任务票据已变化")
-                .or_else(|| current_failure(&job.identity, &editor, &session, &env))
+                .or_else(|| current_failure(&job.identity, &editor, &session, &env, !matches!(output, BatchOutput::Captured(_, false))))
                 .or_else(|| job.selection.as_ref().is_some_and(|(revision, id)| {
                     revision.is_some_and(|revision| revision != selection.revision)
                         || *id != context.browser.selected_placement_id
@@ -299,8 +302,8 @@ pub(crate) fn handle_placement_batch(
             && let Some((_, record)) = capture.records.first()
         {
             let path = crate::authoring::workspace_asset_root().join(&record.asset_path);
-            if env.file_writes.as_ref().is_some_and(|writes| writes.blocks(&path)) {
-                error = Some("源 GLB 正在被文件操作使用，请等待操作完成".into());
+            if let Some(reason) = env.file_writes.as_ref().and_then(|writes| writes.write_blocker(&path)) {
+                error = Some(reason.into());
             } else {
                 let sources = vec![path].into();
                 match env.external_file_authors.advance_blocker(&mut state.file_check, &sources) {
@@ -412,6 +415,10 @@ pub(crate) fn handle_placement_batch(
     let Some(action) = action else {
         return;
     };
+    if action != PlacementBatchAction::Copy && env.file_writes.as_ref().is_some_and(|writes| writes.blocks_scene_placements(&session)) {
+        editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into();
+        return;
+    }
     consume_edges(&mut keyboard);
     editor.suppress_world_pick_this_frame = true;
     if action == PlacementBatchAction::Paste {
@@ -517,6 +524,13 @@ fn accept_output(
             cancel(state, env);
         }
         BatchOutput::Deleted(Ok((history, updates, prepared))) => {
+            // 读取源摘要期间也可发生交接；先核对实际待删除路径，再动摆放、删除票据与历史。
+            if let Some(reason) = history.glb_delete.as_ref().and_then(|deletion| env.file_writes.as_ref()?
+                .write_blocker(&feathrise_editor_core::workspace_asset_root().join(deletion.relative()))) {
+                editor.status = reason.into();
+                retire(state, BatchIdentity::from_session(session, content(env, session)).unwrap(), (history, updates, prepared));
+                return;
+            }
             if !prepared.matches(&session.placement_deletions) {
                 editor.status = "删除票据已换代，整批删除未应用".into();
                 retire(state, BatchIdentity::from_session(session, content(env, session)).unwrap(),

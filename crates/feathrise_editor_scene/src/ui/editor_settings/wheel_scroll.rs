@@ -79,7 +79,7 @@ fn editable(
         && modal.open
         && !modal.shortcuts
         && !editor.scene_transition_in_progress
-        && editor.scene_switch_confirmation.is_none()
+        && !editor.unsaved_changes_confirmation_open()
         && access.is_none_or(|access| access.editable)
 }
 

@@ -375,6 +375,16 @@ fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(),
         if follow { editor.name = format!("验收定位对象 {index}"); }
         placements.placements.push(member);
     }
+    if super::scene_tree_validation_mode().as_deref() == Some("mesh-blender") {
+        // 字节相同、路径不同，验收 Blender 持有的是文件而非内容摘要。
+        let mut peer = source.clone();
+        peer.id = "scene-tree-blender-peer".into();
+        peer.asset_path = "scene/blender-peer.glb".into();
+        peer.translation = [13.0, 2.0, 12.0];
+        std::sync::Arc::make_mut(&mut peer.editor).name = "Blender 验收独立模型".into();
+        write_new(&assets.join(&peer.asset_path), &read_small(&assets.join(&source.asset_path))?)?;
+        placements.placements.push(peer);
+    }
     write_sample_scene_glb(assets, &placements, None)?;
     if source_coordinates {
         // 在本轮夹具预置一个空文件夹，整夹归类和落盘随后由原窗口完成。

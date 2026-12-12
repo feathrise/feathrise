@@ -1,7 +1,7 @@
 //! 场景中的源 GLB 走公共网格工作台；验收实际表面、历史和同源实例。
 
 use super::{
-    ASSET_PATH, GROUP, MAIN_ASSET_PATH, MAIN_MODEL, MODEL, StartupScreenshot, branch_collapsed,
+    ASSET_PATH, GROUP, MAIN_ASSET_PATH, MAIN_MODEL, MODEL, StartupScreenshot, blender_handoff_only, branch_collapsed,
     check_ready, click_control, dense_mesh_only, folder_row, key, main_mesh_only, move_cursor, pointer_click,
     request_screenshot, row_arrow, row_name, scene_row,
 };
@@ -170,6 +170,11 @@ pub(super) fn begin() -> Step {
     Step::Enter
 }
 
+pub(super) fn begin_blender_draft(world: &mut World) -> Step {
+    world.remove_resource::<Witness>();
+    begin()
+}
+
 fn target() -> (&'static str, &'static str) {
     if main_mesh_only() { (MAIN_MODEL, MAIN_ASSET_PATH) } else { (MODEL, ASSET_PATH) }
 }
@@ -180,7 +185,7 @@ fn other_instance() -> &'static str {
 
 /// 单图元引用先验证实例交接；原双材质专项仍独立覆盖跨图元建模。
 fn single_primitive_fixture() -> bool {
-    main_mesh_only() || dense_mesh_only()
+    main_mesh_only() || dense_mesh_only() || blender_handoff_only()
         || std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh-single")
 }
 
@@ -567,7 +572,7 @@ fn advance_inner(
                     "affected_source_vertices":witness.affected.as_ref(), "before":witness.stage_before,
                     "after":witness.after, "undo_restored":true, "redo_restored":true})
             });
-            if witness.kind < 2 {
+            if witness.kind < 2 && !blender_handoff_only() {
                 witness.kind += 1;
                 Step::Switch
             } else {
@@ -584,6 +589,9 @@ fn advance_inner(
             // 已确认画面应跨退出一直保留，不能先闪回磁盘模型再异步补上草稿。
             if instance_positions(world, target().0).as_ref() != Some(&witness.after) {
                 return Err("退出网格编辑后没有保留已确认的场景源几何".into());
+            }
+            if blender_handoff_only() {
+                return Ok(Some(json!({"before":witness.before,"after":witness.after})));
             }
             request_screenshot(world, "scene-glb-mesh-exit.png")?;
             Step::ExitCapture
@@ -821,7 +829,7 @@ fn chord(world: &mut World, window: Entity, code: KeyCode, character: &str, stat
     }
 }
 
-fn screenshot_done(world: &mut World) -> Result<bool, String> {
+pub(super) fn screenshot_done(world: &mut World) -> Result<bool, String> {
     let Some(result) = world
         .get_resource_mut::<StartupScreenshot>()
         .and_then(|mut capture| check_ready(&mut capture.0))
@@ -833,7 +841,7 @@ fn screenshot_done(world: &mut World) -> Result<bool, String> {
     Ok(true)
 }
 
-fn canvas(world: &mut World) -> Option<(DVec2, RelativeCursorPosition)> {
+pub(super) fn canvas(world: &mut World) -> Option<(DVec2, RelativeCursorPosition)> {
     let (layout, cursor) = world
         .query_filtered::<(&UiGlobalTransform, &RelativeCursorPosition), With<SceneEditorViewport>>(
         )
@@ -842,7 +850,7 @@ fn canvas(world: &mut World) -> Option<(DVec2, RelativeCursorPosition)> {
     Some((layout.translation.as_dvec2(), *cursor))
 }
 
-fn canvas_sampled_cursor(world: &mut World, window: Entity, cursor: DVec2) -> bool {
+pub(super) fn canvas_sampled_cursor(world: &mut World, window: Entity, cursor: DVec2) -> bool {
     // 公共事件会取整至物理像素；同时核对 Bevy UI 用同一位置生成的画布坐标。
     let expected = cursor.round().as_vec2();
     if world.get::<Window>(window).and_then(Window::physical_cursor_position) != Some(expected) {
@@ -880,7 +888,11 @@ fn motion_diagnostic(world: &mut World, window: Entity, witness: &Witness) -> St
         witness.cursor, witness.last_motion_diagnostic)
 }
 
-fn instance_positions(world: &mut World, id: &str) -> Option<Vec<[f32; 3]>> {
+pub(super) fn instance_positions(world: &mut World, id: &str) -> Option<Vec<[f32; 3]>> {
+    instance_positions_at(world, id, target().1)
+}
+
+pub(super) fn instance_positions_at(world: &mut World, id: &str, source: &str) -> Option<Vec<[f32; 3]>> {
     let sampling = world.get_resource::<DenseSampling>()
         .map(|sampling| (sampling.count, sampling.affected.clone()));
     let root = world
@@ -889,12 +901,14 @@ fn instance_positions(world: &mut World, id: &str) -> Option<Vec<[f32; 3]>> {
         .find_map(|(root, instance)| {
             (instance.scene_id().as_str() == "M1-SAMPLE"
                 && instance.id() == id
-                && instance.asset_path() == target().1
+                && instance.asset_path() == source
                 && instance.is_active())
             .then_some(root)
         })?;
     let node = if main_mesh_only() {
         root // 主场景原生节点由直接图元的活动摆放根承载。
+    } else if source != target().1 {
+        root // Blender 重新导出后节点顺序可变。此夹具仍须只有一个可见图元。
     } else {
         world.query::<&Children>().query(world).iter_descendants(root)
             .find(|&entity| world.get::<EmbeddedNodeIndex>(entity).is_some_and(|node| node.0 == 0))?

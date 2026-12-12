@@ -941,7 +941,7 @@ pub(crate) struct TreeInput<'w> {
 
 fn tree_input_allowed(editor: &SceneEditorState, host: Option<&crate::workbench::WorkbenchModel>) -> bool {
     editor.open && !editor.close_requested && !editor.new_scene_dialog_open
-        && editor.scene_switch_confirmation.is_none() && editor.pending_scene_transition.is_none()
+        && !editor.unsaved_changes_confirmation_open() && editor.pending_scene_transition.is_none()
         && host.is_none_or(|host| host.visible && !host.modal && !host.busy)
 }
 

@@ -1,6 +1,7 @@
 //! 统一作者命令的撤销、重做与各领域专用修订推进。
 
 use std::sync::Arc; // R8与GLB地形作者源撤销时按需取得唯一可变所有权。
+use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
 
 use bevy::prelude::*; // ECS资源、资产句柄与预览实体命令。
 use feathrise_scene::{DynamicWaterMeshOverrides, ScenePlacementInstance, ScenePlacementWaterEvidence}; // 摆放水体撤销同步活动根覆盖与非空保存证据，候选与退役根保留原快照。
@@ -96,6 +97,25 @@ fn apply_global_celestial_history(
     Ok(())
 }
 
+fn history_writes_locked_glb(files: &FileWriteReservations, draft: &crate::authoring::EditorSceneDraft,
+    command: &EditorCommand, undoing: bool,
+) -> bool {
+    match command.unscoped() {
+        EditorCommand::SourceGlbsChanged { before, after, .. } => {
+            if files.blender_paths().next().is_none() { return false; }
+            let root = feathrise_editor_core::workspace_asset_root();
+            // 一笔历史可跨两份 GLB。只核对发生变化的源，同版草稿不影响其他文件撤销。
+            let changed = |path: &String| !matches!((before.version(path), after.version(path)),
+                (Some(before), Some(after)) if Arc::ptr_eq(&before.bytes, &after.bytes));
+            before.0.keys().chain(after.0.keys()).any(|path| changed(path) && files.blocks_blender(&root.join(path)))
+        }
+        // 红色删除同时修改摆放并计划删除外部源。重做要重新取得源权限，撤销只撤回删除意图。
+        EditorCommand::CourtyardBatch(change) if !undoing && change.glb_delete.as_ref().is_some_and(|deletion|
+            files.blocks_blender(&feathrise_editor_core::workspace_asset_root().join(deletion.relative()))) => true,
+        _ => command.edits_main_glb() && files.blocks_main_scene(draft),
+    }
+}
+
 /// 消费顶部按钮请求并对当前会话执行撤销或重做。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_undo_redo(
@@ -112,7 +132,8 @@ pub(crate) fn apply_undo_redo(
         Option<ResMut<crate::ui::scene_objects::SceneObjectState>>,
         Option<ResMut<crate::ui::gltf_browser::EditorGltfBrowserState>>,
         Option<Res<crate::ui::scene_motion::Workbench>>,
-        Option<Res<crate::ui::asset_preview::weights::WeightEditor>>), // 外部作者整笔和图层样本事务完成前保持原历史顺序。
+        Option<Res<crate::ui::asset_preview::weights::WeightEditor>>,
+        Option<Res<FileWriteReservations>>), // 外部作者整笔和图层样本事务完成前保持原历史顺序。
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     preview_assets: Res<EditorPreviewAssets>,
@@ -128,7 +149,7 @@ pub(crate) fn apply_undo_redo(
     placement_roots: Query<(Entity, &ScenePlacementInstance)>, // 共享活动门决定唯一可写正式批次，不能依赖分帧清理标记。
     handoff: Res<WaterFileHandoff>, // 保存候选在途时只拒绝网格水PlacementChanged。
 ) {
-    let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects, mut browser, scene_motion, weights) = domain_state;
+    let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects, mut browser, scene_motion, weights, files) = domain_state;
     if (editor.undo_requested || editor.redo_requested) && let Some(scene) = session.draft.as_ref().map(|draft| &draft.scene_id)
         && let Some(weights) = weights.as_deref()
     {
@@ -215,6 +236,11 @@ pub(crate) fn apply_undo_redo(
         editor.status = "当前没有对应的撤销/重做记录".to_owned();
         return;
     };
+    if files.as_deref().zip(session.draft.as_ref()).is_some_and(|(files, draft)| history_writes_locked_glb(files, draft, candidate, undoing)) {
+        if undoing { editor.undo_requested = false; } else { editor.redo_requested = false; }
+        editor.status = BLENDER_FILE_BLOCKER.into();
+        return; // 栈顶和原草稿仍完整，关闭 Blender 后可明确重试该步。
+    }
     if matches!(candidate, EditorCommand::RootWater(_))
         && session.draft.as_ref().is_some_and(|draft| draft.terrain_documents.active.is_some()) {
         let vegetation_pending = session.vegetation_compiled_revision != session.vegetation_revision
@@ -391,11 +417,8 @@ pub(crate) fn apply_undo_redo(
     let Some(command) = command else {
         return; // 顶部命令已在同一独占系统中确认存在；仅作防御性保护。
     };
-    let (terrain_scope, root_water_scope, command) = match command {
-        EditorCommand::TerrainCanvas { id, command } => (Some(id), false, *command),
-        EditorCommand::RootWater(command) => (None, true, *command),
-        command => (None, false, command),
-    };
+    let entry = command;
+    let command = entry.unscoped();
     let mut placement_override_update = None; // 只有PlacementChanged需要在命令采用后重施当前Scene0材质。
     let mut placement_world_update = None; // 变换撤销及已有记录删除/恢复在借用结束后定向同步可见根。
     let mut courtyard_world_updates = None; // 整组成员先原子采用作者数组，修订发布后再排队同步画面。
@@ -1120,12 +1143,10 @@ pub(crate) fn apply_undo_redo(
         if prepared_deletions.is_some() {
             deletion_preparation.retire((prepared_deletions.take(), prepared_wall.take()));
         }
-        let command = if let Some(id) = terrain_scope { EditorCommand::TerrainCanvas { id, command: Box::new(command) } }
-            else if root_water_scope { EditorCommand::RootWater(Box::new(command)) } else { command };
         if undoing {
-            session.undo.push(command); // 目标身份或资源失效时原样恢复栈顶，历史不能因失败静默消失。
+            session.undo.push(entry); // 目标身份或资源失效时原样恢复栈顶，历史不能因失败静默消失。
         } else {
-            session.redo.push(command); // 重做失败同样保留命令，修复外部状态后仍可再次尝试。
+            session.redo.push(entry); // 重做失败同样保留命令，修复外部状态后仍可再次尝试。
         }
         editor.status = format!(
             "{}未执行：{error}；历史记录已保留",
@@ -1284,16 +1305,14 @@ pub(crate) fn apply_undo_redo(
         }
         _ => false,
     };
-    let command = if let Some(id) = terrain_scope { EditorCommand::TerrainCanvas { id, command: Box::new(command) } }
-        else if root_water_scope { EditorCommand::RootWater(Box::new(command)) } else { command };
     if undoing {
-        session.redo.push(command);
+        session.redo.push(entry);
         editor.status = "已撤销上一项作者操作".to_owned();
     } else {
-        if command_uses_bounded_water_history(&command) {
-            session.push_redone_bounded_water_history(command);
+        if command_uses_bounded_water_history(&entry) {
+            session.push_redone_bounded_water_history(entry);
         } else {
-            session.undo.push(command);
+            session.undo.push(entry);
         }
         editor.status = "已重做作者操作".to_owned();
     }

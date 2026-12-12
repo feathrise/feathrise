@@ -20,7 +20,7 @@ pub(super) struct InputGate<'w, 's> {
 impl InputGate<'_, '_> {
     fn available(&self) -> bool {
         self.editor.open && !self.editor.close_requested && !self.editor.new_scene_dialog_open
-            && self.editor.scene_switch_confirmation.is_none() && self.editor.pending_scene_transition.is_none()
+            && !self.editor.unsaved_changes_confirmation_open() && self.editor.pending_scene_transition.is_none()
             && !self.settings.as_ref().is_some_and(|settings| settings.open)
             && !self.host.as_ref().is_some_and(|host| host.modal || host.busy || !host.visible)
             && !self.overlays.as_ref().is_some_and(|overlay| overlay.active)

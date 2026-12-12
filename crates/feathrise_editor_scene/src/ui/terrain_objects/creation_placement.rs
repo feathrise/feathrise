@@ -4,7 +4,8 @@ use super::{creation, resources::TerrainObjectsEditorState, systems, types::{Cre
 use crate::{authoring::{EditorAuthoringSession, terrain_ground::TerrainGroundSnapshot}, components::SceneEditorViewport,
     resources::{SceneEditorState, SceneEditorViewportState, SceneEditorNumericScrubMouseGuard},
     viewport::{placement_move::MoveCamera, modes::{ViewportMode, ViewportModeState}},
-    ui::vegetation_preset_editor::{VegetationPresetEditorState, PresetWorkspaceTab}};
+    ui::{file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations},
+        vegetation_preset_editor::{VegetationPresetEditorState, PresetWorkspaceTab}}};
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task, futures::check_ready}, ui::RelativeCursorPosition};
 use feathrise_scene_content::{SceneId, TerrainId};
 use feathrise_scene::ClipmapGroundHit;
@@ -24,6 +25,13 @@ pub(super) struct ModelCreationContext<'w, 's> {
     assets: Res<'w, AssetServer>,
     preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewState>>,
     browser: Option<ResMut<'w, crate::ui::gltf_browser::EditorGltfBrowserState>>,
+    writes: Option<Res<'w, FileWriteReservations>>,
+}
+
+impl ModelCreationContext<'_, '_> {
+    fn placements_locked(&self, session: &EditorAuthoringSession) -> bool {
+        self.writes.as_ref().is_some_and(|writes| writes.blocks_scene_placements(session))
+    }
 }
 /// 取消只撤销采用权限；仍保留唯一任务槽直到后台真正结清，防止连续取消制造并发。
 /// 主线程只保留Weak分配身份，避免任务结清时在主线程析构过期大快照。
@@ -41,7 +49,7 @@ fn mutation(source: CreationSource) -> Option<Mutation> {
 fn current(intent: &PointPlacement, editor: &SceneEditorState, session: &EditorAuthoringSession,
     state: &TerrainObjectsEditorState) -> bool {
     editor.open && !editor.close_requested && !editor.scene_transition_in_progress && !editor.new_scene_dialog_open
-        && editor.scene_switch_confirmation.is_none() && editor.pending_scene_transition.is_none()
+        && !editor.unsaved_changes_confirmation_open() && editor.pending_scene_transition.is_none()
         && !editor.save_requested && !session.saving && session.revision == intent.revision
         && session.terrain_revision == intent.terrain_revision
         && editor.selected_scene_id.as_ref() == Some(&intent.scene_id)
@@ -85,6 +93,10 @@ pub(super) fn control(
     }
     if !std::mem::take(&mut state.start_requested) { return; }
     if state.point_query.is_some() || !systems::enabled(&editor, &session, &state) { return; }
+    if state.creation_source == CreationSource::ImportedGlb && models.placements_locked(&session) {
+        editor.status = BLENDER_FILE_BLOCKER.into();
+        return;
+    }
     if let Err(error) = creation::validate_selected(&state) { editor.status = error; return; }
     let Some(draft) = session.draft.as_ref() else { return; };
     let map = draft.scene_id.clone();
@@ -161,6 +173,12 @@ pub(super) fn point_place(
         state.placement_mouse_capture = true;
         editor.suppress_world_pick_this_frame = true;
         editor.status = "网格点放上下文已经变化，本次添加已取消".into();
+    }
+    // 点放查询只读地形。若它在 Blender 会话期间完成，主 GLB 归还写入权且原点放身份有效后再采用。
+    if state.point_placement.as_ref().is_some_and(|intent| intent.source == CreationSource::ImportedGlb)
+        && models.placements_locked(&session) {
+        if mouse.just_pressed(MouseButton::Left) { editor.status = BLENDER_FILE_BLOCKER.into(); }
+        return;
     }
     let completion = state.point_query.as_mut().and_then(|query| check_ready(&mut query.task));
     if let Some(result) = completion {

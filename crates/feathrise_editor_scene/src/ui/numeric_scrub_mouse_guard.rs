@@ -91,7 +91,7 @@ pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
             || spatial.3.as_ref().is_some_and(|resize| resize.owns_mouse()) // 表头宽度拖出侧栏后仍持有鼠标，松键不落到场景。
             || spatial.4.as_ref().is_some_and(|studio| studio.modal_open()) // 状态机弹框及关闭释放帧复用同一鼠标所有权门。
             || spatial.5.as_ref().is_some_and(|pointer| pointer.owned_this_frame) // 时间轴拖动取消时即使没有松键边沿，本帧也不能归还鼠标。
-            || editor.as_ref().is_some_and(|editor| editor.scene_switch_confirmation.is_some())
+            || editor.as_ref().is_some_and(|editor| editor.unsaved_changes_confirmation_open())
             || scene_drag.1.as_ref().is_some_and(|drag| drag.owns_mouse())
             || scene_drag.0.as_ref().is_some_and(|drag| drag.blocks_other_mouse()) // 切换场景模态及取消 release 同时阻止并列工作区输入，不只隔离场景笔刷。
             || preview.0.as_ref().is_some_and(|preview| preview.dragging())

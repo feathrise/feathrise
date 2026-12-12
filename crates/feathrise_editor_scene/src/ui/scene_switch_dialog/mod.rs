@@ -1,4 +1,4 @@
-//! 未保存切换场景的选择、保存续接与一次性放弃授权；文件事务仍由作者域负责。
+//! 共用未保存确认的输入与场景保存续接；源数据和文件事务仍由对应作者域负责。
 
 use feathrise_editor_ui::EditorButtonClick;
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
@@ -7,7 +7,7 @@ use bevy::ui::RelativeCursorPosition;
 
 use crate::authoring::{EditorAuthoringSession, GlobalEnvironmentAuthoringState};
 use crate::components::{SceneEditorActionButton, SceneSwitchDialogBody};
-use crate::resources::{SceneBrowserDragState, SceneEditorState};
+use crate::resources::{BlenderChoice, SceneBrowserDragState, SceneEditorState};
 use crate::types::{EditorAction, SceneSwitchConfirmation, SceneSwitchStage};
 
 mod scene;
@@ -53,7 +53,7 @@ pub(crate) fn handle_scene_switch_input(
     buttons: Query<(&EditorButtonClick, &SceneEditorActionButton), Changed<EditorButtonClick>>,
     mut documents: Option<ResMut<crate::ui::scene_documents::SceneDocuments>>,
 ) {
-    if !editor.open || editor.scene_switch_confirmation.is_none() {
+    if !editor.open || !editor.unsaved_changes_confirmation_open() {
         return;
     }
     drag.press = None;
@@ -62,6 +62,29 @@ pub(crate) fn handle_scene_switch_input(
     drag.blocked = true; // 下层作者笔刷及取消后的 release 帧都不能复用这一轮鼠标输入。
     let cancel = keyboard.just_pressed(KeyCode::Escape);
     keyboard.clear(); // 模态期间 Ctrl+S、撤销、删除和 F12 均不能修改背后的草稿。
+    let mut clicked = buttons
+        .iter()
+        .filter(|(interaction, _)| interaction.is_clicked())
+        .map(|(_, button)| button.0);
+    if let Some(prompt) = editor.blender_prompt.as_ref() {
+        if prompt.choice.is_none() {
+            let choice = if cancel {
+                Some(BlenderChoice::Cancel)
+            } else {
+                clicked.find_map(|action| match action {
+                    EditorAction::CancelSceneSwitch => Some(BlenderChoice::Cancel),
+                    EditorAction::SaveAndSwitchScene if !prompt.waiting => Some(BlenderChoice::Save),
+                    EditorAction::DiscardAndSwitchScene if !prompt.waiting => Some(BlenderChoice::Discard),
+                    _ => None,
+                })
+            };
+            if let Some(choice) = choice {
+                // 对话框只记录一次选择；协调器负责检查版本、处理草稿并等待真实结果。
+                editor.blender_prompt.as_mut().unwrap().choice = Some(choice);
+            }
+        }
+        return;
+    }
     if cancel {
         if let Some(documents) = documents.as_mut() {
             documents.close_requested = None;
@@ -71,11 +94,8 @@ pub(crate) fn handle_scene_switch_input(
         cancel_switch(&mut editor);
         return;
     }
-    for (interaction, button) in &buttons {
-        if !interaction.is_clicked() {
-            continue;
-        }
-        if button.0 == EditorAction::CancelSceneSwitch {
+    for action in clicked {
+        if action == EditorAction::CancelSceneSwitch {
             if let Some(documents) = documents.as_mut() {
                 documents.close_requested = None;
                 documents.closing = None;
@@ -85,7 +105,7 @@ pub(crate) fn handle_scene_switch_input(
             return;
         }
         if !matches!(
-            button.0,
+            action,
             EditorAction::SaveAndSwitchScene | EditorAction::DiscardAndSwitchScene
         ) {
             continue;
@@ -118,7 +138,7 @@ pub(crate) fn handle_scene_switch_input(
             }
             return; // 更新提示不等于新授权，必须再次明确点击。
         }
-        let stage = if button.0 == EditorAction::SaveAndSwitchScene {
+        let stage = if action == EditorAction::SaveAndSwitchScene {
             editor.save_requested = true;
             editor.status = if documents
                 .as_ref()
@@ -238,7 +258,7 @@ pub(crate) fn scroll_scene_switch_body(
                 }
         })
         .sum::<f32>();
-    if !editor.open || editor.scene_switch_confirmation.is_none() || delta == 0.0 {
+    if !editor.open || !editor.unsaved_changes_confirmation_open() || delta == 0.0 {
         return;
     }
     for (cursor, node, mut scroll) in &mut bodies {

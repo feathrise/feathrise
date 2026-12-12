@@ -26,6 +26,7 @@ use crate::{
 };
 use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
 
 #[cfg(test)]
 use super::native_source::direct_scene_content_hash;
@@ -705,6 +706,12 @@ fn subdivision_status(options: SubdivisionOptions) -> String {
     format!("细分预览 · {} 切，Enter 确认，Esc 取消", options.cuts)
 }
 
+fn native_write_blocker(writes: Option<&FileWriteReservations>, origin: &NativeOrigin) -> Option<&'static str> {
+    let writes = writes?;
+    if writes.is_empty() && writes.blender_paths().next().is_none() { return None; }
+    writes.write_blocker(&origin.file_path())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_input(
     mut inputs: ParamSet<(MoveInputContext, ResMut<MeshEditState>)>,
@@ -720,6 +727,7 @@ pub(super) fn handle_input(
     selection: Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>,
     guard: Res<crate::resources::SceneEditorNumericScrubMouseGuard>,
     mut world: EditWorld,
+    writes: Option<Res<FileWriteReservations>>,
 ) {
     // 公共对象上下文也只读编辑模式状态；先提取常量大小的身份/门，再取得状态写权，避免读写冲突。
     let external_owns_mouse = owners.p0().owns_mouse();
@@ -864,6 +872,22 @@ pub(super) fn handle_input(
     }
     if window_focused && state.scene_entry.is_some() && keyboard.just_pressed(KeyCode::F12) {
         state.scene_entry = None; // 关闭键仍留给编辑器，不让稍后重开时自动进入旧目标。
+        return;
+    }
+    let main_scene_locked = writes.as_deref().zip(session.draft.as_ref()).is_some_and(|(writes, draft)|
+        writes.blocks_main_scene(draft));
+    let active_blocker = state.target.as_ref().and_then(|target| match target {
+        EditTarget::Native(target) => native_write_blocker(writes.as_deref(), &target.origin),
+        EditTarget::Scene(target) => (main_scene_locked && target.boundary.is_none()).then_some(BLENDER_FILE_BLOCKER),
+    }).or_else(|| {
+        let entry = state.pending_scene_entry()?;
+        writes.as_deref()?.write_blocker(&feathrise_editor_core::workspace_asset_root().join(&entry.source.path))
+    });
+    if let Some(reason) = active_blocker {
+        // 等待资源或后台手势期间也可能取得外部租约；统一恢复对象姿态并取消旧候选。
+        exit(&mut state, &mut world, &session);
+        keyboard.clear_just_pressed(KeyCode::Tab);
+        editor.status = reason.into();
         return;
     }
     if window_focused && asset_host && state.moving() && save_pressed && context_ready {
@@ -1217,6 +1241,10 @@ pub(super) fn handle_input(
                 editor.status = "请先在 GLB 场景树或画布中选择网格节点，并等待文件加载".into();
                 return;
             };
+            if let Some(reason) = native_write_blocker(writes.as_deref(), &frame.origin) {
+                editor.status = reason.into();
+                return;
+            }
             if frame.busy || matches!(&frame.origin, NativeOrigin::Asset { document, .. } if document.read_only) {
                 editor.status = "GLB 正在处理其他操作或为只读状态，暂不能编辑网格".into();
                 return;
@@ -1257,6 +1285,10 @@ pub(super) fn handle_input(
             let record = crate::authoring::boundary::mesh_record(path, path.surface.clone());
             (index, record, Some(Arc::new(path.clone())), count)
         } else if let Some((index, record)) = selected {
+            if main_scene_locked {
+                editor.status = BLENDER_FILE_BLOCKER.into();
+                return;
+            }
             let Some(geometry) = record.asset_target.editable_geometry() else {
                 editor.status = "所选对象没有可编辑的网格".into();
                 return;

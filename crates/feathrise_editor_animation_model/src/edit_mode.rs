@@ -36,6 +36,7 @@ impl AnimationEditorState {
     fn writable_source(&self) -> bool {
         // 工程动作已经校验并复用源 GLB 的作者会话。角色文件只提供预览目标。
         (self.in_place_rig_preview() || !self.retargeting())
+            && self.author_path().is_some_and(|path| !self.source_write_reserved(path))
             && self.active_document().is_some_and(|doc| !doc.read_only)
     }
 
@@ -54,7 +55,8 @@ impl AnimationEditorState {
     }
 
     pub fn can_create_clip(&self) -> bool {
-        self.active.as_ref().and_then(|path| self.sessions.get(path)).is_some_and(|session|
+        self.active.as_ref().filter(|path| !self.source_write_reserved(path))
+            .and_then(|path| self.sessions.get(path)).is_some_and(|session|
             session.pose.is_none() && session.document.can_create_clip())
     }
 

@@ -40,7 +40,7 @@ fn fixture(read_only: bool, history: bool) -> (App, Entity) {
         .insert_resource(feathrise_scene_content::ActiveDynamicScene { scene_id: Some(scene_id.clone()) })
         .insert_resource(EditorAuthoringSession {
             draft: Some(draft),
-            undo: vec![command],
+            undo: vec![command].into(),
             ..default()
         })
         .insert_resource(SceneEditorViewportState {

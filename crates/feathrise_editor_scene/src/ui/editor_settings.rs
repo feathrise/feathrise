@@ -147,7 +147,7 @@ pub(crate) fn handle_settings_input(
     if !editor.open
         || editor.close_requested
         || editor.scene_transition_in_progress
-        || editor.scene_switch_confirmation.is_some()
+        || editor.unsaved_changes_confirmation_open()
     {
         if state.open {
             state.open = false;

@@ -158,7 +158,7 @@ fn delete_protects_parked_surface_documents_and_history_then_allows_unused_prese
         .resource_mut::<SceneDocuments>()
         .parked
         .insert(
-            parked_id,
+            parked_id.clone(),
             SceneDocumentSnapshot::with_test_session(EditorAuthoringSession {
                 draft: Some(parked),
                 ..default()
@@ -168,14 +168,15 @@ fn delete_protects_parked_surface_documents_and_history_then_allows_unused_prese
     app.world_mut()
         .resource_mut::<SceneDocuments>()
         .parked
-        .clear();
+        .remove(&parked_id)
+        .unwrap();
 
     app.world_mut()
         .resource_mut::<EditorAuthoringSession>()
         .redo
         .push(EditorCommand::TerrainCanvas {
             id: TerrainId::parse("parked-terrain").unwrap(),
-            command: Box::new(EditorCommand::SurfaceLayerAdded {
+            command: std::sync::Arc::new(EditorCommand::SurfaceLayerAdded {
                 index: 0,
                 layer: layer(ALIAS),
             }),

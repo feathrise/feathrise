@@ -39,6 +39,87 @@ pub(super) fn with_two_primitives(bytes: &[u8]) -> Result<Vec<u8>, String> {
     glb.to_vec().map_err(|error| error.to_string())
 }
 
+pub(super) fn verify_blender_handoff(
+    root: &Path, work: &Path, target: &Path, control: &BuildControl, steps: &mut Vec<Value>,
+    observed: &Value, original: &[u8], project_name: &str,
+) -> Result<(), String> {
+    use feathrise_scene_content::{authoring_io::safe_content_path, read_scene_placements};
+
+    let assets = root.join("assets");
+    let output = work.join("editor-1");
+    let author = &observed["author_save"];
+    let proof = &author["scene_tree"]["startup"]["blender_handoff"];
+    let read = |name: &str| -> Result<Value, String> {
+        serde_json::from_slice(&fs::read(output.join(name)).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())
+    };
+    let discarded = read("blender-discard.finished.json")?;
+    let saved = read("blender-save.imported.json")?;
+    let preview = read("blender-save.exported.json")?;
+    let finished = read("blender-save.finished.json")?;
+    let before = digest(original);
+    let source = fs::read(assets.join("scene/probe.glb")).map_err(|error| error.to_string())?;
+    let peer = fs::read(assets.join("scene/blender-peer.glb")).map_err(|error| error.to_string())?;
+    let after = digest(&source);
+    let export = &proof["export"];
+    if proof["editor_pid"].as_u64().is_none()
+        || !proof["window_title"].as_str().is_some_and(|title| title.contains(project_name))
+        || proof["cancel"]["disk_sha256"] != before || proof["cancel"]["draft_sha256"] == before
+        || proof["discard"] != discarded || discarded["source_sha256"] != before
+        || saved["source_sha256"] != after || before == after || peer != original
+        || saved["pid"] != finished["pid"] || saved["session"] != finished["session"]
+        || preview["pid"] != saved["pid"] || preview["session"] != saved["session"]
+        || discarded["session"] == finished["session"] || discarded["positions"] == saved["positions"]
+        || discarded["receipt"] != json!(["0", "ready"]) || saved["receipt"] != discarded["receipt"]
+        || preview["receipt"] != json!(["1", "ready"]) || preview["positions"] == saved["positions"]
+        || finished["receipt"] != json!(["2", "ready"]) || finished["positions"] == preview["positions"]
+        || preview["glb_sha256"] == finished["glb_sha256"] || proof["preview"]["glb_sha256"] != preview["glb_sha256"]
+        || export["glb_sha256"] != finished["glb_sha256"] || export["positions"] != finished["positions"]
+        || proof["locked_placement"] != "scene-tree-group-0" || proof["unlocked_placement"] != proof["locked_placement"]
+        || proof["editable_peer"] != "scene-tree-blender-peer"
+        || author["original_save_sequence"].as_u64().and_then(|value| value.checked_add(1))
+            != author["successful_save_sequence"].as_u64()
+    {
+        return Err(format!("Blender 交接缺少互相独立的窗口、保存和导出凭据：{proof}"));
+    }
+    let relative = export["asset_path"].as_str().ok_or("Blender 更新缺少已采用的模型路径")?;
+    let model = fs::read(safe_content_path(&assets, relative)?).map_err(|error| error.to_string())?;
+    let scene_path = super::fixture::MODEL_SURFACE_SOURCE;
+    let scene = fs::read(assets.join(scene_path)).map_err(|error| error.to_string())?;
+    let placements = read_scene_placements(&scene, scene_path)?;
+    if export["glb_sha256"] != digest(&model)
+        || !placements.placements.iter().any(|record| record.id == "sample-model" && record.asset_path == relative)
+        || !placements.placements.iter().any(|record| record.id == "scene-tree-group-0" && record.asset_path == "scene/probe.glb")
+    {
+        return Err("磁盘主场景没有保留采用的 Blender 版本及未替换的同源摆放".into());
+    }
+    for (phase, saves) in [("blender-discard", 1), ("blender-save", 3)] {
+        let log = fs::read_to_string(output.join(format!("{phase}.log"))).map_err(|error| error.to_string())?;
+        if log.matches("[Bevy GLB 自动导出] 已更新").count() != saves || !log.contains("[Feathrise 建模] 已打开：") {
+            return Err(format!("{phase} 缺少真实 Blender 导入或出件日志"));
+        }
+    }
+    let screenshots = [
+        "blender-handoff-dialog.png", "blender-handoff-source-locked.png",
+        "blender-discard-import.png", "blender-save-import.png", "blender-save-export.png",
+    ].into_iter().map(|name| read_author_screenshot(&output.join(name))).collect::<Result<Vec<_>, _>>()?;
+    steps.push(json!({"stage":"scene_source_glb_blender_handoff","passed":true,"report":observed,
+        "source_sha256":after,"screenshots":screenshots}));
+
+    let output = work.join("editor-2");
+    let reopened = reopen_tree(root, target, &output, control, Some("mesh-blender"))?;
+    let node = &reopened["current_author_document"]["reopened_source_node"];
+    if reopened["author_save_requested"] != false || node["asset_path"] != relative
+        || node["positions"] != export["rendered_positions"] || node["source_positions"] != proof["saved_source_positions"]
+        || fs::read(assets.join("scene/probe.glb")).map_err(|error| error.to_string())? != source
+    {
+        return Err(format!("新窗口重开时没有采用同一 Blender 模型及保留来源：{node}"));
+    }
+    let screenshot = read_author_screenshot(&output.join("native-editor.png"))?;
+    steps.push(json!({"stage":"reopen_blender_handoff_saved_scene","passed":true,"report":reopened,"screenshot":screenshot}));
+    Ok(())
+}
+
 pub(super) fn verify(
     root: &Path,
     work: &Path,

@@ -45,8 +45,8 @@ fn project_close_lists_active_parked_and_hidden_scene_drafts_without_retiring_th
     let snapshot = |map: &SceneId| SceneDocumentSnapshot {
         session: EditorAuthoringSession {
             draft: Some(draft(map)), revision: 17,
-            undo: vec![EditorCommand::PlacementAdded(placement("kept-undo", 3.0))],
-            redo: vec![EditorCommand::PlacementAdded(placement("kept-redo", 4.0))],
+            undo: vec![EditorCommand::PlacementAdded(placement("kept-undo", 3.0))].into(),
+            redo: vec![EditorCommand::PlacementAdded(placement("kept-redo", 4.0))].into(),
             ..default()
         },
         sparse: default(), heights: default(), selection: default(),
@@ -218,8 +218,8 @@ fn unsaved_scenes_round_trip_through_real_load_adoption_without_copying_author_s
         revision: 9,
         terrain_revision: 9,
         sparse_terrain_dirty: true,
-        undo: vec![EditorCommand::PlacementAdded(placement("same-id", 1.0))],
-        redo: vec![EditorCommand::PlacementAdded(placement("undone", 5.0))],
+        undo: vec![EditorCommand::PlacementAdded(placement("same-id", 1.0))].into(),
+        redo: vec![EditorCommand::PlacementAdded(placement("undone", 5.0))].into(),
         ..default()
     });
     app.insert_resource(SceneEditorState {
@@ -360,8 +360,8 @@ fn scene_loading_retry_same_document_preserves_unsaved_source_and_both_history_s
         draft: Some(source),
         undo: vec![EditorCommand::PlacementAdded(placement("before", 1.0)),
             EditorCommand::GlobalCelestialLightingChanged { sequence: 9, before: default(), after: default() },
-            EditorCommand::PlacementAdded(placement("after", 2.0))],
-        redo: vec![EditorCommand::PlacementAdded(placement("undone", 3.0))],
+            EditorCommand::PlacementAdded(placement("after", 2.0))].into(),
+        redo: vec![EditorCommand::PlacementAdded(placement("undone", 3.0))].into(),
         ..default()
     });
     app.insert_resource(SceneEditorState { open: true, selected_scene_id: None, dirty: true, ..default() });
@@ -491,9 +491,9 @@ fn global_history_returns_to_its_original_position_and_new_commands_follow_it() 
         EditorCommand::PlacementAdded(placement("first", 1.0)),
         global(1),
         EditorCommand::PlacementAdded(placement("last", 2.0)),
-    ]);
+    ].into());
     shared.push(global(2));
-    let restored = merge_history(local, shared, order);
+    let restored = merge_history(local, shared, &order);
     assert!(matches!(&restored[0], EditorCommand::PlacementAdded(item) if item.id == "first"));
     assert_eq!(restored[1].global_history_id(), Some(1));
     assert!(matches!(&restored[2], EditorCommand::PlacementAdded(item) if item.id == "last"));
@@ -522,7 +522,7 @@ fn saving_shared_global_values_in_another_tab_does_not_dirty_a_clean_scene_on_re
             sequence: 1,
             before: default(),
             after: default(),
-        }],
+        }].into(),
         ..default()
     })
     .insert_resource(SceneEditorState {
@@ -680,7 +680,7 @@ fn dirty_tab_close_waits_without_repeating_diagnostics_or_changing_the_document(
         app.insert_resource(EditorAuthoringSession {
             draft: Some(source),
             revision: 3,
-            undo: vec![EditorCommand::PlacementAdded(placement("unsaved", 1.0))],
+            undo: vec![EditorCommand::PlacementAdded(placement("unsaved", 1.0))].into(),
             ..default()
         })
         .insert_resource(SceneEditorState {

@@ -160,6 +160,11 @@ pub(super) fn advance_directory_pick(
         || context.host.reserves_file(&pick.source) {
         return;
     }
+    if state.source_write_reserved(&pick.source) && !matches!(&pick.action, DirectoryAnimationAction::Preview(_)) {
+        state.status = "此 GLB 正在 Blender 中编辑".into();
+        state.cancel_directory_pick();
+        return;
+    }
     if state.failed.as_ref() == Some(&pick.source) {
         state.cancel_directory_pick();
         return;

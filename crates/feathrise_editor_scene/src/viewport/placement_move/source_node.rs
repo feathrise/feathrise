@@ -64,6 +64,17 @@ enum NodeSource {
 }
 
 impl NodeSource {
+    fn file_path(&self, session: Option<&EditorAuthoringSession>) -> Option<std::path::PathBuf> {
+        match self {
+            Self::Scene { target, .. } => {
+                let draft = session?.draft.as_ref()?;
+                let source = crate::ui::scene_source_glb::resolve_source_target(target, draft, false).ok()?;
+                Some(feathrise_editor_core::workspace_asset_root().join(source.path))
+            }
+            Self::Asset { binding, .. } => Some(binding.asset_root.join(&binding.path)),
+        }
+    }
+
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Scene { target, hash }, Self::Scene { target: next, hash: next_hash }) => target == next && hash == next_hash,
@@ -229,6 +240,7 @@ fn node_scale_basis(parent: Mat4, pose: Transform) -> Mat3 {
 
 #[derive(SystemParam)]
 pub(crate) struct SourceNodeWorld<'w, 's> {
+    files: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
     inspector: Option<Res<'w, SourceNodeInspector>>,
     selected: Option<Res<'w, SelectedPlacementViewportState>>,
     parents: Query<'w, 's, &'static ChildOf>,
@@ -382,6 +394,8 @@ impl SourceNodeWorld<'_, '_> {
             if asset_host { self.asset_node(editor) }
             else { viewport.and_then(|viewport| self.scene_node(&context.browser, editor, session, viewport)) }
         } else { None };
+        let current = current.filter(|node| !self.files.as_ref().is_some_and(|files| files.blender_paths().next().is_some()
+            && node.source.file_path(Some(session)).is_some_and(|path| files.blocks_blender(&path))));
         if let Some(mut drag) = state.source_drag.take() {
             // 清理快捷键前先冻结 Ctrl 电平；否则临时吸附在被捕获的手势里永远失效。
             let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
@@ -489,6 +503,18 @@ impl SourceNodeWorld<'_, '_> {
             applied: current.visual_pose, source_after: current.source_pose, valid: true,
         });
         keyboard.clear();
+    }
+}
+
+impl PlacementMoveState {
+    /// 手柄预览与等待采用的变换按它真正写回的文件保护，独立模型可同时编辑。
+    pub(crate) fn changing_file(&self, session: Option<&EditorAuthoringSession>) -> Option<std::path::PathBuf> {
+        if let Some(drag) = self.source_drag.as_ref().or(self.source_pending.as_ref()) {
+            return drag.source.file_path(session);
+        }
+        if self.drag.is_none() && self.group.is_none() && self.group_task.is_none() && self.pending_building.is_none() { return None; }
+        let draft = session?.draft.as_ref().filter(|draft| draft.placement_glb_hash.is_some())?;
+        Some(feathrise_editor_core::workspace_asset_root().join(draft.placements_path()))
     }
 }
 

@@ -23,7 +23,7 @@ fn history_app(count: usize) -> App {
     let draft = session.draft.as_mut().unwrap();
     draft.placements.placements = records;
     draft.placement_water_surface_count = 0;
-    session.undo = vec![EditorCommand::CourtyardBatch(std::sync::Arc::new(command))];
+    session.undo = vec![EditorCommand::CourtyardBatch(std::sync::Arc::new(command))].into();
     session.redo.clear();
     drop(session);
     app.world_mut().resource_mut::<SceneEditorState>().undo_requested = true;
@@ -172,7 +172,7 @@ fn shared_deletion_source_does_not_block_a_pure_transform_history() {
     session.draft.as_mut().unwrap().placements.placements[0] = after.clone();
     session.undo = vec![EditorCommand::CourtyardBatch(std::sync::Arc::new(
         CourtyardBatchChange::new(Vec::new(), vec![(0, before.clone(), after)]).unwrap(),
-    ))];
+    ))].into();
     let deletion_revision = session.placement_deletions.revision();
     let source = session.placement_deletions.source();
     drop(session);
@@ -218,7 +218,7 @@ fn single_placement_histories_wait_without_popping_when_deletion_source_is_share
         session.draft.as_mut().unwrap().placements.placements = expected.clone();
         session.undo = vec![if restoring { EditorCommand::PlacementRemoved {
             index: 0, record: member.clone(), had_author_preview: false,
-        } } else { EditorCommand::PlacementAdded(member.clone()) }];
+        } } else { EditorCommand::PlacementAdded(member.clone()) }].into();
         let author = session.revision;
         let source = session.placement_deletions.source();
         drop(session);

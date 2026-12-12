@@ -116,6 +116,26 @@ struct SceneSource {
     path: String,
     hash: String,
     external: GlbExternalSnapshot,
+    placements: Option<MainPlacementBasis>,
+}
+
+/// 模型标签独立保存后，仍须用场景上次采用的摆放和文件夹判断本地修改。只保留摘要及共享目录。
+#[derive(Clone)]
+pub(crate) struct MainPlacementBasis {
+    records: String,
+    folders: Arc<super::placement_folders::PlacementFolders>,
+}
+
+impl MainPlacementBasis {
+    pub(super) fn capture(placements: &feathrise_scene_content::ScenePlacementsAsset,
+        folders: &Arc<super::placement_folders::PlacementFolders>) -> Result<Self, String> {
+        let records = feathrise_scene_content::authoring_io::content_hash(placements)?;
+        Ok(Self { records, folders: folders.clone() })
+    }
+
+    pub(super) fn matches(&self, other: &Self) -> bool {
+        self.records == other.records && (Arc::ptr_eq(&self.folders, &other.folders) || self.folders == other.folders)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -143,7 +163,16 @@ impl PreparedSceneMeshEdit {
 impl SourceGlbEdits {
     /// 主场景只认领打开时冻结的文件版本，其他场景的受管 GLB 仍不能作为普通来源写入。
     pub(crate) fn for_scene(path: String, hash: String, external: GlbExternalSnapshot) -> Self {
-        Self(Arc::default(), Some(Arc::new(SceneSource { path, hash, external })))
+        Self(Arc::default(), Some(Arc::new(SceneSource { path, hash, external, placements: None })))
+    }
+
+    pub(super) fn with_placement_basis(mut self, placements: MainPlacementBasis) -> Self {
+        Arc::make_mut(self.1.as_mut().expect("主场景来源")).placements = Some(placements);
+        self
+    }
+
+    pub(super) fn placement_basis(&self, path: &str) -> Option<&MainPlacementBasis> {
+        self.scene(path)?.placements.as_ref()
     }
 
     fn scene(&self, path: &str) -> Option<&SceneSource> {
@@ -151,9 +180,11 @@ impl SourceGlbEdits {
     }
 
     /// 保存成功只替换主文件版本，外链仍沿用打开时和保存事务核对过的同一快照。
-    pub(crate) fn rebase_scene(&self, path: &str, hash: &str) -> Self {
-        self.scene(path).map_or_else(Self::default, |scene|
-            Self::for_scene(scene.path.clone(), hash.to_owned(), scene.external.clone()))
+    pub(super) fn rebase_scene(&self, path: &str, hash: &str, placements: Option<MainPlacementBasis>) -> Self {
+        self.scene(path).map_or_else(Self::default, |scene| Self(Arc::default(), Some(Arc::new(SceneSource {
+            path: scene.path.clone(), hash: hash.to_owned(), external: scene.external.clone(),
+            placements: placements.or_else(|| scene.placements.clone()),
+        }))))
     }
 
     /// 仅在主场景实际写入时核对外链，其他独立文档保存不受无关外链变化影响。
@@ -186,6 +217,41 @@ impl SourceGlbEdits {
 
     pub(crate) fn version(&self, path: &str) -> Option<&SourceGlbVersion> {
         self.0.get(path)
+    }
+
+    pub(crate) fn differs_at(&self, other: &Self, path: &str) -> bool {
+        match (self.version(path), other.version(path)) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(&a.bytes, &b.bytes),
+            (None, None) => false,
+            _ => true,
+        }
+    }
+
+    pub(super) fn same_working_copy(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) && match (&self.1, &other.1) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// 外部编辑交接只处理目标；其他来源继续共享原作者版本及历史。
+    pub(super) fn only_path(&self, path: &str) -> Option<Self> {
+        let version = self.version(path)?.clone();
+        Some(Self(Arc::new(BTreeMap::from([(path.to_owned(), version)])), self.1.clone()))
+    }
+
+    pub(super) fn resolve_path(&self, path: &str, baseline: Option<&Self>) -> Self {
+        let mut next = self.clone();
+        if next.0.contains_key(path) { Arc::make_mut(&mut next.0).remove(path); }
+        if let Some(baseline) = baseline { next.1.clone_from(&baseline.1); }
+        next
+    }
+
+    pub(super) fn same_staged_versions(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0.len() == other.0.len()
+            && self.0.iter().zip(other.0.iter()).all(|((a_path, a), (b_path, b))|
+                a_path == b_path && Arc::ptr_eq(&a.bytes, &b.bytes))
     }
 }
 

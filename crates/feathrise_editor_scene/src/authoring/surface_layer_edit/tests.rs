@@ -239,7 +239,7 @@ fn surface_layer_delete_undo_redo_restores_exact_definitions_and_both_images() {
     ); // 删除后笔刷同步真实剩余作者层。
     let after = snapshot(session.draft.as_ref().expect("草稿存在")).expect("删除后完整地表"); // 后像素用于精确重做比较。
     let command = session.undo.pop().expect("唯一删除命令存在"); // 模拟统一历史在校验后的转移。
-    let EditorCommand::SurfaceAuthoringChanged(change) = command else {
+    let EditorCommand::SurfaceAuthoringChanged(change) = command.as_ref() else {
         // 回归检查当前作者定义、像素或生命周期不变量。
         panic!("必须是完整地表结构命令"); // 回归检查当前作者定义、像素或生命周期不变量。
     }; // 拒绝假冒普通笔刷差分。
@@ -304,7 +304,8 @@ fn last_surface_layer_delete_clears_selection_and_round_trips_exact_history() {
     assert_eq!(after.indices.as_slice(), &[0; 32]); // 两个像素小端局部索引全部为零。
     assert!(materialize_snapshot(&after).is_ok()); // 重新绘制所需后台写侧允许空层画布。
     assert!(remove_layer(&after, 0, |_| (true, false)).is_err()); // 空列表本身没有可再次删除的目标。
-    let EditorCommand::SurfaceAuthoringChanged(change) = session.undo.pop().expect("删除历史存在")
+    let command = session.undo.pop().expect("删除历史存在");
+    let EditorCommand::SurfaceAuthoringChanged(change) = command.as_ref()
     else {
         // 历史保存定义和两图同一事务。
         panic!("必须生成完整地表删除历史"); // 不能用不完整普通笔刷差分冒充。

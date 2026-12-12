@@ -215,7 +215,7 @@ pub(crate) fn poll_scene_folder_batch(
                 || editor.new_scene_dialog_open
                 || editor.scene_transition_in_progress
                 || editor.pending_scene_transition.is_some()
-                || editor.scene_switch_confirmation.is_some()
+                || editor.unsaved_changes_confirmation_open()
                 || blockers
                     .0
                     .as_ref()

@@ -88,7 +88,7 @@ pub fn switch_pending(world: &World) -> bool {
             editor.save_requested
                 || editor.scene_transition_in_progress
                 || editor.pending_scene_transition.is_some()
-                || editor.scene_switch_confirmation.is_some()
+                || editor.unsaved_changes_confirmation_open()
         })
 }
 
@@ -171,7 +171,7 @@ fn publish(
         || editor.as_ref().is_none_or(|editor| {
             !editor.open
                 || editor.new_scene_dialog_open
-                || editor.scene_switch_confirmation.is_some()
+                || editor.unsaved_changes_confirmation_open()
                 || editor.scene_transition_in_progress
         });
     let pressed = buttons.as_ref().is_some_and(|buttons| {

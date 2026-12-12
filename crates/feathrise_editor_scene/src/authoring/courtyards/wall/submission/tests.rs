@@ -88,7 +88,7 @@ fn initial_large_wall_publishes_one_complete_array_and_retires_previous_allocati
     assert_eq!(draft.placements.placements.len(), PREFIX + SEGMENTS, "{}", app.world().resource::<SceneEditorState>().status);
     assert_ne!(draft.placements.placements.as_ptr(), original_allocation);
     assert_eq!(draft.placements.placements[..PREFIX], originals);
-    let [EditorCommand::CourtyardBatch(change)] = session.undo.as_slice() else { panic!("整墙必须只占一笔历史"); };
+    let [EditorCommand::CourtyardBatch(change)] = session.undo.commands_for_test() else { panic!("整墙必须只占一笔历史"); };
     assert_eq!(draft.placements.placements[PREFIX..], change.added);
     assert_eq!(change.wall_base, Some(PREFIX));
     assert_eq!(draft.placement_water_surface_count, 1);

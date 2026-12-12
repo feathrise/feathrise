@@ -115,7 +115,7 @@ impl MenuContext<'_, '_> {
     fn base_enabled(&self, editor: &SceneEditorState) -> bool {
         editor.open && !editor.close_requested && !editor.new_scene_dialog_open
             && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
-            && editor.scene_switch_confirmation.is_none() && !editor.save_requested && !self.session.saving
+            && !editor.unsaved_changes_confirmation_open() && !editor.save_requested && !self.session.saving
             && self.sidebars.as_ref().is_none_or(|state| state.scene_tree_visible())
             && self.search.as_ref().is_none_or(|state| !state.is_open())
             && self.settings.as_ref().is_none_or(|state| !state.open && !state.owns_mouse_this_frame)

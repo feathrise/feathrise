@@ -59,8 +59,8 @@ fn source_switch_waits_for_all_bounded_history_before_parking_same_id_water() {
         assert_eq!(draft.terrain_documents.scoped_through, expected);
         assert_eq!(session.revision, 9);
         assert_eq!(draft.water.as_ref().unwrap().layers[0].water_level, 7.0);
-        assert!(session.undo[..expected].iter().all(|command| matches!(command, EditorCommand::RootWater(_))));
-        assert!(session.undo[expected..].iter().all(|command| matches!(command, EditorCommand::WaterLevelChanged { .. })));
+        assert!(session.undo.iter().take(expected).all(|command| matches!(command, EditorCommand::RootWater(_))));
+        assert!(session.undo.iter().skip(expected).all(|command| matches!(command, EditorCommand::WaterLevelChanged { .. })));
     }
     focus_water_source(&mut editor, &mut session, Some(&private), false, None, None).unwrap();
     assert!(session.undo.iter().all(|command| matches!(command, EditorCommand::RootWater(_))));
@@ -71,8 +71,8 @@ fn source_switch_waits_for_all_bounded_history_before_parking_same_id_water() {
     assert!(focus_water_source(&mut editor, &mut session, None, false, None, None).is_err());
     assert_eq!(session.draft.as_ref().unwrap().terrain_documents.active.as_ref().unwrap().definition.id, private);
     focus_water_source(&mut editor, &mut session, None, false, None, None).unwrap();
-    assert!(session.undo[..130].iter().all(|command| matches!(command, EditorCommand::RootWater(_))));
-    assert!(session.undo[130..].iter().all(|command| matches!(command, EditorCommand::TerrainCanvas { id, command }
+    assert!(session.undo.iter().take(130).all(|command| matches!(command, EditorCommand::RootWater(_))));
+    assert!(session.undo.iter().skip(130).all(|command| matches!(command, EditorCommand::TerrainCanvas { id, command }
         if id == &private && matches!(command.as_ref(), EditorCommand::WaterLevelChanged { .. }))));
     let draft = session.draft.as_ref().unwrap();
     assert_eq!(draft.water.as_ref().unwrap().layers[0].water_level, 7.0);

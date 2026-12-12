@@ -1,4 +1,4 @@
-//! 文件任务按实际源文件占用作者写入权，真实回执采用后才归还。
+//! 文件任务按实际路径占用作者写入权；Blender 以会话租约保护同一份源文件。
 
 use super::resources::FileManagerState;
 use crate::{
@@ -10,13 +10,13 @@ use crate::{
     },
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
-use feathrise_editor_project_browser_model::file_operations::{FileOperationKind, FileOperationReceipt, FileSources, path_key};
+use feathrise_editor_project_browser_model::file_operations::{FileOperation, FileOperationKind, FileOperationReceipt, FileSources, path_key};
 use feathrise_scene_content::{
     SCENE_CATALOG_ASSET_PATH, SCENE_MANIFEST_FILE_NAME,
     SCENE_PORTALS_FILE_NAME, SCENE_SURFACE_FILE_NAME, SCENE_VEGETATION_FILE_NAME,
     SceneContentHandles, SceneContentRegistry, SceneId, SceneTerrainKind, sparse_height_manifest_asset_path,
 };
-use std::{path::{Path, PathBuf}, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}, sync::{Arc, Mutex, Weak}};
 use feathrise_editor_animation_model::resources::AnimationDraftScan;
 
 #[derive(Clone)]
@@ -24,6 +24,7 @@ struct Reservation {
     context: u64,
     id: u64,
     sources: Vec<FileSources>,
+    operation: Option<FileOperation>,
     readers: Vec<super::reference_sessions::Reader>,
     receipt: Option<Arc<FileOperationReceipt>>,
     animation_after: Option<PathBuf>,
@@ -34,6 +35,35 @@ struct Reservation {
 pub(crate) struct FileWriteReservations {
     jobs: Vec<Reservation>,
     scene_deletions: Option<FileSources>,
+    blender: BTreeMap<PathBuf, Weak<()>>,
+    scene_save: Weak<Mutex<SceneSaveFiles>>,
+}
+
+pub(crate) const BLENDER_FILE_BLOCKER: &str = "Blender 正在编辑此 GLB，请先关闭对应 Blender 窗口";
+const FILE_JOB_WRITE_BLOCKER: &str = "文件正在整理，请在文件任务完成后重试";
+const SCENE_SAVE_BLOCKER: &str = "场景正在写入此 GLB，请等待保存完成";
+
+#[derive(Default)]
+struct SceneSaveFiles {
+    blender: BTreeMap<PathBuf, Weak<()>>,
+    outputs: BTreeSet<PathBuf>,
+}
+
+/// 后台预检才能确定哪些 GLB 真的需要落盘。保存先取得实际输出，或由先到的 Blender 继续持有来源。
+pub(crate) struct SceneSaveReservation(Arc<Mutex<SceneSaveFiles>>);
+
+impl SceneSaveReservation {
+    pub(crate) fn reserve_outputs<'a>(&self, paths: impl Iterator<Item = &'a Path>) -> Result<(), String> {
+        let outputs: BTreeSet<_> = paths.filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb")))
+            .map(path_key).collect();
+        // 路径收集和所有磁盘操作均在短临界区以外；前台登记 Blender 时只尝试取得锁。
+        let mut files = self.0.lock().map_err(|_| SCENE_SAVE_BLOCKER)?;
+        if files.blender.iter().any(|(path, lease)| lease.strong_count() != 0 && outputs.contains(path)) {
+            return Err(BLENDER_FILE_BLOCKER.into());
+        }
+        files.outputs = outputs;
+        Ok(())
+    }
 }
 
 impl FileWriteReservations {
@@ -42,6 +72,69 @@ impl FileWriteReservations {
     pub(crate) fn blocks(&self, path: &Path) -> bool {
         self.jobs.iter().flat_map(|job| &job.sources).chain(&self.scene_deletions)
             .any(|source| source.overlaps(path))
+    }
+
+    pub(crate) fn blocks_write(&self, path: &Path) -> bool {
+        self.blocks(path) || self.blocks_blender(path) || self.blocks_destination(path)
+    }
+
+    pub(crate) fn write_blocker(&self, path: &Path) -> Option<&'static str> {
+        if self.blocks_blender(path) { return Some(BLENDER_FILE_BLOCKER); }
+        (self.blocks(path) || self.blocks_destination(path)).then_some(FILE_JOB_WRITE_BLOCKER)
+    }
+
+    /// 预览和场景加载沿用原文件任务门；Blender 仅占用 GLB 写入权。
+    pub(crate) fn blocks_blender(&self, path: &Path) -> bool {
+        !self.blender.is_empty() && self.blender.get(&path_key(path)).is_some_and(|lease| lease.strong_count() != 0)
+    }
+
+    pub(crate) fn owned_by_blender(&self, path: &Path, lease: &Arc<()>) -> bool {
+        self.blender.get(&path_key(path)).is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(lease)))
+            && !self.blocks(path) && !self.blocks_destination(path)
+    }
+
+    pub(crate) fn blender_paths(&self) -> impl Iterator<Item = &Path> {
+        self.blender.iter().filter(|(_, lease)| lease.strong_count() != 0).map(|(path, _)| path.as_path())
+    }
+
+    /// 摆放保存属于主场景；摆放引用的外部 GLB 仍可独立占用。
+    pub(crate) fn blocks_main_scene(&self, draft: &EditorSceneDraft) -> bool {
+        draft.placement_glb_hash.is_some() && self.blender_paths().next().is_some()
+            && self.blocks_blender(&feathrise_editor_core::workspace_asset_root().join(draft.placements_path()))
+    }
+
+    pub(crate) fn begin_scene_save(&mut self) -> SceneSaveReservation {
+        let files = Arc::new(Mutex::new(SceneSaveFiles { blender: self.blender.clone(), ..default() }));
+        self.scene_save = Arc::downgrade(&files);
+        SceneSaveReservation(files)
+    }
+
+    pub(crate) fn blocks_scene_placements(&self, session: &EditorAuthoringSession) -> bool {
+        session.draft.as_ref().is_some_and(|draft| self.blocks_main_scene(draft))
+    }
+
+    pub(crate) fn extend_blender(&mut self, path: &Path, lease: &Arc<()>) -> Result<(), String> {
+        if self.blocks(path) || self.blocks_destination(path) {
+            return Err(FILE_JOB_WRITE_BLOCKER.into());
+        }
+        let key = path_key(path);
+        if let Some(owner) = self.blender.get(&key).and_then(Weak::upgrade) {
+            return if Arc::ptr_eq(&owner, lease) { Ok(()) } else { Err(BLENDER_FILE_BLOCKER.into()) };
+        }
+        if let Some(save) = self.scene_save.upgrade() {
+            let mut files = save.try_lock().map_err(|_| SCENE_SAVE_BLOCKER)?;
+            if files.outputs.contains(&key) { return Err(SCENE_SAVE_BLOCKER.into()); }
+            files.blender.insert(key.clone(), Arc::downgrade(lease));
+        }
+        // 两个状态共享同一弱租约；进程和最后一次回填收口后立即归还，未依赖窗口轮询或项目切换。
+        self.blender.retain(|_, lease| lease.strong_count() != 0);
+        self.blender.insert(key, Arc::downgrade(lease));
+        Ok(())
+    }
+
+    fn blocks_destination(&self, path: &Path) -> bool {
+        self.jobs.iter().any(|job| job.operation.as_ref().is_some_and(|operation|
+            super::operations::writes_destination(operation, path)))
     }
 
     pub(crate) fn blocks_scene_load(&self, root: &Path, handles: &SceneContentHandles) -> bool {
@@ -56,12 +149,100 @@ impl FileWriteReservations {
         std::mem::replace(&mut self.scene_deletions, sources)
     }
 
+    #[cfg(test)]
     pub(crate) fn add(&mut self, context: u64, id: u64, sources: impl IntoIterator<Item = FileSources>, animation_generation: u64) {
+        self.add_operation(context, id, sources, None, animation_generation);
+    }
+
+    pub(super) fn add_operation(&mut self, context: u64, id: u64, sources: impl IntoIterator<Item = FileSources>,
+        operation: Option<FileOperation>, animation_generation: u64,
+    ) {
         let sources: Vec<_> = sources.into_iter().collect();
-        if !sources.is_empty() {
-            self.jobs.push(Reservation { context, id, sources, readers: Vec::new(), receipt: None, animation_after: None, animation_generation });
+        if !sources.is_empty() || operation.is_some() {
+            self.jobs.push(Reservation { context, id, sources, operation, readers: Vec::new(), receipt: None, animation_after: None, animation_generation });
         }
     }
+}
+
+pub(crate) fn scene_save_may_write(root: &Path, draft: &EditorSceneDraft, path: &Path) -> bool {
+    let path = path_key(path);
+    let matches = |relative: &str| path_key(&root.join(relative)) == path;
+    draft.placement_glb_hash.is_some() && matches(&draft.placements_path())
+        || draft.terrain_dirty && matches(&draft.manifest.terrain.glb_path)
+        || draft.source_glb_edits.0.keys().any(|relative| matches(relative))
+        || draft.glb_deletions.values().any(|deletion| matches(deletion.relative()))
+}
+
+pub(crate) fn reserve_blender(world: &mut World, path: &Path) -> Result<Arc<()>, String> {
+    let lease = Arc::new(());
+    extend_blender(world, path, &lease)?;
+    Ok(lease)
+}
+
+/// 用户已选择处理冻结草稿；交接占用先于保存或放弃，防止草稿处理后才发现文件被别人占用。
+pub(crate) fn reserve_blender_for_handoff(world: &mut World, path: &Path) -> Result<Arc<()>, String> {
+    let lease = Arc::new(());
+    register_blender(world, path, &lease, true)?;
+    Ok(lease)
+}
+
+pub(crate) fn extend_blender(world: &mut World, path: &Path, lease: &Arc<()>) -> Result<(), String> {
+    register_blender(world, path, lease, false)
+}
+
+fn register_blender(world: &mut World, path: &Path, lease: &Arc<()>, handoff: bool) -> Result<(), String> {
+    if world.get_resource::<FileWriteReservations>().is_some_and(|files| files.owned_by_blender(path, lease)) {
+        return Ok(()); // 同一所有者回填原地址时沿用已取得的写入权。
+    }
+    let root = feathrise_editor_core::workspace_asset_root();
+    let key = path_key(path);
+    let same_file = |source: &Path| path_key(source) == key;
+    let scene = world.get_resource::<EditorAuthoringSession>();
+    let draft = scene.and_then(|session| session.draft.as_ref());
+    if crate::ui::scene_source_glb::preparing_file_write(world, path)
+        || world.get_resource::<EditorAuthoringSession>().is_some_and(|session| session.saving
+        && session.draft.as_ref().is_some_and(|draft| scene_save_may_write(&root, draft, path))) {
+        return Err(SCENE_SAVE_BLOCKER.into());
+    }
+    if world.get_resource::<crate::authoring::mesh_edit::MeshEditState>()
+        .and_then(|mesh| mesh.changing_file(draft))
+        .is_some_and(|source| same_file(&source)) {
+        return Err("请先确认或取消这一笔网格编辑".into());
+    }
+    let dragging = world.get_resource::<crate::viewport::placement_move::PlacementMoveState>()
+        .and_then(|state| state.changing_file(scene)).is_some_and(|source| same_file(&source));
+    let main = draft.filter(|draft| draft.placement_glb_hash.is_some() && same_file(&root.join(draft.placements_path())));
+    if let Some(main) = main
+        && world.get_resource::<crate::authoring::volume_sculpt::VolumeAuthoringState>()
+            .is_some_and(|volume| volume.writing_placements_for(&main.scene_id))
+    {
+        // 三维候选发布和作者历史是同帧事务，主 GLB 租约须等已受理的联合采用收口。
+        return Err("请先完成或取消当前三维地形编辑".into());
+    }
+    if dragging || main.is_some() && (world.get_resource::<crate::ui::placement_transform::PlacementTransformInputState>().is_some_and(|state| state.transaction_active())
+        || world.get_resource::<crate::ui::scene_objects::SceneObjectState>().is_some_and(|state| state.writing_placements())) {
+        return Err("请先完成或取消当前对象编辑".into());
+    }
+    if world.get_resource::<AnimationEditorState>().is_some_and(|animation| {
+        animation.has_source_work(same_file) || !handoff && animation.sessions.source_drafts(path).any(|(_, session)| session.dirty())
+    }) {
+        return Err("Feathrise 正在编辑或保存此 GLB，请先收口模型草稿".into());
+    }
+    if !handoff && world.get_resource::<WeightEditor>().is_some_and(|weights| weights.protects_file_changes(&vec![path.to_owned()].into())) {
+        return Err("Feathrise 正在编辑或保存此 GLB，请先收口蒙皮草稿".into());
+    }
+    if handoff { crate::ui::asset_preview::weights::project_close::blender_draft(world, path)?; }
+    world.init_resource::<FileWriteReservations>();
+    let writes = {
+        let mut writes = world.resource_mut::<FileWriteReservations>();
+        writes.extend_blender(path, lease)?;
+        writes.clone()
+    };
+    if let Some(mut animation) = world.get_resource_mut::<AnimationEditorState>() {
+        crate::ui::asset_preview::sync_blender_writes(&mut animation, &writes);
+    }
+    if let Some(mut documents) = world.get_resource_mut::<DocumentState>() { documents.file_writes = writes; }
+    Ok(())
 }
 
 #[derive(SystemParam)]
@@ -92,13 +273,7 @@ impl ExternalFileAuthors<'_> {
         if self.documents.as_ref().is_some_and(|state| state.protects_file_changes(sources)) {
             return Some("选中文件包含未保存文档或正在写入的文档，请先保存或等待任务完成".into());
         }
-        if self.animation.as_ref().is_some_and(|state| {
-            state.work.as_ref().is_some_and(|work| sources.overlaps(&work.path))
-                || state.pending_model.as_ref().is_some_and(|request| sources.overlaps(&request.source))
-                || state.mesh_geometry_transition.as_ref().is_some_and(|request| sources.overlaps(&request.source))
-                || (state.pending.is_some() || state.drag.is_some() || state.timeline_held || state.pose_mouse_owned)
-                    && state.source().is_some_and(|path| sources.overlaps(path))
-        }) {
+        if self.animation.as_ref().is_some_and(|state| state.has_source_work(|path| sources.overlaps(path))) {
             return Some(ANIMATION_FILE_BLOCKER.into());
         }
         if self.weights.as_ref().is_some_and(|state| state.protects_file_changes(sources)) {
@@ -411,6 +586,98 @@ mod tests {
     use std::sync::Arc;
 
     const ROOT: &str = "C:/fixture/assets";
+
+    #[test]
+    fn blender_path_lease_blocks_only_writes_and_releases_both_resource_views() {
+        let root = Path::new(ROOT);
+        let source = root.join("models/Model.glb");
+        let published = root.join("models/Updated.glb");
+        let unrelated = root.join("models/Other.glb");
+        let mut world = World::new();
+        world.init_resource::<DocumentState>();
+        let lease = reserve_blender(&mut world, &source).unwrap();
+        assert_eq!(reserve_blender_for_handoff(&mut world, &source).unwrap_err(), BLENDER_FILE_BLOCKER);
+        extend_blender(&mut world, &source, &lease).unwrap();
+        extend_blender(&mut world, &published, &lease).unwrap();
+        let files = world.resource::<FileWriteReservations>();
+        let documents = world.resource::<DocumentState>();
+        for view in [files, &documents.file_writes] {
+            assert!(view.blocks_write(&source) && view.blocks_write(&published));
+            assert!(!view.blocks(&source) && !view.blocks_write(&unrelated));
+            assert!(view.owned_by_blender(&source, &lease));
+            assert!(!view.owned_by_blender(&unrelated, &lease));
+            assert!(view.is_empty(), "浏览或关闭工程不能等待 Blender 进程");
+            #[cfg(windows)]
+            assert!(view.blocks_write(&root.join("MODELS/model.GLB")));
+        }
+        drop(lease);
+        assert!(!world.resource::<FileWriteReservations>().blocks_write(&source));
+        assert!(!world.resource::<DocumentState>().file_writes.blocks_write(&published));
+        assert!(reserve_blender(&mut world, &source).is_ok());
+    }
+
+    #[test]
+    fn blender_cannot_take_a_queued_move_source_or_destination() {
+        let root = Path::new(ROOT);
+        let source = root.join("incoming/Forest");
+        let destination = root.join("models");
+        let sources = FileSources::from(vec![source.clone()]);
+        let operation = FileOperation::Move { sources: sources.clone(), destination: destination.clone(), conflict: ConflictPolicy::KeepBoth };
+        let mut files = FileWriteReservations::default();
+        files.add_operation(1, 1, [sources], Some(operation), 0);
+        let owner = Arc::new(());
+        assert!(files.extend_blender(&source.join("Oak.glb"), &owner).is_err());
+        assert!(files.extend_blender(&destination.join("Forest/Oak.glb"), &owner).is_err());
+        assert!(files.extend_blender(&destination.join("Forest (2)/Oak.glb"), &owner).is_err());
+        assert!(files.extend_blender(&destination.join("Elsewhere/Oak.glb"), &owner).is_ok());
+    }
+
+    #[test]
+    fn blender_source_can_be_copied_beside_itself_without_writing_the_original() {
+        let parent = Path::new(ROOT).join("models");
+        let source = parent.join("Oak.glb");
+        let copy = FileOperation::Copy { sources: vec![source.clone()].into(), destination: parent.clone(), conflict: ConflictPolicy::KeepBoth };
+        assert!(!super::super::operations::writes_destination(&copy, &source));
+        assert!(super::super::operations::writes_destination(&copy, &parent.join("Oak (2).glb")));
+    }
+
+    #[test]
+    fn in_flight_scene_save_checks_its_main_file_and_leaves_other_references_available() {
+        let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+        draft.placement_glb_hash = Some("fixture".into());
+        draft.placements.placements.push(serde_json::from_value(serde_json::json!({
+            "id": "oak", "asset_path": "models/Oak.glb", "translation": [0, 0, 0], "yaw_degrees": 0, "scale": [1, 1, 1]
+        })).unwrap());
+        let root = Path::new(ROOT);
+        let main = root.join(draft.placements_path());
+        assert!(!scene_save_may_write(root, &draft, &root.join("models/Oak.glb")));
+        assert!(scene_save_may_write(root, &draft, &main));
+        draft.folder = "scenes/another".into();
+        assert!(!scene_save_may_write(root, &draft, &main));
+    }
+
+    #[test]
+    fn blender_and_scene_save_reserve_only_actual_glb_outputs_in_either_order() {
+        let root = Path::new(ROOT);
+        let main = root.join("scene.glb");
+        let other = root.join("models/Other.glb");
+        let removed = root.join("models/Removed.glb");
+        let mut files = FileWriteReservations::default();
+        let blender = Arc::new(());
+        files.extend_blender(&main, &blender).unwrap();
+        let save = files.begin_scene_save();
+        save.reserve_outputs([other.as_path(), removed.as_path()].into_iter()).unwrap();
+        assert!(files.extend_blender(&other, &blender).is_err());
+        assert!(files.extend_blender(&removed, &blender).is_err());
+        assert!(files.extend_blender(&root.join("models/Free.glb"), &blender).is_ok());
+        drop(save);
+        let next = files.begin_scene_save();
+        files.extend_blender(&removed, &blender).unwrap();
+        assert_eq!(next.reserve_outputs([other.as_path(), removed.as_path()].into_iter()).unwrap_err(), BLENDER_FILE_BLOCKER);
+        assert_eq!(next.reserve_outputs(std::iter::once(main.as_path())).unwrap_err(), BLENDER_FILE_BLOCKER);
+        drop(blender);
+        next.reserve_outputs([main.as_path(), other.as_path(), removed.as_path()].into_iter()).unwrap();
+    }
 
     fn preview_tab(id: u64, path: &str) -> ExpandedAssetPreview {
         ExpandedAssetPreview {

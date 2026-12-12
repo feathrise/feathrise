@@ -191,7 +191,7 @@ impl MoveInputContext<'_, '_> {
             && !editor.suppress_world_pick_this_frame
             && !editor.scene_transition_in_progress
             && editor.pending_scene_transition.is_none()
-            && editor.scene_switch_confirmation.is_none()
+            && !editor.unsaved_changes_confirmation_open()
             && !self.settings.open
             && !self.settings.owns_mouse_this_frame
             && self.folders.dialog.is_none()
@@ -318,7 +318,7 @@ pub(crate) fn handle_placement_move(
     mut buildings: MessageWriter<BuildingEditRequest>,
     mut multi_selection: Option<ResMut<crate::viewport::multi_select::PlacementSelectionSet>>,
     batch: Option<Res<crate::authoring::placement_batch::PlacementBatchState>>,
-    mut animation: Option<ResMut<Workbench>>,
+    (mut animation, files): (Option<ResMut<Workbench>>, Option<Res<crate::ui::file_manager::FileWriteReservations>>),
 ) {
     if (state.group.is_some() || state.source_drag.is_some() || state.wall.dragging()) && keyboard.just_pressed(KeyCode::F12) {
         editor.toggle_close_request();
@@ -367,6 +367,10 @@ pub(crate) fn handle_placement_move(
         return;
     }
     state.source_display = None;
+    // 场景摆放整体变换写入场景自己的主文件，引用源 GLB 的状态在节点事务中另行检查。
+    let placements_locked = files.as_ref().zip(session.draft.as_ref()).is_some_and(|(files, draft)| files.blocks_main_scene(draft));
+    let available = available && !placements_locked;
+    let light_available = light_available && !placements_locked;
     let mut world = worlds.p0();
     let terrain_content = clipmap
         .as_ref()
@@ -390,6 +394,7 @@ pub(crate) fn handle_placement_move(
             && !editor.scene_transition_in_progress
             && !editor.new_scene_dialog_open
             && !session.saving
+            && !placements_locked
             && session.revision == drag.author_revision
             && session.terrain_revision == drag.terrain_revision
             && session.placement_structure_revision == drag.structure_revision
@@ -437,7 +442,8 @@ pub(crate) fn handle_placement_move(
         if escaped || chord || !current || node.and_then(|(cursor, _)| cursor.normalized).is_none()
         {
             world.cancel(&mut session, &drag);
-            editor.status = "已取消变换，恢复当前资产姿态".into();
+            editor.status = if placements_locked { crate::ui::file_manager::BLENDER_FILE_BLOCKER }
+                else { "已取消变换，恢复当前资产姿态" }.into();
             return; // owns_mouse 留到静默帧，失焦和和弦均不能立刻归还。
         }
         let normalized = node

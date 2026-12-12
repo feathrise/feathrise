@@ -147,7 +147,7 @@ impl WeightCommands<'_> {
                 .is_none_or(|layout| layout.inspector_shown()),
             busy: state.busy() || self.animation.as_ref().is_some_and(|animation| animation.busy())
                 || session.is_some_and(|session| self.documents.as_ref().is_some_and(|documents| {
-                !documents.file_writes.is_empty() && documents.file_writes.blocks(&session.key.root.join(&session.key.path))
+                documents.file_writes.blocks_write(&session.key.root.join(&session.key.path))
             })),
             stale: session.is_some_and(|session| session.stale),
             conflict: state.commit_failed || session.is_some_and(|session|

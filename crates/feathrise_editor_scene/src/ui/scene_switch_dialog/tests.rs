@@ -1,20 +1,39 @@
 //! 通过正式模态输入与保存续接系统验证三个选择，不执行场景文件写入。
 
 use feathrise_editor_ui::UiInteraction;
-use bevy::ui::FocusPolicy;
+use bevy::ui::{FocusPolicy, InteractionDisabled};
 use feathrise_scene_content::SceneId;
 use std::sync::Arc;
 
 use super::*;
 use crate::components::{SceneSwitchDialog, SceneSwitchDialogText};
+use crate::resources::BlenderPrompt;
+
+fn modal_app(editor: SceneEditorState, session: EditorAuthoringSession) -> App {
+    let mut app = App::new();
+    app.insert_resource(editor)
+        .insert_resource(session)
+        .init_resource::<GlobalEnvironmentAuthoringState>()
+        .init_resource::<SceneBrowserDragState>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_systems(
+            Update,
+            (
+                handle_scene_switch_input,
+                resume_scene_switch_after_save,
+                sync_scene_switch_dialog,
+            )
+                .chain(),
+        );
+    app
+}
 
 fn request_app() -> (App, SceneId) {
     let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
     draft.environment_dirty = true;
     let source = draft.scene_id.clone();
     let target = SceneId::parse("MAP-switch-target").unwrap();
-    let mut app = App::new();
-    app.insert_resource(SceneEditorState {
+    let editor = SceneEditorState {
         open: true,
         selected_scene_id: Some(source.clone()),
         scene_list_selection_id: Some(target.clone()),
@@ -29,31 +48,135 @@ fn request_app() -> (App, SceneId) {
             stage: SceneSwitchStage::Choosing,
         }),
         ..default()
-    })
-    .insert_resource(EditorAuthoringSession {
+    };
+    let session = EditorAuthoringSession {
         draft: Some(draft),
         revision: 7,
         ..default()
-    })
-    .init_resource::<GlobalEnvironmentAuthoringState>()
-    .init_resource::<SceneBrowserDragState>()
-    .init_resource::<ButtonInput<KeyCode>>()
-    .add_systems(
-        Update,
-        (
-            handle_scene_switch_input,
-            resume_scene_switch_after_save,
-            sync_scene_switch_dialog,
-        )
-            .chain(),
-    );
-    (app, target)
+    };
+    (modal_app(editor, session), target)
 }
 
 fn press(app: &mut App, action: EditorAction) -> Entity {
     app.world_mut()
         .spawn((SceneEditorActionButton(action), feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed))
         .id()
+}
+
+fn blender_prompt_app() -> App {
+    modal_app(
+        SceneEditorState {
+            open: true,
+            blender_prompt: Some(BlenderPrompt {
+                label: "models/港口.glb".into(),
+                detail: "此文件有未保存的模型修改".into(),
+                waiting: false,
+                choice: None,
+            }),
+            ..default()
+        },
+        EditorAuthoringSession::default(),
+    )
+}
+
+#[test]
+fn blender_prompt_routes_each_shared_button_once_without_a_scene() {
+    for (action, choice) in [
+        (EditorAction::SaveAndSwitchScene, BlenderChoice::Save),
+        (EditorAction::DiscardAndSwitchScene, BlenderChoice::Discard),
+        (EditorAction::CancelSceneSwitch, BlenderChoice::Cancel),
+    ] {
+        let mut app = blender_prompt_app();
+        app.update();
+        assert!(
+            app.world().resource::<SceneEditorState>().blender_prompt.as_ref().unwrap().choice.is_none()
+        );
+        press(&mut app, action);
+        app.update();
+        press(&mut app, EditorAction::DiscardAndSwitchScene);
+        app.update(); // 前一选择尚未接收，迟到的按钮不能覆盖它。
+        let editor = app.world().resource::<SceneEditorState>();
+        assert_eq!(editor.blender_prompt.as_ref().unwrap().choice, Some(choice));
+        assert!(editor.selected_scene_id.is_none() && editor.pending_scene_transition.is_none());
+        assert!(!editor.save_requested);
+    }
+}
+
+#[test]
+fn blender_prompt_waiting_keeps_cancel_enabled_and_displays_save_failure() {
+    let mut app = blender_prompt_app();
+    let save = press(&mut app, EditorAction::SaveAndSwitchScene);
+    let discard = press(&mut app, EditorAction::DiscardAndSwitchScene);
+    let cancel = app.world_mut().spawn(SceneEditorActionButton(EditorAction::CancelSceneSwitch)).id();
+    let body = app.world_mut().spawn((SceneSwitchDialogText, Text::default())).id();
+    {
+        let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+        editor.blender_prompt.as_mut().unwrap().waiting = true;
+    }
+    app.update();
+    assert!(app.world().get::<InteractionDisabled>(save).is_some());
+    assert!(app.world().get::<InteractionDisabled>(discard).is_some());
+    assert!(app.world().get::<InteractionDisabled>(cancel).is_none());
+    assert!(app.world().get::<Text>(body).unwrap().0.contains("已开始的保存会继续完成"));
+    assert!(app.world().resource::<SceneEditorState>().blender_prompt.as_ref().unwrap().choice.is_none());
+
+    {
+        let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+        let prompt = editor.blender_prompt.as_mut().unwrap();
+        prompt.waiting = false;
+        prompt.detail = "保存失败：文件权限不足，当前草稿保留".into(); // 模拟业务回执，验证同一组件恢复可选。
+    }
+    app.update();
+    let text = &app.world().get::<Text>(body).unwrap().0;
+    assert!(text.contains("models/港口.glb") && text.contains("文件权限不足"));
+    assert!(!text.contains("已开始的保存会继续完成"));
+    assert!(app.world().get::<InteractionDisabled>(save).is_none());
+    assert!(app.world().get::<InteractionDisabled>(discard).is_none());
+    assert!(app.world().resource::<SceneEditorState>().blender_prompt.as_ref().unwrap().choice.is_none());
+}
+
+#[test]
+fn blender_prompt_escape_during_save_protects_background_input() {
+    use bevy::input_focus::{FocusCause, InputFocus};
+    use crate::resources::SceneEditorNumericScrubMouseGuard;
+    use crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard;
+
+    let mut app = blender_prompt_app();
+    app.init_resource::<InputFocus>()
+        .init_resource::<feathrise_editor_ui::ActiveNumericInputScrub>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<SceneEditorNumericScrubMouseGuard>()
+        .add_systems(
+            Update,
+            update_scene_editor_numeric_scrub_mouse_guard.after(handle_scene_switch_input),
+        );
+    app.world_mut().resource_mut::<SceneEditorState>().blender_prompt.as_mut().unwrap().waiting = true;
+    app.world_mut().resource_mut::<EditorAuthoringSession>().saving = true;
+    let field = app.world_mut().spawn_empty().id();
+    app.world_mut().resource_mut::<InputFocus>().set(field, FocusCause::Navigated);
+    {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::Escape);
+        keys.press(KeyCode::Delete);
+    }
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    app.update();
+    let editor = app.world().resource::<SceneEditorState>();
+    assert_eq!(editor.blender_prompt.as_ref().unwrap().choice, Some(BlenderChoice::Cancel));
+    assert!(app.world().resource::<EditorAuthoringSession>().saving);
+    assert!(app.world().resource::<InputFocus>().get().is_none());
+    assert!(app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
+    let keys = app.world().resource::<ButtonInput<KeyCode>>();
+    assert!(!keys.just_pressed(KeyCode::Escape) && !keys.just_pressed(KeyCode::Delete));
+
+    app.world_mut().resource_mut::<SceneEditorState>().blender_prompt = None; // 协调器消费取消。
+    app.world_mut().resource_mut::<SceneBrowserDragState>().blocked = false;
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+    app.update();
+    assert!(app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+    app.update();
+    assert!(!app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
 }
 
 fn close_request_app() -> (App, SceneId) {

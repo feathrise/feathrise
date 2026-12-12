@@ -167,6 +167,11 @@ impl VolumeAuthoringState {
             || self.adoption.is_some()
             || self.release.is_some()
     }
+    pub(crate) fn writing_placements_for(&self, scene: &SceneId) -> bool {
+        self.work.as_ref().is_some_and(|work| &work.scene_id == scene)
+            || self.scope.as_ref() == Some(scene)
+                && (self.stroke.is_some() || self.spatial_transaction.is_some() || self.adoption.is_some())
+    }
     pub(crate) fn surface_paint_busy(&self) -> bool {
         self.stroke.as_ref().is_some_and(|stroke| stroke.tool == crate::types::EditorTool::Surface)
     }

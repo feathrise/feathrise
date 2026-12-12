@@ -5,6 +5,7 @@ use crate::{
     components::SceneEditorViewport,
     resources::SceneEditorState,
     types::EditorTool,
+    ui::file_manager::FileWriteReservations,
     viewport::{
         VegetationGroundCursor,
         modes::{ViewportMode, ViewportModeState},
@@ -54,7 +55,7 @@ pub(super) fn brush(
     stream: Res<feathrise_scene::TerrainVolumeStreamControl>,
     mut spatial: Option<ResMut<crate::viewport::spatial_brush::SpatialBrushState>>,
     paint_scope: Option<Res<crate::authoring::vegetation_paint_scope::VegetationPaintSettings>>,
-    presets: Option<Res<SurfacePresetRegistry>>,
+    (presets, files): (Option<Res<SurfacePresetRegistry>>, Option<Res<FileWriteReservations>>),
 ) {
     let sparse = session
         .draft
@@ -115,6 +116,7 @@ pub(super) fn brush(
     let base_allowed = editor.open
         && !editor.close_requested
         && !session.saving
+        && !files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session))
         && !stream.retirement_busy // 退役字段达到信用上限时不接收新源任务，保留当前笔触收口意图。
         && sparse
         && super::super::terrain_documents::canvas_writable(&session, &editor)

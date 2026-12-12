@@ -116,7 +116,7 @@ pub(crate) fn update_scene_browser_drag(
         || editor.close_requested
         || editor.new_scene_dialog_open
         || browser.dialog.is_some()
-        || editor.scene_switch_confirmation.is_some()
+        || editor.unsaved_changes_confirmation_open()
         || editor.scene_transition_in_progress
         || editor.pending_scene_transition.is_some()
         || deletion.confirmation.is_some()
@@ -339,7 +339,7 @@ pub(crate) fn scene_browser_general_input_available(
     terrain_conflict: Res<crate::authoring::TerrainExternalChangeState>, // Blender/F12冲突选择期间全体作者输入让位。
     placement_move: Option<Res<crate::viewport::placement_move::PlacementMoveState>>,
 ) -> bool {
-    editor.scene_switch_confirmation.is_none()
+    !editor.unsaved_changes_confirmation_open()
         && browser.dialog.is_none()
         && !browser.selection_pending
         && !drag.blocks_other_mouse()

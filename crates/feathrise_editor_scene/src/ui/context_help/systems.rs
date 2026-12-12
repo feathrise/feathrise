@@ -259,7 +259,7 @@ pub(super) fn handle_input(
         || editor.new_scene_dialog_open
         || editor.pending_scene_transition.is_some()
         || editor.scene_transition_in_progress
-        || editor.scene_switch_confirmation.is_some()
+        || editor.unsaved_changes_confirmation_open()
         || owners.0.open();
     if state.active.is_some() && settings_open != state.from_settings {
         close(&mut state, &mut sidebar);
@@ -396,7 +396,7 @@ pub(super) fn sync_popup(
         || editor.new_scene_dialog_open
         || editor.pending_scene_transition.is_some()
         || editor.scene_transition_in_progress
-        || editor.scene_switch_confirmation.is_some()
+        || editor.unsaved_changes_confirmation_open()
         || modals.open()
         || (settings.as_ref().is_some_and(|settings| settings.open) && !state.from_settings);
     // 正文移到根之后不再继承来源显隐，必须仍核对原问号父链；设置帮助只受设置自身显隐限制。

@@ -140,8 +140,7 @@ pub(crate) fn create_folder(
         return move_folder(state, session, editor, name, Some(parent)).map(|_| ());
     }
     std::sync::Arc::make_mut(&mut draft.object_folders).insert(name.to_owned());
-    let mut retired = std::mem::take(&mut session.redo);
-    session.push_bounded_history_retiring(EditorCommand::PlacementFolderAdded(name.to_owned()), &mut retired);
+    let retired = session.push_history_branch(EditorCommand::PlacementFolderAdded(name.to_owned()));
     if !retired.is_empty() { super::systems::retire(state, retired); }
     session.mark_placement_structure_changed(editor);
     Ok(())
@@ -155,8 +154,7 @@ pub(crate) fn remove_empty_folder(
     let draft = session.draft.as_mut().ok_or("还没有可编辑的场景")?;
     let change = draft.object_folders.prepare_empty_removal(name)?;
     change.apply(&mut draft.object_folders, true)?;
-    let mut retired = std::mem::take(&mut session.redo);
-    session.push_bounded_history_retiring(EditorCommand::PlacementFolderRemoved(change), &mut retired);
+    let retired = session.push_history_branch(EditorCommand::PlacementFolderRemoved(change));
     if !retired.is_empty() { super::systems::retire(state, retired); }
     session.mark_changed(editor);
     Ok(())
@@ -171,8 +169,7 @@ pub(crate) fn move_folder(
     let draft = session.draft.as_mut().ok_or("还没有可编辑的场景")?;
     let Some(change) = draft.object_folders.prepare_move(name, parent)? else { return Ok(false); };
     change.apply(&mut draft.object_folders, false)?;
-    let mut retired = std::mem::take(&mut session.redo);
-    session.push_bounded_history_retiring(EditorCommand::PlacementFolderMoved(change), &mut retired);
+    let retired = session.push_history_branch(EditorCommand::PlacementFolderMoved(change));
     if !retired.is_empty() { super::systems::retire(state, retired); }
     session.mark_changed(editor); // 浏览器用文件夹快照身份刷新树行，沿用原模型签名。
     Ok(true)

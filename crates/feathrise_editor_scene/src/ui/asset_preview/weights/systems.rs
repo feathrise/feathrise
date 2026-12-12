@@ -256,7 +256,7 @@ impl Gate<'_> {
         editor.open
             && !editor.close_requested
             && !editor.new_scene_dialog_open
-            && editor.scene_switch_confirmation.is_none()
+            && !editor.unsaved_changes_confirmation_open()
             && editor.pending_scene_transition.is_none()
             && self
                 .layout
@@ -274,7 +274,7 @@ impl Gate<'_> {
     }
 
     pub fn source_available(&self, key: &Key) -> bool {
-        !self.files.as_ref().is_some_and(|files| !files.is_empty() && files.blocks(&key.root.join(&key.path)))
+        !self.files.as_ref().is_some_and(|files| files.blocks_write(&key.root.join(&key.path)))
     }
 }
 
@@ -678,10 +678,12 @@ fn advance_peers(session: Option<&Session>, work: &mut Option<Work>) -> Result<(
 }
 
 /// 每次完成笔画或数值操作后，把权重写入同一模型文档的结构历史。
-fn commit_weights(state: &mut WeightEditor, target: &Target, animation: &mut AnimationEditorState) {
+pub(super) fn commit_weights(state: &mut WeightEditor, target: &Target, animation: &mut AnimationEditorState) {
     if state.processing() || state.commit_failed || animation.busy() { return; }
     let Some(session) = state.session.as_ref().filter(|session| session.dirty()) else { return; };
     let Some((source, owner)) = session.asset_source() else { return; };
+    let path = session.key.root.join(&session.key.path);
+    if target.documents.file_writes.blocks_write(&path) { return; }
     if session.stale || source_conflict(Some(animation), session) || target.owner(&session.key) != Some(owner)
     {
         state.commit_failed = true;
@@ -690,7 +692,6 @@ fn commit_weights(state: &mut WeightEditor, target: &Target, animation: &mut Ani
         return;
     }
     if !target.projection_ready(session) { return; }
-    let path = session.key.root.join(&session.key.path);
     let Some(model) = animation.sessions.get(&path) else { return; };
     let pose = state.confirmed_pose_stroke.as_ref().map(|confirmed| confirmed.gesture.clone());
     let snapshot = CommitSnapshot { document: session.doc.clone(), revision: session.weights_revision(),
@@ -903,6 +904,20 @@ fn commit_scene_weights(state: &mut WeightEditor, target: &Target, editor: &Scen
 pub(super) fn retire<T: Send + Sync + 'static>(value: T, retirement: Option<&mut crate::authoring::AuthoringRetirement>) {
     if let Some(retirement) = retirement { retirement.push(value); }
     else { AsyncComputeTaskPool::get_or_init(Default::default).spawn(async move { drop(value) }).detach(); }
+}
+
+/// 权重工具和外部编辑交接都只释放已核验的当前权重会话。
+pub(super) fn discard_session(state: &mut WeightEditor, retirement: Option<&mut crate::authoring::AuthoringRetirement>) {
+    let retired = (state.session.take(), state.scene_handoff.take());
+    state.confirmed_pose_stroke = None;
+    state.refresh_selection = false;
+    state.asset_selection_source = None;
+    state.problem = None;
+    state.pose_return = None;
+    state.pose_handoff = None;
+    state.commit_failed = false;
+    state.notice.clear();
+    retire(retired, retirement);
 }
 
 /// 完整图元数组只在后台拼接；取消或分配失败均不改变作者草稿。
@@ -1349,28 +1364,14 @@ pub(super) fn actions(
     match action {
         Action::Open | Action::OpenScene | Action::OpenFromPose | Action::FinishPose => {}
         Action::Discard => {
-            let retired = state.session.take();
-            let handoff = state.scene_handoff.take();
-            state.confirmed_pose_stroke = None;
-            state.refresh_selection = false;
-            state.asset_selection_source = None;
-            state.problem = None;
-            state.pose_return = None;
-            state.pose_handoff = None;
-            state.commit_failed = false;
+            discard_session(&mut state, None);
             if let Some(animation) = animation.as_deref_mut()
                 && let Some(frame) = animation.weight_rest
             {
                 animation.resume_weight_frame(frame);
             }
-            AsyncComputeTaskPool::get()
-                .spawn(async move {
-                    drop((retired, handoff));
-                })
-                .detach();
             if scene_host { sidebar.reveal_scene_properties(); }
             else { sidebar.reveal_asset_properties(); }
-            state.notice.clear();
         }
         Action::Rest => {
             if let Some(animation) = animation.as_deref_mut() {

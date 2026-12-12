@@ -15,6 +15,50 @@ use crate::authoring::scene_motion::{
 };
 
 #[test]
+fn blender_locked_main_glb_allows_a_scene_transaction_to_save_an_independent_model() {
+    use crate::authoring::source_glbs::{SourceGlbOperation, SourceGlbSave, SourceGlbTarget, edit};
+    use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let root = &temporary.path;
+    let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+    draft.placements.schema_version = feathrise_scene_content::SCENE_SCHEMA_VERSION;
+    draft.placement_glb_hash = Some(String::new());
+    let relative = draft.placements_path();
+    let main = root.join(&relative);
+    std::fs::create_dir_all(main.parent().unwrap()).unwrap();
+    let original = write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
+    std::fs::write(&main, &original).unwrap();
+    draft.placement_glb_hash = Some(bytes_hash(&original));
+    draft.placements = read_scene_placements(&original, &relative).unwrap();
+    let model = root.join("other.glb");
+    std::fs::write(&model, &original).unwrap();
+    let mut files = FileWriteReservations::default();
+    let owner = Arc::new(());
+    files.extend_blender(&main, &owner).unwrap();
+    let target = SourceGlbTarget { path: "other.glb".into(), node: None, world: bevy::math::Mat4::IDENTITY };
+    draft.source_glb_edits = edit(root, &draft.source_glb_edits, target, SourceGlbOperation::Folder("独立文件夹".into()))
+        .unwrap().unwrap().0;
+    let mut writes = Vec::new();
+    prepare_placements_write(root, &draft, &mut writes).unwrap();
+    let mut sources = SourceGlbSave::prepare(root, &draft.source_glb_edits).unwrap();
+    writes.append(&mut sources.writes);
+    assert_eq!(writes.len(), 1);
+    let save = files.begin_scene_save();
+    save.reserve_outputs(writes.iter().map(|write| write.path.as_path())).unwrap();
+    commit_prepared_writes_checked(writes, |_, path| sources.check_source(path))
+        .unwrap_or_else(|error| panic!("{}", error.message()));
+    drop(sources);
+    assert_eq!(std::fs::read(&main).unwrap(), original);
+    assert_ne!(std::fs::read(&model).unwrap(), original);
+    drop(save);
+    Arc::make_mut(&mut draft.object_folders).insert("主文件夹".into());
+    let mut writes = Vec::new();
+    prepare_placements_write(root, &draft, &mut writes).unwrap();
+    assert_eq!(files.begin_scene_save().reserve_outputs(writes.iter().map(|write| write.path.as_path())).unwrap_err(), BLENDER_FILE_BLOCKER);
+    assert_eq!(std::fs::read(main).unwrap(), original);
+}
+
+#[test]
 fn main_scene_external_resources_guard_ordinary_placement_and_animation_save() {
     use crate::authoring::source_glbs::SourceGlbEdits;
     use feathrise_editor_animation_model::data::GlbExternalSnapshot;

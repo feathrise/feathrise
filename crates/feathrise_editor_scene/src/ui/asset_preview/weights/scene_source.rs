@@ -356,7 +356,7 @@ mod tests {
         let other = SourceGlbEdits::default();
         let source = SourceGlbTarget { path: "hero.glb".into(), node: Some(SourceNodeAddress {
             scene: 0, index: 4, path: vec!["Body".into()].into(), mesh: Some(1), }), world: Mat4::IDENTITY };
-        let command = EditorCommand::SourceGlbsChanged { before: before.clone(), after: after.clone(), bytes: 0,
+        let command = EditorCommand::SourceGlbsChanged { before: before.clone(), after: after.clone(), bytes: 0, coupled: None,
             weight_origin: Some(("hero.glb".into(), 0, 4)) };
         assert!(history_matches(&command, &before, Some(&after), &source));
         assert!(!history_matches(&command, &other, Some(&after), &source));
@@ -365,7 +365,7 @@ mod tests {
         let mut other_node = source.clone();
         other_node.node.as_mut().unwrap().index = 5;
         assert!(!history_matches(&command, &before, Some(&after), &other_node));
-        let other_command = EditorCommand::SourceGlbsChanged { before: before.clone(), after: after.clone(), bytes: 0,
+        let other_command = EditorCommand::SourceGlbsChanged { before: before.clone(), after: after.clone(), bytes: 0, coupled: None,
             weight_origin: None };
         assert!(!history_matches(&other_command, &before, Some(&after), &source));
         assert!(history_transition(&command, &after, &before, &source, true));

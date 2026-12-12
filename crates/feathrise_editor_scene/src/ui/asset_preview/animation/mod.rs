@@ -14,7 +14,8 @@ use feathrise_editor_animation_model::{
     assembly::{AnimationOperations, AnimationSystems},
     host::{AnimationHost, AnimationProjectIdentity},
 };
-use std::path::Path;
+use feathrise_editor_project_browser_model::file_operations::path_key;
+use std::path::{Path, PathBuf};
 
 pub(crate) mod project_close;
 mod source_scene;
@@ -56,7 +57,7 @@ struct HostInputs<'w, 's> {
     workbench: Option<Res<'w, crate::workbench::WorkbenchModel>>,
     shared_commands: Option<Res<'w, Messages<super::documents::RequestDocumentCommand>>>,
     preview: Option<Res<'w, AssetPreviewState>>,
-    animation: Option<Res<'w, AnimationEditorState>>,
+    animation: Option<ResMut<'w, AnimationEditorState>>,
     layout: Option<Res<'w, SceneEditorLayoutState>>,
     settings: Option<Res<'w, SceneEditorSettingsState>>,
     browser: Option<Res<'w, SceneBrowserState>>,
@@ -64,6 +65,15 @@ struct HostInputs<'w, 's> {
     external: Option<Res<'w, crate::authoring::TerrainExternalChangeState>>,
     scene_drag: Option<Res<'w, SceneBrowserDragState>>,
     shading: crate::viewport::shading::Pointer<'w, 's>,
+}
+
+/// 取得租约时立即同步，归还后也由宿主同步。路径不变时保持动画资源的变更标记。
+pub(crate) fn sync_blender_writes(animation: &mut Mut<AnimationEditorState>, writes: &crate::ui::file_manager::FileWriteReservations) {
+    if !animation.write_reserved_sources.iter().map(PathBuf::as_path).eq(writes.blender_paths()) {
+        animation.write_reserved_sources = writes.blender_paths().map(Path::to_owned).collect();
+        animation.write_source_key = path_key;
+        animation.changed(); // 旧按钮按下、临时数值绑定不得在占用或解锁后重放。
+    }
 }
 
 fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
@@ -102,6 +112,9 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
             }
         }
     }
+    if let Some(animation) = source.animation {
+        sync_blender_writes(&mut animation.into(), &source.documents.file_writes);
+    }
     host.tab = source.workspace.active_tab;
     host.shared_document_commands = source.shared_commands.is_some();
     host.open = source.editor.open;
@@ -116,6 +129,7 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
             .as_ref()
             .is_some_and(|s| s.confirmation.is_some())
         || source.external.as_ref().is_some_and(|s| s.modal_open())
+        || source.editor.unsaved_changes_confirmation_open()
         || !host.file_reserved_sources.is_empty();
     host.sidebar_assets_visible = source.sidebar.right == EditorRightSidebarTab::Assets
         && source
@@ -272,7 +286,7 @@ pub(super) fn receive_rig_animation(
         || editor.close_requested
         || editor.pending_scene_transition.is_some()
         || editor.new_scene_dialog_open
-        || editor.scene_switch_confirmation.is_some()
+        || editor.unsaved_changes_confirmation_open()
         || (guard.blocked() && !file_pick)
         || root.as_os_str().is_empty()
         || !request.matches(&preview, &media, workspace.active_tab, root)

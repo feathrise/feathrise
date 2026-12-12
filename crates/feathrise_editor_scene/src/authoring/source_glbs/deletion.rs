@@ -5,6 +5,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use crate::authoring::{EditorSceneDraft, files::{
     asset_path_collision_key, read_scene_catalog, read_scene_manifest_for_reference_check, safe_asset_path,
 }};
+use crate::ui::scene_documents::SceneDocuments;
 use feathrise_scene_content::{SceneId, ScenePlacementRecord, read_scene_placements};
 use feathrise_scene_content::authoring_io::file_hash;
 use feathrise_editor_project_browser_model::file_operations::{FileSources, platform_path};
@@ -127,7 +128,23 @@ pub(crate) fn finish(root: &Path, deletions: Vec<&GlbDeletion>) -> GlbDeletionRe
     receipt
 }
 
-type GlbDeletionSources = (PathBuf, GlbDeletions, FileSources);
+struct GlbDeletionSources {
+    root: PathBuf,
+    pending: GlbDeletions,
+    files: FileSources,
+    relative_keys: BTreeSet<String>,
+}
+
+impl GlbDeletionSources {
+    fn build(root: PathBuf, pending: GlbDeletions) -> Self {
+        let mut relative_keys = BTreeSet::new();
+        let files = pending.values().map(|deletion| {
+            relative_keys.insert(asset_path_collision_key(Path::new(deletion.relative())));
+            root.join(deletion.relative())
+        }).collect::<Vec<_>>().into();
+        Self { root, pending, files, relative_keys }
+    }
+}
 
 /// 删除源文件的预检先在后台索引冻结路径，主线程只分帧核对当前动画草稿。
 #[derive(Default)]
@@ -135,6 +152,7 @@ pub(crate) struct GlbAuthorPreflight {
     ready: Option<GlbDeletionSources>,
     task: Option<Task<GlbDeletionSources>>,
     check: feathrise_editor_animation_model::resources::AnimationDraftScan,
+    parked: ParkedGlbReferences,
 }
 
 impl GlbAuthorPreflight {
@@ -155,10 +173,17 @@ impl GlbAuthorPreflight {
             retirement.push(index);
         }
         self.check = Default::default();
+        self.parked = Default::default();
     }
 
     pub(crate) fn sources(&self) -> Option<&FileSources> {
-        self.ready.as_ref().map(|(_, _, sources)| sources)
+        self.ready.as_ref().map(|index| &index.files)
+    }
+
+    /// 停放场景与动画使用同一个待删除版本，已废弃的路径索引不能继续用于场景检查。
+    pub(crate) fn advance_parked(&mut self, documents: &SceneDocuments) -> Result<bool, String> {
+        let index = self.ready.as_ref().expect("先确认待删除源路径索引");
+        self.parked.advance(documents, &index.relative_keys)
     }
 
     pub(crate) fn advance(&mut self, root: &Path, pending: &GlbDeletions,
@@ -166,16 +191,13 @@ impl GlbAuthorPreflight {
         retirement: Option<&mut crate::authoring::AuthoringRetirement>,
     ) -> Result<bool, String> {
         self.adopt_index();
-        if let Some((_, _, sources)) = self.ready.as_ref().filter(|(dir, scope, _)| dir == root && Arc::ptr_eq(scope, pending)) {
-            return authors.advance_blocker(&mut self.check, sources);
+        if let Some(index) = self.ready.as_ref().filter(|index| index.root == root && Arc::ptr_eq(&index.pending, pending)) {
+            return authors.advance_blocker(&mut self.check, &index.files);
         }
         self.retire_index(retirement);
         if self.task.is_none() {
             let (root, pending) = (root.to_owned(), pending.clone());
-            self.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-                let sources = pending.values().map(|deletion| root.join(deletion.relative())).collect::<Vec<_>>().into();
-                (root, pending, sources)
-            }));
+            self.task = Some(AsyncComputeTaskPool::get().spawn(async move { GlbDeletionSources::build(root, pending) }));
         }
         Ok(false)
     }
@@ -183,31 +205,19 @@ impl GlbAuthorPreflight {
 
 /// 停放标签的未保存引用还没写盘，按帧扫描借用记录，避免在保存输入帧拷贝或遍历全部场景。
 #[derive(Default)]
-pub(crate) struct ParkedGlbReferences {
-    scope: Option<GlbDeletions>,
-    documents: BTreeMap<SceneId, (u64, crate::authoring::placement_deletion::PlacementDeletionIdentity)>,
-    paths: BTreeSet<String>,
+struct ParkedGlbReferences {
+    revision: Option<Arc<()>>,
     scene: Option<SceneId>,
     record: usize,
 }
 
 impl ParkedGlbReferences {
-    pub(crate) fn advance(
-        &mut self, pending: &GlbDeletions, documents: &crate::ui::scene_documents::SceneDocuments,
-    ) -> Result<bool, String> {
+    fn advance(&mut self, documents: &SceneDocuments, paths: &BTreeSet<String>) -> Result<bool, String> {
         use std::ops::Bound::{Excluded, Unbounded};
 
-        let unchanged = self.scope.as_ref().is_some_and(|source| Arc::ptr_eq(source, pending))
-            && self.documents.len() == documents.parked.len()
-            && documents.parked.iter().all(|(id, document)| self.documents.get(id).is_some_and(|(revision, identity)| {
-                *revision == document.session.revision && identity.matches(&document.session.placement_deletions)
-            }));
-        if !unchanged {
-            self.scope = Some(pending.clone());
-            self.documents = documents.parked.iter().map(|(id, document)| {
-                (id.clone(), (document.session.revision, document.session.placement_deletions.identity()))
-            }).collect();
-            self.paths = pending.values().map(|deletion| asset_path_collision_key(Path::new(deletion.relative()))).collect();
+        let revision = documents.parked.revision();
+        if self.revision.as_ref().is_none_or(|previous| !Arc::ptr_eq(previous, revision)) {
+            self.revision = Some(revision.clone());
             self.scene = documents.parked.first_key_value().map(|(scene, _)| scene.clone());
             self.record = 0;
         }
@@ -216,7 +226,7 @@ impl ParkedGlbReferences {
             let draft = documents.parked.get(scene).and_then(|document| document.session.draft.as_ref());
             let record = draft.and_then(|draft| draft.placements.placements.get(self.record));
             if let Some(record) = record {
-                if self.paths.contains(&asset_path_collision_key(Path::new(&record.asset_path))) {
+                if paths.contains(&asset_path_collision_key(Path::new(&record.asset_path))) {
                     return Err(format!("源 GLB「{}」仍被打开的场景 {scene} 使用", record.asset_path));
                 }
                 self.record += 1;
@@ -226,5 +236,47 @@ impl ParkedGlbReferences {
             }
         }
         Ok(self.scene.is_none())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{authoring::{EditorAuthoringSession, test_heightfield_draft}, ui::scene_documents::SceneDocumentSnapshot};
+
+    #[test]
+    fn parked_glb_references_resume_and_recheck_a_changed_snapshot() {
+        let deletion = GlbDeletion {
+            placement_id: "pending".into(), relative: "model.glb".into(), expected_hash: String::new(),
+        };
+        let pending = Arc::new(BTreeMap::from([(deletion.placement_id.clone(), deletion)]));
+        let mut preflight = GlbAuthorPreflight {
+            ready: Some(GlbDeletionSources::build(PathBuf::from("assets"), pending)),
+            ..Default::default()
+        };
+        let scene = SceneId::parse("PARKED-GLB-REFERENCE").unwrap();
+        let mut draft = test_heightfield_draft(Arc::new(vec![0; 121]));
+        draft.scene_id = scene.clone();
+        let mut record = crate::viewport::placement_move::interaction_tests::record();
+        record.asset_path = "other.glb".into();
+        draft.placements.placements = vec![record; 48];
+        let mut documents = SceneDocuments::default();
+        documents.parked.insert(scene.clone(), SceneDocumentSnapshot::with_test_session(EditorAuthoringSession {
+            draft: Some(draft), ..Default::default()
+        }));
+
+        assert!(!preflight.advance_parked(&documents).unwrap());
+        assert_eq!(preflight.parked.record, 16);
+        assert!(!preflight.advance_parked(&documents).unwrap());
+        assert_eq!(preflight.parked.record, 32);
+
+        // 同一记录数量和作者修订下，改动已检查过的引用也必须重新检查。
+        let parked = documents.parked.get_mut(&scene).unwrap();
+        parked.session.draft.as_mut().unwrap().placements.placements[0].asset_path = "MODEL.glb".into();
+        let error = preflight.advance_parked(&documents).unwrap_err();
+        assert!(error.contains(scene.as_str()) && error.contains("MODEL.glb"), "{error}");
+
+        documents.parked.remove(&scene).unwrap();
+        assert!(preflight.advance_parked(&documents).unwrap());
     }
 }

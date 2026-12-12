@@ -34,6 +34,7 @@ use super::super::{PlacementGroundingReadiness, PlacementTerrainFollowState}; //
 use super::super::{SurfaceBrushStroke, SurfaceLayerEditTask}; // 地表删除和共享写侧待补段必须先形成完整作者版本。
 use crate::components::EditorPlacedAsset; // 未保存预览必须由当前session精确实体映射认领。
 use crate::resources::{SceneDeletionTask, SceneEditorState};
+pub(in crate::authoring) use placement_snapshot::PlacementSaveCapture;
 pub(crate) use placement_water::PlacementWaterSaveReadiness; // 保存入口与测试共用最终Ready/Waiting/Failed枚举。
 #[cfg(test)]
 pub(crate) use placement_water::placement_water_save_readiness; // 纯根聚合oracle只在回归测试中保留公开路径。
@@ -75,7 +76,6 @@ pub(crate) struct SaveRuntimeReadiness<'w, 's> {
     external_file_authors: crate::ui::file_manager::ExternalFileAuthors<'w>,
     glb_author_preflight: Local<'s, crate::authoring::source_glbs::deletion::GlbAuthorPreflight>,
     parked_documents: Option<Res<'w, crate::ui::scene_documents::SceneDocuments>>,
-    parked_glb_references: Local<'s, crate::authoring::source_glbs::deletion::ParkedGlbReferences>,
     boundary_numeric: Option<Res<'w, crate::authoring::boundary::BoundaryThicknessInputState>>, // 两个墙面高度字段共享收口门。
     environment: super::EnvironmentSaveInputs<'w>,
     surface_task: Option<Res<'w, SurfaceLayerEditTask>>, // 可选资源保持不含地表UI的既有保存测试和独立工具兼容。
@@ -151,7 +151,6 @@ pub(crate) fn start_draft_save(
         return; // 保留保存请求，等名称采用到草稿后再冻结快照。
     }
     if !editor.save_requested {
-        *readiness.parked_glb_references = default();
         readiness.glb_author_preflight.reset(readiness.authoring_retirement.as_deref_mut());
         *readiness.boundary_capture = default(); // 已取消的请求不保留待保存墙点。
         *readiness.water_capture = default();
@@ -191,7 +190,7 @@ pub(crate) fn start_draft_save(
             }
         }
         if let Some(documents) = readiness.parked_documents.as_ref() {
-            match readiness.parked_glb_references.advance(&draft.glb_deletions, documents) {
+            match readiness.glb_author_preflight.advance_parked(documents) {
                 Ok(true) => {}
                 Ok(false) => {
                     editor.status = "正在核对其他打开场景中的 GLB 引用…".into();
@@ -583,11 +582,12 @@ pub(crate) fn start_draft_save(
     session.saving = true;
     session.loaded_migration_revision = None; // 文件事务开始后必须保留成功/失败及正式交接责任，不能按未编辑加载草稿离开。
     let volume_files = readiness.volume.as_ref().map_or_else(Vec::new, |state| state.save_files());
+    let file_access = readiness.file_writes.as_deref_mut().map(|files| files.begin_scene_save());
     save.task = Some(IoTaskPool::get().spawn(async move {
         (
             ticket,
             revision,
-            super::batch::save_draft_with_volumes(draft, global_environment_snapshot.as_ref(), &volume_files).await, // 自动GLB与placements同批发布，失败共同回滚。
+            super::batch::save_draft_with_volumes(draft, global_environment_snapshot.as_ref(), &volume_files, file_access).await, // 自动GLB与placements同批发布，失败共同回滚。
         )
     }));
     // 高度作者源由分页事务保存；场景模型继续使用既有scene.glb保存，不派生旧地形GLB/Blend。

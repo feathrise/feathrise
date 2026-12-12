@@ -19,6 +19,7 @@ use crate::authoring::{
 }; // 复用全局原子文件事务和场景单步撤销。
 use crate::resources::SceneEditorState; // 状态栏与保存脏位共用既有协议。
 use crate::ui::courtyard::{CourtyardUiRequest, CourtyardUiState}; // UI 只发送稳定 ID 和名称。
+use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
 
 /// UI 明确保存时冻结小型选集和作者身份，文件写入在 IO 池进行。
 pub(super) fn request_save_selection(
@@ -29,6 +30,7 @@ pub(super) fn request_save_selection(
     building_registry: Option<Res<BuildingPresetRegistry>>,
     mut ui: ResMut<CourtyardUiState>,
     mut state: ResMut<CourtyardAuthoringState>,
+    files: Option<Res<FileWriteReservations>>,
 ) {
     for request in requests.read() {
         let CourtyardUiRequest::SaveSelection {
@@ -41,6 +43,9 @@ pub(super) fn request_save_selection(
         let result = (|| -> Result<(), String> {
             if !editor.open || session.saving {
                 return Err("场景正在保存或编辑器未打开".to_owned()); // 与场景保存快照串行。
+            }
+            if files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+                return Err(BLENDER_FILE_BLOCKER.into());
             }
             if state.catalog_task.is_some()
                 || state.operation_pending()
@@ -190,6 +195,7 @@ pub(super) fn poll_catalog_save(
     registry: Option<Res<CourtyardPresetRegistry>>,
     mut ui: ResMut<CourtyardUiState>,
     mut state: ResMut<CourtyardAuthoringState>,
+    files: Option<Res<FileWriteReservations>>,
 ) {
     let Some(task) = state.catalog_task.take() else {
         return;
@@ -231,7 +237,20 @@ pub(super) fn poll_catalog_save(
         return;
     };
     let id = preset.id.clone();
-    let result = attach_source_members(&adoption, &id, &mut session, &mut editor);
+    let placements_locked = files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session));
+    let result = if session.draft.as_ref().is_none_or(|draft| draft.scene_id != adoption.scene_id)
+        || session.revision != adoption.author_revision
+        || session.placement_structure_revision != adoption.structure_revision
+        || session.saving && !placements_locked
+    {
+        Err("场景或作者数据在目录写入期间发生变化".to_owned())
+    } else if placements_locked {
+        // 模板目录已经落盘。原场景仍匹配时保留成组回执，等主 GLB 归还后再采用。
+        state.catalog_task = Some(CatalogTask::AwaitAdoption(adoption));
+        return;
+    } else {
+        attach_source_members(&adoption, &id, &mut session, &mut editor)
+    };
     let message = match result {
         Ok(()) => {
             ui.selected_preset_id = Some(id);
@@ -262,13 +281,6 @@ fn attach_source_members(
         .draft
         .as_mut()
         .ok_or_else(|| "场景草稿已经卸载".to_owned())?;
-    if draft.scene_id != adoption.scene_id
-        || session.revision != adoption.author_revision
-        || session.placement_structure_revision != adoption.structure_revision
-        || session.saving
-    {
-        return Err("场景或作者数据在目录写入期间发生变化".to_owned()); // 文件不回滚，绝不串写新草稿。
-    }
     for (index, before) in &adoption.selected {
         if draft.placements.placements.get(*index) != Some(before) {
             return Err(format!("原成员{}已改变", before.id)); // 先完整预检，避免半组归属。

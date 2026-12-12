@@ -291,6 +291,10 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
     let choose_glb = scene_tree::enabled() && scene_tree::choose_glb_only();
     #[cfg(not(feature = "validation"))]
     let choose_glb = false;
+    #[cfg(feature = "validation")]
+    let without_cube = choose_glb || (scene_tree::enabled() && scene_tree::blender_handoff_only());
+    #[cfg(not(feature = "validation"))]
+    let without_cube = choose_glb;
     let session = world.resource::<EditorAuthoringSession>();
     let draft = session.draft.as_ref().ok_or("原场景草稿未就绪")?;
     let count_before = draft.placements.placements.len();
@@ -301,8 +305,8 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
         .iter(world)
         .find_map(|(entity, action)| (action.0 == EditorAction::Save).then_some(entity))
         .ok_or("原保存场景按钮尚未生成")?;
-    // GLB 专项只验收选择窗口实际添加的一个模型，沿用原保存按钮和回执，不先创建通用立方体。
-    if !choose_glb {
+    // 选入与 Blender 交接专项只操作各自的模型，保持其余场景与保存基线干净。
+    if !without_cube {
         if plane::enabled() {
             crate::ui::terrain_objects::validation_request_plane(world, POSITION)?;
         } else {
@@ -318,7 +322,7 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
     let mut fixture = world.resource_mut::<Fixture>();
     fixture.phase = Phase::Creating;
     #[cfg(feature = "validation")]
-    if choose_glb {
+    if without_cube {
         fixture.phase = Phase::SceneTree(scene_tree::Step::Open);
     }
     fixture.scene_id = Some(map);
@@ -536,7 +540,7 @@ fn drive(world: &mut World) {
         if fixture.started_at.elapsed() > Duration::from_secs(budget) {
             let phase = fixture.phase;
             #[cfg(feature = "validation")]
-            let detail = if matches!(phase, Phase::SceneTree(scene_tree::Step::NativeMesh(_))) {
+            let detail = if matches!(phase, Phase::SceneTree(scene_tree::Step::NativeMesh(_) | scene_tree::Step::BlenderHandoff(_))) {
                 let mesh = world.get_resource::<crate::authoring::mesh_edit::MeshEditState>();
                 let mesh = mesh.map_or_else(|| "无网格状态".into(), |mesh| format!(
                     "编辑 {}，输入就绪 {}，手势 {}，等待确认 {}；{}", mesh.active(), mesh.input_ready(), mesh.moving(),
@@ -629,7 +633,7 @@ fn drive(world: &mut World) {
                             proof.new_placement_id = Some(record.id.clone());
                             proof.translation = record.translation;
                             fixture.phase = Phase::SaveButton;
-                        } else if scene_tree::air_wall_only() || scene_tree::native_mesh_only() {
+                        } else if scene_tree::air_wall_only() || scene_tree::native_mesh_only() || scene_tree::blender_handoff_only() {
                             fixture.phase = Phase::SaveButton;
                         } else {
                             begin_geometry_unification(world, fixture);

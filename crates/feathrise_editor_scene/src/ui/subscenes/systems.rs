@@ -17,7 +17,7 @@ use crate::{authoring::{EditorAuthoringSession, EditorCommand, GlobalEnvironment
 pub(super) fn enabled(editor: &SceneEditorState, session: &EditorAuthoringSession, state: &SubsceneEditorState) -> bool {
     editor.open && !session.saving && !editor.save_requested && !editor.close_requested
         && !editor.new_scene_dialog_open && !editor.scene_transition_in_progress
-        && editor.pending_scene_transition.is_none() && editor.scene_switch_confirmation.is_none()
+        && editor.pending_scene_transition.is_none() && !editor.unsaved_changes_confirmation_open()
         && state.pending.is_none() && state.rename.is_none() && session.draft.is_some()
 }
 

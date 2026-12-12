@@ -1,6 +1,6 @@
 //! 文件命令只冻结明确目标；后台回执独立于窗口，删除确认与未保存作者保护在提交前完成。
 
-use super::{file_identity::{FileWriteReservations, ProtectedAuthors, receipt_relative_path}, messages::*, resources::*, types::*};
+use super::{file_identity::{BLENDER_FILE_BLOCKER, FileWriteReservations, ProtectedAuthors, receipt_relative_path}, messages::*, resources::*, types::*};
 use crate::{asset_catalog::project_files::EditorProjectFileCatalog, resources::SceneEditorState, ui::external_files::platform_path};
 use bevy::{prelude::*, input_focus::InputFocus, text::EditableText};
 use feathrise_editor_project_browser_model::file_operations::*;
@@ -393,6 +393,36 @@ fn stage(state: &mut FileManagerState, operation: FileOperation, references: Opt
     state.preflight = Some(FilePreflight::new(operation, references));
 }
 
+/// 文件操作不能发布到 Blender 已占用但还未落盘的路径，包含所选目录及其后代。
+pub(super) fn writes_destination(operation: &FileOperation, path: &Path) -> bool {
+    let path = path_key(path);
+    match operation {
+        FileOperation::Copy { sources, destination, conflict } | FileOperation::Move { sources, destination, conflict } => {
+            let destination = path_key(destination);
+            let Some(name) = path.strip_prefix(&destination).ok().and_then(|relative| relative.iter().next()) else { return false; };
+            if sources.contains_name(name) {
+                // 同目录复制时源条目必须存在，后台只会另取副本名、跳过或报告冲突。
+                return !matches!(operation, FileOperation::Copy { .. }) || !sources.overlaps(&destination.join(name));
+            }
+            if *conflict != ConflictPolicy::KeepBoth { return false; }
+            let name = Path::new(name);
+            let Some((stem, suffix)) = name.file_stem().and_then(|stem| stem.to_str()).and_then(|stem|
+                stem.strip_suffix(')')?.rsplit_once(" (")) else { return false; };
+            if !suffix.parse::<u32>().is_ok_and(|number| number >= 2 && suffix == number.to_string()) { return false; }
+            let mut original = std::ffi::OsString::from(stem);
+            if let Some(extension) = name.extension() {
+                original.push(".");
+                original.push(extension);
+            }
+            sources.contains_name(&original)
+        }
+        FileOperation::CreateFolder { parent, name } | FileOperation::CreateFile { parent, name, .. } => path.starts_with(path_key(&parent.join(name))),
+        FileOperation::CreateSceneGlb { parent, name } => path.starts_with(path_key(&parent.join("models").join(name))),
+        FileOperation::Rename { source, name, .. } => source.parent().is_some_and(|parent| path.starts_with(path_key(&parent.join(name)))),
+        FileOperation::Delete { .. } | FileOperation::Relink { .. } => false,
+    }
+}
+
 fn advance_preflight(
     state: &mut FileManagerState, service: Option<&FileOperationService>, authors: &mut ProtectedAuthors,
     reservations: &mut FileWriteReservations,
@@ -406,6 +436,11 @@ fn advance_preflight(
     let reference = match &job.references { Some(ReferenceUpdate::Confirm(review)) => Some(&review.documents_selection), _ => None };
     let affected = |path: &Path| job.sources.as_ref().is_some_and(|files| files.overlaps(path))
         || reference.is_some_and(|files| files.overlaps(path));
+    if reservations.blender_paths().any(|path| affected(path) || writes_destination(&job.operation, path)) {
+        state.notice = BLENDER_FILE_BLOCKER.into();
+        if let Some(prompt) = state.prompt.as_mut() { prompt.value.clone_from(&state.notice); }
+        return;
+    }
     // 整次扫描只冻结选区。草稿成员变化会从头核对，播放推进和切换当前标签本身不废弃完整证明。
     let animation = (job.sources.is_some() || reference.is_some())
         .then(|| authors.external.animation_drafts(&mut job.scan, affected)).flatten();
@@ -430,11 +465,15 @@ fn advance_preflight(
     }
     let documents = reference.cloned();
     let review = job.review().is_some();
+    let destination = match &job.operation {
+        FileOperation::Delete { .. } | FileOperation::Relink { .. } => None,
+        _ => Some(job.operation.clone()),
+    };
     match service.enqueue(FileOperationRequest {
         context: state.context, allowed_roots: state.allowed_roots.clone(), operation: job.operation, references: job.references,
     }) {
         Ok(id) => {
-            reservations.add(state.context, id, job.sources.into_iter().chain(documents.clone()), authors.external.animation_generation());
+            reservations.add_operation(state.context, id, job.sources.into_iter().chain(documents.clone()), destination, authors.external.animation_generation());
             if let Some(documents) = documents {
                 authors.hold_reference_sessions(&documents, reservations);
             }

@@ -441,7 +441,7 @@ pub(crate) fn handle_editor_shortcuts(
             || editor.close_requested
             || editor.scene_transition_in_progress
             || editor.pending_scene_transition.is_some()
-            || editor.scene_switch_confirmation.is_some()
+            || editor.unsaved_changes_confirmation_open()
             || !water_field && focus.is_some_and(|e| input.fields.contains(e) || input.native_text.contains(e))
             || input.text_guard.as_ref().is_some_and(|guard| guard.block_shortcuts)
             || scene_characters.as_ref().is_some_and(|state|state.text_input_active)

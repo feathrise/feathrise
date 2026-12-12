@@ -2,14 +2,14 @@
 
 use super::history::SceneHistoryOrder;
 use super::types::{SceneDocumentTab, SceneDocumentUi};
-use crate::authoring::{EditorAuthoringSession, EditorCommand, SparseTerrainAuthoringState};
+use crate::authoring::{EditorAuthoringSession, HistoryStack, SparseTerrainAuthoringState};
 use crate::resources::EditorViewportSelectionState;
 use bevy::{prelude::*, tasks::Task};
 use feathrise_scene_content::{
     SceneAuthorPreviewHandles, SceneBoundariesAsset, SceneId, ScenePlacementsAsset, ScenePortalsAsset,
     SparseHeightLiveOverride,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, ops::Deref, sync::Arc};
 
 pub(crate) struct SceneDocumentSnapshot {
     pub(crate) session: EditorAuthoringSession,
@@ -18,7 +18,7 @@ pub(crate) struct SceneDocumentSnapshot {
     pub(crate) selection: EditorViewportSelectionState,
     pub(crate) ui: SceneDocumentUi,
     pub(crate) dirty: bool,
-    pub(super) history_order: SceneHistoryOrder,
+    pub(crate) history_order: Arc<SceneHistoryOrder>,
 }
 
 #[cfg(test)]
@@ -38,13 +38,13 @@ impl SceneDocumentSnapshot {
 pub(crate) struct SceneHistoryTransfer {
     pub(crate) source: Option<SceneId>,
     pub(crate) target: SceneId,
-    pub(crate) source_undo: Vec<EditorCommand>,
-    pub(crate) source_redo: Vec<EditorCommand>,
-    pub(crate) target_undo: Vec<EditorCommand>,
-    pub(crate) target_redo: Vec<EditorCommand>,
+    pub(crate) source_undo: HistoryStack,
+    pub(crate) source_redo: HistoryStack,
+    pub(crate) target_undo: HistoryStack,
+    pub(crate) target_redo: HistoryStack,
     pub(crate) target_document: Option<SceneDocumentSnapshot>,
     pub(crate) preview: Option<SceneDocumentPreview>,
-    pub(super) source_order: SceneHistoryOrder,
+    pub(super) source_order: Arc<SceneHistoryOrder>,
     pub(super) source_dirty: bool,
 }
 
@@ -61,13 +61,52 @@ pub(crate) struct SceneDocumentSceneTarget {
     pub(crate) name: String,
 }
 
+/// 停放快照只在文档移交或显式写入时换代，分帧引用检查据此保护已扫描的文档。
+#[derive(Default)]
+pub(crate) struct ParkedSceneDocuments {
+    snapshots: BTreeMap<SceneId, SceneDocumentSnapshot>,
+    revision: Arc<()>,
+}
+
+impl Deref for ParkedSceneDocuments {
+    type Target = BTreeMap<SceneId, SceneDocumentSnapshot>;
+
+    fn deref(&self) -> &Self::Target { &self.snapshots }
+}
+
+impl ParkedSceneDocuments {
+    pub(crate) fn revision(&self) -> &Arc<()> { &self.revision }
+
+    pub(crate) fn insert(&mut self, scene: SceneId, snapshot: SceneDocumentSnapshot) -> Option<SceneDocumentSnapshot> {
+        self.revision = Arc::new(());
+        self.snapshots.insert(scene, snapshot)
+    }
+
+    pub(crate) fn remove(&mut self, scene: &SceneId) -> Option<SceneDocumentSnapshot> {
+        let snapshot = self.snapshots.remove(scene)?;
+        self.revision = Arc::new(());
+        Some(snapshot)
+    }
+
+    pub(crate) fn get_mut(&mut self, scene: &SceneId) -> Option<&mut SceneDocumentSnapshot> {
+        let snapshot = self.snapshots.get_mut(scene)?;
+        self.revision = Arc::new(());
+        Some(snapshot)
+    }
+
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut SceneDocumentSnapshot> {
+        self.revision = Arc::new(());
+        self.snapshots.values_mut()
+    }
+}
+
 /// 全部大对象只移动所有权；一份历史交接任务限制切换场景期间的CPU及快照并发。
 #[derive(Resource, Default)]
 pub(crate) struct SceneDocuments {
     pub(crate) tabs: Vec<SceneDocumentTab>,
-    pub(crate) parked: BTreeMap<SceneId, SceneDocumentSnapshot>,
+    pub(crate) parked: ParkedSceneDocuments,
     pub(crate) history_task: Option<Task<SceneHistoryTransfer>>,
-    pub(crate) cleanup_history: Option<Task<(Vec<EditorCommand>, Vec<EditorCommand>)>>,
+    pub(crate) cleanup_history: Option<Task<(HistoryStack, HistoryStack)>>,
     pub(crate) pending_history: Option<SceneHistoryTransfer>,
     pub(crate) preparing_target: Option<SceneDocumentSceneTarget>,
     pub(crate) preview_storage: Option<SceneAuthorPreviewHandles>, // 在Assets移出大快照前保持强引用，避免主线程自动析构。
@@ -119,6 +158,9 @@ impl SceneDocuments {
         if self.history_task.is_some() || self.pending_history.is_some() || self.preparing_target.is_some()
             || self.closing.is_some() || self.close_requested.is_some() {
             return Some("场景文档切换、关闭或历史交接尚未完成");
+        }
+        if self.parked.values().any(|document| document.session.saving) {
+            return Some("正在等待后台场景保存完成");
         }
         let unedited_parked = |map: &SceneId| self.parked.get(map)
             .is_some_and(|document| document.session.is_unedited_load_migration_for(map));

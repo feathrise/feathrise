@@ -21,6 +21,7 @@ use crate::components::SceneEditorViewport; // 中央离屏视口的唯一 UI �
 use crate::resources::SceneEditorState; // 光标世界点、场景选择、工具和状态栏。
 use crate::types::EditorTool; // 只有专用建筑编辑工具允许发起和采用落点。
 use crate::ui::building_presets::{BuildingPlacementControls, BuildingPresetEditorState}; // 当前规范选择、朝向与网格。
+use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 已有建筑采用前复核完整实例仍被选中。
 use crate::ui::placement_transform::{PlacementTransformInputState, sync_placement_record_world}; // 已武装移动操作独占下一次左键；成功变换复用统一根同步。
 use crate::ui::placement_water::PlacementInstanceIndex; // 稳定ID只定向少量活动根。

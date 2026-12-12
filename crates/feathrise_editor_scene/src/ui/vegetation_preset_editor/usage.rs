@@ -121,7 +121,7 @@ fn input(mut commands: Commands, buttons: Query<(&PresetEditorButton, &EditorBut
     sidebar: Res<SceneEditorSidebarState>, sources: Sources, mut editor: ResMut<SceneEditorState>,
     mut state: ResMut<State>) {
     if !in_library(&editor, &sidebar) || !gate.creation_buttons_allowed()
-        || editor.new_scene_dialog_open || editor.scene_switch_confirmation.is_some()
+        || editor.new_scene_dialog_open || editor.unsaved_changes_confirmation_open()
         || editor.scene_transition_in_progress || editor.pending_scene_transition.is_some() { return; }
     if buttons.iter().any(|(button, click)| button.0 == PresetEditorAction::ViewUsages && click.is_clicked()) {
         if !state.open && sources.selected(&editor).is_none() {

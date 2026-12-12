@@ -4,6 +4,7 @@ use feathrise_editor_assets::{
     blender_export::{self, EXPORTER_FILENAME},
     glb_metadata::{open_glb, ordinary},
 };
+use feathrise_editor_project_browser_model::file_operations::FileEntryStamp;
 use feathrise_scene_content::{
     ScenePlacementRecord, ScenePlacementsAsset,
     authoring_io::{bytes_hash, file_hash, safe_content_path},
@@ -14,6 +15,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
+    sync::{Arc, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -23,18 +25,134 @@ const RESULT: &str = "model.glb";
 const GLB_FORMAT_MAX_BYTES: u64 = u32::MAX as u64; // GLB 文件头以 32 位无符号整数记录文件总长度。
 
 pub(super) struct BlenderProcess {
-    child: Child,
+    bridge: Bridge,
     root: PathBuf,
     folder: String,
-    directory: PathBuf,
     revision: u64,
     digest: String,
+}
+
+/// 草稿交接必须等实际导入完成。只有协调器能放行，取消或离开工程会关闭本次交接。
+pub(super) struct PreparedLaunch(Arc<LaunchGate>);
+
+#[derive(Default)]
+pub(super) struct LaunchGate {
+    ready: OnceLock<()>,
+    failed: OnceLock<String>,
+    accept: OnceLock<bool>,
+}
+
+impl PreparedLaunch {
+    pub(super) fn new() -> (Self, Arc<LaunchGate>) {
+        let gate = Arc::new(LaunchGate::default());
+        (Self(gate.clone()), gate)
+    }
+
+    pub(super) fn poll(&self) -> Option<Result<(), String>> {
+        if let Some(error) = self.0.failed.get() { return Some(Err(error.clone())); }
+        self.0.ready.get().map(|_| Ok(()))
+    }
+
+    pub(super) fn accept(self) { let _ = self.0.accept.set(true); }
+}
+
+impl Drop for PreparedLaunch {
+    fn drop(&mut self) { let _ = self.0.accept.set(false); }
+}
+
+impl LaunchGate {
+    pub(super) fn fail(&self, error: String) { let _ = self.failed.set(error); }
+}
+
+struct Bridge {
+    child: Child,
+    directory: PathBuf,
+    handoff: Option<Arc<LaunchGate>>,
+}
+
+enum BridgeStatus {
+    Running(Option<ExitStatus>),
+    Holding,
+    Closed(Result<(), String>),
+}
+
+impl Bridge {
+    fn poll(&mut self) -> Result<BridgeStatus, String> {
+        let status = self.child.try_wait().map_err(|error| {
+            let message = format!("无法查询 Blender 进程（{error}）");
+            if let Some(gate) = &self.handoff { gate.fail(message.clone()); }
+            message
+        })?;
+        let Some(gate) = &self.handoff else { return Ok(BridgeStatus::Running(status)); };
+        if status.is_some() {
+            if gate.accept.get() != Some(&false) && gate.failed.get().is_none() {
+                let log = log_tail(&self.directory);
+                gate.fail(if log.is_empty() { "Blender 在草稿交接完成前已退出".into() } else { log });
+            }
+            return Ok(BridgeStatus::Closed(gate.failed.get().cloned().map_or(Ok(()), Err)));
+        }
+        if gate.failed.get().is_some() || gate.accept.get() == Some(&false) {
+            // EOF 会结束仍在导入或等候交接的专属进程；后续轮询确认退出后才释放文件租约。
+            drop(self.child.stdin.take());
+        } else if gate.accept.get() == Some(&true) {
+            let result = self.child.stdin.take().ok_or_else(|| "缺少 Blender 交接管道".to_owned())
+                .and_then(|mut input| input.write_all(b"1").map_err(|error| format!("无法交接 Blender 工作副本（{error}）")));
+            match result {
+                Ok(()) => { self.handoff = None; return Ok(BridgeStatus::Running(None)); }
+                Err(error) => gate.fail(error),
+            }
+        } else if gate.ready.get().is_none() {
+            match read_receipt(&self.directory) {
+                Ok(receipt) if parse_receipt(&receipt).is_ok_and(|r| r.revision == 0 && r.state == "ready" && !r.baseline.is_empty()) => {
+                    let _ = gate.ready.set(());
+                }
+                Ok(_) => gate.fail("Blender 工作副本的初始回执无效".into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => gate.fail(format!("无法读取 Blender 工作副本回执（{error}）")),
+            }
+        }
+        Ok(BridgeStatus::Holding)
+    }
 }
 
 pub(super) enum Export {
     Idle,
     Writing,
-    Ready(String),
+    Ready(MeshExport),
+}
+
+pub(super) struct MeshExport {
+    pub(super) relative: String,
+    digest: String,
+    bytes: Vec<u8>,
+}
+
+pub(super) struct PublishedMesh {
+    pub(super) relative: String,
+    digest: String,
+}
+
+#[derive(Clone, Default)]
+pub(super) enum SourceVersion {
+    #[default]
+    Current,
+    Stamp(FileEntryStamp),
+    Hash(String),
+    // 认领编辑器真实回执。摘要在 IO 任务计算，大小随模型变化的操作不进入输入帧。
+    Saved(Arc<[u8]>),
+}
+
+impl SourceVersion {
+    fn digest(&self, path: &Path) -> Result<String, String> {
+        let actual = file_hash(path)?;
+        match self {
+            Self::Hash(expected) if &actual != expected => return Err(changed(path)),
+            Self::Saved(bytes) if actual != bytes_hash(bytes) => return Err(changed(path)),
+            Self::Stamp(stamp) => { checked_file(path, *stamp)?; }
+            _ => {}
+        }
+        Ok(actual)
+    }
 }
 
 impl BlenderProcess {
@@ -42,17 +160,22 @@ impl BlenderProcess {
         root: PathBuf,
         folder: String,
         record: &ScenePlacementRecord,
+        source_version: &SourceVersion,
         saved_executable: Option<&Path>,
+        handoff: Option<Arc<LaunchGate>>,
     ) -> Result<Self, String> {
         let executable = blender_executable(saved_executable)?;
         let root = root.canonicalize().map_err(|error| error.to_string())?;
         safe_content_path(&root, &folder)?;
 
         let directory = create_session_directory()?;
-        let launch = input_glb(&root, &directory, record)
-            .and_then(|input| launch_bridge(&executable, &directory, &input, &[]));
+        let launch = input_glb(&root, &directory, record).and_then(|input| {
+            // 外链引用须将同一版本交给真实导入器；内置种子的私有输入不会换代。
+            let expected = if record.asset_target.is_builtin() { None } else { Some(source_version.digest(&input)?) };
+            launch_bridge(&executable, &directory, &input, &[], expected.as_deref(), handoff)
+        });
         match launch {
-            Ok(child) => Ok(Self { child, root, folder, directory, revision: 0, digest: String::new() }),
+            Ok(bridge) => Ok(Self { bridge, root, folder, revision: 0, digest: String::new() }),
             Err(error) => {
                 cleanup_directory(&directory);
                 Err(error)
@@ -61,44 +184,55 @@ impl BlenderProcess {
     }
 
     pub fn poll(&mut self) -> (bool, Result<Export, String>) {
-        let status = match self.child.try_wait() {
-            Ok(status) => status,
-            Err(error) => return (true, Err(format!("无法查询 Blender 进程（{error}）"))),
+        let status = match self.bridge.poll() {
+            Ok(BridgeStatus::Running(status)) => status,
+            Ok(BridgeStatus::Holding) => return (false, Ok(Export::Writing)),
+            Ok(BridgeStatus::Closed(result)) => return (true, result.map(|()| Export::Idle)),
+            Err(error) => return (false, Err(error)),
         };
         let exited = status.is_some();
         let result = self.read_result(exited).and_then(|result| {
             if matches!(result, Export::Ready(_)) || status.is_none_or(|status| status.success()) {
                 return Ok(result);
             }
-            let log = log_tail(&self.directory);
+            let log = log_tail(self.directory());
             Err(if log.is_empty() { "Blender 异常退出".into() } else { log })
         });
         (exited, result)
     }
 
     pub fn directory(&self) -> &Path {
-        &self.directory
+        &self.bridge.directory
     }
 
     pub fn cleanup(self) {
-        cleanup_directory(&self.directory);
+        cleanup_directory(self.directory());
+    }
+
+    pub(super) fn publish(&self, result: MeshExport) -> Result<PublishedMesh, String> {
+        let destination = safe_content_path(&self.root, &result.relative)?;
+        let tag = self.directory().file_name().ok_or("Blender 会话目录名称无效")?.to_string_lossy();
+        // 主线程先将新路径纳入当前 Blender 许可。发布和 Bevy 回填都持有同一租约。
+        publish_model(&destination, &tag, &result.digest, &result.bytes)?;
+        Ok(PublishedMesh { relative: result.relative, digest: result.digest })
+    }
+
+    pub(super) fn adopted(&mut self, result: PublishedMesh) {
+        // 下一次相同导出只有在当前字节已经回填之后才可跳过。
+        self.digest = result.digest;
     }
 
     fn read_result(&mut self, exited: bool) -> Result<Export, String> {
-        let receipt = match read_receipt(&self.directory) {
+        let receipt = match read_receipt(self.directory()) {
             Ok(receipt) => receipt,
             Err(error) if error.kind() == io::ErrorKind::NotFound && !exited => return Ok(Export::Idle),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let log = log_tail(&self.directory);
+                let log = log_tail(self.directory());
                 return Err(if log.is_empty() { "Blender 尚未创建工作模型".into() } else { log });
             }
             Err(error) => return Err(error.to_string()),
         };
-        let mut parts = receipt.lines();
-        let revision = parts.next().and_then(|value| value.parse::<u64>().ok())
-            .ok_or("Blender 保存版本无效")?;
-        let state = parts.next().ok_or("Blender 保存回执不完整")?;
-        let baseline = parts.next().ok_or("Blender 保存回执缺少初始摘要")?;
+        let Receipt { revision, state, baseline, detail } = parse_receipt(&receipt)?;
         if self.digest.is_empty() {
             self.digest = baseline.to_owned();
         }
@@ -107,7 +241,7 @@ impl BlenderProcess {
         }
         if state == "error" && (revision > self.revision || exited) {
             self.revision = revision;
-            return Err(parts.next().unwrap_or("Blender 导出失败").to_owned());
+            return Err(detail.unwrap_or("Blender 导出失败").to_owned());
         }
         if revision <= self.revision {
             return Ok(Export::Idle);
@@ -117,12 +251,12 @@ impl BlenderProcess {
         }
 
         let mut bytes = Vec::new();
-        let path = self.directory.join(RESULT);
+        let path = self.directory().join(RESULT);
         let read = open_glb(&path, GLB_FORMAT_MAX_BYTES).and_then(|file| {
             file.take(GLB_FORMAT_MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())
         });
         // 两次回执锁定一次完整替换。新保存的半成品也可能导致读取失败，先检查是否已经换代。
-        if read_receipt(&self.directory).map_err(|error| error.to_string())? != receipt {
+        if read_receipt(self.directory()).map_err(|error| error.to_string())? != receipt {
             return if exited {
                 Err("读取 Blender GLB 时保存回执已换代".into())
             } else {
@@ -138,53 +272,59 @@ impl BlenderProcess {
             self.revision = revision;
             return Ok(Export::Idle);
         }
-        let relative = format!("{}/models/blender-{digest}.glb", self.folder);
-        let destination = safe_content_path(&self.root, &relative)?;
-        let tag = self.directory.file_name().ok_or("Blender 会话目录名称无效")?.to_string_lossy();
-        publish_model(&destination, &tag, &digest, &bytes)?;
-        self.digest = digest;
         self.revision = revision;
-        Ok(Export::Ready(relative))
+        let relative = format!("{}/models/blender-{digest}.glb", self.folder);
+        Ok(Export::Ready(MeshExport { relative, digest, bytes }))
     }
 }
 
 pub(super) struct MainSceneProcess {
-    child: Child,
-    directory: PathBuf,
+    bridge: Bridge,
+    source: PathBuf,
+    initial: String,
+    file_window: bool,
+}
+
+pub(super) enum DirectPoll {
+    Idle,
+    Pending,
+    Exited(Result<Option<String>, String>),
 }
 
 impl MainSceneProcess {
-    pub fn start_file(source: &Path, stamp: feathrise_editor_project_browser_model::file_operations::FileEntryStamp, saved_executable: Option<&Path>) -> Result<Self, String> {
+    pub fn start_file(source: &Path, version: &SourceVersion, saved_executable: Option<&Path>, handoff: Option<Arc<LaunchGate>>) -> Result<Self, String> {
         let executable = blender_executable(saved_executable)?;
-        let source = checked_file(source, stamp)?;
-        let directory = create_session_directory()?;
+        let source = source.canonicalize().map_err(|error| format!("无法打开 GLB（{error}）"))?;
+        open_glb(&source, GLB_FORMAT_MAX_BYTES)?;
+        let initial = version.digest(&source)?;
         // 从磁盘 GLB 导入，不读取可能已经过时的同名 Blend，也不在打开时覆盖任何资产。
-        match launch_bridge(&executable, &directory, &source, &["asset_file"]) {
-            Ok(child) => Ok(Self { child, directory }),
-            Err(error) => {
-                cleanup_directory(&directory);
-                Err(error)
-            }
-        }
+        Self::launch(&executable, source, initial, None, handoff)
     }
 
     pub fn start(
         root: &Path,
         scene_id: &str,
         relative: &str,
-        expected: &str,
+        version: &SourceVersion,
         saved_executable: Option<&Path>,
+        handoff: Option<Arc<LaunchGate>>,
     ) -> Result<Self, String> {
         let executable = blender_executable(saved_executable)?;
         let source = safe_content_path(root, relative)?;
         open_glb(&source, GLB_FORMAT_MAX_BYTES)?;
-        if file_hash(&source)? != expected {
-            return Err("主场景 GLB 已被其他程序修改，请重新打开场景".into());
-        }
+        let expected = version.digest(&source)?;
+        Self::launch(&executable, source, expected, Some(scene_id), handoff)
+    }
+
+    fn launch(executable: &Path, source: PathBuf, initial: String, scene_id: Option<&str>, handoff: Option<Arc<LaunchGate>>) -> Result<Self, String> {
         let directory = create_session_directory()?;
         // 会话启动只交接正式 GLB 的路径与版本。之后的 Blender 保存仍会核对源版本。
-        match launch_bridge(&executable, &directory, &source, &["main_scene", scene_id, expected]) {
-            Ok(child) => Ok(Self { child, directory }),
+        let file_window = scene_id.is_none();
+        let mut args = vec![if file_window { "asset_file" } else { "main_scene" }];
+        args.extend(scene_id);
+        args.push(&initial);
+        match launch_bridge(executable, &directory, &source, &args, None, handoff) {
+            Ok(bridge) => Ok(Self { bridge, source, initial, file_window }),
             Err(error) => {
                 cleanup_directory(&directory);
                 Err(error)
@@ -192,39 +332,65 @@ impl MainSceneProcess {
         }
     }
 
-    pub fn poll_exit(&mut self) -> Option<Result<ExitStatus, io::Error>> {
-        self.child.try_wait().transpose()
+    pub(super) fn poll(&mut self, closing: bool) -> Result<DirectPoll, String> {
+        match self.bridge.poll()? {
+            BridgeStatus::Holding => return Ok(DirectPoll::Pending),
+            BridgeStatus::Closed(result) => return Ok(DirectPoll::Exited(result.map(|()| None))),
+            BridgeStatus::Running(Some(status)) => return Ok(DirectPoll::Exited(self.final_export(status))),
+            BridgeStatus::Running(None) => {}
+        }
+        // 工程关闭仍允许空闲会话继续打开。原地保存一旦发生，就等待最后回执和刷新。
+        if closing && read_receipt(self.directory()).is_ok_and(|receipt| receipt.lines().take(2).eq(["0", "ready"])) {
+            return Ok(DirectPoll::Idle);
+        }
+        Ok(DirectPoll::Pending)
+    }
+
+    fn final_export(&self, status: ExitStatus) -> Result<Option<String>, String> {
+        let receipt = read_receipt(self.directory()).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound { self.failure() } else { error.to_string() }
+        })?;
+        let Receipt { revision, state, baseline: initial, detail } = parse_receipt(&receipt)?;
+        if initial != self.initial { return Err("Blender 保存回执与打开的版本不一致".into()); }
+        let expected = match state {
+            "ready" if revision == 0 => initial,
+            "ready" => detail.ok_or("Blender 保存回执缺少出件摘要")?,
+            "error" => return Err(detail.unwrap_or("Blender 导出失败").into()),
+            "writing" => return Err("Blender 在导出期间退出".into()),
+            _ => return Err("Blender 保存回执状态无效".into()),
+        };
+        check_digest(&self.source, expected)?;
+        if expected != initial { return Ok(Some(expected.to_owned())); }
+        if !status.success() { return Err(self.failure()); }
+        Ok(None)
     }
 
     pub fn directory(&self) -> &Path {
-        &self.directory
+        &self.bridge.directory
     }
 
     pub fn failure(&self) -> String {
-        let log = log_tail(&self.directory);
+        let log = log_tail(self.directory());
         if log.is_empty() { "Blender 异常退出".into() } else { log }
     }
 
     pub fn cleanup(self) {
-        cleanup_directory(&self.directory);
-    }
-
-    pub fn cleanup_file(self) {
-        cleanup_file_directory(&self.directory);
+        if self.file_window { cleanup_file_directory(self.directory()); }
+        else { cleanup_directory(self.directory()); }
     }
 
     #[cfg(feature = "validation")]
     pub(super) fn stop_validation_file(mut self) -> Result<u32, String> {
         // 只终止该会话持有的子进程；验收夹具与用户已有 Blender 无关。
-        let id = self.child.id();
-        self.child.kill().map_err(|error| format!("无法结束验收 Blender 子进程 {id}：{error}"))?;
-        self.child.wait().map_err(|error| format!("无法回收验收 Blender 子进程 {id}：{error}"))?;
-        self.cleanup_file();
+        let id = self.bridge.child.id();
+        self.bridge.child.kill().map_err(|error| format!("无法结束验收 Blender 子进程 {id}：{error}"))?;
+        self.bridge.child.wait().map_err(|error| format!("无法回收验收 Blender 子进程 {id}：{error}"))?;
+        self.cleanup();
         Ok(id)
     }
 }
 
-fn checked_file(source: &Path, stamp: feathrise_editor_project_browser_model::file_operations::FileEntryStamp) -> Result<PathBuf, String> {
+fn checked_file(source: &Path, stamp: FileEntryStamp) -> Result<PathBuf, String> {
     let source = source.canonicalize().map_err(|error| format!("无法打开 GLB（{error}）"))?;
     let file = open_glb(&source, GLB_FORMAT_MAX_BYTES)?;
     if !stamp.matches(&file.metadata().map_err(|error| error.to_string())?) {
@@ -233,9 +399,18 @@ fn checked_file(source: &Path, stamp: feathrise_editor_project_browser_model::fi
     Ok(source)
 }
 
+fn check_digest(path: &Path, expected: &str) -> Result<(), String> {
+    if file_hash(path)? == expected { return Ok(()); }
+    Err(changed(path))
+}
+
+fn changed(path: &Path) -> String {
+    format!("GLB 已被其他程序修改，请重新打开：{}", path.display())
+}
+
 fn cleanup_file_directory(directory: &Path) {
     // 文件导入会话不拥有任何 Blend 或 GLB；作者可以主动另存到会话目录。
-    for name in ["bridge.py", EXPORTER_FILENAME, "stdout.log", "stderr.log"] {
+    for name in ["bridge.py", EXPORTER_FILENAME, VERSION, ".save.version.tmp", "stdout.log", "stderr.log"] {
         let _ = fs::remove_file(directory.join(name));
     }
     let _ = fs::remove_dir(directory);
@@ -256,21 +431,35 @@ fn create_session_directory() -> Result<PathBuf, String> {
     Ok(directory)
 }
 
-fn launch_bridge(executable: &Path, directory: &Path, input: &Path, extra: &[&str]) -> Result<Child, String> {
-    let exporter = blender_export::prepare(directory, std::env::var_os("FEATHRISE_BLENDER_TOOLS_DIR"))?;
-    let script = directory.join("bridge.py");
-    fs::write(&script, BRIDGE).map_err(|error| error.to_string())?;
+fn launch_bridge(
+    executable: &Path, directory: &Path, input: &Path, extra: &[&str], placement_digest: Option<&str>, handoff: Option<Arc<LaunchGate>>,
+) -> Result<Bridge, String> {
+    let (script, exporter) = prepare_bridge(directory)?;
     let mut command = Command::new(executable);
     // 正常 Blender 启动读取用户偏好，脚本只替换本进程里的场景。
     command.args(["--disable-autoexec", "--python-exit-code", "1", "--python"])
         .arg(script).arg("--").arg(directory).arg(input).arg(exporter).args(extra)
-        .current_dir(if extra == ["asset_file"] { input.parent().unwrap_or(directory) } else { directory })
+        .current_dir(if extra.first() == Some(&"asset_file") { input.parent().unwrap_or(directory) } else { directory })
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONIOENCODING", "utf-8")
-        .stdin(Stdio::null())
         .stdout(File::create(directory.join("stdout.log")).map_err(|error| error.to_string())?)
         .stderr(File::create(directory.join("stderr.log")).map_err(|error| error.to_string())?);
-    command.spawn().map_err(|error| format!("无法启动 Blender（{error}）"))
+    if handoff.is_some() {
+        command.env("FEATHRISE_BLENDER_AUTHOR_HANDOFF", "1").stdin(Stdio::piped());
+    } else {
+        command.env_remove("FEATHRISE_BLENDER_AUTHOR_HANDOFF").stdin(Stdio::null());
+    }
+    if let Some(digest) = placement_digest { command.env("FEATHRISE_BLENDER_PLACEMENT_SHA256", digest); }
+    else { command.env_remove("FEATHRISE_BLENDER_PLACEMENT_SHA256"); }
+    let child = command.spawn().map_err(|error| format!("无法启动 Blender（{error}）"))?;
+    Ok(Bridge { child, directory: directory.to_owned(), handoff })
+}
+
+fn prepare_bridge(directory: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let exporter = blender_export::prepare(directory, std::env::var_os("FEATHRISE_BLENDER_TOOLS_DIR"))?;
+    let script = directory.join("bridge.py");
+    fs::write(&script, BRIDGE).map_err(|error| error.to_string())?;
+    Ok((script, exporter))
 }
 
 fn input_glb(root: &Path, directory: &Path, record: &ScenePlacementRecord) -> Result<PathBuf, String> {
@@ -302,6 +491,23 @@ fn read_receipt(directory: &Path) -> io::Result<String> {
     let mut text = String::new();
     File::open(directory.join(VERSION))?.take(4096).read_to_string(&mut text)?;
     Ok(text)
+}
+
+struct Receipt<'a> {
+    revision: u64,
+    state: &'a str,
+    baseline: &'a str,
+    detail: Option<&'a str>,
+}
+
+fn parse_receipt(receipt: &str) -> Result<Receipt<'_>, String> {
+    let mut lines = receipt.lines();
+    Ok(Receipt {
+        revision: lines.next().and_then(|value| value.parse().ok()).ok_or("Blender 保存版本无效")?,
+        state: lines.next().ok_or("Blender 保存回执不完整")?,
+        baseline: lines.next().ok_or("Blender 保存回执缺少初始摘要")?,
+        detail: lines.next(),
+    })
 }
 
 fn publish_model(path: &Path, tag: &str, digest: &str, bytes: &[u8]) -> Result<(), String> {

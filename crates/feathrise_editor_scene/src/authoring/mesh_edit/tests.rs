@@ -93,6 +93,39 @@ pub(super) fn enter(app: &mut App, node: Entity) {
 }
 
 #[test]
+fn blender_handoff_waits_for_the_active_builtin_mesh_gesture_and_leaves_other_glbs_editable() {
+    use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, reserve_blender};
+    let (mut app, _, node) = app();
+    let root = feathrise_editor_core::workspace_asset_root();
+    let main = {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let draft = session.draft.as_mut().unwrap();
+        draft.placement_glb_hash = Some("fixture".into());
+        root.join(draft.placements_path())
+    };
+    enter(&mut app, node);
+    press(&mut app, KeyCode::KeyG);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let _other = reserve_blender(app.world_mut(), &root.join("models/other.glb")).unwrap();
+    assert!(reserve_blender(app.world_mut(), &main).unwrap_err().contains("网格编辑"));
+    assert!(app.world().resource::<MeshEditState>().moving());
+
+    press(&mut app, KeyCode::Escape);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let owner = reserve_blender(app.world_mut(), &main).unwrap();
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(!app.world().resource::<MeshEditState>().active());
+    request(&mut app, MeshEditAction::Toggle);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert_eq!(app.world().resource::<SceneEditorState>().status, BLENDER_FILE_BLOCKER);
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    drop(owner);
+    request(&mut app, MeshEditAction::Toggle);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().active());
+}
+
+#[test]
 fn entering_scene_mesh_edit_stops_animation_in_the_same_frame() {
     use crate::ui::asset_preview::{AssetPreviewState, morph_author::{Tool, install_base_mesh_sync_for_test}};
     use feathrise_editor_animation_model::{host::AnimationHost, resources::AnimationEditorState};

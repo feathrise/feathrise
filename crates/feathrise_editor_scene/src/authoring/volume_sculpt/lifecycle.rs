@@ -4,6 +4,7 @@ use crate::{
     authoring::{EditorAuthoringSession, EditorCommand, WaterFileHandoff},
     components::EditorPlacedAsset,
     resources::SceneEditorState,
+    ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations},
     ui::placement_water::PlacementInstanceIndex,
 };
 use bevy::{
@@ -349,6 +350,7 @@ pub(super) fn history(
     stream: Res<feathrise_scene::TerrainVolumeStreamControl>,
     mut documents: Option<ResMut<super::super::terrain_documents::TerrainDocumentTask>>,
     mut terrain_selection: Option<ResMut<crate::ui::terrain_objects::TerrainObjectsEditorState>>,
+    files: Option<Res<FileWriteReservations>>,
 ) {
     if state.busy()
         || stream.native_busy
@@ -369,6 +371,12 @@ pub(super) fn history(
     let Some(draft) = session.draft.as_ref().filter(|d| d.scene_id == change.scene_id) else {
         return;
     };
+    if files.as_ref().is_some_and(|files| files.blocks_main_scene(draft)) {
+        editor.undo_requested = false;
+        editor.redo_requested = false;
+        editor.status = BLENDER_FILE_BLOCKER.into();
+        return; // 不先恢复拓扑或洞口，历史和原预览继续归同一个主 GLB 版本。
+    }
     if draft.manifest.terrains.is_some() {
         let id = change.after.record.terrain_patch.as_ref().and_then(|patch| patch.terrain_id.clone())
             .unwrap_or_else(feathrise_scene_content::TerrainId::legacy);

@@ -100,6 +100,12 @@ pub(super) fn open(
         editor.status = "源 GLB 正在执行文件操作".into();
         return;
     }
+    if action.as_ref().is_some_and(|action| !matches!(action, DirectoryAnimationAction::Preview(_)))
+        && let Some(reason) = documents.file_writes.write_blocker(&source)
+    {
+        editor.status = reason.into();
+        return;
+    }
     if let Err(error) = workspace::expand(&mut media, &mut workspaces, &path, &preview, &navigation)
     {
         editor.status = error;

@@ -127,6 +127,73 @@ fn adopt_catalog(app: &mut App, preset: CourtyardPresetDescriptor) {
     registry.revision = 2; // 模拟正式注册表已完整校验热更，而不是直接给作者记录补组元数据。
 }
 
+fn blender_leases(app: &mut App) -> (std::sync::Arc<()>, std::sync::Arc<()>) {
+    let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+    let draft = session.draft.as_mut().unwrap();
+    draft.placement_glb_hash = Some("main".into());
+    let root = feathrise_editor_core::workspace_asset_root();
+    let path = root.join(draft.placements_path());
+    let other = crate::ui::file_manager::reserve_blender(app.world_mut(), &root.join("gltf/tables.glb")).unwrap();
+    let main = crate::ui::file_manager::reserve_blender(app.world_mut(), &path).unwrap();
+    (main, other)
+}
+
+#[test]
+fn courtyard_catalog_waits_for_its_main_glb_lease_before_grouping() {
+    let (mut app, preset) = app();
+    let (main, _other) = blender_leases(&mut app);
+    adopt_catalog(&mut app, preset);
+    for _ in 0..2 {
+        app.world_mut().run_system_once(super::super::catalog::poll_catalog_save).unwrap();
+        assert!(app.world().resource::<CourtyardAuthoringState>().save_pending());
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert!(session.undo.is_empty());
+        assert!(session.draft.as_ref().unwrap().placements.placements.iter().all(|record| record.courtyard.is_none()));
+    }
+    drop(main);
+    app.world_mut().run_system_once(super::super::catalog::poll_catalog_save).unwrap();
+    assert!(!app.world().resource::<CourtyardAuthoringState>().save_pending());
+    let session = app.world().resource::<EditorAuthoringSession>();
+    assert_eq!(session.undo.len(), 1);
+    assert!(session.draft.as_ref().unwrap().placements.placements.iter().all(|record| record.courtyard.is_some()));
+}
+
+#[test]
+fn courtyard_candidate_waits_for_main_glb_and_still_respects_cancellation() {
+    use crate::ui::{courtyard::CourtyardViewportMode, gltf_browser::EditorGltfBrowserState};
+    use feathrise_scene_content::BuildingPresetRegistry;
+
+    for cancel in [true, false] {
+        let (mut app, _) = app();
+        let (main, _other) = blender_leases(&mut app);
+        let scene_id = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
+        app.init_resource::<EditorGltfBrowserState>()
+            .insert_resource(BuildingPresetRegistry { catalog: Handle::default(), revision: 1, resolved: default(), last_error: None });
+        app.world_mut().resource_mut::<CourtyardUiState>().mode = CourtyardViewportMode::Stamp;
+        app.world_mut().resource_mut::<CourtyardAuthoringState>().operation_waiting = Some(OperationResult {
+            wall: None,
+            identity: OperationIdentity { scene_id, author_revision: 7, terrain_revision: 0, ground_content: None,
+                structure_revision: 0, building_revision: 1, courtyard_revision: 1, ticket: 0 },
+            source: Vec::new(), creates_new: true, result: Ok(vec![member("new", 5.0)]),
+            description: "已盖印院落".into(), required_mode: Some(CourtyardViewportMode::Stamp),
+            ground_work: None, input_target: None,
+        });
+        app.world_mut().run_system_once(super::super::operations::poll_operation).unwrap();
+        assert!(app.world().resource::<CourtyardAuthoringState>().operation_pending());
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+        if cancel {
+            app.world_mut().resource_mut::<CourtyardUiState>().mode = CourtyardViewportMode::Idle;
+            app.world_mut().run_system_once(super::super::operations::poll_operation).unwrap();
+            assert!(!app.world().resource::<CourtyardAuthoringState>().operation_pending());
+        }
+        drop(main);
+        app.world_mut().run_system_once(super::super::operations::poll_operation).unwrap();
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert_eq!(session.undo.len(), usize::from(!cancel));
+        assert_eq!(session.draft.as_ref().unwrap().placements.placements.len(), 2 + usize::from(!cancel));
+    }
+}
+
 #[test]
 fn plain_model_courtyard_awaits_catalog_adoption_before_the_real_scene_save_gate_continues() {
     let (mut app, preset) = app();

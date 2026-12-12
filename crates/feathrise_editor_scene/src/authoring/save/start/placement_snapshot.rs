@@ -18,7 +18,7 @@ pub(super) type PlacementPreviewRoots<'w, 's> = Query<'w, 's, (
 ), With<EditorPlacedAsset>>;
 
 #[derive(Default)]
-pub(super) struct PlacementSaveCapture {
+pub(in crate::authoring) struct PlacementSaveCapture {
     identity: Option<(SceneId, u64, u64, u64)>,
     records: Vec<ScenePlacementRecord>,
     previews: Vec<PlacementPreviewHandoffSnapshot>,
@@ -49,6 +49,15 @@ impl PlacementSaveCapture {
     }
 
     pub(super) fn step(&mut self, session: &EditorAuthoringSession, roots: &PlacementPreviewRoots<'_, '_>) -> bool {
+        self.step_with(session, |scene, id, root| {
+            let (instance, transform, parent, water) = roots.get(root).ok()?;
+            PlacementPreviewHandoffSnapshot::from_components(scene, id, root, instance, transform, parent, water)
+        })
+    }
+
+    /// 普通保存与 Blender 交接共用记录快照和帧预算，各自从原世界上下文读取预览根。
+    pub(in crate::authoring) fn step_with(&mut self, session: &EditorAuthoringSession,
+        mut preview: impl FnMut(&SceneId, &str, Entity) -> Option<PlacementPreviewHandoffSnapshot>) -> bool {
         let Some(draft) = session.draft.as_ref() else { return true; };
         let source = &draft.placements.placements;
         if self.identity.is_none() {
@@ -69,11 +78,7 @@ impl PlacementSaveCapture {
         let mut last = None;
         for (id, &root) in previews.by_ref().take(RECORD_BUDGET - copied) {
             last = Some(id);
-            if let Ok((instance, transform, parent, water)) = roots.get(root)
-                && let Some(snapshot) = PlacementPreviewHandoffSnapshot::from_components(
-                    &draft.scene_id, id, root, instance, transform, parent, water,
-                )
-            {
+            if let Some(snapshot) = preview(&draft.scene_id, id, root) {
                 self.previews.push(snapshot);
             }
         }
@@ -83,7 +88,7 @@ impl PlacementSaveCapture {
         previews.next().is_none()
     }
 
-    pub(super) fn take(&mut self, source: &ScenePlacementsAsset)
+    pub(in crate::authoring) fn take(&mut self, source: &ScenePlacementsAsset)
         -> (ScenePlacementsAsset, Vec<PlacementPreviewHandoffSnapshot>) {
         let capture = std::mem::take(self);
         (ScenePlacementsAsset {

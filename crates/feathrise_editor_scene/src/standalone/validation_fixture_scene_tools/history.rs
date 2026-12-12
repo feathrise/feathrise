@@ -149,7 +149,7 @@ mod tests {
         assert!(validate_vegetation(&local, &terrain, "other", &pixels).is_err());
         let wrong_canvas = EditorCommand::TerrainCanvas {
             id: TerrainId::parse("other").unwrap(),
-            command: Box::new(local),
+            command: std::sync::Arc::new(local),
         };
         assert!(validate_vegetation(&wrong_canvas, &terrain, "grass", &pixels).is_err());
         assert!(

@@ -153,6 +153,47 @@ fn actual_async_point_hit_adds_one_model_record_without_creating_a_terrain() {
 }
 
 #[test]
+fn blender_locked_main_glb_defers_an_in_flight_model_placement() {
+    use crate::ui::file_manager::reserve_blender;
+
+    let (mut app, _) = fixture();
+    let main = {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let draft = session.draft.as_mut().unwrap();
+        draft.placement_glb_hash = Some("fixture".into());
+        feathrise_editor_core::workspace_asset_root().join(draft.placements_path())
+    };
+    let serial = app.world().resource::<EditorAuthoringSession>().next_serial;
+    let lock = reserve_blender(app.world_mut(), &main).unwrap();
+    for mode in [CreationPlacementMode::Coordinates, CreationPlacementMode::Viewport] {
+        let mut state = app.world_mut().resource_mut::<TerrainObjectsEditorState>();
+        state.placement_mode = mode;
+        state.start_requested = true;
+        app.world_mut().run_system_once(control).unwrap();
+        assert_eq!(app.world().resource::<SceneEditorState>().status, BLENDER_FILE_BLOCKER);
+        assert!(app.world().resource::<TerrainObjectsEditorState>().point_placement.is_none());
+        unchanged(&app, serial);
+    }
+    drop(lock);
+    arm(&mut app);
+    click(&mut app);
+    let lock = reserve_blender(app.world_mut(), &main).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.world().resource::<TerrainObjectsEditorState>().point_query.as_ref().unwrap().task.is_finished() {
+        assert!(Instant::now() < deadline, "真正的后台点放查询未完成");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    app.world_mut().run_system_once(point_place).unwrap();
+    assert!(app.world().resource::<TerrainObjectsEditorState>().point_query.is_some());
+    unchanged(&app, serial);
+    drop(lock);
+    drain(&mut app);
+    let session = app.world().resource::<EditorAuthoringSession>();
+    assert_eq!(session.undo.len(), 1);
+    assert_eq!(session.draft.as_ref().unwrap().placements.placements[0].asset_path, "fixtures/__point_query_model__.glb");
+}
+
+#[test]
 fn delayed_point_hits_cannot_be_adopted_after_frozen_identity_or_input_context_changes() {
     for case in 0..14 {
         let (mut app, window) = fixture();

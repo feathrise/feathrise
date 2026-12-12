@@ -399,7 +399,7 @@ impl Context<'_> {
     }
 
     fn can_edit(&self, editor: &SceneEditorState, session: &EditorAuthoringSession) -> bool {
-        !session.saving && !editor.new_scene_dialog_open && !editor.scene_switch_confirmation_open()
+        !session.saving && !editor.new_scene_dialog_open && !editor.unsaved_changes_confirmation_open()
             && !self.mesh_edit.active() && self.mesh_edit.pending_scene_entry().is_none() && !self.moving.owns_mouse()
             && self.host.as_ref().is_none_or(|host| !host.active)
     }

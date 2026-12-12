@@ -184,7 +184,7 @@ pub(crate) fn park_document(
             selection: stable_selection,
             ui,
             dirty: editor.dirty,
-            history_order: SceneHistoryOrder::default(),
+            history_order: Default::default(),
         };
         if let Some(previous) = documents.parked.insert(scene_id.clone(), snapshot) {
             if let Some(retire) = state.retire.as_mut() {
@@ -234,8 +234,8 @@ pub(crate) fn park_document(
             // 又用只含全局命令的目标栈覆盖它；原局部/全局顺序和redo全部保持。
             return SceneHistoryTransfer {
                 source: None, target, target_undo: undo, target_redo: redo, target_document, preview,
-                source_undo: Vec::new(), source_redo: Vec::new(),
-                source_order: SceneHistoryOrder::default(), source_dirty: false,
+                source_undo: Default::default(), source_redo: Default::default(),
+                source_order: Default::default(), source_dirty: false,
             };
         }
         let (mut source_undo, global_undo, undo_order) = split_history(undo);
@@ -250,8 +250,8 @@ pub(crate) fn park_document(
             .as_mut()
             .map(|cached| std::mem::take(&mut cached.history_order))
             .unwrap_or_default();
-        target_undo = merge_history(target_undo, global_undo, order.undo);
-        target_redo = merge_history(target_redo, global_redo, order.redo);
+        target_undo = merge_history(target_undo, global_undo, &order.undo);
+        target_redo = merge_history(target_redo, global_redo, &order.redo);
         SceneHistoryTransfer {
             source,
             target,
@@ -264,7 +264,7 @@ pub(crate) fn park_document(
             source_order: SceneHistoryOrder {
                 undo: undo_order,
                 redo: redo_order,
-            },
+            }.into(),
             source_dirty,
         }
     }));

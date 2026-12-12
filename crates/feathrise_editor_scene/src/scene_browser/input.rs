@@ -185,7 +185,7 @@ pub(crate) fn handle_scene_browser_input(
         || editor.close_requested
         || (!directory_visible && !sidebar_context.scene_properties_visible())
         || editor.scene_transition_in_progress
-        || editor.scene_switch_confirmation.is_some()
+        || editor.unsaved_changes_confirmation_open()
         || browser.dialog.is_some()
         || editor.new_scene_dialog_open
         || deletion.confirmation.is_some()

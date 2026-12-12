@@ -2,6 +2,7 @@
 
 use super::AnimationEditorState;
 use feathrise_editor_animation_model::{assembly::AnimationOperations, resources::AnimationDraftRevision};
+use feathrise_editor_animation_model::host::AnimationProjectIdentity;
 use crate::standalone::project_close::types::{AnimationCloseDrafts, ProjectCloseSnapshot};
 use bevy::prelude::*;
 use std::{path::{Path, PathBuf}, sync::Arc};
@@ -68,17 +69,22 @@ pub(crate) fn collect(
     snapshot.unsaved.include_animation(count, ready.cloned());
 }
 
+pub(crate) fn project_identity(world: &World) -> Option<AnimationProjectIdentity> {
+    let root = world.get_resource::<super::DocumentState>()?.asset_root();
+    let context = super::project_context(root, world.get_resource::<crate::workbench::WorkbenchModel>())?;
+    Some(AnimationProjectIdentity { asset_root: root.to_owned(), context })
+}
+
 pub(crate) fn request(world: &mut World, path: &Path) -> Result<(), String> {
     let save = world.get_resource::<AnimationOperations>().ok_or("动画保存操作尚未初始化")?.save;
     let documents = world.get_resource::<super::DocumentState>().ok_or("工程资产目录尚未初始化")?;
-    if documents.file_writes.blocks(path) {
+    if documents.file_writes.blocks_blender(path) {
+        return Err("该 GLB 正在 Blender 中编辑".into());
+    }
+    if documents.file_writes.blocks_write(path) {
         return Err("动画源文件仍由文件整理事务占用，请等待采用真实回执".into());
     }
-    let root = documents.asset_root();
-    let project = super::project_context(root, world.get_resource::<crate::workbench::WorkbenchModel>())
-        .map(|context| feathrise_editor_animation_model::host::AnimationProjectIdentity {
-            asset_root: root.to_owned(), context,
-        });
+    let project = project_identity(world);
     let mut state = world
         .get_resource_mut::<AnimationEditorState>()
         .ok_or("动画会话尚未初始化")?;

@@ -96,6 +96,11 @@ impl FileManagerState {
         self.snapshot.as_ref().map_or(&[][..], |snapshot| snapshot.completed.as_slice())
             .iter().filter(|receipt| receipt.context == self.context).map(Arc::as_ref)
     }
+    #[cfg(test)]
+    pub(crate) fn set_snapshot_for_tests(&mut self, snapshot: FileOperationSnapshot) {
+        self.snapshot = Some(snapshot);
+    }
+
     pub(super) fn active_task(&self) -> Option<&FileOperationProgress> {
         self.snapshot.as_ref()?.active.as_ref().filter(|task| task.context == self.context)
     }

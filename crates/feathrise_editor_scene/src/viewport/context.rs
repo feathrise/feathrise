@@ -170,7 +170,7 @@ impl Views<'_, '_> {
         if !self.editor.open || self.editor.close_requested || self.editor.new_scene_dialog_open
             || self.editor.suppress_world_pick_this_frame
             || self.editor.scene_transition_in_progress || self.editor.pending_scene_transition.is_some()
-            || self.editor.scene_switch_confirmation.is_some()
+            || self.editor.unsaved_changes_confirmation_open()
             || self.dialog.as_ref().is_some_and(|dialog| dialog.open || dialog.owns_mouse_this_frame)
             || self.browser.as_ref().is_some_and(|browser| browser.dialog.is_some())
             || self.deletion.as_ref().is_some_and(|deletion| deletion.busy())

@@ -317,7 +317,7 @@ fn assert_terrain_patch_scrub_external_write_cancels_on_next_changed(same_field:
         assert!(app.world().resource::<PlacementTransformInputState>().scrub.is_some());
         commit(&mut app, input, 12.0, NumericInputCommitSource::Scrub);
         let session = app.world().resource::<EditorAuthoringSession>();
-        let [crate::authoring::EditorCommand::PlacementChanged { before, after, .. }] = session.undo.as_slice()
+        let [crate::authoring::EditorCommand::PlacementChanged { before, after, .. }] = session.undo.commands_for_test()
             else { panic!("新独立手势应且仅应形成一条完整历史"); };
         let mut expected_after = expected.clone();
         expected_after.translation[1] = 12.0;

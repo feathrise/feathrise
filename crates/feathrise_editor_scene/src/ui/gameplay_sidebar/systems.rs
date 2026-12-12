@@ -68,7 +68,7 @@ pub(super) fn handle_tabs(
         || editor.close_requested
         || editor.new_scene_dialog_open
         || editor.scene_transition_in_progress
-        || editor.scene_switch_confirmation.is_some()
+        || editor.unsaved_changes_confirmation_open()
         || !sidebar.tool_page_visible(EditorLeftSidebarTab::Gameplay)
         || session.saving
         || gate.blocked()

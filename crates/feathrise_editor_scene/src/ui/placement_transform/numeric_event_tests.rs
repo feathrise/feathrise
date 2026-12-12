@@ -77,6 +77,35 @@ fn numeric_scrub_original_placement_same_frame_mouse_drag_is_one_history_entry()
 }
 
 #[test]
+fn blender_locked_main_glb_rejects_numeric_placement_edits_until_release() {
+    let (mut app, _, object, window) = fixture();
+    let main = {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let draft = session.draft.as_mut().unwrap();
+        draft.placement_glb_hash = Some("fixture".into());
+        feathrise_editor_core::workspace_asset_root().join(draft.placements_path())
+    };
+    let before = record(&app).clone();
+    let original_pose = *app.world().get::<Transform>(object).unwrap();
+    let drag = |app: &mut App| {
+        cursor(app, window, 100.);
+        button(app, window, ButtonState::Pressed);
+        cursor(app, window, 120.);
+        button(app, window, ButtonState::Released);
+        app.update();
+    };
+    let owner = crate::ui::file_manager::reserve_blender(app.world_mut(), &main).unwrap();
+    drag(&mut app);
+    assert_eq!(record(&app), &before);
+    assert_eq!(*app.world().get::<Transform>(object).unwrap(), original_pose);
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    drop(owner);
+    drag(&mut app);
+    assert_ne!(record(&app).translation[0], before.translation[0]);
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
+}
+
+#[test]
 fn numeric_scrub_original_placement_escape_restores_value_dirty_and_history_once() {
     for dirty_before in [false, true] {
         let (mut app, input, object, window) = fixture();

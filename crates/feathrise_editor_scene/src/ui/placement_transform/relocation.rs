@@ -110,7 +110,8 @@ pub(crate) fn apply_selected_placement_relocation(
     mut snap_inputs: (Option<Res<feathrise_editor_core::EditorSettings>>, Option<Res<ButtonInput<KeyCode>>>,
         Option<ResMut<crate::viewport::snapping::MeshSnapCursor>>,
         Option<Res<crate::authoring::terrain_ground::TerrainGroundCursor>>,
-        Option<Res<crate::authoring::basic_shapes::BasicShapeState>>, feathrise_scene::TerrainObjectQueries),
+        Option<Res<crate::authoring::basic_shapes::BasicShapeState>>, feathrise_scene::TerrainObjectQueries,
+        Option<Res<crate::ui::file_manager::FileWriteReservations>>),
 ) {
     let clicked_in_viewport = mouse.just_pressed(MouseButton::Left)
         && viewport.single().is_ok_and(|cursor| cursor.cursor_over());
@@ -128,6 +129,12 @@ pub(crate) fn apply_selected_placement_relocation(
         .as_ref()
         .expect("上方已确认资产吸附目标存在")
         .clone(); // 使用按钮按下或复制完成时冻结的身份，不依赖浏览树新签名发布时序。
+    if snap_inputs.6.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+        transform_state.relocation_target = None;
+        ground_cursor.cancel_placement_click();
+        editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into();
+        return;
+    }
     if browser.transform_placement_id() != Some(target.placement_id.as_str())
         || editor.selected_scene_id.as_ref() != Some(&target.scene_id)
         || session.draft.as_ref().is_none_or(|draft| draft.scene_id != target.scene_id)

@@ -41,7 +41,7 @@ fn identity(world: &World) -> Option<Identity> {
         || editor.new_scene_dialog_open
         || editor.scene_transition_in_progress
         || editor.pending_scene_transition.is_some()
-        || editor.scene_switch_confirmation.is_some()
+        || editor.unsaved_changes_confirmation_open()
         || world
             .get_resource::<SceneEditorNumericScrubMouseGuard>()
             .is_some_and(|g| g.blocked())

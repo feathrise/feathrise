@@ -150,7 +150,7 @@ fn pick(
         } else {
             if mode.pointer_over_controls
                 || editor.new_scene_dialog_open
-                || editor.scene_switch_confirmation.is_some()
+                || editor.unsaved_changes_confirmation_open()
                 || model.is_some_and(|m| m.modal || m.busy)
             {
                 return;

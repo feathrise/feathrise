@@ -28,6 +28,12 @@ struct SceneClip {
     keys_changed: bool,
 }
 
+#[derive(Clone, Default)]
+struct SceneClips {
+    items: Vec<SceneClip>,
+    directory: ClipDirectory,
+}
+
 impl SceneClip {
     fn empty(id: String, name: String, timing: SceneMotionTiming) -> Self {
         Self {
@@ -84,9 +90,9 @@ pub struct SceneMotionClipChange {
 pub(crate) struct SceneMotionDocument {
     /// 项目内同一 GLB 草稿共享来源令牌，重开文件后旧操作与剪贴板自动失效。
     pub(crate) source: Arc<()>,
-    clips: Vec<SceneClip>,
+    // 场景保存和 Blender 保存只共享本代片段和目录。原保存门归还前作者不能修改这份内容。
+    clips: Arc<SceneClips>,
     active: Option<usize>,
-    directory: ClipDirectory,
     file: Option<Arc<MainFile>>,
     /// 已读取的文件提供索引和再绑定依据，删除草稿仍须移除对应的原片段。
     original: Arc<BTreeMap<String, EditableClip>>,
@@ -219,10 +225,9 @@ impl SceneMotionDocument {
         let saved_cinematic_clips = saved_cinematic_clips(&clips);
         Ok(Self {
             source: Arc::new(()),
-            clips,
+            clips: Arc::new(SceneClips { items: clips, directory }),
             active,
             file: Some(file),
-            directory,
             original: Arc::new(original),
             saved_cinematic_clips,
             has_saved_animation,
@@ -240,28 +245,28 @@ impl SceneMotionDocument {
         self.has_saved_animation
     }
     pub(crate) fn clip_count(&self) -> usize {
-        self.clips.len()
+        self.clips.items.len()
     }
     pub(crate) fn foreign_clip_count(&self) -> usize {
-        self.directory.foreign_count()
+        self.clips.directory.foreign_count()
     }
     pub(crate) fn foreign_clip_by_source(&self, source: usize) -> Option<&str> {
-        self.directory.foreign_by_source(source)
+        self.clips.directory.foreign_by_source(source)
     }
     pub(crate) fn main_file(&self) -> Option<&Arc<MainFile>> { self.file.as_ref() }
-    pub(crate) fn tree_clip_count(&self) -> usize { self.directory.len() }
+    pub(crate) fn tree_clip_count(&self) -> usize { self.clips.directory.len() }
     pub(crate) fn tree_clip_at(&self, visible: usize) -> Option<SceneTreeClip<'_>> {
-        self.directory.at(visible, &self.clips)
+        self.clips.directory.at(visible, &self.clips.items)
     }
     pub(crate) fn clip_at(&self, index: usize) -> Option<(&str, &str)> {
-        let clip = self.clips.get(index)?;
+        let clip = self.clips.items.get(index)?;
         Some((&clip.id, &clip.name))
     }
 
     /// 复用文件目录字段，场景片段的统计以当前已键控轨道为准，包含 GLB extras 中的材质通道。
     pub(crate) fn tree_clip_properties(&self, index: usize) -> Option<(Option<usize>, feathrise_editor_animation_model::request::GlbTreeProperties)> {
         use feathrise_editor_animation_model::request::GlbTreeProperties;
-        let clip = self.clips.get(index)?;
+        let clip = self.clips.items.get(index)?;
         let source = self.original.get(&clip.id).map(|original| original.source_index);
         let channels: usize = clip.tracks.iter().map(|track| {
             [&track.position, &track.rotation, &track.scale, &track.material.color, &track.material.roughness]
@@ -289,7 +294,7 @@ impl SceneMotionDocument {
         self.tree_clip_properties(self.index(id)?)
     }
     pub(crate) fn clips(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.clips
+        self.clips.items
             .iter()
             .map(|clip| (clip.id.as_str(), clip.name.as_str()))
     }
@@ -317,10 +322,10 @@ impl SceneMotionDocument {
         Some((clip.timing, clip.tracks.as_slice()))
     }
     fn index(&self, id: &str) -> Option<usize> {
-        self.clips.iter().position(|clip| clip.id == id)
+        self.clips.items.iter().position(|clip| clip.id == id)
     }
     fn active(&self) -> Option<&SceneClip> {
-        self.clips.get(self.active?)
+        self.clips.items.get(self.active?)
     }
     pub(crate) fn active_clip_id(&self) -> Option<&str> {
         self.active().map(|clip| clip.id.as_str())
@@ -346,7 +351,7 @@ impl SceneMotionDocument {
     }
 
     pub(crate) fn clip_regions_at(&self, index: usize) -> &[MotionRegion] {
-        self.clips.get(index).map_or(&[], |clip| clip.regions.as_slice())
+        self.clips.items.get(index).map_or(&[], |clip| clip.regions.as_slice())
     }
 
     #[cfg(any(test, feature = "validation"))]
@@ -359,7 +364,7 @@ impl SceneMotionDocument {
         &mut self, id: &str, index: usize, before: Option<MotionRegion>, after: Option<MotionRegion>,
     ) -> Result<(), String> {
         let clip = self.require_index(id)?;
-        let regions = &mut self.clips[clip].regions;
+        let regions = &mut Arc::make_mut(&mut self.clips).items[clip].regions;
         if index > regions.len()
             || before.is_some() && regions.get(index).copied() != before
             || after.is_some_and(|r| !r.valid())
@@ -377,11 +382,11 @@ impl SceneMotionDocument {
         Ok(())
     }
     pub(crate) fn timing_for(&self, id: &str) -> Option<SceneMotionTiming> {
-        Some(self.clips[self.index(id)?].timing)
+        Some(self.clips.items[self.index(id)?].timing)
     }
     pub(crate) fn set_timing(&mut self, timing: SceneMotionTiming) {
         if let Some(index) = self.active {
-            self.clips[index].timing = timing;
+            Arc::make_mut(&mut self.clips).items[index].timing = timing;
             self.dirty = true;
         }
     }
@@ -391,7 +396,7 @@ impl SceneMotionDocument {
         timing: SceneMotionTiming,
     ) -> Result<(), String> {
         let index = self.require_index(id)?;
-        self.clips[index].timing = timing;
+        Arc::make_mut(&mut self.clips).items[index].timing = timing;
         self.dirty = true;
         Ok(())
     }
@@ -405,7 +410,7 @@ impl SceneMotionDocument {
     }
     #[cfg(any(test, feature = "validation"))]
     pub(crate) fn get_for(&self, id: &str, placement: &str) -> Option<&SceneMotionTrack> {
-        self.clips.get(self.index(id)?)?.track(placement)
+        self.clips.items.get(self.index(id)?)?.track(placement)
     }
     /// 后台构建通道树只借用不可变快照，不在输入帧复制全部轨道。
     pub(crate) fn track_snapshot(&self) -> Option<(u64, Arc<Vec<Arc<SceneMotionTrack>>>)> {
@@ -418,7 +423,7 @@ impl SceneMotionDocument {
     }
     /// 烘焙摆放变换前检查所有片段；只有变换曲线会与烘焙冲突。
     pub(crate) fn has_transform_track(&self, placement: &str) -> bool {
-        self.clips
+        self.clips.items
             .iter()
             .any(|clip| clip.track(placement).is_some_and(SceneMotionTrack::has_transform_keys))
     }
@@ -441,7 +446,7 @@ impl SceneMotionDocument {
     /// 关键帧任务、撤销及重做按同一来源交换轨道表。保留相同对象数的编辑不会重排通道树。
     pub(crate) fn replace_tracks(&mut self, id: &str, expected: &Tracks, replacement: &Tracks) -> Result<(), String> {
         let index = self.require_index(id)?;
-        let clip = &mut self.clips[index];
+        let clip = &mut Arc::make_mut(&mut self.clips).items[index];
         if !Arc::ptr_eq(&clip.tracks, expected) {
             return Err("场景动画已变化，请重新选择关键帧".into());
         }
@@ -460,9 +465,10 @@ impl SceneMotionDocument {
     }
 
     fn add(&mut self, clip: SceneClip) -> SceneMotionClipChange {
-        let index = self.clips.len();
-        self.clips.push(clip.clone());
-        self.directory.inserted(index, None);
+        let clips = Arc::make_mut(&mut self.clips);
+        let index = clips.items.len();
+        clips.items.push(clip.clone());
+        clips.directory.inserted(index, None);
         self.active = Some(index);
         self.dirty = true;
         SceneMotionClipChange {
@@ -487,7 +493,7 @@ impl SceneMotionDocument {
         )))
     }
     pub(super) fn duplicate(&mut self, id: &str) -> Result<SceneMotionClipChange, String> {
-        let mut clip = self.clips[self.require_index(id)?].clone();
+        let mut clip = self.clips.items[self.require_index(id)?].clone();
         clip.id = new_scene_clip_id();
         clip.name = self.unique_name(&format!("{} 副本", clip.name));
         // 新动作默认由作者明确触发，避免复制自动片段时干扰当前机关。
@@ -515,7 +521,7 @@ impl SceneMotionDocument {
         if !valid_text(name) {
             return Err("请输入有效的动画名称".into());
         }
-        let old = &mut self.clips[index].name;
+        let old = &mut Arc::make_mut(&mut self.clips).items[index].name;
         if *old == name {
             return Ok(None);
         }
@@ -535,7 +541,8 @@ impl SceneMotionDocument {
         })
     }
     fn remove_at(&mut self, index: usize) -> SceneClip {
-        self.directory.removed(index);
+        let clips = Arc::make_mut(&mut self.clips);
+        clips.directory.removed(index);
         self.active = self.active.and_then(|active| {
             if active == index {
                 None
@@ -544,7 +551,7 @@ impl SceneMotionDocument {
             }
         });
         self.dirty = true;
-        self.clips.remove(index)
+        clips.items.remove(index)
     }
     pub(crate) fn apply_clip_history(
         &mut self,
@@ -552,14 +559,15 @@ impl SceneMotionDocument {
         undoing: bool,
     ) -> Result<(), String> {
         if change.added != undoing {
-            if self.index(&change.clip.id).is_some() || change.index > self.clips.len() {
+            if self.index(&change.clip.id).is_some() || change.index > self.clips.items.len() {
                 return Err("场景动画列表已变化，无法恢复该片段".into());
             }
             if let Some(active) = &mut self.active {
                 *active += usize::from(*active >= change.index);
             }
-            self.clips.insert(change.index, change.clip.clone());
-            self.directory.inserted(change.index, self.original.get(&change.clip.id).map(|clip| clip.source_index));
+            let clips = Arc::make_mut(&mut self.clips);
+            clips.items.insert(change.index, change.clip.clone());
+            clips.directory.inserted(change.index, self.original.get(&change.clip.id).map(|clip| clip.source_index));
             self.active = self.active.or(Some(change.index));
             self.dirty = true;
         } else {
@@ -613,10 +621,12 @@ impl SceneMotionDocument {
             .collect();
 
         let mut saved = self.clone();
+        // 保存回执由 worker 物化独立列表，归还保存门时不与待退役旧文档共享写侧。
+        let mut clips = self.clips.items.clone();
         let mut encoded = Vec::new();
-        let mut plan = Vec::with_capacity(saved.clips.len());
+        let mut plan = Vec::with_capacity(clips.len());
         let mut colliders = BTreeMap::new();
-        for item in &mut saved.clips {
+        for item in &mut clips {
             let source = item
                 .source_id
                 .as_deref()
@@ -682,7 +692,7 @@ impl SceneMotionDocument {
                 let mut appended = Vec::new();
                 let mut empty = Vec::new();
                 let mut encoded = encoded.into_iter();
-                for (item, (slot, source, edited, rebuilt)) in saved.clips.iter().zip(plan) {
+                for (item, (slot, source, edited, rebuilt)) in clips.iter().zip(plan) {
                     let materials: BTreeMap<_, _> = item.tracks.iter().filter(|track| !track.material.is_empty())
                         .map(|track| (track.placement_id.as_str(), &track.material)).collect();
                     let raw = source.and_then(|index| original.get(index)).cloned();
@@ -775,7 +785,7 @@ impl SceneMotionDocument {
                         ))
                     })
                     .collect();
-                for item in &mut saved.clips {
+                for item in &mut clips {
                     item.source_id = original.contains_key(&item.id).then(|| item.id.clone());
                 }
                 saved.original = Arc::new(original);
@@ -784,9 +794,10 @@ impl SceneMotionDocument {
             },
         )?;
         let file = MainFile::new_with_previous(MountedFile::from_scene_bytes(path, &bytes)?, &nodes, self.file.as_deref());
-        saved.directory = ClipDirectory::from_file(&file, &saved.original, &saved.clips);
+        let directory = ClipDirectory::from_file(&file, &saved.original, &clips);
         saved.file = Some(file);
-        saved.saved_cinematic_clips = saved_cinematic_clips(&saved.clips);
+        saved.saved_cinematic_clips = saved_cinematic_clips(&clips);
+        saved.clips = Arc::new(SceneClips { items: clips, directory });
         Ok((bytes, saved))
     }
 
@@ -798,9 +809,12 @@ impl SceneMotionDocument {
         let ids = placements.placements.iter().map(|record| record.id.as_str()).collect();
         let file = MainFile::new_with_previous(MountedFile::from_scene_bytes(path, bytes)?,
             &placement_nodes(&json, &ids), self.file.as_deref());
-        saved.directory = ClipDirectory::from_file(&file, &saved.original, &saved.clips);
+        // 仅保存摆放时也生成独占片段快照，避免下一帧普通编辑复制整张片段表。
+        let clips = self.clips.items.clone();
+        let directory = ClipDirectory::from_file(&file, &saved.original, &clips);
         saved.has_saved_animation = file.animation_names().next().is_some()
-            || saved.clips.iter().any(|clip| !clip.tracks.is_empty());
+            || clips.iter().any(|clip| !clip.tracks.is_empty());
+        saved.clips = Arc::new(SceneClips { items: clips, directory });
         saved.file = Some(file);
         Ok(saved)
     }

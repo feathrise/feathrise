@@ -66,6 +66,10 @@ pub(crate) struct SceneObjectState {
 }
 
 impl SceneObjectState {
+    pub(crate) fn writing_placements(&self) -> bool {
+        self.history.is_some() || self.metadata_write.is_some()
+            || self.pending.as_ref().is_some_and(|pending| pending.action != ObjectAction::SelectGroup)
+    }
     pub(crate) fn busy(&self) -> bool {
         self.managing() || self.history.is_some()
     }

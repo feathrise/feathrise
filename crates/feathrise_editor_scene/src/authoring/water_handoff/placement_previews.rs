@@ -124,6 +124,9 @@ pub(crate) fn cleanup_placement_handoff_previews(world: &mut World) {
         preview.cleanup_owned = true;
         let (id, root) = (&preview.id, preview.root);
         let still_current = world.resource::<EditorAuthoringSession>().placement_previews.get(id) == Some(&root);
+        let still_parked = !still_current && world.get_resource::<crate::ui::scene_documents::SceneDocuments>()
+            .and_then(|docs| docs.parked.get(&cleanup.scene_id))
+            .is_some_and(|document| document.session.placement_previews.get(id) == Some(&root));
         if world.get::<feathrise_scene::StreamedVolumeResident>(root).is_none() {
             feathrise_scene::set_builtin_placement_collision_enabled_world(world, root, false);
             feathrise_scene::set_builtin_placement_batch_enabled_world(world, root, false);
@@ -140,6 +143,12 @@ pub(crate) fn cleanup_placement_handoff_previews(world: &mut World) {
                 .resource_mut::<EditorAuthoringSession>()
                 .placement_previews
                 .remove(id); // 只迁移仍映射本批原实体的索引，后续同ID预览保持可达。
+        }
+        if still_parked && let Some(mut docs) = world.get_resource_mut::<crate::ui::scene_documents::SceneDocuments>()
+            && let Some(document) = docs.parked.get_mut(&cleanup.scene_id) {
+            document.session.placement_previews.remove(id);
+        }
+        if still_current || still_parked {
             crate::authoring::placement_preview_ownership::release_preview(world, &cleanup.scene_id, id, root);
         }
     }

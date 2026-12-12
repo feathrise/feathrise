@@ -162,7 +162,7 @@ pub(super) fn adopt_management(
     pending: &mut PendingManagement,
     session: &mut EditorAuthoringSession,
     editor: &mut SceneEditorState,
-) -> Result<(usize, Vec<EditorCommand>, MetadataBatch), String> {
+) -> Result<(usize, crate::authoring::RetiredHistory, MetadataBatch), String> {
     let draft = session
         .draft
         .as_ref()
@@ -192,13 +192,12 @@ pub(super) fn adopt_management(
         }
         _ => None,
     };
-    let mut retired = Vec::new();
+    let mut retired = crate::authoring::RetiredHistory::default();
     if count != 0 || folder.is_some() {
         if let Some(rename) = &folder {
             rename.apply(&mut session.draft.as_mut().unwrap().object_folders, false)?;
         }
         // 下标及原字段按帧捕获，完整作者与结构身份接续到发布点。这里只转移候选表和历史所有权。
-        retired = std::mem::take(&mut session.redo); // 旧redo深内容交由唯一后台槽回收。
         let change = crate::authoring::SceneObjectBatchChange {
             heap_bytes: pending.heap_bytes
                 + folder.as_ref().map_or(0, |rename| rename.before.capacity() + rename.after.capacity())
@@ -206,7 +205,7 @@ pub(super) fn adopt_management(
             changes: std::mem::take(&mut pending.changes),
             folder,
         };
-        session.push_bounded_history_retiring(EditorCommand::SceneObjectsChanged(Box::new(change)), &mut retired);
+        retired = session.push_history_branch(EditorCommand::SceneObjectsChanged(Box::new(change)));
         session.mark_scene_objects_changed(editor);
     }
     Ok((count, retired, std::mem::take(&mut pending.metadata)))
@@ -238,7 +237,7 @@ pub(super) fn style_buttons(
     let ready = editor.open
         && !editor.close_requested
         && !editor.new_scene_dialog_open
-        && editor.scene_switch_confirmation.is_none()
+        && !editor.unsaved_changes_confirmation_open()
         && !editor.scene_transition_in_progress
         && !session.saving
         && !state.busy();
@@ -320,13 +319,14 @@ pub(super) fn handle_objects(
         Res<SceneEditorNumericScrubMouseGuard>,
         Res<crate::viewport::placement_move::PlacementMoveState>,
         Res<crate::authoring::placement_batch::PlacementBatchState>,
+        Option<Res<crate::ui::file_manager::FileWriteReservations>>,
     ),
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     tree: (Query<&SceneEditorGltfBrowserRow>, Query<(&Node, Option<&ChildOf>)>),
     (mut tree_eye, mut layer_eyes): (Option<ResMut<TreeEyePress>>, Option<ResMut<SceneLayerEyesRequest>>),
     mut previews: ParticipationPreviews,
 ) {
-    let (mouse, moving, batch) = guards;
+    let (mouse, moving, batch, files) = guards;
     let mut preview_budget = PREVIEW_CHANGES_PER_FRAME;
     if let Some(task) = state.retirement.as_mut()
         && bevy::tasks::futures::check_ready(task).is_some()
@@ -351,7 +351,7 @@ pub(super) fn handle_objects(
     }
     if let Some(mut pending) = state.pending.take() {
         if editor.open && !editor.close_requested && !editor.scene_transition_in_progress
-            && editor.pending_scene_transition.is_none() && editor.scene_switch_confirmation.is_none()
+            && editor.pending_scene_transition.is_none() && !editor.unsaved_changes_confirmation_open()
             && editor.selected_scene_id.as_ref() == Some(&pending.scene_id) {
             match advance_management(&mut pending, &session) {
                 Ok(false) => {
@@ -523,7 +523,7 @@ pub(super) fn handle_objects(
     if !editor.open
         || editor.close_requested
         || editor.new_scene_dialog_open
-        || editor.scene_switch_confirmation.is_some()
+        || editor.unsaved_changes_confirmation_open()
         || editor.scene_transition_in_progress
         || session.saving
         || state.busy()
@@ -562,6 +562,10 @@ pub(super) fn handle_objects(
     })) else {
         return;
     };
+    if action != ObjectAction::SelectGroup && files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+        editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into();
+        return;
+    }
     if state.retirement.is_some() {
         editor.status = "上一批对象管理缓存正在后台释放，请稍候重试".into();
         return;

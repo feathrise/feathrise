@@ -26,7 +26,7 @@ pub(super) fn enabled(
         && !editor.close_requested
         && !editor.new_scene_dialog_open
         && !editor.scene_transition_in_progress
-        && editor.scene_switch_confirmation.is_none()
+        && !editor.unsaved_changes_confirmation_open()
         && editor.pending_scene_transition.is_none()
         && session.draft.as_ref().is_some_and(|draft| {
             draft.manifest.is_data_driven()
@@ -421,10 +421,12 @@ pub(crate) fn poll(
             if pending.stitching {
                 session.push_bounded_water_history(EditorCommand::ClipmapStitchesChanged {before:pending.before,after,heap_bytes:prepared.stitch_bytes});
             } else if let Some((_, index)) = previous
-                && let Some(EditorCommand::TerrainObjectsChanged { after: current, .. }) =
-                    session.undo.get_mut(index)
+                && matches!(session.undo.get(index), Some(EditorCommand::TerrainObjectsChanged { .. }))
             {
-                *current = after;
+                session.undo.update(index, |command| {
+                    let EditorCommand::TerrainObjectsChanged { after: current, .. } = command else { unreachable!() };
+                    *current = after;
+                });
             } else {
                 session.undo.push(EditorCommand::TerrainObjectsChanged {
                     before: pending.before,

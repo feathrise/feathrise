@@ -2,24 +2,25 @@
 
 use super::*;
 
+pub(super) fn destination(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let path = feathrise_editor_assets::files::safe_asset_path(root, name.trim())?;
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb")) {
+        return Err("副本名称需要 .glb 扩展名".into());
+    }
+    Ok(path)
+}
+
 pub(super) fn export(
     root: &Path,
-    name: &str,
+    path: &Path,
     doc: Arc<AnimationDocument>,
     spans: Vec<ContentSpan>,
     overwrite: Option<(PathBuf, String)>,
     ticket: std::sync::Weak<()>,
 ) -> Result<SelectionOutput, String> {
     use feathrise_editor_assets::files::{
-        atomic_create, destination_hash, replace_confirmed, safe_asset_path,
+        atomic_create, destination_hash, replace_confirmed,
     };
-    let path = safe_asset_path(root, name.trim())?;
-    if !path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
-    {
-        return Err("副本名称需要 .glb 扩展名".into());
-    }
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let parent = path
         .parent()
@@ -79,7 +80,7 @@ mod tests {
         let write_with = |name: &str, confirm, ticket| {
             export(
                 &root,
-                name,
+                &destination(&root, name)?,
                 doc.clone(),
                 vec![ContentSpan {
                     kind: ContentKind::Animation,

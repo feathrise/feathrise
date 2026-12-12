@@ -19,7 +19,8 @@ use bevy::{
     tasks::{IoTaskPool, Task, futures::check_ready},
 };
 use feathrise_scene_content::SceneId;
-use std::sync::Arc;
+use std::{path::{Path, PathBuf}, sync::Arc};
+use crate::ui::file_manager::FileWriteReservations;
 mod pose;
 mod properties;
 mod spaces; // 源 GLB、所在场景和世界坐标的矩阵换算与引用核对。
@@ -31,7 +32,7 @@ mod model_rest_source;
 #[cfg(all(test, feathrise_model_rest_probe))]
 mod model_rest_write;
 mod projection;
-pub(super) mod source_ownership;
+pub(crate) mod source_ownership;
 pub(crate) use projection::SceneProjection;
 pub(crate) use instance_scan::{HierarchyWatch, ModelHierarchyTicket, WeightHierarchyTicket};
 pub(crate) use projection::{begin_model_hierarchy_watch, end_model_hierarchy_watch,
@@ -117,12 +118,20 @@ struct Pending {
     revision: u64,
     before: SourceGlbEdits,
     task: Task<Prepared>,
+    paths: [Option<PathBuf>; 2],
+    coupled: Option<[String; 2]>,
     receipt: Option<ReceiptGuard>,
     weight_origin: Option<(String, usize, usize)>,
 }
 
 #[derive(Resource, Default)]
 struct Editing(Option<Pending>, Option<String>);
+
+pub(crate) fn preparing_file_write(world: &World, path: &Path) -> bool {
+    use feathrise_editor_project_browser_model::file_operations::path_key;
+    world.get_resource::<Editing>().and_then(|editing| editing.0.as_ref()).is_some_and(|edit|
+        edit.paths.iter().flatten().any(|target| path_key(target) == path_key(path)))
+}
 
 pub(crate) fn confirmed_failure(world: &World) -> Option<&str> {
     world.get_resource::<Editing>()?.1.as_deref()
@@ -361,7 +370,7 @@ mod receipt_tests {
             let _ = wait.recv();
             Err("另一笔源事务失败".to_owned())
         });
-        app.insert_resource(Editing(Some(Pending { scene, revision: 0, before: SourceGlbEdits::default(),
+        app.insert_resource(Editing(Some(Pending { scene, revision: 0, before: SourceGlbEdits::default(), paths: default(), coupled: None,
             task, receipt: None, weight_origin: None }), None));
         app.world_mut().resource_mut::<EditorAuthoringSession>().source_glb_busy = true;
         {
@@ -402,6 +411,7 @@ fn advance(
     mut requests: MessageReader<SourceGlbRequest>,
     mut receipts: MessageWriter<SourceGlbReceipt>,
     mut retirement: ResMut<crate::authoring::AuthoringRetirement>,
+    writes: Option<Res<FileWriteReservations>>,
 ) {
     let mut request = None;
     let mut rejected_confirmed = false;
@@ -420,6 +430,14 @@ fn advance(
         let pending = editing.0.take().expect("已就绪的任务仍由该槽持有");
         let confirmed = pending.receipt.as_ref().is_some_and(|guard| guard.confirmed_source.is_some());
         session.source_glb_busy = false;
+        // 文件任务或外部编辑可能在候选准备期间取得路径，不能让旧候选进入作者历史。
+        if let Some(reason) = source_write_blocker(writes.as_deref(), &pending.paths) {
+            if let Some(guard) = pending.receipt {
+                reject_receipt(guard, reason, &mut receipts, &mut editing, &mut editor);
+            } else { editor.status = reason.into(); }
+            retirement.push(result);
+            return;
+        }
         let current = editor.open
             && !session.saving
             && session.revision == pending.revision
@@ -447,10 +465,12 @@ fn advance(
             match result {
                 Ok(Some((after, bytes))) => {
                     session.draft.as_mut().unwrap().source_glb_edits = after.clone();
+                    let coupled = pending.coupled.filter(|paths| paths.iter().all(|path| pending.before.differs_at(&after, path)));
                     let command = EditorCommand::SourceGlbsChanged {
                         before: pending.before,
                         after,
                         bytes,
+                        coupled,
                         weight_origin: pending.weight_origin,
                     };
                     let mut retired = Vec::new();
@@ -597,6 +617,21 @@ fn advance(
         source.node.as_ref().map(|node| (source.path.clone(), node.scene, node.index))
     } else { None };
     let root = feathrise_editor_core::workspace_asset_root();
+    let paths = [Some(root.join(&source.path)), match &operation {
+        SourceGlbOperation::Move(destination) => Some(root.join(&destination.path)),
+        _ => None,
+    }];
+    let coupled = match &operation {
+        SourceGlbOperation::Move(destination) if source.path != destination.path =>
+            Some([source.path.clone(), destination.path.clone()]),
+        _ => None,
+    };
+    if let Some(reason) = source_write_blocker(writes.as_deref(), &paths) {
+        if let Some(guard) = receipt {
+            reject_receipt(guard, reason, &mut receipts, &mut editing, &mut editor);
+        } else { editor.status = reason.into(); }
+        return;
+    }
     let task = IoTaskPool::get()
         .spawn(async move { source_glbs::edit_async(&root, &original, source, operation).await });
     editing.0 = Some(Pending {
@@ -604,9 +639,16 @@ fn advance(
         revision: session.revision,
         before,
         task,
+        paths,
+        coupled,
         receipt,
         weight_origin,
     });
     session.source_glb_busy = true;
     editor.status = "正在准备源 GLB 修改".into();
+}
+
+fn source_write_blocker(writes: Option<&FileWriteReservations>, paths: &[Option<PathBuf>; 2]) -> Option<&'static str> {
+    let writes = writes?;
+    paths.iter().flatten().find_map(|path| writes.write_blocker(path))
 }

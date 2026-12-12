@@ -397,7 +397,7 @@ fn local_light_without_geometry_moves_using_the_viewport_handle_and_commits_one_
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
     step(&mut app, viewport, cursor);
     assert!((draft_record(&app).translation[0] - 6.5).abs() < 0.002);
-    assert!(matches!(app.world().resource::<EditorAuthoringSession>().undo.as_slice(),
+    assert!(matches!(app.world().resource::<EditorAuthoringSession>().undo.commands_for_test(),
         [EditorCommand::PlacementChanged {before, after, ..}] if before == &lamp && after.asset_target == lamp.asset_target));
 }
 

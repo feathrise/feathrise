@@ -71,7 +71,7 @@ pub(super) fn input(
     mut timeline: TimelineInput,
     mut names: name::NameInput,
     mut view: ResMut<tree::SceneTimeline>,
-    mut clipboard: ResMut<Clipboard>,
+    (mut clipboard, files): (ResMut<Clipboard>, Option<Res<crate::ui::file_manager::FileWriteReservations>>),
 ) {
     let panel = timeline.panels.iter().find(|(host, _)| **host == Host::Scene).map(|(_, state)| state);
     workbench.wheel_owned = panel.is_some_and(|p| p.wheel_owned);
@@ -88,6 +88,8 @@ pub(super) fn input(
         return;
     };
     let draft = session.draft.as_ref().expect("已核对当前场景");
+    use crate::ui::file_manager::BLENDER_FILE_BLOCKER;
+    let write_blocked = files.as_ref().is_some_and(|files| files.blocks_main_scene(draft));
     let motion = &draft.motion;
     let can_click = !numeric_mouse.blocked();
     let click = can_click.then(|| clicks.iter().find_map(|(button, click)| click.is_clicked().then_some(*button))).flatten();
@@ -130,6 +132,10 @@ pub(super) fn input(
             match field {
                 SceneMotionField::Frame => workbench.seek(f64::from(value).round() / fps, after.duration_seconds),
                 SceneMotionField::EndFrame => {
+                    if write_blocked {
+                        editor.status = BLENDER_FILE_BLOCKER.into();
+                        continue;
+                    }
                     let duration = (f64::from(value.max(1.0)).round() / fps) as f32;
                     let last = motion.tracks().flat_map(|track| Channel::ALL.into_iter().filter_map(|channel| channel.keys(track).last()))
                         .map(|key| key.time).fold(0.0, f32::max);
@@ -154,7 +160,13 @@ pub(super) fn input(
         editor.status = "场景动画已修改".into();
     }
 
-    let edit = if create {
+    // 只拦写片段的操作，播放、查看、时间轴选区以及复制 ID 仍可用。
+    let edits_clip = create || rename.is_some() || menu_action.is_some_and(|request|
+        matches!(request.target.key, SceneObjectKey::MainSceneAnimation(_))
+            && matches!(request.action, SceneMenuAction::Copy | SceneMenuAction::Delete));
+    let edit = if write_blocked && edits_clip {
+        Some(Err(BLENDER_FILE_BLOCKER.into()))
+    } else if create {
         Some(session.new_scene_motion_clip(DEFAULT_SCENE_ANIMATION_NAME).map(|id| {
             let draft = session.draft.as_mut().expect("已核对当前场景");
             draft.motion.select_clip(&id);
@@ -237,7 +249,10 @@ pub(super) fn input(
     let mut timing = timing_before;
     let duration = timing.duration_seconds;
     if click == Some(ResetPose) { workbench.draft = PoseDraft::default(); }
-    if click == Some(ToggleAutoPlay) { timing.auto_play = !timing.auto_play; }
+    if click == Some(ToggleAutoPlay) {
+        if write_blocked { editor.status = BLENDER_FILE_BLOCKER.into(); }
+        else { timing.auto_play = !timing.auto_play; }
+    }
     let mut insert = can_click && !workbench.editing_keys() && timeline.insert_in_viewport();
     let current = target.as_ref().and_then(|t| motion.get(&t.placement_id));
     for event in timeline.input.read() {
@@ -281,10 +296,14 @@ pub(super) fn input(
                 }
             }
             Command::MoveKeys(delta) if !workbench.playing && *delta != 0.0 => {
-                keys::start(&mut workbench, &session, keys::Operation::Move(*delta));
+                if write_blocked { editor.status = BLENDER_FILE_BLOCKER.into(); }
+                else { keys::start(&mut workbench, &session, keys::Operation::Move(*delta)); }
             }
             Command::PreviewMove(_) | Command::MoveKeys(_) | Command::DocumentShortcut(_) => {}
             Command::Action(action) => match action {
+                Action::PlaybackMode | Action::InsertKey | Action::DeleteKeys | Action::Paste if write_blocked => {
+                    editor.status = BLENDER_FILE_BLOCKER.into();
+                }
                 Action::Play => {
                     let seconds = workbench.seconds;
                     if workbench.playing {
@@ -330,6 +349,10 @@ pub(super) fn input(
                 _ => {}
             }
         }
+    }
+    if insert && write_blocked {
+        editor.status = BLENDER_FILE_BLOCKER.into();
+        insert = false;
     }
     if insert && !workbench.playing
         && let Some((target, record)) = target.as_ref().zip(selected)

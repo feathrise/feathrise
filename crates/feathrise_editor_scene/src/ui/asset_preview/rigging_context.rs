@@ -244,7 +244,7 @@ impl Context<'_, '_> {
 
     pub(super) fn can_input(&self) -> bool {
         !self.editor.new_scene_dialog_open
-            && self.editor.scene_switch_confirmation.is_none()
+            && !self.editor.unsaved_changes_confirmation_open()
             && self.settings.as_ref().is_none_or(|settings| !settings.open)
             && self
                 .browser

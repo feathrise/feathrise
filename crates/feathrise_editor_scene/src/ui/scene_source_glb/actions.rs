@@ -88,7 +88,7 @@ fn input(
     }
     if guard.blocked()
         || editor.new_scene_dialog_open
-        || editor.scene_switch_confirmation_open()
+        || editor.unsaved_changes_confirmation_open()
         || session.source_glb_busy
     {
         return;

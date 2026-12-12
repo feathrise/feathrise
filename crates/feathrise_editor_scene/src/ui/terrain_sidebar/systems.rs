@@ -115,7 +115,7 @@ pub(crate) fn prepare_surface_canvas(
     }) else { return; };
     if opened_for.as_ref() == Some(&draft.scene_id) || editor.close_requested || editor.save_requested
         || editor.new_scene_dialog_open || editor.scene_transition_in_progress
-        || editor.scene_switch_confirmation.is_some() || editor.pending_scene_transition.is_some()
+        || editor.unsaved_changes_confirmation_open() || editor.pending_scene_transition.is_some()
         || session.saving || selection.busy()
     {
         return;

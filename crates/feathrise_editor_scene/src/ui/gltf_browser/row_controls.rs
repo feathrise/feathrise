@@ -154,7 +154,7 @@ pub(crate) fn sync(
     let images = images.get_or_insert_with(|| load_tree_toggle_images(&server));
     let ready = editor.open && !editor.close_requested && !editor.new_scene_dialog_open
         && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
-        && editor.scene_switch_confirmation.is_none() && !session.saving && objects.accepts_commands()
+        && !editor.unsaved_changes_confirmation_open() && !session.saving && objects.accepts_commands()
         && session.draft.as_ref().is_some_and(|draft| editor.selected_scene_id.as_ref() == Some(&draft.scene_id));
     for (entity, parent, children, mut toggle, mut node, mut click, interaction, disabled, mut fill, mut border, tooltip) in &mut buttons {
         let Ok((row, slot, root)) = rows.get(parent.parent()) else { continue; };

@@ -48,7 +48,7 @@ impl MenuContext<'_, '_> {
             && !editor.new_scene_dialog_open
             && !editor.scene_transition_in_progress
             && editor.pending_scene_transition.is_none()
-            && editor.scene_switch_confirmation.is_none()
+            && !editor.unsaved_changes_confirmation_open()
             && !editor.save_requested
             && self.session.as_ref().is_none_or(|session| !session.saving)
             && self

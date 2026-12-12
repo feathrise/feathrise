@@ -198,6 +198,23 @@ impl MeshEditState {
     pub(crate) fn moving(&self) -> bool {
         self.movement.is_some() || self.boxing() || self.jobs.waiting().is_some()
     }
+
+    /// 建模手势及等待提交的候选仍占原文件；内置形状存在主 GLB，空气墙保存在自己的文档。
+    pub(crate) fn changing_file(&self, draft: Option<&crate::authoring::EditorSceneDraft>) -> Option<std::path::PathBuf> {
+        let target = self.target.as_ref()?;
+        if self.movement.is_none() && !matches!(self.jobs.waiting(), Some(JobKind::Subdivide | JobKind::Motion))
+            && !matches!(target, EditTarget::Native(target) if target.pending_commit.is_some()) {
+            return None;
+        }
+        match target {
+            EditTarget::Native(target) => Some(target.origin.file_path()),
+            EditTarget::Scene(target) => {
+                let draft = draft.filter(|draft| target.boundary.is_none() && target.scene_id == draft.scene_id
+                    && draft.placement_glb_hash.is_some())?;
+                Some(feathrise_editor_core::workspace_asset_root().join(draft.placements_path()))
+            }
+        }
+    }
     pub(crate) fn boxing(&self) -> bool {
         self.box_selection.is_some()
     }

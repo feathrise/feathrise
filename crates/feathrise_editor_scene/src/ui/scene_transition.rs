@@ -175,6 +175,13 @@ pub(crate) fn drive_pending_scene_transition(
         editor.status = "等待当前场景保存完成后再切换场景".to_owned();
         return; // 即使只有补登记责任，也不能在文件事务尚未收口时更换当前草稿。
     }
+    if documents.documents.as_ref().and_then(|docs| docs.parked.get(&scene_id))
+        .is_some_and(|snapshot| snapshot.session.saving)
+    {
+        // 目标的写盘回执须先更新原停放草稿，否则冷恢复换代会拒收实际保存。
+        editor.status = "等待目标场景保存完成后再切换场景".to_owned();
+        return;
+    }
     if documents.documents.is_some() && documents.busy() {
         editor.status = "等待当前场景作者任务与完整笔划收口；未保存修改会保留在原标签".into();
         return; // 不丢弃持有唯一可写源的稀疏任务，也不无限增开后台文档任务。
@@ -409,6 +416,43 @@ mod tests {
         );
         assert!(app.world().resource::<ActiveDynamicScene>().scene_id.is_none());
         assert!(!app.world().contains_resource::<PendingSceneTransition>());
+    }
+
+    #[test]
+    fn scene_switch_waits_for_a_parked_save_then_enters_the_requested_document() {
+        use crate::ui::scene_documents::{SceneDocumentSnapshot, SceneDocuments};
+        use std::sync::Arc;
+
+        let (mut app, scene) = ready_transition_app();
+        app.init_resource::<SceneDocuments>();
+        let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+        draft.scene_id = scene.clone();
+        draft.manifest.id = scene.clone();
+        draft.placements.scene_id = scene.clone();
+        {
+            let mut documents = app.world_mut().resource_mut::<SceneDocuments>();
+            documents.upsert(scene.clone(), "停放的目标场景".into(), true);
+            documents.parked.insert(scene.clone(), SceneDocumentSnapshot::with_test_session(EditorAuthoringSession {
+                draft: Some(draft), saving: true, ..default()
+            }));
+        }
+        {
+            let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+            editor.open = true;
+            editor.queue_scene_transition(scene.clone(), "切回停放场景");
+        }
+        app.update();
+        let world = app.world();
+        assert!(!world.resource::<EditorAuthoringSession>().saving, "另一场景仍可编辑");
+        assert!(world.resource::<SceneDocuments>().parked.contains_key(&scene));
+        assert!(world.resource::<SceneDocuments>().preparing_target.is_none());
+        assert_eq!(world.resource::<SceneEditorState>().pending_scene_transition.as_ref(), Some(&scene));
+
+        app.world_mut().resource_mut::<SceneDocuments>().parked.get_mut(&scene).unwrap().session.saving = false;
+        app.update();
+        let documents = app.world().resource::<SceneDocuments>();
+        assert_eq!(documents.preparing_target.as_ref().map(|target| &target.scene_id), Some(&scene));
+        assert!(!documents.parked.contains_key(&scene), "原切换流程已接管保存后的停放文档");
     }
 
     #[test]

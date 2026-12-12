@@ -41,7 +41,7 @@ impl EnvironmentSaveInputs<'_> {
     }
 }
 
-mod batch; // 所有JSON、作者源、派生资产与目录先在内存组成一个完成批次。
+pub(super) mod batch; // 所有JSON、作者源、派生资产与目录先在内存组成一个完成批次。
 mod terrain_documents; // 多地形画布投影与清单最后发布，共用同一次回滚事务。
 mod blender_executable; // 绑骨仍复用有界工具发现；不再关联已退休的高度地形保存转换。
 pub(crate) use blender_executable::find_blender_executable;
@@ -79,6 +79,7 @@ use publish::{
 use rollback::select_rollback_water_inputs; // 以IO启动快照筛选manifest/water/R8及兼容高度源恢复身份。
 #[cfg(test)]
 pub(crate) use start::{PlacementWaterSaveReadiness, placement_water_save_readiness};
+pub(super) use start::PlacementSaveCapture;
 pub(crate) use start::{
     observe_added_placement_water_status, observe_removed_placement_water_status,
     observe_replaced_placement_water_status, register_placement_water_evidence_root,
@@ -214,7 +215,7 @@ pub(crate) fn poll_draft_save(
             let surface_definition_changed = success.surface_definition_changed; // 只有JSON真正进入事务才发布正式定义。
             let surface_weights_changed = success.surface_weights_changed; // 只有RGBA/KTX2真正进入事务才重载权重纹理。
             let surface_handoff_changes = success.active_terrain_surface_changes.unwrap_or((surface_definition_changed, surface_weights_changed)); // 独立网格按自己写盘的回执建门，不能借空容器的false提前归还文件。
-            let placement_glb_hash = success.placement_glb_hash;
+            let (placement_glb_hash, placement_basis) = success.placement_glb_hash.unzip();
             let placement_glb_saved = placement_glb_hash.is_some();
             let scene_id = success.scene_id; // 保存身份在下方所有显式reload与交接门中保持一致。
             let mut catalog_registration_changed = false; // 清脏前冻结是否需要显式刷新全局目录。
@@ -270,7 +271,7 @@ pub(crate) fn poll_draft_save(
                 if !source_glb_reload_paths.is_empty() || placement_glb_saved {
                     // 保存清空历史后，以落盘版本重新授权同一个主场景来源。
                     let next = draft.placement_glb_hash.as_ref().map_or_else(Default::default, |hash|
-                        draft.source_glb_edits.rebase_scene(&draft.placements_path(), hash));
+                        draft.source_glb_edits.rebase_scene(&draft.placements_path(), hash, placement_basis));
                     let saved = std::mem::replace(&mut draft.source_glb_edits, next);
                     if let Some(retirement) = authoring_retirement.as_deref_mut() { retirement.push(saved); }
                 }

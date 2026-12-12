@@ -287,9 +287,11 @@ fn record_stroke(state: &mut VolumeAuthoringState, session: &mut EditorAuthoring
         return;
     };
     if let Some(slot) = stroke.history_slot {
-        if let Some(EditorCommand::VolumeSculptChanged(change)) = session.undo.get_mut(slot) {
-            change.after = after; // 前值保持首次落笔前，末值仅随完整联合采用换代。
-        }
+        session.undo.update(slot, |entry| {
+            if let EditorCommand::VolumeSculptChanged(change) = entry {
+                change.after = after; // 前值保持首次落笔前，末值仅随完整联合采用换代。
+            }
+        });
     } else {
         stroke.history_slot = Some(session.undo.len());
         session

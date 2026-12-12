@@ -75,7 +75,8 @@ fn collect_scenes(world: &World, snapshot: &mut ProjectCloseSnapshot, items: &mu
             }
         }
         // 防御历史交接中的草稿暂不在可见tab里；不让hidden所有者被“没有星号”绕过。
-        for (map, doc) in &documents.parked {
+        for (map, doc) in documents.parked.iter() {
+            if doc.session.saving { snapshot.pending("正在等待后台场景保存完成"); }
             if !doc.session.is_unedited_load_migration_for(map)
                 && (doc.dirty || doc.session.has_scene_data_changes())
                 && included.insert(map.clone())
@@ -172,7 +173,7 @@ fn input_blocker(world: &World, snapshot: &mut ProjectCloseSnapshot) {
     // 宿主overlay会主动设置block_shortcuts；这里只检查真实作者输入，不读取该派生门。
     if any::<resources::SceneEditorState>(world, |state| {
         state.new_scene_dialog_open
-            || state.scene_switch_confirmation.is_some()
+            || state.unsaved_changes_confirmation_open()
             || state.portal_name_edit.active
     }) || any::<resources::SceneBrowserState>(world, |state| state.dialog.is_some())
     {

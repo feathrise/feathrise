@@ -100,7 +100,7 @@ struct SearchContext<'w> {
 impl SearchContext<'_> {
     fn subject(&self) -> Option<SearchSubject<'_>> {
         if !self.editor.open || self.editor.close_requested || self.editor.new_scene_dialog_open
-            || self.editor.scene_switch_confirmation.is_some() || self.editor.scene_transition_in_progress
+            || self.editor.unsaved_changes_confirmation_open() || self.editor.scene_transition_in_progress
             || self.editor.pending_scene_transition.is_some() || self.settings.as_ref().is_some_and(|state| state.open)
             || self.browser.as_ref().is_some_and(|state| state.dialog.is_some())
             || self.host.as_ref().is_some_and(|host| host.active)

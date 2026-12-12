@@ -85,7 +85,7 @@ impl TooltipContext<'_> {
             || self.editor.new_scene_dialog_open
             || self.editor.scene_transition_in_progress
             || self.editor.pending_scene_transition.is_some()
-            || self.editor.scene_switch_confirmation.is_some()
+            || self.editor.unsaved_changes_confirmation_open()
             || self.guard.blocked()
             || self
                 .settings_modal

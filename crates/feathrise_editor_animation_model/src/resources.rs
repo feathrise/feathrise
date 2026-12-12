@@ -352,6 +352,8 @@ pub struct Session {
     pub history: Vec<Edit>,
     pub cursor: usize,
     pub saved_cursor: Option<usize>,
+    /// 只有原 GLB 保存事务采用了回读文档，才为本文件记录请求和确切版本。
+    disk_save: Option<(u64, AnimationDocumentVersion)>,
     pub source_changed: bool,
     /// 模型代变化先复验磁盘字节，只有确认不同才让脏会话持续显示冲突。
     pub external_change_confirmed: bool,
@@ -531,6 +533,7 @@ impl Session {
             history: Vec::new(),
             cursor: 0,
             saved_cursor: Some(0),
+            disk_save: None,
             source_changed: false,
             external_change_confirmed: false,
             window_start: 0.0,
@@ -546,6 +549,15 @@ impl Session {
     }
     pub fn dirty(&self) -> bool {
         self.pose.is_some() || self.saved_cursor != Some(self.cursor)
+    }
+
+    pub fn record_disk_save(&mut self, request: u64) {
+        self.disk_save = Some((request, AnimationDocumentVersion::capture(self)));
+    }
+
+    pub fn adopted_disk_save(&self) -> Option<(u64, &Arc<[u8]>)> {
+        let (id, version) = self.disk_save.as_ref()?;
+        (!self.dirty() && version.matches(self)).then(|| (*id, self.document.disk_bytes()))
     }
 }
 
@@ -671,9 +683,13 @@ impl AnimationDocumentVersion {
     }
 
     pub fn matches(&self, session: &Session) -> bool {
-        std::ptr::eq(self.identity.as_ptr(), Arc::as_ptr(&session.identity))
+        self.same_session(session)
             && std::ptr::eq(self.document.as_ptr(), Arc::as_ptr(&session.document))
             && self.cursor == session.cursor
+    }
+
+    pub fn same_session(&self, session: &Session) -> bool {
+        std::ptr::eq(self.identity.as_ptr(), Arc::as_ptr(&session.identity))
     }
 }
 
@@ -752,6 +768,8 @@ pub struct AnimationSessions {
     // &mut 借用独占整张表。换键前结算上一键，读索引时叠加最后一键的即时状态。
     borrowed: Option<PathBuf>,
     drafts: BTreeMap<PathBuf, IndexedDraft>,
+    #[cfg(windows)]
+    source_aliases: BTreeMap<String, std::collections::BTreeSet<PathBuf>>,
     revision: u64,
     inserted: u64,
     cache_after: Option<PathBuf>,
@@ -827,6 +845,11 @@ impl AnimationSessions {
         self.inserted = next_animation_revision();
         session.inserted = self.inserted;
         let previous = self.entries.insert(path.clone(), session);
+        #[cfg(windows)]
+        if previous.is_none() {
+            self.source_aliases.entry(feathrise_scene_content::authoring_io::asset_path_collision_key(&path))
+                .or_default().insert(path.clone());
+        }
         self.reclassify(&path);
         previous
     }
@@ -834,6 +857,14 @@ impl AnimationSessions {
     pub fn remove(&mut self, path: &Path) -> Option<Session> {
         self.settle();
         let previous = self.entries.remove(path);
+        #[cfg(windows)]
+        if previous.is_some() {
+            let key = feathrise_scene_content::authoring_io::asset_path_collision_key(path);
+            if let Some(paths) = self.source_aliases.get_mut(&key) {
+                paths.remove(path);
+                if paths.is_empty() { self.source_aliases.remove(&key); }
+            }
+        }
         self.reclassify(path);
         previous
     }
@@ -887,6 +918,22 @@ impl AnimationSessions {
             (indexed, pending) => indexed.or(pending),
         }
     }
+
+    /// 干净与脏文档共用来源索引。Windows 文件窗口的大小写、普通及长路径都查到同一组会话。
+    pub fn source_sessions(&self, path: &Path) -> impl Iterator<Item = (&Path, &Session)> {
+        #[cfg(windows)]
+        {
+            let key = feathrise_scene_content::authoring_io::asset_path_collision_key(path);
+            self.source_aliases.get(&key).into_iter().flatten()
+                .filter_map(|path| self.get(path).map(|session| (path.as_path(), session)))
+        }
+        #[cfg(not(windows))]
+        self.get_key_value(path).map(|(path, session)| (path.as_path(), session)).into_iter()
+    }
+
+    pub fn source_drafts(&self, path: &Path) -> impl Iterator<Item = (&Path, &Session)> {
+        self.source_sessions(path).filter(|(_, session)| session.dirty())
+    }
 }
 
 
@@ -919,6 +966,8 @@ impl AnimationDraftScan {
 pub struct AnimationEditorState {
     /// 原保存结果按源路径冻结，工程收尾不能借当前可见状态栏推断隐藏源的成功。
     pub project_save_receipt: Option<(PathBuf, Result<(), String>)>,
+    /// 同一路径可以连续保存，外部交接只认领自己发起且已采用的版本。
+    pub save_request_id: u64,
     /// 单槽保存只冻结轻量来源；成功后才发布已核验的精确前后文档身份。
     pub pending_saved_document: Option<AnimationDocumentVersion>,
     pub saved_document_transition: Option<(std::sync::Weak<AnimationDocument>, std::sync::Weak<AnimationDocument>)>,
@@ -935,6 +984,8 @@ pub struct AnimationEditorState {
     pub export_overwrite: Option<(std::sync::Weak<AnimationDocument>, PathBuf, String)>,
     /// 本轮组合的唯一授权，切工程、文件或目标热更立即撤销；后台发布仅持弱引用。
     pub composition_ticket: Option<Arc<()>>,
+    /// 所选另存的写入目标可以与其作者源不同，两个入口都核对真正的目标。
+    pub composition_output: Option<PathBuf>,
     pub selection_written: bool,
     pub active: Option<PathBuf>,
     pub sessions: AnimationSessions,
@@ -944,6 +995,9 @@ pub struct AnimationEditorState {
     pub retired: Option<Retired>,
     pub pending: Option<PendingAction>,
     pub pending_model: Option<PendingModelAction>,
+    /// 宿主按共同文件键发布写入限制；读模型和动作不受影响。
+    pub write_reserved_sources: Vec<PathBuf>,
+    pub write_source_key: fn(&Path) -> PathBuf,
     pub visible: bool,
     pub playing: bool,
     pub looping: bool,
@@ -983,6 +1037,7 @@ impl Default for AnimationEditorState {
     fn default() -> Self {
         Self {
             project_save_receipt: None,
+            save_request_id: 0,
             pending_saved_document: None,
             saved_document_transition: None,
             glb_publication: None,
@@ -992,6 +1047,7 @@ impl Default for AnimationEditorState {
             mesh_geometry_work: None,
             export_overwrite: None,
             composition_ticket: None,
+            composition_output: None,
             selection_written: false,
             active: None,
             sessions: AnimationSessions::default(),
@@ -1000,6 +1056,8 @@ impl Default for AnimationEditorState {
             retired: None,
             pending: None,
             pending_model: None,
+            write_reserved_sources: Vec::new(),
+            write_source_key: Path::to_path_buf,
             visible: false,
             playing: false,
             looping: true,
@@ -1033,6 +1091,29 @@ impl Default for AnimationEditorState {
 }
 
 impl AnimationEditorState {
+    pub fn begin_document_save(&mut self, version: AnimationDocumentVersion) {
+        self.save_request_id = next_animation_revision();
+        self.project_save_receipt = None;
+        self.pending_saved_document = Some(version);
+        self.saved_document_transition = None;
+    }
+
+    pub fn source_write_reserved(&self, path: &Path) -> bool {
+        !self.write_reserved_sources.is_empty() && self.write_reserved_sources.contains(&(self.write_source_key)(path))
+    }
+
+    /// 编辑交接和工程文件服务沿用同一在途盘点，其他源不受当前文件影响。
+    pub fn has_source_work(&self, matches: impl Fn(&Path) -> bool) -> bool {
+        self.work.as_ref().is_some_and(|work| matches(&work.path))
+            || self.composition_output.as_deref().is_some_and(&matches)
+            || self.pending_model.as_ref().is_some_and(|pending| matches(&pending.source))
+            || self.mesh_geometry_work.as_ref().is_some_and(|work| matches(&work.source))
+            || self.mesh_geometry_transition.as_ref().is_some_and(|work| matches(&work.source))
+            || self.drag.as_ref().is_some_and(|(_, source, _)| matches(source))
+            || (self.pending.is_some() || self.timeline_held || self.pose_mouse_owned)
+                && self.source().is_some_and(matches)
+    }
+
     /// 动画源GLB写入仍占原工作槽；未保存姿态、读取和CPU编辑不阻止按磁盘版本试玩。
     pub fn saved_play_pending(&self) -> bool {
         matches!(self.pending, Some(PendingAction::Save))
@@ -1392,6 +1473,7 @@ impl AnimationEditorState {
         &mut self, source: &Path, expected: &Arc<AnimationDocument>, owner: ModelEditOwner,
         action: ModelDocumentAction,
     ) -> Result<(), String> {
+        if self.source_write_reserved(source) { return Err("此 GLB 正在 Blender 中编辑".into()); }
         if self.busy() || self.active.as_deref() != Some(source)
             || self.model_generation.as_ref().is_none_or(|(path, generation)| path != source || *generation != owner.generation)
         { return Err("模型文档尚未就绪，请等待当前操作完成".into()); }
@@ -1438,6 +1520,7 @@ impl AnimationEditorState {
         pose: Option<super::preview::WeightPoseTicket>,
         edit: impl FnOnce(&AnimationDocument) -> Result<Option<AnimationDocument>, String> + Send + 'static,
     ) -> Result<(), String> {
+        if self.source_write_reserved(source) { return Err("此 GLB 正在 Blender 中编辑".into()); }
         let current_source = if let Some(owner) = owner {
             self.active.as_deref() == Some(source)
                 && self.model_generation.as_ref().is_some_and(|(path, generation)| path == source && *generation == owner.generation)

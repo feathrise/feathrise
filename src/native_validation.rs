@@ -48,7 +48,7 @@ pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense") || is_scene_tree_glb_mode(mode))
+        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender") || is_scene_tree_glb_mode(mode))
 }
 
 fn is_scene_tree_glb_mode(mode: &str) -> bool {
@@ -60,7 +60,7 @@ fn uses_scene_tree_fixture() -> bool {
 }
 
 pub(crate) fn expects_saved_scene_reopened() -> bool {
-    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense"))
+    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -744,13 +744,16 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     if mode == "follow" {
         return run_scene_tree_follow(&root, work, target, control, steps);
     }
-    let original_mesh = if matches!(mode, "mesh" | "mesh-single" | "main-mesh" | "mesh-dense") {
+    let original_mesh = if matches!(mode, "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender") {
         let relative = if mode == "main-mesh" { fixture::MODEL_SURFACE_SOURCE } else { "scene/probe.glb" };
         Some(fs::read(root.join("assets").join(relative)).map_err(|error| error.to_string())?)
     } else { None };
     let output = work.join("editor-1");
     let (project, observed) = save_scene_tree(&root, target, &output, control, mode)?;
     if let Some(original) = original_mesh {
+        if mode == "mesh-blender" {
+            return scene_mesh::verify_blender_handoff(&root, work, target, control, steps, &observed, &original, &name);
+        }
         if mode == "mesh-dense" {
             return scene_mesh::verify_dense(&root, work, target, control, steps, &observed, &original);
         }
@@ -1375,9 +1378,17 @@ fn save_scene_tree(root: &Path, target: &Path, output: &Path, control: &BuildCon
         .env("FEATHRISE_SCENE_TREE_VALIDATION", "1")
         .env(SCENE_TREE_STARTUP, mode);
     if mode == "mesh-dense" { configure_dense_mesh(&mut command, root, None)?; }
+    if mode == "mesh-blender" {
+        // 只在本轮启动器需要时转交真实程序、驱动和随包脚本的来源。
+        for name in ["FEATHRISE_VALIDATION_REAL_BLENDER", "FEATHRISE_VALIDATION_BLENDER_DRIVER", "FEATHRISE_VALIDATION_BUNDLED_EXPORTER"] {
+            let value = std::env::var_os(name).ok_or_else(|| format!("Blender 交接验收缺少 {name}"))?;
+            command.env(name, value);
+        }
+        command.env_remove("FEATHRISE_BLENDER_TOOLS_DIR");
+    }
     let reload = std::env::var(SCENE_MESH_RELOAD_VALIDATION).ok();
     configure_scene_mesh_reload(&mut command, mode, reload.as_deref());
-    if matches!(mode, "mesh" | "mesh-single" | "main-mesh" | "mesh-dense")
+    if matches!(mode, "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender")
         && let Ok(seconds) = std::env::var("FEATHRISE_SCENE_MESH_DIAGNOSTIC_SECONDS") {
         command.env("FEATHRISE_SCENE_MESH_DIAGNOSTIC_SECONDS", seconds);
     }

@@ -29,7 +29,7 @@ impl BrowserInputGate<'_, '_> {
 
     pub(super) fn context_available(&self, editor: &SceneEditorState) -> bool {
         editor.open && !editor.close_requested && !editor.new_scene_dialog_open
-            && editor.pending_scene_transition.is_none() && editor.scene_switch_confirmation.is_none()
+            && editor.pending_scene_transition.is_none() && !editor.unsaved_changes_confirmation_open()
             && self.sidebar.assets_browser_visible() && self.layout.content_shown()
             && !self.windows.iter().any(|window| !window.focused)
             && !self.hosted.as_ref().is_some_and(|model| !model.visible || model.modal || model.busy)

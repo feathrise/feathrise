@@ -165,19 +165,20 @@ fn surface_queued_polyline_drains_before_save_close_without_chords_and_undoes_on
         "B→C→D不能压缩为B→D斜弦，保存/关闭后的新位置也不能补写"
     );
     let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
-    let Some(EditorCommand::SurfaceChanged {
+    let command = session.undo.pop().unwrap();
+    let EditorCommand::SurfaceChanged {
         weight_changes,
         index_changes,
-    }) = session.undo.pop()
+    } = command.as_ref()
     else {
         panic!("整条折线必须形成一条配对地表撤销");
     };
     let draft = session.draft.as_mut().unwrap();
-    for change in &weight_changes {
+    for change in weight_changes {
         Arc::get_mut(draft.surface_weights.as_mut().unwrap()).unwrap()[change.index] =
             change.before;
     }
-    for change in &index_changes {
+    for change in index_changes {
         Arc::get_mut(draft.surface_indices.as_mut().unwrap()).unwrap()[change.index] =
             change.before;
     }

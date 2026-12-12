@@ -63,7 +63,7 @@ fn local_light_boundaries_preview_live_and_release_only_one_history_in_selection
         assert!((handle.value(after).unwrap() - goal).abs() < 0.08);
         let mut same_pose = before.clone(); same_pose.asset_target = after.asset_target.clone();
         assert_eq!(after, &same_pose);
-        assert!(matches!(app.world().resource::<EditorAuthoringSession>().undo.as_slice(),
+        assert!(matches!(app.world().resource::<EditorAuthoringSession>().undo.commands_for_test(),
             [EditorCommand::PlacementChanged { before: a, after: b, .. }] if a == &before && b == after));
     }
 }

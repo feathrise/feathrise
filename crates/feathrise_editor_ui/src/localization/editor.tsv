@@ -678,6 +678,14 @@ label.unsaved-changes	处理未保存修改	Unsaved Changes
 label.save-and-switch	保存并切换	Save and Switch
 label.discard-and-switch	放弃修改并切换	Discard and Switch
 label.cancel-scene-switch	取消切换场景	Cancel Scene Switch
+label.save-and-open	保存后打开	Save and Open
+label.discard-and-open	放弃修改后打开	Discard and Open
+scenes.unsaved.blender_open	准备在 Blender 中打开“{file}”。\n{detail}\n\n请处理未保存修改。取消可继续编辑。	Open “{file}” in Blender.\n{detail}\n\nResolve the unsaved changes or cancel to continue editing.
+scenes.unsaved.blender_waiting	正在处理“{file}”的修改。\n{detail}\n\n取消只停止打开 Blender。已开始的保存会继续完成。	Processing changes to “{file}”.\n{detail}\n\nCancel stops Blender from opening. Any save already in progress will finish.
+scenes.unsaved.blender_scene_scope	保存或放弃的范围是这份 GLB 在场景中的修改。	Saving or discarding applies to this GLB’s changes in the scene.
+scenes.unsaved.blender_model_scope	保存或放弃的范围是这份 GLB 的模型草稿。	Saving or discarding applies to this GLB’s model draft.
+scenes.unsaved.blender_two_drafts	场景和模型标签各有这份 GLB 的草稿。请选好要保留的版本，或明确放弃两份草稿。	The scene and model tabs each have a draft for this GLB. Choose which version to keep, or discard both drafts.
+scenes.unsaved.blender_save_conflict	两处草稿会写入同一个 GLB。请取消并选择要保留的版本，或放弃两份修改后打开。	Both drafts would write to the same GLB. Cancel and choose which version to keep, or discard both drafts and open Blender.
 label.asset-preview.2	资源预览	Asset Preview
 help.images-scroll-to-zoom-or-drag-with	图片：滚轮缩放，左、中、右键拖动平移。模型：滚轮缩放，右键旋转，中键平移。单击文件在右侧查看，双击在中央标签打开；复制引用只复制当前完整身份。	Images: scroll to zoom or drag with any mouse button to pan. Models: scroll to zoom, right-drag to orbit, middle-drag to pan. Click a file to preview it on the right or double-click to open a workspace tab. Copy Reference copies the current full asset reference.
 label.reset-view	重置视图	Reset View

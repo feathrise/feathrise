@@ -24,7 +24,7 @@ pub(super) fn framing_available(
 ) -> bool {
     editor.open && !editor.close_requested && !editor.new_scene_dialog_open
         && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
-        && editor.scene_switch_confirmation.is_none() && !guard.blocked()
+        && !editor.unsaved_changes_confirmation_open() && !guard.blocked()
         && !water_edit.dragging() && workspace.active_tab == PresetWorkspaceTab::Scene
 }
 

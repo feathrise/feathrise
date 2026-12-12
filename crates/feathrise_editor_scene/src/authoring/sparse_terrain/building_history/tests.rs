@@ -26,7 +26,7 @@ fn scoped_building_sparse_history_keeps_its_object_and_rejects_equal_pixels_unde
         .undo
         .push(EditorCommand::TerrainCanvas {
             id: feathrise_scene_content::TerrainId::legacy(),
-            command: Box::new(EditorCommand::BuildingSparseTerrainChanged(Box::new(
+            command: std::sync::Arc::new(EditorCommand::BuildingSparseTerrainChanged(Box::new(
                 BuildingSparseTerrainChange {
                     placement,
                     heights: applied,
@@ -46,15 +46,13 @@ fn scoped_building_sparse_history_keeps_its_object_and_rejects_equal_pixels_unde
     let request = request(&mut app, true);
     let edit = prepare(&mut app, changes.clone(), false);
     // 保留同一 Arc 与建筑差分，只改变对象ID；完成门必须拒绝整笔，不得先改任何一侧。
-    if let EditorCommand::TerrainCanvas { id, .. } = app
-        .world_mut()
-        .resource_mut::<EditorAuthoringSession>()
-        .undo
-        .last_mut()
-        .unwrap()
-    {
-        *id = feathrise_scene_content::TerrainId::parse("other-canvas").unwrap();
-    }
+    let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+    let index = session.undo.len() - 1;
+    session.undo.update(index, |command| {
+        if let EditorCommand::TerrainCanvas { id, .. } = command {
+            *id = feathrise_scene_content::TerrainId::parse("other-canvas").unwrap();
+        }
+    });
     app.world_mut()
         .resource_mut::<SparseTerrainAuthoringState>()
         .building_history_ready = Some((request, Ok(edit)));

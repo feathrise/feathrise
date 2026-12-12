@@ -19,7 +19,7 @@ mod tests;
 #[cfg(feature = "validation")]
 pub(crate) use components::{FileContextLabel, FileContextPanel, FileList, FileManagerButton, FileNameInput, FileResizeHandle, FileRow, FileTaskButton, FileTitleBar};
 pub(crate) use components::FileWindowStrip;
-pub(crate) use file_identity::{ExternalFileAuthors, FileWriteReservations, receipt_relative_path};
+pub(crate) use file_identity::{BLENDER_FILE_BLOCKER, ExternalFileAuthors, FileWriteReservations, SceneSaveReservation, extend_blender, receipt_relative_path, reserve_blender, reserve_blender_for_handoff, scene_save_may_write};
 #[cfg(test)]
 pub(crate) use file_identity::apply_receipt_for_tests;
 pub(crate) use messages::{CancelFileTask, ExtraRequest, FileManagerCommand, FileManagerContextRequest, FileManagerExternalDrag, OpenAnimationPicker, OpenFileWindow, OpenManagedFile, PickedSceneGlb, PickedSkybox};

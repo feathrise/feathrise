@@ -55,6 +55,10 @@ pub(crate) fn input(
         return;
     }
     let draft = session.draft.as_ref().unwrap();
+    if request.action != SceneMenuAction::Copy && env.file_writes.as_ref().is_some_and(|writes| writes.blocks_main_scene(draft)) {
+        editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into();
+        return;
+    }
     let record = &draft.placements.placements[*index];
     if !record.editor.selectable() {
         return;
@@ -67,8 +71,8 @@ pub(crate) fn input(
                 return;
             }
             let absolute = crate::authoring::workspace_asset_root().join(path);
-            if env.file_writes.as_ref().is_some_and(|writes| writes.blocks(&absolute)) {
-                editor.status = "源 GLB 正在被文件操作使用，请等待操作完成".into();
+            if let Some(reason) = env.file_writes.as_ref().and_then(|writes| writes.write_blocker(&absolute)) {
+                editor.status = reason.into();
                 return;
             }
             let sources = vec![absolute].into();

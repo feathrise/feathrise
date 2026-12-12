@@ -70,7 +70,7 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>, session: Res<EditorAu
         && session.draft.as_ref().is_some_and(|draft|
             editor.selected_scene_id.as_ref() == Some(&draft.scene_id));
     let input_available = usable && !session.saving && !editor.new_scene_dialog_open
-        && !editor.suppress_world_pick_this_frame && editor.scene_switch_confirmation.is_none()
+        && !editor.suppress_world_pick_this_frame && !editor.unsaved_changes_confirmation_open()
         && editor.pending_scene_transition.is_none() && !editor.scene_transition_in_progress
         && !ownership.0.as_ref().is_some_and(|guard| guard.blocked())
         && !ownership.1.as_ref().is_some_and(|browser| browser.dialog.is_some())

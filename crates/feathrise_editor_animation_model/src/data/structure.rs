@@ -58,7 +58,8 @@ pub struct GlbStructure {
 impl AnimationDocument {
     pub fn has_structure_draft(&self) -> bool { self.structure_disk.is_some() }
 
-    pub(super) fn disk_bytes(&self) -> &Arc<[u8]> {
+    /// 原保存事务实际核验的磁盘基线；交接时共享字节，摘要或比较在后台完成。
+    pub fn disk_bytes(&self) -> &Arc<[u8]> {
         self.structure_disk.as_ref().unwrap_or(&self.source.bytes)
     }
 
