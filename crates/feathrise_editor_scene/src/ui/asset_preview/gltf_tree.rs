@@ -712,6 +712,20 @@ impl TreeView<'_> {
         self.sidebar.as_ref().is_some_and(|sidebar| sidebar.scene_tree.follow_selection)
     }
 
+    pub(in crate::ui) fn owns_source_tab(&self, root: &Path, path: &str, tab: u64) -> bool {
+        self.path() == Some(path) && self.documents.as_ref().is_some_and(|doc| doc.asset_root() == root)
+            && self.media.as_ref().and_then(|m| m.expanded.as_ref()).is_some_and(|entry| entry.id == tab)
+    }
+
+    /// 文件标签可先于目录恢复。等已发布的树与当前动画草稿使用同一索引后才能定位。
+    pub(in crate::ui) fn ready_index(&self, browser: &crate::ui::gltf_browser::EditorGltfBrowserState) -> Option<&data::Index> {
+        let state = self.state()?;
+        let source = state.selected.as_ref()?;
+        let draft = self.animation.as_ref().and_then(|a| a.sessions.get(&source.absolute)).map(|s| &s.document);
+        let directory = browser.ready_index(&source.path, draft)?;
+        state.search_index().filter(|index| std::ptr::eq(*index, directory.as_ref()))
+    }
+
     pub(crate) fn menu_active(&self, editor: &SceneEditorState) -> bool {
         let (Some(state), Some(documents), Some(media), Some(preview), Some(workspace)) = (
             self.state(), self.documents.as_deref(), self.media.as_deref(), self.preview.as_deref(), self.workspace.as_deref(),
@@ -721,9 +735,7 @@ impl TreeView<'_> {
 
     /// 目录换代期间树会暂时无结果；同一标签保留编辑会话，真实换文件或选中其他节点则退出。
     pub(crate) fn owns_mesh_node(&self, editor: &SceneEditorState, binding: &TreeItemBinding, node: usize) -> bool {
-        let same_file = self.documents.as_ref().is_some_and(|documents| documents.asset_root() == binding.asset_root.as_path())
-            && self.path() == Some(binding.path.as_str())
-            && self.media.as_ref().and_then(|media| media.expanded.as_ref()).is_some_and(|tab| tab.id == binding.tab)
+        let same_file = self.owns_source_tab(&binding.asset_root, &binding.path, binding.tab)
             && self.preview.as_ref().is_some_and(|preview| preview.external_preview.is_none());
         if !same_file { return false; }
         if !self.menu_active(editor) { return true; }
@@ -757,7 +769,7 @@ impl TreeView<'_> {
     }
 
     /// 形态键属于网格。选区必须指向 Scene0 中实际实例化该网格的节点。
-    pub(super) fn morph_source(&self) -> Option<super::morph_author::Source> {
+    pub(super) fn morph_source(&self) -> Option<crate::authoring::mesh_edit::MorphSource> {
         use super::types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase};
         use feathrise_editor_animation_model::media::AssetPreviewPrimitiveId;
         let state = self.state()?;
@@ -781,7 +793,7 @@ impl TreeView<'_> {
         let node = tree.owner_node(raw)?;
         model.catalog.primitive(primitive)?;
         model.scene_nodes.get(&node)?;
-        Some(super::morph_author::Source { file, node, primitive })
+        Some(crate::authoring::mesh_edit::MorphSource { file, node, primitive })
     }
 
     pub(crate) fn menu_branch(&self, (revision, raw): (u64, usize)) -> bool {
@@ -1122,7 +1134,7 @@ pub(crate) fn validation_tree_settled(world: &mut World, absolute: &Path) -> boo
         || source.path != relative || labels.is_empty() || tree.visible_len() == 0 { return false; }
     let draft = world.get_resource::<super::animation::AnimationEditorState>()
         .and_then(|animation| animation.sessions.get(absolute)).map(|s| &s.document);
-    let Some(directory) = world.resource::<crate::ui::gltf_browser::EditorGltfBrowserState>().validation_ready_index(&relative, draft) else { return false; };
+    let Some(directory) = world.resource::<crate::ui::gltf_browser::EditorGltfBrowserState>().ready_index(&relative, draft) else { return false; };
     if !source.index.as_ref().is_some_and(|index| index.as_ptr() == Arc::as_ptr(directory)) { return false; }
     let pick = world.resource::<GlbTreeSelection>();
     let picked_here = pick.path.as_deref() == Some(absolute) && (pick.item.is_some() || pick.properties.is_some());

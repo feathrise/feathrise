@@ -74,9 +74,9 @@ impl super::CachedGltfAsset {
     }
 }
 
-#[cfg(feature = "validation")]
 impl EditorGltfBrowserState {
-    pub(in crate::ui) fn validation_ready_index(&self, path: &str, draft: Option<&Arc<AnimationDocument>>) -> Option<&Arc<content::Index>> {
+    // 场景入口与验收均只认当前文件草稿已采用的目录，不能使用等待重载的旧行。
+    pub(in crate::ui) fn ready_index(&self, path: &str, draft: Option<&Arc<AnimationDocument>>) -> Option<&Arc<content::Index>> {
         let cache = self.assets.get(path)?;
         (cache.phase == CachedGltfAssetPhase::Ready && cache.draft_matches(draft) && !self.pending_asset_invalidations.contains(path))
             .then(|| self.file_index(path)?.ok()).flatten()

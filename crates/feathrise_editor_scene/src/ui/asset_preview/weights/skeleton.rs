@@ -560,6 +560,26 @@ fn draw(
 }
 
 #[cfg(feature = "validation")]
+pub(super) fn draw_diagnostic(world: &World) -> serde_json::Value {
+    let targets = world.resource::<BoneTargets>();
+    let preview = world.resource::<WeightPreview>();
+    let camera = targets.buffers.camera();
+    let describe = |frame: &BoneFrame| serde_json::json!({
+        "root": format!("{:?}", frame.visible_root), "skin": format!("{:?}", frame.skin),
+        "surface": frame.surface, "joint": frame.selected, "pose": frame.pose.is_some()
+    });
+    serde_json::json!({
+        "hierarchy": preview.hierarchy_current(world.get_resource()),
+        "camera": format!("{camera:?}"),
+        "layers": camera.and_then(|camera| world.get::<RenderLayers>(camera)).map(|layers| format!("{layers:?}")),
+        "frame": targets.frame.as_ref().map(describe), "failed": targets.failed.as_ref().map(describe),
+        "proof": targets.proof.as_ref().map(|proof| proof.cursor),
+        "building": targets.build.is_some(), "staging": targets.candidate.is_some(),
+        "render_visible": world.resource::<super::super::AssetPreviewState>().render_visible
+    })
+}
+
+#[cfg(feature = "validation")]
 fn validation_targets(world: &World) -> Option<(&BoneTargets, &BoneFrame, &Session)> {
     let targets = world.get_resource::<BoneTargets>()?;
     let session = world.get_resource::<WeightEditor>()?.session.as_ref()?;

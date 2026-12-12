@@ -6,6 +6,7 @@
 mod geometry;
 mod author_affine; // 作者配方的局部几何按完整可逆世界矩阵参与公共工作台。
 mod mesh_geometry; // 有界可变拓扑的选择、拾取和框选；与旧八点夹具保持兼容。
+mod morph; // 形态键沿用原生网格的选区和文件事务。
 mod native_source; // 原生 GLB 与场景复用工作网格，仅数据读取和事务提交按来源适配。
 pub(crate) mod transform_math; // 移动/旋转/缩放手柄共享有界几何、投影拾取和世界变换逆算。
 mod input;
@@ -21,6 +22,7 @@ mod operation_preview; // 不同建模操作共享冻结记录及预览参数计
 pub(crate) mod validation_pick; // 验收目标按帧预算发现，实际选择仍走公共拾取与窗口输入。
 
 pub(crate) use resources::MeshEditState;
+pub(crate) use morph::MorphSource;
 pub(crate) use native_source::{SceneNativeEntry, main_scene_source};
 pub(in crate::authoring) use preview::EditWorld;
 pub(crate) use input::SharedExternalOwners; // 视口共享外部所有者，不将自身预览拖动计入。

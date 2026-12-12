@@ -25,8 +25,12 @@ pub(super) fn checked(
     if !sum.is_finite() || sum <= f32::EPSILON {
         return None;
     }
-    for weight in &mut out.weights {
-        *weight /= sum;
+    // 四个非负 f32 影响的舍入和求和可使总和偏离 1。已归一化的权重保留原位，
+    // 否则反复打开草稿会改动未选顶点，甚至使撤销后的权重与原件不同。
+    if (sum - 1.0).abs() > WIDTH as f32 * f32::EPSILON || weights.iter().any(|&weight| weight > 1.0) {
+        for weight in &mut out.weights {
+            *weight /= sum;
+        }
     }
     Some(out)
 }
@@ -131,6 +135,19 @@ pub(super) fn opposite_name(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_reads_preserve_normalized_weights_and_correct_unnormalized_input() {
+        let joints = [0, 1, 2, 3];
+        // 自动绑骨结果中一组实际权重。再除以浮点总和会导致每次重读改变末位。
+        let weights = [0.7540362, 0.12573713, 0.10365102, 0.016575584];
+        assert_ne!(weights.iter().sum::<f32>(), 1.0);
+        assert_eq!(checked(joints, weights, 4).unwrap().weights, weights);
+        let normalized = checked(joints, [2., 1., 1., 0.], 4).unwrap();
+        assert_eq!(normalized.weights, [0.5, 0.25, 0.25, 0.0]);
+        assert_eq!(checked(joints, normalized.weights, 4), Some(normalized));
+        assert_eq!(checked(joints, [1.0 + f32::EPSILON, 0., 0., 0.], 4).unwrap().weights[0], 1.0);
+    }
 
     #[test]
     fn locked_weights_survive_added_influence_and_normalization() {

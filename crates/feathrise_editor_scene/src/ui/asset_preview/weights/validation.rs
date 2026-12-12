@@ -387,6 +387,24 @@ fn button(world: &mut World, run: &mut Run, action: Action) -> bool {
     click(world, run, |button: &Action| *button == action)
 }
 
+/// 铅笔、骨骼锁和选骨箭头通过原窗口命中、按下、释放，等待布局切换后再操作。
+fn click_weight_tool(world: &mut World, run: &mut Run, window: Entity, action: Action) -> bool {
+    let entity = run.window_click.map(|(entity, _)| entity)
+        .or_else(|| tree::visible(world, |candidate: &Action| *candidate == action));
+    click_fixture_window(world, &mut run.window_click, window, entity)
+}
+
+/// 锁表和骨架分别异步发布。空骨架不能作为锁图标消失的证据。
+fn lock_displayed(world: &World, locked: bool) -> bool {
+    let state = world.resource::<WeightEditor>();
+    let Some(session) = state.session.as_ref() else { return false };
+    !state.busy() && session.tool == Tool::Point && session.show_skeleton
+        && Some(session.joint) == joint_index(world, "LeftUpLeg")
+        && session.current_locks()[session.joint] == locked
+        && super::skeleton::joint_markers(world) == JOINT_COUNT
+        && super::skeleton::lock_markers(world) == usize::from(locked)
+}
+
 fn header(world: &mut World, run: &mut Run, action: EditorAction) -> bool {
     click(world, run, |button: &SceneEditorActionButton| button.0 == action)
 }
@@ -776,10 +794,20 @@ fn drive(world: &mut World) {
             Err(error) => {
                 eprintln!("{error}");
                 let picker = animation_picker_diagnostics(world, &run.assets);
+                let state = world.resource::<WeightEditor>();
+                let skeleton = state.session.as_ref().map(|session| json!({
+                    "tool": format!("{:?}", session.tool), "joint": session.joint,
+                    "locked": session.current_locks()[session.joint], "shown": session.show_skeleton,
+                    "joints": super::skeleton::joint_markers(world), "locks": super::skeleton::lock_markers(world),
+                    "settled": super::preview::settled(world, session.root()),
+                    "source": state.pose_repair_diagnostic(world, world.resource::<AnimationEditorState>().position()),
+                    "preview": super::preview::draw_diagnostic(world),
+                    "submission": super::skeleton::draw_diagnostic(world)
+                }));
                 let _ = fs::write(
                     run.root.join("weights-failure.json"),
                     serde_json::to_vec_pretty(
-                        &json!({"phase":format!("{:?}",run.phase),"error":error,"animation_picker":picker}),
+                        &json!({"phase":format!("{:?}",run.phase),"error":error,"animation_picker":picker,"skeleton":skeleton}),
                     )
                     .unwrap(),
                 );
@@ -1049,12 +1077,15 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 }
                 Phase::MultiSurfaceImage
             } else if run.bone_picks == 0 {
-                if !capture_heat_image(world, run.root.join("weights-select.png"), Phase::BoneVerify) {
+                if !super::preview::settled(world, session.root())
+                    || super::skeleton::joint_markers(world) != JOINT_COUNT
+                    || !capture_heat_image(world, run.root.join("weights-select.png"), Phase::BoneVerify)
+                {
                     return Ok(None);
                 }
                 Phase::SelectImage
             } else {
-                if !button(world, run, Action::Edit) {
+                if !click_weight_tool(world, run, window, Action::Edit) {
                     return Ok(None);
                 }
                 Phase::PointTool
@@ -1084,28 +1115,29 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             })));
         }
         Phase::SelectImage
-            if run.root.join("weights-select.png").is_file() && button(world, run, Action::Edit) =>
+            if run.root.join("weights-select.png").is_file() && click_weight_tool(world, run, window, Action::Edit) =>
         {
             Phase::LockBone
         }
-        Phase::LockBone if button(world, run, Action::Lock) => Phase::LockRender,
-        Phase::LockRender if super::skeleton::lock_markers(world) == 1 => {
+        Phase::LockBone if lock_displayed(world, false) && click_weight_tool(world, run, window, Action::Lock) => Phase::LockRender,
+        Phase::LockRender if lock_displayed(world, true) => {
             // Last 提交的线段在下一帧才发布资产变更事件，截图等待实际渲染采用。
             Phase::LockImage
         }
-        Phase::LockImage if super::skeleton::lock_markers(world) == 1 => {
+        Phase::LockImage if lock_displayed(world, true) => {
             world.spawn(Screenshot::primary_window())
                 .observe(save_to_disk(run.root.join("weights-lock.png")));
             Phase::UnlockBone
         }
         Phase::UnlockBone
-            if run.root.join("weights-lock.png").is_file() && button(world, run, Action::Lock) =>
+            if run.root.join("weights-lock.png").is_file() && lock_displayed(world, true)
+                && click_weight_tool(world, run, window, Action::Lock) =>
         {
             Phase::LockCleared
         }
         Phase::LockCleared
-            if super::skeleton::lock_markers(world) == 0
-                && button(world, run, Action::Mode(Tool::Bone)) =>
+            if lock_displayed(world, false)
+                && click_weight_tool(world, run, window, Action::Mode(Tool::Bone)) =>
         {
             run.bone_picks = 1;
             Phase::BoneAim
@@ -1511,6 +1543,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 "source": run.source, "generated": run.generated.as_ref().map(|(path, _)| path),
                 "output": output, "reopened": false, "idle": run.idle, "walk": run.walk,
                 "joint_markers": {"front": JOINT_COUNT, "walk": JOINT_COUNT},
+                "lock_verified": {"bone": "LeftUpLeg", "locked_markers": 1, "unlocked_markers": 0},
                 "toolbar_radius": session.radius, "picked_bones": ["LeftUpLeg", "Hips"],
                 "brush_changes": {"add": run.brush_changes[0], "subtract": run.brush_changes[1], "smooth": run.brush_changes[2]},
                 "ab_paused_time": run.compare_time, "brush_frame_ms": run.frame_samples,

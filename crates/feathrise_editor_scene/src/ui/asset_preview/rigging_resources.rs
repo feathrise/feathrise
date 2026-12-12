@@ -47,12 +47,11 @@ impl Session {
     }
 
     pub(super) fn matches(&self, source: Candidate<'_>) -> bool {
-        if !source.same_file(&self.source) || source.entry != Entry::Unskinned {
-            return false;
+        if let Some(output) = &self.result {
+            // 发布回执跟随独立的已绑骨模型，原件可以重新发起绑骨。
+            return source.root == self.source.root && source.path == output && source.entry == Entry::Skinned;
         }
-        // 回到模型标签时 Scene0 会重新实例化。已发布的新 GLB 可继续选动作，
-        // 但新一代源模型不能继续使用旧的、尚未发布的关节点。
-        source.generation == self.source.generation || self.result.is_some()
+        source.entry == Entry::Unskinned && source.same_generation(&self.source)
     }
 
     pub(super) fn reference_mode(&self) -> bool {
@@ -91,16 +90,6 @@ pub(crate) struct RiggingState {
 }
 
 impl RiggingState {
-    pub(in crate::ui::asset_preview) fn generated_weights_target(
-        &self, root: &std::path::Path, preview: &super::super::types::AssetPreviewState,
-    ) -> Option<&str> {
-        let session = self.session.as_ref()?;
-        (session.source.root == root
-            && preview.selected_path.as_deref() == Some(session.source.path.as_str())
-            && preview.model.as_ref().is_some_and(|model| model.generation == session.source.generation))
-            .then(|| session.result.as_deref()).flatten()
-    }
-
     fn active_draft(
         &self,
         root: &std::path::Path,
@@ -224,14 +213,20 @@ mod tests {
     }
 
     #[test]
-    fn unbound_landmarks_expire_on_model_reload_and_published_assets_can_preview_again() {
+    fn published_rig_receipt_only_matches_the_skinned_output() {
         let first = candidate("project-a/assets", 1);
         let mut session = Session::new(first.key());
         assert!(session.matches(first));
         assert!(!session.matches(candidate("project-a/assets", 2)));
-        session.result = Some("models/humanoid_rigged.glb".into());
-        assert!(session.matches(candidate("project-a/assets", 2)));
-        assert!(!session.matches(candidate("project-b/assets", 1)));
+        let output = Candidate {
+            path: "models/humanoid_rigged.glb", generation: 2, entry: Entry::Skinned, ..first
+        };
+        session.result = Some(output.path.into());
+        assert!(!session.matches(first));
+        assert!(!session.matches(Candidate { entry: Entry::Unskinned, ..output }));
+        assert!(!session.matches(Candidate { root: Path::new("project-b/assets"), ..output }));
+        assert!(session.matches(output));
+        assert!(session.matches(Candidate { generation: 3, ..output }));
     }
 
     #[test]

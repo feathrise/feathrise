@@ -735,17 +735,8 @@ pub(super) fn drive(
                     || id.request != state.model_binding_revision || state.source() != Some(id.source.as_path())
             }))
     }));
-    let pose_ready = state.active.as_ref().and_then(|path| state.sessions.get(path))
-        .filter(|session| !session.source_changed)
-        .and_then(|session| preview.displayed_model_document(&session.document))
-        .is_some_and(|shown| binding.as_ref().is_some_and(|binding| binding.ready() && binding.active
-            && binding.handle.as_ref() == Some(&shown.scene)
-            && binding.identity.as_ref().is_some_and(|identity| state.source() == Some(identity.source.as_path())
-                && state.source_revision() == identity.revision && state.model_binding_revision == identity.request
-                && identity.target.as_ref().is_some_and(|target|
-                    target.matches(&shown.document, shown.root, shown.generation) && target.scene == shown.scene)))
-            && runtime.as_ref().is_some_and(|runtime| runtime.in_place_hidden_scene == Some(shown.root)
-                && runtime.rig_pose_published(&state)));
+    let pose_ready = runtime.as_deref().zip(binding.as_deref())
+        .is_some_and(|(runtime, binding)| runtime.model_pose_published(&state, &preview, binding));
     if state.visible && state.playing && !state.busy()
         && (!wait_for_model || pose_ready)
     {

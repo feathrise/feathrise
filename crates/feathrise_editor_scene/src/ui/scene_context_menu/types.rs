@@ -479,9 +479,13 @@ impl SceneObjectTarget {
         if action == SceneMenuAction::FillVegetation {
             return matches!(self.key, SceneObjectKey::Surface { .. });
         }
+        // 打开独立标签只导航，不把无名网格当作可写的场景引用。动作和绑定仍要求旧的稳定身份。
+        let can_open = |node: Option<usize>, mesh: Option<u32>, valid: bool| {
+            node.is_some() && (valid || action == SceneMenuAction::EditSourceGlb && mesh.is_some())
+        };
         if let SceneObjectKey::SourceGlbData { file, .. } = &self.key {
             return matches!(action, SceneMenuAction::Focus | SceneMenuAction::RevealGlb)
-                || action.is_source_glb_open() && file.source_mesh().is_some_and(|mesh| mesh.valid && mesh.node_index.is_some());
+                || action.is_source_glb_open() && file.source_mesh().is_some_and(|m| can_open(m.node_index, m.mesh_index, m.valid));
         }
         if matches!(self.key, SceneObjectKey::MainFileAnimation(_)) { return false; }
         if let Some(shape) = action.light_shape() {
@@ -536,7 +540,7 @@ impl SceneObjectTarget {
         }
         if action.is_source_glb_open() {
             return matches!(&self.key, SceneObjectKey::Placement { mesh, .. }
-                if mesh.as_ref().is_none_or(|mesh| mesh.valid && mesh.node_index.is_some()))
+                if mesh.as_ref().is_none_or(|m| !m.orphaned_water_binding && can_open(m.node_index, m.mesh_index, m.valid)))
                 || (action == SceneMenuAction::EditSourceGlbAnimation
                     && matches!(self.key, SceneObjectKey::SourceGlbAnimation { .. }));
         }

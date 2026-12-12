@@ -69,6 +69,8 @@ enum Phase {
     Redo,
     Save,
     Receipt,
+    SelectSavedClip,
+    OpenSavedTimeline,
     Reopen,
     ReadSavedFrame,
     ReviewHips,
@@ -229,7 +231,8 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
                     )
                 {
                     probe.phase = if probe.reopen {
-                        Phase::Reopen
+                        // 新进程默认收起时间轴，通过树行与属性按钮显式打开保存的动作。
+                        Phase::SelectSavedClip
                     } else {
                         Phase::OpenCreateMenu
                     };
@@ -480,21 +483,46 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
             probe.report["used_global_history_buttons"] = json!(true);
             probe.phase = Phase::Capture;
         }
+        Phase::SelectSavedClip => {
+            let path = probe.assets.join(probe.model);
+            if probe.click.is_none() && !gltf_tree::validation_tree_settled(world, &path) { return Ok(false); }
+            let editor = world.resource::<AnimationEditorState>();
+            let Some(session) = editor.current() else { return Ok(false); };
+            if editor.editing_animation() || session.timeline_open || session.dirty() {
+                return Err("独立重开应保留初始只读状态并收起时间轴".into());
+            }
+            let Some(clip) = session.document.clips.last() else { return Ok(false); };
+            let item = ContentItem { kind: ContentKind::Animation, id: clip.source_index };
+            let row = super::glb_tree_validation::visible_item(world, &path, item);
+            let point = row.and_then(|row| super::glb_tree_validation::caption_point(world, row));
+            if let Some(point) = point && click_at(world, probe, point)? {
+                probe.phase = Phase::OpenSavedTimeline;
+            }
+        }
+        Phase::OpenSavedTimeline => {
+            let button = world.query_filtered::<Entity, With<feathrise_editor_animation_model::request::OpenTreeClip>>()
+                .iter(world).find(|&entity| ui_visible(world, entity));
+            let done = if let Some((point, _)) = probe.click {
+                click_at(world, probe, point)?
+            } else if let Some(button) = button {
+                click_entity(world, probe, button)?
+            } else { false };
+            if done { probe.phase = Phase::Reopen; }
+        }
         Phase::Reopen => {
             let editor = world.resource::<AnimationEditorState>();
             let Some(session) = editor.current() else { return Ok(false); };
-            if probe.click.is_some() || session.clip + 1 < session.document.clips.len() {
-                click_action(world, probe, Action::NextClip)?;
+            if session.clip + 1 != session.document.clips.len() {
                 return Ok(false);
             }
             let Some(tracks) = Tracks::read(world)? else { return Ok(false); };
             if !tracks.has_pair(world) { return Err("重开的新建片段缺少本轮两骨关键帧".into()); }
             probe.tracks = Some(tracks);
             let media = world.resource::<AssetPreviewWorkspace>();
-            if editor.editing_animation()
+            if !editor.editing_animation() || !session.timeline_open || session.dirty()
                 || media.expanded.as_ref().is_none_or(|tab| tab.path != probe.model)
             {
-                return Err("重新打开的作者标签身份或只读状态异常".into());
+                return Err("打开已保存动作后，标签、时间轴或干净编辑状态异常".into());
             }
             probe.report = pair_report(world, probe)?;
             probe.phase = Phase::ReadSavedFrame;

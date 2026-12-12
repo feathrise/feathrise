@@ -1,7 +1,7 @@
 //! 独立模型的场景树定位。复用公共视口相机和几何射线，只适配 GLB 网格的身份。
 
 use super::{
-    AssetPreviewState, AssetPreviewWorkspace, DocumentState, gltf_tree::{self, TreeState}, morph_author,
+    AssetPreviewState, AssetPreviewWorkspace, DocumentState, gltf_tree::{self, TreeState},
     types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase},
 };
 use crate::{
@@ -40,7 +40,6 @@ struct SelectionInputGate<'w> {
 pub(super) fn install(app: &mut App) {
     app.init_resource::<AssetViewportTreeSelection>().add_systems(Update, input
         .after(super::opening::open)
-        .after(morph_author::input)
         .after(crate::authoring::mesh_edit::MeshEditInput)
         .after(crate::viewport::placement_move::handle_placement_move)
         .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
@@ -59,10 +58,8 @@ fn input(
     tree: Res<TreeState>,
     pointer: ViewportPointer,
     identities: SurfaceIdentity,
-    nodes: Query<&GlobalTransform>,
     mut rays: MeshRayCast,
     mut selection: ResMut<AssetViewportTreeSelection>,
-    mut morph: ResMut<morph_author::Tool>,
     gate: SelectionInputGate,
 ) {
     if !mouse.just_pressed(MouseButton::Left)
@@ -70,7 +67,7 @@ fn input(
         || !editor.open || editor.close_requested || editor.new_scene_dialog_open || editor.suppress_world_pick_this_frame
         || gate.mesh_edit.as_deref().is_some_and(|state| state.active())
         || gate.movement.as_deref().is_some_and(|movement| movement.owns_mouse())
-        || (!morph.active() && (!sidebar.scene_tree.follow_selection || !sidebar.scene_tree_visible()))
+        || !sidebar.scene_tree.follow_selection || !sidebar.scene_tree_visible()
         || matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging) || guard.blocked()
         || !preview.render_visible
         || !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
@@ -93,15 +90,6 @@ fn input(
     let accept = |entity| hit_target(entity).is_some();
     let settings = MeshRayCastSettings::default().with_filter(&accept);
     let hit = rays.cast_ray(ray, &settings).first();
-    if morph.active() {
-        // 保持同一条射线和遮挡规则。先命中其他图元时不允许穿透选择当前图元。
-        morph.pick(hit.and_then(|(entity, hit)| {
-            let identity = identities.resolve(*entity)?;
-            let matrix = nodes.get(identity.node).ok()?;
-            Some((identity.node_index, identity.index, matrix, hit))
-        }));
-        return;
-    }
     let Some((tree_revision, raw)) = hit.and_then(|(entity, _)| hit_target(*entity))
         .and_then(|target| tree.viewport_mesh_row(target)) else { return; };
     *selection = AssetViewportTreeSelection { path: path.to_owned(),

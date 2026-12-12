@@ -5,10 +5,8 @@ use feathrise_editor_animation_model::{data::AnimationDocument, resources::{Edit
 use super::{
     super::{
         AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, DocumentState,
-        OpenAssetPreview,
         animation::{AnimationEditorState, AnimationPreviewRuntime, WeightBinding},
         gltf_tree,
-        rigging::RiggingState,
         types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase},
     },
     panel::Action,
@@ -109,7 +107,7 @@ impl Target<'_> {
         matches_key(key, &self.media, &self.workspace, &self.documents)
     }
 
-    pub fn key(&self) -> Option<Key> {
+    fn ready_path(&self) -> Option<&str> {
         let path = self.path()?;
         if self.preview.selected_path.as_deref() != Some(path)
             || self.preview.external_preview.is_some()
@@ -128,6 +126,11 @@ impl Target<'_> {
         {
             return None;
         }
+        Some(path)
+    }
+
+    pub fn key(&self) -> Option<Key> {
+        let path = self.ready_path()?;
         Some(Key {
             root: self.root().to_owned(),
             path: path.to_owned(),
@@ -182,21 +185,9 @@ impl Target<'_> {
             && binding.handle.as_ref() == Some(handle)
     }
 
-    pub fn entry(&self, rig: Option<&RiggingState>, gltfs: Option<&Assets<Gltf>>) -> Option<&str> {
-        let path = self.path()?;
-        if self.preview.selected_path.as_deref() != Some(path) {
-            return None;
-        }
-        if let Some(output) =
-            rig.and_then(|rig| rig.generated_weights_target(self.root(), &self.preview))
-        {
-            // 由调用者读取生成结果路径，避免把暂存输入当作蒙皮模型。
-            if !output.is_empty() {
-                return Some(path);
-            }
-        }
+    pub fn entry(&self, gltfs: Option<&Assets<Gltf>>) -> Option<&str> {
         // 根 GLTF 可先于完整场景就绪。可点击入口必须和实际加载的目标使用同一个就绪条件。
-        self.key()?;
+        let path = self.ready_path()?;
         let model = self.preview.model.as_ref()?;
         let gltf = gltfs?.get(&model.catalog.gltf)?;
         (!gltf.skins.is_empty() && !gltf.meshes.is_empty()).then_some(path)
@@ -1199,13 +1190,12 @@ pub(super) fn actions(
     target: Target,
     gate: Gate,
     mut sidebar: ResMut<SceneEditorSidebarState>,
-    mut editor: ResMut<SceneEditorState>,
+    editor: Res<SceneEditorState>,
     mut animation: Option<ResMut<AnimationEditorState>>,
     mut motion: Option<ResMut<AnimationPreviewRuntime>>,
     mut selection: gltf_tree::PoseWeightSelection,
     mut navigation: ResMut<AssetPreviewNavigation>,
     gltfs: Option<Res<Assets<Gltf>>>,
-    rigging: Option<Res<RiggingState>>,
     buttons: Query<
         (&Action, &EditorButtonClick),
         (
@@ -1214,7 +1204,6 @@ pub(super) fn actions(
         ),
     >,
     mut tree: MessageReader<TreePick>,
-    mut open_asset: MessageWriter<OpenAssetPreview>,
     scene_entry: SceneEntry,
 ) {
     let pick = tree.read().last().copied();
@@ -1274,24 +1263,12 @@ pub(super) fn actions(
         return;
     }
     if action == Some(Action::Open) {
-        let Some(path) = target.entry(rigging.as_deref(), gltfs.as_deref()) else {
+        let Some(path) = target.entry(gltfs.as_deref()) else {
             return;
         };
         if sidebar.right != EditorRightSidebarTab::Assets
             || editor.selected_asset.as_deref() != Some(path)
         {
-            return;
-        }
-        if let Some(path) = rigging
-            .as_deref()
-            .and_then(|rig| rig.generated_weights_target(target.root(), &target.preview))
-        {
-            if !can_open(&mut state, target.root(), path) { return; }
-            let path = path.to_owned();
-            state.opening = Some((target.root().to_owned(), path.clone()));
-            editor.selected_asset = Some(path.clone());
-            sidebar.reveal_asset_properties();
-            open_asset.write(OpenAssetPreview { path });
             return;
         }
         if let Some(key) = target.key().filter(|key| gate.source_available(key)) {
@@ -2330,6 +2307,9 @@ mod tests {
         let (_, session, _, _, _, _) = super::super::posed::tests::large_capture();
         let identity = ApplyIdentity { document: Arc::downgrade(&session.doc),
             before: Arc::downgrade(&session.drafts[0].weights), full_heat: true };
+        // 热图只允许登记在仍持有同一文档和原权重的当前会话。
+        let key = session.key.clone();
+        app.world_mut().resource_mut::<WeightEditor>().session = Some(session);
         app.world_mut().resource_mut::<WeightEditor>().work = Some(Work { key,
             cancel: Arc::new(AtomicBool::new(false)), phase: WorkPhase::RegisterHeat {
                 result: prepared, reason: Reason::Display, identity, handles: BTreeMap::new(),

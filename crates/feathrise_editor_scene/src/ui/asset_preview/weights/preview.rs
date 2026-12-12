@@ -154,6 +154,19 @@ pub(super) fn draw_diagnostic(world: &World) -> serde_json::Value {
         "heat_material": draw.heat_material.as_ref().map(|material| format!("{:?}", material.id())),
         "ready_revision": draw.ready_revision, "scanned_ready": draw.scanned_ready,
         "scan_epoch": draw.scan_epoch,
+        "lease": draw.lease_revision, "refresh": state.refresh,
+        "retiring": draw.retiring_inflight, "source_count": draw.sources.len(),
+        "sources": draw.sources.iter().take(8).map(|entry| format!("{entry:?}")).collect::<Vec<_>>(),
+        "skin_entities": world.iter_entities().filter(|entity| entity.contains::<SkinnedMesh>()).take(8).map(|entity| {
+            serde_json::json!({
+                "entity": format!("{:?}", entity.id()),
+                "parent": entity.get::<ChildOf>().map(|parent| format!("{:?}", parent.parent())),
+                "mesh": entity.get::<Mesh3d>().map(|mesh| format!("{:?}", mesh.0.id())),
+                "material": entity.get::<MeshMaterial3d<StandardMaterial>>().map(|material| format!("{:?}", material.0.id())),
+                "lease": entity.get::<PreviewLease>().map(|lease| lease.id),
+                "visible": entity.get::<InheritedVisibility>().map(|visible| visible.get())
+            })
+        }).collect::<Vec<_>>(),
         "parts_total": draw.parts.len(),
         "parts": draw.parts.iter().take(8).map(&describe).collect::<Vec<_>>(),
         "selected_parts": draw.parts.iter().filter(|part| session.is_some_and(|session| part.surface == session.surface))
@@ -176,11 +189,12 @@ struct Part {
     current_material: Option<Handle<StandardMaterial>>,
 }
 
-/// 网格和材质是一份共同租约；同句柄再次写入也会使旧所有权失效。
+/// PBR 在材质变化后也会标记 Mesh3d 已变。已认领的网格核对句柄与组件代次，
+/// 材质仍核对精确改写代次，外部接管任一组件都不能拆开恢复。
 #[derive(Component)]
 struct PreviewLease {
     id: u64,
-    mesh: Tick,
+    mesh_added: Tick,
     material: Option<Tick>,
 }
 
@@ -211,7 +225,7 @@ fn apply_part_guarded(world: &mut World, before: &Part, after: &Part,
             && material.as_ref().map(|material| &material.0) == before.current_material.as_ref()
             && match lease {
                 Some(lease) => lease.id == before.lease
-                    && mesh.as_ref().is_some_and(|mesh| mesh.last_changed() == lease.mesh)
+                    && mesh.as_ref().is_some_and(|mesh| mesh.added() == lease.mesh_added)
                     && material.as_ref().map(|material| material.last_changed()) == lease.material,
                 None => !modified(before)
                     && mesh.as_ref().is_some_and(|mesh| mesh.last_changed() == before.source_mesh_tick)
@@ -236,15 +250,15 @@ fn apply_part_guarded(world: &mut World, before: &Part, after: &Part,
         }
         if !current(world) { return false; }
     }
-    let Some((mesh, material)) = world.get_entity(before.entity).ok().and_then(|entity| {
+    let Some((mesh_added, material)) = world.get_entity(before.entity).ok().and_then(|entity| {
         let mesh = entity.get_ref::<Mesh3d>()?;
         let material = entity.get_ref::<MeshMaterial3d<StandardMaterial>>();
         (entity.get::<ChildOf>().map(ChildOf::parent) == before.parent && mesh.0 == after.current_mesh
             && material.as_ref().map(|material| &material.0) == after.current_material.as_ref())
-            .then(|| (mesh.last_changed(), material.map(|material| material.last_changed())))
+            .then(|| (mesh.added(), material.map(|material| material.last_changed())))
     }) else { return false; };
     // 即使切回原图元，下一次切换仍需知道它是本租约写入的版本。
-    world.entity_mut(before.entity).insert(PreviewLease { id: before.lease, mesh, material });
+    world.entity_mut(before.entity).insert(PreviewLease { id: before.lease, mesh_added, material });
     true
 }
 

@@ -453,6 +453,8 @@ pub(super) fn sync_local_transform(
     tree: Option<Res<GlbTreeSelection>>,
     animation: Option<Res<feathrise_editor_animation_model::resources::AnimationEditorState>>,
     runtime: Option<Res<feathrise_editor_animation_model::preview::PreviewRuntime>>,
+    model: (Option<Res<super::super::AssetPreviewState>>, Option<Res<feathrise_editor_animation_model::resources::BindingState>>,
+        Query<&Transform>, Query<&Visibility>),
     media: Option<Res<super::super::AssetPreviewWorkspace>>,
     workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     source: (Option<Res<EditorAuthoringSession>>, Option<Res<SourceNodeInspector>>),
@@ -487,18 +489,37 @@ pub(super) fn sync_local_transform(
     let live = (!editable).then(|| {
         let animation = animation.as_deref()?;
         let node = tree.item.filter(|item| item.kind == ContentKind::Node)?.id;
-        if central_glb(media.as_deref()?, workspace.as_deref()?.active_tab) != Some(file)
-            || !animation.visible() || animation.weight_rest_active() || animation.source() != tree.path.as_deref() {
-            return None;
-        }
-        let session = animation.current()?;
-        // 草稿是当前帧的作者输入；其他骨骼从前台已发布缓冲读取，后台候选与其他片段均不能泄入。
-        if let Some(draft) = session.pose.as_ref().and_then(|draft| draft.get(node)) { return Some(draft.transform); }
+        let (media, tab, preview) = (media.as_deref()?, workspace.as_deref()?.active_tab, model.0.as_deref()?);
         let runtime = runtime.as_deref()?;
-        if runtime.identity.as_ref().is_none_or(|id| tree.path.as_ref() != Some(&id.path) || id.revision != animation.source_revision())
-            || animation.embedded_motion && runtime.in_place_hidden_scene.is_none() { return None; }
-        let pose = runtime.published_pose.as_ref()?;
-        pose.matches_session(session).then(|| pose.local.get(node).copied()).flatten()
+        let identity = runtime.identity.as_ref()?;
+        if central_glb(media, tab) != Some(file) || preview.selected_tab != Some(media.expanded.as_ref()?.id)
+            || preview.selected_path.as_deref() != Some(file) || !preview.render_visible || preview.external_preview.is_some()
+            || !animation.visible() || animation.weight_rest_active() || animation.active.as_deref() != tree.path.as_deref()
+            || Some(identity.path.as_path()) != animation.source() || identity.revision != animation.source_revision()
+            || Some(identity.scene) != preview.scene_root() || !runtime.complete { return None; }
+        let session = animation.current().filter(|session| !session.source_changed)?;
+        let rig = animation.rig_preview.as_ref();
+        let displayed = if rig.is_some() || animation.embedded_motion || runtime.in_place_hidden_scene.is_some() {
+            let binding = model.1.as_deref()?;
+            let root = runtime.weight_frame_root(binding, file)?;
+            let id = binding.identity.as_ref()?;
+            let asset_root = documents.as_deref()?.asset_root();
+            if !runtime.model_pose_published(animation, preview, binding)
+                || model.3.get(root).ok() != Some(&Visibility::Inherited)
+                || id.retarget != rig.is_some() || id.embedded_generation != rig.is_none().then_some(preview.model.as_ref()?.generation)
+                || rig.is_some_and(|rig| rig.failed || rig.request.model_path != file
+                    || !rig.request.matches(preview, media, tab, asset_root)) { return None; }
+            // 两种动作都按模型节点号读取前台实体。工程动作的源节点号、骨长和局部轴可能完全不同。
+            *model.2.get(binding.model_node(runtime.front, node)?).ok()?
+        } else {
+            // 纯动作文件没有蒙皮容器，仍由已发布的骨架姿态提供字段。
+            *runtime.published_pose.as_ref().filter(|pose| pose.matches_session(session))?.local.get(node)?
+        };
+        // 同源未插帧的手柄值是直接作者输入。外部动作的临时姿势须等重定向后的角色发布。
+        if rig.is_none() && let Some(draft) = session.pose.as_ref().and_then(|draft| draft.get(node)) {
+            return Some(draft.transform);
+        }
+        Some(displayed)
     }).flatten();
     let value = live.map_or(rest, GlbNodeTransform::Trs);
     let snapshot = (tree.revision, editable, live.is_some(), value);

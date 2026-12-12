@@ -150,23 +150,17 @@ impl MoveInputContext<'_, '_> {
     }
 
     pub(crate) fn scene_commands_ready(&self, editor: &SceneEditorState) -> bool {
-        self.document_ready(editor)
-            && self.lod.ready()
-            && self.numeric.entity.is_none()
-            && self.scrub.entity.is_none()
-            && !self.text.block_shortcuts
-            && !self.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| self.fields.contains(entity))
+        self.document_ready(editor) && self.lod.ready() && !self.field_owns_input()
     }
 
-    /// 文件和场景共享输入所有权；只有活动宿主及作者数据来源不同。
-    pub(crate) fn asset_commands_ready(&self, editor: &SceneEditorState) -> bool {
-        self.workspace.active_tab != PresetWorkspaceTab::Scene
-            && self.common_document_ready(editor)
-            && self.lod.ready()
-            && self.numeric.entity.is_none()
-            && self.scrub.entity.is_none()
-            && !self.text.block_shortcuts
-            && !self.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| self.fields.contains(entity))
+    pub(crate) fn field_owns_input(&self) -> bool {
+        self.numeric.entity.is_some() || self.scrub.entity.is_some() || self.text.block_shortcuts
+            || self.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| self.fields.contains(entity))
+    }
+
+    /// 属性输入暂时接管键鼠，仍保留同一文件上的选区。
+    pub(crate) fn asset_document_ready(&self, editor: &SceneEditorState) -> bool {
+        self.asset_host() && self.common_document_ready(editor) && self.lod.ready()
     }
 
     fn asset_host(&self) -> bool { self.workspace.active_tab != PresetWorkspaceTab::Scene }
@@ -359,7 +353,7 @@ pub(crate) fn handle_placement_move(
             })
         };
         let node_available = if asset_host {
-            can_edit && context.asset_commands_ready(&editor) && context.window_focused()
+            can_edit && context.asset_document_ready(&editor) && !context.field_owns_input() && context.window_focused()
                 && !context.mesh_edit_active() && editor.tool == EditorTool::Inspect && editor.placement_transform_enabled
         } else { available };
         worlds.p1().update(&mut state, &mut editor, &session, &context, &mouse, &mut keyboard,

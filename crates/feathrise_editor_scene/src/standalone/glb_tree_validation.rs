@@ -32,6 +32,7 @@ const PLACEMENT: &str = "sample-model";
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     OpenScene,
+    SaveMigration(u64),
     ExpandReference,
     ReadTree,
     SelectJointBeforeMesh,
@@ -139,8 +140,30 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 }
                 return Ok(false);
             }
-            if validation_fixture::open_scene_tree(world)? {
+            if world.resource::<SceneEditorState>().dirty {
+                // 旧示例场景可能需要首次补登记水域。使用正式保存并等待回执，再双击源片段。
+                let session = world.resource::<crate::authoring::EditorAuthoringSession>();
+                if session.loaded_migration_revision != Some(session.revision) {
+                    return Err("打开夹具时出现非迁移的场景改动".into());
+                }
+                let sequence = session.successful_save_sequence;
+                let at = scene_format_validation::action_button(world, crate::types::EditorAction::Save)
+                    .and_then(|entity| world.get::<UiGlobalTransform>(entity))
+                    .map(|transform| transform.translation.as_dvec2());
+                if click(world, run, at) { run.step = Step::SaveMigration(sequence); }
+            } else if validation_fixture::open_scene_tree(world)? {
                 run.step = Step::ExpandReference;
+            }
+        }
+        Step::SaveMigration(before) => {
+            let session = world.resource::<crate::authoring::EditorAuthoringSession>();
+            let editor = world.resource::<SceneEditorState>();
+            if !session.saving && !editor.save_requested && !editor.dirty
+                && session.successful_save_sequence == before.wrapping_add(1)
+            {
+                run.step = Step::OpenScene;
+            } else {
+                run.diagnostic = editor.status.clone();
             }
         }
         Step::ExpandReference => {
@@ -218,15 +241,25 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             let mesh = run.mesh.as_ref().unwrap();
             let fields = asset_preview::validation_item_fields(world);
             let selection = world.resource::<GlbTreeSelection>();
-            let expected = [mesh.name.clone(), "网格".into(), "网格属性".into(), "图元".into(),
-                format!("{} 个", mesh.primitives), "资源编号".into(), format!("Mesh{}", mesh.id)];
+            // 公共子项属性在类型行显示帮助按钮，末尾显示来源和复制路径。以本轮夹具路径核对两处完整读数。
+            let relative = run.path.strip_prefix(world.resource::<asset_preview::DocumentState>().asset_root())
+                .map_err(|_| "场景树验收模型不在当前资产根内")?;
+            let expected = [mesh.name.clone(), "网格".into(), "?".into(), "网格属性".into(), "图元".into(),
+                format!("{} 个", mesh.primitives), "资源编号".into(), format!("Mesh{}", mesh.id),
+                format!("assets/{}", relative.to_string_lossy().replace('\\', "/")), "复制路径".into()];
             if selection.path.as_deref() != Some(&run.path) || selection.item.is_some()
-                || !fields.starts_with(&expected) || (run.direct && run.mesh_fields.first() != Some(&fields)) {
+                || fields != expected || (run.direct && run.mesh_fields.first() != Some(&fields)) {
                 run.diagnostic = format!("网格 {} 应显示 {expected:?}，右栏显示 {fields:?}", mesh.name);
                 return Ok(false);
             }
-            if !run.direct && world.resource::<EditorGltfBrowserState>().selected_placement_id.as_deref() != Some(PLACEMENT) {
-                return Err("网格检查未保留实际引用该文件的摆放身份".into());
+            if !run.direct {
+                let browser = world.resource::<EditorGltfBrowserState>();
+                if browser.selected_placement_id.as_deref() != Some(PLACEMENT)
+                    || browser.selection.as_ref().is_none_or(|picked| picked.placement_id != PLACEMENT
+                        || picked.node_index != Some(mesh.owner) || picked.mesh_index.map(|id| id as usize) != Some(mesh.id))
+                {
+                    return Err("网格检查未保留实际摆放、源节点和网格编号".into());
+                }
             }
             if run.direct && !check_pose_target(world, run, None) { return Ok(false); }
             run.mesh_fields.push(fields);

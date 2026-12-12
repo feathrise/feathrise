@@ -2,7 +2,7 @@
 
 use feathrise_editor_glb_model::weights::Tool;
 use super::super::{
-    animation::{AnimationEditorState, AnimationPreviewRuntime}, gltf_tree::PoseWeightSelection, rigging::RiggingState,
+    animation::{AnimationEditorState, AnimationPreviewRuntime}, gltf_tree::PoseWeightSelection,
 };
 use super::{
     resources::{Session, WeightEditor},
@@ -141,7 +141,6 @@ pub(super) fn present(
     animation: Option<Res<AnimationEditorState>>,
     motion_preview: Option<Res<AnimationPreviewRuntime>>,
     selection: PoseWeightSelection,
-    rigging: Option<Res<RiggingState>>,
     gltfs: Option<Res<Assets<Gltf>>>,
     mut buttons: Query<(
         Entity,
@@ -160,7 +159,7 @@ pub(super) fn present(
     let locale = locale.as_deref().copied().unwrap_or_default();
     let entry = sidebar.right == EditorRightSidebarTab::Assets
         && target
-            .entry(rigging.as_deref(), gltfs.as_deref())
+            .entry(gltfs.as_deref())
             .is_some_and(|path| editor.selected_asset.as_deref() == Some(path));
     let scene_entry = sidebar.right == EditorRightSidebarTab::Scene && target.scene_candidate();
     let pose_entry = entry && animation.as_deref().is_some_and(|animation|

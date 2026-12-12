@@ -233,6 +233,20 @@ impl PreviewRuntime {
             .then_some(pose.time)
     }
 
+    /// 播放推进和属性栏都只认领活动模型完整文档上已发布的姿态。动作文件可以与模型不同。
+    pub fn model_pose_published(&self, editor: &AnimationEditorState, preview: &AssetPreviewState, binding: &BindingState) -> bool {
+        let Some(shown) = editor.active.as_ref().and_then(|path| editor.sessions.get(path))
+            .filter(|session| !session.source_changed)
+            .and_then(|session| preview.displayed_model_document(&session.document))
+        else { return false; };
+        binding.ready() && binding.active && binding.handle.as_ref() == Some(&shown.scene)
+            && binding.identity.as_ref().is_some_and(|identity| editor.source() == Some(identity.source.as_path())
+                && editor.source_revision() == identity.revision && editor.model_binding_revision == identity.request
+                && identity.target.as_ref().is_some_and(|target|
+                    target.matches(&shown.document, shown.root, shown.generation) && target.scene == shown.scene))
+            && self.in_place_hidden_scene == Some(shown.root) && self.rig_pose_published(editor)
+    }
+
     pub fn rig_pose_published(&self, editor: &AnimationEditorState) -> bool {
         self.in_place_hidden_scene.is_some()
             && self.published_pose.as_ref().is_some_and(|pose|

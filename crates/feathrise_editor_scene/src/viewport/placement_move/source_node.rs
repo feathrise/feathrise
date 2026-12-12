@@ -12,7 +12,7 @@ use crate::{
     resources::{SceneEditorState, SceneEditorViewportState},
     ui::{
         asset_preview::{AnimationEditorState, AssetPreviewState, DocumentState,
-            gltf_tree::{FocusTarget, TreeItemBinding, TreeView}, morph_author, structure_edits},
+            gltf_tree::{FocusTarget, TreeItemBinding, TreeView}, structure_edits},
         gltf_browser::EditorGltfBrowserState,
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
         scene_context_menu::{SceneObjectKey, SceneObjectTarget},
@@ -251,7 +251,6 @@ pub(crate) struct SourceNodeWorld<'w, 's> {
     tree: ParamSet<'w, 's, (TreeView<'w>, Option<ResMut<'w, AnimationEditorState>>)>,
     preview: Option<Res<'w, AssetPreviewState>>,
     documents: Option<Res<'w, DocumentState>>,
-    morph: Option<Res<'w, morph_author::Tool>>,
     sidebar: Option<Res<'w, SceneEditorSidebarState>>,
     projection: Option<Res<'w, crate::ui::asset_preview::draft_projection::DraftProjection>>,
     world_assets: Option<Res<'w, Assets<WorldAsset>>>,
@@ -295,8 +294,7 @@ impl SourceNodeWorld<'_, '_> {
 
     /// 文件仅适配节点、版本和可见实体；手柄及拖动仍走同一节点状态机。
     fn asset_node(&mut self, editor: &SceneEditorState) -> Option<NodeSnapshot> {
-        if self.morph.as_deref().is_some_and(|tool| tool.active())
-            || self.sidebar.as_ref().is_some_and(|sidebar| matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging))
+        if self.sidebar.as_ref().is_some_and(|sidebar| matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging))
         { return None; }
         let (binding, index) = {
             let tree = self.tree.p0();

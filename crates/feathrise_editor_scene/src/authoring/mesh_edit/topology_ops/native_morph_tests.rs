@@ -28,6 +28,35 @@ pub(in super::super) fn shared_nonzero_fixture() -> Vec<u8> {
 }
 
 #[test]
+fn new_morph_on_skinned_mesh_preserves_the_shared_rest_pose_and_weights() {
+    use crate::authoring::mesh_edit::morph::primitive_vertices;
+    let mut document = GlbStructure::from_bytes(&shared_nonzero_fixture()).unwrap();
+    let (_, primitives, offsets) = crate::authoring::source_glbs::read_native_mesh_geometry(
+        &document, 0, &AtomicBool::new(false)).unwrap();
+    let mesh = native_world_mesh_morphed(&primitives, Some(&offsets), Mat4::IDENTITY).unwrap();
+    let selected = primitive_vertices(&mesh, &primitives, 0, MeshElementKind::Face, &MeshSelection::single(0)).unwrap();
+    assert_eq!(selected.len(), 3);
+    assert_eq!(document.append_position_morph(0, 0, &selected, Vec3::Z).unwrap(), 1);
+    let saved = document.encode().unwrap();
+    let reopened = GlbStructure::from_bytes(&saved).unwrap();
+    for node in [0, 3] {
+        assert_eq!(reopened.primitive_geometry(node, 0).unwrap(), primitives[0]);
+        assert_eq!(reopened.primitive_default_morph_offsets(node, 0, 0, &AtomicBool::new(false)).unwrap(),
+            offsets[0]);
+    }
+    let gltf = bevy::gltf::gltf::Gltf::from_slice(&saved).unwrap();
+    let model = gltf.meshes().next().unwrap();
+    assert_eq!(model.weights().unwrap(), [0.5, 0.0]);
+    assert_eq!(gltf.nodes().filter(|node| node.skin().is_some()).count(), 2);
+    let primitive = model.primitives().next().unwrap();
+    let reader = primitive.reader(|_| gltf.blob.as_deref());
+    assert!(reader.read_joints(0).unwrap().into_u16().eq([[0, 1, 0, 0]; 8]));
+    assert!(reader.read_weights(0).unwrap().into_f32().eq([[0.25, 0.75, 0.0, 0.0]; 8]));
+    let deltas = reader.read_morph_targets().nth(1).unwrap().0.unwrap();
+    assert!(deltas.eq((0..8).map(|v| if selected.contains(&v) { [0., 0., 1.] } else { [0.; 3] })));
+}
+
+#[test]
 fn subdivision_uses_default_morph_for_working_geometry_and_preserves_base_on_reopen() {
     let before = shared_nonzero_fixture();
     let mut document = GlbStructure::from_bytes(&before).unwrap();

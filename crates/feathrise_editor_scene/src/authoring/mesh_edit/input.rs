@@ -368,7 +368,6 @@ pub(super) struct NativeContext<'w, 's> {
         Option<ResMut<'w, crate::ui::asset_preview::AnimationEditorState>>,
     )>,
     preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewState>>,
-    morph: Option<Res<'w, crate::ui::asset_preview::morph_author::Tool>>,
     documents: Option<Res<'w, crate::ui::asset_preview::DocumentState>>,
     animation_host: Option<Res<'w, feathrise_editor_animation_model::host::AnimationHost>>,
     scene_projection: Option<Res<'w, crate::ui::scene_source_glb::SceneProjection>>,
@@ -452,7 +451,7 @@ impl NativeContext<'_, '_> {
             // 活动文件标签独立于树目录是否已经准备好；索引换代不能被误认作切回场景。
             let host = tree.path().is_some();
             let selection = (|| {
-                if !host || !tree.menu_active(editor) || self.morph.as_deref().is_some_and(|tool| tool.active()) { return None; }
+                if !host || !tree.menu_active(editor) { return None; }
                 let binding = tree.freeze_file()?;
                 let FocusTarget::Node(node) = tree.state()?.focus_target(
                     &binding.asset_root, &binding.path, binding.generation, binding.tab,
@@ -739,8 +738,7 @@ pub(super) fn handle_input(
         let (host, frame) = native.sample(&editor, editing);
         let current = match state.target.as_ref() {
             Some(EditTarget::Native(target)) => match &target.origin {
-                NativeOrigin::Asset { binding, .. } => native.morph.as_deref().is_none_or(|tool| !tool.active())
-                    && native.tree.p0().owns_mesh_node(&editor, binding, target.node),
+                NativeOrigin::Asset { binding, .. } => native.tree.p0().owns_mesh_node(&editor, binding, target.node),
                 _ => false,
             },
             _ => false,
@@ -750,6 +748,7 @@ pub(super) fn handle_input(
     let (
         scene_context_ready,
         asset_context_ready,
+        field_owns_input,
         window_focused,
         pointer_over_ui,
         snapping,
@@ -819,7 +818,8 @@ pub(super) fn handle_input(
         );
         (
             context.scene_commands_ready(&editor) && !external_owns_mouse,
-            context.asset_commands_ready(&editor) && !external_owns_mouse,
+            context.asset_document_ready(&editor) && !external_owns_mouse,
+            context.field_owns_input(),
             context.window_focused(),
             context.pointer_over_ui(),
             context.snap_settings(),
@@ -997,6 +997,8 @@ pub(super) fn handle_input(
         editor.status = "点边面编辑已结束；未确认的元素变换已取消".into();
         return;
     }
+    // 属性面板输入形态位移时保留当前文件选区，键鼠不能穿透到网格工具。
+    if asset_host && field_owns_input && !state.moving() { return; }
     if !window_focused {
         if state.waiting_pick.take().is_some() {
             state.release_capture = true;

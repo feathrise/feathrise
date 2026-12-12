@@ -1,13 +1,9 @@
-//! 形态键以 GLB 图元的基础三角形为选区。点、边、面共用原模型射线与文件草稿。
+//! 新建形态键只维护局部位移表单，网格选择、姿态归还和输入都由公共工作台负责。
 
-use super::{
-    AnimationEditorState, AssetPreviewState, DocumentState,
-    gltf_tree::{MeshSelectionGizmos, TreeItemBinding, TreeView},
-    structure_edits,
-};
+use super::{AnimationEditorState, DocumentState, gltf_tree::TreeView};
 use crate::{
     SceneEditorSystemSet,
-    authoring::{EditorAuthoringSession, mesh_edit::MeshElementKind},
+    authoring::{EditorAuthoringSession, mesh_edit::{MeshEditAction, MeshEditInput, MeshEditState, MorphSource}},
     resources::SceneEditorState,
     ui::{
         placement_transform::{
@@ -18,18 +14,11 @@ use crate::{
     },
 };
 use bevy::{
-    math::Affine3A,
-    gltf::{Gltf, GltfNode},
-    mesh::morph::MorphWeights,
-    picking::mesh_picking::ray_cast::RayMeshHit,
     prelude::*,
     text::{FontSourceTemplate, LineBreak},
-    transform::TransformSystems,
     ui::InteractionDisabled,
 };
-use feathrise_editor_animation_model::{
-    host::AnimationHost, media::AssetPreviewPrimitiveId,
-};
+use feathrise_editor_animation_model::host::AnimationHost;
 use feathrise_editor_ui::{
     EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitted, NumericInputScrubConfig,
     NumericInputSetValue, NumericInputSpec, NumericScrubFieldOptions, NumericValue, UiInteraction,
@@ -37,88 +26,37 @@ use feathrise_editor_ui::{
     metrics, spawn_numeric_scrub_field,
 };
 
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Source {
-    pub(super) file: TreeItemBinding,
-    pub(super) node: usize,
-    pub(super) primitive: AssetPreviewPrimitiveId,
-}
-
-struct Pick {
-    triangle: usize,
-    corners: u8,
-    world: [Vec3; 3],
-    node_to_world: Affine3A,
-}
-
-#[derive(Default)]
 struct Edit {
-    kind: MeshElementKind,
-    hit: Option<Pick>,
+    entered_mesh: bool,
     offset: Vec3,
-}
-
-struct BasePose {
-    node: Entity,
-    primitive: Option<usize>,
-    weights: Option<Vec<f32>>,
 }
 
 #[derive(Resource, Default)]
 pub(crate) struct Tool {
-    source: Option<Source>,
+    source: Option<MorphSource>,
     edit: Option<Edit>,
-    base: Option<BasePose>,
 }
 
 impl Tool {
-    pub(crate) fn active(&self) -> bool {
-        self.edit.is_some()
+    pub(crate) fn world_offset(&self, state: &MeshEditState) -> Option<Vec3> {
+        let offset = self.edit.as_ref()?.offset;
+        if offset == Vec3::ZERO || !self.source.as_ref()?.has_selection(state) { return None; }
+        let world = state.native_model_base()?.world.transform_vector3(offset);
+        world.is_finite().then_some(world)
     }
 
-    #[cfg(feature = "validation")]
-    pub(super) fn validation_hit(&self) -> bool {
-        self.edit.as_ref().is_some_and(|edit| edit.hit.is_some())
-    }
-
-    pub(super) fn pick(&mut self, hit: Option<(usize, usize, &GlobalTransform, &RayMeshHit)>) {
-        let Some((edit, source)) = self.edit.as_mut().zip(self.source.as_ref()) else {
-            return;
-        };
-        // 同一个网格可在不同节点上实例化。节点号和加载器记录的图元号须同时吻合。
-        edit.hit = hit.and_then(|(node, primitive, matrix, hit)| {
-            if node != source.node || primitive != source.primitive.primitive {
-                return None;
-            }
-            Some(Pick {
-                triangle: hit.triangle_index?,
-                corners: corners(edit.kind, hit.barycentric_coords),
-                world: hit.triangle?,
-                node_to_world: matrix.affine(),
-            })
-        });
-    }
-}
-
-fn corners(kind: MeshElementKind, barycentric: Vec3) -> u8 {
-    let weights = barycentric.to_array();
-    let most = (0..3)
-        .max_by(|&a, &b| weights[a].total_cmp(&weights[b]))
-        .unwrap_or(0);
-    let least = (0..3)
-        .min_by(|&a, &b| weights[a].total_cmp(&weights[b]))
-        .unwrap_or(0);
-    match kind {
-        MeshElementKind::Vertex => 1 << most,
-        MeshElementKind::Edge => 0b111 ^ (1 << least),
-        MeshElementKind::Face => 0b111,
+    fn finish(&mut self, state: &mut MeshEditState) {
+        if self.edit.take().is_some_and(|edit| edit.entered_mesh)
+            && self.source.as_ref().is_some_and(|source| source.matches(state))
+        {
+            state.request = Some(MeshEditAction::Toggle);
+        }
     }
 }
 
 #[derive(Component, Clone, Copy)]
 pub(super) enum Action {
     Start,
-    Kind(MeshElementKind),
     Apply,
     Cancel,
 }
@@ -148,12 +86,6 @@ pub(super) fn panel() -> impl Scene {
             Children [@button("新建形态键", Action::Start)]--
             ~{Part::Form} ~{Node { display: Display::None, ..property_column() }}
             Children [
-                Node { width: percent(100), column_gap: px(3) }
-                Children [
-                    @button(MeshElementKind::Vertex.label(), Action::Kind(MeshElementKind::Vertex))--
-                    @button(MeshElementKind::Edge.label(), Action::Kind(MeshElementKind::Edge))--
-                    @button(MeshElementKind::Face.label(), Action::Kind(MeshElementKind::Face))
-                ]--
                 Hint Text("") TextLayout { linebreak: LineBreak::AnyCharacter } Pickable::IGNORE
                 TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
                     font_size: px(metrics::FONT_HINT) } TextColor(theme::TEXT_MUTED)--
@@ -173,68 +105,44 @@ pub(super) fn install(app: &mut App) {
         .add_systems(
             Update,
             input
-                // 读取已提交的树选区。视口拾取和本帧姿态驱动都在此之后看到工具占用。
-                .after(super::opening::open)
-                .after(crate::ui::gltf_browser::handle_gltf_browser_input)
+                // 按已显示的树选区接收点击，切换标签和数字提交先完成。进出工作台与 Tab 共用请求。
+                .after(super::workspace::actions)
+                .after(feathrise_editor_ui::EditorUiSystemSet::NumericInput)
+                .before(MeshEditInput)
                 .in_set(SceneEditorSystemSet::Input),
         )
         .add_systems(
             Update,
             (mount_offsets, present).in_set(SceneEditorSystemSet::Presentation),
         )
-        .add_systems(Update, sync_base_mesh.after(input).after(crate::authoring::mesh_edit::MeshEditInput).in_set(SceneEditorSystemSet::Input))
-        .add_systems(PostUpdate, draw.after(TransformSystems::Propagate));
+        .add_systems(Update, sync_base_mesh.after(MeshEditInput).in_set(SceneEditorSystemSet::Input));
 }
 
 #[cfg(test)]
 pub(crate) fn install_base_mesh_sync_for_test(app: &mut App) {
-    app.add_systems(Update, sync_base_mesh.after(crate::authoring::mesh_edit::MeshEditInput));
+    app.add_systems(Update, sync_base_mesh.after(MeshEditInput));
 }
 
 fn sync_base_mesh(
-    preview: Res<AssetPreviewState>,
     mut tool: ResMut<Tool>,
-    mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
+    mesh_edit: Option<Res<MeshEditState>>,
     surface: Option<Res<super::surface_projection::SurfaceProjection>>,
     mut host: ResMut<AnimationHost>,
     mut animation: ResMut<AnimationEditorState>,
-    mut weights: Query<&mut MorphWeights>,
 ) {
-    // 【需求设计】场景网格和 GLB 共用动画视口占用门；建模输入之后同帧通知动画还原并停播。
-    // 实际姿态由原有动画与场景归还流程处理，不能仅凭此标志认定所有画面均已还原。
-    let owns_viewport = tool.active() || mesh_edit.as_deref().is_some_and(|state|
+    if tool.edit.is_some() && !tool.source.as_ref().zip(mesh_edit.as_deref())
+        .is_some_and(|(source, state)| source.matches(state))
+    {
+        tool.edit = None;
+    }
+    // 场景和 GLB 共用静置画面及动画占用门，保留文件的默认形态权重。
+    let owns_viewport = mesh_edit.as_deref().is_some_and(|state|
         state.active() || state.pending_scene_entry().is_some())
         || surface.as_deref().is_some_and(|surface| surface.held_modeling_node().is_some());
     if host.geometry_owns_viewport != owns_viewport {
         host.geometry_owns_viewport = owns_viewport;
         animation.playing = false;
     }
-    let wanted = mesh_edit.as_deref().and_then(|state| state.native_node())
-        .or_else(|| surface.as_deref().and_then(|surface| surface.held_modeling_node()))
-        .map(|node| (node, None)).or_else(||
-        tool.edit.as_ref().zip(tool.source.as_ref()).and_then(|(_, source)| {
-        let node = preview.model.as_ref()?.scene_nodes.get(&source.node)?.entity;
-        Some((node, Some(source.primitive.primitive)))
-    }));
-    if wanted == tool.base.as_ref().map(|base| (base.node, base.primitive)) { return; }
-
-    // 仅形态键作者工具需要临时归零；普通建模的拾取与画布都使用文件默认形态。
-    if let Some(base) = tool.base.take() {
-        if let Some(original) = base.weights && let Ok(mut current) = weights.get_mut(base.node)
-            && current.weights().len() == original.len() && current.weights().iter().all(|&weight| weight == 0.0)
-        {
-            current.weights_mut().copy_from_slice(&original);
-        }
-    }
-    let Some((node, primitive)) = wanted else { return; };
-    let initial_weights = primitive.and_then(|_| weights.get_mut(node).ok()).and_then(|mut weights| {
-        if weights.weights().iter().all(|&weight| weight == 0.0) { return None; }
-        let original = weights.weights().to_vec();
-        weights.weights_mut().fill(0.0);
-        Some(original)
-    });
-    // 蒙皮组件保持原样；共用网格工作台用临时静态副本显示基础几何，不能拆掉 GPU 绑定。
-    tool.base = Some(BasePose { node, primitive, weights: initial_weights });
 }
 
 fn mount_offsets(
@@ -276,10 +184,7 @@ pub(super) fn input(
     documents: Res<DocumentState>,
     session: Option<Res<EditorAuthoringSession>>,
     mut editor: ResMut<SceneEditorState>,
-    mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
-    preview: Res<AssetPreviewState>,
-    gltfs: Option<Res<Assets<Gltf>>>,
-    nodes: Option<Res<Assets<GltfNode>>>,
+    mut mesh_edit: ResMut<MeshEditState>,
     mut tool: ResMut<Tool>,
     mut actions: Query<(&Action, &mut EditorButtonClick), Without<InteractionDisabled>>,
     fields: Query<(Entity, &Axis)>,
@@ -319,18 +224,12 @@ pub(super) fn input(
             continue;
         }
         match *action {
-            Action::Start if tool.source.is_some() && mesh_edit.as_deref().is_none_or(|state| state.native_node().is_none()) => {
-                let unskinned = tool.source.as_ref().and_then(|source| preview.model.as_ref()
-                    .and_then(|model| gltfs.as_deref()?.get(&model.catalog.gltf))
-                    .and_then(|gltf| gltf.nodes.get(source.node))
-                    .and_then(|handle| nodes.as_deref()?.get(handle)))
-                    .is_some_and(|node| node.skin.is_none());
-                if !unskinned {
-                    editor.status = "形态键编辑需要基础网格预览就绪；蒙皮节点请先使用共用建模工作台".into();
-                    continue;
+            Action::Start if tool.source.is_some() && !mesh_edit.moving() && mesh_edit.request.is_none() => {
+                let entered_mesh = !mesh_edit.active();
+                if entered_mesh {
+                    mesh_edit.request = Some(MeshEditAction::Toggle);
                 }
-                animation.stop_rig_preview();
-                tool.edit = Some(Edit::default());
+                tool.edit = Some(Edit { entered_mesh, offset: Vec3::ZERO });
                 for (entity, _) in &fields {
                     values.write(NumericInputSetValue {
                         entity,
@@ -339,15 +238,7 @@ pub(super) fn input(
                     });
                 }
             }
-            Action::Kind(kind) => {
-                if let Some(edit) = tool.edit.as_mut()
-                    && kind != edit.kind
-                {
-                    edit.kind = kind;
-                    edit.hit = None;
-                }
-            }
-            Action::Cancel => tool.edit = None,
+            Action::Cancel => tool.finish(&mut mesh_edit),
             Action::Apply => {
                 let Some(((source, edit), session)) = tool
                     .source
@@ -357,28 +248,9 @@ pub(super) fn input(
                 else {
                     continue;
                 };
-                let Some(hit) = edit.hit.as_ref().filter(|_| edit.offset != Vec3::ZERO) else {
-                    continue;
-                };
-                let (node, primitive, triangle, mask, offset) = (
-                    source.node,
-                    source.primitive.primitive,
-                    hit.triangle,
-                    hit.corners,
-                    edit.offset,
-                );
-                // 磁盘原始三角仍是顶点身份来源。解析顶点、构造访问器都在同一后台事务进行。
-                match structure_edits::queue(
-                    &mut animation,
-                    &source.file,
-                    session,
-                    &documents,
-                    move |doc| {
-                        doc.append_triangle_position_morph(node, primitive, triangle, mask, offset)
-                            .map(drop)
-                    },
-                ) {
-                    Ok(()) => tool.edit = None,
+                if edit.offset == Vec3::ZERO { continue; }
+                match source.queue(&mesh_edit, edit.offset, &mut animation, session, &documents) {
+                    Ok(()) => tool.finish(&mut mesh_edit),
                     Err(error) => editor.status = error,
                 }
             }
@@ -389,6 +261,7 @@ pub(super) fn input(
 
 fn present(
     tool: Res<Tool>,
+    mesh_edit: Res<MeshEditState>,
     locale: Option<Res<EditorLocale>>,
     mut sections: Query<(&Part, &mut Node)>,
     mut hint: Query<&mut Text, With<Hint>>,
@@ -418,8 +291,9 @@ fn present(
             node.display = display;
         }
     }
-    if let Some(edit) = active {
-        let source = if edit.hit.is_some() {
+    let selected = active.is_some() && tool.source.as_ref().is_some_and(|source| source.has_selection(&mesh_edit));
+    if active.is_some() {
+        let source = if selected {
             "调整局部偏移后应用"
         } else {
             "在模型上选取基础网格的点、边或面"
@@ -436,10 +310,9 @@ fn present(
         }
     }
     for (entity, button, interaction, mut background, mut border, disabled) in &mut buttons {
-        let selected =
-            matches!(*button, Action::Kind(kind) if active.is_some_and(|edit| edit.kind == kind));
         let blocked = matches!(button, Action::Apply)
-            && !active.is_some_and(|edit| edit.hit.is_some() && edit.offset != Vec3::ZERO);
+            && !(selected && active.is_some_and(|edit| edit.offset != Vec3::ZERO))
+            || matches!(button, Action::Start) && mesh_edit.moving();
         if blocked != disabled {
             if blocked {
                 commands.entity(entity).insert(InteractionDisabled);
@@ -447,100 +320,8 @@ fn present(
                 commands.entity(entity).remove::<InteractionDisabled>();
             }
         }
-        let (fill, stroke) = property_button_visual(*interaction, selected);
+        let (fill, stroke) = property_button_visual(*interaction, false);
         background.set_if_neq(fill);
         border.set_if_neq(stroke);
-    }
-}
-
-fn draw(tool: Res<Tool>, mut gizmos: Gizmos<MeshSelectionGizmos>) {
-    let Some((edit, pick)) = tool
-        .edit
-        .as_ref()
-        .and_then(|edit| edit.hit.as_ref().map(|pick| (edit, pick)))
-    else {
-        return;
-    };
-    let world_offset = pick.node_to_world.transform_vector3(edit.offset);
-    let [a, b, c] = pick.world;
-    let radius = a.distance(b).max(b.distance(c)).max(c.distance(a)) * 0.035;
-    let shifted = pick.world.map(|point| point + world_offset);
-    if !radius.is_finite() || shifted.iter().any(|point| !point.is_finite()) {
-        return;
-    }
-    for (index, (from, to)) in pick.world.into_iter().zip(shifted).enumerate() {
-        if pick.corners & (1 << index) == 0 {
-            continue;
-        }
-        gizmos.sphere(
-            Isometry3d::from_translation(from),
-            radius,
-            theme::TEXT_ACCENT,
-        );
-        if from != to {
-            gizmos.line(from, to, theme::TEXT_PRIMARY);
-        }
-    }
-    for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-        let mask = (1 << a) | (1 << b);
-        if pick.corners & mask != mask {
-            continue;
-        }
-        gizmos.line(pick.world[a], pick.world[b], theme::TEXT_ACCENT);
-        if world_offset != Vec3::ZERO {
-            gizmos.line(shifted[a], shifted[b], theme::TEXT_PRIMARY);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use feathrise_editor_animation_model::media::{AssetPreviewModelSession, AssetPreviewSceneNode};
-
-    #[test]
-    fn morph_elements_share_the_hit_triangle_corner_order() {
-        let near_second = Vec3::new(0.2, 0.75, 0.05);
-        assert_eq!(corners(MeshElementKind::Vertex, near_second), 0b010);
-        assert_eq!(corners(MeshElementKind::Edge, near_second), 0b011);
-        assert_eq!(corners(MeshElementKind::Face, near_second), 0b111);
-    }
-
-    #[test]
-    fn morph_author_temporarily_zeroes_and_restores_only_its_owned_weights() {
-        let mut app = App::new();
-        app.init_resource::<AssetPreviewState>().init_resource::<Tool>()
-            .init_resource::<AnimationHost>().init_resource::<AnimationEditorState>()
-            .add_systems(Update, sync_base_mesh);
-        let node = app.world_mut().spawn(MorphWeights::new(vec![0.5], None).unwrap()).id();
-        let mut model = AssetPreviewModelSession::new(1, Handle::default());
-        model.scene_nodes.insert(0, AssetPreviewSceneNode { entity: node, local_bounds: None });
-        app.world_mut().resource_mut::<AssetPreviewState>().model = Some(model);
-        {
-            let mut tool = app.world_mut().resource_mut::<Tool>();
-            tool.source = Some(Source { file: TreeItemBinding { asset_root: default(), path: "model.glb".into(),
-                tab: 1, revision: 1, generation: 1 }, node: 0,
-                primitive: AssetPreviewPrimitiveId { mesh: 0, primitive: 0 } });
-            tool.edit = Some(Edit::default());
-        }
-        app.world_mut().resource_mut::<AnimationEditorState>().playing = true;
-        app.update();
-        assert_eq!(app.world().get::<MorphWeights>(node).unwrap().weights(), &[0.0]);
-        assert!(app.world().resource::<AnimationHost>().geometry_owns_viewport);
-        assert!(!app.world().resource::<AnimationEditorState>().playing);
-
-        app.world_mut().resource_mut::<Tool>().edit = None;
-        app.update();
-        assert_eq!(app.world().get::<MorphWeights>(node).unwrap().weights(), &[0.5]);
-        assert!(!app.world().resource::<AnimationHost>().geometry_owns_viewport);
-        assert!(!app.world().resource::<AnimationEditorState>().playing);
-
-        app.world_mut().resource_mut::<Tool>().edit = Some(Edit::default());
-        app.update();
-        app.world_mut().get_mut::<MorphWeights>(node).unwrap().weights_mut()[0] = 0.75;
-        app.world_mut().resource_mut::<Tool>().edit = None;
-        app.update();
-        assert_eq!(app.world().get::<MorphWeights>(node).unwrap().weights(), &[0.75],
-            "外部接管后的权重不能被旧工具恢复覆盖");
     }
 }

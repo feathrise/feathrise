@@ -48,6 +48,9 @@ mod creation;
 pub(super) mod chosen_glb;
 #[path = "scene_tree_validation/source_glb_entry.rs"]
 mod source_glb_entry;
+#[path = "scene_source_mesh_entry.rs"]
+mod source_mesh_entry;
+pub(super) use source_mesh_entry::advance_saved_source_glb;
 #[path = "scene_tree_validation/environment.rs"]
 mod environment;
 #[path = "scene_tree_validation/follow.rs"]
@@ -207,6 +210,8 @@ fn dense_mesh_only() -> bool {
 
 fn matches_native_mesh(mesh: &crate::ui::gltf_browser::EditorGltfMeshSelection) -> bool {
     if dense_mesh_only() { mesh.node_index == Some(0) && mesh.mesh_index.is_some() }
+    // 入口夹具各有一个带网格的对象。未命名网格仍可按节点和网格编号定位。
+    else if choose_glb_only() { mesh.node_index.is_some() && mesh.mesh_index.is_some() }
     else { mesh.mesh_name == MESH }
 }
 
@@ -220,10 +225,6 @@ pub(super) fn choose_glb_only() -> bool {
 
 pub(super) fn source_glb_entry_enabled() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_OPEN_GLB_VALIDATION").as_deref() == Ok("1")
-}
-
-pub(super) fn advance_saved_source_glb(world: &mut World) -> Result<Option<Value>, String> {
-    source_glb_entry::advance_saved(world)
 }
 
 pub(super) fn preflight(project: &Path, scene: &SceneId) -> Result<(), String> {

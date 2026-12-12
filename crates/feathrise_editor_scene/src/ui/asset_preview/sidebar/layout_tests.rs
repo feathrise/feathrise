@@ -351,13 +351,12 @@ fn selected_glb_item_replaces_file_properties_and_restores_root() {
     assert!(app.world().get::<Children>(fields).is_none_or(|c| c.is_empty()));
 }
 
-#[test]
-fn selected_glb_bone_tracks_published_frames_and_uncommitted_pose_in_place() {
+fn selected_bone_page() -> App {
     use crate::ui::{asset_preview::DocumentState, gltf_browser::content::decode, vegetation_preset_editor::VegetationPresetEditorState};
     use feathrise_editor_animation_model::{
         data::tests::test_document, media::{AssetPreviewWorkspace, ExpandedAssetPreview},
         preview::{Pose, PreviewRuntime, SourceIdentity}, request::GlbTreeSelection,
-        resources::{AnimationEditorState, Session}, types::PoseProperty,
+        resources::{AnimationEditorState, Session},
     };
     use feathrise_editor_core::PresetWorkspaceTab;
     use std::sync::{Arc, atomic::AtomicBool};
@@ -376,6 +375,11 @@ fn selected_glb_bone_tracks_published_frames_and_uncommitted_pose_in_place() {
         id: 1, path: file, return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
         snapping: default(), framed: true, target: default(), audio_position: 0., restore_cursor: 0,
     }), ..default() });
+    let mut preview = world.resource_mut::<AssetPreviewState>();
+    preview.selected_tab = Some(1);
+    preview.render_visible = true;
+    preview.content = AssetPreviewContent::Model { handle: default(), root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Ready };
+    preview.model = Some(AssetPreviewModelSession::new(17, default()));
     let session = Session::new(test_document());
     let document = Arc::downgrade(&session.document);
     let mut animation = AnimationEditorState::default();
@@ -388,13 +392,21 @@ fn selected_glb_bone_tracks_published_frames_and_uncommitted_pose_in_place() {
         document, clip: 0, draft: None, time: 0.5, local: vec![Transform::from_xyz(0.25, 0., 0.)],
         morph_weights: Default::default(), model_local: None, world: vec![], model_world: None, skeleton: Arc::from([]),
         bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE },
-    })), identity: Some(source), ..default() });
+    })), identity: Some(source), complete: true, ..default() });
+    app
+}
+
+fn position(app: &mut App) -> (Entity, String) {
+    let world = app.world_mut();
+    world.query::<(Entity, &ItemValue, &Text)>().iter(world).find_map(|(id, field, text)|
+        matches!(field.0, Some(LocalField::Position)).then(|| (id, text.0.clone()))).unwrap()
+}
+
+#[test]
+fn selected_glb_bone_tracks_published_frames_and_uncommitted_pose_in_place() {
+    use feathrise_editor_animation_model::{resources::AnimationEditorState, types::PoseProperty};
+    let mut app = selected_bone_page();
     app.update();
-    let position = |app: &mut App| {
-        let world = app.world_mut();
-        world.query::<(Entity, &ItemValue, &Text)>().iter(world).find_map(|(id, field, text)|
-            matches!(field.0, Some(LocalField::Position)).then(|| (id, text.0.clone()))).unwrap()
-    };
     let (entity, value) = position(&mut app);
     assert_eq!(value, "0.250   0.000   0.000");
     assert_eq!(field_text(&mut app, SidebarField::Section), "局部变换 · 当前姿势");
@@ -409,6 +421,83 @@ fn selected_glb_bone_tracks_published_frames_and_uncommitted_pose_in_place() {
     app.update();
     assert_eq!(position(&mut app), (entity, "1.000   2.000   3.000".into()), "前一片段的旧姿势不能占用新片段属性");
     assert_eq!(field_text(&mut app, SidebarField::Section), "局部变换 · 静置");
+}
+
+#[test]
+fn selected_glb_bone_uses_only_the_published_target_bank_for_embedded_and_project_motion() {
+    use crate::ui::asset_preview::DocumentState;
+    use feathrise_editor_animation_model::{
+        data::tests::test_document, media::DisplayedModelDocument, preview::PreviewRuntime,
+        request::{PreviewRigAnimation, RigPreviewRequest}, resources::{AnimationEditorState, BindingState, Session},
+        types::{BindingIdentity, BindingTarget, ModelBank, SkeletonMapping},
+    };
+    use std::sync::Arc;
+
+    for external in [false, true] {
+        let mut app = selected_bone_page();
+        let world = app.world_mut();
+        let file = world.resource::<SceneEditorState>().selected_asset.clone().unwrap();
+        let asset_root = world.resource::<DocumentState>().asset_root().to_owned();
+        let mut animation = world.resource_mut::<AnimationEditorState>();
+        let model = animation.document_snapshot().unwrap();
+        animation.embedded_motion = !external;
+        if external {
+            let source = asset_root.join("motion.glb");
+            animation.sessions.insert(source.clone(), Session::new(test_document()));
+            animation.rig_preview = Some(RigPreviewRequest {
+                source, ticket: 1, ready: true, failed: false,
+                request: PreviewRigAnimation { model_path: file.clone(), animation_path: "motion.glb".into(),
+                    clip_index: 0, host_path: file.clone(), host_generation: 17, host_tab: 1, asset_root, recheck_source: false },
+            });
+        }
+        let identity = BindingIdentity {
+            source: animation.source().unwrap().to_owned(), revision: animation.source_revision(),
+            model: file, request: animation.model_binding_revision, retarget: external,
+            embedded_generation: (!external).then_some(17),
+            target: Some(BindingTarget { root: Entity::PLACEHOLDER, generation: 17,
+                document: Arc::downgrade(&model), scene: default() }),
+        };
+        let motion = animation.document_snapshot().unwrap();
+        let mut preview = world.resource_mut::<AssetPreviewState>();
+        preview.model.as_mut().unwrap().scene_ready = true;
+        preview.displayed_document = Some(DisplayedModelDocument { document: model, root: Entity::PLACEHOLDER,
+            generation: 17, gltf: default(), scene: default(), valid: true, complete_root: true });
+        let mut runtime = world.resource_mut::<PreviewRuntime>();
+        runtime.in_place_hidden_scene = Some(Entity::PLACEHOLDER);
+        runtime.identity.as_mut().unwrap().path = identity.source.clone();
+        Arc::get_mut(runtime.published_pose.as_mut().unwrap()).unwrap().document = Arc::downgrade(&motion);
+        runtime.front = 1;
+        // 目标骨骼在模型中是 0，在工程动作中是 7。旧容器、源通道和显示实体故意给不同的值。
+        let banks = std::array::from_fn(|bank| {
+            let joint = world.spawn(Transform::from_xyz(4.0 + bank as f32, 0., 0.)).id();
+            let mut result = ModelBank { scanned: true, root: Some(world.spawn(Visibility::Inherited).id()), ..default() };
+            result.nodes.insert(if external { 7 } else { 0 }, joint);
+            if external { result.model_nodes.insert(0, joint); }
+            result
+        });
+        world.insert_resource(BindingState { identity: Some(identity), active: true, handle: Some(default()), banks,
+            mapping: Some(SkeletonMapping { names: default(), retarget: None, embedded_nodes: default() }), ..default() });
+        app.update();
+        let (entity, value) = position(&mut app);
+        assert_eq!(value, "5.000   0.000   0.000");
+        assert_eq!(field_text(&mut app, SidebarField::Section), "局部变换 · 当前姿势");
+        let stale = |app: &mut App| {
+            app.update();
+            assert_eq!(position(app), (entity, "1.000   2.000   3.000".into()));
+            assert_eq!(field_text(app, SidebarField::Section), "局部变换 · 静置");
+        };
+        app.world_mut().resource_mut::<AssetPreviewState>().selected_tab = Some(2);
+        stale(&mut app);
+        app.world_mut().resource_mut::<AssetPreviewState>().selected_tab = Some(1);
+        app.world_mut().resource_mut::<BindingState>().revision += 1;
+        stale(&mut app);
+        app.world_mut().resource_mut::<BindingState>().revision -= 1;
+        app.world_mut().resource_mut::<PreviewRuntime>().complete = false;
+        stale(&mut app);
+        app.world_mut().resource_mut::<PreviewRuntime>().complete = true;
+        app.world_mut().resource_mut::<AnimationEditorState>().current_mut().unwrap().select_clip(1);
+        stale(&mut app);
+    }
 }
 
 #[test]

@@ -1,0 +1,147 @@
+//! 通过真实场景树的网格对象打开独立 GLB。进入工作台后只观察，不补点、不代滚动。
+
+use super::{
+    branch_collapsed, chosen_glb, click_control, native_mesh, open_scene_tree, request_screenshot,
+    right_click_tree, row_arrow, row_name, scene_row, source_glb_entry, ui_visible,
+};
+use crate::{
+    resources::SceneEditorState,
+    ui::{
+        asset_preview::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, DocumentState,
+            gltf_tree, validation_item_fields},
+        gltf_browser::{EditorGltfBrowserState, EditorGltfMeshSelection},
+        scene_context_menu::{SceneMenuAction, visible_action_for_validation},
+        scene_documents::SceneDocumentButton,
+        vegetation_preset_editor::VegetationPresetEditorState,
+    },
+};
+use bevy::prelude::*;
+use feathrise_editor_animation_model::{
+    data::{ContentItem, ContentKind},
+    media::{AssetPreviewContent, AssetPreviewPhase},
+    request::GlbTreeSelection,
+};
+use feathrise_editor_core::PresetWorkspaceTab;
+use serde_json::{Value, json};
+
+const SCREENSHOT: &str = "scene-tree-source-glb-node.png";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase { Expand(u8), Select(u8), Menu(u8), Open(u8), Locate, Capture, Back(u8), Returned }
+
+#[derive(Resource)]
+struct Run {
+    phase: Phase,
+    id: String,
+    mesh: Option<EditorGltfMeshSelection>,
+    proof: Value,
+}
+
+pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world: &mut World) -> Result<Option<Value>, String> {
+    if !world.contains_resource::<Run>() {
+        // 先完整走完原脏场景拦截、保存、文件根打开和关闭重开，再测试同一个摆放的对象入口。
+        let Some(proof) = source_glb_entry::advance_saved(world)? else { return Ok(None); };
+        let id = chosen_glb::record(world).ok_or("返回场景时缺少刚保存的摆放")?.id.clone();
+        world.insert_resource(Run { phase: Phase::Expand(0), id, mesh: None, proof });
+    }
+    world.resource_scope(|world, mut run: Mut<Run>| {
+        let phase = run.phase;
+        run.phase = match phase {
+            Phase::Expand(frame) => {
+                if !open_scene_tree(world)? { return Ok(None); }
+                let Some(row) = scene_row(world, &run.id, false) else { return Ok(None); };
+                if frame == 0 && !branch_collapsed(world, &run.id)? { Phase::Select(0) }
+                else {
+                    let arrow = row_arrow(world, row)?;
+                    click_control(world, arrow, frame)?.map_or(Phase::Select(0), Phase::Expand)
+                }
+            }
+            Phase::Select(frame) => {
+                let Some(name) = scene_row(world, &run.id, true).and_then(|row| row_name(world, row))
+                    else { return Ok(None); };
+                click_control(world, name, frame)?.map_or(Phase::Menu(0), Phase::Select)
+            }
+            Phase::Menu(frame) => {
+                if frame == 0 {
+                    let Some(mesh) = world.resource::<EditorGltfBrowserState>().transform_source_node()
+                        .filter(|mesh| mesh.placement_id == run.id) else { return Ok(None); };
+                    run.mesh = Some(mesh.clone());
+                }
+                let Some(row) = scene_row(world, &run.id, true) else { return Ok(None); };
+                let Some(name) = row_name(world, row) else { return Ok(None); };
+                right_click_tree(world, Some(row), name, frame)?.map_or(Phase::Open(0), Phase::Menu)
+            }
+            Phase::Open(3) => Phase::Locate,
+            Phase::Open(frame) => {
+                let Some(button) = visible_action_for_validation(world, SceneMenuAction::EditSourceGlb)
+                    else { return Ok(None); };
+                click_control(world, button, frame)?.map_or(Phase::Locate, Phase::Open)
+            }
+            Phase::Locate | Phase::Capture => {
+                let mesh = run.mesh.as_ref().ok_or("未取得场景选中网格")?;
+                let Some(proof) = observed_node(world, mesh)? else {
+                    if run.phase == Phase::Capture { return Err("截图时独立 GLB 失去自动定位的对象".into()); }
+                    return Ok(None);
+                };
+                if run.phase == Phase::Locate {
+                    request_screenshot(world, SCREENSHOT)?;
+                    Phase::Capture
+                } else {
+                    if !native_mesh::screenshot_done(world)? { return Ok(None); }
+                    run.proof["startup"]["source_glb_entry"]["mesh_node"] = proof;
+                    Phase::Back(0)
+                }
+            }
+            Phase::Back(3) => Phase::Returned,
+            Phase::Back(frame) => {
+                // 子项属性页不显示文件的更多菜单，直接单击原场景标签返回。
+                let Some(tab) = world.query::<(Entity, &SceneDocumentButton)>().iter(world).find_map(|(entity, button)|
+                    (matches!(button, SceneDocumentButton::Activate(scene) if scene.as_str() == "M1-SAMPLE")
+                        && ui_visible(world, entity)).then_some(entity)) else { return Ok(None); };
+                click_control(world, tab, frame)?.map_or(Phase::Returned, Phase::Back)
+            }
+            Phase::Returned => {
+                let active = world.resource::<VegetationPresetEditorState>().active_tab;
+                if active != PresetWorkspaceTab::Scene || world.resource::<AssetPreviewWorkspace>().active(active)
+                    || !open_scene_tree(world)? || scene_row(world, &run.id, false).is_none()
+                { return Ok(None); }
+                if world.resource::<SceneEditorState>().dirty { return Err("模型定位不应修改场景".into()); }
+                run.proof["startup"]["source_glb_entry"]["returned_to_scene"] = json!(true);
+                return Ok(Some(std::mem::take(&mut run.proof)));
+            }
+        };
+        if phase != run.phase { eprintln!("源网格定位验收 {phase:?} → {:?}", run.phase); }
+        Ok(None)
+    })
+}
+
+fn observed_node(world: &mut World, mesh: &EditorGltfMeshSelection) -> Result<Option<Value>, String> {
+    let node = mesh.node_index.ok_or("场景网格缺少源节点编号")?;
+    let index = mesh.mesh_index.ok_or("场景网格缺少源网格编号")?;
+    let name = mesh.node_path.last().ok_or("场景网格缺少源对象名称")?;
+    let path = chosen_glb::asset_path();
+    let absolute = world.resource::<DocumentState>().asset_root().join(path);
+    let active = world.resource::<VegetationPresetEditorState>().active_tab;
+    let preview = world.resource::<AssetPreviewState>();
+    if gltf_tree::central_glb(world.resource::<AssetPreviewWorkspace>(), active) != Some(path)
+        || preview.selected_path.as_deref() != Some(path) || !preview.render_visible
+        || !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
+    { return Ok(None); }
+    let animation = world.resource::<AnimationEditorState>();
+    if animation.timeline_shown() || animation.editing_animation() || animation.directory_pick.is_some()
+        || feathrise_editor_animation::timeline_dock_probe(world).is_some()
+    { return Err("打开网格对象不应启动动画或展开时间轴".into()); }
+    // 目录解析、行池换绑和右栏文字更新分帧完成，核对实际选区、可见行及其背景色。
+    let pick = world.resource::<GlbTreeSelection>();
+    if pick.path.as_deref() != Some(absolute.as_path())
+        || pick.single_item() != Some(ContentItem { kind: ContentKind::Node, id: node })
+        || !gltf_tree::validation_tree_settled(world, &absolute)
+        || gltf_tree::validation_node_row(world, node).is_none_or(|row| !ui_visible(world, row))
+    { return Ok(None); }
+    let fields = validation_item_fields(world);
+    if fields.first() != Some(name) || !fields.contains(&format!("Node{node}")) || !fields.contains(&format!("Mesh{index}")) {
+        return Ok(None);
+    }
+    Ok(Some(json!({"placement":mesh.placement_id, "path":path, "node":node, "mesh":index,
+        "fields":fields, "visible_selected":true, "timeline_closed":true, "screenshot":SCREENSHOT})))
+}

@@ -1318,8 +1318,23 @@ fn run_scene_tree_glb(
         }
         let open = read_author_screenshot(&output.join("scene-tree-source-glb-open.png"))?;
         let reopen = read_author_screenshot(&output.join("scene-tree-source-glb-reopen.png"))?;
+        // 蒙皮夹具的网格 0 挂在节点 5 上，不能把 Mesh 号当成 Node 号，也不能落到根骨骼。
+        let (node, name) = if skinned { (5, "FixtureSurface") } else { (0, "ProjectAssetNode") };
+        let mesh = &entry["mesh_node"];
+        if mesh["placement"] != id || mesh["path"] != source || mesh["node"] != node || mesh["mesh"] != 0
+            || mesh["visible_selected"] != true || mesh["timeline_closed"] != true || entry["returned_to_scene"] != true
+            || mesh["screenshot"] != "scene-tree-source-glb-node.png"
+            || mesh["fields"].as_array().is_none_or(|fields| {
+                fields.first().and_then(Value::as_str) != Some(name)
+                    || !fields.contains(&json!(format!("Node{node}"))) || !fields.contains(&json!("Mesh0"))
+                    || (skinned && !fields.contains(&json!("Skin0")))
+            })
+        {
+            return Err(format!("源 GLB 网格对象未自动定位到正确节点或未能返回场景：{entry}"));
+        }
+        let located = read_author_screenshot(&output.join("scene-tree-source-glb-node.png"))?;
         steps.push(json!({"stage":"open_source_glb_from_saved_scene","passed":true,
-            "receipt":entry,"open_screenshot":open,"reopen_screenshot":reopen}));
+            "receipt":entry,"open_screenshot":open,"reopen_screenshot":reopen,"mesh_node_screenshot":located}));
     }
 
     // 编辑器已退出，宿主独立读取正式 scene.glb 和源 GLB，不能用窗口草稿冒充落盘。

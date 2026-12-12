@@ -7,6 +7,7 @@ use crate::{
     authoring::{DraftSaveTask, EditorAuthoringSession, GlobalEnvironmentSaveTask},
     resources::{SceneEditorLayoutState, SceneEditorState},
     ui::{
+        gltf_browser::TreeReveal,
         scene_context_menu::{SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectTarget},
         sidebars::SceneEditorSidebarState,
         vegetation_preset_editor::VegetationPresetEditorState,
@@ -35,6 +36,7 @@ pub(super) fn open(
     mut sidebar: ResMut<SceneEditorSidebarState>,
     mut animation: ResMut<AnimationEditorState>,
     mut layout: Option<ResMut<SceneEditorLayoutState>>,
+    mut reveal: ResMut<TreeReveal>,
 ) {
     let clicked = tree_opens.read().map(|event| &event.0).find(|target| {
         matches!(target.key, SceneObjectKey::MainFileAnimation(_))
@@ -48,6 +50,7 @@ pub(super) fn open(
     if editor.close_requested || documents.asset_root().as_os_str().is_empty() {
         return;
     }
+    let mut focus = None;
     let (path, action) = if let Some((file, _)) = menu.asset_ready.as_ref()
         .filter(|(_, action)| *action == SceneMenuAction::NewSourceGlbAnimation)
     {
@@ -79,6 +82,7 @@ pub(super) fn open(
         }
         if menu_action == SceneMenuAction::EditSourceGlb {
             let Some(path) = target.source_animation_path(&session) else { return; };
+            focus = source_mesh_node(&target.key);
             (Cow::Borrowed(path), None)
         } else {
             let Some((path, action)) = scene_animation_target(target, menu_action, &session) else { return; };
@@ -114,12 +118,16 @@ pub(super) fn open(
     // 在原窗口激活源模型标签并保留返回的场景。动画采样需要完整节点树，即便上次查看的是单 primitive。
     let tab = media.expanded.as_mut().expect("已激活源模型标签");
     tab.target = AssetPreviewModelTarget::Scene0;
+    reveal.cancel_source();
     if let Some(action) = action {
         animation.queue_directory_animation(documents.asset_root().to_owned(), source, tab.id, action);
         editor.status = "正在打开共享源 GLB 动画".into();
     } else {
         animation.cancel_directory_pick(); // 普通建模选择取代尚未完成的旧动画打开意图。
         editor.status = if animation.close_animation_timeline_for_source(&source) {
+            if let Some(node) = focus {
+                reveal.open_source(documents.asset_root(), &path, tab.id, node);
+            }
             "已打开源 GLB 编辑".into()
         } else {
             // 未提交姿势仍需保留时间轴供用户处理，不能为了建模入口丢弃草稿。
@@ -133,6 +141,19 @@ pub(super) fn open(
     }
 }
 
+/// 建模和动作入口都冻结源文件的节点身份，不能把摆放序号或网格资源号当作节点号。
+fn source_mesh_node(key: &SceneObjectKey) -> Option<SourceAnimationNode> {
+    let (index, path, mesh_index) = match key {
+        SceneObjectKey::Placement { mesh: Some(mesh), .. } => (mesh.node_index, &mesh.node_path, mesh.mesh_index),
+        SceneObjectKey::SourceGlbData { file, .. } => {
+            let mesh = file.source_mesh()?;
+            (mesh.node_index, &mesh.node_path, mesh.mesh_index)
+        }
+        _ => return None,
+    };
+    Some(SourceAnimationNode { index: index?, path: path.clone(), mesh_index })
+}
+
 fn scene_animation_target<'a>(
     target: &'a SceneObjectTarget, menu_action: SceneMenuAction, session: &'a EditorAuthoringSession,
 ) -> Option<(Cow<'a, str>, DirectoryAnimationAction)> {
@@ -142,15 +163,12 @@ fn scene_animation_target<'a>(
         return Some((Cow::Owned(draft.placements_path()), DirectoryAnimationAction::Preview(source)));
     }
     let path = target.source_animation_path(session)?;
-    let (mesh, clip) = match &target.key {
-        SceneObjectKey::Placement { mesh, .. } => (mesh.as_ref().map(|mesh| (mesh.node_index, &mesh.node_path, mesh.mesh_index)), None),
-        SceneObjectKey::SourceGlbData { file, .. } => (file.source_mesh().map(|mesh| (mesh.node_index, &mesh.node_path, mesh.mesh_index)), None),
-        SceneObjectKey::SourceGlbAnimation { clip, .. } => (None, Some((*clip, target.name.clone()))),
+    let node = source_mesh_node(&target.key);
+    let clip = match &target.key {
+        SceneObjectKey::SourceGlbAnimation { clip, .. } => Some((*clip, target.name.clone())),
+        SceneObjectKey::Placement { .. } | SceneObjectKey::SourceGlbData { .. } => None,
         _ => return None,
     };
-    let node = if let Some((index, path, mesh_index)) = mesh {
-        Some(SourceAnimationNode { index: index?, path: path.clone(), mesh_index })
-    } else { None };
     let action = if menu_action == SceneMenuAction::NewSourceGlbAnimation {
         DirectoryAnimationAction::Create { node }
     } else { DirectoryAnimationAction::Edit { clip, node } };
@@ -176,6 +194,7 @@ mod tests {
         app.insert_resource(SceneEditorState { open: true, selected_scene_id: Some(target.scene_id.clone()), ..default() })
             .insert_resource(session)
             .init_resource::<SceneContextMenuState>()
+            .init_resource::<TreeReveal>()
             .init_resource::<DraftSaveTask>()
             .init_resource::<GlobalEnvironmentSaveTask>()
             .init_resource::<DocumentState>()
@@ -191,6 +210,28 @@ mod tests {
             target: target.clone(), action, name: String::new(),
         });
         (app, target)
+    }
+
+    #[test]
+    fn unnamed_mesh_opens_by_source_node_without_becoming_an_author_binding() {
+        let (_, mut target) = scene_app(SceneMenuAction::EditSourceGlb);
+        assert!(source_mesh_node(&target.key).is_none());
+        let SceneObjectKey::Placement { mesh, id, .. } = &mut target.key else { unreachable!() };
+        *mesh = Some(crate::ui::gltf_browser::EditorGltfMeshSelection {
+            placement_id: id.clone(), node_path: vec!["FixtureSurface".into()], mesh_name: String::new(),
+            mesh_index: Some(0), node_index: Some(5), valid: false,
+            orphaned_water_binding: false, empty_source_folder: false,
+        });
+        let node = source_mesh_node(&target.key).unwrap();
+        assert_eq!(node.index, 5);
+        assert_eq!(node.mesh_index, Some(0));
+        assert_eq!(node.path, ["FixtureSurface"]);
+        assert!(target.allows(SceneMenuAction::EditSourceGlb));
+        assert!(!target.allows(SceneMenuAction::EditSourceGlbAnimation));
+        assert!(!target.allows(SceneMenuAction::NewSourceGlbAnimation));
+        let SceneObjectKey::Placement { mesh: Some(mesh), .. } = &mut target.key else { unreachable!() };
+        mesh.orphaned_water_binding = true;
+        assert!(!target.allows(SceneMenuAction::EditSourceGlb));
     }
 
     #[test]
@@ -345,6 +386,7 @@ mod tests {
         let tab = app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().id;
         {
             let mut preview = app.world_mut().resource_mut::<AssetPreviewState>();
+            preview.selected_tab = Some(tab);
             preview.selected_path = Some("gltf/test.glb".into());
             preview.model = Some(AssetPreviewModelSession::new(7, default()));
         }

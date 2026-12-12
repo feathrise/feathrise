@@ -1,7 +1,7 @@
 //! 独立 GLB 的网格与形态键真实编辑、保存回执和模型重载证据。
 
 use super::{ProjectBrowserView, Run, asset_paths, asset_row, capture, click, click_entity, evidence::sha256, gltf_tree, gltf_tree_validation, key, move_cursor, open_directory, project_paths, visible, window_event};
-use super::super::{AssetPreviewNavigation, morph_author::{Action as MorphAction, Axis as MorphAxis, Tool as MorphTool},
+use super::super::{AssetPreviewNavigation, morph_author::{Action as MorphAction, Axis as MorphAxis},
     types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewNavigationButton, AssetPreviewZoomText}};
 use crate::{
     authoring::mesh_edit::{MeshEditAction, MeshEditState, MeshElementKind},
@@ -413,12 +413,13 @@ pub(super) fn advance(
             Stage::FaceMode
         }
         Stage::FaceMode => {
-            if !click(world, run, window, |action: &MorphAction| matches!(action, MorphAction::Kind(MeshElementKind::Face))) {
-                return Ok(None);
-            }
+            if !world.resource::<MeshEditState>().input_ready() { return Ok(None); }
+            let button = validation_mesh_button(world, Some(MeshEditAction::Kind(MeshElementKind::Face)));
+            if !click_entity(world, run, window, button) { return Ok(None); }
             Stage::PickFace
         }
         Stage::PickFace => {
+            if world.resource::<MeshEditState>().kind != MeshElementKind::Face { return Ok(None); }
             let Some((generation, cursor)) = triangle_cursor(world) else { return Ok(None); };
             let cursor = run.author.pointer.map_or(cursor, |(position, _)| position);
             if matches!(run.author.pointer, Some((_, 2))) {
@@ -429,7 +430,7 @@ pub(super) fn advance(
                     "canvas_cursor_over":canvas.map(|(cursor, _)| cursor.cursor_over),
                     "canvas_normalized":canvas.and_then(|(cursor, _)| cursor.normalized.map(|point| point.to_array())),
                     "canvas_interaction":canvas.map(|(_, interaction)| format!("{interaction:?}")),
-                    "face_selected":world.resource::<MorphTool>().validation_hit(),
+                    "face_selected":world.resource::<MeshEditState>().selected_only(MeshElementKind::Face, 0),
                 }));
             }
             if !pointer_click(world, &mut run.author.pointer, window, cursor, MouseButton::Left) { return Ok(None); }
@@ -439,7 +440,7 @@ pub(super) fn advance(
             Stage::EditOffset
         }
         Stage::EditOffset => {
-            if !world.resource::<MorphTool>().validation_hit() {
+            if !world.resource::<MeshEditState>().selected_only(MeshElementKind::Face, 0) {
                 if !capture(world, run, "standalone-glb-morph-face-missed.png")? { return Ok(None); }
                 return Err("真实视口点击后没有选中夹具三角面".into());
             }
@@ -469,7 +470,7 @@ pub(super) fn advance(
             if run.click.is_none() {
                 let offset = world.get::<NumericInputValue>(field).and_then(|value| value.0.as_f32());
                 let active_input = world.resource::<ActiveNumericInput>().entity;
-                let face_selected = world.resource::<MorphTool>().validation_hit();
+                let face_selected = world.resource::<MeshEditState>().selected_only(MeshElementKind::Face, 0);
                 let button = morph_apply_button(world);
                 let mut screenshot = run.screenshots.contains_key(MORPH_SCREENSHOT);
                 let evidence = json!({

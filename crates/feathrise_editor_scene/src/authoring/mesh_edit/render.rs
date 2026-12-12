@@ -48,6 +48,7 @@ pub(super) fn draw_elements(
     nodes: Query<(&ComputedNode, Option<&RelativeCursorPosition>), With<SceneEditorViewport>>,
     pointer: ViewportPointer,
     preview: Option<Res<crate::ui::asset_preview::AssetPreviewState>>,
+    morph: Option<Res<crate::ui::asset_preview::morph_author::Tool>>,
     scene_projection: Option<Res<crate::ui::scene_source_glb::SceneProjection>>,
     mut gizmos: Gizmos<SceneEditorBrushGizmos>,
     mut asset_gizmos: Gizmos<crate::ui::asset_preview::gltf_tree::MeshSelectionGizmos>,
@@ -112,6 +113,7 @@ pub(super) fn draw_elements(
     let hovered = Color::srgb(1.0, 0.81, 0.36);
     let (kind, selected_elements, element_hover) = display_selection(&state, mesh);
     // 大网格保留精确拾取，CPU 标记按固定预算绘制，完整网格边仍由线框着色负责。
+    let morph_offset = morph.as_deref().and_then(|tool| tool.world_offset(&state));
     let edge_hover = element_hover.filter(|_| kind == MeshElementKind::Edge);
     let edges = mesh.edges();
     for index in overlay_indices(edges.len(), 1024, edge_hover, &selected_elements, kind == MeshElementKind::Edge) {
@@ -132,6 +134,12 @@ pub(super) fn draw_elements(
             } else {
                 dim
             };
+        if chosen && let Some(delta) = morph_offset {
+            for point in [vertices[a], vertices[b]] {
+                asset_gizmos.line(point, point + delta, selected);
+            }
+            asset_gizmos.line(vertices[a] + delta, vertices[b] + delta, Color::WHITE);
+        }
         if asset { asset_gizmos.line(vertices[a], vertices[b], color); }
         else { gizmos.line(vertices[a], vertices[b], color); }
     }
@@ -143,6 +151,9 @@ pub(super) fn draw_elements(
                 continue;
             }
             let chosen = selected_elements.contains(index);
+            if chosen && let Some(delta) = morph_offset {
+                asset_gizmos.line(point, point + delta, Color::WHITE);
+            }
             let hover = element_hover == Some(index);
             // 固定像素圆点不随缩放变细；深色圆心与浅色描边在网格和明暗底色上都可辨认。
             let (color, rim, mut radius) = if chosen {

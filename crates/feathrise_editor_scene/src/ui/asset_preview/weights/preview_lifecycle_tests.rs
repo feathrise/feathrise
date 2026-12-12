@@ -4,6 +4,41 @@ use super::*;
 use bevy::ecs::world::CommandQueue;
 
 #[test]
+fn heat_preview_survives_pbr_material_notification_and_rejects_readded_mesh() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default(), bevy::mesh::MeshPlugin,
+        bevy::pbr::MaterialPlugin::<StandardMaterial>::default()));
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    let (source, first, next) = (meshes.reserve_handle(), meshes.reserve_handle(), meshes.reserve_handle());
+    let materials = app.world().resource::<Assets<StandardMaterial>>();
+    let (material, heat) = (materials.reserve_handle(), materials.reserve_handle());
+    let root = app.world_mut().spawn_empty().id();
+    let entity = app.world_mut().spawn((Mesh3d(source.clone()), MeshMaterial3d(material.clone()), ChildOf(root))).id();
+    app.update();
+    let world = app.world_mut();
+    let before = Part {
+        entity, root, parent: Some(root), lease: 1, surface: 0,
+        original_mesh: source.clone(), original_material: Some(material.clone()),
+        source_mesh_tick: world.entity(entity).get_ref::<Mesh3d>().unwrap().last_changed(),
+        source_material_tick: world.entity(entity).get_ref::<MeshMaterial3d<StandardMaterial>>().map(|m| m.last_changed()),
+        current_mesh: source, current_material: Some(material),
+    };
+    let active = Part { current_mesh: first, current_material: Some(heat), ..before.clone() };
+    assert!(apply_part(world, &before, &active));
+    let tick = world.entity(entity).get_ref::<Mesh3d>().unwrap().last_changed();
+    app.update();
+    let world = app.world_mut();
+    assert_ne!(world.entity(entity).get_ref::<Mesh3d>().unwrap().last_changed(), tick,
+        "真实材质系统应通知网格重新提取");
+    let switched = Part { current_mesh: next.clone(), ..active.clone() };
+    assert!(apply_part(world, &active, &switched), "更换选中骨骼应能发布下一份热图");
+    assert_eq!(world.get::<Mesh3d>(entity).unwrap().0, next);
+    world.increment_change_tick();
+    world.entity_mut(entity).remove::<Mesh3d>().insert(Mesh3d(next));
+    assert!(!apply_part(world, &switched, &before), "同句柄重新添加的组件不再属于旧预览");
+}
+
+#[test]
 fn queued_preview_batch_rejects_a_removed_owner_resource() {
     let mut world = World::new();
     let root = world.spawn_empty().id();

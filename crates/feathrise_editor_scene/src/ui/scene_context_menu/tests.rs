@@ -932,9 +932,9 @@ fn scene_menu_escape_dismisses_without_closing_editor_and_anchor_stays_inside_sc
     }
     open(&mut test);
     let popup = test.app.world().get::<Node>(test.popup).unwrap();
-    assert_eq!((popup.width, popup.height), (px(184), px(316)));
+    assert_eq!((popup.width, popup.height), (px(184), px(344)));
     assert_eq!(popup.left, px(452));
-    assert_eq!(popup.top, px(40));
+    assert_eq!(popup.top, px(12));
     test.app
         .world_mut()
         .resource_mut::<ButtonInput<KeyCode>>()
@@ -1031,8 +1031,9 @@ fn scene_menu_types_offer_supported_actions_and_focus_the_clicked_target() {
         let world = test.app.world_mut();
         let actions: Vec<_> = world.query::<(&MenuButton, &Node)>().iter(world)
             .filter_map(|(button, node)| (node.display == Display::Flex).then_some(button.0)).collect();
-        assert_eq!(actions.len(), [11, 5, 4, 4][kind]);
+        assert_eq!(actions.len(), [12, 5, 4, 4][kind]);
         if kind == 0 {
+            assert!(actions.contains(&SceneMenuAction::EditSourceGlb));
             assert!(actions.contains(&SceneMenuAction::RemoveGlb));
             assert!(actions.contains(&SceneMenuAction::DeleteGlbFile));
             assert!(!actions.contains(&SceneMenuAction::Delete));

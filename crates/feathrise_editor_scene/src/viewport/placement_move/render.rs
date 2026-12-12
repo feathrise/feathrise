@@ -16,7 +16,7 @@ use crate::components::SceneEditorViewport;
 use crate::resources::{SceneEditorState, SceneEditorViewportState};
 use crate::types::EditorTool;
 use crate::ui::{
-    asset_preview::{AnimationEditorState, AssetPreviewState, gltf_tree::TreeView, morph_author},
+    asset_preview::{AnimationEditorState, AssetPreviewState, gltf_tree::TreeView},
     gltf_browser::EditorGltfBrowserState,
     placement_transform::PlacementTransformInputState,
     scene_motion::Workbench,
@@ -35,7 +35,6 @@ pub(crate) struct NodeGizmoHost<'w, 's> {
     tree: TreeView<'w>,
     preview: Option<Res<'w, AssetPreviewState>>,
     animation: Option<Res<'w, AnimationEditorState>>,
-    morph: Option<Res<'w, morph_author::Tool>>,
     sidebar: Option<Res<'w, SceneEditorSidebarState>>,
     pointer: crate::viewport::context::ViewportPointer<'w, 's>,
 }
@@ -76,7 +75,6 @@ pub(crate) fn draw_placement_move(
             host.pointer.current_frame(ViewportHost::Asset),
         ) else { return; };
         if !local || !mode.mode.transforms_placement() || animation.editing_animation()
-            || host.morph.as_deref().is_some_and(|tool| tool.active())
             || host.sidebar.as_ref().is_some_and(|sidebar| matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging))
             || !display.current_asset(&host.tree, animation, preview, &editor) { return; }
         let size = frame.camera.size * frame.camera.inverse_scale;

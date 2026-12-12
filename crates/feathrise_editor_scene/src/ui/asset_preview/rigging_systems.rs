@@ -8,7 +8,7 @@ use feathrise_editor_glb_model::rigging::{BlenderLocator, RigBackend, RiggingOpe
 use feathrise_editor_ui::{EditorButtonClick, localization::EditorLocale};
 
 use super::{
-    super::{AssetPreviewNavigation, AssetPreviewWorkspace, OpenAssetPreview, PickProjectAnimationClip,
+    super::{AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, OpenAssetPreview, PickProjectAnimationClip,
         animation::{AnimationEditorState, PreviewRigAnimation}, workspace},
     context::{Candidate, Context},
     resources::*,
@@ -35,7 +35,7 @@ pub(super) fn pick_project_animation(
     state: Res<RiggingState>,
     text: Res<EditorTextInputGuard>,
     navigation: Res<AssetPreviewNavigation>,
-    preview: Res<super::super::AssetPreviewState>,
+    preview: Res<AssetPreviewState>,
     mut animation: ResMut<AnimationEditorState>,
     mut rig_preview: MessageWriter<PreviewRigAnimation>,
     files: Option<Res<crate::ui::file_manager::browser::BrowserSessions>>,
@@ -58,12 +58,10 @@ pub(super) fn pick_project_animation(
         return;
     }
     let source = super::super::animation::checked_clip_path(&root, &pick.asset_path);
-    let role = context.active_tab_id().zip(context.candidate()).and_then(|(tab, candidate)| {
-        let session = current_session(&state, candidate);
-        let model = session.and_then(|session| session.result.as_deref())
-            .or_else(|| (candidate.entry == Entry::Skinned).then_some(candidate.path))?;
-        Some(PreviewRigAnimation {
-            model_path: model.to_owned(),
+    let role = context.active_tab_id().zip(context.candidate())
+        .filter(|(_, candidate)| candidate.entry == Entry::Skinned)
+        .map(|(tab, candidate)| PreviewRigAnimation {
+            model_path: candidate.path.to_owned(),
             animation_path: pick.asset_path.clone(),
             clip_index: pick.clip_index,
             host_path: candidate.path.to_owned(),
@@ -72,8 +70,7 @@ pub(super) fn pick_project_animation(
             asset_root: root.clone(),
             // 目录索引可能刚采用同路径的新文件，不能沿用旧的只读动画文档。
             recheck_source: true,
-        })
-    });
+        });
     if pick.target.is_some() && role.is_none() { return; }
     let (mut sidebar, layout, mut editor, mut media, mut workspaces) = contexts.p1();
     let source = match source {
@@ -126,7 +123,7 @@ pub(super) fn actions(
     browser: Option<Res<ProjectBrowserState>>,
     manager: Option<Res<FileManagerState>>,
     mut pickers: Option<ResMut<Messages<OpenAnimationPicker>>>,
-    preview: Res<super::super::AssetPreviewState>,
+    preview: Res<AssetPreviewState>,
 ) {
     let Some(action) = buttons
         .iter()
@@ -150,7 +147,7 @@ pub(super) fn actions(
     }
     let central = context.central();
     let session = current_session(&state, source);
-    let has_motion = has_project_motion(source, session);
+    let has_motion = source.entry == Entry::Skinned;
     let motion_page = central && has_motion;
     let motion_shown = motion_page && context.motion_properties_shown();
     if action == RigAction::ChooseProjectMotion || (action == RigAction::Launch && has_motion) {
@@ -296,12 +293,12 @@ pub(super) fn sync_sidebar(
     mut motion_host: Query<(Entity, &mut Node), With<RigMotionHost>>,
     panels: Query<(Entity, &ChildOf), With<RigPanel>>,
 ) {
-    let (available, motion, owns_properties) = {
+    let (available, motion, owns_properties, receipt) = {
         let context = contexts.p0();
         let source = context.central().then(|| context.candidate()).flatten();
         let session = source.and_then(|source| current_session(&state, source));
-        let motion = source.is_some_and(|source| has_project_motion(source, session));
-        (session.is_some() && !motion, motion, context.owns_properties())
+        let motion = source.is_some_and(|source| source.entry == Entry::Skinned);
+        (session.is_some() && !motion, motion, context.owns_properties(), motion && session.is_some())
     };
     if let (Ok((host, mut node)), Ok(tool), Ok((entity, parent))) =
         (motion_host.single_mut(), tool_host.single(), panels.single())
@@ -310,6 +307,9 @@ pub(super) fn sync_sidebar(
         if node.display != display {
             node.display = display;
         }
+        // 发布回执与警告独占整行，避免旁边的权重按钮把说明挤成窄列并拉高按钮。
+        let width = if receipt { percent(100) } else { Val::Auto };
+        if node.width != width { node.width = width; }
         let wanted = if motion { host } else { tool };
         if parent.parent() != wanted {
             // 生成成功后将文件回执和动作入口移入当前模型的属性页。
@@ -333,10 +333,6 @@ pub(super) fn sync_sidebar(
             sidebar.right = sidebar.left.work_page();
         }
     }
-}
-
-fn has_project_motion(source: Candidate<'_>, session: Option<&Session>) -> bool {
-    source.entry == Entry::Skinned || session.is_some_and(|session| session.result.is_some())
 }
 
 fn current_session<'a>(state: &'a RiggingState, source: Candidate<'_>) -> Option<&'a Session> {
@@ -378,14 +374,38 @@ fn inspect(state: &mut RiggingState, source: Candidate<'_>, operations: RiggingO
     }));
 }
 
+/// 生成结果使用独立标签。新标签继承校正时的取景，已打开过的结果保留自己的视角。
+fn open_generated_model(
+    media: &mut AssetPreviewWorkspace,
+    workspace: &mut VegetationPresetEditorState,
+    path: &str,
+    preview: &AssetPreviewState,
+    navigation: &AssetPreviewNavigation,
+) -> Result<(), String> {
+    let previous = media.next_tab;
+    workspace::expand(media, workspace, path, preview, navigation)?;
+    if media.next_tab != previous && let Some(entry) = &mut media.expanded {
+        entry.remember(navigation);
+    }
+    Ok(())
+}
+
 pub(super) fn poll(
-    context: Context,
+    mut contexts: ParamSet<(Context, (
+        ResMut<AssetPreviewWorkspace>,
+        ResMut<VegetationPresetEditorState>,
+        ResMut<SceneEditorState>,
+        ResMut<SceneEditorSidebarState>,
+    ))>,
+    preview: Res<AssetPreviewState>,
+    navigation: Res<AssetPreviewNavigation>,
     mut state: ResMut<RiggingState>,
     mut catalog: Option<ResMut<EditorAssetCatalog>>,
 ) {
     if state.work.is_none() {
         return;
     }
+    let context = contexts.p0();
     let source = context.candidate();
     let panel_open = state.panel_open;
     let Some(work) = &mut state.work else {
@@ -472,10 +492,20 @@ pub(super) fn poll(
                 // 原目录刷新不改选中资产；作者已经换目录或发起定位时，保留其最新浏览意图。
                 catalog.requested_revision = catalog.requested_revision.wrapping_add(1);
             }
-            session.result = Some(published.path);
+            session.result = Some(published.path.clone());
             session.warnings = published.warnings;
             session.draft = None;
             session.notice = Notice::Saved { joints, vertices };
+            // 仅从仍在查看的中央原件切到结果，动作、骨架和权重随后共用真实加载的模型。
+            if context.owns_properties() {
+                let (mut media, mut workspace, mut editor, mut sidebar) = contexts.p1();
+                if let Err(error) = open_generated_model(&mut media, &mut workspace, &published.path, &preview, &navigation) {
+                    editor.status = format!("{} · {error}", published.path);
+                    return;
+                }
+                editor.selected_asset = Some(published.path);
+                sidebar.reveal_asset_properties();
+            }
         }
         Completion::Inspection(Err(error))
         | Completion::Binding(Err(error))
@@ -519,8 +549,8 @@ pub(super) fn present(
     let locale = locale.as_deref().copied().unwrap_or_default();
     let candidate = context.candidate();
     let session = candidate.and_then(|source| current_session(&state, source));
-    let motion_page = context.central() && candidate.is_some_and(|source| has_project_motion(source, session));
-    let has_motion = candidate.is_some_and(|source| has_project_motion(source, session));
+    let has_motion = candidate.is_some_and(|source| source.entry == Entry::Skinned);
+    let motion_page = context.central() && has_motion;
     let busy = state.work.is_some();
     for (mut node, action, panel, marker_tools, heading, background) in &mut nodes {
         let show = if panel {
@@ -554,7 +584,6 @@ pub(super) fn present(
                             Notice::Failed
                                 | Notice::NoReference
                                 | Notice::Cancelled
-                                | Notice::Saved { .. }
                         )
                 }
                 Some(RigAction::ResetMarks) => !busy && session.draft.is_some(),
@@ -679,4 +708,31 @@ fn notice(locale: EditorLocale, session: &Session) -> String {
         }
     };
     locale.text(key).to_owned()
+}
+
+#[test]
+fn generated_model_preserves_the_original_tab_and_view() {
+    let mut media = AssetPreviewWorkspace::default();
+    let mut workspace = VegetationPresetEditorState::default();
+    let mut preview = AssetPreviewState::default();
+    let mut navigation = AssetPreviewNavigation::default();
+    preview.selected_path = Some("source.glb".into());
+    workspace::expand(&mut media, &mut workspace, "source.glb", &preview, &navigation).unwrap();
+    let original = media.expanded.as_ref().unwrap().id;
+    media.central_active = true;
+    media.restore_view = false;
+    navigation.view.extent = 5.0;
+    navigation.framed = true;
+    open_generated_model(&mut media, &mut workspace, "result.glb", &preview, &navigation).unwrap();
+    let generated = media.expanded.as_ref().unwrap();
+    assert_eq!(generated.path, "result.glb");
+    assert_ne!(generated.id, original);
+    assert_eq!(generated.view, navigation.view);
+    assert!(generated.framed && media.restore_view);
+    assert_eq!(media.parked.len(), 1);
+    let source = &media.parked[0];
+    assert_eq!(source.id, original);
+    assert_eq!(source.path, "source.glb");
+    assert_eq!(source.view, navigation.view);
+    assert_eq!(source.return_tab, generated.return_tab);
 }

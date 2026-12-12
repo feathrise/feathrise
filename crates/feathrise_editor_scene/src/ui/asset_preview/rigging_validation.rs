@@ -7,7 +7,7 @@ use crate::{
     types::EditorAction,
     ui::{
         asset_preview::{
-            OpenAssetPreview,
+            OpenAssetPreview, PickProjectAnimationClip,
             AssetPreviewNavigation,
             AssetPreviewState,
             AssetPreviewWorkspace,
@@ -15,7 +15,7 @@ use crate::{
             animation::{
                 properties_panel_visible, rig_animation_diagnostic, rig_animation_identity,
                 rig_animation_probe, timeline_dock_probe,
-                workflow_validation::{animation_probe, timeline_ruler},
+                workflow_validation::{animation_document_probe, animation_probe, timeline_ruler},
             },
             components::AssetPreviewWorkspaceAction,
             gltf_tree,
@@ -143,6 +143,7 @@ enum Phase {
     StandaloneProject,
     StandaloneSelect,
     StandaloneOpen,
+    StandaloneClip,
     StandaloneTimeline,
     Verify,
 }
@@ -372,7 +373,7 @@ fn drive(world: &mut World) {
                 | Phase::FastAwayDivider | Phase::FastBatchDivider | Phase::FastVerifyDivider | Phase::FastSettledDivider
                 | Phase::ExpandedTimelineImage | Phase::MotionImage
                 | Phase::SeekPlayingRuler | Phase::VerifyPlayingRuler | Phase::StandaloneProject
-                | Phase::StandaloneSelect | Phase::StandaloneOpen | Phase::StandaloneTimeline
+                | Phase::StandaloneSelect | Phase::StandaloneOpen | Phase::StandaloneClip | Phase::StandaloneTimeline
         );
         let result = if run.started.elapsed() > Duration::from_secs(250)
             || short_phase && run.phase_started.elapsed() > Duration::from_secs(40)
@@ -427,10 +428,10 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
     else {
         return Ok(None);
     };
-    let model = if run.reopen { OUTPUT } else { SOURCE };
+    let input = if run.reopen { OUTPUT } else { SOURCE };
     let action = if run.second_motion { WALK } else { IDLE };
     if !run.standalone_open_requested
-        && let Some(before) = run.tabs && active_model_tab(world, model) != Some(before)
+        && let Some(before) = run.tabs && active_model_tab(world, OUTPUT) != Some(before)
     {
         return Err("预览动作期间，活动模型标签、标签数量或分配序号发生变化".into());
     }
@@ -455,16 +456,16 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                         &mut catalog,
                         &mut editor,
                         &mut world.resource_mut::<SceneEditorSidebarState>(),
-                        model,
+                        input,
                     )
                 })
             })?;
             Phase::Selected
         }
         Phase::Selected
-            if world.resource::<SceneEditorState>().selected_asset.as_deref() == Some(model) =>
+            if world.resource::<SceneEditorState>().selected_asset.as_deref() == Some(input) =>
         {
-            world.write_message(OpenAssetPreview { path: model.into() });
+            world.write_message(OpenAssetPreview { path: input.into() });
             if run.reopen { Phase::BrowseOtherFile } else { Phase::NavigateScene }
         }
         Phase::NavigateScene if click_matching(world, run, window, |tab: &SceneEditorSidebarTabButton| {
@@ -602,7 +603,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Ok(None);
             }
             run.gltf_tree_verified = true;
-            world.write_message(OpenAssetPreview { path: model.into() });
+            world.write_message(OpenAssetPreview { path: SOURCE.into() });
             Phase::Launch
         }
         Phase::BrowseOtherFile if gltf_tree_validation(world).is_some()
@@ -617,7 +618,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             {
                 return Ok(None);
             }
-            if world.resource::<AssetPreviewState>().selected_path.as_deref() != Some(model)
+            if world.resource::<AssetPreviewState>().selected_path.as_deref() != Some(OUTPUT)
                 || properties_panel_visible(world)
             {
                 return Err("选择工程里的其他文件改变了中央 GLB 或串入动作面板".into());
@@ -637,7 +638,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             Phase::OpenMotionPicker
         }
         Phase::OpenMotionPicker => {
-            if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(model)
+            if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(OUTPUT)
                 || world.resource::<SceneEditorSidebarState>().right != EditorRightSidebarTab::Assets
                 || (run.reopen && !glb_file_info_collapsed(world))
                 || !click(world, run, window, RigAction::ChooseProjectMotion)
@@ -668,7 +669,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         }
         Phase::Inspect | Phase::InspectBlender => {
             let status = world.resource::<RiggingState>().validation_status();
-            if !status.open || status.busy || status.source != Some(model) {
+            if !status.open || status.busy || status.source != Some(SOURCE) {
                 return Ok(None);
             }
             if matches!(phase, Phase::Inspect) && !status.native {
@@ -904,6 +905,10 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         Phase::Published
             if world.resource::<RiggingState>().validation_status().output == Some(OUTPUT) =>
         {
+            if !world.resource::<AssetPreviewWorkspace>().parked.iter().any(|tab| tab.path == SOURCE) {
+                return Err("生成结果没有保留未绑骨的原模型标签".into());
+            }
+            run.tabs = Some(active_model_tab(world, OUTPUT).ok_or("生成结果没有在中央打开")?);
             Phase::OpenMotionPicker
         }
         Phase::PickIdle => {
@@ -924,12 +929,12 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             Phase::ConfirmMotion
         }
         Phase::ConfirmMotion => {
-            if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(model)
+            if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(OUTPUT)
                 || world.resource::<SceneEditorSidebarState>().right != EditorRightSidebarTab::Assets
             {
                 return Err("动画选择窗口在确认前改变了模型属性".into());
             }
-            let Some(tabs) = active_model_tab(world, model) else { return Ok(None) };
+            let Some(tabs) = active_model_tab(world, OUTPUT) else { return Ok(None) };
             let button = run.click.map(|(entity, _)| entity)
                 .or_else(|| animation_picker_button(world, &run.assets, action, AnimationPickerStep::Confirm));
             if !click_entity(world, run, window, button) {
@@ -943,7 +948,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             if !properties_panel_visible(world) || timeline_dock_probe(world).is_none() {
                 return Ok(None);
             }
-            let Some(evidence) = observe_motion(world, run, model, action)? else {
+            let Some(evidence) = observe_motion(world, run, action)? else {
                 return Ok(None);
             };
             if run.reopen && !run.second_motion {
@@ -969,7 +974,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             }
             if !run.playing_other_file_verified {
                 // 两份姿态都在另一文件属性可见后采集，避免把点击前已播放的帧当成持续播放。
-                let Some(evidence) = observe_motion(world, run, model, IDLE)? else { return Ok(None) };
+                let Some(evidence) = observe_motion(world, run, IDLE)? else { return Ok(None) };
                 run.first_motion.as_mut().ok_or("缺少重开后的待机证据")?["while_other_file_visible"] = evidence;
                 run.playing_other_file_verified = true;
             }
@@ -988,7 +993,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             Phase::PlayingModelRestored
         }
         Phase::PlayingModelRestored => {
-            if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(model)
+            if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(OUTPUT)
                 || !properties_panel_visible(world) || !glb_file_info_collapsed(world)
                 || timeline_dock_probe(world).is_none() || rig_animation_probe(world).is_none()
             {
@@ -1145,7 +1150,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             let region = if run.capture.is_none() {
                 if rig_animation_probe(world).is_none() || !properties_panel_visible(world)
                     || timeline_dock_probe(world).is_none()
-                    || world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(model)
+                    || world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(OUTPUT)
                 {
                     return Ok(None);
                 }
@@ -1194,6 +1199,22 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             // 同标签播放证据已经收齐。显式进入原动作文件的作者模式，复用正式打开入口。
             world.write_message(OpenAssetPreview { path: WALK.into() });
             run.standalone_open_requested = true;
+            Phase::StandaloneClip
+        }
+        Phase::StandaloneClip => {
+            let source = world.resource::<DocumentState>().asset_root().join(WALK);
+            if active_model_tab(world, WALK).is_none() || animation_document_probe(world, &source, None)?.is_none() {
+                return Ok(None);
+            }
+            // 独立打开默认收起时间轴。通过普通文件栏的选片请求显式打开第一个片段。
+            if !world.resource::<SceneEditorSidebarState>().assets_browser_visible() {
+                click_matching(world, run, window, |tab: &SceneEditorSidebarTabButton| {
+                    tab.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::Assets)
+                });
+                return Ok(None);
+            }
+            if !world.get::<Window>(window).is_some_and(|window| window.focused) { return Ok(None); }
+            world.write_message(PickProjectAnimationClip { asset_path: WALK.into(), clip_index: 0, target: None });
             Phase::StandaloneTimeline
         }
         Phase::StandaloneTimeline => {
@@ -1433,9 +1454,9 @@ fn active_model_tab(world: &World, path: &str) -> Option<TabWitness> {
 }
 
 /// 核对外部动作身份和已显示角色关节。等待新动作采用时，允许画布先保留上一完整帧。
-fn observe_motion(world: &World, run: &mut Run, host: &str, action: &str) -> Result<Option<Value>, String> {
+fn observe_motion(world: &World, run: &mut Run, action: &str) -> Result<Option<Value>, String> {
     let Some((tab, active_file, target, source, clip)) = rig_animation_identity(world) else { return Ok(None) };
-    if run.tabs.is_none_or(|witness| witness.active != tab) || active_file != host || target != OUTPUT {
+    if run.tabs.is_none_or(|witness| witness.active != tab) || active_file != OUTPUT || target != OUTPUT {
         return Err("工程动作预览的承载标签或目标模型身份不符".into());
     }
     if source != action || clip != 0 {
@@ -1460,7 +1481,7 @@ fn observe_motion(world: &World, run: &mut Run, host: &str, action: &str) -> Res
     }
     run.sample = None;
     Ok(Some(json!({
-        "model_tab_id": tab, "host_file": host, "target_model": target,
+        "model_tab_id": tab, "host_file": active_file, "target_model": target,
         "animation": action, "clip": probe.clip_name, "clip_index": clip, "time": probe.time,
         "changed_joints": changed, "bound_joints": probe.joints.len(),
         "visible_model_root": format!("{:?}", probe.root),
