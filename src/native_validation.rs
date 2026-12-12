@@ -40,6 +40,8 @@ pub(crate) const CLOSE_SCENE_MANIFEST_PATH: &str = "scenes/M1-SAMPLE/scene.scene
 pub(crate) const SCENE_BEFORE_CLOSE_FILENAME: &str = "map-before-close.json";
 const SCENE_TREE_STARTUP: &str = "FEATHRISE_SCENE_TREE_STARTUP_VALIDATION";
 const SCENE_TREE_REOPEN: &str = "FEATHRISE_SCENE_TREE_REOPEN_VALIDATION";
+const SCENE_MESH_STRESS: &str = "FEATHRISE_SCENE_MESH_STRESS";
+const STRESS_INSTANCES: usize = 100;
 pub(crate) const SCENE_MESH_DENSE_SOURCE: &str = "FEATHRISE_SCENE_MESH_DENSE_SOURCE";
 #[cfg(windows)]
 const SCENE_MESH_RELOAD_VALIDATION: &str = "FEATHRISE_SCENE_MESH_RELOAD_VALIDATION";
@@ -57,6 +59,10 @@ fn is_scene_tree_glb_mode(mode: &str) -> bool {
 
 fn uses_scene_tree_fixture() -> bool {
     scene_tree_validation_mode().is_some()
+}
+
+pub(crate) fn scene_mesh_stress(mode: &str) -> bool {
+    mode == "mesh" && std::env::var(SCENE_MESH_STRESS).as_deref() == Ok("1")
 }
 
 pub(crate) fn expects_saved_scene_reopened() -> bool {
@@ -485,6 +491,7 @@ fn author_window_command(root: &Path, target: &Path, output: &Path, startup_only
         command.env_remove(name);
     }
     if startup_only {
+        command.env_remove(SCENE_MESH_STRESS);
         // 首次打开专项不继承外层其他验收计划，作者偏好与插件另由同一隔离入口设置。
         for (key, _) in std::env::vars_os() {
             let name = key.to_string_lossy();
@@ -1359,16 +1366,22 @@ fn run_scene_tree_glb(
     Ok(())
 }
 
-/// 只将明确开启的单图元热重载专项交给独占窗口，其他场景树验收不继承该开关。
+/// 旧单图元专项仍要求逐帧连续，recover 专项允许短暂滞后并核对最终恢复。
 #[cfg(windows)]
-fn scene_mesh_reload_requested(mode: &str, requested: Option<&str>) -> bool {
-    mode == "mesh-single" && requested == Some("1")
+fn scene_mesh_reload_mode(mode: &str, requested: Option<&str>) -> Option<&'static str> {
+    match (mode, requested) {
+        ("mesh-single", Some("1")) => Some("1"),
+        ("mesh" | "mesh-single", Some("recover")) => Some("recover"),
+        _ => None,
+    }
 }
 
 #[cfg(windows)]
 fn configure_scene_mesh_reload(command: &mut Command, mode: &str, requested: Option<&str>) {
     command.env_remove(SCENE_MESH_RELOAD_VALIDATION);
-    if scene_mesh_reload_requested(mode, requested) { command.env(SCENE_MESH_RELOAD_VALIDATION, "1"); }
+    if let Some(value) = scene_mesh_reload_mode(mode, requested) {
+        command.env(SCENE_MESH_RELOAD_VALIDATION, value);
+    }
 }
 
 #[cfg(windows)]
@@ -1377,6 +1390,7 @@ fn save_scene_tree(root: &Path, target: &Path, output: &Path, control: &BuildCon
     command.env("NEW_EDITOR_NATIVE_SMOKE_SAVE", "1")
         .env("FEATHRISE_SCENE_TREE_VALIDATION", "1")
         .env(SCENE_TREE_STARTUP, mode);
+    if scene_mesh_stress(mode) { command.env(SCENE_MESH_STRESS, "1"); }
     if mode == "mesh-dense" { configure_dense_mesh(&mut command, root, None)?; }
     if mode == "mesh-blender" {
         // 只在本轮启动器需要时转交真实程序、驱动和随包脚本的来源。
@@ -1415,7 +1429,10 @@ fn save_scene_tree(root: &Path, target: &Path, output: &Path, control: &BuildCon
 fn reopen_tree(root: &Path, target: &Path, output: &Path, control: &BuildControl, mode: Option<&str>) -> Result<Value, String> {
     let mut command = author_window_command(root, target, output, true)?;
     command.env(SCENE_TREE_REOPEN, "1");
-    if let Some(mode) = mode { command.env(SCENE_TREE_STARTUP, mode); }
+    if let Some(mode) = mode {
+        command.env(SCENE_TREE_STARTUP, mode);
+        if scene_mesh_stress(mode) { command.env(SCENE_MESH_STRESS, "1"); }
+    }
     run_author_window(&command, control, root, output).map(|(_, observed)| observed)
 }
 
@@ -1995,12 +2012,16 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn scene_reload_flag_only_reaches_an_explicit_single_mesh_validation() {
+    fn scene_reload_flag_only_reaches_the_requested_mesh_validation() {
         for (mode, requested, expected) in [
             ("mesh-single", Some("1"), Some("1")),
             ("mesh-single", Some("0"), None),
             ("mesh-single", None, None),
             ("mesh", Some("1"), None),
+            ("mesh", Some("recover"), Some("recover")),
+            ("mesh-single", Some("recover"), Some("recover")),
+            ("main-mesh", Some("recover"), None),
+            ("mesh-dense", Some("recover"), None),
             ("main-mesh", Some("1"), None),
             ("follow", Some("1"), None),
         ] {
@@ -2009,7 +2030,7 @@ mod tests {
             let value = command.get_envs().find(|(name, _)| *name == SCENE_MESH_RELOAD_VALIDATION)
                 .expect("开关必须显式设置或清除").1.and_then(|value| value.to_str());
             assert_eq!(value, expected, "{mode} / {requested:?}");
-            assert_eq!(scene_mesh_reload_requested(mode, requested), expected.is_some());
+            assert_eq!(scene_mesh_reload_mode(mode, requested), expected);
         }
     }
 

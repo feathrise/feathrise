@@ -137,19 +137,20 @@ impl InstanceBatch {
                 return Err("所选场景实例已换代".into());
             }
         }
-        if let Some(current) = &mut self.current {
-            if !current.identity.matches(world, &self.path) {
-                return Err("场景实例来源或加载代次已改变".into());
-            }
-            if let Some(captured) = current.scanner.advance(world, budget)? {
-                if captured.root != self.selected_root || captured.entity != self.selected_node {
-                    return Err("所选实例的源节点已变化".into());
-                }
-                let current = self.current.take().expect("当前根仍被扫描器持有");
-                return Ok(Some(LinkedList::from([CapturedInstance { root: current.identity, node: captured }])));
-            }
-            return Ok(None);
+        if self.current.is_none() { self.current = self.capture_root(world)?; }
+        let Some(current) = &mut self.current else { return Ok(None); };
+        if !current.identity.matches(world, &self.path) {
+            return Err("场景实例来源或加载代次已改变".into());
         }
+        let Some(captured) = current.scanner.advance(world, budget)? else { return Ok(None); };
+        if captured.root != self.selected_root || captured.entity != self.selected_node {
+            return Err("所选实例的源节点已变化".into());
+        }
+        let current = self.current.take().expect("当前根仍被扫描器持有");
+        Ok(Some(LinkedList::from([CapturedInstance { root: current.identity, node: captured }])))
+    }
+
+    fn capture_root(&self, world: &World) -> Result<Option<CurrentRoot>, String> {
         let root = self.selected_root;
         let placement = world.get::<ScenePlacementInstance>(root).ok_or("场景实例身份已失效")?;
         if placement.scene_id() != &self.scene || placement.asset_path() != self.path {
@@ -199,9 +200,7 @@ impl InstanceBatch {
         let identity = RootIdentity { entity: root, scene: placement.scene_id().clone(),
             placement: placement.id().to_owned(), author: placement.authoring_version(),
             kind, active: placement.is_active(), pending: placement.is_pending() };
-        if !identity.matches(world, &self.path) { return Err("场景实例来源或版本已变化".into()); }
-        self.current = Some(CurrentRoot { identity, scanner });
-        Ok(None)
+        Ok(Some(CurrentRoot { identity, scanner }))
     }
 }
 

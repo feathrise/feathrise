@@ -120,6 +120,40 @@ pub(super) fn verify_blender_handoff(
     Ok(())
 }
 
+/// 另一个进程回读场景的完整摆放，避免把重复取样或同路径的直接图元算成百件实例。
+fn verify_stress(root: &Path, relative: &str, stress: &Value) -> Result<(), String> {
+    let count = super::STRESS_INSTANCES;
+    let scene = super::fixture::MODEL_SURFACE_SOURCE;
+    let bytes = fs::read(root.join("assets").join(scene)).map_err(|error| error.to_string())?;
+    let placements = feathrise_scene_content::read_scene_placements(&bytes, scene)?;
+    let ids: std::collections::HashSet<_> = placements.placements.iter()
+        .filter(|record| record.asset_path == relative && record.asset_target.is_scene0() && !record.editor.hidden)
+        .map(|record| record.id.as_str()).collect();
+    if ids.len() != count || !ids.contains("sample-model")
+        || !(0..count - 1).all(|index| ids.contains(format!("scene-tree-group-{index}").as_str()))
+    {
+        return Err("百件场景夹具的同源摆放身份不完整".into());
+    }
+    let ms = |key: &str| stress[key].as_f64().unwrap_or(-1.0);
+    if stress["instances"] != count || stress["edit_frames"].as_u64().unwrap_or(0) == 0
+        || ms("edit_ms") <= 0.0 || ms("p50_ms") <= 0.0 || ms("p95_ms") < ms("p50_ms")
+        || ms("max_ms") < ms("p95_ms") || stress["settle_frames"].as_u64().is_none() || ms("settle_ms") < 0.0
+    {
+        return Err(format!("百件场景缺少有效的编辑帧时或同源刷新记录：{stress}"));
+    }
+    Ok(())
+}
+
+fn reload_verified(reload: &Value, mode: &str, instances: usize) -> bool {
+    if reload["instance_nodes_replaced"] != true || reload["draft_and_history_preserved"] != true
+        || reload["source_untouched"] != true { return false; }
+    if mode == "1" { return reload["changed_frames"] == 0; }
+    let (Some(frames), Some(changed), Some(behind)) = (reload["frames"].as_u64(),
+        reload["changed_frames"].as_u64(), reload["instance_frames_behind"].as_u64()) else { return false; };
+    mode == "recover" && reload["recovered_instances"] == instances && frames > 0 && changed <= frames
+        && (changed..=changed.saturating_mul(instances as u64)).contains(&behind)
+}
+
 pub(super) fn verify(
     root: &Path,
     work: &Path,
@@ -132,7 +166,8 @@ pub(super) fn verify(
 ) -> Result<(), String> {
     let main = mode == "main-mesh";
     let relative = if main { super::fixture::MODEL_SURFACE_SOURCE } else { "scene/probe.glb" };
-    let expected_instances = if main { 1 } else { 3 };
+    let stress = super::scene_mesh_stress(mode);
+    let expected_instances = if stress { super::STRESS_INSTANCES } else if main { 1 } else { 3 };
     let proof = &observed["author_save"];
     let mesh = &proof["scene_tree"]["startup"]["native_mesh"];
     let before: Vec<[f32; 3]> =
@@ -161,14 +196,15 @@ pub(super) fn verify(
             "场景源 GLB 的点边面、实时画面或历史证据不完整：{mesh}"
         ));
     }
-    if super::scene_mesh_reload_requested(mode, std::env::var(super::SCENE_MESH_RELOAD_VALIDATION).ok().as_deref()) {
+    if stress { verify_stress(root, relative, &mesh["stress"])?; }
+    let requested = std::env::var(super::SCENE_MESH_RELOAD_VALIDATION).ok();
+    if let Some(reload_mode) = super::scene_mesh_reload_mode(mode, requested.as_deref()) {
         let reload = &mesh["source_reload"];
-        if reload["instance_nodes_replaced"] != true || reload["draft_and_history_preserved"] != true
-            || reload["source_untouched"] != true || reload["changed_frames"] != 0 {
-            return Err(format!("同源实例热重载没有持续保留完整草稿：{reload}"));
+        if !reload_verified(reload, reload_mode, expected_instances) {
+            return Err(format!("同源实例热重载未通过 {reload_mode} 验收：{reload}"));
         }
         let screenshot = read_author_screenshot(&work.join("editor-1/scene-glb-mesh-reload.png"))?;
-        steps.push(json!({"stage":"scene_source_glb_hot_reload","passed":true,
+        steps.push(json!({"stage":"scene_source_glb_hot_reload","passed":true,"mode":reload_mode,
             "screenshot":screenshot,"proof":reload}));
     }
 
@@ -479,6 +515,23 @@ pub(super) fn verify_dense(root: &Path, work: &Path, target: &Path, control: &Bu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reload_recovery_allows_lag_only_if_all_instances_recover_the_unchanged_draft() {
+        let mut reload = json!({"instance_nodes_replaced":true, "draft_and_history_preserved":true,
+            "source_untouched":true, "frames":22, "changed_frames":20, "instance_frames_behind":39,
+            "recovered_instances":3});
+        assert!(reload_verified(&reload, "recover", 3));
+        assert!(!reload_verified(&reload, "1", 3));
+        assert!(!reload_verified(&reload, "recover", 100));
+        reload["instance_frames_behind"] = json!(61);
+        assert!(!reload_verified(&reload, "recover", 3));
+        reload["changed_frames"] = json!(0);
+        reload["instance_frames_behind"] = json!(0);
+        assert!(reload_verified(&reload, "1", 3));
+        reload["draft_and_history_preserved"] = json!(false);
+        assert!(!reload_verified(&reload, "recover", 3));
+    }
 
     #[test]
     fn dense_metrics_read_the_source_vertex_and_index_accessors() {

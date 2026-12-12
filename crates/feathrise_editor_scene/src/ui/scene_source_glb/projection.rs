@@ -55,6 +55,7 @@ struct DisplayedIndex {
     recovery_edits: Option<source_glbs::SourceGlbEdits>,
     recovery_cursor: Option<(String, usize)>,
     recovery_scan: bool,
+    recovery_redo: bool,
 }
 
 /// 同源节点共用一条发现任务；实例根换代或作者版本变化会重启该路径的有界遍历。
@@ -625,7 +626,8 @@ fn forget_displayed(event: On<Remove<SceneDisplayedMesh>>, mut index: ResMut<Dis
             group.owners.is_empty()
         });
         let recover = session.draft.as_ref().is_some_and(|draft|
-            draft.scene_id == marker.entry.object.scene_id && draft.source_glb_edits.version(&key.0).is_some());
+            draft.scene_id == marker.entry.object.scene_id
+                && (draft.source_glb_edits.version(&key.0).is_some() || !session.redo.is_empty()));
         if empty && recover {
             // World 热重载可能同帧撤下所有实例；只保留草稿的重新发现意图，不保留旧节点凭据。
             if let Some(group) = index.groups.get_mut(&key) {
@@ -750,6 +752,11 @@ fn mark_displayed(world: &mut World, job: &Job, primitive: Entity, mesh: Handle<
 fn next_background(world: &mut World) -> Option<SceneNativeEntry> {
     let session = world.get_resource::<crate::authoring::EditorAuthoringSession>()?;
     if session.saving || session.source_glb_busy { return None; }
+    // 整树换代时，先等摆放索引发布和资产事件收口，避免已推进的游标漏掉仍在加载的实例。
+    if session.draft.is_some() && (world.get_resource::<crate::ui::gltf_browser::EditorGltfBrowserState>()
+        .is_none_or(|browser| !browser.placement_index_ready(session.placement_structure_revision))
+        || world.get_resource_ref::<Assets<Mesh>>().is_none_or(|meshes|
+            !world.resource::<MeshAssetVersions>().caught_up(meshes.last_changed()))) { return None; }
     if world.get_resource::<DisplayedIndex>().is_some_and(|index| index.discovery.is_some()) {
         return next_broadcast(world);
     }
@@ -848,67 +855,75 @@ fn retire_discovery(world: &mut World, scan: BroadcastScan) {
     world.resource_mut::<AuthoringRetirement>().push((scan, watch));
 }
 
-fn next_broadcast(world: &mut World) -> Option<SceneNativeEntry> {
+fn begin_broadcast(world: &mut World, index: &mut DisplayedIndex) -> Option<BroadcastScan> {
     use bevy::world_serialization::{WorldInstance, WorldInstanceSpawner};
+    let key = match &index.group_cursor {
+        Some(cursor) => index.groups.range((Excluded(cursor), Unbounded)).next().map(|(key, _)| key.clone())
+            .or_else(|| index.groups.keys().next().cloned()),
+        None => index.groups.keys().next().cloned(),
+    }?;
+    index.group_cursor = Some(key.clone());
+    let group = index.groups.get_mut(&key)?;
+    if !broadcast_source_current(world, group) { return None; }
+    let roots = world.get_resource::<PlacementInstanceIndex>()?;
+    let revision = roots.source_revision(&key.0);
+    if group.revision != revision {
+        group.revision = revision;
+        group.cursor = 0;
+        group.complete = false;
+    }
+    if group.complete { return None; }
+    for _ in 0..16 {
+        let Some(&root) = roots.roots_for_source(&key.0).get(group.cursor) else {
+            group.complete = true;
+            return None;
+        };
+        group.cursor += 1;
+        if root == group.entry.root && displayed_marker(world, &group.entry).is_some() { continue; }
+        let Some(placement) = world.get::<feathrise_scene::ScenePlacementInstance>(root) else { continue; };
+        if !placement.is_active() || placement.scene_id() != &group.entry.object.scene_id
+            || placement.asset_path() != key.0 || !placement.asset_target().is_scene0() { continue; }
+        let Some(instance) = world.get::<WorldInstance>(root) else { continue; };
+        if world.get_resource::<WorldInstanceSpawner>().is_none_or(|spawner| !spawner.instance_is_ready(**instance)) { continue; }
+        let Some(root_revision) = roots.root_revision(root) else { continue; };
+        let scanner = InstanceNodeScan::new(root, group.entry.node, group.primitives);
+        acquire_primitive_watch(world);
+        return Some(BroadcastScan { key, root, root_revision, scanner });
+    }
+    None
+}
+
+fn next_broadcast(world: &mut World) -> Option<SceneNativeEntry> {
     world.resource_mut::<HierarchyWatch>().activate_background(true);
     let result = world.resource_scope(|world, mut index: Mut<DisplayedIndex>| {
-        if let Some(mut scan) = index.discovery.take() {
-            let current = index.groups.get(&scan.key).is_some_and(|group| {
-                broadcast_source_current(world, group) &&
-                world.get_resource::<PlacementInstanceIndex>().is_some_and(|roots|
-                    roots.source_revision(&scan.key.0) == group.revision
-                        && roots.root_revision(scan.root) == Some(scan.root_revision))
-            });
-            if !current { retire_discovery(world, scan); return None; }
-            match scan.scanner.advance(world, NODES_PER_FRAME) {
-                Ok(None) => { index.discovery = Some(scan); return None; }
-                Err(_) => { retire_discovery(world, scan); return None; }
-                Ok(Some(captured)) => {
-                    let root = scan.root;
-                    let key = scan.key.clone();
-                    retire_discovery(world, scan);
-                    let group = index.groups.get(&key)?;
-                    let entry = broadcast_entry(world, group, root, captured.entity, captured.world);
-                    world.resource_mut::<AuthoringRetirement>().push(captured);
-                    return entry;
-                }
+        let mut scan = index.discovery.take().or_else(|| begin_broadcast(world, &mut index))?;
+        let current = index.groups.get(&scan.key).is_some_and(|group| {
+            broadcast_source_current(world, group) &&
+            world.get_resource::<PlacementInstanceIndex>().is_some_and(|roots|
+                roots.source_revision(&scan.key.0) == group.revision
+                    && roots.root_revision(scan.root) == Some(scan.root_revision))
+        });
+        if !current {
+            // 原网格改写可能先于完整重验；该根仍是本轮最后一次领取的对象时归还它。
+            if let Some(group) = index.groups.get_mut(&scan.key) {
+                group.cursor = group.cursor.saturating_sub(1);
             }
-        }
-        let key = match &index.group_cursor {
-            Some(cursor) => index.groups.range((Excluded(cursor), Unbounded)).next().map(|(key, _)| key.clone())
-                .or_else(|| index.groups.keys().next().cloned()),
-            None => index.groups.keys().next().cloned(),
-        }?;
-        index.group_cursor = Some(key.clone());
-        let group = index.groups.get_mut(&key)?;
-        if !broadcast_source_current(world, group) { return None; }
-        let roots = world.get_resource::<PlacementInstanceIndex>()?;
-        let revision = roots.source_revision(&key.0);
-        if group.revision != revision {
-            group.revision = revision;
-            group.cursor = 0;
-            group.complete = false;
-        }
-        if group.complete { return None; }
-        for _ in 0..16 {
-            let Some(&root) = roots.roots_for_source(&key.0).get(group.cursor) else {
-                group.complete = true;
-                return None;
-            };
-            group.cursor += 1;
-            if root == group.entry.root && displayed_marker(world, &group.entry).is_some() { continue; }
-            let Some(placement) = world.get::<feathrise_scene::ScenePlacementInstance>(root) else { continue; };
-            if !placement.is_active() || placement.scene_id() != &group.entry.object.scene_id
-                || placement.asset_path() != key.0 || !placement.asset_target().is_scene0() { continue; }
-            let Some(instance) = world.get::<WorldInstance>(root) else { continue; };
-            if world.get_resource::<WorldInstanceSpawner>().is_none_or(|spawner| !spawner.instance_is_ready(**instance)) { continue; }
-            let Some(root_revision) = roots.root_revision(root) else { continue; };
-            let scanner = InstanceNodeScan::new(root, group.entry.node, group.primitives);
-            acquire_primitive_watch(world);
-            index.discovery = Some(BroadcastScan { key, root, root_revision, scanner });
+            retire_discovery(world, scan);
             return None;
         }
-        None
+        match scan.scanner.advance(world, NODES_PER_FRAME) {
+            Ok(None) => { index.discovery = Some(scan); None }
+            Err(_) => { retire_discovery(world, scan); None }
+            Ok(Some(captured)) => {
+                let root = scan.root;
+                let key = scan.key.clone();
+                retire_discovery(world, scan);
+                let group = index.groups.get(&key)?;
+                let entry = broadcast_entry(world, group, root, captured.entity, captured.world);
+                world.resource_mut::<AuthoringRetirement>().push(captured);
+                entry
+            }
+        }
     });
     world.resource_mut::<HierarchyWatch>().activate_background(false);
     result
@@ -1325,6 +1340,8 @@ fn retire_candidates(world: &mut World, job: &mut Job) -> bool {
 fn restore_owned_candidate<I: Send + Sync + 'static, M: Send + Sync + 'static>(world: &mut World,
     candidates: &mut CandidateSlot<I, M>, surfaces: &NodeSurfaces, node: Entity, primitive: Entity) -> Result<(), String> {
     let Some(visible) = candidates.visible() else { return Ok(()); };
+    // 重载已销毁整棵旧树，直接交给候选回收流程。仍存活的节点继续核对组归属。
+    if world.get_entity(node).is_err() { return Ok(()); }
     if surfaces.originals.len() == 1 && !owns_direct_surface(world, node, surfaces.group, primitive)
         && surfaces.primitive_group(world, primitive).is_none() {
         return Err("原表面或图元已被其他操作接管".into());
@@ -1610,13 +1627,21 @@ fn advance_job(world: &mut World, job: &mut Job) {
         fail_job(world, job, "原图元在交接时已被接管".into());
         return;
     }
-    if let Err(error) = step(world, job) { fail_job(world, job, error); }
+    // 只合并准备完成和来源校验这两个常量开销的过渡。扫描、比较和等待任务每帧仍各至多一次。
+    loop {
+        let preparing = matches!(job.phase, Phase::Prepare(_));
+        let checking = matches!(job.phase, Phase::CheckSource);
+        if let Err(error) = step(world, job) { fail_job(world, job, error); break; }
+        if !(preparing && matches!(job.phase, Phase::CheckSource)
+            || checking && matches!(job.phase, Phase::Scan(_))) { break; }
+    }
 }
 
 /// 无旧节点的恢复意图只随当前场景草稿存活；保存、撤销和场景换代均有界收口。
 fn refresh_recovery_groups(world: &mut World) {
-    let (scene, edits) = world.get_resource::<crate::authoring::EditorAuthoringSession>()
-        .and_then(|session| session.draft.as_ref())
+    let session = world.get_resource::<crate::authoring::EditorAuthoringSession>();
+    let redo = session.is_some_and(|session| !session.redo.is_empty());
+    let (scene, edits) = session.and_then(|session| session.draft.as_ref())
         .map_or((None, None), |draft| (Some(draft.scene_id.clone()), Some(draft.source_glb_edits.clone())));
     world.resource_scope(|world, mut index: Mut<DisplayedIndex>| {
         let same_edits = match (&index.recovery_edits, &edits) {
@@ -1624,8 +1649,9 @@ fn refresh_recovery_groups(world: &mut World) {
             (None, None) => true,
             _ => false,
         };
-        if index.recovery_scene != scene || !same_edits {
+        if index.recovery_scene != scene || !same_edits || index.recovery_redo != redo {
             index.recovery_scene = scene.clone();
+            index.recovery_redo = redo;
             if let Some(old) = std::mem::replace(&mut index.recovery_edits, edits.clone()) {
                 world.resource_mut::<AuthoringRetirement>().push(old);
             }
@@ -1645,6 +1671,12 @@ fn refresh_recovery_groups(world: &mut World) {
             let current = scene.as_ref().filter(|scene| **scene == group.entry.object.scene_id)
                 .and_then(|_| edits.as_ref()).and_then(|edits| edits.version(&key.0).map(|version| (edits, version)));
             let Some((edits, version)) = current else {
+                // 所有旧节点已消失而用户恰好撤销到磁盘版。保留地址供重做发现，不留旧几何。
+                if redo && scene.as_ref() == Some(&group.entry.object.scene_id) {
+                    let old = std::mem::take(&mut group.entry.edits);
+                    world.resource_mut::<AuthoringRetirement>().push(old);
+                    continue;
+                }
                 if let Some(group) = index.groups.remove(&key) { world.resource_mut::<AuthoringRetirement>().push(group); }
                 continue;
             };
@@ -1931,11 +1963,8 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
             if !current.instance.node.matches(world, job.entry.node) {
                 return Err("场景源节点的姿态或层级在比较期间变化".into());
             }
-            let Some((&index, primitive)) = current.instance.node.primitives.range(current.next_primitive..).next() else {
-                let done = comparison.current.take().unwrap();
-                comparison.complete.push_back(ProvenNode { instance: done.instance, versions: done.versions });
-                return Ok(());
-            };
+            let (&index, primitive) = current.instance.node.primitives.range(current.next_primitive..).next()
+                .ok_or("场景网格缺少待比较的图元")?;
             if !primitive.matches(world, current.instance.node.entity) {
                 return Err("场景图元、材质或姿态在比较期间变化".into());
             }
@@ -1989,6 +2018,13 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
                 current.proof = None;
                 current.pending_mesh = None;
                 current.next_primitive = index + 1;
+                if current.versions.len() == current.instance.node.primitives.len() {
+                    let done = comparison.current.take().unwrap();
+                    comparison.complete.push_back(ProvenNode { instance: done.instance, versions: done.versions });
+                    if comparison.pending.is_empty() {
+                        job.phase = Phase::Compared(std::mem::take(&mut comparison.complete));
+                    }
+                }
             }
         }
         Phase::CompareSource => unreachable!("来源比较已在任务入口推进"),
@@ -2462,5 +2498,17 @@ mod tests {
         world.entity_mut(group).insert(ChildOf(other));
         assert!(restore_owned_candidate(world, &mut candidates, &surfaces, node, source).is_err());
         assert_eq!(world.get::<ChildOf>(group).map(ChildOf::parent), Some(other));
+
+        // 真正移除旧树后，已不存在的表面不能永久阻止后续候选退休。
+        world.entity_mut(group).insert(ChildOf(node));
+        world.despawn(node);
+        assert!(world.get_entity(group).is_err());
+        world.init_resource::<AuthoringRetirement>();
+        world.init_resource::<MeshAssetVersions>();
+        restore_owned_candidate(world, &mut candidates, &surfaces, node, source).unwrap();
+        assert!(candidates.retire_step(world, 1).unwrap());
+        assert!(candidates.retire_visible());
+        assert!(candidates.retire_step(world, 1).unwrap());
+        assert!(!candidates.retiring() && candidates.visible().is_none());
     }
 }

@@ -386,8 +386,11 @@ pub fn current_author_snapshot(world: &World) -> Option<serde_json::Value> {
     }
     let session = world.get_resource::<EditorAuthoringSession>()?;
     let draft = session.draft.as_ref()?;
+    let large_fixture = blender_mesh::enabled();
+    #[cfg(feature = "validation")]
+    let large_fixture = large_fixture || scene_tree::mesh_stress();
     if draft.scene_id.as_str() != "M1-SAMPLE"
-        || (!blender_mesh::enabled() && draft.placements.placements.len() > 16)
+        || (!large_fixture && draft.placements.placements.len() > 16)
         || draft
             .manifest
             .terrains
@@ -537,6 +540,9 @@ fn drive(world: &mut World) {
         } // 原Input已消费上一帧单次释放脉冲，不能在后续Changed中重复保存。
         if matches!(fixture.phase, Phase::Idle | Phase::Complete | Phase::Failed) { return; }
         let budget = if super::author_workflow_validation::enabled() { 600 } else { 180 };
+        // 百件专项包含所有摆放的编辑同步与强制重载两轮等待。
+        #[cfg(feature = "validation")]
+        let budget = if scene_tree::mesh_stress() { 600 } else { budget };
         if fixture.started_at.elapsed() > Duration::from_secs(budget) {
             let phase = fixture.phase;
             #[cfg(feature = "validation")]

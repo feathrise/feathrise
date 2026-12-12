@@ -218,6 +218,20 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
         assert!(!broadcast_source_current(app.world(), &app.world().resource::<DisplayedIndex>().groups[&key]));
         assert!(!refresh_display_entry(app.world_mut(), &mut pending));
     }
+    // 最后一根刚被领取就撤销，不能因为发现任务失效跳过这个摆放。
+    install_hierarchy_watch_for_tests(app.world_mut());
+    acquire_primitive_watch(app.world_mut());
+    {
+        let mut index = app.world_mut().resource_mut::<DisplayedIndex>();
+        index.groups.get_mut(&key).unwrap().cursor = roots.len();
+        index.discovery = Some(BroadcastScan { key: key.clone(), root: roots[1], root_revision: 1,
+            scanner: InstanceNodeScan::new(roots[1], 2, 1) });
+    }
+    assert!(next_broadcast(app.world_mut()).is_none());
+    let index = app.world().resource::<DisplayedIndex>();
+    assert!(index.discovery.is_none());
+    assert_eq!(index.groups[&key].cursor, roots.len() - 1);
+    assert_eq!(app.world().resource::<PrimitiveWatchOwners>().users, 0);
     set_edits(app.world_mut(), draft.clone());
     assert!(refresh_display_entry(app.world_mut(), &mut pending));
     drop((pending, with_other));
@@ -236,6 +250,20 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
         .source_glb_edits.verify_current(&draft).is_ok());
     assert_eq!(std::fs::read(&path).unwrap(), original);
     assert!(app.world().resource::<MeshAssetVersions>().pair(source.id(), source.id()).is_none());
+    // 整树已换代，首个新标记还未建立时撤销到基线，再重做仍能重新发现同源摆放。
+    app.world_mut().resource_mut::<EditorAuthoringSession>().redo.push(
+        crate::authoring::EditorCommand::SourceGlbsChanged {
+            before: before.clone(), after: draft.clone(), bytes: 0, coupled: None, weight_origin: None,
+        });
+    set_edits(app.world_mut(), before);
+    refresh_recovery_groups(app.world_mut());
+    let dormant = &app.world().resource::<DisplayedIndex>().groups[&key];
+    assert!(!broadcast_source_current(app.world(), dormant));
+    assert!(dormant.entry.edits.version(&relative).is_none());
+    app.world_mut().resource_mut::<EditorAuthoringSession>().redo.clear();
+    set_edits(app.world_mut(), draft);
+    refresh_recovery_groups(app.world_mut());
+    assert!(broadcast_source_current(app.world(), &app.world().resource::<DisplayedIndex>().groups[&key]));
     // 会话真正关闭后分预算释放空组；不依赖后续再次移除节点。
     app.world_mut().resource_mut::<EditorAuthoringSession>().draft = None;
     refresh_recovery_groups(app.world_mut());

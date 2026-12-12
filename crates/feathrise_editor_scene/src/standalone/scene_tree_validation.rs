@@ -35,6 +35,9 @@ use std::{fs, path::{Path, PathBuf}};
 mod air_wall;
 #[path = "scene_tree_validation/native_mesh.rs"]
 mod native_mesh;
+#[path = "scene_mesh_instances.rs"]
+mod mesh_instances;
+pub(super) use mesh_instances::stress as mesh_stress;
 #[path = "scene_tree_validation/blender_handoff.rs"]
 mod blender_handoff;
 #[path = "scene_tree_validation/native_mesh_dense.rs"]
@@ -251,7 +254,7 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
     }
     preflight(paths.project_root(), &scene).ok()?;
     if blender_handoff_only() { return blender_handoff::reopened(world); }
-    if native_mesh_only() { return native_mesh::reopened(world); }
+    if native_mesh_only() { return mesh_instances::reopened(world); }
     if air_wall_only() { return Some(json!({"air_walls": air_wall::walls(world)?})); }
     if environment::enabled() {
         return Some(json!({"reopened_environment": environment::reopened(world, &scene)?}));
@@ -358,7 +361,7 @@ pub(super) fn advance(
             return Ok(proof.map(|proof| json!({"startup":{"follow":proof}})));
         }
         Step::NativeMesh(mut current) => {
-            let proof = native_mesh::advance(world, &mut current)?;
+            let proof = mesh_instances::advance(world, &mut current)?;
             *revision = world.resource::<EditorAuthoringSession>().revision;
             *step = Step::NativeMesh(current);
             return Ok(proof);

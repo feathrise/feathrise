@@ -344,7 +344,9 @@ pub(super) fn read_sample_placements(assets: &Path) -> Result<feathrise_scene_co
 
 /// 两个同源 GLB 分开放置，原树的组定位必须取到成员之间的范围中心。
 fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(), String> {
-    let follow = std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("follow");
+    let mode = super::scene_tree_validation_mode();
+    let follow = mode.as_deref() == Some("follow");
+    let stress = source_coordinates && mode.as_deref().is_some_and(super::scene_mesh_stress);
     let mut placements = read_sample_placements(assets)?;
     let source = placements.placements.iter_mut().find(|record| record.id == "sample-model")
         .ok_or("场景树夹具缺少样例 GLB")?;
@@ -364,14 +366,22 @@ fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(),
     }
     let source = source.clone();
     // 跟随专项在同一子文件夹保留两个不同位置的成员，后续真实测试范围选取和整笔移动。
-    for (index, x) in [24.0, 36.0, 48.0].into_iter().take(if follow { 3 } else { 2 }).enumerate() {
+    let members = if stress { super::STRESS_INSTANCES - 1 } else if follow { 3 } else { 2 };
+    for index in 0..members {
         let mut member = source.clone();
         member.id = format!("scene-tree-group-{index}");
-        member.translation = [x, 2.0, 12.0];
+        // 压力夹具保留原来的切换目标和分组。其余摆放在样例地图负 Z 一侧铺开，不遮挡拾取。
+        let extra = stress && index >= 2;
+        member.translation = if extra {
+            let cell = index - 2;
+            [-30.0 + 9.0 * (cell % 7) as f32, 2.0, -30.0 + 2.0 * (cell / 7) as f32]
+        } else {
+            [24.0 + 12.0 * index as f32, 2.0, 12.0]
+        };
         member.height_mode = feathrise_scene_content::ScenePlacementHeightMode::FixedHeight;
         member.building_preset_id = None; // 本组使用普通 GLB，无需示例建筑的五点地基。
         let editor = std::sync::Arc::make_mut(&mut member.editor);
-        editor.group = if follow && index != 1 { "定位子文件夹" } else { "验收组" }.into();
+        editor.group = if extra { "验收组压力摆放" } else if follow && index != 1 { "定位子文件夹" } else { "验收组" }.into();
         if follow { editor.name = format!("验收定位对象 {index}"); }
         placements.placements.push(member);
     }

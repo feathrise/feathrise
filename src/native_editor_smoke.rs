@@ -590,9 +590,11 @@ fn emit_original_f12(world: &mut World, state: bevy::input::ButtonState) {
     }
 }
 
-/// 只有显式六域作者验收扩大有限等待预算；常规启动和后台构建预算保持原合同。
+/// 百件场景需等编辑与重载两轮分帧刷新，外层窗口须容纳作者验收的 600 秒预算。
 fn author_budget(plan: &SmokePlan, ordinary: u64) -> u64 {
-    if !plan.animation_only && feathrise_editor_scene::standalone::validation_fixture::author_tools_enabled() {
+    let stress = plan.save_fixture && crate::native_validation::scene_tree_validation_mode()
+        .as_deref().is_some_and(crate::native_validation::scene_mesh_stress);
+    if !plan.animation_only && (stress || feathrise_editor_scene::standalone::validation_fixture::author_tools_enabled()) {
         720
     } else {
         ordinary
