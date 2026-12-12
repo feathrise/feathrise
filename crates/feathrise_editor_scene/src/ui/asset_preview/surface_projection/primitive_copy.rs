@@ -6,7 +6,7 @@ use bevy::{
     mesh::{morph::MeshMorphWeights, skinning::{SkinnedMesh, SkinnedMeshInverseBindposes}},
     prelude::*, tasks::{AsyncComputeTaskPool, Task, TaskPool, futures::check_ready},
 };
-use feathrise_editor_animation_model::surface::{CandidateSource, SurfaceChange};
+use feathrise_editor_animation_model::{data::GlbStructure, surface::{CandidateSource, SurfaceChange}};
 use std::{collections::LinkedList, sync::atomic::{AtomicBool, Ordering}};
 
 enum JointCopy {
@@ -157,8 +157,7 @@ impl PrimitiveCopy {
 }
 
 /// 与编码同在线程池运行，避免可见性系统首次看到候选时在主线程遍历所有顶点。
-pub(super) fn bounds_from_bytes(bytes: &[u8], node: usize, cancel: Option<&AtomicBool>) -> Result<Vec<Aabb>, String> {
-    let glb = feathrise_editor_animation_model::data::GlbStructure::from_bytes(bytes)?;
+pub(super) fn bounds_from_structure(glb: &GlbStructure, node: usize, cancel: Option<&AtomicBool>) -> Result<Vec<Aabb>, String> {
     (0..glb.primitive_count(node)?).map(|primitive| {
         if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) { return Err("网格候选已取消".into()); }
         let (positions, _) = match cancel {

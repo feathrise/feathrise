@@ -217,7 +217,7 @@ fn inspector_reflow_keeps_numeric_entities_specs_values_and_active_buffer() {
 }
 
 #[test]
-fn wall_properties_keep_three_numeric_fields_inside_the_inspector_at_real_scales() {
+fn wall_properties_keep_both_height_fields_inside_the_inspector_at_real_scales() {
     use crate::authoring::BoundaryThicknessInputSlot;
     use crate::ui::scene_inspector::{
         SelectedToolPropertiesKind, install_selected_tool_properties_snapshot_presentation,
@@ -232,7 +232,7 @@ fn wall_properties_keep_three_numeric_fields_inside_the_inspector_at_real_scales
     let world = app.world_mut();
     let slot = world.query_filtered::<Entity, With<BoundaryThicknessInputSlot>>().single(world).unwrap();
     let fields: Vec<_> = world.get::<Children>(slot).unwrap().iter().collect();
-    assert_eq!(fields.len(), 3);
+    assert_eq!(fields.len(), 2, "空气墙只编辑底部和顶部世界高度");
     for width in [200.0, 260.0, 420.0] {
         app.world_mut().get_mut::<Node>(host).unwrap().width = px(width);
         for (scale, dpi) in [(0.6, 1.0), (1.0, 1.0), (1.5, 2.0)] {

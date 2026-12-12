@@ -35,7 +35,32 @@ pub(super) const PATH: &str = "roles/nested/z-author.glb";
 const CUBE: &str = "立方体";
 const ORIGINAL_NODE: &str = "StaticMesh";
 const MORPH_X: f32 = 0.25;
-const MORPH_SCREENSHOT: &str = "standalone-glb-morph-face.png";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fixture { Static, Skinned }
+
+impl Fixture {
+    fn path(self) -> &'static str {
+        match self { Self::Static => PATH, Self::Skinned => super::skin::PATH }
+    }
+
+    fn node(self) -> usize {
+        match self { Self::Static => 0, Self::Skinned => super::skin::NODE }
+    }
+
+    fn weights(self) -> &'static [f32] {
+        match self { Self::Static => &[0.0], Self::Skinned => &[0.5, 0.0] }
+    }
+
+    fn previous_hash(self, run: &Run) -> Result<&str, String> {
+        let key = match self {
+            Self::Static => "standalone_glb_cuboid_saved",
+            Self::Skinned => "standalone_glb_skin_mesh_saved",
+        };
+        run.steps.get(key).and_then(|step| step["disk"]["source_after_sha256"].as_str())
+            .ok_or_else(|| "缺少形态键编辑前的 GLB 摘要".into())
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Edit { Cuboid, Morph, Mesh }
@@ -131,8 +156,12 @@ impl Witness {
 }
 
 pub(super) fn advance(
-    world: &mut World, run: &mut Run, window: Entity, stage: Stage,
+    world: &mut World, run: &mut Run, window: Entity, fixture: Fixture, stage: Stage,
 ) -> Result<Option<Stage>, String> {
+    let (prefix, screenshot_file) = match fixture {
+        Fixture::Static => ("standalone_glb", "standalone-glb-morph-face.png"),
+        Fixture::Skinned => ("standalone_glb_skin", "standalone-glb-skin-morph-face.png"),
+    };
     let next = match stage {
         Stage::Assets => {
             let ready = project_paths(world).is_some();
@@ -152,7 +181,7 @@ pub(super) fn advance(
             next
         }
         Stage::OpenFile { reopened: false, second: true } => {
-            if active_file(world).is_some() { return Err("固定栏单击文件后提前打开了中央标签".into()); }
+            if active_file(world, fixture.path()).is_some() { return Err("固定栏单击文件后提前打开了中央标签".into()); }
             key(world, window, KeyCode::Enter, Key::Enter, None);
             Stage::View { reopened: false }
         }
@@ -162,7 +191,7 @@ pub(super) fn advance(
             if second { Stage::View { reopened } } else { Stage::OpenFile { reopened, second: true } }
         }
         Stage::View { reopened } => {
-            let Some(tab) = active_file(world) else {
+            let Some(tab) = active_file(world, fixture.path()) else {
                 // 重开阶段使用双击，着色器冷启动的慢帧可能跨过阈值。
                 return Ok((run.stage_started.elapsed() > Duration::from_millis(650))
                     .then_some(Stage::OpenFile { reopened, second: false }));
@@ -306,20 +335,20 @@ pub(super) fn advance(
             Stage::Draft(Edit::Cuboid)
         }
         Stage::Draft(edit) => {
-            let source = run.assets.join(PATH);
+            let source = run.assets.join(fixture.path());
             let animation = world.resource::<super::AnimationEditorState>();
             let Some(session) = animation.sessions.get(&source).filter(|session| !animation.busy()
                 && session.dirty() && session.document.has_structure_draft()) else { return Ok(None); };
-            if edit == Edit::Morph && session.document.morph_weights(0) != Some(&[0.0]) { return Ok(None); }
+            if edit == Edit::Morph && session.document.morph_weights(fixture.node()) != Some(fixture.weights()) { return Ok(None); }
             if edit == Edit::Cuboid {
                 let Some(rows) = cube_rows(world) else { return Ok(None); };
                 run.author.rows = rows;
             }
             if run.author.readback.is_none() {
-                // 形态键在立方体重开后开始，写盘前须保留上一笔已保存文件的内容。
+                // 静态与蒙皮文件各自以前一次保存回执为基线。
                 let before = match edit {
                     Edit::Cuboid => sha256(&run.author.original),
-                    Edit::Morph => cuboid_hash(run)?.to_owned(),
+                    Edit::Morph => fixture.previous_hash(run)?.to_owned(),
                     Edit::Mesh => morph_hash(run)?.to_owned(),
                 };
                 run.author.readback = Some(IoTaskPool::get().spawn(async move {
@@ -341,7 +370,7 @@ pub(super) fn advance(
             Stage::Saved(edit)
         }
         Stage::Saved(edit) => {
-            let source = run.assets.join(PATH);
+            let source = run.assets.join(fixture.path());
             let animation = world.resource::<super::AnimationEditorState>();
             let Some((_, receipt)) = animation.project_save_receipt.as_ref().filter(|(path, _)| *path == source)
             else { return Ok(None); };
@@ -350,12 +379,15 @@ pub(super) fn advance(
                 return Ok(None);
             }
             if run.author.readback.is_none() && run.author.disk.is_none() {
-                let original = run.author.original.clone();
+                let (original, skin_positions) = match fixture {
+                    Fixture::Static => (run.author.original.clone(), None),
+                    Fixture::Skinned => (run.skin.original.clone(), Some(run.skin.after.clone())),
+                };
                 run.author.readback = Some(IoTaskPool::get().spawn(async move {
                     let disk = fs::read(source).map_err(|error| error.to_string())?;
                     match edit {
                         Edit::Cuboid => verify_geometry(&original, &disk),
-                        Edit::Morph => verify_morph(&original, &disk),
+                        Edit::Morph => verify_morph(&original, &disk, fixture, skin_positions.as_deref()),
                         Edit::Mesh => verify_mesh(&original, &disk),
                     }
                 }));
@@ -371,7 +403,7 @@ pub(super) fn advance(
                     Stage::CloseFile
                 }
                 Edit::Morph => {
-                    run.author.tab = active_file(world);
+                    run.author.tab = active_file(world, fixture.path());
                     Stage::MorphClose
                 }
                 Edit::Mesh => {
@@ -380,7 +412,7 @@ pub(super) fn advance(
                         "path":PATH,"selection_counts":run.author.mesh_counts,
                         "source_untouched_before_save":true,"save_receipt":{"Ok":null},"disk":disk,
                     }));
-                    run.author.tab = active_file(world);
+                    run.author.tab = active_file(world, fixture.path());
                     Stage::MeshClose
                 }
             }
@@ -404,7 +436,17 @@ pub(super) fn advance(
             Stage::OpenFile { reopened: true, second: false }
         }
         Stage::SelectPrimitive => {
-            let row = fixture_primitive(world, &run.assets.join(PATH));
+            if !world.resource::<SceneEditorSidebarState>().scene_tree_visible() {
+                click(world, run, window, |button: &SceneEditorSidebarTabButton| {
+                    button.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree)
+                });
+                return Ok(None);
+            }
+            let row = fixture_primitive(world, &run.assets.join(fixture.path()), fixture.node());
+            if fixture == Fixture::Skinned && row.is_none() {
+                super::skin::collapse_skeleton(world, run, window);
+                return Ok(None);
+            }
             if !click_entity(world, run, window, row) { return Ok(None); }
             Stage::StartMorph
         }
@@ -420,12 +462,12 @@ pub(super) fn advance(
         }
         Stage::PickFace => {
             if world.resource::<MeshEditState>().kind != MeshElementKind::Face { return Ok(None); }
-            let Some((generation, cursor)) = triangle_cursor(world) else { return Ok(None); };
+            let Some((generation, cursor)) = triangle_cursor(world, fixture, run) else { return Ok(None); };
             let cursor = run.author.pointer.map_or(cursor, |(position, _)| position);
             if matches!(run.author.pointer, Some((_, 2))) {
                 let canvas = world.query_filtered::<(&RelativeCursorPosition, &UiInteraction), With<AssetPreviewCanvas>>()
                     .single(world).ok();
-                run.steps.insert("standalone_glb_face_pick".into(), json!({
+                run.steps.insert(format!("{prefix}_face_pick"), json!({
                     "cursor_px":cursor.to_array(),"generation":generation,
                     "canvas_cursor_over":canvas.map(|(cursor, _)| cursor.cursor_over),
                     "canvas_normalized":canvas.and_then(|(cursor, _)| cursor.normalized.map(|point| point.to_array())),
@@ -435,7 +477,7 @@ pub(super) fn advance(
             }
             if !pointer_click(world, &mut run.author.pointer, window, cursor, MouseButton::Left) { return Ok(None); }
             run.author.morph_generation = generation;
-            run.author.morph_node = fixture_model(world).map(|(_, entity)| entity);
+            run.author.morph_node = fixture_model(world, fixture).map(|(_, entity)| entity);
             run.author.morph_cursor = cursor;
             Stage::EditOffset
         }
@@ -456,7 +498,7 @@ pub(super) fn advance(
         }
         Stage::ConfirmOffset(field) => {
             let Some(input) = world.get::<NumericInputEditState>(field) else { return Ok(None); };
-            run.steps.insert("standalone_glb_face_morph_input".into(), json!({
+            run.steps.insert(format!("{prefix}_face_morph_input"), json!({
                 "field":format!("{field:?}"),"buffer":input.buffer,"editing":input.editing,"expected":MORPH_X,
             }));
             // 校验真实精确输入是否覆盖原零值，再发送 Enter，避免把未接受的缓冲当作业务偏移。
@@ -466,24 +508,24 @@ pub(super) fn advance(
         }
         Stage::ApplyMorph(field) => {
             let apply = visible(world, |action: &MorphAction| matches!(action, MorphAction::Apply));
-            let step = "standalone_glb_face_morph_apply";
+            let step = format!("{prefix}_face_morph_apply");
             if run.click.is_none() {
                 let offset = world.get::<NumericInputValue>(field).and_then(|value| value.0.as_f32());
                 let active_input = world.resource::<ActiveNumericInput>().entity;
                 let face_selected = world.resource::<MeshEditState>().selected_only(MeshElementKind::Face, 0);
                 let button = morph_apply_button(world);
-                let mut screenshot = run.screenshots.contains_key(MORPH_SCREENSHOT);
+                let mut screenshot = run.screenshots.contains_key(screenshot_file);
                 let evidence = json!({
                     "button":button,"apply_clickable":apply.is_some(),"face_selected":face_selected,
                     "offset_x":offset,"offset_confirmed":offset == Some(MORPH_X),
                     "active_numeric_input":active_input.map(|entity| format!("{entity:?}")),
                     "screenshot_pending":run.capture.is_some(),"screenshot_received":screenshot,
                 });
-                run.steps.insert(step.into(), evidence);
+                run.steps.insert(step.clone(), evidence);
                 if !screenshot && active_input != Some(field) {
                     // 点击前移动光标也占一帧，已取得的截图回执要保留到真实鼠标点击完成。
-                    screenshot = capture(world, run, MORPH_SCREENSHOT)?;
-                    if let Some(proof) = run.steps.get_mut(step) {
+                    screenshot = capture(world, run, screenshot_file)?;
+                    if let Some(proof) = run.steps.get_mut(&step) {
                         proof["screenshot_pending"] = json!(run.capture.is_some());
                         proof["screenshot_received"] = json!(screenshot);
                     }
@@ -493,7 +535,7 @@ pub(super) fn advance(
                 }
             }
             let clicked = click_entity(world, run, window, apply);
-            if let Some(proof) = run.steps.get_mut(step) {
+            if let Some(proof) = run.steps.get_mut(&step) {
                 proof["button"] = json!(morph_apply_button(world));
                 proof["click_pending"] = json!(run.click.map(|(entity, pressed)| json!({
                     "entity":format!("{entity:?}"),"pressed":pressed,
@@ -521,20 +563,20 @@ pub(super) fn advance(
             Stage::MorphOpen { second: false }
         }
         Stage::MorphOpen { second } => {
-            let row = asset_row(world, PATH);
+            let row = asset_row(world, fixture.path());
             if !click_entity(world, run, window, row) { return Ok(None); }
             if second { Stage::ReloadedMorph } else { Stage::MorphOpen { second: true } }
         }
         Stage::ReloadedMorph => {
-            let Some(tab) = active_file(world).filter(|tab| Some(*tab) != run.author.tab) else {
+            let Some(tab) = active_file(world, fixture.path()).filter(|tab| Some(*tab) != run.author.tab) else {
                 // 窗口慢帧可能跨过双击间隔，继续通过真实文件行重试。
                 return Ok((run.stage_started.elapsed() > Duration::from_millis(650))
                     .then_some(Stage::MorphOpen { second: false }));
             };
-            let Some((generation, entity)) = fixture_model(world) else { return Ok(None); };
+            let Some((generation, entity)) = fixture_model(world, fixture) else { return Ok(None); };
             if Some(entity) == run.author.morph_node { return Err("重开后仍引用关闭前的形态键模型节点".into()); }
             let Some(weights) = world.get::<MorphWeights>(entity) else { return Ok(None); };
-            if weights.weights() != [0.0] { return Err("刚添加的形态键改变了模型的默认权重".into()); }
+            if weights.weights() != fixture.weights() { return Err("刚添加的形态键改变了模型的默认权重".into()); }
             let weights = weights.weights().to_vec();
             if !world.resource::<SceneEditorSidebarState>().scene_tree_visible() {
                 click(world, run, window, |button: &SceneEditorSidebarTabButton| {
@@ -542,15 +584,18 @@ pub(super) fn advance(
                 });
                 return Ok(None);
             }
+            if fixture == Fixture::Skinned && !super::skin::reopened_morph(world, run)? {
+                return Ok(None);
+            }
             let disk = run.author.disk.take().ok_or("缺少实际形态键落盘证据")?;
-            let before = cuboid_hash(run)?.to_owned();
-            run.steps.insert("standalone_glb_face_morph_saved".into(), json!({
-                "path":PATH,"source_before_sha256":before,"source_untouched_before_save":true,
+            let before = fixture.previous_hash(run)?.to_owned();
+            run.steps.insert(format!("{prefix}_face_morph_saved"), json!({
+                "path":fixture.path(),"source_before_sha256":before,"source_untouched_before_save":true,
                 "save_receipt":{"Ok":null},"face_click_px":run.author.morph_cursor.to_array(),
                 "original_tab":run.author.tab,"reopened_tab":tab,
                 "model_generation":[run.author.morph_generation,generation],"reloaded_weights":weights,"disk":disk,
             }));
-            Stage::MeshSelectNode
+            match fixture { Fixture::Static => Stage::MeshSelectNode, Fixture::Skinned => Stage::Complete }
         }
         Stage::MeshSelectNode => {
             let node = gltf_tree::validation_node_row(world, 0);
@@ -562,7 +607,7 @@ pub(super) fn advance(
             if !selected.item.is_some_and(|item| {
                 item.kind == feathrise_editor_animation_model::data::ContentKind::Node && item.id == 0
             }) { return Ok(None); }
-            let Some((_, cursor)) = triangle_cursor(world) else { return Ok(None); };
+            let Some((_, cursor)) = triangle_cursor(world, fixture, run) else { return Ok(None); };
             let over = world.query_filtered::<&RelativeCursorPosition, With<AssetPreviewCanvas>>()
                 .single(world).is_ok_and(|cursor| cursor.cursor_over());
             if !over {
@@ -871,7 +916,7 @@ pub(super) fn advance(
             if second { Stage::MeshReopened } else { Stage::MeshOpen { second: true } }
         }
         Stage::MeshReopened => {
-            if active_file(world).is_none_or(|tab| Some(tab) == run.author.tab) {
+            if active_file(world, fixture.path()).is_none_or(|tab| Some(tab) == run.author.tab) {
                 // 着色器慢帧可能跨过系统双击间隔，和首次重开一样从真实鼠标点击重试。
                 return Ok((run.stage_started.elapsed() > Duration::from_millis(650))
                     .then_some(Stage::MeshOpen { second: false }));
@@ -889,11 +934,11 @@ pub(super) fn advance(
     Ok(Some(next))
 }
 
-fn active_file(world: &World) -> Option<u64> {
+pub(super) fn active_file(world: &World, path: &str) -> Option<u64> {
     let media = world.resource::<super::AssetPreviewWorkspace>();
     let workspace = world.resource::<VegetationPresetEditorState>();
     let tab = media.expanded.as_ref()?;
-    (media.active(workspace.active_tab) && tab.path == PATH).then_some(tab.id)
+    (media.active(workspace.active_tab) && tab.path == path).then_some(tab.id)
 }
 
 /// 建模期间基础表面本就接管显示；验收必须检查相同文档且手势已经退场。
@@ -911,11 +956,6 @@ fn panel_pixels(world: &World, entity: Entity) -> Option<[[f32; 2]; 2]> {
 fn cube_rows(world: &mut World) -> Option<Vec<String>> {
     let (path, rows) = gltf_tree_validation(world)?;
     (path == PATH && rows.iter().any(|row| row == CUBE) && rows.iter().any(|row| row == ORIGINAL_NODE)).then_some(rows)
-}
-
-fn cuboid_hash(run: &Run) -> Result<&str, String> {
-    run.steps.get("standalone_glb_cuboid_saved").and_then(|step| step["disk"]["source_after_sha256"].as_str())
-        .ok_or_else(|| "缺少形态键编辑前的 GLB 摘要".into())
 }
 
 fn morph_hash(run: &Run) -> Result<&str, String> {
@@ -939,9 +979,9 @@ fn camera_distance(world: &World) -> Option<f32> {
     (distance.is_finite() && distance > 0.0).then_some(distance)
 }
 
-fn fixture_primitive(world: &mut World, source: &Path) -> Option<Entity> {
+fn fixture_primitive(world: &mut World, source: &Path, node: usize) -> Option<Entity> {
     let index = gltf_tree::validation_file_index(world, source)?;
-    let mesh = index.scene_mesh_row(0)?;
+    let mesh = index.scene_mesh_row(node)?;
     let primitive = mesh + 1;
     if index.get(primitive)?.kind != (Kind::Primitive { mesh: 0 }) || index.parent(primitive) != Some(mesh) {
         return None;
@@ -953,17 +993,17 @@ fn fixture_primitive(world: &mut World, source: &Path) -> Option<Entity> {
         })
 }
 
-fn fixture_model(world: &World) -> Option<(u64, Entity)> {
+pub(super) fn fixture_model(world: &World, fixture: Fixture) -> Option<(u64, Entity)> {
     let preview = world.resource::<super::AssetPreviewState>();
-    if !preview.render_visible || preview.selected_path.as_deref() != Some(PATH)
+    if !preview.render_visible || preview.selected_path.as_deref() != Some(fixture.path())
         || !matches!(preview.content, super::AssetPreviewContent::Model { phase: super::AssetPreviewPhase::Ready, .. })
     { return None; }
     let model = preview.model.as_ref()?;
-    Some((model.generation, model.scene_nodes.get(&0)?.entity))
+    Some((model.generation, model.scene_nodes.get(&fixture.node())?.entity))
 }
 
 fn reopened_positions(world: &World) -> Option<Vec<[f32; 3]>> {
-    let (_, node) = fixture_model(world)?;
+    let (_, node) = fixture_model(world, Fixture::Static)?;
     let meshes = world.resource::<Assets<Mesh>>();
     let mut pending = vec![node];
     let mut handle = None;
@@ -980,10 +1020,17 @@ fn reopened_positions(world: &World) -> Option<Vec<[f32; 3]>> {
     }
 }
 
-fn triangle_cursor(world: &mut World) -> Option<(u64, DVec2)> {
-    let (generation, entity) = fixture_model(world)?;
-    // StaticMesh 第一张三角面的内部，远离两条外边和共用对角线，也在新增立方体上方。
-    let point = world.get::<GlobalTransform>(entity)?.transform_point(Vec3::new(0.138, 1.118, 0.0));
+pub(super) fn triangle_cursor(world: &mut World, fixture: Fixture, run: &Run) -> Option<(u64, DVec2)> {
+    let (generation, entity) = fixture_model(world, fixture)?;
+    let local = if fixture == Fixture::Skinned && !run.skin.after.is_empty() {
+        // 蒙皮模型已移动过一个顶点。用保存的基础三角面及夹具原始形态偏移求静置面心。
+        let [a, b, c] = run.skin.after.get(..3)? else { return None; };
+        (Vec3::from(*a) + Vec3::from(*b) + Vec3::from(*c)) / 3.0 + Vec3::X * (0.1 * 0.5)
+    } else {
+        // 初始模型的第一张三角面内，远离外边、对角线和新增立方体。
+        Vec3::new(0.138, 1.118, 0.0)
+    };
+    let point = world.get::<GlobalTransform>(entity)?.transform_point(local);
     let (node, layout) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<AssetPreviewCanvas>>()
         .single(world).ok()?;
     let (size, scale, center) = (node.size(), node.inverse_scale_factor(), layout.translation);
@@ -1012,23 +1059,30 @@ fn morph_apply_button(world: &mut World) -> Option<Value> {
         })
 }
 
-fn verify_morph(original: &[u8], disk: &[u8]) -> Result<Value, String> {
-    let geometry = verify_geometry(original, disk)?;
+fn verify_morph(original: &[u8], disk: &[u8], fixture: Fixture, skin_positions: Option<&[[f32; 3]]>) -> Result<Value, String> {
+    let (name, geometry) = match fixture {
+        Fixture::Static => (ORIGINAL_NODE, verify_geometry(original, disk)?),
+        Fixture::Skinned => ("HeroMesh", super::skin::verify_skin(original, disk,
+            skin_positions.ok_or("缺少已保存的蒙皮顶点")?, fixture.weights())?),
+    };
     let saved = gltf::Gltf::from_slice(disk).map_err(|error| error.to_string())?;
     let blob = saved.blob.as_deref().ok_or("形态键 GLB 缺少二进制数据块")?;
-    let mesh = saved.nodes().next().filter(|node| node.name() == Some(ORIGINAL_NODE))
+    let mesh = saved.nodes().nth(fixture.node()).filter(|node| node.name() == Some(name))
         .and_then(|node| node.mesh()).ok_or("形态键 GLB 缺少原网格")?;
     let primitive = mesh.primitives().next().ok_or("形态键 GLB 缺少原图元")?;
     let reader = primitive.reader(|_| Some(blob));
     let mut targets = reader.read_morph_targets();
-    let deltas: Vec<_> = targets.next().and_then(|(position, _, _)| position)
+    let count = fixture.weights().len();
+    let deltas: Vec<_> = targets.nth(count - 1).and_then(|(position, _, _)| position)
         .ok_or("实际保存文件没有标准形态键 POSITION")?.collect();
     let delta = [MORPH_X, 0.0, 0.0];
-    if targets.next().is_some() || mesh.weights() != Some(&[0.0]) || deltas.len() != 12
+    if targets.next().is_some() || mesh.weights() != Some(fixture.weights()) || deltas.len() != 12
         || deltas[..3] != [delta; 3] || deltas[3..].iter().any(|offset| *offset != [0.0; 3])
     { return Err(format!("形态键未仅移动拾取的第一张三角面：{deltas:?}")); }
-    Ok(json!({"source_after_sha256":geometry["source_after_sha256"],"node":ORIGINAL_NODE,
-        "targets":1,"offset":delta,"changed_vertices":[0,1,2],"unchanged_vertices":deltas.len() - 3}))
+    let mut result = json!({"source_after_sha256":geometry["source_after_sha256"],"node":name,
+        "targets":count,"offset":delta,"changed_vertices":[0,1,2],"unchanged_vertices":deltas.len() - 3});
+    if fixture == Fixture::Skinned { result["skin"] = geometry; }
+    Ok(result)
 }
 
 fn verify_mesh(original: &[u8], disk: &[u8]) -> Result<Value, String> {

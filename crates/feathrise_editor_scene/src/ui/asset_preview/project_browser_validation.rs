@@ -154,7 +154,7 @@ enum Stage {
     EnableEditorFps,
     CloseFrameSettings,
     VerifyEditorFps,
-    GlbAuthor(author::Stage),
+    GlbAuthor(author::Fixture, author::Stage),
     SkinAuthor(skin::Stage),
     Complete,
 }
@@ -276,7 +276,9 @@ fn drive(world: &mut World) {
             "active_hero_tab":active_hero(world),
             "status":preview.status,
         }));
+        let title = world.query_filtered::<&Window, With<PrimaryWindow>>().single(world).ok().map(|w| w.title.clone());
         let report = json!({
+            "window_title":title,
             "passed":error.is_none(),"error":error,"stage":format!("{:?}",run.stage),
             "pid":std::process::id(),"elapsed_seconds":run.started.elapsed().as_secs_f32(),
             "source":"真实 Feathrise 编辑器 + Bevy WindowEvent",
@@ -1065,7 +1067,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let Some((_, true)) = directory_parent(world) else { return Ok(None); };
             run.steps.insert("asset_parent_returns_project_root".into(), json!(true));
             run.steps.insert("project_root_parent_visible_and_disabled".into(), json!(true));
-            if cfg!(windows) { Stage::OpenFrameSettings } else { Stage::GlbAuthor(author::Stage::Assets) }
+            if cfg!(windows) { Stage::OpenFrameSettings } else { Stage::GlbAuthor(author::Fixture::Static, author::Stage::Assets) }
         }
         Stage::OpenFrameSettings => {
             // 作者进程的独占偏好初次启动，先核对实际标题栏隐藏，再通过原标题栏按钮打开设置。
@@ -1098,15 +1100,22 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let Some(proof) = editor_fps_layout(world)? else { return Ok(None); };
             if !capture(world, run, "title-fps.png")? { return Ok(None); }
             run.steps.insert("editor_title_fps".into(), proof);
-            Stage::GlbAuthor(author::Stage::Assets)
+            Stage::GlbAuthor(author::Fixture::Static, author::Stage::Assets)
         }
-        Stage::GlbAuthor(stage) => {
-            let Some(next) = author::advance(world, run, window, stage)? else { return Ok(None); };
-            if next == author::Stage::Complete { Stage::SkinAuthor(skin::Stage::Assets) } else { Stage::GlbAuthor(next) }
+        Stage::GlbAuthor(fixture, stage) => {
+            let Some(next) = author::advance(world, run, window, fixture, stage)? else { return Ok(None); };
+            match (next, fixture) {
+                (author::Stage::Complete, author::Fixture::Static) => Stage::SkinAuthor(skin::Stage::Assets),
+                (author::Stage::Complete, author::Fixture::Skinned) => Stage::Complete,
+                _ => Stage::GlbAuthor(fixture, next),
+            }
         }
         Stage::SkinAuthor(stage) => {
             let Some(next) = skin::advance(world, run, window, stage)? else { return Ok(None); };
-            if next == skin::Stage::Complete { Stage::Complete } else { Stage::SkinAuthor(next) }
+            // 重开的蒙皮模型已包含作者编辑和带动画的默认形态，复用上一轮的实际形态键操作。
+            if next == skin::Stage::Complete {
+                Stage::GlbAuthor(author::Fixture::Skinned, author::Stage::SelectPrimitive)
+            } else { Stage::SkinAuthor(next) }
         }
         Stage::Complete => return Ok(None),
     };

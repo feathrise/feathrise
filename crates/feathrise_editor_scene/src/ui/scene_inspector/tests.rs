@@ -92,8 +92,7 @@ fn page_with_placements(placements: Vec<ScenePlacementRecord>) -> (App, Entity) 
         draft: Some(draft),
         ..default()
     });
-    let weights = feathrise_editor_weights::scenes();
-    app.world_mut().spawn_scene(crate::ui::sidebars::scene_page(&weights)).unwrap();
+    app.world_mut().spawn_scene(crate::ui::sidebars::scene_page()).unwrap();
     app.add_systems(Startup, crate::ui::sidebars::scene_tree_page.spawn());
     app.add_systems(
         Update,
@@ -334,6 +333,8 @@ fn author(app: &App) -> (String, u64, usize, usize, bool) {
 #[test]
 fn inspector_overview_separates_identity_and_keeps_original_mesh_diagnostics() {
     let (mut app, _) = page(1);
+    let mut weights = app.world_mut().query::<&feathrise_editor_weights_model::components::Entry>();
+    assert!(weights.iter(app.world()).next().is_none(), "场景属性页不能直接进入模型权重编辑");
     let before = author(&app);
     assert_eq!(text(&mut app, SceneInspectorField::Name), "场景 · 检查器测试场景");
     assert_eq!(properties_display(&mut app), Display::None);

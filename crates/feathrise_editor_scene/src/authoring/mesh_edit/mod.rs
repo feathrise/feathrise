@@ -23,7 +23,9 @@ pub(crate) mod validation_pick; // 验收目标按帧预算发现，实际选择
 
 pub(crate) use resources::MeshEditState;
 pub(crate) use morph::MorphSource;
-pub(crate) use native_source::{SceneNativeEntry, main_scene_source};
+pub(crate) use native_source::SceneNativeEntry;
+#[cfg(test)]
+pub(in crate::authoring) use native_source::main_scene_source;
 pub(in crate::authoring) use preview::EditWorld;
 pub(crate) use input::SharedExternalOwners; // 视口共享外部所有者，不将自身预览拖动计入。
 pub(crate) use topology_ops::SubdivisionCorner;

@@ -54,7 +54,7 @@ pub(crate) fn scene_tree_validation_mode() -> Option<String> {
 }
 
 fn is_scene_tree_glb_mode(mode: &str) -> bool {
-    matches!(mode, "glb" | "skinned-glb")
+    matches!(mode, "glb" | "skinned-glb" | "glb-roundtrip")
 }
 
 fn uses_scene_tree_fixture() -> bool {
@@ -1305,7 +1305,8 @@ fn run_scene_tree_glb(
         return Err(format!("首窗未将新 GLB 放到目标树行：{chosen}"));
     }
 
-    if std::env::var("FEATHRISE_SCENE_TREE_OPEN_GLB_VALIDATION").as_deref() == Ok("1") {
+    let roundtrip = mode == "glb-roundtrip";
+    if roundtrip || std::env::var("FEATHRISE_SCENE_TREE_OPEN_GLB_VALIDATION").as_deref() == Ok("1") {
         let entry = &startup["source_glb_entry"];
         if ["dirty_blocked", "opened_without_timeline", "closed_and_reopened"]
             .into_iter().any(|key| entry[key] != true)
@@ -1353,14 +1354,37 @@ fn run_scene_tree_glb(
             && record.editor.group == old.editor.group))
         || !extras["feathrise_object_folders"].as_array().is_some_and(|folders| folders.iter().any(|folder| folder == GROUP))
         || extras["feathrise_object_folder_parents"].get(GROUP).is_some()
-        || fs::read(&source_path).map_err(|error| error.to_string())? != source_before
     {
-        return Err("磁盘上的完整 GLB 引用、根级文件夹或源文件不符合预期".into());
+        return Err("磁盘上的完整 GLB 引用或根级文件夹不符合预期".into());
+    }
+    let saved_source = fs::read(&source_path).map_err(|error| error.to_string())?;
+    let entry = &startup["source_glb_entry"];
+    if roundtrip {
+        let mut ids: Vec<_> = saved.placements.iter().filter(|p| p.asset_path == source)
+            .map(|p| p.id.as_str()).collect();
+        ids.sort_unstable();
+        let before: Vec<[f32; 3]> = serde_json::from_value(entry["before"]["positions"].clone())
+            .map_err(|e| e.to_string())?;
+        let after: Vec<[f32; 3]> = serde_json::from_value(entry["after"]["positions"].clone())
+            .map_err(|e| e.to_string())?;
+        if ids.len() != 4 || entry["before"]["ids"] != json!(ids) || entry["after"]["ids"] != json!(ids)
+            || before.len() != 8 || after.len() != before.len()
+            || before.iter().zip(&after).any(|(a, b)| a == b)
+            || entry["saved_sha256"] != digest(&saved_source)
+        { return Err(format!("往返验收的源文件、两种材质或同源摆放没有全部更新：{entry}")); }
+        scene_mesh::verify_geometry(&source_before, &saved_source, &before, &after, mode, None)?;
+        let drag = read_author_screenshot(&output.join("scene-glb-roundtrip-drag.png"))?;
+        let returned = read_author_screenshot(&output.join("scene-glb-roundtrip-return.png"))?;
+        steps.push(json!({"stage":"edit_source_glb_and_return_to_scene","passed":true,
+            "drag":drag,"returned":returned,"source_before_sha256":digest(&source_before),
+            "source_after_sha256":digest(&saved_source),"instances":ids}));
+    } else if saved_source != source_before {
+        return Err("只读打开 GLB 改写了源文件".into());
     }
     let screenshot = read_author_screenshot(&output.join("native-editor.png"))?;
     steps.push(json!({"stage":"choose_existing_glb_and_save","passed":true,
         "placement":identity,"scene_glb":scene_path,"scene_glb_sha256":digest(&saved_bytes),
-        "source_glb_sha256":digest(&source_before),"existing_source_references":existing.len(),
+        "source_glb_sha256":digest(&saved_source),"existing_source_references":existing.len(),
         "screenshot":screenshot,"report":observed}));
 
     let output = work.join("editor-2");
@@ -1371,7 +1395,8 @@ fn run_scene_tree_glb(
         || tree["chosen_glb"] != identity || tree["visible_tree_row"] != true || tree["rendered_instance"] != true
         || (skinned && tree["skinned_selection_border"] != true)
         || fs::read(&scene_path).map_err(|error| error.to_string())? != saved_bytes
-        || fs::read(&source_path).map_err(|error| error.to_string())? != source_before
+        || fs::read(&source_path).map_err(|error| error.to_string())? != saved_source
+        || (roundtrip && tree["instances"] != entry["after"])
     {
         return Err(format!("独立窗口没有从已保存的场景回读同一 GLB、树行和渲染实例：{tree}"));
     }

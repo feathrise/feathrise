@@ -64,7 +64,7 @@ fn nodes(world: &mut World, ids: &[String]) -> Option<Vec<Entity>> {
         .find(|&node| world.get::<EmbeddedNodeIndex>(node).is_some_and(|index| index.0 == 0))).collect()
 }
 
-fn matches_all(world: &mut World, ids: &[String], expected: &[[f32; 3]]) -> bool {
+pub(super) fn matches_all(world: &mut World, ids: &[String], expected: &[[f32; 3]]) -> bool {
     ids.iter().all(|id| instance_positions(world, id).as_deref() == Some(expected))
 }
 

@@ -1,12 +1,11 @@
 //! 带骨架、形态键和动画的 GLB 通过公共点边面工作台建模，并核对真实渲染与落盘。
 
-use super::{Run, asset_row, capture, click, click_animation, click_entity, evidence::sha256, key, move_cursor, skin_pick, visible};
+use super::{Run, author::{self, Fixture}, asset_row, capture, click, click_animation, click_entity, evidence::sha256, key, move_cursor, skin_pick, visible};
 use super::super::{gltf_tree, types::AssetPreviewCanvas};
 use crate::{
     authoring::mesh_edit::{MeshEditState, MeshElementKind},
     standalone::validation_fixture::key_state,
-    ui::{sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
-        vegetation_preset_editor::VegetationPresetEditorState},
+    ui::sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
 };
 use bevy::{
     camera::visibility::ViewVisibility,
@@ -16,7 +15,7 @@ use bevy::{
     mesh::{morph::MorphWeights, skinning::SkinnedMesh},
     prelude::*,
     tasks::{IoTaskPool, Task, futures::check_ready},
-    ui::{RelativeCursorPosition, UiGlobalTransform},
+    ui::RelativeCursorPosition,
 };
 use feathrise_editor_animation_model::{
     data::{ContentItem, ContentKind},
@@ -24,12 +23,11 @@ use feathrise_editor_animation_model::{
     request::{GlbTreeRow, OpenTreeClip},
     resources::BindingState,
 };
-use feathrise_editor_core::view_projection::ViewProjection;
 use serde_json::{Value, json};
 use std::fs;
 
 pub(super) const PATH: &str = "roles/nested/z-skin.glb";
-const NODE: usize = 49;
+pub(super) const NODE: usize = 49;
 const JOINT: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,12 +40,12 @@ pub(super) enum Stage {
 }
 
 pub(super) struct Witness {
-    original: Vec<u8>,
+    pub(super) original: Vec<u8>,
     cursor: DVec2,
     history: usize,
     tab: Option<u64>,
     before: Vec<[f32; 3]>,
-    after: Vec<[f32; 3]>,
+    pub(super) after: Vec<[f32; 3]>,
     rest: Option<(Transform, Mat4)>,
     rest_morph: Option<f32>,
     pick_probe: skin_pick::Probe,
@@ -85,7 +83,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             } else if second { Stage::Reopened } else { Stage::Reopen(true) }
         }
         Stage::Ready => {
-            if active_file(world).is_none() || model_node(world).is_none() {
+            if author::active_file(world, PATH).is_none() || model_node(world).is_none() {
                 return Ok((run.stage_started.elapsed() > std::time::Duration::from_millis(650))
                     .then_some(Stage::Open(false)));
             }
@@ -150,7 +148,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             let selection = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
             if !selection.item.is_some_and(|item| item.kind == feathrise_editor_animation_model::data::ContentKind::Node
                 && item.id == NODE) { return Ok(None); }
-            let Some(cursor) = triangle_cursor(world) else { return Ok(None); };
+            let Some((_, cursor)) = author::triangle_cursor(world, Fixture::Skinned, run) else { return Ok(None); };
             if !world.query_filtered::<&RelativeCursorPosition, With<AssetPreviewCanvas>>()
                 .single(world).is_ok_and(|position| position.cursor_over()) {
                 move_cursor(world, window, cursor);
@@ -451,7 +449,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
                 let positions = run.skin.after.clone();
                 run.skin.readback = Some(IoTaskPool::get().spawn(async move {
                     let saved = fs::read(path).map_err(|error| error.to_string())?;
-                    verify_skin(&original, &saved, &positions)
+                    verify_skin(&original, &saved, &positions, &[0.5])
                 }));
             }
             let Some(result) = run.skin.readback.as_mut().and_then(check_ready) else { return Ok(None); };
@@ -475,7 +473,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             }
             if !capture(world, run, "standalone-glb-skin-restored.png")? { return Ok(None); }
             run.steps.get_mut("standalone_glb_skin_mesh_saved").unwrap()["skin_binding_restored"] = json!(true);
-            run.skin.tab = active_file(world);
+            run.skin.tab = author::active_file(world, PATH);
             Stage::Close
         }
         Stage::Close => {
@@ -496,7 +494,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             Stage::Reopen(false)
         }
         Stage::Reopened => {
-            if active_file(world).is_none_or(|tab| Some(tab) == run.skin.tab) {
+            if author::active_file(world, PATH).is_none_or(|tab| Some(tab) == run.skin.tab) {
                 return Ok((run.stage_started.elapsed() > std::time::Duration::from_millis(650))
                     .then_some(Stage::Reopen(false)));
             }
@@ -515,14 +513,18 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
     Ok(Some(next))
 }
 
-fn active_file(world: &World) -> Option<u64> {
-    let workspace = world.resource::<super::AssetPreviewWorkspace>();
-    let active = world.resource::<VegetationPresetEditorState>();
-    let tab = workspace.expanded.as_ref()?;
-    (workspace.active(active.active_tab) && tab.path == PATH).then_some(tab.id)
+/// 新形态默认权重为零，重开时原模型仍须有完整的皮肤绑定和保存时的基础网格。
+pub(super) fn reopened_morph(world: &mut World, run: &mut Run) -> Result<bool, String> {
+    let Some((joint, _)) = original_joint(world, true) else { return Ok(false); };
+    let Some(shown) = surface(world) else { return Ok(false); };
+    if !same_transform(joint, run.skin.rest.ok_or("缺少形态键编辑前的骨骼姿态")?.0)
+        || !shown.in_view || !shown.visible_skinned || shown.positions != run.skin.after {
+        return Ok(false);
+    }
+    capture(world, run, "standalone-glb-skin-morph-reopened.png")
 }
 
-fn collapse_skeleton(world: &mut World, run: &mut Run, window: Entity) {
+pub(super) fn collapse_skeleton(world: &mut World, run: &mut Run, window: Entity) {
     let binding = gltf_tree::validation_node_row(world, 0)
         .and_then(|entity| world.get::<gltf_tree::Slot>(entity)?.bound)
         .map(|(revision, raw, ..)| (revision, raw));
@@ -600,24 +602,7 @@ fn playing_surface(world: &World, run: &Run, expected: Option<&[[f32; 3]]>) -> O
 }
 
 fn model_node(world: &World) -> Option<Entity> {
-    let preview = world.resource::<super::AssetPreviewState>();
-    if !preview.render_visible || preview.selected_path.as_deref() != Some(PATH)
-        || !matches!(preview.content, super::AssetPreviewContent::Model { phase: super::AssetPreviewPhase::Ready, .. }) {
-        return None;
-    }
-    Some(preview.model.as_ref()?.scene_nodes.get(&NODE)?.entity)
-}
-
-fn triangle_cursor(world: &mut World) -> Option<DVec2> {
-    let node = model_node(world)?;
-    let point = world.get::<GlobalTransform>(node)?.transform_point(Vec3::new(0.138, 1.118, 0.0));
-    let (canvas, layout) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<AssetPreviewCanvas>>()
-        .single(world).ok()?;
-    let (size, scale, center) = (canvas.size(), canvas.inverse_scale_factor(), layout.translation);
-    let (projection, pose) = world.query_filtered::<(&Projection, &GlobalTransform),
-        With<super::super::types::AssetPreviewCamera>>().single(world).ok()?;
-    let normalized = ViewProjection::from_projection(projection, pose, size, scale)?.project(point)?;
-    (normalized.abs().max_element() < 0.48).then_some((center + normalized * size).as_dvec2())
+    author::fixture_model(world, Fixture::Skinned).map(|(_, node)| node)
 }
 
 struct Surface {
@@ -640,7 +625,7 @@ fn surface_at(world: &World, node: Entity) -> Option<Surface> {
     while let Some(entity) = pending.pop() {
         if let Some(children) = world.get::<Children>(entity) { pending.extend(children.iter()); }
         let visible = world.get::<InheritedVisibility>(entity).is_some_and(|state| state.get());
-        let skinned = world.get::<SkinnedMesh>(entity).is_some();
+        let skinned = world.get::<SkinnedMesh>(entity).is_some_and(|binding| binding.joints.len() == NODE);
         original_skin_hidden |= skinned && !visible;
         let Some(mesh) = world.get::<Mesh3d>(entity).and_then(|handle| meshes.get(&handle.0)) else { continue; };
         if !visible { continue; }
@@ -654,7 +639,7 @@ fn surface_at(world: &World, node: Entity) -> Option<Surface> {
     Some(Surface { positions, original_skin_hidden, visible_unskinned, visible_skinned, in_view })
 }
 
-fn verify_skin(original: &[u8], saved: &[u8], expected: &[[f32; 3]]) -> Result<Value, String> {
+pub(super) fn verify_skin(original: &[u8], saved: &[u8], expected: &[[f32; 3]], defaults: &[f32]) -> Result<Value, String> {
     let old = gltf::Gltf::from_slice(original).map_err(|error| error.to_string())?;
     let new = gltf::Gltf::from_slice(saved).map_err(|error| error.to_string())?;
     let old_bin = old.blob.as_deref().ok_or("蒙皮夹具缺少 BIN")?;
@@ -681,12 +666,46 @@ fn verify_skin(original: &[u8], saved: &[u8], expected: &[[f32; 3]]) -> Result<V
         .map_err(|error| error.to_string())?;
     let new_json: Value = serde_json::from_slice(&gltf::binary::Glb::from_slice(saved).map_err(|error| error.to_string())?.json)
         .map_err(|error| error.to_string())?;
+    let old_skin = old_node.skin().ok_or("夹具缺少蒙皮绑定")?;
+    let new_skin = new_node.skin().ok_or("保存后缺少蒙皮绑定")?;
+    let same_inverse_bind = old_skin.reader(|_| Some(old_bin)).read_inverse_bind_matrices()
+        .zip(new_skin.reader(|_| Some(new_bin)).read_inverse_bind_matrices())
+        .is_some_and(|(a, b)| a.eq(b));
+    // 采样器编号不变也可能改指其他缓冲，直接比对夹具首通道的时间和关节旋转。
+    let rotation_keys = |document: &gltf::Gltf| {
+        let channel = document.animations().next()?.channels().next()?;
+        let reader = channel.reader(|_| document.blob.as_deref());
+        let gltf::animation::util::ReadOutputs::Rotations(values) = reader.read_outputs()? else { return None; };
+        Some((reader.read_inputs()?.collect::<Vec<_>>(), values.into_f32().collect::<Vec<_>>()))
+    };
+    if rotation_keys(&old).zip(rotation_keys(&new)).is_none_or(|(a, b)| a != b) {
+        return Err("蒙皮模型保存改变了原关节旋转关键帧".into());
+    }
     if positions != expected || positions == old_positions || !same_joints || !same_weights || !same_morph
-        || old_default != [0.5] || new_default != old_default
-        || old_node.skin().map(|skin| skin.index()) != new_node.skin().map(|skin| skin.index())
-        || old_json["skins"] != new_json["skins"] || old_json["animations"] != new_json["animations"]
+        || old_default != [0.5] || new_default != defaults || !same_inverse_bind
+        || old_skin.index() != new_skin.index() || old_json["skins"] != new_json["skins"]
+        || old_skin.joints().len() != NODE || old_json["nodes"] != new_json["nodes"]
         || !new_bin.starts_with(old_bin) {
         return Err("蒙皮建模保存未保留关节、权重、逆绑定、形态键或动画".into());
+    }
+    if defaults.len() == 1 {
+        if old_json["animations"] != new_json["animations"] { return Err("蒙皮建模保存改变了原动画".into()); }
+    } else {
+        // 追加目标会扩展权重轨道，原关节旋转轨道保持不动，旧形态的两个样本仍分别为 0.5 和 0.9。
+        let first = &old_json["animations"][0];
+        let saved = &new_json["animations"][0];
+        let clip = new.animations().next().ok_or("新建形态键后缺少原动画")?;
+        let channel = clip.channels().nth(1).ok_or("形态键动画通道丢失")?;
+        let reader = channel.reader(|_| Some(new_bin));
+        let Some(gltf::animation::util::ReadOutputs::MorphTargetWeights(weights)) = reader.read_outputs()
+            else { return Err("形态键动画输出类型错误".into()); };
+        if new.animations().len() != 1 || clip.channels().count() != 2
+            || first["channels"][0] != saved["channels"][0] || first["samplers"][0] != saved["samplers"][0]
+            || first["channels"][1]["target"] != saved["channels"][1]["target"]
+            || channel.sampler().interpolation() != gltf::animation::Interpolation::Linear
+            || !reader.read_inputs().is_some_and(|times| times.eq([0.0, 1.0]))
+            || !weights.into_f32().eq([0.5, 0.0, 0.9, 0.0])
+        { return Err("新建形态键改变了骨骼动画或未按关键帧扩展权重轨道".into()); }
     }
     Ok(json!({"source_after_sha256":sha256(saved),"positions":positions,
         "default_morph":new_default,

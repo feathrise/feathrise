@@ -9,6 +9,35 @@ use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION, write_
 use serde_json::json;
 
 #[test]
+fn ready_primitives_share_frame_bytes_and_stop_at_the_first_pending_proof() {
+    use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology};
+    let pair = MeshVersions { original: 1, candidate: 2, barrier: 0 };
+    // 每份位置数据占整帧 3/4。第二份只能比较前 1/4，第三项不能提前开始。
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; BYTES_PER_FRAME / 16]);
+    let mut proofs = [(); 3].map(|_| MeshEquivalence::begin(&mesh, &mesh, pair, 16).unwrap());
+    let mut seen = Vec::new();
+    compare_ready_primitives(proofs.len(), |bytes| {
+        seen.push(*bytes);
+        proofs[seen.len() - 1].advance_budgeted(&mesh, &mesh, pair, bytes)
+    }).unwrap();
+    assert_eq!(seen, [BYTES_PER_FRAME, BYTES_PER_FRAME / 4]);
+    let mut next = BYTES_PER_FRAME;
+    assert!(proofs[1].advance_budgeted(&mesh, &mesh, pair, &mut next).unwrap());
+    assert_eq!(next, BYTES_PER_FRAME / 2, "下一帧只续比未读部分");
+}
+
+#[test]
+fn small_primitives_stop_at_the_node_budget_or_the_next_unready_asset() {
+    let mut visits = 0;
+    compare_ready_primitives(NODES_PER_FRAME + 1, |_| { visits += 1; Ok(true) }).unwrap();
+    assert_eq!(visits, NODES_PER_FRAME);
+    visits = 0;
+    compare_ready_primitives(3, |_| { visits += 1; Ok(visits == 1) }).unwrap();
+    assert_eq!(visits, 2, "等待资产时不在同帧重试或跳过当前图元");
+}
+
+#[test]
 fn persistent_source_proof_waits_for_backlog_and_rejects_changed_global_barrier() {
     use bevy::asset::AssetEvent;
     let (mut app, _, _) = fixture::app();

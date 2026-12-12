@@ -3,11 +3,10 @@
 use crate::types::Tool;
 use bevy::prelude::Component;
 
-/// 权重页、资产入口和视口按钮进入原场景权重动作系统。
+/// 模型属性、动作帧和权重页的按钮共用一套调权操作。
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Open,
-    OpenScene,
     OpenFromPose,
     Discard,
     FinishPose,

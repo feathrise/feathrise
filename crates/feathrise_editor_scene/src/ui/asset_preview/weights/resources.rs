@@ -580,7 +580,6 @@ pub(super) struct AwaitingScene {
     pub key: Key,
     pub source: Arc<FrozenSceneSource>,
     pub prepared: PreparedSession,
-    pub selected_node: bool,
     pub restore: Option<SceneRestoreIdentity>,
 }
 
@@ -595,8 +594,6 @@ pub(super) struct SceneRestoreIdentity {
 
 pub(super) struct SceneOpening {
     pub source: SceneSource,
-    /// 首次进入要求原网格仍被选中；会话刷新期间允许改选同实例内的骨骼。
-    pub selected_node: bool,
     pub restore: Option<SceneRestoreIdentity>,
 }
 

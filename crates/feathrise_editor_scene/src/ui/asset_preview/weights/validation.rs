@@ -1,13 +1,13 @@
 //! 自有沈照雪夹具的真窗口验收，走原按钮和鼠标手势，核对落盘、动作与多图元热力图。
 
-use feathrise_editor_animation::animation_overlay_submitted;
+use feathrise_editor_animation::{RigAnimationProbe, animation_overlay_submitted, rig_animation_identity};
 use feathrise_editor_glb_model::weights::{SurfaceInfo, Tool, VertexWeights};
 use super::super::{
     AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, DocumentState, OpenAssetPreview,
     animation::{AnimationEditorState, rig_animation_probe},
     rigging::{RigAction, RiggingState},
     rigging_validation::{AnimationPickerStep, animation_picker_button, animation_picker_diagnostics,
-        click_window_entity as click_fixture_window},
+        click_window_entity as click_fixture_window, moving_pose},
     types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewContent, AssetPreviewPhase},
 };
 use super::{
@@ -40,6 +40,7 @@ use bevy::{
     window::{PrimaryWindow, WindowEvent},
 };
 use feathrise_editor_ui::{EditorButtonClick, NumericInputDisabled, NumericInputValue};
+use feathrise_scene_content::authoring_io::bytes_hash;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -256,11 +257,20 @@ struct Run {
     held: u32,
     brush_changes: Vec<usize>,
     frame_samples: Vec<f32>,
-    output: Option<String>,
+    /// 首次由真实保存回执确定，重开只接受上次报告记录且摘要相同的产物。
+    output: Option<(String, String)>,
+    reopen: bool,
     idle: Option<Value>,
     walk: Option<Value>,
     compare_time: Option<f32>,
-    pose: Option<(String, f32)>,
+    pose: Option<RigAnimationProbe>,
+}
+
+impl Run {
+    fn evidence(&self, suffix: &str) -> PathBuf {
+        let prefix = if self.reopen { "weights-reopen" } else { "weights" };
+        self.root.join(format!("{prefix}{suffix}"))
+    }
 }
 
 pub(in crate::ui::asset_preview) fn install(
@@ -280,7 +290,10 @@ pub(in crate::ui::asset_preview) fn install(
     if std::env::var_os("FEATHRISE_RIG_VALIDATION_PROBLEM_FRAME").is_some() {
         return super::problem_validation::install(app, root, assets);
     }
-    let source = if std::env::var_os("FEATHRISE_RIG_VALIDATION_MULTI_SURFACE_HEAT").is_some() {
+    let reopen = std::env::var_os("FEATHRISE_RIG_VALIDATION_REOPEN").is_some();
+    let source = if reopen {
+        MODEL
+    } else if std::env::var_os("FEATHRISE_RIG_VALIDATION_MULTI_SURFACE_HEAT").is_some() {
         MULTI_SURFACE_MODEL
     } else if std::env::var_os("FEATHRISE_RIG_VALIDATION_WEIGHTS_FROM_RIG").is_some() {
         UNBOUND
@@ -289,23 +302,26 @@ pub(in crate::ui::asset_preview) fn install(
     };
     let input_names = [source, IDLE, WALK];
     let names = if source == MULTI_SURFACE_MODEL { &input_names[..1] } else { &input_names[..] };
-    let inputs = names.iter()
+    let mut inputs: Vec<(&'static str, String)> = names.iter()
         .map(|&name| hash_input(&assets, name).map(|digest| (name, digest)))
         .collect::<Result<_, _>>()?;
-    if [
-        "weights.json",
-        "weights-failure.json",
-        "weights-heat.png",
-        "weights-walk.png",
-        "weights-lock.png",
-        MULTI_SURFACE_IMAGE,
-    ]
-    .iter()
-    .any(|name| root.join(name).exists())
-    {
-        return Err("权重验收需使用新夹具".into());
-    }
-    app.insert_resource(Run {
+    let output = if reopen {
+        let bytes = fs::read(root.join("weights.json")).map_err(|error| error.to_string())?;
+        let saved: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        if saved["passed"] != true || saved["reopened"] != false || saved["output"] != MODEL
+            || saved["process_id"].as_u64().is_none_or(|pid| pid == u64::from(std::process::id()))
+            || saved["saved_sha256"] != inputs[0].1 || saved["motion_sha256"] != json!([inputs[1].1, inputs[2].1])
+        {
+            return Err("重开须使用上次调权成功的同一模型和动作，并另启编辑器进程".into());
+        }
+        if saved["source"] == UNBOUND {
+            let digest = hash_input(&assets, UNBOUND)?;
+            if saved["source_sha256"] != digest { return Err("重开前未绑骨原件已被改写".into()); }
+            inputs.push((UNBOUND, digest));
+        }
+        Some((MODEL.to_owned(), inputs[0].1.clone()))
+    } else { None };
+    let run = Run {
         root,
         assets,
         source,
@@ -325,12 +341,19 @@ pub(in crate::ui::asset_preview) fn install(
         held: 0,
         brush_changes: Vec::new(),
         frame_samples: Vec::new(),
-        output: None,
+        output,
+        reopen,
         idle: None,
         walk: None,
         compare_time: None,
         pose: None,
-    })
+    };
+    if [".json", "-failure.json", "-heat.png", "-walk.png"].iter().any(|suffix| run.evidence(suffix).exists())
+        || !reopen && ["weights-lock.png", MULTI_SURFACE_IMAGE].iter().any(|name| run.root.join(name).exists())
+    {
+        return Err("权重验收已有本阶段的报告或截图，请使用新夹具".into());
+    }
+    app.insert_resource(run)
     .add_systems(Update, focus.before(crate::SceneEditorSystemSet::Input))
     .add_systems(Last, drive.after(bevy::gizmos::GizmoMeshSystems));
     Ok(())
@@ -338,13 +361,13 @@ pub(in crate::ui::asset_preview) fn install(
 
 fn hash_input(assets: &Path, name: &str) -> Result<String, String> {
     fs::read(assets.join(name))
-        .map(|bytes| Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect())
+        .map(|bytes| bytes_hash(&bytes))
         .map_err(|error| format!("无法读取输入 GLB {name}：{error}"))
 }
 
 fn verify_inputs(run: &Run) -> Result<(), String> {
     for (name, digest) in &run.inputs {
-        if run.output.as_deref() != Some(*name) && hash_input(&run.assets, name)? != *digest {
+        if run.output.as_ref().is_none_or(|(output, _)| output != *name) && hash_input(&run.assets, name)? != *digest {
             return Err(format!("输入 GLB 被改写：{name}"));
         }
     }
@@ -697,25 +720,18 @@ fn visible_point(world: &mut World) -> Option<Vec2> {
 
 fn observed(world: &World, run: &mut Run, wanted: &str) -> Option<Value> {
     let pose = rig_animation_probe(world)?;
-    if pose.source.file_name()?.to_str()? != wanted || pose.joints.len() != JOINT_COUNT {
+    let (model, _) = run.output.as_ref()?;
+    let session = world.resource::<WeightEditor>().session.as_ref()?;
+    if session.key.path != *model || pose.model_path != *model || pose.clip_index != 0
+        || rig_animation_identity(world)? != (session.key.tab, model.as_str(), model.as_str(), wanted, 0)
+        || pose.source.file_name()?.to_str()? != wanted || pose.joints.len() != JOINT_COUNT
+        || !super::preview::drawn(world, pose.root, false)
+    {
         return None;
     }
-    if !super::preview::drawn(world, pose.root, false) {
-        return None;
-    }
-    match &run.pose {
-        Some((old, time)) if old == wanted && (pose.time - *time).abs() >= 0.08 => {
-            run.pose = None;
-            Some(
-                json!({"clip": pose.clip_name, "time": pose.time, "root": format!("{:?}", pose.root)}),
-            )
-        }
-        Some((old, _)) if old == wanted => None,
-        _ => {
-            run.pose = Some((wanted.to_owned(), pose.time));
-            None
-        }
-    }
+    let (pose, changed) = moving_pose(&mut run.pose, pose)?;
+    Some(json!({"clip":pose.clip_name, "time":pose.time, "root":format!("{:?}", pose.root),
+        "model":model, "bound_joints":pose.joints.len(), "changed_joints":changed}))
 }
 
 fn capture_heat_image(world: &mut World, path: PathBuf, retry: Phase) -> bool {
@@ -784,7 +800,7 @@ fn drive(world: &mut World) {
         };
         match result {
             Ok(Some(report)) => {
-                let path = run.root.join("weights.json");
+                let path = run.evidence(".json");
                 if fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).is_ok() {
                     world.write_message(AppExit::Success);
                 } else {
@@ -805,7 +821,7 @@ fn drive(world: &mut World) {
                     "submission": super::skeleton::draw_diagnostic(world)
                 }));
                 let _ = fs::write(
-                    run.root.join("weights-failure.json"),
+                    run.evidence("-failure.json"),
                     serde_json::to_vec_pretty(
                         &json!({"phase":format!("{:?}",run.phase),"error":error,"animation_picker":picker,"skeleton":skeleton}),
                     )
@@ -938,7 +954,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             {
                 return Err("选骨模式显示了编辑按钮、数值或历史高亮".into());
             }
-            Phase::BoneAim
+            // 重开只检查已发布的权重、骨架和动作，不能再运行画笔或触发保存。
+            if run.reopen { Phase::SkeletonView } else { Phase::BoneAim }
         }
         Phase::ToolbarStart => {
             let Some(row) = toolbar(world) else { return Ok(None) };
@@ -1331,6 +1348,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 run.phase = Phase::BrushSetup;
                 return Ok(None);
             }
+            run.after = Some(weights);
             Phase::TopView
         }
         Phase::TopView => {
@@ -1363,14 +1381,20 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         }
         Phase::SkeletonImage
             if super::skeleton::joint_markers(world) == JOINT_COUNT
-                && capture_heat_image(world, run.root.join("weights-heat.png"), Phase::SkeletonImage) =>
+                && super::preview::heat_covers_skin(world)
+                && capture_heat_image(world, run.evidence("-heat.png"), Phase::SkeletonImage) =>
         {
             Phase::HeatImage
         }
-        Phase::HeatImage
-            if run.root.join("weights-heat.png").is_file() && header(world, run, EditorAction::Save) =>
-        {
-            Phase::Save
+        Phase::HeatImage if run.evidence("-heat.png").is_file() => {
+            if run.reopen {
+                if current_weights(world).is_none() || !sidebar(world, run, EditorRightSidebarTab::Scene) {
+                    return Ok(None);
+                }
+                Phase::IdlePicker
+            } else if header(world, run, EditorAction::Save) {
+                Phase::Save
+            } else { return Ok(None); }
         }
         Phase::Save => {
             let Some(session) = world.resource::<WeightEditor>().session.as_ref() else { return Ok(None) };
@@ -1385,7 +1409,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             {
                 return Ok(None);
             }
-            run.output = Some(path);
+            let digest = hash_input(&run.assets, &path)?;
+            run.output = Some((path, digest));
             Phase::IdlePicker
         }
         Phase::IdlePicker if open_animation_picker(world, run, window) => Phase::IdleSelect,
@@ -1393,7 +1418,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             if !click_animation_picker(world, run, window, IDLE, AnimationPickerStep::OpenFile) {
                 if !run.picker_snapshot && run.phase_started.elapsed() > Duration::from_secs(5) {
                     run.picker_snapshot = true;
-                    world.spawn(Screenshot::primary_window()).observe(save_to_disk(run.root.join("weights-picker-wait.png")));
+                    world.spawn(Screenshot::primary_window()).observe(save_to_disk(run.evidence("-picker-wait.png")));
                 }
                 return Ok(None);
             }
@@ -1413,7 +1438,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Ok(None);
             }
             run.idle = Some(idle);
-            Phase::Compare
+            if run.reopen { Phase::WalkPicker } else { Phase::Compare }
         }
         Phase::Compare if button(world, run, Action::Compare) => Phase::Restore,
         Phase::Restore => {
@@ -1488,15 +1513,16 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Ok(None);
             };
             run.walk = Some(walk);
-            let path = run.root.join("weights-walk.png");
+            let path = run.evidence("-walk.png");
             world
                 .spawn(Screenshot::primary_window())
                 .observe(save_to_disk(path));
             Phase::Finish
         }
         Phase::Finish => {
-            if !run.root.join("weights-walk.png").is_file() { return Ok(None); }
-            let output = run.output.as_deref().ok_or("缺少保存回执")?;
+            if !run.evidence("-walk.png").is_file() { return Ok(None); }
+            let (path, digest) = run.output.as_ref().ok_or("缺少保存回执")?;
+            let output = path.as_str();
             let current = world.resource::<AssetPreviewState>();
             if current.selected_path.as_deref() != Some(output)
                 || !matches!(
@@ -1522,8 +1548,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                     return Err("自动绑骨输出被改写".into());
                 }
             }
-            let output_doc =
-                gltf::Gltf::open(run.assets.join(output)).map_err(|error| error.to_string())?;
+            let bytes = fs::read(run.assets.join(output)).map_err(|error| error.to_string())?;
+            if bytes_hash(&bytes) != *digest {
+                return Err("播放动作后模型与调权保存回执的摘要不同".into());
+            }
+            let output_doc = gltf::Gltf::from_slice(&bytes).map_err(|error| error.to_string())?;
             if output_doc.skins().next().map(|skin| skin.joints().count()) != Some(JOINT_COUNT) {
                 return Err("保存模型缺少 65 关节".into());
             }
@@ -1532,26 +1561,52 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 .session
                 .as_ref()
                 .ok_or("缺少已保存草稿")?;
-            for (surface, draft) in session.doc.surfaces().zip(&session.drafts) {
-                if !saved_weights_match(&output_doc, surface, &draft.weights)? {
-                    return Err("保存模型权重与已保存的草稿不一致".into());
-                }
+            let surfaces: usize = output_doc.nodes().filter(|node| node.skin().is_some())
+                .filter_map(|node| node.mesh()).map(|mesh| mesh.primitives().len()).sum();
+            if session.key.path != output || session.stale || surfaces == 0
+                || session.doc.surface_count() != surfaces || session.drafts.len() != surfaces
+            {
+                return Err("实际权重会话缺少已保存的蒙皮图元".into());
             }
-            run.frame_samples.sort_by(f32::total_cmp);
-            return Ok(Some(json!({
-                "passed": true, "os_input_verified": false, "selected_vertices": run.selected,
-                "source": run.source, "generated": run.generated.as_ref().map(|(path, _)| path),
-                "output": output, "reopened": false, "idle": run.idle, "walk": run.walk,
-                "joint_markers": {"front": JOINT_COUNT, "walk": JOINT_COUNT},
-                "lock_verified": {"bone": "LeftUpLeg", "locked_markers": 1, "unlocked_markers": 0},
-                "toolbar_radius": session.radius, "picked_bones": ["LeftUpLeg", "Hips"],
-                "brush_changes": {"add": run.brush_changes[0], "subtract": run.brush_changes[1], "smooth": run.brush_changes[2]},
-                "ab_paused_time": run.compare_time, "brush_frame_ms": run.frame_samples,
-                "screenshots": ([
+            // 两个进程均用独立解析器遍历全部图元和顶点。重开时连未编辑基线也应等于落盘结果。
+            let mut vertices = 0;
+            for (surface, draft) in session.doc.surfaces().zip(&session.drafts) {
+                if surface.skin.joints.len() != JOINT_COUNT
+                    || !saved_weights_match(&output_doc, surface, &draft.weights)?
+                    || run.reopen && (session.dirty() || draft.original != draft.weights || draft.saved != draft.weights)
+                {
+                    return Err(format!("已保存权重与实际会话不同，节点 {} 图元 {}", surface.node, surface.primitive));
+                }
+                vertices += draft.weights.len();
+            }
+            let mut report = json!({
+                "passed":true, "os_input_verified":false, "process_id":std::process::id(), "reopened":run.reopen,
+                "window_title":world.get::<Window>(window).map(|window| &window.title),
+                "source":run.source, "source_sha256":run.inputs[0].1, "output":output, "saved_sha256":digest,
+                "motion_sha256":[run.inputs[1].1, run.inputs[2].1], "idle":run.idle, "walk":run.walk,
+                "joint_markers":{"front":JOINT_COUNT, "walk":JOINT_COUNT}, "checked_surfaces":surfaces,
+                "checked_vertices":vertices, "screenshots":["weights-reopen-heat.png", "weights-reopen-walk.png"]
+            });
+            if !run.reopen {
+                let actual = &session.drafts[session.surface].weights;
+                if run.after.as_ref() != Some(actual) || run.before.as_ref() == Some(actual) {
+                    return Err("保存后权重与最后一笔不同或退回了编辑前版本".into());
+                }
+                run.frame_samples.sort_by(f32::total_cmp);
+                report["selected_vertices"] = json!(run.selected);
+                report["generated"] = json!(run.generated.as_ref().map(|(path, _)| path));
+                report["lock_verified"] = json!({"bone":"LeftUpLeg", "locked_markers":1, "unlocked_markers":0});
+                report["toolbar_radius"] = json!(session.radius);
+                report["picked_bones"] = json!(["LeftUpLeg", "Hips"]);
+                report["brush_changes"] = json!({"add":run.brush_changes[0], "subtract":run.brush_changes[1], "smooth":run.brush_changes[2]});
+                report["ab_paused_time"] = json!(run.compare_time);
+                report["brush_frame_ms"] = json!(run.frame_samples);
+                report["screenshots"] = json!([
                     "weights-select.png", "weights-heat.png", "weights-walk.png", "weights-lock.png",
                     "weights-toolbar-single.png", "weights-toolbar-wrap.png",
-                ].into_iter().filter(|name| run.root.join(name).is_file()).collect::<Vec<_>>())
-            })));
+                ].into_iter().filter(|name| run.root.join(name).is_file()).collect::<Vec<_>>());
+            }
+            return Ok(Some(report));
         }
         _ => return Ok(None),
     };

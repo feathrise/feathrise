@@ -244,68 +244,7 @@ pub(super) fn verify(
     // 由父进程独立读取真正写入的标准 GLB，并核对未编辑的原生属性。
     let path = root.join("assets").join(relative);
     let saved = fs::read(&path).map_err(|error| error.to_string())?;
-    let old_json: Value = serde_json::from_slice(
-        &bevy::gltf::gltf::Glb::from_slice(original).map_err(|error| error.to_string())?.json,
-    ).map_err(|error| error.to_string())?;
-    let new_json: Value = serde_json::from_slice(
-        &bevy::gltf::gltf::Glb::from_slice(&saved).map_err(|error| error.to_string())?.json,
-    ).map_err(|error| error.to_string())?;
-    let node_index = if main {
-        if old_json["scene"] != 1 || new_json["scene"] != 1 { return Err("主场景默认索引未保留".into()); }
-        old_json["nodes"].as_array().and_then(|nodes| nodes.iter().position(|node|
-            node["extras"]["feathrise_id"] == "scene-tree-main-native-mesh"))
-            .ok_or("主场景缺少原生网格节点")?
-    } else { 0 };
-    if main {
-        let witness = old_json["nodes"].as_array().and_then(|nodes| nodes.iter().position(|node|
-            node["extras"]["feathrise_id"] == "scene-tree-main-mesh-witness"))
-            .ok_or("主场景缺少共享网格见证对象")?;
-        if old_json["nodes"][node_index]["mesh"] != old_json["nodes"][witness]["mesh"]
-            || old_json["nodes"][witness] != new_json["nodes"][witness]
-            || new_json["nodes"][node_index]["mesh"] == old_json["nodes"][node_index]["mesh"]
-        { return Err("主场景写时复制没有保留未编辑的共享网格对象".into()); }
-    }
-    let old = bevy::gltf::gltf::Gltf::from_slice(original).map_err(|error| error.to_string())?;
-    let new = bevy::gltf::gltf::Gltf::from_slice(&saved).map_err(|error| error.to_string())?;
-    let (old_bin, new_bin) = (
-        old.blob.as_deref().ok_or("夹具缺少原 BIN")?,
-        new.blob.as_deref().ok_or("保存的 GLB 缺少 BIN")?,
-    );
-    let old_node = old.nodes().nth(node_index).ok_or("夹具缺少源网格节点")?;
-    let new_node = new.nodes().nth(node_index).ok_or("保存后缺少源网格节点")?;
-    let old_primitives: Vec<_> = old_node.mesh().ok_or("夹具缺少源网格")?.primitives().collect();
-    let new_primitives: Vec<_> = new_node.mesh().ok_or("保存后缺少源网格")?.primitives().collect();
-    let count = if mode == "mesh" { 2 } else { 1 };
-    if old_primitives.len() != count || new_primitives.len() != count
-        || (count == 2 && old_primitives[0].material().index() == old_primitives[1].material().index())
-    { return Err("场景建模图元数量或多材质夹具不符".into()); }
-    let mut old_positions = Vec::new();
-    let mut new_positions = Vec::new();
-    for (old_primitive, new_primitive) in old_primitives.iter().zip(&new_primitives) {
-        let old_reader = old_primitive.reader(|_| Some(old_bin));
-        let new_reader = new_primitive.reader(|_| Some(new_bin));
-        old_positions.extend(old_reader.read_positions().ok_or("夹具缺少 POSITION")?);
-        new_positions.extend(new_reader.read_positions().ok_or("保存缺少 POSITION")?);
-        if old_primitive.material().index() != new_primitive.material().index()
-            || old_reader.read_normals().map(|items| items.collect::<Vec<_>>())
-                != new_reader.read_normals().map(|items| items.collect::<Vec<_>>())
-            || old_reader.read_tangents().map(|items| items.collect::<Vec<_>>())
-                != new_reader.read_tangents().map(|items| items.collect::<Vec<_>>())
-            || old_reader.read_tex_coords(0).map(|items| items.into_f32().collect::<Vec<_>>())
-                != new_reader.read_tex_coords(0).map(|items| items.into_f32().collect::<Vec<_>>())
-        { return Err("场景建模没有保留每个图元的材质、法线或纹理坐标".into()); }
-    }
-    if old_positions != before
-        || new_positions != after
-        || !new_bin.starts_with(old_bin)
-        || old_node.transform().matrix() != new_node.transform().matrix()
-        || old_json["skins"] != new_json["skins"]
-        || old_json["animations"] != new_json["animations"]
-        || old_json["images"] != new_json["images"]
-        || (main && new_json["nodes"][node_index]["extras"]["feathrise_id"] != "scene-tree-main-native-mesh")
-    {
-        return Err("场景建模保存没有保留原节点、材质、属性、图片、骨架或动画".into());
-    }
+    verify_geometry(original, &saved, &before, &after, mode, proof["new_placement_id"].as_str())?;
     let elements = read_author_screenshot(&work.join("editor-1/scene-glb-mesh-elements.png"))?;
     let drag = read_author_screenshot(&work.join("editor-1/scene-glb-mesh-drag.png"))?;
     let exit = read_author_screenshot(&work.join("editor-1/scene-glb-mesh-exit.png"))?;
@@ -332,6 +271,96 @@ pub(super) fn verify(
         json!({"stage":"scene_source_glb_mesh_reopened","passed":true,
         "screenshot":screenshot,"rendered_instances":restored["rendered_instances"]}),
     );
+    Ok(())
+}
+
+/// 场景直接编辑与独立工作台回到场景，都以原生 GLB 和真实可见顶点交叉验证。
+pub(super) fn verify_geometry(
+    original: &[u8], saved: &[u8], before: &[[f32; 3]], after: &[[f32; 3]], mode: &str,
+    new_placement_id: Option<&str>,
+) -> Result<(), String> {
+    let main = mode == "main-mesh";
+    let old_json: Value = serde_json::from_slice(
+        &bevy::gltf::gltf::Glb::from_slice(original).map_err(|error| error.to_string())?.json,
+    ).map_err(|error| error.to_string())?;
+    let new_json: Value = serde_json::from_slice(
+        &bevy::gltf::gltf::Glb::from_slice(saved).map_err(|error| error.to_string())?.json,
+    ).map_err(|error| error.to_string())?;
+    let node_index = if main {
+        if old_json["scene"] != 1 || new_json["scene"] != 1 { return Err("主场景默认索引未保留".into()); }
+        old_json["nodes"].as_array().and_then(|nodes| nodes.iter().position(|node|
+            node["extras"]["feathrise_id"] == "scene-tree-main-native-mesh"))
+            .ok_or("主场景缺少原生网格节点")?
+    } else { 0 };
+    if main {
+        let witness = old_json["nodes"].as_array().and_then(|nodes| nodes.iter().position(|node|
+            node["extras"]["feathrise_id"] == "scene-tree-main-mesh-witness"))
+            .ok_or("主场景缺少共享网格见证对象")?;
+        if old_json["nodes"][node_index]["mesh"] != old_json["nodes"][witness]["mesh"]
+            || old_json["nodes"][witness] != new_json["nodes"][witness]
+            || new_json["nodes"][node_index]["mesh"] == old_json["nodes"][node_index]["mesh"]
+        { return Err("主场景写时复制没有保留未编辑的共享网格对象".into()); }
+    }
+    let old = bevy::gltf::gltf::Gltf::from_slice(original).map_err(|error| error.to_string())?;
+    let new = bevy::gltf::gltf::Gltf::from_slice(saved).map_err(|error| error.to_string())?;
+    let (old_bin, new_bin) = (
+        old.blob.as_deref().ok_or("夹具缺少原 BIN")?,
+        new.blob.as_deref().ok_or("保存的 GLB 缺少 BIN")?,
+    );
+    let old_node = old.nodes().nth(node_index).ok_or("夹具缺少源网格节点")?;
+    let new_node = new.nodes().nth(node_index).ok_or("保存后缺少源网格节点")?;
+    let old_primitives: Vec<_> = old_node.mesh().ok_or("夹具缺少源网格")?.primitives().collect();
+    let new_primitives: Vec<_> = new_node.mesh().ok_or("保存后缺少源网格")?.primitives().collect();
+    let count = if matches!(mode, "mesh" | "glb-roundtrip") { 2 } else { 1 };
+    if old_primitives.len() != count || new_primitives.len() != count
+        || (count == 2 && old_primitives[0].material().index() == old_primitives[1].material().index())
+    { return Err("场景建模图元数量或多材质夹具不符".into()); }
+    let mut old_positions = Vec::new();
+    let mut new_positions = Vec::new();
+    for (old_primitive, new_primitive) in old_primitives.iter().zip(&new_primitives) {
+        let old_reader = old_primitive.reader(|_| Some(old_bin));
+        let new_reader = new_primitive.reader(|_| Some(new_bin));
+        old_positions.extend(old_reader.read_positions().ok_or("夹具缺少 POSITION")?);
+        new_positions.extend(new_reader.read_positions().ok_or("保存缺少 POSITION")?);
+        if old_primitive.material().index() != new_primitive.material().index()
+            || old_reader.read_normals().map(|items| items.collect::<Vec<_>>())
+                != new_reader.read_normals().map(|items| items.collect::<Vec<_>>())
+            || old_reader.read_tangents().map(|items| items.collect::<Vec<_>>())
+                != new_reader.read_tangents().map(|items| items.collect::<Vec<_>>())
+            || old_reader.read_tex_coords(0).map(|items| items.into_f32().collect::<Vec<_>>())
+                != new_reader.read_tex_coords(0).map(|items| items.into_f32().collect::<Vec<_>>())
+        { return Err("场景建模没有保留每个图元的材质、法线或纹理坐标".into()); }
+    }
+    // 主场景验收先通过原工具新建立方体，只有它的节点和材质可随场景一并追加。
+    let same_materials = if main {
+        let id = new_placement_id.ok_or("主场景保存回执缺少新增立方体 ID")?;
+        let node = &new_json["nodes"][old.nodes().len()];
+        let materials = old_json["materials"].as_array().ok_or("主场景夹具缺少材质")?;
+        if node["extras"]["feathrise_id"] != id
+            || new.nodes().nth(old.nodes().len()).and_then(|n| n.mesh())
+                .and_then(|mesh| mesh.primitives().next()).and_then(|p| p.material().index()) != Some(materials.len())
+        { return Err("主场景追加节点或材质与本次新建立方体不符".into()); }
+        new_json["materials"].as_array().is_some_and(|saved|
+            saved.len() == materials.len() + 1 && saved.starts_with(materials))
+    } else { old_json["materials"] == new_json["materials"] };
+    // 编辑几何允许写时复制网格，原节点的父子关系和局部变换必须保留，包括夹具的坐标父节点。
+    let same_hierarchy = old.nodes().len() + usize::from(main) == new.nodes().len()
+        && old.nodes().zip(new.nodes()).all(|(a, b)| {
+            a.transform().matrix() == b.transform().matrix()
+                && a.children().map(|child| child.index()).eq(b.children().map(|child| child.index()))
+        });
+    if old_positions != before
+        || new_positions != after
+        || !new_bin.starts_with(old_bin)
+        || !same_hierarchy
+        || !same_materials
+        || old_json["skins"] != new_json["skins"]
+        || old_json["animations"] != new_json["animations"]
+        || old_json["images"] != new_json["images"]
+        || (main && new_json["nodes"][node_index]["extras"]["feathrise_id"] != "scene-tree-main-native-mesh")
+    {
+        return Err("场景建模保存没有保留原节点、材质、属性、图片、骨架或动画".into());
+    }
     Ok(())
 }
 

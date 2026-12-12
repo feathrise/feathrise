@@ -730,8 +730,8 @@ fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, Str
             glb.bin = Some(Cow::Owned(binary));
             glb.json = Cow::Owned(serde_json::to_vec(&document).map_err(|error| error.to_string())?);
             let encoded = glb.to_vec().map_err(|error| error.to_string())?;
-            // 场景建模专项使用真实双材质图元；来源摘要记录最终字节。
-            let encoded = if super::scene_tree_validation_mode().as_deref() == Some("mesh") {
+            // 场景建模和独立模型往返共用双材质夹具，来源摘要记录最终字节。
+            let encoded = if matches!(super::scene_tree_validation_mode().as_deref(), Some("mesh" | "glb-roundtrip")) {
                 super::scene_mesh::with_two_primitives(&encoded)?
             } else {
                 encoded

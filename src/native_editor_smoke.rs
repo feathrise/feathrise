@@ -501,6 +501,8 @@ fn observe(
     report["saved_play_completed"] = json!(play_status.completed);
     report["saved_play_active_after_return"] = json!(play_status.active);
     report["saved_play_exit_code"] = json!(play_status.last_exit_code);
+    report["process_id"] = json!(std::process::id());
+    report["window_title"] = json!(window.single().ok().map(|window| &window.title));
     report["frames"] = json!(plan.frames);
     report["elapsed_ms"] = json!(plan.started.elapsed().as_secs_f64() * 1000.0);
     report["not_verified"] = json!(["all professional tools beyond the explicit author_save and preset_authoring reports", "preset directory physical hit testing and IME entry", "physical F12 keyboard and native folder dialog", "same-World and unsaved instant play"]);

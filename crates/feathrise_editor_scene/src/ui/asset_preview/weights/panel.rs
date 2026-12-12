@@ -89,7 +89,7 @@ pub(super) fn tr(
 
 fn caption(action: Action, session: Option<&Session>, locale: EditorLocale) -> &'static str {
     let (zh, en) = match action {
-        Action::Open | Action::OpenScene => ("编辑蒙皮权重", "Edit skin weights"),
+        Action::Open => ("编辑蒙皮权重", "Edit skin weights"),
         Action::OpenFromPose => ("在此帧修权", "Edit weights at this frame"),
         Action::FinishPose => ("完成并返回动作", "Finish and return to animation"),
         Action::Discard if session.is_some_and(Session::dirty) => ("丢弃草稿", "Discard draft"),
@@ -161,7 +161,6 @@ pub(super) fn present(
         && target
             .entry(gltfs.as_deref())
             .is_some_and(|path| editor.selected_asset.as_deref() == Some(path));
-    let scene_entry = sidebar.right == EditorRightSidebarTab::Scene && target.scene_candidate();
     let pose_entry = entry && animation.as_deref().is_some_and(|animation|
         animation.can_begin_pose_weights() && selection.joint(animation).is_some());
     let frame_ready = pose_entry && match (animation.as_deref(), motion_preview.as_deref(), selection.binding(), target.path()) {
@@ -193,7 +192,6 @@ pub(super) fn present(
     for (mut node, group, is_edit, host) in &mut roots {
         let visible = match group.map(|entry| entry.0) {
             Some(Action::Open) => entry,
-            Some(Action::OpenScene) => scene_entry,
             Some(Action::OpenFromPose) => pose_entry,
             Some(Action::FinishPose) => finish,
             _ if is_edit => editing,
@@ -208,7 +206,6 @@ pub(super) fn present(
         let enabled = !working
             && match *action {
                 Action::Open => entry && gate.can_press(&editor),
-                Action::OpenScene => scene_entry && state.awaiting_scene.is_none() && gate.can_press(&editor),
                 Action::OpenFromPose => frame_ready && gate.can_press(&editor),
                 Action::FinishPose => finish && gate.can_press(&editor),
                 Action::Discard => session.is_some(),
@@ -279,7 +276,7 @@ pub(super) fn present(
                 "权重草稿已保留，请处理当前草稿后再保存。",
                 "Weight changes are kept in the draft. Resolve the draft before saving.",
             ).into(),
-            Label::EntryNotice if (entry && session.is_none()) || scene_entry || pose_entry => state.notice.clone(),
+            Label::EntryNotice if (entry && session.is_none()) || pose_entry => state.notice.clone(),
             Label::EntryNotice => String::new(),
             Label::Notice if !state.notice.is_empty() => state.notice.clone(),
             Label::Notice if session.and_then(|s| s.doc.source_fallback_reason()).is_some() => tr(

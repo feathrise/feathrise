@@ -220,11 +220,15 @@ fn main_mesh_only() -> bool {
 }
 
 pub(super) fn choose_glb_only() -> bool {
-    matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("glb" | "skinned-glb"))
+    matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("glb" | "skinned-glb" | "glb-roundtrip"))
+}
+
+fn source_roundtrip() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("glb-roundtrip")
 }
 
 pub(super) fn source_glb_entry_enabled() -> bool {
-    std::env::var("FEATHRISE_SCENE_TREE_OPEN_GLB_VALIDATION").as_deref() == Ok("1")
+    source_roundtrip() || std::env::var("FEATHRISE_SCENE_TREE_OPEN_GLB_VALIDATION").as_deref() == Ok("1")
 }
 
 pub(super) fn preflight(project: &Path, scene: &SceneId) -> Result<(), String> {
@@ -251,7 +255,11 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
     let paths = feathrise_editor_core::editor_project_paths()?;
     let scene = SceneId::parse("M1-SAMPLE").ok()?;
     if choose_glb_only() {
-        return chosen_glb::reopened(world, paths.project_root(), &scene);
+        let mut proof = chosen_glb::reopened(world, paths.project_root(), &scene)?;
+        if source_roundtrip() {
+            proof["instances"] = source_mesh_entry::instances(world)?;
+        }
+        return Some(proof);
     }
     preflight(paths.project_root(), &scene).ok()?;
     if blender_handoff_only() { return blender_handoff::reopened(world); }

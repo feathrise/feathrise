@@ -45,7 +45,8 @@ fn prepare_inner(bytes: Vec<u8>, node: usize, unskinned: bool,
     if unskinned { glb.prepare_unskinned_preview(node)?; }
     let bytes = if unskinned { glb.encode()? } else { bytes };
     check()?;
-    let bounds = primitive_copy::bounds_from_bytes(&bytes, node, cancel)?;
+    // 包围盒与候选使用同一份结构，包含静置预览对网格的调整，避免再次解析整个 GLB。
+    let bounds = primitive_copy::bounds_from_structure(&glb, node, cancel)?;
     check()?;
     Ok(PreparedMeshAsset { bytes, bounds })
 }

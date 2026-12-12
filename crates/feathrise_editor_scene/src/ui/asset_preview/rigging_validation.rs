@@ -49,6 +49,7 @@ use bevy::{
     ui::{InteractionDisabled, UiGlobalTransform},
     window::{CursorMoved, PrimaryWindow, WindowEvent},
 };
+use feathrise_editor_animation::RigAnimationProbe;
 use feathrise_scene::author_view::{GridView, ShadingView};
 use feathrise_editor_ui::UiInteraction;
 use serde_json::{Value, json};
@@ -201,7 +202,7 @@ struct Run {
     capture_note: Option<String>,
     capture_last_saved: Option<Instant>,
     waiting_snapshot: bool,
-    sample: Option<(f32, Vec<(String, Quat)>)>,
+    sample: Option<RigAnimationProbe>,
     tabs: Option<TabWitness>,
     second_motion: bool,
     first_motion: Option<Value>,
@@ -1454,6 +1455,24 @@ fn active_model_tab(world: &World, path: &str) -> Option<TabWitness> {
 }
 
 /// 核对外部动作身份和已显示角色关节。等待新动作采用时，允许画布先保留上一完整帧。
+/// 绑骨和修权共同核对真实画布里的骨骼运动。双缓冲可切根，换模型、动作或片段须重新取样。
+pub(super) fn moving_pose(
+    sample: &mut Option<RigAnimationProbe>, probe: RigAnimationProbe,
+) -> Option<(RigAnimationProbe, usize)> {
+    let Some(first) = sample.as_ref().filter(|first| first.model_path == probe.model_path
+        && first.source == probe.source && first.clip_index == probe.clip_index) else {
+        *sample = Some(probe);
+        return None;
+    };
+    if (probe.time - first.time).abs() < 0.08 { return None; }
+    let changed = probe.joints.iter().zip(&first.joints).filter(|((name, rotation), (before, old))| {
+        name == before && rotation.dot(*old).abs() < 0.99999
+    }).count();
+    if changed == 0 { return None; }
+    *sample = None;
+    Some((probe, changed))
+}
+
 fn observe_motion(world: &World, run: &mut Run, action: &str) -> Result<Option<Value>, String> {
     let Some((tab, active_file, target, source, clip)) = rig_animation_identity(world) else { return Ok(None) };
     if run.tabs.is_none_or(|witness| witness.active != tab) || active_file != OUTPUT || target != OUTPUT {
@@ -1469,17 +1488,7 @@ fn observe_motion(world: &World, run: &mut Run, action: &str) -> Result<Option<V
     if probe.source.file_name() != Some(std::ffi::OsStr::new(action)) {
         return Ok(None);
     }
-    let Some((time, joints)) = &run.sample else {
-        run.sample = Some((probe.time, probe.joints));
-        return Ok(None);
-    };
-    let changed = probe.joints.iter().zip(joints).filter(|((name, rotation), (before, old))| {
-        name == before && rotation.dot(*old).abs() < 0.99999
-    }).count();
-    if (probe.time - time).abs() < 0.08 || changed == 0 {
-        return Ok(None);
-    }
-    run.sample = None;
+    let Some((probe, changed)) = moving_pose(&mut run.sample, probe) else { return Ok(None) };
     Ok(Some(json!({
         "model_tab_id": tab, "host_file": active_file, "target_model": target,
         "animation": action, "clip": probe.clip_name, "clip_index": clip, "time": probe.time,

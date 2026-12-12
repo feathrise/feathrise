@@ -90,8 +90,7 @@ impl SceneProjection {
         fn job(value: Option<&Job>) -> String {
             let Some(job) = value else { return "无".into(); };
             let phase = match &job.phase {
-                Phase::Freeze(_) => "冻结来源".to_owned(),
-                Phase::Prepare(_) => "准备候选资产".to_owned(),
+                Phase::Prepare(_) => "冻结来源并准备候选资产".to_owned(),
                 Phase::CheckSource => "核对原始来源".to_owned(),
                 Phase::PrepareSource(_) => "准备原始来源基线".to_owned(),
                 Phase::CompareSource => "重新比较原始来源".to_owned(),
@@ -230,15 +229,11 @@ impl SceneCandidateIdentity {
     }
 }
 
-/// 实例仍显示磁盘基线；草稿供后续候选使用，不能拿草稿冒充实际原图元。
+/// 保存后重新核验来源时仍需原始字节及外链，不能拿草稿冒充实际原图元。
 struct FrozenSource {
     baseline_bytes: Arc<Vec<u8>>,
     baseline_external: GlbExternalSnapshot,
     baseline_hash: String,
-    draft_bytes: Arc<Vec<u8>>,
-    desired_hash: String,
-    displayed: DisplayedSource,
-    needs_projection: bool,
 }
 
 /// 对象模式保留真实图元及其作者版本，重新进入时以实际显示内容为比较基线。
@@ -322,7 +317,7 @@ impl DisplayedSource {
     fn changed_node(&self, node: usize) -> Result<bool, String> {
         match self {
             Self::Baseline { .. } => Ok(false),
-            Self::Draft(version) => draft_changes_node(Some(&version.geometry_projection), node),
+            Self::Draft(version) => draft_changes_node(&version.geometry_projection, node),
         }
     }
 }
@@ -335,6 +330,8 @@ struct DraftNodeAsset {
 }
 
 struct PreparedSources {
+    frozen: FrozenSource,
+    desired_hash: String,
     baseline: PreparedMeshAsset,
     draft: Option<PreparedMeshAsset>,
 }
@@ -354,7 +351,6 @@ struct SourceComparison {
 }
 
 enum Phase {
-    Freeze(Task<Result<FrozenSource, String>>),
     Prepare(Task<Result<PreparedSources, String>>),
     CheckSource,
     PrepareSource(Task<Result<PreparedMeshAsset, String>>),
@@ -512,38 +508,47 @@ fn can_retry_unpublished(job: &Job) -> bool {
         && !job.candidates.retiring()
 }
 
-fn freeze(entry: &SceneNativeEntry, displayed: Option<DisplayedSource>) -> Task<Result<FrozenSource, String>> {
+fn prepare_sources(entry: &SceneNativeEntry, displayed: Option<DisplayedSource>) -> Task<Result<PreparedSources, String>> {
     let (edits, path, expected) = (entry.edits.clone(), entry.source.path.clone(), entry.hash.clone());
     let node = entry.node;
     IoTaskPool::get().spawn(async move {
         let root = feathrise_editor_core::workspace_asset_root();
         let (baseline_bytes, baseline_hash, baseline_external) =
             source_glbs::freeze_baseline_async(&root, &edits, &path).await?;
-        // 基线已核对这一份不可变草稿的原文件与外链，同一实例不再重复读盘。
-        let (draft_bytes, hash) = match edits.version(&path) {
-            Some(version) => (version.bytes.clone(), version.content_hash.clone()),
-            None => (baseline_bytes.clone(), baseline_hash.clone()),
+        // 显示版与目标版共用冻结来源的预览规则，自含草稿沿用原字节，只有需要内联资源时才重编码。
+        let baseline = DisplayedSource::Baseline {
+            bytes: baseline_bytes.clone(), external: baseline_external.clone(), hash: baseline_hash.clone(),
         };
+        let displayed = displayed.unwrap_or_else(|| baseline.clone());
+        let desired = edits.version(&path).cloned().map(DisplayedSource::Draft).unwrap_or(baseline);
+        let hash = desired.hash().to_owned();
         // 保存后普通外部 GLB 的新基线需后台重新读取；空票据只用于该后台重投影。
         if !expected.is_empty() && hash != expected { return Err("场景源 GLB 在准备画面时已变化".into()); }
-        let displayed = displayed.unwrap_or_else(|| DisplayedSource::Baseline {
-            bytes: baseline_bytes.clone(), external: baseline_external.clone(), hash: baseline_hash.clone(),
-        });
-        let desired_changed = draft_changes_node(edits.version(&path).map(|version| &version.geometry_projection), node)?;
+        let desired_changed = desired.changed_node(node)?;
         let different_baseline = matches!(&displayed, DisplayedSource::Baseline { hash, .. } if hash != &baseline_hash);
         let needs_projection = displayed.hash() != hash
             && (different_baseline || displayed.changed_node(node)? || desired_changed);
-        Ok(FrozenSource { baseline_bytes, baseline_external, baseline_hash, draft_bytes, desired_hash: hash,
-            displayed, needs_projection })
+        // IO 冻结成功后直接交给计算池。整个准备工作共用一个任务槽，过期时仍等它结束再释放。
+        AsyncComputeTaskPool::get().spawn(async move {
+            let baseline = candidate_asset::prepare(displayed.preview_bytes()?, node, false)?;
+            if baseline.bounds.is_empty() { return Err("所选源节点没有可编辑图元".into()); }
+            let draft = needs_projection.then(|| {
+                candidate_asset::prepare(desired.preview_bytes()?, node, false)
+            }).transpose()?;
+            if draft.as_ref().is_some_and(|draft| draft.bounds.len() != baseline.bounds.len()) {
+                return Err("场景草稿图元数量与已认领来源不一致".into());
+            }
+            let frozen = FrozenSource { baseline_bytes, baseline_external, baseline_hash };
+            Ok(PreparedSources { frozen, desired_hash: hash, baseline, draft })
+        }).await
     })
 }
 
 /// 非几何草稿可能改变节点或父链，不能按旧实例的节点索引准备局部画面。
-fn draft_changes_node(projection: Option<&SourceGlbGeometryProjection>, node: usize) -> Result<bool, String> {
+fn draft_changes_node(projection: &SourceGlbGeometryProjection, node: usize) -> Result<bool, String> {
     match projection {
-        None => Ok(false),
-        Some(SourceGlbGeometryProjection::Geometry { changed_nodes }) => Ok(changed_nodes.contains(&node)),
-        Some(SourceGlbGeometryProjection::NeedsReload) => Err("场景 GLB 结构草稿需要先完成完整根重载".into()),
+        SourceGlbGeometryProjection::Geometry { changed_nodes } => Ok(changed_nodes.contains(&node)),
+        SourceGlbGeometryProjection::NeedsReload => Err("场景 GLB 结构草稿需要先完成完整根重载".into()),
     }
 }
 
@@ -1369,16 +1374,13 @@ fn owns_direct_surface(world: &World, node: Entity, group: Entity, primitive: En
         && world.get::<ChildOf>(group).map(ChildOf::parent) == Some(node) && paired_group_owned(world, group)
 }
 
-/// 取消时逐帧释放登记；候选字节、后台任务和大表始终交后台析构。
+/// 在变换传播前按预算回滚并回收候选。候选归还后即可恢复原图元，换父完成前保留监听。
 fn retire(world: &mut World, mut job: Job) -> Option<Job> {
     if !retire_candidates(world, &mut job) { return Some(job); }
-    stop_primitive_watch(world, &mut job);
+    restore_one(world, &mut job);
     if job.wrapping.is_some() || !job.wrapped.is_empty() { return Some(job); }
+    stop_primitive_watch(world, &mut job);
     match &mut job.phase {
-        Phase::Freeze(task) => {
-            let Some(result) = check_ready(task) else { return Some(job); };
-            world.resource_mut::<AuthoringRetirement>().push(result);
-        }
         Phase::Prepare(task) => {
             let Some(result) = check_ready(task) else { return Some(job); };
             world.resource_mut::<AuthoringRetirement>().push(result);
@@ -1460,13 +1462,13 @@ fn wrap_step(world: &mut World) {
     let wanted = desired(world);
     let busy = foreground_busy(world);
     world.resource_scope(|world, mut projection: Mut<SceneProjection>| {
-        if let Some(job) = projection.retiring.as_mut() { wrap_retiring(world, job); }
+        if let Some(job) = projection.retiring.take() { projection.retiring = retire(world, job); }
         else if let Some(job) = projection.job.as_mut() {
             let current = wanted.as_ref().is_some_and(|entry| same_entry(&job.entry, entry));
             wrap_active(world, job, current);
         }
         world.resource_mut::<HierarchyWatch>().activate_background(true);
-        if let Some(job) = projection.background_retiring.as_mut() { wrap_retiring(world, job); }
+        if let Some(job) = projection.background_retiring.take() { projection.background_retiring = retire(world, job); }
         else if !busy && let Some(job) = projection.background_job.as_mut()
             && wanted.as_ref().is_none_or(|entry| !same_instance(entry, &job.entry)) {
             let current = refresh_display_entry(world, &mut job.entry);
@@ -1474,11 +1476,6 @@ fn wrap_step(world: &mut World) {
         }
         world.resource_mut::<HierarchyWatch>().activate_background(false);
     });
-}
-
-fn wrap_retiring(world: &mut World, job: &mut Job) {
-    if job.candidates.loading().is_none() && job.candidates.visible().is_none()
-        && !job.candidates.retiring() { restore_one(world, job); }
 }
 
 fn wrap_active(world: &mut World, job: &mut Job, current: bool) {
@@ -1490,7 +1487,7 @@ fn wrap_active(world: &mut World, job: &mut Job, current: bool) {
         }
         return;
     }
-    if matches!(job.phase, Phase::Freeze(_) | Phase::Prepare(_) | Phase::CheckSource
+    if matches!(job.phase, Phase::Prepare(_) | Phase::CheckSource
         | Phase::PrepareSource(_) | Phase::CompareSource) { return; }
     if !current || world.resource::<HierarchyWatch>().invalidated() || !roots_current(world, job) { return; }
     let result = match asset_proof_current(world, job) {
@@ -1601,7 +1598,7 @@ fn new_job(world: &mut World, entry: SceneNativeEntry) -> Option<Job> {
     let asset_group = world.resource_mut::<MeshAssetVersions>().new_group();
     let marker = displayed_marker(world, &entry);
     let source_mesh = marker.as_ref().map(|marker| marker.source_mesh.clone());
-    Some(Job { phase: Phase::Freeze(freeze(&entry, marker.map(|value| value.source))), entry, root_revision,
+    Some(Job { phase: Phase::Prepare(prepare_sources(&entry, marker.map(|value| value.source))), entry, root_revision,
         outer_activity_revision, gate_ticket,
         frozen: None, asset: None, draft: None, watched: LinkedList::new(), displayed_watch: BTreeMap::new(), transfer: None,
         source_mesh, source_check: None, asset_group, asset_barrier: None, primitive_count: None,
@@ -1627,13 +1624,15 @@ fn advance_job(world: &mut World, job: &mut Job) {
         fail_job(world, job, "原图元在交接时已被接管".into());
         return;
     }
-    // 只合并准备完成和来源校验这两个常量开销的过渡。扫描、比较和等待任务每帧仍各至多一次。
+    // 完成准备、来源核对或实例扫描后可直接交给下一阶段。等待中的阶段不重复轮询。
     loop {
         let preparing = matches!(job.phase, Phase::Prepare(_));
         let checking = matches!(job.phase, Phase::CheckSource);
+        let scanning = matches!(job.phase, Phase::Scan(_));
         if let Err(error) = step(world, job) { fail_job(world, job, error); break; }
         if !(preparing && matches!(job.phase, Phase::CheckSource)
-            || checking && matches!(job.phase, Phase::Scan(_))) { break; }
+            || checking && matches!(job.phase, Phase::Scan(_))
+            || scanning && matches!(job.phase, Phase::Compare(_))) { break; }
     }
 }
 
@@ -1695,16 +1694,13 @@ fn advance(world: &mut World) {
     refresh_recovery_groups(world);
     let wanted = desired(world);
     let busy = foreground_busy(world);
+    // 传播前已完成回收的槽可以当帧继续，不在此重复推进未完成的回滚或解包。
     let may_scan = !busy && world.get_resource::<SceneProjection>().is_some_and(|projection|
         projection.background_job.is_none() && projection.background_retiring.is_none());
     let next = may_scan.then(|| next_background(world)).flatten();
     world.resource_scope(|world, mut projection: Mut<SceneProjection>| {
         let projection = &mut *projection; // 将各实际槽拆成独立字段借用，避免后台结果占住整份资源。
-        // 先收回被抢占的后台表面；同一个实例不得同时交给两个槽。
         world.resource_mut::<HierarchyWatch>().activate_background(true);
-        if let Some(job) = projection.background_retiring.take() {
-            projection.background_retiring = retire(world, job);
-        }
         if let Some(entry) = next
             && wanted.as_ref().is_none_or(|selected| !same_instance(&entry, selected))
             && projection.retiring.as_ref().is_none_or(|job| !same_instance(&entry, &job.entry))
@@ -1729,7 +1725,6 @@ fn advance(world: &mut World) {
         }
         world.resource_mut::<HierarchyWatch>().activate_background(false);
 
-        if let Some(job) = projection.retiring.take() { projection.retiring = retire(world, job); }
         if projection.retiring.is_some() { return; }
         if let (Some(job), Some(entry)) = (projection.job.as_mut(), wanted.as_ref())
             && !same_entry(&job.entry, entry) && same_location(&job.entry, entry)
@@ -1833,9 +1828,18 @@ fn advance_source_comparison(world: &World, source: &Handle<Mesh>, comparison: &
     versions.pair(source.id(), source.id()).map(Some).ok_or_else(|| "场景原始来源版本已失效".into())
 }
 
+/// 小图元共用当前帧剩余的字节与项数。尚未加载、资产未收口或比较未完成时保留游标。
+fn compare_ready_primitives(count: usize, mut compare: impl FnMut(&mut usize) -> Result<bool, String>) -> Result<(), String> {
+    let mut bytes = BYTES_PER_FRAME;
+    for _ in 0..count.min(NODES_PER_FRAME) {
+        if bytes == 0 || !compare(&mut bytes)? { break; }
+    }
+    Ok(())
+}
+
 fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
     // 旧来源票据失效后只允许准备和比较磁盘基线，绝不能用它发布交互画面。
-    let preparing_source = matches!(job.phase, Phase::Freeze(_) | Phase::Prepare(_) | Phase::CheckSource
+    let preparing_source = matches!(job.phase, Phase::Prepare(_) | Phase::CheckSource
         | Phase::PrepareSource(_) | Phase::CompareSource);
     if !preparing_source { match asset_proof_current(world, job) {
         Ok(true) => {}
@@ -1855,29 +1859,11 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
     }}
     if matches!(job.phase, Phase::CompareSource) { return advance_source_check(world, job); }
     match &mut job.phase {
-        Phase::Freeze(task) => {
-            let Some(frozen) = check_ready(task) else { return Ok(()); };
-            let frozen = frozen?;
-            if job.entry.hash.is_empty() { job.entry.hash = frozen.desired_hash.clone(); }
-            let displayed = frozen.displayed.clone();
-            let draft = frozen.needs_projection.then(|| (frozen.draft_bytes.clone(), frozen.baseline_external.clone()));
-            job.frozen = Some(frozen);
-            let node = job.entry.node;
-            // 基线和草稿均沿用 IO 阶段冻结的外链；候选解码和边界计算不阻塞帧系统。
-            job.phase = Phase::Prepare(AsyncComputeTaskPool::get().spawn(async move {
-                let baseline = candidate_asset::prepare(displayed.preview_bytes()?, node, false)?;
-                if baseline.bounds.is_empty() { return Err("所选源节点没有可编辑图元".into()); }
-                let draft = draft.map(|(bytes, external)|
-                    candidate_asset::prepare(external.preview_bytes(&bytes)?, node, false)).transpose()?;
-                if draft.as_ref().is_some_and(|draft| draft.bounds.len() != baseline.bounds.len()) {
-                    return Err("场景草稿图元数量与已认领来源不一致".into());
-                }
-                Ok(PreparedSources { baseline, draft })
-            }));
-        }
         Phase::Prepare(task) => {
             let Some(prepared) = check_ready(task) else { return Ok(()); };
-            let PreparedSources { baseline, draft } = prepared?;
+            let PreparedSources { frozen, desired_hash, baseline, draft } = prepared?;
+            if job.entry.hash.is_empty() { job.entry.hash = desired_hash; }
+            job.frozen = Some(frozen);
             let count = baseline.bounds.len();
             job.primitive_count = Some(count);
             let asset = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
@@ -1963,67 +1949,68 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
             if !current.instance.node.matches(world, job.entry.node) {
                 return Err("场景源节点的姿态或层级在比较期间变化".into());
             }
-            let (&index, primitive) = current.instance.node.primitives.range(current.next_primitive..).next()
-                .ok_or("场景网格缺少待比较的图元")?;
-            if !primitive.matches(world, current.instance.node.entity) {
-                return Err("场景图元、材质或姿态在比较期间变化".into());
-            }
             let candidate = job.asset.as_ref().ok_or("场景网格候选已失效")?;
-            let Some((count, mesh)) = candidate.primitive(world, job.entry.node, index)? else { return Ok(()); };
-            if count != current.instance.node.source_primitive_count { return Err("候选图元数量已变化".into()); }
             let Some(tick) = world.get_resource_ref::<Assets<Mesh>>().map(|meshes| meshes.last_changed()) else { return Ok(()); };
             if !world.resource::<MeshAssetVersions>().caught_up(tick) { return Ok(()); }
-            if current.proof.is_none() {
-                let original = primitive.mesh.id();
-                let source = mesh.id();
-                if current.pending_mesh.is_none() {
-                    let mut versions = world.resource_mut::<MeshAssetVersions>();
-                    versions.watch_group_caught_up(job.asset_group, &[original, source], tick)
-                        .ok_or("场景网格资产尚未收口")?;
-                    let originals = job.source_mesh.get_or_insert_with(|| SourceMesh::new(&mut versions,
-                        job.frozen.as_ref().expect("比较前已冻结来源").baseline_hash.clone()));
-                    originals.capture(&mut versions, index, &primitive.mesh)?;
-                    job.watched.push_back(original); job.watched.push_back(source);
-                    current.pending_mesh = Some(mesh.clone());
-                } else if current.pending_mesh.as_ref().is_none_or(|previous| previous.id() != source) {
-                    return Err("候选网格在准备期间发生变化".into());
+            let count = current.instance.node.primitives.len();
+            compare_ready_primitives(count - current.versions.len(), |bytes| {
+                let (&index, primitive) = current.instance.node.primitives.range(current.next_primitive..).next()
+                    .ok_or("场景网格缺少待比较的图元")?;
+                if !primitive.matches(world, current.instance.node.entity) {
+                    return Err("场景图元、材质或姿态在比较期间变化".into());
                 }
-            } else if current.proof.as_ref().is_some_and(|(_, _, previous)| previous.id() != mesh.id()) {
-                return Err("候选网格在版本核验中发生变化".into());
-            }
-            if current.proof.is_none() {
-                let original = primitive.mesh.id();
-                let source = mesh.id();
-                let Some(versions) = world.resource::<MeshAssetVersions>().pair(original, source) else { return Ok(()); };
-                // 第一项开始后整组共享一个屏障；已完成项随后变化也必须撤销整批。
-                let group_version = world.resource::<MeshAssetVersions>().group_version(job.asset_group)
-                    .ok_or("场景网格监听组已失效")?;
-                if job.asset_barrier.is_some_and(|expected| expected != group_version) {
-                    return Err("已核验的场景网格在准备期间发生变化".into());
+                let Some((count, mesh)) = candidate.primitive(world, job.entry.node, index)? else { return Ok(false); };
+                if count != current.instance.node.source_primitive_count { return Err("候选图元数量已变化".into()); }
+                if current.proof.is_none() {
+                    let original = primitive.mesh.id();
+                    let source = mesh.id();
+                    if current.pending_mesh.is_none() {
+                        let mut versions = world.resource_mut::<MeshAssetVersions>();
+                        versions.watch_group_caught_up(job.asset_group, &[original, source], tick)
+                            .ok_or("场景网格资产尚未收口")?;
+                        // 共享来源缺少该图元时 capture 会拒绝接管，已登记的两个监听仍要随任务释放。
+                        job.watched.extend([original, source]);
+                        let originals = job.source_mesh.get_or_insert_with(|| SourceMesh::new(&mut versions,
+                            job.frozen.as_ref().expect("比较前已冻结来源").baseline_hash.clone()));
+                        originals.capture(&mut versions, index, &primitive.mesh)?;
+                        current.pending_mesh = Some(mesh.clone());
+                    } else if current.pending_mesh.as_ref().is_none_or(|previous| previous.id() != source) {
+                        return Err("候选网格在准备期间发生变化".into());
+                    }
+
+                    let Some(versions) = world.resource::<MeshAssetVersions>().pair(original, source) else { return Ok(false); };
+                    // 第一项开始后整组共享一个屏障；已完成项随后变化也必须撤销整批。
+                    let group_version = world.resource::<MeshAssetVersions>().group_version(job.asset_group)
+                        .ok_or("场景网格监听组已失效")?;
+                    if job.asset_barrier.is_some_and(|expected| expected != group_version) {
+                        return Err("已核验的场景网格在准备期间发生变化".into());
+                    }
+                    job.asset_barrier = Some(group_version);
+                    let Some(max_attributes) = world.get_resource::<RenderDevice>().map(|device| device.limits().max_vertex_attributes as usize)
+                        else { return Ok(false); };
+                    let meshes = world.resource::<Assets<Mesh>>();
+                    let (Some(a), Some(b)) = (meshes.get(original), meshes.get(source)) else { return Ok(false); };
+                    current.proof = Some((MeshEquivalence::begin(a, b, versions, max_attributes)?, versions, mesh));
+                } else if current.proof.as_ref().is_some_and(|(_, _, previous)| previous.id() != mesh.id()) {
+                    return Err("候选网格在版本核验中发生变化".into());
                 }
-                job.asset_barrier = Some(group_version);
-                let Some(max_attributes) = world.get_resource::<RenderDevice>().map(|device| device.limits().max_vertex_attributes as usize)
-                    else { return Ok(()); };
+                let (proof, expected, source) = current.proof.as_mut().unwrap();
+                let Some(versions) = world.resource::<MeshAssetVersions>().pair(primitive.mesh.id(), source.id()) else { return Ok(false); };
+                if versions != *expected { return Err("场景图元在版本核验中发生变化".into()); }
                 let meshes = world.resource::<Assets<Mesh>>();
-                let (Some(a), Some(b)) = (meshes.get(original), meshes.get(source)) else { return Ok(()); };
-                current.proof = Some((MeshEquivalence::begin(a, b, versions, max_attributes)?, versions, mesh));
-            }
-            let (proof, expected, source) = current.proof.as_mut().unwrap();
-            let Some(versions) = world.resource::<MeshAssetVersions>().pair(primitive.mesh.id(), source.id()) else { return Ok(()); };
-            if versions != *expected { return Err("场景图元在版本核验中发生变化".into()); }
-            let meshes = world.resource::<Assets<Mesh>>();
-            let (Some(a), Some(b)) = (meshes.get(&primitive.mesh), meshes.get(&*source)) else { return Ok(()); };
-            if proof.advance(a, b, versions, BYTES_PER_FRAME)? {
+                let (Some(a), Some(b)) = (meshes.get(&primitive.mesh), meshes.get(&*source)) else { return Ok(false); };
+                if !proof.advance_budgeted(a, b, versions, bytes)? { return Ok(false); }
                 current.versions.push_back((primitive.mesh.id(), source.id(), versions));
                 current.proof = None;
                 current.pending_mesh = None;
                 current.next_primitive = index + 1;
-                if current.versions.len() == current.instance.node.primitives.len() {
-                    let done = comparison.current.take().unwrap();
-                    comparison.complete.push_back(ProvenNode { instance: done.instance, versions: done.versions });
-                    if comparison.pending.is_empty() {
-                        job.phase = Phase::Compared(std::mem::take(&mut comparison.complete));
-                    }
+                Ok(true)
+            })?;
+            if current.versions.len() == count {
+                let done = comparison.current.take().unwrap();
+                comparison.complete.push_back(ProvenNode { instance: done.instance, versions: done.versions });
+                if comparison.pending.is_empty() {
+                    job.phase = Phase::Compared(std::mem::take(&mut comparison.complete));
                 }
             }
         }
@@ -2382,18 +2369,16 @@ mod tests {
         use std::collections::BTreeSet;
 
         let geometry = SourceGlbGeometryProjection::Geometry { changed_nodes: Arc::new(BTreeSet::from([2, 5])) };
-        assert!(!draft_changes_node(None, 2).unwrap());
-        assert!(draft_changes_node(Some(&geometry), 2).unwrap());
-        assert!(draft_changes_node(Some(&geometry), 5).unwrap());
-        assert!(!draft_changes_node(Some(&geometry), 3).unwrap());
-        assert!(draft_changes_node(Some(&SourceGlbGeometryProjection::NeedsReload), 2).is_err());
+        assert!(!draft_changes_node(&SourceGlbGeometryProjection::default(), 2).unwrap());
+        assert!(draft_changes_node(&geometry, 2).unwrap());
+        assert!(draft_changes_node(&geometry, 5).unwrap());
+        assert!(!draft_changes_node(&geometry, 3).unwrap());
+        assert!(draft_changes_node(&SourceGlbGeometryProjection::NeedsReload, 2).is_err());
     }
 
-    #[test]
-    fn gesture_receipt_requires_the_exact_source_and_ticket() {
+    fn compared_job(entity: Entity, asset_group: MeshWatchGroup) -> Job {
         use crate::{authoring::source_glbs::{SourceGlbEdits, SourceGlbTarget},
             ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget}};
-        let entity = Entity::from_raw_u32(1).unwrap();
         let entry = SceneNativeEntry {
             object: SceneObjectTarget { scene_id: feathrise_scene_content::SceneId::parse("MAP-gesture").unwrap(),
                 revision: 1, key: SceneObjectKey::Placement { index: 0, id: "a".into(), mesh: None },
@@ -2402,15 +2387,54 @@ mod tests {
             edits: SourceGlbEdits::default(), hash: "version-a".into(), root: entity, node: 0,
             entity, world: Mat4::IDENTITY,
         };
-        let identity = SceneCandidateIdentity { entry: entry.clone(), ticket: 7 };
-        let asset_group = MeshAssetVersions::default().new_group();
-        let job = Job { entry: entry.clone(), root_revision: 1,
+        Job { entry, root_revision: 1,
             outer_activity_revision: 0, gate_ticket: ScenePlacementGateEpoch::default().ticket(),
             phase: Phase::Compared(LinkedList::new()), frozen: None, asset: None, draft: None, watched: LinkedList::new(),
             displayed_watch: BTreeMap::new(), transfer: None, source_mesh: None, source_check: None, asset_group, asset_barrier: None, primitive_count: None,
             wrapping: None, wrapped: LinkedList::new(), visual_watch: false,
-            candidates: CandidateSlot::default(), candidate_failed: None, candidate_unchanged: Some(identity.clone()),
-            visible_proof: None, presented: None, base_proof: false, base_waiting: false };
+            candidates: CandidateSlot::default(), candidate_failed: None, candidate_unchanged: None,
+            visible_proof: None, presented: None, base_proof: false, base_waiting: false }
+    }
+
+    #[test]
+    fn background_retirement_uses_one_budget_and_releases_the_slot_before_propagation() {
+        use bevy::{asset::{AssetApp, AssetPlugin}, gltf::Gltf};
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<Gltf>()
+            .init_resource::<MeshAssetVersions>().init_resource::<DisplayedIndex>();
+        let world = app.world_mut();
+        install_hierarchy_watch_for_tests(world);
+        let node = world.spawn_empty().id();
+        let group = world.spawn((NodeSurfaceCandidate { node }, Visibility::Hidden, ChildOf(node))).id();
+        // 从父节点末尾定位候选组，第一帧的预算恰好只够扫描后面的无关兄弟。
+        for _ in 0..NODES_PER_FRAME { world.spawn(ChildOf(node)); }
+        let asset_group = world.resource_mut::<MeshAssetVersions>().new_group();
+        let mut job = compared_job(node, asset_group);
+        acquire_primitive_watch(world);
+        job.visual_watch = true;
+        let identity = SceneCandidateIdentity { entry: job.entry.clone(), ticket: 0 };
+        let asset = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(), world.resource::<AssetServer>(), Vec::new());
+        assert!(job.candidates.retire_owned(CandidateLifecycle::from_visible(identity, asset, group, node, None)).is_ok());
+        world.insert_resource(SceneProjection { background_retiring: Some(job), ..default() });
+        wrap_step(world);
+        advance(world);
+        assert!(world.get_entity(group).is_ok());
+        assert_eq!(world.resource::<PrimitiveWatchOwners>().users, 1);
+        wrap_step(world);
+        assert!(world.resource::<SceneProjection>().background_retiring.is_none());
+        assert_eq!(world.resource::<PrimitiveWatchOwners>().users, 0);
+        assert!(world.resource::<MeshAssetVersions>().group_version(asset_group).is_none());
+        assert!(world.get_entity(group).is_err());
+        assert_eq!(world.get::<Children>(node).unwrap().len(), NODES_PER_FRAME);
+    }
+
+    #[test]
+    fn gesture_receipt_requires_the_exact_source_and_ticket() {
+        let mut job = compared_job(Entity::from_raw_u32(1).unwrap(), MeshAssetVersions::default().new_group());
+        let entry = job.entry.clone();
+        let identity = SceneCandidateIdentity { entry: entry.clone(), ticket: 7 };
+        job.candidate_unchanged = Some(identity.clone());
         let mut projection = SceneProjection { job: Some(job), ..default() };
         assert!(matches!(projection.gesture_status(&entry, 7), Some(ModelGestureStatus::Unchanged)));
         assert!(projection.gesture_status(&entry, 8).is_none());

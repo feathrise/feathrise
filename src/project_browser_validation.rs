@@ -133,24 +133,29 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     {
         return Err("独立 GLB 立方体的真实新建、保存或重开证据不完整".into());
     }
+    let verify_morph = |step: &Value, path: &str, previous: &Value, node: &str, defaults: &[f32]| -> Result<(), String> {
+        let disk = &step["disk"];
+        if step["path"] != path || step["source_untouched_before_save"] != true
+            || previous.as_str().is_none() || step["source_before_sha256"] != *previous
+            || step["save_receipt"] != json!({"Ok":null}) || step["reloaded_weights"] != json!(defaults)
+            || step["original_tab"].as_u64().is_none() || step["reopened_tab"].as_u64().is_none()
+            || step["original_tab"] == step["reopened_tab"]
+            || step["model_generation"].as_array().is_none_or(|values| {
+                values.len() != 2 || values.iter().any(|value| value.as_u64().is_none()) || values[0] == values[1]
+            })
+            || step["face_click_px"].as_array().is_none_or(|values| {
+                values.len() != 2 || values.iter().any(|value| value.as_f64().is_none_or(|pixel| pixel <= 0.0))
+            })
+            || disk["source_after_sha256"].as_str().is_none() || disk["source_after_sha256"] == *previous
+            || disk["node"] != node || disk["targets"] != defaults.len()
+            || disk["offset"] != json!([0.25,0.0,0.0]) || disk["changed_vertices"] != json!([0,1,2])
+            || disk["unchanged_vertices"] != 9
+        { return Err(format!("{path} 的三角面拾取、形态键 POSITION 或保存重开证据不完整")); }
+        Ok(())
+    };
     let morph = &steps["standalone_glb_face_morph_saved"];
+    verify_morph(morph, fixture::AUTHOR, &authored_disk["source_after_sha256"], "StaticMesh", &[0.0])?;
     let morph_disk = &morph["disk"];
-    if morph["path"] != fixture::AUTHOR || morph["source_untouched_before_save"] != true
-        || morph["source_before_sha256"] != authored_disk["source_after_sha256"]
-        || morph["save_receipt"] != json!({"Ok":null}) || morph["reloaded_weights"] != json!([0.0])
-        || morph["model_generation"].as_array().is_none_or(|values| {
-            values.len() != 2 || values.iter().any(|value| value.as_u64().is_none()) || values[0] == values[1]
-        })
-        || morph["face_click_px"].as_array().is_none_or(|values| {
-            values.len() != 2 || values.iter().any(|value| value.as_f64().is_none_or(|pixel| pixel <= 0.0))
-        })
-        || morph_disk["source_after_sha256"] == morph["source_before_sha256"]
-        || morph_disk["node"] != "StaticMesh" || morph_disk["targets"] != 1
-        || morph_disk["offset"] != json!([0.25,0.0,0.0]) || morph_disk["changed_vertices"] != json!([0,1,2])
-        || morph_disk["unchanged_vertices"] != 9
-    {
-        return Err("独立 GLB 的三角面拾取、形态键 POSITION 或保存热重载证据不完整".into());
-    }
     let mesh = &steps["standalone_glb_mesh_saved"];
     let mesh_disk = &mesh["disk"];
     let live_mesh = &steps["standalone_glb_mesh_live_preview"];
@@ -224,7 +229,15 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     {
         return Err("播放中进入建模的原始姿态或未保存草稿继续播放证据不完整".into());
     }
-    let skin_hash = skin_disk["source_after_sha256"].as_str().ok_or("已保存蒙皮网格缺少文件摘要")?;
+    let added = &steps["standalone_glb_skin_face_morph_saved"];
+    verify_morph(added, fixture::SKIN_AUTHOR, &skin_disk["source_after_sha256"], "HeroMesh", &[0.5,0.0])?;
+    let final_skin = &added["disk"]["skin"];
+    if final_skin["source_after_sha256"] != added["disk"]["source_after_sha256"]
+        || final_skin["positions"] != skin_disk["positions"] || final_skin["preserved"] != skin_disk["preserved"]
+        || final_skin["default_morph"] != added["reloaded_weights"] {
+        return Err("新建形态键前后的蒙皮数据或默认权重不一致".into());
+    }
+    let skin_hash = final_skin["source_after_sha256"].as_str().ok_or("新建形态键后缺少蒙皮文件摘要")?;
     let mut final_assets = fixture::fingerprints(&assets)?;
     let authored_bytes = fs::read(assets.join(fixture::AUTHOR)).map_err(|error| error.to_string())?;
     final_assets.insert(fixture::AUTHOR.into(), sha256(&authored_bytes));
@@ -253,6 +266,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         "standalone-glb-skin-playing.png", "standalone-glb-skin-modeling-rest.png", "standalone-glb-skin-morph-pick.png",
         "standalone-glb-skin-unsaved-rest.png", "standalone-glb-skin-unsaved-playing.png",
         "standalone-glb-skin-unsaved-reentered.png",
+        "standalone-glb-skin-morph-face.png", "standalone-glb-skin-morph-reopened.png",
         #[cfg(windows)]
         "title-fps.png",
     ] {

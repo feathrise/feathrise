@@ -69,18 +69,6 @@ impl SceneSource {
         self
     }
 
-    pub fn capture(root: PathBuf, object: SceneObjectTarget, expected_hash: String,
-        editor: &SceneEditorState, session: &EditorAuthoringSession, browser: &EditorGltfBrowserState)
-        -> Result<Self, String>
-    {
-        let draft = session.draft.as_ref().ok_or("场景尚未打开")?;
-        let source = resolve_source_target(&object, draft, false)?;
-        let primitive = selected_primitive(&object, draft)?;
-        let origin = Self { root, object, source, edits: draft.source_glb_edits.clone(), primitive, expected_hash: Some(expected_hash) };
-        origin.current(editor, session, browser)?;
-        Ok(origin)
-    }
-
     /// 撤销或保存后重新冻结相同摆放与原网格地址，而不是把当前选中的骨骼误当成网格。
     pub fn rebind(&self, editor: &SceneEditorState, session: &EditorAuthoringSession,
         browser: &EditorGltfBrowserState, saved: Option<&SavedSceneProof>) -> Result<Self, String>
@@ -116,22 +104,16 @@ impl SceneSource {
         self.authoring_current(session, browser)
     }
 
-    /// 初次读取还未接管工具，必须保留原网格选择；已有会话可在同一实例选骨。
-    pub fn opening_selection_current(&self, browser: &EditorGltfBrowserState, selected_node: bool) -> bool {
-        let SceneObjectKey::Placement { id, mesh, .. } = &self.object.key else { return false; };
-        browser.selected_placement_id.as_ref() == Some(id)
-            && (!selected_node || match mesh {
-                Some(mesh) => browser.transform_source_node() == Some(mesh),
-                None => browser.transform_placement_id() == Some(id.as_str()),
-            })
+    /// 已有会话允许改选同一摆放内的骨骼，不能把权重转交给其他摆放。
+    fn same_placement(&self, browser: &EditorGltfBrowserState) -> bool {
+        matches!(&self.object.key, SceneObjectKey::Placement { id, .. } if browser.selected_placement_id.as_ref() == Some(id))
     }
 
     pub fn authoring_current(&self, session: &EditorAuthoringSession,
         browser: &EditorGltfBrowserState) -> Result<(), String>
     {
         self.source_current(session)?;
-        let SceneObjectKey::Placement { id, .. } = &self.object.key else { unreachable!("已核对摆放身份") };
-        if browser.selected_placement_id.as_ref() != Some(id) { return Err("已切换到其他摆放".into()); }
+        if !self.same_placement(browser) { return Err("已切换到其他摆放".into()); }
         Ok(())
     }
 
@@ -263,7 +245,7 @@ mod tests {
     use crate::{authoring::source_glbs::SourceNodeAddress, ui::gltf_browser::EditorGltfMeshSelection};
 
     #[test]
-    fn opening_requires_the_original_node_but_refresh_allows_selecting_a_joint() {
+    fn refresh_allows_selecting_a_joint_only_in_the_same_placement() {
         let mesh = EditorGltfMeshSelection {
             placement_id: "actor".into(), node_path: vec!["Body".into()], mesh_name: "Body".into(),
             mesh_index: Some(1), node_index: Some(4), valid: true,
@@ -279,34 +261,24 @@ mod tests {
         };
         let mut browser = EditorGltfBrowserState::default();
         browser.selected_placement_id = Some("actor".into());
-        browser.selection = Some(mesh.clone());
-        assert!(source.opening_selection_current(&browser, true));
+        browser.selection = Some(mesh);
+        assert!(source.same_placement(&browser));
 
-        // 在同一实例切到骨骼：初次进入取消，已打开的调权会话可继续刷新。
+        // 已打开的调权会话在同一实例切到骨骼后仍可刷新。
         let joint = browser.selection.as_mut().unwrap();
         joint.node_index = Some(7);
         joint.mesh_index = None;
         joint.mesh_name.clear();
-        assert!(!source.opening_selection_current(&browser, true));
-        assert!(source.opening_selection_current(&browser, false));
+        assert!(source.same_placement(&browser));
 
         browser.selected_placement_id = Some("other".into());
-        assert!(!source.opening_selection_current(&browser, true));
-        assert!(!source.opening_selection_current(&browser, false));
+        assert!(!source.same_placement(&browser));
         browser.selected_placement_id = Some("actor".into());
-        browser.selection = Some(mesh.clone());
-        browser.selection.as_mut().unwrap().orphaned_water_binding = true;
-        assert!(!source.opening_selection_current(&browser, true));
-
-        let mut main = source.clone();
+        let mut main = source;
         main.object.key = SceneObjectKey::Placement { index: 0, id: "actor".into(), mesh: None };
-        browser.selection = None;
-        assert!(main.opening_selection_current(&browser, true), "主场景直接摆放共用权重入口");
-        browser.selection = Some(mesh);
-        assert!(!main.opening_selection_current(&browser, true), "初次进入不能借其他源节点冒充摆放");
-        assert!(main.opening_selection_current(&browser, false), "已有会话允许同实例切换选骨");
+        assert!(main.same_placement(&browser));
         browser.selected_placement_id = Some("other".into());
-        assert!(!main.opening_selection_current(&browser, false), "不能跨实例继承旧目标");
+        assert!(!main.same_placement(&browser), "不能跨实例继承旧目标");
     }
 
     #[test]

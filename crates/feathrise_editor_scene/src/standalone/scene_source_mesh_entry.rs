@@ -1,10 +1,14 @@
-//! 通过真实场景树的网格对象打开独立 GLB。进入工作台后只观察，不补点、不代滚动。
+//! 场景树打开独立 GLB 时先观察自动定位，再按验收模式编辑、保存并回到场景。
 
 use super::{
-    branch_collapsed, chosen_glb, click_control, native_mesh, open_scene_tree, request_screenshot,
+    branch_collapsed, chosen_glb, click_control, key, mesh_instances, move_cursor, native_mesh,
+    open_scene_tree, request_screenshot, source_roundtrip,
     right_click_tree, row_arrow, row_name, scene_row, source_glb_entry, ui_visible,
 };
 use crate::{
+    authoring::{EditorAuthoringSession, mesh_edit::MeshEditState},
+    components::SceneEditorActionButton,
+    types::EditorAction,
     resources::SceneEditorState,
     ui::{
         asset_preview::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, DocumentState,
@@ -15,10 +19,12 @@ use crate::{
         vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
-use bevy::prelude::*;
+use bevy::{input::keyboard::Key, math::DVec2, prelude::*,
+    ui::{RelativeCursorPosition, UiGlobalTransform}, window::PrimaryWindow};
+use feathrise_scene_content::authoring_io::bytes_hash;
 use feathrise_editor_animation_model::{
     data::{ContentItem, ContentKind},
-    media::{AssetPreviewContent, AssetPreviewPhase},
+    media::{AssetPreviewCanvas, AssetPreviewContent, AssetPreviewPhase},
     request::GlbTreeSelection,
 };
 use feathrise_editor_core::PresetWorkspaceTab;
@@ -27,7 +33,11 @@ use serde_json::{Value, json};
 const SCREENSHOT: &str = "scene-tree-source-glb-node.png";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Phase { Expand(u8), Select(u8), Menu(u8), Open(u8), Locate, Capture, Back(u8), Returned }
+enum Phase {
+    Expand(u8), Select(u8), Menu(u8), Open(u8), Locate, Capture,
+    Enter, SelectVertices, Move, Drag, Preview, Confirm, Committed, Save(u8), Saved,
+    Back(u8), Returned, ReturnCapture,
+}
 
 #[derive(Resource)]
 struct Run {
@@ -35,6 +45,8 @@ struct Run {
     id: String,
     mesh: Option<EditorGltfMeshSelection>,
     proof: Value,
+    source: String,
+    scene: String,
 }
 
 pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world: &mut World) -> Result<Option<Value>, String> {
@@ -42,12 +54,18 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
         // 先完整走完原脏场景拦截、保存、文件根打开和关闭重开，再测试同一个摆放的对象入口。
         let Some(proof) = source_glb_entry::advance_saved(world)? else { return Ok(None); };
         let id = chosen_glb::record(world).ok_or("返回场景时缺少刚保存的摆放")?.id.clone();
-        world.insert_resource(Run { phase: Phase::Expand(0), id, mesh: None, proof });
+        world.insert_resource(Run { phase: Phase::Expand(0), id, mesh: None, proof, source: String::new(), scene: String::new() });
     }
     world.resource_scope(|world, mut run: Mut<Run>| {
         let phase = run.phase;
         run.phase = match phase {
             Phase::Expand(frame) => {
+                if source_roundtrip() && run.source.is_empty() {
+                    let Some(before) = instances(world) else { return Ok(None); };
+                    run.proof["startup"]["source_glb_entry"]["before"] = before;
+                    run.source = digest(world, chosen_glb::asset_path())?;
+                    run.scene = digest(world, "scenes/M1-SAMPLE/scene.glb")?;
+                }
                 if !open_scene_tree(world)? { return Ok(None); }
                 let Some(row) = scene_row(world, &run.id, false) else { return Ok(None); };
                 if frame == 0 && !branch_collapsed(world, &run.id)? { Phase::Select(0) }
@@ -89,8 +107,75 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
                 } else {
                     if !native_mesh::screenshot_done(world)? { return Ok(None); }
                     run.proof["startup"]["source_glb_entry"]["mesh_node"] = proof;
-                    Phase::Back(0)
+                    if source_roundtrip() { Phase::Enter } else { Phase::Back(0) }
                 }
+            }
+            Phase::Enter => {
+                let Some((window, center)) = model_canvas(world)? else { return Ok(None); };
+                move_cursor(world, window, center);
+                key(world, KeyCode::Tab, Key::Tab, None)?;
+                Phase::SelectVertices
+            }
+            Phase::SelectVertices => {
+                if !world.resource::<MeshEditState>().input_ready() { return Ok(None); }
+                key(world, KeyCode::KeyA, Key::Character("a".into()), None)?;
+                Phase::Move
+            }
+            Phase::Move => {
+                if world.resource::<MeshEditState>().selected_count() == 0 { return Ok(None); }
+                key(world, KeyCode::KeyG, Key::Character("g".into()), None)?;
+                Phase::Drag
+            }
+            Phase::Drag => {
+                if !world.resource::<MeshEditState>().moving() { return Ok(None); }
+                let Some((window, center)) = model_canvas(world)? else { return Ok(None); };
+                move_cursor(world, window, center + DVec2::new(35.0, 15.0));
+                Phase::Preview
+            }
+            Phase::Preview => {
+                if world.resource::<AssetPreviewState>().displayed_gesture.is_none() { return Ok(None); }
+                request_screenshot(world, "scene-glb-roundtrip-drag.png")?;
+                Phase::Confirm
+            }
+            Phase::Confirm => {
+                if !native_mesh::screenshot_done(world)? { return Ok(None); }
+                key(world, KeyCode::Enter, Key::Enter, None)?;
+                Phase::Committed
+            }
+            Phase::Committed => {
+                let path = world.resource::<DocumentState>().asset_root().join(chosen_glb::asset_path());
+                let animation = world.resource::<AnimationEditorState>();
+                let Some(session) = animation.sessions.get(&path) else { return Ok(None); };
+                if animation.busy() || !session.dirty() || !session.document.has_structure_draft()
+                    || world.resource::<AssetPreviewState>().modeling_base_document(&session.document).is_none()
+                { return Ok(None); }
+                if run.source != digest(world, chosen_glb::asset_path())? {
+                    return Err("模型草稿在点击保存之前改写了源文件".into());
+                }
+                key(world, KeyCode::Tab, Key::Tab, None)?;
+                Phase::Save(0)
+            }
+            Phase::Save(3) => Phase::Saved,
+            Phase::Save(frame) => {
+                if world.resource::<MeshEditState>().active() { return Ok(None); }
+                let Some(button) = world.query_filtered::<(Entity, &SceneEditorActionButton), Without<bevy::ui::InteractionDisabled>>()
+                    .iter(world).find_map(|(entity, button)| (button.0 == EditorAction::Save && ui_visible(world, entity)).then_some(entity))
+                    else { return Ok(None); };
+                click_control(world, button, frame)?.map_or(Phase::Saved, Phase::Save)
+            }
+            Phase::Saved => {
+                let path = world.resource::<DocumentState>().asset_root().join(chosen_glb::asset_path());
+                let animation = world.resource::<AnimationEditorState>();
+                let Some((_, result)) = animation.project_save_receipt.as_ref().filter(|(p, _)| *p == path)
+                    else { return Ok(None); };
+                result.as_ref().map_err(Clone::clone)?;
+                if animation.busy() || animation.sessions.get(&path).is_none_or(|session| session.dirty()) {
+                    return Ok(None);
+                }
+                let saved = digest(world, chosen_glb::asset_path())?;
+                if saved == run.source { return Err("模型收到保存成功回执，磁盘源文件未变化".into()); }
+                run.proof["startup"]["source_glb_entry"]["saved_sha256"] = json!(saved);
+                Phase::Back(0)
             }
             Phase::Back(3) => Phase::Returned,
             Phase::Back(frame) => {
@@ -100,12 +185,33 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
                         && ui_visible(world, entity)).then_some(entity)) else { return Ok(None); };
                 click_control(world, tab, frame)?.map_or(Phase::Returned, Phase::Back)
             }
-            Phase::Returned => {
+            Phase::Returned | Phase::ReturnCapture => {
                 let active = world.resource::<VegetationPresetEditorState>().active_tab;
                 if active != PresetWorkspaceTab::Scene || world.resource::<AssetPreviewWorkspace>().active(active)
                     || !open_scene_tree(world)? || scene_row(world, &run.id, false).is_none()
                 { return Ok(None); }
                 if world.resource::<SceneEditorState>().dirty { return Err("模型定位不应修改场景".into()); }
+                if source_roundtrip() {
+                    let Some(after) = instances(world) else { return Ok(None); };
+                    let entry = &run.proof["startup"]["source_glb_entry"];
+                    if after["positions"] == entry["before"]["positions"] { return Ok(None); }
+                    if after["ids"] != entry["before"]["ids"]
+                        || entry["saved_sequence_after"] != world.resource::<EditorAuthoringSession>().successful_save_sequence
+                    { return Err("独立模型保存改变了主场景或摆放".into()); }
+                    if phase == Phase::Returned {
+                        run.proof["startup"]["source_glb_entry"]["after"] = after;
+                        request_screenshot(world, "scene-glb-roundtrip-return.png")?;
+                        run.phase = Phase::ReturnCapture;
+                        return Ok(None);
+                    }
+                    if !native_mesh::screenshot_done(world)? { return Ok(None); }
+                    if run.scene != digest(world, "scenes/M1-SAMPLE/scene.glb")?
+                        || entry["saved_sha256"] != digest(world, chosen_glb::asset_path())?
+                    { return Err("返回场景后，主场景或已保存的模型文件发生变化".into()); }
+                    if entry["after"] != after {
+                        return Err("截图期间同源摆放再次变化".into());
+                    }
+                }
                 run.proof["startup"]["source_glb_entry"]["returned_to_scene"] = json!(true);
                 return Ok(Some(std::mem::take(&mut run.proof)));
             }
@@ -113,6 +219,36 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
         if phase != run.phase { eprintln!("源网格定位验收 {phase:?} → {:?}", run.phase); }
         Ok(None)
     })
+}
+
+// 同时读取全部同源摆放当前可见的图元。等待真正的画面采用，不强制刷新或替换场景实体。
+pub(super) fn instances(world: &mut World) -> Option<Value> {
+    let session = world.resource::<EditorAuthoringSession>();
+    let mut ids: Vec<_> = session.draft.as_ref()?.placements.placements.iter()
+        .filter(|p| p.asset_path == chosen_glb::asset_path() && p.asset_target.is_scene0())
+        .map(|p| p.id.clone()).collect();
+    ids.sort();
+    let positions = native_mesh::instance_positions(world, ids.first()?)?;
+    mesh_instances::matches_all(world, &ids[1..], &positions)
+        .then(|| json!({"ids":ids,"positions":positions}))
+}
+
+fn model_canvas(world: &mut World) -> Result<Option<(Entity, DVec2)>, String> {
+    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|_| "缺少验收窗口")?;
+    let Ok((layout, cursor)) = world.query_filtered::<(&UiGlobalTransform, &RelativeCursorPosition), With<AssetPreviewCanvas>>()
+        .single(world) else { return Ok(None); };
+    let center = layout.translation.as_dvec2();
+    if !cursor.cursor_over() {
+        move_cursor(world, window, center);
+        return Ok(None);
+    }
+    Ok(Some((window, center)))
+}
+
+// 仅对已核验归属的小型双图元样例做逐文件比对。
+fn digest(world: &World, file: &str) -> Result<String, String> {
+    let path = world.resource::<DocumentState>().asset_root().join(file);
+    std::fs::read(path).map(|bytes| bytes_hash(&bytes)).map_err(|e| e.to_string())
 }
 
 fn observed_node(world: &mut World, mesh: &EditorGltfMeshSelection) -> Result<Option<Value>, String> {

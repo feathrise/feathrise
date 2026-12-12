@@ -62,32 +62,13 @@ impl Target<'_> {
         self.documents.asset_root()
     }
 
-    pub fn scene_candidate(&self) -> bool {
-        self.workspace.active_tab == crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene
-            && (self.browser.as_ref().is_some_and(|browser| browser.transform_source_node().is_some())
-                || self.selected_main_source().is_some())
-            && self.authoring.as_ref().is_some_and(|session| session.draft.is_some())
-    }
-
-    fn selected_main_source(&self) -> Option<(crate::ui::scene_context_menu::SceneObjectTarget,
-        crate::authoring::source_glbs::SourceGlbTarget, String)> {
-        let browser = self.browser.as_deref()?;
-        let session = self.authoring.as_deref()?;
-        let id = browser.transform_placement_id()?;
-        let index = browser.placement_record_index(id, session.placement_structure_revision)?;
-        let record = session.draft.as_ref()?.placements.placements.get(index)?;
-        if record.id != id { return None; }
-        crate::authoring::mesh_edit::main_scene_source(session, index)
-    }
-
-    fn scene_open_current(&self, key: &Key, source: &SceneSource, selected_node: bool,
+    fn scene_open_current(&self, key: &Key, source: &SceneSource,
         editor: &SceneEditorState, sidebar: &SceneEditorSidebarState) -> bool
     {
         self.matches(key)
-            && sidebar.right == if selected_node { EditorRightSidebarTab::Scene } else { EditorRightSidebarTab::Weights }
+            && sidebar.right == EditorRightSidebarTab::Weights
             && self.authoring.as_deref().zip(self.browser.as_deref()).is_some_and(|(authoring, browser)|
-                source.current(editor, authoring, browser).is_ok()
-                    && source.opening_selection_current(browser, selected_node))
+                source.current(editor, authoring, browser).is_ok())
     }
 
     /// 只有完整候选根同时证明网格、关节与逆绑定来自同一冻结字节后才能交给权重会话。
@@ -191,34 +172,6 @@ impl Target<'_> {
         let model = self.preview.model.as_ref()?;
         let gltf = gltfs?.get(&model.catalog.gltf)?;
         (!gltf.skins.is_empty() && !gltf.meshes.is_empty()).then_some(path)
-    }
-}
-
-#[derive(SystemParam)]
-pub(super) struct SceneEntry<'w, 's> {
-    lookup: crate::viewport::placement_move::SourceNodeLookup<'w, 's>,
-    viewport: Option<Res<'w, crate::resources::SceneEditorViewportState>>,
-}
-
-impl SceneEntry<'_, '_> {
-    fn capture(&self, target: &Target, editor: &SceneEditorState) -> Result<(Key, SceneSource), String> {
-        let (authoring, browser, viewport) = (target.authoring.as_deref().ok_or("场景尚未打开")?,
-            target.browser.as_deref().ok_or("场景树尚未就绪")?, self.viewport.as_deref().ok_or("场景视口尚未就绪")?);
-        let (object, hash) = if let Some((object, _, hash)) = target.selected_main_source() {
-            if viewport.framed_scene_id.as_ref() != Some(&object.scene_id) {
-                return Err("请等待当前场景视口就绪".into());
-            }
-            (object, hash)
-        } else {
-            let selected = self.lookup.current(browser, editor, authoring, viewport)
-                .ok_or("请等待所选源 GLB 网格及属性加载完成")?;
-            (selected.target.clone(), selected.source_hash.to_owned())
-        };
-        let origin = SceneSource::capture(target.root().to_owned(), object, hash, editor, authoring, browser)?;
-        let crate::ui::scene_context_menu::SceneObjectKey::Placement { id, .. } = &origin.object.key else { unreachable!() };
-        let key = Key { root: origin.root.clone(), path: origin.source.path.clone(), tab: 0,
-            scene: Some((origin.object.scene_id.clone(), id.clone())) };
-        Ok((key, origin))
     }
 }
 
@@ -474,7 +427,7 @@ fn load_scene(key: Key, origin: SceneSource, operations: WeightOperations, token
     })
 }
 
-fn open_scene(state: &mut WeightEditor, key: Key, mut origin: SceneSource, selected_node: bool, operations: WeightOperations) {
+fn reload_scene(state: &mut WeightEditor, key: Key, mut origin: SceneSource, operations: WeightOperations) {
     if state.awaiting_scene.is_some() { return; }
     if !can_open(state, &key.root, &key.path) { return; }
     if state.session.as_ref().is_some_and(Session::dirty) {
@@ -508,7 +461,7 @@ fn open_scene(state: &mut WeightEditor, key: Key, mut origin: SceneSource, selec
     };
     if let Some((_, identity)) = &restore { origin = origin.with_expected_hash(identity.expected_hash.clone()); }
     let cancel = Arc::new(AtomicBool::new(false));
-    state.scene_opening = Some(SceneOpening { source: origin.clone(), selected_node,
+    state.scene_opening = Some(SceneOpening { source: origin.clone(),
         restore: restore.as_ref().map(|(_, identity)| identity.clone()) });
     let phase = if let Some((snapshot, _)) = restore {
         WorkPhase::SnapshotSceneReload(Some(SceneReloadSnapshot { origin, snapshot, saved }))
@@ -1204,7 +1157,6 @@ pub(super) fn actions(
         ),
     >,
     mut tree: MessageReader<TreePick>,
-    scene_entry: SceneEntry,
 ) {
     let pick = tree.read().last().copied();
     if !gate.can_press(&editor) || state.busy() {
@@ -1223,14 +1175,6 @@ pub(super) fn actions(
     let action = buttons
         .iter()
         .find_map(|(action, click)| click.is_clicked().then_some(*action));
-    if action == Some(Action::OpenScene) {
-        if sidebar.right != EditorRightSidebarTab::Scene || !target.scene_candidate() || state.awaiting_scene.is_some() { return; }
-        match scene_entry.capture(&target, &editor) {
-            Ok((key, origin)) => open_scene(&mut state, key, origin, true, *operations),
-            Err(error) => { state.notice = error; state.bump(); }
-        }
-        return;
-    }
     if action == Some(Action::OpenFromPose) {
         let Some(key) = target.key().filter(|key| gate.source_available(key)) else { return };
         let (Some(animation), Some(motion), Some(binding)) =
@@ -1339,7 +1283,7 @@ pub(super) fn actions(
     let Some(action) = action else { return };
     let scene_host = session.key.scene.is_some();
     match action {
-        Action::Open | Action::OpenScene | Action::OpenFromPose | Action::FinishPose => {}
+        Action::Open | Action::OpenFromPose | Action::FinishPose => {}
         Action::Discard => {
             discard_session(&mut state, None);
             if let Some(animation) = animation.as_deref_mut()
@@ -1693,7 +1637,7 @@ pub(super) fn poll(
     // 场景读取保持单槽：离开最初的目标后先协作取消，旧任务结束前不能启动新任务。
     let cancel_scene_open = state.scene_opening.as_ref().zip(state.work.as_ref()).is_some_and(|(opening, work)|
         !work.cancel.load(Ordering::Acquire)
-            && (!target.scene_open_current(&work.key, &opening.source, opening.selected_node, &editor, &sidebar)
+            && (!target.scene_open_current(&work.key, &opening.source, &editor, &sidebar)
                 || !scene_restore_current(&state, &work.key, &opening.source, opening.restore.as_ref())));
     if cancel_scene_open {
         if let Some(work) = &state.work { work.cancel.store(true, Ordering::Release); }
@@ -1778,12 +1722,11 @@ pub(super) fn poll(
         match result {
             Ok(Outcome::OpenScene { key, source, prepared }) => {
                 let current = scene_opening.as_ref().is_some_and(|opening|
-                    target.scene_open_current(&key, &source.origin, opening.selected_node, &editor, &sidebar)
+                    target.scene_open_current(&key, &source.origin, &editor, &sidebar)
                         && scene_restore_current(&state, &key, &source.origin, opening.restore.as_ref()));
                 if let Some(mut opening) = scene_opening.filter(|_| current) {
                     if let Some(identity) = opening.restore.as_mut() { identity.revision = state.revision.wrapping_add(1); }
-                    state.awaiting_scene = Some(AwaitingScene { key, source, prepared,
-                        selected_node: opening.selected_node, restore: opening.restore });
+                    state.awaiting_scene = Some(AwaitingScene { key, source, prepared, restore: opening.restore });
                     state.notice = "场景模型和骨架尚未完成同版本显示，暂不能调权".into();
                 } else {
                     AsyncComputeTaskPool::get().spawn(async move { drop((source, prepared)) }).detach();
@@ -2043,7 +1986,7 @@ pub(super) fn poll(
         state.bump();
     }
     if let Some(waiting) = state.awaiting_scene.as_ref() {
-        let current = target.scene_open_current(&waiting.key, &waiting.source.origin, waiting.selected_node, &editor, &sidebar)
+        let current = target.scene_open_current(&waiting.key, &waiting.source.origin, &editor, &sidebar)
             && scene_restore_current(&state, &waiting.key, &waiting.source.origin, waiting.restore.as_ref());
         if !current {
             let retired = state.awaiting_scene.take();
@@ -2107,7 +2050,7 @@ pub(super) fn poll(
         let key = session.key.clone();
         let saved = state.scene_handoff.as_ref().and_then(|handoff| handoff.saved.as_deref());
         match frozen.origin.rebind(&editor, authoring, browser, saved) {
-            Ok(origin) => open_scene(&mut state, key, origin, false, *operations),
+            Ok(origin) => reload_scene(&mut state, key, origin, *operations),
             Err(error) => { state.notice = error; state.bump(); }
         }
     }
