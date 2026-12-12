@@ -18,7 +18,7 @@ pub(crate) struct MeshEquivalence {
 enum Phase { Attributes, Indices, Morph, Names(usize), SkinBounds, SkinJoints, Done }
 
 impl MeshEquivalence {
-    /// 属性数量的上限来自当前设备，而不是作者模型的自定义数量限制。
+    /// 静态场景实例还需要排除当前未验证的动态绑定。
     pub(crate) fn begin(a: &Mesh, b: &Mesh, versions: MeshVersions, max_vertex_attributes: usize) -> Result<Self, String> {
         // 场景实例的画面证明还要求关节、逆绑定与当前姿态；完整内容比较不代替该门禁。
         for mesh in [a, b] {
@@ -45,8 +45,10 @@ impl MeshEquivalence {
         if upper != Some(attributes) || other_upper != Some(other) || attributes != other {
             return Err("显示网格的属性数量与来源不同".into());
         }
-        if attributes > max_vertex_attributes {
-            return Err("显示网格的属性数量超过当前图形设备的顶点属性上限".into());
+        // PBR 位置输入需要一个可用槽。其余存储属性是否进入 shader 由渲染管线选择，
+        // 不能用输入槽数截断或拒绝来源比较，未绑定的自定义属性仍须逐字节核对。
+        if max_vertex_attributes == 0 && a.contains_attribute(Mesh::ATTRIBUTE_POSITION) {
+            return Err("当前图形设备没有可用的顶点位置输入槽".into());
         }
         // 布局包含属性 ID、类型和压缩标记；同字节但压缩方式不同仍会产生不同画面。
         let mut layouts = MeshVertexBufferLayouts::default();
@@ -80,7 +82,7 @@ impl MeshEquivalence {
                     if a_meta != b_meta || left.len() != right.len() { return Err("网格属性与来源不同".into()); }
                     let end = self.offset.saturating_add(*remaining).min(left.len());
                     if left[self.offset..end] != right[self.offset..end] { return Err("网格顶点与来源不同".into()); }
-                    *remaining -= end - self.offset;
+                    *remaining -= (end - self.offset).max(1); // 空属性也消耗本帧预算。
                     self.offset = end;
                     if self.offset == left.len() { self.attribute += 1; self.offset = 0; }
                 }

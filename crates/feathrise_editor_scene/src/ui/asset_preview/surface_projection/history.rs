@@ -904,46 +904,7 @@ pub(super) fn adopt(world: &mut World, surface: &mut SurfaceProjection) {
         return;
     }
     if !history.instance.patched() { surface.history = Some(history); return; }
-    // 隐藏原组已经换成完整草稿；静态候选接管后必须独立持有新原网格和显示网格的监听。
-    let mut single = None;
-    if needs_static {
-        let base = surface.base.as_ref().expect("已核对原表面");
-        if base.originals.len() == 1 {
-            let (&index, &source) = base.originals.iter().next().expect("已核对图元数");
-            let source_group = base.primitive_group(world, source);
-            let group = if source_group == Some(base.group) { Some(candidate_group) }
-                else { world.get::<VisibilityPair>(candidate_group).map(|pair| pair.forced) };
-            let child = group.and_then(|group| world.get::<Children>(group))
-                .filter(|children| children.len() == 1).map(|children| children[0]);
-            let checked = child.and_then(|child| {
-                let group = group?;
-                let marker = world.get::<CandidateSource>(child)?;
-                (marker.group == group && marker.original == source).then_some(child)
-            });
-            let Some(child) = checked else {
-                fail(world, surface, &mut history, "静态候选图元归属已变化".into());
-                surface.history = Some(history);
-                return;
-            };
-            let Some(mesh) = world.get::<Mesh3d>(child).map(|mesh| mesh.0.clone()) else {
-                fail(world, surface, &mut history, "静态候选网格已失效".into());
-                surface.history = Some(history);
-                return;
-            };
-            let Some(bounds) = history.bounds.get(index).copied() else {
-                fail(world, surface, &mut history, "静态候选网格缺少范围".into());
-                surface.history = Some(history);
-                return;
-            };
-            match SinglePrimitiveEvidence::watch(world, source, Some(child), index, mesh, bounds) {
-                Ok(Some(evidence)) => single = Some(evidence),
-                Ok(None) => { surface.history = Some(history); return; }
-                Err(error) => { fail(world, surface, &mut history, error); surface.history = Some(history); return; }
-            }
-        }
-    }
     if let Err(error) = history.instance.finish(world, base_group, needs_static) {
-        if let Some(single) = &single { single.unwatch(&mut world.resource_mut::<mesh_asset_versions::MeshAssetVersions>()); }
         fail(world, surface, &mut history, error);
         surface.history = Some(history);
         return;
@@ -954,7 +915,8 @@ pub(super) fn adopt(world: &mut World, surface: &mut SurfaceProjection) {
         let asset = history.static_asset.take().expect("基础表面有候选资产");
         let display_visibility = surface.base.as_ref().unwrap().display_visibility();
         let mut baseline = Visible::from_visible_pair(None, asset, group, forced_group, history.node_entity, display_visibility, ());
-        if let Some(single) = single { baseline.attach_single(single); }
+        // 移交完整网格与静态显示网格的监听，退休旧历史不能使当前画面失去保护。
+        baseline.attach_proof(history.instance.take_static_proof(), std::mem::take(&mut history.bounds));
         surface.baseline = Some(baseline);
     }
     let asset = history.full.take().unwrap();

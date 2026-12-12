@@ -2,6 +2,7 @@
 
 mod primitive_copy;
 mod geometry_swap;
+pub(crate) mod group_watch;
 #[cfg(test)]
 mod mesh_snapshot;
 #[cfg(test)]
@@ -48,7 +49,7 @@ use feathrise_editor_animation_model::surface::SurfaceChange;
 pub(crate) use primitive_copy::PrimitiveCopy;
 pub(crate) use geometry_swap::GeometrySwap;
 use candidate_asset::{MeshCandidateAsset, RetiredMeshCandidate};
-use candidate_lifecycle::{CandidateLifecycle, CandidateProgress, CandidateSlot, SinglePrimitiveEvidence};
+use candidate_lifecycle::{CandidateLifecycle, CandidateProgress, CandidateSlot, SurfaceProof};
 
 const BUDGET: usize = 128;
 
@@ -164,6 +165,16 @@ impl NodeSurfaces {
     /// 外部改动兄弟顺序时不能继续沿用原层级凭据。
     pub(crate) fn restore_valid(&self) -> bool { !self.restore_invalid }
 
+    pub(crate) fn intact(&self, world: &World) -> bool {
+        self.owns_group(world) && world.get::<Transform>(self.group) == Some(&Transform::IDENTITY)
+            && group_watch::current(world, self.group, self.originals.len())
+    }
+
+    pub(crate) fn swap(&self) -> GeometrySwap {
+        GeometrySwap::for_node_pair(self.group, self.forced_group.as_ref().map(|group| group.entity),
+            self.node, self.originals.len())
+    }
+
     pub(crate) fn display_visibility(&self) -> Visibility {
         if self.single_visibility.is_some() { Visibility::Visible } else { Visibility::Inherited }
     }
@@ -251,7 +262,7 @@ impl NodeSurfaces {
         }
     }
 
-    pub(super) fn primitive_index(&self, cursor: usize) -> Option<usize> {
+    pub(crate) fn primitive_index(&self, cursor: usize) -> Option<usize> {
         match self.direct {
             Some((_, index)) => (cursor == 0).then_some(index),
             None => (cursor < self.originals.len()).then_some(cursor),
@@ -369,6 +380,11 @@ impl NodeSurfaces {
                 return Err(error);
             }
             if !started { return Err("单图元写权未执行包装".into()); }
+            // 第二个图元出现时开始组监听。单图元继续直接核对，宽节点不重复扫描前面的图元。
+            if self.originals.len() == 2 {
+                group_watch::track(world, self.group, self.restore.front().unwrap().2);
+            }
+            if self.originals.len() >= 2 { group_watch::track(world, self.group, child); }
         }
         let wrapped = self.wrapped()?;
         if wrapped { self.claim_single_visibility(world)?; }
@@ -454,6 +470,7 @@ impl NodeSurfaces {
                 { self.restore_invalid = true; return true; }
                 *world.get_mut::<Visibility>(child).unwrap() = Visibility::Visible;
             }
+            group_watch::untrack(world, child);
             if reparent(world, child, self.node).is_err() { self.restore_invalid = true; return true; }
             self.forced_visibility.remove(&child);
             notify_primitive(world, child);
@@ -484,7 +501,7 @@ pub(crate) struct CandidateSurface {
     bounds: Arc<Vec<Aabb>>,
     primitive: Option<PrimitiveCopy>,
     prepared: bool,
-    single: Option<SinglePrimitiveEvidence>,
+    proof: SurfaceProof,
     display_visibility: Visibility,
 }
 
@@ -497,12 +514,12 @@ impl CandidateSurface {
     pub(crate) fn with_shared_bounds(world: &mut World, entity: Entity, bounds: Arc<Vec<Aabb>>) -> Self {
         let group = world.spawn((Name::new("网格编辑候选表面"), NodeSurfaceCandidate { node: entity },
             Transform::IDENTITY, Visibility::Hidden, ChildOf(entity))).id();
-        Self { group, forced_group: None, node: entity, cursor: 0, bounds, primitive: None, prepared: false, single: None,
+        Self { group, forced_group: None, node: entity, cursor: 0, bounds, primitive: None, prepared: false, proof: default(),
             display_visibility: Visibility::Inherited }
     }
 
     fn from_visible_pair(group: Entity, forced_group: Option<Entity>, node: Entity, display_visibility: Visibility) -> Self {
-        Self { group, forced_group, node, cursor: 0, bounds: Arc::new(Vec::new()), primitive: None, prepared: true, single: None,
+        Self { group, forced_group, node, cursor: 0, bounds: Arc::new(Vec::new()), primitive: None, prepared: true, proof: default(),
             display_visibility }
     }
 
@@ -568,16 +585,13 @@ impl CandidateSurface {
                     return Err("候选来源图元已被其他操作接管".into());
                 }
                 let copy = PrimitiveCopy::new(world, source, mesh.clone(), bounds, false)?;
-                if count == 1 && base.originals.len() == 1 {
-                    // 同一独占访问登记原网格和候选；句柄别名也各持有一次监听。
-                    let Some(evidence) = SinglePrimitiveEvidence::watch(world, source, None, index, mesh, bounds)?
-                        else { return Ok(()); };
-                    self.single = Some(evidence);
-                }
+                let source_mesh = world.get::<Mesh3d>(source).ok_or("原图元网格已失效")?.0.clone();
+                if !self.proof.record(world, base, index, source_mesh, mesh, bounds)? { return Ok(()); }
                 self.primitive = Some(copy);
                 remaining -= 1;
             }
-            if let Some(single) = &self.single {
+            let index = base.primitive_index(self.cursor).ok_or("候选图元索引不连续")?;
+            if let Some(single) = self.proof.items.get(&index) {
                 let Some((_, current)) = asset.primitive(world, node, single.index)? else { return Ok(()); };
                 if current.id() != single.mesh.id() { return Err("等待中的候选网格已变化".into()); }
                 if world.get::<Mesh3d>(single.source).is_none_or(|mesh| mesh.0.id() != single.source_mesh.id()) {
@@ -601,7 +615,8 @@ impl CandidateSurface {
             }
             let parent = self.group_for_source(world, base, source)?;
             let child = self.primitive.take().expect("已准备图元").spawn(world, parent)?;
-            if let Some(single) = self.single.as_mut() { single.child = Some(child); }
+            self.proof.items.get_mut(&index).unwrap().child = Some(child);
+            if base.originals.len() > 1 { group_watch::track(world, self.group, child); }
             // 创建回调也可能重挂组或图元；失败时交给有界退休流程保留外部对象。
             if !self.owns_hidden_group(world) || !base.owns_group(world)
                 || base.primitive_group(world, source).is_none()
@@ -1083,6 +1098,7 @@ fn default_morph_matches(expected: Option<&[f32]>, actual: Option<&MorphWeights>
 /// Transform 已传播后再核对冻结姿态；同一帧只翻转两个父级的显隐。
 pub(super) fn adopt(world: &mut World) {
     world.resource_scope(|world, mut surface: Mut<SurfaceProjection>| {
+        if surface.base.as_ref().is_some_and(|base| base.originals.len() > 1) { group_watch::flush(world); }
         history::adopt(world, &mut surface);
         if surface.history.is_some() { return; }
         let Some(request) = world.get_resource::<MeshEditState>().and_then(MeshEditState::native_model_base) else { return; };
@@ -1115,6 +1131,7 @@ pub(super) fn adopt(world: &mut World) {
         if surface.retired.is_some() || surface.slot.retiring() { return; }
         let Some(loading) = surface.slot.loading().filter(|loading| loading.ready()) else { return; };
         let Some((identity, baseline)) = loading.identity().clone() else { return; };
+        if matches!(loading.watched_assets_ready(world), Ok(false)) { return; }
         if baseline {
             if !identity.same_target(&base_identity) { return; }
         } else {

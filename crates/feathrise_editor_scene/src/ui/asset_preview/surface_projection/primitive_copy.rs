@@ -123,6 +123,7 @@ impl PrimitiveCopy {
             JointCopy::Ready(joints) => Ok((skin.inverse_bindposes, joints)),
             _ => Err("蒙皮关节尚未完整准备".to_owned()),
         }).transpose()?;
+        let (mesh_id, material_id) = (self.mesh.id(), material.id());
         let mut entity = world.spawn((Mesh3d(self.mesh), MeshMaterial3d(material), self.bounds, transform, visibility,
             CandidatePrimitive { group: parent }, CandidateSource { group: parent, original: self.source }, ChildOf(parent)));
         if let Some(layers) = layers { entity.insert(layers); }
@@ -140,6 +141,12 @@ impl PrimitiveCopy {
         if dynamic_bounds && self.keep_skin { entity.insert(DynamicSkinnedMeshBounds); }
         if no_shadow { entity.insert(bevy::light::NotShadowCaster); }
         if no_receive { entity.insert(bevy::light::NotShadowReceiver); }
+        // 创建回调早于组监听，必须在交出实体前核对实际写入结果。
+        if entity.get::<Mesh3d>().is_none_or(|mesh| mesh.0.id() != mesh_id)
+            || entity.get::<MeshMaterial3d<StandardMaterial>>().is_none_or(|material| material.0.id() != material_id)
+            || entity.get::<Transform>() != Some(&transform) || entity.get::<Visibility>() != Some(&visibility)
+            || entity.get::<Aabb>() != Some(&self.bounds)
+        { return Err("候选图元在创建回调中已被修改".into()); }
         let entity = entity.id();
         if let Some(mut changes) = world.get_resource_mut::<Messages<SurfaceChange>>() {
             changes.write(SurfaceChange::Candidate(entity));

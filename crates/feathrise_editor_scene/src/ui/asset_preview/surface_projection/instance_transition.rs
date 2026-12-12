@@ -37,11 +37,12 @@ pub(crate) struct InstanceTransition {
     comparison: Option<SourceComparison>,
     first: Option<(Handle<Mesh>, Handle<Mesh>)>,
     swap: Option<GeometrySwap>,
+    static_proof: super::SurfaceProof,
     asset_group: Option<MeshWatchGroup>,
     asset_version: Option<MeshGroupVersion>,
-    single_source_version: Option<(AssetId<Mesh>, MeshVersions)>,
+    sources: Option<(MeshWatchGroup, MeshGroupVersion)>,
     asset_conflicted: bool,
-    watched: LinkedList<AssetId<Mesh>>,
+    watched: LinkedList<(MeshWatchGroup, AssetId<Mesh>)>,
     minimum: Vec3,
     maximum: Vec3,
     display_visibility: Visibility,
@@ -54,8 +55,8 @@ pub(crate) struct InstanceTransition {
 impl InstanceTransition {
     pub(crate) fn new(node: usize, entity: Entity) -> Self {
         Self { node, entity, cursor: 0, group: None, forced_group: None, original_pair: None,
-            primitive: None, comparison: None, first: None, swap: None, asset_group: None, asset_version: None,
-            single_source_version: None, asset_conflicted: false,
+            primitive: None, comparison: None, first: None, swap: None, static_proof: default(), asset_group: None, asset_version: None,
+            sources: None, asset_conflicted: false,
             watched: LinkedList::new(),
             minimum: Vec3::splat(f32::INFINITY), maximum: Vec3::splat(f32::NEG_INFINITY),
             display_visibility: Visibility::Inherited,
@@ -70,6 +71,7 @@ impl InstanceTransition {
     pub(crate) fn take_group(&mut self) -> Option<(Entity, Option<Entity>)> {
         self.group.take().map(|group| (group, self.forced_group.take()))
     }
+    pub(super) fn take_static_proof(&mut self) -> super::SurfaceProof { std::mem::take(&mut self.static_proof) }
     pub(crate) fn bounds(&self) -> (Vec3, Vec3) { (self.minimum, self.maximum) }
     pub(crate) fn conflicted(&self) -> bool {
         self.asset_conflicted || self.swap.as_ref().is_some_and(GeometrySwap::conflicted)
@@ -83,10 +85,10 @@ impl InstanceTransition {
         let meshes = world.get_resource_ref::<Assets<Mesh>>().ok_or("网格资产已失效")?;
         let versions = world.get_resource::<MeshAssetVersions>().ok_or("网格资产版本已失效")?;
         if !versions.caught_up(meshes.last_changed()) { return Ok(false); }
-        if versions.group_version(group) != Some(expected) {
+        if versions.group_version(group) != Some(expected)
+            || self.sources.is_some_and(|(group, version)| versions.group_version(group) != Some(version)) {
             // 候选自身换代只撤销本次交接；不能据此断言实际原网格被外部修改。
-            self.asset_conflicted |= self.single_source_version.as_ref()
-                .is_none_or(|(source, version)| versions.pair(*source, *source) != Some(*version));
+            self.asset_conflicted |= self.sources.is_none_or(|(group, version)| versions.group_version(group) != Some(version));
             return Err("原网格或候选网格在交接期间发生变化".into());
         }
         Ok(true)
@@ -118,31 +120,35 @@ impl InstanceTransition {
             4
         } else { 3 };
         let version = world.resource_mut::<MeshAssetVersions>()
-            .watch_group_caught_up(group, &ids[..count], tick).ok_or("网格资产事件尚未收口")?;
-        if self.watched.is_empty() {
-            self.single_source_version = world.resource::<MeshAssetVersions>().pair(source, source)
-                .map(|version| (source, version));
-        } else {
-            self.single_source_version = None; // 多图元仍保守等待独立组屏障。
-        }
-        self.watched.extend(ids[..count].iter().copied()); // 每次登记的别名都按引用次数归还。
+            .watch_group_caught_up(group, &ids[1..count], tick).ok_or("网格资产事件尚未收口")?;
+        // 来源单独计代次，任一候选改写只撤销本次事务，不误报其他原图元冲突。
+        let mut tracker = world.resource_mut::<MeshAssetVersions>();
+        let sources = self.sources.map_or_else(|| tracker.new_group(), |(group, _)| group);
+        tracker.watch_group(sources, source);
+        self.sources.get_or_insert((sources, tracker.group_version(sources).unwrap()));
+        self.watched.push_back((sources, source));
+        self.watched.extend(ids[1..count].iter().map(|id| (group, *id)));
         self.asset_version.get_or_insert(version);
         Ok(true)
     }
 
     /// 分帧归还实际登记的引用，最后一项释放后才退休来源组。
     pub(crate) fn retire_assets(&mut self, world: &mut World, budget: usize) -> bool {
+        if !self.static_proof.items.is_empty() {
+            self.static_proof.retire(world, budget);
+            return false;
+        }
         let Some(group) = self.asset_group else { return true; };
         let mut versions = world.resource_mut::<MeshAssetVersions>();
         for _ in 0..budget {
-            let Some(id) = self.watched.pop_front() else { break; };
+            let Some((group, id)) = self.watched.pop_front() else { break; };
             versions.unwatch_group(group, id);
         }
         if !self.watched.is_empty() { return false; }
         versions.retire_group(group);
         self.asset_group = None;
         self.asset_version = None;
-        self.single_source_version = None;
+        if let Some((sources, _)) = self.sources.take() { versions.retire_group(sources); }
         true
     }
 
@@ -182,7 +188,7 @@ impl InstanceTransition {
         if !self.owns_candidate(world, group) { return Err("候选表面组已被接管".into()); }
         if self.swap.is_none() {
             self.original_pair = base.forced_group.as_ref().map(|group| group.entity);
-            self.swap = Some(GeometrySwap::for_node_pair(base.group, self.original_pair, self.entity, base.originals.len()));
+            self.swap = Some(base.swap());
         }
         if !self.owns_original(world, base.group) { return Err("原表面组已被接管".into()); }
         let mut remaining = budget;
@@ -238,6 +244,8 @@ impl InstanceTransition {
                     Err(error) => { self.asset_conflicted = true; return Err(format!("原图元与历史来源不同：{error}")); }
                     Ok(true) => {}
                 }
+                if static_view && !self.static_proof.record(world, base, index, comparison.full.clone(),
+                    comparison.display.clone(), bounds[index])? { return Ok(()); }
                 let comparison = self.comparison.take().expect("已完成图元来源比较");
                 if self.cursor == 0 { self.first = Some((comparison.source_mesh, comparison.full.clone())); }
                 let bounds = bounds[index];
@@ -257,6 +265,8 @@ impl InstanceTransition {
                 || world.get::<super::primitive_copy::CandidatePrimitive>(child).is_none_or(|marker| marker.group != parent)
                 || world.get::<super::CandidateSource>(child).is_none_or(|marker| marker.group != parent || marker.original != source)
             { return Err("候选图元在创建期间被其他操作接管".into()); }
+            if static_view { self.static_proof.items.get_mut(&index).unwrap().child = Some(child); }
+            if base.originals.len() > 1 { super::group_watch::track(world, group, child); }
             self.cursor += 1;
         }
         self.ready = self.cursor == base.originals.len();
@@ -273,9 +283,11 @@ impl InstanceTransition {
             || !paired_visibility_matches(world, group, Visibility::Hidden) {
             return Err("原表面或候选表面尚未就绪".into());
         }
-        // 单图元可在显示切换前复核完整来源，避免准备期间外部修改被旧候选遮住。
-        if self.swap.as_ref().is_some_and(GeometrySwap::is_single) {
-            self.swap.as_mut().unwrap().verify_original_single(world)?;
+        super::group_watch::flush(world);
+        let swap = self.swap.as_mut().ok_or("缺少原图元换代事务")?;
+        swap.verify(world, false)?;
+        if !super::group_watch::current(world, group, swap.count()) {
+            return Err("候选图元在交接前已变化".into());
         }
         set_paired_visibility(world, original, Visibility::Hidden);
         set_paired_visibility(world, group, self.display_visibility);
@@ -291,10 +303,6 @@ impl InstanceTransition {
         }
         self.patched = self.swap.as_mut().ok_or("换代事务已失效")?.apply(world, budget)?;
         Ok(())
-    }
-
-    pub(crate) fn verify_applied_single(&mut self, world: &World) -> Result<(), String> {
-        self.swap.as_mut().ok_or("换代事务已失效")?.verify_applied_single(world)
     }
 
     pub(crate) fn rollback(&mut self, world: &mut World, budget: usize) -> Result<(), String> {
@@ -318,9 +326,24 @@ impl InstanceTransition {
             || !paired_visibility_matches(world, group, self.display_visibility) {
             return Err("换代尚未完成或表面已失效".into());
         }
-        // 单图元在发布帧可完整复核，避免 apply 与 finish 之间被其他系统接管。
-        if self.swap.as_ref().is_some_and(GeometrySwap::is_single) {
-            self.verify_applied_single(world)?;
+        super::group_watch::flush(world);
+        let swap = self.swap.as_mut().ok_or("缺少原图元换代事务")?;
+        swap.verify(world, true)?;
+        if !super::group_watch::current(world, group, swap.count()) {
+            return Err("候选图元在换代期间已变化".into());
+        }
+        if static_view {
+            if self.static_proof.items.len() != swap.count() { return Err("静态候选缺少图元证明".into()); }
+            if swap.count() == 1 {
+                let item = self.static_proof.items.values().next().unwrap();
+                let child = item.child.ok_or("静态候选图元已失效")?;
+                let parent = world.get::<ChildOf>(child).map(ChildOf::parent);
+                if parent.is_none_or(|parent| parent != group && Some(parent) != self.forced_group)
+                    || world.get::<super::CandidateSource>(child).is_none_or(|marker|
+                        marker.original != item.source || Some(marker.group) != parent)
+                    || world.get::<Mesh3d>(child).is_none_or(|mesh| mesh.0 != item.mesh)
+                { return Err("静态候选图元归属已变化".into()); }
+            }
         }
         let (old, new) = self.first.as_ref().ok_or("候选没有可用图元")?;
         rebind_morph(world, self.entity, old, new)?;
@@ -531,6 +554,7 @@ mod tests {
             let mesh = meshes.reserve_handle();
             swap.record(&world, source, mesh.clone(), bounds).unwrap();
             candidates.push(PrimitiveCopy::new(&world, source, mesh, bounds, false).unwrap().spawn(&mut world, group).unwrap());
+            super::super::group_watch::track(&mut world, group, candidates[index]);
             if index == 0 {
                 // 第一项准备后、第二项尚未处理时，真实 ECS 系统仍可原位修改原实体。
                 world.increment_change_tick();
@@ -547,6 +571,7 @@ mod tests {
         transition.ready = true;
 
         let result = transition.reveal(&mut world, base.group);
+        assert!(transition.conflicted(), "实际来源改写必须撤销整组凭据");
         let original_visible = world.get::<Visibility>(base.group) == Some(&Visibility::Inherited);
         let candidate_visible = world.get::<Visibility>(group) == Some(&Visibility::Inherited);
         if result.is_err() {

@@ -13,8 +13,8 @@ use feathrise_scene::{ScenePlacementGateEpoch, ScenePlacementGateTicket};
 
 use crate::{
     authoring::{AuthoringRetirement, mesh_edit::{MeshEditState, SceneNativeEntry}, source_glbs::{self, PreparedSceneMeshEdit, SourceGlbGeometryProjection}},
-    ui::{asset_preview::surface_projection::{GeometrySwap, NodeSurfaceCandidate, NodeSurfaceGroup, NodeSurfaces,
-        paired_group_owned, paired_visibility_matches, set_paired_visibility,
+    ui::{asset_preview::surface_projection::{GeometrySwap, NodeSurfaceCandidate, NodeSurfaceGroup, NodeSurfaces, group_watch,
+        paired_group_owned, paired_visibility_matches,
         candidate_asset::{self, MeshCandidateAsset, PreparedMeshAsset},
         candidate_lifecycle::{CandidateLifecycle, CandidateProgress, CandidateSlot},
         mesh_asset_versions::{self, MeshAssetVersions, MeshGroupVersion, MeshWatchGroup}, mesh_equivalence::{MeshEquivalence, MeshVersions}},
@@ -41,6 +41,7 @@ pub(crate) struct SceneProjection {
 #[derive(Resource, Default)]
 struct DisplayedIndex {
     nodes: BTreeSet<Entity>,
+    retiring_sources: LinkedList<SourceMesh>,
     cursor: Option<Entity>,
     scan: bool,
     scene: Option<feathrise_scene_content::SceneId>,
@@ -121,9 +122,11 @@ impl SceneProjection {
             let request = requested_candidate(world);
             let wrapped = job.wrapped.front();
             let node = wrapped.map(|wrapped| &wrapped.proof.instance.node);
-            let primitive = node.and_then(|node| node.primitives.get(&0));
-            format!("请求 {:?}，请求身份一致 {}，退休 {}，失败 {:?}，无变化 {:?}，层级失效 {:?}，根有效 {}，资产有效 {:?}，呈现版本一致 {}，所选表面有效 {}，来源实例有效 {}，表面所有权有效 {}，节点 {:?}，图元 {:?}，图元有效 {}",
+            let primitive = node.and_then(|node| node.primitives.values().next());
+            format!("请求 {:?}，可见票据 {:?}，输入回执 {:?}，请求身份一致 {}，退休 {}，失败 {:?}，无变化 {:?}，层级失效 {:?}，根有效 {}，资产有效 {:?}，呈现版本一致 {}，所选表面有效 {}，来源实例有效 {}，表面所有权有效 {}，节点 {:?}，图元 {:?}，图元有效 {}",
                 request.as_ref().map(|request| request.ticket),
+                job.candidates.visible().map(|v| (v.identity().ticket, wrapped.is_some_and(|w| v.verified(world, &w.surfaces, true)))),
+                job.visible_proof.as_ref().map(|identity| identity.ticket),
                 request.as_ref().is_some_and(|request| same_entry(&job.entry, &request.entry)),
                 job.candidates.retiring(), job.candidate_failed.as_ref().map(|(_, error)| error),
                 job.candidate_unchanged.as_ref().map(|identity| identity.ticket),
@@ -132,8 +135,7 @@ impl SceneProjection {
                 job.presented.as_ref().is_some_and(|edits| edits.verify_current(&job.entry.edits).is_ok()),
                 selected_surface_identity(world, job).is_some(),
                 wrapped.is_some_and(|wrapped| wrapped.proof.instance.root.matches(world, &job.entry.source.path)),
-                wrapped.zip(primitive).is_some_and(|(wrapped, primitive)| owns_direct_surface(
-                    world, wrapped.proof.instance.node.entity, wrapped.surfaces.group, primitive.entity)),
+                wrapped.is_some_and(|wrapped| wrapped.surfaces.intact(world)),
                 node.map(|node| (node.entity, node.source_primitive_count, node.matches_pose(world, job.entry.node))),
                 primitive.map(|primitive| primitive.entity),
                 wrapped.zip(primitive).is_some_and(|(wrapped, primitive)| primitive.matches_wrapped(world, &wrapped.surfaces)))
@@ -182,7 +184,7 @@ impl SceneProjection {
         let job = self.job.as_ref().filter(|job| same_entry(&job.entry, entry))?;
         let identity = job.visible_proof.as_ref().filter(|identity|
             identity.ticket == ticket && same_entry(&identity.entry, entry))?;
-        job.candidates.visible().filter(|candidate| candidate.identity().matches(identity))?.metadata().cloned()
+        job.candidates.visible().filter(|candidate| candidate.identity().matches(identity))?.metadata()?.clone()
     }
 }
 
@@ -196,7 +198,8 @@ struct Job {
     asset: Option<MeshCandidateAsset>,
     draft: Option<DraftNodeAsset>,
     watched: LinkedList<AssetId<Mesh>>,
-    displayed_watch: Option<AssetId<Mesh>>,
+    displayed_watch: BTreeMap<usize, AssetId<Mesh>>,
+    transfer: Option<GeometrySwap>,
     source_mesh: Option<SourceMesh>,
     source_check: Option<SourceCheck>,
     asset_group: MeshWatchGroup,
@@ -205,7 +208,7 @@ struct Job {
     wrapping: Option<WrappedNode>,
     wrapped: LinkedList<WrappedNode>,
     visual_watch: bool,
-    candidates: CandidateSlot<SceneCandidateIdentity, PreparedSceneMeshEdit>,
+    candidates: CandidateSlot<SceneCandidateIdentity, Option<PreparedSceneMeshEdit>>,
     candidate_failed: Option<(SceneCandidateIdentity, String)>,
     candidate_unchanged: Option<SceneCandidateIdentity>,
     visible_proof: Option<SceneCandidateIdentity>,
@@ -256,9 +259,44 @@ struct SceneDisplayedMesh {
 /// 版本属于具体 AssetId，而非临时比较 GLB 或当前显示网格。
 #[derive(Clone)]
 struct SourceMesh {
-    mesh: Handle<Mesh>,
-    version: MeshVersions,
+    meshes: Arc<BTreeMap<usize, Handle<Mesh>>>,
+    group: MeshWatchGroup,
+    version: MeshGroupVersion,
     baseline_hash: String,
+}
+
+impl SourceMesh {
+    fn new(versions: &mut MeshAssetVersions, baseline_hash: String) -> Self {
+        let group = versions.new_group();
+        Self { meshes: default(), group, version: versions.group_version(group).unwrap(), baseline_hash }
+    }
+
+    fn capture(&mut self, versions: &mut MeshAssetVersions, index: usize, mesh: &Handle<Mesh>) -> Result<(), String> {
+        // 重入时实际显示的是草稿，原始来源仍由旧标记保活，不能拿显示网格覆盖它。
+        if self.meshes.contains_key(&index) { return Ok(()); }
+        let meshes = Arc::get_mut(&mut self.meshes).ok_or("场景原始图元集合已变化")?;
+        versions.watch_group(self.group, mesh.id());
+        meshes.insert(index, mesh.clone());
+        Ok(())
+    }
+
+    fn retire(&mut self, versions: &mut MeshAssetVersions) -> bool {
+        let Some(meshes) = Arc::get_mut(&mut self.meshes) else { return false; };
+        for _ in 0..NODES_PER_FRAME {
+            let Some((_, mesh)) = meshes.pop_first() else { break; };
+            versions.unwatch_group(self.group, mesh.id());
+        }
+        if !meshes.is_empty() { return false; }
+        versions.retire_group(self.group);
+        true
+    }
+}
+
+/// 只有当前任务和对象模式标记持有来源。最后一个所有者交回的监听按原预算分帧释放。
+fn retire_sources(mut index: ResMut<DisplayedIndex>, mut versions: ResMut<MeshAssetVersions>) {
+    if let Some(source) = index.retiring_sources.front_mut() && source.retire(&mut versions) {
+        index.retiring_sources.pop_front();
+    }
 }
 
 #[derive(Clone)]
@@ -293,7 +331,7 @@ impl DisplayedSource {
 /// 一份冻结草稿的节点网格可供该来源的不同实例复用；显示权仍须逐实例认领。
 struct DraftNodeAsset {
     asset: MeshCandidateAsset,
-    bounds: Vec<Aabb>,
+    bounds: Arc<Vec<Aabb>>,
     checked: usize,
 }
 
@@ -305,6 +343,8 @@ struct PreparedSources {
 /// 仅失效来源需要重比；磁盘基线候选不复用已显示的草稿字节。
 struct SourceCheck {
     asset: MeshCandidateAsset,
+    next: usize,
+    version: Option<MeshGroupVersion>,
     comparison: Option<SourceComparison>,
 }
 
@@ -424,7 +464,7 @@ fn source_proof_current(world: &World, source: Option<&SourceMesh>) -> Result<bo
     let Some(meshes) = world.get_resource_ref::<Assets<Mesh>>() else { return Ok(false); };
     let versions = world.resource::<MeshAssetVersions>();
     if !versions.caught_up(meshes.last_changed()) { return Ok(false); }
-    let current = versions.pair(source.mesh.id(), source.mesh.id())
+    let current = versions.group_version(source.group)
         .ok_or("场景原始来源的网格监听已失效")?;
     if current != source.version {
         return Err("场景原始来源网格已变化，请重新载入来源；已确认草稿仍保留".into());
@@ -454,7 +494,7 @@ fn can_retry_unpublished(job: &Job) -> bool {
         && !job.candidates.retiring()
 }
 
-fn freeze(entry: &SceneNativeEntry, displayed: Option<SceneDisplayedMesh>) -> Task<Result<FrozenSource, String>> {
+fn freeze(entry: &SceneNativeEntry, displayed: Option<DisplayedSource>) -> Task<Result<FrozenSource, String>> {
     let (edits, path, expected) = (entry.edits.clone(), entry.source.path.clone(), entry.hash.clone());
     let node = entry.node;
     IoTaskPool::get().spawn(async move {
@@ -469,7 +509,7 @@ fn freeze(entry: &SceneNativeEntry, displayed: Option<SceneDisplayedMesh>) -> Ta
         };
         // 保存后普通外部 GLB 的新基线需后台重新读取；空票据只用于该后台重投影。
         if !expected.is_empty() && hash != expected { return Err("场景源 GLB 在准备画面时已变化".into()); }
-        let displayed = displayed.map(|value| value.source).unwrap_or_else(|| DisplayedSource::Baseline {
+        let displayed = displayed.unwrap_or_else(|| DisplayedSource::Baseline {
             bytes: baseline_bytes.clone(), external: baseline_external.clone(), hash: baseline_hash.clone(),
         });
         let desired_changed = draft_changes_node(edits.version(&path).map(|version| &version.geometry_projection), node)?;
@@ -494,6 +534,7 @@ pub(super) fn install(app: &mut App) {
     install_hierarchy_watch(app.world_mut());
     app.init_resource::<SceneProjection>()
         .init_resource::<DisplayedIndex>()
+        .add_systems(Update, retire_sources)
         .add_observer(remember_displayed)
         .add_observer(forget_displayed)
         // 输入读取的可见回执必须来自当前帧的来源、画面及资产复核。
@@ -553,12 +594,14 @@ fn remember_displayed(event: On<Insert<SceneDisplayedMesh>>, mut index: ResMut<D
 
 fn forget_displayed(event: On<Remove<SceneDisplayedMesh>>, mut index: ResMut<DisplayedIndex>,
     markers: Query<&SceneDisplayedMesh, bevy::ecs::query::Allow<bevy::ecs::entity_disabling::Disabled>>,
-    session: Res<crate::authoring::EditorAuthoringSession>, mut versions: ResMut<MeshAssetVersions>,
+    session: Res<crate::authoring::EditorAuthoringSession>,
     mut retirement: ResMut<AuthoringRetirement>) {
     index.nodes.remove(&event.entity);
     // 场景热重载或关闭可能让此标记持有最后一份大字节，转后台析构。
     if let Ok(marker) = markers.get(event.entity) {
-        versions.unwatch(marker.source_mesh.mesh.id());
+        if Arc::strong_count(&marker.source_mesh.meshes) == 1 {
+            index.retiring_sources.push_back(marker.source_mesh.clone());
+        }
         let key = (marker.entry.source.path.clone(), marker.entry.node);
         let empty = index.groups.get_mut(&key).is_some_and(|group| {
             group.owners.remove(&event.entity);
@@ -574,7 +617,7 @@ fn forget_displayed(event: On<Remove<SceneDisplayedMesh>>, mut index: ResMut<Dis
             index.recovery_scan = true;
             index.recovery_cursor = None;
         } else if empty && let Some(group) = index.groups.remove(&key) { retirement.push(group); }
-        retirement.push(marker.clone());
+        retirement.push((marker.entry.clone(), marker.source.clone()));
     }
 }
 
@@ -641,10 +684,10 @@ fn selected_surface_identity<'a>(world: &World, job: &'a Job) -> Option<&'a Wrap
     { return None; }
     let wrapped = job.wrapped.front()?;
     let node = &wrapped.proof.instance.node;
-    let primitive = node.primitives.get(&0).filter(|_| node.source_primitive_count == 1)?;
+    let primitive = node.primitives.values().next()?;
     (node.entity == job.entry.entity && wrapped.proof.instance.root.matches(world, &job.entry.source.path)
         && node.matches_pose(world, job.entry.node) && primitive.matches_wrapped(world, &wrapped.surfaces)
-        && owns_direct_surface(world, node.entity, wrapped.surfaces.group, primitive.entity))
+        && wrapped.surfaces.intact(world))
         .then_some(wrapped)
 }
 
@@ -676,12 +719,12 @@ fn mark_displayed(world: &mut World, job: &Job, primitive: Entity, mesh: Handle<
         baseline_hash: frozen.baseline_hash.clone(), saved, primitives };
     if world.get_entity(job.entry.entity).is_err() { return Err("场景源节点已失效".into()); }
     let old = world.get::<SceneDisplayedMesh>(job.entry.entity).cloned();
-    // 新标记先登记，再归还旧标记；相同 AssetId 的来源不会因短暂零引用换代。
-    world.resource_mut::<MeshAssetVersions>().watch(marker.source_mesh.mesh.id());
     world.entity_mut(job.entry.entity).insert(marker);
     if let Some(old) = old {
-        world.resource_mut::<MeshAssetVersions>().unwatch(old.source_mesh.mesh.id());
-        world.resource_mut::<AuthoringRetirement>().push(old);
+        if Arc::strong_count(&old.source_mesh.meshes) == 1 {
+            world.resource_mut::<DisplayedIndex>().retiring_sources.push_back(old.source_mesh);
+        }
+        world.resource_mut::<AuthoringRetirement>().push((old.entry, old.source));
     }
     Ok(())
 }
@@ -927,11 +970,11 @@ fn retain_visible_for_commit(world: &World, job: &Job) -> bool {
     let inflight = world.get_resource::<super::Editing>().and_then(|editing| editing.0.as_ref())
         .is_some_and(|pending| pending.receipt.as_ref().is_some_and(|guard|
             guard.confirmed_source.is_some() && guard.target == job.entry.object)
-            && visible.metadata().is_some_and(|edit| pending.before.verify_current(&edit.before).is_ok()));
+            && visible.metadata().and_then(Option::as_ref).is_some_and(|edit| pending.before.verify_current(&edit.before).is_ok()));
     pending || inflight || world.get_resource::<crate::authoring::EditorAuthoringSession>()
         .and_then(|session| session.draft.as_ref())
         .filter(|draft| draft.scene_id == job.entry.object.scene_id)
-        .is_some_and(|draft| visible.metadata().is_some_and(|edit|
+        .is_some_and(|draft| visible.metadata().and_then(Option::as_ref).is_some_and(|edit|
             draft.source_glb_edits.verify_current(&edit.after).is_ok()))
 }
 
@@ -940,6 +983,7 @@ fn verify_visible(world: &mut World) {
     let requested = requested_candidate(world);
     world.resource_scope(|world, mut projection: Mut<SceneProjection>| {
         let Some(job) = projection.job.as_mut() else { return; };
+        if job.primitive_count.is_some_and(|count| count > 1) { group_watch::flush(world); }
         job.visible_proof = None;
         let source_current = job.presented.as_ref().is_some_and(|edits| edits.verify_current(&job.entry.edits).is_ok())
             && selected_surface_identity(world, job).is_some();
@@ -950,25 +994,24 @@ fn verify_visible(world: &mut World) {
         let Some(wrapped) = selected_surface(world, job) else { return; };
         let Some(identity) = requested.as_ref().filter(|identity| same_entry(&job.entry, &identity.entry)) else { return; };
         let Some(visible) = job.candidates.visible().filter(|candidate| candidate.identity().matches(identity)) else { return; };
-        if visible.visible_single_primitive(world, &wrapped.surfaces).is_some() {
+        if visible.verified(world, &wrapped.surfaces, true) {
             job.visible_proof = Some(identity.clone());
         }
     });
 }
 
 /// 显示网格换代后，来源组只保留当前正在使用的显示资产。
-fn displayed_watch_matches(job: &Job, original: AssetId<Mesh>, compared: AssetId<Mesh>) -> bool {
-    match job.displayed_watch {
+fn displayed_watch_matches(job: &Job, index: usize, original: AssetId<Mesh>, compared: AssetId<Mesh>) -> bool {
+    match job.displayed_watch.get(&index).copied() {
         Some(current) => current == original,
-        // 单图元的两次比较监听按原图元、冻结来源顺序登记；两者可能是同一资产。
-        None => job.watched.len() == 2 && job.watched.front() == Some(&original)
-            && job.watched.back() == Some(&compared),
+        // 首次按索引依次消费每一对比较监听，句柄别名也分别计数。
+        None => job.watched.front() == Some(&original) && job.watched.iter().nth(1) == Some(&compared),
     }
 }
 
-fn adopt_displayed_watch(world: &mut World, job: &mut Job, mesh: AssetId<Mesh>) {
+fn adopt_displayed_watch(world: &mut World, job: &mut Job, index: usize, mesh: AssetId<Mesh>) {
     // 新网格已先登记；只释放本任务上一份显示引用，不影响其他任务或公共候选。
-    if let Some(previous) = job.displayed_watch.replace(mesh) {
+    if let Some(previous) = job.displayed_watch.insert(index, mesh) {
         world.resource_mut::<MeshAssetVersions>().unwatch_group(job.asset_group, previous);
     } else {
         // 比较的两次引用已完成；原始来源另有强引用和独立监听，不能随显示网格退休。
@@ -980,103 +1023,108 @@ fn adopt_displayed_watch(world: &mut World, job: &mut Job, mesh: AssetId<Mesh>) 
     }
 }
 
-/// 确认后的作者版本交回原图元；退出编辑时恢复的就是草稿，而非旧磁盘网格。
-fn promote_confirmed(world: &mut World, job: &mut Job) -> Result<(), String> {
-    if job.candidates.retiring() { return Ok(()); }
-    let Some(visible) = job.candidates.visible() else { return Ok(()); };
-    let Some(edit) = visible.metadata() else { return Ok(()); };
-    let committed = world.get_resource::<crate::authoring::EditorAuthoringSession>()
-        .and_then(|session| session.draft.as_ref())
-        .is_some_and(|draft| draft.scene_id == job.entry.object.scene_id
-            && draft.source_glb_edits.verify_current(&edit.after).is_ok());
-    if !committed { return Ok(()); }
-    let Some(wrapped) = selected_surface(world, job) else { return Ok(()); };
-    let Some((child, bounds)) = visible.visible_single_primitive(world, &wrapped.surfaces) else { return Ok(()); };
-    let mesh = world.get::<Mesh3d>(child).ok_or("已确认候选缺少网格")?.0.clone();
-    let node = wrapped.proof.instance.node.entity;
-    let primitive = wrapped.proof.instance.node.primitives.get(&0).ok_or("原图元已失效")?;
-    let original = primitive.mesh.id();
-    let primitive = primitive.entity;
-    let compared = wrapped.proof.versions.front().ok_or("原图元比较监听已失效")?.1;
-    if !displayed_watch_matches(job, original, compared) { return Err("原图元显示监听已变化".into()); }
-    let group = wrapped.surfaces.group;
-    let forced = wrapped.surfaces.primitive_group(world, primitive).filter(|parent| *parent != group);
-    let after = edit.after.clone();
-
-    // 原组在候选可见时隐藏；公共事务复核原状态、一次写入网格与包围盒，再复核写入结果。
-    let mut swap = GeometrySwap::for_node_pair(group, forced, node, 1);
-    swap.record(world, primitive, mesh.clone(), bounds)?;
-    world.resource_mut::<MeshAssetVersions>().watch_group(job.asset_group, mesh.id());
-    let written = with_owned_primitive_write(world, primitive, |world| {
-        if !swap.apply(world, 1)? { return Err("单图元写回尚未完成".into()); }
-        swap.verify_applied_single(world)
-    });
-    if let Err(error) = written {
-        world.resource_mut::<MeshAssetVersions>().unwatch_group(job.asset_group, mesh.id());
-        return Err(error);
+/// 在传播前构造草稿候选，沿用手势的图元复制、资产保护和退休槽。
+fn prepare_draft(world: &mut World, job: &mut Job) -> Result<(), String> {
+    if job.presented.is_some() || job.candidates.visible().is_some() { return Ok(()); }
+    let Some(draft) = &job.draft else { return Ok(()); };
+    if selected_surface(world, job).is_none() { return Ok(()); }
+    let entry = &job.entry;
+    if job.candidates.loading().is_none() {
+        job.candidates.start_with(|| CandidateLifecycle::from_asset(world,
+            SceneCandidateIdentity { entry: entry.clone(), ticket: 0 }, draft.asset.clone(),
+            entry.entity, draft.bounds.clone(), None));
     }
-    // 原图元已换代，上一份显示网格的回收不再属于当前来源证明。
-    adopt_displayed_watch(world, job, mesh.id());
-    job.wrapped.front_mut().and_then(|wrapped| wrapped.proof.instance.node.primitives.get_mut(&0))
-        .ok_or("原图元写回后已失效")?.accept_written_mesh(world, &mesh, bounds)?;
-    job.candidates.restore(world, group)?;
-    mark_displayed(world, job, primitive, mesh, &after)?;
-    job.presented = Some(after);
-    job.base_proof = false; // 输入将在下一帧按新草稿重新认领。
-    if !job.candidates.retire_visible() { return Err("已确认候选正在回收".into()); }
+    if let Some(loading) = job.candidates.loading_mut() {
+        loading.advance(world, &job.wrapped.front().unwrap().surfaces, entry.node, entry.entity, None, NODES_PER_FRAME)?;
+    }
     Ok(())
 }
 
-/// 重新进入时先把已有草稿交给原图元；不能把已加载的磁盘基线冒充当前画面。
-fn adopt_initial_draft(world: &mut World, job: &mut Job) -> Result<(), String> {
-    if job.presented.is_some() { return Ok(()); }
+/// 手势确认与重入已有草稿使用同一个可见候选和隐藏写回事务。
+fn transfer_step(world: &mut World, job: &mut Job) -> Result<(), String> {
+    if job.candidates.retiring() { return Ok(()); }
+    let Some(wrapped) = selected_surface(world, job) else { return Ok(()); };
+    let group = wrapped.surfaces.group;
+    let initial = job.presented.is_none() && job.draft.is_some();
+    let after = if initial {
+        job.entry.edits.clone()
+    } else {
+        let Some(edit) = job.candidates.visible().and_then(|v| v.metadata()).and_then(Option::as_ref)
+            else { return Ok(()); };
+        edit.after.clone()
+    };
     if world.get_resource::<crate::authoring::EditorAuthoringSession>().and_then(|session| session.draft.as_ref())
         .is_none_or(|draft| draft.scene_id != job.entry.object.scene_id
-            || draft.source_glb_edits.verify_current(&job.entry.edits).is_err()) { return Ok(()); }
-    let Some(draft) = job.draft.as_ref() else { return Ok(()); };
-    let Some(wrapped) = selected_surface(world, job) else { return Ok(()); };
-    let Some((count, mesh)) = draft.asset.primitive(world, job.entry.node, 0)? else { return Ok(()); };
-    if count != 1 || draft.bounds.len() != 1 { return Ok(()); }
-    let bounds = draft.bounds[0];
-    let Some(tick) = world.get_resource_ref::<Assets<Mesh>>().map(|meshes| meshes.last_changed()) else { return Ok(()); };
-    if !world.resource::<MeshAssetVersions>().caught_up(tick) { return Ok(()); }
-    let node = wrapped.proof.instance.node.entity;
-    let primitive = wrapped.proof.instance.node.primitives.get(&0).ok_or("原图元已失效")?;
-    let original = primitive.mesh.id();
-    let primitive = primitive.entity;
-    let compared = wrapped.proof.versions.front().ok_or("原图元比较监听已失效")?.1;
-    if !displayed_watch_matches(job, original, compared) { return Err("原图元显示监听已变化".into()); }
-    let group = wrapped.surfaces.group;
-    let display = wrapped.surfaces.display_visibility();
-    let forced = wrapped.surfaces.primitive_group(world, primitive).filter(|parent| *parent != group);
-    let mut swap = GeometrySwap::for_node_pair(group, forced, node, 1);
-    swap.record(world, primitive, mesh.clone(), bounds)?;
+            || draft.source_glb_edits.verify_current(&after).is_err()) { return Ok(()); }
+    if initial && job.candidates.visible().is_none() {
+        let Some(loading) = job.candidates.loading().filter(|loading| loading.ready()) else { return Ok(()); };
+        if !loading.verified(world, &wrapped.surfaces, false) { return Err("场景草稿候选已变化".into()); }
+        job.candidates.publish(world, group)?;
+    }
+    let wrapped = job.wrapped.front().unwrap();
+    let visible = job.candidates.visible().ok_or("已确认画面缺少候选")?;
+    if !visible.verified(world, &wrapped.surfaces, true) { return Err("场景候选在写回前被接管".into()); }
+    let swap = job.transfer.get_or_insert_with(|| wrapped.surfaces.swap());
+    let node = &wrapped.proof.instance.node;
+    let mut remaining = NODES_PER_FRAME;
+    while swap.recorded() < swap.count() {
+        if remaining == 0 { return Ok(()); }
+        let index = wrapped.surfaces.primitive_index(swap.recorded()).ok_or("原图元索引不连续")?;
+        let primitive = node.primitives.get(&index).ok_or("原图元索引已变化")?;
+        let (mesh, bounds) = visible.geometry(index).ok_or("候选缺少图元")?;
+        if !primitive.matches_wrapped(world, &wrapped.surfaces) { return Err("原图元已被其他操作修改".into()); }
+        swap.record(world, primitive.entity, mesh, bounds)?;
+        remaining -= 1;
+    }
+    if swap.applied() == 0 { swap.verify(world, false)?; }
+    let count = swap.count();
+    // 逐项借用原实体写权；任一回调失败时，退休流程先逆序回滚，再恢复原组。
+    while job.transfer.as_ref().unwrap().applied() < count {
+        if remaining == 0 { return Ok(()); }
+        write_primitive(world, job)?;
+        remaining -= 1;
+    }
+    group_watch::flush(world);
+    job.transfer.as_mut().unwrap().verify(world, true)?;
+    if !asset_proof_current(world, job)? { return Ok(()); }
+    let wrapped = selected_surface(world, job).ok_or("交接期间场景实例已变化")?;
+    let first = wrapped.proof.instance.node.primitives.values().next().ok_or("原图元已失效")?;
+    let (entity, mesh) = (first.entity, first.mesh.clone());
+    job.candidates.restore(world, group)?;
+    mark_displayed(world, job, entity, mesh, &after)?;
+    job.presented = Some(after);
+    job.base_proof = false;
+    world.resource_mut::<AuthoringRetirement>().push(job.transfer.take().unwrap());
+    job.candidates.retire_visible();
+    Ok(())
+}
+
+fn write_primitive(world: &mut World, job: &mut Job) -> Result<(), String> {
+    let cursor = job.transfer.as_ref().unwrap().applied();
+    let wrapped = job.wrapped.front().unwrap();
+    let index = wrapped.surfaces.primitive_index(cursor).ok_or("原图元索引已变化")?;
+    let primitive = wrapped.proof.instance.node.primitives.get(&index).ok_or("原图元已失效")?;
+    let entity = primitive.entity;
+    let compared = wrapped.proof.versions.front().map(|pair| pair.1).unwrap_or(primitive.mesh.id());
+    if !displayed_watch_matches(job, index, primitive.mesh.id(), compared) {
+        return Err("原图元显示监听已变化".into());
+    }
+    let (mesh, bounds) = job.candidates.visible().and_then(|candidate| candidate.geometry(index)).ok_or("候选图元已失效")?;
+    let swap = job.transfer.as_mut().unwrap();
+    with_owned_primitive_write(world, entity, |world| swap.apply(world, 1))?;
+    let wrapped = job.wrapped.front_mut().unwrap();
+    wrapped.proof.instance.node.primitives.get_mut(&index).unwrap().accept_written_mesh(world, &mesh, bounds)?;
+    wrapped.proof.versions.pop_front();
     world.resource_mut::<MeshAssetVersions>().watch_group(job.asset_group, mesh.id());
-    if !set_paired_visibility(world, group, Visibility::Hidden) {
-        world.resource_mut::<MeshAssetVersions>().unwatch_group(job.asset_group, mesh.id());
-        return Err("原表面在草稿交接前已被接管".into());
-    }
-    // 单图元在同一独占操作内隐藏、换代并恢复，画面不会暴露半次写入。
-    let written = with_owned_primitive_write(world, primitive, |world| {
-        if !swap.apply(world, 1)? { return Err("单图元草稿写回尚未完成".into()); }
-        swap.verify_applied_single(world)
-    });
-    let restored = set_paired_visibility(world, group, display);
-    if let Err(error) = written {
-        world.resource_mut::<MeshAssetVersions>().unwatch_group(job.asset_group, mesh.id());
-        return Err(error);
-    }
-    adopt_displayed_watch(world, job, mesh.id());
-    if !restored { return Err("草稿写回后原表面已被接管".into()); }
-    job.wrapped.front_mut().and_then(|wrapped| wrapped.proof.instance.node.primitives.get_mut(&0))
-        .ok_or("原图元写回后已失效")?.accept_written_mesh(world, &mesh, bounds)?;
-    mark_displayed(world, job, primitive, mesh, &job.entry.edits)?;
-    job.presented = Some(job.entry.edits.clone());
+    adopt_displayed_watch(world, job, index, mesh.id());
     Ok(())
 }
 
 /// 表面加载完成不等于显示；只在同一独占操作中复核身份后发布当前手势。
 fn adopt_candidate(world: &mut World) {
+    let projection = world.resource::<SceneProjection>();
+    if projection.job.is_none() && projection.background_job.is_none() { return; }
+    group_watch::flush(world);
     let requested = requested_candidate(world);
     let foreground = desired(world);
     if !foreground_busy(world) {
@@ -1084,7 +1132,7 @@ fn adopt_candidate(world: &mut World) {
         world.resource_scope(|world, mut projection: Mut<SceneProjection>| {
             let Some(job) = projection.background_job.as_mut() else { return; };
             if foreground.as_ref().is_some_and(|entry| same_instance(entry, &job.entry)) { return; }
-            if let Err(error) = adopt_initial_draft(world, job) {
+            if let Err(error) = transfer_step(world, job) {
                 let old = std::mem::replace(&mut job.phase, Phase::Failed(error.clone()));
                 world.resource_mut::<AuthoringRetirement>().push(old);
                 if let Some(mut editor) = world.get_resource_mut::<crate::resources::SceneEditorState>() {
@@ -1096,7 +1144,7 @@ fn adopt_candidate(world: &mut World) {
     }
     world.resource_scope(|world, mut projection: Mut<SceneProjection>| {
         let Some(job) = projection.job.as_mut() else { return; };
-        if let Err(error) = adopt_initial_draft(world, job).and_then(|()| promote_confirmed(world, job)) {
+        if let Err(error) = transfer_step(world, job) {
             job.base_proof = false;
             job.visible_proof = None;
             let old = std::mem::replace(&mut job.phase, Phase::Failed(error.clone()));
@@ -1106,17 +1154,23 @@ fn adopt_candidate(world: &mut World) {
             }
             return;
         }
+        if job.transfer.is_some() { return; }
+        let Some(wrapped) = selected_surface(world, job) else { return; };
+        // 资产事件已收口。失效候选不能永久占着可见槽，也不能给下一次确认留下旧回执。
+        if job.candidates.visible().is_some_and(|visible| !visible.verified(world, &wrapped.surfaces, true)) {
+            job.visible_proof = None;
+            fail_job(world, job, "场景可见候选已被其他操作修改".into());
+            return;
+        }
         let Some(identity) = requested.as_ref().filter(|identity| same_entry(&job.entry, &identity.entry)) else { return; };
         if job.candidates.retiring() { return; }
-        let Some(wrapped) = selected_surface(world, job) else { return; };
         let Some(loading) = job.candidates.loading().filter(|candidate|
             candidate.ready() && candidate.identity().matches(identity)) else { return; };
-        if loading.single_primitive(world, &wrapped.surfaces).is_none()
-            || job.candidates.visible().is_some_and(|visible|
-                visible.visible_single_primitive(world, &wrapped.surfaces).is_none())
-        { return; }
-        let fallback = wrapped.surfaces.group;
-        if let Err(error) = job.candidates.publish(world, fallback) {
+        let group = wrapped.surfaces.group;
+        let result = if loading.verified(world, &wrapped.surfaces, false) {
+            job.candidates.publish(world, group)
+        } else { Err("候选图元或来源在准备期间已变化".into()) };
+        if let Err(error) = result {
             job.visible_proof = None;
             job.candidate_failed = Some((identity.clone(), error.clone()));
             job.candidates.retire_loading();
@@ -1136,16 +1190,17 @@ fn candidate_step(world: &mut World) {
         });
     world.resource_scope(|world, mut projection: Mut<SceneProjection>| {
         let Some(job) = projection.job.as_mut() else { return; };
+        if !matches!(job.phase, Phase::Failed(_)) && (job.transfer.is_some() || job.presented.is_none() && job.draft.is_some()) { return; }
         let current = requested.as_ref().filter(|(identity, _)| same_entry(&job.entry, &identity.entry));
         let source_changed = job.wrapped.front().filter(|wrapped| wrapped.proof.instance.node.entity == job.entry.entity)
-            .and_then(|wrapped| wrapped.proof.instance.node.primitives.get(&0)
-                .map(|primitive| !primitive.matches_wrapped(world, &wrapped.surfaces)))
+            .and_then(|wrapped| wrapped.proof.instance.node.primitives.values().next()
+                .map(|primitive| !wrapped.surfaces.intact(world) || !primitive.matches_wrapped(world, &wrapped.surfaces)))
             .unwrap_or(false);
         if source_changed && !matches!(job.phase, Phase::Failed(_)) {
             // 原位改写不会触发生命周期观察器；立刻收回票据及仍归本事务的候选画面。
             job.visible_proof = None;
             if let Some(wrapped) = job.wrapped.front()
-                && let Some(primitive) = wrapped.proof.instance.node.primitives.get(&0) {
+                && let Some(primitive) = wrapped.proof.instance.node.primitives.values().next() {
                 let _ = restore_owned_candidate(world, &mut job.candidates, &wrapped.surfaces,
                     wrapped.proof.instance.node.entity, primitive.entity);
             }
@@ -1172,7 +1227,7 @@ fn candidate_step(world: &mut World) {
             || job.candidate_unchanged.as_ref().is_some_and(|unchanged| unchanged.matches(identity)) { return; }
         if let Some(old) = job.candidate_failed.take() { world.resource_mut::<AuthoringRetirement>().push(old); }
         if let Some(old) = job.candidate_unchanged.take() { world.resource_mut::<AuthoringRetirement>().push(old); }
-        // 手势只预览所选实例；其他图元和蒙皮仍须先完成跨帧失效屏障。
+        // 手势只预览已认领的实例，确认后再通过原有广播更新同源实例。
         if !matches!(&job.phase, Phase::Compared(pending) if pending.is_empty())
             || job.wrapping.is_some() || job.wrapped.is_empty()
             || world.resource::<HierarchyWatch>().invalidated()
@@ -1182,7 +1237,7 @@ fn candidate_step(world: &mut World) {
         let wrapped = job.wrapped.front().expect("已核对所选实例");
         let node = &wrapped.proof.instance.node;
         if node.entity != job.entry.entity { return; }
-        let Some(primitive) = node.primitives.get(&0).filter(|_| node.source_primitive_count == 1) else { return; };
+        let Some(primitive) = node.primitives.values().next() else { return; };
         if !wrapped.proof.instance.root.matches(world, &job.entry.source.path)
             || !node.matches_pose(world, job.entry.node) || !primitive.matches_wrapped(world, &wrapped.surfaces)
         { return; }
@@ -1201,7 +1256,7 @@ fn candidate_step(world: &mut World) {
                         let bytes = Arc::try_unwrap(encoded.bytes).unwrap_or_else(|bytes| bytes.as_ref().clone());
                         let prepared = candidate_asset::prepare_cancellable(bytes, input.node, false, &task_cancel)?;
                         if task_cancel.load(Ordering::Acquire) { return Err("场景网格候选已取消".into()); }
-                        Ok(Some((prepared, encoded.edit)))
+                        Ok(Some((prepared, Some(encoded.edit))))
                     }).await
                 });
                 CandidateLifecycle::new_cancellable(identity, task, cancel)
@@ -1214,7 +1269,7 @@ fn candidate_step(world: &mut World) {
             Ok(CandidateProgress::Unchanged) => {
                 // 无变化也要先回到已确认画面，不能让上一手势的可见候选冒充草稿。
                 if job.candidates.visible().is_some() {
-                    if !owns_direct_surface(world, node.entity, wrapped.surfaces.group, primitive.entity)
+                    if !wrapped.surfaces.intact(world)
                         || job.candidates.restore(world, wrapped.surfaces.group).is_err() { return; }
                     if !job.candidates.retire_visible() { return; }
                 }
@@ -1247,6 +1302,10 @@ fn retire_candidate_step(world: &mut World, job: &mut Job) -> bool {
 }
 
 fn retire_candidates(world: &mut World, job: &mut Job) -> bool {
+    if let Some(transfer) = job.transfer.as_mut() {
+        if matches!(transfer.rollback(world, NODES_PER_FRAME), Ok(false)) { return false; }
+        world.resource_mut::<AuthoringRetirement>().push(job.transfer.take().unwrap());
+    }
     job.candidates.cancel_loading();
     if !retire_candidate_step(world, job) { return false; }
     if job.candidates.loading().is_some() {
@@ -1255,7 +1314,7 @@ fn retire_candidates(world: &mut World, job: &mut Job) -> bool {
     }
     if job.candidates.visible().is_some() {
         let Some(wrapped) = job.wrapped.front() else { return false; };
-        let Some(primitive) = wrapped.proof.instance.node.primitives.get(&0) else { return false; };
+        let Some(primitive) = wrapped.proof.instance.node.primitives.values().next() else { return false; };
         let node = wrapped.proof.instance.node.entity;
         if restore_owned_candidate(world, &mut job.candidates, &wrapped.surfaces, node, primitive.entity).is_err() { return false; }
         job.candidates.retire_visible();
@@ -1268,7 +1327,8 @@ fn retire_candidates(world: &mut World, job: &mut Job) -> bool {
 fn restore_owned_candidate<I: Send + Sync + 'static, M: Send + Sync + 'static>(world: &mut World,
     candidates: &mut CandidateSlot<I, M>, surfaces: &NodeSurfaces, node: Entity, primitive: Entity) -> Result<(), String> {
     let Some(visible) = candidates.visible() else { return Ok(()); };
-    if !owns_direct_surface(world, node, surfaces.group, primitive) {
+    if surfaces.originals.len() == 1 && !owns_direct_surface(world, node, surfaces.group, primitive)
+        && surfaces.primitive_group(world, primitive).is_none() {
         return Err("原表面或图元已被其他操作接管".into());
     }
     let group = visible.group().ok_or("候选表面已失效")?;
@@ -1321,9 +1381,11 @@ fn retire(world: &mut World, mut job: Job) -> Option<Job> {
         world.resource_mut::<MeshAssetVersions>().unwatch_group(job.asset_group, handle);
     }
     if !job.watched.is_empty() { return Some(job); }
-    if let Some(handle) = job.displayed_watch.take() {
+    for _ in 0..NODES_PER_FRAME {
+        let Some((_, handle)) = job.displayed_watch.pop_first() else { break; };
         world.resource_mut::<MeshAssetVersions>().unwatch_group(job.asset_group, handle);
     }
+    if !job.displayed_watch.is_empty() { return Some(job); }
     if let Some(check) = job.source_check.take() {
         if let Some(comparison) = check.comparison {
             world.resource_mut::<MeshAssetVersions>().unwatch_group(job.asset_group, comparison.mesh.id());
@@ -1333,8 +1395,9 @@ fn retire(world: &mut World, mut job: Job) -> Option<Job> {
         world.resource_mut::<AuthoringRetirement>().push(retired);
     }
     if let Some(source) = job.source_mesh.take() {
-        world.resource_mut::<MeshAssetVersions>().unwatch_group(job.asset_group, source.mesh.id());
-        world.resource_mut::<AuthoringRetirement>().push(source);
+        if Arc::strong_count(&source.meshes) == 1 {
+            world.resource_mut::<DisplayedIndex>().retiring_sources.push_back(source);
+        }
     }
     world.resource_mut::<MeshAssetVersions>().retire_group(job.asset_group);
     if let Some(asset) = job.asset.take() {
@@ -1416,7 +1479,7 @@ fn wrap_active(world: &mut World, job: &mut Job, wanted: Option<&SceneNativeEntr
     if world.resource::<HierarchyWatch>().invalidated()
         || wanted.is_none_or(|entry| !same_entry(&job.entry, entry)) || !roots_current(world, job) { return; }
     let result = match asset_proof_current(world, job) {
-        Ok(true) => wrap_one(world, job),
+        Ok(true) => wrap_one(world, job).and_then(|()| prepare_draft(world, job)),
         Ok(false) => return,
         // 该系统早于资产事件后的 advance；让未接管画面的任务在后续阶段完整重验。
         Err(_) if can_retry_unpublished(job) && source_proof_current(world, job.source_mesh.as_ref()).is_ok() => return,
@@ -1484,7 +1547,7 @@ fn wrap_one(world: &mut World, job: &mut Job) -> Result<(), String> {
             {
                 if world.get::<SceneDisplayedMesh>(job.entry.entity).is_some()
                     && let Some(primitive) = job.wrapped.front().and_then(|wrapped|
-                        wrapped.proof.instance.node.primitives.get(&0))
+                        wrapped.proof.instance.node.primitives.values().next())
                 {
                     mark_displayed(world, job, primitive.entity, primitive.mesh.clone(), &job.entry.edits)?;
                 }
@@ -1523,12 +1586,9 @@ fn new_job(world: &mut World, entry: SceneNativeEntry) -> Option<Job> {
     let asset_group = world.resource_mut::<MeshAssetVersions>().new_group();
     let marker = displayed_marker(world, &entry);
     let source_mesh = marker.as_ref().map(|marker| marker.source_mesh.clone());
-    if let Some(source) = &source_mesh {
-        world.resource_mut::<MeshAssetVersions>().watch_group(asset_group, source.mesh.id());
-    }
-    Some(Job { phase: Phase::Freeze(freeze(&entry, marker)), entry, root_revision,
+    Some(Job { phase: Phase::Freeze(freeze(&entry, marker.map(|value| value.source))), entry, root_revision,
         outer_activity_revision, gate_ticket,
-        frozen: None, asset: None, draft: None, watched: LinkedList::new(), displayed_watch: None,
+        frozen: None, asset: None, draft: None, watched: LinkedList::new(), displayed_watch: BTreeMap::new(), transfer: None,
         source_mesh, source_check: None, asset_group, asset_barrier: None, primitive_count: None,
         wrapping: None, wrapped: LinkedList::new(), visual_watch: true,
         candidates: CandidateSlot::default(), candidate_failed: None, candidate_unchanged: None,
@@ -1546,6 +1606,11 @@ fn fail_job(world: &mut World, job: &mut Job, error: String) {
 fn advance_job(world: &mut World, job: &mut Job) {
     if world.resource::<HierarchyWatch>().invalidated() && !matches!(job.phase, Phase::Failed(_)) {
         fail_job(world, job, "场景实例祖先在准备期间换绑".into());
+    }
+    if matches!(job.phase, Phase::Failed(_)) { return; }
+    if job.wrapped.front().is_some_and(|wrapped| !wrapped.surfaces.intact(world)) {
+        fail_job(world, job, "原图元在交接时已被接管".into());
+        return;
     }
     if let Err(error) = step(world, job) { fail_job(world, job, error); }
 }
@@ -1682,10 +1747,14 @@ fn advance(world: &mut World) {
 
 /// 重新认领失效的磁盘来源，按预算逐片比较真实 Mesh 与重新加载的完整磁盘基线。
 fn advance_source_check(world: &mut World, job: &mut Job) -> Result<(), String> {
-    let source = job.source_mesh.as_ref().ok_or("场景原始来源网格已失效")?.mesh.clone();
+    let original = job.source_mesh.as_ref().ok_or("场景原始来源网格已失效")?;
     let check = job.source_check.as_mut().ok_or("场景原始来源比较任务已失效")?;
-    let Some((count, baseline)) = check.asset.primitive(world, job.entry.node, 0)? else { return Ok(()); };
-    if count != 1 || job.primitive_count != Some(1) { return Err("场景原始来源图元数量已变化".into()); }
+    let (&index, source) = original.meshes.range(check.next..).next().ok_or("场景来源图元缺失")?;
+    let source = source.clone();
+    let Some((count, baseline)) = check.asset.primitive(world, job.entry.node, index)? else { return Ok(()); };
+    if Some(count) != job.primitive_count { return Err("场景原始来源图元数量已变化".into()); }
+    let version = world.resource::<MeshAssetVersions>().group_version(original.group).ok_or("场景来源监听已失效")?;
+    if *check.version.get_or_insert(version) != version { return Err("重验期间场景原始来源已变化".into()); }
     let Some(tick) = world.get_resource_ref::<Assets<Mesh>>().map(|meshes| meshes.last_changed()) else { return Ok(()); };
     if !world.resource::<MeshAssetVersions>().caught_up(tick) { return Ok(()); }
     if check.comparison.is_none() {
@@ -1715,15 +1784,16 @@ fn advance_source_check(world: &mut World, job: &mut Job) -> Result<(), String> 
         check.comparison = Some(SourceComparison { mesh: baseline, expected, proof });
     }
     let comparison = check.comparison.as_mut().expect("已建立原始来源比较");
-    let Some(current) = advance_source_comparison(world, &source, comparison, BYTES_PER_FRAME)? else { return Ok(()); };
-    let source = job.source_mesh.as_mut().expect("已核对原始来源");
-    source.version = current;
+    if advance_source_comparison(world, &source, comparison, BYTES_PER_FRAME)?.is_none() { return Ok(()); }
+    let comparison = check.comparison.take().unwrap();
+    world.resource_mut::<MeshAssetVersions>().unwatch_group(job.asset_group, comparison.mesh.id());
+    world.resource_mut::<AuthoringRetirement>().push(comparison);
+    check.next = index + 1;
+    if original.meshes.range(check.next..).next().is_some() { return Ok(()); }
+    let source = job.source_mesh.as_mut().unwrap();
+    source.version = version;
     source.baseline_hash = job.frozen.as_ref().ok_or("场景磁盘基线已失效")?.baseline_hash.clone();
-    let check = job.source_check.take().expect("已完成原始来源比较");
-    if let Some(comparison) = check.comparison {
-        world.resource_mut::<MeshAssetVersions>().unwatch_group(job.asset_group, comparison.mesh.id());
-        world.resource_mut::<AuthoringRetirement>().push(comparison);
-    }
+    let check = job.source_check.take().unwrap();
     let retired = check.asset.retire(world.resource::<EmbeddedAssetRegistry>());
     world.resource_mut::<AuthoringRetirement>().push(retired);
     let index = world.resource::<PlacementInstanceIndex>();
@@ -1798,7 +1868,7 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
             job.asset = Some(asset);
             job.draft = draft.map(|draft| DraftNodeAsset {
                 asset: MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
-                    world.resource::<AssetServer>(), draft.bytes), bounds: draft.bounds, checked: 0,
+                    world.resource::<AssetServer>(), draft.bytes), bounds: Arc::new(draft.bounds), checked: 0,
             });
             job.phase = Phase::CheckSource;
             world.resource_mut::<AuthoringRetirement>().push(baseline.bounds);
@@ -1831,7 +1901,7 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
             let asset = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
                 world.resource::<AssetServer>(), prepared.bytes);
             world.resource_mut::<AuthoringRetirement>().push(prepared.bounds);
-            job.source_check = Some(SourceCheck { asset, comparison: None });
+            job.source_check = Some(SourceCheck { asset, next: 0, version: None, comparison: None });
             job.phase = Phase::CompareSource;
         }
         Phase::Scan(scan) => {
@@ -1893,19 +1963,12 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
                 let original = primitive.mesh.id();
                 let source = mesh.id();
                 if current.pending_mesh.is_none() {
-                    let claim_source = job.source_mesh.is_none() && current.instance.node.source_primitive_count == 1;
-                    let baseline_hash = if claim_source {
-                        Some(job.frozen.as_ref().ok_or("场景磁盘基线已失效")?.baseline_hash.clone())
-                    } else { None };
                     let mut versions = world.resource_mut::<MeshAssetVersions>();
-                    // 一次收口中登记比较和独立来源；别名也分别持有，不能在下一帧补录基线。
-                    let claims = [original, original, source];
-                    let ids = if claim_source { &claims[..] } else { &claims[1..] };
-                    versions.watch_group_caught_up(job.asset_group, ids, tick).ok_or("场景网格资产尚未收口")?;
-                    if let Some(baseline_hash) = baseline_hash {
-                        let version = versions.pair(original, original).ok_or("场景原始来源监听已失效")?;
-                        job.source_mesh = Some(SourceMesh { mesh: primitive.mesh.clone(), version, baseline_hash });
-                    }
+                    versions.watch_group_caught_up(job.asset_group, &[original, source], tick)
+                        .ok_or("场景网格资产尚未收口")?;
+                    let originals = job.source_mesh.get_or_insert_with(|| SourceMesh::new(&mut versions,
+                        job.frozen.as_ref().expect("比较前已冻结来源").baseline_hash.clone()));
+                    originals.capture(&mut versions, index, &primitive.mesh)?;
                     job.watched.push_back(original); job.watched.push_back(source);
                     current.pending_mesh = Some(mesh.clone());
                 } else if current.pending_mesh.as_ref().is_none_or(|previous| previous.id() != source) {
@@ -2091,7 +2154,7 @@ mod tests {
             phase: Phase::Compare(Comparison { pending: LinkedList::new(),
                 current: None, complete: LinkedList::new() }),
             frozen: None, asset: None, draft: None, watched: LinkedList::from([a.id(), b.id()]),
-            displayed_watch: None, source_mesh: None, source_check: None, asset_group, asset_barrier: Some(first_group), primitive_count: Some(1),
+            displayed_watch: BTreeMap::new(), transfer: None, source_mesh: None, source_check: None, asset_group, asset_barrier: Some(first_group), primitive_count: Some(1),
             wrapping: None, wrapped: LinkedList::new(), visual_watch: false,
             candidates: CandidateSlot::default(), candidate_failed: None, candidate_unchanged: None,
             visible_proof: None, presented: None, base_proof: false, base_waiting: false };
@@ -2109,9 +2172,9 @@ mod tests {
         assert!(!asset_proof_waiting(app.world(), &job));
         {
             let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
-            versions.watch_group(asset_group, a.id());
-            job.source_mesh = Some(SourceMesh { mesh: a.clone(), version: versions.pair(a.id(), a.id()).unwrap(),
-                baseline_hash: "baseline".into() });
+            let mut source = SourceMesh::new(&mut versions, "baseline".into());
+            source.capture(&mut versions, 0, &a).unwrap();
+            job.source_mesh = Some(source);
         }
 
         // 模拟连续确认的正式监听交接：旧候选仍被公共槽持有时回收，当前组也不能受影响。
@@ -2125,8 +2188,8 @@ mod tests {
             versions.watch(old_display.id());
             versions.watch_group(asset_group, old_display.id());
         }
-        assert!(displayed_watch_matches(&job, a.id(), b.id()));
-        adopt_displayed_watch(app.world_mut(), &mut job, old_display.id());
+        assert!(displayed_watch_matches(&job, 0, a.id(), b.id()));
+        adopt_displayed_watch(app.world_mut(), &mut job, 0, old_display.id());
         assert!(job.watched.is_empty());
         let old_comparison = app.world_mut().resource_mut::<Assets<Mesh>>().remove(b.id()).unwrap();
         app.update(); // 只退休临时冻结副本；真实原始来源仍有独立监听。
@@ -2134,15 +2197,15 @@ mod tests {
         app.world_mut().resource_mut::<Assets<Mesh>>().insert(b.id(), old_comparison).unwrap();
         app.update();
         app.world_mut().resource_mut::<MeshAssetVersions>().watch_group(asset_group, new_display.id());
-        assert!(displayed_watch_matches(&job, old_display.id(), b.id()));
-        adopt_displayed_watch(app.world_mut(), &mut job, new_display.id());
+        assert!(displayed_watch_matches(&job, 0, old_display.id(), b.id()));
+        adopt_displayed_watch(app.world_mut(), &mut job, 0, new_display.id());
         assert!(app.world_mut().resource_mut::<Assets<Mesh>>().remove(old_display.id()).is_some());
         app.update();
         assert!(matches!(asset_proof_current(app.world(), &job), Ok(true)));
         let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
         versions.unwatch(old_display.id());
-        versions.unwatch_group(asset_group, job.displayed_watch.take().unwrap());
-        versions.unwatch_group(asset_group, job.source_mesh.take().unwrap().mesh.id());
+        versions.unwatch_group(asset_group, job.displayed_watch.remove(&0).unwrap());
+        assert!(job.source_mesh.take().unwrap().retire(&mut versions));
         versions.watch_group(asset_group, a.id());
         versions.watch_group(asset_group, b.id());
         drop(versions);
@@ -2173,22 +2236,22 @@ mod tests {
                 versions.watch_group(group, original.id());
                 versions.watch_group(group, compared.id());
                 versions.watch_group(group, display.id());
-                versions.watch_group(group, original.id()); // 来源、比较与显示分别计数，即使句柄相同。
                 group
             };
             let expected = app.world().resource::<MeshAssetVersions>().group_version(group).unwrap();
-            let source_version = app.world().resource::<MeshAssetVersions>().pair(original.id(), original.id()).unwrap();
+            let mut source = SourceMesh::new(&mut app.world_mut().resource_mut::<MeshAssetVersions>(), "baseline".into());
+            source.capture(&mut app.world_mut().resource_mut::<MeshAssetVersions>(), 0, original).unwrap();
             let mut promoted = Job { entry: entry.clone(), root_revision, outer_activity_revision,
                 gate_ticket: app.world().resource::<ScenePlacementGateEpoch>().ticket(),
                 phase: Phase::Compared(LinkedList::new()), frozen: None, asset: None, draft: None,
-                watched: LinkedList::from([original.id(), compared.id()]), displayed_watch: None,
-                source_mesh: Some(SourceMesh { mesh: original.clone(), version: source_version, baseline_hash: "baseline".into() }),
+                watched: LinkedList::from([original.id(), compared.id()]), displayed_watch: BTreeMap::new(), transfer: None,
+                source_mesh: Some(source),
                 source_check: None, asset_group: group, asset_barrier: Some(expected), primitive_count: Some(1),
                 wrapping: None, wrapped: LinkedList::new(), visual_watch: false,
                 candidates: CandidateSlot::default(), candidate_failed: None, candidate_unchanged: None,
                 visible_proof: None, presented: None, base_proof: false, base_waiting: false };
-            assert!(displayed_watch_matches(&promoted, original.id(), compared.id()));
-            adopt_displayed_watch(app.world_mut(), &mut promoted, display.id());
+            assert!(displayed_watch_matches(&promoted, 0, original.id(), compared.id()));
+            adopt_displayed_watch(app.world_mut(), &mut promoted, 0, display.id());
             assert!(promoted.watched.is_empty());
             {
                 let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
@@ -2203,8 +2266,8 @@ mod tests {
             let replacement = app.world_mut().resource_mut::<Assets<Mesh>>().add(Cuboid::default());
             app.update();
             app.world_mut().resource_mut::<MeshAssetVersions>().watch_group(group, replacement.id());
-            assert!(displayed_watch_matches(&promoted, display.id(), compared.id()));
-            adopt_displayed_watch(app.world_mut(), &mut promoted, replacement.id());
+            assert!(displayed_watch_matches(&promoted, 0, display.id(), compared.id()));
+            adopt_displayed_watch(app.world_mut(), &mut promoted, 0, replacement.id());
             if display.id() != original.id() {
                 assert!(app.world_mut().resource_mut::<Assets<Mesh>>().remove(display.id()).is_some());
             }
@@ -2225,8 +2288,8 @@ mod tests {
             app.update(); // 已退出比较的真实来源 Modified/Removed 均必须撤销票据。
             assert!(source_proof_current(app.world(), promoted.source_mesh.as_ref()).is_err());
             let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
-            versions.unwatch_group(group, promoted.displayed_watch.take().unwrap());
-            versions.unwatch_group(group, promoted.source_mesh.take().unwrap().mesh.id());
+            versions.unwatch_group(group, promoted.displayed_watch.remove(&0).unwrap());
+            assert!(promoted.source_mesh.take().unwrap().retire(&mut versions));
             versions.retire_group(group);
         }
 
@@ -2324,7 +2387,7 @@ mod tests {
         let job = Job { entry: entry.clone(), root_revision: 1,
             outer_activity_revision: 0, gate_ticket: ScenePlacementGateEpoch::default().ticket(),
             phase: Phase::Compared(LinkedList::new()), frozen: None, asset: None, draft: None, watched: LinkedList::new(),
-            displayed_watch: None, source_mesh: None, source_check: None, asset_group, asset_barrier: None, primitive_count: None,
+            displayed_watch: BTreeMap::new(), transfer: None, source_mesh: None, source_check: None, asset_group, asset_barrier: None, primitive_count: None,
             wrapping: None, wrapped: LinkedList::new(), visual_watch: false,
             candidates: CandidateSlot::default(), candidate_failed: None, candidate_unchanged: Some(identity.clone()),
             visible_proof: None, presented: None, base_proof: false, base_waiting: false };

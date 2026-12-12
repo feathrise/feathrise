@@ -1,6 +1,6 @@
 //! 文件和场景共用的候选生命周期；来源身份和发布前证明由各入口提供。
 
-use std::{collections::VecDeque, sync::{Arc, atomic::{AtomicBool, Ordering}}};
+use std::{collections::{BTreeMap, VecDeque}, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 use bevy::{asset::io::embedded::EmbeddedAssetRegistry,
     camera::{primitives::Aabb, visibility::{DynamicSkinnedMeshBounds, NoFrustumCulling, RenderLayers}},
@@ -11,13 +11,13 @@ use bevy::{asset::io::embedded::EmbeddedAssetRegistry,
 use crate::authoring::AuthoringRetirement;
 use super::{CandidateSource, CandidateSurface, NodeSurfaceCandidate, NodeSurfaceGroup, NodeSurfaces, VisibilityPair,
     paired_group_owned, paired_visibility_matches, set_paired_visibility,
-    candidate_asset::{MeshCandidateAsset, PreparedMeshAsset}, mesh_asset_versions::MeshAssetVersions,
+    candidate_asset::{MeshCandidateAsset, PreparedMeshAsset}, mesh_asset_versions::{MeshAssetVersions, MeshGroupVersion, MeshWatchGroup},
     mesh_equivalence::MeshVersions, primitive_copy::CandidatePrimitive};
 
 pub(crate) enum CandidateProgress { Pending, Ready, Unchanged }
 
-/// 单图元在真实创建前冻结来源、网格和边界；资产观察一直保留到候选退休。
-pub(super) struct SinglePrimitiveEvidence {
+/// 每个图元在真实创建前冻结来源、网格和边界；资产观察一直保留到候选退休。
+pub(super) struct PrimitiveEvidence {
     pub source: Entity,
     pub source_mesh: Handle<Mesh>,
     pub child: Option<Entity>,
@@ -27,26 +27,52 @@ pub(super) struct SinglePrimitiveEvidence {
     pub versions: MeshVersions,
 }
 
-impl SinglePrimitiveEvidence {
-    /// 在同一次独占访问里确认收口并登记两端；等待时不取得任何引用。
-    pub(super) fn watch(world: &mut World, source: Entity, child: Option<Entity>, index: usize,
-        mesh: Handle<Mesh>, bounds: Aabb) -> Result<Option<Self>, String> {
-        let source_mesh = world.get::<Mesh3d>(source).ok_or("原图元网格已失效")?.0.clone();
-        let Some(meshes) = world.get_resource_ref::<Assets<Mesh>>() else { return Ok(None); };
-        if meshes.get(&mesh).is_none() || meshes.get(&source_mesh).is_none() { return Ok(None); }
+/// 手势、草稿与静态历史候选共同持有同一份来源及显示证明。
+#[derive(Default)]
+pub(super) struct SurfaceProof {
+    pub items: BTreeMap<usize, PrimitiveEvidence>,
+    group: Option<(MeshWatchGroup, MeshGroupVersion, Entity)>,
+}
+
+impl SurfaceProof {
+    /// 历史静态预览以即将写回的完整网格为来源。事件未收口时不取得任何引用。
+    pub fn record(&mut self, world: &mut World, base: &NodeSurfaces, index: usize, source_mesh: Handle<Mesh>,
+        mesh: Handle<Mesh>, bounds: Aabb) -> Result<bool, String> {
+        let source = *base.originals.get(&index).ok_or("候选图元没有对应原实体")?;
+        let Some(meshes) = world.get_resource_ref::<Assets<Mesh>>() else { return Ok(false); };
+        if meshes.get(&mesh).is_none() || meshes.get(&source_mesh).is_none() { return Ok(false); }
         let tick = meshes.last_changed();
-        let Some(mut tracker) = world.get_resource_mut::<MeshAssetVersions>() else { return Ok(None); };
-        if !tracker.caught_up(tick) { return Ok(None); }
-        tracker.watch_caught_up(source_mesh.id(), tick).expect("独占收口后原网格可登记");
-        tracker.watch_caught_up(mesh.id(), tick).expect("独占收口后候选网格可登记");
+        let Some(mut tracker) = world.get_resource_mut::<MeshAssetVersions>() else { return Ok(false); };
+        if !tracker.caught_up(tick) { return Ok(false); }
+        if base.originals.len() > 1 {
+            let (group, _, _) = *self.group.get_or_insert_with(|| {
+                let group = tracker.new_group();
+                (group, tracker.group_version(group).unwrap(), base.group)
+            });
+            tracker.watch_group_caught_up(group, &[source_mesh.id(), mesh.id()], tick).expect("已核对资产事件");
+        } else {
+            tracker.watch_caught_up(source_mesh.id(), tick).expect("独占收口后原网格可登记");
+            tracker.watch_caught_up(mesh.id(), tick).expect("独占收口后候选网格可登记");
+        }
         let versions = tracker.pair(source_mesh.id(), mesh.id()).expect("刚登记的网格必须有版本");
-        Ok(Some(Self { source, source_mesh, child, index, mesh, bounds, versions }))
+        self.items.insert(index, PrimitiveEvidence { source, source_mesh, child: None, index, mesh, bounds, versions });
+        Ok(true)
     }
 
-    pub(super) fn unwatch(&self, versions: &mut MeshAssetVersions) {
-        // 即使两端是同一 AssetId，登记时也分别持有一次引用。
-        versions.unwatch(self.source_mesh.id());
-        versions.unwatch(self.mesh.id());
+    pub fn retire(&mut self, world: &mut World, budget: usize) -> bool {
+        if self.items.is_empty() { return true; }
+        let mut versions = world.resource_mut::<MeshAssetVersions>();
+        for _ in 0..budget {
+            let Some((_, item)) = self.items.pop_first() else { break; };
+            // 同一 AssetId 也有两份独立登记。
+            for id in [item.source_mesh.id(), item.mesh.id()] {
+                if let Some((group, _, _)) = self.group { versions.unwatch_group(group, id); }
+                else { versions.unwatch(id); }
+            }
+        }
+        if !self.items.is_empty() { return false; }
+        if let Some((group, _, _)) = self.group.take() { versions.retire_group(group); }
+        true
     }
 }
 
@@ -180,7 +206,6 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
     }
 
     /// 多实例复用已登记的草稿资产及边界，仍经过同一准备、发布和退休流程。
-    #[cfg(test)]
     pub(crate) fn from_asset(world: &mut World, identity: I, asset: MeshCandidateAsset,
         node: Entity, bounds: Arc<Vec<Aabb>>, metadata: M) -> Self {
         Self { identity, task: None, cancel: None, body: Some(CandidateBody {
@@ -215,17 +240,29 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
     pub(crate) fn metadata(&self) -> Option<&M> { self.body.as_ref().map(|body| &body.metadata) }
     pub(crate) fn ready(&self) -> bool { self.body.as_ref().is_some_and(|body| body.surface.ready()) }
 
-    pub(super) fn attach_single(&mut self, evidence: SinglePrimitiveEvidence) {
+    pub(super) fn attach_proof(&mut self, proof: SurfaceProof, bounds: Vec<Aabb>) {
         let surface = &mut self.body.as_mut().expect("已显示候选必须持有表面").surface;
-        surface.bounds = Arc::new(vec![evidence.bounds]);
-        surface.single = Some(evidence);
+        surface.bounds = Arc::new(bounds);
+        surface.cursor = proof.items.len();
+        surface.proof = proof;
     }
 
     /// 画布暂缺完整证明时仍检查已登记资产；未收口仅等待，真实变更才撤销旧画面。
     pub(super) fn watched_assets_ready(&self, world: &World) -> Result<bool, String> {
-        let Some(single) = self.body.as_ref().and_then(|body| body.surface.single.as_ref()) else {
+        let Some(body) = &self.body else { return Ok(true); };
+        let surface = &body.surface;
+        if let Some((group, expected, source)) = surface.proof.group {
+            let meshes = world.get_resource_ref::<Assets<Mesh>>().ok_or("网格资产已失效")?;
+            let versions = world.resource::<MeshAssetVersions>();
+            if !versions.caught_up(meshes.last_changed()) { return Ok(false); }
+            if versions.group_version(group) != Some(expected)
+                || !super::group_watch::current(world, source, surface.bounds.len())
+                || !super::group_watch::current(world, surface.group, surface.cursor) {
+                return Err("候选图元组或网格资产在准备期间改变".into());
+            }
             return Ok(true);
-        };
+        }
+        let Some(single) = surface.proof.items.values().next() else { return Ok(true); };
         if world.get::<Mesh3d>(single.source).is_none_or(|mesh| mesh.0.id() != single.source_mesh.id())
             || single.child.is_some_and(|child| world.get::<Mesh3d>(child)
                 .is_none_or(|mesh| mesh.0.id() != single.mesh.id())) {
@@ -243,6 +280,27 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
         Ok(true)
     }
 
+    /// 整组共享发布与输入回执。单图元直接核对，宽节点只读取准备阶段建立的两端变更凭据。
+    pub(crate) fn verified(&self, world: &World, base: &NodeSurfaces, visible: bool) -> bool {
+        if base.originals.len() == 1 {
+            return if visible { self.visible_single_primitive(world, base) } else { self.single_primitive(world, base) }.is_some();
+        }
+        let Some(body) = &self.body else { return false; };
+        let surface = &body.surface;
+        let count = base.originals.len();
+        surface.ready() && surface.node == base.node && surface.owns_group(world)
+            && surface.proof.items.len() == count && surface.proof.group.is_some_and(|(_, _, source)| source == base.group)
+            && surface.display_visibility == base.display_visibility()
+            && paired_visibility_matches(world, surface.group, if visible { surface.display_visibility } else { Visibility::Hidden })
+            && (!visible || paired_visibility_matches(world, base.group, Visibility::Hidden))
+            && base.intact(world) && matches!(self.watched_assets_ready(world), Ok(true))
+    }
+
+    pub(crate) fn geometry(&self, index: usize) -> Option<(Handle<Mesh>, Aabb)> {
+        let item = self.body.as_ref()?.surface.proof.items.get(&index)?;
+        Some((item.mesh.clone(), item.bounds))
+    }
+
     /// 静态单图元核对候选与已验证来源；实例和作者快照仍由调用方在同一独占操作中证明。
     pub(crate) fn single_primitive(&self, world: &World, base: &NodeSurfaces) -> Option<(Entity, Aabb)> {
         self.single_primitive_with_visibility(world, base, Visibility::Hidden)
@@ -257,7 +315,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
         candidate_visibility: Visibility) -> Option<(Entity, Aabb)> {
         let body = self.body.as_ref()?;
         let surface = &body.surface;
-        let evidence = surface.single.as_ref()?;
+        let evidence = surface.proof.items.values().next()?;
         let child = evidence.child?;
         let source_group = base.primitive_group(world, evidence.source)?;
         let candidate_group = if source_group == base.group { surface.group } else { surface.forced_group? };
@@ -271,7 +329,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
             || world.get::<Transform>(surface.group) != Some(&Transform::IDENTITY)
             || !paired_visibility_matches(world, surface.group, candidate_visibility)
             || surface.display_visibility != base.display_visibility()
-            || surface.bounds.as_slice() != [evidence.bounds] || evidence.index != 0
+            || surface.bounds.get(evidence.index) != Some(&evidence.bounds) || !base.accepts_primitive_count(surface.bounds.len())
             || base.originals.len() != 1 || base.originals.get(&evidence.index) != Some(&evidence.source)
             || meshes.get(&evidence.mesh).is_none() || !versions.caught_up(meshes.last_changed())
             || versions.pair(evidence.source_mesh.id(), evidence.mesh.id()) != Some(evidence.versions)
@@ -339,6 +397,10 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
     pub(crate) fn reveal(&mut self, world: &mut World, previous: Entity) -> Result<(), String> {
         let body = self.body.as_ref().ok_or("候选表面尚未就绪")?;
         let group = body.surface.group;
+        if body.surface.proof.group.is_some() {
+            super::group_watch::flush(world);
+            if !self.watched_assets_ready(world)? { return Err("候选网格尚未完成事件收口".into()); }
+        }
         if !body.surface.ready() || group == previous || !body.surface.owns_group(world)
             || world.get::<Transform>(group) != Some(&Transform::IDENTITY)
             || !paired_visibility_matches(world, group, Visibility::Hidden)
@@ -357,16 +419,14 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
             self.task = None;
             world.resource_mut::<AuthoringRetirement>().push(result);
         }
-        let Some(body) = self.body.as_ref() else { return Ok(true); };
+        let Some(body) = self.body.as_mut() else { return Ok(true); };
+        if !body.surface.proof.retire(world, budget) { return Ok(false); }
         if let Some(forced) = body.surface.forced_group {
             if !body.surface.owns_group(world) {
                 // 配对关系被接管后，两组都不能再按旧凭据回收；存活组分别持有资源。
                 let body = self.body.take().expect("已核对候选表面");
                 for group in [body.surface.group, forced] {
                     if world.get_entity(group).is_ok() { retain_for_group(world, group, body.asset.clone()); }
-                }
-                if let Some(single) = &body.surface.single {
-                    single.unwatch(&mut world.resource_mut::<MeshAssetVersions>());
                 }
                 let asset = body.asset.retire(world.resource::<EmbeddedAssetRegistry>());
                 world.resource_mut::<AuthoringRetirement>().push((body.surface, body.metadata, asset));
@@ -393,9 +453,6 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
             &mut self.retiring_parent_cursor, budget);
         if matches!(result, Ok(false)) { return Ok(false); }
         let body = self.body.take().expect("已核对候选表面");
-        if let Some(single) = &body.surface.single {
-            single.unwatch(&mut world.resource_mut::<MeshAssetVersions>());
-        }
         if result.is_err() && world.get_entity(body.surface.group).is_ok() {
             // 外部接管后不再改动该组；资产随组持有，不占用编辑器唯一退休槽。
             retain_for_group(world, body.surface.group, body.asset);
@@ -663,7 +720,7 @@ mod tests {
             CandidatePrimitive { group: surface.group }, CandidateSource { group: surface.group, original: source },
             ChildOf(surface.group))).id();
         surface.prepared = true;
-        surface.single = Some(SinglePrimitiveEvidence {
+        surface.proof.items.insert(0, PrimitiveEvidence {
             source, source_mesh: mesh.clone(), child: Some(child), index: 0, mesh, bounds, versions,
         });
         let candidate = CandidateLifecycle { identity: (), task: None, cancel: None,

@@ -21,9 +21,12 @@ fn persistent_source_proof_waits_for_backlog_and_rejects_changed_global_barrier(
     };
     app.world_mut().resource_mut::<MeshAssetVersions>().watch(source.id());
     app.update();
-    let source = {
-        let versions = app.world().resource::<MeshAssetVersions>();
-        SourceMesh { mesh: source.clone(), version: versions.pair(source.id(), source.id()).unwrap(), baseline_hash: "baseline".into() }
+    let mut source = {
+        let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
+        let mut proof = SourceMesh::new(&mut versions, "baseline".into());
+        proof.capture(&mut versions, 0, &source).unwrap();
+        versions.unwatch(source.id());
+        proof
     };
     assert!(matches!(source_proof_current(app.world(), Some(&source)), Ok(true)));
     assert!(!source_baseline_changed(Some(&source), "baseline"));
@@ -34,7 +37,7 @@ fn persistent_source_proof_waits_for_backlog_and_rejects_changed_global_barrier(
     assert!(matches!(source_proof_current(app.world(), Some(&source)), Ok(false)));
     app.update();
     assert!(source_proof_current(app.world(), Some(&source)).is_err());
-    app.world_mut().resource_mut::<MeshAssetVersions>().unwatch(source.mesh.id());
+    assert!(source.retire(&mut app.world_mut().resource_mut::<MeshAssetVersions>()));
 }
 
 #[test]
@@ -53,9 +56,10 @@ fn saved_source_rechecks_full_mesh_and_rejects_a_late_real_change() {
     }
     app.update();
     let mut previous = {
-        let versions = app.world().resource::<MeshAssetVersions>();
-        SourceMesh { mesh: source.clone(), version: versions.pair(source.id(), source.id()).unwrap(),
-            baseline_hash: "old-disk-and-external".into() }
+        let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
+        let mut proof = SourceMesh::new(&mut versions, "old-disk-and-external".into());
+        proof.capture(&mut versions, 0, &source).unwrap();
+        proof
     };
     let new_positions = vec![[2.0, 0.0, 0.0]; 24];
     app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&baseline).unwrap()
@@ -94,11 +98,14 @@ fn saved_source_rechecks_full_mesh_and_rejects_a_late_real_change() {
     let current = loop {
         if let Some(version) = advance_source_comparison(app.world(), &source, &mut complete, 64).unwrap() { break version; }
     };
-    previous.version = current;
+    let versions = app.world().resource::<MeshAssetVersions>();
+    assert_eq!(versions.pair(source.id(), source.id()), Some(current));
+    previous.version = versions.group_version(previous.group).unwrap();
     previous.baseline_hash = "new-disk-and-external".into();
     assert!(matches!(source_proof_current(app.world(), Some(&previous)), Ok(true)));
     assert!(!source_baseline_changed(Some(&previous), "new-disk-and-external"));
     let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
+    assert!(previous.retire(&mut versions));
     versions.unwatch(source.id()); versions.unwatch(baseline.id());
 }
 
@@ -153,7 +160,7 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     app.add_plugins(WorldSerializationPlugin).init_asset::<Mesh>()
         .init_resource::<MeshAssetVersions>().init_resource::<DisplayedIndex>().init_resource::<AuthoringRetirement>()
         .add_observer(remember_displayed).add_observer(forget_displayed)
-        .add_systems(Update, crate::authoring::poll_authoring_retirement)
+        .add_systems(Update, (retire_sources, crate::authoring::poll_authoring_retirement))
         .add_systems(PostUpdate, mesh_asset_versions::before_flush.before(AssetEventSystems))
         .add_systems(PostUpdate, mesh_asset_versions::collect.after(AssetEventSystems));
     app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().source_glb_edits = draft.clone();
@@ -179,10 +186,12 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
             name: "网格".into(), hidden: false, locked: false, copyable: true },
             source: target.clone(), edits: draft.clone(), hash: draft.version(&relative).unwrap().content_hash.clone(),
             root, node: 2, entity: node, world: Mat4::IDENTITY };
-        if index != 0 { app.world_mut().resource_mut::<MeshAssetVersions>().watch(source.id()); }
-        let version = app.world().resource::<MeshAssetVersions>().pair(source.id(), source.id()).unwrap();
+        let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
+        let mut source_mesh = SourceMesh::new(&mut versions, "baseline".into());
+        source_mesh.capture(&mut versions, 0, &source).unwrap();
+        if index == 0 { versions.unwatch(source.id()); }
         app.world_mut().entity_mut(node).insert(SceneDisplayedMesh { entry, primitive, mesh: source.clone(),
-            source_mesh: SourceMesh { mesh: source.clone(), version, baseline_hash: "baseline".into() },
+            source_mesh,
             source: DisplayedSource::Draft(draft.version(&relative).unwrap().clone()),
             baseline_hash: "baseline".into(), saved: 0, primitives: 1 });
     }

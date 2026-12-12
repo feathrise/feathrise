@@ -19,7 +19,7 @@ fn real_glb_candidate_waits_for_idle_flush_and_cancel_releases_it() {
     let world = app.world_mut();
     let mut cancelled = CandidateLifecycle::from_asset(world, (), asset.clone(), node, bounds.clone(), ());
     assert!(matches!(cancelled.advance(app.world_mut(), &base, 0, node, None, 128).unwrap(), CandidateProgress::Pending));
-    assert!(cancelled.body.as_ref().unwrap().surface.single.is_none(), "事件未收口时不能登记候选票据");
+    assert!(cancelled.body.as_ref().unwrap().surface.proof.items.is_empty(), "事件未收口时不能登记候选票据");
     assert!(cancelled.retire_step(app.world_mut(), 128).unwrap());
     assert!(app.world().resource::<MeshAssetVersions>().pair(mesh.id(), mesh.id()).is_none());
 

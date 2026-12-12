@@ -110,7 +110,24 @@ impl GeometrySwap {
         Self { forced_group, ..Self::for_node(group, node, primitive_count) }
     }
 
-    pub(crate) fn is_single(&self) -> bool { self.items.len() == 1 }
+    pub(crate) fn count(&self) -> usize { self.expected }
+    pub(crate) fn recorded(&self) -> usize { self.items.len() }
+    pub(crate) fn applied(&self) -> usize { self.applied }
+
+    /// 单图元直接比较；宽节点由公共组监听持续保护已检查的成员。
+    pub(crate) fn verify(&mut self, world: &World, applied: bool) -> Result<(), String> {
+        if self.expected == 1 {
+            return if applied { self.verify_applied_single(world) } else { self.verify_original_single(world) };
+        }
+        if applied { self.hidden(world)?; }
+        if self.expected == 0 || self.items.len() != self.expected
+            || self.applied != if applied { self.expected } else { 0 }
+            || !super::group_watch::current(world, self.group, self.expected) {
+            self.conflicted = true;
+            return Err("原图元组尚未完成或已被其他操作修改".into());
+        }
+        Ok(())
+    }
 
     pub(crate) fn record(&mut self, world: &World, entity: Entity,
         new_mesh: Handle<Mesh>, new_bounds: Aabb) -> Result<(), String> {
@@ -191,6 +208,7 @@ impl GeometrySwap {
                     return Err("原图元在裁剪设置回调期间发生变化".into());
                 }
             }
+            super::group_watch::accept_write(world, item.entity);
         }
         // 后续写入与本次换代分离；仅靠 tick 不能代替多图元跨帧身份屏障。
         world.increment_change_tick();
@@ -256,6 +274,7 @@ impl GeometrySwap {
                     self.conflicted = true;
                 }
             }
+            super::group_watch::accept_write(world, item.entity);
             self.applied -= 1;
         }
         Ok(self.applied == 0)
