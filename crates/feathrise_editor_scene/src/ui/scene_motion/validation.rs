@@ -983,6 +983,13 @@ fn check_track_rows(world: &mut World, run: &mut Run, markers: bool) -> Result<b
     Ok(false)
 }
 
+/// 帧尺先于通道和关键帧出现。等公共行池实际显示目标通道，再截图或点击。
+pub(crate) fn visible_keyed_track(world: &mut World, channel: usize) -> Option<Entity> {
+    use feathrise_editor_ui::animation_timeline::panel::RowId;
+    let (row, _) = super::tree::timeline_row(world, RowId::Track(channel), false)?;
+    (visible_key_markers(world, row) > 0).then_some(row)
+}
+
 fn visible_key_markers(world: &mut World, caption: Entity) -> usize {
     // 轨道名称和标记共用可见行槽位。按实际标记的显示状态核对，避免依赖标题的父子层数。
     use feathrise_editor_ui::animation_timeline::panel::{Host, Marker, RowButton};

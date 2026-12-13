@@ -304,6 +304,29 @@ pub(crate) fn validation_item_fields(world: &mut World) -> Vec<String> {
     text
 }
 
+/// 同名动作和同源摆放可以分别打开。按树行绑定的片段身份判断，不能只看时间轴是否可见。
+fn tree_clip_open(
+    tree: &GlbTreeSelection, media: &super::super::AssetPreviewWorkspace, browser: Option<&EditorGltfBrowserState>,
+    animation: Option<&super::super::AnimationEditorState>, scene: Option<&crate::ui::scene_motion::Workbench>,
+) -> bool {
+    use crate::ui::scene_context_menu::SceneObjectKey;
+    let target = browser.filter(|_| !media.central_active).and_then(EditorGltfBrowserState::selected_tree_clip);
+    if let Some(target) = target && let SceneObjectKey::MainSceneAnimation(id) = &target.key {
+        return media.scene_animation.is_none() && scene.is_some_and(|scene| scene.shows_clip(&target.scene_id, id));
+    }
+    let Some(animation) = animation.filter(|a| a.visible() && a.timeline_shown() && a.source() == tree.path.as_deref())
+        else { return false; };
+    let Some(session) = animation.current() else { return false; };
+    if let Some(source) = &media.scene_animation {
+        let Some(target) = target else { return false; };
+        return matches!(&target.key, SceneObjectKey::SourceGlbAnimation { id, clip, .. }
+            if source.scene == target.scene_id && source.instance == *id
+                && clip.position(session, &target.name) == Some(session.clip));
+    }
+    media.central_active && tree.item.is_some_and(|item| item.kind == ContentKind::Animation
+        && session.document.clips.get(session.clip).is_some_and(|clip| clip.source_index == item.id))
+}
+
 pub(super) fn sync_sidebar(
     editor: Res<SceneEditorState>,
     catalog: Res<EditorAssetCatalog>,
@@ -313,6 +336,7 @@ pub(super) fn sync_sidebar(
     browser: Option<Res<EditorGltfBrowserState>>,
     model: (Option<Res<super::super::AssetPreviewWorkspace>>, Option<Res<super::super::AssetPreviewState>>,
         Option<Res<Assets<bevy::gltf::Gltf>>>),
+    timelines: (Option<Res<super::super::AnimationEditorState>>, Option<Res<crate::ui::scene_motion::Workbench>>),
     mut commands: Commands,
     fields_host: Query<Entity, With<AssetItemFields>>,
     mut previous: Local<SidebarObservation>,
@@ -363,6 +387,10 @@ pub(super) fn sync_sidebar(
     let tree_revision = tree.as_ref().map_or(0, |tree| tree.revision);
     let item = tree.as_ref().zip(documents.as_ref()).zip(selected)
         .and_then(|((tree, documents), path)| tree.properties_for(documents.asset_root(), path));
+    // 打开、收起或切换片段不一定会重选树行，按钮状态也参与右栏刷新。
+    let show_open_clip = item.is_some_and(|item| item.action == Some(GlbTreeAction::OpenClip))
+        && !tree.as_deref().zip(model.0.as_deref()).is_some_and(|(tree, media)|
+            tree_clip_open(tree, media, browser.as_deref(), timelines.0.as_deref(), timelines.1.as_deref()));
     let skinned_model = model.0.as_ref().is_some_and(|media| standalone_model_tab(media, selected).is_some())
         && model.1.as_ref().zip(model.2.as_ref()).is_some_and(|(preview, gltfs)| {
             preview.selected_path.as_deref() == selected && preview.external_preview.is_none()
@@ -371,7 +399,7 @@ pub(super) fn sync_sidebar(
         });
     let selection_changed = !previous.initialized || previous.selected.as_deref() != selected
         || previous.tree_revision != tree_revision || previous.showing_item != item.is_some()
-        || previous.skinned_model != skinned_model;
+        || previous.show_open_clip != show_open_clip || previous.skinned_model != skinned_model;
     let copy_changed = !previous.initialized || previous.copied != button.feedback;
     if !directory_changed && !selection_changed && !copy_changed {
         return; // 其他工具的底栏、预览旋转或文档逐字编辑不能重写静态文件信息。
@@ -433,7 +461,7 @@ pub(super) fn sync_sidebar(
                 for (label, value) in &item.fields {
                     commands.spawn_scene(super::scene::property_row(label, value, None)).insert(ChildOf(host));
                 }
-                if item.action == Some(GlbTreeAction::OpenClip) {
+                if show_open_clip {
                     commands.spawn_scene(super::scene::open_clip(tree_revision)).insert(ChildOf(host));
                 }
             }
@@ -454,6 +482,7 @@ pub(super) fn sync_sidebar(
         }
         previous.tree_revision = tree_revision;
         previous.showing_item = item.is_some();
+        previous.show_open_clip = show_open_clip;
         previous.skinned_model = skinned_model;
         previous.selected = editor.selected_asset.clone();
     }

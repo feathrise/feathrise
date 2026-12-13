@@ -266,10 +266,15 @@ pub(super) fn disclosure_for_validation(world: &mut World, placement: &str) -> O
 
 #[cfg(feature = "validation")]
 fn validation_row(world: &mut World, placement: &str, channel: Option<Channel>, disclosure: bool) -> Option<(Entity, bool)> {
-    use feathrise_editor_ui::animation_timeline::panel::{PanelState, RowButton};
     let session = world.resource::<EditorAuthoringSession>();
     let browser = world.resource::<crate::ui::gltf_browser::EditorGltfBrowserState>();
     let id = row_id(browser.placement_record_index(placement, session.placement_structure_revision)?, channel);
+    timeline_row(world, id, disclosure)
+}
+
+#[cfg(feature = "validation")]
+pub(super) fn timeline_row(world: &mut World, id: RowId, disclosure: bool) -> Option<(Entity, bool)> {
+    use feathrise_editor_ui::animation_timeline::panel::{PanelState, RowButton};
     let expanded = world.query::<(&Host, &PanelState)>().iter(world)
         .find(|(host, _)| **host == Host::Animation)?.1.rows.iter().find(|row| row.id == id)?.expanded.unwrap_or(false);
     world.query_filtered::<(Entity, &Host, &RowButton, &InheritedVisibility, &ComputedNode), Without<bevy::ui::InteractionDisabled>>()
@@ -288,7 +293,7 @@ pub(super) fn build(
     let wanted = context.scene(&editor, &session).and_then(|scene| {
         let draft = session.draft.as_ref()?;
         let clip = draft.motion.active_clip_id()?;
-        if workbench.scene.as_ref() != Some(scene) || workbench.clip_id.as_deref() != Some(clip) { return None; }
+        if !workbench.shows_clip(scene, clip) { return None; }
         let (structure, tracks) = draft.motion.track_snapshot()?;
         let unkeyed = selected.filter(|record| draft.motion.get(&record.id).is_none())
             .map(|record| (record.id.clone(), super::supports_material(record)));

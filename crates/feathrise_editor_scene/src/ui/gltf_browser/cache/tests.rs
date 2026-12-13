@@ -61,6 +61,41 @@ fn mounted_source_rename_undo_keeps_its_node_but_a_disk_replacement_cannot_claim
 }
 
 #[test]
+fn selected_clip_follows_the_validated_draft_row_but_not_a_replacement() {
+    use super::super::{content::decode_with_draft, mounted::{FileRow, MountedFile}};
+    use crate::ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget};
+    use feathrise_editor_animation_model::{data::tests::test_document, request::SourceAnimationClip};
+    let mut state = EditorGltfBrowserState::default();
+    let path = "gltf/actor.glb";
+    let id = "角色 A";
+    let mut draft = test_document();
+    let name = draft.clips[0].name.clone();
+    let disk = CachedGltfAsset::test_file(path, serde_json::json!({"animations":[{"name":name}]}));
+    let row = FileRow::at(disk.file.as_ref().unwrap(), Some(id.into()), 0, &state);
+    state.select_file_row(&row, None);
+    state.placement_asset_paths.insert(id.into(), path.into());
+    state.clip_target = Some(SceneObjectTarget {
+        scene_id: feathrise_scene_content::SceneId::parse("M1-SAMPLE").unwrap(), revision: 17,
+        key: SceneObjectKey::SourceGlbAnimation { index: 0, id: id.into(), clip: SourceAnimationClip::Disk(0) },
+        name, hidden: false, locked: false, copyable: false,
+    });
+    state.assets.insert(path.into(), disk);
+    for same in [true, false] {
+        if !same { draft.clips[0].name.push_str("副本"); }
+        let index = decode_with_draft(b"{}", Some(&draft), &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        state.assets.get_mut(path).unwrap().file = Some(MountedFile::new(path.into(), index.into()));
+        assert!(session::reload_file_selection(&mut state, false));
+        if same {
+            let target = state.selected_tree_clip().unwrap();
+            assert_eq!(target.revision, 17);
+            assert!(matches!(target.key, SceneObjectKey::SourceGlbAnimation { clip: SourceAnimationClip::Draft(0), .. }));
+        } else {
+            assert!(state.picked_file.is_none() && state.clip_target.is_none());
+        }
+    }
+}
+
+#[test]
 fn losing_a_file_row_revokes_transforms_and_keeps_only_existing_water_bindings() {
     use super::super::{PlacementSignature, PlacementWaterBindingSignature, content::Kind, mounted::FileRow};
     let path = "gltf/river.glb";

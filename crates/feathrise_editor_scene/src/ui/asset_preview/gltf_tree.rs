@@ -693,32 +693,35 @@ impl TreeView<'_> {
         self.media.as_ref()?.scene_animation.as_ref()
     }
 
-    /// 文件页和场景中的动作都以当前源节点接管公共属性。场景的播放头直接使用已确认的姿势选区。
+    /// 文件页和场景都按显式选区显示节点属性。打开片段时默认定位的第一条通道只用于时间轴。
     pub(in crate::ui) fn inspected_node(&self, editor: &SceneEditorState) -> Option<(TreeItemBinding, usize)> {
         if self.sidebar.as_ref()?.right != EditorRightSidebarTab::Assets { return None; }
+        let selected = self.selection.as_deref()?;
+        let ContentItem { kind: feathrise_editor_animation_model::data::ContentKind::Node, id } = selected.single_item()? else { return None; };
+        if selected.properties.as_ref()?.local.is_none() { return None; }
         if let Some(source) = self.scene_animation() {
             let preview = self.preview.as_ref()?;
             let animation = self.animation.as_ref()?;
             if preview.selected_tab != Some(source.id) || editor.selected_scene_id.as_ref() != Some(&source.scene)
                 || editor.selected_asset.as_ref() != Some(&source.path) || !animation.timeline_shown()
-                || !animation.visible() || animation.directory_pick.is_some() { return None; }
+                || !animation.visible() || animation.directory_pick.is_some()
+                || !selected.matches_file(&source.asset_root, &source.path) || animation.current()?.selected_node != Some(id)
+            { return None; }
             return Some((TreeItemBinding {
                 asset_root: source.asset_root.clone(), path: source.path.clone(), tab: source.id,
                 revision: animation.source_revision(), generation: preview.model.as_ref()?.generation,
-            }, animation.current()?.selected_node?));
+            }, id));
         }
         if !self.menu_active(editor) { return None; }
         let state = self.state()?;
-        let selected = self.selection.as_deref()?;
-        let item = selected.item.filter(|item| item.kind == feathrise_editor_animation_model::data::ContentKind::Node)?;
         let source = state.selected.as_ref()?;
         if state.selected_rows.len() != 1 || editor.selected_asset.as_deref() != Some(&source.path)
-            || selected.path.as_ref() != Some(&source.absolute) || selected.properties.as_ref()?.local.is_none()
+            || selected.path.as_ref() != Some(&source.absolute)
             || self.preview.as_ref()?.selected_tab != state.last_central_glb
         { return None; }
         let binding = self.freeze_file()?;
         matches!(state.focus_target(&binding.asset_root, &binding.path, binding.generation, binding.tab),
-            Some(FocusTarget::Node(index)) if index == item.id).then_some((binding, item.id))
+            Some(FocusTarget::Node(index)) if index == id).then_some((binding, id))
     }
 
     pub(crate) fn file_binding_matches(&self, binding: &TreeItemBinding) -> bool {

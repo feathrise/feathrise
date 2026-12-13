@@ -406,6 +406,32 @@ fn position(app: &mut App) -> (Entity, String) {
 }
 
 #[test]
+fn selected_clip_button_tracks_open_switch_and_close_without_tree_input() {
+    use feathrise_editor_animation_model::{media::AssetPreviewWorkspace, request::{GlbTreeSelection, OpenTreeClip},
+        resources::AnimationEditorState};
+    let mut app = selected_bone_page();
+    let world = app.world_mut();
+    world.resource_mut::<AssetPreviewWorkspace>().central_active = true;
+    let index = crate::ui::gltf_browser::content::decode(br#"{"animations":[{"name":"Walk"}]}"#,
+        &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let mut tree = world.resource_mut::<GlbTreeSelection>();
+    let path = tree.path.clone().unwrap();
+    tree.select(path, index.get(0).unwrap().content_item(), false, false, false);
+    tree.properties = index.properties(0);
+    // 树行始终选中第一个片段。换片时入口应能打开它，切回来或关闭后也要立即同步。
+    for (open, clip, buttons) in [(false, 0, 1), (true, 0, 0), (true, 1, 1), (true, 0, 0), (false, 0, 1)] {
+        let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+        let session = animation.current_mut().unwrap();
+        session.select_clip(clip);
+        session.timeline_open = open;
+        app.update();
+        assert_eq!(field_text(&mut app, SidebarField::Section), "片段属性");
+        let world = app.world_mut();
+        assert_eq!(world.query::<&OpenTreeClip>().iter(world).count(), buttons, "open={open} clip={clip}");
+    }
+}
+
+#[test]
 fn selected_glb_bone_tracks_published_frames_and_uncommitted_pose_in_place() {
     use feathrise_editor_animation_model::{resources::AnimationEditorState, types::PoseProperty};
     let mut app = selected_bone_page();

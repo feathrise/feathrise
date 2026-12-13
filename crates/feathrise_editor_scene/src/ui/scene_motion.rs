@@ -233,6 +233,10 @@ impl Workbench {
 
     pub(crate) fn owns_wheel(&self) -> bool { self.wheel_owned }
 
+    pub(super) fn shows_clip(&self, scene: &SceneId, clip: &str) -> bool {
+        self.scene.as_ref() == Some(scene) && self.clip_id.as_deref() == Some(clip)
+    }
+
     pub(crate) fn owns(&self, scene: &SceneId, id: &str) -> bool {
         self.target.as_ref().is_some_and(|target| target.matches(scene, id))
     }

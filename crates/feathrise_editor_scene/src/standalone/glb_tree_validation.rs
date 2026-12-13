@@ -12,7 +12,7 @@ use crate::{
             self, EditorGltfBrowserState, SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText,
             content::{Index, Kind},
         },
-        scene_motion::validation::{request_screenshot, screenshot_result},
+        scene_motion::validation::{request_screenshot, screenshot_result, visible_keyed_track},
         vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
@@ -54,6 +54,9 @@ enum Step {
     ScenePicture,
     DoubleClick,
     WaitForPreview,
+    PreviewPicture,
+    SelectPreviewTrack,
+    InspectPreviewTrack,
     EnterEdit,
     SceneJoint,
     SelectTransform,
@@ -405,7 +408,16 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 run.clip.as_ref()
             }
             .unwrap();
-            let texts = asset_preview::validation_item_fields(world);
+            let mut texts = asset_preview::validation_item_fields(world);
+            if !run.joint {
+                // 初次单击时尚未打开时间轴；独立标签回到同一片段时已经打开。只对比其余属性。
+                let open = texts.iter().position(|text| text == "打开时间轴");
+                if open.is_some() == run.direct {
+                    run.diagnostic = format!("片段属性中的时间轴入口状态不符：{texts:?}");
+                    return Ok(false);
+                }
+                if let Some(index) = open { texts.remove(index); }
+            }
             let joined = texts.join(" ");
             let fields = if run.joint {
                 &["父级", "来源信息"][..]
@@ -488,7 +500,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                     return Err("动画预览未绑定被双击的场景实例".into());
                 }
             }
-            if bridge::timeline_ruler(world).is_none() { return Ok(false); }
+            if bridge::timeline_ruler(world).is_none() || visible_keyed_track(world, 0).is_none() { return Ok(false); }
             let animation = world.resource::<AnimationEditorState>();
             let clip = run.clip.as_ref().unwrap();
             if animation.source() == Some(run.path.as_path())
@@ -504,9 +516,41 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 if animation.editing_animation() || feathrise_editor_animation::animation_handles_submitted(world) {
                     return Err("双击源 GLB 动画应先进入预览".into());
                 }
+                // 等第一帧姿势发布后再检查，防止默认通道稍后把片段属性挤进对象的「来源信息」。
+                if !world.resource::<PreviewRuntime>().published_pose.as_ref().is_some_and(|p| p.can_start_edit(animation)) {
+                    return Ok(false);
+                }
                 run.clip_count = animation.active_document().unwrap().clips.len();
-                run.step = Step::EnterEdit;
+                let fields = asset_preview::validation_item_fields(world);
+                if world.resource::<GlbTreeSelection>().single_item() != Some(clip.0)
+                    || fields != run.fields[0] || asset_preview::validation_object_info_toggle(world).is_some()
+                {
+                    run.diagnostic = format!("预览应只显示片段属性 {:?}，实际为 {fields:?}", run.fields[0]);
+                    return Ok(false);
+                }
+                request_screenshot(world, run.output.join(if run.direct { "file-clip-preview.png" } else { "scene-clip-preview.png" }));
+                run.step = Step::PreviewPicture;
             }
+        }
+        Step::PreviewPicture => {
+            if let Some(result) = screenshot_result(world) { result?; run.step = Step::SelectPreviewTrack; }
+        }
+        Step::SelectPreviewTrack => {
+            // 点的就是默认高亮通道，节点号不变也必须把右栏从片段切到对应节点。
+            let track = visible_keyed_track(world, 0);
+            if click_button(world, run, track) { run.step = Step::InspectPreviewTrack; }
+        }
+        Step::InspectPreviewTrack => {
+            let animation = world.resource::<AnimationEditorState>();
+            let session = animation.current().ok_or("点击通道后丢失片段")?;
+            let node = session.document.clips[session.clip].channels[0].node;
+            if animation.editing_animation() { return Err("单击通道不应进入编辑模式".into()); }
+            if world.resource::<GlbTreeSelection>().single_item() != Some(ContentItem { kind: ContentKind::Node, id: node })
+                || asset_preview::validation_object_info_toggle(world).is_none() {
+                run.diagnostic = format!("单击默认通道后应显示节点 {node} 的属性");
+                return Ok(false);
+            }
+            run.step = Step::EnterEdit;
         }
         Step::EnterEdit => {
             if run.pointer.is_none() && world.resource::<AnimationEditorState>().editing_animation() {

@@ -73,8 +73,18 @@ pub(super) fn reload_file_selection(state: &mut EditorGltfBrowserState, released
             super::super::helpers::revalidate_selection(state, mesh, &state.duplicate_placement_ids)
         });
     }
+    // 打开预览会把磁盘目录换成动画草稿。仅续接 reloaded 已核对文件、编号和原名的选中片段，
+    // 更新磁盘/草稿编号的解释，保留原场景版本和实例约束，供属性按钮核对和关闭后重开。
+    state.clip_target = state.selected_tree_clip().and_then(|target| {
+        let row = next.as_ref()?;
+        let (current, _) = row.file.index.source_clip(row.raw)?;
+        let mut target = target.clone();
+        if let crate::ui::scene_context_menu::SceneObjectKey::SourceGlbAnimation { clip, .. } = &mut target.key {
+            *clip = current;
+        }
+        Some(target)
+    });
     state.picked_file = next;
-    state.clip_target = None;
     true
 }
 
