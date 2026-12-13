@@ -274,6 +274,14 @@ fn app_with_record(record: ScenePlacementRecord) -> (App, Entity, Entity) {
     (app, root, node)
 }
 
+/// 手柄直接使用工作台相机，夹具随测试视角变更同步正式投影。
+pub(crate) fn install_gizmo_camera(app: &mut App) {
+    let world = app.world_mut();
+    let node = world.query_filtered::<Entity, With<SceneEditorViewport>>().single(world).unwrap();
+    crate::authoring::test_support::attach_scene_viewport_navigation(app, node);
+    app.add_systems(PreUpdate, crate::viewport::instances::sync_viewport_cameras);
+}
+
 pub(crate) fn camera(app: &App) -> MoveCamera {
     MoveCamera::new(
         app.world().resource::<SceneEditorState>(),

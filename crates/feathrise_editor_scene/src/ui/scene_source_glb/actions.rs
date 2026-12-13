@@ -2,6 +2,7 @@
 
 use super::{
     SourceGlbRequest,
+    file_node::{FileContext, FileEdit},
     pose::{AdoptNodeSnapshot, Inspector, is_mesh},
 };
 use crate::{
@@ -14,7 +15,8 @@ use crate::{
             apply_transform::{ApplyPart, transform_apply_menu},
             property_button_visual,
         },
-        scene_context_menu::SceneObjectTarget,
+        scene_context_menu::{SceneMenuAction, SceneObjectTarget},
+        scene_motion::OpenSceneAnimation,
         scene_objects, text_input,
     },
 };
@@ -32,6 +34,7 @@ struct NameInput;
 #[derive(Component, Clone, Copy)]
 enum Action {
     Rename,
+    Animation,
     Apply(Option<ApplyPart>),
 }
 
@@ -53,6 +56,10 @@ pub(super) fn install(app: &mut App) {
 
 pub(super) fn name_row() -> impl Scene {
     scene_objects::name_row(NameInput, Action::Rename)
+}
+
+pub(super) fn animation_button() -> impl Scene {
+    super::properties::property_button("编辑动画", Action::Animation)
 }
 
 pub(super) fn apply_menu() -> impl Scene {
@@ -82,6 +89,8 @@ fn input(
         (Changed<EditorButtonClick>, Without<InteractionDisabled>),
     >,
     mut requests: MessageWriter<SourceGlbRequest>,
+    mut animations: Option<MessageWriter<OpenSceneAnimation>>,
+    mut file: FileContext,
 ) {
     if keys.just_pressed(KeyCode::Escape) {
         controls.open = false;
@@ -93,16 +102,12 @@ fn input(
     {
         return;
     }
-    let Some((target, hash)) = inspector.identity() else {
-        return;
-    };
-    let Some((bound, bound_hash)) = &controls.bound else {
-        return;
-    };
-    if target != bound
-        || hash != bound_hash
-        || inspector.editable_target(&browser, &editor, &session) != Some(target)
-    {
+    let source = inspector.identity().filter(|&(target, hash)| {
+        controls.bound.as_ref().is_some_and(|(bound, old)| target == bound && hash == old)
+            && inspector.editable_target(&browser, &editor, &session) == Some(target)
+    });
+    let model = inspector.file.as_ref().filter(|model| model.enabled);
+    if source.is_none() && model.is_none() && inspector.joint.is_none() {
         return;
     }
     let Some((action, _)) = buttons.iter().find(|(_, click)| click.is_clicked()) else {
@@ -123,14 +128,16 @@ fn input(
                 editor.status = "名称不能为空".into();
                 return;
             }
-            if let Err(error) = target.validate_name(name) {
+            if let Some((target, _)) = source && let Err(error) = target.validate_name(name) {
                 editor.status = error.into();
                 return;
             }
             if focus.get() == Some(entity) {
                 focus.clear();
             }
-            if name != target.name {
+            if let Some(model) = model && name != model.name() {
+                file.submit(model, &mut editor, &session, FileEdit::Rename(name.into()));
+            } else if let Some((target, hash)) = source && name != target.name {
                 requests.write(SourceGlbRequest::Rename {
                     target: target.clone(),
                     expected_hash: hash.into(),
@@ -138,9 +145,22 @@ fn input(
                 });
             }
         }
-        Action::Apply(None) if is_mesh(target) => controls.open = !controls.open,
+        Action::Animation => {
+            if let Some(model) = model {
+                file.submit(model, &mut editor, &session, FileEdit::OpenAnimation);
+            } else if let Some(target) = source.map(|(target, _)| target).or_else(|| inspector.joint.as_ref()
+                .filter(|joint| file.scene_joint(&editor, &browser, &session).as_ref() == Some(*joint))
+                .map(|joint| &joint.target))
+                && target.allows(SceneMenuAction::EditSourceGlbAnimation)
+                && let Some(opens) = animations.as_mut()
+            {
+                opens.write(OpenSceneAnimation(target.clone()));
+            }
+        }
+        Action::Apply(None) => controls.open = !controls.open,
         Action::Apply(Some(part)) if controls.open => {
-            let Some((_, mut pose, _)) = inspector.selected_pose(&browser, &editor, &session)
+            let Some(mut pose) = model.map(|model| model.pose).or_else(|| inspector
+                .selected_pose(&browser, &editor, &session).map(|(_, pose, _)| pose))
             else {
                 return;
             };
@@ -155,11 +175,15 @@ fn input(
             if matches!(part, ApplyPart::Scale | ApplyPart::All) {
                 pose.scale = Vec3::ONE;
             }
-            requests.write(SourceGlbRequest::ApplyTransform {
-                target: target.clone(),
-                expected_hash: hash.into(),
-                remaining: pose,
-            });
+            if let Some(model) = model {
+                file.submit(model, &mut editor, &session, FileEdit::Bake(pose));
+            } else if let Some((target, hash)) = source {
+                requests.write(SourceGlbRequest::ApplyTransform {
+                    target: target.clone(),
+                    expected_hash: hash.into(),
+                    remaining: pose,
+                });
+            }
         }
         _ => {}
     }
@@ -175,6 +199,9 @@ fn sync(
     mut focus: ResMut<InputFocus>,
     mut names: Query<(Entity, &mut EditableText, Has<InteractionDisabled>), With<NameInput>>,
     mut items: Query<&mut Node, With<ApplyItems>>,
+    mut slots: Query<&mut EditorButtonClick, (
+        With<feathrise_editor_animation_model::assembly::MaterialSlotsButton>, Without<Action>,
+    )>,
     mut buttons: Query<(
         Entity,
         &Action,
@@ -187,17 +214,25 @@ fn sync(
     mut commands: Commands,
 ) {
     let identity = inspector.identity();
-    let changed = identity
+    let model = inspector.file.as_ref();
+    let changed = inspector.selection_changed || identity
         != controls
             .bound
             .as_ref()
             .map(|(target, hash)| (target, hash.as_str()));
     let enabled = !session.source_glb_busy
-        && inspector
-            .editable_target(&browser, &editor, &session)
-            .is_some();
-    let apply = enabled && identity.is_some_and(|(target, _)| is_mesh(target));
+        && (model.is_some_and(|model| model.enabled && model.can_rename)
+            || inspector.editable_target(&browser, &editor, &session).is_some());
+    let apply = enabled && (model.is_some_and(|model| model.has_mesh && model.animation.is_none())
+        || identity.is_some_and(|(target, _)| is_mesh(target)));
+    let can_animate = if let Some(joint) = &inspector.joint {
+        !session.source_glb_busy && joint.target.allows(SceneMenuAction::EditSourceGlbAnimation)
+    } else {
+        enabled && (model.is_some_and(|model| model.can_animate && !model.editing)
+            || identity.is_some_and(|(target, _)| is_mesh(target) && target.allows(SceneMenuAction::EditSourceGlbAnimation)))
+    };
     if changed {
+        for mut click in &mut slots { click.invalidate(); }
         controls.bound = identity.map(|(target, hash)| (target.clone(), hash.to_owned()));
         controls.open = false;
     }
@@ -211,7 +246,8 @@ fn sync(
         if changed {
             text_input::replace_single_line_value(
                 &mut text,
-                identity.map_or("", |(target, _)| &target.name),
+                model.map(|model| model.name()).or_else(|| inspector.joint.as_ref().map(|joint| joint.target.name.as_str()))
+                    .or_else(|| identity.map(|(target, _)| target.name.as_str())).unwrap_or_default(),
                 feathrise_scene_content::MAX_PLACEMENT_EDITOR_NAME_CHARS,
             );
         }
@@ -237,6 +273,7 @@ fn sync(
     for (entity, action, hover, disabled, mut click, mut background, mut border) in &mut buttons {
         let available = match action {
             Action::Rename => enabled,
+            Action::Animation => can_animate,
             Action::Apply(None) => apply,
             Action::Apply(Some(_)) => apply && controls.open,
         };

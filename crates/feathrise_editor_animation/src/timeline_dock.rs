@@ -7,7 +7,7 @@ use bevy::{
 use feathrise_editor_ui::{UiInteraction, animation_timeline as timeline, metrics};
 
 use feathrise_editor_animation_model::{
-    media::{AssetPreviewCenterHost, AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace},
+    media::{AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace},
 };
 use feathrise_editor_core::FONT_PATH;
 use feathrise_editor_ui::colors;
@@ -17,14 +17,10 @@ pub(super) use feathrise_editor_core::animation_timeline::DockLayout as Layout;
 #[cfg(feature = "validation")]
 use feathrise_editor_animation_model::media::AssetPreviewCanvas;
 
-#[derive(Component, Clone, Copy, Default)]
-pub(super) struct Dock;
+use feathrise_editor_animation_model::assembly::{AnimationDock as Dock, AnimationSplitter as Splitter, SceneTimelineHost};
 
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct Body;
-
-#[derive(Component, Clone, Copy, Default)]
-pub(super) struct Splitter;
 
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct Waiting;
@@ -48,37 +44,34 @@ pub fn scene() -> impl Scene {
     }
 }
 
-/// 只适配已呈现的 GLB 身份；捕获和位移统一由公共分隔条控制器处理。
+/// 两类文档只发布当前来源身份，同一条分隔线在切换时取消旧捕获。
 pub(super) fn publish_target(
     context: AnimationContext,
     preview: Res<AssetPreviewState>,
     media: Res<AssetPreviewWorkspace>,
     animation: Res<AnimationEditorState>,
     navigation: Option<Res<AssetPreviewNavigation>>,
-    center: Query<&ComputedNode, With<AssetPreviewCenterHost>>,
+    scene: Option<Res<SceneTimelineHost>>,
+    center: Query<&ComputedNode, With<feathrise_editor_core::viewport::ViewportWorkspace>>,
     mut splitter: Query<&mut timeline::DockTarget, With<Splitter>>,
 ) {
     let Ok(mut target) = splitter.single_mut() else { return; };
     *target = timeline::DockTarget::default();
-    let sample = (|| {
-        if !context.available(&preview, &media)
-            || !media.active(context.host.tab)
-            || !animation.timeline_shown()
-        {
-            return None;
-        }
-        let owner = media.expanded.as_ref()?.id.wrapping_mul(2); // 偶数归 GLB，奇数归场景。
-        let center = center.single().ok()?;
-        let available = center.size().y * center.inverse_scale_factor();
-        let can_start = !context.guard.blocked()
-            && context.numeric.as_ref().is_none_or(|numeric| numeric.entity.is_none())
-            && !context.host.layout_dragging
-            && !context.host.scene_dragging
-            && !animation.owns_mouse()
-            && navigation.as_ref().is_none_or(|preview| !preview.dragging());
-        Some(timeline::DockTarget { owner: Some(owner), available, can_start, ..default() })
-    })();
-    if let Some(sample) = sample { *target = sample; }
+    let Ok(center) = center.single() else { return; };
+    let available = center.size().y * center.inverse_scale_factor();
+    let can_start = !context.guard.blocked()
+        && context.numeric.as_ref().is_none_or(|numeric| numeric.entity.is_none())
+        && !context.host.layout_dragging && !context.host.scene_dragging;
+    if let Some(scene) = scene.filter(|scene| scene.open) {
+        *target = timeline::DockTarget { owner: Some(1), revision: scene.identity.unwrap_or_default(),
+            available, can_start: can_start && scene.editable };
+    } else if context.available(&preview, &media) && media.active(context.host.tab) && animation.timeline_shown()
+        && let Some(file) = media.expanded.as_ref()
+    {
+        *target = timeline::DockTarget { owner: Some(file.id.wrapping_mul(2)), available,
+            can_start: can_start && !animation.owns_mouse() && navigation.as_ref().is_none_or(|preview| !preview.dragging()),
+            ..default() };
+    }
 }
 
 pub(super) fn sync(
@@ -86,13 +79,14 @@ pub(super) fn sync(
     animation: Res<AnimationEditorState>,
     layout: Res<Layout>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
-    center: Query<&ComputedNode, With<AssetPreviewCenterHost>>,
+    center: Query<&ComputedNode, With<feathrise_editor_core::viewport::ViewportWorkspace>>,
     mut nodes: Query<(&mut Node, Has<Dock>), Or<(With<Dock>, With<Waiting>)>>,
     mut splitter: Query<(&UiInteraction, &mut BackgroundColor), With<Splitter>>,
     mut status: Query<&mut Text, With<Waiting>>,
 ) {
-    let visible = context.timeline_visible(&animation);
-    let waiting = visible && !animation.visible() && !animation.editing_animation();
+    let glb = context.timeline_visible(&animation);
+    let visible = context.scene().is_some() || glb;
+    let waiting = glb && !animation.visible() && !animation.editing_animation();
     let available = center.single().ok().map(|node| node.size().y * node.inverse_scale_factor());
     let height = available.map_or(layout.preferred_height, |available| layout.height(available));
     for (mut node, dock) in &mut nodes {
@@ -119,7 +113,7 @@ pub(super) fn sync(
         }
     }
     if let Ok((interaction, mut color)) = splitter.single_mut() {
-        color.set_if_neq(BackgroundColor(if layout.owner().is_some_and(|owner| owner % 2 == 0) {
+        color.set_if_neq(BackgroundColor(if layout.owner().is_some() {
             colors::SELECT_BG_PRESSED
         } else if *interaction != UiInteraction::None {
             colors::SELECT_BG_HOVER

@@ -61,7 +61,7 @@ pub(super) fn sync_asset_preview_presentation(
             Option<&AssetPreviewImage>,
             Option<&AssetPreviewModelViewport>,
             Option<&AssetPreviewPlaceholder>,
-            Option<&AssetPreviewCanvas>,
+            Option<&crate::viewport::components::MediaSurface>,
             Option<&AssetPreviewMetadataText>,
             Has<super::EmbeddedModelCaption>,
         ),
@@ -71,7 +71,7 @@ pub(super) fn sync_asset_preview_presentation(
             With<AssetPreviewImage>,
             With<AssetPreviewModelViewport>,
             With<AssetPreviewPlaceholder>,
-            With<AssetPreviewCanvas>,
+            With<crate::viewport::components::MediaSurface>,
             With<AssetPreviewMetadataText>,
             With<super::EmbeddedModelCaption>,
         )>,
@@ -170,6 +170,12 @@ pub(super) fn sync_asset_preview_presentation(
             continue;
         }
         if canvas.is_some() {
+            // 编辑时这里只剩下内容表面。边框、裁剪和交互尺寸全部由工作台画布负责。
+            if media.as_ref().is_some_and(|media| media.editing_model()) {
+                node.set_if_neq(crate::viewport::scene::surface_node(has_canvas));
+                continue;
+            }
+            if node.position_type == PositionType::Absolute { *node = canvas_layout.clone(); }
             let display = if has_canvas { Display::Flex } else { Display::None };
             if node.display != display { node.display = display; }
             // 文档多两行工具栏并需要可编辑正文高度；图片/模型沿用原画布预算。

@@ -8,39 +8,7 @@ pub use feathrise_scene_content::gltf_source::{
     EmbeddedNodeIndex, EmbeddedPrimitive, EmbeddedSceneAnimations, install_gltf_source_identity,
 };
 
-/// 时间闭区间描述选区，框选十万个键也只保存最多八条可见轨道的范围。
-#[derive(Clone, Default, Debug, PartialEq)]
-pub struct KeySelection(pub Vec<(usize, f32, f32)>);
-
-impl KeySelection {
-    pub fn contains(&self, channel: usize, time: f32) -> bool {
-        self.0
-            .iter()
-            .any(|&(row, start, end)| row == channel && time >= start && time <= end)
-    }
-    pub fn single(channel: usize, time: f32) -> Self {
-        Self(vec![(channel, time, time)])
-    }
-    pub fn toggle(&mut self, channel: usize, time: f32) {
-        if self.contains(channel, time) {
-            let old = std::mem::take(&mut self.0);
-            for (row, start, end) in old {
-                if row != channel || time < start || time > end {
-                    self.0.push((row, start, end));
-                } else {
-                    if start < time {
-                        self.0.push((row, start, time.next_down()));
-                    }
-                    if end > time {
-                        self.0.push((row, time.next_up(), end));
-                    }
-                }
-            }
-        } else {
-            self.0.push((channel, time, time));
-        }
-    }
-}
+pub use feathrise_editor_core::animation_timeline::KeySelection;
 
 pub use crate::gizmo::MeshEditTool as PoseTool;
 
@@ -188,6 +156,7 @@ pub struct AnimationView {
     pub clip_count: usize,
     pub looping: bool,
     pub duration: f32,
+    pub position: f32,
     pub fps: u32,
     pub speed: f32,
     pub selected_channel: Option<usize>,
@@ -287,6 +256,8 @@ pub enum Command {
     /// 区间和目标时长均为 GLB 秒值，与显示帧率、预览倍速无关。
     TrimClip { id: usize, start: f32, end: f32 },
     ScaleClipDuration { id: usize, duration: f32 },
+    /// 与场景「结束帧」一致，只设置末键后的停留，不改变动作速度。
+    SetClipEnd { id: usize, duration: f32 },
     Copy {
         clip: usize,
         selection: KeySelection,

@@ -146,8 +146,8 @@ fn run_history(external_change: bool, promote: bool, change_while_waiting: bool,
         displayed_document: Some(DisplayedModelDocument { document: before.clone(), root, generation: 1,
             gltf: asset.gltf.clone(), scene: default(), valid: true, complete_root: true }), model: Some(model), ..default() };
     let media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 1, path: "fixture.glb".into(),
-        return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
-        framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 }),
+        return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+        framed: false, target: default(), audio_position: 0.0 }),
         central_active: true, ..default() };
     let mut animation = AnimationEditorState { active: Some(fixture.path.clone()),
         model_generation: Some((fixture.path.clone(), 1)), ..default() };

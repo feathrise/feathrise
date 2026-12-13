@@ -1,6 +1,8 @@
 //! 场景摆放、GLB 骨骼和剧情演出共用的时间轴。宿主提供轨道视图并接收带文档身份的编辑命令。
 
+mod commands;
 mod input;
+pub use commands::{Playback, TimelineDocument, apply_command, toggle_playback};
 mod layout;
 mod presentation;
 #[cfg(test)]
@@ -12,9 +14,9 @@ use feathrise_editor_core::{EditorShortcutAction, animation_timeline::Viewport};
 use std::{borrow::Cow, ops::Range, sync::Arc};
 use super::icons::Icon;
 
-/// 三个宿主共用面板。选区、历史和保存目标都属于各自的文档。
+/// 场景和模型借用同一个动画面板。选区、历史和保存目标都属于各自文档。
 #[derive(Component, Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum Host { Scene, Glb, Cinematic }
+pub enum Host { Animation, Cinematic }
 
 impl Host {
     fn first_row_extra(self) -> f32 {
@@ -109,6 +111,12 @@ pub enum Action {
 }
 
 impl Action {
+    pub const ANIMATION: &[Self] = {
+        use Action::*;
+        &[First, PreviousFrame, Play, NextFrame, Last, PlaybackMode, Fps, Speed, PreviousPage, NextPage,
+            Fit, ZoomIn, ZoomOut, PreviousKey, NextKey, InsertKey, DeleteKeys, Copy, Paste, Undo, Redo]
+    };
+
     /// 场景和 GLB 的时间轴使用同一组图标与提示，原命令和键位由动作身份处理。
     pub fn icon(self) -> Option<(Icon, &'static str)> {
         Some(match self {
@@ -123,15 +131,14 @@ impl Action {
         })
     }
 
-    /// GLB 底栏还需要显示通道全名和插键目标，翻页与跳键改用紧凑图标。
+    /// 保留底栏的通道全名和插键目标，翻页与跳键用紧凑图标。
     fn panel_icon(self, host: Host) -> Option<(Icon, &'static str)> {
-        if host == Host::Glb {
+        if host == Host::Animation {
             match self {
                 Self::PreviousPage => return Some((Icon::Up, "前通道")),
                 Self::NextPage => return Some((Icon::Down, "后通道")),
                 Self::PreviousKey => return Some((Icon::PreviousKey, "前键")),
                 Self::NextKey => return Some((Icon::NextKey, "后键")),
-                Self::PlaybackMode => return Some((Icon::Loop, "循环")),
                 _ => (),
             }
         }
@@ -207,6 +214,24 @@ impl Default for PanelState {
 impl PanelState {
     pub fn enabled(&self, action: Action) -> bool {
         self.controls.iter().any(|&(id, enabled)| id == action && enabled)
+    }
+
+    /// 统一生成时间轴可用操作。文档只提供关键帧、剪贴板和撤销历史的可用性。
+    pub fn animation_controls(&mut self, writing: bool, available: impl Fn(Action) -> bool) {
+        use Action::*;
+        self.controls.clear();
+        for &action in Action::ANIMATION {
+            let enabled = match action {
+                First | PreviousFrame | NextFrame | Last => self.can_seek,
+                Play => self.can_seek && self.duration > 0.0,
+                PlaybackMode | Fps | Speed | Fit | ZoomIn | ZoomOut => self.can_start,
+                PreviousPage => self.can_start && self.viewport.page > 0,
+                NextPage => self.can_start && self.viewport.page.saturating_add(self.viewport.page_size) < self.row_count,
+                InsertKey | DeleteKeys | Paste if !writing => continue,
+                _ => available(action),
+            };
+            if action != Copy || writing || enabled { self.controls.push((action, enabled)); }
+        }
     }
 
     /// 逐帧、翻页及缩放都以当前实例的播放头和视区为准，宿主只采用计算好的目标。

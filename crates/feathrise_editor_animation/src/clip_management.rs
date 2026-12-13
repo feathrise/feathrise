@@ -1,8 +1,8 @@
-//! 资源动画时间轴的片段操作。表单绑定源文件和稳定片段，只在确认后提交一笔作者命令。
+//! 工作台的片段操作。表单绑定当前来源和片段，确认后统一交给所属文档。
 
-use super::{components::{AnimationAction, AnimationWriteControls}, context::AnimationContext, resources::{AnimationEditorState, PendingAction, Session}, types::Command};
+use super::{components::{AnimationAction, AnimationWriteControls}, context::AnimationContext, resources::{AnimationEditorState, PendingAction}, types::Command};
 use bevy::{input_focus::{FocusCause, InputFocus}, prelude::*, text::{EditableText, FontSourceTemplate, TextEdit}, ui::{FocusPolicy, InteractionDisabled}};
-use feathrise_editor_animation_model::media::{AssetPreviewState, AssetPreviewWorkspace};
+use feathrise_editor_animation_model::{assembly::{SceneClipCommand, SceneTimelineHost}, media::{AssetPreviewState, AssetPreviewWorkspace}};
 use feathrise_editor_core::{EditorTextInput, FONT_PATH, SceneEditorPresetWorkspaceScroll};
 use feathrise_editor_ui::{animation_timeline::icons::{Icon, icon}, colors, localization::label_scene, metrics, EditorButtonClick, InteractionButton};
 
@@ -34,7 +34,10 @@ pub(super) struct ClipButton { action: Action, revision: u64 }
 pub(super) struct FormError;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct ClipTarget { source_revision: u64, id: Option<usize> }
+enum ClipTarget {
+    Model { source_revision: u64, id: Option<usize> },
+    Scene(u64),
+}
 
 struct Form {
     target: ClipTarget,
@@ -57,14 +60,15 @@ impl ClipManagement {
     }
 }
 
-fn target(state: &AnimationEditorState) -> Option<ClipTarget> {
+fn target(state: &AnimationEditorState, scene: Option<&SceneTimelineHost>) -> Option<ClipTarget> {
+    if let Some(scene) = scene { return scene.identity.filter(|_| scene.editable && scene.editing && !scene.can_reset).map(ClipTarget::Scene); }
     let session = state.current()?;
     if !state.editable() || state.busy() {
         return None;
     }
     // 撤销唯一片段后仍可按原条件重载源文件，此时没有可写的片段。
     let id = session.document.clips.get(session.clip).filter(|_| session.pose.is_none()).map(|clip| clip.source_index);
-    Some(ClipTarget { source_revision: state.source_revision, id })
+    Some(ClipTarget::Model { source_revision: state.source_revision, id })
 }
 
 fn button(action: Action, text: &'static str) -> impl Scene {
@@ -141,7 +145,7 @@ pub(super) fn scene() -> impl Scene {
                 @button(Action::Duplicate, "复制动画")--
                 @button(Action::Open(FormKind::Trim), "裁剪动画")--
                 @button(Action::Open(FormKind::Scale), "缩放时长")--
-                @super::scene::button("重载动作", AnimationAction::Reload)--
+                super::components::AnimationDirectSourceControls @super::scene::button("重载动作", AnimationAction::Reload)--
                 Node { height: px(1), margin: UiRect::vertical(px(2)) } BackgroundColor(colors::COPPER_BORDER_WEAK)--
                 @button(Action::Delete, "删除动画")
             ]--
@@ -152,14 +156,25 @@ pub(super) fn scene() -> impl Scene {
     }
 }
 
-fn form_command(form: &Form, session: &Session, first: &str, end: Option<&str>) -> Result<Option<Command>, String> {
-    let id = form.target.id.ok_or("请选择动画片段")?;
+fn clip_fields<'a>(state: &'a AnimationEditorState, scene: Option<&'a SceneTimelineHost>) -> (&'a str, f32) {
+    if let Some(scene) = scene { return (&scene.view.clip_name, scene.view.duration); }
+    let session = state.current().expect("片段已复验");
+    (&session.document.clips[session.clip].name, session.metadata.durations[session.clip])
+}
+
+/// 同一表单负责秒数、区间及操作校验，只有写入历史时才区分目标文档。
+fn apply_form(
+    form: &Form, state: &mut AnimationEditorState, scene: Option<&mut SceneTimelineHost>,
+    first: &str, end: Option<&str>,
+) -> Result<(), String> {
+    let (name, duration) = clip_fields(state, scene.as_deref());
     let seconds = |text: &str| text.trim().parse::<f32>().ok().filter(|v| v.is_finite()).ok_or("请输入有效的秒数");
-    let duration = session.metadata.durations[session.clip];
-    Ok(match form.kind {
+    let command = match form.kind {
         FormKind::Rename => {
-            let name = session.document.renamed_clip_name(id, first)?;
-            (name != session.document.clips[session.clip].name).then_some(Command::RenameClip { id, name })
+            let first = first.trim();
+            if first.is_empty() { return Err("动画名称不能为空".into()); }
+            if first == name { return Ok(()); }
+            SceneClipCommand::Rename(first.to_owned())
         }
         FormKind::Trim => {
             let start = seconds(first)?;
@@ -167,15 +182,32 @@ fn form_command(form: &Form, session: &Session, first: &str, end: Option<&str>) 
             if start < 0.0 || start >= end || end > duration {
                 return Err(format!("起点须早于终点，两者须在 0 至 {duration} 秒内"));
             }
-            Some(Command::TrimClip { id, start, end })
+            SceneClipCommand::Trim { start, end }
         }
         FormKind::Scale => {
             let target = seconds(first)?;
             if target <= 0.0 { return Err("目标时长须大于 0 秒".into()); }
             if target == duration { return Err("请输入与当前时长不同的秒数".into()); }
-            Some(Command::ScaleClipDuration { id, duration: target })
+            SceneClipCommand::ScaleDuration(target)
         }
-    })
+    };
+    if let Some(scene) = scene {
+        scene.command = Some(command);
+    } else {
+        let ClipTarget::Model { id: Some(id), .. } = form.target else { return Err("请选择动画片段".into()); };
+        let command = match command {
+            SceneClipCommand::Rename(name) => {
+                let name = state.current().expect("片段已复验").document.renamed_clip_name(id, &name)?;
+                Command::RenameClip { id, name }
+            }
+            SceneClipCommand::Trim { start, end } => Command::TrimClip { id, start, end },
+            SceneClipCommand::ScaleDuration(duration) => Command::ScaleClipDuration { id, duration },
+            _ => unreachable!("只提交表单中的动作"),
+        };
+        state.pending = Some(PendingAction::Command(command));
+        state.changed();
+    }
+    Ok(())
 }
 
 pub(super) fn input(
@@ -184,6 +216,7 @@ pub(super) fn input(
     media: Res<AssetPreviewWorkspace>,
     mut state: ResMut<AnimationEditorState>,
     mut management: ResMut<ClipManagement>,
+    scene: Option<ResMut<SceneTimelineHost>>,
     buttons: Query<(&ClipButton, &EditorButtonClick, &ChildOf), Changed<EditorButtonClick>>,
     rows: Query<(Entity, &FormKind, &ChildOf)>,
     parents: Query<&ChildOf>,
@@ -191,18 +224,20 @@ pub(super) fn input(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     dismiss: Query<&EditorButtonClick, (With<Backdrop>, Changed<EditorButtonClick>)>,
 ) {
+    let mut scene = scene.filter(|scene| scene.open);
     let (same_source, accepts_input, composing) = {
         let context = context.p0();
         (state.visible && !context.host.weights_own_viewport && !context.host.geometry_owns_viewport
             && (!media.active(context.host.tab) || state.timeline_shown())
             && context.source_matches(&state, &preview, &media, context.host.asset_root()),
-            context.available(&preview, &media) && !context.guard.blocked() && !context.host.scene_dragging
+            (scene.is_some() || context.available(&preview, &media)) && !context.guard.blocked() && !context.host.scene_dragging
             && context.numeric.as_ref().is_none_or(|input| input.entity.is_none())
             && context.numeric_text.as_ref().is_none_or(|input| input.entity.is_none()),
             context.text.as_ref().is_some_and(|guard| guard.block_shortcuts))
     };
     // 鼠标释放保护或暂时失焦只暂停输入，表单草稿继续绑定原文件与片段。
-    let selected = same_source.then(|| target(&state)).flatten();
+    let selected = (scene.is_some() || same_source).then(|| target(&state, scene.as_deref())).flatten();
+    let revision = scene.as_deref().map_or(state.revision, |scene| scene.button_binding());
     let mut focus = context.p1();
     if management.menu.is_some_and(|target| selected != Some(target))
         || management.form.as_ref().is_some_and(|form| selected != Some(form.target)
@@ -219,7 +254,7 @@ pub(super) fn input(
         return;
     }
     let clicked = buttons.iter().find_map(|(button, click, parent)|
-        (click.is_clicked() && button.revision == state.revision).then_some((button.action, parent.parent())));
+        (click.is_clicked() && button.revision == revision).then_some((button.action, parent.parent())));
     if let Some(form) = management.form.as_mut() {
         let hit = clicked.filter(|(_, parent)| *parent == form.row).map(|(action, _)| action);
         let keyboard = focus.as_deref().and_then(|focus| focus.get()).is_some_and(|id| id == form.first || Some(id) == form.end)
@@ -234,15 +269,11 @@ pub(super) fn input(
             if first.is_composing() || end.is_some_and(|field| field.is_composing()) { return; }
             let first = first.value().to_string();
             let end = end.map(|field| field.value().to_string());
-            match form_command(form, state.current().expect("片段已复验"), &first, end.as_deref()) {
-                Ok(command) => {
-                    state.pending = command.map(PendingAction::Command);
-                    close(&mut management, focus.as_deref_mut());
-                }
+            match apply_form(form, &mut state, scene.as_deref_mut(), &first, end.as_deref()) {
+                Ok(()) => close(&mut management, focus.as_deref_mut()),
                 Err(error) => form.error = error,
             }
             state.mouse_owned = true;
-            state.changed();
         }
         return;
     }
@@ -254,19 +285,20 @@ pub(super) fn input(
     }
     // 打开后若切换文件或片段，本次选择和迟到的释放都不能作用到新片段。
     if management.menu != Some(selected) { return; }
-    let Some(id) = selected.id else { return; };
+    let model = if let ClipTarget::Model { id, .. } = selected { id } else { None };
+    if model.is_none() && scene.is_none() { return; }
     let command = match action {
         Action::Open(kind) => {
             let Ok(menu) = parents.get(controls) else { return; };
             let Some((row, _, _)) = rows.iter().find(|(_, mode, parent)| **mode == kind && parent.parent() == menu.parent()) else { return; };
-            let session = state.current().expect("片段已复验");
-            let duration = session.metadata.durations[session.clip].to_string();
+            let (name, duration) = clip_fields(&state, scene.as_deref());
+            let duration = duration.to_string();
             let mut first = None;
             let mut end = None;
             for (id, mut field, slot) in &mut fields {
                 if !parents.iter_ancestors(id).any(|parent| parent == row) { continue; }
                 let value: &str = match slot {
-                    Field::Name => &session.document.clips[session.clip].name, Field::Start => "0",
+                    Field::Name => name, Field::Start => "0",
                     Field::End | Field::Duration => &duration,
                 };
                 field.clear();
@@ -281,11 +313,18 @@ pub(super) fn input(
             if let Some(focus) = focus.as_deref_mut() { focus.set(first, FocusCause::Navigated); }
             None
         }
-        Action::Duplicate => Some(Command::DuplicateClip { id }),
-        Action::Delete => Some(Command::DeleteClip { id }),
+        Action::Duplicate | Action::Delete => {
+            if let Some(scene) = scene.as_deref_mut() {
+                scene.command = Some(if action == Action::Duplicate { SceneClipCommand::Duplicate } else { SceneClipCommand::Delete });
+                None
+            } else {
+                model.map(|id| if action == Action::Duplicate { Command::DuplicateClip { id } } else { Command::DeleteClip { id } })
+            }
+        }
         Action::Toggle | Action::Confirm | Action::Cancel => return,
     };
     management.menu = None;
+    if scene.is_some() { return; }
     state.pending = command.map(PendingAction::Command);
     state.playing = false;
     state.mouse_owned = true;
@@ -304,6 +343,7 @@ fn close(management: &mut ClipManagement, focus: Option<&mut InputFocus>) {
 pub(super) fn sync(
     state: Res<AnimationEditorState>,
     management: Res<ClipManagement>,
+    scene: Option<Res<SceneTimelineHost>>,
     mut commands: Commands,
     mut rows: Query<(Entity, &mut Node), With<FormKind>>,
     mut panels: Query<(&mut Node, Has<MenuList>, Has<ClipMenu>), (Or<(With<ClipMenu>, With<MenuList>, With<Backdrop>)>, Without<FormKind>)>,
@@ -311,7 +351,7 @@ pub(super) fn sync(
     parents: Query<&ChildOf>,
     dock: Query<&ComputedNode, With<super::timeline_dock::Body>>,
     mut errors: Query<(&ChildOf, &mut Text), With<FormError>>,
-    mut buttons: Query<(Entity, &mut ClipButton, Has<InteractionDisabled>)>,
+    mut buttons: Query<(Entity, &mut ClipButton, Has<InteractionDisabled>, Option<&mut EditorButtonClick>)>,
 ) {
     // 停靠区会裁切子节点。把透明遮罩挂到编辑器根，层级沿用文件菜单，实际菜单仍随时间轴移动。
     for entity in &new_menus {
@@ -343,15 +383,20 @@ pub(super) fn sync(
         let error = management.form.as_ref().filter(|form| form.row == parent.parent()).map_or("", |form| form.error.as_str());
         if text.as_str() != error { **text = error.to_owned(); }
     }
-    let selected = target(&state);
-    for (entity, mut button, disabled) in &mut buttons {
-        let lock = selected.is_none_or(|target| target.id.is_none() && button.action != Action::Toggle)
+    let scene = scene.as_deref().filter(|scene| scene.open);
+    let selected = target(&state, scene);
+    let revision = scene.map_or(state.revision, |scene| scene.button_binding());
+    for (entity, mut button, disabled, click) in &mut buttons {
+        let lock = selected.is_none_or(|target| matches!(target, ClipTarget::Model { id: None, .. }) && button.action != Action::Toggle)
             || (management.form.is_some() && !matches!(button.action, Action::Confirm | Action::Cancel));
         if lock != disabled {
             if lock { commands.entity(entity).insert(InteractionDisabled); }
             else { commands.entity(entity).remove::<InteractionDisabled>(); }
         }
-        if button.revision != state.revision { button.revision = state.revision; }
+        if button.revision != revision {
+            if let Some(mut click) = click { click.invalidate(); }
+            button.revision = revision;
+        }
     }
 }
 
@@ -367,6 +412,47 @@ pub(super) fn original_button(world: &mut World, manage: bool) -> Option<Entity>
             (button.revision == binding && button.action == action
                 && layout.size().min_element() > 1.0 && visibility.get()).then_some(entity)
         })
+}
+
+#[cfg(test)]
+#[test]
+fn scene_menu_routes_only_to_the_bound_clip_and_does_not_write_a_model() {
+    let (mut app, _, _) = crate::editor_tests::app_context();
+    app.insert_resource(SceneTimelineHost { open: true, editable: true, editing: true, identity: Some(3), ..default() })
+        .init_resource::<ClipManagement>().add_systems(Update, (input, sync).chain());
+    let menu = app.world_mut().spawn((ClipMenu, Node::default())).id();
+    let controls = app.world_mut().spawn((MenuList, Node::default(), ChildOf(menu))).id();
+    let click = |app: &mut App, action, identity: u64| {
+        app.world_mut().spawn((ClipButton { action, revision: !identity }, EditorButtonClick::triggered(), ChildOf(controls)));
+        app.update();
+    };
+    click(&mut app, Action::Toggle, 3);
+    assert!(app.world().resource::<ClipManagement>().open());
+    app.world_mut().resource_mut::<SceneTimelineHost>().identity = Some(5);
+    click(&mut app, Action::Delete, 3);
+    assert!(app.world().resource::<SceneTimelineHost>().command.is_none());
+    click(&mut app, Action::Toggle, 5);
+    click(&mut app, Action::Duplicate, 5);
+    assert!(matches!(app.world().resource::<SceneTimelineHost>().command, Some(SceneClipCommand::Duplicate)));
+    assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn clip_forms_use_the_current_duration_and_write_only_the_target_clip() {
+    let mut state = AnimationEditorState::default();
+    let mut scene = SceneTimelineHost { open: true, editing: true, identity: Some(7), ..default() };
+    scene.view.duration = 4.0;
+    let mut form = Form { target: ClipTarget::Scene(7), kind: FormKind::Trim, row: Entity::PLACEHOLDER,
+        first: Entity::PLACEHOLDER, end: None, error: String::new() };
+    assert!(apply_form(&form, &mut state, Some(&mut scene), "1", Some("5")).is_err());
+    assert!(scene.command.is_none());
+    apply_form(&form, &mut state, Some(&mut scene), "1", Some("3")).unwrap();
+    assert!(matches!(scene.command.take(), Some(SceneClipCommand::Trim { start: 1., end: 3. })));
+    form.kind = FormKind::Scale;
+    apply_form(&form, &mut state, Some(&mut scene), "6", None).unwrap();
+    assert!(matches!(scene.command.take(), Some(SceneClipCommand::ScaleDuration(6.))));
+    assert!(state.pending.is_none());
 }
 
 #[cfg(test)]

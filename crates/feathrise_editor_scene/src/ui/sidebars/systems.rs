@@ -183,7 +183,10 @@ pub(crate) fn sync_editor_sidebar_presentation(
         // 状态机的实际预览独占同一个属性正文，不把原文件信息或场景表单挤到预览上方。
         let replaced = controller_properties && matches!(page.0, EditorSidebarTab::Right(
             EditorRightSidebarTab::Scene | EditorRightSidebarTab::Assets | EditorRightSidebarTab::SceneEntry));
-        let display = if !replaced && state.page_visible(page.0) {
+        // 文件详情是检查器正文的一组内容，沿用同一个滚动宿主。
+        let inspector = page.0 == EditorSidebarTab::Right(EditorRightSidebarTab::Scene)
+            && state.right == EditorRightSidebarTab::Assets;
+        let display = if !replaced && (inspector || state.page_visible(page.0)) {
             Display::Flex // 活动页恢复原有ScrollPosition并参与布局。
         } else {
             Display::None // 非活动页完全退出布局但实体与滚动值保留。

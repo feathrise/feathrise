@@ -429,8 +429,8 @@ pub(super) fn drive(
                                 && matches!(applied_edit, Some(Edit::Channels { preserve_pose_bone: true, .. })));
                             let resized = match applied_edit {
                                 Some(Edit::Channels { duration: Some(change), .. }) => Some(if matches!(action, PendingAction::Undo) {
-                                    (change.after, change.before)
-                                } else { (change.before, change.after) }),
+                                    (change.after, change.before, change.rescale)
+                                } else { (change.before, change.after, change.rescale) }),
                                 _ => None,
                             };
                             // 切换插值只改变通道采样，保留同轨道的活动键与跨键选区，使切线可立即拖动。
@@ -478,8 +478,15 @@ pub(super) fn drive(
                             if clips_changed || (renamed_clip || resized.is_some()) && session.clip != target.0 {
                                 // 删除后选列表中相邻的片段，撤销删除直接选中还原的身份。
                                 session.select_clip(target.0);
-                            } else if let Some((from, to)) = resized {
-                                super::timeline::rescale_view(session, from, to, fps);
+                            } else if let Some((from, to, rescale)) = resized {
+                                if rescale {
+                                    super::timeline::rescale_view(session, from, to, fps);
+                                } else {
+                                    session.position = session.position.min(to);
+                                    let mut view = super::timeline::viewport(session);
+                                    view.resize_duration(from, to, fps);
+                                    super::timeline::apply_viewport(session, view);
+                                }
                             } else if let Some(node) = pose_bone {
                                 let channel = session.channel.filter(|&i| session.document.clips[session.clip].channels
                                     .get(i).is_some_and(|track| track.node == node));
@@ -1124,8 +1131,8 @@ mod geometry_origin_tests {
             displayed_document: Some(DisplayedModelDocument { document: visible, root, generation: 1,
                 gltf: default(), scene: default(), valid: true, complete_root: true }), model: Some(model), ..default() };
         let media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 1, path: "skinned_rig.glb".into(),
-            return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
-            framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 }), central_active: true, ..default() };
+            return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+            framed: false, target: default(), audio_position: 0.0 }), central_active: true, ..default() };
         let mut session = Session::new((*current).clone());
         session.document = current.clone();
         session.history.push(Edit::MeshGeometry { before: before.clone(), after: current.clone(), node: 0 });
@@ -1188,8 +1195,8 @@ mod geometry_origin_tests {
         state.sessions.insert(path.clone(), session);
         let preview = AssetPreviewState { selected_path: Some("skinned_rig.glb".into()), selected_tab: Some(1), ..default() };
         let mut media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 1, path: "skinned_rig.glb".into(),
-            return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
-            framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 }), central_active: true, ..default() };
+            return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+            framed: false, target: default(), audio_position: 0.0 }), central_active: true, ..default() };
         let project = AnimationProjectIdentity { asset_root: root_path.to_owned(), context: Some(1) };
         let mut host = AnimationHost { asset_root: root_path.to_owned(), project_identity: Some(project.clone()), ..default() };
         AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);

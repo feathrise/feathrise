@@ -112,13 +112,14 @@ fn page() -> (App, Entity) {
     });
     app.add_systems(Startup, (
         (|| super::super::scene::assets_page(&feathrise_editor_documents::scenes())).spawn(),
-        (|| {
-            super::super::scene::asset_properties_page(
+        bevy::scene::SpawnSystem::spawn(|| {
+            let details = super::super::scene::asset_properties_page(
                 &feathrise_editor_documents::scenes(),
                 &feathrise_editor_weights::scenes(),
                 &feathrise_editor_animation::scenes(),
-            )
-        }).spawn(),
+            );
+            bsn! { @crate::ui::sidebars::inspector_scroll() Children [@details] }
+        }),
     )); // 真实左右两棵子树各建立一次，共同验证相同可用列宽下的字段排版。
     app.add_systems(
         Update,
@@ -195,6 +196,8 @@ fn page() -> (App, Entity) {
         .id();
     world.entity_mut(root).insert(ChildOf(host));
     world.get_mut::<Node>(root).unwrap().display = Display::Flex;
+    let details = world.get::<Children>(root).unwrap()[0];
+    world.get_mut::<Node>(details).unwrap().display = Display::Flex;
     let browser = world.query_filtered::<(Entity, &crate::ui::project_browser::ProjectBrowserContent), With<SceneEditorLeftPanelScroll>>()
         .iter(world).find_map(|(entity, view)| (view.0 == crate::ui::project_browser::ProjectBrowserView::Assets).then_some(entity)).unwrap();
     world.entity_mut(browser).insert(ChildOf(host));
@@ -373,7 +376,7 @@ fn selected_bone_page() -> App {
     world.resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
     world.insert_resource(AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
         id: 1, path: file, return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
-        snapping: default(), framed: true, target: default(), audio_position: 0., restore_cursor: 0,
+        framed: true, target: default(), audio_position: 0.,
     }), ..default() });
     let mut preview = world.resource_mut::<AssetPreviewState>();
     preview.selected_tab = Some(1);
@@ -554,7 +557,7 @@ fn selected_item_fields_preview_and_native_document_entities_remain_unique() {
             .count(),
         1
     );
-    // 资产浏览器仍只有两个文件动作；模型的七个视图动作来自公共工具栏。
+    // 文件栏只保留两个文件动作。视图工具栏由公共工作台唯一挂载，不能再在文件栏创建一份。
     let mut actions: Vec<_> = world
         .query_filtered::<&SceneEditorActionButton, Without<crate::viewport::components::ViewportHost>>()
         .iter(world)
@@ -568,8 +571,8 @@ fn selected_item_fields_preview_and_native_document_entities_remain_unique() {
     ] {
         assert!(actions.contains(&expected));
     }
-    assert_eq!(world.query::<(&SceneEditorActionButton, &crate::viewport::components::ViewportHost)>()
-        .iter(world).filter(|(_, host)| **host == crate::viewport::components::ViewportHost::Asset).count(), 7);
+    assert_eq!(world.query_filtered::<Entity, (With<SceneEditorActionButton>, With<crate::viewport::components::ViewportHost>)>()
+        .iter(world).count(), 0);
     assert!(
         world
             .query_filtered::<Entity, With<AssetPreviewCamera>>()

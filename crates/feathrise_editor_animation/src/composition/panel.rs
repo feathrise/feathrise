@@ -32,7 +32,7 @@ mod material_preview;
 mod output;
 mod view;
 use output::export;
-pub(crate) use view::scene;
+pub(crate) use view::{material_slots, scene};
 use view::sync;
 
 #[derive(Component, Clone, Copy, Default)]
@@ -316,6 +316,12 @@ fn input(
     let keys = keys.as_deref();
     let ctrl = keys.is_some_and(|k| k.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
     let mut action = buttons.iter().find(|(_, c)| c.is_clicked()).map(|(b, _)| *b);
+    if open && item.is_some_and(|item| item.kind == ContentKind::Node) {
+        // 只有经源路径和网格号复核、实际选中的节点才会带此标记。直接展开，重复定位不能反向关掉。
+        panel.slots_open = panel.slot_node.is_some() && doc.can_replace_material();
+        if !panel.slots_open { state.status = "当前 GLB 节点没有可替换的材质槽".into(); }
+        return;
+    }
     if open { action = Some(Button::OpenClip); }
     let hovering = || body.iter().any(|b| b.cursor_over()) || tree_rows.iter().any(|(row,c,v)|
         row.path == path && c.cursor_over() && v.get());

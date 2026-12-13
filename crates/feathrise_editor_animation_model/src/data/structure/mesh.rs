@@ -30,6 +30,15 @@ pub struct MeshGeometry {
     pub vertices: usize,
     pub triangles: usize,
     pub size: Option<Vec3>,
+    /// 有材质表才可替换；未显式指定材质的图元也拥有默认槽。
+    pub replaceable_slots: usize,
+}
+
+impl crate::data::AnimationDocument {
+    /// 结构草稿已经有自己的冻结 JSON。读取摘要只借用它，不为属性区重新编码整模。
+    pub fn mesh_geometry(&self, node: usize) -> Option<MeshGeometry> {
+        MeshGeometry::read(&self.source.json, self.disk_mesh_index(node)?)
+    }
 }
 
 impl GlbStructure {
@@ -91,18 +100,24 @@ impl GlbStructure {
 
     /// 直接读取访问器元数据，不为显示属性解码整份网格。
     pub fn mesh_geometry(&self, index: usize) -> Option<MeshGeometry> {
-        let mesh = self.node(index).ok()?.mesh?;
-        let primitives = list(object_at(&self.json, "meshes", mesh).ok()?, "primitives").ok()?;
+        MeshGeometry::read(&self.json, self.node(index).ok()?.mesh?)
+    }
+}
+
+impl MeshGeometry {
+    fn read(json: &Value, mesh: usize) -> Option<Self> {
+        let primitives = list(object_at(json, "meshes", mesh).ok()?, "primitives").ok()?;
         let mut geometry = MeshGeometry {
             vertices: 0,
             triangles: 0,
             size: None,
+            replaceable_slots: if crate::data::material_slots::has_material_choices(json) { primitives.len() } else { 0 },
         };
         let mut seen = HashSet::new();
         let mut bounds = Some((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)));
         for primitive in primitives {
             let position = index_field(&primitive["attributes"], "POSITION").ok()?;
-            let accessor = object_at(&self.json, "accessors", position).ok()?;
+            let accessor = object_at(json, "accessors", position).ok()?;
             let count = index_field(accessor, "count").ok()?;
             if seen.insert(position) {
                 geometry.vertices = geometry.vertices.checked_add(count)?;
@@ -115,7 +130,7 @@ impl GlbStructure {
             }
             let corners = primitive.get("indices").map_or(Some(count), |indices| {
                 let accessor =
-                    object_at(&self.json, "accessors", index_value(indices).ok()?).ok()?;
+                    object_at(json, "accessors", index_value(indices).ok()?).ok()?;
                 index_field(accessor, "count").ok()
             })?;
             geometry.triangles =
@@ -132,7 +147,9 @@ impl GlbStructure {
             .filter(|size| size.is_finite());
         (!primitives.is_empty()).then_some(geometry)
     }
+}
 
+impl GlbStructure {
     /// 归零指定分量时，把差额折入几何并补偿子节点，保留编辑前的世界形状。
     pub fn bake_mesh_transform(
         &mut self,

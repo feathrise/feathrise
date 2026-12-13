@@ -1,82 +1,79 @@
-//! 整段 GLB 动作的区间截取与秒制缩放。曲线、切线和场景运行时长在同一后台事务采用。
+//! GLB 动作的结束帧、区间截取与秒制缩放。仅变速时缩放曲线和切线。
 
 mod rotation;
 use super::{curves::hermite, types::*};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-const SCENE_DURATION: &str = "feathrise_duration";
+const DURATION: &str = "feathrise_duration";
+const INVALID_EXTRAS: &str = "片段 extras 不是对象，无法保留原数据并写入结束帧";
+
+/// 撤销保存过的结束帧时区分原本没有 extras 和已有的空对象。
+#[derive(Clone, Debug)]
+pub(super) struct DurationField {
+    value: Option<Value>,
+    remove_empty: bool,
+}
+
+impl DurationField {
+    fn seconds(duration: f32) -> Self {
+        Self { value: Some(json!(duration)), remove_empty: false }
+    }
+}
 
 #[derive(Clone)]
 pub struct ClipDurationChange {
     pub before: f32,
     pub after: f32,
-    /// 场景片段可另存比最末关键帧更长的时间；撤销时按原 JSON 值（或缺省）还原。
-    scene_field: Option<Option<Value>>,
+    pub rescale: bool,
+    previous: Option<DurationField>,
 }
 
 impl ClipDurationChange {
-    pub fn scale_keys(&self, keys: &mut [Keyframe]) -> Result<(), String> {
-        let scale = f64::from(self.after) / f64::from(self.before);
-        for key in keys {
-            key.time = (f64::from(key.time) * scale) as f32;
-            // glTF 切线是每秒导数。拉长时间会降低斜率，暂存于 LINEAR 轨的旧切线也随之换算。
-            for slope in key.in_tangent.iter_mut().chain(&mut key.out_tangent) {
-                *slope = (f64::from(*slope) / scale) as f32;
-                if !slope.is_finite() {
-                    return Err("缩放后的切线超出了 GLB 浮点数范围".into());
-                }
-            }
-        }
-        Ok(())
-    }
 
-    pub(crate) fn apply_scene_duration(
-        &self,
-        doc: &mut AnimationDocument,
-        id: usize,
-        forward: bool,
-    ) {
-        if let Some(previous) = &self.scene_field {
-            let value = if forward {
-                Some(json!(self.after))
-            } else {
-                previous.clone()
-            };
-            doc.scene_durations.insert(id, value);
+    pub(crate) fn apply_duration(&self, doc: &mut AnimationDocument, id: usize, forward: bool) {
+        if let Some(previous) = &self.previous {
+            let field = if forward { DurationField::seconds(self.after) } else { previous.clone() };
+            doc.clip_durations.insert(id, field);
         }
     }
-}
-
-pub(super) fn write_scene_duration(animation: &mut Value, duration: Option<&Value>) -> bool {
-    let Some(extras) = animation.get_mut("extras").and_then(Value::as_object_mut) else {
-        return false;
-    };
-    if extras.get(SCENE_DURATION) == duration {
-        return false;
-    }
-    if let Some(value) = duration {
-        extras.insert(SCENE_DURATION.into(), value.clone());
-    } else {
-        extras.remove(SCENE_DURATION);
-    }
-    true
 }
 
 impl AnimationDocument {
-    fn scene_duration_field(&self, id: usize) -> Option<Option<&Value>> {
-        let extras = self.original_clip(id)?.1.get("extras")?;
-        (extras["feathrise_scene_animation"].as_bool() == Some(true)).then(|| {
-            self.scene_durations
-                .get(&id)
-                .map_or_else(|| extras.get(SCENE_DURATION), Option::as_ref)
-        })
+    pub(super) fn write_clip_duration(&self, id: usize, animation: &mut Value) -> Result<bool, String> {
+        let Some(field) = self.clip_durations.get(&id) else { return Ok(false); };
+        if animation.get("extras").is_none() {
+            if field.value.is_none() { return Ok(false); }
+            animation["extras"] = json!({});
+        }
+        let extras = animation["extras"].as_object_mut().ok_or(INVALID_EXTRAS)?;
+        if extras.get(DURATION) == field.value.as_ref() { return Ok(false); }
+        if let Some(value) = &field.value {
+            extras.insert(DURATION.into(), value.clone());
+        } else {
+            extras.remove(DURATION);
+            if field.remove_empty && extras.is_empty() {
+                animation.as_object_mut().expect("片段已有 extras").remove("extras");
+            }
+        }
+        Ok(true)
+    }
+
+    fn duration_field(&self, id: usize) -> Option<&Value> {
+        match self.clip_durations.get(&id) {
+            Some(field) => field.value.as_ref(),
+            None => self.original_clip(id)?.1.get("extras")?.get(DURATION),
+        }
+    }
+
+    /// 普通片段未显式设过结束帧时，缩放和裁剪仍以末键为准，不增写额外元数据。
+    fn explicit_duration(&self, id: usize) -> bool {
+        self.duration_field(id).is_some() || self.original_clip(id)
+            .is_some_and(|(_, clip)| clip["extras"]["feathrise_scene_animation"].as_bool() == Some(true))
     }
 
     pub fn clip_duration(&self, clip: &Clip) -> f32 {
-        let hold = self
-            .scene_duration_field(clip.source_index)
-            .flatten()
+        let hold = self.duration_field(clip.source_index)
             .and_then(Value::as_f64)
             .map(|n| n as f32)
             .filter(|n| n.is_finite())
@@ -85,24 +82,40 @@ impl AnimationDocument {
     }
 
     pub fn duration_change(&self, clip: &Clip, after: f32) -> Result<ClipDurationChange, String> {
+        self.change_duration(clip, after, true)
+    }
+
+    pub fn end_change(&self, clip: &Clip, after: f32) -> Result<ClipDurationChange, String> {
+        self.change_duration(clip, after, false)
+    }
+
+    fn change_duration(&self, clip: &Clip, after: f32, rescale: bool) -> Result<ClipDurationChange, String> {
         if self.read_only {
             return Err("仅可调整独立 GLB 的动作".into());
         }
         self.check_complete_channels(clip)?;
         let before = self.clip_duration(clip);
-        if !after.is_finite() || before <= 0.0 || after <= 0.0 {
-            return Err("原时长和目标时长均须为大于零的有限秒数".into());
+        if !after.is_finite() || after <= 0.0 || rescale && before <= 0.0 {
+            return Err("目标时长必须是正数，零时长片段无法变速".into());
+        }
+        if !rescale && after < clip.duration() {
+            return Err("片段结束帧需包含最后一个关键帧".into());
         }
         if before == after {
             return Err("目标时长与当前时长相同".into());
         }
-        Ok(ClipDurationChange {
-            before,
-            after,
-            scene_field: self
-                .scene_duration_field(clip.source_index)
-                .map(|value| value.cloned()),
-        })
+        let id = clip.source_index;
+        let previous = if rescale && !self.explicit_duration(id) {
+            None
+        } else {
+            let extras = self.original_clip(id).and_then(|(_, clip)| clip.get("extras"));
+            if extras.is_some_and(|value| !value.is_object()) { return Err(INVALID_EXTRAS.into()); }
+            Some(self.clip_durations.get(&id).cloned().unwrap_or_else(|| DurationField {
+                value: extras.and_then(|e| e.get(DURATION)).cloned(),
+                remove_empty: extras.is_none(),
+            }))
+        };
+        Ok(ClipDurationChange { before, after, rescale, previous })
     }
 
     pub fn trim_clip(&self, position: usize, start: f32, end: f32) -> Result<ClipSnapshot, String> {
@@ -121,20 +134,37 @@ impl AnimationDocument {
             channel.keys = channel.trimmed_keys(start, end)?;
             channel.validate()?;
         }
-        if self.scene_duration_field(clip.source_index).is_some()
-            && let Some(retained) = &mut copy.retained
-        {
-            write_scene_duration(
-                &mut Arc::make_mut(retained).animation,
-                Some(&json!(end - start)),
-            );
+        if self.explicit_duration(clip.source_index) {
+            copy.duration = Some(DurationField::seconds(end - start));
         }
         Ok(copy)
     }
 }
 
 impl Channel {
-    fn trimmed_keys(&self, start: f32, end: f32) -> Result<Vec<Keyframe>, String> {
+    /// 变速和裁剪都在后台草稿执行，场景与模型共享边界采样和每秒切线换算。
+    pub fn scale_times(&mut self, from: f32, to: f32) -> Result<(), String> {
+        if !from.is_finite() || !to.is_finite() || from <= 0. || to <= 0. {
+            return Err("变速前后的时长需要是大于零的有限数".into());
+        }
+        let scale = f64::from(to) / f64::from(from);
+        for key in &mut self.keys {
+            key.time = (f64::from(key.time) * scale) as f32;
+            // glTF 切线是每秒导数。拉长时间会降低斜率，暂存于 LINEAR 轨的旧切线也随之换算。
+            for slope in key.in_tangent.iter_mut().chain(&mut key.out_tangent) {
+                *slope = (f64::from(*slope) / scale) as f32;
+                if !slope.is_finite() {
+                    return Err("缩放后的切线超出了 GLB 浮点数范围".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn trimmed_keys(&self, start: f32, end: f32) -> Result<Vec<Keyframe>, String> {
+        if !start.is_finite() || !end.is_finite() || start < 0. || end <= start {
+            return Err("裁剪起点须早于终点".into());
+        }
         let (first_key, last_key) = self
             .keys
             .first()

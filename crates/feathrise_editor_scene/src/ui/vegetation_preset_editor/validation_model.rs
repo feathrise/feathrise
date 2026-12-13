@@ -160,7 +160,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                     return Err("碰撞分区没有形状".into());
                 }
                 if !solo {
-                    let lines = crate::ui::asset_preview::gltf_tree::selection_line_count(world).unwrap_or(0);
+                    let lines = crate::viewport::tool_preview::line_count::<
+                        crate::ui::asset_preview::mesh_assembly::CollisionGizmos
+                    >(world).unwrap_or(0);
                     if lines == 0 {
                         return Ok(false);
                     }

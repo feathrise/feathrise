@@ -6,7 +6,6 @@ use super::{
         AssetPreviewNavigation,
         animation::{AnimationEditorState, AnimationPreviewRuntime, WeightBinding},
     },
-    panel::BoneToolRail,
     posed::{Bookmark, Capture, Gesture},
     resources::{Reason, Stroke, WeightEditor},
     skeleton::BoneTargets,
@@ -36,7 +35,6 @@ pub(super) fn input(
     mouse: Res<ButtonInput<MouseButton>>,
     mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
     pointer: ViewportPointer,
-    overlays: Query<(&Node, &RelativeCursorPosition), With<BoneToolRail>>,
     mut bones: ResMut<BoneTargets>,
 ) {
     state.mouse = false;
@@ -155,7 +153,6 @@ pub(super) fn input(
         || mouse.pressed(MouseButton::Right)
         || mouse.pressed(MouseButton::Middle)
         || !pointer.accepts(host)
-        || overlays.iter().any(|(node, cursor)| node.display != Display::None && cursor.cursor_over())
     {
         return;
     }
@@ -231,15 +228,15 @@ pub(super) fn input(
 }
 
 #[derive(Component)]
-pub(super) struct CursorOverlay(ViewportHost);
+pub(super) struct CursorOverlay;
 
 pub(super) fn setup_overlay(
     mut commands: Commands,
-    canvases: Query<(Entity, &ViewportCanvas), Added<ViewportCanvas>>,
+    canvases: Query<Entity, Added<crate::viewport::components::DocumentCanvas>>,
 ) {
-    for (canvas, host) in &canvases {
+    for canvas in &canvases {
         commands.spawn((
-            CursorOverlay(host.0),
+            CursorOverlay,
             Node {
                 display: Display::None,
                 position_type: PositionType::Absolute,
@@ -260,7 +257,7 @@ pub(super) fn present_overlay(
     sidebar: Res<SceneEditorSidebarState>,
     animation: Option<Res<AnimationEditorState>>,
     canvas: Query<(&ViewportCanvas, &ComputedNode, &RelativeCursorPosition)>,
-    mut overlays: Query<(&CursorOverlay, &mut Node)>,
+    mut overlays: Query<(&ChildOf, &mut Node), With<CursorOverlay>>,
 ) {
     let brush = (|| {
         let session = state.session.as_ref()?;
@@ -284,8 +281,9 @@ pub(super) fn present_overlay(
         }
         None
     })();
-    for (host, mut node) in &mut overlays {
-        if let Some((_, min, size, radius)) = brush.filter(|(active, ..)| *active == host.0) {
+    for (parent, mut node) in &mut overlays {
+        if let Some((_, min, size, radius)) = brush.filter(|(active, ..)|
+            canvas.get(parent.parent()).is_ok_and(|(host, ..)| host.0 == *active)) {
             node.display = Display::Flex;
             node.left = px(min.x);
             node.top = px(min.y);

@@ -34,6 +34,16 @@ pub(super) fn wrap() -> Node {
     }
 }
 
+/// 保留原材质拖放、槽位翻页和撤销操作，只把这一组控件交给公共对象属性区。
+pub(crate) fn material_slots() -> impl Scene {
+    bsn! { Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column, row_gap: px(3) }
+        Children [
+            feathrise_editor_animation_model::assembly::MaterialSlotsButton @button(Button::Slots, "替换材质槽")--
+            @material::scene()
+        ]
+    }
+}
+
 pub(crate) fn scene() -> impl Scene {
     bsn! { Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(2) }
     Children [
@@ -41,10 +51,9 @@ pub(crate) fn scene() -> impl Scene {
                 flex_direction: FlexDirection::Column, row_gap: px(2) }
         Children [
             ~{wrap()} Children [@button(Button::Copy, "复制动作")-- @button(Button::Paste, "粘贴动作")-- @button(Button::Adapt, "按预览适配粘贴")--
-                @button(Button::Export, "所选另存为…")-- @button(Button::Slots, "替换材质槽")]--
+                @button(Button::Export, "所选另存为…")]--
             ClipboardInfo Text("") Pickable::IGNORE Node { display: Display::None, width: percent(100), min_width: px(0) }
                 TextColor(colors::TEXT_PRIMARY) TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }--
-            @material::scene()--
             Output Node { display: Display::None, width: percent(100), flex_wrap: FlexWrap::Wrap, column_gap: px(3) }
             Children [OutputName EditorTextInput ~{EditableText { allow_newlines: false, ..EditableText::new("") }}
                 TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }
@@ -125,6 +134,10 @@ pub(super) fn sync(
         panel.pending_drop = None;
         panel.slot_drag = None;
     }
+    if panel.slots_open && !host.sidebar_assets_visible {
+        panel.slots_open = false;
+        panel.slot_drag = None;
+    }
     let writable = panel.path.as_ref().is_some_and(|path| !state.source_write_reserved(path));
     let controls = state.current().filter(|_| panel.slots_open && writable).map_or((false,false,false), |s|
         (s.material_action(&PendingAction::Undo),s.material_action(&PendingAction::Redo),s.dirty()));
@@ -151,7 +164,7 @@ pub(super) fn sync(
             Button::Paste | Button::Adapt => (can_paste, false),
             Button::Overwrite => (confirming, false),
             Button::Confirm => (!confirming, false),
-            Button::Slots => (item.is_some_and(|i| i.kind == ContentKind::Node && current.is_some_and(|d| d.can_replace_material() && d.material_slot_count(i.id) > 0)), panel.slots_open),
+            Button::Slots => (true, panel.slots_open), // 宿主按当前源节点和材质可用性显隐整组控件。
             Button::Slot(i) => {
                 let slot = panel.slot_page * material::SLOTS + i;
                 (current.zip(panel.slot_node).is_some_and(|(d,n)| slot < d.material_slot_count(n)),

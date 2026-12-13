@@ -131,6 +131,7 @@ fn group_handle_hover_highlights_plane_rotation_and_scale_without_history() {
     use crate::viewport::tool_preview::AuthorToolFrame;
     use feathrise_author_tools::{AuthorTool, TransformPreview};
     let (mut app, _, node, _) = group_app();
+    super::install_gizmo_camera(&mut app);
     app.init_asset::<bevy::gizmos::GizmoAsset>()
         .init_resource::<AuthorToolFrame>()
         .init_resource::<crate::viewport::tool_preview::foreground::Foreground>()

@@ -90,6 +90,7 @@ pub(super) struct InspectorDisclosure {
     more: bool,
     file_info: bool,
     object: Option<(feathrise_scene_content::SceneId, String, Option<usize>)>,
+    file_node: Option<(Option<u64>, usize)>,
     object_info: bool,
     collision_lod: bool,
 }
@@ -127,17 +128,20 @@ pub(super) fn sync_glb_inspector(
     let object = selection.2.as_deref().filter(|_| editor.open && sidebar.right == EditorRightSidebarTab::Scene)
         .and_then(|browser| editor.selected_scene_id.as_ref().zip(editable_item(browser)));
     let has_source = matches!(object, Some((_, (_, Some(_)))));
-    let has_summary = object.is_some() && shows_scene_item(&sidebar, selection.2.as_deref());
+    let file_node = selection.3.as_deref().and_then(|inspector| inspector.file_node()).map(|(tab, index, _, _)| (tab, index));
+    let has_summary = file_node.is_some() || object.is_some() && shows_scene_item(&sidebar, selection.2.as_deref());
     let changed_tab = disclosure.tab != tab;
     if changed_tab {
         disclosure.tab = tab;
         disclosure.more = false;
         disclosure.file_info = false;
     }
-    let changed_object = disclosure.object.as_ref().map(|(scene, id, node)| (scene, (id.as_str(), *node))) != object;
+    let changed_object = disclosure.file_node != file_node
+        || disclosure.object.as_ref().map(|(scene, id, node)| (scene, (id.as_str(), *node))) != object;
     if changed_object {
         disclosure.object = object.map(|(scene, (id, node))| (scene.clone(), id.to_owned(), node));
-        disclosure.object_info = has_source; // 源节点默认展示父级和网格身份。
+        disclosure.file_node = file_node;
+        disclosure.object_info = has_source || file_node.is_some(); // 源节点默认展示父级和网格身份。
         disclosure.collision_lod = false;
     }
     let mut toggled_more = false;
@@ -182,7 +186,7 @@ pub(super) fn sync_glb_inspector(
         let display = if shown { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
     }
-    if (active || object.is_some()) && let Some(server) = icons.0.as_deref() {
+    if (active || has_summary || has_source) && let Some(server) = icons.0.as_deref() {
         let images = icons.1.get_or_insert_with(|| load_tree_branch_images(server));
         for (kind, mut arrow) in &mut arrows {
             let open = match kind.0 {
@@ -497,8 +501,10 @@ pub(super) fn sync_local_transform(
     let target = tree.as_deref().zip(documents.as_deref()).zip(editor.selected_asset.as_deref())
         .and_then(|((tree, documents), file)| Some((tree, file, tree.properties_for(documents.asset_root(), file)?.local?)));
     let Some((tree, file, rest)) = target else { *previous = None; return; };
-    // 文件项和下方控件必须同时指向本次选择。独立 GLB、骨骼和未就绪的源节点仍显示自身变换。
-    let editable = browser.as_deref().is_some_and(|browser| {
+    // 同一份公共控件已接管该节点时收起静态行，外部重定向、只读和未就绪的目标仍显示实际姿态。
+    let editable = source.1.as_deref().and_then(|inspector| inspector.file_node()).is_some_and(|(_, node, path, _)|
+        path == file && tree.item.is_some_and(|item| item.kind == ContentKind::Node && item.id == node))
+        || browser.as_deref().is_some_and(|browser| {
         shows_scene_item(&sidebar, Some(browser))
             && tree.path.as_deref().is_some_and(|path| browser.is_current_file_item(path, tree.item))
             && layout.p0().iter().any(|(section, node)|

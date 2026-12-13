@@ -198,15 +198,19 @@ fn pane_splitter(pane: EditorPane) -> impl Scene {
 }
 
 /// 中央浏览器式工作区；场景视口为永久标签，预设编辑页按需出现。
-pub(super) fn viewport_panel(scenes: &feathrise_editor_documents_model::DocumentScenes) -> impl Scene + use<> {
-    let host = crate::viewport::components::ViewportHost::Scene;
-    let surface = bsn! {
+pub(super) fn viewport_panel(
+    scenes: &feathrise_editor_documents_model::DocumentScenes,
+    animation_scenes: &AnimationScenes,
+) -> impl Scene + use<> {
+    let scene_surface = bsn! {
         SceneEditorViewport EditorViewportPointerCapture::default()
-        ~{crate::viewport::components::ViewportSurface(host)}
+        ~{crate::viewport::components::ViewportSurface(crate::viewport::components::ViewportHost::Scene)}
+        bevy::ui::RelativeCursorPosition::default()
+        ~{crate::viewport::scene::surface_node(true)}
         Children [@selection_region()]
-    }; // 业务选择叠层只属于场景，画布布局与资产使用同一个工作区。
-    let workspace = crate::viewport::scene::workspace(host, surface, vec![
-        Box::new(super::scene_motion::workbench()),
+    };
+    let workspace = crate::viewport::scene::workspace(scene_surface, vec![
+        (animation_scenes.timeline_dock)(),
         Box::new(super::asset_preview::documents::cinematic::dock()),
     ]);
     bsn! {
@@ -244,7 +248,7 @@ pub(super) fn viewport_panel(scenes: &feathrise_editor_documents_model::Document
             --
             @vegetation_workspace_editor_page()--
             @super::asset_preview::document_center_host(scenes)-- // 放大文档与场景/预设正文互斥，共用已有原生输入子树。
-            @super::asset_preview::asset_preview_center_host()-- // 图片/模型放大复用原预览子树，无场景也可查看。
+            @super::asset_preview::asset_preview_center_host()-- // 图片和音频保留媒体页，三维文档只进入上面的工作台。
 
                 crate::workbench::WorkbenchCentralPageHost
                 // 工程开始与表单覆盖原中央正文，标签与两侧栏始终使用原工作台。
@@ -267,7 +271,7 @@ fn body(
     let panes: Vec<Box<dyn Scene>> = vec![
         Box::new(left_sidebar(scenes)),
         Box::new(pane_splitter(EditorPane::Content)),
-        Box::new(viewport_panel(scenes)),
+        Box::new(viewport_panel(scenes, animation_scenes)),
         Box::new(pane_splitter(EditorPane::Inspector)),
         Box::new(right_sidebar(scenes, weight_scenes, animation_scenes)),
     ];

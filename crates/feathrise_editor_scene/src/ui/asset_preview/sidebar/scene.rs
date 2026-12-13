@@ -11,7 +11,7 @@ use super::components::*;
 use super::types::SidebarField;
 use crate::components::{
     SceneEditorAssetList, SceneEditorAssetListTitle,
-    SceneEditorLeftPanelScroll, SceneEditorRightPanelScroll,
+    SceneEditorLeftPanelScroll,
 };
 use crate::ui::scene::FONT_PATH;
 use crate::ui::scene_sidebar::TREE_DISCLOSURE_ICON_SIZE;
@@ -68,7 +68,8 @@ fn inspector_toggle(toggle: GlbInspectorToggle) -> impl Scene {
         Node { position_type: PositionType::Absolute, right: px(0), top: px(0), width: px(28),
             height: px(24), justify_content: JustifyContent::Center, ..default() }
     } else {
-        Node { min_height: px(24), column_gap: px(4), padding: UiRect::vertical(px(3)),
+        Node { width: percent(100), min_width: px(0), min_height: px(24), flex_wrap: FlexWrap::Wrap,
+            column_gap: px(4), padding: UiRect::vertical(px(3)),
             margin: UiRect::top(px(3)), border: UiRect::top(px(1)), ..default() }
     };
     let arrow = (!more).then(|| bsn! {
@@ -78,7 +79,8 @@ fn inspector_toggle(toggle: GlbInspectorToggle) -> impl Scene {
     let overrides = (toggle == GlbInspectorToggle::CollisionLod).then(|| bsn! {
         ~{GlbInspectorGroup::Overrides} Text("节点已覆盖") @feathrise_editor_ui::localization::label_scene("节点已覆盖")
         TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
-        TextColor(colors::TEXT_ACCENT) Node { display: Display::None, min_width: px(0) } Pickable::IGNORE
+        TextLayout { linebreak: LineBreak::NoWrap }
+        TextColor(colors::TEXT_ACCENT) Node { display: Display::None, flex_shrink: 0.0 } Pickable::IGNORE
     });
     bsn! {
         InteractionButton ~{toggle}
@@ -274,7 +276,7 @@ fn item_summary() -> impl Scene {
     }
 }
 
-/// 文件属性与唯一预览留在右侧“属性”正文。
+/// 文件独有的详情与命令追加到公共检查器，不能另建对象属性栏或滚动区。
 pub(crate) fn asset_properties_page(
     scenes: &feathrise_editor_documents_model::DocumentScenes,
     weight_scenes: &feathrise_editor_weights_model::WeightPanelScenes,
@@ -287,10 +289,8 @@ pub(crate) fn asset_properties_page(
     let animation_properties = (animation_scenes.properties_host)();
     bsn! {
         SceneEditorSidebarPage(EditorSidebarTab::Right(EditorRightSidebarTab::Assets))
-        SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
-        Node { display: Display::None, width: percent(100), min_width: px(0), flex_grow: 1.0,
-            min_height: px(0), flex_direction: FlexDirection::Column, row_gap: px(4),
-            padding: UiRect::top(px(3)), overflow: Overflow::scroll_y() }
+        Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column, row_gap: px(4) }
         Children [
             AssetSummaryHome Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column }
             Children [@item_summary()]--

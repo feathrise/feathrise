@@ -83,7 +83,7 @@ pub(crate) fn sync_reference_grid(
                     phase: crate::ui::asset_preview::types::AssetPreviewPhase::Ready, ..
                 })),
         };
-        let snap = views.snapping(host.0);
+        let snap = views.snapping();
         let grid = if valid && snap.show_grid { views.view(host.0).and_then(|view| reference_grid(view, snap.translation_meters)) } else { None };
         if installed.copied() != grid {
             if let Some(grid) = grid { commands.entity(entity).insert(grid); }

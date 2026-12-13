@@ -162,10 +162,9 @@ fn tab(id: u64, path: &str) -> ExpandedAssetPreview {
         path: path.into(),
         return_tab: PresetWorkspaceTab::Scene,
         view: default(),
-        image: default(), snapping: default(), framed: false,
+        image: default(), framed: false,
         target: default(),
         audio_position: 0.0,
-        restore_cursor: 0,
     }
 }
 

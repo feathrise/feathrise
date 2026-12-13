@@ -165,7 +165,7 @@ fn author_mesh_motion_and_folders_share_checked_atomic_glb_save() {
         position: vec![SceneMotionKey { time: 0.0, value: [0.0, 0.0, 0.0] },
             SceneMotionKey { time: 1.0, value: [0.0, 1.0, 0.0] }],
         rotation: Vec::new(), scale: Vec::new(), material: Default::default(),
-        supports_material: true, collider: None,
+        curves: Default::default(), supports_material: true, collider: None,
     };
     draft.motion.replace("a", Some(track.clone()));
 
@@ -225,7 +225,7 @@ fn ordinary_placement_edits_keep_original_nodes_animation_and_extensions() {
         position: vec![SceneMotionKey { time: 0.0, value: [0.0, 0.0, 0.0] },
             SceneMotionKey { time: 1.0, value: [0.0, 1.0, 0.0] }],
         rotation: Vec::new(), scale: Vec::new(), material: Default::default(),
-        supports_material: true, collider: None,
+        curves: Default::default(), supports_material: true, collider: None,
     };
     motion.replace("a", Some(track.clone()));
     let (bytes, _) = motion.encode_glb(&path, bytes, &draft.placements, false).unwrap();

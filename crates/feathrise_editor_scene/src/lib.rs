@@ -606,9 +606,8 @@ impl Plugin for SceneEditorPlugin {
                             (draw_scene_editor_brush, viewport::snapping::draw_grid).chain(),
                             draw_scene_boundaries,
                             draw_water_network,
-                            draw_selected_water_highlight_frame, // 精确淡青填充外围补充铜金世界范围。
+                            draw_selected_water_highlight_frame.run_if(viewport::context::scene_document),
                             draw_selected_portal_marker, // 当前源点以触发外环和高标杆在中央画面中明确定位。
-                            draw_selected_placement_highlight_frame, // 摆放选择的原三维铜金范围框。
                             draw_placement_move, // 三轴与XZ方框随模型预览移动；建筑经原校验通过才写作者记录。
                             apply_sparse_terrain_brush
                                 .run_if(scene_editor_numeric_scrub_mouse_available)

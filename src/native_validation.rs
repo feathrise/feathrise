@@ -464,7 +464,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         else if layer_preset { "植被图层更换预设、撤销、保存重开验收完成" }
         else if model_preset { "模型预设距离档、部件与碰撞预览保存重开验收完成" }
         else if grass_preset { "草预设图元、覆盖范围与保存重开验收完成" }
-        else if glb_tree_pose { "GLB 双入口树、属性与骨骼姿势保存重开验收完成" }
+        else if glb_tree_pose { "场景与 GLB 共用工作台的树、属性与骨骼姿势保存重开验收完成" }
         else if wall_line { "沿线围墙铺设、撤销和保存重开验收完成" }
         else if motion_triggers { "动画触发区域绘制、保存与重开验收完成" }
         else if shared_timeline { "共用时间轴场景编辑、保存与重开验收完成" }
@@ -1178,6 +1178,7 @@ fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &Buil
         "magnifier_opened", "ctrl_f_opened_same_dialog"].into_iter().any(|key| proof[key] != true)
         || proof["search_revealed_placement"] != "sample-model"
         || proof["asset"]["disabled_kept_collapsed"] != true || proof["asset"]["mesh_selected"] != "ProjectAssetQuad"
+        || proof["asset"]["compact_pick_without_follow"] != true || proof["asset"]["selected_object"] != "ProjectAssetNode"
     { return Err(format!("场景树跟随与查找缺少原窗口回执：{proof}")); }
     let eyes = &proof["scene_root_eye"];
     if ["hide_all", "individual_show", "right_eye_isolate", "restore_all"]
@@ -1227,13 +1228,14 @@ fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &Buil
     { return Err("实窗保存结果缺少批量归属，或意外改动了既有摆放及源 GLB".into()); }
     let follow = read_author_screenshot(&output.join("scene-tree-follow.png"))?;
     let search = read_author_screenshot(&output.join("scene-tree-search.png"))?;
+    let pick = read_author_screenshot(&output.join("scene-tree-asset-pick.png"))?;
     let asset = read_author_screenshot(&output.join("scene-tree-asset-follow.png"))?;
     let batch = read_author_screenshot(&output.join("scene-tree-batch-menu.png"))?;
     let file_sidebar = read_author_screenshot(&output.join("scene-tree-file-glb-sidebar.png"))?;
     let main_sidebar = read_author_screenshot(&output.join("scene-tree-main-glb-sidebar.png"))?;
     steps.push(json!({"stage":"scene_tree_follow_and_search_in_original_editor","passed":true,
         "report":observed,"follow_screenshot":follow,"search_screenshot":search,
-        "asset_follow_screenshot":asset,"batch_menu_screenshot":batch,
+        "asset_pick_screenshot":pick,"asset_follow_screenshot":asset,"batch_menu_screenshot":batch,
         "file_glb_sidebar_screenshot":file_sidebar,"main_glb_sidebar_screenshot":main_sidebar,
         "tree_document_scope":tree_scope,"saved_scene_tree_settings":launch["scene_tree"]}));
 
@@ -1325,8 +1327,11 @@ fn run_scene_tree_glb(
         if mesh["placement"] != id || mesh["path"] != source || mesh["node"] != node || mesh["mesh"] != 0
             || mesh["visible_selected"] != true || mesh["timeline_closed"] != true || entry["returned_to_scene"] != true
             || mesh["screenshot"] != "scene-tree-source-glb-node.png"
+            || mesh["source_glb_axes"].as_array().is_none_or(|axes| axes.len() != 9 || !axes.iter().all(Value::is_number))
             || mesh["fields"].as_array().is_none_or(|fields| {
-                fields.first().and_then(Value::as_str) != Some(name)
+                // 公共对象面板把文件元数据收在「来源信息」，九轴由上方可编辑控件回读。
+                fields.first().and_then(Value::as_str) != Some("来源信息")
+                    || fields.get(1).and_then(Value::as_str) != Some(name)
                     || !fields.contains(&json!(format!("Node{node}"))) || !fields.contains(&json!("Mesh0"))
                     || (skinned && !fields.contains(&json!("Skin0")))
             })

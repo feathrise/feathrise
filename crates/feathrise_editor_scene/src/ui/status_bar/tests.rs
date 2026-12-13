@@ -160,7 +160,8 @@ fn details_only_occlude_their_rectangle_and_keep_the_existing_mouse_gate() {
         .add_systems(Update, sync_presentation.after(observe_status))
         .add_systems(Update, crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard.after(control_details));
     install_projection(&mut app);
-    app.world_mut().spawn((crate::components::SceneEditorViewport, Node::default(),
+    use crate::viewport::components::{DocumentCanvas, ViewportCanvas, ViewportHost};
+    app.world_mut().spawn((DocumentCanvas, ViewportCanvas(ViewportHost::Scene), Node::default(),
         ComputedNode { size: Vec2::new(800., 600.), ..default() },
         UiGlobalTransform::from_xy(500., 350.), InheritedVisibility::VISIBLE));
     let popup = app.world_mut().spawn((StatusPopup, Node { display: Display::None, ..default() },

@@ -2,7 +2,6 @@
 
 use bevy::camera::primitives::Aabb; // RenderWorld-only水面通过后台完成范围拾取，不读取已释放顶点。
 use bevy::ecs::system::SystemParam; // 多组只读层级查询收拢为一个明确系统参数。
-use bevy::gltf::GltfMeshName; // Scene0候选Query仍以真实Blender网格名约束射线形态。
 use bevy::prelude::*; // 输入、相机、射线、资源和层级组件。
 use bevy::time::Real; // 重复点击与双击不受F12暂停玩法虚拟时间影响。
 use bevy::ui::RelativeCursorPosition; // 点击必须来自中央离屏视口的真实相对光标。
@@ -56,7 +55,7 @@ pub(crate) struct ViewportContentSelectionQueries<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>, // 候选过滤先有界向上寻找活动摆放根。
     named_nodes: Query<'w, 's, (&'static Name, &'static ChildOf, Option<&'static feathrise_editor_animation_model::types::EmbeddedNodeIndex>)>, // 恢复显式路径与源 GLB 节点。
     placement_roots: Query<'w, 's, &'static ScenePlacementInstance>, // 只接受当前场景唯一活动批次或作者预览根。
-    gltf_primitives: Query<'w, 's, (&'static GltfMeshName, &'static Mesh3d, &'static ChildOf, Option<&'static feathrise_scene::StaticMeshLodOriginal>)>, // 精确作者路径优先原始GLB，不读取临时LOD子资产身份。
+    gltf_primitives: super::placement::ScenePrimitives<'w, 's>, // 精确作者路径优先原始GLB，不读取临时LOD子资产身份。
     direct_placement_primitives:
         Query<'w, 's, (), (With<ScenePlacementPrimitiveVisual>, With<Mesh3d>)>, // 直接子资产没有GltfMeshName，只接受生成侧专用可视标记。
     vegetation_meshes:

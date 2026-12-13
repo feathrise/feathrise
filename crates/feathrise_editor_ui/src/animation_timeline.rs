@@ -2,8 +2,7 @@
 
 use bevy::{prelude::*, text::FontSourceTemplate, ui::{FocusPolicy, RelativeCursorPosition}};
 use feathrise_editor_core::animation_timeline::{DEFAULT_DOCK_HEIGHT, ROW_HEIGHT, SPLITTER_HEIGHT};
-use feathrise_ui_widgets::{NumericInputPalette, NumericScrubFieldOptions, NumericScrubFieldPalette};
-use crate::{InteractionButton, UiInteraction, colors, metrics};
+use crate::{InteractionButton, UiInteraction, colors, localization::EditorLocale, metrics};
 
 mod dock_input;
 pub mod icons;
@@ -52,15 +51,38 @@ pub fn disclosure_text(expanded: bool) -> &'static str {
     if expanded { "▼" } else { "▶" }
 }
 
-pub fn channel_caption(path: &str) -> String {
-    let name = match path {
-        "translation" => "位置",
-        "rotation" => "旋转",
-        "scale" => "缩放",
-        "weights" => "形态键",
-        _ => path,
+/// 轨道、当前通道与插键提示从同一条属性路径取名，文档只传目标和实际通道。
+pub fn channel_caption(path: &str, locale: EditorLocale) -> &str {
+    locale.text(match path {
+        "translation" => "animation.channel.position",
+        "rotation" => "animation.channel.rotation",
+        "scale" => "animation.channel.scale",
+        "weights" => "label.morph-target",
+        "baseColorFactor" => "animation.channel.color",
+        "roughnessFactor" => "animation.channel.roughness",
+        _ => return path,
+    })
+}
+
+pub fn active_channel_labels<'a>(
+    target: &str, paths: impl IntoIterator<Item = &'a str>, locale: EditorLocale,
+) -> Option<(String, String)> {
+    let mut paths = paths.into_iter().peekable();
+    let first = paths.next()?;
+    let mut channels = channel_caption(first, locale).to_owned();
+    let insert = if paths.peek().is_some() {
+        for path in paths {
+            channels.push_str(if locale == EditorLocale::Chinese { "、" } else { ", " });
+            channels.push_str(channel_caption(path, locale));
+        }
+        locale.text("label.insert-keyframe").into()
+    } else {
+        // 形态键轨道插入的是权重关键帧，不能让按钮看起来像新建形态键。
+        let value = if first == "weights" { locale.text("label.morph-weight") } else { &channels };
+        locale.format("animation.channel.insert", &[("channel", value.into())])
     };
-    name.to_owned()
+    // 固定宽度的底栏优先显示将要写入的通道，长对象名不能盖住插键的实际目标。
+    Some((format!("{channels} / {target}"), insert))
 }
 
 pub fn control_node(icon: bool) -> Node {
@@ -82,23 +104,7 @@ pub fn control_background(enabled: bool, interaction: UiInteraction, selected: b
     }
 }
 
-/// 数值框复用 SDK 的拖动、精确输入和提交协议，只替换时间轴配色。
-pub fn spawn_frame_scrub_field<M: Component>(
-    parent: &mut ChildSpawnerCommands, marker: M, font: Handle<Font>, options: NumericScrubFieldOptions,
-) -> Entity {
-    feathrise_ui_widgets::spawn_numeric_scrub_field_with_palette(parent, marker, font, options,
-        NumericScrubFieldPalette {
-            input: NumericInputPalette {
-                normal_bg: CONTROL_BG, normal_border: GRID, hovered_bg: SELECTED,
-                active_bg: CONTROL_BG, active_border: ACCENT,
-                disabled_bg: DISABLED_BG, disabled_border: GRID,
-            },
-            fill: SELECTED, label: MUTED, value: TEXT, unit: MUTED,
-            shadow: TextShadow { offset: Vec2::ZERO, color: Color::NONE },
-        })
-}
-
-// 场景和模型各自附加宿主标记，公共标记同时让布局和验收定位同一结构。
+// 动画及演出使用同一停靠布局。公共标记供输入系统与验收定位。
 #[derive(Component, Clone, Copy, Default)]
 pub struct Dock;
 #[derive(Component, Clone, Copy, Default)]

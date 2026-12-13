@@ -10,10 +10,10 @@ use std::any::TypeId;
 pub use crate::{
     components::{
         AnimationAction, AnimationButton,
-        AnimationNumericField, AnimationNumericInput, AnimationPanel, AnimationPoseToolbar,
+        AnimationNumericField, AnimationNumericInput, AnimationPanel,
     },
     editing::copy,
-    scene::{panel, pose_toolbar},
+    scene::panel,
 };
 
 pub fn install_controls(app: &mut App) {
@@ -48,17 +48,17 @@ pub fn spawn_timeline_track(app: &mut App, row: Option<usize>, cursor: Vec2) -> 
     let window = world.query_filtered::<Entity, With<PrimaryWindow>>().iter(world).next()
         .unwrap_or_else(|| world.spawn((Window { focused: true, ..default() }, PrimaryWindow)).id());
     let camera = world.spawn((Camera::default(), RenderTarget::Window(WindowRef::Entity(window)))).id();
-    let root = world.spawn((Host::Glb, PanelState::default(), TimelineViewRoot, Node::default(),
+    let root = world.spawn((Host::Animation, PanelState::default(), TimelineViewRoot, Node::default(),
         UiTargetCamera(camera), InheritedVisibility::VISIBLE, RelativeCursorPosition { cursor_over: true, normalized: Some(cursor) })).id();
     world.spawn((
-        Host::Glb, Channels, TimelineViewInput::default(),
+        Host::Animation, Channels, TimelineViewInput::default(),
         ChildOf(root), InheritedVisibility::VISIBLE,
         // 夹具的可见行数与公共时间轴的真实行高保持一致，避免旧布局掩盖翻页和命中行为。
         ComputedNode { size: Vec2::new(400.0, (row.unwrap_or(0) + 1).max(2) as f32 * ROW_HEIGHT), inverse_scale_factor: 1.0, ..default() },
         RelativeCursorPosition { cursor_over: false, normalized: Some(Vec2::ZERO) },
     ));
     let lane = world.spawn((
-        Host::Glb, Lane(row), TimelineLane, Node::default(), ChildOf(root), InheritedVisibility::VISIBLE,
+        Host::Animation, Lane(row), TimelineLane, Node::default(), ChildOf(root), InheritedVisibility::VISIBLE,
         UiGlobalTransform::from_xy(200.0, ROW_HEIGHT * 0.5),
         ComputedNode { size: Vec2::new(400.0, ROW_HEIGHT), inverse_scale_factor: 1.0, ..default() },
         RelativeCursorPosition { cursor_over: true, normalized: Some(cursor) },
@@ -102,7 +102,7 @@ pub fn set_track_hover(app: &mut App, lane: Entity, inside: bool) {
 }
 
 pub fn action_button(world: &mut World, root: Entity, action: feathrise_editor_ui::animation_timeline::panel::Action) -> Entity {
-    world.spawn((Host::Glb, feathrise_editor_ui::animation_timeline::panel::Button(action), ChildOf(root),
+    world.spawn((Host::Animation, feathrise_editor_ui::animation_timeline::panel::Button(action), ChildOf(root),
         Node::default(), Visibility::Inherited, UiInteraction::None, BackgroundColor::default(),
         feathrise_editor_ui::EditorButtonClick::default())).id()
 }

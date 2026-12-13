@@ -128,12 +128,13 @@ pub(crate) fn draw_scene_editor_brush(
     mouse: Res<ButtonInput<MouseButton>>,
     keyboard: Res<ButtonInput<KeyCode>>,
     ground_surface: TerrainObjectClipmapGround,
+    document: super::context::ActiveDocument,
     mut frame: ResMut<super::tool_preview::AuthorToolFrame>,
 ) {
     if let Some(clipmap) = clipmap.as_mut() {
         clipmap.brush = None;
     } // 每帧先撤销旧命中，关闭或缺页不会留下旧圈。
-    if !scene_editor_brush_follows_cursor(&editor, spatial.as_deref()) {
+    if !super::context::scene_document(document) || !scene_editor_brush_follows_cursor(&editor, spatial.as_deref()) {
         return;
     }
     if !blocks.scene_editor_custom_cursor_visible || gate.system_cursor_required {

@@ -19,7 +19,7 @@ use crate::resources::{SceneEditorState, TerrainShadingSession}; // 切换场景
 use super::scene::FONT_PATH; // 保持工具栏中文字体一致。
 use super::sidebars::{SceneConfigPage, SceneEditorSidebarState, ScenePreviewSource};
 use super::terrain_objects::PanelWorkspaceGate;
-use crate::viewport::shading::AssetPreviewShadingState;
+use crate::viewport::shading::ModelSurfaceDisplay;
 use super::{asset_preview::{AssetPreviewState, AssetPreviewWorkspace, types::{AssetPreviewContent, AssetPreviewPhase}},
     vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}};
 
@@ -241,7 +241,7 @@ pub(crate) fn handle_terrain_shading_buttons(
     buttons: Query<(&EditorButtonClick, &TerrainShadingButton), Changed<EditorButtonClick>>, // 两个静态按钮保持独立输入身份。
     gate: PanelWorkspaceGate, // 数值拖动或模态独占输入时不可切换。
     host: PreviewHost,
-    mut asset: Option<ResMut<AssetPreviewShadingState>>,
+    mut asset: Option<ResMut<ModelSurfaceDisplay>>,
     sidebar: Res<SceneEditorSidebarState>,                 // 属性隐藏时不能消费旧按钮交互。
     mut session: ResMut<TerrainShadingSession>,          // 本进程按场景保留调试选择，不写作者文件。
     mut preview: ResMut<TerrainShadingPreview>,          // 只在模式真实改变时写材质同步资源。
@@ -251,7 +251,7 @@ pub(crate) fn handle_terrain_shading_buttons(
     }
     for (interaction, button) in &buttons {
         if host.glb().is_some() {
-            if interaction.is_clicked() && let Some(asset) = asset.as_deref_mut() { asset.0.flat = button.0; }
+            if interaction.is_clicked() && let Some(asset) = asset.as_deref_mut() { asset.flat = button.0; }
             continue;
         }
         if interaction.is_clicked() && preview.flat != button.0 {
@@ -272,7 +272,7 @@ pub(crate) fn handle_terrain_grid_button(
     buttons: Query<&EditorButtonClick, (With<TerrainGridButton>, Changed<EditorButtonClick>)>, // 固定一个独立切换按钮。
     gate: PanelWorkspaceGate, // 数值拖动或模态独占输入时不可切换。
     host: PreviewHost,
-    mut asset: Option<ResMut<AssetPreviewShadingState>>,
+    mut asset: Option<ResMut<ModelSurfaceDisplay>>,
     sidebar: Res<SceneEditorSidebarState>,                 // 属性卡片隐藏时不能消费旧按钮交互。
     mut session: ResMut<TerrainShadingSession>, // 本进程按场景记录开启集合，不写持久化数据。
     mut preview: ResMut<TerrainGridPreview>,    // 正式场景与作者预览共享唯一显示状态。
@@ -287,7 +287,7 @@ pub(crate) fn handle_terrain_grid_button(
             continue; // 等待明确按下边界。
         } // 完成按下判定。
         if host.glb().is_some() {
-            if let Some(asset) = asset.as_deref_mut() { asset.0.triangles = !asset.0.triangles; }
+            if let Some(asset) = asset.as_deref_mut() { asset.triangles = !asset.triangles; }
             continue;
         }
         let scene_id = session.scene_id.as_ref().unwrap().clone(); // 冻结本次点击对应的当前场景身份。
@@ -342,11 +342,11 @@ pub(crate) fn sync_terrain_shading_session(
 /// 两个按钮随模式原位高亮，不改变同一工具栏的视图/笔刷状态。
 pub(crate) fn sync_terrain_shading_button_styles(
     host: PreviewHost,
-    asset: Option<Res<AssetPreviewShadingState>>,
+    asset: Option<Res<ModelSurfaceDisplay>>,
     preview: Res<TerrainShadingPreview>, // 显示真实地表材质所用模式。
     mut buttons: Query<(&UiInteraction, &TerrainShadingButton, &mut BackgroundColor)>, // 固定两个按钮，成本不随场景规模增长。
 ) {
-    let flat = if host.glb().is_some() { asset.is_some_and(|asset| asset.0.flat) } else { preview.flat };
+    let flat = if host.glb().is_some() { asset.is_some_and(|asset| asset.flat) } else { preview.flat };
     for (interaction, button, mut background) in &mut buttons {
         let color = if flat == button.0 {
             colors::SELECT_BG // 当前模式用既有编辑器选中态。
@@ -366,11 +366,11 @@ pub(crate) fn sync_terrain_shading_button_styles(
 /// 独立网格按钮按开关原位高亮，可与任一着色按钮同时显示铜金选中态。
 pub(crate) fn sync_terrain_grid_button_style(
     host: PreviewHost,
-    asset: Option<Res<AssetPreviewShadingState>>,
+    asset: Option<Res<ModelSurfaceDisplay>>,
     preview: Res<TerrainGridPreview>, // 读取正式场景当前实际网格开关。
     mut buttons: Query<(&UiInteraction, &mut BackgroundColor), With<TerrainGridButton>>, // 固定一个按钮，成本恒定。
 ) {
-    let visible = if host.glb().is_some() { asset.is_some_and(|asset| asset.0.triangles) } else { preview.visible };
+    let visible = if host.glb().is_some() { asset.is_some_and(|asset| asset.triangles) } else { preview.visible };
     for (interaction, mut background) in &mut buttons {
         // Presentation只遍历静态单按钮。
         let color = if visible {
@@ -410,7 +410,7 @@ mod tests {
         app.insert_resource(SceneEditorState { open: true, selected_scene_id: Some(map.clone()), ..default() })
             .insert_resource(TerrainShadingSession { scene_id: Some(map), ..default() })
             .init_resource::<SceneEditorSidebarState>()
-            .init_resource::<AssetPreviewShadingState>()
+            .init_resource::<ModelSurfaceDisplay>()
             .init_resource::<TerrainShadingPreview>()
             .init_resource::<TerrainGridPreview>()
             .init_resource::<feathrise_editor_core::EditorSettings>()
@@ -418,8 +418,8 @@ mod tests {
                 workspace.active_tab = PresetWorkspaceTab::AssetPreview; workspace })
             .insert_resource(AssetPreviewWorkspace {
                 expanded: Some(ExpandedAssetPreview { id: 1, path: "model.glb".into(),
-                    return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
-                    framed: true, target: default(), audio_position: 0.0, restore_cursor: 0 }), ..default()
+                    return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+                    framed: true, target: default(), audio_position: 0.0 }), ..default()
             })
             .insert_resource(AssetPreviewState { selected_path: Some("model.glb".into()), render_visible: true,
                 content: AssetPreviewContent::Model { handle: default(), root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Ready }, ..default() })
@@ -432,8 +432,8 @@ mod tests {
         let collision = app.world_mut().spawn((TerrainCollisionButton, EditorButtonClick::triggered(), UiInteraction::None, BackgroundColor::default())).id();
         let hint = app.world_mut().spawn((ScenePreviewHint, LocalizedText::new("label.shaded-wireframe-editable-mesh-collision-physics-geometry"))).id();
         app.update();
-        assert!(app.world().resource::<AssetPreviewShadingState>().0.flat);
-        assert!(app.world().resource::<AssetPreviewShadingState>().0.triangles);
+        assert!(app.world().resource::<ModelSurfaceDisplay>().flat);
+        assert!(app.world().resource::<ModelSurfaceDisplay>().triangles);
         assert_eq!(app.world().get::<BackgroundColor>(flat).unwrap().0, colors::SELECT_BG);
         assert_eq!(app.world().get::<BackgroundColor>(triangles).unwrap().0, colors::SELECT_BG);
         assert!(app.world().get::<bevy::ui::InteractionDisabled>(collision).is_some());
@@ -446,8 +446,8 @@ mod tests {
         app.world_mut().entity_mut(triangles).insert(EditorButtonClick::triggered());
         app.world_mut().entity_mut(collision).insert(EditorButtonClick::triggered());
         app.update();
-        assert!(app.world().resource::<AssetPreviewShadingState>().0.flat);
-        assert!(app.world().resource::<AssetPreviewShadingState>().0.triangles);
+        assert!(app.world().resource::<ModelSurfaceDisplay>().flat);
+        assert!(app.world().resource::<ModelSurfaceDisplay>().triangles);
         assert!(app.world().get::<bevy::ui::InteractionDisabled>(flat).is_some());
         assert!(!app.world().resource::<TerrainShadingPreview>().flat);
         assert!(!app.world().resource::<TerrainGridPreview>().visible);
@@ -464,8 +464,8 @@ mod tests {
         assert!(app.world().resource::<feathrise_editor_core::EditorSettings>().scene.show_physics_debug);
         assert!(app.world().get::<bevy::ui::InteractionDisabled>(collision).is_none());
         assert_eq!(app.world().get::<LocalizedText>(hint).unwrap().render(feathrise_editor_ui::localization::EditorLocale::English), "Shaded/Wireframe: editable mesh. Collision: physics geometry.");
-        assert!(app.world().resource::<AssetPreviewShadingState>().0.flat);
-        assert!(app.world().resource::<AssetPreviewShadingState>().0.triangles);
+        assert!(app.world().resource::<ModelSurfaceDisplay>().flat);
+        assert!(app.world().resource::<ModelSurfaceDisplay>().triangles);
     }
 
     #[test]

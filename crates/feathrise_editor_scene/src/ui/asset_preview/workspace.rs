@@ -59,7 +59,6 @@ impl FileMediaReaders<'_> {
                 entry.audio_position = position;
             }
             entry.path = next;
-            entry.restore_cursor = 0;
         };
         let current = media.expanded.as_ref().and_then(|entry| follow(&entry.path));
         let mut parked_changed = false;
@@ -110,7 +109,6 @@ impl FileMediaReaders<'_> {
 fn remember_view(entry: &mut ExpandedAssetPreview, state: &AssetPreviewState, navigation: &AssetPreviewNavigation) {
     entry.remember(navigation);
     entry.target = state.model.as_ref().map_or(default(), |model| model.target);
-    entry.restore_cursor = 0;
 }
 
 pub(crate) fn center_host() -> impl Scene {
@@ -383,14 +381,12 @@ pub(super) fn expand(
                 return_tab,
                 view: if current { navigation.view } else { default() },
                 image: if current { navigation.image } else { default() },
-                snapping: if current { navigation.snapping } else { default() },
                 framed: current && navigation.framed,
                 target: if current {
                     state.model.as_ref().map_or(default(), |model| model.target)
                 } else {
                     default()
                 },
-                restore_cursor: 0,
                 audio_position: 0.0, // 新音频不继承上一文件进度，已有标签从轻量会话恢复。
             }
         }));

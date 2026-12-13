@@ -198,8 +198,8 @@ fn app_with_real_root(fixture: &Fixture) -> (App, Arc<AnimationDocument>, MeshCa
         content: AssetPreviewContent::Model { handle: scene, root, phase: AssetPreviewPhase::Loading },
         model: Some(AssetPreviewModelSession::new(1, gltf)), ..default() };
     let workspace = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 1, path: "fixture.glb".into(),
-        return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
-        framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 }), central_active: true, ..default() };
+        return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+        framed: false, target: default(), audio_position: 0.0 }), central_active: true, ..default() };
     app.insert_resource(AnimationHost { asset_root: fixture.folder.clone(),
         project_identity: Some(AnimationProjectIdentity { asset_root: fixture.folder.clone(), context: Some(1) }),
         open: true, selected_asset: Some("fixture.glb".into()), sidebar_assets_visible: true,

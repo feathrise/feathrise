@@ -93,7 +93,8 @@ pub(super) fn install(app: &mut App) {
             systems::sync_sidebar.before(crate::ui::sidebars::sync_editor_sidebar_presentation)
                 .in_set(SceneEditorSystemSet::Presentation))
         .add_systems(Update,
-            (panel::present, input::present_overlay,
+            (panel::present.in_set(panel::WeightToolBinding).after(systems::sync_sidebar)
+                .after(feathrise_editor_animation_model::assembly::AnimationSystems::Presentation), input::present_overlay,
                 fields::sync.run_if(resource_exists::<Messages<feathrise_editor_ui::NumericInputSetValue>>))
                 .in_set(SceneEditorSystemSet::Presentation))
         .add_systems(PostUpdate, preview::update)

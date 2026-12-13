@@ -132,7 +132,9 @@ pub(in crate::viewport) fn read(app: &mut App, target: Handle<Image>) -> Vec<u8>
     }
 }
 pub(in crate::viewport) fn save(bytes: Vec<u8>, size: (u32, u32), name: &str) {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/validation");
+    // 按本次测试进程隔离视口快照，保留先前运行的截图供对照。
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/validation").join(format!("viewport-{}", std::process::id()));
     std::fs::create_dir_all(&path).unwrap();
     image::RgbaImage::from_raw(size.0, size.1, bytes)
         .unwrap()
@@ -320,6 +322,7 @@ fn shading_modes_and_axis_use_real_release_clicks_and_keep_game_camera_material_
     });
     app.world_mut().spawn((
         SceneEditorViewport,
+        crate::viewport::components::DocumentCanvas,
         crate::viewport::components::ViewportCanvas(crate::viewport::components::ViewportHost::Scene),
         Node {
             width: percent(100),

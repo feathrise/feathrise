@@ -6,7 +6,6 @@ use feathrise_editor_glb_model::rigging::Landmarks;
 use feathrise_editor_ui::localization::EditorLocale;
 
 use super::{
-    super::AssetPreviewNavigation,
     context::Context,
     resources::RiggingState,
     types::*,
@@ -52,7 +51,7 @@ pub(super) fn input(
     mut state: ResMut<RiggingState>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
-    navigation: Res<AssetPreviewNavigation>,
+    settings: Option<Res<feathrise_editor_core::EditorSettings>>,
     pointer: ViewportPointer,
 ) {
     if state.mouse_owned {
@@ -191,7 +190,7 @@ pub(super) fn input(
         let control = keys.as_ref().is_some_and(|keys| {
             keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
         });
-        let snap = navigation.snapping().translation_snap(
+        let snap = feathrise_editor_core::EditorSettings::snapping(settings.as_deref()).translation_snap(
             control,
             [before.dot(horizontal), before.dot(vertical), 0.0],
         );

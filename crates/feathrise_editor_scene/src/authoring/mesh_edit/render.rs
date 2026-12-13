@@ -4,21 +4,19 @@ use super::{
     geometry::{WorldMesh, selection_center},
     resources::MeshEditState,
     selection::MeshSelection,
-    types::{EditTarget, MeshElementKind},
+    types::MeshElementKind,
 };
 use crate::{
-    components::SceneEditorViewport,
-    resources::{SceneEditorState, SceneEditorViewportState},
+    resources::SceneEditorState,
     viewport::{
-        SceneEditorBrushGizmos,
         components::ViewportHost,
         context::ViewportPointer,
-        placement_move::{MoveCamera, draw_element_transform},
+        placement_move::draw_element_transform,
         selection_outline::selection_color,
-        tool_preview::{AuthorToolFrame, foreground::Foreground},
+        tool_preview::{AuthorToolFrame, AuthorToolGizmos, foreground::Foreground},
     },
 };
-use bevy::{prelude::*, ui::RelativeCursorPosition};
+use bevy::prelude::*;
 use feathrise_editor_core::EditorSettings;
 
 /// 拓扑预览使用候选编号，细分可直接显示按当前点／边／面模式映射后的新选择。
@@ -44,23 +42,19 @@ pub(super) fn draw_elements(
     state: Res<MeshEditState>,
     editor: Res<SceneEditorState>,
     settings: Option<Res<EditorSettings>>,
-    viewport: Option<Res<SceneEditorViewportState>>,
-    nodes: Query<(&ComputedNode, Option<&RelativeCursorPosition>), With<SceneEditorViewport>>,
     pointer: ViewportPointer,
     preview: Option<Res<crate::ui::asset_preview::AssetPreviewState>>,
     morph: Option<Res<crate::ui::asset_preview::morph_author::Tool>>,
     scene_projection: Option<Res<crate::ui::scene_source_glb::SceneProjection>>,
-    mut gizmos: Gizmos<SceneEditorBrushGizmos>,
-    mut asset_gizmos: Gizmos<crate::ui::asset_preview::gltf_tree::MeshSelectionGizmos>,
+    mut gizmos: Gizmos<AuthorToolGizmos>,
     mut tools: ResMut<AuthorToolFrame>,
     mut foreground: ResMut<Foreground>,
 ) {
     if !editor.open || editor.close_requested || editor.scene_transition_in_progress {
         return;
     }
-    if state.target.is_none() {
-        return;
-    }
+    let Some(host) = state.viewport_host() else { return; };
+    if pointer.document_host() != Some(host) { return; }
     let mesh = state
         .movement
         .as_ref()
@@ -78,9 +72,7 @@ pub(super) fn draw_elements(
         return;
     };
     let vertices = &mesh.vertices;
-    let asset = matches!(state.target.as_ref(), Some(EditTarget::Native(target))
-        if matches!(&target.origin, super::native_source::NativeOrigin::Asset { .. }));
-    if asset && let Some(candidate) = state.native_surface_candidate() {
+    if host == ViewportHost::Asset && let Some(candidate) = state.native_surface_candidate() {
         // 已算出的点线面不能先于对应表面显示，避免快速拖动期间标记落在旧几何上。
         let shown = preview.as_deref().is_some_and(|preview|
             preview.displayed_gesture_matches(&candidate.document, candidate.node,
@@ -98,16 +90,9 @@ pub(super) fn draw_elements(
                     | feathrise_editor_animation_model::media::ModelGestureStatus::Unchanged));
         if !displayed { return; }
     }
-    let (camera, cursor, depth_bias) = if asset {
-        let Some(frame) = pointer.current_frame(ViewportHost::Asset) else { return; };
-        foreground.set_host(ViewportHost::Asset);
-        tools.set_host(ViewportHost::Asset);
-        (frame.camera, frame.cursor, asset_gizmos.config.depth_bias)
-    } else {
-        let Ok((node, relative)) = nodes.single() else { return; };
-        let Some(camera) = viewport.as_deref().and_then(|viewport| MoveCamera::new(&editor, viewport, node.inverse_scale_factor())) else { return; };
-        (camera, relative.and_then(|cursor| cursor.normalized), gizmos.config.depth_bias)
-    };
+    // 点、边、面和手柄读取同一帧视图。宿主只决定渲染层，不改变线宽、颜色或深度偏移。
+    let Some(frame) = pointer.current_frame(host) else { return; };
+    let (camera, cursor, depth_bias) = (frame.camera, frame.cursor, gizmos.config.depth_bias);
     let dim = Color::srgb(0.20, 0.24, 0.29);
     let selected = Color::from(selection_color(settings.as_deref()));
     let hovered = Color::srgb(1.0, 0.81, 0.36);
@@ -136,12 +121,11 @@ pub(super) fn draw_elements(
             };
         if chosen && let Some(delta) = morph_offset {
             for point in [vertices[a], vertices[b]] {
-                asset_gizmos.line(point, point + delta, selected);
+                gizmos.line(point, point + delta, selected);
             }
-            asset_gizmos.line(vertices[a] + delta, vertices[b] + delta, Color::WHITE);
+            gizmos.line(vertices[a] + delta, vertices[b] + delta, Color::WHITE);
         }
-        if asset { asset_gizmos.line(vertices[a], vertices[b], color); }
-        else { gizmos.line(vertices[a], vertices[b], color); }
+        gizmos.line(vertices[a], vertices[b], color);
     }
     if kind == MeshElementKind::Vertex {
         let mut canvas = foreground.canvas(camera.size * camera.inverse_scale);
@@ -152,7 +136,7 @@ pub(super) fn draw_elements(
             }
             let chosen = selected_elements.contains(index);
             if chosen && let Some(delta) = morph_offset {
-                asset_gizmos.line(point, point + delta, Color::WHITE);
+                gizmos.line(point, point + delta, Color::WHITE);
             }
             let hover = element_hover == Some(index);
             // 固定像素圆点不随缩放变细；深色圆心与浅色描边在网格和明暗底色上都可辨认。
@@ -167,25 +151,7 @@ pub(super) fn draw_elements(
             canvas.point_marker(camera, point, radius, color, rim, depth_bias);
         }
     }
-    if let Some(selection) = &state.box_selection {
-        if let (Some(start), Some(end)) = (selection.start, selection.current) {
-            let corners = [
-                start,
-                Vec2::new(end.x, start.y),
-                end,
-                Vec2::new(start.x, end.y),
-            ];
-            // 位于相机近面前方的小平面，不让框线被正在选择的实体遮住。
-            let points = corners.map(|corner| camera.ray(corner).map(|ray| ray.get_point(0.01)));
-            for side in 0..4 {
-                if let (Some(a), Some(b)) = (points[side], points[(side + 1) % 4]) {
-                    if asset { asset_gizmos.line(a, b, hovered); }
-                    else { gizmos.line(a, b, hovered); }
-                }
-            }
-        }
-        return;
-    }
+    if state.boxing() { return; } // 对象和点边面的框选区域均由文档画布绘制。
     if state.movement.as_ref().is_some_and(|movement| movement.topology.is_some())
         || !state.tool.transforms_placement()
     {

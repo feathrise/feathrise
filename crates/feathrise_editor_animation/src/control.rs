@@ -1,6 +1,7 @@
-//! GLB 作者命令、姿势及数值提交；曲线写入沿用同一份会话历史。
+//! 同一面板先校验控件绑定与输入，再把操作交给当前动画文档。
 
 use feathrise_editor_animation_model::{
+    assembly::{ClipFrameField, SceneClipCommand, SceneTimelineHost},
     host::AnimationHost,
     media::{AssetPreviewWorkspace, AssetPreviewState},
     request::GlbTreeSelection,
@@ -10,6 +11,29 @@ use bevy::prelude::*;
 use feathrise_editor_ui::{
     EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitted, NumericValue,
 };
+
+/// 按钮使能和点击共用同一条命令映射。没有对应能力的轨道不回退到后台模型。
+pub(super) fn scene_command(scene: &SceneTimelineHost, action: AnimationAction) -> Option<SceneClipCommand> {
+    use AnimationAction::*;
+    use SceneClipCommand as Cmd;
+    if !scene.editable { return None; }
+    let view = &scene.view;
+    Some(match action {
+        CloseTimeline => Cmd::Close,
+        CreateClip if scene.can_create && !scene.can_reset => Cmd::Create,
+        _ if scene.identity.is_none() => return None,
+        ToggleEditing if !scene.can_reset => Cmd::ToggleEditing,
+        PreviousClip | NextClip if !scene.can_reset => Cmd::Select(action.adjacent_clip(view.clip_index, view.clip_count)?),
+        PreviousBone | NextBone if !scene.can_reset && scene.can_step[usize::from(action == NextBone)] =>
+            Cmd::StepNode(action == NextBone),
+        _ if !view.editable => return None,
+        ToggleAutoKey => Cmd::ToggleAutoKey,
+        InsertPose if scene.can_insert => Cmd::InsertPose,
+        CycleInterpolation if scene.can_interpolate && !scene.can_reset => Cmd::CycleInterpolation,
+        ResetPose if scene.can_reset => Cmd::ResetPose,
+        _ => return None,
+    })
+}
 
 pub(super) fn input(
     context: AnimationContext,
@@ -21,13 +45,16 @@ pub(super) fn input(
     mut state: ResMut<AnimationEditorState>,
     mut selection: Option<ResMut<GlbTreeSelection>>,
     buttons: Query<(&AnimationButton, &EditorButtonClick, Option<&MorphTrackTarget>), Changed<EditorButtonClick>>,
-    fields: Query<&AnimationNumericInput>,
+    fields: Query<&AnimationNumericInput, Without<feathrise_editor_ui::NumericInputDisabled>>,
+    scene: Option<ResMut<SceneTimelineHost>>,
+    management: Option<Res<super::clip_management::ClipManagement>>,
 ) {
     let host = &context.host;
     state.sync_animation_scope(host.tab, host.open && !host.closing && !host.switching_scene, host.weights_own_viewport);
     state.mouse_owned = false;
     state.wheel_owned = false;
-    let view_available = context.view_available(&preview, &media)
+    let mut scene = scene.filter(|s| s.open);
+    let view_available = scene.is_none() && context.view_available(&preview, &media)
         && state.visible
         && !state.weight_rest_active()
         && context.source_matches(&state, &preview, &media, documents.asset_root());
@@ -44,41 +71,62 @@ pub(super) fn input(
     }
     // 消息始终消费。模态、切源或后台任务期间的旧数字提交不得在恢复后重放。
     for event in commits.read() {
-        if !available
-            || state.busy()
-            || !state.editable()
-            || event.outcome != NumericInputCommitOutcome::Accepted
-            || !event.changed
-        {
+        if event.outcome != NumericInputCommitOutcome::Accepted || !event.changed && !event.edited { continue; }
+        let Ok(field) = fields.get(event.entity) else { continue; };
+        let NumericValue::F32(value) = event.value else { continue; };
+        if !value.is_finite() { continue; }
+        if let Some(scene) = scene.as_deref_mut() {
+            // 松开数字拖动时，鼠标保护只拦重复点击，必须接收本次已确认的数值。
+            if !scene.editable || field.binding != field.field.scene_binding(scene) { continue; }
+            scene.command = Some(match field.field {
+                AnimationNumericField::Range(ClipFrameField::Frame) if !scene.can_reset =>
+                    SceneClipCommand::Frame(ClipFrameField::Frame, value),
+                _ if !scene.view.editable => continue,
+                AnimationNumericField::Range(range) if !scene.can_reset => SceneClipCommand::Frame(range, value),
+                AnimationNumericField::Frame if scene.view.key_time.is_some() && !scene.can_reset =>
+                    SceneClipCommand::SetKeyFrame(value),
+                AnimationNumericField::Value(axis) if axis < scene.view.key_values.len() =>
+                    SceneClipCommand::SetValue(axis, value),
+                _ => continue,
+            });
             continue;
         }
-        let Ok(field) = fields.get(event.entity) else {
-            continue;
-        };
-        if field.binding != state.revision {
+        if !available || state.busy() || field.binding != state.revision { continue; }
+        if let AnimationNumericField::Range(range) = field.field {
+            let Some(session) = state.current().filter(|s| s.pose.is_none()) else { continue; };
+            let Some(clip) = session.document.clips.get(session.clip) else { continue; };
+            let time = (f64::from(value).round() / f64::from(state.fps)) as f32;
+            let duration = session.metadata.durations[session.clip];
+            match range {
+                ClipFrameField::Frame => {
+                    state.playing = false;
+                    state.seek(time.clamp(0., duration));
+                }
+                ClipFrameField::EndFrame if state.editable() && event.changed => {
+                    let id = clip.source_index;
+                    state.playing = false;
+                    state.pending = Some(PendingAction::Command(super::editing::Command::SetClipEnd { id, duration: time }));
+                }
+                _ => {}
+            }
             continue;
         }
-        let NumericValue::F32(value) = event.value else {
-            continue;
-        };
-        if !value.is_finite() {
-            continue;
-        }
+        if !state.editable() || !event.changed { continue; }
         // 有临时姿势时沿用整组提交，以保留先前手动修改的其他分量。
         if let AnimationNumericField::Value(axis) = field.field
             && (!state.auto_key || state.current().is_some_and(|session| session.pose.is_some()))
         {
-            if let Some(s) = state.current_mut()
+            if let Some(s) = state.current()
                 && let Some(channel) = s.channel.and_then(|i| s.document.clips[s.clip].channels.get(i))
                 && let Some(property) = PoseProperty::from_path(&channel.path)
-                && s.document.can_animate_node(channel.node)
             {
                 let node = channel.node;
-                let mut pose = s
+                let before = s
                     .pose
                     .as_ref()
                     .and_then(|draft| draft.get(node))
                     .map_or_else(|| super::pose::local_at(s, node), |pose| pose.transform);
+                let mut pose = before;
                 match property {
                     PoseProperty::Translation if axis < 3 => pose.translation[axis] = value,
                     PoseProperty::Scale if axis < 3 => pose.scale[axis] = value,
@@ -90,12 +138,7 @@ pub(super) fn input(
                     }
                     _ => continue,
                 }
-                s.set_pose(node, pose, property);
-                state.playing = false;
-                state.changed();
-                if state.auto_key {
-                    action(&mut state, AnimationAction::InsertPose);
-                }
+                state.edit_pose(node, before, pose);
             }
             continue;
         }
@@ -104,6 +147,16 @@ pub(super) fn input(
             state.playing = false;
             state.pending = Some(PendingAction::Edit(edit));
         }
+    }
+    if let Some(mut scene) = scene {
+        // 失焦的数字先交给仍绑定的目标，不能被同帧的按钮覆盖。
+        if scene.command.is_none() && !context.guard.blocked() {
+            scene.command = buttons.iter().find_map(|(button, click, _)| {
+                if button.binding != scene.button_binding() || !click.is_clicked() { return None; }
+                scene_command(&scene, button.action)
+            });
+        }
+        return;
     }
     if !available {
         state.mouse_owned = state.drag.take().is_some() || state.timeline_held;
@@ -136,9 +189,15 @@ pub(super) fn input(
     for (button, click, target) in &buttons {
         if !available && button.action != AnimationAction::CloseTimeline { continue; }
         if click.is_clicked() && button.binding == state.revision {
-            if matches!(
-                button.action, AnimationAction::CreateClip | AnimationAction::ToggleEditing
-            ) && (host.weights_own_viewport || !host.sidebar_assets_visible || host.selected_asset != preview.selected_path) {
+            // 动作管理的目标已按时间轴文档复验，只有来自文件属性的命令跟随右栏选择。
+            let from_timeline = match button.action {
+                AnimationAction::ToggleEditing => media.active(host.tab) && state.timeline_shown(),
+                AnimationAction::CreateClip => !state.in_place_rig_preview()
+                    && management.as_ref().is_some_and(|menu| menu.open()),
+                _ => false,
+            };
+            if matches!(button.action, AnimationAction::CreateClip | AnimationAction::ToggleEditing)
+                && (host.weights_own_viewport || !from_timeline && (!host.sidebar_assets_visible || host.selected_asset != preview.selected_path)) {
                 // 只接受当前 GLB 自己的属性按钮，丢弃切换属性来源后的旧释放。
                 continue;
             }
@@ -272,6 +331,7 @@ fn numeric_edit(
         _ => None,
     };
     let before = match field {
+        AnimationNumericField::Range(_) => return None,
         AnimationNumericField::Frame => Some(channel.keys.get(session.key?)?.clone()),
         AnimationNumericField::Value(_) | AnimationNumericField::MorphWeight => key_at(channel, session.position).cloned(),
     };
@@ -282,6 +342,7 @@ fn numeric_edit(
         out_tangent: Vec::new(),
     });
     match field {
+        AnimationNumericField::Range(_) => return None,
         AnimationNumericField::Frame => after.time = value.max(0.0) / state.fps as f32,
         AnimationNumericField::Value(index) if channel.path == "rotation" => {
             let rotation = Quat::from_array(after.value.as_slice().try_into().ok()?).normalize();
@@ -346,9 +407,6 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
     {
         return;
     }
-    let duration = state.current().map_or(0.0, |s| {
-        s.metadata.durations.get(s.clip).copied().unwrap_or(0.0)
-    });
     match action {
         CreateMorphTrack => {} // 需要被冻结的场景树选区，由 input 核对后提交。
         PreviousMorphTarget | NextMorphTarget => {
@@ -414,27 +472,14 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             }
             state.changed();
         }
-        ToggleAutoKey => {
-            state.auto_key = !state.auto_key;
-            state.changed();
-        }
+        ToggleAutoKey => state.toggle_auto_key(),
         ResetPose => {
             if let Some(s) = state.current_mut() {
                 s.pose = None;
             }
             state.changed();
         }
-        InsertPose => {
-            if let Some(s) = state.current() {
-                use super::editing::Command;
-                let command = if let Some(draft) = &s.pose {
-                    Command::Pose { clip: s.clip, time: s.position, draft: draft.clone() }
-                } else if let Some(node) = s.selected_node {
-                    Command::CapturePose { clip: s.clip, time: s.position, node }
-                } else { return; };
-                state.pending = Some(PendingAction::Command(command));
-            }
-        }
+        InsertPose => state.insert_pose(),
         UnbindModel => {
             if state.in_place_rig_preview() {
                 if state.current().is_some_and(|session| session.pose.is_some()) {
@@ -478,32 +523,12 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
                 state.status = "请先插入或还原临时姿势".into();
                 return;
             }
-            if duration <= 0.0 {
-                return;
-            }
-            if state.position() >= duration {
-                state.seek(0.0);
-            }
-            state.playing = !state.playing;
+            super::timeline::toggle_playback(state);
         }
         ToggleLoop => state.looping = !state.looping,
         PreviousClip | NextClip => {
             if let Some(session) = state.current_mut() {
-                let count = session.document.clips.len();
-                if count == 0 {
-                    return;
-                }
-                if session.pose.is_some() {
-                    return;
-                }
-                let clip = if action == PreviousClip {
-                    (session.clip + count - 1) % count
-                } else {
-                    (session.clip + 1) % count
-                };
-                if clip == session.clip {
-                    return;
-                }
+                let Some(clip) = action.adjacent_clip(session.clip, session.document.clips.len()) else { return; };
                 session.select_clip(clip);
             }
             // 浏览内嵌片段只换播放内容。真实文件选片段和新建流程负责授权。
@@ -561,12 +586,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
                     clip: session.clip,
                     channel: channel_index,
                     before: channel.interpolation.clone(),
-                    after: match channel.interpolation.as_str() {
-                        "LINEAR" => "STEP",
-                        "STEP" => "CUBICSPLINE",
-                        _ => "LINEAR",
-                    }
-                    .to_owned(),
+                    after: channel.next_interpolation().to_owned(),
                 },
                 DeleteKey => {
                     let Some(before) = session.key.and_then(|i| channel.keys.get(i)).cloned()

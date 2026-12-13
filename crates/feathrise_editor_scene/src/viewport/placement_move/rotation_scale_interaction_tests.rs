@@ -100,6 +100,7 @@ fn assert_root(app: &App, root: Entity, expected: &ScenePlacementRecord) {
 
 fn install_foreground(app: &mut App) {
     use crate::viewport::tool_preview::{AuthorToolFrame, foreground::Foreground};
+    super::install_gizmo_camera(app);
     app.init_resource::<AuthorToolFrame>().init_resource::<Foreground>()
         .add_systems(First, |mut frame: ResMut<AuthorToolFrame>, mut geometry: ResMut<Foreground>| {
             *frame = default();

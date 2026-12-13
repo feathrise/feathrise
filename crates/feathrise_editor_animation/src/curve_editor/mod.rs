@@ -11,6 +11,7 @@ use bevy::{
     ui::{InteractionDisabled, RelativeCursorPosition},
 };
 use feathrise_editor_animation_model::{
+    assembly::{SceneClipCommand, SceneCurve, SceneTimelineHost},
     data::Channel,
     media::{AssetPreviewState, AssetPreviewWorkspace},
 };
@@ -48,12 +49,18 @@ enum Part {
     Key,
 }
 #[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Glb(u64),
+    Scene,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 struct Target {
-    source: u64,
+    source: Source,
     revision: u64,
     clip: usize,
     channel: usize,
-    key: Option<usize>,
+    key_time: Option<f32>,
 }
 #[derive(Clone, Copy)]
 struct Drag {
@@ -72,7 +79,7 @@ struct ScrollReveal {
 }
 #[derive(Resource, Default)]
 pub(super) struct CurveEditor {
-    open_source: Option<u64>,
+    open_source: Option<Source>,
     reveal: bool,
     scroll: Option<ScrollReveal>,
     axis: usize,
@@ -80,8 +87,8 @@ pub(super) struct CurveEditor {
 }
 
 impl CurveEditor {
-    pub(super) fn open_for(&self, state: &AnimationEditorState) -> bool {
-        self.open_source == Some(state.source_revision) && state.editable() && selection(state).is_some()
+    pub(super) fn open_for(&self, state: &AnimationEditorState, scene: Option<&SceneTimelineHost>) -> bool {
+        selection(state, scene).is_some_and(|(target, ..)| self.open_source == Some(target.source))
     }
 }
 #[derive(Component, Clone, Default)]
@@ -147,7 +154,9 @@ pub(super) fn install(app: &mut App) {
         .add_systems(
             Update,
             input
-                .after(super::timeline::apply)
+                // 先处理数值和片段管理，再把本帧松手交给当前文档的时间轴命令接收器。
+                .after(super::clip_management::input)
+                .before(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Input)
                 .in_set(AnimationSystems::Input)
                 .in_set(feathrise_editor_core::SceneEditorSystemSet::Input),
         )
@@ -165,6 +174,7 @@ pub(super) fn install(app: &mut App) {
 fn reveal_graph(
     mut curve: ResMut<CurveEditor>,
     state: Res<AnimationEditorState>,
+    scene: Option<Res<SceneTimelineHost>>,
     graph: Query<(Entity, &ComputedNode, &UiGlobalTransform), With<GraphArea>>,
     parents: Query<&ChildOf>,
     mut scrollers: Query<(
@@ -177,10 +187,7 @@ fn reveal_graph(
     if curve.open_source.is_none() && curve.scroll.is_none() {
         return;
     }
-    if !state.editable()
-        || curve.open_source != Some(state.source_revision)
-        || selection(&state).is_none()
-    {
+    if !curve.open_for(&state, scene.as_deref()) {
         curve.open_source = None;
         curve.reveal = false;
         // 收起或切换资产后回到展开前的位置；手动滚动过的面板保留作者选择。
@@ -269,23 +276,34 @@ fn setup(mut commands: Commands, graphs: Query<Entity, Added<Graph>>) {
 }
 
 #[cfg(feature = "validation")]
+pub(super) fn visible_graph(world: &mut World) -> Option<Entity> {
+    visible_item(world, None)
+}
+
+#[cfg(feature = "validation")]
 pub(super) fn visible_control(world: &mut World, grip: bool) -> Option<Entity> {
+    visible_item(world, Some(grip))
+}
+
+#[cfg(feature = "validation")]
+fn visible_item(world: &mut World, grip: Option<bool>) -> Option<Entity> {
     world
         .query::<(
             Entity,
             Option<&ButtonKind>,
             Option<&Part>,
+            Option<&Displayed>,
             &ComputedNode,
             &UiGlobalTransform,
             Option<&bevy::ui::CalculatedClip>,
             &InheritedVisibility,
         )>()
         .iter(world)
-        .find_map(|(e, button, part, node, position, clip, v)| {
-            let chosen = if grip {
-                matches!(part, Some(Part::Grip(true)))
-            } else {
-                matches!(button, Some(ButtonKind::Toggle))
+        .find_map(|(e, button, part, displayed, node, position, clip, v)| {
+            let chosen = match grip {
+                None => displayed.is_some_and(|graph| graph.0.is_some()),
+                Some(true) => matches!(part, Some(Part::Grip(true))),
+                Some(false) => matches!(button, Some(ButtonKind::Toggle)),
             };
             if !chosen || node.size().min_element() <= 1.0 || !v.get() {
                 return None;
@@ -299,7 +317,48 @@ pub(super) fn visible_control(world: &mut World, grip: bool) -> Option<Entity> {
         })
 }
 
-fn selection(state: &AnimationEditorState) -> Option<(Target, &Channel, f32, f32)> {
+#[derive(Clone, Copy)]
+enum Track<'a> {
+    Channel(&'a Channel, Option<usize>),
+    Placement(&'a SceneCurve),
+}
+
+impl Track<'_> {
+    fn sample(self, time: f32, axis: usize) -> f32 {
+        match self {
+            Self::Channel(channel, _) => channel.sample(time)[axis],
+            Self::Placement(curve) => curve.track.sample_xyz(curve.path, time)[axis],
+        }
+    }
+}
+
+/// 只借活动文档的轨道。空场景轨道不能回退到后台文件或沿用其切线手柄。
+fn selection<'a>(
+    state: &'a AnimationEditorState,
+    scene: Option<&'a SceneTimelineHost>,
+) -> Option<(Target, Track<'a>, f32, f32)> {
+    if let Some(scene) = scene.filter(|s| s.open) {
+        if !scene.editing { return None; }
+        let curve = scene.curve.as_ref()?;
+        let target = Target {
+            source: Source::Scene,
+            revision: scene.identity?,
+            clip: scene.view.clip_index,
+            channel: curve.row,
+            key_time: curve.key_time,
+        };
+        // 带插值的摆放轨道直接借同一份 Channel，按选中键的秒值定位，不按显示帧取整。
+        let track = if let Some(channel) = curve.track.channel(curve.path) {
+            if channel.path != curve.path || channel.keys.is_empty() { return None; }
+            let key = curve.key_time.and_then(|time|
+                channel.keys.binary_search_by(|key| key.time.total_cmp(&time)).ok());
+            Track::Channel(channel, key)
+        } else {
+            Track::Placement(curve)
+        };
+        return Some((target, track, curve.start, curve.span));
+    }
+    if !state.editable() { return None; }
     let s = state.current()?;
     let index = s.channel?;
     let channel = s.document.clips.get(s.clip)?.channels.get(index)?;
@@ -308,13 +367,13 @@ fn selection(state: &AnimationEditorState) -> Option<(Target, &Channel, f32, f32
     }
     Some((
         Target {
-            source: state.source_revision,
+            source: Source::Glb(state.source_revision),
             revision: state.revision,
             clip: s.clip,
             channel: index,
-            key: s.key,
+            key_time: s.key.and_then(|i| channel.keys.get(i)).map(|k| k.time),
         },
-        channel,
+        Track::Channel(channel, s.key),
         s.window_start,
         s.window_span,
     ))
@@ -325,21 +384,27 @@ fn input(
     preview: Res<AssetPreviewState>,
     media: Res<AssetPreviewWorkspace>,
     mut state: ResMut<AnimationEditorState>,
+    scene: Option<ResMut<SceneTimelineHost>>,
     mut curve: ResMut<CurveEditor>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Query<(&ButtonKind, &EditorButtonClick), Changed<EditorButtonClick>>,
     graph: Query<(&RelativeCursorPosition, &ComputedNode, &Displayed), With<Graph>>,
 ) {
-    if !state.editable()
-        || !context.available(&preview, &media)
-        || !context.source_matches(&state, &preview, &media, context.host.asset_root())
-        || state.busy()
-        || state.playing
-        || context.host.weights_own_viewport
-        || state.current().is_some_and(|s| s.pose.is_some())
-        || keys.just_pressed(KeyCode::Escape)
-    {
+    let scene = scene.filter(|s| s.open);
+    let Some((target, track, _, span)) = selection(&state, scene.as_deref()) else {
+        curve.drag = None;
+        return;
+    };
+    let allowed = if let Some(scene) = scene.as_deref() {
+        scene.editable && context.window_accepts_input()
+    } else {
+        context.available(&preview, &media)
+            && context.source_matches(&state, &preview, &media, context.host.asset_root())
+            && !state.busy() && !state.playing && !context.host.weights_own_viewport
+            && !state.current().is_some_and(|s| s.pose.is_some())
+    };
+    if !allowed || keys.just_pressed(KeyCode::Escape) {
         curve.drag = None;
         return;
     }
@@ -349,19 +414,26 @@ fn input(
         }
         match *kind {
             ButtonKind::Toggle => {
-                curve.open_source = (curve.open_source != Some(state.source_revision))
-                    .then_some(state.source_revision);
+                curve.open_source = (curve.open_source != Some(target.source)).then_some(target.source);
                 curve.reveal = curve.open_source.is_some();
             }
             ButtonKind::Axis(axis) => curve.axis = axis,
         }
         curve.drag = None;
     }
-    let Some((target, channel, _, span)) = selection(&state) else {
+    // 线性通道同样支持开关与切换分量，只有实际带切线的键可以进入拖动。
+    let Track::Channel(channel, Some(index)) = track else {
         curve.drag = None;
         return;
     };
+    if channel.interpolation != "CUBICSPLINE" || scene.as_ref().is_some_and(|s|
+        !s.view.editable || s.can_reset || s.command.is_some())
+    {
+        curve.drag = None;
+        return;
+    }
     let Ok((cursor, node, displayed)) = graph.single() else {
+        curve.drag = None;
         return;
     };
     let Some((shown, plot)) = displayed
@@ -369,9 +441,6 @@ fn input(
         .filter(|(shown, _)| *shown == target && curve.open_source == Some(target.source))
     else {
         curve.drag = None;
-        return;
-    };
-    let Some(index) = target.key else {
         return;
     };
     let Some(key) = channel.keys.get(index) else {
@@ -432,7 +501,7 @@ fn input(
         }[axis];
     }
     if mouse.pressed(MouseButton::Left) {
-        state.mouse_owned = true;
+        if scene.is_none() { state.mouse_owned = true; }
         return;
     }
     let drag = curve.drag.take().unwrap();
@@ -443,6 +512,14 @@ fn input(
         &mut after.in_tangent
     };
     if tangent[axis] != drag.slope {
+        if target.source == Source::Scene {
+            // 只提交变化的分量。场景适配器按当前对象再核对一次，不能触碰后台文件的历史。
+            let command = SceneClipCommand::SetTangent {
+                time: key.time, axis, outgoing: drag.outgoing, slope: drag.slope,
+            };
+            if let Some(mut scene) = scene { scene.command = Some(command); }
+            return;
+        }
         tangent[axis] = drag.slope;
         state.pending = Some(PendingAction::Edit(Edit::Key {
             clip: target.clip,
@@ -451,7 +528,7 @@ fn input(
             after: Some(after),
         }));
     }
-    state.mouse_owned = true;
+    if scene.is_none() { state.mouse_owned = true; }
 }
 
 fn layout(node: &mut Node, transform: &mut UiTransform, a: Vec2, b: Vec2, width: f32, dot: bool) {
@@ -473,6 +550,7 @@ fn layout(node: &mut Node, transform: &mut UiTransform, a: Vec2, b: Vec2, width:
 fn render(
     mut commands: Commands,
     state: Res<AnimationEditorState>,
+    scene: Option<Res<SceneTimelineHost>>,
     curve: Res<CurveEditor>,
     mut graphs: Query<
         (&ComputedNode, &mut Node, &mut Displayed),
@@ -495,18 +573,19 @@ fn render(
     mut buttons: Query<(
         Entity,
         &ButtonKind,
+        &mut EditorButtonClick,
         Has<InteractionDisabled>,
         &mut BackgroundColor,
     )>,
     mut labels: Query<(&ScaleLabel, &mut Text)>,
+    mut binding: Local<Option<Target>>,
     mut last: Local<Option<(Target, usize, Vec2, u32, u32, Option<(bool, u32)>)>>,
 ) {
     let Ok((computed, mut node, mut displayed)) = graphs.single_mut() else {
         return;
     };
-    let selected = selection(&state);
-    let visible =
-        state.editable() && curve.open_source == Some(state.source_revision) && selected.is_some();
+    let selected = selection(&state, scene.as_deref());
+    let visible = selected.is_some_and(|(target, ..)| curve.open_source == Some(target.source));
     let display = if visible {
         Display::Flex
     } else {
@@ -520,10 +599,14 @@ fn render(
             area.display = display;
         }
     }
-    for (entity, action, disabled, mut background) in &mut buttons {
+    let target = selected.map(|(target, ..)| target);
+    let rebound = *binding != target;
+    *binding = target;
+    for (entity, action, mut click, disabled, mut background) in &mut buttons {
+        if rebound { click.invalidate(); }
         // 旋转和其他无曲线轨道不会再留下一个点击后无反馈的入口。
         if matches!(action, ButtonKind::Toggle) {
-            let available = state.editable() && selected.is_some();
+            let available = selected.is_some();
             if available == disabled {
                 if available {
                     commands.entity(entity).remove::<InteractionDisabled>();
@@ -551,7 +634,7 @@ fn render(
         *last = None;
         return;
     }
-    let (target, channel, start, span) = selected.unwrap();
+    let (target, track, start, span) = selected.unwrap();
     let axis = curve.axis;
     let drag = curve.drag.filter(|drag| drag.target == target);
     let stamp = (
@@ -566,20 +649,16 @@ fn render(
         return;
     }
     *last = Some(stamp);
-    let preview =
-        drag.and_then(|d| channel.preview_tangent(target.key?, axis, d.outgoing, d.slope));
-    let at = |time| {
-        let source = preview
-            .as_ref()
-            .filter(|c| time >= c.keys[0].time && time <= c.keys.last().unwrap().time)
-            .unwrap_or(channel);
-        source.sample(time)[axis]
+    let (path, interpolation) = match track {
+        Track::Channel(channel, _) => (channel.path.as_str(), channel.interpolation.as_str()),
+        Track::Placement(curve) => (curve.path, "LINEAR"),
     };
-    let values: [f32; SEGMENTS + 1] =
-        std::array::from_fn(|i| at(start + span * i as f32 / SEGMENTS as f32));
     let mut handles = [None; 2];
-    let key = target.key.and_then(|k| channel.keys.get(k));
-    if let (Some(k), Some(key)) = (target.key, key) {
+    let mut preview = None;
+    if let Track::Channel(channel, Some(k)) = track
+        && let Some(key) = channel.keys.get(k)
+    {
+        preview = drag.and_then(|d| channel.preview_tangent(k, axis, d.outgoing, d.slope));
         for (i, outgoing) in [false, true].into_iter().enumerate() {
             handles[i] = plot::handle(channel, k, axis, outgoing, span).map(|mut p| {
                 if let Some(d) = drag.filter(|d| d.outgoing == outgoing) {
@@ -589,6 +668,13 @@ fn render(
             });
         }
     }
+    // 复用时间轴的固定采样点数。场景直接二分原轨道，不复制完整关键帧数组。
+    let values: [f32; SEGMENTS + 1] = std::array::from_fn(|i| {
+        let time = start + span * i as f32 / SEGMENTS as f32;
+        preview.as_ref()
+            .filter(|c| time >= c.keys[0].time && time <= c.keys.last().unwrap().time)
+            .map_or(track, |c| Track::Channel(c, None)).sample(time, axis)
+    });
     let plot = drag.map_or_else(
         || {
             let extra = handles.iter().flatten().map(|p| p.y);
@@ -612,7 +698,7 @@ fn render(
         |d| d.plot,
     );
     // 刻度和指针共用冻结的 Plot。拖动时保持量程不变，松开后按新曲线重新计算。
-    let unit = if channel.path == "translation" {
+    let unit = if path == "translation" {
         "m"
     } else {
         "×"
@@ -634,7 +720,7 @@ fn render(
         }
     }
     displayed.0 = Some((target, plot));
-    let key_point = key.map(|k| plot.point(k.time, k.value[axis]) * size);
+    let key_point = target.key_time.map(|time| plot.point(time, track.sample(time, axis)) * size);
     let handle = |outgoing: bool| handles[outgoing as usize].map(|p| plot.point(p.x, p.y) * size);
     for (part, mut node, mut transform) in &mut parts {
         let segment = match *part {
@@ -645,7 +731,7 @@ fn render(
                     values[i + 1],
                 ) * size;
                 let corner = Vec2::new(b.x, a.y);
-                match (part, channel.interpolation.as_str()) {
+                match (part, interpolation) {
                     (Part::Join(_), "STEP") if a.y != b.y => Some((corner, b, 1.5, false)),
                     (Part::Join(_), _) => None,
                     (_, "STEP") => Some((a, corner, 1.5, false)),
@@ -660,6 +746,127 @@ fn render(
             layout(&mut node, &mut transform, a, b, w, dot);
         } else if node.display != Display::None {
             node.display = Display::None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use feathrise_editor_animation_model::assembly::SceneCurveTrack;
+
+    struct ScaleTrack;
+    impl SceneCurveTrack for ScaleTrack {
+        fn sample_xyz(&self, path: &str, time: f32) -> [f32; 3] {
+            assert_eq!(path, "scale");
+            [1.0 + time, 2.0 + time, 3.0 + time]
+        }
+    }
+
+    fn graph_with(curve: SceneCurve) -> (App, Entity, Entity) {
+        let (mut app, _, _) = crate::editor_tests::app_context();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<CurveEditor>()
+            .add_systems(Update, (input, setup, render).chain());
+        let world = app.world_mut();
+        world.resource_mut::<AnimationEditorState>().current_mut().unwrap().channel = Some(0);
+        world.insert_resource(SceneTimelineHost {
+            open: true, editing: true, editable: true, identity: Some(3),
+            view: crate::types::AnimationView { editable: true, ..default() },
+            curve: Some(curve),
+            ..default()
+        });
+        let graph = world.spawn((Graph, Displayed::default(), Node::default(),
+            RelativeCursorPosition { cursor_over: true, normalized: None }, ComputedNode {
+            size: Vec2::new(400.0, 100.0), inverse_scale_factor: 1.0, ..default()
+        })).id();
+        let toggle = world.spawn((ButtonKind::Toggle, EditorButtonClick::triggered(), BackgroundColor::default())).id();
+        app.update();
+        (app, graph, toggle)
+    }
+
+    #[test]
+    fn one_curve_graph_uses_only_the_active_track() {
+        let (mut app, graph, toggle) = graph_with(SceneCurve {
+            row: 7, path: "scale", key_time: Some(0.5), start: 0.25, span: 0.5,
+            track: std::sync::Arc::new(ScaleTrack),
+        });
+        let displayed = |app: &App| app.world().get::<Displayed>(graph).unwrap().0;
+        let (target, plot) = displayed(&app).expect("场景曲线应使用自己的窗口和量程");
+        assert!(target.source == Source::Scene && target.channel == 7 && target.key_time == Some(0.5));
+        assert_eq!((plot.start, plot.span), (0.25, 0.5));
+        assert!((plot.low - 1.19).abs() < 1e-5 && (plot.high - 1.81).abs() < 1e-5);
+        app.world_mut().spawn((ButtonKind::Axis(1), EditorButtonClick::triggered(), BackgroundColor::default()));
+        app.update();
+        assert!((displayed(&app).unwrap().1.low - 2.19).abs() < 1e-5);
+        assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
+
+        // 删除最后一个场景键不能露出后台 GLB。切回 GLB 时仍通过同一个按钮展开。
+        app.world_mut().resource_mut::<SceneTimelineHost>().curve = None;
+        app.update();
+        assert!(displayed(&app).is_none() && app.world().get::<InteractionDisabled>(toggle).is_some());
+        app.world_mut().resource_mut::<SceneTimelineHost>().open = false;
+        app.update();
+        assert!(displayed(&app).is_none() && app.world().get::<InteractionDisabled>(toggle).is_none());
+        app.world_mut().entity_mut(toggle).insert(EditorButtonClick::triggered());
+        app.update();
+        let (target, _) = displayed(&app).expect("切回原文件");
+        assert!(matches!(target.source, Source::Glb(_)));
+    }
+
+    struct SceneChannel(Channel);
+    impl SceneCurveTrack for SceneChannel {
+        fn sample_xyz(&self, _: &str, _: f32) -> [f32; 3] { panic!("已有原始通道，不得改用线性采样") }
+        fn channel(&self, path: &str) -> Option<&Channel> {
+            (self.0.path == path).then_some(&self.0)
+        }
+    }
+
+    #[test]
+    fn scene_step_and_cubic_share_the_graph_and_commit_only_the_bound_handle() {
+        let mut channel = crate::data::tests::test_document().clips[0].channels[1].clone();
+        channel.set_interpolation("STEP").unwrap();
+        let (mut app, graph, _) = graph_with(SceneCurve {
+            row: 2, path: "scale", key_time: Some(0.0), start: 0.0, span: 2.0,
+            track: std::sync::Arc::new(SceneChannel(channel.clone())),
+        });
+        let state = app.world().resource::<AnimationEditorState>();
+        let scene = app.world().resource::<SceneTimelineHost>();
+        let (_, track, ..) = selection(state, Some(scene)).unwrap();
+        assert_eq!(track.sample(1.0, 0), 0.0, "阶梯区段保持首键值");
+
+        channel.set_interpolation("CUBICSPLINE").unwrap();
+        {
+            let mut scene = app.world_mut().resource_mut::<SceneTimelineHost>();
+            scene.identity = Some(5);
+            scene.curve.as_mut().unwrap().track = std::sync::Arc::new(SceneChannel(channel));
+        }
+        app.update();
+        // 第一键的出切线水平，手柄位于时间窗的 1/8 处。
+        let (_, plot) = app.world().get::<Displayed>(graph).unwrap().0.unwrap();
+        let origin = plot.point(0.25, 0.0) - Vec2::splat(0.5);
+        for rebind in [false, true] {
+            app.world_mut().get_mut::<RelativeCursorPosition>(graph).unwrap().normalized = Some(origin);
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+            app.update();
+            assert!(app.world().resource::<CurveEditor>().drag.is_some());
+            assert!(app.world().resource::<SceneTimelineHost>().command.is_none());
+            app.world_mut().get_mut::<RelativeCursorPosition>(graph).unwrap().normalized =
+                Some(origin - Vec2::Y * 0.1);
+            if rebind { app.world_mut().resource_mut::<SceneTimelineHost>().identity = Some(7); }
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.clear_just_pressed(MouseButton::Left);
+            mouse.release(MouseButton::Left);
+            app.update();
+            let command = app.world_mut().resource_mut::<SceneTimelineHost>().command.take();
+            if rebind {
+                assert!(command.is_none(), "换绑后松手不能改动新轨道");
+            } else {
+                assert!(matches!(command, Some(SceneClipCommand::SetTangent {
+                    time, axis: 0, outgoing: true, slope,
+                }) if time == 0.0 && slope > 0.0));
+            }
+            assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
         }
     }
 }

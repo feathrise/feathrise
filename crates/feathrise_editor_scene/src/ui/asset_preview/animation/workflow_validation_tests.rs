@@ -16,7 +16,7 @@ fn next_key_waits_for_the_original_channel_button_release_gate_before_a_fresh_pu
     let lane = spawn_timeline_track(&mut app, None, Vec2::ZERO);
     let world = app.world_mut();
     let root = world.get::<ChildOf>(lane).unwrap().parent();
-    let button = || (Host::Glb, Node::default(), ChildOf(root), Visibility::Inherited,
+    let button = || (Host::Animation, Node::default(), ChildOf(root), Visibility::Inherited,
         UiInteraction::None, BackgroundColor::default(), EditorButtonClick::default());
     let channel = world.spawn((button(), RowButton { slot: 1, row: None, disclosure: false })).id();
     let next = world.spawn((button(), Button(Action::NextKey))).id();

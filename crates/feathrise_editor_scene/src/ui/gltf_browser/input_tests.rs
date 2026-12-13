@@ -453,22 +453,25 @@ fn scene_file_click_shows_author_fields_only_for_placement_and_bound_source_node
         assert_eq!(world.resource::<crate::viewport::multi_select::PlacementSelectionSet>().members.len(),
             usize::from(placement_editable), "Shift 追加只继承明确选中的完整摆放 {instance:?} {kind:?}");
         world.resource_mut::<ViewportModeState>().mode = ViewportMode::Move;
-        let reference_mesh = instance.is_some() && matches!(kind, Kind::Mesh(_));
-        if reference_mesh { viewport_mesh = selection; }
-        rows.push((entity, placement_editable, reference_mesh, instance.is_some() && kind == Kind::Node && index == 0));
+        if instance.is_some() && matches!(kind, Kind::Mesh(_)) { viewport_mesh = selection; }
+        rows.push((entity, placement_editable, instance.is_some() && kind == Kind::Node && index == 0));
     }
-    // 视口与时间轴只交接摆放或网格身份；行池须只给具体目标着色。
-    for (hit_mesh, follow) in [(false, false), (true, false), (true, true)] {
+    // 跟随只影响滚动和展开。相同的网格命中在两种树模式下均应高亮所属对象，不能跳到只读数据行。
+    for (hit_mesh, follow, compact) in [
+        (false, false, false), (true, false, false), (true, true, false), (true, false, true), (true, true, true),
+    ] {
         world.resource_mut::<SceneEditorSidebarState>().scene_tree.follow_selection = follow;
         let mut state = world.resource_mut::<EditorGltfBrowserState>();
+        state.compact_tree = compact;
         if hit_mesh { state.select_mesh_from_viewport(viewport_mesh.clone().unwrap()); }
         else { state.select_primitive_placement_from_viewport(placement.clone()); }
         world.run_system_once(sync_gltf_browser_rows).unwrap();
-        for &(entity, main_placement, reference_mesh, source_node) in &rows {
-            let selected = if !hit_mesh { main_placement } else if follow { source_node } else { reference_mesh };
+        for &(entity, main_placement, source_node) in &rows {
+            let selected = if hit_mesh { source_node } else { main_placement };
             assert_eq!(world.get::<BackgroundColor>(entity).unwrap().0, tree_row_colors(selected, false, UiInteraction::None).0);
         }
     }
+    world.resource_mut::<EditorGltfBrowserState>().compact_tree = false;
     // 主文件内的原生摆放和外部引用根都属于场景摆放选集。Ctrl 增减不把只读资源收入选集。
     let native = rows[0].0;
     let mut state = world.resource_mut::<EditorGltfBrowserState>();

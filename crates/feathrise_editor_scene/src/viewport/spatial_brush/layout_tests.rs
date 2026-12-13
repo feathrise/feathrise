@@ -28,12 +28,15 @@ fn spatial_controls_wrap_with_real_chinese_font_in_narrow_and_scaled_viewports()
                 .map(move |size| (mode, size))
             })
     {
+        use crate::viewport::components::{DocumentCanvas, ViewportCanvas, ViewportHost};
         let (mut app, viewport) = super::tests::app();
+        app.world_mut().entity_mut(viewport).insert((DocumentCanvas, ViewportCanvas(ViewportHost::Scene)));
         app.add_plugins((
             AssetPlugin {
                 file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into(),
                 ..default()
             },
+            bevy::scene::ScenePlugin, // 与工作台相同的 BSN 竖栏和图标需要场景分配器。
             bevy::text::TextPlugin,
             bevy::transform::TransformPlugin,
             bevy::mesh::MeshPlugin,

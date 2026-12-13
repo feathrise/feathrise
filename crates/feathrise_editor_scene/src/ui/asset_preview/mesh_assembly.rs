@@ -15,6 +15,7 @@ use bevy::{
         visibility::{NoAutoAabb, RenderLayers},
     },
     gltf::Gltf,
+    gizmos::config::{GizmoConfigGroup, GizmoConfigStore},
     light::NotShadowCaster,
     prelude::*,
     render::render_resource::Face,
@@ -358,11 +359,26 @@ pub(super) fn advance_preview(
     }
 }
 
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub(in crate::ui) struct CollisionGizmos;
+
+pub(super) fn install(app: &mut App) {
+    app.init_resource::<Sources>()
+        .init_gizmo_group::<CollisionGizmos>()
+        .add_systems(Startup, |mut store: ResMut<GizmoConfigStore>| {
+            let (config, _) = store.config_mut::<CollisionGizmos>();
+            config.render_layers = RenderLayers::layer(feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER);
+            config.depth_bias = -1.0;
+            config.line.width = 2.5;
+        })
+        .add_systems(PostUpdate, draw_collision);
+}
+
 /// 只在碰撞分区向资产专层提交轮廓，世界下扎不乘实例缩放，符合近场碰撞的实例根定义。
-pub(super) fn draw_collision(
+fn draw_collision(
     state: Res<AssetPreviewState>,
     workspace: Res<VegetationPresetEditorState>,
-    mut gizmos: Gizmos<super::gltf_tree::MeshSelectionGizmos>,
+    mut gizmos: Gizmos<CollisionGizmos>,
 ) {
     let Some(key) = state.embedded_model.filter(|_| state.render_visible) else {
         return;

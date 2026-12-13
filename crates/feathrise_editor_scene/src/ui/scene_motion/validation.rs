@@ -64,7 +64,7 @@ enum Step {
     VerifyRename, CloseRenamedClip, OpenRenamedClip, SecondLength, PlayEmpty, SelectPrimaryClip, SwitchPrimaryClip, VerifyPrimaryClip,
     FirstAnimationClick, SecondAnimationClick, SceneTimeline, CaptureOverview, AwaitOverviewCapture,
     PickOverviewPlacement, OverviewPlacementSelected, CollapseTimelineGroup, ExpandTimelineGroup, TimelineGroupExpanded,
-    Select, FoldSelected, UnfoldSelected, SelectedRowVisible, Properties, Length, Loop, PingPong, AutoPlay,
+    Select, FoldSelected, UnfoldSelected, SelectedRowVisible, Properties, Length, Loop, PingPong, AutoPlay, ManualKeys,
     KeyOrigin, SeekLow, KeyLow, SeekPeak, MoveTool, BeginMove, Move, ReleaseMove, PositionTrack, KeyPosition,
     RotateTool, BeginTurn, Turn, ReleaseTurn, EditRotationProperty, RestoreRotationProperty,
     RotationTrack, KeyRotation, Undo, Redo, ScaleTrack, ScaleOrigin, KeyScaleOrigin, SeekScalePeak,
@@ -589,7 +589,14 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 if playback != "ping_pong" { return Ok(false); }
                 if auto_play { return Err("新建的场景动画应默认手动播放".into()); }
             }
-            if click_button(world, run, Action::ToggleAutoPlay)? { run.step = KeyOrigin; }
+            if click_button(world, run, Action::ToggleAutoPlay)? { run.step = ManualKeys; }
+        }
+        ManualKeys => {
+            // 先关闭共用的自动插帧，随后才能逐个验证位置、旋转、缩放的手工插键过程。
+            use feathrise_editor_animation::{AnimationButton, AnimationAction};
+            let toggle = world.query_filtered::<(Entity, &AnimationButton), Without<InteractionDisabled>>()
+                .iter(world).find_map(|(id, b)| (b.action == AnimationAction::ToggleAutoKey).then_some(id));
+            if click(world, run, toggle)? { run.step = KeyOrigin; }
         }
         KeyOrigin => {
             if clip_settings(world) == (4.0, "ping_pong", true) && key_tracks(world) == (true, true)
@@ -726,7 +733,10 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             }
             if click_button(world, run, Action::TogglePlay)? { run.step = Review; }
         }
-        Review => if commit(world, SceneMotionField::Frame, PEAK_FRAME) { run.step = Verify; },
+        // 释放播放按钮后等实际暂停，避免把跳帧与尚未消费的播放切换合并为同一帧输入。
+        Review => if !world.resource::<Workbench>().playing && commit(world, SceneMotionField::Frame, PEAK_FRAME) {
+            run.step = Verify;
+        },
         Verify => {
             if !at_frame(world, PEAK_FRAME) || !at_peak(world, true) || !at_scale_peak(world) { return Ok(false); }
             run.step = Material;
@@ -972,7 +982,7 @@ fn visible_key_markers(world: &mut World, caption: Entity) -> usize {
     use feathrise_editor_ui::animation_timeline::panel::{Host, Marker, RowButton};
     let Some(slot) = world.get::<RowButton>(caption).map(|row| row.slot) else { return 0; };
     world.query::<(&Host, &Marker, &Node, &InheritedVisibility)>().iter(world)
-        .filter(|(host, marker, node, visibility)| **host == Host::Scene && marker.index.is_some() && marker.row == slot && node.display != Display::None && visibility.get()).count()
+        .filter(|(host, marker, node, visibility)| **host == Host::Animation && marker.index.is_some() && marker.row == slot && node.display != Display::None && visibility.get()).count()
 }
 
 fn tree_animation_selected(world: &World, row: Entity) -> bool {
@@ -1118,6 +1128,11 @@ fn track_channel(action: SceneMotionButton) -> Option<Channel> {
 }
 
 pub fn button(world: &mut World, action: SceneMotionButton) -> Option<Entity> {
+    if action == SceneMotionButton::Close {
+        return world.query_filtered::<(Entity, &ComputedNode, &InheritedVisibility),
+            (With<feathrise_editor_animation_model::assembly::AnimationTimelineClose>, Without<InteractionDisabled>)>()
+            .iter(world).find_map(|(entity, node, visibility)| visible(node, visibility).then_some(entity));
+    }
     if let Some(channel) = track_channel(action) {
         let id = world.get_resource::<Workbench>()?.target.as_ref()?.placement_id.clone();
         return super::tree::row_for_validation(world, &id, Some(channel)).map(|(entity, _)| entity);
@@ -1131,7 +1146,7 @@ pub fn button(world: &mut World, action: SceneMotionButton) -> Option<Entity> {
     };
     if let Some(action) = shared {
         return world.query_filtered::<(Entity, &Host, &Button, &ComputedNode, &InheritedVisibility), Without<InteractionDisabled>>()
-            .iter(world).find_map(|(entity, host, button, node, v)| (*host == Host::Scene && button.0 == action && visible(node, v)).then_some(entity));
+            .iter(world).find_map(|(entity, host, button, node, v)| (*host == Host::Animation && button.0 == action && visible(node, v)).then_some(entity));
     }
     world.query_filtered::<(Entity, &SceneMotionButton, &ComputedNode, &InheritedVisibility), Without<InteractionDisabled>>()
         .iter(world).find_map(|(entity, button, node, v)| (*button == action && visible(node, v)).then_some(entity))
@@ -1163,6 +1178,13 @@ fn click_button(world: &mut World, run: &mut Run, action: SceneMotionButton) -> 
         let Some(id) = world.resource::<Workbench>().target.as_ref().map(|t| t.placement_id.clone()) else { return Ok(false); };
         timeline::reveal_row(world, &id, Some(channel))?.map(|(entity, _)| entity)
     } else { button(world, action) };
+    if action == SceneMotionButton::ToggleAutoPlay && !click_pending(run) && let Some(button) = entity {
+        use crate::standalone::validation_fixture::{reveal_property_control, ui_visible};
+        if !ui_visible(world, button) {
+            reveal_property_control(world, button)?;
+            return Ok(false);
+        }
+    }
     click(world, run, entity)
 }
 

@@ -1,4 +1,4 @@
-//! F12右侧独立属性和动态工具页；文件属性与场景属性互斥复用同一“属性”页签。
+//! 右侧唯一属性正文和动态工具页。场景与独立文件只提供不同的选择和专属操作。
 
 use crate::ui::theme as colors;
 use bevy::prelude::*; // BSN Scene、UI布局、滚动位置与显示切换。
@@ -15,9 +15,17 @@ use super::{
     sidebar_tab_button,
 }; // 右页身份、帮助折叠和上下文marker。
 
-/// 属性页按任务显示所选对象或独立样品；场景树已移至左侧导航。
-/// 场景节点通过「编辑源 GLB」进入模型工作台，只有模型属性页提供权重工具。
-pub(crate) fn scene_page() -> impl Scene + use<> {
+pub(crate) fn inspector_scroll() -> impl Scene {
+    bsn! {
+        crate::ui::scene_inspector::InspectorBody
+        SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
+        Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0, flex_basis: px(0),
+            flex_direction: FlexDirection::Column, row_gap: px(3), overflow: Overflow::scroll_y() }
+    }
+}
+
+/// 同一标题、滚动区和对象编辑区只挂载一次。文件详情、材质槽、动作和权重工具在其后按需出现。
+pub(crate) fn scene_page(file_details: impl Scene, material_slots: impl Scene) -> impl Scene {
     bsn! {
         SceneEditorSidebarPage(EditorSidebarTab::Right(EditorRightSidebarTab::Scene))
         Node {
@@ -36,19 +44,20 @@ pub(crate) fn scene_page() -> impl Scene + use<> {
                 SceneEditorSceneContext
                 Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column }
                 Children [
-                    crate::ui::scene_inspector::InspectorBody
-                        SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
-                        Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column, row_gap: px(3), overflow: Overflow::scroll_y() }
-                        Children [
+                    @inspector_scroll() Children [
                     @crate::ui::scene_inspector::scene_inspector_overview()--
+                    ~{crate::ui::scene_inspector::InspectorSection::SceneOnly} ~{crate::ui::placement_transform::property_column()}
+                    Children [
                     @crate::ui::terrain_objects::properties_panel()--
                     crate::game_authoring::DomainInspectorHost Node { width:percent(100),min_width:px(0),flex_direction:FlexDirection::Column }--
                     @crate::ui::water_scene::water_properties_panel()--
                     @crate::ui::vegetation_scene::vegetation_properties_panel()--
                     @crate::ui::subscenes::properties_panel()--
-                    @crate::ui::scene_objects::properties_panel()--
-                    @crate::ui::scene_inspector::scene_inspector_properties()-- // 原变换与网格水树保持实体，只在当前稳定对象下展开。
-                    @crate::ui::scene_inspector::scene_inspector_feedback()
+                    @crate::ui::scene_objects::properties_panel()
+                    ]--
+                    @crate::ui::scene_inspector::scene_inspector_properties(material_slots)--
+                    @crate::ui::scene_inspector::scene_inspector_feedback()--
+                    @file_details
                         ]
                 ]
             --
@@ -105,11 +114,10 @@ pub(crate) fn right_sidebar(
             --
             crate::viewport::content_selection::LayerCandidateSlot
                 Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column }--
-            @scene_page()--
+            @scene_page(asset_properties_page(scenes, weight_scenes, animation_scenes), (animation_scenes.material_slots)())--
             @super::left::tools_page()--
             @super::super::asset_preview::rigging::scene::sidebar_page()--
             @super::super::asset_preview::weights::panel::sidebar_page(weight_scenes)--
-            @asset_properties_page(scenes, weight_scenes, animation_scenes)--
             @crate::ui::asset_preview::documents::cinematic::properties_page()--
             @crate::ui::scene_sidebar::scene_properties_page()--
             @super::scene_config::properties()--

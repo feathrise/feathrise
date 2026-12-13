@@ -237,7 +237,7 @@ fn shared_scene_and_file_tabs_stay_at_workspace_top_across_active_contexts() {
             ScrollbarPlugin,
             feathrise_editor_ui::EditorScrollbarPlugin,
         ));
-        let root = app.world_mut().spawn_scene(crate::ui::scene::viewport_panel(&feathrise_editor_documents::scenes())).unwrap().id();
+        let root = app.world_mut().spawn_scene(crate::ui::scene::viewport_panel(&feathrise_editor_documents::scenes(), &feathrise_editor_animation::scenes())).unwrap().id();
         {
             let mut node = app.world_mut().get_mut::<Node>(root).unwrap();
             node.width = px(300); node.min_width = px(0); node.height = px(120);

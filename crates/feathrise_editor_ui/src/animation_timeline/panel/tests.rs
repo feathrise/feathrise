@@ -5,6 +5,40 @@ use super::*;
 struct Times(Vec<f32>);
 
 #[test]
+fn channel_titles_prioritize_the_selected_property_across_documents() {
+    use crate::{animation_timeline::active_channel_labels, localization::EditorLocale::*};
+    assert_eq!(active_channel_labels("手臂 / 扭转", ["rotation"], Chinese),
+        Some(("旋转 / 手臂 / 扭转".into(), "插入旋转键".into())));
+    assert_eq!(active_channel_labels("玻璃", ["baseColorFactor", "roughnessFactor"], Chinese),
+        Some(("材质颜色、材质粗糙度 / 玻璃".into(), "插入关键帧".into())));
+    assert_eq!(active_channel_labels("玻璃", ["roughnessFactor"], English),
+        Some(("Material Roughness / 玻璃".into(), "Insert Material Roughness Key".into())));
+    assert_eq!(active_channel_labels("玻璃", [], Chinese), None);
+}
+
+#[test]
+fn a_switched_document_keeps_its_page_until_its_own_layout_is_measured() {
+    use super::super::TimelineViewInput;
+    let mut app = App::new();
+    app.add_systems(Update, presentation::prepare_navigation);
+    let view = Viewport { start: 0.2, span: 1.0, page: 5, page_size: 3 };
+    let panel = app.world_mut().spawn((Host::Animation, DragPreview::default(), PanelState {
+        identity: Some(2), row_count: 8, viewport: view, ..default()
+    })).id();
+    let list = app.world_mut().spawn((Host::Animation, TimelineViewInput::default(), ComputedNode {
+        size: Vec2::new(500.0, 145.0), inverse_scale_factor: 1.0, ..default()
+    })).id();
+    app.update();
+    app.world_mut().get_mut::<PanelState>(panel).unwrap().identity = Some(3);
+    app.update();
+    assert_eq!(app.world().get::<TimelineViewInput>(list).unwrap().viewport, view);
+    app.world_mut().get_mut::<ComputedNode>(list).unwrap().size.y = 116.0;
+    app.update();
+    let measured = app.world().get::<TimelineViewInput>(list).unwrap().viewport;
+    assert_eq!((measured.page, measured.page_size), (4, 4));
+}
+
+#[test]
 fn ruler_labels_each_integer_frame_once_at_its_clickable_position() {
     let ticks = |start, span| {
         let view = Viewport { start, span, page: 0, page_size: 1 };
@@ -72,7 +106,7 @@ fn both_hosts_change_marker_width_only_when_density_changes() {
     let mut app = App::new();
     app.add_systems(Update, presentation::markers);
     let mut tracks = Vec::new();
-    for host in [Host::Scene, Host::Glb] {
+    for host in [Host::Animation, Host::Cinematic] {
         let track = Times(vec![0.0, 1.0, 2.0]);
         app.world_mut().spawn((host, PanelState {
             identity: Some(7), viewport: Viewport::new(2.0, 30), rows: vec![PanelRow {
@@ -111,7 +145,7 @@ fn both_hosts_change_marker_width_only_when_density_changes() {
 fn a_dense_burst_leaves_the_isolated_keys_visible_at_their_own_times() {
     let mut app = App::new();
     app.add_systems(Update, presentation::markers);
-    let host = Host::Scene;
+    let host = Host::Animation;
     let mut times: Vec<_> = (0..1000).map(|n| n as f32 / 100_000.0).collect();
     times.extend([1.4, 2.0]);
     app.world_mut().spawn((host, PanelState {

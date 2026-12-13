@@ -23,7 +23,8 @@ pub(crate) fn install(app: &mut App) {
             .before(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
             .before(super::control_editor_viewport))
         .add_systems(Update, systems::place.after(SceneEditorSystemSet::Cursor).before(SceneEditorSystemSet::Presentation))
-        .add_systems(Update, (ui::sync, path::sync, systems::draw).in_set(SceneEditorSystemSet::Presentation));
+        .add_systems(Update, (ui::sync, path::sync, systems::draw.run_if(super::context::scene_document))
+            .in_set(SceneEditorSystemSet::Presentation));
 }
 #[cfg(test)]
 mod layout_tests;

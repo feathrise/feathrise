@@ -1,4 +1,4 @@
-//! 唯一资产画布在侧栏、中央媒体页和应用提交的实际宿主间迁移；不包含任何游戏预设类型。
+//! 三维文档只绑定工作台的当前内容。侧栏预览和普通媒体保留自己的停靠位置。
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use crate::{game_authoring::ExternalAssetPreviewRequest, resources::SceneEditorState};
@@ -35,6 +35,7 @@ pub(super) fn mount_asset_preview_panel(
     controller: Option<Res<super::documents::animation_controller::ControllerPreviewRequest>>,
     preview: Option<Res<AssetPreviewState>>,
     mounts: AssetPreviewMounts,
+    mut viewport: crate::viewport::scene::DocumentViewport,
     mut centers: Query<(Entity, &mut Node), With<AssetPreviewCenterHost>>,
     mut idle: Query<&mut Node, (With<super::EmbeddedPreviewIdle>, Without<AssetPreviewCenterHost>)>,
     mut original: Local<Option<Entity>>,
@@ -52,8 +53,13 @@ pub(super) fn mount_asset_preview_panel(
         *original = Some(parent);
     }
     let home = mounts.homes.single().ok().or(*original);
+    let model = central && media.as_ref().is_some_and(|media| media.editing_model());
+    let document = if model { crate::viewport::components::ViewportHost::Asset }
+        else { crate::viewport::components::ViewportHost::Scene };
+    viewport.bind(&mut commands, panel, document, embedded && !central);
+    let media_page = central && !model;
     let target = if controller.is_some() { controller }
-        else if central { center.as_ref().map(|(id, _)| *id) }
+        else if media_page { center.as_ref().map(|(id, _)| *id) }
         else if embedded { mounts.embedded.single().ok().or(home) }
         else if editor.open && external.active { external.host.or(home) }
         else { home };
@@ -65,7 +71,7 @@ pub(super) fn mount_asset_preview_panel(
         if node.display != display { node.display = display; }
     }
     if let Some((_, mut node)) = center {
-        let display = if central { Display::Flex } else { Display::None };
+        let display = if media_page { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
     }
 }

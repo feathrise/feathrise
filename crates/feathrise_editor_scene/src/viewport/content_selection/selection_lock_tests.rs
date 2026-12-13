@@ -471,8 +471,12 @@ fn property_disclosure_collapses_without_rebuilding_or_replacing_the_confirmed_s
     assert_eq!(world.get::<SceneEditorPane>(pane).unwrap().0, EditorPane::Inspector);
     let children = world.get::<Children>(pane).unwrap();
     let at = children.iter().position(|child| child == host).unwrap();
-    assert!(children.iter().skip(at + 1).any(|child| world.get::<SceneEditorSidebarPage>(child)
-        .is_some_and(|page| page.0 == EditorSidebarTab::Right(EditorRightSidebarTab::Assets))));
+    let inspector = children.iter().skip(at + 1).find(|&child| world.get::<SceneEditorSidebarPage>(child)
+        .is_some_and(|page| page.0 == EditorSidebarTab::Right(EditorRightSidebarTab::Scene))).unwrap();
+    let details = world.query::<(Entity, &SceneEditorSidebarPage)>().iter(world)
+        .find_map(|(entity, page)| (page.0 == EditorSidebarTab::Right(EditorRightSidebarTab::Assets)).then_some(entity)).unwrap();
+    assert!(world.query::<&ChildOf>().query(world).iter_ancestors(details).any(|entity| entity == inspector),
+        "文件详情与对象属性共享同一个检查器，候选框始终在其上方");
     let body = world.query_filtered::<Entity, With<LayerCandidateRows>>().single(world).unwrap();
     let mut buttons = world.query::<(Entity, &CandidateAction)>();
     let toggle = buttons.iter(world).find_map(|(id, action)| (*action == CandidateAction::Toggle).then_some(id)).unwrap();

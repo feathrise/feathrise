@@ -35,7 +35,7 @@ fn app_with_toolbar(global: bool) -> App {
     );
     app.world_mut().resource_mut::<SceneEditorSidebarState>().left = EditorLeftSidebarTab::Terrain;
     if global { app.world_mut().spawn_scene(global_mode_toolbar()).unwrap(); }
-    app.world_mut().spawn((SceneEditorViewport, Node::default()));
+    app.world_mut().spawn((DocumentCanvas, ViewportCanvas(ViewportHost::Scene), Node::default()));
     app.update();
     app
 }
@@ -54,17 +54,18 @@ fn scene_and_glb_share_the_toolbar_but_only_the_active_host_accepts_clicks() {
     app.init_resource::<MeshEditState>()
         .init_resource::<VegetationPresetEditorState>()
         .add_systems(Update, (mesh_edit_ui::input, mesh_edit_ui::style).chain().after(style));
-    let scene = {
-        let world = app.world_mut();
-        world.query_filtered::<Entity, With<SceneEditorViewport>>().single(world).unwrap()
-    };
-    // 场景画布晚到的身份组件不能重复创建竖栏；资产宿主使用同一装配函数。
-    app.world_mut().entity_mut(scene).insert(ViewportCanvas(ViewportHost::Scene));
-    let asset = app.world_mut().spawn((ViewportCanvas(ViewportHost::Asset), Node::default())).id();
+    use bevy::ecs::system::RunSystemOnce;
+    use crate::viewport::{components::{MediaSurface, ViewportWorkspace}, scene::DocumentViewport};
+    let world = app.world_mut();
+    let workspace = world.spawn(ViewportWorkspace).id();
+    world.spawn((crate::ui::viewport_toolbar::ViewportToolbarShell(ViewportHost::Scene), ChildOf(workspace)));
+    world.spawn(crate::components::SceneEditorViewport);
+    let panel = world.spawn(Node::default()).id();
+    let asset = world.spawn((MediaSurface, ViewportCanvas(ViewportHost::Asset), Node::default(), ChildOf(panel))).id();
     app.insert_resource(AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
         id: 1, path: "models/hero.glb".into(), return_tab: PresetWorkspaceTab::Scene,
-        view: default(), image: default(), snapping: default(), framed: true, target: default(),
-        restore_cursor: 0, audio_position: 0.0,
+        view: default(), image: default(), framed: true, target: default(),
+        audio_position: 0.0,
     }), ..default() });
     app.insert_resource(AssetPreviewState {
         selected_path: Some("models/hero.glb".into()), render_visible: true,
@@ -73,15 +74,13 @@ fn scene_and_glb_share_the_toolbar_but_only_the_active_host_accepts_clicks() {
     });
     app.update();
 
-    let roots = |app: &mut App| {
-        let world = app.world_mut();
-        world.query_filtered::<(Entity, &ViewportHost), With<super::super::MeshEditToolbarRoot>>()
-            .iter(world).map(|(entity, host)| (*host, entity)).collect::<Vec<_>>()
+    let toolbar = |world: &mut World| {
+        let (entity, host) = world.query_filtered::<(Entity, &ViewportHost), With<super::super::MeshEditToolbarRoot>>()
+            .single(world).expect("文件侧栏不能再创建网格工具栏");
+        (entity, *host)
     };
-    let roots = roots(&mut app);
-    assert_eq!(roots.len(), 2);
-    let scene_root = roots.iter().find(|(host, _)| *host == ViewportHost::Scene).unwrap().1;
-    let asset_root = roots.iter().find(|(host, _)| *host == ViewportHost::Asset).unwrap().1;
+    let (root, host) = toolbar(app.world_mut());
+    assert_eq!(host, ViewportHost::Scene);
     let toggle = |world: &mut World, root: Entity| {
         let buttons: Vec<_> = world.query::<&Children>().query(world).iter_descendants(root)
             .filter(|entity| world.get::<MeshEditButton>(*entity).is_some_and(|button| button.0 == MeshEditAction::Toggle))
@@ -89,30 +88,36 @@ fn scene_and_glb_share_the_toolbar_but_only_the_active_host_accepts_clicks() {
         assert_eq!(buttons.len(), 1, "每个宿主只能有一个切换网格编辑的按钮");
         buttons[0]
     };
-    let scene_toggle = toggle(app.world_mut(), scene_root);
-    let asset_toggle = toggle(app.world_mut(), asset_root);
-    assert_eq!(app.world().get::<Node>(scene_root).unwrap().display, Display::Flex);
-    assert_eq!(app.world().get::<Node>(asset_root).unwrap().display, Display::None);
+    let button = toggle(app.world_mut(), root);
+    assert_eq!(app.world().get::<Node>(root).unwrap().display, Display::Flex);
 
+    // 先切换文档会话，旧上下文留在队列里的点击必须失效。
     app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+    app.world_mut().entity_mut(button).insert(EditorButtonClick::triggered());
     app.update();
-    assert_eq!(app.world().get::<Node>(scene_root).unwrap().display, Display::None);
-    assert_eq!(app.world().get::<Node>(asset_root).unwrap().display, Display::Flex);
-    app.world_mut().entity_mut(scene_toggle).insert(EditorButtonClick::triggered());
-    app.world_mut().entity_mut(asset_toggle).insert(EditorButtonClick::triggered());
+    assert!(app.world().resource::<MeshEditState>().request.is_none());
+
+    app.world_mut().run_system_once(move |mut commands: Commands, mut viewport: DocumentViewport| {
+        viewport.bind(&mut commands, panel, ViewportHost::Asset, false);
+    }).unwrap();
+    app.update();
+    assert_eq!(toolbar(app.world_mut()), (root, ViewportHost::Asset));
+    assert_eq!(toggle(app.world_mut(), root), button);
+    assert_eq!(app.world().get::<Node>(root).unwrap().display, Display::Flex);
+    app.world_mut().entity_mut(button).insert(EditorButtonClick::triggered());
     app.update();
     assert!(matches!(app.world().resource::<MeshEditState>().request, Some(MeshEditAction::Toggle)));
 
     app.world_mut().resource_mut::<MeshEditState>().request = None;
     app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Weights;
-    app.world_mut().entity_mut(asset_toggle).insert(EditorButtonClick::triggered());
+    app.world_mut().entity_mut(button).insert(EditorButtonClick::triggered());
     app.update();
     assert!(app.world().resource::<MeshEditState>().request.is_none());
-    assert_eq!(app.world().get::<Node>(asset_root).unwrap().display, Display::None);
+    assert_eq!(app.world().get::<Node>(root).unwrap().display, Display::None);
     app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Assets;
     app.world_mut().resource_mut::<AssetPreviewState>().selected_path = Some("models/other.glb".into());
     app.update();
-    assert_eq!(app.world().get::<Node>(asset_root).unwrap().display, Display::None);
+    assert_eq!(app.world().get::<Node>(root).unwrap().display, Display::None);
 }
 
 #[test]
@@ -339,7 +344,7 @@ fn five_modes_share_one_vertical_rail_and_restore_the_previous_edit_tool() {
 fn hidden_scene_toolbar_rejects_stale_presses_and_does_not_own_document_mouse() {
     let mut app = app();
     let world = app.world_mut();
-    let viewport = world.query_filtered::<Entity, With<SceneEditorViewport>>().single(world).unwrap();
+    let viewport = world.query_filtered::<Entity, With<DocumentCanvas>>().single(world).unwrap();
     let rail = world.query_filtered::<Entity, With<ModeToolsRoot>>().single(world).unwrap();
     world.get_mut::<Node>(viewport).unwrap().display = Display::None;
     world.entity_mut(rail).insert(RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) });

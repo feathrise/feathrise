@@ -2,6 +2,7 @@
 
 use super::super::{
     LayerCandidateState, LayerTarget,
+    components::ViewportHost,
     modes::{ViewportMode, ViewportModeState},
 };
 use super::{
@@ -341,17 +342,7 @@ pub(crate) fn handle_placement_move(
             && multi_selection.as_ref().is_none_or(|selection| selection.members.len() <= 1)
             && context.browser.transform_source_node().is_some()
     {
-        let view = if asset_host {
-            let pointer = worlds.p2();
-            pointer.frame(crate::viewport::components::ViewportHost::Asset).map(|frame| super::source_node::NodeView {
-                camera: frame.camera, size: frame.camera.size, cursor: frame.cursor,
-                hovered: frame.hovered, accepts: pointer.accepts(crate::viewport::components::ViewportHost::Asset),
-            })
-        } else {
-            camera.zip(node).map(|(camera, (cursor, node))| super::source_node::NodeView {
-                camera, size: node.size(), cursor: cursor.normalized, hovered: cursor.cursor_over(), accepts: true,
-            })
-        };
+        let view = worlds.p2().document_input(if asset_host { ViewportHost::Asset } else { ViewportHost::Scene });
         let node_available = if asset_host {
             can_edit && context.asset_document_ready(&editor) && !context.field_owns_input() && context.window_focused()
                 && !context.mesh_edit_active() && editor.tool == EditorTool::Inspect && editor.placement_transform_enabled

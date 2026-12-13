@@ -61,11 +61,13 @@ impl MeshOrigin {
     }
 }
 
+pub(super) fn has_material_choices(json: &Value) -> bool {
+    !array(json, "materials").is_empty() && !array(json, "meshes").is_empty()
+}
+
 impl AnimationDocument {
     pub fn can_replace_material(&self) -> bool {
-        !self.read_only
-            && !array(&self.source.json, "materials").is_empty()
-            && !array(&self.source.json, "meshes").is_empty()
+        !self.read_only && has_material_choices(&self.source.json)
     }
 
     fn material_mesh(&self, node: usize) -> Option<&Value> {

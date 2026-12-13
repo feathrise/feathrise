@@ -317,12 +317,12 @@ pub fn install_viewport_navigation(app: &mut bevy::prelude::App) {
 /// 给已有的场景测试节点装配正式画布和相机身份；测试自行提供唯一主窗口及输入事件。
 pub fn attach_scene_viewport_navigation(app: &mut bevy::prelude::App, node: bevy::prelude::Entity) {
     use bevy::prelude::*;
-    use crate::viewport::components::{ViewportCamera, ViewportCanvas, ViewportHost};
+    use crate::viewport::components::{DocumentCanvas, ViewportCamera, ViewportCanvas, ViewportHost};
     let size = app.world().resource::<crate::resources::SceneEditorViewportState>().render_size.as_vec2();
     let camera = app.world_mut().spawn((crate::components::SceneEditorCamera, ViewportCamera(ViewportHost::Scene),
         Camera::default(), Projection::default(), Transform::default())).id();
     app.world_mut().resource_mut::<crate::resources::SceneEditorViewportState>().camera = camera;
-    app.world_mut().entity_mut(node).insert((ViewportCanvas(ViewportHost::Scene),
+    app.world_mut().entity_mut(node).insert((DocumentCanvas, ViewportCanvas(ViewportHost::Scene),
         ComputedNode { size, ..default() }, feathrise_editor_ui::UiInteraction::Hovered));
 }
 

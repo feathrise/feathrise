@@ -577,8 +577,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             Phase::CloseShadingMenu
         }
         Phase::CloseShadingMenu => {
-            use crate::viewport::shading::AssetPreviewShadingState;
-            if !world.resource::<AssetPreviewShadingState>().0.menu_open() {
+            use crate::viewport::shading::ShadingState;
+            if !world.resource::<ShadingState>().menu_open() {
                 return Ok(None);
             }
             let button = crate::viewport::shading::validation_asset_menu_button(world);
@@ -1325,7 +1325,7 @@ fn capture_waiting(world: &mut World, run: &mut Run, name: &str) {
 
 /// 取同一资产相机的配置和实际网格附件，避免只验按钮偏好而漏掉渲染同步。
 fn grid_state(world: &World) -> Option<(bool, bool)> {
-    let preference = world.get_resource::<AssetPreviewNavigation>()?.snapping.show_grid;
+    let preference = world.get_resource::<feathrise_editor_core::EditorSettings>()?.editor_snapping.show_grid;
     let camera = world.get_resource::<AssetPreviewState>()?.validation_camera()?;
     Some((preference, world.get::<GridView>(camera).is_some()))
 }

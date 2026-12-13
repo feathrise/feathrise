@@ -55,7 +55,7 @@ pub(super) fn install(app: &mut App) {
             .after(crate::authoring::placement_batch::sync_batch_selection)
             .before(super::placement_move::handle_placement_move)
             .before(super::control_editor_viewport))
-        .add_systems(Update, draw.in_set(crate::SceneEditorSystemSet::Presentation));
+        .add_systems(Update, draw.run_if(super::context::scene_document).in_set(crate::SceneEditorSystemSet::Presentation));
 }
 
 /// 自己的水位换代不冒充用户重新点选；外部换选或跨画布仍保留原票据失效语义。

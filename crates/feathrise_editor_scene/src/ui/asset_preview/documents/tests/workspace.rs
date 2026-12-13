@@ -100,8 +100,8 @@ fn asset_document_can_open_from_media_center_and_restore_its_tab() {
         expanded: Some(crate::ui::asset_preview::types::ExpandedAssetPreview {
             id: 1,
             path: "gltf/tree.glb".into(), return_tab: PresetWorkspaceTab::Scene,
-            view: default(), target: default(), restore_cursor: 0, audio_position: 0.0,
-            image: default(), snapping: default(), framed: false,
+            view: default(), target: default(), audio_position: 0.0,
+            image: default(), framed: false,
         }), central_active: true, ..default()
     });
     app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;

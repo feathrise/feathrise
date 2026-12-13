@@ -80,6 +80,19 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
             let snapshot = document.trim_clip(clip_position(*id)?, *start, *end)?;
             return Ok(Edit::ClipSlot { position: document.clips.len(), snapshot, insert_forward: true });
         }
+        Command::SetClipEnd { id, duration } => {
+            let clip = clip_position(*id)?;
+            let original = &document.clips[clip];
+            // 结束帧只写片段元数据，历史无需复制任何曲线。
+            return Ok(Edit::Channels {
+                clip,
+                duration: Some(document.end_change(original, *duration)?),
+                preserve_pose_bone: false,
+                values: Default::default(),
+                appended: Default::default(),
+                first_appended: original.channels.len(),
+            });
+        }
         Command::ScaleClipDuration { id, .. } => clip_position(*id)?,
         Command::Copy { clip, .. }
         | Command::Move { clip, .. }
@@ -122,7 +135,10 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
         }
         let mut after = channel.clone();
         match &command {
-            Command::ScaleClipDuration { .. } => duration.as_ref().expect("时长已核对").scale_keys(&mut after.keys)?,
+            Command::ScaleClipDuration { .. } => {
+                let change = duration.as_ref().expect("时长已核对");
+                after.scale_times(change.before, change.after)?;
+            }
             Command::Move {
                 selection, delta, ..
             } => {
@@ -266,6 +282,43 @@ mod tests {
             .err().expect("不同关键帧被缩放到相同 FLOAT 时间时须放弃整笔修改");
         assert!(error.contains("严格递增"));
         assert_eq!(doc.clips[2].channels, before.channels);
+    }
+
+    #[test]
+    fn clip_end_holds_the_last_pose_across_save_copy_scale_and_undo() {
+        use crate::data::tests::{TemporaryDirectory, test_document};
+        let temp = TemporaryDirectory::new();
+        let path = temp.0.join("结束帧.glb");
+        std::fs::write(&path, test_document().encode().unwrap()).unwrap();
+        let mut doc = AnimationDocument::load(&path).unwrap();
+        let original = doc.clips[1].channels.clone();
+        assert!(build(&doc, Command::SetClipEnd { id: 1, duration: 1.0 }).is_err());
+        let end = build(&doc, Command::SetClipEnd { id: 1, duration: 3.0 }).unwrap();
+        end.apply(&mut doc, true).unwrap();
+        assert_eq!(doc.clips[1].channels, original);
+
+        // 未保存的新片段没有可复制的原 JSON，副本必须继承草稿中的时长。
+        for command in [
+            Command::CreateClip,
+            Command::SetClipEnd { id: 2, duration: 4.0 },
+            Command::DuplicateClip { id: 2 },
+            Command::ScaleClipDuration { id: 3, duration: 8.0 },
+        ] {
+            build(&doc, command).unwrap().apply(&mut doc, true).unwrap();
+        }
+        let mut saved = doc.save_rebased(&path).unwrap();
+        let reopened = AnimationDocument::load(&path).unwrap();
+        for (index, duration, last) in [(1, 3.0, 2.0), (2, 4.0, 1.0), (3, 8.0, 2.0)] {
+            assert_eq!(reopened.clip_duration(&reopened.clips[index]), duration);
+            assert_eq!(reopened.clips[index].duration(), last);
+        }
+        assert_eq!(reopened.clips[1].channels, original);
+        end.apply(&mut saved, false).unwrap();
+        let mut restored = saved.save_rebased(&path).unwrap();
+        assert!(AnimationDocument::load(&path).unwrap().clip_extra(1, "feathrise_duration").is_none());
+        end.apply(&mut restored, true).unwrap();
+        assert_eq!(restored.clip_duration(&restored.clips[1]), 3.0);
+        assert_eq!(restored.clips[1].channels, original);
     }
 
     #[test]

@@ -5,12 +5,12 @@ use feathrise_editor_ui::UiInteraction;
 
 use super::components::ViewportToolbarShell;
 use crate::{
-    components::{SceneEditorActionButton, SceneEditorCamera},
+    components::SceneEditorActionButton,
     types::{EditorAction, EditorView},
     ui::{action_availability::EditorActionInputs, asset_preview::{AssetPreviewState, AssetPreviewWorkspace},
         asset_preview::types::AssetPreviewContent,
         theme as colors, vegetation_preset_editor::VegetationPresetEditorState},
-    viewport::{author_wind_preview_playing, components::ViewportHost, context::Views},
+    viewport::{author_wind_preview_playing, components::{ViewportCamera, ViewportHost}, context::Views},
 };
 
 pub(super) fn sync(
@@ -22,11 +22,11 @@ pub(super) fn sync(
     preview: Option<Res<AssetPreviewState>>,
     embedded_views: Query<(), With<crate::ui::asset_preview::EmbeddedPreviewView>>,
     // 相机整实体读取与 Views 的可变资源及工具栏的可变组件分别通过过滤器互斥。
-    cameras: Query<EntityRef, (With<SceneEditorCamera>, Without<IsResource>)>,
-    mut shells: Query<(&ViewportToolbarShell, &mut Node), Without<SceneEditorCamera>>,
+    cameras: Query<EntityRef, (With<ViewportCamera>, Without<IsResource>)>,
+    mut shells: Query<(&ViewportToolbarShell, &mut Node), Without<ViewportCamera>>,
     mut buttons: Query<(Entity, &ViewportHost, &SceneEditorActionButton, &UiInteraction,
-        Has<InteractionDisabled>, &Children, &mut BackgroundColor, &mut BorderColor), Without<SceneEditorCamera>>,
-    mut captions: Query<&mut TextColor, Without<SceneEditorCamera>>,
+        Has<InteractionDisabled>, &Children, &mut BackgroundColor, &mut BorderColor), Without<ViewportCamera>>,
+    mut captions: Query<&mut TextColor, Without<ViewportCamera>>,
 ) {
     let central_path = media.as_ref().zip(workspace.as_ref()).and_then(|(media, workspace)|
         media.active(workspace.active_tab).then(|| media.expanded.as_ref().map(|entry| entry.path.as_str())).flatten());
@@ -43,13 +43,13 @@ pub(super) fn sync(
         if node.display != display { node.display = display; }
     }
     let availability = inputs.snapshot(views.editor(), views.scene_viewport());
-    let wind_preview = views.camera(ViewportHost::Scene)
-        .and_then(|camera| cameras.get(camera).ok())
-        .and_then(author_wind_preview_playing);
     for (entity, host, button, interaction, disabled, children, mut background, mut border) in &mut buttons {
-        let enabled = if *host == ViewportHost::Scene {
+        let wind_preview = (button.0 == EditorAction::ToggleWindPreview)
+            .then(|| views.camera(*host)).flatten()
+            .and_then(|camera| cameras.get(camera).ok())
+            .and_then(author_wind_preview_playing);
+        let enabled = (button.0 != EditorAction::ToggleWindPreview || wind_preview.is_some()) && if *host == ViewportHost::Scene {
             availability.reason(button.0).is_none()
-                && (button.0 != EditorAction::ToggleWindPreview || wind_preview.is_some())
         } else {
             views.available(*host) && (button.0 != EditorAction::FocusSelected || views.has_asset_selection())
         };

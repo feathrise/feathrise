@@ -266,7 +266,7 @@ fn wind_preview_toggle_only_changes_the_current_scene_camera() {
     use crate::resources::SceneEditorViewportState;
     use crate::standalone::EmbeddedAuthorInput;
     use crate::standalone::viewport_projection::capture_render;
-    use crate::viewport::{author_wind_preview, author_wind_preview_playing, components::ViewportHost};
+    use crate::viewport::{author_wind_preview, author_wind_preview_playing, components::{ViewportCamera, ViewportHost}};
     use feathrise_editor_ui::EditorButtonClick;
     use feathrise_scene::author_view::ShadingView;
 
@@ -274,8 +274,8 @@ fn wind_preview_toggle_only_changes_the_current_scene_camera() {
     app.add_systems(Update, super::input::handle);
     let world = app.world_mut();
     let shading = ShadingView { options: Vec4::ZERO, wire: Vec4::ZERO };
-    let current = world.spawn((SceneEditorCamera, shading, author_wind_preview(false))).id();
-    let other = world.spawn((SceneEditorCamera, shading, author_wind_preview(false))).id();
+    let current = world.spawn((SceneEditorCamera, ViewportCamera(ViewportHost::Scene), shading, author_wind_preview(false))).id();
+    let other = world.spawn((SceneEditorCamera, ViewportCamera(ViewportHost::Scene), shading, author_wind_preview(false))).id();
     let paused = author_wind_preview_playing(world.entity(current));
     assert_ne!(paused, Some(true));
     world.resource_mut::<SceneEditorViewportState>().camera = current;
@@ -641,6 +641,7 @@ fn current_view_highlight_keeps_original_action_bindings() {
     app.world_mut().resource_mut::<EditorAuthoringSession>().draft = Some(draft);
     let camera = app.world_mut().spawn((
         crate::components::SceneEditorCamera,
+        crate::viewport::components::ViewportCamera(crate::viewport::components::ViewportHost::Scene),
         author_wind_preview(false),
     )).id();
     let wind_supported = author_wind_preview_playing(app.world().entity(camera)).is_some();

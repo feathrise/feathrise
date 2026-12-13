@@ -232,7 +232,7 @@ impl Edit {
                 }
                 if let Some(change) = duration {
                     let id = clip.source_index;
-                    change.apply_scene_duration(doc, id, forward);
+                    change.apply_duration(doc, id, forward);
                 }
                 Ok(None)
             }
@@ -343,6 +343,8 @@ pub struct Session {
     pub mesh_local_recovery: bool,
     /// 时间轴是文件工作区的可收起面板，不影响同一源文件的草稿和其他编辑能力。
     pub timeline_open: bool,
+    /// 从树或文件选择器明确选过的片段随原会话保留。重新读取文件时不会继承旧选择。
+    pub(crate) selected_clip: Option<usize>,
     pub metadata: Metadata,
     pub clip: usize,
     pub channel: Option<usize>,
@@ -524,6 +526,7 @@ impl Session {
             mesh_visual_revalidation: None,
             mesh_local_recovery: false,
             timeline_open: false,
+            selected_clip: None,
             metadata,
             clip: 0,
             channel,
@@ -1590,6 +1593,43 @@ impl AnimationEditorState {
         self.revision = self.revision.wrapping_add(1).max(1);
     }
 
+    /// 自动插帧是工作台的操作偏好，切换场景和模型时跟随同一个复选框。
+    pub fn toggle_auto_key(&mut self) {
+        self.auto_key = !self.auto_key;
+        self.changed();
+    }
+
+    /// 右栏按参考坐标编辑，曲线区按局部通道编辑。两者都提交完整的局部姿势，只给变化的属性建轨。
+    pub fn edit_pose(&mut self, node: usize, before: Transform, after: Transform) {
+        if before == after || !self.editable() || self.busy() { return; }
+        let Some(session) = self.current_mut() else { return; };
+        if session.document.clips.get(session.clip).is_none() || !session.document.can_animate_node(node) { return; }
+        if session.selected_node != Some(node) { session.select_node(node); }
+        for (changed, property) in [
+            (after.translation != before.translation, PoseProperty::Translation),
+            (after.rotation != before.rotation, PoseProperty::Rotation),
+            (after.scale != before.scale, PoseProperty::Scale),
+        ] {
+            if changed { session.set_pose(node, after, property); }
+        }
+        self.playing = false;
+        self.changed();
+        if self.auto_key { self.insert_pose(); }
+    }
+
+    /// 时间轴、手柄和属性栏共用同一份临时姿势，整组键只生成一条历史。
+    pub fn insert_pose(&mut self) {
+        use super::types::Command;
+        let Some(session) = self.current() else { return; };
+        let (clip, time) = (session.clip, session.position);
+        let command = if let Some(draft) = &session.pose {
+            Command::Pose { clip, time, draft: draft.clone() }
+        } else if let Some(node) = session.selected_node {
+            Command::CapturePose { clip, time, node }
+        } else { return; };
+        self.pending = Some(PendingAction::Command(command));
+    }
+
     pub fn select_pose_node(&mut self, node: usize) {
         let tool = self.pose_tool;
         if let Some(session) = self.current_mut() {
@@ -1681,6 +1721,7 @@ impl AnimationEditorState {
         view.clip_name = clip.name.clone();
         view.clip_source_index = clip.source_index;
         view.duration = session.metadata.durations[session.clip];
+        view.position = session.position;
         if let Some(channel) = session.channel.and_then(|i| clip.channels.get(i)) {
             view.interpolation = channel.interpolation.clone();
             view.key_time = session

@@ -634,6 +634,7 @@ pub(crate) fn handle_brush_numeric_inputs(
 /// 同步快捷键、会话默认值和已加载灵敏度到四个公共数值框。
 pub(crate) fn sync_brush_sliders(
     mut commands: Commands,
+    workspace: Option<Res<super::vegetation_preset_editor::VegetationPresetEditorState>>,
     mut editor: ResMut<SceneEditorState>,
     settings: Res<EditorSettings>,
     active_input: Res<ActiveNumericInput>,
@@ -654,8 +655,9 @@ pub(crate) fn sync_brush_sliders(
         (With<ViewportBrushParameters>, Without<BrushNumericInputSlot>),
     >, // 与槽位查询显式互斥。
 ) {
-    let should_enable = editor.open && !editor.close_requested && !editor.new_scene_dialog_open; // 隐藏或模态上下文不得保留旧鼠标命中。
-    let has_parameters = [
+    let scene = workspace.is_none_or(|workspace| workspace.active_tab == feathrise_editor_core::PresetWorkspaceTab::Scene);
+    let should_enable = scene && editor.open && !editor.close_requested && !editor.new_scene_dialog_open;
+    let has_parameters = scene && [
         SceneEditorBrushSliderKind::Radius,
         SceneEditorBrushSliderKind::Spacing,
         SceneEditorBrushSliderKind::Strength,

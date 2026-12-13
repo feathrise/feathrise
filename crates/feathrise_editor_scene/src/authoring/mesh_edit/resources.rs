@@ -1,7 +1,7 @@
 //! 编辑模式唯一状态，UI 和快捷键均发布同一种请求。
 
 use super::{jobs::{JobKind, MeshEditJobs}, mesh_geometry::WorldMesh, selection::MeshSelection, topology_ops::SubdivisionOptions, types::*};
-use crate::viewport::{modes::ViewportMode, placement_move::{MoveHandle, TransformHandles}};
+use crate::viewport::{components::ViewportHost, modes::ViewportMode, placement_move::{MoveHandle, TransformHandles}};
 use bevy::prelude::*;
 use std::sync::Arc;
 
@@ -121,6 +121,21 @@ impl MeshEditState {
     pub(crate) fn active(&self) -> bool {
         self.target.is_some()
     }
+
+    /// 画布随文档切换，已捕获的网格手势不能出现在另一份文档上。
+    pub(crate) fn viewport_host(&self) -> Option<ViewportHost> {
+        Some(match self.target.as_ref()? {
+            EditTarget::Native(target) if matches!(&target.origin, super::native_source::NativeOrigin::Asset { .. })
+                => ViewportHost::Asset,
+            _ => ViewportHost::Scene,
+        })
+    }
+
+    pub(crate) fn box_region(&self) -> Option<(Vec2, Vec2)> {
+        let selection = self.box_selection.as_ref()?;
+        selection.start.zip(selection.current)
+    }
+
     #[cfg(feature = "validation")]
     pub(crate) fn input_ready(&self) -> bool {
         self.active() && self.world_mesh.is_some() && !self.moving()

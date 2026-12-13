@@ -9,7 +9,7 @@ use feathrise_editor_animation_model::{
 };
 use feathrise_editor_core::animation_timeline::{ChannelTreeRow, Viewport};
 use feathrise_editor_ui::{
-    animation_timeline::{channel_caption, panel::{Action, Command, Host, PanelInput, PanelKeys, PanelRow, PanelState, RowId}},
+    animation_timeline::{active_channel_labels, channel_caption, panel::{self, Action, Host, PanelInput, PanelKeys, PanelRow, PanelState, RowId}},
     localization::EditorLocale,
 };
 use super::{
@@ -17,12 +17,12 @@ use super::{
     resources::{AnimationEditorState, PendingAction, Session}, types::KeySelection,
 };
 
-fn viewport(session: &Session) -> Viewport {
+pub(super) fn viewport(session: &Session) -> Viewport {
     Viewport { start: session.window_start, span: session.window_span,
         page: session.page, page_size: session.page_size }
 }
 
-fn apply_viewport(session: &mut Session, view: Viewport) {
+pub(super) fn apply_viewport(session: &mut Session, view: Viewport) {
     session.window_start = view.start;
     session.window_span = view.span;
     session.page = view.page;
@@ -86,12 +86,6 @@ impl PanelKeys for TrackKeys {
     }
 }
 
-const ACTIONS: &[Action] = {
-    use Action::*;
-    &[First, PreviousFrame, Play, NextFrame, Last, PlaybackMode, Fps, Speed, PreviousPage, NextPage,
-        Fit, ZoomIn, ZoomOut, PreviousKey, NextKey, InsertKey, DeleteKeys, Copy, Paste, Undo, Redo]
-};
-
 /// 播放头、翻页和缩放由公共组件直接产生 Seek / SetViewport，GLB 仅翻译文档级命令。
 fn domain_action(action: Action) -> Option<AnimationAction> {
     use AnimationAction as Glb;
@@ -105,7 +99,7 @@ fn domain_action(action: Action) -> Option<AnimationAction> {
 }
 
 pub(super) fn panel_action(action: AnimationAction) -> Option<Action> {
-    ACTIONS.iter().copied().find(|&common| domain_action(common) == Some(action))
+    Action::ANIMATION.iter().copied().find(|&common| domain_action(common) == Some(action))
 }
 
 /// 仅查询当前会话的能力，播放栏刷新不采样形态键数值或复制整份选区。
@@ -116,34 +110,14 @@ pub(super) fn enabled(action: Action, state: &AnimationEditorState, session: &Se
         Action::Undo => author && (session.cursor > 0 || session.pose.is_some()),
         Action::Redo => author && session.cursor < session.history.len(),
         _ if session.document.clips.get(session.clip).is_none() => false,
-        Action::PreviousPage => session.page > 0,
-        Action::NextPage => session.page.saturating_add(session.page_size) < session.tree_len(),
         Action::PreviousKey | Action::NextKey => session.channel.is_some() && session.pose.is_none(),
         Action::InsertKey => author && session.channel.is_some() && session.pose.is_none(),
         Action::DeleteKeys => author && session.pose.is_none() && (!session.selected.0.is_empty() || session.key.is_some()),
         Action::Copy => !session.selected.0.is_empty() && (!state.in_place_rig_preview() || author),
         Action::Paste => author && session.pose.is_none() && state.clipboard.is_some(),
         Action::Play => session.pose.is_none() && session.metadata.durations[session.clip] > 0.0,
-        Action::First | Action::PreviousFrame | Action::NextFrame | Action::Last => session.pose.is_none(),
         _ => true,
     }
-}
-
-pub(super) fn channel_name(path: &str, locale: EditorLocale) -> String {
-    match path {
-        "translation" => locale.text("animation.channel.position").into(),
-        "rotation" => locale.text("animation.channel.rotation").into(),
-        "scale" => locale.text("animation.channel.scale").into(),
-        _ => locale.editor_label(&channel_caption(path)).into(),
-    }
-}
-
-fn active_channel_labels(name: &str, path: &str, locale: EditorLocale) -> (String, String) {
-    let channel = channel_name(path, locale);
-    let title = format!("{name} / {channel}");
-    // 形态键轨道插入的是权重关键帧，不能让按钮看起来像新建形态键。
-    let value = if path == "weights" { locale.text("label.morph-weight").into() } else { channel };
-    (title, locale.format("animation.channel.insert", &[("channel", value)]))
 }
 
 fn project_rows(session: &Session, locale: EditorLocale) -> Vec<PanelRow> {
@@ -162,7 +136,7 @@ fn project_rows(session: &Session, locale: EditorLocale) -> Vec<PanelRow> {
         ChannelTreeRow::Channel(track) => PanelRow {
             id: RowId::Track(track),
             selectable: true,
-            label: channel_name(&clip.channels[track].path, locale),
+            label: channel_caption(&clip.channels[track].path, locale).to_owned(),
             expanded: None,
             selected: session.channel == Some(track),
             keys: Some(Arc::new(TrackKeys {
@@ -176,9 +150,17 @@ pub(super) fn prepare(
     context: AnimationContext, preview: Res<AssetPreviewState>, media: Res<AssetPreviewWorkspace>,
     host: Res<AnimationHost>, state: Res<AnimationEditorState>, mut binding: ResMut<InputBinding>,
     management: Option<Res<super::clip_management::ClipManagement>>,
+    scene: Option<Res<feathrise_editor_animation_model::assembly::SceneTimelineHost>>,
     locale: Option<Res<EditorLocale>>, mut panels: Query<(&Host, &mut PanelState)>,
 ) {
-    let Some((_, mut panel)) = panels.iter_mut().find(|(host, _)| **host == Host::Glb) else { return; };
+    let Some((_, mut panel)) = panels.iter_mut().find(|(host, _)| **host == Host::Animation) else { return; };
+    if scene.is_some_and(|scene| scene.open) {
+        if management.is_some_and(|menu| menu.open()) { panel.can_start = false; panel.allow_shortcuts = false; }
+        // 渲染实体不换代，仍须废弃旧资产绑定，防止此前按下的键作用于场景。
+        binding.document = Weak::new();
+        binding.rows_at = None;
+        return;
+    }
     let session = state.current().filter(|s| state.visible() && !state.weight_rest_active()
         // 中央时间轴收起后撤销其输入身份，不能继续占用建模快捷键或鼠标。
         && (!media.active(host.tab) || state.timeline_shown())
@@ -198,7 +180,7 @@ pub(super) fn prepare(
         binding.document = Arc::downgrade(&session.document);
         binding.clip = session.clip;
         binding.source_revision = state.source_revision();
-        binding.generation = binding.generation.wrapping_add(1);
+        binding.generation = binding.generation.wrapping_add(2);
         binding.rows_at = None;
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
@@ -207,7 +189,7 @@ pub(super) fn prepare(
         panel.rows = project_rows(session, locale);
         // 插键写入所选通道，不根据树上当前可见的首行或姿势工具推断目标。
         panel.active_channel = session.channel.and_then(|i| session.document.clips[session.clip].channels.get(i))
-            .map(|track| active_channel_labels(&session.document.nodes[track.node].name, &track.path, locale));
+            .and_then(|track| active_channel_labels(&session.document.nodes[track.node].name, [track.path.as_str()], locale));
         binding.rows_at = Some(rows_at);
     }
     let allowed = context.window_accepts_input() && state.drag.is_none() && !state.pose_mouse_owned && !host.scene_dragging
@@ -226,17 +208,13 @@ pub(super) fn prepare(
     panel.position = session.position;
     panel.duration = session.metadata.durations[session.clip];
     panel.looping = state.looping;
+    panel.playback_mode = if state.looping { "循环" } else { "单次" };
     panel.editable = allowed && writing && state.editable() && !state.busy();
     panel.can_seek = allowed && session.pose.is_none() && !state.busy();
     panel.can_start = allowed && !state.busy();
     panel.allow_shortcuts = allowed && !context.text_input_focused();
     panel.shared_document_commands = host.shared_document_commands;
-    panel.controls.clear();
-    panel.controls.extend(ACTIONS.iter().filter_map(|&action| {
-        let available = enabled(action, &state, session, writing);
-        let write = matches!(action, Action::InsertKey | Action::DeleteKeys | Action::Paste);
-        ((!write || writing) && (action != Action::Copy || writing || available)).then_some((action, available))
-    }));
+    panel.animation_controls(writing, |action| enabled(action, &state, session, writing));
 }
 
 pub(super) fn choose_row(state: &mut AnimationEditorState, row: RowId, disclosure: bool) {
@@ -256,21 +234,95 @@ pub(super) fn choose_row(state: &mut AnimationEditorState, row: RowId, disclosur
     state.changed();
 }
 
-fn pick_key(state: &mut AnimationEditorState, channel: usize, index: usize, time: f32, additive: bool) {
-    let Some(session) = state.current_mut() else { return; };
-    let Some(track) = session.document.clips[session.clip].channels.get(channel) else { return; };
-    if track.keys.get(index).is_none_or(|key| key.time != time) { return; }
-    if additive {
-        session.selected.toggle(channel, time);
-    } else if !session.selected.contains(channel, time) {
-        session.selected = KeySelection::single(channel, time);
+struct GlbTimeline<'a> {
+    state: &'a mut AnimationEditorState,
+    tree: Option<&'a mut GlbTreeSelection>,
+}
+
+impl GlbTimeline<'_> {
+    fn session(&self) -> &Session { self.state.current().expect("已核对当前片段") }
+}
+
+impl panel::TimelineDocument for GlbTimeline<'_> {
+    type Key = super::data::Keyframe;
+    fn busy(&self) -> bool { self.state.busy() }
+    fn can_seek(&self) -> bool { self.session().pose.is_none() }
+    fn editable(&self) -> bool { self.state.editable() }
+
+    fn playback(&self) -> panel::Playback {
+        let session = self.session();
+        panel::Playback { position: f64::from(session.position), duration: session.metadata.durations[session.clip],
+            playing: self.state.playing, fps: self.state.fps }
     }
-    session.channel = Some(channel);
-    session.selected_node = Some(track.node);
-    session.key = Some(index);
-    session.position = time;
-    state.playing = false;
-    state.changed();
+
+    fn set_playhead(&mut self, seconds: f64, playing: bool) {
+        self.state.seek(seconds as f32);
+        self.state.playing = playing;
+    }
+
+    fn viewport(&self) -> Viewport { viewport(self.session()) }
+    fn set_viewport(&mut self, view: Viewport, fps: Option<u32>) {
+        apply_viewport(self.state.current_mut().expect("已核对当前片段"), view);
+        if let Some(fps) = fps {
+            self.state.fps = fps;
+            self.state.changed();
+        }
+    }
+    fn set_speed(&mut self, speed: f32) { self.state.speed = speed; }
+
+    fn active_tracks(&self) -> impl Iterator<Item = (RowId, &[Self::Key])> {
+        let session = self.session();
+        session.channel.into_iter().map(|channel| (RowId::Track(channel), session.document.clips[session.clip].channels[channel].keys.as_slice()))
+    }
+    fn time(key: &Self::Key) -> f32 { key.time }
+
+    fn clear_selection(&mut self) {
+        self.state.current_mut().expect("已核对当前片段").selected.0.clear();
+    }
+
+    fn update_selection(&mut self, track: usize, update: impl FnOnce(&mut KeySelection, usize)) {
+        update(&mut self.state.current_mut().expect("已核对当前片段").selected, track);
+    }
+
+    fn selection_changed(&mut self, key: Option<(usize, usize)>) {
+        if let Some((track, index)) = key {
+            let session = self.state.current_mut().expect("已核对当前片段");
+            let Some(channel) = session.document.clips[session.clip].channels.get(track) else { return; };
+            session.channel = Some(track);
+            session.selected_node = Some(channel.node);
+            session.key = Some(index);
+        }
+        self.state.playing = false;
+        self.state.changed();
+        if key.is_some() && let Some(tree) = self.tree.as_deref_mut() { tree.inspect_animation_node(self.state); }
+    }
+
+    fn select_row(&mut self, row: RowId, disclosure: bool) {
+        choose_row(self.state, row, disclosure);
+        if !disclosure && let Some(tree) = self.tree.as_deref_mut() { tree.inspect_animation_node(self.state); }
+    }
+
+    fn shortcut(&mut self, action: feathrise_editor_core::EditorShortcutAction) {
+        // 中央文档的保存和历史交给顶栏，保留发起命令时的来源。
+        self.state.timeline_document_command = Some((self.state.source_revision(), action));
+    }
+
+    fn move_keys(&mut self, delta: f32) {
+        let session = self.session();
+        self.state.pending = Some(PendingAction::Command(super::editing::Command::Move {
+            clip: session.clip, selection: session.selected.clone(), delta,
+        }));
+    }
+
+    fn edit(&mut self, action: Action) {
+        if let Some(action) = domain_action(action) { super::control::action(self.state, action); }
+    }
+}
+
+pub(super) fn toggle_playback(state: &mut AnimationEditorState) {
+    if state.current().is_some_and(|s| s.clip < s.metadata.durations.len()) {
+        panel::toggle_playback(&mut GlbTimeline { state, tree: None });
+    }
 }
 
 pub(super) fn apply(
@@ -280,7 +332,7 @@ pub(super) fn apply(
     if state.timeline_document_command.is_some() {
         state.timeline_document_command = None;
     }
-    let Some((_, panel)) = panels.iter().find(|(host, _)| **host == Host::Glb) else {
+    let Some((_, panel)) = panels.iter().find(|(host, panel)| **host == Host::Animation && panel.identity == Some(binding.generation)) else {
         events.clear();
         state.timeline_held = false;
         return;
@@ -288,86 +340,10 @@ pub(super) fn apply(
     state.wheel_owned |= panel.wheel_owned;
     state.mouse_owned |= panel.mouse_owned;
     state.timeline_held = panel.held;
-    for event in events.read().filter(|event| event.host == Host::Glb && Some(event.identity) == panel.identity) {
+    for event in events.read().filter(|event| event.host == Host::Animation && Some(event.identity) == panel.identity) {
         if !state.current().is_some_and(|s| binding.matches(&state, s)) { continue; }
-        if let Command::DocumentShortcut(action) = &event.command {
-            // 仅把当前来源的按键交给顶栏的命令队列，由同一套规则判断保存与历史是否可用。
-            if panel.shared_document_commands {
-                state.timeline_document_command = Some((state.source_revision(), *action));
-            }
-            continue;
-        }
-        if let Command::SetViewport(viewport) = &event.command {
-            // 视口高度变化同样更新真实页容量；布局不写入动画历史。
-            if let Some(session) = state.current_mut() { apply_viewport(session, *viewport); }
-            continue;
-        }
-        if state.busy() { continue; }
-        let can_seek = panel.can_seek && state.current().is_some_and(|s| s.pose.is_none());
-        let can_edit_keys = can_seek && panel.editable && state.editable();
-        match &event.command {
-            Command::SetFps(fps) if *fps > 0 => {
-                state.fps = *fps;
-                let session = state.current_mut().expect("已核对当前片段");
-                let mut view = viewport(session);
-                view.sanitize(session.metadata.durations[session.clip], *fps);
-                apply_viewport(session, view);
-                state.changed();
-            }
-            Command::SetSpeed(speed) if speed.is_finite() && *speed > 0.0 => state.speed = *speed,
-            Command::Action(action @ (Action::PreviousKey | Action::NextKey)) if can_seek => {
-                let session = state.current_mut().expect("已核对当前片段");
-                let Some(channel) = session.channel else { continue; };
-                let keys = &session.document.clips[session.clip].channels[channel].keys;
-                let mut view = viewport(session);
-                let hit = feathrise_editor_ui::animation_timeline::panel::step_to_key(
-                    *action == Action::NextKey, session.position, &mut view, [(channel, keys.as_slice())], |key| key.time,
-                );
-                if let Some((channel, index, time)) = hit {
-                    session.key = Some(index);
-                    session.position = time;
-                    session.selected = KeySelection::single(channel, time);
-                    apply_viewport(session, view);
-                    state.playing = false;
-                    state.changed();
-                }
-            }
-            Command::Action(action) => {
-                if let Some(glb) = domain_action(*action)
-                    && panel.enabled(*action)
-                {
-                    super::control::action(&mut state, glb);
-                }
-            }
-            Command::SelectRow { row, disclosure, .. } => {
-                choose_row(&mut state, *row, *disclosure);
-                if !*disclosure && let Some(tree) = tree.as_deref_mut() { tree.inspect_animation_node(&state); }
-            }
-            Command::Seek(time) if can_seek => {
-                state.seek(*time);
-                state.playing = false;
-            }
-            Command::PickKey { row: RowId::Track(channel), index, time, additive } if can_edit_keys => {
-                pick_key(&mut state, *channel, *index, *time, *additive);
-                if let Some(tree) = tree.as_deref_mut() { tree.inspect_animation_node(&state); }
-            }
-            Command::SelectRange { rows, start, end, additive } if can_edit_keys => {
-                let Some(session) = state.current_mut() else { continue; };
-                if !*additive { session.selected.0.clear(); }
-                for row in rows {
-                    if let RowId::Track(channel) = row { session.selected.0.push((*channel, start.min(*end), start.max(*end))); }
-                }
-                state.playing = false;
-                state.changed();
-            }
-            Command::MoveKeys(delta) if can_edit_keys && delta.is_finite() && *delta != 0.0 => {
-                let session = state.current().expect("已核对当前动作");
-                state.pending = Some(PendingAction::Command(super::editing::Command::Move {
-                    clip: session.clip, selection: session.selected.clone(), delta: *delta,
-                }));
-            }
-            _ => {}
-        }
+        let mut document = GlbTimeline { state: &mut state, tree: tree.as_deref_mut() };
+        panel::apply_command(&mut document, Some(panel), &event.command);
     }
 }
 
@@ -430,9 +406,9 @@ mod tests {
         let (mut app, lane) = fixture(Some(0));
         let panel = app.world().get::<ChildOf>(lane).unwrap().parent();
         for (track, locale, target, insert) in [
-            (0, EditorLocale::Chinese, "骨架 / 位置", "插入位置键"),
-            (1, EditorLocale::Chinese, "骨骼 / 缩放", "插入缩放键"),
-            (1, EditorLocale::English, "骨骼 / Scale", "Insert Scale Key"),
+            (0, EditorLocale::Chinese, "位置 / 骨架", "插入位置键"),
+            (1, EditorLocale::Chinese, "缩放 / 骨骼", "插入缩放键"),
+            (1, EditorLocale::English, "Scale / 骨骼", "Insert Scale Key"),
         ] {
             app.insert_resource(locale);
             choose_row(&mut app.world_mut().resource_mut::<AnimationEditorState>(), RowId::Track(track), false);
@@ -441,8 +417,77 @@ mod tests {
             assert_eq!((active.0.as_str(), active.1.as_str()), (target, insert));
         }
         // 基础加载夹具的 weights 通道故意缺少网格，解析会跳过该通道。单独验证有效权重轨道的文案。
-        assert_eq!(active_channel_labels("表情", "weights", EditorLocale::Chinese),
-            ("表情 / 形态键".into(), "插入权重键".into()));
+        assert_eq!(active_channel_labels("表情", ["weights"], EditorLocale::Chinese),
+            Some(("形态键 / 表情".into(), "插入权重键".into())));
+    }
+
+    #[test]
+    fn workspace_commands_use_the_live_clock_and_ignore_invalid_values() {
+        use panel::Command;
+        let (mut app, lane) = fixture(Some(0));
+        let root = app.world().get::<ChildOf>(lane).unwrap().parent();
+        let identity = app.world().get::<PanelState>(root).unwrap().identity.unwrap();
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        state.seek(2.0);
+        let (fps, speed) = (state.fps, state.speed);
+        for command in [Command::SetFps(0), Command::SetSpeed(f32::NAN), Command::Seek(f32::INFINITY),
+            Command::MoveKeys(f32::NAN), Command::Action(Action::Play)] {
+            app.world_mut().write_message(PanelInput { host: Host::Animation, identity, command });
+        }
+        app.update();
+        let state = app.world().resource::<AnimationEditorState>();
+        assert_eq!((state.fps, state.speed, state.position(), state.playing), (fps, speed, 0.0, true));
+        assert!(state.pending.is_none());
+        app.world_mut().resource_mut::<AnimationEditorState>().seek(0.26);
+        click(&mut app, lane, Action::Play);
+        let state = app.world().resource::<AnimationEditorState>();
+        assert!(!state.playing && !state.current().unwrap().dirty());
+        assert_eq!(state.position(), 8.0 / 30.0);
+    }
+
+    #[test]
+    fn switching_workspace_keeps_the_pose_frame_view_and_open_timeline_in_the_file_session() {
+        use feathrise_editor_core::PresetWorkspaceTab::{AssetPreview, Scene};
+        let (mut app, _, _) = super::super::editor_tests::app_context();
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        state.sync_animation_scope(AssetPreview, true, false);
+        state.seek(0.5);
+        let session = state.current_mut().unwrap();
+        session.window_start = 0.2;
+        session.set_pose(0, Transform::from_xyz(2.0, 0.0, 0.0), super::super::types::PoseProperty::Translation);
+        let pose = session.pose.clone();
+        assert!(pose.is_some());
+        state.sync_animation_scope(Scene, true, false);
+        state.sync_animation_scope(AssetPreview, true, false);
+        let session = state.current().unwrap();
+        assert!(session.timeline_open && session.pose == pose);
+        assert_eq!((session.position, session.window_start), (0.5, 0.2));
+        assert!(!state.editable(), "重新激活文件时保留草稿，仍需确认编辑权限");
+    }
+
+    #[test]
+    fn switching_the_shared_panel_invalidates_the_previous_document_input() {
+        use feathrise_editor_animation_model::assembly::SceneTimelineHost;
+        let (mut app, lane) = fixture(Some(0));
+        let root = app.world().get::<ChildOf>(lane).unwrap().parent();
+        let old = app.world().get::<PanelState>(root).unwrap().identity.unwrap();
+        assert_eq!(old % 2, 0);
+        let scene = old | 1;
+        app.insert_resource(SceneTimelineHost { open: true, identity: Some(scene), ..default() });
+        app.world_mut().get_mut::<PanelState>(root).unwrap().identity = Some(scene);
+        let stale_play = |identity| PanelInput { host: Host::Animation, identity, command: panel::Command::Action(Action::Play) };
+        app.world_mut().write_message(stale_play(old));
+        app.update();
+        assert_eq!(app.world().get::<PanelState>(root).unwrap().identity, Some(scene));
+        assert!(!app.world().resource::<AnimationEditorState>().playing);
+        app.world_mut().resource_mut::<SceneTimelineHost>().open = false;
+        app.world_mut().write_message(stale_play(scene));
+        app.update();
+        let new = app.world().get::<PanelState>(root).unwrap().identity.unwrap();
+        assert!(new != old && new != scene);
+        assert!(!app.world().resource::<AnimationEditorState>().playing);
+        click(&mut app, lane, Action::Play);
+        assert!(app.world().resource::<AnimationEditorState>().playing);
     }
 
     #[test]

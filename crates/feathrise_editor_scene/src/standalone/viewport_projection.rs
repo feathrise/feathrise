@@ -1,6 +1,6 @@
 //! 只读投影原作者视口的几何与遮挡状态；宿主不获取私有草稿、组件或输入门的写权限。
 
-use crate::{components::SceneEditorViewport, resources::*};
+use crate::{viewport::components::{DocumentCanvas, ViewportCanvas, ViewportHost}, resources::*};
 use crate::ui::{
     asset_preview::{AssetPreviewWorkspace, gltf_tree},
     vegetation_preset_editor::{VegetationPresetEditorState, activate_scene_tab},
@@ -95,8 +95,8 @@ pub fn switch_pending(world: &World) -> bool {
 fn publish(
     mut projection: ResMut<ViewportHostProjection>,
     nodes: Query<
-        (&ComputedNode, &UiGlobalTransform, &InheritedVisibility, Option<&Children>),
-        With<SceneEditorViewport>,
+        (&ViewportCanvas, &ComputedNode, &UiGlobalTransform, &InheritedVisibility, Option<&Children>),
+        With<DocumentCanvas>,
     >,
     editor: Option<Res<SceneEditorState>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
@@ -132,8 +132,9 @@ fn publish(
     >,
     axes: axis_occlusion::AxisOcclusion,
 ) {
-    let viewport = nodes.iter().find_map(|(node, transform, visible, children)| {
-        (visible.get() && !node.is_empty()).then_some(((node.size(), transform.translation), children))
+    // 原生游戏子窗只叠到活动场景，方向轴等遮挡信息由真正承载这些控件的文档画布提供。
+    let viewport = nodes.iter().find_map(|(canvas, node, transform, visible, children)| {
+        (canvas.0 == ViewportHost::Scene && visible.get() && !node.is_empty()).then_some(((node.size(), transform.translation), children))
     });
     projection.layout = viewport.map(|(layout, _)| layout);
     projection.error = None;

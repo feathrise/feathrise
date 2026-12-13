@@ -8,6 +8,8 @@ use crate::ui::gltf_browser::{main_file::MainFile, mounted::MountedFile};
 
 #[path = "clip_directory.rs"]
 mod directory;
+#[path = "retime.rs"]
+mod retime;
 use directory::ClipDirectory;
 pub(crate) use directory::SceneTreeClip;
 
@@ -168,9 +170,13 @@ impl SceneMotionDocument {
                 .map(|value| value as f32)
                 .filter(|value| value.is_finite() && *value > 0.0)
                 .unwrap_or(0.0)
-                .max(clip.duration())
-                .max(material_end(&materials, &ids)?)
-                .max(1.0 / 30.0);
+                // 与运行时一样只计算参与当前场景的摆放轨道；未接管的骨骼等通道
+                // 保留原数据，但不能在裁剪片段重开时把时长重新拉长。
+                .max(clip.channels.iter().filter(|c| nodes.contains_key(&c.node)
+                    && matches!(c.path.as_str(), "translation" | "rotation" | "scale"))
+                    .filter_map(|c| c.keys.last()).map(|key| key.time).fold(0.0, f32::max))
+                .max(material_end(&materials, &ids)?);
+            let duration_seconds = if duration_seconds > 0.0 { duration_seconds } else { 1.0 / 30.0 };
             let playback = glb
                 .clip_extra(index, PLAYBACK)
                 .cloned()
@@ -327,6 +333,7 @@ impl SceneMotionDocument {
     fn active(&self) -> Option<&SceneClip> {
         self.clips.items.get(self.active?)
     }
+    pub(crate) fn active_clip_index(&self) -> Option<usize> { self.active }
     pub(crate) fn active_clip_id(&self) -> Option<&str> {
         self.active().map(|clip| clip.id.as_str())
     }
@@ -338,9 +345,12 @@ impl SceneMotionDocument {
     }
 
     pub(crate) fn select_clip(&mut self, id: &str) -> bool {
-        let Some(index) = self.index(id) else {
-            return false;
-        };
+        self.index(id).is_some_and(|index| self.select_clip_at(index))
+    }
+
+    /// 时间轴已经持有当前目录的下标，前后切片无需重新遍历名称或 ID。
+    pub(crate) fn select_clip_at(&mut self, index: usize) -> bool {
+        if index >= self.clips.items.len() { return false; }
         self.active = Some(index);
         true
     }
@@ -441,18 +451,20 @@ impl SceneMotionDocument {
             (Ok(i), None) => { rows.remove(i); }
             (Err(_), None) => return,
         }
-        self.replace_tracks(&id, &before, &after).unwrap();
+        self.replace_tracks(&id, &before, &after, None).unwrap();
     }
     /// 关键帧任务、撤销及重做按同一来源交换轨道表。保留相同对象数的编辑不会重排通道树。
-    pub(crate) fn replace_tracks(&mut self, id: &str, expected: &Tracks, replacement: &Tracks) -> Result<(), String> {
+    pub(crate) fn replace_tracks(&mut self, id: &str, expected: &Tracks, replacement: &Tracks,
+        duration: Option<(f32, f32)>) -> Result<(), String> {
         let index = self.require_index(id)?;
         let clip = &mut Arc::make_mut(&mut self.clips).items[index];
-        if !Arc::ptr_eq(&clip.tracks, expected) {
+        if !Arc::ptr_eq(&clip.tracks, expected) || duration.is_some_and(|(from, _)| from != clip.timing.duration_seconds) {
             return Err("场景动画已变化，请重新选择关键帧".into());
         }
         if expected.len() != replacement.len() {
             self.track_structure_revision = self.track_structure_revision.wrapping_add(1);
         }
+        if let Some((_, to)) = duration { clip.timing.duration_seconds = to; }
         clip.tracks = replacement.clone();
         clip.keys_changed = true;
         self.dirty = true;
@@ -492,13 +504,17 @@ impl SceneMotionDocument {
             SceneMotionTiming::default(),
         )))
     }
-    pub(super) fn duplicate(&mut self, id: &str) -> Result<SceneMotionClipChange, String> {
+    fn copied_clip(&self, id: &str, suffix: &str) -> Result<SceneClip, String> {
         let mut clip = self.clips.items[self.require_index(id)?].clone();
         clip.id = new_scene_clip_id();
-        clip.name = self.unique_name(&format!("{} 副本", clip.name));
+        clip.name = self.unique_name(&format!("{}{suffix}", clip.name));
         // 新动作默认由作者明确触发，避免复制自动片段时干扰当前机关。
         clip.timing.auto_play = false;
         clip.regions = Arc::default();
+        Ok(clip)
+    }
+    pub(super) fn duplicate(&mut self, id: &str) -> Result<SceneMotionClipChange, String> {
+        let clip = self.copied_clip(id, " 副本")?;
         Ok(self.add(clip))
     }
     fn unique_name(&self, base: &str) -> String {
@@ -614,11 +630,6 @@ impl SceneMotionDocument {
         let bindings = glb.inspect_glb(|json, _| self.bindings(json, &nodes, placements_changed));
         let original_slots: BTreeMap<_, _> =
             bindings.iter().map(|(&id, &index)| (index, id)).collect();
-        let glb_clips: BTreeMap<_, _> = glb
-            .clips
-            .iter()
-            .map(|clip| (clip.source_index, clip))
-            .collect();
 
         let mut saved = self.clone();
         // 保存回执由 worker 物化独立列表，归还保存门时不与待退役旧文档共享写侧。
@@ -631,7 +642,6 @@ impl SceneMotionDocument {
                 .source_id
                 .as_deref()
                 .and_then(|id| bindings.get(id).copied());
-            let source_clip = source.and_then(|index| glb_clips.get(&index)).copied();
             let slot = bindings.get(item.id.as_str()).copied();
             let last_material = item.tracks.iter().filter(|track| ids.contains(track.placement_id.as_str()))
                 .map(|track| track.material.end_seconds()).fold(0.0, f32::max);
@@ -647,7 +657,7 @@ impl SceneMotionDocument {
                 };
                 for track in item.tracks.iter() {
                     if let Some(&node) = target_nodes.get(track.placement_id.as_str()) {
-                        append_track(&mut clip, source_clip, &glb, node, track)?;
+                        append_track(&mut clip, &glb, node, track)?;
                     }
                 }
                 if duration + 1e-6 < clip.duration() {
@@ -898,6 +908,7 @@ fn read_tracks(
         rotation: Vec::new(),
         scale: Vec::new(),
         material: Default::default(),
+        curves: Default::default(),
         supports_material: material_targets.contains(id),
         collider: None,
     };
@@ -919,12 +930,16 @@ fn read_tracks(
             track.collider = glb.node_extra(channel.node, COLLIDER)
                 .and_then(|value| SceneMotionCollider::deserialize(value).ok());
         }
-        let keys = match channel.path.as_str() {
-            "rotation" => &mut track.rotation,
-            "scale" => &mut track.scale,
-            _ => &mut track.position,
+        let (path, keys) = match channel.path.as_str() {
+            "rotation" => ("rotation", &mut track.rotation),
+            "scale" => ("scale", &mut track.scale),
+            _ => ("translation", &mut track.position),
         };
         *keys = project_channel(channel);
+        // 欧拉角无法还原原始四元数的符号，插值和切线也不在 XYZ 投影中。
+        if path == "rotation" || channel.interpolation != "LINEAR" {
+            track.curves.insert(path, Arc::new(channel.clone()));
+        }
     }
     tracks
         .into_values()
@@ -935,7 +950,6 @@ fn read_tracks(
 
 fn append_track(
     clip: &mut Clip,
-    source: Option<&Clip>,
     glb: &AnimationDocument,
     node: usize,
     track: &SceneMotionTrack,
@@ -949,29 +963,11 @@ fn append_track(
         if keys.is_empty() {
             continue;
         }
-        if let Some(channel) = source.and_then(|clip| {
-            clip.channels
-                .iter()
-                .find(|c| c.node == node && c.path == path)
-        }) && project_channel(channel) == *keys
-        {
-            clip.push_existing_channel(channel.clone())?;
-        } else {
-            let encoded = keys
-                .iter()
-                .map(|key| Keyframe {
-                    time: key.time,
-                    value: if path == "rotation" {
-                        quat(key.value).to_array().to_vec()
-                    } else {
-                        key.value.to_vec()
-                    },
-                    in_tangent: Vec::new(),
-                    out_tangent: Vec::new(),
-                })
-                .collect();
-            clip.push_transform_channel(node, &glb.nodes[node].name, path, encoded)?;
-        }
+        // 以当前作者通道为准，不能按投影键值相同推断切线或插值未变。
+        let mut channel = track.curve(path).cloned().unwrap_or_else(|| SceneMotionTrack::linear_curve(path, keys));
+        channel.node = node;
+        channel.node_name.clone_from(&glb.nodes[node].name);
+        clip.push_existing_channel(channel)?;
     }
     Ok(())
 }
@@ -1106,6 +1102,13 @@ impl super::super::EditorAuthoringSession {
 
     pub(crate) fn duplicate_scene_motion_clip(&mut self, id: &str) -> Result<String, String> {
         let change = self.scene_motion()?.duplicate(id)?;
+        Ok(self.record_clip_change(change))
+    }
+
+    pub(crate) fn add_trimmed_scene_motion_clip(&mut self, change: SceneMotionClipChange) -> Result<String, String> {
+        let motion = self.scene_motion()?;
+        motion.apply_clip_history(&change, false)?;
+        motion.select_clip(&change.clip.id);
         Ok(self.record_clip_change(change))
     }
 

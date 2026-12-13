@@ -1,4 +1,4 @@
-//! 场景视口的公共高亮配色，菜单锚定到顶部工具栏并沿用编辑器全局偏好。
+//! 三维工作台的公共高亮配色，菜单锚定到顶部工具栏并沿用编辑器全局偏好。
 
 use super::scene::{control_surface, control_text};
 use crate::{
@@ -46,7 +46,7 @@ struct Options;
 
 #[derive(Resource, Default)]
 struct Palette {
-    anchor: Option<Entity>,
+    anchor: Option<(Entity, ViewportHost)>,
 }
 
 pub(super) fn install(app: &mut App) {
@@ -58,7 +58,7 @@ pub(super) fn install(app: &mut App) {
         .add_systems(Update, (mount, present).in_set(SceneEditorSystemSet::Presentation));
 }
 
-pub(super) fn trigger() -> impl Scene {
+pub(super) fn trigger(host: ViewportHost) -> impl Scene {
     let palette = ButtonColors::new(
         colors::BUTTON_DEV_SMALL_NORMAL,
         colors::BUTTON_DEV_SMALL_HOVERED,
@@ -68,7 +68,7 @@ pub(super) fn trigger() -> impl Scene {
     let initial_color = BackgroundColor(swatch_color(EditorSelectionColor::default()));
     bsn! {
         @control_surface()
-        PaletteAction::Toggle
+        PaletteAction::Toggle ~{host}
         ~{Name::new("选中颜色")}
         ~{palette}
         Children [
@@ -131,27 +131,30 @@ fn handle(
     gate: NavigationGate,
     mut palette: ResMut<Palette>,
     mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
-    buttons: Query<(Entity, &PaletteAction, &EditorButtonClick), Changed<EditorButtonClick>>,
+    buttons: Query<(Entity, &PaletteAction, Option<&ViewportHost>, &EditorButtonClick), Changed<EditorButtonClick>>,
 ) {
-    if !views.available(ViewportHost::Scene) || gate.blocked() || views.rigging_owns_mouse() {
+    if gate.blocked() || views.rigging_owns_mouse()
+        || palette.anchor.is_some_and(|(_, host)| !views.available(host))
+    {
         if palette.anchor.is_some() { palette.anchor = None; }
         return;
     }
-    if palette.anchor.is_some() {
+    if let Some((_, host)) = palette.anchor {
         // 展开、选择及点空白关闭的各帧都由弹层接收，避免落到画布后方。
-        views.capture_click(ViewportHost::Scene);
+        views.capture_click(host);
         if let Some(keys) = keys.as_mut() && keys.just_pressed(KeyCode::Escape) {
             keys.clear_just_pressed(KeyCode::Escape);
             palette.anchor = None;
             return;
         }
     }
-    for (entity, action, click) in &buttons {
+    for (entity, action, host, click) in &buttons {
         if !click.is_clicked() { continue; }
         match *action {
             PaletteAction::Toggle => {
-                palette.anchor = (palette.anchor != Some(entity)).then_some(entity);
-                views.capture_click(ViewportHost::Scene);
+                let Some(&host) = host.filter(|host| views.available(**host)) else { continue; };
+                palette.anchor = (palette.anchor != Some((entity, host))).then_some((entity, host));
+                views.capture_click(host);
             }
             PaletteAction::Choose(color) if palette.anchor.is_some() => {
                 views.set_selection_color(color);
@@ -179,7 +182,7 @@ fn present(
         swatch.set_if_neq(BackgroundColor(swatch_color(current)));
     }
     let (Ok(mut backdrop), Ok(mut panel)) = (backdrop.single_mut(), panels.single_mut()) else { return; };
-    let rect = palette.anchor.and_then(|entity| {
+    let rect = palette.anchor.and_then(|(entity, _)| {
         let (root, root_transform) = roots.single().ok()?;
         let (button, transform, visibility, clip) = anchors.get(entity).ok()?;
         if root.is_empty() || button.is_empty() || !visibility.get() { return None; }

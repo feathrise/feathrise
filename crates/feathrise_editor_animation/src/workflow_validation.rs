@@ -8,7 +8,7 @@ use feathrise_editor_animation_model::{host::{AnimationHost, SceneEditorNumericS
 use feathrise_editor_core::EditorTextInputGuard;
 use bevy::{mesh::VertexAttributeValues, prelude::*};
 use feathrise_editor_ui::{
-    EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitSource, NumericInputCommitted,
+    viewport_tools::ToolRail, EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitSource, NumericInputCommitted,
     NumericValue,
 };
 use feathrise_editor_ui::animation_timeline::panel::{self, Action, Host, PanelInput, PanelState, RowId};
@@ -44,7 +44,7 @@ pub fn timeline_ruler(world: &mut World) -> Option<(Entity, f32)> {
         .query::<(Entity, &Host, &panel::Lane, &ComputedNode, &InheritedVisibility)>()
         .iter(world)
         .find_map(|(entity, host, track, node, visibility)| {
-            (*host == Host::Glb && track.0.is_none()
+            (*host == Host::Animation && track.0.is_none()
                 && node.size().min_element() > 1.0
                 && visibility.get())
                 .then_some((entity, midpoint))
@@ -162,9 +162,9 @@ pub fn select_channel(world: &mut World, key: KeyIdentity) -> Result<(), String>
         return Err("通道不属于当前片段".into());
     }
     let identity = world.query::<(&Host, &PanelState)>().iter(world)
-        .find_map(|(host, state)| (*host == Host::Glb && state.can_start).then_some(state.identity).flatten())
+        .find_map(|(host, state)| (*host == Host::Animation && state.can_start).then_some(state.identity).flatten())
         .ok_or("GLB 时间轴尚未接收输入")?;
-    world.write_message(PanelInput { host: Host::Glb, identity,
+    world.write_message(PanelInput { host: Host::Animation, identity,
         command: panel::Command::SelectRow { row: RowId::Track(key.channel), disclosure: false, additive: false } });
     Ok(())
 }
@@ -204,6 +204,12 @@ pub fn curve_control(world: &mut World, grip: bool) -> Option<Entity> {
     enabled().then(|| super::curve_editor::visible_control(world, grip)).flatten()
 }
 
+/// 只有公共曲线区实际排版并发布了可见曲线时，编辑态验收才可截取图像。
+#[cfg(feature = "validation")]
+pub fn curve_graph(world: &mut World) -> Option<Entity> {
+    enabled().then(|| super::curve_editor::visible_graph(world)).flatten()
+}
+
 /// 通过当前绑定和真实布局找到原按钮，允许窗口驱动复用鼠标事件。
 #[cfg(feature = "validation")]
 pub fn original_button(world: &mut World, command: AnimationCommand) -> Option<Entity> {
@@ -231,7 +237,7 @@ pub fn original_button_state(world: &mut World, command: AnimationCommand) -> Op
         Control::Timeline(common) => {
             return world.query::<(Entity, &Host, &panel::Button, &Node, &ComputedNode, &InheritedVisibility, Has<bevy::ui::InteractionDisabled>)>()
                 .iter(world).find_map(|(entity, host, button, node, layout, visible, disabled)| {
-                    (*host == Host::Glb && button.0 == common && node.display != Display::None
+                    (*host == Host::Animation && button.0 == common && node.display != Display::None
                         && layout.size().min_element() > 1.0 && visible.get()).then_some((entity, !disabled))
                 });
         }
@@ -242,7 +248,7 @@ pub fn original_button_state(world: &mut World, command: AnimationCommand) -> Op
         .find_map(|(entity, button, node, layout, visibility, disabled)| {
             if action.pose_tool().is_some() {
                 let parent = world.get::<ChildOf>(entity)?.parent();
-                world.get::<AnimationPoseToolbar>(parent)?;
+                world.get::<ToolRail>(parent)?.pose?;
             }
             (button.binding == binding
                 && button.action == action
@@ -253,12 +259,13 @@ pub fn original_button_state(world: &mut World, command: AnimationCommand) -> Op
         })
 }
 
-/// 同时核对图标栏实际位于原视口，避免误把右侧属性按钮记为左侧工具。
+/// 姿势编辑只借用公共对象竖栏。非编辑状态仍显示普通工具，但不持有动画写权限。
 pub fn pose_toolbar_visible(world: &mut World) -> Result<bool, String> {
-    let (node, parent) = world.query_filtered::<(&Node, &ChildOf), With<AnimationPoseToolbar>>()
-        .single(world).map_err(|error| format!("原动画姿势工具栏身份不唯一：{error}"))?;
+    let (node, parent, rail) = world.query::<(&Node, &ChildOf, &ToolRail)>()
+        .single(world).map_err(|error| format!("工作台工具栏身份不唯一：{error}"))?;
+    if rail.pose.is_none() { return Ok(false); }
     if world.get::<AssetPreviewCanvas>(parent.parent()).is_none() {
-        return Err("原动画姿势工具栏不在资产预览视口".into());
+        return Err("姿势工具没有绑定当前三维画布".into());
     }
     Ok(node.display != Display::None)
 }
@@ -272,7 +279,7 @@ pub fn command(world: &mut World, command: AnimationCommand) -> Result<Option<En
         Control::Glb(action) => action,
         Control::Timeline(common) => {
             let entity = world.query::<(Entity, &Host, &panel::Button)>().iter(world)
-                .find_map(|(id, host, button)| (*host == Host::Glb && button.0 == common).then_some(id))
+                .find_map(|(id, host, button)| (*host == Host::Animation && button.0 == common).then_some(id))
                 .ok_or("GLB 公共时间轴按钮尚未生成")?;
             world.entity_mut(entity).insert(EditorButtonClick::triggered());
             return Ok(None);

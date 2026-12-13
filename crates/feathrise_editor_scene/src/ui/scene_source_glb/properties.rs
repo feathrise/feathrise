@@ -2,7 +2,8 @@
 
 use super::{
     SourceGlbRequest,
-    pose::{AdoptNodeSnapshot, Control as PoseControl, Inspector, SourcePublication, mount_numeric, source_publication},
+    file_node::{FileContext, FileEdit},
+    pose::{AdoptNodeSnapshot, Control as PoseControl, Inspector, SourcePublication, source_publication},
     spaces::{EditFrame, Frames, Space},
 };
 use crate::{
@@ -230,6 +231,24 @@ fn numeric_slot(field: Field) -> impl Scene {
     Node { display: Display::None, width: percent(100), min_width: px(0), height: px(24), flex_shrink: 0.0 } }
 }
 
+pub(super) fn geometry() -> impl Scene {
+    bsn! { ~{property_column()} Children [
+        @section_header("几何", "当前源网格的顶点、三角面和局部尺寸。应用变换后会更新几何数据。")--
+        GeometrySummary::default() Text("暂无几何数据")
+            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }
+            TextColor(theme::TEXT_VALUE) TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
+            Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }
+    ] }
+}
+
+pub(super) fn read_status() -> impl Scene {
+    bsn! { ReadStatus Text("")
+        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_HINT) }
+        TextColor(theme::TEXT_MUTED) TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
+        Node { display: Display::None, width: percent(100), min_width: px(0) }
+    }
+}
+
 pub(super) fn panel() -> impl Scene {
     let height_modes = Height::ALL.map(Mode::Height);
     let collision_modes = [
@@ -241,18 +260,9 @@ pub(super) fn panel() -> impl Scene {
     let collision_lod_modes = Lod::ALL.map(Mode::CollisionLod);
     bsn! { ~{property_column()}
         Children [
-            ReadStatus Text("")
-                TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_HINT) }
-                TextColor(theme::TEXT_MUTED) TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
-                Node { display: Display::None, width: percent(100), min_width: px(0) }--
             @section_header("高度与落点", "继承该 GLB 摆放的高度设置。跟随地形可以调整本节点的离地偏移，零米贴地。固定高度保留源节点姿态。")--
             @mode_row(height_modes)--
             @numeric_slot(Field::TranslationY)--
-            @section_header("几何", "当前源网格的顶点、三角面和局部尺寸。应用变换后会更新几何数据。")--
-            GeometrySummary::default() Text("暂无几何数据")
-                TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }
-                TextColor(theme::TEXT_VALUE) TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
-                Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }--
             @crate::ui::asset_preview::source_collision_lod(bsn! { ~{property_column()}
                 Children [
                     @section_header("碰撞", "可只为当前节点启用或关闭碰撞。该设置与碰撞 LOD 分开保存。")--
@@ -290,7 +300,7 @@ fn setup(
             field.0.spec(None, false),
             field.0.scrub_config(&settings, None, false),
         ).with_style(numeric_field_style(false));
-        mount_numeric(&mut commands, slot, field, font.clone(), options);
+        placement_transform::TransformInputs::Source.mount(&mut commands, slot, field, font.clone(), options, false);
     }
 }
 
@@ -382,7 +392,7 @@ fn sync(
             });
         }
     }
-    let notice = if properties.is_some() {
+    let notice = if state.file.is_some() || state.joint.is_some() || properties.is_some() {
         state.space_notice
     } else {
         state.read_error.as_deref().unwrap_or("正在读取源网格属性…")
@@ -654,6 +664,31 @@ struct PendingNodeInput {
     properties: Option<SourceMeshProperties>,
 }
 
+/// 坐标换算、合法值检查和多轴确认只有一条路径。文件没有场景高度或 LOD 输入。
+fn apply_fields(
+    commits: &mut MessageReader<NumericInputCommitted>,
+    pose_fields: &Query<&PoseControl, Without<NumericInputDisabled>>,
+    fields: &Query<&ValueField, Without<NumericInputDisabled>>,
+    frame: Option<EditFrame>,
+    pose: &mut Transform,
+    mut properties: Option<&mut SourceMeshProperties>,
+    status: &mut String,
+) {
+    for event in commits.read() {
+        if !event.edited || event.outcome != NumericInputCommitOutcome::Accepted { continue; }
+        let Some(value) = event.value.as_f32().filter(|value| value.is_finite()) else { continue; };
+        if let Ok(field) = pose_fields.get(event.entity) {
+            if let Some(frame) = frame && let Err(error) = frame.apply(*field, pose, value) {
+                *status = error;
+            }
+        } else if let Ok(field) = fields.get(event.entity)
+            && let Some(slot) = properties.as_deref_mut().and_then(|properties| field.slot(properties))
+        {
+            *slot = value;
+        }
+    }
+}
+
 fn input(
     mut editor: ResMut<SceneEditorState>,
     browser: Res<EditorGltfBrowserState>,
@@ -673,7 +708,17 @@ fn input(
     mut pending: Local<Option<PendingNodeInput>>,
     mut commits: MessageReader<NumericInputCommitted>,
     mut requests: MessageWriter<SourceGlbRequest>,
+    mut file: FileContext,
 ) {
+    if let Some(model) = state.file.as_ref() {
+        *pending = None;
+        let mut pose = model.pose;
+        apply_fields(&mut commits, &pose_fields, &fields, state.frame, &mut pose, None, &mut editor.status);
+        if pose != model.pose && !session.source_glb_busy {
+            file.submit(model, &mut editor, &session, FileEdit::Transform(pose));
+        }
+        return;
+    }
     if !guard.blocked()
         && let Some((space, _)) = spaces.iter().find(|(space, click)| click.is_clicked() && **space != state.space)
     {
@@ -710,25 +755,7 @@ fn input(
             .as_ref()
             .and_then(|pending| pending.properties)
             .unwrap_or(before_properties);
-        for event in commits.read() {
-            if !event.edited || event.outcome != NumericInputCommitOutcome::Accepted {
-                continue;
-            }
-            let Some(value) = event.value.as_f32().filter(|value| value.is_finite()) else {
-                continue;
-            };
-            if let Ok(field) = pose_fields.get(event.entity) {
-                if let Some(frame) = frame
-                    && let Err(error) = frame.apply(*field, &mut pose, value)
-                {
-                    editor.status = error;
-                }
-            } else if let Ok(field) = fields.get(event.entity)
-                && let Some(slot) = field.slot(&mut properties)
-            {
-                *slot = value;
-            }
-        }
+        apply_fields(&mut commits, &pose_fields, &fields, frame, &mut pose, Some(&mut properties), &mut editor.status);
         if let Some(mode) = clicked {
             mode.apply(&mut properties);
         }

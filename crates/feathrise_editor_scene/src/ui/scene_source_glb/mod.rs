@@ -22,6 +22,7 @@ use feathrise_scene_content::SceneId;
 use std::{path::{Path, PathBuf}, sync::Arc};
 use crate::ui::file_manager::FileWriteReservations;
 mod pose;
+mod file_node; // 文件标签只适配作者文档和当前动画帧，字段和操作仍由同一源节点检查器持有。
 mod properties;
 mod spaces; // 源 GLB、所在场景和世界坐标的矩阵换算与引用核对。
 mod actions;
@@ -43,7 +44,7 @@ pub(crate) use projection::install_hierarchy_watch_for_tests;
 pub(crate) use pose::Inspector as SourceNodeInspector;
 pub(super) use pose::{AdoptNodeSnapshot, panel, selected_record};
 #[cfg(feature = "validation")]
-pub(crate) use pose::source_position_field_for_validation;
+pub(crate) use pose::{file_axes_for_validation, source_position_field_for_validation};
 #[cfg(feature = "validation")]
 pub(crate) use actions::source_name_input_for_validation;
 

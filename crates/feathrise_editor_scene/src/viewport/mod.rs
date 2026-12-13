@@ -71,7 +71,7 @@ pub(crate) use content_selection::{
 }; // 候选输入、后台采用和浮层显示按编辑器阶段注册。
 pub(crate) use orientation_axis::install as install_orientation_axis;
 pub(crate) use placement_selection::{
-    SelectedPlacementViewportState, draw_selected_placement_highlight_frame,
+    SelectedPlacementViewportState,
     primitive_source_node, resolve_selected_placement_mesh,
     sync_selected_placement_viewport,
 };

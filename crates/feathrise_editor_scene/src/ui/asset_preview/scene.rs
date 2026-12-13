@@ -215,11 +215,9 @@ pub(crate) fn asset_preview_panel(
     scenes: &feathrise_editor_documents_model::DocumentScenes,
     animation_scenes: &feathrise_editor_animation_model::assembly::AnimationScenes,
 ) -> impl Scene + use<> {
-    let pose_toolbar = (animation_scenes.pose_toolbar)();
     let animation_panel = (animation_scenes.inline_panel)();
-    let timeline_dock = (animation_scenes.timeline_dock)();
     let canvas_content = bsn! {
-        AssetPreviewCanvas
+        AssetPreviewCanvas crate::viewport::components::MediaSurface
         Children [
             AssetPreviewImage
             ~{FocusPolicy::Pass} // 图片本身不阻挡父画布捕获。
@@ -260,7 +258,6 @@ pub(crate) fn asset_preview_panel(
             TextColor(colors::TEXT_HINT)
             Node { display: Display::None }
         --
-            @pose_toolbar-- // 编辑动画时常驻画布左侧，随中央 GLB 画布一起迁移。
             @super::rigging::scene::dots()
         ]
     };
@@ -300,11 +297,14 @@ pub(crate) fn asset_preview_panel(
         TextColor(colors::TEXT_MUTED)
         Node { display: Display::None, width: percent(100), flex_shrink: 0.0 }
     };
-    let workspace = crate::viewport::scene::workspace(
-        crate::viewport::components::ViewportHost::Asset,
-        canvas_content,
-        vec![animation_panel, timeline_dock, Box::new(model_caption), Box::new(hint), Box::new(phase), Box::new(status)],
-    );
+    // 文件列表只持有预览内容。打开三维文档时，原内容层移给工作台，不复制编辑控件。
+    let preview = bsn! {
+        AssetPreviewPanel ~{crate::viewport::scene::workspace_node()}
+        Children [
+            @crate::viewport::scene::canvas(crate::viewport::components::ViewportHost::Asset) @canvas_content--
+            @animation_panel-- @model_caption-- @hint-- @phase-- @status
+        ]
+    };
     bsn! {
         super::components::AssetPreviewSidebarFrame
         Node {
@@ -323,7 +323,7 @@ pub(crate) fn asset_preview_panel(
         BorderColor::all(colors::COPPER_BORDER_WEAK)
         Children [
             @preview_chrome()--
-            AssetPreviewPanel @workspace
+            @preview
         ]
     }
 }

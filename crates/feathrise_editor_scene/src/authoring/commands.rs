@@ -67,6 +67,8 @@ pub enum EditorCommand {
     },
     SceneMotionChanged {
         clip_id: String,
+        /// 等比变速必须同时还原关键帧、切线和尾部留白，普通改键无需改写时长。
+        duration: Option<(f32, f32)>,
         /// 一次框选可修改多个摆放。历史与当前草稿共享完整轨道表，整笔撤销只交换指针。
         before: Arc<Vec<Arc<super::scene_motion::SceneMotionTrack>>>,
         after: Arc<Vec<Arc<super::scene_motion::SceneMotionTrack>>>,

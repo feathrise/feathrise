@@ -70,6 +70,7 @@ pub(super) fn sync_asset_preview_selection(
     preview_canvas: (
         Query<(&ComputedNode, &UiGlobalTransform), With<AssetPreviewCanvas>>,
         Query<(&ComputedNode, &UiGlobalTransform), With<super::components::AssetPreviewCenterHost>>,
+        Query<(&ComputedNode, &UiGlobalTransform), With<crate::viewport::components::ViewportWorkspace>>,
         Query<(&ComputedNode, &UiGlobalTransform), With<super::documents::animation_controller::ControllerPreviewHost>>,
         Query<(&ComputedNode, &UiGlobalTransform), With<crate::ui::vegetation_preset_editor::PresetWorkspaceEditorPage>>,
     ), // 右栏与中央都核对真实宿主的裁剪尺寸，继续只有一个离屏View。
@@ -83,12 +84,16 @@ pub(super) fn sync_asset_preview_selection(
 ) {
     let (sidebar, layout, media, documents, tree, browser) = sidebar_layout;
     let (external, workspace_model, initial_views, mut projection) = constructed;
-    let (preview_canvas, center_hosts, controller_hosts, preset_scroll) = preview_canvas;
+    let (preview_canvas, center_hosts, workbench, controller_hosts, preset_scroll) = preview_canvas;
     let controller = controller.as_deref().filter(|request| editor.open && request.host.is_some());
     let next_controller_host = controller.and_then(|request| request.host);
     let controller_changed = *controller_host != next_controller_host;
     let central = media.as_ref().is_some_and(|media| media.active(workspace.active_tab));
-    let wanted_tab = central.then(|| media.as_ref().and_then(|media| media.expanded.as_ref()).map(|tab| tab.id)).flatten();
+    // 只有模型的异步草稿按标签隔离。移动同一张图片或音频时不重载资源、丢失缩放或播放位置。
+    let wanted_tab = media.as_ref().filter(|_| central)
+        .and_then(|media| media.expanded.as_ref())
+        .filter(|tab| preview_file_kind(&tab.path) == AssetPreviewFileKind::Model)
+        .map(|tab| tab.id);
     let browsing = focus.as_mut().is_some_and(|focus| {
         focus.sync_workspace(editor.open, workspace.active_tab); // 关闭或切标签即结束旧浏览覆盖，后台完成不修改此意图。
         focus.browsing(workspace.active_tab) // 主动选文件时沿用普通资产加载、导航和右栏可见规则。
@@ -131,7 +136,9 @@ pub(super) fn sync_asset_preview_selection(
         editor.selected_asset.as_ref().filter(|path| path.as_str() != crate::authoring::basic_shapes::CUBOID_SELECTION
             // 演出单击只显示资产属性，完整编辑由中央时间轴接管。
             && !super::documents::cinematic::is_path(path)
-            && tree_file.is_none_or(|tree| tree.properties.is_none())).cloned()
+            // 显式归还侧栏的文件优先于该文件上次查看的图元属性。单击场景树仍只查属性。
+            && (tree_file.is_none_or(|tree| tree.properties.is_none())
+                || browsing && state.selected_path.as_ref() == Some(path))).cloned()
     } else {
         None
     };
@@ -141,6 +148,14 @@ pub(super) fn sync_asset_preview_selection(
     let hide_sidebar_tools = main_scene_file || compact_glb || embedded;
     if state.sidebar_model_tools_hidden != hide_sidebar_tools {
         state.sidebar_model_tools_hidden = hide_sidebar_tools;
+    }
+    // 侧栏放大只改变画布归属，直接接管该文件的模型和图元。关闭标签后仍须退休
+    // 原编辑实例，避免同路径重开误接旧草稿或后台候选。仅将观察状态带回侧栏。
+    let same_model = !controller_changed && !embedded && !preview_active && !state.is_embedded()
+        && state.external_preview.is_none() && state.selected_path == wanted_path
+        && matches!(state.content, AssetPreviewContent::Model { .. });
+    if same_model && state.selected_tab.is_none() && wanted_tab.is_some() {
+        state.selected_tab = wanted_tab;
     }
     if controller_changed || state.selected_path != wanted_path || state.selected_tab != wanted_tab
         || state.embedded_model != embedded_model || state.embedded_primitive != embedded_primitive
@@ -153,10 +168,12 @@ pub(super) fn sync_asset_preview_selection(
         *controller_host = next_controller_host;
         // 装备版本也属于完整生命周期身份。
         // 同模型路径的动画、装备或缩放修改也必须换代。
-        *navigation = AssetPreviewNavigation::default(); // 新文件与F12关闭都不能继承旧资产的放大或拖动。
+        *navigation = if same_model && state.selected_tab.is_some() && wanted_tab.is_none() {
+            AssetPreviewNavigation { view: navigation.view, framed: navigation.framed, ..default() }
+        } else {
+            AssetPreviewNavigation::default()
+        };
         if embedded_root.is_some() {
-            // 样块以自己的平铺刻度作为参照，默认关闭公共世界网格。
-            navigation.snapping.show_grid = false;
             if let Some(view) = embedded_root.and_then(|root| initial_views.get(root).ok()) {
                 navigation.view = view.initial;
                 navigation.framed = true;
@@ -280,6 +297,7 @@ pub(super) fn sync_asset_preview_selection(
     // 预设按唯一正文页裁剪。动画面板也使用同一通用滚动标记，不能以该标记定位草簇画布。
     let viewport = if embedded { preset_scroll.single().ok() }
         else if controller.is_some() { controller_hosts.single().ok() }
+        else if central && media.as_ref().is_some_and(|media| media.editing_model()) { workbench.single().ok() }
         else if central { center_hosts.single().ok() } else { sidebar_pages.iter().find_map(|(page, node, transform)| {
         (page.0 == tool_page.map_or(crate::ui::sidebars::EditorSidebarTab::Right(EditorRightSidebarTab::Scene), crate::ui::sidebars::EditorSidebarTab::Left))
             .then_some((node, transform))

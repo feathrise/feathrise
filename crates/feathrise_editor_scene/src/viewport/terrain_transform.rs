@@ -61,7 +61,7 @@ pub(super) fn install(app: &mut App) {
                 .before(super::control_editor_viewport)
                 .before(super::placement_move::handle_placement_move),
         )
-        .add_systems(Update, draw.in_set(crate::SceneEditorSystemSet::Presentation));
+        .add_systems(Update, draw.run_if(super::context::scene_document).in_set(crate::SceneEditorSystemSet::Presentation));
 }
 #[allow(clippy::too_many_arguments)]
 fn input(

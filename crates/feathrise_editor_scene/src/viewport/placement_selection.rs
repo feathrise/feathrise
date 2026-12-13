@@ -21,10 +21,7 @@ use crate::ui::asset_preview::surface_projection::NodeSurfaceGroup;
 
 mod systems; // 活动根选择、固定预算层级解析、覆盖实体同步与相机定位。
 
-pub(crate) use systems::{
-    draw_selected_placement_highlight_frame, resolve_selected_placement_mesh,
-    sync_selected_placement_viewport,
-}; // 插件在Cursor与Presentation阶段分别注册解析、表现和范围框。
+pub(crate) use systems::{resolve_selected_placement_mesh, sync_selected_placement_viewport};
 pub(crate) use systems::resolve_active_root;
 
 /// 原始图元可能被公共表面投影放入恒等组；标记和真实父级必须同时指向同一源节点。
@@ -49,14 +46,16 @@ pub(super) struct SelectedPlacementMeshIdentity {
     pub(super) scene_id: SceneId,        // 切换场景后同名实例不得继承旧双击或实体缓存。
     pub(super) placement_id: String, // 当前placements记录的稳定实例ID。
     pub(super) whole_instance: bool, // 统一候选选整实例；右栏网格保持精确路径。
+    pub(super) visual_node: Option<usize>, // 无网格名时，只可按本次加载的源节点高亮和取景。
     pub(super) node_path: Vec<String>, // Scene0根之后的显式Blender对象路径。
     pub(super) mesh_name: String,    // GltfMeshName与路径共同消除共享网格歧义。
 }
 
 impl SelectedPlacementMeshIdentity {
     /// 从当前草稿与Outliner选择冻结一份稳定世界解析身份。
-    fn from_selection(scene_id: &SceneId, selection: &EditorGltfMeshSelection) -> Self {
+    fn from_selection(scene_id: &SceneId, selection: &EditorGltfMeshSelection, visual_node: Option<usize>) -> Self {
         Self {
+            visual_node,
             whole_instance: false,                        // 场景树明确选择只覆盖该网格。
             scene_id: scene_id.clone(),                       // SceneId参与跨场景失败关闭。
             placement_id: selection.placement_id.clone(), // 行池换页后仍保留完整实例身份。
@@ -191,8 +190,7 @@ pub(crate) struct SelectedPlacementViewportState {
     pub(super) exact_object_node: Option<Entity>, // 完整扫描确认的唯一源节点，独立于视觉覆盖预算。
     pub(super) exact_node_witness: Option<Entity>, // 同节点一个已验证图元，用于复核实际父子关系。
     pub(super) resolution: PlacementMeshResolution, // 状态栏和定位请求共享同一完成结论。
-    pub(super) frame: Option<PlacementSelectionFrame>, // 铜金框和双击定位读取同一联合范围。
-    pub(super) outline_active: bool, // 公共描边接管时，暂停旧网格的范围提示。
+    pub(super) frame: Option<PlacementSelectionFrame>, // 范围提示和双击定位读取同一联合范围。
     pub(crate) outline_sources: Vec<Entity>,
     pub(crate) feedback: Option<String>, // 状态栏显示当前高亮和定位反馈，完整路径留给检查器。
 }
@@ -216,7 +214,7 @@ impl SelectedPlacementViewportState {
     pub(crate) fn exact_primitive(&self, scene: &SceneId, selection: &EditorGltfMeshSelection) -> Option<Entity> {
         let identity = self.resolved_identity.as_ref()?;
         if self.previewing
-            || identity.whole_instance || &identity.scene_id != scene
+            || identity.whole_instance || identity.visual_node.is_some() || &identity.scene_id != scene
             || identity.placement_id != selection.placement_id
             || identity.node_path != selection.node_path || identity.mesh_name != selection.mesh_name
         {
@@ -284,7 +282,6 @@ impl SelectedPlacementViewportState {
         self.resolution = resolution;
         self.feedback = None;
         self.frame = None; // Gizmo与相机不得继续读取旧范围。
-        self.outline_active = false;
         self.outline_sources.clear();
     }
 }
@@ -322,6 +319,7 @@ pub(super) fn selected_placement_mesh_info(
                 scene_id: draft.scene_id.clone(), // 不跨场景复用实例。
                 placement_id: id.to_owned(),  // 冻结唯一活动实例ID。
                 whole_instance: true,         // 与精确网格缓存隔离。
+                visual_node: None,
                 node_path: Vec::new(),        // 整实例不伪造路径。
                 mesh_name: String::new(),     // 不限制部件名称。
             },
@@ -334,9 +332,10 @@ pub(super) fn selected_placement_mesh_info(
     if selection.is_source_folder() {
         return None; // 文件夹仅作为源层级的父节点，没有独立的网格高亮或取景目标。
     }
+    let visual_node = browser.visual_node(selection);
     Some(SelectedPlacementMeshInfo {
-        identity: SelectedPlacementMeshIdentity::from_selection(&draft.scene_id, selection), // 冻结跨帧身份。
-        valid: selection.valid, // 缺名、重复ID和歧义行只显示失败诊断。
+        identity: SelectedPlacementMeshIdentity::from_selection(&draft.scene_id, selection, visual_node),
+        valid: selection.valid || visual_node.is_some(),
         orphaned: selection.orphaned_water_binding, // 失效水绑定只能由属性区清除。
     })
 }
@@ -436,6 +435,7 @@ mod tests {
         let other = world.spawn_empty().id();
         let identity = SelectedPlacementMeshIdentity {
             scene_id: scene.clone(), placement_id: "main".into(), whole_instance: true,
+            visual_node: None,
             node_path: vec![], mesh_name: String::new(),
         };
         let mut state = SelectedPlacementViewportState {
@@ -492,7 +492,7 @@ mod tests {
     #[test] // 临时解析不能更换正式待定位身份。
     fn hover_resolution_keeps_formal_focus_request() {
         let scene_id = SceneId::parse("MAP-placement-hover").expect("测试场景ID合法"); // 当前场景。
-        let expected = Some(SelectedPlacementMeshIdentity::from_selection(&scene_id, &selection("tree-1", "leaves")));
+        let expected = Some(SelectedPlacementMeshIdentity::from_selection(&scene_id, &selection("tree-1", "leaves"), None));
         let mut state = SelectedPlacementViewportState { previewing: true, focus_request: expected.clone(), ..default() };
         state.reset_resolution(None, PlacementMeshResolution::WaitingForRoot);
         assert_eq!(state.focus_request, expected); // 暂停定位而不更换正式目标。

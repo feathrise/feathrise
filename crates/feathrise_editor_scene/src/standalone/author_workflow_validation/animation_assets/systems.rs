@@ -751,19 +751,10 @@ fn tree_item(world: &mut World, kind: ContentKind, id: usize) -> Option<Entity> 
 
 #[cfg(feature = "validation")]
 fn click_tree_item(world: &mut World, fixture: &mut Fixture, kind: ContentKind, id: usize) -> Result<bool, String> {
-    let Some(path) = world.resource::<AnimationEditorState>().source().map(std::path::Path::to_owned) else { return Ok(false); };
-    let position = if let Some((point, _)) = fixture.click { point } else {
-        // 新建片段会换代文件目录。先等公共行池与当前目录一致，不能在旧绑定上按下新对象。
-        if !crate::ui::asset_preview::gltf_tree::validation_tree_settled(world, &path) { return Ok(false); }
-        let point = tree_item(world, kind, id).and_then(|row| crate::standalone::glb_tree_validation::caption_point(world, row));
-        let Some(point) = point else { return Ok(false) };
-        record_action(world, fixture, &format!("SelectTree{kind:?}{id}"));
-        point
-    };
-    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
-    if !pointer_click(world, &mut fixture.click, window, position, MouseButton::Left) { return Ok(false); }
-    let tree = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
-    Ok(tree.path.as_deref() == Some(&path) && tree.item == Some(ContentItem { kind, id }) && tree.properties.is_some())
+    let starting = fixture.click.is_none();
+    let selected = crate::standalone::glb_tree_validation::select_item(world, &mut fixture.click, ContentItem { kind, id })?;
+    if starting && fixture.click.is_some() { record_action(world, fixture, &format!("SelectTree{kind:?}{id}")); }
+    Ok(selected)
 }
 
 /// 标签可能被横向裁剪，先用原窗口滚轮移入视区，再执行拖放或关闭。

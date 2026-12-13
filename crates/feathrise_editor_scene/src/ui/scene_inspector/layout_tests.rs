@@ -112,7 +112,11 @@ fn inspector_reflow_keeps_numeric_entities_specs_values_and_active_buffer() {
     let world = app.world_mut();
     let fields = world.query_filtered::<(Entity, &NumericInputConfig, &NumericInputValue), With<NumericInputRoot>>()
         .iter(world).map(|(entity, config, value)| (entity, *config, *value)).collect::<Vec<_>>();
-    assert_eq!(fields.len(), 27); // 动画三轴旋转和静态字段在隐藏时也保留实体身份。
+    use crate::ui::placement_transform::SourceTransformField;
+    // 同一源节点区供场景引用和独立 GLB 共用。选中整件摆放时只保留一组隐藏的源节点输入。
+    let source_count = fields.iter().filter(|(id, ..)| world.get::<SourceTransformField>(*id).is_some()).count();
+    assert_eq!(source_count, 9);
+    assert_eq!(fields.len() - source_count, 27);
     let active = world
         .query::<(Entity, &PlacementTransformField)>()
         .iter(world)
@@ -152,7 +156,8 @@ fn inspector_reflow_keeps_numeric_entities_specs_values_and_active_buffer() {
                     assert_eq!(node.min_width, px(0));
                     let computed = world.get::<ComputedNode>(*entity).unwrap();
                     let field = world.get::<PlacementTransformField>(*entity);
-                    if field.is_some_and(|field| field.is_cutout() || field.is_cuboid() || field.is_lod()
+                    if world.get::<SourceTransformField>(*entity).is_some()
+                        || field.is_some_and(|field| field.is_cutout() || field.is_cuboid() || field.is_lod()
                         || (field.animation_rotation_axis().is_some() && !rotation_xyz)
                         || (*field == PlacementTransformField::Yaw && rotation_xyz))
                     {
@@ -208,7 +213,7 @@ fn inspector_reflow_keeps_numeric_entities_specs_values_and_active_buffer() {
                         .query_filtered::<Entity, With<NumericInputRoot>>()
                         .iter(world)
                         .count(),
-                    27
+                    fields.len()
                 );
             }
         }

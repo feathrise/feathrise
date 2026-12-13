@@ -3,6 +3,10 @@
 use bevy::camera::{CameraProjection, OrthographicProjection, Projection, ScalingMode};
 use bevy::prelude::*;
 
+/// 唯一的三维文档工作台，时间线与视口共享它的可用尺寸。
+#[derive(Component, Default, Clone)]
+pub struct ViewportWorkspace;
+
 /// 各视口实例保存各自模式；对象、骨骼与网格元素从同一工具集合绑定允许的操作。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewportMode {

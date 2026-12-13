@@ -2335,8 +2335,8 @@ mod tests {
                 scene: default(), valid: true, complete_root: true }), ..default() };
         preview.model.as_mut().unwrap().scene_ready = true;
         let media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 1, path: "fixture.glb".into(),
-            return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
-            framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 }), central_active: true, ..default() };
+            return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+            framed: false, target: default(), audio_position: 0.0 }), central_active: true, ..default() };
         let mut workspace = VegetationPresetEditorState::default();
         workspace.workspace.active_tab = PresetWorkspaceTab::AssetPreview;
         let mut documents = DocumentState::default();

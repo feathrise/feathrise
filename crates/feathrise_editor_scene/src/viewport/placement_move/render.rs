@@ -12,7 +12,7 @@ use super::{
     types::{MoveAxis, MoveHandle, MovePlane, TransformHandles},
 };
 use crate::authoring::EditorAuthoringSession;
-use crate::components::SceneEditorViewport;
+use crate::viewport::components::ViewportHost;
 use crate::resources::{SceneEditorState, SceneEditorViewportState};
 use crate::types::EditorTool;
 use crate::ui::{
@@ -21,9 +21,8 @@ use crate::ui::{
     placement_transform::PlacementTransformInputState,
     scene_motion::Workbench,
     sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-    vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
 };
-use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition};
+use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_author_tools::{AuthorTool, TransformPreview};
 use crate::viewport::tool_preview::{AuthorToolFrame, foreground::{Canvas, Foreground}};
 use crate::standalone::embedded_snapshot::EmbeddedSnapshotState;
@@ -45,10 +44,8 @@ pub(crate) fn draw_placement_move(
     state: Res<PlacementMoveState>,
     mode: Res<ViewportModeState>,
     viewport: Option<Res<SceneEditorViewportState>>,
-    nodes: Query<(&ComputedNode, &RelativeCursorPosition), With<SceneEditorViewport>>,
     host: NodeGizmoHost,
     candidates: Res<LayerCandidateState>,
-    workspace: Res<VegetationPresetEditorState>,
     transform: Res<PlacementTransformInputState>,
     mut tools: ResMut<AuthorToolFrame>,
     multi_selection: Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>,
@@ -68,35 +65,15 @@ pub(crate) fn draw_placement_move(
     }
     let local = !snapshot.is_some_and(|snapshot| snapshot.enabled);
     let held = mouse.pressed(MouseButton::Left);
-    if workspace.active_tab != PresetWorkspaceTab::Scene {
-        use crate::viewport::components::ViewportHost;
-        let (Some(display), Some(animation), Some(preview), Some(frame)) = (
-            state.source_display.as_ref(), host.animation.as_deref(), host.preview.as_deref(),
-            host.pointer.current_frame(ViewportHost::Asset),
-        ) else { return; };
-        if !local || !mode.mode.transforms_placement() || animation.editing_animation()
-            || host.sidebar.as_ref().is_some_and(|sidebar| matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging))
-            || !display.current_asset(&host.tree, animation, preview, &editor) { return; }
-        let size = frame.camera.size * frame.camera.inverse_scale;
-        let pointer = frame.cursor.map(|point| point * size);
-        foreground.set_host(ViewportHost::Asset);
-        tools.set_host(ViewportHost::Asset);
-        let mut canvas = foreground.canvas(size);
-        PlacementGizmo {
-            camera: frame.camera, origin: display.origin, basis: display.basis, building: false, local,
-            animated: false, yaw_only: false, active: state.hover,
-            guide: state.source_drag.as_ref().filter(|_| held).map(|drag| drag.handle),
-            yaw: 0.0, before_yaw: None, anchor: None,
-        }.draw(mode.mode, pointer, &mut tools, &mut canvas);
-        return;
-    }
-    let browser = &host.browser;
-    let (Some(viewport), Ok((node, relative))) = (viewport, nodes.single()) else { return; };
-    let Some(camera) = MoveCamera::new(&editor, &viewport, node.inverse_scale_factor()) else { return; };
+    let Some(owner) = host.pointer.document_host() else { return; };
+    let asset = owner == ViewportHost::Asset;
+    let Some(frame) = host.pointer.current_frame(owner) else { return; };
+    let camera = frame.camera;
     let size = camera.size * camera.inverse_scale;
-    let pointer = relative.normalized.map(|point| point * size);
+    let pointer = frame.cursor.map(|point| point * size);
     let mut canvas = foreground.canvas(size);
-    if let Some(selection) = multi_selection.as_ref().filter(|selection| selection.members.len() > 1) {
+    let browser = &host.browser;
+    if !asset && let Some(selection) = multi_selection.as_ref().filter(|selection| selection.members.len() > 1) {
         if selection.ready_for_viewport(&session) || state.group.is_some() {
             PlacementGizmo {
                 camera, origin: selection.center + state.group_delta(), basis: Mat3::IDENTITY,
@@ -110,19 +87,25 @@ pub(crate) fn draw_placement_move(
         }
         return; // 多选始终绘制共同中心手柄，不借用单体选择。
     }
-    if browser.transform_source_node().is_some() {
-        if local && mode.mode.transforms_placement()
-            && let Some(display) = state.source_display.as_ref().filter(|display| display.current(&browser, session.revision))
-        {
-            PlacementGizmo {
-                camera, origin: display.origin, basis: display.basis, building: false, local,
-                animated: false, yaw_only: false, active: state.hover,
-                guide: state.source_drag.as_ref().filter(|_| held).map(|drag| drag.handle),
-                yaw: 0.0, before_yaw: None, anchor: None,
-            }.draw(mode.mode, pointer, &mut tools, &mut canvas);
-        }
+    // 源节点仅按当前内容核对身份，手柄、旋转环和拖动引导均沿用同一份实际相机投影。
+    if asset || browser.transform_source_node().is_some() {
+        let Some(display) = state.source_display.as_ref() else { return; };
+        if !local || !mode.mode.transforms_placement() { return; }
+        if asset {
+            let (Some(animation), Some(preview)) = (host.animation.as_deref(), host.preview.as_deref()) else { return; };
+            if animation.editing_animation()
+                || host.sidebar.as_ref().is_some_and(|sidebar| matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging))
+                || !display.current_asset(&host.tree, animation, preview, &editor) { return; }
+        } else if !display.current(browser, session.revision) { return; }
+        PlacementGizmo {
+            camera, origin: display.origin, basis: display.basis, building: false, local,
+            animated: false, yaw_only: false, active: state.hover,
+            guide: state.source_drag.as_ref().filter(|_| held).map(|drag| drag.handle),
+            yaw: 0.0, before_yaw: None, anchor: None,
+        }.draw(mode.mode, pointer, &mut tools, &mut canvas);
         return;
     }
+    let Some(viewport) = viewport else { return; };
     if mode.mode.transforms_placement()
         && let Some(target) = super::wall::Target::selected(&editor, &session, &candidates, &viewport)
         && let Some(origin) = state.wall.displayed_origin(&target, session.boundary_revision)

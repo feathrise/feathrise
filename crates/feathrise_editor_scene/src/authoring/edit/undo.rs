@@ -567,9 +567,10 @@ pub(crate) fn apply_undo_redo(
                         }
                     }
                 }
-                EditorCommand::SceneMotionChanged { clip_id, before, after } => {
+                EditorCommand::SceneMotionChanged { clip_id, before, after, duration } => {
                     let (expected, replacement) = if undoing { (after, before) } else { (before, after) };
-                    draft.motion.replace_tracks(clip_id, expected, replacement)?;
+                    let timing = duration.map(|(from, to)| if undoing { (to, from) } else { (from, to) });
+                    draft.motion.replace_tracks(clip_id, expected, replacement, timing)?;
                 }
                 EditorCommand::SceneMotionTimingChanged { clip_id, before, after } => {
                     let (expected, replacement) = if undoing { (after, before) } else { (before, after) };

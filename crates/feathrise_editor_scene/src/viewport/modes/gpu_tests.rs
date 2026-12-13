@@ -165,7 +165,7 @@ fn viewport_mode_rail_gpu_actual_clicks_and_context_snapshot() {
     let viewport = app
         .world_mut()
         .spawn((
-            SceneEditorViewport,
+            DocumentCanvas,
             ViewportCanvas(ViewportHost::Scene),
             ChildOf(root),
             Node {
@@ -178,10 +178,6 @@ fn viewport_mode_rail_gpu_actual_clicks_and_context_snapshot() {
         .id();
     app.update();
     super::layout_tests::bind_font(app.world_mut());
-    // 本夹具不安装蒙皮会话，按对象工作区的初始状态收起同位置的蒙皮工具。
-    let world = app.world_mut();
-    world.query_filtered::<&mut Node, With<crate::ui::asset_preview::weights::panel::BoneToolRail>>()
-        .single_mut(world).unwrap().display = Display::None;
     frames(&mut app, 30);
     let (menu, options) = {
         let world = app.world_mut();

@@ -92,7 +92,8 @@ fn page_with_placements(placements: Vec<ScenePlacementRecord>) -> (App, Entity) 
         draft: Some(draft),
         ..default()
     });
-    app.world_mut().spawn_scene(crate::ui::sidebars::scene_page()).unwrap();
+    app.world_mut().spawn_scene(crate::ui::sidebars::scene_page(
+        bsn! { Node::default() }, (feathrise_editor_animation::scenes().material_slots)())).unwrap();
     app.add_systems(Startup, crate::ui::sidebars::scene_tree_page.spawn());
     app.add_systems(
         Update,
@@ -233,9 +234,26 @@ fn properties_display(app: &mut App) -> Display {
         .display
 }
 
+/// 场景页沿用共享概览及场景专属容器。只允许当前选区的业务属性域占用这些容器。
+fn assert_scene_properties(app: &mut App, expected: Option<InspectorSection>) {
+    let world = app.world_mut();
+    let mut found = 0;
+    for (section, node) in world.query::<(&InspectorSection, &Node)>().iter(world) {
+        let context = matches!(section, InspectorSection::Overview | InspectorSection::SceneOnly);
+        let selected = Some(*section) == expected;
+        assert_eq!(node.display, if context || selected { Display::Flex } else { Display::None });
+        found += usize::from(selected);
+    }
+    assert_eq!(found, usize::from(expected.is_some()));
+}
+
 #[test]
 fn formal_selection_routes_one_property_domain_and_does_not_follow_cached_placement() {
     let (mut app, _) = page(1);
+    // 独立编辑器只提供扩展挂点。放入一个最小插件区段，连同内置属性一起验证显隐路由。
+    let world = app.world_mut();
+    let host = world.query_filtered::<Entity, With<crate::game_authoring::DomainInspectorHost>>().single(world).unwrap();
+    world.spawn((ChildOf(host), InspectorSection::Domain, Node { display: Display::None, ..default() }));
     select(&mut app, false);
     let before = author(&app);
     for (target, expected) in [
@@ -248,10 +266,7 @@ fn formal_selection_routes_one_property_domain_and_does_not_follow_cached_placem
         app.world_mut().resource_mut::<crate::viewport::LayerCandidateState>().selected = Some(target);
         app.update();
         assert_eq!(properties_display(&mut app), Display::None);
-        let world = app.world_mut();
-        for (section, node) in world.query::<(&InspectorSection, &Node)>().iter(world) {
-            assert_eq!(node.display, if *section == expected { Display::Flex } else { Display::None });
-        }
+        assert_scene_properties(&mut app, Some(expected));
     }
     assert_eq!(author(&app), before);
 }
@@ -277,18 +292,13 @@ fn selecting_scene_animation_replaces_terrain_properties_and_keeps_pose_target()
     let terrain = crate::viewport::LayerTarget::TerrainObject("mesh-a".into());
     app.world_mut().resource_mut::<crate::viewport::LayerCandidateState>().selected = Some(terrain.clone());
     app.update();
-    let visible_sections = |app: &mut App| {
-        let world = app.world_mut();
-        world.query::<(&InspectorSection, &Node)>().iter(world)
-            .filter_map(|(section, node)| (node.display == Display::Flex).then_some(*section)).collect::<Vec<_>>()
-    };
-    assert!(matches!(visible_sections(&mut app).as_slice(), [InspectorSection::Terrain]));
+    assert_scene_properties(&mut app, Some(InspectorSection::Terrain));
 
     let before = author(&app);
     app.world_mut().resource_mut::<EditorGltfBrowserState>().selected_main_row =
         Some((scene, MainSceneSelection::Animation(selected_clip)));
     app.update();
-    assert!(visible_sections(&mut app).is_empty(), "动画选中时收起之前的地形和摆放属性");
+    assert_scene_properties(&mut app, None);
     assert_eq!(properties_display(&mut app), Display::Flex, "保留动画编辑入口所在面板");
     assert_eq!(text(&mut app, SceneInspectorField::Name), "场景动画验收");
     let world = app.world();
@@ -314,9 +324,7 @@ fn multiple_selection_shows_management_and_hides_single_object_transform() {
     app.update();
     assert_eq!(properties_display(&mut app), Display::None);
     assert!(text(&mut app, SceneInspectorField::Name).contains("2 个对象"));
-    let world = app.world_mut();
-    assert_eq!(world.query::<(&InspectorSection, &Node)>().iter(world)
-        .filter(|(_, node)| node.display == Display::Flex).count(), 1);
+    assert_scene_properties(&mut app, Some(InspectorSection::ObjectManagement));
 }
 
 fn author(app: &App) -> (String, u64, usize, usize, bool) {

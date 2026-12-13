@@ -23,7 +23,7 @@ struct Fixture {
     hosts: [Host; 2],
 }
 
-const HOSTS: [Host; 2] = [Host::Scene, Host::Glb];
+const HOSTS: [Host; 2] = [Host::Animation, Host::Cinematic];
 const RULER_Y: f32 = ROW_HEIGHT * 0.5;
 const GROUP_LOWER_Y: f32 = ROW_HEIGHT * 1.8;
 const FIRST_TRACK_Y: f32 = ROW_HEIGHT * 2.5;
@@ -31,8 +31,13 @@ const SECOND_TRACK_START_Y: f32 = ROW_HEIGHT * 3.0 + 1.0;
 const SECOND_TRACK_Y: f32 = ROW_HEIGHT * 3.5;
 
 impl Fixture {
-    fn new() -> Self {
-        Self::for_hosts(HOSTS)
+    fn new() -> Self { Self::for_hosts(HOSTS) }
+
+    // 验证动画面板和演出面板以不同顺序挂载时都只响应各自的输入。
+    fn animation_at(index: usize) -> Self {
+        let mut hosts = HOSTS;
+        hosts.swap(index, 0);
+        Self::for_hosts(hosts)
     }
 
     fn for_hosts(hosts: [Host; 2]) -> Self {
@@ -96,7 +101,7 @@ impl Fixture {
 
 #[test]
 fn cinematic_keeps_fractional_seconds_and_cancels_uncommitted_preview() {
-    let mut f = Fixture::for_hosts([Host::Cinematic, Host::Glb]);
+    let mut f = Fixture::for_hosts([Host::Cinematic, Host::Animation]);
     f.press(0, 50.0, 72.0);
     f.movement(0, 75.5, 72.0);
     let events = f.update(0);
@@ -109,7 +114,7 @@ fn cinematic_keeps_fractional_seconds_and_cancels_uncommitted_preview() {
     assert_eq!(f.update(0), [Command::PreviewMove(None)]);
     assert!(!f.app.world().get::<DragPreview>(f.roots[0]).unwrap().holding);
 
-    let mut f = Fixture::for_hosts([Host::Cinematic, Host::Glb]);
+    let mut f = Fixture::for_hosts([Host::Cinematic, Host::Animation]);
     f.press(0, 23.5, 72.0);
     f.release(0, 23.5, 72.0);
     assert!(matches!(f.update(0).as_slice(), [Command::Seek(start), Command::Seek(end)]
@@ -117,9 +122,9 @@ fn cinematic_keeps_fractional_seconds_and_cancels_uncommitted_preview() {
 }
 
 #[test]
-fn both_hosts_pick_the_pressed_key_and_commit_only_the_release_delta() {
+fn press_picks_the_key_and_only_release_commits_the_delta() {
     for host in 0..2 {
-        let mut f = Fixture::new();
+        let mut f = Fixture::animation_at(host);
         f.press(host, 50., FIRST_TRACK_Y);
         f.movement(host, 84., FIRST_TRACK_Y);
         f.release(host, 100., FIRST_TRACK_Y);
@@ -134,7 +139,7 @@ fn both_hosts_pick_the_pressed_key_and_commit_only_the_release_delta() {
 #[test]
 fn control_box_spans_the_actual_rows_and_keeps_the_selection_additive() {
     for host in 0..2 {
-        let mut f = Fixture::new();
+        let mut f = Fixture::animation_at(host);
         f.app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
         f.press(host, 175., GROUP_LOWER_Y);
         f.movement(host, 25., SECOND_TRACK_START_Y);
@@ -169,7 +174,7 @@ fn holding_the_mouse_across_frames_retains_the_box_until_release() {
 fn source_rebinding_or_busy_state_discards_drag_and_late_release_over_the_other_host() {
     for host in 0..2 {
         for rebind in [true, false] {
-            let mut f = Fixture::new();
+            let mut f = Fixture::animation_at(host);
             f.press(host, 50., FIRST_TRACK_Y);
             assert!(matches!(f.update(host).as_slice(), [Command::PickKey { .. }]));
             f.movement(host, 100., FIRST_TRACK_Y);
@@ -201,7 +206,7 @@ fn locked_keys_cannot_start_a_move_or_join_a_cross_track_selection() {
 #[test]
 fn dragging_a_control_deselected_key_preserves_the_remaining_keys() {
     for host in 0..2 {
-        let mut f = Fixture::new();
+        let mut f = Fixture::animation_at(host);
         f.app.world_mut().get_mut::<PanelState>(f.roots[host]).unwrap().rows[1].keys =
             Some(Arc::new(Keys(&[0.5, 1.0], Some(0))));
         f.app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
@@ -216,7 +221,7 @@ fn dragging_a_control_deselected_key_preserves_the_remaining_keys() {
 #[test]
 fn keyboard_focus_consumes_busy_shortcuts_and_insert_does_not_steal_a_ruler_click() {
     for host in 0..2 {
-        let mut f = Fixture::new();
+        let mut f = Fixture::animation_at(host);
         f.app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Delete);
         assert!(f.update(host).is_empty());
         assert!(f.app.world().resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Delete));
@@ -236,8 +241,8 @@ fn keyboard_focus_consumes_busy_shortcuts_and_insert_does_not_steal_a_ruler_clic
 #[test]
 fn rebound_row_rejects_an_old_release_but_the_current_disclosure_opens_its_group() {
     for host in 0..2 {
-        let mut f = Fixture::new();
-        let entity = f.app.world_mut().spawn((HOSTS[host], Target { identity: Some(5), row: Some(RowId::Group(0)) },
+        let mut f = Fixture::animation_at(host);
+        let entity = f.app.world_mut().spawn((f.hosts[host], Target { identity: Some(5), row: Some(RowId::Group(0)) },
             RowButton { slot: 0, row: Some(RowId::Group(0)), disclosure: true }, EditorButtonClick::triggered())).id();
         assert!(f.update(host).is_empty());
         f.app.world_mut().get_mut::<Target>(entity).unwrap().identity = Some(host as u64 + 1);

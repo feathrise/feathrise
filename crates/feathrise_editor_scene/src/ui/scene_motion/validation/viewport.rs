@@ -2,7 +2,7 @@
 
 use super::*;
 use bevy::{input::{ButtonState, mouse::{MouseButtonInput, MouseMotion, MouseScrollUnit, MouseWheel}, touch::TouchPhase}, ui::widget::ViewportNode};
-use feathrise_editor_core::viewport::ViewportView;
+use feathrise_editor_core::{EditorSelectionColor, EditorSettings, viewport::ViewportView};
 use feathrise_editor_ui::UiInteraction;
 use crate::{
     components::SceneEditorActionButton,
@@ -72,22 +72,21 @@ impl Preflight {
     }
 }
 
-/// 视口节点、绑定的相机与宿主身份须对应，两个实例都使用公共组件。
-fn identity(world: &mut World, host: ViewportHost) -> Option<(Entity, Entity)> {
-    let canvas = world.query::<(Entity, &ViewportCanvas)>().iter(world)
-        .find_map(|(entity, canvas)| (canvas.0 == host && (host != ViewportHost::Scene
-            || world.get::<crate::components::SceneEditorViewport>(entity).is_some())).then_some(entity))?;
+/// 相机是文档状态；切回侧栏时，模型可继续用原相机做小预览。
+fn camera(world: &World, host: ViewportHost) -> Option<Entity> {
     let camera = match host {
         ViewportHost::Scene => world.get_resource::<SceneEditorViewportState>()?.camera,
         ViewportHost::Asset => world.get_resource::<AssetPreviewState>()?.camera?,
     };
     if world.get::<ViewportCamera>(camera).is_none_or(|owner| owner.0 != host)
         || world.get::<Camera3d>(camera).is_none() { return None; }
-    Some((canvas, camera))
+    Some(camera)
 }
 
 fn instance(world: &mut World, host: ViewportHost) -> Option<(Entity, Entity)> {
-    let (canvas, camera) = identity(world, host)?;
+    let canvas = world.query::<(Entity, &ViewportCanvas)>().iter(world)
+        .find_map(|(entity, canvas)| (canvas.0 == host).then_some(entity))?;
+    let camera = camera(world, host)?;
     let (surface, camera) = world.query::<(Entity, &ViewportSurface, &ViewportNode)>().iter(world)
         .find_map(|(entity, surface, node)| (surface.0 == host && node.camera == Some(camera)).then_some((entity, camera)))?;
     if !under(world, surface, canvas) { return None; }
@@ -116,6 +115,14 @@ fn action(world: &mut World, host: ViewportHost, action: EditorAction) -> Option
 /// 实窗同时核对完整宿主和实际几何，防止只复用内部按钮却保留两套外壳。
 #[derive(Clone, Debug)]
 pub(super) struct ChromeLayout {
+    root: Entity,
+    canvas: Entity,
+    toolbar: Entity,
+    controls: Vec<Entity>,
+    overlays: [Entity; 3],
+    tools: Vec<Entity>,
+    step: f32,
+    color: EditorSelectionColor,
     origin: Vec2,
     toolbar_offset: Vec2,
     canvas_offset: Vec2,
@@ -126,6 +133,13 @@ pub(super) struct ChromeLayout {
 
 impl ChromeLayout {
     pub(super) fn compare(&self, asset: &Self) -> Result<(), String> {
+        if (self.root, self.toolbar, self.canvas) != (asset.root, asset.toolbar, asset.canvas)
+            || self.controls != asset.controls || self.overlays != asset.overlays || self.tools != asset.tools {
+            return Err(format!("切换文档后工作台或控件实体被替换：{self:?} / {asset:?}"));
+        }
+        if asset.color != self.color || asset.step != self.step {
+            return Err("切换文档后丢失工作台的选色或网格步长".into());
+        }
         let near = |a: Vec2, b: Vec2| (a - b).abs().max_element() <= 1.0;
         if !near(self.origin, asset.origin)
             || !near(self.toolbar_offset, asset.toolbar_offset)
@@ -142,7 +156,11 @@ impl ChromeLayout {
     }
 
     pub(super) fn report(&self) -> serde_json::Value {
-        json!({"origin":self.origin.to_array(),"toolbar_offset":self.toolbar_offset.to_array(),
+        json!({"root":self.root.to_bits(),"toolbar":self.toolbar.to_bits(),"canvas":self.canvas.to_bits(),
+            "overlays":self.overlays.map(Entity::to_bits),
+            "tools":self.tools.iter().map(|id| id.to_bits()).collect::<Vec<_>>(),
+            "grid_meters":self.step,"selection":format!("{:?}",self.color),
+            "controls":self.controls.iter().map(|id| id.to_bits()).collect::<Vec<_>>(),"origin":self.origin.to_array(),"toolbar_offset":self.toolbar_offset.to_array(),
             "canvas_offset":self.canvas_offset.to_array(),"toolbar_size":self.toolbar_size.to_array(),
             "buttons":self.button_rects.iter().map(|(position,size)|json!({"position":position.to_array(),"size":size.to_array()})).collect::<Vec<_>>(),
             "neutral_colors":self.neutral_colors})
@@ -151,11 +169,24 @@ impl ChromeLayout {
 
 fn chrome_layout(world: &mut World, host: ViewportHost) -> Result<Option<ChromeLayout>, String> {
     let Some((canvas, _)) = instance(world, host) else { return Ok(None); };
-    let root = world.query::<(Entity, &ViewportWorkspace)>().iter(world)
-        .find_map(|(entity, owner)| (owner.0 == host).then_some(entity));
-    let toolbar = world.query::<(Entity, &crate::ui::viewport_toolbar::ViewportToolbarShell)>().iter(world)
-        .find_map(|(entity, owner)| (owner.0 == host).then_some(entity));
-    let (Some(root), Some(toolbar)) = (root, toolbar) else { return Ok(None); };
+    let root = world.query_filtered::<Entity, With<ViewportWorkspace>>().single(world)
+        .map_err(|_| "三维工作台必须有且仅有一个根")?;
+    let (toolbar, owner) = world.query::<(Entity, &crate::ui::viewport_toolbar::ViewportToolbarShell)>()
+        .single(world).map_err(|_| "三维工作台必须有且仅有一条工具栏")?;
+    if owner.0 != host { return Ok(None); }
+    use feathrise_editor_ui::viewport_tools::{Tool, ToolRail};
+    let rail = world.query_filtered::<Entity, With<ToolRail>>().single(world).map_err(|_| "文档竖栏数量不唯一")?;
+    let axis = world.query_filtered::<Entity, With<crate::components::SceneEditorOrientationAxisRoot>>()
+        .single(world).map_err(|_| "方向球数量不唯一")?;
+    let shading = world.query_filtered::<Entity, With<crate::viewport::shading::ShadingToolbarRoot>>()
+        .single(world).map_err(|_| "着色工具栏数量不唯一")?;
+    let overlays = [rail, axis, shading];
+    if overlays.iter().any(|&id| !under(world, id, canvas)) { return Err("视口工具离开公共画布".into()); }
+    // 使用实体身份对照，专用编辑状态仅允许切换按钮用途和显隐。
+    let tools: Vec<_> = world.get::<Children>(rail).ok_or("文档竖栏为空")?.iter()
+        .filter(|&id| world.get::<Tool>(id).is_some()).collect();
+    if tools.len() != 6 { return Err(format!("文档竖栏缺少原工具，实际有 {} 个", tools.len())); }
+    let mut controls = Vec::new();
     if [canvas, toolbar].into_iter().any(|entity|
         world.get::<ChildOf>(entity).is_none_or(|parent| parent.parent() != root))
     {
@@ -173,13 +204,14 @@ fn chrome_layout(world: &mut World, host: ViewportHost) -> Result<Option<ChromeL
     let mut button_rects = Vec::new();
     let mut neutral_colors = Vec::new();
     for kind in [EditorAction::ViewPerspective, EditorAction::ViewTop, EditorAction::ViewFront,
-        EditorAction::ViewSide, EditorAction::ToggleOrthographic, EditorAction::FocusSelected, EditorAction::FrameScene]
+        EditorAction::ViewSide, EditorAction::ToggleOrthographic, EditorAction::FocusSelected, EditorAction::FrameScene, EditorAction::ToggleWindPreview]
     {
         let Some(button) = world.query::<(Entity, &SceneEditorActionButton, &ViewportHost)>().iter(world)
             .find_map(|(entity, action, owner)| (*owner == host && action.0 == kind).then_some(entity))
             else { return Ok(None); };
         if !under(world, button, toolbar) { return Err("视图按钮位于公共工具栏之外".into()); }
         let Some((position, size)) = rect(world, button) else { return Ok(None); };
+        controls.push(button);
         button_rects.push((position - origin, size));
         // 前视与侧视均未被本阶段选中，颜色不受自由/正交实例状态差异影响。
         if matches!(kind, EditorAction::ViewFront | EditorAction::ViewSide) {
@@ -188,15 +220,35 @@ fn chrome_layout(world: &mut World, host: ViewportHost) -> Result<Option<ChromeL
             neutral_colors.push([color.red, color.green, color.blue, color.alpha]);
         }
     }
-    Ok(Some(ChromeLayout { origin, toolbar_offset: toolbar_origin - origin, canvas_offset: canvas_origin - origin,
+    for kind in [crate::viewport::snapping::SnapAction::Grid, crate::viewport::snapping::SnapAction::Enabled,
+        crate::viewport::snapping::SnapAction::Mode, crate::viewport::snapping::SnapAction::Step] {
+        let Some(id) = world.query::<(Entity, &crate::viewport::snapping::SnapButton, &ViewportHost)>().iter(world)
+            .find_map(|(entity, action, owner)| (*owner == host && action.0 == kind).then_some(entity)) else { return Ok(None); };
+        if !under(world, id, toolbar) { return Err("吸附控件被拆到其他工具栏".into()); }
+        controls.push(id);
+    }
+    let swatch = world.query::<(Entity, &Name, &ViewportHost)>().iter(world)
+        .find_map(|(id, name, owner)| (*owner == host && name.as_str() == "选中颜色").then_some(id))
+        .ok_or("公共选中颜色入口缺失")?;
+    if !under(world, swatch, toolbar) { return Err("选中颜色入口不属于该工作台".into()); }
+    controls.push(swatch);
+    let settings = world.resource::<EditorSettings>();
+    Ok(Some(ChromeLayout { root, canvas, toolbar, controls, overlays, tools,
+        step: settings.editor_snapping.translation_meters, color: settings.editor_selection_color, origin, toolbar_offset: toolbar_origin - origin, canvas_offset: canvas_origin - origin,
         toolbar_size, button_rects, neutral_colors }))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-enum InputStep { #[default] Top, TopDone, Projection, ProjectionDone, Point, Wheel, Wheeled, Press, Drag, Dragged, Release, SelectAssetNode, Focus, Focused, Done }
+enum InputStep { #[default] Top, TopDone, Projection, ProjectionDone, Point, Wheel, Wheeled, Press, Drag, Dragged, Release, SelectAssetNode, Focus, Focused, Expand, Step, OpenPalette, Choose, Applied, Collapse, Done }
 
 #[derive(Debug, Default)]
-pub(super) struct InputCheck { step: InputStep, before: Option<ViewportView>, passive: Option<ViewportView>, pub(super) chrome: Option<ChromeLayout> }
+pub(super) struct InputCheck {
+    step: InputStep,
+    before: Option<ViewportView>,
+    passive: Option<ViewportView>,
+    expand: Option<Entity>,
+    pub(super) chrome: Option<ChromeLayout>,
+}
 
 impl InputCheck {
     pub(super) fn advance(&mut self, world: &mut World, run: &mut Run, host: ViewportHost) -> Result<bool, String> {
@@ -267,7 +319,41 @@ impl InputCheck {
                 let button = action(world, host, EditorAction::FocusSelected);
                 if click(world, run, button)? { self.step = Focused; }
             }
-            Focused => if !same_view(current, self.before.unwrap()) { self.step = Done; },
+            Focused => if !same_view(current, self.before.unwrap()) {
+                self.expand = world.query_filtered::<(Entity, &ComputedNode), With<crate::ui::viewport_toolbar::ViewportToolbarExpandButton>>()
+                    .iter(world).find_map(|(id, node)| (!node.is_empty()).then_some(id));
+                self.step = Expand;
+            },
+            Expand => if self.expand.is_none() || click(world, run, self.expand)? {
+                self.step = if host == ViewportHost::Scene { Step } else { OpenPalette };
+            },
+            Step => {
+                let step = world.query::<(Entity, &crate::viewport::snapping::SnapButton)>().iter(world)
+                    .find_map(|(id, action)| (action.0 == crate::viewport::snapping::SnapAction::Step).then_some(id));
+                if click(world, run, step)? { self.step = OpenPalette; }
+            },
+            OpenPalette => {
+                let button = world.query::<(Entity, &Name, &ViewportHost)>().iter(world)
+                    .find_map(|(id, name, target)| (name.as_str() == "选中颜色" && *target == host).then_some(id));
+                if click(world, run, button)? { self.step = Choose; }
+            },
+            Choose => {
+                let choice = world.query::<(Entity, &Name, &ComputedNode)>().iter(world)
+                    .find_map(|(id, name, node)| (name.as_str() == "选中颜色：亮紫" && !node.is_empty()).then_some(id));
+                if click(world, run, choice)? { self.step = Applied; }
+            },
+            Applied => {
+                let settings = world.resource::<EditorSettings>();
+                if settings.editor_selection_color != EditorSelectionColor::Violet { return Ok(false); }
+                if host == ViewportHost::Scene {
+                    let chrome = self.chrome.as_mut().ok_or("缺少设置修改前的视口记录")?;
+                    if settings.editor_snapping.translation_meters == chrome.step { return Err("网格步长点击没有生效".into()); }
+                    chrome.step = settings.editor_snapping.translation_meters;
+                    chrome.color = settings.editor_selection_color;
+                }
+                self.step = Collapse;
+            },
+            Collapse => if self.expand.is_none() || click(world, run, self.expand)? { self.step = Done; },
             Done => return Ok(true),
         }
         Ok(false)
@@ -278,7 +364,7 @@ impl InputCheck {
 enum SwitchStep { #[default] FileProperties, More, Side, SideReady, Center, CenterReady, Done }
 
 #[derive(Debug, Default)]
-pub(super) struct Switch { step: SwitchStep, asset: Option<(Entity, Entity)>, scene: Option<(Entity, Entity)>, saved: Option<ViewportView>, scene_view: Option<ViewportView> }
+pub(super) struct Switch { step: SwitchStep, asset: Option<(Entity, Entity)>, scene: Option<Entity>, saved: Option<ViewportView>, scene_view: Option<ViewportView> }
 
 impl Switch {
     pub(super) fn advance(&mut self, world: &mut World, run: &mut Run) -> Result<bool, String> {
@@ -292,10 +378,10 @@ impl Switch {
             More => {
                 if self.asset.is_none() {
                     self.asset = instance(world, ViewportHost::Asset);
-                    self.scene = identity(world, ViewportHost::Scene);
+                    self.scene = camera(world, ViewportHost::Scene);
                     self.saved = view(world, ViewportHost::Asset);
                     self.scene_view = view(world, ViewportHost::Scene);
-                    if self.asset.is_none() || self.scene.is_none() || self.asset == self.scene { return Ok(false); }
+                    if self.asset.is_none() || self.scene.is_none() || self.asset.map(|(_, id)| id) == self.scene { return Ok(false); }
                 }
                 // 中央 GLB 从文件属性的更多菜单返回，侧栏仍用预览的原展开按钮重新开启。
                 let button = viewport_more_button(world);
@@ -308,7 +394,8 @@ impl Switch {
             SideReady => {
                 if world.resource::<AssetPreviewWorkspace>().central_active || !world.resource::<AssetPreviewState>().render_visible { return Ok(false); }
                 let (Some(asset), Some(scene)) = (instance(world, ViewportHost::Asset), instance(world, ViewportHost::Scene)) else { return Ok(false); };
-                if Some(asset) != self.asset || Some(scene) != self.scene
+                // 侧栏保留文件相机，刚才的编辑画布立即交回场景。
+                if Some((scene.0, asset.1)) != self.asset || Some(scene.1) != self.scene || asset.0 == scene.0
                     || !view(world, ViewportHost::Asset).is_some_and(|v| same_view(v, self.saved.unwrap()))
                     || !self.scene_retained(world) {
                     return Err("侧栏与场景并列时，相机、画布或资产视角未保留".into());
@@ -322,7 +409,7 @@ impl Switch {
             CenterReady => {
                 if !world.resource::<AssetPreviewWorkspace>().central_active || world.resource::<AssetPreviewWorkspace>().restore_view { return Ok(false); }
                 let Some(asset) = instance(world, ViewportHost::Asset) else { return Ok(false); };
-                if Some(asset) != self.asset || identity(world, ViewportHost::Scene) != self.scene
+                if Some(asset) != self.asset || camera(world, ViewportHost::Scene) != self.scene
                     || !view(world, ViewportHost::Asset).is_some_and(|v| same_view(v, self.saved.unwrap()))
                     || !self.scene_retained(world) {
                     return Err("返回中央时相机、画布或资产视角未保留".into());

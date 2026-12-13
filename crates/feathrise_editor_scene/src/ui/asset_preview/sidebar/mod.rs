@@ -43,7 +43,7 @@ pub(super) fn install(app: &mut bevy::prelude::App) {
         Update,
         (systems::mount_item_summary, (
             systems::sync_sidebar,
-            systems::sync_glb_inspector,
+            systems::sync_glb_inspector.after(crate::ui::scene_source_glb::AdoptNodeSnapshot),
             systems::sync_local_transform
                 .after(crate::ui::scene_inspector::sync_scene_inspector)
                 .after(crate::ui::placement_transform::sync_placement_transform_panel)

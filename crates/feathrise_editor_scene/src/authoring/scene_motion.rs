@@ -101,6 +101,10 @@ pub struct SceneMotionTrack {
     /// 面板使用 XYZ 角度。GLB 关键帧和旋转插值使用标准单位四元数。
     pub rotation: Vec<SceneMotionKey>,
     pub scale: Vec<SceneMotionKey>,
+    /// 时间轴仍使用 XYZ 投影，非线性采样器和带符号的四元数保留原 GLB 通道。
+    /// 撤销共享未改动的通道，保存时按稳定摆放 ID 重绑节点。
+    #[serde(skip)]
+    pub(crate) curves: BTreeMap<&'static str, Arc<Channel>>,
     pub material: SceneMotionMaterialTrack,
     /// 作者通道树的静态能力，读入时根据摆放类型获得。
     #[serde(skip)]
@@ -109,6 +113,34 @@ pub struct SceneMotionTrack {
 }
 
 impl SceneMotionTrack {
+    pub(crate) fn curve(&self, path: &str) -> Option<&Channel> {
+        self.curves.get(path).map(Arc::as_ref)
+    }
+
+    pub(crate) fn keyframe(path: &str, key: SceneMotionKey) -> Keyframe {
+        Keyframe {
+            time: key.time,
+            value: if path == "rotation" { quat(key.value).to_array().to_vec() } else { key.value.to_vec() },
+            in_tangent: Vec::new(), out_tangent: Vec::new(),
+        }
+    }
+
+    fn linear_curve(path: &str, keys: &[SceneMotionKey]) -> Channel {
+        Channel::transform(path, keys.iter().map(|&key| Self::keyframe(path, key)).collect())
+    }
+
+    /// 首次编辑普通直线时才生成标准通道；后续插值和手柄操作直接使用动画模型。
+    pub(crate) fn edit_curve(&mut self, path: &'static str) -> Result<&mut Channel, String> {
+        let keys = match path {
+            "translation" => &self.position,
+            "rotation" => &self.rotation,
+            "scale" => &self.scale,
+            _ => return Err("材质通道仅支持线性插值".into()),
+        };
+        if keys.is_empty() { return Err("请先插入关键帧".into()); }
+        Ok(Arc::make_mut(self.curves.entry(path).or_insert_with(|| Arc::new(Self::linear_curve(path, keys)))))
+    }
+
     pub(crate) fn insert_key(keys: &mut Vec<SceneMotionKey>, key: SceneMotionKey) {
         let index = keys.partition_point(|existing| existing.time < key.time);
         if let Some(existing) = keys.get_mut(index).filter(|existing| existing.time == key.time) {
@@ -142,22 +174,33 @@ impl SceneMotionTrack {
         {
             return Err("动画关键帧或碰撞数据无效".into());
         }
+        for channel in self.curves.values() { channel.validate()?; }
         self.material.validate()
     }
 
     pub(crate) fn sample(&self, time: f64, base_position: [f32; 3], base_rotation: [f32; 3], base_scale: [f32; 3])
         -> ([f32; 3], [f32; 3], [f32; 3])
     {
-        let lerp = |keys: &[SceneMotionKey], base| segment(keys, time as f32).map_or(base, |(left, right, t)| {
-            std::array::from_fn(|i| {
-                let start = f64::from(left[i]);
-                (start + (f64::from(right[i]) - start) * f64::from(t)) as f32
+        let time = time as f32;
+        let lerp = |path, keys: &[SceneMotionKey], base| {
+            if let Some(channel) = self.curve(path) {
+                return channel.sample(time).try_into().unwrap_or(base);
+            }
+            segment(keys, time).map_or(base, |(left, right, t)| {
+                std::array::from_fn(|i| {
+                    let start = f64::from(left[i]);
+                    (start + (f64::from(right[i]) - start) * f64::from(t)) as f32
+                })
             })
-        });
-        let rotation = segment(&self.rotation, time as f32).map_or(base_rotation, |(left, right, t)| {
-            if t == 0.0 { left } else { degrees(quat(left).slerp(quat(right), t)) }
-        });
-        (lerp(&self.position, base_position), rotation, lerp(&self.scale, base_scale))
+        };
+        let rotation = if let Some(channel) = self.curve("rotation") {
+            degrees(Quat::from_slice(&channel.sample(time)))
+        } else {
+            segment(&self.rotation, time).map_or(base_rotation, |(left, right, t)| {
+                if t == 0.0 { left } else { degrees(quat(left).slerp(quat(right), t)) }
+            })
+        };
+        (lerp("translation", &self.position, base_position), rotation, lerp("scale", &self.scale, base_scale))
     }
 }
 

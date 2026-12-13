@@ -1362,7 +1362,7 @@ fn gpu_document_sidebar(
     }
     if central {
         app.world_mut()
-            .run_system_once::<_, (), _>((|| crate::ui::scene::viewport_panel(&feathrise_editor_documents::scenes())).spawn())
+            .run_system_once::<_, (), _>((|| crate::ui::scene::viewport_panel(&feathrise_editor_documents::scenes(), &feathrise_editor_animation::scenes())).spawn())
             .unwrap();
         let world = app.world_mut();
         let mut query = world.query_filtered::<&ChildOf, With<DocumentCenterHost>>();
@@ -1392,8 +1392,8 @@ fn gpu_document_sidebar(
         node.top = px(0);
         let mut pages = world.query::<(&crate::ui::sidebars::SceneEditorSidebarPage, &mut Node)>();
         for (page, mut node) in pages.iter_mut(world) {
-            node.display = if page.0
-                == crate::ui::sidebars::EditorSidebarTab::Right(EditorRightSidebarTab::Assets)
+            node.display = if matches!(page.0, crate::ui::sidebars::EditorSidebarTab::Right(
+                EditorRightSidebarTab::Scene | EditorRightSidebarTab::Assets))
                 || (with_asset_navigation && page.0
                     == crate::ui::sidebars::EditorSidebarTab::Navigator(crate::ui::sidebars::EditorNavigatorTab::Assets))
             {

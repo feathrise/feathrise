@@ -21,6 +21,8 @@ pub(super) fn prepare_navigation(
 ) {
     for (host, mut target, node) in &mut lists {
         let Some((_, state, drag)) = panels.iter().find(|(owner, _, _)| *owner == host) else { continue };
+        // 复用面板时本帧读到的 ComputedNode 仍属于上一份文档。不能拿它压缩新文档的分页和滚动位置。
+        let switching = target.available && Some(target.identity) != state.identity;
         target.available = state.identity.is_some();
         target.identity = state.identity.unwrap_or_default();
         target.can_start = state.can_start && !drag.holding;
@@ -30,7 +32,7 @@ pub(super) fn prepare_navigation(
         target.rows = state.row_count;
         target.first_row_extra = host.first_row_extra();
         let mut viewport = state.viewport;
-        if node.size().y > 0.0 {
+        if !switching && node.size().y > 0.0 {
             viewport.page_size = target.page_size(node.size().y * node.inverse_scale_factor());
             viewport.clamp_page(state.row_count);
         }
@@ -107,7 +109,7 @@ pub(super) fn controls(
             let permission = state.controls.iter().find(|(id, _)| id == action);
             show(&mut node, state.identity.is_some() && permission.is_some());
             let selected = *action == Action::Play && state.playing
-                || *host == Host::Glb && (*action == Action::InsertKey
+                || *host == Host::Animation && (*action == Action::InsertKey
                     || *action == Action::PlaybackMode && state.looping);
             (permission.is_some_and(|&(_, allowed)| allowed), selected)
         } else if let Some(mut button) = row {
@@ -204,7 +206,7 @@ pub(super) fn labels(
                 Some((_, insert)) => insert.as_str().into(),
                 None => action_label(Action::InsertKey, state, locale),
             },
-            Caption::Action(Action::DeleteKeys) if *host == Host::Glb => locale.text("animation.channel.delete").into(),
+            Caption::Action(Action::DeleteKeys) if *host == Host::Animation => locale.text("animation.channel.delete").into(),
             Caption::Action(action) => action_label(action, state, locale),
             Caption::ActiveChannel => match &state.active_channel {
                 Some((name, _)) => name.as_str().into(),

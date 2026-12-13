@@ -9,7 +9,7 @@ fn host_floating_panels_only_reserve_visible_intersections_with_the_child() {
     let mut app = App::new();
     app.insert_resource(SceneEditorState { open: true, ..default() });
     install(&mut app);
-    app.world_mut().spawn((SceneEditorViewport, Node::default(),
+    app.world_mut().spawn((DocumentCanvas, ViewportCanvas(ViewportHost::Scene), Node::default(),
         ComputedNode { size: Vec2::new(800., 600.), ..default() },
         UiGlobalTransform::from_xy(500., 350.), InheritedVisibility::VISIBLE));
     for (display, center) in [(Display::Flex, 850.), (Display::None, 450.)] {
@@ -29,7 +29,7 @@ fn tooltip_only_reserves_its_own_pixels_without_hiding_the_child_surface() {
     let mut app = App::new();
     app.insert_resource(SceneEditorState { open: true, ..default() });
     install(&mut app);
-    app.world_mut().spawn((SceneEditorViewport, Node::default(),
+    app.world_mut().spawn((DocumentCanvas, ViewportCanvas(ViewportHost::Scene), Node::default(),
         ComputedNode { size: Vec2::new(800., 600.), ..default() },
         UiGlobalTransform::from_xy(500., 350.), InheritedVisibility::VISIBLE));
     let tooltip = app.world_mut().spawn((crate::ui::tooltips::TooltipPopup,

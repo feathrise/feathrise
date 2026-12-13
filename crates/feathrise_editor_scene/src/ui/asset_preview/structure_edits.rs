@@ -39,6 +39,18 @@ pub(crate) fn queue(
     })
 }
 
+/// 属性栏和视口手柄写入相同的局部变换，后台从源矩阵复核，拒绝丢失剪切或覆盖过期姿态。
+pub(crate) fn set_node_pose(structure: &mut GlbStructure, index: usize, before: Transform, after: Transform) -> Result<bool, String> {
+    let source = structure.node_transform(index)?;
+    let same = source.to_matrix().to_cols_array().into_iter()
+        .zip(before.to_matrix().to_cols_array())
+        .all(|(a, b)| (a - b).abs() <= 1.0e-5 * a.abs().max(1.0));
+    if !same { return Err("GLB 节点的源姿态已变化".into()); }
+    if after == before { return Ok(false); }
+    structure.set_node_transform(index, after)?;
+    Ok(true)
+}
+
 /// 异步候选只允许写入同一份完整草稿；无变化时不创建撤销记录。
 pub(crate) fn queue_from_if_changed(
     animation: &mut AnimationEditorState,

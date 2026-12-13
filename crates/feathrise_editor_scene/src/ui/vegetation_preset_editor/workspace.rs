@@ -66,6 +66,7 @@ pub(super) fn sync_workspace(
         crate::resources::SceneEditorWorldSession, // 空世界仍可编辑预设，但不展示场景页。
         Option<Res<crate::ui::scene_documents::SceneDocuments>>,
         Option<Res<crate::resources::SceneEditorState>>,
+        Option<Res<crate::ui::asset_preview::AssetPreviewWorkspace>>,
         Option<Res<feathrise_editor_ui::ActiveNumericInput>>,
         Option<Res<feathrise_editor_ui::ActiveNumericInputScrub>>,
     ), // 同一SystemParam元组不增加额外实体查询。
@@ -89,10 +90,10 @@ pub(super) fn sync_workspace(
     preview_mounts: crate::ui::asset_preview::AssetPreviewMounts,
 ) {
     let (building_state, surface_extension, mut domains) = shared_content;
-    let (focus, parents, text_inputs, world, scene_documents, scene_editor, numeric, scrub) = text_focus;
+    let (focus, parents, text_inputs, world, scene_documents, scene_editor, media, numeric, scrub) = text_focus;
     let scene_active = state.active_tab == PresetWorkspaceTab::Scene;
     for mut node in &mut scene_pages {
-        node.display = if scene_active && world.ready() {
+        node.display = if scene_active && world.ready() || media.as_ref().is_some_and(|media| media.editing_model()) {
             Display::Flex
         } else {
             Display::None

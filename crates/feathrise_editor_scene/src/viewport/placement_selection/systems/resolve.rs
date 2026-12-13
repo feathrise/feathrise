@@ -2,6 +2,7 @@
 
 use bevy::gltf::GltfMeshName; // 稳定网格身份必须匹配Blender Mesh datablock名。
 use bevy::prelude::*; // Children、Name、Entity、Query与Resource。
+use feathrise_editor_animation_model::types::{EmbeddedNodeIndex, EmbeddedPrimitive};
 use bevy::world_serialization::{WorldAssetRoot, WorldInstance, WorldInstanceSpawner}; // 当前完整World票据和Ready门。
 use feathrise_scene_content::{
     MAX_SCENE_PLACEMENT_WATER_NAME_CHARS, MAX_SCENE_PLACEMENT_WATER_NODE_PATH_CHARS,
@@ -77,13 +78,27 @@ fn reset_if_changed(
     }
 }
 
+type SourcePrimitives<'w, 's> = Query<'w, 's, (Option<&'static GltfMeshName>, &'static ChildOf, Has<EmbeddedPrimitive>), With<Mesh3d>>;
+type SourceNodes<'w, 's> = Query<'w, 's, (&'static Name, &'static ChildOf, Option<&'static EmbeddedNodeIndex>)>;
+
+/// 树行和射线共享这一判断。无名图元还须属于当前 GLB 的真实源节点，拒绝辅助可视实体。
+fn matches_primitive(
+    identity: &SelectedPlacementMeshIdentity, (name, parent, embedded): (Option<&GltfMeshName>, &ChildOf, bool),
+    nodes: &SourceNodes, groups: &Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
+) -> bool {
+    if identity.whole_instance { return true; }
+    if name.map_or("", |name| name.0.as_str()) != identity.mesh_name { return false; }
+    identity.visual_node.is_none_or(|index| embedded && primitive_source_node(parent.parent(), groups)
+        .and_then(|node| nodes.get(node).ok()?.2).is_some_and(|source| source.0 == index))
+}
+
 /// 每帧共享固定层级操作预算推进当前World实例的DFS或候选父链路径。
 fn advance_lookup(
     lookup: &mut PlacementMeshLookup,
     children: &Query<&Children>,
     world_roots: &Query<(), With<WorldAssetRoot>>,
-    primitives: &Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>,
-    nodes: &Query<(&Name, &ChildOf)>,
+    primitives: &SourcePrimitives,
+    nodes: &SourceNodes,
     groups: &Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
     surface_candidates: &Query<(&NodeSurfaceCandidate, Option<&ChildOf>)>,
 ) -> Result<bool, String> {
@@ -112,7 +127,7 @@ fn advance_lookup(
                 }
                 continue; // 同名但路径不同的候选按稳定身份忽略。
             }
-            let (name, parent) = nodes
+            let (name, parent, _) = nodes
                 .get(pending.current)
                 .map_err(|_| format!("网格对象节点{:?}缺少Name或ChildOf", pending.current))?;
             let parent_entity = parent.parent();
@@ -170,7 +185,7 @@ fn advance_lookup(
             parent: entity, // 下一操作才读取其Children，保持固定预算。
             next_child: 0,
         });
-        let Ok((mesh_name, parent)) = primitives.get(entity) else {
+        let Ok(primitive @ (_, parent, _)) = primitives.get(entity) else {
             continue; // 非primitive节点只参与层级DFS。
         };
         if lookup.identity.whole_instance {
@@ -180,7 +195,7 @@ fn advance_lookup(
             lookup.matches.push(entity); // 各名称与独立Primitive统一入私有结果。
             continue; // 整实例无需恢复对象路径。
         }
-        if mesh_name.is_none_or(|name| name.0 != lookup.identity.mesh_name) {
+        if !matches_primitive(&lookup.identity, primitive, nodes, groups) {
             continue; // Mesh名快筛失败时不构造父链路径。
         }
         let object_node = primitive_source_node(parent.parent(), groups)
@@ -227,8 +242,8 @@ pub(crate) fn resolve_selected_placement_mesh(
     world_instances: Query<&WorldInstance>,
     children: Query<&Children>,
     world_roots: Query<(), With<WorldAssetRoot>>,
-    primitives: Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>,
-    nodes: Query<(&Name, &ChildOf)>,
+    primitives: SourcePrimitives,
+    nodes: SourceNodes,
     groups: Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
     surface_candidates: Query<(&NodeSurfaceCandidate, Option<&ChildOf>)>,
 ) {
@@ -312,10 +327,7 @@ pub(crate) fn resolve_selected_placement_mesh(
     if state.resolution == PlacementMeshResolution::Ready {
         let cached_valid = !state.source_entities.is_empty()
             && state.source_entities.iter().all(|&entity| {
-                primitives.get(entity).is_ok_and(|(name, _)| {
-                    info.identity.whole_instance
-                        || name.is_some_and(|name| name.0 == info.identity.mesh_name)
-                })
+                primitives.get(entity).is_ok_and(|primitive| matches_primitive(&info.identity, primitive, &nodes, &groups))
             }); // 稳定帧最多核验64个已发布primitive，不扫描层级或Mesh顶点。
         if cached_valid {
             return;
@@ -442,6 +454,12 @@ mod tests {
                 ChildOf(other_object),
             ))
             .id(); // 只按Mesh名会误高亮的反例。
+        let anonymous = [5, 6].map(|index| {
+            let node = world.spawn((Name::new("FixtureSurface"), EmbeddedNodeIndex(index), ChildOf(scene))).id();
+            world.spawn((Mesh3d::default(), ChildOf(node))); // 同节点下的辅助网格不属于源文件。
+            world.spawn((Mesh3d::default(), ChildOf(node),
+                EmbeddedPrimitive { index: 0, material: None, inverted: false })).id()
+        });
 
         let mut spawner = WorldInstanceSpawner::default();
         let instance_id = spawner.spawn(Handle::<WorldAsset>::default()); // 公开API生成合法轻量票据，不实际生成第二棵树。
@@ -451,13 +469,14 @@ mod tests {
             node_path: vec!["tree".to_owned(), "leaves".to_owned()],
             mesh_name: "leaf_mesh".to_owned(),
             whole_instance: false, // 原精确路径回归。
+            visual_node: None,
         };
         let mut lookup = PlacementMeshLookup::new(identity, root, Some(instance_id), false);
         let mut query_state: SystemState<(
             Query<&Children>,
             Query<(), With<WorldAssetRoot>>,
-            Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>,
-            Query<(&Name, &ChildOf)>,
+            SourcePrimitives,
+            SourceNodes,
             Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
             Query<(&NodeSurfaceCandidate, Option<&ChildOf>)>,
         )> = SystemState::new(&mut world);
@@ -480,6 +499,14 @@ mod tests {
         assert!(lookup.matches.contains(&first));
         assert!(lookup.matches.contains(&second));
         assert!(!lookup.matches.contains(&same_mesh_wrong_path)); // 完整路径隔离同名Mesh。
+
+        let mut identity = lookup.identity;
+        identity.visual_node = Some(5);
+        identity.mesh_name.clear();
+        identity.node_path = vec!["FixtureSurface".into()];
+        let mut lookup = PlacementMeshLookup::new(identity, root, Some(instance_id), false);
+        assert!(advance_lookup(&mut lookup, &children, &world_roots, &primitives, &nodes, &groups, &surface_candidates).unwrap());
+        assert_eq!(lookup.matches, [anonymous[0]]); // 同路径同空名，只高亮当前节点下的真实原图元。
     }
     #[test] // 整实例跨网格名、支持无GLTF名字的直接Primitive。
     fn whole_instance_lookup_collects_all_meshes_with_bounded_resume() {
@@ -509,13 +536,14 @@ mod tests {
             node_path: Vec::new(),                                // 不伪造对象路径。
             mesh_name: String::new(),                             // 不按命中网格限制。
             whole_instance: true,                                 // 整实例语义。
+            visual_node: None,
         };
         let mut lookup = PlacementMeshLookup::new(identity, root, None, false); // 无World票据也能有界解析。
         let mut query_state: SystemState<(
             Query<&Children>,
             Query<(), With<WorldAssetRoot>>,
-            Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>,
-            Query<(&Name, &ChildOf)>,
+            SourcePrimitives,
+            SourceNodes,
             Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
             Query<(&NodeSurfaceCandidate, Option<&ChildOf>)>,
         )> = SystemState::new(&mut world); // 与生产查询一致。
@@ -567,6 +595,7 @@ mod tests {
             scene_id: SceneId::parse("MAP-many-primitives").unwrap(),
             placement_id: "model".into(), node_path: vec!["Object".into()],
             mesh_name: "mesh".into(), whole_instance: false,
+            visual_node: None,
         };
         let mut lookup = PlacementMeshLookup::new(identity.clone(), root, None, false);
         let selection = crate::ui::gltf_browser::EditorGltfMeshSelection {
@@ -580,7 +609,7 @@ mod tests {
         };
         let mut queries: SystemState<(
             Query<&Children>, Query<(), With<WorldAssetRoot>>,
-            Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>, Query<(&Name, &ChildOf)>,
+            SourcePrimitives, SourceNodes,
             Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
             Query<(&NodeSurfaceCandidate, Option<&ChildOf>)>,
         )> = SystemState::new(&mut world);
@@ -625,11 +654,12 @@ mod tests {
             scene_id: SceneId::parse("MAP-ambiguous-primitives").unwrap(),
             placement_id: "model".into(), node_path: vec!["Object".into()],
             mesh_name: "mesh".into(), whole_instance: false,
+            visual_node: None,
         };
         let mut lookup = PlacementMeshLookup::new(identity, root, None, false);
         let mut queries: SystemState<(
             Query<&Children>, Query<(), With<WorldAssetRoot>>,
-            Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>, Query<(&Name, &ChildOf)>,
+            SourcePrimitives, SourceNodes,
             Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
             Query<(&NodeSurfaceCandidate, Option<&ChildOf>)>,
         )> = SystemState::new(&mut world);

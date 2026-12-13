@@ -14,6 +14,7 @@ use super::{
     SceneEditorPlacementTransformActionButton, SceneEditorPlacementTransformPanel,
     SceneEditorPlacementTransformSummary, PlacementTransformAction, PlacementTransformField,
     PlacementTransformInputSlot, PlacementPropertiesSection, SceneEditorCuboidGeometryRow, SceneEditorAnimationRotationRow,
+    SourceTransformField, TransformInputs,
 }; // 当前功能域静态marker、字段和动作。
 use crate::ui::scene::FONT_PATH;
 
@@ -33,7 +34,7 @@ pub(in crate::ui) fn property_panel_layout() -> Node {
 /// 单个字段的空槽位；Presentation阶段只在Added帧挂载一次公共输入根。
 fn numeric_input_slot(field: PlacementTransformField) -> impl Scene {
     bsn! {
-        PlacementTransformInputSlot(field)
+        PlacementTransformInputSlot(field, TransformInputs::Placement)
         Node {
             width: percent(100), // 每个字段独占一行，坐标不会被低分辨率挤压。
             min_width: px(0),
@@ -44,9 +45,9 @@ fn numeric_input_slot(field: PlacementTransformField) -> impl Scene {
 }
 
 /// XYZ共用一行组标题，三个原数字根各占剩余空间的三分之一；不合并作者字段或精确输入事务。
-pub(in crate::ui) fn axis_row(label: &str, fields: [impl Component + Clone + Unpin; 3]) -> impl Scene {
+fn axis_row(label: &str, fields: [PlacementTransformField; 3], inputs: TransformInputs) -> impl Scene {
     let cells = fields.into_iter().map(|field| bsn! {
-        ~{field}
+        PlacementTransformInputSlot(field, inputs)
         Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), height: px(NUMERIC_FIELD_HEIGHT) }
     }).collect::<Vec<_>>();
     bsn! { Node { width: percent(100), min_width: px(0), column_gap: px(3), align_items: AlignItems::Center, flex_shrink: 0.0 }
@@ -60,7 +61,18 @@ pub(in crate::ui) fn axis_row(label: &str, fields: [impl Component + Clone + Unp
 }
 
 fn placement_axis_row(label: &str, fields: [PlacementTransformField; 3]) -> impl Scene {
-    axis_row(label, fields.map(PlacementTransformInputSlot))
+    axis_row(label, fields, TransformInputs::Placement)
+}
+
+impl TransformInputs {
+    pub(in crate::ui) fn axes(self) -> (impl Scene, impl Scene, impl Scene) {
+        use PlacementTransformField::*;
+        (
+            axis_row("位置", [TranslationX, TranslationY, TranslationZ], self),
+            axis_row("旋转", [RotationX, RotationY, RotationZ], self),
+            axis_row("缩放", [ScaleX, ScaleY, ScaleZ], self),
+        )
+    }
 }
 
 /// 首次选中灯具后才创建这组输入；以后切换对象只改显隐，保留公共数值控件和输入焦点。
@@ -153,6 +165,7 @@ pub(in crate::ui) fn property_button_visual(interaction: UiInteraction, selected
 
 /// 右栏场景树下方的完整实例变换区；没有稳定根选择时完全退出布局。
 pub(in crate::ui) fn placement_transform_panel() -> impl Scene {
+    let (position, rotation, scale) = TransformInputs::Placement.axes();
     bsn! {
         SceneEditorPlacementTransformPanel
         ~{property_panel_layout()}
@@ -162,14 +175,14 @@ pub(in crate::ui) fn placement_transform_panel() -> impl Scene {
                 ~{property_column()}
                 Children [
                     @crate::ui::context_help::section_header("变换", "数值框支持左拖实际值、右拖本字段灵敏度、左键单击精确输入。普通资产使用世界变换，三维地形使用关联Clipmap的源局部变换；位置使用米，缩放为无量纲倍率。")--
-                    @placement_axis_row("位置", [PlacementTransformField::TranslationX, PlacementTransformField::TranslationY, PlacementTransformField::TranslationZ])--
+                    @position--
                     @numeric_input_slot(PlacementTransformField::Yaw)--
                     SceneEditorAnimationRotationRow
                         Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0 }
-                        Children [@placement_axis_row("旋转", [PlacementTransformField::RotationX, PlacementTransformField::RotationY, PlacementTransformField::RotationZ])]--
+                        Children [@rotation]--
                     @action_button("建筑旋转 90°", PlacementTransformAction::RotateQuarterTurn)-- // 建筑必须先后台重检占地、门口和五点地基。
                     @action_button("吸附地面", PlacementTransformAction::Relocate)-- // 建筑校验地基和三维地形换绑需要点选真实承托面。
-                    @placement_axis_row("缩放", [PlacementTransformField::ScaleX, PlacementTransformField::ScaleY, PlacementTransformField::ScaleZ])--
+                    @scale--
                     @super::apply_transform::apply_menu()
                 ]--
 
@@ -304,6 +317,41 @@ pub(in crate::ui) fn numeric_field_style(axis: bool) -> NumericScrubFieldStyle {
     }
 }
 
+impl TransformInputs {
+    pub(in crate::ui) fn spec(self, field: PlacementTransformField) -> feathrise_editor_ui::NumericInputSpec {
+        let mut spec = field.spec(None, self == Self::Source);
+        if self == Self::Source && field.scale_axis().is_some() {
+            // 父级组合后可超过整件摆放的范围，GLB 节点还可以镜像或缩到零。
+            spec.min = None;
+            spec.max = None;
+        }
+        spec
+    }
+
+    pub(in crate::ui) fn mount(self, commands: &mut Commands, slot: Entity, marker: impl Component,
+        font: Handle<Font>, options: NumericScrubFieldOptions, localized: bool) {
+        commands.entity(slot).with_children(|parent| {
+            let root = if localized {
+                spawn_localized_numeric_scrub_field(parent, marker, font, options)
+            } else {
+                spawn_numeric_scrub_field(parent, marker, font, options)
+            };
+            let mut commands = parent.commands();
+            let mut input = commands.entity(root);
+            if self == Self::Placement {
+                input.remove::<feathrise_editor_ui::NumericInputScrubSettingsKey>();
+            } else {
+                input.insert(feathrise_editor_ui::NumericInputDisabled);
+            }
+            input.entry::<Node>().and_modify(|mut node| {
+                node.width = percent(100);
+                node.min_width = px(0);
+                node.max_width = percent(100);
+            });
+        });
+    }
+}
+
 /// 在BSN槽位内挂载完整公共NumericInput子树。
 pub(crate) fn setup_placement_transform_numeric_inputs(
     mut commands: Commands, // 新增槽位只创建一次固定子树。
@@ -311,6 +359,8 @@ pub(crate) fn setup_placement_transform_numeric_inputs(
     asset_server: Res<AssetServer>, // 动态文字持有统一字体强句柄。
     settings: Res<feathrise_editor_core::EditorSettings>, // 初始ScrubConfig读取三类持久倍率。
 ) {
+    if slots.is_empty() { return; }
+    let font = feathrise_editor_core::editor_font(&asset_server, FONT_PATH);
     for (slot, marker) in &slots {
         let field = marker.0; // 冻结当前槽位字段身份供整个子树复用。
         let axis_label = match field {
@@ -322,37 +372,18 @@ pub(crate) fn setup_placement_transform_numeric_inputs(
             PlacementTransformField::CuboidColorB | PlacementTransformField::Light(super::LightField::Blue) => Some("B"),
             _ => None,
         }; // 组标签已说明位置/缩放；短轴名给完整精度的数字保留更多宽度。
-        let font: Handle<Font> = feathrise_editor_core::editor_font(&asset_server, FONT_PATH); // 与静态摘要使用同一字体资源。
         let style = numeric_field_style(axis_label.is_some());
         let options = NumericScrubFieldOptions::new(
             axis_label.unwrap_or(field.label()), // 保留原字段的单位、精度和输入协议。
             field.unit(),                        // 米、度或倍率符号。
             NumericValue::F32(0.0),              // 尚无选择时由同步系统禁用并保持安全零值。
-            field.spec(None, false),                    // 首帧壳使用安全范围，随后同步当前场景和动画状态。
-            field.scrub_config(&settings, None, false), // 初始持久手感随后同样按当前场景同步。
-        )
-        .with_style(style); // 只覆盖尺寸，交互树继续由公共builder拥有。
-        commands.entity(slot).with_children(|slot| {
-            let spawn_field = if matches!(field, PlacementTransformField::WindZone(_)) {
-                spawn_localized_numeric_scrub_field::<PlacementTransformField>
-            } else {
-                spawn_numeric_scrub_field::<PlacementTransformField>
-            };
-            let root = spawn_field(
-                slot,         // 当前固定槽位的唯一子项。
-                field,        // 字段枚举本身直接作为业务marker。
-                font.clone(), // 标签、数值和单位共享字体强句柄。
-                options,      // 生成进度、文字、精确输入和左右拖动结构。
-            );
-            slot.commands()
-                .entity(root)
-                .remove::<feathrise_editor_ui::NumericInputScrubSettingsKey>() // 三轴继续共用原平移/缩放速度槽。
-                .entry::<Node>()
-                .and_modify(|mut node| {
-                    node.width = percent(100);
-                    node.min_width = px(0);
-                    node.max_width = percent(100);
-                }); // 只在创建帧拓宽原控件；保留实体、规格、值、拖动与精确输入缓冲。
-        });
+            marker.1.spec(field),
+            field.scrub_config(&settings, None, marker.1 == TransformInputs::Source),
+        ).with_style(style);
+        match marker.1 {
+            TransformInputs::Source => marker.1.mount(&mut commands, slot, SourceTransformField(field), font.clone(), options, false),
+            TransformInputs::Placement => marker.1.mount(&mut commands, slot, field, font.clone(), options,
+                matches!(field, PlacementTransformField::WindZone(_))),
+        }
     }
 }

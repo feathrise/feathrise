@@ -1,4 +1,4 @@
-//! 挂载蒙皮权重右栏，构造画布选骨入口，并用原会话回显工具状态。
+//! 挂载蒙皮权重右栏，在共用画布工具栏上绑定选骨和修权动作。
 
 use feathrise_editor_glb_model::weights::{Tool, VertexWeights};
 use super::super::{
@@ -22,12 +22,14 @@ use crate::{
     viewport::{components::ViewportHost, modes::ViewportMode},
 };
 use bevy::{
+    ecs::system::SystemParam,
     gltf::Gltf,
     prelude::*,
     ui::{InteractionDisabled, RelativeCursorPosition},
 };
 use feathrise_editor_ui::{
     ButtonColors, EditorChecked, UiInteraction, localization::EditorLocale,
+    viewport_tools::{Tool as ViewportTool, ToolRail},
 };
 use feathrise_editor_weights_model::{WeightPanelScenes, components::PanelPart};
 pub(super) use feathrise_editor_weights_model::components::{Action, EditControls, Entry, Label};
@@ -53,8 +55,8 @@ const DANGER: ButtonColors = ButtonColors::new(
     colors::DANGER_BG,
 );
 
-#[derive(Component, Clone, Default)]
-pub(crate) struct BoneToolRail;
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct WeightToolBinding;
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
@@ -63,16 +65,41 @@ pub(super) enum Field {
     Strength,
 }
 
-pub(crate) fn viewport_tools(host: ViewportHost) -> impl Scene {
-    let rail = feathrise_editor_ui::viewport_tools::rail(|mode| {
-        let (action, tooltip) = match mode {
-            ViewportMode::Select => (Action::Mode(Tool::Bone), TooltipAction::WeightSelect),
-            ViewportMode::Edit => (Action::Edit, TooltipAction::WeightEdit),
-            _ => return None,
-        };
-        Some(Box::new(bsn! { ~{action} ~{NORMAL} EditorTooltipTarget(tooltip) }))
-    });
-    bsn! { @rail BoneToolRail ~{host} }
+/// 当前文档始终使用同一根工具栏。权重只接管两项操作，显隐和选中样式由模式栏统一刷新。
+#[derive(SystemParam)]
+pub(super) struct ViewportTools<'w, 's> {
+    rail: Query<'w, 's, (&'static ViewportHost, &'static mut ToolRail)>,
+    buttons: Query<'w, 's, (Entity, &'static ViewportTool, &'static mut EditorTooltipTarget, Has<Action>, Has<InteractionDisabled>)>,
+}
+
+impl ViewportTools<'_, '_> {
+    fn bind(&mut self, commands: &mut Commands, current: Option<(ViewportHost, ViewportMode)>, busy: bool) {
+        let Ok((owner, mut rail)) = self.rail.single_mut() else { return; };
+        let active = current.filter(|(host, _)| host == owner).map(|(_, mode)| mode);
+        if active.is_none() && rail.weights.is_none() { return; }
+        if rail.weights != active { rail.weights = active; }
+        for (entity, tool, mut tooltip, bound, disabled) in &mut self.buttons {
+            let (action, hint) = match tool.0 {
+                ViewportMode::Select => (Action::Mode(Tool::Bone), TooltipAction::WeightSelect),
+                ViewportMode::Edit => (Action::Edit, TooltipAction::WeightEdit),
+                _ => continue,
+            };
+            if active.is_none() {
+                commands.entity(entity).remove::<(Action, InteractionDisabled)>();
+                if tooltip.0 == hint { tooltip.0 = TooltipAction::ViewportMode(tool.0); }
+                continue;
+            }
+            if !bound { commands.entity(entity).insert(action); }
+            if tooltip.0 != hint { tooltip.0 = hint; }
+            set_enabled(commands, entity, !busy, disabled);
+        }
+    }
+}
+
+fn set_enabled(commands: &mut Commands, entity: Entity, enabled: bool, disabled: bool) {
+    if enabled != disabled { return; }
+    if enabled { commands.entity(entity).remove::<InteractionDisabled>(); }
+    else { commands.entity(entity).insert(InteractionDisabled); }
 }
 
 /// 在原右栏页根合成布局，页签身份、滚轮命中和布局子树共用同一个实体。
@@ -165,6 +192,7 @@ pub(super) fn present(
     motion_preview: Option<Res<AnimationPreviewRuntime>>,
     selection: PoseWeightSelection,
     gltfs: Option<Res<Assets<Gltf>>>,
+    mut tools: ViewportTools,
     mut buttons: Query<(
         Entity,
         &Action,
@@ -175,8 +203,8 @@ pub(super) fn present(
         Option<&mut EditorChecked>,
     )>,
     mut roots: Query<
-        (&mut Node, Option<&Entry>, Has<EditControls>, Option<&ViewportHost>, Option<&PanelPart>),
-        (Without<Label>, Or<(With<Entry>, With<BoneToolRail>, With<EditControls>, With<PanelPart>)>),
+        (&mut Node, Option<&Entry>, Has<EditControls>, Option<&PanelPart>),
+        (Without<Label>, Or<(With<Entry>, With<EditControls>, With<PanelPart>)>),
     >,
     mut labels: Query<(&Label, &mut Text, &mut Node)>,
 ) {
@@ -211,11 +239,13 @@ pub(super) fn present(
         && animation.as_ref().is_some_and(|animation| animation.weight_rest_active());
     let editable = rail && session.is_some_and(|session| !session.original) && !motion;
     let editing = rail && session.is_some_and(|session| session.tool != Tool::Bone);
+    tools.bind(&mut commands, session.filter(|_| rail).map(|session|
+        (session.host(), if editing { ViewportMode::Edit } else { ViewportMode::Select })), working);
     let finish = state.pose_handoff.is_none() && state.pose_return.as_ref().is_some_and(|entry|
         animation.as_deref().is_some_and(|animation| animation.can_return_to_pose(entry.bookmark.frame)));
     let exit = session.map(|s| Action::exit_for(s.dirty()));
     let vertex = session.and_then(|s| selected_vertex(&s.drafts[s.surface], s.original));
-    for (mut node, group, is_edit, host, part) in &mut roots {
+    for (mut node, group, is_edit, part) in &mut roots {
         let visible = match group.map(|entry| entry.0) {
             Some(Action::Open) => entry,
             Some(Action::OpenFromPose) => pose_entry,
@@ -231,7 +261,7 @@ pub(super) fn present(
                     if node.width != width { node.width = width; }
                     continue;
                 }
-                None => rail && host.is_none_or(|host| session.is_some_and(|session| session.host() == *host)),
+                None => rail,
             }
         };
         let display = if visible { Display::Flex } else { Display::None };
@@ -263,13 +293,7 @@ pub(super) fn present(
                 Action::Mesh(_) => session.is_some_and(|session| session.doc.surface_count() > 1),
                 _ => session.is_some(),
             };
-        if enabled == disabled {
-            if enabled {
-                commands.entity(entity).remove::<InteractionDisabled>();
-            } else {
-                commands.entity(entity).insert(InteractionDisabled);
-            }
-        }
+        set_enabled(&mut commands, entity, enabled, disabled);
         let selected = session.is_some_and(|session| match *action {
             Action::Mode(tool) => session.tool == tool,
             Action::Edit => editing,
@@ -410,6 +434,40 @@ fn session_label(label: Label, session: &Session, vertex: Option<VertexWeights>,
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn weights_borrow_and_release_the_existing_document_tools() {
+        use bevy::ecs::system::SystemState;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::scene::ScenePlugin)).init_asset::<Image>();
+        let world = app.world_mut();
+        let rail = world.spawn_scene(crate::viewport::modes::mode_tools(ViewportHost::Asset)).unwrap().id();
+        let buttons = [ViewportMode::Select, ViewportMode::Edit].map(|mode|
+            world.query::<(Entity, &ViewportTool)>().iter(world).find(|(_, tool)| tool.0 == mode).unwrap().0);
+        let mut state = SystemState::<(Commands, ViewportTools)>::new(world);
+        let mut bind = |world: &mut World, mode, busy| {
+            let (mut commands, mut tools) = state.get_mut(world).unwrap();
+            tools.bind(&mut commands, Some((ViewportHost::Asset, mode)), busy);
+            state.apply(world);
+        };
+        bind(world, ViewportMode::Select, false);
+        assert_eq!(world.query::<&Action>().iter(world).count(), 2);
+        assert_eq!(buttons.map(|e| *world.get::<Action>(e).unwrap()), [Action::Mode(Tool::Bone), Action::Edit]);
+        assert_eq!(buttons.map(|e| world.get::<EditorTooltipTarget>(e).unwrap().0),
+            [TooltipAction::WeightSelect, TooltipAction::WeightEdit]);
+        bind(world, ViewportMode::Edit, true);
+        assert_eq!(world.get::<ToolRail>(rail).unwrap().weights, Some(ViewportMode::Edit));
+        assert!(buttons.iter().all(|&e| world.get::<InteractionDisabled>(e).is_some()));
+        // 会话还在，文档已切换。旧的权重绑定和忙态都不能阻止对象工具。
+        world.entity_mut(rail).insert(ViewportHost::Scene);
+        bind(world, ViewportMode::Edit, true);
+        assert!(world.get::<ToolRail>(rail).unwrap().weights.is_none());
+        for entity in buttons {
+            assert!(world.get::<Action>(entity).is_none() && world.get::<InteractionDisabled>(entity).is_none());
+            let mode = world.get::<ViewportTool>(entity).unwrap().0;
+            assert_eq!(world.get::<EditorTooltipTarget>(entity).unwrap().0, TooltipAction::ViewportMode(mode));
+        }
+    }
 
     #[test]
     fn influences_follow_the_displayed_vertex_and_ignore_empty_slots_or_multiple_vertices() {

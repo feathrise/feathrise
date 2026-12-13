@@ -32,6 +32,13 @@ pub(super) enum PlacementViewportHit {
     },
 }
 
+fn selection_label(selection: &EditorGltfMeshSelection) -> String {
+    if selection.mesh_name.is_empty() && let Some(index) = selection.mesh_index {
+        return format!("网格 {index}");
+    }
+    selection.mesh_name.clone()
+}
+
 /// 同实例的多个网格和primitive在统一列表只占一项，保留最近精确网格身份。
 pub(super) fn append_placement_candidate(
     hit: PlacementViewportHit,
@@ -41,7 +48,7 @@ pub(super) fn append_placement_candidate(
 ) {
     let (id, detail) = match &hit {
         PlacementViewportHit::SceneMesh(selection) => {
-            (&selection.placement_id, selection.mesh_name.clone())
+            (&selection.placement_id, selection_label(selection))
         } // 真实Blender网格名称便于识别。
         PlacementViewportHit::Primitive {
             placement_id,
@@ -81,13 +88,18 @@ pub(super) fn active_placement_root(
     None // 异常深层级不会让单次点击无界遍历。
 }
 
+/// 真实 GLB 图元即使没设置名称也能命中。没有来源标记的辅助网格仍不能进入候选。
+pub(super) type ScenePrimitives<'w, 's> = Query<'w, 's,
+    (Option<&'static GltfMeshName>, &'static Mesh3d, &'static ChildOf, Option<&'static feathrise_scene::StaticMeshLodOriginal>),
+    Or<(With<GltfMeshName>, With<feathrise_editor_animation_model::types::EmbeddedPrimitive>)>>;
+
 /// 判断一个可绘制Mesh是否属于当前场景允许射线命中的显式摆放形态。
 pub(super) fn is_placement_mesh_candidate(
     entity: Entity, // MeshRayCast正在过滤的可绘制实体。
     scene_id: &SceneId, // 只允许当前草稿场景的活动根。
     parents: &Query<&ChildOf>,
     roots: &Query<&ScenePlacementInstance>,
-    scene_primitives: &Query<(&GltfMeshName, &Mesh3d, &ChildOf, Option<&feathrise_scene::StaticMeshLodOriginal>)>,
+    scene_primitives: &ScenePrimitives,
     direct_primitives: &Query<(), (With<ScenePlacementPrimitiveVisual>, With<Mesh3d>)>,
 ) -> bool {
     let Some(root) = active_placement_root(entity, scene_id, parents, roots) else {
@@ -97,7 +109,7 @@ pub(super) fn is_placement_mesh_candidate(
         return false; // 根在同一帧失效时失败关闭本次候选。
     };
     if instance.asset_target().is_scene0() {
-        scene_primitives.get(entity).is_ok() // 完整模型要求真实 GltfMeshName。
+        scene_primitives.contains(entity)
     } else {
         direct_primitives.contains(entity) // 内置和直接子网格走完整实例选择。
     }
@@ -110,7 +122,7 @@ fn scene_mesh_selection_from_hit(
     asset_server: &AssetServer, // Mesh子资产标签提供诊断mesh_index。
     named_nodes: &Query<(&Name, &ChildOf, Option<&feathrise_editor_animation_model::types::EmbeddedNodeIndex>)>,
     roots: &Query<&ScenePlacementInstance>,
-    scene_primitives: &Query<(&GltfMeshName, &Mesh3d, &ChildOf, Option<&feathrise_scene::StaticMeshLodOriginal>)>,
+    scene_primitives: &ScenePrimitives,
 ) -> Option<EditorGltfMeshSelection> {
     let (mesh_name, mesh, primitive_parent, original) = scene_primitives.get(entity).ok()?; // 非glTF Mesh不伪造对象引用。
     let mut current = primitive_parent.parent(); // primitive父级是携带显式Name的Blender对象节点。
@@ -154,13 +166,13 @@ fn scene_mesh_selection_from_hit(
     }
     reversed.reverse(); // 与浏览器Scene0 DFS发布的根到对象顺序一致。
     path_names_valid &= reached_scene_root; // 深度耗尽但未到根时明确无效。
+    let mesh_name = mesh_name.map_or("", |name| name.0.as_str());
     let mesh_name_chars = mesh_name
-        .0
         .chars()
         .take(MAX_SCENE_PLACEMENT_WATER_NAME_CHARS + 1)
         .count(); // GltfMeshName本身同样不能无界复制。
     let mesh_name = if mesh_name_chars <= MAX_SCENE_PLACEMENT_WATER_NAME_CHARS {
-        mesh_name.0.clone() // 合法显式名称进入稳定选择。
+        mesh_name.to_owned() // 合法显式名称进入稳定选择。
     } else {
         path_names_valid = false; // 超长网格名只保留空诊断值。
         String::new()
@@ -189,7 +201,7 @@ pub(super) fn placement_hit_from_entity(
     parents: &Query<&ChildOf>,
     named_nodes: &Query<(&Name, &ChildOf, Option<&feathrise_editor_animation_model::types::EmbeddedNodeIndex>)>,
     roots: &Query<&ScenePlacementInstance>,
-    scene_primitives: &Query<(&GltfMeshName, &Mesh3d, &ChildOf, Option<&feathrise_scene::StaticMeshLodOriginal>)>,
+    scene_primitives: &ScenePrimitives,
     direct_primitives: &Query<(), (With<ScenePlacementPrimitiveVisual>, With<Mesh3d>)>,
 ) -> Option<PlacementViewportHit> {
     let root = active_placement_root(entity, scene_id, parents, roots)?; // 点击后再次复核当前活动根身份。
@@ -246,7 +258,7 @@ pub(super) fn select_placement_hit(
             let Some(selection) = browser.selection.as_ref() else {
                 return; // 上方方法保证存在，防御后续重构中的提前清理。
             };
-            if !valid {
+            if !valid && browser.visual_node(selection).is_none() {
                 editor.status = format!(
                     "已从视口选中摆放“{}”，但命中网格缺少可持久稳定身份",
                     selection.placement_id,
@@ -257,7 +269,7 @@ pub(super) fn select_placement_hit(
                 "已从视口选中对象：{} / {} / {}",
                 selection.placement_id,
                 selection.node_path.join("/"),
-                selection.mesh_name,
+                selection_label(selection),
             );
         }
     }
@@ -374,7 +386,7 @@ mod tests {
             Query<&ChildOf>,
             Query<(&Name, &ChildOf, Option<&feathrise_editor_animation_model::types::EmbeddedNodeIndex>)>,
             Query<&ScenePlacementInstance>,
-            Query<(&GltfMeshName, &Mesh3d, &ChildOf, Option<&feathrise_scene::StaticMeshLodOriginal>)>,
+            ScenePrimitives,
             Query<(), (With<ScenePlacementPrimitiveVisual>, With<Mesh3d>)>,
         )> = SystemState::new(app.world_mut()); // 使用与生产函数相同的五组只读查询。
         let world = app.world(); // 资产资源和查询都只读同一完整世界快照。

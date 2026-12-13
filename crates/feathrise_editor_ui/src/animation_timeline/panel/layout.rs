@@ -45,8 +45,10 @@ fn button(host: Host, action: Action) -> impl Scene {
             Box::new(bsn! { ~{host} @icon(Icon::Pause, timeline::ACCENT) Node { display: Display::None } }),
         ],
         Some(kind) => vec![Box::new(icon(kind, timeline::TEXT))],
-        None if host == Host::Glb && action == Action::InsertKey => vec![
-            Box::new(icon(Icon::InsertKey, timeline::TEXT)), Box::new(label(host, Caption::Action(action)))],
+        None if host == Host::Animation && matches!(action, Action::InsertKey | Action::PlaybackMode) => {
+            let icon_kind = if action == Action::InsertKey { Icon::InsertKey } else { Icon::Loop };
+            vec![Box::new(icon(icon_kind, timeline::TEXT)), Box::new(label(host, Caption::Action(action)))]
+        }
         None => vec![Box::new(label(host, Caption::Action(action)))],
     };
     bsn! { ~{host} ~{Button(action)} @hint InteractionButton EditorNoButtonBackground
@@ -59,7 +61,7 @@ fn button_group(host: Host, actions: &[Action], show_time: bool) -> impl Scene {
     let mut children: Vec<Box<dyn Scene>> = actions.iter()
         .map(|&action| Box::new(button(host, action)) as Box<dyn Scene>).collect();
     if show_time {
-        let min_width = if host == Host::Glb { px(87) } else { Val::Auto };
+        let min_width = if host == Host::Animation { px(87) } else { Val::Auto };
         children.push(Box::new(bsn! { @label(host, Caption::Time) Node { min_width, padding: UiRect::horizontal(px(4)) } }));
     }
     bsn! {
@@ -76,7 +78,7 @@ fn tool_row() -> Node {
     }
 }
 
-/// GLB 把同一个播放栏嵌入标题行；场景和演出仍使用各自的原有标题布局。
+/// 动画工作台和演出都在标题内挂载唯一播放栏。
 pub fn playbar(host: Host) -> impl Scene {
     use Action::*;
     let cinematic = host == Host::Cinematic;
@@ -86,43 +88,26 @@ pub fn playbar(host: Host) -> impl Scene {
         (&[First, PreviousFrame, Play, NextFrame, Last], &[PlaybackMode, Fps, Speed])
     };
     let mut row = tool_row();
-    if host == Host::Glb {
-        row.width = Val::Auto;
-        row.max_width = percent(100);
-        row.column_gap = px(4);
-    }
-    if cinematic {
-        // 演出标题与常用操作同排折行，保留带分镜缩略图的首轨高度。
-        row.width = Val::Auto;
-        row.max_width = percent(100);
-    }
+    row.width = Val::Auto;
+    row.max_width = percent(100);
+    if !cinematic { row.column_gap = px(4); }
     bsn! { ~{host} ClipSection Playbar ~{row}
         Children [
-            @button_group(host, transport, host != Host::Scene)--
-            @button_group(host, options, host == Host::Scene)
+            @button_group(host, transport, true)--
+            @button_group(host, options, false)
         ] }
 }
 
 fn operations(host: Host) -> impl Scene {
     use Action::*;
-    let groups: Vec<Box<dyn Scene>> = if host == Host::Glb {
-        vec![
-            Box::new(bsn! {
-                Node { min_width: px(94), max_width: px(164), column_gap: px(4),
-                    align_items: AlignItems::Center, overflow: Overflow::clip_x() }
-                Children [@icon(Icon::Axis, timeline::MUTED)-- @label(host, Caption::ActiveChannel)]
-            }),
-            Box::new(button_group(host, &[PreviousPage, NextPage], false)),
-            Box::new(button_group(host, &[PreviousKey, NextKey, InsertKey, DeleteKeys, Copy, Paste], false)),
-            Box::new(bsn! { @button_group(host, &[Fit, ZoomOut, ZoomIn], false) Node { margin: UiRect::left(Val::Auto) } }),
-        ]
-    } else {
-        vec![Box::new(button_group(host, &[PreviousPage, NextPage, Fit, ZoomIn, ZoomOut], false)),
-            Box::new(button_group(host, &[Copy, Paste], false)),
-            Box::new(button_group(host, &[PreviousKey, NextKey, InsertKey, DeleteKeys], false))]
-    };
     bsn! { ~{host} ClipSection ~{tool_row()} Node { margin: UiRect::top(px(1)) }
-        Children [{groups}] }
+        Children [
+            Node { min_width: px(94), max_width: px(164), column_gap: px(4), align_items: AlignItems::Center, overflow: Overflow::clip_x() }
+            Children [@icon(Icon::Axis, timeline::MUTED)-- @label(host, Caption::ActiveChannel)]--
+            @button_group(host, &[PreviousPage, NextPage], false)--
+            @button_group(host, &[PreviousKey, NextKey, InsertKey, DeleteKeys, Copy, Paste], false)--
+            @button_group(host, &[Fit, ZoomOut, ZoomIn], false) Node { margin: UiRect::left(Val::Auto) }
+        ] }
 }
 
 fn ruler(host: Host) -> impl Scene {
@@ -138,7 +123,7 @@ fn ruler(host: Host) -> impl Scene {
 
 fn row_button(host: Host, slot: usize, disclosure: bool) -> impl Scene {
     let mut labels: Vec<Box<dyn Scene>> = vec![Box::new(label(host, Caption::Row(slot, disclosure)))];
-    if host == Host::Glb && !disclosure {
+    if host == Host::Animation && !disclosure {
         labels.push(Box::new(bsn! { @label(host, Caption::Current(slot)) Node { margin: UiRect::left(Val::Auto) } }));
     }
     bsn! { ~{host} ~{RowButton { slot, row: None, disclosure }}
@@ -173,10 +158,8 @@ fn grid(host: Host) -> impl Scene {
 pub fn panel(host: Host, header: impl Scene, tools: impl Scene, footer: impl Scene) -> impl Scene {
     let mut sections: Vec<Box<dyn Scene>> = if host == Host::Cinematic {
         vec![Box::new(bsn! { ~{tool_row()} Children [@header-- @playbar(host)-- @tools] })]
-    } else if host == Host::Glb {
-        vec![Box::new(header), Box::new(tools)]
     } else {
-        vec![Box::new(header), Box::new(playbar(host)), Box::new(tools)]
+        vec![Box::new(header), Box::new(tools)]
     };
     sections.push(Box::new(grid(host)));
     if host != Host::Cinematic { sections.push(Box::new(operations(host))); }

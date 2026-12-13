@@ -122,12 +122,6 @@ impl MountedFile {
         self.meshes.get(*self.by_node.get(&index)?)
     }
 
-    /// 场景视口跟随与行池高亮共用同一落点。普通源对象可编辑，骨骼上的网格只检查数据。
-    pub(super) fn viewport_node_row(&self, node: usize, compact: bool) -> Option<usize> {
-        let owner = self.index.node_row(node).filter(|&raw| self.index.is_scene_zero_row(raw))?;
-        if compact || self.index.get(owner)?.kind == Kind::Node { Some(owner) } else { self.index.scene_mesh_row(node) }
-    }
-
     pub(super) fn find_mesh(&self, path: &[String], name: &str) -> Option<&CachedGltfMesh> {
         self.meshes.get(*self.by_path.get(path)?.get(name)?)
     }
@@ -304,6 +298,31 @@ impl FileRow {
     }
     pub(crate) fn source_mesh(&self) -> Option<&CachedGltfMesh> { self.file.binding(self.raw) }
 
+    /// 骨骼可能根本没有网格。保留文件行身份，不能把它注册为可改写的场景摆放或水面。
+    pub(in crate::ui) fn source_joint(&self) -> Option<usize> {
+        let row = self.file.index.get(self.raw)?;
+        (self.instance.is_some() && row.kind == Kind::Joint && self.file.index.is_scene_zero_row(self.raw))
+            .then_some(row.index)
+    }
+
+    /// 点击编辑动画时才沿现成父索引冻结这一条路径，提交前由动画文档复核。
+    pub(in crate::ui) fn joint_animation_target(&self) -> Option<feathrise_editor_animation_model::request::SourceAnimationNode> {
+        let index = self.source_joint()?;
+        let tree = &self.file.index;
+        let mut path = Vec::new();
+        let mut cursor = Some(self.raw);
+        while let Some(raw) = cursor {
+            let row = tree.get(raw)?;
+            if matches!(row.kind, Kind::Node | Kind::Joint) {
+                path.push(tree.node_info(row.index)?.name.clone().unwrap_or_else(|| format!("节点 {}", row.index)));
+            }
+            cursor = tree.parent(raw);
+        }
+        path.reverse();
+        let mesh_index = tree.node_info(index)?.mesh.and_then(|mesh| u32::try_from(mesh).ok());
+        Some(feathrise_editor_animation_model::request::SourceAnimationNode { index, path, mesh_index })
+    }
+
     pub(super) fn author_node(&self) -> Option<usize> {
         let row = self.file.index.get(self.raw)?;
         (self.instance.is_some() && row.kind == Kind::Node && self.source_mesh()?.node_index == Some(row.index)).then_some(row.index)
@@ -315,6 +334,18 @@ impl FileRow {
 }
 
 impl super::EditorGltfBrowserState {
+    /// 未命名网格仍可在当前实例中高亮。只认已采用目录的节点和网格，不授权持久引用或写回。
+    pub(crate) fn visual_node(&self, mesh: &EditorGltfMeshSelection) -> Option<usize> {
+        if mesh.valid || mesh.orphaned_water_binding || mesh.mesh_index.is_none()
+            || !mesh.mesh_name.trim().is_empty() || self.duplicate_placement_ids.contains(&mesh.placement_id)
+            || self.picked_file.as_ref().is_some_and(|row| row.instance.as_ref() != Some(&mesh.placement_id) || !row.current(self))
+        { return None; }
+        let node = mesh.node_index?;
+        let current = self.mounted_file(self.placement_asset_paths.get(&mesh.placement_id)?)?.node_binding(node)?;
+        (current.mesh_index == mesh.mesh_index && current.mesh_name == mesh.mesh_name
+            && current.node_path == mesh.node_path).then_some(node)
+    }
+
     pub(in crate::ui) fn is_current_file_item(&self, path: &Path, item: Option<feathrise_editor_animation_model::data::ContentItem>) -> bool {
         self.picked_file.as_ref().is_some_and(|row|
             row.file.path.as_path() == path && row.content_item() == item && row.current(self))

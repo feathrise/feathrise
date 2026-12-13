@@ -456,10 +456,9 @@ mod tests {
                 path: request.host_path.clone(),
                 return_tab: PresetWorkspaceTab::Scene,
                 view: default(),
-                image: default(), snapping: default(), framed: false,
+                image: default(), framed: false,
                 target: AssetPreviewModelTarget::Scene0,
                 audio_position: 0.0,
-                restore_cursor: 0,
             }),
             ..default()
         };
@@ -644,8 +643,8 @@ mod tests {
         state.sessions.insert(model.clone(), model_session);
         let mut media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
             id: 1, path: "hero.glb".into(), return_tab: PresetWorkspaceTab::Scene,
-            view: default(), image: default(), snapping: default(), framed: false,
-            target: default(), audio_position: 0.0, restore_cursor: 0,
+            view: default(), image: default(), framed: false,
+            target: default(), audio_position: 0.0,
         }), central_active: true, ..default() };
         for index in 0..31 {
             let name = format!("conflict-{index:02}.glb");
@@ -655,8 +654,8 @@ mod tests {
             session.history.push(Edit::MeshGeometry { before: document.clone(), after: document, node: 0 });
             state.sessions.insert(root.join(&name), session);
             media.parked.push(ExpandedAssetPreview { id: index + 2, path: name,
-                return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
-                framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 });
+                return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+                framed: false, target: default(), audio_position: 0.0 });
         }
         let closed = root.join("conflict-00.glb");
         let original = state.sessions[&closed].identity.clone();

@@ -32,7 +32,7 @@ pub(crate) use scene_config::SceneConfigUnregistered;
 #[cfg(test)]
 pub(crate) use scene_config::{SceneConfigArrow, navigation as scene_config_navigation};
 #[cfg(test)]
-pub(crate) use right::scene_page; // 检查器回归使用真实树、属性和唯一预览宿主。
+pub(crate) use right::{inspector_scroll, scene_page}; // 检查器回归使用真实树、属性和唯一预览宿主。
 pub use state::*; // 插件初始化资源，邻接面板挂载上下文与帮助marker。
 pub(crate) use systems::*; // Input与Presentation阶段注册侧栏增量系统。 // 使用最终布局处理窗口与全屏不同滚动范围。
 

@@ -2,8 +2,8 @@
 
 use feathrise_editor_animation::test_support::{
     AnimationAction, AnimationButton,
-    AnimationNumericField, AnimationNumericInput, AnimationPanel, AnimationPoseToolbar,
-    install_ui, panel, pose_toolbar,
+    AnimationNumericField, AnimationNumericInput, AnimationPanel,
+    install_ui, panel,
 };
 use feathrise_editor_animation_model::{
     constants::CHANNEL_SLOTS,
@@ -129,9 +129,6 @@ fn fixture(source: &Source) -> App {
     app.world_mut()
         .run_system_once::<_, (), _>(panel.spawn())
         .unwrap();
-    app.world_mut()
-        .run_system_once::<_, (), _>(pose_toolbar.spawn())
-        .unwrap();
     app
 }
 
@@ -175,7 +172,7 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
         Display::None
     );
     app.update();
-    assert_eq!(count::<AnimationNumericInput>(&mut app), 5);
+    assert_eq!(count::<AnimationNumericInput>(&mut app), 7);
     let fields: Vec<_> = app
         .world_mut()
         .query_filtered::<Entity, With<AnimationNumericInput>>()
@@ -224,7 +221,7 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
                 }
             }
             assert_eq!(app.world().entities().len(), entity_count);
-            assert_eq!(count::<AnimationNumericInput>(&mut app), 5);
+            assert_eq!(count::<AnimationNumericInput>(&mut app), 7);
         }
     }
     assert_eq!(
@@ -247,6 +244,14 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
         .iter(app.world())
     {
         match marker.field {
+            AnimationNumericField::Range(range) => {
+                let view = app.world().resource::<AnimationEditorState>().view();
+                let time = match range {
+                    feathrise_editor_animation_model::assembly::ClipFrameField::Frame => view.position,
+                    feathrise_editor_animation_model::assembly::ClipFrameField::EndFrame => view.duration,
+                };
+                assert_eq!(value.0, NumericValue::F32((time * view.fps as f32).round()));
+            }
             AnimationNumericField::Frame => {
                 assert!((value.0.as_f32().unwrap() - 34.0).abs() < 0.001)
             }
@@ -268,9 +273,10 @@ fn animation_ui_read_only_disables_authoring_but_keeps_playback_and_key_navigati
     let world = app.world_mut();
     assert!(
         world
-            .query_filtered::<Entity, With<AnimationNumericInput>>()
+            .query::<(&AnimationNumericInput, Has<NumericInputDisabled>)>()
             .iter(world)
-            .all(|entity| world.get::<NumericInputDisabled>(entity).is_some())
+            .all(|(input, disabled)| disabled == (input.field != AnimationNumericField::Range(
+                feathrise_editor_animation_model::assembly::ClipFrameField::Frame)))
     );
     for (marker, disabled) in world
         .query::<(&AnimationButton, Has<bevy::ui::InteractionDisabled>)>()
@@ -284,7 +290,7 @@ fn animation_ui_read_only_disables_authoring_but_keeps_playback_and_key_navigati
     }
     let mut found = 0;
     for (owner, button, disabled) in world.query::<(&Host, &common::Button, Has<bevy::ui::InteractionDisabled>)>().iter(world) {
-        if *owner == Host::Glb && matches!(button.0, Action::Play | Action::NextKey | Action::InsertKey | Action::DeleteKeys) {
+        if *owner == Host::Animation && matches!(button.0, Action::Play | Action::NextKey | Action::InsertKey | Action::DeleteKeys) {
             assert_eq!(disabled, matches!(button.0, Action::InsertKey | Action::DeleteKeys),
                 "只读来源应保留浏览并禁用写按钮 {:?}", button.0);
             found += 1;
@@ -403,7 +409,7 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
             app.world_mut().resource_mut::<AnimationHost>().tab = PresetWorkspaceTab::AssetPreview;
             app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
                 id: 1, path: "动作.glb".into(), return_tab: PresetWorkspaceTab::Scene, target: AssetPreviewModelTarget::Scene0,
-                view: default(), image: default(), snapping: default(), framed: false, audio_position: 0., restore_cursor: 0,
+                view: default(), image: default(), framed: false, audio_position: 0.,
             });
         }
         install_ui(&mut app);
@@ -542,13 +548,8 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
                 world.get::<ComputedNode>(canvas).unwrap().size().y >= 169.0,
                 "动画表挤掉了实际预览画布"
             );
-            let toolbar = world.query_filtered::<Entity, With<AnimationPoseToolbar>>().single(world).unwrap();
-            assert_eq!(world.get::<Node>(toolbar).unwrap().display, Display::Flex);
-            let center = |entity| world.get::<UiGlobalTransform>(entity).unwrap().affine().translation;
-            let canvas_min = center(canvas) - world.get::<ComputedNode>(canvas).unwrap().size() * 0.5;
-            let toolbar_min = center(toolbar) - world.get::<ComputedNode>(toolbar).unwrap().size() * 0.5;
-            assert!((toolbar_min - canvas_min).abs_diff_eq(Vec2::splat(9.), 1.0), "移动/旋转入口必须固定在画布左上角");
-            assert!(world.get::<ComputedNode>(toolbar).unwrap().size().y >= 54.0);
+            assert_eq!(world.query::<&feathrise_editor_ui::viewport_tools::ToolRail>().iter(world).count(), 0,
+                "侧栏文件预览禁止生成第二套姿势工具");
             let bottom = |entity| {
                 world
                     .get::<UiGlobalTransform>(entity)

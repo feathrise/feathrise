@@ -108,19 +108,15 @@ impl AnimationDocument {
             return Err("文件不是可写 GLB 或外部资源未完整冻结，仅可查看".into());
         }
         let clip = self.clips.get(position).ok_or("动画片段已改变")?;
-        let mut retained = if let Some(index) = self.disk_clip_index(clip.source_index) {
+        let retained = if let Some(index) = self.disk_clip_index(clip.source_index) {
             let animation = array(&self.source.json, "animations").get(index).ok_or("原动画片段不存在")?;
             Some(Arc::new(RetainedClip { original: self.source.original_clips[index].clone(), animation: animation.clone() }))
         } else {
             self.retained_clips.get(&clip.source_index).cloned()
         };
-        if let Some(duration) = self.scene_durations.get(&clip.source_index)
-            && let Some(original) = &mut retained
-        {
-            super::clip_timing::write_scene_duration(&mut Arc::make_mut(original).animation, duration.as_ref());
-        }
         Ok(ClipSnapshot {
             clip: Arc::new(clip.clone()),
+            duration: self.clip_durations.get(&clip.source_index).cloned(),
             retained,
             preserved_channels: self.preserved_channel_counts.get(clip.source_index).copied().unwrap_or(0),
         })
@@ -159,6 +155,9 @@ impl AnimationDocument {
         }
         if let Some(snapshot) = snapshot {
             self.preserved_channel_counts[id] = snapshot.preserved_channels;
+            if let Some(duration) = &snapshot.duration {
+                self.clip_durations.insert(id, duration.clone());
+            }
             if let Some(source) = &snapshot.retained {
                 self.retained_clips.insert(id, source.clone());
             }
@@ -173,6 +172,7 @@ impl AnimationDocument {
             return Err("动画片段已改变，请重新选择".into());
         }
         self.retained_clips.remove(&id);
+        self.clip_durations.remove(&id);
         self.removed_clips.insert(id);
         self.clips.remove(position);
         Ok(())

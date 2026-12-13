@@ -76,9 +76,12 @@ fn transport(world: &mut World, playbar: Entity) -> Result<Vec<String>, String> 
 
 fn operation_gaps(world: &mut World, panel: Entity) -> Result<Vec<f32>, String> {
     use Action::*;
-    let buttons = [PreviousPage, NextPage, Fit, ZoomIn, ZoomOut, Copy, Paste, PreviousKey, NextKey, InsertKey, DeleteKeys];
+    let state = world.get::<ui::panel::PanelState>(panel).ok_or("缺少时间轴文档投影")?;
+    // 只读片段没有写入按钮。保留相同分组和锚定右端的视区操作。
+    let buttons: Vec<_> = [PreviousPage, NextPage, PreviousKey, NextKey, InsertKey, DeleteKeys, Copy, Paste, Fit, ZoomOut, ZoomIn]
+        .into_iter().filter(|action| state.controls.iter().any(|(id, _)| id == action)).collect();
     let frame = rect(world, panel).ok_or("时间轴面板尚未排版")?;
-    let bounds = buttons.into_iter().map(|action| button(world, panel, action).map(|(_, rect)| rect)
+    let bounds = buttons.iter().copied().map(|action| button(world, panel, action).map(|(_, rect)| rect)
         .ok_or_else(|| format!("面板缺少可见操作按钮 {action:?}"))).collect::<Result<Vec<_>, _>>()?;
     if bounds.iter().any(|&button| button.intersect(frame).size().distance(button.size()) >= 1.0) {
         return Err("时间轴面板边框裁切了底部操作按钮".into());
@@ -86,17 +89,21 @@ fn operation_gaps(world: &mut World, panel: Entity) -> Result<Vec<f32>, String> 
     bounds.windows(2).enumerate().map(|(i, pair)| {
         let [a, b] = [pair[0], pair[1]];
         let gap = b.min.x - a.max.x;
-        let expected = if i == 4 || i == 6 { 9.0 } else { 4.0 };
-        if !near(a.center().y, b.center().y) || !near(gap, expected) {
-            return Err(format!("场景操作按钮组排版不符，按钮 {:?} 后的实际间距为 {gap}", buttons[i]));
+        let spaced = match buttons[i + 1] {
+            PreviousKey => near(gap, 9.0),
+            Fit => gap >= 8.0,
+            _ => near(gap, 4.0),
+        };
+        if !near(a.center().y, b.center().y) || !spaced {
+            return Err(format!("动画操作按钮组排版不符，按钮 {:?} 后的实际间距为 {gap}", buttons[i]));
         }
         Ok(gap)
     }).collect()
 }
 
-pub(super) fn measure(world: &mut World, host: Host) -> Result<Option<Value>, String> {
+pub(super) fn measure(world: &mut World) -> Result<Option<Value>, String> {
     let panel = world.query_filtered::<(Entity, &Host), With<ui::TimelineViewRoot>>().iter(world)
-        .find_map(|(id, owner)| (*owner == host && rect(world, id).is_some() && has_ancestor::<ui::Dock>(world, id)).then_some(id));
+        .find_map(|(id, owner)| (*owner == Host::Animation && rect(world, id).is_some() && has_ancestor::<ui::Dock>(world, id)).then_some(id));
     let Some(panel) = panel else { return Ok(None); };
     let (Some(ruler), Some(scroller), Some(playbar)) = (
         descendant::<ui::Ruler>(world, panel), descendant::<ui::Channels>(world, panel), descendant::<Playbar>(world, panel),
@@ -136,7 +143,7 @@ pub(super) fn measure(world: &mut World, host: Host) -> Result<Option<Value>, St
     }
     let caption = child(world, row, |id| world.get::<ui::ChannelCaption>(id).is_some())
         .and_then(|id| rect(world, id)).ok_or("通道名称列尚未排版")?;
-    let gaps = if host == Host::Scene { operation_gaps(world, panel)? } else { Vec::new() };
+    let gaps = operation_gaps(world, panel)?;
     Ok(Some(json!({"row_height":row_height,"ruler_height":ruler_height,"caption_width":caption.width(),
         "panel_border":border,"ruler_ticks_x":ruler_ticks,"track_ticks_x":row_ticks,
         "playhead_x":ruler_cursor.center().x,"playhead_width":ruler_cursor.width(),"transport_icons":transport(world, playbar)?,
@@ -146,7 +153,7 @@ pub(super) fn measure(world: &mut World, host: Host) -> Result<Option<Value>, St
 pub(super) fn material_key(world: &mut World, caption: Entity, time: f32) -> Option<Entity> {
     let slot = world.get::<RowButton>(caption)?.slot;
     world.query::<(Entity, &Host, &Marker)>().iter(world).find_map(|(id, host, marker)| {
-        (*host == Host::Scene && marker.row == slot && marker.time == Some(time) && rect(world, id).is_some()).then_some(id)
+        (*host == Host::Animation && marker.row == slot && marker.time == Some(time) && rect(world, id).is_some()).then_some(id)
     })
 }
 

@@ -23,7 +23,7 @@ use crate::{
     viewport::{multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
 };
 
-pub(super) use controls::{entry, workbench};
+pub(super) use controls::entry;
 pub(in crate::ui) use name::{ClipNameHeading, clip_name_row};
 const FPS: u32 = 30;
 
@@ -35,15 +35,16 @@ pub(super) fn selected_clip_name<'a>(browser: &EditorGltfBrowserState, draft: &'
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SceneMotionButton {
-    Open, CopyId, Close, Add, ResetPose, ToggleAutoPlay,
+    Open, CopyId, ToggleAutoPlay,
+    #[cfg(feature = "validation")] Close,
     #[cfg(feature = "validation")] First, #[cfg(feature = "validation")] TogglePlay,
     #[cfg(feature = "validation")] CyclePlayback, #[cfg(feature = "validation")] InsertKey,
     #[cfg(feature = "validation")] Fit, #[cfg(feature = "validation")] SelectPosition,
     #[cfg(feature = "validation")] SelectRotation, #[cfg(feature = "validation")] SelectScale,
 }
 
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SceneMotionField { Frame, EndFrame }
+#[cfg(feature = "validation")]
+pub use feathrise_editor_animation_model::assembly::ClipFrameField as SceneMotionField;
 
 /// 主场景树双击冻结的片段，交给当前场景原有工作台统一核对和打开。
 #[derive(Message)]
@@ -74,8 +75,8 @@ impl Channel {
             Self::Position => "translation",
             Self::Rotation => "rotation",
             Self::Scale => "scale",
-            Self::MaterialColor => "材质颜色",
-            Self::MaterialRoughness => "材质粗糙度",
+            Self::MaterialColor => "baseColorFactor",
+            Self::MaterialRoughness => "roughnessFactor",
         }
     }
 
@@ -163,9 +164,19 @@ struct PoseDraft {
     rotation: Option<[f32; 3]>,
     scale: Option<[f32; 3]>,
     material: SceneMotionMaterialSample,
+    // 只有实际调整才请求自动插帧。切换开关不会直接提交原有草稿。
+    auto_insert: bool,
 }
 
 impl PoseDraft {
+    fn is_empty(&self) -> bool {
+        self.position.is_none() && self.rotation.is_none() && self.scale.is_none() && self.material.is_empty()
+    }
+
+    fn values(&self) -> [Option<[f32; 3]>; Channel::COUNT] {
+        [self.position, self.rotation, self.scale, self.material.color, self.material.roughness.map(|value| [value, 0.0, 0.0])]
+    }
+
     fn clear_keyed_value(&mut self, channel: Channel, value: [f32; 3]) {
         let same = |draft: &mut [f32; 3]| *draft == value;
         match channel {
@@ -201,6 +212,7 @@ pub(crate) struct Workbench {
     seconds: f64,
     elapsed: f64,
     playing: bool,
+    editing: bool,
     pose: Option<preview::PreviewPose>,
     // 两个索引交替使用，在选择与热重载换根时只还原已接管的场景对象。
     previews: HashMap<Entity, preview::PreviewPose>,
@@ -208,6 +220,7 @@ pub(crate) struct Workbench {
     sampled: Option<SceneAnimationFramePose>,
     draft: PoseDraft,
     keying_tracks: KeyingTracks,
+    last_channel: Option<Channel>,
     keys: keys::Selection,
     selection_revision: Option<u64>,
     clipboard: Option<keys::Clipboard>,
@@ -225,7 +238,7 @@ impl Workbench {
     }
 
     pub(crate) fn can_pose(&self, scene: &SceneId, id: &str) -> bool {
-        self.owns(scene, id) && self.sampled.is_some() && !self.playing
+        self.editing && self.owns(scene, id) && self.sampled.is_some() && !self.playing
     }
 
     pub(crate) fn frame_time(&self) -> f64 { self.seconds }
@@ -236,6 +249,19 @@ impl Workbench {
         let tracks = &mut self.keying_tracks.0;
         if !additive { *tracks = [false; Channel::COUNT]; }
         tracks[channel.index()] = !tracks[channel.index()];
+        if tracks[channel.index()] { self.last_channel = Some(channel); }
+    }
+
+    // 多选仍由通道集合控制，底栏的一个数值框只面向最后点选的有效通道。
+    fn active_channel(&self, record: &ScenePlacementRecord) -> Option<Channel> {
+        self.last_channel.into_iter().chain(Channel::ALL)
+            .find(|&channel| self.keys_channel(channel) && channel.supported_by(record))
+    }
+
+    fn selected_key_time(&self, record: &ScenePlacementRecord) -> Option<f32> {
+        if self.keys.len() != 1 { return None; }
+        let &[(row, start, end)] = self.keys.get(&record.id)?.0.as_slice() else { return None; };
+        (start == end && row == self.active_channel(record)?.index()).then_some(start)
     }
 
     fn has_keying_tracks(&self, record: &ScenePlacementRecord) -> bool {
@@ -260,18 +286,21 @@ impl Workbench {
     pub(crate) fn set_position(&mut self, scene: &SceneId, id: &str, value: [f32; 3]) -> bool {
         if !self.can_pose(scene, id) || !Vec3::from_array(value).is_finite() { return false; }
         self.draft.position = self.sampled.filter(|pose| pose.translation != value).map(|_| value);
+        self.draft.auto_insert = true;
         true
     }
 
     pub(crate) fn set_rotation(&mut self, scene: &SceneId, id: &str, value: [f32; 3]) -> bool {
         if !self.can_pose(scene, id) || !Vec3::from_array(value).is_finite() { return false; }
         self.draft.rotation = self.sampled.filter(|pose| pose.rotation_degrees != value).map(|_| value);
+        self.draft.auto_insert = true;
         true
     }
 
     pub(crate) fn set_scale(&mut self, scene: &SceneId, id: &str, value: [f32; 3]) -> bool {
         if !self.can_pose(scene, id) || value.into_iter().any(|axis| !(0.001..=1_000.0).contains(&axis)) { return false; }
         self.draft.scale = self.sampled.filter(|pose| pose.scale != value).map(|_| value);
+        self.draft.auto_insert = true;
         true
     }
 
@@ -279,6 +308,7 @@ impl Workbench {
         if !self.can_pose(scene, id) || value.into_iter().any(|axis| !(0.0..=1.0).contains(&axis)) { return false; }
         let Some(sampled) = self.sampled.and_then(SceneAnimationFramePose::color) else { return false; };
         self.draft.material.color = (sampled != value).then_some(value);
+        self.draft.auto_insert = true;
         true
     }
 
@@ -286,6 +316,7 @@ impl Workbench {
         if !self.can_pose(scene, id) || !(0.0..=1.0).contains(&value) { return false; }
         let Some(sampled) = self.sampled.and_then(SceneAnimationFramePose::roughness) else { return false; };
         self.draft.material.roughness = (sampled != value).then_some(value);
+        self.draft.auto_insert = true;
         true
     }
 
@@ -324,6 +355,7 @@ impl Workbench {
         self.close();
         self.scene = Some(scene.clone());
         self.clip_id = clip_id.map(str::to_owned);
+        self.editing = true;
     }
 
     fn close(&mut self) {
@@ -336,6 +368,7 @@ impl Workbench {
         self.keys = Default::default();
         self.selection_revision = None;
         self.keying_tracks = KeyingTracks::default();
+        self.last_channel = None;
         // 关窗后由预览归还实际渲染根，以免覆盖新一代摆放。
     }
 }
@@ -419,10 +452,10 @@ pub(crate) fn install(app: &mut App) {
     }
     app.init_resource::<Workbench>()
         .init_resource::<tree::SceneTimeline>()
-        .init_resource::<feathrise_editor_core::animation_timeline::DockLayout>()
+        .init_resource::<feathrise_editor_animation_model::assembly::SceneTimelineHost>()
         .init_resource::<bevy::clipboard::Clipboard>()
-        .add_systems(PostUpdate, tree::publish_dock_target.after(bevy::ui::UiSystems::PostLayout))
         .add_systems(Update, (keys::finish, tree::build, controls::project).chain()
+            .before(feathrise_editor_animation_model::assembly::AnimationSystems::ProjectTimeline)
             .in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Prepare)
             .in_set(SceneEditorSystemSet::Input))
         .add_systems(Update, tree::select

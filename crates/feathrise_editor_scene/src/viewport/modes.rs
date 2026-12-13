@@ -15,6 +15,8 @@ pub(crate) use mesh_edit_ui::validation_mesh_button;
 pub(crate) use ui::ControlsRoot as ViewportControlsRoot; // 手柄按本帧真实控件矩形阻止初次按下穿透。
 pub(crate) use ui::{GlobalModeToolbar as ViewportModeMenuRoot, ModeToolsRoot as ViewportModeToolsRoot};
 pub(crate) use ui::global_mode_toolbar;
+#[cfg(test)]
+pub(crate) use ui::mode_tools;
 pub(crate) use ui::controls_visible;
 #[cfg(any(test, feature = "validation"))]
 pub(crate) fn validation_press_select(world: &mut World) -> Result<Entity, String> {
@@ -231,7 +233,10 @@ pub fn install(app: &mut App) {
                 .after(SceneEditorSystemSet::Input)
                 .before(SceneEditorSystemSet::Tasks),
         ) // 输入模式切换与工具门先于预览任务、命中和任何绘制。
-        .add_systems(Update, (ui::style, mesh_edit_ui::style).in_set(SceneEditorSystemSet::Presentation)); // 最终模式回显为持续铜金高亮。
+        .add_systems(Update, (ui::style
+            .after(feathrise_editor_animation_model::assembly::AnimationSystems::Presentation)
+            .after(crate::ui::asset_preview::weights::panel::WeightToolBinding), mesh_edit_ui::style)
+            .in_set(SceneEditorSystemSet::Presentation)); // 最终模式回显为持续铜金高亮。
 }
 
 #[cfg(test)]

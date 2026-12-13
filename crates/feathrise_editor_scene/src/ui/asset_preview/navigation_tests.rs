@@ -348,7 +348,7 @@ fn asset_center_navigation_works_with_hidden_sidebar_and_pinned_source() {
         expanded: Some(super::super::types::ExpandedAssetPreview {
             id: 1,
             path, return_tab: crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene,
-            view: default(), image: default(), snapping: default(), framed: true, target: default(), restore_cursor: 0, audio_position: 0.0,
+            view: default(), image: default(), framed: true, target: default(), audio_position: 0.0,
         }), ..default()
     });
     test.app.init_resource::<crate::resources::SceneEditorLayoutState>();
@@ -381,7 +381,7 @@ fn asset_center_model_drag_keeps_scene_camera_unchanged() {
         expanded: Some(super::super::types::ExpandedAssetPreview {
             id: 1,
             path, return_tab: crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene,
-            view: default(), image: default(), snapping: default(), framed: true, target: default(), restore_cursor: 0, audio_position: 0.0,
+            view: default(), image: default(), framed: true, target: default(), audio_position: 0.0,
         }), ..default()
     });
     test.app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Scene;

@@ -9,7 +9,7 @@ use feathrise_editor_animation_model::{
     resources::{AnimationEditorState, BindingState},
 };
 
-use super::{components::{ViewportCamera, ViewportCanvas, ViewportHost}, placement_move::MoveCamera, shading};
+use super::{components::{DocumentCanvas, ViewportCamera, ViewportCanvas, ViewportHost}, placement_move::MoveCamera, shading};
 use crate::{
     authoring::TerrainExternalChangeState,
     components::SceneEditorOrientationAxisRoot,
@@ -23,14 +23,38 @@ use crate::{
     },
 };
 
-/// 两个视口共用实际画布和相机取样；来源身份由调用方核对，拖动期间可继续读取画布外光标。
+/// 内容层换挂和标签切换可能不在同一系统。只有二者相符，工作台才接受该文档的工具。
+#[derive(SystemParam)]
+pub(crate) struct ActiveDocument<'w, 's> {
+    canvas: Query<'w, 's, &'static ViewportCanvas, With<DocumentCanvas>>,
+    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+}
+
+impl ActiveDocument<'_, '_> {
+    pub(crate) fn host(&self) -> Option<ViewportHost> {
+        let host = self.canvas.single().ok()?.0;
+        let tab = match host {
+            ViewportHost::Scene => PresetWorkspaceTab::Scene,
+            ViewportHost::Asset => PresetWorkspaceTab::AssetPreview,
+        };
+        self.workspace.as_ref().is_none_or(|workspace| workspace.active_tab == tab).then_some(host)
+    }
+}
+
+pub(crate) fn scene_document(document: ActiveDocument) -> bool {
+    document.host() == Some(ViewportHost::Scene)
+}
+
+/// 共用实际画布和相机取样；来源身份由调用方核对，拖动期间可继续读取画布外光标。
 #[derive(SystemParam)]
 pub(crate) struct ViewportPointer<'w, 's> {
     scene: Option<Res<'w, SceneEditorViewportState>>,
     asset: Option<Res<'w, AssetPreviewState>>,
+    document: ActiveDocument<'w, 's>,
     canvases: Query<'w, 's, (&'static ViewportCanvas, &'static ComputedNode, &'static RelativeCursorPosition, &'static UiInteraction)>,
     cameras: Query<'w, 's, (&'static ViewportCamera, &'static Projection, &'static GlobalTransform, &'static Transform)>,
-    axes: Query<'w, 's, (&'static ViewportHost, &'static Node, &'static RelativeCursorPosition), With<SceneEditorOrientationAxisRoot>>,
+    controls: Query<'w, 's, (&'static ViewportHost, &'static Node, &'static RelativeCursorPosition),
+        Or<(With<SceneEditorOrientationAxisRoot>, With<feathrise_editor_ui::viewport_tools::ToolRail>)>>,
     shading: shading::Pointer<'w, 's>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
 }
@@ -46,6 +70,19 @@ pub(crate) struct ViewportPointerFrame {
 }
 
 impl ViewportPointer<'_, '_> {
+    /// 编辑手势和高亮跟随唯一文档画布，不能用同屏的文件预览推断当前对象。
+    pub(crate) fn document_host(&self) -> Option<ViewportHost> {
+        self.document.host()
+    }
+
+    /// 对象手柄和网格编辑共用文档画布，浮层只阻挡起手，捕获后仍可读到画布外光标。
+    pub(crate) fn document_input(&self, host: ViewportHost) -> Option<ViewportPointerFrame> {
+        if self.document_host()? != host { return None; }
+        let mut frame = self.current_frame(host)?;
+        frame.hovered &= !self.over_controls(host);
+        Some(frame)
+    }
+
     pub(crate) fn frame(&self, host: ViewportHost) -> Option<ViewportPointerFrame> {
         self.sample(host, false)
     }
@@ -82,9 +119,12 @@ impl ViewportPointer<'_, '_> {
 
     /// 浮层和焦点只阻止开始手势，已捕获的拖动仍使用 frame 继续追踪。
     pub(crate) fn accepts(&self, host: ViewportHost) -> bool {
-        self.focused()
-            && !self.shading.cursor_over_host(host)
-            && !self.axes.iter().any(|(owner, node, cursor)| *owner == host
+        self.focused() && !self.over_controls(host)
+    }
+
+    fn over_controls(&self, host: ViewportHost) -> bool {
+        self.shading.cursor_over_host(host)
+            || self.controls.iter().any(|(owner, node, cursor)| *owner == host
                 && node.display != Display::None && cursor.cursor_over())
     }
 
@@ -134,20 +174,9 @@ fn node_frame(node: &AssetPreviewSceneNode, transform: &GlobalTransform, fallbac
         let point = transform.translation();
         return point.is_finite().then_some((point, fallback_half / 3.0));
     };
-    let local_center = (bounds.minimum + bounds.maximum) * 0.5;
-    let local_half = (bounds.maximum - bounds.minimum).abs() * 0.5;
-    let mut minimum = Vec3::splat(f32::INFINITY);
-    let mut maximum = Vec3::splat(f32::NEG_INFINITY);
-    for x in [-1.0, 1.0] {
-        for y in [-1.0, 1.0] {
-            for z in [-1.0, 1.0] {
-                let point = transform.affine().transform_point3(local_center + local_half * Vec3::new(x, y, z));
-                minimum = minimum.min(point);
-                maximum = maximum.max(point);
-            }
-        }
-    }
-    (minimum.is_finite() && maximum.is_finite()).then_some(((minimum + maximum) * 0.5, (maximum - minimum) * 0.5))
+    let aabb = bevy::camera::primitives::Aabb::from_min_max(bounds.minimum, bounds.maximum);
+    let frame = super::placement_selection::transformed_placement_bounds(transform, &aabb).frame();
+    (frame.center.is_finite() && frame.size.is_finite()).then_some((frame.center, frame.size * 0.5))
 }
 
 impl Views<'_, '_> {
@@ -255,22 +284,14 @@ impl Views<'_, '_> {
         }
     }
 
-    pub(crate) fn snapping(&self, host: ViewportHost) -> EditorSnapSettings {
-        match host {
-            ViewportHost::Scene => self.settings.as_ref().map(|settings| settings.editor_snapping).unwrap_or_default(),
-            ViewportHost::Asset => self.navigation.as_ref().map(|navigation| navigation.snapping).unwrap_or_default(),
-        }.sanitized()
+    pub(crate) fn snapping(&self) -> EditorSnapSettings {
+        EditorSettings::snapping(self.settings.as_deref())
     }
 
-    pub(crate) fn set_snapping(&mut self, host: ViewportHost, snap: EditorSnapSettings) {
+    pub(crate) fn set_snapping(&mut self, snap: EditorSnapSettings) {
         let snap = snap.sanitized();
-        match host {
-            ViewportHost::Scene => if let Some(settings) = self.settings.as_mut() {
-                if settings.editor_snapping != snap { settings.editor_snapping = snap; }
-            },
-            ViewportHost::Asset => if let Some(navigation) = self.navigation.as_mut() {
-                if navigation.snapping != snap { navigation.snapping = snap; }
-            },
+        if let Some(settings) = self.settings.as_mut() && settings.editor_snapping != snap {
+            settings.editor_snapping = snap;
         }
     }
 
@@ -413,6 +434,7 @@ mod tests {
     struct PointerResult {
         scene: Option<(Vec2, Vec3)>,
         asset: Option<(Vec2, Vec3)>,
+        document: [Option<bool>; 2],
         scene_ray: bool,
         asset_ray: bool,
     }
@@ -421,6 +443,8 @@ mod tests {
         let frame = |host| pointer.frame(host).map(|frame| (frame.camera.size, frame.transform.translation()));
         result.scene = frame(ViewportHost::Scene);
         result.asset = frame(ViewportHost::Asset);
+        result.document = [ViewportHost::Scene, ViewportHost::Asset]
+            .map(|host| pointer.document_input(host).map(|frame| frame.hovered));
         result.scene_ray = pointer.ray(ViewportHost::Scene).is_some();
         result.asset_ray = pointer.ray(ViewportHost::Asset).is_some();
     }
@@ -442,23 +466,32 @@ mod tests {
             .init_resource::<PointerResult>().add_systems(Update, capture_pointer);
         let window = app.world_mut().spawn((Window::default(), PrimaryWindow)).id();
         for (host, size) in [(ViewportHost::Scene, 600.0), (ViewportHost::Asset, 300.0)] {
-            app.world_mut().spawn((ViewportCanvas(host),
+            let mut canvas = app.world_mut().spawn((ViewportCanvas(host),
                 ComputedNode { size: Vec2::splat(size), inverse_scale_factor: 1.0, ..default() },
                 RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) },
                 UiInteraction::Hovered));
+            if host == ViewportHost::Scene { canvas.insert(DocumentCanvas); }
         }
         app.update();
         let result = app.world().resource::<PointerResult>();
         assert_eq!(result.scene, Some((Vec2::splat(600.0), Vec3::Z * 6.0)));
         assert_eq!(result.asset, Some((Vec2::splat(300.0), Vec3::Z * 3.0)));
         assert!(result.scene_ray && result.asset_ray);
+        assert_eq!(result.document, [Some(true), None]); // 文件侧栏可以导航，不可接管文档手势。
 
         let axis = app.world_mut().spawn((SceneEditorOrientationAxisRoot, ViewportHost::Scene,
             Node::default(), RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) })).id();
         app.update();
         let result = app.world().resource::<PointerResult>();
         assert!(!result.scene_ray && result.asset_ray); // 场景浮层不能阻止资产画布。
+        assert_eq!(result.document, [Some(false), None]); // 浮层上保留已捕获的帧，禁止新起手。
         app.world_mut().despawn(axis);
+        let rail = app.world_mut().spawn((feathrise_editor_ui::viewport_tools::ToolRail::default(), ViewportHost::Asset,
+            Node::default(), RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) })).id();
+        app.update();
+        let result = app.world().resource::<PointerResult>();
+        assert!(result.scene_ray && !result.asset_ray); // 蒙皮、姿势和对象竖栏共享一次鼠标门。
+        app.world_mut().despawn(rail);
         app.world_mut().resource_mut::<AssetPreviewState>().camera = Some(scene_camera);
         app.update();
         assert!(app.world().resource::<PointerResult>().asset.is_none()); // 不能使用另一宿主的相机。

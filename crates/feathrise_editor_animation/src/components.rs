@@ -1,4 +1,4 @@
-//! GLB 专属片段、姿势及数值控件，用会话修订核对实际编辑目标。
+//! 动画面板唯一的片段、姿势及数值控件，用会话修订核对实际编辑目标。
 
 use bevy::prelude::*;
 
@@ -8,11 +8,7 @@ pub(super) use feathrise_editor_animation_model::constants::CHANNEL_SLOTS;
 #[derive(Component, Clone, Copy, Default)]
 pub struct AnimationPanel;
 
-#[derive(Component, Clone, Copy, Default)]
-pub(super) struct AnimationTimelineClose;
-
-#[derive(Component, Clone, Copy, Default)]
-pub struct AnimationPoseToolbar;
+pub(super) use feathrise_editor_animation_model::assembly::AnimationTimelineClose;
 
 #[derive(Component, Clone, Copy, Default)]
 pub(super) enum AnimationWriteControls {
@@ -26,6 +22,9 @@ pub(super) enum AnimationWriteControls {
 /// 动作来源的切换和模型绑定仍由当前原文件预览提供。
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct AnimationDirectSourceControls;
+
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct ClipNavigation;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AnimationAction {
@@ -63,6 +62,16 @@ pub enum AnimationAction {
 }
 
 impl AnimationAction {
+    /// 文件和场景按各自的片段目录导航，按钮可用性和实际执行共用边界判断。
+    pub(super) fn adjacent_clip(self, index: usize, count: usize) -> Option<usize> {
+        if index >= count { return None; }
+        match self {
+            Self::PreviousClip => index.checked_sub(1),
+            Self::NextClip => (index + 1 < count).then_some(index + 1),
+            _ => None,
+        }
+    }
+
     pub(super) fn pose_tool(self) -> Option<super::types::PoseTool> {
         use super::types::PoseTool;
         Some(match self {
@@ -96,6 +105,7 @@ pub(super) enum AnimationLabel {
     ClipSummary,
     Status,
     Bone,
+    Axis(usize),
     Model,
     MorphTarget,
     Hint,
@@ -108,8 +118,17 @@ pub(super) enum AnimationLabel {
 pub enum AnimationNumericField {
     #[default]
     Frame,
+    Range(feathrise_editor_animation_model::assembly::ClipFrameField),
     Value(usize),
     MorphWeight,
+}
+
+impl AnimationNumericField {
+    /// 当前帧和结束帧属于片段，暂停播放后的最后一次时钟更新不能使输入失效。
+    /// 键时间与分量还依赖所选轨道、键和播放头，必须按更细的身份核对。
+    pub(super) fn scene_binding(self, scene: &feathrise_editor_animation_model::assembly::SceneTimelineHost) -> u64 {
+        if matches!(self, Self::Range(_)) { scene.button_binding() } else { scene.view.binding }
+    }
 }
 
 #[derive(Component, Clone, Copy, Default)]

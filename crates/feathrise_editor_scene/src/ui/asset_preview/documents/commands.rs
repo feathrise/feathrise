@@ -152,8 +152,10 @@ fn glb_status<'a>(
     let (dirty, undo, redo) = if author {
         (session.dirty() && !pose, session.cursor > 0 || pose, session.cursor < session.history.len() && !pose)
     } else if geometry {
-        (pending_save || session.structure_action(&PendingAction::Save), session.structure_action(&PendingAction::Undo),
-            session.structure_action(&PendingAction::Redo))
+        // 材质槽和节点结构共用当前 GLB 的历史游标。仅在相邻项确属文件编辑时放行，
+        // 避免时间轴关闭后误撤销其他片段的曲线编辑或把命令传给后台场景。
+        let file_edit = |action: &PendingAction| session.structure_action(action) || session.material_action(action);
+        (pending_save || file_edit(&PendingAction::Save), file_edit(&PendingAction::Undo), file_edit(&PendingAction::Redo))
     } else { (pending_save, false, false) };
     let file_blocker = documents.file_writes.write_blocker(source);
     if !author && !(dirty || undo || redo) && file_blocker.is_none() { return None; }
@@ -358,8 +360,8 @@ mod tests {
             let mut app = crate::ui::action_availability::test_editor_app(true);
             app.insert_resource(DocumentState { root: fixture.root.clone(), ..default() })
                 .insert_resource(AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 42, path: model.into(),
-                    return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
-                    framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 }), ..default() })
+                    return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+                    framed: false, target: default(), audio_position: 0.0 }), ..default() })
                 .insert_resource(AssetPreviewState { selected_path: Some(model.into()),
                     content: AssetPreviewContent::Model { handle: default(), root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Ready },
                     model: Some(AssetPreviewModelSession::new(7, default())), ..default() })
@@ -419,6 +421,29 @@ mod tests {
             assert!(!app.world().get::<EditorButtonClick>(save).unwrap().is_clicked());
             let editor = app.world().resource::<SceneEditorState>();
             assert!(!editor.save_requested && !editor.undo_requested && !editor.redo_requested);
+
+            if !rigged {
+                use feathrise_editor_animation_model::data::{MaterialSlot, tests::test_scene};
+                let document = test_scene(&serde_json::json!({
+                    "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}], "nodes":[{"mesh":0}],
+                    "meshes":[{"primitives":[{"attributes":{}, "material":0}]}], "materials":[{},{}]
+                }));
+                let change = document.plan_material(MaterialSlot { node: 0, primitive: 0 }, 1).unwrap();
+                let mut session = Session::new(document);
+                session.history.push(Edit::MaterialSlot(change));
+                session.cursor = 1;
+                app.world_mut().resource_mut::<AnimationEditorState>().sessions.insert(source, session);
+                app.update();
+                app.world_mut().entity_mut(undo).insert(EditorButtonClick::triggered());
+                app.update();
+                let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+                assert!(!animation.editable() && matches!(animation.pending.take(), Some(PendingAction::Undo)),
+                    "无动画 GLB 的材质槽也应使用顶栏历史");
+                animation.current_mut().unwrap().cursor = 0;
+                drop(animation);
+                press(&mut app, KeyCode::KeyY);
+                assert!(matches!(app.world_mut().resource_mut::<AnimationEditorState>().pending.take(), Some(PendingAction::Redo)));
+            }
         }
     }
 

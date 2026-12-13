@@ -87,7 +87,7 @@ fn page(width: f32, scale: f32, dpi: f32) -> App {
         },
     ));
     app.world_mut().spawn((
-        SceneEditorViewport,
+        DocumentCanvas, ViewportCanvas(ViewportHost::Scene),
         Node {
             width: px(width / (scale * dpi)),
             height: px(height / (scale * dpi)),

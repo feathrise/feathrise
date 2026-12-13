@@ -4,13 +4,13 @@ use feathrise_editor_ui::InteractionButton;
 use super::*;
 use super::super::{ViewportHostProjection, install};
 use bevy::math::Affine2;
-use crate::{components::SceneEditorViewport, resources::SceneEditorState};
+use crate::{viewport::components::{DocumentCanvas, ViewportCanvas, ViewportHost}, resources::SceneEditorState};
 
 fn fixture() -> (App, Entity, Entity) {
     let mut app = App::new();
     app.insert_resource(SceneEditorState { open: true, ..default() });
     install(&mut app);
-    let canvas = app.world_mut().spawn((SceneEditorViewport,
+    let canvas = app.world_mut().spawn((DocumentCanvas, ViewportCanvas(ViewportHost::Scene),
         ComputedNode { size: Vec2::splat(500.), ..default() },
         UiGlobalTransform::from_xy(250., 250.), InheritedVisibility::VISIBLE)).id();
     let root = axis_root(app.world_mut(), canvas);

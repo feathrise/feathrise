@@ -14,17 +14,16 @@ use super::{
 };
 use crate::{
     authoring::{EditorAuthoringSession, is_builtin_mesh},
-    components::SceneEditorViewport,
     resources::{SceneEditorState, SceneEditorViewportState},
     types::EditorTool,
     viewport::{
         components::ViewportHost,
         context::ViewportPointer,
         modes::{ViewportMode, ViewportModeState},
-        placement_move::{MoveCamera, MoveInputContext, SourceNodeLookup, pick_placement_handle, selected_record},
+        placement_move::{MoveInputContext, SourceNodeLookup, pick_placement_handle, selected_record},
     },
 };
-use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition};
+use bevy::{ecs::system::SystemParam, prelude::*};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
 
@@ -719,7 +718,6 @@ pub(super) fn handle_input(
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     viewport: Option<Res<SceneEditorViewportState>>,
-    nodes: Query<(&RelativeCursorPosition, &ComputedNode), With<SceneEditorViewport>>,
     mode: Res<ViewportModeState>,
     mut owners: ParamSet<(MeshEditExternalOwners, NativeContext)>,
     batch: Option<Res<crate::authoring::placement_batch::PlacementBatchState>>,
@@ -730,7 +728,7 @@ pub(super) fn handle_input(
 ) {
     // 公共对象上下文也只读编辑模式状态；先提取常量大小的身份/门，再取得状态写权，避免读写冲突。
     let external_owns_mouse = owners.p0().owns_mouse();
-    let (asset_host, asset_frame, asset_view, asset_accepts, asset_target_current) = {
+    let (asset_host, asset_frame, view, asset_target_current) = {
         let state = inputs.p1();
         let editing = matches!(state.target.as_ref(), Some(EditTarget::Native(target))
             if matches!(&target.origin, NativeOrigin::Asset { .. }));
@@ -743,7 +741,8 @@ pub(super) fn handle_input(
             },
             _ => false,
         };
-        (host, frame, native.pointer.frame(ViewportHost::Asset), native.pointer.accepts(ViewportHost::Asset), current)
+        let view = native.pointer.document_input(if host { ViewportHost::Asset } else { ViewportHost::Scene });
+        (host, frame, view, current)
     };
     let (
         scene_context_ready,
@@ -928,17 +927,10 @@ pub(super) fn handle_input(
     if !state.active() && guard.blocked() {
         return; // 数字捕获在松键帧已清空，公共门仍持有该次释放；只拦新会话，不能用自身预览的门取消自己。
     }
-    let node = nodes.single().ok();
-    let (camera, view_size, cursor, pointer_over_viewport) = if asset_host {
-        (asset_view.map(|view| view.camera), asset_view.map(|view| view.camera.size),
-            asset_view.and_then(|view| view.cursor),
-            asset_view.is_some_and(|view| view.hovered) && asset_accepts && !pointer_over_ui)
-    } else {
-        (viewport.as_deref().zip(node).and_then(|(viewport, (_, node))|
-            MoveCamera::new(&editor, viewport, node.inverse_scale_factor())),
-            node.map(|(_, node)| node.size()), node.and_then(|(cursor, _)| cursor.normalized),
-            node.is_some_and(|(cursor, _)| cursor.cursor_over()) && !pointer_over_ui)
-    };
+    let camera = view.map(|view| view.camera);
+    let view_size = camera.map(|camera| camera.size);
+    let cursor = view.and_then(|view| view.cursor);
+    let pointer_over_viewport = view.is_some_and(|view| view.hovered) && !pointer_over_ui;
     let document_available = context_ready
         && !session.saving
         && !editor.save_requested

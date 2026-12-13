@@ -4,6 +4,14 @@ use super::types::*;
 use bevy::math::Quat;
 
 impl Channel {
+    pub fn next_interpolation(&self) -> &'static str {
+        match self.interpolation.as_str() {
+            "LINEAR" => "STEP",
+            "STEP" => "CUBICSPLINE",
+            _ => "LINEAR",
+        }
+    }
+
     /// 拖动期间只抽出所选键两侧的曲线作为临时预览；播放和曲线图复用同一采样器。
     pub fn preview_tangent(&self, key: usize, axis: usize, outgoing: bool, value: f32) -> Option<Self> {
         if !value.is_finite() || self.interpolation != "CUBICSPLINE"

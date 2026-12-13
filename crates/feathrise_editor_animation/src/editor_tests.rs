@@ -70,6 +70,38 @@ fn closing_timeline_preserves_drafts_and_can_be_opened_again() {
 }
 
 #[test]
+fn timeline_clip_navigation_routes_the_same_buttons_to_the_active_document() {
+    use feathrise_editor_animation_model::assembly::{SceneClipCommand, SceneTimelineHost};
+    use AnimationAction::{CreateClip, NextClip, PreviousClip};
+    let (mut app, _, _) = app_context();
+    let scene = SceneTimelineHost {
+        open: true, editable: true, editing: true, identity: Some(3), can_create: true,
+        view: crate::types::AnimationView { clip_count: 2, ..default() }, ..default()
+    };
+    let binding = scene.button_binding();
+    app.insert_resource(scene).add_systems(Update, control::input);
+    let press = |app: &mut App, action| {
+        app.world_mut().spawn((AnimationButton { action, binding }, EditorButtonClick::triggered()));
+        app.update();
+        app.world_mut().resource_mut::<SceneTimelineHost>().command.take()
+    };
+    assert!(press(&mut app, PreviousClip).is_none());
+    assert!(matches!(press(&mut app, NextClip), Some(SceneClipCommand::Select(1))));
+    assert!(matches!(press(&mut app, CreateClip), Some(SceneClipCommand::Create)));
+    app.world_mut().resource_mut::<SceneTimelineHost>().identity = Some(5);
+    assert!(press(&mut app, NextClip).is_none(), "换片段后不能执行旧按钮");
+    assert_eq!(app.world().resource::<AnimationEditorState>().active_clip(), 0);
+    app.world_mut().resource_mut::<SceneTimelineHost>().open = false;
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    control::action(&mut state, NextClip);
+    assert_eq!(state.active_clip(), 1);
+    control::action(&mut state, NextClip);
+    assert_eq!(state.active_clip(), 1, "末项的后动作按钮不能绕回开头");
+    control::action(&mut state, PreviousClip);
+    assert_eq!(state.active_clip(), 0);
+}
+
+#[test]
 fn timeline_close_remains_available_when_geometry_owns_the_canvas() {
     use feathrise_editor_animation_model::media::{AssetPreviewModelTarget, ExpandedAssetPreview};
     use feathrise_editor_core::PresetWorkspaceTab;
@@ -82,8 +114,8 @@ fn timeline_close_remains_available_when_geometry_owns_the_canvas() {
     }
     app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
         id: 1, path: "animation-regression-alpha.glb".into(), return_tab: PresetWorkspaceTab::Scene,
-        view: default(), image: default(), snapping: default(), framed: false,
-        target: AssetPreviewModelTarget::Scene0, audio_position: 0.0, restore_cursor: 0,
+        view: default(), image: default(), framed: false,
+        target: AssetPreviewModelTarget::Scene0, audio_position: 0.0,
     });
     let binding = app.world().resource::<AnimationEditorState>().revision();
     app.world_mut().spawn((AnimationButton { action: AnimationAction::CloseTimeline, binding },
@@ -349,6 +381,27 @@ fn selection_then_explicit_edit_is_required_to_change_the_draft() {
 }
 
 #[test]
+fn tab_switch_keeps_explicit_clip_on_its_session_only() {
+    use feathrise_editor_core::PresetWorkspaceTab::{AssetPreview, Scene};
+    let (mut app, alpha, beta) = app_context();
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    state.sync_animation_scope(AssetPreview, true, false);
+    state.sync_animation_scope(Scene, true, false);
+    assert!(!state.editing_animation());
+    state.active = Some(beta);
+    assert!(!state.can_edit_selected());
+    state.active = Some(alpha.clone());
+    state.sync_animation_scope(AssetPreview, true, false);
+    assert!(state.can_edit_selected() && !state.editing_animation());
+    assert!(state.enter_animation_edit());
+    assert!(state.close_animation_timeline());
+    assert!(!state.can_edit_selected());
+    assert!(state.select_current_clip());
+    state.sessions.insert(alpha, Session::new(test_document()));
+    assert!(!state.can_edit_selected(), "同路径的新文件会话不得继承旧片段选择");
+}
+
+#[test]
 fn creating_the_first_clip_keeps_preview_until_edit_and_supports_redo() {
     use AnimationAction::*;
     let (mut app, source, _) = app_context();
@@ -415,8 +468,8 @@ fn scene_source_edit_creates_and_saves_the_first_clip() {
             id: 7,
             path: "animation-regression-alpha.glb".into(),
             return_tab: PresetWorkspaceTab::Scene,
-            view: default(), image: default(), snapping: default(), framed: false,
-            target: default(), audio_position: 0.0, restore_cursor: 0,
+            view: default(), image: default(), framed: false,
+            target: default(), audio_position: 0.0,
         });
         let mut state = world.resource_mut::<AnimationEditorState>();
         *state = AnimationEditorState::default();
@@ -519,8 +572,8 @@ fn playback_waits_for_the_complete_draft_scene_and_its_published_pose() {
     app.world_mut().resource_mut::<AnimationHost>().tab = PresetWorkspaceTab::AssetPreview;
     app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
         id: 1, path: "animation-regression-alpha.glb".into(), return_tab: PresetWorkspaceTab::Scene,
-        view: default(), image: default(), snapping: default(), framed: false,
-        target: default(), audio_position: 0.0, restore_cursor: 0,
+        view: default(), image: default(), framed: false,
+        target: default(), audio_position: 0.0,
     });
     app.world_mut().resource_mut::<AssetPreviewWorkspace>().central_active = true;
     let root = Entity::PLACEHOLDER;
@@ -560,6 +613,43 @@ fn playback_waits_for_the_complete_draft_scene_and_its_published_pose() {
     app.update();
     assert!(app.world().resource::<AnimationEditorState>().position() > position,
         "同版完整根和已发布姿态齐备后应继续播放");
+}
+
+#[test]
+fn numeric_controls_follow_the_bound_target_and_never_write_a_background_clip() {
+    use feathrise_editor_animation_model::assembly::{SceneClipCommand, SceneTimelineHost};
+    let (mut app, _, _) = app_context();
+    app.add_systems(Update, control::input);
+    let mut scene = SceneTimelineHost { open: true, editing: true, editable: true, identity: Some(3), ..default() };
+    scene.view.editable = true;
+    scene.view.binding = !7;
+    scene.view.key_values = vec![0.; 3];
+    let field = app.world_mut().spawn(AnimationNumericInput {
+        field: AnimationNumericField::Value(0), binding: scene.view.binding,
+    }).id();
+    app.insert_resource(scene);
+    let commit = |app: &mut App| {
+        app.world_mut().write_message(NumericInputCommitted {
+            entity: field, value: NumericValue::F32(2.), outcome: NumericInputCommitOutcome::Accepted,
+            source: NumericInputCommitSource::Text, changed: true, edited: true,
+        });
+        app.update();
+        app.world_mut().resource_mut::<SceneTimelineHost>().command.take()
+    };
+    assert!(matches!(commit(&mut app), Some(SceneClipCommand::SetValue(0, 2.))));
+    app.world_mut().resource_mut::<SceneTimelineHost>().view.binding = !8;
+    assert!(commit(&mut app).is_none(), "旧通道的提交不能改写新通道");
+    use feathrise_editor_animation_model::assembly::ClipFrameField;
+    let range = AnimationNumericField::Range(ClipFrameField::Frame);
+    let binding = range.scene_binding(app.world().resource::<SceneTimelineHost>());
+    app.world_mut().entity_mut(field).insert(AnimationNumericInput { field: range, binding });
+    app.world_mut().resource_mut::<SceneTimelineHost>().view.binding = !9;
+    assert!(matches!(commit(&mut app), Some(SceneClipCommand::Frame(ClipFrameField::Frame, 2.))));
+    app.world_mut().resource_mut::<SceneTimelineHost>().identity = Some(5);
+    assert!(commit(&mut app).is_none(), "换片段时必须拒绝旧的播放头输入");
+    app.world_mut().resource_mut::<SceneTimelineHost>().open = false;
+    assert!(commit(&mut app).is_none());
+    assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
 }
 
 fn commit_numeric_value(app: &mut App, field: AnimationNumericField, value: f32) {
@@ -877,10 +967,9 @@ fn directory_clip_adopts_latest_source_index_without_losing_drafts_and_expires_o
         path: "animation-regression-alpha.glb".into(),
         return_tab: PresetWorkspaceTab::Scene,
         view: default(),
-        image: default(), snapping: default(), framed: false,
+        image: default(), framed: false,
         target: default(),
         audio_position: 0.0,
-        restore_cursor: 0,
     });
     {
         let mut state = world.resource_mut::<AnimationEditorState>();
@@ -1495,8 +1584,8 @@ fn structure_edit_rechecks_frozen_document_before_queue_and_adoption() {
     app.world_mut().resource_mut::<AnimationHost>().tab = PresetWorkspaceTab::AssetPreview;
     app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
         id: 1, path: "animation-regression-alpha.glb".into(), return_tab: PresetWorkspaceTab::Scene,
-        view: default(), image: default(), snapping: default(), framed: false, target: default(),
-        audio_position: 0.0, restore_cursor: 0,
+        view: default(), image: default(), framed: false, target: default(),
+        audio_position: 0.0,
     });
     app.world_mut().resource_mut::<AssetPreviewState>().model = Some(AssetPreviewModelSession::new(1, Handle::default()));
 
@@ -1538,8 +1627,8 @@ fn model_structure_result_requires_the_same_weight_canvas_and_document() {
         }
         app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
             id: owner.tab, path: "animation-regression-alpha.glb".into(), return_tab: PresetWorkspaceTab::Scene,
-            view: default(), image: default(), snapping: default(), framed: false, target: default(),
-            audio_position: 0.0, restore_cursor: 0,
+            view: default(), image: default(), framed: false, target: default(),
+            audio_position: 0.0,
         });
         {
             let mut preview = app.world_mut().resource_mut::<AssetPreviewState>();
@@ -1598,8 +1687,8 @@ fn confirmed_weight_result_survives_sidebar_change_only_for_the_same_model() {
         }
         app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
             id: owner.tab, path: "animation-regression-alpha.glb".into(), return_tab: PresetWorkspaceTab::Scene,
-            view: default(), image: default(), snapping: default(), framed: false, target: default(),
-            audio_position: 0.0, restore_cursor: 0,
+            view: default(), image: default(), framed: false, target: default(),
+            audio_position: 0.0,
         });
         {
             let mut preview = app.world_mut().resource_mut::<AssetPreviewState>();
@@ -1666,8 +1755,8 @@ fn weight_history_rejects_a_changed_pose_binding_or_displayed_document() {
         }
         app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
             id: owner.tab, path: "animation-regression-alpha.glb".into(), return_tab: PresetWorkspaceTab::Scene,
-            view: default(), image: default(), snapping: default(), framed: false, target: default(),
-            audio_position: 0.0, restore_cursor: 0,
+            view: default(), image: default(), framed: false, target: default(),
+            audio_position: 0.0,
         });
         let (source, frame, pose, revision, request) = {
             let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
@@ -1757,8 +1846,8 @@ fn model_edit_uses_the_same_undo_redo_and_save_history() {
     }
     app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
         id: owner.tab, path: "skin.glb".into(), return_tab: PresetWorkspaceTab::Scene,
-        view: default(), image: default(), snapping: default(), framed: false, target: default(),
-        audio_position: 0.0, restore_cursor: 0,
+        view: default(), image: default(), framed: false, target: default(),
+        audio_position: 0.0,
     });
     {
         let mut preview = app.world_mut().resource_mut::<AssetPreviewState>();
@@ -1827,7 +1916,7 @@ fn a_model_asset_notification_during_material_undo_keeps_the_document_transactio
     }
     app.world_mut().resource_mut::<AnimationHost>().tab=PresetWorkspaceTab::AssetPreview;
     app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded=Some(ExpandedAssetPreview {
-        id:1,path:"animation-regression-alpha.glb".into(),return_tab:PresetWorkspaceTab::Scene,view:default(),image:default(),snapping:default(),framed:false,target:default(),audio_position:0.,restore_cursor:0
+        id:1,path:"animation-regression-alpha.glb".into(),return_tab:PresetWorkspaceTab::Scene,view:default(),image:default(),framed:false,target:default(),audio_position:0.
     });
     app.world_mut().resource_mut::<AssetPreviewState>().model=Some(AssetPreviewModelSession::new(2,Handle::default()));
     app.update();
@@ -2055,8 +2144,8 @@ fn repeated_model_saves_revalidate_during_external_motion_and_preserve_conflicts
     }
     app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
         id: 1, path: "model.glb".into(), return_tab: PresetWorkspaceTab::Scene,
-        view: default(), image: default(), snapping: default(), framed: false,
-        target: AssetPreviewModelTarget::Scene0, audio_position: 0., restore_cursor: 0,
+        view: default(), image: default(), framed: false,
+        target: AssetPreviewModelTarget::Scene0, audio_position: 0.,
     });
     {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();

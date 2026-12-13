@@ -3,14 +3,13 @@ use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use super::{
     components::*,
-    resources::{AssetPreviewShadingState, ShadingState},
+    resources::ShadingState,
     types::*,
 };
 use crate::{
-    components::SceneEditorViewport,
     resources::SceneEditorNumericScrubMouseGuard,
     ui::theme as colors,
-    viewport::{components::{ViewportCanvas, ViewportHost}, context::Views, navigation::NavigationGate},
+    viewport::{components::{DocumentCanvas, ViewportCanvas, ViewportHost}, context::Views, navigation::NavigationGate},
 };
 use bevy::{
     ecs::system::SystemParam,
@@ -22,41 +21,35 @@ use feathrise_editor_ui::EditorButtonClick;
 pub(super) fn setup(
     mut commands: Commands,
     assets: Res<AssetServer>,
-    viewports: Query<(Entity, &ViewportCanvas), Added<ViewportCanvas>>,
+    viewports: Query<(Entity, &ViewportCanvas), Added<DocumentCanvas>>,
 ) {
     let font: Handle<Font> = feathrise_editor_core::editor_font(&assets, crate::ui::scene::FONT_PATH);
     for (viewport, canvas) in &viewports {
-        let host = if canvas.0 == ViewportHost::Scene { ShadingHost::Map } else { ShadingHost::Asset };
+        let host = canvas.0;
         commands.entity(viewport).with_children(|parent| {
             spawn_toolbar(parent, &font, host);
         });
     }
 }
 
-/// 资产画布和场景视口共用固定数量的原四球按钮与下拉项。
-pub(crate) fn spawn_toolbar(
+/// 唯一编辑画布上的四球按钮和下拉项。
+fn spawn_toolbar(
     parent: &mut ChildSpawnerCommands<'_>,
     font: &Handle<Font>,
-    host: ShadingHost,
+    host: ViewportHost,
 ) {
-    let owner = if host == ShadingHost::Map { ViewportHost::Scene } else { ViewportHost::Asset };
     parent
         .spawn((
             ViewShadingRoot,
             ShadingToolbarRoot,
             host,
-            owner,
             Name::new("视口着色"),
             UiInteraction::default(),
             RelativeCursorPosition::default(),
             FocusPolicy::Block,
             ZIndex(28),
             Node {
-                display: if host == ShadingHost::Asset {
-                    Display::None
-                } else {
-                    Display::Flex
-                },
+                display: Display::Flex,
                 position_type: PositionType::Absolute,
                 right: px(8),
                 top: px(8),
@@ -184,7 +177,6 @@ pub(crate) fn spawn_toolbar(
                 ShadingMenu,
                 host,
                 ViewShadingRoot,
-                owner,
                 UiInteraction::default(),
                 RelativeCursorPosition::default(),
                 FocusPolicy::Block,
@@ -248,19 +240,17 @@ pub(crate) fn spawn_toolbar(
 pub(crate) struct ShadingClicks<'w, 's> {
     buttons: Query<
         'w, 's,
-        (Entity, &'static ShadingButton, &'static EditorButtonClick, Option<&'static ShadingHost>),
+        (Entity, &'static ShadingButton, &'static EditorButtonClick, Option<&'static ViewportHost>),
         Changed<EditorButtonClick>,
     >,
     nodes: Query<'w, 's, (&'static Node, Option<&'static ChildOf>)>,
 }
 
 impl ShadingClicks<'_, '_> {
-    pub(crate) fn action(&self, host: ShadingHost) -> Option<ShadingAction> {
-        self.buttons.iter().find_map(|(entity, button, click, button_host)| {
-            (button_host.copied().unwrap_or_default() == host
-                && click.is_clicked()
-                && super::super::modes::controls_visible(entity, &self.nodes))
-                .then_some(button.0)
+    fn action(&self) -> Option<(ViewportHost, ShadingAction)> {
+        self.buttons.iter().find_map(|(entity, button, click, owner)| {
+            (click.is_clicked() && super::super::modes::controls_visible(entity, &self.nodes))
+                .then_some((owner.copied().unwrap_or_default(), button.0))
         })
     }
 }
@@ -295,21 +285,18 @@ pub(super) fn sync_toolbar_visibility(
 
 pub(super) fn close_menu_escape(
     mut state: ResMut<ShadingState>,
-    mut asset: Option<ResMut<AssetPreviewShadingState>>,
     mut keyboard: Option<ResMut<ButtonInput<KeyCode>>>,
     views: Views,
+    toolbar: Query<&ViewportHost, With<ShadingToolbarRoot>>,
 ) {
-    if !views.available(ViewportHost::Scene) { state.close_menu(); }
-    if let Some(asset) = asset.as_mut() {
-        if !views.available(ViewportHost::Asset) { asset.0.close_menu(); }
-        if asset.0.menu_open() && let Some(keys) = keyboard.as_deref_mut() && asset.0.dismiss(keys) { return; }
-    }
-    if state.menu_open() && let Some(keys) = keyboard.as_deref_mut() { state.dismiss(keys); }
+    if !state.menu_open() { return; }
+    let owner = toolbar.single().copied().unwrap_or_default();
+    if !views.available(owner) { state.close_menu(); }
+    else if let Some(keys) = keyboard.as_deref_mut() { state.dismiss(keys); }
 }
 
 pub(super) fn input(
     mut state: ResMut<ShadingState>,
-    mut asset: Option<ResMut<AssetPreviewShadingState>>,
     mut views: Views,
     gate: NavigationGate,
     guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
@@ -321,16 +308,9 @@ pub(super) fn input(
     {
         return;
     }
-    for (host, shading_host) in [(ViewportHost::Scene, ShadingHost::Map), (ViewportHost::Asset, ShadingHost::Asset)] {
-        if !views.available(host) { continue; }
-        let Some(action) = clicks.action(shading_host) else { continue; };
-        match host {
-            ViewportHost::Scene => state.apply(action),
-            ViewportHost::Asset => if let Some(asset) = asset.as_mut() { asset.0.apply(action); } else { continue; },
-        }
-        views.editor.suppress_world_pick_this_frame = true;
-        if host == ViewportHost::Asset && let Some(navigation) = views.navigation.as_mut() { navigation.mouse_captured = true; }
-        return;
+    if let Some((owner, action)) = clicks.action() && views.available(owner) {
+        state.apply(action);
+        views.capture_click(owner);
     }
 }
 
@@ -353,29 +333,13 @@ fn option(action: ShadingAction, state: &ShadingState) -> (&'static str, bool, b
     }
 }
 pub(super) fn style(
-    map: Res<ShadingState>,
-    preview: Option<Res<AssetPreviewShadingState>>,
-    mut menus: Query<(&mut Node, Option<&ShadingHost>), (With<ShadingMenu>, Without<ShadingButton>)>,
-    mut buttons: Query<
-        (
-            &ShadingButton,
-            &UiInteraction,
-            &mut Node,
-            &mut BackgroundColor,
-            Option<&ShadingHost>,
-        ),
-        Without<ShadingMenu>,
-    >,
-    mut texts: Query<(&ShadingOptionText, &mut Text, Option<&ShadingHost>)>,
+    state: Res<ShadingState>,
+    mut menus: Query<&mut Node, (With<ShadingMenu>, Without<ShadingButton>)>,
+    mut buttons: Query<(&ShadingButton, &UiInteraction, &mut Node, &mut BackgroundColor), Without<ShadingMenu>>,
+    mut texts: Query<(&ShadingOptionText, &mut Text)>,
 ) {
-    let map = map.into_inner();
-    let preview = preview.as_ref().map(|preview| &preview.0);
-    let state_for = |host: Option<&ShadingHost>| match host {
-        Some(ShadingHost::Asset) => preview,
-        _ => Some(map),
-    };
-    for (mut node, host) in &mut menus {
-        let Some(state) = state_for(host) else { continue };
+    let state = state.into_inner();
+    for mut node in &mut menus {
         let display = if state.menu_open {
             Display::Flex
         } else {
@@ -385,8 +349,7 @@ pub(super) fn style(
             node.display = display;
         }
     }
-    for (button, interaction, mut node, mut bg, host) in &mut buttons {
-        let Some(state) = state_for(host) else { continue };
+    for (button, interaction, mut node, mut bg) in &mut buttons {
         let selected = match button.0 {
             ShadingAction::Mode(mode) => state.mode == mode,
             ShadingAction::Menu => state.menu_open,
@@ -410,8 +373,7 @@ pub(super) fn style(
             bg.0 = color;
         }
     }
-    for (option_text, mut text, host) in &mut texts {
-        let Some(state) = state_for(host) else { continue };
+    for (option_text, mut text) in &mut texts {
         let (label, enabled, _) = option(option_text.0, state);
         let prefix = if enabled { "✓ " } else { "   " };
         if text.as_str().strip_prefix(prefix) != Some(label) {
@@ -422,7 +384,6 @@ pub(super) fn style(
 
 /// 工具条已固定单排横滚；缩窄或缩放不再把观察控件从右上角移到底部。
 pub(super) fn place_overlays(
-    viewports: Query<&ComputedNode, With<SceneEditorViewport>>,
     mut shading: Query<
         &mut Node,
         (
@@ -446,9 +407,6 @@ pub(super) fn place_overlays(
         ),
     >,
 ) {
-    let Ok(_) = viewports.single() else {
-        return;
-    };
     // XYZ 与着色栏使用视口自身的绝对锚点，不参与工具条布局，也不侵占底部游戏 HUD。
     for mut node in &mut shading {
         if node.position_type != PositionType::Absolute {

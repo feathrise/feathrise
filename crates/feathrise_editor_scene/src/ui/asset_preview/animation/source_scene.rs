@@ -37,11 +37,24 @@ pub(super) fn open(
     mut animation: ResMut<AnimationEditorState>,
     mut layout: Option<ResMut<SceneEditorLayoutState>>,
     mut reveal: ResMut<TreeReveal>,
+    material: (
+        Option<Res<crate::ui::scene_source_glb::SourceNodeInspector>>,
+        Option<Res<crate::ui::gltf_browser::EditorGltfBrowserState>>,
+        Query<&feathrise_editor_ui::EditorButtonClick, (
+            With<feathrise_editor_animation_model::assembly::MaterialSlotsButton>,
+            Changed<feathrise_editor_ui::EditorButtonClick>,
+        )>,
+        Option<Res<crate::resources::SceneEditorNumericScrubMouseGuard>>,
+    ),
 ) {
+    let slots = (sidebar.right == crate::ui::sidebars::EditorRightSidebarTab::Scene
+        && !material.3.as_ref().is_some_and(|guard| guard.blocked())
+        && material.2.iter().any(|click| click.is_clicked()))
+        .then(|| material.0.as_deref()?.editable_target(material.1.as_deref()?, &editor, &session))
+        .flatten().filter(|target| target.allows(SceneMenuAction::EditSourceGlb));
     let clicked = tree_opens.read().map(|event| &event.0).find(|target| {
         matches!(target.key, SceneObjectKey::MainFileAnimation(_))
-            || (matches!(target.key, SceneObjectKey::SourceGlbAnimation { .. })
-                && target.allows(SceneMenuAction::EditSourceGlbAnimation))
+            || target.allows(SceneMenuAction::EditSourceGlbAnimation)
     });
     let request = menu.ready.as_ref().filter(|request| {
         request.action.is_source_glb_open()
@@ -58,7 +71,8 @@ pub(super) fn open(
         // 独立文件根和场景里的引用根都交给同一动画草稿事务。
         (Cow::Borrowed(file.path.as_str()), Some(DirectoryAnimationAction::Create { node: None }))
     } else {
-        let Some((target, menu_action)) = clicked.map(|target| (target, SceneMenuAction::EditSourceGlbAnimation))
+        let Some((target, menu_action)) = slots.map(|target| (target, SceneMenuAction::EditSourceGlb))
+            .or_else(|| clicked.map(|target| (target, SceneMenuAction::EditSourceGlbAnimation)))
             .or_else(|| request.map(|request| (&request.target, request.action))) else { return; };
         // 场景草稿和源文件的独立保存不得并发：先完成场景事务，再切换到模型工作台。
         if editor.save_requested || session.saving
@@ -126,7 +140,7 @@ pub(super) fn open(
         animation.cancel_directory_pick(); // 普通建模选择取代尚未完成的旧动画打开意图。
         editor.status = if animation.close_animation_timeline_for_source(&source) {
             if let Some(node) = focus {
-                reveal.open_source(documents.asset_root(), &path, tab.id, node);
+                reveal.open_source(documents.asset_root(), &path, tab.id, node, slots.is_some());
             }
             "已打开源 GLB 编辑".into()
         } else {
@@ -146,6 +160,7 @@ fn source_mesh_node(key: &SceneObjectKey) -> Option<SourceAnimationNode> {
     let (index, path, mesh_index) = match key {
         SceneObjectKey::Placement { mesh: Some(mesh), .. } => (mesh.node_index, &mesh.node_path, mesh.mesh_index),
         SceneObjectKey::SourceGlbData { file, .. } => {
+            if file.source_joint().is_some() { return file.joint_animation_target(); }
             let mesh = file.source_mesh()?;
             (mesh.node_index, &mesh.node_path, mesh.mesh_index)
         }

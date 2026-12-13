@@ -2,6 +2,8 @@
 
 #[path = "key_gestures.rs"]
 mod key_gestures;
+#[path = "timeline_edit.rs"]
+mod editing;
 #[path = "timeline_style.rs"]
 mod style;
 #[path = "viewport.rs"]
@@ -37,22 +39,24 @@ const MODEL_FOLDED_ROWS: usize = PLATFORM_ROWS + 1;
 
 #[derive(Clone, Copy, Debug, Default)]
 enum Step {
-    #[default] SelectOther, AwaitOther,
+    #[default] SceneEditing, SelectOther, AwaitOther,
     AimShrink, PressShrink, MoveShrink, ReleaseShrink, Shrunk,
     Point, Scroll, Scrolled, CollapseGroup, GroupCollapsed, ControlDown, Zoom, Zoomed,
     FastAway, FastBatch, FastVerify, FastSettled,
     SceneViewport, CaptureSceneViewport, AwaitSceneViewport, RevealAsset, AimCapture, PressCapture, ReleaseCapture,
-    OpenAsset, AssetOpened, AssetTree, AssetViewport, CaptureAssetViewport, AwaitAssetViewport, AssetDockSwitch, ReturnScene, Returned,
+    OpenAsset, AssetOpened, OpenAnimationTree, SelectClip, EditClip, VerifyTimeline,
+    AssetTree, AssetViewport, CaptureAssetViewport, AwaitAssetViewport, AssetEditing, AssetDockSwitch, ReturnScene, Returned,
     ExpandGroup, GroupExpanded, Fit, Fitted, AimExpand, PressExpand, MoveExpand, ReleaseExpand, Expanded,
     FoldPlatform, FoldModel, BothFolded, UnfoldModel, BothUnfolded,
     Capture, AwaitCapture, RestoreTree, SelectPlatform, SelectMaterial, SeekMaterialPreview, PickMaterialKey,
-    CaptureRedesign, AwaitRedesign, RestoreKeyRows, KeyGestures, Restored,
+    CaptureRedesign, AwaitRedesign, RestoreKeyRows, KeyGestures, SceneCurve, Restored,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Check {
     step: Step,
     preflight: viewport::Preflight,
+    editing: editing::Check,
     key_gestures: key_gestures::Check,
     scene_viewport: viewport::InputCheck,
     asset_viewport: viewport::InputCheck,
@@ -81,6 +85,7 @@ pub(super) struct Check {
     capture_cursor: MessageCursor<PointerInput>,
     capture_events: Vec<(PointerAction, Vec2)>,
     clip: Option<String>,
+    widgets: Option<[Entity; 6]>,
     scene_style: Option<Value>,
     asset_style: Option<Value>,
     color_key_style: Option<Value>,
@@ -130,8 +135,28 @@ fn inside_scroller(world: &World, entity: Entity, scroller: Entity) -> bool {
 fn visible<T: Component>(world: &mut World) -> Option<Entity> {
     world.query_filtered::<(Entity, &Node, &ComputedNode, &InheritedVisibility, Option<&shared::panel::Host>), With<T>>()
         .iter(world).find_map(|(entity, node, computed, visibility, host)| {
-            (host.is_none_or(|host| *host == shared::panel::Host::Scene) && node.display != Display::None && visibility.get() && !computed.is_empty()).then_some(entity)
+            (host.is_none_or(|host| *host == shared::panel::Host::Animation) && node.display != Display::None && visibility.get() && !computed.is_empty()).then_some(entity)
         })
+}
+
+/// 切换到模型再返回后核对原实体，单靠相同外观无法区分重新创建或藏起的第二套工作台。
+fn widgets(world: &mut World) -> Result<[Entity; 6], String> {
+    let mut roots = world.query_filtered::<(Entity, &shared::panel::Host), With<shared::TimelineViewRoot>>();
+    let mut panels = roots.iter(world).filter(|(_, host)| **host == shared::panel::Host::Animation);
+    let (panel, _) = panels.next().ok_or("找不到动画面板")?;
+    if panels.next().is_some() { return Err("存在多个动画面板".into()); }
+    Ok([panel, visible::<controls::SceneTimelineDock>(world).ok_or("找不到动画停靠区")?,
+        visible::<controls::SceneTimelineSplitter>(world).ok_or("找不到动画分隔条")?,
+        visible::<shared::panel::Playbar>(world).ok_or("找不到播放栏")?,
+        visible::<shared::Ruler>(world).ok_or("找不到帧尺")?, visible::<shared::Channels>(world).ok_or("找不到轨道")?])
+}
+
+fn model_ready(world: &World) -> bool {
+    let asset = world.resource::<AssetPreviewWorkspace>();
+    let preview = world.resource::<AssetPreviewState>();
+    asset.central_active && asset.expanded.as_ref().is_some_and(|tab| tab.path == MODEL)
+        && preview.selected_path.as_deref() == Some(MODEL) && preview.external_preview.is_none() && preview.render_visible
+        && matches!(&preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
 }
 
 fn layout(world: &mut World) -> Option<Layout> {
@@ -242,6 +267,7 @@ impl Check {
             }
         }
         match self.step {
+            SceneEditing => if self.editing.advance(world, run)? { self.step = SelectOther; },
             SelectOther => {
                 let scene = feathrise_scene_content::SceneId::parse(SCENE)?;
                 let row = visible_placement_row(world, &scene, REFERENCED_MODEL).map(|(row, _)| row);
@@ -388,8 +414,10 @@ impl Check {
                 self.fast_before = Some(layout);
                 let start = layout.center.as_dvec2();
                 // 不预悬停：起点、按下、移动与释放在同一批真实窗口事件中依序产生。
+                // 把面板拉回最初高度，使接下来的 GLB 编辑态与场景编辑态都有空间显示数值栏。
+                let restore = self.before.ok_or("缺少初始停靠区高度")?.dock - layout.dock;
                 crate::ui::asset_preview::rigging_validation::drag_window_in_one_batch(
-                    world, window, start, start - DVec2::Y * 30.0 * scale,
+                    world, window, start, start - DVec2::Y * f64::from(restore) * scale,
                 );
                 self.step = FastVerify;
             }
@@ -419,6 +447,7 @@ impl Check {
                 self.step = CaptureSceneViewport;
             },
             CaptureSceneViewport => {
+                self.widgets = Some(widgets(world)?);
                 request_screenshot(world, run.directory.join("scene-workspace-shared.png"));
                 self.step = AwaitSceneViewport;
             }
@@ -463,18 +492,37 @@ impl Check {
                 self.step = AssetOpened;
             }
             AssetOpened => {
-                let asset = world.resource::<AssetPreviewWorkspace>();
-                if !asset.central_active || asset.expanded.as_ref().is_none_or(|tab| tab.path != MODEL) { return Ok(None); }
+                if !model_ready(world) { return Ok(None); }
                 if world.resource::<DockLayout>().dragging() { return Err("松开分隔条后仍存在拖动捕获".into()); }
                 if (world.resource::<DockLayout>().preferred_height - self.saved_height).abs() > 1e-4 {
                     return Err(format!("切换动画 GLB 标签时改变了时间轴高度偏好：saved={}, before_release={:?}, after_release={:?}, current={}, layout={:?}, window_scale={}, pointer_inputs_logical={:?}",
                         self.saved_height, self.capture_before_release, self.capture_after_release,
                         world.resource::<DockLayout>().preferred_height, self.capture_layout, self.capture_window_scale, self.capture_events));
                 }
-                let preview = world.resource::<AssetPreviewState>();
-                if preview.selected_path.as_deref() != Some(MODEL) || !preview.render_visible
-                    || !matches!(&preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }) { return Ok(None); }
+                self.step = OpenAnimationTree;
+            }
+            OpenAnimationTree => {
+                let tab = sidebar(world, EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree));
+                if (world.resource::<SceneEditorSidebarState>().scene_tree_visible() && !click_pending(run))
+                    || click(world, run, tab)? { self.step = SelectClip; }
+            }
+            SelectClip => {
+                use feathrise_editor_animation_model::data::{ContentItem, ContentKind};
+                let clip = ContentItem { kind: ContentKind::Animation, id: 0 };
+                if crate::standalone::glb_tree_validation::select_item(world, &mut run.click, clip)? { self.step = EditClip; }
+            }
+            EditClip => {
+                use crate::standalone::validation_fixture::{reveal_property_control, ui_visible};
+                let button = visible::<feathrise_editor_animation_model::request::OpenTreeClip>(world);
+                if !click_pending(run) && let Some(button) = button && !ui_visible(world, button) {
+                    reveal_property_control(world, button)?;
+                    return Ok(None);
+                }
+                if click(world, run, button)? { self.step = VerifyTimeline; }
+            }
+            VerifyTimeline => {
                 let Some((ruler, _)) = animation_bridge::timeline_ruler(world) else { return Ok(None); };
+                if self.widgets != Some(widgets(world)?) { return Err("打开模型替换了原场景时间轴实体".into()); }
                 if !has_ancestor::<shared::Dock>(world, ruler) {
                     return Err("模型动画帧尺未使用共享时间轴宿主".into());
                 }
@@ -487,20 +535,24 @@ impl Check {
                 self.step = CaptureAssetViewport;
             },
             CaptureAssetViewport => {
-                let Some(style) = style::measure(world, shared::panel::Host::Glb)? else { return Ok(None); };
+                let Some(style) = style::measure(world)? else { return Ok(None); };
                 self.asset_style = Some(style);
                 request_screenshot(world, run.directory.join("glb-workspace-shared.png"));
                 self.step = AwaitAssetViewport;
             }
-            AwaitAssetViewport => if let Some(result) = screenshot_result(world) { result?; self.step = AssetDockSwitch; },
+            AwaitAssetViewport => if let Some(result) = screenshot_result(world) { result?; self.step = AssetEditing; },
+            AssetEditing => if self.editing.advance(world, run)? { self.step = AssetDockSwitch; },
             AssetDockSwitch => if self.dock_switch.advance(world, run)? { self.step = ReturnScene; },
             ReturnScene => {
                 let tab = scene_tab(world);
                 if click(world, run, tab)? { self.step = Returned; }
             }
             Returned => {
-                if !current_scene_timeline(world) || layout(world).is_none()
-                    || world.resource::<SceneTimeline>().len() != MODEL_FOLDED_ROWS { return Ok(None); }
+                if !current_scene_timeline(world) || world.resource::<SceneTimeline>().len() != MODEL_FOLDED_ROWS { return Ok(None); }
+                let Some(rows) = layout(world).map(|layout| layout.rows) else { return Ok(None); };
+                // 同一行池切回场景后须恢复切换前的实际可见行，再核对文档视区和折叠状态。
+                if self.capture_layout.is_some_and(|before| rows != before.rows) { return Ok(None); }
+                if self.widgets != Some(widgets(world)?) { return Err("返回场景替换了原模型时间轴实体".into()); }
                 if !self.dock_switch.scene_retained(world) { return Err("切回场景时三维视口观察状态发生变化".into()); }
                 let view = world.resource::<SceneTimeline>().viewport;
                 let saved = self.saved_view.ok_or("缺少切换前视区")?;
@@ -602,7 +654,7 @@ impl Check {
                 if !selected || !at_frame(world, PEAK_FRAME) || world.resource::<DockLayout>().dragging() { return Ok(None); }
                 let Some((row, _)) = super::super::tree::row_for_validation(world, PLATFORM, Some(Channel::MaterialColor)) else { return Ok(None); };
                 let Some(marker) = style::material_key(world, row, MATERIAL_KEY_TIME) else { return Ok(None); };
-                let Some(style) = style::measure(world, shared::panel::Host::Scene)? else { return Ok(None); };
+                let Some(style) = style::measure(world)? else { return Ok(None); };
                 self.color_key_style = Some(style::measure_material_key(world, marker)?);
                 self.scene_style = Some(style);
                 request_screenshot(world, run.directory.join(REDESIGN_SCREENSHOT));
@@ -613,8 +665,9 @@ impl Check {
                 if reveal_row(world, PLATFORM, Some(Channel::Position))?.is_some() { self.step = KeyGestures; }
             }
             KeyGestures => {
-                if platform_selected(world) && self.key_gestures.advance(world, window)? { self.step = Restored; }
+                if platform_selected(world) && self.key_gestures.advance(world, window)? { self.step = SceneCurve; }
             }
+            SceneCurve => if self.editing.advance(world, run)? { self.step = Restored; },
             Restored => {
                 if !platform_selected(world) || !at_frame(world, PEAK_FRAME) || !at_peak(world, true) || !at_scale_peak(world) {
                     return Ok(None);
@@ -638,6 +691,8 @@ impl Check {
                         "pointer_inputs_logical":self.capture_events.iter().map(|(action, position)|
                             json!({"action":format!("{action:?}"),"position":[position.x,position.y]})).collect::<Vec<_>>()},
                     "group_state_retained":true,"consecutive_group_folds":true,"key_gestures":self.key_gestures.report(),
+                    "same_panel_dock_splitter_playbar_ruler_channels":true,
+                    "shared_editing":self.editing.report(),
                     "shared_panel_style":{"scene":self.scene_style,"glb":self.asset_style,"selected_material_key":self.color_key_style,
                         "scene_screenshot":REDESIGN_SCREENSHOT,"glb_screenshot":"glb-workspace-shared.png"},
                     "shared_scene_tree":self.asset_tree.report(),

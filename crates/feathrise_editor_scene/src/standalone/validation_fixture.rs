@@ -23,7 +23,7 @@ pub use super::author_workflow_validation::AuthorWorkflowProof;
 use super::author_workflow_validation::blender_mesh;
 pub use scene_tools::{SceneToolProof, PaintSourceProof};
 pub(super) use scene_tools::open_scene_tree;
-pub(super) use chunk_lod::{reveal_property_control, ui_visible};
+pub(crate) use chunk_lod::{reveal_property_control, ui_visible};
 pub use geometry_unification::GeometryUnificationProof;
 #[cfg(feature = "validation")]
 pub use scene_tree::{SurfaceTreeStartup, install_surface_layer_fill_validation};

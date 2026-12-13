@@ -43,7 +43,7 @@ fn inspector_text(marker: SceneInspectorField, size: f32, color: Color) -> impl 
 
 pub(in crate::ui) fn scene_inspector_overview() -> impl Scene {
     bsn! {
-        SceneInspectorOverview
+        SceneInspectorOverview ~{InspectorSection::Overview}
         Node {
             width: percent(100),
             min_width: px(0),
@@ -72,6 +72,7 @@ pub(in crate::ui) fn scene_inspector_overview() -> impl Scene {
 
 pub(in crate::ui) fn scene_inspector_feedback() -> impl Scene {
     bsn! {
+        ~{InspectorSection::SceneOnly}
         Node {
             width: percent(100),
             min_width: px(0),
@@ -96,8 +97,8 @@ pub(in crate::ui) fn scene_inspector_feedback() -> impl Scene {
     }
 }
 
-/// 两个原属性树只创建一次；容器显隐不改变选中身份、数值焦点或作者事务。
-pub(in crate::ui) fn scene_inspector_properties() -> impl Scene {
+/// 文件和场景使用同一组源节点控件；仅在当前场景显示摆放、落点和水体操作。
+pub(in crate::ui) fn scene_inspector_properties(material_slots: impl Scene) -> impl Scene {
     bsn! {
         SceneInspectorProperties
         Node {
@@ -109,14 +110,18 @@ pub(in crate::ui) fn scene_inspector_properties() -> impl Scene {
             row_gap: px(4),
         }
         Children [
-            @crate::ui::scene_motion::entry()--
+            ~{InspectorSection::SceneOnly} ~{crate::ui::placement_transform::property_column()}
+                Children [@crate::ui::scene_motion::entry()]--
             ~{InspectorSection::PlacementControls}
             Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0,
                 flex_direction: FlexDirection::Column, row_gap: px(4) }
             Children [
-                @crate::ui::placement_transform::placement_transform_panel()--
-                @crate::ui::scene_source_glb::panel()--
-                @crate::ui::placement_water::placement_water_properties_panel()
+                @crate::ui::scene_source_glb::panel(material_slots)--
+                ~{InspectorSection::SceneOnly} ~{crate::ui::placement_transform::property_column()}
+                Children [
+                    @crate::ui::placement_transform::placement_transform_panel()--
+                    @crate::ui::placement_water::placement_water_properties_panel()
+                ]
             ]
         ]
     }

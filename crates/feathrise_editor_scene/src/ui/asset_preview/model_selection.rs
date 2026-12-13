@@ -2,7 +2,8 @@
 
 use super::{
     AssetPreviewState, AssetPreviewWorkspace, DocumentState, gltf_tree::{self, TreeState},
-    types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase},
+    animation::{AnimationPreviewRuntime, WeightBinding},
+    types::{AssetPreviewContent, AssetPreviewModelSession, AssetPreviewModelTarget, AssetPreviewPhase},
 };
 use crate::{
     SceneEditorSystemSet,
@@ -14,21 +15,66 @@ use crate::{
     viewport::{components::ViewportHost, context::ViewportPointer},
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
-use feathrise_editor_animation_model::surface::SurfaceIdentity;
-
-/// 真实网格点击的最新结果，同一个网格连续点击也推进序号。
-#[derive(Resource, Default)]
-pub(crate) struct AssetViewportTreeSelection {
-    pub(crate) path: String,
-    pub(crate) revision: u64,
-    pub(crate) tree_revision: u64,
-    pub(crate) raw: usize,
-}
+use feathrise_editor_animation_model::{media::AssetPreviewSceneNode, surface::SurfaceIdentity};
 
 #[derive(Clone, Copy)]
 pub(super) enum MeshTarget {
     SceneNode(usize),
     Primitive(usize),
+}
+
+/// 树行和视口拾取只认领当前标签实际显示的模型。动作发布后，原 Scene0 已经隐藏。
+#[derive(SystemParam)]
+pub(crate) struct DisplayedModel<'w> {
+    preview: Res<'w, AssetPreviewState>,
+    media: Res<'w, AssetPreviewWorkspace>,
+    documents: Res<'w, DocumentState>,
+    workspace: Res<'w, VegetationPresetEditorState>,
+    tree: Res<'w, TreeState>,
+    runtime: Option<Res<'w, AnimationPreviewRuntime>>,
+    binding: Option<Res<'w, WeightBinding>>,
+}
+
+impl DisplayedModel<'_> {
+    fn current(&self) -> Option<(&AssetPreviewModelSession, &str)> {
+        let preview = &self.preview;
+        if !preview.render_visible || preview.external_preview.is_some()
+            || preview.selected_tab != Some(self.media.expanded.as_ref()?.id)
+            || !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
+            || !gltf_tree::current_source(&self.tree, &self.documents, &self.media, preview, &self.workspace)
+        { return None; }
+        Some((preview.model.as_ref()?, preview.selected_path.as_deref()?))
+    }
+
+    fn node(&self, model: &AssetPreviewModelSession, path: &str, index: usize) -> Option<Entity> {
+        let node = model.scene_nodes.get(&index)?;
+        let Some(runtime) = self.runtime.as_deref().filter(|runtime| runtime.in_place_hidden_scene.is_some()
+            && runtime.in_place_hidden_scene == self.preview.scene_root()) else { return Some(node.entity); };
+        let binding = self.binding.as_deref()?;
+        runtime.weight_frame_root(binding, path)?;
+        let identity = binding.identity.as_ref()?;
+        if !identity.retarget && identity.embedded_generation != Some(model.generation) { return None; }
+        binding.model_node(runtime.front, index)
+    }
+
+    pub(crate) fn selected(&self) -> Option<AssetPreviewSceneNode> {
+        let (model, path) = self.current()?;
+        match model.target {
+            AssetPreviewModelTarget::Primitive(id) => {
+                model.selected_primitive.filter(|choice| choice.id == id)?;
+                Some(AssetPreviewSceneNode { entity: model.primitive_root?, local_bounds: None })
+            }
+            AssetPreviewModelTarget::Scene0 => {
+                let gltf_tree::FocusTarget::Node(index) = self.tree.focus_target(
+                    self.documents.asset_root(), path, model.generation, self.media.expanded.as_ref()?.id,
+                )? else { return None; };
+                Some(AssetPreviewSceneNode {
+                    entity: self.node(model, path, index)?,
+                    local_bounds: model.scene_nodes.get(&index)?.local_bounds,
+                })
+            }
+        }
+    }
 }
 
 #[derive(SystemParam)]
@@ -38,7 +84,7 @@ struct SelectionInputGate<'w> {
 }
 
 pub(super) fn install(app: &mut App) {
-    app.init_resource::<AssetViewportTreeSelection>().add_systems(Update, input
+    app.add_systems(Update, input
         .after(super::opening::open)
         .after(crate::authoring::mesh_edit::MeshEditInput)
         .after(crate::viewport::placement_move::handle_placement_move)
@@ -47,19 +93,15 @@ pub(super) fn install(app: &mut App) {
 }
 
 fn input(
-    editor: Res<SceneEditorState>,
-    sidebar: Res<SceneEditorSidebarState>,
+    mut editor: ResMut<SceneEditorState>,
+    mut sidebar: ResMut<SceneEditorSidebarState>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
     mouse: Res<ButtonInput<MouseButton>>,
-    preview: Res<AssetPreviewState>,
-    media: Res<AssetPreviewWorkspace>,
-    documents: Res<DocumentState>,
-    workspace: Res<VegetationPresetEditorState>,
-    tree: Res<TreeState>,
+    mut model_tree: ParamSet<(DisplayedModel, gltf_tree::TreeInput)>,
     pointer: ViewportPointer,
     identities: SurfaceIdentity,
     mut rays: MeshRayCast,
-    mut selection: ResMut<AssetViewportTreeSelection>,
+    mut reveal: Option<ResMut<crate::ui::gltf_browser::TreeReveal>>,
     gate: SelectionInputGate,
 ) {
     if !mouse.just_pressed(MouseButton::Left)
@@ -67,20 +109,17 @@ fn input(
         || !editor.open || editor.close_requested || editor.new_scene_dialog_open || editor.suppress_world_pick_this_frame
         || gate.mesh_edit.as_deref().is_some_and(|state| state.active())
         || gate.movement.as_deref().is_some_and(|movement| movement.owns_mouse())
-        || !sidebar.scene_tree.follow_selection || !sidebar.scene_tree_visible()
+        || pointer.document_host() != Some(ViewportHost::Asset)
         || matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging) || guard.blocked()
-        || !preview.render_visible
-        || !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
-        || !gltf_tree::current_source(&tree, &documents, &media, &preview, &workspace)
     {
         return; // 蒙皮、绑骨和其他已占用工具优先，稳定帧无需几何拾取。
     }
-    let (Some(ray), Some(model), Some(path)) =
-        (pointer.ray(ViewportHost::Asset), preview.model.as_ref(), preview.selected_path.as_deref()) else { return; };
+    let displayed = model_tree.p0();
+    let (Some(ray), Some((model, path))) = (pointer.ray(ViewportHost::Asset), displayed.current()) else { return; };
     let hit_target = |entity| match model.target {
         AssetPreviewModelTarget::Scene0 => {
             let identity = identities.resolve(entity)?;
-            (model.scene_nodes.get(&identity.node_index)?.entity == identity.node)
+            (displayed.node(model, path, identity.node_index)? == identity.node)
                 .then_some(MeshTarget::SceneNode(identity.node_index))
         }
         AssetPreviewModelTarget::Primitive(target) =>
@@ -91,7 +130,12 @@ fn input(
     let settings = MeshRayCastSettings::default().with_filter(&accept);
     let hit = rays.cast_ray(ray, &settings).first();
     let Some((tree_revision, raw)) = hit.and_then(|(entity, _)| hit_target(*entity))
-        .and_then(|target| tree.viewport_mesh_row(target)) else { return; };
-    *selection = AssetViewportTreeSelection { path: path.to_owned(),
-        revision: selection.revision.wrapping_add(1), tree_revision, raw };
+        .and_then(|target| displayed.tree.viewport_mesh_row(target)) else { return; };
+    // 跟随开关只管展开、滚动，不得挡住对象点选或依赖屏幕上已挂载的树行。
+    if model_tree.p1().select_row(tree_revision, raw, 0, &mut editor, &mut sidebar, Default::default())
+        && sidebar.scene_tree.follow_selection && sidebar.scene_tree_visible()
+        && let (Some(reveal), Some(path)) = (reveal.as_deref_mut(), editor.selected_asset.as_deref())
+    {
+        reveal.follow_asset(path, tree_revision, raw);
+    }
 }

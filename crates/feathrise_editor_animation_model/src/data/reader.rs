@@ -194,7 +194,7 @@ impl AnimationDocument {
                 .map(|animation| array(animation, "channels").len()).collect(),
             removed_clips: Default::default(),
             retained_clips: Default::default(),
-            scene_durations: Default::default(),
+            clip_durations: Default::default(),
             materials: Default::default(),
             structure_disk: None,
             source: Arc::new(Source {

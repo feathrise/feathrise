@@ -161,7 +161,6 @@ pub(super) struct SourceNodeDrag {
     camera: MoveCamera,
     mode: ViewportMode,
     pub(super) handle: MoveHandle,
-    ui_size: Vec2,
     world_origin: Vec3,
     basis: Mat3,
     start_cursor: Vec2,
@@ -263,15 +262,6 @@ struct NodeSnapshot {
     identity: NodeIdentity,
     source_pose: Transform,
     visual_pose: Transform,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct NodeView {
-    pub(super) camera: MoveCamera,
-    pub(super) size: Vec2,
-    pub(super) cursor: Option<Vec2>,
-    pub(super) hovered: bool,
-    pub(super) accepts: bool,
 }
 
 impl SourceNodeWorld<'_, '_> {
@@ -379,7 +369,7 @@ impl SourceNodeWorld<'_, '_> {
         session: &EditorAuthoringSession, context: &MoveInputContext,
         mouse: &ButtonInput<MouseButton>, keyboard: &mut ButtonInput<KeyCode>,
         available: bool, blocked: bool, asset_host: bool,
-        viewport: Option<&SceneEditorViewportState>, view: Option<NodeView>,
+        viewport: Option<&SceneEditorViewportState>, view: Option<crate::viewport::context::ViewportPointerFrame>,
     ) {
         if self.pending(state, asset_host, editor) {
             state.source_display = None;
@@ -402,7 +392,7 @@ impl SourceNodeWorld<'_, '_> {
             keyboard.clear();
             let current = current.filter(|current| current.source.same(&drag.source)
                 && current.identity == drag.identity && current.visual_pose == drag.applied);
-            let cursor = view.filter(|view| view.camera == drag.camera && view.size == drag.ui_size)
+            let cursor = view.filter(|view| view.camera == drag.camera)
                 .and_then(|view| view.cursor);
             if escaped || mode != drag.mode || current.is_none() || cursor.is_none() {
                 self.restore(&drag);
@@ -455,15 +445,7 @@ impl SourceNodeWorld<'_, '_> {
                             let mut animation = self.tree.p1();
                             let animation = animation.as_deref_mut().ok_or_else(|| "GLB 文档尚未就绪".to_owned())?;
                             structure_edits::queue_from_if_changed(animation, binding, session, documents, document, None, move |structure| {
-                                // matrix 节点可能含剪切；后台从真正的源数据复核后才能写入 TRS。
-                                let source = structure.node_transform(index)?;
-                                let same = source.to_matrix().to_cols_array().into_iter()
-                                    .zip(before.to_matrix().to_cols_array())
-                                    .all(|(a, b)| (a - b).abs() <= 1.0e-5 * a.abs().max(1.0));
-                                if !same { return Err("GLB 节点的源姿态已变化".into()); }
-                                if after == before { return Ok(false); }
-                                structure.set_node_transform(index, after)?;
-                                Ok(true)
+                                structure_edits::set_node_pose(structure, index, before, after)
                             })
                         });
                     match result {
@@ -486,7 +468,7 @@ impl SourceNodeWorld<'_, '_> {
         let origin = current.identity.world_from_parent.transform_point3(current.visual_pose.translation);
         let basis = node_scale_basis(current.identity.world_from_parent, current.visual_pose);
         state.source_display = Some(SourceNodeDisplay { source: current.source.clone(), identity: current.identity, origin, basis });
-        if blocked || state.owns_mouse || context.pointer_over_ui() || !view.hovered || !view.accepts { return; }
+        if blocked || state.owns_mouse || context.pointer_over_ui() || !view.hovered { return; }
         let Some(cursor) = view.cursor else { return; };
         let Some(handle) = pick_placement_handle(mode, view.camera, origin, basis, cursor, false, false, true) else { return; };
         state.hover = Some(handle);
@@ -496,7 +478,7 @@ impl SourceNodeWorld<'_, '_> {
         state.capture_mouse();
         state.source_drag = Some(SourceNodeDrag {
             source: current.source, identity: current.identity, camera: view.camera, mode, handle,
-            ui_size: view.size, world_origin: origin, basis, start_cursor: cursor, start_point,
+            world_origin: origin, basis, start_cursor: cursor, start_point,
             snapping: context.snap_settings(), source_before: current.source_pose, visual_before: current.visual_pose,
             applied: current.visual_pose, source_after: current.source_pose, valid: true,
         });
@@ -597,7 +579,6 @@ mod tests {
             },
             camera,
             mode: ViewportMode::Move,
-            ui_size: Vec2::new(1000.0, 650.0),
             world_origin: origin,
             basis: node_scale_basis(world_from_parent, local),
             start_cursor: start,

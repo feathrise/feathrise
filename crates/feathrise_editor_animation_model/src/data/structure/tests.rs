@@ -68,7 +68,12 @@ fn mesh_apply_preserves_world_geometry_children_and_shared_mesh_after_reopen() {
         assert_eq!(world.transform_point3(Vec3::from_slice(before)), Vec3::from_slice(after));
     }
     assert_eq!(&document.binary[document.binary.len()-12..], &[0,0,0,0,2,0,0,0,1,0,0,0]);
-    assert_eq!(document.mesh_geometry(0).unwrap().size, Some(Vec3::new(2.0,3.0,0.0)));
+    let geometry = document.mesh_geometry(0).unwrap();
+    assert_eq!(geometry.size, Some(Vec3::new(2.0,3.0,0.0)));
+    assert_eq!(geometry.replaceable_slots, 0);
+    let mut document = document;
+    document.json["materials"] = json!([{}]);
+    assert_eq!(document.mesh_geometry(0).unwrap().replaceable_slots, 1);
 }
 
 #[test]

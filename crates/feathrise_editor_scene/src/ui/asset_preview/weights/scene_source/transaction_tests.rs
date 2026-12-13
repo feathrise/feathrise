@@ -142,7 +142,7 @@ fn motion_track(y: f32) -> crate::authoring::scene_motion::SceneMotionTrack {
         position: vec![SceneMotionKey { time: 0.0, value: [2.0, 0.0, 0.0] },
             SceneMotionKey { time: 1.0, value: [2.0, y, 0.0] }],
         rotation: Vec::new(), scale: Vec::new(), material: Default::default(),
-        supports_material: false, collider: None,
+        curves: Default::default(), supports_material: false, collider: None,
     }
 }
 

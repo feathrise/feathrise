@@ -25,6 +25,7 @@ fn record() -> ScenePlacementRecord {
 
 pub(super) fn app() -> (App, Entity, Entity) {
     let (mut app, root, node) = fixture::app();
+    fixture::install_gizmo_camera(&mut app);
     let record = record();
     {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
@@ -329,6 +330,33 @@ fn cancel_and_stale_author_identity_do_not_publish_candidate_or_history() {
         assert_eq!(app.world().resource::<MeshEditState>().active(), !stale);
         assert!(!app.world().resource::<SceneEditorState>().dirty);
     }
+}
+
+#[test]
+fn mesh_box_uses_the_document_rectangle_and_live_selection_color() {
+    use crate::viewport::{multi_select::{self, MultiSelectionRectangle, PlacementSelectionSet}, selection_outline::outline_color};
+    use feathrise_editor_core::{EditorSelectionColor, EditorSettings};
+    let (mut app, _, node) = app();
+    app.init_asset::<Font>().init_resource::<PlacementSelectionSet>()
+        .add_systems(Update, multi_select::setup_multi_selection_ui)
+        .add_systems(PostUpdate, multi_select::sync_multi_selection_ui);
+    enter_empty(&mut app, node);
+    request(&mut app, MeshEditAction::BoxSelect);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    fixture::step(&mut app, node, Vec2::splat(-0.25));
+    let mut rectangle = app.world_mut().query_filtered::<(&ChildOf, &Node, &BackgroundColor), With<MultiSelectionRectangle>>();
+    for color in [EditorSelectionColor::Green, EditorSelectionColor::Violet] {
+        app.world_mut().resource_mut::<EditorSettings>().editor_selection_color = color;
+        fixture::step(&mut app, node, Vec2::splat(0.25));
+        let (owner, region, fill) = rectangle.single(app.world()).unwrap();
+        assert_eq!(owner.parent(), node);
+        assert_eq!((region.display, region.width, region.height), (Display::Flex, percent(50), percent(50)));
+        assert_eq!(fill.0, Color::from(outline_color(color)).with_alpha(0.08));
+    }
+    press(&mut app, KeyCode::Escape);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert_eq!(rectangle.single(app.world()).unwrap().1.display, Display::None);
 }
 
 #[test]

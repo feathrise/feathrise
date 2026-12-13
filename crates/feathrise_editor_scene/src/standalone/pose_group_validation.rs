@@ -692,21 +692,15 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
 
 fn showing_bone(world: &mut World, name: &str) -> bool {
     let fields = validation_item_fields(world).join(" ");
-    fields.contains(name) && fields.contains("父级") && fields.contains("局部")
+    fields.contains(name) && fields.contains("父级")
+        && crate::ui::scene_source_glb::file_axes_for_validation(world, name, None).is_some()
 }
 
-/// 按控件实际显示精度核对全部局部 TRS，报告保留屏幕文字，和文件中写入的浮点数可分别复核。
+/// 报告记录骨骼属性面板的局部坐标和角度，另由原姿势校验复核文件中的局部四元数。
 fn bone_fields(world: &mut World, name: &str, local: Transform) -> Option<Value> {
-    let fields = validation_item_fields(world);
-    if !fields.iter().any(|value| value == name) || !fields.iter().any(|value| value == "局部变换 · 当前姿势") { return None; }
-    let field = |label: &str, expected: &[f32]| {
-        let text = &fields.windows(2).find(|pair| pair[0] == label)?[1];
-        let mut values = text.split_whitespace();
-        (expected.iter().all(|v| values.next().and_then(|value| value.parse::<f32>().ok())
-            .is_some_and(|shown| (v - shown).abs() <= 0.00051)) && values.next().is_none()).then_some(text)
-    };
-    Some(json!({"name":name, "position":field("位置", &local.translation.to_array())?,
-        "rotation_xyzw":field("旋转 XYZW", &local.rotation.to_array())?, "scale":field("缩放", &local.scale.to_array())?}))
+    if !validation_item_fields(world).iter().any(|value| value == name) { return None; }
+    let axes = crate::ui::scene_source_glb::file_axes_for_validation(world, name, Some(local))?;
+    Some(json!({"name":name, "position":&axes[..3], "rotation_degrees":&axes[3..6], "scale":&axes[6..]}))
 }
 
 fn click_midpoint(world: &mut World, probe: &mut Probe) -> Result<bool, String> {

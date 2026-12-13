@@ -1,7 +1,8 @@
 //! 在独占多节点 GLB 上用真实窗口输入检查通道树、滚动和视图恢复。
 
 use super::*;
-use crate::ui::asset_preview::gltf_tree::{FocusTarget, Slot, TreeState, selection_line_count};
+use crate::ui::asset_preview::gltf_tree::{FocusTarget, Slot, TreeState};
+use crate::viewport::tool_preview::{AuthorToolGizmos, line_count};
 use bevy::{
     input::{ButtonState, keyboard::Key, mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel}, touch::TouchPhase},
     ui::RelativeCursorPosition,
@@ -510,7 +511,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 if check.playback.distance(playback) > 1.0 {
                     return Err(format!("进入编辑时播放键发生跳动：{:?} → {playback:?}", check.playback));
                 }
-                let target = format!("{name} / 位置");
+                let target = format!("位置 / {name}");
                 for (root, label) in [(attribute, "当前通道"), (ui.panel, target.as_str()), (ui.panel, "插入位置键")] {
                     if !world.query::<(Entity, &Text)>().iter(world).any(|(id, text)| {
                         text.as_str() == label && under(world, id, root)
@@ -727,14 +728,15 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 if node.local_bounds.is_none() || !preview.render_visible {
                     return Err("选中的角色网格没有正在显示的图元范围".into());
                 }
-                if selection_line_count(world) != Some(12) { return Ok(false); }
+                // 蒙皮表面不能用静态剪影，公共作者工具应提交完整的范围框。
+                if line_count::<AuthorToolGizmos>(world) != Some(12) { return Ok(false); }
                 capture_mode(world, "animation-mesh-selection.png")?;
                 check.step = Step::MeshScreenshot;
             }
             Step::MeshScreenshot => {
                 if mode_captured(world)? {
                     if let Some(proof) = fixture.timeline_tree_proof.as_mut() {
-                        proof["mesh_selection"] = json!({"node": surface, "selection_lines": selection_line_count(world),
+                        proof["mesh_selection"] = json!({"node": surface, "selection_lines": line_count::<AuthorToolGizmos>(world),
                             "screenshot": "animation-mesh-selection.png"});
                     }
                     check.step = Step::CloseTab;

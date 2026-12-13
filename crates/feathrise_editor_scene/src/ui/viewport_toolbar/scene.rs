@@ -119,16 +119,9 @@ pub(crate) fn control_group() -> impl Scene {
     } // 保留自然宽度，只由整条工具栏横滚。
 }
 
-#[cfg(test)]
-pub(in crate::ui) fn viewport_toolbar() -> impl Scene {
-    viewport_toolbar_for(ViewportHost::Scene)
-}
-
-/// 两个宿主使用相同按钮、动作和表现系统，只注入各自的编辑参数。
-pub(crate) fn viewport_toolbar_for(host: ViewportHost) -> impl Scene {
-    let wind_preview = (host == ViewportHost::Scene)
-        .then(|| view_button("风摆预览", EditorAction::ToggleWindPreview, host))
-        .into_iter().collect::<Vec<_>>();
+/// 三维工作台只创建一次。切换文档时保留控件与焦点，更新它们的操作目标。
+pub(crate) fn viewport_toolbar() -> impl Scene {
+    let host = ViewportHost::Scene;
     let view_controls = bsn! {
         ViewportViewControls
         @control_group()
@@ -140,22 +133,20 @@ pub(crate) fn viewport_toolbar_for(host: ViewportHost) -> impl Scene {
             @view_button("正交", EditorAction::ToggleOrthographic, host)--
             @view_button("聚焦所选", EditorAction::FocusSelected, host)--
             @view_button("查看全图", EditorAction::FrameScene, host)--
-            {wind_preview}
+            @view_button("风摆预览", EditorAction::ToggleWindPreview, host)
         ]
     };
-    let mut children: Vec<Box<dyn Scene>> = vec![
+    let children: Vec<Box<dyn Scene>> = vec![
         Box::new(view_controls), Box::new(crate::viewport::snapping::toolbar(host)),
+        Box::new(super::selection_color::trigger(host)),
+        Box::new(brush_controls_panel()),
+        Box::new(crate::ui::asset_preview::weights::parameter_toolbar()),
     ];
-    if host == ViewportHost::Scene {
-        children.push(Box::new(super::selection_color::trigger()));
-        children.push(Box::new(brush_controls_panel()));
-    }
-    children.push(Box::new(crate::ui::asset_preview::weights::parameter_toolbar()));
     let controls = bsn! {
         ViewportToolbar
         Children [{children}]
     };
     let shell = ViewportToolbarShell(host);
-    let layout = toolbar_layout(if host == ViewportHost::Scene { Display::Flex } else { Display::None }, controls);
+    let layout = toolbar_layout(Display::Flex, controls);
     bsn! { ~{shell} @layout }
 }

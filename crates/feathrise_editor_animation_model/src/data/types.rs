@@ -18,8 +18,8 @@ pub struct AnimationDocument {
     pub(super) removed_clips: BTreeSet<usize>,
     /// 尚不在本次磁盘版本中的复制或恢复片段，只共享各自的原片段，不持有旧模型 BIN。
     pub(super) retained_clips: BTreeMap<usize, Arc<RetainedClip>>,
-    /// 仅显式时长编辑会覆盖场景片段的运行时长；撤销后可恢复原字段（含原本缺省）。
-    pub(super) scene_durations: BTreeMap<usize, Option<Value>>,
+    /// 只记录显式时长变更，未编辑的片段保留原 JSON。
+    pub(super) clip_durations: BTreeMap<usize, super::clip_timing::DurationField>,
     pub(super) materials: super::material_slots::MaterialDraft,
     /// 结构草稿会生成新的 JSON/BIN；冲突核验始终沿用上次读取或实际保存的磁盘字节。
     pub(super) structure_disk: Option<Arc<[u8]>>,
@@ -39,6 +39,8 @@ pub struct Clip {
 pub struct ClipSnapshot {
     pub clip: Arc<Clip>,
     pub(super) retained: Option<Arc<RetainedClip>>,
+    /// 尚未保存的新片段没有原 JSON，复制和删除历史也必须带走结束帧。
+    pub(super) duration: Option<super::clip_timing::DurationField>,
     pub(super) preserved_channels: usize,
 }
 
@@ -107,6 +109,13 @@ pub(super) struct Chunk {
     pub bytes: Arc<[u8]>,
 }
 
+impl Channel {
+    /// 先生成可编辑的标准变换曲线。写入片段时再绑定目标节点并分配真实通道序号。
+    pub fn transform(path: &str, keys: Vec<Keyframe>) -> Self {
+        Self { node: 0, node_name: String::new(), path: path.into(), interpolation: "LINEAR".into(), keys, source_index: 0 }
+    }
+}
+
 impl Clip {
     /// 用普通 GLB 变换通道承载其他编辑入口产生的关键帧。
     pub fn push_transform_channel(
@@ -116,14 +125,7 @@ impl Clip {
         path: &'static str,
         keys: Vec<Keyframe>,
     ) -> Result<(), String> {
-        let channel = Channel {
-            node,
-            node_name: node_name.into(),
-            path: path.into(),
-            interpolation: "LINEAR".into(),
-            keys,
-            source_index: self.channels.len(),
-        };
+        let channel = Channel { node, node_name: node_name.into(), ..Channel::transform(path, keys) };
         self.push_existing_channel(channel)
     }
 

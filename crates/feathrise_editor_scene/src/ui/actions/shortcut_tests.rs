@@ -299,8 +299,8 @@ fn model_preview(app: &mut App, central: bool) -> (Entity, Entity) {
     if central {
         workspace.expanded = Some(ExpandedAssetPreview {
             id: 1, path: path.into(), return_tab: PresetWorkspaceTab::Scene,
-            view: navigation.view, image: navigation.image, snapping: navigation.snapping,
-            framed: true, target: model.target, audio_position: 0.0, restore_cursor: 0,
+            view: navigation.view, image: navigation.image,
+            framed: true, target: model.target, audio_position: 0.0,
         });
         app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
     }

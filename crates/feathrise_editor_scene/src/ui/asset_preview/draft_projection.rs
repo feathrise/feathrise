@@ -690,8 +690,8 @@ mod tests {
             content: AssetPreviewContent::Model { handle: default(), root, phase: AssetPreviewPhase::Ready },
             model: Some(AssetPreviewModelSession::new(1, default())), ..default() };
         let workspace = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 1, path: "model.glb".into(),
-            return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
-            framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 }), central_active: true, ..default() };
+            return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+            framed: false, target: default(), audio_position: 0.0 }), central_active: true, ..default() };
         let host = AnimationHost::default();
         let version = wanted(&preview, &workspace, &editor, &host).expect("动作播放也需更新模型画布");
         assert!(Arc::ptr_eq(&version.document, &target));
@@ -730,8 +730,8 @@ mod tests {
             displayed_document: Some(DisplayedModelDocument { document: document.clone(), root, generation: 1,
                 gltf: default(), scene, valid: true, complete_root }), model: Some(model), ..default() };
         let workspace = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 1, path: "model.glb".into(),
-            return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
-            framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 }), central_active: true, ..default() };
+            return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+            framed: false, target: default(), audio_position: 0.0 }), central_active: true, ..default() };
         app.insert_resource(AnimationHost::default()).insert_resource(editor)
             .insert_resource(preview).insert_resource(workspace);
         (app, document)

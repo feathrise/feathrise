@@ -16,6 +16,7 @@ use crate::{
         gltf_browser::{EditorGltfBrowserState, EditorGltfMeshSelection},
         scene_context_menu::{SceneMenuAction, visible_action_for_validation},
         scene_documents::SceneDocumentButton,
+        scene_source_glb::{file_axes_for_validation, source_name_input_for_validation, source_position_field_for_validation},
         vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
@@ -275,9 +276,14 @@ fn observed_node(world: &mut World, mesh: &EditorGltfMeshSelection) -> Result<Op
         || gltf_tree::validation_node_row(world, node).is_none_or(|row| !ui_visible(world, row))
     { return Ok(None); }
     let fields = validation_item_fields(world);
-    if fields.first() != Some(name) || !fields.contains(&format!("Node{node}")) || !fields.contains(&format!("Mesh{index}")) {
+    if !fields.first().is_some_and(|title| title == "来源信息") || !fields.contains(name)
+        || !fields.contains(&format!("Node{node}")) || !fields.contains(&format!("Mesh{index}"))
+        || source_name_input_for_validation(world).is_none()
+        || !matches!(source_position_field_for_validation(world), Some((_, "源 GLB")))
+    {
         return Ok(None);
     }
+    let Some(axes) = file_axes_for_validation(world, name, None) else { return Ok(None); };
     Ok(Some(json!({"placement":mesh.placement_id, "path":path, "node":node, "mesh":index,
-        "fields":fields, "visible_selected":true, "timeline_closed":true, "screenshot":SCREENSHOT})))
+        "fields":fields, "source_glb_axes":axes, "visible_selected":true, "timeline_closed":true, "screenshot":SCREENSHOT})))
 }

@@ -107,7 +107,7 @@ fn background_mesh_entry_does_not_swallow_close_or_tab_switch() {
 }
 
 #[test]
-fn scene_and_asset_share_workspace_while_asset_chrome_stays_in_sidebar() {
+fn scene_and_model_keep_one_document_canvas_toolbar_and_controls_across_switches() {
     use crate::viewport::components::{ViewportCanvas, ViewportHost, ViewportWorkspace};
     use crate::ui::viewport_toolbar::ViewportToolbarShell;
 
@@ -129,61 +129,57 @@ fn scene_and_asset_share_workspace_while_asset_chrome_stays_in_sidebar() {
     app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Assets;
     app.world_mut().resource_mut::<AssetPreviewState>().selected_path = Some("models/test.glb".into());
 
-    app.world_mut().spawn_scene(crate::ui::scene::viewport_panel(&feathrise_editor_documents::scenes())).unwrap();
+    app.world_mut().spawn_scene(crate::ui::scene::viewport_panel(&feathrise_editor_documents::scenes(), &feathrise_editor_animation::scenes())).unwrap();
     let sidebar = app.world_mut().spawn(Node::default()).id();
     let frame = app.world_mut().spawn_scene(super::super::scene::asset_preview_panel(
         &feathrise_editor_documents::scenes(), &feathrise_editor_animation::scenes(),
     )).unwrap().id();
     app.world_mut().entity_mut(frame).insert(ChildOf(sidebar));
-    let (scene, asset, center, title) = {
+    // 只记录一次实体身份。切换期间不允许另建一棵同样外观的工作台。
+    let world = app.world_mut();
+    let root = world.query_filtered::<Entity, With<ViewportWorkspace>>().single(world).unwrap();
+    let toolbar = world.query_filtered::<Entity, With<ViewportToolbarShell>>().single(world).unwrap();
+    let canvas = world.query_filtered::<Entity, With<crate::viewport::components::DocumentCanvas>>().single(world).unwrap();
+    let content = world.query_filtered::<Entity, With<crate::viewport::components::MediaSurface>>().single(world).unwrap();
+    let panel = world.get::<ChildOf>(content).unwrap().parent();
+    let title = world.query_filtered::<Entity, With<AssetPreviewTitleText>>().single(world).unwrap();
+    world.resource_mut::<AssetPreviewState>().content = AssetPreviewContent::Model {
+        root: content, handle: Handle::default(), phase: AssetPreviewPhase::Ready,
+    };
+    let controls: Vec<_> = world.query::<(Entity, &crate::components::SceneEditorActionButton, &ViewportHost)>()
+        .iter(world).map(|(id, action, _)| (id, action.0)).collect();
+    assert!(controls.iter().any(|(_, action)| *action == crate::types::EditorAction::ToggleWindPreview));
+    app.update();
+    for host in [ViewportHost::Scene, ViewportHost::Asset, ViewportHost::Scene, ViewportHost::Asset] {
+        if app.world().get::<ViewportCanvas>(canvas).unwrap().0 != host {
+            press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
+        }
+        app.world_mut().run_system_once(super::super::presentation::sync_asset_preview_presentation).unwrap();
         let world = app.world_mut();
-        let mut roots = world.query::<(Entity, &ViewportWorkspace)>();
-        let scene = roots.iter(world).find(|(_, root)| root.0 == ViewportHost::Scene).unwrap().0;
-        let asset = roots.iter(world).find(|(_, root)| root.0 == ViewportHost::Asset).unwrap().0;
-        let center = world.query_filtered::<Entity, With<AssetPreviewCenterHost>>().single(world).unwrap();
-        let title = world.query_filtered::<Entity, With<AssetPreviewTitleText>>().single(world).unwrap();
-        (scene, asset, center, title)
-    };
-    app.world_mut().resource_mut::<AssetPreviewState>().content = AssetPreviewContent::Model {
-        root: asset, handle: Handle::default(), phase: AssetPreviewPhase::Ready,
-    };
-    for (root, host) in [(scene, ViewportHost::Scene), (asset, ViewportHost::Asset)] {
-        let node = app.world().get::<Node>(root).unwrap();
-        assert_eq!(node.padding, UiRect::all(px(0)));
-        assert_eq!(node.row_gap, px(0));
-        assert_eq!(app.world().get::<BackgroundColor>(root).unwrap().0, crate::ui::theme::MODEL_PREVIEW_BG);
-        let children: Vec<_> = app.world().get::<Children>(root).unwrap().iter().collect();
-        assert_eq!(app.world().get::<ViewportToolbarShell>(children[0]).unwrap().0, host);
-        assert_eq!(app.world().get::<ViewportCanvas>(children[1]).unwrap().0, host);
+        assert_eq!(world.query_filtered::<Entity, With<ViewportWorkspace>>().single(world).unwrap(), root);
+        assert_eq!(world.query_filtered::<Entity, With<ViewportToolbarShell>>().single(world).unwrap(), toolbar);
+        assert_eq!(world.get::<ChildOf>(toolbar).unwrap().parent(), root);
+        assert_eq!(world.get::<ChildOf>(canvas).unwrap().parent(), root);
+        assert_eq!(world.get::<ViewportCanvas>(canvas).unwrap().0, host);
+        assert_eq!(world.get::<ViewportToolbarShell>(toolbar).unwrap().0, host);
+        for (id, action) in &controls {
+            assert_eq!(world.get::<ViewportHost>(*id), Some(&host));
+            assert_eq!(world.get::<crate::components::SceneEditorActionButton>(*id).unwrap().0, *action);
+        }
+        let central = host == ViewportHost::Asset;
+        assert_eq!(world.get::<ChildOf>(content).unwrap().parent(), if central { canvas } else { panel });
+        assert_eq!(world.get::<ViewportCanvas>(content).is_none(), central);
+        use bevy::ui::FocusPolicy;
+        assert!(world.get::<UiInteraction>(canvas).is_some());
+        assert_eq!(world.get::<FocusPolicy>(canvas), Some(&FocusPolicy::Block));
+        assert_eq!(world.get::<UiInteraction>(content).is_none(), central);
+        assert_eq!(world.get::<FocusPolicy>(content).copied(), Some(if central { FocusPolicy::Pass } else { FocusPolicy::Block }));
+        assert_eq!(world.query_filtered::<Entity, With<AssetPreviewCanvas>>().single(world).unwrap(),
+            if central { canvas } else { content });
+        assert_eq!(world.get::<ChildOf>(panel).unwrap().parent(), frame);
+        assert_eq!(world.get::<ChildOf>(frame).unwrap().parent(), sidebar);
+        assert!(world.query::<&ChildOf>().query(world).iter_ancestors(title).any(|ancestor| ancestor == frame));
     }
-    assert_eq!(app.world().get::<ChildOf>(asset).unwrap().parent(), frame);
-    let title_parent = app.world().get::<ChildOf>(title).unwrap().parent();
-    let chrome = app.world().get::<ChildOf>(title_parent).unwrap().parent();
-    assert_eq!(app.world().get::<ChildOf>(chrome).unwrap().parent(), frame);
-    app.update(); // 先让真实挂载系统记录侧栏原宿主。
-    app.world_mut().run_system_once(super::super::presentation::sync_asset_preview_presentation).unwrap();
-    let scene_canvas = app.world().get::<Children>(scene).unwrap()[1];
-    let asset_canvas = app.world().get::<Children>(asset).unwrap()[1];
-    assert_eq!(app.world().get::<Node>(asset_canvas).unwrap().min_height, px(170));
-    assert_eq!(app.world().get::<Node>(asset).unwrap().flex_shrink, 0.0);
-    press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
-    app.world_mut().run_system_once(super::super::presentation::sync_asset_preview_presentation).unwrap();
-    assert_eq!(app.world().get::<ChildOf>(asset).unwrap().parent(), center);
-    assert_eq!(app.world().get::<ChildOf>(chrome).unwrap().parent(), frame);
-    let scene_node = app.world().get::<Node>(scene).unwrap();
-    let asset_node = app.world().get::<Node>(asset).unwrap();
-    assert_eq!((asset_node.flex_grow, asset_node.flex_shrink, asset_node.flex_basis, asset_node.min_height),
-        (scene_node.flex_grow, scene_node.flex_shrink, scene_node.flex_basis, scene_node.min_height));
-    let scene_canvas_node = app.world().get::<Node>(scene_canvas).unwrap();
-    let asset_canvas_node = app.world().get::<Node>(asset_canvas).unwrap();
-    assert_eq!((asset_canvas_node.flex_grow, asset_canvas_node.min_height),
-        (scene_canvas_node.flex_grow, scene_canvas_node.min_height));
-    press(&mut app, AssetPreviewWorkspaceAction::RestoreSidebar);
-    app.world_mut().run_system_once(super::super::presentation::sync_asset_preview_presentation).unwrap();
-    assert_eq!(app.world().get::<ChildOf>(asset).unwrap().parent(), frame);
-    assert_eq!(app.world().get::<ChildOf>(frame).unwrap().parent(), sidebar);
-    assert_eq!(app.world().get::<Node>(asset_canvas).unwrap().min_height, px(170));
-    assert_eq!(app.world().get::<Node>(asset).unwrap().flex_shrink, 0.0);
 }
 
 #[test]
@@ -221,10 +217,13 @@ fn central_media_controls_follow_the_sidebar_file_without_hiding_the_preview() {
         app.world_mut().resource_mut::<AssetPreviewWorkspace>().restore_view = false;
         app.update();
         let view = app.world().resource::<AssetPreviewNavigation>().view;
-        assert_eq!(app.world().get::<Node>(frame).unwrap().display, Display::Flex);
+        // 活动 GLB 已把属性挂到公共对象面板，隐藏重复的文件预览框。
+        let frame_display = if path.ends_with(".glb") { Display::None } else { Display::Flex };
+        assert_eq!(app.world().get::<Node>(frame).unwrap().display, frame_display, "{path}");
         assert_eq!(app.world().get::<Node>(title_button).unwrap().display, Display::Flex);
         assert_eq!(app.world().get::<Node>(launch).unwrap().display, Display::None, "{path} 仍显示重复的侧栏操作");
-        assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
+        assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(),
+            if preview_file_kind(path) == AssetPreviewFileKind::Model { frame } else { center });
 
         // 另选文件后恢复打开和返回入口，中央仍固定在打开的媒体。
         app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some("models/other.glb".into());
@@ -232,13 +231,14 @@ fn central_media_controls_follow_the_sidebar_file_without_hiding_the_preview() {
         assert_eq!(app.world().get::<Node>(frame).unwrap().display, Display::None);
         assert_eq!(app.world().get::<Node>(launch).unwrap().display, Display::Flex);
         assert_eq!(app.world().get::<Node>(panel).unwrap().display, Display::Flex);
-        assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
+        assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(),
+            if preview_file_kind(path) == AssetPreviewFileKind::Model { frame } else { center });
         assert_eq!(app.world().resource::<AssetPreviewNavigation>().view, view);
         assert_eq!(app.world().resource::<AssetPreviewState>().selected_path.as_deref(), Some(path));
 
         app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
         app.update();
-        assert_eq!(app.world().get::<Node>(frame).unwrap().display, Display::Flex);
+        assert_eq!(app.world().get::<Node>(frame).unwrap().display, frame_display, "{path}");
         assert_eq!(app.world().get::<Node>(launch).unwrap().display, Display::None);
     }
 }
@@ -322,7 +322,7 @@ fn central_glb_viewport_returns_to_scene_and_keeps_the_model_tab() {
         SceneEditorSidebarTabText, sync_editor_sidebar_presentation};
     use crate::workbench::WorkbenchHostPageState;
 
-    let (mut app, panel, sidebar, center) = fixture();
+    let (mut app, panel, sidebar, _) = fixture();
     let button = app.world_mut().spawn((UiInteraction::None, BackgroundColor::default(), BorderColor::default(),
         SceneEditorSidebarTabButton(EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree)))).id();
     let label = app.world_mut().spawn((ChildOf(button), Text::new("场景树"), TextColor::default(),
@@ -349,7 +349,7 @@ fn central_glb_viewport_returns_to_scene_and_keeps_the_model_tab() {
     press(&mut app, AssetPreviewWorkspaceAction::OpenSelected);
     assert!(is_central_glb(app.world()));
     assert_tree_label(&mut app, "GLB树");
-    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
+    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar);
     let model_tab = app
         .world()
         .resource::<AssetPreviewWorkspace>()
@@ -375,7 +375,7 @@ fn central_glb_viewport_returns_to_scene_and_keeps_the_model_tab() {
     press(&mut app, AssetPreviewWorkspaceAction::ActivateTab(model_tab));
     assert!(is_central_glb(app.world()), "返回地图后仍可打开同一个模型标签");
     assert_tree_label(&mut app, "GLB树");
-    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
+    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar);
     app.insert_resource(EditorLocale::English);
     assert_tree_label(&mut app, "GLB Tree");
 }
@@ -561,10 +561,12 @@ fn embedded_primitive_leaves_the_same_file_tab_view_independent() {
     app.world_mut().run_system_once(restore_navigation).unwrap();
     assert!(!app.world().resource::<AssetPreviewWorkspace>().restore_view);
 }
-
-#[test] // 目录随源文件规模增长，恢复不能在一帧搜索全部候选；热更缩短也不能越界。
-fn asset_center_primitive_restore_obeys_budget_and_missing_target_fallback() {
+#[test] // 用图元索引直接恢复。热更新移除原图元时，回退到完整场景并重新取景。
+fn asset_center_missing_primitive_falls_back_to_scene() {
     let (mut app, panel, _, _) = fixture();
+    let path = "models/changed.glb";
+    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
+    app.world_mut().resource_mut::<AssetPreviewState>().selected_path = Some(path.into());
     press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
     let missing = AssetPreviewPrimitiveId {
         mesh: 999,
@@ -597,35 +599,8 @@ fn asset_center_primitive_restore_obeys_budget_and_missing_target_fallback() {
         };
     }
     app.world_mut().run_system_once(restore_navigation).unwrap();
-    assert_eq!(
-        app.world()
-            .resource::<AssetPreviewWorkspace>()
-            .expanded
-            .as_ref()
-            .unwrap()
-            .restore_cursor,
-        64
-    );
+    assert_eq!(app.world().resource::<AssetPreviewState>().status, "所选图元已从当前源文件移除");
     assert!(app.world().resource::<AssetPreviewWorkspace>().restore_view);
-    app.world_mut().run_system_once(restore_navigation).unwrap();
-    assert_eq!(
-        app.world()
-            .resource::<AssetPreviewWorkspace>()
-            .expanded
-            .as_ref()
-            .unwrap()
-            .restore_cursor,
-        128
-    );
-    app.world_mut()
-        .resource_mut::<AssetPreviewState>()
-        .model
-        .as_mut()
-        .unwrap()
-        .catalog
-        .choices
-        .truncate(3);
-    app.world_mut().run_system_once(restore_navigation).unwrap();
     assert_eq!(
         app.world()
             .resource::<AssetPreviewWorkspace>()
@@ -671,7 +646,7 @@ fn asset_center_load_failure_keeps_bottom_diagnostic_while_restore_is_pending() 
         .id();
     let canvas = app
         .world_mut()
-        .spawn((AssetPreviewCanvas, Node::default()))
+        .spawn((AssetPreviewCanvas, crate::viewport::components::MediaSurface, Node::default()))
         .id();
     app.world_mut()
         .run_system_once(super::super::presentation::sync_asset_preview_presentation)
@@ -832,8 +807,8 @@ fn asset_center_can_select_a_real_primitive_after_scene0_fails() {
     }
     assert!(app.world().resource::<AssetPreviewWorkspace>().restore_view);
     interaction::inspect_primitive(app.world_mut(), path, AssetPreviewPrimitiveId { mesh: 0, primitive: 0 });
-    assert_eq!(app.world().get::<Node>(row).unwrap().display, Display::Flex);
     app.update();
+    assert_eq!(app.world().get::<Node>(row).unwrap().display, Display::Flex);
     let kept_diagnostic = app
         .world()
         .resource::<AssetPreviewState>()
@@ -938,11 +913,8 @@ fn asset_multiple_media_tabs_keep_views_and_close_only_the_requested_file() {
         translation_meters: 0.025,
         ..default()
     };
-    {
-        let mut navigation = app.world_mut().resource_mut::<AssetPreviewNavigation>();
-        navigation.image.zoom = 2.5;
-        navigation.snapping = first_snap;
-    }
+    app.insert_resource(feathrise_editor_core::EditorSettings { editor_snapping: first_snap, ..default() });
+    app.world_mut().resource_mut::<AssetPreviewNavigation>().image.zoom = 2.5;
     app.world_mut()
         .resource_mut::<SceneEditorState>()
         .selected_asset = Some("textures/second.png".into());
@@ -954,11 +926,8 @@ fn asset_multiple_media_tabs_keep_views_and_close_only_the_requested_file() {
         .as_ref()
         .unwrap()
         .id;
-    let new_tab_snap = AssetPreviewNavigation::default().snapping;
-    assert_eq!(
-        app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().snapping,
-        new_tab_snap
-    ); // 新标签不能继承上一文件的吸附和参考网格。
+    assert_eq!(app.world().resource::<feathrise_editor_core::EditorSettings>().editor_snapping, first_snap);
+    app.world_mut().resource_mut::<feathrise_editor_core::EditorSettings>().editor_snapping.translation_meters = 1.1;
     assert_eq!(
         app.world().resource::<AssetPreviewWorkspace>().parked[0]
             .image
@@ -976,9 +945,6 @@ fn asset_multiple_media_tabs_keep_views_and_close_only_the_requested_file() {
         .image
         .zoom = 4.0;
     app.world_mut()
-        .resource_mut::<AssetPreviewNavigation>()
-        .snapping = new_tab_snap;
-    app.world_mut()
         .resource_mut::<VegetationPresetEditorState>()
         .active_tab = PresetWorkspaceTab::Document;
     app.world_mut().run_system_once(sync_activity).unwrap();
@@ -988,20 +954,18 @@ fn asset_multiple_media_tabs_keep_views_and_close_only_the_requested_file() {
         assert_eq!(media.tabs().count(), 2);
         assert_eq!(media.expanded.as_ref().unwrap().id, first);
         assert_eq!(media.expanded.as_ref().unwrap().image.zoom, 2.5);
-        assert_eq!(media.expanded.as_ref().unwrap().snapping, first_snap);
         assert_eq!(
             media.expanded.as_ref().unwrap().return_tab,
             PresetWorkspaceTab::Document,
             "从文档页激活旧媒体标签应返回本次来源，不能沿用首次打开时的来源"
         );
         assert_eq!(media.parked[0].image.zoom, 4.0);
-        assert_eq!(media.parked[0].snapping, new_tab_snap);
     }
     app.world_mut()
         .resource_mut::<AssetPreviewState>()
         .selected_path = Some("textures/preview.png".into());
     app.world_mut().run_system_once(restore_navigation).unwrap();
-    assert_eq!(app.world().resource::<AssetPreviewNavigation>().snapping(), first_snap);
+    assert_eq!(app.world().resource::<feathrise_editor_core::EditorSettings>().editor_snapping.translation_meters, 1.1);
     assert_eq!(
         app.world().resource::<AssetPreviewNavigation>().image.zoom,
         2.5

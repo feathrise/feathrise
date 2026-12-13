@@ -242,6 +242,7 @@ pub(crate) fn handle_gltf_browser_input(
             && (asset_active || row.entries_revision == state.published_entries_revision));
     let modifiers = if search_row.is_some() { super::TreeModifiers::default() }
         else { super::TreeModifiers::read(keyboard.as_deref()) };
+    let open_materials = search_row.is_some() && reveal.as_ref().is_some_and(|reveal| reveal.open_materials);
     if asset_active {
         if !asset.allowed(&editor) { return; }
         if let Some((_, _, _, Some(branch))) = expanders.iter().find(|(click, ..)| click.is_clicked()) {
@@ -252,7 +253,7 @@ pub(crate) fn handle_gltf_browser_input(
             if root {
                 if let (Some(slot), Some(sidebar)) = (slot, sidebar.as_mut()) { asset.select_root(slot, &mut editor, sidebar); }
             } else if let (Some(slot), Some(sidebar)) = (slot, sidebar.as_mut()) {
-                asset.select(slot, &mut editor, sidebar, modifiers);
+                asset.select(slot, &mut editor, sidebar, modifiers, open_materials);
             }
         }
         return;
@@ -651,11 +652,9 @@ pub(crate) fn sync_gltf_browser_rows(
                 } else if let Some(id) = file.main_placement_id(&state) {
                     placement_selected(id)
                 } else {
-                    let selected = selection_matches(state.selection.as_ref(), entry.selection.as_ref());
-                    selected && if asset.follows_selection() || state.compact_tree {
-                        file.source_mesh().and_then(|binding| binding.node_index)
-                            .and_then(|node| file.file.viewport_node_row(node, state.compact_tree)) == Some(file.raw)
-                    } else { matches!(source_row.map(|r| r.kind), Some(super::content::Kind::Mesh(_))) }
+                    selection_matches(state.selection.as_ref(), entry.selection.as_ref())
+                        && file.source_mesh().and_then(|binding| binding.node_index)
+                            .and_then(|node| file.file.index.viewport_node_row(node, state.compact_tree)) == Some(file.raw)
                 },
             };
             let (prefix, base_color, icon) = match &entry.kind {

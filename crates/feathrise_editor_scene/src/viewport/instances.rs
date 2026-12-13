@@ -54,7 +54,8 @@ fn spawn_camera(
     layers: RenderLayers,
 ) -> (Entity, Handle<Image>) {
     let (camera, image) = spawn_offscreen_camera(commands, images, UVec2::ONE, layers, false);
-    commands.entity(camera).insert(ViewportCamera(host));
+    // 风摆跟随当前文档相机，两个内容源使用同一份渲染配置。
+    commands.entity(camera).insert((ViewportCamera(host), author_wind_preview(false)));
     (camera, image)
 }
 
@@ -147,12 +148,8 @@ pub(crate) fn setup_editor_viewport(
         }
     }
     for (surface, host, node) in &surfaces {
-        // 场景 surface 本身就是交互画布；资产 surface 是画布内的图像子节点。
-        let focus = if host.0 == ViewportHost::Scene {
-            FocusPolicy::Block
-        } else {
-            FocusPolicy::Pass
-        };
+        // 所有渲染表面都把指针交给工作台画布，手势只由画布处理一次。
+        let focus = FocusPolicy::Pass;
         let existing = match host.0 {
             ViewportHost::Scene => viewport.as_ref().map(|viewport| viewport.camera),
             ViewportHost::Asset => asset.as_ref().and_then(|asset| asset.camera),
@@ -199,8 +196,6 @@ pub(crate) fn setup_editor_viewport(
                 commands.entity(camera).insert((
                     SceneEditorCamera,
                     feathrise_atmosphere::WeatherPreviewCamera,
-                    // 风摆播放标记只归场景离屏相机，开关状态与相机生存期一致。
-                    author_wind_preview(false),
                     feathrise_scene::DynamicClipmapAuthoringView {
                         focus_xz: Vec2::ZERO,
                         focus_y: 0.0,

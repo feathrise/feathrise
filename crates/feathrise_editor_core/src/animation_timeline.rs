@@ -8,6 +8,40 @@ pub const DEFAULT_DOCK_HEIGHT: f32 = 280.0;
 pub const SPLITTER_HEIGHT: f32 = 6.0;
 const MIN_DOCK_HEIGHT: f32 = 96.0;
 
+/// 时间闭区间描述选区，框选只需记录每条命中轨道的范围，选区规模与范围内的键数无关。
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct KeySelection(pub Vec<(usize, f32, f32)>);
+
+impl KeySelection {
+    pub fn contains(&self, channel: usize, time: f32) -> bool {
+        self.0
+            .iter()
+            .any(|&(row, start, end)| row == channel && time >= start && time <= end)
+    }
+    pub fn single(channel: usize, time: f32) -> Self {
+        Self(vec![(channel, time, time)])
+    }
+    pub fn toggle(&mut self, channel: usize, time: f32) {
+        if self.contains(channel, time) {
+            let old = std::mem::take(&mut self.0);
+            for (row, start, end) in old {
+                if row != channel || time < start || time > end {
+                    self.0.push((row, start, end));
+                } else {
+                    if start < time {
+                        self.0.push((row, start, time.next_down()));
+                    }
+                    if end > time {
+                        self.0.push((row, time.next_up(), end));
+                    }
+                }
+            }
+        } else {
+            self.0.push((channel, time, time));
+        }
+    }
+}
+
 /// 视区单位为秒；平移允许超过片段末尾，作者仍可在该处插入新键。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
@@ -55,6 +89,16 @@ impl Viewport {
     pub fn fit(&mut self, duration: f32, fps: u32) {
         self.start = 0.0;
         self.span = Self::bounds(duration, fps).1;
+    }
+
+    /// 修改结束帧时，完整帧尺跟随片段时长。手动放大的视区只在越界时调整，保留轨道滚动。
+    pub fn resize_duration(&mut self, from: f32, to: f32, fps: u32) {
+        let full = Self::bounds(to, fps).1;
+        if self.span >= Self::bounds(from, fps).1.min(full) {
+            self.fit(to, fps);
+        } else {
+            self.start = self.start.min(full - self.span);
+        }
     }
 
     pub fn clamp_page(&mut self, row_count: usize) {
@@ -256,6 +300,20 @@ impl DockLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_end_frame_keeps_fit_or_preserves_manual_zoom() {
+        let mut view = Viewport::new(2.0, 30);
+        view.page = 3;
+        view.resize_duration(2.0, 4.0, 30);
+        assert_eq!((view.start, view.span, view.page), (0., 4., 3));
+        view.span = 1.;
+        view.start = 2.;
+        view.resize_duration(4., 8., 30);
+        assert_eq!((view.start, view.span), (2., 1.));
+        view.resize_duration(8., 1.5, 30);
+        assert_eq!((view.start, view.span), (0.5, 1.));
+    }
 
     #[test]
     fn bounded_zoom_fit_and_scroll_restore_the_view() {

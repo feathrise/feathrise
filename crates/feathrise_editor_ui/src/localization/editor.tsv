@@ -201,6 +201,8 @@ label.object-apply-transform	应用变换	Apply Transform
 mesh.edit.mode	{kind}模式	{kind} Mode
 mesh.edit.warning	正在编辑 {file}，修改影响该源节点的全部引用。	Editing {file}. Changes affect all references to this source node.
 inspector.source_transform	变换写回 {file}，影响该源节点的全部引用。	Transforms are saved to {file} and affect all references to this source node.
+inspector.source_frame	当前显示 {file} 的动画姿势。编辑动画时，插帧会写入当前片段。	Showing the current pose in {file}. While editing, inserted keys update the active clip.
+inspector.source_joint	骨骼局部静置姿势。选择“编辑动画”在 {file} 中调整。	Local rest pose. Choose Edit animation to adjust this joint in {file}.
 label.new-morph-target	新建形态键	New Shape Key
 label.morph-target	形态键	Shape Key
 label.morph-weight	权重	Weight
@@ -634,6 +636,8 @@ animation.channel.current	当前通道	Active
 animation.channel.position	位置	Position
 animation.channel.rotation	旋转	Rotation
 animation.channel.scale	缩放	Scale
+animation.channel.color	材质颜色	Material Color
+animation.channel.roughness	材质粗糙度	Material Roughness
 animation.channel.insert	插入{channel}键	Insert {channel} Key
 animation.channel.delete	删除所选键	Delete Keys
 animation.interpolation	插值	Interpolation
@@ -652,7 +656,7 @@ animation.status.unit	旋转（度）	Rotation (°)
 animation.status.no-channel	请选择通道	Select Channel
 animation.loop.on	循环开	Loop on
 animation.loop.off	循环关	Loop off
-help.select-a-bone-and-pose-it-with	选中骨骼，按 G 移动、R 旋转、S 缩放。拖中心圆可等比缩放。开启自动插帧时松开即记录。关闭后可继续摆姿势，再插入整组姿势或还原。下方插键按钮只写当前通道。点箭头展开通道树，点骨骼名选骨，点轨道名选属性。滚轮上下滚动，Ctrl+滚轮缩放，中键拖动或 Shift+滚轮平移。「适配」显示完整时长。空白处拖动框选，Ctrl 增减选择，拖菱形整组移动，Esc 取消。悬停时间轴时可用 Delete、Ctrl+C/V 和空格。保存、撤销与重做使用顶栏或快捷键。旋转值为 XYZ 角度，单击可精确输入。密集关键帧显示为窄条，放大后可逐键选择。保留动画标签，在「文件」中选择同骨架角色 GLB 后绑定。角色用于预览，保存写入动画 GLB。外置 GLTF 只读。	Select a bone. Press G to move, R to rotate, or S to scale. Drag the center ring to scale uniformly. Auto Key records on release. With it off, pose several bones and insert or restore the pose. The channel key button writes only the active track. Use the arrow to expand a group, the bone name to select a bone, or a track name to select its property. Scroll vertically, zoom with Ctrl+scroll and pan with middle drag or Shift+scroll. Fit shows the full duration. Drag empty space to box select, Ctrl to change selection, or drag a diamond to move the selection. Esc cancels dragging. Use Delete, Ctrl+C/V or Space over the timeline. Save, undo or redo from the main toolbar or with shortcuts. Rotation uses XYZ degrees. Click for precise input. Zoom into dense bands to select individual keys. Keep the animation tab open and bind a character GLB with the same skeleton from Files. Save writes to the animation GLB. External GLTF files are read-only.
+help.animation-timeline	展开对象或骨骼，点选要编辑的通道。定位到目标帧，调整属性后插入关键帧。「还原姿势」会清除尚未插入的修改。场景支持 Ctrl 多选通道，模型支持摆好多个骨骼后插入整组姿势。开启自动插帧时，松开骨骼手柄即记录修改。\n滚轮切换可见轨道，Ctrl 加滚轮缩放，中键拖动或 Shift 加滚轮平移，「适配」显示完整时长。拖动空白处框选，Ctrl 增减选择，拖动菱形移动已选键，Esc 取消。指针悬停时，空格播放或暂停，Delete 删除，Ctrl+C 和 Ctrl+V 复制粘贴。\n绑定角色时，选中同骨架的模型文件用于预览，保存时写入动作源文件。	Expand an object or bone and select a track. Move to a frame, adjust the properties and insert a keyframe. Restore Pose clears changes that have not been keyed. In scenes, hold Ctrl to select several tracks. For models, pose several bones and insert the whole pose. Auto Key records the changes when you release a bone handle.\nScroll to browse tracks. Ctrl+wheel zooms, and middle drag or Shift+wheel pans. Fit shows the full duration. Drag empty space to box select, Ctrl to change the selection, drag a diamond to move selected keys, or press Esc to cancel. With the pointer over the timeline, use Space to play or pause, Delete to remove keys and Ctrl+C and Ctrl+V to copy and paste.\nFor character previews, bind a model with the same skeleton. Saving writes to the animation source file.
 label.play-or-pause	播放／暂停	Play / Pause
 label.close-scene-animation	关闭动画	Close Animation
 label.timeline-zoom-in	放大时间轴	Zoom In on Timeline

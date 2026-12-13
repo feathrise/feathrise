@@ -1,15 +1,13 @@
 //! 普通鼠标、键盘和精确输入都操作同一条场景时间线；插帧才提交作者历史。
 
 use bevy::{clipboard::Clipboard, ui::{InteractionDisabled, RelativeCursorPosition}};
-use feathrise_editor_core::EditorKeyBinding;
-use feathrise_editor_ui::{
-    ActiveNumericInput, EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitted,
-    NumericInputDisabled, NumericValue,
-};
+use feathrise_editor_core::{EditorKeyBinding, animation_timeline::Viewport};
+use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, EditorButtonClick};
 use super::*;
 use std::sync::Arc;
-use feathrise_editor_animation_model::types::KeySelection;
-use feathrise_editor_ui::animation_timeline::panel::{Action, Command, Host, PanelInput, PanelState, step_to_key};
+use feathrise_editor_animation_model::{assembly::{ClipFrameField, SceneClipCommand, SceneTimelineHost}, resources::AnimationEditorState, types::KeySelection};
+use feathrise_editor_ui::animation_timeline::panel::{self, Action, Command, Host, PanelInput, PanelState, RowId};
+use feathrise_editor_ui::animation_timeline::panel::TimelineDocument;
 
 use crate::{
     authoring::{AuthoringRetirement, EditorCommand, scene_motion::{DEFAULT_SCENE_ANIMATION_NAME, SceneMotionPlayback, SceneMotionTiming}},
@@ -24,9 +22,12 @@ pub(super) struct TimelineInput<'w, 's> {
     keyboard: Option<ResMut<'w, ButtonInput<KeyCode>>>,
     text: Option<Res<'w, EditorTextInputGuard>>,
     numeric: Option<Res<'w, ActiveNumericInput>>,
+    scrub: Option<Res<'w, ActiveNumericInputScrub>>,
     focus: TextFocus<'w, 's>,
     viewport: Query<'w, 's, &'static RelativeCursorPosition, With<SceneEditorViewport>>,
     panels: Query<'w, 's, (&'static Host, &'static PanelState)>,
+    scene: Option<ResMut<'w, SceneTimelineHost>>,
+    animation: Option<ResMut<'w, AnimationEditorState>>,
     input: MessageReader<'w, 's, PanelInput>,
 }
 
@@ -42,16 +43,228 @@ impl TimelineInput<'_, '_> {
     }
 }
 
-fn select_single(state: &mut Workbench, placement: &str, channel: Channel, time: f32, retirement: &mut AuthoringRetirement) {
-    let selection = [(placement.to_owned(), KeySelection::single(channel.index(), time))].into();
-    retirement.push(std::mem::replace(&mut state.keys, Arc::new(selection)));
+/// 摆放轨道保留对象索引和碰撞盒约束。播放、选区、跳键和快捷键由公共时间轴执行。
+struct SceneTimeline<'a, 'w> {
+    context: &'a Context<'w>,
+    session: &'a EditorAuthoringSession,
+    editor: &'a mut SceneEditorState,
+    workbench: &'a mut Workbench,
+    view: &'a mut tree::SceneTimeline,
+    animation: Option<&'a mut AnimationEditorState>,
+    retirement: &'a mut AuthoringRetirement,
+    timing: &'a mut SceneMotionTiming,
+    bounds: &'a SelectedPlacementViewportState,
+    current: Option<&'a SceneMotionTrack>,
+    write_blocked: bool,
+}
+
+impl SceneTimeline<'_, '_> {
+    fn blocked(&mut self) -> bool {
+        if self.write_blocked { self.editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into(); }
+        self.write_blocked
+    }
+
+    /// 公共动画面板已核对按钮与数值框绑定。这里仅把操作落到活动摆放和场景历史。
+    fn apply_clip_command(&mut self, command: &SceneClipCommand) {
+        use SceneClipCommand::*;
+        if self.busy() { return; }
+        match *command {
+            ToggleEditing if !self.workbench.draft.is_empty() => self.editor.status = "请先插入或还原临时姿势".into(),
+            ToggleEditing => self.workbench.editing = !self.workbench.editing,
+            Frame(ClipFrameField::Frame, value) if value.is_finite() => {
+                let seconds = f64::from(value).round() / f64::from(self.workbench.clock.fps);
+                self.workbench.seek(seconds, self.timing.duration_seconds);
+            }
+            _ if !self.editable() => {}
+            ToggleAutoKey => {
+                if let Some(state) = self.animation.as_deref_mut() { state.toggle_auto_key(); }
+                self.workbench.draft.auto_insert = false;
+            }
+            ResetPose => self.workbench.draft = PoseDraft::default(),
+            _ if self.blocked() => {}
+            Frame(ClipFrameField::EndFrame, value) if value.is_finite() => {
+                let duration = value.max(1.0).round() / self.workbench.clock.fps as f32;
+                // 延长片段不会越过原有尾键，只有缩短才需要核对每个通道末尾。
+                let motion = &self.session.draft.as_ref().expect("已核对当前场景").motion;
+                if duration < self.timing.duration_seconds && motion.tracks().any(|track| Channel::ALL.into_iter()
+                    .any(|channel| channel.keys(track).last().is_some_and(|key| key.time > duration))) {
+                    self.editor.status = "片段结束帧需包含最后一个关键帧".into();
+                    return;
+                }
+                self.timing.duration_seconds = duration;
+                self.workbench.seek(self.workbench.seconds, duration);
+            }
+            SetKeyFrame(frame) if frame.is_finite() => self.set_key_frame(frame),
+            SetValue(axis, value) if value.is_finite() => self.set_value(axis, value),
+            Trim { start, end } if self.workbench.draft.is_empty() => {
+                let source = self.session.draft.as_ref().expect("已核对当前场景").motion.clone();
+                keys::start(self.workbench, self.session, keys::Operation::Trim { source, start, end });
+            }
+            ScaleDuration(to) if self.workbench.draft.is_empty() => {
+                keys::start(self.workbench, self.session, keys::Operation::ScaleDuration(to));
+            }
+            CycleInterpolation | SetTangent { .. } if self.workbench.draft.is_empty() => {
+                let Some((_, record)) = self.context.record(self.editor, self.session) else { return; };
+                let Some(channel) = self.workbench.active_channel(record).filter(|channel| !channel.is_material()) else { return; };
+                if self.current.is_none_or(|track| channel.keys(track).is_empty()) { return; }
+                let tangent = if let SetTangent { time, axis, outgoing, slope } = *command {
+                    if self.workbench.selected_key_time(record) != Some(time) { return; }
+                    Some(keys::Tangent { time, axis, outgoing, slope })
+                } else { None };
+                let op = keys::Operation::Curve { placement: record.id.clone(), channel, tangent };
+                keys::start(self.workbench, self.session, op);
+            }
+            InsertPose => self.insert(true),
+            _ => {}
+        }
+    }
+
+    /// 转到和属性栏、视口手柄完全相同的姿势草稿，沿用各属性的取值约束和自动插帧。
+    fn set_value(&mut self, axis: usize, value: f32) {
+        let Some((scene, record)) = self.context.record(self.editor, self.session) else { return; };
+        let Some(channel) = self.workbench.active_channel(record) else { return; };
+        let Some(mut vector) = self.workbench.pose_for(record, scene).and_then(|p| p.channel_value(channel)) else { return; };
+        if axis >= vector.len() || channel == Channel::MaterialRoughness && axis != 0 { return; }
+        vector[axis] = value;
+        let id = &record.id;
+        let valid = match channel {
+            Channel::Position => self.workbench.set_position(scene, id, vector),
+            Channel::Rotation => self.workbench.set_rotation(scene, id, vector),
+            Channel::Scale => self.workbench.set_scale(scene, id, vector),
+            Channel::MaterialColor => self.workbench.set_material_color(scene, id, vector),
+            Channel::MaterialRoughness => self.workbench.set_material_roughness(scene, id, value),
+        };
+        if !valid { self.editor.status = "数值超出当前属性的有效范围".into(); }
+    }
+
+    fn set_key_frame(&mut self, frame: f32) {
+        let Some((_, record)) = self.context.record(self.editor, self.session) else { return; };
+        let Some(previous) = self.workbench.selected_key_time(record) else { return; };
+        let time = frame / self.workbench.clock.fps as f32;
+        if time != previous && self.workbench.draft.is_empty() {
+            keys::start(self.workbench, self.session, keys::Operation::SetTime(time));
+        }
+    }
+
+    fn insert(&mut self, whole_pose: bool) {
+        let Some((scene, record)) = self.context.record(self.editor, self.session) else { return; };
+        if !self.workbench.can_pose(scene, &record.id) { return; }
+        let Some(pose) = self.workbench.pose_for(record, scene) else { return; };
+        // 插姿势提交整组变动，无草稿时抓取当前变换；普通插键仅记录勾选的通道。
+        let values = if whole_pose && !self.workbench.draft.is_empty() {
+            self.workbench.draft.values()
+        } else {
+            Channel::ALL.map(|channel| {
+                let keyed = if whole_pose { !channel.is_material() } else { self.workbench.keys_channel(channel) };
+                if keyed && channel.supported_by(record) { pose.channel_value(channel) } else { None }
+            })
+        };
+        if values.iter().all(Option::is_none) { return; }
+        // 仅材质关键帧可在网格尚未生成包围盒时写入，碰撞盒由首个变换键建立。
+        let collider = if let Some(track) = self.current.filter(|track| track.has_transform_keys()) {
+            track.collider
+        } else if Channel::ALL.into_iter().zip(values).any(|(channel, value)| !channel.is_material() && value.is_some()) {
+            let Some(collider) = preview::initial_collision(record, scene, self.bounds) else { return; };
+            collider
+        } else {
+            None
+        };
+        let op = keys::Operation::Insert {
+            base: new_track(&Target::new(scene, record), *self.timing, collider, supports_material(record)),
+            time: self.workbench.seconds as f32, values,
+        };
+        keys::start(self.workbench, self.session, op);
+    }
+}
+
+impl panel::TimelineDocument for SceneTimeline<'_, '_> {
+    type Key = SceneMotionKey;
+    fn busy(&self) -> bool { self.workbench.editing_keys() }
+    fn editable(&self) -> bool { self.workbench.editing && !self.workbench.playing }
+
+    fn playback(&self) -> panel::Playback {
+        panel::Playback { position: self.workbench.seconds, duration: self.timing.duration_seconds,
+            playing: self.workbench.playing, fps: self.workbench.clock.fps }
+    }
+
+    fn set_playhead(&mut self, seconds: f64, playing: bool) {
+        self.workbench.seek(seconds, self.timing.duration_seconds);
+        if playing { self.workbench.draft = PoseDraft::default(); }
+        self.workbench.playing = playing;
+    }
+
+    fn viewport(&self) -> Viewport { self.view.viewport }
+    fn set_viewport(&mut self, viewport: Viewport, fps: Option<u32>) {
+        self.view.viewport = viewport;
+        if let Some(fps) = fps { self.workbench.clock.fps = fps; }
+    }
+    fn set_speed(&mut self, speed: f32) { self.workbench.clock.speed = speed; }
+
+    fn active_tracks(&self) -> impl Iterator<Item = (RowId, &[Self::Key])> {
+        let target = self.current.and_then(|track| self.context.browser
+            .placement_record_index(&track.placement_id, self.session.placement_structure_revision)
+            .map(|index| (index, track)));
+        Channel::ALL.into_iter().filter_map(move |channel| {
+            let (index, track) = target?;
+            self.workbench.keys_channel(channel).then(|| (tree::row_id(index, Some(channel)), channel.keys(track)))
+        })
+    }
+    fn time(key: &Self::Key) -> f32 { key.time }
+
+    fn clear_selection(&mut self) { self.retirement.push(std::mem::take(&mut self.workbench.keys)); }
+    fn update_selection(&mut self, track: usize, update: impl FnOnce(&mut KeySelection, usize)) {
+        let Some((record, Some(channel))) = tree::record_for_row(self.context, self.session, RowId::Track(track)) else { return; };
+        let selection = Arc::make_mut(&mut self.workbench.keys);
+        let entry = selection.entry(record.id.clone()).or_default();
+        update(entry, channel.index());
+        if entry.0.is_empty() { selection.remove(&record.id); }
+    }
+
+    fn selection_changed(&mut self, key: Option<(usize, usize)>) {
+        // 在多通道间跳键或直接点菱形时，数值栏跟随命中的通道，保留原插帧集合。
+        if let Some((track, _)) = key {
+            self.workbench.last_channel = Some(Channel::ALL[track % Channel::COUNT]);
+        }
+    }
+
+    fn move_keys(&mut self, delta: f32) {
+        if !self.blocked() { keys::start(self.workbench, self.session, keys::Operation::Move(delta)); }
+    }
+
+    fn edit(&mut self, action: Action) {
+        if !self.workbench.editing && action != Action::Copy { return; }
+        match action {
+            Action::PlaybackMode | Action::InsertKey | Action::DeleteKeys | Action::Paste if self.blocked() => {}
+            Action::PlaybackMode => {
+                self.timing.playback = match self.timing.playback {
+                    SceneMotionPlayback::Once => SceneMotionPlayback::Loop,
+                    SceneMotionPlayback::Loop => SceneMotionPlayback::PingPong,
+                    SceneMotionPlayback::PingPong => SceneMotionPlayback::Once,
+                };
+                self.workbench.seek(self.workbench.seconds, self.timing.duration_seconds);
+            }
+            Action::InsertKey => self.insert(false),
+            Action::Copy => keys::start(self.workbench, self.session, keys::Operation::Copy),
+            Action::DeleteKeys => keys::start(self.workbench, self.session, keys::Operation::Delete),
+            Action::Paste => {
+                let motion = &self.session.draft.as_ref().expect("已核对当前场景").motion;
+                if let Some(copy) = &self.workbench.clipboard && Arc::ptr_eq(&copy.source, &motion.source) {
+                    let op = keys::Operation::Paste { keys: copy.keys.clone(), time: self.workbench.seconds as f32 };
+                    keys::start(self.workbench, self.session, op);
+                }
+            }
+            Action::Undo => self.editor.undo_requested = true,
+            Action::Redo => self.editor.redo_requested = true,
+            _ => {}
+        }
+    }
 }
 
 fn new_track(target: &Target, timing: SceneMotionTiming, collider: Option<crate::authoring::scene_motion::SceneMotionCollider>, supports_material: bool) -> SceneMotionTrack {
     SceneMotionTrack {
         placement_id: target.placement_id.clone(), duration_seconds: timing.duration_seconds, playback: timing.playback,
         position: Vec::new(), rotation: Vec::new(), scale: Vec::new(),
-        material: default(), supports_material, collider,
+        material: default(), curves: Default::default(), supports_material, collider,
     }
 }
 
@@ -61,10 +274,8 @@ pub(super) fn input(
     mut session: ResMut<EditorAuthoringSession>,
     mut workbench: ResMut<Workbench>,
     mut retirement: ResMut<AuthoringRetirement>,
-    mut edits: MessageReader<NumericInputCommitted>,
     mut tree_opens: MessageReader<OpenSceneAnimation>,
     menu: Res<SceneContextMenuState>,
-    fields: Query<(&SceneMotionField, &controls::FieldTarget), Without<NumericInputDisabled>>,
     clicks: Query<(&SceneMotionButton, &EditorButtonClick), (Changed<EditorButtonClick>, Without<InteractionDisabled>)>,
     numeric_mouse: Res<SceneEditorNumericScrubMouseGuard>,
     bounds: Res<SelectedPlacementViewportState>,
@@ -73,16 +284,28 @@ pub(super) fn input(
     mut view: ResMut<tree::SceneTimeline>,
     (mut clipboard, files): (ResMut<Clipboard>, Option<Res<crate::ui::file_manager::FileWriteReservations>>),
 ) {
-    let panel = timeline.panels.iter().find(|(host, _)| **host == Host::Scene).map(|(_, state)| state);
-    workbench.wheel_owned = panel.is_some_and(|p| p.wheel_owned);
+    let panel = timeline.panels.iter().find(|(host, _)| **host == Host::Animation).map(|(_, state)| state);
+    let host = timeline.scene.as_deref_mut().filter(|scene| scene.open && panel.is_some_and(|p| p.identity == scene.identity));
+    workbench.wheel_owned = host.is_some() && panel.is_some_and(|p| p.wheel_owned);
+    let command = host.and_then(|scene| {
+        let command = scene.command.take()?;
+        if matches!(command, SceneClipCommand::SetValue(..) | SceneClipCommand::SetKeyFrame(_)
+            | SceneClipCommand::CycleInterpolation | SceneClipCommand::SetTangent { .. }) {
+            // 失焦与点选另一行可能同帧发生。控件核对的是投影时的目标，这里再核对已生效的场景选区。
+            let row = scene.view.selected_channel?;
+            let (record, channel) = tree::record_for_row(&context, &session, RowId::Track(row))?;
+            if context.record(&editor, &session)?.1.id != record.id || workbench.active_channel(record) != channel {
+                return None;
+            }
+        }
+        Some(command)
+    });
     if !context.can_edit(&editor, &session) {
-        edits.clear();
         tree_opens.clear();
         timeline.input.clear();
         return;
     }
     let Some(scene) = context.scene(&editor, &session) else {
-        edits.clear();
         tree_opens.clear();
         timeline.input.clear();
         return;
@@ -103,67 +326,34 @@ pub(super) fn input(
     use SceneMotionButton::*;
     let menu_action = menu.ready.as_ref().filter(|request| can_click
         && request.target.current(&editor, &session) && request.target.allows(request.action));
+    if matches!(command, Some(SceneClipCommand::Close)) { workbench.close(); timeline.input.clear(); return; }
+    let active_id = command.as_ref().and_then(|_| motion.active_clip_id())
+        .filter(|id| workbench.clip_id.as_deref() == Some(*id)).map(str::to_owned);
+    let active_id = active_id.as_deref();
+    let clip_edit = menu_action.and_then(|request| match &request.target.key {
+        SceneObjectKey::MainSceneAnimation(id) => Some((id.as_str(), request.action)),
+        _ => None,
+    }).or_else(|| match command.as_ref() {
+        Some(SceneClipCommand::Duplicate) => Some((active_id?, SceneMenuAction::Copy)),
+        Some(SceneClipCommand::Delete) => Some((active_id?, SceneMenuAction::Delete)),
+        _ => None,
+    });
     let create = menu_action.is_some_and(|request| request.action == SceneMenuAction::NewSceneAnimation)
-        || (click == Some(Add) && workbench.scene.as_ref() == Some(scene));
+        || (matches!(command, Some(SceneClipCommand::Create)) && workbench.scene.as_ref() == Some(scene) && motion.available());
     let property_name = if can_click && !menu.owns_mouse()
         && !timeline.text.as_ref().is_some_and(|text| text.block_shortcuts)
     {
         names.read(&context, &editor, &session, timeline.keyboard.as_deref_mut(), timeline.focus.focus.as_deref_mut())
     } else { None };
     let rename = property_name.as_ref().map(|(id, name)| (id.as_str(), name.as_str())).or_else(|| {
+        if let Some(SceneClipCommand::Rename(name)) = &command { return Some((active_id?, name.as_str())); }
         let request = menu_action.filter(|request| request.action == SceneMenuAction::Rename)?;
         let SceneObjectKey::MainSceneAnimation(id) = &request.target.key else { return None; };
         (request.name != request.target.name).then_some((id.as_str(), request.name.as_str()))
     });
-    let duration_edit = if let Some(clip_id) = motion.active_clip_id()
-        .filter(|id| workbench.scene.as_ref() == Some(scene) && workbench.clip_id.as_deref() == Some(*id))
-    {
-        let fps = f64::from(workbench.clock.fps);
-        let before = motion.timing();
-        let mut after = before;
-        // 先处理失焦已提交的字段，再切换工作台；旧字段始终属于原片段。
-        for edit in edits.read() {
-            let Ok((field, binding)) = fields.get(edit.entity) else { continue; };
-            if &binding.0 != scene || binding.1 != clip_id || edit.outcome != NumericInputCommitOutcome::Accepted
-                || !edit.changed && !edit.edited
-            { continue; }
-            let NumericValue::F32(value) = edit.value else { continue; };
-            if !value.is_finite() { continue; }
-            match field {
-                SceneMotionField::Frame => workbench.seek(f64::from(value).round() / fps, after.duration_seconds),
-                SceneMotionField::EndFrame => {
-                    if write_blocked {
-                        editor.status = BLENDER_FILE_BLOCKER.into();
-                        continue;
-                    }
-                    let duration = (f64::from(value.max(1.0)).round() / fps) as f32;
-                    let last = motion.tracks().flat_map(|track| Channel::ALL.into_iter().filter_map(|channel| channel.keys(track).last()))
-                        .map(|key| key.time).fold(0.0, f32::max);
-                    if duration < last {
-                        editor.status = "片段结束帧需包含最后一个关键帧".into();
-                        continue;
-                    }
-                    after.duration_seconds = duration;
-                    let seconds = workbench.seconds;
-                    workbench.seek(seconds, duration);
-                }
-            }
-        }
-        (before != after).then(|| (clip_id.to_owned(), before, after))
-    } else { edits.clear(); None };
-    if let Some((clip_id, before, after)) = duration_edit {
-        let session = &mut *session;
-        session.draft.as_mut().expect("已核对当前场景").motion.set_timing(after);
-        session.undo.push(EditorCommand::SceneMotionTimingChanged { clip_id, before, after });
-        retirement.push(std::mem::take(&mut session.redo));
-        session.mark_changed(&mut editor);
-        editor.status = "场景动画已修改".into();
-    }
-
     // 只拦写片段的操作，播放、查看、时间轴选区以及复制 ID 仍可用。
-    let edits_clip = create || rename.is_some() || menu_action.is_some_and(|request|
-        matches!(request.target.key, SceneObjectKey::MainSceneAnimation(_))
-            && matches!(request.action, SceneMenuAction::Copy | SceneMenuAction::Delete));
+    let edits_clip = create || rename.is_some() || clip_edit.is_some_and(|(_, action)|
+        matches!(action, SceneMenuAction::Copy | SceneMenuAction::Delete));
     let edit = if write_blocked && edits_clip {
         Some(Err(BLENDER_FILE_BLOCKER.into()))
     } else if create {
@@ -175,10 +365,8 @@ pub(super) fn input(
         }))
     } else if let Some((id, name)) = rename {
         Some(session.rename_scene_motion_clip(id, name).map(|()| "已改动画名称"))
-    } else if let Some(request) = menu_action
-        && let SceneObjectKey::MainSceneAnimation(id) = &request.target.key
-    {
-        match request.action {
+    } else if let Some((id, action)) = clip_edit {
+        match action {
             SceneMenuAction::Copy => {
                 let active = session.draft.as_ref().and_then(|draft| draft.motion.active_clip_id()).map(str::to_owned);
                 Some(session.duplicate_scene_motion_clip(id).map(|_| {
@@ -190,7 +378,7 @@ pub(super) fn input(
                 }))
             }
             SceneMenuAction::Delete => Some(session.remove_scene_motion_clip(id).map(|()| {
-                if workbench.clip_id.as_deref() == Some(id.as_str()) { workbench.close(); }
+                if workbench.clip_id.as_deref() == Some(id) { workbench.close(); }
                 "已删除场景动画"
             })),
             _ => None,
@@ -221,17 +409,22 @@ pub(super) fn input(
         }
         return;
     }
-    if click == Some(Open) || open_from_tree.is_some() {
+    let adjacent = match command {
+        Some(SceneClipCommand::Select(index)) if active_id.is_some() => Some(index),
+        _ => None,
+    };
+    if click == Some(Open) || open_from_tree.is_some() || adjacent.is_some() {
         let draft = session.draft.as_mut().expect("已核对当前场景");
         if draft.motion.available() {
-            let id = open_from_tree.or_else(|| context.browser.selected_scene_animation(&draft.scene_id));
-            if let Some(id) = id && !draft.motion.select_clip(id) { return; }
+            if let Some(index) = adjacent {
+                if !draft.motion.select_clip_at(index) { return; }
+            } else if let Some(id) = open_from_tree.or_else(|| context.browser.selected_scene_animation(&draft.scene_id))
+                && !draft.motion.select_clip(id) { return; }
             workbench.open(&draft.scene_id, draft.motion.active_clip_id());
         } else {
             editor.status = "当前场景没有可写入动画的主场景 GLB".into();
         }
     }
-    if click == Some(Close) { workbench.close(); }
     let Some(scene) = context.scene(&editor, &session).filter(|scene| workbench.scene.as_ref() == Some(*scene))
         else { return; };
     let selected = context.record(&editor, &session).map(|(_, record)| record);
@@ -246,136 +439,37 @@ pub(super) fn input(
         view.pending_channel = None;
     }
     let timing_before = motion.timing();
+    // 撤销或重做时长变更后，原播放头可能已越过恢复的片段末尾。
+    if workbench.seconds > f64::from(timing_before.duration_seconds) {
+        workbench.seek(f64::from(timing_before.duration_seconds), timing_before.duration_seconds);
+    }
     let mut timing = timing_before;
-    let duration = timing.duration_seconds;
-    if click == Some(ResetPose) { workbench.draft = PoseDraft::default(); }
-    if click == Some(ToggleAutoPlay) {
+    if click == Some(ToggleAutoPlay) && workbench.editing {
         if write_blocked { editor.status = BLENDER_FILE_BLOCKER.into(); }
         else { timing.auto_play = !timing.auto_play; }
     }
-    let mut insert = can_click && !workbench.editing_keys() && timeline.insert_in_viewport();
-    let current = target.as_ref().and_then(|t| motion.get(&t.placement_id));
-    for event in timeline.input.read() {
-        if !view.accepts(event, &session) { continue; }
-        match &event.command {
-            Command::SetViewport(viewport) => view.viewport = *viewport,
-            Command::SetFps(fps) => {
-                workbench.clock.fps = (*fps).max(1);
-                view.viewport.sanitize(duration, workbench.clock.fps);
-            }
-            Command::SetSpeed(speed) => workbench.clock.speed = *speed,
-            Command::SelectRow { .. } => {} // 正式对象选择在场景树派发前消费。
-            _ if workbench.editing_keys() => {}
-            Command::Seek(time) => workbench.seek(f64::from(*time), duration),
-            Command::PickKey { row, index, time, additive } => {
-                let Some((record, Some(channel))) = tree::record_for_row(&context, &session, *row) else { continue; };
-                let Some(key) = motion.get(&record.id).and_then(|track| channel.keys(track).get(*index)) else { continue; };
-                if key.time != *time { continue; }
-                let chosen = workbench.keys.get(&record.id).is_some_and(|s| s.contains(channel.index(), key.time));
-                if *additive {
-                    let selection = Arc::make_mut(&mut workbench.keys);
-                    let entry = selection.entry(record.id.clone()).or_default();
-                    entry.toggle(channel.index(), key.time);
-                    if entry.0.is_empty() { selection.remove(&record.id); }
-                } else if !chosen {
-                    select_single(&mut workbench, &record.id, channel, key.time, &mut retirement);
-                }
-                workbench.seek(f64::from(key.time), duration);
-            }
-            Command::SelectRange { rows, start, end, additive } => {
-                if !additive { retirement.push(std::mem::take(&mut workbench.keys)); }
-                let selection = Arc::make_mut(&mut workbench.keys);
-                for row in rows {
-                    let Some((record, Some(channel))) = tree::record_for_row(&context, &session, *row) else { continue; };
-                    let Some(track) = motion.get(&record.id) else { continue; };
-                    let keys = channel.keys(track);
-                    let first = keys.partition_point(|key| key.time < *start);
-                    if keys.get(first).is_some_and(|key| key.time <= *end) {
-                        selection.entry(record.id.clone()).or_default().0.push((channel.index(), *start, *end));
-                    }
-                }
-            }
-            Command::MoveKeys(delta) if !workbench.playing && *delta != 0.0 => {
-                if write_blocked { editor.status = BLENDER_FILE_BLOCKER.into(); }
-                else { keys::start(&mut workbench, &session, keys::Operation::Move(*delta)); }
-            }
-            Command::PreviewMove(_) | Command::MoveKeys(_) | Command::DocumentShortcut(_) => {}
-            Command::Action(action) => match action {
-                Action::PlaybackMode | Action::InsertKey | Action::DeleteKeys | Action::Paste if write_blocked => {
-                    editor.status = BLENDER_FILE_BLOCKER.into();
-                }
-                Action::Play => {
-                    let seconds = workbench.seconds;
-                    if workbench.playing {
-                        let fps = f64::from(workbench.clock.fps);
-                        workbench.seek((seconds * fps).round() / fps, duration);
-                    }
-                    else {
-                        if seconds >= f64::from(duration) { workbench.seek(0.0, duration); }
-                        workbench.draft = PoseDraft::default();
-                        workbench.elapsed = workbench.seconds;
-                        workbench.playing = true;
-                    }
-                }
-                Action::PlaybackMode => {
-                    timing.playback = match timing.playback { SceneMotionPlayback::Once => SceneMotionPlayback::Loop,
-                        SceneMotionPlayback::Loop => SceneMotionPlayback::PingPong, SceneMotionPlayback::PingPong => SceneMotionPlayback::Once };
-                    let seconds = workbench.seconds;
-                    workbench.seek(seconds, duration);
-                }
-                Action::PreviousKey | Action::NextKey => {
-                    if let Some(track) = current {
-                        let channels = Channel::ALL.into_iter().filter(|c| workbench.keys_channel(*c))
-                            .map(|c| (c, c.keys(track)));
-                        if let Some((channel, _, time)) = step_to_key(*action == Action::NextKey, workbench.seconds as f32,
-                            &mut view.viewport, channels, |key| key.time)
-                        {
-                            select_single(&mut workbench, &track.placement_id, channel, time, &mut retirement);
-                            workbench.seek(f64::from(time), duration);
-                        }
-                    }
-                }
-                Action::InsertKey => insert = true,
-                Action::Copy => keys::start(&mut workbench, &session, keys::Operation::Copy),
-                Action::DeleteKeys => keys::start(&mut workbench, &session, keys::Operation::Delete),
-                Action::Paste => {
-                    if let Some(copy) = &workbench.clipboard && Arc::ptr_eq(&copy.source, &motion.source) {
-                        let op = keys::Operation::Paste { keys: copy.keys.clone(), time: workbench.seconds as f32 };
-                        keys::start(&mut workbench, &session, op);
-                    }
-                }
-                Action::Undo => editor.undo_requested = true,
-                Action::Redo => editor.redo_requested = true,
-                _ => {}
-            }
-        }
+    let insert = can_click && workbench.editing && !workbench.editing_keys() && timeline.insert_in_viewport();
+    let panel = timeline.panels.iter().find(|(host, _)| **host == Host::Animation).map(|(_, state)| state);
+    let mut document = SceneTimeline {
+        context: &context, session: &session, editor: &mut editor, workbench: &mut workbench,
+        animation: timeline.animation.as_deref_mut(), view: &mut view, retirement: &mut retirement, timing: &mut timing, bounds: &bounds,
+        current: target.as_ref().and_then(|t| motion.get(&t.placement_id)), write_blocked,
+    };
+    if let Some(command) = command.as_ref().filter(|_| active_id == Some(clip_id)) {
+        document.apply_clip_command(command);
     }
-    if insert && write_blocked {
-        editor.status = BLENDER_FILE_BLOCKER.into();
-        insert = false;
-    }
-    if insert && !workbench.playing
-        && let Some((target, record)) = target.as_ref().zip(selected)
-        && workbench.has_keying_tracks(record)
-        && let Some(pose) = workbench.pose_for(record, scene)
+    // 手柄只在释放时写草稿。属性栏拖数值则连续预览，等捕获结束后整组只记一笔历史。
+    if document.workbench.draft.auto_insert && !document.busy() && document.editable()
+        && timeline.scrub.as_ref().is_none_or(|scrub| scrub.entity.is_none())
     {
-        let values = Channel::ALL.map(|channel| {
-            if workbench.keys_channel(channel) && channel.supported_by(record) { pose.channel_value(channel) } else { None }
-        });
-        // 仅材质关键帧可在网格尚未生成包围盒时写入，碰撞盒由首个变换键建立。
-        let collider = if let Some(track) = current.filter(|track| track.has_transform_keys()) {
-            track.collider
-        } else if Channel::ALL.into_iter().zip(values).any(|(channel, value)| !channel.is_material() && value.is_some()) {
-            let Some(collider) = preview::initial_collision(record, scene, &bounds) else { return; };
-            collider
-        } else {
-            None
-        };
-        let op = keys::Operation::Insert {
-            base: new_track(target, timing, collider, supports_material(record)), time: workbench.seconds as f32, values,
-        };
-        keys::start(&mut workbench, &session, op);
+        document.workbench.draft.auto_insert = false;
+        if document.animation.as_ref().is_some_and(|state| state.auto_key)
+            && !document.workbench.draft.is_empty() && !document.blocked() { document.insert(true); }
     }
+    for event in timeline.input.read() {
+        if document.view.accepts(event, &session) { panel::apply_command(&mut document, panel, &event.command); }
+    }
+    if insert { panel::apply_command(&mut document, panel, &Command::Action(Action::InsertKey)); }
     if timing != timing_before {
         let clip_id = clip_id.to_owned();
         session.draft.as_mut().unwrap().motion.set_timing(timing);

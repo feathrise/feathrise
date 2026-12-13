@@ -186,25 +186,21 @@ pub struct ExpandedAssetPreview {
     pub return_tab: feathrise_editor_core::PresetWorkspaceTab,
     pub view: super::view_math::AssetPreviewView,
     pub image: ImagePreviewView,
-    pub snapping: EditorSnapSettings,
     pub framed: bool,
     pub target: AssetPreviewModelTarget,
     pub audio_position: f64, // 后台标签只记试听秒数，音频输出和解码数据仍由唯一会话持有。
-    pub restore_cursor: usize, // 重新加载模型后按固定预算找回原primitive，不同步遍历整个目录。
 }
 
 impl ExpandedAssetPreview {
     pub fn remember(&mut self, navigation: &AssetPreviewNavigation) {
         self.view = navigation.view;
         self.image = navigation.image;
-        self.snapping = navigation.snapping;
         self.framed = navigation.framed;
     }
 
     pub fn restore(&self, navigation: &mut AssetPreviewNavigation) {
         navigation.view = self.view;
         navigation.image = self.image;
-        navigation.snapping = self.snapping;
         navigation.framed = self.framed;
         navigation.drag = None;
     }
@@ -722,6 +718,12 @@ pub struct AssetPreviewWorkspace {
 pub const MAX_MEDIA_TABS: usize = 32; // 仅32份轻量身份/视角/位置，绝不保留32套模型、RTT或音频输出。
 
 impl AssetPreviewWorkspace {
+    /// 中央模型文件只向三维工作台提交内容。图片、音频等继续使用媒体页。
+    pub fn editing_model(&self) -> bool {
+        self.central_active && self.expanded.as_ref()
+            .is_some_and(|tab| preview_file_kind(&tab.path) == AssetPreviewFileKind::Model)
+    }
+
     pub fn tabs(&self) -> impl Iterator<Item = &ExpandedAssetPreview> {
         self.expanded.iter().chain(self.parked.iter())
     }
@@ -777,7 +779,6 @@ pub fn is_glb(path: &str) -> bool {
 #[derive(Component, Clone, Default)]
 pub struct AssetPreviewCenterHost;
 
-use feathrise_editor_core::EditorSnapSettings;
 use super::view_math::AssetPreviewView;
 
 /// 图片只有二维平移和倍率，不再与三维相机共用含义不同的字段。
@@ -796,7 +797,6 @@ impl Default for ImagePreviewView {
 pub struct AssetPreviewNavigation {
     pub view: AssetPreviewView, // 场景和模型实例使用同型公共三维观察快照。
     pub image: ImagePreviewView,
-    pub snapping: EditorSnapSettings,
     pub framed: bool, // 内容首次就绪才按真实范围取景；恢复标签不会覆盖已有视角。
     pub drag: Option<AssetPreviewDrag>, // 捕获后允许移出画布继续拖动，直到原按键松开。
     pub mouse_captured: bool,   // 极短按下/松开同帧也必须发布一次鼠标所有权。
@@ -804,19 +804,9 @@ pub struct AssetPreviewNavigation {
 }
 
 impl AssetPreviewNavigation {
-    pub fn snapping(&self) -> EditorSnapSettings {
-        self.snapping
-    }
-
-    pub fn grid_visible(&self) -> bool {
-        self.snapping.show_grid
-    }
-
-    /// 同一个 GLB 选择其他子网格时恢复取景，文件标签的辅助线与吸附偏好仍有效。
+    /// 标签只保存视角。网格和吸附属于整个编辑器，不随文件恢复。
     pub fn reset_for_model_target(&mut self) {
-        let snapping = self.snapping;
         *self = Self::default();
-        self.snapping = snapping;
     }
 
     /// 共用编辑器鼠标门，使拖动越过画布也不会触发场景相机或笔刷。

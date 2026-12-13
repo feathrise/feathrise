@@ -1066,8 +1066,8 @@ mod tests {
             asset_root: project.asset_root.clone(), project_identity: Some(project), ..default() });
         world.insert_resource(AssetPreviewWorkspace { central_active: true,
             expanded: Some(ExpandedAssetPreview { id: 1, path: "skinned_rig.glb".into(),
-                return_tab: feathrise_editor_core::PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
-                framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 }), ..default() });
+                return_tab: feathrise_editor_core::PresetWorkspaceTab::Scene, view: default(), image: default(),
+                framed: false, target: default(), audio_position: 0.0 }), ..default() });
 
         assert!(begin_revalidation(&mut world, &mut SurfaceProjection::default()).is_none());
         let editor = world.resource::<AnimationEditorState>();
@@ -1101,8 +1101,8 @@ mod tests {
         editor.sessions.insert(path.clone(), session);
         world.insert_resource(editor);
         world.insert_resource(AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 1, path: "fixture.glb".into(),
-            return_tab: feathrise_editor_core::PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
-            framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 }), central_active: true, ..default() });
+            return_tab: feathrise_editor_core::PresetWorkspaceTab::Scene, view: default(), image: default(),
+            framed: false, target: default(), audio_position: 0.0 }), central_active: true, ..default() });
         world.insert_resource(feathrise_editor_animation_model::host::AnimationHost {
             open: true, tab: feathrise_editor_core::PresetWorkspaceTab::AssetPreview, ..default() });
         world.insert_resource(AssetPreviewState { selected_tab: Some(1),

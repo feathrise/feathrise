@@ -218,6 +218,8 @@ mod tests {
     use super::*;
     use std::{path::Path, time::Duration};
     use bevy::ecs::system::RunSystemOnce;
+    use feathrise_editor_animation_model::assembly::{ClipFrameField, SceneClipCommand, SceneTimelineHost};
+    use feathrise_editor_ui::animation_timeline::panel::{Action, Command, Host, PanelInput, PanelState};
     use feathrise_editor_core::PresetWorkspaceTab;
     use crate::{
         authoring::{scene_motion::SceneMotionDocument, test_heightfield_draft},
@@ -346,29 +348,109 @@ mod tests {
         assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::new(2.0, 4.0, 4.0));
     }
 
-    #[test]
-    fn active_modeling_blocks_real_scene_timeline_play_input() {
+    fn input_fixture() -> (App, u64) {
         use bevy::clipboard::Clipboard;
-        use feathrise_editor_ui::{NumericInputCommitted, animation_timeline::panel::{Action, Command, Host, PanelInput}};
         use crate::{authoring::AuthoringRetirement, resources::SceneEditorNumericScrubMouseGuard,
             ui::scene_context_menu::SceneContextMenuState, viewport::SelectedPlacementViewportState};
 
+        let (mut app, _, scene, clip) = fixture();
+        app.add_message::<super::super::OpenSceneAnimation>()
+            .add_message::<PanelInput>().init_resource::<AuthoringRetirement>()
+            .init_resource::<SceneContextMenuState>().init_resource::<SceneEditorNumericScrubMouseGuard>()
+            .init_resource::<SelectedPlacementViewportState>().init_resource::<super::super::tree::SceneTimeline>()
+            .init_resource::<Clipboard>();
+        let session = app.world().resource::<EditorAuthoringSession>();
+        let source = session.draft.as_ref().unwrap().motion.source.clone();
+        let revision = session.revision;
+        let identity = app.world_mut().resource_mut::<super::super::tree::SceneTimeline>()
+            .bind(Some((source, scene, clip, revision))).unwrap();
+        (app, identity)
+    }
+
+    fn clip_command(app: &mut App, command: SceneClipCommand) {
+        app.world_mut().run_system_once(super::super::controls::project).unwrap();
+        app.world_mut().resource_mut::<SceneTimelineHost>().command = Some(command);
+        app.world_mut().run_system_once(super::super::input::input).unwrap();
+    }
+
+    fn panel_fixture() -> App {
+        let (mut app, id) = input_fixture();
+        let mut animation = feathrise_editor_animation_model::resources::AnimationEditorState::default();
+        animation.auto_key = false;
+        app.insert_resource(animation);
+        app.insert_resource(SceneTimelineHost { open: true, editable: true, identity: Some(id), ..default() });
+        app.world_mut().spawn((Host::Animation, PanelState { identity: Some(id), ..default() }));
+        app
+    }
+
+    #[test]
+    fn read_only_panel_keeps_preview_but_rejects_pose_and_duration_writes() {
+        use SceneClipCommand::*;
+        let mut app = panel_fixture();
+        clip_command(&mut app, ToggleEditing);
+        assert!(app.world().resource::<Workbench>().editing); // 待插帧时先明确处理姿势。
+        clip_command(&mut app, ResetPose);
+        clip_command(&mut app, ToggleEditing);
+        clip_command(&mut app, ToggleAutoKey);
+        clip_command(&mut app, SetValue(0, 2.0));
+        clip_command(&mut app, Frame(ClipFrameField::EndFrame, 150.0));
+        clip_command(&mut app, Frame(ClipFrameField::Frame, 15.0));
+        let state = app.world().resource::<Workbench>();
+        assert!(!state.editing && state.draft.is_empty());
+        assert!(!app.world().resource::<feathrise_editor_animation_model::resources::AnimationEditorState>().auto_key);
+        assert_eq!(state.seconds, 0.5);
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+        clip_command(&mut app, ToggleEditing);
+        assert!(app.world().resource::<Workbench>().editing);
+        assert_eq!(app.world().resource::<Workbench>().seconds, 0.5);
+    }
+
+    #[test]
+    fn changing_channel_before_focus_loss_cannot_write_the_new_channel() {
+        let mut app = panel_fixture();
+        clip_command(&mut app, SceneClipCommand::ResetPose);
+        app.world_mut().run_system_once(super::super::controls::project).unwrap();
+        app.world_mut().resource_mut::<Workbench>().select_track(super::super::Channel::Rotation, false);
+        app.world_mut().resource_mut::<SceneTimelineHost>().command = Some(SceneClipCommand::SetValue(1, 80.0));
+        app.world_mut().run_system_once(super::super::input::input).unwrap();
+        assert!(app.world().resource::<Workbench>().draft.is_empty());
+    }
+
+    #[test]
+    fn numeric_edits_and_auto_key_share_one_pose_transaction() {
+        use SceneClipCommand::*;
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(Default::default);
+        let mut app = panel_fixture();
+        clip_command(&mut app, ResetPose);
+        clip_command(&mut app, SetValue(2, 2.5));
+        assert_eq!(app.world().resource::<Workbench>().draft.scale, Some([1.1, 1.2, 2.5]));
+        clip_command(&mut app, ToggleAutoKey);
+        assert!(!app.world().resource::<Workbench>().editing_keys());
+        app.world_mut().resource_mut::<Workbench>().select_track(super::super::Channel::Rotation, true);
+        clip_command(&mut app, SetValue(1, 42.0));
+        let start = std::time::Instant::now();
+        while app.world().resource::<Workbench>().editing_keys() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            app.world_mut().run_system_once(super::super::keys::finish).unwrap();
+            std::thread::yield_now();
+        }
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert_eq!(session.undo.len(), 1);
+        let track = session.draft.as_ref().unwrap().motion.get("move-test").unwrap();
+        assert_eq!(track.rotation[0].value[1], 42.0);
+        assert_eq!(track.scale[0].value, [1.1, 1.2, 2.5]);
+        assert!(track.position.is_empty());
+        assert!(app.world().resource::<Workbench>().draft.is_empty());
+    }
+
+    #[test]
+    fn active_modeling_blocks_real_scene_timeline_play_input() {
         for modeling in [false, true] {
-            let (mut app, _root, scene, clip) = fixture();
-            app.add_message::<NumericInputCommitted>().add_message::<super::super::OpenSceneAnimation>()
-                .add_message::<PanelInput>().init_resource::<AuthoringRetirement>()
-                .init_resource::<SceneContextMenuState>().init_resource::<SceneEditorNumericScrubMouseGuard>()
-                .init_resource::<SelectedPlacementViewportState>().init_resource::<super::super::tree::SceneTimeline>()
-                .init_resource::<Clipboard>();
-            let session = app.world().resource::<EditorAuthoringSession>();
-            let source = session.draft.as_ref().unwrap().motion.source.clone();
-            let revision = session.revision;
-            let identity = app.world_mut().resource_mut::<super::super::tree::SceneTimeline>()
-                .bind(Some((source, scene, clip, revision))).unwrap();
+            let (mut app, identity) = input_fixture();
             if modeling {
                 app.world_mut().resource_mut::<crate::authoring::mesh_edit::MeshEditState>().activate_for_test();
             }
-            app.world_mut().write_message(PanelInput { host: Host::Scene, identity, command: Command::Action(Action::Play) });
+            app.world_mut().write_message(PanelInput { host: Host::Animation, identity, command: Command::Action(Action::Play) });
             app.world_mut().run_system_once(super::super::input::input).unwrap();
             assert_eq!(app.world().resource::<Workbench>().playing, !modeling);
             if modeling { assert_eq!(app.world().resource::<Workbench>().draft.position, Some([7.0, 8.0, 9.0])); }

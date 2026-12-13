@@ -8,9 +8,6 @@ use bevy::prelude::*;
 #[derive(Resource)]
 pub(crate) struct ShadingState {
     pub(crate) mode: ShadingMode,
-    // 场景预览属性只影响当前视口，两个选项可以独立组合且不修改源资产。
-    pub(crate) flat: bool,
-    pub(crate) triangles: bool,
     pub(super) menu_open: bool,
     pub(super) xray: bool,
     pub(super) cavity: bool,
@@ -22,8 +19,6 @@ impl Default for ShadingState {
     fn default() -> Self {
         Self {
             mode: ShadingMode::Rendered,
-            flat: false,
-            triangles: false,
             menu_open: false,
             // Blender式线框默认观察完整拓扑，包括地面以下和背面的边；可手动关闭穿透。
             xray: true,
@@ -35,9 +30,12 @@ impl Default for ShadingState {
     }
 }
 
-/// 中央 GLB 和地图各保留一份会话偏好，切换文件或标签只改变应用目标。
+/// 地形面板的平面着色与三角线只叠到目标表面。四球、穿透和光照统一归 ShadingState。
 #[derive(Resource, Default)]
-pub(crate) struct AssetPreviewShadingState(pub(crate) ShadingState);
+pub(crate) struct ModelSurfaceDisplay {
+    pub(crate) flat: bool,
+    pub(crate) triangles: bool,
+}
 
 impl ShadingState {
     pub(crate) fn apply(&mut self, action: ShadingAction) {
@@ -80,9 +78,7 @@ impl ShadingState {
                 self.normals as u8 as f32,
                 self.background as u8 as f32,
             ),
-            // 保留 z 的模型纯线框合同；w 的低两位分别承载平直和三角线叠加。
-            wire: Vec4::new(self.xray as u8 as f32, self.studio as u8 as f32, 0.,
-                (u8::from(self.flat) | (u8::from(self.triangles) << 1)) as f32),
+            wire: Vec4::new(self.xray as u8 as f32, self.studio as u8 as f32, 0., 0.),
         }
     }
 }

@@ -147,10 +147,6 @@ pub(crate) fn control_editor_viewport(
         &UiInteraction,
     )>,
     overlays: Query<(&ViewportHost, &Node, &RelativeCursorPosition), Without<ViewportCanvas>>,
-    weight_tools: Query<
-        (&Node, &RelativeCursorPosition),
-        With<crate::ui::asset_preview::weights::panel::BoneToolRail>,
-    >,
     buttons: Query<
         (&EditorButtonClick, &AssetPreviewAction),
         (
@@ -216,10 +212,7 @@ pub(crate) fn control_editor_viewport(
         }
         let over_controls = overlays.iter().any(|(owner, node, at)| {
             *owner == host && node.display != Display::None && at.cursor_over()
-        }) || host == ViewportHost::Asset
-            && weight_tools
-                .iter()
-                .any(|(node, at)| node.display != Display::None && at.cursor_over());
+        });
         let hovered = cursor.cursor_over() && *interaction != UiInteraction::None && !over_controls;
         let held = next.drag.filter(|drag| drag.canvas == entity);
         let Some(mut view) = views.view(host) else {

@@ -137,9 +137,9 @@ fn scale_accounts_for_scene_hold_and_restores_original_glb_timing_after_save() {
         .iter()
         .enumerate()
         .map(|(i, track)| {
-            let mut after = track.keys.clone();
-            duration.scale_keys(&mut after).unwrap();
-            (i, track.keys.clone(), after)
+            let mut after = track.clone();
+            after.scale_times(duration.before, duration.after).unwrap();
+            (i, track.keys.clone(), after.keys)
         })
         .collect();
     let edit = Edit::Channels {
@@ -164,6 +164,29 @@ fn scale_accounts_for_scene_hold_and_restores_original_glb_timing_after_save() {
     let restored = AnimationDocument::load(&path).unwrap();
     assert_eq!(restored.clips[0].channels, source.channels);
     assert_eq!(restored.clip_duration(&restored.clips[0]), 3.);
+}
+
+#[test]
+fn clip_end_keeps_unknown_extras_and_never_overwrites_non_objects() {
+    let (mut source, binary) = fixture_parts();
+    let path = Path::new("片段元数据.glb");
+    for extras in [json!(null), json!(17), json!(["外部数据"]), json!({}), json!({"other": 17})] {
+        source["animations"][1]["extras"] = extras.clone();
+        let mut doc = AnimationDocument::from_bytes(path, glb(&source, &binary)).unwrap();
+        let change = doc.end_change(&doc.clips[1], 4.0);
+        if !extras.is_object() {
+            assert!(change.is_err());
+            continue;
+        }
+        let change = change.unwrap();
+        change.apply_duration(&mut doc, 1, true);
+        let mut reopened = AnimationDocument::from_bytes(path, doc.encode().unwrap()).unwrap();
+        assert_eq!(reopened.clip_duration(&reopened.clips[1]), 4.0);
+        assert_eq!(reopened.clip_extra(1, "other"), extras.get("other"));
+        change.apply_duration(&mut reopened, 1, false);
+        let undone = AnimationDocument::from_bytes(path, reopened.encode().unwrap()).unwrap();
+        assert_eq!(undone.source.json["animations"][1]["extras"], extras);
+    }
 }
 
 #[test]

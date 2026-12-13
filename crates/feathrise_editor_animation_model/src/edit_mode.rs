@@ -7,7 +7,6 @@ use std::path::Path;
 #[derive(Default)]
 pub struct AnimationEditMode {
     tab: Option<PresetWorkspaceTab>,
-    selected: Option<(u64, usize)>,
     editing_source: Option<u64>,
 }
 
@@ -21,15 +20,16 @@ impl AnimationEditorState {
 
     pub fn sync_animation_scope(&mut self, tab: PresetWorkspaceTab, open: bool, weights: bool) {
         let switched = self.edit_mode.tab.replace(tab).is_some_and(|old| old != tab);
-        if switched || !open {
+        if !open {
             self.return_to_animation_preview();
-        } else if weights {
+        } else if switched || weights {
+            // 临时切到场景只结束写入。返回同一文档时，可直接从原时间轴重新进入编辑。
             self.exit_animation_edit();
         }
     }
 
     pub fn return_to_animation_preview(&mut self) {
-        self.edit_mode.selected = None;
+        if let Some(session) = self.current_mut() { session.selected_clip = None; }
         self.exit_animation_edit();
     }
 
@@ -49,7 +49,8 @@ impl AnimationEditorState {
         if !self.can_select_current_clip() {
             return false;
         }
-        self.edit_mode.selected = Some((self.source_revision, self.active_clip()));
+        let session = self.current_mut().expect("已确认当前片段可选");
+        session.selected_clip = Some(session.clip);
         self.changed();
         true
     }
@@ -62,7 +63,7 @@ impl AnimationEditorState {
 
     pub fn can_edit_selected(&self) -> bool {
         self.can_select_current_clip()
-            && self.edit_mode.selected == Some((self.source_revision, self.active_clip()))
+            && self.current().is_some_and(|session| session.selected_clip == Some(session.clip))
     }
 
     pub fn enter_animation_edit(&mut self) -> bool {
@@ -86,6 +87,7 @@ impl AnimationEditorState {
             return false;
         }
         if let Some(session) = self.active.as_ref().and_then(|path| self.sessions.get_mut(path)) {
+            session.selected_clip = None;
             session.timeline_open = false;
         }
         self.stop_rig_preview();
@@ -114,6 +116,7 @@ impl AnimationEditorState {
                 self.status = "请先插入或还原临时姿势".into();
                 return false;
             }
+            session.selected_clip = None;
             session.timeline_open = false;
         }
         true

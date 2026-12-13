@@ -354,7 +354,9 @@ impl AnimationDocument {
             let disk_index = self.disk_clip_index(index);
             changed |= disk_index != Some(position);
             let Some((original, source_animation)) = self.original_clip(index) else {
-                animations.push(encode_new_clip(self, &mut json, &mut output.bytes, clip)?);
+                let mut animation = encode_new_clip(self, &mut json, &mut output.bytes, clip)?;
+                self.write_clip_duration(index, &mut animation)?;
+                animations.push(animation);
                 changed = true;
                 continue;
             };
@@ -363,9 +365,7 @@ impl AnimationDocument {
             let mut animation = disk_index
                 .map(|index| std::mem::take(&mut source_animations[index]))
                 .unwrap_or_else(|| source_animation.clone());
-            if let Some(duration) = self.scene_durations.get(&index) {
-                changed |= super::clip_timing::write_scene_duration(&mut animation, duration.as_ref());
-            }
+            changed |= self.write_clip_duration(index, &mut animation)?;
             let preserved = self.preserved_channel_counts.get(index).copied().unwrap_or(0);
             let raw_channels = array(source_animation, "channels");
             let authored = clip.channels.partition_point(|channel| channel.source_index < preserved);

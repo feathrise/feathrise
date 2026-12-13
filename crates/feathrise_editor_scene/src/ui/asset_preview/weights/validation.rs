@@ -1376,7 +1376,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             } else if !view.orthographic {
                 click_view(world, run, window, EditorAction::ToggleOrthographic);
                 return Ok(None);
-            } else if !navigation.snapping.show_grid {
+            } else if !world.resource::<feathrise_editor_core::EditorSettings>().editor_snapping.show_grid {
                 click_snap(world, run, window, SnapAction::Grid);
                 return Ok(None);
             }

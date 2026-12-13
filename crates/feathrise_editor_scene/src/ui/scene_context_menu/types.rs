@@ -485,6 +485,7 @@ impl SceneObjectTarget {
         };
         if let SceneObjectKey::SourceGlbData { file, .. } = &self.key {
             return matches!(action, SceneMenuAction::Focus | SceneMenuAction::RevealGlb)
+                || action == SceneMenuAction::EditSourceGlbAnimation && file.source_joint().is_some()
                 || action.is_source_glb_open() && file.source_mesh().is_some_and(|m| can_open(m.node_index, m.mesh_index, m.valid));
         }
         if matches!(self.key, SceneObjectKey::MainFileAnimation(_)) { return false; }

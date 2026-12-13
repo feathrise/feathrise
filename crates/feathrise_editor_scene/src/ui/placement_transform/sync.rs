@@ -128,6 +128,7 @@ pub(crate) fn sync_placement_transform_panel(
             .is_some_and(|patch| patch.cutout.is_some())
     });
     for (slot, mut node) in &mut slots {
+        if slot.1 == super::TransformInputs::Source { continue; }
         let display = if !slot.0.available_in_mode(editing_animation) || (slot.0.is_cutout() && !has_cutout)
             || record.is_none_or(|record| !slot.0.supported_by(record)) {
             Display::None

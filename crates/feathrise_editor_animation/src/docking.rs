@@ -9,7 +9,7 @@ use super::{
     timeline_dock::Body,
 };
 use feathrise_editor_animation_model::{
-    assembly::AnimationCreateClipMenu,
+    assembly::{AnimationCreateClipMenu, SceneTimelineHost},
     host::AnimationHost,
     media::{AssetPreviewState, AssetPreviewWorkspace, central_glb},
 };
@@ -75,6 +75,8 @@ pub fn binding_properties_host() -> impl Scene {
 
 #[derive(SystemParam)]
 pub(super) struct Context<'w> {
+    scene: Option<Res<'w, SceneTimelineHost>>,
+    management: Option<Res<'w, super::clip_management::ClipManagement>>,
     media: Option<Res<'w, AssetPreviewWorkspace>>,
     preview: Option<Res<'w, AssetPreviewState>>,
     host: Option<Res<'w, AnimationHost>>,
@@ -82,6 +84,10 @@ pub(super) struct Context<'w> {
 }
 
 impl Context<'_> {
+    pub(super) fn scene(&self) -> Option<&SceneTimelineHost> {
+        self.scene.as_deref().filter(|scene| scene.open)
+    }
+
     pub(super) fn central_glb(&self) -> Option<&str> {
         central_glb(self.media.as_deref()?, self.host.as_deref()?.tab)
     }
@@ -142,6 +148,7 @@ pub(super) fn sync(
         Query<(Entity, &ChildOf, &mut EditorButtonClick), (With<ClipEditButton>, Without<BindModelButton>, Without<ClipCreateButton>)>,
         Query<(Entity, &ChildOf, &mut EditorButtonClick), (With<ClipCreateButton>, Without<BindModelButton>)>,
         Query<Entity, With<AnimationCreateClipMenu>>,
+        Query<Entity, With<super::clip_management::MenuList>>,
     ),
 ) {
     let (Ok((properties, mut host)), Ok((inline, mut home))) =
@@ -152,15 +159,22 @@ pub(super) fn sync(
     let glb = context.central_glb();
     let item = context.inspecting_item(&editor);
     let same_file = glb.is_some_and(|path| editor.selected_asset.as_deref() == Some(path));
-    let (mut file_modes, playback, mut edit, mut create, menu) = modes;
+    let (mut file_modes, playback, mut edit, mut create, menu, actions) = modes;
     if let Ok((file, mut node)) = file_modes.single_mut() {
-        let create_target = if same_file && !item { menu.single().unwrap_or(file) } else { file };
-        // 菜单只借唯一的新建按钮。换文件或查看子项时归还，同时作废旧的按下身份。
+        // 同一个“新建动画”在空场景标题、动作管理和文件菜单之间移动，移交时取消旧的按下。
+        let create_target = if context.scene().is_some_and(|scene| scene.identity.is_none()) {
+            playback.single().ok()
+        } else if context.scene().is_some() || !state.in_place_rig_preview()
+            && context.management.as_ref().is_some_and(|menu| menu.open())
+        {
+            actions.single().ok()
+        } else if same_file && !item { menu.single().ok() } else { None }.unwrap_or(file);
         if let Ok((button, parent, mut click)) = create.single_mut() && create_target != parent.parent() {
             click.invalidate();
             commands.entity(create_target).insert_child(0, button);
         }
-        let edit_slot = context.timeline_visible(&state).then(|| playback.single().ok()).flatten();
+        let edit_slot = context.scene().map_or_else(|| context.timeline_visible(&state), |s| s.identity.is_some())
+            .then(|| playback.single().ok()).flatten();
         let show_modes = !item && (create_target == file
             || edit_slot.is_none() && (state.can_edit_selected() || state.editing_animation()));
         let display = if show_modes { Display::Flex } else { Display::None };
@@ -177,7 +191,7 @@ pub(super) fn sync(
     if host.display != display {
         host.display = display;
     }
-    let docked = glb.is_some();
+    let docked = glb.is_some() || context.scene().is_some();
     let show_inline = !docked && state.visible()
         && context.preview.as_ref().is_none_or(|preview| !preview.sidebar_model_tools_hidden);
     let inline_display = if show_inline { Display::Flex } else { Display::None };
@@ -187,7 +201,7 @@ pub(super) fn sync(
     let mut inline_targets = [None; 3];
     // 文件有绑定和新建操作。时间轴的活动骨骼与播放片段只在轨道内导航；
     // 唯有用外部动作预览当前模型时，来源片段的播放参数属于该模型的预览属性。
-    let attached = |section| docked && !item && match section {
+    let attached = |section| glb.is_some() && !item && match section {
         PropertySection::Binding => true,
         PropertySection::Clips => state.in_place_rig_preview(),
         PropertySection::Pose => false,
@@ -317,10 +331,9 @@ mod tests {
                     path: "动画.glb".into(),
                     return_tab: PresetWorkspaceTab::Scene,
                     view: default(),
-                    image: default(), snapping: default(), framed: false,
+                    image: default(), framed: false,
                     target: AssetPreviewModelTarget::Scene0,
                     audio_position: 0.0,
-                    restore_cursor: 0,
                 }),
                 ..default()
             })
@@ -339,6 +352,8 @@ mod tests {
         let modes = world.spawn((FileModes, Node::default(), ChildOf(properties))).id();
         let create = world.spawn((ClipCreateButton, ChildOf(modes), EditorButtonClick::triggered())).id();
         let menu = world.spawn((AnimationCreateClipMenu, Node::default())).id();
+        let empty = world.spawn(ClipEditHost).id();
+        let actions = world.spawn(super::super::clip_management::MenuList).id();
         let binding_properties = world.spawn((BindModelPropertiesHost, Node::default())).id();
         let panel = world.spawn((AnimationPanel, ChildOf(inline))).id();
         let clips_home = world.spawn((InlinePropertyHost(PropertySection::Clips), Node::default(), ChildOf(panel))).id();
@@ -386,6 +401,15 @@ mod tests {
         assert_eq!(world.get::<ChildOf>(button).unwrap().parent(), home);
         assert_eq!(world.get::<ChildOf>(home).unwrap().parent(), binding_home);
         assert_eq!(world.get::<ChildOf>(clips).unwrap().parent(), clips_home);
+
+        // 空场景在标题直接创建，已有片段时把同一个按钮放进动作管理。
+        app.insert_resource(SceneTimelineHost { open: true, can_create: true, ..default() });
+        app.update();
+        assert_eq!(app.world().get::<ChildOf>(create).unwrap().parent(), empty);
+        app.world_mut().resource_mut::<SceneTimelineHost>().identity = Some(3);
+        app.update();
+        assert_eq!(app.world().get::<ChildOf>(create).unwrap().parent(), actions);
+        app.world_mut().resource_mut::<SceneTimelineHost>().open = false;
 
         // 暂无动作的中央 GLB 仍需独立的模式入口，供首次新建动作。
         let world = app.world_mut();

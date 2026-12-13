@@ -30,6 +30,8 @@ pub enum InspectorSection {
     ObjectManagement,
     ObjectName,
     PlacementControls,
+    Overview,
+    SceneOnly,
 }
 
 #[derive(Component, Clone, Copy, Default)]

@@ -49,7 +49,8 @@ fn shared_factory_creates_asset_without_scene_and_keeps_it_when_scene_closes() {
         .init_resource::<SceneEditorState>()
         .init_resource::<AssetPreviewState>()
         .add_systems(Update, setup_editor_viewport);
-    let scene_surface = app.world_mut().spawn((SceneEditorViewport, ViewportCanvas(ViewportHost::Scene), ViewportSurface(ViewportHost::Scene))).id();
+    let canvas = app.world_mut().spawn((crate::viewport::components::DocumentCanvas, ViewportCanvas(ViewportHost::Scene))).id();
+    let scene_surface = app.world_mut().spawn((SceneEditorViewport, ViewportSurface(ViewportHost::Scene), ChildOf(canvas))).id();
     let asset_canvas = app.world_mut().spawn((AssetPreviewCanvas, ViewportCanvas(ViewportHost::Asset))).id();
     let asset_surface = app.world_mut().spawn((AssetPreviewModelViewport, ViewportSurface(ViewportHost::Asset), ChildOf(asset_canvas))).id();
     app.update();
@@ -73,7 +74,7 @@ fn shared_factory_creates_asset_without_scene_and_keeps_it_when_scene_closes() {
     assert_eq!(app.world().get::<ViewportCamera>(scene_camera).unwrap().0, ViewportHost::Scene);
     assert!(app.world().get::<SceneEditorCamera>(scene_camera).is_some());
     assert_eq!(app.world().get::<ViewportNode>(scene_surface).unwrap().camera, Some(scene_camera));
-    assert_eq!(app.world().get::<bevy::ui::FocusPolicy>(scene_surface), Some(&bevy::ui::FocusPolicy::Block));
+    assert_eq!(app.world().get::<bevy::ui::FocusPolicy>(scene_surface), Some(&bevy::ui::FocusPolicy::Pass));
     assert_eq!(app.world().resource::<AssetPreviewState>().camera, Some(asset_camera));
 
     app.insert_resource(State::new(ScenePhase::Loading));

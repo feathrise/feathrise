@@ -1,5 +1,5 @@
 //! 原作者控件只发布固定相机参数；附件租约与GPU实现由两种3D方式共同使用。
-use super::resources::{AssetPreviewShadingState, ShadingState};
+use super::resources::{ModelSurfaceDisplay, ShadingState};
 use crate::components::SceneEditorCamera;
 use crate::{ui::asset_preview::{AssetPreviewState, types::{AssetPreviewContent, AssetPreviewPhase}}, viewport::components::{ViewportCamera, ViewportHost}};
 use bevy::{camera::{Hdr, Projection}, light::{Atmosphere, atmosphere::ScatteringMedium}, pbr::AtmosphereSettings, prelude::*};
@@ -11,7 +11,8 @@ pub(super) fn sync(
     world: &mut World,
     mut cameras: Local<Option<QueryState<(Entity, Option<&ViewportCamera>), Or<(With<ViewportCamera>, With<SceneEditorCamera>)>>>>,
 ) {
-    let mut desired = world.resource::<ShadingState>().view();
+    let base = world.resource::<ShadingState>().view();
+    let mut desired = base;
     if let Some(request) = world.get_resource::<feathrise_scene::MeshLodInspection>()
         .and_then(|inspection| inspection.request)
     {
@@ -30,7 +31,11 @@ pub(super) fn sync(
             .and_then(|workspace| workspace.mesh_preview()).filter(|source| source.key == key)) {
             return Some(if source.wire { ShadingView::mesh_triangles() } else { ShadingState { background: false, ..default() }.view() });
         }
-        world.get_resource::<AssetPreviewShadingState>().map(|state| state.0.view())
+        let mut view = base;
+        if let Some(surface) = world.get_resource::<ModelSurfaceDisplay>() {
+            view.wire.w = (u8::from(surface.flat) | (u8::from(surface.triangles) << 1)) as f32;
+        }
+        Some(view)
     }).flatten();
     let entities: Vec<_> = cameras
         .get_or_insert_with(|| world.query_filtered::<(Entity, Option<&ViewportCamera>), Or<(With<ViewportCamera>, With<SceneEditorCamera>)>>())

@@ -66,10 +66,13 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
                 file_path: root.to_string_lossy().into(),
                 ..default()
             })
+            // 与 native_editor_config 同步。公共作者菜单不使用 Bevy 菜单的显隐、焦点和排版顺序。
+            .disable::<bevy::ui_widgets::MenuPlugin>()
             .disable::<WinitPlugin>()
             .disable::<bevy::log::LogPlugin>(),
     )
     .init_resource::<feathrise_editor_core::EditorSettings>()
+    .init_resource::<feathrise_editor_core::WorkspaceDomainState>() // 文档引用页和文件标签共用返回目标。
     .init_resource::<SceneBrowserIndexState>()
     .init_resource::<EditorTextInputGuard>()
     .init_resource::<SceneEditorNumericScrubMouseGuard>()
@@ -84,6 +87,14 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     .init_resource::<SceneEditorSidebarState>()
     // 唯一预览面板同时安装源场景动画与演出绑定，夹具需提供正式宿主的空会话和侧栏。
     .init_resource::<crate::authoring::EditorAuthoringSession>()
+    // 树定位、形态键及候选图元的释放使用正式工作台的资源，不跳过任何生产系统。
+    .init_resource::<crate::ui::gltf_browser::EditorGltfBrowserState>()
+    .init_resource::<crate::ui::gltf_browser::TreeReveal>()
+    .init_resource::<crate::authoring::mesh_edit::MeshEditState>()
+    .init_resource::<crate::authoring::AuthoringRetirement>()
+    // 调权模块与源文档通过正式请求和回执通信，离屏工作台也要安装这两条消息。
+    .add_message::<crate::ui::scene_source_glb::SourceGlbRequest>()
+    .add_message::<crate::ui::scene_source_glb::SourceGlbReceipt>()
     .init_resource::<crate::ui::scene_context_menu::SceneContextMenuState>()
     .init_resource::<crate::ui::gameplay_sidebar::GameplaySidebarState>()
     .init_resource::<bevy::input_focus::InputFocus>()
@@ -141,25 +152,29 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
             bevy::camera::RenderTarget::from(target.clone()),
         ))
         .id();
-    app.world_mut()
-        .run_system_once::<_, (), _>(workspace::center_host.spawn())
-        .unwrap();
-    let central = {
-        let world = app.world_mut();
-        let mut query = world.query_filtered::<Entity, With<AssetPreviewCenterHost>>();
-        query.single(world).unwrap()
-    };
-    app.world_mut()
-        .entity_mut(central)
-        .insert(bevy::ui::UiTargetCamera(camera));
+    // 与正式编辑器使用同一文档入口。该离屏夹具没有打开场景，只驱动三维/媒体页显隐。
+    let body = app.world_mut().spawn_scene(crate::ui::scene::viewport_panel(
+        &feathrise_editor_documents::scenes(), &feathrise_editor_animation::scenes(),
+    )).unwrap().id();
+    app.world_mut().entity_mut(body).insert(bevy::ui::UiTargetCamera(camera));
     {
-        let mut node = app.world_mut().get_mut::<Node>(central).unwrap();
+        let mut node = app.world_mut().get_mut::<Node>(body).unwrap();
         node.position_type = PositionType::Absolute;
         node.left = px(12);
-        node.top = px(56);
+        node.top = px(28);
         node.width = px(936);
-        node.height = px(700);
+        node.height = px(728);
     }
+    let world = app.world_mut();
+    let central = world.query_filtered::<Entity, With<AssetPreviewCenterHost>>().single(world).unwrap();
+    let document = world.query_filtered::<Entity, With<crate::viewport::components::DocumentCanvas>>().single(world).unwrap();
+    let toolbar = world.query_filtered::<Entity, With<crate::ui::viewport_toolbar::ViewportToolbarShell>>().single(world).unwrap();
+    app.add_systems(Update, (|media: Res<AssetPreviewWorkspace>,
+        mut pages: Query<&mut Node, With<crate::viewport::components::ViewportWorkspace>>| {
+        for mut node in &mut pages {
+            node.display = if media.editing_model() { Display::Flex } else { Display::None };
+        }
+    }).in_set(crate::SceneEditorSystemSet::Presentation));
     let sidebar = app
         .world_mut()
         .spawn((
@@ -199,18 +214,9 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         query.single(world).unwrap()
     };
     app.world_mut().entity_mut(launch).insert(ChildOf(sidebar));
-    app.world_mut().spawn((
-        crate::components::SceneEditorPresetTabScroll,
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(12),
-            top: px(12),
-            width: px(1256),
-            height: px(36),
-            ..default()
-        },
-        bevy::ui::UiTargetCamera(camera),
-    ));
+    // viewport_panel 已携带真实的文档标签栏，额外宿主会使标签挂接的 single 查询失效。
+    let world = app.world_mut();
+    world.query_filtered::<Entity, With<crate::components::SceneEditorPresetTabScroll>>().single(world).unwrap();
     wait_ready(&mut app, false);
     let image = {
         let state = app.world().resource::<AssetPreviewState>();
@@ -302,6 +308,10 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     );
     let (viewport, viewport_size) = {
         let world = app.world_mut();
+        // 模型切入文档画布后，原侧栏表面只显示内容，不再拥有编辑输入。
+        assert_eq!(world.query_filtered::<Entity, With<AssetPreviewCanvas>>().single(world).unwrap(), document);
+        assert_eq!(world.get::<crate::ui::viewport_toolbar::ViewportToolbarShell>(toolbar).unwrap().0,
+            crate::viewport::components::ViewportHost::Asset);
         let mut nodes = world.query_filtered::<(Entity, &ComputedNode), With<AssetPreviewModelViewport>>();
         let (viewport, computed) = nodes.single(world).unwrap();
         (viewport, computed.size())
@@ -412,6 +422,13 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
             .inspector_visible
     );
 
+    // 仍有图元属性选择时也必须把同一个文件交还侧栏，且不让上个标签的编辑会话继续占用预览。
+    let state = app.world().resource::<AssetPreviewState>();
+    assert_eq!(state.selected_path.as_deref(), Some(MODEL_GLTF));
+    assert_eq!(state.selected_tab, None);
+    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view.yaw, 2.0);
+    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view.extent, 1.7);
+
     // 第零场景失败后仍有真实静态单体可选。失败帧应保留右栏操作和中央恢复票据。
     app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(EMPTY_SCENE_GLB.into());
     press(&mut app, AssetPreviewWorkspaceAction::OpenSelected);
@@ -429,7 +446,11 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     assert!(state.status.contains("没有找到可显示的Mesh"), "{}", state.status);
     let empty_scene = state.scene_root().unwrap();
     assert!(world.resource::<AssetPreviewWorkspace>().restore_view);
-    assert_eq!(world.get::<ChildOf>(panel).unwrap().parent(), central);
+    assert_eq!(world.get::<ChildOf>(panel).unwrap().parent(), sidebar_frame);
+    let world = app.world_mut();
+    let surface = world.query_filtered::<Entity, With<crate::viewport::components::MediaSurface>>().single(world).unwrap();
+    assert_eq!(world.get::<ChildOf>(surface).unwrap().parent(), document);
+    assert_eq!(world.query_filtered::<Entity, With<crate::ui::viewport_toolbar::ViewportToolbarShell>>().single(world).unwrap(), toolbar);
     super::interaction::inspect_primitive(app.world_mut(), EMPTY_SCENE_GLB, AssetPreviewPrimitiveId { mesh: 0, primitive: 0 });
     frames(&mut app, 2);
     let preview_button = {
@@ -585,8 +606,9 @@ fn save_snapshot(mut bytes: Vec<u8>, filename: &str) {
     for pixel in bytes.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    let output =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/validation");
+    // 每次验收单独留存，避免并行工作树或上次验收的快照被覆盖。
+    let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/validation").join(format!("central-media-{}", std::process::id()));
     std::fs::create_dir_all(&output).unwrap();
     image::RgbaImage::from_raw(1280, 768, bytes)
         .unwrap()

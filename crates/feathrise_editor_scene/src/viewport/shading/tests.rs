@@ -114,13 +114,12 @@ fn reset_capture(mut editor: ResMut<SceneEditorState>) {
 }
 
 #[test]
-fn shared_camera_shading_restores_asset_attachments_without_touching_scene() {
+fn shared_shading_updates_both_cameras_and_releases_inactive_attachments() {
     use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
     use crate::{ui::asset_preview::{AssetPreviewState, types::{AssetPreviewContent, AssetPreviewPhase}},
         viewport::components::{ViewportCamera, ViewportHost}};
     let mut app = App::new();
     app.init_resource::<ShadingState>()
-        .init_resource::<AssetPreviewShadingState>()
         .add_systems(Update, camera::sync);
     let scene = app.world_mut().spawn((ViewportCamera(ViewportHost::Scene), Camera3d::default())).id();
     let asset = app.world_mut().spawn((
@@ -134,15 +133,16 @@ fn shared_camera_shading_restores_asset_attachments_without_touching_scene() {
         ..default()
     });
     app.update();
-    let scene_view = *app.world().get::<ShadingView>(scene).unwrap();
     assert!(app.world().get::<ShadingView>(asset).is_some());
-    app.world_mut().resource_mut::<AssetPreviewShadingState>().0.apply(ShadingAction::Mode(ShadingMode::Solid));
+    app.world_mut().resource_mut::<ShadingState>().apply(ShadingAction::Mode(ShadingMode::Solid));
     app.update();
     assert_eq!(app.world().get::<Msaa>(asset), Some(&Msaa::Off));
     assert!(app.world().get::<NormalPrepass>(asset).is_some());
-    app.world_mut().resource_mut::<AssetPreviewShadingState>().0.apply(ShadingAction::Mode(ShadingMode::MaterialPreview));
+    app.world_mut().resource_mut::<ShadingState>().apply(ShadingAction::Mode(ShadingMode::MaterialPreview));
     app.update();
     assert_eq!(app.world().get::<AmbientLight>(asset).unwrap().brightness, 800.0);
+    let scene_view = *app.world().get::<ShadingView>(scene).unwrap();
+    assert!(app.world().get::<ShadingView>(asset) == Some(&scene_view));
     app.world_mut().resource_mut::<AssetPreviewState>().render_visible = false;
     app.update();
     assert!(app.world().get::<ShadingView>(asset).is_none());

@@ -14,7 +14,7 @@ use crate::components::{SceneEditorCamera, SceneEditorOrientationAxisEndpoint, S
 use crate::resources::SceneEditorNumericScrubMouseGuard;
 #[cfg(test)]
 use crate::resources::{SceneEditorState, SceneEditorViewportState};
-use super::{components::{ViewportCanvas, ViewportHost}, context::Views, navigation::NavigationGate};
+use super::{components::{DocumentCanvas, ViewportCanvas, ViewportHost}, context::Views, navigation::NavigationGate};
 
 #[derive(Component)]
 pub(crate) struct OrientationProjectionToggle;
@@ -60,7 +60,7 @@ fn axis_color(world_axis: Vec3) -> Color {
 pub(crate) fn setup_editor_orientation_axis(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    viewports: Query<(Entity, &ViewportCanvas), Added<ViewportCanvas>>,
+    viewports: Query<(Entity, &ViewportCanvas), Added<DocumentCanvas>>,
 ) {
     let font: Handle<Font> = feathrise_editor_core::editor_font(&asset_server, ORIENTATION_FONT_PATH); // 三个字母共享一个强类型句柄。
     for (entity, canvas) in &viewports {
@@ -303,34 +303,28 @@ pub(crate) fn sync_editor_orientation_axis(
     views: Views,
     cameras: Query<(Entity, &Transform, Has<SceneEditorCamera>)>,
     mut roots: Query<(Entity, &ViewportHost, &mut Node), (With<SceneEditorOrientationAxisRoot>, Without<SceneEditorOrientationAxisLine>, Without<SceneEditorOrientationAxisEndpoint>)>,
-    mut cached_rotation: Local<[Option<(Option<Entity>, Quat)>; 2]>,
+    mut cached_rotation: Local<Option<(Entity, Quat)>>,
     mut lines: OrientationLines<Without<SceneEditorOrientationAxisRoot>>,
     mut endpoints: OrientationEndpoints<Without<SceneEditorOrientationAxisRoot>>,
 ) {
     if !views.editor.open || lines.is_empty() || endpoints.is_empty() { return; }
-    for host in [ViewportHost::Scene, ViewportHost::Asset] {
-        let visible = host == ViewportHost::Scene || views.preview.as_ref().is_some_and(|preview| {
-            preview.render_visible && matches!(preview.content, crate::ui::asset_preview::types::AssetPreviewContent::Model {
-                phase: crate::ui::asset_preview::types::AssetPreviewPhase::Ready, ..
-            })
-        });
-        let mut root_entity = None;
-        for (entity, owner, mut root) in &mut roots {
-            if *owner != host { continue; }
-            root_entity = Some(entity);
-            let display = if visible { Display::Flex } else { Display::None };
-            if root.display != display { root.display = display; }
-        }
-        if !visible { continue; }
-        let camera = views.camera(host).and_then(|entity| cameras.get(entity).ok())
-            .or_else(|| (host == ViewportHost::Scene).then(|| cameras.iter().find(|(_, _, scene)| *scene)).flatten());
-        let Some((_, camera, _)) = camera else { continue; };
-        let rotation = Quat::from_rotation_y(-views.front_yaw(host)) * camera.rotation;
-        let index = if host == ViewportHost::Scene { 0 } else { 1 };
-        if cached_rotation[index] != Some((root_entity, rotation)) {
-            sync_orientation_nodes(rotation, host, &mut lines, &mut endpoints);
-            cached_rotation[index] = Some((root_entity, rotation));
-        }
+    let Ok((entity, &host, mut root)) = roots.single_mut() else { return; };
+    let visible = host == ViewportHost::Scene || views.preview.as_ref().is_some_and(|preview| {
+        preview.render_visible && matches!(preview.content, crate::ui::asset_preview::types::AssetPreviewContent::Model {
+            phase: crate::ui::asset_preview::types::AssetPreviewPhase::Ready, ..
+        })
+    });
+    let display = if visible { Display::Flex } else { Display::None };
+    if root.display != display { root.display = display; }
+    if !visible { return; }
+    let camera = views.camera(host).and_then(|id| cameras.get(id).ok())
+        .or_else(|| (host == ViewportHost::Scene).then(|| cameras.iter().find(|(_, _, scene)| *scene)).flatten());
+    let Some((_, camera, _)) = camera else { return; };
+    // 只有一套方向轴。切回同一相机时要和上一次实际显示的旋转比较。
+    let rotation = Quat::from_rotation_y(-views.front_yaw(host)) * camera.rotation;
+    if *cached_rotation != Some((entity, rotation)) {
+        sync_orientation_nodes(rotation, host, &mut lines, &mut endpoints);
+        *cached_rotation = Some((entity, rotation));
     }
 }
 

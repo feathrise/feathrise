@@ -1,26 +1,20 @@
 //! 当前场景摆放网格的边框、选择反馈与双击相机定位。
 
-use bevy::camera::primitives::Aabb; // glTF primitive局部包围盒用于联合世界范围。
-use bevy::gltf::GltfMeshName; // 精确选择按源网格名称复核。
 use bevy::prelude::*; // ECS、Mesh3d、Transform、UI与Gizmo类型。
 use feathrise_scene::{MeshLodInspection, ScenePlacementRuntimePhase, ScenePlacementRuntimeStatus};
-use feathrise_scene::author_view::supports_selection_outline;
-use crate::ui::theme as colors; // 铜金三维范围框沿用F12正式视觉语言。
 
 use feathrise_editor_ui::localization::EditorLocale;
 use crate::ui::gltf_browser::{asset_file_name, content::localized};
 use super::super::{
-    PlacementMeshResolution, PlacementSelectionFrame, PlacementWorldBounds,
+    PlacementMeshResolution,
     SelectedPlacementMeshIdentity, SelectedPlacementViewportState, placement_focus_extent,
-    selected_placement_mesh_info, transformed_placement_bounds,
+    selected_placement_mesh_info,
 }; // 完整解析结果、稳定身份和纯数学由功能域根统一定义。
 use crate::authoring::EditorAuthoringSession; // 当前草稿决定选择所属场景。
-use crate::components::SceneEditorCamera;
 use crate::resources::{SceneEditorState, SceneEditorViewportState}; // 双击只调整现有编辑相机会话态。
 use crate::types::EditorTool; // 候选悬停仅在选择模式影响辅助表现。
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 读取右栏公开稳定网格选择。
-use feathrise_author_tools::{AuthorTool, SelectionPreview};
-use crate::viewport::tool_preview::AuthorToolFrame;
+use crate::viewport::selection_outline::{SelectionMeshes, Unavailable};
 use crate::viewport::content_selection::LayerCandidateState; // 预览身份来自统一候选，不回写Outliner。
 
 /// 当前正式批次是否已经结束构建；作者预览不依赖全图正式采用状态。
@@ -47,27 +41,14 @@ pub(crate) fn sync_selected_placement_viewport(
     runtime: Res<ScenePlacementRuntimeStatus>,
     mut selection: ResMut<SelectedPlacementViewportState>,
     viewport: Option<ResMut<SceneEditorViewportState>>,
-    materials: Res<Assets<StandardMaterial>>,
-    (meshes, cameras, surface_materials, lod_inspection): (
-        Res<Assets<Mesh>>,
-        Query<(), With<SceneEditorCamera>>,
-        Query<&MeshMaterial3d<StandardMaterial>>,
-        Option<Res<MeshLodInspection>>,
-    ),
-    sources: Query<(
-        Option<&GltfMeshName>, // 独立Primitive没有Scene0名称。
-        &Mesh3d,
-        &GlobalTransform,
-        Option<&Aabb>,
-        Option<&InheritedVisibility>,
-    )>,
+    meshes: SelectionMeshes,
+    lod_inspection: Option<Res<MeshLodInspection>>,
     locale: Option<Res<EditorLocale>>,
 ) {
     let previewing =
         editor.open && editor.tool == EditorTool::Inspect && candidates.hover.is_some() && !selection.explicit_focus_pending(); // 定位请求优先保持正式目标。
     let Some(info) = selected_placement_mesh_info(&editor, &browser, &session, &candidates, selection.explicit_focus_pending()) else {
         selection.outline_sources.clear();
-        selection.outline_active = false;
         selection.feedback = None;
         selection.frame = None; // Gizmo下一帧不绘制旧范围。
         if !previewing {
@@ -77,69 +58,21 @@ pub(crate) fn sync_selected_placement_viewport(
         return;
     };
 
-    let mut source_valid = selection.resolved_identity.as_ref() == Some(&info.identity)
-        && selection.resolution == PlacementMeshResolution::Ready
-        && !selection.source_entities.is_empty(); // 只有完整DFS原子发布的非空结果可支撑边框。
-    let mut all_sources_visible = source_valid; // 精确网格只在全部部件当前可见时显示边框。
-    let mut all_sources_have_aabb = source_valid; // 缺任一Aabb时仍可描投影外沿，但不伪造范围。
-    let mut world_bounds: Option<PlacementWorldBounds> = None; // 第一项有效Aabb播种，后续固定最多64项联合。
-    if source_valid {
-        for &entity in &selection.source_entities {
-            let Ok((name, _, global, aabb, inherited_visibility)) = sources.get(entity)
-            else {
-                source_valid = false; // 当前primitive缺少完整渲染组件时不发布部分边框。
-                break;
-            };
-            if !info.identity.whole_instance
-                && name.is_none_or(|name| name.0 != info.identity.mesh_name)
-            {
-                source_valid = false; // 实体复用或异常改名不能继承旧选择信用。
-                break;
-            }
-            if inherited_visibility.is_some_and(|visibility| !visibility.get()) {
-                if info.identity.whole_instance {
-                    continue; // 整实例只联合当前可见部件，隐藏规划节点或LOD不遮蔽其他网格。
-                }
-                all_sources_visible = false; // 精确网格保留原完整可见门。
-            }
-            if let Some(aabb) = aabb {
-                let bounds = transformed_placement_bounds(global, aabb); // 固定八角保留父级非均匀缩放和剪切。
-                world_bounds = Some(world_bounds.map_or(bounds, |current| current.merge(bounds)));
-            } else {
-                all_sources_have_aabb = false; // 不读取Mesh顶点同步补算，明确暂不可定位。
-            }
-        }
-    }
-    let frame = (source_valid && all_sources_visible && all_sources_have_aabb)
-        .then(|| world_bounds.map(|bounds| bounds.frame()))
-        .flatten(); // 当前可见且所有Aabb齐备才发布取景范围。
-    if selection.frame != frame {
-        selection.frame = frame; // Gizmo和双击相机读取同一完整联合值。
-    }
-
-    // 模型LOD预览继续使用范围框，避免将选中轮廓与实际三角线叠画。
-    let inspecting_lod = lod_inspection.is_some_and(|inspection| inspection.request.is_some());
-    // 普通网格只提交可复用的真实表面。相机上唯一的描边清单由公共选择系统发布。
+    // 取景回执与实际高亮共享同一次可见表面检查。LOD 检查时只画范围，避免叠在三角线上。
     let state = &mut *selection;
     state.outline_sources.clear();
-    if source_valid && all_sources_visible && !inspecting_lod && cameras.single().is_ok()
-        && !editor.close_requested && !editor.scene_transition_in_progress
+    let result = if state.resolved_identity.as_ref() == Some(&info.identity)
+        && state.resolution == PlacementMeshResolution::Ready && !state.source_entities.is_empty()
     {
-        for &entity in &state.source_entities {
-            let Ok((_, mesh, _, _, visibility)) = sources.get(entity) else { continue; };
-            if visibility.is_some_and(|visibility| !visibility.get()) { continue; }
-            let supported = surface_materials.get(entity).ok()
-                .and_then(|surface| materials.get(&surface.0))
-                .zip(meshes.get(&mesh.0))
-                .is_some_and(|(material, mesh)| supports_selection_outline(mesh, material));
-            if !supported {
-                state.outline_sources.clear();
-                break; // 变形或裁切的模型沿用现有范围提示，避免只描出多部件对象的一部分。
-            }
-            state.outline_sources.push(entity);
-        }
-    }
-    state.outline_active = !state.outline_sources.is_empty();
+        meshes.project(
+            state.source_entities.iter().copied(),
+            (!info.identity.whole_instance).then_some(info.identity.mesh_name.as_str()),
+            lod_inspection.is_some_and(|inspection| inspection.request.is_some()),
+            &mut state.outline_sources,
+        )
+    } else { Err(Unavailable::Invalid) };
+    let frame = result.ok().flatten();
+    state.frame = frame;
 
     let locale = locale.as_deref().copied().unwrap_or_default();
     let label = |zh, en| localized(locale, zh, en);
@@ -155,9 +88,9 @@ pub(crate) fn sync_selected_placement_viewport(
             PlacementMeshResolution::Missing => label("实例中未找到", "Missing from instance"),
             PlacementMeshResolution::Invalid => label("引用无效，无法高亮", "Invalid reference, cannot highlight"),
             PlacementMeshResolution::Failed(_) => label("解析失败", "Resolution failed"),
-            PlacementMeshResolution::Ready if !source_valid => label("图元渲染组件不完整", "Incomplete primitive components"),
-            PlacementMeshResolution::Ready if !all_sources_visible => label("网格不可见", "Mesh hidden"),
-            PlacementMeshResolution::Ready if frame.is_none() && !selection.outline_active =>
+            PlacementMeshResolution::Ready if matches!(result, Err(Unavailable::Invalid)) => label("图元渲染组件不完整", "Incomplete primitive components"),
+            PlacementMeshResolution::Ready if matches!(result, Err(Unavailable::Hidden)) => label("网格不可见", "Mesh hidden"),
+            PlacementMeshResolution::Ready if frame.is_none() && selection.outline_sources.is_empty() =>
                 label("不可见或缺少包围盒，暂不可高亮和定位", "Hidden or missing bounds, cannot highlight or frame"),
             PlacementMeshResolution::Ready if frame.is_none() => label("已描边，缺少包围盒暂不可定位", "Outlined, missing bounds for framing"),
             PlacementMeshResolution::Ready if info.identity.whole_instance => label("已高亮", "Highlighted"),
@@ -238,36 +171,11 @@ pub(crate) fn sync_selected_placement_viewport(
 }
 
 
-/// 投影轮廓未接管时绘制铜金范围框；工程视口继续通过现有协议接收选中对象。
-pub(crate) fn draw_selected_placement_highlight_frame(
-    editor: Res<SceneEditorState>,
-    selection: Res<SelectedPlacementViewportState>,
-    snapshot: Option<Res<crate::standalone::embedded_snapshot::EmbeddedSnapshotState>>,
-    mut tools: ResMut<AuthorToolFrame>,
-) {
-    if !editor.open {
-        return; // 关闭F12时不提交任何作者辅助线。
-    }
-    if selection.outline_active && !snapshot.is_some_and(|state| state.enabled) {
-        return;
-    }
-    let Some(PlacementSelectionFrame { center, size }) = selection.frame else {
-        return; // 等待、失败、不可见或缺Aabb时不伪造三维范围。
-    };
-    let Some(identity) = &selection.resolved_identity else { return; };
-    let half = size.max(Vec3::splat(0.1)) * 0.5;
-    // 范围复用原有完整解析缓存；只交换稳定身份和三个半轴，由所在视口生成完整框线。
-    tools.push(AuthorTool::Selection(SelectionPreview {
-        target: format!("placement:{}/{}/{}/{}", identity.scene_id.as_str(), identity.placement_id,
-            identity.node_path.join("/"), identity.mesh_name),
-        center: center.to_array(),
-        half_axes: [(Vec3::X * half.x).to_array(), (Vec3::Y * half.y).to_array(), (Vec3::Z * half.z).to_array()],
-        color: colors::TEXT_ACCENT.to_linear().to_f32_array(),
-    }));
-}
-
 #[cfg(test)]
 mod tests {
+    use bevy::camera::primitives::Aabb;
+    use crate::viewport::{selection_outline, tool_preview::AuthorToolFrame};
+    use feathrise_author_tools::AuthorTool;
     use bevy::ecs::system::{IntoSystem, System}; // 初始化生产系统即可触发Bevy查询访问冲突校验。
 
     use super::*; // 回归直接锁定完整系统参数组合。
@@ -289,8 +197,7 @@ mod tests {
             .init_resource::<ScenePlacementRuntimeStatus>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<Mesh>>()
-            .init_resource::<AuthorToolFrame>()
-            .add_systems(Update, (sync_selected_placement_viewport, draw_selected_placement_highlight_frame).chain());
+            .add_systems(Update, sync_selected_placement_viewport);
 
         app.world_mut().resource_mut::<EditorGltfBrowserState>().selected_placement_id = Some("角色".into());
         let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Cuboid::default());
@@ -305,11 +212,12 @@ mod tests {
             MeshMaterial3d(material.clone()),
             ChildOf(parent),
             InheritedVisibility::VISIBLE,
-            Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5)),
+            Aabb::from_min_max(Vec3::new(-0.5, -0.5, 0.0), Vec3::new(0.5, 0.5, 0.0)),
         )).id();
         app.insert_resource(SelectedPlacementViewportState {
             resolved_identity: Some(SelectedPlacementMeshIdentity {
                 scene_id: draft.scene_id.clone(), placement_id: "角色".into(), whole_instance: true,
+                visual_node: None,
                 node_path: Vec::new(), mesh_name: String::new(),
             }),
             resolution: PlacementMeshResolution::Ready,
@@ -322,10 +230,15 @@ mod tests {
         let mut mesh_entities = app.world_mut().query::<&Mesh3d>();
         assert_eq!(mesh_entities.iter(app.world()).count(), 1, "选中时不能复制任何网格用于面填充");
         assert_eq!(app.world().get::<MeshMaterial3d<StandardMaterial>>(source).unwrap().0, material);
-        let frame = app.world().resource::<AuthorToolFrame>();
+        let mut frame = AuthorToolFrame::default();
+        let selection = app.world().resource::<SelectedPlacementViewportState>();
+        let color = selection_outline::selection_color(None);
+        assert!(selection_outline::present(
+            &selection.outline_sources, selection.frame, color, false, &mut frame, String::new,
+        ).is_none());
         assert!(matches!(
             frame.preview.items.as_slice(),
-            [AuthorTool::Selection(border)] if border.color == colors::TEXT_ACCENT.to_linear().to_f32_array()
-        ), "场景背景继续提交铜金边框");
+            [AuthorTool::Selection(border)] if border.color == color.to_f32_array() && border.half_axes[2] == [0.0; 3]
+        ), "无法描边的平面只画实际范围，不能挤出两层选中框");
     }
 }

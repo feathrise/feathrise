@@ -124,7 +124,7 @@ fn pose_handoff_fixture() -> (App, std::path::PathBuf, ModelEditOwner, [Entity; 
         }), ..default() };
     let media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
         id: 1, path: "fixture.glb".into(), return_tab: PresetWorkspaceTab::Scene, view: default(),
-        image: default(), snapping: default(), framed: false, target: default(), audio_position: 0.0, restore_cursor: 0,
+        image: default(), framed: false, target: default(), audio_position: 0.0,
     }), central_active: true, ..default() };
     let mut workspace = VegetationPresetEditorState::default();
     workspace.workspace.active_tab = PresetWorkspaceTab::AssetPreview;
@@ -527,8 +527,8 @@ fn actual_weight_history_survives_delayed_display_undo_redo_and_external_change(
         }), ..default() };
     let media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
         id: 1, path: "fixture.glb".into(), return_tab: PresetWorkspaceTab::Scene,
-        view: default(), image: default(), snapping: default(), framed: false, target: default(),
-        audio_position: 0.0, restore_cursor: 0,
+        view: default(), image: default(), framed: false, target: default(),
+        audio_position: 0.0,
     }), central_active: true, ..default() };
     let mut workspace = VegetationPresetEditorState::default();
     workspace.workspace.active_tab = PresetWorkspaceTab::AssetPreview;

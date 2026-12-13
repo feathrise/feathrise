@@ -33,7 +33,7 @@ pub fn seed_cinematic_animation(placements: &mut ScenePlacementsAsset, path: &st
         rotation: Vec::new(),
         scale: Vec::new(),
         material: default(),
-        supports_material: true,
+        curves: Default::default(), supports_material: true,
         collider: None,
     }));
     let (bytes, _) = motion.encode_glb(path, bytes, placements, false)?;

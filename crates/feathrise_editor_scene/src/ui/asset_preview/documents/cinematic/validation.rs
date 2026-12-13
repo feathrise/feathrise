@@ -24,7 +24,7 @@ use bevy::{
     ui::{RelativeCursorPosition, widget::ViewportNode},
     window::PrimaryWindow,
 };
-use crate::viewport::{components::{ViewportCanvas, ViewportHost}, navigation::ViewportNavigationState};
+use crate::viewport::{components::{DocumentCanvas, ViewportCanvas, ViewportHost}, navigation::ViewportNavigationState};
 use crate::{components::{SceneEditorActionButton, SceneEditorViewport}, types::EditorAction};
 use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
 use feathrise_editor_ui::animation_timeline::panel as timeline_panel;
@@ -1115,10 +1115,13 @@ fn film_camera(world: &mut World) -> Option<Entity> {
             .is_some_and(|c| c.0 == ViewportHost::Scene) {
         return None;
     }
-    world.query_filtered::<(Entity, &ViewportCanvas, &ComputedNode, &ViewportNode, &InheritedVisibility), With<SceneEditorViewport>>()
-        .iter(world).find_map(|(entity, canvas, node, target, visible)|
-            (canvas.0 == ViewportHost::Scene && !node.is_empty() && visible.get()
-                && target.camera == Some(camera)).then_some(entity))
+    let (canvas, owner) = world.query_filtered::<(Entity, &ViewportCanvas), With<DocumentCanvas>>()
+        .single(world).ok()?;
+    if owner.0 != ViewportHost::Scene { return None; }
+    world.query_filtered::<(&ChildOf, &ComputedNode, &ViewportNode, &InheritedVisibility), With<SceneEditorViewport>>()
+        .iter(world).find_map(|(parent, node, target, visible)|
+            (parent.parent() == canvas && !node.is_empty() && visible.get()
+                && target.camera == Some(camera)).then_some(canvas))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1201,7 +1204,7 @@ fn probe_shared_viewport(world: &mut World, r: &mut Run, w: Entity) -> bool {
             r.viewport_step = 3;
         }
         3 if world.resource::<ViewportNavigationState>().drag_target()
-            .is_some_and(|(canvas, button)| button == MouseButton::Right && world.get::<SceneEditorViewport>(canvas).is_some()) => {
+            .is_some_and(|(canvas, button)| button == MouseButton::Right && world.get::<DocumentCanvas>(canvas).is_some()) => {
             world.write_message(MouseMotion { delta: Vec2::new(36., -16.) });
             r.viewport_step = 4;
         }

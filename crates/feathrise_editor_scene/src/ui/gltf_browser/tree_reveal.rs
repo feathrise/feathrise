@@ -3,7 +3,7 @@
 use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, EditorGltfMeshSelection, SceneEditorGltfBrowserRow,
     SceneTreePanel, entries::request_visible_entries_rebuild, mounted::FileRow};
 use crate::{SceneEditorSystemSet, authoring::{EditorAuthoringSession, scene_motion::SceneTreeClip}, components::SceneEditorLeftPanelScroll,
-    resources::SceneEditorState, ui::{asset_preview::{AssetViewportTreeSelection, gltf_tree::{Slot, TreeState, TreeView}}, scene_context_menu::{SceneObjectKey, SceneObjectRow},
+    resources::SceneEditorState, ui::{asset_preview::gltf_tree::{Slot, TreeState, TreeView}, scene_context_menu::{SceneObjectKey, SceneObjectRow},
         list_layout::{physical_rect, scroll_item_into_view}, sidebars::SceneEditorSidebarState}, viewport::content_selection::{LayerCandidateState, LayerTarget}};
 use bevy::prelude::*;
 use feathrise_editor_ui::button_input::EditorButtonClick;
@@ -97,6 +97,7 @@ struct SourceReveal {
     path: String,
     tab: u64,
     node: SourceAnimationNode,
+    materials: bool,
 }
 
 #[derive(Resource, Default)]
@@ -105,13 +106,14 @@ pub(crate) struct TreeReveal {
     pending: Option<Pending>,
     activation: Option<(Entity, Option<SceneId>, TreeTarget)>,
     search_click: Option<Entity>,
+    pub(super) open_materials: bool,
 }
 
 impl TreeReveal {
-    pub(in crate::ui) fn open_source(&mut self, root: &Path, path: &str, tab: u64, node: SourceAnimationNode) {
+    pub(in crate::ui) fn open_source(&mut self, root: &Path, path: &str, tab: u64, node: SourceAnimationNode, materials: bool) {
         self.pending = None;
         self.activation = None;
-        self.source = Some(SourceReveal { root: root.into(), path: path.into(), tab, node });
+        self.source = Some(SourceReveal { root: root.into(), path: path.into(), tab, node, materials });
     }
 
     pub(in crate::ui) fn cancel_source(&mut self) { self.source = None; }
@@ -136,16 +138,24 @@ impl TreeReveal {
                 .is_some_and(|mesh| mesh.node_path == node.path && mesh.mesh_index == node.mesh_index));
         if let Some(raw) = raw {
             self.find(None, TreeTarget::Asset { path: source.path, revision: view.revision(), raw });
+            // 展开意图绑定到通过文件、节点路径和网格号复核的这一次定位。
+            self.open_materials = source.materials;
         } else {
             editor.status = "源 GLB 中的网格或层级已变化，请重新选择节点".into();
         }
     }
 
     fn request(&mut self, scene: Option<SceneId>, target: TreeTarget, viewport_ticket: Option<u64>) {
+        self.open_materials = false;
         self.source = None;
         self.pending = Some(Pending { scene, target, viewport_ticket, activate: viewport_ticket.is_none(), projection: 0, cursor: 0, inner: None,
             ancestors: Some(Ancestor::Start) });
         self.activation = None; // 新的正式选择取代尚未送达的旧定位。
+    }
+
+    /// 视口已提交真实选区，此处只定位树行，不合成第二次点击。
+    pub(in crate::ui) fn follow_asset(&mut self, path: &str, revision: u64, raw: usize) {
+        self.request(None, TreeTarget::Asset { path: path.into(), revision, raw }, Some(revision));
     }
 
     pub(super) fn find(&mut self, scene: Option<SceneId>, target: TreeTarget) { self.request(scene, target, None); }
@@ -196,27 +206,21 @@ pub(super) fn install(app: &mut App) {
 fn prepare(
     mut editor: ResMut<SceneEditorState>, session: Res<EditorAuthoringSession>, sidebar: Res<SceneEditorSidebarState>,
     mut asset: ParamSet<(TreeView, Option<ResMut<TreeState>>)>, candidates: Res<LayerCandidateState>, mut browser: ResMut<EditorGltfBrowserState>,
-    asset_pick: Option<Res<AssetViewportTreeSelection>>, mut reveal: ResMut<TreeReveal>, mut seen: Local<(Option<u64>, Option<u64>)>,
+    mut reveal: ResMut<TreeReveal>, mut seen: Local<Option<u64>>,
 ) {
     let selection = candidates.viewport_tree_selection();
     let current = selection.map(|selection| selection.revision);
-    let asset_revision = asset_pick.as_ref().map(|pick| pick.revision);
     if !editor.open || editor.scene_transition_in_progress || editor.close_requested || !sidebar.scene_tree_visible()
     {
         reveal.pending = None;
         reveal.source = None;
-        *seen = (current, asset_revision);
+        *seen = current;
         return;
     }
     let asset_scope = {
         let view = asset.p0();
         if reveal.source.is_some() { reveal.resolve_source(&view, &browser, &mut editor); }
         view.path().map(|path| {
-            if sidebar.scene_tree.follow_selection && seen.1 != asset_revision
-                && let Some(pick) = asset_pick.as_ref().filter(|pick| pick.path == path && pick.tree_revision == view.revision())
-            {
-                reveal.request(None, TreeTarget::Asset { path: pick.path.clone(), revision: pick.tree_revision, raw: pick.raw }, asset_revision);
-            }
             let available = reveal.pending.as_ref().is_some_and(|request| matches!(&request.target,
                 TreeTarget::Asset { path: wanted, raw, .. } if wanted == path && (*raw == usize::MAX
                     || view.state().and_then(TreeState::search_index)
@@ -224,9 +228,8 @@ fn prepare(
             (available, view.revision())
         })
     };
-    seen.1 = asset_revision;
     if let Some((available, live_revision)) = asset_scope {
-        seen.0 = current;
+        *seen = current;
         let Some(request) = reveal.pending.as_mut() else { return; };
         let TreeTarget::Asset { revision, raw, .. } = &mut request.target else { reveal.pending = None; return; };
         if !available || *revision != live_revision || request.viewport_ticket.is_some() && !sidebar.scene_tree.follow_selection {
@@ -234,21 +237,21 @@ fn prepare(
         }
         if *raw == usize::MAX { request.inner = Some(0); }
         else if request.inner.is_none() && let Some(mut state) = asset.p1() {
-            request.inner = state.reveal_raw(*revision, *raw, request.viewport_ticket.is_some());
+            request.inner = state.reveal_raw(*revision, *raw);
             if request.inner.is_some() { *revision = revision.wrapping_add(1); }
             else { reveal.pending = None; }
         }
         return;
     }
     if editor.selected_scene_id.as_ref() != session.draft.as_ref().map(|draft| &draft.scene_id) {
-        reveal.pending = None; seen.0 = current; return;
+        reveal.pending = None; *seen = current; return;
     }
     if reveal.pending.as_ref().and_then(|request| request.viewport_ticket).is_some_and(|ticket|
         !sidebar.scene_tree.follow_selection || Some(ticket) != current)
     {
         reveal.pending = None;
     }
-    if sidebar.scene_tree.follow_selection && seen.0 != current
+    if sidebar.scene_tree.follow_selection && *seen != current
         && reveal.pending.as_ref().is_none_or(|request| request.viewport_ticket.is_some())
     {
         if let Some(selection) = selection.filter(|selection| Some(&selection.scene_id) == editor.selected_scene_id.as_ref()) {
@@ -260,7 +263,7 @@ fn prepare(
             if let Some(target) = target { reveal.request(Some(selection.scene_id.clone()), target, current); }
         }
     }
-    seen.0 = current;
+    *seen = current;
 
     let Some(request) = reveal.pending.as_mut() else { return; };
     let Some(scene) = request.scene.as_ref().filter(|scene| Some(*scene) == editor.selected_scene_id.as_ref())
@@ -339,7 +342,7 @@ fn placement_file_row(browser: &EditorGltfBrowserState, id: &str, mesh: Option<&
         else { file.find_mesh(&mesh.node_path, &mesh.mesh_name) }?;
     if binding.node_path != mesh.node_path || binding.mesh_name != mesh.mesh_name { return None; }
     let node = binding.node_index?;
-    let raw = file.viewport_node_row(node, browser.compact_tree)?;
+    let raw = file.index.viewport_node_row(node, browser.compact_tree)?;
     Some(FileRow::at(file, Some(id.to_owned()), raw, browser))
 }
 
@@ -406,8 +409,7 @@ fn finish(
         scroll_item_into_view(viewport, viewport_transform, physical_rect(row, transform), &mut scroll);
     }
     let request = reveal.pending.take().expect("已核对当前定位");
-    // 独立视口命中的网格也经原行选择发布属性，及时释放上一根骨骼的可写目标。
-    if request.activate || matches!(request.target, TreeTarget::Asset { .. }) {
+    if request.activate {
         reveal.activation = Some((entity, request.scene, request.target));
     }
 }

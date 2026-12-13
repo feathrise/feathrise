@@ -97,6 +97,7 @@ pub(super) fn adopt_model(
 pub(super) fn sync_pages(
     mut commands: Commands,
     model: Res<WorkbenchModel>,
+    media: Option<Res<crate::ui::asset_preview::AssetPreviewWorkspace>>,
     documents: Option<Res<crate::ui::asset_preview::DocumentState>>,
     mut pages: Query<
         (
@@ -114,11 +115,12 @@ pub(super) fn sync_pages(
 ) {
     // 工程源码与资产文本复用中央文档时，空场景提示和场景页必须让出同一块工作区。
     let document_in_center = documents.as_ref().is_some_and(|documents| documents.in_center());
+    let editing_model = media.as_ref().is_some_and(|media| media.editing_model());
     for (mut node, scene_page, empty) in &mut pages {
         let visible = if empty {
-            !document_in_center && model.active_scene.is_none()
+            !document_in_center && !editing_model && model.active_scene.is_none()
         } else {
-            !document_in_center && scene_page && model.active_scene.is_some()
+            !document_in_center && scene_page && (editing_model || model.active_scene.is_some())
         };
         let display = if visible {
             Display::Flex

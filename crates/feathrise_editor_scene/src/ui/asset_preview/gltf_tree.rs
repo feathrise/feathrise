@@ -3,23 +3,17 @@
 use super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState};
 use crate::{
     SceneEditorSystemSet,
-    resources::{SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard, SceneEditorState},
+    resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::{
         sidebars::{EditorNavigatorTab, EditorRightSidebarTab, SceneEditorSidebarState},
-        theme as colors,
         vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
 };
 use bevy::{
-    camera::visibility::{RenderLayers, VisibilitySystems},
     ecs::system::SystemParam,
-    gizmos::config::{GizmoConfigGroup, GizmoConfigStore},
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
-    transform::TransformSystems,
 };
-use feathrise_author_tools::SelectionPreview;
-use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER;
 use feathrise_editor_ui::{EditorButtonClick, localization::EditorLocale};
 use feathrise_editor_animation_model::types::SkeletonMapping;
 use feathrise_editor_animation_model::{
@@ -146,12 +140,11 @@ impl TreeState {
     pub(crate) fn full_name(&self, raw: usize) -> Option<&str> { self.search_index()?.full_name(raw) }
     pub(crate) fn full_path(&self, raw: usize) -> Option<String> { self.search_index()?.full_path(raw) }
 
-    pub(crate) fn reveal_raw(&mut self, revision: u64, raw: usize, select: bool) -> Option<usize> {
+    pub(crate) fn reveal_raw(&mut self, revision: u64, raw: usize) -> Option<usize> {
         if self.revision != revision { return None; }
         let visible = self.result_mut()?.as_mut().ok()?.reveal(raw)?;
         self.branch_edit = None;
         self.root_collapsed = false;
-        if select { self.select_rows(raw, visible, crate::ui::gltf_browser::TreeModifiers::default()); }
         self.revision = self.revision.wrapping_add(1);
         Some(visible)
     }
@@ -286,21 +279,8 @@ impl TreeState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FocusTarget { Scene, Node(usize) }
 
-#[derive(Default, Reflect, GizmoConfigGroup)]
-pub(crate) struct MeshSelectionGizmos;
-
 pub(super) fn install(app: &mut App) {
     app.init_resource::<TreeState>()
-        .init_gizmo_group::<MeshSelectionGizmos>()
-        .add_systems(Startup, |mut store: ResMut<GizmoConfigStore>| {
-            let (config, _) = store.config_mut::<MeshSelectionGizmos>();
-            config.render_layers = RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER);
-            config.depth_bias = -1.0;
-            config.line.width = 2.5;
-        })
-        .add_systems(PostUpdate, draw_selected_mesh
-            .after(TransformSystems::Propagate)
-            .after(VisibilitySystems::VisibilityPropagate))
         // 权重选骨须先于权重输入和打开资产；动画选骨则在打开资产后核对新目标。
         .add_systems(Update, weight_row_input
             .before(super::opening::open).in_set(SceneEditorSystemSet::Input))
@@ -315,66 +295,6 @@ pub(super) fn install(app: &mut App) {
                 .in_set(SceneEditorSystemSet::Tasks),
         )
         .add_systems(Update, inspect_picked_node.after(update).in_set(SceneEditorSystemSet::Tasks));
-}
-
-fn draw_selected_mesh(
-    editor: Res<SceneEditorState>,
-    state: Res<TreeState>,
-    documents: Res<DocumentState>,
-    media: Res<AssetPreviewWorkspace>,
-    preview: Res<AssetPreviewState>,
-    workspace: Res<VegetationPresetEditorState>,
-    animation: (Option<Res<super::animation::AnimationPreviewRuntime>>, Option<Res<super::animation::WeightBinding>>),
-    transforms: Query<(&GlobalTransform, &InheritedVisibility)>,
-    mut gizmos: Gizmos<MeshSelectionGizmos>,
-) {
-    use super::types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase};
-    if !editor.open || editor.close_requested || !preview.render_visible
-        || !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
-    {
-        return;
-    }
-    let Some(path) = central_glb(&media, workspace.active_tab) else { return; };
-    let Some(model) = preview.model.as_ref().filter(|model| model.target == AssetPreviewModelTarget::Scene0) else { return; };
-    let Some(FocusTarget::Node(index)) = media.expanded.as_ref().and_then(|tab|
-        state.focus_target(documents.asset_root(), path, model.generation, tab.id))
-    else { return; };
-    let Some(node) = model.scene_nodes.get(&index) else { return; };
-    let Some(bounds) = node.local_bounds else { return; };
-    let visible_transform = |entity| transforms.get(entity).ok().filter(|(_, visible)| visible.get()).map(|(transform, _)| transform);
-    let Some(transform) = visible_transform(node.entity).or_else(|| {
-        // 内嵌动画显示已发布姿态的实例，原 Scene0 暂时隐藏。通过同代索引定位显示中的网格节点。
-        let (runtime, binding) = animation.0.as_deref().zip(animation.1.as_deref())?;
-        runtime.weight_frame_root(binding, path)?;
-        if runtime.in_place_hidden_scene != preview.scene_root()
-            || binding.identity.as_ref()?.embedded_generation != Some(model.generation)
-        { return None; }
-        visible_transform(binding.node(runtime.front, index)?)
-    }) else { return; };
-
-    // 复用已发布的节点图元范围和公共选择框，单击只查当前节点，不扫描模型、不替换材质。
-    let affine = transform.affine();
-    let center = affine.transform_point3((bounds.minimum + bounds.maximum) * 0.5);
-    let half = (bounds.maximum - bounds.minimum) * 0.5;
-    let axes = [Vec3::X * half.x, Vec3::Y * half.y, Vec3::Z * half.z]
-        .map(|axis| affine.transform_vector3(axis));
-    if center.is_finite() && axes.iter().all(|axis| axis.is_finite()) {
-        feathrise_scene::author_view::tools::draw_selection(&mut gizmos, &SelectionPreview {
-            target: String::new(),
-            center: center.to_array(),
-            half_axes: axes.map(|axis| axis.to_array()),
-            color: colors::TEXT_ACCENT.to_linear().to_f32_array(),
-        });
-    }
-}
-
-#[cfg(feature = "validation")]
-pub(crate) fn selection_line_count(world: &World) -> Option<usize> {
-    use bevy::gizmos::{GizmoAsset, GizmoHandles};
-    let handle = world.get_resource::<GizmoHandles>()?.handles()
-        .get(&std::any::TypeId::of::<MeshSelectionGizmos>())?.as_ref()?;
-    let mesh = world.get_resource::<Assets<GizmoAsset>>()?.get(handle)?;
-    Some(mesh.buffer().buffer().list_positions.len() / 2)
 }
 
 /// 两种 glTF 容器共享场景树和视口，二进制动画/蒙皮写入仍使用各自的格式校验。
@@ -421,7 +341,7 @@ impl TreeState {
     pub(super) fn viewport_mesh_row(&self, target: super::model_selection::MeshTarget) -> Option<(u64, usize)> {
         let tree = self.result()?.as_ref().ok()?;
         let raw = match target {
-            super::model_selection::MeshTarget::SceneNode(node) => tree.scene_mesh_row(node)?,
+            super::model_selection::MeshTarget::SceneNode(node) => tree.viewport_node_row(node, tree.compact())?,
             super::model_selection::MeshTarget::Primitive(mesh) => tree.mesh_row(mesh)?,
         };
         Some((self.revision, tree.view_target(raw, tree.compact())?))
@@ -573,7 +493,6 @@ fn update(
     mut directory: ResMut<crate::ui::gltf_browser::EditorGltfBrowserState>,
     mut selection: Option<ResMut<GlbTreeSelection>>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
-    layout: Option<Res<SceneEditorLayoutState>>,
     mut state: ResMut<TreeState>,
     mut commands: Commands,
 ) {
@@ -594,13 +513,9 @@ fn update(
         && preview.external_preview.is_none());
     let wanted = file.filter(|path| preview.selected_path.as_deref() == Some(*path))
         .and_then(|path| Some((root, path, preview.model.as_ref()?.generation)));
-    let pending_pick = wanted.is_some_and(|(root, path, _)| selection.as_ref().is_some_and(|pick|
-        pick.path.as_deref().is_some_and(|absolute| absolute.strip_prefix(root).ok() == Some(Path::new(path))
-            && (pick.pending_node(absolute).is_some() || pick.pending_rig_node.is_some()))));
-    let visible = pending_pick || (sidebar.scene_tree_visible() && layout.as_ref().is_none_or(|layout| layout.content_shown()));
+    // 三维点选依赖同一份对象目录。即使左栏收起，也为活动文档异步准备索引，保留原折叠和滚动。
     let same_display = state.complete.as_ref().is_some_and(|(source, _)| source.root == root && Some(source.path.as_str()) == file);
-    let requested = file.filter(|_| visible || same_display);
-    directory.request_standalone_file(requested);
+    directory.request_standalone_file(file);
     let loaded = wanted.and_then(|(_, path, _)| directory.file_index(path));
     let key = wanted.filter(|_| loaded.is_some());
     let index = loaded.and_then(Result::ok);
@@ -670,7 +585,7 @@ fn update(
     if state.result().is_some() && (state.pending_selection.is_some() || !state.queued_toggles.is_empty()) {
         state.advance_selection();
     }
-    if !visible || state.work.is_some() || state.result().is_some() { return; }
+    if state.work.is_some() || state.result().is_some() { return; }
     let Some((source, index)) = state.selected.clone().zip(loaded) else { return; };
     let request = index.map(Arc::clone).map_err(str::to_owned);
     let cancel = Arc::new(AtomicBool::new(false));
@@ -708,9 +623,6 @@ impl TreeView<'_> {
         central_glb(self.media.as_deref()?, self.workspace.as_ref()?.active_tab)
     }
     pub(crate) fn state(&self) -> Option<&TreeState> { self.state.as_deref() }
-    pub(crate) fn follows_selection(&self) -> bool {
-        self.sidebar.as_ref().is_some_and(|sidebar| sidebar.scene_tree.follow_selection)
-    }
 
     pub(in crate::ui) fn owns_source_tab(&self, root: &Path, path: &str, tab: u64) -> bool {
         self.path() == Some(path) && self.documents.as_ref().is_some_and(|doc| doc.asset_root() == root)
@@ -758,6 +670,31 @@ impl TreeView<'_> {
             revision: state.revision,
             generation: source.generation,
         })
+    }
+
+    pub(in crate::ui) fn scene_file_selection(&self) -> Option<&GlbTreeSelection> {
+        if self.sidebar.as_ref()?.right != EditorRightSidebarTab::Assets || self.media.as_ref()?.central_active {
+            return None;
+        }
+        self.selection.as_deref()
+    }
+
+    /// 只有当前文件树的单个节点行可接管公共对象属性。图元与材质行仍展示各自的属性。
+    pub(in crate::ui) fn inspected_node(&self, editor: &SceneEditorState) -> Option<(TreeItemBinding, usize)> {
+        if self.sidebar.as_ref()?.right != EditorRightSidebarTab::Assets || !self.menu_active(editor) {
+            return None;
+        }
+        let state = self.state()?;
+        let selected = self.selection.as_deref()?;
+        let item = selected.item.filter(|item| item.kind == feathrise_editor_animation_model::data::ContentKind::Node)?;
+        let source = state.selected.as_ref()?;
+        if state.selected_rows.len() != 1 || editor.selected_asset.as_deref() != Some(&source.path)
+            || selected.path.as_ref() != Some(&source.absolute) || selected.properties.as_ref()?.local.is_none()
+            || self.preview.as_ref()?.selected_tab != state.last_central_glb
+        { return None; }
+        let binding = self.freeze_file()?;
+        matches!(state.focus_target(&binding.asset_root, &binding.path, binding.generation, binding.tab),
+            Some(FocusTarget::Node(index)) if index == item.id).then_some((binding, item.id))
     }
 
     pub(crate) fn file_binding_matches(&self, binding: &TreeItemBinding) -> bool {
@@ -995,14 +932,27 @@ impl TreeInput<'_> {
         sidebar.reveal_asset_properties();
     }
     pub(crate) fn select(&mut self, slot: &Slot, editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState,
-        modifiers: crate::ui::gltf_browser::TreeModifiers) {
-        if !self.current() { return; }
-        let Some(state) = self.state.as_mut() else { return; };
-        let Some((_, index, visible, _)) = slot.bound.filter(|(revision, ..)| *revision == state.revision) else { return; };
-        if state.result().and_then(|result| result.as_ref().ok()).and_then(|tree| tree.tree_depth(index)).is_none() { return; }
+        modifiers: crate::ui::gltf_browser::TreeModifiers, open_materials: bool) {
+        let Some((revision, index, visible, _)) = slot.bound else { return; };
+        if !self.select_row(revision, index, visible, editor, sidebar, modifiers) { return; }
+        if open_materials && let Some(selection) = self.selection.as_deref_mut()
+            && selection.item.is_some_and(|item| item.kind == feathrise_editor_animation_model::data::ContentKind::Node)
+        {
+            selection.open = true;
+        }
+    }
+
+    /// 树点击与画布命中共用一次提交，选区、对象属性和姿势目标同步更新。仅 Shift 连选依赖可见序号。
+    pub(super) fn select_row(&mut self, revision: u64, index: usize, visible: usize,
+        editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState,
+        modifiers: crate::ui::gltf_browser::TreeModifiers) -> bool {
+        if !self.allowed(editor) || !self.current() { return false; }
+        let Some(state) = self.state.as_mut().filter(|s| s.revision == revision) else { return false; };
+        if state.result().and_then(|result| result.as_ref().ok()).and_then(|tree| tree.tree_depth(index)).is_none() { return false; }
         let modifiers = if sidebar.right == EditorRightSidebarTab::Weights { Default::default() } else { modifiers };
         state.select_rows(index, visible, modifiers);
         self.inspect_row(index, editor, sidebar, false, modifiers.toggle || modifiers.range);
+        true
     }
 
     fn inspect_row(&mut self, index: usize, editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState, already_selected: bool, with_modifiers: bool) {
@@ -1240,6 +1190,9 @@ pub(crate) fn validation_rows(world: &mut World) -> Option<(String, Vec<String>)
 }
 
 #[cfg(test)]
+mod outline_tests;
+
+#[cfg(test)]
 fn test_tree(rows: Vec<data::Row>) -> data::Tree {
     let cancel = AtomicBool::new(false);
     data::Tree::new(Arc::new(data::Index::new(rows, &cancel).unwrap()), &cancel).unwrap()
@@ -1341,7 +1294,7 @@ mod selection_tests {
         ui::gltf_browser::{EditorGltfBrowserState, SceneTreeRootRow, handle_gltf_browser_input, scene_tree_root_row},
         viewport::{LayerCandidateState, SelectedPlacementViewportState},
     };
-    use bevy::{asset::{AssetApp, AssetPlugin}, gizmos::GizmoAsset, scene::ScenePlugin, text::TextPlugin};
+    use bevy::{asset::{AssetApp, AssetPlugin}, scene::ScenePlugin, text::TextPlugin};
     use feathrise_editor_animation_model::{
         data::{ContentKind, tests::test_document},
         media::{AssetPreviewModelSession, ExpandedAssetPreview},
@@ -1450,8 +1403,8 @@ mod selection_tests {
             complete: Some((source, Ok(rows))), revision: 5, ..default() };
         let media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
             id: 4, path: path.into(), return_tab: PresetWorkspaceTab::Scene,
-            view: default(), image: default(), snapping: default(), framed: true, target: default(),
-            audio_position: 0.0, restore_cursor: 0,
+            view: default(), image: default(), framed: true, target: default(),
+            audio_position: 0.0,
         }), ..default() };
         let preview = AssetPreviewState { selected_path: Some(path.into()), selected_tab: Some(4),
             model: Some(AssetPreviewModelSession::new(7, Handle::default())), ..default() };
@@ -1466,7 +1419,6 @@ mod selection_tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), ScenePlugin, TextPlugin))
             .init_asset::<bevy::world_serialization::WorldAsset>()
             .init_asset::<Image>()
-            .init_asset::<GizmoAsset>() // 正式选择框的资源也在无渲染测试中注册。
             .init_resource::<SceneEditorState>()
             .init_resource::<SceneEditorSidebarState>()
             .init_resource::<SceneEditorNumericScrubMouseGuard>()
@@ -1516,8 +1468,13 @@ mod selection_tests {
         assert_eq!(app.world().resource::<SceneEditorState>().selected_asset.as_deref(), Some(path));
         assert_eq!(app.world().resource::<TreeState>().selected_row, Some(1));
         assert_eq!(app.world().resource::<GlbTreeSelection>().properties.as_ref().unwrap().name, "模型");
+        let inspected = |app: &mut App| app.world_mut().run_system_once(
+            |tree: TreeView, editor: Res<SceneEditorState>| tree.inspected_node(&editor).map(|(binding, node)| (binding.tab, node))
+        ).unwrap();
+        assert_eq!(inspected(&mut app), Some((4, 0)), "属性编辑绑定当前标签和节点号");
 
         app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::SceneConfig;
+        assert_eq!(inspected(&mut app), None, "离开属性页后旧字段不能再写入文件");
         click(&mut app, 5, 4);
         assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::Assets);
         assert_eq!(app.world().resource::<AnimationEditorState>().current().unwrap().selected_node, Some(1));
@@ -1536,6 +1493,7 @@ mod selection_tests {
             assert_eq!(app.world().resource::<AnimationEditorState>().current().unwrap().selected_node, Some(1));
             if raw == usize::MAX { app.world_mut().entity_mut(row).insert(SceneTreeRootRow); }
             click(&mut app, 5, raw);
+            assert_eq!(inspected(&mut app), None, "数据行和文件根不能接管节点变换");
             let session = app.world().resource::<AnimationEditorState>().current().unwrap();
             assert_eq!((session.selected_node, session.channel, session.key), (None, None, None), "数据行与文件根必须撤下前一骨骼的可写目标");
             assert!(session.pose == draft && session.clip == 0 && session.position == 0.25, "查看数据行保留当前帧的整组临时姿势");

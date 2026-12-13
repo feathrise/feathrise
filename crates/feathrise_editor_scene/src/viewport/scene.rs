@@ -6,34 +6,80 @@ use bevy::{
 };
 use feathrise_editor_ui::UiInteraction;
 
-use super::components::{ViewportCanvas, ViewportHost};
-#[cfg(any(test, feature = "validation"))]
-use super::components::ViewportWorkspace;
+use super::components::{DocumentCanvas, MediaSurface, ViewportCanvas, ViewportHost, ViewportWorkspace};
+use crate::ui::{asset_preview::types::AssetPreviewCanvas, viewport_toolbar::ViewportToolbarShell};
+use crate::components::SceneEditorViewport;
 use crate::ui::theme as colors;
 
-/// 场景和资产以同一完整工作区装配工具栏、画布与底部内容，宿主只注入内容实体。
-pub(crate) fn workspace(
-    host: ViewportHost,
-    canvas_content: impl Scene,
-    after_canvas: Vec<Box<dyn Scene>>,
-) -> impl Scene {
-    let canvas = bsn! { @canvas(host) @canvas_content };
-    let mut children: Vec<Box<dyn Scene>> = vec![
-        Box::new(crate::ui::viewport_toolbar::viewport_toolbar_for(host)),
-        Box::new(canvas),
-    ];
-    children.extend(after_canvas);
-    let scene = bsn! {
+/// 三维文档的唯一装配入口。标签只替换内容表面和当前编辑目标，不创建工作台。
+pub(crate) fn workspace(scene_surface: impl Scene, docks: Vec<Box<dyn Scene>>) -> impl Scene {
+    bsn! {
+        ViewportWorkspace
         ~{workspace_node()}
         BackgroundColor(colors::MODEL_PREVIEW_BG)
-        Children [{children}]
-    };
-    #[cfg(any(test, feature = "validation"))]
-    let scene = bsn! { @scene ~{ViewportWorkspace(host)} };
-    scene
+        Children [
+            @crate::ui::viewport_toolbar::viewport_toolbar()--
+            DocumentCanvas @canvas(ViewportHost::Scene) Children [@scene_surface]--
+            {docks}
+        ]
+    }
 }
 
-/// 公共布局同时用于首次创建和资产视口从侧栏返回中央后的恢复。
+/// 只在切换文档种类时改挂内容层。编辑画布、工具栏、操纵器和停靠区始终存活。
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct DocumentViewport<'w, 's> {
+    root: Query<'w, 's, Entity, With<ViewportWorkspace>>,
+    canvas: Query<'w, 's, (Entity, &'static mut ViewportCanvas), With<DocumentCanvas>>,
+    scene: Query<'w, 's, Entity, With<SceneEditorViewport>>,
+    model: Query<'w, 's, Entity, With<MediaSurface>>,
+    toolbar: Query<'w, 's, (Entity, &'static mut ViewportToolbarShell, &'static ChildOf)>,
+    controls: Query<'w, 's, (&'static mut ViewportHost, Option<&'static mut feathrise_editor_ui::EditorButtonClick>)>,
+}
+
+impl DocumentViewport<'_, '_> {
+    pub(crate) fn bind(&mut self, commands: &mut Commands, panel: Entity, document: ViewportHost, embedded: bool) {
+        let (Ok(root), Ok((canvas, mut active)), Ok((toolbar, mut shell, parent))) =
+            (self.root.single(), self.canvas.single_mut(), self.toolbar.single_mut()) else { return; };
+        if active.0 != document {
+            let (Ok(scene), Ok(model)) = (self.scene.single(), self.model.single()) else { return; };
+            active.0 = document;
+            let file = document == ViewportHost::Asset;
+            commands.entity(scene).insert(surface_node(!file));
+            if file {
+                // 预览交出鼠标所有权，只有主画布拥有三维导航和快捷键。
+                commands.entity(model).remove::<(ViewportCanvas, AssetPreviewCanvas, UiInteraction)>().insert(FocusPolicy::Pass);
+                commands.entity(canvas).insert(AssetPreviewCanvas).insert_children(0, &[model]);
+            } else {
+                commands.entity(canvas).remove::<AssetPreviewCanvas>();
+                commands.entity(model).insert((ViewportCanvas(ViewportHost::Asset), AssetPreviewCanvas, UiInteraction::default(), FocusPolicy::Block));
+                commands.entity(panel).insert_children(0, &[model]);
+            }
+        }
+        // 水体等预设借用同一条工具栏；侧栏文件预览不会创建编辑工具。
+        let dock = if embedded { panel } else { root };
+        if parent.parent() != dock {
+            commands.entity(dock).insert_children(0, &[toolbar]);
+        }
+        let owner = if embedded { ViewportHost::Asset } else { document };
+        if shell.0 != owner {
+            shell.0 = owner;
+            for (mut target, click) in &mut self.controls {
+                target.set_if_neq(owner);
+                if let Some(mut click) = click { click.invalidate(); }
+            }
+        }
+    }
+}
+
+pub(crate) fn surface_node(visible: bool) -> Node {
+    Node {
+        display: if visible { Display::Flex } else { Display::None },
+        position_type: PositionType::Absolute, width: percent(100), height: percent(100),
+        ..default()
+    }
+}
+
+/// 预览内容与三维工作台都按可用高度伸缩。
 pub(crate) fn workspace_node() -> Node {
     Node {
         width: percent(100),

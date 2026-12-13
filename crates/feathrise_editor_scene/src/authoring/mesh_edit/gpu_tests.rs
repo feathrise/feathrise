@@ -6,7 +6,7 @@ use crate::{
     components::{SceneEditorRoot, SceneEditorViewport},
     resources::{SceneEditorState, SceneEditorViewportState},
     viewport::{
-        SceneEditorBrushGizmos, configure_scene_editor_brush_gizmos,
+        components::{DocumentCanvas, ViewportCamera, ViewportCanvas, ViewportHost},
         modes::{MeshEditToolbarRoot, ViewportMode, ViewportModeState, install_snapshot_controls},
         placement_move::MoveCamera,
     },
@@ -188,8 +188,6 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
             .disable::<bevy::log::LogPlugin>(),
     )
     .add_plugins(feathrise_editor_ui::EditorThemePlugin)
-    .init_gizmo_group::<SceneEditorBrushGizmos>()
-    .init_gizmo_group::<crate::ui::asset_preview::gltf_tree::MeshSelectionGizmos>()
     .insert_resource(ClearColor(Color::srgb(0.075, 0.09, 0.11)))
     .insert_resource(SceneEditorState {
         open: true,
@@ -197,7 +195,6 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
     })
     .init_resource::<ViewportModeState>()
     .init_resource::<MeshEditState>()
-    .add_systems(Startup, configure_scene_editor_brush_gizmos)
     .add_systems(Update, draw_elements);
     crate::viewport::tool_preview::install(&mut app);
     install_snapshot_controls(&mut app);
@@ -216,6 +213,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
         .spawn((
             Camera3d::default(),
             crate::components::SceneEditorCamera,
+            ViewportCamera(ViewportHost::Scene),
             bevy::camera::RenderTarget::from(target.clone()),
             RenderLayers::from_layers(&[0, crate::viewport::SCENE_EDITOR_BRUSH_RENDER_LAYER]),
             AmbientLight {
@@ -247,6 +245,10 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
     app.world_mut().spawn((
         SceneEditorRoot,
         SceneEditorViewport,
+        DocumentCanvas,
+        ViewportCanvas(ViewportHost::Scene),
+        bevy::ui::RelativeCursorPosition::default(),
+        feathrise_editor_ui::UiInteraction::None,
         bevy::ui::UiTargetCamera(camera),
         Node {
             width: px(WIDTH as f32),

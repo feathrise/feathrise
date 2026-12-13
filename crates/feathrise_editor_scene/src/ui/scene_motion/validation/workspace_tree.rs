@@ -5,7 +5,7 @@ use crate::{
     components::{TerrainCollisionButton, TerrainGridButton, TerrainShadingButton},
     ui::{gltf_browser::{SceneTreePanel, SceneTreeRootRow},
         sidebars::{SceneConfigAction, SceneConfigPage, SceneConfigUnregistered}},
-    viewport::shading::AssetPreviewShadingState,
+    viewport::shading::ModelSurfaceDisplay,
 };
 use feathrise_editor_animation_model::request::GlbContentDropTarget;
 use feathrise_editor_ui::workspace_tabs::WorkspaceTabButton;
@@ -65,7 +65,7 @@ fn controls(world: &mut World) -> Option<Controls> {
 }
 
 fn asset_values(world: &World) -> (bool, bool) {
-    let shading = &world.resource::<AssetPreviewShadingState>().0;
+    let shading = world.resource::<ModelSurfaceDisplay>();
     (shading.flat, shading.triangles)
 }
 
@@ -78,6 +78,13 @@ fn selected_colors(world: &World, controls: Controls, values: (bool, bool)) -> b
         .is_some_and(|color| color.0 == crate::ui::theme::SELECT_BG);
     selected(controls.smooth) == !values.0 && selected(controls.flat) == values.0
         && selected(controls.triangles) == values.1
+}
+
+// 切回标签后，页签和选中底色会先于模型恢复。等待真实预览就绪且三项操作重新可用。
+fn asset_controls_ready(world: &World, controls: Controls, values: (bool, bool)) -> bool {
+    model_ready(world) && selected_colors(world, controls, values)
+        && world.get::<InteractionDisabled>(controls.collision).is_some()
+        && [controls.smooth, controls.flat, controls.triangles].into_iter().all(|id| world.get::<InteractionDisabled>(id).is_none())
 }
 
 fn asset_tab(world: &mut World) -> Option<Entity> {
@@ -184,8 +191,8 @@ impl Check {
             InspectPreview => {
                 if world.resource::<SceneEditorSidebarState>().scene_config_page() != Some(SceneConfigPage::Preview) { return Ok(false); }
                 let Some(found) = controls(world) else { return Ok(false); };
-                if world.get::<InteractionDisabled>(found.collision).is_none() || !collision_hint_visible(world)
-                    || visible::<SceneConfigUnregistered>(world).is_some() || !selected_colors(world, found, asset_before)
+                if !asset_controls_ready(world, found, asset_before) || !collision_hint_visible(world)
+                    || visible::<SceneConfigUnregistered>(world).is_some()
                 { return Ok(false); }
                 self.controls = Some(found);
                 self.step = AssetInput;
@@ -245,13 +252,12 @@ impl Check {
                     click(world, run, tab)?;
                     return Ok(false);
                 }
-                if !world.resource::<AssetPreviewWorkspace>().central_active { return Ok(false); }
                 let Some(found) = controls(world) else { return Ok(false); };
                 if Some(found) != self.controls { return Err("切回 GLB 后公共预览控件被替换".into()); }
                 if scene_values(world) != scene_before || asset_values(world) != asset_changed {
                     return Err("切回 GLB 后没有保留各自的预览设置".into());
                 }
-                if world.get::<InteractionDisabled>(found.collision).is_none() || !selected_colors(world, found, asset_changed) { return Ok(false); }
+                if !asset_controls_ready(world, found, asset_changed) { return Ok(false); }
                 self.step = RestoreAssetInput;
             }
             RestoreAssetInput => {

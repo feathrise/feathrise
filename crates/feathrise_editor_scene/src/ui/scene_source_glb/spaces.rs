@@ -16,6 +16,7 @@ pub(super) enum Space {
     Glb,
     Scene,
     World,
+    Local,
 }
 
 impl Space {
@@ -26,6 +27,7 @@ impl Space {
             Self::Glb => "源 GLB",
             Self::Scene => "当前场景",
             Self::World => "世界",
+            Self::Local => "局部",
         }
     }
 }
@@ -39,10 +41,15 @@ pub(super) struct EditFrame {
 }
 
 impl EditFrame {
+    /// 骨骼的通道以直属父骨为基准。场景静置摘要和文件当前帧都沿用该基准。
+    pub(super) fn joint() -> Self {
+        Self { space: Space::Local, from_parent: Mat4::IDENTITY, to_parent: Mat4::IDENTITY, instance: None }
+    }
+
     #[cfg(test)]
     pub(super) fn glb(parent: Mat4) -> Self { Self::new(Space::Glb, parent, None).unwrap() }
 
-    fn new(space: Space, from_parent: Mat4, instance: Option<(Entity, Option<InstanceId>)>) -> Option<Self> {
+    pub(super) fn new(space: Space, from_parent: Mat4, instance: Option<(Entity, Option<InstanceId>)>) -> Option<Self> {
         let determinant = from_parent.determinant();
         if !from_parent.is_finite() || !determinant.is_finite() || determinant == 0.0 { return None; }
         let to_parent = from_parent.inverse();
@@ -72,8 +79,12 @@ impl EditFrame {
             let mut displayed = map_pose(self.from_parent, *pose)?;
             control.apply(&mut displayed, value);
             let next = map_pose(self.to_parent, displayed)?;
-            pose.rotation = next.rotation;
-            pose.scale = next.scale;
+            // 回算只采用被编辑的分量。矩阵分解的舍入不能让一次缩放额外插入旋转键，反之亦然。
+            if let Some(axis) = control.0.scale_axis() {
+                pose.scale[axis] = next.scale[axis];
+            } else {
+                pose.rotation = next.rotation;
+            }
         }
         Ok(())
     }
@@ -134,7 +145,7 @@ impl Frames<'_, '_> {
                     |reference| reference.world_from_scene(&target.scene_id));
                 world_from_view * root_in_view * parent_in_glb
             }
-            Space::Glb => unreachable!(),
+            Space::Glb | Space::Local => unreachable!(),
         };
         EditFrame::new(space, from_parent, Some((root, instance.map(|id| **id))))
     }
@@ -206,7 +217,11 @@ mod tests {
         Control(Field::RotationZ).apply(&mut expected, 37.0);
         Control(Field::ScaleX).apply(&mut expected, 1.5);
         world.apply(Control(Field::RotationZ), &mut local, 37.0).unwrap();
+        assert_eq!(local.scale, Vec3::new(0.0, 1.0, 2.0));
+        let rotation = local.rotation;
         world.apply(Control(Field::ScaleX), &mut local, 1.5).unwrap();
+        assert_eq!(local.rotation, rotation);
+        assert_eq!((local.scale.y, local.scale.z), (1.0, 2.0));
         assert!((basis * local.to_matrix()).abs_diff_eq(expected.to_matrix(), 0.0001));
         assert_eq!(local.translation, Vec3::new(2.0, 3.0, 1.0));
     }

@@ -4,12 +4,12 @@ use bevy::{ecs::{resource::IsResource, world::EntityRef}, prelude::*, ui::Intera
 use feathrise_editor_ui::EditorButtonClick;
 
 use crate::{
-    components::{SceneEditorActionButton, SceneEditorCamera},
+    components::SceneEditorActionButton,
     resources::SceneEditorNumericScrubMouseGuard,
     types::{EditorAction, EditorView},
     ui::action_availability::EditorActionInputs,
     viewport::{
-        author_wind_preview, author_wind_preview_playing, components::ViewportHost, context::Views,
+        author_wind_preview, author_wind_preview_playing, components::{ViewportCamera, ViewportHost}, context::Views,
         navigation::NavigationGate,
     },
 };
@@ -21,7 +21,7 @@ pub(super) fn handle(
     gate: NavigationGate,
     guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
     // Bevy 将资源存为实体组件，整实体读取须排除 Views 借用的可变资源。
-    cameras: Query<EntityRef, (With<SceneEditorCamera>, Without<IsResource>)>,
+    cameras: Query<EntityRef, (With<ViewportCamera>, Without<IsResource>)>,
     buttons: Query<
         (
             &SceneEditorActionButton,
@@ -59,7 +59,7 @@ pub(super) fn handle(
                 }
                 None
             }
-            EditorAction::ToggleWindPreview if *host == ViewportHost::Scene => {
+            EditorAction::ToggleWindPreview => {
                 let Some(camera) = views.camera(*host).and_then(|camera| cameras.get(camera).ok())
                 else { continue; };
                 let Some(playing) = author_wind_preview_playing(camera) else { continue; };

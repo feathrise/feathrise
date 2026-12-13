@@ -39,7 +39,7 @@ pub(crate) fn handle_buttons(
     }) else {
         return;
     };
-    let mut snap = views.snapping(host);
+    let mut snap = views.snapping();
     match action {
         SnapAction::Grid => snap.show_grid = !snap.show_grid,
         SnapAction::Enabled => snap.enabled = !snap.enabled,
@@ -57,7 +57,7 @@ pub(crate) fn handle_buttons(
                 .unwrap_or(STEPS[0]);
         }
     }
-    views.set_snapping(host, snap);
+    views.set_snapping(snap);
     views.editor.status = format!(
         "{} · {:.3}米 · {}；Ctrl临时反转，精确步长在设置中调整",
         snap.mode.label(),
@@ -68,10 +68,7 @@ pub(crate) fn handle_buttons(
             "吸附关闭"
         }
     );
-    views.editor.suppress_world_pick_this_frame = true; // 工具条点击不能同帧触发摆放、拾取或笔刷。
-    if host == ViewportHost::Asset && let Some(navigation) = views.navigation.as_mut() {
-        navigation.mouse_captured = true;
-    }
+    views.capture_click(host);
     keyboard.clear();
 }
 
@@ -90,9 +87,9 @@ pub(crate) fn sync_buttons(
         &mut BorderColor,
     )>,
 ) {
+    let snap = views.snapping();
     let locale = locale.as_deref().copied().unwrap_or_default();
     for (label, host, mut text, mut color) in &mut labels {
-        let snap = views.snapping(*host);
         let enabled = views.available(*host);
         color.set_if_neq(TextColor(if enabled { colors::TEXT_PRIMARY } else { colors::TEXT_MUTED }));
         let wanted = match label.0 {
@@ -111,7 +108,6 @@ pub(crate) fn sync_buttons(
         }
     }
     for (entity, action, host, interaction, disabled, mut background, mut border) in &mut buttons {
-        let snap = views.snapping(*host);
         let enabled = views.available(*host);
         if enabled == disabled {
             if enabled { commands.entity(entity).remove::<bevy::ui::InteractionDisabled>(); }

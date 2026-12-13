@@ -2,14 +2,13 @@
 use super::*;
 
 #[test]
-fn scene_and_asset_orientation_axes_use_the_same_xyz_labels() {
+fn only_document_canvas_has_an_orientation_axis() {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default(), bevy::text::TextPlugin))
         .add_systems(Update, setup_editor_orientation_axis);
-    for host in [ViewportHost::Scene, ViewportHost::Asset] {
-        app.world_mut().spawn((ViewportCanvas(host), Node::default()));
-    }
-    app.update(); // 通过正式生成系统核对两组实际端点，不从常量推断实体内容。
+    app.world_mut().spawn((DocumentCanvas, ViewportCanvas(ViewportHost::Scene), Node::default()));
+    app.world_mut().spawn((ViewportCanvas(ViewportHost::Asset), Node::default()));
+    app.update();
     let world = app.world_mut();
     let mut endpoints = world.query::<(&SceneEditorOrientationAxisEndpoint, &ViewportHost, &Children)>();
     let mut count = [0, 0];
@@ -21,7 +20,7 @@ fn scene_and_asset_orientation_axes_use_the_same_xyz_labels() {
         assert_eq!(label.as_str(), expected);
         count[if *host == ViewportHost::Scene { 0 } else { 1 }] += 1;
     }
-    assert_eq!(count, [3, 3]);
+    assert_eq!(count, [3, 0]);
 }
 
 #[test]
@@ -50,6 +49,7 @@ fn sync_system_accepts_disjoint_mutable_line_and_endpoint_queries() {
     let mut app = App::new(); // 直接初始化正式系统参数，旧实现会在首帧因两个可变UI Query重叠而触发B0001。
     app.init_resource::<SceneEditorState>(); // 同步系统只依赖编辑器会话资源和三个实体集合。
     app.world_mut().resource_mut::<SceneEditorState>().open = true; // 打开状态确保首帧真正执行方向轴同步。
+    app.world_mut().spawn((SceneEditorOrientationAxisRoot, ViewportHost::Scene, Node::default()));
     app.add_systems(Update, sync_editor_orientation_axis); // 使用正式系统而不是只测试投影纯函数。
     app.world_mut().spawn((
         SceneEditorCamera,      // 唯一编辑相机供系统读取旋转。

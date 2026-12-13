@@ -27,13 +27,13 @@ fn lane_point(world: &mut World, channel: Channel, time: f32) -> Option<(Entity,
     let (caption, _) = crate::ui::scene_motion::tree::row_for_validation(world, PLATFORM, Some(channel))?;
     if !inside_scroller(world, caption, scroller) { return None; }
     let button = *world.get::<RowButton>(caption)?;
-    let panel = world.query::<(&Host, &PanelState)>().iter(world).find(|(host, _)| **host == Host::Scene)?.1;
+    let panel = world.query::<(&Host, &PanelState)>().iter(world).find(|(host, _)| **host == Host::Animation)?.1;
     let row = panel.rows.get(button.slot)?;
     if panel.row_count != PLATFORM_ROWS || !panel.editable || !row.selectable || Some(row.id) != button.row { return None; }
     let view = panel.viewport;
     world.query::<(Entity, &Host, &Lane, &UiGlobalTransform, &ComputedNode, &InheritedVisibility)>().iter(world)
         .find_map(|(entity, host, lane, transform, node, visible)| {
-            (*host == Host::Scene && lane.0 == Some(button.slot) && visible.get() && !node.is_empty()).then(|| {
+            (*host == Host::Animation && lane.0 == Some(button.slot) && visible.get() && !node.is_empty()).then(|| {
                 let offset = ((time - view.start) / view.span - 0.5) * node.size().x;
                 (entity, (transform.translation + Vec2::X * offset).as_dvec2())
             })
@@ -67,8 +67,8 @@ impl Check {
             .filter(|event| event.pointer_id == PointerId::Mouse)
             .map(|event| json!([format!("{:?}", event.action), event.location.position.to_array()])).collect();
         let commands: Vec<_> = self.commands.read(world.resource::<Messages<PanelInput>>())
-            .filter(|input| input.host == Host::Scene).map(|input| format!("{:?}", input.command)).collect();
-        let panel = world.query::<(&Host, &PanelState)>().iter(world).find(|(host, _)| **host == Host::Scene)
+            .filter(|input| input.host == Host::Animation).map(|input| format!("{:?}", input.command)).collect();
+        let panel = world.query::<(&Host, &PanelState)>().iter(world).find(|(host, _)| **host == Host::Animation)
             .map(|(_, state)| json!({"identity":state.identity,"page":state.viewport.page,"held":state.held,
                 "can_start":state.can_start,"editable":state.editable,"rows":state.rows.iter()
                     .map(|row| format!("{:?}",row.id)).collect::<Vec<_>>()}));

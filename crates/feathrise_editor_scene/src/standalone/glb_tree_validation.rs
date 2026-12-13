@@ -262,6 +262,21 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 }
             }
             if run.direct && !check_pose_target(world, run, None) { return Ok(false); }
+            // 蒙皮夹具走范围高亮。等到本帧只有选中实例的一份边框，再截取两个入口的实际结果。
+            let color = crate::viewport::selection_outline::selection_color(world.get_resource()).to_f32_array();
+            let frame = world.resource::<crate::viewport::tool_preview::AuthorToolFrame>();
+            let mut borders = frame.preview.items.iter().filter_map(|item| match item {
+                feathrise_author_tools::AuthorTool::Selection(border) => Some(border),
+                _ => None,
+            });
+            let border = borders.next();
+            if !border.is_some_and(|b| b.color == color && if run.direct {
+                b.target.starts_with("node:")
+            } else { b.target.starts_with(&format!("placement:{SCENE}/{PLACEMENT}/")) }) || borders.next().is_some() {
+                run.diagnostic = format!("当前选中网格未产生唯一高亮，第一处 {:?}，编辑器颜色 {color:?}",
+                    border.map(|b| (&b.target, b.color)));
+                return Ok(false);
+            }
             run.mesh_fields.push(fields);
             request_screenshot(world, run.output.join(if run.direct { "file-mesh.png" } else { "scene-mesh.png" }));
             run.step = Step::MeshPicture;
@@ -301,7 +316,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             let texts = asset_preview::validation_item_fields(world);
             let joined = texts.join(" ");
             let fields = if run.joint {
-                &["父级", "局部"][..]
+                &["父级", "来源信息"][..]
             } else {
                 &["时长", "通道", "目标节点"][..]
             };
@@ -318,27 +333,29 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             {
                 return Err("场景树点击的文件子项未归属实际展开的实例".into());
             }
-            if run.direct {
-                let mut expected = run.fields[usize::from(run.joint)].clone();
-                if run.joint {
-                    // 此入口已双击打开时间轴。保留场景里实际读取的路径、名称、父级、资源编号及顺序，
-                    // 只将静置变换替换为此刻前台容器已采用的数值，再逐字比较两份控件。
+            if run.joint {
+                // 同一组九轴在场景里显示局部静置姿势，在源动画中显示可编辑的实际发布帧。
+                let transform = if run.direct {
                     let animation = world.resource::<AnimationEditorState>();
                     let runtime = world.resource::<feathrise_editor_animation_model::preview::PreviewRuntime>();
                     let Some(pose) = runtime.published_pose.as_ref().filter(|pose|
                         animation.current().is_some_and(|session| pose.matches_session(session))) else { return Ok(false); };
                     let node = run.bone.as_ref().unwrap().0.id;
-                    let transform = pose.local.get(node).ok_or("已发布姿势缺少选中骨骼")?;
-                    let title = expected.iter().position(|text| text == "局部变换 · 静置").ok_or("场景引用缺少静置变换")?;
-                    expected[title] = "局部变换 · 当前姿势".into();
-                    let at = expected.iter().enumerate().skip(title + 1)
-                        .find_map(|(i, text)| matches!(text.as_str(), "位置" | "局部矩阵").then_some(i)).ok_or("场景引用缺少局部数值")?;
-                    let count = if expected[at] == "局部矩阵" { 2 } else { 6 };
-                    let numbers = |values: &[f32]| values.iter().map(|v| format!("{v:.3}")).collect::<Vec<_>>().join("   ");
-                    expected.splice(at..at + count, ["位置".into(), numbers(&transform.translation.to_array()),
-                        "旋转 XYZW".into(), numbers(&transform.rotation.to_array()), "缩放".into(), numbers(&transform.scale.to_array())]);
+                    *pose.local.get(node).ok_or("已发布姿势缺少选中骨骼")?
+                } else {
+                    let Some(GlbNodeTransform::Trs(rest)) = run.rest else { return Err("验收骨骼缺少局部 TRS".into()); };
+                    rest
+                };
+                let writable = crate::ui::scene_source_glb::source_position_field_for_validation(world);
+                if run.direct != writable.is_some()
+                    || crate::ui::scene_source_glb::file_axes_for_validation(world, name, Some(transform)).is_none() {
+                    run.diagnostic = format!("等待 {name} 的九轴属性与当前姿势、编辑权限一致，位置框 {writable:?}");
+                    return Ok(false);
                 }
-                if texts != expected {
+            }
+            if run.direct {
+                let expected = &run.fields[usize::from(run.joint)];
+                if &texts != expected {
                     run.diagnostic = format!("选中 {name}，应显示 {expected:?}，实际为 {texts:?}");
                     return Ok(false);
                 }
@@ -477,6 +494,20 @@ impl MeshSample {
             (world.get::<Text>(text)?.0 == self.caption).then_some(entity)
         })
     }
+}
+
+/// 工作台、材质和组合验收都等正式树行绑定完成再点名称，释放后检查实际属性选中结果。
+pub(crate) fn select_item(world: &mut World, click: &mut Option<(DVec2, u8)>, item: ContentItem) -> Result<bool, String> {
+    let Some(path) = world.resource::<AnimationEditorState>().source().map(Path::to_owned) else { return Ok(false); };
+    let position = if let Some((point, _)) = *click { point } else {
+        if !gltf_tree::validation_tree_settled(world, &path) { return Ok(false); }
+        let Some(point) = visible_item(world, &path, item).and_then(|row| caption_point(world, row)) else { return Ok(false); };
+        point
+    };
+    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
+    if !pointer_click(world, click, window, position, MouseButton::Left) { return Ok(false); }
+    let tree = world.resource::<GlbTreeSelection>();
+    Ok(tree.path.as_deref() == Some(&path) && tree.item == Some(item) && tree.properties.is_some())
 }
 
 pub(in crate::standalone) fn visible_item(

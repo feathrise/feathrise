@@ -64,7 +64,7 @@ fn lod_click(world: &mut World, action: LodAction) -> Result<Entity, String> {
     Ok(entity)
 }
 
-pub(in crate::standalone) fn ui_visible(world: &World, entity: Entity) -> bool {
+pub(crate) fn ui_visible(world: &World, entity: Entity) -> bool {
     let Some(node) = world.get::<ComputedNode>(entity) else { return false; };
     let Some(transform) = world.get::<UiGlobalTransform>(entity) else { return false; };
     if node.is_empty() { return false; }
@@ -99,7 +99,7 @@ fn reveal_lod(world: &mut World) -> Result<(), String> {
     reveal_property_control(world, button)
 }
 
-pub(in crate::standalone) fn reveal_property_control(world: &mut World, button: Entity) -> Result<(), String> {
+pub(crate) fn reveal_property_control(world: &mut World, button: Entity) -> Result<(), String> {
     let top = world.get::<UiGlobalTransform>(button).ok_or("属性控件尚未布局")?.translation.y;
     let mut cursor = button;
     for _ in 0..24 {

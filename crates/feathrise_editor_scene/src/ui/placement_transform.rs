@@ -32,7 +32,7 @@ use feathrise_editor_core::SceneEditorScrubField; // 三类变换手感各自持
 pub(crate) use actions::{handle_placement_transform_actions, sync_placement_record_world, sync_placement_record_world_with_terrain}; // Input处理高度模式、复制和删除按钮。
 pub(crate) use numeric_input::handle_placement_transform_numeric_input; // Input消费七字段公共消息。
 pub(crate) use relocation::apply_selected_placement_relocation; // Tasks在现有地形光标更新后采用一次真实三角落点。
-pub(super) use scene::{axis_row, numeric_field_style, placement_transform_panel, property_button,
+pub(super) use scene::{numeric_field_style, placement_transform_panel, property_button,
     property_button_visual, property_column, property_panel_layout};
 pub(crate) use scene::setup_placement_transform_numeric_inputs; // Presentation只为新增槽位挂载一次控件。
 pub(crate) use sync::sync_placement_transform_panel; // Presentation统一同步显隐、值和交互视觉。
@@ -434,9 +434,20 @@ impl PlacementTransformField {
     }
 }
 
+/// 统一生成坐标行和原生数值框。不同归属只改变写入目标、约束和事务。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TransformInputs {
+    #[default]
+    Placement,
+    Source,
+}
+
+#[derive(Component, Clone, Copy)]
+pub(super) struct SourceTransformField(pub(super) PlacementTransformField);
+
 /// 右栏BSN固定槽位，Presentation只在Added帧生成一次公共数值框。
 #[derive(Component, Clone, Copy, Debug, Default)]
-pub(crate) struct PlacementTransformInputSlot(pub(crate) PlacementTransformField);
+pub(crate) struct PlacementTransformInputSlot(pub(crate) PlacementTransformField, pub(crate) TransformInputs);
 
 /// 面板根marker；无完整实例选择时整个区域退出布局。
 #[derive(Component, Clone, Copy, Debug, Default)]

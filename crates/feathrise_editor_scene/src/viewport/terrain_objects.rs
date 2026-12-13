@@ -10,7 +10,7 @@ use bevy::prelude::*;
 pub(crate) fn install(app: &mut App) {
     super::terrain_transform::install(app);
     super::water_transform::install(app);
-    app.add_systems(Update, draw.in_set(crate::SceneEditorSystemSet::Presentation));
+    app.add_systems(Update, draw.run_if(super::context::scene_document).in_set(crate::SceneEditorSystemSet::Presentation));
 }
 
 fn draw(

@@ -2,9 +2,8 @@
 
 pub(crate) mod foreground;
 
-use crate::{components::SceneEditorViewport, resources::{SceneEditorState, SceneEditorViewportState}};
-use super::{components::ViewportHost, context::ViewportPointer, placement_move::MoveCamera};
-use bevy::{camera::visibility::RenderLayers, gizmos::config::GizmoConfigStore, prelude::*};
+use super::{components::ViewportHost, context::{ActiveDocument, ViewportPointer}};
+use bevy::{camera::visibility::RenderLayers, gizmos::config::{GizmoConfigGroup, GizmoConfigStore}, prelude::*};
 use feathrise_author_tools::{AuthorTool, AuthorToolPreview, TransformPreview, MAX_AUTHOR_BRUSHES, MAX_AUTHOR_TRANSFORMS, MAX_AUTHOR_SELECTIONS};
 
 #[derive(Resource, Default)]
@@ -14,11 +13,9 @@ pub(crate) struct AuthorToolFrame {
     brushes: usize,
     transforms: usize,
     selections: usize,
-    host: Option<ViewportHost>,
 }
 
 impl AuthorToolFrame {
-    pub(crate) fn set_host(&mut self, host: ViewportHost) { self.host = Some(host); }
     pub(crate) fn push(&mut self, item: AuthorTool) {
         if self.error.is_some() { return; }
         let (count, limit) = match &item {
@@ -37,7 +34,16 @@ impl AuthorToolFrame {
 }
 
 #[derive(Default, Reflect, GizmoConfigGroup)]
-struct AuthorToolGizmos;
+pub(crate) struct AuthorToolGizmos;
+
+#[cfg(feature = "validation")]
+pub(crate) fn line_count<T: GizmoConfigGroup>(world: &World) -> Option<usize> {
+    use bevy::gizmos::{GizmoAsset, GizmoHandles};
+    let handle = world.get_resource::<GizmoHandles>()?.handles()
+        .get(&std::any::TypeId::of::<T>())?.as_ref()?;
+    let mesh = world.get_resource::<Assets<GizmoAsset>>()?.get(handle)?;
+    Some(mesh.buffer().buffer().list_positions.len() / 2)
+}
 
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct AuthorSpatialToolGizmos;
@@ -62,14 +68,50 @@ fn clear(mut frame: ResMut<AuthorToolFrame>, mut foreground: ResMut<foreground::
     frame.brushes = 0;
     frame.transforms = 0;
     frame.selections = 0;
-    frame.host = None;
     foreground.clear();
 }
 
-fn configure_host(frame: Res<AuthorToolFrame>, mut store: ResMut<GizmoConfigStore>) {
-    let layer = if frame.host == Some(ViewportHost::Asset) {
+#[test]
+fn switching_documents_clears_scene_tools_before_the_asset_draws() {
+    use crate::{
+        authoring::{EditorAuthoringSession, test_heightfield_draft}, resources::SceneEditorState,
+        ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
+        viewport::{SelectedWaterViewportState, components::{DocumentCanvas, ViewportCanvas},
+            context::scene_document, draw_selected_water_highlight_frame},
+    };
+    let mut app = App::new();
+    let session = EditorAuthoringSession { draft: Some(test_heightfield_draft(vec![0; 121].into())), ..default() };
+    let mut water = SelectedWaterViewportState::default();
+    water.set_still_water_center_for_tests(&session, "lake", Vec3::ZERO);
+    app.insert_resource(SceneEditorState { open: true, ..default() }).insert_resource(water)
+        .init_resource::<VegetationPresetEditorState>().init_resource::<AuthorToolFrame>()
+        .init_resource::<foreground::Foreground>().add_systems(First, clear)
+        .add_systems(Update, draw_selected_water_highlight_frame.run_if(scene_document));
+    let canvas = app.world_mut().spawn((DocumentCanvas, ViewportCanvas(ViewportHost::Scene))).id();
+    for (tab, host, count) in [
+        (PresetWorkspaceTab::Scene, ViewportHost::Scene, 1),
+        (PresetWorkspaceTab::AssetPreview, ViewportHost::Scene, 0),
+        (PresetWorkspaceTab::AssetPreview, ViewportHost::Asset, 0),
+        (PresetWorkspaceTab::Scene, ViewportHost::Scene, 1),
+    ] {
+        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = tab;
+        app.world_mut().entity_mut(canvas).insert(ViewportCanvas(host));
+        app.update();
+        assert_eq!(app.world().resource::<AuthorToolFrame>().preview.items.len(), count);
+    }
+}
+
+pub(super) fn configure_host(
+    document: ActiveDocument,
+    mut foreground: ResMut<foreground::Foreground>,
+    mut store: ResMut<GizmoConfigStore>,
+) {
+    // 网格、对象和工具的输出只跟随文档，不再由某一个绘制分支临时抢占宿主。
+    let host = document.host().unwrap_or(ViewportHost::Scene);
+    foreground.set_host(host);
+    let layer = if host == ViewportHost::Asset {
         feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER
-    } else { 31 };
+    } else { super::SCENE_EDITOR_BRUSH_RENDER_LAYER };
     let layers = RenderLayers::layer(layer);
     store.config_mut::<AuthorToolGizmos>().0.render_layers = layers.clone();
     store.config_mut::<AuthorSpatialToolGizmos>().0.render_layers = layers.clone();
@@ -78,22 +120,16 @@ fn configure_host(frame: Res<AuthorToolFrame>, mut store: ResMut<GizmoConfigStor
 
 fn configure(mut store: ResMut<GizmoConfigStore>) {
     let (config, _) = store.config_mut::<AuthorToolGizmos>();
-    config.render_layers = RenderLayers::layer(31);
     feathrise_scene::author_view::tools::configure(config, false);
     let (config, _) = store.config_mut::<AuthorSpatialToolGizmos>();
-    config.render_layers = RenderLayers::layer(31);
     feathrise_scene::author_view::tools::configure(config, true);
     let (config, _) = store.config_mut::<AuthorTransformGizmos>();
-    config.render_layers = RenderLayers::layer(31);
     feathrise_scene::author_view::tools::configure(config, false);
     config.depth_bias = -1.; // 单轴旋转与中心标记同样盖过物体表面。
 }
 
 fn draw(
     frame: Res<AuthorToolFrame>,
-    editor: Res<SceneEditorState>,
-    viewport: Option<Res<SceneEditorViewportState>>,
-    nodes: Query<&ComputedNode, With<SceneEditorViewport>>,
     pointer: ViewportPointer,
     snapshot: Option<Res<crate::standalone::embedded_snapshot::EmbeddedSnapshotState>>,
     mut gizmos: Gizmos<AuthorToolGizmos>,
@@ -105,12 +141,8 @@ fn draw(
         foreground.clear();
         return;
     }
-    let camera = if frame.transforms == 0 { None } else if frame.host == Some(ViewportHost::Asset) {
-        pointer.current_frame(ViewportHost::Asset).map(|frame| frame.camera)
-    } else {
-        viewport.as_deref().zip(nodes.single().ok())
-            .and_then(|(viewport, node)| MoveCamera::new(&editor, viewport, node.inverse_scale_factor()))
-    };
+    let camera = pointer.document_host().filter(|_| frame.transforms > 0)
+        .and_then(|host| pointer.current_frame(host)).map(|view| view.camera);
     use feathrise_scene::author_view::tools::{draw_brush, draw_selection, draw_transform};
     for item in &frame.preview.items {
         match item {

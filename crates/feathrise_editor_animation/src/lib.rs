@@ -39,6 +39,8 @@ pub mod test_support;
 pub mod workflow_validation;
 
 #[cfg(feature = "validation")]
+pub use components::{AnimationButton, AnimationAction, AnimationNumericInput, AnimationNumericField};
+#[cfg(feature = "validation")]
 pub use docking::{ProjectClipProperties, project_clip_properties, properties_panel_visible};
 #[cfg(feature = "validation")]
 pub use preview::{RigAnimationProbe, rig_animation_diagnostic, rig_animation_probe};
@@ -100,6 +102,7 @@ fn install_controls(app: &mut App) {
         .configure_sets(Update, feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Input
             .after(control::input).after(clip_management::input))
         .add_systems(Update, timeline::prepare
+            .in_set(AnimationSystems::ProjectTimeline)
             .in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Prepare)
             .in_set(SceneEditorSystemSet::Input))
         .add_systems(
@@ -116,7 +119,6 @@ fn install_controls(app: &mut App) {
 /// 兼容测试与实际窗口采用同一组原位挂载布局。
 pub fn scenes() -> AnimationScenes {
     AnimationScenes {
-        pose_toolbar: || Box::new(scene::pose_toolbar()),
         inline_panel: || {
             Box::new(bsn! {
                 docking::InlineAnimationHost
@@ -127,5 +129,6 @@ pub fn scenes() -> AnimationScenes {
         timeline_dock: || Box::new(timeline_dock::scene()),
         properties_host: || Box::new(docking::properties_host()),
         binding_properties_host: || Box::new(docking::binding_properties_host()),
+        material_slots: || Box::new(composition::material_slots()),
     }
 }

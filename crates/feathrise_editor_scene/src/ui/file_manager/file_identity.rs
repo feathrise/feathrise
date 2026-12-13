@@ -682,8 +682,8 @@ mod tests {
     fn preview_tab(id: u64, path: &str) -> ExpandedAssetPreview {
         ExpandedAssetPreview {
             id, path: path.into(), return_tab: PresetWorkspaceTab::Scene,
-            view: default(), image: default(), snapping: default(), framed: false,
-            target: default(), audio_position: 2.0, restore_cursor: 0,
+            view: default(), image: default(), framed: false,
+            target: default(), audio_position: 2.0,
         }
     }
 

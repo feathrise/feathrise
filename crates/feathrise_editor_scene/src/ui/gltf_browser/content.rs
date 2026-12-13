@@ -217,6 +217,12 @@ impl Index {
         self.node_row(self.owner_node(raw)?).filter(|&owner| self.view_depth(owner, compact).is_some())
     }
     pub(crate) fn is_scene_zero_row(&self, raw: usize) -> bool { self.scene_zero.contains(&raw) }
+    /// 场景实例和打开的 GLB 点到同一表面时都选中所属对象，骨骼下的网格按树模式定位。
+    pub(crate) fn viewport_node_row(&self, node: usize, compact: bool) -> Option<usize> {
+        let owner = self.node_row(node).filter(|&raw| self.is_scene_zero_row(raw))?;
+        if compact || self.get(owner)?.kind == Kind::Node { Some(owner) } else { self.scene_mesh_row(node) }
+    }
+
     pub(crate) fn scene_mesh_row(&self, node: usize) -> Option<usize> {
         // 公共目录总将节点挂载的网格列在其首个子行。仅 Scene0 实例拥有对应的画布对象。
         let owner = self.node_row(node)?;

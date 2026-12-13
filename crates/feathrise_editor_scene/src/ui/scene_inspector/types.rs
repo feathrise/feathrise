@@ -37,6 +37,8 @@ pub(crate) struct SceneInspectorObservation {
     pub(super) file_item: bool,
     pub(super) placement_selected: bool,
     pub(super) source_node: bool,
+    pub(super) file_node: Option<(Option<u64>, usize, bool)>,
+    pub(super) assets: bool,
     pub(super) editing: Option<(crate::authoring::mesh_edit::MeshElementKind, usize)>,
     pub(super) native_mesh: Option<(usize, usize)>,
     pub(super) animation: bool,

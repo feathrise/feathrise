@@ -6,9 +6,11 @@ mod resources;
 pub(crate) mod types;
 mod ui;
 pub(crate) use components::ViewShadingRoot;
+#[cfg(feature = "validation")]
+pub(crate) use components::ShadingToolbarRoot;
 #[cfg(any(test, feature = "validation"))]
-pub(crate) use components::ShadingHost;
-pub(crate) use resources::AssetPreviewShadingState;
+use super::components::ViewportHost;
+pub(crate) use resources::ModelSurfaceDisplay;
 pub(crate) use ui::Pointer;
 
 /// 单测与显式窗口验收转发原可见四球按钮的点击协议，不直接改ShadingState。
@@ -24,9 +26,9 @@ pub(crate) fn validation_press_map_action(
     world: &mut World,
     matches: impl Fn(types::ShadingAction) -> bool,
 ) -> Result<Entity, String> {
-    let entity = world.query::<(Entity, &components::ShadingButton, &InheritedVisibility, Option<&ShadingHost>)>()
+    let entity = world.query::<(Entity, &components::ShadingButton, &InheritedVisibility, Option<&ViewportHost>)>()
         .iter(world).find_map(|(entity, button, visible, host)|
-            (visible.get() && host.copied().unwrap_or_default() == ShadingHost::Map && matches(button.0)).then_some(entity))
+            (visible.get() && host.copied().unwrap_or_default() == ViewportHost::Scene && matches(button.0)).then_some(entity))
         .ok_or("没有当前实际可见的原着色控件")?;
     let mut nodes = world.query::<(&Node, Option<&ChildOf>)>();
     if !crate::viewport::modes::controls_visible(entity, &nodes.query(world)) {
@@ -53,9 +55,9 @@ fn validation_asset_button(
     world: &mut World,
     predicate: impl Fn(types::ShadingAction) -> bool,
 ) -> Option<Entity> {
-    world.query::<(Entity, &components::ShadingButton, &ShadingHost, &InheritedVisibility, &ComputedNode)>()
+    world.query::<(Entity, &components::ShadingButton, &ViewportHost, &InheritedVisibility, &ComputedNode)>()
         .iter(world).find_map(|(entity, button, host, visible, node)|
-            (*host == ShadingHost::Asset && visible.get() && node.size().min_element() > 0.0
+            (*host == ViewportHost::Asset && visible.get() && node.size().min_element() > 0.0
                 && predicate(button.0)).then_some(entity))
 }
 pub(crate) use resources::ShadingState;
@@ -95,7 +97,7 @@ pub(crate) fn install_snapshot_controls(app: &mut App) {
 
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<resources::ShadingState>()
-        .init_resource::<AssetPreviewShadingState>()
+        .init_resource::<ModelSurfaceDisplay>()
         .add_plugins(render::ShadingRenderPlugin)
         .add_systems(Update, ui::setup)
         .add_systems(Update, camera::sync_source_environment

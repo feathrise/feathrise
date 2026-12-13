@@ -38,7 +38,7 @@ impl SubsceneTransformState {
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<SubsceneTransformState>()
         .add_systems(Update, input.before(super::placement_move::handle_placement_move).in_set(crate::SceneEditorSystemSet::Input))
-        .add_systems(Update, draw.in_set(crate::SceneEditorSystemSet::Presentation));
+        .add_systems(Update, draw.run_if(super::context::scene_document).in_set(crate::SceneEditorSystemSet::Presentation));
 }
 fn selected<'a>(session: &'a EditorAuthoringSession, selection: &SubsceneEditorState,
     candidates: &LayerCandidateState) -> Option<(usize, &'a SceneInstancePlacement)> {

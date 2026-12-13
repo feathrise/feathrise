@@ -518,6 +518,13 @@ pub struct EditorSettings {
     pub editor_selection_color: EditorSelectionColor,
     pub asset_browser_view_mode: AssetBrowserViewMode,
 }
+impl EditorSettings {
+    /// 三维工具在手势开始时冻结同一份用户偏好。纯预览或最小测试环境可没有设置资源。
+    pub fn snapping(settings: Option<&Self>) -> EditorSnapSettings {
+        settings.map(|settings| settings.editor_snapping).unwrap_or_default().sanitized()
+    }
+}
+
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {

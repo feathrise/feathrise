@@ -1,7 +1,7 @@
 //! 在原生编辑器中验证普通 GLB 画布与场景共用的跟随按钮和虚拟树。
 
 use super::{
-    ASSET_PATH, DIALOG, FIELD, MESH, RESULT, SEARCH, TOGGLE, click_control, enabled, named,
+    ASSET_PATH, COMPACT, DIALOG, FIELD, MESH, RESULT, SEARCH, TOGGLE, click_control, enabled, named,
     pointer_click, request_screenshot, screenshot_ready, ui_visible, window, window_event,
 };
 use crate::{
@@ -9,8 +9,8 @@ use crate::{
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::{
         asset_preview::{
-            AssetPreviewState, AssetPreviewWorkspace, AssetTreeEyes, AssetViewportTreeSelection, DocumentState, OpenAssetPreview,
-            gltf_tree::{Branch, Slot, TreeView, validation_file_index},
+            AssetPreviewState, AssetPreviewWorkspace, AssetTreeEyes, DocumentState, OpenAssetPreview,
+            gltf_tree::{Branch, Slot, TreeView, validation_file_index, validation_root},
             project_browser_validation::{asset_row, project_row},
             rigging::RigAction,
             types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewModelViewport},
@@ -26,11 +26,15 @@ use crate::{
 use bevy::{ecs::system::In, gltf::GltfMeshName, input_focus::InputFocus, math::DVec2,
     prelude::*, ui::InteractionDisabled, window::Ime};
 use feathrise_editor_animation::workflow_validation::{AnimationCommand, original_button_state};
+use feathrise_editor_core::EditorSettings;
+use feathrise_scene::author_view::SelectionOutline;
 use serde_json::{Value, json};
 
 const SCREENSHOT: &str = "scene-tree-asset-follow.png";
+const PICK_SCREENSHOT: &str = "scene-tree-asset-pick.png";
 const FILE_SIDEBAR_SCREENSHOT: &str = "scene-tree-file-glb-sidebar.png";
 const MAIN_SIDEBAR_SCREENSHOT: &str = "scene-tree-main-glb-sidebar.png";
+const OBJECT: &str = "ProjectAssetNode";
 const SEARCH_NODE: &str = "CoordinateParent";
 const METADATA_NODE: &str = "Feathrise";
 const SCENE_TREE_LABEL: &str = "场景树";
@@ -59,9 +63,12 @@ pub(in crate::standalone::validation_fixture) enum Step {
     ExpandMain(u8),
     CaptureMainSidebar,
     Open,
+    Compact { enable: bool, frame: u8 },
+    SelectRoot { following: bool, frame: u8 },
     Collapse { search: bool, frame: u8 },
     Pick { following: bool, frame: u8 },
     VerifyDisabled,
+    CaptureDisabled,
     Toggle { enable: bool, frame: u8 },
     VerifySelected,
     EyeAction { case: usize, frame: u8 },
@@ -97,11 +104,11 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
         Step::FileRow { folder, frame } => {
             let path = if folder { "scene" } else { ASSET_PATH };
             let Some(row) = asset_row(world, path).filter(|&row| ui_visible(world, row)) else { return Ok(None); };
-            click_control(world, row, frame)?;
-            // 松手后等目标目录的真实行，原文件夹行此时可能已退出布局。
-            match frame {
-                2 if folder => Step::FileRow { folder: false, frame: 0 },
-                2 => Step::VerifyFileSidebar,
+            // 固定栏目录双击进入，普通文件单击只在侧栏预览。
+            click_control(world, row, frame % 3)?;
+            match (folder, frame) {
+                (true, 5) => Step::FileRow { folder: false, frame: 0 },
+                (false, 2) => Step::VerifyFileSidebar,
                 _ => Step::FileRow { folder, frame: frame + 1 },
             }
         }
@@ -167,12 +174,24 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             world.resource_mut::<SceneEditorState>().selected_asset = Some(ASSET_PATH.into());
             world.resource_mut::<SceneEditorSidebarState>().reveal_asset_properties();
             world.write_message(OpenAssetPreview { path: ASSET_PATH.into() });
-            Step::Collapse { search: false, frame: 0 }
+            Step::Compact { enable: true, frame: 0 }
+        }
+        Step::Compact { enable, frame } => {
+            if world.run_system_cached(current_tree).ok().flatten().is_none() { return Ok(None); }
+            let Some(button) = named(world, COMPACT) else { return Ok(None); };
+            let next = click_control(world, button, frame)?;
+            next.map_or(if enable { Step::Collapse { search: false, frame: 0 } }
+                else { Step::Toggle { enable: true, frame: 0 } }, |frame| Step::Compact { enable, frame })
+        }
+        Step::SelectRoot { following, frame } => {
+            let Some(root) = validation_root(world) else { return Ok(None); };
+            click_control(world, root, frame)?.map_or(Step::Pick { following, frame: 0 },
+                |frame| Step::SelectRoot { following, frame })
         }
         Step::Collapse { search, frame } => {
             let Some((collapsed, revision)) = world.run_system_cached(current_tree).ok().flatten() else { return Ok(None); };
             if collapsed {
-                if search { Step::OpenSearch(0) } else { Step::Pick { following: false, frame: 0 } }
+                if search { Step::OpenSearch(0) } else { Step::SelectRoot { following: false, frame: 0 } }
             } else {
                 let Some(arrow) = world.query::<(Entity, &Branch)>().iter(world).find_map(|(entity, branch)|
                     (branch.bound == Some((revision, usize::MAX)) && ui_visible(world, entity)).then_some(entity))
@@ -182,6 +201,9 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
         }
         Step::Pick { following, frame } => {
             if enabled(world) != following { return Err("普通 GLB 共用跟随按钮未切换到期待状态".into()); }
+            if frame == 0 && (world.resource::<SceneEditorSidebarState>().scene_tree.compact == following
+                || !world.run_system_cached(|view: TreeView, editor: Res<SceneEditorState>| view.root_selected(&editor)).unwrap_or(false))
+            { return Err("GLB 点选前未回到文件根或树模式不符".into()); }
             let Some(point) = mesh_pixel(world) else { return Ok(None); };
             let mut pointer = Some((point, frame));
             let window = window(world)?;
@@ -190,30 +212,35 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             } else { Step::Pick { following, frame: pointer.expect("点击仍有后续帧").1 } }
         }
         Step::VerifyDisabled => {
-            if !world.run_system_cached(current_tree).ok().flatten().is_some_and(|(collapsed, _)| collapsed)
-                || world.resource::<AssetViewportTreeSelection>().revision != 0
-            {
-                return Err("普通 GLB 关闭跟随时，画布点击展开了原树或发出了定位".into());
+            if !world.run_system_cached(current_tree).ok().flatten().is_some_and(|(collapsed, _)| collapsed) {
+                return Err("普通 GLB 关闭跟随时，画布点击展开了原树".into());
             }
-            Step::Toggle { enable: true, frame: 0 }
+            if selected_object(world).is_none() || !selection_visible(world, true) {
+                return Err("关闭跟随时点击真实网格未选中所属对象、发布变换属性和选中轮廓".into());
+            }
+            request_screenshot(world, PICK_SCREENSHOT)?;
+            Step::CaptureDisabled
+        }
+        Step::CaptureDisabled => {
+            if !screenshot_ready(world)? { return Ok(None); }
+            Step::Compact { enable: false, frame: 0 }
         }
         Step::Toggle { enable, frame } => {
             let Some(button) = named(world, TOGGLE) else { return Ok(None); };
             let next = click_control(world, button, frame)?;
-            next.map_or(if enable { Step::Pick { following: true, frame: 0 } }
+            next.map_or(if enable { Step::SelectRoot { following: true, frame: 0 } }
                 else { Step::Collapse { search: true, frame: 0 } }, |frame| Step::Toggle { enable, frame })
         }
         Step::VerifySelected => {
-            let pick = world.resource::<AssetViewportTreeSelection>();
-            if pick.path != ASSET_PATH { return Ok(None); }
-            let raw = pick.raw;
+            let Some(raw) = selected_object(world) else { return Ok(None); };
             let Some((false, revision)) = world.run_system_cached(current_tree).ok().flatten() else { return Ok(None); };
             let visible = world.query::<(Entity, &Slot)>().iter(world).find_map(|(entity, slot)| {
                 let (live, index, offset, _) = slot.bound?;
                 (live == revision && raw == index && ui_visible(world, entity)).then_some(offset)
             });
-            if !matches!(source_kind(world, raw), Some(Kind::Mesh(_)))
-                || !visible.is_some_and(|offset| world.run_system_cached_with(selected_row, (raw, offset, MESH)).unwrap_or(false)) {
+            if source_kind(world, raw) != Some(Kind::Node)
+                || !selection_visible(world, true)
+                || !visible.is_some_and(|offset| world.run_system_cached_with(selected_row, (raw, offset, OBJECT)).unwrap_or(false)) {
                 return Ok(None);
             }
             if !tree_tab_has_label(world, GLB_TREE_LABEL) || !visible_source_metadata(world, revision) {
@@ -223,7 +250,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
         }
         Step::EyeAction { case, frame } => {
             let (root, button, _, _) = EYES[case];
-            let raw = world.resource::<AssetViewportTreeSelection>().raw;
+            let raw = object_row(world).ok_or("GLB 原网格所属对象已失效")?;
             let Some(eye) = eye_control(world, root, raw) else { return Ok(None); };
             let (window, point) = super::pointer_context(world, eye)?;
             let mut pointer = Some((point, frame));
@@ -236,8 +263,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
         Step::EyeVerify(case) => {
             let (_, _, expected, visible) = EYES[case];
             if world.run_system_cached(root_eye_state).ok().flatten() != Some(expected)
-                || source_mesh(world).and_then(|entity| world.get::<InheritedVisibility>(entity))
-                    .map(|visibility| visibility.get()) != Some(visible)
+                || !selection_visible(world, visible)
             {
                 return Ok(None);
             }
@@ -282,7 +308,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             }).collect();
             if !rows.into_iter().any(|(raw, offset)| source_kind(world, raw) == Some(Kind::Node)
                 && world.run_system_cached_with(selected_row, (raw, offset, SEARCH_NODE)).unwrap_or(false)) { return Ok(None); }
-            let raw = world.resource::<AssetViewportTreeSelection>().raw;
+            let raw = object_row(world).ok_or("GLB 原网格所属对象已失效")?;
             // 恢复原场景标签，后续保存仍使用场景作者入口。
             crate::standalone::viewport_projection::return_from_central_glb(world);
             world.resource_mut::<SceneEditorSidebarState>().reveal_scene_properties();
@@ -290,8 +316,9 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
         }
         Step::VerifyReturned(raw) => {
             if !tree_tab_has_label(world, SCENE_TREE_LABEL) { return Ok(None); }
-            return Ok(Some(json!({"disabled_kept_collapsed":true, "mesh_selected":MESH,
-                "raw":raw, "screenshot":SCREENSHOT, "scene0_eye":true, "search_selected_node":SEARCH_NODE,
+            return Ok(Some(json!({"disabled_kept_collapsed":true, "compact_pick_without_follow":true, "selected_object":OBJECT, "mesh_selected":MESH,
+                "raw":raw, "screenshot":SCREENSHOT, "pick_screenshot":PICK_SCREENSHOT, "scene0_eye":true, "selection_outline":true,
+                "search_selected_node":SEARCH_NODE,
                 "tree_document_scope": {"scene_label":SCENE_TREE_LABEL, "glb_label":GLB_TREE_LABEL,
                     "returned_scene_label":SCENE_TREE_LABEL, "main_metadata_hidden":true, "source_metadata_visible":true},
                 "sidebar": {"file_glb_preview": true, "file_glb_tools_hidden": true, "main_glb_preview_hidden": true}})));
@@ -364,7 +391,24 @@ fn asset_camera_active(world: &mut World) -> bool {
     world.query_filtered::<&Camera, With<AssetPreviewCamera>>().iter(world).any(|camera| camera.is_active)
 }
 
-/// 同名的节点、网格或图元沿用公共行池；用当前文件的目录确认实际选中类型。
+/// 夹具的 0 号节点挂载实际点中的网格，经当前文件目录确定所在行。
+fn object_row(world: &World) -> Option<usize> {
+    let path = world.resource::<DocumentState>().asset_root().join(ASSET_PATH);
+    validation_file_index(world, &path)?.node_row(0)
+}
+
+/// 直接核对属性使用的选区，无需读取拾取系统的中间状态。
+fn selected_object(world: &World) -> Option<usize> {
+    use feathrise_editor_animation_model::{data::ContentKind, request::GlbTreeSelection};
+    let selection = world.resource::<GlbTreeSelection>();
+    let path = world.resource::<DocumentState>().asset_root().join(ASSET_PATH);
+    if world.resource::<SceneEditorSidebarState>().right != EditorRightSidebarTab::Assets
+        || selection.path.as_ref() != Some(&path)
+        || !selection.item.is_some_and(|item| item.kind == ContentKind::Node && item.id == 0)
+        || selection.properties.as_ref()?.local.is_none() { return None; }
+    object_row(world)
+}
+
 fn source_kind(world: &World, raw: usize) -> Option<Kind> {
     let path = world.resource::<DocumentState>().asset_root().join(ASSET_PATH);
     Some(validation_file_index(world, &path)?.get(raw)?.kind)
@@ -399,6 +443,17 @@ fn source_mesh(world: &mut World) -> Option<Entity> {
     let mut hierarchy = world.query::<&Children>();
     hierarchy.query(world).iter_descendants(root)
         .find(|&entity| world.get::<GltfMeshName>(entity).is_some_and(|name| name.0 == MESH))
+}
+
+/// 真实点击后的当前网格须以工作台设置色进入相机遮罩，隐藏和恢复都跟随同一图元。
+fn selection_visible(world: &mut World, visible: bool) -> bool {
+    let Some(source) = source_mesh(world) else { return false; };
+    let Some(camera) = world.resource::<AssetPreviewState>().camera else { return false; };
+    let expected = visible.then(|| SelectionOutline::new(vec![source]).with_color(
+        crate::viewport::selection_outline::selection_color(world.get_resource::<EditorSettings>()),
+    ));
+    world.get::<InheritedVisibility>(source).is_some_and(|state| state.get() == visible)
+        && world.get::<SelectionOutline>(camera) == expected.as_ref()
 }
 
 fn mesh_pixel(world: &mut World) -> Option<DVec2> {
