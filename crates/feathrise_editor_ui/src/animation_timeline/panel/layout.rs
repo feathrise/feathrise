@@ -112,10 +112,14 @@ pub fn operations(key_fields: impl Scene) -> impl Scene {
 }
 
 fn ruler(host: Host, height: f32) -> impl Scene {
-    // 左上角与名称列同宽，滚动后仍能看到当前插键目标。
+    // 在固定帧尺内给通道名留出弹性宽度。两个开合按钮不随行滚动，也不增加帧尺高度。
     let heading: Box<dyn Scene> = match host {
-        Host::Animation => Box::new(bsn! { @timeline::caption_cell()
-            Children [@icon(Icon::Axis, timeline::MUTED)-- @label(host, Caption::ActiveChannel)] }),
+        Host::Animation => Box::new(bsn! { @timeline::caption_cell() Node { column_gap: px(2) }
+            Children [
+                @label(host, Caption::ActiveChannel) Node { flex_grow: 1.0, flex_basis: px(0) }--
+                @button(host, Action::CollapseAll) Node { width: px(20), height: px(20) }--
+                @button(host, Action::ExpandAll) Node { width: px(20), height: px(20) }
+            ] }),
         Host::Cinematic => Box::new(bsn! { @timeline::caption_cell() Children [@label(host, Caption::Heading)] }),
     };
     let ticks = timeline::TICKS.into_iter().map(|index| {

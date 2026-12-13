@@ -47,7 +47,7 @@ enum Step {
     OpenAsset, AssetOpened, OpenAnimationTree, SelectClip, EditClip, VerifyTimeline,
     AssetTree, AssetViewport, CaptureAssetViewport, AwaitAssetViewport, AssetEditing, AssetDockSwitch, ReturnScene, Returned,
     ExpandGroup, GroupExpanded, Fit, Fitted, AimExpand, PressExpand, MoveExpand, ReleaseExpand, Expanded,
-    FoldPlatform, FoldModel, BothFolded, UnfoldModel, BothUnfolded,
+    FoldPlatform, FoldModel, BothFolded, UnfoldModel, BothUnfolded, ClickAll { expand: bool }, AllRestored,
     Capture, AwaitCapture, RestoreTree, SelectPlatform, SelectMaterial, SeekMaterialPreview, PickMaterialKey,
     CaptureRedesign, AwaitRedesign, RestoreKeyRows, KeyGestures, SceneCurve, Restored,
 }
@@ -622,12 +622,21 @@ impl Check {
                 let arrow = reveal_disclosure(world, REFERENCED_MODEL, false)?;
                 if click(world, run, arrow)? { self.step = BothUnfolded; }
             }
-            BothUnfolded => {
+            BothUnfolded | AllRestored => {
                 if world.resource::<SceneTimeline>().len() != OPEN_ROWS { return Ok(None); }
                 if !at_frame(world, PEAK_FRAME) || world.resource::<Workbench>().clip_id != self.clip {
                     return Err("连续折叠和展开两个对象组后未保留片段与播放头".into());
                 }
-                self.step = Capture;
+                self.step = if matches!(self.step, BothUnfolded) { ClickAll { expand: false } } else { Capture };
+            }
+            ClickAll { expand } => {
+                // 使用与 GLB 验收相同的公共按钮定位，核对场景的两个对象组也能一次收起。
+                use animation_bridge::AnimationCommand::{CollapseAll, ExpandAll};
+                if expand && !click_pending(run) && world.resource::<SceneTimeline>().len() != 2 { return Ok(None); }
+                let button = animation_bridge::original_button(world, if expand { ExpandAll } else { CollapseAll });
+                if click(world, run, button)? {
+                    self.step = if expand { AllRestored } else { ClickAll { expand: true } };
+                }
             }
             Capture => { request_screenshot(world, run.directory.join(SCREENSHOT)); self.step = AwaitCapture; }
             AwaitCapture => if let Some(result) = screenshot_result(world) { result?; self.step = RestoreTree; },

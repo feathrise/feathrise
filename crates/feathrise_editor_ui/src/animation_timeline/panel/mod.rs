@@ -96,6 +96,8 @@ pub fn reveal_time(viewport: &mut Viewport, time: f32) {
 pub struct PanelRow {
     pub id: RowId,
     pub label: String,
+    /// 同一父对象下的成员及其属性统一缩进一级，关键帧区不移动。
+    pub nested: bool,
     pub expanded: Option<bool>,
     pub selected: bool,
     /// 锁定的对象仍可展开查看，名称和轨道不参与选中及批量修改。
@@ -106,14 +108,14 @@ pub struct PanelRow {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Action {
     First, PreviousFrame, Play, NextFrame, Last, PlaybackMode, Fps, Speed,
-    PreviousPage, NextPage, Fit, ZoomIn, ZoomOut, PreviousKey, NextKey,
+    CollapseAll, ExpandAll, PreviousPage, NextPage, Fit, ZoomIn, ZoomOut, PreviousKey, NextKey,
     InsertKey, DeleteKeys, Copy, Paste, Undo, Redo,
 }
 
 impl Action {
     pub const ANIMATION: &[Self] = {
         use Action::*;
-        &[First, PreviousFrame, Play, NextFrame, Last, PlaybackMode, Fps, Speed, PreviousPage, NextPage,
+        &[First, PreviousFrame, Play, NextFrame, Last, PlaybackMode, Fps, Speed, CollapseAll, ExpandAll, PreviousPage, NextPage,
             Fit, ZoomIn, ZoomOut, PreviousKey, NextKey, InsertKey, DeleteKeys, Copy, Paste, Undo, Redo]
     };
 
@@ -135,6 +137,8 @@ impl Action {
     fn panel_icon(self, host: Host) -> Option<(Icon, &'static str)> {
         if host == Host::Animation {
             match self {
+                Self::CollapseAll => return Some((Icon::CollapseAll, "折叠所有")),
+                Self::ExpandAll => return Some((Icon::ExpandAll, "展开所有")),
                 Self::PreviousPage => return Some((Icon::Up, "前通道")),
                 Self::NextPage => return Some((Icon::Down, "后通道")),
                 Self::PreviousKey => return Some((Icon::PreviousKey, "前键")),
@@ -228,6 +232,7 @@ impl PanelState {
                 First | PreviousFrame | NextFrame | Last => self.can_seek,
                 Play => self.can_seek && self.duration > 0.0,
                 PlaybackMode | Fps | Speed | Fit | ZoomIn | ZoomOut => self.can_start,
+                CollapseAll | ExpandAll => self.can_start && self.row_count > 0,
                 PreviousPage => self.can_start && self.viewport.page > 0,
                 NextPage => self.can_start && self.viewport.page.saturating_add(self.viewport.page_size) < self.row_count,
                 InsertKey | DeleteKeys | Paste if !writing => continue,

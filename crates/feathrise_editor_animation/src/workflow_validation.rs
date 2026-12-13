@@ -190,6 +190,8 @@ fn animation_action(command: AnimationCommand) -> Control {
         AnimationCommand::NextFrame => Timeline(Action::NextFrame),
         AnimationCommand::PreviousKey => Timeline(Action::PreviousKey),
         AnimationCommand::NextKey => Timeline(Action::NextKey),
+        AnimationCommand::CollapseAll => Timeline(Action::CollapseAll),
+        AnimationCommand::ExpandAll => Timeline(Action::ExpandAll),
     }
 }
 

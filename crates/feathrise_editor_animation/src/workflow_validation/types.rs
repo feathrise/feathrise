@@ -60,6 +60,8 @@ pub enum AnimationCommand {
     NextFrame,
     PreviousKey,
     NextKey,
+    CollapseAll,
+    ExpandAll,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -56,7 +56,7 @@ impl Fixture {
             let identity = Some(index as u64 + 1);
             let rows = [(RowId::Group(0), None), (RowId::Track(0), Some(&[0.5, 1.0][..])),
                 (RowId::Track(1), Some(&[0.75][..]))].map(|(id, keys)| PanelRow {
-                id, label: String::new(), expanded: matches!(id, RowId::Group(_)).then_some(true),
+                id, label: String::new(), nested: false, expanded: matches!(id, RowId::Group(_)).then_some(true),
                 selected: false, selectable: true, keys: keys.map(|times| Arc::new(Keys(times, None)) as Arc<dyn PanelKeys>),
             });
             let bindings = [None, Some(rows[0].id), Some(rows[1].id), Some(rows[2].id)];

@@ -430,6 +430,10 @@ impl Session {
         self.page = self.page.min(self.tree_len().saturating_sub(1));
     }
 
+    pub fn set_groups_expanded(&mut self, expanded: bool) {
+        self.tree.set_all_expanded(self.clip, expanded);
+    }
+
     /// 后台发布了新的通道索引后，不能沿用旧树的折叠偏移。
     pub fn reset_channel_tree(&mut self) -> TreeState {
         let previous = std::mem::take(&mut self.tree);
@@ -477,7 +481,8 @@ impl Session {
         if let Some(tree) = self.metadata.channel_trees.get(self.clip)
             && let Some(row) = self.tree.locate(self.clip, tree, node)
         {
-            self.page = row;
+            // 首屏容得下目标骨骼和首条通道时，也保留它所属的父对象。
+            self.page = if self.metadata.joints.contains(&node) && row + 1 < self.page_size { 0 } else { row };
         }
     }
 
@@ -576,8 +581,27 @@ pub struct Metadata {
 impl Metadata {
     pub fn new(document: &AnimationDocument) -> Self {
         let joints = document.skin_preview_topology();
+        let joint_nodes: HashSet<_> = joints.iter().map(|joint| joint.node).collect();
+        // 只取整套骨骼共同的外层对象，不把骨骼之间的父子关系投影成多级树。
+        // 无共同父对象时用节点范围外的行号作折叠标题，不能选中、插帧或写入源文件。
+        let mut roots = joints.iter().filter(|joint| joint.parent.is_none())
+            .map(|joint| document.nodes[joint.node].parent);
+        let parent = roots.next().map(|first| {
+            first.filter(|_| roots.all(|other| other == first)).unwrap_or(document.nodes.len())
+        });
+        let channel_trees = document.clips.iter().map(|clip| {
+            let channels = clip.channels.iter().enumerate().map(|(index, channel)| (channel.node, index));
+            if let Some(parent) = parent {
+                // 保留片段中的骨骼顺序，未插帧的关节也能直接选中摆姿势。
+                let animated = clip.channels.iter().map(|channel| channel.node).filter(|node| joint_nodes.contains(node));
+                let section = std::iter::once(parent).chain(animated).chain(joints.iter().map(|joint| joint.node));
+                ChannelTree::with_section(channels, section)
+            } else {
+                ChannelTree::new(channels)
+            }
+        }).collect();
         Self {
-            joints: joints.iter().map(|joint| joint.node).collect(),
+            joints: joint_nodes,
             bones: document
                 .clips
                 .iter()
@@ -600,10 +624,7 @@ impl Metadata {
                     map
                 })
                 .collect(),
-            channel_trees: document.clips.iter().map(|clip| {
-                ChannelTree::with_nodes(clip.channels.iter().enumerate().map(|(index, channel)| (channel.node, index)),
-                    joints.iter().map(|joint| joint.node))
-            }).collect(),
+            channel_trees,
             durations: document.clips.iter().map(|clip| document.clip_duration(clip)).collect(),
         }
     }

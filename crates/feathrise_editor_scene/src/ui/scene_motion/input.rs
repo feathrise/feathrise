@@ -200,6 +200,10 @@ impl panel::TimelineDocument for SceneTimeline<'_, '_> {
         if let Some(fps) = fps { self.workbench.clock.fps = fps; }
     }
     fn set_speed(&mut self, speed: f32) { self.workbench.clock.speed = speed; }
+    fn set_groups_expanded(&mut self, expanded: bool) {
+        // 场景索引只保存当前动作，切换时连同本地开合状态一起换代。
+        self.view.state.set_all_expanded(0, expanded);
+    }
 
     fn active_tracks(&self) -> impl Iterator<Item = (RowId, &[Self::Key])> {
         let target = self.current.and_then(|track| self.context.browser

@@ -138,26 +138,33 @@ pub struct ChannelTree {
     groups: Vec<Group>,
     ends: Vec<usize>,
     by_node: HashMap<usize, usize>,
+    /// 首组是可整组折叠的对象，其后到此边界前的节点全部平级。边界外的普通对象独立显示。
+    section_end: usize,
 }
 
 impl ChannelTree {
     pub fn new(channels: impl IntoIterator<Item = (usize, usize)>) -> Self {
-        Self::with_nodes(channels, [])
+        Self::with_section(channels, [])
     }
 
-    /// 先保留片段已有轨道的顺序，再追加尚未插键的骨骼；空组仍可作为姿势编辑目标。
-    pub fn with_nodes(channels: impl IntoIterator<Item = (usize, usize)>, nodes: impl IntoIterator<Item = usize>) -> Self {
+    /// 父对象和成员先占位，已有通道按节点归入原行，避免有关键帧的父对象重复出现。
+    pub fn with_section(channels: impl IntoIterator<Item = (usize, usize)>, section: impl IntoIterator<Item = usize>) -> Self {
         let mut tree = Self::default();
+        for node in section { tree.group_mut(node); }
+        tree.section_end = tree.groups.len();
         for (node, channel) in channels {
             tree.group_mut(node).channels.push(channel);
         }
-        for node in nodes { tree.group_mut(node); }
         let mut end = 0;
         tree.ends = tree.groups.iter().map(|group| {
             end += 1 + group.channels.len();
             end
         }).collect();
         tree
+    }
+
+    pub fn is_parent(&self, node: usize) -> bool {
+        self.section_end > 1 && self.groups[0].node == node
     }
 
     fn group_mut(&mut self, node: usize) -> &mut Group {
@@ -176,36 +183,66 @@ pub enum ChannelTreeRow {
     Channel(usize),
 }
 
-/// 折叠按片段和节点保存，稀疏 Fenwick 树使跳页不必扫描所有隐藏行。
+/// 整体开合只更改当前片段的默认值。单独点箭头才记录例外，滚出视口的组也遵循同一默认值。
 #[derive(Default)]
 pub struct TreeState {
-    collapsed: HashSet<(usize, usize)>,
-    hidden: HashMap<(usize, usize), usize>,
+    clips: HashMap<usize, ClipFolds>,
+}
+
+#[derive(Default)]
+struct ClipFolds {
+    collapsed: bool,
+    exceptions: HashSet<usize>,
+    /// 稀疏 Fenwick 树只累计例外组的通道数，跳页和整体开合都无需遍历全部轨道。
+    offsets: HashMap<usize, usize>,
+}
+
+impl ClipFolds {
+    fn folded(&self, node: usize) -> bool {
+        self.collapsed != self.exceptions.contains(&node)
+    }
+
+    fn prefix(&self, tree: &ChannelTree, groups: usize) -> usize {
+        // 收起整组只留标题。成员各自的折叠记录继续保存在索引中，重新展开无需遍历骨骼。
+        if groups > 0 && tree.section_end > 1 && self.folded(tree.groups[0].node) {
+            if groups <= tree.section_end { return 1; }
+            return 1 + self.group_rows(tree, groups) - self.group_rows(tree, tree.section_end);
+        }
+        self.group_rows(tree, groups)
+    }
+
+    fn group_rows(&self, tree: &ChannelTree, groups: usize) -> usize {
+        let mut at = groups;
+        let mut offset = 0;
+        while at > 0 {
+            offset += self.offsets.get(&at).copied().unwrap_or(0);
+            at &= at - 1;
+        }
+        if self.collapsed { groups + offset }
+        else { tree.ends.get(groups.wrapping_sub(1)).copied().unwrap_or(0).saturating_sub(offset) }
+    }
 }
 
 impl TreeState {
-    fn prefix(&self, clip: usize, tree: &ChannelTree, groups: usize) -> usize {
-        let mut at = groups;
-        let mut hidden = 0;
-        while at > 0 {
-            hidden += self.hidden.get(&(clip, at)).copied().unwrap_or(0);
-            at &= at - 1;
-        }
-        tree.ends.get(groups.wrapping_sub(1)).copied().unwrap_or(0).saturating_sub(hidden)
+    pub fn set_all_expanded(&mut self, clip: usize, expanded: bool) {
+        self.clips.insert(clip, ClipFolds { collapsed: !expanded, ..Default::default() });
     }
 
     pub fn len(&self, clip: usize, tree: &ChannelTree) -> usize {
-        self.prefix(clip, tree, tree.groups.len())
+        self.clips.get(&clip).map_or_else(|| tree.ends.last().copied().unwrap_or(0),
+            |folds| folds.prefix(tree, tree.groups.len()))
     }
 
     pub fn rows(&self, clip: usize, tree: &ChannelTree, page: usize, page_size: usize) -> Vec<ChannelTreeRow> {
-        let length = self.len(clip, tree);
+        let initial = ClipFolds::default();
+        let folds = self.clips.get(&clip).unwrap_or(&initial);
+        let length = folds.prefix(tree, tree.groups.len());
         (page..length.min(page.saturating_add(page_size))).map(|row| {
-            let group = tree.groups.partition_point(|group| self.prefix(clip, tree, group.ordinal + 1) <= row);
+            let group = tree.groups.partition_point(|group| folds.prefix(tree, group.ordinal + 1) <= row);
             let entry = &tree.groups[group];
-            let offset = row - self.prefix(clip, tree, group);
+            let offset = row - folds.prefix(tree, group);
             if offset == 0 {
-                ChannelTreeRow::Group { node: entry.node, expanded: !self.collapsed.contains(&(clip, entry.node)) }
+                ChannelTreeRow::Group { node: entry.node, expanded: !folds.folded(entry.node) }
             } else {
                 ChannelTreeRow::Channel(entry.channels[offset - 1])
             }
@@ -215,13 +252,14 @@ impl TreeState {
     pub fn toggle(&mut self, clip: usize, tree: &ChannelTree, node: usize) -> bool {
         let Some(&group) = tree.by_node.get(&node) else { return false; };
         let count = tree.groups[group].channels.len();
-        if count == 0 { return false; }
-        let collapsing = self.collapsed.insert((clip, node));
-        if !collapsing { self.collapsed.remove(&(clip, node)); }
+        if count == 0 && !tree.is_parent(node) { return false; }
+        let folds = self.clips.entry(clip).or_default();
+        let adding = folds.exceptions.insert(node);
+        if !adding { folds.exceptions.remove(&node); }
         let mut at = group + 1;
         while at <= tree.groups.len() {
-            let entry = self.hidden.entry((clip, at)).or_default();
-            if collapsing { *entry += count; } else { *entry -= count; }
+            let entry = folds.offsets.entry(at).or_default();
+            if adding { *entry += count; } else { *entry -= count; }
             at += at & at.wrapping_neg();
         }
         true
@@ -229,14 +267,16 @@ impl TreeState {
 
     pub fn locate(&mut self, clip: usize, tree: &ChannelTree, node: usize) -> Option<usize> {
         let group = *tree.by_node.get(&node)?;
-        if self.collapsed.contains(&(clip, node)) { self.toggle(clip, tree, node); }
-        Some(self.prefix(clip, tree, group))
+        if 0 < group && group < tree.section_end && self.clips.get(&clip).is_some_and(|f| f.folded(tree.groups[0].node)) {
+            self.toggle(clip, tree, tree.groups[0].node);
+        }
+        if self.clips.get(&clip).is_some_and(|folds| folds.folded(node)) { self.toggle(clip, tree, node); }
+        Some(self.clips.entry(clip).or_default().prefix(tree, group))
     }
 
     /// 树索引换代时清空偏移，避免旧通道数污染新文档。
     pub fn reset(&mut self) {
-        self.collapsed.clear();
-        self.hidden.clear();
+        self.clips.clear();
     }
 }
 
@@ -344,6 +384,52 @@ mod tests {
         assert_eq!(state.rows(0, &tree, 3, 2), vec![
             ChannelTreeRow::Group { node: 2, expanded: true }, ChannelTreeRow::Channel(2),
         ]);
+    }
+
+    #[test]
+    fn section_keeps_its_own_tracks_and_independent_members_when_folded() {
+        let tree = ChannelTree::with_section([(7, 0), (9, 1), (2, 2), (2, 3), (4, 4)], [9, 2, 3, 4]);
+        let mut state = TreeState::default();
+        let group = |node, expanded| ChannelTreeRow::Group { node, expanded };
+        use ChannelTreeRow::Channel;
+        assert_eq!(state.rows(0, &tree, 0, 10), [
+            group(9, true), Channel(1), group(2, true), Channel(2), Channel(3),
+            group(3, true), group(4, true), Channel(4), group(7, true), Channel(0),
+        ]);
+        assert!(state.toggle(0, &tree, 2));
+        assert!(state.toggle(0, &tree, 9));
+        assert_eq!(state.rows(0, &tree, 0, 10), [group(9, false), group(7, true), Channel(0)]);
+        assert_eq!(state.locate(0, &tree, 7), Some(1));
+        assert_eq!(state.len(0, &tree), 3);
+        assert_eq!(state.len(1, &tree), 10);
+        assert_eq!(state.locate(0, &tree, 4), Some(4));
+        assert_eq!(state.rows(0, &tree, 2, 3), [group(2, false), group(3, true), group(4, true)]);
+        assert!(state.toggle(0, &tree, 9));
+        assert_eq!(state.locate(0, &tree, 2), Some(2));
+        assert_eq!(state.len(0, &tree), 10);
+    }
+
+    #[test]
+    fn bulk_disclosure_includes_offscreen_groups_and_preserves_other_clips() {
+        let tree = ChannelTree::with_section([(0, 0), (1, 1), (1, 2), (2, 3), (4, 4)], [0, 1, 2, 3]);
+        let mut state = TreeState::default();
+        let group = |node, expanded| ChannelTreeRow::Group { node, expanded };
+        use ChannelTreeRow::Channel;
+        assert_eq!(state.locate(0, &tree, 2), Some(5));
+        state.toggle(1, &tree, 1);
+        state.set_all_expanded(0, false);
+        assert_eq!(state.rows(0, &tree, 0, 3), [group(0, false), group(4, false)]);
+        state.toggle(0, &tree, 0);
+        assert_eq!(state.rows(0, &tree, 0, 6), [
+            group(0, true), Channel(0), group(1, false), group(2, false), group(3, false), group(4, false),
+        ]);
+        state.toggle(0, &tree, 0);
+        assert_eq!(state.locate(0, &tree, 2), Some(3));
+        assert_eq!(state.rows(0, &tree, 2, 3), [group(1, false), group(2, true), Channel(3)]);
+        state.set_all_expanded(0, true);
+        assert_eq!(state.len(0, &tree), 10);
+        assert_eq!(state.rows(0, &tree, 8, 2), [group(4, true), Channel(4)]);
+        assert_eq!(state.len(1, &tree), 8);
     }
 
     #[test]

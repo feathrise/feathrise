@@ -7,6 +7,7 @@ use crate::types::EditorAction::{Redo, Save, Undo};
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
+    Manage,
     Button(&'static str),
     Field(&'static str, &'static str),
     Screenshot(&'static str),
@@ -16,11 +17,12 @@ enum Step {
 }
 
 const STEPS: &[Step] = &[
-    Step::Button("裁剪动画"), Step::Button("取消"), Step::Check(0, None),
-    Step::Button("裁剪动画"), Step::Field("起点（秒）", "0.25"), Step::Field("终点（秒）", "0.75"),
+    // 确认和取消都会收起浮层，每次操作都从当前时间轴的“动作管理”进入。
+    Step::Manage, Step::Button("裁剪动画"), Step::Button("取消"), Step::Check(0, None),
+    Step::Manage, Step::Button("裁剪动画"), Step::Field("起点（秒）", "0.25"), Step::Field("终点（秒）", "0.75"),
     Step::Screenshot("animation-clip-trim.png"), Step::Button("确定"), Step::Check(1, Some(0.5)),
     Step::Command(Undo), Step::Check(0, None), Step::Command(Redo), Step::Check(1, Some(0.5)),
-    Step::Button("缩放时长"), Step::Field("目标时长（秒）", "1.5"), Step::Screenshot("animation-clip-scale.png"),
+    Step::Manage, Step::Button("缩放时长"), Step::Field("目标时长（秒）", "1.5"), Step::Screenshot("animation-clip-scale.png"),
     Step::Button("确定"), Step::Check(2, Some(1.5)), Step::Command(Undo), Step::Check(1, Some(0.5)),
     Step::Command(Redo), Step::Check(2, Some(1.5)), Step::Command(Save), Step::Saved,
 ];
@@ -122,6 +124,10 @@ pub(super) fn advance(world: &mut World, paths: &Paths, reopen: bool) -> Result<
         }
         let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
         let done = match STEPS[check.index] {
+            Step::Manage => {
+                let button = bridge::original_manage_button(world);
+                click_control(world, check, window, button)
+            }
             Step::Button(label) => {
                 let button = named_button(world, label);
                 click_control(world, check, window, button)

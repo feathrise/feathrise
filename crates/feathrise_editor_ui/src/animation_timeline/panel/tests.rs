@@ -26,7 +26,7 @@ fn expanding_the_footer_keeps_the_selected_track_visible_without_pinning_scroll(
     let panel = app.world_mut().spawn((Host::Animation, PanelState {
         identity: Some(1), row_count: 10, viewport: Viewport { page: 2, page_size: 5, ..Viewport::new(1.0, 30) },
         rows: (2..7).map(|id| PanelRow { id: RowId::Track(id), selected: id == 6, label: String::new(),
-            selectable: true, expanded: None, keys: None }).collect(), ..default()
+            nested: false, selectable: true, expanded: None, keys: None }).collect(), ..default()
     })).id();
     let list = app.world_mut().spawn((Host::Animation, TimelineViewInput::default(), ComputedNode {
         size: Vec2::new(500.0, 116.0), inverse_scale_factor: 1.0, ..default()
@@ -133,7 +133,7 @@ fn both_hosts_change_marker_width_only_when_density_changes() {
         let track = Times(vec![0.0, 1.0, 2.0]);
         app.world_mut().spawn((host, PanelState {
             identity: Some(7), viewport: Viewport::new(2.0, 30), rows: vec![PanelRow {
-                id: RowId::Track(4), label: String::from("位置"), expanded: None, selected: true, selectable: true,
+                id: RowId::Track(4), label: String::from("位置"), nested: false, expanded: None, selected: true, selectable: true,
                 keys: Some(Arc::new(track)),
             }], ..default()
         }));
@@ -173,7 +173,7 @@ fn a_dense_burst_leaves_the_isolated_keys_visible_at_their_own_times() {
     times.extend([1.4, 2.0]);
     app.world_mut().spawn((host, PanelState {
         identity: Some(1), viewport: Viewport::new(2.0, 30),
-        rows: vec![PanelRow { id: RowId::Track(0), label: String::new(), selected: false, selectable: true, expanded: None,
+        rows: vec![PanelRow { id: RowId::Track(0), label: String::new(), nested: false, selected: false, selectable: true, expanded: None,
             keys: Some(Arc::new(Times(times))) }], ..default()
     }));
     app.world_mut().spawn((host, Lane(Some(0)), ComputedNode {
@@ -212,7 +212,7 @@ fn cinematic_span_clips_at_the_viewport_and_reuses_the_slot_for_a_diamond() {
     let host = Host::Cinematic;
     let panel = app.world_mut().spawn((host, PanelState {
         identity: Some(1), viewport: Viewport { start: 1.0, span: 2.0, page: 0, page_size: 1 },
-        rows: vec![PanelRow { id: RowId::Track(4), label: String::new(), selected: false, selectable: true,
+        rows: vec![PanelRow { id: RowId::Track(4), label: String::new(), nested: false, selected: false, selectable: true,
             expanded: None, keys: Some(Arc::new(Clip)) }], ..default()
     })).id();
     app.world_mut().spawn((host, Lane(Some(0)), ComputedNode {

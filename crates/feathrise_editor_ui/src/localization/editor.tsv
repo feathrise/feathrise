@@ -633,6 +633,7 @@ animation.exit	退出编辑	Exit Edit
 animation.edit	编辑动画	Edit Clip
 animation.summary	动作 {index} / {count} · {duration} 秒	Clip {index} / {count} · {duration} s
 animation.channel.current	当前通道	Active
+animation.channel.bones	骨骼	Bones
 animation.channel.position	位置	Position
 animation.channel.rotation	旋转	Rotation
 animation.channel.scale	缩放	Scale
@@ -679,6 +680,8 @@ label.skeleton-only	仅骨架	Skeleton Only
 label.channels-keyframes	通道 / 关键帧	Channels / Keyframes
 label.previous-channel	前通道	Previous Channel
 label.next-channel	后通道	Next Channel
+label.collapse-all-channels	折叠所有	Collapse All
+label.expand-all-channels	展开所有	Expand All
 label.fit	适配	Fit
 label.paste	粘贴	Paste
 label.previous-keyframe	前键	Previous Keyframe

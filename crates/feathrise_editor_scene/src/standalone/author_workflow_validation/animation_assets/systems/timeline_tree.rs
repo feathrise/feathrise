@@ -32,8 +32,14 @@ enum Step {
     BoneSelected,
     Collapse,
     Collapsed,
+    CollapseParent,
+    ParentCollapsed,
+    ExpandParent,
+    ParentExpanded,
     Expand,
     Expanded,
+    ClickAll { expand: bool },
+    CheckAll { expand: bool },
     SelectTrack,
     TrackSelected,
     EnterRoleEditing,
@@ -299,16 +305,16 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
             Step::OpenSourceTree | Step::SelectInitialClip | Step::OpenInitialTimeline => unreachable!(),
             Step::Open => {
                 if editable { return Err("打开角色时间轴时应先进入只读预览".into()); }
-                let Some(ChannelTreeRow::Group { node, expanded: true }) = rows.first().copied() else {
+                let Some(ChannelTreeRow::Group { node, expanded: true }) = rows.get(1).copied() else {
                     return Ok(false);
                 };
                 let viewport = world.get::<ComputedNode>(ui.viewport).ok_or("通道视区缺少实际布局")?;
-                if count != 22 || page != 0 || viewport.size().y < ROW_HEIGHT / viewport.inverse_scale_factor()
+                if count != 23 || page != 0 || viewport.size().y < ROW_HEIGHT / viewport.inverse_scale_factor()
                     || !crate::standalone::validation_fixture::ui_visible(world, ui.group)
                 {
                     return Ok(false);
                 }
-                let Some(label) = row_label(world, ui.group).filter(|label| !label.is_empty()) else { return Ok(false); };
+                let Some(label) = row_label(world, ui.group).filter(|label| label == "Player") else { return Ok(false); };
                 check.top_label = label;
                 check.node = node;
                 check.count = count;
@@ -386,13 +392,13 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                     if click_tree_item(world, fixture, ContentKind::Node, node)? { check.step = Step::BoneSelected; }
                     return Ok(false);
                 }
-                let Some(ChannelTreeRow::Group { node, .. }) = rows.get(2) else { return Ok(false); };
+                let Some(ChannelTreeRow::Group { node, .. }) = rows.get(3) else { return Ok(false); };
                 if !joints.iter().any(|joint| joint.node == *node) || !joints.iter().any(|joint| joint.node == check.node) {
                     return Err("名称点击验收缺少两个真实蒙皮关节".into());
                 }
                 check.selected_bone = *node;
                 check.held_position = position;
-                let button = row_control::<ChannelName>(world, ui.rows, 2);
+                let button = row_control::<ChannelName>(world, ui.rows, 3);
                 if click_window_button(world, fixture, "TimelineSelectBoneName", |_| button)? {
                     check.step = Step::BoneSelected;
                 }
@@ -411,7 +417,8 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 check.step = Step::Collapse;
             }
             Step::Collapse => {
-                if click_window_button(world, fixture, "TimelineCollapseGroup", |_| Some(ui.disclosure))? {
+                let button = row_control::<ChannelDisclosure>(world, ui.rows, 1);
+                if click_window_button(world, fixture, "TimelineCollapseGroup", |_| button)? {
                     check.step = Step::Collapsed;
                 }
             }
@@ -419,37 +426,82 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 if count == check.count { return Ok(false); }
                 if count + 1 != check.count || selected_node != Some(check.selected_bone)
                     || selected_channel != check.selected_channel || position != check.held_position
-                    || !matches!(rows.first(), Some(ChannelTreeRow::Group { node, expanded: false }) if *node == check.node)
+                    || !matches!(rows.get(1), Some(ChannelTreeRow::Group { node, expanded: false }) if *node == check.node)
+                    || !matches!(rows.get(2), Some(ChannelTreeRow::Group { node, .. }) if *node == check.selected_bone)
                 {
                     return Err("真实点击没有折叠对应节点及其一条属性通道".into());
+                }
+                check.step = Step::CollapseParent;
+            }
+            Step::CollapseParent => {
+                if click_window_button(world, fixture, "TimelineCollapseParent", |_| Some(ui.disclosure))? {
+                    check.step = Step::ParentCollapsed;
+                }
+            }
+            Step::ParentCollapsed => {
+                if count + 1 == check.count { return Ok(false); }
+                // 折叠后只剩父行及六个普通对象的名称、位置轨道，骨骼选区仍在。
+                if count != 13 || !matches!(rows.first(), Some(ChannelTreeRow::Group { expanded: false, .. }))
+                    || selected_node != Some(check.selected_bone) || selected_channel != check.selected_channel
+                    || position != check.held_position
+                { return Err("收起骨架时影响了普通对象、选区或播放头".into()); }
+                check.step = Step::ExpandParent;
+            }
+            // 点击需要跨帧完成释放，行数先变化也要让原输入流程完成，再检查新布局。
+            Step::ExpandParent => {
+                if click_window_button(world, fixture, "TimelineExpandParent", |_| Some(ui.disclosure))? {
+                    check.step = Step::ParentExpanded;
+                }
+            }
+            Step::ParentExpanded => {
+                if count != check.count - 1 { return Ok(false); }
+                if !matches!(rows.get(1), Some(ChannelTreeRow::Group { node, expanded: false }) if *node == check.node) {
+                    return Err("重新展开父对象后根骨的折叠状态丢失".into());
                 }
                 check.step = Step::Expand;
             }
             Step::Expand => {
-                if click_window_button(world, fixture, "TimelineExpandGroup", |_| Some(ui.disclosure))? {
+                let button = row_control::<ChannelDisclosure>(world, ui.rows, 1);
+                if click_window_button(world, fixture, "TimelineExpandGroup", |_| button)? {
                     check.step = Step::Expanded;
                 }
             }
             Step::Expanded => {
                 if count != check.count { return Ok(false); }
-                if !matches!(rows.first(), Some(ChannelTreeRow::Group { node, expanded: true }) if *node == check.node)
-                    || !matches!(rows.get(1), Some(ChannelTreeRow::Channel(_)))
+                if !matches!(rows.get(1), Some(ChannelTreeRow::Group { node, expanded: true }) if *node == check.node)
+                    || !matches!(rows.get(2), Some(ChannelTreeRow::Channel(_)))
                     || selected_node != Some(check.selected_bone) || selected_channel != check.selected_channel
                     || position != check.held_position
                 {
                     return Err("展开后未恢复同一节点及其属性行".into());
                 }
-                check.step = Step::SelectTrack;
+                check.step = Step::ClickAll { expand: false };
+            }
+            Step::ClickAll { expand } => {
+                let action = if expand { bridge::AnimationCommand::ExpandAll } else { bridge::AnimationCommand::CollapseAll };
+                if click_animation_button(world, fixture, action)? {
+                    check.step = Step::CheckAll { expand };
+                }
+            }
+            Step::CheckAll { expand } => {
+                // 折叠后只剩 Player 和六个独立对象，展开后连屏幕外的通道也要恢复。
+                let expected = if expand { check.count } else { 7 };
+                if count != expected { return Ok(false); }
+                if page != 0 || selected_node != Some(check.selected_bone)
+                    || selected_channel != check.selected_channel || position != check.held_position
+                    || (!expand && !rows.iter().all(|row| matches!(row, ChannelTreeRow::Group { expanded: false, .. })))
+                { return Err("整体开合后的通道、选区或播放头不符".into()); }
+                check.step = if expand { Step::SelectTrack } else { Step::ClickAll { expand: true } };
             }
             Step::SelectTrack => {
-                let button = row_control::<ChannelName>(world, ui.rows, 1)
+                let button = row_control::<ChannelName>(world, ui.rows, 2)
                     .filter(|button| crate::standalone::validation_fixture::ui_visible(world, *button));
                 if click_window_button(world, fixture, "TimelineSelectTrackName", |_| button)? {
                     check.step = Step::TrackSelected;
                 }
             }
             Step::TrackSelected => {
-                let Some(ChannelTreeRow::Channel(channel)) = rows.get(1) else { return Err("首个骨骼的属性行消失".into()); };
+                let Some(ChannelTreeRow::Channel(channel)) = rows.get(2) else { return Err("首个骨骼的属性行消失".into()); };
                 if selected_node != Some(check.node) || selected_channel != Some(*channel)
                     || count != check.count || position != check.held_position
                 { return Err(format!("属性名称没有选中对应骨骼和通道：{selected_node:?}/{selected_channel:?}，时间 {position}")); }
@@ -480,10 +532,11 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                     .filter(|pose| !author.in_place_rig_preview() && pose.matches_session(session) && (pose.time - position).abs() < 1e-5);
                 let Some(published_time) = pose.map(|p| p.time) else { return Ok(false); };
                 if !bone_property_visible(world, window, name, &mut check.wheel_point) { return Ok(false); }
-                let attribute = row_control::<ChannelName>(world, ui.rows, 1).ok_or("位置通道缺少名称")?;
+                let bone = row_control::<ChannelName>(world, ui.rows, 1).ok_or("根骨缺少名称")?;
+                let attribute = row_control::<ChannelName>(world, ui.rows, 2).ok_or("位置通道缺少名称")?;
                 // 移开悬停，检查名称按钮所在整列的选中色和实际属性文字。
                 crate::ui::file_manager_validation::move_cursor(world, window, ruler.as_dvec2());
-                let highlighted = [ui.group, attribute].into_iter().all(|id| {
+                let highlighted = [bone, attribute].into_iter().all(|id| {
                     crate::standalone::validation_fixture::ui_visible(world, id)
                         && ancestor::<ChannelCaption>(world, id)
                             .and_then(|caption| world.get::<BackgroundColor>(caption))
@@ -491,7 +544,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 });
                 if !highlighted { return Ok(false); }
                 let track_name = row_label(world, attribute).ok_or("位置轨道缺少文字")?;
-                if row_label(world, ui.group).as_deref() != Some(name) || track_name.trim() != "位置" { return Err("界面显示的骨骼或轨道与实际选中身份不符".into()); }
+                if row_label(world, bone).as_deref() != Some(name) || track_name.trim() != "位置" { return Err("界面显示的骨骼或轨道与实际选中身份不符".into()); }
                 if check.playback.distance(playback) > 1.0 {
                     return Err(format!("进入编辑时播放键发生跳动：{:?} → {playback:?}", check.playback));
                 }
@@ -602,7 +655,9 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 }
                 fixture.timeline_tree_proof = Some(json!({
                     "input":"Bevy WindowEvent cursor, click, wheel and Ctrl; original controls",
-                    "fixture":TIMELINE_ANIMATION,"node_groups":11,"tree_rows":check.count,
+                    "fixture":TIMELINE_ANIMATION,"node_groups":12,"tree_rows":check.count,
+                    "skeleton_parent":check.top_label,"parent_fold_preserved_bone_state":true,
+                    "all_groups_buttons_preserved_selection":true,
                     "dock_before":check.dock_before.to_array(),"dock_after":check.dock_after.to_array(),
                     "visible_rows_before":check.visible_before,"visible_rows_after":check.visible_after,
                     "divider_released_and_layout_preserved":true,

@@ -125,18 +125,25 @@ fn project_rows(session: &Session, locale: EditorLocale) -> Vec<PanelRow> {
     let document = Arc::downgrade(&session.document);
     let clip = &session.document.clips[session.clip];
     session.visible_tree_rows().into_iter().map(|row| match row {
-        ChannelTreeRow::Group { node, expanded } => PanelRow {
-            id: RowId::Group(node),
-            selectable: true,
-            label: session.document.nodes[node].name.clone(),
-            expanded: session.metadata.channels_by_node[session.clip].contains_key(&node).then_some(expanded),
-            selected: session.selected_node == Some(node),
-            keys: None,
+        ChannelTreeRow::Group { node, expanded } => {
+            let object = session.document.nodes.get(node);
+            let expandable = session.metadata.channel_trees[session.clip].is_parent(node)
+                || session.metadata.channels_by_node[session.clip].contains_key(&node);
+            PanelRow {
+                id: RowId::Group(node),
+                selectable: object.is_some(),
+                label: object.map_or_else(|| locale.text("animation.channel.bones").to_owned(), |n| n.name.clone()),
+                nested: session.metadata.joints.contains(&node),
+                expanded: expandable.then_some(expanded),
+                selected: session.selected_node == Some(node),
+                keys: None,
+            }
         },
         ChannelTreeRow::Channel(track) => PanelRow {
             id: RowId::Track(track),
             selectable: true,
             label: channel_caption(&clip.channels[track].path, locale).to_owned(),
+            nested: session.metadata.joints.contains(&clip.channels[track].node),
             expanded: None,
             selected: session.channel == Some(track),
             keys: Some(Arc::new(TrackKeys {
@@ -269,6 +276,10 @@ impl panel::TimelineDocument for GlbTimeline<'_> {
         }
     }
     fn set_speed(&mut self, speed: f32) { self.state.speed = speed; }
+    fn set_groups_expanded(&mut self, expanded: bool) {
+        self.state.current_mut().expect("已核对当前片段").set_groups_expanded(expanded);
+        self.state.changed();
+    }
 
     fn active_tracks(&self) -> impl Iterator<Item = (RowId, &[Self::Key])> {
         let session = self.session();
@@ -402,6 +413,65 @@ mod tests {
     }
 
     #[test]
+    fn rig_parent_groups_flat_bones_without_creating_tracks_or_filtering_selection() {
+        let mut document = super::super::data::tests::test_scene(&serde_json::json!({
+            "asset":{"version":"2.0"}, "scenes":[{"nodes":[0,4]}],
+            "nodes":[{"name":"Player","children":[1]}, {"name":"Hips","children":[2]},
+                {"name":"Spine","children":[3]}, {"name":"Spine1"}, {"name":"Cube"}],
+            "skins":[{"joints":[1,2,3]}]
+        }));
+        let mut clip = document.create_clip().unwrap();
+        clip.channels.retain(|channel| channel.node == 1 && channel.path == "translation");
+        let mut object = clip.channels[0].clone();
+        object.node = 4;
+        clip.channels.push(object);
+        document.clips.push(clip);
+        let mut session = Session::new(document);
+        session.page_size = 12;
+        session.position = 0.5;
+        let rows = project_rows(&session, EditorLocale::Chinese);
+        assert_eq!(rows.iter().map(|r| (r.label.as_str(), r.nested)).collect::<Vec<_>>(), [
+            ("Player", false), ("Hips", true), ("位置", true), ("Spine", true), ("Spine1", true),
+            ("Cube", false), ("位置", false),
+        ]);
+        assert!(rows[0].selectable && rows[0].expanded == Some(true));
+        assert_eq!(rows[3].expanded, None);
+        session.select_channel_row(0, None);
+        assert_eq!((session.selected_node, session.channel), (Some(0), None));
+        session.toggle_group(1);
+        session.toggle_group(0);
+        assert_eq!(session.tree_len(), 3);
+        session.select_node(3);
+        let rows = project_rows(&session, EditorLocale::Chinese);
+        assert_eq!(rows.len(), 6);
+        assert_eq!((rows[0].expanded, rows[1].expanded), (Some(true), Some(false)));
+        assert!(rows[3].selected && rows[3].label == "Spine1");
+        assert_eq!(session.position, 0.5);
+        assert_eq!(session.document.clips[0].channels.len(), 2);
+        assert!(!session.dirty());
+    }
+
+    #[test]
+    fn root_joint_without_object_has_a_foldable_display_group_only() {
+        let mut document = super::super::data::tests::test_scene(&serde_json::json!({
+            "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}],
+            "nodes":[{"name":"Root","children":[1]}, {"name":"Arm"}], "skins":[{"joints":[0,1]}]
+        }));
+        document.clips.push(document.create_clip().unwrap());
+        let mut session = Session::new(document);
+        let rows = project_rows(&session, EditorLocale::Chinese);
+        assert_eq!(rows[0].label, "骨骼");
+        assert!(!rows[0].selectable && rows[1].selectable && rows[1].nested);
+        let RowId::Group(header) = rows[0].id else { panic!() };
+        session.toggle_group(header);
+        assert_eq!(session.tree_len(), 1);
+        assert_eq!(project_rows(&session, EditorLocale::English)[0].label, "Bones");
+        session.select_node(0);
+        assert_eq!(session.selected_node, Some(0));
+        assert!(session.tree_len() > 1);
+    }
+
+    #[test]
     fn insert_label_follows_the_selected_channel_and_locale() {
         let (mut app, lane) = fixture(Some(0));
         let panel = app.world().get::<ChildOf>(lane).unwrap().parent();
@@ -488,6 +558,25 @@ mod tests {
         assert!(!app.world().resource::<AnimationEditorState>().playing);
         click(&mut app, lane, Action::Play);
         assert!(app.world().resource::<AnimationEditorState>().playing);
+    }
+
+    #[test]
+    fn all_group_buttons_preserve_channel_keys_and_time_range() {
+        let (mut app, lane) = fixture(Some(0));
+        click(&mut app, lane, Action::NextKey);
+        let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+        let full = session.tree_len();
+        let selected = (session.selected_node, session.channel, session.key, session.selected.clone());
+        let time = (session.position, session.window_start, session.window_span);
+        for action in [Action::CollapseAll, Action::ExpandAll] {
+            click(&mut app, lane, action);
+            let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+            assert_eq!(session.tree_len() == full, action == Action::ExpandAll);
+            assert_eq!(session.page, 0);
+            assert_eq!((session.selected_node, session.channel, session.key, session.selected.clone()), selected);
+            assert_eq!((session.position, session.window_start, session.window_span), time);
+            assert!(!session.dirty());
+        }
     }
 
     #[test]

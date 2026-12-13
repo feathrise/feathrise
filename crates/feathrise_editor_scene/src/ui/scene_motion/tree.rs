@@ -78,7 +78,7 @@ impl Index {
 pub(super) struct SceneTimeline {
     pub(super) viewport: Viewport,
     duration: f32,
-    state: TreeState,
+    pub(super) state: TreeState,
     wanted: Option<Identity>,
     index: Option<Index>,
     task: Option<Task<Index>>,

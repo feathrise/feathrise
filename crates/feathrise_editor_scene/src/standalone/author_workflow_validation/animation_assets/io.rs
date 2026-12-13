@@ -50,6 +50,11 @@ fn write_timeline_fixture(paths: &Paths) -> Result<(), String> {
         "/../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb"));
     let glb = gltf::binary::Glb::from_slice(source).map_err(|error| error.to_string())?;
     let mut json: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
+    // 在原网格与根骨外包一层未插帧的对象，模拟导入角色；六个普通对象仍留在骨架外。
+    let owner = json["nodes"].as_array().ok_or("中性动画缺少节点")?.len();
+    let children = json["scenes"][0]["nodes"].take();
+    json["nodes"].as_array_mut().unwrap().push(json!({"name":"Player","children":children}));
+    json["scenes"][0]["nodes"] = json!([owner]);
     for index in 0..6 {
         let node = json["nodes"].as_array().ok_or("中性动画缺少节点")?.len();
         json["nodes"].as_array_mut().unwrap().push(json!({"name":format!("验收节点{index}")}));

@@ -21,6 +21,7 @@ pub trait TimelineDocument {
     fn set_playhead(&mut self, seconds: f64, playing: bool);
     fn viewport(&self) -> Viewport;
     fn set_viewport(&mut self, viewport: Viewport, fps: Option<u32>);
+    fn set_groups_expanded(&mut self, expanded: bool);
     fn set_speed(&mut self, speed: f32);
     fn active_tracks(&self) -> impl Iterator<Item = (RowId, &[Self::Key])>;
     fn time(key: &Self::Key) -> f32;
@@ -96,6 +97,11 @@ pub fn apply_command<D: TimelineDocument>(doc: &mut D, panel: Option<&PanelState
         Command::MoveKeys(delta) if edit && delta.is_finite() && *delta != 0.0 => doc.move_keys(*delta),
         Command::Action(action) if panel.is_none_or(|p| p.enabled(*action)) => match action {
             Play if seek => toggle_playback(doc),
+            CollapseAll | ExpandAll => {
+                // 整体开合后从首行查看结果。选区、播放头和时间轴横向缩放均沿用原值。
+                doc.set_groups_expanded(*action == ExpandAll);
+                doc.set_viewport(Viewport { page: 0, ..doc.viewport() }, None);
+            }
             PreviousKey | NextKey if seek => {
                 let mut viewport = doc.viewport();
                 let hit = step_to_key(*action == NextKey, doc.playback().position as f32, &mut viewport, doc.active_tracks(), D::time);

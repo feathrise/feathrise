@@ -123,6 +123,11 @@ pub(super) fn controls(
             let data = state.rows.get(button.slot);
             binding.row = data.map(|row| row.id);
             if button.row != binding.row { button.row = binding.row; }
+            // 行槽滚动后可能从骨骼换成普通对象。移动箭头的实际点击区，名称随布局一起移动。
+            if button.disclosure {
+                let left = if data.is_some_and(|row| row.nested) { px(12) } else { px(0) };
+                if node.margin.left != left { node.margin.left = left; }
+            }
             let visible = data.is_some_and(|row| !button.disclosure || row.expanded.is_some());
             visibility.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
             (visible && state.can_start && (button.disclosure || data.is_some_and(|row| row.selectable)),
@@ -164,7 +169,7 @@ fn action_label(action: Action, state: &PanelState, locale: EditorLocale) -> Cow
         PreviousPage => "前通道", NextPage => "后通道", Fit => "适配",
         PreviousKey => "前键", NextKey => "后键", InsertKey => "插入关键帧", DeleteKeys => "删除关键帧",
         Copy => "复制", Paste => "粘贴", Undo => "撤销", Redo => "重做",
-        First | PreviousFrame | Play | NextFrame | Last | ZoomIn | ZoomOut => unreachable!("图标按钮已处理"),
+        First | PreviousFrame | Play | NextFrame | Last | ZoomIn | ZoomOut | CollapseAll | ExpandAll => unreachable!("图标按钮已处理"),
     };
     locale.editor_label(label).into()
 }

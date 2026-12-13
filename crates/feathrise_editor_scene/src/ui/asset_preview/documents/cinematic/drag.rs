@@ -196,7 +196,7 @@ fn project(studio: &Studio, panel: &mut PanelState, authoring: Option<&EditorAut
         let keys = (!matches!(row, Row::Lane(Lane::Animation))).then(|| Arc::new(Keys {
             timeline: timeline.clone(), row, preferred, preview: studio.drag_preview.as_ref().map(|preview| preview.time),
         }) as Arc<dyn PanelKeys>);
-        panel.rows.push(PanelRow { id: row.id(), label, expanded: None, selected, selectable: true, keys });
+        panel.rows.push(PanelRow { id: row.id(), label, nested: false, expanded: None, selected, selectable: true, keys });
     }
 }
 

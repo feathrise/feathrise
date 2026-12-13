@@ -247,7 +247,7 @@ pub(super) fn project(
             |channel| timeline::channel_caption(channel.path(), locale).to_owned());
         let keys = binding.channel.zip(motion.shared_track(&binding.placement)).map(|(channel, track)|
             Arc::new(SceneKeys { track, channel, selection: workbench.keys.clone() }) as Arc<dyn PanelKeys>);
-        panel.rows.push(PanelRow { id, label, selected, selectable, expanded: binding.channel.is_none().then_some(binding.expanded), keys });
+        panel.rows.push(PanelRow { id, label, nested: false, selected, selectable, expanded: binding.channel.is_none().then_some(binding.expanded), keys });
     }
     use Action::*;
     let edit = panel.editable;
