@@ -533,7 +533,7 @@ help.drag-the-playhead-to-audition-a-section	拖动进度试听片段；试听�
 label.stop	停止	Stop
 label.volume-75	音量 75%	Volume 75%
 label.transform	变换	Transform
-help.left-drag-numeric-fields-to-adjust-right	数值框支持左拖实际值、右拖本字段灵敏度、左键单击精确输入。普通资产使用世界变换，三维地形使用关联Clipmap的源局部变换；位置使用米，缩放为无量纲倍率。	Left-drag numeric fields to adjust, right-drag for sensitivity, or left-click and release without dragging for precise input. Assets use world transforms. 3D terrain uses the source-local transform of its Clipmap. Positions are in meters and scale is unitless.
+help.left-drag-numeric-fields-to-adjust-right	左拖调整数值，右拖改变灵敏度，单击精确输入。位置使用米，旋转使用度，缩放为倍率。切换坐标系不改变写入范围，动画编辑只改变当前帧。	Drag with the left button to adjust a value, right-drag for sensitivity, or click to type. Position uses meters, rotation uses degrees, and scale is a multiplier. Changing coordinates keeps the same write target. Animation edits affect the current frame.
 label.delete	删除	Delete
 label.scene-tree-remove-glb	移除	Remove
 label.height-and-placement	高度与落点	Height and Placement

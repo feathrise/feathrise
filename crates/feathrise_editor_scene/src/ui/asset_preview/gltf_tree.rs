@@ -695,7 +695,10 @@ impl TreeView<'_> {
 
     /// 文件页和场景都按显式选区显示节点属性。打开片段时默认定位的第一条通道只用于时间轴。
     pub(in crate::ui) fn inspected_node(&self, editor: &SceneEditorState) -> Option<(TreeItemBinding, usize)> {
-        if self.sidebar.as_ref()?.right != EditorRightSidebarTab::Assets { return None; }
+        let right = self.sidebar.as_ref()?.right;
+        if right != EditorRightSidebarTab::Assets && !(right == EditorRightSidebarTab::Scene && self.scene_animation().is_some()) {
+            return None;
+        }
         let selected = self.selection.as_deref()?;
         let ContentItem { kind: feathrise_editor_animation_model::data::ContentKind::Node, id } = selected.single_item()? else { return None; };
         if selected.properties.as_ref()?.local.is_none() { return None; }
@@ -1067,17 +1070,18 @@ fn inspect_picked_node(
     animation: Option<Res<super::animation::AnimationEditorState>>, binding: Option<Res<super::animation::WeightBinding>>,
     runtime: Option<Res<super::animation::AnimationPreviewRuntime>>, indices: Query<&feathrise_editor_animation_model::types::EmbeddedNodeIndex>,
     mut browser: Option<ResMut<crate::ui::gltf_browser::EditorGltfBrowserState>>,
+    session: Res<crate::authoring::EditorAuthoringSession>,
 ) {
     let Some(selection) = tree.selection.as_deref().filter(|s| s.properties.is_none() && (s.item.is_some() || s.pending_rig_node.is_some())) else { return; };
     if !tree.allowed(&editor) || sidebar.right == EditorRightSidebarTab::Weights { return; }
     if let Some(source) = tree.media.as_ref().and_then(|media| media.scene_animation.as_ref()) {
         let Some(node) = animation.as_ref().and_then(|a| selection.pending_node(a.source()?))
             .filter(|node| animation.as_ref().and_then(|a| a.current()?.selected_node) == Some(*node)) else { return; };
-        let Some(properties) = browser.as_deref_mut().and_then(|browser|
-            browser.inspect_animated_node(&source.instance, &source.path, node)) else { return; };
+        let Some(browser) = browser.as_deref_mut() else { return; };
+        let Some(properties) = browser.inspect_animated_node(&source.instance, &source.path, node) else { return; };
         editor.selected_asset = Some(source.path.clone());
         tree.selection.as_mut().unwrap().properties = Some(properties);
-        sidebar.reveal_asset_properties();
+        browser.reveal_item_properties(&editor, &session, &mut sidebar);
         return;
     }
     if !tree.current() { return; }

@@ -17,6 +17,7 @@ const SCENE_CURVE: &str = "scene-panel-curve.png";
 pub(super) struct Check {
     step: Step,
     controls: BTreeMap<String, Entity>,
+    object_axes: Option<[Entity; 9]>,
     scene_layout: Value,
     glb_layout: Value,
     original: Option<Arc<SceneMotionTrack>>,
@@ -26,9 +27,9 @@ pub(super) struct Check {
 
 #[derive(Debug, Default, Clone, Copy)]
 enum Step {
-    #[default] Position, Capture, AwaitScene, Leave, Reenter, Manual, Insert, UndoManual,
+    #[default] SelectObject, Position, Capture, AwaitScene, Leave, Reenter, Manual, Insert, UndoManual,
     Enable, Auto, UndoAuto, Disable, Interpolate, StepKeys, UndoCubic, UndoStep, Restored,
-    EnterGlb, Compare, AwaitGlb, ExitGlb, Preview,
+    EnterGlb, SelectTrack, Compare, AwaitGlb, ExitGlb, Preview,
     PickCurve, OpenCurve, Curve, AwaitCurve, ExitCurve, ReturnEdit, Finished,
 }
 
@@ -130,7 +131,14 @@ impl Check {
         use self::Step::*;
         let undo = world.resource::<EditorAuthoringSession>().undo.len();
         match self.step {
-            Position => if click_button(world, run, SceneMotionButton::SelectPosition)? { self.step = Capture; },
+            SelectObject => {
+                let scene = feathrise_scene_content::SceneId::parse(SCENE)?;
+                let row = visible_placement_row(world, &scene, PLATFORM).map(|(row, _)| row);
+                if click(world, run, row)? { self.step = Position; }
+            }
+            Position => if platform_selected(world) && world.resource::<SceneTimelineHost>().editing
+                && check_object_axes(world, &mut self.object_axes, true)?
+                && click_button(world, run, SceneMotionButton::SelectPosition)? { self.step = Capture; },
             Capture => {
                 // 等待场景与面板都已从材质轨切换到位置轨。
                 if key_tracks(world) != (true, false) || !at_frame(world, PEAK_FRAME)
@@ -154,6 +162,7 @@ impl Check {
             },
             Leave => if self.press(world, run, Action::ToggleEditing)? { self.step = Reenter; },
             Reenter => if !world.resource::<SceneTimelineHost>().editing && projected(world, false) {
+                if !check_object_axes(world, &mut self.object_axes, false)? { return Ok(false); }
                 self.check_preview(world)?;
                 if self.press(world, run, Action::ToggleEditing)? { self.step = Manual; }
             },
@@ -221,9 +230,15 @@ impl Check {
                 self.step = EnterGlb;
                 return Ok(true);
             },
-            EnterGlb => if self.press(world, run, Action::ToggleEditing)? { self.step = Compare; },
+            EnterGlb => if self.press(world, run, Action::ToggleEditing)? { self.step = SelectTrack; },
+            SelectTrack => if world.resource::<AnimationEditorState>().editing_animation() && projected(world, true) {
+                // 纯动画夹具没有网格。通过有关键帧的轨道选择其目标节点。
+                let track = visible_keyed_track(world, 0);
+                if click(world, run, track)? { self.step = Compare; }
+            },
             Compare => {
-                if !world.resource::<AnimationEditorState>().editing_animation() || !projected(world, true) { return Ok(false); }
+                if !world.resource::<AnimationEditorState>().editing_animation() || !projected(world, true)
+                    || !check_object_axes(world, &mut self.object_axes, true)? { return Ok(false); }
                 self.compare(world)?;
                 if world.resource::<AnimationEditorState>().auto_key
                     || world.get::<EditorChecked>(self.id(Action::ToggleAutoKey)).is_none_or(|check| check.0) {
@@ -239,6 +254,7 @@ impl Check {
             },
             ExitGlb => if self.press(world, run, Action::ToggleEditing)? { self.step = Preview; },
             Preview => if !world.resource::<AnimationEditorState>().editing_animation() && projected(world, false) {
+                if !check_object_axes(world, &mut self.object_axes, false)? { return Ok(false); }
                 self.check_preview(world)?;
                 self.step = PickCurve;
                 return Ok(true);
@@ -270,6 +286,7 @@ impl Check {
     pub(super) fn report(&self) -> Value {
         let ids: BTreeMap<_, _> = self.controls.iter().map(|(role, entity)| (role, entity.to_bits())).collect();
         json!({"visible_edit_controls":ids,"same_entities":true,"screenshots":[SCENE_EDIT,GLB_EDIT],
+            "object_transform_axes":self.object_axes.map(|axes| axes.map(Entity::to_bits)),
             "layout":{"scene":self.scene_layout,"glb":self.glb_layout},
             "preview_writes_blocked":true,"position_x":[self.x,self.x+1.0,self.x,self.x+2.0,self.x],
             "interpolation_with_undo":["LINEAR","STEP","CUBICSPLINE","STEP","LINEAR"],

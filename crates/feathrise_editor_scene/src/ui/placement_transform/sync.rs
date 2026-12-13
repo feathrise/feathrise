@@ -5,7 +5,7 @@ use bevy::prelude::*; // Commands、Node、文本、颜色、查询和资源。
 use feathrise_editor_ui::{
     ActiveNumericInput, ActiveNumericInputScrub, NumericInputConfig, NumericInputDisabled,
     NumericInputScrubConfig, NumericInputSetValue, NumericInputValue, NumericValue,
-    round_to_decimals,
+    normalize_numeric_value, round_to_decimals,
 };
 use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementHeightMode}; // 摘要与两种持久高度模式选中态读取正式数据枚举。
 use feathrise_editor_core::EditorSettings; // 三类变换拖动手感的当前持久值。 // 公共输入继续拥有焦点、指针捕获、范围和权威显示同步。
@@ -30,7 +30,8 @@ pub(crate) fn sync_placement_transform_panel(
     browser: Res<EditorGltfBrowserState>, // 当前完整实例选择。
     session: Res<EditorAuthoringSession>, // 当前记录、修订和场景清单。
     settings: (Res<EditorSettings>, Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
-        Option<Res<crate::ui::scene_motion::Workbench>>, Option<Res<crate::viewport::placement_move::PlacementMoveState>>), // 网格、动画和灯光手势共享所选对象的属性。
+        Option<Res<crate::ui::scene_motion::Workbench>>, Option<Res<crate::viewport::placement_move::PlacementMoveState>>,
+        Option<Res<crate::ui::scene_source_glb::SourceNodeInspector>>), // 网格、动画和灯光手势共享所选对象的属性。
     mut state: ResMut<PlacementTransformInputState>, // 吸附目标失效时收口模式，活动期间禁用数字框。
     active: Res<ActiveNumericInput>,      // 字符缓冲期间不得覆盖显示或规格。
     active_scrub: Res<ActiveNumericInputScrub>, // 左右拖动期间不得覆盖数值和倍率。
@@ -49,7 +50,8 @@ pub(crate) fn sync_placement_transform_panel(
     mut summaries: Query<&mut Text, With<SceneEditorPlacementTransformSummary>>, // 唯一身份与变换摘要。
     mut inputs: Query<(
         Entity,                       // 公共NumericInput业务根。
-        &PlacementTransformField,     // 七个字段之一。
+        &PlacementTransformField,
+        Has<super::SourceTransformField>,
         &NumericInputValue,           // 当前规范化显示值。
         Has<NumericInputDisabled>,    // 当前禁用标记。
         &mut NumericInputConfig,      // X/Z随场景清单动态更新范围。
@@ -70,6 +72,8 @@ pub(crate) fn sync_placement_transform_panel(
     let mesh_editing = settings.1.as_ref().is_some_and(|state| state.active());
     let animation = settings.2.as_deref();
     let moving = settings.3.as_deref();
+    let source = settings.4.as_deref().filter(|source| source.visible);
+    let axes = source.and_then(|source| source.axes.as_ref());
     let settings = &settings.0;
     let relocation_valid = state.relocation_target.as_ref().is_none_or(|target| {
         editor.open
@@ -90,7 +94,7 @@ pub(crate) fn sync_placement_transform_panel(
     if !relocation_valid {
         state.relocation_target = None; // Presentation边沿及时归还新资产放置和数值输入的鼠标资格。
     }
-    let target = selected_target(&browser, &session); // O(1)取得当前唯一完整记录身份。
+    let target = if source.is_some() { None } else { selected_target(&browser, &session) };
     let record = target.as_ref().and_then(|target| {
         session
             .draft
@@ -128,13 +132,11 @@ pub(crate) fn sync_placement_transform_panel(
             .is_some_and(|patch| patch.cutout.is_some())
     });
     for (slot, mut node) in &mut slots {
-        if slot.1 == super::TransformInputs::Source { continue; }
-        let display = if !slot.0.available_in_mode(editing_animation) || (slot.0.is_cutout() && !has_cutout)
-            || record.is_none_or(|record| !slot.0.supported_by(record)) {
-            Display::None
-        } else {
-            Display::Flex
+        let show = if axes.is_some() { slot.0.is_axis() } else {
+            slot.0.available_in_mode(editing_animation) && (!slot.0.is_cutout() || has_cutout)
+                && record.is_some_and(|record| slot.0.supported_by(record))
         };
+        let display = if show { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
         }
@@ -142,18 +144,24 @@ pub(crate) fn sync_placement_transform_panel(
     let rotation_xyz = editing_animation || record.is_some_and(|record|
         PlacementTransformField::RotationX.supported_by(record) && PlacementTransformField::RotationX.available_in_mode(false));
     for (mut panel, section, cuboid_geometry, animation_rotation) in &mut panels {
-        let display = if visible && (!cuboid_geometry || has_size_recipe)
-            && (!animation_rotation || rotation_xyz)
-            && section.is_none_or(|section| record.is_some_and(|record| section.supported_by(record))) {
-            Display::Flex // 选择稳定完整记录后显示当前模式的字段和动作。
+        // 分组只取决于选中的对象。时间轴仅接管有动画通道的值与提交目标。
+        let show = if source.is_some() {
+            !cuboid_geometry && match section {
+                None => !animation_rotation || axes.is_some(),
+                Some(PlacementPropertiesSection::Transform) => axes.is_some(),
+                _ => false,
+            }
         } else {
-            Display::None // 无选择时不占场景页滚动高度。
+            visible && (!cuboid_geometry || has_size_recipe)
+                && (!animation_rotation || rotation_xyz)
+                && section.is_none_or(|section| record.is_some_and(|record| section.supported_by(record)))
         };
+        let display = if show { Display::Flex } else { Display::None };
         if panel.display != display {
             panel.display = display;
         }
     }
-    let mut summary = record.map_or_else(
+    let summary = record.map_or_else(
         || "请选择场景树中的资产实例".to_owned(),
         |record| {
             let height_description = match record.height_mode {
@@ -177,7 +185,6 @@ pub(crate) fn sync_placement_transform_panel(
             } // 身份与来源由概览承担，坐标由原公共字段实时回显。
         },
     );
-    if animation_target.is_some() { summary.insert_str(0, "当前动画帧 · "); }
     for mut text in &mut summaries {
         if text.as_str() != summary {
             **text = summary.clone(); // 选择或真实记录变化时才触发文本重排。
@@ -198,53 +205,60 @@ pub(crate) fn sync_placement_transform_panel(
         && !editor.unsaved_changes_confirmation_open()
         && !state.relocation_armed(); // 建筑只能走五点地基受检动作，禁用七个普通任意数值入口。
     let displayed_record = record.map(|record| target.as_ref().and_then(|target| moving?.light_preview(&target.scene_id, &record.id)).unwrap_or(record));
-    for (entity, field, current, disabled, mut config, mut scrub) in &mut inputs {
-        let context_editable = context_editable && (!is_building || field.is_lod())
-            && field.available_in_mode(editing_animation)
-            && (!field.is_cutout() || has_cutout)
-            && record.is_some_and(|record| field.supported_by(record))
-            && (!field.is_animation_pose() || animation_target.is_none_or(|(workbench, target)|
-                workbench.can_pose(&target.scene_id, &target.placement_id)));
-        if context_editable == disabled {
-            if context_editable {
-                commands.entity(entity).remove::<NumericInputDisabled>(); // 恢复中键和左右拖动。
+    for (entity, field, was_source, current, disabled, mut config, mut scrub) in &mut inputs {
+        let node = axes.filter(|_| field.is_axis());
+        // 同一输入根只交给一个写入方。切换归属时取消旧缓冲，等待上一轮鼠标捕获释放。
+        let switched = node.is_some() != was_source;
+        if switched {
+            if node.is_some() {
+                commands.entity(entity).insert(super::SourceTransformField(*field));
             } else {
-                commands.entity(entity).insert(NumericInputDisabled); // 无选择、保存或吸附模式全部禁用。
+                commands.entity(entity).remove::<super::SourceTransformField>();
             }
         }
-        if active.entity != Some(entity) {
-            let spec = field.spec(bounds, editing_animation);
-            if config.0 != spec {
-                config.0 = spec; // 只更新下一次精确输入，当前字符缓冲不换规则。
-            }
+        let rebound = switched || node.is_some_and(|node| node.changed);
+        let value = if let Some(node) = node {
+            node.value(*field)
+        } else {
+            displayed_record.map(|record| {
+                let value = animation_pose.and_then(|pose| field.animation_value(pose))
+                    .unwrap_or_else(|| field.value(record));
+                round_to_decimals(value, field.decimals())
+            })
+        };
+        let enabled = !rebound && value.is_some() && (!disabled || active_scrub.entity != Some(entity))
+            && node.map_or_else(|| context_editable && (!is_building || field.is_lod())
+                && field.available_in_mode(editing_animation)
+                && (!field.is_cutout() || has_cutout)
+                && record.is_some_and(|record| field.supported_by(record))
+                && animation_target.is_none_or(|(workbench, target)| !field.is_animation_pose()
+                    || workbench.can_pose(&target.scene_id, &target.placement_id)), |node| node.enabled);
+        if enabled == disabled {
+            if enabled { commands.entity(entity).remove::<NumericInputDisabled>(); }
+            else { commands.entity(entity).insert(NumericInputDisabled); }
         }
-        if active_scrub.entity != Some(entity) {
-            let next = field.scrub_config(settings, bounds, editing_animation); // 轴范围和三类倍率共同形成下一次拖动配置。
-            if *scrub != next {
-                *scrub = next; // 当前物理拖动捕获期间不改变映射。
-            }
+        if !rebound && (active.entity == Some(entity) || active_scrub.entity == Some(entity)) {
+            continue;
         }
-        if active.entity == Some(entity) || active_scrub.entity == Some(entity) {
-            continue; // 共享 UI 控件拥有字符或指针时不得覆盖当前显示。
+        let spec = if node.is_some() { super::TransformInputs::Source.spec(*field) }
+            else { field.spec(bounds, editing_animation) };
+        if config.0 != spec { config.0 = spec; }
+        let next = value.map(|n| normalize_numeric_value(NumericValue::F32(n), spec));
+        let mut drag = field.scrub_config(settings, bounds, node.is_some() || editing_animation);
+        if node.is_some() && field.scale_axis().is_some() && let Some(shown) = next.and_then(|n| n.as_f32()) {
+            drag = crate::ui::scene_source_glb::node_scale_scrub(drag, shown);
         }
-        // 撤销与重做会短暂等待对象索引换代；此时面板收起，不能把暂缺的作者记录当成零覆盖数值框。
-        let Some(record) = displayed_record else { continue; };
-        let value = animation_pose.and_then(|pose| field.animation_value(pose))
-            .unwrap_or_else(|| field.value(record));
-        let value = round_to_decimals(value, field.decimals()); // 显示精度不反向量化作者高精度源。
-        if current.0.as_f32() != Some(value) {
-            set_values.write(NumericInputSetValue {
-                entity,                          // 只同步当前字段根。
-                value: NumericValue::F32(value), // 选择、撤销和草稿换代后的权威值。
-                cancel_edit: true,               // 外部变化必须清空旧字符缓冲。
-            });
+        scrub.set_if_neq(drag);
+        if rebound || next.is_some_and(|value| value != current.0) {
+            set_values.write(NumericInputSetValue { entity, value: next.unwrap_or(current.0), cancel_edit: true });
         }
     }
 
     for (interaction, button, mut node, mut background, mut border) in &mut buttons {
         let preview = state.lod_preview.as_ref()
             .filter(|preview| target.as_ref().is_some_and(|target| preview.matches(target)));
-        let display = if (button.0 == PlacementTransformAction::RotateQuarterTurn && !is_building)
+        let display = if source.is_some()
+            || (button.0 == PlacementTransformAction::RotateQuarterTurn && !is_building)
             || (button.0 == PlacementTransformAction::Relocate && !(is_building || is_terrain_patch))
             || (button.0 == PlacementTransformAction::ToggleCuboidCollision && collision_state.is_none())
             || (button.0 == PlacementTransformAction::FollowTerrain && is_terrain_patch)

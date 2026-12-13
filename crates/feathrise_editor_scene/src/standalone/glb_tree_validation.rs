@@ -12,7 +12,7 @@ use crate::{
             self, EditorGltfBrowserState, SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText,
             content::{Index, Kind},
         },
-        scene_motion::validation::{request_screenshot, screenshot_result, visible_keyed_track},
+        scene_motion::validation::{check_object_axes, request_screenshot, screenshot_result, visible_keyed_track},
         vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
@@ -39,6 +39,9 @@ const SCENE: &str = "M1-SAMPLE";
 const PLACEMENT: &str = "sample-model";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+enum ObjectView { Normal, Preview, Edit }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     OpenScene,
     SaveMigration(u64),
@@ -58,6 +61,9 @@ enum Step {
     SelectPreviewTrack,
     InspectPreviewTrack,
     EnterEdit,
+    SelectObject(ObjectView),
+    InspectObject(ObjectView),
+    ObjectPicture(ObjectView),
     SceneJoint,
     SelectTransform,
     SceneEditPicture,
@@ -100,6 +106,8 @@ struct Run {
     clip: Option<(ContentItem, String)>,
     bone: Option<(ContentItem, String)>,
     mesh: Option<MeshSample>,
+    object_axes: Option<[Entity; 9]>,
+    object_sections: Option<Vec<Entity>>,
     mesh_fields: Vec<Vec<String>>,
     pose_targets: Vec<Value>,
     rest: Option<GlbNodeTransform>,
@@ -129,6 +137,8 @@ pub fn install(app: &mut App, output: PathBuf, path: PathBuf, save_from_scene: b
         clip: None,
         bone: None,
         mesh: None,
+        object_axes: None,
+        object_sections: None,
         mesh_fields: Vec::new(),
         pose_targets: Vec::new(),
         rest: None,
@@ -180,6 +190,8 @@ fn drive(world: &mut World) {
             Ok(true) => json!({"passed":true, "rows":run.entries, "clip":run.clip.as_ref().map(|p| &p.1),
                 "joint":run.bone.as_ref().map(|p| &p.1), "inspected_fields":run.fields,
                 "mesh":run.mesh.as_ref().map(|m| &m.name), "mesh_inspected_fields":run.mesh_fields,
+                "object_transform_axes":run.object_axes.map(|axes| axes.map(Entity::to_bits)),
+                "scene_object_sections":run.object_sections.as_ref().map(|ids| ids.iter().map(|e| e.to_bits()).collect::<Vec<_>>()),
                 "pose_targets":run.pose_targets, "scene_preview_and_edit":true, "scene_restored":true,
                 "saved_clip":run.saved_clip, "physical_input":false,
                 "drag":run.save_from_scene.then(|| json!({"node":run.bone.as_ref().unwrap().0.id,
@@ -377,7 +389,10 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             run.step = Step::MeshPicture;
         }
         Step::MeshPicture => {
-            if let Some(result) = screenshot_result(world) { result?; run.step = Step::ClickItem; }
+            if let Some(result) = screenshot_result(world) {
+                result?;
+                run.step = if run.direct { Step::ClickItem } else { Step::SelectObject(ObjectView::Normal) };
+            }
         }
         Step::ClickItem | Step::DoubleClick => {
             let (item, name) = if run.joint {
@@ -533,7 +548,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             }
         }
         Step::PreviewPicture => {
-            if let Some(result) = screenshot_result(world) { result?; run.step = Step::SelectPreviewTrack; }
+            if let Some(result) = screenshot_result(world) {
+                result?;
+                // 场景保存专项先在只读预览中实点同一个普通对象，再与编辑态对照。
+                run.step = if run.save_from_scene { Step::SelectObject(ObjectView::Preview) } else { Step::SelectPreviewTrack };
+            }
         }
         Step::SelectPreviewTrack => {
             // 点的就是默认高亮通道，节点号不变也必须把右栏从片段切到对应节点。
@@ -544,9 +563,13 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             let animation = world.resource::<AnimationEditorState>();
             let session = animation.current().ok_or("点击通道后丢失片段")?;
             let node = session.document.clips[session.clip].channels[0].node;
+            let name = session.document.nodes[node].name.clone();
             if animation.editing_animation() { return Err("单击通道不应进入编辑模式".into()); }
             if world.resource::<GlbTreeSelection>().single_item() != Some(ContentItem { kind: ContentKind::Node, id: node })
-                || asset_preview::validation_object_info_toggle(world).is_none() {
+                || asset_preview::validation_object_info_toggle(world).is_none()
+                || !asset_preview::validation_item_fields(world).contains(&name)
+                || crate::ui::scene_source_glb::file_axes_for_validation(world, &name, None).is_none()
+                || crate::ui::scene_source_glb::source_position_field_for_validation(world).is_some() {
                 run.diagnostic = format!("单击默认通道后应显示节点 {node} 的属性");
                 return Ok(false);
             }
@@ -554,16 +577,63 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         }
         Step::EnterEdit => {
             if run.pointer.is_none() && world.resource::<AnimationEditorState>().editing_animation() {
-                run.step = if run.direct { Step::ReadTree } else { Step::SceneJoint };
+                run.step = Step::SelectObject(ObjectView::Edit);
             } else {
-                let button = bridge::original_button(world, AnimationCommand::ToggleEditing);
+                let button = if run.save_from_scene {
+                    crate::ui::scene_source_glb::edit_animation_button_for_validation(world)
+                } else { bridge::original_button(world, AnimationCommand::ToggleEditing) };
                 click_button(world, run, button);
             }
         }
-        Step::SceneJoint => {
-            let bone = run.bone.as_ref().unwrap().0;
-            let row = visible_item(world, &run.path, bone).and_then(|row| caption_point(world, row));
-            if click(world, run, row) { run.step = Step::SelectTransform; }
+        Step::SelectObject(_) | Step::SceneJoint => {
+            // 网格数据行只显示资源信息。动画中要点击挂载网格的普通对象节点。
+            let (item, next) = if let Step::SelectObject(view) = run.step {
+                (ContentItem { kind: ContentKind::Node, id: run.mesh.as_ref().unwrap().owner }, Step::InspectObject(view))
+            } else { (run.bone.as_ref().unwrap().0, Step::SelectTransform) };
+            let row = visible_item(world, &run.path, item).and_then(|row| caption_point(world, row));
+            if click(world, run, row) { run.step = next; }
+        }
+        Step::InspectObject(view) => {
+            let node = run.mesh.as_ref().unwrap().owner;
+            let animation = world.resource::<AnimationEditorState>();
+            if animation.editing_animation() != (view == ObjectView::Edit) {
+                return Err("点击对象时意外切换了动画编辑状态".into());
+            }
+            if view != ObjectView::Normal && animation.current().and_then(|s| s.selected_node) != Some(node) {
+                return Ok(false);
+            }
+            let selection = world.resource::<GlbTreeSelection>();
+            if selection.single_item() != Some(ContentItem { kind: ContentKind::Node, id: node }) { return Ok(false); }
+            let Some(name) = selection.properties.as_ref().map(|p| p.name.clone()) else { return Ok(false); };
+            run.diagnostic = format!("等待 {name} 的普通属性分组和九轴输入框，状态 {view:?}");
+            if asset_preview::validation_object_info_toggle(world).is_none()
+                || !asset_preview::validation_item_fields(world).contains(&name)
+                || crate::ui::scene_source_glb::file_axes_for_validation(world, &name, None).is_none()
+                || !check_object_axes(world, &mut run.object_axes, view != ObjectView::Preview)? { return Ok(false); }
+            let Some(groups) = crate::ui::scene_source_glb::object_sections_for_validation(world, !run.direct)
+                else { return Ok(false); };
+            if !run.direct && *run.object_sections.get_or_insert_with(|| groups.clone()) != groups {
+                return Err("打开动画后替换了场景引用的对象属性分组".into());
+            }
+            let shot = match view {
+                ObjectView::Normal => "scene-glb-object-normal.png",
+                ObjectView::Preview => "scene-glb-object-preview.png",
+                ObjectView::Edit if run.direct => "file-object-edit.png",
+                ObjectView::Edit => "scene-glb-object-edit.png",
+            };
+            request_screenshot(world, run.output.join(shot));
+            run.step = Step::ObjectPicture(view);
+        }
+        Step::ObjectPicture(view) => {
+            if let Some(result) = screenshot_result(world) {
+                result?;
+                run.step = match view {
+                    ObjectView::Normal => Step::ClickItem,
+                    ObjectView::Preview => Step::SelectPreviewTrack,
+                    ObjectView::Edit if run.direct => Step::ReadTree,
+                    ObjectView::Edit => Step::SceneJoint,
+                };
+            }
         }
         Step::SelectTransform => {
             let button = bridge::original_button(world, AnimationCommand::TransformPose);

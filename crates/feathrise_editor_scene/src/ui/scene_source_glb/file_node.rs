@@ -75,13 +75,18 @@ pub(super) struct FileContext<'w, 's> {
 }
 
 impl FileContext<'_, '_> {
+    /// 等待姿势发布时仍由动画占用该引用，不能短暂把输入交给静置变换。
+    pub(super) fn animates(&mut self, browser: &EditorGltfBrowserState) -> bool {
+        self.tree.p0().scene_animation().is_some_and(|source|
+            browser.selected_placement_id.as_ref() == Some(&source.instance))
+    }
+
     /// 场景树使用已发布的这一行。静置关节仅查看，动画操作转到该源文件的同一骨骼。
     pub fn scene_joint(&mut self, editor: &SceneEditorState, browser: &EditorGltfBrowserState,
         author: &EditorAuthoringSession) -> Option<SceneJoint> {
         if !editor.open || editor.scene_transition_in_progress { return None; }
+        if self.animates(browser) { return None; }
         let tree = self.tree.p0();
-        if tree.scene_animation().is_some_and(|source|
-            browser.selected_placement_id.as_ref() == Some(&source.instance)) { return None; }
         let selection = tree.scene_file_selection()?;
         let file = browser.picked_file.as_ref()?;
         let node = file.source_joint()?;
@@ -177,6 +182,11 @@ impl FileContext<'_, '_> {
             let source = binding.asset_root.join(&binding.path);
             if let Some(reason) = documents.file_writes.write_blocker(&source) {
                 editor.status = reason.into();
+                return;
+            }
+            // 预览已有明确的片段和帧位，属性按钮沿用时间轴的编辑入口，避免重新打开默认片段。
+            if target.animation.is_some() {
+                animation.enter_animation_edit();
                 return;
             }
             animation.queue_directory_animation(binding.asset_root.clone(), source, binding.tab,

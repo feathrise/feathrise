@@ -9,8 +9,8 @@ use crate::{
     resources::SceneEditorState,
     ui::{
         gltf_browser::EditorGltfBrowserState,
-        placement_transform::{PlacementTransformField as Field, TransformInputs,
-            property_button_visual, property_column, property_panel_layout},
+        placement_transform::{PlacementTransformField as Field,
+            property_button_visual, property_panel_layout},
         scene_context_menu::{SceneObjectKey, SceneObjectTarget},
     },
 };
@@ -21,16 +21,16 @@ use bevy::{
     ui::InteractionDisabled,
     world_serialization::WorldAsset,
 };
-use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, EditorButtonClick, NumericInputConfig,
-    NumericInputDisabled, NumericInputScrubConfig, NumericInputScrubMapping, NumericInputSetValue,
-    NumericInputValue, NumericValue, UiInteraction, normalize_numeric_value,
-};
+use feathrise_editor_ui::{EditorButtonClick, NumericInputScrubConfig, NumericInputScrubMapping, UiInteraction};
+#[cfg(feature = "validation")]
+use feathrise_editor_ui::{NumericInputConfig, NumericInputDisabled, NumericInputValue};
+#[cfg(any(test, feature = "validation"))]
+use feathrise_editor_ui::{NumericValue, normalize_numeric_value};
+#[cfg(test)]
+use crate::ui::placement_transform::TransformInputs;
 
-#[derive(Component, Clone, Copy, Default)]
-struct Panel;
 #[derive(Component, Clone, Copy)]
-enum Section { Transform, Scene, Geometry, Materials, Bake, Animation }
+enum Section { Header, Details, Scene, Geometry, Materials, Bake, Animation }
 pub(super) use crate::ui::placement_transform::SourceTransformField as Control;
 
 #[cfg(feature = "validation")]
@@ -40,6 +40,25 @@ pub(crate) fn source_position_field_for_validation(world: &mut World) -> Option<
     fields.iter(world).find_map(|(entity, field)| (field.0 == Field::TranslationX).then_some((entity, space)))
 }
 
+/// 以普通对象的实际属性分组为基准，预览、编辑只允许更换数值和写入权限。
+#[cfg(feature = "validation")]
+pub(crate) fn object_sections_for_validation(world: &mut World, in_scene: bool) -> Option<Vec<Entity>> {
+    let state = world.resource::<Inspector>();
+    let slots = state.geometry?.replaceable_slots > 0;
+    let mut groups = Vec::new();
+    for (id, section, node) in world.query::<(Entity, &Section, &Node)>().iter(world) {
+        let expected = match section {
+            Section::Scene => in_scene,
+            Section::Materials => slots,
+            _ => true,
+        };
+        if expected != (node.display != Display::None) { return None; }
+        if expected { groups.push(id); }
+    }
+    groups.sort_unstable();
+    Some(groups)
+}
+
 /// 两种入口只挂一组输入框。按已发布的姿势逐轴核对实际显示值和精度。
 #[cfg(feature = "validation")]
 pub(crate) fn file_axes_for_validation(world: &mut World, name: &str, local: Option<Transform>) -> Option<[f32; 9]> {
@@ -47,8 +66,10 @@ pub(crate) fn file_axes_for_validation(world: &mut World, name: &str, local: Opt
     let (shown_name, pose) = if let Some(joint) = &inspector.joint {
         (joint.target.name.as_str(), joint.local)
     } else {
-        let file = inspector.file.as_ref()?;
-        (file.name(), file.pose)
+        match &inspector.file {
+            Some(file) => (file.name(), file.pose),
+            None => (inspector.displayed.as_ref()?.name.as_str(), inspector.pose?),
+        }
     };
     if shown_name != name { return None; }
     let displayed = inspector.frame?.pose(local.unwrap_or(pose))?;
@@ -97,7 +118,9 @@ pub(super) enum SourcePublication {
 pub(crate) struct Inspector {
     pub(super) file: Option<FileNode>,
     pub(super) joint: Option<SceneJoint>,
-    visible: bool,
+    scene_pose: bool,
+    pub(in crate::ui) visible: bool,
+    pub(in crate::ui) axes: Option<NodeAxes>,
     displayed: Option<SceneObjectTarget>,
     requested: Option<SceneObjectTarget>,
     requested_publication: Option<SourcePublication>,
@@ -115,7 +138,34 @@ pub(crate) struct Inspector {
     read: Option<(SceneObjectTarget, SourcePublication, Task<Result<NodeRead, String>>)>,
 }
 
+/// 源节点只提供当前坐标系的值和写入资格，控件和输入同步由对象属性栏统一管理。
+pub(in crate::ui) struct NodeAxes {
+    position: Option<Vec3>,
+    displayed: Option<Transform>,
+    pub(in crate::ui) enabled: bool,
+    pub(in crate::ui) changed: bool,
+}
+
+impl NodeAxes {
+    pub(in crate::ui) fn value(&self, field: Field) -> Option<f32> {
+        match field.translation_axis() {
+            Some(axis) => self.position.map(|position| position[axis]),
+            None => self.displayed.map(|pose| value(pose, field)),
+        }
+    }
+}
+
 impl Inspector {
+    /// 场景引用使用动画发布的父链，复用普通对象的源文件、场景和世界坐标换算。
+    pub(super) fn display_frame(&self, frames: &Frames) -> Option<EditFrame> {
+        if self.joint.is_some() { return Some(EditFrame::joint()); }
+        if let Some(target) = self.requested.as_ref().filter(|target| is_mesh(target)) {
+            let parent = if self.scene_pose { self.file.as_ref()?.frame.from_parent } else { self.parent_in_glb };
+            return frames.get(self.space, target, parent);
+        }
+        self.file.as_ref().map(|file| file.frame)
+    }
+
     /// 切帧后等右栏绑定到同一文档、节点和姿势，再让验收点击实际的变换字段。
     #[cfg(feature = "validation")]
     pub(crate) fn animation_field(world: &mut World, field: Field) -> Option<Entity> {
@@ -176,7 +226,7 @@ impl Inspector {
         else {
             return None;
         };
-        (self.visible
+        (self.visible && !self.scene_pose
             && !object.hidden
             && !object.locked
             && object.current(editor, session)
@@ -204,7 +254,9 @@ pub(super) fn install(app: &mut App) {
     app.init_resource::<Inspector>()
         .add_systems(
             Update,
-            (refresh.in_set(AdoptNodeSnapshot).before(crate::ui::scene_inspector::sync_scene_inspector), preview)
+            (refresh.in_set(AdoptNodeSnapshot)
+                .before(crate::ui::scene_inspector::sync_scene_inspector)
+                .before(crate::ui::placement_transform::sync_placement_transform_panel), preview)
                 .chain()
                 .in_set(SceneEditorSystemSet::Presentation),
         );
@@ -260,6 +312,7 @@ fn preview(
     mut applied: Local<Option<AppliedPose>>,
 ) {
     let wanted = (|| {
+        if state.scene_pose { return None; }
         let object = state
             .displayed
             .as_ref()
@@ -341,38 +394,34 @@ fn source_pose_preview_applies_authored_changes_to_settled_height() {
     assert_eq!(preview_pose(restored, original, edited).translation, Vec3::new(4.0, 9.0, 2.0));
 }
 
-pub(in crate::ui) fn panel(material_slots: impl Scene) -> impl Scene {
-    let (position, rotation, scale) = TransformInputs::Source.axes();
+pub(in crate::ui) fn node_properties(material_slots: impl Scene) -> (impl Scene, impl Scene, impl Scene) {
     let spaces: Vec<_> = Space::ALL.into_iter()
         .map(|space| properties::property_button(space.label(), space)).collect();
-    bsn! { Panel ~{property_panel_layout()}
-        Children [
-            @actions::name_row()--
-            ~{Section::Transform} ~{property_column()} Children [
-            ~{Section::Animation} Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }
-                Children [@actions::animation_button()]--
-            @crate::ui::context_help::section_header("变换", "切换位置、旋转、缩放共用的参考坐标。源 GLB 以所属模型根为准，当前场景以所在场景为准，世界包含外层引用。修改后换算为直属父节点的局部变换并保存到源 GLB。")--
-            ~{Section::Scene} Text("坐标系 · 切换坐标系不改变写入范围") @feathrise_editor_ui::localization::label_scene("坐标系 · 切换坐标系不改变写入范围")
+    let header = bsn! { ~{Section::Header} ~{property_panel_layout()} Children [
+        @actions::name_row()--
+        ~{Section::Animation} Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }
+            Children [@actions::animation_button()]
+    ] };
+    let coordinates = bsn! { ~{Section::Scene} ~{property_panel_layout()} Children [
+            Text("坐标系 · 切换坐标系不改变写入范围") @feathrise_editor_ui::localization::label_scene("坐标系 · 切换坐标系不改变写入范围")
                 TextFont { font: bevy::text::FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(crate::ui::scene::FONT_PATH)),
                     font_size: px(feathrise_editor_ui::metrics::FONT_HINT) }
                 ~{TextColor(crate::ui::theme::TEXT_MUTED)}
                 Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }--
-            ~{Section::Scene} Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_wrap: FlexWrap::Wrap, column_gap: px(3), row_gap: px(3) }
-                Children [{spaces}]--
-            @position--
-            @rotation--
-            @scale--
+            Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_wrap: FlexWrap::Wrap, column_gap: px(3), row_gap: px(3) }
+                Children [{spaces}]
+    ] };
+    let details = bsn! { ~{Section::Details} ~{property_panel_layout()} Children [
             @properties::read_status()--
             ~{Section::Bake} @actions::apply_menu()--
             ~{Section::Geometry} @properties::geometry()--
             ~{Section::Materials} @material_slots--
             ~{Section::Scene} @properties::panel()
-            ]
-        ]
-    }
+    ] };
+    (header, coordinates, details)
 }
 
-fn node_scale_scrub(mut config: NumericInputScrubConfig, shown: f32) -> NumericInputScrubConfig {
+pub(in crate::ui) fn node_scale_scrub(mut config: NumericInputScrubConfig, shown: f32) -> NumericInputScrubConfig {
     // 保留常用正倍率的指数手感。超出普通范围时从实际值起拖，避免首帧跳变。
     config.maximum = config.maximum.max((2.0 * shown.abs()).min(f32::MAX));
     if shown > 0.0 {
@@ -474,30 +523,21 @@ fn refresh(
     editor: Res<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
     browser: Res<EditorGltfBrowserState>,
-    settings: Res<feathrise_editor_core::EditorSettings>,
-    active: Res<ActiveNumericInput>,
-    scrub: Res<ActiveNumericInputScrub>,
-    mut panel_nodes: Query<(&mut Node, Option<&Section>), Or<(With<Panel>, With<Section>)>>,
-    mut fields: Query<(
-        Entity,
-        &Control,
-        &NumericInputValue,
-        &NumericInputConfig,
-        &mut NumericInputScrubConfig,
-        Has<NumericInputDisabled>,
-    )>,
     frames: Frames,
+    mut panel_nodes: Query<(&mut Node, &Section)>,
     mut file: FileContext,
     mut buttons: Query<(Entity, &Space, &UiInteraction, Has<InteractionDisabled>, &mut BackgroundColor, &mut BorderColor, &mut EditorButtonClick)>,
     mut state: ResMut<Inspector>,
-    mut values: MessageWriter<NumericInputSetValue>,
     mut commands: Commands,
 ) {
+    let scene_pose = file.animates(&browser);
     let joint = file.scene_joint(&editor, &browser, &session);
     let file = file.snapshot(&editor);
-    let chosen = if file.is_some() || joint.is_some() { None } else { selected(&browser, &editor, &session) };
+    // 留住引用对象和静态属性快照。只有九轴的输入依据随动画帧改变。
+    let chosen = if joint.is_some() || file.is_some() && !scene_pose { None } else { selected(&browser, &editor, &session) };
     let publication = chosen.as_ref().and_then(|object| source_publication(object, &browser, &session));
-    let changed = state.requested != chosen || state.requested_publication != publication || state.joint != joint
+    let source_changed = state.requested != chosen || state.requested_publication != publication;
+    let changed = source_changed || state.joint != joint || state.scene_pose != scene_pose
         || match (&state.file, &file) {
             (Some(old), Some(new)) => !old.same_target(new),
             (None, None) => false,
@@ -509,8 +549,8 @@ fn refresh(
         (None, None) => false,
         _ => true,
     };
-    if file_changed {
-        state.file_geometry = file.as_ref().filter(|file| file.has_mesh).map(|file| {
+    if file_changed || source_changed {
+        state.file_geometry = file.as_ref().filter(|file| chosen.is_none() && file.has_mesh).map(|file| {
             let document = file.document.clone();
             let index = file.index;
             bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { document.mesh_geometry(index) })
@@ -519,14 +559,15 @@ fn refresh(
     state.file = file;
     state.joint = joint;
     state.selection_changed = changed;
-    if changed {
+    state.scene_pose = scene_pose;
+    if source_changed || chosen.is_none() && file_changed {
         state.requested = chosen.clone();
         state.requested_publication = publication;
         state.displayed = None;
         state.pose = None;
         state.content_hash = None;
         state.mesh_properties = None;
-        if state.file.is_none() || file_changed { state.geometry = None; }
+        state.geometry = None;
         state.read_error = None;
     }
     if let Some(result) = state.file_geometry.as_mut().and_then(check_ready) {
@@ -576,16 +617,16 @@ fn refresh(
     let show = chosen.is_some() || state.file.is_some() || state.joint.is_some();
     let show_mesh = chosen.as_ref().is_some_and(is_mesh);
     state.visible = show;
+    let has_axes = show_mesh || state.file.is_some() || state.joint.is_some();
     for (mut node, section) in &mut panel_nodes {
         let visible = match section {
-            None => show,
-            Some(Section::Transform) => show_mesh || state.file.is_some() || state.joint.is_some(),
-            Some(Section::Scene) => show_mesh,
-            Some(Section::Geometry) => show_mesh || state.file.as_ref().is_some_and(|node| node.has_mesh),
-            Some(Section::Materials) => state.geometry.is_some_and(|mesh| mesh.replaceable_slots > 0)
+            Section::Header => show,
+            Section::Details => has_axes,
+            Section::Scene => show_mesh,
+            Section::Geometry | Section::Bake => show_mesh || state.file.as_ref().is_some_and(|node| node.has_mesh),
+            Section::Materials => state.geometry.is_some_and(|mesh| mesh.replaceable_slots > 0)
                 && (state.file.is_some() || show_mesh && state.editable_target(&browser, &editor, &session).is_some()),
-            Some(Section::Bake) => show_mesh || state.file.as_ref().is_some_and(|node| node.has_mesh && node.animation.is_none()),
-            Some(Section::Animation) => show_mesh || state.joint.is_some() || state.file.as_ref().is_some_and(|node| node.can_animate && !node.editing),
+            Section::Animation => show_mesh || state.joint.is_some() || state.file.as_ref().is_some_and(|node| node.can_animate),
         };
         let display = if visible { Display::Flex } else { Display::None };
         if node.display != display {
@@ -602,10 +643,9 @@ fn refresh(
         background.set_if_neq(next_background);
         border.set_if_neq(next_border);
     }
-    let pose = state.joint.as_ref().map(|joint| joint.local).or_else(|| state.file.as_ref().map(|file| file.pose)).or(state.pose);
-    let frame = state.joint.as_ref().map(|_| EditFrame::joint()).or_else(|| state.file.as_ref().map(|file| file.frame))
-        .or_else(|| state.pose.and_then(|_| chosen.as_ref()
-        .filter(|object| is_mesh(object)).and_then(|object| frames.get(state.space, object, state.parent_in_glb))));
+    let pose = state.joint.as_ref().map(|joint| joint.local).or_else(|| state.file.as_ref().map(|file| file.pose))
+        .or(state.pose.filter(|_| !scene_pose));
+    let frame = state.display_frame(&frames);
     let reference_changed = changed || frame != state.frame;
     state.frame = frame;
     let position = frame.zip(pose).map(|(frame, pose)| frame.position(pose)).filter(|point| point.is_finite());
@@ -618,41 +658,5 @@ fn refresh(
     let enabled = !reference_changed && !session.source_glb_busy
         && (state.file.as_ref().is_some_and(FileNode::pose_enabled)
             || show_mesh && state.editable_target(&browser, &editor, &session).is_some());
-    for (entity, field, current, input, mut drag, disabled) in &mut fields {
-        let next = match field.0.translation_axis() {
-            Some(axis) => position.map(|position| position[axis]),
-            None => displayed.map(|pose| value(pose, field.0)),
-        };
-        // 让上一代拖动先走完共享捕获的取消/松手，再把同一数值框交给新节点。
-        let field_enabled = enabled && next.is_some() && (!disabled || scrub.entity != Some(entity));
-        if field_enabled == disabled {
-            if field_enabled {
-                commands.entity(entity).remove::<NumericInputDisabled>();
-            } else {
-                commands.entity(entity).insert(NumericInputDisabled);
-            }
-        }
-        if let Some(next) = next {
-            let next = normalize_numeric_value(NumericValue::F32(next), input.0);
-            let idle = active.entity != Some(entity) && scrub.entity != Some(entity);
-            if idle && field.0.scale_axis().is_some() {
-                let mut base = field.0.scrub_config(&settings, None, true);
-                base.sensitivity = drag.sensitivity;
-                drag.set_if_neq(node_scale_scrub(base, next.as_f32().unwrap()));
-            }
-            if reference_changed || idle && current.0 != next {
-                values.write(NumericInputSetValue {
-                    entity,
-                    value: next,
-                    cancel_edit: true,
-                });
-            }
-        } else if reference_changed {
-            values.write(NumericInputSetValue {
-                entity,
-                value: current.0,
-                cancel_edit: true,
-            });
-        }
-    }
+    state.axes = has_axes.then_some(NodeAxes { position, displayed, enabled, changed: reference_changed });
 }

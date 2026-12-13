@@ -112,11 +112,9 @@ fn inspector_reflow_keeps_numeric_entities_specs_values_and_active_buffer() {
     let world = app.world_mut();
     let fields = world.query_filtered::<(Entity, &NumericInputConfig, &NumericInputValue), With<NumericInputRoot>>()
         .iter(world).map(|(entity, config, value)| (entity, *config, *value)).collect::<Vec<_>>();
-    use crate::ui::placement_transform::SourceTransformField;
-    // 同一源节点区供场景引用和独立 GLB 共用。选中整件摆放时只保留一组隐藏的源节点输入。
-    let source_count = fields.iter().filter(|(id, ..)| world.get::<SourceTransformField>(*id).is_some()).count();
-    assert_eq!(source_count, 9);
-    assert_eq!(fields.len() - source_count, 27);
+    // 摆放与源节点轮换绑定同一套九轴，不保留另一组隐藏控件。
+    assert_eq!(fields.len(), 27);
+    assert_eq!(world.query::<&PlacementTransformField>().iter(world).filter(|field| field.is_axis()).count(), 9);
     let active = world
         .query::<(Entity, &PlacementTransformField)>()
         .iter(world)

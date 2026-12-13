@@ -1117,16 +1117,49 @@ fn commit_numeric(world: &mut World, entity: Option<Entity>, value: f32) -> bool
 }
 
 fn property_field(world: &mut World, field: PlacementTransformField) -> Option<(Entity, f32)> {
-    world.query_filtered::<(Entity, &PlacementTransformField, &NumericInputValue, &ComputedNode, &InheritedVisibility),
-        Without<NumericInputDisabled>>()
-        .iter(world).find_map(|(entity, candidate, value, node, v)| {
-            if *candidate != field || !visible(node, v) { return None; }
+    visible_field(world, field, true)
+}
+
+fn visible_field(world: &mut World, field: PlacementTransformField, editable: bool) -> Option<(Entity, f32)> {
+    world.query::<(Entity, &PlacementTransformField, &NumericInputValue, &ComputedNode, &InheritedVisibility, Has<NumericInputDisabled>)>()
+        .iter(world).find_map(|(entity, candidate, value, node, v, disabled)| {
+            if *candidate != field || editable == disabled || !visible(node, v) { return None; }
             value.0.as_f32().map(|value| (entity, value))
         })
 }
 
 fn property_display(world: &mut World, field: PlacementTransformField, expected: f32) -> bool {
     property_field(world, field).is_some_and(|(_, value)| (value - expected).abs() < 0.05)
+}
+
+/// 选中对象后核对右栏里实际可用的九轴。换文档只换数据，连输入框实体也必须复用。
+pub(crate) fn check_object_axes(world: &mut World, previous: &mut Option<[Entity; 9]>, editable: bool) -> Result<bool, String> {
+    use crate::ui::scene_source_glb::SourceNodeInspector;
+    use feathrise_editor_animation_model::resources::AnimationEditorState;
+    use PlacementTransformField::*;
+    use crate::ui::placement_transform::PlacementPropertiesSection as Section;
+    // 摆放仍显示普通对象分组。切换到源节点后不能带入上一个摆放的属性。
+    let source = world.resource::<SourceNodeInspector>().visible;
+    for (section, node) in world.query::<(&Section, &Node)>().iter(world) {
+        let shown = node.display != Display::None;
+        if source && shown != matches!(section, Section::Transform)
+            || !source && !shown && matches!(section, Section::Height | Section::Geometry | Section::Apply
+                | Section::DisplayLod | Section::CollisionLod)
+        { return Ok(false); }
+    }
+    let mut axes = [Entity::PLACEHOLDER; 9];
+    for (axis, field) in axes.iter_mut().zip([
+        TranslationX, TranslationY, TranslationZ, RotationX, RotationY, RotationZ, ScaleX, ScaleY, ScaleZ,
+    ]) {
+        let Some((entity, value)) = visible_field(world, field, editable) else { return Ok(false); };
+        if !value.is_finite() || !crate::standalone::validation_fixture::ui_visible(world, entity) { return Ok(false); }
+        *axis = entity;
+    }
+    // GLB 选区先于姿势发布，不能用上一个节点的九轴通过本次检查。
+    if world.resource::<AnimationEditorState>().editing_animation()
+        && SourceNodeInspector::animation_field(world, TranslationX) != Some(axes[0]) { return Ok(false); }
+    if *previous.get_or_insert(axes) != axes { return Err("切换动画文档时替换了右栏的对象变换输入框".into()); }
+    Ok(true)
 }
 
 fn visible(node: &ComputedNode, visibility: &InheritedVisibility) -> bool {

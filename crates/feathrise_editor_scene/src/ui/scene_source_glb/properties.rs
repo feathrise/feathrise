@@ -710,15 +710,6 @@ fn input(
     mut requests: MessageWriter<SourceGlbRequest>,
     mut file: FileContext,
 ) {
-    if let Some(model) = state.file.as_ref() {
-        *pending = None;
-        let mut pose = model.pose;
-        apply_fields(&mut commits, &pose_fields, &fields, state.frame, &mut pose, None, &mut editor.status);
-        if pose != model.pose && !session.source_glb_busy {
-            file.submit(model, &mut editor, &session, FileEdit::Transform(pose));
-        }
-        return;
-    }
     if !guard.blocked()
         && let Some((space, _)) = spaces.iter().find(|(space, click)| click.is_clicked() && **space != state.space)
     {
@@ -726,6 +717,15 @@ fn input(
         state.space = *space;
         *pending = None;
         commits.clear();
+        return;
+    }
+    if let Some(model) = state.file.as_ref() {
+        *pending = None;
+        let mut pose = model.pose;
+        apply_fields(&mut commits, &pose_fields, &fields, state.frame, &mut pose, None, &mut editor.status);
+        if pose != model.pose && !session.source_glb_busy && state.display_frame(&frames) == state.frame {
+            file.submit(model, &mut editor, &session, FileEdit::Transform(pose));
+        }
         return;
     }
     let clicked = (!guard.blocked())

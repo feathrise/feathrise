@@ -35,7 +35,7 @@ impl Space {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct EditFrame {
     pub(super) space: Space,
-    from_parent: Mat4,
+    pub(super) from_parent: Mat4,
     to_parent: Mat4,
     instance: Option<(Entity, Option<InstanceId>)>,
 }

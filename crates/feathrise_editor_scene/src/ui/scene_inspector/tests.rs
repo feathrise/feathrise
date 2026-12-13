@@ -601,7 +601,7 @@ fn inspector_builtin_cuboid_exposes_shape_fields_and_hides_glb_terrain_actions()
 }
 
 #[test]
-fn builtin_mesh_properties_keep_six_continuous_capability_groups_and_reuse_the_existing_inputs() {
+fn builtin_mesh_properties_keep_continuous_capability_groups_and_reuse_the_existing_inputs() {
     let (mut app, _) = page(1);
     {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
@@ -617,13 +617,14 @@ fn builtin_mesh_properties_keep_six_continuous_capability_groups_and_reuse_the_e
         .filter_map(|entity| world.get::<PlacementPropertiesSection>(entity).map(|section| (entity, *section)))
         .collect::<Vec<_>>();
     assert_eq!(groups.iter().map(|(_, section)| *section).collect::<Vec<_>>(), [
-        PlacementPropertiesSection::Transform, PlacementPropertiesSection::Geometry,
-        PlacementPropertiesSection::Material, PlacementPropertiesSection::Collision,
+        PlacementPropertiesSection::Transform, PlacementPropertiesSection::Height, PlacementPropertiesSection::Geometry,
+        PlacementPropertiesSection::Material, PlacementPropertiesSection::Collision, PlacementPropertiesSection::Controller,
         PlacementPropertiesSection::DisplayLod, PlacementPropertiesSection::CollisionLod,
     ]);
-    for &(entity, _) in &groups {
-        assert_eq!(world.get::<Node>(entity).unwrap().display, Display::Flex);
-        assert!(world.get::<ComputedNode>(entity).unwrap().size().y > 0.0);
+    for &(entity, section) in &groups {
+        let visible = section != PlacementPropertiesSection::Controller;
+        assert_eq!(world.get::<Node>(entity).unwrap().display == Display::Flex, visible);
+        assert_eq!(world.get::<ComputedNode>(entity).unwrap().size().y > 0.0, visible);
     }
     let fields = world.query::<(Entity, &PlacementTransformField)>().iter(world)
         .map(|(entity, field)| (entity, *field)).collect::<Vec<_>>();

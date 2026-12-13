@@ -67,6 +67,13 @@ pub(super) fn apply_menu() -> impl Scene {
 }
 
 #[cfg(feature = "validation")]
+pub(crate) fn edit_animation_button_for_validation(world: &mut World) -> Option<Entity> {
+    world.query_filtered::<(Entity, &Action), Without<InteractionDisabled>>().iter(world)
+        .find_map(|(id, action)| (matches!(action, Action::Animation)
+            && crate::standalone::validation_fixture::ui_visible(world, id)).then_some(id))
+}
+
+#[cfg(feature = "validation")]
 pub(crate) fn source_name_input_for_validation(world: &mut World) -> Option<Entity> {
     world
         .query_filtered::<Entity, (With<NameInput>, Without<InteractionDisabled>)>()
@@ -229,7 +236,8 @@ fn sync(
         !session.source_glb_busy && joint.target.allows(SceneMenuAction::EditSourceGlbAnimation)
     } else {
         !session.source_glb_busy && (model.is_some_and(|model| model.enabled && model.can_animate && !model.editing)
-            || identity.is_some_and(|(target, _)| is_mesh(target) && target.allows(SceneMenuAction::EditSourceGlbAnimation)))
+            || inspector.editable_target(&browser, &editor, &session).is_some_and(|target|
+                is_mesh(target) && target.allows(SceneMenuAction::EditSourceGlbAnimation)))
     };
     if changed {
         for mut click in &mut slots { click.invalidate(); }

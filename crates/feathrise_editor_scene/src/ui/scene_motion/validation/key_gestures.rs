@@ -13,6 +13,7 @@ enum Step {
 #[derive(Debug, Default)]
 pub(super) struct Check {
     step: Step,
+    destination: DVec2,
     original: Option<Arc<SceneMotionTrack>>,
     undo_len: usize,
     redo_len: usize,
@@ -102,9 +103,14 @@ impl Check {
             }
             StretchBox => {
                 let Some((_, point)) = lane_point(world, Channel::Rotation, 0.75) else { return Ok(false); };
+                self.destination = point;
                 cursor(world, point); self.step = ReleaseBox;
             }
-            ReleaseBox => { mouse(world, window, ButtonState::Released); self.step = CheckBox; }
+            ReleaseBox | ReleaseKey => {
+                if !cursor_arrived(world, window, self.destination) { return Ok(false); }
+                mouse(world, window, ButtonState::Released);
+                self.step = if self.step == ReleaseBox { CheckBox } else { CheckEdit };
+            }
             CheckBox => {
                 if !selected(world, 0.5) {
                     return Err(format!("窗口框选结束后两条轨道未同时选中第 15 帧，选区 {:?}", world.resource::<Workbench>().keys.get(PLATFORM)));
@@ -120,9 +126,9 @@ impl Check {
             PressKey => { mouse(world, window, ButtonState::Pressed); self.step = DragKey; }
             DragKey => {
                 let Some((_, point)) = lane_point(world, Channel::Position, 1.0) else { return Ok(false); };
+                self.destination = point;
                 cursor(world, point); self.step = ReleaseKey;
             }
-            ReleaseKey => { mouse(world, window, ButtonState::Released); self.step = CheckEdit; }
             CheckEdit => {
                 let Some(track) = current(world) else { return Ok(false); };
                 if world.resource::<EditorAuthoringSession>().undo.len() == self.undo_len { return Ok(false); }

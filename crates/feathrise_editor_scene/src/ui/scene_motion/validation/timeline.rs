@@ -192,6 +192,15 @@ fn window(world: &mut World) -> Result<Entity, String> {
     world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|error| error.to_string())
 }
 
+/// 窗口后端可能在拖动后补报起点。保持捕获，等窗口确认目标像素后才松手。
+fn cursor_arrived(world: &mut World, window: Entity, destination: DVec2) -> bool {
+    if world.get::<Window>(window).and_then(Window::physical_cursor_position) == Some(destination.round().as_vec2()) {
+        return true;
+    }
+    crate::ui::file_manager_validation::move_cursor(world, window, destination);
+    false
+}
+
 fn mouse(world: &mut World, window: Entity, state: ButtonState) {
     crate::standalone::validation_fixture::window_event(world, MouseButtonInput {
         window, button: MouseButton::Left, state,
@@ -320,11 +329,7 @@ impl Check {
                 if !dock.dragging() {
                     return Err(format!("分隔条移动后、松开前捕获丢失：{}", self.resize_observed.as_deref().unwrap_or_default()));
                 }
-                // 后端可能在按下后回报一次起点。在分隔条仍被捕获时保持目标位置，等真实布局响应。
-                if window_state.and_then(Window::physical_cursor_position) != Some(self.destination.round().as_vec2()) {
-                    crate::ui::file_manager_validation::move_cursor(world, window, self.destination);
-                    return Ok(None);
-                }
+                if !cursor_arrived(world, window, self.destination) { return Ok(None); }
                 let Some(layout) = layout else { return Ok(None); };
                 let base = if matches!(self.step, ReleaseShrink) { self.before } else { self.small }.ok_or("缺少拖动前布局")?;
                 let delta = layout.dock - base.dock;

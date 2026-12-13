@@ -113,9 +113,12 @@ impl PlacementTransformField {
             || crate::authoring::placement_pose::placement_supports_full_rotation() }
     }
 
-    pub(super) const fn is_animation_pose(self) -> bool {
+    pub(crate) const fn is_axis(self) -> bool {
         self.translation_axis().is_some() || self.animation_rotation_axis().is_some() || self.scale_axis().is_some()
-            || self.material_color_axis().is_some() || matches!(self, Self::CuboidRoughness)
+    }
+
+    pub(super) const fn is_animation_pose(self) -> bool {
+        self.is_axis() || self.material_color_axis().is_some() || matches!(self, Self::CuboidRoughness)
     }
 
     pub(super) const fn material_color_axis(self) -> Option<usize> {
@@ -443,11 +446,11 @@ pub(crate) enum TransformInputs {
 }
 
 #[derive(Component, Clone, Copy)]
-pub(super) struct SourceTransformField(pub(super) PlacementTransformField);
+pub(crate) struct SourceTransformField(pub(super) PlacementTransformField);
 
 /// 右栏BSN固定槽位，Presentation只在Added帧生成一次公共数值框。
 #[derive(Component, Clone, Copy, Debug, Default)]
-pub(crate) struct PlacementTransformInputSlot(pub(crate) PlacementTransformField, pub(crate) TransformInputs);
+pub(crate) struct PlacementTransformInputSlot(pub(crate) PlacementTransformField);
 
 /// 面板根marker；无完整实例选择时整个区域退出布局。
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -458,11 +461,14 @@ pub(crate) struct SceneEditorPlacementTransformPanel;
 pub(crate) enum PlacementPropertiesSection {
     #[default]
     Transform,
+    Apply,
+    Height,
     Geometry,
     Material,
     Light,
     WindZone,
     Collision,
+    Controller,
     DisplayLod,
     CollisionLod,
 }
@@ -478,15 +484,17 @@ pub(crate) struct SceneEditorAnimationRotationRow;
 impl PlacementPropertiesSection {
     pub(super) fn supported_by(self, record: &ScenePlacementRecord) -> bool {
         if crate::authoring::local_lights::parameters(&record.asset_target).is_some() {
-            return matches!(self, Self::Light | Self::Transform);
+            return matches!(self, Self::Light | Self::Transform | Self::Apply | Self::Height);
         }
         if crate::authoring::wind_zones::parameters(&record.asset_target).is_some() {
-            return matches!(self, Self::WindZone | Self::Transform);
+            return matches!(self, Self::WindZone | Self::Transform | Self::Apply | Self::Height);
         }
         match self {
             Self::Light | Self::WindZone => false,
-            Self::Transform | Self::Geometry => true,
+            Self::Transform | Self::Apply | Self::Height | Self::Geometry => true,
             Self::Material => record.asset_target.is_builtin(),
+            Self::Controller => record.asset_target.is_scene0() && record.terrain_patch.is_none()
+                && record.building_preset_id.is_none() && !record.asset_path.is_empty(),
             Self::Collision => cuboid::collision_state(record).is_some(),
             Self::DisplayLod | Self::CollisionLod => record.terrain_patch.is_none(),
         } // 材质配方只用于内置网格，碰撞按摆放资产能力开放。

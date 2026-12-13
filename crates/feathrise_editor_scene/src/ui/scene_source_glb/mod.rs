@@ -42,11 +42,11 @@ pub(crate) use projection::{begin_model_hierarchy_watch, end_model_hierarchy_wat
 #[cfg(test)]
 pub(crate) use projection::install_hierarchy_watch_for_tests;
 pub(crate) use pose::Inspector as SourceNodeInspector;
-pub(super) use pose::{AdoptNodeSnapshot, panel, selected_record};
+pub(super) use pose::{AdoptNodeSnapshot, node_properties, node_scale_scrub, selected_record};
 #[cfg(feature = "validation")]
-pub(crate) use pose::{file_axes_for_validation, source_position_field_for_validation};
+pub(crate) use pose::{file_axes_for_validation, object_sections_for_validation, source_position_field_for_validation};
 #[cfg(feature = "validation")]
-pub(crate) use actions::source_name_input_for_validation;
+pub(crate) use actions::{edit_animation_button_for_validation, source_name_input_for_validation};
 
 #[derive(Message, Clone)]
 pub(crate) enum SourceGlbRequest {

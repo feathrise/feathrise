@@ -66,7 +66,7 @@ pub(crate) fn selected_controller_placement(world: &World) -> Option<&str> {
 }
 
 pub(crate) fn edit(
-    mut panels: Query<&mut Node, With<Panel>>,
+    panels: Query<&Node, With<Panel>>,
     mut fields: Query<(Entity, &mut EditableText), With<PathInput>>,
     buttons: Query<(&Control, &EditorButtonClick), Changed<EditorButtonClick>>,
     mut focus: ResMut<InputFocus>,
@@ -79,19 +79,11 @@ pub(crate) fn edit(
     mut diagnostic_text: Query<&mut Text, With<DiagnosticText>>,
     mut current: Local<PanelState>,
 ) {
-    let Ok(mut panel) = panels.single_mut() else { return };
+    let Ok(panel) = panels.single() else { return };
     let Ok((field, mut text)) = fields.single_mut() else { return };
-    let target = selected_target(&browser, &session).filter(|target| {
-        editor.open && !editor.new_scene_dialog_open && session.draft.as_ref().is_some_and(|draft| {
-            let item = &draft.placements.placements[target.record_index];
-            item.asset_target.is_scene0()
-                && item.terrain_patch.is_none()
-                && item.building_preset_id.is_none()
-                && !item.asset_path.is_empty()
-        })
-    });
-    let display = if target.is_some() { Display::Flex } else { Display::None };
-    if panel.display != display { panel.display = display; }
+    // 绑定只在普通摆放属性中出现。切换文档或进入帧属性后，不能沿用后台场景保留的选区。
+    let target = selected_target(&browser, &session)
+        .filter(|_| editor.open && !editor.new_scene_dialog_open && panel.display != Display::None);
     if let Ok(mut text) = diagnostic_text.single_mut() {
         let summary = diagnostic.as_deref().and_then(|state| state.0.as_ref())
             .filter(|value| target.as_ref().is_some_and(|t| t.placement_id == value.placement_id))

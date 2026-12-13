@@ -81,17 +81,13 @@ pub(crate) fn present_scene_properties(
     with_modifiers: bool,
 ) {
     let draft = main_glb_draft(editor, session);
-    let (relative, file, item, properties, scene_fields) = if let Some(file) = &state.picked_file {
+    let (relative, file, item, properties) = if let Some(file) = &state.picked_file {
         let relative = match &file.instance {
             Some(id) => state.placement_asset_paths.get(id).cloned(),
             None => draft.map(EditorSceneDraft::placements_path),
         };
         let Some(relative) = relative else { return; };
-        // 网格的数据行和骨骼可以指向同一个源节点；只有节点本身挂载源坐标与改名控件。
-        let scene_fields = state.transform_placement_id().is_some()
-            || crate::ui::scene_source_glb::selected_record(state, editor, session)
-                .is_some_and(|(_, record)| record.asset_path == relative);
-        (relative, &file.file, file.content_item(), file.properties(state), scene_fields)
+        (relative, &file.file, file.content_item(), file.properties(state))
     } else if let Some((scene, selected)) = &state.selected_main_row
         && let Some(draft) = draft.filter(|draft| &draft.scene_id == scene) && let Some(main) = draft.motion.main_file()
     {
@@ -103,7 +99,7 @@ pub(crate) fn present_scene_properties(
             }
             MainSceneSelection::AuthorCategory(_) => return,
         };
-        (draft.placements_path(), &main.file, item, properties, false)
+        (draft.placements_path(), &main.file, item, properties)
     } else { return; };
     let animating = input.animating_instance(state.selected_placement_id.as_deref(), &relative)
         && item.is_some_and(|item| item.kind == feathrise_editor_animation_model::data::ContentKind::Node);
@@ -111,7 +107,21 @@ pub(crate) fn present_scene_properties(
     if animating { input.inspect_tree_row(file.path.clone(), item, properties, with_modifiers); }
     else { input.inspect_content(file.path.clone(), item, properties, with_modifiers); }
     if let Some(sidebar) = sidebar {
-        if scene_fields && !animating { sidebar.reveal_scene_properties(); } else { sidebar.reveal_asset_properties(); }
+        state.reveal_item_properties(editor, session, sidebar);
+    }
+}
+
+impl EditorGltfBrowserState {
+    /// 树、视口和时间轴按同一份选区决定属性页。播放片段不改变对象的属性归属。
+    pub(in crate::ui) fn reveal_item_properties(&self, editor: &SceneEditorState, session: &EditorAuthoringSession,
+        sidebar: &mut crate::ui::sidebars::SceneEditorSidebarState) {
+        if self.picked_file.is_some() && (self.transform_placement_id().is_some()
+            || crate::ui::scene_source_glb::selected_record(self, editor, session)
+                .is_some_and(|(_, record)| editor.selected_asset.as_ref() == Some(&record.asset_path))) {
+            sidebar.reveal_scene_properties();
+        } else {
+            sidebar.reveal_asset_properties();
+        }
     }
 }
 

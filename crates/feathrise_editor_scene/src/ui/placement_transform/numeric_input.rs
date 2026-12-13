@@ -30,6 +30,8 @@ type PlacementRoots<'w, 's> = Query<'w, 's, (Entity, &'static ScenePlacementInst
 #[derive(SystemParam)]
 pub(crate) struct PlacementTransformRuntime<'w, 's> {
     files: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
+    // 灵敏度属于数值框，切到源节点后仍沿用同一套拖动设置。
+    fields: Query<'w, 's, &'static PlacementTransformField>,
     asset_server: Res<'w, AssetServer>, // 缺根时补作者Scene0预览。
     clipmap_surface: Option<Res<'w, DynamicClipmapGroundSurface>>, // 跟随型Clipmap资产读取正式三角面。
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
@@ -449,7 +451,7 @@ pub(crate) fn handle_placement_transform_numeric_input(
     mut sensitivity_changed: MessageReader<NumericInputScrubSensitivityChanged>, // 右拖途中状态回显。
     mut sensitivity_committed: MessageReader<NumericInputScrubSensitivityCommitted>, // 右拖松手持久化。
     active: Res<ActiveNumericInput>, // 左键单击字符焦点用于冻结稳定目标。
-    inputs: Query<(Entity, &PlacementTransformField)>, // 七个业务根实体到字段映射。
+    inputs: Query<(Entity, &PlacementTransformField), Without<super::SourceTransformField>>, // 源节点由自身事务接收同一输入根的提交。
     mut runtime: PlacementTransformRuntime, // Scene预览、Clipmap地面与场景动画输入共享参数组。
     browser: Res<EditorGltfBrowserState>, // 当前完整实例选择。
     root_index: Res<PlacementInstanceIndex>, // 连续Changed按稳定ID定向根。
@@ -494,7 +496,7 @@ pub(crate) fn handle_placement_transform_numeric_input(
     if state.scrub.as_ref().is_some_and(|capture| {
         let pose_active = animation.as_deref().is_some_and(|workbench|
             workbench.owns(&capture.target.scene_id, &capture.target.placement_id));
-        object_writes_blocked || !input_context_valid(&editor, &session)
+        inputs.get(capture.entity).is_err() || object_writes_blocked || !input_context_valid(&editor, &session)
             || pose_active && (capture.field.is_animation_pose() || !capture.field.available_in_mode(true))
     }) {
         let transaction = state.scrub.take().expect("上方已确认资产变换拖动存在");
@@ -529,15 +531,11 @@ pub(crate) fn handle_placement_transform_numeric_input(
     }
 
     for event in sensitivity_changed.read() {
-        let Ok((_, field)) = inputs.get(event.entity) else {
-            continue; // 其他数字框由各自业务域消费。
-        };
+        let Ok(field) = runtime.fields.get(event.entity) else { continue; };
         editor.status = format!("正在调整{}拖动灵敏度：×{:.3}", field.label(), event.value);
     }
     for event in sensitivity_committed.read() {
-        let Ok((_, field)) = inputs.get(event.entity) else {
-            continue; // 只处理七个资产变换根。
-        };
+        let Ok(field) = runtime.fields.get(event.entity) else { continue; };
         let sensitivity = if event.after.is_finite() {
             event.after.clamp(0.01, 100.0) // 与公共ScrubConfig标准范围一致。
         } else {

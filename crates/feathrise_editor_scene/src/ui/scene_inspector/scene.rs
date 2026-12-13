@@ -116,12 +116,9 @@ pub(in crate::ui) fn scene_inspector_properties(material_slots: impl Scene) -> i
             Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0,
                 flex_direction: FlexDirection::Column, row_gap: px(4) }
             Children [
-                @crate::ui::scene_source_glb::panel(material_slots)--
+                @crate::ui::placement_transform::placement_transform_panel(material_slots)--
                 ~{InspectorSection::SceneOnly} ~{crate::ui::placement_transform::property_column()}
-                Children [
-                    @crate::ui::placement_transform::placement_transform_panel()--
-                    @crate::ui::placement_water::placement_water_properties_panel()
-                ]
+                    Children [@crate::ui::placement_water::placement_water_properties_panel()]
             ]
         ]
     }
