@@ -163,7 +163,7 @@ pub(super) fn input(
         if click.is_clicked() && button.binding == state.revision {
             // 动作管理的目标已按时间轴文档复验，只有来自文件属性的命令跟随右栏选择。
             let from_timeline = match button.action {
-                AnimationAction::ToggleEditing => media.active(host.tab) && state.timeline_shown(),
+                AnimationAction::ToggleEditing => media.animation_target(host.tab).is_some() && state.timeline_shown(),
                 AnimationAction::CreateClip => !state.in_place_rig_preview()
                     && management.as_ref().is_some_and(|menu| menu.open()),
                 _ => false,
@@ -328,8 +328,8 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
     }
     if matches!(
         action,
-        Save | Undo | Redo | InsertKey | DeleteKey | CycleInterpolation | InsertPose | PasteKeys
-            | SelectPose | MovePose | RotatePose | ScalePose | ToggleAutoKey | ResetPose
+        Undo | Redo | InsertKey | DeleteKey | CycleInterpolation | InsertPose | PasteKeys
+            | SelectPose | MovePose | RotatePose | ScalePose | TransformPose | ToggleAutoKey | ResetPose
             | PreviousMorphTarget | NextMorphTarget
     ) && !state.editable()
     {
@@ -343,7 +343,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
         }
         if matches!(
             action,
-            Save | Reload
+            Reload
                 | Redo
                 | CreateClip
                 | InsertKey
@@ -359,7 +359,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
         }
     }
     if state.active_document().is_none_or(|document| document.clips.is_empty())
-        && !matches!(action, CreateClip | ToggleEditing | CloseTimeline | Save | Undo | Redo | Reload | UnbindModel)
+        && !matches!(action, CreateClip | ToggleEditing | CloseTimeline | Undo | Redo | Reload | UnbindModel)
     {
         return;
     }
@@ -419,7 +419,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             }
             state.changed();
         }
-        SelectPose | MovePose | RotatePose | ScalePose => {
+        SelectPose | MovePose | RotatePose | ScalePose | TransformPose => {
             let tool = action.pose_tool().unwrap();
             state.pose_tool = tool;
             // 切换工具仅定位对应通道；手柄松开后由原姿势事务提交历史。
@@ -491,11 +491,6 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             state.return_to_animation_preview();
             state.playing = false;
             state.changed();
-        }
-        Save => {
-            if state.current().is_some_and(Session::dirty) {
-                state.pending = Some(PendingAction::Save);
-            }
         }
         Reload => {
             if state.current().is_some_and(|s| !s.dirty()) {

@@ -42,6 +42,8 @@ pub(crate) fn sync_selected_placement_viewport(
     mut selection: ResMut<SelectedPlacementViewportState>,
     viewport: Option<ResMut<SceneEditorViewportState>>,
     meshes: SelectionMeshes,
+    animation: crate::ui::asset_preview::animation::AnimatedPlacement,
+    surfaces: feathrise_editor_animation_model::surface::SurfaceIdentity,
     lod_inspection: Option<Res<MeshLodInspection>>,
     locale: Option<Res<EditorLocale>>,
 ) {
@@ -58,14 +60,34 @@ pub(crate) fn sync_selected_placement_viewport(
         return;
     };
 
+    let locale = locale.as_deref().copied().unwrap_or_default();
+    let label = |zh, en| localized(locale, zh, en);
+    // 选中的是单个关节，由共用骨架和手柄指示。不能给角色整件描边或检查已隐藏的原模型。
+    if info.identity.whole_instance && !selection.explicit_focus_pending()
+        && let Some(joint) = animation.selected_joint(&info.identity.scene_id, &info.identity.placement_id)
+    {
+        selection.outline_sources.clear();
+        selection.frame = None;
+        selection.feedback = Some(format!("{} · {joint}", label("已选骨骼", "Joint selected")));
+        return;
+    }
+
     // 取景回执与实际高亮共享同一次可见表面检查。LOD 检查时只画范围，避免叠在三角线上。
     let state = &mut *selection;
     state.outline_sources.clear();
     let result = if state.resolved_identity.as_ref() == Some(&info.identity)
         && state.resolution == PlacementMeshResolution::Ready && !state.source_entities.is_empty()
     {
+        // 原图元仍是作者事务的身份。只有高亮和取景按节点、图元号换用当前帧的可见表面。
+        let bank = state.root_entity.and_then(|root| animation.displayed_bank(root));
+        let visible = state.source_entities.iter().map(|&entity| {
+            bank.and_then(|bank| {
+                let source = surfaces.resolve(entity)?;
+                bank.primitives.get(&(source.node_index, source.index)).copied()
+            }).unwrap_or(entity)
+        });
         meshes.project(
-            state.source_entities.iter().copied(),
+            visible,
             (!info.identity.whole_instance).then_some(info.identity.mesh_name.as_str()),
             lod_inspection.is_some_and(|inspection| inspection.request.is_some()),
             &mut state.outline_sources,
@@ -74,8 +96,6 @@ pub(crate) fn sync_selected_placement_viewport(
     let frame = result.ok().flatten();
     state.frame = frame;
 
-    let locale = locale.as_deref().copied().unwrap_or_default();
-    let label = |zh, en| localized(locale, zh, en);
     let status = if !info.valid {
         label("引用无效，无法高亮", "Invalid reference, cannot highlight")
     } else if info.orphaned {
@@ -206,9 +226,10 @@ mod tests {
             alpha_mode: AlphaMode::Blend,
             ..default()
         });
+        let scene = draft.scene_id.clone();
         let parent = app.world_mut().spawn(Transform::default()).id();
         let source = app.world_mut().spawn((
-            Mesh3d(mesh),
+            Mesh3d(mesh.clone()),
             MeshMaterial3d(material.clone()),
             ChildOf(parent),
             InheritedVisibility::VISIBLE,
@@ -240,5 +261,39 @@ mod tests {
             frame.preview.items.as_slice(),
             [AuthorTool::Selection(border)] if border.color == color.to_f32_array() && border.half_axes[2] == [0.0; 3]
         ), "无法描边的平面只画实际范围，不能挤出两层选中框");
+
+        // 动画切换可见表面时，取景使用实际移动后的姿态，写入身份仍是原图元。
+        use feathrise_editor_animation_model::{
+            media::{AssetPreviewState, AssetPreviewWorkspace, SceneAnimationTarget},
+            preview::PreviewRuntime, resources::{AnimationEditorState, BindingState},
+            types::{BindingIdentity, EmbeddedNodeIndex, EmbeddedPrimitive},
+        };
+        app.world_mut().entity_mut(parent).insert(EmbeddedNodeIndex(2));
+        app.world_mut().entity_mut(source).insert((InheritedVisibility::HIDDEN,
+            EmbeddedPrimitive { index: 1, material: None, inverted: false }));
+        let moved = app.world_mut().spawn((Mesh3d(mesh), MeshMaterial3d(material),
+            GlobalTransform::from_translation(Vec3::X * 4.), InheritedVisibility::VISIBLE,
+            Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5)))).id();
+        app.world_mut().resource_mut::<SelectedPlacementViewportState>().root_entity = Some(parent);
+        let animation = AnimationEditorState::default();
+        let mut binding = BindingState { active: true, identity: Some(BindingIdentity {
+            source: "actor.glb".into(), revision: animation.source_revision(), request: 0, model: "actor.glb".into(),
+            retarget: false, target: None, embedded_generation: Some(1),
+        }), ..default() };
+        binding.banks[1].primitives.insert((2, 1), moved);
+        app.insert_resource(animation).insert_resource(binding)
+            .insert_resource(PreviewRuntime { front: 1, ..default() })
+            .insert_resource(AssetPreviewState { selected_tab: Some(3), ..default() })
+            .insert_resource(AssetPreviewWorkspace { scene_animation: Some(SceneAnimationTarget {
+                id: 3, scene, path: "actor.glb".into(), asset_root: default(), instance: "角色".into(),
+                index: 0, root: parent, world: Mat4::IDENTITY, layer: 0,
+            }), ..default() });
+        app.update();
+        let selection = app.world().resource::<SelectedPlacementViewportState>();
+        assert_eq!(selection.source_entities, [source]);
+        assert_eq!(selection.frame.unwrap().center, Vec3::X * 4.);
+        app.world_mut().resource_mut::<AssetPreviewState>().selected_tab = Some(4);
+        app.update();
+        assert!(app.world().resource::<SelectedPlacementViewportState>().frame.is_none());
     }
 }

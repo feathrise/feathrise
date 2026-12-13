@@ -140,6 +140,7 @@ impl MeshEditState {
     pub(crate) fn input_ready(&self) -> bool {
         self.active() && self.world_mesh.is_some() && !self.moving()
     }
+    #[cfg(feature = "validation")]
     pub(crate) fn native_node(&self) -> Option<Entity> {
         match self.target.as_ref()? { EditTarget::Native(target) => Some(target.entity), _ => None }
     }
@@ -258,6 +259,7 @@ impl MeshEditState {
     pub(crate) fn boxing(&self) -> bool {
         self.box_selection.is_some()
     }
+    #[cfg(any(test, feature = "validation"))]
     pub(crate) fn releasing_mouse(&self) -> bool {
         self.release_capture
     }

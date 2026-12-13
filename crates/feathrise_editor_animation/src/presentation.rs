@@ -39,6 +39,7 @@ fn button_label(
         AnimationAction::NextBone => "下骨骼".into(),
         AnimationAction::SelectPose => "选择".into(),
         AnimationAction::ScalePose => "缩放 S".into(),
+        AnimationAction::TransformPose => "变换".into(),
         AnimationAction::MovePose => "移动 G".into(),
         AnimationAction::RotatePose => "旋转 R".into(),
         AnimationAction::InsertPose if view.pose_bones > 1 => locale.format("animation.pose.insert", &[("count", view.pose_bones.to_string())]),
@@ -50,7 +51,6 @@ fn button_label(
         AnimationAction::UnbindModel => "仅骨架".into(),
         AnimationAction::PreviousClip => "前动作".into(),
         AnimationAction::NextClip => "后动作".into(),
-        AnimationAction::Save => if view.dirty { "保存 *" } else { "保存" }.into(),
         AnimationAction::Reload => locale.editor_label("重载动作").into(),
         AnimationAction::Undo => "撤销".into(),
         AnimationAction::Redo => "重做".into(),
@@ -88,8 +88,6 @@ fn enabled(
         },
         // 临时姿势未处理时仍允许点击，让原状态栏说明需要先插入或还原。
         AnimationAction::CloseTimeline => true,
-        // 撤销唯一的新动画之后，保存和历史仍属于当前源。
-        AnimationAction::Save => author && view.dirty && !view.pose_dirty,
         AnimationAction::Reload => direct_source && author && !view.dirty,
         _ if !view.visible || view.clip_count == 0 => false,
         AnimationAction::PreviousClip | AnimationAction::NextClip => direct_source && !view.pose_dirty
@@ -104,6 +102,7 @@ fn enabled(
         | AnimationAction::InsertPose
         | AnimationAction::SelectPose
         | AnimationAction::ScalePose
+        | AnimationAction::TransformPose
         | AnimationAction::MovePose
         | AnimationAction::RotatePose => author,
         AnimationAction::ToggleAutoKey => writing_ui,
@@ -190,6 +189,7 @@ pub(super) fn sync(
                 ViewportMode::Move => AnimationAction::MovePose,
                 ViewportMode::Rotate => AnimationAction::RotatePose,
                 ViewportMode::Scale => AnimationAction::ScalePose,
+                ViewportMode::Transform => AnimationAction::TransformPose,
                 _ => continue,
             };
             if pose && action.pose_tool() == Some(view.pose_tool) { selected = Some(tool.0); }
@@ -372,7 +372,10 @@ pub(super) fn sync(
                 } else {
                     let file = if scene.is_some() { "scene.glb".into() }
                         else { state.source().and_then(|s| s.file_name()).unwrap_or_default().to_string_lossy() };
-                    let target = locale.format("animation.status.edit", &[("file", file.into_owned())]);
+                    let key = if scene.is_none() && dock.scene_reference() {
+                        "animation.status.edit_source"
+                    } else { "animation.status.edit" };
+                    let target = locale.format(key, &[("file", file.into_owned())]);
                     let saved = locale.text(if view.dirty { "document.unsaved" } else { "animation.status.saved" });
                     format!("{target} · {saved}")
                 };
@@ -473,7 +476,7 @@ mod tests {
         world.entity_mut(insert).insert(AnimationWriteControls::Clip);
         let clip = spawn_button(world, AnimationAction::PreviousClip);
         let rail = world.spawn(ToolRail::default()).id();
-        for mode in [ViewportMode::Select, ViewportMode::Move, ViewportMode::Rotate, ViewportMode::Scale] {
+        for mode in [ViewportMode::Select, ViewportMode::Move, ViewportMode::Rotate, ViewportMode::Scale, ViewportMode::Transform] {
             world.spawn((Tool(mode), UiInteraction::None, BackgroundColor::default(), ChildOf(rail)));
         }
         let pose_visible = |app: &App| app.world().get::<ToolRail>(rail).unwrap().pose.is_some();
@@ -496,6 +499,9 @@ mod tests {
         app.update();
         assert!(available(&app, insert) && shown(&app, insert));
         assert!(pose_visible(&app) && shown(&app, history));
+        app.world_mut().resource_mut::<AnimationEditorState>().pose_tool = ViewportMode::Transform;
+        app.update();
+        assert_eq!(app.world().get::<ToolRail>(rail).unwrap().pose, Some(ViewportMode::Transform));
 
         app.world_mut().resource_mut::<AnimationHost>().weights_own_viewport = true;
         app.update();

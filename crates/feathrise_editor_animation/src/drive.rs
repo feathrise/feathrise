@@ -1037,7 +1037,7 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
     }
 }
 
-/// 单个源GLB的唯一保存启动分支；原动画按钮与工程保存全部共同使用。
+/// 顶栏文档命令与工程保存共用同一个源 GLB 保存入口。
 pub(super) fn launch_save(state: &mut AnimationEditorState, path: &std::path::Path,
     project: Option<&feathrise_editor_animation_model::host::AnimationProjectIdentity>) -> Result<(), String> {
     if state.source_write_reserved(path) { return Err("此 GLB 正在 Blender 中编辑".into()); }

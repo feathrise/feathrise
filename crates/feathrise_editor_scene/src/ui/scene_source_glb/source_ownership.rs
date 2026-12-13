@@ -36,6 +36,7 @@ pub(super) fn install(app: &mut App) {
         .add_systems(Update, retire_sources.in_set(crate::SceneEditorSystemSet::Tasks));
 }
 
+#[cfg(test)]
 /// 调用者先完成来源、实例、画面和草稿的同版证明；本层负责文档和来源表的唯一所有权。
 pub(super) fn publish(world: &mut World, scene: &SceneId, session: &Arc<()>, path: String,
     candidate: FrozenSceneCandidate) -> Result<(), (FrozenSceneCandidate, &'static str)> {

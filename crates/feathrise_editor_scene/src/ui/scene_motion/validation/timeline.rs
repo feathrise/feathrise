@@ -320,6 +320,11 @@ impl Check {
                 if !dock.dragging() {
                     return Err(format!("分隔条移动后、松开前捕获丢失：{}", self.resize_observed.as_deref().unwrap_or_default()));
                 }
+                // 后端可能在按下后回报一次起点。在分隔条仍被捕获时保持目标位置，等真实布局响应。
+                if window_state.and_then(Window::physical_cursor_position) != Some(self.destination.round().as_vec2()) {
+                    crate::ui::file_manager_validation::move_cursor(world, window, self.destination);
+                    return Ok(None);
+                }
                 let Some(layout) = layout else { return Ok(None); };
                 let base = if matches!(self.step, ReleaseShrink) { self.before } else { self.small }.ok_or("缺少拖动前布局")?;
                 let delta = layout.dock - base.dock;
@@ -643,7 +648,8 @@ impl Check {
             }
             PickMaterialKey => {
                 if run.click.is_none() && !at_frame(world, END_FRAME * 0.5) { return Ok(None); }
-                let Some((row, _)) = super::super::tree::row_for_validation(world, PLATFORM, Some(Channel::MaterialColor)) else { return Ok(None); };
+                // 选中材质后底栏会增加颜色控件，窄视口需重新滚到目标行。
+                let Some((row, _)) = reveal_row(world, PLATFORM, Some(Channel::MaterialColor))? else { return Ok(None); };
                 let Some(marker) = style::material_key(world, row, MATERIAL_KEY_TIME) else { return Ok(None); };
                 let position = world.get::<UiGlobalTransform>(marker).ok_or("缺少材质关键帧的实际点击位置")?.translation;
                 // 点击实际菱形中心，由公共轨道命中逻辑选择关键帧并定位播放头。
@@ -655,7 +661,8 @@ impl Check {
                 let selected = world.resource::<Workbench>().keys.get(PLATFORM)
                     .is_some_and(|keys| keys.contains(Channel::MaterialColor.index(), MATERIAL_KEY_TIME));
                 if !selected || !at_frame(world, PEAK_FRAME) || world.resource::<DockLayout>().dragging() { return Ok(None); }
-                let Some((row, _)) = super::super::tree::row_for_validation(world, PLATFORM, Some(Channel::MaterialColor)) else { return Ok(None); };
+                // 选中材质后底栏会增加颜色控件，窄视口需重新滚到目标行。
+                let Some((row, _)) = reveal_row(world, PLATFORM, Some(Channel::MaterialColor))? else { return Ok(None); };
                 let Some(marker) = style::material_key(world, row, MATERIAL_KEY_TIME) else { return Ok(None); };
                 let Some(style) = style::measure(world)? else { return Ok(None); };
                 self.color_key_style = Some(style::measure_material_key(world, marker)?);

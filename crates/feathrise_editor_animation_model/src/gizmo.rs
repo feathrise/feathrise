@@ -1,6 +1,7 @@
 //! 场景摆放、网格元素与动画骨骼共用的手柄几何、命中与冻结视角约束。
 
 pub mod scale;
+pub mod transform;
 pub use scale::{MovePlane, ScaleHandle};
 
 use bevy::prelude::*;
@@ -225,7 +226,7 @@ pub struct MoveArrow {
 }
 
 impl MoveArrow {
-    /// 实心和线框渲染均使用同一对箭翼；屏幕宽度保持四个逻辑像素，斜视也可命中箭头。
+    /// 绘制和命中使用同一对箭翼，投影半宽保持四个逻辑像素。
     pub fn new(camera: GizmoCamera, origin: Vec3, axis: MoveAxis, length: f32) -> Option<Self> {
         let (start, end) = camera.axis_segment(origin, axis, length)?;
         let direction = axis.direction();
@@ -289,7 +290,7 @@ pub fn point_on_plane(ray: Ray3d, origin: Vec3, normal: Vec3, min_cosine: f32) -
     (distance.is_finite() && distance >= 0.0).then(|| ray.get_point(distance))
 }
 
-/// 网格元素和骨骼可在轴心抓取视图平面，场景摆放另行提供坐标平面选择。
+/// 网格自由拖动可使用视图平面，坐标平面手柄则按各自的世界法线约束。
 pub fn constraint_point(
     camera: GizmoCamera,
     cursor: Vec2,
@@ -355,52 +356,11 @@ pub fn drag_delta(
     }
 }
 
-/// 共用手柄线段与拾取几何；内容宿主只决定图层、悬停颜色和轮廓宽度。
-pub fn handle_segments(
-    tool: MeshEditTool,
-    camera: GizmoCamera,
-    origin: Vec3,
-    mut line: impl FnMut(MoveConstraint, Vec3, Vec3),
-) {
-    match tool {
-        MeshEditTool::Select => return,
-        MeshEditTool::Move => {
-            for arrow in move_arrows(camera, origin).into_iter().flatten() {
-                let [start, tip, left, right] = arrow.world;
-                for (a, b) in [(start, tip), (tip, left), (tip, right)] {
-                    line(arrow.constraint, a, b);
-                }
-            }
-        }
-        MeshEditTool::Rotate => {
-            for ring in rotation_rings(camera, origin).into_iter().flatten() {
-                for points in ring.world.windows(2) {
-                    line(ring.constraint, points[0], points[1]);
-                }
-            }
-            return;
-        }
-        MeshEditTool::Scale => {
-            if let Some(gizmo) = scale::ScaleGizmo::new(camera, origin, Mat3::IDENTITY, scale::ScaleMode::Axes) {
-                gizmo.shapes(|target, shape| {
-                    let Some(axis) = target.constraint() else { return };
-                    match shape {
-                        scale::ScaleShape::Center => if let Some([a, b, _, d]) = scale::center_frame(camera, origin) {
-                            scale::center_segments(origin, (b - a) * 0.5, (d - a) * 0.5, |a, b| line(axis, a, b));
-                        },
-                        scale::ScaleShape::Line(a, b) => line(axis, a, b),
-                        scale::ScaleShape::Quad(corners) => {
-                            for i in 0..4 { line(axis, corners[i], corners[(i + 1) % 4]); }
-                        }
-                    }
-                });
-            }
-            return;
-        }
-    }
-    if let Some(corners) = camera.screen_square(origin, 6.0) {
-        for side in 0..4 {
-            line(MoveConstraint::View, corners[side], corners[(side + 1) % 4]);
+/// 侧视退化环和普通旋转环复用同一组投影点。
+pub fn rotation_segments(camera: GizmoCamera, origin: Vec3, mut line: impl FnMut(MoveConstraint, Vec3, Vec3)) {
+    for ring in rotation_rings(camera, origin).into_iter().flatten() {
+        for points in ring.world.windows(2) {
+            line(ring.constraint, points[0], points[1]);
         }
     }
 }

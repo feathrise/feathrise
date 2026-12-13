@@ -440,9 +440,9 @@ fn gpu_embedded_animation_drives_skin_and_keeps_editable() {
 }
 
 #[test]
-#[ignore = "需要真实GPU；检查侧视旋转环及选择覆盖的实际像素"]
-fn gpu_pose_tools_move_arrows_and_edge_on_ring_stay_visible() {
-    gpu_preview(GpuPreview::Tools);
+#[ignore = "需要真实GPU；检查选骨、换帧后的青色菱形与出射骨段"]
+fn gpu_selected_joint_and_bone_follow_pose() {
+    gpu_preview(GpuPreview::SelectedJoint);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -450,7 +450,7 @@ enum GpuPreview {
     Motion,
     Bound,
     Embedded,
-    Tools,
+    SelectedJoint,
 }
 
 fn gpu_preview(mode: GpuPreview) {
@@ -572,7 +572,7 @@ fn gpu_preview(mode: GpuPreview) {
     editor
         .sessions
         .insert(source, Session::new((*document).clone()));
-    if mode == GpuPreview::Tools {
+    if mode == GpuPreview::SelectedJoint {
         assert!(editor.select_current_clip());
         assert!(editor.enter_animation_edit());
     }
@@ -660,8 +660,8 @@ fn gpu_preview(mode: GpuPreview) {
         });
     }
     wait_gpu_pose(&mut app, 0.0, &gltf);
-    if mode == GpuPreview::Tools {
-        verify_selection_and_edge_on_ring(&mut app, camera, target, &gltf, &document, &workspace);
+    if mode == GpuPreview::SelectedJoint {
+        verify_selected_joint(&mut app, camera, target, &gltf, &document, &workspace);
         return;
     }
     assert_eq!(
@@ -753,8 +753,8 @@ fn gpu_preview(mode: GpuPreview) {
     println!("纯动画真实GPU验证图片：{}", output.display());
 }
 
-/// 使用正式绘制系统检查侧视旋转环，以及随选骨和换帧更新的青色菱形与出射骨段。
-fn verify_selection_and_edge_on_ring(
+/// 动画只绘制骨架。手柄的实际像素由公共视口的前景 GPU 测试检查。
+fn verify_selected_joint(
     app: &mut App,
     camera: Entity,
     target: Handle<Image>,
@@ -762,7 +762,7 @@ fn verify_selection_and_edge_on_ring(
     document: &AnimationDocument,
     workspace: &Path,
 ) {
-    use feathrise_editor_animation_model::{gizmo::GizmoCamera, skeleton::JointGlyph};
+    use feathrise_editor_animation_model::{gizmo::GizmoCamera, skeleton::JointGlyph, types::{PoseGizmo, PoseTool}};
     let node = document
         .nodes
         .iter()
@@ -776,7 +776,7 @@ fn verify_selection_and_edge_on_ring(
     for (step, selected, tilt) in [(0, node, -0.03), (1, node, 0.0), (2, other, 0.03)] {
         {
             let mut editor = app.world_mut().resource_mut::<AnimationEditorState>();
-            editor.pose_tool = super::super::types::PoseTool::Rotate;
+            editor.pose_tool = PoseTool::Rotate;
             editor.current_mut().unwrap().select_node(selected);
             if step == 2 {
                 editor.seek(0.5);
@@ -815,10 +815,7 @@ fn verify_selection_and_edge_on_ring(
         let selected_glyph = JointGlyph::project(view, origin, true).unwrap();
         let child_glyph = JointGlyph::project(view, tip, false).unwrap();
         let [base, _, end] = selected_glyph.screen_bone_to(child_glyph).unwrap();
-        let ring = feathrise_editor_animation_model::gizmo::rotation_rings(view, origin)[1]
-            .take()
-            .unwrap();
-        let sample = |bytes: &[u8], point: Vec2, cyan: bool| {
+        let cyan_at = |bytes: &[u8], point: Vec2| {
             let p = (point + Vec2::splat(256.)).round().as_ivec2();
             (-4..=4).any(|dy| {
                 (-4..=4).any(|dx| {
@@ -828,30 +825,22 @@ fn verify_selection_and_edge_on_ring(
                         return false;
                     }
                     let b = &bytes[((y * 512 + x) * 4) as usize..][..4];
-                    if cyan {
-                        b[0] > 160 && b[1] > 160 && b[2] < 130
-                    } else {
-                        b[1] > 160 && b[0] < 150 && b[2] < 150
-                    }
+                    b[0] > 160 && b[1] > 160 && b[2] < 130
                 })
             })
         };
         let started = std::time::Instant::now();
         let bytes = loop {
-            let bytes = read_gpu_preview(app, target.clone(), None, GpuPreview::Tools);
-            let green = [6, 9, 12, 20, 23, 26]
-                .into_iter()
-                .filter(|&i| sample(&bytes, ring.screen[i], false))
-                .count();
+            let bytes = read_gpu_preview(app, target.clone(), None, GpuPreview::SelectedJoint);
             let diamond = selected_glyph.screen + Vec2::new(1., -1.) * (selected_glyph.radius * 0.5);
-            if green >= 4 && sample(&bytes, diamond, true) && sample(&bytes, base.lerp(end, 0.5), true) {
+            if cyan_at(&bytes, diamond) && cyan_at(&bytes, base.lerp(end, 0.5)) {
                 break bytes;
             }
-            assert!(
-                started.elapsed().as_secs() < 20,
-                "侧视环或所选点线未呈现：步骤{step}，绿色采样{green}"
-            );
+            assert!(started.elapsed().as_secs() < 20, "选中骨节和出射骨段未呈现，步骤 {step}");
         };
+        let frame = app.world().resource::<PoseGizmo>().frame.as_ref().expect("选骨后应向公共视口提供工具目标");
+        assert_eq!(frame.mode, PoseTool::Rotate);
+        assert_eq!(frame.origin, origin);
         if step == 1 {
             let mut rgba = bytes;
             for p in rgba.chunks_exact_mut(4) {
@@ -862,84 +851,20 @@ fn verify_selection_and_edge_on_ring(
                 .unwrap()
                 .save(&path)
                 .unwrap();
-            println!("侧视环与所选骨骼GPU图片：{}", path.display());
+            println!("所选骨骼 GPU 图片 {}", path.display());
         }
     }
-    // 同一真实骨架通过正式工具动作切到移动，检查三根箭杆和箭翼，不能把骨架线误当作移动手柄。
+    // 真实动作切换只更改工具，沿用当前节点的已发布姿势。
     super::super::control::action(
         &mut app.world_mut().resource_mut::<AnimationEditorState>(),
         super::super::components::AnimationAction::MovePose,
     );
     wait_gpu_pose(app, 0.5, gltf);
-    let pose = app
-        .world()
-        .resource::<PreviewRuntime>()
-        .published_pose
-        .as_ref()
-        .unwrap();
-    let origin = pose.world[other].transform_point3(Vec3::ZERO);
-    let extent = (pose.bounds.maximum - pose.bounds.minimum).max_element();
-    let transform = Transform::from_translation(origin + Vec3::new(1.8, 1., 3.) * extent)
-        .looking_at(origin, Vec3::Y);
-    let projection = Projection::Orthographic(OrthographicProjection {
-        scaling_mode: bevy::camera::ScalingMode::FixedVertical {
-            viewport_height: extent,
-        },
-        ..OrthographicProjection::default_3d()
-    });
-    let view = GizmoCamera::from_projection(
-        &projection,
-        &GlobalTransform::from(transform),
-        Vec2::splat(512.),
-        1.,
-    )
-    .unwrap();
-    let arrows = feathrise_editor_animation_model::gizmo::move_arrows(view, origin);
-    assert!(arrows.iter().all(Option::is_some));
-    app.world_mut()
-        .entity_mut(camera)
-        .insert((transform, projection));
-    let started = std::time::Instant::now();
-    let mut bytes = loop {
-        let bytes = read_gpu_preview(app, target.clone(), None, GpuPreview::Tools);
-        let visible = arrows.iter().enumerate().all(|(axis, arrow)| {
-            let [a, b, c, d] = arrow.as_ref().unwrap().screen;
-            [a.lerp(b, 0.65), b.lerp(c, 0.7), b.lerp(d, 0.7)]
-                .into_iter()
-                .all(|point| {
-                    let p = (point + Vec2::splat(256.)).round().as_ivec2();
-                    (-3..=3).any(|dy| {
-                        (-3..=3).any(|dx| {
-                            let x = p.x + dx;
-                            let y = p.y + dy;
-                            if !(0..512).contains(&x) || !(0..512).contains(&y) {
-                                return false;
-                            }
-                            let pixel = &bytes[((y * 512 + x) * 4) as usize..][..4];
-                            let channel = 2 - axis; // BGRA回读对应世界XYZ红绿蓝。
-                            pixel[channel] > 170
-                                && (0..3)
-                                    .filter(|i| *i != channel)
-                                    .all(|i| pixel[channel] as i16 - pixel[i] as i16 > 50)
-                        })
-                    })
-                })
-        });
-        if visible {
-            break bytes;
-        }
-        assert!(
-            started.elapsed().as_secs() < 20,
-            "切到移动后没有显示三轴箭杆和箭翼"
-        );
-    };
-    for p in bytes.chunks_exact_mut(4) {
-        p.swap(0, 2);
-    }
-    image::RgbaImage::from_raw(512, 512, bytes)
-        .unwrap()
-        .save(workspace.join("target/animation-move-arrows.png"))
-        .unwrap();
+    let runtime = app.world().resource::<PreviewRuntime>();
+    let pose = runtime.published_pose.as_ref().unwrap();
+    let frame = app.world().resource::<PoseGizmo>().frame.as_ref().unwrap();
+    assert_eq!(frame.mode, PoseTool::Move);
+    assert_eq!(frame.origin, pose.world[other].transform_point3(Vec3::ZERO));
 }
 
 fn wait_gpu_pose(app: &mut App, position: f32, gltf: &Handle<Gltf>) {
@@ -1048,7 +973,7 @@ fn read_gpu_preview(
                 GpuPreview::Bound => visible > 300,
                 GpuPreview::Embedded => pale > 100 && orange == 0
                     && bytes.chunks_exact(4).filter(|pixel| blue_mesh(pixel)).count() > 300,
-                GpuPreview::Motion | GpuPreview::Tools => pale > 100 && orange == 0,
+                GpuPreview::Motion | GpuPreview::SelectedJoint => pale > 100 && orange == 0,
             };
             if ready && changed > 100 {
                 break bytes;

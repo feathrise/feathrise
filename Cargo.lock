@@ -3399,6 +3399,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bevy",
+ "feathrise_author_tools",
  "feathrise_editor_assets",
  "feathrise_editor_core",
  "feathrise_editor_documents_model",

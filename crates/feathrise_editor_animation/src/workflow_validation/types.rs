@@ -49,6 +49,7 @@ pub enum AnimationCommand {
     MovePose,
     RotatePose,
     ScalePose,
+    TransformPose,
     ResetPose,
     CreateClip,
     ToggleAutoKey,
@@ -59,9 +60,6 @@ pub enum AnimationCommand {
     NextFrame,
     PreviousKey,
     NextKey,
-    Undo,
-    Redo,
-    Save,
 }
 
 #[derive(Clone, Debug, Serialize)]

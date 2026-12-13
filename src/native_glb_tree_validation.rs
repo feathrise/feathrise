@@ -55,6 +55,40 @@ fn json_and_bin(bytes: &[u8]) -> Result<(Value, std::borrow::Cow<'_, [u8]>), Str
     Ok((json, glb.bin.ok_or("角色 GLB 缺少 BIN 块")?))
 }
 
+/// 在窗口退出后独立解码两份文件，防止前台选中正确、顶栏保存却落到主场景。
+pub(super) fn verify_scene_clip(assets: &Path, before: &Baseline, report: &Value) -> Result<Value, String> {
+    let scene = super::verify_preview_source(&scene_file(assets), &before.scene)?;
+    if let Some(input) = &before.input { super::verify_preview_source(input, &before.model)?; }
+    let saved = fs::read(assets.join(TREE_ASSET)).map_err(|e| e.to_string())?;
+    let original = Gltf::from_slice(&before.model).map_err(|e| e.to_string())?;
+    let current = Gltf::from_slice(&saved).map_err(|e| e.to_string())?;
+    let count = original.animations().len();
+    let copy = current.animations().nth(count).ok_or("源文件没有新增片段")?;
+    let clip = original.animations().next().ok_or("原文件缺少动画")?;
+    if current.animations().len() != count + 1 || copy.name() != report["saved_clip"].as_str()
+        || copy.name() == clip.name() || copy.channels().count() != clip.channels().count()
+        || original.animations().zip(current.animations()).any(|(a, b)| a.name() != b.name())
+    {
+        return Err("源 GLB 动作副本与实际保存回执或原片段不符".into());
+    }
+    let drag = &report["drag"];
+    let read = |field: &str| serde_json::from_value::<[f32; 3]>(drag[field].clone()).map_err(|e| e.to_string());
+    let (before, after) = (read("before")?, read("after")?);
+    let time = drag["time"].as_f64().ok_or("缺少场景中实际拖动的帧时间")? as f32;
+    let channel = copy.channels().find(|channel| drag["node"] == channel.target().node().index()
+        && channel.target().property() == bevy::gltf::gltf::animation::Property::Translation)
+        .ok_or("保存的副本缺少选中骨骼的位置通道")?;
+    let reader = channel.reader(|buffer| (buffer.index() == 0).then(|| current.blob.as_deref()).flatten());
+    let index = reader.read_inputs().ok_or("缺少位移帧时间")?.position(|t| (t - time).abs() < 1e-5)
+        .ok_or("源 GLB 的副本中没有场景拖动插入的关键帧")?;
+    let Some(ReadOutputs::Translations(mut keys)) = reader.read_outputs() else { return Err("位置轨数值不可读".into()); };
+    let cubic = channel.sampler().interpolation() == bevy::gltf::gltf::animation::Interpolation::CubicSpline;
+    let value = keys.nth(if cubic { index * 3 + 1 } else { index }).ok_or("磁盘缺少位移数值")?;
+    if value != after || value == before { return Err("磁盘关键帧与场景拖动回执不一致".into()); }
+    Ok(json!({"asset":TREE_ASSET,"scene_sha256":scene,"source_sha256":super::super::digest(&saved),
+        "original_clips":count,"copy":copy.name(),"channels":copy.channels().count(),"time":time,"translation":value}))
+}
+
 pub(super) fn verify(assets: &Path, before: &Baseline, pose: &Value) -> Result<Value, String> {
     let saved = fs::read(assets.join(TREE_ASSET)).map_err(|e| e.to_string())?;
     if let Some(input) = &before.input {

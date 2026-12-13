@@ -512,13 +512,10 @@ fn scene_source_edit_creates_and_saves_the_first_clip() {
             control::action(&mut state, AnimationAction::InsertKey);
         }
         run_until_idle(&mut app);
-        {
-            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
-            assert!(state.current().unwrap().document.clips[0].channels.iter()
-                .any(|channel| channel.keys.iter().any(|key| key.time == 0.5)));
-            control::action(&mut state, AnimationAction::Save);
-        }
-        run_until_idle(&mut app);
+        let state = app.world().resource::<AnimationEditorState>();
+        assert!(state.current().unwrap().document.clips[0].channels.iter()
+            .any(|channel| channel.keys.iter().any(|key| key.time == 0.5)));
+        queue(&mut app, PendingAction::Save);
         let saved = AnimationDocument::load(&source).unwrap();
         assert_eq!(saved.clips.len(), 1);
         assert!(saved.clips[0].channels.iter().any(|channel| channel.keys.iter().any(|key| key.time == 0.5)));
@@ -1066,6 +1063,7 @@ fn pose_toolbar_click_switches_tools_without_modifying_animation() {
         (AnimationAction::SelectPose, PoseTool::Select),
         (AnimationAction::RotatePose, PoseTool::Rotate),
         (AnimationAction::ScalePose, PoseTool::Scale),
+        (AnimationAction::TransformPose, PoseTool::Transform),
         (AnimationAction::MovePose, PoseTool::Move),
     ] {
         let binding = app.world().resource::<AnimationEditorState>().revision;

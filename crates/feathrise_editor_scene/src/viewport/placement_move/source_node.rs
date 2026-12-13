@@ -232,10 +232,7 @@ impl SourceNodeDrag {
     }
 }
 
-fn node_scale_basis(parent: Mat4, pose: Transform) -> Mat3 {
-    let axis = |direction| parent.transform_vector3(pose.rotation * direction).normalize_or_zero();
-    Mat3::from_cols(axis(Vec3::X), axis(Vec3::Y), axis(Vec3::Z))
-}
+use feathrise_editor_animation_model::gizmo::transform::node_scale_basis;
 
 #[derive(SystemParam)]
 pub(crate) struct SourceNodeWorld<'w, 's> {

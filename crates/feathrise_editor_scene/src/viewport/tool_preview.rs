@@ -59,7 +59,8 @@ pub(crate) fn install(app: &mut App) {
         .init_gizmo_group::<AuthorTransformGizmos>()
         .add_systems(Startup, configure)
         .add_systems(First, clear)
-        .add_systems(PostUpdate, (configure_host, draw).chain());
+        .add_systems(PostUpdate, (configure_host, super::placement_move::draw_pose_transform, draw)
+            .chain().after(feathrise_editor_animation_model::assembly::AnimationSystems::Presentation));
 }
 
 fn clear(mut frame: ResMut<AuthorToolFrame>, mut foreground: ResMut<foreground::Foreground>) {

@@ -334,6 +334,17 @@ impl FileRow {
 }
 
 impl super::EditorGltfBrowserState {
+    /// 手柄和时间轴选骨后，按该实例已挂载的文件行回显，不按名称查找同源节点。
+    pub(in crate::ui) fn inspect_animated_node(&mut self, instance: &str, path: &str, node: usize)
+        -> Option<feathrise_editor_animation_model::request::GlbTreeProperties> {
+        if self.placement_asset_paths.get(instance)?.as_str() != path { return None; }
+        let file = self.mounted_file(path)?;
+        let row = FileRow::at(file, Some(instance.to_owned()), file.index.node_row(node)?, self);
+        let properties = row.properties(self)?;
+        self.select_file_row(&row, row.mesh_selection(false));
+        Some(properties)
+    }
+
     /// 未命名网格仍可在当前实例中高亮。只认已采用目录的节点和网格，不授权持久引用或写回。
     pub(crate) fn visual_node(&self, mesh: &EditorGltfMeshSelection) -> Option<usize> {
         if mesh.valid || mesh.orphaned_water_binding || mesh.mesh_index.is_none()

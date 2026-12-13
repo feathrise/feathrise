@@ -66,6 +66,7 @@ impl<T> SurfaceChunks<T> {
 
     pub fn len(&self) -> usize { self.count }
     pub fn is_empty(&self) -> bool { self.count == 0 }
+    #[cfg(any(test, feature = "validation"))]
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &T> { self.batches.iter().flat_map(|batch| batch.iter()) }
     pub fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut T> { self.batches.iter_mut().flat_map(|batch| batch.iter_mut()) }
 

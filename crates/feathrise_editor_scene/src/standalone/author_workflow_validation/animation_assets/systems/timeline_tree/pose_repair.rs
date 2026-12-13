@@ -231,12 +231,12 @@ impl Run {
                     if session.cursor != self.history + 2 || !session.document.clips[self.clip].channels[self.channel]
                         .keys.iter().any(|key| key.time == self.time) { return Ok(None); }
                 }
-                if click_animation_button(world, fixture, bridge::AnimationCommand::Undo)? { self.step = Step::Reopen; }
+                if click_document_button(world, fixture, EditorAction::Undo)? { self.step = Step::Reopen; }
             }
             Step::Undo => {
                 // 验完保留草稿后，用原权重撤销清理本轮修改，让通道树专项仍能正常关闭标签。
                 if (fixture.click.is_some() || page == EditorRightSidebarTab::Weights && self.committed(author) && observed.is_some())
-                    && click_animation_button(world, fixture, bridge::AnimationCommand::Undo)?
+                    && click_document_button(world, fixture, EditorAction::Undo)?
                 { self.step = Step::Return; }
             }
             Step::Return => {

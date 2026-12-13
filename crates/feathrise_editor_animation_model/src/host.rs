@@ -29,9 +29,19 @@ impl AnimationProjectIdentity {
     }
 }
 
+/// 场景现有视口的本帧采样，骨架、姿态和鼠标都使用同一台相机。
+#[derive(Debug, Clone, Copy)]
+pub struct SceneAnimationView {
+    pub entity: Entity,
+    pub camera: crate::gizmo::GizmoCamera,
+    pub cursor: Option<Vec2>,
+    pub hovered: bool,
+}
+
 /// 源资源仍归宿主。仅输入门、选中项与资产根在各原有阶段发布给独立动画插件。
 #[derive(Resource, Debug, Default)]
 pub struct AnimationHost {
+    pub scene_view: Option<SceneAnimationView>,
     pub asset_root: PathBuf,
     /// None 表示工程尚未完成绑定，不得把旧保存发布到当前资产服务器。
     pub project_identity: Option<AnimationProjectIdentity>,

@@ -12,6 +12,7 @@ runtime_test_support = []
 [dependencies]
 base64 = "=0.23.1"
 bevy = { workspace = true }
+feathrise_author_tools = { workspace = true }
 feathrise_editor_assets = { workspace = true }
 feathrise_editor_core = { workspace = true }
 feathrise_editor_documents_model = { workspace = true }

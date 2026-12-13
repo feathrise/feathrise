@@ -171,14 +171,14 @@ pub(super) fn advance_saved(world: &mut World) -> Result<Option<Value>, String> 
     })
 }
 
-fn open_menu(world: &mut World, id: &str, frame: u8) -> Result<Option<u8>, String> {
+pub(in crate::standalone) fn open_menu(world: &mut World, id: &str, frame: u8) -> Result<Option<u8>, String> {
     if !open_scene_tree(world)? { return Ok(Some(frame)); }
     let Some(row) = scene_row(world, id, false) else { return Ok(Some(frame)); };
     let Some(name) = row_name(world, row) else { return Ok(Some(frame)); };
     right_click_tree(world, Some(row), name, frame)
 }
 
-fn choose_action(world: &mut World, frame: u8) -> Result<Option<u8>, String> {
+pub(in crate::standalone) fn choose_action(world: &mut World, frame: u8) -> Result<Option<u8>, String> {
     let Some(button) = visible_action_for_validation(world, SceneMenuAction::EditSourceGlb)
         else { return Ok(Some(frame)); };
     click_control(world, button, frame)

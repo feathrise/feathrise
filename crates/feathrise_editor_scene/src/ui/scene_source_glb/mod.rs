@@ -155,7 +155,7 @@ pub(crate) fn install(app: &mut App) {
 }
 
 /// 回归直接安装生产源事务系统；不为测试复制另一条提交或回执流程。
-#[cfg(test)]
+#[cfg(all(test, feature = "validation"))]
 pub(crate) fn install_test_transactions(app: &mut App) {
     app.init_resource::<Editing>().add_message::<SourceGlbRequest>().add_message::<SourceGlbReceipt>()
         .add_systems(Update, advance);

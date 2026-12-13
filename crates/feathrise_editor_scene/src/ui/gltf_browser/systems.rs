@@ -105,10 +105,13 @@ pub(crate) fn present_scene_properties(
         };
         (draft.placements_path(), &main.file, item, properties, false)
     } else { return; };
+    let animating = input.animating_instance(state.selected_placement_id.as_deref(), &relative)
+        && item.is_some_and(|item| item.kind == feathrise_editor_animation_model::data::ContentKind::Node);
     editor.selected_asset = Some(relative);
-    input.inspect_content(file.path.clone(), item, properties, with_modifiers);
+    if animating { input.inspect_tree_row(file.path.clone(), item, properties, with_modifiers); }
+    else { input.inspect_content(file.path.clone(), item, properties, with_modifiers); }
     if let Some(sidebar) = sidebar {
-        if scene_fields { sidebar.reveal_scene_properties(); } else { sidebar.reveal_asset_properties(); }
+        if scene_fields && !animating { sidebar.reveal_scene_properties(); } else { sidebar.reveal_asset_properties(); }
     }
 }
 

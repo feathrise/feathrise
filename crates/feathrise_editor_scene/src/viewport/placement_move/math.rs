@@ -4,13 +4,11 @@ use super::super::systems::editor_camera_pose;
 use super::types::{MoveAxis, MoveHandle, MovePlane};
 use crate::resources::{SceneEditorState, SceneEditorViewportState};
 use bevy::prelude::*;
-use feathrise_editor_animation_model::gizmo::{self, GizmoCamera, plane_corners_along, quad_contains};
-
-const PLANE_INNER_FRACTION: f32 = feathrise_author_tools::AUTHOR_PLANE_INNER_FRACTION;
-const PLANE_OUTER_FRACTION: f32 = feathrise_author_tools::AUTHOR_PLANE_OUTER_FRACTION; // 约26逻辑像素的方框，靠近原点但避开两根轴。
+use feathrise_editor_animation_model::gizmo::{self, GizmoCamera, transform::{pick_move, plane_point}};
+pub(super) use feathrise_editor_animation_model::gizmo::transform::move_plane_corners;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct MoveCamera(GizmoCamera);
+pub(crate) struct MoveCamera(pub(super) GizmoCamera);
 
 impl std::ops::Deref for MoveCamera {
     type Target = GizmoCamera;
@@ -58,28 +56,12 @@ impl MoveCamera {
         normalized: Vec2,
         building: bool,
     ) -> Option<MoveHandle> {
-        self.pick_move_planes(origin, normalized, building, &[MovePlane::Xz])
+        pick_move(*self, origin, normalized, building, false).map(MoveHandle::from)
     }
 
+    #[cfg(any(test, feature = "validation"))]
     pub(crate) fn pick_mesh_move(self, origin: Vec3, normalized: Vec2, building: bool) -> Option<MoveHandle> {
-        let planes = if building { &MovePlane::ALL[..1] } else { &MovePlane::ALL };
-        self.pick_move_planes(origin, normalized, building, planes)
-    }
-
-    fn pick_move_planes(self, origin: Vec3, normalized: Vec2, building: bool, planes: &[MovePlane]) -> Option<MoveHandle> {
-        if !normalized.is_finite() {
-            return None;
-        }
-        let length = self.handle_length(origin)?;
-        let cursor = normalized * self.size * self.inverse_scale;
-        if let Some(plane) = planes.iter().copied().find(|plane| {
-            self.project_quad(move_plane_corners(origin, length, *plane))
-                .is_some_and(|quad| quad_contains(quad, cursor))
-        }) {
-            return Some(MoveHandle::from(plane)); // 实际方框内部优先于邻轴的宽拾取容差。
-        }
-        gizmo::pick_move_axis(*self, origin, normalized, |axis| !building || axis != MoveAxis::Y)
-            .map(MoveHandle::Axis)
+        pick_move(*self, origin, normalized, building, true).map(MoveHandle::from)
     }
 
     /// 单轴作者对象只拾取实际画出的轴，不能让隐藏的XYZ或XZ平面抢走水位手柄。
@@ -90,10 +72,6 @@ impl MoveCamera {
 
 pub(crate) fn plane_corners(origin: Vec3, length: f32) -> [Vec3; 4] {
     move_plane_corners(origin, length, MovePlane::Xz)
-}
-
-pub(super) fn move_plane_corners(origin: Vec3, length: f32, plane: MovePlane) -> [Vec3; 4] {
-    plane_corners_along(origin, plane.axes().map(MoveAxis::direction), length * PLANE_INNER_FRACTION, length * PLANE_OUTER_FRACTION)
 }
 
 /// 平面冻结在按下的模型根，交点差只传给两个允许轴。
@@ -130,13 +108,6 @@ pub(crate) fn handle_point(ray: Ray3d, origin: Vec3, handle: MoveHandle) -> Opti
         MoveHandle::YzPlane => plane_point(ray, origin, MoveAxis::X),
         _ => Some(origin), // 通用旋转环和缩放直接处理屏幕光标。
     }
-}
-
-fn plane_point(ray: Ray3d, origin: Vec3, normal: MoveAxis) -> Option<Vec3> {
-    let index = normal.index();
-    let mut point = gizmo::point_on_plane(ray, origin, normal.direction(), 0.0001)?;
-    point[index] = origin[index];
-    point.is_finite().then_some(point)
 }
 
 pub(crate) fn handle_translation(

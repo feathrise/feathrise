@@ -462,20 +462,30 @@ fn animation_row_input(
     preview: Res<AssetPreviewState>,
     workspace: Res<VegetationPresetEditorState>,
     mut animation: Option<ResMut<super::animation::AnimationEditorState>>,
+    browser: Option<Res<crate::ui::gltf_browser::EditorGltfBrowserState>>,
     binding: Option<Res<super::animation::WeightBinding>>,
 ) {
     let Some(request) = state.pose_pick else { return; };
     let Some(pick) = selection.as_ref().filter(|s| s.revision == request) else { state.pose_pick = None; return; };
-    if !current_source(&state, &documents, &media, &preview, &workspace) { return; }
-    if pick.path.as_deref() != state.selected.as_ref().map(|source| source.absolute.as_path()) { state.pose_pick = None; return; }
     let Some(animation) = animation.as_mut() else { state.pose_pick = None; return; };
-    let Some(target) = animation_rows(&state, animation, binding.as_deref()) else { state.pose_pick = None; return; };
+    let picked = pick.item.filter(|item| item.kind == feathrise_editor_animation_model::data::ContentKind::Node);
+    let (target, row) = if let Some(source) = &media.scene_animation {
+        // 场景树使用当前摆放已经发布的文件目录，不能把相同路径的另一个实例选为姿势目标。
+        let Some(browser) = browser.as_deref().filter(|browser|
+            browser.selected_placement_id.as_ref() == Some(&source.instance) && preview.selected_tab == Some(source.id)
+                && pick.path.as_deref().is_some_and(|path| animation.source() == Some(path)
+                    && browser.is_current_file_item(path, pick.item))) else { state.pose_pick = None; return; };
+        let Some(Ok(rows)) = browser.file_index(&source.path) else { return; };
+        (AnimationBoneRows::Direct, picked.and_then(|item| rows.get(rows.node_row(item.id)?)))
+    } else {
+        if !current_source(&state, &documents, &media, &preview, &workspace) { return; }
+        if pick.path.as_deref() != state.selected.as_ref().map(|source| source.absolute.as_path()) { state.pose_pick = None; return; }
+        let Some(target) = animation_rows(&state, animation, binding.as_deref()) else { state.pose_pick = None; return; };
+        let Some(Ok(rows)) = state.result() else { return; };
+        (target, picked.and_then(|item| rows.get(rows.node_row(item.id)?)))
+    };
     // 忙碌时先撤下旧手柄，等文档采用后再按当前目录定位，避免迟到的编辑回执恢复旧轨道。
     if animation.busy() { animation.clear_pose_node(); return; }
-    let row = if let Some(ContentItem { kind: feathrise_editor_animation_model::data::ContentKind::Node, id }) = pick.item {
-        let Some(Ok(rows)) = state.result() else { return; };
-        rows.node_row(id).and_then(|raw| rows.get(raw))
-    } else { None };
     let node = row.and_then(|row| target.node(row)).filter(|&node| animation.current().is_some_and(|s|
         node < s.document.nodes.len() && (s.document.read_only || s.document.can_animate_node(node))));
     let pending_mapping = matches!(target, AnimationBoneRows::Mapped(None))
@@ -679,11 +689,25 @@ impl TreeView<'_> {
         self.selection.as_deref()
     }
 
-    /// 只有当前文件树的单个节点行可接管公共对象属性。图元与材质行仍展示各自的属性。
+    pub(in crate::ui) fn scene_animation(&self) -> Option<&feathrise_editor_animation_model::media::SceneAnimationTarget> {
+        self.media.as_ref()?.scene_animation.as_ref()
+    }
+
+    /// 文件页和场景中的动作都以当前源节点接管公共属性。场景的播放头直接使用已确认的姿势选区。
     pub(in crate::ui) fn inspected_node(&self, editor: &SceneEditorState) -> Option<(TreeItemBinding, usize)> {
-        if self.sidebar.as_ref()?.right != EditorRightSidebarTab::Assets || !self.menu_active(editor) {
-            return None;
+        if self.sidebar.as_ref()?.right != EditorRightSidebarTab::Assets { return None; }
+        if let Some(source) = self.scene_animation() {
+            let preview = self.preview.as_ref()?;
+            let animation = self.animation.as_ref()?;
+            if preview.selected_tab != Some(source.id) || editor.selected_scene_id.as_ref() != Some(&source.scene)
+                || editor.selected_asset.as_ref() != Some(&source.path) || !animation.timeline_shown()
+                || !animation.visible() || animation.directory_pick.is_some() { return None; }
+            return Some((TreeItemBinding {
+                asset_root: source.asset_root.clone(), path: source.path.clone(), tab: source.id,
+                revision: animation.source_revision(), generation: preview.model.as_ref()?.generation,
+            }, animation.current()?.selected_node?));
         }
+        if !self.menu_active(editor) { return None; }
         let state = self.state()?;
         let selected = self.selection.as_deref()?;
         let item = selected.item.filter(|item| item.kind == feathrise_editor_animation_model::data::ContentKind::Node)?;
@@ -979,7 +1003,12 @@ impl TreeInput<'_> {
         }
     }
 
-    fn inspect_tree_row(&mut self, path: PathBuf, item: Option<ContentItem>, properties: Option<GlbTreeProperties>, with_modifiers: bool) {
+    pub(in crate::ui) fn animating_instance(&self, instance: Option<&str>, path: &str) -> bool {
+        self.media.as_ref().and_then(|media| media.scene_animation.as_ref())
+            .is_some_and(|source| Some(source.instance.as_str()) == instance && source.path == path)
+    }
+
+    pub(in crate::ui) fn inspect_tree_row(&mut self, path: PathBuf, item: Option<ContentItem>, properties: Option<GlbTreeProperties>, with_modifiers: bool) {
         self.inspect_content(path, item, properties, with_modifiers);
         if let Some((state, selection)) = self.state.as_mut().zip(self.selection.as_ref()) { state.pose_pick = Some(selection.revision); }
     }
@@ -1034,9 +1063,21 @@ fn inspect_picked_node(
     mut tree: TreeInput, mut editor: ResMut<SceneEditorState>, mut sidebar: ResMut<SceneEditorSidebarState>,
     animation: Option<Res<super::animation::AnimationEditorState>>, binding: Option<Res<super::animation::WeightBinding>>,
     runtime: Option<Res<super::animation::AnimationPreviewRuntime>>, indices: Query<&feathrise_editor_animation_model::types::EmbeddedNodeIndex>,
+    mut browser: Option<ResMut<crate::ui::gltf_browser::EditorGltfBrowserState>>,
 ) {
     let Some(selection) = tree.selection.as_deref().filter(|s| s.properties.is_none() && (s.item.is_some() || s.pending_rig_node.is_some())) else { return; };
-    if !tree.allowed(&editor) || !tree.current() || sidebar.right == EditorRightSidebarTab::Weights { return; }
+    if !tree.allowed(&editor) || sidebar.right == EditorRightSidebarTab::Weights { return; }
+    if let Some(source) = tree.media.as_ref().and_then(|media| media.scene_animation.as_ref()) {
+        let Some(node) = animation.as_ref().and_then(|a| selection.pending_node(a.source()?))
+            .filter(|node| animation.as_ref().and_then(|a| a.current()?.selected_node) == Some(*node)) else { return; };
+        let Some(properties) = browser.as_deref_mut().and_then(|browser|
+            browser.inspect_animated_node(&source.instance, &source.path, node)) else { return; };
+        editor.selected_asset = Some(source.path.clone());
+        tree.selection.as_mut().unwrap().properties = Some(properties);
+        sidebar.reveal_asset_properties();
+        return;
+    }
+    if !tree.current() { return; }
     let Some(state) = tree.state.as_deref() else { return; };
     let Some(source) = state.selected.as_ref().filter(|source| selection.path.as_ref() == Some(&source.absolute)) else { return; };
     let node = if let Some((ticket, clip, node)) = selection.pending_rig_node {

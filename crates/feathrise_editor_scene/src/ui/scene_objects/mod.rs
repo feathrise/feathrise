@@ -41,6 +41,7 @@ pub(crate) fn install(app: &mut bevy::prelude::App) {
             .in_set(crate::SceneEditorSystemSet::Input))
         .add_systems(Update, systems::style_buttons.in_set(crate::SceneEditorSystemSet::Presentation))
         .add_systems(Update, visibility::sync_visibility
+            .after(feathrise_editor_animation_model::assembly::AnimationSystems::Preview)
             .before(crate::ui::close::finish_scene_editor_close)
             .in_set(crate::SceneEditorSystemSet::Presentation));
 }

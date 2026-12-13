@@ -1,27 +1,36 @@
 //! 在独占工程窗口从两种入口操作同一个 GLB，逐行对照实际加载的目录并核对可见属性。
 
 use super::{preview_ready_for, request_open_scene, scene_format_validation, validation_fixture};
+use validation_fixture::scene_tree::source_glb_entry;
 use crate::{
     resources::SceneEditorState,
     ui::{
-        asset_preview::{self, AnimationEditorState, gltf_tree},
+        asset_preview::{self, AnimationEditorState, AssetPreviewWorkspace, gltf_tree,
+            animation::workflow_validation::{self as bridge, AnimationCommand}},
         file_manager_validation::pointer_click,
         gltf_browser::{
             self, EditorGltfBrowserState, SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText,
             content::{Index, Kind},
         },
         scene_motion::validation::{request_screenshot, screenshot_result},
+        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{app::AppExit, math::DVec2, prelude::*, ui::UiGlobalTransform, window::PrimaryWindow};
 use feathrise_editor_animation_model::{
     data::{ContentItem, ContentKind},
+    host::AnimationHost,
+    preview::PreviewRuntime,
+    resources::BindingState,
     request::{GlbNodeTransform, GlbTreeRow, GlbTreeSelection},
+    types::{PoseGizmo, PoseTool},
 };
+use feathrise_editor_core::PresetWorkspaceTab;
 use feathrise_scene_content::SceneId;
 use feathrise_editor_ui::localization::EditorLocale;
 use serde_json::{Value, json};
 use std::{
+    io::Write,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -44,8 +53,23 @@ enum Step {
     Inspect,
     ScenePicture,
     DoubleClick,
-    WaitForFile,
+    WaitForPreview,
     EnterEdit,
+    SceneJoint,
+    SelectTransform,
+    SceneEditPicture,
+    WaitForScenePicture,
+    ManageClip,
+    DuplicateClip,
+    SeekCopy,
+    DragCopy,
+    SaveClip,
+    SaveReceipt,
+    CloseClip,
+    CheckScene,
+    SourceMenu(u8),
+    EditSource(u8),
+    OpenFile,
     Capture,
     Finish,
     FailureImage,
@@ -57,7 +81,15 @@ struct Run {
     path: PathBuf,
     start: Instant,
     step: Step,
+    trace: Option<(Step, Instant)>,
     direct: bool,
+    save_from_scene: bool,
+    clip_count: usize,
+    saved_clip: Option<String>,
+    drag: Option<(DVec2, DVec2, u8)>,
+    key_time: f32,
+    before: Vec3,
+    after: Vec3,
     joint: bool,
     clicks: usize,
     pointer: Option<(DVec2, u8)>,
@@ -72,13 +104,21 @@ struct Run {
     diagnostic: String,
 }
 
-pub fn install(app: &mut App, output: PathBuf, path: PathBuf) {
+pub fn install(app: &mut App, output: PathBuf, path: PathBuf, save_from_scene: bool) {
     app.insert_resource(Run {
         output,
         path,
         start: Instant::now(),
         step: Step::OpenScene,
+        trace: None,
         direct: false,
+        save_from_scene,
+        clip_count: 0,
+        saved_clip: None,
+        drag: None,
+        key_time: 0.,
+        before: Vec3::ZERO,
+        after: Vec3::ZERO,
         joint: false,
         clicks: 0,
         pointer: None,
@@ -95,6 +135,35 @@ pub fn install(app: &mut App, output: PathBuf, path: PathBuf) {
     .add_systems(Last, drive);
 }
 
+/// 只在验收进程记录阶段切换和等待现场，保留被异步重绑或关闭清理前的实际状态。
+fn trace(world: &World, run: &mut Run) -> Result<(), String> {
+    if run.trace.is_some_and(|(step, at)| step == run.step && at.elapsed() < Duration::from_secs(2)) {
+        return Ok(());
+    }
+    run.trace = Some((run.step, Instant::now()));
+    let media = world.resource::<AssetPreviewWorkspace>();
+    let preview = world.resource::<asset_preview::AssetPreviewState>();
+    let state = world.resource::<AnimationEditorState>();
+    let binding = world.resource::<BindingState>();
+    let runtime = world.resource::<PreviewRuntime>();
+    let frame = world.resource::<PoseGizmo>().frame.as_ref();
+    let target = media.scene_animation.as_ref().map(|t|
+        (t.id, &t.instance, t.root, world.get::<Visibility>(t.root), t.world.w_axis.truncate()));
+    let mut log = std::fs::OpenOptions::new().create(true).append(true)
+        .open(run.output.join("glb-tree-progress.log")).map_err(|e| e.to_string())?;
+    writeln!(log, "{:.2} {:?} scene={target:?} camera={} preview={:?}/{:?} {:?} visible={} document={} model={} status={}\n  source={:?} revision={} clip={} timeline={} editing={} node={:?} tool={:?} handles={:?} binding={:?} active={} failed={} ready={} banks={:?} front={} pose={:?}\n  {} / {} / {}",
+        run.start.elapsed().as_secs_f32(), run.step, world.resource::<AnimationHost>().scene_view.is_some(),
+        preview.selected_path, preview.selected_tab, preview.content, preview.render_visible,
+        preview.displayed_document.is_some(), preview.model.is_some(), preview.status,
+        state.source(), state.source_revision(), state.active_clip(), state.timeline_shown(), state.editing_animation(),
+        state.current().and_then(|s| s.selected_node), state.pose_tool, frame.map(|f| (f.mode, f.origin)),
+        binding.identity.as_ref().map(|id| (&id.model, id.revision, id.embedded_generation)),
+        binding.active, binding.failed, binding.ready(),
+        binding.banks.each_ref().map(|bank| (bank.root, bank.ready, bank.scanned, bank.nodes.len())),
+        runtime.front, runtime.published_pose.as_ref().map(|p| (p.clip, p.time)),
+        state.status, world.resource::<SceneEditorState>().status, run.diagnostic).map_err(|e| e.to_string())
+}
+
 fn drive(world: &mut World) {
     world.resource_scope(|world, mut run: Mut<Run>| {
         let result = if run.step == Step::FailureImage {
@@ -102,18 +171,25 @@ fn drive(world: &mut World) {
             Err(run.diagnostic.clone())
         } else if run.start.elapsed() > Duration::from_secs(120) {
             Err(format!("等待 {:?} 超时（独立标签 {}，骨骼 {}）：{}", run.step, run.direct, run.joint, run.diagnostic))
-        } else { advance(world, &mut run) };
+        } else { trace(world, &mut run).and_then(|()| advance(world, &mut run)) };
         let report = match result {
             Ok(false) => return,
             Ok(true) => json!({"passed":true, "rows":run.entries, "clip":run.clip.as_ref().map(|p| &p.1),
                 "joint":run.bone.as_ref().map(|p| &p.1), "inspected_fields":run.fields,
                 "mesh":run.mesh.as_ref().map(|m| &m.name), "mesh_inspected_fields":run.mesh_fields,
-                "pose_targets":run.pose_targets, "physical_input":false}),
+                "pose_targets":run.pose_targets, "scene_preview_and_edit":true, "scene_restored":true,
+                "saved_clip":run.saved_clip, "physical_input":false,
+                "drag":run.save_from_scene.then(|| json!({"node":run.bone.as_ref().unwrap().0.id,
+                    "time":run.key_time,"before":run.before.to_array(),"after":run.after.to_array()}))}),
             Err(error) if run.step != Step::FailureImage => {
                 // 保留出错时的实际窗口和选区，便于区分鼠标未命中、目录换代或属性未刷新。
                 let selection = world.resource::<GlbTreeSelection>();
-                run.diagnostic = format!("{error}；实际选区 {:?} {:?}，属性 {:?}", selection.path,
-                    selection.item, selection.properties.as_ref().map(|p| &p.name));
+                let animation = world.resource::<AnimationEditorState>();
+                let scene = world.resource::<SceneEditorState>();
+                run.diagnostic = format!("{error}；选区 {:?} {:?}，属性 {:?}，动画 {:?}，时间轴 {}，编辑 {}，选骨 {:?}，状态 {} / {}",
+                    selection.path, selection.item, selection.properties.as_ref().map(|p| &p.name),
+                    animation.source(), animation.timeline_shown(), animation.editing_animation(),
+                    animation.current().and_then(|session| session.selected_node), animation.status, scene.status);
                 request_screenshot(world, run.output.join("glb-tree-failure.png"));
                 run.start = Instant::now();
                 run.step = Step::FailureImage;
@@ -127,6 +203,13 @@ fn drive(world: &mut World) {
 }
 
 fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
+    // 只有显式打开文件这一步可以切标签。即使内部动画状态正确，误开模型页也必须失败。
+    if !run.direct && !matches!(run.step, Step::OpenScene | Step::SaveMigration(_) | Step::EditSource(_) | Step::OpenFile)
+        && (world.resource::<VegetationPresetEditorState>().active_tab != PresetWorkspaceTab::Scene
+            || world.resource::<AssetPreviewWorkspace>().has_tabs())
+    {
+        return Err("场景引用动画切换了工作台或新建了文件标签".into());
+    }
     match run.step {
         Step::OpenScene => {
             if !world.resource::<SceneEditorState>().open {
@@ -279,6 +362,14 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 return Ok(false);
             }
             run.mesh_fields.push(fields);
+            // 夹具角色 A、B 相隔三米，预置取景只改变镜头，不依赖资源数据行是否支持聚焦。
+            if !run.direct && let Some(a) = placement_origin(world, PLACEMENT)
+                && let Some(b) = placement_origin(world, "second-model")
+            {
+                let mut view = world.resource_mut::<crate::resources::SceneEditorViewportState>();
+                view.center = (a + b) * 0.5 + Vec3::Y * 0.5;
+                view.extent = 8.0;
+            }
             request_screenshot(world, run.output.join(if run.direct { "file-mesh.png" } else { "scene-mesh.png" }));
             run.step = Step::MeshPicture;
         }
@@ -302,7 +393,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 } else {
                     run.clicks += 1;
                     if run.clicks == 2 {
-                        run.step = Step::WaitForFile;
+                        run.step = Step::WaitForPreview;
                     }
                 }
             }
@@ -386,8 +477,18 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 run.step = Step::ClickItem;
             }
         }
-        Step::WaitForFile => {
-            if !gltf_tree::validation_tree_settled(world, &run.path) { return Ok(false); }
+        Step::WaitForPreview => {
+            if !run.direct {
+                let Some(target) = &world.resource::<AssetPreviewWorkspace>().scene_animation else {
+                    run.diagnostic = world.resource::<SceneEditorState>().status.clone();
+                    return Ok(false);
+                };
+                if target.scene != SceneId::parse(SCENE)? || target.instance != PLACEMENT
+                    || !run.path.ends_with(&target.path) {
+                    return Err("动画预览未绑定被双击的场景实例".into());
+                }
+            }
+            if bridge::timeline_ruler(world).is_none() { return Ok(false); }
             let animation = world.resource::<AnimationEditorState>();
             let clip = run.clip.as_ref().unwrap();
             if animation.source() == Some(run.path.as_path())
@@ -401,21 +502,144 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             {
                 if !animation.timeline_shown() || !animation.can_edit_selected() || animation.busy() { return Ok(false); }
                 if animation.editing_animation() || feathrise_editor_animation::animation_handles_submitted(world) {
-                    return Err("双击场景树中的源 GLB 动画应先进入预览".into());
+                    return Err("双击源 GLB 动画应先进入预览".into());
                 }
+                run.clip_count = animation.active_document().unwrap().clips.len();
                 run.step = Step::EnterEdit;
             }
         }
         Step::EnterEdit => {
-            use crate::ui::asset_preview::animation::workflow_validation as bridge;
             if run.pointer.is_none() && world.resource::<AnimationEditorState>().editing_animation() {
-                run.direct = true;
-                run.step = Step::ReadTree;
+                run.step = if run.direct { Step::ReadTree } else { Step::SceneJoint };
             } else {
-                let point = bridge::original_button(world, bridge::AnimationCommand::ToggleEditing)
-                    .and_then(|button| world.get::<UiGlobalTransform>(button)).map(|t| t.translation.as_dvec2());
-                click(world, run, point);
+                let button = bridge::original_button(world, AnimationCommand::ToggleEditing);
+                click_button(world, run, button);
             }
+        }
+        Step::SceneJoint => {
+            let bone = run.bone.as_ref().unwrap().0;
+            let row = visible_item(world, &run.path, bone).and_then(|row| caption_point(world, row));
+            if click(world, run, row) { run.step = Step::SelectTransform; }
+        }
+        Step::SelectTransform => {
+            let button = bridge::original_button(world, AnimationCommand::TransformPose);
+            if click_button(world, run, button) { run.step = Step::SceneEditPicture; }
+        }
+        Step::SceneEditPicture => {
+            let node = run.bone.as_ref().unwrap().0.id;
+            if !scene_pose_visible(world, run, node) || !check_pose_target(world, run, Some(node)) { return Ok(false); }
+            request_screenshot(world, run.output.join(if run.save_from_scene { "glb-tree.png" } else { "scene-clip-edit.png" }));
+            run.step = Step::WaitForScenePicture;
+        }
+        Step::WaitForScenePicture => {
+            if let Some(result) = screenshot_result(world) {
+                result?;
+                run.step = if run.save_from_scene { Step::ManageClip } else { Step::CloseClip };
+            }
+        }
+        Step::ManageClip => {
+            let button = bridge::original_manage_button(world);
+            if click_button(world, run, button) { run.step = Step::DuplicateClip; }
+        }
+        Step::DuplicateClip => {
+            let button = bridge::original_duplicate_button(world);
+            if run.pointer.is_none() {
+                let Some(button) = button else { return Ok(false); };
+                let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
+                if !crate::ui::file_manager_validation::reveal_rules_control(world, window, button, &mut None) {
+                    return Ok(false);
+                }
+            }
+            if click_button(world, run, button) { run.step = Step::SeekCopy; }
+        }
+        Step::SeekCopy => {
+            let state = world.resource::<AnimationEditorState>();
+            if state.active_clip() != run.clip_count || !state.editable() { return Ok(false); }
+            let Some((ruler, midpoint)) = bridge::timeline_ruler(world) else { return Ok(false); };
+            if click_button(world, run, Some(ruler)) {
+                run.key_time = midpoint;
+                run.step = Step::DragCopy;
+            }
+        }
+        Step::DragCopy => {
+            // 副本、实际关节和当前帧全部发布后，在组合工具的真实箭杆上拖动，松开走自动插帧。
+            if run.drag.is_none() {
+                let node = run.bone.as_ref().unwrap().0.id;
+                let state = world.resource::<AnimationEditorState>();
+                if !state.auto_key { return Err("夹具自动插帧未启用".into()); }
+                if !scene_pose_visible(world, run, node) { return Ok(false); }
+                let Some(pose) = world.resource::<PreviewRuntime>().published_pose.as_ref()
+                    .filter(|p| p.clip == run.clip_count && (p.time - run.key_time).abs() < 1e-4)
+                    else { return Ok(false); };
+                run.before = pose.local[node].translation;
+                let Some((_, start, end)) = super::pose_group_validation::hip_targets(world, node) else { return Ok(false); };
+                run.drag = Some((start, end, 0));
+            }
+            if super::pose_group_validation::advance_drag(world, &mut run.drag)? { run.step = Step::SaveClip; }
+        }
+        Step::SaveClip => {
+            let editor = world.resource::<AnimationEditorState>();
+            let Some(session) = editor.current() else { return Ok(false); };
+            run.diagnostic = editor.status.clone();
+            // 按下前核对目标；发出释放后即使已经保存完毕，仍要完成同一点击的收尾。
+            if run.pointer.is_none() {
+                if editor.busy() || !session.dirty() || session.document.clips.len() != run.clip_count + 1
+                    || session.clip != run.clip_count { return Ok(false); }
+                let node = run.bone.as_ref().unwrap().0.id;
+                let clip = &session.document.clips[session.clip];
+                let Some(key) = clip.channels.iter().find(|channel| channel.node == node && channel.path == "translation")
+                    .and_then(|channel| channel.keys.iter().find(|key| (key.time - run.key_time).abs() < 1e-4))
+                    else { return Ok(false); };
+                run.after = Vec3::from_slice(&key.value);
+                if run.after.abs_diff_eq(run.before, 1e-5) { return Ok(false); }
+                run.saved_clip = Some(clip.name.clone());
+            }
+            let button = scene_format_validation::action_button(world, crate::types::EditorAction::Save);
+            if click_button(world, run, button) { run.step = Step::SaveReceipt; }
+        }
+        Step::SaveReceipt => {
+            let editor = world.resource::<AnimationEditorState>();
+            run.diagnostic = format!("{} / {}", editor.status, world.resource::<SceneEditorState>().status);
+            let Some((path, result)) = &editor.project_save_receipt else { return Ok(false); };
+            if path != &run.path { return Err("顶栏保存目标不是当前引用源文件".into()); }
+            result.as_ref().map_err(Clone::clone)?;
+            if !editor.busy() && editor.current().is_some_and(|session| !session.dirty()) { run.step = Step::CloseClip; }
+        }
+        Step::CloseClip => {
+            let button = bridge::original_button(world, AnimationCommand::CloseTimeline);
+            if click_button(world, run, button) { run.step = Step::CheckScene; }
+        }
+        Step::CheckScene => {
+            if world.resource::<AssetPreviewWorkspace>().scene_animation.is_some()
+                || world.resource::<BindingState>().active || feathrise_editor_animation::animation_handles_submitted(world)
+                || world.resource::<AnimationEditorState>().timeline_shown()
+                || placement_origin(world, PLACEMENT).is_none() || placement_origin(world, "second-model").is_none()
+                || !preview_ready_for(world, SCENE) || world.resource::<SceneEditorState>().dirty {
+                run.diagnostic = "关闭源动画后等待原场景恢复".into();
+                return Ok(false);
+            }
+            if run.save_from_scene { return Ok(true); }
+            // 跨入口对照必须独立打开文件，不能再依赖双击场景引用动画隐式创建文件标签。
+            run.step = Step::SourceMenu(0);
+        }
+        Step::SourceMenu(frame) => {
+            run.step = source_glb_entry::open_menu(world, PLACEMENT, frame)?
+                .map_or(Step::EditSource(0), Step::SourceMenu);
+        }
+        Step::EditSource(3) => run.step = Step::OpenFile,
+        Step::EditSource(frame) => {
+            run.step = source_glb_entry::choose_action(world, frame)?.map_or(Step::OpenFile, Step::EditSource);
+        }
+        Step::OpenFile => {
+            // 树行先于 Scene0 发布。若首击还在 RevealPending，随后显示完整模型会清除双击身份。
+            let state = world.resource::<AnimationEditorState>();
+            let preview = world.resource::<asset_preview::AssetPreviewState>();
+            if !bridge::input_ready(world)
+                || state.current().is_none_or(|session| preview.displayed_model_document(&session.document).is_none())
+                || !gltf_tree::validation_tree_settled(world, &run.path) { return Ok(false); }
+            run.direct = true;
+            run.clicks = 0;
+            run.step = Step::DoubleClick;
         }
         Step::Capture => {
             request_screenshot(world, run.output.join("glb-tree.png"));
@@ -430,6 +654,37 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         Step::FailureImage => unreachable!(),
     }
     Ok(false)
+}
+
+fn click_button(world: &mut World, run: &mut Run, button: Option<Entity>) -> bool {
+    let point = button.and_then(|button| world.get::<UiGlobalTransform>(button)).map(|t| t.translation.as_dvec2());
+    click(world, run, point)
+}
+
+/// 保存后的热重载可以更换实体，按夹具摆放身份查找实际活动的根，不能让原根消失冒充恢复。
+fn placement_origin(world: &World, id: &str) -> Option<Vec3> {
+    let scene = world.resource::<SceneEditorState>().selected_scene_id.as_ref()?;
+    let roots = world.resource::<crate::ui::placement_water::PlacementInstanceIndex>().roots_for(scene, id);
+    let root = roots.iter().copied().find(|&root|
+        world.get::<feathrise_scene::ScenePlacementInstance>(root).is_some_and(|p| p.is_active())
+            && world.get::<Visibility>(root).is_some_and(|v| *v != Visibility::Hidden))?;
+    Some(world.get::<GlobalTransform>(root)?.translation())
+}
+
+/// 姿势被动画系统接受不等于在场景正确显示。核对实际发布的关节实体、相机和手柄原点。
+fn scene_pose_visible(world: &World, run: &mut Run, node: usize) -> bool {
+    let runtime = world.resource::<PreviewRuntime>();
+    let binding = world.resource::<BindingState>();
+    let joint = binding.node(runtime.front, node).and_then(|e| world.get::<GlobalTransform>(e));
+    let handle = world.resource::<PoseGizmo>().frame.as_ref();
+    let view = world.resource::<AnimationHost>().scene_view.as_ref();
+    run.diagnostic = format!("场景关节 {node}，绑定 {}，手柄 {:?}，渲染位置 {:?}",
+        binding.active, handle.map(|h| h.origin), joint.map(|t| t.translation()));
+    let target = world.resource::<AssetPreviewWorkspace>().scene_animation.as_ref();
+    binding.active && target.is_some_and(|t| world.get::<Visibility>(t.root) == Some(&Visibility::Hidden))
+        && placement_origin(world, "second-model").is_some()
+        && handle.zip(view).is_some_and(|(h, v)| h.mode == PoseTool::Transform && h.camera == v.camera
+            && joint.is_some_and(|t| h.origin.abs_diff_eq(t.translation(), 1e-4)))
 }
 
 /// 使用原窗口提交的姿势手柄组核对可写目标，检查网格时常驻的骨架绘制不计入。

@@ -39,7 +39,6 @@ pub enum AnimationAction {
     #[default]
     TogglePlayback,
     ToggleLoop,
-    Save,
     Reload,
     Undo,
     Redo,
@@ -52,6 +51,7 @@ pub enum AnimationAction {
     MovePose,
     RotatePose,
     ScalePose,
+    TransformPose,
     InsertPose,
     ToggleAutoKey,
     ResetPose,
@@ -79,6 +79,7 @@ impl AnimationAction {
             Self::MovePose => PoseTool::Move,
             Self::RotatePose => PoseTool::Rotate,
             Self::ScalePose => PoseTool::Scale,
+            Self::TransformPose => PoseTool::Transform,
             _ => return None,
         })
     }

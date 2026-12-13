@@ -649,6 +649,7 @@ animation.pose.node	节点 {name}	Node {name}
 animation.pose.insert	插入姿势（{count} 骨）	Insert Pose ({count} bones)
 animation.timeline.zoom	时间轴缩放　Ctrl + 滚轮	Zoom   Ctrl + Wheel
 animation.status.edit	编辑中 · 保存至 {file}	Editing · Save to {file}
+animation.status.edit_source	编辑中 · 保存至 {file} · 影响全部引用	Editing · Save to {file} · Affects all instances
 animation.status.read	只读	Read Only
 animation.status.busy	正在处理	Working
 animation.status.saved	已保存	Saved

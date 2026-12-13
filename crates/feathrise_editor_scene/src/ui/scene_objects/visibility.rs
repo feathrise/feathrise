@@ -78,6 +78,7 @@ pub(crate) fn restore_placement_base_visibility(world: &mut World, root: Entity,
 
 #[derive(Resource, Default)]
 pub(crate) struct ObjectVisibilityState {
+    animated: Option<Entity>, // 与眼睛和参与开关共用原始显隐记录，临时姿态不改碰撞。
     roots: BTreeSet<Entity>,
     intents: HashMap<Entity, PlacementVisibilityIntent>, // 与根同生共灭；不逐帧扫描或依赖会回绕的change tick。
     dirty: BTreeSet<Entity>,
@@ -188,6 +189,7 @@ pub(super) fn sync_visibility(
     browser: Res<EditorGltfBrowserState>,
     deletions: Option<Res<PlacementDeletionIndex>>,
     objects: Option<Res<SceneObjectState>>,
+    animation: crate::ui::asset_preview::animation::AnimatedPlacement,
     mut state: ResMut<ObjectVisibilityState>,
     mut roots: Query<(
         &ScenePlacementInstance,
@@ -211,10 +213,15 @@ pub(super) fn sync_visibility(
         state.after = None;
     }
     let mut work = Vec::with_capacity(64);
-    // 恢复优先使用真实覆盖根，空场景或无覆盖时不等待完整场景索引扫描。
+    // 只处理动画实际替换的旧、新两个根，姿态发布当帧就交接，避免两层模型重叠。
+    let animated = enabled.then(|| animation.replaced_root()).flatten();
     if !enabled {
         work.extend(state.overridden.iter().take(64).copied());
+    } else if animated != state.animated {
+        work.extend(state.animated);
+        work.extend(animated);
     }
+    state.animated = animated;
     // 单个参与操作不用等待整棵场景树扫描，仍共用现有显隐预算。
     while work.len() < 64 {
         let Some(entity) = state.participation_dirty.pop_first() else { break; };
@@ -271,7 +278,7 @@ pub(super) fn sync_visibility(
         }
         let (hidden, participation_disabled) = reasons;
         let was_disabled = previous.as_ref().is_some_and(|visibility| visibility.participation_disabled);
-        if hidden || participation_disabled {
+        if hidden || participation_disabled || animated == Some(entity) {
             if let Some(mut previous) = previous {
                 if was_disabled != participation_disabled {
                     previous.participation_disabled = participation_disabled;

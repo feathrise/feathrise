@@ -233,6 +233,8 @@ pub(crate) struct RetiredSceneCandidate {
     path: Arc<PathBuf>,
 }
 
+// 目前仅生命周期测试在此构造并重复发布冻结来源，正式关闭流程仍须回收已持有的候选。
+#[cfg(test)]
 impl FrozenSceneCandidate {
     pub(crate) fn new(asset: MeshCandidateAsset, server: &AssetServer) -> Result<Self, &'static str> {
         let scene = asset.scene(server)?; // 来源表、正式计划和实例始终从同一候选加载 Scene0。
@@ -250,7 +252,9 @@ impl FrozenSceneCandidate {
         debug_assert!(Arc::strong_count(&self.asset.path) > 1);
         retirement.push((self.scene, self.asset.retire(registry)));
     }
+}
 
+impl FrozenSceneCandidate {
     pub(crate) fn retire(self, retirement: &mut AuthoringRetirement) -> RetiredSceneCandidate {
         let Self { asset: MeshCandidateAsset { gltf, path }, scene } = self;
         let result = RetiredSceneCandidate { gltf: gltf.id(), scene: scene.id(), path,

@@ -26,13 +26,14 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_author_tools::{AuthorTool, TransformPreview};
 use crate::viewport::tool_preview::{AuthorToolFrame, foreground::{Canvas, Foreground}};
 use crate::standalone::embedded_snapshot::EmbeddedSnapshotState;
-use feathrise_editor_animation_model::gizmo::{self, MeshEditTool, MoveConstraint};
+use feathrise_editor_animation_model::{gizmo::{self, MoveConstraint}, types::PoseGizmo};
 
 #[derive(SystemParam)]
 pub(crate) struct NodeGizmoHost<'w, 's> {
     browser: Res<'w, EditorGltfBrowserState>,
     tree: TreeView<'w>,
     preview: Option<Res<'w, AssetPreviewState>>,
+    media: Option<Res<'w, crate::ui::asset_preview::AssetPreviewWorkspace>>,
     animation: Option<Res<'w, AnimationEditorState>>,
     sidebar: Option<Res<'w, SceneEditorSidebarState>>,
     pointer: crate::viewport::context::ViewportPointer<'w, 's>,
@@ -55,6 +56,7 @@ pub(crate) fn draw_placement_move(
     mut foreground: ResMut<Foreground>,
 ) {
     if !editor.open
+        || host.media.as_ref().is_some_and(|media| media.scene_animation.is_some())
         || !(mode.mode == ViewportMode::Select || editor.placement_transform_enabled && mode.mode.transforms_placement())
         || editor.tool != EditorTool::Inspect
         || editor.scene_transition_in_progress
@@ -162,12 +164,27 @@ pub(crate) fn draw_placement_move(
     }.draw(mode.mode, pointer, &mut tools, &mut canvas);
 }
 
-/// 元素编辑只提供世界选区中心和可用操作；手柄使用与对象模式相同的绘制。
+/// 在角色姿态发布后加入本帧公共前景，动画模块不再维护独立的线框手柄。
+pub(crate) fn draw_pose_transform(
+    pose: Option<ResMut<PoseGizmo>>,
+    mut tools: ResMut<AuthorToolFrame>,
+    mut foreground: ResMut<Foreground>,
+) {
+    let Some(mut pose) = pose else { return; };
+    let Some(frame) = pose.frame.as_ref() else { return; };
+    let camera = MoveCamera(frame.camera);
+    let before = (tools.preview.items.len(), foreground.vertex_count());
+    draw_element_transform(camera, frame.origin, frame.basis, frame.mode.into(),
+        frame.active.map(Into::into), frame.guide.map(Into::into), frame.cursor, &mut tools, &mut foreground);
+    pose.submitted = tools.error.is_none() && before != (tools.preview.items.len(), foreground.vertex_count());
+}
+
+/// 网格与动画只提供选区中心、局部缩放基和当前约束，统一走对象的手柄绘制。
 pub(crate) fn draw_element_transform(
     camera: MoveCamera,
     origin: Vec3,
+    basis: Mat3,
     handles: TransformHandles,
-    horizontal: bool,
     active: Option<MoveHandle>,
     guide: Option<MoveHandle>,
     cursor: Option<Vec2>,
@@ -177,7 +194,7 @@ pub(crate) fn draw_element_transform(
     let size = camera.size * camera.inverse_scale;
     let mut canvas = foreground.canvas(size);
     PlacementGizmo {
-        camera, origin, basis: Mat3::IDENTITY, building: horizontal, local: true,
+        camera, origin, basis, building: false, local: true,
         animated: false, yaw_only: false, active, guide,
         yaw: 0.0, before_yaw: None, anchor: None,
     }.draw(handles, cursor.map(|point| point * size), tools, &mut canvas);
@@ -316,7 +333,7 @@ impl PlacementGizmo {
             }
             return;
         }
-        gizmo::handle_segments(MeshEditTool::Rotate, *self.camera, self.origin, |constraint, a, b| {
+        gizmo::rotation_segments(*self.camera, self.origin, |constraint, a, b| {
             let active = self.active == Some(MoveHandle::AnimationRotation(constraint));
             let color = match constraint {
                 MoveConstraint::X => transform_axis_color(MoveAxis::X, active),

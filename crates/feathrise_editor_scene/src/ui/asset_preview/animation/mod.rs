@@ -18,6 +18,8 @@ use feathrise_editor_project_browser_model::file_operations::path_key;
 use std::path::{Path, PathBuf};
 
 pub(crate) mod project_close;
+mod mounted;
+pub(crate) use mounted::AnimatedPlacement;
 mod source_scene;
 pub(crate) use feathrise_editor_animation_model::resources::AnimationEditorState;
 pub(super) use feathrise_editor_animation_model::{
@@ -48,6 +50,9 @@ mod workflow_validation_tests;
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct AnimationInputHost;
 
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::ui) struct SceneAnimationOpen;
+
 #[derive(SystemParam)]
 struct HostInputs<'w, 's> {
     editor: Res<'w, SceneEditorState>,
@@ -65,6 +70,8 @@ struct HostInputs<'w, 's> {
     external: Option<Res<'w, crate::authoring::TerrainExternalChangeState>>,
     scene_drag: Option<Res<'w, SceneBrowserDragState>>,
     shading: crate::viewport::shading::Pointer<'w, 's>,
+    media: Option<Res<'w, AssetPreviewWorkspace>>,
+    pointer: crate::viewport::context::ViewportPointer<'w, 's>,
 }
 
 /// 取得租约时立即同步，归还后也由宿主同步。路径不变时保持动画资源的变更标记。
@@ -116,6 +123,13 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
         sync_blender_writes(&mut animation.into(), &source.documents.file_writes);
     }
     host.tab = source.workspace.active_tab;
+    use crate::viewport::components::ViewportHost;
+    host.scene_view = source.media.as_ref().and_then(|media| media.scene_animation.as_ref())
+        .filter(|_| host.tab == feathrise_editor_core::PresetWorkspaceTab::Scene)
+        .and_then(|_| source.pointer.document_input(ViewportHost::Scene))
+        .map(|frame| feathrise_editor_animation_model::host::SceneAnimationView {
+            entity: frame.camera_entity, camera: *frame.camera, cursor: frame.cursor, hovered: frame.hovered,
+        });
     host.shared_document_commands = source.shared_commands.is_some();
     host.open = source.editor.open;
     host.closing = source.editor.close_requested;
@@ -145,7 +159,8 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
         .scene_drag
         .as_ref()
         .is_some_and(|state| state.blocks_other_mouse() || state.press.is_some());
-    host.shading_hovered = source.shading.cursor_over();
+    host.shading_hovered = if host.scene_view.is_some() { source.shading.cursor_over_host(ViewportHost::Scene) }
+        else { source.shading.cursor_over() };
 }
 
 /// 有工作台时只接受其已绑定的工程根；无工作台的独立编辑器沿用已绑定路径。
@@ -189,7 +204,10 @@ pub(super) fn install(app: &mut App) {
     install_input_boundary(app);
     app.add_message::<PreviewRigAnimation>()
         .add_message::<crate::ui::scene_motion::OpenSceneAnimation>()
+        .add_systems(Update, mounted::maintain.after(super::workspace::actions)
+            .before(AnimationInputHost).in_set(SceneEditorSystemSet::Input))
         .add_systems(Update, source_scene::open
+            .in_set(SceneAnimationOpen)
             .after(crate::ui::scene_context_menu::SceneMenuDispatch)
             .after(super::workspace::actions)
             // 场景菜单在输入占用发布之后提交，异步动画驱动从本帧 Tasks 接续。

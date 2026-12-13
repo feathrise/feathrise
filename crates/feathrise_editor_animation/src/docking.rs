@@ -11,7 +11,7 @@ use super::{
 use feathrise_editor_animation_model::{
     assembly::{AnimationCreateClipMenu, SceneTimelineHost},
     host::AnimationHost,
-    media::{AssetPreviewState, AssetPreviewWorkspace, central_glb},
+    media::{AssetPreviewState, AssetPreviewWorkspace},
 };
 
 #[derive(Component, Clone, Copy, Default)]
@@ -88,8 +88,12 @@ impl Context<'_> {
         self.scene.as_deref().filter(|scene| scene.open)
     }
 
+    pub(super) fn scene_reference(&self) -> bool {
+        self.media.as_ref().is_some_and(|media| media.scene_animation.is_some())
+    }
+
     pub(super) fn central_glb(&self) -> Option<&str> {
-        central_glb(self.media.as_deref()?, self.host.as_deref()?.tab)
+        self.media.as_deref()?.animation_target(self.host.as_deref()?.tab).map(|(_, path)| path)
     }
 
     pub(super) fn timeline_visible(&self, state: &AnimationEditorState) -> bool {

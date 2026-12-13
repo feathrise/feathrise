@@ -19,6 +19,27 @@ fn channel_titles_prioritize_the_selected_property_across_documents() {
 }
 
 #[test]
+fn expanding_the_footer_keeps_the_selected_track_visible_without_pinning_scroll() {
+    use super::super::TimelineViewInput;
+    let mut app = App::new();
+    app.add_systems(Update, presentation::prepare_navigation);
+    let panel = app.world_mut().spawn((Host::Animation, PanelState {
+        identity: Some(1), row_count: 10, viewport: Viewport { page: 2, page_size: 5, ..Viewport::new(1.0, 30) },
+        rows: (2..7).map(|id| PanelRow { id: RowId::Track(id), selected: id == 6, label: String::new(),
+            selectable: true, expanded: None, keys: None }).collect(), ..default()
+    })).id();
+    let list = app.world_mut().spawn((Host::Animation, TimelineViewInput::default(), ComputedNode {
+        size: Vec2::new(500.0, 116.0), inverse_scale_factor: 1.0, ..default()
+    })).id();
+    app.update();
+    let measured = app.world().get::<TimelineViewInput>(list).unwrap().viewport;
+    assert_eq!((measured.page, measured.page_size), (3, 4));
+    app.world_mut().get_mut::<PanelState>(panel).unwrap().viewport = Viewport { page: 1, ..measured };
+    app.update();
+    assert_eq!(app.world().get::<TimelineViewInput>(list).unwrap().viewport.page, 1);
+}
+
+#[test]
 fn a_switched_document_keeps_its_page_until_its_own_layout_is_measured() {
     use super::super::TimelineViewInput;
     let mut app = App::new();

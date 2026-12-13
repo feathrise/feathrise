@@ -19,6 +19,7 @@ pub(super) fn loaded_at(root: Option<&std::path::Path>) -> (App, MeshCandidateAs
     loaded_impl(root, false)
 }
 
+#[cfg(feathrise_world_instance_mapping)]
 /// 在同一真实 GLB 加载夹具上启用 Bevy 的 Scene0 实例化；不手工伪造节点或根。
 pub(super) fn loaded_world_at(root: &std::path::Path) -> (App, MeshCandidateAsset, Handle<Mesh>) {
     loaded_impl(Some(root), true)

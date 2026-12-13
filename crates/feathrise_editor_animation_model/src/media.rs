@@ -490,6 +490,7 @@ pub struct AssetPreviewState {
     pub external_constructed: bool, // 组合根遵守应用完整Ready门，普通GLB仍保留原子热更与子资产扫描。
     pub external_title: Option<String>, // 领域标题由实际作者应用提供，不在编辑器内绑定游戏术语。
     pub render_visible: bool, // 角色画布滚出裁剪视口后同时暂停动画与额外渲染。
+    pub scene_animation_tab: Option<u64>, // 场景相机展示绑定后的姿态，原模型画布不另开相机。
     pub sidebar_model_tools_hidden: bool, // 主场景根只查看文件信息，文件列表的小预览只浏览模型。
     pub selected_path: Option<String>, // 与SceneEditorState做O(1)身份比较。
     /// 实际装载此模型的中央标签；同路径关闭重开不能沿用旧实例。
@@ -558,6 +559,11 @@ impl AssetPreviewState {
             && gesture.node == node && gesture.entity == entity && gesture.world == world && gesture.ticket == ticket)
     }
 
+    /// 场景中的源动画只借用完整模型文档。切换宿主时不能让新标签认领旧根。
+    pub fn model_document_visible(&self) -> bool {
+        self.render_visible || self.scene_animation_tab.is_some() && self.scene_animation_tab == self.selected_tab
+    }
+
     /// 根、源文档和 GLTF 依赖必须同时仍是当前完整画面，任何换代立即使旧认领失效。
     pub fn displayed_model_document(&self, document: &Arc<super::data::AnimationDocument>) -> Option<&DisplayedModelDocument> {
         let displayed = self.displayed_document.as_ref()?;
@@ -569,7 +575,7 @@ impl AssetPreviewState {
             && model.catalog.gltf == displayed.gltf
             && model.target == AssetPreviewModelTarget::Scene0
             && model.scene_ready
-            && self.render_visible
+            && self.model_document_visible()
             && matches!(&self.content, AssetPreviewContent::Model { handle, phase: AssetPreviewPhase::Ready, .. }
                 if handle == &displayed.scene))
             .then_some(displayed)
@@ -705,9 +711,24 @@ pub struct CompatiblePreviewTexture {
 }
 
 
+/// 场景里正在编辑的引用。只持有当前摆放和一次打开的身份，不创建文件标签。
+#[derive(Debug)]
+pub struct SceneAnimationTarget {
+    pub id: u64,
+    pub path: String,
+    pub scene: feathrise_scene_content::SceneId,
+    pub asset_root: std::path::PathBuf,
+    pub instance: String,
+    pub index: usize,
+    pub root: Entity,
+    pub world: Mat4,
+    pub layer: usize,
+}
+
 /// 图片/模型/音频按路径保留多个标签；只有活动文件使用唯一画布，后台只留下身份、视角或试听位置。
 #[derive(Resource, Debug, Default)]
 pub struct AssetPreviewWorkspace {
+    pub scene_animation: Option<SceneAnimationTarget>,
     pub expanded: Option<ExpandedAssetPreview>,
     pub parked: Vec<ExpandedAssetPreview>,
     pub next_tab: u64,
@@ -718,6 +739,20 @@ pub struct AssetPreviewWorkspace {
 pub const MAX_MEDIA_TABS: usize = 32; // 仅32份轻量身份/视角/位置，绝不保留32套模型、RTT或音频输出。
 
 impl AssetPreviewWorkspace {
+    /// 已挂载到模型文档投影的来源。停放的普通文件不能覆盖场景当前引用。
+    pub fn model_document(&self) -> Option<(u64, &String)> {
+        if let Some(target) = &self.scene_animation { return Some((target.id, &target.path)); }
+        self.expanded.as_ref().filter(|_| self.central_active).map(|tab| (tab.id, &tab.path))
+    }
+
+    /// 同一套动作与文档只认当前宿主提供的来源。普通建模、文件树继续只读真实文件标签。
+    pub fn animation_target(&self, tab: PresetWorkspaceTab) -> Option<(u64, &str)> {
+        if tab == PresetWorkspaceTab::Scene {
+            return self.scene_animation.as_ref().map(|target| (target.id, target.path.as_str()));
+        }
+        Some((self.expanded.as_ref()?.id, central_glb(self, tab)?))
+    }
+
     /// 中央模型文件只向三维工作台提交内容。图片、音频等继续使用媒体页。
     pub fn editing_model(&self) -> bool {
         self.central_active && self.expanded.as_ref()
@@ -734,6 +769,7 @@ impl AssetPreviewWorkspace {
 
     /// 释放最多32份轻量文件/视角身份；唯一画布沿原加载链归还侧栏，不增加模型副本。
     pub fn close_all_tabs(&mut self) -> Option<(String, feathrise_editor_core::PresetWorkspaceTab)> {
+        self.scene_animation = None;
         self.parked.clear();
         self.central_active = false;
         self.restore_view = false;

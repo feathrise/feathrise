@@ -53,6 +53,7 @@ pub(crate) fn install(
     match output.file_name().and_then(|name| name.to_str()) {
         Some("glb-tree") => feathrise_editor_scene::standalone::install_glb_tree_validation(
             app, output, project.context.asset_roots[0].join(TREE_ASSET),
+            std::env::var(GLB_TREE_POSE).as_deref() == Ok("scene"),
         ),
         Some(stage @ ("pose-author" | "pose-reopen")) => {
             let reopen = stage == "pose-reopen";
@@ -88,9 +89,16 @@ pub(super) fn run(
     crate::project_browser_validation::fixture::prepare(assets)?;
     write_json(&work.join(OWNER), &owner(&project))?;
     let tree_pose = std::env::var(GLB_TREE_POSE).as_deref() == Ok("1");
-    let tree_baseline = if tree_pose {
+    let save_from_scene = std::env::var(GLB_TREE_POSE).as_deref() == Ok("scene");
+    let tree_baseline = if tree_pose || save_from_scene {
         let baseline = tree_pose::prepare(assets)?;
-        editor_stage(&project, work, target, control, "glb-tree", "glb-tree", steps)?;
+        let report = editor_stage(&project, work, target, control, "glb-tree", "glb-tree", steps)?;
+        // 专项在场景中写源片段。普通跨入口对照仍要求源文件原字节不变。
+        if save_from_scene {
+            let disk = tree_pose::verify_scene_clip(assets, &baseline, &report)?;
+            steps.push(json!({"stage":"scene_reference_clip_disk","passed":true,"disk":disk}));
+            return Ok(());
+        }
         let sha = verify_preview_source(&assets.join(TREE_ASSET), &baseline.model)?;
         steps.push(json!({"stage":"source_tree_model_unchanged","sha256":sha,"passed":true}));
         Some(baseline)
@@ -267,6 +275,9 @@ fn editor_stage(
         .env(OUTPUT, &directory);
     if evidence == "pose-group" && std::env::var(GLB_TREE_POSE).as_deref() == Ok("1") {
         command.env(GLB_TREE_POSE, "1");
+    }
+    if stage == "glb-tree" && std::env::var(GLB_TREE_POSE).as_deref() == Ok("scene") {
+        command.env(GLB_TREE_POSE, "scene");
     }
     if evidence == "scene-motion" && std::env::var("FEATHRISE_MOTION_TRIGGER_VALIDATION").as_deref() == Ok("1") {
         command.env("FEATHRISE_MOTION_TRIGGER_VALIDATION", "1");

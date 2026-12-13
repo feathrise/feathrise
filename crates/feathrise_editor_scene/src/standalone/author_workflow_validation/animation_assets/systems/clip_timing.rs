@@ -3,14 +3,14 @@
 use super::*;
 use bevy::{math::DVec2, text::EditableText};
 use crate::ui::file_manager_validation::{replace_validation_field, reveal_rules_control};
-use bridge::AnimationCommand::{self, Redo, Save, Undo};
+use crate::types::EditorAction::{Redo, Save, Undo};
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
     Button(&'static str),
     Field(&'static str, &'static str),
     Screenshot(&'static str),
-    Command(AnimationCommand),
+    Command(EditorAction),
     Check(usize, Option<f32>),
     Saved,
 }
@@ -127,7 +127,7 @@ pub(super) fn advance(world: &mut World, paths: &Paths, reopen: bool) -> Result<
                 click_control(world, check, window, button)
             }
             Step::Command(command) => {
-                let button = bridge::original_button(world, command);
+                let button = crate::standalone::scene_format_validation::action_button(world, command);
                 click_control(world, check, window, button)
             }
             Step::Field(name, value) => {

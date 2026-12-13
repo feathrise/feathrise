@@ -107,6 +107,8 @@ impl WorkbenchHost<'_> {
         use crate::ui::sidebars::EditorRightSidebarTab;
         use crate::ui::vegetation_preset_editor::PresetWorkspaceTab;
 
+        // 场景中的源动画也由姿势工具栏接管，普通对象不能同时消费同一次点击。
+        if self.media.as_ref().is_some_and(|media| media.scene_animation.is_some()) { return None; }
         if self.sidebar.as_ref().is_some_and(|sidebar|
             matches!(sidebar.right, EditorRightSidebarTab::Rigging | EditorRightSidebarTab::Weights)) {
             return None;
@@ -373,7 +375,6 @@ pub(super) fn style(
     let mut rebound = false;
     if let Ok((mut rail, context, owner)) = rails.single_mut() {
         tools = *context;
-        if *owner != ViewportHost::Asset { tools.pose = None; }
         let next = (*owner, tools.pose.is_some(), tools.weights.is_some(), editing_mesh);
         rebound = binding.replace(next).is_some_and(|old| old != next);
         let show = tools.weights.is_some() || tools.pose.is_some() || host.active() == Some(*owner);
@@ -384,7 +385,7 @@ pub(super) fn style(
         let external = matches!(button, ModeButton::Filter(SelectionFilter::Domain));
         let hidden = match button {
             ModeButton::Mode(mode) if tools.weights.is_some() => !matches!(mode, ViewportMode::Select | ViewportMode::Edit),
-            ModeButton::Mode(mode) if tools.pose.is_some() => matches!(mode, ViewportMode::Transform | ViewportMode::Edit),
+            ModeButton::Mode(mode) if tools.pose.is_some() => *mode == ViewportMode::Edit,
             ModeButton::Mode(mode) => mesh.is_some_and(|state| !state.supports_tool(*mode)),
             _ => external && domain.as_ref().is_none_or(|state| !state.enabled),
         };

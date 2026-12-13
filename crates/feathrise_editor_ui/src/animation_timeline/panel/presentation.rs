@@ -33,7 +33,14 @@ pub(super) fn prepare_navigation(
         target.first_row_extra = host.first_row_extra();
         let mut viewport = state.viewport;
         if !switching && node.size().y > 0.0 {
-            viewport.page_size = target.page_size(node.size().y * node.inverse_scale_factor());
+            let capacity = target.page_size(node.size().y * node.inverse_scale_factor());
+            // 颜色、曲线等编辑项展开时，只将刚被挤出的可见选中轨道移回底边。平时不干预滚动。
+            if capacity < viewport.page_size && let Some(slot) = state.rows.iter()
+                .position(|row| row.selected && matches!(row.id, super::RowId::Track(_)))
+            {
+                viewport.page += (slot + 1).saturating_sub(capacity);
+            }
+            viewport.page_size = capacity;
             viewport.clamp_page(state.row_count);
         }
         target.viewport = viewport;

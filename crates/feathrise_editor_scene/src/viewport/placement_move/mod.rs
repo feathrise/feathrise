@@ -27,7 +27,7 @@ pub(crate) use input::selected_record; // 剪贴板单选沿用同一场景、�
 pub(crate) use math::{MoveCamera, handle_point, handle_translation, handle_translation_mode}; // 框选和地形手柄使用同一真实相机与吸附相位，避免第二套数学。
 pub(crate) use math::{MoveSample, plane_corners};
 
-pub(crate) use render::{draw_element_transform, draw_placement_move};
+pub(crate) use render::{draw_element_transform, draw_placement_move, draw_pose_transform};
 #[cfg(any(test, feature = "validation"))]
 pub(crate) use light::{LightHandle, validation::validation_drag_points};
 #[cfg(feature = "validation")]

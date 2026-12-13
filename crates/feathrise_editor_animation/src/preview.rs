@@ -1,4 +1,4 @@
-//! 动画文档的真实姿态预览：后台采样 TRS，专层骨架复用资产浏览唯一相机与 RTT。
+//! 动画文档后台采样 TRS，模型和骨架复用当前工作台的相机。
 //!
 //! 纯动作的轮廓与姿态在同一后台任务准备。模型仍使用原双容器，
 //! 候选模型与相同时间的骨架完成后才共同发布。
@@ -148,6 +148,10 @@ fn sampled_local(nodes: &[Node], channels: &[Channel], time: f32) -> Vec<Transfo
 
 /// 作者节点无需按父子顺序排列；显式栈避免深骨架递归导致后台线程栈溢出。
 pub(super) fn world_matrices(nodes: &[Node], local: &[Transform]) -> Vec<Mat4> {
+    world_matrices_under(nodes, local, Mat4::IDENTITY)
+}
+
+fn world_matrices_under(nodes: &[Node], local: &[Transform], root: Mat4) -> Vec<Mat4> {
     let mut world = vec![Mat4::IDENTITY; nodes.len()];
     let mut state = vec![0u8; nodes.len()];
     let mut chain = Vec::new();
@@ -172,7 +176,7 @@ pub(super) fn world_matrices(nodes: &[Node], local: &[Transform]) -> Vec<Mat4> {
                 .parent
                 .filter(|parent| *parent < nodes.len() && state[*parent] == 2);
             world[index] =
-                parent.map_or(Mat4::IDENTITY, |parent| world[parent]) * local[index].to_matrix();
+                parent.map_or(root, |parent| world[parent]) * local[index].to_matrix();
             state[index] = 2; // 非法环的首个节点安全当作根，读入器仍负责向作者报告源问题。
         }
     }
@@ -183,11 +187,17 @@ pub(super) fn world_matrices(nodes: &[Node], local: &[Transform]) -> Vec<Mat4> {
 fn prepare_pose(document: Arc<AnimationDocument>, clip: usize, time: f32) -> Pose {
     prepare_pose_draft(document, clip, time, None)
 }
-fn prepare_pose_draft(
+#[cfg(test)]
+fn prepare_pose_draft(document: Arc<AnimationDocument>, clip: usize, time: f32, draft: Option<PoseDraft>) -> Pose {
+    prepare_placed_pose(document, clip, time, draft, Mat4::IDENTITY)
+}
+
+fn prepare_placed_pose(
     document: Arc<AnimationDocument>,
     clip: usize,
     time: f32,
     draft: Option<PoseDraft>,
+    root: Mat4,
 ) -> Pose {
     let channels = document
         .clips
@@ -208,7 +218,8 @@ fn prepare_pose_draft(
             }
         }
     }
-    let matrices = world_matrices(&document.nodes, &local);
+    // 摆放只影响视口世界矩阵。插帧和保存继续使用源 GLB 自己的局部姿态。
+    let matrices = world_matrices_under(&document.nodes, &local, root);
     let mut minimum = Vec3::splat(f32::INFINITY);
     let mut maximum = Vec3::splat(f32::NEG_INFINITY);
     for matrix in &matrices {
@@ -409,13 +420,16 @@ pub(super) fn drive(
     assets: Res<AssetServer>,
     mut transforms: Query<(&mut Transform, Option<&mut MorphWeights>)>,
     mut binding: Option<ResMut<BindingState>>,
+    workspace: Option<Res<feathrise_editor_animation_model::media::AssetPreviewWorkspace>>,
     mut skeleton: SkeletonPresentation,
 ) {
     skeleton.maintain(&mut commands);
     let project_motion = editor.in_place_rig_preview();
     let embedded = binding.as_ref().is_some_and(|binding| binding.embedded());
     let in_place = project_motion || embedded;
-    let in_place_ready = in_place && preview.render_visible
+    let target = workspace.as_ref().and_then(|media| media.scene_animation.as_ref())
+        .filter(|target| preview.selected_tab == Some(target.id));
+    let in_place_ready = in_place && preview.model_document_visible()
         && matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
         && binding.as_ref().is_some_and(|binding| binding.ready() && (embedded ||
             binding.mapping.as_ref().and_then(|mapping| mapping.retarget.as_ref())
@@ -541,6 +555,7 @@ pub(super) fn drive(
             let clip = editor.active_clip();
             let position = editor.position();
             let draft = editor.current().and_then(|s| s.pose.clone());
+            let root = target.map_or(Mat4::IDENTITY, |target| target.world);
             let retarget = binding.as_ref().filter(|binding| binding.ready())
                 .and_then(|binding| binding.mapping.as_ref()?.retarget.as_ref())
                 .filter(|rig| rig.supports(clip)).cloned();
@@ -554,7 +569,7 @@ pub(super) fn drive(
                 task: AsyncComputeTaskPool::get().spawn(async move {
                     drop(retired);
                     let pose = published.or_else(|| snapshot.map(|document| {
-                        let mut pose = prepare_pose_draft(document, clip, position, draft);
+                        let mut pose = prepare_placed_pose(document, clip, position, draft, root);
                         if let Some(rig) = retarget {
                             apply_retarget(&mut pose, &rig);
                         }
@@ -684,6 +699,20 @@ pub(super) fn drive(
                 preview.status = status.into();
             }
         }
+    }
+}
+
+#[test]
+fn scene_placement_transforms_visible_joints_without_changing_keyframe_values() {
+    let document = Arc::new(super::data::tests::test_document());
+    let file = prepare_pose(document.clone(), 0, 0.25);
+    let root = Mat4::from_scale_rotation_translation(Vec3::new(2., 3., 0.8),
+        Quat::from_rotation_y(0.4), Vec3::new(6., 3., -4.));
+    let scene = prepare_placed_pose(document, 0, 0.25, None, root);
+    assert_eq!(file.local, scene.local);
+    assert!(!file.world.is_empty());
+    for (local, placed) in file.world.iter().zip(&scene.world) {
+        assert!(placed.abs_diff_eq(root * *local, 1e-5));
     }
 }
 

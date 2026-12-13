@@ -15,7 +15,7 @@ mod frame_timing;
 mod plane;
 #[cfg(feature = "validation")]
 #[path = "scene_tree_validation.rs"]
-mod scene_tree;
+pub(super) mod scene_tree;
 #[cfg(test)]
 #[path = "validation_fixture_tests.rs"]
 mod tests;

@@ -24,6 +24,8 @@ use feathrise_author_tools::TransformPreview;
 pub(crate) struct Foreground(Vec<[f32; 13]>, Option<ViewportHost>);
 
 impl Foreground {
+    pub(crate) fn vertex_count(&self) -> usize { self.0.len() }
+
     pub(crate) fn clear(&mut self) { self.0.clear(); self.1 = None; }
 
     /// 本帧的画布坐标只属于一个宿主，不能叠到同时存在的另一个视口。
@@ -173,7 +175,7 @@ pub(super) fn draw_move(foreground: &mut Foreground, camera: MoveCamera, handle:
         let Some(arrow) = feathrise_editor_animation_model::gizmo::MoveArrow::new(*camera, origin, axis, length) else { continue; };
         let [start, tip, left, right] = arrow.screen;
         let tint = if active_axes & bit != 0 { active } else { LinearRgba::from_f32_array(axis_colors[axis.index()]).into() };
-        // 填色与动画、网格的线框共享箭翼和轴段，工程 3D 仍通过同一语义包读取姿态。
+        // 对象、网格与动画共用实心箭头，工程 3D 仍通过同一语义包读取姿态。
         canvas.line(start, (left + right) * 0.5, 2., tint);
         canvas.triangle([tip, left, right], tint);
     }

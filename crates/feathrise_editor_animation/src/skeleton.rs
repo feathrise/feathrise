@@ -50,8 +50,7 @@ impl SkeletonPresentation<'_, '_> {
         preview: &AssetPreviewState,
         selected: Option<usize>,
     ) -> Option<SkeletonView> {
-        if !preview.render_visible
-            || preview.model.as_ref()?.target != AssetPreviewModelTarget::Scene0
+        if preview.model.as_ref()?.target != AssetPreviewModelTarget::Scene0
             || self
                 .host
                 .as_ref()
@@ -60,6 +59,10 @@ impl SkeletonPresentation<'_, '_> {
         {
             return None;
         }
+        if let Some(view) = self.host.as_ref().and_then(|host| host.scene_view) {
+            return Some(SkeletonView { camera: view.camera, selected });
+        }
+        if !preview.render_visible { return None; }
         let canvas = self.canvases.single().ok()?;
         let (camera, projection, view) = self.cameras.single().ok()?;
         if preview.camera != Some(camera) {
@@ -76,9 +79,13 @@ impl SkeletonPresentation<'_, '_> {
         })
     }
 
+    fn camera(&self) -> Option<Entity> {
+        self.host.as_ref().and_then(|host| host.scene_view.map(|view| view.entity))
+            .or_else(|| self.cameras.single().ok().map(|(entity, _, _)| entity))
+    }
+
     pub(super) fn needs_view(&self, view: SkeletonView) -> bool {
-        self.display.view != Some(view)
-            || self.cameras.single().ok().map(|(entity, _, _)| entity) != self.display.buffers.camera()
+        self.display.view != Some(view) || self.camera() != self.display.buffers.camera()
     }
 
     /// 清理不再显示的槽位，退出或频繁换源也只回收一批。
@@ -107,7 +114,7 @@ impl SkeletonPresentation<'_, '_> {
 
     /// 只在最后一批准备完成后调用。保留另一层的槽位供下一帧复用。
     pub(super) fn publish(&mut self, commands: &mut Commands, view: SkeletonView) {
-        let Ok((camera, _, _)) = self.cameras.single() else {
+        let Some(camera) = self.camera() else {
             self.clear(commands);
             return;
         };

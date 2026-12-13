@@ -10,7 +10,8 @@ pub use feathrise_scene_content::gltf_source::{
 
 pub use feathrise_editor_core::animation_timeline::KeySelection;
 
-pub use crate::gizmo::MeshEditTool as PoseTool;
+pub use feathrise_editor_core::viewport::ViewportMode as PoseTool;
+use crate::gizmo::{GizmoCamera, transform::TransformHandle};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum PoseProperty {
@@ -22,7 +23,7 @@ pub enum PoseProperty {
 impl PoseProperty {
     pub fn for_tool(tool: PoseTool) -> Option<Self> {
         match tool {
-            PoseTool::Select => None,
+            PoseTool::Select | PoseTool::Edit | PoseTool::Transform => None,
             PoseTool::Move => Some(Self::Translation),
             PoseTool::Rotate => Some(Self::Rotation),
             PoseTool::Scale => Some(Self::Scale),
@@ -117,13 +118,25 @@ impl PoseDraft {
     }
 }
 
-#[derive(Default, Reflect, GizmoConfigGroup)]
-pub struct AnimationGizmos;
+/// 姿势只提供当帧目标，实际手柄由对象和网格共用的视口前景统一绘制。
+#[derive(Resource, Default)]
+pub struct PoseGizmo {
+    pub frame: Option<PoseGizmoFrame>,
+    pub submitted: bool,
+}
 
-#[derive(Default, Reflect, GizmoConfigGroup)]
-pub struct AnimationHighlightGizmos;
+pub struct PoseGizmoFrame {
+    pub camera: GizmoCamera,
+    pub origin: Vec3,
+    pub basis: Mat3,
+    pub mode: PoseTool,
+    pub active: Option<TransformHandle>,
+    pub guide: Option<TransformHandle>,
+    pub cursor: Option<Vec2>,
+}
 
 pub struct PoseGesture {
+    pub scene_frame: Option<(u64, Entity, Mat4)>,
     pub source: PathBuf,
     pub revision: u64,
     pub source_revision: u64,
@@ -136,8 +149,8 @@ pub struct PoseGesture {
     pub start: Vec2,
     pub camera: crate::gizmo::GizmoCamera,
     pub snapping: feathrise_editor_core::EditorSnapSettings,
-    pub constraint: crate::gizmo::MoveConstraint,
-    pub tool: PoseTool,
+    pub handle: TransformHandle,
+    pub basis: Mat3,
 }
 
 #[derive(Default)]
@@ -227,6 +240,8 @@ pub struct ModelBank {
     pub nodes: BTreeMap<usize, Entity>,
     /// 目标 GLB 原节点编号；外部动作的 nodes 则以动作源编号索引。
     pub model_nodes: BTreeMap<usize, Entity>,
+    /// 场景中用源节点和图元定位当前姿态表面，播放换帧不必重新遍历整棵模型树。
+    pub primitives: BTreeMap<(usize, usize), Entity>,
     pub mesh_count: usize,
 }
 

@@ -79,6 +79,10 @@ impl AnimationContext<'_, '_> {
         {
             return false;
         }
+        if let Some((id, path)) = media.animation_target(self.host.tab) {
+            return preview.selected_path.as_deref() == Some(path)
+                && (media.scene_animation.is_none() || preview.selected_tab == Some(id));
+        }
         if media.active(self.host.tab) {
             return media
                 .expanded

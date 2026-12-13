@@ -230,7 +230,7 @@ pub(super) fn input(
     let (same_source, accepts_input, composing) = {
         let context = context.p0();
         (state.visible && !context.host.weights_own_viewport && !context.host.geometry_owns_viewport
-            && (!media.active(context.host.tab) || state.timeline_shown())
+            && (media.animation_target(context.host.tab).is_none() || state.timeline_shown())
             && context.source_matches(&state, &preview, &media, context.host.asset_root()),
             (scene.is_some() || context.available(&preview, &media)) && !context.guard.blocked() && !context.host.scene_dragging
             && context.numeric.as_ref().is_none_or(|input| input.entity.is_none())

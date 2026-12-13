@@ -268,7 +268,7 @@ impl PreviewRuntime {
         preview: &AssetPreviewState,
     ) -> bool {
         editor.visible()
-            && preview.render_visible
+            && preview.model_document_visible()
             && preview.model.as_ref().is_some_and(|model|
                 model.target == super::media::AssetPreviewModelTarget::Scene0)
             && editor

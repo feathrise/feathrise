@@ -178,20 +178,20 @@ fn step(
             probe.step = Step::Undo
         }
         Step::Undo
-            if !busy && click_animation_button(world, fixture, bridge::AnimationCommand::Undo)? =>
+            if !busy && click_document_button(world, fixture, EditorAction::Undo)? =>
         {
             probe.step = Step::Redo
         }
         Step::Redo
             // 按下与松开分帧，重做可以先于验收完成点击改变片段数。
             if (fixture.click.is_some() || (!busy && count == Some(1)))
-                && click_animation_button(world, fixture, bridge::AnimationCommand::Redo)? =>
+                && click_document_button(world, fixture, EditorAction::Redo)? =>
         {
             probe.step = Step::SelectExport
         }
         Step::Save
             if (fixture.click.is_some() || (count == Some(2) && !busy && !clean && exported))
-                && click_animation_button(world, fixture, bridge::AnimationCommand::Save)? =>
+                && click_document_button(world, fixture, EditorAction::Save)? =>
         {
             probe.step = Step::Read
         }

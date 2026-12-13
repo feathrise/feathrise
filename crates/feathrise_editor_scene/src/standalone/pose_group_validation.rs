@@ -11,7 +11,7 @@ use crate::{
             animation::workflow_validation as bridge,
             rigging_validation::viewport_more_button,
         },
-        file_manager_validation::{pointer_click, pointer_drag},
+        file_manager_validation::{DRAG_RELEASE_FRAME, move_cursor, pointer_click, pointer_drag},
         placement_transform::PlacementTransformField, scene_source_glb::SourceNodeInspector,
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
     },
@@ -28,12 +28,13 @@ use bevy::{
 use bridge::{AnimationCommand as Action, KeyIdentity};
 use feathrise_editor_animation_model::{
     data::{ContentItem, ContentKind, Keyframe},
-    gizmo::{GizmoCamera, MoveConstraint, RING_SEGMENTS, move_arrows, pick_transform_handle, rotation_delta, rotation_rings, scale::UNIFORM_SCALE_RADIUS},
+    gizmo::{GizmoCamera, MoveConstraint, RING_SEGMENTS, move_arrows, rotation_delta, rotation_rings,
+        scale::UNIFORM_SCALE_RADIUS, transform::{TransformHandle, TransformHandles}},
     media::{AssetPreviewCanvas, AssetPreviewContent, AssetPreviewPhase},
     preview::PreviewRuntime,
     request::{GlbTreeRow, GlbTreeSelection},
     resources::BindingState,
-    types::PoseTool,
+    types::{PoseGizmo, PoseTool},
 };
 use serde_json::{Value, json};
 use std::{
@@ -64,7 +65,7 @@ enum Phase {
     DragArm,
     SelectTool,
     PickHips,
-    MoveTool,
+    TransformTool,
     DragHips,
     Insert,
     Undo,
@@ -159,13 +160,15 @@ fn drive(world: &mut World) {
             Err(error) => {
                 // 报告区分「尚未写入目标姿势」和「目标按钮被滚动视区裁剪」，保留原验收条件。
                 let action = match probe.phase {
-                    Phase::Undo => Some(Action::Undo),
-                    Phase::Redo => Some(Action::Redo),
-                    Phase::Save => Some(Action::Save),
+                    Phase::Undo => Some(EditorAction::Undo),
+                    Phase::Redo => Some(EditorAction::Redo),
+                    Phase::Save => Some(EditorAction::Save),
                     _ => None,
                 };
-                let button = action.and_then(|action| bridge::original_button_state(world, action))
-                    .map(|(entity, enabled)| json!({"enabled":enabled,"center_visible":ui_visible(world,entity)}));
+                let button = action.map(|action| {
+                    let entity = super::scene_format_validation::action_button(world, action);
+                    json!({"enabled":entity.is_some(),"center_visible":entity.is_some_and(|id| ui_visible(world,id))})
+                });
                 let pair = probe.tracks.as_ref().and_then(|tracks| {
                     let (hips, arm) = tracks.keys(world).ok()?;
                     Some(json!({"hips_times":hips.iter().map(|key| key.time).collect::<Vec<_>>(),
@@ -366,7 +369,7 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
                 probe.arm_scale_factor = 1.0 + (end.distance(pivot) - start.distance(pivot)) / radius;
                 probe.drag = Some((start.as_dvec2(), end.as_dvec2(), 0));
             }
-            if advance_drag(world, probe)? { probe.phase = Phase::ResetScale; }
+            if advance_drag(world, &mut probe.drag)? { probe.phase = Phase::ResetScale; }
         }
         Phase::ResetScale => {
             // 核对发布姿势、渲染关节和属性，再用原按钮还原。最终动作只保存随后明确插入的两条轨道。
@@ -390,10 +393,14 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
                 let Some((start, end)) = arm_ring_targets(world, arm) else { return Ok(false); };
                 probe.drag = Some((start, end, 0));
             }
-            if advance_drag(world, probe)? { probe.phase = Phase::SelectTool; }
+            if advance_drag(world, &mut probe.drag)? { probe.phase = Phase::SelectTool; }
         }
         Phase::SelectTool => {
-            if bridge::draft_bone_count(world) == 1 && click_action(world, probe, Action::SelectPose)? {
+            let state = world.resource::<AnimationEditorState>();
+            if probe.click.is_none() && (state.owns_mouse() || bridge::draft_bone_count(world) != 1
+                || !world.resource::<PreviewRuntime>().published_pose.as_ref().is_some_and(|pose| pose.can_start_edit(state)))
+            { return Ok(false); }
+            if click_action(world, probe, Action::SelectPose)? {
                 probe.phase = Phase::PickHips;
             }
         }
@@ -404,28 +411,28 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
             let Some((joint, _, _)) = hip_targets(world, tracks.hips) else { return Ok(false) };
             let selected = world.resource::<AnimationEditorState>().current().and_then(|s| s.selected_node);
             if probe.click.is_none() && selected == Some(tracks.hips) {
-                if showing_bone(world, &tracks.hips_name) { probe.phase = Phase::MoveTool; }
+                if showing_bone(world, &tracks.hips_name) { probe.phase = Phase::TransformTool; }
             } else {
-                // 上一操作选中左臂；只有窗口点击触发正式骨骼拾取后，才能继续切移动工具。
+                // 上一操作选中左臂；只有窗口点击触发正式骨骼拾取后，才能继续切变换工具。
                 click_at(world, probe, joint)?;
             }
         }
-        Phase::MoveTool => {
-            if click_action(world, probe, Action::MovePose)? {
+        Phase::TransformTool => {
+            if click_action(world, probe, Action::TransformPose)? {
                 probe.phase = Phase::DragHips;
             }
         }
         Phase::DragHips => {
             if probe.drag.is_none() {
-                if world.resource::<AnimationEditorState>().pose_tool != PoseTool::Move { return Ok(false); }
+                if world.resource::<AnimationEditorState>().pose_tool != PoseTool::Transform { return Ok(false); }
                 let hips = probe.tracks.as_ref().unwrap().hips;
                 let Some((_, start, end)) = hip_targets(world, hips) else { return Ok(false) };
                 if world.resource::<AnimationEditorState>().current().and_then(|s| s.selected_node) != Some(hips) {
-                    return Err("切换移动工具后，骨盆选择已丢失".into());
+                    return Err("切换变换工具后，骨盆选择已丢失".into());
                 }
                 probe.drag = Some((start, end, 0));
             }
-            if advance_drag(world, probe)? { probe.phase = Phase::Insert; }
+            if advance_drag(world, &mut probe.drag)? { probe.phase = Phase::Insert; }
         }
         Phase::Insert => {
             let Some(session) = world.resource::<AnimationEditorState>().current() else {
@@ -446,8 +453,14 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
             }
         }
         Phase::Undo => {
-            if (!probe.tracks.as_ref().unwrap().has_pair(world) || history_cursor(world) != Some(2)) && probe.click.is_none() {
-                return Ok(false);
+            if probe.click.is_none() {
+                if history_cursor(world) != Some(2) { return Ok(false); }
+                // 插帧历史已发布，后续帧不会自行改正错误的位移或旋转。
+                if !probe.tracks.as_ref().unwrap().has_pair(world) {
+                    let report = pair_report(world, probe)?;
+                    return Err(format!("两骨骼插帧值与窗口操作不符，位移 {}，旋转 {}°",
+                        report["world_delta"], report["arm_world_x_degrees"]));
+                }
             }
             if click_global_action(world, probe, EditorAction::Undo)? {
                 probe.phase = Phase::Redo;
@@ -779,26 +792,46 @@ fn click_at(world: &mut World, probe: &mut Probe, at: DVec2) -> Result<bool, Str
     ))
 }
 
-fn advance_drag(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
-    let (start, end, frame) = probe.drag.as_mut().ok_or("缺少已定位的手柄")?;
+pub(super) fn advance_drag(world: &mut World, drag: &mut Option<(DVec2, DVec2, u8)>) -> Result<bool, String> {
+    let (start, end, frame) = drag.as_mut().ok_or("缺少已定位的手柄")?;
     let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
+    // 窗口可能合并相邻的移动事件。等实际手柄读到目标物理像素才松开，防止在上一采样点截断旋转。
+    if *frame == DRAG_RELEASE_FRAME {
+        let rect = pose_canvas(world).ok_or("拖动时画布已切换")?;
+        let cursor = world.resource::<PoseGizmo>().frame.as_ref().and_then(|g| g.cursor);
+        if cursor.is_none_or(|at| (rect.center() + at * rect.size()).round() != end.as_vec2().round()) {
+            move_cursor(world, window, *end);
+            return Ok(false);
+        }
+    }
     let finished = pointer_drag(world, window, *start, *end, frame);
-    if finished { probe.drag = None; }
+    if finished { *drag = None; }
     Ok(finished)
+}
+
+fn pose_canvas(world: &mut World) -> Option<Rect> {
+    use crate::viewport::components::{ViewportCanvas, ViewportHost};
+    let host = if world.resource::<AssetPreviewWorkspace>().scene_animation.is_some() {
+        ViewportHost::Scene
+    } else { ViewportHost::Asset };
+    let (_, canvas, transform) = world.query::<(&ViewportCanvas, &ComputedNode, &UiGlobalTransform)>()
+        .iter(world).find(|(view, ..)| view.0 == host)?;
+    Some(Rect::from_center_size(transform.translation, canvas.size()))
 }
 
 /// 缩放和旋转探针都只从已经出现在当前画布上的同一根骨骼发起手势。
 fn arm_frame(world: &mut World, arm: usize) -> Option<(GizmoCamera, Vec3, Rect)> {
-    let (canvas, transform) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<AssetPreviewCanvas>>()
-        .single(world).ok()?;
-    let rect = Rect::from_center_size(transform.translation, canvas.size());
+    let rect = pose_canvas(world)?;
     let editor = world.resource::<AnimationEditorState>();
     let runtime = world.resource::<PreviewRuntime>();
     let pose = runtime.published_pose.as_ref()?;
     if !pose.can_start_edit(editor) { return None; }
-    let camera = runtime.published_skeleton_view.filter(|view| view.selected == Some(arm))?.camera;
-    let origin = pose.world[arm].transform_point3(Vec3::ZERO);
-    Some((camera, origin, rect))
+    // 手柄跟随当前画布，异步骨架线框可能仍对应上一次布局。
+    let gizmo = world.resource::<PoseGizmo>();
+    let frame = gizmo.frame.as_ref()?;
+    if !gizmo.submitted || editor.current()?.selected_node != Some(arm) || frame.mode != editor.pose_tool
+        || frame.camera.size != rect.size() { return None; }
+    Some((frame.camera, frame.origin, rect))
 }
 
 fn verified_arm_scale(world: &mut World, probe: &Probe, factor: f32) -> Option<Vec3> {
@@ -828,7 +861,8 @@ fn arm_ring_targets(world: &mut World, arm: usize) -> Option<(DVec2, DVec2)> {
         let from = (start - center) / size;
         let to = (end - center) / size;
         if from.abs().max_element() > 0.44 || to.abs().max_element() > 0.44 { continue; }
-        if pick_transform_handle(PoseTool::Rotate, camera, origin, from) != Some(MoveConstraint::X) { continue; }
+        if TransformHandles::from(PoseTool::Rotate).pick(camera, origin, Mat3::IDENTITY, from, false, false, true)
+            != Some(TransformHandle::Rotate(MoveConstraint::X)) { continue; }
         // 候选点落到窗口整数像素后仍须能表达 35°，避免选择透视下几乎重合的起止点。
         if rotation_delta(camera, from, to, origin, MoveConstraint::X).is_ok_and(|(_, angle)|
             (angle.to_degrees() - ARM_DEGREES_X).abs() <= 0.7)
@@ -840,24 +874,32 @@ fn arm_ring_targets(world: &mut World, arm: usize) -> Option<(DVec2, DVec2)> {
 }
 
 /// 从画面已发布的骨盆和移动箭头取物理像素，拖动仍完全经过原视口的按下、命中、更新和释放。
-fn hip_targets(world: &mut World, hip: usize) -> Option<(DVec2, DVec2, DVec2)> {
-    let (canvas, transform) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<AssetPreviewCanvas>>()
-        .single(world).ok()?;
-    let physical = |point: Vec2| (transform.translation + point * canvas.size()).as_dvec2();
+pub(super) fn hip_targets(world: &mut World, hip: usize) -> Option<(DVec2, DVec2, DVec2)> {
+    let canvas = pose_canvas(world)?;
+    let physical = |point: Vec2| (canvas.center() + point * canvas.size()).as_dvec2();
     let editor = world.resource::<AnimationEditorState>();
     let session = editor.current()?;
     let runtime = world.resource::<PreviewRuntime>();
     let pose = runtime.published_pose.as_ref()?;
     if !pose.can_start_edit(editor) { return None; }
-    let view = runtime.published_skeleton_view.filter(|view| view.selected == session.selected_node)?.camera;
-    let origin = pose.world.get(hip)?.transform_point3(Vec3::ZERO);
+    let (view, origin) = if editor.pose_tool == PoseTool::Transform {
+        let gizmo = world.resource::<PoseGizmo>();
+        let frame = gizmo.frame.as_ref()?;
+        if !gizmo.submitted || session.selected_node != Some(hip) || frame.mode != PoseTool::Transform
+            || frame.camera.size != canvas.size() { return None; }
+        (frame.camera, frame.origin)
+    } else {
+        let view = runtime.published_skeleton_view.filter(|view| view.selected == session.selected_node)?;
+        (view.camera, pose.world.get(hip)?.transform_point3(Vec3::ZERO))
+    };
     let [joint, start, end] = hip_projection(view, origin)?;
     Some((physical(joint), physical(start), physical(end)))
 }
 
 fn hip_projection(camera: GizmoCamera, origin: Vec3) -> Option<[Vec2; 3]> {
     let arrow = move_arrows(camera, origin).into_iter().flatten().find(|a| a.constraint == MoveConstraint::X)?;
-    let tip = arrow.world[1];
+    // 取箭杆中部，避开组合工具外侧的局部缩放方帽。
+    let tip = origin.lerp(arrow.world[1], 0.70);
     Some([camera.project(origin)?, camera.project(tip)?, camera.project(tip + Vec3::X * HIP_X)?])
 }
 

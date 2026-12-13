@@ -180,8 +180,8 @@ pub(super) fn advance_directory_pick(
     let Some(pick) = state.directory_pick.as_ref() else { return; };
     if !context.host.open || context.host.closing
         || context.host.switching_scene
-        || pick.root != root || !media.active(context.host.tab)
-        || media.expanded.as_ref().is_none_or(|tab| tab.id != pick.tab || root.join(&tab.path) != pick.source)
+        || pick.root != root || media.animation_target(context.host.tab)
+            .is_none_or(|(id, path)| id != pick.tab || root.join(path) != pick.source)
     {
         // 原打开的标签或工程已离开。已在途的 GLB 读取可以完成，但不得补播放。
         state.cancel_directory_pick();

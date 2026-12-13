@@ -203,7 +203,8 @@ fn curve_footer() -> impl Scene {
                 ~{AnimationWriteControls::MorphTrack} MorphTrackTarget::default() @button("添加形态键轨道", AnimationAction::CreateMorphTrack)
             ]--
             AnimationWriteControls @super::curve_editor::panel()--
-            Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, column_gap: px(4) }
+            // 状态文字按实际宽度换行。只把排版后的行高计入底栏，避免零宽测量时的逐字高度撑出空白滚动区。
+            Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, column_gap: px(4), overflow: Overflow::clip_y() }
             Children [
                 ~{AnimationLabel::Status} Text("") ~{FocusPolicy::Pass}
                 TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }

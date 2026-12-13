@@ -179,6 +179,7 @@ fn animation_action(command: AnimationCommand) -> Control {
         AnimationCommand::MovePose => Glb(AnimationAction::MovePose),
         AnimationCommand::RotatePose => Glb(AnimationAction::RotatePose),
         AnimationCommand::ScalePose => Glb(AnimationAction::ScalePose),
+        AnimationCommand::TransformPose => Glb(AnimationAction::TransformPose),
         AnimationCommand::ResetPose => Glb(AnimationAction::ResetPose),
         AnimationCommand::CreateClip => Glb(AnimationAction::CreateClip),
         AnimationCommand::ToggleAutoKey => Glb(AnimationAction::ToggleAutoKey),
@@ -189,9 +190,6 @@ fn animation_action(command: AnimationCommand) -> Control {
         AnimationCommand::NextFrame => Timeline(Action::NextFrame),
         AnimationCommand::PreviousKey => Timeline(Action::PreviousKey),
         AnimationCommand::NextKey => Timeline(Action::NextKey),
-        AnimationCommand::Undo => Glb(AnimationAction::Undo),
-        AnimationCommand::Redo => Glb(AnimationAction::Redo),
-        AnimationCommand::Save => Glb(AnimationAction::Save),
     }
 }
 

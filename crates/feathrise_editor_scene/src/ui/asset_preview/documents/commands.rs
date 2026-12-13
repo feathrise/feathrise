@@ -131,6 +131,7 @@ fn glb_status<'a>(
 ) -> Option<(Option<u64>, &'a Session, UiDocumentCommandStatus)> {
     if sidebar.is_some_and(|sidebar| sidebar.right == EditorRightSidebarTab::Weights) { return None; }
     let central = gltf_tree::central_glb(media, tab);
+    let animation_target = media.animation_target(tab);
     let source = animation.author_path()?;
     let session = animation.sessions.get(source)?;
     let relative = source.strip_prefix(documents.asset_root()).ok()?;
@@ -141,7 +142,7 @@ fn glb_status<'a>(
     } else {
         matches!(preview.content, AssetPreviewContent::Model { .. }) && preview.external_preview.is_none()
             && preview.selected_path.as_deref().is_some_and(|path| Path::new(path) == relative
-                && (central == Some(path) || (tab == PresetWorkspaceTab::Scene
+                && (animation_target.is_some_and(|(_, target)| target == path) || (tab == PresetWorkspaceTab::Scene
                     // 单独运行的侧栏时间轴在悬停时处理自身历史，离开后由场景接收快捷键。
                     && host.is_some_and(|host| host.shared_document_commands && host.sidebar_assets_visible
                         && host.selected_asset.as_deref() == Some(path)))))
@@ -166,7 +167,7 @@ fn glb_status<'a>(
         else if !author && pose { Some("请先插入或还原当前临时姿势") }
         else if !author && session.source_changed { Some("GLB 源文件已变化，请先处理磁盘更新") }
         else { None };
-    Some((central.and_then(|_| media.expanded.as_ref().map(|tab| tab.id)), session,
+    Some((animation_target.map(|(id, _)| id), session,
         UiDocumentCommandStatus { dirty, undo, redo, saving: busy, blocked }))
 }
 

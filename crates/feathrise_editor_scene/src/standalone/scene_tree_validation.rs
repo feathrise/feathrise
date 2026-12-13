@@ -47,7 +47,7 @@ mod creation;
 #[path = "scene_tree_validation/chosen_glb.rs"]
 pub(super) mod chosen_glb;
 #[path = "scene_tree_validation/source_glb_entry.rs"]
-mod source_glb_entry;
+pub(in crate::standalone) mod source_glb_entry;
 #[path = "scene_source_mesh_entry.rs"]
 mod source_mesh_entry;
 pub(super) use source_mesh_entry::advance_saved_source_glb;

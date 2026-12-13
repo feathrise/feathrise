@@ -139,6 +139,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let animation_edit = std::env::var(ANIMATION_EDIT_VALIDATION).as_deref() == Ok("1");
     let animation_workspaces = std::env::var(animation_workspaces::ENABLE).as_deref() == Ok("1");
     let glb_tree_pose = animation_workspaces && std::env::var(animation_workspaces::GLB_TREE_POSE).as_deref() == Ok("1");
+    let scene_clip = animation_workspaces && std::env::var(animation_workspaces::GLB_TREE_POSE).as_deref() == Ok("scene");
     let motion_triggers = animation_workspaces && std::env::var("FEATHRISE_MOTION_TRIGGER_VALIDATION").as_deref() == Ok("1");
     let wall_line = animation_workspaces && std::env::var("FEATHRISE_WALL_LINE_VALIDATION").as_deref() == Ok("1");
     let shared_timeline = animation_workspaces && !wall_line && !motion_triggers
@@ -417,6 +418,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         else if model_preset { "mesh_preset_lod_parts_collision_save_reopen" }
         else if grass_preset { "grass_preset_primitive_coverage_save_reopen" }
         else if glb_tree_pose { "glb_tree_inspector_and_viewport_pose_reopen" }
+        else if scene_clip { "scene_reference_glb_animation_edit_and_save" }
         else if wall_line { "wall_line_authoring_and_reopen" }
         else if motion_triggers { "scene_motion_trigger_authoring_and_reopen" }
         else if shared_timeline { "shared_timeline_scene_authoring_save_and_reopen" }
@@ -437,7 +439,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     fs::write(&report, serde_json::to_vec_pretty(&json!({
         "schema":4,"scope":scope,"passed":passed,
         "resident_mode_comparison_included":!water_preset && !layer_preset && !model_preset && !grass_preset && !animation_workspaces && !animation_edit && !scene_tree_startup && !blender_mesh && !export_lifecycle,
-        "excluded_scope":if water_preset || layer_preset || model_preset || grass_preset || glb_tree_pose || wall_line || motion_triggers { "independent game, packaged export, physical input" }
+        "excluded_scope":if water_preset || layer_preset || model_preset || grass_preset || glb_tree_pose || scene_clip || wall_line || motion_triggers { "independent game, packaged export, physical input" }
             else if shared_timeline { "role animation authoring, independent game, packaged export, physical keyboard and mouse, private RPG project" }
             else if animation_workspaces { "packaged export, physical keyboard and mouse, private RPG project" }
             else if scene_tree_startup { "saved play, independent game and export" }
@@ -465,6 +467,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         else if model_preset { "模型预设距离档、部件与碰撞预览保存重开验收完成" }
         else if grass_preset { "草预设图元、覆盖范围与保存重开验收完成" }
         else if glb_tree_pose { "场景与 GLB 共用工作台的树、属性与骨骼姿势保存重开验收完成" }
+        else if scene_clip { "场景内编辑引用 GLB 动画、源文件保存与场景恢复验收完成" }
         else if wall_line { "沿线围墙铺设、撤销和保存重开验收完成" }
         else if motion_triggers { "动画触发区域绘制、保存与重开验收完成" }
         else if shared_timeline { "共用时间轴场景编辑、保存与重开验收完成" }

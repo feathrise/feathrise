@@ -1286,12 +1286,14 @@ pub(crate) fn drag(world: &mut World, pending: &mut Option<(Entity, DVec2, DVec2
     false
 }
 
+pub(crate) const DRAG_RELEASE_FRAME: u8 = 6;
+
 /// 控件中心和视口中的变换手柄共用窗口按、移、松序列；调用方只提供物理像素起止点。
 pub(crate) fn pointer_drag(world: &mut World, window: Entity, origin: DVec2, destination: DVec2, frame: &mut u8) -> bool {
     let position = if *frame < 2 { origin } else { origin.lerp(destination, (f64::from(*frame - 1) / 4.).min(1.)) };
     move_cursor(world, window, position);
     if *frame == 1 { mouse(world, window, ButtonState::Pressed); }
-    if *frame == 6 { mouse(world, window, ButtonState::Released); }
+    if *frame == DRAG_RELEASE_FRAME { mouse(world, window, ButtonState::Released); }
     *frame += 1;
     *frame > 7
 }

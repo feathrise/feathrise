@@ -27,6 +27,7 @@ pub(super) fn scale_gizmo(camera: MoveCamera, origin: Vec3, basis: Mat3, combine
     ScaleGizmo::new(*camera, origin, basis, if combined { ScaleMode::Combined } else { ScaleMode::Full })
 }
 
+#[cfg(any(test, feature = "validation"))]
 pub(super) fn pick_scale_handle(camera: MoveCamera, origin: Vec3, basis: Mat3, cursor: Vec2, combined: bool) -> Option<MoveHandle> {
     scale_gizmo(camera, origin, basis, combined)?.pick(*camera, cursor).map(MoveHandle::from)
 }

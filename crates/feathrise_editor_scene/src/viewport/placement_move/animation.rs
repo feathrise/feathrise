@@ -1,7 +1,9 @@
 //! 复用视口的轴和旋转环操作场景动画当前帧，释放时仅采用临时姿势。
 
 use bevy::prelude::*;
-use feathrise_editor_animation_model::gizmo::{MeshEditTool, rotation_delta, pick_transform_handle, snapped_rotation_delta};
+use feathrise_editor_animation_model::gizmo::{rotation_delta, snapped_rotation_delta};
+#[cfg(any(test, feature = "validation"))]
+use feathrise_editor_animation_model::gizmo::{MeshEditTool, pick_transform_handle};
 use feathrise_scene_content::SceneId;
 
 use crate::ui::scene_motion::{SceneAnimationFramePose, Workbench};
@@ -79,6 +81,7 @@ impl AnimationDrag {
     }
 }
 
+#[cfg(any(test, feature = "validation"))]
 pub(super) fn pick_rotation(camera: MoveCamera, origin: Vec3, cursor: Vec2) -> Option<MoveHandle> {
     pick_transform_handle(MeshEditTool::Rotate, *camera, origin, cursor).map(MoveHandle::AnimationRotation)
 }

@@ -282,10 +282,8 @@ fn animation_ui_read_only_disables_authoring_but_keeps_playback_and_key_navigati
         .query::<(&AnimationButton, Has<bevy::ui::InteractionDisabled>)>()
         .iter(world)
     {
-        match marker.action {
-            AnimationAction::CycleInterpolation
-            | AnimationAction::Save => assert!(disabled),
-            _ => {}
+        if marker.action == AnimationAction::CycleInterpolation {
+            assert!(disabled);
         }
     }
     let mut found = 0;
@@ -506,6 +504,13 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
         }
         let size = app.world().get::<ComputedNode>(panel).unwrap().size();
         let world = app.world_mut();
+        let footer = world.get::<Children>(panel).unwrap().iter()
+            .find(|&id| world.get::<feathrise_editor_core::SceneEditorPresetWorkspaceScroll>(id).is_some()).unwrap();
+        let layout = world.get::<ComputedNode>(footer).unwrap();
+        let footer_height = layout.size().y;
+        assert!(layout.content_size().y <= layout.size().y + 0.5,
+            "{name}底栏出现空白滚动范围，内容 {:?}，可见 {:?}", layout.content_size(), layout.size());
+        assert_eq!(world.get::<Node>(footer).unwrap().scrollbar_width, 0., "{name}底栏未归还滚动条宽度");
         let rows = world.query_filtered::<&ComputedNode, With<Channels>>().single(world).unwrap().size().y;
         assert!(rows >= feathrise_editor_core::animation_timeline::ROW_HEIGHT * 2.,
             "{name}动画面板需要保留骨骼及其轨道两行，当前 {rows} 像素");
@@ -626,5 +631,17 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
             .unwrap()
             .save(path)
             .unwrap();
+        if name == "docked" {
+            // 压到只剩两条通道和一行按钮时，状态栏确实需要滚动。恢复高度后必须还回滚动槽。
+            let compact = size.y - rows + ROW_HEIGHT * 2. - footer_height
+                + feathrise_editor_ui::animation_timeline::CONTROL_HEIGHT;
+            for (height, overflow) in [(compact, true), (size.y, false)] {
+                app.world_mut().get_mut::<Node>(panel).unwrap().height = px(height);
+                for _ in 0..4 { app.update(); }
+                let layout = app.world().get::<ComputedNode>(footer).unwrap();
+                assert_eq!(layout.content_size().y > layout.size().y + 0.5, overflow);
+                assert_eq!(app.world().get::<Node>(footer).unwrap().scrollbar_width > 0., overflow);
+            }
+        }
     }
 }

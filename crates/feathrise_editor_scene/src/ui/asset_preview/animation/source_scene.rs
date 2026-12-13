@@ -1,4 +1,4 @@
-//! 将场景树冻结的 GLB 和源节点交给当前窗口的模型工作台。
+//! 场景树与文件树共用同一动画文档。场景中的动作留在原视口，独立建模才打开文件标签。
 
 use super::super::{
     AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, DocumentState, workspace,
@@ -45,6 +45,7 @@ pub(super) fn open(
             Changed<feathrise_editor_ui::EditorButtonClick>,
         )>,
         Option<Res<crate::resources::SceneEditorNumericScrubMouseGuard>>,
+        super::mounted::Roots,
     ),
 ) {
     let slots = (sidebar.right == crate::ui::sidebars::EditorRightSidebarTab::Scene
@@ -53,7 +54,7 @@ pub(super) fn open(
         .then(|| material.0.as_deref()?.editable_target(material.1.as_deref()?, &editor, &session))
         .flatten().filter(|target| target.allows(SceneMenuAction::EditSourceGlb));
     let clicked = tree_opens.read().map(|event| &event.0).find(|target| {
-        matches!(target.key, SceneObjectKey::MainFileAnimation(_))
+        matches!(target.key, SceneObjectKey::MainFileAnimation(_) | SceneObjectKey::MainSceneAnimation(_))
             || target.allows(SceneMenuAction::EditSourceGlbAnimation)
     });
     let request = menu.ready.as_ref().filter(|request| {
@@ -63,6 +64,15 @@ pub(super) fn open(
     if editor.close_requested || documents.asset_root().as_os_str().is_empty() {
         return;
     }
+    if clicked.is_some_and(|target| matches!(target.key, SceneObjectKey::MainSceneAnimation(_)) && target.current(&editor, &session))
+        || menu.ready.as_ref().is_some_and(|request| request.action == SceneMenuAction::NewSceneAnimation
+            && request.target.current(&editor, &session))
+    {
+        // 先释放源动画对停靠区的占用，本次打开由主场景原有系统继续处理。
+        super::mounted::release(&mut media, &mut animation);
+        return;
+    }
+    let mut mount = None;
     let mut focus = None;
     let (path, action) = if let Some((file, _)) = menu.asset_ready.as_ref()
         .filter(|(_, action)| *action == SceneMenuAction::NewSourceGlbAnimation)
@@ -74,7 +84,7 @@ pub(super) fn open(
         let Some((target, menu_action)) = slots.map(|target| (target, Some(SceneMenuAction::EditSourceGlb)))
             .or_else(|| clicked.map(|target| (target, None)))
             .or_else(|| request.map(|request| (&request.target, Some(request.action)))) else { return; };
-        // 场景草稿和源文件的独立保存不得并发：先完成场景事务，再切换到模型工作台。
+        // 主场景和模型保存仍需串行，未保存的其他摆放改动可以留在当前场景。
         if editor.save_requested || session.saving
             || saves.0.as_ref().is_some_and(|save| save.task.is_some())
             || saves.1.as_ref().is_some_and(|save| save.task.is_some())
@@ -82,7 +92,7 @@ pub(super) fn open(
             editor.status = "场景正在保存，请等待完成后再编辑源 GLB".into();
             return;
         }
-        // 后台修改可能尚未入栈和标脏；先等它完成，再要求保存完整场景。
+        // 后台修改可能尚未入栈和标脏，必须先等准备中的作者事务完成。
         if session.source_glb_busy || session.model_vegetation_busy || session.vegetation_cross_busy
             || session.preset_delete_pending() || transition.busy()
         {
@@ -90,7 +100,9 @@ pub(super) fn open(
             return;
         }
         if !target.current(&editor, &session) { return; }
-        if editor.dirty {
+        let in_scene = menu_action != Some(SceneMenuAction::EditSourceGlb)
+            && !matches!(target.key, SceneObjectKey::MainFileAnimation(_));
+        if editor.dirty && !in_scene {
             editor.status = "请先保存场景，再编辑源 GLB".into();
             return;
         }
@@ -100,6 +112,19 @@ pub(super) fn open(
             (Cow::Borrowed(path), None)
         } else {
             let Some((path, action)) = scene_animation_target(target, menu_action, &session) else { return; };
+            if in_scene {
+                if workspaces.active_tab != feathrise_editor_core::PresetWorkspaceTab::Scene { return; }
+                if animation.current().is_some_and(|session| session.pose.is_some()) {
+                    editor.status = "请先插入或还原临时姿势".into();
+                    return;
+                }
+                mount = material.4.target(target, &path, &session, &documents,
+                    media.scene_animation.as_ref().map(|active| active.root));
+                if mount.is_none() {
+                    editor.status = "请等待场景中的源 GLB 实例就绪后再打开动画".into();
+                    return;
+                }
+            }
             (path, Some(action))
         }
     };
@@ -124,23 +149,42 @@ pub(super) fn open(
         editor.status = reason.into();
         return;
     }
-    if let Err(error) = workspace::expand(&mut media, &mut workspaces, &path, &preview, &navigation)
-    {
-        editor.status = error;
-        return;
-    }
-    // 在原窗口激活源模型标签并保留返回的场景。动画采样需要完整节点树，即便上次查看的是单 primitive。
-    let tab = media.expanded.as_mut().expect("已激活源模型标签");
-    tab.target = AssetPreviewModelTarget::Scene0;
+    let tab = if let Some(mut target) = mount {
+        if let Some(active) = media.scene_animation.as_ref().filter(|active|
+            active.scene == target.scene && active.instance == target.instance && active.root == target.root
+                && active.path == target.path && active.asset_root == target.asset_root)
+        {
+            // 已在预览的原件会被动画容器暂时隐藏，切片段时继续使用同一实例和草稿。
+            active.id
+        } else {
+            super::mounted::release(&mut media, &mut animation);
+            media.next_tab = media.next_tab.wrapping_add(1).max(1);
+            target.id = media.next_tab;
+            media.scene_animation = Some(target);
+            // 同源的不同摆放也需要隔离投影、输入和异步回执。
+            animation.source_revision = animation.source_revision.wrapping_add(1).max(1);
+            animation.changed();
+            media.next_tab
+        }
+    } else {
+        if let Err(error) = workspace::expand(&mut media, &mut workspaces, &path, &preview, &navigation) {
+            editor.status = error;
+            return;
+        }
+        super::mounted::release(&mut media, &mut animation);
+        let tab = media.expanded.as_mut().expect("已激活源模型标签");
+        tab.target = AssetPreviewModelTarget::Scene0;
+        tab.id
+    };
     reveal.cancel_source();
     if let Some(action) = action {
-        animation.queue_directory_animation(documents.asset_root().to_owned(), source, tab.id, action);
-        editor.status = "正在打开共享源 GLB 动画".into();
+        animation.queue_directory_animation(documents.asset_root().to_owned(), source, tab, action);
+        editor.status.clear(); // 异步加载与保存进度由时间轴显示，不留下常驻的“正在打开”。
     } else {
         animation.cancel_directory_pick(); // 普通建模选择取代尚未完成的旧动画打开意图。
         editor.status = if animation.close_animation_timeline_for_source(&source) {
             if let Some(node) = focus {
-                reveal.open_source(documents.asset_root(), &path, tab.id, node, slots.is_some());
+                reveal.open_source(documents.asset_root(), &path, tab, node, slots.is_some());
             }
             "已打开源 GLB 编辑".into()
         } else {
@@ -206,12 +250,17 @@ mod tests {
             key: SceneObjectKey::Placement { index: 0, id: record.id.clone(), mesh: None },
             name: String::new(), hidden: false, locked: false, copyable: true,
         };
-        draft.placements.placements.push(record);
-        let session = EditorAuthoringSession { draft: Some(draft), ..default() };
         let mut app = App::new();
+        let instance = app.world_mut().spawn((feathrise_scene::ScenePlacementInstance::new(&draft.scene_id, &record),
+            GlobalTransform::from_translation(Vec3::new(1., 2., 3.)), Visibility::Inherited)).id();
+        let id = record.id.clone();
+        draft.placements.placements.push(record);
+        let mut session = EditorAuthoringSession { draft: Some(draft), ..default() };
+        session.placement_previews.insert(id, instance);
         app.insert_resource(SceneEditorState { open: true, selected_scene_id: Some(target.scene_id.clone()), ..default() })
             .insert_resource(session)
             .init_resource::<SceneContextMenuState>()
+            .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>()
             .init_resource::<TreeReveal>()
             .init_resource::<DraftSaveTask>()
             .init_resource::<GlobalEnvironmentSaveTask>()
@@ -379,9 +428,16 @@ mod tests {
     #[test]
     fn animation_entry_still_queues_animation_and_main_scene_keeps_its_transaction() {
         let (mut app, mut target) = scene_app(SceneMenuAction::EditSourceGlbAnimation);
+        app.world_mut().resource_mut::<SceneEditorState>().dirty = true;
         app.update();
-        assert!(matches!(app.world().resource::<AnimationEditorState>().directory_pick.as_ref().map(|pick| &pick.action),
-            Some(DirectoryAnimationAction::Edit { .. })));
+        let media = app.world().resource::<AssetPreviewWorkspace>();
+        assert!(!media.has_tabs());
+        let mounted = media.scene_animation.as_ref().unwrap();
+        assert_eq!(mounted.world.transform_point3(Vec3::ZERO), Vec3::new(1., 2., 3.));
+        let pick = app.world().resource::<AnimationEditorState>().directory_pick.as_ref().unwrap();
+        assert!(matches!(pick.action, DirectoryAnimationAction::Edit { .. }));
+        assert_eq!(pick.tab, mounted.id);
+        assert!(app.world().resource::<SceneEditorState>().dirty);
 
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         let draft = session.draft.as_mut().unwrap();
@@ -391,6 +447,42 @@ mod tests {
         assert!(target.source_animation_path(&session).is_none());
         target.key = SceneObjectKey::MainSceneGlb;
         assert!(!target.allows(SceneMenuAction::EditSourceGlb));
+    }
+
+    #[test]
+    fn double_click_reuses_animated_instance_and_retires_when_source_changes() {
+        use crate::ui::scene_motion::OpenSceneAnimation;
+        use feathrise_editor_animation_model::request::SourceAnimationClip;
+        let (mut app, mut target) = scene_app(SceneMenuAction::EditSourceGlbAnimation);
+        app.add_systems(Update, super::super::mounted::maintain.before(open));
+        app.world_mut().resource_mut::<SceneContextMenuState>().ready = None;
+        let SceneObjectKey::Placement { id, .. } = target.key else { unreachable!() };
+        target.key = SceneObjectKey::SourceGlbAnimation { index: 0, id, clip: SourceAnimationClip::Disk(1) };
+        target.name = "走".into();
+        app.world_mut().write_message(OpenSceneAnimation(target.clone()));
+        app.update();
+        let media = app.world().resource::<AssetPreviewWorkspace>();
+        assert!(!media.has_tabs());
+        let source = media.scene_animation.as_ref().unwrap();
+        let (root, tab) = (source.root, source.id);
+        let pick = app.world().resource::<AnimationEditorState>().directory_pick.as_ref().unwrap();
+        assert!(matches!(&pick.action, DirectoryAnimationAction::OpenTimeline(SourceAnimationClip::Disk(1), name)
+            if name == "走"));
+
+        // 完整姿态发布后原件处于隐藏状态，再次打开仍应命中这个摆放。
+        *app.world_mut().get_mut::<Visibility>(root).unwrap() = Visibility::Hidden;
+        target.name = "跑".into();
+        app.world_mut().write_message(OpenSceneAnimation(target));
+        app.update();
+        let pick = app.world().resource::<AnimationEditorState>().directory_pick.as_ref().unwrap();
+        assert_eq!(pick.tab, tab);
+        assert!(matches!(&pick.action, DirectoryAnimationAction::OpenTimeline(_, name) if name == "跑"));
+
+        app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap()
+            .placements.placements[0].asset_path = "other.glb".into();
+        app.update();
+        assert!(app.world().resource::<AssetPreviewWorkspace>().scene_animation.is_none());
+        assert!(app.world().resource::<AnimationEditorState>().directory_pick.is_none());
     }
 
     #[test]

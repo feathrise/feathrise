@@ -121,6 +121,7 @@ impl HierarchyWatch {
         true
     }
 
+    #[cfg(test)]
     /// 多个目标共用祖先时按引用次数归还，其他目标仍受保护。
     pub(crate) fn unwatch_weight_ancestor(&mut self, ticket: WeightHierarchyTicket, entity: Entity) -> bool {
         let Some(state) = self.weight_mut(ticket) else { return false; };

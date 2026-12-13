@@ -89,11 +89,13 @@ pub(super) fn sync_asset_preview_selection(
     let next_controller_host = controller.and_then(|request| request.host);
     let controller_changed = *controller_host != next_controller_host;
     let central = media.as_ref().is_some_and(|media| media.active(workspace.active_tab));
-    // 只有模型的异步草稿按标签隔离。移动同一张图片或音频时不重载资源、丢失缩放或播放位置。
-    let wanted_tab = media.as_ref().filter(|_| central)
+    let in_scene = media.as_ref().and_then(|media| media.scene_animation.as_ref())
+        .filter(|_| editor.open && workspace.active_tab == feathrise_editor_core::PresetWorkspaceTab::Scene);
+    // 场景和标签使用相同的渲染文档。只把场景引用挂到作者加载链，场景相机仍负责显示。
+    let wanted_tab = in_scene.map(|target| target.id).or_else(|| media.as_ref().filter(|_| central)
         .and_then(|media| media.expanded.as_ref())
         .filter(|tab| preview_file_kind(&tab.path) == AssetPreviewFileKind::Model)
-        .map(|tab| tab.id);
+        .map(|tab| tab.id));
     let browsing = focus.as_mut().is_some_and(|focus| {
         focus.sync_workspace(editor.open, workspace.active_tab); // 关闭或切标签即结束旧浏览覆盖，后台完成不修改此意图。
         focus.browsing(workspace.active_tab) // 主动选文件时沿用普通资产加载、导航和右栏可见规则。
@@ -108,7 +110,7 @@ pub(super) fn sync_asset_preview_selection(
         .filter(|source| editor.open && !central && controller.is_none() && source.tab == workspace.active_tab)
         .map(|source| source.root);
     let embedded = embedded_primitive.is_some() || embedded_model.is_some() || embedded_root.is_some();
-    let preview_active = editor.open && controller.is_none() && !central && !browsing && !embedded && external.active;
+    let preview_active = editor.open && in_scene.is_none() && controller.is_none() && !central && !browsing && !embedded && external.active;
     let tool_page = external.host.and_then(|host| tool_hosts.get(host).ok())
         .map(|host| crate::ui::sidebars::EditorLeftSidebarTab::Domain(host.0));
     let preview_page_visible = tool_page.map_or(sidebar.right == EditorRightSidebarTab::Scene, |page| sidebar.tool_page_visible(page));
@@ -123,6 +125,8 @@ pub(super) fn sync_asset_preview_selection(
             .is_some_and(|(browser, scene)| browser.is_main_glb_selected(scene));
     let wanted_path = if let Some(request) = controller {
         request.model.clone()
+    } else if let Some(target) = in_scene {
+        Some(target.path.clone())
     } else if editor.open && central {
         media.as_ref().and_then(|media| media.expanded.as_ref()).map(|entry| entry.path.clone())
     } else if let Some((path, _)) = primitive {
@@ -145,7 +149,7 @@ pub(super) fn sync_asset_preview_selection(
     let compact_glb = browsing && !central && controller.is_none() && tree_file.is_none()
         && wanted_path.as_deref().and_then(|path| std::path::Path::new(path).extension())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"));
-    let hide_sidebar_tools = main_scene_file || compact_glb || embedded;
+    let hide_sidebar_tools = main_scene_file || compact_glb || embedded || in_scene.is_some();
     if state.sidebar_model_tools_hidden != hide_sidebar_tools {
         state.sidebar_model_tools_hidden = hide_sidebar_tools;
     }
@@ -314,7 +318,9 @@ pub(super) fn sync_asset_preview_selection(
                 let delta = (at.translation.y - view.translation.y).abs();
                 delta < (canvas.size().y + viewport.size().y) * 0.5 && canvas.size().y > 0.0
             }); // 滚出真正宿主裁剪区后关闭额外View。
-    let render_active = editor.open
+    let scene_tab = in_scene.filter(|_| editor.open && model_ready).map(|target| target.id);
+    if state.scene_animation_tab != scene_tab { state.scene_animation_tab = scene_tab; }
+    let render_active = editor.open && in_scene.is_none()
         && (embedded || controller.is_none() && central || layout.as_ref().is_none_or(|layout| layout.inspector_shown())) // 中央画布与右栏开关独立。
         && (if controller.is_some() { sidebar.tab_active(crate::ui::sidebars::EditorSidebarTab::Right(EditorRightSidebarTab::Scene)) }
             else { embedded || central || if preview_active { preview_page_visible } else { sidebar.right == EditorRightSidebarTab::Assets } }) // 隐藏页不继续执行额外渲染。

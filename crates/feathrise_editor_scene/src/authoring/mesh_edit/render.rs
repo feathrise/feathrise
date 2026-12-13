@@ -171,7 +171,7 @@ pub(super) fn draw_elements(
     };
     if let Some(origin) = origin {
         let active = state.movement.as_ref().and_then(|movement| movement.active_handle());
-        draw_element_transform(camera, origin, state.transform_handles(), false,
+        draw_element_transform(camera, origin, Mat3::IDENTITY, state.transform_handles(),
             active.or(state.handle_hover), active, cursor, &mut tools, &mut foreground);
     }
 }

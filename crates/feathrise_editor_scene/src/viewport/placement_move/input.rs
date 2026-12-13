@@ -10,7 +10,7 @@ use super::{
     math::{MoveCamera, MoveSample, handle_point},
     resources::PlacementMoveState,
     rotation::{pick_rotation, rotation_yaw},
-    scale::{pick_scale, pick_scale_handle, scale_values},
+    scale::scale_values,
     transaction::{MoveWorld, update_preview, update_world_rotation},
     types::{MoveDrag, MoveHandle, PendingBuildingMove},
 };
@@ -55,6 +55,7 @@ pub(crate) struct MoveInputContext<'w, 's> {
     pub candidates: Res<'w, LayerCandidateState>,
     validation: BuildingEditValidation<'w>,
     workspace: Res<'w, VegetationPresetEditorState>,
+    media: Option<Res<'w, crate::ui::asset_preview::AssetPreviewWorkspace>>,
     pub(super) mode: Res<'w, ViewportModeState>,
     transform: Res<'w, PlacementTransformInputState>,
     courtyard: Res<'w, CourtyardUiState>,
@@ -177,6 +178,7 @@ impl MoveInputContext<'_, '_> {
 
     fn document_ready(&self, editor: &SceneEditorState) -> bool {
         self.workspace.active_tab == PresetWorkspaceTab::Scene && self.common_document_ready(editor)
+            && self.media.as_ref().is_none_or(|media| media.scene_animation.is_none())
     }
 
     fn common_document_ready(&self, editor: &SceneEditorState) -> bool {
@@ -272,21 +274,11 @@ pub(crate) fn pick_placement_handle(
     building: bool, yaw_only: bool, local: bool,
 ) -> Option<MoveHandle> {
     let handles = handles.into();
-    if !building && handles.shows(ViewportMode::Scale) {
-        let scale = if local { pick_scale_handle(camera, origin, basis, cursor, handles.mode == ViewportMode::Transform) }
-            else { pick_scale(camera, origin, cursor).then_some(MoveHandle::UniformScale) };
-        if scale.is_some() { return scale; } // 合并模式中方帽及外圈平面独立于移动轴杆。
+    if let Some(handle) = handles.pick(*camera, origin, basis, cursor, building, yaw_only, local) {
+        return Some(handle.into());
     }
-    if handles.shows(ViewportMode::Move) {
-        let movement = if local { camera.pick_mesh_move(origin, cursor, building) }
-            else { camera.pick_handle(origin, cursor, building) };
-        if movement.is_some() { return movement; }
-    }
-    if !handles.shows(ViewportMode::Rotate) { return None; }
-    if yaw_only || !local {
-        return pick_rotation(camera, origin, cursor).then_some(MoveHandle::RotationY);
-    }
-    super::animation::pick_rotation(camera, origin, cursor)
+    ((yaw_only || !local) && handles.shows(ViewportMode::Rotate) && pick_rotation(camera, origin, cursor))
+        .then_some(MoveHandle::RotationY)
 }
 
 pub(super) fn placement_scale_basis(frame: feathrise_scene_content::TerrainObjectTransform, record: &feathrise_scene_content::ScenePlacementRecord) -> Mat3 {

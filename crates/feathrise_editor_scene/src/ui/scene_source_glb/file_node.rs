@@ -69,6 +69,7 @@ pub(super) struct FileContext<'w, 's> {
     tree: ParamSet<'w, 's, (TreeView<'w>, Option<ResMut<'w, AnimationEditorState>>)>,
     documents: Option<Res<'w, DocumentState>>,
     preview: Option<Res<'w, AssetPreviewState>>,
+    browser: Option<Res<'w, EditorGltfBrowserState>>,
     runtime: Option<Res<'w, PreviewRuntime>>,
     globals: Query<'w, 's, &'static GlobalTransform>,
 }
@@ -79,6 +80,8 @@ impl FileContext<'_, '_> {
         author: &EditorAuthoringSession) -> Option<SceneJoint> {
         if !editor.open || editor.scene_transition_in_progress { return None; }
         let tree = self.tree.p0();
+        if tree.scene_animation().is_some_and(|source|
+            browser.selected_placement_id.as_ref() == Some(&source.instance)) { return None; }
         let selection = tree.scene_file_selection()?;
         let file = browser.picked_file.as_ref()?;
         let node = file.source_joint()?;
@@ -103,6 +106,11 @@ impl FileContext<'_, '_> {
 
     pub fn snapshot(&mut self, editor: &SceneEditorState) -> Option<FileNode> {
         let (binding, index) = self.tree.p0().inspected_node(editor)?;
+        let placement = if let Some(source) = self.tree.p0().scene_animation() {
+            // 同一 GLB 的另一摆放仍使用自己的静置属性，不能把其输入写入正在编辑的片段。
+            if self.browser.as_ref()?.selected_placement_id.as_ref() != Some(&source.instance) { return None; }
+            Some(source.world)
+        } else { None };
         let preview = self.preview.as_deref()?;
         let slot = self.tree.p1();
         let animation = slot.as_deref()?;
@@ -125,7 +133,12 @@ impl FileContext<'_, '_> {
                 || Some(identity.scene) != preview.scene_root() || !runtime.complete || !can_animate
             { return None; }
             let published = runtime.published_pose.as_ref().filter(|pose| pose.matches_session(session))?;
-            (*published.local.get(index)?, node.parent.map_or(Some(Mat4::IDENTITY), |i| published.world.get(i).copied())?,
+            // 属性栏沿用源文件坐标。父节点的已发布世界矩阵包含摆放，写回前先剥离一次。
+            let parent = node.parent.map_or(Some(Mat4::IDENTITY), |i| {
+                let parent = *published.world.get(i)?;
+                Some(placement.map_or(parent, |root| root.inverse() * parent))
+            })?;
+            (*published.local.get(index)?, parent,
                 published.can_start_edit(animation) && !animation.playing)
         } else {
             let (model, root) = preview.modeling_base()?;
@@ -144,7 +157,7 @@ impl FileContext<'_, '_> {
         Some(FileNode {
             binding, index, document: document.clone(), pose, frame, has_mesh, can_animate,
             animation: showing_pose.then_some((session.clip, session.position)),
-            editing, can_rename: session.pose.is_none(),
+            editing, can_rename: placement.is_none() && session.pose.is_none(),
             enabled: ready && !animation.busy() && !animation.owns_mouse() && animation.directory_pick.is_none(),
         })
     }

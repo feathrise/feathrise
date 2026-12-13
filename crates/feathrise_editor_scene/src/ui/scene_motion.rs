@@ -409,7 +409,7 @@ impl Context<'_> {
             || editor.pending_scene_transition.is_some() || self.workspace.active_tab != PresetWorkspaceTab::Scene
             || self.host_page.as_ref().is_some_and(|page| page.active)
             || self.mesh_edit.active() || self.mesh_edit.pending_scene_entry().is_some()
-            || self.media.as_ref().is_some_and(|media| media.central_active)
+            || self.media.as_ref().is_some_and(|media| media.central_active || media.scene_animation.is_some())
             || self.documents.as_ref().is_some_and(|docs| docs.cinematic_in_scene(editor, self.workspace.active_tab))
             || self.cinematic.as_ref().is_some_and(|preview| preview.scene_overridden)
         { return None; }
@@ -471,6 +471,7 @@ pub(crate) fn install(app: &mut App) {
         .add_systems(Update, input::input
             .in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Apply)
             .before(super::systems::scroll_editor_side_panels)
+            .after(super::asset_preview::animation::SceneAnimationOpen)
             .after(super::scene_context_menu::SceneMenuDispatch)
             // 点插帧会使右栏数值框失焦。先接收同一帧的提交，再采样姿势。
             .after(crate::ui::placement_transform::handle_placement_transform_numeric_input)

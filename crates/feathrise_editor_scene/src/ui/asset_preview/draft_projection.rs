@@ -223,22 +223,22 @@ fn watch_source(
     host: Res<AnimationHost>,
     server: Res<AssetServer>,
 ) {
-    let source = workspace.expanded.as_ref().filter(|tab| workspace.central_active
-        && preview.selected_path.as_deref() == Some(tab.path.as_str()))
+    let source = workspace.model_document()
+        .filter(|(_, path)| preview.selected_path.as_ref() == Some(*path))
         .and_then(|tab| preview.modeling_base().map(|(model, _)| (tab, model)))
-        .filter(|(tab, model)| !preview.is_embedded() && preview.external_preview.is_none()
+        .filter(|((_, path), model)| !preview.is_embedded() && preview.external_preview.is_none()
             && model.target == AssetPreviewModelTarget::Scene0
-            && editor.active.as_deref() == Some(host.asset_root().join(&tab.path).as_path()));
-    let Some((tab, model)) = source else {
+            && editor.active.as_deref() == Some(host.asset_root().join(path).as_path()));
+    let Some(((tab, path), model)) = source else {
         projection.source = None;
         events.clear();
         return;
     };
     let same_source = projection.source.as_ref().is_some_and(|source|
-        source.path == tab.path && source.tab == tab.id && source.generation == model.generation);
+        &source.path == path && source.tab == tab && source.generation == model.generation);
     if !same_source {
-        projection.source = Some(SourceWatch { path: tab.path.clone(), tab: tab.id,
-            generation: model.generation, source_gltf: server.load(tab.path.clone()) });
+        projection.source = Some(SourceWatch { path: path.clone(), tab,
+            generation: model.generation, source_gltf: server.load(path.clone()) });
         // 新订阅也须消费已排队的同句柄事件；文件比较会过滤属于自身保存的通知。
     }
     // 完整根升级不改变磁盘源，仍要消费同一帧已排队事件。
@@ -276,10 +276,10 @@ fn mark_model_changed(editor: &mut AnimationEditorState, preview: &mut AssetPrev
 
 fn wanted(preview: &AssetPreviewState, workspace: &AssetPreviewWorkspace,
     editor: &AnimationEditorState, host: &AnimationHost) -> Option<Version> {
-    let tab = workspace.expanded.as_ref().filter(|tab| workspace.central_active
-        && preview.selected_tab == Some(tab.id) && preview.selected_path.as_deref() == Some(tab.path.as_str()))?;
+    let (tab, path) = workspace.model_document()
+        .filter(|(id, path)| preview.selected_tab == Some(*id) && preview.selected_path.as_ref() == Some(*path))?;
     if preview.is_embedded() || preview.external_preview.is_some()
-        || editor.active.as_deref() != Some(host.asset_root().join(&tab.path).as_path())
+        || editor.active.as_deref() != Some(host.asset_root().join(path).as_path())
     { return None; }
     let AssetPreviewContent::Model { handle: scene, phase: AssetPreviewPhase::Ready, .. } = &preview.content
         else { return None; };
@@ -290,7 +290,7 @@ fn wanted(preview: &AssetPreviewState, workspace: &AssetPreviewWorkspace,
             && !session.mesh_local_recovery)?;
     let (model, root) = preview.modeling_base()?;
     if model.target != AssetPreviewModelTarget::Scene0 { return None; }
-    Some(Version { document: session.document.clone(), path: tab.path.clone(), tab: tab.id,
+    Some(Version { document: session.document.clone(), path: path.clone(), tab,
         root, generation: model.generation, scene: scene.clone() })
 }
 

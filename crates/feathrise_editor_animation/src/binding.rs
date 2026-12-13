@@ -227,9 +227,11 @@ fn drive(
     names: Query<&Name>,
     indices: Query<&EmbeddedNodeIndex>,
     meshes: Query<(), With<Mesh3d>>,
+    surfaces: feathrise_editor_animation_model::surface::SurfaceIdentity,
     skinned_meshes: Query<(), With<SkinnedMesh>>,
     mut cameras: Query<&mut Camera, Without<AssetPreviewCamera>>,
     mut binding: ResMut<BindingState>,
+    workspace: Option<Res<feathrise_editor_animation_model::media::AssetPreviewWorkspace>>,
 ) {
     let desired = editor
         .visible()
@@ -322,7 +324,7 @@ fn drive(
             binding.retired.mappings.push(mapping);
         }
         for bank in banks {
-            if !bank.nodes.is_empty() || !bank.model_nodes.is_empty() {
+            if !bank.nodes.is_empty() || !bank.model_nodes.is_empty() || !bank.primitives.is_empty() {
                 binding.retired.banks.push(bank);
             }
         }
@@ -411,6 +413,10 @@ fn drive(
         return;
     }
     let embedded = identity.embedded_generation.is_some();
+    // 复用原双缓冲容器，只在挂载时改变摆放坐标与可见层。隐藏候选沿原预算完成节点映射。
+    let target = workspace.as_ref().and_then(|media| media.scene_animation.as_ref())
+        .filter(|target| embedded && preview.selected_tab == Some(target.id) && target.path == identity.model);
+    let layer = target.map_or(SCENE_EDITOR_ASSET_PREVIEW_LAYER, |target| target.layer);
     if binding.handle.is_none() {
         let handle: Handle<WorldAsset> = if embedded || identity.target.is_some() {
             let AssetPreviewContent::Model { handle, .. } = &preview.content else { return };
@@ -426,9 +432,9 @@ fn drive(
                         BoundModel(index),
                         SceneEditorOwnedEntity,
                         WorldAssetRoot(handle.clone()),
-                        Transform::default(),
+                        target.map_or(Transform::IDENTITY, |target| Transform::from_matrix(target.world)),
                         Visibility::Hidden,
-                        RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER),
+                        RenderLayers::layer(layer),
                     ))
                     .id(),
             );
@@ -464,7 +470,7 @@ fn drive(
             };
             if *child_index == 0 {
                 commands.entity(*entity).try_insert((
-                    RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER),
+                    RenderLayers::layer(layer),
                     NoFrustumCulling,
                 ));
                 if let Ok(mut camera) = cameras.get_mut(*entity) {
@@ -472,6 +478,9 @@ fn drive(
                 }
                 if meshes.contains(*entity) && (!identity.retarget || skinned_meshes.contains(*entity)) {
                     bank.mesh_count += 1;
+                    if target.is_some() && let Some(surface) = surfaces.resolve(*entity) {
+                        bank.primitives.insert((surface.node_index, surface.index), *entity);
+                    }
                 }
                 if !embedded && let Ok(index) = indices.get(*entity)
                     && bank.model_nodes.insert(index.0, *entity).is_some()
@@ -551,6 +560,14 @@ mod tests {
         let old = displayed_binding_target(&preview, "rig.glb", &source).expect("完整原模型可绑定");
         assert!(old.matches(&source, root, 1));
         assert!(!old.matches(&newer, root, 1));
+        // 场景引用的动画预览由场景相机显示，RTT 关闭不能阻断源文档绑定。
+        preview.render_visible = false;
+        preview.selected_tab = Some(3);
+        assert!(displayed_binding_target(&preview, "rig.glb", &source).is_none());
+        preview.scene_animation_tab = Some(2);
+        assert!(displayed_binding_target(&preview, "rig.glb", &source).is_none());
+        preview.scene_animation_tab = Some(3);
+        assert!(displayed_binding_target(&preview, "rig.glb", &source).is_some());
         assert!(displayed_binding_target(&preview, "other.glb", &source).is_none());
         preview.displayed_document.as_mut().unwrap().valid = false;
         assert!(displayed_binding_target(&preview, "rig.glb", &source).is_none());

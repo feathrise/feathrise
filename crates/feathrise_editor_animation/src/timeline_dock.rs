@@ -65,10 +65,10 @@ pub(super) fn publish_target(
     if let Some(scene) = scene.filter(|scene| scene.open) {
         *target = timeline::DockTarget { owner: Some(1), revision: scene.identity.unwrap_or_default(),
             available, can_start: can_start && scene.editable };
-    } else if context.available(&preview, &media) && media.active(context.host.tab) && animation.timeline_shown()
-        && let Some(file) = media.expanded.as_ref()
+    } else if context.available(&preview, &media) && animation.timeline_shown()
+        && let Some((id, _)) = media.animation_target(context.host.tab)
     {
-        *target = timeline::DockTarget { owner: Some(file.id.wrapping_mul(2)), available,
+        *target = timeline::DockTarget { owner: Some(id.wrapping_mul(2)), available,
             can_start: can_start && !animation.owns_mouse() && navigation.as_ref().is_none_or(|preview| !preview.dragging()),
             ..default() };
     }

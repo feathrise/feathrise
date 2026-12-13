@@ -44,18 +44,18 @@ impl Foreground {
     }
 }
 
-fn sampled_colors(
+fn sampled_colors<const N: usize>(
     app: &mut App,
     target: &Handle<Image>,
-    points: [Vec2; 5],
-    ready: impl Fn([[u8; 3]; 5]) -> bool,
-) -> [[u8; 3]; 5] {
+    points: [Vec2; N],
+    ready: impl Fn([[u8; 3]; N]) -> bool,
+) -> [[u8; 3]; N] {
     let (send, receive) = mpsc::channel();
     let readback = app.world_mut().spawn(Readback::texture(target.clone()))
         .observe(move |event: On<ReadbackComplete>| { let _ = send.send(event.data.clone()); })
         .id();
     let started = Instant::now();
-    let mut colors = [[0; 3]; 5];
+    let mut colors = [[0; 3]; N];
     loop {
         app.update();
         for bytes in receive.try_iter() {
@@ -116,9 +116,7 @@ fn radial_scale_guide_has_gaps_and_opposing_arrowheads() {
     }
 }
 
-#[test]
-#[ignore = "需要真实 GPU。启动离屏作者相机，回读实体遮挡处的前景像素"]
-fn gpu_move_foreground_fills_handles_over_opaque_mesh() {
+fn opaque_cube(install_tools: fn(&mut App)) -> (App, Handle<Image>, Entity, MoveCamera, Transform) {
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.build()
         .set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() })
@@ -129,7 +127,7 @@ fn gpu_move_foreground_fills_handles_over_opaque_mesh() {
         .init_gizmo_group::<SceneEditorBrushGizmos>()
         .add_systems(Startup, configure_scene_editor_brush_gizmos)
         .add_systems(Update, draw_marker_edges);
-    install(&mut app);
+    install_tools(&mut app);
     app.finish();
     app.cleanup();
 
@@ -151,6 +149,98 @@ fn gpu_move_foreground_fills_handles_over_opaque_mesh() {
         .add(StandardMaterial { base_color: Color::linear_rgb(0.25, 0.25, 0.25), unlit: true, ..default() });
     world.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
 
+    (app, target, view, camera, pose)
+}
+
+#[test]
+#[ignore = "需要真实 GPU。通过正式作者工具调度检查动画共用的实心箭头、三个平面和侧视旋转环"]
+fn gpu_pose_uses_shared_foreground_handles() {
+    use crate::viewport::components::{DocumentCanvas, ViewportCamera, ViewportCanvas, ViewportHost};
+    use feathrise_editor_animation_model::{
+        gizmo::{MoveArrow, MovePlane, rotation_rings, scale::{ScaleGizmo, ScaleMode}, transform::move_plane_corners},
+        media::AssetPreviewState,
+        types::{PoseGizmo, PoseGizmoFrame, PoseTool},
+    };
+
+    // 只交给视口当前动画姿势的投影。前景选择、手柄发布和遮挡合成都走正式系统。
+    let (mut app, target, view, camera, _) = opaque_cube(super::super::install);
+    let world = app.world_mut();
+    world.entity_mut(view).insert(ViewportCamera(ViewportHost::Asset));
+    world.spawn((
+        DocumentCanvas, ViewportCanvas(ViewportHost::Asset),
+        ComputedNode { size: SIZE, inverse_scale_factor: 1., ..default() },
+        bevy::ui::RelativeCursorPosition::default(), feathrise_editor_ui::UiInteraction::None,
+    ));
+    world.insert_resource(AssetPreviewState { camera: Some(view), render_visible: true, ..default() });
+    let origin = Vec3::ZERO;
+    let pose = |camera: MoveCamera, mode| PoseGizmo {
+        frame: Some(PoseGizmoFrame {
+            camera: *camera, origin, basis: Mat3::IDENTITY, mode, cursor: None, active: None, guide: None,
+        }),
+        submitted: false,
+    };
+    let colored = |pixel: [u8; 3], axis| {
+        (0..3).filter(|&i| i != axis).all(|i| pixel[axis] > pixel[i].saturating_add(12))
+    };
+    let length = camera.handle_length(origin).unwrap();
+    let samples = MovePlane::ALL.map(|plane| {
+        let [start, tip, left, right] = MoveArrow::new(*camera, origin, plane.normal(), length).unwrap().screen;
+        let base = (left + right) * 0.5;
+        let center = camera.project_quad(move_plane_corners(origin, length, plane)).unwrap()
+            .into_iter().sum::<Vec2>() * 0.25;
+        // 箭头内侧两个采样点避开轴线和箭翼，空心箭头不能通过。
+        let head = base.lerp(tip, 0.2);
+        let side = (left - right) * 0.2;
+        [start.lerp(base, 0.55), head + side, head - side, center]
+    });
+    let points: [Vec2; 12] = samples.as_flattened().try_into().unwrap();
+    let baseline = sampled_colors(&mut app, &target, points, |pixels| {
+        pixels.into_iter().all(|[r, g, b]| r > 48 && r.abs_diff(g) <= 4 && r.abs_diff(b) <= 4)
+    });
+    app.insert_resource(pose(camera, PoseTool::Move));
+    sampled_colors(&mut app, &target, points, |pixels| {
+        pixels.into_iter().enumerate().all(|(i, pixel)| colored(pixel, MovePlane::ALL[i / 4].normal().index()))
+    });
+    assert!(app.world().resource::<PoseGizmo>().submitted);
+    app.world_mut().remove_resource::<PoseGizmo>();
+    sampled_colors(&mut app, &target, points, |pixels| pixels == baseline);
+
+    // 同一工具在近平行和完全侧视下都要保留可操作的绿色 Y 环。
+    for tilt in [-0.03, 0., 0.03] {
+        let transform = Transform::from_xyz(0., tilt, 6.).looking_at(origin, Vec3::Y);
+        let projection = Projection::Orthographic(OrthographicProjection {
+            scaling_mode: bevy::camera::ScalingMode::FixedVertical { viewport_height: 6. },
+            ..OrthographicProjection::default_3d()
+        });
+        let camera = MoveCamera::from_projection(&projection, &GlobalTransform::from(transform), SIZE, 1.).unwrap();
+        app.world_mut().entity_mut(view).insert((projection, transform));
+        let ring = rotation_rings(*camera, origin)[1].take().unwrap();
+        let points = [6, 9, 12, 20, 23, 26].map(|i| ring.screen[i]);
+        app.insert_resource(pose(camera, PoseTool::Rotate));
+        sampled_colors(&mut app, &target, points, |pixels| {
+            pixels.into_iter().filter(|&pixel| colored(pixel, 1)).count() >= 4
+        });
+        app.world_mut().remove_resource::<PoseGizmo>();
+        sampled_colors(&mut app, &target, points, |pixels| pixels.into_iter().all(|pixel| !colored(pixel, 1)));
+        if tilt == 0. {
+            // 组合变换必须在同一帧保留旋转环、移动箭头和外侧缩放方帽。
+            let scale = ScaleGizmo::new(*camera, origin, Mat3::IDENTITY, ScaleMode::Combined).unwrap();
+            let cap = scale.axes[MoveAxis::X.index()].as_ref().unwrap().screen_tip;
+            let length = camera.handle_length(origin).unwrap();
+            let [_, _, left, right] = MoveArrow::new(*camera, origin, MoveAxis::Y, length).unwrap().screen;
+            let head = left.lerp(right, 0.2) - Vec2::Y * 3.;
+            app.insert_resource(pose(camera, PoseTool::Transform));
+            sampled_colors(&mut app, &target, [ring.screen[23], head, cap], |[ring, head, cap]| {
+                colored(ring, 1) && colored(head, 1) && colored(cap, 0)
+            });
+        }
+    }
+}
+
+#[test]
+#[ignore = "需要真实 GPU。启动离屏作者相机，回读实体遮挡处的前景像素"]
+fn gpu_move_foreground_fills_handles_over_opaque_mesh() {
+    let (mut app, target, view, camera, pose) = opaque_cube(install);
     let origin = Vec3::ZERO;
     let length = camera.handle_length(origin).unwrap();
     assert!(length < 2., "箭杆、箭头与平面应完全位于立方体内部");

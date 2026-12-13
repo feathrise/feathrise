@@ -136,11 +136,11 @@ pub(super) fn advance(
                 // 窗口释放帧就可能完成历史变更。先走完同一次点击的收尾帧，再核对新游标，
                 // 不能继续用点击前的游标作为发送剩余输入的前提。
                 let (action, next) = if matches!(check.step, Step::ClickUndo) {
-                    (bridge::AnimationCommand::Undo, Step::Undo)
+                    (EditorAction::Undo, Step::Undo)
                 } else {
-                    (bridge::AnimationCommand::Redo, Step::Redo)
+                    (EditorAction::Redo, Step::Redo)
                 };
-                if click_animation_button(world, state, action)? {
+                if click_document_button(world, state, action)? {
                     check.step = next;
                 }
             }

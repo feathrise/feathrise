@@ -228,7 +228,7 @@ fn sync(
     let can_animate = if let Some(joint) = &inspector.joint {
         !session.source_glb_busy && joint.target.allows(SceneMenuAction::EditSourceGlbAnimation)
     } else {
-        enabled && (model.is_some_and(|model| model.can_animate && !model.editing)
+        !session.source_glb_busy && (model.is_some_and(|model| model.enabled && model.can_animate && !model.editing)
             || identity.is_some_and(|(target, _)| is_mesh(target) && target.allows(SceneMenuAction::EditSourceGlbAnimation)))
     };
     if changed {

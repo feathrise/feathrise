@@ -4,6 +4,7 @@ use super::{io, resources::Fixture, types::*};
 use crate::{
     asset_catalog::{EditorAssetCatalog, request_asset_reveal},
     resources::{EditorTextInputGuard, SceneEditorNumericScrubMouseGuard, SceneEditorState},
+    types::EditorAction,
     ui::{
         asset_preview::{
             AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, OpenAssetPreview, PickProjectAnimationClip,
@@ -12,7 +13,9 @@ use crate::{
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
     },
 };
-use feathrise_editor_animation_model::{media::{AssetPreviewContent, AssetPreviewPhase}, preview::PreviewRuntime, types::PoseTool};
+use feathrise_editor_animation_model::{media::{AssetPreviewContent, AssetPreviewPhase}, types::PoseTool};
+#[cfg(feature = "validation")]
+use feathrise_editor_animation_model::preview::PreviewRuntime;
 use bevy::{
     gltf::Gltf,
     prelude::*,
@@ -385,7 +388,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     if bridge::input_ready(world) && mode_captured(world)? { state.phase = Phase::ClickUndoInsertion; }
                 }
                 Phase::ClickUndoInsertion => {
-                    if click_animation_button(world, &mut state, bridge::AnimationCommand::Undo)? {
+                    if click_document_button(world, &mut state, EditorAction::Undo)? {
                         state.phase = Phase::UndoInsertion;
                     }
                 }
@@ -435,7 +438,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     state.phase = Phase::ClickUndo;
                 }
                 Phase::ClickUndo => {
-                    if click_animation_button(world, &mut state, bridge::AnimationCommand::Undo)? {
+                    if click_document_button(world, &mut state, EditorAction::Undo)? {
                         state.phase = Phase::Undo;
                     }
                 }
@@ -447,7 +450,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     state.phase = Phase::ClickRedo;
                 }
                 Phase::ClickRedo => {
-                    if click_animation_button(world, &mut state, bridge::AnimationCommand::Redo)? {
+                    if click_document_button(world, &mut state, EditorAction::Redo)? {
                         state.phase = Phase::Redo;
                     }
                 }
@@ -466,7 +469,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     state.phase = Phase::ClickSave;
                 },
                 Phase::ClickSave => {
-                    if click_animation_button(world, &mut state, bridge::AnimationCommand::Save)? {
+                    if click_document_button(world, &mut state, EditorAction::Save)? {
                         state.phase = Phase::Save;
                     }
                 }
@@ -577,7 +580,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     if document.clips.len() != 2 || author.active_clip() != 1 || !author.editable() {
                         return Err("原复制动画按钮应将副本作为当前片段".into());
                     }
-                    if click_animation_button(world, &mut state, bridge::AnimationCommand::Save)? {
+                    if click_document_button(world, &mut state, EditorAction::Save)? {
                         state.phase = Phase::ReadCreatedClip;
                     }
                 }
@@ -713,19 +716,14 @@ fn click_create_animation_menu(world: &mut World, state: &mut Fixture) -> Result
 
 #[cfg(feature = "validation")]
 fn click_animation_button(world: &mut World, state: &mut Fixture, action: bridge::AnimationCommand) -> Result<bool, String> {
-    use crate::types::EditorAction;
-    let global = match action {
-        bridge::AnimationCommand::Save => Some(EditorAction::Save),
-        bridge::AnimationCommand::Undo => Some(EditorAction::Undo),
-        bridge::AnimationCommand::Redo => Some(EditorAction::Redo),
-        _ => None,
-    };
+    click_window_button(world, state, &format!("Click{action:?}"), |world| bridge::original_button(world, action))
+}
+
+/// 保存和历史命令由顶栏按当前文档分派，验收也必须点击同一入口。
+#[cfg(feature = "validation")]
+fn click_document_button(world: &mut World, state: &mut Fixture, action: EditorAction) -> Result<bool, String> {
     click_window_button(world, state, &format!("Click{action:?}"), |world| {
-        if let Some(action) = global {
-            crate::standalone::scene_format_validation::action_button(world, action)
-        } else {
-            bridge::original_button(world, action)
-        }
+        crate::standalone::scene_format_validation::action_button(world, action)
     })
 }
 
@@ -814,6 +812,11 @@ fn reveal_workspace_tab(world: &mut World, state: &mut Fixture, window: Entity, 
         return Ok(false);
     }
     Ok(false)
+}
+
+#[cfg(not(feature = "validation"))]
+fn click_document_button(_: &mut World, _: &mut Fixture, _: EditorAction) -> Result<bool, String> {
+    Err("顶栏文档命令验收需要显式 validation 构建".into())
 }
 
 #[cfg(not(feature = "validation"))]
