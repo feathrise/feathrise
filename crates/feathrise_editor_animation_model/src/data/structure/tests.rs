@@ -226,6 +226,10 @@ fn animated_mesh() -> GlbStructure {
 fn transfer_remaps_shared_mesh_material_and_animation_and_keeps_other_indices() {
     let mut source = animated_mesh();
     let mut target = animated_mesh();
+    source.json["animations"][0]["extras"]["feathrise_material_tracks"] = json!({
+        "node:1":{"roughness":[{"time":0.0,"value":[0.3,0.0,0.0]}]},
+        "node:2":{"color":[{"time":0.0,"value":[0.1,0.0,0.0]}]}
+    });
     let offset = Mat4::from_translation(10.0 * Vec3::X);
     let world = source.node_world_matrix(1).unwrap();
     let kept = source.json["animations"].clone();
@@ -257,6 +261,10 @@ fn transfer_remaps_shared_mesh_material_and_animation_and_keeps_other_indices() 
     let channel = &saved.clips[1].channels[0];
     assert_eq!(channel.node, new_node.index);
     assert_eq!(channel.keys[1].value, [0.0, 1.0, 0.0]);
+    let tracks = &saved.clips[1].channels;
+    assert_eq!(tracks.len(), 2, "未搬移的网格不能带入当前动作");
+    assert_eq!((tracks[1].node, tracks[1].path.as_str()), (new_node.index, "roughnessFactor"));
+    assert_eq!(tracks[1].sample(0.0), [0.3]);
 }
 
 #[test]

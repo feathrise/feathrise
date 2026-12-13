@@ -424,6 +424,7 @@ impl Copier<'_> {
             if !channels.is_empty() {
                 self.check_extensions(animation, &[])?;
                 let mut value = animation.clone();
+                super::super::material_animation::remap_material_tracks(&mut value, nodes);
                 value["channels"] = json!(channels);
                 value["samplers"] = json!(samplers);
                 list(self.draft, "animations")?;

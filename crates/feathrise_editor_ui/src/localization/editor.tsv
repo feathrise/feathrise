@@ -655,8 +655,8 @@ animation.status.read	只读	Read Only
 animation.status.busy	正在处理	Working
 animation.status.saved	已保存	Saved
 animation.status.no-channel	请选择通道	Select Channel
-animation.loop.on	循环开	Loop on
-animation.loop.off	循环关	Loop off
+animation.once	单次	Once
+animation.ping-pong	往返	Ping-pong
 help.animation-timeline	展开对象或骨骼，点选要编辑的通道。定位到目标帧，调整属性后插入关键帧。「还原姿势」会清除尚未插入的修改。场景支持 Ctrl 多选通道，模型支持摆好多个骨骼后插入整组姿势。开启自动插帧时，松开骨骼手柄即记录修改。\n滚轮切换可见轨道，Ctrl 加滚轮缩放，中键拖动或 Shift 加滚轮平移，「适配」显示完整时长。拖动空白处框选，Ctrl 增减选择，拖动菱形移动已选键，Esc 取消。指针悬停时，空格播放或暂停，Delete 删除，Ctrl+C 和 Ctrl+V 复制粘贴。\n绑定角色时，选中同骨架的模型文件用于预览，保存时写入动作源文件。	Expand an object or bone and select a track. Move to a frame, adjust the properties and insert a keyframe. Restore Pose clears changes that have not been keyed. In scenes, hold Ctrl to select several tracks. For models, pose several bones and insert the whole pose. Auto Key records the changes when you release a bone handle.\nScroll to browse tracks. Ctrl+wheel zooms, and middle drag or Shift+wheel pans. Fit shows the full duration. Drag empty space to box select, Ctrl to change the selection, drag a diamond to move selected keys, or press Esc to cancel. With the pointer over the timeline, use Space to play or pause, Delete to remove keys and Ctrl+C and Ctrl+V to copy and paste.\nFor character previews, bind a model with the same skeleton. Saving writes to the animation source file.
 label.play-or-pause	播放／暂停	Play / Pause
 label.close-scene-animation	关闭动画	Close Animation

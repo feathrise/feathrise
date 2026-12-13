@@ -380,6 +380,7 @@ pub(super) struct NativeContext<'w, 's> {
     direct: Query<'w, 's, (&'static ChildOf, &'static Mesh3d), With<feathrise_scene::ScenePlacementPrimitiveVisual>>,
     surface_groups: Query<'w, 's, (&'static crate::ui::asset_preview::surface_projection::NodeSurfaceGroup, Option<&'static ChildOf>)>,
     requests: Option<ResMut<'w, Messages<crate::ui::scene_source_glb::SourceGlbRequest>>>,
+    source_mesh: Option<ResMut<'w, Messages<crate::ui::asset_preview::animation::OpenSourceMesh>>>,
     receipts: Option<MessageReader<'w, 's, crate::ui::scene_source_glb::SourceGlbReceipt>>,
 }
 
@@ -754,6 +755,7 @@ pub(super) fn handle_input(
         selected,
         wall,
         scene_frame,
+        dynamic_source,
         scene_selection,
         scene_placement,
         save_pressed,
@@ -777,6 +779,11 @@ pub(super) fn handle_input(
                 && viewport.as_ref().is_some_and(|view| view.framed_scene_id == editor.selected_scene_id));
         let scene_frame = (!asset_host).then(|| owners.p1().scene_frame(
             &context.browser, &editor, &session, viewport.as_deref(), placement)).flatten();
+        let dynamic_source = scene_frame.as_ref().is_some_and(|frame| {
+            let NativeOrigin::Scene { object, .. } = &frame.origin else { return false; };
+            object.source_animation_path(&session).and_then(|path| context.browser.file_index(path)?.ok())
+                .is_some_and(|index| index.needs_source_model(frame.node))
+        });
         let selected = placement.filter(|(_, record)| is_builtin_mesh(&record.asset_target))
             .map(|(index, record)| (index, record.clone()));
         let scene_selection = context.browser.selection.clone();
@@ -825,6 +832,7 @@ pub(super) fn handle_input(
             selected,
             wall,
             scene_frame,
+            dynamic_source,
             scene_selection,
             scene_placement,
             save_pressed,
@@ -1241,6 +1249,14 @@ pub(super) fn handle_input(
             }
             if frame.busy || matches!(&frame.origin, NativeOrigin::Asset { document, .. } if document.read_only) {
                 editor.status = "GLB 正在处理其他操作或为只读状态，暂不能编辑网格".into();
+                return;
+            }
+            // 动态模型必须从同一版源文档取得基础表面和骨架；静态网格继续在原实例上编辑。
+            if dynamic_source && let NativeOrigin::Scene { object, .. } = &frame.origin {
+                state.scene_entry = None;
+                if let Some(messages) = owners.p1().source_mesh.as_mut() {
+                    messages.write(crate::ui::asset_preview::animation::OpenSourceMesh(object.clone()));
+                }
                 return;
             }
             if !frame.ready {

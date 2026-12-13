@@ -269,7 +269,6 @@ pub(crate) fn finish_scene_document_close(
     global: Res<GlobalEnvironmentAuthoringState>,
     mut workspace: ResMut<VegetationPresetEditorState>,
     mut next_scene: ResMut<NextState<feathrise_scene_core::state::ScenePhase>>,
-    weights: Option<Res<crate::ui::asset_preview::weights::WeightEditor>>,
 ) {
     if session.preset_delete_pending() || session.model_vegetation_busy { return; }
     let Some(map) = state
@@ -293,24 +292,6 @@ pub(crate) fn finish_scene_document_close(
             .is_none_or(|draft| draft.scene_id != map)
     {
         return;
-    }
-    if let Some(weights) = weights.as_deref() {
-        use crate::ui::asset_preview::weights::SceneWeightGate;
-        match weights.scene_gate(&map) {
-            SceneWeightGate::Ready => {}
-            SceneWeightGate::Pending => {
-                editor.status = "正在完成已确认的场景权重；完成后继续关闭标签".into();
-                return;
-            }
-            SceneWeightGate::Failed => {
-                let documents = state.documents.as_mut().unwrap();
-                documents.close_requested = None;
-                documents.closing = None;
-                documents.close_ready = false;
-                editor.status = "场景权重提交失败，草稿仍保留；请处理后重试关闭标签".into();
-                return;
-            }
-        }
     }
     let documents = state.documents.as_mut().unwrap();
     if !documents.close_ready

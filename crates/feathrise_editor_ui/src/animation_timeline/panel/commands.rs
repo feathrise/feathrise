@@ -30,7 +30,7 @@ pub trait TimelineDocument {
     fn clear_selection(&mut self);
     fn update_selection(&mut self, track: usize, update: impl FnOnce(&mut KeySelection, usize));
     fn selection_changed(&mut self, _key: Option<(usize, usize)>) {}
-    fn select_row(&mut self, _row: RowId, _disclosure: bool) {}
+    fn select_row(&mut self, row: RowId, disclosure: bool, additive: bool);
     fn shortcut(&mut self, _action: EditorShortcutAction) {}
     fn move_keys(&mut self, delta: f32);
     fn edit(&mut self, action: Action);
@@ -59,6 +59,27 @@ fn select_key(doc: &mut impl TimelineDocument, track: usize, index: usize, time:
     doc.set_playhead(f64::from(time), false);
 }
 
+impl PanelState {
+    /// 场景的对象选择需要先交给场景树。折叠不会切选，失效的菱形也不能触发对象切换。
+    pub fn focused_row(&self) -> Option<RowId> {
+        self.commands.iter().rev().find_map(|command| match *command {
+            Command::SelectRow { row, disclosure: false, .. } => Some(row),
+            Command::PickKey { row, index, time, .. } if self.can_seek && self.editable =>
+                self.key_hit(row, index, time).map(|_| row),
+            _ => None,
+        })
+    }
+
+    fn key_hit(&self, id: RowId, index: usize, time: f32) -> Option<bool> {
+        let keys = self.rows.iter().find(|row| row.id == id && row.selectable)?.keys.as_deref()?;
+        (index < keys.len() && keys.time(index) == time).then(|| keys.selected(index))
+    }
+
+    pub fn apply(&self, document: &mut impl TimelineDocument) {
+        for command in &self.commands { apply_command(document, Some(self), command); }
+    }
+}
+
 /// 宿主在进入前校验来源和片段身份。布局同步不触碰作者历史，写入由各文档的后台事务完成。
 pub fn apply_command<D: TimelineDocument>(doc: &mut D, panel: Option<&PanelState>, command: &Command) {
     use Action::*;
@@ -76,12 +97,11 @@ pub fn apply_command<D: TimelineDocument>(doc: &mut D, panel: Option<&PanelState
             doc.set_viewport(viewport, Some(*fps));
         }
         Command::SetSpeed(speed) if speed.is_finite() && *speed > 0.0 => doc.set_speed(*speed),
-        Command::SelectRow { row, disclosure, .. } => doc.select_row(*row, *disclosure),
+        Command::SelectRow { row, disclosure, additive } => doc.select_row(*row, *disclosure, *additive),
         Command::Seek(time) if seek && time.is_finite() => doc.set_playhead(f64::from(*time), false),
         Command::PickKey { row: RowId::Track(track), index, time, additive } if edit => {
-            let Some(keys) = keys(RowId::Track(*track)) else { return; };
-            if *index < keys.len() && keys.time(*index) == *time {
-                select_key(doc, *track, *index, *time, *additive, keys.selected(*index));
+            if let Some(selected) = panel.and_then(|p| p.key_hit(RowId::Track(*track), *index, *time)) {
+                select_key(doc, *track, *index, *time, *additive, selected);
             }
         }
         Command::SelectRange { rows, start, end, additive } if edit && start.is_finite() && end.is_finite() => {

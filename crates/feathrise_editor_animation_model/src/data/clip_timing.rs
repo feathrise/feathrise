@@ -131,6 +131,7 @@ impl AnimationDocument {
         }
         let mut copy = self.copy_clip(position, "-裁剪")?;
         for channel in &mut Arc::make_mut(&mut copy.clip).channels {
+            if channel.keys.is_empty() { continue; }
             channel.keys = channel.trimmed_keys(start, end)?;
             channel.validate()?;
         }

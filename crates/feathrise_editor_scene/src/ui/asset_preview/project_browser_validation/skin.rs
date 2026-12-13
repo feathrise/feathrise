@@ -183,10 +183,10 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             if !same_transform(rest.0, expected.0) || !rest.1.abs_diff_eq(expected.1, 1e-4) { return Ok(None); }
             let Some(morph) = model_node(world).and_then(|node| node_morph(world, node)) else { return Ok(None); };
             if (morph - run.skin.rest_morph.ok_or("缺少原始形态权重")?).abs() > 1e-5 { return Ok(None); }
-            let Some(surface) = surface(world) else { return Ok(None); };
-            if !surface.original_skin_hidden || !surface.visible_unskinned { return Ok(None); }
+            let Some(node) = model_node(world) else { return Ok(None); };
+            let Some(positions) = visible_modeling_positions(world, node, NODE) else { return Ok(None); };
             if !capture(world, run, "standalone-glb-skin-modeling-rest.png")? { return Ok(None); }
-            run.skin.before = surface.positions;
+            run.skin.before = positions;
             run.steps.get_mut("standalone_glb_playing_before_modeling").ok_or("缺少播放前回执")?["restored"] = json!({
                 "animation_stopped":true,"local_transform":true,"propagated_world_transform":true,"morph_weight":morph,
                 "visible_modeling_surface":true,"screenshot":"standalone-glb-skin-modeling-rest.png",
@@ -260,9 +260,12 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
         Stage::Restore => {
             if world.resource::<MeshEditState>().moving()
                 || surface(world).is_none_or(|surface| surface.positions != run.skin.before) { return Ok(None); }
+            // 取消后旧手势的表面可能还在交接。与静态网格一样，等文档重新接管画面再按 G。
             let animation = world.resource::<super::AnimationEditorState>();
-            if animation.busy() || animation.sessions.get(&run.assets.join(PATH))
-                .is_none_or(|session| session.cursor != run.skin.history) { return Ok(None); }
+            let preview = world.resource::<super::AssetPreviewState>();
+            if animation.busy() || animation.sessions.get(&run.assets.join(PATH)).is_none_or(|session|
+                session.cursor != run.skin.history || !author::modeling_document_ready(preview, &session.document))
+            { return Ok(None); }
             move_cursor(world, window, run.skin.cursor);
             Stage::Restart
         }
@@ -587,7 +590,7 @@ fn bound_surface(world: &World, run: &Run) -> Option<(f32, Quat, f32, Surface)> 
     let morph = node_morph(world, node)?;
     let [expected_morph] = pose.morph_weights.get(&NODE)?.as_slice() else { return None; };
     if (morph - expected_morph).abs() > 1e-5 { return None; }
-    let surface = surface_at(world, node)?;
+    let surface = surface_at(world, node, NODE)?;
     if !surface.visible_skinned || !surface.in_view { return None; }
     Some((pose.time, transform.rotation, morph, surface))
 }
@@ -614,10 +617,16 @@ struct Surface {
 }
 
 fn surface(world: &World) -> Option<Surface> {
-    surface_at(world, model_node(world)?)
+    surface_at(world, model_node(world)?, NODE)
 }
 
-fn surface_at(world: &World, node: Entity) -> Option<Surface> {
+/// 两条验收路径都等待真实静置表面接管原蒙皮，并且已通过相机可见性检查。
+pub(crate) fn visible_modeling_positions(world: &World, node: Entity, joints: usize) -> Option<Vec<[f32; 3]>> {
+    let surface = surface_at(world, node, joints)?;
+    (surface.original_skin_hidden && surface.visible_unskinned && surface.in_view).then_some(surface.positions)
+}
+
+fn surface_at(world: &World, node: Entity, joints: usize) -> Option<Surface> {
     let mut pending = vec![node];
     let meshes = world.resource::<Assets<Mesh>>();
     let mut original_skin_hidden = false;
@@ -625,7 +634,7 @@ fn surface_at(world: &World, node: Entity) -> Option<Surface> {
     while let Some(entity) = pending.pop() {
         if let Some(children) = world.get::<Children>(entity) { pending.extend(children.iter()); }
         let visible = world.get::<InheritedVisibility>(entity).is_some_and(|state| state.get());
-        let skinned = world.get::<SkinnedMesh>(entity).is_some_and(|binding| binding.joints.len() == NODE);
+        let skinned = world.get::<SkinnedMesh>(entity).is_some_and(|binding| binding.joints.len() == joints);
         original_skin_hidden |= skinned && !visible;
         let Some(mesh) = world.get::<Mesh3d>(entity).and_then(|handle| meshes.get(&handle.0)) else { continue; };
         if !visible { continue; }

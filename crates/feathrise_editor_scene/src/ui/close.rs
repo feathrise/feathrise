@@ -51,7 +51,6 @@ pub(crate) struct AuthoringCloseGate<'w, 's> {
     vegetation_cross: Option<Res<'w, crate::authoring::vegetation_paint_scope::VegetationPaintState>>,
     mesh: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>, // 确认消息尚未进入后台时也保留关闭请求。
     animation: Option<Res<'w, feathrise_editor_animation_model::resources::AnimationEditorState>>,
-    weights: Option<Res<'w, super::asset_preview::weights::WeightEditor>>, // 编码尚未入场景历史的修权也先完整收口。
     content_bindings:Option<Res<'w,crate::authoring::content_bindings::ContentTerrainFollowState>>,
 }
 
@@ -156,23 +155,6 @@ pub(crate) fn finish_scene_editor_close(
 ) {
     if !editor.open || !editor.close_requested {
         return; // 没有关闭请求时稳定帧不读取草稿细节。
-    }
-    if let Some(scene) = session.draft.as_ref().map(|draft| &draft.scene_id)
-        && let Some(weights) = close_gate.weights.as_deref()
-    {
-        use super::asset_preview::weights::SceneWeightGate;
-        match weights.scene_gate(scene) {
-            SceneWeightGate::Ready => {}
-            SceneWeightGate::Pending => {
-                editor.status = "正在完成已确认的场景权重；完成后继续关闭".into();
-                return;
-            }
-            SceneWeightGate::Failed => {
-                editor.save_requested = false;
-                editor.cancel_close_with_error("场景权重提交失败，草稿仍保留；请处理后重试关闭");
-                return;
-            }
-        }
     }
     if session.source_glb_busy || close_gate.mesh.as_ref().is_some_and(|mesh| mesh.pending_scene_commit().is_some())
         || close_gate.animation.as_ref().is_some_and(|animation|

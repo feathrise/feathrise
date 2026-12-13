@@ -115,6 +115,66 @@ fn embedded_morph_preview_applies_weights_to_the_candidate_bank_only() {
 }
 
 #[test]
+fn embedded_material_frames_are_private_to_the_hidden_bank_and_restore_each_primitive() {
+    use bevy::ecs::system::RunSystemOnce;
+    use crate::types::{BindingIdentity, ModelBank};
+    let mut doc = super::super::data::tests::test_document();
+    let channels = &mut doc.clips[0].channels;
+    channels[0].path = "baseColorFactor".into();
+    channels[0].keys[0].value = vec![1.0, 0.25, 0.0];
+    channels[0].keys[1].value = vec![0.0, 0.25, 1.0];
+    channels[1].node = 0;
+    channels[1].path = "roughnessFactor".into();
+    channels[1].keys.clear();
+    let mut world = World::new();
+    let mut assets = Assets::<StandardMaterial>::default();
+    let originals = [0.2, 0.8].map(|roughness| assets.add(StandardMaterial {
+        base_color: Color::srgba(0.1, 0.3, 0.7, 0.6), perceptual_roughness: roughness, ..default()
+    }));
+    let [front, back] = std::array::from_fn(|_| originals.clone().map(|h| world.spawn(MeshMaterial3d(h)).id()));
+    world.insert_resource(assets);
+    world.insert_resource(BindingState {
+        identity: Some(BindingIdentity {
+            source: PathBuf::from("fixture.glb"), revision: 1, request: 1,
+            model: "fixture.glb".into(), retarget: false, target: None, embedded_generation: Some(1),
+        }),
+        banks: [front, back].map(|[a, b]| ModelBank { primitives: [((0, 0), a), ((0, 1), b)].into(), ..default() }),
+        ..default()
+    });
+    let apply = |world: &mut World, doc: &AnimationDocument, clip| {
+        let pose = Arc::new(prepare_pose(Arc::new(doc.clone()), clip, 1.0));
+        world.run_system_once(move |mut materials: material::MaterialStage, mut binding: ResMut<BindingState>, mut commands: Commands| {
+            assert!(materials.stage(&mut binding, 1, &pose, &mut commands));
+        }).unwrap();
+    };
+    let handle = |world: &World, e| world.get::<MeshMaterial3d<StandardMaterial>>(e).unwrap().0.clone();
+    apply(&mut world, &doc, 0);
+    let private = back.map(|e| handle(&world, e));
+    assert_eq!(front.map(|e| handle(&world, e)), originals);
+    for (i, h) in private.iter().enumerate() {
+        let assets = world.resource::<Assets<StandardMaterial>>();
+        let base = assets.get(&originals[i]).unwrap();
+        let frame = assets.get(h).unwrap();
+        assert_eq!(base.base_color, Color::srgba(0.1, 0.3, 0.7, 0.6));
+        assert_eq!(frame.base_color, Color::srgba(0.5, 0.25, 0.5, 0.6));
+        assert_eq!(frame.perceptual_roughness, base.perceptual_roughness);
+    }
+    // 沿用同一容器时，无键颜色立即恢复当前材质槽，单独的粗糙度通道仍生效。
+    doc.clips[0].channels[0].keys.clear();
+    doc.clips[0].channels[1].insert_key(0.0, vec![0.4]).unwrap();
+    apply(&mut world, &doc, 0);
+    assert_eq!(back.map(|e| handle(&world, e)), private);
+    for h in &private {
+        let frame = world.resource::<Assets<StandardMaterial>>().get(h).unwrap();
+        assert_eq!(frame.base_color, Color::srgba(0.1, 0.3, 0.7, 0.6));
+        assert_eq!(frame.perceptual_roughness, 0.4);
+    }
+    apply(&mut world, &doc, 1);
+    assert_eq!(back.map(|e| handle(&world, e)), originals);
+    assert!(back.into_iter().all(|e| world.get::<material::Animated>(e).is_none()));
+}
+
+#[test]
 fn geometry_tool_restores_native_scene_and_keeps_the_bound_pose() {
     use bevy::gltf::Gltf;
     use crate::{resources::Session, types::{BindingIdentity, ModelBank, SkeletonMapping}};

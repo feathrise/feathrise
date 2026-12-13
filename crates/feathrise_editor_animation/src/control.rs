@@ -6,7 +6,7 @@ use feathrise_editor_animation_model::{
     media::{AssetPreviewWorkspace, AssetPreviewState},
     request::GlbTreeSelection,
 };
-use super::{components::*, context::AnimationContext, data::{Channel, ContentKind, Keyframe}, preview::PreviewRuntime, resources::*};
+use super::{components::*, context::AnimationContext, data::{ContentKind, Keyframe}, preview::PreviewRuntime, resources::*};
 use bevy::prelude::*;
 use feathrise_editor_ui::{
     EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitted, NumericValue,
@@ -227,9 +227,13 @@ pub(super) fn input(
 
 }
 
-fn key_at(channel: &Channel, time: f32) -> Option<&Keyframe> {
-    let index = channel.keys.partition_point(|key| key.time < time);
-    channel.keys.get(index).filter(|key| key.time == time)
+/// 材质与形态键共用写入条件。关闭自动插帧后只能修改播放头精确时间上的已有键。
+pub(super) fn can_edit_value(state: &AnimationEditorState) -> bool {
+    state.current().is_some_and(|session| {
+        session.pose.is_none() && session.channel
+            .and_then(|row| session.document.clips.get(session.clip)?.channels.get(row))
+            .is_some_and(|channel| state.auto_key || channel.key_at(session.position).is_some())
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -251,7 +255,7 @@ pub(super) fn morph_selection(state: &AnimationEditorState) -> Option<MorphSelec
     let name = session.document.morph_target_name(channel.node, index);
     Some(MorphSelection {
         index, count, name,
-        editable_weight: session.pose.is_none() && (state.auto_key || key_at(channel, session.position).is_some()),
+        editable_weight: can_edit_value(state),
     })
 }
 
@@ -285,7 +289,7 @@ fn numeric_edit(
         .get(session.clip)?
         .channels
         .get(channel_index)?;
-    if !session.document.can_animate_node(channel.node) {
+    if !channel.is_material() && !session.document.can_animate_node(channel.node) {
         return None;
     }
     let (before, after) = match field {
@@ -295,17 +299,22 @@ fn numeric_edit(
             after.time = value.max(0.0) / state.fps as f32;
             (Some(before), after)
         }
-        AnimationNumericField::MorphWeight => {
-            let morph = morph_selection(state).filter(|morph| morph.editable_weight)?;
+        AnimationNumericField::MorphWeight | AnimationNumericField::Color(_) | AnimationNumericField::Roughness => {
+            let axis = if field == AnimationNumericField::MorphWeight {
+                morph_selection(state).filter(|morph| morph.editable_weight)?.index
+            } else {
+                if !can_edit_value(state) { return None; }
+                field.material_axis(Some(&channel.path))?
+            };
             // 已有键保留三次切线；新键沿用播放头处的整组采样，只改所选分量。
-            let before = key_at(channel, session.position).cloned();
+            let before = channel.key_at(session.position).cloned();
             let mut after = before.clone().unwrap_or_else(|| Keyframe {
                 time: session.position,
-                value: channel.sample(session.position),
+                value: session.document.channel_value(channel, session.position),
                 in_tangent: Vec::new(),
                 out_tangent: Vec::new(),
             });
-            *after.value.get_mut(morph.index)? = value;
+            *after.value.get_mut(axis)? = value;
             (before, after)
         }
         _ => return None,
@@ -400,24 +409,9 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
         }
         CloseTimeline => { state.close_animation_timeline(); }
         PreviousBone | NextBone => {
-            let tool = state.pose_tool;
-            if let Some(s) = state.current_mut() {
-                let bones = &s.metadata.bones[s.clip];
-                if !bones.is_empty() {
-                    let i = s
-                        .selected_node
-                        .and_then(|node| bones.iter().position(|n| *n == node))
-                        .unwrap_or(0);
-                    let i = if action == PreviousBone {
-                        (i + bones.len() - 1) % bones.len()
-                    } else {
-                        (i + 1) % bones.len()
-                    };
-                    s.select_node(bones[i]);
-                    s.select_tool_channel(tool);
-                }
-            }
-            state.changed();
+            let next = state.current().and_then(|s| s.metadata.channel_trees.get(s.clip)?
+                .adjacent(s.selected_node, action == NextBone));
+            if let Some(node) = next { state.select_pose_node(node); }
         }
         SelectPose | MovePose | RotatePose | ScalePose | TransformPose => {
             let tool = action.pose_tool().unwrap();
@@ -481,7 +475,11 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             }
             super::timeline::toggle_playback(state);
         }
-        ToggleLoop => state.looping = !state.looping,
+        ToggleLoop => {
+            state.playback = state.playback.next();
+            if let Some(session) = state.current_mut() { session.elapsed = f64::from(session.position); }
+            state.changed();
+        }
         PreviousClip | NextClip => {
             if let Some(session) = state.current_mut() {
                 let Some(clip) = action.adjacent_clip(session.clip, session.document.clips.len()) else { return; };
@@ -507,73 +505,29 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
                 state.pending = Some(PendingAction::Redo);
             }
         }
-        InsertKey | DeleteKey | CycleInterpolation => {
-            if action == DeleteKey
-                && let Some(s) = state.current()
-                && !s.selected.0.is_empty()
-            {
-                state.pending = Some(PendingAction::Command(super::editing::Command::Delete {
-                    clip: s.clip,
-                    selection: s.selected.clone(),
-                }));
-                return;
-            }
-            let Some(session) = state.current() else {
-                return;
+        InsertKey => state.insert_keys(false),
+        DeleteKey => {
+            let Some(session) = state.current() else { return; };
+            let selection = if session.selected.0.is_empty() {
+                let Some((row, key)) = session.channel.zip(session.key) else { return; };
+                let Some(key) = session.document.clips[session.clip].channels.get(row).and_then(|c| c.keys.get(key)) else { return; };
+                super::types::KeySelection::single(row, key.time)
+            } else {
+                session.selected.clone()
             };
-            let Some(channel_index) = session.channel else {
-                return;
-            };
-            let Some(channel) = session
-                .document
-                .clips
-                .get(session.clip)
-                .and_then(|c| c.channels.get(channel_index))
-            else {
-                return;
-            };
-            let edit = match action {
-                CycleInterpolation => Edit::Interpolation {
-                    clip: session.clip,
-                    channel: channel_index,
-                    before: channel.interpolation.clone(),
-                    after: channel.next_interpolation().to_owned(),
-                },
-                DeleteKey => {
-                    let Some(before) = session.key.and_then(|i| channel.keys.get(i)).cloned()
-                    else {
-                        return;
-                    };
-                    Edit::Key {
-                        clip: session.clip,
-                        channel: channel_index,
-                        before: Some(before),
-                        after: None,
-                    }
-                }
-                _ => {
-                    // 显示帧率只负责帧号和步进，插入采用播放头的精确秒值。
-                    let time = session.position;
-                    if key_at(channel, time).is_some() {
-                        state.status = "当前帧已有关键帧，请选择菱形修改数值".to_owned();
-                        return;
-                    }
-                    let value = channel.sample(time);
-                    let key = Keyframe {
-                        time,
-                        in_tangent: Vec::new(),
-                        out_tangent: Vec::new(),
-                        value,
-                    };
-                    Edit::Key {
-                        clip: session.clip,
-                        channel: channel_index,
-                        before: None,
-                        after: Some(key),
-                    }
-                }
-            };
-            state.pending = Some(PendingAction::Edit(edit));
+            state.pending = Some(PendingAction::Command(super::editing::Command::Delete { clip: session.clip, selection }));
+        }
+        CycleInterpolation => {
+            let Some(session) = state.current() else { return; };
+            let Some(index) = session.channel else { return; };
+            let Some(channel) = session.document.clips.get(session.clip).and_then(|c| c.channels.get(index)) else { return; };
+            if channel.is_material() { return; }
+            state.pending = Some(PendingAction::Edit(Edit::Interpolation {
+                clip: session.clip,
+                channel: index,
+                before: channel.interpolation.clone(),
+                after: channel.next_interpolation().to_owned(),
+            }));
         }
     }
 }

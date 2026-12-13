@@ -10,11 +10,11 @@ use crate::{
     }},
     viewport::{
         modes::{ViewportMode, ViewportModeState},
-        multi_select::{PlacementSelectionSet, SelectedMember, advance_multi_selection, handle_multi_select_pointer},
+        multi_select::{PlacementSelectionSet, SelectedMember, advance_multi_selection, selection_pointer},
         placement_move::{handle_placement_move, interaction_tests::{app as base_app, camera, step}},
     },
 };
-use bevy::{ecs::system::RunSystemOnce, prelude::*, ui::RelativeCursorPosition};
+use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use std::sync::Arc;
 use feathrise_scene_content::{ScenePlacementRecord, ScenePlacementTerrainPatch, SceneTerrainCutout, SceneTerrainKind};
 use feathrise_scene::{ScenePlacementInstance, StreamedVolumeResident, TerrainVolumeAuthorPreviewRoot};
@@ -77,11 +77,8 @@ fn volume_app(streamed: bool) -> (App, Entity, Entity, Entity, Entity, ScenePlac
 }
 
 fn selection_step(app: &mut App, node: Entity, cursor: Vec2) {
-    app.world_mut().get_mut::<RelativeCursorPosition>(node).unwrap().normalized = Some(cursor);
-    app.world_mut().run_system_once(handle_multi_select_pointer).unwrap();
+    selection_pointer(app, node, cursor);
     app.world_mut().run_system_once(advance_multi_selection).unwrap();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
 }
 
 fn select_rectangle(app: &mut App, node: Entity, volume: &ScenePlacementRecord) {

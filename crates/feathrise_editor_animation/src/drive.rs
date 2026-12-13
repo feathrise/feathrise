@@ -488,12 +488,16 @@ pub(super) fn drive(
                                     super::timeline::apply_viewport(session, view);
                                 }
                             } else if let Some(node) = pose_bone {
-                                let channel = session.channel.filter(|&i| session.document.clips[session.clip].channels
-                                    .get(i).is_some_and(|track| track.node == node));
-                                session.select_channel_row(node, channel);
                                 if channels_changed {
+                                    let channel = session.channel.filter(|&i| session.document.clips[session.clip].channels
+                                        .get(i).is_some_and(|track| track.node == node));
+                                    session.select_channel_row(node, channel);
                                     session.select_tool_channel(tool);
                                     session.locate_node(node);
+                                } else {
+                                    // 姿势插帧不改变后续手动插帧的通道集合。
+                                    session.key = None;
+                                    session.selected.0.clear();
                                 }
                                 session.position = session.position.min(session.metadata.durations[session.clip]);
                             } else if !renamed_clip && !asset_edit {
@@ -501,7 +505,12 @@ pub(super) fn drive(
                                 let clip_changed = session.clip != target.0;
                                 session.clip = target.0;
                                 // 撤销最后一组新增轨道后，原锚定通道可能已随组删除。
-                                session.channel = channels.len().checked_sub(1).map(|last| target.1.min(last));
+                                let row = channels.len().checked_sub(1).map(|last| target.1.min(last));
+                                if clip_changed || channels_changed { session.keying_tracks = Default::default(); }
+                                // 整组选中键没有唯一的数值编辑目标，保留最后显式点选的通道。
+                                if key.is_some() || !row.is_some_and(|row| session.keying_tracks.contains(row)) {
+                                    session.keying_tracks.focus(&mut session.channel, row);
+                                }
                                 if !keep_keys {
                                     session.key = session.channel.filter(|&channel| channel == target.1).and(key);
                                     session.selected = selection.unwrap_or_default();
@@ -515,6 +524,7 @@ pub(super) fn drive(
                                     session.locate_node(node);
                                 }
                             }
+                            session.elapsed = f64::from(session.position);
                             Retired::Document {
                                 document: previous,
                                 metadata: previous_metadata,
@@ -747,30 +757,13 @@ pub(super) fn drive(
     if state.visible && state.playing && !state.busy()
         && (!wait_for_model || pose_ready)
     {
-        let delta = time.delta_secs().min(0.1) * state.speed;
-        let looping = state.looping;
-        let mut ended = false;
+        let delta = time.delta_secs_f64().min(0.1) * f64::from(state.speed);
+        let mode = state.playback;
         if let Some(session) = state.current_mut() {
-            let duration = session
-                .metadata
-                .durations
-                .get(session.clip)
-                .copied()
-                .unwrap_or(0.0);
-            if duration <= 0.0 {
-                ended = true;
-            } else {
-                let position = session.position + delta;
-                session.position = if looping {
-                    position.rem_euclid(duration)
-                } else {
-                    position.min(duration)
-                };
-                ended = !looping && position >= duration;
-            }
-        }
-        if ended {
-            state.playing = false;
+            let duration = session.metadata.durations.get(session.clip).copied().unwrap_or_default();
+            let (position, ended) = mode.advance(&mut session.elapsed, delta, duration);
+            session.position = position as f32;
+            if ended { state.playing = false; }
         }
     }
 }
@@ -881,21 +874,9 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                 if snapshot.read_only {
                     return TaskResult::Copied(Err("该动画为只读".into()));
                 }
-                let selection = if let super::editing::Command::Move {
-                    selection, delta, ..
-                } = &command
-                {
-                    Some(super::types::KeySelection(
-                        selection
-                            .0
-                            .iter()
-                            .map(|&(c, a, b)| (c, a + delta, b + delta))
-                            .collect(),
-                    ))
-                } else {
-                    None
-                };
-                match super::editing::build(&snapshot, command) {
+                // 按合并后的键恢复选区，原区间直接平移会把沿途未移动的键也选中。
+                let mut selected = super::types::KeySelection::default();
+                match super::editing::build_with_selection(&snapshot, command, &mut selected) {
                     Ok(edit) => {
                         let mut document = (*snapshot).clone();
                         let result = edit.apply(&mut document, true).map(|_| {
@@ -903,12 +884,19 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                             (document, metadata)
                         });
                         let target = edit.target();
+                        // 单键移动、粘贴后保留活动键，数字框可继续精确调整时间。
+                        let key = match selected.0.as_slice() {
+                            &[(row, start, end)] if row == target.1 && start == end => result.as_ref().ok().and_then(|(doc, _)| {
+                                doc.clips[target.0].channels[row].keys.binary_search_by(|key| key.time.total_cmp(&start)).ok()
+                            }),
+                            _ => None,
+                        };
                         TaskResult::Edit {
                             document: result,
                             action: PendingAction::Edit(edit),
-                            key: None,
+                            key,
                             target,
-                            selection,
+                            selection: (!selected.0.is_empty()).then_some(selected),
                         }
                     }
                     Err(error) => TaskResult::Copied(Err(error)),
@@ -1016,6 +1004,10 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                     let (clip, channel) = edit.target();
                     *after = document.clips[clip].channels[channel].keys[index].clone();
                 }
+                let target = edit.target();
+                let selection = key.map(|index| super::types::KeySelection::single(
+                    target.1, document.clips[target.0].channels[target.1].keys[index].time,
+                ));
                 let document = result.map(|_| {
                     let metadata = (!material).then(|| Metadata::new(&document));
                     (document, metadata)
@@ -1024,8 +1016,8 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                     document,
                     action,
                     key,
-                    target: edit.target(),
-                    selection: None,
+                    target,
+                    selection,
                 };
                 if let Some((_, owner)) = model {
                     TaskResult::ModelEdit { owner, expected, origin: StructureOrigin::General, pose: None, result: Box::new(result) }

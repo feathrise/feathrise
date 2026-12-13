@@ -15,7 +15,6 @@ mod problem_validation;
 pub(crate) mod project_close;
 mod resources;
 mod restore;
-mod scene_source;
 mod skeleton;
 mod systems;
 #[cfg(feature = "validation")]
@@ -25,7 +24,6 @@ pub(crate) use fields::parameter_toolbar;
 pub(in crate::ui) use commands::{RequestWeightCommand, WeightCommandStatus, WeightCommands};
 pub(crate) use resources::TreePick;
 pub(crate) use resources::WeightEditor;
-pub(crate) use resources::SceneWeightGate;
 #[cfg(feature = "validation")]
 pub(super) use validation::install as install_validation;
 #[cfg(feature = "validation")]
@@ -33,25 +31,6 @@ pub(crate) use validation::PoseTarget;
 
 use crate::SceneEditorSystemSet;
 use bevy::prelude::*;
-
-/// 联合保存与仅全局保存共用同一门，避免后者抢先消费尚未入场景历史的权重笔画。
-pub(crate) fn scene_save_blocked(editor: &mut crate::resources::SceneEditorState,
-    session: &crate::authoring::EditorAuthoringSession, weights: Option<&WeightEditor>) -> bool {
-    if !editor.save_requested { return false; }
-    let Some(scene) = session.draft.as_ref().map(|draft| &draft.scene_id) else { return false; };
-    match weights.map(|weights| weights.scene_gate(scene)).unwrap_or(SceneWeightGate::Ready) {
-        SceneWeightGate::Ready => false,
-        SceneWeightGate::Pending => {
-            editor.status = "等待场景权重笔画完整进入历史后继续保存".into();
-            true // 保留请求，权重成功入栈后自动走原保存流程。
-        }
-        SceneWeightGate::Failed => {
-            editor.save_requested = false;
-            editor.cancel_close_with_error("场景权重提交失败，未保存草稿仍保留；请处理冲突后重试保存");
-            true // 已确定失败时明确结束请求，不能一直等待或保存旧版本。
-        }
-    }
-}
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<WeightEditor>()
@@ -110,9 +89,9 @@ mod tests {
     use bevy::ecs::system::{IntoSystem, System};
 
     #[test]
-    fn weight_systems_initialize_with_shared_scene_and_asset_context() {
+    fn weight_systems_initialize_with_shared_workbench_context() {
         let mut world = World::new();
-        // 使用实际工作台系统签名，覆盖公共视口及场景来源带来的查询和资源借用。
+        // 使用实际系统签名，覆盖公共视口与源模型文档的查询和资源借用。
         IntoSystem::into_system(systems::actions).initialize(&mut world);
         IntoSystem::into_system(systems::poll).initialize(&mut world);
         IntoSystem::into_system(input::input).initialize(&mut world);

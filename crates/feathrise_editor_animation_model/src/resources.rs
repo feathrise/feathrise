@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
 };
 pub use feathrise_editor_core::animation_timeline::{ChannelTree, ChannelTreeRow};
-use feathrise_editor_core::animation_timeline::TreeState;
+use feathrise_editor_core::animation_timeline::{KeyingTracks, PlaybackMode, TreeState};
 
 #[derive(Resource, Default)]
 pub struct PoseInputState {
@@ -347,9 +347,12 @@ pub struct Session {
     pub(crate) selected_clip: Option<usize>,
     pub metadata: Metadata,
     pub clip: usize,
+    /// 当前节点的完整插帧集合。channel 只标识插值、属性与曲线所用的主通道。
+    pub keying_tracks: KeyingTracks,
     pub channel: Option<usize>,
     pub key: Option<usize>,
     pub position: f32,
+    pub elapsed: f64,
     pub page: usize,
     pub history: Vec<Edit>,
     pub cursor: usize,
@@ -451,7 +454,7 @@ impl Session {
         if let Some(indices) = self.selected_node.and_then(|node| self.metadata.channels_by_node.get(self.clip)?.get(&node))
             && let Some(channel) = indices.iter().copied().find(|&i| self.document.clips[self.clip].channels[i].path == path)
         {
-            self.channel = Some(channel);
+            self.keying_tracks.focus(&mut self.channel, Some(channel));
             self.key = None;
         }
     }
@@ -473,6 +476,7 @@ impl Session {
                     .find(|i| self.document.clips[self.clip].channels[*i].path == "rotation")
                     .or_else(|| v.first().copied())
             }));
+        self.keying_tracks = KeyingTracks::new(self.channel);
         self.key = None;
         self.selected.0.clear();
     }
@@ -495,10 +499,12 @@ impl Session {
         self.clip = clip;
         let first_track = self.document.clips.get(clip).and_then(|clip| clip.channels.first());
         self.channel = first_track.map(|_| 0);
+        self.keying_tracks = KeyingTracks::new(self.channel);
         self.selected_node = first_track.map(|track| track.node)
-            .or_else(|| self.metadata.bones.get(clip)?.first().copied());
+            .or_else(|| self.metadata.channel_trees.get(clip)?.adjacent(None, true));
         self.key = None;
         self.position = 0.0;
+        self.elapsed = 0.0;
         self.page = 0;
         self.selected = KeySelection::default();
         self.window_start = 0.0;
@@ -509,7 +515,10 @@ impl Session {
         let id = self.document.clip_id_from_disk_index(index)?;
         self.document.clip_position(id)
     }
-    pub fn new(document: AnimationDocument) -> Self {
+    pub fn new(mut document: AnimationDocument) -> Self {
+        let mut clips = std::mem::take(&mut document.clips);
+        for clip in &mut clips { document.prepare_material_channels(&[], &mut clip.channels); }
+        document.clips = clips;
         let metadata = Metadata::new(&document);
         let window_span = metadata
             .durations
@@ -517,11 +526,7 @@ impl Session {
             .copied()
             .unwrap_or(1.0)
             .max(1.0 / 30.0);
-        let selected_node = metadata
-            .bones
-            .first()
-            .and_then(|bones| bones.first())
-            .copied();
+        let selected_node = metadata.channel_trees.first().and_then(|tree| tree.adjacent(None, true));
         let channel = selected_node.and_then(|node| metadata.channels_by_node.first()?.get(&node)?.first().copied());
         Self {
             document: Arc::new(document),
@@ -534,9 +539,11 @@ impl Session {
             selected_clip: None,
             metadata,
             clip: 0,
+            keying_tracks: KeyingTracks::new(channel),
             channel,
             key: None,
             position: 0.0,
+            elapsed: 0.0,
             page: 0,
             history: Vec::new(),
             cursor: 0,
@@ -573,7 +580,6 @@ pub struct Metadata {
     pub durations: Vec<f32>,
     /// 同一片段可以同时含骨骼和普通节点。随文档建立索引，切换目标时不逐帧扫描骨架。
     pub joints: HashSet<usize>,
-    pub bones: Vec<Vec<usize>>,
     pub channels_by_node: Vec<HashMap<usize, Vec<usize>>>,
     pub channel_trees: Vec<ChannelTree>,
 }
@@ -602,17 +608,6 @@ impl Metadata {
         }).collect();
         Self {
             joints: joint_nodes,
-            bones: document
-                .clips
-                .iter()
-                .map(|clip| {
-                    let mut nodes: Vec<_> = clip.channels.iter().map(|c| c.node)
-                        .chain(joints.iter().map(|joint| joint.node)).collect();
-                    nodes.sort_unstable_by(|a, b| document.nodes[*a].name.cmp(&document.nodes[*b].name).then(a.cmp(b)));
-                    nodes.dedup();
-                    nodes
-                })
-                .collect(),
             channels_by_node: document
                 .clips
                 .iter()
@@ -1027,7 +1022,7 @@ pub struct AnimationEditorState {
     pub write_source_key: fn(&Path) -> PathBuf,
     pub visible: bool,
     pub playing: bool,
-    pub looping: bool,
+    pub playback: PlaybackMode,
     pub fps: u32,
     pub speed: f32,
     pub revision: u64,
@@ -1087,7 +1082,7 @@ impl Default for AnimationEditorState {
             write_source_key: Path::to_path_buf,
             visible: false,
             playing: false,
-            looping: true,
+            playback: PlaybackMode::Loop,
             fps: 30,
             speed: 1.0,
             revision: 1,
@@ -1361,6 +1356,7 @@ impl AnimationEditorState {
         {
             // 冻结已显示的精确时间；普通 seek 的可视区上限只约束交互定位。
             session.position = time;
+            session.elapsed = f64::from(time);
         }
         if self.playing || published.is_some() {
             self.playing = false;
@@ -1639,15 +1635,30 @@ impl AnimationEditorState {
     }
 
     /// 时间轴、手柄和属性栏共用同一份临时姿势，整组键只生成一条历史。
-    pub fn insert_pose(&mut self) {
+    pub fn insert_pose(&mut self) { self.insert_keys(true); }
+
+    pub fn insert_keys(&mut self, whole_pose: bool) {
         use super::types::Command;
         let Some(session) = self.current() else { return; };
         let (clip, time) = (session.clip, session.position);
         let command = if let Some(draft) = &session.pose {
+            if !whole_pose { return; }
             Command::Pose { clip, time, draft: draft.clone() }
-        } else if let Some(node) = session.selected_node {
-            Command::CapturePose { clip, time, node }
-        } else { return; };
+        } else {
+            let Some(indices) = session.selected_node.and_then(|node| session.metadata.channels_by_node.get(clip)?.get(&node))
+                else { return; };
+            let tracks: Vec<_> = indices.iter().copied().filter(|&row| {
+                let channel = &session.document.clips[clip].channels[row];
+                // 按精确秒值跳过已有键，混合选择仍可给缺键的通道插帧。
+                session.keying_tracks.captures(row, whole_pose, PoseProperty::from_path(&channel.path).is_some())
+                    && channel.key_at(time).is_none()
+            }).collect();
+            if tracks.is_empty() {
+                self.status = "没有待插入的通道，请选择通道或修改已有关键帧".into();
+                return;
+            }
+            Command::InsertKeys { clip, time, tracks, whole_pose }
+        };
         self.pending = Some(PendingAction::Command(command));
     }
 
@@ -1664,7 +1675,7 @@ impl AnimationEditorState {
     pub fn clear_pose_node(&mut self) {
         let Some(session) = self.current_mut() else { return; };
         if session.selected_node.take().is_none() { return; }
-        session.channel = None;
+        session.keying_tracks.focus(&mut session.channel, None);
         session.key = None;
         session.selected.0.clear();
         self.changed();
@@ -1687,6 +1698,7 @@ impl AnimationEditorState {
                 0.0,
                 duration.max(session.window_start + session.window_span),
             );
+            session.elapsed = f64::from(session.position);
         }
     }
     /// 片段和姿势属性只提供作者字段，轨道与关键帧由公共面板读取当前文档。
@@ -1695,7 +1707,7 @@ impl AnimationEditorState {
             visible: self.visible,
             binding: self.revision,
             status: self.status.clone(),
-            looping: self.looping,
+            playback: self.playback,
             fps: self.fps,
             speed: self.speed,
             busy: self.busy(),
@@ -1749,9 +1761,9 @@ impl AnimationEditorState {
                 .key
                 .and_then(|i| channel.keys.get(i))
                 .map(|k| k.time);
-            // 变换由属性栏读取已发布的姿势，时间轴只为形态键采样权重。
-            if channel.path == "weights" {
-                view.key_values = channel.sample(session.position);
+            // 变换由属性栏读取已发布的姿势，数值栏只采样当前选中的权重或材质。
+            if channel.path == "weights" || channel.is_material() {
+                view.key_values = session.document.channel_value(channel, session.position);
             }
         }
         view

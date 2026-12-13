@@ -93,8 +93,12 @@ fn enabled(
         AnimationAction::PreviousClip | AnimationAction::NextClip => direct_source && !view.pose_dirty
             && action.adjacent_clip(view.clip_index, view.clip_count).is_some(),
         AnimationAction::BindSelectedModel => direct_source,
+        AnimationAction::PreviousBone | AnimationAction::NextBone => state.current().is_some_and(|s|
+            s.metadata.channel_trees.get(s.clip).is_some_and(|tree|
+                tree.adjacent(s.selected_node, action == AnimationAction::NextBone).is_some())),
         AnimationAction::CycleInterpolation => {
-            author && view.selected_channel.is_some() && !view.pose_dirty
+            author && view.selected_channel.is_some() && !view.pose_dirty && state.current().is_some_and(|s|
+                s.channel.and_then(|index| s.document.clips.get(s.clip)?.channels.get(index)).is_some_and(|c| !c.is_material()))
         }
         AnimationAction::CreateMorphTrack
         | AnimationAction::PreviousMorphTarget
@@ -176,7 +180,9 @@ pub(super) fn sync(
     let clip_ui = view.visible && view.clip_count > 0;
     let ready = clip_ui && !geometry_owns_viewport && !view.busy && scene.is_none_or(|s| s.editable);
     let morph = model.as_ref().and_then(|_| morph_selection(&state));
-    let path = scene.and_then(|s| s.path);
+    let path = if let Some(scene) = scene { scene.path } else {
+        state.current().and_then(|s| Some(s.document.clips.get(s.clip)?.channels.get(s.channel?)?.path.as_str()))
+    };
     let morph_track = model.as_ref().and_then(|_| morph_track_target(&state, selection.as_deref()));
     let binding_candidate = expanded_glb && dock.binding_candidate(&state);
     // 复用对象模式的同一组按钮。离开姿势时撤销旧文档的写权限和点击绑定。
@@ -321,12 +327,11 @@ pub(super) fn sync(
                     String::new()
                 } else {
                     // 属性只回显当前片段及稳定的播放参数。逐帧播放头仍由原时间轴展示。
-                    let key = if view.looping { "animation.loop.on" } else { "animation.loop.off" };
                     locale.format("animation.clip.parameters", &[
                         ("duration", format!("{:.2}", view.duration)),
                         ("fps", view.fps.to_string()),
                         ("speed", view.speed.to_string()),
-                        ("loop", locale.text(key).into()),
+                        ("loop", locale.editor_label(view.playback.label()).into()),
                     ])
                 }
             }
@@ -405,7 +410,8 @@ pub(super) fn sync(
         let enabled = ready && target.is_some() && match marker.field {
             AnimationNumericField::Range(ClipFrameField::Frame) => !view.pose_dirty,
             AnimationNumericField::MorphWeight => writing_ui && view.editable && morph.is_some_and(|m| m.editable_weight),
-            AnimationNumericField::Color(_) | AnimationNumericField::Roughness => writing_ui && view.editable,
+            AnimationNumericField::Color(_) | AnimationNumericField::Roughness =>
+                writing_ui && view.editable && (scene.is_some() || super::control::can_edit_value(&state)),
             _ => writing_ui && view.editable && !view.pose_dirty,
         };
         if enabled == disabled {

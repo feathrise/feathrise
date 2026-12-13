@@ -282,7 +282,7 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     // 整树已换代，首个新标记还未建立时撤销到基线，再重做仍能重新发现同源摆放。
     app.world_mut().resource_mut::<EditorAuthoringSession>().redo.push(
         crate::authoring::EditorCommand::SourceGlbsChanged {
-            before: before.clone(), after: draft.clone(), bytes: 0, coupled: None, weight_origin: None,
+            before: before.clone(), after: draft.clone(), bytes: 0, coupled: None,
         });
     set_edits(app.world_mut(), before);
     refresh_recovery_groups(app.world_mut());

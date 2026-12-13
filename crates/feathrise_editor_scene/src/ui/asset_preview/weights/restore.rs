@@ -97,18 +97,8 @@ impl Snapshot {
     }
 
     pub fn advance(&mut self, session: &Session, draw: &WeightPreview, cancel: &AtomicBool, budget: usize) -> Result<bool, String> {
-        self.advance_inner(session, draw, cancel, budget, false)
-    }
-
-    /// 场景自身保存会触发 GLTF 热重载；仅已确认的场景历史允许冻结旧设置，随后仍要核对文件摘要。
-    pub fn advance_scene(&mut self, session: &Session, draw: &WeightPreview, cancel: &AtomicBool, budget: usize) -> Result<bool, String> {
-        self.advance_inner(session, draw, cancel, budget, true)
-    }
-
-    fn advance_inner(&mut self, session: &Session, draw: &WeightPreview, cancel: &AtomicBool, budget: usize,
-        allow_stale: bool) -> Result<bool, String> {
         active(cancel)?;
-        if session.stale && !allow_stale || !Arc::ptr_eq(&self.document, &session.doc)
+        if session.stale || !Arc::ptr_eq(&self.document, &session.doc)
             || session.doc.surface_count() != session.drafts.len()
         { return Err("权重会话已换代，保留原草稿并重新读取".into()); }
         let locks = &mut self.locks;
@@ -349,7 +339,7 @@ mod tests {
         bytes.extend(2_u32.to_le_bytes()); bytes.extend((20_u32 + json.len() as u32).to_le_bytes());
         bytes.extend((json.len() as u32).to_le_bytes()); bytes.extend(b"JSON"); bytes.extend(json);
         let source = Arc::new(AnimationDocument::from_glb_bytes(std::path::Path::new("fixture.glb"), bytes).unwrap());
-        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1, scene: None };
+        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1 };
         let owner = ModelEditOwner { tab: 1, root: Entity::PLACEHOLDER, generation: 1 };
         let mut old = Session::new(key.clone(), Handle::default(), doc(skin(0, &[11, 12])), source.clone(), owner);
         old.drafts[0].selection = Arc::from([0]);
@@ -397,7 +387,7 @@ mod tests {
         bytes.extend(2_u32.to_le_bytes()); bytes.extend((20_u32 + json.len() as u32).to_le_bytes());
         bytes.extend((json.len() as u32).to_le_bytes()); bytes.extend(b"JSON"); bytes.extend(json);
         let source = Arc::new(AnimationDocument::from_glb_bytes(std::path::Path::new("fixture.glb"), bytes).unwrap());
-        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1, scene: None };
+        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1 };
         let owner = ModelEditOwner { tab: 1, root: Entity::PLACEHOLDER, generation: 1 };
         let mut old = Session::new(key, Handle::default(), doc, source, owner);
         let draw = WeightPreview::default();

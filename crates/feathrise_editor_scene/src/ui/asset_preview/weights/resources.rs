@@ -1,9 +1,9 @@
 //! 当前 GLB 的蒙皮草稿、单个后台任务及画布手势身份。
 
 use feathrise_editor_core::view_projection::ViewProjection;
-use feathrise_editor_animation_model::{data::AnimationDocument, resources::{AnimationEditorState, ModelEditOwner}};
+use feathrise_editor_animation_model::{data::AnimationDocument, resources::ModelEditOwner};
 use feathrise_editor_glb_model::weights::{Brush, Prepared, Tool, VertexWeights, WeightDocument};
-use super::{posed::{Bookmark, Capture, Gesture}, scene_source::{FrozenSceneSource, SavedSceneProof, SceneCommit, SceneSource}};
+use super::posed::{Bookmark, Capture, Gesture};
 use bevy::{gltf::Gltf, prelude::*, tasks::Task};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
@@ -19,13 +19,6 @@ pub(super) struct Key {
     pub root: PathBuf,
     pub path: String,
     pub tab: u64,
-    pub scene: Option<(feathrise_scene_content::SceneId, String)>,
-}
-
-/// 两种入口共享权重索引、工具和手势；这里只区分提交事务的来源身份。
-pub(super) enum Source {
-    Asset { document: Arc<AnimationDocument>, owner: ModelEditOwner },
-    Scene { frozen: Arc<FrozenSceneSource>, root: Entity, world: Mat4 },
 }
 
 pub(super) struct Draft {
@@ -61,6 +54,18 @@ pub(super) struct PreparedSession {
     pub(super) restored_from: Option<Arc<dyn WeightDocument>>,
     /// 同一权重事务的模型和动作来源已在后台重新核对磁盘与外链。
     pub(super) pose_sources_verified: bool,
+}
+
+/// 首次加载和已打开会话使用同一地址校验。网格可被多个节点复用，不能只按网格号定位。
+fn surface_index(by_node: &BTreeMap<(usize, usize), usize>, doc: &dyn WeightDocument,
+    node: usize, mesh: usize, primitive: Option<usize>) -> Result<usize, &'static str> {
+    let index = if let Some(primitive) = primitive {
+        by_node.get(&(node, primitive)).copied()
+    } else {
+        by_node.range((node, 0)..=(node, usize::MAX)).next().map(|(_, &index)| index)
+    }.ok_or("所选节点没有可编辑的蒙皮图元")?;
+    if doc.surface(index).mesh != mesh { return Err("所选节点的蒙皮网格已变化"); }
+    Ok(index)
 }
 
 impl PreparedSession {
@@ -114,13 +119,8 @@ impl PreparedSession {
     /// 在后台定位实际选中的源节点和图元，不把同一场景文档的首个蒙皮当作目标。
     pub fn select_scene_surface(&mut self, node: usize, mesh: usize, primitive: Option<usize>,
         cancel: &AtomicBool) -> Result<(), String> {
-        let index = if let Some(primitive) = primitive {
-            self.surface_by_node.get(&(node, primitive)).copied()
-        } else {
-            self.surface_by_node.range((node, 0)..=(node, usize::MAX)).next().map(|(_, &index)| index)
-        }.ok_or("所选场景节点没有可编辑的蒙皮图元")?;
+        let index = surface_index(&self.surface_by_node, self.doc.as_ref(), node, mesh, primitive)?;
         let info = self.doc.surface(index);
-        if info.mesh != mesh { return Err("所选场景节点的蒙皮网格已变化".into()); }
         let mut joint = 0;
         for (slot, candidate) in info.skin.joints.iter().enumerate() {
             if slot % 256 == 0 && cancel.load(Ordering::Acquire) { return Err("权重读取已取消".into()); }
@@ -138,7 +138,8 @@ impl PreparedSession {
 pub(super) struct Session {
     pub key: Key,
     /// 权重空间索引从同一作者草稿冻结，异步提交和画布投影都必须认领此版本。
-    pub source: Source,
+    pub source: Arc<AnimationDocument>,
+    pub owner: ModelEditOwner,
     pub doc: Arc<dyn WeightDocument>,
     pub gltf: Handle<Gltf>,
     pub drafts: Vec<Draft>,
@@ -170,15 +171,16 @@ pub(super) struct Session {
 impl Session {
     #[cfg(test)]
     pub fn new(key: Key, gltf: Handle<Gltf>, doc: Arc<dyn WeightDocument>, source: Arc<AnimationDocument>, owner: ModelEditOwner) -> Self {
-        Self::with_prepared(key, gltf, PreparedSession::new(doc, &AtomicBool::new(false)).unwrap(),
-            Source::Asset { document: source, owner })
+        Self::with_prepared(key, gltf, PreparedSession::new(doc, &AtomicBool::new(false)).unwrap(), source, owner)
     }
 
-    pub fn with_prepared(key: Key, gltf: Handle<Gltf>, prepared: PreparedSession, source: Source) -> Self {
+    pub fn with_prepared(key: Key, gltf: Handle<Gltf>, prepared: PreparedSession,
+        source: Arc<AnimationDocument>, owner: ModelEditOwner) -> Self {
         let PreparedSession { doc, drafts, locks, skin_first, node_slots, surface_by_node, skin_surfaces, surface, joint, .. } = prepared;
         Self {
             key,
             source,
+            owner,
             doc,
             gltf,
             drafts,
@@ -205,32 +207,6 @@ impl Session {
             surface_by_node,
             skin_surfaces,
         }
-    }
-
-    pub fn asset_source(&self) -> Option<(&Arc<AnimationDocument>, ModelEditOwner)> {
-        match &self.source { Source::Asset { document, owner } => Some((document, *owner)), _ => None }
-    }
-
-    /// 资产动画只属于独立 GLB；场景实例的姿态必须由自己的实例来源认领。
-    pub fn asset_motion_active(&self, animation: Option<&AnimationEditorState>) -> bool {
-        self.asset_source().is_some() && animation.is_some_and(AnimationEditorState::weight_motion_active)
-    }
-
-    pub fn root(&self) -> Entity {
-        match &self.source { Source::Asset { owner, .. } => owner.root, Source::Scene { root, .. } => *root }
-    }
-
-    pub fn host(&self) -> crate::viewport::components::ViewportHost {
-        match self.source { Source::Asset { .. } => crate::viewport::components::ViewportHost::Asset,
-            Source::Scene { .. } => crate::viewport::components::ViewportHost::Scene }
-    }
-
-    pub fn world_from_model(&self) -> Mat4 {
-        match &self.source { Source::Asset { .. } => Mat4::IDENTITY, Source::Scene { world, .. } => *world }
-    }
-
-    pub fn generation(&self) -> u64 {
-        match &self.source { Source::Asset { owner, .. } => owner.generation, Source::Scene { .. } => 0 }
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
@@ -275,12 +251,7 @@ impl Session {
     }
 
     pub fn locate_surface(&self, node: usize, mesh: usize, primitive: Option<usize>) -> Option<usize> {
-        let index = if let Some(primitive) = primitive {
-            *self.surface_by_node.get(&(node, primitive))?
-        } else {
-            *self.surface_by_node.range((node, 0)..=(node, usize::MAX)).next()?.1
-        };
-        (self.doc.surface(index).mesh == mesh).then_some(index)
+        surface_index(&self.surface_by_node, self.doc.as_ref(), node, mesh, primitive).ok()
     }
 
     pub fn locate_skin(&self, node: usize, skin: usize) -> Option<usize> {
@@ -444,17 +415,6 @@ pub(super) enum Outcome {
         before: Arc<Vec<bool>>,
         result: Result<Arc<Vec<bool>>, String>,
     },
-    OpenScene {
-        key: Key,
-        source: Arc<FrozenSceneSource>,
-        prepared: PreparedSession,
-    },
-    SceneEncoded {
-        key: Key,
-        source: Arc<FrozenSceneSource>,
-        bytes: Arc<Vec<u8>>,
-        revision: u64,
-    },
 }
 
 pub(super) struct Work {
@@ -479,12 +439,7 @@ pub(super) struct ReloadSnapshot {
     pub owner: ModelEditOwner,
     pub snapshot: super::restore::Snapshot,
     pub pose_motion: Option<Arc<AnimationDocument>>,
-}
-
-pub(super) struct SceneReloadSnapshot {
-    pub origin: SceneSource,
-    pub snapshot: super::restore::Snapshot,
-    pub saved: Option<Arc<SavedSceneProof>>,
+    pub pick: Option<TreePick>,
 }
 
 /// 热图关联图元只冻结已有权重引用，按帧预算进入同一后台工作槽。
@@ -502,22 +457,18 @@ pub(super) struct PeerSnapshot {
     pub peers: super::restore::SurfaceChunks<Option<(usize, Arc<[VertexWeights]>)>>,
 }
 
-/// 文件和场景共用同一分批冻结器；事务来源只决定随后进入哪条既有历史。
-pub(super) enum CommitSource {
-    Asset { source: Arc<AnimationDocument>, owner: ModelEditOwner, cursor: usize, pose: Option<Gesture> },
-    Scene { source: Arc<FrozenSceneSource> },
-}
-
 pub(super) struct CommitSnapshot {
     pub document: Arc<dyn WeightDocument>,
     pub revision: u64,
     pub surfaces: super::restore::SurfaceChunks<Arc<[VertexWeights]>>,
-    pub source: CommitSource,
+    pub source: Arc<AnimationDocument>,
+    pub owner: ModelEditOwner,
+    pub cursor: usize,
+    pub pose: Option<Gesture>,
 }
 
 pub(super) enum WorkPhase {
     SnapshotReload(Option<ReloadSnapshot>),
-    SnapshotSceneReload(Option<SceneReloadSnapshot>),
     SnapshotPeers(Option<PeerSnapshot>),
     SnapshotCommit(Option<CommitSnapshot>),
     Compute(Task<Result<Outcome, String>>),
@@ -552,57 +503,17 @@ pub(super) struct PoseHandoff {
     pub verified: bool,
 }
 
-/// 场景权重只继承本次已确认历史的源版本；磁盘与外链仍由后台重读复核。
-pub(super) struct SceneHandoff {
-    pub key: Key,
-    pub source: std::sync::Weak<FrozenSceneSource>,
-    pub document: std::sync::Weak<dyn WeightDocument>,
-    pub edits: crate::authoring::source_glbs::SourceGlbEdits,
-    pub revision: u64,
-    pub save_sequence: u64,
-    pub expected_hash: String,
-    pub saved: Option<Arc<SavedSceneProof>>,
-}
-
 pub(super) enum Commit {
     Asset { key: Key, source: Arc<AnimationDocument>, cursor: usize, revision: u64 },
     /// 顶栏 Undo/Redo 必须确认同一条权重历史实际被动画文档采用。
     History { key: Key, source: Arc<AnimationDocument>, cursor: usize, undo: bool,
         before: std::sync::Weak<AnimationDocument>, after: std::sync::Weak<AnimationDocument> },
-    Scene { key: Key, commit: SceneCommit, source: std::sync::Weak<FrozenSceneSource>, revision: u64 },
-    /// 已取得精确场景回执，分帧更新权重基线前不能放开事务槽。
-    SceneAdopting { key: Key, source: std::sync::Weak<FrozenSceneSource>, revision: u64,
-        edits: crate::authoring::source_glbs::SourceGlbEdits, authoring_revision: u64,
-        save_sequence: u64, expected_hash: String },
-}
-
-pub(super) struct AwaitingScene {
-    pub key: Key,
-    pub source: Arc<FrozenSceneSource>,
-    pub prepared: PreparedSession,
-    pub restore: Option<SceneRestoreIdentity>,
-}
-
-#[derive(Clone)]
-pub(super) struct SceneRestoreIdentity {
-    pub document: std::sync::Weak<dyn WeightDocument>,
-    pub revision: u64,
-    pub expected_hash: String,
-    /// 界面回执只保存弱身份；大来源由当前交接或后台任务持有并在后台退休。
-    pub saved: Option<std::sync::Weak<SavedSceneProof>>,
-}
-
-pub(super) struct SceneOpening {
-    pub source: SceneSource,
-    pub restore: Option<SceneRestoreIdentity>,
 }
 
 #[derive(Resource, Default)]
 pub(crate) struct WeightEditor {
     pub(super) session: Option<Session>,
-    pub(super) opening: Option<(PathBuf, String)>,
-    pub(super) scene_opening: Option<SceneOpening>,
-    pub(super) awaiting_scene: Option<AwaitingScene>,
+    pub(super) opening: Option<(Key, ModelEditOwner, Option<TreePick>)>,
     pub(super) work: Option<Work>,
     pub(super) commit: Option<Commit>,
     pub(super) commit_failed: bool,
@@ -612,7 +523,6 @@ pub(crate) struct WeightEditor {
     pub(super) problem: Option<Bookmark>,
     pub(super) pose_return: Option<PoseReturn>,
     pub(super) pose_handoff: Option<PoseHandoff>,
-    pub(super) scene_handoff: Option<SceneHandoff>,
     pub(super) notice: String,
     pub(super) refresh: bool,
     /// 只有调权事务自身保证拓扑未变，才可把顶点选区带入下一版。
@@ -624,25 +534,7 @@ pub(crate) struct WeightEditor {
     pub(super) mouse: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SceneWeightGate { Ready, Pending, Failed }
-
 impl WeightEditor {
-    /// 场景保存和历史共用此门，直到当前实例的权重整笔进入同一场景历史。
-    pub(crate) fn scene_gate(&self, scene: &feathrise_scene_content::SceneId) -> SceneWeightGate {
-        let Some(session) = self.session.as_ref().filter(|session| matches!(&session.source, Source::Scene { .. })
-            && session.key.scene.as_ref().is_some_and(|(id, _)| id == scene)) else { return SceneWeightGate::Ready };
-        if session.dirty() && (self.commit_failed || session.stale) { return SceneWeightGate::Failed; }
-        if session.dirty() || self.busy() { SceneWeightGate::Pending } else { SceneWeightGate::Ready }
-    }
-
-    /// 仅同一场景实例中属于当前蒙皮的节点可以改变共同选骨状态。
-    pub(crate) fn scene_joint(&self, scene: &feathrise_scene_content::SceneId, placement: &str, node: usize) -> bool {
-        self.session.as_ref().is_some_and(|session| !session.stale
-            && session.key.scene.as_ref().is_some_and(|(id, owner)| id == scene && owner == placement)
-            && session.locate_joint(node).is_some())
-    }
-
     pub(super) fn processing(&self) -> bool {
         self.work.is_some() || self.commit.is_some() || self.stroke.is_some() || self.capture.is_some()
     }
@@ -701,7 +593,7 @@ impl WeightEditor {
         }
     }
 
-    pub(in crate::ui::asset_preview) fn selected_tree(
+    pub(crate) fn selected_tree(
         &self,
         tab: Option<u64>,
     ) -> Option<[TreePick; 4]> {
@@ -803,7 +695,7 @@ mod tests {
         bytes.extend(2_u32.to_le_bytes()); bytes.extend((20_u32 + json.len() as u32).to_le_bytes());
         bytes.extend((json.len() as u32).to_le_bytes()); bytes.extend(b"JSON"); bytes.extend(json);
         let document = Arc::new(AnimationDocument::from_glb_bytes(std::path::Path::new("fixture.glb"), bytes).unwrap());
-        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1, scene: None };
+        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1 };
         let owner = ModelEditOwner { tab: 1, root: Entity::PLACEHOLDER, generation: 1 };
         let mut session = Session::new(key, Handle::default(), doc, document, owner);
         let _ = session.set_weights(0, baseline.clone());
@@ -849,7 +741,7 @@ mod tests {
         bytes.extend(b"JSON");
         bytes.extend(json);
         let document = Arc::new(AnimationDocument::from_glb_bytes(std::path::Path::new("fixture.glb"), bytes).unwrap());
-        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1, scene: None };
+        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1 };
         let owner = ModelEditOwner { tab: 1, root: Entity::PLACEHOLDER, generation: 1 };
         let mut session = Session::new(key, Handle::default(), doc, document, owner);
         session.surface = 2;
@@ -905,7 +797,7 @@ mod tests {
         bytes.extend(2_u32.to_le_bytes()); bytes.extend((20_u32 + json.len() as u32).to_le_bytes());
         bytes.extend((json.len() as u32).to_le_bytes()); bytes.extend(b"JSON"); bytes.extend(json);
         let document = Arc::new(AnimationDocument::from_glb_bytes(std::path::Path::new("fixture.glb"), bytes).unwrap());
-        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1, scene: None };
+        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1 };
         let owner = ModelEditOwner { tab: 1, root: Entity::PLACEHOLDER, generation: 1 };
         let mut previous = Session::new(key.clone(), Handle::default(), doc, document.clone(), owner);
         assert_eq!(previous.locate_surface(3, 0, Some(1)), Some(1));

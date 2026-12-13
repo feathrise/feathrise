@@ -10,7 +10,7 @@ use crate::ui::scene_source_glb::{
 fn preview_retirement_restores_unaffected_parts_after_another_branch_is_reparented() {
     let (mut world, session) = preview_test_world();
     install_hierarchy_watch_for_tests(&mut world);
-    let root = session.root();
+    let root = session.owner.root;
     let moved = world.spawn((EmbeddedNodeIndex(0), ChildOf(root))).id();
     let stable = world.spawn((EmbeddedNodeIndex(1), ChildOf(root))).id();
     let other = world.spawn_empty().id();
@@ -152,7 +152,7 @@ fn deferred_retirement_revalidates_after_an_unrelated_ancestor_changes() {
 
     let (mut world, session) = preview_test_world();
     install_hierarchy_watch_for_tests(&mut world);
-    let root = session.root();
+    let root = session.owner.root;
     let stable = world.spawn(ChildOf(root)).id();
     let moved = world.spawn(ChildOf(root)).id();
     let other = world.spawn_empty().id();
@@ -352,7 +352,7 @@ fn rejected_preview_batch_stops_later_queued_batches() {
 fn retirement_stops_material_write_when_mesh_observer_reparents_ancestor() {
     let (mut world, session) = preview_test_world();
     install_hierarchy_watch_for_tests(&mut world);
-    let root = session.root();
+    let root = session.owner.root;
     let node = world.spawn(ChildOf(root)).id();
     let other = world.spawn_empty().id();
     let meshes = Assets::<Mesh>::default();
@@ -537,7 +537,7 @@ fn synchronous_mesh_callback_stops_the_current_material_and_later_part() {
 fn ancestor_change_during_a_long_path_restarts_the_retirement_proof() {
     let (mut world, session) = preview_test_world();
     install_hierarchy_watch_for_tests(&mut world);
-    let root = session.root();
+    let root = session.owner.root;
     let other = world.spawn_empty().id();
     let unrelated = world.spawn(ChildOf(root)).id();
     let mut parent = root;

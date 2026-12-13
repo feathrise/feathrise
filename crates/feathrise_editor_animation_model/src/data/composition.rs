@@ -166,6 +166,10 @@ impl DirectClipMapping<'_> {
         let mapped = &mut self.mapped;
         let mut result = self.target.new_imported_clip(&clip.name);
         for channel in &clip.channels {
+            if channel.is_material() {
+                if channel.keys.is_empty() { continue; }
+                return Err("此片段包含材质动画，跨文件映射无法核对目标材质槽".into());
+            }
             // 原直接映射只核对节点身份，不能由此确认两个网格的形态键索引含义相同。
             if channel.path == "weights" {
                 return Err("此片段包含形态键权重，当前跨文件映射无法核对目标网格".into());

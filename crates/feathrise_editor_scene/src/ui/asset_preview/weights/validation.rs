@@ -57,6 +57,8 @@ mod shared_fixture;
 mod shared_window;
 #[cfg(test)]
 mod transaction_tests;
+#[cfg(test)]
+mod batch_tests;
 pub(crate) use pose_target::PoseTarget;
 
 /// 写出可重排局部槽或复制共享网格；按实际节点和非零关节身份核对保存结果。
@@ -91,7 +93,8 @@ impl WeightEditor {
                     super::systems::matches_key(&session.key, media, workspace, documents))
         });
         let session = self.session.as_ref().map(|session| {
-            let asset = session.asset_source().map(|(source, owner)| {
+            let asset = {
+                let (source, owner) = (&session.source, session.owner);
                 let model = animation.sessions.get(&session.key.root.join(&session.key.path));
                 let shown = preview.displayed_model_document(source);
                 let model_shown = model.and_then(|model| preview.displayed_model_document(&model.document));
@@ -101,7 +104,7 @@ impl WeightEditor {
                     "source_conflict":super::systems::source_conflict(Some(animation), session),
                     "shown_source":shown.map(|shown| format!("{:?}/{}", shown.root, shown.generation)),
                     "shown_model":model_shown.map(|shown| format!("{:?}/{}", shown.root, shown.generation))})
-            });
+            };
             json!({"key":format!("{:?}", session.key), "stale":session.stale, "asset":asset})
         });
         let pose = runtime.published_pose.as_ref().map(|pose| json!({
@@ -673,7 +676,7 @@ fn current_weights(world: &World) -> Option<Arc<[VertexWeights]>> {
         return None;
     }
     let session = state.session.as_ref()?;
-    let (source, owner) = session.asset_source()?;
+    let (source, owner) = (&session.source, session.owner);
     if super::systems::source_conflict(world.get_resource::<AnimationEditorState>(), session)
         || world.get_resource::<AssetPreviewState>()?.displayed_model_document(source)
             .is_none_or(|shown| shown.root != owner.root || shown.gltf != session.gltf)
@@ -815,7 +818,7 @@ fn drive(world: &mut World) {
                     "tool": format!("{:?}", session.tool), "joint": session.joint,
                     "locked": session.current_locks()[session.joint], "shown": session.show_skeleton,
                     "joints": super::skeleton::joint_markers(world), "locks": super::skeleton::lock_markers(world),
-                    "settled": super::preview::settled(world, session.root()),
+                    "settled": super::preview::settled(world, session.owner.root),
                     "source": state.pose_repair_diagnostic(world, world.resource::<AnimationEditorState>().position()),
                     "preview": super::preview::draw_diagnostic(world),
                     "submission": super::skeleton::draw_diagnostic(world)
@@ -1097,7 +1100,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 }
                 Phase::MultiSurfaceImage
             } else if run.bone_picks == 0 {
-                if !super::preview::settled(world, session.root())
+                if !super::preview::settled(world, session.owner.root)
                     || super::skeleton::joint_markers(world) != JOINT_COUNT
                     || !capture_heat_image(world, run.root.join("weights-select.png"), Phase::BoneVerify)
                 {

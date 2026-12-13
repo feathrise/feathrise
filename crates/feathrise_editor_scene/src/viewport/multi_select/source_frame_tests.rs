@@ -40,11 +40,8 @@ fn patch_app() -> (App, Entity, Vec3) {
 }
 
 fn selection_step(app: &mut App, node: Entity, cursor: Vec2) {
-    app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(node).unwrap().normalized = Some(cursor);
-    app.world_mut().run_system_once(handle_multi_select_pointer).unwrap();
+    selection_pointer(app, node, cursor);
     app.world_mut().run_system_once(advance_multi_selection).unwrap();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
 }
 
 #[test]

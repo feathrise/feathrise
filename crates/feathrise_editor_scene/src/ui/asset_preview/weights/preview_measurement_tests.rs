@@ -10,7 +10,7 @@ fn measure_weight_preview_refresh_with_many_surfaces() {
     for count in [513, 8_192, 32_768] {
         let (mut world, mut session) = preview_test_world();
         crate::ui::scene_source_glb::install_hierarchy_watch_for_tests(&mut world);
-        let root = session.root();
+        let root = session.owner.root;
         let key = session.key.clone();
         let gltf = session.gltf.clone();
         let sources = session.doc.surface_count() + session.doc.rigid_count();

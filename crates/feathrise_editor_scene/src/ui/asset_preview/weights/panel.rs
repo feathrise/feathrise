@@ -232,15 +232,15 @@ pub(super) fn present(
         && gate.open(&editor)
         && state.pose_handoff.is_none()
         && session.is_some_and(|session| target.visible(session) && !session.stale && target.projection_ready(session)
-            && !target.source_conflict(animation.as_deref(), session));
+            && !super::systems::source_conflict(animation.as_deref(), session));
     let working = state.busy();
-    let motion = session.is_some_and(|session| session.asset_motion_active(animation.as_deref()));
-    let returning = session.is_some_and(|session| session.asset_source().is_some())
+    let motion = session.is_some() && animation.as_deref().is_some_and(AnimationEditorState::weight_motion_active);
+    let returning = session.is_some()
         && animation.as_ref().is_some_and(|animation| animation.weight_rest_active());
     let editable = rail && session.is_some_and(|session| !session.original) && !motion;
     let editing = rail && session.is_some_and(|session| session.tool != Tool::Bone);
-    tools.bind(&mut commands, session.filter(|_| rail).map(|session|
-        (session.host(), if editing { ViewportMode::Edit } else { ViewportMode::Select })), working);
+    tools.bind(&mut commands, rail.then_some(
+        (ViewportHost::Asset, if editing { ViewportMode::Edit } else { ViewportMode::Select })), working);
     let finish = state.pose_handoff.is_none() && state.pose_return.as_ref().is_some_and(|entry|
         animation.as_deref().is_some_and(|animation| animation.can_return_to_pose(entry.bookmark.frame)));
     let exit = session.map(|s| Action::exit_for(s.dirty()));

@@ -732,6 +732,18 @@ fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &B
         }
         screenshots.push(read_author_screenshot(&output.join("glb-material-draft.png"))?);
         screenshots.push(read_author_screenshot(&output.join("glb-material-slots.png"))?);
+        let bytes = fs::read(project.context.asset_roots[0].join("independent-material/material-slots.glb"))
+            .map_err(|e| e.to_string())?;
+        let glb = bevy::gltf::gltf::Glb::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let doc: Value = serde_json::from_slice(&glb.json).map_err(|e| e.to_string())?;
+        if slots["animation_preview"] != json!([2,2,0,0]) || slots["animation_reopened"] != slots["animation_preview"]
+            || slots["animation_restored"] != slots["reopened"]
+            || slots["animation_saved"] != doc["animations"][0]["extras"]["feathrise_material_tracks"]
+            || slots["animation_saved"]["node:0"]["color"][0]["value"] != json!([0.125,0.75,0.25])
+            || slots["animation_saved"]["node:0"]["roughness"][0]["value"][0] != 0.375
+        { return Err(format!("材质动画的窗口、保存、重开或切换片段回执不符：{slots}")); }
+        screenshots.push(read_author_screenshot(&output.join("glb-material-motion.png"))?);
+        screenshots.push(read_author_screenshot(&output.join("glb-material-motion-reopened.png"))?);
     }
     steps.push(json!({"stage":"animation_edit_mode_in_original_editor","passed":true,
         "report":observed,"screenshots":screenshots}));
@@ -1339,6 +1351,18 @@ fn run_scene_tree_glb(
             return Err(format!("源 GLB 网格对象未自动定位到正确节点或未能返回场景：{entry}"));
         }
         let located = read_author_screenshot(&output.join("scene-tree-source-glb-node.png"))?;
+        if skinned {
+            // 夹具只有一个蒙皮图元。核对真实窗口中从场景树直接启动两种工具的结果。
+            for tool in ["morph", "weights"] {
+                let receipt = &entry[tool];
+                let screenshot = format!("scene-tree-source-glb-{tool}.png");
+                if receipt["node"] != node || receipt["mesh"] != 0 || receipt["primitive"] != 0
+                    || receipt["screenshot"] != screenshot
+                { return Err(format!("场景中打开 {tool} 未定位至蒙皮网格图元：{receipt}")); }
+                let capture = read_author_screenshot(&output.join(screenshot))?;
+                steps.push(json!({"stage":"scene_source_tool","passed":true,"tool":tool,"receipt":receipt,"screenshot":capture}));
+            }
+        }
         steps.push(json!({"stage":"open_source_glb_from_saved_scene","passed":true,
             "receipt":entry,"open_screenshot":open,"reopen_screenshot":reopen,"mesh_node_screenshot":located}));
     }

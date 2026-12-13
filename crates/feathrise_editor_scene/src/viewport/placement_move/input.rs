@@ -112,8 +112,13 @@ impl MoveInputContext<'_, '_> {
             && self.mode.mode.transforms_placement() && editor.placement_transform_enabled
     }
 
-    pub(crate) fn selection_available(&self, editor: &SceneEditorState) -> bool {
-        !self.mesh_edit_active() && self.pointer_available(editor) && editor.tool == EditorTool::Inspect && self.mode.mode == ViewportMode::Select
+    pub(crate) fn selection_available(&self, editor: &SceneEditorState, host: ViewportHost) -> bool {
+        let ready = match host {
+            ViewportHost::Scene => self.scene_commands_ready(editor),
+            ViewportHost::Asset => self.asset_document_ready(editor) && !self.field_owns_input(),
+        };
+        ready && self.window_focused() && !self.mesh_edit_active()
+            && editor.tool == EditorTool::Inspect && self.mode.mode == ViewportMode::Select
     }
 
     pub(crate) fn sculpt_available(&self, editor: &SceneEditorState) -> bool {
@@ -324,7 +329,8 @@ pub(crate) fn handle_placement_move(
             &mut keyboard, available, viewport.as_deref(), camera, node);
         return;
     }
-    let light_available = can_edit && context.local_gizmos() && (available || context.selection_available(&editor))
+    let light_available = can_edit && context.local_gizmos()
+        && (available || context.selection_available(&editor, ViewportHost::Scene))
         && multi_selection.as_ref().is_none_or(|selection| selection.members.len() <= 1);
     let asset_host = context.asset_host();
     let scene_gesture = state.drag.is_some() || state.group.is_some() || state.pending_building.is_some();

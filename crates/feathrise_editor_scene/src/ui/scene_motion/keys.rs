@@ -2,7 +2,7 @@
 
 use super::{Channel, SceneMotionKey, SceneMotionTrack, Workbench};
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task, futures::check_ready}};
-use feathrise_editor_animation_model::{data::Keyframe, types::KeySelection};
+use feathrise_editor_animation_model::{data::{Keyframe, key_edit::{self, Change, TimedKey}}, types::KeySelection};
 use feathrise_scene_content::SceneId;
 use std::{collections::BTreeMap, sync::Arc};
 use crate::{authoring::{AuthoringRetirement, EditorAuthoringSession, EditorCommand}, resources::SceneEditorState};
@@ -11,22 +11,39 @@ use crate::authoring::scene_motion::{SceneMotionClipChange, SceneMotionDocument}
 type Tracks = Arc<Vec<Arc<SceneMotionTrack>>>;
 pub(super) type Selection = Arc<BTreeMap<String, KeySelection>>;
 type ChannelValues = [Option<[f32; 3]>; Channel::COUNT];
-type CopiedKeys = BTreeMap<String, [Vec<StoredKey>; Channel::COUNT]>;
+pub(super) struct CopiedKeys {
+    channels: BTreeMap<String, [Vec<StoredKey>; Channel::COUNT]>,
+    origin: f32,
+}
 
 /// 编辑和剪贴板搬运整枚关键帧。时间以投影为准，原始值和切线始终同行，
 /// 避免按欧拉角反推四元数而改变三次曲线的符号。
 #[derive(Clone)]
-pub(super) struct StoredKey {
+struct StoredKey {
     time: f32,
     value: [f32; 3],
     native: Option<Keyframe>,
 }
 
-fn stored_keys(track: &SceneMotionTrack, channel: Channel) -> impl Iterator<Item = StoredKey> {
+impl TimedKey for StoredKey {
+    fn time(&self) -> f32 { self.time }
+    fn set_time(&mut self, time: f32) { self.time = time; }
+}
+
+fn stored_key(track: &SceneMotionTrack, channel: Channel) -> impl Fn(usize) -> StoredKey + '_ {
     let curve = track.curve(channel.path());
-    channel.keys(track).iter().enumerate().map(move |(i, key)| StoredKey {
-        time: key.time, value: key.value, native: curve.map(|curve| curve.keys[i].clone()),
-    })
+    let keys = channel.keys(track);
+    move |i| StoredKey {
+        time: keys[i].time, value: keys[i].value, native: curve.map(|curve| curve.keys[i].clone()),
+    }
+}
+
+fn edit_channel(track: &mut SceneMotionTrack, channel: Channel, change: Change<'_, StoredKey>, duration: f32,
+    selected: &mut KeySelection) -> Result<bool, String> {
+    let mut keys = (0..channel.keys(track).len()).map(stored_key(track, channel)).collect();
+    if !key_edit::apply(&mut keys, channel.index(), change, Some(duration), selected)? { return Ok(false); }
+    replace_keys(track, channel, keys)?;
+    Ok(true)
 }
 
 fn replace_keys(track: &mut SceneMotionTrack, channel: Channel, keys: Vec<StoredKey>) -> Result<(), String> {
@@ -91,7 +108,7 @@ impl WriteTargets {
                 Ok(end == tracks.len())
             }
             Self::Paste { keys, after } => {
-                let mut remaining = keys.range((after.clone().map_or(Unbounded, Excluded), Unbounded));
+                let mut remaining = keys.channels.range((after.clone().map_or(Unbounded, Excluded), Unbounded));
                 let mut last = None;
                 for (id, _) in remaining.by_ref().take(BATCH) {
                     check(id)?;
@@ -129,40 +146,13 @@ fn collect_keys(tracks: &Tracks, selected: &Selection) -> Result<CopiedKeys, Str
     for (id, ranges) in selected.iter() {
         let Ok(index) = tracks.binary_search_by(|track| track.placement_id.cmp(id)) else { continue; };
         let channels = Channel::ALL.map(|channel| {
-            stored_keys(&tracks[index], channel).filter(|key| ranges.contains(channel.index(), key.time)).collect::<Vec<_>>()
+            let track = &tracks[index];
+            key_edit::copy(channel.index(), ranges, channel.keys(track).iter().map(|key| key.time), stored_key(track, channel))
         });
         if channels.iter().any(|keys| !keys.is_empty()) { result.insert(id.clone(), channels); }
     }
-    if result.is_empty() { Err("请先选择关键帧".into()) } else { Ok(result) }
-}
-
-/// 按时间线性合并两条已排序曲线，并把相邻新键压成闭区间。未移动的键会截断选区。
-fn merge_keys(target: &mut Vec<StoredKey>, added: Vec<StoredKey>, selected: &mut KeySelection, channel: Channel) -> Result<(), String> {
-    let mut old = std::mem::take(target).into_iter().peekable();
-    let mut added = added.into_iter().peekable();
-    target.reserve(old.len() + added.len());
-    let mut run = None;
-    while old.peek().is_some() || added.peek().is_some() {
-        let take_new = match (old.peek(), added.peek()) {
-            (Some(a), Some(b)) => {
-                if a.time == b.time { return Err("目标位置已有关键帧".into()); }
-                b.time < a.time
-            }
-            (_, Some(_)) => true,
-            _ => false,
-        };
-        if take_new {
-            let key = added.next().unwrap();
-            if target.last().is_some_and(|last| last.time >= key.time) { return Err("所选键在目标帧发生重叠".into()); }
-            run.get_or_insert(key.time);
-            target.push(key);
-        } else {
-            if let Some(start) = run.take() { selected.0.push((channel.index(), start, target.last().unwrap().time)); }
-            target.push(old.next().unwrap());
-        }
-    }
-    if let Some(start) = run { selected.0.push((channel.index(), start, target.last().unwrap().time)); }
-    Ok(())
+    let origin = key_edit::origin(result.values().flatten())?;
+    Ok(CopiedKeys { channels: result, origin })
 }
 
 fn transaction(before: Tracks, selection: Selection, op: Operation, duration: f32) -> Result<Outcome, String> {
@@ -190,12 +180,7 @@ fn transaction(before: Tracks, selection: Selection, op: Operation, duration: f3
             curve.validate()?;
             return Ok(Outcome::Edited { after, selected: selection });
         }
-        Operation::Copy => {
-            let mut keys = collect_keys(&after, &selection)?;
-            let first = keys.values().flatten().filter_map(|channel| channel.first()).map(|key| key.time).fold(f32::INFINITY, f32::min);
-            for key in keys.values_mut().flatten().flatten() { key.time -= first; }
-            return Ok(Outcome::Copied(Arc::new(keys)));
-        }
+        Operation::Copy => return collect_keys(&after, &selection).map(|keys| Outcome::Copied(Arc::new(keys))),
         Operation::Insert { base, time, values } => {
             let found = after.binary_search_by(|track| track.placement_id.cmp(&base.placement_id));
             let mut ranges = KeySelection::default();
@@ -236,20 +221,14 @@ fn transaction(before: Tracks, selection: Selection, op: Operation, duration: f3
             }
         }
         Operation::Paste { keys, time } => {
-            for (id, values) in keys.iter() {
+            for (id, values) in &keys.channels {
                 let i = after.binary_search_by(|track| track.placement_id.cmp(id)).map_err(|_| "当前片段缺少目标摆放的轨道")?;
                 let track = Arc::make_mut(&mut Arc::make_mut(&mut after)[i]);
                 for (channel, values) in Channel::ALL.into_iter().zip(values) {
                     if values.is_empty() { continue; }
                     if channel.keys(track).is_empty() { return Err("当前片段缺少所复制的轨道".into()); }
-                    let mut target = stored_keys(track, channel).collect();
-                    let mut added = values.to_vec();
-                    for key in &mut added {
-                        key.time += time;
-                        if !key.time.is_finite() || !(0.0..=duration).contains(&key.time) { return Err("粘贴范围超过场景片段起止帧".into()); }
-                    }
-                    merge_keys(&mut target, added, selected.entry(id.clone()).or_default(), channel)?;
-                    replace_keys(track, channel, target)?;
+                    let change = Change::Paste { keys: values, origin: keys.origin, at: time };
+                    edit_channel(track, channel, change, duration, selected.entry(id.clone()).or_default())?;
                 }
                 track.validate()?;
             }
@@ -259,33 +238,18 @@ fn transaction(before: Tracks, selection: Selection, op: Operation, duration: f3
             for (id, ranges) in selection.iter() {
                 let Ok(index) = after.binary_search_by(|track| track.placement_id.cmp(id)) else { continue; };
                 let track = Arc::make_mut(&mut Arc::make_mut(&mut after)[index]);
+                let mut updated = KeySelection::default();
                 for channel in Channel::ALL {
                     if !ranges.0.iter().any(|&(row, _, _)| row == channel.index()) { continue; }
-                    let mut keys: Vec<_> = stored_keys(track, channel).collect();
-                    if let Operation::Move(value) | Operation::SetTime(value) = op {
-                        let absolute = matches!(op, Operation::SetTime(_));
-                        let mut added = Vec::new();
-                        keys.retain_mut(|key| {
-                            if !ranges.contains(channel.index(), key.time) { return true; }
-                            // 精确输入使用目标绝对时间，避免移动到近零帧时两次浮点加减丢失小数。
-                            let time = if absolute { value } else { key.time + value };
-                            added.push(StoredKey { time, value: key.value, native: key.native.take() });
-                            false
-                        });
-                        if added.iter().any(|k| !k.time.is_finite() || !(0.0..=duration).contains(&k.time)) {
-                            return Err("移动范围须在场景片段起止帧内".into());
-                        }
-                        if !added.is_empty() {
-                            touched = true;
-                            merge_keys(&mut keys, added, selected.entry(id.clone()).or_default(), channel)?;
-                        }
-                    } else {
-                        let count = keys.len();
-                        keys.retain(|key| !ranges.contains(channel.index(), key.time));
-                        touched |= count != keys.len();
-                    }
-                    replace_keys(track, channel, keys)?;
+                    let change = match op {
+                        Operation::Move(delta) => Change::Move(ranges, delta),
+                        Operation::SetTime(time) => Change::SetTime(ranges, time),
+                        Operation::Delete => Change::Delete(ranges),
+                        _ => unreachable!(),
+                    };
+                    touched |= edit_channel(track, channel, change, duration, &mut updated)?;
                 }
+                if !updated.0.is_empty() { selected.insert(id.clone(), updated); }
                 if track.is_empty() { Arc::make_mut(&mut after).remove(index); }
                 else if !track.has_transform_keys() { track.collider = None; }
             }
@@ -494,7 +458,10 @@ mod tests {
             assert!(!copied.contains(0, 4.0));
         }
         let Outcome::Copied(keys) = transaction(after.clone(), selected, Operation::Copy, 6.0).unwrap() else { panic!() };
-        let Outcome::Edited { after: pasted, .. } = transaction(after, Default::default(), Operation::Paste { keys, time: 0.25 }, 6.0).unwrap() else { panic!() };
+        assert!(transaction(after.clone(), Default::default(), Operation::Paste { keys: keys.clone(), time: 5.5 }, 6.0).is_err());
+        let Outcome::Edited { after: pasted, selected } = transaction(after, Default::default(), Operation::Paste { keys, time: 0.25 }, 6.0).unwrap() else { panic!() };
+        assert_eq!(selected["a"], KeySelection(vec![(0, 0.25, 1.25), (1, 1.25, 1.25)]));
+        assert_eq!(selected["a"], selected["b"]);
         assert_eq!(pasted[0].position.len(), 5);
         assert_eq!(pasted[1].rotation[1].time, 1.25);
     }

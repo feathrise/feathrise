@@ -271,6 +271,66 @@ fn new_clip_round_trips_with_original_clips_and_can_be_undone_after_save() {
 }
 
 #[test]
+fn material_rows_keep_standard_channels_and_remove_only_the_last_node_key() {
+    let directory = TemporaryDirectory::new();
+    let path = directory.0.join("material-motion.glb");
+    let (mut json, binary) = fixture_parts();
+    json["nodes"][0]["mesh"] = json!(0);
+    json["meshes"] = json!([{"primitives":[{"attributes":{"POSITION":1},"material":0}]}]);
+    json["materials"] = json!([{"pbrMetallicRoughness":{"baseColorFactor":[0.0,0.25,1.0,0.4],"roughnessFactor":0.6}}]);
+    let original = glb(&json, &binary);
+    std::fs::write(&path, &original).unwrap();
+    let mut doc = AnimationDocument::load(&path).unwrap();
+    let mut clip = doc.clips[0].clone();
+    doc.prepare_material_channels(&[], &mut clip.channels);
+    let color = clip.channels.iter().position(|c| c.path == "baseColorFactor").unwrap();
+    let roughness = clip.channels.iter().position(|c| c.path == "roughnessFactor").unwrap();
+    let rgb = doc.channel_value(&clip.channels[color], 0.0);
+    assert!((rgb[1] - 0.5371).abs() < 0.0001);
+    assert_eq!(doc.channel_value(&clip.channels[roughness], 0.0), [0.6]);
+    doc.clips[0] = clip;
+    assert_eq!(doc.encode().unwrap(), original);
+    let channels = &mut doc.clips[0].channels;
+    channels[color].insert_key(0.0, vec![1.,0.,0.]).unwrap();
+    channels[color].insert_key(2.0, vec![0.,0.,1.]).unwrap();
+    channels[roughness].insert_key(1.0, vec![0.3]).unwrap();
+    let mut saved = doc.save_rebased(&path).unwrap();
+    let reopened = AnimationDocument::load(&path).unwrap();
+    assert_eq!(reopened.clips[0].channels[color].sample(1.0), [0.5,0.,0.5]);
+    assert_eq!(reopened.clips[0].channels[roughness].sample(0.5), [0.3]);
+    assert_eq!(reopened.source.json["animations"][0]["channels"], json["animations"][0]["channels"]);
+    assert_eq!(reopened.source.json["materials"], json["materials"]);
+    assert_eq!(reopened.source.json["animations"][1], json["animations"][1]);
+    assert_eq!(saved.encode().unwrap(), std::fs::read(&path).unwrap());
+    for row in [roughness, color, color] { saved.clips[0].channels[row].delete_key(0).unwrap(); }
+    saved.save_rebased(&path).unwrap();
+    let cleared = AnimationDocument::load(&path).unwrap();
+    assert_eq!(cleared.source.json["animations"][0], json["animations"][0]);
+    assert!(!cleared.clips[0].channels.iter().any(Channel::is_material));
+}
+
+#[test]
+fn mesh_channels_from_import_and_appended_tracks_get_one_pair_of_material_rows() {
+    let (mut json, binary) = fixture_parts();
+    json["nodes"][0]["mesh"] = json!(0);
+    json["meshes"] = json!([{"primitives":[{"attributes":{"POSITION":1}}]}]);
+    let directory = TemporaryDirectory::new();
+    let path = directory.0.join("import-material.glb");
+    std::fs::write(&path, glb(&json, &binary)).unwrap();
+    let mut doc = AnimationDocument::load(&path).unwrap();
+    let mut imported = doc.new_imported_clip("导入");
+    imported.push_existing_channel(doc.clips[0].channels[0].clone()).unwrap();
+    doc.insert_clip(doc.clips.len(), &imported, None).unwrap();
+    let channels = &doc.clips.last().unwrap().channels;
+    assert_eq!(channels.iter().filter(|c| c.is_material()).count(), 2);
+    let mut added = imported.channels.clone();
+    doc.prepare_material_channels(channels, &mut added);
+    assert_eq!(added.len(), 1);
+    doc.prepare_material_channels(&[], &mut added);
+    assert_eq!(added, *channels);
+}
+
+#[test]
 fn instance_material_slot_preserves_shared_geometry_other_primitives_and_animation_history() {
     use crate::{data::MaterialSlot, resources::Edit};
     let directory = TemporaryDirectory::new();

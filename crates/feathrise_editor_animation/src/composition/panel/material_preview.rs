@@ -1,6 +1,7 @@
 //! 实际 Scene0 与双缓冲动作容器共用图元身份，只改当前窗口实例的材质句柄。
 
 use super::*;
+use crate::preview::material::Animated;
 use crate::{
     data::MaterialSlot,
     resources::BindingState,
@@ -135,7 +136,7 @@ fn preview(
     children: Query<&Children>,
     identities: SurfaceIdentity,
     mut changes: MessageReader<SurfaceChange>,
-    mut meshes: Query<(&GlobalTransform, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut meshes: Query<(&GlobalTransform, &mut MeshMaterial3d<StandardMaterial>, Option<&mut Animated>)>,
 ) {
     let (Some(server), Some(assets)) = (server.as_deref(), assets.as_deref_mut()) else {
         return;
@@ -222,8 +223,8 @@ fn preview(
         }
     }
     draw.clean(|e, h| {
-        if let Ok((_, mut mesh)) = meshes.get_mut(e) {
-            replace_material(&mut commands, assets, e, &mut mesh, h);
+        if let Ok((_, mut mesh, mut frame)) = meshes.get_mut(e) {
+            replace_material(&mut commands, assets, e, &mut mesh, frame.as_deref_mut(), h);
         }
     });
     if !draw.cleanup.is_empty() {
@@ -255,11 +256,13 @@ fn preview(
         // 候选复制时原图元可能正使用草稿材质；恢复必须回到原图元的真实材质。
         let source_material = identity.filter(|identity| identity.original != entity).and_then(|identity|
             draw.original.get(&identity.original).cloned().or_else(||
-                meshes.get(identity.original).ok().map(|(_, material)| material.0.clone())));
-        let Ok((transform, mut mesh)) = meshes.get_mut(entity) else {
+                meshes.get(identity.original).ok().map(|(_, mesh, frame)|
+                    frame.and_then(|frame| frame.source(mesh)).unwrap_or(&mesh.0).clone())));
+        let Ok((transform, mut mesh, mut frame)) = meshes.get_mut(entity) else {
             continue;
         };
-        if let Some(source) = source_material && mesh.0 != source {
+        let base = frame.as_deref().and_then(|frame| frame.source(&mesh)).unwrap_or(&mesh.0);
+        if let Some(source) = source_material && *base != source {
             draw.original.entry(entity).or_insert(source);
         }
         let (slot, original, inverted) =
@@ -285,7 +288,7 @@ fn preview(
         };
         if desired == original {
             if let Some(h) = draw.original.remove(&entity) {
-                replace_material(&mut commands, assets, entity, &mut mesh, h);
+                replace_material(&mut commands, assets, entity, &mut mesh, frame.as_deref_mut(), h);
             }
             continue;
         }
@@ -313,16 +316,17 @@ fn preview(
         }
         draw.original
             .entry(entity)
-            .or_insert_with(|| mesh.0.clone());
-        replace_material(&mut commands, assets, entity, &mut mesh, handle);
+            .or_insert_with(|| base.clone());
+        replace_material(&mut commands, assets, entity, &mut mesh, frame.as_deref_mut(), handle);
     }
 }
 
 fn replace_material(
     commands: &mut Commands,
-    assets: &Assets<StandardMaterial>,
+    assets: &mut Assets<StandardMaterial>,
     entity: Entity,
     mesh: &mut MeshMaterial3d<StandardMaterial>,
+    frame: Option<&mut Animated>,
     handle: Handle<StandardMaterial>,
 ) {
     // 替换、撤销和离开时都跟随真正绘制的材质，视口继续使用相同的最近命中规则。
@@ -332,6 +336,7 @@ fn replace_material(
     } else {
         entity.try_remove::<RayCastBackfaces>();
     }
+    if let Some(frame) = frame && frame.source(mesh).is_some() && frame.replace_source(assets, &handle) { return; }
     mesh.0 = handle;
 }
 

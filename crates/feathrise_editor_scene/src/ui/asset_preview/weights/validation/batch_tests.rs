@@ -1,27 +1,36 @@
-//! 同一场景会话的分帧编码：中途换代必须保留新草稿并回收旧快照。
+//! 源 GLB 调权分批冻结及取消。与场景入口共用真实模型文档和权重任务槽。
 
-use super::*;
-use super::super::{resources::{PreparedSession, Reason, Session, Source, WeightEditor, WorkPhase}, systems};
-use bevy::{gltf::Gltf, prelude::*};
-use feathrise_editor_glb_model::weights::{EditRequest, Operation, Prepared, SurfaceInfo, VertexWeights, WeightDocument};
-use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
+use super::super::{
+    input, resources::{Reason, Session, Stroke, WeightEditor, Work, WorkPhase}, skeleton::BoneTargets, systems,
+};
+use bevy::prelude::*;
+use feathrise_editor_animation_model::resources::AnimationEditorState;
+use feathrise_editor_glb_model::weights::{EditRequest, Operation, Prepared, SurfaceInfo, Tool, VertexWeights, WeightDocument};
+use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}}};
 
-struct ManySurfaces { info: SurfaceInfo, encodes: Arc<AtomicUsize> }
-impl WeightDocument for ManySurfaces {
-    fn surface_count(&self) -> usize { 513 }
-    fn surface(&self, _: usize) -> &SurfaceInfo { &self.info }
-    fn rigid_count(&self) -> usize { 0 }
-    fn rigid_primitive(&self, _: usize) -> (usize, usize) { unreachable!() }
-    fn rest_positions(&self, _: usize) -> &[Vec3] { &[] }
-    fn rest_visible(&self, _: Ray3d, _: Vec3, _: f32) -> bool { false }
-    fn prepare(&self, _: EditRequest, _: &AtomicBool) -> Result<Prepared, String> { unreachable!() }
-    fn encode_bytes(&self, _: &[Arc<[VertexWeights]>], _: &AtomicBool) -> Result<Arc<Vec<u8>>, String> {
-        self.encodes.fetch_add(1, Ordering::SeqCst);
-        Err("本测试不应运行编码".into())
+/// 每个测试使用独有目录，只移除本次夹具生成的文件。
+struct Fixture(PathBuf);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_dir(self.0.parent().unwrap());
     }
 }
 
-struct PeerSurfaces { info: SurfaceInfo, calls: Arc<AtomicUsize>, peers: Arc<AtomicUsize> }
+fn fixture() -> (Fixture, App) {
+    let (mut app, path, _, _) = super::transaction_tests::model_fixture();
+    app.init_resource::<crate::authoring::AuthoringRetirement>();
+    (Fixture(path), app)
+}
+
+struct PeerSurfaces {
+    info: SurfaceInfo,
+    calls: Arc<AtomicUsize>,
+    peers: Arc<AtomicUsize>,
+    encodes: Arc<AtomicUsize>,
+}
+
 impl WeightDocument for PeerSurfaces {
     fn surface_count(&self) -> usize { 513 }
     fn surface(&self, _: usize) -> &SurfaceInfo { &self.info }
@@ -37,13 +46,15 @@ impl WeightDocument for PeerSurfaces {
             selection: request.selection, picked_vertex: None, shaded: None, heat: mesh(),
             peer_heat: request.heat_peers.into_iter().map(|(index, _)| (index, mesh())).collect(), changed: 0 })
     }
-    fn encode_bytes(&self, _: &[Arc<[VertexWeights]>], _: &AtomicBool) -> Result<Arc<Vec<u8>>, String> { unreachable!() }
+    fn encode_bytes(&self, _: &[Arc<[VertexWeights]>], _: &AtomicBool) -> Result<Arc<Vec<u8>>, String> {
+        self.encodes.fetch_add(1, Ordering::SeqCst);
+        Err("本测试不应运行编码".into())
+    }
 }
 
-fn peer_fixture() -> (super::transaction_tests::OwnedRoot, App, Arc<AtomicUsize>, Arc<AtomicUsize>) {
-    let (root, mut app, _) = super::transaction_tests::fixture(false);
-    super::transaction_tests::until_receipt(&mut app);
-    app.world_mut().resource_mut::<crate::resources::SceneEditorState>().close_requested = false;
+fn batch_fixture() -> (Fixture, App, Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let (root, mut app) = fixture();
+    let encodes = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(AtomicUsize::new(0));
     let peers = Arc::new(AtomicUsize::new(0));
     {
@@ -52,21 +63,20 @@ fn peer_fixture() -> (super::transaction_tests::OwnedRoot, App, Arc<AtomicUsize>
         let source = old.doc.surface(0);
         let info = SurfaceInfo { node: source.node, mesh: source.mesh, primitive: source.primitive,
             name: source.name.clone(), skin: source.skin.clone(), original: old.drafts[0].weights.clone() };
-        let document: Arc<dyn WeightDocument> = Arc::new(PeerSurfaces { info, calls: calls.clone(), peers: peers.clone() });
-        let prepared = PreparedSession::new(document, &AtomicBool::new(false)).unwrap();
-        weights.session = Some(Session::with_prepared(old.key, Handle::<Gltf>::default(), prepared, old.source));
-        weights.scene_handoff = None;
-        weights.refresh_selection = false;
-        weights.refresh = false;
-        weights.commit_failed = false;
-        systems::queue(&mut weights, Operation::Refresh, Reason::Edit);
+        let doc = Arc::new(PeerSurfaces { info, calls: calls.clone(), peers: peers.clone(), encodes: encodes.clone() });
+        weights.session = Some(Session::new(old.key, old.gltf, doc, old.source, old.owner));
     }
+    (root, app, calls, peers, encodes)
+}
+
+fn peer_fixture() -> (Fixture, App, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let (root, mut app, calls, peers, _) = batch_fixture();
+    systems::queue(&mut app.world_mut().resource_mut::<WeightEditor>(), Operation::Refresh, Reason::Edit);
     (root, app, calls, peers)
 }
 
 #[test]
-#[ignore = "独占进程运行：复用临时工程和真实场景权重单槽"]
-fn scene_heat_peers_are_frozen_and_registered_with_frame_budgets() {
+fn heat_peers_are_frozen_and_registered_with_frame_budgets() {
     let (_root, mut app, calls, peers) = peer_fixture();
     let shared = app.world().resource::<WeightEditor>().session.as_ref().unwrap().drafts[1].weights.clone();
     let before = Arc::strong_count(&shared);
@@ -95,8 +105,7 @@ fn scene_heat_peers_are_frozen_and_registered_with_frame_budgets() {
 }
 
 #[test]
-#[ignore = "独占进程运行：复用临时工程和真实场景权重单槽"]
-fn scene_heat_peers_discard_partial_snapshot_after_weight_revision_changes() {
+fn heat_peers_discard_partial_snapshot_after_weight_revision_changes() {
     let (_root, mut app, calls, _) = peer_fixture();
     app.update(); // 首批权重引用已冻结，后台计算尚未开始。
     let newer = {
@@ -114,8 +123,7 @@ fn scene_heat_peers_discard_partial_snapshot_after_weight_revision_changes() {
 }
 
 #[test]
-#[ignore = "独占进程运行：复用临时工程和真实场景权重单槽"]
-fn scene_heat_registration_retires_old_results_after_weight_changes() {
+fn heat_registration_retires_old_results_after_weight_changes() {
     let (_root, mut app, calls, _) = peer_fixture();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !matches!(app.world().resource::<WeightEditor>().work.as_ref().map(|work| &work.phase),
@@ -146,37 +154,14 @@ fn scene_heat_registration_retires_old_results_after_weight_changes() {
 }
 
 #[test]
-#[ignore = "独占进程运行：复用临时工程和真实场景事务"]
-fn scene_encoding_discards_partial_snapshot_after_weight_revision_changes() {
-    let (root, mut app, original) = super::transaction_tests::fixture(false);
-    super::transaction_tests::until_receipt(&mut app); // 建立真实的前一笔场景历史。
-    let encodes = Arc::new(AtomicUsize::new(0));
-    let (revision, edits) = {
-        let authoring = app.world().resource::<EditorAuthoringSession>();
-        (authoring.revision, authoring.draft.as_ref().unwrap().source_glb_edits.clone())
-    };
+fn encoding_discards_partial_snapshot_after_weight_revision_changes() {
+    let (root, mut app, _, _, encodes) = batch_fixture();
+    let original = std::fs::read(&root.0).unwrap();
     {
         let mut weights = app.world_mut().resource_mut::<WeightEditor>();
-        let old = weights.session.take().unwrap();
-        let Source::Scene { frozen, root, world } = old.source else { panic!("必须是场景权重来源") };
-        let mut origin = frozen.origin.clone();
-        origin.object.revision = revision;
-        origin.edits = edits;
-        origin.expected_hash = None;
-        let frozen = Arc::new(FrozenSceneSource { origin, hash: frozen.hash.clone() });
-        let source = old.doc.surface(0);
-        let info = SurfaceInfo { node: source.node, mesh: source.mesh, primitive: source.primitive,
-            name: source.name.clone(), skin: source.skin.clone(), original: old.drafts[0].weights.clone() };
-        let document: Arc<dyn WeightDocument> = Arc::new(ManySurfaces { info, encodes: encodes.clone() });
-        let prepared = PreparedSession::new(document, &AtomicBool::new(false)).unwrap();
-        let mut session = Session::with_prepared(old.key, Handle::<Gltf>::default(), prepared,
-            Source::Scene { frozen, root, world });
+        let session = weights.session.as_mut().unwrap();
         let changed: Arc<[VertexWeights]> = session.drafts[0].weights.to_vec().into();
         let _ = session.set_weights(0, changed);
-        weights.session = Some(session);
-        weights.commit_failed = false;
-        weights.refresh = false;
-        weights.refresh_selection = false;
     }
 
     app.update(); // 接受保存意图，建立共同工作槽但不一次克隆全部图元。
@@ -199,8 +184,59 @@ fn scene_encoding_discards_partial_snapshot_after_weight_revision_changes() {
     assert!(Arc::ptr_eq(&weights.session.as_ref().unwrap().drafts[0].weights, &newer));
     assert_eq!(encodes.load(Ordering::SeqCst), 0);
     assert_eq!(Arc::strong_count(&shared), before + 255, "取消快照应交后台回收槽，而非本帧析构");
-    let authoring = app.world().resource::<EditorAuthoringSession>();
-    assert_eq!(authoring.revision, revision);
-    assert_eq!(authoring.undo.len(), 1);
-    assert_eq!(std::fs::read(root.0.join("fixture.glb")).unwrap(), original);
+    assert!(app.world().resource::<AnimationEditorState>().sessions[&root.0].history.is_empty());
+    assert_eq!(std::fs::read(&root.0).unwrap(), original);
+}
+
+#[test]
+fn escaped_weight_task_reports_weight_cancellation_and_restores_previous_draft() {
+    let (root, mut app) = fixture();
+    let original = std::fs::read(&root.0).unwrap();
+    app.init_resource::<crate::ui::asset_preview::AssetPreviewNavigation>()
+        .init_resource::<ButtonInput<MouseButton>>().init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<BoneTargets>().add_systems(Update, input::input);
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+    let (release, waiting) = std::sync::mpsc::sync_channel::<()>(1);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let before = {
+        let mut state = app.world_mut().resource_mut::<WeightEditor>();
+        let session = state.session.as_mut().unwrap();
+        let key = session.key.clone();
+        session.set_tool(Tool::Add);
+        let before = session.drafts[0].weights.clone();
+        let changed = session.doc.prepare(EditRequest { surface: 0, before: before.clone(),
+            selection: session.drafts[0].selection.clone(), joint: 1, heat_peers: Vec::new(),
+            operation: Operation::Set { joint: 1, amount: 1.0, locks: session.current_locks().clone() } }, &cancel).unwrap();
+        let _ = session.set_weights(0, changed.weights);
+        assert!(session.dirty());
+        let view = feathrise_editor_core::view_projection::ViewProjection::from_view(
+            Projection::default(), Mat4::IDENTITY, Vec2::splat(100.), 1.).unwrap();
+        state.stroke = Some(Stroke { surface: 0, document: Arc::downgrade(&session.doc), before: before.clone(),
+            brush: session.brush(), view, latest: Vec2::ZERO, last_queued: Vec2::ZERO, dabs: default(),
+            extend: false, released: false, cancelled: false, cancelled_by_user: false, problem: None });
+        // 先前批次已改变顶点，模拟下一批后台计算晚于 Escape 才交回取消结果。
+        let worker_cancel = cancel.clone();
+        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+            waiting.recv().unwrap();
+            if worker_cancel.load(Ordering::Acquire) { Err("已取消人形绑骨任务".into()) }
+            else { Err("测试没有收到取消".into()) }
+        });
+        state.work = Some(Work { key, cancel: cancel.clone(), phase: WorkPhase::Compute(task), reload: None });
+        before
+    };
+    app.update(); // 实际权重输入系统消费 Escape，而非直接改写取消状态。
+    assert!(!app.world().resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Escape));
+    assert!(cancel.load(Ordering::Acquire));
+    assert!(app.world().resource::<WeightEditor>().stroke.as_ref().unwrap().cancelled_by_user);
+    assert_eq!(app.world().resource::<WeightEditor>().stroke_error("真实读取失败".into()), "真实读取失败",
+        "用户取消不能掩盖同时发生的实际错误");
+    release.send(()).unwrap();
+    super::transaction_tests::until(&mut app, "Escape 取消笔画", |world| !world.resource::<WeightEditor>().busy());
+    let state = app.world().resource::<WeightEditor>();
+    assert!(!state.dirty() && !state.commit_failed);
+    assert!(Arc::ptr_eq(&state.session.as_ref().unwrap().drafts[0].weights, &before));
+    assert!(state.notice.contains("本笔已取消"), "{}", state.notice);
+    assert!(!state.notice.contains("人形绑骨"));
+    assert_eq!(std::fs::read(&root.0).unwrap(), original);
 }

@@ -76,7 +76,7 @@ pub(in crate::ui) use sidebar::source_collision_lod;
 #[cfg(test)]
 pub(crate) use sidebar::install_snapshot_presentation;
 pub(crate) use types::AssetPreviewState; // 摆放工具只读取当前预览的Scene0或primitive稳定目标。
-pub(crate) use model_selection::DisplayedModel;
+pub(crate) use model_selection::{DisplayedModel, ModelSelectionSource};
 pub(crate) use documents::DocumentState; // 文字编辑独占本页快捷键，格式识别由资产目录统一维护。
 pub(crate) use documents::OpenProjectDocument;
 pub(crate) use documents::DocumentMinimapState; // 中央小场景与世界编辑共用鼠标及滚轮所有权。
@@ -123,7 +123,6 @@ pub(crate) fn install(app: &mut App) {
     structure_edits::install(app);
     surface_projection::install(app);
     draft_projection::install(app);
-    model_selection::install(app);
     morph_author::install(app);
     tab_menu::install(app);
     sidebar::install(app);

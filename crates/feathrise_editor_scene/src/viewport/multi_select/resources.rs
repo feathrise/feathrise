@@ -2,7 +2,8 @@
 
 use crate::authoring::EditorAuthoringSession;
 use crate::ui::scene_objects::{SceneObjectState, effective_metadata};
-use crate::viewport::modes::SelectionFilter;
+use crate::ui::asset_preview::ModelSelectionSource;
+use crate::viewport::{components::ViewportHost, modes::SelectionFilter};
 use crate::viewport::placement_move::MoveCamera;
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneId, ScenePlacementRecord};
@@ -15,14 +16,32 @@ pub(crate) struct SelectedMember {
     pub position: Vec3,
 }
 
+/// 只有文档身份需要适配。按下、松开和分帧投影全过程都核对同一份来源。
+#[derive(PartialEq, Eq)]
+pub(super) enum SelectionSource {
+    Scene {
+        scene_id: SceneId,
+        author_revision: u64,
+        structure_revision: u64,
+        terrain_revision: u64,
+        derived_pose_revision: u64,
+    },
+    Model(ModelSelectionSource),
+}
+
+impl SelectionSource {
+    pub(super) fn host(&self) -> ViewportHost {
+        match self {
+            Self::Scene { .. } => ViewportHost::Scene,
+            Self::Model(_) => ViewportHost::Asset,
+        }
+    }
+}
+
 pub(super) struct SelectionGesture {
-    pub scene_id: SceneId,
-    pub author_revision: u64,
-    pub structure_revision: u64,
-    pub terrain_revision: u64, // 框选冻结源姿态，地形换代不能沿旧投影继续收集。
-    pub derived_pose_revision: u64, // 同一作者/地形修订下迟到的贴地结果也会改变投影。
+    pub source: SelectionSource,
     pub camera: MoveCamera,
-    pub ui_size: Vec2,
+    pub camera_entity: Entity,
     pub filter: SelectionFilter,
     pub start: Vec2,
     pub current: Vec2,
@@ -34,6 +53,7 @@ pub(super) struct SelectionScan {
     pub gesture: SelectionGesture,
     pub cursor: usize,
     pub members: Vec<SelectedMember>,
+    pub rows: Vec<usize>,
 }
 
 pub(super) struct SelectionRefresh {
@@ -64,11 +84,16 @@ pub(crate) struct PlacementSelectionSet {
     pub(super) scan: Option<SelectionScan>,
     pub(super) refresh: Option<SelectionRefresh>,
     pub(super) owns_mouse: bool,
-    pub(crate) click_ready: bool,
-    pub(crate) click_additive: bool,
+    pub(super) click: Option<SelectionGesture>,
 }
 
 impl PlacementSelectionSet {
+    pub(crate) fn click_additive(&self, host: ViewportHost, model: Option<ModelSelectionSource>) -> Option<bool> {
+        let click = self.click.as_ref()?;
+        if click.source.host() != host { return None; }
+        if let SelectionSource::Model(source) = click.source && Some(source) != model { return None; }
+        Some(click.additive)
+    }
     pub(crate) fn owns_mouse(&self) -> bool {
         self.owns_mouse
     }

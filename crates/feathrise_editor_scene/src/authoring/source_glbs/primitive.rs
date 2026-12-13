@@ -2,9 +2,17 @@
 
 use super::{GlbParent, GlbStructure, SourceMeshProperties, Vec3};
 use feathrise_scene_content::{
-    ScenePlacementAssetTarget, ScenePlacementRecord, ScenePlacementsAsset, write_scene_placements_glb,
+    SceneId, ScenePlacementAssetTarget, ScenePlacementRecord, ScenePlacementsAsset, write_scene_placements_glb,
 };
 use std::collections::HashSet;
+
+// 临时几何也会经过场景作者配方校验，必须有合法的场景标识。移植时只复制网格节点。
+fn primitive_glb(placements: Vec<ScenePlacementRecord>) -> Result<Vec<u8>, String> {
+    let seed = ScenePlacementsAsset {
+        scene_id: SceneId::parse("primitive")?, placements, ..Default::default()
+    };
+    write_scene_placements_glb(&seed, "primitive.glb", None)
+}
 
 pub(crate) fn add(
     document: &mut GlbStructure,
@@ -24,16 +32,12 @@ pub(crate) fn add(
     let name = (0..=children.len()).map(|ordinal| {
         if ordinal == 0 { label.to_owned() } else { format!("{label}.{ordinal:03}") }
     }).find(|name| !names.contains(name.as_str())).ok_or("无法为新网格分配名称")?;
-    let seed = ScenePlacementsAsset {
-        placements: vec![ScenePlacementRecord {
-            id: name, asset_path: String::new(), asset_target: shape, editor: Default::default(),
-            collision_layer: Default::default(), mesh_lod: None, terrain_binding: None, terrain_patch: None, building_preset_id: None, courtyard: None,
-            translation: local.to_array(), height_mode: Default::default(), terrain_offset: 0.0,
-            yaw_degrees: 0.0, scale: [1.0; 3], water_surfaces: Vec::new(),
-        }],
-        ..Default::default()
-    };
-    let bytes = write_scene_placements_glb(&seed, "", None)?;
+    let bytes = primitive_glb(vec![ScenePlacementRecord {
+        id: name, asset_path: String::new(), asset_target: shape, editor: Default::default(),
+        collision_layer: Default::default(), mesh_lod: None, terrain_binding: None, terrain_patch: None, building_preset_id: None, courtyard: None,
+        translation: local.to_array(), height_mode: Default::default(), terrain_offset: 0.0,
+        yaw_degrees: 0.0, scale: [1.0; 3], water_surfaces: Vec::new(),
+    }])?;
     let mut seed = GlbStructure::from_bytes(&bytes)?;
     let (node, mesh) = seed
         .children(GlbParent::Scene(0))?
@@ -73,7 +77,7 @@ mod tests {
 
     #[test]
     fn source_glb_primitives_keep_existing_nodes_and_store_standard_geometry() {
-        let bytes = write_scene_placements_glb(&ScenePlacementsAsset::default(), "", None).unwrap();
+        let bytes = primitive_glb(Vec::new()).unwrap();
         let mut document = GlbStructure::from_bytes(&bytes).unwrap();
         let scene = GlbParent::Scene(0);
         let folder = document.create_folder(scene, "既有文件夹").unwrap();
@@ -111,7 +115,7 @@ mod tests {
 
     #[test]
     fn standalone_glb_primitive_draft_saves_and_undoes_against_current_disk() {
-        let blank = write_scene_placements_glb(&ScenePlacementsAsset::default(), "", None).unwrap();
+        let blank = primitive_glb(Vec::new()).unwrap();
         let mut seed = GlbStructure::from_bytes(&blank).unwrap();
         let scene = seed.ensure_scene_zero().unwrap();
         let folder = seed.create_folder(scene, "原有文件夹").unwrap();

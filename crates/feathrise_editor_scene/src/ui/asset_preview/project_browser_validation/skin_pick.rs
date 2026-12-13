@@ -36,7 +36,7 @@ impl Probe {
         let camera = MoveCamera::from_projection(projection, propagated, size, inverse_scale)
             .ok_or("蒙皮拾取验收相机尚未就绪")?;
         let state = world.resource::<MeshEditState>();
-        let base = state.native_model_base().ok_or("蒙皮拾取不属于 GLB 模型工作台")?;
+        let base = state.native_model_base().ok_or("蒙皮拾取缺少当前源文档的基础模型")?;
         let preview = world.resource::<super::super::AssetPreviewState>();
         if base.node != node_index || base.entity != node
             || preview.modeling_base_document(&base.document).is_none()

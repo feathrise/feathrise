@@ -81,7 +81,7 @@ fn pose_chunks_enter_existing_worker_for_both_point_and_brush() {
         let (sender, receiver) = mpsc::channel();
         let document: Arc<dyn WeightDocument> = Arc::new(RecordingDocument { info, reply: sender });
         let prepared = PreparedSession::new(document, &AtomicBool::new(false)).unwrap();
-        let next = Session::with_prepared(session.key, session.gltf, prepared, session.source);
+        let next = Session::with_prepared(session.key, session.gltf, prepared, session.source, session.owner);
         let mut state = WeightEditor { session: Some(next), ..default() };
         let mut geometry = SurfaceChunks::default();
         for index in 0..513 { geometry.push(PoseSample::Rigid(index, Mat4::IDENTITY), MATRICES_PER_FRAME); }

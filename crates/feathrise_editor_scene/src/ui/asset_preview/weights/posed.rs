@@ -321,7 +321,7 @@ pub(super) fn capture(
             .session
             .as_ref()
             .filter(|session| target.matches(&session.key) && !session.stale
-                && target.projection_ready(session) && !target.source_conflict(animation.as_deref(), session))
+                && target.projection_ready(session) && !super::systems::source_conflict(animation.as_deref(), session))
             .ok_or("调权模型已切换")?;
         let (Some(animation), Some(motion), Some(binding)) =
             (animation.as_deref(), motion.as_deref(), binding.as_deref())
@@ -340,7 +340,7 @@ pub(super) fn capture(
             && stroke.is_some_and(|stroke| stroke.released);
         if (sidebar.right != EditorRightSidebarTab::Weights && !confirmed)
             || !capture.gesture.current(animation, motion, binding, &session.key.path)
-            || session.asset_source().is_none_or(|(source, _)| !target.pose_projection_ready(source, binding))
+            || !target.pose_projection_ready(&session.source, binding)
             || matches!(capture.action, Captured::Paint { .. }) && stroke.is_none()
         {
             return Err("动作帧已切换，请重新操作".into());
@@ -469,10 +469,10 @@ pub(crate) mod tests {
         let doc = Arc::new(TestDocument { position_morph, surface: SurfaceInfo { node: 0, mesh: 0, primitive: 0,
             name: "mesh".into(), skin,
             original: vec![VertexWeights { joints: [0; 4], weights: [1.0, 0.0, 0.0, 0.0] }].into() } });
-        let key = super::super::resources::Key { root: Default::default(), path: "fixture.glb".into(), tab: 1, scene: None };
+        let key = super::super::resources::Key { root: Default::default(), path: "fixture.glb".into(), tab: 1 };
         let session = Session::new(key, Handle::default(), doc, document.clone(), ModelEditOwner { tab: 1, root, generation: 1 });
         let pose = Arc::new(Pose { document: Arc::downgrade(&document), clip: 0, draft: None, time: 0.0,
-            local: Vec::new(), morph_weights: default(), model_local: None, world: matrices, model_world: None, skeleton: Arc::from([]),
+            local: Vec::new(), materials: Default::default(), morph_weights: default(), model_local: None, world: matrices, model_world: None, skeleton: Arc::from([]),
             bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE } });
         let motion = AnimationPreviewRuntime { published_pose: Some(pose.clone()), ..default() };
         let mut binding = WeightBinding::default();
@@ -570,7 +570,7 @@ pub(crate) mod tests {
         let old = motion.published_pose.take().unwrap();
         let next = Pose {
             document: old.document.clone(), clip: old.clip, draft: old.draft.clone(), time: old.time,
-            local: old.local.clone(), morph_weights: old.morph_weights.clone(), model_local: old.model_local.clone(),
+            local: old.local.clone(), materials: old.materials.clone(), morph_weights: old.morph_weights.clone(), model_local: old.model_local.clone(),
             world: old.world.clone(), model_world: old.model_world.clone(), skeleton: old.skeleton.clone(), bounds: old.bounds,
         };
         motion.published_pose = Some(Arc::new(next));
@@ -661,7 +661,7 @@ pub(crate) mod tests {
         };
         let make_pose = || Arc::new(Pose {
             document: Arc::downgrade(&document), clip: 0, draft: None, time: 0.0,
-            local: Vec::new(), morph_weights: default(), model_local: None, world: Vec::new(), model_world: None,
+            local: Vec::new(), materials: Default::default(), morph_weights: default(), model_local: None, world: Vec::new(), model_world: None,
             skeleton: Arc::from([]), bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE },
         });
         let first = make_pose();

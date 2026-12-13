@@ -9,7 +9,7 @@ use super::{Channel, Context, FPS, Workbench};
 use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState};
 use crate::ui::{scene_context_menu::{SceneContextMenuState, SceneObjectKey, SceneObjectTarget},
     scene_layers::SceneLayerSelection, sidebars::SceneEditorSidebarState};
-use feathrise_editor_ui::animation_timeline::panel::{Command, Host, PanelInput, RowId};
+use feathrise_editor_ui::animation_timeline::panel::{Host, PanelState, RowId};
 use feathrise_scene_content::ScenePlacementRecord;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -83,7 +83,6 @@ pub(super) struct SceneTimeline {
     index: Option<Index>,
     task: Option<Task<Index>>,
     retired: Option<Task<()>>,
-    pub(super) pending_channel: Option<(String, Channel, bool)>,
     input_identity: Option<(Arc<()>, feathrise_scene_content::SceneId, String, u64)>,
     input_generation: u64,
 }
@@ -91,7 +90,7 @@ pub(super) struct SceneTimeline {
 impl Default for SceneTimeline {
     fn default() -> Self {
         Self { viewport: Viewport::new(2.0, FPS), duration: 2.0, state: TreeState::default(),
-            wanted: None, index: None, task: None, retired: None, pending_channel: None,
+            wanted: None, index: None, task: None, retired: None,
             input_identity: None, input_generation: 0 }
     }
 }
@@ -142,14 +141,11 @@ impl SceneTimeline {
     pub(super) fn adjacent_node(&self, context: &Context, editor: &SceneEditorState,
         session: &EditorAuthoringSession, next: bool) -> Option<(usize, RowId)> {
         let index = self.current()?;
-        let count = index.placements.len();
-        if count == 0 { return None; }
-        let node = if let Some((_, current)) = context.record(editor, session) {
-            if count < 2 { return None; }
-            let pos = if index.identity.unkeyed.is_some() { count - 1 }
-                else { index.placements.binary_search(&current.id).ok()? };
-            if next { (pos + 1) % count } else { (pos + count - 1) % count }
-        } else if next { 0 } else { count - 1 };
+        let selected = context.record(editor, session).and_then(|(_, record)| {
+            if index.identity.unkeyed.is_some() { index.placements.len().checked_sub(1) }
+            else { index.placements.binary_search(&record.id).ok() }
+        });
+        let node = index.tree.adjacent(selected, next)?;
         let record = context.placement(session, index.placement(node)?)?;
         let position = context.browser.placement_record_index(&record.id, session.placement_structure_revision)?;
         Context::can_target(record).then_some((node, RowId::Group(position)))
@@ -172,8 +168,8 @@ impl SceneTimeline {
         self.input_identity.as_ref().map(|_| self.input_generation)
     }
 
-    pub(super) fn accepts(&self, message: &PanelInput, session: &EditorAuthoringSession) -> bool {
-        message.host == Host::Animation && message.identity == self.input_generation
+    pub(super) fn accepts(&self, panel: &PanelState, session: &EditorAuthoringSession) -> bool {
+        panel.identity == Some(self.input_generation)
             && self.input_identity.as_ref().is_some_and(|(source, scene, clip, revision)|
                 session.revision == *revision && session.draft.as_ref().is_some_and(|draft|
                     Arc::ptr_eq(source, &draft.motion.source) && &draft.scene_id == scene && draft.motion.active_clip_id() == Some(clip.as_str())))
@@ -200,14 +196,15 @@ pub(super) fn record_for_row<'a>(context: &Context, session: &'a EditorAuthoring
 
 pub(super) fn select(
     context: Context, editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>, menu: Res<SceneContextMenuState>,
-    mut timeline: ResMut<SceneTimeline>, mut workbench: ResMut<Workbench>, mut selection: ResMut<SceneLayerSelection>,
-    mut sidebar: Option<ResMut<SceneEditorSidebarState>>, mut input: MessageReader<PanelInput>,
+    mut timeline: ResMut<SceneTimeline>, workbench: Res<Workbench>, mut selection: ResMut<SceneLayerSelection>,
+    mut sidebar: Option<ResMut<SceneEditorSidebarState>>, panels: Query<(&Host, &PanelState)>,
     host: Option<Res<SceneTimelineHost>>,
 ) {
-    let Some(scene) = context.scene(&editor, &session) else { input.clear(); return; };
-    if menu.owns_mouse() || selection.0.is_some() || !context.can_edit(&editor, &session) || workbench.scene.as_ref() != Some(scene) {
-        input.clear(); return;
-    }
+    let Some(scene) = context.scene(&editor, &session) else { return; };
+    if menu.owns_mouse() || selection.0.is_some() || !context.can_edit(&editor, &session)
+        || workbench.scene.as_ref() != Some(scene) || workbench.editing_keys() { return; }
+    let Some((_, panel)) = panels.iter().find(|(host, panel)| **host == Host::Animation && timeline.accepts(panel, &session))
+        else { return; };
     // 与单击通道组共用正式选择请求，在 SceneMenuDispatch 前提交并同步场景树和属性栏。
     let step = host.as_deref().filter(|host| host.open && host.editable && host.identity == Some(timeline.input_generation))
         .and_then(|host| match host.command {
@@ -215,43 +212,23 @@ pub(super) fn select(
                 timeline.adjacent_node(&context, &editor, &session, next),
             _ => None,
         });
-    let navigate = step.map(|(node, row)| {
+    let row = step.map(|(node, row)| {
         let view = &mut *timeline;
         if let Some(index) = &view.index && let Some(page) = view.state.locate(0, &index.tree, node) {
             view.viewport.page = page;
             view.viewport.clamp_page(view.state.len(0, &index.tree));
         }
-        PanelInput { host: Host::Animation, identity: view.input_generation,
-            command: Command::SelectRow { row, disclosure: false, additive: false } }
+        row
+    }).or_else(|| panel.focused_row());
+    let Some((record, _)) = row.and_then(|row| record_for_row(&context, &session, row)) else { return; };
+    if context.record(&editor, &session).is_some_and(|(_, current)| current.id == record.id) { return; }
+    let Some(index) = context.browser.placement_record_index(&record.id, session.placement_structure_revision) else { return; };
+    selection.0 = Some(SceneObjectTarget {
+        scene_id: scene.clone(), revision: session.revision,
+        key: SceneObjectKey::Placement { index, id: record.id.clone(), mesh: None },
+        name: super::overview::name(record).to_owned(), hidden: false, locked: false, copyable: true,
     });
-    for event in navigate.iter().chain(input.read()) {
-        if !timeline.accepts(event, &session) { continue; }
-        let (row, disclosure, additive, pick) = match event.command {
-            Command::SelectRow { row, disclosure, additive } => (row, disclosure, additive, false),
-            Command::PickKey { row, .. } => (row, false, false, true),
-            _ => continue,
-        };
-        if disclosure {
-            // 隐藏和锁定只限制作者写入，仍可展开查看其动画。
-            if let Some(binding) = timeline.bindings().into_iter().find(|b| b.channel.is_none() && b.id(&context, &session) == row) {
-                timeline.toggle(binding.node);
-            }
-            continue;
-        }
-        let Some((record, channel)) = record_for_row(&context, &session, row) else { continue; };
-        if context.record(&editor, &session).is_some_and(|(_, current)| current.id == record.id) {
-            if let Some(channel) = channel && (!pick || !workbench.keys_channel(channel)) { workbench.select_track(channel, additive); }
-            continue;
-        }
-        let Some(index) = context.browser.placement_record_index(&record.id, session.placement_structure_revision) else { continue; };
-        selection.0 = Some(SceneObjectTarget {
-            scene_id: scene.clone(), revision: session.revision,
-            key: SceneObjectKey::Placement { index, id: record.id.clone(), mesh: None },
-            name: super::overview::name(record).to_owned(), hidden: false, locked: false, copyable: true,
-        });
-        timeline.pending_channel = channel.map(|channel| (record.id.clone(), channel, additive));
-        if let Some(sidebar) = sidebar.as_mut() { sidebar.reveal_scene_properties(); }
-    }
+    if let Some(sidebar) = sidebar.as_mut() { sidebar.reveal_scene_properties(); }
 }
 
 #[cfg(feature = "validation")]
@@ -312,7 +289,6 @@ pub(super) fn build(
     let previous = timeline.duration;
     if changed_clip {
         timeline.viewport = Viewport::new(duration, workbench.clock.fps);
-        timeline.pending_channel = None;
     } else if duration != previous {
         // 与模型时间轴一起处理时长修改，包括从场景历史恢复的结束帧。
         timeline.viewport.resize_duration(previous, duration, workbench.clock.fps);

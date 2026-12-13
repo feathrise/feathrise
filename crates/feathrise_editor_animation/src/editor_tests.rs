@@ -593,7 +593,7 @@ fn playback_waits_for_the_complete_draft_scene_and_its_published_pose() {
             generation: 1, gltf: default(), scene: default(), valid: true, complete_root: false });
     }
     let pose = Arc::new(Pose { document: Arc::downgrade(&document), clip, draft: None, time: position,
-        local: default(), morph_weights: default(), model_local: None, world: default(), model_world: None,
+        local: default(), materials: Default::default(), morph_weights: default(), model_local: None, world: default(), model_world: None,
         skeleton: Arc::from([]), bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE } });
     let identity = BindingIdentity { source, revision, request, model: "animation-regression-alpha.glb".into(),
         retarget: false, embedded_generation: Some(1), target: Some(BindingTarget { root, generation: 1,
@@ -670,6 +670,103 @@ fn commit_numeric_value(app: &mut App, field: AnimationNumericField, value: f32)
     run_until_idle(app);
 }
 
+fn material_context() -> (App, usize) {
+    use feathrise_editor_animation_model::data::tests::test_scene;
+    let (mut app, alpha, _) = app_context();
+    app.add_systems(Update, (control::input, drive::drive).chain());
+    let mut doc = test_scene(&serde_json::json!({
+        "asset":{"version":"2.0"}, "nodes":[{"mesh":0}], "scenes":[{"nodes":[0]}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]
+    }));
+    doc.clips.push(doc.create_clip().unwrap());
+    let mut session = Session::new(doc);
+    let row = session.document.clips[0].channels.iter().position(|c| c.path == "baseColorFactor").unwrap();
+    session.select_channel_row(0, Some(row));
+    app.world_mut().resource_mut::<AnimationEditorState>().sessions.insert(alpha, session);
+    (app, row)
+}
+
+#[test]
+fn material_fields_key_the_current_mesh_and_undo_returns_to_the_base_value() {
+    let (mut app, row) = material_context();
+    commit_numeric_value(&mut app, AnimationNumericField::Roughness, 0.5);
+    assert!(!app.world().resource::<AnimationEditorState>().current().unwrap().dirty());
+    commit_numeric_value(&mut app, AnimationNumericField::Color(1), 0.25);
+    let view = app.world().resource::<AnimationEditorState>().view();
+    assert_eq!(view.key_values, [1.0, 0.25, 1.0]);
+    queue(&mut app, PendingAction::Undo);
+    let state = app.world().resource::<AnimationEditorState>();
+    assert!(!state.current().unwrap().dirty());
+    assert!(state.current().unwrap().document.clips[0].channels[row].keys.is_empty());
+    queue(&mut app, PendingAction::Redo);
+    assert_eq!(app.world().resource::<AnimationEditorState>().view().key_values, [1.0, 0.25, 1.0]);
+}
+
+#[test]
+fn manual_material_edits_require_an_existing_key_at_the_exact_time() {
+    let (mut app, _) = material_context();
+    app.world_mut().resource_mut::<AnimationEditorState>().auto_key = false;
+    let green = AnimationNumericField::Color(1);
+    commit_numeric_value(&mut app, green, 0.25);
+    assert!(!app.world().resource::<AnimationEditorState>().current().unwrap().dirty());
+    control::action(&mut app.world_mut().resource_mut::<AnimationEditorState>(), AnimationAction::InsertKey);
+    run_until_idle(&mut app);
+    commit_numeric_value(&mut app, green, 0.25);
+    let state = app.world().resource::<AnimationEditorState>();
+    assert_eq!(state.view().key_values, [1.0, 0.25, 1.0]);
+    app.world_mut().resource_mut::<AnimationEditorState>().seek(0.00001);
+    commit_numeric_value(&mut app, green, 0.75);
+    assert_eq!(app.world().resource::<AnimationEditorState>().current().unwrap().cursor, 2);
+}
+
+#[test]
+fn selected_mesh_channels_insert_together_and_pose_only_captures_trs() {
+    use feathrise_editor_ui::animation_timeline::panel::RowId;
+    let (mut app, color) = material_context();
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    let original = state.current().unwrap().document.clips[0].channels.clone();
+    let row = |path| original.iter().position(|channel| channel.path == path).unwrap();
+    let roughness = row("roughnessFactor");
+    let position = row("translation");
+    let time = 1.0 / 24.0;
+    for index in [roughness, position] {
+        super::timeline::choose_row(&mut state, RowId::Track(index), false, true);
+    }
+    state.seek(time);
+    control::action(&mut state, AnimationAction::InsertKey);
+    run_until_idle(&mut app);
+    let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+    assert_eq!(session.cursor, 1);
+    let channels = &session.document.clips[0].channels;
+    assert_eq!(channels[color].keys[0].value, [1.0; 3]);
+    assert_eq!(channels[roughness].keys[0].value, [1.0]);
+    for (index, channel) in channels.iter().enumerate() {
+        let keyed = [color, roughness, position].contains(&index);
+        assert_eq!(channel.keys.iter().any(|k| k.time == time), keyed);
+        assert_eq!(session.selected.contains(index, time), keyed);
+        assert_eq!(session.keying_tracks.contains(index), keyed);
+    }
+    queue(&mut app, PendingAction::Undo);
+    let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+    assert_eq!(session.document.clips[0].channels, original);
+    // 首帧位置已有键，材质仍应补齐，原变换曲线完全保留。
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    state.seek(0.0);
+    control::action(&mut state, AnimationAction::InsertKey);
+    run_until_idle(&mut app);
+    let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+    assert_eq!(session.document.clips[0].channels[position], original[position]);
+    assert_eq!(session.selected.0.len(), 2);
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    state.seek(time);
+    control::action(&mut state, AnimationAction::InsertPose);
+    run_until_idle(&mut app);
+    let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+    for channel in &session.document.clips[0].channels {
+        assert_eq!(channel.keys.iter().any(|k| k.time == time), PoseProperty::from_path(&channel.path).is_some());
+    }
+}
+
 #[test]
 fn morph_track_button_adds_and_selects_the_same_source_draft_channel() {
     use feathrise_editor_animation_model::{data::{ContentKind, tests::test_scene}, request::GlbTreeSelection};
@@ -688,10 +785,10 @@ fn morph_track_button_adds_and_selects_the_same_source_draft_channel() {
     }));
     let (other, _) = document.content_at(ContentKind::Node, 0).unwrap();
     let (node, _) = document.content_at(ContentKind::Node, 1).unwrap();
-    let clip = document.create_clip().unwrap();
-    let original = clip.channels.clone();
-    document.clips.push(clip);
-    app.world_mut().resource_mut::<AnimationEditorState>().sessions.insert(alpha.clone(), Session::new(document));
+    document.clips.push(document.create_clip().unwrap());
+    let session = Session::new(document);
+    let original = session.document.clips[0].channels.clone();
+    app.world_mut().resource_mut::<AnimationEditorState>().sessions.insert(alpha.clone(), session);
 
     let mut selection = GlbTreeSelection::default();
     let state = app.world().resource::<AnimationEditorState>();
@@ -794,6 +891,7 @@ fn key_frame_moves_only_the_selected_key_and_preserves_cubic_tangents() {
     commit_numeric_value(&mut app, AnimationNumericField::Frame, 15.5);
     let state = app.world().resource::<AnimationEditorState>();
     assert_eq!(state.current().unwrap().document.clips[0].channels[0].keys, expected);
+    assert_eq!(state.current().unwrap().selected, crate::types::KeySelection::single(0, expected[1].time));
 }
 
 // 与属性栏相同，基于已经显示的局部姿势提交变换，保留这一帧先前的草稿。
@@ -1162,12 +1260,12 @@ fn unkeyed_skin_joint_can_be_selected_in_channels_and_keyed_at_the_playhead() {
         let mut session = Session::new(document);
         session.position = 0.5;
         session.select_node(1);
-        assert!(!session.metadata.bones[0].contains(&0), "场景包装节点不是骨骼");
+        assert!(!session.metadata.joints.contains(&0), "场景包装节点不是骨骼");
         state.sessions.insert(source, session);
         let session = state.current().unwrap();
         assert!(session.visible_tree_rows().iter().any(|row| matches!(row, ChannelTreeRow::Group {node: 2, ..})));
         assert!(!session.metadata.channels_by_node[session.clip].contains_key(&2));
-        super::timeline::choose_row(&mut state, feathrise_editor_ui::animation_timeline::panel::RowId::Group(2), false);
+        super::timeline::choose_row(&mut state, feathrise_editor_ui::animation_timeline::panel::RowId::Group(2), false, false);
     }
     app.update();
     {
@@ -1800,7 +1898,7 @@ fn weight_history_rejects_a_changed_pose_binding_or_displayed_document() {
             let session = &state.sessions[&path];
             let source = session.document.clone();
             let pose = Arc::new(Pose { document: Arc::downgrade(&source), clip: session.clip,
-                draft: session.pose.clone(), time: session.position, local: Vec::new(), morph_weights: default(),
+                draft: session.pose.clone(), time: session.position, local: Vec::new(), materials: Default::default(), morph_weights: default(),
                 model_local: None, world: Vec::new(), model_world: None, skeleton: Arc::from([]),
                 bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE } });
             (source, state.weight_frame(session.position).unwrap(), pose, state.source_revision(), state.model_binding_revision)

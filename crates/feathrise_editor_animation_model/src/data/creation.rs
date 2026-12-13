@@ -77,7 +77,7 @@ impl AnimationDocument {
             })
             .collect();
         occupied.extend(clip.channels.iter().map(|channel| (channel.node, channel.path.as_str())));
-        let start = preserved.max(clip.channels.last().map_or(0, |channel| channel.source_index + 1));
+        let start = preserved.max(clip.standard_channels().next_back().map_or(0, |channel| channel.source_index + 1));
         (start, occupied)
     }
 

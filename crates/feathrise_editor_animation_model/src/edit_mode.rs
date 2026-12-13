@@ -152,6 +152,7 @@ impl AnimationEditorState {
         };
         // 允许在片段末尾以外摆姿。修权期间平移时间尺不应把这个已显示过的帧截回时长终点。
         session.position = frame.time;
+        session.elapsed = f64::from(frame.time);
         // 权重树可以另选关节。动画仍以源骨骼定位，未换骨时保留原通道、关键帧选区和滚动位置。
         if session.selected_node != Some(source_node) {
             self.select_pose_node(source_node);

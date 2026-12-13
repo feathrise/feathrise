@@ -179,11 +179,26 @@ pub struct PanelInput {
     pub command: Command,
 }
 
+/// 一帧的动画输入只读取一次。场景树在正式对象分发前借用目标，分发后两个文档走同一个命令执行器。
+pub fn collect_animation_commands(mut events: MessageReader<PanelInput>, mut panels: Query<(&Host, &mut PanelState)>) {
+    let Some((_, mut panel)) = panels.iter_mut().find(|(host, _)| **host == Host::Animation) else {
+        events.clear();
+        return;
+    };
+    panel.commands.clear();
+    for event in events.read() {
+        if event.host == Host::Animation && Some(event.identity) == panel.identity {
+            panel.commands.push(event.command.clone());
+        }
+    }
+}
+
 /// 只投影可见行和能力；播放头与文档历史仍由宿主采用命令后更新。
 #[derive(Component, Clone)]
 #[require(DragPreview)]
 pub struct PanelState {
     pub identity: Option<u64>,
+    pub commands: Vec<Command>,
     pub viewport: Viewport,
     pub row_count: usize,
     pub rows: Vec<PanelRow>,
@@ -210,7 +225,7 @@ pub struct PanelState {
 
 impl Default for PanelState {
     fn default() -> Self {
-        Self { identity: None, viewport: Viewport::new(0.0, 30), row_count: 0, rows: Vec::new(), active_channel: None,
+        Self { identity: None, commands: Vec::new(), viewport: Viewport::new(0.0, 30), row_count: 0, rows: Vec::new(), active_channel: None,
             position: 0.0, duration: 0.0, fps: 30, speed: 1.0, playing: false, playback_mode: "单次", looping: false,
             can_start: false, can_seek: true, editable: false, allow_shortcuts: false,
             shared_document_commands: false, controls: Vec::new(),
@@ -219,6 +234,11 @@ impl Default for PanelState {
 }
 
 impl PanelState {
+    pub fn set_playback(&mut self, mode: feathrise_editor_core::animation_timeline::PlaybackMode) {
+        self.looping = mode != feathrise_editor_core::animation_timeline::PlaybackMode::Once;
+        self.playback_mode = mode.label();
+    }
+
     pub fn enabled(&self, action: Action) -> bool {
         self.controls.iter().any(|&(id, enabled)| id == action && enabled)
     }
@@ -320,7 +340,7 @@ pub(super) fn install(app: &mut App) {
     app.add_message::<PanelInput>()
         .add_systems(Update, presentation::prepare_navigation
             .before(super::view_input::input).in_set(TimelineViewInputSet::Input))
-        .add_systems(Update, (presentation::adopt_navigation, input::interact).chain()
+        .add_systems(Update, (presentation::adopt_navigation, input::interact, collect_animation_commands).chain()
             .after(super::view_input::input).in_set(TimelineViewInputSet::Input)
             .in_set(SceneEditorSystemSet::Input))
         // 先提交折叠造成的行实体增删，再让控件绑定和写入交互状态。

@@ -163,7 +163,9 @@ impl AnimationDocument {
             }
         }
         self.removed_clips.remove(&id);
-        self.clips.insert(position, clip.clone());
+        let mut clip = clip.clone();
+        self.prepare_material_channels(&[], &mut clip.channels);
+        self.clips.insert(position, clip);
         Ok(())
     }
 

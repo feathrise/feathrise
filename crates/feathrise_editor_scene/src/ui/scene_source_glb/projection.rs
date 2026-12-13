@@ -986,8 +986,7 @@ fn retain_visible_for_commit(world: &World, job: &Job) -> bool {
         state.pending_scene_commit().is_some() && state.native_scene_base()
             .is_some_and(|entry| same_entry(&entry, &job.entry)));
     let inflight = world.get_resource::<super::Editing>().and_then(|editing| editing.0.as_ref())
-        .is_some_and(|pending| pending.receipt.as_ref().is_some_and(|guard|
-            guard.confirmed_source.is_some() && guard.target == job.entry.object)
+        .is_some_and(|pending| pending.receipt.as_ref().is_some_and(|guard| guard.target == job.entry.object)
             && visible.metadata().and_then(Option::as_ref).is_some_and(|edit| pending.before.verify_current(&edit.before).is_ok()));
     pending || inflight || world.get_resource::<crate::authoring::EditorAuthoringSession>()
         .and_then(|session| session.draft.as_ref())

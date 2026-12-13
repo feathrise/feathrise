@@ -87,7 +87,7 @@ fn source_command(before: SourceGlbEdits, after: SourceGlbEdits) -> EditorComman
         .collect::<std::collections::BTreeSet<_>>().into_iter();
     let coupled = paths.next().zip(paths.next()).map(|(a, b)| [a.clone(), b.clone()]);
     drop(paths);
-    EditorCommand::SourceGlbsChanged { before, after, bytes: 1024, coupled, weight_origin: None }
+    EditorCommand::SourceGlbsChanged { before, after, bytes: 1024, coupled }
 }
 
 #[test]

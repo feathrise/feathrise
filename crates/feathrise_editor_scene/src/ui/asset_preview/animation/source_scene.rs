@@ -1,4 +1,4 @@
-//! 场景树与文件树共用同一动画文档。场景中的动作留在原视口，独立建模才打开文件标签。
+//! 场景内动作留在原视口，需要完整模型的工具只激活同一工作台的源文档。
 
 use super::super::{
     AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, DocumentState, workspace,
@@ -7,7 +7,7 @@ use crate::{
     authoring::{DraftSaveTask, EditorAuthoringSession, GlobalEnvironmentSaveTask},
     resources::{SceneEditorLayoutState, SceneEditorState},
     ui::{
-        gltf_browser::TreeReveal,
+        gltf_browser::{SourceTool, TreeReveal},
         scene_context_menu::{SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectTarget},
         sidebars::SceneEditorSidebarState,
         vegetation_preset_editor::VegetationPresetEditorState,
@@ -20,6 +20,9 @@ use feathrise_editor_animation_model::{
     request::{DirectoryAnimationAction, SourceAnimationNode, checked_clip_path},
     resources::AnimationEditorState,
 };
+
+#[derive(Message)]
+pub(crate) struct OpenSourceMesh(pub SceneObjectTarget);
 
 pub(super) fn open(
     menu: Res<SceneContextMenuState>,
@@ -46,6 +49,7 @@ pub(super) fn open(
         )>,
         Option<Res<crate::resources::SceneEditorNumericScrubMouseGuard>>,
         super::mounted::Roots,
+        MessageReader<OpenSourceMesh>,
     ),
 ) {
     let slots = (sidebar.right == crate::ui::sidebars::EditorRightSidebarTab::Scene
@@ -72,6 +76,10 @@ pub(super) fn open(
         super::mounted::release(&mut media, &mut animation);
         return;
     }
+    let mut mesh_opens = material.5;
+    let mesh = mesh_opens.read().last().map(|event| &event.0)
+        .filter(|target| target.allows(SceneMenuAction::EditSourceGlb) && !target.hidden);
+    let mut tool = None;
     let mut mount = None;
     let mut focus = None;
     let (path, action) = if let Some((file, _)) = menu.asset_ready.as_ref()
@@ -82,6 +90,7 @@ pub(super) fn open(
         (Cow::Borrowed(file.path.as_str()), Some(DirectoryAnimationAction::Create { node: None }))
     } else {
         let Some((target, menu_action)) = slots.map(|target| (target, Some(SceneMenuAction::EditSourceGlb)))
+            .or_else(|| mesh.map(|target| (target, Some(SceneMenuAction::EditSourceGlb))))
             .or_else(|| clicked.map(|target| (target, None)))
             .or_else(|| request.map(|request| (&request.target, Some(request.action)))) else { return; };
         // 主场景和模型保存仍需串行，未保存的其他摆放改动可以留在当前场景。
@@ -100,15 +109,29 @@ pub(super) fn open(
             return;
         }
         if !target.current(&editor, &session) { return; }
-        let in_scene = menu_action != Some(SceneMenuAction::EditSourceGlb)
+        let opens_model = menu_action.is_some_and(|action| !action.is_source_animation());
+        let in_scene = !opens_model
             && !matches!(target.key, SceneObjectKey::MainFileAnimation(_));
         if editor.dirty && !in_scene {
             editor.status = "请先保存场景，再编辑源 GLB".into();
             return;
         }
-        if menu_action == Some(SceneMenuAction::EditSourceGlb) {
+        if opens_model {
             let Some(path) = target.source_animation_path(&session) else { return; };
             focus = source_mesh_node(&target.key);
+            let primitive = match &target.key {
+                SceneObjectKey::SourceGlbData { file, .. } => file.source_primitive(),
+                _ => None,
+            };
+            tool = match menu_action {
+                Some(SceneMenuAction::RigOrWeights) => Some(SourceTool::RigOrWeights(focus.as_ref().and_then(|node|
+                    Some(super::super::weights::TreePick::Mesh {
+                        node: node.index, mesh: node.mesh_index? as usize, primitive,
+                    })))),
+                Some(SceneMenuAction::NewSourceMorph) => Some(SourceTool::Morph(primitive)),
+                _ if mesh.is_some() && slots.is_none() && focus.is_some() => Some(SourceTool::Mesh),
+                _ => None,
+            };
             (Cow::Borrowed(path), None)
         } else {
             let Some((path, action)) = scene_animation_target(target, menu_action, &session) else { return; };
@@ -143,10 +166,14 @@ pub(super) fn open(
         editor.status = "源 GLB 正在执行文件操作".into();
         return;
     }
-    if action.as_ref().is_some_and(|action| !action.is_preview())
+    if (tool.is_some() || action.as_ref().is_some_and(|action| !action.is_preview()))
         && let Some(reason) = documents.file_writes.write_blocker(&source)
     {
         editor.status = reason.into();
+        return;
+    }
+    if tool.is_some() && animation.current().is_some_and(|session| session.pose.is_some()) {
+        editor.status = "请先插入或还原临时姿势".into();
         return;
     }
     let tab = if let Some(mut target) = mount {
@@ -183,10 +210,12 @@ pub(super) fn open(
     } else {
         animation.cancel_directory_pick(); // 普通建模选择取代尚未完成的旧动画打开意图。
         editor.status = if animation.close_animation_timeline_for_source(&source) {
-            if let Some(node) = focus {
-                reveal.open_source(documents.asset_root(), &path, tab, node, slots.is_some());
+            if focus.is_some() || tool.is_some() {
+                sidebar.navigator = crate::ui::sidebars::EditorNavigatorTab::SceneTree;
+                if let Some(layout) = layout.as_mut() { layout.content_visible = true; }
+                reveal.open_source(documents.asset_root(), &path, tab, focus, slots.is_some(), tool);
             }
-            "已打开源 GLB 编辑".into()
+            "正在编辑源 GLB，保存将影响该文件的全部引用".into()
         } else {
             // 未提交姿势仍需保留时间轴供用户处理，不能为了建模入口丢弃草稿。
             "已打开源 GLB，请先插入或还原临时姿势，再关闭时间轴".into()
@@ -272,6 +301,7 @@ mod tests {
             .init_resource::<SceneEditorSidebarState>()
             .init_resource::<AnimationEditorState>()
             .add_message::<crate::ui::scene_motion::OpenSceneAnimation>()
+            .add_message::<OpenSourceMesh>()
             .add_systems(Update, open);
         app.world_mut().resource_mut::<SceneContextMenuState>().ready = Some(SceneObjectRequest {
             target: target.clone(), action, name: String::new(),
@@ -279,16 +309,52 @@ mod tests {
         (app, target)
     }
 
-    #[test]
-    fn unnamed_mesh_opens_by_source_node_without_becoming_an_author_binding() {
-        let (_, mut target) = scene_app(SceneMenuAction::EditSourceGlb);
-        assert!(source_mesh_node(&target.key).is_none());
+    fn select_fixture_surface(target: &mut SceneObjectTarget) {
         let SceneObjectKey::Placement { mesh, id, .. } = &mut target.key else { unreachable!() };
         *mesh = Some(crate::ui::gltf_browser::EditorGltfMeshSelection {
             placement_id: id.clone(), node_path: vec!["FixtureSurface".into()], mesh_name: String::new(),
             mesh_index: Some(0), node_index: Some(5), valid: false,
             orphaned_water_binding: false, empty_source_folder: false,
         });
+    }
+
+    #[test]
+    fn source_tools_open_one_source_document_only_after_scene_save() {
+        for action in [SceneMenuAction::RigOrWeights, SceneMenuAction::NewSourceMorph, SceneMenuAction::EditSourceGlb] {
+            let (mut app, mut target) = scene_app(action);
+            assert!(target.allows(SceneMenuAction::RigOrWeights));
+            assert!(!target.allows(SceneMenuAction::NewSourceMorph));
+            select_fixture_surface(&mut target);
+            assert!(target.allows(action));
+            let dynamic = action == SceneMenuAction::EditSourceGlb;
+            app.world_mut().resource_mut::<SceneContextMenuState>().ready = (!dynamic)
+                .then(|| SceneObjectRequest { target: target.clone(), action, name: String::new() });
+            for dirty in [true, false] {
+                app.world_mut().resource_mut::<SceneEditorState>().dirty = dirty;
+                if dynamic { app.world_mut().write_message(OpenSourceMesh(target.clone())); }
+                app.update();
+                let workspace = app.world().resource::<AssetPreviewWorkspace>();
+                assert!(workspace.scene_animation.is_none());
+                let animation = app.world().resource::<AnimationEditorState>();
+                assert!(!animation.timeline_shown() && animation.directory_pick.is_none());
+                if dirty {
+                    assert!(workspace.expanded.is_none());
+                    assert!(app.world().resource::<SceneEditorState>().status.contains("请先保存场景"));
+                } else {
+                    assert_eq!(workspace.expanded.as_ref().unwrap().path, "gltf/test.glb");
+                    assert!(app.world().resource::<SceneEditorSidebarState>().scene_tree_visible());
+                }
+            }
+            target.locked = true;
+            assert!(!target.allows(action));
+        }
+    }
+
+    #[test]
+    fn unnamed_mesh_opens_by_source_node_without_becoming_an_author_binding() {
+        let (_, mut target) = scene_app(SceneMenuAction::EditSourceGlb);
+        assert!(source_mesh_node(&target.key).is_none());
+        select_fixture_surface(&mut target);
         let node = source_mesh_node(&target.key).unwrap();
         assert_eq!(node.index, 5);
         assert_eq!(node.mesh_index, Some(0));

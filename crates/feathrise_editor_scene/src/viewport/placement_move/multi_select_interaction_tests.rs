@@ -637,6 +637,7 @@ fn multi_group_follow_terrain_preserves_relative_world_height_and_updates_offset
 }
 
 fn box_systems(app: &mut App) {
+    super::install_gizmo_camera(app);
     app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Select;
     app.add_systems(
         Update,
@@ -721,12 +722,9 @@ fn multi_short_click_freezes_shift_and_filter_change_cancels_rectangle() {
         .resource_mut::<ButtonInput<MouseButton>>()
         .release(MouseButton::Left);
     step(&mut app, node, cursor);
-    assert!(app.world().resource::<PlacementSelectionSet>().click_ready);
-    assert!(
-        app.world()
-            .resource::<PlacementSelectionSet>()
-            .click_additive
-    );
+    let click = |app: &App| app.world().resource::<PlacementSelectionSet>()
+        .click_additive(crate::viewport::components::ViewportHost::Scene, None);
+    assert_eq!(click(&app), Some(true));
     step(&mut app, node, cursor);
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
@@ -738,7 +736,7 @@ fn multi_short_click_freezes_shift_and_filter_change_cancels_rectangle() {
         .resource_mut::<ButtonInput<MouseButton>>()
         .release(MouseButton::Left);
     step(&mut app, node, Vec2::splat(0.8));
-    assert!(!app.world().resource::<PlacementSelectionSet>().click_ready);
+    assert_eq!(click(&app), None);
     assert_eq!(
         app.world()
             .resource::<PlacementSelectionSet>()
@@ -753,7 +751,7 @@ fn multi_short_click_freezes_shift_and_filter_change_cancels_rectangle() {
         mouse.release(MouseButton::Left);
     }
     step(&mut app, node, cursor);
-    assert!(app.world().resource::<PlacementSelectionSet>().click_ready);
+    assert_eq!(click(&app), Some(false));
 }
 
 #[test]

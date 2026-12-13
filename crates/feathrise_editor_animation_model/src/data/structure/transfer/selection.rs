@@ -45,6 +45,9 @@ impl AnimationDocument {
                         .binary_search_by_key(&item.id, |c| c.source_index)
                         .map_err(|_| "所选动画已改变")?;
                     animations.insert(pos);
+                    // 材质键和形态键一样依赖网格，空行不添加任何导出依赖。
+                    full_nodes.extend(file_clips[pos].channels.iter()
+                        .filter(|c| c.is_material() && !c.keys.is_empty()).map(|c| c.node));
                     for channel in list(object_at(&glb.json, "animations", pos)?, "channels")? {
                         let target = index_field(&channel["target"], "node")?;
                         nodes.insert(target);

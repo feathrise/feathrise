@@ -159,7 +159,7 @@ fn skinned_morph_pick_and_brush_use_visible_frame_and_keep_author_vertex() {
     let joint = moved_joint * bindings[0];
     let matrices = Arc::new(vec![joint, moved_joint * bindings[1]]);
     let motion = Arc::new(Pose { document: std::sync::Weak::new(), clip: 0, draft: None, time: 0.2,
-        local: Vec::new(), morph_weights: [(0, vec![0.25, -0.5])].into(), model_local: None,
+        local: Vec::new(), materials: Default::default(), morph_weights: [(0, vec![0.25, -0.5])].into(), model_local: None,
         world: vec![moved_joint; 5], model_world: None, skeleton: Arc::from([]),
         bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE } });
     let frozen = Arc::new(FrozenSkinPose { pose: Arc::downgrade(&motion),

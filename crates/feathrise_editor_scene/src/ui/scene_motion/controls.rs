@@ -6,7 +6,7 @@ use feathrise_editor_ui::{
     animation_timeline as timeline, colors, metrics,
 };
 use crate::{
-    authoring::{EditorAuthoringSession, scene_motion::{SceneMotionPlayback, SceneMotionTrack}},
+    authoring::{EditorAuthoringSession, scene_motion::SceneMotionTrack},
     resources::SceneEditorState,
     ui::scene::FONT_PATH,
 };
@@ -193,7 +193,7 @@ pub(super) fn project(
     panel.position = workbench.seconds as f32;
     panel.duration = timing.duration_seconds;
     panel.playing = workbench.playing;
-    panel.looping = timing.playback != SceneMotionPlayback::Once;
+    host.view.playback = workbench.preview_mode.unwrap_or(timing.playback);
     let locale = locale.as_deref().copied().unwrap_or_default();
     if let Some((scene_id, record)) = selected {
         let paths = Channel::ALL.into_iter().filter(|&c| workbench.keys_channel(c) && c.supported_by(record)).map(Channel::path);
@@ -231,7 +231,7 @@ pub(super) fn project(
         binding.revision = binding.revision.wrapping_add(1);
     }
     host.view.binding = !binding.revision;
-    panel.playback_mode = match timing.playback { SceneMotionPlayback::Once => "单次", SceneMotionPlayback::Loop => "循环", SceneMotionPlayback::PingPong => "往返" };
+    panel.set_playback(host.view.playback);
     panel.fps = workbench.clock.fps;
     panel.speed = workbench.clock.speed;
     panel.viewport = view.viewport;
@@ -257,8 +257,9 @@ pub(super) fn project(
     let paste = workbench.clipboard.as_ref().is_some_and(|c| Arc::ptr_eq(&c.source, &motion.source));
     let keyed = selected.and_then(|(_, record)| motion.get(&record.id)).is_some_and(|track|
         Channel::ALL.into_iter().any(|c| workbench.keys_channel(c) && !c.keys(track).is_empty()));
-    panel.animation_controls(host.editing, |action| edit && match action {
-        PreviousKey | NextKey => keyed,
+    panel.animation_controls(host.editing, |action| match action {
+        PreviousKey | NextKey => host.editable && keyed,
+        _ if !edit => false,
         InsertKey => can_insert,
         DeleteKeys | Copy => chosen,
         Paste => paste,

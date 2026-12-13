@@ -24,6 +24,8 @@ use std::path::PathBuf;
 #[cfg(test)]
 use std::path::Path;
 
+pub(crate) mod material;
+
 const NODES_PER_FRAME: usize = 64;
 
 #[cfg(test)]
@@ -128,7 +130,7 @@ fn sampled_local(nodes: &[Node], channels: &[Channel], time: f32) -> Vec<Transfo
         })
         .collect();
     for channel in channels {
-        if channel.path == "weights" { continue; }
+        if !matches!(channel.path.as_str(), "translation" | "scale" | "rotation") { continue; }
         let Some(transform) = local.get_mut(channel.node) else {
             continue;
         };
@@ -247,6 +249,7 @@ fn prepare_placed_pose(
         time,
         local,
         morph_weights,
+        materials: material::sample(channels, time),
         model_local: None,
         world: matrices,
         model_world: None,
@@ -422,6 +425,7 @@ pub(super) fn drive(
     mut binding: Option<ResMut<BindingState>>,
     workspace: Option<Res<feathrise_editor_animation_model::media::AssetPreviewWorkspace>>,
     mut skeleton: SkeletonPresentation,
+    mut materials: material::MaterialStage,
 ) {
     skeleton.maintain(&mut commands);
     let project_motion = editor.in_place_rig_preview();
@@ -629,7 +633,8 @@ pub(super) fn drive(
             .is_some_and(|mapping| mapping.retarget.is_none())
             || runtime.pose.as_ref().is_some_and(|pose| pose.model_local.is_some())));
         if let Some(binding) = model {
-            if !apply_model_candidate(&mut runtime, binding, &mut transforms, skeleton_ready) {
+            let material_ready = materials.stage(binding, 1 - runtime.front, runtime.pose.as_ref().unwrap(), &mut commands);
+            if !apply_model_candidate(&mut runtime, binding, &mut transforms, skeleton_ready && material_ready) {
                 return;
             }
             publish_bound_scene(&mut runtime, binding, &preview, in_place, &mut commands);

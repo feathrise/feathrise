@@ -6,7 +6,7 @@ use bevy::{mesh::{Indices, MeshAccessError, MeshVertexBufferLayouts, morph::Morp
 pub(crate) use feathrise_scene_core::mesh_asset_versions::MeshVersions;
 
 pub(crate) const DYNAMIC_MESH_GUIDANCE: &str =
-    "场景内暂不支持编辑蒙皮或形态网格。请在模型工作台打开源 GLB。";
+    "蒙皮或形态网格需要使用源 GLB 的完整模型和骨架。";
 
 /// 比较期间只要任一 Mesh 资产可能变化，整份证明就必须重新开始。
 pub(crate) struct MeshEquivalence {

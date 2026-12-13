@@ -19,7 +19,7 @@ use bevy::{
     tasks::{IoTaskPool, Task, futures::check_ready},
 };
 use feathrise_scene_content::SceneId;
-use std::{path::{Path, PathBuf}, sync::Arc};
+use std::path::{Path, PathBuf};
 use crate::ui::file_manager::FileWriteReservations;
 mod pose;
 mod file_node; // 文件标签只适配作者文档和当前动画帧，字段和操作仍由同一源节点检查器持有。
@@ -67,14 +67,6 @@ pub(crate) enum SourceGlbRequest {
         edit: PreparedSceneMeshEdit,
         receipt: u64,
     },
-    ReplaceWeights {
-        target: SceneObjectTarget,
-        /// 已确认笔画对应的原始实例和节点；完成事务不再依赖当前树选择。
-        source: SourceGlbTarget,
-        expected_hash: String,
-        bytes: Arc<Vec<u8>>,
-        receipt: u64,
-    },
 }
 
 /// 后台事务结果回到发起者，失败或无变化均不得冒充一次成功的草稿提交。
@@ -85,7 +77,7 @@ pub(crate) struct SourceGlbReceipt {
 }
 
 impl SourceGlbReceipt {
-    /// 多种工作台共享事务回执，进程内使用同一序号避免误认其他工具的结果。
+    /// 使用进程内唯一序号，避免新手势误认迟到的事务回执。
     pub(crate) fn next_id() -> u64 {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -95,12 +87,9 @@ impl SourceGlbReceipt {
 impl SourceGlbRequest {
     fn receipt(&self) -> Option<ReceiptGuard> {
         match self {
-            Self::MeshPrepared { target, receipt, edit } =>
-                Some(ReceiptGuard { id: *receipt, target: target.clone(), same_node: true,
-                    confirmed_source: Some(edit.source.clone()) }),
-            Self::ReplaceWeights { target, source, receipt, .. } =>
-                Some(ReceiptGuard { id: *receipt, target: target.clone(), same_node: false,
-                    confirmed_source: Some(source.clone()) }),
+            Self::MeshPrepared { target, receipt, edit } => Some(ReceiptGuard {
+                id: *receipt, target: target.clone(), source: edit.source.clone(),
+            }),
             _ => None,
         }
     }
@@ -111,8 +100,7 @@ type Prepared = Result<Option<(SourceGlbEdits, usize)>, String>;
 struct ReceiptGuard {
     id: u64,
     target: SceneObjectTarget,
-    same_node: bool,
-    confirmed_source: Option<SourceGlbTarget>,
+    source: SourceGlbTarget,
 }
 
 struct Pending {
@@ -123,7 +111,6 @@ struct Pending {
     paths: [Option<PathBuf>; 2],
     coupled: Option<[String; 2]>,
     receipt: Option<ReceiptGuard>,
-    weight_origin: Option<(String, usize, usize)>,
 }
 
 #[derive(Resource, Default)]
@@ -154,35 +141,12 @@ pub(crate) fn install(app: &mut App) {
     projection::install(app);
 }
 
-/// 回归直接安装生产源事务系统；不为测试复制另一条提交或回执流程。
-#[cfg(all(test, feature = "validation"))]
-pub(crate) fn install_test_transactions(app: &mut App) {
-    app.init_resource::<Editing>().add_message::<SourceGlbRequest>().add_message::<SourceGlbReceipt>()
-        .add_systems(Update, advance);
-}
-
-fn remains_selected(guard: &ReceiptGuard, browser: Option<&crate::ui::gltf_browser::EditorGltfBrowserState>) -> bool {
-    let (Some(browser), SceneObjectKey::Placement { id, mesh, .. }) = (browser, &guard.target.key) else {
-        return false;
-    };
-    // 修权允许同一实例内换选骨骼；点边面拖动还必须保持原网格节点。
-    browser.selected_placement_id.as_ref() == Some(id)
-        && (!guard.same_node || match mesh {
-            Some(mesh) => browser.transform_source_node() == Some(mesh),
-            None => browser.transform_placement_id() == Some(id.as_str()),
-        })
-}
-
 /// 已确认手势不因换选、关闭请求或目录令牌重建而丢弃；源文件由后台事务再次核对。
-fn receipt_target_current(guard: &ReceiptGuard, editor: &SceneEditorState, session: &EditorAuthoringSession,
-    browser: Option<&crate::ui::gltf_browser::EditorGltfBrowserState>) -> bool {
-    let Some(source) = &guard.confirmed_source else {
-        return guard.target.current(editor, session) && remains_selected(guard, browser);
-    };
+fn receipt_target_current(guard: &ReceiptGuard, editor: &SceneEditorState, session: &EditorAuthoringSession) -> bool {
     let Some(draft) = session.draft.as_ref() else { return false; };
     editor.open && !session.saving && editor.selected_scene_id.as_ref() == Some(&guard.target.scene_id)
         && draft.scene_id == guard.target.scene_id && session.revision == guard.target.revision
-        && resolve_source_target(&guard.target, draft, false).is_ok_and(|current| current.same_confirmed_address(source))
+        && resolve_source_target(&guard.target, draft, false).is_ok_and(|current| current.same_confirmed_address(&guard.source))
 }
 
 fn preserve_confirmed_failure(editor: &mut SceneEditorState, reason: &str) {
@@ -193,12 +157,10 @@ fn preserve_confirmed_failure(editor: &mut SceneEditorState, reason: &str) {
 
 /// 已确认手势即使在入队前被拒绝，也必须取消原关闭意图并保留工程级失败。
 fn reject_receipt(guard: ReceiptGuard, reason: &str, receipts: &mut MessageWriter<SourceGlbReceipt>,
-    editing: &mut Editing, editor: &mut SceneEditorState) -> bool {
+    editing: &mut Editing, editor: &mut SceneEditorState) {
     receipts.write(SourceGlbReceipt { id: guard.id, result: Err(reason.into()) });
-    if guard.confirmed_source.is_none() { return false; }
     editing.1 = Some(reason.into());
     preserve_confirmed_failure(editor, reason);
-    true
 }
 
 fn target(
@@ -291,7 +253,7 @@ fn placement_world(
 #[cfg(test)]
 mod receipt_tests {
     use super::*;
-    use crate::ui::gltf_browser::{EditorGltfBrowserState, EditorGltfMeshSelection};
+    use crate::ui::gltf_browser::EditorGltfMeshSelection;
 
     fn mesh_request(target: SceneObjectTarget, receipt: u64) -> SourceGlbRequest {
         let before = SourceGlbEdits::default();
@@ -303,52 +265,29 @@ mod receipt_tests {
     }
 
     #[test]
-    fn direct_main_mesh_receipt_requires_the_same_placement_selection() {
-        let target = SceneObjectTarget {
-            scene_id: SceneId::parse("TEST").unwrap(), revision: 1,
-            key: SceneObjectKey::Placement { index: 0, id: "主网格".into(), mesh: None },
-            name: "主网格".into(), hidden: false, locked: false, copyable: false,
-        };
-        let guard = mesh_request(target, SourceGlbReceipt::next_id()).receipt().unwrap();
-        let mut browser = EditorGltfBrowserState::default();
-        browser.selected_placement_id = Some("主网格".into());
-        assert!(remains_selected(&guard, Some(&browser)));
-        browser.selected_placement_id = Some("其他".into());
-        assert!(!remains_selected(&guard, Some(&browser)));
-        browser.selected_placement_id = None;
-        assert!(!remains_selected(&guard, Some(&browser)));
-    }
-
-    #[test]
-    fn mesh_receipt_keeps_the_selected_node_while_weights_can_select_another_joint() {
-        let mesh = EditorGltfMeshSelection {
-            placement_id: "模型".into(), node_path: vec!["网格".into()], mesh_name: "网格".into(),
-            mesh_index: Some(0), node_index: Some(1), valid: true,
-            orphaned_water_binding: false, empty_source_folder: false,
-        };
-        let target = SceneObjectTarget {
-            scene_id: SceneId::parse("TEST").unwrap(), revision: 1,
-            key: SceneObjectKey::Placement { index: 0, id: "模型".into(), mesh: Some(mesh.clone()) },
-            name: "网格".into(), hidden: false, locked: false, copyable: false,
-        };
-        let mesh_id = SourceGlbReceipt::next_id();
-        let weight_id = SourceGlbReceipt::next_id();
-        assert_ne!(mesh_id, weight_id);
-        let mesh_guard = mesh_request(target.clone(), mesh_id).receipt().unwrap();
-        let weight_guard = SourceGlbRequest::ReplaceWeights { target,
-            source: SourceGlbTarget { path: "test.glb".into(), node: None, world: Mat4::IDENTITY },
-            expected_hash: "v1".into(), bytes: Arc::new(Vec::new()), receipt: weight_id }.receipt().unwrap();
-        assert!(weight_guard.confirmed_source.is_some(), "已确认权重应复用源事务的完成资格");
-        let mut browser = EditorGltfBrowserState::default();
-        browser.selected_placement_id = Some("模型".into());
-        browser.selection = Some(mesh.clone());
-        assert!(remains_selected(&mesh_guard, Some(&browser)));
-        assert!(remains_selected(&weight_guard, Some(&browser)));
-        browser.selection.as_mut().unwrap().node_index = Some(2);
-        assert!(!remains_selected(&mesh_guard, Some(&browser)));
-        assert!(remains_selected(&weight_guard, Some(&browser)));
-        browser.selected_placement_id = Some("其他模型".into());
-        assert!(!remains_selected(&weight_guard, Some(&browser)));
+    fn confirmed_mesh_receipt_requires_the_original_document_node_and_placement() {
+        let mut draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
+        let scene = draft.scene_id.clone();
+        draft.placements.placements.push(serde_json::from_value(serde_json::json!({
+            "id": "actor", "asset_path": "fixture.glb", "translation": [0., 0., 0.],
+            "yaw_degrees": 0., "scale": [1., 1., 1.]
+        })).unwrap());
+        let mesh = EditorGltfMeshSelection { placement_id: "actor".into(), node_path: vec!["FixtureMesh".into()],
+            mesh_name: "FixtureMesh".into(), mesh_index: Some(0), node_index: Some(65), valid: true,
+            orphaned_water_binding: false, empty_source_folder: false };
+        let object = SceneObjectTarget { scene_id: scene.clone(), revision: 7,
+            key: SceneObjectKey::Placement { index: 0, id: "actor".into(), mesh: Some(mesh) },
+            name: "FixtureMesh".into(), hidden: false, locked: false, copyable: false };
+        let editor = SceneEditorState { open: true, selected_scene_id: Some(scene), ..default() };
+        let source = resolve_source_target(&object, &draft, false).unwrap();
+        let session = EditorAuthoringSession { draft: Some(draft), revision: 7, ..default() };
+        let mut guard = ReceiptGuard { id: SourceGlbReceipt::next_id(), target: object, source };
+        assert!(receipt_target_current(&guard, &editor, &session));
+        guard.source.node.as_mut().unwrap().index += 1;
+        assert!(!receipt_target_current(&guard, &editor, &session));
+        guard.source.node.as_mut().unwrap().index -= 1;
+        guard.source.world = Mat4::from_translation(Vec3::X) * guard.source.world;
+        assert!(!receipt_target_current(&guard, &editor, &session));
     }
 
     #[test]
@@ -373,7 +312,7 @@ mod receipt_tests {
             Err("另一笔源事务失败".to_owned())
         });
         app.insert_resource(Editing(Some(Pending { scene, revision: 0, before: SourceGlbEdits::default(), paths: default(), coupled: None,
-            task, receipt: None, weight_origin: None }), None));
+            task, receipt: None }), None));
         app.world_mut().resource_mut::<EditorAuthoringSession>().source_glb_busy = true;
         {
             let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
@@ -409,7 +348,6 @@ fn advance(
     mut editing: ResMut<Editing>,
     menu: Option<Res<SceneContextMenuState>>,
     viewport: Option<Res<SceneEditorViewportState>>,
-    browser: Option<Res<crate::ui::gltf_browser::EditorGltfBrowserState>>,
     mut requests: MessageReader<SourceGlbRequest>,
     mut receipts: MessageWriter<SourceGlbReceipt>,
     mut retirement: ResMut<crate::authoring::AuthoringRetirement>,
@@ -419,7 +357,8 @@ fn advance(
     let mut rejected_confirmed = false;
     for next in requests.read().cloned() {
         if let Some(guard) = request.replace(next).as_ref().and_then(SourceGlbRequest::receipt) {
-            rejected_confirmed |= reject_receipt(guard, "已有更新的源 GLB 请求", &mut receipts, &mut editing, &mut editor);
+            reject_receipt(guard, "已有更新的源 GLB 请求", &mut receipts, &mut editing, &mut editor);
+            rejected_confirmed = true;
         }
     }
     if editing.0.is_some() {
@@ -430,7 +369,6 @@ fn advance(
             return;
         };
         let pending = editing.0.take().expect("已就绪的任务仍由该槽持有");
-        let confirmed = pending.receipt.as_ref().is_some_and(|guard| guard.confirmed_source.is_some());
         session.source_glb_busy = false;
         // 文件任务或外部编辑可能在候选准备期间取得路径，不能让旧候选进入作者历史。
         if let Some(reason) = source_write_blocker(writes.as_deref(), &pending.paths) {
@@ -443,8 +381,7 @@ fn advance(
         let current = editor.open
             && !session.saving
             && session.revision == pending.revision
-            && pending.receipt.as_ref().is_none_or(|guard|
-                receipt_target_current(guard, &editor, &session, browser.as_deref()))
+            && pending.receipt.as_ref().is_none_or(|guard| receipt_target_current(guard, &editor, &session))
             && session.draft.as_ref().is_some_and(|draft| {
                 draft.scene_id == pending.scene
                     && draft
@@ -453,16 +390,10 @@ fn advance(
                         .is_ok()
             });
         if !current {
-            if let Some(guard) = pending.receipt {
-                receipts.write(SourceGlbReceipt { id: guard.id, result: Err("场景、选择或源 GLB 草稿已变化".into()) });
-            }
             retirement.push(result);
-            if confirmed {
-                let reason = "场景、源节点或草稿已变化";
-                editing.1 = Some(reason.into());
-                preserve_confirmed_failure(&mut editor, reason);
-            }
-            else { editor.status = "场景或源 GLB 草稿已变化，已取消这次源编辑".into(); }
+            if let Some(guard) = pending.receipt {
+                reject_receipt(guard, "场景、源节点或草稿已变化", &mut receipts, &mut editing, &mut editor);
+            } else { editor.status = "场景或源 GLB 草稿已变化，已取消这次源编辑".into(); }
         } else {
             match result {
                 Ok(Some((after, bytes))) => {
@@ -473,7 +404,6 @@ fn advance(
                         after,
                         bytes,
                         coupled,
-                        weight_origin: pending.weight_origin,
                     };
                     let mut retired = Vec::new();
                     session.push_bounded_history_retiring(command, &mut retired);
@@ -492,13 +422,8 @@ fn advance(
                 }
                 Err(error) => {
                     if let Some(guard) = pending.receipt {
-                        receipts.write(SourceGlbReceipt { id: guard.id, result: Err(error.clone()) });
-                    }
-                    if confirmed {
-                        editing.1 = Some(error.clone());
-                        preserve_confirmed_failure(&mut editor, &error);
-                    }
-                    else { editor.status = error; }
+                        reject_receipt(guard, &error, &mut receipts, &mut editing, &mut editor);
+                    } else { editor.status = error; }
                 }
             }
         }
@@ -508,15 +433,11 @@ fn advance(
         return;
     }
     let receipt = request.as_ref().and_then(SourceGlbRequest::receipt);
-    if let Some(guard) = receipt.as_ref() {
-        let current = if guard.confirmed_source.is_some() {
-            receipt_target_current(guard, &editor, &session, browser.as_deref())
-                && !guard.target.hidden && !guard.target.locked
-        } else { remains_selected(guard, browser.as_deref()) };
-        if !current {
-            reject_receipt(receipt.expect("已核对回执"), "场景或源 GLB 目标已变化", &mut receipts, &mut editing, &mut editor);
-            return;
-        }
+    if let Some(guard) = receipt.as_ref()
+        && (guard.target.hidden || guard.target.locked || !receipt_target_current(guard, &editor, &session))
+    {
+        reject_receipt(receipt.expect("已核对回执"), "场景或源 GLB 目标已变化", &mut receipts, &mut editing, &mut editor);
+        return;
     }
     if request.is_some() && !rejected_confirmed { editing.1 = None; } // 新手势不能抹掉同帧另一笔确认失败。
     let menu_request = menu
@@ -568,10 +489,6 @@ fn advance(
             session.draft.as_ref().ok_or_else(|| "场景尚未打开".to_owned())
                 .and_then(|draft| resolve_source_target(&object, draft, false))
                 .map(|target| (target, SourceGlbOperation::PreparedMesh(edit))),
-        (Some(SourceGlbRequest::ReplaceWeights { target: object, expected_hash, bytes, .. }), _) =>
-            session.draft.as_ref().ok_or_else(|| "场景尚未打开".to_owned())
-                .and_then(|draft| resolve_source_target(&object, draft, false))
-                .map(|target| (target, SourceGlbOperation::ReplaceBytes { expected_hash, bytes })),
         (None, Some(request)) => target(
             &request.target,
             &editor,
@@ -603,9 +520,8 @@ fn advance(
         Ok(source) => source,
         Err(error) => {
             if let Some(guard) = receipt {
-                if reject_receipt(guard, &error, &mut receipts, &mut editing, &mut editor) { return; }
-            }
-            editor.status = error;
+                reject_receipt(guard, &error, &mut receipts, &mut editing, &mut editor);
+            } else { editor.status = error; }
             return;
         }
     };
@@ -614,10 +530,6 @@ fn advance(
     };
     let before = draft.source_glb_edits.clone();
     let original = before.clone();
-    // 只标记调权入口自己的完整文件事务；普通网格或节点修改不能继承顶点选区。
-    let weight_origin = if matches!(&operation, SourceGlbOperation::ReplaceBytes { .. }) {
-        source.node.as_ref().map(|node| (source.path.clone(), node.scene, node.index))
-    } else { None };
     let root = feathrise_editor_core::workspace_asset_root();
     let paths = [Some(root.join(&source.path)), match &operation {
         SourceGlbOperation::Move(destination) => Some(root.join(&destination.path)),
@@ -644,7 +556,6 @@ fn advance(
         paths,
         coupled,
         receipt,
-        weight_origin,
     });
     session.source_glb_busy = true;
     editor.status = "正在准备源 GLB 修改".into();

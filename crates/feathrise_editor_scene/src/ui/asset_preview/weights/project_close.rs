@@ -26,7 +26,7 @@ pub(crate) fn blender_draft(world: &World, path: &Path) -> Result<Option<Blender
     use super::resources::Key;
     let Some(state) = world.get_resource::<WeightEditor>() else { return Ok(None); };
     let path = path_key(path);
-    let matches = |key: &Key| key.scene.is_none() && path_key(&key.root.join(&key.path)) == path;
+    let matches = |key: &Key| path_key(&key.root.join(&key.path)) == path;
     let session = state.session.as_ref().filter(|session| matches(&session.key));
     if state.work.as_ref().is_some_and(|work| matches(&work.key)) || session.is_some() && state.busy() {
         return Err("当前 GLB 的权重操作尚未完成，请等待该笔权重进入模型文档".into());
@@ -47,7 +47,7 @@ pub(crate) fn commit_for_blender(world: &mut World, draft: &BlenderDraft) -> Res
     }
     let mut params = SystemState::<(super::systems::Target, ResMut<WeightEditor>, ResMut<AnimationEditorState>)>::new(world);
     let (target, mut weights, mut animation) = params.get_mut(world)
-        .map_err(|_| "权重工作台未就绪，请打开目标 GLB 后再保存")?;
+        .map_err(|_| "权重工具未就绪，请打开目标 GLB 后再保存")?;
     let version = animation.sessions.get(&draft.source).map(AnimationDocumentVersion::capture)
         .ok_or("请先打开目标 GLB 的权重工具，等待模型显示后再保存")?;
     super::systems::commit_weights(&mut weights, &target, &mut animation);
@@ -59,7 +59,7 @@ pub(crate) fn commit_for_blender(world: &mut World, draft: &BlenderDraft) -> Res
 
 pub(crate) fn poll_blender_commit(world: &World, draft: &BlenderDraft) -> Result<bool, String> {
     let state = world.get_resource::<WeightEditor>().ok_or("原权重会话已经关闭")?;
-    let matches = |key: &super::resources::Key| key.scene.is_none() && key.root.join(&key.path) == draft.source;
+    let matches = |key: &super::resources::Key| key.root.join(&key.path) == draft.source;
     let session = state.session.as_ref().filter(|session| matches(&session.key));
     if session.is_some_and(|session| session.dirty() && state.commit_failed) { return Err(state.notice.clone()); }
     if state.work.as_ref().is_some_and(|work| matches(&work.key)) || session.is_some() && state.busy() {
@@ -75,7 +75,7 @@ pub(crate) fn poll_blender_commit(world: &World, draft: &BlenderDraft) -> Result
 pub(crate) fn discard_for_blender(world: &mut World, path: &Path) {
     let path = path_key(path);
     if !world.get_resource::<WeightEditor>().and_then(|state| state.session.as_ref()).is_some_and(|session|
-        session.key.scene.is_none() && path_key(&session.key.root.join(&session.key.path)) == path) { return; }
+        path_key(&session.key.root.join(&session.key.path)) == path) { return; }
     world.resource_scope(|world, mut state: Mut<WeightEditor>| {
         let mut retirement = world.get_resource_mut::<crate::authoring::AuthoringRetirement>();
         super::systems::discard_session(&mut state, retirement.as_deref_mut());

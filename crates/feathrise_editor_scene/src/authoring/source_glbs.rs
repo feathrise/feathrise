@@ -71,17 +71,14 @@ pub(crate) struct SourceGlbVersion {
 }
 
 impl SourceGlbVersion {
-    /// 撤销到磁盘基线时沿用该草稿冻结的原文件和外链版本，而不是会话打开时的版本。
-    pub(crate) fn original_content_hash(&self) -> String {
-        source_content_hash(&self.original_hash, &self.external)
-    }
-
     /// 只在后台打开已提交草稿；磁盘和外链身份由实际保存回执及最终重读另行核对。
+    #[cfg(all(test, feathrise_model_rest_probe))]
     pub(crate) fn open_staged_structure(&self) -> Result<GlbStructure, String> {
         self.external.open_structure(&self.bytes)
     }
 
     /// 保存可认领同一节点的写时复制网格，不能按路径或网格编号猜测其他实例。
+    #[cfg(test)]
     pub(crate) fn confirms_saved_mesh(&self, before: &SourceGlbTarget, after: &SourceGlbTarget) -> bool {
         let (Some(old), Some(new)) = (&before.node, &after.node) else { return false };
         let (Some(old_mesh), Some(new_mesh)) = (old.mesh, new.mesh) else { return false };
@@ -102,11 +99,6 @@ impl SourceGlbVersion {
 
     pub(crate) fn geometry_waits_for_save(&self, index: usize) -> bool {
         self.original_node_poses.get(&index) == Some(&None)
-    }
-
-    /// 旧画布仍可能使用节点的保存前姿态，不能据此认领整份草稿投影。
-    pub(crate) fn has_pending_node_poses(&self) -> bool {
-        !self.original_node_poses.is_empty()
     }
 }
 
@@ -464,6 +456,7 @@ impl SourceGlbTarget {
     }
 
     /// 统一来源路径、场景节点和写时复制后的网格身份；调用方仍须验证实际显示实例。
+    #[cfg(test)]
     pub(crate) fn resolved_mesh(&self, document: &GlbStructure, edits: &SourceGlbEdits) -> Result<(usize, usize), String> {
         let target = self.for_version(document, edits)?;
         let node = target.node(document)?;
@@ -707,6 +700,8 @@ pub(crate) enum SourceGlbOperation {
     },
     /// 已显示的同一几何候选只重新核对基线，不重复编码另一份作者版本。
     PreparedMesh(PreparedSceneMeshEdit),
+    // 整体替换仅供源 GLB 保存与回滚回归，调权通过模型文档历史提交。
+    #[cfg(test)]
     ReplaceBytes { expected_hash: String, bytes: Arc<Vec<u8>> },
     NodeEdit {
         expected_hash: String,
@@ -766,10 +761,13 @@ async fn edit_async_inner(
         SourceGlbOperation::Move(target) if target.path != source.path => Some(target.path.clone()),
         _ => None,
     };
-    let needs_baseline = destination.is_some() || matches!(&operation,
+    let needs_baseline = destination.is_some() || match &operation {
         SourceGlbOperation::AddPrimitive { .. } | SourceGlbOperation::ApplyTransform { .. }
-        | SourceGlbOperation::MeshPositions { .. } | SourceGlbOperation::MeshTopology { .. }
-        | SourceGlbOperation::ReplaceBytes { .. });
+        | SourceGlbOperation::MeshPositions { .. } | SourceGlbOperation::MeshTopology { .. } => true,
+        #[cfg(test)]
+        SourceGlbOperation::ReplaceBytes { .. } => true,
+        _ => false,
+    };
     let baseline = if needs_baseline { load_mesh_baseline(root, &source.path, before).await? } else { None };
     let (target, target_baseline) = if let Some(path) = &destination {
         (Some(load_for_edit(root, before, path).await?), load_mesh_baseline(root, path, before).await?)
@@ -969,6 +967,7 @@ fn edit_frozen(
             check_edit_cancel(cancel)?;
             geometry_node = Some(node);
         }
+        #[cfg(test)]
         SourceGlbOperation::ReplaceBytes { expected_hash, bytes } => {
             // 修权等来源先从同一完整草稿编码，再以原节点及内容版本确认，不能覆盖其他编辑。
             if expected_hash != content_hash {

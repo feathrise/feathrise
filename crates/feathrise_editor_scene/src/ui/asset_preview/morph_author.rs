@@ -38,6 +38,11 @@ pub(crate) struct Tool {
 }
 
 impl Tool {
+    #[cfg(feature = "validation")]
+    pub(crate) fn editing_source(&self) -> Option<&MorphSource> {
+        self.edit.as_ref().and(self.source.as_ref())
+    }
+
     pub(crate) fn world_offset(&self, state: &MeshEditState) -> Option<Vec3> {
         let offset = self.edit.as_ref()?.offset;
         if offset == Vec3::ZERO || !self.source.as_ref()?.has_selection(state) { return None; }
@@ -55,7 +60,7 @@ impl Tool {
 }
 
 #[derive(Component, Clone, Copy)]
-pub(super) enum Action {
+pub(crate) enum Action {
     Start,
     Apply,
     Cancel,
@@ -190,11 +195,16 @@ pub(super) fn input(
     fields: Query<(Entity, &Axis)>,
     mut commits: MessageReader<NumericInputCommitted>,
     mut values: MessageWriter<NumericInputSetValue>,
+    reveal: Option<Res<crate::ui::gltf_browser::TreeReveal>>,
 ) {
+    use crate::ui::gltf_browser::SourceTool;
+    let mut requested = None;
     let source = {
         // 树可能读取同一动画草稿。固化选中图元后，才借用会话写入修改。
         let tree = context.p0();
         if tree.menu_active(&editor) && !editor.scene_transition_in_progress {
+            requested = reveal.as_ref().and_then(|reveal| reveal.ready_tool.as_ref())
+                .filter(|(file, _)| tree.file_binding_matches(file)).map(|(_, action)| *action);
             tree.morph_source()
         } else {
             None
@@ -218,12 +228,13 @@ pub(super) fn input(
         }
     }
 
+    if requested == Some(SourceTool::Mesh) && !mesh_edit.active() && mesh_edit.request.is_none() {
+        mesh_edit.request = Some(MeshEditAction::Toggle);
+    }
     let mut animation = context.p1();
-    for (action, click) in &actions {
-        if !click.is_clicked() {
-            continue;
-        }
-        match *action {
+    let start = matches!(requested, Some(SourceTool::Morph(_))).then_some(Action::Start);
+    for action in actions.iter().filter_map(|(action, click)| click.is_clicked().then_some(*action)).chain(start) {
+        match action {
             Action::Start if tool.source.is_some() && !mesh_edit.moving() && mesh_edit.request.is_none() => {
                 let entered_mesh = !mesh_edit.active();
                 if entered_mesh {

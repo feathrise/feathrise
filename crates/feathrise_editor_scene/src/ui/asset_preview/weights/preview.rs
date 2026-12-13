@@ -147,8 +147,8 @@ pub(super) fn draw_diagnostic(world: &World) -> serde_json::Value {
         "session_key": session.map(|session| format!("{:?}", session.key)),
         "preview_key": draw.key.as_ref().map(|key| format!("{key:?}")),
         "roots": draw.roots.map(|root| root.map(|entity| format!("{entity:?}"))),
-        "owner_root": session.map(|session| format!("{:?}", session.root())),
-        "owner_visible": session.and_then(|session| world.get::<InheritedVisibility>(session.root())).map(|value| value.get()),
+        "owner_root": session.map(|session| format!("{:?}", session.owner.root)),
+        "owner_visible": session.and_then(|session| world.get::<InheritedVisibility>(session.owner.root)).map(|value| value.get()),
         "state_revision": state.revision, "applied": draw.applied, "remaining_scan": draw.stack.len(),
         "heat_enabled": session.map(|session| session.heat), "original": session.map(|session| session.original),
         "heat_material": draw.heat_material.as_ref().map(|material| format!("{:?}", material.id())),
@@ -541,7 +541,7 @@ pub(super) fn ready(
     else {
         return;
     };
-    if session.root() == event.entity
+    if session.owner.root == event.entity
         || binding.as_ref().is_some_and(|binding| {
             binding
                 .weight_roots(&session.key.path)
@@ -582,7 +582,7 @@ pub(super) fn update(
         .session
         .as_ref()
         .filter(|session| target.matches(&session.key) && target.projection_ready(session) && !session.stale
-            && !target.source_conflict(animation.as_deref(), session));
+            && !super::systems::source_conflict(animation.as_deref(), session));
     let Some(session) = session else {
         if draw.key.take().is_some() {
             draw.restore(&mut commands, retirement.as_deref_mut());
@@ -605,10 +605,10 @@ pub(super) fn update(
         draw.baseline_key = Some(session.key.clone());
         draw.baseline_revision = state.baseline_revision;
     }
-    let model = Some(session.root());
+    let model = Some(session.owner.root);
     let [first, second] = binding
         .as_ref()
-        .filter(|binding| session.asset_source().is_some_and(|(source, _)| target.pose_projection_ready(source, binding)))
+        .filter(|binding| target.pose_projection_ready(&session.source, binding))
         .map_or([None; 2], |binding| binding.weight_roots(&session.key.path));
     let roots = [model, first, second];
     if draw.hierarchy.is_some_and(|ticket| hierarchy.as_ref().is_none_or(|watch| !watch.weight_current(ticket))) {
@@ -684,7 +684,7 @@ pub(super) fn update(
     }
     // 同源内嵌动作暂停时，热力网格可沿用实际可见容器的 SkinnedMesh 与当前关节。
     // 动作帧画笔按已显示姿态拾取，普通顶点选择仍从静置姿势进入。
-    let embedded_heat = session.asset_source().is_some() && animation.as_ref().is_some_and(|animation|
+    let embedded_heat = animation.as_ref().is_some_and(|animation|
         animation.embedded_motion && !animation.playing);
     // 已松手的姿态笔画仍要核对同一实际 Mesh；仅该笔结束或取消后再按新侧栏撤去热图。
     let finishing_pose = state.stroke.as_ref().is_some_and(|stroke|
@@ -692,8 +692,7 @@ pub(super) fn update(
     let heat = (sidebar.right == EditorRightSidebarTab::Weights || finishing_pose)
         && session.heat
         && !session.original
-        && (embedded_heat || session.asset_source().is_none()
-            || animation.as_ref().is_none_or(|animation| !animation.weight_motion_active()));
+        && (embedded_heat || animation.as_ref().is_none_or(|animation| !animation.weight_motion_active()));
     if heat && draw.heat_material.is_none() {
         let Some(materials) = materials.as_deref_mut() else {
             return;
@@ -860,7 +859,7 @@ mod tests {
         use super::super::resources::HeatMap;
 
         let (mut world, mut session, _, _, _, _) = super::super::posed::tests::large_capture();
-        let root = session.root();
+        let root = session.owner.root;
         world.entity_mut(root).insert(InheritedVisibility::VISIBLE);
         let meshes = Assets::<Mesh>::default();
         let original = meshes.reserve_handle();

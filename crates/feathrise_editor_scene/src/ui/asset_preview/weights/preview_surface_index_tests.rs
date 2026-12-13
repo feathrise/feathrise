@@ -6,7 +6,7 @@ use super::*;
 fn preview_scan_indexes_all_surface_instances_in_order_and_retires_them_on_reparent() {
     let (mut world, mut session) = preview_test_world();
     crate::ui::scene_source_glb::install_hierarchy_watch_for_tests(&mut world);
-    let root = session.root();
+    let root = session.owner.root;
     let key = session.key.clone();
     let gltf = session.gltf.clone();
     let source_count = session.doc.surface_count() + session.doc.rigid_count();

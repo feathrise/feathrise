@@ -19,25 +19,7 @@ const COLLIDER: &str = "feathrise_motion_collider";
 pub(crate) const DEFAULT_SCENE_ANIMATION_NAME: &str = "场景动画";
 pub(crate) const SCENE_ANIMATION_DRAFT_EXTRA: &str = "feathrise_scene_animation_draft";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SceneMotionPlayback {
-    #[default]
-    Once,
-    Loop,
-    PingPong,
-}
-
-impl SceneMotionPlayback {
-    pub(crate) fn time(self, elapsed: f64, duration: f32) -> f64 {
-        let duration = f64::from(duration);
-        match self {
-            Self::Once => elapsed.clamp(0.0, duration),
-            Self::Loop => elapsed.rem_euclid(duration),
-            Self::PingPong => duration - (elapsed.rem_euclid(2.0 * duration) - duration).abs(),
-        }
-    }
-}
+pub use feathrise_editor_core::animation_timeline::PlaybackMode as SceneMotionPlayback;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SceneMotionTiming {

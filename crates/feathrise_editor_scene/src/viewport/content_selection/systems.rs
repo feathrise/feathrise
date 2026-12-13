@@ -4,7 +4,7 @@ use bevy::camera::primitives::Aabb; // RenderWorld-only水面通过后台完成�
 use bevy::ecs::system::SystemParam; // 多组只读层级查询收拢为一个明确系统参数。
 use bevy::prelude::*; // 输入、相机、射线、资源和层级组件。
 use bevy::time::Real; // 重复点击与双击不受F12暂停玩法虚拟时间影响。
-use bevy::ui::RelativeCursorPosition; // 点击必须来自中央离屏视口的真实相对光标。
+use feathrise_editor_animation_model::surface::SurfaceIdentity;
 use feathrise_environment::vegetation::{VegetationMeshBatchNode, VegetationMeshRenderIdentity}; // 逐株Mesh提供强层身份，批次Shader节点必须排除伪原点射线。
 use feathrise_scene_content::SceneId; // 当前草稿场景身份隔离跨场景同名运行时内容。
 use feathrise_scene::{
@@ -20,18 +20,24 @@ use super::placement::{
 }; // Scene0精确网格与直接primitive整项命中共用独立摆放选择域。
 use super::water::{nearest_water_surface_hit, select_water_surface, water_layer_candidates}; // 水体在选择模式加入候选，编辑吸取保留旧入口。
 use crate::authoring::{EditorAuthoringSession, WaterBrushStroke, WaterNetworkEditState, layer_categories}; // 当前草稿与水域跨帧事务门。
-use crate::components::{SceneEditorCamera, SceneEditorViewport}; // 唯一离屏相机和中央UI命中区域。
+use crate::components::SceneEditorCamera;
 use crate::resources::{EditorViewportSelectionState, SceneEditorState, SceneEditorViewportState}; // 当前工具、相机规格和整层选择会话身份。
 use crate::types::{EditorTool, VegetationPreviewMode}; // 查看/植被输入门与真实覆盖模式。
 use crate::ui::actions::activate_vegetation_layer; // 选择Mesh层继续复用正式profile预加载路径。
 use crate::ui::courtyard::{CourtyardUiState, CourtyardViewportMode}; // 院落框选与落印武装时普通拾取必须让出左键。
-use crate::ui::gltf_browser::EditorGltfBrowserState; // 视口命中发布右栏完整实例或Scene0网格选择。
+use crate::ui::{
+    asset_preview::{DisplayedModel, gltf_tree::{TreeInput, ViewportRows}},
+    gltf_browser::{EditorGltfBrowserState, TreeReveal},
+};
 use crate::ui::placement_transform::PlacementTransformInputState; // 已武装移动落点时选择系统必须让出同一次左键。
 use crate::ui::reject_water_feature_switch; // Ctrl吸取不得穿过静水笔划或控制点拖动事务。
 use crate::ui::scene_layers::LayerCategoryVisibility;
 use crate::ui::sidebars::SceneEditorSidebarState; // 点选只揭示所选对象属性，保留顶部工具选择。
 use crate::ui::vegetation_layers::VEGETATION_LAYER_ROW_COUNT; // 视口直选后同步固定六行池页码。
-use crate::viewport::{SelectedPlacementViewportState, SelectedWaterViewportState}; // 摆放与水域精确高亮沿用既有状态机。
+use crate::viewport::{
+    SelectedPlacementViewportState, SelectedWaterViewportState,
+    components::ViewportHost, context::ViewportPointer,
+};
 
 const TERRAIN_OCCLUSION_EPSILON_METERS: f32 = 0.02; // 只容忍同一表面的浮点误差，不能选到地形背后的对象。
 
@@ -50,7 +56,10 @@ pub(crate) struct ViewportContentSelectionQueries<'w, 's> {
     lod: crate::authoring::mesh_lod::MeshLodInputGate<'w>,
     multi_selection: Option<Res<'w, crate::viewport::multi_select::PlacementSelectionSet>>,
     courtyard: Res<'w, CourtyardUiState>, // 院落视口武装时原有 Inspect 拾取必须让出左键。
-    viewport_cursors: Query<'w, 's, &'static RelativeCursorPosition, With<SceneEditorViewport>>, // 中央视口光标与物理像素换算。
+    pointer: ViewportPointer<'w, 's>,
+    model_tree: ParamSet<'w, 's, (Option<DisplayedModel<'w>>, TreeInput<'w>)>,
+    identities: SurfaceIdentity<'w, 's>,
+    reveal: Option<ResMut<'w, TreeReveal>>,
     cameras: Query<'w, 's, (&'static Camera, &'static Transform), With<SceneEditorCamera>>, // 相机Transform已由前序Cursor系统写入。
     parents: Query<'w, 's, &'static ChildOf>, // 候选过滤先有界向上寻找活动摆放根。
     named_nodes: Query<'w, 's, (&'static Name, &'static ChildOf, Option<&'static feathrise_editor_animation_model::types::EmbeddedNodeIndex>)>, // 恢复显式路径与源 GLB 节点。
@@ -125,28 +134,6 @@ impl ViewportContentSelectionQueries<'_, '_> {
             _ => None,
         }
     }
-}
-
-/// 从已经应用本帧姿态的离屏相机建立世界射线和物理像素点击位置。
-fn viewport_ray(
-    viewport: &SceneEditorViewportState, // 当前RTT物理尺寸和唯一相机实体。
-    queries: &ViewportContentSelectionQueries,
-) -> Option<(Ray3d, Vec2)> {
-    let cursor = queries
-        .viewport_cursors
-        .single()
-        .ok()
-        .filter(|cursor| cursor.cursor_over())?; // UI外左键绝不穿透成世界选择。
-    let normalized = cursor.normalized?; // 布局尚未发布有效相对坐标时等待下一次真实点击。
-    let click_position = Vec2::new(
-        (normalized.x + 0.5) * viewport.render_size.x as f32,
-        (normalized.y + 0.5) * viewport.render_size.y as f32,
-    ); // 与相机RTT像素范围使用同一归一化换算。
-    let (camera, transform) = queries.cameras.get(viewport.camera).ok()?; // 相机换代时失败关闭本次点击。
-    let ray = camera
-        .viewport_to_world(&GlobalTransform::from(*transform), click_position)
-        .ok()?; // 当前Update尚未传播GlobalTransform，因此与相机光标系统一样直接从Transform构造。
-    Some((ray, click_position)) // 射线与循环位置必须来自同一光标快照。
 }
 
 /// 选择一个刷制植被正式输出，并让整层密度覆盖与作者图层面板同步。
@@ -234,7 +221,7 @@ fn select_vegetation_layer(
 /// “查看”工具左键选择可见显式对象、水域对象或植被整层；对应作者工具用Ctrl+左键只吸取。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn select_editor_viewport_content(
-    mouse: Res<ButtonInput<MouseButton>>, // 只在左键按下边沿执行有界Mesh射线和少量正式层采样。
+    mouse: Res<ButtonInput<MouseButton>>, // 对象使用完整点击，专用作者工具仍在左键按下时吸取。
     keyboard: Res<ButtonInput<KeyCode>>,  // Ctrl区分吸取与绘制，Alt循环重叠植被层。
     real_time: Res<Time<Real>>,           // F12暂停时仍推进点击节奏。
     asset_server: Res<AssetServer>,       // Scene0 Mesh句柄恢复当前glTF子资产标签。
@@ -261,14 +248,12 @@ pub(crate) fn select_editor_viewport_content(
                     | EditorTool::RiverSpline
                     | EditorTool::Waterfall
             )); // 其他作者工具继续独占自己的左键语义。
+    if !mouse.just_pressed(MouseButton::Left) && !mouse.just_released(MouseButton::Left) { return; }
+    let Some(host) = queries.pointer.document_host() else { return; };
     let deferred = queries.modes.mode == crate::viewport::modes::ViewportMode::Select
-        && crate::viewport::multi_select::box_filter(queries.modes.filter)
+        && crate::viewport::multi_select::box_filter(host, queries.modes.filter)
         && queries.multi_selection.is_some();
-    let clicked = if deferred { queries.multi_selection.as_ref().is_some_and(|selection| selection.click_ready) }
-        else { mouse.just_pressed(MouseButton::Left) };
-    let additive = if deferred { queries.multi_selection.as_ref().is_some_and(|selection| selection.click_additive) }
-        else { keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) };
-    if !clicked
+    if (!deferred && !mouse.just_pressed(MouseButton::Left))
         || !selection_tool
         || queries.mesh_edit.as_ref().is_some_and(|state| state.active()) // 点边面选择不能被普通对象拾取替换或清空。
         || queries.modes.mode.transforms_placement() // 变换模式锁住既有目标，手柄之外的点击不拾取任何对象。
@@ -285,47 +270,68 @@ pub(crate) fn select_editor_viewport_content(
     {
         return; // 稳定帧、模态/保存或资产移动落点均不扫描任何Mesh或密度。
     }
-    let Some(viewport) = viewport else {
-        return; // 初始化首帧没有有效RTT相机。
+    let displayed = queries.model_tree.p0();
+    let source = match host {
+        ViewportHost::Scene => None,
+        ViewportHost::Asset => {
+            if !deferred { return; } // 文件不接管场景中的地表、植被、绘制等专用输入。
+            let Some(source) = displayed.as_ref().and_then(DisplayedModel::source) else { return; };
+            Some(source)
+        }
     };
-    let Some((ray, click_position)) = viewport_ray(&viewport, &queries) else {
-        return; // UI外或相机未就绪点击不改变现有选择。
-    };
-    let Some(draft) = session.draft.as_ref() else {
-        return; // 没有作者草稿时不能把玩法世界实体映射到场景数据。
-    };
-    let scene_id = draft.scene_id.clone(); // 射线过滤闭包与后续选择共享同一稳定场景身份。
+    let additive = if deferred {
+        let Some(additive) = queries.multi_selection.as_ref().and_then(|s| s.click_additive(host, source))
+            else { return; };
+        additive
+    } else { keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) };
+    let Some((ray, cursor)) = queries.pointer.ray(host) else { return; };
+    let draft = session.draft.as_ref().filter(|_| host == ViewportHost::Scene);
+    if source.is_none() && draft.is_none() { return; }
+    let model_hit = |entity| displayed.as_ref()?.hit_row(entity, &queries.identities);
     let filter = queries.modes.selection_filter(&editor); // 只在允许选择时沿用用户的类别筛选。
-    let water_visible = layer_categories::preview_visible(draft, queries.layer_categories.as_deref(), false);
-    let vegetation_visible = layer_categories::preview_visible(draft, queries.layer_categories.as_deref(), true);
-    let subscenes_hidden = queries.layer_categories.as_deref().is_some_and(|eyes| eyes.subscenes_hidden(&scene_id));
+    let vegetation_visible = draft.is_some_and(|draft|
+        layer_categories::preview_visible(draft, queries.layer_categories.as_deref(), true));
+    let subscenes_hidden = draft.is_some_and(|draft|
+        queries.layer_categories.as_deref().is_some_and(|eyes| eyes.subscenes_hidden(&draft.scene_id)));
+    // 点击只做一次几何射线；各文档提供可见候选身份，不能被另一画布或旧模型遮挡。
     let mesh_hits = {
         let filter = |entity| {
+            let Some(draft) = draft else { return model_hit(entity).is_some(); };
+            let scene_id = &draft.scene_id;
             (!subscenes_hidden && editor.tool == EditorTool::Inspect && !queries.clipmap_meshes.contains(entity)
                 && !queries.gpu_meshes.contains(entity)
                 && queries.owners.get(entity).ok().and_then(|owner| queries.subscene_roots.get(owner.0).ok())
-                    .is_some_and(|instance| !instance.path.instances.is_empty() && instance.path.root_scene_id == scene_id
+                    .is_some_and(|instance| !instance.path.instances.is_empty() && &instance.path.root_scene_id == scene_id
                         && queries.subscene_active.contains(instance.batch)))
                 || (vegetation_visible && queries.owners.get(entity).is_err() && queries.vegetation_meshes.get(entity).is_ok())
                 || is_placement_mesh_candidate(
                     entity,
-                    &scene_id,
+                    scene_id,
                     &queries.parents,
                     &queries.placement_roots,
                     &queries.gltf_primitives,
                     &queries.direct_placement_primitives,
                 ) // Scene0与直接primitive都只允许当前场景活动根的真实可视Mesh进入求交。
         };
-        let early_exit = |_| editor.tool != EditorTool::Inspect; // 编辑吸取仍停在最近表面，选择模式收集全部重叠实例。
+        let early_exit = |_| source.is_some() || editor.tool != EditorTool::Inspect; // 场景选择收集重叠候选。
         let settings = MeshRayCastSettings::default()
             .with_filter(&filter)
             .with_early_exit_test(&early_exit); // 复用Bevy可见性过滤和真实三角形射线。
-        ray_cast
-            .cast_ray(ray, &settings)
-            .iter()
+        let hits = ray_cast.cast_ray(ray, &settings);
+        if let Some(source) = source {
+            let hit = hits.first().and_then(|(entity, _)| model_hit(*entity));
+            queries.model_tree.p1().select_viewport(source.revision, ViewportRows::Click { hit, additive },
+                &mut editor, &mut sidebars, queries.reveal.as_deref_mut());
+            return;
+        }
+        hits.iter()
             .map(|(entity, hit)| (*entity, hit.point, hit.distance)) // 立即复制小型命中值，释放RayCast内部借用。
             .collect::<Vec<_>>() // 选择模式保留每一个真实命中，不只保留最近实例。
     };
+    let (Some(viewport), Some(draft)) = (viewport, draft) else { return; };
+    let click_position = (cursor + Vec2::splat(0.5)) * viewport.render_size.as_vec2();
+    let scene_id = draft.scene_id.clone();
+    let water_visible = layer_categories::preview_visible(draft, queries.layer_categories.as_deref(), false);
     let water_hit = water_visible.then(|| nearest_water_surface_hit(
         ray, &scene_id, &queries.water_surfaces, queries.clipmap_ground.snapshot.as_ref(),
         |entity, surface| {

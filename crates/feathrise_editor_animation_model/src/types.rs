@@ -167,7 +167,7 @@ pub struct AnimationView {
     pub clip_index: usize,
     pub clip_source_index: usize,
     pub clip_count: usize,
-    pub looping: bool,
+    pub playback: feathrise_editor_core::animation_timeline::PlaybackMode,
     pub duration: f32,
     pub position: f32,
     pub fps: u32,
@@ -242,6 +242,8 @@ pub struct ModelBank {
     pub model_nodes: BTreeMap<usize, Entity>,
     /// 场景中用源节点和图元定位当前姿态表面，播放换帧不必重新遍历整棵模型树。
     pub primitives: BTreeMap<(usize, usize), Entity>,
+    /// 隐藏容器上次覆盖的节点。切片段和取消未完成的候选时，按原预算归还各图元的材质。
+    pub animated_nodes: std::collections::BTreeSet<usize>,
     pub mesh_count: usize,
 }
 
@@ -298,9 +300,10 @@ pub enum Command {
         time: f32,
         draft: PoseDraft,
     },
-    CapturePose {
+    InsertKeys {
         clip: usize,
         time: f32,
-        node: usize,
+        tracks: Vec<usize>,
+        whole_pose: bool,
     },
 }

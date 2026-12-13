@@ -8,6 +8,43 @@ pub const DEFAULT_DOCK_HEIGHT: f32 = 280.0;
 pub const SPLITTER_HEIGHT: f32 = 6.0;
 const MIN_DOCK_HEIGHT: f32 = 96.0;
 
+/// 场景把播放方式写入片段，模型仅在预览时使用。两者使用同一时钟、模式顺序和时间映射。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackMode {
+    #[default]
+    Once,
+    Loop,
+    PingPong,
+}
+
+impl PlaybackMode {
+    pub fn next(self) -> Self {
+        match self { Self::Once => Self::Loop, Self::Loop => Self::PingPong, Self::PingPong => Self::Once }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self { Self::Once => "单次", Self::Loop => "循环", Self::PingPong => "往返" }
+    }
+
+    pub fn time(self, elapsed: f64, duration: f32) -> f64 {
+        if duration <= 0.0 { return 0.0; }
+        let duration = f64::from(duration);
+        match self {
+            Self::Once => elapsed.clamp(0.0, duration),
+            Self::Loop => elapsed.rem_euclid(duration),
+            Self::PingPong => duration - (elapsed.rem_euclid(2.0 * duration) - duration).abs(),
+        }
+    }
+
+    /// 往返经过片尾后仍需保留回程相位，不能只用屏幕上的帧号继续累加。
+    pub fn advance(self, elapsed: &mut f64, delta: f64, duration: f32) -> (f64, bool) {
+        *elapsed += delta;
+        let position = self.time(*elapsed, duration);
+        (position, duration <= 0.0 || self == Self::Once && position >= f64::from(duration))
+    }
+}
+
 /// 时间闭区间描述选区，框选只需记录每条命中轨道的范围，选区规模与范围内的键数无关。
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct KeySelection(pub Vec<(usize, f32, f32)>);
@@ -39,6 +76,45 @@ impl KeySelection {
         } else {
             self.0.push((channel, time, time));
         }
+    }
+}
+
+/// 同一对象的插帧通道。主通道还供属性、插值与曲线使用，不能把它当成全部插帧目标。
+#[derive(Clone, Debug, Default)]
+pub struct KeyingTracks(Vec<usize>);
+
+impl KeyingTracks {
+    pub fn new(row: Option<usize>) -> Self { Self(row.into_iter().collect()) }
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ { self.0.iter().copied() }
+    pub fn contains(&self, row: usize) -> bool { self.0.contains(&row) }
+
+    /// 「插入关键帧」只捕获所选行。「插入姿势」在没有草稿时只采样位置、旋转和缩放。
+    pub fn captures(&self, row: usize, whole_pose: bool, transform: bool) -> bool {
+        if whole_pose { transform } else { self.contains(row) }
+    }
+
+    /// Ctrl 仅切换点到的行。取消主通道后，按通道顺序回退到仍选中的首行。
+    pub fn select(&mut self, primary: &mut Option<usize>, row: usize, additive: bool) {
+        if !additive { self.0.clear(); }
+        match self.0.binary_search(&row) {
+            Ok(index) => {
+                self.0.remove(index);
+                if *primary == Some(row) { *primary = self.0.first().copied(); }
+            }
+            Err(index) => {
+                self.0.insert(index, row);
+                *primary = Some(row);
+            }
+        }
+    }
+
+    /// 跳键只改变集合内的主通道。点到其他通道的菱形或更换对象时，重新确定插帧范围。
+    pub fn focus(&mut self, primary: &mut Option<usize>, row: Option<usize>) {
+        if !row.is_some_and(|row| self.contains(row)) {
+            self.0.clear();
+            self.0.extend(row);
+        }
+        *primary = row;
     }
 }
 
@@ -161,6 +237,22 @@ impl ChannelTree {
             end
         }).collect();
         tree
+    }
+
+    /// 上下切换沿通道栏的行序循环，跳过仅用于开合的骨架标题。折叠的骨骼仍能被定位。
+    pub fn adjacent(&self, current: Option<usize>, next: bool) -> Option<usize> {
+        let skip = usize::from(self.section_end > 1 && self.groups[0].channels.is_empty());
+        let len = self.groups.len() - skip;
+        if len == 0 { return None; }
+        let offset = current.and_then(|node| self.by_node.get(&node)?.checked_sub(skip));
+        let at = match offset {
+            None if next => 0,
+            None => len - 1,
+            Some(_) if len == 1 => return None,
+            Some(at) if next => (at + 1) % len,
+            Some(at) => (at + len - 1) % len,
+        };
+        Some(self.groups[at + skip].node)
     }
 
     pub fn is_parent(&self, node: usize) -> bool {
@@ -340,6 +432,49 @@ impl DockLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_selection_and_key_focus_share_the_same_tracks() {
+        let (mut tracks, mut primary) = (KeyingTracks::default(), None);
+        tracks.select(&mut primary, 4, false);
+        tracks.select(&mut primary, 1, true);
+        tracks.select(&mut primary, 3, true);
+        assert_eq!(tracks.0, [1, 3, 4]);
+        assert_eq!(primary, Some(3));
+        tracks.select(&mut primary, 3, true);
+        assert_eq!(primary, Some(1));
+        tracks.focus(&mut primary, Some(4));
+        assert_eq!((primary, tracks.0.as_slice()), (Some(4), &[1, 4][..]));
+        tracks.select(&mut primary, 1, true);
+        assert_eq!(primary, Some(4));
+        tracks.select(&mut primary, 4, true);
+        assert_eq!(primary, None);
+        tracks.focus(&mut primary, Some(2));
+        tracks.focus(&mut primary, Some(5));
+        assert_eq!(tracks.0, [5]);
+    }
+
+    #[test]
+    fn timeline_cycles_through_ping_pong_and_tracks_the_return_trip() {
+        let mode = PlaybackMode::Once.next().next();
+        assert_eq!(mode, PlaybackMode::PingPong);
+        let mut elapsed = 0.0;
+        assert_eq!(mode.advance(&mut elapsed, 2.5, 2.0), (1.5, false));
+        assert_eq!(mode.advance(&mut elapsed, 0.5, 2.0), (1.0, false));
+        assert_eq!(mode.next().advance(&mut elapsed, 0.5, 2.0), (2.0, true));
+        assert_eq!(PlaybackMode::Loop.time(3.5, 2.0), 1.5);
+        assert_eq!(mode.advance(&mut elapsed, 1.0, 0.0), (0.0, true));
+    }
+
+    #[test]
+    fn node_navigation_follows_tree_order_including_unkeyed_members() {
+        let tree = ChannelTree::with_section([(7, 0), (4, 1)], [99, 7, 1]);
+        assert_eq!(tree.adjacent(None, true), Some(7));
+        assert_eq!(tree.adjacent(Some(7), true), Some(1));
+        assert_eq!(tree.adjacent(Some(7), false), Some(4));
+        assert_eq!(tree.adjacent(Some(4), true), Some(7));
+        assert_eq!(ChannelTree::new([(8, 1)]).adjacent(Some(8), true), None);
+    }
 
     #[test]
     fn changing_end_frame_keeps_fit_or_preserves_manual_zoom() {

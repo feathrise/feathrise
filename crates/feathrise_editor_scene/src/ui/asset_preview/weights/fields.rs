@@ -158,8 +158,7 @@ pub(super) fn input(
     mut state: ResMut<WeightEditor>,
     animation: Option<Res<AnimationEditorState>>,
 ) {
-    let moving = state.session.as_ref().is_some_and(|session| session.asset_source().is_some())
-        && animation.as_ref().is_some_and(|animation| animation.weight_motion_active());
+    let moving = animation.as_ref().is_some_and(|animation| animation.weight_motion_active());
     for commit in commits.read() {
         let Ok(field) = fields.get(commit.entity) else {
             continue;
@@ -212,8 +211,7 @@ pub(super) fn sync(
     scrub: Option<Res<ActiveNumericInputScrub>>,
     mut values: MessageWriter<NumericInputSetValue>,
 ) {
-    let moving = state.session.as_ref().is_some_and(|session| session.asset_source().is_some())
-        && animation.as_ref().is_some_and(|animation| animation.weight_motion_active());
+    let moving = animation.as_ref().is_some_and(|animation| animation.weight_motion_active());
     let context = state.session.as_ref().filter(|session| {
         editor.open && matches_context(&target, &sidebar, session)
     });

@@ -57,7 +57,9 @@ fn inspect(author: &AnimationEditorState, cursor: usize, trimmed_duration: Optio
         } else {
             ("中性平移动画-裁剪", trimmed_duration.unwrap(), [0.025, 0.075])
         };
-        let [channel] = clip.channels.as_slice() else { return Err(format!("{name}的通道数量错误")); };
+        // 无键的材质行只提供首次插帧入口，不计入本夹具的实际轨道。
+        let mut keyed = clip.channels.iter().filter(|c| !c.is_material() || !c.keys.is_empty());
+        let Some(channel) = keyed.next().filter(|_| keyed.next().is_none()) else { return Err(format!("{name}的通道数量错误")); };
         if clip.name != name || channel.path != "translation" || channel.keys.len() != 2 {
             return Err(format!("时间编辑意外改动了动作名称、通道或关键帧数：{}", clip.name));
         }

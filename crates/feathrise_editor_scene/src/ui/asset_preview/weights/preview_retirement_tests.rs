@@ -28,8 +28,8 @@ fn preview_test_world() -> (World, Session) {
     AsyncComputeTaskPool::get_or_init(Default::default);
     let (mut world, session, _, _, _, _) = super::super::posed::tests::large_capture();
     let key = session.key.clone();
-    let root = session.root();
-    let source = session.asset_source().unwrap().0.clone();
+    let root = session.owner.root;
+    let source = session.source.clone();
     let gltf = session.gltf.clone();
     let path = key.root.join(&key.path);
     let mut model = AnimationSession::new((*source).clone());
@@ -64,7 +64,7 @@ fn preview_test_world() -> (World, Session) {
 fn preview_restores_large_retired_source_in_batches_before_readopting_the_same_root() {
     let (mut world, session) = preview_test_world();
     let key = session.key.clone();
-    let root = session.root();
+    let root = session.owner.root;
 
     let meshes = Assets::<Mesh>::default();
     let original = meshes.reserve_handle();

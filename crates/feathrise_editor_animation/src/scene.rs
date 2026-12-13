@@ -240,7 +240,8 @@ pub(super) fn setup_numeric_inputs(
         let spec = NumericInputSpec::f32(decimals)
             .with_step_buttons(false)
             .with_live_update(false)
-            .with_replace_on_first_key(matches!(field, AnimationNumericField::Range(_) | AnimationNumericField::MorphWeight))
+            // 时间轴各数值框首键覆盖当前值，避免把新小数接在已有小数之后。
+            .with_replace_on_first_key(true)
             .with_min(NumericValue::F32(minimum))
             .with_max(NumericValue::F32(maximum));
         let options = NumericScrubFieldOptions::new(

@@ -40,6 +40,7 @@ impl CachedGltfMesh {
 
 impl MountedFile {
     /// 草稿目录已在后台索引全部源节点；保存交接只读取该节点的冻结网格编号。
+    #[cfg(test)]
     pub(crate) fn source_node_mesh(&self, node: usize) -> Option<usize> {
         self.index.node_info(node)?.mesh
     }
@@ -297,6 +298,11 @@ impl FileRow {
         if self.collapsed == Some(true) { self.file.index.subtree_end(self.raw).unwrap_or(self.raw + 1) } else { self.raw + 1 }
     }
     pub(crate) fn source_mesh(&self) -> Option<&CachedGltfMesh> { self.file.binding(self.raw) }
+
+    pub(in crate::ui) fn source_primitive(&self) -> Option<usize> {
+        let row = self.file.index.get(self.raw)?;
+        matches!(row.kind, Kind::Primitive { .. }).then_some(row.index)
+    }
 
     /// 骨骼可能根本没有网格。保留文件行身份，不能把它注册为可改写的场景摆放或水面。
     pub(in crate::ui) fn source_joint(&self) -> Option<usize> {

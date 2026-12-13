@@ -5,6 +5,8 @@ mod author;
 mod skin;
 mod skin_pick;
 
+pub(crate) use skin::visible_modeling_positions;
+
 use super::{
     AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace,
     animation::{active_project_clip, project_clip_properties, rig_animation_identity, rig_animation_probe, workflow_validation},
@@ -288,6 +290,7 @@ fn drive(world: &mut World) {
             "navigator":navigation,"preview":preview,
             "mesh":world.get_resource::<crate::authoring::mesh_edit::MeshEditState>().map(|mesh| json!({
                 "active":mesh.active(),"moving":mesh.moving(),"selected":mesh.selected_count(),
+                "motion":mesh.validation_motion_status(),
             })),
             "animation_diagnostic":super::animation::rig_animation_diagnostic(world),
         });

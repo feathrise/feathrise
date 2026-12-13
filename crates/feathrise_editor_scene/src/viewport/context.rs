@@ -128,11 +128,12 @@ impl ViewportPointer<'_, '_> {
                 && node.display != Display::None && cursor.cursor_over())
     }
 
-    pub(crate) fn ray(&self, host: ViewportHost) -> Option<Ray3d> {
+    pub(crate) fn ray(&self, host: ViewportHost) -> Option<(Ray3d, Vec2)> {
         if !self.accepts(host) { return None; }
-        let frame = self.frame(host)?;
+        let frame = self.current_frame(host)?;
         if !frame.hovered { return None; }
-        frame.camera.ray(frame.cursor?)
+        let cursor = frame.cursor?;
+        Some((frame.camera.ray(cursor)?, cursor))
     }
 }
 

@@ -232,6 +232,17 @@ impl Index {
     }
     pub(crate) fn mesh_row(&self, mesh: usize) -> Option<usize> { self.mesh_rows.get(&mesh).copied() }
 
+    /// 多图元网格只接受用户明确选中的图元，不能擅自把形态键加在第一个图元。
+    pub(crate) fn morph_row(&self, node: usize, requested: Option<usize>) -> Option<usize> {
+        let mesh = self.scene_mesh_row(node)?;
+        let row = self.get(mesh)?;
+        let primitive = requested.or_else(|| (row.kind == Kind::Mesh(1)).then_some(0))?;
+        let raw = (mesh + 1).checked_add(primitive)?;
+        let item = self.get(raw)?;
+        (self.parent(raw) == Some(mesh) && item.index == primitive
+            && self.is_triangle_list(row.index, primitive)).then_some(raw)
+    }
+
     pub(crate) fn search_label(&self, raw: usize, locale: feathrise_editor_ui::localization::EditorLocale) -> Option<String> {
         Some(self.get(raw)?.label(locale).0)
     }
@@ -1222,6 +1233,26 @@ mod tests {
             assert_eq!(index.row_icon(row, false), expected);
             assert_eq!(index.row_icon(row, true), expected);
         }
+    }
+
+    #[test]
+    fn source_tool_routes_dynamic_meshes_and_requires_unambiguous_morph_primitives() {
+        let index = decode(br#"{
+            "scenes":[{"nodes":[0,1,2,3]}],
+            "nodes":[{"mesh":0},{"mesh":0,"skin":0},{"mesh":1},{"mesh":2},{}],
+            "skins":[{"joints":[4]}],
+            "meshes":[{"primitives":[{}]},{"primitives":[{"targets":[{"POSITION":1}]}]},
+                {"primitives":[{"mode":1},{}]}]
+        }"#, &AtomicBool::new(false)).unwrap();
+        assert!(!index.needs_source_model(0));
+        assert!(index.needs_source_model(1));
+        assert!(index.needs_source_model(2));
+        let raw = index.morph_row(1, None).unwrap();
+        assert_eq!(index.owner_node(raw), Some(1), "不能把共用网格号当成目标节点号");
+        assert_eq!(index.morph_row(3, None), None);
+        assert_eq!(index.morph_row(3, Some(0)), None);
+        assert_eq!(index.get(index.morph_row(3, Some(1)).unwrap()).unwrap().index, 1);
+        assert_eq!(index.morph_row(3, Some(2)), None);
     }
 
     #[test]

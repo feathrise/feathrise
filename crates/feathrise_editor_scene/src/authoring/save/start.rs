@@ -57,7 +57,6 @@ pub(crate) use placement_water::{
 #[derive(SystemParam)]
 pub(crate) struct SaveRuntimeReadiness<'w, 's> {
     scene_motion: Option<Res<'w, crate::ui::scene_motion::Workbench>>, // 等待已释放的关键帧拖动整笔采用后再冻结保存快照。
-    weights: Option<Res<'w, crate::ui::asset_preview::weights::WeightEditor>>,
     placement_previews: placement_snapshot::PlacementPreviewRoots<'w, 's>,
     vegetation_cross: Option<Res<'w, crate::authoring::vegetation_paint_scope::VegetationPaintState>>,
     vegetation_layers: Option<Res<'w, crate::ui::vegetation_layers::VegetationBlankLayerAllocation>>,
@@ -124,7 +123,6 @@ pub(crate) fn start_draft_save(
 ) {
     readiness.deletion_capture.poll(&session, editor.save_requested, readiness.authoring_retirement.as_deref_mut());
     readiness.placement_capture.poll(&session, editor.save_requested, readiness.authoring_retirement.as_deref_mut());
-    if crate::ui::asset_preview::weights::scene_save_blocked(&mut editor, &session, readiness.weights.as_deref()) { return; }
     if readiness.scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
     if session.preset_delete_pending() || session.model_vegetation_busy || session.source_glb_busy { return; } // 后台整笔采用前不冻结半份内容。
     if readiness.vegetation_layers.as_ref().is_some_and(|state| state.busy()) { return; } // 作者层结构与模型样本共同采用后再响应保存意图。

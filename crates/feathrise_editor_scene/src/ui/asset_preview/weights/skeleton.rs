@@ -9,7 +9,7 @@ use super::{
 use crate::{
     resources::SceneEditorState,
     ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-    viewport::{context::ViewportPointer, placement_move::MoveCamera},
+    viewport::{components::ViewportHost, context::ViewportPointer, placement_move::MoveCamera},
 };
 use bevy::{
     camera::visibility::VisibilitySystems,
@@ -59,7 +59,6 @@ struct BoneFrame {
     camera: MoveCamera,
     camera_origin: Vec3,
     camera_forward: Vec3,
-    world: Mat4,
     document: Arc<dyn WeightDocument>,
     locks: Arc<Vec<bool>>,
     pose: Option<Arc<Pose>>,
@@ -80,7 +79,7 @@ impl BoneFrame {
             && self.hierarchy == other.hierarchy
             && self.root_world == other.root_world
             && self.camera_entity == other.camera_entity && self.camera == other.camera
-            && self.world == other.world && Arc::ptr_eq(&self.document, &other.document)
+            && Arc::ptr_eq(&self.document, &other.document)
             && Arc::ptr_eq(&self.locks, &other.locks) && self.embedded == other.embedded
             && match (&self.pose, &other.pose) {
                 (None, None) => true,
@@ -95,10 +94,9 @@ impl BoneFrame {
 
     fn visual_current(&self, session: &Session, camera: MoveCamera, pose: Option<&Arc<Pose>>) -> bool {
         session.show_skeleton && !session.stale
-            && self.root == session.root() && self.generation == session.generation()
+            && self.root == session.owner.root && self.generation == session.owner.generation
             && self.tab == session.key.tab && self.surface == session.surface
             && self.selected == session.joint && self.camera == camera
-            && self.world == session.world_from_model()
             && Arc::ptr_eq(&self.document, &session.doc)
             && Arc::ptr_eq(&self.locks, session.current_locks())
             && match (&self.pose, pose) {
@@ -169,7 +167,7 @@ impl MappingProof {
             let expected = match &frame.pose {
                 Some(pose) => (frame.root_world * *pose.model_matrices(frame.embedded).ok_or(())?.get(joint.node).ok_or(())?)
                     .transform_point3(Vec3::ZERO),
-                None => frame.world.transform_point3(joint.rest),
+                None => joint.rest,
             };
             if !readback.joints.get(actual).map_err(|_| ())?.translation().abs_diff_eq(expected, 0.0001) {
                 return Err(());
@@ -293,7 +291,7 @@ fn build(frame: BoneFrame, cancel: &AtomicBool) -> Option<Prepared> {
         // 内嵌动作直接使用同一已发布 Pose，静置使用同源冻结文档；不会跨帧拼接实体变换。
         let point = match &frame.pose {
             Some(pose) => (frame.root_world * *pose.model_matrices(frame.embedded)?.get(joint.node)?).transform_point3(Vec3::ZERO),
-            None => frame.world.transform_point3(joint.rest),
+            None => joint.rest,
         };
         if !point.is_finite() { return None; }
         glyphs.push(JointGlyph::project(*frame.camera, point, index == frame.selected));
@@ -361,18 +359,17 @@ fn poll_pick(
         let Some(session) = state.session.as_ref() else { return false };
         if state.busy() || sidebar.right != EditorRightSidebarTab::Weights || !gate.open(&editor)
             || !gate.source_available(&session.key) || !target.visible(session) || !target.projection_ready(session)
-            || target.source_conflict(animation.as_deref(), session) || !pointer.focused()
+            || super::systems::source_conflict(animation.as_deref(), session) || !pointer.focused()
         { return false; }
-        let Some(view) = pointer.frame(session.host()) else { return false };
-        let moving = session.asset_motion_active(animation.as_deref());
+        let Some(view) = pointer.frame(ViewportHost::Asset) else { return false };
+        let moving = animation.as_deref().is_some_and(AnimationEditorState::weight_motion_active);
         let (root, pose, revision) = if moving {
             let (Some(animation), Some(motion), Some(binding)) =
                 (animation.as_deref(), motion.as_deref(), binding.as_deref()) else { return false };
-            let Some((source, _)) = session.asset_source() else { return false };
-            if !target.pose_projection_ready(source, binding) { return false; }
+            if !target.pose_projection_ready(&session.source, binding) { return false; }
             let Some((_, root)) = motion.displayed_weight_frame(animation, binding, &session.key.path) else { return false };
             (root, motion.published_pose.as_ref(), Some(binding.revision))
-        } else { (session.root(), None, None) };
+        } else { (session.owner.root, None, None) };
         frame.hierarchy_current(&preview, readback.hierarchy.as_deref())
             && frame.visible_root == root && frame.binding_revision == revision && frame.camera_entity == view.camera_entity
             && frame.current(session, view.camera, pose) && frame.display_current(&readback)
@@ -402,11 +399,10 @@ fn announce(
             || readback.optimization.as_ref().is_none_or(|value| !value.is_enabled()) || !motion.applying
         { return None; }
         let session = state.session.as_ref().filter(|session| session.show_skeleton && !session.stale && target.visible(session)
-            && target.projection_ready(session) && !target.source_conflict(animation.as_deref(), session))?;
+            && target.projection_ready(session) && !super::systems::source_conflict(animation.as_deref(), session))?;
         let (animation, binding) = (animation.as_deref()?, binding.as_deref()?);
         if !animation.weight_motion_active() || motion.binding_revision != binding.revision { return None; }
-        let (source, _) = session.asset_source()?;
-        if !target.pose_projection_ready(source, binding) { return None; }
+        if !target.pose_projection_ready(&session.source, binding) { return None; }
         let hierarchy = preview.hierarchy_ticket(readback.hierarchy.as_deref())?;
         let pose = motion.pose.as_ref()?.clone();
         if !animation.current().is_some_and(|current| pose.matches_session(current)) { return None; }
@@ -416,7 +412,7 @@ fn announce(
         if !preview.surface_entities(&session.key, session.surface, root).any(|entity| readback.skins.contains(entity)) {
             return None;
         }
-        let view = pointer.current_frame(session.host())?;
+        let view = pointer.current_frame(ViewportHost::Asset)?;
         let matches = |frame: &BoneFrame| {
             frame.hierarchy == Some(hierarchy) && frame.hierarchy_current(&preview, readback.hierarchy.as_deref())
                 && frame.visible_root == root && frame.binding_revision == Some(binding.revision)
@@ -456,27 +452,26 @@ fn draw(
             || readback.optimization.as_ref().is_none_or(|value| !value.is_enabled()) { return None; }
         let session = state.session.as_ref().filter(|session| session.show_skeleton && !session.stale
             && target.visible(session) && target.matches(&session.key) && target.projection_ready(session)
-            && !target.source_conflict(animation.as_deref(), session))?;
+            && !super::systems::source_conflict(animation.as_deref(), session))?;
         let hierarchy = preview.hierarchy_ticket(readback.hierarchy.as_deref())?;
-        let view = pointer.frame(session.host())?;
+        let view = pointer.frame(ViewportHost::Asset)?;
         let make_frame = |visible_root, pose: Option<Arc<Pose>>, embedded, revision, visible: bool| {
             let (skin_entity, skin, _) = preview.surface_entities(&session.key, session.surface, visible_root)
                 .filter_map(|entity| readback.skins.get(entity).ok())
                 .find(|(_, skin, visibility)| (!visible || visibility.get())
                     && skin.joints.len() == session.doc.surface(session.surface).skin.joints.len())?;
             let (tree, root_world) = readback.trees.get(visible_root).ok()?;
-            Some(BoneFrame { root: session.root(), visible_root, generation: session.generation(), tab: session.key.tab,
+            Some(BoneFrame { root: session.owner.root, visible_root, generation: session.owner.generation, tab: session.key.tab,
                 surface: session.surface, selected: session.joint, skin: skin_entity, skin_revision: skin.last_changed(),
                 tree_revision: tree.last_changed(), hierarchy: Some(hierarchy), binding_revision: revision, root_world: root_world.to_matrix(),
                 camera_entity: view.camera_entity, camera: view.camera, camera_origin: view.transform.translation(),
-                camera_forward: *view.transform.forward(), world: session.world_from_model(), document: session.doc.clone(),
+                camera_forward: *view.transform.forward(), document: session.doc.clone(),
                 locks: session.current_locks().clone(), pose, embedded })
         };
-        let moving = session.asset_motion_active(animation.as_deref());
-        if !moving { return Some((make_frame(session.root(), None, false, None, true)?, None)); }
+        let moving = animation.as_deref().is_some_and(AnimationEditorState::weight_motion_active);
+        if !moving { return Some((make_frame(session.owner.root, None, false, None, true)?, None)); }
         let (animation, motion, binding) = (animation.as_deref()?, motion.as_deref()?, binding.as_deref()?);
-        let (source, _) = session.asset_source()?;
-        if !target.pose_projection_ready(source, binding) { return None; }
+        if !target.pose_projection_ready(&session.source, binding) { return None; }
         let (_, root) = motion.displayed_weight_frame(animation, binding, &session.key.path)?;
         let pose = motion.published_pose.as_ref()?;
         pose.model_matrices(binding.embedded())?;
@@ -649,7 +644,7 @@ mod tests {
     #[test]
     fn large_skeleton_checks_all_nodes_before_staging_and_rejects_new_camera_or_instance() {
         let (mut world, session, motion, mut binding, _, mesh) = super::super::posed::tests::large_capture();
-        let root = session.root();
+        let root = session.owner.root;
         binding.banks[0].root = Some(root);
         let camera_entity = world.spawn_empty().id();
         let transform = GlobalTransform::from(Transform::from_xyz(0.0, 0.0, 10.0));
@@ -658,11 +653,11 @@ mod tests {
         let readback = system.get(&world).unwrap();
         let (_, skin, _) = readback.skins.get(mesh).unwrap();
         let (tree, root_world) = readback.trees.get(root).unwrap();
-        let frame = BoneFrame { root, visible_root: root, generation: session.generation(), tab: session.key.tab,
+        let frame = BoneFrame { root, visible_root: root, generation: session.owner.generation, tab: session.key.tab,
             surface: session.surface, selected: session.joint, skin: mesh, skin_revision: skin.last_changed(),
             tree_revision: tree.last_changed(), hierarchy: None, binding_revision: Some(binding.revision), root_world: root_world.to_matrix(),
             camera_entity, camera, camera_origin: transform.translation(), camera_forward: *transform.forward(),
-            world: session.world_from_model(), document: session.doc.clone(), locks: session.current_locks().clone(),
+            document: session.doc.clone(), locks: session.current_locks().clone(),
             pose: motion.published_pose.clone(), embedded: true };
         let mut proof = MappingProof { frame: frame.clone(), cursor: 0 };
         assert!(!proof.advance(&readback, |_| None, Some(&binding)).unwrap());
@@ -712,7 +707,7 @@ mod tests {
             install_hierarchy_watch_for_tests, HierarchyWatch};
 
         let (mut world, session, motion, binding, _, mesh) = super::super::posed::tests::large_capture();
-        let root = session.root();
+        let root = session.owner.root;
         let node = world.spawn(ChildOf(root)).id();
         world.entity_mut(mesh).insert(ChildOf(node));
         install_hierarchy_watch_for_tests(&mut world);
@@ -728,11 +723,11 @@ mod tests {
         let camera = MoveCamera::from_projection(&Projection::default(), &transform, Vec2::splat(800.0), 1.0).unwrap();
         let skin_revision = world.entity(mesh).get_ref::<SkinnedMesh>().unwrap().last_changed();
         let tree_revision = world.entity(root).get_ref::<TransformTreeChanged>().unwrap().last_changed();
-        let frame = BoneFrame { root, visible_root: root, generation: session.generation(), tab: session.key.tab,
+        let frame = BoneFrame { root, visible_root: root, generation: session.owner.generation, tab: session.key.tab,
             surface: session.surface, selected: session.joint, skin: mesh, skin_revision, tree_revision,
             hierarchy: Some(ticket), binding_revision: Some(binding.revision), root_world: Mat4::IDENTITY,
             camera_entity, camera, camera_origin: transform.translation(), camera_forward: *transform.forward(),
-            world: session.world_from_model(), document: session.doc.clone(), locks: session.current_locks().clone(),
+            document: session.doc.clone(), locks: session.current_locks().clone(),
             pose: motion.published_pose.clone(), embedded: true };
         assert!(frame.hierarchy_current(&preview, world.get_resource::<HierarchyWatch>()));
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);

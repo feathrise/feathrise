@@ -48,7 +48,7 @@ impl PoseTarget {
         let Some(camera) = view(world) else { return Ok(None) };
         let state = world.resource::<WeightEditor>();
         let Some(session) = state.session.as_ref().filter(|session| !state.busy() && !session.stale) else { return Ok(None) };
-        let Some((source, owner)) = session.asset_source() else { return Err("点选夹具缺少作者文档".into()) };
+        let (source, owner) = (&session.source, session.owner);
         let shown = world.resource::<AssetPreviewState>().displayed_model_document(source);
         if shown.is_none_or(|shown| shown.root != owner.root || shown.generation != owner.generation || shown.gltf != session.gltf) { return Ok(None); }
         let source = source.clone();
@@ -91,8 +91,7 @@ impl PoseTarget {
         let skin_tick = skin.last_changed();
         let inverse_tick = inverse.last_changed();
         let binding_revision = binding.revision;
-        let world_from_model = session.world_from_model();
-        let projection = camera.projection().in_model_space(world_from_model).ok_or("点选投影不可用")?;
+        let projection = camera.projection();
         let node = doc.surface(surface).node;
         let primitive = doc.surface(surface).primitive;
         let worker_source = source.clone();
@@ -122,7 +121,7 @@ impl PoseTarget {
                     point += matrices.get(slot).ok_or("点选目标关节越界")?.transform_point3(position) * weight;
                 }
                 let Some(cursor) = camera.project(point) else { continue };
-                let Some(rest_cursor) = camera.project(world_from_model.transform_point3(rest[index])) else { continue };
+                let Some(rest_cursor) = camera.project(rest[index]) else { continue };
                 let distance = ((cursor - rest_cursor) * camera.size * camera.inverse_scale).length();
                 if cursor.abs().max_element() < 0.45 && distance >= minimum_motion_pixels {
                     candidates.push((cursor.length_squared(), index as u32, cursor, rest_cursor, distance));
@@ -151,11 +150,10 @@ impl PoseTarget {
         let Some(camera) = view(world) else { return false };
         let state = world.resource::<WeightEditor>();
         let Some(session) = state.session.as_ref() else { return false };
-        let current_source = session.asset_source().is_some_and(|(source, owner)| {
-            Arc::ptr_eq(source, &self.source)
-                && world.resource::<AssetPreviewState>().displayed_model_document(source)
-                    .is_some_and(|shown| shown.root == owner.root && shown.generation == owner.generation && shown.gltf == session.gltf)
-        });
+        let (source, owner) = (&session.source, session.owner);
+        let current_source = Arc::ptr_eq(source, &self.source)
+            && world.resource::<AssetPreviewState>().displayed_model_document(source)
+                .is_some_and(|shown| shown.root == owner.root && shown.generation == owner.generation && shown.gltf == session.gltf);
         let motion = world.resource::<AnimationPreviewRuntime>();
         let binding = world.resource::<WeightBinding>();
         let animation = world.resource::<AnimationEditorState>();

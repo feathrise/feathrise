@@ -1,7 +1,7 @@
 //! 普通 GLB 眼睛只改变当前实例的渲染叶片，场景预览器继续管理加载、动画和单体模式。
 
 use super::{
-    AssetPreviewState, gltf_tree::TreeView, model::reveal_asset_preview,
+    AssetPreviewState, gltf_tree::{TreeState, TreeView}, model::reveal_asset_preview,
     types::{AssetPreviewContent, AssetPreviewModelSession, AssetPreviewPhase},
 };
 use bevy::{camera::visibility::VisibilitySystems, prelude::*};
@@ -53,7 +53,7 @@ impl AssetTreeEyes {
         let (owner, model) = current(view, preview)?;
         let (node, id) = view.eye_node(raw)?;
         (self.batch.is_none() && model.scene_nodes.contains_key(&id)).then(|| {
-            self.owner != Some(owner) || self.visible(view, node, false)
+            self.owner != Some(owner) || self.visible(view.state(), node, false)
         })
     }
 
@@ -71,14 +71,21 @@ impl AssetTreeEyes {
         else { None }
     }
 
-    fn visible(&self, view: &TreeView, raw: usize, parent: bool) -> bool {
-        view.eye_ancestors(raw).skip(usize::from(parent)).find_map(|id| self.rule(id)).unwrap_or(!self.root_hidden)
+    pub(super) fn node_visible(&self, state: &TreeState, root: Entity, generation: u64, raw: usize) -> bool {
+        self.owner.is_none_or(|owner| owner.root != root || owner.model_generation != generation)
+            || self.visible(Some(state), raw, false)
+    }
+
+    fn visible(&self, state: Option<&TreeState>, raw: usize, parent: bool) -> bool {
+        if !self.mixed() { return !self.root_hidden; }
+        state.into_iter().flat_map(|tree| tree.eye_ancestors(raw))
+            .skip(usize::from(parent)).find_map(|id| self.rule(id)).unwrap_or(!self.root_hidden)
     }
 
     fn set_rule(&mut self, view: &TreeView, raw: usize, node: usize, visible: bool) {
         self.show.remove(&node);
         self.hide.remove(&node);
-        if visible != self.visible(view, raw, true) {
+        if visible != self.visible(view.state(), raw, true) {
             if visible { self.show.insert(node); } else { self.hide.insert(node); }
         }
     }
@@ -96,7 +103,7 @@ impl AssetTreeEyes {
         let Some(node) = model.scene_nodes.get(&id) else { return false; };
         self.revision = self.revision.wrapping_add(1);
         let full = solo || !self.scan.is_empty() || !self.mixed() && (self.root_hidden || !self.masked.is_empty());
-        let visible = solo || !self.visible(view, raw, false);
+        let visible = solo || !self.visible(view.state(), raw, false);
         if solo { self.replace(true); }
         self.set_rule(view, raw, id, visible);
         self.scan.clear();
@@ -267,7 +274,7 @@ fn sync(
         let Some(raw) = view.eye_row(identity.node_index) else { continue; };
         if candidate { eyes.adopt_candidate(entity, identity); }
         // 层级换位只影响该图元；祖先规则从树索引计算，避免整棵模型反复重扫。
-        let visible = !eyes.mixed() || eyes.visible(&view, raw, false);
+        let visible = !eyes.mixed() || eyes.visible(view.state(), raw, false);
         eyes.apply_visibility(entity, visible, &mut drawables);
     }
 

@@ -6,11 +6,11 @@ use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, EditorBut
 use super::*;
 use std::sync::Arc;
 use feathrise_editor_animation_model::{assembly::{ClipFrameField, SceneClipCommand, SceneTimelineHost}, resources::AnimationEditorState, types::KeySelection};
-use feathrise_editor_ui::animation_timeline::panel::{self, Action, Command, Host, PanelInput, PanelState, RowId};
+use feathrise_editor_ui::animation_timeline::panel::{self, Action, Command, Host, PanelState, RowId};
 use feathrise_editor_ui::animation_timeline::panel::TimelineDocument;
 
 use crate::{
-    authoring::{AuthoringRetirement, EditorCommand, scene_motion::{DEFAULT_SCENE_ANIMATION_NAME, SceneMotionPlayback, SceneMotionTiming}},
+    authoring::{AuthoringRetirement, EditorCommand, scene_motion::{DEFAULT_SCENE_ANIMATION_NAME, SceneMotionTiming}},
     components::SceneEditorViewport,
     resources::{EditorTextInputGuard, SceneEditorNumericScrubMouseGuard},
     ui::scene_context_menu::{SceneContextMenuState, SceneMenuAction, SceneObjectKey},
@@ -28,7 +28,6 @@ pub(super) struct TimelineInput<'w, 's> {
     panels: Query<'w, 's, (&'static Host, &'static PanelState)>,
     scene: Option<ResMut<'w, SceneTimelineHost>>,
     animation: Option<ResMut<'w, AnimationEditorState>>,
-    input: MessageReader<'w, 's, PanelInput>,
 }
 
 impl TimelineInput<'_, '_> {
@@ -73,6 +72,8 @@ impl SceneTimeline<'_, '_> {
             ToggleEditing => {
                 self.workbench.playing = false;
                 self.workbench.editing = !self.workbench.editing;
+                self.workbench.preview_mode = None;
+                self.workbench.elapsed = self.workbench.seconds;
             }
             Frame(ClipFrameField::Frame, value) if value.is_finite() => {
                 let seconds = f64::from(value).round() / f64::from(self.workbench.clock.fps);
@@ -156,7 +157,7 @@ impl SceneTimeline<'_, '_> {
             self.workbench.draft.values()
         } else {
             Channel::ALL.map(|channel| {
-                let keyed = if whole_pose { !channel.is_material() } else { self.workbench.keys_channel(channel) };
+                let keyed = self.workbench.keying_tracks.rows.captures(channel.index(), whole_pose, !channel.is_material());
                 if keyed && channel.supported_by(record) { pose.channel_value(channel) } else { None }
             })
         };
@@ -225,10 +226,24 @@ impl panel::TimelineDocument for SceneTimeline<'_, '_> {
         if entry.0.is_empty() { selection.remove(&record.id); }
     }
 
+    fn select_row(&mut self, row: RowId, disclosure: bool, additive: bool) {
+        if disclosure {
+            if let Some(binding) = self.view.bindings().into_iter()
+                .find(|b| b.channel.is_none() && b.id(self.context, self.session) == row)
+            {
+                self.view.toggle(binding.node);
+            }
+        } else if let Some((record, Some(channel))) = tree::record_for_row(self.context, self.session, row)
+            && self.context.record(self.editor, self.session).is_some_and(|(_, current)| current.id == record.id)
+        {
+            self.workbench.select_track(channel, additive);
+        }
+    }
+
     fn selection_changed(&mut self, key: Option<(usize, usize)>) {
-        // 在多通道间跳键或直接点菱形时，数值栏跟随命中的通道，保留原插帧集合。
         if let Some((track, _)) = key {
-            self.workbench.last_channel = Some(Channel::ALL[track % Channel::COUNT]);
+            let tracks = &mut self.workbench.keying_tracks;
+            tracks.rows.focus(&mut tracks.primary, Some(track % Channel::COUNT));
         }
     }
 
@@ -237,15 +252,15 @@ impl panel::TimelineDocument for SceneTimeline<'_, '_> {
     }
 
     fn edit(&mut self, action: Action) {
-        if !self.workbench.editing && action != Action::Copy { return; }
+        if !self.workbench.editing && !matches!(action, Action::Copy | Action::PlaybackMode) { return; }
         match action {
+            Action::PlaybackMode if !self.workbench.editing => {
+                self.workbench.preview_mode = Some(self.workbench.preview_mode.unwrap_or(self.timing.playback).next());
+                self.workbench.elapsed = self.workbench.seconds;
+            }
             Action::PlaybackMode | Action::InsertKey | Action::DeleteKeys | Action::Paste if self.blocked() => {}
             Action::PlaybackMode => {
-                self.timing.playback = match self.timing.playback {
-                    SceneMotionPlayback::Once => SceneMotionPlayback::Loop,
-                    SceneMotionPlayback::Loop => SceneMotionPlayback::PingPong,
-                    SceneMotionPlayback::PingPong => SceneMotionPlayback::Once,
-                };
+                self.timing.playback = self.timing.playback.next();
                 self.workbench.seek(self.workbench.seconds, self.timing.duration_seconds);
             }
             Action::InsertKey => self.insert(false),
@@ -307,12 +322,10 @@ pub(super) fn input(
     });
     if !context.can_edit(&editor, &session) {
         tree_opens.clear();
-        timeline.input.clear();
         return;
     }
     let Some(scene) = context.scene(&editor, &session) else {
         tree_opens.clear();
-        timeline.input.clear();
         return;
     };
     let draft = session.draft.as_ref().expect("已核对当前场景");
@@ -331,7 +344,7 @@ pub(super) fn input(
     use SceneMotionButton::*;
     let menu_action = menu.ready.as_ref().filter(|request| can_click
         && request.target.current(&editor, &session) && request.target.allows(request.action));
-    if matches!(command, Some(SceneClipCommand::Close)) { workbench.close(); timeline.input.clear(); return; }
+    if matches!(command, Some(SceneClipCommand::Close)) { workbench.close(); return; }
     let active_id = command.as_ref().and_then(|_| motion.active_clip_id())
         .filter(|id| workbench.clip_id.as_deref() == Some(*id)).map(str::to_owned);
     let active_id = active_id.as_deref();
@@ -443,12 +456,6 @@ pub(super) fn input(
     let Some(clip_id) = motion.active_clip_id().filter(|id| workbench.clip_id.as_deref() == Some(*id)) else { return; };
     let target = selected.map(|record| Target::new(scene, record));
     workbench.target_for_selection(scene, target.clone(), context.browser.selection.as_ref());
-    if let Some((id, channel, additive)) = view.pending_channel.as_ref()
-        && target.as_ref().is_some_and(|target| target.placement_id == *id)
-    {
-        workbench.select_track(*channel, *additive);
-        view.pending_channel = None;
-    }
     let timing_before = motion.timing();
     // 撤销或重做时长变更后，原播放头可能已越过恢复的片段末尾。
     if workbench.seconds > f64::from(timing_before.duration_seconds) {
@@ -477,9 +484,7 @@ pub(super) fn input(
         if document.animation.as_ref().is_some_and(|state| state.auto_key)
             && !document.workbench.draft.is_empty() && !document.blocked() { document.insert(true); }
     }
-    for event in timeline.input.read() {
-        if document.view.accepts(event, &session) { panel::apply_command(&mut document, panel, &event.command); }
-    }
+    if let Some(panel) = panel.filter(|p| document.view.accepts(p, &session)) { panel.apply(&mut document); }
     if insert { panel::apply_command(&mut document, panel, &Command::Action(Action::InsertKey)); }
     if timing != timing_before {
         let clip_id = clip_id.to_owned();

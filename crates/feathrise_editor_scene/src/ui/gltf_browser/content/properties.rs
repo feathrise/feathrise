@@ -30,6 +30,8 @@ pub(crate) struct NodeInfo {
 pub(super) struct Primitive {
     material: Option<usize>,
     mode: Option<u32>,
+    // 目录仅记录是否有形态目标；位移数据由源文档读取。
+    targets: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Deserialize, Default)]
@@ -58,6 +60,13 @@ pub(super) struct Details {
 }
 
 impl Index {
+    /// 含蒙皮或形态的网格要求完整模型画布。glTF 同一网格的图元共享形态键数。
+    pub(crate) fn needs_source_model(&self, node: usize) -> bool {
+        self.node_info(node).is_some_and(|info| info.skin.is_some() || info.mesh
+            .and_then(|mesh| self.details.primitives.get(mesh)?.first())
+            .is_some_and(|primitive| primitive.targets.is_some()))
+    }
+
     /// glTF 省略 mode 时为 TRIANGLES，正是公共视口射线能读取的三角形列表。
     pub(crate) fn is_triangle_list(&self, mesh: usize, primitive: usize) -> bool {
         self.details.primitives.get(mesh).and_then(|items| items.get(primitive))

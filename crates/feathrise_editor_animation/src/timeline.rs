@@ -9,7 +9,7 @@ use feathrise_editor_animation_model::{
 };
 use feathrise_editor_core::animation_timeline::{ChannelTreeRow, Viewport};
 use feathrise_editor_ui::{
-    animation_timeline::{active_channel_labels, channel_caption, panel::{self, Action, Host, PanelInput, PanelKeys, PanelRow, PanelState, RowId}},
+    animation_timeline::{active_channel_labels, channel_caption, panel::{self, Action, Host, PanelKeys, PanelRow, PanelState, RowId}},
     localization::EditorLocale,
 };
 use super::{
@@ -110,7 +110,8 @@ pub(super) fn enabled(action: Action, state: &AnimationEditorState, session: &Se
         Action::Undo => author && (session.cursor > 0 || session.pose.is_some()),
         Action::Redo => author && session.cursor < session.history.len(),
         _ if session.document.clips.get(session.clip).is_none() => false,
-        Action::PreviousKey | Action::NextKey => session.channel.is_some() && session.pose.is_none(),
+        Action::PreviousKey | Action::NextKey => session.pose.is_none()
+            && session.keying_tracks.iter().any(|row| !session.document.clips[session.clip].channels[row].keys.is_empty()),
         Action::InsertKey => author && session.channel.is_some() && session.pose.is_none(),
         Action::DeleteKeys => author && session.pose.is_none() && (!session.selected.0.is_empty() || session.key.is_some()),
         Action::Copy => !session.selected.0.is_empty() && (!state.in_place_rig_preview() || author),
@@ -145,7 +146,7 @@ fn project_rows(session: &Session, locale: EditorLocale) -> Vec<PanelRow> {
             label: channel_caption(&clip.channels[track].path, locale).to_owned(),
             nested: session.metadata.joints.contains(&clip.channels[track].node),
             expanded: None,
-            selected: session.channel == Some(track),
+            selected: session.keying_tracks.contains(track),
             keys: Some(Arc::new(TrackKeys {
                 document: document.clone(), clip: session.clip, track, selection: selection.clone(),
             })),
@@ -195,8 +196,11 @@ pub(super) fn prepare(
     if binding.rows_at != Some(rows_at) {
         panel.rows = project_rows(session, locale);
         // 插键写入所选通道，不根据树上当前可见的首行或姿势工具推断目标。
-        panel.active_channel = session.channel.and_then(|i| session.document.clips[session.clip].channels.get(i))
-            .and_then(|track| active_channel_labels(&session.document.nodes[track.node].name, [track.path.as_str()], locale));
+        panel.active_channel = session.selected_node.and_then(|node| {
+            let channels = &session.document.clips[session.clip].channels;
+            let paths = session.keying_tracks.iter().map(|row| channels[row].path.as_str());
+            active_channel_labels(&session.document.nodes[node].name, paths, locale)
+        });
         binding.rows_at = Some(rows_at);
     }
     let allowed = context.window_accepts_input() && state.drag.is_none() && !state.pose_mouse_owned && !host.scene_dragging
@@ -214,8 +218,7 @@ pub(super) fn prepare(
     panel.speed = state.speed;
     panel.position = session.position;
     panel.duration = session.metadata.durations[session.clip];
-    panel.looping = state.looping;
-    panel.playback_mode = if state.looping { "循环" } else { "单次" };
+    panel.set_playback(state.playback);
     panel.editable = allowed && writing && state.editable() && !state.busy();
     panel.can_seek = allowed && session.pose.is_none() && !state.busy();
     panel.can_start = allowed && !state.busy();
@@ -224,7 +227,7 @@ pub(super) fn prepare(
     panel.animation_controls(writing, |action| enabled(action, &state, session, writing));
 }
 
-pub(super) fn choose_row(state: &mut AnimationEditorState, row: RowId, disclosure: bool) {
+pub(super) fn choose_row(state: &mut AnimationEditorState, row: RowId, disclosure: bool, additive: bool) {
     let tool = state.pose_tool;
     let Some(s) = state.current_mut() else { return; };
     match row {
@@ -235,7 +238,11 @@ pub(super) fn choose_row(state: &mut AnimationEditorState, row: RowId, disclosur
         }
         RowId::Track(index) => {
             let Some(track) = s.document.clips[s.clip].channels.get(index) else { return; };
-            s.select_channel_row(track.node, Some(index));
+            // 通道多选限于同一对象，避免按住 Ctrl 换骨骼时误给上个对象插帧。
+            s.keying_tracks.select(&mut s.channel, index, additive && s.selected_node == Some(track.node));
+            s.selected_node = Some(track.node);
+            s.selected.0.clear();
+            s.key = None;
         }
     }
     state.changed();
@@ -283,7 +290,7 @@ impl panel::TimelineDocument for GlbTimeline<'_> {
 
     fn active_tracks(&self) -> impl Iterator<Item = (RowId, &[Self::Key])> {
         let session = self.session();
-        session.channel.into_iter().map(|channel| (RowId::Track(channel), session.document.clips[session.clip].channels[channel].keys.as_slice()))
+        session.keying_tracks.iter().map(|row| (RowId::Track(row), session.document.clips[session.clip].channels[row].keys.as_slice()))
     }
     fn time(key: &Self::Key) -> f32 { key.time }
 
@@ -299,17 +306,19 @@ impl panel::TimelineDocument for GlbTimeline<'_> {
         if let Some((track, index)) = key {
             let session = self.state.current_mut().expect("已核对当前片段");
             let Some(channel) = session.document.clips[session.clip].channels.get(track) else { return; };
-            session.channel = Some(track);
+            session.keying_tracks.focus(&mut session.channel, Some(track));
             session.selected_node = Some(channel.node);
-            session.key = Some(index);
+            session.key = Some(index).filter(|&i| session.selected.contains(track, channel.keys[i].time));
+        } else {
+            self.state.current_mut().expect("已核对当前片段").key = None;
         }
         self.state.playing = false;
         self.state.changed();
         if key.is_some() && let Some(tree) = self.tree.as_deref_mut() { tree.inspect_animation_node(self.state); }
     }
 
-    fn select_row(&mut self, row: RowId, disclosure: bool) {
-        choose_row(self.state, row, disclosure);
+    fn select_row(&mut self, row: RowId, disclosure: bool, additive: bool) {
+        choose_row(self.state, row, disclosure, additive);
         if !disclosure && let Some(tree) = self.tree.as_deref_mut() { tree.inspect_animation_node(self.state); }
     }
 
@@ -338,23 +347,20 @@ pub(super) fn toggle_playback(state: &mut AnimationEditorState) {
 
 pub(super) fn apply(
     binding: Res<InputBinding>, mut state: ResMut<AnimationEditorState>, mut tree: Option<ResMut<GlbTreeSelection>>,
-    panels: Query<(&Host, &PanelState)>, mut events: MessageReader<PanelInput>,
+    panels: Query<(&Host, &PanelState)>,
 ) {
     if state.timeline_document_command.is_some() {
         state.timeline_document_command = None;
     }
     let Some((_, panel)) = panels.iter().find(|(host, panel)| **host == Host::Animation && panel.identity == Some(binding.generation)) else {
-        events.clear();
         state.timeline_held = false;
         return;
     };
     state.wheel_owned |= panel.wheel_owned;
     state.mouse_owned |= panel.mouse_owned;
     state.timeline_held = panel.held;
-    for event in events.read().filter(|event| event.host == Host::Animation && Some(event.identity) == panel.identity) {
-        if !state.current().is_some_and(|s| binding.matches(&state, s)) { continue; }
-        let mut document = GlbTimeline { state: &mut state, tree: tree.as_deref_mut() };
-        panel::apply_command(&mut document, Some(panel), &event.command);
+    if state.current().is_some_and(|s| binding.matches(&state, s)) {
+        panel.apply(&mut GlbTimeline { state: &mut state, tree: tree.as_deref_mut() });
     }
 }
 
@@ -363,7 +369,7 @@ mod tests {
     use super::*;
     use crate::test_support::{move_pointer, pointer_button, set_track_hover};
     use bevy::ui::RelativeCursorPosition;
-    use feathrise_editor_ui::animation_timeline::{self, panel};
+    use feathrise_editor_ui::animation_timeline::{self, panel::{self, PanelInput}};
     use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
     fn fixture(row: Option<usize>) -> (App, Entity) {
         let (mut app, _, _) = super::super::editor_tests::app_context();
@@ -481,7 +487,7 @@ mod tests {
             (1, EditorLocale::English, "Scale / 骨骼", "Insert Scale Key"),
         ] {
             app.insert_resource(locale);
-            choose_row(&mut app.world_mut().resource_mut::<AnimationEditorState>(), RowId::Track(track), false);
+            choose_row(&mut app.world_mut().resource_mut::<AnimationEditorState>(), RowId::Track(track), false, false);
             app.update();
             let active = app.world().get::<PanelState>(panel).unwrap().active_channel.as_ref().unwrap();
             assert_eq!((active.0.as_str(), active.1.as_str()), (target, insert));
@@ -597,6 +603,49 @@ mod tests {
         let state = app.world().resource::<AnimationEditorState>();
         assert_eq!((state.fps, state.speed), (60, 2.0));
         assert!(!state.current().unwrap().dirty());
+    }
+
+    #[test]
+    fn ctrl_row_clicks_navigate_all_selected_tracks_and_stop_at_a_different_node() {
+        let (mut app, lane) = fixture(Some(0));
+        let panel = app.world().get::<ChildOf>(lane).unwrap().parent();
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        let mut document = (*state.current().unwrap().document).clone();
+        let channels = &mut document.clips[0].channels;
+        let mut scale = channels[1].clone();
+        scale.node = channels[0].node;
+        scale.keys.truncate(1);
+        scale.keys[0].time = 0.5;
+        let second = channels.len();
+        channels.push(scale);
+        let session = state.current_mut().unwrap();
+        session.document = Arc::new(document);
+        session.metadata = super::super::resources::Metadata::new(&session.document);
+        state.changed();
+        app.update();
+
+        let identity = app.world().get::<PanelState>(panel).unwrap().identity.unwrap();
+        let select = |app: &mut App, row, additive| {
+            app.world_mut().write_message(PanelInput {
+                host: Host::Animation, identity,
+                command: panel::Command::SelectRow { row: RowId::Track(row), disclosure: false, additive },
+            });
+            app.update();
+        };
+        select(&mut app, 0, false);
+        select(&mut app, second, true);
+        click(&mut app, lane, Action::NextKey);
+        let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+        assert_eq!((session.channel, session.position), (Some(second), 0.5));
+        assert!(session.keying_tracks.iter().eq([0, second]));
+        click(&mut app, lane, Action::PreviousKey);
+        let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+        assert_eq!((session.channel, session.position), (Some(0), 0.0));
+        assert!(session.keying_tracks.iter().eq([0, second]));
+        select(&mut app, 1, true);
+        let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+        assert!(session.keying_tracks.iter().eq([1]));
+        assert!(!session.dirty());
     }
 
     #[test]

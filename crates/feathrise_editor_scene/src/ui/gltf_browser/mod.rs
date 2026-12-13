@@ -30,7 +30,7 @@ pub(crate) mod tree_branches;
 mod tree_visibility;
 pub(crate) use tree_visibility::{SceneTreeEyeUpdate, TreeEyeInput, TreeEyePress};
 pub(crate) use tree_range::TreeModifiers;
-pub(crate) use tree_reveal::{TreeReveal, matches_object};
+pub(crate) use tree_reveal::{SourceTool, TreeReveal, matches_object};
 pub(crate) fn install_tree_navigation(app: &mut App) {
     cinematic_files::install(app);
     tree_reveal::install(app);

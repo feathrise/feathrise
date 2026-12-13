@@ -185,7 +185,7 @@ impl AnimationDocument {
         animation_nodes.sort_unstable();
         // glTF 动画不能指向使用 matrix 的节点，保留这类节点的原始变换。
         animation_nodes.retain(|&index| json["nodes"][index].get("matrix").is_none());
-        Ok(Self {
+        let mut document = Self {
             nodes,
             warnings,
             read_only,
@@ -211,7 +211,9 @@ impl AnimationDocument {
                 animation_nodes,
             }),
             clips,
-        })
+        };
+        document.read_material_channels()?;
+        Ok(document)
     }
 }
 

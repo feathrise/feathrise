@@ -1,21 +1,25 @@
-//! 独立模型的场景树定位。复用公共视口相机和几何射线，只适配 GLB 网格的身份。
+//! GLB 只提供当前可见节点与公共树行的对应关系，点击、框选和射线由文档视口处理。
 
 use super::{
     AssetPreviewState, AssetPreviewWorkspace, DocumentState, gltf_tree::{self, TreeState},
     animation::{AnimationPreviewRuntime, WeightBinding},
     types::{AssetPreviewContent, AssetPreviewModelSession, AssetPreviewModelTarget, AssetPreviewPhase},
 };
-use crate::{
-    SceneEditorSystemSet,
-    resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
-    ui::{
-        sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::VegetationPresetEditorState,
-    },
-    viewport::{components::ViewportHost, context::ViewportPointer},
-};
+use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_editor_animation_model::{media::AssetPreviewSceneNode, surface::SurfaceIdentity};
+
+/// 冻结文档、目录和显示目标。切标签、重载、换图元或改选树行均应取消尚未发布的框选。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ModelSelectionSource {
+    pub(crate) revision: u64,
+    tab: u64,
+    generation: u64,
+    target: AssetPreviewModelTarget,
+    root: Entity,
+    selection: u64,
+    visibility: u64,
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum MeshTarget {
@@ -31,6 +35,8 @@ pub(crate) struct DisplayedModel<'w> {
     documents: Res<'w, DocumentState>,
     workspace: Res<'w, VegetationPresetEditorState>,
     tree: Res<'w, TreeState>,
+    selection: Option<Res<'w, feathrise_editor_animation_model::request::GlbTreeSelection>>,
+    eyes: Option<Res<'w, super::tree_eyes::AssetTreeEyes>>,
     runtime: Option<Res<'w, AnimationPreviewRuntime>>,
     binding: Option<Res<'w, WeightBinding>>,
 }
@@ -46,15 +52,21 @@ impl DisplayedModel<'_> {
         Some((preview.model.as_ref()?, preview.selected_path.as_deref()?))
     }
 
-    fn node(&self, model: &AssetPreviewModelSession, path: &str, index: usize) -> Option<Entity> {
-        let node = model.scene_nodes.get(&index)?;
-        let Some(runtime) = self.runtime.as_deref().filter(|runtime| runtime.in_place_hidden_scene.is_some()
-            && runtime.in_place_hidden_scene == self.preview.scene_root()) else { return Some(node.entity); };
+    /// 动画交替发布两个完整模型。隐藏原模型但新姿态还没有就绪时，不能把无命中当成点击空白。
+    fn displayed_root(&self, model: &AssetPreviewModelSession, path: &str) -> Option<Entity> {
+        let root = self.preview.current_model_root()?;
+        let Some(runtime) = self.runtime.as_deref().filter(|runtime| runtime.in_place_hidden_scene == Some(root))
+            else { return Some(root); };
         let binding = self.binding.as_deref()?;
-        runtime.weight_frame_root(binding, path)?;
         let identity = binding.identity.as_ref()?;
         if !identity.retarget && identity.embedded_generation != Some(model.generation) { return None; }
-        binding.model_node(runtime.front, index)
+        runtime.weight_frame_root(binding, path)
+    }
+
+    fn node(&self, model: &AssetPreviewModelSession, path: &str, index: usize) -> Option<Entity> {
+        let node = model.scene_nodes.get(&index)?;
+        if self.displayed_root(model, path)? == self.preview.scene_root()? { return Some(node.entity); }
+        self.binding.as_deref()?.model_node(self.runtime.as_deref()?.front, index)
     }
 
     pub(crate) fn selected(&self) -> Option<AssetPreviewSceneNode> {
@@ -75,67 +87,76 @@ impl DisplayedModel<'_> {
             }
         }
     }
-}
 
-#[derive(SystemParam)]
-struct SelectionInputGate<'w> {
-    mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
-    movement: Option<Res<'w, crate::viewport::placement_move::PlacementMoveState>>,
-}
-
-pub(super) fn install(app: &mut App) {
-    app.add_systems(Update, input
-        .after(super::opening::open)
-        .after(crate::authoring::mesh_edit::MeshEditInput)
-        .after(crate::viewport::placement_move::handle_placement_move)
-        .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
-        .in_set(SceneEditorSystemSet::Input));
-}
-
-fn input(
-    mut editor: ResMut<SceneEditorState>,
-    mut sidebar: ResMut<SceneEditorSidebarState>,
-    guard: Res<SceneEditorNumericScrubMouseGuard>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    mut model_tree: ParamSet<(DisplayedModel, gltf_tree::TreeInput)>,
-    pointer: ViewportPointer,
-    identities: SurfaceIdentity,
-    mut rays: MeshRayCast,
-    mut reveal: Option<ResMut<crate::ui::gltf_browser::TreeReveal>>,
-    gate: SelectionInputGate,
-) {
-    if !mouse.just_pressed(MouseButton::Left)
-        || mouse.pressed(MouseButton::Right) || mouse.pressed(MouseButton::Middle)
-        || !editor.open || editor.close_requested || editor.new_scene_dialog_open || editor.suppress_world_pick_this_frame
-        || gate.mesh_edit.as_deref().is_some_and(|state| state.active())
-        || gate.movement.as_deref().is_some_and(|movement| movement.owns_mouse())
-        || pointer.document_host() != Some(ViewportHost::Asset)
-        || matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging) || guard.blocked()
-    {
-        return; // 蒙皮、绑骨和其他已占用工具优先，稳定帧无需几何拾取。
+    pub(crate) fn source(&self) -> Option<ModelSelectionSource> {
+        let (model, path) = self.current()?;
+        Some(ModelSelectionSource {
+            revision: self.tree.viewport_revision()?,
+            tab: self.preview.selected_tab?,
+            generation: model.generation,
+            target: model.target,
+            root: self.displayed_root(model, path)?,
+            selection: self.selection.as_ref()?.revision,
+            visibility: self.eyes.as_deref().map_or(Some(0), |eyes| eyes.visibility_stamp())?,
+        })
     }
-    let displayed = model_tree.p0();
-    let (Some(ray), Some((model, path))) = (pointer.ray(ViewportHost::Asset), displayed.current()) else { return; };
-    let hit_target = |entity| match model.target {
-        AssetPreviewModelTarget::Scene0 => {
-            let identity = identities.resolve(entity)?;
-            (displayed.node(model, path, identity.node_index)? == identity.node)
-                .then_some(MeshTarget::SceneNode(identity.node_index))
+
+    /// 只接受当前显示代的真实表面，排除同屏场景、参考网格和旧的隐藏模型。
+    pub(crate) fn hit_row(&self, entity: Entity, identities: &SurfaceIdentity) -> Option<usize> {
+        let (model, path) = self.current()?;
+        let target = match model.target {
+            AssetPreviewModelTarget::Scene0 => {
+                let identity = identities.resolve(entity)?;
+                (self.node(model, path, identity.node_index)? == identity.node)
+                    .then_some(MeshTarget::SceneNode(identity.node_index))?
+            }
+            AssetPreviewModelTarget::Primitive(id) =>
+                (model.primitive_root == Some(entity)).then_some(MeshTarget::Primitive(id.mesh))?,
+        };
+        self.tree.viewport_mesh_row(target)
+    }
+
+    pub(crate) fn rows(&self) -> Option<std::ops::Range<usize>> {
+        let (model, _) = self.current()?;
+        match model.target {
+            AssetPreviewModelTarget::Scene0 => Some(self.tree.search_index()?.scene_zero()),
+            AssetPreviewModelTarget::Primitive(id) => {
+                let row = self.tree.viewport_mesh_row(MeshTarget::Primitive(id.mesh))?;
+                Some(row..row + 1)
+            }
         }
-        AssetPreviewModelTarget::Primitive(target) =>
-            (model.primitive_root == Some(entity)).then_some(MeshTarget::Primitive(target.mesh)),
-    };
-    // 只允许当前模型真实网格进入相交。场景、参考网格和旧的隐藏模型不能遮挡本次点击。
-    let accept = |entity| hit_target(entity).is_some();
-    let settings = MeshRayCastSettings::default().with_filter(&accept);
-    let hit = rays.cast_ray(ray, &settings).first();
-    let Some((tree_revision, raw)) = hit.and_then(|(entity, _)| hit_target(*entity))
-        .and_then(|target| displayed.tree.viewport_mesh_row(target)) else { return; };
-    // 跟随开关只管展开、滚动，不得挡住对象点选或依赖屏幕上已挂载的树行。
-    if model_tree.p1().select_row(tree_revision, raw, 0, &mut editor, &mut sidebar, Default::default())
-        && sidebar.scene_tree.follow_selection && sidebar.scene_tree_visible()
-        && let (Some(reveal), Some(path)) = (reveal.as_deref_mut(), editor.selected_asset.as_deref())
-    {
-        reveal.follow_asset(path, tree_revision, raw);
+    }
+
+    /// 框选遍历同一目录的原始行，折叠不隐藏三维对象。一个节点的多个图元只能产生一个选中项。
+    pub(crate) fn row_position(&self, raw: usize, nodes: &Query<(&GlobalTransform, &InheritedVisibility)>) -> Option<Vec3> {
+        let entity = self.row_entity(raw)?;
+        let (transform, visible) = nodes.get(entity).ok()?;
+        visible.get().then(|| transform.translation())
+    }
+
+    fn row_entity(&self, raw: usize) -> Option<Entity> {
+        let (model, path) = self.current()?;
+        match model.target {
+            AssetPreviewModelTarget::Scene0 => {
+                let tree = self.tree.search_index()?;
+                let node = tree.owner_node(raw)?;
+                tree.scene_mesh_row(node)?;
+                if self.tree.viewport_mesh_row(MeshTarget::SceneNode(node))? != raw { return None; }
+                // 树眼睛只隐藏图元，节点本身可能仍可见。与单击一样排除被祖先遮罩的表面。
+                if let Some(eyes) = self.eyes.as_deref()
+                    && !eyes.node_visible(&self.tree, self.preview.scene_root()?, model.generation, raw)
+                { return None; }
+                self.node(model, path, node)
+            }
+            AssetPreviewModelTarget::Primitive(id) => {
+                (self.tree.viewport_mesh_row(MeshTarget::Primitive(id.mesh))? == raw)
+                    .then_some(model.primitive_root?)
+            }
+        }
+    }
+
+    pub(crate) fn selected_rows(&self) -> &[usize] {
+        if self.current().is_none() { return &[]; }
+        self.tree.viewport_rows()
     }
 }

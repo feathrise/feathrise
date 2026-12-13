@@ -37,7 +37,6 @@ fn already_on_target(
 pub(crate) struct SceneTransitionAuthoring<'w> {
     pub(crate) session: ResMut<'w, EditorAuthoringSession>,
     pub(crate) global: ResMut<'w, GlobalEnvironmentAuthoringState>,
-    weights: Option<Res<'w, super::asset_preview::weights::WeightEditor>>,
 }
 
 /// 放弃选择不是通用脏位豁免；目标、源场景和两份作者修订必须仍与明确授权完全相同。
@@ -99,23 +98,6 @@ pub(crate) fn drive_pending_scene_transition(
     };
     if documents.documents.as_deref().is_some_and(|documents| documents.session_identity(&scene_id).is_none()) {
         let _ = documents.documents.as_mut().unwrap().begin_open_session(&scene_id); // 先建立文档会话，再等待清单和三维根。
-    }
-    if let Some(scene) = authoring.session.draft.as_ref().map(|draft| &draft.scene_id)
-        && let Some(weights) = authoring.weights.as_deref()
-    {
-        use super::asset_preview::weights::SceneWeightGate;
-        match weights.scene_gate(scene) {
-            SceneWeightGate::Ready => {}
-            SceneWeightGate::Pending => {
-                editor.status = "正在完成已确认的场景权重；完成后继续检查切换".into();
-                return;
-            }
-            SceneWeightGate::Failed => {
-                editor.cancel_pending_scene_transition();
-                editor.status = "场景权重提交失败，草稿仍保留；请处理后重试切换".into();
-                return;
-            }
-        }
     }
     if authoring.session.source_glb_busy || mesh.as_ref().is_some_and(|mesh| mesh.pending_scene_commit().is_some()) {
         editor.status = "正在完成已确认的源 GLB 修改；完成后继续检查场景切换".into();

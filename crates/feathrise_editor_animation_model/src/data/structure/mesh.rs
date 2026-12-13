@@ -35,6 +35,11 @@ pub struct MeshGeometry {
 }
 
 impl crate::data::AnimationDocument {
+    /// 只改动画或材质槽时仍在读取同一份网格元数据，真正替换几何或重新读盘才换代。
+    pub fn same_geometry_source(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.source, &other.source)
+    }
+
     /// 结构草稿已经有自己的冻结 JSON。读取摘要只借用它，不为属性区重新编码整模。
     pub fn mesh_geometry(&self, node: usize) -> Option<MeshGeometry> {
         MeshGeometry::read(&self.source.json, self.disk_mesh_index(node)?)

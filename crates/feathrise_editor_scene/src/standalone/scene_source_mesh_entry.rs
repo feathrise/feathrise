@@ -2,7 +2,7 @@
 
 use super::{
     branch_collapsed, chosen_glb, click_control, key, mesh_instances, move_cursor, native_mesh,
-    open_scene_tree, request_screenshot, source_roundtrip,
+    open_scene_tree, request_checked_screenshot, request_screenshot, source_roundtrip,
     right_click_tree, row_arrow, row_name, scene_row, source_glb_entry, ui_visible,
 };
 use crate::{
@@ -12,7 +12,8 @@ use crate::{
     resources::SceneEditorState,
     ui::{
         asset_preview::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, DocumentState,
-            gltf_tree, validation_item_fields},
+            gltf_tree, morph_author::{Action as MorphAction, Tool as MorphTool},
+            validation_item_fields, weights::{TreePick, WeightEditor}},
         gltf_browser::{EditorGltfBrowserState, EditorGltfMeshSelection},
         scene_context_menu::{SceneMenuAction, visible_action_for_validation},
         scene_documents::SceneDocumentButton,
@@ -25,17 +26,20 @@ use bevy::{input::keyboard::Key, math::DVec2, prelude::*,
 use feathrise_scene_content::authoring_io::bytes_hash;
 use feathrise_editor_animation_model::{
     data::{ContentItem, ContentKind},
-    media::{AssetPreviewCanvas, AssetPreviewContent, AssetPreviewPhase},
+    media::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewContent, AssetPreviewPhase},
     request::GlbTreeSelection,
 };
 use feathrise_editor_core::PresetWorkspaceTab;
+use feathrise_editor_weights_model::components::Action as WeightAction;
 use serde_json::{Value, json};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 const SCREENSHOT: &str = "scene-tree-source-glb-node.png";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
     Expand(u8), Select(u8), Menu(u8), Open(u8), Locate, Capture,
+    Tool, CloseTool(u8), ClosedTool,
     Enter, SelectVertices, Move, Drag, Preview, Confirm, Committed, Save(u8), Saved,
     Back(u8), Returned, ReturnCapture,
 }
@@ -43,8 +47,10 @@ enum Phase {
 #[derive(Resource)]
 struct Run {
     phase: Phase,
+    action: SceneMenuAction,
     id: String,
     mesh: Option<EditorGltfMeshSelection>,
+    morph_visible: Arc<AtomicBool>,
     proof: Value,
     source: String,
     scene: String,
@@ -55,7 +61,8 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
         // 先完整走完原脏场景拦截、保存、文件根打开和关闭重开，再测试同一个摆放的对象入口。
         let Some(proof) = source_glb_entry::advance_saved(world)? else { return Ok(None); };
         let id = chosen_glb::record(world).ok_or("返回场景时缺少刚保存的摆放")?.id.clone();
-        world.insert_resource(Run { phase: Phase::Expand(0), id, mesh: None, proof, source: String::new(), scene: String::new() });
+        world.insert_resource(Run { phase: Phase::Expand(0), action: SceneMenuAction::EditSourceGlb,
+            id, mesh: None, morph_visible: default(), proof, source: String::new(), scene: String::new() });
     }
     world.resource_scope(|world, mut run: Mut<Run>| {
         let phase = run.phase;
@@ -90,11 +97,48 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
                 let Some(name) = row_name(world, row) else { return Ok(None); };
                 right_click_tree(world, Some(row), name, frame)?.map_or(Phase::Open(0), Phase::Menu)
             }
-            Phase::Open(3) => Phase::Locate,
+            Phase::Open(3) => if run.action == SceneMenuAction::EditSourceGlb { Phase::Locate } else { Phase::Tool },
             Phase::Open(frame) => {
-                let Some(button) = visible_action_for_validation(world, SceneMenuAction::EditSourceGlb)
+                let Some(button) = visible_action_for_validation(world, run.action)
                     else { return Ok(None); };
-                click_control(world, button, frame)?.map_or(Phase::Locate, Phase::Open)
+                Phase::Open(click_control(world, button, frame)?.unwrap_or(3))
+            }
+            Phase::CloseTool(3) => Phase::ClosedTool,
+            Phase::Tool | Phase::CloseTool(_) => {
+                // 不补点源文件按钮。只有真实工具已接管正确节点、图元及画布才操作关闭。
+                let Some(button) = tool_exit(world, run.action) else { return Ok(None); };
+                if let Phase::CloseTool(frame) = phase {
+                    // 截图回执只消费一次。后续按下和松开必须继续走同一轮指针点击。
+                    if frame == 0 {
+                        if !native_mesh::screenshot_done(world)? { return Ok(None); }
+                        // 视锥可见不保证首帧着色管线已经编译完成。仅按实窗回读结果重采，期间不关闭工具。
+                        if run.action == SceneMenuAction::NewSourceMorph && !run.morph_visible.load(Ordering::Acquire) {
+                            run.phase = Phase::Tool;
+                            return Ok(None);
+                        }
+                    }
+                    Phase::CloseTool(click_control(world, button, frame)?.unwrap_or(3))
+                } else {
+                    let (tool, name) = if run.action == SceneMenuAction::NewSourceMorph {
+                        ("morph", "scene-tree-source-glb-morph.png")
+                    } else { ("weights", "scene-tree-source-glb-weights.png") };
+                    let mut proof = json!({"node":5,"mesh":0,"primitive":0,"screenshot":name});
+                    if run.action == SceneMenuAction::NewSourceMorph {
+                        let Some(visible) = capture_morph(world, name, run.morph_visible.clone())? else { return Ok(None); };
+                        proof["visible_mesh"] = visible;
+                    } else {
+                        request_screenshot(world, name)?;
+                    }
+                    run.proof["startup"]["source_glb_entry"][tool] = proof;
+                    Phase::CloseTool(0)
+                }
+            }
+            Phase::ClosedTool => {
+                if world.resource::<MeshEditState>().active()
+                    || world.resource::<WeightEditor>().selected_tree(world.resource::<AssetPreviewState>().selected_tab).is_some()
+                    || tool_exit(world, run.action).is_some()
+                { return Ok(None); }
+                Phase::Back(0)
             }
             Phase::Locate | Phase::Capture => {
                 let mesh = run.mesh.as_ref().ok_or("未取得场景选中网格")?;
@@ -192,6 +236,13 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
                     || !open_scene_tree(world)? || scene_row(world, &run.id, false).is_none()
                 { return Ok(None); }
                 if world.resource::<SceneEditorState>().dirty { return Err("模型定位不应修改场景".into()); }
+                if chosen_glb::skinned() && run.action != SceneMenuAction::RigOrWeights {
+                    run.action = if run.action == SceneMenuAction::EditSourceGlb {
+                        SceneMenuAction::NewSourceMorph
+                    } else { SceneMenuAction::RigOrWeights };
+                    run.phase = Phase::Expand(0);
+                    return Ok(None);
+                }
                 if source_roundtrip() {
                     let Some(after) = instances(world) else { return Ok(None); };
                     let entry = &run.proof["startup"]["source_glb_entry"];
@@ -220,6 +271,73 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
         if phase != run.phase { eprintln!("源网格定位验收 {phase:?} → {:?}", run.phase); }
         Ok(None)
     })
+}
+
+/// 表单先于静置网格异步发布。只接受同版模型、可拾取顶点和真实窗口同时就绪的画面。
+fn capture_morph(world: &mut World, name: &str, visible: Arc<AtomicBool>) -> Result<Option<Value>, String> {
+    use crate::ui::asset_preview::project_browser_validation::visible_modeling_positions;
+    use crate::viewport::{placement_move::MoveCamera, tool_preview::foreground::Foreground};
+    use image::GenericImageView;
+    let state = world.resource::<MeshEditState>();
+    let Some(base) = state.native_model_base() else { return Ok(None); };
+    let preview = world.resource::<AssetPreviewState>();
+    if let Some(error) = preview.modeling_base_mesh_error(&base.document, base.node, base.entity, base.world) {
+        return Err(error.into());
+    }
+    if !preview.modeling_base_mesh_ready(&base.document, base.node, base.entity, base.world)
+        || world.resource::<Foreground>().vertex_count() == 0 { return Ok(None); }
+    let Some(vertices) = visible_modeling_positions(world, base.entity, 5) else { return Ok(None); };
+    let (canvas, layout) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<AssetPreviewCanvas>>()
+        .single(world).map_err(|_| "形态键验收缺少唯一模型画布")?;
+    let (size, center, inverse_scale) = (canvas.size(), layout.translation, canvas.inverse_scale_factor());
+    let (projection, pose, global) = world.query_filtered::<(&Projection, &Transform, &GlobalTransform), With<AssetPreviewCamera>>()
+        .single(world).map_err(|_| "形态键验收缺少唯一模型相机")?;
+    if global.to_matrix() != GlobalTransform::from(*pose).to_matrix() { return Ok(None); }
+    let Some(camera) = MoveCamera::from_projection(projection, global, size, inverse_scale) else { return Ok(None); };
+    let corners: Vec<_> = vertices.iter().filter_map(|p| camera.project(base.world.transform_point3(Vec3::from(*p))))
+        .filter(|p| p.abs().max_element() < 0.5).map(|p| center + p * size).collect();
+    if corners.len() != vertices.len() || corners.is_empty() { return Ok(None); }
+    let middle = corners.iter().copied().sum::<Vec2>() / corners.len() as f32;
+    // 该夹具只有一块蓝色矩形。查它的投影内部和真实顶点深色圆心，避免把网格地面或工具栏算作模型。
+    request_checked_screenshot(world, name, super::Screenshot::primary_window(), move |image| {
+        let pixel = |p: Vec2| image.get_pixel(p.x as u32, p.y as u32).0;
+        let blue = corners.iter().filter(|&&p| {
+            let [r,g,b,_] = pixel(p.lerp(middle, 0.6));
+            b > r.saturating_add(8) && b > g.saturating_add(4)
+        }).count();
+        let markers = corners.iter().filter(|&&p| {
+            let [r,g,b,_] = pixel(p);
+            r.max(g).max(b) < 32 && r.abs_diff(b) < 10
+        }).count();
+        visible.store(blue >= 2 && markers >= 2, Ordering::Release);
+        Ok(())
+    })?;
+    Ok(Some(json!({"vertices":vertices.len(),"in_view":true,"pixel_check":true})))
+}
+
+fn tool_exit(world: &mut World, action: SceneMenuAction) -> Option<Entity> {
+    let preview = world.resource::<AssetPreviewState>();
+    let path = chosen_glb::asset_path();
+    let absolute = world.resource::<DocumentState>().asset_root().join(path);
+    let session = world.resource::<AnimationEditorState>().sessions.get(&absolute)?;
+    if preview.selected_path.as_deref() != Some(path) || preview.modeling_base_document(&session.document).is_none()
+        || session.dirty() || session.timeline_open { return None; }
+    if action == SceneMenuAction::NewSourceMorph {
+        let state = world.resource::<MeshEditState>();
+        let base = state.native_model_base()?;
+        let morph = world.resource::<MorphTool>().editing_source()?;
+        if !state.input_ready() || base.source != absolute || base.node != 5
+            || !morph.matches(state) || morph.primitive.mesh != 0 || morph.primitive.primitive != 0
+            || preview.selected_tab != Some(base.tab) || !std::sync::Arc::ptr_eq(&base.document, &session.document)
+        { return None; }
+        world.query::<(Entity, &MorphAction)>().iter(world).find_map(|(entity, action)|
+            (matches!(action, MorphAction::Cancel) && ui_visible(world, entity)).then_some(entity))
+    } else {
+        let picks = world.resource::<WeightEditor>().selected_tree(preview.selected_tab)?;
+        if !matches!(picks[1], TreePick::Mesh { node: 5, mesh: 0, primitive: Some(0) }) { return None; }
+        world.query_filtered::<(Entity, &WeightAction), Without<bevy::ui::InteractionDisabled>>().iter(world)
+            .find_map(|(entity, action)| (*action == WeightAction::Close && ui_visible(world, entity)).then_some(entity))
+    }
 }
 
 // 同时读取全部同源摆放当前可见的图元。等待真正的画面采用，不强制刷新或替换场景实体。

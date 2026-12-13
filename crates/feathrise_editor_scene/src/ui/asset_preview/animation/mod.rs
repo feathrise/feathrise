@@ -21,6 +21,7 @@ pub(crate) mod project_close;
 mod mounted;
 pub(crate) use mounted::AnimatedPlacement;
 mod source_scene;
+pub(crate) use source_scene::OpenSourceMesh;
 pub(crate) use feathrise_editor_animation_model::resources::AnimationEditorState;
 pub(super) use feathrise_editor_animation_model::{
     preview::PreviewRuntime as AnimationPreviewRuntime,
@@ -203,6 +204,7 @@ pub(super) fn install(app: &mut App) {
 
     install_input_boundary(app);
     app.add_message::<PreviewRigAnimation>()
+        .add_message::<OpenSourceMesh>()
         .add_message::<crate::ui::scene_motion::OpenSceneAnimation>()
         .add_systems(Update, mounted::maintain.after(super::workspace::actions)
             .before(AnimationInputHost).in_set(SceneEditorSystemSet::Input))

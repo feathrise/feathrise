@@ -248,11 +248,10 @@ fn button(world: &mut World, run: &mut SharedRun, window: Entity, action: Action
 fn settled(world: &World) -> bool {
     use crate::ui::asset_preview::animation::{AnimationPreviewRuntime, WeightBinding};
     let Some(session) = world.resource::<WeightEditor>().session.as_ref() else { return false };
-    let Some((_, owner)) = session.asset_source() else { return false };
     // 动作开启时原模型根被隐藏，只能核对当前已发布的动作容器。
     let root = world.get_resource::<AnimationPreviewRuntime>().zip(world.get_resource::<WeightBinding>())
         .and_then(|(runtime, binding)| runtime.weight_frame_root(binding, &session.key.path))
-        .unwrap_or(owner.root);
+        .unwrap_or(session.owner.root);
     super::super::preview::settled(world, root)
 }
 
@@ -394,8 +393,7 @@ fn capture(
 /// 失败时记录真实活动图元和按钮布局，区分未进入编辑、不可见和动作未消费。
 fn diagnostic(world: &mut World) -> Value {
     let state = world.resource::<WeightEditor>();
-    let owner = state.session.as_ref().and_then(|session| session.asset_source())
-        .map(|(_, owner)| owner.root);
+    let owner = state.session.as_ref().map(|session| session.owner.root);
     let session = state.session.as_ref().map(|session| {
         let surface = session.doc.surface(session.surface);
         json!({"surface":session.surface,"node":surface.node,"mesh":surface.mesh,
@@ -912,13 +910,6 @@ fn advance(world: &mut World, run: &mut SharedRun) -> Result<Option<Value>, Stri
             }
         }
         Step::Finish => {
-            let state = world.resource::<WeightEditor>();
-            let Some(session) = state.session.as_ref() else {
-                return Ok(None);
-            };
-            if session.asset_source().is_none() {
-                return Ok(None);
-            }
             if !settled(world) {
                 return Ok(None);
             }

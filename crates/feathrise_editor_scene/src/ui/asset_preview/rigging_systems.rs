@@ -124,18 +124,24 @@ pub(super) fn actions(
     manager: Option<Res<FileManagerState>>,
     mut pickers: Option<ResMut<Messages<OpenAnimationPicker>>>,
     preview: Res<AssetPreviewState>,
+    reveal: Option<Res<crate::ui::gltf_browser::TreeReveal>>,
 ) {
-    let Some(action) = buttons
+    let action = buttons
         .iter()
-        .find_map(|(action, click)| click.is_clicked().then_some(*action))
-    else {
-        return;
-    };
+        .find_map(|(action, click)| click.is_clicked().then_some(*action));
+    let requested = reveal.as_ref().and_then(|reveal| reveal.ready_tool.as_ref())
+        .filter(|(_, tool)| matches!(tool, crate::ui::gltf_browser::SourceTool::RigOrWeights(_)));
+    if action.is_none() && requested.is_none() { return; }
     let context = contexts.p0();
     let Some(source) = context.candidate() else {
         return;
     };
-    if (action == RigAction::Launch && context.preview.sidebar_model_tools_hidden)
+    // 已有蒙皮时由权重入口处理同一个请求，绝不能误触发“选择动作文件”。
+    let launch = requested.is_some_and(|(file, _)| source.entry == Entry::Unskinned
+        && context.active_tab_id() == Some(file.tab) && source.generation == file.generation
+        && source.path == file.path && source.root == file.asset_root);
+    let Some(action) = action.or_else(|| launch.then_some(RigAction::Launch)) else { return; };
+    if (action == RigAction::Launch && !launch && context.preview.sidebar_model_tools_hidden)
         || !context.can_input()
         || context
             .mouse_guard

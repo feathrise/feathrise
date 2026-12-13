@@ -408,7 +408,8 @@ fn diagnostic(world: &mut World, capture_pending: bool) -> Value {
     let session = world.resource::<WeightEditor>().session.as_ref().map(|session| {
         let source = session.key.root.join(&session.key.path);
         let model = editor.sessions.get(&source);
-        let asset = session.asset_source().map(|(document, owner)| {
+        let asset = {
+            let (document, owner) = (&session.source, session.owner);
             let preview = world.resource::<AssetPreviewState>();
             let shown = preview.displayed_model_document(document);
             json!({
@@ -428,7 +429,7 @@ fn diagnostic(world: &mut World, capture_pending: bool) -> Value {
                 "displayed_gltf": shown.map(|shown| format!("{:?}", shown.gltf.id())),
                 "session_gltf": format!("{:?}", session.gltf.id()),
             })
-        });
+        };
         json!({"key": format!("{:?}", session.key), "stale": session.stale, "asset":asset})
     });
     let draw = super::super::preview::draw_diagnostic(world);

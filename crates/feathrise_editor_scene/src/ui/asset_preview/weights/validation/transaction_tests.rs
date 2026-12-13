@@ -34,7 +34,7 @@ fn decode(source: &AnimationDocument, operations: WeightOperations) -> Arc<dyn W
     bevy::tasks::block_on((operations.load_structure)(structure, 0, Arc::new(AtomicBool::new(false)))).unwrap()
 }
 
-fn until(app: &mut App, description: &str, done: impl Fn(&World) -> bool) {
+pub(super) fn until(app: &mut App, description: &str, done: impl Fn(&World) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         app.update();
@@ -62,16 +62,15 @@ fn show_and_reload(app: &mut App, path: &Path) -> Arc<AnimationDocument> {
     app.world_mut().resource_mut::<AssetPreviewState>().displayed_document.as_mut().unwrap().document = source.clone();
     until(app, "权重会话重读", |world| {
         let weights = world.resource::<WeightEditor>();
-        weights.session.as_ref().and_then(Session::asset_source)
-            .is_some_and(|(actual, _)| Arc::ptr_eq(actual, &source)) && !weights.busy() && !weights.refresh
+        weights.session.as_ref().is_some_and(|session| Arc::ptr_eq(&session.source, &source))
+            && !weights.busy() && !weights.refresh
     });
     source
 }
 
 /// 使用同一动画夹具和真实 Ready 观察器；画布及新绑定仅由轻量测试模拟。
-fn pose_handoff_fixture() -> (App, std::path::PathBuf, ModelEditOwner, [Entity; 2]) {
-    let folder = std::env::temp_dir().join(format!("feathrise-pose-handoff-{}-{}", std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+pub(super) fn model_fixture() -> (App, std::path::PathBuf, ModelEditOwner, [Entity; 2]) {
+    let folder = std::env::temp_dir().join(format!("feathrise-weights-{}", bevy::asset::uuid::Uuid::new_v4().simple()));
     std::fs::create_dir(&folder).unwrap();
     let folder = folder.canonicalize().unwrap();
     let path = folder.join("fixture.glb");
@@ -81,8 +80,6 @@ fn pose_handoff_fixture() -> (App, std::path::PathBuf, ModelEditOwner, [Entity; 
     app.add_plugins((MinimalPlugins, feathrise_editor_glb::GlbEditorPlugin))
         .add_message::<AssetEvent<Gltf>>()
         .add_message::<RequestWeightCommand>()
-        .add_message::<crate::ui::scene_source_glb::SourceGlbRequest>()
-        .add_message::<crate::ui::scene_source_glb::SourceGlbReceipt>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<SceneEditorState>().init_resource::<WeightPreview>().init_resource::<Assets<Mesh>>();
     feathrise_editor_animation::test_support::install_document_drive(&mut app);
@@ -97,7 +94,7 @@ fn pose_handoff_fixture() -> (App, std::path::PathBuf, ModelEditOwner, [Entity; 
     let gltf = Handle::<Gltf>::default();
     let root = Entity::PLACEHOLDER;
     let owner = ModelEditOwner { tab: 1, root, generation: 1 };
-    let key = Key { root: folder.clone(), path: "fixture.glb".into(), tab: 1, scene: None };
+    let key = Key { root: folder.clone(), path: "fixture.glb".into(), tab: 1 };
     let mut session = Session::new(key.clone(), gltf.clone(), doc, source.clone(), owner);
     session.joint = 1;
     session.drafts[0].selection = vec![1].into();
@@ -111,10 +108,8 @@ fn pose_handoff_fixture() -> (App, std::path::PathBuf, ModelEditOwner, [Entity; 
     let frame = animation.weight_frame(animation.position()).unwrap();
     assert!(animation.show_weight_rest(frame));
     let bookmark = Bookmark { frame, view: default() };
-    let mut editor = WeightEditor { session: Some(session), problem: Some(bookmark),
+    let editor = WeightEditor { session: Some(session), problem: Some(bookmark),
         pose_return: Some(PoseReturn { key, bookmark, source_node: 1, model_node: 1 }), ..default() };
-    let locks = editor.session.as_ref().unwrap().current_locks().clone();
-    systems::queue(&mut editor, Operation::Set { joint: 1, amount: 1.0, locks }, Reason::Edit);
     let mut model = AssetPreviewModelSession::new(1, gltf.clone());
     model.scene_ready = true;
     let preview = AssetPreviewState { selected_path: Some("fixture.glb".into()), render_visible: true,
@@ -144,6 +139,14 @@ fn pose_handoff_fixture() -> (App, std::path::PathBuf, ModelEditOwner, [Entity; 
         sidebar_assets_visible: true, weights_own_viewport: true, tab: PresetWorkspaceTab::AssetPreview, ..default() })
         .insert_resource(preview).insert_resource(media).insert_resource(workspace).insert_resource(documents)
         .insert_resource(sidebar).insert_resource(editor).insert_resource(animation).insert_resource(binding);
+    (app, path, owner, roots)
+}
+
+fn pose_handoff_fixture() -> (App, std::path::PathBuf, ModelEditOwner, [Entity; 2]) {
+    let (mut app, path, owner, roots) = model_fixture();
+    let mut editor = app.world_mut().resource_mut::<WeightEditor>();
+    let locks = editor.session.as_ref().unwrap().current_locks().clone();
+    systems::queue(&mut editor, Operation::Set { joint: 1, amount: 1.0, locks }, Reason::Edit);
     (app, path, owner, roots)
 }
 
@@ -254,7 +257,7 @@ fn pose_bookmark_follows_own_weight_commit_and_rejects_other_changes() {
         displayed.document = next.clone();
     }
     until(&mut app, "问题帧模型重读", |world| world.resource::<WeightEditor>().session.as_ref()
-        .and_then(Session::asset_source).is_some_and(|(source, _)| Arc::ptr_eq(source, &next)));
+        .is_some_and(|session| Arc::ptr_eq(&session.source, &next)));
     assert!(app.world().resource::<WeightEditor>().pose_handoff.as_ref().is_some_and(|handoff| handoff.verified));
     let request = app.world().resource::<AnimationEditorState>().model_binding_revision;
     let nodes = [app.world_mut().spawn_empty().id(), app.world_mut().spawn_empty().id()];
@@ -313,7 +316,7 @@ fn pose_bookmark_follows_own_weight_commit_and_rejects_other_changes() {
             shown.document = next.clone();
         }
         until(&mut app, "权重历史模型重读", |world| world.resource::<WeightEditor>().session.as_ref()
-            .and_then(Session::asset_source).is_some_and(|(source, _)| Arc::ptr_eq(source, &next)));
+            .is_some_and(|session| Arc::ptr_eq(&session.source, &next)));
         let request = app.world().resource::<AnimationEditorState>().model_binding_revision;
         {
             let mut binding = app.world_mut().resource_mut::<BindingState>();
@@ -426,7 +429,7 @@ fn external_reordered_motion_bookmark_requires_both_source_files_and_node_mappin
         shown.document = next.clone();
     }
     until(&mut app, "外部动作模型重读", |world| world.resource::<WeightEditor>().session.as_ref()
-        .and_then(Session::asset_source).is_some_and(|(source, _)| Arc::ptr_eq(source, &next)));
+        .is_some_and(|session| Arc::ptr_eq(&session.source, &next)));
     let request = app.world().resource::<AnimationEditorState>().model_binding_revision;
     let nodes = [app.world_mut().spawn_empty().id(), app.world_mut().spawn_empty().id()];
     {
@@ -492,8 +495,6 @@ fn actual_weight_history_survives_delayed_display_undo_redo_and_external_change(
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, feathrise_editor_glb::GlbEditorPlugin))
         .add_message::<AssetEvent<Gltf>>()
-        .add_message::<crate::ui::scene_source_glb::SourceGlbRequest>()
-        .add_message::<crate::ui::scene_source_glb::SourceGlbReceipt>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<SceneEditorState>().init_resource::<WeightPreview>().init_resource::<Assets<Mesh>>();
     feathrise_editor_animation::test_support::install_document_drive(&mut app);
@@ -507,7 +508,7 @@ fn actual_weight_history_survives_delayed_display_undo_redo_and_external_change(
     let gltf = Handle::<Gltf>::default();
     let root = Entity::PLACEHOLDER;
     let owner = ModelEditOwner { tab: 1, root, generation: 1 };
-    let key = Key { root: folder.clone(), path: "fixture.glb".into(), tab: 1, scene: None };
+    let key = Key { root: folder.clone(), path: "fixture.glb".into(), tab: 1 };
     let mut session = Session::new(key, gltf.clone(), weights, original.clone(), owner);
     session.joint = 64;
     session.drafts[0].selection = vec![1].into();
@@ -554,7 +555,7 @@ fn actual_weight_history_survives_delayed_display_undo_redo_and_external_change(
     assert_eq!(std::fs::read(&path).unwrap(), original_bytes);
     let state = app.world().resource::<WeightEditor>();
     assert!(!state.commit_failed && !state.session.as_ref().unwrap().dirty());
-    assert!(Arc::ptr_eq(state.session.as_ref().unwrap().asset_source().unwrap().0, &original));
+    assert!(Arc::ptr_eq(&state.session.as_ref().unwrap().source, &original));
     // 正常权重页不会在同版画布重载前提供撤销；下方主动交错测试共同文档系统。
     let mut commands = SystemState::<WeightCommands>::new(app.world_mut());
     assert!(commands.get(app.world()).unwrap().request(EditorAction::Undo).is_none());
@@ -577,7 +578,7 @@ fn actual_weight_history_survives_delayed_display_undo_redo_and_external_change(
     });
     let redone = document(&app, &path);
     assert_eq!(decode(&redone, operations).surface(0).original[1].weight(64), 1.0);
-    assert!(Arc::ptr_eq(app.world().resource::<WeightEditor>().session.as_ref().unwrap().asset_source().unwrap().0, &original));
+    assert!(Arc::ptr_eq(&app.world().resource::<WeightEditor>().session.as_ref().unwrap().source, &original));
     show_and_reload(&mut app, &path);
     assert_eq!(app.world().resource::<WeightEditor>().session.as_ref().unwrap().drafts[0].weights[1].weight(64), 1.0);
 

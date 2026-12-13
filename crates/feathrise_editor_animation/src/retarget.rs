@@ -372,7 +372,7 @@ mod tests {
         local[4].rotation = Quat::from_rotation_z(-0.8);
         let source = Arc::new(source);
         let mut pose = Pose { document: Arc::downgrade(&source), clip: 0, draft: None, time: 0.0,
-            world: world_matrices(&source.nodes, &local), local, morph_weights: default(), model_local: None,
+            world: world_matrices(&source.nodes, &local), local, materials: Default::default(), morph_weights: default(), model_local: None,
             model_world: None, skeleton: Arc::from([]), bounds: rig.bounds };
         apply_retarget(&mut pose, &rig);
         let target_world = pose.model_world.as_ref().unwrap();

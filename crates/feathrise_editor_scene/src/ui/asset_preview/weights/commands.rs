@@ -133,14 +133,15 @@ impl WeightCommands<'_> {
         }
         Some(WeightCommandStatus {
             ready: session.is_some_and(|session| {
-                session.asset_source().is_some_and(|(source, owner)| self.preview.as_ref().is_some_and(|preview| {
-                    preview.displayed_model_document(source).is_some_and(|shown|
+                self.preview.as_ref().is_some_and(|preview| {
+                    let owner = session.owner;
+                    preview.displayed_model_document(&session.source).is_some_and(|shown|
                         shown.root == owner.root && shown.generation == owner.generation
                             && shown.gltf == session.gltf)
                         && preview.render_visible
                         && preview.external_preview.is_none()
                         && preview.selected_path.as_deref() == Some(session.key.path.as_str())
-                }))
+                })
             }) && self
                 .layout
                 .as_ref()
@@ -163,12 +164,11 @@ impl WeightCommands<'_> {
             return None;
         }
         let session = self.session()?;
-        let (source, owner) = session.asset_source()?;
         Some(RequestWeightCommand {
             action,
             key: session.key.clone(),
-            owner,
-            source: Arc::downgrade(source),
+            owner: session.owner,
+            source: Arc::downgrade(&session.source),
         })
     }
 }
@@ -200,8 +200,8 @@ pub(super) fn receive(
         .session
         .as_ref()
         .filter(|session| session.key == request.key && !session.stale
-            && !session.dirty() && session.asset_source().is_some_and(|(source, owner)|
-                owner == request.owner && Arc::as_ptr(source) == request.source.as_ptr())
+            && !session.dirty() && session.owner == request.owner
+            && Arc::as_ptr(&session.source) == request.source.as_ptr()
             && target.projection_ready(session) && !source_conflict(animation.as_deref(), session))
     else {
         return;
@@ -213,14 +213,13 @@ pub(super) fn receive(
         _ => return,
     };
     let Some(animation) = animation.as_deref_mut() else { return; };
-    let Some((source, owner)) = session.asset_source() else { return; };
-    let source = source.clone();
+    let source = session.source.clone();
     let key = session.key.clone();
     let path = key.root.join(&key.path);
     let history = animation.sessions.get(&path).and_then(|model|
         weight_history(&model.history, model.cursor, action)
             .map(|(undo, before, after)| (model.cursor, undo, before, after)));
-    match animation.queue_model_document_action(&path, &source, owner, action) {
+    match animation.queue_model_document_action(&path, &source, session.owner, action) {
         Ok(()) => if let Some((cursor, undo, before, after)) = history {
             // 必须等待原文档系统确认同一条历史，不能把点击当成撤销成功。
             state.commit = Some(Commit::History { key, source, cursor, undo, before, after });

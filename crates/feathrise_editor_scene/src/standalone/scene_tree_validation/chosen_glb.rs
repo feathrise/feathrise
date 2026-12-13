@@ -20,7 +20,7 @@ pub(in super::super) struct Check {
     placement_click: u8,
 }
 
-fn skinned() -> bool {
+pub(super) fn skinned() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("skinned-glb")
 }
 

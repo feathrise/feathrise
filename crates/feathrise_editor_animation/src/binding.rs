@@ -98,9 +98,9 @@ fn compatible(
         }
     }
     let mut animated = vec![false; source.nodes.len()];
-    // 形态权重由同源网格的目标顺序定义。手动骨架绑定只要求和写入有变换轨道的节点。
+    // 材质与形态权重仅属于同源模型，手动绑定只匹配变换轨。
     for channel in source.clips.iter().flat_map(|c| &c.channels)
-        .filter(|channel| channel.path != "weights")
+        .filter(|channel| matches!(channel.path.as_str(), "translation" | "rotation" | "scale"))
     {
         animated[channel.node] = true;
     }
@@ -478,7 +478,8 @@ fn drive(
                 }
                 if meshes.contains(*entity) && (!identity.retarget || skinned_meshes.contains(*entity)) {
                     bank.mesh_count += 1;
-                    if target.is_some() && let Some(surface) = surfaces.resolve(*entity) {
+                    // 独立打开和场景内原位预览都按同一份源节点、图元目录驱动材质。
+                    if embedded && let Some(surface) = surfaces.resolve(*entity) {
                         bank.primitives.insert((surface.node_index, surface.index), *entity);
                     }
                 }

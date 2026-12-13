@@ -22,7 +22,8 @@ pub fn line_icon(paths: &[&[(f32, f32)]], size: f32, color: Color) -> impl Scene
     let strokes: Vec<Box<dyn Scene>> = paths.iter().flat_map(|path| path.windows(2))
         .map(|points| Box::new(stroke(point(points[0]), point(points[1]), color)) as Box<dyn Scene>)
         .collect();
-    bsn! { Pickable::IGNORE ~{FocusPolicy::Pass}
+    // 只在图标内保留小数坐标。逐段取整会把相同线宽的上下箭头分别压成一像素和两像素。
+    bsn! { Pickable::IGNORE ~{FocusPolicy::Pass} LayoutConfig { use_rounding: false }
         Node { width: px(size), height: px(size), flex_shrink: 0.0 }
         Children [{strokes}] }
 }

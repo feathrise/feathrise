@@ -6,6 +6,7 @@ use crate::{
     resources::{EditorViewportSelectionState, SceneEditorState},
     types::EditorTool,
     viewport::{
+        components::ViewportHost, context::ActiveDocument,
         SelectedPlacementViewportState, SelectedPortalViewportState, SelectedWaterViewportState,
         modes::ViewportModeState,
     },
@@ -14,6 +15,7 @@ use bevy::prelude::*;
 
 pub(crate) fn sync_multi_selection_ownership(
     selection: Res<PlacementSelectionSet>,
+    document: ActiveDocument,
     mut editor: ResMut<SceneEditorState>,
     mut legacy: ResMut<EditorViewportSelectionState>,
     mut characters: ResMut<SceneInteractionState>,
@@ -22,7 +24,7 @@ pub(crate) fn sync_multi_selection_ownership(
     mut placement: ResMut<SelectedPlacementViewportState>,
     mut modes: ResMut<ViewportModeState>,
 ) {
-    if !selection.is_changed()
+    if document.host() == Some(ViewportHost::Asset) || !selection.is_changed()
         || selection.members.is_empty()
         || !editor.open
         || selection.scene_id != editor.selected_scene_id

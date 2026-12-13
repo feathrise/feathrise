@@ -1,6 +1,7 @@
 //! 原生窗口实拖同文件材质；校验正在显示的四个图元、原动画草稿、磁盘引用与新路径重开。
 
 use super::*;
+mod motion;
 use feathrise_editor_animation_model::{
     resources::BindingState,
     types::{EmbeddedNodeIndex, EmbeddedPrimitive},
@@ -30,11 +31,13 @@ enum Step {
     Read,
     Reopen,
     Image,
+    Motion(motion::Stage),
 }
 
 #[derive(Resource, Default)]
 struct Probe {
     step: Step,
+    button: Option<(Entity, bevy::math::DVec2)>,
     drag: Option<(Entity, bevy::math::DVec2, bevy::math::DVec2, u8)>,
     read: Option<Task<Result<Value, String>>>,
     proof: Value,
@@ -49,6 +52,17 @@ pub(super) fn start(world: &mut World) -> Result<(), String> {
     reveal_asset(world, FILE)
 }
 
+fn published(world: &World) -> bool {
+    let author = world.resource::<AnimationEditorState>();
+    let preview = world.resource::<AssetPreviewState>();
+    // 新建后点回对象可能已回到静态模型。只有动画接管画布时才等待姿势容器。
+    if author.editing_animation() || author.timeline_shown() && author.visible() {
+        world.resource::<PreviewRuntime>().model_pose_published(author, preview, world.resource::<BindingState>())
+    } else {
+        author.current().is_some_and(|s| preview.displayed_model_document(&s.document).is_some())
+    }
+}
+
 pub(super) fn diagnostic(world: &mut World) -> Value {
     let stage = world
         .get_resource::<Probe>()
@@ -59,6 +73,8 @@ pub(super) fn diagnostic(world: &mut World) -> Value {
         .clone()
         .unwrap_or_default();
     let colors = colors(world, &file);
+    let displayed = published(world);
+    let groups = crate::ui::scene_source_glb::object_sections_for_validation(world, false).is_some();
     let button = bridge::composition_button(world,"slot-redo").map(|e| {
         json!({"entity":format!("{e:?}"),"visible":crate::standalone::validation_fixture::ui_visible(world,e)})
     });
@@ -67,7 +83,7 @@ pub(super) fn diagnostic(world: &mut World) -> Value {
     let fields = crate::ui::asset_preview::validation_item_fields(world);
     let tree = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
     let session = world.resource::<AnimationEditorState>().current();
-    json!({"stage":stage,"visible_materials":colors,"redo_button":button,"slots_visible":slots,
+    json!({"stage":stage,"visible_materials":colors,"redo_button":button,"slots_visible":slots,"published":displayed,"object_groups":groups,
         "tree_path":tree.path,"tree_item":tree.item.map(|item| format!("{:?}{}", item.kind, item.id)),"fields":fields,
         "source_changed":session.map(|s|s.source_changed),"disk_conflict":session.map(|s|s.external_change_confirmed),
         "dirty":session.map(|s|s.dirty()),"clips":session.map(|s|s.document.clips.len())})
@@ -87,6 +103,7 @@ fn step(
     fixture: &mut Fixture,
     paths: &Paths,
 ) -> Result<bool, String> {
+    if let Step::Motion(stage) = probe.step { return motion::advance(world, probe, fixture, paths, stage); }
     let author = world.resource::<AnimationEditorState>();
     let file = if probe.step == Step::Reopen || probe.step == Step::Image {
         REOPENED
@@ -95,13 +112,26 @@ fn step(
     };
     let active = author.active.as_ref() == Some(&paths.assets.join(file));
     let ready = active && !author.busy() && author.current().is_some_and(|s| !s.source_changed);
+    // 旧预览根也可能已换成草稿颜色。等本次文档、完整姿势和对象属性同时发布，再点击原材质槽按钮。
+    let await_panel = matches!(probe.step, Step::Slots | Step::Primitive | Step::Preview | Step::Undo | Step::Redo | Step::Save);
     let cursor = author.current().map(|s| s.cursor);
     let clean = author.current().is_some_and(|s| !s.dirty());
     let count = author.active_document().map(|d| d.clips.len());
     let status = author.status.clone();
-    let click = |w: &mut World, f: &mut Fixture, name: &str| {
-        let b = bridge::composition_button(w, name);
-        click_property_button(w, f, name, b)
+    if await_panel && fixture.click.is_none() && (!ready || !published(world)
+        || crate::ui::scene_source_glb::object_sections_for_validation(world, false).is_none())
+    {
+        probe.button = None;
+        return Ok(false);
+    }
+    let mut click = |w: &mut World, f: &mut Fixture, name: &str| {
+        let button = bridge::composition_button(w, name);
+        if f.click.is_none() {
+            // 几何摘要排版和滚动会移动槽位。原按钮在相邻布局中位置不变后再按下。
+            let anchor = button.and_then(|e| Some((e, w.get::<UiGlobalTransform>(e)?.translation.as_dvec2())));
+            if std::mem::replace(&mut probe.button, anchor) != anchor { return Ok(false); }
+        }
+        click_property_button(w, f, name, button)
     };
     let before = probe.step;
     match before {
@@ -227,7 +257,10 @@ fn step(
             capture_mode(world, "glb-material-slots.png")?;
             probe.step = Step::Image;
         }
-        Step::Image if mode_captured(world)? => return Ok(true),
+        Step::Image if mode_captured(world)? => {
+            probe.read = None;
+            probe.step = Step::Motion(motion::Stage::Tree(false));
+        }
         _ => {}
     }
     if before != probe.step {
@@ -274,16 +307,17 @@ fn colors(world: &mut World, path: &str) -> Option<[u8; 4]> {
         if e.is_none() {
             continue;
         }
-        let color = world
+        let material = world
             .resource::<Assets<StandardMaterial>>()
-            .get(&handle.0)?
-            .base_color
-            .to_linear()
-            .to_f32_array();
+            .get(&handle.0)?;
+        let color = material.base_color.to_linear().to_f32_array();
         result[2 * node.0 + primitive.index] = if near_color(color, [0.8, 0.05, 0.04, 1.0]) {
             0
         } else if near_color(color, [0.03, 0.2, 0.85, 1.0]) {
             1
+        } else if near_color(material.base_color.to_srgba().to_f32_array(), [0.125, 0.75, 0.25, 1.0])
+            && (material.perceptual_roughness - 0.375).abs() < 1e-5 {
+            2
         } else {
             return None;
         };

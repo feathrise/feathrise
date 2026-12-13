@@ -17,20 +17,11 @@ pub fn copy(
         .iter()
         .enumerate()
         .filter_map(|(i, c)| {
-            let keys: Vec<_> = c
-                .keys
-                .iter()
-                .filter(|k| selection.contains(i, k.time))
-                .cloned()
-                .collect();
+            let keys = key_edit::copy(i, selection, c.keys.iter().map(|k| k.time), |j| c.keys[j].clone());
             (!keys.is_empty()).then(|| (c.node, c.path.clone(), keys))
         })
         .collect();
-    let origin = keys
-        .iter()
-        .flat_map(|(_, _, keys)| keys.iter().map(|k| k.time))
-        .reduce(f32::min)
-        .ok_or("请先选择关键帧")?;
+    let origin = key_edit::origin(keys.iter().map(|(_, _, keys)| keys))?;
     Ok(Arc::new(Clipboard {
         source,
         source_identity: document.source_identity.clone(),
@@ -39,22 +30,29 @@ pub fn copy(
     }))
 }
 
+#[cfg(test)]
 pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Edit, String> {
+    build_with_selection(document, command, &mut KeySelection::default())
+}
+
+pub(super) fn build_with_selection(document: &AnimationDocument, command: Command, selected: &mut KeySelection) -> Result<Edit, String> {
+    use key_edit::Change;
     let clip_position = |id| document.clips.binary_search_by_key(&id, |clip| clip.source_index)
         .map_err(|_| "动画片段已改变，请重新选择".to_owned());
     let clip = match &command {
         Command::ImportClips { source, rows, adapt } => return super::composition::import(document, source, rows, *adapt),
-        Command::CreateClip => return document.create_clip().map(|clip| Edit::AppendClip(Arc::new(clip))),
+        Command::CreateClip => return Ok(Edit::AppendClip(Arc::new(document.create_clip()?))),
         Command::CreateMorphTrack { clip, node } => {
             let original = document.clips.get(*clip).ok_or("动作已改变")?;
-            let channel = document.create_morph_track(original, *node)?;
+            let mut appended = vec![document.create_morph_track(original, *node)?];
+            document.prepare_material_channels(&original.channels, &mut appended);
             // 轨道创建走普通通道历史，撤销后可重做，保存时保留源文件的其他动画。
             return Ok(Edit::Channels {
                 clip: *clip,
                 duration: None,
                 preserve_pose_bone: false,
                 values: Default::default(),
-                appended: vec![channel].into(),
+                appended: appended.into(),
                 first_appended: original.channels.len(),
             });
         }
@@ -99,7 +97,7 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
         | Command::Delete { clip, .. }
         | Command::Paste { clip, .. }
         | Command::Pose { clip, .. }
-        | Command::CapturePose { clip, .. } => *clip,
+        | Command::InsertKeys { clip, .. } => *clip,
     };
     let original = document.clips.get(clip).ok_or("动作已改变")?;
     let duration = match &command {
@@ -111,7 +109,10 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
     {
         return Err("目标骨骼的变换不可写入动画，整组姿势未插入".into());
     }
-    if let Command::Paste { clipboard, .. } = &command {
+    if let Command::Paste { source, clipboard, .. } = &command {
+        if *source != clipboard.source {
+            return Err("剪贴板只支持同一动画文件的动作，避免误写不同骨架".into());
+        }
         // 同路径重导出也可能重新编号骨骼；后台入口独立拒绝旧命令，不能仅靠清空UI剪贴板。
         if !Arc::ptr_eq(&document.source_identity, &clipboard.source_identity) {
             return Err("动画来源已重新载入，请重新复制关键帧后再粘贴".into());
@@ -133,63 +134,32 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
         {
             continue; // 批量插帧只复制本次实际修改的曲线。
         }
+        if let Command::InsertKeys { tracks, .. } = &command && !tracks.contains(&index) { continue; }
+        // 剪贴板按源节点和属性寻址；返回选区始终使用目标动作的真实通道索引。
+        let change = match &command {
+            Command::Move { selection, delta, .. } => Some(Change::Move(selection, *delta)),
+            Command::Delete { selection, .. } => Some(Change::Delete(selection)),
+            Command::Paste { clipboard, at, .. } => {
+                let Some((_, _, keys)) = clipboard.keys.iter()
+                    .find(|(node, path, _)| *node == channel.node && *path == channel.path) else { continue; };
+                Some(Change::Paste { keys, origin: clipboard.origin, at: *at })
+            }
+            _ => None,
+        };
+        if let Some(Change::Move(selection, _) | Change::Delete(selection)) = &change
+            && !selection.0.iter().any(|&(row, _, _)| row == index) { continue; }
         let mut after = channel.clone();
+        if let Some(change) = change {
+            if !key_edit::apply(&mut after.keys, index, change, None, selected)? { continue; }
+            // 跨片段粘贴时沿用目标插值，补齐来自普通曲线的空切线。
+            if matches!(command, Command::Paste { .. }) && after.interpolation == "CUBICSPLINE" {
+                after.set_interpolation("CUBICSPLINE")?;
+            }
+        }
         match &command {
             Command::ScaleClipDuration { .. } => {
                 let change = duration.as_ref().expect("时长已核对");
                 after.scale_times(change.before, change.after)?;
-            }
-            Command::Move {
-                selection, delta, ..
-            } => {
-                if !delta.is_finite() {
-                    return Err("移动时间必须有限".into());
-                }
-                for key in &mut after.keys {
-                    if selection.contains(index, key.time) {
-                        key.time += delta;
-                    }
-                }
-                // 先整体移动再排序和验冲突，允许相邻选中键一起平移，禁止覆盖未选中的键。
-                after.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
-                if after.keys.iter().any(|k| k.time < 0.0) {
-                    return Err("选区不能移到第0帧之前".into());
-                }
-                if after
-                    .keys
-                    .windows(2)
-                    .any(|w| (w[1].time - w[0].time).abs() < 1e-6)
-                {
-                    return Err("目标帧已有未选中关键帧，移动已取消".into());
-                }
-            }
-            Command::Delete { selection, .. } => {
-                after.keys.retain(|k| !selection.contains(index, k.time))
-            }
-            Command::Paste {
-                source,
-                clipboard,
-                at,
-                ..
-            } => {
-                if *source != clipboard.source {
-                    return Err("剪贴板只支持同一动画文件的动作，避免误写不同骨架".into());
-                }
-                if let Some((_, _, keys)) = clipboard
-                    .keys
-                    .iter()
-                    .find(|(node, path, _)| *node == channel.node && *path == channel.path)
-                {
-                    for key in keys {
-                        let mut key = key.clone();
-                        key.time = key.time - clipboard.origin + at;
-                        if after.keys.iter().any(|k| (k.time - key.time).abs() < 1e-6) {
-                            return Err("粘贴位置已有关键帧，请移动播放头后重试".into());
-                        }
-                        after.keys.push(key);
-                    }
-                    after.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
-                }
             }
             Command::Pose { draft, time, .. } => {
                 let transform = draft.get(channel.node).expect("已核对改动通道").transform;
@@ -197,8 +167,10 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
                 // 精确秒值决定已有键的身份，近邻的合法关键帧仍各自保留。
                 after.insert_key(*time, pose_key(channel, transform, property, *time))?;
             }
-            Command::CapturePose { node, time, .. } if channel.node == *node => {
-                after.insert_key(*time, channel.sample(*time))?;
+            Command::InsertKeys { time, whole_pose, .. } => {
+                // 空材质行从原始材质取值，已有曲线沿用原插值和切线。
+                after.insert_key(*time, document.channel_value(channel, *time))?;
+                if !whole_pose { selected.0.push((index, *time, *time)); }
             }
             _ => {}
         }
@@ -208,7 +180,7 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
         }
     }
     let mut appended = Vec::new();
-    let preserve_pose_bone = matches!(command, Command::Pose { .. } | Command::CapturePose { .. });
+    let preserve_pose_bone = matches!(command, Command::Pose { .. } | Command::InsertKeys { whole_pose: true, .. });
     if let Command::Pose { draft, time, .. } = command {
         let existing: HashSet<_> = original.channels.iter().filter_map(|channel| {
             Some((channel.node, PoseProperty::from_path(&channel.path)?))
@@ -222,6 +194,7 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
             let transform = draft.get(node).expect("新增通道来自当前草稿").transform;
             channel.insert_key(time, pose_key(channel, transform, property, time))?;
         }
+        document.prepare_material_channels(&original.channels, &mut appended);
     }
     if values.is_empty() && appended.is_empty() && duration.is_none() {
         return Err("没有可修改的关键帧；请选择通道中的关键帧或改变姿势".into());
@@ -345,6 +318,57 @@ mod tests {
         edit.apply(&mut doc, false).unwrap();
         assert_eq!(doc.clips[0].channels[0].keys, before);
     }
+
+    #[test]
+    fn move_and_paste_restore_only_the_keys_actually_changed_and_original_tangents_on_undo() {
+        let mut doc = super::super::data::tests::test_document();
+        let channel = &mut doc.clips[0].channels[0];
+        channel.insert_key(1.0, vec![1.0; 3]).unwrap();
+        channel.set_interpolation("CUBICSPLINE").unwrap();
+        channel.keys[0].out_tangent[0] = 4.0;
+        let before = channel.keys.clone();
+        let selection = KeySelection(vec![(0, 0.0, 1.0)]);
+        let source = PathBuf::from("a.glb");
+        let clipboard = copy(&doc, 0, &selection, source.clone()).unwrap();
+        for command in [
+            Command::Move { clip: 0, selection, delta: 1.5 },
+            Command::Paste { clip: 0, source, clipboard, at: 1.5 },
+        ] {
+            let mut updated = KeySelection::default();
+            let edit = build_with_selection(&doc, command, &mut updated).unwrap();
+            assert_eq!(updated, KeySelection(vec![(0, 1.5, 1.5), (0, 2.5, 2.5)]));
+            edit.apply(&mut doc, true).unwrap();
+            let keys = &doc.clips[0].channels[0].keys;
+            assert_eq!(keys.iter().find(|k| k.time == 1.5).unwrap().out_tangent[0], 4.0);
+            assert_eq!(keys.iter().find(|k| k.time == 2.0).unwrap(), &before[2]);
+            edit.apply(&mut doc, false).unwrap();
+            assert_eq!(doc.clips[0].channels[0].keys, before);
+        }
+    }
+
+    #[test]
+    fn copy_into_reordered_cubic_track_preserves_nearby_times_and_rejects_true_overlap() {
+        let mut doc = super::super::data::tests::test_document();
+        let source = PathBuf::from("a.glb");
+        let clipboard = copy(&doc, 1, &KeySelection::single(0, 0.0), source.clone()).unwrap();
+        doc.clips[0].channels.swap(0, 1);
+        doc.clips[0].channels[1].set_interpolation("CUBICSPLINE").unwrap();
+        let at = 0.000_000_5;
+        let paste = || Command::Paste { clip: 0, source: source.clone(), clipboard: clipboard.clone(), at };
+        let mut updated = KeySelection::default();
+        let edit = build_with_selection(&doc, paste(), &mut updated).unwrap();
+        assert_eq!(updated, KeySelection::single(1, at));
+        edit.apply(&mut doc, true).unwrap();
+        let keys = &doc.clips[0].channels[1].keys;
+        assert_eq!((keys[0].time, keys[1].time), (0.0, at));
+        assert_eq!(keys[1].in_tangent, [0.0; 3]);
+        assert!(build(&doc, paste()).is_err());
+        assert!(build(&doc, Command::Move { clip: 0, selection: KeySelection(vec![(1, 0.0, at)]), delta: 100.0 }).is_err());
+        let moved = build(&doc, Command::Move { clip: 0, selection: updated, delta: -at / 2.0 }).unwrap();
+        moved.apply(&mut doc, true).unwrap();
+        assert_eq!(doc.clips[0].channels[1].keys[1].time, at / 2.0);
+    }
+
     #[test]
     fn move_collision_and_negative_time_preserve_document() {
         let doc = super::super::data::tests::test_document();

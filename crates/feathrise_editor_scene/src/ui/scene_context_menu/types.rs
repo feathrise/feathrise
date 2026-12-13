@@ -95,6 +95,8 @@ pub enum SceneMenuAction {
     NewSceneAnimation,
     NewCinematic,
     EditSourceGlb,
+    RigOrWeights,
+    NewSourceMorph,
     EditSourceGlbAnimation,
     NewSourceGlbAnimation,
     NewPlacementFolder,
@@ -126,7 +128,7 @@ pub enum SceneMenuAction {
 }
 
 impl SceneMenuAction {
-    pub(super) const ALL: [Self; 39] = [
+    pub(super) const ALL: [Self; 41] = [
         Self::Focus,
         Self::OpenCinematic,
         Self::ExpandDescendants,
@@ -145,6 +147,8 @@ impl SceneMenuAction {
         Self::NewWindZone,
         Self::NewBoundary,
         Self::EditSourceGlb,
+        Self::RigOrWeights,
+        Self::NewSourceMorph,
         Self::EditSourceGlbAnimation,
         Self::NewPlacementFolder,
         Self::NewEmptyGlb,
@@ -194,7 +198,7 @@ impl SceneMenuAction {
     }
 
     pub(crate) fn is_source_glb_open(self) -> bool {
-        self == Self::EditSourceGlb || self.is_source_animation()
+        matches!(self, Self::EditSourceGlb | Self::RigOrWeights | Self::NewSourceMorph) || self.is_source_animation()
     }
 
     pub(crate) fn is_glb_shape(self) -> bool {
@@ -272,6 +276,8 @@ impl SceneMenuAction {
             Self::NewWindZone => crate::authoring::wind_zones::LABEL,
             Self::NewBoundary => "空气墙",
             Self::EditSourceGlb => "编辑源 GLB",
+            Self::RigOrWeights => "绑骨 / 编辑权重",
+            Self::NewSourceMorph => "新建形态键",
             Self::EditSourceGlbAnimation => "编辑源 GLB 动画",
             Self::NewSourceGlbAnimation if creation => "动画",
             Self::NewSourceGlbAnimation => "在源 GLB 新建动画",
@@ -479,6 +485,17 @@ impl SceneObjectTarget {
         if action == SceneMenuAction::FillVegetation {
             return matches!(self.key, SceneObjectKey::Surface { .. });
         }
+        if matches!(action, SceneMenuAction::RigOrWeights | SceneMenuAction::NewSourceMorph) {
+            // 工具实际写入源文档。完整角色可从根进入绑骨或调权，形态键必须先指定网格。
+            return match &self.key {
+                SceneObjectKey::Placement { mesh: None, .. } => action == SceneMenuAction::RigOrWeights,
+                SceneObjectKey::Placement { mesh: Some(mesh), .. } =>
+                    !mesh.orphaned_water_binding && mesh.node_index.is_some() && mesh.mesh_index.is_some(),
+                SceneObjectKey::SourceGlbData { file, .. } => file.source_mesh()
+                    .is_some_and(|mesh| mesh.node_index.is_some() && mesh.mesh_index.is_some()),
+                _ => false,
+            };
+        }
         // 打开独立标签只导航，不把无名网格当作可写的场景引用。动作和绑定仍要求旧的稳定身份。
         let can_open = |node: Option<usize>, mesh: Option<u32>, valid: bool| {
             node.is_some() && (valid || action == SceneMenuAction::EditSourceGlb && mesh.is_some())
@@ -602,6 +619,7 @@ impl SceneObjectTarget {
                 SceneMenuAction::NewSourceFolder | SceneMenuAction::DeleteSourceFolder => !self.locked && !self.hidden,
                 SceneMenuAction::Delete if matches!(self.key, SceneObjectKey::PlacementFolder { empty: true }) => true,
                 SceneMenuAction::EditSourceGlb | SceneMenuAction::EditSourceGlbAnimation | SceneMenuAction::NewSourceGlbAnimation => !self.locked,
+                SceneMenuAction::RigOrWeights | SceneMenuAction::NewSourceMorph => !self.locked && !self.hidden,
                 SceneMenuAction::EditInBlender => {
                     !self.locked && !self.hidden
                         && (self.copyable || matches!(self.key, SceneObjectKey::MainSceneGlb))

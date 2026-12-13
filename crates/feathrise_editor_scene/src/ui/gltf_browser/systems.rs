@@ -227,10 +227,8 @@ pub(crate) fn handle_gltf_browser_input(
     mut multi_selection: Option<ResMut<crate::viewport::multi_select::PlacementSelectionSet>>,
     mut sidebar: Option<ResMut<crate::ui::sidebars::SceneEditorSidebarState>>,
     mut layout: Option<ResMut<crate::resources::SceneEditorLayoutState>>,
-    (workspace, host, weights, mut weight_picks): (Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
-        Option<Res<crate::workbench::WorkbenchModel>>,
-        Option<Res<crate::ui::asset_preview::weights::WeightEditor>>,
-        Option<ResMut<Messages<crate::ui::asset_preview::weights::TreePick>>>),
+    (workspace, host): (Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+        Option<Res<crate::workbench::WorkbenchModel>>),
     mut asset: TreeInput,
 ) {
     let outside_scene = workspace.as_ref().is_some_and(|state| state.active_tab != crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene);
@@ -410,20 +408,11 @@ pub(crate) fn handle_gltf_browser_input(
     match entry.kind {
         EditorGltfBrowserEntryKind::FileContent(file) => {
             let Some(row) = file.file.index.get(file.raw) else { return };
-            let joint = matches!(row.kind, super::content::Kind::Node | super::content::Kind::Joint)
-                && sidebar.as_ref().is_some_and(|sidebar| sidebar.right == crate::ui::sidebars::EditorRightSidebarTab::Weights)
-                && session.draft.as_ref().zip(file.instance.as_deref()).zip(weights.as_deref())
-                    .is_some_and(|((draft, placement), weights)| weights.scene_joint(&draft.scene_id, placement, row.index))
-                && weight_picks.is_some();
             candidates.clear_for_scene_tree();
             selected_viewport.clear_click_sequence();
             state.select_file_row(&file, entry.selection);
             state.clip_target = object.filter(|_| row.kind == super::content::Kind::Animation).cloned();
-            // 选中同一蒙皮的骨骼时保留权重页，并复用独立 GLB 的选骨消息。
-            if joint && let Some(picks) = weight_picks.as_deref_mut() {
-                picks.write(crate::ui::asset_preview::weights::TreePick::Joint(row.index));
-            }
-            present_scene_properties(&state, &session, &mut asset, &mut editor, if joint { None } else { sidebar.as_deref_mut() },
+            present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(),
                 modifiers.toggle || modifiers.range);
         }
         EditorGltfBrowserEntryKind::Group { .. } | EditorGltfBrowserEntryKind::Cinematic(_) => unreachable!("组行和文档行已由上方分派"),

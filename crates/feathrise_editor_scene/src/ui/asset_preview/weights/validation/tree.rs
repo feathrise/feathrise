@@ -378,7 +378,7 @@ fn diagnostics(world: &mut World, run: &TreeRun) -> Value {
     let weights = world.resource::<WeightEditor>();
     let weight_state = json!({
         "session": weights.session.as_ref().map(|session| &session.key.path),
-        "opening": weights.opening.as_ref().map(|(_, path)| path),
+        "opening": weights.opening.as_ref().map(|(key, ..)| &key.path),
         "working": weights.work.is_some(),
         "notice": weights.notice.as_str(),
     });

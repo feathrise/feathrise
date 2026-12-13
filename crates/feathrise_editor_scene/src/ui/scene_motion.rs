@@ -11,13 +11,13 @@ mod tree;
 pub mod validation;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
-use feathrise_editor_core::{EditorHostOverlay, PresetWorkspaceTab};
+use feathrise_editor_core::{EditorHostOverlay, PresetWorkspaceTab, animation_timeline::KeyingTracks};
 use feathrise_scene_content::{SceneId, SceneMotionMaterialSample, ScenePlacementRecord};
 use std::collections::HashMap;
 use crate::{
     SceneEditorSystemSet,
     authoring::{EditorAuthoringSession, EditorSceneDraft, placement_pose::placement_rotation_degrees,
-        scene_motion::{SceneMotionKey, SceneMotionTrack}},
+        scene_motion::{SceneMotionPlayback, SceneMotionKey, SceneMotionTrack}},
     resources::SceneEditorState,
     ui::{gltf_browser::EditorGltfBrowserState, vegetation_preset_editor::VegetationPresetEditorState},
     viewport::{multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
@@ -189,11 +189,20 @@ impl PoseDraft {
     }
 }
 
-/// 默认插入位置和旋转。其余通道可单选，也可用 Ctrl 加入本次插帧。
-struct KeyingTracks([bool; Channel::COUNT]);
+/// 场景默认给摆放插入位置和旋转。其余操作沿用工作台的通道选择规则。
+struct PlacementTracks {
+    rows: KeyingTracks,
+    primary: Option<usize>,
+}
 
-impl Default for KeyingTracks {
-    fn default() -> Self { Self([true, true, false, false, false]) }
+impl Default for PlacementTracks {
+    fn default() -> Self {
+        let mut rows = KeyingTracks::default();
+        let mut primary = None;
+        rows.select(&mut primary, Channel::Rotation.index(), false);
+        rows.select(&mut primary, Channel::Position.index(), true);
+        Self { rows, primary }
+    }
 }
 
 /// 帧率只决定帧的显示与吸附。倍率只影响此工作台的预览时钟，两项均不写入场景 GLB。
@@ -211,6 +220,8 @@ pub(crate) struct Workbench {
     target: Option<Target>,
     seconds: f64,
     elapsed: f64,
+    // 预览也可切换播放方式，仅在编辑时显式修改才产生场景历史。
+    preview_mode: Option<SceneMotionPlayback>,
     playing: bool,
     editing: bool,
     pose: Option<preview::PreviewPose>,
@@ -219,8 +230,7 @@ pub(crate) struct Workbench {
     current_previews: HashMap<Entity, preview::PreviewPose>,
     sampled: Option<SceneAnimationFramePose>,
     draft: PoseDraft,
-    keying_tracks: KeyingTracks,
-    last_channel: Option<Channel>,
+    keying_tracks: PlacementTracks,
     keys: keys::Selection,
     selection_revision: Option<u64>,
     clipboard: Option<keys::Clipboard>,
@@ -247,19 +257,15 @@ impl Workbench {
 
     pub(crate) fn frame_time(&self) -> f64 { self.seconds }
 
-    fn keys_channel(&self, channel: Channel) -> bool { self.keying_tracks.0[channel.index()] }
+    fn keys_channel(&self, channel: Channel) -> bool { self.keying_tracks.rows.contains(channel.index()) }
 
     fn select_track(&mut self, channel: Channel, additive: bool) {
-        let tracks = &mut self.keying_tracks.0;
-        if !additive { *tracks = [false; Channel::COUNT]; }
-        tracks[channel.index()] = !tracks[channel.index()];
-        if tracks[channel.index()] { self.last_channel = Some(channel); }
+        self.keying_tracks.rows.select(&mut self.keying_tracks.primary, channel.index(), additive);
     }
 
-    // 多选仍由通道集合控制，插值、曲线与材质输入以最后点选的有效通道为准。
     fn active_channel(&self, record: &ScenePlacementRecord) -> Option<Channel> {
-        self.last_channel.into_iter().chain(Channel::ALL)
-            .find(|&channel| self.keys_channel(channel) && channel.supported_by(record))
+        self.keying_tracks.primary.into_iter().chain(self.keying_tracks.rows.iter())
+            .map(|index| Channel::ALL[index]).find(|channel| channel.supported_by(record))
     }
 
     fn selected_key_time(&self, record: &ScenePlacementRecord) -> Option<f32> {
@@ -361,6 +367,8 @@ impl Workbench {
         }
         // 重新双击同一片段也回到预览。保留原播放头，编辑权限只能由明确的编辑操作开启。
         self.playing = false;
+        self.preview_mode = None;
+        self.elapsed = self.seconds;
         self.editing = editing;
     }
 
@@ -372,10 +380,10 @@ impl Workbench {
         self.seconds = 0.0;
         self.elapsed = 0.0;
         self.playing = false;
+        self.preview_mode = None;
         self.keys = Default::default();
         self.selection_revision = None;
-        self.keying_tracks = KeyingTracks::default();
-        self.last_channel = None;
+        self.keying_tracks = PlacementTracks::default();
         // 关窗后由预览归还实际渲染根，以免覆盖新一代摆放。
     }
 }

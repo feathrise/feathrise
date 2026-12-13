@@ -261,7 +261,10 @@ impl AnimationDocument {
         // load 返回的新 Source 没有其他持有者，更新基线不会复制大 BIN 或影响原作者版本。
         std::sync::Arc::get_mut(&mut saved.source)
             .ok_or("无法建立动画保存后的独立版本基线")?
-            .original_clips = saved.clips.clone();
+            .original_clips = saved.clips.iter().cloned().map(|mut clip| {
+                clip.channels.retain(|c| !c.is_material());
+                clip
+            }).collect();
         Ok(saved)
     }
 
@@ -356,6 +359,7 @@ impl AnimationDocument {
             let Some((original, source_animation)) = self.original_clip(index) else {
                 let mut animation = encode_new_clip(self, &mut json, &mut output.bytes, clip)?;
                 self.write_clip_duration(index, &mut animation)?;
+                clip.write_material_channels(&mut animation)?;
                 animations.push(animation);
                 changed = true;
                 continue;
@@ -366,14 +370,15 @@ impl AnimationDocument {
                 .map(|index| std::mem::take(&mut source_animations[index]))
                 .unwrap_or_else(|| source_animation.clone());
             changed |= self.write_clip_duration(index, &mut animation)?;
+            changed |= clip.write_material_channels(&mut animation)?;
             let preserved = self.preserved_channel_counts.get(index).copied().unwrap_or(0);
             let raw_channels = array(source_animation, "channels");
-            let authored = clip.channels.partition_point(|channel| channel.source_index < preserved);
+            let authored = clip.standard_channels().take_while(|channel| channel.source_index < preserved).count();
             let original_known = original.channels.partition_point(|channel| channel.source_index < preserved);
             if authored != original_known {
                 return Err("原动画通道必须保留".into());
             }
-            let desired_len = preserved + clip.channels.len() - authored;
+            let desired_len = preserved + clip.standard_channels().count() - authored;
             if desired_len < raw_channels.len() {
                 // 保存后也能撤销追加通道；原始索引（含未知通道）不移动。
                 animation["channels"].as_array_mut()
@@ -388,7 +393,7 @@ impl AnimationDocument {
             let mut targets: HashSet<_> = raw_channels.iter().take(preserved).filter_map(|channel| {
                 Some((usize::try_from(channel["target"]["node"].as_u64()?).ok()?, channel["target"]["path"].as_str()?))
             }).collect();
-            for (position, channel) in clip.channels.iter().enumerate() {
+            for (position, channel) in clip.standard_channels().enumerate() {
                 if !channel_indices.insert(channel.source_index) {
                     return Err("动画通道身份重复".into());
                 }
@@ -470,13 +475,13 @@ impl AnimationDocument {
 }
 
 fn encode_new_clip(document: &AnimationDocument, json: &mut Value, binary: &mut Vec<u8>, clip: &Clip) -> Result<Value, String> {
-    if clip.channels.is_empty() {
+    if clip.standard_channels().next().is_none() {
         return Err("新动画至少需要一条通道".into());
     }
     let mut samplers = Vec::with_capacity(clip.channels.len());
     let mut channels = Vec::with_capacity(clip.channels.len());
     let mut targets = HashSet::new();
-    for (index, channel) in clip.channels.iter().enumerate() {
+    for (index, channel) in clip.standard_channels().enumerate() {
         if channel.source_index != index
             || !targets.insert((channel.node, channel.path.as_str()))
             || json["nodes"].get(channel.node).is_none_or(|node| node.get("matrix").is_some())

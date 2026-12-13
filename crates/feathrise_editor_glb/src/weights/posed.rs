@@ -252,7 +252,7 @@ mod tests {
         let skin = Arc::new(Skin { index: 0, joints: (0..300).map(|node| Joint { node, name: String::new(),
             parent: None, opposite: None, rest: Vec3::ZERO }).collect(), inverse_bindposes: vec![Mat4::IDENTITY; 300], mirror: None });
         let pose = Arc::new(Pose { document: std::sync::Weak::new(), clip: 0, draft: None, time: 0.0,
-            local: Vec::new(), morph_weights: Default::default(), model_local: None,
+            local: Vec::new(), materials: Default::default(), morph_weights: Default::default(), model_local: None,
             world: vec![Mat4::from_translation(Vec3::Y * 50.0); 300],
             model_world: Some((0..300).map(|index| Mat4::from_translation(Vec3::X * index as f32)).collect()),
             skeleton: Arc::from([]), bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE } });

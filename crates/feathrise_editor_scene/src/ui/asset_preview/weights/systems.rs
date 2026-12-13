@@ -14,10 +14,8 @@ use super::{
     preview::WeightPreview,
     resources::*,
     restore::SurfaceChunks,
-    scene_source::{FrozenSceneSource, SceneSource},
 };
 use crate::{
-    authoring::EditorAuthoringSession,
     resources::{SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::{
         sidebars::{EditorNavigatorTab, EditorRightSidebarTab, SceneEditorSidebarState},
@@ -49,8 +47,6 @@ pub(super) struct Target<'w> {
     media: Res<'w, AssetPreviewWorkspace>,
     workspace: Res<'w, VegetationPresetEditorState>,
     documents: Res<'w, DocumentState>,
-    authoring: Option<Res<'w, EditorAuthoringSession>>,
-    browser: Option<Res<'w, crate::ui::gltf_browser::EditorGltfBrowserState>>,
 }
 
 impl Target<'_> {
@@ -62,29 +58,7 @@ impl Target<'_> {
         self.documents.asset_root()
     }
 
-    fn scene_open_current(&self, key: &Key, source: &SceneSource,
-        editor: &SceneEditorState, sidebar: &SceneEditorSidebarState) -> bool
-    {
-        self.matches(key)
-            && sidebar.right == EditorRightSidebarTab::Weights
-            && self.authoring.as_deref().zip(self.browser.as_deref()).is_some_and(|(authoring, browser)|
-                source.current(editor, authoring, browser).is_ok())
-    }
-
-    /// 只有完整候选根同时证明网格、关节与逆绑定来自同一冻结字节后才能交给权重会话。
-    fn displayed_scene(&self, _source: &FrozenSceneSource) -> Option<(Entity, Handle<Gltf>, Mat4)> {
-        // 场景完整根的原子发布尚无生产者；不得借用磁盘哈希或旧实例冒充证明。
-        None
-    }
-
     pub fn matches(&self, key: &Key) -> bool {
-        if let Some((scene, placement)) = &key.scene {
-            return self.workspace.active_tab == crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene
-                && self.authoring.as_ref().and_then(|session| session.draft.as_ref())
-                    .is_some_and(|draft| &draft.scene_id == scene)
-                && self.browser.as_ref().is_some_and(|browser| browser.selected_placement_id.as_ref() == Some(placement))
-                && self.documents.asset_root() == key.root;
-        }
         matches_key(key, &self.media, &self.workspace, &self.documents)
     }
 
@@ -116,7 +90,6 @@ impl Target<'_> {
             root: self.root().to_owned(),
             path: path.to_owned(),
             tab: self.media.expanded.as_ref()?.id,
-            scene: None,
         })
     }
 
@@ -130,28 +103,12 @@ impl Target<'_> {
 
     /// 笔刷和骨骼拾取必须认领同一份文档生成的完整画布根和 GLTF。
     pub fn projection_ready(&self, session: &Session) -> bool {
-        match &session.source {
-            Source::Asset { document, owner } => self.preview.displayed_model_document(document).is_some_and(|shown|
-                shown.root == owner.root && shown.generation == owner.generation && shown.gltf == session.gltf),
-            // 场景的完整模型及骨架尚无同源原子发布票据，不能用旧实例或文件哈希冒充。
-            Source::Scene { frozen, root, world } => self.displayed_scene(frozen)
-                .is_some_and(|(shown_root, gltf, matrix)| shown_root == *root && gltf == session.gltf && matrix == *world),
-        }
+        self.preview.displayed_model_document(&session.source).is_some_and(|shown|
+            shown.root == session.owner.root && shown.generation == session.owner.generation && shown.gltf == session.gltf)
     }
 
     pub fn visible(&self, session: &Session) -> bool {
-        self.matches(&session.key) && match session.source {
-            Source::Asset { .. } => self.preview.render_visible,
-            Source::Scene { .. } => true,
-        }
-    }
-
-    pub fn source_conflict(&self, animation: Option<&AnimationEditorState>, session: &Session) -> bool {
-        match &session.source {
-            Source::Asset { .. } => source_conflict(animation, session),
-            Source::Scene { frozen, .. } => self.authoring.as_deref().zip(self.browser.as_deref())
-                .is_none_or(|(authoring, browser)| frozen.origin.authoring_current(authoring, browser).is_err()),
-        }
+        self.matches(&session.key) && self.preview.render_visible
     }
 
     /// 动作容器必须由同一份完整 Scene0 实例化；只凭模型路径或骨骼数量不能证明同版。
@@ -181,7 +138,7 @@ pub(super) fn matches_key(
     workspace: &VegetationPresetEditorState,
     documents: &DocumentState,
 ) -> bool {
-    key.scene.is_none() && documents.asset_root() == key.root
+    documents.asset_root() == key.root
         && gltf_tree::central_glb(media, workspace.active_tab) == Some(key.path.as_str())
         && media.expanded.as_ref().is_some_and(|tab| tab.id == key.tab)
 }
@@ -246,13 +203,12 @@ fn activate_weights(state: &mut WeightEditor, sidebar: &mut SceneEditorSidebarSt
 
 /// 空间索引和权重数组只属于建立它们的同一模型文档，动作源可为另一文件。
 pub(super) fn source_conflict(animation: Option<&AnimationEditorState>, session: &Session) -> bool {
-    let Some((document, owner)) = session.asset_source() else { return true; };
     let Some(animation) = animation else { return true; };
     let source = session.key.root.join(&session.key.path);
     animation.active.as_deref() != Some(source.as_path())
-        || animation.model_generation.as_ref().is_none_or(|(path, generation)| path != &source || *generation != owner.generation)
+        || animation.model_generation.as_ref().is_none_or(|(path, generation)| path != &source || *generation != session.owner.generation)
         || animation.sessions.get(&source).is_none_or(|model|
-            model.source_changed || !Arc::ptr_eq(&model.document, document))
+            model.source_changed || !Arc::ptr_eq(&model.document, &session.source))
 }
 
 pub(super) fn frozen_source(animation: &AnimationEditorState, key: &Key, owner: ModelEditOwner) -> Option<Arc<AnimationDocument>> {
@@ -282,6 +238,7 @@ fn load_asset(
     key: Key, gltf: Handle<Gltf>, source: Arc<AnimationDocument>, owner: ModelEditOwner,
     operations: WeightOperations, token: Arc<AtomicBool>, retired: Option<Session>,
     snapshot: Option<super::restore::Snapshot>, pose_motion: Option<Arc<AnimationDocument>>,
+    pick: Option<TreePick>,
 ) -> bevy::tasks::Task<Result<Outcome, String>> {
     AsyncComputeTaskPool::get().spawn(async move {
         drop(retired);
@@ -299,6 +256,9 @@ fn load_asset(
         let doc = (operations.load_structure)(structure, 0, token.clone()).await?;
         let mut prepared = PreparedSession::new(doc, &token)?;
         if let Some(snapshot) = snapshot { super::restore::prepare(snapshot, &mut prepared, &token)?; }
+        if let Some(TreePick::Mesh { node, mesh, primitive }) = pick {
+            prepared.select_scene_surface(node, mesh, primitive, &token)?;
+        }
         prepared.pose_sources_verified = pose_sources_verified;
         Ok(Outcome::Open { key, gltf, prepared, source, owner })
     })
@@ -314,11 +274,12 @@ fn open(
     operations: WeightOperations,
     animation: Option<&AnimationEditorState>,
     background_refresh: bool,
+    pick: Option<TreePick>,
 ) {
     if !can_open(state, &key.root, &key.path) { return; }
     if let Some(session) = state.session.as_mut()
         && session.key.root == key.root && session.key.path == key.path && !session.stale
-        && session.asset_source().is_some_and(|(_, current)| current == owner) && !source_conflict(animation, session)
+        && session.owner == owner && !source_conflict(animation, session)
         && target.projection_ready(session)
     {
         if pose_return.is_some() || session.key.tab != key.tab {
@@ -326,6 +287,14 @@ fn open(
         }
         session.key = key;
         if !background_refresh {
+            if let Some(TreePick::Mesh { node, mesh, primitive }) = pick {
+                let Some(surface) = session.locate_surface(node, mesh, primitive) else {
+                    state.notice = "所选场景节点没有可编辑的蒙皮图元".into();
+                    state.bump();
+                    return;
+                };
+                if surface != session.surface { state.select_joint(surface, 0); }
+            }
             state.pose_return = pose_return;
             activate_weights(state, sidebar);
         }
@@ -341,7 +310,7 @@ fn open(
     let source = frozen_source(animation, &key, owner);
     let Some(source) = source else {
         state.notice = "请等待模型作者文档完成加载、外部校验或当前操作".into();
-        state.opening = Some((key.root.clone(), key.path.clone()));
+        state.opening = Some((key, owner, pick));
         state.bump();
         return;
     };
@@ -354,7 +323,7 @@ fn open(
         .filter(|shown| shown.root == owner.root && shown.generation == owner.generation)
     else {
         if pose_return.is_none() {
-            state.opening = Some((key.root.clone(), key.path.clone()));
+            state.opening = Some((key, owner, pick));
         }
         state.notice = "正在等待模型和骨架的同版本画布".into();
         state.bump();
@@ -378,9 +347,9 @@ fn open(
         && std::ptr::eq(handoff.model.as_ptr(), Arc::as_ptr(&source)))
         .and_then(|handoff| handoff.motion.upgrade());
     let phase = if let Some(snapshot) = snapshot {
-        WorkPhase::SnapshotReload(Some(ReloadSnapshot { source, gltf, owner, snapshot, pose_motion }))
+        WorkPhase::SnapshotReload(Some(ReloadSnapshot { source, gltf, owner, snapshot, pose_motion, pick }))
     } else {
-        WorkPhase::Compute(load_asset(key.clone(), gltf, source, owner, operations, cancel.clone(), retired, None, None))
+        WorkPhase::Compute(load_asset(key.clone(), gltf, source, owner, operations, cancel.clone(), retired, None, None, pick))
     };
     state.work = Some(Work {
         key,
@@ -408,79 +377,8 @@ fn advance_reload(session: Option<&Session>, work: &mut Option<Work>, draw: &Wei
     let session = session.filter(|session| session.key == *key).ok_or("权重会话已切换")?;
     let pending = reload.as_mut().ok_or("权重恢复快照已失效")?;
     if !pending.snapshot.advance(session, draw, cancel, RESTORE_SURFACES_PER_FRAME)? { return Ok(()) }
-    let ReloadSnapshot { source, gltf, owner, snapshot, pose_motion } = reload.take().expect("已完成冻结的权重会话");
-    let task = load_asset(key.clone(), gltf, source, owner, operations, cancel.clone(), None, Some(snapshot), pose_motion);
-    work.as_mut().expect("恢复工作仍占用单槽").phase = WorkPhase::Compute(task);
-    Ok(())
-}
-
-fn load_scene(key: Key, origin: SceneSource, operations: WeightOperations, token: Arc<AtomicBool>,
-    snapshot: Option<super::restore::Snapshot>, saved: Option<Arc<super::scene_source::SavedSceneProof>>)
-    -> bevy::tasks::Task<Result<Outcome, String>> {
-    AsyncComputeTaskPool::get().spawn(async move {
-        let (source, doc, (node, mesh, primitive)) = origin.load(operations, token.clone()).await?;
-        if let Some(saved) = saved { saved.verify(&source.origin.source, doc.as_ref(), operations, token.clone()).await?; }
-        let mut prepared = PreparedSession::new(doc, &token)?;
-        prepared.select_scene_surface(node, mesh, primitive, &token)?;
-        if let Some(snapshot) = snapshot { super::restore::prepare(snapshot, &mut prepared, &token)?; }
-        Ok(Outcome::OpenScene { key, source: Arc::new(source), prepared })
-    })
-}
-
-fn reload_scene(state: &mut WeightEditor, key: Key, mut origin: SceneSource, operations: WeightOperations) {
-    if state.awaiting_scene.is_some() { return; }
-    if !can_open(state, &key.root, &key.path) { return; }
-    if state.session.as_ref().is_some_and(Session::dirty) {
-        state.notice = "请先保存或丢弃原实例的调权草稿".into();
-        state.bump();
-        return;
-    }
-    let restore = state.scene_handoff.as_ref().zip(state.session.as_ref()).filter(|(handoff, session)|
-        handoff.key == key && session.key == key && state.refresh_selection
-            && std::ptr::eq(handoff.document.as_ptr(), Arc::as_ptr(&session.doc))
-            && handoff.edits.verify_current(&origin.edits).is_ok()
-            && matches!(&session.source, Source::Scene { frozen, .. }
-                if std::ptr::eq(handoff.source.as_ptr(), Arc::as_ptr(frozen))))
-        .map(|(handoff, session)| (super::restore::Snapshot::new(session), SceneRestoreIdentity {
-            document: handoff.document.clone(), revision: state.revision.wrapping_add(1),
-            expected_hash: handoff.expected_hash.clone(), saved: handoff.saved.as_ref().map(Arc::downgrade),
-        }));
-    if state.scene_handoff.as_ref().is_some_and(|handoff| handoff.key == key)
-        && state.refresh_selection && restore.is_none()
-    {
-        state.notice = "场景权重历史已变化，旧选区和锁定仍保留".into();
-        state.bump();
-        return;
-    }
-    let saved = match restore.as_ref().and_then(|(_, identity)| identity.saved.as_ref()) {
-        Some(identity) => match identity.upgrade() {
-            Some(saved) => Some(saved),
-            None => { state.notice = "保存来源已换代，旧权重设置仍保留".into(); state.bump(); return; }
-        },
-        None => None,
-    };
-    if let Some((_, identity)) = &restore { origin = origin.with_expected_hash(identity.expected_hash.clone()); }
-    let cancel = Arc::new(AtomicBool::new(false));
-    state.scene_opening = Some(SceneOpening { source: origin.clone(),
-        restore: restore.as_ref().map(|(_, identity)| identity.clone()) });
-    let phase = if let Some((snapshot, _)) = restore {
-        WorkPhase::SnapshotSceneReload(Some(SceneReloadSnapshot { origin, snapshot, saved }))
-    } else {
-        WorkPhase::Compute(load_scene(key.clone(), origin, operations, cancel.clone(), None, None))
-    };
-    state.work = Some(Work { key, cancel, phase, reload: None });
-    state.notice = "正在读取场景源 GLB 的蒙皮草稿…".into();
-    state.bump();
-}
-
-fn advance_scene_reload(session: Option<&Session>, work: &mut Option<Work>, draw: &WeightPreview,
-    operations: WeightOperations) -> Result<(), String> {
-    let Some(Work { key, cancel, phase: WorkPhase::SnapshotSceneReload(reload), .. }) = work.as_mut() else { return Ok(()) };
-    let session = session.filter(|session| session.key == *key && !session.dirty()).ok_or("场景权重会话已变化")?;
-    let pending = reload.as_mut().ok_or("场景权重恢复快照已失效")?;
-    if !pending.snapshot.advance_scene(session, draw, cancel, RESTORE_SURFACES_PER_FRAME)? { return Ok(()) }
-    let SceneReloadSnapshot { origin, snapshot, saved } = reload.take().expect("已完成冻结的场景权重会话");
-    let task = load_scene(key.clone(), origin, operations, cancel.clone(), Some(snapshot), saved);
+    let ReloadSnapshot { source, gltf, owner, snapshot, pose_motion, pick } = reload.take().expect("已完成冻结的权重会话");
+    let task = load_asset(key.clone(), gltf, source, owner, operations, cancel.clone(), None, Some(snapshot), pose_motion, pick);
     work.as_mut().expect("恢复工作仍占用单槽").phase = WorkPhase::Compute(task);
     Ok(())
 }
@@ -625,10 +523,9 @@ fn advance_peers(session: Option<&Session>, work: &mut Option<Work>) -> Result<(
 pub(super) fn commit_weights(state: &mut WeightEditor, target: &Target, animation: &mut AnimationEditorState) {
     if state.processing() || state.commit_failed || animation.busy() { return; }
     let Some(session) = state.session.as_ref().filter(|session| session.dirty()) else { return; };
-    let Some((source, owner)) = session.asset_source() else { return; };
     let path = session.key.root.join(&session.key.path);
     if target.documents.file_writes.blocks_write(&path) { return; }
-    if session.stale || source_conflict(Some(animation), session) || target.owner(&session.key) != Some(owner)
+    if session.stale || source_conflict(Some(animation), session) || target.owner(&session.key) != Some(session.owner)
     {
         state.commit_failed = true;
         state.notice = "模型或骨架版本已变化，权重草稿仍保留".into();
@@ -639,7 +536,7 @@ pub(super) fn commit_weights(state: &mut WeightEditor, target: &Target, animatio
     let Some(model) = animation.sessions.get(&path) else { return; };
     let pose = state.confirmed_pose_stroke.as_ref().map(|confirmed| confirmed.gesture.clone());
     let snapshot = CommitSnapshot { document: session.doc.clone(), revision: session.weights_revision(),
-        surfaces: Default::default(), source: CommitSource::Asset { source: source.clone(), owner, cursor: model.cursor, pose } };
+        surfaces: Default::default(), source: session.source.clone(), owner: session.owner, cursor: model.cursor, pose };
     state.work = Some(Work { key: session.key.clone(), cancel: Arc::new(AtomicBool::new(false)),
         phase: WorkPhase::SnapshotCommit(Some(snapshot)), reload: None });
     state.notice = "正在分批冻结模型权重，完成后加入文档历史…".into();
@@ -668,11 +565,11 @@ fn poll_commit(state: &mut WeightEditor, animation: &AnimationEditorState,
                 .map(|model| (model.document.clone(), model.cursor));
             (key.clone(), source.clone(), adopted, None)
         }
-        _ => return,
+        None => return,
     };
     if let Some((document, cursor)) = adopted {
         if let Some(session) = state.session.as_mut().filter(|session| session.key == key
-            && session.asset_source().is_some_and(|(current, _)| Arc::ptr_eq(current, &source))) {
+            && Arc::ptr_eq(&session.source, &source)) {
             if let Some(revision) = revision {
                 match session.accept_submitted(revision, RESTORE_SURFACES_PER_FRAME, retired) {
                     Ok(true) => {}
@@ -690,12 +587,11 @@ fn poll_commit(state: &mut WeightEditor, animation: &AnimationEditorState,
             state.refresh_selection = true;
             state.asset_selection_source = Some(Arc::downgrade(&document));
             if (state.pose_return.is_some() || state.problem.is_some() || animation.weight_rest.is_some())
-                && let Some((_, owner)) = session.asset_source()
                 && let Some(motion_path) = animation.source()
                 && let Some(motion) = animation.current().map(|current| &current.document)
             {
                 // 只有本次历史确认的 before/after 才能启动跨根交接；任意外部换代没有此资格。
-                state.pose_handoff = Some(PoseHandoff { key: key.clone(), generation: owner.generation,
+                state.pose_handoff = Some(PoseHandoff { key: key.clone(), generation: session.owner.generation,
                     cursor, model: Arc::downgrade(&document), motion: Arc::downgrade(motion),
                     motion_path: motion_path.to_owned(), rest: animation.weight_rest, verified: false });
             }
@@ -721,7 +617,7 @@ fn poll_commit(state: &mut WeightEditor, animation: &AnimationEditorState,
 fn poll_saved_selection(state: &mut WeightEditor, animation: &AnimationEditorState) {
     let Some((before, after)) = animation.saved_document_transition.as_ref() else { return };
     let Some(expected) = state.asset_selection_source.as_ref() else { return };
-    let Some(session) = state.session.as_ref().filter(|session| session.asset_source().is_some()) else { return };
+    let Some(session) = state.session.as_ref() else { return };
     let path = session.key.root.join(&session.key.path);
     if std::sync::Weak::ptr_eq(expected, before)
         && animation.sessions.get(&path).is_some_and(|model|
@@ -799,7 +695,7 @@ fn poll_pose_handoff(state: &mut WeightEditor, animation: &mut AnimationEditorSt
     }
 
     let ready = handoff.verified && state.session.as_ref().is_some_and(|session| {
-        let Some((source, owner)) = session.asset_source() else { return false };
+        let (source, owner) = (&session.source, session.owner);
         let Some(binding) = binding.filter(|binding| binding.ready()) else { return false };
         let Some(identity) = binding.identity.as_ref() else { return false };
         let handle_matches = matches!(&target.preview.content, AssetPreviewContent::Model { handle, .. }
@@ -820,30 +716,6 @@ fn poll_pose_handoff(state: &mut WeightEditor, animation: &mut AnimationEditorSt
     if !ready { state.pose_handoff = Some(handoff); }
 }
 
-/// 场景与文件共用同一权重编码器；场景只把完整字节交给原有源 GLB 历史。
-fn commit_scene_weights(state: &mut WeightEditor, target: &Target, editor: &SceneEditorState) {
-    if state.busy() || state.commit_failed { return; }
-    let Some(session) = state.session.as_ref().filter(|session| session.dirty()) else { return; };
-    let Source::Scene { frozen, .. } = &session.source else { return; };
-    if target.authoring.as_deref().is_some_and(|authoring| authoring.source_glb_busy || authoring.saving) {
-        return; // 等已有场景事务完成，再核对精确来源并决定能否接续。
-    }
-    if session.stale || target.authoring.as_deref().is_none_or(|authoring|
-        frozen.origin.confirmed_current(editor, authoring).is_err()) {
-        state.commit_failed = true;
-        state.notice = "场景或源 GLB 已变化，权重草稿仍保留".into();
-        state.bump();
-        return;
-    }
-    let key = session.key.clone();
-    let snapshot = CommitSnapshot { document: session.doc.clone(), revision: session.weights_revision(),
-        surfaces: Default::default(), source: CommitSource::Scene { source: frozen.clone() } };
-    state.work = Some(Work { key, cancel: Arc::new(AtomicBool::new(false)),
-        phase: WorkPhase::SnapshotCommit(Some(snapshot)), reload: None });
-    state.notice = "正在分批冻结场景权重…".into();
-    state.bump();
-}
-
 /// 保持单飞后台回收；独立测试未安装作者域时也不在帧内析构大数组。
 pub(super) fn retire<T: Send + Sync + 'static>(value: T, retirement: Option<&mut crate::authoring::AuthoringRetirement>) {
     if let Some(retirement) = retirement { retirement.push(value); }
@@ -852,7 +724,7 @@ pub(super) fn retire<T: Send + Sync + 'static>(value: T, retirement: Option<&mut
 
 /// 权重工具和外部编辑交接都只释放已核验的当前权重会话。
 pub(super) fn discard_session(state: &mut WeightEditor, retirement: Option<&mut crate::authoring::AuthoringRetirement>) {
-    let retired = (state.session.take(), state.scene_handoff.take());
+    let retired = state.session.take();
     state.confirmed_pose_stroke = None;
     state.refresh_selection = false;
     state.asset_selection_source = None;
@@ -881,11 +753,11 @@ fn encode_snapshot(document: &dyn feathrise_editor_glb_model::weights::WeightDoc
     document.encode_bytes(&values, cancel)
 }
 
-/// 共享恢复流程的图元批次，完整冻结后才进入文件或场景原有事务。
-fn advance_commit(state: &mut WeightEditor, target: &Target, editor: &SceneEditorState,
-    mut animation: Option<&mut AnimationEditorState>, motion: Option<&AnimationPreviewRuntime>,
+/// 分帧冻结权重，确认来源、骨架及动作姿态后写入唯一的模型文档历史。
+fn advance_commit(state: &mut WeightEditor, target: &Target,
+    animation: Option<&mut AnimationEditorState>, motion: Option<&AnimationPreviewRuntime>,
     binding: Option<&WeightBinding>, readback: &Readback,
-    mut retirement: Option<&mut crate::authoring::AuthoringRetirement>)
+    retirement: Option<&mut crate::authoring::AuthoringRetirement>)
     -> Result<(), String>
 {
     let Some(Work { key, cancel, phase: WorkPhase::SnapshotCommit(pending), .. }) = state.work.as_mut() else { return Ok(()) };
@@ -896,30 +768,18 @@ fn advance_commit(state: &mut WeightEditor, target: &Target, editor: &SceneEdito
     if cancel.load(Ordering::Acquire) || session.stale || session.doc.surface_count() != session.drafts.len() {
         return Err("权重来源已变化或取消，原草稿仍保留".into());
     }
-    match &pending.source {
-        CommitSource::Asset { source, owner, cursor, pose } => {
-            let animation = animation.as_deref().ok_or("模型作者文档已关闭")?;
-            if session.asset_source().is_none_or(|(current, current_owner)| !Arc::ptr_eq(current, source) || current_owner != *owner)
-                || target.owner(key) != Some(*owner) || !target.projection_ready(session)
-                || source_conflict(Some(animation), session)
-                || animation.sessions.get(&key.root.join(&key.path)).is_none_or(|model| model.cursor != *cursor)
-            { return Err("模型或骨架版本已变化，权重草稿仍保留".into()); }
-            if pose.as_ref().is_some_and(|gesture| motion.zip(binding).is_none_or(|(motion, binding)|
-                !target.pose_projection_ready(source, binding)
-                    || !gesture.current(animation, motion, binding, &key.path)
-                    || !readback.current(gesture, binding)))
-            { return Err("动作帧或蒙皮已变化，权重草稿仍保留".into()); }
-            if animation.busy() { return Ok(()); }
-        }
-        CommitSource::Scene { source } => {
-            if !matches!(&session.source, Source::Scene { frozen, .. } if Arc::ptr_eq(frozen, source)) {
-                return Err("场景权重来源已变化，草稿仍保留".into());
-            }
-            let authoring = target.authoring.as_deref().ok_or("场景已关闭，权重草稿仍保留")?;
-            if authoring.source_glb_busy || authoring.saving { return Ok(()); }
-            source.origin.confirmed_current(editor, authoring)?;
-        }
-    }
+    let animation = animation.ok_or("模型作者文档已关闭")?;
+    if !Arc::ptr_eq(&session.source, &pending.source) || session.owner != pending.owner
+        || target.owner(key) != Some(pending.owner) || !target.projection_ready(session)
+        || source_conflict(Some(animation), session)
+        || animation.sessions.get(&key.root.join(&key.path)).is_none_or(|model| model.cursor != pending.cursor)
+    { return Err("模型或骨架版本已变化，权重草稿仍保留".into()); }
+    if pending.pose.as_ref().is_some_and(|gesture| motion.zip(binding).is_none_or(|(motion, binding)|
+        !target.pose_projection_ready(&pending.source, binding)
+            || !gesture.current(animation, motion, binding, &key.path)
+            || !readback.current(gesture, binding)))
+    { return Err("动作帧或蒙皮已变化，权重草稿仍保留".into()); }
+    if animation.busy() { return Ok(()); }
     let count = session.drafts.len();
     if !pending.surfaces.advance(count, RESTORE_SURFACES_PER_FRAME,
         |index| Ok(session.drafts[index].weights.clone()))? { return Ok(()); }
@@ -929,192 +789,34 @@ fn advance_commit(state: &mut WeightEditor, target: &Target, editor: &SceneEdito
         WorkPhase::SnapshotCommit(slot) => slot.take().expect("已完成的权重冻结"),
         _ => unreachable!("权重冻结阶段已变化"),
     };
-    let CommitSnapshot { document, revision, surfaces, source } = snapshot;
+    let CommitSnapshot { document, revision, surfaces, source, owner, cursor, pose } = snapshot;
     let batches = Arc::new(surfaces.into_batches());
-    match source {
-        CommitSource::Asset { source, owner, cursor, pose } => {
-            let animation = animation.as_deref_mut().ok_or("模型作者文档已关闭")?;
-            let path = key.root.join(&key.path);
-            let worker_batches = batches.clone();
-            let pose = pose.map(|gesture| {
-                // 本帧已用完整绑定验证；票据继续保存精确绑定身份与实际 Scene0 句柄。
-                let binding = binding.expect("动作帧冻结前已核对绑定");
-                feathrise_editor_animation_model::preview::WeightPoseTicket {
-                    frame: gesture.bookmark.frame, root: gesture.root, pose: gesture.pose, model: key.path.clone(),
-                    binding: binding.identity.as_ref().expect("有效绑定包含身份").clone(),
-                    scene: binding.handle.as_ref().expect("有效绑定包含 Scene0").clone(),
-                }
-            });
-            let result = animation.queue_model_weight_edit_from(&path, &source, owner, pose, move |structure| {
-                // 文件级几何配方和权重仍使用共同模型历史及原编码器。
-                feathrise_editor_animation_model::data::verify_scene_mesh_edit(structure)?;
-                let bytes = encode_snapshot(document.as_ref(), &worker_batches, count, &token)?;
-                *structure = feathrise_editor_animation_model::data::GlbStructure::from_bytes(&bytes)?;
-                Ok(())
-            });
-            state.work = None;
-            // 不论排队结果如何，调用方这份 Arc 都由后台释放：编码可能已经先一步结束。
-            retire(batches, retirement.as_deref_mut());
-            if let Err(error) = result {
-                return Err(error);
-            }
-            state.commit = Some(Commit::Asset { key, source, cursor, revision });
-            state.notice = "正在将权重纳入模型文档历史…".into();
+    let path = key.root.join(&key.path);
+    let worker_batches = batches.clone();
+    let pose = pose.map(|gesture| {
+        // 本帧已用完整绑定验证；票据继续保存精确绑定身份与实际 Scene0 句柄。
+        let binding = binding.expect("动作帧冻结前已核对绑定");
+        feathrise_editor_animation_model::preview::WeightPoseTicket {
+            frame: gesture.bookmark.frame, root: gesture.root, pose: gesture.pose, model: key.path.clone(),
+            binding: binding.identity.as_ref().expect("有效绑定包含身份").clone(),
+            scene: binding.handle.as_ref().expect("有效绑定包含 Scene0").clone(),
         }
-        CommitSource::Scene { source } => {
-            let task_key = key.clone();
-            let task = AsyncComputeTaskPool::get().spawn(async move {
-                let bytes = encode_snapshot(document.as_ref(), &batches, count, &token)?;
-                Ok(Outcome::SceneEncoded { key: task_key, source, bytes, revision })
-            });
-            state.work.as_mut().expect("编码沿用原工作槽").phase = WorkPhase::Compute(task);
-            state.notice = "正在准备场景源 GLB 权重…".into();
-        }
-    }
+    });
+    let result = animation.queue_model_weight_edit_from(&path, &source, owner, pose, move |structure| {
+        // 文件级几何配方和权重仍使用共同模型历史及原编码器。
+        feathrise_editor_animation_model::data::verify_scene_mesh_edit(structure)?;
+        let bytes = encode_snapshot(document.as_ref(), &worker_batches, count, &token)?;
+        *structure = feathrise_editor_animation_model::data::GlbStructure::from_bytes(&bytes)?;
+        Ok(())
+    });
+    state.work = None;
+    // 不论排队结果如何，调用方这份 Arc 都由后台释放：编码可能已经先一步结束。
+    retire(batches, retirement);
+    result?;
+    state.commit = Some(Commit::Asset { key, source, cursor, revision });
+    state.notice = "正在将权重纳入模型文档历史…".into();
     state.bump();
     Ok(())
-}
-
-fn poll_scene_commit(state: &mut WeightEditor, session: Option<&EditorAuthoringSession>,
-    receipts: &mut MessageReader<crate::ui::scene_source_glb::SourceGlbReceipt>,
-    retired: &mut Vec<Arc<[feathrise_editor_glb_model::weights::VertexWeights]>>)
-{
-    for receipt in receipts.read() {
-        let Some(Commit::Scene { key, commit, source, revision }) = state.commit.as_ref() else { continue; };
-        if receipt.id != commit.id { continue; }
-        let result = session.map_or_else(|| Err("场景已关闭，权重草稿已保留".into()), |session| {
-            commit.receipt(receipt, session).unwrap_or_else(|| Err("场景权重回执不匹配".into()))?;
-            let edits = &session.draft.as_ref().ok_or("场景已关闭，权重草稿已保留")?.source_glb_edits;
-            let hash = edits.version(&commit.source.source.path).ok_or("已确认权重缺少源文件版本")?.content_hash.clone();
-            Ok((edits.clone(), session.revision, session.successful_save_sequence, hash))
-        });
-        let key = key.clone();
-        let source = source.clone();
-        let revision = *revision;
-        match result {
-            Ok((edits, authoring_revision, save_sequence, expected_hash)) => {
-                state.commit = Some(Commit::SceneAdopting { key, source, revision, edits,
-                    authoring_revision, save_sequence, expected_hash });
-                state.notice = "权重已加入场景历史，正在更新权重基线…".into();
-            }
-            Err(error) => { state.commit = None; state.commit_failed = true; state.notice = error; }
-        }
-        state.bump();
-    }
-    let Some(Commit::SceneAdopting { key, source, revision, edits, authoring_revision, save_sequence, expected_hash }) = state.commit.as_ref() else { return; };
-    let (key, source, revision) = (key.clone(), source.clone(), *revision);
-    let (edits, authoring_revision, save_sequence, expected_hash) =
-        (edits.clone(), *authoring_revision, *save_sequence, expected_hash.clone());
-    let result = state.session.as_mut().filter(|session| session.key == key
-        && matches!(&session.source, Source::Scene { frozen, .. }
-            if std::ptr::eq(source.as_ptr(), Arc::as_ptr(frozen))))
-        .ok_or_else(|| "场景权重会话已变化，旧草稿仍保留".to_string())
-        .and_then(|session| session.accept_submitted(revision, RESTORE_SURFACES_PER_FRAME, retired)
-            .map(|done| (done, Arc::downgrade(&session.doc))));
-    match result {
-        Ok((false, _)) => return,
-        Ok((true, document)) => {
-            state.scene_handoff = Some(SceneHandoff { key, source, document, edits,
-                revision: authoring_revision, save_sequence, expected_hash, saved: None });
-            state.refresh_selection = true;
-            state.asset_selection_source = None;
-            state.notice = "权重已加入场景历史，正在更新模型和骨架".into();
-        }
-        Err(error) => { state.commit_failed = true; state.notice = error; }
-    }
-    state.commit = None;
-    state.bump();
-}
-
-/// 仅跟随同一场景权重命令的实际双栈方向，或该版本的成功保存回执。
-fn advance_scene_handoff(handoff: &mut SceneHandoff, session: &Session,
-    authoring: &EditorAuthoringSession) -> Result<(Option<crate::authoring::source_glbs::SourceGlbEdits>,
-        Option<Arc<super::scene_source::SavedSceneProof>>), String>
-{
-    let source = handoff.source.upgrade().ok_or("原场景权重来源已退役")?;
-    if session.key != handoff.key || !std::ptr::eq(handoff.document.as_ptr(), Arc::as_ptr(&session.doc))
-        || !matches!(&session.source, Source::Scene { frozen, .. } if Arc::ptr_eq(frozen, &source))
-    { return Err("场景权重会话已变化，旧设置仍保留".into()); }
-    if session.dirty() || authoring.source_glb_busy || authoring.saving { return Ok((None, None)); }
-    let Some(draft) = authoring.draft.as_ref().filter(|draft|
-        handoff.key.scene.as_ref().is_some_and(|(scene, _)| *scene == draft.scene_id)) else {
-        return Ok((None, None)); // 其他场景标签活动时保留原会话，切回后再检查。
-    };
-    let actual = crate::ui::scene_source_glb::resolve_source_target(&source.origin.object, draft, false)?;
-    let current = &draft.source_glb_edits;
-    let same_edits = handoff.edits.verify_current(current).is_ok();
-    let save_receipt = authoring.revision == handoff.revision
-        && authoring.successful_save_sequence == handoff.save_sequence.wrapping_add(1);
-    let saved = save_receipt && handoff.edits.version(&source.origin.source.path).is_some()
-        && current.version(&source.origin.source.path).is_none();
-    // 前一次画面尚未接管时允许连续保存：继续保留同一 staged 权重证明，重新核对最终文件。
-    let resaved = save_receipt && !same_edits && handoff.saved.is_some()
-        && handoff.edits.version(&source.origin.source.path).is_none()
-        && current.version(&source.origin.source.path).is_none()
-        && current.scene_content_hash(&source.origin.source.path).is_some();
-    let staged_scene = saved.then(|| handoff.edits.scene_version(&source.origin.source.path)).flatten();
-    if !source.origin.source.same_confirmed_address(&actual)
-        && !handoff.saved.as_ref().is_some_and(|proof| proof.matches_target(&actual))
-        && !staged_scene.is_some_and(|version| version.confirms_saved_mesh(&source.origin.source, &actual))
-    {
-        return Err("场景实例或源节点已变化，旧权重会话仍保留".into());
-    }
-    if same_edits {
-        // 其他领域的场景修订不改变这份源版本，后台重读仍会核验磁盘及外链。
-        handoff.revision = authoring.revision;
-        handoff.save_sequence = authoring.successful_save_sequence;
-        return Ok((None, None));
-    }
-    let one_revision = authoring.revision == handoff.revision.wrapping_add(1);
-    let history = one_revision && (authoring.redo.last().is_some_and(|command|
-        super::scene_source::history_transition(command, &handoff.edits, current, &source.origin.source, true))
-        || authoring.undo.last().is_some_and(|command|
-            super::scene_source::history_transition(command, &handoff.edits, current, &source.origin.source, false)));
-    if history {
-        handoff.expected_hash = super::scene_source::history_hash(&source, &handoff.edits, current)
-            .ok_or("权重历史缺少可复核的源文件版本")?;
-        let retired = std::mem::replace(&mut handoff.edits, current.clone());
-        let previous = handoff.saved.take();
-        handoff.revision = authoring.revision;
-        handoff.save_sequence = authoring.successful_save_sequence;
-        return Ok((Some(retired), previous));
-    }
-    if saved || resaved {
-        // 主场景联合保存可能同时改摆放和动画；保留源草稿供后台比较，而非沿用旧文件摘要。
-        let previous = if staged_scene.is_some() {
-            handoff.expected_hash = current.scene_content_hash(&source.origin.source.path)
-                .ok_or("保存回执缺少主场景来源版本")?;
-            handoff.saved.replace(Arc::new(super::scene_source::SavedSceneProof {
-                staged: handoff.edits.clone(), target: source.origin.source.clone(),
-            }))
-        } else if resaved {
-            handoff.expected_hash = current.scene_content_hash(&source.origin.source.path)
-                .ok_or("重复保存缺少主场景来源版本")?;
-            None
-        } else { handoff.saved.take() };
-        let retired = std::mem::replace(&mut handoff.edits, current.clone());
-        handoff.save_sequence = authoring.successful_save_sequence;
-        return Ok((Some(retired), previous));
-    }
-    Err("场景源历史或保存版本已变化，旧权重会话仍保留".into())
-}
-
-fn poll_scene_handoff(state: &mut WeightEditor, authoring: Option<&EditorAuthoringSession>,
-    retirement: Option<&mut crate::authoring::AuthoringRetirement>)
-{
-    let result = state.scene_handoff.as_mut().zip(state.session.as_ref()).zip(authoring)
-        .map(|((handoff, session), authoring)| advance_scene_handoff(handoff, session, authoring));
-    match result {
-        Some(Ok((edits, proof))) if edits.is_some() || proof.is_some() => retire((edits, proof), retirement),
-        Some(Err(error)) => {
-            if let Some(handoff) = state.scene_handoff.take() { retire(handoff, retirement); }
-            state.refresh_selection = false;
-            state.commit_failed = true; // 不用不可信的新文档替换仍持有选区和锁定的旧会话。
-            state.notice = error;
-            state.bump();
-        }
-        _ => {}
-    }
 }
 
 fn toggled_locks(before: &[bool], joint: usize, cancel: &AtomicBool) -> Result<Arc<Vec<bool>>, String> {
@@ -1157,24 +859,28 @@ pub(super) fn actions(
         ),
     >,
     mut tree: MessageReader<TreePick>,
+    reveal: Option<Res<crate::ui::gltf_browser::TreeReveal>>,
 ) {
     let pick = tree.read().last().copied();
     if !gate.can_press(&editor) || state.busy() {
         return;
     }
-    if let Some((root, path)) = &state.opening
-        && let Some(key) = target
-            .key()
-            .filter(|key| &key.root == root && &key.path == path && gate.source_available(key))
-    {
-        if let Some(owner) = target.owner(&key) {
-            open(&mut state, key, owner, None, &target, &mut sidebar, *operations, animation.as_deref(), false);
+    if let Some((key, owner, pick)) = state.opening.take() {
+        if target.owner(&key) == Some(owner) && gate.source_available(&key) {
+            open(&mut state, key, owner, None, &target, &mut sidebar, *operations, animation.as_deref(), false, pick);
+            return;
         }
-        return;
     }
+    let source_pick = reveal.as_ref().and_then(|reveal| reveal.ready_tool.as_ref())
+        .and_then(|(file, tool)| match tool {
+            crate::ui::gltf_browser::SourceTool::RigOrWeights(pick)
+                if file.matches(target.root(), &target.media, target.workspace.active_tab, &target.preview) => Some(*pick),
+            _ => None,
+        });
     let action = buttons
         .iter()
-        .find_map(|(action, click)| click.is_clicked().then_some(*action));
+        .find_map(|(action, click)| click.is_clicked().then_some(*action))
+        .or_else(|| source_pick.map(|_| Action::Open));
     if action == Some(Action::OpenFromPose) {
         let Some(key) = target.key().filter(|key| gate.source_available(key)) else { return };
         let (Some(animation), Some(motion), Some(binding)) =
@@ -1203,7 +909,7 @@ pub(super) fn actions(
             key: key.clone(), model_node, source_node,
             bookmark: Bookmark { frame, view: navigation.view },
         };
-        open(&mut state, key, owner, Some(entry), &target, &mut sidebar, *operations, Some(animation), false);
+        open(&mut state, key, owner, Some(entry), &target, &mut sidebar, *operations, Some(animation), false, None);
         return;
     }
     if action == Some(Action::Open) {
@@ -1217,7 +923,7 @@ pub(super) fn actions(
         }
         if let Some(key) = target.key().filter(|key| gate.source_available(key)) {
             if let Some(owner) = target.owner(&key) {
-                open(&mut state, key, owner, None, &target, &mut sidebar, *operations, animation.as_deref(), false);
+                open(&mut state, key, owner, None, &target, &mut sidebar, *operations, animation.as_deref(), false, source_pick.flatten());
             }
         }
         return;
@@ -1254,7 +960,7 @@ pub(super) fn actions(
     let entry = state.pose_return.as_ref().map(|entry| entry.bookmark);
     let problem = state.problem.or(entry);
     if state.session.as_ref().is_some_and(|session|
-        target.source_conflict(animation.as_deref(), session))
+        source_conflict(animation.as_deref(), session))
         && (action.is_some() || pick.is_some())
         && !exiting
     {
@@ -1282,7 +988,6 @@ pub(super) fn actions(
         return;
     }
     let Some(action) = action else { return };
-    let scene_host = session.key.scene.is_some();
     match action {
         Action::Open | Action::OpenFromPose | Action::FinishPose => {}
         Action::Close | Action::Discard => {
@@ -1294,8 +999,7 @@ pub(super) fn actions(
             {
                 animation.resume_weight_frame(frame);
             }
-            if scene_host { sidebar.reveal_scene_properties(); }
-            else { sidebar.reveal_asset_properties(); }
+            sidebar.reveal_asset_properties();
         }
         Action::Rest => {
             if let Some(animation) = animation.as_deref_mut() {
@@ -1389,9 +1093,7 @@ pub(super) fn actions(
                 || session.tool == Tool::Bone
                 || session.drafts[session.surface].selection.is_empty()
                 || session.current_locks()[session.joint as usize]
-                || session.asset_source().is_some() && animation
-                    .as_ref()
-                    .is_some_and(|animation| animation.weight_motion_active())
+                || animation.as_ref().is_some_and(|animation| animation.weight_motion_active())
             {
                 return;
             }
@@ -1437,31 +1139,13 @@ fn reload_current(state: &WeightEditor, key: &Key, identity: &ReloadIdentity, ta
         })
 }
 
-fn scene_restore_current(state: &WeightEditor, key: &Key, source: &SceneSource,
-    identity: Option<&SceneRestoreIdentity>) -> bool
-{
-    let Some(identity) = identity else { return true; };
-    state.revision == identity.revision && state.refresh_selection
-        && state.session.as_ref().is_some_and(|session| session.key == *key && !session.dirty()
-            && std::ptr::eq(identity.document.as_ptr(), Arc::as_ptr(&session.doc)))
-        && state.scene_handoff.as_ref().is_some_and(|handoff| handoff.key == *key
-            && handoff.expected_hash == identity.expected_hash
-            && handoff.edits.verify_current(&source.edits).is_ok()
-            && match (&handoff.saved, &identity.saved) {
-                (Some(current), Some(expected)) => std::ptr::eq(Arc::as_ptr(current), expected.as_ptr()),
-                (None, None) => true,
-                _ => false,
-            }
-            && std::sync::Weak::ptr_eq(&handoff.document, &identity.document))
-}
-
 fn poll_work(
     slot: &mut Option<Work>,
     meshes: &mut Option<ResMut<Assets<Mesh>>>,
     retirement: Option<&mut crate::authoring::AuthoringRetirement>,
 ) -> Option<(Key, Result<Outcome, String>, BTreeMap<usize, Handle<Mesh>>)> {
     let work = slot.as_mut()?;
-    if matches!(&work.phase, WorkPhase::SnapshotReload(_) | WorkPhase::SnapshotSceneReload(_)
+    if matches!(&work.phase, WorkPhase::SnapshotReload(_)
         | WorkPhase::SnapshotPeers(_) | WorkPhase::SnapshotCommit(_)) { return None; }
     if let WorkPhase::Compute(task) = &mut work.phase {
         match check_ready(task)? {
@@ -1474,10 +1158,6 @@ fn poll_work(
                 };
                 return None; // 下帧先复核当前来源，再登记第一份资产。
             }
-            Ok(Outcome::OpenScene { key, source, prepared }) if !prepared.baseline_meshes.is_empty() => {
-                work.phase = WorkPhase::RegisterBaseline { outcome: Outcome::OpenScene { key, source, prepared } };
-                return None;
-            }
             outcome => {
                 let work = slot.take().expect("完成的是当前单槽任务");
                 return Some((work.key, outcome, BTreeMap::new()));
@@ -1487,7 +1167,7 @@ fn poll_work(
     if let WorkPhase::RegisterBaseline { outcome } = &mut work.phase {
         let can_register = meshes.is_some() && !work.cancel.load(Ordering::Acquire);
         let prepared = match outcome {
-            Outcome::Open { prepared, .. } | Outcome::OpenScene { prepared, .. } => prepared,
+            Outcome::Open { prepared, .. } => prepared,
             _ => unreachable!("只有重读需要登记对照网格"),
         };
         if can_register && let Some((surface, mesh)) = prepared.baseline_meshes.pop() {
@@ -1539,9 +1219,6 @@ pub(super) fn poll(
     binding: Option<Res<WeightBinding>>,
     mut draw: ResMut<WeightPreview>,
     readback: Readback,
-    editor: Res<SceneEditorState>,
-    mut requests: MessageWriter<crate::ui::scene_source_glb::SourceGlbRequest>,
-    mut receipts: MessageReader<crate::ui::scene_source_glb::SourceGlbReceipt>,
     mut retirement: Option<ResMut<crate::authoring::AuthoringRetirement>>,
 ) {
     let mut retired = Vec::new();
@@ -1550,8 +1227,6 @@ pub(super) fn poll(
         poll_saved_selection(&mut state, animation);
         poll_pose_handoff(&mut state, animation, &target, binding.as_deref(), &sidebar);
     }
-    poll_scene_commit(&mut state, target.authoring.as_deref(), &mut receipts, &mut retired);
-    poll_scene_handoff(&mut state, target.authoring.as_deref(), retirement.as_deref_mut());
     if !retired.is_empty() {
         // 旧权重可能是最后一个强引用；交给既有单飞回收槽，避免在帧内释放大数组。
         retire(retired, retirement.as_deref_mut());
@@ -1583,12 +1258,12 @@ pub(super) fn poll(
         && state.stroke.as_ref().is_some_and(|stroke| stroke.released && !stroke.cancelled
             && stroke.problem.as_ref().is_some_and(|gesture| state.session.as_ref().is_none_or(|session|
                 session.stale || !target.matches(&session.key) || !target.projection_ready(session)
-                    || target.source_conflict(animation.as_deref(), session)
+                    || source_conflict(animation.as_deref(), session)
                     || session.surface != stroke.surface || session.joint != stroke.brush.joint
                     || !std::ptr::eq(stroke.document.as_ptr(), Arc::as_ptr(&session.doc))
                     || animation.as_deref().zip(motion.as_deref()).zip(binding.as_deref())
                         .is_none_or(|((animation, motion), binding)|
-                            session.asset_source().is_none_or(|(source, _)| !target.pose_projection_ready(source, binding))
+                            !target.pose_projection_ready(&session.source, binding)
                                 || !gesture.current(animation, motion, binding, &session.key.path)))));
     if cancel_hidden_stroke {
         // 不等待大任务自然结束：来源或动作帧变化立即撤销显示租约并协作取消。
@@ -1637,23 +1312,13 @@ pub(super) fn poll(
         }
         state.problem = None;
     }
-    // 场景读取保持单槽：离开最初的目标后先协作取消，旧任务结束前不能启动新任务。
-    let cancel_scene_open = state.scene_opening.as_ref().zip(state.work.as_ref()).is_some_and(|(opening, work)|
-        !work.cancel.load(Ordering::Acquire)
-            && (!target.scene_open_current(&work.key, &opening.source, &editor, &sidebar)
-                || !scene_restore_current(&state, &work.key, &opening.source, opening.restore.as_ref())));
-    if cancel_scene_open {
-        if let Some(work) = &state.work { work.cancel.store(true, Ordering::Release); }
-        state.notice.clear();
-        state.bump();
-    }
     if let Some(work) = state.work.as_ref() && let Some(identity) = &work.reload
         && !reload_current(&state, &work.key, identity, &target, animation.as_deref())
     {
         // 丢弃句柄并不能停止后台计算；继续占用此槽直到任务真实结束。
         work.cancel.store(true, Ordering::Release);
     }
-    if let Err(error) = advance_commit(&mut state, &target, &editor, animation.as_deref_mut(),
+    if let Err(error) = advance_commit(&mut state, &target, animation.as_deref_mut(),
         motion.as_deref(), binding.as_deref(), &readback, retirement.as_deref_mut()) {
         if let Some(Work { phase: WorkPhase::SnapshotCommit(Some(snapshot)), .. }) = state.work.take() {
             // 取消后的批次也可能持有最后一份大权重，复用同一个后台回收槽。
@@ -1670,17 +1335,6 @@ pub(super) fn poll(
     };
     if let Err(error) = reload {
         let retired = state.work.take();
-        AsyncComputeTaskPool::get().spawn(async move { drop(retired) }).detach();
-        if !target_changed { state.notice = error; }
-        state.bump();
-        return;
-    }
-    let scene_reload = {
-        let state = &mut *state;
-        advance_scene_reload(state.session.as_ref(), &mut state.work, &draw, *operations)
-    };
-    if let Err(error) = scene_reload {
-        let retired = (state.work.take(), state.scene_opening.take());
         AsyncComputeTaskPool::get().spawn(async move { drop(retired) }).detach();
         if !target_changed { state.notice = error; }
         state.bump();
@@ -1704,8 +1358,7 @@ pub(super) fn poll(
         return;
     }
     let cancelled_open = state.work.as_ref().is_some_and(|work| work.cancel.load(Ordering::Acquire)
-        && (state.session.is_none() || state.scene_opening.is_some()
-            || work.reload.is_some()));
+        && (state.session.is_none() || work.reload.is_some()));
     if let Some(Work { key, cancel, phase: WorkPhase::RegisterHeat { result, identity, .. }, .. }) = state.work.as_ref()
         && state.session.as_ref().is_none_or(|session| session.stale || session.key != *key
             || !std::ptr::eq(identity.document.as_ptr(), Arc::as_ptr(&session.doc))
@@ -1715,43 +1368,13 @@ pub(super) fn poll(
             cancel.store(true, Ordering::Release);
         }
     if let Some((key, result, peer_heat)) = poll_work(&mut state.work, &mut meshes, retirement.as_deref_mut()) {
-        let scene_opening = state.scene_opening.take();
         if cancelled_open {
             // 计算可能早于取消完成。整份读取结果留在后台释放，不能覆盖新选择或显示过期的提示。
-            AsyncComputeTaskPool::get().spawn(async move { drop((result, scene_opening, peer_heat)) }).detach();
+            retire((result, peer_heat), retirement.as_deref_mut());
             state.bump();
             return;
         }
         match result {
-            Ok(Outcome::OpenScene { key, source, prepared }) => {
-                let current = scene_opening.as_ref().is_some_and(|opening|
-                    target.scene_open_current(&key, &source.origin, &editor, &sidebar)
-                        && scene_restore_current(&state, &key, &source.origin, opening.restore.as_ref()));
-                if let Some(mut opening) = scene_opening.filter(|_| current) {
-                    if let Some(identity) = opening.restore.as_mut() { identity.revision = state.revision.wrapping_add(1); }
-                    state.awaiting_scene = Some(AwaitingScene { key, source, prepared, restore: opening.restore });
-                    state.notice = "场景模型和骨架尚未完成同版本显示，暂不能调权".into();
-                } else {
-                    AsyncComputeTaskPool::get().spawn(async move { drop((source, prepared)) }).detach();
-                }
-            }
-            Ok(Outcome::SceneEncoded { key, source, bytes, revision }) => {
-                let current = state.session.as_ref().is_some_and(|session| session.key == key
-                    && matches!(&session.source, Source::Scene { frozen, .. } if Arc::ptr_eq(frozen, &source))
-                    && session.weights_revision() == revision && !session.stale);
-                let request = target.authoring.as_deref()
-                    .filter(|_| current)
-                    .ok_or_else(|| "场景或骨架版本已变化，权重草稿仍保留".to_string())
-                    .and_then(|authoring| source.request(bytes, &editor, authoring));
-                match request {
-                    Ok((commit, request)) => {
-                        requests.write(request);
-                        state.commit = Some(Commit::Scene { key, commit, source: Arc::downgrade(&source), revision });
-                        state.notice = "正在将权重纳入场景历史…".into();
-                    }
-                    Err(error) => { state.commit_failed = true; state.notice = error; }
-                }
-            }
             Ok(Outcome::Open { key, gltf, mut prepared, source, owner }) if target.matches(&key)
                 && target.owner(&key) == Some(owner)
                 && target.preview.displayed_model_document(&source).is_some_and(|shown|
@@ -1777,7 +1400,7 @@ pub(super) fn poll(
                     && handoff.key == key && std::ptr::eq(handoff.model.as_ptr(), Arc::as_ptr(&source))
                 { handoff.verified = true; }
                 let baselines = std::mem::take(&mut prepared.baseline_handles);
-                let mut next = Session::with_prepared(key, gltf, prepared, Source::Asset { document: source, owner });
+                let mut next = Session::with_prepared(key, gltf, prepared, source, owner);
                 let mut preserve_baseline = false;
                 if let Some(previous) = state.session.take() {
                     if previous.key == next.key {
@@ -1812,7 +1435,7 @@ pub(super) fn poll(
             Ok(Outcome::Locks { document, skin, before, result }) => {
                 let current = state.session.as_ref().is_some_and(|session| session.key == key
                     && !session.stale && target.matches(&key) && target.projection_ready(session)
-                    && !target.source_conflict(animation.as_deref(), session)
+                    && !source_conflict(animation.as_deref(), session)
                     && current_locks(session, &document, skin, &before));
                 match result {
                     Ok(after) if current => {
@@ -1836,9 +1459,8 @@ pub(super) fn poll(
                     let current = state.session.as_ref().is_some_and(|session| {
                         !session.stale && target.matches(&session.key) && session.key == key
                             && (session.surface, session.joint) == (result.surface, result.joint)
-                            && target.projection_ready(session) && !target.source_conflict(animation.as_deref(), session)
-                            && binding.as_deref().is_some_and(|binding| session.asset_source()
-                                .is_some_and(|(source, _)| target.pose_projection_ready(source, binding)))
+                            && target.projection_ready(session) && !source_conflict(animation.as_deref(), session)
+                            && binding.as_deref().is_some_and(|binding| target.pose_projection_ready(&session.source, binding))
                             && readback.hierarchy_current(&draw)
                             && draw.pose_parts(&session.key, gesture.root).is_some_and(|(shown, _)| shown == epoch)
                             && animation.as_deref().zip(motion.as_deref()).zip(binding.as_deref())
@@ -1876,11 +1498,6 @@ pub(super) fn poll(
                     }
                     state.problem = Some(gesture.bookmark);
                 }
-                let confirmed = match &reason {
-                    Reason::Edit | Reason::Rollback => true,
-                    Reason::Stroke => state.stroke.as_ref().is_some_and(|stroke| stroke.released && !stroke.cancelled),
-                    _ => false,
-                };
                 let applies = meshes.is_some() && state.session.as_ref().is_some_and(|session| {
                     let exact = session.key == key
                         && std::ptr::eq(identity.document.as_ptr(), Arc::as_ptr(&session.doc))
@@ -1888,11 +1505,8 @@ pub(super) fn poll(
                             std::ptr::eq(identity.before.as_ptr(), Arc::as_ptr(&draft.weights)));
                     let shown = (session.surface, session.joint) == (result.surface, result.joint)
                         && !session.stale && target.projection_ready(session)
-                        && !target.source_conflict(animation.as_deref(), session);
-                    // 已确认的场景笔画属于冻结文档，即使用户切选也先保留本地结果；
-                    // 入栈前仍会复核场景、源节点和磁盘外链，冲突不得覆盖新文件。
-                    exact && (shown || matches!(&reason, Reason::Rollback)
-                        || confirmed && matches!(&session.source, Source::Scene { .. }))
+                        && !source_conflict(animation.as_deref(), session);
+                    exact && (shown || matches!(&reason, Reason::Rollback))
                 });
                 if applies {
                     if let Reason::PosedStroke(gesture, _) = &reason
@@ -1988,74 +1602,16 @@ pub(super) fn poll(
         }
         state.bump();
     }
-    if let Some(waiting) = state.awaiting_scene.as_ref() {
-        let current = target.scene_open_current(&waiting.key, &waiting.source.origin, &editor, &sidebar)
-            && scene_restore_current(&state, &waiting.key, &waiting.source.origin, waiting.restore.as_ref());
-        if !current {
-            let retired = state.awaiting_scene.take();
-            AsyncComputeTaskPool::get().spawn(async move { drop(retired) }).detach();
-            state.notice.clear();
-            state.bump();
-        } else if let Some((root, gltf, world)) = target.displayed_scene(&waiting.source) {
-            let mut waiting = state.awaiting_scene.take().expect("已确认的场景蒙皮来源");
-            let preserve = waiting.restore.is_some();
-            let restored = waiting.prepared.restored_from.as_ref().zip(state.session.as_ref())
-                .is_some_and(|(document, session)| session.key == waiting.key && Arc::ptr_eq(document, &session.doc));
-            if preserve != restored || waiting.prepared.restored_from.is_some() != restored {
-                retire(waiting, retirement.as_deref_mut());
-                state.notice = "场景权重恢复身份已变化，旧草稿仍保留".into();
-                state.bump();
-                return;
-            }
-            let baselines = std::mem::take(&mut waiting.prepared.baseline_handles);
-            let mut next = Session::with_prepared(waiting.key, gltf, waiting.prepared,
-                Source::Scene { frozen: waiting.source, root, world });
-            if let Some(previous) = state.session.take() {
-                if previous.key == next.key {
-                    next.inherit_settings(&previous);
-                }
-                AsyncComputeTaskPool::get().spawn(async move { drop(previous) }).detach();
-            }
-            if !preserve { state.baseline_revision = state.baseline_revision.wrapping_add(1); }
-            draw.replace_baselines(baselines, &next.key, state.baseline_revision, retirement.as_deref_mut());
-            if let Some(handoff) = state.scene_handoff.take() { retire(handoff, retirement.as_deref_mut()); }
-            state.session = Some(next);
-            state.refresh_selection = false;
-            state.commit_failed = false;
-            state.refresh = true;
-            state.notice.clear();
-            activate_weights(&mut state, &mut sidebar);
-            state.bump();
-        }
-    }
     if !state.busy() && !state.commit_failed
         && let (Some(animation), Some(session)) = (animation.as_deref(), state.session.as_ref())
         && !session.dirty() && !session.stale && target.matches(&session.key)
-        && (target.source_conflict(Some(animation), session) || !target.projection_ready(session))
+        && (source_conflict(Some(animation), session) || !target.projection_ready(session))
         && let Some(key) = target.key()
         && let Some(owner) = target.owner(&key)
         && let Some(source) = frozen_source(animation, &key, owner)
         && target.preview.displayed_model_document(&source).is_some()
     {
-        open(&mut state, key, owner, None, &target, &mut sidebar, *operations, Some(animation), true);
-    }
-    if !state.busy() && !state.commit_failed && state.awaiting_scene.is_none()
-        && sidebar.right == EditorRightSidebarTab::Weights
-        && let Some(session) = state.session.as_ref().filter(|session| !session.dirty()
-            && (!session.stale || state.scene_handoff.as_ref().is_some_and(|handoff|
-                handoff.key == session.key && std::ptr::eq(handoff.document.as_ptr(), Arc::as_ptr(&session.doc))))
-            && target.matches(&session.key) && (target.source_conflict(animation.as_deref(), session)
-                || !target.projection_ready(session)))
-        && let Source::Scene { frozen, .. } = &session.source
-        && let (Some(authoring), Some(browser)) = (target.authoring.as_deref(), target.browser.as_deref())
-        && !authoring.source_glb_busy && !authoring.saving
-    {
-        let key = session.key.clone();
-        let saved = state.scene_handoff.as_ref().and_then(|handoff| handoff.saved.as_deref());
-        match frozen.origin.rebind(&editor, authoring, browser, saved) {
-            Ok(origin) => reload_scene(&mut state, key, origin, *operations),
-            Err(error) => { state.notice = error; state.bump(); }
-        }
+        open(&mut state, key, owner, None, &target, &mut sidebar, *operations, Some(animation), true, None);
     }
     if !state.busy() && state.refresh && state.session.as_ref().is_some_and(|session| target.projection_ready(session)) {
         state.refresh = false;
@@ -2108,7 +1664,7 @@ pub(super) fn poll(
                             queue(&mut state, Operation::History(stroke.before.clone()), Reason::Rollback);
                         }
                     }
-                } else if stroke.released && session.asset_source().is_some()
+                } else if stroke.released
                     && !Arc::ptr_eq(&stroke.before, &after)
                     && let Some(gesture) = stroke.problem.as_ref()
                 {
@@ -2127,10 +1683,10 @@ pub(super) fn poll(
         state.session.as_ref().is_some_and(|session| session.key == confirmed.key && !session.stale
             && std::ptr::eq(confirmed.document.as_ptr(), Arc::as_ptr(&session.doc))
             && session.weights_revision() == confirmed.revision && target.matches(&session.key)
-            && target.projection_ready(session) && !target.source_conflict(animation.as_deref(), session)
+            && target.projection_ready(session) && !source_conflict(animation.as_deref(), session)
             && animation.as_deref().zip(motion.as_deref()).zip(binding.as_deref())
                 .is_some_and(|((animation, motion), binding)|
-                    session.asset_source().is_some_and(|(source, _)| target.pose_projection_ready(source, binding))
+                    target.pose_projection_ready(&session.source, binding)
                         && confirmed.gesture.current(animation, motion, binding, &session.key.path)
                         && readback.current(&confirmed.gesture, binding)))
     });
@@ -2150,7 +1706,6 @@ pub(super) fn poll(
             state.confirmed_pose_stroke = None;
         }
     }
-    commit_scene_weights(&mut state, &target, &editor); // 已确认的场景笔画不依赖当前侧栏继续入栈。
 }
 
 pub(super) fn sync_sidebar(
@@ -2169,11 +1724,7 @@ pub(super) fn sync_sidebar(
     if sidebar.weight_available != available {
         sidebar.weight_available = available;
         if !available && sidebar.right == EditorRightSidebarTab::Weights {
-            if state.session.as_ref().is_some_and(|session| session.key.scene.is_some()) {
-                sidebar.reveal_scene_properties();
-            } else {
-                sidebar.reveal_asset_properties();
-            }
+            sidebar.reveal_asset_properties();
         }
     }
 }
@@ -2216,8 +1767,6 @@ mod tests {
         AsyncComputeTaskPool::get_or_init(Default::default);
         let mut app = App::new();
         app.add_plugins(MinimalPlugins).add_message::<AssetEvent<Gltf>>()
-            .add_message::<crate::ui::scene_source_glb::SourceGlbRequest>()
-            .add_message::<crate::ui::scene_source_glb::SourceGlbReceipt>()
             .init_resource::<AssetPreviewWorkspace>().init_resource::<AssetPreviewState>()
             .init_resource::<VegetationPresetEditorState>().init_resource::<DocumentState>()
             .init_resource::<SceneEditorState>().init_resource::<SceneEditorSidebarState>()
@@ -2232,7 +1781,7 @@ mod tests {
         // 同一真实 poll 等待计算任务时也不得伪造网格改动。
         let (sender, receiver) = std::sync::mpsc::sync_channel::<Result<Outcome, String>>(1);
         let task = AsyncComputeTaskPool::get().spawn(async move { receiver.recv().unwrap() });
-        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1, scene: None };
+        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1 };
         app.world_mut().resource_mut::<WeightEditor>().work = Some(Work { key: key.clone(),
             cancel: Arc::new(AtomicBool::new(false)), phase: WorkPhase::Compute(task), reload: None });
         for _ in 0..3 {
@@ -2317,7 +1866,7 @@ mod tests {
         let next = Arc::new(changed);
         let root = Entity::PLACEHOLDER;
         let owner = ModelEditOwner { tab: 1, root, generation: 1 };
-        let key = Key { root: folder.clone(), path: "fixture.glb".into(), tab: 1, scene: None };
+        let key = Key { root: folder.clone(), path: "fixture.glb".into(), tab: 1 };
         let gltf = Handle::default();
         let mut session = Session::new(key, gltf.clone(), make_weights(), old, owner);
         session.drafts[0].selection = vec![0].into();
@@ -2345,8 +1894,6 @@ mod tests {
         sidebar.right = EditorRightSidebarTab::Scene;
         let mut app = App::new();
         app.add_plugins(MinimalPlugins).add_message::<AssetEvent<Gltf>>()
-            .add_message::<crate::ui::scene_source_glb::SourceGlbRequest>()
-            .add_message::<crate::ui::scene_source_glb::SourceGlbReceipt>()
             .insert_resource(media).insert_resource(workspace).insert_resource(documents)
             .init_resource::<SceneEditorState>().init_resource::<WeightPreview>().init_resource::<Assets<Mesh>>()
             .insert_resource(WeightOperations { load_structure: load }).insert_resource(state)
@@ -2355,7 +1902,7 @@ mod tests {
         loop {
             app.update();
             let state = app.world().resource::<WeightEditor>();
-            if state.session.as_ref().and_then(Session::asset_source).is_some_and(|(doc, _)| Arc::ptr_eq(doc, &next)) { break; }
+            if state.session.as_ref().is_some_and(|session| Arc::ptr_eq(&session.source, &next)) { break; }
             assert!(std::time::Instant::now() < deadline, "保存后的权重会话未更新");
             std::thread::yield_now();
         }
@@ -2377,7 +1924,7 @@ mod tests {
         loop {
             app.update();
             let state = app.world().resource::<WeightEditor>();
-            if state.session.as_ref().and_then(Session::asset_source).is_some_and(|(doc, _)| Arc::ptr_eq(doc, &saved)) { break; }
+            if state.session.as_ref().is_some_and(|session| Arc::ptr_eq(&session.source, &saved)) { break; }
             assert!(std::time::Instant::now() < deadline, "保存后的选区回执未被采用");
             std::thread::yield_now();
         }
@@ -2440,7 +1987,7 @@ mod tests {
         loop {
             app.update();
             let state = app.world().resource::<WeightEditor>();
-            if state.session.as_ref().and_then(Session::asset_source).is_some_and(|(doc, _)| Arc::ptr_eq(doc, &unrelated)) { break; }
+            if state.session.as_ref().is_some_and(|session| Arc::ptr_eq(&session.source, &unrelated)) { break; }
             assert!(std::time::Instant::now() < deadline, "其他文档版本未完成重读");
             std::thread::yield_now();
         }
@@ -2454,7 +2001,7 @@ mod tests {
         app.update();
         let session = app.world().resource::<WeightEditor>().session.as_ref().unwrap();
         assert!(Arc::ptr_eq(&session.drafts[0].weights, &edited) && session.dirty());
-        assert!(Arc::ptr_eq(session.asset_source().unwrap().0, &unrelated));
+        assert!(Arc::ptr_eq(&session.source, &unrelated));
         assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::Scene);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(folder).unwrap();
@@ -2496,7 +2043,7 @@ mod tests {
             opposite: None, rest: Vec3::ZERO }], inverse_bindposes: vec![Mat4::IDENTITY], mirror: None });
         let doc = Arc::new(TestWeights(SurfaceInfo { node: 0, mesh: 0, primitive: 0, name: "part".into(), skin,
             original: original.clone() }));
-        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1, scene: None };
+        let key = Key { root: Default::default(), path: "fixture.glb".into(), tab: 1 };
         let owner = ModelEditOwner { tab: 1, root, generation: 1 };
         let gltf = Handle::default();
         let mut session = Session::new(key, gltf.clone(), doc, source.clone(), owner);
@@ -2524,8 +2071,6 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .add_message::<AssetEvent<Gltf>>()
-            .add_message::<crate::ui::scene_source_glb::SourceGlbRequest>()
-            .add_message::<crate::ui::scene_source_glb::SourceGlbReceipt>()
             .init_resource::<AssetPreviewWorkspace>()
             .init_resource::<VegetationPresetEditorState>()
             .init_resource::<DocumentState>()
@@ -2577,7 +2122,7 @@ mod tests {
         let original: Arc<[VertexWeights]> = vec![VertexWeights { joints: [0; 4], weights: [1.0, 0.0, 0.0, 0.0] }].into();
         let skin = Arc::new(Skin { index: 0, joints: vec![Joint { node: 0, name: "bone".into(), parent: None, opposite: None, rest: Vec3::ZERO }], inverse_bindposes: vec![Mat4::IDENTITY], mirror: None });
         let doc = Arc::new(TestWeights(SurfaceInfo { node: 0, mesh: 0, primitive: 0, name: "part".into(), skin, original }));
-        let key = Key { root: root.clone(), path: "model.glb".into(), tab: 1, scene: None };
+        let key = Key { root: root.clone(), path: "model.glb".into(), tab: 1 };
         let owner = ModelEditOwner { tab: 1, root: Entity::PLACEHOLDER, generation: 1 };
         let mut session = Session::new(key.clone(), Handle::default(), doc, source.clone(), owner);
         let edited: Arc<[VertexWeights]> = vec![VertexWeights { joints: [0; 4], weights: [0.5, 0.5, 0.0, 0.0] }].into();
@@ -2588,7 +2133,7 @@ mod tests {
         let session = state.session.as_ref().unwrap();
         assert!(state.commit_failed && state.commit.is_none() && session.dirty());
         assert!(Arc::ptr_eq(&session.drafts[0].weights, &edited));
-        assert!(Arc::ptr_eq(session.asset_source().unwrap().0, &source));
+        assert!(Arc::ptr_eq(&session.source, &source));
         assert!(state.notice.contains("画布已切换"));
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(root).unwrap();
@@ -2612,7 +2157,7 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         let mut animation = AnimationEditorState::default();
         animation.sessions.insert(path.clone(), AnimationSession::new(AnimationDocument::load(&path).unwrap()));
-        let key = Key { root: root.clone(), path: "model.glb".into(), tab: 1, scene: None };
+        let key = Key { root: root.clone(), path: "model.glb".into(), tab: 1 };
         let owner = ModelEditOwner { tab: 1, root: Entity::PLACEHOLDER, generation: 2 };
         animation.active = Some(path.clone());
         animation.model_generation = Some((path.clone(), 2));

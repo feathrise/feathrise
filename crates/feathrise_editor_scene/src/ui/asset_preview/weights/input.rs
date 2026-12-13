@@ -38,9 +38,8 @@ pub(super) fn input(
     mut bones: ResMut<BoneTargets>,
 ) {
     state.mouse = false;
-    let host = state.session.as_ref().map_or(ViewportHost::Asset, |session| session.host());
-    let canvas = pointer.frame(host);
-    let moving = state.session.as_ref().is_some_and(|session| session.asset_motion_active(animation.as_deref()));
+    let canvas = pointer.frame(ViewportHost::Asset);
+    let moving = animation.as_deref().is_some_and(AnimationEditorState::weight_motion_active);
     let enabled = gate.open(&editor)
         && state.pose_handoff.is_none()
         && sidebar.right == EditorRightSidebarTab::Weights
@@ -48,9 +47,9 @@ pub(super) fn input(
             target.matches(&session.key)
                 && target.projection_ready(session)
                 && gate.source_available(&session.key)
-                && !target.source_conflict(animation.as_deref(), session)
+                && !super::systems::source_conflict(animation.as_deref(), session)
                 && (!moving || binding.as_deref().is_some_and(|binding|
-                    session.asset_source().is_some_and(|(source, _)| target.pose_projection_ready(source, binding))))
+                    target.pose_projection_ready(&session.source, binding)))
                 && !session.stale
                 && match session.tool {
                     Tool::Bone => session.show_skeleton && target.visible(session),
@@ -152,7 +151,7 @@ pub(super) fn input(
         || !mouse.just_pressed(MouseButton::Left)
         || mouse.pressed(MouseButton::Right)
         || mouse.pressed(MouseButton::Middle)
-        || !pointer.accepts(host)
+        || !pointer.accepts(ViewportHost::Asset)
     {
         return;
     }
@@ -208,7 +207,7 @@ pub(super) fn input(
     let extend = keys
         .as_ref()
         .is_some_and(|keys| keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
-    let Some(projection) = view.projection().in_model_space(session.world_from_model()) else { return; };
+    let projection = view.projection();
     state.stroke = Some(Stroke {
         surface: session.surface,
         document: std::sync::Arc::downgrade(&session.doc),
@@ -261,9 +260,7 @@ pub(super) fn present_overlay(
 ) {
     let brush = (|| {
         let session = state.session.as_ref()?;
-        let moving = session.host() == ViewportHost::Asset && animation
-            .as_ref()
-            .is_some_and(|animation| animation.weight_motion_active());
+        let moving = animation.as_deref().is_some_and(AnimationEditorState::weight_motion_active);
         if !target.matches(&session.key) || !target.visible(session) || !target.projection_ready(session)
             || sidebar.right != EditorRightSidebarTab::Weights
             || session.stale
@@ -271,19 +268,20 @@ pub(super) fn present_overlay(
         {
             return None;
         }
-        let (_, node, cursor) = canvas.iter().find(|(host, _, _)| host.0 == session.host())?;
+        let (_, node, cursor) = canvas.iter().find(|(host, _, _)| host.0 == ViewportHost::Asset)?;
         let size = node.size() * node.inverse_scale_factor();
 
         if session.tool.paint() && !session.original && cursor.cursor_over() {
             let position = (cursor.normalized? + 0.5) * size;
             let radius = session.radius;
-            return Some((session.host(), position - radius, Vec2::splat(radius * 2.0), radius));
+            return Some((position - radius, Vec2::splat(radius * 2.0), radius));
         }
         None
     })();
     for (parent, mut node) in &mut overlays {
-        if let Some((_, min, size, radius)) = brush.filter(|(active, ..)|
-            canvas.get(parent.parent()).is_ok_and(|(host, ..)| host.0 == *active)) {
+        if let Some((min, size, radius)) = brush
+            && canvas.get(parent.parent()).is_ok_and(|(host, ..)| host.0 == ViewportHost::Asset)
+        {
             node.display = Display::Flex;
             node.left = px(min.x);
             node.top = px(min.y);

@@ -12,6 +12,8 @@ pub struct SourceIdentity {
     pub scene: Entity,
 }
 
+pub use feathrise_scene_content::SceneMotionMaterialSample;
+
 pub struct Pose {
     /// 仅保留精确文档的弱身份；旧完整画面可以继续显示，但不能按新文档或动作开始编辑。
     pub document: Weak<AnimationDocument>,
@@ -21,6 +23,8 @@ pub struct Pose {
     pub local: Vec<Transform>,
     /// 源节点的形态键权重与 TRS 同帧发布，预览不改写模型顶点。
     pub morph_weights: std::collections::HashMap<usize, Vec<f32>>,
+    /// 仅记录片段中有材质键的节点。实际图元和材质句柄由当前预览容器解析。
+    pub materials: std::collections::BTreeMap<usize, SceneMotionMaterialSample>,
     /// 只保存已匹配的目标关节变换，以源节点索引定位容器中的实体。
     pub model_local: Option<Vec<(usize, Transform)>>,
     pub world: Vec<Mat4>,

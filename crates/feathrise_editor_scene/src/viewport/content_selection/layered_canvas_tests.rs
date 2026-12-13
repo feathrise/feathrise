@@ -191,10 +191,12 @@ fn fixture() -> (App, Entity) {
             avian3d::prelude::Collider::cuboid(64.0, 2.0, 64.0),
         ));
     }
+    use crate::viewport::components::{DocumentCanvas, ViewportCamera, ViewportCanvas, ViewportHost};
+    app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
     let camera = app
         .world_mut()
         .spawn((
-            SceneEditorCamera,
+            SceneEditorCamera, ViewportCamera(ViewportHost::Scene), Projection::default(),
             Camera {
                 computed: ComputedCameraValues {
                     target_info: Some(RenderTargetInfo {
@@ -214,7 +216,8 @@ fn fixture() -> (App, Entity) {
         ))
         .id();
     app.world_mut().spawn((
-        SceneEditorViewport,
+        SceneEditorViewport, DocumentCanvas, ViewportCanvas(ViewportHost::Scene),
+        ComputedNode { size: Vec2::splat(128.0), ..default() }, feathrise_editor_ui::UiInteraction::Hovered,
         RelativeCursorPosition {
             cursor_over: true,
             normalized: Some(Vec2::ZERO),

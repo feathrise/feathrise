@@ -3,7 +3,7 @@
 use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, EditorGltfMeshSelection, SceneEditorGltfBrowserRow,
     SceneTreePanel, entries::request_visible_entries_rebuild, mounted::FileRow};
 use crate::{SceneEditorSystemSet, authoring::{EditorAuthoringSession, scene_motion::SceneTreeClip}, components::SceneEditorLeftPanelScroll,
-    resources::SceneEditorState, ui::{asset_preview::gltf_tree::{Slot, TreeState, TreeView}, scene_context_menu::{SceneObjectKey, SceneObjectRow},
+    resources::SceneEditorState, ui::{asset_preview::{gltf_tree::{Slot, TreeItemBinding, TreeState, TreeView}, weights::TreePick}, scene_context_menu::{SceneObjectKey, SceneObjectRow},
         list_layout::{physical_rect, scroll_item_into_view}, sidebars::SceneEditorSidebarState}, viewport::content_selection::{LayerCandidateState, LayerTarget}};
 use bevy::prelude::*;
 use feathrise_editor_ui::button_input::EditorButtonClick;
@@ -92,12 +92,21 @@ struct Pending {
 
 enum Ancestor { Start, File(usize), Placement, Folder(String) }
 
+/// 只传递工具意图，实际操作仍由属性面板和网格编辑的原输入系统执行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SourceTool {
+    RigOrWeights(Option<TreePick>),
+    Morph(Option<usize>),
+    Mesh,
+}
+
 struct SourceReveal {
     root: PathBuf,
     path: String,
     tab: u64,
-    node: SourceAnimationNode,
+    node: Option<SourceAnimationNode>,
     materials: bool,
+    tool: Option<SourceTool>,
 }
 
 #[derive(Resource, Default)]
@@ -107,16 +116,24 @@ pub(crate) struct TreeReveal {
     activation: Option<(Entity, Option<SceneId>, TreeTarget)>,
     search_click: Option<Entity>,
     pub(super) open_materials: bool,
+    tool_row: Option<(usize, TreeItemBinding, SourceTool)>,
+    pub(in crate::ui) ready_tool: Option<(TreeItemBinding, SourceTool)>,
 }
 
 impl TreeReveal {
-    pub(in crate::ui) fn open_source(&mut self, root: &Path, path: &str, tab: u64, node: SourceAnimationNode, materials: bool) {
+    pub(in crate::ui) fn open_source(&mut self, root: &Path, path: &str, tab: u64, node: Option<SourceAnimationNode>,
+        materials: bool, tool: Option<SourceTool>) {
+        self.cancel_source();
         self.pending = None;
         self.activation = None;
-        self.source = Some(SourceReveal { root: root.into(), path: path.into(), tab, node, materials });
+        self.source = Some(SourceReveal { root: root.into(), path: path.into(), tab, node, materials, tool });
     }
 
-    pub(in crate::ui) fn cancel_source(&mut self) { self.source = None; }
+    pub(in crate::ui) fn cancel_source(&mut self) {
+        self.source = None;
+        self.tool_row = None;
+        self.ready_tool = None;
+    }
 
     // 这里只把场景的源地址解析成独立树的行。展开、滚动、选中和属性仍走原查找流程。
     fn resolve_source(&mut self, view: &TreeView, browser: &EditorGltfBrowserState, editor: &mut SceneEditorState) {
@@ -131,23 +148,35 @@ impl TreeReveal {
             return;
         }
         let Some(index) = view.ready_index(browser) else { return; };
+        let tool = if let Some(tool) = source.tool {
+            let Some(file) = view.source_tool_ready() else { return; };
+            Some((file, tool))
+        } else { None };
         let source = self.source.take().unwrap();
-        let node = &source.node;
-        let raw = index.node_row(node.index).filter(|&raw| index.is_scene_zero_row(raw)
-            && browser.mounted_file(&source.path).and_then(|file| file.node_binding(node.index))
-                .is_some_and(|mesh| mesh.node_path == node.path && mesh.mesh_index == node.mesh_index));
-        if let Some(raw) = raw {
-            self.find(None, TreeTarget::Asset { path: source.path, revision: view.revision(), raw });
-            // 展开意图绑定到通过文件、节点路径和网格号复核的这一次定位。
-            self.open_materials = source.materials;
-        } else {
-            editor.status = "源 GLB 中的网格或层级已变化，请重新选择节点".into();
-        }
+        let raw = if let Some(node) = source.node {
+            let Some(raw) = index.node_row(node.index).filter(|&raw| index.is_scene_zero_row(raw)
+                && browser.mounted_file(&source.path).and_then(|file| file.node_binding(node.index))
+                    .is_some_and(|mesh| mesh.node_path == node.path && mesh.mesh_index == node.mesh_index))
+            else {
+                editor.status = "源 GLB 中的网格或层级已变化，请重新选择节点".into();
+                return;
+            };
+            if let Some(SourceTool::Morph(primitive)) = source.tool {
+                let Some(row) = index.morph_row(node.index, primitive) else {
+                    editor.status = "请在完整树中选择一个三角形图元，再新建形态键".into();
+                    return;
+                };
+                index.view_target(row, view.compact()).unwrap_or(raw)
+            } else { raw }
+        } else { usize::MAX };
+        self.find(None, TreeTarget::Asset { path: source.path, revision: view.revision(), raw });
+        self.open_materials = source.materials;
+        self.tool_row = tool.map(|(file, tool)| (raw, file, tool));
     }
 
     fn request(&mut self, scene: Option<SceneId>, target: TreeTarget, viewport_ticket: Option<u64>) {
         self.open_materials = false;
-        self.source = None;
+        self.cancel_source();
         self.pending = Some(Pending { scene, target, viewport_ticket, activate: viewport_ticket.is_none(), projection: 0, cursor: 0, inner: None,
             ancestors: Some(Ancestor::Start) });
         self.activation = None; // 新的正式选择取代尚未送达的旧定位。
@@ -210,15 +239,25 @@ fn prepare(
 ) {
     let selection = candidates.viewport_tree_selection();
     let current = selection.map(|selection| selection.revision);
+    reveal.ready_tool = None;
     if !editor.open || editor.scene_transition_in_progress || editor.close_requested || !sidebar.scene_tree_visible()
     {
         reveal.pending = None;
-        reveal.source = None;
+        reveal.cancel_source();
         *seen = current;
         return;
     }
     let asset_scope = {
         let view = asset.p0();
+        // 只有真实行完成选中才发布一帧命令。切标签、换模型、取消定位都不会复活旧意图。
+        if reveal.pending.is_none() && reveal.activation.is_none()
+            && let Some((raw, file, tool)) = reveal.tool_row.take()
+            && reveal.search_click.is_some() && view.source_row_selected(raw)
+            && view.owns_source_tab(&file.asset_root, &file.path, file.tab)
+            && let Some(current) = view.source_tool_ready().filter(|current| current.generation == file.generation)
+        {
+            reveal.ready_tool = Some((current, tool));
+        }
         if reveal.source.is_some() { reveal.resolve_source(&view, &browser, &mut editor); }
         view.path().map(|path| {
             let available = reveal.pending.as_ref().is_some_and(|request| matches!(&request.target,

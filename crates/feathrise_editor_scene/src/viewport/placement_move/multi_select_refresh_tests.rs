@@ -397,12 +397,7 @@ fn derived_follow_object_worker_publishes_binding_pose_once_and_noop_keeps_revis
     }
 }
 
-fn derived_selection_pointer(app: &mut App, node: Entity, point: Vec2) {
-    app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(node).unwrap().normalized = Some(point);
-    app.world_mut().run_system_once(handle_multi_select_pointer).unwrap();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
-}
+use crate::viewport::multi_select::selection_pointer as derived_selection_pointer;
 
 #[test]
 fn derived_follow_cancels_box_gesture_before_old_projection_can_publish() {

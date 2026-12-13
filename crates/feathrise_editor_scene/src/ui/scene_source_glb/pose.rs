@@ -545,7 +545,7 @@ fn refresh(
         };
     // 只在节点或完整草稿换代时读取一次访问器摘要。切换动画帧不重复遍历所有图元。
     let file_changed = match (&state.file, &file) {
-        (Some(old), Some(new)) => old.index != new.index || !std::sync::Arc::ptr_eq(&old.document, &new.document),
+        (Some(old), Some(new)) => old.index != new.index || !old.document.same_geometry_source(&new.document),
         (None, None) => false,
         _ => true,
     };
@@ -624,8 +624,12 @@ fn refresh(
             Section::Details => has_axes,
             Section::Scene => show_mesh,
             Section::Geometry | Section::Bake => show_mesh || state.file.as_ref().is_some_and(|node| node.has_mesh),
-            Section::Materials => state.geometry.is_some_and(|mesh| mesh.replaceable_slots > 0)
-                && (state.file.is_some() || show_mesh && state.editable_target(&browser, &editor, &session).is_some()),
+            // 文件已有槽位索引，不能因后台几何统计尚未返回而移除整组按钮。
+            Section::Materials => match &state.file {
+                Some(node) => node.document.can_replace_material() && node.document.material_slot_count(node.index) > 0,
+                None => show_mesh && state.geometry.is_some_and(|mesh| mesh.replaceable_slots > 0)
+                    && state.editable_target(&browser, &editor, &session).is_some(),
+            },
             Section::Animation => show_mesh || state.joint.is_some() || state.file.as_ref().is_some_and(|node| node.can_animate),
         };
         let display = if visible { Display::Flex } else { Display::None };

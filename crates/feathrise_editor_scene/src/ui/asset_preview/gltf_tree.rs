@@ -338,13 +338,29 @@ pub(super) fn current_source(
 
 /// 用已采用树的后台索引查找真实网格，绑定当前资源和虚拟树版本。
 impl TreeState {
-    pub(super) fn viewport_mesh_row(&self, target: super::model_selection::MeshTarget) -> Option<(u64, usize)> {
+    pub(super) fn viewport_revision(&self) -> Option<u64> {
+        self.search_index()?;
+        (self.pending_selection.is_none() && self.queued_toggles.is_empty()).then_some(self.revision)
+    }
+
+    pub(super) fn viewport_rows(&self) -> &[usize] { &self.selected_rows }
+
+    pub(super) fn eye_ancestors(&self, raw: usize) -> impl Iterator<Item = usize> + '_ {
+        let tree = self.search_index();
+        std::iter::successors(tree.map(|_| raw), move |&raw| tree?.parent(raw))
+            .filter_map(move |raw| {
+                let row = tree?.get(raw)?;
+                matches!(row.kind, data::Kind::Node | data::Kind::Joint).then_some(row.index)
+            })
+    }
+
+    pub(super) fn viewport_mesh_row(&self, target: super::model_selection::MeshTarget) -> Option<usize> {
         let tree = self.result()?.as_ref().ok()?;
         let raw = match target {
             super::model_selection::MeshTarget::SceneNode(node) => tree.viewport_node_row(node, tree.compact())?,
             super::model_selection::MeshTarget::Primitive(mesh) => tree.mesh_row(mesh)?,
         };
-        Some((self.revision, tree.view_target(raw, tree.compact())?))
+        tree.view_target(raw, tree.compact())
     }
 }
 
@@ -735,6 +751,26 @@ impl TreeView<'_> {
         }) && self.preview.as_ref().is_some_and(|preview| preview.external_preview.is_none())
     }
 
+    /// 场景发起的工具只能交到当前标签已发布的同版本画布上，树索引就绪不代表模型也已就绪。
+    pub(in crate::ui) fn source_tool_ready(&self) -> Option<TreeItemBinding> {
+        let file = self.freeze_file()?;
+        let preview = self.preview.as_deref()?;
+        let animation = self.animation.as_deref()?;
+        if !file.matches(self.documents.as_ref()?.asset_root(), self.media.as_deref()?, self.workspace.as_ref()?.active_tab, preview)
+            || animation.busy() || animation.active.as_ref()? != &file.asset_root.join(&file.path)
+            || self.sidebar.as_ref()?.right != EditorRightSidebarTab::Assets
+        { return None; }
+        let session = animation.current()?;
+        if session.source_changed || session.pose.is_some() { return None; }
+        preview.modeling_base_document(&session.document)?;
+        Some(file)
+    }
+
+    pub(in crate::ui) fn source_row_selected(&self, raw: usize) -> bool {
+        self.state().is_some_and(|state| if raw == usize::MAX { state.selected_row.is_none() }
+            else { state.selected_row == Some(raw) && state.selected_rows.len() == 1 })
+    }
+
     /// 形态键属于网格。选区必须指向 Scene0 中实际实例化该网格的节点。
     pub(super) fn morph_source(&self) -> Option<crate::authoring::mesh_edit::MorphSource> {
         use super::types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase};
@@ -753,11 +789,15 @@ impl TreeView<'_> {
         }
         let raw = state.selected_row?;
         let tree = state.result()?.as_ref().ok()?;
+        let node = tree.owner_node(raw)?;
+        let raw = match tree.get(raw)?.kind {
+            data::Kind::Node | data::Kind::Mesh(_) => tree.morph_row(node, None)?,
+            _ => raw,
+        };
         let row = tree.get(raw)?;
         let data::Kind::Primitive { mesh } = row.kind else { return None; };
         if !tree.is_triangle_list(mesh, row.index) { return None; }
         let primitive = AssetPreviewPrimitiveId { mesh, primitive: row.index };
-        let node = tree.owner_node(raw)?;
         model.catalog.primitive(primitive)?;
         model.scene_nodes.get(&node)?;
         Some(crate::authoring::mesh_edit::MorphSource { file, node, primitive })
@@ -835,14 +875,6 @@ impl TreeView<'_> {
         rows[start..end].iter().filter_map(|&raw| self.eye_node(raw).map(|(_, node)| node))
     }
 
-    pub(crate) fn eye_ancestors(&self, raw: usize) -> impl Iterator<Item = usize> + '_ {
-        let tree = self.state().and_then(TreeState::result).and_then(|result| result.as_ref().ok());
-        std::iter::successors(tree.map(|_| raw), move |&raw| tree?.parent(raw))
-            .filter_map(move |raw| {
-                let row = tree?.get(raw)?;
-                matches!(row.kind, data::Kind::Node | data::Kind::Joint).then_some(row.index)
-            })
-    }
     pub(crate) fn root_selected(&self, editor: &SceneEditorState) -> bool {
         let Some(path) = self.path().filter(|path| editor.selected_asset.as_deref() == Some(*path)) else { return false; };
         if self.sidebar.as_ref().is_some_and(|sidebar| sidebar.right == EditorRightSidebarTab::Weights)
@@ -905,6 +937,11 @@ impl TreeView<'_> {
     }
 }
 
+pub(crate) enum ViewportRows {
+    Click { hit: Option<usize>, additive: bool },
+    Box(Vec<usize>),
+}
+
 /// 公共树的点击仅在当前资产与模型代次一致时转交给 GLB 业务。
 #[derive(SystemParam)]
 pub(crate) struct TreeInput<'w> {
@@ -949,17 +986,59 @@ impl TreeInput<'_> {
         current_source(state, documents, media, preview, workspace)
     }
     pub(crate) fn select_root(&mut self, slot: &Slot, editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState) {
-        let Some(path) = self.media.as_deref().zip(self.workspace.as_ref())
-            .and_then(|(media, workspace)| central_glb(media, workspace.active_tab)) else { return; };
         let Some(state) = self.state.as_mut() else { return; };
         if state.last_central_glb != self.media.as_ref().and_then(|media| media.expanded.as_ref().map(|entry| entry.id)) { return; }
         if !slot.bound.is_some_and(|(revision, raw, _, _)| revision == state.revision && raw == usize::MAX) { return; }
+        self.inspect_root(editor, sidebar);
+    }
+
+    fn inspect_root(&mut self, editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState) {
+        let Some(path) = self.media.as_deref().zip(self.workspace.as_ref())
+            .and_then(|(media, workspace)| central_glb(media, workspace.active_tab)) else { return; };
+        let Some(state) = self.state.as_mut() else { return; };
         if editor.selected_asset.as_deref() != Some(path) { editor.selected_asset = Some(path.to_owned()); }
         state.clear_selection();
         let source = state.selected.as_ref().map(|s| s.absolute.clone())
             .or_else(|| self.documents.as_ref().map(|doc| doc.asset_root().join(path)));
         if let Some(source) = source { self.inspect_tree_row(source, None, None, false); }
         sidebar.reveal_asset_properties();
+    }
+
+    /// 视口 Shift 切换实际命中项，不按树中可见行范围连选。跟随开关只控制展开与滚动。
+    pub(crate) fn select_viewport(&mut self, revision: u64, rows: ViewportRows,
+        editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState,
+        reveal: Option<&mut crate::ui::gltf_browser::TreeReveal>) {
+        if !self.allowed(editor) || !self.current() { return; }
+        let Some(state) = self.state.as_deref_mut().filter(|s| s.viewport_revision() == Some(revision)) else { return; };
+        let primary = match rows {
+            ViewportRows::Click { hit: Some(raw), additive } => {
+                let remove = additive && state.selected_rows.binary_search(&raw).is_ok();
+                let primary = if remove {
+                    state.selected_rows.iter().rev().copied().find(|&old| old != raw)
+                } else { Some(raw) };
+                state.select_rows(raw, 0, crate::ui::gltf_browser::TreeModifiers { toggle: additive, range: false });
+                primary
+            }
+            ViewportRows::Click { hit: None, additive: true } => return,
+            ViewportRows::Click { hit: None, .. } => None,
+            ViewportRows::Box(rows) => {
+                // 公共框选按目录序递增收集，直接接管完整结果，避免在发布帧重扫层级或重排大选集。
+                state.selected_row = rows.last().copied();
+                state.selection_anchor = state.selected_row;
+                state.selected_rows = Arc::new(rows);
+                state.selected_row
+            }
+        };
+        let Some(raw) = primary else {
+            self.inspect_root(editor, sidebar);
+            return;
+        };
+        self.inspect_row(raw, editor, sidebar, false, false);
+        if sidebar.scene_tree.follow_selection && sidebar.scene_tree_visible()
+            && let (Some(reveal), Some(path)) = (reveal, editor.selected_asset.as_deref())
+        {
+            reveal.follow_asset(path, revision, raw);
+        }
     }
     pub(crate) fn select(&mut self, slot: &Slot, editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState,
         modifiers: crate::ui::gltf_browser::TreeModifiers, open_materials: bool) {

@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use feathrise_scene::{SceneMotionMaterialOverrides, ScenePlacementInstance};
 use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget, ScenePlacementRecord};
 use crate::{
-    authoring::{EditorAuthoringSession, placement_pose::placement_rotation, scene_motion::{SceneMotionCollider, SceneMotionPlayback, SceneMotionTrack}},
+    authoring::{EditorAuthoringSession, placement_pose::placement_rotation, scene_motion::{SceneMotionCollider, SceneMotionTrack}},
     components::SceneEditorCamera, resources::SceneEditorState,
     ui::placement_water::PlacementInstanceIndex,
     viewport::SelectedPlacementViewportState,
@@ -187,13 +187,12 @@ pub(super) fn apply(
 
     if motion_ready && workbench.playing {
         // 离屏编辑器暂停玩法时钟，作者播放沿用角色时间线的真实帧钟。
-        let speed = f64::from(workbench.clock.speed);
-        workbench.elapsed += time.delta_secs_f64() * speed;
+        let delta = time.delta_secs_f64().min(0.1) * f64::from(workbench.clock.speed);
         let timing = motion.timing();
-        workbench.seconds = timing.playback.time(workbench.elapsed, timing.duration_seconds);
-        if timing.playback == SceneMotionPlayback::Once && workbench.seconds >= f64::from(timing.duration_seconds) {
-            workbench.playing = false;
-        }
+        let mode = workbench.preview_mode.unwrap_or(timing.playback);
+        let (position, ended) = mode.advance(&mut workbench.elapsed, delta, timing.duration_seconds);
+        workbench.seconds = position;
+        if ended { workbench.playing = false; }
     }
     let result = selected.filter(|_| motion_ready).map(|record| sample(motion.get(&record.id), workbench.seconds, record));
     workbench.sampled = result;
@@ -247,7 +246,7 @@ mod tests {
         workbench.elapsed = 1.0;
         workbench.draft.position = Some([7.0, 8.0, 9.0]);
         std::sync::Arc::make_mut(&mut workbench.keys).insert(record.id.clone(), feathrise_editor_animation_model::types::KeySelection::single(0, 0.5));
-        workbench.keying_tracks.0 = [false, false, true, false, false];
+        workbench.select_track(super::super::Channel::Scale, false);
 
         let mut app = App::new();
         app.insert_resource(SceneEditorState { open: true, selected_scene_id: Some(scene.clone()), ..default() })
@@ -467,7 +466,11 @@ mod tests {
             if modeling {
                 app.world_mut().resource_mut::<crate::authoring::mesh_edit::MeshEditState>().activate_for_test();
             }
+            let mut panel = PanelState { identity: Some(identity), duration: 2.0, ..default() };
+            panel.animation_controls(false, |_| false);
+            app.world_mut().spawn((Host::Animation, panel));
             app.world_mut().write_message(PanelInput { host: Host::Animation, identity, command: Command::Action(Action::Play) });
+            app.world_mut().run_system_once(feathrise_editor_ui::animation_timeline::panel::collect_animation_commands).unwrap();
             app.world_mut().run_system_once(super::super::input::input).unwrap();
             assert_eq!(app.world().resource::<Workbench>().playing, !modeling);
             if modeling { assert_eq!(app.world().resource::<Workbench>().draft.position, Some([7.0, 8.0, 9.0])); }
@@ -487,7 +490,7 @@ mod tests {
         assert_eq!(workbench.elapsed, 1.0);
         assert_eq!(workbench.draft.position, Some([7.0, 8.0, 9.0]));
         assert!(workbench.keys.get("move-test").is_some_and(|keys| keys.contains(0, 0.5)));
-        assert_eq!(workbench.keying_tracks.0, [false, false, true, false, false]);
+        assert!(workbench.keying_tracks.rows.iter().eq([super::super::Channel::Scale.index()]));
         assert!(workbench.previews.is_empty() && workbench.pose.is_none());
         assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::ZERO);
 

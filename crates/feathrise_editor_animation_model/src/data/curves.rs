@@ -28,17 +28,26 @@ impl Channel {
             interpolation: self.interpolation.clone(), source_index: self.source_index, keys })
     }
 
+    /// 插帧和数值编辑共用精确秒值，显示为同一帧的相邻键仍是独立目标。
+    pub fn key_at(&self, time: f32) -> Option<&Keyframe> {
+        self.keys.get(self.keys.partition_point(|key| key.time < time)).filter(|key| key.time == time)
+    }
+
     pub fn dimensions(&self) -> usize {
         match self.path.as_str() {
             "rotation" => 4,
+            "roughnessFactor" => 1,
             "weights" => self.keys.first().map_or(0, |key| key.value.len()),
             _ => 3,
         }
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.path.as_str(), "translation" | "rotation" | "scale" | "weights") {
-            return Err("只能编辑位置、旋转、缩放或形态键权重通道".into());
+        if self.is_material() && self.interpolation != "LINEAR" {
+            return Err("材质通道只支持线性插值".into());
+        }
+        if !self.is_material() && !matches!(self.path.as_str(), "translation" | "rotation" | "scale" | "weights") {
+            return Err("不支持此动画通道".into());
         }
         if !matches!(
             self.interpolation.as_str(),
@@ -46,7 +55,7 @@ impl Channel {
         ) {
             return Err("插值必须为 STEP、LINEAR 或 CUBICSPLINE".into());
         }
-        if self.keys.is_empty() {
+        if self.keys.is_empty() && !self.is_material() {
             return Err("动画通道至少需要一个关键帧".into());
         }
         let dimensions = self.dimensions();
@@ -60,6 +69,9 @@ impl Channel {
             }
             previous = Some(key.time);
             check_components(&key.value, dimensions)?;
+            if self.is_material() && key.value.iter().any(|v| !(0.0..=1.0).contains(v)) {
+                return Err("材质颜色和粗糙度必须在 0 到 1 之间".into());
+            }
             if self.path == "rotation" {
                 check_rotation(&key.value)?;
             }
@@ -171,7 +183,7 @@ impl Channel {
         if index >= self.keys.len() {
             return Err("关键帧已不存在".into());
         }
-        if self.keys.len() == 1 {
+        if self.keys.len() == 1 && !self.is_material() {
             return Err("每条通道至少保留一个关键帧".into());
         }
         self.keys.remove(index);
@@ -179,29 +191,14 @@ impl Channel {
     }
 
     pub fn move_key(&mut self, index: usize, time: f32) -> Result<usize, String> {
-        if index >= self.keys.len() {
-            return Err("关键帧已不存在".into());
-        }
-        if !time.is_finite() || time < 0.0 {
-            return Err("关键帧时间必须为非负有限数".into());
-        }
-        if self
-            .keys
-            .iter()
-            .enumerate()
-            .any(|(other, key)| other != index && key.time == time)
-        {
-            return Err("此时刻已有关键帧，请选择其他时间".into());
-        }
-        let mut key = self.keys.remove(index);
-        key.time = time;
-        let next = self.keys.partition_point(|key| key.time < time);
-        self.keys.insert(next, key);
-        Ok(next)
+        super::key_edit::move_key(&mut self.keys, index, time, None)
     }
 
     /// 从普通曲线切为三次样条时显式补零切线，避免保存不完整输出；切回时保留切线便于撤销。
     pub fn set_interpolation(&mut self, interpolation: &str) -> Result<(), String> {
+        if self.is_material() && interpolation != "LINEAR" {
+            return Err("材质通道只支持线性插值".into());
+        }
         if !matches!(interpolation, "STEP" | "LINEAR" | "CUBICSPLINE") {
             return Err("不支持的插值模式".into());
         }
