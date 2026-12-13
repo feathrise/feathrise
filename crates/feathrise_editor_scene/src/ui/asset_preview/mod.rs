@@ -72,6 +72,7 @@ pub(crate) use model::include_transformed_aabb; // 缩略图复用同一世界�
 pub(crate) use view_math::frame_thumbnail_camera; // 静态截图复用完整取景，不暴露交互会话。
 pub(crate) use scene::asset_preview_panel; // 右侧资产页只依赖一个稳定Scene入口。
 pub(crate) use sidebar::{asset_properties_page, assets_page};
+pub(in crate::ui) use sidebar::source_collision_lod;
 #[cfg(test)]
 pub(crate) use sidebar::install_snapshot_presentation;
 pub(crate) use types::AssetPreviewState; // 摆放工具只读取当前预览的Scene0或primitive稳定目标。

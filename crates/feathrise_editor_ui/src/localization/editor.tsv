@@ -177,7 +177,30 @@ label.select-an-item-to-delete	等待删除目标	Select an item to delete
 label.copy-path	复制路径	Copy Path
 label.copy-scene-reference	复制场景引用	Copy Scene Reference
 label.file-information	文件信息	File Information
-label.object-information	对象信息	Object Information
+label.object-information	来源信息	Source Information
+label.mesh-edit	网格编辑	Mesh Edit
+label.object-properties	对象属性	Object Properties
+label.source-node	源节点	Source Node
+label.only-placement	仅此摆放	This Placement Only
+label.mesh-selection	当前选择	Selection
+label.mesh-toolbar	点、边、面与建模命令在视口左上角。	Mesh tools and selection modes are in the upper left of the viewport.
+label.placement-transform	整件变换 · 返回对象后可编辑	Object Transform · Return to Object Mode to edit
+label.space-scope	坐标系 · 切换坐标系不改变写入范围	Coordinate Space · Switching spaces keeps the same edit scope
+label.node-visible	可见	Visible
+label.node-hidden	已隐藏	Hidden
+label.mesh-vertex-key	点 1	Vertex 1
+label.mesh-edge-key	边 2	Edge 2
+label.mesh-face-key	面 3	Face 3
+label.mesh-select-key	全选 A	Select All A
+label.mesh-box-key	框选 B	Box Select B
+label.mesh-extrude-key	挤出 E	Extrude E
+mesh.edit.source	源文件 {file}	Source {file}
+mesh.edit.single_primitive	网格 {mesh} / 图元 0	Mesh {mesh} / Primitive 0
+mesh.edit.multiple_primitives	网格 {mesh} / 共 {count} 个图元	Mesh {mesh} / {count} primitives
+label.object-apply-transform	应用变换	Apply Transform
+mesh.edit.mode	{kind}模式	{kind} Mode
+mesh.edit.warning	正在编辑 {file}，修改影响该源节点的全部引用。	Editing {file}. Changes affect all references to this source node.
+inspector.source_transform	变换写回 {file}，影响该源节点的全部引用。	Transforms are saved to {file} and affect all references to this source node.
 label.new-morph-target	新建形态键	New Shape Key
 label.morph-target	形态键	Shape Key
 label.morph-weight	权重	Weight
@@ -603,9 +626,33 @@ animation.clip.delete	删除动画	Delete Animation
 animation.mode.create	新建动画	New Animation
 animation.mode.edit	编辑动画	Edit Animation
 animation.mode.exit	退出动画编辑	Exit Animation Editing
+animation.manage	动作管理	Manage Clips
+animation.exit	退出编辑	Exit Edit
+animation.edit	编辑动画	Edit Clip
+animation.summary	动作 {index} / {count} · {duration} 秒	Clip {index} / {count} · {duration} s
+animation.channel.current	当前通道	Active
+animation.channel.position	位置	Position
+animation.channel.rotation	旋转	Rotation
+animation.channel.scale	缩放	Scale
+animation.channel.insert	插入{channel}键	Insert {channel} Key
+animation.channel.delete	删除所选键	Delete Keys
+animation.interpolation	插值	Interpolation
+animation.linear	线性	Linear
+animation.step	阶梯	Step
+animation.cubic	三次样条	Cubic
+animation.pose.bone	骨骼 {name}	Bone {name}
+animation.pose.node	节点 {name}	Node {name}
+animation.pose.insert	插入姿势（{count} 骨）	Insert Pose ({count} bones)
+animation.timeline.zoom	时间轴缩放　Ctrl + 滚轮	Zoom   Ctrl + Wheel
+animation.status.edit	编辑中 · 保存至 {file}	Editing · Save to {file}
+animation.status.read	只读	Read Only
+animation.status.busy	正在处理	Working
+animation.status.saved	已保存	Saved
+animation.status.unit	旋转（度）	Rotation (°)
+animation.status.no-channel	请选择通道	Select Channel
 animation.loop.on	循环开	Loop on
 animation.loop.off	循环关	Loop off
-help.select-a-bone-and-pose-it-with	点选骨节，用移动轴或旋转环摆姿势。自动插帧在松开时记录；关闭后需插入姿势或还原。通道树中，点箭头展开或折叠，点骨骼名选骨，点轨道名选中该骨骼的对应属性。滚轮纵向滚动，Ctrl+滚轮缩放，中键或Shift滚轮平移，适配可恢复完整时长。空白拖动框选，Ctrl增减选区，拖菱形整组移动。悬停时间轴可用Delete、Ctrl+C/V/Z、空格；Esc取消拖动。旋转数值为XYZ角度，左键单击精确输入。密集关键帧显示为窄条，放大后可逐键选择。中央动画标签保持打开，在资产列表选择同骨架角色GLB后绑定；模型只用于预览，保存仅写当前动画GLB。外置GLTF只读。	Select a bone and pose it with the translation gizmo or rotation rings. Auto Key records on release. When disabled, insert or restore the pose manually. In Channels, click an arrow to expand or collapse a group, a bone name to select the bone, or a track name to select that property on the bone. Scroll vertically, zoom with Ctrl+scroll, and pan with middle drag or Shift+scroll. Fit shows the full duration. Drag empty space to box select, use Ctrl to change the selection, and drag a diamond to move the selection. With the pointer over the timeline, use Delete, Ctrl+C/V/Z, or Space. Esc cancels a drag. Rotation uses XYZ degrees. Left-click and release without dragging for precise input. Dense keys appear as bands. Zoom in to select individual keys. Keep the animation tab open and bind a character GLB with the same skeleton from Assets. The model is for preview. Save writes the current animation GLB. External GLTF files are read-only.
+help.select-a-bone-and-pose-it-with	选中骨骼，按 G 移动、R 旋转、S 缩放。拖中心圆可等比缩放。开启自动插帧时松开即记录。关闭后可继续摆姿势，再插入整组姿势或还原。下方插键按钮只写当前通道。点箭头展开通道树，点骨骼名选骨，点轨道名选属性。滚轮上下滚动，Ctrl+滚轮缩放，中键拖动或 Shift+滚轮平移。「适配」显示完整时长。空白处拖动框选，Ctrl 增减选择，拖菱形整组移动，Esc 取消。悬停时间轴时可用 Delete、Ctrl+C/V 和空格。保存、撤销与重做使用顶栏或快捷键。旋转值为 XYZ 角度，单击可精确输入。密集关键帧显示为窄条，放大后可逐键选择。保留动画标签，在「文件」中选择同骨架角色 GLB 后绑定。角色用于预览，保存写入动画 GLB。外置 GLTF 只读。	Select a bone. Press G to move, R to rotate, or S to scale. Drag the center ring to scale uniformly. Auto Key records on release. With it off, pose several bones and insert or restore the pose. The channel key button writes only the active track. Use the arrow to expand a group, the bone name to select a bone, or a track name to select its property. Scroll vertically, zoom with Ctrl+scroll and pan with middle drag or Shift+scroll. Fit shows the full duration. Drag empty space to box select, Ctrl to change selection, or drag a diamond to move the selection. Esc cancels dragging. Use Delete, Ctrl+C/V or Space over the timeline. Save, undo or redo from the main toolbar or with shortcuts. Rotation uses XYZ degrees. Click for precise input. Zoom into dense bands to select individual keys. Keep the animation tab open and bind a character GLB with the same skeleton from Files. Save writes to the animation GLB. External GLTF files are read-only.
 label.play-or-pause	播放／暂停	Play / Pause
 label.close-scene-animation	关闭动画	Close Animation
 label.timeline-zoom-in	放大时间轴	Zoom In on Timeline
@@ -750,6 +797,10 @@ help.select-a-height-mesh-and-a-sculpt	先选中高度地形和雕刻工具，�
 label.3d-sculpting-prototype	三维雕刻（原型）	3D Sculpting (Prototype)
 help.clipmaps-and-voxels-support-3d-sculpting-use	Clipmap与体素支持三维塑形。球形造洞穴；方盒做直墙、平底通道；圆柱开井。整平按首个落点高度削高补低。	Clipmaps and voxels support 3D sculpting. Use a sphere for caves, a box for straight walls and flat tunnels, or a cylinder for shafts. Leveling cuts and fills to the height of the first hit.
 label.current-scene	当前场景	Current Scene
+label.source-glb-coordinates	源 GLB	Source GLB
+label.world-coordinates	世界	World
+label.collision-and-lod	碰撞与 LOD	Collision & LOD
+label.node-overrides	节点已覆盖	Node Overrides
 help.select-a-preset-create-a-layer-and	选择预设后新建图层，切到编辑模式绘制；Shift擦除。删除场景图层不会删除全局预设。	Select a preset, create a layer, and paint in Edit mode. Hold Shift to erase. Deleting a scene layer leaves its global preset available.
 label.puddle-potential	独立积水潜力	Puddle Potential
 help.paint-how-readily-ground-retains-puddles-separate	绘制地面的保水倾向，不是设置静水水位，不占地表或植被图层。左键绘制，Shift擦除；屋内、桥下保持零值。选择工具不创建画布，首次有效笔划才创建。切换工具可查看随天气变化的实际水洼。	Paint how readily ground retains puddles, separate from still-water height and surface or vegetation layers. Paint with the left button and hold Shift to erase. Leave interiors and areas under bridges at zero. The first valid stroke creates the canvas. Switch tools to see weather-driven puddles.
@@ -1837,27 +1888,38 @@ status.assets.waiting_for_catalog	等待目录同步	Waiting for the asset catal
 status.vegetation.wait_authoring	编译：等待作者数据	Compile: Waiting for authoring data
 status.vegetation.wait_density	预览：等待完整密度快照	Preview: Waiting for the density snapshot
 rig.launch	人形自动绑骨	Auto-Rig Humanoid
-rig.title	人形绑骨与动作	Humanoid Rig and Motion
+rig.title	人形绑骨	Humanoid Rigging
 rig.motion.title	工程动作	Project Motion
 rig.motion.choose_project	选择动画	Choose Animation
 rig.motion.help	点击「选择动画」打开活动文件选择窗口。单击文件只在窗口内选中候选，点击文件箭头展开片段列表。选中片段后点击「选择」，在当前模型上播放。点击「取消」或关闭窗口结束选择。	Choose Animation opens a floating file picker. Click a file to select a candidate, then click its arrow to list the clips. Select a clip and click Select to play it on the current model. Click Cancel or close the window to end selection.
 rig.tab	绑骨	Rigging
-rig.backend.native	编辑器原生（切换）	Editor Native (Switch)
-rig.backend.blender	Blender（切换）	Blender (Switch)
+rig.backend.native	编辑器原生	Editor Native
+rig.backend.blender	Blender	Blender
+rig.switch.native	切换到原生	Use Native
+rig.switch.blender	切换到 Blender	Use Blender
+rig.backend.hint	切换后会重新检测关节点。	Switching will detect all joints again.
 rig.retry	重新检查	Check Again
 rig.close	关闭	Close
 rig.cancel	取消绑骨任务	Cancel Rigging Task
-rig.reset_marks	恢复关节点	Reset Joint Markers
-rig.mirror.on	左右对称 · 开	Mirror Joints · On
-rig.mirror.off	左右对称 · 关	Mirror Joints · Off
+rig.reset_marks	恢复全部关节点	Reset All Joints
+rig.mirror	左右对称	Mirror Joints
+rig.mirror.hint	拖动一侧时，另一侧会跟随移动。	Dragging one side also moves its counterpart.
+rig.mirror.independent	两侧可独立调整。	Adjust each side independently.
 preview.axis.front	前	F
 rig.bind	生成已绑骨 GLB	Create Rigged GLB
-rig.file.reference	参考骨架 GLB · {file}	Reference Rig GLB · {file}
-rig.file.reference.pick	请在左侧「工程」单击一份带兼容 Mixamo 骨架的动作 GLB。	In the Project panel on the left, click an animation GLB with a compatible Mixamo rig.
-rig.file.reference.incompatible	{file} 缺少可用的 Mixamo 人形参考骨架，请从左侧重选。	{file} has no compatible Mixamo humanoid rig. Choose another file on the left.
-rig.marker.help	拖动圆点校正关节。点方向球的「前」切换正视，右键旋转查看深度。青色为左侧，橙色为右侧。	Drag the markers to adjust joints. Click F on the orientation widget for a front view, or right-drag to orbit. Cyan is left, orange is right.
-rig.status.inspecting	正在识别人形关节点，可先在左侧「工程」选择参考 GLB。	Detecting humanoid joints. You can choose a reference GLB in the Project panel on the left.
-rig.status.review	从左侧「工程」选择参考骨架，校正关节点后生成绑骨模型。	Choose a reference rig in the Project panel on the left, then adjust the joint markers and create the rigged model.
+rig.group.files	模型与参考	Model and Reference
+rig.group.markers	校正关节点	Adjust Joints
+rig.group.backend	绑骨方式	Rigging Method
+rig.group.output	生成结果	Output
+rig.output.hint	另存为新模型，保留原件，不写入参考动作。	Saves a new model without the reference animation. Keeps the original file.
+rig.file.model	待绑模型	Model
+rig.file.reference	参考骨架	Reference
+rig.file.reference.pick	在左侧「文件」选择带 Mixamo 骨架的动作 GLB。	Select an animation GLB with a Mixamo rig under Files on the left.
+rig.file.reference.incompatible	{file} 缺少兼容的 Mixamo 骨架，请在左侧「文件」重选。	{file} has no compatible Mixamo rig. Choose another file under Files.
+rig.marker.help	拖动圆点校正位置。青色为左侧，橙色为右侧。	Drag a marker to adjust it. Cyan is left, orange is right.
+rig.marker.side	按角色自身左右	Character’s left and right
+rig.marker.pick	选择关节点	Select a joint
+rig.status.inspecting	正在识别人形关节点…	Detecting humanoid joints…
 rig.status.binding	正在本地计算骨骼和蒙皮权重…	Calculating the skeleton and skin weights locally…
 rig.status.publishing	正在校验并发布新的 GLB…	Validating and publishing the new GLB…
 rig.status.saved	已生成 {file} · {joints} 个关节 · {vertices} 个顶点。可选择动作预览。	Created {file} · {joints} joints · {vertices} vertices. Select a motion to preview.

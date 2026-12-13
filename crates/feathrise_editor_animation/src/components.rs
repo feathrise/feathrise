@@ -93,11 +93,14 @@ pub(super) enum AnimationLabel {
     #[default]
     Clip,
     ClipParameters,
+    ClipSummary,
     Status,
     Bone,
     Model,
     MorphTarget,
     Hint,
+    Channel,
+    Interpolation,
     Button(AnimationAction),
 }
 

@@ -46,14 +46,17 @@ pub(crate) fn parameter_toolbar() -> impl Scene {
 }
 
 fn field_slot(field: Field) -> impl Scene {
+    // 半径和强度作为同一组换行。保留三位半径和 100.00% 的读数空间，
+    // 单独输入目标权重时仍为更长的标题留宽。
+    let width = px(if field == Field::Amount { 160 } else { 116 });
     bsn! {
         ~{Slot(field)}
         Node {
             display: Display::None,
             height: px(26),
-            min_width: px(160), // 给标签和单位留出宽度，窄视口由外层整行横滚。
+            min_width: width,
             max_width: px(220),
-            flex_basis: px(160),
+            flex_basis: width,
             flex_grow: 1.0,
             flex_shrink: 0.0,
         }

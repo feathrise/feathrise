@@ -1,11 +1,11 @@
 //! 挂载蒙皮权重右栏，构造画布选骨入口，并用原会话回显工具状态。
 
-use feathrise_editor_glb_model::weights::Tool;
+use feathrise_editor_glb_model::weights::{Tool, VertexWeights};
 use super::super::{
     animation::{AnimationEditorState, AnimationPreviewRuntime}, gltf_tree::PoseWeightSelection,
 };
 use super::{
-    resources::{Session, WeightEditor},
+    resources::{Draft, Session, WeightEditor},
     systems::{Gate, Target},
 };
 use crate::{
@@ -27,9 +27,9 @@ use bevy::{
     ui::{InteractionDisabled, RelativeCursorPosition},
 };
 use feathrise_editor_ui::{
-    ButtonColors, UiInteraction, localization::EditorLocale,
+    ButtonColors, EditorChecked, UiInteraction, localization::EditorLocale,
 };
-use feathrise_editor_weights_model::WeightPanelScenes;
+use feathrise_editor_weights_model::{WeightPanelScenes, components::PanelPart};
 pub(super) use feathrise_editor_weights_model::components::{Action, EditControls, Entry, Label};
 
 const NORMAL: ButtonColors = ButtonColors::new(
@@ -41,6 +41,16 @@ const SELECTED: ButtonColors = ButtonColors::new(
     colors::SELECT_BG,
     colors::SELECT_BG_HOVER,
     colors::SELECT_BG_PRESSED,
+);
+const CHECK: ButtonColors = ButtonColors::new(
+    Color::NONE,
+    colors::BUTTON_DEV_SMALL_HOVERED,
+    colors::BUTTON_DEV_SMALL_PRESSED,
+);
+const DANGER: ButtonColors = ButtonColors::new(
+    colors::DANGER_BG,
+    colors::DANGER_BORDER,
+    colors::DANGER_BG,
 );
 
 #[derive(Component, Clone, Default)]
@@ -92,8 +102,8 @@ fn caption(action: Action, session: Option<&Session>, locale: EditorLocale) -> &
         Action::Open => ("编辑蒙皮权重", "Edit skin weights"),
         Action::OpenFromPose => ("在此帧修权", "Edit weights at this frame"),
         Action::FinishPose => ("完成并返回动作", "Finish and return to animation"),
-        Action::Discard if session.is_some_and(Session::dirty) => ("丢弃草稿", "Discard draft"),
-        Action::Discard => ("关闭工具", "Close tool"),
+        Action::Discard => ("丢弃草稿", "Discard draft"),
+        Action::Close => ("关闭工具", "Close tool"),
         Action::Rest => ("静置编辑", "Rest pose"),
         Action::Compare if session.is_some_and(|session| session.original) => {
             ("查看草稿", "Show draft")
@@ -103,15 +113,15 @@ fn caption(action: Action, session: Option<&Session>, locale: EditorLocale) -> &
         Action::Skeleton => ("骨架", "Skeleton"),
         Action::Visible => ("可见面", "Visible only"),
         Action::Mirror => ("镜像", "Mirror"),
-        Action::Mask => ("仅选区", "Selection mask"),
+        Action::Mask => ("仅选区", "Selection only"),
         Action::Mesh(-1) => ("上一图元", "Previous primitive"),
         Action::Mesh(_) => ("下一图元", "Next primitive"),
         Action::Lock
             if session.is_some_and(|session| session.current_locks()[session.joint as usize]) =>
         {
-            ("解锁权重", "Unlock weights")
+            ("解锁", "Unlock")
         }
-        Action::Lock => ("锁定权重", "Lock weights"),
+        Action::Lock => ("锁定", "Lock"),
         Action::Clear => ("清选", "Clear"),
         Action::Edit => ("编辑权重", "Edit weights"),
         Action::Mode(Tool::Bone) => ("选骨骼", "Pick bone"),
@@ -128,6 +138,19 @@ fn caption(action: Action, session: Option<&Session>, locale: EditorLocale) -> &
         Action::Remove => ("移除影响", "Remove"),
     };
     tr(locale, zh, en)
+}
+
+/// 对照时名称、百分比和条宽都取视口正在显示的那份权重。多选没有唯一的影响表。
+fn selected_vertex(draft: &Draft, original: bool) -> Option<VertexWeights> {
+    let [index] = draft.selection.as_ref() else { return None };
+    let weights = if original { &draft.original } else { &draft.weights };
+    weights.get(*index as usize).copied()
+}
+
+fn influence(vertex: Option<VertexWeights>, slot: usize) -> Option<(usize, f32)> {
+    let row = vertex?;
+    let weight = row.weights[slot];
+    (weight > 0.).then_some((row.joints[slot], weight * 100.))
 }
 
 pub(super) fn present(
@@ -149,12 +172,13 @@ pub(super) fn present(
         &mut ButtonColors,
         &mut BackgroundColor,
         Has<InteractionDisabled>,
+        Option<&mut EditorChecked>,
     )>,
     mut roots: Query<
-        (&mut Node, Option<&Entry>, Has<EditControls>, Option<&ViewportHost>),
-        Or<(With<Entry>, With<BoneToolRail>, With<EditControls>)>,
+        (&mut Node, Option<&Entry>, Has<EditControls>, Option<&ViewportHost>, Option<&PanelPart>),
+        (Without<Label>, Or<(With<Entry>, With<BoneToolRail>, With<EditControls>, With<PanelPart>)>),
     >,
-    mut labels: Query<(&Label, &mut Text)>,
+    mut labels: Query<(&Label, &mut Text, &mut Node)>,
 ) {
     let locale = locale.as_deref().copied().unwrap_or_default();
     let entry = sidebar.right == EditorRightSidebarTab::Assets
@@ -189,26 +213,39 @@ pub(super) fn present(
     let editing = rail && session.is_some_and(|session| session.tool != Tool::Bone);
     let finish = state.pose_handoff.is_none() && state.pose_return.as_ref().is_some_and(|entry|
         animation.as_deref().is_some_and(|animation| animation.can_return_to_pose(entry.bookmark.frame)));
-    for (mut node, group, is_edit, host) in &mut roots {
+    let exit = session.map(|s| Action::exit_for(s.dirty()));
+    let vertex = session.and_then(|s| selected_vertex(&s.drafts[s.surface], s.original));
+    for (mut node, group, is_edit, host, part) in &mut roots {
         let visible = match group.map(|entry| entry.0) {
             Some(Action::Open) => entry,
             Some(Action::OpenFromPose) => pose_entry,
             Some(Action::FinishPose) => finish,
+            Some(action @ (Action::Close | Action::Discard)) => exit == Some(action),
             _ if is_edit => editing,
-            _ => rail && host.is_none_or(|host| session.is_some_and(|session| session.host() == *host)),
+            _ => match part.copied() {
+                Some(PanelPart::Legend) => session.is_some_and(|s| s.heat && !s.original),
+                Some(PanelPart::LockIcon(locked)) => session.is_some_and(|s| s.current_locks()[s.joint as usize] == locked),
+                Some(PanelPart::Influence(slot)) => influence(vertex, slot).is_some(),
+                Some(PanelPart::Fill(slot)) => {
+                    let width = percent(influence(vertex, slot).map_or(0., |(_, value)| value.clamp(0., 100.)));
+                    if node.width != width { node.width = width; }
+                    continue;
+                }
+                None => rail && host.is_none_or(|host| session.is_some_and(|session| session.host() == *host)),
+            }
         };
         let display = if visible { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
         }
     }
-    for (entity, action, interaction, mut palette, mut background, disabled) in &mut buttons {
+    for (entity, action, interaction, mut palette, mut background, disabled, checked) in &mut buttons {
         let enabled = !working
             && match *action {
                 Action::Open => entry && gate.can_press(&editor),
                 Action::OpenFromPose => frame_ready && gate.can_press(&editor),
                 Action::FinishPose => finish && gate.can_press(&editor),
-                Action::Discard => session.is_some(),
+                Action::Close | Action::Discard => exit == Some(*action),
                 Action::Rest => session.is_some() && (motion || returning),
                 Action::Mode(Tool::Bone) | Action::Edit => rail,
                 Action::Mode(tool) => session.is_some_and(|session| !motion || tool == Tool::Point
@@ -246,7 +283,12 @@ pub(super) fn present(
             Action::Lock => session.current_locks()[session.joint as usize],
             _ => false,
         });
-        let desired = if selected { SELECTED } else { NORMAL };
+        let desired = if let Some(mut checked) = checked {
+            checked.set_if_neq(EditorChecked(selected));
+            CHECK
+        } else if *action == Action::Discard {
+            DANGER
+        } else if selected { SELECTED } else { NORMAL };
         if *palette != desired {
             *palette = desired;
             background.0 = match *interaction {
@@ -256,8 +298,9 @@ pub(super) fn present(
             };
         }
     }
-    for (&label, mut text) in &mut labels {
+    for (&label, mut text, mut node) in &mut labels {
         let next = match label {
+            Label::Caption(zh, en) => tr(locale, zh, en).into(),
             Label::Button(Action::Rest) if returning && (state.problem.is_some() || state.pose_return.is_some()) => {
                 tr(locale, "返回问题帧", "Return to issue").into()
             }
@@ -266,9 +309,6 @@ pub(super) fn present(
             }
             Label::Button(Action::Rest) if motion && state.problem.is_some() => {
                 tr(locale, "继续修权", "Edit selection").into()
-            }
-            Label::Button(Action::Mode(Tool::Point)) if motion => {
-                tr(locale, "点选问题帧", "Pick on pose").into()
             }
             Label::Button(action) => caption(action, session, locale).to_owned(),
             Label::EntryNotice if pose_entry && state.notice.is_empty() && session.is_some_and(Session::dirty) => tr(
@@ -296,22 +336,26 @@ pub(super) fn present(
             ).into(),
             Label::Notice if motion && editing => tr(
                 locale,
-                "选择「点选问题帧」后点击顶点，进入静置修权。",
-                "Choose Pick on pose, then click a vertex to edit its weights.",
+                "选择「选点」后点击当前帧的顶点，进入静置修权。",
+                "Choose Vertex, then click a vertex on this pose to edit its weights.",
             )
             .into(),
             Label::Notice => String::new(),
             _ => session
-                .map(|session| session_label(label, session, locale))
+                .map(|session| session_label(label, session, vertex, locale))
                 .unwrap_or_default(),
         };
+        if matches!(label, Label::Notice | Label::EntryNotice) {
+            let display = if next.is_empty() { Display::None } else { Display::Flex };
+            if node.display != display { node.display = display; }
+        }
         if text.0 != next {
             text.0 = next;
         }
     }
 }
 
-fn session_label(label: Label, session: &Session, locale: EditorLocale) -> String {
+fn session_label(label: Label, session: &Session, vertex: Option<VertexWeights>, locale: EditorLocale) -> String {
     let surface = session.doc.surface(session.surface);
     let joint = &surface.skin.joints[session.joint as usize];
     let draft = &session.drafts[session.surface];
@@ -327,44 +371,29 @@ fn session_label(label: Label, session: &Session, locale: EditorLocale) -> Strin
                 session.key.path.clone()
             }
         }
+        Label::Mode if session.tool == Tool::Bone => tr(locale, "选骨", "Pick bone").into(),
+        Label::Mode => tr(locale, "修权", "Weights").into(),
         Label::Geometry => format!(
-            "{}\nMesh {}/{} · {} {}",
-            surface.name,
-            surface.mesh,
-            surface.primitive,
-            draft.weights.len(),
-            tr(locale, "顶点", "vertices")
+            "{} {} / {} {} · {} {}",
+            tr(locale, "网格", "Mesh"), surface.mesh,
+            tr(locale, "图元", "Part"), surface.primitive,
+            draft.weights.len(), tr(locale, "顶点", "verts")
         ),
-        Label::Joint => format!(
-            "{}  {}/{}",
-            joint.name,
-            usize::from(session.joint) + 1,
-            surface.skin.joints.len()
-        ),
-        Label::Legend if session.heat && !session.original => tr(
-            locale,
-            "蓝 0 · 红 1 · 粉色为选区",
-            "Blue 0 · Red 1 · Pink selection",
-        )
-        .into(),
+        Label::Surface => format!("{}  {}", tr(locale, "图元", "Primitive"), surface.name),
+        Label::Joint => joint.name.clone(),
+        Label::JointIndex => format!("{} / {}", usize::from(session.joint) + 1, surface.skin.joints.len()),
+        Label::Displayed if session.original => tr(locale, "当前显示原始", "Showing original").into(),
+        Label::Displayed => tr(locale, "当前显示草稿", "Showing draft").into(),
+        Label::Influence(slot) => influence(vertex, slot)
+            .and_then(|(index, _)| surface.skin.joints.get(index))
+            .map(|bone| bone.name.rsplit(':').next().unwrap_or_default().to_owned())
+            .unwrap_or_default(),
+        Label::Percent(slot) => influence(vertex, slot)
+            .map(|(_, value)| format!("{value:.2}%"))
+            .unwrap_or_default(),
         Label::Selection => {
             if let [index] = draft.selection.as_ref() {
-                let row = draft.weights[*index as usize];
-                let values = row
-                    .joints
-                    .into_iter()
-                    .zip(row.weights)
-                    .filter(|(_, weight)| *weight > 0.0)
-                    .map(|(joint, weight)| {
-                        format!(
-                            "{}  {:.2}%",
-                            surface.skin.joints[joint as usize].name,
-                            weight * 100.0
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                format!("{} {}\n{values}", tr(locale, "顶点", "Vertex"), index)
+                format!("{}  {}", tr(locale, "选中顶点", "Selected vertex"), index)
             } else {
                 format!(
                     "{} {}",
@@ -374,5 +403,58 @@ fn session_label(label: Label, session: &Session, locale: EditorLocale) -> Strin
             }
         }
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn influences_follow_the_displayed_vertex_and_ignore_empty_slots_or_multiple_vertices() {
+        let original = VertexWeights { joints: [5, 0, 0, 0], weights: [1., 0., 0., 0.] };
+        let edited = VertexWeights { joints: [2, 5, 1, 0], weights: [0.5, 0.46, 0.04, 0.] };
+        let mut draft = Draft {
+            weights: Arc::from([original, edited]),
+            saved: Arc::from([original, edited]),
+            original: Arc::from([original; 2]),
+            selection: Arc::from([1]),
+            shaded: None,
+        };
+        let vertex = selected_vertex(&draft, false);
+        assert_eq!(influence(vertex, 0), Some((2, 50.)));
+        assert_eq!(influence(vertex, 1), Some((5, 46.)));
+        assert_eq!(influence(vertex, 2), Some((1, 4.)));
+        assert_eq!(influence(vertex, 3), None);
+        assert_eq!(influence(selected_vertex(&draft, true), 0), Some((5, 100.)));
+        draft.selection = Arc::from([0, 1]);
+        assert!(selected_vertex(&draft, false).is_none());
+        draft.selection = Arc::from([]);
+        assert!(selected_vertex(&draft, false).is_none());
+    }
+
+    #[test]
+    fn panel_separates_exclusive_tools_checkboxes_and_destructive_exit() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::scene::ScenePlugin))
+            .init_asset::<Font>()
+            .init_asset::<Image>();
+        let world = app.world_mut();
+        world.spawn_scene(sidebar_page(&feathrise_editor_weights::scenes())).unwrap();
+        let buttons: Vec<_> = world.query::<(&Action, &ChildOf, Has<EditorChecked>)>().iter(world)
+            .map(|(&action, parent, check)| (action, parent.parent(), check)).collect();
+        let button = |action| buttons.iter().find(|item| item.0 == action).unwrap();
+        for tool in [Tool::Point, Tool::Add, Tool::Subtract, Tool::Smooth] {
+            assert!(!button(Action::Mode(tool)).2);
+        }
+        for toggle in [Action::Visible, Action::Mirror, Action::Mask, Action::Heat, Action::Skeleton] {
+            assert!(button(toggle).2);
+        }
+        assert_eq!(Action::exit_for(false), Action::Close);
+        assert_eq!(Action::exit_for(true), Action::Discard);
+        assert_ne!(button(Action::Close).1, button(Action::Discard).1);
+        assert_eq!(caption(Action::Close, None, EditorLocale::Chinese), "关闭工具");
+        assert_eq!(caption(Action::Discard, None, EditorLocale::English), "Discard draft");
     }
 }

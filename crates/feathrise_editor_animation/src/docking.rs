@@ -29,7 +29,9 @@ pub(super) struct ClipCreateButton;
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct ClipEditButton;
 
-use feathrise_editor_ui::animation_timeline::panel::{Host, Playbar};
+/// 打开时间轴后借用原来的编辑按钮，顶行始终预留同一块空间。
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct ClipEditHost;
 
 /// 三组原位归还小预览。编辑和运输控件始终留在时间轴面板。
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
@@ -136,7 +138,7 @@ pub(super) fn sync(
     modes: (
         Query<(Entity, &mut Node), (With<FileModes>, Without<AnimationPropertiesHost>, Without<InlineAnimationHost>,
             Without<InlinePropertyHost>, Without<BindModelPropertiesHost>)>,
-        Query<(Entity, &Host), With<Playbar>>,
+        Query<Entity, With<ClipEditHost>>,
         Query<(Entity, &ChildOf, &mut EditorButtonClick), (With<ClipEditButton>, Without<BindModelButton>, Without<ClipCreateButton>)>,
         Query<(Entity, &ChildOf, &mut EditorButtonClick), (With<ClipCreateButton>, Without<BindModelButton>)>,
         Query<Entity, With<AnimationCreateClipMenu>>,
@@ -158,16 +160,17 @@ pub(super) fn sync(
             click.invalidate();
             commands.entity(create_target).insert_child(0, button);
         }
-        let show_modes = !item && (create_target == file || state.can_edit_selected() || state.editing_animation());
+        let edit_slot = context.timeline_visible(&state).then(|| playback.single().ok()).flatten();
+        let show_modes = !item && (create_target == file
+            || edit_slot.is_none() && (state.can_edit_selected() || state.editing_animation()));
         let display = if show_modes { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
-        // 时间轴选骨后，仍可借同一个按钮编辑或退出当前片段。
-        let target = if item { playback.iter().find_map(|(entity, host)| (*host == Host::Glb).then_some(entity)) } else { Some(file) };
-        if let Some(target) = target && let Ok((button, parent, mut click)) = edit.single_mut()
+        // 以时间轴可见性决定归属，切换骨骼、文件属性和编辑态都不能挪动播放控件。
+        let target = edit_slot.unwrap_or(file);
+        if let Ok((button, parent, mut click)) = edit.single_mut()
             && target != parent.parent() {
             click.invalidate();
-            if item { commands.entity(target).insert_child(0, button); }
-            else { commands.entity(target).add_child(button); }
+            commands.entity(target).add_child(button);
         }
     }
     let display = if same_file { Display::Flex } else { Display::None };

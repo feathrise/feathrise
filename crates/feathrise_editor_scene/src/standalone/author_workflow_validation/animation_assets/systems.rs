@@ -506,8 +506,29 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                 }
                 Phase::ClickEditCreatedClip => {
                     if click_animation_button(world, &mut state, bridge::AnimationCommand::ToggleEditing)? {
-                        state.phase = Phase::ClickDuplicateCreatedClip;
+                        state.phase = Phase::ClickManageCreatedClip;
                     }
+                }
+                Phase::ClickManageCreatedClip => {
+                    #[cfg(not(feature = "validation"))]
+                    return Err("动画原窗口按钮需要显式 validation 构建".into());
+                    #[cfg(feature = "validation")]
+                    if click_window_button(world, &mut state, "ClickManageClip", bridge::original_manage_button)? {
+                        state.phase = Phase::CaptureClipMenu;
+                    }
+                }
+                Phase::CaptureClipMenu => {
+                    #[cfg(not(feature = "validation"))]
+                    return Err("片段菜单截图需要显式 validation 构建".into());
+                    #[cfg(feature = "validation")]
+                    if bridge::original_duplicate_button(world).is_some_and(|button|
+                        crate::standalone::validation_fixture::ui_visible(world, button)) {
+                        capture_mode(world, "animation-clip-menu.png")?;
+                        state.phase = Phase::WaitClipMenuScreenshot;
+                    }
+                }
+                Phase::WaitClipMenuScreenshot => {
+                    if mode_captured(world)? { state.phase = Phase::ClickDuplicateCreatedClip; }
                 }
                 Phase::ClickDuplicateCreatedClip => {
                     #[cfg(not(feature = "validation"))]
@@ -518,7 +539,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                             let Some(button) = bridge::original_duplicate_button(world) else { return Ok(()); };
                             let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|error| error.to_string())?;
                             let mut wheel_point = None;
-                            // 片段按钮可能被标题滚动区裁切；先经原滚轮移入视区，等真实拾取命中再点击。
+                            // 管理菜单在窄窗口可以滚动，等真实拾取命中后再点击。
                             if !crate::ui::file_manager_validation::reveal_rules_control(world, window, button, &mut wheel_point)
                                 || !crate::standalone::validation_fixture::ui_visible(world, button) { return Ok(()); }
                             let Some(position) = world.get::<UiGlobalTransform>(button).map(|transform| transform.translation.as_dvec2()) else { return Ok(()); };
@@ -562,6 +583,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                         return Err("保存后自有 GLB 应保留原动画和有独立名称的副本".into());
                     }
                     state.created_clip_proof = Some(json!({
+                        "menu_screenshot":"animation-clip-menu.png",
                         "asset_path": MODEL, "disk_clip_count_before": 0, "disk_clip_count_after": clip_names.len(),
                         "disk_clip_names": clip_names, "duplicate_via_toolbar": true,
                         "created_read_only": true, "timeline_opened": true, "entered_edit_mode": true, "save_receipt": {"Ok": null},

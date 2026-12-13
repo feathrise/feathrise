@@ -78,6 +78,8 @@ const PRIVATE_TERRAIN: &str = "starter-ground";
 const PRIVATE_LAYER: &str = "scene-tree-private-grass";
 const GLB_ICON: &str = "icons/editor/tree_glb.png";
 const TERRAIN_ICON: &str = "icons/editor/tree_terrain.png";
+// 场景树首层是可选中的对象。网格图标属于展开后的子行。
+const OBJECT_ICON: &str = "icons/editor/tree_object.png";
 const SOURCE_SPACES: [&str; 3] = ["源 GLB", "当前场景", "世界"];
 const SOURCE_X_VALUES: [f32; 3] = [1.75, 6.75, 6.75];
 const WORLD_X_EDIT: f32 = 7.5;
@@ -114,6 +116,7 @@ pub(super) enum Step {
     Move,
     SelectRoot { press: u8, frame: u8, before: [u32; 4] },
     RootFocused([u32; 4]),
+    CheckSourceInfo(u8),
     ExpandRoot(u8),
     SelectMesh(u8),
     Verify,
@@ -438,7 +441,7 @@ pub(super) fn advance(
             }
         }
         Step::CubeProperties if selected == Some(cube) => {
-            if named_button(world, "应用").is_some() {
+            if visible_text(world, "仅此摆放") && named_button(world, "应用变换").is_some() {
                 request_screenshot(world, CUBE_PROPERTIES_SCREENSHOT)?;
                 *step = Step::CubePropertiesScreenshot;
             }
@@ -472,7 +475,21 @@ pub(super) fn advance(
             if selected != Some(MODEL) || !branch_collapsed(world, MODEL)? {
                 return Err("双击 GLB 名称取景应保留原选择和折叠状态".into());
             }
-            *step = Step::ExpandRoot(0);
+            *step = Step::CheckSourceInfo(0);
+        }
+        Step::CheckSourceInfo(frame) if selected == Some(MODEL) => {
+            // 来源已移到变换下方。通过原折叠按钮展开整件信息，核对可见路径后再到树中选节点。
+            if frame == 0 && properties_show_path(world)? {
+                *step = Step::ExpandRoot(0);
+            } else if let Some(toggle) = crate::ui::asset_preview::validation_object_info_toggle(world)
+                && crate::ui::asset_preview::validation_item_fields(world) == ["来源信息"]
+            {
+                if ui_visible(world, toggle) {
+                    *step = Step::CheckSourceInfo(click_control(world, toggle, frame)?.unwrap_or_default());
+                } else {
+                    super::reveal_property_control(world, toggle)?;
+                }
+            }
         }
         Step::ExpandRoot(frame) if selected == Some(MODEL) => {
             if mode != ViewportMode::Move || !transform_enabled {
@@ -481,7 +498,7 @@ pub(super) fn advance(
             if frame == 0 && !branch_collapsed(world, MODEL)? {
                 return Err("GLB 必须等待点击展开箭头".into());
             }
-            if properties_show_path(world) && let Some(row) = scene_row(world, MODEL, false) {
+            if let Some(row) = scene_row(world, MODEL, false) {
                 let arrow = row_arrow(world, row)?;
                 *step = click_control(world, arrow, frame)?.map_or(Step::SelectMesh(0), Step::ExpandRoot);
             }
@@ -513,7 +530,7 @@ pub(super) fn advance(
                         return Err("单击外部 GLB 源对象节点应显示场景坐标编辑栏".into());
                     }
                     let fields = crate::ui::asset_preview::validation_item_fields(world);
-                    if !fields.iter().any(|value| value == "CoordinateParent") || !fields.iter().any(|value| value == "Mesh0") {
+                    if !["来源信息", "复制路径", "CoordinateParent", "Mesh0"].iter().all(|name| fields.iter().any(|value| value == name)) {
                         return Ok(None); // 公共摘要与坐标控件须同时呈现同一源对象。
                     }
                     Step::SourceSpace { index: 0, frame: 0 }
@@ -534,6 +551,10 @@ pub(super) fn advance(
                 && active == SOURCE_SPACES[index]
                 && world.get::<NumericInputValue>(field).and_then(|value| value.0.as_f32()) == Some(SOURCE_X_VALUES[index])
             {
+                // 三档坐标改变数值参考，写回目标必须始终是同一个源节点。
+                for label in ["源节点", "变换写回 probe.glb，影响该源节点的全部引用。", "坐标系 · 切换坐标系不改变写入范围"] {
+                    if !visible_text(world, label) { return Err(format!("切到 {active} 后未显示「{label}」")); }
+                }
                 if index + 1 < SOURCE_SPACES.len() {
                     *step = Step::SourceSpace { index: index + 1, frame: 0 };
                 } else {
@@ -572,7 +593,7 @@ pub(super) fn advance(
             }
         }
         Step::OpenMeshApply(frame) => {
-            if let Some(button) = named_button(world, "应用") {
+            if let Some(button) = named_button(world, "应用变换") {
                 *step = click_control(world, button, frame)?.map_or(Step::ApplyMeshScale(0), Step::OpenMeshApply);
             }
         }
@@ -932,7 +953,7 @@ fn startup_tree_visible(world: &mut World, cube: &str) -> Result<bool, String> {
     let Some(root) = main_scene_row(world) else { return Ok(false); };
     let Some(model) = scene_row(world, MODEL, false) else { return Ok(false); };
     let Some(cuboid) = scene_row(world, cube, false) else { return Ok(false); };
-    let Some(cube_icon) = row_icon(world, cuboid, "icons/editor/tree_mesh.png") else { return Ok(false); };
+    let Some(cube_icon) = row_icon(world, cuboid, OBJECT_ICON) else { return Ok(false); };
     let Some(terrain_icon) = row_icon(world, terrain, TERRAIN_ICON) else { return Ok(false); };
     let Some(root_icon) = row_icon(world, root, GLB_ICON) else { return Ok(false); };
     let Some(model_icon) = row_icon(world, model, GLB_ICON) else { return Ok(false); };
@@ -999,6 +1020,11 @@ fn request_checked_screenshot(world: &mut World, name: &str, screenshot: Screens
     Ok(())
 }
 
+fn visible_text(world: &mut World, label: &str) -> bool {
+    world.query::<(Entity, &Text)>().iter(world)
+        .any(|(entity, text)| text.as_str() == label && ui_visible(world, entity))
+}
+
 fn named_button(world: &mut World, label: &str) -> Option<Entity> {
     let mut clipped = None;
     for (entity, text, layout) in world.query::<(Entity, &Text, &ComputedNode)>().iter(world) {
@@ -1009,7 +1035,7 @@ fn named_button(world: &mut World, label: &str) -> Option<Entity> {
         if ui_visible(world, button) { return Some(button); }
         clipped.get_or_insert(button);
     }
-    // 公共 GLB 摘要位于属性前方。先将实际控件滚入可点区域，再由下一帧读取布局和点击。
+    // 长属性滚入可点区域后，下一帧再读取布局并点击。
     super::reveal_property_control(world, clipped?).ok()?;
     None
 }
@@ -1252,7 +1278,7 @@ fn reveal_tree_entity(world: &mut World, target: Entity) -> Option<Entity> {
     None
 }
 
-/// 沿实际 GLB 目录验证摆放、Scene0、变换父级、对象节点和网格数据行的图标逐级缩进。
+/// 沿公共场景树的可见目录核对逐级缩进。Scene0 容器不占一行，根节点紧接摆放。
 fn source_hierarchy_visible(world: &mut World) -> Result<bool, String> {
     let Some(model) = scene_row(world, MODEL, false) else { return Ok(false); };
     let Some(node) = scene_row(world, MODEL, true) else { return Ok(false); };
@@ -1266,7 +1292,8 @@ fn source_hierarchy_visible(world: &mut World) -> Result<bool, String> {
     let mesh = (owner + 1..index.subtree_end(owner).unwrap()).find(|&raw| index.parent(raw) == Some(owner)
         && index.get(raw).is_some_and(|row| matches!(row.kind, Kind::Mesh(_)) && row.name == MESH))
         .ok_or("源对象下缺少夹具网格数据行")?;
-    let icons = std::iter::successors(Some(mesh), |&raw| index.parent(raw)).map(|raw| {
+    let icons = std::iter::successors(Some(mesh), |&raw| index.parent(raw))
+        .filter(|&raw| index.tree_depth(raw).is_some()).map(|raw| {
         let (entity, _) = slots.iter(world).find(|(entity, slot)| slot.mounted_row(browser, MODEL)
             .is_some_and(|(_, bound)| bound == raw) && ui_visible(world, *entity))?;
         row_icon(world, entity, index.row_icon(index.get(raw)?, raw != mesh))
@@ -1307,10 +1334,22 @@ fn file_window_shows_source(world: &mut World) -> Result<bool, String> {
     }))
 }
 
-fn properties_show_path(world: &mut World) -> bool {
-    world.query::<(Entity, &Text)>().iter(world).any(|(entity, text)| {
-        text.0 == ASSET_PATH && ui_visible(world, entity)
-            && std::iter::successors(Some(entity), |entity| world.get::<ChildOf>(*entity).map(ChildOf::parent))
-                .any(|ancestor| world.get::<SceneEditorRightPanelScroll>(ancestor).is_some())
-    })
+fn properties_show_path(world: &mut World) -> Result<bool, String> {
+    let mut parents = world.query::<&ChildOf>();
+    let path = world.query::<(Entity, &Text, &ComputedNode)>().iter(world).find_map(|(entity, text, node)| {
+        (!node.is_empty() && text.lines().any(|line| line == ASSET_PATH || line.strip_prefix("assets/") == Some(ASSET_PATH))
+            && parents.query(world).iter_ancestors(entity)
+                .any(|ancestor| world.get::<SceneEditorRightPanelScroll>(ancestor).is_some())).then_some(entity)
+    });
+    let Some(path) = path else { return Ok(false); };
+    if !ui_visible(world, path) {
+        super::reveal_property_control(world, path)?;
+        return Ok(false);
+    }
+    if let Some(scope) = world.query::<(Entity, &Text)>().iter(world)
+        .find_map(|(entity, text)| (text.as_str() == "仅此摆放").then_some(entity))
+    {
+        super::reveal_property_control(world, scope)?;
+    }
+    Ok(true)
 }

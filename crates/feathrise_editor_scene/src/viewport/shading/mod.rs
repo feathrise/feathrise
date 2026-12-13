@@ -61,7 +61,7 @@ fn validation_asset_button(
 pub(crate) use resources::ShadingState;
 pub(crate) use types::ShadingMode;
 #[cfg(test)]
-mod gpu_tests;
+pub(super) mod gpu_tests;
 #[cfg(test)]
 mod wireframe_gpu_tests;
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! 在真实窗口核对空气墙的工具页、属性页、树行和选择/编辑模式，再走公共保存及重开。
 use super::{
     StartupScreenshot, check_ready, click_control, move_cursor, named_button, pointer_click,
-    pointer_context, request_screenshot, ui_visible,
+    pointer_context, request_screenshot, ui_visible, visible_text,
 };
 use crate::{
     authoring::{BoundaryEditState, EditorAuthoringSession, EditorCommand, mesh_edit::{MeshEditState, MeshElementKind}},
@@ -199,11 +199,6 @@ fn drag(world: &mut World, (window, from, to): (Entity, DVec2, DVec2), frame: u8
         3 => super::mouse(world, window, bevy::input::ButtonState::Released),
         _ => {}
     }
-}
-
-fn visible_text(world: &mut World, label: &str) -> bool {
-    world.query::<(Entity, &Text)>().iter(world)
-        .any(|(entity, text)| text.as_str() == label && ui_visible(world, entity))
 }
 
 fn wall_row(world: &mut World, index: usize) -> Option<Entity> {

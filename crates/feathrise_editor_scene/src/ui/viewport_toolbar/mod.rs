@@ -14,7 +14,7 @@ pub(super) use components::{ViewportBrushParameters, ViewportToolbarScroll};
 pub(super) use components::ViewportToolbarExpandButton;
 #[cfg(test)]
 pub(super) use scene::viewport_toolbar;
-pub(crate) use scene::viewport_toolbar_for;
+pub(crate) use scene::{control_group, control_surface, control_text, viewport_toolbar_for};
 #[cfg(any(test, feature = "validation"))]
 pub(crate) use components::ViewportToolbarShell;
 pub(crate) fn install(app: &mut bevy::prelude::App) {

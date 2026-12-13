@@ -185,7 +185,7 @@ fn fit_button(world: &mut World, panel: Entity) -> Option<Entity> {
 
 /// 属性区由原作者表现系统绘制。滚入窗口后读取显示文本，可发现会话选择已变而属性仍停在上一根骨骼。
 fn bone_property_visible(world: &mut World, window: Entity, name: &str, scroll: &mut Option<Vec2>) -> bool {
-    let label = format!("骨骼：{name}");
+    let label = format!("骨骼 {name}");
     let entity = world.query::<(Entity, &Text, &ComputedNode, &InheritedVisibility)>().iter(world)
         .find_map(|(entity, text, node, visible)| (text.as_str() == label && !node.is_empty() && visible.get()).then_some(entity));
     entity.is_some_and(|entity| crate::ui::file_manager_validation::reveal_rules_control(world, window, entity, scroll)
@@ -472,6 +472,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
             Step::EnterRoleEditing => {
                 let button = bridge::composition_button(world, "open-clip");
                 if click_property_button(world, fixture, "TimelineEnterRoleEditing", button)? {
+                    check.playback = playback;
                     check.step = Step::FirstEditedFrame;
                 }
             }
@@ -506,10 +507,23 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 if !highlighted { return Ok(false); }
                 let track_name = row_label(world, attribute).ok_or("位置轨道缺少文字")?;
                 if row_label(world, ui.group).as_deref() != Some(name) || track_name.trim() != "位置" { return Err("界面显示的骨骼或轨道与实际选中身份不符".into()); }
+                if check.playback.distance(playback) > 1.0 {
+                    return Err(format!("进入编辑时播放键发生跳动：{:?} → {playback:?}", check.playback));
+                }
+                let target = format!("{name} / 位置");
+                for (root, label) in [(attribute, "当前通道"), (ui.panel, target.as_str()), (ui.panel, "插入位置键")] {
+                    if !world.query::<(Entity, &Text)>().iter(world).any(|(id, text)| {
+                        text.as_str() == label && under(world, id, root)
+                            && crate::standalone::validation_fixture::ui_visible(world, id)
+                    }) { return Err(format!("当前通道缺少可见的「{label}」")); }
+                }
                 check.edit_selection = Some(json!({"first_selected_bone":check.selected_bone, "track_node":selected_node,
+                    "preview_before_play_center":check.playback.to_array(),"play_center":playback.to_array(),
+                    "insert_target":target,"insert_button":"插入位置键","current_channel_badge":true,
                     "selected_channel":selected_channel,"selected_bone_name":name,"track_name":track_name.trim(),
-                    "bone_property":format!("骨骼：{name}"),"position":position,"embedded_pose_time":published_time,"disclosure_preserved_selection":true,
+                    "bone_property":format!("骨骼 {name}"),"position":position,"embedded_pose_time":published_time,"disclosure_preserved_selection":true,
                     "two_highlighted_rows_visible":true,"pose_toolbar_visible":true,"screenshot":"animation-role-edit-selection.png"}));
+                check.playback = playback;
                 capture_mode(world, "animation-role-edit-selection.png")?;
                 check.step = Step::EditScreenshot;
             }
@@ -522,6 +536,9 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
             }
             Step::PrepareScroll => {
                 if editable { return Ok(false); }
+                if check.edit_selection.is_some() && check.playback.distance(playback) > 1.0 {
+                    return Err(format!("退出编辑时播放键发生跳动：{:?} → {playback:?}", check.playback));
+                }
                 check.page = page;
                 check.start = start;
                 check.span = span;
@@ -611,6 +628,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                     "collapsed_and_expanded":true,"scroll_before":check.page,"scroll_after":page,
                     "scroll_y_before":check.scroll_y,"scroll_y_after":world.get::<ScrollPosition>(ui.viewport).map(|scroll|scroll.y),
                     "row_label_before":check.label,"row_label_after":row_label(world, ui.group),
+                    "preview_play_center":check.playback.to_array(),
                     "playback_y_before":check.playback.y,"playback_y_after":playback.y,
                     "ruler_y_before":check.ruler.y,"ruler_y_after":ruler.y,
                     "start_before":check.start,"span_before":check.span,"span_zoomed":check.zoomed_span,

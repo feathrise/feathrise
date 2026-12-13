@@ -42,9 +42,9 @@ pub(crate) fn stable_mesh_reference(
 }
 
 /// 返回路径最后一段，兼容资产统一使用的正斜杠。
-pub(super) fn asset_file_name(asset_path: &str) -> &str {
+pub(crate) fn asset_file_name(asset_path: &str) -> &str {
     asset_path
-        .rsplit('/')
+        .rsplit(['/', '\\'])
         .next()
         .filter(|name| !name.is_empty())
         .unwrap_or(asset_path) // 非法空尾路径仍保留完整文字供诊断。

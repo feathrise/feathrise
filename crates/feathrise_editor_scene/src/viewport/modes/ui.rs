@@ -18,6 +18,28 @@ const COMPACT_BUTTON_WIDTH: f32 = 40.0; // 两字标签在12px字体下保留边
 #[cfg(test)]
 use feathrise_editor_ui::viewport_tools::{MODE_BUTTON_SIZE, MODE_RAIL_WIDTH};
 
+pub(super) type CanvasSizes<'w, 's> = Query<'w, 's, (&'static ViewportCanvas, &'static ComputedNode)>;
+
+/// 模式菜单与网格工具共用右上观察区。四球宽 130，方向球宽 82，均距右边 8，另留 4 像素间隙。
+pub(super) fn place_controls(
+    node: &mut Mut<Node>, canvases: &CanvasSizes, host: ViewportHost, preferred: f32, top: i32,
+) {
+    let available = canvases.iter().find(|(canvas, _)| canvas.0 == host)
+        .map(|(_, size)| size.size().x * size.inverse_scale_factor() - 50.0);
+    // 给较宽的英文入口预留 136 像素。入口和菜单一起下移，保持原有 34 像素的行距。
+    let (offset, right) = match available {
+        Some(width) if width < 136.0 + 94.0 => (120, 8), // 方向球下方。
+        Some(width) if width < 136.0 + 142.0 => (34, 94), // 四球下方、方向球左侧。
+        Some(_) if top == 8 => (0, 142),
+        Some(_) => (0, 94),
+        None => (0, 8), // 没有观察控件的独立宿主。
+    };
+    let top = top + offset;
+    if node.top != px(top) { node.top = px(top); }
+    if node.right != px(right) { node.right = px(right); }
+    if node.max_width != px(preferred) { node.max_width = px(preferred); }
+}
+
 fn preferred_controls_width(mode: ViewportMode) -> f32 {
     let content = match mode {
         ViewportMode::Select => 7.0 * COMPACT_BUTTON_WIDTH + 6.0 * 3.0,
@@ -333,6 +355,7 @@ pub(super) fn style(
     domain: Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>,
     mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     host: WorkbenchHost,
+    canvases: CanvasSizes,
     mut roots: Query<(&mut Node, Has<ContextControls>), (With<ControlsRoot>, Without<GlobalModeToolbar>, Without<FilterRow>, Without<BatchRow>)>,
     mut filters: Query<&mut Node, (With<FilterRow>, Without<BatchRow>)>, // 编辑模式收起无关筛选，保留场景空间。
     mut batches: Query<&mut Node, (With<BatchRow>, Without<FilterRow>)>,
@@ -364,9 +387,8 @@ pub(super) fn style(
         let display = if hidden { Display::None } else { Display::Flex };
         if node.display != display { node.display = display; }
     }
-    let width = px(preferred_controls_width(mode.mode));
     for (mut root, context) in &mut roots {
-        if root.max_width != width { root.max_width = width; } // 仅模式变化时调整首选宽度；左右边距限制窄视口的剩余空间。
+        place_controls(&mut root, &canvases, ViewportHost::Scene, preferred_controls_width(mode.mode), 42);
         let display = if editing_mesh || context && !mode.context_controls_open { Display::None } else { Display::Flex };
         if root.display != display { root.display = display; }
     }

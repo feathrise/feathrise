@@ -55,10 +55,12 @@ pub(super) struct RigMarkerTools;
 #[derive(Component, Clone, Copy)]
 pub(super) enum RigText {
     Launch,
-    Title,
     Close,
     Backend,
-    Mirror,
+    SwitchBackend,
+    MirrorHint,
+    Model,
+    Coordinates,
     Notice,
     Warning,
     SelectedMarker,
@@ -67,6 +69,9 @@ pub(super) enum RigText {
 
 #[derive(Component, Clone, Copy)]
 pub(crate) struct RigLandmarkDot(pub usize);
+
+#[derive(Component, Clone, Copy, Default)]
+pub(in crate::ui::asset_preview) struct RigLandmarkCaption;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SourceKey {

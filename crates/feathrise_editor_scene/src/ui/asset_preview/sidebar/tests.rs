@@ -66,6 +66,38 @@ fn field_text(app: &mut App, field: SidebarField) -> String {
 }
 
 #[test]
+fn source_collision_lod_fold_is_local_to_the_selected_node() {
+    use crate::ui::gltf_browser::{EditorGltfBrowserState, EditorGltfMeshSelection};
+    use feathrise_editor_ui::EditorButtonClick;
+
+    let (mut app, _) = sidebar_app();
+    app.init_resource::<EditorGltfBrowserState>().add_systems(Update, sync_glb_inspector);
+    let world = app.world_mut();
+    world.resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Scene;
+    world.resource_mut::<SceneEditorState>().selected_scene_id = Some(feathrise_scene_content::SceneId::parse("MAP-source-fold").unwrap());
+    {
+        let mut browser = world.resource_mut::<EditorGltfBrowserState>();
+        browser.selected_placement_id = Some("tree".into());
+        browser.selection = Some(EditorGltfMeshSelection {
+            placement_id: "tree".into(), node_path: vec!["trunk".into()], mesh_name: "wood".into(),
+            mesh_index: Some(0), node_index: Some(2), valid: true, orphaned_water_binding: false, empty_source_folder: false,
+        });
+    }
+    let toggle = world.spawn((GlbInspectorToggle::CollisionLod, Node::default(), EditorButtonClick::default())).id();
+    let body = world.spawn((GlbInspectorGroup::CollisionLod, Node::default())).id();
+    app.update();
+    assert_eq!(app.world().get::<Node>(toggle).unwrap().display, Display::Flex);
+    assert_eq!(app.world().get::<Node>(body).unwrap().display, Display::None);
+    app.world_mut().entity_mut(toggle).insert(EditorButtonClick::triggered());
+    app.update();
+    assert_eq!(app.world().get::<Node>(body).unwrap().display, Display::Flex);
+    app.world_mut().resource_mut::<EditorGltfBrowserState>().selection.as_mut().unwrap().node_index = Some(3);
+    app.world_mut().entity_mut(toggle).insert(EditorButtonClick::triggered());
+    app.update();
+    assert_eq!(app.world().get::<Node>(body).unwrap().display, Display::None, "旧节点的点击不得展开新节点属性");
+}
+
+#[test]
 fn directory_requires_completed_evidence_and_preserves_real_error() {
     let mut catalog = EditorAssetCatalog::default();
     assert_eq!(directory_feedback(&catalog), ("等待目录同步", false));

@@ -618,7 +618,13 @@ fn both_modes_fit_real_cjk_font_at_four_widths_scales_and_dpi_without_rebuilding
     let folder = world.query_filtered::<Entity, With<SceneEditorAssetFolderText>>().single(world).unwrap();
     let toolbar = world.get::<ChildOf>(refresh).unwrap().parent();
     assert_eq!(world.get::<ChildOf>(thumbnails).unwrap().parent(), toolbar);
-    assert_eq!(world.get::<ChildOf>(folder).unwrap().parent(), world.get::<ChildOf>(toolbar).unwrap().parent());
+    // 文件路径现在位于「上级 / 路径 / 激活方式」行内。将完整工具区接回测试列，
+    // 和下方的资产列表一起按真实列宽排版，路径不能依赖旧的直属父节点关系。
+    let files = world.get::<ChildOf>(toolbar).unwrap().parent();
+    assert!(world.query::<&ChildOf>().query(world).iter_ancestors(folder).any(|entity| entity == files));
+    world.entity_mut(files).insert(ChildOf(host));
+    world.get_mut::<Node>(files).unwrap().display = Display::Flex;
+    world.get_mut::<Node>(folder).unwrap().display = Display::Flex;
     let rows: Vec<_> = world
         .query_filtered::<Entity, With<SceneEditorAssetRow>>()
         .iter(world)

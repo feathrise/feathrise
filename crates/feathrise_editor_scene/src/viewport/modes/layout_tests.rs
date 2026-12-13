@@ -9,6 +9,16 @@ use bevy::ui::{
     update::propagate_ui_target_cameras,
 };
 
+/// 离屏夹具未绑定独立工程的资源目录，布局与 GPU 统一绑定 SDK 内嵌中文字体。
+pub(super) fn bind_font(world: &mut World) {
+    let font = world.resource_mut::<Assets<Font>>().add(Font::from_bytes(
+        feathrise_runtime::app::default_font::DEFAULT_FONT_BYTES.to_vec(),
+    ));
+    for mut text_font in world.query::<&mut TextFont>().iter_mut(world) {
+        text_font.font = font.clone().into();
+    }
+}
+
 fn page(width: f32, scale: f32, dpi: f32) -> App {
     let mut app = App::new();
     let height = 600.0;
@@ -76,12 +86,6 @@ fn page(width: f32, scale: f32, dpi: f32) -> App {
             ..default()
         },
     ));
-    let font = app
-        .world_mut()
-        .resource_mut::<Assets<Font>>()
-        .add(Font::from_bytes(
-            feathrise_runtime::app::default_font::DEFAULT_FONT_BYTES.to_vec(),
-        ));
     app.world_mut().spawn((
         SceneEditorViewport,
         Node {
@@ -91,10 +95,7 @@ fn page(width: f32, scale: f32, dpi: f32) -> App {
         },
     ));
     app.update();
-    let world = app.world_mut();
-    for mut text_font in world.query::<&mut TextFont>().iter_mut(world) {
-        text_font.font = font.clone().into();
-    }
+    bind_font(app.world_mut());
     for _ in 0..4 {
         app.update();
     }
@@ -282,24 +283,35 @@ fn mesh_element_toolbar_wraps_beside_the_shared_transform_rail() {
             }
         }
         let mut visible = Vec::new();
-        for button in world.get::<Children>(toolbar).unwrap().iter() {
-            let node = world.get::<ComputedNode>(button).unwrap();
-            if node.size().min_element() <= 0.0 { continue; }
-            let position = world.get::<UiGlobalTransform>(button).unwrap();
-            let button_rect = Rect::from_center_size(position.translation, node.size());
-            assert!(button_rect.min.x >= rect.min.x - 1.0 && button_rect.max.x <= rect.max.x + 1.0);
-            assert!(button_rect.min.y >= rect.min.y - 1.0 && button_rect.max.y <= rect.max.y + 1.0);
-            let Some(children) = world.get::<Children>(button) else {
-                assert_eq!(world.get::<Text>(button).unwrap().as_str(), "已选 8 点");
-                continue; // 计数是同一工具栏内的只读正文，不把它当作按钮。
-            };
-            let child = children.iter().next().unwrap();
-            let text = world.get::<Text>(child).unwrap();
-            let layout = world.get::<bevy::text::TextLayoutInfo>(child).unwrap();
-            assert!(!layout.glyphs.is_empty(), "元素按钮需要真实中文与数字字形");
-            assert!(layout.size.x <= node.size().x + 1.1);
-            visible.push(text.as_str().to_owned());
+        let mut count = false;
+        let mut modes_bottom = 0.0_f32;
+        for (row, line) in world.get::<Children>(toolbar).unwrap().iter().enumerate() {
+            for button in world.get::<Children>(line).unwrap().iter() {
+                let node = world.get::<ComputedNode>(button).unwrap();
+                if node.size().min_element() <= 0.0 { continue; }
+                let position = world.get::<UiGlobalTransform>(button).unwrap();
+                let button_rect = Rect::from_center_size(position.translation, node.size());
+                assert!(button_rect.min.x >= rect.min.x - 1.0 && button_rect.max.x <= rect.max.x + 1.0);
+                assert!(button_rect.min.y >= rect.min.y - 1.0 && button_rect.max.y <= rect.max.y + 1.0);
+                if row == 0 { modes_bottom = modes_bottom.max(button_rect.max.y); }
+                else { assert!(button_rect.min.y >= modes_bottom - 1.0, "命令与选择模式必须分行"); }
+                let Some(children) = world.get::<Children>(button) else {
+                    assert_eq!(row, 0, "已选计数跟随选择模式");
+                    assert_eq!(world.get::<Text>(button).unwrap().as_str(), "已选 8 点");
+                    count = true;
+                    continue;
+                };
+                let child = children.iter().find(|child| world.get::<Text>(*child).is_some()).unwrap();
+                assert!(children.iter().any(|item| item != child &&
+                    world.get::<ComputedNode>(item).is_some_and(|node| node.size().min_element() > 0.0)), "按钮必须有图标");
+                let text = world.get::<Text>(child).unwrap();
+                let layout = world.get::<bevy::text::TextLayoutInfo>(child).unwrap();
+                assert!(!layout.glyphs.is_empty(), "元素按钮需要真实中文与数字字形");
+                assert!(layout.size.x <= node.size().x + 1.1);
+                visible.push(text.as_str().to_owned());
+            }
         }
+        assert!(count);
         assert_eq!(visible, ["返回对象 Tab", "点 1", "边 2", "面 3", "全选 A", "框选 B", "更多"]);
     }
 }

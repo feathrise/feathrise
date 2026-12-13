@@ -135,13 +135,7 @@ fn coverage(
 }
 
 fn heat_colors(weights: &[VertexWeights], joint: usize, selection: &[u32], cancel: &AtomicBool) -> Result<Vec<[f32; 4]>, String> {
-    let colors = [
-        Vec3::new(0.025, 0.050, 0.120),
-        Vec3::new(0.015, 0.29, 0.9),
-        Vec3::new(0.025, 0.78, 0.33),
-        Vec3::new(1.0, 0.67, 0.025),
-        Vec3::new(1.0, 0.05, 0.015),
-    ];
+    let colors = feathrise_editor_glb_model::weights::HEAT_COLORS;
     let mut selected = selection.iter().copied().peekable();
     weights
         .iter()

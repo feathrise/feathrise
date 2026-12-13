@@ -330,6 +330,13 @@ fn advance_inner(
                 witness.dense.file_verified = false;
             }
             if witness.kind == 2 {
+                let file = crate::ui::gltf_browser::asset_file_name(target().1);
+                for label in ["面模式", "已选 1 面", "挤出 E", &format!("源文件 {file}"),
+                    &format!("正在编辑 {file}，修改影响该源节点的全部引用。")] {
+                    if !super::visible_text(world, label) {
+                        return Err(format!("选面后未显示「{label}」"));
+                    }
+                }
                 request_screenshot(world, "scene-glb-mesh-elements.png")?;
                 Step::ElementsCapture
             } else {

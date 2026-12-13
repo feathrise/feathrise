@@ -28,6 +28,8 @@ pub(super) fn hide_panel_status_texts(mut texts: Query<&mut Node, With<PanelStat
 pub(super) fn observe_status(
     inputs: StatusInputs,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
+    mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
+    placement: Option<Res<crate::viewport::SelectedPlacementViewportState>>,
     mut state: ResMut<EditorStatusBarState>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     panels: Query<(Entity, Ref<PanelStatusText>, Ref<Text>, Has<feathrise_editor_ui::feedback::GlobalPanelStatus>)>,
@@ -158,7 +160,14 @@ pub(super) fn observe_status(
         }
         task.push_str(&locale.editor_notice(status.summary));
     }
-    let context = tool_context(editor, locale);
+    // 选择提示只借用上下文栏，绝不覆盖进行中的任务、保存回执和错误正文。
+    let context = if let Some(state) = mesh.as_deref().filter(|state| state.active()) {
+        crate::viewport::modes::mesh_edit_status(state, locale)
+    } else if let Some(feedback) = placement.as_deref().and_then(|state| state.feedback.as_ref())
+        && !editor.scene_transition_in_progress
+    {
+        feedback.clone()
+    } else { tool_context(editor, locale) };
     let preset_failures = inputs.preset_failures();
     let project_open = inputs.project_open.as_deref().and_then(|progress| progress.0);
     state.detail_dirty |= inputs.project_open.as_ref().is_some_and(|progress| progress.is_changed());

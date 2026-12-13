@@ -135,9 +135,9 @@ pub(super) fn advance(world: &mut World, step: &mut Step, kind: Kind, revision: 
 }
 
 fn inspector_shows_light(world: &mut World, kind: Kind) -> bool {
-    // 灯具已选中且光照可见时，中央的网格解析徽标应当隐藏。
-    let mut mesh_badge = world.query_filtered::<&Visibility, With<crate::components::SceneEditorSelectedPlacementBadge>>();
-    if !matches!(mesh_badge.single(world), Ok(Visibility::Hidden)) { return false; }
+    // 灯具无网格，切换后不应残留上一对象的解析反馈或轮廓。
+    let selection = world.resource::<crate::viewport::SelectedPlacementViewportState>();
+    if selection.feedback.is_some() || !selection.outline_sources.is_empty() { return false; }
     let unedited_color = if kind == Kind::Spot { LightField::Red } else { LightField::Blue };
     let extra = [(Field::Light(unedited_color), 1.0), (Field::Light(LightField::Green), 1.0),
         (Field::ScaleX, 1.0), (Field::ScaleY, 1.0), (Field::ScaleZ, 1.0)];

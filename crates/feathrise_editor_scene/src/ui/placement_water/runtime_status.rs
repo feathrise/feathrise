@@ -141,6 +141,7 @@ pub(crate) fn refresh_placement_water_runtime_selection_cache(
 /// 监听运行时根状态的真实Changed回执，用明确成功或失败替换按钮提交阶段提示。
 pub(crate) fn sync_placement_water_runtime_status(
     browser: Res<EditorGltfBrowserState>, // 只回显当前场景树选择所属实例。
+    binding: Res<super::PlacementWaterSelectionCache>,
     runtime_cache: Res<PlacementWaterRuntimeSelectionCache>, // 事件票据变化时才定向聚合后的结论。
     mut observed_revision: Local<u64>,    // 无关根变化不会重复覆盖作者底栏。
     mut editor: ResMut<SceneEditorState>,   // 底栏公开真实运行时验证结果。
@@ -151,6 +152,10 @@ pub(crate) fn sync_placement_water_runtime_status(
     let Some(selection) = browser.selection.as_ref().filter(|selection| !selection.is_source_folder()) else {
         return; // 没有选中网格时不把其他placement的内部状态冒充当前操作结果。
     };
+    // 普通源节点也有可见的实例根，根就绪不等于该网格设置了水体。
+    if binding.surface().is_none() && !matches!(runtime_cache.summary, RuntimeSelectionSummary::Failed(_)) {
+        return;
+    }
     if *observed_revision == runtime_cache.presentation_revision() {
         return; // 稳定帧和无关根状态边沿都不触碰底栏字符串。
     }

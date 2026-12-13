@@ -10,6 +10,13 @@ use crate::ui::sidebars::{EditorSidebarHelp, SceneEditorSidebarHelpBody, sidebar
 use crate::ui::theme as colors;
 
 fn inspector_text(marker: SceneInspectorField, size: f32, color: Color) -> impl Scene {
+    let inline = matches!(marker, SceneInspectorField::Title | SceneInspectorField::Scope);
+    let badge = marker == SceneInspectorField::Scope;
+    let warning = marker == SceneInspectorField::Warning;
+    let panel = (badge || warning).then(|| bsn! {
+        ~{BackgroundColor(if badge { colors::SELECT_BG } else { colors::SLOT_BG })}
+        BorderColor::all(colors::COPPER_BORDER)
+    });
     let feedback = (marker == SceneInspectorField::Hint).then(|| bsn! {
         ~{crate::ui::status_bar::PanelStatusText("所选对象")}
     });
@@ -21,13 +28,17 @@ fn inspector_text(marker: SceneInspectorField, size: f32, color: Color) -> impl 
             font_size: px(size.max(feathrise_editor_ui::metrics::FONT_HINT)),
         }
         TextColor(color)
-        TextLayout { linebreak: LineBreak::AnyCharacter }
+        TextLayout { linebreak: {if inline { LineBreak::NoWrap } else { LineBreak::AnyCharacter }} }
         Node {
-            width: percent(100),
+            width: {if inline { Val::Auto } else { percent(100) }},
             min_width: px(0), // 无分隔符的长来源路径也不能撑宽检查器。
             flex_shrink: 0.0,
+            max_width: percent(100),
+            border_radius: BorderRadius::all(px(3)),
+            padding: {if badge { UiRect::axes(px(6), px(2)) } else if warning { UiRect::all(px(6)) } else { UiRect::default() }},
+            border: {if warning { UiRect::left(px(2)) } else { UiRect::default() }},
         }
-    }, feedback)
+    }, feedback, panel)
 }
 
 pub(in crate::ui) fn scene_inspector_overview() -> impl Scene {
@@ -41,7 +52,17 @@ pub(in crate::ui) fn scene_inspector_overview() -> impl Scene {
             row_gap: px(4),
         }
         Children [
+            Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, column_gap: px(4) }
+                Children [
+                    @inspector_text(SceneInspectorField::Title, 14., colors::TEXT_PRIMARY)--
+                    @inspector_text(SceneInspectorField::Scope, 12., colors::TEXT_PRIMARY)
+                ]--
             @inspector_text(SceneInspectorField::Name, 11.5, colors::TEXT_PRIMARY)--
+            @inspector_text(SceneInspectorField::Warning, 12., colors::TEXT_ACCENT)--
+            @inspector_text(SceneInspectorField::Selection, 12., colors::TEXT_PRIMARY)--
+            @inspector_text(SceneInspectorField::SelectionHelp, 11., colors::TEXT_MUTED)--
+            @inspector_text(SceneInspectorField::TransformHint, 12., colors::TEXT_MUTED)--
             super::components::SelectedToolPropertiesHost
                 Node { display: Display::None, width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, flex_shrink: 0.0, row_gap: px(4) }
                 Children [@crate::authoring::boundary::objects::properties()]
@@ -65,6 +86,7 @@ pub(in crate::ui) fn scene_inspector_feedback() -> impl Scene {
             super::components::SceneInspectorMetadata
                 Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column }
                 Children [
+                    @inspector_text(SceneInspectorField::Source, 11., colors::TEXT_MUTED)--
                     @sidebar_help_button(EditorSidebarHelp::Inspector)--
                     SceneEditorSidebarHelpBody(EditorSidebarHelp::Inspector)
                         Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0 }

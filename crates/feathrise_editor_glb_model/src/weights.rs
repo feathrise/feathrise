@@ -3,7 +3,7 @@
 use crate::GlbTask;
 use bevy::prelude::*;
 use feathrise_editor_core::view_projection::ViewProjection;
-pub use feathrise_editor_weights_model::types::Tool;
+pub use feathrise_editor_weights_model::types::{HEAT_COLORS, Tool};
 use std::{collections::HashMap, sync::{Arc, Weak, atomic::{AtomicBool, Ordering}}};
 
 const WIDTH: usize = 4;

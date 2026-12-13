@@ -1226,7 +1226,8 @@ pub(super) fn actions(
         return;
     }
     // 自己的权重事务正在重绑：保留书签但不接受旧骨架上的新操作。
-    if state.pose_handoff.is_some() && action != Some(Action::Discard) { return; }
+    let exiting = matches!(action, Some(Action::Close | Action::Discard));
+    if state.pose_handoff.is_some() && !exiting { return; }
     if action == Some(Action::FinishPose) {
         let Some(entry) = state.pose_return.as_ref().filter(|entry| {
             target.matches(&entry.key) && gate.source_available(&entry.key)
@@ -1255,7 +1256,7 @@ pub(super) fn actions(
     if state.session.as_ref().is_some_and(|session|
         target.source_conflict(animation.as_deref(), session))
         && (action.is_some() || pick.is_some())
-        && action != Some(Action::Discard)
+        && !exiting
     {
         // 草稿保留在原会话；解决来源冲突后可以继续，也可以显式丢弃。
         state.notice = "模型作者草稿已变化，权重草稿已保留".into();
@@ -1284,7 +1285,9 @@ pub(super) fn actions(
     let scene_host = session.key.scene.is_some();
     match action {
         Action::Open | Action::OpenFromPose | Action::FinishPose => {}
-        Action::Discard => {
+        Action::Close | Action::Discard => {
+            // 按下后可能收到另一笔权重回执，旧的关闭点击绝不能顺带丢弃新草稿。
+            if action != Action::exit_for(session.dirty()) { return; }
             discard_session(&mut state, None);
             if let Some(animation) = animation.as_deref_mut()
                 && let Some(frame) = animation.weight_rest

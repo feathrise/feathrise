@@ -7,7 +7,7 @@ use timeline::icons::{Icon, icon};
 use super::{Action, Button, Host, Lane, Marker, PanelState, Playbar, Row, RowButton};
 
 #[derive(Component, Clone, Copy)]
-pub(super) enum Caption { Action(Action), Time, Heading, Tick(usize), Row(usize, bool) }
+pub(super) enum Caption { Action(Action), Time, Heading, Tick(usize), Row(usize, bool), ActiveChannel, Current(usize) }
 #[derive(Component, Clone, Copy)]
 pub(super) struct SelectionBox(pub usize);
 #[derive(Component, Clone, Copy)]
@@ -18,9 +18,14 @@ pub(super) struct ClipSection;
 fn label(host: Host, caption: Caption) -> impl Scene {
     let color = match caption {
         Caption::Time | Caption::Heading | Caption::Tick(_) => timeline::MUTED,
+        Caption::Current(_) => timeline::ACCENT,
         _ => timeline::TEXT,
     };
-    let size = if matches!(caption, Caption::Row(_, true)) { 8.0 } else { metrics::FONT_CONTROL };
+    let size = match caption {
+        Caption::Row(_, true) => 8.0,
+        Caption::Current(_) => metrics::FONT_HINT,
+        _ => metrics::FONT_CONTROL,
+    };
     bsn! { ~{host} ~{caption} Text("") Pickable::IGNORE ~{FocusPolicy::Pass}
         TextFont { font: FontSourceTemplate::Handle(editor_font_template(FONT_PATH)), font_size: px(size) }
         TextColor(color) TextLayout::no_wrap()
@@ -28,16 +33,23 @@ fn label(host: Host, caption: Caption) -> impl Scene {
 }
 
 fn button(host: Host, action: Action) -> impl Scene {
-    let kind = action.icon().map(|(kind, _)| kind);
+    let icon_hint = action.panel_icon(host);
+    let hint: Box<dyn Scene> = match icon_hint {
+        Some((_, title)) => Box::new(bsn! { ~{super::IconHint(title)} }),
+        None => Box::new(()),
+    };
+    let kind = icon_hint.map(|(kind, _)| kind);
     let children: Vec<Box<dyn Scene>> = match kind {
         Some(Icon::Play) => vec![
             Box::new(bsn! { ~{host} @icon(Icon::Play, timeline::ACCENT) }),
             Box::new(bsn! { ~{host} @icon(Icon::Pause, timeline::ACCENT) Node { display: Display::None } }),
         ],
         Some(kind) => vec![Box::new(icon(kind, timeline::TEXT))],
+        None if host == Host::Glb && action == Action::InsertKey => vec![
+            Box::new(icon(Icon::InsertKey, timeline::TEXT)), Box::new(label(host, Caption::Action(action)))],
         None => vec![Box::new(label(host, Caption::Action(action)))],
     };
-    bsn! { ~{host} ~{Button(action)} InteractionButton EditorNoButtonBackground
+    bsn! { ~{host} ~{Button(action)} @hint InteractionButton EditorNoButtonBackground
         ~{timeline::control_node(kind.is_some())}
         BackgroundColor(timeline::CONTROL_BG) BorderColor::all(timeline::GRID)
         Children [{children}] }
@@ -47,7 +59,8 @@ fn button_group(host: Host, actions: &[Action], show_time: bool) -> impl Scene {
     let mut children: Vec<Box<dyn Scene>> = actions.iter()
         .map(|&action| Box::new(button(host, action)) as Box<dyn Scene>).collect();
     if show_time {
-        children.push(Box::new(bsn! { @label(host, Caption::Time) Node { padding: UiRect::horizontal(px(4)) } }));
+        let min_width = if host == Host::Glb { px(87) } else { Val::Auto };
+        children.push(Box::new(bsn! { @label(host, Caption::Time) Node { min_width, padding: UiRect::horizontal(px(4)) } }));
     }
     bsn! {
         Node { max_width: percent(100), align_items: AlignItems::Center,
@@ -63,7 +76,8 @@ fn tool_row() -> Node {
     }
 }
 
-fn playbar(host: Host) -> impl Scene {
+/// GLB 把同一个播放栏嵌入标题行；场景和演出仍使用各自的原有标题布局。
+pub fn playbar(host: Host) -> impl Scene {
     use Action::*;
     let cinematic = host == Host::Cinematic;
     let (transport, options): (&[Action], &[Action]) = if cinematic {
@@ -72,6 +86,11 @@ fn playbar(host: Host) -> impl Scene {
         (&[First, PreviousFrame, Play, NextFrame, Last], &[PlaybackMode, Fps, Speed])
     };
     let mut row = tool_row();
+    if host == Host::Glb {
+        row.width = Val::Auto;
+        row.max_width = percent(100);
+        row.column_gap = px(4);
+    }
     if cinematic {
         // 演出标题与常用操作同排折行，保留带分镜缩略图的首轨高度。
         row.width = Val::Auto;
@@ -79,19 +98,31 @@ fn playbar(host: Host) -> impl Scene {
     }
     bsn! { ~{host} ClipSection Playbar ~{row}
         Children [
-            @button_group(host, transport, cinematic)--
-            @button_group(host, options, !cinematic)
+            @button_group(host, transport, host != Host::Scene)--
+            @button_group(host, options, host == Host::Scene)
         ] }
 }
 
 fn operations(host: Host) -> impl Scene {
     use Action::*;
+    let groups: Vec<Box<dyn Scene>> = if host == Host::Glb {
+        vec![
+            Box::new(bsn! {
+                Node { min_width: px(94), max_width: px(164), column_gap: px(4),
+                    align_items: AlignItems::Center, overflow: Overflow::clip_x() }
+                Children [@icon(Icon::Axis, timeline::MUTED)-- @label(host, Caption::ActiveChannel)]
+            }),
+            Box::new(button_group(host, &[PreviousPage, NextPage], false)),
+            Box::new(button_group(host, &[PreviousKey, NextKey, InsertKey, DeleteKeys, Copy, Paste], false)),
+            Box::new(bsn! { @button_group(host, &[Fit, ZoomOut, ZoomIn], false) Node { margin: UiRect::left(Val::Auto) } }),
+        ]
+    } else {
+        vec![Box::new(button_group(host, &[PreviousPage, NextPage, Fit, ZoomIn, ZoomOut], false)),
+            Box::new(button_group(host, &[Copy, Paste], false)),
+            Box::new(button_group(host, &[PreviousKey, NextKey, InsertKey, DeleteKeys], false))]
+    };
     bsn! { ~{host} ClipSection ~{tool_row()} Node { margin: UiRect::top(px(1)) }
-        Children [
-            @button_group(host, &[PreviousPage, NextPage, Fit, ZoomIn, ZoomOut], false)--
-            @button_group(host, &[Copy, Paste], false)--
-            @button_group(host, &[PreviousKey, NextKey, InsertKey, DeleteKeys], false)
-        ] }
+        Children [{groups}] }
 }
 
 fn ruler(host: Host) -> impl Scene {
@@ -106,8 +137,12 @@ fn ruler(host: Host) -> impl Scene {
 }
 
 fn row_button(host: Host, slot: usize, disclosure: bool) -> impl Scene {
+    let mut labels: Vec<Box<dyn Scene>> = vec![Box::new(label(host, Caption::Row(slot, disclosure)))];
+    if host == Host::Glb && !disclosure {
+        labels.push(Box::new(bsn! { @label(host, Caption::Current(slot)) Node { margin: UiRect::left(Val::Auto) } }));
+    }
     bsn! { ~{host} ~{RowButton { slot, row: None, disclosure }}
-        Children [@label(host, Caption::Row(slot, disclosure))] }
+        Children [{labels}] }
 }
 
 pub(super) fn row(host: Host, slot: usize) -> impl Scene {
@@ -138,6 +173,8 @@ fn grid(host: Host) -> impl Scene {
 pub fn panel(host: Host, header: impl Scene, tools: impl Scene, footer: impl Scene) -> impl Scene {
     let mut sections: Vec<Box<dyn Scene>> = if host == Host::Cinematic {
         vec![Box::new(bsn! { ~{tool_row()} Children [@header-- @playbar(host)-- @tools] })]
+    } else if host == Host::Glb {
+        vec![Box::new(header), Box::new(tools)]
     } else {
         vec![Box::new(header), Box::new(playbar(host)), Box::new(tools)]
     };

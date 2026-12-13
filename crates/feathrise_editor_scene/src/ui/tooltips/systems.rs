@@ -1,6 +1,6 @@
 //! 真实悬停延迟、只读阻塞条件和布局后避让；不注册动作、焦点或鼠标捕获。
 
-use feathrise_editor_ui::{UiInteraction, animation_timeline::panel::Button as TimelineButton};
+use feathrise_editor_ui::{UiInteraction, animation_timeline::panel::IconHint};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -28,17 +28,15 @@ const HOVER_DELAY_SECONDS: f64 = 0.35;
 pub(super) fn setup_control_targets(
     mut commands: Commands,
     headers: Query<&Children, Added<TooltipHeader>>,
-    timeline: Query<(Entity, &TimelineButton), Added<TimelineButton>>,
+    timeline: Query<(Entity, &IconHint), Added<IconHint>>,
     buttons: Query<(
         Option<&SceneEditorActionButton>,
         Option<&SceneEditorLayoutButton>,
         Option<&SceneEditorSettingsButton>,
     )>,
 ) {
-    for (entity, button) in &timeline {
-        if let Some((_, title)) = button.0.icon() {
-            commands.entity(entity).insert(EditorTooltipTarget(TooltipAction::TimelineControl(title)));
-        }
+    for (entity, hint) in &timeline {
+        commands.entity(entity).insert(EditorTooltipTarget(TooltipAction::TimelineControl(hint.0)));
     }
     for children in &headers {
         for child in children {

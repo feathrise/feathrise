@@ -78,7 +78,9 @@ fn assert_toolbar(app: &mut App, kind: MeshElementKind) {
     assert!(root_rect.min.y >= 0.0 && root_rect.max.y <= HEIGHT as f32);
     let mut labels = Vec::new();
     let mut selection_caption = false;
-    for button in world.get::<Children>(root).unwrap().iter() {
+    for button in world.get::<Children>(root).unwrap().iter()
+        .flat_map(|row| world.get::<Children>(row).unwrap().iter())
+    {
         let node = world.get::<ComputedNode>(button).unwrap();
         if node.size().min_element() <= 0.0 {
             continue;
@@ -107,7 +109,7 @@ fn assert_toolbar(app: &mut App, kind: MeshElementKind) {
             .get::<Children>(button)
             .unwrap()
             .iter()
-            .next()
+            .find(|child| world.get::<Text>(*child).is_some())
             .unwrap();
         let text = world.get::<Text>(text_entity).unwrap();
         let layout = world
@@ -118,7 +120,9 @@ fn assert_toolbar(app: &mut App, kind: MeshElementKind) {
             "正式中文工具栏必须加载并绘制字形"
         );
         assert!(layout.size.x * layout.scale_factor <= node.size().x + 1.1);
-        if text.as_str()
+        if text.as_str() == "返回对象 Tab" {
+            assert_ne!(world.get::<BackgroundColor>(button).unwrap().0, crate::ui::theme::SELECT_BG);
+        } else if text.as_str()
             == format!(
                 "{} {}",
                 kind.label(),
@@ -129,6 +133,7 @@ fn assert_toolbar(app: &mut App, kind: MeshElementKind) {
                 }
             )
         {
+            assert_eq!(world.get::<BorderColor>(button).unwrap().bottom, crate::ui::theme::TAB_ACTIVE_BORDER);
             assert_eq!(
                 world.get::<BackgroundColor>(button).unwrap().0,
                 crate::ui::theme::SELECT_BG,

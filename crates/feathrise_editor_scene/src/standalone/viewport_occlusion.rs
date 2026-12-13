@@ -15,7 +15,6 @@ pub(super) type UiRoots = Or<(
     With<ViewShadingRoot>,
     With<SceneEditorSelectedWaterBadge>,
     With<SceneEditorSelectedPortalBadge>,
-    With<SceneEditorSelectedPlacementBadge>,
     With<MultiSelectionBadge>,
     // 非模态浮层只让出实际绘制的区域；其余中央像素继续由同一个游戏child呈现。
     With<crate::ui::tooltips::TooltipPopup>,

@@ -8,6 +8,7 @@ mod systems;
 mod types;
 
 pub(crate) use scene::{asset_properties_page, assets_page};
+pub(in crate::ui) use scene::source_collision_lod;
 pub(super) use details::install as install_details;
 pub(super) use systems::standalone_model_tab;
 #[cfg(feature = "validation")]

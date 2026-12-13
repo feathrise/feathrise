@@ -1,6 +1,6 @@
 //! 显示 GLB 的片段设置、骨骼姿势和曲线数值，目标变化时取消旧数字输入。
 
-use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::{EditorChecked, UiInteraction};
 use feathrise_editor_animation_model::{media::AssetPreviewSubAssetPanel, request::GlbTreeSelection};
 use super::{
     components::*,
@@ -30,9 +30,9 @@ fn button_label(
         AnimationAction::PreviousMorphTarget => locale.editor_label("上一个").into(),
         AnimationAction::NextMorphTarget => locale.editor_label("下一个").into(),
         AnimationAction::ToggleEditing => locale.text(if editing {
-            "animation.mode.exit"
+            "animation.exit"
         } else {
-            "animation.mode.edit"
+            "animation.edit"
         }).into(),
         AnimationAction::PreviousBone => "上骨骼".into(),
         AnimationAction::NextBone => "下骨骼".into(),
@@ -40,31 +40,26 @@ fn button_label(
         AnimationAction::ScalePose => "缩放 S".into(),
         AnimationAction::MovePose => "移动 G".into(),
         AnimationAction::RotatePose => "旋转 R".into(),
-        AnimationAction::InsertPose if view.pose_bones > 0 => format!("插入姿势（{} 骨）", view.pose_bones),
-        AnimationAction::InsertPose => "插入姿势".into(),
-        AnimationAction::ToggleAutoKey => if view.auto_key {
-            "自动插帧 开"
-        } else {
-            "自动插帧 关"
-        }
-        .into(),
-        AnimationAction::ResetPose => "还原姿势".into(),
+        AnimationAction::InsertPose if view.pose_bones > 0 => locale.format("animation.pose.insert", &[("count", view.pose_bones.to_string())]),
+        AnimationAction::InsertPose => locale.editor_label("插入姿势").into(),
+        AnimationAction::ToggleAutoKey => locale.text("label.auto-key").into(),
+        AnimationAction::ResetPose => locale.editor_label("还原姿势").into(),
         AnimationAction::BindSelectedModel => "绑定所选模型".into(),
         AnimationAction::UnbindModel if in_place => "结束动作预览".into(),
         AnimationAction::UnbindModel => "仅骨架".into(),
         AnimationAction::PreviousClip => "前动作".into(),
         AnimationAction::NextClip => "后动作".into(),
         AnimationAction::Save => if view.dirty { "保存 *" } else { "保存" }.into(),
-        AnimationAction::Reload => "重载动作".into(),
+        AnimationAction::Reload => locale.editor_label("重载动作").into(),
         AnimationAction::Undo => "撤销".into(),
         AnimationAction::Redo => "重做".into(),
-        AnimationAction::CycleInterpolation => {
-            if view.interpolation.is_empty() {
-                "插值".into()
-            } else {
-                view.interpolation.clone()
-            }
-        }
+        AnimationAction::CycleInterpolation => match view.interpolation.as_str() {
+            "LINEAR" => locale.text("animation.linear").into(),
+            "STEP" => locale.text("animation.step").into(),
+            "CUBICSPLINE" => locale.text("animation.cubic").into(),
+            "" => "—".into(),
+            raw => raw.into(),
+        },
         _ => String::new(),
     }
 }
@@ -153,8 +148,8 @@ pub(super) fn sync(
         With<AssetPreviewSubAssetPanel>, With<AnimationWriteControls>, With<AnimationDirectSourceControls>,
         With<PropertySection>, With<AnimationChannelFooter>, With<AnimationTimelineClose>)>>,
     mut buttons: Query<(Entity, &mut AnimationButton, &UiInteraction, &mut BackgroundColor,
-        Has<InteractionDisabled>, Option<&mut EditorButtonClick>, Option<&mut MorphTrackTarget>)>,
-    mut labels: Query<(&AnimationLabel, &mut Text)>,
+        Has<InteractionDisabled>, Option<&mut EditorButtonClick>, Option<&mut MorphTrackTarget>, Option<&mut EditorChecked>)>,
+    mut labels: Query<(&AnimationLabel, &mut Text, &mut TextLayout)>,
     locale: Option<Res<EditorLocale>>,
     selection: Option<Res<GlbTreeSelection>>,
     active: Res<ActiveNumericInput>,
@@ -178,16 +173,21 @@ pub(super) fn sync(
     let ready = view.visible && !geometry_owns_viewport && !view.busy && view.clip_count > 0;
     let clip_ui = view.visible && view.clip_count > 0;
     let morph = morph_selection(&state);
+    let path = state.current().and_then(|session| {
+        Some(session.document.clips.get(session.clip)?.channels.get(session.channel?)?.path.as_str())
+    });
     let morph_track = morph_track_target(&state, selection.as_deref());
     let binding_candidate = expanded_glb && dock.binding_candidate(&state);
-    let footer_height = if curve.as_ref().is_some_and(|curve| curve.open_for(&state)) { 160.0 } else { 52.0 };
+    // 展开时按工具行（含 XYZ 与换行提示）和曲线的真实高度排版。
+    // 停靠区放不下时仍由原滚动区收缩，让曲线手柄可达。
+    let footer_height = if curve.as_ref().is_some_and(|curve| curve.open_for(&state)) { Val::Auto } else { px(52) };
     for (mut node, panel, toolbar, numeric, subassets, write, direct, property, bind_model, footer, close) in &mut nodes {
         if close {
             node.display = if expanded_glb { Display::Flex } else { Display::None };
             continue;
         }
         if footer {
-            if node.height != px(footer_height) { node.height = px(footer_height); }
+            if node.height != footer_height { node.height = footer_height; }
             continue;
         }
         if panel.is_some() || toolbar.is_some() || write.is_some() || direct || property.is_some() {
@@ -241,7 +241,10 @@ pub(super) fn sync(
             node.display = Display::None;
         }
     }
-    for (entity, mut marker, interaction, mut color, disabled, click, target) in &mut buttons {
+    for (entity, mut marker, interaction, mut color, disabled, click, target, checked) in &mut buttons {
+        if let Some(mut checked) = checked {
+            checked.set_if_neq(EditorChecked(view.auto_key));
+        }
         let mut target_changed = false;
         if let Some(mut target) = target && target.0 != morph_track {
             target.0 = morph_track;
@@ -264,13 +267,19 @@ pub(super) fn sync(
                 _ => true,
             };
         set_disabled(&mut commands, entity, enabled, disabled);
-        let selected = (marker.action == AnimationAction::ToggleAutoKey && view.auto_key)
+        let selected = marker.action == AnimationAction::InsertPose
             || (marker.action == AnimationAction::ToggleEditing && (writing_ui || state.can_edit_selected()))
             || marker.action.pose_tool() == Some(view.pose_tool);
         color.set_if_neq(background(interaction, enabled, selected));
     }
-    for (kind, mut text) in &mut labels {
+    for (kind, mut text, mut layout) in &mut labels {
+        if matches!(kind, AnimationLabel::Clip) {
+            // 属性栏允许长名称折行，时间轴内只显示一行，不能推移播放栏。
+            let linebreak = if in_place { bevy::text::LineBreak::WordOrCharacter } else { bevy::text::LineBreak::NoWrap };
+            if layout.linebreak != linebreak { layout.linebreak = linebreak; }
+        }
         let value = match *kind {
+            AnimationLabel::Clip if !in_place => view.clip_name.clone(),
             AnimationLabel::Clip => {
                 if view.clip_count > 0 {
                     locale.format("animation.clip.current", &[
@@ -283,7 +292,7 @@ pub(super) fn sync(
                 }
             }
             AnimationLabel::ClipParameters => {
-                if view.clip_count == 0 {
+                if !in_place || view.clip_count == 0 {
                     String::new()
                 } else {
                     // 属性只回显当前片段及稳定的播放参数。逐帧播放头仍由原时间轴展示。
@@ -296,7 +305,22 @@ pub(super) fn sync(
                     ])
                 }
             }
-            AnimationLabel::Bone => format!("骨骼：{}", view.bone_name),
+            AnimationLabel::ClipSummary => locale.format("animation.summary", &[
+                ("index", (view.clip_index + 1).to_string()),
+                ("count", view.clip_count.to_string()),
+                ("duration", format!("{:.2}", view.duration)),
+            ]),
+            AnimationLabel::Bone => match state.current().and_then(|s| s.selected_node.map(|node| s.metadata.joints.contains(&node))) {
+                None => String::new(),
+                Some(joint) => locale.format(if joint { "animation.pose.bone" } else { "animation.pose.node" },
+                    &[("name", view.bone_name.clone())]),
+            },
+            AnimationLabel::Interpolation => locale.text("animation.interpolation").into(),
+            AnimationLabel::Channel => match path {
+                Some("rotation") => locale.text("animation.status.unit").into(),
+                Some(path) => super::timeline::channel_name(path, locale),
+                None => String::new(),
+            },
             AnimationLabel::Model => {
                 if !view.model_status.is_empty() {
                     view.model_status.clone()
@@ -315,22 +339,23 @@ pub(super) fn sync(
                     locale.editor_label("请移到已有关键帧，或开启自动插帧").into()
                 }
             }
-            AnimationLabel::Hint => "局部XYZ · 旋转单位为度 · 左键单击精确输入".into(),
+            AnimationLabel::Hint => locale.text("animation.timeline.zoom").into(),
             AnimationLabel::Status => {
-                let state = if view.busy {
-                    "正在处理"
+                let mut status = if view.busy {
+                    locale.text("animation.status.busy").to_owned()
                 } else if !writing_ui || !view.editable {
-                    "只读"
-                } else if view.dirty {
-                    "未保存"
+                    locale.text("animation.status.read").to_owned()
                 } else {
-                    "已保存"
+                    let file = state.source().and_then(|source| source.file_name()).unwrap_or_default();
+                    let target = locale.format("animation.status.edit", &[("file", file.to_string_lossy().into_owned())]);
+                    let saved = locale.text(if view.dirty { "document.unsaved" } else { "animation.status.saved" });
+                    format!("{target} · {saved}")
                 };
-                if view.status.is_empty() {
-                    state.into()
-                } else {
-                    format!("{state} · {}", view.status)
+                if !view.status.is_empty() {
+                    status.push_str(" · ");
+                    status.push_str(&locale.editor_notice(&view.status));
                 }
+                status
             }
             AnimationLabel::Button(action) => button_label(action, &view, in_place, editing, locale),
         };
@@ -374,13 +399,7 @@ pub(super) fn sync(
             && matches!(marker.field, AnimationNumericField::Value(_))
             && let Some(mut config) = config
         {
-            let rotation = state
-                .current()
-                .and_then(|s| {
-                    s.channel
-                        .map(|i| s.document.clips[s.clip].channels[i].path.as_str())
-                })
-                .is_some_and(|path| path == "rotation");
+            let rotation = path == Some("rotation");
             // 角度按半度/像素拖动，避免沿用四元数的千分之一灵敏度导致手感迟钝。
             let step = if rotation { 0.5 } else { 0.01 };
             config.mapping = feathrise_editor_ui::NumericInputScrubMapping::Linear {

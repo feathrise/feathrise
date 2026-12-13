@@ -5,14 +5,14 @@ use std::sync::atomic::Ordering;
 use bevy::{prelude::*, tasks::futures::check_ready};
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_glb_model::rigging::{BlenderLocator, RigBackend, RiggingOperations};
-use feathrise_editor_ui::{EditorButtonClick, localization::EditorLocale};
+use feathrise_editor_ui::{EditorButtonClick, EditorChecked, localization::EditorLocale};
 
 use super::{
     super::{AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, OpenAssetPreview, PickProjectAnimationClip,
         animation::{AnimationEditorState, PreviewRigAnimation}, workspace},
     context::{Candidate, Context},
     resources::*,
-    scene::{RigMotionHost, RigPanelHeading, RigToolHost},
+    scene::{RigMotionHost, RigOnly, RigToolHost},
     types::*,
 };
 use crate::{
@@ -539,10 +539,11 @@ pub(super) fn present(
             Option<&RigAction>,
             Has<RigPanel>,
             Has<RigMarkerTools>,
-            Has<RigPanelHeading>,
+            Has<RigOnly>,
             Option<&mut BackgroundColor>,
+            Option<&mut EditorChecked>,
         ),
-        (Or<(With<RigAction>, With<RigPanel>, With<RigMarkerTools>, With<RigPanelHeading>)>, Without<RigText>),
+        (Or<(With<RigAction>, With<RigPanel>, With<RigMarkerTools>, With<RigOnly>)>, Without<RigText>),
     >,
     mut labels: Query<(&RigText, &mut Text, &mut Node)>,
 ) {
@@ -552,7 +553,10 @@ pub(super) fn present(
     let has_motion = candidate.is_some_and(|source| source.entry == Entry::Skinned);
     let motion_page = context.central() && has_motion;
     let busy = state.work.is_some();
-    for (mut node, action, panel, marker_tools, heading, background) in &mut nodes {
+    for (mut node, action, panel, marker_tools, rig_only, background, checked) in &mut nodes {
+        if let Some(mut checked) = checked {
+            checked.set_if_neq(EditorChecked(!state.independent_markers));
+        }
         let show = if panel {
             // 工程动作入口直接进入属性首屏；绑骨专页继续使用完整控制面板。
             let padding = if motion_page { UiRect::ZERO } else { UiRect::all(px(6)) };
@@ -563,10 +567,10 @@ pub(super) fn present(
                 background.set_if_neq(BackgroundColor(if motion_page { Color::NONE } else { colors::PANEL_BG_STRONG }));
             }
             motion_page || session.is_some()
-        } else if heading {
+        } else if rig_only {
             !motion_page
         } else if marker_tools {
-            session.is_some_and(|session| session.draft.is_some())
+            !motion_page && session.is_some_and(|session| session.draft.is_some())
         } else if action == Some(&RigAction::Launch) {
             !context.preview.sidebar_model_tools_hidden && candidate.is_some()
                 && (has_motion || !busy) && !(motion_page && context.motion_properties_shown())
@@ -599,6 +603,10 @@ pub(super) fn present(
             node.display = display;
         }
     }
+    let selected = session.and_then(|s| s.draft.as_ref()).and_then(|draft| {
+        let (key, name) = LANDMARKS[draft.selected?];
+        Some((locale.text(name), draft.points.get(key)?))
+    });
     for (kind, mut text, mut node) in &mut labels {
         let wanted = match (kind, session) {
             (RigText::Launch, _) => locale
@@ -610,9 +618,7 @@ pub(super) fn present(
                     },
                 )
                 .to_owned(),
-            (RigText::Title, _) => locale
-                .text("rig.title")
-                .to_owned(),
+            (RigText::Model, Some(session)) => session.source.path.clone(),
             (RigText::Close, _) => locale
                 .text(if busy {
                     "rig.cancel"
@@ -626,10 +632,14 @@ pub(super) fn present(
                     RigBackend::Blender => "rig.backend.blender",
                 })
                 .to_owned(),
-            (RigText::Mirror, _) => locale.text(if state.independent_markers {
-                "rig.mirror.off"
+            (RigText::SwitchBackend, _) => locale.text(match state.backend {
+                RigBackend::Native => "rig.switch.blender",
+                RigBackend::Blender => "rig.switch.native",
+            }).to_owned(),
+            (RigText::MirrorHint, _) => locale.text(if state.independent_markers {
+                "rig.mirror.independent"
             } else {
-                "rig.mirror.on"
+                "rig.mirror.hint"
             }).to_owned(),
             (RigText::Notice, Some(session)) => notice(locale, session),
             (RigText::Warning, Some(session)) => {
@@ -640,30 +650,17 @@ pub(super) fn present(
                     )
                 })
             }
-            (RigText::SelectedMarker, Some(session)) => session
-                .draft
-                .as_ref()
-                .and_then(|draft| draft.selected.map(|index| (draft, index)))
-                .and_then(|(draft, index)| {
-                    draft
-                        .points
-                        .get(LANDMARKS[index].0)
-                        .map(|point| (index, point))
-                })
-                .map_or_else(
-                    || locale.text("rig.marker.help").to_owned(),
-                    |(index, point)| {
-                        format!(
-                            "{} · {:.3} / {:.3} / {:.3}",
-                            locale.text(LANDMARKS[index].1),
-                            point[0],
-                            point[1],
-                            point[2]
-                        )
-                    },
-                ),
+            (RigText::SelectedMarker, _) => selected.map_or_else(
+                || locale.text("rig.marker.pick").to_owned(), |(name, _)| name.to_owned(),
+            ),
+            (RigText::Coordinates, _) => selected.map_or_else(
+                || locale.text("rig.marker.help").to_owned(),
+                |(_, [x, y, z])| format!("X  {x:.3}     Y  {y:.3}     Z  {z:.3}"),
+            ),
             (RigText::Reference, Some(session)) => match (session.file(), &session.reference_path) {
-                (Some(file), _) => locale.format("rig.file.reference", &[("file", file.path.clone())]),
+                (Some(file), _) => file.path.clone(),
+                // 检测未完成时不能把提前选好的文件误报为骨架不兼容。
+                (None, Some(path)) if matches!(session.notice, Notice::Inspecting) => path.clone(),
                 (None, Some(path)) => locale.format("rig.file.reference.incompatible", &[("file", path.clone())]),
                 (None, None) => locale.text("rig.file.reference.pick").to_owned(),
             },
@@ -674,7 +671,7 @@ pub(super) fn present(
         }
         if matches!(kind, RigText::Notice | RigText::Warning) {
             // 工程动作只为真实的生成回执和警告留出空间，普通模型的按钮紧跟标题。
-            let display = if motion_page && text.is_empty() { Display::None } else { Display::Flex };
+            let display = if text.is_empty() { Display::None } else { Display::Flex };
             if node.display != display {
                 node.display = display;
             }
@@ -685,7 +682,8 @@ pub(super) fn present(
 fn notice(locale: EditorLocale, session: &Session) -> String {
     let key = match session.notice {
         Notice::Inspecting => "rig.status.inspecting",
-        Notice::Review => "rig.status.review",
+        // 参考入口和校正说明各有固定位置，选好文件后不再要求重复选择。
+        Notice::Review => return String::new(),
         Notice::Binding => "rig.status.binding",
         Notice::Publishing => "rig.status.publishing",
         Notice::NoReference => "rig.status.no_reference",

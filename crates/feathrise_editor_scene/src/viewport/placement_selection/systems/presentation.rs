@@ -1,4 +1,4 @@
-//! 当前场景摆放网格的边框、身份徽标与双击相机定位。
+//! 当前场景摆放网格的边框、选择反馈与双击相机定位。
 
 use bevy::camera::primitives::Aabb; // glTF primitive局部包围盒用于联合世界范围。
 use bevy::gltf::GltfMeshName; // 精确选择按源网格名称复核。
@@ -7,16 +7,15 @@ use feathrise_scene::{MeshLodInspection, ScenePlacementRuntimePhase, ScenePlacem
 use feathrise_scene::author_view::supports_selection_outline;
 use crate::ui::theme as colors; // 铜金三维范围框沿用F12正式视觉语言。
 
-use super::super::ui::sync_badge; // UI固定节点由独立模块增量同步。
+use feathrise_editor_ui::localization::EditorLocale;
+use crate::ui::gltf_browser::{asset_file_name, content::localized};
 use super::super::{
     PlacementMeshResolution, PlacementSelectionFrame, PlacementWorldBounds,
     SelectedPlacementMeshIdentity, SelectedPlacementViewportState, placement_focus_extent,
     selected_placement_mesh_info, transformed_placement_bounds,
 }; // 完整解析结果、稳定身份和纯数学由功能域根统一定义。
 use crate::authoring::EditorAuthoringSession; // 当前草稿决定选择所属场景。
-use crate::components::{
-    SceneEditorCamera, SceneEditorSelectedPlacementBadge, SceneEditorSelectedPlacementBadgeText,
-};
+use crate::components::SceneEditorCamera;
 use crate::resources::{SceneEditorState, SceneEditorViewportState}; // 双击只调整现有编辑相机会话态。
 use crate::types::EditorTool; // 候选悬停仅在选择模式影响辅助表现。
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 读取右栏公开稳定网格选择。
@@ -38,30 +37,7 @@ fn placement_generation_settled(
         ) // 没有当前场景状态时，唯一活动根本身就是可采用的完整空间证据。
 }
 
-/// 生成紧凑但可精确核对的实例、对象路径与网格名身份前缀。
-fn placement_badge_prefix(identity: &SelectedPlacementMeshIdentity, previewing: bool) -> String {
-    if identity.whole_instance {
-        return format!(
-            "{}资产：{} · 整实例",
-            if previewing { "预览" } else { "已选" },
-            identity.placement_id
-        ); // 不能把整实例冒充空路径网格。
-    }
-    let path = if identity.node_path.is_empty() {
-        "[空路径]".to_owned() // 无效行也必须可见诊断，不能静默隐藏身份缺口。
-    } else {
-        identity.node_path.join("/")
-    };
-    format!(
-        "{}场景：{} / {} / {}",
-        if previewing { "预览" } else { "已选" },
-        identity.placement_id,
-        path,
-        identity.mesh_name // 预览不冒充正式选择。
-    )
-}
-
-/// 同步摆放网格的边框与中央徽标，并在双击请求就绪后调整现有编辑相机。
+/// 选择诊断移入底栏，与取景请求共用同一份解析结论。路径和源 ID 在检查器查看。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_selected_placement_viewport(
     mut editor: ResMut<SceneEditorState>,
@@ -85,15 +61,14 @@ pub(crate) fn sync_selected_placement_viewport(
         Option<&Aabb>,
         Option<&InheritedVisibility>,
     )>,
-    mut badges: Query<&mut Visibility, With<SceneEditorSelectedPlacementBadge>>,
-    mut badge_texts: Query<&mut Text, With<SceneEditorSelectedPlacementBadgeText>>,
+    locale: Option<Res<EditorLocale>>,
 ) {
     let previewing =
         editor.open && editor.tool == EditorTool::Inspect && candidates.hover.is_some() && !selection.explicit_focus_pending(); // 定位请求优先保持正式目标。
     let Some(info) = selected_placement_mesh_info(&editor, &browser, &session, &candidates, selection.explicit_focus_pending()) else {
         selection.outline_sources.clear();
         selection.outline_active = false;
-        sync_badge(false, None, &mut selection, &mut badges, &mut badge_texts); // 中央徽标同步隐藏。
+        selection.feedback = None;
         selection.frame = None; // Gizmo下一帧不绘制旧范围。
         if !previewing {
             // 跨类型候选悬停保留原正式定位请求，退出后继续验证身份。
@@ -166,76 +141,56 @@ pub(crate) fn sync_selected_placement_viewport(
     }
     state.outline_active = !state.outline_sources.is_empty();
 
-    let prefix = placement_badge_prefix(&info.identity, previewing); // 明确区分临时预览与正式选择。
-    let badge_text = if !info.valid {
-        format!("{prefix} · 引用无效，无法高亮") // 浏览器歧义、缺名或截断必须明确失败。
+    let locale = locale.as_deref().copied().unwrap_or_default();
+    let label = |zh, en| localized(locale, zh, en);
+    let status = if !info.valid {
+        label("引用无效，无法高亮", "Invalid reference, cannot highlight")
     } else if info.orphaned {
-        format!("{prefix} · GLB中已不存在，仅可清除旧绑定") // 失效水绑定不冒充可见网格。
+        label("源网格已删除，仅可清除旧绑定", "Source mesh removed, clear the old binding")
     } else {
         match &selection.resolution {
-            PlacementMeshResolution::WaitingForRoot => {
-                format!("{prefix} · 等待当前活动实例")
-            }
-            PlacementMeshResolution::WaitingForWorld => {
-                format!("{prefix} · World实例加载中")
-            }
-            PlacementMeshResolution::Resolving => {
-                format!("{prefix} · 正在解析精确网格")
-            }
-            PlacementMeshResolution::Missing => {
-                format!("{prefix} · 当前完整实例中未找到")
-            }
-            PlacementMeshResolution::Invalid => {
-                format!("{prefix} · 引用无效，无法高亮")
-            }
-            PlacementMeshResolution::Failed(detail) => {
-                format!("{prefix} · 解析失败：{detail}")
-            }
-            PlacementMeshResolution::Ready if !source_valid => {
-                format!("{prefix} · primitive渲染组件不完整")
-            }
-            PlacementMeshResolution::Ready if !all_sources_visible => {
-                format!("{prefix} · 当前活动实例网格不可见")
-            }
-            PlacementMeshResolution::Ready if frame.is_none() && !selection.outline_active => {
-                format!("{prefix} · 当前网格不可见或缺少Aabb，暂不可高亮和定位")
-            }
-            PlacementMeshResolution::Ready if frame.is_none() => {
-                format!("{prefix} · 已描边，缺少Aabb暂不可定位")
-            }
-            PlacementMeshResolution::Ready if info.identity.whole_instance => {
-                format!("{prefix} · 已高亮") // 统一候选单击不定位，不提示不存在的双击整实例操作。
-            }
-            PlacementMeshResolution::Ready if selection.source_is_author_preview => {
-                format!("{prefix} · 已精确高亮作者预览 · 双击列表定位")
-            }
-            PlacementMeshResolution::Ready
-                if runtime.scene_id.as_ref() == Some(&info.identity.scene_id)
-                    && runtime.phase == ScenePlacementRuntimePhase::Failed =>
-            {
-                format!("{prefix} · 当前更新失败，正高亮上一完整版本 · 双击定位")
-            }
-            PlacementMeshResolution::Ready
-                if runtime.scene_id.as_ref() == Some(&info.identity.scene_id)
-                    && matches!(
-                        runtime.phase,
-                        ScenePlacementRuntimePhase::Waiting | ScenePlacementRuntimePhase::Building
-                    ) =>
-            {
-                format!("{prefix} · 摆放更新中，正高亮上一完整版本")
-            }
-            PlacementMeshResolution::Ready => {
-                format!("{prefix} · 已精确高亮 · 双击列表定位")
-            }
+            PlacementMeshResolution::WaitingForRoot => label("等待当前活动实例", "Waiting for active instance"),
+            PlacementMeshResolution::WaitingForWorld => label("实例加载中", "Loading instance"),
+            PlacementMeshResolution::Resolving => label("正在解析网格", "Resolving mesh"),
+            PlacementMeshResolution::Missing => label("实例中未找到", "Missing from instance"),
+            PlacementMeshResolution::Invalid => label("引用无效，无法高亮", "Invalid reference, cannot highlight"),
+            PlacementMeshResolution::Failed(_) => label("解析失败", "Resolution failed"),
+            PlacementMeshResolution::Ready if !source_valid => label("图元渲染组件不完整", "Incomplete primitive components"),
+            PlacementMeshResolution::Ready if !all_sources_visible => label("网格不可见", "Mesh hidden"),
+            PlacementMeshResolution::Ready if frame.is_none() && !selection.outline_active =>
+                label("不可见或缺少包围盒，暂不可高亮和定位", "Hidden or missing bounds, cannot highlight or frame"),
+            PlacementMeshResolution::Ready if frame.is_none() => label("已描边，缺少包围盒暂不可定位", "Outlined, missing bounds for framing"),
+            PlacementMeshResolution::Ready if info.identity.whole_instance => label("已高亮", "Highlighted"),
+            PlacementMeshResolution::Ready if selection.source_is_author_preview =>
+                label("作者预览 · 双击树行定位", "Preview · Double-click tree row to frame"),
+            PlacementMeshResolution::Ready if runtime.scene_id.as_ref() == Some(&info.identity.scene_id)
+                && runtime.phase == ScenePlacementRuntimePhase::Failed =>
+                label("更新失败，正高亮上一完整版本 · 双击定位", "Update failed, previous version highlighted · Double-click to frame"),
+            PlacementMeshResolution::Ready if runtime.scene_id.as_ref() == Some(&info.identity.scene_id)
+                && matches!(runtime.phase, ScenePlacementRuntimePhase::Waiting | ScenePlacementRuntimePhase::Building) =>
+                label("更新中，正高亮上一完整版本", "Updating, previous version highlighted"),
+            PlacementMeshResolution::Ready => label("双击树行定位", "Double-click tree row to frame"),
         }
     };
-    sync_badge(
-        true,             // 场景树存在选择时始终显示身份和明确状态。
-        Some(badge_text), // 文案由稳定身份、解析阶段和正式批次状态共同决定。
-        &mut selection,
-        &mut badges,
-        &mut badge_texts,
-    );
+    let record = browser.placement_record_index(&info.identity.placement_id, session.placement_structure_revision)
+        .and_then(|index| session.draft.as_ref()?.placements.placements.get(index))
+        .filter(|record| record.id == info.identity.placement_id);
+    let mut feedback = if previewing { label("预览", "Preview") }
+        else if info.identity.whole_instance { label("已选摆放", "Placement selected") }
+        else if browser.transform_source_node().is_some() { label("已选源节点", "Source node selected") }
+        else { label("已选网格", "Mesh selected") }.to_owned();
+    let name = if info.identity.whole_instance { record.map(|record| record.editor.name.as_str()) }
+        else { info.identity.node_path.last().map(String::as_str).or(Some(info.identity.mesh_name.as_str())) };
+    let file = record.map(|record| asset_file_name(&record.asset_path));
+    for part in [file, name, Some(status)].into_iter().flatten().filter(|part| !part.is_empty()) {
+        feedback.push_str(" · ");
+        feedback.push_str(part);
+    }
+    if let PlacementMeshResolution::Failed(detail) = &selection.resolution {
+        feedback.push_str(" · ");
+        feedback.push_str(detail);
+    }
+    selection.feedback = Some(feedback);
 
     if previewing || selection.focus_request.as_ref() != Some(&info.identity) {
         // 悬停期间即使身份相同也不消费双击定位请求。
@@ -244,6 +199,8 @@ pub(crate) fn sync_selected_placement_viewport(
     if !placement_generation_settled(&info.identity, selection.source_is_author_preview, &runtime) {
         return; // 双击发生在正式批次构建中时等待新活动根，不定位旧版本。
     }
+    // 整件摆放没有单个网格名。聚焦回执沿用底栏的名称，未命名时仍显示文件。
+    let target = name.filter(|name| !name.is_empty()).or(file).unwrap_or_else(|| label("所选对象", "Selection"));
     match (selection.resolution.clone(), frame, viewport) {
         (PlacementMeshResolution::Ready, Some(frame), Some(mut viewport)) => {
             viewport.center = frame.center; // 保留当前透视、顶、前或侧视图，只移动观察中心。
@@ -251,31 +208,22 @@ pub(crate) fn sync_selected_placement_viewport(
                 frame.size * 0.5, viewport.yaw, viewport.pitch, viewport.render_size, editor.orthographic)); // 窄视口也容纳完整范围。
             selection.focus_request = None; // 成功采用后不在后续帧重复抢回用户相机。
             editor.status = if selection.source_is_author_preview {
-                format!("已定位场景网格作者预览：{}", info.identity.mesh_name)
+                format!("{} · {target}", label("已定位作者预览", "Framed preview"))
             } else if runtime.scene_id.as_ref() == Some(&info.identity.scene_id)
                 && runtime.phase == ScenePlacementRuntimePhase::Failed
             {
-                format!(
-                    "已定位场景网格上一完整版本：{} · 当前摆放更新失败",
-                    info.identity.mesh_name
-                )
+                format!("{} · {target}", label("更新失败，已定位上一完整版本", "Update failed, framed previous version"))
             } else {
-                format!("已定位场景网格：{}", info.identity.mesh_name)
+                format!("{} · {target}", label("已定位", "Framed"))
             };
         }
         (PlacementMeshResolution::Ready, None, _) => {
             selection.focus_request = None; // 终局缺范围时结束请求，避免永久等待。
-            editor.status = format!(
-                "场景网格{}当前不可见或缺少Aabb，暂不能定位",
-                info.identity.mesh_name
-            );
+            editor.status = format!("{target} · {}", label("不可见或缺少包围盒，暂不能定位", "Hidden or missing bounds, cannot frame"));
         }
         (PlacementMeshResolution::Missing, _, _) => {
             selection.focus_request = None;
-            editor.status = format!(
-                "当前完整实例中未找到场景网格{}，无法定位",
-                info.identity.mesh_name
-            );
+            editor.status = format!("{target} · {}", label("在当前实例中未找到，无法定位", "Missing from current instance, cannot frame"));
         }
         (PlacementMeshResolution::Invalid, _, _) => {
             selection.focus_request = None;

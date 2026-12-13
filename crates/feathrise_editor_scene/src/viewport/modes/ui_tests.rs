@@ -82,10 +82,15 @@ fn scene_and_glb_share_the_toolbar_but_only_the_active_host_accepts_clicks() {
     assert_eq!(roots.len(), 2);
     let scene_root = roots.iter().find(|(host, _)| *host == ViewportHost::Scene).unwrap().1;
     let asset_root = roots.iter().find(|(host, _)| *host == ViewportHost::Asset).unwrap().1;
-    let toggle = |app: &App, root: Entity| app.world().get::<Children>(root).unwrap().iter()
-        .find(|entity| app.world().get::<MeshEditButton>(*entity).is_some()).unwrap();
-    let scene_toggle = toggle(&app, scene_root);
-    let asset_toggle = toggle(&app, asset_root);
+    let toggle = |world: &mut World, root: Entity| {
+        let buttons: Vec<_> = world.query::<&Children>().query(world).iter_descendants(root)
+            .filter(|entity| world.get::<MeshEditButton>(*entity).is_some_and(|button| button.0 == MeshEditAction::Toggle))
+            .collect();
+        assert_eq!(buttons.len(), 1, "每个宿主只能有一个切换网格编辑的按钮");
+        buttons[0]
+    };
+    let scene_toggle = toggle(app.world_mut(), scene_root);
+    let asset_toggle = toggle(app.world_mut(), asset_root);
     assert_eq!(app.world().get::<Node>(scene_root).unwrap().display, Display::Flex);
     assert_eq!(app.world().get::<Node>(asset_root).unwrap().display, Display::None);
 

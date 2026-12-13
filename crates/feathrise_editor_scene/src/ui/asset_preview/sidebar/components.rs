@@ -51,7 +51,7 @@ impl LocalField {
     }
 }
 
-/// 场景中的可编辑网格在原摆放控件之前借用同一个属性区；离开后归还文件页。
+/// 场景中的可编辑网格在原变换控件之后借用同一个来源信息区，离开后归还文件页。
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct AssetItemSummary;
 
@@ -59,10 +59,10 @@ pub(super) struct AssetItemSummary;
 pub(super) struct AssetSummaryHome;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-pub(in crate::ui::asset_preview) enum GlbInspectorToggle { More, FileInfo, ObjectInfo }
+pub(in crate::ui::asset_preview) enum GlbInspectorToggle { More, FileInfo, ObjectInfo, CollisionLod }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-pub(in crate::ui::asset_preview) enum GlbInspectorGroup { More, FileInfo, ObjectInfo }
+pub(in crate::ui::asset_preview) enum GlbInspectorGroup { More, FileInfo, ObjectInfo, CollisionLod, Overrides }
 
 #[derive(Component, Clone, Copy)]
 pub(super) struct GlbInspectorArrow(pub(super) GlbInspectorToggle);

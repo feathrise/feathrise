@@ -5,7 +5,7 @@ mod layout;
 mod presentation;
 #[cfg(test)]
 mod tests;
-pub use layout::panel;
+pub use layout::{panel, playbar};
 
 use bevy::prelude::*;
 use feathrise_editor_core::{EditorShortcutAction, animation_timeline::Viewport};
@@ -122,7 +122,26 @@ impl Action {
             _ => return None,
         })
     }
+
+    /// GLB 底栏还需要显示通道全名和插键目标，翻页与跳键改用紧凑图标。
+    fn panel_icon(self, host: Host) -> Option<(Icon, &'static str)> {
+        if host == Host::Glb {
+            match self {
+                Self::PreviousPage => return Some((Icon::Up, "前通道")),
+                Self::NextPage => return Some((Icon::Down, "后通道")),
+                Self::PreviousKey => return Some((Icon::PreviousKey, "前键")),
+                Self::NextKey => return Some((Icon::NextKey, "后键")),
+                Self::PlaybackMode => return Some((Icon::Loop, "循环")),
+                _ => (),
+            }
+        }
+        self.icon()
+    }
 }
+
+/// 公共播放控件和宿主的骨骼、片段导航都由编辑器原悬浮提示系统显示名称。
+#[derive(Component, Clone, Copy)]
+pub struct IconHint(pub &'static str);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -154,12 +173,15 @@ pub struct PanelState {
     pub viewport: Viewport,
     pub row_count: usize,
     pub rows: Vec<PanelRow>,
+    /// 由宿主根据真实编辑目标提供名称与插键文案，折叠或滚出视区后仍指向原通道。
+    pub active_channel: Option<(String, String)>,
     pub position: f32,
     pub duration: f32,
     pub fps: u32,
     pub speed: f32,
     pub playing: bool,
     pub playback_mode: &'static str,
+    pub looping: bool,
     pub can_start: bool,
     pub can_seek: bool,
     pub editable: bool,
@@ -174,8 +196,8 @@ pub struct PanelState {
 
 impl Default for PanelState {
     fn default() -> Self {
-        Self { identity: None, viewport: Viewport::new(0.0, 30), row_count: 0, rows: Vec::new(),
-            position: 0.0, duration: 0.0, fps: 30, speed: 1.0, playing: false, playback_mode: "单次",
+        Self { identity: None, viewport: Viewport::new(0.0, 30), row_count: 0, rows: Vec::new(), active_channel: None,
+            position: 0.0, duration: 0.0, fps: 30, speed: 1.0, playing: false, playback_mode: "单次", looping: false,
             can_start: false, can_seek: true, editable: false, allow_shortcuts: false,
             shared_document_commands: false, controls: Vec::new(),
             mouse_owned: false, wheel_owned: false, held: false }

@@ -29,7 +29,7 @@ fn view_button(label: &str, action: EditorAction, host: ViewportHost) -> impl Sc
 }
 
 /// 场景和中央模型预览共用按钮尺寸和暖墨表面，各自绑定独立业务动作。
-pub(in crate::ui) fn control_surface() -> impl Scene {
+pub(crate) fn control_surface() -> impl Scene {
     bsn! {
         InteractionButton
         Node {
@@ -39,7 +39,8 @@ pub(in crate::ui) fn control_surface() -> impl Scene {
             flex_shrink: 0.0,
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
-            padding: UiRect::horizontal(px(8)),
+            // 视图与吸附共用紧凑边距，为右端一对画笔数值留出空间。
+            padding: UiRect::horizontal(px(5)),
             border: UiRect::bottom(px(2)),
         }
         BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL)
@@ -47,7 +48,7 @@ pub(in crate::ui) fn control_surface() -> impl Scene {
     }
 }
 
-pub(in crate::ui) fn control_text(label: &str, font_size: f32) -> impl Scene {
+pub(crate) fn control_text(label: &str, font_size: f32) -> impl Scene {
     bsn! {
         Text(label)
         TextFont {
@@ -112,7 +113,7 @@ fn expand_button() -> impl Scene {
     }
 }
 
-pub(in crate::ui) fn control_group() -> impl Scene {
+pub(crate) fn control_group() -> impl Scene {
     bsn! {
         Node { min_width: px(0), height: px(26), align_items: AlignItems::Center, column_gap: px(2), flex_shrink: 0.0 }
     } // 保留自然宽度，只由整条工具栏横滚。

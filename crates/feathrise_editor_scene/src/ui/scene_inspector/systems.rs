@@ -6,7 +6,7 @@ use super::components::{SceneInspectorOverview, SceneInspectorProperties, SceneI
 use super::types::{SceneInspectorField, SceneInspectorObservation};
 use crate::authoring::EditorAuthoringSession;
 use crate::resources::SceneEditorState;
-use crate::ui::gltf_browser::EditorGltfBrowserState;
+use crate::ui::gltf_browser::{EditorGltfBrowserState, asset_file_name};
 use crate::ui::placement_transform::PlacementTransformInputState;
 use crate::viewport::{LayerCandidateState, LayerTarget};
 use super::components::{InspectorSection, InspectorBody};
@@ -29,6 +29,7 @@ pub(crate) fn sync_scene_inspector(
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     session: Res<EditorAuthoringSession>,
     browser: Res<EditorGltfBrowserState>,
+    mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     transform: Res<PlacementTransformInputState>,
     selection: (Option<Res<LayerCandidateState>>, Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>),
     domain: Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>,
@@ -79,12 +80,22 @@ pub(crate) fn sync_scene_inspector(
             .map(|record| (index, record))
     }); // 复用结构签名的O(1)下标，禁止为一个概览扫描8192条记录。
     let record_index = indexed_record.map(|(index, _)| index);
+    let record = indexed_record.map(|(_, record)| record);
+    // 写入范围取自原变换目标，不能根据显示坐标系、可见网格或文件扩展名推测。
+    let source_node = record.is_some() && crate::ui::scene_source_glb::selected_record(&browser, &editor, &session).is_some();
+    let editing_state = mesh_edit.as_deref().filter(|state| draft.zip(record).is_some_and(|(draft, record)| {
+        let node = browser.transform_source_node().filter(|_| source_node).and_then(|mesh| mesh.node_index);
+        state.edits_placement(&draft.scene_id, &record.id, node)
+    }));
+    let editing = editing_state.map(|state| (state.kind, state.selected_count()));
+    let native_mesh = editing_state.and_then(|state| state.native_mesh_parts());
     let file_item = browser.selected_file_item();
     let draft_scene_id = session.draft.as_ref().map(|draft| &draft.scene_id);
     let relocation_armed = transform.relocation_armed();
     let unchanged = previous.as_ref().is_some_and(|old| {
         old.target.as_ref() == target && old.multi_count == multi_count && old.group == browser.selected_group
             && old.main_glb == main_glb && old.file_item == file_item && old.placement_selected == placement_selected
+            && old.source_node == source_node && old.editing == editing && old.native_mesh == native_mesh
             && old.animation == animation && old.author_category == author_category
             && old.scene_id.as_ref() == editor.selected_scene_id.as_ref()
             && old.draft_scene_id.as_ref() == draft_scene_id
@@ -106,7 +117,7 @@ pub(crate) fn sync_scene_inspector(
             || old.placement_id != browser.selected_placement_id || old.group != browser.selected_group
             || old.multi_count != multi_count || old.main_glb != main_glb || old.animation != animation
             || old.author_category != author_category || old.file_item != file_item || old.placement_selected != placement_selected
-            || old.mesh != browser.selection
+            || old.mesh != browser.selection || old.editing.is_some() != editing.is_some() || old.source_node != source_node
     });
     if changed_selection {
         // 新对象从属性标题开始阅读；数值回显、后台反馈与分隔拖动不打断当前滚动位置。
@@ -116,6 +127,7 @@ pub(crate) fn sync_scene_inspector(
     }
     *previous = Some(SceneInspectorObservation {
         target: target.cloned(), multi_count, group: browser.selected_group.clone(), main_glb, file_item, placement_selected, animation, author_category,
+        source_node, editing, native_mesh,
         scene_id: editor.selected_scene_id.clone(),
         draft_scene_id: draft_scene_id.cloned(),
         revision: session.revision,
@@ -128,7 +140,6 @@ pub(crate) fn sync_scene_inspector(
         record_index,
         relocation_armed,
     }); // 只在真实身份/状态边沿拥有短快照，不复制摆放记录、水绑定或场景树。
-    let record = indexed_record.map(|(_, record)| record);
     for (kind, mut node) in &mut sections {
         let visible = draft.is_some() && (section == Some(*kind)
             || (*kind == InspectorSection::PlacementControls && record.is_some())
@@ -185,29 +196,21 @@ pub(crate) fn sync_scene_inspector(
                 String::new(),
             )
         } else if let Some(record) = record {
-            let name = mesh.map_or_else(
-                || {
-                    if record.asset_target.is_builtin() {
-                        return record.asset_target.label(); // 内置形状以类型作默认名称，不显示空资产路径。
-                    }
-                    // 保留相对资产根的目录，便于区分来自不同目录的同名模型。
-                    record.asset_path.clone()
-                },
-                |selection| {
-                    let name = if selection.is_source_folder() {
-                        selection.node_path.last().map_or("文件夹", String::as_str)
-                    } else if selection.mesh_name.trim().is_empty() {
-                        "未命名网格"
-                    } else {
-                        &selection.mesh_name
-                    };
-                    if record.asset_path.is_empty() {
-                        name.to_owned()
-                    } else {
-                        format!("{name}\n{}", record.asset_path)
-                    }
-                },
-            );
+            let name = if source_node && editing.is_none() {
+                String::new() // 源节点名称已由名称输入框显示。
+            } else if let Some(selection) = mesh {
+                if selection.is_source_folder() || source_node {
+                    selection.node_path.last().cloned().unwrap_or_default()
+                } else if selection.mesh_name.trim().is_empty() {
+                    locale.editor_label("未命名网格").to_owned()
+                } else { selection.mesh_name.clone() }
+            } else if record.asset_target.is_builtin() {
+                record.asset_target.label()
+            } else if editing.is_some() && !record.editor.name.is_empty() {
+                record.editor.name.clone()
+            } else if record.editor.name.is_empty() {
+                asset_file_name(&record.asset_path).to_owned()
+            } else { String::new() };
             let effect = crate::authoring::builtin_effect_label(&record.asset_target);
             let kind = if let Some(label) = effect {
                 label
@@ -282,20 +285,52 @@ pub(crate) fn sync_scene_inspector(
     }
     let (name, hint) = if section == Some(InspectorSection::Terrain) {
         (String::new(), String::new()) // 网格自身已给出真实名称、来源与常用属性，避免重复“所选网格”和固定教程。
-    } else if file_item {
-        (String::new(), hint) // 场景树已将该文件行的唯一属性标题挂在同一正文开头。
+    } else if file_item && editing.is_none() {
+        (String::new(), hint) // 对象名称由编辑行给出，其他文件行由公共摘要给出。
     } else { (name, hint) };
+    let object = record.is_some() && (placement_selected || source_node);
+    let (title, scope) = if let Some((kind, _)) = editing {
+        (locale.editor_label("网格编辑"), locale.format("mesh.edit.mode", &[("kind", locale.editor_label(kind.label()).into())]))
+    } else if object {
+        (locale.editor_label("对象属性"), locale.editor_label(if source_node { "源节点" } else { "仅此摆放" }).to_owned())
+    } else { ("", String::new()) };
+    let warning = if let Some(path) = editing_state.and_then(|state| state.native_scene_path()) {
+        locale.format("mesh.edit.warning", &[("file", asset_file_name(path).to_owned())])
+    } else if let Some(record) = record.filter(|_| source_node && editing.is_none() && !mesh.is_some_and(|selection| selection.is_source_folder())) {
+        locale.format("inspector.source_transform", &[("file", asset_file_name(&record.asset_path).to_owned())])
+    } else { String::new() };
+    let mut summary = String::new();
+    if let Some(state) = editing_state {
+        summary = format!("{}  ·  {}", locale.editor_label("当前选择"), state.selection_caption(locale));
+        if let Some((mesh, count)) = native_mesh {
+            summary.push('\n');
+            let key = if count == 1 { "mesh.edit.single_primitive" } else { "mesh.edit.multiple_primitives" };
+            summary.push_str(&locale.format(key, &[("mesh", mesh.to_string()), ("count", count.to_string())]));
+        }
+    }
+    // 文件行保留共用的「来源信息」和复制按钮。直接命中的对象也在属性末尾给出完整路径。
+    let source = record.filter(|record| !file_item && !record.asset_path.is_empty()).map_or_else(
+        String::new, |record| format!("{}\n{}", locale.editor_label("来源信息"), record.asset_path));
     for (marker, mut text, mut node) in &mut texts {
-        let value = match marker.0 {
+        let value: &str = match marker.0 {
             SceneInspectorField::Name => &name,
+            SceneInspectorField::Title => title,
+            SceneInspectorField::Scope => &scope,
+            SceneInspectorField::Warning => &warning,
+            SceneInspectorField::Selection => &summary,
+            SceneInspectorField::SelectionHelp if editing.is_some() => locale.editor_label("点、边、面与建模命令在视口左上角。"),
+            SceneInspectorField::TransformHint if editing.is_some() => locale.editor_label("整件变换 · 返回对象后可编辑"),
+            SceneInspectorField::SelectionHelp | SceneInspectorField::TransformHint => "",
+            SceneInspectorField::Source => &source,
             SceneInspectorField::Details => &details,
             SceneInspectorField::Hint => &hint,
         };
         // 只本地化编辑器反馈。已选对象及插件分类的名称来源于作者数据。
-        let value = if !matches!(marker.0, SceneInspectorField::Name) || draft.is_none() {
+        let value = if matches!(marker.0, SceneInspectorField::Details | SceneInspectorField::Hint)
+            || marker.0 == SceneInspectorField::Name && draft.is_none() {
             locale.editor_notice(value)
         } else {
-            std::borrow::Cow::Borrowed(value.as_str())
+            std::borrow::Cow::Borrowed(value)
         };
         if text.as_str() != value.as_ref() {
             **text = value.as_ref().to_owned();

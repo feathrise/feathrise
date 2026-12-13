@@ -339,19 +339,18 @@ fn inspector_overview_separates_identity_and_keeps_original_mesh_diagnostics() {
     assert_eq!(text(&mut app, SceneInspectorField::Name), "场景 · 检查器测试场景");
     assert_eq!(properties_display(&mut app), Display::None);
     select(&mut app, false);
-    assert_eq!(
-        text(&mut app, SceneInspectorField::Name),
-        "gltf/用于检查长中文来源路径的目录/场景中的测试资产.glb"
-    );
+    assert_eq!(text(&mut app, SceneInspectorField::Title), "对象属性");
+    assert_eq!(text(&mut app, SceneInspectorField::Scope), "仅此摆放");
+    assert!(text(&mut app, SceneInspectorField::Warning).is_empty());
+    assert_eq!(text(&mut app, SceneInspectorField::Name), "场景中的测试资产.glb");
+    assert_eq!(text(&mut app, SceneInspectorField::Source), "来源信息\ngltf/用于检查长中文来源路径的目录/场景中的测试资产.glb");
     let details = text(&mut app, SceneInspectorField::Details);
     assert!(details.contains("普通摆放实例") && details.contains("instance-0"));
     assert!(details.contains("gltf/") && !details.contains("位置"));
     assert_eq!(properties_display(&mut app), Display::Flex);
     select(&mut app, true);
-    assert_eq!(
-        text(&mut app, SceneInspectorField::Name),
-        "河面网格\ngltf/用于检查长中文来源路径的目录/场景中的测试资产.glb"
-    );
+    assert_eq!(text(&mut app, SceneInspectorField::Name), "河面网格");
+    assert!(text(&mut app, SceneInspectorField::Source).ends_with("场景中的测试资产.glb"));
     assert!(text(&mut app, SceneInspectorField::Details).contains("根节点 / 河面"));
     app.world_mut()
         .resource_mut::<EditorGltfBrowserState>()
@@ -375,6 +374,25 @@ fn inspector_overview_separates_identity_and_keeps_original_mesh_diagnostics() {
         .single(world)
         .unwrap();
     assert!(water.as_str().contains("失效水绑定")); // 保留原恢复入口和诊断，不将失效改写成成功。
+    assert_eq!(author(&app), before);
+}
+
+#[test]
+fn source_scope_follows_the_transform_target_and_keeps_the_authored_file_name() {
+    let (mut app, _) = page(1);
+    select(&mut app, true);
+    let before = author(&app);
+    app.world_mut().resource_mut::<EditorGltfBrowserState>().selection.as_mut().unwrap().node_index = Some(1);
+    settle(&mut app);
+    assert_eq!(text(&mut app, SceneInspectorField::Scope), "源节点");
+    assert_eq!(text(&mut app, SceneInspectorField::Warning), "变换写回 场景中的测试资产.glb，影响该源节点的全部引用。");
+    app.insert_resource(feathrise_editor_ui::localization::EditorLocale::English);
+    settle(&mut app);
+    assert_eq!(text(&mut app, SceneInspectorField::Scope), "Source Node");
+    assert!(text(&mut app, SceneInspectorField::Warning).contains("场景中的测试资产.glb"));
+    select(&mut app, false);
+    assert_eq!(text(&mut app, SceneInspectorField::Scope), "This Placement Only");
+    assert!(text(&mut app, SceneInspectorField::Warning).is_empty());
     assert_eq!(author(&app), before);
 }
 
@@ -496,7 +514,8 @@ fn inspector_points_to_scene_tree_actions_without_changing_tool_or_selection() {
         .unwrap()
         .valid = false;
     app.update();
-    assert!(text(&mut app, SceneInspectorField::Name).starts_with("未命名网格\ngltf/"));
+    assert_eq!(text(&mut app, SceneInspectorField::Name), "未命名网格");
+    assert!(text(&mut app, SceneInspectorField::Source).contains("gltf/"));
     app.world_mut()
         .resource_mut::<EditorAuthoringSession>()
         .saving = true;

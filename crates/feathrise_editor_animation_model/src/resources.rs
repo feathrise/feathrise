@@ -7,7 +7,7 @@ use super::{
 };
 use bevy::{prelude::*, tasks::Task, world_serialization::WorldAsset};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -563,6 +563,8 @@ impl Session {
 
 pub struct Metadata {
     pub durations: Vec<f32>,
+    /// 同一片段可以同时含骨骼和普通节点。随文档建立索引，切换目标时不逐帧扫描骨架。
+    pub joints: HashSet<usize>,
     pub bones: Vec<Vec<usize>>,
     pub channels_by_node: Vec<HashMap<usize, Vec<usize>>>,
     pub channel_trees: Vec<ChannelTree>,
@@ -572,6 +574,7 @@ impl Metadata {
     pub fn new(document: &AnimationDocument) -> Self {
         let joints = document.skin_preview_topology();
         Self {
+            joints: joints.iter().map(|joint| joint.node).collect(),
             bones: document
                 .clips
                 .iter()

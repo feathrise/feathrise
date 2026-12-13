@@ -77,7 +77,7 @@ pub(in crate::ui) fn footer() -> impl Scene {
                             column_gap: px(2), align_items: AlignItems::Center, overflow: Overflow::clip_x() }--
                     Node { max_width: percent(30), min_width: px(0), overflow: Overflow::clip_x() }
                         Children [@text(StatusTextRole::Task, "")]--
-                    Node { max_width: percent(25), min_width: px(0), overflow: Overflow::clip_x() }
+                    Node { max_width: percent(42), min_width: px(0), overflow: Overflow::clip_x() }
                         Children [@text(StatusTextRole::Context, "")]
                 ]--
             @super::super::scene_loading::scene_loading_panel()--

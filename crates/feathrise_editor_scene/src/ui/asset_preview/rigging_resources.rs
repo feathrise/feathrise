@@ -182,6 +182,11 @@ impl RiggingState {
     pub(crate) fn validation_mirror_enabled(&self) -> bool {
         !self.independent_markers
     }
+
+    pub(in crate::ui::asset_preview) fn validation_reset(&self) -> bool {
+        self.session.as_ref().and_then(|session| session.draft.as_ref())
+            .is_some_and(|draft| draft.selected.is_none() && draft.points == draft.suggested)
+    }
 }
 
 #[cfg(feature = "validation")]

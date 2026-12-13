@@ -1,9 +1,8 @@
 //! 场景与 GLB 时间轴的线框图标。图标只着色和显示，点击由原按钮接收。
 
-use bevy::{prelude::*, ui::FocusPolicy};
+use bevy::prelude::*;
 
 const SIZE: f32 = 18.0;
-const STROKE: f32 = 1.5;
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -15,6 +14,15 @@ pub enum Icon {
     Last,
     ZoomIn,
     ZoomOut,
+    Up,
+    Down,
+    PreviousKey,
+    NextKey,
+    InsertKey,
+    Loop,
+    Curve,
+    Bone,
+    Axis,
     Close,
 }
 
@@ -34,30 +42,26 @@ impl Icon {
             Last => &[&[(20.0, 5.0), (20.0, 19.0)], &[(4.0, 5.0), (15.0, 12.0), (4.0, 19.0), (4.0, 5.0)]],
             ZoomIn => &[&[(5.0, 12.0), (19.0, 12.0)], &[(12.0, 5.0), (12.0, 19.0)]],
             ZoomOut => &[&[(5.0, 12.0), (19.0, 12.0)]],
+            Up => &[&[(6.0, 15.0), (12.0, 9.0), (18.0, 15.0)]],
+            Down => &[&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]],
+            PreviousKey => &[&[(4., 5.), (4., 19.)], &[(15., 6.), (9., 12.), (15., 18.), (21., 12.), (15., 6.)]],
+            NextKey => &[&[(20., 5.), (20., 19.)], &[(9., 6.), (3., 12.), (9., 18.), (15., 12.), (9., 6.)]],
+            InsertKey => &[&[(12., 3.), (3., 12.), (12., 21.), (21., 12.), (12., 3.)],
+                &[(8., 12.), (16., 12.)], &[(12., 8.), (12., 16.)]],
+            Loop => &[&[(3., 12.), (3., 9.), (6., 6.), (20., 6.)], &[(16., 2.), (20., 6.), (16., 10.)],
+                &[(21., 12.), (21., 15.), (18., 18.), (4., 18.)], &[(8., 14.), (4., 18.), (8., 22.)]],
+            Curve => &[&[(3., 19.), (7., 18.), (10., 15.), (14., 9.), (17., 6.), (21., 5.)],
+                &[(3., 16.), (3., 21.)], &[(21., 3.), (21., 8.)]],
+            Bone => &[&[(6., 14.), (14., 6.), (14., 3.), (18., 2.), (19., 5.), (22., 6.), (21., 10.),
+                (18., 10.), (10., 18.), (10., 21.), (6., 22.), (5., 19.), (2., 18.), (3., 14.), (6., 14.)]],
+            Axis => &[&[(5., 4.), (5., 19.), (20., 19.)], &[(2., 7.), (5., 4.), (8., 7.)],
+                &[(17., 16.), (20., 19.), (17., 22.)], &[(5., 19.), (15., 9.)]],
             Close => &[&[(6.0, 6.0), (18.0, 18.0)], &[(18.0, 6.0), (6.0, 18.0)]],
         }
     }
 }
 
-fn stroke(from: Vec2, to: Vec2, color: Color) -> impl Scene {
-    let delta = to - from;
-    let width = delta.length() + STROKE;
-    let origin = (from + to - Vec2::new(width, STROKE)) * 0.5;
-    let rotation = UiTransform::from_rotation(Rot2::radians(delta.y.atan2(delta.x)));
-    // 线段以两端点中心定位。圆帽覆盖转角，界面缩放时描边始终使用同一逻辑像素宽度。
-    bsn! { Pickable::IGNORE ~{FocusPolicy::Pass} ~{rotation}
-        Node { position_type: PositionType::Absolute, left: px(origin.x), top: px(origin.y),
-            width: px(width), height: px(STROKE), border_radius: BorderRadius::all(px(STROKE * 0.5)) }
-        BackgroundColor(color) }
-}
-
 /// 图标根带 `Icon`，播放按钮可按状态切换两个子图标的 `Node.display`。
 pub fn icon(icon: Icon, color: Color) -> impl Scene {
-    let point = |(x, y)| Vec2::new(x, y) * (SIZE / 24.0);
-    let strokes: Vec<Box<dyn Scene>> = icon.paths().iter().flat_map(|path| path.windows(2))
-        .map(|points| Box::new(stroke(point(points[0]), point(points[1]), color)) as Box<dyn Scene>)
-        .collect();
-    bsn! { ~{icon} Pickable::IGNORE ~{FocusPolicy::Pass}
-        Node { width: px(SIZE), height: px(SIZE), flex_shrink: 0.0 }
-        Children [{strokes}] }
+    bsn! { ~{icon} @crate::line_icon(icon.paths(), SIZE, color) }
 }

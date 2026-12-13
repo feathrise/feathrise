@@ -308,6 +308,7 @@ pub(super) fn handle_objects(
     ),
     mut fields: Query<(Entity, &ObjectInput, &mut EditableText)>,
     mut summaries: Query<&mut Text, With<ObjectSummary>>,
+    locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     mut focus: ResMut<InputFocus>,
     mut state: ResMut<SceneObjectState>,
     mut browser: ResMut<EditorGltfBrowserState>,
@@ -499,19 +500,11 @@ pub(super) fn handle_objects(
             let record = draft.placements.placements.get(index)?;
             Some(effective_metadata(Some(&state), &session, record))
         });
-        format!(
-            "当前对象：{id} · {} · {}",
-            if metadata.is_some_and(|m| m.hidden) {
-                "已隐藏"
-            } else {
-                "可见"
-            },
-            if metadata.is_some_and(|m| m.locked) {
-                "已锁定"
-            } else {
-                "可编辑"
-            }
-        )
+        // 稳定 ID 已在来源详情。锁定状态不等于当前模式下允许整件编辑。
+        let locale = locale.as_deref().copied().unwrap_or_default();
+        format!("{} · {}",
+            locale.editor_label(if metadata.is_some_and(|m| m.hidden) { "已隐藏" } else { "可见" }),
+            locale.editor_label(if metadata.is_some_and(|m| m.locked) { "已锁定" } else { "未锁定" }))
     } else {
         "选择对象或文件夹后进行管理".into()
     };

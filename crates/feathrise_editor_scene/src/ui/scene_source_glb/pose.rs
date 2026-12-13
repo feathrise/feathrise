@@ -89,6 +89,10 @@ pub(crate) struct Inspector {
 }
 
 impl Inspector {
+    pub(in crate::ui) fn has_collision_lod_overrides(&self) -> bool {
+        self.mesh_properties.is_some_and(|p| p.collision.is_some() || p.display_lod.is_some() || p.collision_lod.is_some())
+    }
+
     pub(super) fn identity(&self) -> Option<(&SceneObjectTarget, &str)> {
         Some((self.displayed.as_ref()?, self.content_hash.as_deref()?))
     }
@@ -298,6 +302,11 @@ pub(in crate::ui) fn panel() -> impl Scene {
             @actions::name_row()--
             MeshPanel ~{property_column()} Children [
             @crate::ui::context_help::section_header("变换", "切换位置、旋转、缩放共用的参考坐标。源 GLB 以所属模型根为准，当前场景以所在场景为准，世界包含外层引用。修改后换算为直属父节点的局部变换并保存到源 GLB。")--
+            Text("坐标系 · 切换坐标系不改变写入范围") @feathrise_editor_ui::localization::label_scene("坐标系 · 切换坐标系不改变写入范围")
+                TextFont { font: bevy::text::FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(crate::ui::scene::FONT_PATH)),
+                    font_size: px(feathrise_editor_ui::metrics::FONT_HINT) }
+                ~{TextColor(crate::ui::theme::TEXT_MUTED)}
+                Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }--
             Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_wrap: FlexWrap::Wrap, column_gap: px(3), row_gap: px(3) }
                 Children [{spaces}]--
             @axis_row("位置", [Slot(Field::TranslationX), Slot(Field::TranslationY), Slot(Field::TranslationZ)])--

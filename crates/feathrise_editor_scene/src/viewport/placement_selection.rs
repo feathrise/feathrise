@@ -1,4 +1,4 @@
-//! 中央视口已摆放Scene0网格的精确高亮、紧凑身份徽标与显式定位。
+//! 中央视口已摆放Scene0网格的精确高亮、状态反馈与显式定位。
 //!
 //! 【功能设计】场景树选择以`SceneId + placement_id + node_path + mesh_name`作为稳定身份；
 //! 视口点选只更新当前活动World实例的F12覆盖，场景树双击、右键菜单和快捷键共用定位请求。
@@ -20,13 +20,11 @@ use crate::ui::gltf_browser::{EditorGltfBrowserState, EditorGltfMeshSelection}; 
 use crate::ui::asset_preview::surface_projection::NodeSurfaceGroup;
 
 mod systems; // 活动根选择、固定预算层级解析、覆盖实体同步与相机定位。
-mod ui; // 中央视口左上角第二枚紧凑身份徽标。
 
 pub(crate) use systems::{
     draw_selected_placement_highlight_frame, resolve_selected_placement_mesh,
     sync_selected_placement_viewport,
 }; // 插件在Cursor与Presentation阶段分别注册解析、表现和范围框。
-pub(crate) use ui::setup_selected_placement_badge; // ViewportNode出现时只创建一次固定徽标实体。
 pub(crate) use systems::resolve_active_root;
 
 /// 原始图元可能被公共表面投影放入恒等组；标记和真实父级必须同时指向同一源节点。
@@ -68,7 +66,7 @@ impl SelectedPlacementMeshIdentity {
     }
 }
 
-/// 当前Outliner选择用于徽标与运行时解析的小型快照。
+/// 当前Outliner选择用于状态栏与运行时解析的小型快照。
 #[derive(Clone, Debug)]
 pub(super) struct SelectedPlacementMeshInfo {
     pub(super) identity: SelectedPlacementMeshIdentity, // 世界根、primitive和双击共用稳定身份。
@@ -192,11 +190,11 @@ pub(crate) struct SelectedPlacementViewportState {
     pub(super) source_entities: Vec<Entity>, // 最多64个完整匹配primitive。
     pub(super) exact_object_node: Option<Entity>, // 完整扫描确认的唯一源节点，独立于视觉覆盖预算。
     pub(super) exact_node_witness: Option<Entity>, // 同节点一个已验证图元，用于复核实际父子关系。
-    pub(super) resolution: PlacementMeshResolution, // 徽标和定位请求共享同一完成结论。
+    pub(super) resolution: PlacementMeshResolution, // 状态栏和定位请求共享同一完成结论。
     pub(super) frame: Option<PlacementSelectionFrame>, // 铜金框和双击定位读取同一联合范围。
     pub(super) outline_active: bool, // 公共描边接管时，暂停旧网格的范围提示。
     pub(crate) outline_sources: Vec<Entity>,
-    pub(super) badge_text: Option<String>,             // 文案不变时不触发Text重排。
+    pub(crate) feedback: Option<String>, // 状态栏显示当前高亮和定位反馈，完整路径留给检查器。
 }
 
 impl SelectedPlacementViewportState {
@@ -283,7 +281,8 @@ impl SelectedPlacementViewportState {
         self.source_entities.clear(); // 表现系统不再读取上一组网格。
         self.exact_object_node = None;
         self.exact_node_witness = None; // 选择或实例换代不得继承旧节点票据。
-        self.resolution = resolution; // 徽标立即显示当前明确阶段。
+        self.resolution = resolution;
+        self.feedback = None;
         self.frame = None; // Gizmo与相机不得继续读取旧范围。
         self.outline_active = false;
         self.outline_sources.clear();

@@ -42,6 +42,26 @@ fn controls(app: &mut App) -> Entity {
 }
 
 #[test]
+fn mesh_context_tracks_selection_without_overwriting_status() {
+    use crate::authoring::mesh_edit::{MeshEditState, MeshElementKind};
+    let mut app = app();
+    let mut mesh = MeshEditState::default();
+    mesh.activate_for_test();
+    mesh.select_for_test(MeshElementKind::Face, 1);
+    app.insert_resource(mesh);
+    app.world_mut().resource_mut::<SceneEditorState>().status = "保存回执".into();
+    app.update();
+    let bar = app.world().resource::<EditorStatusBarState>();
+    assert_eq!(bar.summary, "保存回执");
+    assert!(bar.context.contains("已选 1 面") && bar.context.contains("E 挤出"));
+    app.world_mut().resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Face, 3);
+    app.update();
+    let bar = app.world().resource::<EditorStatusBarState>();
+    assert!(bar.context.contains("已选 2 面") && !bar.context.contains("E 挤出"));
+    assert_eq!(bar.summary, "保存回执");
+}
+
+#[test]
 fn ordinary_words_do_not_guess_a_save_result() {
     let mut app = app();
     app.world_mut().resource_mut::<SceneEditorState>().status =

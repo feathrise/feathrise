@@ -505,19 +505,28 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
             "{name}动画面板需要保留骨骼及其轨道两行，当前 {rows} 像素");
         let mut summaries = 0;
         for (text, node, layout) in world.query::<(&Text, &ComputedNode, &bevy::text::TextLayoutInfo)>().iter(world) {
-            if text.starts_with("动作 1/1") || text.starts_with("时长 ") {
+            if text.as_str() == "双手剑 测试动作" || text.starts_with("动作 1 / 1 · ") {
                 let lines = layout.glyphs.iter().map(|glyph| glyph.line_index + 1).max().unwrap_or_default();
-                assert!(node.size().x >= 72. && lines > 0 && lines <= if name == "narrow" { 4 } else { 1 },
-                    "{name}片段摘要文字应按实际栏宽换行：{text:?}，宽 {}，共 {lines} 行", node.size().x);
+                assert!(node.size().x >= 72. && lines == 1,
+                    "{name}片段名称和时长应各占一行：{text:?}，宽 {}，共 {lines} 行", node.size().x);
                 summaries += 1;
             }
         }
         assert_eq!(summaries, 2);
         if name == "docked" {
-            let (undo, transform, clip) = world.query::<(&AnimationButton, &UiGlobalTransform, Option<&bevy::ui::CalculatedClip>)>()
-                .iter(world).find(|(button, _, _)| button.action == AnimationAction::Undo).unwrap();
-            assert!(clip.is_none_or(|clip| clip.contains_point(transform.affine().translation)),
-                "默认时间轴高度应能直接点到历史按钮 {:?}", undo.action);
+            // 历史操作由全局工具栏提供，默认停靠高度下姿势、插值和选中通道的插键入口均应可点。
+            let mut controls = world.query::<(&AnimationButton, &ComputedNode, &UiGlobalTransform, Option<&bevy::ui::CalculatedClip>)>();
+            for action in [AnimationAction::ToggleAutoKey, AnimationAction::InsertPose, AnimationAction::CycleInterpolation] {
+                let (_, node, transform, clip) = controls.iter(world).find(|(button, ..)| button.action == action).unwrap();
+                assert!(!node.is_empty() && clip.is_none_or(|clip| clip.contains_point(transform.affine().translation)),
+                    "默认时间轴高度应能直接点到 {action:?}");
+            }
+            let mut timeline = world.query::<(&common::Button, &ComputedNode, &UiGlobalTransform, Option<&bevy::ui::CalculatedClip>)>();
+            for action in [Action::Play, Action::InsertKey] {
+                let (_, node, transform, clip) = timeline.iter(world).find(|(button, ..)| button.0 == action).unwrap();
+                assert!(!node.is_empty() && clip.is_none_or(|clip| clip.contains_point(transform.affine().translation)),
+                    "默认时间轴高度应能直接点到 {action:?}");
+            }
         }
         assert!(
             size.y > 250.0 && size.y < height as f32 - 24.0,

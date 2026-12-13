@@ -493,7 +493,7 @@ impl Plugin for SceneEditorPlugin {
                 (
                     setup_selected_water_badge, // 中央视口左上角只创建一次当前水域对象身份徽标。
                     setup_selected_portal_badge, // 传送工具复用第一信息位显示当前源点名称和坐标。
-                    (setup_selected_placement_badge, ui::editor_settings::setup_snap_inputs, ui::editor_settings::setup_mesh_lod_inputs, ui::editor_settings::setup_wheel_scroll_input, viewport::multi_select::setup_multi_selection_ui).chain(), // 固定槽初始化不扩大外层系统元组。
+                    (ui::editor_settings::setup_snap_inputs, ui::editor_settings::setup_mesh_lod_inputs, ui::editor_settings::setup_wheel_scroll_input, viewport::multi_select::setup_multi_selection_ui).chain(), // 固定槽初始化不扩大外层系统元组。
                     (
                         frame_selected_scene,
                         viewport::content_framing::frame_content,

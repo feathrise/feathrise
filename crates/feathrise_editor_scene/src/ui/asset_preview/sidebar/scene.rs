@@ -61,7 +61,8 @@ fn inspector_toggle(toggle: GlbInspectorToggle) -> impl Scene {
     let label = match toggle {
         GlbInspectorToggle::More => "⋯",
         GlbInspectorToggle::FileInfo => "文件信息",
-        GlbInspectorToggle::ObjectInfo => "对象信息",
+        GlbInspectorToggle::ObjectInfo => "来源信息",
+        GlbInspectorToggle::CollisionLod => "碰撞与 LOD",
     };
     let node = if more {
         Node { position_type: PositionType::Absolute, right: px(0), top: px(0), width: px(28),
@@ -74,6 +75,11 @@ fn inspector_toggle(toggle: GlbInspectorToggle) -> impl Scene {
         ~{GlbInspectorArrow(toggle)} ImageNode::default() Pickable::IGNORE
         Node { width: px(TREE_DISCLOSURE_ICON_SIZE), height: px(TREE_DISCLOSURE_ICON_SIZE), flex_shrink: 0.0 }
     });
+    let overrides = (toggle == GlbInspectorToggle::CollisionLod).then(|| bsn! {
+        ~{GlbInspectorGroup::Overrides} Text("节点已覆盖") @feathrise_editor_ui::localization::label_scene("节点已覆盖")
+        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
+        TextColor(colors::TEXT_ACCENT) Node { display: Display::None, min_width: px(0) } Pickable::IGNORE
+    });
     bsn! {
         InteractionButton ~{toggle}
         ~{Node { display: Display::None, align_items: AlignItems::Center, ..node }}
@@ -85,7 +91,18 @@ fn inspector_toggle(toggle: GlbInspectorToggle) -> impl Scene {
             Text(label) @feathrise_editor_ui::localization::label_scene(label) ~{FocusPolicy::Pass}
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
                 font_size: px(if more { ui_metrics::FONT_CONTROL + 2. } else { ui_metrics::FONT_CONTROL }) }
-            TextColor(colors::TEXT_PRIMARY)
+            TextColor(colors::TEXT_PRIMARY)--
+            @overrides
+        ]
+    }
+}
+
+/// 沿用文件信息与来源信息的折叠控件，开合只影响布局，原属性输入和草稿身份不变。
+pub(in crate::ui) fn source_collision_lod(controls: impl Scene) -> impl Scene {
+    bsn! { Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, flex_shrink: 0.0 }
+        Children [
+            @inspector_toggle(GlbInspectorToggle::CollisionLod)--
+            ~{GlbInspectorGroup::CollisionLod} @controls
         ]
     }
 }

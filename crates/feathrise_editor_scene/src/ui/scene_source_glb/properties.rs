@@ -253,16 +253,20 @@ pub(super) fn panel() -> impl Scene {
                 TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }
                 TextColor(theme::TEXT_VALUE) TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
                 Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }--
-            @section_header("碰撞", "可只为当前节点启用或关闭碰撞。该设置与碰撞 LOD 分开保存。")--
-            @mode_row(collision_modes)--
-            @section_header("显示 LOD", "继承摆放沿用所属 GLB 实例的策略。继承全局直接使用全局设置，自定义精度仍受全局开关约束。")--
-            @mode_row(display_lod_modes)--
-            @numeric_slot(Field::LodScreenError)--
-            @numeric_slot(Field::LodHysteresis)--
-            @section_header("碰撞 LOD", "继承摆放沿用所属 GLB 实例的策略。保持原始只关闭碰撞简化，碰撞开关单独控制。")--
-            @mode_row(collision_lod_modes)--
-            @numeric_slot(Field::LodSafeNear)--
-            @numeric_slot(Field::LodCollisionError)
+            @crate::ui::asset_preview::source_collision_lod(bsn! { ~{property_column()}
+                Children [
+                    @section_header("碰撞", "可只为当前节点启用或关闭碰撞。该设置与碰撞 LOD 分开保存。")--
+                    @mode_row(collision_modes)--
+                    @section_header("显示 LOD", "继承摆放沿用所属 GLB 实例的策略。继承全局直接使用全局设置，自定义精度仍受全局开关约束。")--
+                    @mode_row(display_lod_modes)--
+                    @numeric_slot(Field::LodScreenError)--
+                    @numeric_slot(Field::LodHysteresis)--
+                    @section_header("碰撞 LOD", "继承摆放沿用所属 GLB 实例的策略。保持原始只关闭碰撞简化，碰撞开关单独控制。")--
+                    @mode_row(collision_lod_modes)--
+                    @numeric_slot(Field::LodSafeNear)--
+                    @numeric_slot(Field::LodCollisionError)
+                ]
+            })
         ]
     }
 }
@@ -420,6 +424,9 @@ mod tests {
     #[test]
     fn mesh_property_modes_preserve_other_overrides_and_custom_precision() {
         let mut properties = SourceMeshProperties::default();
+        let mut inspector = Inspector::default();
+        inspector.mesh_properties = Some(properties);
+        assert!(!inspector.has_collision_lod_overrides());
         let follow = Mode::Height(Height::FollowTerrain);
         let display_custom = Mode::DisplayLod(Lod::Custom);
         let collision_custom = Mode::CollisionLod(Lod::Custom);
@@ -453,6 +460,8 @@ mod tests {
         Mode::DisplayLod(Lod::Placement).apply(&mut properties);
         assert_eq!(properties.display_lod, None);
         assert_eq!(collision_error.value(properties), Some(0.0002));
+        inspector.mesh_properties = Some(properties);
+        assert!(inspector.has_collision_lod_overrides(), "折叠时仍需标明碰撞和 LOD 的非继承配置");
     }
 
     #[test]

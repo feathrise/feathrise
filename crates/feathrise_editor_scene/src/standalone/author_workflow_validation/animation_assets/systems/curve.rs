@@ -11,7 +11,9 @@ enum Step {
     Toggle,
     Drag,
     Edited,
+    ClickUndo,
     Undo,
+    ClickRedo,
     Redo,
     Image,
 }
@@ -127,9 +129,19 @@ pub(super) fn advance(
                         before.key, probe.key
                     ));
                 }
-                if click_animation_button(world, state, bridge::AnimationCommand::Undo)? {
-                    check.after = Some((probe, midpoint));
-                    check.step = Step::Undo;
+                check.after = Some((probe, midpoint));
+                check.step = Step::ClickUndo;
+            }
+            Step::ClickUndo | Step::ClickRedo => {
+                // 窗口释放帧就可能完成历史变更。先走完同一次点击的收尾帧，再核对新游标，
+                // 不能继续用点击前的游标作为发送剩余输入的前提。
+                let (action, next) = if matches!(check.step, Step::ClickUndo) {
+                    (bridge::AnimationCommand::Undo, Step::Undo)
+                } else {
+                    (bridge::AnimationCommand::Redo, Step::Redo)
+                };
+                if click_animation_button(world, state, action)? {
+                    check.step = next;
                 }
             }
             Step::Undo | Step::Redo => {
@@ -147,9 +159,7 @@ pub(super) fn advance(
                     return Err("撤销或重做未恢复完整曲线及中间采样".into());
                 }
                 if undo {
-                    if click_animation_button(world, state, bridge::AnimationCommand::Redo)? {
-                        check.step = Step::Redo;
-                    }
+                    check.step = Step::ClickRedo;
                 } else {
                     let (before, initial_sample) = check.before.as_ref().unwrap();
                     trace(state, json!({"curve_handle_drag": {

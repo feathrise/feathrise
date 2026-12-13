@@ -16,6 +16,13 @@ pub(crate) enum SelectedToolPropertiesKind {
 pub(super) enum SceneInspectorField {
     #[default]
     Name,
+    Title,
+    Scope,
+    Warning,
+    Selection,
+    SelectionHelp,
+    TransformHint,
+    Source,
     Details,
     Hint,
 }
@@ -29,6 +36,9 @@ pub(crate) struct SceneInspectorObservation {
     pub(super) main_glb: bool,
     pub(super) file_item: bool,
     pub(super) placement_selected: bool,
+    pub(super) source_node: bool,
+    pub(super) editing: Option<(crate::authoring::mesh_edit::MeshElementKind, usize)>,
+    pub(super) native_mesh: Option<(usize, usize)>,
     pub(super) animation: bool,
     pub(super) author_category: Option<crate::ui::scene_layers::AuthorLayerCategory>,
     pub(super) scene_id: Option<SceneId>,

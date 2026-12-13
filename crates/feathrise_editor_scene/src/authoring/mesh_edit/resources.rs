@@ -85,6 +85,24 @@ impl MeshEditState {
         Some(&source.path)
     }
 
+    /// 只有当前场景中正在编辑的摆放或源节点可接管检查器。独立模型和空气墙各有自己的属性页。
+    pub(crate) fn edits_placement(&self, scene: &feathrise_scene_content::SceneId, id: &str, node: Option<usize>) -> bool {
+        match self.target.as_ref() {
+            Some(EditTarget::Scene(target)) => target.boundary.is_none() && &target.scene_id == scene && target.record.id == id,
+            Some(EditTarget::Native(target)) => matches!(&target.origin,
+                super::native_source::NativeOrigin::Scene { object, .. } if &object.scene_id == scene &&
+                    matches!(&object.key, crate::ui::scene_context_menu::SceneObjectKey::Placement { id: owner, mesh, .. }
+                        if owner == id && mesh.as_ref().and_then(|mesh| mesh.node_index) == node)),
+            None => false,
+        }
+    }
+
+    pub(crate) fn native_mesh_parts(&self) -> Option<(usize, usize)> {
+        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
+        let source = target.source.as_deref()?;
+        Some((source.mesh, source.primitives.len()))
+    }
+
     pub(crate) fn native_scene_base(&self) -> Option<super::native_source::SceneNativeEntry> {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         let super::native_source::NativeOrigin::Scene { object, source, edits, hash } = &target.origin else { return None; };
@@ -228,6 +246,13 @@ impl MeshEditState {
     pub(crate) fn releasing_mouse(&self) -> bool {
         self.release_capture
     }
+    /// 工具栏、检查器、状态栏都读当前元素选集，避免某一处沿用对象数量。
+    pub(crate) fn selection_caption(&self, locale: feathrise_editor_ui::localization::EditorLocale) -> String {
+        locale.format("mesh.edit.selection", &[
+            ("count", self.selected_count().to_string()), ("kind", locale.editor_label(self.kind.label()).into()),
+        ])
+    }
+
     pub(crate) fn selected_count(&self) -> usize {
         self.movement.as_ref().and_then(|movement| movement.result_selection.as_ref())
             .unwrap_or(&self.selected).len()

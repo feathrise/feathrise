@@ -20,6 +20,8 @@ mod types;
 pub(crate) use {context::{RigReferenceInput, RigReferenceRows}, resources::RiggingState};
 #[cfg(feature = "validation")]
 pub(crate) use types::{RigAction, RigLandmarkDot};
+#[cfg(feature = "validation")]
+pub(super) use types::RigLandmarkCaption;
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<RiggingState>()

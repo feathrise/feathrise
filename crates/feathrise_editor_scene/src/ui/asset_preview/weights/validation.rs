@@ -966,6 +966,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Err("启用画笔挤出了左侧视图按钮".into());
             }
             if shown_fields(world, &[Field::Radius, Field::Strength]).is_some() {
+                // 宽视口直接留存首行证据，不能因没有溢出箭头再等待展开图。
+                world.spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(run.root.join("weights-toolbar-paired.png")));
                 Phase::Toolbar
             } else if wrap_button(world, row).is_some() {
                 world.spawn(Screenshot::primary_window())
@@ -1112,7 +1115,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             if !super::preview::heat_covers_skin(world) {
                 return Err("实际显示的三个蒙皮图元未同时保留热力材质".into());
             }
-            if !button(world, run, Action::Discard) {
+            if !button(world, run, Action::Close) {
                 return Ok(None);
             }
             Phase::MultiSurfaceClosed
@@ -1603,7 +1606,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 report["brush_frame_ms"] = json!(run.frame_samples);
                 report["screenshots"] = json!([
                     "weights-select.png", "weights-heat.png", "weights-walk.png", "weights-lock.png",
-                    "weights-toolbar-single.png", "weights-toolbar-wrap.png",
+                    "weights-toolbar-paired.png", "weights-toolbar-single.png", "weights-toolbar-wrap.png",
                 ].into_iter().filter(|name| run.root.join(name).is_file()).collect::<Vec<_>>());
             }
             return Ok(Some(report));

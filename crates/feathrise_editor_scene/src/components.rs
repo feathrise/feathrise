@@ -126,14 +126,6 @@ pub(crate) struct SceneEditorSelectedPortalBadgeText;
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct SceneEditorSelectedWaterHighlight;
 
-/// 中央视口左上角当前摆放网格身份徽标；位于静水徽标下方并完整穿透鼠标。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorSelectedPlacementBadge;
-
-/// 当前摆放网格徽标内的增量文字节点。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorSelectedPlacementBadgeText;
-
 /// 中央视口工具条中的三类通用笔刷滑杆。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SceneEditorBrushSliderKind {

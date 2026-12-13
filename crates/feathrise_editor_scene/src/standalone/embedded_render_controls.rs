@@ -1,7 +1,7 @@
 //! 工程视口复用原显示控件及GPU实现；信息徽标保留可恢复底板，XYZ仅显示真实控件轮廓。
 use crate::{
     components::{
-        SceneEditorSelectedPlacementBadge, SceneEditorSelectedPortalBadge, SceneEditorSelectedWaterBadge,
+        SceneEditorSelectedPortalBadge, SceneEditorSelectedWaterBadge,
     },
     resources::SceneEditorViewportState,
     standalone::embedded_snapshot::EmbeddedSnapshotState,
@@ -24,7 +24,6 @@ pub(super) fn sync(
         ),
         Or<(
             With<MultiSelectionBadge>,
-            With<SceneEditorSelectedPlacementBadge>,
             With<SceneEditorSelectedPortalBadge>,
             With<SceneEditorSelectedWaterBadge>,
         )>,
@@ -108,7 +107,7 @@ mod tests {
         let grid = app.world_mut().spawn(SnapButton(SnapAction::Grid)).id();
         let axis = app.world_mut().spawn(SceneEditorOrientationAxisRoot).id();
         let original = Color::srgba(0.1, 0.2, 0.3, 0.4);
-        let badge = app.world_mut().spawn((SceneEditorSelectedPlacementBadge, BackgroundColor(original))).id();
+        let badge = app.world_mut().spawn((SceneEditorSelectedWaterBadge, BackgroundColor(original))).id();
         app.world_mut()
             .resource_mut::<EmbeddedSnapshotState>()
             .enabled = true;

@@ -5,6 +5,7 @@ use feathrise_editor_ui::InteractionButton;
 use bevy::prelude::*;
 use bevy::ui::{FocusPolicy, RelativeCursorPosition};
 use feathrise_editor_ui::EditorButtonClick;
+use feathrise_editor_ui::localization::{EditorLocale, editor_label};
 
 use crate::authoring::mesh_edit::{MeshEditAction, MeshEditState, MeshElementKind, SubdivisionCorner};
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
@@ -15,7 +16,7 @@ use crate::viewport::components::{ViewportCanvas, ViewportHost};
 pub(crate) struct MeshEditToolbarRoot;
 
 #[derive(Component, Clone, Copy)]
-pub(super) struct MeshEditButton(MeshEditAction);
+pub(super) struct MeshEditButton(pub(super) MeshEditAction);
 
 #[derive(Component)]
 pub(super) struct MeshEditToggleCaption;
@@ -24,6 +25,7 @@ pub(super) struct MeshEditToggleCaption;
 pub(super) enum MeshEditInfo {
     Selection,
     Source,
+    ToggleIcon(bool),
 }
 
 #[derive(Component)]
@@ -54,55 +56,63 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host
         MeshEditToolbarRoot, host, UiInteraction::default(), RelativeCursorPosition::default(), FocusPolicy::Block,
         Node {
             position_type: PositionType::Absolute, left: px(50), right: px(8), top: px(8),
-            max_width: px(112), flex_wrap: FlexWrap::Wrap, column_gap: px(3), row_gap: px(3),
+            max_width: px(118), flex_direction: FlexDirection::Column,
             padding: UiRect::all(px(2)), border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(2)),
             ..default()
         },
         BackgroundColor(colors::PANEL_BG_STRONG), BorderColor::all(colors::COPPER_BORDER_WEAK), ZIndex(26),
-    )).with_children(|row| {
-        button(row, font, "网格编辑 Tab", MeshEditAction::Toggle, 106.0, false, false);
-        for (label, action, width) in [
-            ("点 1", MeshEditAction::Kind(MeshElementKind::Vertex), 44.0),
-            ("边 2", MeshEditAction::Kind(MeshElementKind::Edge), 44.0),
-            ("面 3", MeshEditAction::Kind(MeshElementKind::Face), 44.0),
-            ("全选 A", MeshEditAction::SelectAll, 60.0),
-            ("框选 B", MeshEditAction::BoxSelect, 60.0),
-            ("挤出 E", MeshEditAction::Extrude, 60.0),
-            ("确认", MeshEditAction::Confirm, 44.0),
-            ("取消 Esc", MeshEditAction::Cancel, 72.0),
-        ] {
-            button(row, font, label, action, width, true,
-                matches!(action, MeshEditAction::Confirm | MeshEditAction::Cancel));
-        }
-        row.spawn((
-            InteractionButton, MeshAdvancedToggle, FocusPolicy::Block,
-            Node { width: px(60), height: px(26), display: Display::None, flex_shrink: 0.0,
-                border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(2)),
-                align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() },
-            BackgroundColor(colors::SLOT_BG), BorderColor::all(colors::COPPER_BORDER_WEAK),
-        )).with_child((
-            Text::new("更多"), TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
-            TextColor(colors::TEXT_PRIMARY), TextLayout::no_wrap(), FocusPolicy::Pass, Pickable::IGNORE,
-        ));
-        row.spawn((
-            MeshEditInfo::Selection, Text::new("已选 0 点"),
-            TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
-            TextColor(colors::TEXT_MUTED), TextLayout::no_wrap(), Pickable::IGNORE,
-            Node { display: Display::None, height: px(26), align_self: AlignSelf::Center, flex_shrink: 0.0, margin: UiRect::horizontal(px(3)), ..default() },
-        )); // 多选反馈只读取固定元素位集，不遍历场景或重建按钮。
-        if host == ViewportHost::Scene {
-            // 提示跟随编辑目标而非树上选中项，长文件名在原工具栏内折行。
-            row.spawn((
-                MeshEditInfo::Source, Text::default(),
+    )).with_children(|bar| {
+        // 两行各自折行。挤出、确认等条件命令进出时，点边面和计数始终留在原行。
+        let row = Node { width: percent(100), flex_wrap: FlexWrap::Wrap, align_items: AlignItems::Center,
+            column_gap: px(3), row_gap: px(3), ..default() };
+        bar.spawn(row.clone()).with_children(|modes| {
+            button(modes, font, "网格编辑 Tab", MeshEditAction::Toggle, 112.0, false, false);
+            for (label, kind) in [("点 1", MeshElementKind::Vertex), ("边 2", MeshElementKind::Edge), ("面 3", MeshElementKind::Face)] {
+                button(modes, font, label, MeshEditAction::Kind(kind), 57.0, true, false);
+            }
+            modes.spawn((
+                MeshEditInfo::Selection, Text::default(),
                 TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
-                TextColor(colors::TEXT_ACCENT), TextLayout::linebreak(bevy::text::LineBreak::WordOrCharacter),
-                Node { display: Display::None, width: percent(100), min_width: px(0), ..default() }, Pickable::IGNORE,
+                TextColor(colors::TEXT_PRIMARY), TextLayout::no_wrap(), Pickable::IGNORE,
+                Node { display: Display::None, flex_shrink: 0.0, margin: UiRect { left: Val::Auto, right: px(6), ..default() }, ..default() },
             ));
-        }
-        row.spawn((
+        });
+        bar.spawn(row.clone()).with_children(|commands| {
+            for (label, action, width) in [
+                ("全选 A", MeshEditAction::SelectAll, 74.0),
+                ("框选 B", MeshEditAction::BoxSelect, 74.0),
+                ("挤出 E", MeshEditAction::Extrude, 74.0),
+                ("确认", MeshEditAction::Confirm, 54.0),
+                ("取消 Esc", MeshEditAction::Cancel, 80.0),
+            ] {
+                button(commands, font, label, action, width, true,
+                    matches!(action, MeshEditAction::Confirm | MeshEditAction::Cancel));
+            }
+            commands.spawn((
+                InteractionButton, MeshAdvancedToggle, FocusPolicy::Block,
+                Node { width: px(62), height: px(26), display: Display::None, flex_shrink: 0.0,
+                    border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(2)), column_gap: px(3),
+                    align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() },
+                BackgroundColor(colors::SLOT_BG), BorderColor::all(colors::COPPER_BORDER_WEAK),
+            )).with_children(|more| {
+                more.spawn((editor_label("更多"), TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
+                    TextColor(colors::TEXT_PRIMARY), TextLayout::no_wrap(), FocusPolicy::Pass, Pickable::IGNORE));
+                icon(more, &[&[(6.,9.),(12.,15.),(18.,9.)]]);
+            });
+            if host == ViewportHost::Scene {
+                // 左上角只显示文件名，完整路径和影响范围由检查器承载。
+                commands.spawn((
+                    MeshEditInfo::Source, Text::default(),
+                    TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
+                    TextColor(colors::TEXT_ACCENT), TextLayout::no_wrap().with_justify(Justify::Right),
+                    Node { display: Display::None, flex_basis: px(102), flex_grow: 1.0, min_width: px(0),
+                        margin: UiRect::right(px(4)), overflow: Overflow::clip_x(), ..default() }, Pickable::IGNORE,
+                ));
+            }
+        });
+        bar.spawn((
             MeshAdvancedMenuRoot,
-            Node { display: Display::None, width: percent(100), flex_wrap: FlexWrap::Wrap,
-                column_gap: px(3), row_gap: px(3), ..default() },
+            Node { display: Display::None, ..row },
         )).with_children(|menu| {
             for (label, action) in [
                 ("内插面", MeshEditAction::Inset), ("倒角", MeshEditAction::Bevel),
@@ -110,8 +120,40 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host
                 ("细分", MeshEditAction::Subdivide),
             ] { button(menu, font, label, action, 68.0, true, false); }
         }); // 高级入口仍在原工具栏背景内折行，避免单行拉长或浮层溢出窄视口。
-        subdivision_controls(row, font);
+        subdivision_controls(bar, font);
     });
+}
+
+fn icon(parent: &mut ChildSpawnerCommands, paths: &[&[(f32, f32)]]) -> Entity {
+    let button = parent.target_entity();
+    parent.commands().spawn_scene(feathrise_editor_ui::line_icon(paths, 15.0, colors::TEXT_PRIMARY))
+        .insert(ChildOf(button)).id()
+}
+
+fn action_icon(parent: &mut ChildSpawnerCommands, action: MeshEditAction) {
+    use MeshEditAction::*;
+    let cube = &[(12.,2.), (3.,7.), (3.,17.), (12.,22.), (21.,17.), (21.,7.), (12.,2.)][..];
+    let top = &[(3.,7.), (12.,12.), (21.,7.)][..];
+    let edge = &[(12.,12.), (12.,22.)][..];
+    // 三个选择模式共用立方体轮廓，分别强调中心点、竖边和上表面。
+    match action {
+        Toggle | Kind(MeshElementKind::Face) => {
+            let face = icon(parent, &[cube, top, edge, &[(8.,7.), (16.,7.)], &[(10.,5.), (14.,5.)], &[(10.,9.), (14.,9.)]]);
+            if matches!(action, Toggle) {
+                let back = icon(parent, &[&[(8.,4.), (3.,9.), (8.,14.)], &[(3.,9.), (15.,9.), (19.,11.), (21.,15.), (21.,19.)]]);
+                parent.commands().entity(face).insert(MeshEditInfo::ToggleIcon(false));
+                parent.commands().entity(back).insert(MeshEditInfo::ToggleIcon(true));
+            }
+        }
+        Kind(MeshElementKind::Vertex) => { icon(parent, &[cube, top, edge, &[(10.,10.),(14.,10.),(14.,14.),(10.,14.),(10.,10.)]]); }
+        Kind(MeshElementKind::Edge) => { icon(parent, &[cube, top, &[(11.,12.), (11.,21.)], &[(13.,12.), (13.,21.)]]); }
+        SelectAll => { icon(parent, &[&[(3.,3.), (21.,3.), (21.,21.), (3.,21.), (3.,3.)], &[(8.,8.), (16.,8.), (16.,16.), (8.,16.), (8.,8.)]]); }
+        BoxSelect => { icon(parent, &[&[(8.,3.), (3.,3.), (3.,8.)], &[(16.,3.), (21.,3.), (21.,8.)],
+            &[(3.,16.), (3.,21.), (8.,21.)], &[(16.,21.), (21.,21.), (21.,16.)]]); }
+        Extrude => { icon(parent, &[&[(3.,13.), (12.,9.), (21.,13.), (12.,17.), (3.,13.), (3.,18.), (12.,22.), (21.,18.), (21.,13.)],
+            &[(12.,17.), (12.,22.)], &[(12.,9.), (12.,1.)], &[(8.,5.), (12.,1.), (16.,5.)]]); }
+        _ => {}
+    }
 }
 
 fn subdivision_controls(row: &mut ChildSpawnerCommands, font: &Handle<Font>) {
@@ -165,9 +207,12 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
     let mut button = parent.spawn((
         InteractionButton, MeshEditButton(action), FocusPolicy::Block,
         Node {
-            width: px(width), height: px(26), flex_shrink: 0.0,
+            min_width: px(width), height: px(26), flex_shrink: 0.0, column_gap: px(4),
+            padding: UiRect::horizontal(px(4)),
+            margin: UiRect::left(px(if matches!(action, MeshEditAction::Kind(MeshElementKind::Vertex) | MeshEditAction::Extrude) { 6 } else { 0 })),
             display: if editing_only { Display::None } else { Display::Flex },
-            border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(2)),
+            border: UiRect { bottom: px(if matches!(action, MeshEditAction::Kind(_)) { 2 } else { 1 }), ..UiRect::all(px(1)) },
+            border_radius: BorderRadius::all(px(2)),
             align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default()
         },
         BackgroundColor(colors::SLOT_BG), BorderColor::all(colors::COPPER_BORDER_WEAK),
@@ -178,8 +223,9 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
         button.insert(crate::ui::tooltips::EditorTooltipTarget(crate::ui::tooltips::TooltipAction::MeshSubdivide));
     }
     button.with_children(|parent| {
+        action_icon(parent, action);
         let mut caption = parent.spawn((
-            feathrise_editor_ui::localization::editor_label(label), TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
+            editor_label(label), TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
             TextColor(colors::TEXT_PRIMARY), TextLayout::no_wrap(), FocusPolicy::Pass, Pickable::IGNORE,
         ));
         if matches!(action, MeshEditAction::Toggle) { caption.insert(MeshEditToggleCaption); }
@@ -189,6 +235,21 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
 fn extrude_available(state: &MeshEditState) -> bool {
     state.active() && !state.moving() && state.kind == MeshElementKind::Face && state.selected_count() == 1
 } // UI仅开放当前单面入口；拓扑容量、有效面和几何校验仍由核心在受理时统一复核。
+
+pub(crate) fn mesh_edit_status(state: &MeshEditState, locale: EditorLocale) -> String {
+    let label = |zh, en| crate::ui::gltf_browser::content::localized(locale, zh, en);
+    let mut caption = state.selection_caption(locale);
+    if state.moving() || state.boxing() {
+        caption.push_str(label(" · Esc 取消", " · Esc Cancel"));
+    } else {
+        caption.push_str(label(" · Shift 增减选择", " · Shift Toggle"));
+        if action_available(state, MeshEditAction::Extrude) {
+            caption.push_str(label(" · E 挤出", " · E Extrude"));
+        }
+        caption.push_str(label(" · Tab 返回对象", " · Tab Object Mode"));
+    }
+    caption
+}
 
 fn action_available(state: &MeshEditState, action: MeshEditAction) -> bool {
     if matches!(action, MeshEditAction::Toggle | MeshEditAction::Cancel | MeshEditAction::Confirm) { return true; }
@@ -269,12 +330,9 @@ pub(super) fn input(
     }
 }
 
-fn source_caption(path: &str, locale: feathrise_editor_ui::localization::EditorLocale) -> String {
-    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    crate::ui::gltf_browser::content::localized(locale,
-        "正在编辑源文件 {file} · 修改会影响所有引用",
-        "Editing source {file} · Changes affect all references",
-    ).replace("{file}", file)
+fn source_caption(path: &str, locale: EditorLocale) -> String {
+    let file = crate::ui::gltf_browser::asset_file_name(path);
+    locale.format("mesh.edit.source", &[("file", file.to_owned())])
 }
 
 pub(super) fn style(
@@ -282,13 +340,12 @@ pub(super) fn style(
     menu: Option<Res<MeshAdvancedMenuState>>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     host: super::ui::WorkbenchHost,
-    viewports: Query<(Option<&ViewportCanvas>, Has<crate::components::SceneEditorViewport>, &ComputedNode),
-        Or<(With<ViewportCanvas>, With<crate::components::SceneEditorViewport>)>>,
+    viewports: super::ui::CanvasSizes,
     mut roots: Query<(&mut Node, Option<&ViewportHost>), (With<MeshEditToolbarRoot>, Without<MeshEditButton>, Without<MeshEditInfo>)>,
-    mut buttons: Query<(&MeshEditButton, &UiInteraction, &mut Node, &mut BackgroundColor, Has<MeshEditOnly>, Has<MeshMoveOnly>), (Without<MeshEditToolbarRoot>, Without<MeshEditInfo>)>,
+    mut buttons: Query<(&MeshEditButton, &UiInteraction, &mut Node, &mut BackgroundColor, &mut BorderColor, Has<MeshEditOnly>, Has<MeshMoveOnly>), (Without<MeshEditToolbarRoot>, Without<MeshEditInfo>)>,
     mut captions: Query<(&mut Text, Has<MeshSubdivisionValue>),
         (Or<(With<MeshEditToggleCaption>, With<MeshSubdivisionValue>)>, Without<MeshEditInfo>)>,
-    mut info: Query<(&MeshEditInfo, &mut Text, &mut Node), (Without<MeshEditButton>, Without<MeshEditToolbarRoot>)>,
+    mut info: Query<(&MeshEditInfo, Option<&mut Text>, &mut Node), (Without<MeshEditButton>, Without<MeshEditToolbarRoot>)>,
     mut advanced: Query<(&mut Node, Has<MeshAdvancedToggle>, Has<MeshSubdivisionControls>, Option<&UiInteraction>, Option<&mut BackgroundColor>),
         (Or<(With<MeshAdvancedMenuRoot>, With<MeshAdvancedToggle>, With<MeshSubdivisionControls>)>,
             Without<MeshEditToolbarRoot>, Without<MeshEditButton>, Without<MeshEditInfo>)>,
@@ -300,17 +357,7 @@ pub(super) fn style(
     let subdivision = state.as_ref().and_then(|state| state.subdivision_options());
     let menu_open = active && !busy && menu.as_ref().is_some_and(|menu| menu.open);
     let active_host = host.active();
-    let viewport_width = viewports.iter().find_map(|(canvas, scene, node)| {
-        let owner = canvas.map(|canvas| canvas.0).or(scene.then_some(ViewportHost::Scene));
-        (owner == active_host && owner.is_some()).then(|| node.size().x * node.inverse_scale_factor())
-    });
     for (mut node, toggle, subdivision_controls, interaction, background) in &mut advanced {
-        if !toggle {
-            // 窄视口的右下方向球占独立观察区；高级按钮只在左侧折行，不与该区域争夺命中。
-            let width=viewport_width.filter(|width|*width<610.0)
-                .map_or(Val::Auto,|width|px((width-150.0).max(68.0)));
-            if node.max_width!=width {node.max_width=width;}
-        }
         let show = if subdivision_controls { subdivision.is_some() } else { active && !busy && (toggle || menu_open) };
         let display = if show { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
@@ -325,12 +372,15 @@ pub(super) fn style(
         }
     }
     for (mut root, owner) in &mut roots {
-        let display = if active_host == Some(owner.copied().unwrap_or(ViewportHost::Scene)) { Display::Flex } else { Display::None };
+        let owner = owner.copied().unwrap_or(ViewportHost::Scene);
+        let display = if active_host == Some(owner) { Display::Flex } else { Display::None };
         if root.display != display { root.display = display; }
-        let left = px(50.0); // 元素变换沿用左竖栏，框选/挤出等操作始终在其旁侧折行。
-        let width = px(if active { 410.0 } else { 112.0 });
-        if root.left != left { root.left = left; }
-        if root.max_width != width { root.max_width = width; }
+        let preferred = match (active, locale == EditorLocale::English) {
+            (true, true) => 526.0, (true, false) => 436.0, (false, true) => 136.0, _ => 118.0,
+        };
+        super::ui::place_controls(&mut root, &viewports, owner, preferred, 8);
+        let gap = px(if active { 3 } else { 0 });
+        if root.row_gap != gap { root.row_gap = gap; }
     }
     for (mut caption, subdivision_value) in &mut captions {
         if subdivision_value {
@@ -343,29 +393,31 @@ pub(super) fn style(
             if caption.as_str() != text { **caption = text.into(); }
         }
     }
-    for (item, mut text, mut node) in &mut info {
-        let caption = state.as_deref().filter(|_| active).and_then(|state| match item {
-            MeshEditInfo::Selection => Some(locale.format("mesh.edit.selection", &[
-                ("count", state.selected_count().to_string()), ("kind", locale.editor_label(state.kind.label()).into()),
-            ])),
-            MeshEditInfo::Source => state.native_scene_path().map(|path| source_caption(path, locale)),
-        });
-        let display = if caption.is_some() { Display::Flex } else { Display::None };
+    for (item, text, mut node) in &mut info {
+        let editing = state.as_deref().filter(|_| active);
+        let caption = match item {
+            MeshEditInfo::Selection => editing.map(|state| state.selection_caption(locale)),
+            MeshEditInfo::Source => editing.and_then(|state| state.native_scene_path()).map(|path| source_caption(path, locale)),
+            MeshEditInfo::ToggleIcon(_) => None,
+        };
+        let visible = caption.is_some() || matches!(item, MeshEditInfo::ToggleIcon(mode) if *mode == active);
+        let display = if visible { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
-        if let Some(caption) = caption && text.as_str() != caption { **text = caption; }
+        if let (Some(caption), Some(mut text)) = (caption, text) && text.as_str() != caption { **text = caption; }
     }
-    for (button, interaction, mut node, mut background, editing_only, moving_only) in &mut buttons {
+    for (button, interaction, mut node, mut background, mut border, editing_only, moving_only) in &mut buttons {
         let hidden = editing_only && (!active || if moving_only { !busy } else { busy })
             || state.as_ref().is_some_and(|state| !action_available(state, button.0));
         let display = if hidden { Display::None } else { Display::Flex };
         if node.display != display { node.display = display; }
         let selected = state.as_ref().is_some_and(|state| active && match button.0 {
-            MeshEditAction::Toggle => true,
             MeshEditAction::Kind(kind) => state.kind == kind,
             MeshEditAction::SubdivisionCorner(corner) => subdivision.is_some_and(|options| options.corner == corner),
             MeshEditAction::ToggleSubdivisionNgons => subdivision.is_some_and(|options| options.create_ngons),
             _ => false,
         });
+        let bottom = if selected && matches!(button.0, MeshEditAction::Kind(_)) { colors::TAB_ACTIVE_BORDER } else { colors::COPPER_BORDER_WEAK };
+        if border.bottom != bottom { border.bottom = bottom; }
         let color = match (*interaction, selected) {
             (UiInteraction::Pressed, _) => colors::SELECT_BG_PRESSED,
             (UiInteraction::Hovered, _) => colors::SELECT_BG_HOVER,
@@ -381,12 +433,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scene_source_caption_keeps_the_filename_and_explains_the_scope() {
-        use feathrise_editor_ui::localization::EditorLocale;
+    fn scene_source_caption_keeps_only_the_localized_filename() {
         assert_eq!(source_caption("assets/树林/树 {01}.glb", EditorLocale::Chinese),
-            "正在编辑源文件 树 {01}.glb · 修改会影响所有引用");
+            "源文件 树 {01}.glb");
         assert_eq!(source_caption(r"assets\trees\oak.glb", EditorLocale::English),
-            "Editing source oak.glb · Changes affect all references");
+            "Source oak.glb");
     }
 
     #[test]

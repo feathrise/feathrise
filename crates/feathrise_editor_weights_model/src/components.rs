@@ -8,6 +8,7 @@ use bevy::prelude::Component;
 pub enum Action {
     Open,
     OpenFromPose,
+    Close,
     Discard,
     FinishPose,
     Rest,
@@ -27,16 +28,38 @@ pub enum Action {
     Remove,
 }
 
+impl Action {
+    /// 关闭和放弃草稿不能共享一个点击目标。显示和松键执行时都按当前草稿重新核对。
+    pub fn exit_for(dirty: bool) -> Self {
+        if dirty { Self::Discard } else { Self::Close }
+    }
+}
+
 #[derive(Component, Clone, Copy)]
 pub enum Label {
     Notice,
     EntryNotice,
     Target,
+    Mode,
     Geometry,
+    Surface,
     Joint,
+    JointIndex,
     Selection,
-    Legend,
+    Influence(usize),
+    Percent(usize),
+    Displayed,
+    Caption(&'static str, &'static str),
     Button(Action),
+}
+
+/// 四个槽对应标准 GLB 的四项影响。状态变化只更新现有行和条宽，不重建控件。
+#[derive(Component, Clone, Copy)]
+pub enum PanelPart {
+    Influence(usize),
+    Fill(usize),
+    LockIcon(bool),
+    Legend,
 }
 
 #[derive(Component, Clone, Copy)]

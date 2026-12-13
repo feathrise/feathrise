@@ -15,7 +15,7 @@ use feathrise_editor_animation_model::{
     media::{AssetPreviewState, AssetPreviewWorkspace},
 };
 use feathrise_editor_ui::{
-    EditorButtonClick, InteractionButton, colors, localization::label_scene, metrics,
+    EditorButtonClick, InteractionButton, animation_timeline::icons::{Icon, icon}, colors, localization::label_scene, metrics,
 };
 use plot::Plot;
 
@@ -88,12 +88,17 @@ impl CurveEditor {
 struct Displayed(Option<(Target, Plot)>);
 
 fn button(label: &'static str, kind: ButtonKind) -> impl Scene {
+    let mut children: Vec<Box<dyn Scene>> = Vec::new();
+    if matches!(kind, ButtonKind::Toggle) {
+        children.push(Box::new(icon(Icon::Curve, colors::TEXT_PRIMARY)));
+    }
+    children.push(Box::new(bsn! { Text(label) @label_scene(label) Pickable::IGNORE
+        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)),
+            font_size: px(metrics::FONT_CONTROL) } TextColor(colors::TEXT_PRIMARY) }));
     bsn! { InteractionButton ~{kind}
-        Node { height: px(24), padding: UiRect::horizontal(px(5)), align_items: AlignItems::Center, border: px(1) }
+        Node { height: px(26), padding: UiRect::horizontal(px(5)), column_gap: px(3), align_items: AlignItems::Center, border: px(1) }
         BorderColor::all(colors::COPPER_BORDER_WEAK) BackgroundColor(colors::SLOT_BG)
-        Children [Text(label) @label_scene(label) Pickable::IGNORE
-            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)),
-                font_size: px(metrics::FONT_CONTROL) } TextColor(colors::TEXT_PRIMARY)]
+        Children [{children}]
     }
 }
 
@@ -107,14 +112,18 @@ fn scale_label(label: ScaleLabel) -> impl Scene {
     }
 }
 
+pub(super) fn tools() -> impl Scene {
+    bsn! { Node { column_gap: px(4), flex_shrink: 0.0 }
+        Children [@button("曲线", ButtonKind::Toggle)--
+            AxisRow Node { display: Display::None, column_gap: px(3) }
+            Children [@button("X", ButtonKind::Axis(0))-- @button("Y", ButtonKind::Axis(1))-- @button("Z", ButtonKind::Axis(2))]]
+    }
+}
+
 pub(super) fn panel() -> impl Scene {
     bsn! { Node { width: percent(100), flex_direction: FlexDirection::Column, flex_shrink: 0.0 }
         Children [
-            Node { width: percent(100), column_gap: px(4) }
-            Children [@button("曲线", ButtonKind::Toggle)--
-                AxisRow Node { display: Display::None, column_gap: px(3) }
-                Children [@button("X", ButtonKind::Axis(0))-- @button("Y", ButtonKind::Axis(1))-- @button("Z", ButtonKind::Axis(2))]]
-            -- GraphArea Node { display: Display::None, flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }
+            GraphArea Node { display: Display::None, flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }
             Children [
                 Node { min_width: px(0), height: px(102), flex_shrink: 0.0 }
                 Children [

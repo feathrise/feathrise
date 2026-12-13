@@ -20,7 +20,7 @@ use crate::{
             components::AssetPreviewWorkspaceAction,
             gltf_tree,
             gltf_tree_validation,
-            rigging::{RigAction, RigLandmarkDot, RiggingState},
+            rigging::{RigAction, RigLandmarkCaption, RigLandmarkDot, RiggingState},
             sidebar::{GlbInspectorGroup, GlbInspectorToggle, validation_details_text},
             types::{AssetPreviewCanvas, AssetPreviewModelViewport},
         },
@@ -108,6 +108,8 @@ enum Phase {
     ReleaseMarker,
     VerifyMarker,
     MarkersImage,
+    ResetMarks,
+    VerifyReset,
     ToggleMirror,
     IndependentMarkers,
     Bind,
@@ -362,7 +364,7 @@ fn drive(world: &mut World) {
                 | Phase::RejectReference | Phase::ChooseReference | Phase::ReferenceSelected
                 | Phase::Attributes | Phase::RestoreRigging | Phase::SideAxis | Phase::FrontAxis | Phase::FrontView
                 | Phase::PressMarker | Phase::DragMarker | Phase::ReleaseMarker | Phase::VerifyMarker
-                | Phase::ToggleMirror | Phase::IndependentMarkers
+                | Phase::ResetMarks | Phase::VerifyReset | Phase::ToggleMirror | Phase::IndependentMarkers
                 | Phase::MarkersImage
                 | Phase::BrowseOtherFile | Phase::VerifyOtherFile | Phase::MotionSceneTree | Phase::SelectModelRoot
                 | Phase::OpenMotionPicker | Phase::PickIdle | Phase::Preview | Phase::ConfirmMotion | Phase::Motion
@@ -898,6 +900,25 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             if !capture(world, run, "landmarks.png", region)? {
                 return Ok(None);
             }
+            let locale = *world.resource::<feathrise_editor_ui::localization::EditorLocale>();
+            let expected = locale.text("rig.point.left_wrist");
+            if !world.query_filtered::<(&Text, &ComputedNode), With<RigLandmarkCaption>>().iter(world)
+                .any(|(text, node)| !node.is_empty() && text.as_str() == expected)
+            {
+                return Err("校正左腕后，画布缺少当前关节点的名称".into());
+            }
+            Phase::ResetMarks
+        }
+        Phase::ResetMarks if click(world, run, window, RigAction::ResetMarks) => Phase::VerifyReset,
+        Phase::VerifyReset => {
+            // 经实际按钮恢复已拖动的双腕，逐点核对全部建议值，随后仍用同一参考继续独立校正。
+            let state = world.resource::<RiggingState>();
+            if !state.validation_reset() { return Ok(None); }
+            if state.validation_status().animation != Some(IDLE) {
+                return Err("恢复关节点不应切换已选参考骨架".into());
+            }
+            if world.query_filtered::<&ComputedNode, With<RigLandmarkCaption>>().iter(world)
+                .any(|node| !node.is_empty()) { return Ok(None); }
             Phase::ToggleMirror
         }
         Phase::ToggleMirror if click(world, run, window, RigAction::ToggleMirror) => Phase::IndependentMarkers,
@@ -1250,6 +1271,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             let mut motion = run.motion.take().ok_or("缺少实际动画证据")?;
             motion["landmark_drag_verified"] = json!(run.dragged_marker);
             motion["mirrored_landmark_verified"] = json!(run.mirrored_marker);
+            motion["marker_caption_and_reset_verified"] = json!(run.independent_marker);
             motion["independent_landmark_verified"] = json!(run.independent_marker);
             motion["front_view_verified"] = json!(run.front_view);
             motion["front_mesh_pixels_verified"] = json!(!run.reopen);

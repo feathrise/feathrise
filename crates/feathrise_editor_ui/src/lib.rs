@@ -2,6 +2,10 @@
 //! F12 通过本库取得控件；主题独立，底层输入与游戏共用同一运行时。
 pub mod colors;
 pub mod metrics; // 场景与角色、装备、技能等分库共用参考图的排版尺度。
+mod line_icon;
+mod check_indicator;
+pub use line_icon::line_icon;
+pub use check_indicator::{EditorChecked, check_indicator};
 pub mod animation_timeline; // 角色与场景属性动画共用帧尺、轨道与关键帧外观。
 pub mod localization;
 pub mod context_help; // 所有分库共用隐藏帮助正文，由根工作台的唯一浮层显露。
@@ -47,6 +51,7 @@ impl Plugin for EditorUiPlugin {
             app.add_plugins(feathrise_ui_widgets::UiWidgetsPlugin); // 同 App 共享唯一焦点和消息处理。
         }
         localization::install(app);
+        app.add_systems(PostUpdate, check_indicator::sync.before(bevy::ui::UiSystems::Layout));
         numeric_scrub_settings::install(app);
         data_table::install(app);
         if !app.is_plugin_added::<EditorScrollbarPlugin>() { app.add_plugins(EditorScrollbarPlugin); }

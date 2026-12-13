@@ -129,6 +129,23 @@ pub(super) fn enabled(action: Action, state: &AnimationEditorState, session: &Se
     }
 }
 
+pub(super) fn channel_name(path: &str, locale: EditorLocale) -> String {
+    match path {
+        "translation" => locale.text("animation.channel.position").into(),
+        "rotation" => locale.text("animation.channel.rotation").into(),
+        "scale" => locale.text("animation.channel.scale").into(),
+        _ => locale.editor_label(&channel_caption(path)).into(),
+    }
+}
+
+fn active_channel_labels(name: &str, path: &str, locale: EditorLocale) -> (String, String) {
+    let channel = channel_name(path, locale);
+    let title = format!("{name} / {channel}");
+    // 形态键轨道插入的是权重关键帧，不能让按钮看起来像新建形态键。
+    let value = if path == "weights" { locale.text("label.morph-weight").into() } else { channel };
+    (title, locale.format("animation.channel.insert", &[("channel", value)]))
+}
+
 fn project_rows(session: &Session, locale: EditorLocale) -> Vec<PanelRow> {
     let selection = Arc::new(session.selected.clone());
     let document = Arc::downgrade(&session.document);
@@ -145,7 +162,7 @@ fn project_rows(session: &Session, locale: EditorLocale) -> Vec<PanelRow> {
         ChannelTreeRow::Channel(track) => PanelRow {
             id: RowId::Track(track),
             selectable: true,
-            label: locale.editor_label(&channel_caption(&clip.channels[track].path)).into(),
+            label: channel_name(&clip.channels[track].path, locale),
             expanded: None,
             selected: session.channel == Some(track),
             keys: Some(Arc::new(TrackKeys {
@@ -158,6 +175,7 @@ fn project_rows(session: &Session, locale: EditorLocale) -> Vec<PanelRow> {
 pub(super) fn prepare(
     context: AnimationContext, preview: Res<AssetPreviewState>, media: Res<AssetPreviewWorkspace>,
     host: Res<AnimationHost>, state: Res<AnimationEditorState>, mut binding: ResMut<InputBinding>,
+    management: Option<Res<super::clip_management::ClipManagement>>,
     locale: Option<Res<EditorLocale>>, mut panels: Query<(&Host, &mut PanelState)>,
 ) {
     let Some((_, mut panel)) = panels.iter_mut().find(|(host, _)| **host == Host::Glb) else { return; };
@@ -168,6 +186,7 @@ pub(super) fn prepare(
         && context.source_matches(&state, &preview, &media, host.asset_root()));
     let Some(session) = session else {
         panel.identity = None;
+        panel.active_channel = None;
         panel.rows.clear();
         panel.row_count = 0;
         panel.controls.clear();
@@ -186,9 +205,13 @@ pub(super) fn prepare(
     let rows_at = (state.revision, session.page, session.page_size, locale);
     if binding.rows_at != Some(rows_at) {
         panel.rows = project_rows(session, locale);
+        // 插键写入所选通道，不根据树上当前可见的首行或姿势工具推断目标。
+        panel.active_channel = session.channel.and_then(|i| session.document.clips[session.clip].channels.get(i))
+            .map(|track| active_channel_labels(&session.document.nodes[track.node].name, &track.path, locale));
         binding.rows_at = Some(rows_at);
     }
     let allowed = context.window_accepts_input() && state.drag.is_none() && !state.pose_mouse_owned && !host.scene_dragging
+        && !management.is_some_and(|management| management.open())
         && !host.geometry_owns_viewport
         && context.numeric.as_ref().is_none_or(|input| input.entity.is_none())
         && context.numeric_text.as_ref().is_none_or(|input| input.entity.is_none())
@@ -202,7 +225,7 @@ pub(super) fn prepare(
     panel.speed = state.speed;
     panel.position = session.position;
     panel.duration = session.metadata.durations[session.clip];
-    panel.playback_mode = if state.looping { "循环 开" } else { "循环 关" };
+    panel.looping = state.looping;
     panel.editable = allowed && writing && state.editable() && !state.busy();
     panel.can_seek = allowed && session.pose.is_none() && !state.busy();
     panel.can_start = allowed && !state.busy();
@@ -400,6 +423,26 @@ mod tests {
         let world = app.world_mut();
         let mut query = world.query_filtered::<&mut RelativeCursorPosition, With<animation_timeline::Channels>>();
         query.single_mut(world).unwrap().cursor_over = true;
+    }
+
+    #[test]
+    fn insert_label_follows_the_selected_channel_and_locale() {
+        let (mut app, lane) = fixture(Some(0));
+        let panel = app.world().get::<ChildOf>(lane).unwrap().parent();
+        for (track, locale, target, insert) in [
+            (0, EditorLocale::Chinese, "骨架 / 位置", "插入位置键"),
+            (1, EditorLocale::Chinese, "骨骼 / 缩放", "插入缩放键"),
+            (1, EditorLocale::English, "骨骼 / Scale", "Insert Scale Key"),
+        ] {
+            app.insert_resource(locale);
+            choose_row(&mut app.world_mut().resource_mut::<AnimationEditorState>(), RowId::Track(track), false);
+            app.update();
+            let active = app.world().get::<PanelState>(panel).unwrap().active_channel.as_ref().unwrap();
+            assert_eq!((active.0.as_str(), active.1.as_str()), (target, insert));
+        }
+        // 基础加载夹具的 weights 通道故意缺少网格，解析会跳过该通道。单独验证有效权重轨道的文案。
+        assert_eq!(active_channel_labels("表情", "weights", EditorLocale::Chinese),
+            ("表情 / 形态键".into(), "插入权重键".into()));
     }
 
     #[test]

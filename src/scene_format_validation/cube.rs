@@ -37,6 +37,7 @@ enum Phase {
     ReopenWire,
     TreeFocus,
     SelectObjectInfo,
+    CheckObjectProperties,
     OpenObjectInfo,
     InspectObjectInfo,
 }
@@ -273,12 +274,16 @@ impl Probe {
                     return Ok(false);
                 };
                 if click_entity(world, &mut self.tree_click, window, Some(view.row), MouseButton::Left) {
-                    self.phase = Phase::OpenObjectInfo;
+                    self.phase = Phase::CheckObjectProperties;
                 }
             }
+            Phase::CheckObjectProperties => {
+                let Some((_, fields)) = author::object_transform_fields(world, true)? else { return Ok(false); };
+                if fields != ["来源信息"] { return Err(format!("来源信息应默认折叠，实际显示 {fields:?}")); }
+                self.phase = Phase::OpenObjectInfo;
+            }
             Phase::OpenObjectInfo => {
-                let Some((toggle, fields)) = author::object_transform_fields(world)? else { return Ok(false); };
-                if fields != ["对象信息"] { return Err(format!("对象信息应默认折叠，实际显示 {fields:?}")); }
+                let Some((toggle, _)) = author::object_transform_fields(world, false)? else { return Ok(false); };
                 let Ok(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world) else {
                     return Ok(false);
                 };
@@ -288,7 +293,7 @@ impl Probe {
                 }
             }
             Phase::InspectObjectInfo => {
-                let Some((_, fields)) = author::object_transform_fields(world)? else { return Ok(false); };
+                let Some((_, fields)) = author::object_transform_fields(world, false)? else { return Ok(false); };
                 proof["object_info_fields_after_click"] = json!(fields);
                 if fields.iter().any(|text| text == "对象") && fields.iter().any(|text| text == "复制路径") {
                     if self.capture(world, &record, directory, "cube-object-info-expanded", proof)? {

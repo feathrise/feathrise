@@ -109,20 +109,28 @@ pub fn placement_flags(record: &ScenePlacementRecord) -> [bool; 3] {
     [placement_participation::participates(&record.editor), !record.editor.hidden, record.editor.locked]
 }
 
-pub fn object_transform_fields(world: &mut World) -> Result<Option<(Entity, Vec<String>)>, String> {
+pub fn object_transform_fields(world: &mut World, check_top: bool) -> Result<Option<(Entity, Vec<String>)>, String> {
     require_owned(world)?;
     let Some(toggle) = validation_object_info_toggle(world) else { return Ok(None); };
     let fields = validation_item_fields(world);
-    let name_visible = world.query::<(Entity, &InspectorSection)>().iter(world)
-        .any(|(entity, section)| *section == InspectorSection::ObjectName && ui_visible(world, entity));
-    // 检查变换的实际输入框。属性较长时，整组的中心可以落在可滚动区域之外。
-    let transform_visible = world.query::<(Entity, &PlacementTransformField)>().iter(world)
-        .any(|(entity, field)| *field == PlacementTransformField::TranslationX && ui_visible(world, entity));
-    if !name_visible || !transform_visible {
+    if check_top {
+        // 先核对首屏名称和位置，随后滚到来源分组。窄窗不要求首尾控件同时处于可点范围内。
+        let name_visible = world.query::<(Entity, &InspectorSection)>().iter(world)
+            .any(|(entity, section)| *section == InspectorSection::ObjectName && ui_visible(world, entity));
+        let Some(transform) = world.query::<(Entity, &PlacementTransformField, &UiGlobalTransform)>().iter(world)
+            .find_map(|(entity, field, position)| (*field == PlacementTransformField::TranslationX && ui_visible(world, entity))
+                .then_some(position.translation.y)) else { return Ok(None); };
+        if !name_visible || !world.query::<(Entity, &Text)>().iter(world)
+            .any(|(entity, text)| text.as_str() == "仅此摆放" && ui_visible(world, entity)) { return Ok(None); }
+        if world.get::<UiGlobalTransform>(toggle).is_none_or(|position| position.translation.y <= transform) {
+            return Err("来源信息应排在变换输入框之后".into());
+        }
+    } else if !ui_visible(world, toggle) {
+        super::super::validation_fixture::reveal_property_control(world, toggle)?;
         return Ok(None);
     }
     if fields.iter().any(|text| matches!(text.as_str(), "位置" | "旋转 XYZW" | "缩放") || text.starts_with("局部变换")) {
-        return Err("下方已有可用变换编辑区，属性摘要仍显示重复局部变换".into());
+        return Err("已有可用变换编辑区，来源信息仍显示重复局部变换".into());
     }
     Ok(Some((toggle, fields)))
 }

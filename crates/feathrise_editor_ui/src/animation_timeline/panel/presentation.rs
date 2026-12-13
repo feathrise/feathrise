@@ -106,7 +106,10 @@ pub(super) fn controls(
         let (enabled, selected) = if let Some(Button(action)) = button {
             let permission = state.controls.iter().find(|(id, _)| id == action);
             show(&mut node, state.identity.is_some() && permission.is_some());
-            (permission.is_some_and(|&(_, allowed)| allowed), *action == Action::Play && state.playing)
+            let selected = *action == Action::Play && state.playing
+                || *host == Host::Glb && (*action == Action::InsertKey
+                    || *action == Action::PlaybackMode && state.looping);
+            (permission.is_some_and(|&(_, allowed)| allowed), selected)
         } else if let Some(mut button) = row {
             let data = state.rows.get(button.slot);
             binding.row = data.map(|row| row.id);
@@ -197,7 +200,20 @@ pub(super) fn labels(
         let value: Cow<'_, str> = match *label {
             Caption::Action(Action::PreviousKey) if seconds => locale.editor_label("上一项").into(),
             Caption::Action(Action::NextKey) if seconds => locale.editor_label("下一项").into(),
+            Caption::Action(Action::InsertKey) => match &state.active_channel {
+                Some((_, insert)) => insert.as_str().into(),
+                None => action_label(Action::InsertKey, state, locale),
+            },
+            Caption::Action(Action::DeleteKeys) if *host == Host::Glb => locale.text("animation.channel.delete").into(),
             Caption::Action(action) => action_label(action, state, locale),
+            Caption::ActiveChannel => match &state.active_channel {
+                Some((name, _)) => name.as_str().into(),
+                None => locale.text("animation.status.no-channel").into(),
+            },
+            Caption::Current(slot) => if state.rows.get(slot).is_some_and(|row|
+                row.selected && matches!(row.id, super::RowId::Track(_))) {
+                locale.text("animation.channel.current").into()
+            } else { "".into() },
             Caption::Time if seconds => format!("{:.2} / {:.2} {}", state.position, state.duration,
                 locale.editor_label("秒")).into(),
             Caption::Time => format!("{:.0} / {:.0} {}", state.position * state.fps as f32,

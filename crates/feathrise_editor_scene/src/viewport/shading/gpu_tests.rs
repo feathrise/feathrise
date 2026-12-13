@@ -2,6 +2,7 @@
 use feathrise_editor_ui::UiInteraction;
 use super::*;
 use crate::{
+    standalone::validation_fixture::window_event,
     components::{SceneEditorCamera, SceneEditorOrientationAxisEndpoint, SceneEditorViewport},
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState},
 };
@@ -13,7 +14,7 @@ use bevy::{
         gpu_readback::{Readback, ReadbackComplete},
         render_resource::{TextureFormat, TextureUsages},
     },
-    window::{CursorMoved, ExitCondition, PrimaryWindow, WindowEvent},
+    window::{CursorMoved, ExitCondition, PrimaryWindow},
     winit::WinitPlugin,
 };
 use components::*;
@@ -33,18 +34,23 @@ fn pointer_target_window(pointer: Res<Pointer>, mut cameras: Query<&mut bevy::ca
 fn pointer_target_image(pointer: Res<Pointer>, mut cameras: Query<&mut bevy::camera::RenderTarget>) {
     *cameras.get_mut(pointer.camera).unwrap() = pointer.target.clone().into();
 }
-fn window_event<E: Message + Clone + Into<WindowEvent>>(world: &mut World, event: E) {
-    let window_event: WindowEvent = event.clone().into();
-    world.write_message(window_event);
-    world.write_message(event);
+/// 模式和着色共用真实拾取调度，离屏测试也必须同步现代指针和相对光标。
+pub(in crate::viewport) fn install_pointer(app: &mut App, window: Entity, camera: Entity, target: Handle<Image>) {
+    app.insert_resource(Pointer { window, camera, target })
+        .add_systems(
+            PreUpdate,
+            (
+                pointer_target_window
+                    .before(bevy::ui::UiSystems::Focus)
+                    .before(PickingSystems::Backend),
+                pointer_target_image
+                    .after(bevy::ui::UiSystems::Focus)
+                    .after(PickingSystems::Backend),
+            ),
+        );
 }
-fn click(app: &mut App, entity: Entity, offset: Vec2) {
-    let center = app
-        .world()
-        .get::<UiGlobalTransform>(entity)
-        .unwrap()
-        .translation
-        + offset;
+
+pub(in crate::viewport) fn move_pointer(app: &mut App, center: Vec2) {
     let window = app.world().resource::<Pointer>().window;
     let position = {
         let mut window = app.world_mut().get_mut::<Window>(window).unwrap();
@@ -53,6 +59,12 @@ fn click(app: &mut App, entity: Entity, offset: Vec2) {
     };
     window_event(app.world_mut(), CursorMoved { window, position, delta: None });
     app.update();
+}
+
+pub(in crate::viewport) fn press(app: &mut App, entity: Entity, offset: Vec2) {
+    let center = app.world().get::<UiGlobalTransform>(entity).unwrap().translation + offset;
+    move_pointer(app, center);
+    let window = app.world().resource::<Pointer>().window;
     window_event(app.world_mut(), MouseButtonInput {
         button: MouseButton::Left,
         state: ButtonState::Pressed,
@@ -61,14 +73,25 @@ fn click(app: &mut App, entity: Entity, offset: Vec2) {
     app.update();
     assert_eq!(
         app.world().get::<UiInteraction>(entity),
-        Some(&UiInteraction::Pressed)
+        Some(&UiInteraction::Pressed),
+        "按钮 {entity:?} 未命中，位置 {center:?}，名称 {:?}",
+        app.world().get::<Name>(entity)
     );
+}
+
+pub(in crate::viewport) fn release(app: &mut App) {
+    let window = app.world().resource::<Pointer>().window;
     window_event(app.world_mut(), MouseButtonInput {
         button: MouseButton::Left,
         state: ButtonState::Released,
         window,
     });
     app.update();
+}
+
+fn click(app: &mut App, entity: Entity, offset: Vec2) {
+    press(app, entity, offset);
+    release(app);
     assert!(
         app.world()
             .resource::<SceneEditorState>()
@@ -76,18 +99,18 @@ fn click(app: &mut App, entity: Entity, offset: Vec2) {
         "正式释放点击必须阻断世界拾取"
     );
 }
-pub(super) fn frames(app: &mut App, count: usize) {
+pub(in crate::viewport) fn frames(app: &mut App, count: usize) {
     for _ in 0..count {
         app.update();
         std::thread::sleep(std::time::Duration::from_millis(16));
     }
 }
-pub(super) fn image_target(app: &mut App, width: u32, height: u32) -> Handle<Image> {
+pub(in crate::viewport) fn image_target(app: &mut App, width: u32, height: u32) -> Handle<Image> {
     let mut image = Image::new_target_texture(width, height, TextureFormat::Bgra8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     app.world_mut().resource_mut::<Assets<Image>>().add(image)
 }
-pub(super) fn read(app: &mut App, target: Handle<Image>) -> Vec<u8> {
+pub(in crate::viewport) fn read(app: &mut App, target: Handle<Image>) -> Vec<u8> {
     let (sender, receiver) = std::sync::mpsc::channel();
     app.world_mut().spawn(Readback::texture(target)).observe(
         move |event: On<ReadbackComplete>, mut commands: Commands| {
@@ -108,7 +131,7 @@ pub(super) fn read(app: &mut App, target: Handle<Image>) -> Vec<u8> {
         std::thread::sleep(std::time::Duration::from_millis(16));
     }
 }
-pub(super) fn save(bytes: Vec<u8>, size: (u32, u32), name: &str) {
+pub(in crate::viewport) fn save(bytes: Vec<u8>, size: (u32, u32), name: &str) {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/validation");
     std::fs::create_dir_all(&path).unwrap();
     image::RgbaImage::from_raw(size.0, size.1, bytes)
@@ -204,17 +227,6 @@ fn shading_modes_and_axis_use_real_release_clicks_and_keep_game_camera_material_
         |error, _, _| panic!("着色视口GPU验证失败：{error:?}"),
     ))
     .add_systems(
-        PreUpdate,
-        (
-            pointer_target_window
-                .before(bevy::ui::UiSystems::Focus)
-                .before(PickingSystems::Backend),
-            pointer_target_image
-                .after(bevy::ui::UiSystems::Focus)
-                .after(PickingSystems::Backend),
-        ),
-    )
-    .add_systems(
         Update,
         (
             (|mut editor: ResMut<SceneEditorState>| editor.suppress_world_pick_this_frame = false),
@@ -256,11 +268,7 @@ fn shading_modes_and_axis_use_real_release_clicks_and_keep_game_camera_material_
             PrimaryWindow,
         ))
         .id();
-    app.insert_resource(Pointer {
-        window,
-        camera: ui_camera,
-        target: ui_target.clone(),
-    });
+    install_pointer(&mut app, window, ui_camera, ui_target.clone());
     let yaw: f32 = 0.5;
     let pitch: f32 = 0.4;
     let center = Vec3::ZERO;

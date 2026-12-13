@@ -168,7 +168,7 @@ pub(in crate::ui) fn transform_apply_menu<T: Component + Clone + Unpin>(
     bsn! {
         Node { width: percent(100), flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }
         Children [
-            @button("应用", marker(None))--
+            @button("应用变换", marker(None))--
             ~{items}
             Node { display: Display::None, width: percent(100), flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }
             Children [

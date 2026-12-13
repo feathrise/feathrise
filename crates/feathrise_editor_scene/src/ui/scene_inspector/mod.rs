@@ -7,7 +7,7 @@ mod systems;
 mod types;
 
 pub use components::InspectorSection;
-pub(crate) use components::{InspectorTree, InspectorBody};
+pub(crate) use components::{InspectorTree, InspectorBody, SceneInspectorMetadata};
 
 pub(super) use scene::{
     scene_inspector_feedback, scene_inspector_overview, scene_inspector_properties,

@@ -70,6 +70,13 @@ fn shows_scene_item(sidebar: &SceneEditorSidebarState, browser: Option<&EditorGl
     sidebar.right == EditorRightSidebarTab::Scene && browser.is_some_and(EditorGltfBrowserState::selected_file_item)
 }
 
+/// 名称、变换已有正式编辑区时，原文件摘要作为来源信息下放。图元、关节等仍以摘要为主。
+fn editable_item(browser: &EditorGltfBrowserState) -> Option<(&str, Option<usize>)> {
+    if let Some(id) = browser.transform_placement_id() { return Some((id, None)); }
+    let node = browser.transform_source_node()?;
+    Some((&node.placement_id, node.node_index))
+}
+
 /// 中央视口和右栏可查看不同文件，紧凑布局只属于活动标签所打开的同一个文件。
 pub(in crate::ui::asset_preview) fn standalone_model_tab(media: &super::super::AssetPreviewWorkspace, selected: Option<&str>) -> Option<u64> {
     let tab = media.expanded.as_ref()?;
@@ -82,8 +89,9 @@ pub(super) struct InspectorDisclosure {
     tab: Option<u64>,
     more: bool,
     file_info: bool,
-    object: Option<(feathrise_scene_content::SceneId, String)>,
+    object: Option<(feathrise_scene_content::SceneId, String, Option<usize>)>,
     object_info: bool,
+    collision_lod: bool,
 }
 
 pub(super) fn sync_glb_inspector(
@@ -91,7 +99,8 @@ pub(super) fn sync_glb_inspector(
     editor: Res<SceneEditorState>,
     sidebar: Res<SceneEditorSidebarState>,
     media: Option<Res<super::super::AssetPreviewWorkspace>>,
-    selection: (Option<Res<super::super::DocumentState>>, Option<Res<GlbTreeSelection>>, Option<Res<EditorGltfBrowserState>>),
+    selection: (Option<Res<super::super::DocumentState>>, Option<Res<GlbTreeSelection>>,
+        Option<Res<EditorGltfBrowserState>>, Option<Res<SourceNodeInspector>>),
     input: (Option<Res<ButtonInput<MouseButton>>>, Option<Res<ButtonInput<KeyCode>>>),
     mut disclosure: Local<InspectorDisclosure>,
     clicks: Query<(&GlbInspectorToggle, &feathrise_editor_ui::EditorButtonClick), Changed<feathrise_editor_ui::EditorButtonClick>>,
@@ -114,19 +123,22 @@ pub(super) fn sync_glb_inspector(
         media.as_ref().and_then(|media| standalone_model_tab(media, selected))
     } else { None };
     let active = tab.is_some();
-    // 只折叠下方已有名称编辑行的场景对象。按稳定身份重置开合，改名和数值回显时保留展开。
-    let object = selection.2.as_deref().filter(|browser| editor.open && shows_scene_item(&sidebar, Some(browser)))
-        .and_then(|browser| editor.selected_scene_id.as_ref().zip(browser.transform_placement_id()));
+    // 来源信息按场景、摆放与节点重置开合，改名和数值回显时保留用户的选择。
+    let object = selection.2.as_deref().filter(|_| editor.open && sidebar.right == EditorRightSidebarTab::Scene)
+        .and_then(|browser| editor.selected_scene_id.as_ref().zip(editable_item(browser)));
+    let has_source = matches!(object, Some((_, (_, Some(_)))));
+    let has_summary = object.is_some() && shows_scene_item(&sidebar, selection.2.as_deref());
     let changed_tab = disclosure.tab != tab;
     if changed_tab {
         disclosure.tab = tab;
         disclosure.more = false;
         disclosure.file_info = false;
     }
-    let changed_object = disclosure.object.as_ref().map(|(scene, id)| (scene, id.as_str())) != object;
+    let changed_object = disclosure.object.as_ref().map(|(scene, id, node)| (scene, (id.as_str(), *node))) != object;
     if changed_object {
-        disclosure.object = object.map(|(scene, id)| (scene.clone(), id.to_owned()));
-        disclosure.object_info = false;
+        disclosure.object = object.map(|(scene, (id, node))| (scene.clone(), id.to_owned(), node));
+        disclosure.object_info = has_source; // 源节点默认展示父级和网格身份。
+        disclosure.collision_lod = false;
     }
     let mut toggled_more = false;
     for (toggle, click) in &clicks {
@@ -137,7 +149,8 @@ pub(super) fn sync_glb_inspector(
                 toggled_more = true;
             }
             GlbInspectorToggle::FileInfo if active && !changed_tab => disclosure.file_info = !disclosure.file_info,
-            GlbInspectorToggle::ObjectInfo if object.is_some() && !changed_object => disclosure.object_info = !disclosure.object_info,
+            GlbInspectorToggle::ObjectInfo if has_summary && !changed_object => disclosure.object_info = !disclosure.object_info,
+            GlbInspectorToggle::CollisionLod if has_source && !changed_object => disclosure.collision_lod = !disclosure.collision_lod,
             _ => {}
         }
     }
@@ -148,11 +161,14 @@ pub(super) fn sync_glb_inspector(
     let (mut menu, mut info) = (None, None);
     for (entity, mut node, toggle, group, help, field) in &mut nodes {
         let shown = match (toggle, group) {
-            (Some(GlbInspectorToggle::ObjectInfo), _) => object.is_some(),
+            (Some(GlbInspectorToggle::ObjectInfo), _) => has_summary,
+            (Some(GlbInspectorToggle::CollisionLod), _) => has_source,
             (Some(_), _) => active,
             (_, Some(GlbInspectorGroup::More)) => { menu = Some(entity); active && disclosure.more }
             (_, Some(GlbInspectorGroup::FileInfo)) => { info = Some(entity); active && disclosure.file_info }
-            (_, Some(GlbInspectorGroup::ObjectInfo)) => object.is_none() || disclosure.object_info,
+            (_, Some(GlbInspectorGroup::ObjectInfo)) => !has_summary || disclosure.object_info,
+            (_, Some(GlbInspectorGroup::CollisionLod)) => has_source && disclosure.collision_lod,
+            (_, Some(GlbInspectorGroup::Overrides)) => has_source && selection.3.as_deref().is_some_and(SourceNodeInspector::has_collision_lod_overrides),
             _ if help.is_some_and(|help| help.0 == EditorSidebarHelp::Assets) =>
                 !active && sidebar.right == EditorRightSidebarTab::Assets,
             _ => {
@@ -169,7 +185,11 @@ pub(super) fn sync_glb_inspector(
     if (active || object.is_some()) && let Some(server) = icons.0.as_deref() {
         let images = icons.1.get_or_insert_with(|| load_tree_branch_images(server));
         for (kind, mut arrow) in &mut arrows {
-            let open = if kind.0 == GlbInspectorToggle::ObjectInfo { disclosure.object_info } else { disclosure.file_info };
+            let open = match kind.0 {
+                GlbInspectorToggle::ObjectInfo => disclosure.object_info,
+                GlbInspectorToggle::CollisionLod => disclosure.collision_lod,
+                _ => disclosure.file_info,
+            };
             sync_tree_branch_icon(!open, true, images, &mut arrow);
         }
     }
@@ -197,10 +217,12 @@ pub(super) fn mount_item_summary(
     summary: Query<(Entity, &ChildOf), With<AssetItemSummary>>,
     home: Query<Entity, With<AssetSummaryHome>>,
     scene: Query<Entity, With<crate::ui::scene_inspector::InspectorBody>>,
+    footer: Query<Entity, With<crate::ui::scene_inspector::SceneInspectorMetadata>>,
 ) {
     let Ok((summary, parent)) = summary.single() else { return };
     let target = if shows_scene_item(&sidebar, browser.as_deref()) {
-        scene.single().ok()
+        if browser.as_deref().and_then(editable_item).is_some() { footer.single().ok() }
+        else { scene.single().ok() }
     } else { home.single().ok() };
     if let Some(target) = target && target != parent.parent() {
         commands.entity(target).insert_child(0, summary);

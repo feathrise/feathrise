@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 
 use feathrise_editor_glb_model::rigging::Landmarks;
+use feathrise_editor_ui::localization::EditorLocale;
 
 use super::{
     super::AssetPreviewNavigation,
@@ -210,7 +211,12 @@ pub(super) fn input(
 pub(super) fn present(
     context: Context,
     state: Res<RiggingState>,
-    mut views: ParamSet<(ViewportPointer, Query<(&RigLandmarkDot, &mut Node, &mut BackgroundColor)>)>,
+    locale: Option<Res<EditorLocale>>,
+    mut views: ParamSet<(
+        ViewportPointer,
+        Query<(&RigLandmarkDot, &mut Node, &mut BackgroundColor)>,
+        Query<(&mut Node, &mut Text), With<RigLandmarkCaption>>,
+    )>,
 ) {
     // 先读取公共视口，再写标记布局；两者都访问 Node，必须依次借用。
     let camera = views.p0().current_frame(ViewportHost::Asset).map(|frame| frame.camera);
@@ -223,6 +229,7 @@ pub(super) fn present(
         let draft = session.draft.as_ref()?;
         Some((draft, camera?))
     })();
+    let mut selected_position = None;
     for (dot, mut node, mut color) in &mut views.p1() {
         // 普通资产 Scene0 根保持单位变换，默认 glTF 装载与后台标记共用原场景 Y-up 坐标。
         let position = view
@@ -249,6 +256,7 @@ pub(super) fn present(
         }
         let selected = view.is_some_and(|(draft, _)| draft.selected == Some(dot.0));
         let shade = if selected {
+            selected_position = Some((dot.0, position));
             Color::WHITE
         } else if (3..10).contains(&dot.0) {
             Color::srgb(0.25, 0.82, 0.92)
@@ -259,6 +267,29 @@ pub(super) fn present(
         };
         if color.0 != shade {
             color.0 = shade;
+        }
+    }
+    // 整个画布只挂一个名称，复用白点的投影。靠右时翻到左侧，避免名称越过画布边缘。
+    for (mut node, mut text) in &mut views.p2() {
+        let (Some((index, position)), Some(camera)) = (selected_position, camera) else {
+            if node.display != Display::None { node.display = Display::None; }
+            continue;
+        };
+        let name = locale.as_deref().copied().unwrap_or_default().text(LANDMARKS[index].1);
+        if text.as_str() != name { **text = name.to_owned(); }
+        let (left, right, margin) = if position.x > 64.0 {
+            (Val::Auto, percent(100.0 - position.x), UiRect::right(px(13)))
+        } else {
+            (percent(position.x), Val::Auto, UiRect::left(px(13)))
+        };
+        let height = camera.size.y * camera.inverse_scale;
+        let top = px((position.y * height / 100.0 - 12.0).clamp(0.0, (height - 24.0).max(0.0)));
+        if node.display != Display::Flex || node.left != left || node.top != top || node.right != right {
+            node.display = Display::Flex;
+            node.left = left;
+            node.right = right;
+            node.top = top;
+            node.margin = margin;
         }
     }
 }

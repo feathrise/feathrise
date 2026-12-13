@@ -5,7 +5,7 @@ use super::{components::*, docking::{
     BindModelButton, BindModelHome, BindModelStatus, ClipCreateButton, ClipEditButton, InlinePropertyHost, PropertySection,
 }};
 use feathrise_editor_core::{FONT_PATH, SceneEditorPresetWorkspaceScroll};
-use feathrise_editor_ui::{animation_timeline as timeline, colors};
+use feathrise_editor_ui::{animation_timeline::{self as timeline, icons::{Icon, icon}, panel::{Host, IconHint}}, colors};
 use bevy::{
     prelude::*,
     text::FontSourceTemplate,
@@ -26,14 +26,15 @@ fn label(text: &str, kind: AnimationLabel) -> impl Scene {
     };
     let width = if clip_summary { percent(100) } else { Val::Auto };
     let max_width = if wraps { percent(100) } else { Val::Auto };
+    let size = if matches!(kind, AnimationLabel::Hint) { ui_metrics::FONT_HINT } else { ui_metrics::FONT_CONTROL };
     bsn! { ~{kind} Text(text) ~{FocusPolicy::Pass}
-        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
+        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(size) }
         TextColor(colors::TEXT_PRIMARY) ~{layout}
         Node { width, min_width: px(0), max_width, overflow: Overflow::clip_x() }
     }
 }
 
-fn button(text: &str, action: AnimationAction) -> impl Scene {
+pub(super) fn button(text: &str, action: AnimationAction) -> impl Scene {
     bsn! { InteractionButton ~{AnimationButton { action, binding: 0 }}
         Node { height: px(26), padding: UiRect::horizontal(px(6)), flex_shrink: 0.0,
             align_items: AlignItems::Center, justify_content: JustifyContent::Center,
@@ -41,6 +42,13 @@ fn button(text: &str, action: AnimationAction) -> impl Scene {
         BackgroundColor(colors::SLOT_BG) BorderColor::all(colors::COPPER_BORDER_WEAK)
         Children [@label(text, AnimationLabel::Button(action))]
     }
+}
+
+fn step_button(action: AnimationAction, kind: Icon, hint: &'static str) -> impl Scene {
+    bsn! { InteractionButton ~{AnimationButton { action, binding: 0 }} ~{IconHint(hint)}
+        ~{timeline::control_node(true)}
+        BackgroundColor(timeline::CONTROL_BG) BorderColor::all(timeline::GRID)
+        Children [@icon(kind, timeline::TEXT)] }
 }
 
 fn bind_button() -> impl Scene {
@@ -84,7 +92,7 @@ fn wrap_row() -> impl Scene {
 pub(super) fn mode_controls() -> impl Scene {
     bsn! { @wrap_row()
         Children [ClipCreateButton @button("新建动画", AnimationAction::CreateClip)--
-            ClipEditButton @button("编辑动画", AnimationAction::ToggleEditing)]
+            ClipEditButton @button("编辑动画", AnimationAction::ToggleEditing) Node { width: px(88) }]
     }
 }
 
@@ -94,51 +102,44 @@ fn property_home(section: PropertySection) -> impl Scene {
 
 pub(super) fn clip_columns(properties: bool) -> Vec<RepeatedGridTrack> {
     if properties { vec![RepeatedGridTrack::flex(1, 1.)] }
-    else { vec![RepeatedGridTrack::flex(2, 1.), RepeatedGridTrack::max_content(1)] }
+    else { vec![RepeatedGridTrack::flex(1, 1.), RepeatedGridTrack::px(1, 0.)] }
 }
 
 fn clip_header() -> impl Scene {
-    let scroll = bsn! {
-        SceneEditorPresetWorkspaceScroll ScrollPosition::default() RelativeCursorPosition::default()
-        Node { width: percent(100), min_width: px(0), min_height: px(26), max_height: px(112),
-            flex_direction: FlexDirection::Column, overflow: Overflow::scroll_y() }
-        Children [ Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, align_items: AlignItems::Center,
-            column_gap: px(3), row_gap: px(3), flex_wrap: FlexWrap::Wrap, padding: UiRect::right(px(22)) }
+    // 固定右端和最小标题区；管理菜单浮在轨道上，不参与工具栏测量。
+    let help = feathrise_editor_ui::localization::EditorLocale::Chinese.text("help.select-a-bone-and-pose-it-with");
+    bsn! {
+        Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
+            align_items: AlignItems::Center, column_gap: px(5), row_gap: px(3), flex_wrap: FlexWrap::Wrap }
         Children [
-            ~{InlinePropertyHost(PropertySection::Clips)} Node { width: percent(100), min_width: px(0) }
+            Node { min_width: px(143), flex_basis: px(0), flex_grow: 1.0, column_gap: px(3), align_items: AlignItems::Center }
             Children [
-                // 时间轴让片段信息与切换按钮共行，侧栏借出时恢复整栏标题。长名称可换行。
+            ~{InlinePropertyHost(PropertySection::Clips)}
+            Node { min_width: px(0), max_width: px(160), height: px(26), flex_grow: 1.0, flex_basis: px(0), overflow: Overflow::clip() }
+            Children [
+                // 同一标题借给外部动作的属性栏时仍用整栏换行，完整播放参数随标题归还。
                 ~{PropertySection::Clips}
-                Node { display: Display::Grid, width: percent(100), min_width: px(0), align_items: AlignItems::Center,
-                    grid_template_columns: clip_columns(false), row_gap: px(3), column_gap: px(6) }
-                Children [
-                    @label("动作", AnimationLabel::Clip)--
-                    @label("", AnimationLabel::ClipParameters)--
-                    AnimationDirectSourceControls @wrap_row()
-                    Children [@button("前动作", AnimationAction::PreviousClip)--
-                        @button("后动作", AnimationAction::NextClip)]
-                ]
+                Node { display: Display::Grid, width: percent(100), min_width: px(0),
+                    align_items: AlignItems::Center, grid_template_columns: clip_columns(false), row_gap: px(3) }
+                Children [@label("动作", AnimationLabel::Clip)-- @label("", AnimationLabel::ClipParameters)]
+            ]--
+            @super::clip_management::toggle()
             ]
         --
+            @timeline::panel::playbar(Host::Glb)
+        --
+            Node { min_width: px(143), flex_basis: px(0), flex_grow: 1.0, justify_content: JustifyContent::FlexEnd,
+                align_items: AlignItems::Center, column_gap: px(5) }
+            Children [
+            super::docking::ClipEditHost Node { width: px(88), height: px(26) }--
+            Node { width: px(18), height: px(18) }
+            Children [
+                @feathrise_editor_ui::context_help::help_button("动画编辑", help, FONT_PATH)
+            ]
+        --
+            AnimationTimelineClose @step_button(AnimationAction::CloseTimeline, Icon::Close, "关闭动画")
+            ]--
             @super::clip_management::scene()
-        --
-            ~{AnimationWriteControls::History} @wrap_row()
-            Children [@button("重载动作", AnimationAction::Reload)]
-        --
-            AnimationWriteControls
-            @feathrise_editor_ui::context_help::help_button("动画编辑", "选中骨骼后，按 G 移动、R 旋转或 S 缩放，拖动视口中的手柄调整姿势。拖中心圆向外等比放大，向内等比缩小。自动插帧在松开时记录，关闭后可继续摆姿势，再点击插入或还原。通道树中，点箭头展开或折叠，点骨骼名选骨，点轨道名选中该骨骼的对应属性。滚轮纵向滚动通道，Ctrl+滚轮缩放时间轴，中键或Shift滚轮平移，适配可恢复完整时长。空白拖动框选，Ctrl增减选区，拖菱形整组移动。悬停时间轴可用Delete、Ctrl+C/V/Z、空格，Esc取消拖动。保存、撤销和重做使用全局工具栏及其快捷键。旋转数值为XYZ角度，左键单击精确输入。密集关键帧显示为窄条，放大后可逐键选择。中央动画标签保持打开，在资产列表选择同骨架角色GLB后绑定，保存写入当前动画GLB。外置GLTF只读。", FONT_PATH)
-        ]]
-    };
-    bsn! {
-        Node { width: percent(100), min_width: px(0), align_items: AlignItems::Start, column_gap: px(4) }
-        Children [
-            @scroll Node { width: Val::Auto, flex_grow: 1.0, flex_basis: px(0) }
-        --
-            AnimationTimelineClose InteractionButton
-            ~{AnimationButton { action: AnimationAction::CloseTimeline, binding: 0 }}
-            ~{timeline::control_node(true)}
-            BackgroundColor(timeline::CONTROL_BG) BorderColor::all(timeline::GRID)
-            Children [@timeline::icons::icon(timeline::icons::Icon::Close, timeline::TEXT)]
         ]
     }
 }
@@ -152,13 +153,23 @@ fn rig_tools() -> impl Scene {
                 @property_home(PropertySection::Pose)
                 Children [
                     ~{PropertySection::Pose} @wrap_row()
-                    Children [@label("", AnimationLabel::Bone)-- @button("上骨骼", AnimationAction::PreviousBone)--
-                        @button("下骨骼", AnimationAction::NextBone)--
-                        AnimationWriteControls @button("还原姿势", AnimationAction::ResetPose)]
+                    Children [@icon(Icon::Bone, timeline::MUTED)--
+                        @label("", AnimationLabel::Bone) Node { max_width: px(145) }--
+                        @step_button(AnimationAction::PreviousBone, Icon::Up, "上骨骼")--
+                        @step_button(AnimationAction::NextBone, Icon::Down, "下骨骼")]
                 ]
             --
-                AnimationWriteControls @button("自动插帧", AnimationAction::ToggleAutoKey)--
-                AnimationWriteControls @button("插入姿势", AnimationAction::InsertPose)
+                AnimationWriteControls ~{feathrise_editor_ui::EditorChecked(false)} InteractionButton
+                ~{AnimationButton { action: AnimationAction::ToggleAutoKey, binding: 0 }}
+                ~{timeline::control_node(false)} Node { column_gap: px(4) }
+                BackgroundColor(timeline::CONTROL_BG) BorderColor::all(timeline::GRID)
+                Children [@feathrise_editor_ui::check_indicator()-- @label("", AnimationLabel::Button(AnimationAction::ToggleAutoKey))]--
+                AnimationWriteControls @button("插入姿势", AnimationAction::InsertPose)--
+                AnimationWriteControls @button("还原姿势", AnimationAction::ResetPose)--
+                AnimationDirectSourceControls @wrap_row() Node { margin: UiRect::left(Val::Auto) }
+                Children [@label("", AnimationLabel::ClipSummary)--
+                    @step_button(AnimationAction::PreviousClip, Icon::PreviousFrame, "前动作")--
+                    @step_button(AnimationAction::NextClip, Icon::NextFrame, "后动作")]
             ]
         --
             @property_home(PropertySection::Binding)
@@ -177,28 +188,25 @@ fn curve_footer() -> impl Scene {
         Node { width: percent(100), min_width: px(0), height: px(52), min_height: px(0),
             flex_shrink: 1.0, overflow: Overflow::scroll_y(), flex_direction: FlexDirection::Column }
         Children [
-            ~{AnimationWriteControls::MorphValues}
-            Node { width: percent(100), min_width: px(0), column_gap: px(3), row_gap: px(3),
-                flex_wrap: FlexWrap::Wrap, flex_shrink: 0.0, align_items: AlignItems::Center }
-            Children [@button("上一个", AnimationAction::PreviousMorphTarget)--
-                @label("", AnimationLabel::MorphTarget)--
-                @button("下一个", AnimationAction::NextMorphTarget)--
-                @numeric_slot(AnimationNumericField::MorphWeight)]
-        --
-            @wrap_row()
+            AnimationWriteControls @wrap_row() Node { width: percent(100), flex_shrink: 0.0 }
             Children [
+                @label("", AnimationLabel::Interpolation)--
+                @button("LINEAR", AnimationAction::CycleInterpolation)--
+                @super::curve_editor::tools()--
+                @label("", AnimationLabel::Channel)--
+                @numeric_slot(AnimationNumericField::Frame)--
+                @numeric_slot(AnimationNumericField::Value(0))--
+                @numeric_slot(AnimationNumericField::Value(1))--
+                @numeric_slot(AnimationNumericField::Value(2))--
+                ~{AnimationWriteControls::MorphValues} @wrap_row()
+                Children [@button("上一个", AnimationAction::PreviousMorphTarget)--
+                    @label("", AnimationLabel::MorphTarget)--
+                    @button("下一个", AnimationAction::NextMorphTarget)--
+                    @numeric_slot(AnimationNumericField::MorphWeight)]--
                 ~{AnimationWriteControls::MorphTrack} MorphTrackTarget::default() @button("添加形态键轨道", AnimationAction::CreateMorphTrack)--
-                AnimationWriteControls @button("LINEAR", AnimationAction::CycleInterpolation)]
-        --
-            AnimationWriteControls @super::curve_editor::panel()
-        --
-            AnimationWriteControls @label("", AnimationLabel::Hint)
-        --
-            AnimationWriteControls
-            Node { width: percent(100), min_width: px(0), column_gap: px(3), row_gap: px(3), flex_wrap: FlexWrap::Wrap, flex_shrink: 0.0 }
-            Children [@numeric_slot(AnimationNumericField::Frame)-- @numeric_slot(AnimationNumericField::Value(0))--
-                @numeric_slot(AnimationNumericField::Value(1))-- @numeric_slot(AnimationNumericField::Value(2))]
-        --
+                @label("", AnimationLabel::Hint) Node { margin: UiRect::left(Val::Auto) } TextColor(timeline::MUTED)
+            ]--
+            AnimationWriteControls @super::curve_editor::panel()--
             ~{AnimationLabel::Status} Text("") ~{FocusPolicy::Pass}
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
             TextColor(colors::TEXT_MUTED) TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
@@ -209,8 +217,7 @@ fn curve_footer() -> impl Scene {
 
 /// 独立标签与侧栏移动同一面板实例，动作特有的片段、姿势和曲线控件随工作区挂载。
 pub fn panel() -> impl Scene {
-    use timeline::panel::{self, Host};
-    bsn! { AnimationPanel @panel::panel(Host::Glb, clip_header(), rig_tools(), curve_footer()) }
+    bsn! { AnimationPanel @timeline::panel::panel(Host::Glb, clip_header(), rig_tools(), curve_footer()) }
 }
 
 /// 数值框只在固定槽位首次出现时挂载；切动作、翻页和撤销保留控件实体。

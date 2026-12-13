@@ -1,33 +1,27 @@
 //! 场景同排工具条的吸附偏好；复用输入所有权、主题和现有设置自动保存链。
 use feathrise_editor_ui::UiInteraction;
-use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::EditorButtonClick;
 use super::components::{SnapAction, SnapButton, SnapLabel};
 use crate::{
     resources::SceneEditorNumericScrubMouseGuard,
-    ui::{scene::FONT_PATH, theme as colors},
+    ui::{theme as colors, viewport_toolbar::{control_group, control_surface, control_text}},
     viewport::{components::ViewportHost, context::Views, navigation::NavigationGate},
 };
-use bevy::{prelude::*, text::FontSourceTemplate};
+use bevy::prelude::*;
 use feathrise_editor_core::EditorSnapMode;
 
 fn button(label: &str, action: SnapAction, host: ViewportHost) -> impl Scene {
     bsn! {
-        InteractionButton SnapButton(action)
-        ~{host}
-        Node { height: px(26), padding: UiRect::horizontal(px(8)), flex_shrink: 0.0, align_items: AlignItems::Center, justify_content: JustifyContent::Center, border: UiRect::bottom(px(2)) }
-        BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL) BorderColor::all(colors::COPPER_BORDER_WEAK)
+        @control_surface() SnapButton(action) ~{host}
         Children [
-            SnapLabel(action) ~{host} Text(label)
-            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(11) }
-            TextColor(colors::TEXT_PRIMARY) TextLayout::no_wrap()
+            SnapLabel(action) ~{host} @control_text(label, feathrise_editor_ui::metrics::FONT_HINT)
         ]
     }
 }
 
 pub(crate) fn toolbar(host: ViewportHost) -> impl Scene {
     bsn! {
-        Node { height: px(26), column_gap: px(2), align_items: AlignItems::Center, flex_shrink: 0.0 }
+        @control_group()
         Children [@button("网格", SnapAction::Grid, host)-- @button("吸附", SnapAction::Enabled, host)-- @button("网格点", SnapAction::Mode, host)-- @button("1米", SnapAction::Step, host)]
     }
 }
