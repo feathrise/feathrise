@@ -292,7 +292,7 @@ fn sync(
     for (entity, button, disabled, interaction, mut background) in &mut buttons {
         let enabled = match *button {
             Open => show_entry && context.can_edit(&editor, &session)
-                && (!opened || selected_clip.is_some_and(|id| Some(id) != state.clip_id.as_deref())),
+                && (!opened || !state.editing || selected_clip.is_some_and(|id| Some(id) != state.clip_id.as_deref())),
             CopyId => selected_clip.is_some() && context.can_edit(&editor, &session),
             ToggleAutoPlay => editing && created,
             #[cfg(feature = "validation")] _ => false,

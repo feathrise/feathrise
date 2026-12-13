@@ -241,7 +241,7 @@ mod tests {
         let mut browser = EditorGltfBrowserState::default();
         browser.select_indexed_test_placement(&record.id, 0, 0);
         let mut workbench = Workbench::default();
-        workbench.open(&scene, Some(&clip));
+        workbench.open(&scene, Some(&clip), true);
         workbench.target(Some(Target::new(&scene, &record)));
         workbench.seconds = 1.0;
         workbench.elapsed = 1.0;
@@ -381,6 +381,19 @@ mod tests {
         app.insert_resource(SceneTimelineHost { open: true, editable: true, identity: Some(id), ..default() });
         app.world_mut().spawn((Host::Animation, PanelState { identity: Some(id), ..default() }));
         app
+    }
+
+    #[test]
+    fn opening_the_same_clip_again_returns_to_preview_at_the_current_frame() {
+        let (mut app, _, scene, clip) = fixture();
+        let mut state = app.world_mut().resource_mut::<Workbench>();
+        state.draft = Default::default();
+        state.open(&scene, Some(&clip), false);
+        assert!(!state.editing && !state.can_pose(&scene, "move-test"));
+        assert_eq!(state.seconds, 1.);
+        state.open(&scene, Some(&clip), true);
+        assert!(state.editing);
+        assert_eq!(state.seconds, 1.);
     }
 
     #[test]

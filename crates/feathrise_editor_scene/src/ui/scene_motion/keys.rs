@@ -371,7 +371,7 @@ pub(super) fn finish(
             match session.add_trimmed_scene_motion_clip(change) {
                 Ok(id) => {
                     retirement.push(std::mem::take(&mut state.keys));
-                    state.open(&work.scene, Some(&id));
+                    state.open(&work.scene, Some(&id), true);
                     retirement.push(std::mem::take(&mut session.redo));
                     session.mark_changed(&mut editor);
                     editor.status = "已裁剪为新动作".into();

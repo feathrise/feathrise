@@ -8,6 +8,37 @@ use feathrise_editor_animation_model::{
 use bevy::{prelude::*, tasks::IoTaskPool};
 use std::path::{Path, PathBuf};
 
+/// 树行双击和「打开时间轴」共用只读入口。即使当前正在编辑同一个动作，也要重新点击编辑才能写入。
+pub(super) fn open_clip(
+    state: &mut AnimationEditorState,
+    path: &Path,
+    document: &std::sync::Arc<AnimationDocument>,
+    row: usize,
+) -> Result<(), &'static str> {
+    let session = state.sessions.get(path).ok_or("动画来源已改变，请重新选择")?;
+    if state.active.as_deref() != Some(path) || !std::sync::Arc::ptr_eq(&session.document, document)
+        || session.document.clips.get(row).is_none()
+    {
+        return Err("动画来源已改变，请重新选择");
+    }
+    if session.pose.is_some() || state.current().is_some_and(|current| current.pose.is_some()) {
+        return Err("请先插入或还原临时姿势");
+    }
+    if session.source_changed {
+        return Err("动作源已更新，请先处理当前草稿");
+    }
+    let name = session.document.clips[row].name.clone();
+    state.stop_rig_preview();
+    state.return_to_animation_preview();
+    let session = state.sessions.get_mut(path).expect("已核对当前动画会话");
+    session.select_clip(row);
+    session.timeline_open = true;
+    state.weight_rest = None;
+    state.playing = false;
+    if !state.select_current_clip() { state.changed(); }
+    state.status = format!("已打开「{name}」时间轴");
+    Ok(())
+}
 pub(super) fn select(state: &mut AnimationEditorState, request: PreviewRigAnimation, source: PathBuf) {
     state.weight_rest = None;
     let reuse = state.rig_preview.as_ref().is_some_and(|previous| {
@@ -160,7 +191,7 @@ pub(super) fn advance_directory_pick(
         || context.host.reserves_file(&pick.source) {
         return;
     }
-    if state.source_write_reserved(&pick.source) && !matches!(&pick.action, DirectoryAnimationAction::Preview(_)) {
+    if state.source_write_reserved(&pick.source) && !pick.action.is_preview() {
         state.status = "此 GLB 正在 Blender 中编辑".into();
         state.cancel_directory_pick();
         return;
@@ -220,6 +251,15 @@ pub(super) fn advance_directory_pick(
         action => action,
     };
     let (clip, node, edit) = match action {
+        DirectoryAnimationAction::OpenTimeline(source, name) => {
+            let Some(row) = source.position(session, &name) else {
+                state.status = "源 GLB 动画列表已变化，请在场景树重新选择".into();
+                return;
+            };
+            let document = session.document.clone();
+            if let Err(reason) = open_clip(state, &pick.source, &document, row) { state.status = reason.into(); }
+            return;
+        }
         DirectoryAnimationAction::Preview(index) => (session.clip_from_source(index), None, false),
         DirectoryAnimationAction::Edit { clip, node } => {
             let target = if let Some((source, name)) = clip {
@@ -281,6 +321,7 @@ pub(super) fn advance_directory_pick(
     }
     session.timeline_open = true;
     state.playing = !edit;
+    if !edit { state.exit_animation_edit(); }
     if !state.select_current_clip() {
         state.changed();
     } else if edit && state.enter_animation_edit() {

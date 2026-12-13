@@ -45,6 +45,7 @@ enum Step {
     ScenePicture,
     DoubleClick,
     WaitForFile,
+    EnterEdit,
     Capture,
     Finish,
     FailureImage,
@@ -386,6 +387,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             }
         }
         Step::WaitForFile => {
+            if !gltf_tree::validation_tree_settled(world, &run.path) { return Ok(false); }
             let animation = world.resource::<AnimationEditorState>();
             let clip = run.clip.as_ref().unwrap();
             if animation.source() == Some(run.path.as_path())
@@ -396,10 +398,23 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                         .get(s.clip)
                         .is_some_and(|c| c.source_index == clip.0.id)
                 })
-                && gltf_tree::validation_tree_settled(world, &run.path)
             {
+                if !animation.timeline_shown() || !animation.can_edit_selected() || animation.busy() { return Ok(false); }
+                if animation.editing_animation() || feathrise_editor_animation::animation_handles_submitted(world) {
+                    return Err("双击场景树中的源 GLB 动画应先进入预览".into());
+                }
+                run.step = Step::EnterEdit;
+            }
+        }
+        Step::EnterEdit => {
+            use crate::ui::asset_preview::animation::workflow_validation as bridge;
+            if run.pointer.is_none() && world.resource::<AnimationEditorState>().editing_animation() {
                 run.direct = true;
                 run.step = Step::ReadTree;
+            } else {
+                let point = bridge::original_button(world, bridge::AnimationCommand::ToggleEditing)
+                    .and_then(|button| world.get::<UiGlobalTransform>(button)).map(|t| t.translation.as_dvec2());
+                click(world, run, point);
             }
         }
         Step::Capture => {

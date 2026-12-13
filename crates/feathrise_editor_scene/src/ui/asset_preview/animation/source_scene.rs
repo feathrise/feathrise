@@ -71,9 +71,9 @@ pub(super) fn open(
         // 独立文件根和场景里的引用根都交给同一动画草稿事务。
         (Cow::Borrowed(file.path.as_str()), Some(DirectoryAnimationAction::Create { node: None }))
     } else {
-        let Some((target, menu_action)) = slots.map(|target| (target, SceneMenuAction::EditSourceGlb))
-            .or_else(|| clicked.map(|target| (target, SceneMenuAction::EditSourceGlbAnimation)))
-            .or_else(|| request.map(|request| (&request.target, request.action))) else { return; };
+        let Some((target, menu_action)) = slots.map(|target| (target, Some(SceneMenuAction::EditSourceGlb)))
+            .or_else(|| clicked.map(|target| (target, None)))
+            .or_else(|| request.map(|request| (&request.target, Some(request.action)))) else { return; };
         // 场景草稿和源文件的独立保存不得并发：先完成场景事务，再切换到模型工作台。
         if editor.save_requested || session.saving
             || saves.0.as_ref().is_some_and(|save| save.task.is_some())
@@ -94,7 +94,7 @@ pub(super) fn open(
             editor.status = "请先保存场景，再编辑源 GLB".into();
             return;
         }
-        if menu_action == SceneMenuAction::EditSourceGlb {
+        if menu_action == Some(SceneMenuAction::EditSourceGlb) {
             let Some(path) = target.source_animation_path(&session) else { return; };
             focus = source_mesh_node(&target.key);
             (Cow::Borrowed(path), None)
@@ -118,7 +118,7 @@ pub(super) fn open(
         editor.status = "源 GLB 正在执行文件操作".into();
         return;
     }
-    if action.as_ref().is_some_and(|action| !matches!(action, DirectoryAnimationAction::Preview(_)))
+    if action.as_ref().is_some_and(|action| !action.is_preview())
         && let Some(reason) = documents.file_writes.write_blocker(&source)
     {
         editor.status = reason.into();
@@ -170,7 +170,7 @@ fn source_mesh_node(key: &SceneObjectKey) -> Option<SourceAnimationNode> {
 }
 
 fn scene_animation_target<'a>(
-    target: &'a SceneObjectTarget, menu_action: SceneMenuAction, session: &'a EditorAuthoringSession,
+    target: &'a SceneObjectTarget, menu_action: Option<SceneMenuAction>, session: &'a EditorAuthoringSession,
 ) -> Option<(Cow<'a, str>, DirectoryAnimationAction)> {
     if let SceneObjectKey::MainFileAnimation(source) = target.key {
         let draft = session.draft.as_ref()?;
@@ -184,9 +184,12 @@ fn scene_animation_target<'a>(
         SceneObjectKey::Placement { .. } | SceneObjectKey::SourceGlbData { .. } => None,
         _ => return None,
     };
-    let action = if menu_action == SceneMenuAction::NewSourceGlbAnimation {
-        DirectoryAnimationAction::Create { node }
-    } else { DirectoryAnimationAction::Edit { clip, node } };
+    // 双击片段或点「打开时间轴」只预览，明确的编辑菜单和节点编辑按钮才请求写入。
+    let action = match (menu_action, clip) {
+        (Some(SceneMenuAction::NewSourceGlbAnimation), _) => DirectoryAnimationAction::Create { node },
+        (None, Some((source, name))) => DirectoryAnimationAction::OpenTimeline(source, name),
+        (_, clip) => DirectoryAnimationAction::Edit { clip, node },
+    };
     Some((Cow::Borrowed(path), action))
 }
 

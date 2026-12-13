@@ -111,9 +111,17 @@ impl SourceAnimationClip {
 
 pub enum DirectoryAnimationAction {
     Preview(usize),
+    /// 场景树中的引用片段必须复验来源编号和名称，不能直接把行号当作磁盘动画序号。
+    OpenTimeline(SourceAnimationClip, String),
     Edit { clip: Option<(SourceAnimationClip, String)>, node: Option<SourceAnimationNode> },
     Create { node: Option<SourceAnimationNode> },
     EnterCreated { clip_index: usize, node: Option<SourceAnimationNode> },
+}
+
+impl DirectoryAnimationAction {
+    pub fn is_preview(&self) -> bool {
+        matches!(self, Self::Preview(_) | Self::OpenTimeline(..))
+    }
 }
 
 impl AnimationEditorState {

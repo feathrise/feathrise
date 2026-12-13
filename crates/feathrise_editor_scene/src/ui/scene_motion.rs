@@ -349,16 +349,19 @@ impl Workbench {
         }
     }
 
-    fn open(&mut self, scene: &SceneId, clip_id: Option<&str>) {
-        if self.scene.as_ref() == Some(scene) && self.clip_id.as_deref() == clip_id { return; }
-        // 换片段时清除临时姿势和指针捕获，已插帧的内容仍保留在各自的草稿。
-        self.close();
-        self.scene = Some(scene.clone());
-        self.clip_id = clip_id.map(str::to_owned);
-        self.editing = true;
+    fn open(&mut self, scene: &SceneId, clip_id: Option<&str>, editing: bool) {
+        if self.scene.as_ref() != Some(scene) || self.clip_id.as_deref() != clip_id {
+            self.close();
+            self.scene = Some(scene.clone());
+            self.clip_id = clip_id.map(str::to_owned);
+        }
+        // 重新双击同一片段也回到预览。保留原播放头，编辑权限只能由明确的编辑操作开启。
+        self.playing = false;
+        self.editing = editing;
     }
 
     fn close(&mut self) {
+        self.editing = false;
         self.scene = None;
         self.clip_id = None;
         self.target(None);

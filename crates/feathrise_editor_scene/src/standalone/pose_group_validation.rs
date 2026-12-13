@@ -71,6 +71,7 @@ enum Phase {
     Receipt,
     SelectSavedClip,
     OpenSavedTimeline,
+    EditSavedTimeline,
     Reopen,
     ReadSavedFrame,
     ReviewHips,
@@ -507,7 +508,15 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
             } else if let Some(button) = button {
                 click_entity(world, probe, button)?
             } else { false };
-            if done { probe.phase = Phase::Reopen; }
+            if done { probe.phase = Phase::EditSavedTimeline; }
+        }
+        Phase::EditSavedTimeline => {
+            let editor = world.resource::<AnimationEditorState>();
+            if !editor.timeline_shown() || !editor.can_edit_selected() { return Ok(false); }
+            if probe.click.is_none() && editor.editing_animation() {
+                return Err("重新打开动作后应先预览，再点击编辑动画".into());
+            }
+            if click_action(world, probe, Action::ToggleEditing)? { probe.phase = Phase::Reopen; }
         }
         Phase::Reopen => {
             let editor = world.resource::<AnimationEditorState>();

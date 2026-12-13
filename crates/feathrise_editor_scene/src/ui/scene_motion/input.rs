@@ -70,7 +70,10 @@ impl SceneTimeline<'_, '_> {
         if self.busy() { return; }
         match *command {
             ToggleEditing if !self.workbench.draft.is_empty() => self.editor.status = "请先插入或还原临时姿势".into(),
-            ToggleEditing => self.workbench.editing = !self.workbench.editing,
+            ToggleEditing => {
+                self.workbench.playing = false;
+                self.workbench.editing = !self.workbench.editing;
+            }
             Frame(ClipFrameField::Frame, value) if value.is_finite() => {
                 let seconds = f64::from(value).round() / f64::from(self.workbench.clock.fps);
                 self.workbench.seek(seconds, self.timing.duration_seconds);
@@ -360,7 +363,7 @@ pub(super) fn input(
         Some(session.new_scene_motion_clip(DEFAULT_SCENE_ANIMATION_NAME).map(|id| {
             let draft = session.draft.as_mut().expect("已核对当前场景");
             draft.motion.select_clip(&id);
-            workbench.open(&draft.scene_id, Some(&id));
+            workbench.open(&draft.scene_id, Some(&id), false);
             "已新建场景动画"
         }))
     } else if let Some((id, name)) = rename {
@@ -414,13 +417,19 @@ pub(super) fn input(
         _ => None,
     };
     if click == Some(Open) || open_from_tree.is_some() || adjacent.is_some() {
+        // 树行和「打开时间轴」不能在退出写入时丢掉当前帧尚未插入的姿势。
+        if workbench.editing_keys() { return; }
+        if !workbench.draft.is_empty() {
+            editor.status = "请先插入或还原临时姿势".into();
+            return;
+        }
         let draft = session.draft.as_mut().expect("已核对当前场景");
         if draft.motion.available() {
             if let Some(index) = adjacent {
                 if !draft.motion.select_clip_at(index) { return; }
             } else if let Some(id) = open_from_tree.or_else(|| context.browser.selected_scene_animation(&draft.scene_id))
                 && !draft.motion.select_clip(id) { return; }
-            workbench.open(&draft.scene_id, draft.motion.active_clip_id());
+            workbench.open(&draft.scene_id, draft.motion.active_clip_id(), click == Some(Open));
         } else {
             editor.status = "当前场景没有可写入动画的主场景 GLB".into();
         }

@@ -2,6 +2,7 @@
 
 use super::super::{
     context::AnimationContext,
+    request::open_clip,
     data::{AnimationDocument, ContentKind, ContentSpan},
     resources::{AnimationEditorState, PendingAction, SelectionOutput, TaskResult, Work},
     types::Command,
@@ -185,37 +186,6 @@ fn copy_info(copied: &Copied, draft: bool) -> CopyInfo {
     CopyInfo { names, count, source, draft }
 }
 
-fn open_clip(
-    state: &mut AnimationEditorState,
-    path: &Path,
-    document: &Arc<AnimationDocument>,
-    row: usize,
-) -> Result<(), &'static str> {
-    let session = state.sessions.get(path).ok_or("动画来源已改变，请重新选择")?;
-    if state.active.as_deref() != Some(path) || !Arc::ptr_eq(&session.document, document)
-        || session.document.clips.get(row).is_none()
-    {
-        return Err("动画来源已改变，请重新选择");
-    }
-    if session.pose.is_some() || state.current().is_some_and(|current| current.pose.is_some()) {
-        return Err("请先插入或还原临时姿势");
-    }
-    if session.source_changed {
-        return Err("动作源已更新，请先处理当前草稿");
-    }
-    let name = session.document.clips[row].name.clone();
-    // 行号对应当前草稿中的片段位置，不是可能因删除而变化的磁盘动画序号。
-    state.stop_rig_preview();
-    state.sessions.get_mut(path).expect("已核对当前动画会话").select_clip(row);
-    state.weight_rest = None;
-    state.playing = false;
-    state.select_current_clip();
-    // 双击进入所选片段的时间轴，单击只切换属性；已有播放头和编辑片段由原会话持有。
-    state.sessions.get_mut(path).expect("已核对当前动画会话").timeline_open = true;
-    if !document.read_only { state.enter_animation_edit(); }
-    state.status = format!("已打开「{name}」时间轴");
-    Ok(())
-}
 
 fn queue_paste(
     state: &mut AnimationEditorState,
@@ -520,9 +490,11 @@ mod tests {
         open_clip(&mut state, &path, &document, 1).expect("播放第二个显示行");
         assert_eq!(state.active_clip(), 1);
         assert!(!state.playing);
-        assert!(state.editable());
-        assert!(state.can_edit_selected());
-        state.playing = false;
+        assert!(state.timeline_shown() && !state.editing_animation() && !state.editable());
+        assert!(state.can_edit_selected() && state.enter_animation_edit());
+        open_clip(&mut state, &path, &document, 1).unwrap();
+        assert!(!state.editing_animation(), "重新双击当前片段也必须回到预览");
+        assert!(state.enter_animation_edit());
         state.current_mut().unwrap().set_pose(0, Transform::from_xyz(1.0, 0.0, 0.0), PoseProperty::Translation);
         assert!(open_clip(&mut state, &path, &document, 0).unwrap_err().contains("临时姿势"));
         assert_eq!(state.active_clip(), 1);

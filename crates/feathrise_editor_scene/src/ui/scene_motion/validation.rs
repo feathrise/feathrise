@@ -61,7 +61,7 @@ const END_SCALE_X: f32 = 1.25;
 enum Step {
     Enter, Tree, MainGlbExpanded, NewAnimationMenu, OpenCreation, NewAnimation, SelectAnimationForRename, RenameMenu, RenameAnimation,
     EnterName, ConfirmName, FocusPropertyName, EnterPropertyName, CommitPropertyName, ReleasePropertyEnter,
-    VerifyRename, CloseRenamedClip, OpenRenamedClip, SecondLength, PlayEmpty, SelectPrimaryClip, SwitchPrimaryClip, VerifyPrimaryClip,
+    VerifyRename, CloseRenamedClip, OpenRenamedClip, PreviewSecondary, SecondLength, PlayEmpty, SelectPrimaryClip, SwitchPrimaryClip, VerifyPrimaryClip,
     FirstAnimationClick, SecondAnimationClick, SceneTimeline, CaptureOverview, AwaitOverviewCapture,
     PickOverviewPlacement, OverviewPlacementSelected, CollapseTimelineGroup, ExpandTimelineGroup, TimelineGroupExpanded,
     Select, FoldSelected, UnfoldSelected, SelectedRowVisible, Properties, Length, Loop, PingPong, AutoPlay, ManualKeys,
@@ -339,8 +339,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         OpenRenamedClip => {
             if !click_pending(run) && world.resource::<Workbench>().scene.is_some() { return Ok(false); }
             let open = triggers::named_button(world, "打开时间轴");
-            if click(world, run, open)? { run.step = SecondLength; }
+            if click(world, run, open)? { run.step = PreviewSecondary; }
         }
+        PreviewSecondary => if timeline_without_placement(world)? && enter_preview_edit(world, run)? {
+            run.step = SecondLength;
+        },
         SecondLength => {
             if timeline_without_placement(world)? && commit(world, SceneMotionField::EndFrame, SECOND_DURATION * super::FPS as f32) {
                 if let Some(proof) = &mut run.scene_glb_tree {
@@ -388,7 +391,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 proof["single_click_kept_open_clip"] = json!(true);
                 proof["switched_to_primary_from_inspector"] = json!(true);
             }
-            run.step = Select;
+            if enter_preview_edit(world, run)? { run.step = Select; }
         }
         FirstAnimationClick | SecondAnimationClick => {
             let first = matches!(run.step, FirstAnimationClick);
@@ -431,6 +434,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 return Ok(false);
             }
             if !timeline_without_placement(world)? { return Ok(false); }
+            if world.resource::<Workbench>().editing || button(world, Action::InsertKey).is_some() {
+                return Err("双击场景片段后应为只读预览".into());
+            }
             if !check_track_rows(world, run, true)? { return Ok(false); }
             let Some((row, expanded)) = timeline::reveal_row(world, PLATFORM, None)? else { return Ok(false); };
             if !expanded || !contains_text(world, row, PLATFORM_NAME) || key_counts(world) != (3, 3) || scale_key_count(world) != 2 {
@@ -439,6 +445,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             if button(world, Action::TogglePlay).is_some() && commit(world, SceneMotionField::Frame, PEAK_FRAME) {
                 if let Some(proof) = &mut run.scene_glb_tree {
                     proof["double_click_opened_without_placement"] = json!(true);
+                    proof["double_click_preview_only"] = json!(true);
                     proof["timeline_group_name"] = json!(PLATFORM_NAME);
                     proof["timeline_track_keys"] = json!([3, 3, 2]);
                 }
@@ -593,10 +600,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         }
         ManualKeys => {
             // 先关闭共用的自动插帧，随后才能逐个验证位置、旋转、缩放的手工插键过程。
-            use feathrise_editor_animation::{AnimationButton, AnimationAction};
-            let toggle = world.query_filtered::<(Entity, &AnimationButton), Without<InteractionDisabled>>()
-                .iter(world).find_map(|(id, b)| (b.action == AnimationAction::ToggleAutoKey).then_some(id));
-            if click(world, run, toggle)? { run.step = KeyOrigin; }
+            if click_animation(world, run, feathrise_editor_animation::AnimationAction::ToggleAutoKey)? {
+                run.step = KeyOrigin;
+            }
         }
         KeyOrigin => {
             if clip_settings(world) == (4.0, "ping_pong", true) && key_tracks(world) == (true, true)
@@ -1171,6 +1177,20 @@ pub fn probe(world: &World, placement_id: &str) -> Option<Value> {
 fn sidebar(world: &mut World, tab: EditorSidebarTab) -> Option<Entity> {
     world.query::<(Entity, &SceneEditorSidebarTabButton, &ComputedNode, &InheritedVisibility)>()
         .iter(world).find_map(|(entity, button, node, v)| (button.0 == tab && visible(node, v)).then_some(entity))
+}
+
+fn click_animation(world: &mut World, run: &mut Run, action: feathrise_editor_animation::AnimationAction) -> Result<bool, String> {
+    let entity = world.query_filtered::<(Entity, &feathrise_editor_animation::AnimationButton, &ComputedNode, &InheritedVisibility),
+        Without<InteractionDisabled>>().iter(world)
+        .find_map(|(id, b, node, v)| (b.action == action && visible(node, v)).then_some(id));
+    click(world, run, entity)
+}
+
+fn enter_preview_edit(world: &mut World, run: &mut Run) -> Result<bool, String> {
+    if !click_pending(run) && world.resource::<Workbench>().editing {
+        return Err("打开时间轴未经确认就进入了编辑态".into());
+    }
+    click_animation(world, run, feathrise_editor_animation::AnimationAction::ToggleEditing)
 }
 
 fn click_button(world: &mut World, run: &mut Run, action: SceneMotionButton) -> Result<bool, String> {

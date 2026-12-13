@@ -522,6 +522,9 @@ impl Check {
             }
             VerifyTimeline => {
                 let Some((ruler, _)) = animation_bridge::timeline_ruler(world) else { return Ok(None); };
+                if world.resource::<feathrise_editor_animation_model::resources::AnimationEditorState>().editing_animation() {
+                    return Err("从模型属性打开时间轴时应先预览".into());
+                }
                 if self.widgets != Some(widgets(world)?) { return Err("打开模型替换了原场景时间轴实体".into()); }
                 if !has_ancestor::<shared::Dock>(world, ruler) {
                     return Err("模型动画帧尺未使用共享时间轴宿主".into());
