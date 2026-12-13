@@ -1599,7 +1599,7 @@ impl AnimationEditorState {
         self.changed();
     }
 
-    /// 右栏按参考坐标编辑，曲线区按局部通道编辑。两者都提交完整的局部姿势，只给变化的属性建轨。
+    /// 属性栏把参考坐标换算为局部姿势后提交，只给实际变化的属性建轨。
     pub fn edit_pose(&mut self, node: usize, before: Transform, after: Transform) {
         if before == after || !self.editable() || self.busy() { return; }
         let Some(session) = self.current_mut() else { return; };
@@ -1728,21 +1728,9 @@ impl AnimationEditorState {
                 .key
                 .and_then(|i| channel.keys.get(i))
                 .map(|k| k.time);
-            view.key_values = channel.sample(session.position);
-            if let Some(pose) = session.pose.as_ref().and_then(|draft| draft.get(channel.node)) {
-                let pose = pose.transform;
-                view.key_values = match channel.path.as_str() {
-                    "rotation" => pose.rotation.to_array().to_vec(),
-                    "translation" => pose.translation.to_array().to_vec(),
-                    "scale" => pose.scale.to_array().to_vec(),
-                    _ => view.key_values,
-                };
-            }
-            if channel.path == "rotation" && view.key_values.len() == 4 {
-                let (x, y, z) = Quat::from_array(view.key_values.as_slice().try_into().unwrap())
-                    .normalize()
-                    .to_euler(EulerRot::XYZ);
-                view.key_values = vec![x.to_degrees(), y.to_degrees(), z.to_degrees()];
+            // 变换由属性栏读取已发布的姿势，时间轴只为形态键采样权重。
+            if channel.path == "weights" {
+                view.key_values = channel.sample(session.position);
             }
         }
         view

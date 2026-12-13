@@ -95,9 +95,6 @@ pub struct AnimationButton {
 pub(super) struct MorphTrackTarget(pub Option<(u64, usize)>);
 
 #[derive(Component, Clone, Copy, Default)]
-pub(super) struct AnimationChannelFooter;
-
-#[derive(Component, Clone, Copy, Default)]
 pub(super) enum AnimationLabel {
     #[default]
     Clip,
@@ -105,11 +102,9 @@ pub(super) enum AnimationLabel {
     ClipSummary,
     Status,
     Bone,
-    Axis(usize),
     Model,
     MorphTarget,
     Hint,
-    Channel,
     Interpolation,
     Button(AnimationAction),
 }
@@ -119,13 +114,23 @@ pub enum AnimationNumericField {
     #[default]
     Frame,
     Range(feathrise_editor_animation_model::assembly::ClipFrameField),
-    Value(usize),
+    Color(usize),
+    Roughness,
     MorphWeight,
 }
 
 impl AnimationNumericField {
+    /// 只有匹配的材质轨道才能显示并接收对应数值，切回变换轨时立即撤销绑定。
+    pub(super) fn material_axis(self, path: Option<&str>) -> Option<usize> {
+        match (self, path) {
+            (Self::Color(axis), Some("baseColorFactor")) if axis < 3 => Some(axis),
+            (Self::Roughness, Some("roughnessFactor")) => Some(0),
+            _ => None,
+        }
+    }
+
     /// 当前帧和结束帧属于片段，暂停播放后的最后一次时钟更新不能使输入失效。
-    /// 键时间与分量还依赖所选轨道、键和播放头，必须按更细的身份核对。
+    /// 键时间与材质输入还依赖所选轨道、键和播放头，必须按更细的身份核对。
     pub(super) fn scene_binding(self, scene: &feathrise_editor_animation_model::assembly::SceneTimelineHost) -> u64 {
         if matches!(self, Self::Range(_)) { scene.button_binding() } else { scene.view.binding }
     }

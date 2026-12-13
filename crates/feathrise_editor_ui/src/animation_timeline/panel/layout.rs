@@ -52,7 +52,7 @@ fn button(host: Host, action: Action) -> impl Scene {
         None => vec![Box::new(label(host, Caption::Action(action)))],
     };
     bsn! { ~{host} ~{Button(action)} @hint InteractionButton EditorNoButtonBackground
-        ~{timeline::control_node(kind.is_some())}
+        ~{timeline::control_node(host, kind.is_some())}
         BackgroundColor(timeline::CONTROL_BG) BorderColor::all(timeline::GRID)
         Children [{children}] }
 }
@@ -98,26 +98,33 @@ pub fn playbar(host: Host) -> impl Scene {
         ] }
 }
 
-fn operations(host: Host) -> impl Scene {
+/// 上下翻页和跳键各自成组。变换轨的关键帧时间与插值放在同一行，窄栏按组换行。
+pub fn operations(key_fields: impl Scene) -> impl Scene {
     use Action::*;
-    bsn! { ~{host} ClipSection ~{tool_row()} Node { margin: UiRect::top(px(1)) }
+    let host = Host::Animation;
+    bsn! { ~{host} ClipSection ~{tool_row()} Node { row_gap: px(3) }
         Children [
-            Node { min_width: px(94), max_width: px(164), column_gap: px(4), align_items: AlignItems::Center, overflow: Overflow::clip_x() }
-            Children [@icon(Icon::Axis, timeline::MUTED)-- @label(host, Caption::ActiveChannel)]--
             @button_group(host, &[PreviousPage, NextPage], false)--
             @button_group(host, &[PreviousKey, NextKey, InsertKey, DeleteKeys, Copy, Paste], false)--
+            @key_fields--
             @button_group(host, &[Fit, ZoomOut, ZoomIn], false) Node { margin: UiRect::left(Val::Auto) }
         ] }
 }
 
-fn ruler(host: Host) -> impl Scene {
+fn ruler(host: Host, height: f32) -> impl Scene {
+    // 左上角与名称列同宽，滚动后仍能看到当前插键目标。
+    let heading: Box<dyn Scene> = match host {
+        Host::Animation => Box::new(bsn! { @timeline::caption_cell()
+            Children [@icon(Icon::Axis, timeline::MUTED)-- @label(host, Caption::ActiveChannel)] }),
+        Host::Cinematic => Box::new(bsn! { @timeline::caption_cell() Children [@label(host, Caption::Heading)] }),
+    };
     let ticks = timeline::TICKS.into_iter().map(|index| {
         Box::new(bsn! { ~{host} ~{Tick(index)} ~{timeline::ruler_label_node(index)}
             Pickable::IGNORE ~{FocusPolicy::Pass}
             Children [@label(host, Caption::Tick(index)) BackgroundColor(timeline::RULER_BG)] }) as Box<dyn Scene>
     }).collect();
-    bsn! { @timeline::ruler_shell()
-        Children [@timeline::caption_cell() Children [@label(host, Caption::Heading)]--
+    bsn! { @timeline::ruler_shell(height)
+        Children [@heading--
             ~{host} ~{Lane(None)} @timeline::panel_lane(host, ticks)] }
 }
 
@@ -145,12 +152,14 @@ pub(super) fn row(host: Host, slot: usize) -> impl Scene {
 }
 
 fn grid(host: Host) -> impl Scene {
+    // 帧尺只排一行刻度，省下的高度全部留给通道。滚动、行池和命中沿用同一行高。
+    let ruler_height = if host == Host::Animation { 21.0 } else { ROW_HEIGHT };
     bsn! { ~{host} ClipSection ~{timeline::TimelineGrid}
-        Node { width: percent(100), min_width: px(0), min_height: px(3.0 * ROW_HEIGHT + 2.0),
+        Node { width: percent(100), min_width: px(0), min_height: px(ruler_height + 2.0 * ROW_HEIGHT + 2.0),
             flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column,
             border: px(1), overflow: Overflow::clip() }
         BorderColor::all(timeline::GRID)
-        Children [@ruler(host)--
+        Children [@ruler(host, ruler_height)--
             ~{host} @timeline::channels() Children [~{host} @timeline::channel_content()
                 Children [~{host} @timeline::channel_rows()]]] }
 }
@@ -162,11 +171,14 @@ pub fn panel(host: Host, header: impl Scene, tools: impl Scene, footer: impl Sce
         vec![Box::new(header), Box::new(tools)]
     };
     sections.push(Box::new(grid(host)));
-    if host != Host::Cinematic { sections.push(Box::new(operations(host))); }
     sections.push(Box::new(footer));
+    let (gap, padding) = match host {
+        Host::Animation => (px(2), UiRect::axes(px(6), px(3))),
+        Host::Cinematic => (px(5), UiRect::all(px(7))),
+    };
     bsn! { ~{host} PanelState::default() ~{timeline::TimelineViewRoot}
         Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0,
-            flex_direction: FlexDirection::Column, row_gap: px(5), padding: UiRect::all(px(7)),
+            flex_direction: FlexDirection::Column, row_gap: gap, padding,
             border: px(1), border_radius: BorderRadius::all(px(4)) }
         BackgroundColor(timeline::PANEL_BG) BorderColor::all(timeline::GRID)
         Children [{sections}] }

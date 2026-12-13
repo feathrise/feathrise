@@ -623,9 +623,10 @@ fn numeric_controls_follow_the_bound_target_and_never_write_a_background_clip() 
     let mut scene = SceneTimelineHost { open: true, editing: true, editable: true, identity: Some(3), ..default() };
     scene.view.editable = true;
     scene.view.binding = !7;
+    scene.path = Some("baseColorFactor");
     scene.view.key_values = vec![0.; 3];
     let field = app.world_mut().spawn(AnimationNumericInput {
-        field: AnimationNumericField::Value(0), binding: scene.view.binding,
+        field: AnimationNumericField::Color(0), binding: scene.view.binding,
     }).id();
     app.insert_resource(scene);
     let commit = |app: &mut App| {
@@ -636,7 +637,10 @@ fn numeric_controls_follow_the_bound_target_and_never_write_a_background_clip() 
         app.update();
         app.world_mut().resource_mut::<SceneTimelineHost>().command.take()
     };
-    assert!(matches!(commit(&mut app), Some(SceneClipCommand::SetValue(0, 2.))));
+    assert!(matches!(commit(&mut app), Some(SceneClipCommand::SetMaterial(0, 2.))));
+    app.world_mut().resource_mut::<SceneTimelineHost>().path = Some("translation");
+    assert!(commit(&mut app).is_none(), "材质控件不能写入变换轨");
+    app.world_mut().resource_mut::<SceneTimelineHost>().path = Some("baseColorFactor");
     app.world_mut().resource_mut::<SceneTimelineHost>().view.binding = !8;
     assert!(commit(&mut app).is_none(), "旧通道的提交不能改写新通道");
     use feathrise_editor_animation_model::assembly::ClipFrameField;
@@ -777,7 +781,40 @@ fn morph_numeric_input_edits_a_fifth_weight_and_preserves_other_values_and_tange
 }
 
 #[test]
-fn numeric_auto_key_edits_one_curve_and_retains_pending_manual_pose() {
+fn key_frame_moves_only_the_selected_key_and_preserves_cubic_tangents() {
+    let (mut app, alpha, _) = app_context();
+    app.add_systems(Update, (control::input, drive::drive).chain());
+    let mut session = Session::new(cubic_document());
+    session.key = Some(1);
+    session.position = 0.0;
+    let mut expected = session.document.clips[0].channels[0].keys.clone();
+    {
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        state.sessions.insert(alpha, session);
+        expected[1].time = 15.5 / state.fps as f32;
+        assert!(state.view().key_values.is_empty(), "变换轨不向底栏投影 XYZ");
+    }
+    commit_numeric_value(&mut app, AnimationNumericField::Frame, 15.5);
+    let state = app.world().resource::<AnimationEditorState>();
+    assert_eq!(state.current().unwrap().document.clips[0].channels[0].keys, expected);
+}
+
+// 与属性栏相同，基于已经显示的局部姿势提交变换，保留这一帧先前的草稿。
+fn edit_selected_pose(app: &mut App, edit: impl FnOnce(&mut Transform)) {
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    let session = state.current().unwrap();
+    let node = session.selected_node.unwrap();
+    let preview = super::preview::for_input_tests_at(session.document.clone(), session.clip, session.position, session.pose.clone());
+    let before = preview.published_pose.unwrap().local[node];
+    let mut after = before;
+    edit(&mut after);
+    state.edit_pose(node, before, after);
+    drop(state);
+    run_until_idle(app);
+}
+
+#[test]
+fn property_auto_key_edits_one_curve_and_retains_pending_manual_pose() {
     let (mut app, alpha, _) = app_context();
     app.add_systems(Update, (control::input, drive::drive).chain());
     let mut document = test_document();
@@ -794,7 +831,7 @@ fn numeric_auto_key_edits_one_curve_and_retains_pending_manual_pose() {
         state.sessions.insert(alpha, Session::new(document));
         state.seek(0.5);
     }
-    commit_numeric_value(&mut app, AnimationNumericField::Value(0), 9.0);
+    edit_selected_pose(&mut app, |pose| pose.translation.x = 9.0);
     let edited = {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
         let session = state.current().unwrap();
@@ -820,7 +857,7 @@ fn numeric_auto_key_edits_one_curve_and_retains_pending_manual_pose() {
         state.seek(1.0);
         control::action(&mut state, AnimationAction::ToggleAutoKey);
     }
-    commit_numeric_value(&mut app, AnimationNumericField::Value(0), 11.0);
+    edit_selected_pose(&mut app, |pose| pose.translation.x = 11.0);
     {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
         let session = state.current().unwrap();
@@ -829,7 +866,7 @@ fn numeric_auto_key_edits_one_curve_and_retains_pending_manual_pose() {
         assert_eq!(session.cursor, 1);
         control::action(&mut state, AnimationAction::ToggleAutoKey);
     }
-    commit_numeric_value(&mut app, AnimationNumericField::Value(1), 14.0);
+    edit_selected_pose(&mut app, |pose| pose.translation.y = 14.0);
     let state = app.world().resource::<AnimationEditorState>();
     let session = state.current().unwrap();
     let channels = &session.document.clips[0].channels;
@@ -855,9 +892,9 @@ fn manual_pose_keeps_two_bones_at_one_frame_and_inserts_one_history_entry() {
         control::action(&mut state, ToggleAutoKey);
         state.active_document().unwrap().clips[0].channels.clone()
     };
-    commit_numeric_value(&mut app, AnimationNumericField::Value(0), 9.0);
+    edit_selected_pose(&mut app, |pose| pose.translation.x = 9.0);
     control::action(&mut app.world_mut().resource_mut::<AnimationEditorState>(), NextBone);
-    commit_numeric_value(&mut app, AnimationNumericField::Value(2), 3.0);
+    edit_selected_pose(&mut app, |pose| pose.scale.z = 3.0);
     let apply = |app: &mut App, action| {
         control::action(&mut app.world_mut().resource_mut::<AnimationEditorState>(), action);
         run_until_idle(app);
@@ -901,7 +938,7 @@ fn manual_pose_keeps_two_bones_at_one_frame_and_inserts_one_history_entry() {
 }
 
 #[test]
-fn numeric_rotation_keeps_cubic_samples_in_the_original_hemisphere() {
+fn property_rotation_keeps_cubic_samples_in_the_original_hemisphere() {
     for auto_key in [true, false] {
         let (mut app, alpha, _) = app_context();
         app.add_systems(Update, (control::input, drive::drive).chain());
@@ -922,7 +959,7 @@ fn numeric_rotation_keeps_cubic_samples_in_the_original_hemisphere() {
             state.auto_key = auto_key;
             state.seek(0.5);
         }
-        commit_numeric_value(&mut app, AnimationNumericField::Value(2), 1.0);
+        edit_selected_pose(&mut app, |pose| pose.rotation = Quat::from_rotation_z(1.0_f32.to_radians()));
         if !auto_key {
             let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
             assert!(state.current().unwrap().pose.is_some());
@@ -1487,7 +1524,7 @@ fn readonly_documents_reject_real_numeric_commits_and_edit_buttons() {
     let field = app
         .world_mut()
         .spawn(AnimationNumericInput {
-            field: AnimationNumericField::Value(0),
+            field: AnimationNumericField::Frame,
             binding: revision,
         })
         .id();

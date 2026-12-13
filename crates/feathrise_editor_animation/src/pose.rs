@@ -51,31 +51,6 @@ fn configure(mut store: ResMut<bevy::gizmos::config::GizmoConfigStore>) {
     config.line.width = 5.0;
 }
 
-/// 只采所选节点的至多三条TRS，不为数值面板复制完整姿态。
-pub(super) fn local_at(s: &Session, node: usize) -> Transform {
-    let n = &s.document.nodes[node];
-    let mut value = Transform {
-        translation: Vec3::from_array(n.translation),
-        rotation: Quat::from_array(n.rotation).normalize(),
-        scale: Vec3::from_array(n.scale),
-    };
-    if let Some(indices) = s.metadata.channels_by_node[s.clip].get(&node) {
-        for &i in indices {
-            let channel = &s.document.clips[s.clip].channels[i];
-            let sample = channel.sample(s.position);
-            match (channel.path.as_str(), sample.as_slice()) {
-                ("translation", [x, y, z]) => value.translation = Vec3::new(*x, *y, *z),
-                ("scale", [x, y, z]) => value.scale = Vec3::new(*x, *y, *z),
-                ("rotation", [x, y, z, w]) => {
-                    value.rotation = Quat::from_xyzw(*x, *y, *z, *w).normalize()
-                }
-                _ => {}
-            }
-        }
-    }
-    value
-}
-
 fn camera(
     canvases: &Query<
         (&ComputedNode, &RelativeCursorPosition, &UiInteraction),

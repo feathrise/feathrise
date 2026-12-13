@@ -37,7 +37,7 @@ fn label(text: &str, kind: AnimationLabel) -> impl Scene {
 
 pub(super) fn button(text: &str, action: AnimationAction) -> impl Scene {
     bsn! { InteractionButton ~{AnimationButton { action, binding: 0 }}
-        Node { height: px(26), padding: UiRect::horizontal(px(6)), flex_shrink: 0.0,
+        Node { height: px(timeline::CONTROL_HEIGHT), padding: UiRect::horizontal(px(6)), flex_shrink: 0.0,
             align_items: AlignItems::Center, justify_content: JustifyContent::Center,
             border: px(1), border_radius: BorderRadius::all(px(2)) }
         BackgroundColor(colors::SLOT_BG) BorderColor::all(colors::COPPER_BORDER_WEAK)
@@ -47,7 +47,7 @@ pub(super) fn button(text: &str, action: AnimationAction) -> impl Scene {
 
 fn step_button(action: AnimationAction, kind: Icon, hint: &'static str) -> impl Scene {
     bsn! { InteractionButton ~{AnimationButton { action, binding: 0 }} ~{IconHint(hint)}
-        ~{timeline::control_node(true)}
+        ~{timeline::control_node(Host::Animation, true)}
         BackgroundColor(timeline::CONTROL_BG) BorderColor::all(timeline::GRID)
         Children [@icon(kind, timeline::TEXT)] }
 }
@@ -61,9 +61,8 @@ fn bind_status() -> impl Scene {
 }
 
 fn numeric_slot(field: AnimationNumericField) -> impl Scene {
-    let base = if matches!(field, AnimationNumericField::Range(_)) { px(82) } else { px(90) };
     bsn! { ~{AnimationNumericSlot(field)}
-        Node { min_width: base, height: px(26), flex_grow: 1.0, flex_basis: base }
+        Node { min_width: px(90), height: px(timeline::CONTROL_HEIGHT), flex_grow: 1.0, flex_basis: px(90) }
     }
 }
 
@@ -101,7 +100,7 @@ fn clip_header() -> impl Scene {
             Node { min_width: px(143), flex_basis: px(0), flex_grow: 1.0, column_gap: px(3), align_items: AlignItems::Center }
             Children [
             ~{InlinePropertyHost(PropertySection::Clips)}
-            Node { min_width: px(0), max_width: px(160), height: px(26), flex_grow: 1.0, flex_basis: px(0), overflow: Overflow::clip() }
+            Node { min_width: px(0), max_width: px(160), height: px(timeline::CONTROL_HEIGHT), flex_grow: 1.0, flex_basis: px(0), overflow: Overflow::clip() }
             Children [
                 // 同一标题借给外部动作的属性栏时仍用整栏换行，完整播放参数随标题归还。
                 ~{PropertySection::Clips}
@@ -117,7 +116,7 @@ fn clip_header() -> impl Scene {
             Node { min_width: px(143), flex_basis: px(0), flex_grow: 1.0, justify_content: JustifyContent::FlexEnd,
                 align_items: AlignItems::Center, column_gap: px(5) }
             Children [
-            super::docking::ClipEditHost Node { width: px(88), height: px(26) }--
+            super::docking::ClipEditHost Node { width: px(88), height: px(timeline::CONTROL_HEIGHT) }--
             Node { width: px(18), height: px(18) }
             Children [
                 @feathrise_editor_ui::context_help::help_button("动画编辑", help, FONT_PATH)
@@ -138,7 +137,7 @@ fn clip_tools() -> impl Scene {
             @wrap_row() Node { width: percent(100), column_gap: px(4) }
             Children [
                 // 名称只用这一行的剩余宽度，切换到长骨骼名不能挤走右侧的还原按钮。
-                @property_home(PropertySection::Pose) Node { flex_basis: px(164), flex_grow: 1.0, max_width: px(230) }
+                @property_home(PropertySection::Pose) Node { flex_basis: px(148), flex_grow: 1.0, max_width: px(230) }
                 Children [
                     ~{PropertySection::Pose} @wrap_row() Node { width: percent(100), flex_wrap: FlexWrap::NoWrap }
                     Children [@icon(Icon::Bone, timeline::MUTED)--
@@ -148,7 +147,7 @@ fn clip_tools() -> impl Scene {
                 ]--
                 AnimationWriteControls ~{feathrise_editor_ui::EditorChecked(false)} InteractionButton
                 ~{AnimationButton { action: AnimationAction::ToggleAutoKey, binding: 0 }}
-                ~{timeline::control_node(false)} Node { column_gap: px(4) }
+                ~{timeline::control_node(Host::Animation, false)} Node { column_gap: px(4) }
                 BackgroundColor(timeline::CONTROL_BG) BorderColor::all(timeline::GRID)
                 Children [@feathrise_editor_ui::check_indicator()-- @label("", AnimationLabel::Button(AnimationAction::ToggleAutoKey))]--
                 AnimationWriteControls @button("插入姿势", AnimationAction::InsertPose)--
@@ -169,37 +168,49 @@ fn clip_tools() -> impl Scene {
     }
 }
 
+fn key_fields() -> impl Scene {
+    // 中间组接收翻页、剪贴板与缩放按钮之间的余量，帧号参与首轮测宽，避免单独掉到下一行。
+    bsn! { AnimationWriteControls @wrap_row() Node { flex_grow: 1.0, flex_shrink: 0.0 }
+        Children [
+            @label("", AnimationLabel::Interpolation)--
+            @button("LINEAR", AnimationAction::CycleInterpolation)--
+            @super::curve_editor::tools()--
+            // 变换在属性栏输入，这里只移动所选关键帧。
+            @numeric_slot(AnimationNumericField::Frame) Node { width: px(102), flex_basis: Val::Auto, flex_grow: 0.0 }
+        ]
+    }
+}
 
 fn curve_footer() -> impl Scene {
     bsn! {
-        AnimationChannelFooter SceneEditorPresetWorkspaceScroll ScrollPosition::default() feathrise_editor_ui::EditorScrollArea RelativeCursorPosition::default()
-        // 停靠区缩短时让曲线区先收缩，保证轨道和底部操作栏留在面板内。
-        Node { width: percent(100), min_width: px(0), height: px(52), min_height: px(0),
-            flex_shrink: 1.0, overflow: Overflow::scroll_y(), flex_direction: FlexDirection::Column }
+        SceneEditorPresetWorkspaceScroll ScrollPosition::default() feathrise_editor_ui::EditorScrollArea RelativeCursorPosition::default()
+        // 按实际内容占高。材质、形态键或曲线展开后才增加行，停靠区不足时仍能滚到曲线手柄。
+        Node { width: percent(100), min_width: px(0), min_height: px(0), flex_shrink: 1.0,
+            overflow: Overflow::scroll_y(), flex_direction: FlexDirection::Column }
         Children [
+            @timeline::panel::operations(key_fields())--
             AnimationWriteControls @wrap_row() Node { width: percent(100), flex_shrink: 0.0 }
             Children [
-                @label("", AnimationLabel::Interpolation)--
-                @button("LINEAR", AnimationAction::CycleInterpolation)--
-                @super::curve_editor::tools()--
-                @label("", AnimationLabel::Channel)--
-                @numeric_slot(AnimationNumericField::Frame)--
-                @numeric_slot(AnimationNumericField::Value(0))--
-                @numeric_slot(AnimationNumericField::Value(1))--
-                @numeric_slot(AnimationNumericField::Value(2))--
+                @numeric_slot(AnimationNumericField::Color(0))--
+                @numeric_slot(AnimationNumericField::Color(1))--
+                @numeric_slot(AnimationNumericField::Color(2))--
+                @numeric_slot(AnimationNumericField::Roughness) Node { max_width: px(150) }--
                 ~{AnimationWriteControls::MorphValues} @wrap_row()
                 Children [@button("上一个", AnimationAction::PreviousMorphTarget)--
                     @label("", AnimationLabel::MorphTarget)--
                     @button("下一个", AnimationAction::NextMorphTarget)--
                     @numeric_slot(AnimationNumericField::MorphWeight)]--
-                ~{AnimationWriteControls::MorphTrack} MorphTrackTarget::default() @button("添加形态键轨道", AnimationAction::CreateMorphTrack)--
-                @label("", AnimationLabel::Hint) Node { margin: UiRect::left(Val::Auto) } TextColor(timeline::MUTED)
+                ~{AnimationWriteControls::MorphTrack} MorphTrackTarget::default() @button("添加形态键轨道", AnimationAction::CreateMorphTrack)
             ]--
             AnimationWriteControls @super::curve_editor::panel()--
-            ~{AnimationLabel::Status} Text("") ~{FocusPolicy::Pass}
-            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
-            TextColor(colors::TEXT_MUTED) TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
-            Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }
+            Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, column_gap: px(4) }
+            Children [
+                ~{AnimationLabel::Status} Text("") ~{FocusPolicy::Pass}
+                TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
+                TextColor(colors::TEXT_MUTED) TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
+                Node { min_width: px(0), flex_grow: 1.0, flex_basis: px(0) }--
+                AnimationWriteControls @label("", AnimationLabel::Hint) Node { max_width: percent(45) } TextColor(timeline::MUTED)
+            ]
         ]
     }
 }
@@ -220,14 +231,9 @@ pub(super) fn setup_numeric_inputs(
         let (label, step, minimum, maximum, decimals) = match field {
             AnimationNumericField::Range(ClipFrameField::Frame) => ("当前帧", 1.0, 0.0, f32::MAX / 2.0, 0),
             AnimationNumericField::Range(ClipFrameField::EndFrame) => ("结束帧", 1.0, 1.0, f32::MAX / 2.0, 0),
-            AnimationNumericField::Frame => ("帧", 1.0, 0.0, f32::MAX / 2.0, 3),
-            AnimationNumericField::Value(axis) => (
-                ["X", "Y", "Z", "W"][axis],
-                0.001,
-                -1_000_000.0,
-                1_000_000.0,
-                5,
-            ),
+            AnimationNumericField::Frame => ("关键帧", 1.0, 0.0, f32::MAX / 2.0, 3),
+            AnimationNumericField::Color(axis) => (["R", "G", "B"][axis], 0.001, 0.0, 1.0, 5),
+            AnimationNumericField::Roughness => ("粗糙度", 0.001, 0.0, 1.0, 5),
             AnimationNumericField::MorphWeight => ("权重", 0.001, f32::MIN, f32::MAX, 5),
         };
         let spec = NumericInputSpec::f32(decimals)
@@ -245,7 +251,7 @@ pub(super) fn setup_numeric_inputs(
         )
         .with_style(NumericScrubFieldStyle {
             width: 110.0,
-            height: 26.0,
+            height: timeline::CONTROL_HEIGHT,
             ..default()
         });
         let font: Handle<Font> = feathrise_editor_core::editor_font(&assets, FONT_PATH);
@@ -258,16 +264,6 @@ pub(super) fn setup_numeric_inputs(
             );
             if let AnimationNumericField::Range(range) = field {
                 parent.commands().entity(root).insert(range);
-            } else if let AnimationNumericField::Value(axis) = field {
-                // 颜色与变换共用三个输入，复用已有的标签实体，只改变分量名。
-                parent.commands().queue(move |world: &mut World| {
-                    use feathrise_editor_ui::localization::LocalizedText;
-                    if let Some(child) = world.get::<Children>(root)
-                        .and_then(|children| children.iter().find(|&child| world.get::<LocalizedText>(child).is_some()))
-                    {
-                        world.entity_mut(child).remove::<LocalizedText>().insert(AnimationLabel::Axis(axis));
-                    }
-                });
             }
             parent
                 .commands()

@@ -125,8 +125,8 @@ pub(super) fn measure(world: &mut World) -> Result<Option<Value>, String> {
     }
     let row_height = rect(world, row).ok_or("通道行尚未排版")?.height();
     let ruler_height = rect(world, ruler).ok_or("帧尺尚未排版")?.height();
-    if !near(row_height, 29.0) || !near(ruler_height, 29.0) {
-        return Err(format!("通道与帧尺实际逻辑行高应为 29 px：{row_height} / {ruler_height}"));
+    if !near(row_height, 29.0) || !near(ruler_height, 21.0) {
+        return Err(format!("通道应高 29、帧尺应高 21 逻辑像素，实际为 {row_height} / {ruler_height}"));
     }
     let lane = |row| child(world, row, |id| world.get::<ui::TimelineLane>(id).is_some());
     let (ruler_lane, row_lane) = (lane(ruler).ok_or("帧尺缺少轨道")?, lane(row).ok_or("通道缺少轨道")?);
@@ -143,8 +143,12 @@ pub(super) fn measure(world: &mut World) -> Result<Option<Value>, String> {
     }
     let caption = child(world, row, |id| world.get::<ui::ChannelCaption>(id).is_some())
         .and_then(|id| rect(world, id)).ok_or("通道名称列尚未排版")?;
+    // 记录真实裁剪区能装下的完整行数，轨道数量少时也能比较不同文档的空间分配。
+    let channels_height = rect(world, scroller).ok_or("缺少通道滚动区布局")?.height();
+    let capacity = feathrise_editor_core::animation_timeline::viewport_capacity(channels_height);
     let gaps = operation_gaps(world, panel)?;
     Ok(Some(json!({"row_height":row_height,"ruler_height":ruler_height,"caption_width":caption.width(),
+        "channels_height":channels_height,"channel_capacity":capacity,
         "panel_border":border,"ruler_ticks_x":ruler_ticks,"track_ticks_x":row_ticks,
         "playhead_x":ruler_cursor.center().x,"playhead_width":ruler_cursor.width(),"transport_icons":transport(world, playbar)?,
         "operation_gaps":gaps})))

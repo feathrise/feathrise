@@ -98,7 +98,7 @@ impl SceneTimeline<'_, '_> {
                 self.workbench.seek(self.workbench.seconds, duration);
             }
             SetKeyFrame(frame) if frame.is_finite() => self.set_key_frame(frame),
-            SetValue(axis, value) if value.is_finite() => self.set_value(axis, value),
+            SetMaterial(axis, value) if value.is_finite() => self.set_material(axis, value),
             Trim { start, end } if self.workbench.draft.is_empty() => {
                 let source = self.session.draft.as_ref().expect("已核对当前场景").motion.clone();
                 keys::start(self.workbench, self.session, keys::Operation::Trim { source, start, end });
@@ -122,20 +122,18 @@ impl SceneTimeline<'_, '_> {
         }
     }
 
-    /// 转到和属性栏、视口手柄完全相同的姿势草稿，沿用各属性的取值约束和自动插帧。
-    fn set_value(&mut self, axis: usize, value: f32) {
+    /// 材质颜色在时间轴使用 0 到 1 的通道值。变换只接收属性栏和视口的姿势修改。
+    fn set_material(&mut self, axis: usize, value: f32) {
         let Some((scene, record)) = self.context.record(self.editor, self.session) else { return; };
-        let Some(channel) = self.workbench.active_channel(record) else { return; };
-        let Some(mut vector) = self.workbench.pose_for(record, scene).and_then(|p| p.channel_value(channel)) else { return; };
-        if axis >= vector.len() || channel == Channel::MaterialRoughness && axis != 0 { return; }
-        vector[axis] = value;
         let id = &record.id;
-        let valid = match channel {
-            Channel::Position => self.workbench.set_position(scene, id, vector),
-            Channel::Rotation => self.workbench.set_rotation(scene, id, vector),
-            Channel::Scale => self.workbench.set_scale(scene, id, vector),
-            Channel::MaterialColor => self.workbench.set_material_color(scene, id, vector),
-            Channel::MaterialRoughness => self.workbench.set_material_roughness(scene, id, value),
+        let valid = match self.workbench.active_channel(record) {
+            Some(Channel::MaterialColor) if axis < 3 => {
+                let Some(mut color) = self.workbench.pose_for(record, scene).and_then(|p| p.color()) else { return; };
+                color[axis] = value;
+                self.workbench.set_material_color(scene, id, color)
+            }
+            Some(Channel::MaterialRoughness) if axis == 0 => self.workbench.set_material_roughness(scene, id, value),
+            _ => return,
         };
         if !valid { self.editor.status = "数值超出当前属性的有效范围".into(); }
     }
@@ -292,7 +290,7 @@ pub(super) fn input(
     workbench.wheel_owned = host.is_some() && panel.is_some_and(|p| p.wheel_owned);
     let command = host.and_then(|scene| {
         let command = scene.command.take()?;
-        if matches!(command, SceneClipCommand::SetValue(..) | SceneClipCommand::SetKeyFrame(_)
+        if matches!(command, SceneClipCommand::SetMaterial(..) | SceneClipCommand::SetKeyFrame(_)
             | SceneClipCommand::CycleInterpolation | SceneClipCommand::SetTangent { .. }) {
             // 失焦与点选另一行可能同帧发生。控件核对的是投影时的目标，这里再核对已生效的场景选区。
             let row = scene.view.selected_channel?;

@@ -22,7 +22,6 @@ enum Step {
     OpenSourceTree,
     SelectInitialClip,
     OpenInitialTimeline,
-    ExitInitialEdit,
     Open,
     PressDivider,
     DragDivider,
@@ -37,8 +36,6 @@ enum Step {
     Expanded,
     SelectTrack,
     TrackSelected,
-    OpenRoleTree,
-    PickRoleClip,
     EnterRoleEditing,
     FirstEditedFrame,
     CaptureEditSelection,
@@ -257,7 +254,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
             return Ok(false);
         }
         if !expanded_model_ready(world, TIMELINE_ANIMATION) { return Ok(false); }
-        // 模型默认不展开时间轴，先从真实左树打开片段，再退出编辑验证只读控件。
+        // 左树打开片段后先核对预览布局，只有点击共用面板的编辑按钮才开始编辑回合。
         match check.step {
             Step::OpenSourceTree => {
                 if crate::standalone::validation_fixture::open_scene_tree(world)? { check.step = Step::SelectInitialClip; }
@@ -269,14 +266,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
             }
             Step::OpenInitialTimeline => {
                 let button = bridge::composition_button(world, "open-clip");
-                if click_property_button(world, fixture, "TimelineOpenInitialClip", button)? { check.step = Step::ExitInitialEdit; }
-                return Ok(false);
-            }
-            Step::ExitInitialEdit => {
-                // 退出会先改变编辑资格，已开始的窗口点击仍须完整释放。
-                if (fixture.click.is_some() || world.resource::<AnimationEditorState>().editable())
-                    && click_animation_button(world, fixture, bridge::AnimationCommand::ToggleEditing)?
-                { check.step = Step::Open; }
+                if click_property_button(world, fixture, "TimelineOpenInitialClip", button)? { check.step = Step::Open; }
                 return Ok(false);
             }
             _ => {}
@@ -306,8 +296,9 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
         let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world)
             .map_err(|error| error.to_string())?;
         match check.step {
-            Step::OpenSourceTree | Step::SelectInitialClip | Step::OpenInitialTimeline | Step::ExitInitialEdit => unreachable!(),
+            Step::OpenSourceTree | Step::SelectInitialClip | Step::OpenInitialTimeline => unreachable!(),
             Step::Open => {
+                if editable { return Err("打开角色时间轴时应先进入只读预览".into()); }
                 let Some(ChannelTreeRow::Group { node, expanded: true }) = rows.first().copied() else {
                     return Ok(false);
                 };
@@ -323,7 +314,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 check.count = count;
                 // 定向修权沿用相同的角色、选片及点骨操作，分隔条和滚动仍由完整通道树专项单独验证。
                 if super::super::pose_weights_only() {
-                    check.step = Step::OpenRoleTree;
+                    check.step = Step::EnterRoleEditing;
                     return Ok(false);
                 }
                 let Some(dock) = feathrise_editor_animation::timeline_dock_probe(world) else { return Ok(false); };
@@ -462,17 +453,10 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 if selected_node != Some(check.node) || selected_channel != Some(*channel)
                     || count != check.count || position != check.held_position
                 { return Err(format!("属性名称没有选中对应骨骼和通道：{selected_node:?}/{selected_channel:?}，时间 {position}")); }
-                check.step = if check.edit_pass { Step::CaptureEditSelection } else { Step::OpenRoleTree };
-            }
-            Step::OpenRoleTree => {
-                if crate::standalone::validation_fixture::open_scene_tree(world)? { check.step = Step::PickRoleClip; }
-            }
-            Step::PickRoleClip => {
-                if click_tree_item(world, fixture, ContentKind::Animation, 0)? { check.step = Step::EnterRoleEditing; }
+                check.step = if check.edit_pass { Step::CaptureEditSelection } else { Step::EnterRoleEditing };
             }
             Step::EnterRoleEditing => {
-                let button = bridge::composition_button(world, "open-clip");
-                if click_property_button(world, fixture, "TimelineEnterRoleEditing", button)? {
+                if click_animation_button(world, fixture, bridge::AnimationCommand::ToggleEditing)? {
                     check.playback = playback;
                     check.step = Step::FirstEditedFrame;
                 }

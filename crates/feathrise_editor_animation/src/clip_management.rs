@@ -126,7 +126,9 @@ fn form_row(kind: FormKind, inputs: impl Scene) -> impl Scene {
 }
 
 pub(super) fn toggle() -> impl Scene {
-    bsn! { ~{AnimationWriteControls::History} @button(Action::Toggle, "动作管理") }
+    // 只在编辑时显示，沿用播放行高度，避免进出编辑时播放键上下移动。
+    bsn! { ~{AnimationWriteControls::History} @button(Action::Toggle, "动作管理")
+        Node { height: px(feathrise_editor_ui::animation_timeline::CONTROL_HEIGHT) } }
 }
 
 pub(super) fn scene() -> impl Scene {

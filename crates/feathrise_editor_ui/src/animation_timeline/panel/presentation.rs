@@ -206,7 +206,6 @@ pub(super) fn labels(
                 Some((_, insert)) => insert.as_str().into(),
                 None => action_label(Action::InsertKey, state, locale),
             },
-            Caption::Action(Action::DeleteKeys) if *host == Host::Animation => locale.text("animation.channel.delete").into(),
             Caption::Action(action) => action_label(action, state, locale),
             Caption::ActiveChannel => match &state.active_channel {
                 Some((name, _)) => name.as_str().into(),
@@ -220,7 +219,7 @@ pub(super) fn labels(
                 locale.editor_label("秒")).into(),
             Caption::Time => format!("{:.0} / {:.0} {}", state.position * state.fps as f32,
                 state.duration * state.fps as f32, locale.editor_label("帧")).into(),
-            Caption::Heading => locale.editor_label(if seconds { "轨道 / 秒" } else { "通道 / 关键帧" }).into(),
+            Caption::Heading => locale.editor_label("轨道 / 秒").into(),
             Caption::Tick(index) => tick_for(*host, state, index).map_or(Cow::Borrowed(""), |(time, _)| {
                 let precision = if !seconds { 0 } else if state.viewport.span < 0.8 { 2 } else { 1 };
                 format!("{time:.precision$}").into()

@@ -62,6 +62,23 @@ pub(crate) fn key_state(world: &mut World, window: Entity, key_code: KeyCode, lo
     window_event(world, KeyboardInput { window, key_code, logical_key, state, repeat: false, text: None });
 }
 
+/// 等真实属性框获得焦点后，走窗口文本和回车提交，避免切帧时把数值投给旧姿势。
+#[cfg(feature = "validation")]
+pub(crate) fn type_numeric(world: &mut World, entity: Option<Entity>, text: &str) -> Result<bool, String> {
+    if entity.is_none() || world.resource::<feathrise_editor_ui::ActiveNumericInput>().entity != entity {
+        return Ok(false);
+    }
+    let window = world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>()
+        .single(world).map_err(|error| error.to_string())?;
+    let key = Key::Character(text.into());
+    window_event(world, KeyboardInput { window, key_code: KeyCode::Digit2, logical_key: key.clone(),
+        state: ButtonState::Pressed, repeat: false, text: Some(text.into()) });
+    key_state(world, window, KeyCode::Digit2, key, ButtonState::Released);
+    key_state(world, window, KeyCode::Enter, Key::Enter, ButtonState::Pressed);
+    key_state(world, window, KeyCode::Enter, Key::Enter, ButtonState::Released);
+    Ok(true)
+}
+
 /// 与真实窗口后端一致，验收输入同时投递独立输入事件和聚合窗口事件。
 pub(crate) fn window_event(world: &mut World, event: impl Message + Clone + Into<WindowEvent>) {
     let window_event: WindowEvent = event.clone().into();

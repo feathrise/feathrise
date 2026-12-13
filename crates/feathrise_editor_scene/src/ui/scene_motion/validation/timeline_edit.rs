@@ -17,6 +17,8 @@ const SCENE_CURVE: &str = "scene-panel-curve.png";
 pub(super) struct Check {
     step: Step,
     controls: BTreeMap<String, Entity>,
+    scene_layout: Value,
+    glb_layout: Value,
     original: Option<Arc<SceneMotionTrack>>,
     x: f32,
     undo: usize,
@@ -70,9 +72,11 @@ fn controls(world: &mut World) -> Result<BTreeMap<String, Entity>, String> {
             .filter_map(|(id, button)| (button.action == action).then_some(id)))?;
     }
     let mut fields = world.query::<(Entity, &AnimationNumericInput)>();
-    for field in [Field::Range(SceneMotionField::Frame), Field::Range(SceneMotionField::EndFrame), Field::Frame,
-        Field::Value(0), Field::Value(1), Field::Value(2)]
-    {
+    let timing = [Field::Range(SceneMotionField::Frame), Field::Range(SceneMotionField::EndFrame), Field::Frame];
+    if fields.iter(world).any(|(id, input)| under(world, id, panel) && ui_visible(world, id) && !timing.contains(&input.field)) {
+        return Err("变换轨道的时间轴只应显示当前帧、结束帧和关键帧三个数值框".into());
+    }
+    for field in timing {
         record(world, format!("{field:?}"), &mut fields.iter(world)
             .filter_map(|(id, input)| (input.field == field).then_some(id)))?;
     }
@@ -109,7 +113,7 @@ impl Check {
     }
 
     fn check_preview(&self, world: &World) -> Result<(), String> {
-        for id in [self.id(Action::InsertPose), self.id(Action::ToggleAutoKey), self.id(Field::Value(0)),
+        for id in [self.id(Action::InsertPose), self.id(Action::ToggleAutoKey), self.id(Field::Frame),
             self.id(shared::panel::Action::InsertKey)]
         {
             if ui_visible(world, id) && world.get::<InteractionDisabled>(id).is_none()
@@ -128,23 +132,26 @@ impl Check {
         match self.step {
             Position => if click_button(world, run, SceneMotionButton::SelectPosition)? { self.step = Capture; },
             Capture => {
-                // 场景输入之后，等下一次正式面板投影绑定到位置轨，避免把之前的粗糙度框当作 X。
+                // 等待场景与面板都已从材质轨切换到位置轨。
                 if key_tracks(world) != (true, false) || !at_frame(world, PEAK_FRAME)
                     || world.resource::<SceneTimelineHost>().path != Some(Channel::Position.path()) { return Ok(false); }
                 self.original = track(world);
                 self.x = peak_x(self.original.as_deref().ok_or("缺少电梯轨道")?).ok_or("缺少电梯峰值位置键")?;
                 self.undo = undo;
                 self.controls = controls(world)?;
-                // 数字组件比通道标签晚一轮消费 SetValue。截图前核实实际显示的坐标，避免截到前一轨的粗糙度。
+                // 位置从右栏读取，确认显示的是当前帧，防止提交给之前选中的对象。
                 let position = preview_transform(world).ok_or("缺少电梯预览")?.translation();
-                if position.to_array().into_iter().enumerate().any(|(axis, expected)| {
-                    world.get::<NumericInputValue>(self.id(Field::Value(axis))).and_then(|n| n.0.as_f32())
-                        .is_none_or(|value| (value - expected).abs() > 0.0001)
-                }) { return Ok(false); }
+                use PlacementTransformField::{TranslationX, TranslationY, TranslationZ};
+                if [TranslationX, TranslationY, TranslationZ].into_iter().zip(position.to_array())
+                    .any(|(field, value)| !property_display(world, field, value)) { return Ok(false); }
                 request_screenshot(world, run.directory.join(SCENE_EDIT));
                 self.step = AwaitScene;
             }
-            AwaitScene => if let Some(result) = screenshot_result(world) { result?; self.step = Leave; },
+            AwaitScene => if let Some(result) = screenshot_result(world) {
+                result?;
+                self.scene_layout = style::measure(world)?.ok_or("场景编辑态缺少通道布局")?;
+                self.step = Leave;
+            },
             Leave => if self.press(world, run, Action::ToggleEditing)? { self.step = Reenter; },
             Reenter => if !world.resource::<SceneTimelineHost>().editing && projected(world, false) {
                 self.check_preview(world)?;
@@ -157,10 +164,8 @@ impl Check {
                     || world.get::<EditorChecked>(self.id(Action::ToggleAutoKey)).is_none_or(|check| check.0 != auto)
                 { return Ok(false); }
                 self.compare(world)?;
-                let x = self.id(Field::Value(0));
-                if world.get::<NumericInputDisabled>(x).is_some()
-                    || world.get::<NumericInputValue>(x).and_then(|value| value.0.as_f32())
-                        .is_none_or(|value| (value - self.x).abs() > 0.00001) { return Ok(false); }
+                let Some((x, value)) = property_field(world, PlacementTransformField::TranslationX) else { return Ok(false); };
+                if (value - self.x).abs() > 0.0005 { return Ok(false); }
                 if commit_numeric(world, Some(x), self.x + if auto { 2.0 } else { 1.0 }) {
                     self.step = if auto { UndoAuto } else { Insert };
                 }
@@ -227,7 +232,11 @@ impl Check {
                 request_screenshot(world, run.directory.join(GLB_EDIT));
                 self.step = AwaitGlb;
             }
-            AwaitGlb => if let Some(result) = screenshot_result(world) { result?; self.step = ExitGlb; },
+            AwaitGlb => if let Some(result) = screenshot_result(world) {
+                result?;
+                self.glb_layout = style::measure(world)?.ok_or("GLB 编辑态缺少通道布局")?;
+                self.step = ExitGlb;
+            },
             ExitGlb => if self.press(world, run, Action::ToggleEditing)? { self.step = Preview; },
             Preview => if !world.resource::<AnimationEditorState>().editing_animation() && projected(world, false) {
                 self.check_preview(world)?;
@@ -261,8 +270,9 @@ impl Check {
     pub(super) fn report(&self) -> Value {
         let ids: BTreeMap<_, _> = self.controls.iter().map(|(role, entity)| (role, entity.to_bits())).collect();
         json!({"visible_edit_controls":ids,"same_entities":true,"screenshots":[SCENE_EDIT,GLB_EDIT],
+            "layout":{"scene":self.scene_layout,"glb":self.glb_layout},
             "preview_writes_blocked":true,"position_x":[self.x,self.x+1.0,self.x,self.x+2.0,self.x],
             "interpolation_with_undo":["LINEAR","STEP","CUBICSPLINE","STEP","LINEAR"],
-            "manual_insert_and_auto_key_undone":true,"numeric_input":"NumericInputCommitted","scene_curve":SCENE_CURVE})
+            "manual_insert_and_auto_key_undone":true,"transform_source":"inspector","numeric_input":"NumericInputCommitted","scene_curve":SCENE_CURVE})
     }
 }

@@ -116,6 +116,19 @@ pub(crate) struct Inspector {
 }
 
 impl Inspector {
+    /// 切帧后等右栏绑定到同一文档、节点和姿势，再让验收点击实际的变换字段。
+    #[cfg(feature = "validation")]
+    pub(crate) fn animation_field(world: &mut World, field: Field) -> Option<Entity> {
+        use feathrise_editor_animation_model::resources::AnimationEditorState;
+        let file = world.resource::<Self>().file.as_ref()?;
+        let session = world.resource::<AnimationEditorState>().current()?;
+        if !file.pose_enabled() || !file.editing || file.animation != Some((session.clip, session.position))
+            || session.selected_node != Some(file.index) || !std::sync::Arc::ptr_eq(&file.document, &session.document)
+        { return None; }
+        world.query_filtered::<(Entity, &Control), Without<NumericInputDisabled>>().iter(world)
+            .find_map(|(id, c)| (c.0 == field).then_some(id))
+    }
+
     pub(in crate::ui) fn file_node(&self) -> Option<(Option<u64>, usize, &str, bool)> {
         if let Some(joint) = &self.joint {
             return Some((None, joint.node, &joint.path, false));

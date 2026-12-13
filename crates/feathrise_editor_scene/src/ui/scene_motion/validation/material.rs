@@ -1,8 +1,7 @@
 //! 用真实属性框和共享时间轴编辑材质，同时核对静态摆放、实际渲染材质和落盘曲线。
 
 use super::*;
-use bevy::input::{keyboard::KeyboardInput, mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase};
-use feathrise_editor_ui::ActiveNumericInput;
+use bevy::input::{mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase};
 use feathrise_scene_content::{SceneMotionMaterialSample, SceneMotionMaterialTrack};
 
 const R: PlacementTransformField = PlacementTransformField::CuboidColorR;
@@ -73,16 +72,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> 
         TypeRed | TypeRoughness => {
             let red = matches!(run.material, TypeRed);
             let control = property_field(world, if red { R } else { ROUGHNESS }).map(|(entity, _)| entity);
-            if control.is_none() || world.resource::<ActiveNumericInput>().entity != control { return Ok(false); }
-            let value = if red { "240" } else { "0.2" };
-            crate::standalone::validation_fixture::window_event(world, KeyboardInput {
-                window, key_code: KeyCode::Digit2, logical_key: Key::Character(value.into()),
-                state: ButtonState::Pressed, repeat: false, text: Some(value.into()),
-            });
-            property_enter(world, ButtonState::Pressed)?;
-            property_enter(world, ButtonState::Released)?;
-            crate::standalone::validation_fixture::key_state(world, window, KeyCode::Digit2, Key::Character("2".into()), ButtonState::Released);
-            run.material = if red { Roughness } else { InsertEnd };
+            if crate::standalone::validation_fixture::type_numeric(world, control, if red { "240" } else { "0.2" })? {
+                run.material = if red { Roughness } else { InsertEnd };
+            }
         }
         InsertEnd => {
             if !render_matches(world, END) || !property_display(world, ROUGHNESS, END[3]) { return Ok(false); }

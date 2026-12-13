@@ -6,7 +6,7 @@ use feathrise_editor_animation_model::{
     media::{AssetPreviewWorkspace, AssetPreviewState},
     request::GlbTreeSelection,
 };
-use super::{components::*, context::AnimationContext, data::{Channel, ContentKind, Keyframe}, preview::PreviewRuntime, resources::*, types::PoseProperty};
+use super::{components::*, context::AnimationContext, data::{Channel, ContentKind, Keyframe}, preview::PreviewRuntime, resources::*};
 use bevy::prelude::*;
 use feathrise_editor_ui::{
     EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitted, NumericValue,
@@ -85,8 +85,11 @@ pub(super) fn input(
                 AnimationNumericField::Range(range) if !scene.can_reset => SceneClipCommand::Frame(range, value),
                 AnimationNumericField::Frame if scene.view.key_time.is_some() && !scene.can_reset =>
                     SceneClipCommand::SetKeyFrame(value),
-                AnimationNumericField::Value(axis) if axis < scene.view.key_values.len() =>
-                    SceneClipCommand::SetValue(axis, value),
+                AnimationNumericField::Color(_) | AnimationNumericField::Roughness => {
+                    let Some(axis) = field.field.material_axis(scene.path) else { continue; };
+                    if axis >= scene.view.key_values.len() { continue; }
+                    SceneClipCommand::SetMaterial(axis, value)
+                }
                 _ => continue,
             });
             continue;
@@ -112,37 +115,6 @@ pub(super) fn input(
             continue;
         }
         if !state.editable() || !event.changed { continue; }
-        // 有临时姿势时沿用整组提交，以保留先前手动修改的其他分量。
-        if let AnimationNumericField::Value(axis) = field.field
-            && (!state.auto_key || state.current().is_some_and(|session| session.pose.is_some()))
-        {
-            if let Some(s) = state.current()
-                && let Some(channel) = s.channel.and_then(|i| s.document.clips[s.clip].channels.get(i))
-                && let Some(property) = PoseProperty::from_path(&channel.path)
-            {
-                let node = channel.node;
-                let before = s
-                    .pose
-                    .as_ref()
-                    .and_then(|draft| draft.get(node))
-                    .map_or_else(|| super::pose::local_at(s, node), |pose| pose.transform);
-                let mut pose = before;
-                match property {
-                    PoseProperty::Translation if axis < 3 => pose.translation[axis] = value,
-                    PoseProperty::Scale if axis < 3 => pose.scale[axis] = value,
-                    PoseProperty::Rotation => {
-                        let Some(rotation) = rotation_with_angle(pose.rotation, axis, value) else {
-                            continue;
-                        };
-                        pose.rotation = rotation;
-                    }
-                    _ => continue,
-                }
-                state.edit_pose(node, before, pose);
-            }
-            continue;
-        }
-        // 普通数值自动插帧只编辑所选通道，避免给同骨骼的其他曲线补键。
         if let Some(edit) = numeric_edit(&state, field.field, value) {
             state.playing = false;
             state.pending = Some(PendingAction::Edit(edit));
@@ -300,15 +272,6 @@ pub(super) fn morph_track_target(state: &AnimationEditorState, selection: Option
     (!exists).then_some((selection.revision, item.id))
 }
 
-fn rotation_with_angle(rotation: Quat, axis: usize, degrees: f32) -> Option<Quat> {
-    let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
-    let mut angles = [x, y, z];
-    *angles.get_mut(axis)? = degrees.to_radians();
-    let edited = Quat::from_euler(EulerRot::XYZ, angles[0], angles[1], angles[2]);
-    // 三次样条直接插值四元数分量，等价符号翻转会改变相邻帧之间的轨迹。
-    Some(if edited.dot(rotation) < 0.0 { -edited } else { edited })
-}
-
 fn numeric_edit(
     state: &AnimationEditorState,
     field: AnimationNumericField,
@@ -325,35 +288,28 @@ fn numeric_edit(
     if !session.document.can_animate_node(channel.node) {
         return None;
     }
-    let morph = match field {
-        AnimationNumericField::MorphWeight => Some(morph_selection(state).filter(|morph| morph.editable_weight)?),
-        AnimationNumericField::Value(_) if channel.path == "weights" => return None,
-        _ => None,
-    };
-    let before = match field {
-        AnimationNumericField::Range(_) => return None,
-        AnimationNumericField::Frame => Some(channel.keys.get(session.key?)?.clone()),
-        AnimationNumericField::Value(_) | AnimationNumericField::MorphWeight => key_at(channel, session.position).cloned(),
-    };
-    let mut after = before.clone().unwrap_or_else(|| Keyframe {
-        time: session.position,
-        value: channel.sample(session.position),
-        in_tangent: Vec::new(),
-        out_tangent: Vec::new(),
-    });
-    match field {
-        AnimationNumericField::Range(_) => return None,
-        AnimationNumericField::Frame => after.time = value.max(0.0) / state.fps as f32,
-        AnimationNumericField::Value(index) if channel.path == "rotation" => {
-            let rotation = Quat::from_array(after.value.as_slice().try_into().ok()?).normalize();
-            after.value = rotation_with_angle(rotation, index, value)?.to_array().to_vec();
+    let (before, after) = match field {
+        AnimationNumericField::Frame => {
+            let before = channel.keys.get(session.key?)?.clone();
+            let mut after = before.clone();
+            after.time = value.max(0.0) / state.fps as f32;
+            (Some(before), after)
         }
-        AnimationNumericField::Value(index) => *after.value.get_mut(index)? = value,
         AnimationNumericField::MorphWeight => {
+            let morph = morph_selection(state).filter(|morph| morph.editable_weight)?;
             // 已有键保留三次切线；新键沿用播放头处的整组采样，只改所选分量。
-            *after.value.get_mut(morph?.index)? = value;
+            let before = key_at(channel, session.position).cloned();
+            let mut after = before.clone().unwrap_or_else(|| Keyframe {
+                time: session.position,
+                value: channel.sample(session.position),
+                in_tangent: Vec::new(),
+                out_tangent: Vec::new(),
+            });
+            *after.value.get_mut(morph.index)? = value;
+            (before, after)
         }
-    }
+        _ => return None,
+    };
     (before.as_ref() != Some(&after)).then_some(Edit::Key {
         clip: session.clip,
         channel: channel_index,

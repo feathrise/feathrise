@@ -23,6 +23,7 @@ use bevy::{
 use {
     crate::ui::{
         file_manager_validation::pointer_click,
+        placement_transform::PlacementTransformField, scene_source_glb::SourceNodeInspector,
         sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarTabButton},
     },
     bevy::window::PrimaryWindow,
@@ -402,8 +403,26 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                         state.pulse = command(world, &mut state, toward_key(&probe))?;
                         return Ok(());
                     }
-                    let value=state.before.as_ref().unwrap().key.value[0]+0.25;
-                    record_action(world,&mut state,"NumericCommitX");bridge::commit_x(world,value)?;state.phase=Phase::Edit;
+                    #[cfg(feature = "validation")]
+                    { state.phase = Phase::ClickPosition; }
+                    #[cfg(not(feature = "validation"))]
+                    return Err("属性栏输入需要显式 validation 构建".into());
+                }
+                #[cfg(feature = "validation")]
+                Phase::ClickPosition => {
+                    let field = SourceNodeInspector::animation_field(world, PlacementTransformField::TranslationX);
+                    if click_property_button(world, &mut state, "ClickPositionX", field)? {
+                        state.phase = Phase::TypePosition;
+                    }
+                }
+                #[cfg(feature = "validation")]
+                Phase::TypePosition => {
+                    let field = SourceNodeInspector::animation_field(world, PlacementTransformField::TranslationX);
+                    let value = state.before.as_ref().unwrap().key.value[0] + 0.25;
+                    if crate::standalone::validation_fixture::type_numeric(world, field, &value.to_string())? {
+                        record_action(world, &mut state, "NumericCommitX");
+                        state.phase = Phase::Edit;
+                    }
                 }
                 Phase::Edit=>{
                     let Some(probe)=bridge::animation_probe(world,&source,identity)?else{return Ok(());};
@@ -665,7 +684,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     }
                     state.report=Some(json!({
                         "passed":true,"source_asset_root":paths.assets,"animation_path":ANIMATION,"stage_and_action_trace":state.trace,
-                        "animation":{"input":"Bevy WindowEvent clicks on the mode, pose tools, key insert and global save/undo/redo buttons; original hidden-action pulses and numeric commit contract","before":state.before,"edited":state.edited,"undone":state.undone,"redone":state.redone,"saved":state.saved,"disk_key":state.disk_key,"sha256_before":state.disk_before,"sha256_after":state.disk_after,"modified_events_before_save":state.animation_event_baseline,"modified_events_after_save":state.events.animation,
+                        "animation":{"input":"Bevy WindowEvent clicks on the mode, pose tools, key insert and global save/undo/redo buttons; original hidden-action pulses and inspector keyboard input","before":state.before,"edited":state.edited,"undone":state.undone,"redone":state.redone,"saved":state.saved,"disk_key":state.disk_key,"sha256_before":state.disk_before,"sha256_after":state.disk_after,"modified_events_before_save":state.animation_event_baseline,"modified_events_after_save":state.events.animation,
                             "edit_gate":{"opened_read_only":true,"selected_read_only":true,"read_only_insert_rejected":true,"entered_edit_mode":true,"inserted_key":true,"insert_time":state.insert_time},
                             "pose_toolbar":{"hidden_in_preview":true,"rotate_selected":true,"move_selected":true,"history_unchanged":true,"hidden_after_exit":true}},
                         "created_clip":state.created_clip_proof, "curve_tangent":state.curve_edit,

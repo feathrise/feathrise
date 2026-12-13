@@ -13,6 +13,8 @@ fn channel_titles_prioritize_the_selected_property_across_documents() {
         Some(("材质颜色、材质粗糙度 / 玻璃".into(), "插入关键帧".into())));
     assert_eq!(active_channel_labels("玻璃", ["roughnessFactor"], English),
         Some(("Material Roughness / 玻璃".into(), "Insert Material Roughness Key".into())));
+    assert_eq!(active_channel_labels("mixamorig:RightArm", ["rotation"], Chinese),
+        Some(("旋转 / RightArm".into(), "插入旋转键".into())));
     assert_eq!(active_channel_labels("玻璃", [], Chinese), None);
 }
 

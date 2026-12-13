@@ -7,10 +7,7 @@ use super::{components::*, data::AnimationDocument, resources::AnimationEditorSt
 use feathrise_editor_animation_model::{host::{AnimationHost, SceneEditorNumericScrubMouseGuard}, media::{AssetPreviewCanvas, AssetPreviewContent, AssetPreviewPhase, AssetPreviewState}};
 use feathrise_editor_core::EditorTextInputGuard;
 use bevy::{mesh::VertexAttributeValues, prelude::*};
-use feathrise_editor_ui::{
-    viewport_tools::ToolRail, EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitSource, NumericInputCommitted,
-    NumericValue,
-};
+use feathrise_editor_ui::{viewport_tools::ToolRail, EditorButtonClick};
 use feathrise_editor_ui::animation_timeline::panel::{self, Action, Host, PanelInput, PanelState, RowId};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -18,7 +15,7 @@ use std::path::Path;
 fn enabled() -> bool {
     #[cfg(feature = "validation")]
     if std::env::var_os("FEATHRISE_ANIMATION_WORKSPACES_PROBE_DIR").is_some() {
-        // 真实工作区验收已在宿主冻结自有工程，只复用原通道选择与数值提交契约。
+        // 真实工作区验收已在宿主冻结自有工程，只复用原通道选择与操作契约。
         return true;
     }
     std::env::var("NEW_EDITOR_NATIVE_SMOKE_AUTHOR_TOOLS").as_deref() == Ok("1")
@@ -291,31 +288,6 @@ pub fn command(world: &mut World, command: AnimationCommand) -> Result<Option<En
             EditorButtonClick::triggered(),
         ))
         .id()))
-}
-
-pub fn commit_x(world: &mut World, value: f32) -> Result<(), String> {
-    if !enabled() {
-        return Err("动画有限验收未启用".into());
-    }
-    let binding = world.resource::<AnimationEditorState>().revision;
-    let entity = world
-        .query::<(Entity, &AnimationNumericInput)>()
-        .iter(world)
-        .find_map(|(entity, field)| {
-            (field.binding == binding && matches!(field.field, AnimationNumericField::Value(0)))
-                .then_some(entity)
-        })
-        .ok_or("原动画X数值控件尚未生成或已换代")?;
-    // 该消息就是原公共数值控件接受后的契约；不冒充物理键盘/鼠标，也不直接写入曲线。
-    world.write_message(NumericInputCommitted {
-        entity,
-        value: NumericValue::F32(value),
-        outcome: NumericInputCommitOutcome::Accepted,
-        source: NumericInputCommitSource::Text,
-        changed: true,
-        edited: true,
-    });
-    Ok(())
 }
 
 /// 仅后台IO任务调用；复用原GLB解析器核对真实落盘关键帧，不用当前内存草稿代替保存。

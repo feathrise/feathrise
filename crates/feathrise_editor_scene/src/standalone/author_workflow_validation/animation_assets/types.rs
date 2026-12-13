@@ -56,6 +56,10 @@ pub(super) enum Phase {
     ClickUndoInsertion,
     UndoInsertion,
     LocateKey,
+    #[cfg(feature = "validation")]
+    ClickPosition,
+    #[cfg(feature = "validation")]
+    TypePosition,
     Edit,
     ClickUndo,
     Undo,

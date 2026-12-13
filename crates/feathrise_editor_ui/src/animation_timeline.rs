@@ -26,7 +26,8 @@ pub const KEY_SLOTS: usize = 64;
 const TICK_WIDTH: f32 = 34.0;
 const KEY_WIDTH: f32 = 14.0;
 const TICKS: [usize; 5] = [0, 2, 4, 6, 8];
-pub const CONTROL_HEIGHT: f32 = 27.0;
+/// 动画工具行与数值框共用命中高度，图标仍按原尺寸绘制。
+pub const CONTROL_HEIGHT: f32 = 24.0;
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::srgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
@@ -64,6 +65,11 @@ pub fn channel_caption(path: &str, locale: EditorLocale) -> &str {
     })
 }
 
+/// 通道树保留全名，节点导航与帧尺略去命名空间，给左右骨骼的区别留出空间。
+pub fn short_node_name(name: &str) -> &str {
+    name.rsplit_once(':').filter(|(_, tail)| !tail.is_empty()).map_or(name, |(_, tail)| tail)
+}
+
 pub fn active_channel_labels<'a>(
     target: &str, paths: impl IntoIterator<Item = &'a str>, locale: EditorLocale,
 ) -> Option<(String, String)> {
@@ -81,13 +87,15 @@ pub fn active_channel_labels<'a>(
         let value = if first == "weights" { locale.text("label.morph-weight") } else { &channels };
         locale.format("animation.channel.insert", &[("channel", value.into())])
     };
-    // 固定宽度的底栏优先显示将要写入的通道，长对象名不能盖住插键的实际目标。
+    // 帧尺左侧优先显示将要写入的通道，长对象名不能盖住插键的实际目标。
+    let target = short_node_name(target);
     Some((format!("{channels} / {target}"), insert))
 }
 
-pub fn control_node(icon: bool) -> Node {
+pub fn control_node(host: panel::Host, icon: bool) -> Node {
+    let size = if host == panel::Host::Animation { CONTROL_HEIGHT } else { 27.0 };
     Node {
-        height: px(CONTROL_HEIGHT), width: if icon { px(CONTROL_HEIGHT) } else { Val::Auto },
+        height: px(size), width: if icon { px(size) } else { Val::Auto },
         padding: UiRect::horizontal(px(if icon { 0 } else { 6 })),
         flex_shrink: 0.0, align_items: AlignItems::Center, justify_content: JustifyContent::Center,
         border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(3)),
@@ -168,9 +176,9 @@ pub fn dock_body() -> impl Scene {
     }
 }
 
-pub fn ruler_shell() -> impl Scene {
+pub fn ruler_shell(height: f32) -> impl Scene {
     bsn! { Ruler
-        Node { width: percent(100), min_width: px(0), height: px(ROW_HEIGHT), flex_shrink: 0.0,
+        Node { width: percent(100), min_width: px(0), height: px(height), flex_shrink: 0.0,
             border: UiRect::bottom(px(1)) }
         BackgroundColor(RULER_BG) BorderColor::all(GRID)
     }

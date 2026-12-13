@@ -172,7 +172,7 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
         Display::None
     );
     app.update();
-    assert_eq!(count::<AnimationNumericInput>(&mut app), 7);
+    assert_eq!(count::<AnimationNumericInput>(&mut app), 8);
     let fields: Vec<_> = app
         .world_mut()
         .query_filtered::<Entity, With<AnimationNumericInput>>()
@@ -197,7 +197,8 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
         fields
             .iter()
             .all(|entity| app.world().get::<NumericInputDisabled>(*entity).is_some() ==
-                (app.world().get::<AnimationNumericInput>(*entity).unwrap().field == AnimationNumericField::MorphWeight))
+                !matches!(app.world().get::<AnimationNumericInput>(*entity).unwrap().field,
+                    AnimationNumericField::Range(_) | AnimationNumericField::Frame))
     );
     let entity_count = app.world().entities().len();
     let mut reached = std::collections::HashSet::new();
@@ -221,7 +222,7 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
                 }
             }
             assert_eq!(app.world().entities().len(), entity_count);
-            assert_eq!(count::<AnimationNumericInput>(&mut app), 7);
+            assert_eq!(count::<AnimationNumericInput>(&mut app), 8);
         }
     }
     assert_eq!(
@@ -255,9 +256,8 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
             AnimationNumericField::Frame => {
                 assert!((value.0.as_f32().unwrap() - 34.0).abs() < 0.001)
             }
-            AnimationNumericField::Value(3) => assert_eq!(value.0, NumericValue::F32(1.0)),
-            AnimationNumericField::Value(_) => assert_eq!(value.0, NumericValue::F32(0.0)),
-            AnimationNumericField::MorphWeight => assert!(app.world().get::<NumericInputDisabled>(entity).is_some()),
+            AnimationNumericField::Color(_) | AnimationNumericField::Roughness | AnimationNumericField::MorphWeight =>
+                assert!(app.world().get::<NumericInputDisabled>(entity).is_some()),
         }
     }
 }
@@ -310,7 +310,7 @@ fn animation_ui_rebinding_cancels_old_click_and_only_replaces_numeric_buffer_on_
         .world_mut()
         .query::<(Entity, &AnimationNumericInput)>()
         .iter(app.world())
-        .find(|(_, marker)| marker.field == AnimationNumericField::Value(0))
+        .find(|(_, marker)| marker.field == AnimationNumericField::Frame)
         .unwrap()
         .0;
     app.world_mut().resource_mut::<ActiveNumericInput>().entity = Some(input);
@@ -520,24 +520,27 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
         }
         assert_eq!(summaries, 2);
         if name == "docked" {
-            // 历史操作由全局工具栏提供，默认停靠高度下姿势、插值和选中通道的插键入口均应可点。
-            let mut controls = world.query::<(&AnimationButton, &ComputedNode, &UiGlobalTransform, Option<&bevy::ui::CalculatedClip>)>();
-            for action in [AnimationAction::ToggleAutoKey, AnimationAction::InsertPose, AnimationAction::CycleInterpolation] {
-                let (_, node, transform, clip) = controls.iter(world).find(|(button, ..)| button.action == action).unwrap();
-                assert!(!node.is_empty() && clip.is_none_or(|clip| clip.contains_point(transform.affine().translation)),
-                    "默认时间轴高度应能直接点到 {action:?}");
-            }
-            let mut timeline = world.query::<(&common::Button, &ComputedNode, &UiGlobalTransform, Option<&bevy::ui::CalculatedClip>)>();
-            for action in [Action::Play, Action::InsertKey] {
-                let (_, node, transform, clip) = timeline.iter(world).find(|(button, ..)| button.0 == action).unwrap();
-                assert!(!node.is_empty() && clip.is_none_or(|clip| clip.contains_point(transform.affine().translation)),
-                    "默认时间轴高度应能直接点到 {action:?}");
-            }
+            // 默认停靠区应能同时放下一个组、三条变换轨和下一行，不能靠挤压行高或裁掉操作栏达成。
+            assert!(rows >= ROW_HEIGHT * 5., "停靠区通道高度仅 {rows}，需要完整显示五行");
         }
-        assert!(
-            size.y > 250.0 && size.y < height as f32 - 24.0,
-            "{name}正式动画表高度溢出：{size:?}"
-        );
+        assert!(size.y < height as f32 - 24.0, "{name}正式动画表高度溢出：{size:?}");
+        // 内容定高的面板收紧后会低于原来的 250 像素。逐个检查控件范围和裁剪区，确保宽窄布局都可操作。
+        let bounds = Rect::from_center_size(world.get::<UiGlobalTransform>(panel).unwrap().translation, size);
+        let visible = |node: &ComputedNode, transform: &UiGlobalTransform, clip: Option<&bevy::ui::CalculatedClip>| {
+            let rect = Rect::from_center_size(transform.translation, node.size());
+            !node.is_empty() && bounds.intersect(rect).size().distance(rect.size()) < 1.0
+                && clip.is_none_or(|clip| clip.contains_point(rect.center()))
+        };
+        let mut controls = world.query::<(&AnimationButton, &ComputedNode, &UiGlobalTransform, Option<&bevy::ui::CalculatedClip>)>();
+        for action in [AnimationAction::ToggleAutoKey, AnimationAction::InsertPose, AnimationAction::CycleInterpolation] {
+            let (_, node, transform, clip) = controls.iter(world).find(|(button, ..)| button.action == action).unwrap();
+            assert!(visible(node, transform, clip), "{name}未完整显示 {action:?}");
+        }
+        let mut timeline = world.query::<(&common::Button, &ComputedNode, &UiGlobalTransform, Option<&bevy::ui::CalculatedClip>)>();
+        for action in [Action::Play, Action::InsertKey, Action::DeleteKeys, Action::Copy, Action::Paste, Action::ZoomIn] {
+            let (_, node, transform, clip) = timeline.iter(world).find(|(button, ..)| button.0 == action).unwrap();
+            assert!(visible(node, transform, clip), "{name}未完整显示 {action:?}");
+        }
         if formal_parent {
             let world = app.world_mut();
             let canvas = world

@@ -103,7 +103,7 @@ fn button(label: &'static str, kind: ButtonKind) -> impl Scene {
         TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)),
             font_size: px(metrics::FONT_CONTROL) } TextColor(colors::TEXT_PRIMARY) }));
     bsn! { InteractionButton ~{kind}
-        Node { height: px(26), padding: UiRect::horizontal(px(5)), column_gap: px(3), align_items: AlignItems::Center, border: px(1) }
+        Node { height: px(feathrise_editor_ui::animation_timeline::CONTROL_HEIGHT), padding: UiRect::horizontal(px(5)), column_gap: px(3), align_items: AlignItems::Center, border: px(1) }
         BorderColor::all(colors::COPPER_BORDER_WEAK) BackgroundColor(colors::SLOT_BG)
         Children [{children}]
     }

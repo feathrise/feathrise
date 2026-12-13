@@ -140,16 +140,15 @@ pub(super) fn sync(
     mut commands: Commands,
     state: Res<AnimationEditorState>,
     dock: super::docking::Context,
-    curve: Option<Res<super::curve_editor::CurveEditor>>,
     mut rails: Query<&mut ToolRail>,
     tools: Query<(Entity, &Tool, Has<AnimationButton>)>,
     mut nodes: Query<(
         &mut Node, Option<&AnimationPanel>, Option<&AnimationNumericSlot>,
         Option<&AssetPreviewSubAssetPanel>, Option<&AnimationWriteControls>, Has<AnimationDirectSourceControls>,
-        Option<&PropertySection>, Has<BindModelButton>, Has<AnimationChannelFooter>, Has<AnimationTimelineClose>, Has<ClipNavigation>,
+        Option<&PropertySection>, Has<BindModelButton>, Has<AnimationTimelineClose>, Has<ClipNavigation>,
     ), Or<(With<AnimationPanel>, With<AnimationNumericSlot>,
         With<AssetPreviewSubAssetPanel>, With<AnimationWriteControls>, With<AnimationDirectSourceControls>,
-        With<PropertySection>, With<AnimationChannelFooter>, With<AnimationTimelineClose>, With<ClipNavigation>)>>,
+        With<PropertySection>, With<AnimationTimelineClose>, With<ClipNavigation>)>>,
     mut buttons: Query<(Entity, &mut AnimationButton, &UiInteraction, &mut BackgroundColor,
         Has<InteractionDisabled>, Option<&mut EditorButtonClick>, Option<&mut MorphTrackTarget>, Option<&mut EditorChecked>)>,
     mut labels: Query<(&AnimationLabel, &mut Text, &mut TextLayout)>,
@@ -162,7 +161,6 @@ pub(super) fn sync(
         &mut AnimationNumericInput,
         &NumericInputValue,
         Has<NumericInputDisabled>,
-        Option<&mut feathrise_editor_ui::NumericInputScrubConfig>,
     )>,
     mut set_values: MessageWriter<NumericInputSetValue>,
 ) {
@@ -179,15 +177,9 @@ pub(super) fn sync(
     let clip_ui = view.visible && view.clip_count > 0;
     let ready = clip_ui && !geometry_owns_viewport && !view.busy && scene.is_none_or(|s| s.editable);
     let morph = model.as_ref().and_then(|_| morph_selection(&state));
-    let path = scene.map_or_else(|| {
-        let session = state.current()?;
-        Some(session.document.clips.get(session.clip)?.channels.get(session.channel?)?.path.as_str())
-    }, |s| s.path);
+    let path = scene.and_then(|s| s.path);
     let morph_track = model.as_ref().and_then(|_| morph_track_target(&state, selection.as_deref()));
     let binding_candidate = expanded_glb && dock.binding_candidate(&state);
-    // 展开时按工具行（含 XYZ 与换行提示）和曲线的真实高度排版。
-    // 停靠区放不下时仍由原滚动区收缩，让曲线手柄可达。
-    let footer_height = if curve.as_ref().is_some_and(|curve| curve.open_for(&state, scene)) { Val::Auto } else { px(52) };
     // 复用对象模式的同一组按钮。离开姿势时撤销旧文档的写权限和点击绑定。
     let pose = model.is_some() && writing_ui && clip_ui && !geometry_owns_viewport;
     if let Ok(mut rail) = rails.single_mut() {
@@ -209,7 +201,7 @@ pub(super) fn sync(
         }
         if rail.pose != selected { rail.pose = selected; }
     }
-    for (mut node, panel, numeric, subassets, write, direct, property, bind_model, footer, close, navigation) in &mut nodes {
+    for (mut node, panel, numeric, subassets, write, direct, property, bind_model, close, navigation) in &mut nodes {
         if navigation {
             let shown = clip_ui && !in_place;
             node.display = if shown { Display::Flex } else { Display::None };
@@ -217,10 +209,6 @@ pub(super) fn sync(
         }
         if close {
             node.display = if expanded_glb || scene.is_some() { Display::Flex } else { Display::None };
-            continue;
-        }
-        if footer {
-            if node.height != footer_height { node.height = footer_height; }
             continue;
         }
         if panel.is_some() || write.is_some() || direct || property.is_some() {
@@ -257,7 +245,8 @@ pub(super) fn sync(
         } else if let Some(slot) = numeric {
             let display = match slot.0 {
                 AnimationNumericField::Range(_) if !clip_ui => Display::None,
-                AnimationNumericField::Value(axis) if morph.is_some() || path == Some("roughnessFactor") && axis > 0 => Display::None,
+                AnimationNumericField::Color(_) | AnimationNumericField::Roughness
+                    if slot.0.material_axis(path).is_none() => Display::None,
                 _ => Display::Flex,
             };
             if node.display != display {
@@ -351,23 +340,11 @@ pub(super) fn sync(
             AnimationLabel::Bone => {
                 let joint = model.is_some() && state.current().is_some_and(|s|
                     s.selected_node.is_some_and(|node| s.metadata.joints.contains(&node)));
-                // 通道树仍显示全名，紧凑导航优先显示命名空间后的具体节点。
-                let name = view.bone_name.rsplit_once(':').filter(|(_, name)| !name.is_empty())
-                    .map_or(view.bone_name.as_str(), |(_, name)| name);
+                let name = feathrise_editor_ui::animation_timeline::short_node_name(&view.bone_name);
                 locale.format(if joint { "animation.pose.bone" } else { "animation.pose.node" },
                     &[("name", name.to_owned())])
             }
-            AnimationLabel::Axis(axis) => match path {
-                Some("baseColorFactor") => ["R", "G", "B"][axis].into(),
-                Some("roughnessFactor") => String::new(),
-                _ => ["X", "Y", "Z"][axis].into(),
-            },
             AnimationLabel::Interpolation => locale.text("animation.interpolation").into(),
-            AnimationLabel::Channel => match path {
-                Some("rotation") => locale.text("animation.status.unit").into(),
-                Some(path) => feathrise_editor_ui::animation_timeline::channel_caption(path, locale).to_owned(),
-                None => String::new(),
-            },
             AnimationLabel::Model => {
                 if !view.model_status.is_empty() {
                     view.model_status.clone()
@@ -411,21 +388,21 @@ pub(super) fn sync(
             **text = value;
         }
     }
-    for (entity, mut marker, current, disabled, config) in &mut inputs {
+    for (entity, mut marker, current, disabled) in &mut inputs {
         let target = match marker.field {
             AnimationNumericField::Range(field) => {
                 let seconds = if field == ClipFrameField::Frame { view.position } else { view.duration };
                 Some((seconds * view.fps as f32).round())
             }
             AnimationNumericField::Frame => view.key_time.map(|time| time * view.fps as f32),
-            AnimationNumericField::Value(_) if morph.is_some() => None,
-            AnimationNumericField::Value(axis) => view.key_values.get(axis).copied(),
+            AnimationNumericField::Color(_) | AnimationNumericField::Roughness =>
+                marker.field.material_axis(path).and_then(|axis| view.key_values.get(axis).copied()),
             AnimationNumericField::MorphWeight => morph.and_then(|morph| view.key_values.get(morph.index).copied()),
         };
         let enabled = ready && target.is_some() && match marker.field {
             AnimationNumericField::Range(ClipFrameField::Frame) => !view.pose_dirty,
             AnimationNumericField::MorphWeight => writing_ui && view.editable && morph.is_some_and(|m| m.editable_weight),
-            AnimationNumericField::Value(_) => writing_ui && view.editable,
+            AnimationNumericField::Color(_) | AnimationNumericField::Roughness => writing_ui && view.editable,
             _ => writing_ui && view.editable && !view.pose_dirty,
         };
         if enabled == disabled {
@@ -445,22 +422,10 @@ pub(super) fn sync(
             *active_scrub = ActiveNumericInputScrub::default();
         }
         let editing = active.entity == Some(entity) || active_scrub.entity == Some(entity);
-        if !editing
-            && matches!(marker.field, AnimationNumericField::Value(_))
-            && let Some(mut config) = config
-        {
-            let rotation = path == Some("rotation");
-            // 角度按半度/像素拖动，避免沿用四元数的千分之一灵敏度导致手感迟钝。
-            let step = if rotation { 0.5 } else if matches!(path, Some("baseColorFactor" | "roughnessFactor")) { 0.001 } else { 0.01 };
-            config.mapping = feathrise_editor_ui::NumericInputScrubMapping::Linear {
-                units_per_pixel: step,
-            };
-            config.drag_step = if rotation { 0.1 } else { 0.001 };
-        }
         let decimals = match marker.field {
             AnimationNumericField::Range(_) => 0,
             AnimationNumericField::Frame => 3,
-            AnimationNumericField::Value(_) | AnimationNumericField::MorphWeight => 5,
+            AnimationNumericField::Color(_) | AnimationNumericField::Roughness | AnimationNumericField::MorphWeight => 5,
         };
         let target = round_to_decimals(target.unwrap_or(0.0), decimals).clamp(f32::MIN, f32::MAX);
         if rebound || (!enabled && editing) || (!editing && current.0.as_f32() != Some(target)) {

@@ -252,7 +252,7 @@ impl Workbench {
         if tracks[channel.index()] { self.last_channel = Some(channel); }
     }
 
-    // 多选仍由通道集合控制，底栏的一个数值框只面向最后点选的有效通道。
+    // 多选仍由通道集合控制，插值、曲线与材质输入以最后点选的有效通道为准。
     fn active_channel(&self, record: &ScenePlacementRecord) -> Option<Channel> {
         self.last_channel.into_iter().chain(Channel::ALL)
             .find(|&channel| self.keys_channel(channel) && channel.supported_by(record))

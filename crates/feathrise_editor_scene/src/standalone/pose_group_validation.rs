@@ -12,6 +12,7 @@ use crate::{
             rigging_validation::viewport_more_button,
         },
         file_manager_validation::{pointer_click, pointer_drag},
+        placement_transform::PlacementTransformField, scene_source_glb::SourceNodeInspector,
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
     },
 };
@@ -56,6 +57,7 @@ enum Phase {
     ManualKeys,
     Arm,
     SetArm,
+    TypeArm,
     DragScale,
     ResetScale,
     CheckScaleRestored,
@@ -334,13 +336,19 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
                 if !showing_bone(world, &tracks.arm_name) { return Ok(false); }
             }
             if probe.model == NEUTRAL_MODEL {
-                let rest_x = tracks.arm_rest.to_euler(EulerRot::XYZ).0.to_degrees();
-                bridge::commit_x(world, rest_x + ARM_DEGREES_X)?;
-                probe.phase = Phase::SelectTool;
+                if let Some(field) = SourceNodeInspector::animation_field(world, PlacementTransformField::RotationX)
+                    && click_entity(world, probe, field)? { probe.phase = Phase::TypeArm; }
             } else if probe.arm_scale.is_none() {
                 if click_action(world, probe, Action::ScalePose)? { probe.phase = Phase::DragScale; }
             } else if click_action(world, probe, Action::RotatePose)? {
                 probe.phase = Phase::DragArm;
+            }
+        }
+        Phase::TypeArm => {
+            let rest_x = probe.tracks.as_ref().unwrap().arm_rest.to_euler(EulerRot::XYZ).0.to_degrees();
+            let field = SourceNodeInspector::animation_field(world, PlacementTransformField::RotationX);
+            if super::validation_fixture::type_numeric(world, field, &(rest_x + ARM_DEGREES_X).to_string())? {
+                probe.phase = Phase::SelectTool;
             }
         }
         Phase::DragScale => {

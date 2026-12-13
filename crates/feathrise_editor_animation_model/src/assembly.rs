@@ -73,7 +73,7 @@ pub enum SceneClipCommand {
     SetTangent { time: f32, axis: usize, outgoing: bool, slope: f32 },
     Frame(ClipFrameField, f32),
     SetKeyFrame(f32),
-    SetValue(usize, f32),
+    SetMaterial(usize, f32),
     Trim { start: f32, end: f32 },
     ScaleDuration(f32),
     Rename(String),

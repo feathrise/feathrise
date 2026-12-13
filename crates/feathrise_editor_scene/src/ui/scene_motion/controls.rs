@@ -211,7 +211,9 @@ pub(super) fn project(
                 .and_then(|track| track.curve(channel.path()))
                 .map_or("LINEAR", |curve| curve.interpolation.as_str()).into();
             host.view.key_time = workbench.selected_key_time(record);
-            if let Some(value) = workbench.pose_for(record, scene_id).and_then(|pose| pose.channel_value(channel)) {
+            if channel.is_material()
+                && let Some(value) = workbench.pose_for(record, scene_id).and_then(|pose| pose.channel_value(channel))
+            {
                 let count = if channel == Channel::MaterialRoughness { 1 } else { 3 };
                 host.view.key_values.extend_from_slice(&value[..count]);
             }

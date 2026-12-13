@@ -405,7 +405,7 @@ mod tests {
         clip_command(&mut app, ResetPose);
         clip_command(&mut app, ToggleEditing);
         clip_command(&mut app, ToggleAutoKey);
-        clip_command(&mut app, SetValue(0, 2.0));
+        clip_command(&mut app, SetKeyFrame(2.0));
         clip_command(&mut app, Frame(ClipFrameField::EndFrame, 150.0));
         clip_command(&mut app, Frame(ClipFrameField::Frame, 15.0));
         let state = app.world().resource::<Workbench>();
@@ -424,23 +424,27 @@ mod tests {
         clip_command(&mut app, SceneClipCommand::ResetPose);
         app.world_mut().run_system_once(super::super::controls::project).unwrap();
         app.world_mut().resource_mut::<Workbench>().select_track(super::super::Channel::Rotation, false);
-        app.world_mut().resource_mut::<SceneTimelineHost>().command = Some(SceneClipCommand::SetValue(1, 80.0));
+        app.world_mut().resource_mut::<SceneTimelineHost>().command = Some(SceneClipCommand::SetMaterial(1, 0.8));
         app.world_mut().run_system_once(super::super::input::input).unwrap();
         assert!(app.world().resource::<Workbench>().draft.is_empty());
     }
 
     #[test]
-    fn numeric_edits_and_auto_key_share_one_pose_transaction() {
+    fn property_edits_and_auto_key_share_one_pose_transaction() {
         use SceneClipCommand::*;
         bevy::tasks::AsyncComputeTaskPool::get_or_init(Default::default);
         let mut app = panel_fixture();
         clip_command(&mut app, ResetPose);
-        clip_command(&mut app, SetValue(2, 2.5));
+        let scene = app.world().resource::<Workbench>().scene.clone().unwrap();
+        assert!(app.world().resource::<SceneTimelineHost>().view.key_values.is_empty());
+        assert!(app.world_mut().resource_mut::<Workbench>().set_scale(&scene, "move-test", [1.1, 1.2, 2.5]));
+        app.world_mut().run_system_once(super::super::input::input).unwrap();
         assert_eq!(app.world().resource::<Workbench>().draft.scale, Some([1.1, 1.2, 2.5]));
         clip_command(&mut app, ToggleAutoKey);
         assert!(!app.world().resource::<Workbench>().editing_keys());
         app.world_mut().resource_mut::<Workbench>().select_track(super::super::Channel::Rotation, true);
-        clip_command(&mut app, SetValue(1, 42.0));
+        assert!(app.world_mut().resource_mut::<Workbench>().set_rotation(&scene, "move-test", [0., 42., 0.]));
+        app.world_mut().run_system_once(super::super::input::input).unwrap();
         let start = std::time::Instant::now();
         while app.world().resource::<Workbench>().editing_keys() {
             assert!(start.elapsed() < Duration::from_secs(10));

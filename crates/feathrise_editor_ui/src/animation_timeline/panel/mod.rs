@@ -7,7 +7,7 @@ mod layout;
 mod presentation;
 #[cfg(test)]
 mod tests;
-pub use layout::{panel, playbar};
+pub use layout::{operations, panel, playbar};
 
 use bevy::prelude::*;
 use feathrise_editor_core::{EditorShortcutAction, animation_timeline::Viewport};
@@ -131,7 +131,7 @@ impl Action {
         })
     }
 
-    /// 保留底栏的通道全名和插键目标，翻页与跳键用紧凑图标。
+    /// 帧尺显示活动通道，插键按钮保留写入目标，翻页与跳键用紧凑图标。
     fn panel_icon(self, host: Host) -> Option<(Icon, &'static str)> {
         if host == Host::Animation {
             match self {
@@ -139,6 +139,9 @@ impl Action {
                 Self::NextPage => return Some((Icon::Down, "后通道")),
                 Self::PreviousKey => return Some((Icon::PreviousKey, "前键")),
                 Self::NextKey => return Some((Icon::NextKey, "后键")),
+                Self::DeleteKeys => return Some((Icon::DeleteKeys, "删除所选键")),
+                Self::Copy => return Some((Icon::Copy, "复制")),
+                Self::Paste => return Some((Icon::Paste, "粘贴")),
                 _ => (),
             }
         }
