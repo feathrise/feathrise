@@ -9,6 +9,21 @@ use std::{
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(1);
 
+#[test]
+fn play_confirmation_rechecks_declared_runtime_packages_including_aliases() {
+    let fixture = Fixture::new();
+    let manifest = fixture.project().join("Cargo.toml");
+    let required = ["example_runtime".to_owned()];
+    fs::write(&manifest, "[dependencies]\n").unwrap();
+    let missing = packages::check_runtime_dependencies(fixture.project(), &required).unwrap_err();
+    assert!(missing.contains("example_runtime"));
+    fs::write(&manifest, "[dependencies]\nlocal = { package = 'example_runtime', version = '1' }\n").unwrap();
+    packages::check_runtime_dependencies(fixture.project(), &required).unwrap();
+    fs::write(&manifest, "[dependencies]\n").unwrap();
+    assert!(packages::check_runtime_dependencies(fixture.project(), &required).is_err());
+    packages::check_runtime_dependencies(fixture.project(), &[]).unwrap();
+}
+
 fn legacy_package(fixture: &Fixture) -> PathBuf {
     let legacy = fixture.project().join("plugins/old-package");
     fs::create_dir_all(&legacy).unwrap();

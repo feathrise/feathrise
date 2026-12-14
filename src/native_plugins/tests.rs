@@ -46,6 +46,7 @@ fn queues_are_bounded_and_faults_do_not_accept_new_mutations() {
         close_confirmation: None,
         choices: None,
         latest_activation: 0,
+        play_confirmation: None,
         scene_pending: false,
     };
     for _ in 0..8 {

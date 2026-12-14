@@ -121,6 +121,7 @@ impl NativeTools {
                                 asset_root: asset_root.to_string_lossy().into_owned(),
                             };
                             let output = sender.clone();
+                            let project_root = root.clone();
                             let id = package.manifest.id.clone();
                             let spawn = std::thread::Builder::new()
                                 .name(format!("native-plugin-{index}"))
@@ -143,6 +144,16 @@ impl NativeTools {
                                             })
                                             .map_err(|_| "作者实例已退出")?;
                                         while let Ok(job) = jobs.recv_blocking() {
+                                            // 串行线程在领域动作之前复核清单，失败时不执行保存、切换主角等动作。
+                                            if matches!(&job.request, Request::Action { action, .. } if action == super::types::CONFIRM_PLAY)
+                                                && let Err(error) = super::management::packages::check_runtime_dependencies(
+                                                    &project_root, &package.manifest.runtime_dependencies)
+                                            {
+                                                if output.send_blocking(Event::PlayBlocked {
+                                                    index, sequence: job.sequence, error,
+                                                }).is_err() { break; }
+                                                continue;
+                                            }
                                             let snapshot = loaded.call(&job.request);
                                             let fault = snapshot.is_err();
                                             if let Some(reply) = job.reply {

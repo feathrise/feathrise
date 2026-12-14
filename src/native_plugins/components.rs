@@ -7,6 +7,10 @@ pub(super) struct ToolButton {
     pub index: usize,
     pub action: UiAction,
 }
+/// 仅工作台根据已启用动作构造。列表、选择器或旧布局里的同名请求不能代替当前按钮。
+#[derive(Component)]
+pub(super) struct WorkbenchActionRevision(pub u64);
+
 #[derive(Clone)]
 pub(super) enum UiAction {
     OpenTool,

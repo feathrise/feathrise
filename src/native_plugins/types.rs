@@ -2,6 +2,18 @@
 use feathrise_plugin_api::{Request, Snapshot};
 use std::collections::VecDeque;
 
+pub(super) const NEW_FROM_GLB: &str = "new_from_glb";
+pub(super) const CONFIRM_PLAY: &str = "confirm_play_project";
+
+/// 每个插件会话最多保留一次明确点击的凭据。响应内容、交接目标和任意字符串都不能自行申请启动。
+pub(super) struct PlayConfirmation {
+    pub document: u32,
+    pub sequence: u64,
+    pub revision: u64,
+    pub workspace_revision: u64,
+    pub launch_revision: u64,
+}
+
 pub(super) enum Event {
     Loaded {
         index: usize,
@@ -17,6 +29,8 @@ pub(super) enum Event {
         request: Request,
         snapshot: Result<Snapshot, String>,
     },
+    /// 确认动作未交给插件。工程依赖可由用户改正，不能把可恢复的缺项记作 DLL 故障。
+    PlayBlocked { index: usize, sequence: u64, error: String },
     Failed { id: String, error: String },
     ManagementWarning(String),
     Discovered {
@@ -46,6 +60,7 @@ pub(super) struct Tool {
     pub close_confirmation: Option<u32>,
     pub choices: Option<String>,
     pub latest_activation: u64,
+    pub play_confirmation: Option<PlayConfirmation>,
     pub scene_pending: bool,
 }
 impl Tool {

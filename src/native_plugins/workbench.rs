@@ -145,7 +145,7 @@ fn action(
     id: &str,
 ) {
     if let Some(a) = s.actions.iter().find(|a| a.id == id && a.enabled) {
-        button(
+        let entity = button(
             parent,
             font,
             &a.label,
@@ -157,6 +157,9 @@ fn action(
             }),
             id == "menu" && s.workbench.as_ref().is_some_and(|v| v.menu_open),
         );
+        if matches!(id, super::types::NEW_FROM_GLB | super::types::CONFIRM_PLAY) {
+            parent.commands().entity(entity).insert(WorkbenchActionRevision(s.revision));
+        }
     }
 }
 fn render(
@@ -209,12 +212,17 @@ fn render(
             });
         }
     }
-    // 沿用原全局状态反馈，校验长消息不再挤占编辑正文。
-    root.spawn((
-        caption(font, fault.unwrap_or(&s.status), 10.5),
-        feathrise_editor_ui::PanelStatusText("插件工作台"),
-        feathrise_editor_ui::feedback::GlobalPanelStatus,
-    ));
+    // 启动会应用工程级设置，确认内容须与按钮同时可见，不能被上一次保存的全局回执遮住。
+    let status = caption(font, fault.unwrap_or(&s.status), 10.5);
+    if view.primary.iter().any(|id| id == super::types::CONFIRM_PLAY) {
+        root.spawn(status);
+    } else {
+        root.spawn((
+            status,
+            feathrise_editor_ui::PanelStatusText("插件工作台"),
+            feathrise_editor_ui::feedback::GlobalPanelStatus,
+        ));
+    }
     if s.active > 0 {
         root.spawn((
             Node {

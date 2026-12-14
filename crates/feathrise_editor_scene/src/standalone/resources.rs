@@ -56,12 +56,37 @@ impl EmbeddedAuthorInput {
 
 /// 可选系统参数让原一体调度不依赖独立模式消息，避免未安装插件时缺资源。
 #[derive(SystemParam)]
-pub(crate) struct StandalonePlayRequest<'w> {
+pub struct StandalonePlayRequest<'w> {
     mode: Option<ResMut<'w, StandaloneEditorMode>>,
     launch: Option<Res<'w, feathrise_editor_core::ProjectLaunchSettings>>,
 }
 
 impl StandalonePlayRequest<'_> {
+    /// 后台确认只能启动已保存的工程。若等待期间用过顶栏，原回执不能变成停止、取消或工程 3D 预览。
+    pub fn saved_start_revision(&self, editor: &crate::resources::SceneEditorState) -> Result<u64, &'static str> {
+        let mode = self.mode.as_ref().ok_or("当前工作台无法启动独立工程")?;
+        if self.launch.as_ref().is_some_and(|launch| launch.preview) {
+            return Err("请切到编辑器 3D 后再启动已保存工程");
+        }
+        if !editor.open || editor.close_requested || editor.new_scene_dialog_open
+            || editor.scene_transition_in_progress || editor.pending_scene_transition.is_some()
+            || mode.pending || mode.external_play_active || mode.embedded_playing
+            || self.launch.as_ref().is_some_and(|launch| launch.switching_profile)
+        {
+            return Err("工程正在运行或切换，请完成当前操作后再启动");
+        }
+        Ok(mode.pending_revision)
+    }
+
+    /// 只在原确认仍有效时进入顶栏和 F12 的同一请求槽，保留后续保存、工程关闭和构建检查。
+    pub fn start_saved(&mut self, editor: &mut crate::resources::SceneEditorState, revision: u64) {
+        if self.saved_start_revision(editor) == Ok(revision) {
+            self.request(editor);
+        } else {
+            editor.status = "工程启动状态已变化，请重新确认试玩".into();
+        }
+    }
+
     pub(crate) fn legacy_shortcut_allowed(&self) -> bool {
         // 工程3D预览由明确按钮进入/返回；原编辑器3D和一体编辑器继续保留F12对照入口。
         !self.launch.as_ref().is_some_and(|settings| settings.preview)

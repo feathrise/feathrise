@@ -762,7 +762,7 @@ fn archive_resolution_rejects_missing_origin_duplicate_diagnostics_and_reused_so
         snapshot: feathrise_plugin_api::Snapshot::default(),
         requests, queue: Default::default(), inflight: None, completed: 0, sequence: 0,
         fault: Some("live-tool-fault".into()), library_open: false, close_confirmation: None,
-        choices: None, latest_activation: 0, scene_pending: false,
+        choices: None, latest_activation: 0, play_confirmation: None, scene_pending: false,
     });
     assert!(loaded.clear_archived_legacy(&archived, &result.entries).is_err());
     assert_eq!(loaded.tools[&0].fault.as_deref(), Some("live-tool-fault"));

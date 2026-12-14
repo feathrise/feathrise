@@ -40,7 +40,7 @@ pub mod authoring {
     pub use crate::authoring::terrain_live_test_support;
 }
 pub mod asset_catalog {
-    pub use crate::asset_catalog::request_asset_reveal;
+    pub use crate::asset_catalog::{SelectedProjectAsset, request_asset_reveal};
 }
 pub mod ui {
     pub mod vegetation_preset_editor {

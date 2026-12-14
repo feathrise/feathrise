@@ -77,8 +77,7 @@ pub use project_close::{
     cancel_project_close_exports, embedded_play_blocker, prepare_project_close_exports, project_close_snapshot,
     project_save_progress, request_save_all, take_scene_source_close_failure,
 };
-pub use resources::{EmbeddedAuthorInput, StandaloneEditorMode};
-pub(crate) use resources::StandalonePlayRequest;
+pub use resources::{EmbeddedAuthorInput, StandaloneEditorMode, StandalonePlayRequest};
 pub use saved_play::{cancel_waiting_saved_play, current_saved_play_request, saved_play_blocker};
 
 use bevy::prelude::*;

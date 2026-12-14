@@ -133,6 +133,7 @@ mod tests {
             close_confirmation: None,
             choices: None,
             latest_activation: 0,
+            play_confirmation: None,
             scene_pending: false,
         };
         let mut world = World::new();

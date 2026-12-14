@@ -364,6 +364,8 @@ pub(super) fn render_field(
                     font,
                     if extensions.iter().any(|e| e == "glb") {
                         "使用选中 GLB"
+                    } else if extensions.iter().any(|e| e == "json") {
+                        "使用选中 JSON"
                     } else {
                         "使用选中图片"
                     },
@@ -388,18 +390,13 @@ pub(super) fn render_field(
                 );
             });
         }
-        FieldKind::Picker { action } => button(
-            body,
-            font,
-            &field.value,
-            index,
-            UiAction::Request(Request::Action {
+        FieldKind::Picker { action } => {
+            button(body, font, &field.value, index, UiAction::Request(Request::Action {
                 document,
                 action: action.clone(),
                 value: String::new(),
-            }),
-            false,
-        ),
+            }), false);
+        }
         FieldKind::Choice { options } | FieldKind::ChoiceButtons { options } => {
             let inline = matches!(field.kind, FieldKind::ChoiceButtons { .. });
             if !inline {
@@ -626,10 +623,10 @@ pub(super) fn button(
     index: usize,
     action: UiAction,
     selected: bool,
-) {
+) -> Entity {
     if matches!(action, UiAction::OpenTool) {
         // 工具入口复用原生页签外壳和定宽，保留插件原动作；正文表单继续使用原按钮。
-        parent.spawn((
+        return parent.spawn((
             InteractionButton,
             ToolButton { index, action },
             Node {
@@ -647,8 +644,7 @@ pub(super) fn button(
             Text::new(label),
             TextFont { font: font.clone().into(), font_size: metrics::FONT_CONTROL.into(), ..default() },
             TextColor(sidebar_tab_text_color(selected)), Pickable::IGNORE,
-        ));
-        return;
+        )).id();
     }
     let navigation =
         matches!(&action,UiAction::Request(Request::Action { action,.. }) if action=="section");
@@ -694,7 +690,7 @@ pub(super) fn button(
                 c::BUTTON_DEV_SMALL_PRESSED,
             ),
         ))
-        .with_child(caption(font, label, 12.));
+        .with_child(caption(font, label, 12.)).id()
 }
 
 /// 工具入口沿用同排选中反馈，切属性只记忆模块，不抢回正文。

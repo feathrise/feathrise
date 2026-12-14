@@ -15,6 +15,9 @@ use feathrise_editor_ui::{
 };
 use feathrise_plugin_api::{Document, Request, Snapshot};
 
+#[path = "project_action_tests.rs"]
+mod project_actions;
+
 pub(super) fn fixture() -> (
     App,
     async_channel::Sender<Event>,
@@ -53,6 +56,7 @@ pub(super) fn fixture() -> (
                     close_confirmation: None,
                     choices: None,
                     latest_activation: 0,
+                    play_confirmation: None,
                     scene_pending: false,
                 },
             )

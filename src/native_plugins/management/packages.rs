@@ -451,12 +451,7 @@ fn entry_from_manifest(
     settings: &Settings,
     dependencies: &BTreeSet<String>,
 ) -> PackageEntry {
-    let runtime_missing = metadata
-        .runtime_dependencies
-        .iter()
-        .filter(|name| !dependencies.contains(name.as_str()))
-        .cloned()
-        .collect();
+    let runtime_missing = missing_dependencies(&metadata.runtime_dependencies, dependencies);
     let digest = binary_digest(&path);
     let origin = digest.as_ref().ok().map(|digest| PluginOrigin {
         scope,
@@ -1542,6 +1537,18 @@ fn ticket() -> String {
         NEXT_TICKET.fetch_add(1, Ordering::Relaxed)
     )
 }
+fn missing_dependencies(required: &[String], dependencies: &BTreeSet<String>) -> Vec<String> {
+    required.iter().filter(|name| !dependencies.contains(name.as_str())).cloned().collect()
+}
+
+/// 确认运行前在原插件线程重新读取声明，既能识别刚接入的依赖，也不会沿用发现时的旧清单。
+pub(in crate::native_plugins) fn check_runtime_dependencies(root: &Path, required: &[String]) -> Result<(), String> {
+    if required.is_empty() { return Ok(()); }
+    let missing = missing_dependencies(required, &project_dependencies(root)?);
+    if missing.is_empty() { return Ok(()); }
+    Err(format!("请先为当前工程接入运行端依赖 {}，再确认试玩", missing.join("、")))
+}
+
 fn project_dependencies(root: &Path) -> Result<BTreeSet<String>, String> {
     let relative = if let Some(name) = crate::project::find_descriptor_name(root)? {
         let descriptor = checked_child(root, Path::new(name), true)?;

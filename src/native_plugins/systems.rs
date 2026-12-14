@@ -1,5 +1,6 @@
 //! 主线程处理真实控件输入并非阻塞采用有界响应；磁盘及插件调用始终在串行后台线程。
 use super::resources::Event;
+use super::types::{CONFIRM_PLAY, NEW_FROM_GLB, PlayConfirmation};
 use super::{components::*, resources::*};
 use bevy::{input_focus::InputFocus, prelude::*, text::EditableText};
 use feathrise_editor_core::{AssetPreviewFocus, EditorTextInputGuard, WorkspaceDomainState};
@@ -18,12 +19,14 @@ use feathrise_editor_ui::{
     EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitted, NumericValue,
 };
 use feathrise_plugin_api::Request;
+use feathrise_editor_scene::standalone::StandalonePlayRequest;
 
 pub(super) fn input(
     mut state: ResMut<NativeTools>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
     mut workspace: ResMut<VegetationPresetEditorState>,
-    buttons: Query<(&ToolButton, &EditorButtonClick)>,
+    buttons: Query<(&ToolButton, &EditorButtonClick, Option<&WorkbenchActionRevision>,
+        Option<&ComputedNode>, Option<&InheritedVisibility>, Has<bevy::ui::InteractionDisabled>)>,
     mut fields: Query<(Entity, &mut ToolText, &mut EditableText)>,
     numbers: Query<&ToolNumber>,
     text_targets: Query<(), With<feathrise_editor_core::EditorTextInput>>,
@@ -35,11 +38,12 @@ pub(super) fn input(
     mut preview_focus: ResMut<AssetPreviewFocus>,
     numeric: Res<feathrise_editor_ui::ActiveNumericInput>,
     scrub: Res<feathrise_editor_ui::ActiveNumericInputScrub>,
-    mut catalog: ResMut<EditorAssetCatalog>,
+    (mut catalog, selection, play): (ResMut<EditorAssetCatalog>,
+        game_authoring::scene_api::asset_catalog::SelectedProjectAsset, StandalonePlayRequest),
 ) {
     let clicked = buttons
         .iter()
-        .find(|(button, click)| {
+        .find(|(button, click, ..)| {
             click.is_clicked()
                 && (matches!(
                     button.action,
@@ -52,7 +56,14 @@ pub(super) fn input(
                     .get(&button.index)
                     .is_some_and(|t| tool_visible(t, &sidebar, &workspace)))
         })
-        .map(|(button, _)| button.clone());
+        .map(|(button, _, source, layout, visible, disabled)| {
+            // 只有真实存在、已布局且可用的工作台按钮可以发起宿主动作；旧快速键和列表请求无此凭据。
+            let revision = source.filter(|_| !disabled && visible.is_some_and(|v| v.get())
+                && layout.is_some_and(|node| node.size().min_element() > 0.)).map(|source| source.0);
+            (button.clone(), revision)
+        });
+    let (clicked, origin) = clicked.unzip();
+    let origin = origin.flatten();
     if let Some(ToolButton {
         index,
         action: UiAction::Locate { document, field },
@@ -256,7 +267,7 @@ pub(super) fn input(
         state.ui_revision += 1;
         return;
     }
-    let request = match button.action {
+    let mut request = match button.action {
         UiAction::OpenTool | UiAction::Locate { .. } => unreachable!(),
         UiAction::Tab(document) => {
             sidebar.left = EditorLeftSidebarTab::Domain(tool.domain);
@@ -332,15 +343,61 @@ pub(super) fn input(
         }
         UiAction::Request(request) => request,
     };
+    let mut launch = None;
+    if let Request::Action { document, action, value } = &mut request
+        && matches!(action.as_str(), NEW_FROM_GLB | CONFIRM_PLAY)
+    {
+        let snapshot = &tool.snapshot;
+        if origin != Some(snapshot.revision) || snapshot.active != *document
+            || workspace.active_tab != PresetWorkspaceTab::Domain(tool.domain, (*document).into())
+            || !snapshot.actions.iter().any(|a| a.enabled && a.id == *action)
+            || snapshot.workbench.is_none() || !value.is_empty() || !editor.open
+        {
+            return;
+        }
+        if action == NEW_FROM_GLB {
+            if *document != 0 || !tool.library_open { return; }
+            match selection.saved_glb(&catalog, &editor) {
+                Ok(path) => *value = path,
+                Err(reason) => {
+                    editor.status = reason.clone();
+                    tool.snapshot.status = reason;
+                    state.ui_revision += 1;
+                    return;
+                }
+            }
+        } else {
+            if *document == 0 || !snapshot.tabs.iter().any(|tab| tab.id == *document) { return; }
+            // 编辑请求成功入队也不是保存凭据。确认必须针对屏幕上那份未再发生变动的内容。
+            if tool.busy() {
+                editor.status = "插件仍在处理编辑，请等待结果后重新确认试玩".into();
+                return;
+            }
+            match play.saved_start_revision(&editor) {
+                Ok(revision) => launch = Some(revision),
+                Err(reason) => { editor.status = reason.into(); return; }
+            }
+        }
+    }
+    let open_document = matches!(&request, Request::Action { action, .. }
+        if matches!(action.as_str(), "new" | "edit" | "duplicate" | NEW_FROM_GLB));
     let reveal = matches!(
         request,
         Request::Open | Request::Activate { .. } | Request::Edit { .. }
-    ) || matches!(&request, Request::Action { action, .. } if ["preview", "new", "edit", "duplicate"].contains(&action.as_str()));
+    ) || open_document || matches!(&request, Request::Action { action, .. } if action == "preview");
     tool.choices = None;
-    let activate = matches!(&request, Request::Activate { .. } | Request::Close { .. })
-        || matches!(&request,Request::Action {action,..} if ["new","edit","duplicate"].contains(&action.as_str()));
+    let activate = open_document || matches!(&request, Request::Activate { .. } | Request::Close { .. });
     match tool.send(request, activate) {
-        Ok(_) => {
+        Ok(sequence) => {
+            if let Some(launch_revision) = launch {
+                tool.play_confirmation = Some(PlayConfirmation {
+                    document: tool.snapshot.active,
+                    sequence,
+                    revision: tool.snapshot.revision,
+                    workspace_revision: workspace.ui_revision,
+                    launch_revision,
+                });
+            }
             if reveal {
                 preview_focus.show_workspace();
                 sidebar.left = EditorLeftSidebarTab::Domain(tool.domain);
@@ -362,8 +419,11 @@ pub(super) fn poll(
     mut clipboard: ResMut<bevy::clipboard::Clipboard>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
     mut preview_focus: ResMut<AssetPreviewFocus>,
+    mut play: StandalonePlayRequest,
 ) {
     let mut handoffs = Vec::new();
+    let mut confirmed = None;
+    let pending_input = state.input_pending;
     // 每帧最多采用4份512KiB快照；稳定帧没有目录扫描、磁盘IO或JSON解析。
     for _ in 0..4 {
         let Ok(event) = state.receiver.try_recv() else {
@@ -414,10 +474,25 @@ pub(super) fn poll(
                         close_confirmation: None,
                         choices: None,
                         latest_activation: 0,
+                        play_confirmation: None,
                         scene_pending: false,
                     },
                 );
                 state.ui_revision += 1;
+            }
+            Event::PlayBlocked { index, sequence, error } => {
+                let Some(tool) = state.tools.get_mut(&index).filter(|t| t.inflight == Some(sequence)) else {
+                    continue;
+                };
+                tool.inflight = None;
+                tool.completed = sequence;
+                if tool.play_confirmation.take().is_some_and(|ticket|
+                    ticket.sequence == sequence && ticket.current(tool, &workspace))
+                {
+                    tool.snapshot.status = error.clone();
+                    editor.status = error;
+                    state.ui_revision += 1;
+                }
             }
             Event::Updated {
                 index,
@@ -434,12 +509,25 @@ pub(super) fn poll(
                 }
                 tool.inflight = None;
                 tool.completed = sequence;
+                let confirmation = tool.play_confirmation.take();
                 match snapshot {
                     Ok(mut snapshot) => {
                         if snapshot.revision <= tool.snapshot.revision {
                             tool.fault = Some("插件返回了过期的工作台版本".into());
                             tool.queue.clear();
                         } else {
+                            if let Some(ticket) = confirmation
+                                && !pending_input && ticket.current(tool, &workspace)
+                                && sequence == ticket.sequence
+                                && matches!(&request, Request::Action { document, action, value }
+                                    if *document == ticket.document && action == CONFIRM_PLAY && value.is_empty())
+                                && snapshot.plugin_id == tool.domain && snapshot.active == ticket.document
+                                && snapshot.workbench.is_some() && snapshot.error.is_none() && snapshot.handoff.is_none()
+                                && saved_document(tool, &snapshot, ticket.document)
+                            {
+                                // 保留原始点击与本次回执的联系；任何插件描述、消息文本都不能指定命令或入口。
+                                confirmed = Some((index, ticket));
+                            }
                             if let Some(handoff) = snapshot.handoff.take() {
                                 if snapshot.error.is_none()
                                     && matches!(workspace.active_tab,feathrise_editor_core::PresetWorkspaceTab::Domain(domain,document)
@@ -523,6 +611,11 @@ pub(super) fn poll(
         state.ui_revision = state.ui_revision.wrapping_add(1);
     }
     for tool in state.tools.values_mut() {
+        if tool.play_confirmation.as_ref().is_some_and(|ticket|
+            pending_input || !ticket.current(tool, &workspace))
+        {
+            tool.play_confirmation = None;
+        }
         if tool.inflight.is_none() && tool.fault.is_none() && !tool.scene_pending {
             if let Some(job) = tool.queue.pop_front() {
                 let sequence = job.sequence;
@@ -560,6 +653,30 @@ pub(super) fn poll(
         workspace.touch_ui();
     }
     domains.input_blocked = state.input_pending;
+    // 等这一批回执和标签交接都结束后再交给原顶栏；迟到、切出后又切回和后续编辑都取消本次启动。
+    if let Some((index, ticket)) = confirmed
+        && let Some(tool) = state.tools.get(&index)
+        && tool.completed == ticket.sequence && tool.sequence == ticket.sequence && !tool.busy()
+        && workspace.ui_revision == ticket.workspace_revision
+        && workspace.active_tab == PresetWorkspaceTab::Domain(tool.domain, ticket.document.into())
+    {
+        play.start_saved(&mut editor, ticket.launch_revision);
+    }
+}
+
+impl PlayConfirmation {
+    fn current(&self, tool: &Tool, workspace: &VegetationPresetEditorState) -> bool {
+        self.sequence == tool.sequence && tool.fault.is_none()
+            && self.document == tool.snapshot.active && self.revision == tool.snapshot.revision
+            && self.workspace_revision == workspace.ui_revision
+            && workspace.active_tab == PresetWorkspaceTab::Domain(tool.domain, self.document.into())
+    }
+}
+
+fn saved_document(tool: &Tool, snapshot: &feathrise_plugin_api::Snapshot, document: u32) -> bool {
+    let before = tool.snapshot.tabs.iter().find(|tab| tab.id == document);
+    let saved = snapshot.tabs.iter().find(|tab| tab.id == document);
+    before.zip(saved).is_some_and(|(before, saved)| saved.saved_sequence > before.saved_sequence && !saved.dirty)
 }
 
 /// 正文反馈实体只供底栏详情收集，不能据此判断保存结果。
@@ -580,15 +697,11 @@ fn publish_feedback(
         _ => 0,
     };
     let saving = matches!(request, Request::Save { .. })
-        || matches!(request, Request::Action { action, .. } if action == "save");
+        || matches!(request, Request::Action { action, .. } if matches!(action.as_str(), "save" | CONFIRM_PLAY));
     let (kind, status) = if let Some(error) = &snapshot.error {
         (EditorStatusKind::Error, error.clone())
     } else if saving {
-        let before = tool.snapshot.tabs.iter().find(|tab| tab.id == document);
-        let saved = snapshot.tabs.iter().find(|tab| tab.id == document);
-        if before.zip(saved).is_some_and(|(before, saved)| {
-            saved.saved_sequence > before.saved_sequence && !saved.dirty
-        }) {
+        if saved_document(tool, snapshot, document) {
             (EditorStatusKind::Success, snapshot.status.clone())
         } else {
             (
@@ -597,6 +710,12 @@ fn publish_feedback(
             )
         }
     } else {
+        // 导入诊断与即将执行的确认提示是当前交互说明，不得伪装成一次成功保存。
+        if matches!(request, Request::Action { action, .. } if action == NEW_FROM_GLB)
+            || snapshot.workbench.as_ref().is_some_and(|view| view.primary.iter().any(|id| id == CONFIRM_PLAY))
+        {
+            editor.status.clone_from(&snapshot.status);
+        }
         return;
     };
     let title = snapshot
