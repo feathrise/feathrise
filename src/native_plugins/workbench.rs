@@ -157,7 +157,7 @@ fn action(
             }),
             id == "menu" && s.workbench.as_ref().is_some_and(|v| v.menu_open),
         );
-        if matches!(id, super::types::NEW_FROM_GLB | super::types::CONFIRM_PLAY) {
+        if matches!(id, super::types::NEW_FROM_GLB | super::types::TRIAL_FROM_GLB | super::types::TRIAL | super::types::CONFIRM_PLAY) {
             parent.commands().entity(entity).insert(WorkbenchActionRevision(s.revision));
         }
     }

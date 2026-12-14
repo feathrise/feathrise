@@ -3,6 +3,8 @@ use feathrise_plugin_api::{Request, Snapshot};
 use std::collections::VecDeque;
 
 pub(super) const NEW_FROM_GLB: &str = "new_from_glb";
+pub(super) const TRIAL_FROM_GLB: &str = "trial_from_glb";
+pub(super) const TRIAL: &str = "trial";
 pub(super) const CONFIRM_PLAY: &str = "confirm_play_project";
 
 /// 每个插件会话最多保留一次明确点击的凭据。响应内容、交接目标和任意字符串都不能自行申请启动。

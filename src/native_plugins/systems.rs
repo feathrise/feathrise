@@ -1,6 +1,6 @@
 //! 主线程处理真实控件输入并非阻塞采用有界响应；磁盘及插件调用始终在串行后台线程。
 use super::resources::Event;
-use super::types::{CONFIRM_PLAY, NEW_FROM_GLB, PlayConfirmation};
+use super::types::{CONFIRM_PLAY, NEW_FROM_GLB, TRIAL, TRIAL_FROM_GLB, PlayConfirmation};
 use super::{components::*, resources::*};
 use bevy::{input_focus::InputFocus, prelude::*, text::EditableText};
 use feathrise_editor_core::{AssetPreviewFocus, EditorTextInputGuard, WorkspaceDomainState};
@@ -345,7 +345,7 @@ pub(super) fn input(
     };
     let mut launch = None;
     if let Request::Action { document, action, value } = &mut request
-        && matches!(action.as_str(), NEW_FROM_GLB | CONFIRM_PLAY)
+        && matches!(action.as_str(), NEW_FROM_GLB | TRIAL_FROM_GLB | TRIAL | CONFIRM_PLAY)
     {
         let snapshot = &tool.snapshot;
         if origin != Some(snapshot.revision) || snapshot.active != *document
@@ -355,7 +355,7 @@ pub(super) fn input(
         {
             return;
         }
-        if action == NEW_FROM_GLB {
+        if matches!(action.as_str(), NEW_FROM_GLB | TRIAL_FROM_GLB) {
             if *document != 0 || !tool.library_open { return; }
             match selection.saved_glb(&catalog, &editor) {
                 Ok(path) => *value = path,
@@ -365,6 +365,12 @@ pub(super) fn input(
                     state.ui_revision += 1;
                     return;
                 }
+            }
+        } else if action == TRIAL {
+            // 独立练习使用当前插件草稿，不发工程级试玩凭据，不写开局。
+            if *document == 0 || tool.busy() {
+                editor.status = "请等待当前角色编辑完成再试玩".into();
+                return;
             }
         } else {
             if *document == 0 || !snapshot.tabs.iter().any(|tab| tab.id == *document) { return; }
@@ -380,7 +386,7 @@ pub(super) fn input(
         }
     }
     let open_document = matches!(&request, Request::Action { action, .. }
-        if matches!(action.as_str(), "new" | "edit" | "duplicate" | NEW_FROM_GLB));
+        if matches!(action.as_str(), "new" | "edit" | "duplicate" | NEW_FROM_GLB | TRIAL_FROM_GLB));
     let reveal = matches!(
         request,
         Request::Open | Request::Activate { .. } | Request::Edit { .. }
@@ -711,7 +717,7 @@ fn publish_feedback(
         }
     } else {
         // 导入诊断与即将执行的确认提示是当前交互说明，不得伪装成一次成功保存。
-        if matches!(request, Request::Action { action, .. } if action == NEW_FROM_GLB)
+        if matches!(request, Request::Action { action, .. } if matches!(action.as_str(), NEW_FROM_GLB | TRIAL_FROM_GLB | TRIAL | "preview"))
             || snapshot.workbench.as_ref().is_some_and(|view| view.primary.iter().any(|id| id == CONFIRM_PLAY))
         {
             editor.status.clone_from(&snapshot.status);
