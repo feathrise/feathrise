@@ -352,6 +352,12 @@ pub(crate) fn handle_gltf_browser_input(
         return; // 热更错帧后的旧行索引不猜测目标。
     };
     if matches!(entry.kind, EditorGltfBrowserEntryKind::Cinematic(_)) { return; }
+    if sidebar.as_ref().is_some_and(|sidebar| sidebar.right == crate::ui::sidebars::EditorRightSidebarTab::Weights)
+        && let EditorGltfBrowserEntryKind::FileContent(file) = &entry.kind
+        && asset.weight_instance(file.instance.as_deref())
+    {
+        return; // 由公共 weight_row_input 消费，不让对象属性覆盖调权工具。
+    }
     if !matches!(entry.kind, EditorGltfBrowserEntryKind::FileContent(_)) && let Some(sidebar) = sidebar.as_mut() {
         sidebar.reveal_scene_properties(); // 左树选择后立即显示全高属性，保留导航和工具记忆。
     }
@@ -513,6 +519,7 @@ pub(crate) fn sync_gltf_browser_rows(
     }
     let (drag, locale, asset, reveal, sidebar, mut commands) = view;
     let asset_active = asset.path().is_some();
+    let weight_selection = asset.mounted_weights();
     let main_glb = (!asset_active).then(|| main_glb_draft(&editor, &session)).flatten();
     let motion = main_glb.map(|draft| &draft.motion);
     let selected_animation = main_glb.and_then(|draft| {
@@ -641,7 +648,11 @@ pub(crate) fn sync_gltf_browser_rows(
                 EditorGltfBrowserEntryKind::Placement { placement_id, .. } => placement_selected(placement_id),
                 EditorGltfBrowserEntryKind::MissingWaterBinding =>
                     selection_matches(state.selection.as_ref(), entry.selection.as_ref()),
-                EditorGltfBrowserEntryKind::FileContent(file) => if let Some(picked) = &state.picked_file {
+                EditorGltfBrowserEntryKind::FileContent(file) => if let Some((instance, index, picks)) = &weight_selection {
+                    file.instance.as_deref() == Some(*instance) && std::ptr::eq(*index, file.file.index.as_ref())
+                        && crate::ui::asset_preview::gltf_tree::weight_pick(index, file.raw)
+                            .is_some_and(|pick| picks.contains(&pick))
+                } else if let Some(picked) = &state.picked_file {
                     if state.compact_tree && picked.compact_selects_owner(file) {
                         true
                     } else if file.builtin.is_some() || picked.builtin.is_some() {

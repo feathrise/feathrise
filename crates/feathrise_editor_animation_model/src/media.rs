@@ -491,6 +491,7 @@ pub struct AssetPreviewState {
     pub external_title: Option<String>, // 领域标题由实际作者应用提供，不在编辑器内绑定游戏术语。
     pub render_visible: bool, // 角色画布滚出裁剪视口后同时暂停动画与额外渲染。
     pub scene_animation_tab: Option<u64>, // 场景相机展示绑定后的姿态，原模型画布不另开相机。
+    pub scene_tool_layer: Option<usize>, // 在场景原位显示完整模型时，使用摆放所在的绘制层。
     pub sidebar_model_tools_hidden: bool, // 主场景根只查看文件信息，文件列表的小预览只浏览模型。
     pub selected_path: Option<String>, // 与SceneEditorState做O(1)身份比较。
     /// 实际装载此模型的中央标签；同路径关闭重开不能沿用旧实例。
@@ -528,7 +529,7 @@ impl AssetPreviewState {
         (displayed.valid && Arc::ptr_eq(&displayed.document, document)
             && displayed.root == root && model.generation == displayed.generation
             && model.catalog.gltf == displayed.gltf && model.target == AssetPreviewModelTarget::Scene0
-            && model.scene_ready && self.render_visible && ready).then_some(displayed)
+            && model.scene_ready && (self.render_visible || self.scene_tool_active()) && ready).then_some(displayed)
     }
 
     pub fn modeling_base_mesh_ready(&self, document: &Arc<super::data::AnimationDocument>,
@@ -559,7 +560,11 @@ impl AssetPreviewState {
             && gesture.node == node && gesture.entity == entity && gesture.world == world && gesture.ticket == ticket)
     }
 
-    /// 场景中的源动画只借用完整模型文档。切换宿主时不能让新标签认领旧根。
+    pub fn scene_tool_active(&self) -> bool {
+        self.scene_tool_layer.is_some() && self.scene_animation_tab.is_some() && self.scene_animation_tab == self.selected_tab
+    }
+
+    /// 场景中的动画和模型工具共用当前文档。切换宿主时不能让新标签认领旧根。
     pub fn model_document_visible(&self) -> bool {
         self.render_visible || self.scene_animation_tab.is_some() && self.scene_animation_tab == self.selected_tab
     }
@@ -723,6 +728,7 @@ pub struct SceneAnimationTarget {
     pub root: Entity,
     pub world: Mat4,
     pub layer: usize,
+    pub model_tool: bool, // 直接展示源模型供建模或蒙皮使用。播放动作时由动画容器接管显示。
 }
 
 /// 图片/模型/音频按路径保留多个标签；只有活动文件使用唯一画布，后台只留下身份、视角或试听位置。
@@ -745,7 +751,17 @@ impl AssetPreviewWorkspace {
         self.expanded.as_ref().filter(|_| self.central_active).map(|tab| (tab.id, &tab.path))
     }
 
-    /// 同一套动作与文档只认当前宿主提供的来源。普通建模、文件树继续只读真实文件标签。
+    pub fn scene_tool_active(&self) -> bool {
+        self.scene_animation.as_ref().is_some_and(|target| target.model_tool)
+    }
+
+    /// 工具绑定看当前文档。只有独立标签和场景原位工具能取得基础网格的编辑权。
+    pub fn model_tool_target(&self, tab: PresetWorkspaceTab) -> Option<(u64, &str)> {
+        if tab == PresetWorkspaceTab::Scene && !self.scene_tool_active() { return None; }
+        self.animation_target(tab)
+    }
+
+    /// 文件标签和挂到场景中的引用使用同一个文档地址。
     pub fn animation_target(&self, tab: PresetWorkspaceTab) -> Option<(u64, &str)> {
         if tab == PresetWorkspaceTab::Scene {
             return self.scene_animation.as_ref().map(|target| (target.id, target.path.as_str()));

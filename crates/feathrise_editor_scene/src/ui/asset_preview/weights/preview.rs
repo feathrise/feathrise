@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, HashMap};
 const NODES_PER_FRAME: usize = 128;
 
 #[cfg(feature = "validation")]
-pub(super) fn heat_covers_skin(world: &World) -> bool {
+pub(crate) fn heat_covers_skin(world: &World) -> bool {
     let state = world.resource::<WeightEditor>();
     let preview = world.resource::<super::super::AssetPreviewState>();
     let Some(session) = state.session.as_ref() else { return false };
@@ -119,7 +119,15 @@ fn displayed_part(world: &World, part: &Part, root: Entity, surface: usize, expe
 
 /// 只在实窗验收失败时读取候选与实际句柄，区分绘制换代和动画绑定失败。
 #[cfg(feature = "validation")]
-pub(super) fn draw_diagnostic(world: &World) -> serde_json::Value {
+pub(crate) fn draw_diagnostic(world: &World) -> serde_json::Value {
+    use bevy::camera::visibility::{RenderLayers, VisibleEntities};
+    let camera = world.get_resource::<super::super::AssetPreviewState>().and_then(|preview| {
+        if preview.scene_tool_active() {
+            world.get_resource::<crate::resources::SceneEditorViewportState>().map(|viewport| viewport.camera)
+        } else { preview.camera }
+    });
+    let layers = |entity| world.get::<RenderLayers>(entity).map(|value| format!("{value:?}"));
+    let position = |entity| world.get::<GlobalTransform>(entity).map(|pose| pose.translation().to_array());
     let draw = world.resource::<WeightPreview>();
     let state = world.resource::<WeightEditor>();
     let session = state.session.as_ref();
@@ -141,15 +149,21 @@ pub(super) fn draw_diagnostic(world: &World) -> serde_json::Value {
             "current_material": part.current_material.as_ref().map(|material| format!("{:?}", material.id())),
             "visible": world.get::<InheritedVisibility>(part.entity).map(|value| value.get()),
             "root_visible": world.get::<InheritedVisibility>(part.root).map(|value| value.get()),
+            "camera_visible": camera.and_then(|camera| world.get::<VisibleEntities>(camera))
+                .map(|visible| visible.get(std::any::TypeId::of::<Mesh3d>()).contains(&part.entity)),
+            "layers": layers(part.entity), "position": position(part.entity), "root_position": position(part.root),
+            "first_joint": world.get::<SkinnedMesh>(part.entity)
+                .and_then(|skin| skin.joints.first()).and_then(|&joint| position(joint)),
         })
     };
     serde_json::json!({
+        "camera": camera.map(|entity| format!("{entity:?}")), "camera_layers": camera.and_then(layers),
         "session_key": session.map(|session| format!("{:?}", session.key)),
         "preview_key": draw.key.as_ref().map(|key| format!("{key:?}")),
         "roots": draw.roots.map(|root| root.map(|entity| format!("{entity:?}"))),
         "owner_root": session.map(|session| format!("{:?}", session.owner.root)),
         "owner_visible": session.and_then(|session| world.get::<InheritedVisibility>(session.owner.root)).map(|value| value.get()),
-        "state_revision": state.revision, "applied": draw.applied, "remaining_scan": draw.stack.len(),
+        "notice":state.notice, "state_revision": state.revision, "applied": draw.applied, "remaining_scan": draw.stack.len(),
         "heat_enabled": session.map(|session| session.heat), "original": session.map(|session| session.original),
         "heat_material": draw.heat_material.as_ref().map(|material| format!("{:?}", material.id())),
         "ready_revision": draw.ready_revision, "scanned_ready": draw.scanned_ready,

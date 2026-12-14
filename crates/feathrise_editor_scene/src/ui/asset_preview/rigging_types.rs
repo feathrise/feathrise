@@ -177,6 +177,8 @@ pub(super) struct MirrorDrag {
 pub(super) struct LandmarkDrag {
     pub index: usize,
     pub before: Vec3,
+    /// 参考姿势、对称面和输出都用模型坐标；拖动和网格吸附使用画布的世界坐标。
+    pub world_from_model: Mat4,
     pub start: Vec3,
     pub normal: Dir3,
     pub camera: MoveCamera,

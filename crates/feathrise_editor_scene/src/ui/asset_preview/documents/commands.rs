@@ -1,7 +1,7 @@
 //! 中央界面、动画状态机和剧情演出共用文档保存和历史，命令按当前文件身份发出。
 
 use super::{components::SharedDocumentTarget, resources::DocumentState, types::{Document, SourceKey, UiDocumentCommandStatus}, ui_layout::UiLayouts};
-use super::super::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, gltf_tree};
+use super::super::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace};
 use crate::{components::SceneEditorActionButton, types::EditorAction};
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
 use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
@@ -130,12 +130,11 @@ fn glb_status<'a>(
     animation: &'a AnimationEditorState, sidebar: Option<&SceneEditorSidebarState>, host: Option<&AnimationHost>,
 ) -> Option<(Option<u64>, &'a Session, UiDocumentCommandStatus)> {
     if sidebar.is_some_and(|sidebar| sidebar.right == EditorRightSidebarTab::Weights) { return None; }
-    let central = gltf_tree::central_glb(media, tab);
     let animation_target = media.animation_target(tab);
     let source = animation.author_path()?;
     let session = animation.sessions.get(source)?;
     let relative = source.strip_prefix(documents.asset_root()).ok()?;
-    let geometry = central.is_some_and(|path| Path::new(path) == relative);
+    let geometry = media.model_tool_target(tab).is_some_and(|(_, path)| Path::new(path) == relative);
     // 工程动作与角色预览同屏时，顶栏写入经过原请求复验的动作源文件。
     let author_source = if let Some(rig) = &animation.rig_preview {
         rig.request.matches(preview, media, tab, documents.asset_root())
@@ -159,7 +158,8 @@ fn glb_status<'a>(
         (pending_save || file_edit(&PendingAction::Save), file_edit(&PendingAction::Undo), file_edit(&PendingAction::Redo))
     } else { (pending_save, false, false) };
     let file_blocker = documents.file_writes.write_blocker(source);
-    if !author && !(dirty || undo || redo) && file_blocker.is_none() { return None; }
+    // 原位工具命令只属于当前模型。首次编辑尚未入栈时也要阻止快捷键穿透到场景。
+    if !author && !(geometry && media.scene_tool_active()) && !(dirty || undo || redo) && file_blocker.is_none() { return None; }
     let busy = animation.busy() || file_blocker.is_some();
     let blocked = if let Some(reason) = file_blocker { Some(reason) }
         else if busy { Some("GLB 文件操作尚未完成") }

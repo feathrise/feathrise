@@ -5,6 +5,7 @@ mod author;
 mod skin;
 mod skin_pick;
 
+pub(crate) use author::offset_x_field;
 pub(crate) use skin::visible_modeling_positions;
 
 use super::{

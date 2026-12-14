@@ -27,7 +27,9 @@ pub(crate) use resources::WeightEditor;
 #[cfg(feature = "validation")]
 pub(super) use validation::install as install_validation;
 #[cfg(feature = "validation")]
-pub(crate) use validation::PoseTarget;
+pub(crate) use validation::{PoseTarget, validation_weights};
+#[cfg(feature = "validation")]
+pub(crate) use preview::{draw_diagnostic, heat_covers_skin};
 
 use crate::SceneEditorSystemSet;
 use bevy::prelude::*;

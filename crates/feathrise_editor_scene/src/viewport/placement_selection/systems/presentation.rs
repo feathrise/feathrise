@@ -286,7 +286,7 @@ mod tests {
             .insert_resource(AssetPreviewState { selected_tab: Some(3), ..default() })
             .insert_resource(AssetPreviewWorkspace { scene_animation: Some(SceneAnimationTarget {
                 id: 3, scene, path: "actor.glb".into(), asset_root: default(), instance: "角色".into(),
-                index: 0, root: parent, world: Mat4::IDENTITY, layer: 0,
+                index: 0, root: parent, world: Mat4::IDENTITY, layer: 0, model_tool: false,
             }), ..default() });
         app.update();
         let selection = app.world().resource::<SelectedPlacementViewportState>();

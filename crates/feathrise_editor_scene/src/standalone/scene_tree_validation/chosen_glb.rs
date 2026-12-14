@@ -24,8 +24,14 @@ pub(super) fn skinned() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("skinned-glb")
 }
 
+pub(super) fn humanoid() -> bool {
+    std::env::var("FEATHRISE_SCENE_RIG_VALIDATION").as_deref() == Ok("1")
+}
+
 pub(super) fn asset_path() -> &'static str {
-    if skinned() { "scene/skinned_animated_rig.glb" } else { ASSET_PATH }
+    if skinned() { "scene/skinned_animated_rig.glb" }
+    else if humanoid() { "scene/actor.glb" }
+    else { ASSET_PATH }
 }
 
 pub(in crate::standalone) fn record(world: &World) -> Option<&ScenePlacementRecord> {
@@ -111,6 +117,7 @@ pub(super) fn visible_proof(world: &mut World, check: &mut Check) -> Result<Opti
                 if !world.get::<Mesh3d>(entity).is_some_and(|mesh| meshes.contains(mesh.0.id())) {
                     return false;
                 }
+                if humanoid() { return true; } // 已核对本轮独占文件路径、摆放标识和真实 Mesh3d。
                 if !skinned {
                     return world.get::<GltfMeshName>(entity).is_some_and(|name| name.0 == MESH);
                 }
@@ -128,6 +135,8 @@ pub(super) fn visible_proof(world: &mut World, check: &mut Check) -> Result<Opti
     });
     if skinned {
         proof["skinned_selection_border"] = Value::Bool(true);
+        let Some(positions) = super::native_mesh::instance_positions_at(world, &id, asset_path()) else { return Ok(None); };
+        proof["skinned_positions"] = json!(positions);
     }
     Ok(Some(proof))
 }

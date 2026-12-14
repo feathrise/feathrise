@@ -12,7 +12,7 @@ use super::{
     systems::{Gate, Target, queue},
 };
 use crate::{
-    viewport::{components::{ViewportCanvas, ViewportHost}, context::ViewportPointer},
+    viewport::{components::ViewportCanvas, context::ViewportPointer},
     resources::SceneEditorState,
     ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
 };
@@ -38,7 +38,7 @@ pub(super) fn input(
     mut bones: ResMut<BoneTargets>,
 ) {
     state.mouse = false;
-    let canvas = pointer.frame(ViewportHost::Asset);
+    let canvas = pointer.frame(target.host());
     let moving = animation.as_deref().is_some_and(AnimationEditorState::weight_motion_active);
     let enabled = gate.open(&editor)
         && state.pose_handoff.is_none()
@@ -101,6 +101,8 @@ pub(super) fn input(
                         !gesture.current(animation, motion, binding, target.path().unwrap_or_default()))
             })
             || canvas.is_none_or(|frame| frame.camera.size != stroke.view.size)
+            || stroke.problem.is_none() && target.preview.scene_tool_active()
+                && canvas.is_none_or(|frame| frame.camera.projection().in_model_space(target.world_from_model()) != Some(stroke.view))
             || mouse.pressed(MouseButton::Right)
             || mouse.pressed(MouseButton::Middle)
         {
@@ -151,7 +153,7 @@ pub(super) fn input(
         || !mouse.just_pressed(MouseButton::Left)
         || mouse.pressed(MouseButton::Right)
         || mouse.pressed(MouseButton::Middle)
-        || !pointer.accepts(ViewportHost::Asset)
+        || !pointer.accepts(target.host())
     {
         return;
     }
@@ -207,7 +209,12 @@ pub(super) fn input(
     let extend = keys
         .as_ref()
         .is_some_and(|keys| keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
+    // 静置索引用模型局部坐标，动作采样已包含实例世界变换，不能再乘一次。
     let projection = view.projection();
+    let projection = if !moving && target.preview.scene_tool_active() {
+        let Some(local) = projection.in_model_space(target.world_from_model()) else { return };
+        local
+    } else { projection };
     state.stroke = Some(Stroke {
         surface: session.surface,
         document: std::sync::Arc::downgrade(&session.doc),
@@ -268,7 +275,7 @@ pub(super) fn present_overlay(
         {
             return None;
         }
-        let (_, node, cursor) = canvas.iter().find(|(host, _, _)| host.0 == ViewportHost::Asset)?;
+        let (_, node, cursor) = canvas.iter().find(|(host, _, _)| host.0 == target.host())?;
         let size = node.size() * node.inverse_scale_factor();
 
         if session.tool.paint() && !session.original && cursor.cursor_over() {
@@ -280,7 +287,7 @@ pub(super) fn present_overlay(
     })();
     for (parent, mut node) in &mut overlays {
         if let Some((min, size, radius)) = brush
-            && canvas.get(parent.parent()).is_ok_and(|(host, ..)| host.0 == ViewportHost::Asset)
+            && canvas.get(parent.parent()).is_ok_and(|(host, ..)| host.0 == target.host())
         {
             node.display = Display::Flex;
             node.left = px(min.x);

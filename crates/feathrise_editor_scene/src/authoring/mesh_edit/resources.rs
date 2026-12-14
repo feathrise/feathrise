@@ -67,7 +67,7 @@ impl MeshEditState {
             tab: 1, revision: 1, generation: 1,
         };
         self.target = Some(EditTarget::Native(NativeTarget {
-            origin: super::native_source::NativeOrigin::Asset { binding, document },
+            origin: super::native_source::NativeOrigin::Asset { binding, document, viewport: ViewportHost::Asset },
             root, node, entity, world, source: None, author: None,
             pending_commit: None, pending_selection: None,
         }));
@@ -81,8 +81,11 @@ impl MeshEditState {
     /// 工具栏只读已进入编辑的场景来源，避免为文件名复制草稿和实例票据。
     pub(crate) fn native_scene_path(&self) -> Option<&str> {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
-        let super::native_source::NativeOrigin::Scene { source, .. } = &target.origin else { return None; };
-        Some(&source.path)
+        match &target.origin {
+            super::native_source::NativeOrigin::Scene { source, .. } => Some(&source.path),
+            super::native_source::NativeOrigin::Asset { binding, viewport: ViewportHost::Scene, .. } => Some(&binding.path),
+            _ => None,
+        }
     }
 
     /// 只有当前场景中正在编辑的摆放或源节点可接管检查器。独立模型和空气墙各有自己的属性页。
@@ -125,8 +128,10 @@ impl MeshEditState {
     /// 画布随文档切换，已捕获的网格手势不能出现在另一份文档上。
     pub(crate) fn viewport_host(&self) -> Option<ViewportHost> {
         Some(match self.target.as_ref()? {
-            EditTarget::Native(target) if matches!(&target.origin, super::native_source::NativeOrigin::Asset { .. })
-                => ViewportHost::Asset,
+            EditTarget::Native(target) => match &target.origin {
+                super::native_source::NativeOrigin::Asset { viewport, .. } => *viewport,
+                super::native_source::NativeOrigin::Scene { .. } => ViewportHost::Scene,
+            },
             _ => ViewportHost::Scene,
         })
     }
@@ -147,7 +152,7 @@ impl MeshEditState {
 
     pub(crate) fn native_model_base(&self) -> Option<NativeModelBase> {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
-        let super::native_source::NativeOrigin::Asset { binding, document } = &target.origin else { return None; };
+        let super::native_source::NativeOrigin::Asset { binding, document, .. } = &target.origin else { return None; };
         Some(NativeModelBase { document: document.clone(), source: binding.asset_root.join(&binding.path), tab: binding.tab,
             node: target.node, entity: target.entity, world: target.world })
     }

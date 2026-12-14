@@ -9,15 +9,21 @@ use super::{
 use crate::{
     resources::SceneEditorState,
     viewport::{
-        components::ViewportHost,
         context::ViewportPointer,
         placement_move::draw_element_transform,
         selection_outline::selection_color,
-        tool_preview::{AuthorToolFrame, AuthorToolGizmos, foreground::Foreground},
+        tool_preview::{self, AuthorToolFrame, AuthorToolGizmos, foreground::Foreground},
     },
 };
-use bevy::prelude::*;
+use bevy::{camera::visibility::VisibilitySystems, prelude::*};
 use feathrise_editor_core::EditorSettings;
+
+pub(super) fn install(app: &mut App) {
+    // 场景和源模型都在可见性传播前采用网格候选，点线面与手柄须读取同帧的显示回执。
+    app.add_systems(PostUpdate, draw_elements
+        .after(VisibilitySystems::VisibilityPropagate)
+        .before(tool_preview::configure_host));
+}
 
 /// 拓扑预览使用候选编号，细分可直接显示按当前点／边／面模式映射后的新选择。
 pub(super) fn display_selection(
@@ -38,7 +44,7 @@ pub(super) fn display_selection(
     (state.kind, state.selected.clone(), state.hover)
 }
 
-pub(super) fn draw_elements(
+fn draw_elements(
     state: Res<MeshEditState>,
     editor: Res<SceneEditorState>,
     settings: Option<Res<EditorSettings>>,
@@ -72,7 +78,7 @@ pub(super) fn draw_elements(
         return;
     };
     let vertices = &mesh.vertices;
-    if host == ViewportHost::Asset && let Some(candidate) = state.native_surface_candidate() {
+    if let Some(candidate) = state.native_surface_candidate() {
         // 已算出的点线面不能先于对应表面显示，避免快速拖动期间标记落在旧几何上。
         let shown = preview.as_deref().is_some_and(|preview|
             preview.displayed_gesture_matches(&candidate.document, candidate.node,

@@ -167,7 +167,8 @@ impl MoveInputContext<'_, '_> {
 
     /// 属性输入暂时接管键鼠，仍保留同一文件上的选区。
     pub(crate) fn asset_document_ready(&self, editor: &SceneEditorState) -> bool {
-        self.asset_host() && self.common_document_ready(editor) && self.lod.ready()
+        (self.asset_host() || self.media.as_ref().is_some_and(|media| media.scene_tool_active()))
+            && self.common_document_ready(editor) && self.lod.ready()
     }
 
     fn asset_host(&self) -> bool { self.workspace.active_tab != PresetWorkspaceTab::Scene }

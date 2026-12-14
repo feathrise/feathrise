@@ -10,6 +10,7 @@ use crate::{
     authoring::{EditorAuthoringSession, source_glbs::{self, PreparedSceneMeshEdit, SourceGlbEdits, SourceGlbOperation, SourceGlbTarget, SourcePrimitivePositionEdit, SourcePrimitiveTopologyEdit}},
     ui::{asset_preview::{AnimationEditorState, DocumentState, gltf_tree::TreeItemBinding, structure_edits},
         scene_context_menu::SceneObjectTarget},
+    viewport::components::ViewportHost,
 };
 use bevy::prelude::*;
 use feathrise_editor_animation_model::data::{AnimationDocument, GlbStructure, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, verify_scene_document_mesh_node_edit_base, verify_scene_mesh_node_edit};
@@ -201,10 +202,10 @@ pub(super) fn scene_surface_candidate(target: &super::types::NativeTarget, movem
         ticket: movement.surface_ticket, mesh: source.mesh, edit })
 }
 
-/// 文件标签和场景引用只提供来源与事务身份，几何、选择和手势共用同一实现。
+/// 同一模型文档可在场景原位或文件标签编辑。冻结视口归属，切换文档时不跨画布绘制旧选区。
 #[derive(Clone)]
 pub(super) enum NativeOrigin {
-    Asset { binding: TreeItemBinding, document: Arc<AnimationDocument> },
+    Asset { binding: TreeItemBinding, document: Arc<AnimationDocument>, viewport: ViewportHost },
     Scene { object: SceneObjectTarget, source: SourceGlbTarget, edits: SourceGlbEdits, hash: String },
 }
 
@@ -218,8 +219,8 @@ impl NativeOrigin {
 
     pub fn same_target(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Asset { binding: a, .. }, Self::Asset { binding: b, .. }) =>
-                a.asset_root == b.asset_root && a.path == b.path && a.tab == b.tab,
+            (Self::Asset { binding: a, viewport: va, .. }, Self::Asset { binding: b, viewport: vb, .. }) =>
+                va == vb && a.asset_root == b.asset_root && a.path == b.path && a.tab == b.tab,
             (Self::Scene { object: a, source: sa, .. }, Self::Scene { object: b, source: sb, .. }) =>
                 a.scene_id == b.scene_id && a.key == b.key && sa.path == sb.path,
             _ => false,
@@ -345,7 +346,7 @@ impl NativeSource {
         target: feathrise_editor_animation_model::resources::MeshGeometryTarget,
         project: &feathrise_editor_animation_model::host::AnimationProjectIdentity,
     ) -> Result<bool, String> {
-        let NativeOrigin::Asset { binding, document } = &self.origin else { return Err("来源不是独立 GLB".into()); };
+        let NativeOrigin::Asset { binding, document, .. } = &self.origin else { return Err("请重新选中源 GLB 网格".into()); };
         let source = binding.asset_root.join(&binding.path);
         if animation.sessions.get(&source).is_none_or(|session|
             session.source_changed || !Arc::ptr_eq(&session.document, document)) {
@@ -367,7 +368,7 @@ impl NativeSource {
         target: feathrise_editor_animation_model::resources::MeshGeometryTarget,
         project: &feathrise_editor_animation_model::host::AnimationProjectIdentity,
     ) -> Result<bool, String> {
-        let NativeOrigin::Asset { binding, document } = &self.origin else { return Err("来源不是独立 GLB".into()); };
+        let NativeOrigin::Asset { binding, document, .. } = &self.origin else { return Err("请重新选中源 GLB 网格".into()); };
         let (node, mesh, primitives) = (self.node, self.mesh, Arc::clone(&self.primitives));
         structure_edits::queue_from_if_changed(animation, binding, session, documents, document, Some((node, target, project.clone())), move |structure| {
             apply_topology(structure, node, mesh, &primitives, &output)

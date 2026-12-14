@@ -7,6 +7,19 @@ use std::path::Path;
 const UNKNOWN_CHUNK: u32 = 0x0ab1_23cd;
 
 #[test]
+fn unskinned_preview_replaces_an_exclusive_mesh_without_leaving_orphan_weights() {
+    let mut glb = fixture(&json!({
+        "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}],
+        "nodes":[{"mesh":0,"skin":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2,"TEXCOORD_0":3}}]}]
+    }), &[]);
+    glb.prepare_unskinned_preview(0).unwrap();
+    assert_eq!(glb.json["nodes"][0], json!({"mesh":0}));
+    assert_eq!(glb.json["meshes"].as_array().unwrap().len(), 1);
+    assert_eq!(glb.json["meshes"][0]["primitives"][0]["attributes"], json!({"POSITION":0,"TEXCOORD_0":3}));
+}
+
+#[test]
 fn unskinned_preview_keeps_shared_mesh_and_morph_data() {
     let mut glb = fixture(&json!({
         "asset":{"version":"2.0"}, "scenes":[{"nodes":[0,1]}],

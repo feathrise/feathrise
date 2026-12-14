@@ -325,7 +325,13 @@ impl Views<'_, '_> {
         if let Some(point) = self.rigging.as_deref().and_then(|rigging|
             rigging.selected_landmark(documents.asset_root(), preview))
         {
-            return Some((point, full.1 / 3.0));
+            let half = full.1 / 3.0;
+            if let Some(target) = self.media.as_ref().and_then(|media| media.scene_animation.as_ref())
+                .filter(|target| preview.scene_tool_active() && preview.selected_tab == Some(target.id))
+            {
+                return Some((target.world.transform_point3(point), Mat3::from_mat4(target.world).abs() * half));
+            }
+            return Some((point, half));
         }
         let model = preview.model.as_ref()?;
         if let AssetPreviewModelTarget::Primitive(id) = model.target {
@@ -396,7 +402,9 @@ impl Views<'_, '_> {
     pub(crate) fn has_asset_selection(&self) -> bool { self.asset_selection_frame().is_some() }
 
     pub(crate) fn focus(&mut self, host: ViewportHost, selected: bool) {
-        if host == ViewportHost::Scene {
+        let scene_landmark = selected && self.preview.as_ref().is_some_and(|preview| preview.scene_tool_active()
+            && self.rigging.as_ref().is_some_and(|rig| rig.mounted_tool(preview)));
+        if host == ViewportHost::Scene && !scene_landmark {
             self.editor.viewport_framing_requested = Some(if selected { EditorViewportFraming::Selected } else { EditorViewportFraming::Scene });
             return;
         }
@@ -411,7 +419,7 @@ impl Views<'_, '_> {
         let size = self.canvases.iter().find_map(|(canvas, node)| (canvas.0 == host && node.size().min_element() > 0.0)
             .then_some(node.size().as_uvec2())).unwrap_or(UVec2::ONE);
         if let Some(mut view) = self.view(host) {
-            view.set_bounds(center, half);
+            if host == ViewportHost::Asset { view.set_bounds(center, half); }
             view.frame(target_center, target_half, size);
             self.set_view(host, view);
         }

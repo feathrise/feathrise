@@ -21,6 +21,8 @@ use feathrise_editor_animation_model::{
     resources::AnimationEditorState,
 };
 
+pub(super) const SOURCE_EDIT_STATUS: &str = "正在编辑源 GLB，保存将影响该文件的全部引用";
+
 #[derive(Message)]
 pub(crate) struct OpenSourceMesh(pub SceneObjectTarget);
 
@@ -105,18 +107,12 @@ pub(super) fn open(
         if session.source_glb_busy || session.model_vegetation_busy || session.vegetation_cross_busy
             || session.preset_delete_pending() || transition.busy()
         {
-            editor.status = "场景操作正在完成，请等待后保存场景，再编辑源 GLB".into();
+            editor.status = "场景操作正在完成，请稍后再编辑源 GLB".into();
             return;
         }
         if !target.current(&editor, &session) { return; }
         let opens_model = menu_action.is_some_and(|action| !action.is_source_animation());
-        let in_scene = !opens_model
-            && !matches!(target.key, SceneObjectKey::MainFileAnimation(_));
-        if editor.dirty && !in_scene {
-            editor.status = "请先保存场景，再编辑源 GLB".into();
-            return;
-        }
-        if opens_model {
+        let (path, action) = if opens_model {
             let Some(path) = target.source_animation_path(&session) else { return; };
             focus = source_mesh_node(&target.key);
             let primitive = match &target.key {
@@ -135,21 +131,26 @@ pub(super) fn open(
             (Cow::Borrowed(path), None)
         } else {
             let Some((path, action)) = scene_animation_target(target, menu_action, &session) else { return; };
-            if in_scene {
-                if workspaces.active_tab != feathrise_editor_core::PresetWorkspaceTab::Scene { return; }
-                if animation.current().is_some_and(|session| session.pose.is_some()) {
-                    editor.status = "请先插入或还原临时姿势".into();
-                    return;
-                }
-                mount = material.4.target(target, &path, &session, &documents,
-                    media.scene_animation.as_ref().map(|active| active.root));
-                if mount.is_none() {
-                    editor.status = "请等待场景中的源 GLB 实例就绪后再打开动画".into();
-                    return;
-                }
-            }
             (path, Some(action))
+        };
+        // 显式「编辑源 GLB」仍打开文件。工具和片段只借用场景中选中的引用，其他摆放可保留未保存修改。
+        if tool.is_some() || !opens_model && !matches!(target.key, SceneObjectKey::MainFileAnimation(_)) {
+            if workspaces.active_tab != feathrise_editor_core::PresetWorkspaceTab::Scene { return; }
+            if animation.current().is_some_and(|session| session.pose.is_some()) {
+                editor.status = "请先插入或还原临时姿势".into();
+                return;
+            }
+            mount = material.4.target(target, &path, &session, &documents,
+                media.scene_animation.as_ref().map(|active| active.root), tool.is_some());
+            if mount.is_none() {
+                editor.status = "请等待场景中的源 GLB 实例就绪后再编辑".into();
+                return;
+            }
+        } else if editor.dirty {
+            editor.status = "请先保存场景，再编辑源 GLB".into();
+            return;
         }
+        (path, action)
     };
     if session.draft.as_ref().is_some_and(|draft| draft.source_glb_edits.version(&path).is_some()) {
         editor.status = "请先保存源 GLB 的结构改动，再打开源文件".into();
@@ -172,13 +173,9 @@ pub(super) fn open(
         editor.status = reason.into();
         return;
     }
-    if tool.is_some() && animation.current().is_some_and(|session| session.pose.is_some()) {
-        editor.status = "请先插入或还原临时姿势".into();
-        return;
-    }
     let tab = if let Some(mut target) = mount {
         if let Some(active) = media.scene_animation.as_ref().filter(|active|
-            active.scene == target.scene && active.instance == target.instance && active.root == target.root
+            active.scene == target.scene && active.instance == target.instance && active.root == target.root && active.model_tool == target.model_tool
                 && active.path == target.path && active.asset_root == target.asset_root)
         {
             // 已在预览的原件会被动画容器暂时隐藏，切片段时继续使用同一实例和草稿。
@@ -215,7 +212,7 @@ pub(super) fn open(
                 if let Some(layout) = layout.as_mut() { layout.content_visible = true; }
                 reveal.open_source(documents.asset_root(), &path, tab, focus, slots.is_some(), tool);
             }
-            "正在编辑源 GLB，保存将影响该文件的全部引用".into()
+            SOURCE_EDIT_STATUS.into()
         } else {
             // 未提交姿势仍需保留时间轴供用户处理，不能为了建模入口丢弃草稿。
             "已打开源 GLB，请先插入或还原临时姿势，再关闭时间轴".into()
@@ -319,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn source_tools_open_one_source_document_only_after_scene_save() {
+    fn source_tools_mount_the_selected_instance_without_switching_tabs_or_saving_scene() {
         for action in [SceneMenuAction::RigOrWeights, SceneMenuAction::NewSourceMorph, SceneMenuAction::EditSourceGlb] {
             let (mut app, mut target) = scene_app(action);
             assert!(target.allows(SceneMenuAction::RigOrWeights));
@@ -334,20 +331,48 @@ mod tests {
                 if dynamic { app.world_mut().write_message(OpenSourceMesh(target.clone())); }
                 app.update();
                 let workspace = app.world().resource::<AssetPreviewWorkspace>();
-                assert!(workspace.scene_animation.is_none());
+                assert!(!workspace.has_tabs() && workspace.scene_tool_active());
+                let mount = workspace.scene_animation.as_ref().unwrap();
+                assert_eq!(mount.path, "gltf/test.glb");
+                assert_eq!(mount.world.transform_point3(Vec3::ZERO), Vec3::new(1., 2., 3.));
+                assert_eq!(workspace.model_tool_target(feathrise_editor_core::PresetWorkspaceTab::Scene), Some((mount.id, mount.path.as_str())));
                 let animation = app.world().resource::<AnimationEditorState>();
                 assert!(!animation.timeline_shown() && animation.directory_pick.is_none());
-                if dirty {
-                    assert!(workspace.expanded.is_none());
-                    assert!(app.world().resource::<SceneEditorState>().status.contains("请先保存场景"));
-                } else {
-                    assert_eq!(workspace.expanded.as_ref().unwrap().path, "gltf/test.glb");
-                    assert!(app.world().resource::<SceneEditorSidebarState>().scene_tree_visible());
-                }
+                assert_eq!(app.world().resource::<SceneEditorState>().dirty, dirty);
+                assert!(app.world().resource::<SceneEditorSidebarState>().scene_tree_visible());
             }
             target.locked = true;
             assert!(!target.allows(action));
         }
+    }
+
+    #[test]
+    fn returning_to_object_mode_keeps_the_source_until_save_without_losing_the_scene() {
+        use feathrise_editor_animation_model::{data::tests::test_document, resources::Session};
+        use crate::ui::sidebars::EditorRightSidebarTab;
+        let (mut app, _) = scene_app(SceneMenuAction::RigOrWeights);
+        app.add_systems(Update, super::super::mounted::maintain.before(open));
+        app.world_mut().resource_mut::<SceneEditorState>().dirty = true;
+        app.update();
+        app.world_mut().resource_mut::<SceneContextMenuState>().ready = None;
+        app.update();
+        let target = app.world().resource::<AssetPreviewWorkspace>().scene_animation.as_ref().unwrap();
+        let path = target.asset_root.join(&target.path);
+        app.world_mut().resource_mut::<TreeReveal>().cancel_source();
+        {
+            let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+            animation.active = Some(path.clone());
+            let mut session = Session::new(test_document());
+            session.saved_cursor = None;
+            animation.sessions.insert(path, session);
+        }
+        app.update();
+        assert!(app.world().resource::<AssetPreviewWorkspace>().scene_tool_active());
+        app.world_mut().resource_mut::<AnimationEditorState>().current_mut().unwrap().saved_cursor = Some(0);
+        app.update();
+        assert!(!app.world().resource::<AssetPreviewWorkspace>().scene_tool_active());
+        assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::Scene);
+        assert!(app.world().resource::<SceneEditorState>().dirty);
     }
 
     #[test]

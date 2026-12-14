@@ -1,6 +1,6 @@
 //! 挂载蒙皮权重右栏，在共用画布工具栏上绑定选骨和修权动作。
 
-use feathrise_editor_glb_model::weights::{Tool, VertexWeights};
+use feathrise_editor_glb_model::weights::{Geometry, Tool, VertexWeights};
 use super::super::{
     animation::{AnimationEditorState, AnimationPreviewRuntime}, gltf_tree::PoseWeightSelection,
 };
@@ -240,7 +240,7 @@ pub(super) fn present(
     let editable = rail && session.is_some_and(|session| !session.original) && !motion;
     let editing = rail && session.is_some_and(|session| session.tool != Tool::Bone);
     tools.bind(&mut commands, rail.then_some(
-        (ViewportHost::Asset, if editing { ViewportMode::Edit } else { ViewportMode::Select })), working);
+        (target.host(), if editing { ViewportMode::Edit } else { ViewportMode::Select })), working);
     let finish = state.pose_handoff.is_none() && state.pose_return.as_ref().is_some_and(|entry|
         animation.as_deref().is_some_and(|animation| animation.can_return_to_pose(entry.bookmark.frame)));
     let exit = session.map(|s| Action::exit_for(s.dirty()));
@@ -347,6 +347,12 @@ pub(super) fn present(
                 locale,
                 "原作者关联已失效，当前按标准 GLB 中的实际节点编辑。",
                 "The authoring links are stale. Editing the actual nodes in the standard GLB.",
+            ).into(),
+            // 与拾取和遮挡检查一致。尚无同帧位置样本时，不能提示作者直接在动作帧上画。
+            Label::Notice if editing && session.is_some_and(|s| s.doc.has_position_morph(Geometry::Skin(s.surface))) => tr(
+                locale,
+                "此网格已有位置形态键，暂不支持点选或涂画。建议先调权，再创建形态键。",
+                "Vertex picking and painting are unavailable on meshes with position morphs. Edit weights before adding shape keys.",
             ).into(),
             Label::Notice if motion && state.pose_return.is_some() && session.is_some_and(|s| s.tool == Tool::Point) => tr(
                 locale,

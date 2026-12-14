@@ -84,8 +84,7 @@ impl TreeItemBinding {
         &self, asset_root: &Path, media: &AssetPreviewWorkspace, tab: PresetWorkspaceTab, preview: &AssetPreviewState,
     ) -> bool {
         self.asset_root.as_path() == asset_root
-            && central_glb(media, tab) == Some(self.path.as_str())
-            && media.expanded.as_ref().is_some_and(|entry| entry.id == self.tab)
+            && media.model_tool_target(tab) == Some((self.tab, self.path.as_str()))
             && preview.selected_tab == Some(self.tab)
             && preview.selected_path.as_deref() == Some(self.path.as_str())
             && preview.external_preview.is_none()
@@ -298,10 +297,7 @@ pub(super) fn install(app: &mut App) {
 }
 
 /// 两种 glTF 容器共享场景树和视口，二进制动画/蒙皮写入仍使用各自的格式校验。
-pub(crate) fn central_glb(media: &AssetPreviewWorkspace, tab: PresetWorkspaceTab) -> Option<&str> {
-    let path = media.active(tab).then(|| media.expanded.as_ref())??.path.as_str();
-    crate::ui::asset_icons::is_glb(path).then_some(path)
-}
+pub(crate) use feathrise_editor_animation_model::media::central_glb;
 
 /// 右栏文件选择独立于中央标签。只有作者正在查看该模型的属性时才显示它的工程动作。
 pub(crate) fn owns_properties(
@@ -312,7 +308,22 @@ pub(crate) fn owns_properties(
     central_glb(media, tab).is_some_and(|path| selected_asset == Some(path))
 }
 
-fn weight_pick(tree: &data::Tree, raw: usize) -> Option<super::weights::TreePick> {
+impl TreeInput<'_> {
+    pub(in crate::ui) fn weight_instance(&self, instance: Option<&str>) -> bool {
+        self.media.as_ref().and_then(|media| media.scene_animation.as_ref())
+            .is_some_and(|target| target.model_tool && Some(target.instance.as_str()) == instance)
+    }
+}
+
+impl TreeView<'_> {
+    pub(in crate::ui) fn mounted_weights(&self) -> Option<(&str, &data::Index, [super::weights::TreePick; 4])> {
+        let target = self.media.as_ref()?.scene_animation.as_ref()?;
+        if !target.model_tool || self.sidebar.as_ref()?.right != EditorRightSidebarTab::Weights { return None; }
+        Some((&target.instance, self.state()?.search_index()?, self.weights.as_ref()?.selected_tree(Some(target.id))?))
+    }
+}
+
+pub(in crate::ui) fn weight_pick(tree: &data::Index, raw: usize) -> Option<super::weights::TreePick> {
     use super::weights::TreePick;
     if !tree.is_scene_zero_row(raw) { return None; }
     let row = tree.get(raw)?;
@@ -329,9 +340,9 @@ pub(super) fn current_source(
     state: &TreeState, documents: &DocumentState, media: &AssetPreviewWorkspace,
     preview: &AssetPreviewState, workspace: &VegetationPresetEditorState,
 ) -> bool {
-    let Some(path) = central_glb(media, workspace.active_tab) else { return false; };
+    let Some((tab, path)) = media.model_tool_target(workspace.active_tab) else { return false; };
     let Some(model) = preview.model.as_ref() else { return false; };
-    state.last_central_glb == media.expanded.as_ref().map(|entry| entry.id)
+    state.last_central_glb == Some(tab)
         && preview.selected_path.as_deref() == Some(path)
         && state.selected.as_ref().map(Source::key) == Some((documents.asset_root(), path, model.generation))
 }
@@ -372,17 +383,29 @@ pub(super) fn weight_row_input(
     preview: Res<AssetPreviewState>,
     workspace: Res<VegetationPresetEditorState>,
     guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
-    clicks: Query<(&Slot, &EditorButtonClick), Changed<EditorButtonClick>>,
+    browser: Option<Res<crate::ui::gltf_browser::EditorGltfBrowserState>>,
+    clicks: Query<(&Slot, &EditorButtonClick, Option<&crate::ui::gltf_browser::SceneEditorGltfBrowserRow>),
+        Changed<EditorButtonClick>>,
     mut picks: MessageWriter<super::weights::TreePick>,
 ) {
     if sidebar.right != EditorRightSidebarTab::Weights || !sidebar.scene_tree_visible()
         || guard.as_ref().is_some_and(|guard| guard.blocked())
         || !current_source(&state, &documents, &media, &preview, &workspace) { return; }
     let Some(Ok(rows)) = state.result() else { return };
-    for (slot, click) in &clicks {
-        if click.is_clicked() && let Some((revision, index, _, _)) = slot.bound
-            && revision == state.revision && let Some(pick) = weight_pick(rows, index)
-        {
+    for (slot, click, row) in &clicks {
+        if !click.is_clicked() { continue; }
+        // 只把正在调权的那份摆放映射到同一目录的原始行，其他同源摆放不能替它切骨。
+        let raw = if let Some(target) = media.scene_animation.as_ref().filter(|target| target.model_tool) {
+            let Some((directory, raw)) = row.zip(browser.as_deref())
+                .and_then(|(row, browser)| row.mounted_row(browser, &target.instance)) else { continue };
+            if !preview.scene_tool_active() || !std::ptr::eq(directory, &**rows) { continue; }
+            raw
+        } else {
+            let Some((revision, raw, _, _)) = slot.bound else { continue };
+            if revision != state.revision { continue; }
+            raw
+        };
+        if let Some(pick) = weight_pick(rows, raw) {
             picks.write(pick);
             break;
         }
@@ -522,10 +545,11 @@ fn update(
     mut state: ResMut<TreeState>,
     mut commands: Commands,
 ) {
-    let current = central_glb(&media, workspace.active_tab);
+    let target = media.model_tool_target(workspace.active_tab);
+    let current = target.map(|(_, path)| path);
     let root = documents.asset_root();
     if editor.open && !editor.close_requested {
-        let tab = current.and_then(|_| media.expanded.as_ref().map(|entry| entry.id));
+        let tab = target.map(|(tab, _)| tab);
         if state.last_central_glb != tab {
             state.last_central_glb = tab;
             if tab.is_some() && sidebar.navigator != EditorNavigatorTab::SceneTree {
@@ -648,11 +672,17 @@ impl TreeView<'_> {
     pub(crate) fn path(&self) -> Option<&str> {
         central_glb(self.media.as_deref()?, self.workspace.as_ref()?.active_tab)
     }
+
+    /// 场景保留摆放树，工具仍使用同一模型目录的原始行和选区。
+    pub(crate) fn model_path(&self) -> Option<&str> {
+        self.media.as_ref()?.model_tool_target(self.workspace.as_ref()?.active_tab).map(|(_, path)| path)
+    }
     pub(crate) fn state(&self) -> Option<&TreeState> { self.state.as_deref() }
 
     pub(in crate::ui) fn owns_source_tab(&self, root: &Path, path: &str, tab: u64) -> bool {
-        self.path() == Some(path) && self.documents.as_ref().is_some_and(|doc| doc.asset_root() == root)
-            && self.media.as_ref().and_then(|m| m.expanded.as_ref()).is_some_and(|entry| entry.id == tab)
+        self.documents.as_ref().is_some_and(|doc| doc.asset_root() == root)
+            && self.media.as_ref().zip(self.workspace.as_ref()).is_some_and(|(media, workspace)|
+                media.model_tool_target(workspace.active_tab) == Some((tab, path)))
     }
 
     /// 文件标签可先于目录恢复。等已发布的树与当前动画草稿使用同一索引后才能定位。
@@ -706,7 +736,7 @@ impl TreeView<'_> {
     }
 
     pub(in crate::ui) fn scene_animation(&self) -> Option<&feathrise_editor_animation_model::media::SceneAnimationTarget> {
-        self.media.as_ref()?.scene_animation.as_ref()
+        self.media.as_ref()?.scene_animation.as_ref().filter(|target| !target.model_tool)
     }
 
     /// 文件页和场景都按显式选区显示节点属性。打开片段时默认定位的第一条通道只用于时间轴。
@@ -766,11 +796,6 @@ impl TreeView<'_> {
         Some(file)
     }
 
-    pub(in crate::ui) fn source_row_selected(&self, raw: usize) -> bool {
-        self.state().is_some_and(|state| if raw == usize::MAX { state.selected_row.is_none() }
-            else { state.selected_row == Some(raw) && state.selected_rows.len() == 1 })
-    }
-
     /// 形态键属于网格。选区必须指向 Scene0 中实际实例化该网格的节点。
     pub(super) fn morph_source(&self) -> Option<crate::authoring::mesh_edit::MorphSource> {
         use super::types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase};
@@ -779,7 +804,7 @@ impl TreeView<'_> {
         let preview = self.preview.as_deref()?;
         let model = preview.model.as_ref()?;
         if !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
-            || !preview.render_visible || model.target != AssetPreviewModelTarget::Scene0
+            || (!preview.render_visible && !preview.scene_tool_active()) || model.target != AssetPreviewModelTarget::Scene0
             || self.sidebar.as_ref()?.right != EditorRightSidebarTab::Assets
             || state.selected_rows.len() != 1
         { return None; }
@@ -1052,7 +1077,7 @@ impl TreeInput<'_> {
     }
 
     /// 树点击与画布命中共用一次提交，选区、对象属性和姿势目标同步更新。仅 Shift 连选依赖可见序号。
-    pub(super) fn select_row(&mut self, revision: u64, index: usize, visible: usize,
+    pub(in crate::ui) fn select_row(&mut self, revision: u64, index: usize, visible: usize,
         editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState,
         modifiers: crate::ui::gltf_browser::TreeModifiers) -> bool {
         if !self.allowed(editor) || !self.current() { return false; }
@@ -1090,7 +1115,7 @@ impl TreeInput<'_> {
 
     pub(in crate::ui) fn animating_instance(&self, instance: Option<&str>, path: &str) -> bool {
         self.media.as_ref().and_then(|media| media.scene_animation.as_ref())
-            .is_some_and(|source| Some(source.instance.as_str()) == instance && source.path == path)
+            .is_some_and(|source| !source.model_tool && Some(source.instance.as_str()) == instance && source.path == path)
     }
 
     pub(in crate::ui) fn inspect_tree_row(&mut self, path: PathBuf, item: Option<ContentItem>, properties: Option<GlbTreeProperties>, with_modifiers: bool) {

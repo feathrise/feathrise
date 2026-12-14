@@ -152,7 +152,7 @@ pub(super) fn actions(
         return;
     }
     let central = context.central();
-    let session = current_session(&state, source);
+    let session = current_session(&state, source, context.preview.scene_tool_active());
     let has_motion = source.entry == Entry::Skinned;
     let motion_page = central && has_motion;
     let motion_shown = motion_page && context.motion_properties_shown();
@@ -203,15 +203,17 @@ pub(super) fn actions(
             });
         }
         let picking_reference = state.session.as_ref().is_some_and(Session::reference_mode);
-        let target = picking_reference.then(|| source.path.to_owned());
+        let mounted = context.preview.scene_tool_active();
+        let target = (picking_reference && !mounted).then(|| source.path.to_owned());
         let (mut sidebar, layout, mut editor, ..) = contexts.p1();
+        // 绑骨另存新文件，清除进入源模型工具时的通用写回提示。
+        if mounted { editor.status.clear(); }
         if let Some(target) = target {
-            // 固定当前模型的属性身份。左栏引用高亮读取独立的参考选择。
             editor.selected_asset = Some(target);
-            if picking_reference {
-                sidebar.navigator = EditorNavigatorTab::Assets;
-            }
             sidebar.reveal_asset_properties();
+        }
+        if picking_reference {
+            sidebar.navigator = EditorNavigatorTab::Assets;
         }
         if central {
             sidebar.rigging_available = true;
@@ -233,8 +235,14 @@ pub(super) fn actions(
     if action == RigAction::Close && session.is_some() {
         state.cancel_work();
         state.panel_open = false;
+        let mounted = context.preview.scene_tool_active();
         let (mut sidebar, ..) = contexts.p1();
-        sidebar.reveal_properties();
+        if mounted {
+            sidebar.navigator = EditorNavigatorTab::SceneTree;
+            sidebar.reveal_scene_properties();
+        } else {
+            sidebar.reveal_properties();
+        }
         return;
     }
     if session.is_none() || state.work.is_some() {
@@ -302,7 +310,7 @@ pub(super) fn sync_sidebar(
     let (available, motion, owns_properties, receipt) = {
         let context = contexts.p0();
         let source = context.central().then(|| context.candidate()).flatten();
-        let session = source.and_then(|source| current_session(&state, source));
+        let session = source.and_then(|source| current_session(&state, source, context.preview.scene_tool_active()));
         let motion = source.is_some_and(|source| source.entry == Entry::Skinned);
         (session.is_some() && !motion, motion, context.owns_properties(), motion && session.is_some())
     };
@@ -341,11 +349,10 @@ pub(super) fn sync_sidebar(
     }
 }
 
-fn current_session<'a>(state: &'a RiggingState, source: Candidate<'_>) -> Option<&'a Session> {
-    state
-        .session
-        .as_ref()
-        .filter(|session| state.panel_open && session.matches(source))
+fn current_session<'a>(state: &'a RiggingState, source: Candidate<'_>, mounted: bool) -> Option<&'a Session> {
+    // 场景不自动切到生成文件，原面板继续显示该次发布的文件名与警告。
+    state.session.as_ref().filter(|session| state.panel_open && (session.matches(source)
+        || mounted && session.result.is_some() && source.same_generation(&session.source)))
 }
 
 fn blender_locator(settings: &EditorSettings) -> BlenderLocator {
@@ -502,8 +509,8 @@ pub(super) fn poll(
             session.warnings = published.warnings;
             session.draft = None;
             session.notice = Notice::Saved { joints, vertices };
-            // 仅从仍在查看的中央原件切到结果，动作、骨架和权重随后共用真实加载的模型。
-            if context.owns_properties() {
+            // 只有独立模型标签跟随生成文件。场景保留摆放引用，避免把原件替换成新模型。
+            if !context.preview.scene_tool_active() && context.owns_properties() {
                 let (mut media, mut workspace, mut editor, mut sidebar) = contexts.p1();
                 if let Err(error) = open_generated_model(&mut media, &mut workspace, &published.path, &preview, &navigation) {
                     editor.status = format!("{} · {error}", published.path);
@@ -555,7 +562,7 @@ pub(super) fn present(
 ) {
     let locale = locale.as_deref().copied().unwrap_or_default();
     let candidate = context.candidate();
-    let session = candidate.and_then(|source| current_session(&state, source));
+    let session = candidate.and_then(|source| current_session(&state, source, context.preview.scene_tool_active()));
     let has_motion = candidate.is_some_and(|source| source.entry == Entry::Skinned);
     let motion_page = context.central() && has_motion;
     let busy = state.work.is_some();
@@ -712,6 +719,22 @@ fn notice(locale: EditorLocale, session: &Session) -> String {
         }
     };
     locale.text(key).to_owned()
+}
+
+#[test]
+fn scene_rigging_keeps_its_receipt_only_on_the_original_mount() {
+    let source = Candidate { root: std::path::Path::new("assets"), path: "models/actor.glb",
+        generation: 3, entry: Entry::Unskinned };
+    let mut state = RiggingState::default();
+    let mut session = Session::new(source.key());
+    session.result = Some("models/actor_rigged.glb".into());
+    state.session = Some(session);
+    state.panel_open = true;
+    assert!(current_session(&state, source, true).is_some());
+    assert!(current_session(&state, source, false).is_none());
+    assert!(current_session(&state, Candidate { generation: 4, ..source }, true).is_none());
+    state.panel_open = false;
+    assert!(current_session(&state, source, true).is_none());
 }
 
 #[test]

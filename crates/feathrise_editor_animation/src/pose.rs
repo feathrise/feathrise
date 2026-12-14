@@ -813,7 +813,7 @@ mod tests {
         let path = preview.selected_path.clone().unwrap();
         preview.selected_tab = Some(91);
         app.world_mut().resource_mut::<AssetPreviewWorkspace>().scene_animation = Some(SceneAnimationTarget {
-            id: 91, scene: default(), asset_root, path, root, instance: "one".into(), index: 0, world: parent, layer: 0,
+            id: 91, scene: default(), asset_root, path, root, instance: "one".into(), index: 0, world: parent, layer: 0, model_tool: false,
         });
         app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
         app.update();

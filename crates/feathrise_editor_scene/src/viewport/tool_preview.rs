@@ -102,7 +102,7 @@ fn switching_documents_clears_scene_tools_before_the_asset_draws() {
     }
 }
 
-pub(super) fn configure_host(
+pub(crate) fn configure_host(
     document: ActiveDocument,
     mut foreground: ResMut<foreground::Foreground>,
     mut store: ResMut<GizmoConfigStore>,

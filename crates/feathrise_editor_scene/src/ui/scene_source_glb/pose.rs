@@ -475,7 +475,7 @@ pub(in crate::ui) fn selected_record<'a>(
     Some((index, record))
 }
 
-fn selected(browser: &EditorGltfBrowserState, editor: &SceneEditorState, session: &EditorAuthoringSession) -> Option<SceneObjectTarget> {
+pub(crate) fn selected(browser: &EditorGltfBrowserState, editor: &SceneEditorState, session: &EditorAuthoringSession) -> Option<SceneObjectTarget> {
     let (index, record) = selected_record(browser, editor, session)?;
     let mesh = browser.selection.as_ref()?;
     Some(SceneObjectTarget {

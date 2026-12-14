@@ -1,4 +1,4 @@
-//! 绑骨只操作当前项目预览中的完整 Scene0，其他页面和模态沿用编辑器输入门。
+//! 绑骨始终读取当前工作台展示的完整 Scene0，其他页面和模态沿用编辑器输入门。
 
 use std::path::Path;
 
@@ -32,8 +32,8 @@ impl ReferenceContext<'_> {
         ) else { return false };
         let source = &session.source;
         session.reference_mode()
-            && media.active(workspace.active_tab)
-            && media.expanded.as_ref().is_some_and(|tab| tab.path == source.path)
+            && media.model_tool_target(workspace.active_tab)
+                .is_some_and(|(tab, path)| preview.selected_tab == Some(tab) && path == source.path)
             && documents.asset_root() == source.root.as_path()
             && preview.selected_path.as_deref() == Some(source.path.as_str())
             && matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
@@ -148,11 +148,16 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn central(&self) -> bool {
-        self.media.active(self.workspace.active_tab)
+        self.media.model_tool_target(self.workspace.active_tab).is_some()
     }
 
     pub(super) fn active_tab_id(&self) -> Option<u64> {
-        self.media.expanded.as_ref().filter(|_| self.central()).map(|tab| tab.id)
+        self.media.model_tool_target(self.workspace.active_tab).map(|(id, _)| id)
+    }
+
+    pub(super) fn world_from_model(&self) -> Mat4 {
+        self.media.scene_animation.as_ref().filter(|_| self.preview.scene_tool_active())
+            .map_or(Mat4::IDENTITY, |target| target.world)
     }
 
     pub(super) fn motion_target(&self) -> Option<crate::ui::file_manager::ProjectMotionTarget> {
@@ -210,14 +215,12 @@ impl Context<'_, '_> {
         {
             return None;
         }
-        // 中央活动标签的路径可以独立于侧栏选择；隐藏的模型不能继续绑骨或采用迟到结果。
-        let visible = if self.central() {
-            self.media
-                .expanded
-                .as_ref()
-                .is_some_and(|tab| tab.path == path)
+        // 场景挂载和独立文件都只认活动文档，侧栏选取参考动作不会改变绑骨对象。
+        let visible = if let Some((tab, active)) = self.media.model_tool_target(self.workspace.active_tab) {
+            self.preview.selected_tab == Some(tab) && active == path
         } else {
-            self.sidebar.right == EditorRightSidebarTab::Assets
+            self.preview.scene_animation_tab.is_none()
+                && self.sidebar.right == EditorRightSidebarTab::Assets
                 && self.inspector_shown()
                 && self.editor.selected_asset.as_deref() == Some(path)
         };

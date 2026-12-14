@@ -44,9 +44,8 @@ pub(crate) fn install(app: &mut App) {
             .in_set(crate::SceneEditorSystemSet::Input)
             .after(feathrise_editor_ui::EditorUiSystemSet::NumericInput)
             .before(crate::viewport::placement_move::handle_placement_move)
-            .before(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard))
-        .add_systems(Update, render::draw_elements
-            .in_set(crate::SceneEditorSystemSet::Presentation));
+            .before(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard));
+    render::install(app);
 }
 
 #[cfg(test)]

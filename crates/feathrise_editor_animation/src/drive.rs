@@ -22,8 +22,8 @@ fn model_owner_matches(state: &AnimationEditorState, preview: &AssetPreviewState
     host: &AnimationHost, source: &Path, owner: ModelEditOwner, hidden_weight: bool) -> bool {
     host.open && !host.closing && !host.switching_scene
         && (host.weights_own_viewport || hidden_weight && !host.geometry_owns_viewport)
-        && media.active(host.tab)
-        && media.expanded.as_ref().is_some_and(|tab| tab.id == owner.tab && host.asset_root().join(&tab.path) == source)
+        && media.model_tool_target(host.tab).is_some_and(|(tab, path)| tab == owner.tab
+            && host.asset_root().join(path) == source)
         && preview.selected_path.as_ref().is_some_and(|path| host.asset_root().join(path) == source)
         && preview.scene_root() == Some(owner.root)
         && preview.model.as_ref().is_some_and(|model| model.generation == owner.generation
@@ -32,11 +32,11 @@ fn model_owner_matches(state: &AnimationEditorState, preview: &AssetPreviewState
 }
 
 /// 同一文档的已验证画面即使暂时不可交互，也可冻结其实际标签、节点和实例。
-fn geometry_origin(preview: &AssetPreviewState, media: &AssetPreviewWorkspace,
+fn geometry_origin(preview: &AssetPreviewState, model_target: Option<(u64, &str)>,
     asset_root: &Path, source: &Path, document: &Arc<AnimationDocument>, target: Option<&Arc<AnimationDocument>>, node: usize)
     -> Option<(MeshGeometryTarget, Arc<AnimationDocument>)> {
-    let tab = media.expanded.as_ref()?;
-    if asset_root.join(&tab.path) != source || preview.selected_tab != Some(tab.id)
+    let (tab, path) = model_target?;
+    if asset_root.join(path) != source || preview.selected_tab != Some(tab)
         || preview.selected_path.as_ref().is_none_or(|path| asset_root.join(path) != source) { return None; }
     let displayed = preview.displayed_document.as_ref()?;
     let model = preview.model.as_ref()?;
@@ -49,7 +49,7 @@ fn geometry_origin(preview: &AssetPreviewState, media: &AssetPreviewWorkspace,
         || model.target != feathrise_editor_animation_model::media::AssetPreviewModelTarget::Scene0
         || !matches!(&preview.content, feathrise_editor_animation_model::media::AssetPreviewContent::Model { handle, .. }
             if handle == &displayed.scene) { return None; }
-    Some((MeshGeometryTarget { tab: tab.id, entity: model.scene_nodes.get(&node)?.entity,
+    Some((MeshGeometryTarget { tab, entity: model.scene_nodes.get(&node)?.entity,
         root, generation: model.generation }, displayed.document.clone()))
 }
 
@@ -58,10 +58,13 @@ fn conflict_history_current(origin: &MeshGeometryWork, action: &PendingAction, s
     media: &AssetPreviewWorkspace, host: &AnimationHost) -> bool {
     let MeshGeometryWorkTarget::ConflictedHistory { session: identity, project, tab, cursor, forward, target } = &origin.target
         else { return false; };
+    // 停放的文件仍保留历史；场景原位工具没有文件标签，由同一次挂载认领。
+    let owns = |id, path: &str| id == *tab && host.asset_root().join(path) == origin.source;
     if host.project_identity.as_ref() != Some(project) || !Arc::ptr_eq(identity, &session.identity)
         || !Arc::ptr_eq(&session.document, &origin.before) || session.cursor != *cursor
-        || !session.mesh_visual_needs_proof() || !media.tabs().any(|item|
-            item.id == *tab && host.asset_root().join(&item.path) == origin.source) { return false; }
+        || !session.mesh_visual_needs_proof()
+        || !(media.model_tool_target(host.tab).is_some_and(|(id, path)| owns(id, path))
+            || media.tabs().any(|item| owns(item.id, &item.path))) { return false; }
     let edit = if *forward && matches!(action, PendingAction::Redo) { session.history.get(*cursor) }
         else if !*forward && matches!(action, PendingAction::Undo) {
             cursor.checked_sub(1).and_then(|index| session.history.get(index))
@@ -84,6 +87,8 @@ pub(super) fn drive(
     mut state: ResMut<AnimationEditorState>,
 ) {
     let host = &context.host;
+    // 源模型在场景原位编辑时，可能另有停放的文件。命令、后台回执和历史必须使用同一文档身份。
+    let model_target = media.model_tool_target(host.tab);
     state.sync_animation_scope(host.tab, host.open && !host.closing && !host.switching_scene, host.weights_own_viewport);
     if state.rig_preview.as_ref().is_some_and(|request| {
         !context.host.open || context.host.closing
@@ -216,18 +221,14 @@ pub(super) fn drive(
         let is_current = if geometry_action {
             confirmed_geometry && geometry_work.as_ref().is_some_and(|origin| match &origin.target {
                 MeshGeometryWorkTarget::Surface { target, .. } =>
-                    host.tab == feathrise_editor_core::PresetWorkspaceTab::AssetPreview
-                        && media.expanded.as_ref().is_none_or(|tab| tab.id == target.tab
-                            && documents.asset_root().join(&tab.path) == work.path)
+                    model_target.is_some_and(|(tab, path)| tab == target.tab && documents.asset_root().join(path) == work.path)
                         && preview.selected_path.as_ref().is_none_or(|path| documents.asset_root().join(path) == work.path)
                         && preview.selected_tab.is_none_or(|tab| tab == target.tab)
                         && preview.scene_root().is_none_or(|root| root == target.root)
                         && preview.model.as_ref().is_none_or(|model| model.generation == target.generation
                             && model.scene_nodes.get(&origin.node).is_none_or(|node| node.entity == target.entity)),
                 MeshGeometryWorkTarget::ConflictedHistory { tab, .. } =>
-                    host.tab == feathrise_editor_core::PresetWorkspaceTab::AssetPreview
-                        && media.expanded.as_ref().is_some_and(|item| item.id == *tab
-                            && documents.asset_root().join(&item.path) == work.path),
+                    model_target.is_some_and(|(id, path)| id == *tab && documents.asset_root().join(path) == work.path),
             })
         } else if model_owner.is_some() { model_current }
         else { state.author_path() == Some(work.path.as_path()) };
@@ -251,7 +252,8 @@ pub(super) fn drive(
                 || (model_owner.is_some() && !confirmed_geometry && (!model_current || !pose_current || stale_source || replaced_document))
                 // 同文件材质撤销编辑的是已冻结的作者草稿。子资产在原路径换代不能吞掉用户刚确认的历史动作。
                 || (asset_edit && !confirmed_geometry && if model_owner.is_some() { !model_current } else {
-                    !is_current || !host.open || host.closing || host.switching_scene || host.weights_own_viewport || !media.active(host.tab)
+                    !is_current || !host.open || host.closing || host.switching_scene || host.weights_own_viewport
+                        || model_target.is_none_or(|(_, path)| documents.asset_root().join(path) != work.path)
                 })
                 || (structure && (stale_source && !confirmed_geometry || replaced_document || geometry_action && !confirmed_geometry)) {
                 if stale_source && let Some(session) = state.sessions.get_mut(&work.path) {
@@ -673,11 +675,10 @@ pub(super) fn drive(
                     Arc::ptr_eq(&session.document, &request.expected)
                         && (!session.source_changed || session.conflicted_mesh_history(&action)))
             {
-                launch(&mut state, action, &preview, &media, documents.asset_root(), documents.project_identity.as_ref(), Some((request.source, request.owner)));
+                launch(&mut state, action, &preview, model_target, documents.asset_root(), documents.project_identity.as_ref(), Some((request.source, request.owner)));
             } else if host.open && !host.closing && !host.switching_scene && host.weights_own_viewport
                 && state.active.as_deref().is_none_or(|source| source == request.source.as_path())
-                && media.expanded.as_ref().is_none_or(|tab| tab.id == request.owner.tab
-                    && documents.asset_root().join(&tab.path) == request.source)
+                && model_target.is_some_and(|(tab, path)| tab == request.owner.tab && documents.asset_root().join(path) == request.source)
                 && preview.selected_path.as_ref().is_none_or(|path| documents.asset_root().join(path) == request.source)
                 && preview.selected_tab.is_none_or(|tab| tab == request.owner.tab)
                 && preview.scene_root().is_none_or(|root| root == request.owner.root)
@@ -697,7 +698,7 @@ pub(super) fn drive(
                     super::request::launch(&mut state);
                 }
             } else if let Some(action) = state.pending.take() {
-                launch(&mut state, action, &preview, &media, documents.asset_root(), documents.project_identity.as_ref(), None);
+                launch(&mut state, action, &preview, model_target, documents.asset_root(), documents.project_identity.as_ref(), None);
             } else if state.failed != state.active
                 && let Some(path) = state.active.clone().filter(|path| !documents.reserves_file(path) && state.sessions.get(path)
                     .is_some_and(|session| session.source_changed && (!session.external_change_confirmed
@@ -726,7 +727,7 @@ pub(super) fn drive(
                 }),
             });
         } else if let Some(action) = state.pending.take() {
-            launch(&mut state, action, &preview, &media, documents.asset_root(), documents.project_identity.as_ref(), None);
+            launch(&mut state, action, &preview, model_target, documents.asset_root(), documents.project_identity.as_ref(), None);
         } else if state.failed != state.active
             && state.active.as_ref().is_none_or(|path| !documents.reserves_file(path))
             && state
@@ -734,7 +735,7 @@ pub(super) fn drive(
                 .is_some_and(|session| session.source_changed && (!session.external_change_confirmed
                     || !session.dirty() && !session.mesh_visual_needs_proof()))
         {
-            launch(&mut state, PendingAction::Reload, &preview, &media, documents.asset_root(), documents.project_identity.as_ref(), None);
+            launch(&mut state, PendingAction::Reload, &preview, model_target, documents.asset_root(), documents.project_identity.as_ref(), None);
         }
     }
     // 普通加载/编辑优先。关工程时暂停缓存清理，避免其循环占用原保存槽。
@@ -808,7 +809,7 @@ fn launch_reload(state: &mut AnimationEditorState, path: std::path::PathBuf, ass
 }
 
 fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &AssetPreviewState,
-    media: &AssetPreviewWorkspace, asset_root: &Path,
+    model_target: Option<(u64, &str)>, asset_root: &Path,
     project: Option<&feathrise_editor_animation_model::host::AnimationProjectIdentity>,
     model: Option<(std::path::PathBuf, ModelEditOwner)>) {
     // 任务采用前再核对当前权限。活动 GLB 退出编辑后，顶栏仍能保存已提交的草稿。
@@ -947,18 +948,18 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
             };
             let target = if session.conflicted_mesh_history(&action) {
                 project.filter(|project| project.asset_root.as_path() == asset_root)
-                    .zip(media.expanded.as_ref().filter(|tab| asset_root.join(&tab.path) == path
-                        && preview.selected_tab == Some(tab.id)
+                    .zip(model_target.filter(|&(tab, source)| asset_root.join(source) == path
+                        && preview.selected_tab == Some(tab)
                         && preview.selected_path.as_ref().is_some_and(|selected| asset_root.join(selected) == path)
-                        && model.as_ref().is_none_or(|(_, owner)| owner.tab == tab.id)))
+                        && model.as_ref().is_none_or(|(_, owner)| owner.tab == tab)))
                     .zip(target_document)
-                    .map(|((project, tab), target)| MeshGeometryWorkTarget::ConflictedHistory {
-                        session: session.identity.clone(), project: project.clone(), tab: tab.id, cursor: session.cursor,
+                    .map(|((project, (tab, _)), target)| MeshGeometryWorkTarget::ConflictedHistory {
+                        session: session.identity.clone(), project: project.clone(), tab, cursor: session.cursor,
                         forward: matches!(&action, PendingAction::Redo), target: target.clone(),
                     })
             } else {
                 project.filter(|project| project.asset_root.as_path() == asset_root).and_then(|project|
-                    geometry_origin(preview, media, asset_root, &path, &snapshot, target_document, *node)
+                    geometry_origin(preview, model_target, asset_root, &path, &snapshot, target_document, *node)
                         .filter(|(origin, _)| model.as_ref().is_none_or(|(_, owner)| owner.tab == origin.tab
                             && owner.root == origin.root && owner.generation == origin.generation))
                         .map(|(target, displayed_before)| MeshGeometryWorkTarget::Surface { displayed_before, target,
@@ -1125,6 +1126,7 @@ mod geometry_origin_tests {
         let media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 1, path: "skinned_rig.glb".into(),
             return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
             framed: false, target: default(), audio_position: 0.0 }), central_active: true, ..default() };
+        let model_target = media.model_tool_target(PresetWorkspaceTab::AssetPreview);
         let mut session = Session::new((*current).clone());
         session.document = current.clone();
         session.history.push(Edit::MeshGeometry { before: before.clone(), after: current.clone(), node: 0 });
@@ -1133,7 +1135,7 @@ mod geometry_origin_tests {
             model_generation: Some((path.clone(), 1)), ..default() };
         state.sessions.insert(path.clone(), session);
 
-        launch(&mut state, PendingAction::Undo, &preview, &media, root_path, Some(&project), None);
+        launch(&mut state, PendingAction::Undo, &preview, model_target, root_path, Some(&project), None);
         assert!(state.work.is_none(), "不同文档不得启动单节点局部交接");
         assert!(matches!(state.pending, Some(PendingAction::Undo)));
         assert_eq!(state.sessions[&path].cursor, 1);
@@ -1141,13 +1143,13 @@ mod geometry_origin_tests {
         preview.displayed_document.as_mut().unwrap().document = before.clone();
         preview.displayed_document.as_mut().unwrap().valid = false;
         state.pending = None;
-        launch(&mut state, PendingAction::Undo, &preview, &media, root_path, Some(&project), None);
+        launch(&mut state, PendingAction::Undo, &preview, model_target, root_path, Some(&project), None);
         assert!(state.work.is_none(), "冲突失效的旧显示不能仅凭历史 Arc 直接恢复信用");
 
         preview.displayed_document.as_mut().unwrap().valid = true;
         state.pending = None;
         AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
-        launch(&mut state, PendingAction::Undo, &preview, &media, root_path, Some(&project), None);
+        launch(&mut state, PendingAction::Undo, &preview, model_target, root_path, Some(&project), None);
         assert!(state.work.is_some(), "撤销目标正是仍有效的旧画面时应继续用户操作");
         let frozen = state.mesh_geometry_work.as_ref().unwrap();
         assert!(Arc::ptr_eq(&frozen.before, &current));
@@ -1163,7 +1165,7 @@ mod geometry_origin_tests {
             model_generation: Some((path.clone(), 1)), ..default() };
         redo.sessions.insert(path.clone(), session);
         preview.displayed_document.as_mut().unwrap().document = current.clone();
-        launch(&mut redo, PendingAction::Redo, &preview, &media, root_path, Some(&project), None);
+        launch(&mut redo, PendingAction::Redo, &preview, model_target, root_path, Some(&project), None);
         let frozen = redo.mesh_geometry_work.as_ref().expect("重做目标恰为可见历史快照时应启动");
         assert!(Arc::ptr_eq(&frozen.before, &before));
         let MeshGeometryWorkTarget::Surface { displayed_before, .. } = &frozen.target else { panic!("应保留完整画面票据") };
@@ -1192,7 +1194,7 @@ mod geometry_origin_tests {
         let project = AnimationProjectIdentity { asset_root: root_path.to_owned(), context: Some(1) };
         let mut host = AnimationHost { asset_root: root_path.to_owned(), project_identity: Some(project.clone()), ..default() };
         AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
-        launch(&mut state, PendingAction::Undo, &preview, &media, root_path, Some(&project), None);
+        launch(&mut state, PendingAction::Undo, &preview, media.model_tool_target(PresetWorkspaceTab::AssetPreview), root_path, Some(&project), None);
         let origin = state.mesh_geometry_work.as_ref().expect("冲突中应取得独立作者票据");
         assert!(matches!(&origin.target, MeshGeometryWorkTarget::ConflictedHistory { .. }));
         let session = state.sessions.get_mut(&path).unwrap();
@@ -1206,7 +1208,15 @@ mod geometry_origin_tests {
         session.identity = identity;
         media.expanded.as_mut().unwrap().id = 2;
         assert!(!conflict_history_current(origin, &PendingAction::Undo, session, &media, &host));
-        media.expanded.as_mut().unwrap().id = 1;
+        // 场景工具的原实例可认领冲突历史；只打开动画的同名引用不能认领。
+        host.tab = PresetWorkspaceTab::Scene;
+        media.scene_animation = Some(feathrise_editor_animation_model::media::SceneAnimationTarget {
+            id: 1, scene: default(), path: "skinned_rig.glb".into(), asset_root: root_path.into(),
+            instance: "one".into(), index: 0, root: Entity::PLACEHOLDER, world: Mat4::IDENTITY, layer: 0, model_tool: false,
+        });
+        assert!(!conflict_history_current(origin, &PendingAction::Undo, session, &media, &host));
+        media.scene_animation.as_mut().unwrap().model_tool = true;
+        assert!(conflict_history_current(origin, &PendingAction::Undo, session, &media, &host));
         host.project_identity.as_mut().unwrap().context = Some(2);
         assert!(!conflict_history_current(origin, &PendingAction::Undo, session, &media, &host));
         host.project_identity = Some(project);

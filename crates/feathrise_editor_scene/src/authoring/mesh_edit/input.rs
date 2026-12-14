@@ -17,7 +17,6 @@ use crate::{
     resources::{SceneEditorState, SceneEditorViewportState},
     types::EditorTool,
     viewport::{
-        components::ViewportHost,
         context::ViewportPointer,
         modes::{ViewportMode, ViewportModeState},
         placement_move::{MoveInputContext, SourceNodeLookup, pick_placement_handle, selected_record},
@@ -448,15 +447,16 @@ impl NativeContext<'_, '_> {
         use crate::ui::asset_preview::{gltf_tree::FocusTarget, types::AssetPreviewModelTarget};
         let (host, selection) = {
             let tree = self.tree.p0();
-            // 活动文件标签独立于树目录是否已经准备好；索引换代不能被误认作切回场景。
-            let host = tree.path().is_some();
+            // 源工具和文件标签都由模型文档接管；节点目录重建时也不能回落到场景静态网格。
+            let host = tree.model_path().is_some();
             let selection = (|| {
                 if !host || !tree.menu_active(editor) { return None; }
                 let binding = tree.freeze_file()?;
                 let FocusTarget::Node(node) = tree.state()?.focus_target(
                     &binding.asset_root, &binding.path, binding.generation, binding.tab,
                 )? else { return None; };
-                let (model, root) = self.preview.as_ref()?.modeling_base()?;
+                let preview = self.preview.as_ref().filter(|preview| preview.selected_tab == Some(binding.tab))?;
+                let (model, root) = preview.modeling_base()?;
                 if model.target != AssetPreviewModelTarget::Scene0 { return None; }
                 let entity = model.scene_nodes.get(&node)?.entity;
                 let world = self.globals.get(entity).ok()?.to_matrix();
@@ -480,7 +480,8 @@ impl NativeContext<'_, '_> {
                 preview.modeling_base_mesh_ready(&document, node, entity, world));
             let base_error = editing.then(|| self.preview.as_ref().and_then(|preview|
                 preview.modeling_base_mesh_error(&document, node, entity, world)).map(str::to_owned)).flatten();
-            Some(NativeFrame { origin: NativeOrigin::Asset { binding, document }, root, node, entity, world,
+            let viewport = self.pointer.document_host()?;
+            Some(NativeFrame { origin: NativeOrigin::Asset { binding, document, viewport }, root, node, entity, world,
                 busy: animation.busy(), ready, base_ready, waiting_for_assets: false, base_error })
         });
         (host, frame)
@@ -742,9 +743,11 @@ pub(super) fn handle_input(
             },
             _ => false,
         };
-        let view = native.pointer.document_input(if host { ViewportHost::Asset } else { ViewportHost::Scene });
+        // 文档决定写入目标，唯一活动画布决定相机、鼠标坐标和叠加层。
+        let view = native.pointer.document_host().and_then(|viewport| native.pointer.document_input(viewport));
         (host, frame, view, current)
     };
+    let entering_mesh = keyboard.just_pressed(KeyCode::Tab) || inputs.p1().request == Some(MeshEditAction::Toggle);
     let (
         scene_context_ready,
         asset_context_ready,
@@ -779,11 +782,13 @@ pub(super) fn handle_input(
                 && viewport.as_ref().is_some_and(|view| view.framed_scene_id == editor.selected_scene_id));
         let scene_frame = (!asset_host).then(|| owners.p1().scene_frame(
             &context.browser, &editor, &session, viewport.as_deref(), placement)).flatten();
-        let dynamic_source = scene_frame.as_ref().is_some_and(|frame| {
-            let NativeOrigin::Scene { object, .. } = &frame.origin else { return false; };
-            object.source_animation_path(&session).and_then(|path| context.browser.file_index(path)?.ok())
-                .is_some_and(|index| index.needs_source_model(frame.node))
-        });
+        // 静态表面的命中和属性快照可能尚在恢复。蒙皮、形态网格由已核对的树选区直接交给源文档。
+        let dynamic_source = (!asset_host && entering_mesh).then(|| {
+            let target = crate::ui::scene_source_glb::selected_source_object(&context.browser, &editor, &session)?;
+            let node = context.browser.transform_source_node()?.node_index?;
+            let index = context.browser.file_index(target.source_animation_path(&session)?)?.ok()?;
+            index.needs_source_model(node).then_some(target)
+        }).flatten();
         let selected = placement.filter(|(_, record)| is_builtin_mesh(&record.asset_target))
             .map(|(index, record)| (index, record.clone()));
         let scene_selection = context.browser.selection.clone();
@@ -1238,6 +1243,15 @@ pub(super) fn handle_input(
         if release_was_captured || mouse.any_pressed([MouseButton::Right, MouseButton::Middle]) {
             return;
         }
+        if selected.is_none() && wall.is_none() && let Some(target) = dynamic_source {
+            state.scene_entry = None;
+            if target.hidden || target.locked || !target.current(&editor, &session) {
+                editor.status = "GLB 目标已变化、隐藏或锁定".into();
+            } else if let Some(messages) = owners.p1().source_mesh.as_mut() {
+                messages.write(crate::ui::asset_preview::animation::OpenSourceMesh(target));
+            }
+            return;
+        }
         if asset_host || (selected.is_none() && wall.is_none() && scene_frame.is_some()) {
             let Some(frame) = native_frame.cloned() else {
                 editor.status = "请先在 GLB 场景树或画布中选择网格节点，并等待文件加载".into();
@@ -1249,14 +1263,6 @@ pub(super) fn handle_input(
             }
             if frame.busy || matches!(&frame.origin, NativeOrigin::Asset { document, .. } if document.read_only) {
                 editor.status = "GLB 正在处理其他操作或为只读状态，暂不能编辑网格".into();
-                return;
-            }
-            // 动态模型必须从同一版源文档取得基础表面和骨架；静态网格继续在原实例上编辑。
-            if dynamic_source && let NativeOrigin::Scene { object, .. } = &frame.origin {
-                state.scene_entry = None;
-                if let Some(messages) = owners.p1().source_mesh.as_mut() {
-                    messages.write(crate::ui::asset_preview::animation::OpenSourceMesh(object.clone()));
-                }
                 return;
             }
             if !frame.ready {
@@ -1803,7 +1809,7 @@ pub(super) fn handle_input(
                     let Some(before) = target.author.as_ref() else { return; };
                     if before.asset_target == record.asset_target { Ok((false, None)) }
                     else if before.id != record.id { Err("作者网格目标身份已变化".into()) }
-                    else if let NativeOrigin::Asset { binding, document } = &target.origin {
+                    else if let NativeOrigin::Asset { binding, document, .. } = &target.origin {
                         let mut native = owners.p1();
                         let Some(documents) = native.documents.as_deref() else {
                             editor.status = "文件工作区不可用，未提交网格".into();
@@ -1825,7 +1831,7 @@ pub(super) fn handle_input(
                             }
                             None => Err("GLB 文件工作区不可用".into()),
                         }
-                    } else { Err("作者网格来源不是独立 GLB".into()) }
+                    } else { Err("请重新选中源 GLB 网格".into()) }
                 }
                 (Some(EditTarget::Native(target)), MeshDraft::Native { source, positions, transforms, topology, .. }) => {
                     if positions.is_some() || topology.is_some() {

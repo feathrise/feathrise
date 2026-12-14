@@ -39,6 +39,7 @@ use std::{
 pub(crate) const CLOSE_SCENE_MANIFEST_PATH: &str = "scenes/M1-SAMPLE/scene.scene_manifest.json";
 pub(crate) const SCENE_BEFORE_CLOSE_FILENAME: &str = "map-before-close.json";
 const SCENE_TREE_STARTUP: &str = "FEATHRISE_SCENE_TREE_STARTUP_VALIDATION";
+const SCENE_RIG_DIR: &str = "FEATHRISE_SCENE_RIG_VALIDATION_DIR";
 const SCENE_TREE_REOPEN: &str = "FEATHRISE_SCENE_TREE_REOPEN_VALIDATION";
 const SCENE_MESH_STRESS: &str = "FEATHRISE_SCENE_MESH_STRESS";
 const STRESS_INSTANCES: usize = 100;
@@ -1274,10 +1275,24 @@ fn run_scene_tree_glb(
 ) -> Result<(), String> {
     const GROUP: &str = "验收根目录";
     let skinned = mode == "skinned-glb";
-    let source = if skinned { "scene/skinned_animated_rig.glb" } else { "scene/probe.glb" };
+    let humanoid = mode == "glb" && std::env::var_os(SCENE_RIG_DIR).is_some();
+    let source = if skinned { "scene/skinned_animated_rig.glb" } else if humanoid { "scene/actor.glb" } else { "scene/probe.glb" };
     let fixture = project::open(root)?;
     let asset_root = &fixture.context.asset_roots[0];
     let source_path = asset_root.join(source);
+    // 仅向本次自建工程复制两份输入，首次打开与重开都不向子进程传递外部文件路径。
+    let reference = if humanoid {
+        if std::env::var("FEATHRISE_SCENE_TREE_OPEN_GLB_VALIDATION").as_deref() != Ok("1") {
+            return Err("人形绑骨专项须同时开启源 GLB 入口验收".into());
+        }
+        let folder = std::path::PathBuf::from(std::env::var_os(SCENE_RIG_DIR).unwrap());
+        for (input, relative) in [("人形.glb", source), ("01-待机.glb", "01-待机.glb")] {
+            let mut file = fs::File::open(folder.join(input)).map_err(|e| e.to_string())?;
+            let mut own = fs::File::create_new(asset_root.join(relative)).map_err(|e| e.to_string())?;
+            std::io::copy(&mut file, &mut own).map_err(|e| e.to_string())?;
+        }
+        Some(fs::read(asset_root.join("01-待机.glb")).map_err(|e| e.to_string())?)
+    } else { None };
     if skinned {
         use std::io::Write;
         // 复用动画预览的蒙皮夹具，保留普通场景验收使用的静态探针。
@@ -1295,7 +1310,7 @@ fn run_scene_tree_glb(
     )?;
     // 夹具已有同源摆放，必须通过新增稳定 ID 区分这次选择和原场景里的引用。
     let existing: Vec<_> = before.placements.iter().filter(|record| record.asset_path == source).collect();
-    if (!skinned && existing.is_empty()) || existing.iter().any(|record| record.editor.group == GROUP) {
+    if (!skinned && !humanoid && existing.is_empty()) || existing.iter().any(|record| record.editor.group == GROUP) {
         return Err("场景树夹具缺少原同源引用，或目标文件夹已包含源模型".into());
     }
 
@@ -1320,7 +1335,9 @@ fn run_scene_tree_glb(
     }
 
     let roundtrip = mode == "glb-roundtrip";
-    if roundtrip || std::env::var("FEATHRISE_SCENE_TREE_OPEN_GLB_VALIDATION").as_deref() == Ok("1") {
+    let check_source = roundtrip || std::env::var("FEATHRISE_SCENE_TREE_OPEN_GLB_VALIDATION").as_deref() == Ok("1");
+    let mounted_mesh = skinned && check_source;
+    if check_source {
         let entry = &startup["source_glb_entry"];
         if ["dirty_blocked", "opened_without_timeline", "closed_and_reopened"]
             .into_iter().any(|key| entry[key] != true)
@@ -1334,7 +1351,11 @@ fn run_scene_tree_glb(
         let open = read_author_screenshot(&output.join("scene-tree-source-glb-open.png"))?;
         let reopen = read_author_screenshot(&output.join("scene-tree-source-glb-reopen.png"))?;
         // 蒙皮夹具的网格 0 挂在节点 5 上，不能把 Mesh 号当成 Node 号，也不能落到根骨骼。
-        let (node, name) = if skinned { (5, "FixtureSurface") } else { (0, "ProjectAssetNode") };
+        let actor = if humanoid { Some(bevy::gltf::gltf::Gltf::from_slice(&source_before).map_err(|e| e.to_string())?) } else { None };
+        let (node, name) = if let Some(actor) = &actor {
+            let node = actor.nodes().find(|n| n.mesh().is_some()).ok_or("人形夹具没有网格")?;
+            (node.index(), node.name().ok_or("人形夹具没有对象名")?)
+        } else if skinned { (5, "FixtureSurface") } else { (0, "ProjectAssetNode") };
         let mesh = &entry["mesh_node"];
         if mesh["placement"] != id || mesh["path"] != source || mesh["node"] != node || mesh["mesh"] != 0
             || mesh["visible_selected"] != true || mesh["timeline_closed"] != true || entry["returned_to_scene"] != true
@@ -1351,14 +1372,36 @@ fn run_scene_tree_glb(
             return Err(format!("源 GLB 网格对象未自动定位到正确节点或未能返回场景：{entry}"));
         }
         let located = read_author_screenshot(&output.join("scene-tree-source-glb-node.png"))?;
-        if skinned {
-            // 夹具只有一个蒙皮图元。核对真实窗口中从场景树直接启动两种工具的结果。
-            for tool in ["morph", "weights"] {
+        if !roundtrip {
+            if entry["same_scene_view_and_tabs"] != true { return Err("工具切换期间没有保留场景和镜头".into()); }
+            let tools: &[&str] = if skinned { &["morph", "weights"] } else { &["rig"] };
+            for &tool in tools {
                 let receipt = &entry[tool];
                 let screenshot = format!("scene-tree-source-glb-{tool}.png");
-                if receipt["node"] != node || receipt["mesh"] != 0 || receipt["primitive"] != 0
-                    || receipt["screenshot"] != screenshot
-                { return Err(format!("场景中打开 {tool} 未定位至蒙皮网格图元：{receipt}")); }
+                if receipt["source"] != source || receipt["placement"] != id || receipt["screenshot"] != screenshot
+                    || (skinned && (receipt["node"] != node || receipt["mesh"] != 0 || receipt["primitive"] != 0))
+                    || (tool == "weights" && (receipt["heat_covers_skin"] != true || receipt["brush"] != "add"
+                        || receipt["before"] != json!([0.0, 0.0, 0.0, 0.0])
+                        || receipt["painted"][2].as_f64().is_none_or(|w| w <= 0.0 || w > 1.0)
+                        || receipt["restored"] != receipt["before"]))
+                    || (tool == "rig" && !receipt["inspection"]["landmarks"].is_u64())
+                    || (tool == "morph" && (receipt["created"] != json!([0.0]) || receipt["restored"] != true))
+                    || (skinned && (receipt["visible_mesh"]["pixel_check"] != true
+                        || receipt["visible_mesh"]["vertices"] != 4))
+                { return Err(format!("场景中打开 {tool} 未定位至原模型：{receipt}")); }
+                if let Some(original) = &reference {
+                    let product = "scene/actor_已绑骨.glb";
+                    if receipt["output"] != product || receipt["reference"] != "01-待机.glb"
+                        || fs::read(asset_root.join("01-待机.glb")).map_err(|e| e.to_string())? != *original
+                    { return Err(format!("绑骨参考或输出文件不符：{receipt}")); }
+                    let model = bevy::gltf::gltf::Gltf::open(asset_root.join(product)).map_err(|e| e.to_string())?;
+                    let joints = model.skins().next().map_or(0, |skin| skin.joints().count());
+                    if joints != 65 || !model.nodes().any(|node| node.mesh().is_some() && node.skin().is_some()) {
+                        return Err("场景原位绑骨输出缺少预期骨架或蒙皮网格".into());
+                    }
+                    let result = read_author_screenshot(&output.join("scene-tree-source-glb-rig-result.png"))?;
+                    steps.push(json!({"stage":"scene_rig_generated","passed":true,"joints":joints,"screenshot":result}));
+                }
                 let capture = read_author_screenshot(&output.join(screenshot))?;
                 steps.push(json!({"stage":"scene_source_tool","passed":true,"tool":tool,"receipt":receipt,"screenshot":capture}));
             }
@@ -1407,6 +1450,21 @@ fn run_scene_tree_glb(
         steps.push(json!({"stage":"edit_source_glb_and_return_to_scene","passed":true,
             "drag":drag,"returned":returned,"source_before_sha256":digest(&source_before),
             "source_after_sha256":digest(&saved_source),"instances":ids}));
+    } else if mounted_mesh {
+        let edit = &entry["mesh_edit"];
+        let before: Vec<[f32; 3]> = serde_json::from_value(edit["before"].clone()).map_err(|e| e.to_string())?;
+        let after: Vec<[f32; 3]> = serde_json::from_value(edit["after"].clone()).map_err(|e| e.to_string())?;
+        if edit["placement"] != id || edit["undo_redo"] != true || edit["handles"] != true || edit["before"] != startup["skinned_positions"]
+            || before.len() != 4 || after.len() != before.len() || before.iter().zip(&after).any(|(a, b)| a == b)
+            || entry["saved_sha256"] != digest(&saved_source) || edit["screenshot"] != "scene-tree-source-glb-mesh.png"
+        { return Err(format!("场景蒙皮网格建模、撤销重做或源文件保存缺少回执：{edit}")); }
+        let painted = fs::read(output.join("before-mesh.glb")).map_err(|e| e.to_string())?;
+        if entry["weights"]["saved_sha256"] != digest(&painted)
+            || entry["morph"]["saved_sha256"].as_str().is_none_or(|hash| hash == digest(&source_before) || hash == digest(&painted))
+        { return Err("缺少场景内形态键或权重的独立保存回执".into()); }
+        scene_mesh::verify_geometry(&painted, &saved_source, &before, &after, mode, None)?;
+        let capture = read_author_screenshot(&output.join("scene-tree-source-glb-mesh.png"))?;
+        steps.push(json!({"stage":"scene_source_tool","passed":true,"tool":"mesh","receipt":edit,"screenshot":capture}));
     } else if saved_source != source_before {
         return Err("只读打开 GLB 改写了源文件".into());
     }
@@ -1426,8 +1484,12 @@ fn run_scene_tree_glb(
         || fs::read(&scene_path).map_err(|error| error.to_string())? != saved_bytes
         || fs::read(&source_path).map_err(|error| error.to_string())? != saved_source
         || (roundtrip && tree["instances"] != entry["after"])
+        || (mounted_mesh && tree["skinned_positions"] != entry["mesh_edit"]["after"])
     {
         return Err(format!("独立窗口没有从已保存的场景回读同一 GLB、树行和渲染实例：{tree}"));
+    }
+    if mounted_mesh {
+        scene_mesh::verify_skin_tools(&saved_source, &entry["weights"]["painted"])?;
     }
     let screenshot = read_author_screenshot(&output.join("native-editor.png"))?;
     steps.push(json!({"stage":"reopen_chosen_glb_in_scene_tree","passed":true,
@@ -1459,6 +1521,7 @@ fn save_scene_tree(root: &Path, target: &Path, output: &Path, control: &BuildCon
     command.env("NEW_EDITOR_NATIVE_SMOKE_SAVE", "1")
         .env("FEATHRISE_SCENE_TREE_VALIDATION", "1")
         .env(SCENE_TREE_STARTUP, mode);
+    if mode == "glb" && std::env::var_os(SCENE_RIG_DIR).is_some() { command.env("FEATHRISE_SCENE_RIG_VALIDATION", "1"); }
     if scene_mesh_stress(mode) { command.env(SCENE_MESH_STRESS, "1"); }
     if mode == "mesh-dense" { configure_dense_mesh(&mut command, root, None)?; }
     if mode == "mesh-blender" {
@@ -1500,6 +1563,7 @@ fn reopen_tree(root: &Path, target: &Path, output: &Path, control: &BuildControl
     command.env(SCENE_TREE_REOPEN, "1");
     if let Some(mode) = mode {
         command.env(SCENE_TREE_STARTUP, mode);
+        if mode == "glb" && std::env::var_os(SCENE_RIG_DIR).is_some() { command.env("FEATHRISE_SCENE_RIG_VALIDATION", "1"); }
         if scene_mesh_stress(mode) { command.env(SCENE_MESH_STRESS, "1"); }
     }
     run_author_window(&command, control, root, output).map(|(_, observed)| observed)

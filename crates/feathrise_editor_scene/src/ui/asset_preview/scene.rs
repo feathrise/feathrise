@@ -257,8 +257,6 @@ pub(crate) fn asset_preview_panel(
             }
             TextColor(colors::TEXT_HINT)
             Node { display: Display::None }
-        --
-            @super::rigging::scene::dots()
         ]
     };
     let hint = bsn! {

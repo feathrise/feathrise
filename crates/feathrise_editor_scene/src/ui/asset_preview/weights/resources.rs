@@ -535,6 +535,17 @@ pub(crate) struct WeightEditor {
 }
 
 impl WeightEditor {
+    /// 保存、撤销可能重建模型根，挂载跟随文档，具体笔画仍由 owner 校验根和代次。
+    pub(crate) fn mounted_tool(&self, preview: &super::super::AssetPreviewState) -> bool {
+        let matches = |key: &Key| preview.selected_tab == Some(key.tab)
+            && preview.selected_path.as_deref() == Some(key.path.as_str());
+        preview.scene_tool_active() && (
+            self.opening.as_ref().is_some_and(|(key, _, _)| matches(key))
+            || self.work.as_ref().is_some_and(|work| matches(&work.key))
+            || self.session.as_ref().is_some_and(|session| matches(&session.key))
+        )
+    }
+
     pub(super) fn processing(&self) -> bool {
         self.work.is_some() || self.commit.is_some() || self.stroke.is_some() || self.capture.is_some()
     }

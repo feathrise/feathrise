@@ -1,4 +1,4 @@
-//! 将唯一动画预览容器挂到场景中的一个引用，退出时归还它原来的显示状态。
+//! 把当前模型文档挂到场景中的一个引用，退出时归还原件的显示状态。
 
 use super::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, DocumentState};
 use crate::{
@@ -6,6 +6,7 @@ use crate::{
     resources::SceneEditorState,
     ui::{
         placement_water::PlacementInstanceIndex,
+        sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
         scene_context_menu::{SceneObjectKey, SceneObjectTarget},
         vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
@@ -38,14 +39,14 @@ impl Roots<'_, '_> {
     }
 
     pub(super) fn target(&self, target: &SceneObjectTarget, path: &str, session: &EditorAuthoringSession,
-        documents: &DocumentState, current: Option<Entity>) -> Option<SceneAnimationTarget> {
+        documents: &DocumentState, current: Option<Entity>, model_tool: bool) -> Option<SceneAnimationTarget> {
         let (SceneObjectKey::SourceGlbAnimation { index, id, .. } | SceneObjectKey::SourceGlbData { index, id, .. }
             | SceneObjectKey::Placement { index, id, .. }) = &target.key else { return None; };
         let (root, world) = self.placement(session, &target.scene_id, id, path, current)?;
         Some(SceneAnimationTarget {
             id: 0, asset_root: documents.asset_root().to_owned(), scene: target.scene_id.clone(),
             index: *index, instance: id.clone(), path: path.to_owned(), root, world,
-            layer: crate::viewport::SCENE_EDITOR_BRUSH_RENDER_LAYER,
+            layer: crate::viewport::SCENE_EDITOR_BRUSH_RENDER_LAYER, model_tool,
         })
     }
 }
@@ -61,12 +62,34 @@ pub(super) fn release(media: &mut AssetPreviewWorkspace, animation: &mut Animati
     animation.changed();
 }
 
+#[derive(SystemParam)]
+pub(super) struct ModelTools<'w> {
+    preview: Option<Res<'w, AssetPreviewState>>,
+    reveal: Option<Res<'w, crate::ui::gltf_browser::TreeReveal>>,
+    mesh: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
+    weights: Option<Res<'w, super::super::weights::WeightEditor>>,
+    rig: Option<Res<'w, super::super::rigging::RiggingState>>,
+    sidebar: Option<ResMut<'w, SceneEditorSidebarState>>,
+}
+
+impl ModelTools<'_> {
+    fn active(&self, tab: u64) -> bool {
+        if self.reveal.as_ref().is_some_and(|reveal| reveal.opening_tool(tab)) { return true; }
+        let Some(preview) = self.preview.as_deref().filter(|preview| preview.selected_tab == Some(tab)) else { return false; };
+        self.mesh.as_ref().is_some_and(|mesh| mesh.active() || mesh.request.is_some())
+            || self.weights.as_ref().is_some_and(|weights| weights.mounted_tool(preview))
+            || self.rig.as_ref().is_some_and(|rig| rig.mounted_tool(preview))
+    }
+}
+
 pub(super) fn maintain(
     mut media: ResMut<AssetPreviewWorkspace>, mut animation: ResMut<AnimationEditorState>,
-    editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>,
-    workspace: Res<VegetationPresetEditorState>, documents: Res<DocumentState>, roots: Roots,
+    mut editor: ResMut<SceneEditorState>, session: Res<EditorAuthoringSession>,
+    workspace: Res<VegetationPresetEditorState>, documents: Res<DocumentState>, roots: Roots, mut tools: ModelTools,
 ) {
     let Some(target) = media.scene_animation.as_ref() else { return; };
+    let same_document = animation.active.as_ref().is_some_and(|path|
+        path.strip_prefix(&target.asset_root).is_ok_and(|relative| relative == std::path::Path::new(&target.path)));
     let current = workspace.active_tab == PresetWorkspaceTab::Scene && editor.open && !editor.close_requested
         && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
         && editor.selected_scene_id.as_ref() == Some(&target.scene) && documents.asset_root() == target.asset_root
@@ -74,10 +97,24 @@ pub(super) fn maintain(
             && draft.placements.placements.get(target.index).is_some_and(|item| item.id == target.instance
                 && item.asset_path == target.path && !item.editor.hidden)
             && draft.source_glb_edits.version(&target.path).is_none())
-        && (animation.directory_pick.as_ref().is_some_and(|pick| pick.tab == target.id)
-            || animation.timeline_shown() && animation.active.as_deref() == Some(target.asset_root.join(&target.path).as_path()));
+        && if target.model_tool {
+            // 形态键提交和退出网格都可能先归还输入。让当前文档收到异步回执，再交还场景快捷键。
+            tools.active(target.id) || same_document && (animation.busy()
+                || editor.selected_asset.as_ref() == Some(&target.path)
+                    && tools.sidebar.as_ref().is_some_and(|sidebar| sidebar.right == EditorRightSidebarTab::Assets)
+                    && animation.current().is_some_and(|session| session.dirty()))
+        } else {
+            animation.directory_pick.as_ref().is_some_and(|pick| pick.tab == target.id)
+                || animation.timeline_shown() && same_document
+        };
     let Some((root, world)) = current.then(|| roots.placement(&session, &target.scene, &target.instance,
         &target.path, Some(target.root))).flatten() else {
+        if target.model_tool && workspace.active_tab == PresetWorkspaceTab::Scene {
+            if let Some(sidebar) = tools.sidebar.as_mut().filter(|sidebar| sidebar.right == EditorRightSidebarTab::Assets) {
+                sidebar.reveal_scene_properties();
+            }
+            if editor.status == super::source_scene::SOURCE_EDIT_STATUS { editor.status.clear(); }
+        }
         release(&mut media, &mut animation);
         return;
     };
@@ -91,7 +128,7 @@ pub(super) fn maintain(
     }
 }
 
-/// 完整动画容器接手的一件原模型。其余同源实例、绑定等待与退役空档仍显示原件。
+/// 仅替换工具或动画已经接管显示的原件。其余同源实例、绑定等待与退役空档仍显示原件。
 #[derive(SystemParam)]
 pub(crate) struct AnimatedPlacement<'w> {
     media: Option<Res<'w, AssetPreviewWorkspace>>,
@@ -104,19 +141,26 @@ pub(crate) struct AnimatedPlacement<'w> {
 impl AnimatedPlacement<'_> {
     pub(crate) fn selected_joint(&self, scene: &SceneId, instance: &str) -> Option<&str> {
         let target = self.media.as_ref()?.scene_animation.as_ref()?;
-        if &target.scene != scene || target.instance != instance { return None; }
+        if target.model_tool || &target.scene != scene || target.instance != instance { return None; }
         let session = self.animation.as_ref()?.current()?;
         let node = session.selected_node.filter(|node| session.metadata.joints.contains(node))?;
         Some(&session.document.nodes.get(node)?.name)
     }
 
     pub(crate) fn displayed_bank(&self, original: Entity) -> Option<&feathrise_editor_animation_model::types::ModelBank> {
-        if self.replaced_root()? != original { return None; }
+        if self.media.as_ref()?.scene_tool_active() || self.replaced_root()? != original { return None; }
         self.binding.as_ref()?.banks.get(self.runtime.as_ref()?.front)
     }
 
     pub(crate) fn replaced_root(&self) -> Option<Entity> {
         let target = self.media.as_ref()?.scene_animation.as_ref()?;
+        if target.model_tool {
+            let preview = self.preview.as_ref()?;
+            return (preview.scene_tool_active() && preview.selected_tab == Some(target.id)
+                && matches!(preview.content, super::super::types::AssetPreviewContent::Model {
+                    phase: super::super::types::AssetPreviewPhase::Ready, ..
+                })).then_some(target.root);
+        }
         let binding = self.binding.as_ref()?;
         let id = binding.identity.as_ref()?;
         (binding.active && binding.embedded() && self.preview.as_ref()?.selected_tab == Some(target.id)

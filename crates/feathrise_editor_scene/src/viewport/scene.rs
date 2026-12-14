@@ -19,7 +19,11 @@ pub(crate) fn workspace(scene_surface: impl Scene, docks: Vec<Box<dyn Scene>>) -
         BackgroundColor(colors::MODEL_PREVIEW_BG)
         Children [
             @crate::ui::viewport_toolbar::viewport_toolbar()--
-            DocumentCanvas @canvas(ViewportHost::Scene) Children [@scene_surface]--
+            DocumentCanvas @canvas(ViewportHost::Scene) Children [
+                @scene_surface--
+                // 关节点和其他操纵器跟随文档画布，切换场景与文件时只更换下方的内容。
+                @crate::ui::asset_preview::rigging::scene::dots()
+            ]--
             {docks}
         ]
     }

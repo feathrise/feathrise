@@ -875,7 +875,7 @@ fn pending_source_matches(world: &World, document: &Arc<AnimationDocument>, node
     let changed_source = world.get_resource::<AnimationEditorState>().and_then(|editor| editor.active.as_deref())
         .is_some_and(|source| source != base.source.as_path());
     let changed_tab = world.get_resource::<feathrise_editor_animation_model::media::AssetPreviewWorkspace>()
-        .and_then(|workspace| workspace.expanded.as_ref()).is_some_and(|tab| tab.id != base.tab)
+        .and_then(|workspace| workspace.model_document()).is_some_and(|(tab, _)| tab != base.tab)
         || world.get_resource::<AssetPreviewState>().and_then(|preview| preview.selected_tab)
             .is_some_and(|tab| tab != base.tab);
     let changed_root = world.get_resource::<AssetPreviewState>().and_then(AssetPreviewState::scene_root)

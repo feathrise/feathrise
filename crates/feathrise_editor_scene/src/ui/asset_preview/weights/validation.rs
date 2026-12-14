@@ -80,6 +80,10 @@ pub(super) fn saved_weights_match(document: &gltf::Gltf, surface: &SurfaceInfo, 
 }
 
 impl WeightEditor {
+    pub(crate) fn active_tool(&self) -> Option<Tool> {
+        self.session.as_ref().map(|session| session.tool)
+    }
+
     /// 只记录本轮真实模型、书签和显示姿态，定位换代时哪一项身份失效。
     pub(crate) fn pose_repair_diagnostic(&self, world: &World, time: f32) -> Value {
         use super::super::animation::{AnimationPreviewRuntime, WeightBinding};
@@ -668,6 +672,15 @@ pub(super) fn press(world: &mut World, window: Entity, state: ButtonState) {
     };
     world.write_message(WindowEvent::from(event.clone()));
     world.write_message(event);
+}
+
+/// 场景验收夹具只读当前骨骼的权重，笔画仍在本地或切换模型根时不取样。
+pub(crate) fn validation_weights(world: &World) -> Option<Vec<f32>> {
+    let weights = current_weights(world)?;
+    let state = world.resource::<WeightEditor>();
+    let session = state.session.as_ref()?;
+    if state.refresh || state.commit_failed || session.stale || session.dirty() { return None; }
+    Some(weights.iter().map(|vertex| vertex.weight(session.joint)).collect())
 }
 
 fn current_weights(world: &World) -> Option<Arc<[VertexWeights]>> {

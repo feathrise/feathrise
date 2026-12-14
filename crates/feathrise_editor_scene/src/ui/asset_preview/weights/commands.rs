@@ -138,7 +138,7 @@ impl WeightCommands<'_> {
                     preview.displayed_model_document(&session.source).is_some_and(|shown|
                         shown.root == owner.root && shown.generation == owner.generation
                             && shown.gltf == session.gltf)
-                        && preview.render_visible
+                        && preview.model_document_visible()
                         && preview.external_preview.is_none()
                         && preview.selected_path.as_deref() == Some(session.key.path.as_str())
                 })
@@ -190,7 +190,7 @@ pub(super) fn receive(
         || !gate.source_available(&request.key)
         || sidebar.right != EditorRightSidebarTab::Weights
         || !target.matches(&request.key)
-        || !target.preview.render_visible
+        || !target.preview.model_document_visible()
         || target.preview.external_preview.is_some()
         || target.preview.selected_path.as_deref() != Some(request.key.path.as_str())
     {

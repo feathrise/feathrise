@@ -274,6 +274,33 @@ pub(super) fn verify(
     Ok(())
 }
 
+/// 重开后读取已比对过字节的 GLB。对照真实点选和画笔结果，避免只有文档草稿正确。
+pub(super) fn verify_skin_tools(bytes: &[u8], painted: &Value) -> Result<(), String> {
+    let gltf = bevy::gltf::gltf::Gltf::from_slice(bytes).map_err(|e| e.to_string())?;
+    let node = gltf.nodes().nth(5).ok_or("缺少蒙皮对象")?;
+    let mesh = node.mesh().ok_or("缺少蒙皮网格")?;
+    let primitive = mesh.primitives().next().ok_or("缺少蒙皮图元")?;
+    let reader = primitive.reader(|_| gltf.blob.as_deref());
+    let mut targets = reader.read_morph_targets();
+    let offsets = targets.next().and_then(|target| target.0).ok_or("缺少形态键位移")?;
+    let mut expected = [[0.0; 3]; 4];
+    expected[2][0] = 0.25;
+    if targets.next().is_some() || !offsets.eq(expected) || node.weights().or_else(|| mesh.weights()) != Some(&[0.0][..]) {
+        return Err("保存后的形态键数量、选中顶点位移或默认权重不符".into());
+    }
+    let joints = reader.read_joints(0).ok_or("缺少关节索引")?.into_u16();
+    let weights = reader.read_weights(0).ok_or("缺少权重")?.into_f32();
+    let expected: [f32; 4] = serde_json::from_value(painted.clone()).map_err(|e| e.to_string())?;
+    if joints.len() != 4 || weights.len() != 4 { return Err("蒙皮顶点数量不符".into()); }
+    for ((indices, values), desired) in joints.zip(weights).zip(expected) {
+        let root: f32 = indices.into_iter().zip(values).filter(|(i, _)| *i == 0).map(|(_, w)| w).sum();
+        if (root - desired).abs() > 1e-5 || (values.iter().sum::<f32>() - 1.0).abs() > 1e-5 {
+            return Err(format!("重开后根骨骼权重应为 {desired}，实际为 {root}，全部影响为 {values:?}"));
+        }
+    }
+    Ok(())
+}
+
 /// 场景直接编辑与独立工作台回到场景，都以原生 GLB 和真实可见顶点交叉验证。
 pub(super) fn verify_geometry(
     original: &[u8], saved: &[u8], before: &[[f32; 3]], after: &[[f32; 3]], mode: &str,
@@ -291,7 +318,7 @@ pub(super) fn verify_geometry(
         old_json["nodes"].as_array().and_then(|nodes| nodes.iter().position(|node|
             node["extras"]["feathrise_id"] == "scene-tree-main-native-mesh"))
             .ok_or("主场景缺少原生网格节点")?
-    } else { 0 };
+    } else if mode == "skinned-glb" { 5 } else { 0 };
     if main {
         let witness = old_json["nodes"].as_array().and_then(|nodes| nodes.iter().position(|node|
             node["extras"]["feathrise_id"] == "scene-tree-main-mesh-witness"))
@@ -322,6 +349,12 @@ pub(super) fn verify_geometry(
         let new_reader = new_primitive.reader(|_| Some(new_bin));
         old_positions.extend(old_reader.read_positions().ok_or("夹具缺少 POSITION")?);
         new_positions.extend(new_reader.read_positions().ok_or("保存缺少 POSITION")?);
+        // 蒙皮建模只移动顶点，必须保留原骨架、每个顶点的关节索引和权重。
+        if mode == "skinned-glb" && (old_node.skin().zip(new_node.skin())
+            .is_none_or(|(a, b)| a.index() != b.index() || b.joints().len() != 5)
+            || old_reader.read_joints(0).zip(new_reader.read_joints(0)).is_none_or(|(a, b)| !a.into_u16().eq(b.into_u16()))
+            || old_reader.read_weights(0).zip(new_reader.read_weights(0)).is_none_or(|(a, b)| !a.into_f32().eq(b.into_f32())))
+        { return Err("场景建模改变了网格的蒙皮绑定、关节或权重".into()); }
         if old_primitive.material().index() != new_primitive.material().index()
             || old_reader.read_normals().map(|items| items.collect::<Vec<_>>())
                 != new_reader.read_normals().map(|items| items.collect::<Vec<_>>())

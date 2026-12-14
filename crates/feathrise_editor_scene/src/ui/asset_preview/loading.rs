@@ -149,7 +149,8 @@ pub(super) fn sync_asset_preview_selection(
     let compact_glb = browsing && !central && controller.is_none() && tree_file.is_none()
         && wanted_path.as_deref().and_then(|path| std::path::Path::new(path).extension())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"));
-    let hide_sidebar_tools = main_scene_file || compact_glb || embedded || in_scene.is_some();
+    let tool_layer = in_scene.filter(|target| target.model_tool).map(|target| target.layer);
+    let hide_sidebar_tools = main_scene_file || compact_glb || embedded || in_scene.is_some() && tool_layer.is_none();
     if state.sidebar_model_tools_hidden != hide_sidebar_tools {
         state.sidebar_model_tools_hidden = hide_sidebar_tools;
     }
@@ -158,7 +159,7 @@ pub(super) fn sync_asset_preview_selection(
     let same_model = !controller_changed && !embedded && !preview_active && !state.is_embedded()
         && state.external_preview.is_none() && state.selected_path == wanted_path
         && matches!(state.content, AssetPreviewContent::Model { .. });
-    if same_model && state.selected_tab.is_none() && wanted_tab.is_some() {
+    if same_model && tool_layer.is_none() && state.selected_tab.is_none() && wanted_tab.is_some() {
         state.selected_tab = wanted_tab;
     }
     if controller_changed || state.selected_path != wanted_path || state.selected_tab != wanted_tab
@@ -318,6 +319,7 @@ pub(super) fn sync_asset_preview_selection(
                 let delta = (at.translation.y - view.translation.y).abs();
                 delta < (canvas.size().y + viewport.size().y) * 0.5 && canvas.size().y > 0.0
             }); // 滚出真正宿主裁剪区后关闭额外View。
+    if state.scene_tool_layer != tool_layer { state.scene_tool_layer = tool_layer; }
     let scene_tab = in_scene.filter(|_| editor.open && model_ready).map(|target| target.id);
     if state.scene_animation_tab != scene_tab { state.scene_animation_tab = scene_tab; }
     let render_active = editor.open && in_scene.is_none()

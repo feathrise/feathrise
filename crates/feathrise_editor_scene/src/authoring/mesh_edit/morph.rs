@@ -35,7 +35,7 @@ impl MorphSource {
         session: &EditorAuthoringSession, documents: &DocumentState) -> Result<(), String>
     {
         let Some(EditTarget::Native(target)) = &state.target else { return Err("请重新选择 GLB 网格".into()); };
-        let NativeOrigin::Asset { binding, document } = &target.origin else { return Err("请在独立 GLB 中编辑形态键".into()); };
+        let NativeOrigin::Asset { binding, document, .. } = &target.origin else { return Err("请先进入源 GLB 网格编辑".into()); };
         let Some((source, mesh)) = target.source.as_ref().zip(state.world_mesh.clone()) else {
             return Err("请等待基础网格就绪".into());
         };

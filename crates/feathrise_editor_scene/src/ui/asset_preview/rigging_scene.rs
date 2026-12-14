@@ -251,7 +251,7 @@ fn dot(index: usize) -> impl Scene {
 }
 
 /// 标记为同一画布内的投影覆盖，子标记不抢拾取，保持右键环绕与中键平移。
-pub(in crate::ui::asset_preview) fn dots() -> impl Scene {
+pub(crate) fn dots() -> impl Scene {
     bsn! {
         Pickable::IGNORE
         ~{FocusPolicy::Pass}

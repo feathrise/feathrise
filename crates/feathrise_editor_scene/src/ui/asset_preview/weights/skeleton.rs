@@ -9,7 +9,7 @@ use super::{
 use crate::{
     resources::SceneEditorState,
     ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-    viewport::{components::ViewportHost, context::ViewportPointer, placement_move::MoveCamera},
+    viewport::{context::ViewportPointer, placement_move::MoveCamera},
 };
 use bevy::{
     camera::visibility::VisibilitySystems,
@@ -66,6 +66,15 @@ struct BoneFrame {
 }
 
 impl BoneFrame {
+    /// 校验和绘制始终读取同一处世界姿态，静置关节也要经过实例摆放变换。
+    fn joint_origin(&self, joint: &Joint) -> Option<Vec3> {
+        let local = match &self.pose {
+            Some(pose) => pose.model_matrices(self.embedded)?.get(joint.node)?.transform_point3(Vec3::ZERO),
+            None => joint.rest,
+        };
+        Some(self.root_world.transform_point3(local))
+    }
+
     fn depth(&self, origin: Vec3) -> f32 {
         (origin - self.camera_origin).dot(self.camera_forward)
     }
@@ -164,11 +173,7 @@ impl MappingProof {
                 static_node(joint.node)
             };
             if mapped != Some(actual) { return Err(()); }
-            let expected = match &frame.pose {
-                Some(pose) => (frame.root_world * *pose.model_matrices(frame.embedded).ok_or(())?.get(joint.node).ok_or(())?)
-                    .transform_point3(Vec3::ZERO),
-                None => joint.rest,
-            };
+            let expected = frame.joint_origin(joint).ok_or(())?;
             if !readback.joints.get(actual).map_err(|_| ())?.translation().abs_diff_eq(expected, 0.0001) {
                 return Err(());
             }
@@ -288,11 +293,7 @@ fn build(frame: BoneFrame, cancel: &AtomicBool) -> Option<Prepared> {
     let mut glyphs = Vec::with_capacity(joints.len());
     for (index, joint) in joints.iter().enumerate() {
         if index % JOINTS_PER_BATCH == 0 && cancel.load(Ordering::Acquire) { return None; }
-        // 内嵌动作直接使用同一已发布 Pose，静置使用同源冻结文档；不会跨帧拼接实体变换。
-        let point = match &frame.pose {
-            Some(pose) => (frame.root_world * *pose.model_matrices(frame.embedded)?.get(joint.node)?).transform_point3(Vec3::ZERO),
-            None => joint.rest,
-        };
+        let point = frame.joint_origin(joint)?;
         if !point.is_finite() { return None; }
         glyphs.push(JointGlyph::project(*frame.camera, point, index == frame.selected));
     }
@@ -361,7 +362,7 @@ fn poll_pick(
             || !gate.source_available(&session.key) || !target.visible(session) || !target.projection_ready(session)
             || super::systems::source_conflict(animation.as_deref(), session) || !pointer.focused()
         { return false; }
-        let Some(view) = pointer.frame(ViewportHost::Asset) else { return false };
+        let Some(view) = pointer.frame(target.host()) else { return false };
         let moving = animation.as_deref().is_some_and(AnimationEditorState::weight_motion_active);
         let (root, pose, revision) = if moving {
             let (Some(animation), Some(motion), Some(binding)) =
@@ -412,7 +413,7 @@ fn announce(
         if !preview.surface_entities(&session.key, session.surface, root).any(|entity| readback.skins.contains(entity)) {
             return None;
         }
-        let view = pointer.current_frame(ViewportHost::Asset)?;
+        let view = pointer.current_frame(target.host())?;
         let matches = |frame: &BoneFrame| {
             frame.hierarchy == Some(hierarchy) && frame.hierarchy_current(&preview, readback.hierarchy.as_deref())
                 && frame.visible_root == root && frame.binding_revision == Some(binding.revision)
@@ -454,7 +455,7 @@ fn draw(
             && target.visible(session) && target.matches(&session.key) && target.projection_ready(session)
             && !super::systems::source_conflict(animation.as_deref(), session))?;
         let hierarchy = preview.hierarchy_ticket(readback.hierarchy.as_deref())?;
-        let view = pointer.frame(ViewportHost::Asset)?;
+        let view = pointer.frame(target.host())?;
         let make_frame = |visible_root, pose: Option<Arc<Pose>>, embedded, revision, visible: bool| {
             let (skin_entity, skin, _) = preview.surface_entities(&session.key, session.surface, visible_root)
                 .filter_map(|entity| readback.skins.get(entity).ok())
@@ -665,6 +666,14 @@ mod tests {
         assert!(proof.advance(&readback, |_| None, Some(&binding)).unwrap());
         let prepared = build(frame.clone(), &AtomicBool::new(false)).unwrap();
         assert!(prepared.batches.len() > 1, "300 关节必须跨批次完整登记");
+        let world_from_model = Mat4::from_scale_rotation_translation(Vec3::new(0.5, 1.2, 2.0),
+            Quat::from_rotation_y(0.45), Vec3::new(0.2, 0.3, -1.0));
+        let rest = BoneFrame { root_world: world_from_model, pose: None, ..frame.clone() };
+        let joint = &rest.document.surface(rest.surface).skin.joints[1];
+        let expected = world_from_model.transform_point3(joint.rest);
+        assert_eq!(rest.joint_origin(joint), Some(expected));
+        let placed = build(rest, &AtomicBool::new(false)).unwrap();
+        assert!(placed.glyphs[1].unwrap().origin.abs_diff_eq(expected, 0.0001));
         let mut moved_camera = frame.clone();
         moved_camera.camera_entity = Entity::PLACEHOLDER;
         assert!(!frame.same(&moved_camera));

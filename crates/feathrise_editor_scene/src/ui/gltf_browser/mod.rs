@@ -732,8 +732,8 @@ impl SceneEditorGltfBrowserRow {
     }
 
     /// 用本次发布的实际行池绑定核对源实例与原始行，区分共用网格选区的节点、网格和图元。
-    #[cfg(feature = "validation")]
     pub(crate) fn mounted_row<'a>(&self, state: &'a EditorGltfBrowserState, instance: &str) -> Option<(&'a content::Index, usize)> {
+        if state.signature_build.is_some() || state.entries_build.is_some() { return None; }
         let EditorGltfBrowserEntryKind::FileContent(file) = &state.entries.get(self.bound_entry(state)?)?.kind else { return None; };
         (file.instance.as_deref() == Some(instance) && file.current(state)).then_some((&file.file.index, file.raw))
     }

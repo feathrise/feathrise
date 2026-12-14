@@ -122,6 +122,20 @@ pub(super) fn observe_asset_preview_world_ready(
     state.status = "模型Scene0已加载，正在分帧隔离节点并计算自动取景".to_owned(); // 不声称包含其他Scene。
 }
 
+/// 完整根发布时才套用摆放变换。隐藏的加载/热更候选始终在源文件局部空间计算范围。
+pub(super) fn position_scene_model(
+    media: Res<super::AssetPreviewWorkspace>, state: Res<AssetPreviewState>,
+    mut roots: Query<&mut Transform, With<AssetPreviewModelRoot>>,
+) {
+    let Some(target) = media.scene_animation.as_ref().filter(|target|
+        target.model_tool && state.selected_tab == Some(target.id)) else { return; };
+    let Some(mut root) = state.scene_root().and_then(|entity| roots.get_mut(entity).ok()) else { return; };
+    let transform = if matches!(state.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }) {
+        Transform::from_matrix(target.world)
+    } else { Transform::IDENTITY };
+    if *root != transform { *root = transform; }
+}
+
 /// 上一帧范围和专层已完整采用，传播可见性前公开当前 Scene0 或单体。
 pub(super) fn reveal_asset_preview(
     mut state: ResMut<AssetPreviewState>,
@@ -175,8 +189,9 @@ pub(super) fn advance_asset_preview_bounds(
     {
         return; // 换选择后的迟到扫描直接丢弃。
     }
+    let layer = state.scene_tool_layer;
     let Some(model) = state.model.as_mut() else { return; };
-    scan_model_bounds(&mut commands, &mut scan, model, &children, &nodes, &mesh_bounds, &mut embedded_cameras);
+    scan_model_bounds(&mut commands, &mut scan, layer, model, &children, &nodes, &mesh_bounds, &mut embedded_cameras);
 
     if !scan.pending.is_empty() {
         state.status = format!(
@@ -221,6 +236,7 @@ pub(super) fn advance_asset_preview_bounds(
 pub(super) fn scan_model_bounds(
     commands: &mut Commands,
     scan: &mut AssetPreviewBoundsScan,
+    layer: Option<usize>,
     model: &mut AssetPreviewModelSession,
     children: &Query<&Children>,
     nodes: &Query<&EmbeddedNodeIndex>,
@@ -244,7 +260,7 @@ pub(super) fn scan_model_bounds(
         scan.visited_count = scan.visited_count.saturating_add(1);
         commands
             .entity(entity)
-            .insert(RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER)); // 覆盖资产自带层，确保只进本相机。
+            .insert(RenderLayers::layer(layer.unwrap_or(SCENE_EDITOR_ASSET_PREVIEW_LAYER))); // 只进入当前宿主的相机。
         if let Ok(mut camera) = embedded_cameras.get_mut(entity) {
             camera.is_active = false; // 项目导出默认排除相机；防御性关闭外部GLB残留相机。
         }

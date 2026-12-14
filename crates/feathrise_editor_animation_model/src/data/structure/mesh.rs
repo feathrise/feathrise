@@ -48,7 +48,7 @@ impl crate::data::AnimationDocument {
 
 impl GlbStructure {
     /// 作者分片元数据也可能是原网格的唯一额外持有者，节点计数不能忽略它。
-    fn mesh_is_shared(&self, mesh: usize) -> Result<bool, String> {
+    pub(super) fn mesh_is_shared(&self, mesh: usize) -> Result<bool, String> {
         if list(&self.json, "nodes")?.iter()
             .filter(|node| node["mesh"].as_u64() == Some(mesh as u64)).take(2).count() == 2 {
             return Ok(true);

@@ -210,7 +210,7 @@ impl GlbStructure {
         encode_chunks(&self.chunks, &self.json, &self.binary)
     }
 
-    /// 仅供后台临时显示：复制目标网格并去掉关节属性，原文件和共享网格完全不变。
+    /// 仅在后台的临时文档去掉关节属性。共享网格必须保留给仍在使用蒙皮的节点。
     /// 基础形态的其他属性、材质和形态目标仍由同一 GLB 加载器解析。
     pub fn prepare_unskinned_preview(&mut self, node: usize) -> Result<(), String> {
         let mesh_index = self.node(node)?.mesh.ok_or("预览节点没有网格")?;
@@ -223,13 +223,10 @@ impl GlbStructure {
             let attributes = primitive.get_mut("attributes").and_then(Value::as_object_mut).ok_or("预览图元缺少顶点属性")?;
             attributes.retain(|name, _| !name.starts_with("JOINTS_") && !name.starts_with("WEIGHTS_"));
         }
-        let meshes = self.json.get_mut("meshes").and_then(Value::as_array_mut).ok_or("预览网格目录无效")?;
-        let new_index = meshes.len();
-        meshes.push(mesh);
-        let node = self.json.get_mut("nodes").and_then(Value::as_array_mut)
-            .and_then(|nodes| nodes.get_mut(node)).and_then(Value::as_object_mut).ok_or("预览节点不存在")?;
-        node.insert("mesh".into(), json!(new_index));
-        node.remove("skin");
+        // 独占网格直接替换，否则加载器还会读到一个没有蒙皮节点引用的旧网格。
+        let shared = self.mesh_is_shared(mesh_index)?;
+        publish_node_mesh(&mut self.json, node, mesh_index, mesh, shared)?;
+        self.json["nodes"][node].as_object_mut().ok_or("预览节点不存在")?.remove("skin");
         Ok(())
     }
 

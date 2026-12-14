@@ -356,18 +356,17 @@ fn begin_revalidation(world: &mut World, surface: &mut SurfaceProjection) -> Opt
             || !Arc::ptr_eq(&session.document, &pending.after) { return None; }
         let host = world.get_resource::<feathrise_editor_animation_model::host::AnimationHost>()?;
         let workspace = world.get_resource::<feathrise_editor_animation_model::media::AssetPreviewWorkspace>()?;
-        let tab = workspace.expanded.as_ref()?;
+        let (tab, path) = workspace.model_tool_target(host.tab)?;
         if host.project_identity.as_ref() != Some(&pending.project) || !host.open || host.closing || host.switching_scene
-            || !workspace.active(host.tab) || tab.id != pending.target.tab
-            || host.asset_root().join(&tab.path) != *source { return None; }
+            || tab != pending.target.tab || host.asset_root().join(path) != *source { return None; }
         let preview = world.get_resource::<AssetPreviewState>()?;
-        if preview.selected_tab != Some(tab.id) || preview.selected_path.as_deref() != Some(tab.path.as_str())
+        if preview.selected_tab != Some(tab) || preview.selected_path.as_deref() != Some(path)
             || preview.is_embedded() || preview.external_preview.is_some() { return None; }
         if !HAS_WORLD_INSTANCE_MAPPING {
             world.resource_mut::<AssetPreviewState>().status = "当前版本尚不能核验模型实例来源，已保留未保存草稿".into();
             return None;
         }
-        if !preview.render_visible { return None; }
+        if !preview.model_document_visible() { return None; }
         let (model, root) = preview.modeling_base()?;
         if model.target != AssetPreviewModelTarget::Scene0 || !model.scene_ready || model.scene_mesh_count != 1
             || preview.bounds_scan.is_some() { return None; }
@@ -378,13 +377,13 @@ fn begin_revalidation(world: &mut World, surface: &mut SurfaceProjection) -> Opt
             _ => return None,
         };
         let server = world.get_resource::<AssetServer>()?;
-        let gltf: Handle<Gltf> = server.load(tab.path.clone());
+        let gltf: Handle<Gltf> = server.load(path.to_owned());
         let scene_gltf = model.catalog.gltf.clone();
         // 同句柄 Scene0 可在原根上换树，预览代次与节点都会更新。认领以原根和已冻结 Scene0 为准，
         // 再用当前实例映射、父链和作者 before 比较确认新节点，旧代次只约束已开始的事务。
         let same_scene_root = root == pending.target.root && pending.scene.as_ref() == Some(&scene);
         let reloaded_source = if pending.source_was_clean {
-            let source_scene: Handle<WorldAsset> = server.load(GltfAssetLabel::Scene(0).from_asset(tab.path.clone()));
+            let source_scene: Handle<WorldAsset> = server.load(GltfAssetLabel::Scene(0).from_asset(path.to_owned()));
             model.catalog.gltf == gltf && scene == source_scene
         } else { false };
         if !same_scene_root && !reloaded_source || !server.is_loaded_with_dependencies(scene.id())
@@ -402,7 +401,7 @@ fn begin_revalidation(world: &mut World, surface: &mut SurfaceProjection) -> Opt
             return None;
         }
         (MeshGeometryTransition { source: source.clone(), before: pending.before.clone(), after: pending.after.clone(),
-            node: pending.node, entity: Some(node), tab: Some(tab.id), root: Some(root), generation: Some(model.generation) },
+            node: pending.node, entity: Some(node), tab: Some(tab), root: Some(root), generation: Some(model.generation) },
             scene, instance, assets.last_changed(), gltf, scene_gltf, gltfs.last_changed(), source_node)
     };
     if mapped_instance_entity(world.resource::<WorldInstanceSpawner>(), scene.id(), instance, source_node) != transition.entity {
@@ -447,8 +446,8 @@ fn source_changed(world: &World, transition: &MeshGeometryTransition) -> bool {
             session.source_changed || !Arc::ptr_eq(&session.document, &transition.after))
     { return true; }
     if world.get_resource::<feathrise_editor_animation_model::media::AssetPreviewWorkspace>()
-        .and_then(|workspace| workspace.expanded.as_ref()).is_some_and(|tab|
-            transition.tab.is_some_and(|expected| tab.id != expected)) { return true; }
+        .and_then(|workspace| workspace.model_document()).is_some_and(|(tab, _)|
+            transition.tab.is_some_and(|expected| tab != expected)) { return true; }
     let Some(preview) = world.get_resource::<AssetPreviewState>() else { return false; };
     preview.selected_tab.is_some_and(|tab| transition.tab.is_some_and(|expected| tab != expected))
         || preview.scene_root().is_some_and(|root| transition.root.is_some_and(|expected| root != expected))
@@ -468,16 +467,16 @@ fn readiness(world: &World, history: &History) -> Readiness {
     if preview.selected_tab.is_none() { return Readiness::Waiting; }
     let Some(workspace) = world.get_resource::<feathrise_editor_animation_model::media::AssetPreviewWorkspace>()
         else { return Readiness::Waiting; };
-    let Some(tab) = workspace.expanded.as_ref() else { return Readiness::Waiting; };
-    if Some(tab.id) != transition.tab { return Readiness::Changed; }
     let Some(host) = world.get_resource::<feathrise_editor_animation_model::host::AnimationHost>()
         else { return Readiness::Waiting; };
-    if !host.open || host.closing || host.switching_scene || !workspace.active(host.tab) { return Readiness::Waiting; }
+    let Some((tab, path)) = workspace.model_tool_target(host.tab) else { return Readiness::Waiting; };
+    if Some(tab) != transition.tab { return Readiness::Changed; }
+    if !host.open || host.closing || host.switching_scene { return Readiness::Waiting; }
     if let Some(recovery) = &history.recovery {
         let Some(pending) = session.mesh_visual_revalidation.as_ref() else { return Readiness::Changed; };
         if session.mesh_visual_conflict || session.cursor != pending.cursor || pending.node != transition.node
-            || pending.target.tab != tab.id || host.project_identity.as_ref() != Some(&pending.project)
-            || host.asset_root().join(&tab.path) != transition.source
+            || pending.target.tab != tab || host.project_identity.as_ref() != Some(&pending.project)
+            || host.asset_root().join(path) != transition.source
             || !Arc::ptr_eq(&pending.before, &transition.before) || !Arc::ptr_eq(&pending.after, &transition.after) {
             return Readiness::Changed;
         }
@@ -488,7 +487,7 @@ fn readiness(world: &World, history: &History) -> Readiness {
         }
         let Some(model) = preview.model.as_ref() else { return Readiness::Waiting; };
         if model.target != AssetPreviewModelTarget::Scene0 || !model.scene_ready || model.scene_mesh_count != 1
-            || preview.bounds_scan.is_some() || !preview.render_visible
+            || preview.bounds_scan.is_some() || !preview.model_document_visible()
             || !matches!(&preview.content, AssetPreviewContent::Model { handle, phase: AssetPreviewPhase::Ready, .. }
                 if handle == &recovery.source.scene) { return Readiness::Waiting; }
         return if model.scene_nodes.get(&transition.node).is_some_and(|node| node.entity == history.node_entity)
@@ -617,7 +616,7 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
             let active = world.get_resource::<feathrise_editor_animation_model::media::AssetPreviewWorkspace>()
                 .zip(world.get_resource::<feathrise_editor_animation_model::host::AnimationHost>())
                 .is_some_and(|(workspace, host)| host.open && !host.closing && !host.switching_scene
-                    && workspace.active(host.tab) && workspace.expanded.as_ref().is_some_and(|tab| Some(tab.id) == transition.tab));
+                    && workspace.model_tool_target(host.tab).is_some_and(|(tab, _)| Some(tab) == transition.tab));
             if !active { return true; }
             let mut editor = world.resource_mut::<AnimationEditorState>();
             editor.mesh_geometry_transition = None;
@@ -631,7 +630,7 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
         if !source_changed(world, &transition) && world.get_resource::<AssetPreviewState>().is_none_or(|preview|
             preview.model.as_ref().and_then(|model| model.scene_nodes.get(&transition.node)).is_none()
                 && (preview.model.as_ref().is_none_or(|model| !model.scene_ready)
-                    || preview.bounds_scan.is_some() || !preview.render_visible)) {
+                    || preview.bounds_scan.is_some() || !preview.model_document_visible())) {
             return true; // 同一作者票据仍在，等待 Scene0 和分帧节点目录就绪。
         }
         let Some(node_entity) = world.get_resource::<AssetPreviewState>()
@@ -1130,6 +1129,28 @@ mod tests {
 
         world.resource_mut::<AssetPreviewState>().render_visible = true;
         assert!(readiness(&world, surface.history.as_ref().unwrap()) == Readiness::Ready);
+
+        // 原位编辑时另一个模型文件仍可停放。历史仅认领正在场景中展示的工具文档。
+        world.resource_mut::<feathrise_editor_animation_model::host::AnimationHost>().tab =
+            feathrise_editor_core::PresetWorkspaceTab::Scene;
+        let mut workspace = world.resource_mut::<AssetPreviewWorkspace>();
+        workspace.central_active = false;
+        workspace.expanded.as_mut().unwrap().id = 2;
+        workspace.scene_animation = Some(feathrise_editor_animation_model::media::SceneAnimationTarget {
+            id: 1, path: "fixture.glb".into(), scene: feathrise_scene_content::SceneId("scene".into()),
+            asset_root: path.parent().unwrap().into(), instance: "rig".into(), index: 0, root,
+            world: Mat4::IDENTITY, layer: 0, model_tool: true,
+        });
+        let mut preview = world.resource_mut::<AssetPreviewState>();
+        preview.render_visible = false;
+        preview.scene_animation_tab = Some(1);
+        preview.scene_tool_layer = Some(0);
+        let history = surface.history.as_ref().unwrap();
+        assert!(readiness(&world, history) == Readiness::Ready);
+        // 只打开动画的引用无权接管网格修改。
+        world.resource_mut::<AssetPreviewWorkspace>().scene_animation.as_mut().unwrap().model_tool = false;
+        assert!(readiness(&world, history) == Readiness::Waiting);
+        world.resource_mut::<AssetPreviewWorkspace>().scene_animation.as_mut().unwrap().model_tool = true;
         // 在真正接纳之前换掉作者文档，旧候选不能发布。
         world.resource_mut::<AnimationEditorState>().sessions.get_mut(&path).unwrap().document = Arc::new((*after).clone());
         assert!(prepare(&mut world, &mut surface));

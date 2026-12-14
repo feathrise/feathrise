@@ -199,6 +199,7 @@ pub(crate) fn install(app: &mut App) {
                     .after(VisibilitySystems::CalculateBounds)
                     .after(VisibilitySystems::VisibilityPropagate),
                 model::reveal_asset_preview.before(VisibilitySystems::VisibilityPropagate),
+                model::position_scene_model.after(model::reveal_asset_preview).before(TransformSystems::Propagate),
             ),
         )
         .add_systems(Last, (model::reclaim_external_preview_roots, mesh_assembly::retire_parts))

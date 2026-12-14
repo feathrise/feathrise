@@ -41,7 +41,7 @@ pub(crate) use projection::{begin_model_hierarchy_watch, end_model_hierarchy_wat
     begin_weight_hierarchy_watch, end_weight_hierarchy_watch};
 #[cfg(test)]
 pub(crate) use projection::install_hierarchy_watch_for_tests;
-pub(crate) use pose::Inspector as SourceNodeInspector;
+pub(crate) use pose::{Inspector as SourceNodeInspector, selected as selected_source_object};
 pub(super) use pose::{AdoptNodeSnapshot, node_properties, node_scale_scrub, selected_record};
 #[cfg(feature = "validation")]
 pub(crate) use pose::{file_axes_for_validation, object_sections_for_validation, source_position_field_for_validation};

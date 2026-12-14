@@ -62,6 +62,21 @@ pub(crate) fn key_state(world: &mut World, window: Entity, key_code: KeyCode, lo
     window_event(world, KeyboardInput { window, key_code, logical_key, state, repeat: false, text: None });
 }
 
+/// 窗口后端可能覆盖合成事件。场景和模型验收都要求窗口与画布实际采到同一物理像素。
+#[cfg(feature = "validation")]
+pub(crate) fn canvas_sampled_cursor<C: Component>(world: &mut World, window: Entity, cursor: bevy::math::DVec2) -> bool {
+    use bevy::ui::{RelativeCursorPosition, UiGlobalTransform};
+    let expected = cursor.round().as_vec2();
+    if world.get::<Window>(window).and_then(Window::physical_cursor_position) != Some(expected) {
+        return false;
+    }
+    world.query_filtered::<(&UiGlobalTransform, &ComputedNode, &RelativeCursorPosition), With<C>>()
+        .single(world).is_ok_and(|(layout, node, sampled)| {
+            sampled.cursor_over() && sampled.normalized.is_some()
+                && sampled.normalized == node.normalize_point(*layout, expected)
+        })
+}
+
 /// 等真实属性框获得焦点后，走窗口文本和回车提交，避免切帧时把数值投给旧姿势。
 #[cfg(feature = "validation")]
 pub(crate) fn type_numeric(world: &mut World, entity: Option<Entity>, text: &str) -> Result<bool, String> {

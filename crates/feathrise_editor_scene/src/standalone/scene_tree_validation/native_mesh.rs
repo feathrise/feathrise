@@ -13,7 +13,7 @@ use crate::{
     },
     components::SceneEditorViewport,
     resources::{SceneEditorState, SceneEditorViewportState},
-    standalone::validation_fixture::key_state,
+    standalone::validation_fixture::{canvas_sampled_cursor, key_state},
     viewport::placement_move::{MoveCamera, MoveInputContext},
 };
 use bevy::{
@@ -185,7 +185,7 @@ fn other_instance() -> &'static str {
 
 /// 单图元引用先验证实例交接；原双材质专项仍独立覆盖跨图元建模。
 fn single_primitive_fixture() -> bool {
-    main_mesh_only() || dense_mesh_only() || blender_handoff_only()
+    super::chosen_glb::skinned() || main_mesh_only() || dense_mesh_only() || blender_handoff_only()
         || std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh-single")
 }
 
@@ -352,7 +352,7 @@ fn advance_inner(
             Step::Start
         }
         Step::Start => {
-            if !canvas_sampled_cursor(world, window, witness.cursor) {
+            if !canvas_sampled_cursor::<SceneEditorViewport>(world, window, witness.cursor) {
                 move_cursor(world, window, witness.cursor);
                 return Ok(None);
             }
@@ -416,7 +416,7 @@ fn advance_inner(
             witness.last_motion_diagnostic = state.validation_motion_status();
             let requested = state.native_scene_surface_candidate().is_some();
             let moved_cursor = witness.cursor + DRAG_OFFSET;
-            let sampled = canvas_sampled_cursor(world, window, moved_cursor);
+            let sampled = canvas_sampled_cursor::<SceneEditorViewport>(world, window, moved_cursor);
             if sampled && dense_mesh_only() && !witness.dense.preview_timed {
                 dense_timing_begin(world, witness, "drag")?;
                 witness.dense.preview_timed = true;
@@ -826,7 +826,7 @@ fn pick_target(world: &mut World, witness: &mut Witness) -> Result<Option<(usize
     }
 }
 
-fn chord(world: &mut World, window: Entity, code: KeyCode, character: &str, state: ButtonState) {
+pub(super) fn chord(world: &mut World, window: Entity, code: KeyCode, character: &str, state: ButtonState) {
     if state == ButtonState::Pressed {
         key_state(world, window, KeyCode::ControlLeft, Key::Control, state);
     }
@@ -857,19 +857,6 @@ pub(super) fn canvas(world: &mut World) -> Option<(DVec2, RelativeCursorPosition
     Some((layout.translation.as_dvec2(), *cursor))
 }
 
-pub(super) fn canvas_sampled_cursor(world: &mut World, window: Entity, cursor: DVec2) -> bool {
-    // 公共事件会取整至物理像素；同时核对 Bevy UI 用同一位置生成的画布坐标。
-    let expected = cursor.round().as_vec2();
-    if world.get::<Window>(window).and_then(Window::physical_cursor_position) != Some(expected) {
-        return false;
-    }
-    world.query_filtered::<(&UiGlobalTransform, &ComputedNode, &RelativeCursorPosition), With<SceneEditorViewport>>()
-        .single(world).is_ok_and(|(layout, node, sampled)| {
-            sampled.cursor_over() && sampled.normalized.is_some()
-                && sampled.normalized == node.normalize_point(*layout, expected)
-        })
-}
-
 /// 仅显式诊断模式缩短等待；默认验收仍使用完整时限与原成功条件。
 fn diagnostic_timeout(witness: &mut Witness) -> Option<u64> {
     let seconds = std::env::var("FEATHRISE_SCENE_MESH_DIAGNOSTIC_SECONDS").ok()?
@@ -888,7 +875,7 @@ fn motion_diagnostic(world: &mut World, window: Entity, witness: &Witness) -> St
         .map_or_else(|| "无场景投影".into(), |projection| projection.validation_status(world));
     let window_state = world.get::<Window>(window).map(|window| (window.physical_cursor_position(), window.focused));
     let moved_cursor = witness.cursor + DRAG_OFFSET;
-    let sampled = canvas_sampled_cursor(world, window, moved_cursor);
+    let sampled = canvas_sampled_cursor::<SceneEditorViewport>(world, window, moved_cursor);
     let canvas = canvas(world);
     let over_ui = world.run_system_once(|input: MoveInputContext| input.pointer_over_ui()).ok();
     format!("状态 {status:?}，编辑 {active}，输入就绪 {ready}，手势 {moving}，起点 {:?}，目标 {moved_cursor:?}，窗口(光标,焦点) {window_state:?}，画布 {canvas:?}，落点已取样 {sampled}，界面遮挡 {over_ui:?}；上一帧 [{}]；当前 [{current}]；{projection}",

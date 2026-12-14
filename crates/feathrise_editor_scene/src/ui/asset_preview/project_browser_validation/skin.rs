@@ -4,7 +4,7 @@ use super::{Run, author::{self, Fixture}, asset_row, capture, click, click_anima
 use super::super::{gltf_tree, types::AssetPreviewCanvas};
 use crate::{
     authoring::mesh_edit::{MeshEditState, MeshElementKind},
-    standalone::validation_fixture::key_state,
+    standalone::validation_fixture::{canvas_sampled_cursor, key_state},
     ui::sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
 };
 use bevy::{
@@ -64,6 +64,12 @@ impl Witness {
             rest_morph: None, pick_probe: default(), pick: None, pointer: None, pick_press_serial: 0,
             initial_play: None, draft_play: None, readback: None }
     }
+}
+
+fn cursor_ready(world: &mut World, window: Entity, cursor: DVec2) -> bool {
+    if canvas_sampled_cursor::<AssetPreviewCanvas>(world, window, cursor) { return true; }
+    move_cursor(world, window, cursor.round());
+    false
 }
 
 pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: Stage) -> Result<Option<Stage>, String> {
@@ -241,11 +247,11 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
                     "real_mouse_selected":true,"screenshot":"standalone-glb-skin-morph-pick.png",
                 });
             }
-            move_cursor(world, window, run.skin.cursor + DVec2::new(35.0, 15.0));
             if stage == Stage::Move { Stage::Preview } else { Stage::Confirm }
         }
         Stage::Preview | Stage::Confirm => {
             if !world.resource::<MeshEditState>().moving() { return Err("蒙皮网格移动意外退出".into()); }
+            if !cursor_ready(world, window, run.skin.cursor + DVec2::new(35.0, 15.0)) { return Ok(None); }
             if surface(world).is_none_or(|surface| !surface.original_skin_hidden
                 || !surface.visible_unskinned || surface.positions == run.skin.before) { return Ok(None); }
             if stage == Stage::Preview {
@@ -266,10 +272,10 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             if animation.busy() || animation.sessions.get(&run.assets.join(PATH)).is_none_or(|session|
                 session.cursor != run.skin.history || !author::modeling_document_ready(preview, &session.document))
             { return Ok(None); }
-            move_cursor(world, window, run.skin.cursor);
             Stage::Restart
         }
         Stage::Restart => {
+            if !cursor_ready(world, window, run.skin.cursor) { return Ok(None); }
             key(world, window, KeyCode::KeyG, Key::Character("g".into()), None);
             Stage::MoveAgain
         }

@@ -1040,7 +1040,7 @@ pub(super) fn triangle_cursor(world: &mut World, fixture: Fixture, run: &Run) ->
     (normalized.abs().max_element() < 0.48).then_some((generation, (center + normalized * size).as_dvec2()))
 }
 
-fn offset_x_field(world: &mut World) -> Option<Entity> {
+pub(crate) fn offset_x_field(world: &mut World) -> Option<Entity> {
     world.query_filtered::<(Entity, &Children, &ComputedNode), With<MorphAxis>>().iter(world)
         .find_map(|(entity, children, bounds)| {
             (!bounds.is_empty() && children.iter().any(|child| world.get::<Text>(child).is_some_and(|text| text.as_str() == "X")))

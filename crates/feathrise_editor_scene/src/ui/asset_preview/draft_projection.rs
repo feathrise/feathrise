@@ -210,7 +210,7 @@ pub(super) fn install(app: &mut App) {
         .add_systems(PostUpdate, scan
             .after(VisibilitySystems::CalculateBounds)
             .after(VisibilitySystems::VisibilityPropagate))
-        .add_systems(PostUpdate, adopt.before(VisibilitySystems::VisibilityPropagate));
+        .add_systems(PostUpdate, adopt.before(model::position_scene_model).before(VisibilitySystems::VisibilityPropagate));
 }
 
 /// 候选使用临时资产路径，仍须保留源 GLB 句柄观察磁盘换代。
@@ -576,7 +576,7 @@ fn scan(
     }
     if !ready.unwrap_or(false) || candidate.reveal || candidate.rescan { return; }
     let Some(scan) = candidate.scan.as_mut() else { return; };
-    model::scan_model_bounds(&mut commands, scan, &mut candidate.model, &children, &nodes, &bounds, &mut cameras);
+    model::scan_model_bounds(&mut commands, scan, preview.scene_tool_layer, &mut candidate.model, &children, &nodes, &bounds, &mut cameras);
     if !scan.pending.is_empty() { return; }
     if !scan.has_bounds() || scan.mesh_count == 0 {
         preview.status = "草稿预览未更新：Scene0 没有可显示的网格".into();

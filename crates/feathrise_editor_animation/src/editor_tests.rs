@@ -1749,7 +1749,7 @@ fn model_structure_result_requires_the_same_weight_canvas_and_document() {
     use feathrise_editor_animation_model::media::ExpandedAssetPreview;
     use feathrise_editor_core::PresetWorkspaceTab;
 
-    for change in ["none", "root", "tab", "generation", "document", "sidebar"] {
+    for change in ["none", "mounted", "remounted", "root", "tab", "generation", "document", "sidebar"] {
         let (mut app, path, _) = app_context();
         let root = Entity::from_raw_u32(1).unwrap();
         let owner = ModelEditOwner { tab: 7, root, generation: 1 };
@@ -1763,6 +1763,16 @@ fn model_structure_result_requires_the_same_weight_canvas_and_document() {
             view: default(), image: default(), framed: false, target: default(),
             audio_position: 0.0,
         });
+        if matches!(change, "mounted" | "remounted") {
+            app.world_mut().resource_mut::<AnimationHost>().tab = PresetWorkspaceTab::Scene;
+            let mut media = app.world_mut().resource_mut::<AssetPreviewWorkspace>();
+            media.expanded.as_mut().unwrap().id = 2; // 停放的同源文件不能冒领场景工具的回执。
+            media.scene_animation = Some(feathrise_editor_animation_model::media::SceneAnimationTarget {
+                id: owner.tab, scene: default(), asset_root: path.parent().unwrap().into(), path: "animation-regression-alpha.glb".into(),
+                instance: "one".into(), index: 0, root, world: Mat4::IDENTITY, layer: 0, model_tool: true,
+            });
+            app.world_mut().resource_mut::<AssetPreviewState>().selected_tab = Some(owner.tab);
+        }
         {
             let mut preview = app.world_mut().resource_mut::<AssetPreviewState>();
             preview.content = AssetPreviewContent::Model { handle: default(), root, phase: AssetPreviewPhase::Ready };
@@ -1785,6 +1795,7 @@ fn model_structure_result_requires_the_same_weight_canvas_and_document() {
             "root" => app.world_mut().resource_mut::<AssetPreviewState>().content = AssetPreviewContent::Model {
                 handle: default(), root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Ready },
             "tab" => app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded.as_mut().unwrap().id += 1,
+            "remounted" => app.world_mut().resource_mut::<AssetPreviewWorkspace>().scene_animation.as_mut().unwrap().id += 1,
             "generation" => app.world_mut().resource_mut::<AssetPreviewState>().model.as_mut().unwrap().generation += 1,
             "document" => app.world_mut().resource_mut::<AnimationEditorState>().sessions.get_mut(&path).unwrap().document = Arc::new((*before).clone()),
             "sidebar" => app.world_mut().resource_mut::<AnimationHost>().weights_own_viewport = false,
@@ -1794,7 +1805,7 @@ fn model_structure_result_requires_the_same_weight_canvas_and_document() {
         app.update();
         let state = app.world().resource::<AnimationEditorState>();
         let session = &state.sessions[&path];
-        if change == "none" {
+        if matches!(change, "none" | "mounted") {
             assert_eq!(session.cursor, 1);
             assert_eq!(session.document.nodes[0].name, "蒙皮历史测试");
         } else {
@@ -1953,6 +1964,50 @@ fn weight_history_rejects_a_changed_pose_binding_or_displayed_document() {
             assert_ne!(session.document.nodes[0].name, "姿态笔画事务", "{change}");
         }
     }
+}
+
+#[test]
+fn mounted_morph_uses_the_source_history_and_saves_without_a_file_tab() {
+    use feathrise_editor_animation_model::media::SceneAnimationTarget;
+    use feathrise_editor_core::PresetWorkspaceTab;
+    let folder = super::data::tests::TemporaryDirectory::new();
+    let root = folder.0.canonicalize().unwrap();
+    let path = root.join("rig.glb");
+    std::fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/animation_preview/skinned_rig.glb"), &path).unwrap();
+    let (mut app, _, _) = app_context();
+    let entity = Entity::from_raw_u32(1).unwrap();
+    app.insert_resource(AnimationHost { tab: PresetWorkspaceTab::Scene, asset_root: root.clone(), open: true,
+        geometry_owns_viewport: true, ..default() })
+        .insert_resource(AssetPreviewWorkspace { scene_animation: Some(SceneAnimationTarget {
+            id: 7, scene: default(), asset_root: root, path: "rig.glb".into(), instance: "one".into(),
+            index: 0, root: entity, world: Mat4::IDENTITY, layer: 0, model_tool: true,
+        }), ..default() })
+        .insert_resource(AssetPreviewState {
+            selected_tab: Some(7), selected_path: Some("rig.glb".into()), scene_animation_tab: Some(7), scene_tool_layer: Some(0),
+            content: AssetPreviewContent::Model { handle: default(), root: entity, phase: AssetPreviewPhase::Ready },
+            model: Some(AssetPreviewModelSession::new(1, default())), ..default()
+        }).add_systems(Update, drive::drive);
+    let mut state = AnimationEditorState { active: Some(path.clone()), model_generation: Some((path.clone(), 1)), ..default() };
+    let session = Session::new(AnimationDocument::load(&path).unwrap());
+    let source = session.document.clone();
+    state.sessions.insert(path.clone(), session);
+    state.queue_structure_edit_if_changed(&path, &source, |structure| {
+        structure.append_position_morph(5, 0, &[0], Vec3::Y * 0.05)?;
+        Ok(true)
+    }).unwrap();
+    app.insert_resource(state);
+    run_until_idle(&mut app);
+    assert_eq!(app.world().resource::<AnimationEditorState>().sessions[&path].cursor, 1);
+    assert!(AnimationDocument::load(&path).unwrap().morph_target_names(5).is_none());
+    for (action, index) in [(PendingAction::Undo, 0), (PendingAction::Redo, 1), (PendingAction::Save, 1)] {
+        app.world_mut().resource_mut::<AnimationEditorState>().pending = Some(action);
+        run_until_idle(&mut app);
+        assert_eq!(app.world().resource::<AnimationEditorState>().sessions[&path].cursor, index);
+    }
+    let saved = AnimationDocument::load(&path).unwrap();
+    assert_eq!(saved.morph_target_names(5).unwrap().len(), 1);
+    assert_eq!(saved.clips.len(), source.clips.len());
+    assert!(!app.world().resource::<AnimationEditorState>().sessions[&path].dirty());
 }
 
 #[test]

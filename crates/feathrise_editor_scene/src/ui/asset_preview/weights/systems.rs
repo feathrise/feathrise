@@ -50,8 +50,18 @@ pub(super) struct Target<'w> {
 }
 
 impl Target<'_> {
+    pub fn host(&self) -> crate::viewport::components::ViewportHost {
+        use crate::viewport::components::ViewportHost;
+        if self.preview.scene_tool_active() { ViewportHost::Scene } else { ViewportHost::Asset }
+    }
+
+    pub fn world_from_model(&self) -> Mat4 {
+        self.media.scene_animation.as_ref().filter(|_| self.preview.scene_tool_active())
+            .map_or(Mat4::IDENTITY, |target| target.world)
+    }
+
     pub fn path(&self) -> Option<&str> {
-        gltf_tree::central_glb(&self.media, self.workspace.active_tab)
+        self.media.model_tool_target(self.workspace.active_tab).map(|(_, path)| path)
     }
 
     pub fn root(&self) -> &Path {
@@ -89,7 +99,7 @@ impl Target<'_> {
         Some(Key {
             root: self.root().to_owned(),
             path: path.to_owned(),
-            tab: self.media.expanded.as_ref()?.id,
+            tab: self.media.model_tool_target(self.workspace.active_tab)?.0,
         })
     }
 
@@ -108,7 +118,7 @@ impl Target<'_> {
     }
 
     pub fn visible(&self, session: &Session) -> bool {
-        self.matches(&session.key) && self.preview.render_visible
+        self.matches(&session.key) && self.preview.model_document_visible()
     }
 
     /// 动作容器必须由同一份完整 Scene0 实例化；只凭模型路径或骨骼数量不能证明同版。
@@ -139,8 +149,7 @@ pub(super) fn matches_key(
     documents: &DocumentState,
 ) -> bool {
     documents.asset_root() == key.root
-        && gltf_tree::central_glb(media, workspace.active_tab) == Some(key.path.as_str())
-        && media.expanded.as_ref().is_some_and(|tab| tab.id == key.tab)
+        && media.model_tool_target(workspace.active_tab) == Some((key.tab, key.path.as_str()))
 }
 
 #[derive(SystemParam)]
@@ -916,8 +925,9 @@ pub(super) fn actions(
         let Some(path) = target.entry(gltfs.as_deref()) else {
             return;
         };
-        if sidebar.right != EditorRightSidebarTab::Assets
-            || editor.selected_asset.as_deref() != Some(path)
+        // 场景树请求已经按来源和代次核对，不要求用户另选同名资产。
+        if source_pick.is_none() && (sidebar.right != EditorRightSidebarTab::Assets
+            || editor.selected_asset.as_deref() != Some(path))
         {
             return;
         }
@@ -999,6 +1009,7 @@ pub(super) fn actions(
             {
                 animation.resume_weight_frame(frame);
             }
+            // 场景挂载交回统一文档流程，由挂载生命周期决定是否还需保留保存和重做。
             sidebar.reveal_asset_properties();
         }
         Action::Rest => {
@@ -1831,6 +1842,15 @@ mod tests {
 
     #[test]
     fn saved_model_rebases_hidden_weight_session_without_stealing_sidebar_or_draft() {
+        saved_model_rebase(false);
+    }
+
+    #[test]
+    fn scene_weight_save_keeps_selection_and_placement_without_opening_a_file() {
+        saved_model_rebase(true);
+    }
+
+    fn saved_model_rebase(mounted: bool) {
         use feathrise_editor_animation_model::media::{AssetPreviewModelSession, DisplayedModelDocument, ExpandedAssetPreview};
         use feathrise_editor_core::PresetWorkspaceTab;
         use feathrise_editor_glb_model::GlbTask;
@@ -1883,11 +1903,28 @@ mod tests {
             displayed_document: Some(DisplayedModelDocument { document: next.clone(), root, generation: 1, gltf,
                 scene: default(), valid: true, complete_root: true }), ..default() };
         preview.model.as_mut().unwrap().scene_ready = true;
-        let media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 1, path: "fixture.glb".into(),
-            return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
-            framed: false, target: default(), audio_position: 0.0 }), central_active: true, ..default() };
+        let mut media = AssetPreviewWorkspace::default();
         let mut workspace = VegetationPresetEditorState::default();
-        workspace.workspace.active_tab = PresetWorkspaceTab::AssetPreview;
+        preview.selected_tab = Some(1);
+        if mounted {
+            workspace.workspace.active_tab = PresetWorkspaceTab::Scene;
+            media.scene_animation = Some(feathrise_editor_animation_model::media::SceneAnimationTarget {
+                id: 1, path: "fixture.glb".into(), scene: feathrise_scene_content::SceneId("scene".into()),
+                asset_root: folder.clone(), instance: "rig".into(), index: 0, root,
+                world: Mat4::from_translation(Vec3::X), layer: 0, model_tool: true,
+            });
+            preview.render_visible = false;
+            preview.scene_animation_tab = Some(1);
+            preview.scene_tool_layer = Some(0);
+            assert!(state.mounted_tool(&preview));
+        } else {
+            media.expanded = Some(ExpandedAssetPreview { id: 1, path: "fixture.glb".into(),
+                return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+                framed: false, target: default(), audio_position: 0.0 });
+            media.central_active = true;
+            workspace.workspace.active_tab = PresetWorkspaceTab::AssetPreview;
+            assert!(!state.mounted_tool(&preview));
+        }
         let mut documents = DocumentState::default();
         documents.set_asset_root_for_tests(folder.clone());
         let mut sidebar = SceneEditorSidebarState::default();
@@ -2003,6 +2040,11 @@ mod tests {
         assert!(Arc::ptr_eq(&session.drafts[0].weights, &edited) && session.dirty());
         assert!(Arc::ptr_eq(&session.source, &unrelated));
         assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::Scene);
+        if mounted {
+            let media = app.world().resource::<AssetPreviewWorkspace>();
+            assert!(!media.has_tabs() && media.scene_tool_active());
+            assert_eq!(media.scene_animation.as_ref().unwrap().world, Mat4::from_translation(Vec3::X));
+        }
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(folder).unwrap();
     }

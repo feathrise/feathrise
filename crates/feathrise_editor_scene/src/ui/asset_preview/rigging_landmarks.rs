@@ -1,4 +1,4 @@
-//! 以同一预览相机投影关节点，在按下时冻结视平面，旋转视角后可修正深度。
+//! 在共用视口投影关节点，在按下时冻结视平面，旋转视角后可修正深度。
 
 use bevy::prelude::*;
 
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     ui::theme as colors,
-    viewport::{components::ViewportHost, context::ViewportPointer, placement_move::MoveCamera},
+    viewport::{context::ViewportPointer, placement_move::MoveCamera},
 };
 
 fn plane_point(camera: MoveCamera, cursor: Vec2, anchor: Vec3, normal: Dir3) -> Option<Vec3> {
@@ -23,6 +23,25 @@ fn plane_point(camera: MoveCamera, cursor: Vec2, anchor: Vec3, normal: Dir3) -> 
     }
     let position = ray.get_point((anchor - ray.origin).dot(*normal) / denominator);
     position.is_finite().then_some(position)
+}
+
+impl LandmarkDrag {
+    fn local_position(&self, cursor: Vec2) -> Option<Vec3> {
+        let anchor = self.world_from_model.transform_point3(self.before);
+        let position = plane_point(self.camera, cursor, anchor, self.normal)?;
+        let mut wanted = anchor + (position - self.start);
+        if let Some((snap, horizontal, vertical)) = self.snap && wanted != anchor {
+            // 只吸附冻结视平面的两轴，保持关节深度。镜像在吸附之后一起更新。
+            let u = wanted.dot(horizontal);
+            let v = wanted.dot(vertical);
+            if let (Some(snapped_u), Some(snapped_v)) = (snap.axis(u, 0), snap.axis(v, 1)) {
+                wanted += horizontal * (snapped_u - u) + vertical * (snapped_v - v);
+            }
+        }
+        // 只把世界位移换回模型坐标，避免单击或拖回起始处造成浮点漂移。
+        let local = self.before + self.world_from_model.inverse().transform_vector3(wanted - anchor);
+        local.is_finite().then_some(local)
+    }
 }
 
 fn opposite(index: usize) -> Option<usize> {
@@ -58,14 +77,16 @@ pub(super) fn input(
         state.mouse_owned = false;
     }
     let source = context.candidate();
-    let enabled = state.panel_open
+    let enabled = state.panel_open && context.central()
         && state.work.is_none()
         && context.can_input()
         && state
             .session
             .as_ref()
             .is_some_and(|session| source.is_some_and(|source| session.matches(source)));
-    let canvas = pointer.frame(ViewportHost::Asset);
+    let host = pointer.document_host();
+    let canvas = host.and_then(|host| pointer.frame(host));
+    let world_from_model = context.world_from_model();
 
     if state.drag.is_some() {
         let drag = state.drag.take().expect("已核对关节点拖动存在");
@@ -84,23 +105,16 @@ pub(super) fn input(
         else {
             return;
         };
-        if escape || !enabled || canvas.is_none_or(|frame| frame.camera.size != drag.camera.size) {
+        if escape || !enabled || drag.world_from_model != world_from_model
+            || canvas.is_none_or(|frame| frame.camera.size != drag.camera.size)
+        {
             edit_markers(&mut draft.points, &drag, drag.before);
             return;
         }
         if let Some(frame) = canvas
             && let Some(cursor) = frame.cursor
-            && let Some(position) = plane_point(drag.camera, cursor, drag.before, drag.normal)
+            && let Some(mut wanted) = drag.local_position(cursor)
         {
-            let mut wanted = drag.before + (position - drag.start);
-            if let Some((snap, horizontal, vertical)) = drag.snap && wanted != drag.before {
-                // 只吸附冻结视平面的两轴，保持关节深度。镜像在吸附之后一起更新。
-                let u = wanted.dot(horizontal);
-                let v = wanted.dot(vertical);
-                if let (Some(snapped_u), Some(snapped_v)) = (snap.axis(u, 0), snap.axis(v, 1)) {
-                    wanted += horizontal * (snapped_u - u) + vertical * (snapped_v - v);
-                }
-            }
             if let Some(bounds) = context.preview.model_bounds {
                 let padding = ((bounds.maximum - bounds.minimum).max_element() * 0.15).max(0.001);
                 wanted = wanted.clamp(
@@ -117,7 +131,7 @@ pub(super) fn input(
     }
 
     if !enabled
-        || !pointer.accepts(ViewportHost::Asset)
+        || host.is_none_or(|host| !pointer.accepts(host))
         || context
             .mouse_guard
             .as_ref()
@@ -148,16 +162,18 @@ pub(super) fn input(
         .iter()
         .enumerate()
         .filter_map(|(index, (key, _))| {
-            let world = Vec3::from_array(*draft.points.get(*key)?);
-            let point = camera.project(world)?;
+            let local = Vec3::from_array(*draft.points.get(*key)?);
+            let point = camera.project(world_from_model.transform_point3(local))?;
             let pixels = (point - cursor) * camera.size * camera.inverse_scale;
-            (pixels.length_squared() <= 100.0).then_some((index, world, pixels.length_squared()))
+            (pixels.length_squared() <= 100.0).then_some((index, local, pixels.length_squared()))
         })
         .min_by(|a, b| a.2.total_cmp(&b.2));
     let (Some((index, before, _)), Some(center)) = (nearest, camera.ray(Vec2::ZERO)) else {
         return;
     };
-    let Some(start) = plane_point(camera, cursor, before, center.direction) else {
+    let anchor = world_from_model.transform_point3(before);
+    if !world_from_model.inverse().is_finite() { return; }
+    let Some(start) = plane_point(camera, cursor, anchor, center.direction) else {
         return;
     };
     let mirror = if state.independent_markers {
@@ -192,12 +208,13 @@ pub(super) fn input(
         });
         let snap = feathrise_editor_core::EditorSettings::snapping(settings.as_deref()).translation_snap(
             control,
-            [before.dot(horizontal), before.dot(vertical), 0.0],
+            [anchor.dot(horizontal), anchor.dot(vertical), 0.0],
         );
         let snap = snap.active().then_some((snap, horizontal, vertical));
         state.drag = Some(LandmarkDrag {
             index,
             before,
+            world_from_model,
             start,
             normal: center.direction,
             camera,
@@ -218,8 +235,13 @@ pub(super) fn present(
     )>,
 ) {
     // 先读取公共视口，再写标记布局；两者都访问 Node，必须依次借用。
-    let camera = views.p0().current_frame(ViewportHost::Asset).map(|frame| frame.camera);
+    let camera = {
+        let pointer = views.p0();
+        pointer.document_host().and_then(|host| pointer.current_frame(host)).map(|frame| frame.camera)
+    };
+    let world_from_model = context.world_from_model();
     let view = (|| {
+        if !context.central() { return None; }
         let source = context.candidate()?;
         let session = state
             .session
@@ -230,10 +252,11 @@ pub(super) fn present(
     })();
     let mut selected_position = None;
     for (dot, mut node, mut color) in &mut views.p1() {
-        // 普通资产 Scene0 根保持单位变换，默认 glTF 装载与后台标记共用原场景 Y-up 坐标。
+        // 关节点始终按原件存储，世界摆放只影响投影。
         let position = view
             .and_then(|(draft, camera)| {
-                camera.project(Vec3::from_array(*draft.points.get(LANDMARKS[dot.0].0)?))
+                let local = Vec3::from_array(*draft.points.get(LANDMARKS[dot.0].0)?);
+                camera.project(world_from_model.transform_point3(local))
             })
             .filter(|position| position.abs().max_element() <= 0.5);
         let display = if position.is_some() {
@@ -328,5 +351,17 @@ mod tests {
                 .unwrap()
                 .abs_diff_eq(next_cursor, 0.0001)
         );
+        // 平移、转向、非均匀缩放后的摆放仍投到同一像素，写回关节时不带入场景变换。
+        let world_from_model = Mat4::from_scale_rotation_translation(Vec3::new(0.7, 1.3, 2.0),
+            Quat::from_rotation_y(0.6), Vec3::new(0.2, 0.0, -0.8));
+        let anchor = world_from_model.transform_point3(initial);
+        let cursor = camera.project(anchor).unwrap();
+        let drag = LandmarkDrag { index: 0, camera, normal, world_from_model, before: initial,
+            start: plane_point(camera, cursor, anchor, normal).unwrap(), mirror: None, snap: None };
+        assert_eq!(drag.local_position(cursor), Some(initial));
+        let next = cursor + Vec2::new(0.04, -0.025);
+        let world = world_from_model.transform_point3(drag.local_position(next).unwrap());
+        assert!(camera.project(world).unwrap().abs_diff_eq(next, 0.0001));
+        assert!((world - anchor).dot(*normal).abs() < 0.0001);
     }
 }

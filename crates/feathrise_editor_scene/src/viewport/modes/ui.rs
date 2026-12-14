@@ -108,7 +108,7 @@ impl WorkbenchHost<'_> {
         use crate::ui::vegetation_preset_editor::PresetWorkspaceTab;
 
         // 场景中的源动画也由姿势工具栏接管，普通对象不能同时消费同一次点击。
-        if self.media.as_ref().is_some_and(|media| media.scene_animation.is_some()) { return None; }
+        if self.media.as_ref().is_some_and(|media| media.scene_animation.as_ref().is_some_and(|target| !target.model_tool)) { return None; }
         if self.sidebar.as_ref().is_some_and(|sidebar|
             matches!(sidebar.right, EditorRightSidebarTab::Rigging | EditorRightSidebarTab::Weights)) {
             return None;

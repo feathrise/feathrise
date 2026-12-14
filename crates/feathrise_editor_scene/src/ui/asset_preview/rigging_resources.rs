@@ -90,17 +90,23 @@ pub(crate) struct RiggingState {
 }
 
 impl RiggingState {
+    pub(crate) fn mounted_tool(&self, preview: &super::super::AssetPreviewState) -> bool {
+        preview.scene_tool_active() && self.current_source(preview).is_some()
+    }
+
+    fn current_source(&self, preview: &super::super::AssetPreviewState) -> Option<&Session> {
+        self.session.as_ref().filter(|session| {
+            self.panel_open && preview.selected_path.as_deref() == Some(session.source.path.as_str())
+                && preview.model.as_ref().is_some_and(|model| model.generation == session.source.generation)
+        })
+    }
+
     fn active_draft(
         &self,
         root: &std::path::Path,
         preview: &super::super::types::AssetPreviewState,
     ) -> Option<&MarkerDraft> {
-        let session = self.session.as_ref().filter(|session| {
-            self.panel_open && session.source.root == root
-                && preview.selected_path.as_deref() == Some(session.source.path.as_str())
-                && preview.model.as_ref().is_some_and(|model| model.generation == session.source.generation)
-        })?;
-        session.draft.as_ref()
+        self.current_source(preview).filter(|session| session.source.root == root)?.draft.as_ref()
     }
 
     pub(crate) fn front_yaw(

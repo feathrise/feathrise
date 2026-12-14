@@ -1,7 +1,7 @@
 //! 使用正式PBR网格、元素Gizmo和中文视口工具栏验收点边面编辑，不启动原生窗口或读写作者场景。
 
 use feathrise_editor_ui::InteractionButton;
-use super::{geometry::world_vertices, render::draw_elements, resources::MeshEditState, types::*};
+use super::{geometry::world_vertices, resources::MeshEditState, types::*};
 use crate::{
     components::{SceneEditorRoot, SceneEditorViewport},
     resources::{SceneEditorState, SceneEditorViewportState},
@@ -194,8 +194,8 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
         ..default()
     })
     .init_resource::<ViewportModeState>()
-    .init_resource::<MeshEditState>()
-    .add_systems(Update, draw_elements);
+    .init_resource::<MeshEditState>();
+    super::render::install(&mut app);
     crate::viewport::tool_preview::install(&mut app);
     install_snapshot_controls(&mut app);
     crate::ui::theme::install(&mut app);
