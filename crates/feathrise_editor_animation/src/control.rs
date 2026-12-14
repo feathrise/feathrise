@@ -438,12 +438,8 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             }
         }
         CreateClip => {
-            if !state.busy() && state.can_create_clip() {
-                // 在当前 GLB 建立草稿并选中新片段。之后仍由明确的编辑按钮授予曲线写权限。
-                state.exit_animation_edit();
-                state.stop_rig_preview();
-                state.playing = false;
-                state.pending = Some(PendingAction::Command(super::editing::Command::CreateClip));
+            if let Err(error) = state.queue_new_clip(None) {
+                state.status = error;
             }
         }
         ToggleEditing => {

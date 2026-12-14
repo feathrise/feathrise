@@ -319,7 +319,7 @@ pub(super) fn advance(
             let Some((main, Some(side))) = scene_menu_panels_for_validation(world) else { return Ok(None); };
             let main_rect = panel_pixels(world, main).ok_or("悬停后原右键菜单缺少窗口尺寸")?;
             let side_rect = panel_pixels(world, side).ok_or("「新建」子菜单缺少窗口尺寸")?;
-            let actions = [SceneMenuAction::NewSourceGlbAnimation, SceneMenuAction::NewGlbCuboid, SceneMenuAction::NewGlbPlane, SceneMenuAction::NewHumanoid];
+            let actions = [SceneMenuAction::NewSourceGlbAnimation, SceneMenuAction::NewGlbCuboid, SceneMenuAction::NewGlbPlane, SceneMenuAction::NewHumanoid, SceneMenuAction::NewMotions];
             let visible = actions.into_iter().filter(|&action| visible_action_for_validation(world, action).is_some())
                 .map(|action| format!("{action:?}")).collect::<Vec<_>>();
             run.steps.insert("standalone_glb_new_submenu_hovered".into(), json!({

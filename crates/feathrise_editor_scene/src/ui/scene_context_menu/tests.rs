@@ -477,7 +477,7 @@ fn main_scene_blender_menu_keeps_the_current_placement_selected() {
         .collect();
     assert_eq!(children, [SceneMenuAction::NewGlbCuboid, SceneMenuAction::NewGlbPlane]);
     assert!(!world.query::<(&MenuButton, &Node)>().iter(world)
-        .any(|(button,node)| button.0 == SceneMenuAction::NewHumanoid && node.display == Display::Flex),
+        .any(|(button,node)| matches!(button.0, SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions) && node.display == Display::Flex),
         "主场景使用摆放配方，基础人形只允许在独立 GLB 创建");
     choose(&mut test, SceneMenuAction::EditInBlender);
     test.app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);

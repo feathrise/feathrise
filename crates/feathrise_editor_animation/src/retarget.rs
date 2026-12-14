@@ -28,13 +28,13 @@ const CORE_JOINTS: &[&str] = &[
     "RightFoot",
 ];
 
-struct RestFrame {
-    local: Vec<Transform>,
-    world: Vec<Mat4>,
+pub(super) struct RestFrame {
+    pub(super) local: Vec<Transform>,
+    pub(super) world: Vec<Mat4>,
 }
 
 impl RestFrame {
-    fn new(nodes: &[Node]) -> Self {
+    pub(super) fn new(nodes: &[Node]) -> Self {
         let local: Vec<_> = nodes
             .iter()
             .map(|node| Transform {
@@ -47,7 +47,7 @@ impl RestFrame {
         Self { local, world }
     }
 
-    fn rotation(&self, index: usize) -> Result<Quat, String> {
+    pub(super) fn rotation(&self, index: usize) -> Result<Quat, String> {
         let matrix = self.world[index];
         // 只有正比例且无剪切的骨架能用四元数转换局部轴。拒绝镜像或退化变换，避免产生反向蒙皮。
         let axes = [
@@ -82,12 +82,12 @@ impl RestFrame {
         Ok(Quat::from_mat3(&basis).normalize())
     }
 
-    fn position(&self, index: usize) -> Vec3 {
+    pub(super) fn position(&self, index: usize) -> Vec3 {
         self.world[index].w_axis.truncate()
     }
 }
 
-fn named_bones<'a>(
+pub(super) fn named_bones<'a>(
     nodes: &'a [Node],
     include: impl Fn(usize) -> bool,
 ) -> Result<HashMap<&'a str, usize>, String> {
@@ -108,16 +108,17 @@ fn named_bones<'a>(
     Ok(names)
 }
 
+pub(super) fn lateral(rest: &RestFrame, names: &HashMap<&str, usize>) -> Option<Vec3> {
+    let delta = rest.position(names["LeftArm"]) - rest.position(names["RightArm"]);
+    Vec3::new(delta.x, 0.0, delta.z).try_normalize()
+}
+
 fn facing(
     source: &RestFrame,
     target: &RestFrame,
     source_names: &HashMap<&str, usize>,
     target_names: &HashMap<&str, usize>,
 ) -> Result<Quat, String> {
-    let lateral = |rest: &RestFrame, names: &HashMap<&str, usize>| {
-        let delta = rest.position(names["LeftArm"]) - rest.position(names["RightArm"]);
-        Vec3::new(delta.x, 0.0, delta.z).try_normalize()
-    };
     let a = lateral(source, source_names).ok_or("源骨架的两肩无法确定朝向")?;
     let b = lateral(target, target_names).ok_or("角色骨架的两肩无法确定朝向")?;
     // 180° 时仍限定绕 glTF 的竖直轴，不让通用最短弧把角色倒转。
@@ -263,7 +264,7 @@ pub(super) fn mapping(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -301,7 +302,7 @@ mod tests {
         assert!(!rig.supports(1));
     }
 
-    fn test_rig(scale: f32, yaw: f32, arm_angle: f32) -> AnimationDocument {
+    pub(crate) fn test_rig(scale: f32, yaw: f32, arm_angle: f32) -> AnimationDocument {
         let joint = |name, children: &[usize], at: Vec3, rotation: Quat| {
             json!({
                 "name": format!("{PREFIX}{name}"),
@@ -396,7 +397,7 @@ mod tests {
         source.clips.push(clip);
         let mapping = mapping(&source,&target).unwrap().retarget.unwrap();
         let row = [ContentSpan { kind:ContentKind::Animation, first:0, last:0 }];
-        let Edit::ImportClips {clips,..} = composition::import(&target,&source,&row,true).unwrap() else { panic!() };
+        let Edit::AppendClips {clips,..} = composition::import(&target,&source,&row,true).unwrap() else { panic!() };
         let exported = &clips[0];
         for time in [0.,0.21,0.57,0.84,1.] {
             let mut local = RestFrame::new(&source.nodes).local;

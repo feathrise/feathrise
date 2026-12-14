@@ -35,7 +35,7 @@ pub(super) fn chain(document: &AnimationDocument, end: usize, local: &[Transform
 }
 
 /// 锁脚逐帧可能只修正很小的角度，保留叉积中的角度，避免点积舍入到 1 时直接丢掉微调。
-fn align(from: Vec3, to: Vec3) -> Quat {
+pub(super) fn align(from: Vec3, to: Vec3) -> Quat {
     let cross = from.cross(to);
     if let Some(axis) = cross.try_normalize() {
         Quat::from_axis_angle(axis, cross.length().atan2(from.dot(to)))
@@ -47,6 +47,11 @@ fn align(from: Vec3, to: Vec3) -> Quat {
 /// 余弦定理求肘或膝的位置。沿用当前弯曲平面，伸直时取骨骼局部 Z 轴在目标法平面的投影。
 /// 超出可达球壳时拖动停在边界，锁脚则明确拒绝整段，不能通过拉长骨骼掩盖打滑。
 pub(super) fn solve(chain: PoseChain, goal: Vec3) -> Result<([Transform; 2], bool), String> {
+    solve_with_pole(chain, goal, None)
+}
+
+/// 由静置姿势生成步态时膝盖可能完全伸直，显式使用角色前方确定弯曲平面。
+pub(super) fn solve_with_pole(chain: PoseChain, goal: Vec3, pole: Option<Vec3>) -> Result<([Transform; 2], bool), String> {
     let [mut upper, mut middle, end] = chain.local;
     let first = upper.rotation * (upper.scale * middle.translation);
     let lower = middle.rotation * (middle.scale * end.translation);
@@ -63,7 +68,10 @@ pub(super) fn solve(chain: PoseChain, goal: Vec3) -> Result<([Transform; 2], boo
         first
     } else {
         let bend = first.reject_from_normalized(old_axis);
-        let pole = if bend.length_squared() > a * a * 1e-10 {
+        let pole = if let Some(direction) = pole {
+            chain.parent.inverse().transform_vector3(direction).reject_from_normalized(axis)
+                .try_normalize().ok_or("膝盖方向与腿轴重合，请调整步幅或抬脚高度")?
+        } else if bend.length_squared() > a * a * 1e-10 {
             align(old_axis, axis) * bend.normalize()
         } else {
             (upper.rotation * Vec3::Z).reject_from_normalized(axis).try_normalize()

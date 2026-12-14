@@ -55,6 +55,27 @@ impl AnimationEditorState {
         true
     }
 
+    /// 空片段与人形动作都写入当前 GLB；生成后先选中片段，编辑权限仍由用户显式开启。
+    pub fn queue_new_clip(&mut self, motions: Option<crate::motion::MotionRequest>) -> Result<(), String> {
+        use crate::{resources::PendingAction, types::Command};
+        if self.busy() || !self.can_create_clip() {
+            return Err("请先完成当前编辑、姿势或保存任务".into());
+        }
+        let session = &self.sessions[self.active.as_ref().unwrap()];
+        if session.source_changed {
+            return Err("源 GLB 已在外部修改，请先解决文件冲突".into());
+        }
+        let command = match motions {
+            Some(request) => Command::GenerateMotions { expected: session.document.clone(), request },
+            None => Command::CreateClip,
+        };
+        self.exit_animation_edit();
+        self.stop_rig_preview();
+        self.playing = false;
+        self.pending = Some(PendingAction::Command(command));
+        Ok(())
+    }
+
     pub fn can_create_clip(&self) -> bool {
         self.active.as_ref().filter(|path| !self.source_write_reserved(path))
             .and_then(|path| self.sessions.get(path)).is_some_and(|session|

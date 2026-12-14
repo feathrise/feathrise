@@ -565,11 +565,13 @@ fn node_morph(world: &World, node: Entity) -> Option<f32> {
     Some(*weight)
 }
 
-/// 只接受当前已发布且实际可见的内嵌蒙皮 bank，后台姿态或隐藏原树不能作为画面回执。
-fn bound_surface(world: &World, run: &Run) -> Option<(f32, Quat, f32, Surface)> {
+/// 两个实窗专项都只读当前文件真正显示的蒙皮容器，不能以后台姿态或隐藏原树作为画面回执。
+pub(crate) fn embedded_frame<'a>(world: &'a World, assets: &std::path::Path, path: &str)
+    -> Option<(&'a BindingState, usize, &'a feathrise_editor_animation_model::preview::Pose, Entity)>
+{
     let editor = world.resource::<super::AnimationEditorState>();
     let session = editor.current()?;
-    if editor.source()? != run.assets.join(PATH).as_path() { return None; }
+    if editor.source()? != assets.join(path).as_path() { return None; }
     let preview = world.resource::<super::AssetPreviewState>();
     let model = preview.model.as_ref()?;
     let shown = preview.displayed_model_document(&session.document)?;
@@ -579,20 +581,25 @@ fn bound_surface(world: &World, run: &Run) -> Option<(f32, Quat, f32, Surface)> 
     let identity = binding.identity.as_ref()?;
     let super::AssetPreviewContent::Model { handle, .. } = &preview.content else { return None; };
     if !binding.embedded()
-        || identity.source != run.assets.join(PATH) || identity.model != PATH
+        || identity.source != assets.join(path) || identity.model != path
         || identity.revision != editor.source_revision() || identity.request != editor.model_binding_revision
         || identity.embedded_generation != Some(model.generation) || shown.generation != model.generation
         || !identity.target.as_ref()?.matches(&session.document, shown.root, shown.generation)
         || identity.target.as_ref()?.scene.id() != shown.scene.id()
         || handle.id() != shown.scene.id() || binding.handle.as_ref()?.id() != shown.scene.id()
         || runtime.in_place_hidden_scene != Some(shown.root) { return None; }
-    let root = runtime.weight_frame_root(binding, PATH)?;
+    let root = runtime.weight_frame_root(binding, path)?;
     if !world.get::<InheritedVisibility>(root)?.get() { return None; }
-    let joint = binding.node(runtime.front, JOINT)?;
+    Some((binding, runtime.front, pose, root))
+}
+
+fn bound_surface(world: &World, run: &Run) -> Option<(f32, Quat, f32, Surface)> {
+    let (binding, front, pose, _) = embedded_frame(world, &run.assets, PATH)?;
+    let joint = binding.node(front, JOINT)?;
     let transform = *world.get::<Transform>(joint)?;
     if !world.get::<InheritedVisibility>(joint)?.get()
         || !same_transform(transform, *pose.local.get(JOINT)?) { return None; }
-    let node = binding.model_node(runtime.front, NODE)?;
+    let node = binding.model_node(front, NODE)?;
     let morph = node_morph(world, node)?;
     let [expected_morph] = pose.morph_weights.get(&NODE)?.as_slice() else { return None; };
     if (morph - expected_morph).abs() > 1e-5 { return None; }

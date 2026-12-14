@@ -7,7 +7,7 @@ mod skin_pick;
 mod kinematics;
 
 pub(crate) use author::offset_x_field;
-pub(crate) use skin::visible_modeling_positions;
+pub(crate) use skin::{embedded_frame, visible_modeling_positions};
 
 use super::{
     AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace,

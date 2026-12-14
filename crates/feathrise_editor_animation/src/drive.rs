@@ -234,7 +234,7 @@ pub(super) fn drive(
         else { state.author_path() == Some(work.path.as_path()) };
         // 同一路径第二次热更新可先于上一轮后台结果到达；保留新标记并沿唯一槽重验最新代。
         // 切到其他文件时仍按原 path 更新其停放会话，不能把正常后台完成误当成串源。
-        let imported = matches!(&completed, TaskResult::Edit { action: PendingAction::Edit(Edit::ImportClips { .. }), .. });
+        let batch = matches!(&completed, TaskResult::Edit { action: PendingAction::Edit(Edit::AppendClips { .. }), .. });
         let material = matches!(&completed, TaskResult::Edit { action, .. } if state.sessions.get(&work.path).is_some_and(|s| s.material_action(action)));
         let structure = matches!(&completed, TaskResult::StructureRejected(_) | TaskResult::StructureUnchanged)
             || matches!(&completed, TaskResult::Edit { action, .. } if state.sessions.get(&work.path).is_some_and(|s| s.structure_action(action)));
@@ -248,7 +248,7 @@ pub(super) fn drive(
             && matches!(&completed, TaskResult::Load(_) | TaskResult::RigLoad { .. } | TaskResult::Unchanged | TaskResult::DirtySourceChanged);
         let completed =
             if reserved_read || (stale_source && matches!(&completed, TaskResult::Unchanged | TaskResult::DirtySourceChanged | TaskResult::Load(_)))
-                || (imported && (!composition_current || !is_current || stale_source))
+                || (batch && (!composition_current || !is_current || stale_source))
                 || (model_owner.is_some() && !confirmed_geometry && (!model_current || !pose_current || stale_source || replaced_document))
                 // 同文件材质撤销编辑的是已冻结的作者草稿。子资产在原路径换代不能吞掉用户刚确认的历史动作。
                 || (asset_edit && !confirmed_geometry && if model_owner.is_some() { !model_current } else {
@@ -383,7 +383,8 @@ pub(super) fn drive(
                     selection,
                 } => match document {
                     Ok((document, metadata)) => {
-                        let created_clip = matches!(&action, PendingAction::Edit(Edit::AppendClip(_)));
+                        let created_clip = matches!(&action, PendingAction::Edit(Edit::AppendClip(_)
+                            | Edit::AppendClips { generated: true, .. }));
                         let mut clips_changed = false;
                         let mut channels_changed = false;
                         let document = Arc::new(document);
@@ -841,11 +842,11 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
     if model.is_none() && !state.editable() && !material && !structure && !save_draft && !matches!(&action,
         PendingAction::Reload
             | PendingAction::Command(super::editing::Command::Copy { .. } | super::editing::Command::CreateClip
-                | super::editing::Command::ImportClips { .. })
+                | super::editing::Command::ImportClips { .. } | super::editing::Command::GenerateMotions { .. })
     ) {
         return;
     }
-    if matches!(&action, PendingAction::Command(super::editing::Command::CreateClip | super::editing::Command::ImportClips { .. })) && !state.can_create_clip() {
+    if matches!(&action, PendingAction::Command(super::editing::Command::CreateClip | super::editing::Command::ImportClips { .. } | super::editing::Command::GenerateMotions { .. })) && !state.can_create_clip() {
         return;
     }
     let snapshot = session.document.clone();
@@ -856,7 +857,7 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
         .map(|(_, generation)| *generation);
     if let PendingAction::Command(command) = action {
         state.playing = false;
-        if matches!(command, super::editing::Command::ImportClips { .. }) {
+        if matches!(command, super::editing::Command::ImportClips { .. } | super::editing::Command::GenerateMotions { .. }) {
             state.composition_ticket = Some(Arc::new(()));
         }
         state.work = Some(Work {

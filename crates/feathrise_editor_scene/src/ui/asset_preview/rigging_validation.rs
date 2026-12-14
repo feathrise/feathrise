@@ -208,6 +208,7 @@ struct Run {
     // 外部参考专项冻结三份输入。空工程专项的源模型由本轮作者操作创建。
     source_hashes: Option<[String; 3]>,
     generate: bool,
+    motions: bool,
     pointer: Option<(DVec2, u8)>,
     previous_output: Option<String>,
     click: Option<(Entity, bool)>,
@@ -252,7 +253,8 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
     let isolated_plugins = std::env::var_os("FEATHRISE_VALIDATION_GLOBAL_PLUGINS")
         .and_then(|path| PathBuf::from(path).canonicalize().ok());
     let mode = std::env::var("FEATHRISE_CHARACTER_VALIDATION");
-    let generate = mode.as_deref() == Ok("humanoid");
+    let motions = mode.as_deref() == Ok("motion");
+    let generate = motions || mode.as_deref() == Ok("humanoid");
     let character = generate || mode.as_deref() == Ok("1");
     let (prefs, plugins) = if character {
         ("isolated-preferences.json", "isolated-global-plugins")
@@ -316,7 +318,7 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
         (None, backend)
     };
     app.insert_resource(Run {
-        generate, pointer: None,
+        generate, motions, pointer: None,
         source_hashes: if character { None } else { Some(hashes(&assets)?) },
         root,
         assets,
@@ -542,7 +544,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         }
         Phase::NavigateScene if click_matching(world, run, window, |tab: &SceneEditorSidebarTabButton| {
             tab.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree)
-        }) => if run.generate && !run.reopen { Phase::Generate(humanoid::Step::Root) } else { Phase::GltfSkyView },
+        }) => if run.motions && run.tabs.is_some() {
+            Phase::SelectModelRoot
+        } else if run.generate && !run.reopen { Phase::Generate(humanoid::Step::Root) } else { Phase::GltfSkyView },
         Phase::Generate(step) => {
             let Some(next) = humanoid::advance(world, run, window, step)? else { return Ok(None); };
             next
@@ -571,7 +575,10 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             if region.is_none() && run.capture.is_none() { return Ok(None); }
             let name = if run.reopen { "character-reopen.png" } else { "character.png" };
             if !capture(world, run, name, region)? { return Ok(None); }
-            if run.reopen { Phase::FinishCharacter } else { Phase::Launch }
+            if run.reopen && run.motions {
+                run.tabs = active_model_tab(world, OUTPUT);
+                Phase::Generate(humanoid::Step::Clip(0))
+            } else if run.reopen { Phase::FinishCharacter } else { Phase::Launch }
         }
         Phase::GltfTreeImage => {
             let Some((path, rows)) = gltf_tree_validation(world) else { return Ok(None) };
@@ -716,11 +723,19 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             Phase::SelectModelRoot
         }
         Phase::SelectModelRoot => {
+            if run.motions {
+                let preview = world.resource::<AssetPreviewState>();
+                if !preview.model.as_ref().is_some_and(|m| m.scene_ready)
+                    || !gltf_tree::validation_tree_settled(world, &run.assets.join(OUTPUT)) {
+                    capture_waiting(world, run, "motion-root-wait.png");
+                    return Ok(None);
+                }
+            }
             let button = gltf_tree::validation_root(world);
             if !click_entity(world, run, window, button) {
                 return Ok(None);
             }
-            Phase::OpenMotionPicker
+            if run.motions {Phase::Generate(humanoid::Step::Root)} else {Phase::OpenMotionPicker}
         }
         Phase::OpenMotionPicker => {
             if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(OUTPUT)
@@ -1026,7 +1041,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Err("生成结果没有保留未绑骨的原模型标签".into());
             }
             run.tabs = Some(active_model_tab(world, OUTPUT).ok_or("生成结果没有在中央打开")?);
-            if run.generate { Phase::FinishCharacter } else if character { Phase::OpenManual } else { Phase::OpenMotionPicker }
+            if run.motions { Phase::NavigateScene } else if run.generate { Phase::FinishCharacter } else if character { Phase::OpenManual } else { Phase::OpenMotionPicker }
         }
         Phase::OpenManual => {
             let animation = world.resource::<super::AnimationEditorState>();
@@ -1074,7 +1089,16 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             let assets = run.assets.clone();
             let reopen = run.reopen;
             if run.generate {
-                run.verify = Some(IoTaskPool::get().spawn(async move { humanoid::verify(&assets) }));
+                let expected = if run.motions {
+                    let state = world.resource::<super::AnimationEditorState>();
+                    Some(state.sessions.get(&assets.join(OUTPUT)).ok_or("缺少动作作者会话")?.document.clone())
+                } else { None };
+                let playback = run.motion.take();
+                run.verify = Some(IoTaskPool::get().spawn(async move {
+                    let mut proof = humanoid::verify(&assets, expected)?;
+                    if let Some(playback) = playback { proof["playback"] = playback; }
+                    Ok(proof)
+                }));
                 return Ok(None);
             }
             let operations = *world.resource::<feathrise_editor_glb_model::weights::WeightOperations>();

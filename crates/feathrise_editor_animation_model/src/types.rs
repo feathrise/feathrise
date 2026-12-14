@@ -284,6 +284,7 @@ pub struct FootAnchor {
 }
 
 pub enum Command {
+    GenerateMotions { expected: Arc<super::data::AnimationDocument>, request: super::motion::MotionRequest },
     ImportClips { source: Arc<super::data::AnimationDocument>, rows: Arc<[super::data::ContentSpan]>, adapt: bool },
     CreateClip,
     CreateMorphTrack { clip: usize, node: usize },

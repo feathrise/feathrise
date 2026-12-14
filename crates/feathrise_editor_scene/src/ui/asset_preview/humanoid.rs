@@ -1,4 +1,5 @@
-//! 独立 GLB 根行的基础人形创建器。只在确认时提交一次结构编辑，关闭或换文档直接丢弃表单。
+//! 独立 GLB 的人形与动作创建共用侧栏表单，确认前不修改文档。
+mod parameters;
 use super::{
     AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, DocumentState,
     gltf_tree::TreeItemBinding, structure_edits,
@@ -16,12 +17,14 @@ use crate::{
 };
 use bevy::{prelude::*, ui::RelativeCursorPosition};
 use feathrise_editor_animation_model::data::{AnimationDocument, HumanoidPose, HumanoidSpec};
+use feathrise_editor_animation_model::motion::{MotionKind, MotionRequest};
 use feathrise_editor_ui::{
     EditorButtonClick, EditorScrollArea, NumericInputCommitOutcome, NumericInputCommitted,
     NumericInputScrubConfig, NumericInputSetValue, NumericInputSpec, NumericScrubFieldOptions,
     NumericValue, colors, dialog_compact_button_style, spawn_custom_text_button,
     spawn_numeric_scrub_field,
 };
+use parameters::Parameters;
 use std::sync::Arc;
 
 #[derive(Component, Clone, Default)]
@@ -33,6 +36,8 @@ struct Status;
 #[derive(Component, Clone, Copy, PartialEq)]
 pub(super) enum Action {
     Pose,
+    Select(MotionKind),
+    All,
     Create,
     Cancel,
 }
@@ -41,11 +46,8 @@ struct Form {
     binding: TreeItemBinding,
     source: Arc<AnimationDocument>,
     path: std::path::PathBuf,
-    spec: HumanoidSpec,
-}
-
-fn values(s: HumanoidSpec) -> [f32; 6] {
-    [s.height, s.shoulders, s.waist, s.heads, s.arm, s.leg]
+    params: Parameters,
+    waiting: bool,
 }
 
 pub(super) fn install(app: &mut App) {
@@ -68,7 +70,7 @@ pub(in crate::ui) fn panel() -> impl Scene {
     }
 }
 
-fn build(parent: &mut ChildSpawnerCommands, font: Handle<Font>, spec: HumanoidSpec) {
+fn build(parent: &mut ChildSpawnerCommands, font: Handle<Font>, params: &mut Parameters) {
     let label = |s: &str| {
         (
             Text::new(s),
@@ -81,21 +83,47 @@ fn build(parent: &mut ChildSpawnerCommands, font: Handle<Font>, spec: HumanoidSp
             TextLayout::linebreak(LineBreak::AnyCharacter),
         )
     };
-    parent.spawn(label("基础人形 · 修改身高会等比缩放"));
-    let fields = [
-        "身高",
-        "肩宽",
-        "腰围",
-        "头身比",
-        "臂长（含手）",
-        "腿长（内侧）",
-    ];
-    for (i, name) in fields.into_iter().enumerate() {
-        let step = if i == 3 { 0.1 } else { 0.01 };
+    let buttons = |parent: &mut ChildSpawnerCommands, items: [(Action, &str); 3], primary| {
+        parent
+            .spawn(Node {
+                width: percent(100),
+                flex_wrap: FlexWrap::Wrap,
+                flex_shrink: 0.,
+                column_gap: px(4),
+                row_gap: px(4),
+                ..default()
+            })
+            .with_children(|row| {
+                for (action, text) in items {
+                    spawn_custom_text_button(
+                        row,
+                        action,
+                        font.clone(),
+                        text,
+                        dialog_compact_button_style(action == primary),
+                    );
+                }
+            });
+    };
+    if let Parameters::Motions(_, kind) = params {
+        parent.spawn(label("基础动作 · 同名自动编号"));
+        buttons(
+            parent,
+            [
+                (Action::Select(MotionKind::Idle), "待机"),
+                (Action::Select(MotionKind::Walk), "行走"),
+                (Action::Select(MotionKind::Run), "奔跑"),
+            ],
+            Action::Select(*kind),
+        );
+    } else {
+        parent.spawn(label("基础人形 · 修改身高会等比缩放"));
+    }
+    for (i, (name, unit, step, value)) in params.fields().into_iter().enumerate() {
         let options = NumericScrubFieldOptions::new(
             name,
-            if i == 3 { "头" } else { "m" },
-            NumericValue::F32(values(spec)[i]),
+            unit,
+            NumericValue::F32(*value),
             NumericInputSpec::f32(3)
                 .with_step_buttons(false)
                 .with_live_update(false)
@@ -113,36 +141,25 @@ fn build(parent: &mut ChildSpawnerCommands, font: Handle<Font>, spec: HumanoidSp
                 n.flex_shrink = 0.;
             });
     }
-    parent.spawn((Status, label("T 姿势 · 双臂平举")));
-    parent
-        .spawn(Node {
-            width: percent(100),
-            flex_wrap: FlexWrap::Wrap,
-            flex_shrink: 0.,
-            column_gap: px(4),
-            row_gap: px(4),
-            ..default()
-        })
-        .with_children(|row| {
-            for (action, text) in [
-                (Action::Pose, "切换 T/A"),
-                (Action::Cancel, "取消"),
-                (Action::Create, "创建"),
-            ] {
-                spawn_custom_text_button(
-                    row,
-                    action,
-                    font.clone(),
-                    text,
-                    dialog_compact_button_style(action == Action::Create),
-                );
-            }
-        });
+    parent.spawn((Status, label(&params.status().unwrap_or_else(|e| e))));
+    let actions = match params {
+        Parameters::Shape(_) => [
+            (Action::Pose, "切换 T/A"),
+            (Action::Cancel, "取消"),
+            (Action::Create, "创建"),
+        ],
+        Parameters::Motions(..) => [
+            (Action::Cancel, "取消"),
+            (Action::Create, "生成当前"),
+            (Action::All, "全部生成"),
+        ],
+    };
+    buttons(parent, actions, Action::Create);
 }
 
 // 数值暂存在面板内。身高缩放沿用当前比例，单项输入不重置其他已经修改的尺寸。
 fn update_fields(
-    s: &mut HumanoidSpec,
+    s: &mut Parameters,
     fields: &Query<(Entity, &Field)>,
     commits: &mut MessageReader<NumericInputCommitted>,
     values_out: &mut MessageWriter<NumericInputSetValue>,
@@ -157,31 +174,24 @@ fn update_fields(
             rejected |= commit.outcome == NumericInputCommitOutcome::Rejected;
             continue;
         }
-        let Some(v) = commit.value.as_f32().filter(|v| v.is_finite() && *v > 0.) else {
+        if commit.value.as_f32().is_some_and(|v| s.set(field.0, v)) {
+            changed = true;
+        } else {
             rejected = true;
-            continue;
-        };
-        match field.0 {
-            0 => *s = s.with_height(v),
-            1 => s.shoulders = v,
-            2 => s.waist = v,
-            3 => s.heads = v,
-            4 => s.arm = v,
-            _ => s.leg = v,
         }
-        changed = true;
     }
     if changed || rejected {
+        let values = s.fields();
         for (entity, field) in fields {
             values_out.write(NumericInputSetValue {
                 entity,
-                value: NumericValue::F32(values(*s)[field.0]),
+                value: NumericValue::F32(*values[field.0].3),
                 cancel_edit: false,
             });
         }
     }
     if rejected {
-        Err("请输入大于零的数值".into())
+        Err("请输入有效数值，尺寸须大于零，动作参数不能为负".into())
     } else {
         Ok(changed)
     }
@@ -211,7 +221,12 @@ fn input(
     let open = menu
         .as_ref()
         .and_then(|menu| menu.asset_ready.as_ref())
-        .filter(|(_, action)| *action == SceneMenuAction::NewHumanoid);
+        .filter(|(_, action)| {
+            matches!(
+                action,
+                SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions
+            )
+        });
     if open.is_none() && form.is_none() {
         return;
     }
@@ -229,7 +244,7 @@ fn input(
                 &preview,
             )
     };
-    if let Some((binding, _)) = open {
+    if let Some((binding, action)) = open {
         if !active(binding) {
             return;
         }
@@ -243,30 +258,23 @@ fn input(
             editor.status = "请先打开可写的 GLB 文档".into();
             return;
         };
-        let Some(assets) = assets else {
-            return;
+        let params = if *action == SceneMenuAction::NewMotions {
+            if source.skin_preview_topology().is_empty() {
+                editor.status = "请先对人形模型自动绑骨，再打开已绑骨的 GLB".into();
+                return;
+            }
+            Parameters::Motions(Default::default(), MotionKind::Idle)
+        } else {
+            Parameters::Shape(Default::default())
         };
-        let spec = HumanoidSpec::default();
-        commands
-            .entity(panel)
-            .despawn_children()
-            .with_children(|p| {
-                build(
-                    p,
-                    feathrise_editor_core::editor_font(&assets, FONT_PATH),
-                    spec,
-                )
-            });
-        *scroll = default();
-        node.display = Display::Flex;
         *form = Some(Form {
             binding: binding.clone(),
             source,
             path,
-            spec,
+            params,
+            waiting: false,
         });
         fields.1.clear();
-        return;
     }
     let Some(current) = form.as_mut() else {
         return;
@@ -274,31 +282,66 @@ fn input(
     let action = clicks
         .iter()
         .find_map(|(a, click)| click.is_clicked().then_some(*a));
-    let key = &current.binding;
-    let same = active(key)
+    let same = active(&current.binding)
         && animation
             .sessions
             .get(&current.path)
             .is_some_and(|s| Arc::ptr_eq(&s.document, &current.source));
-    if same && action != Some(Action::Cancel) {
-        let s = &mut current.spec;
-        let edits = update_fields(s, &fields.0, &mut fields.1, &mut fields.2);
-        if edits == Ok(false) && action.is_none() {
+    if !same || action == Some(Action::Cancel) {
+        *form = None;
+        node.display = Display::None;
+        commands.entity(panel).despawn_children();
+        return;
+    }
+    let mut report = |message| {
+        if let Ok(mut line) = status.single_mut() {
+            line.0 = message;
+        }
+    };
+    // 成功会换入新文档并由上面的身份检查关闭表单；失败保留数值，便于调整过大的步幅等参数。
+    if current.waiting {
+        if !animation.busy() {
+            current.waiting = false;
+            report(animation.status.clone());
+        }
+        return;
+    }
+    let params = &mut current.params;
+    let edits = update_fields(params, &fields.0, &mut fields.1, &mut fields.2);
+    if let (Some(Action::Select(kind)), Parameters::Motions(_, selected)) = (action, &mut *params) {
+        *selected = kind;
+    }
+    if open.is_some() || matches!(action, Some(Action::Select(_))) {
+        let Some(assets) = assets else {
             return;
+        };
+        let font = feathrise_editor_core::editor_font(&assets, FONT_PATH);
+        commands
+            .entity(panel)
+            .despawn_children()
+            .with_children(|p| build(p, font, params));
+        *scroll = default();
+        node.display = Display::Flex;
+        return;
+    }
+    if edits == Ok(false) && action.is_none() {
+        return;
+    }
+    if let (Some(Action::Pose), Parameters::Shape(s)) = (action, &mut *params) {
+        s.pose = if s.pose == HumanoidPose::T {
+            HumanoidPose::A
+        } else {
+            HumanoidPose::T
+        };
+    }
+    let result = edits.and_then(|_| params.status()).and_then(|caption| {
+        if !matches!(action, Some(Action::Create | Action::All)) {
+            return Ok(caption);
         }
-        if action == Some(Action::Pose) {
-            s.pose = if s.pose == HumanoidPose::T {
-                HumanoidPose::A
-            } else {
-                HumanoidPose::T
-            };
-        }
-        let mut result = edits.and_then(|_| s.validate());
-        if result.is_ok() && action == Some(Action::Create) {
-            let spec = *s;
-            result = structure_edits::queue_from_if_changed(
+        match *params {
+            Parameters::Shape(spec) => structure_edits::queue_from_if_changed(
                 &mut animation,
-                key,
+                &current.binding,
                 &session,
                 &documents,
                 &current.source,
@@ -308,19 +351,18 @@ fn input(
                     doc.append_humanoid(parent, spec)?;
                     Ok(true)
                 },
-            );
-        }
-        if result.is_err() || action != Some(Action::Create) {
-            if let Ok(mut line) = status.single_mut() {
-                line.0 = result.err().unwrap_or_else(|| match s.pose {
-                    HumanoidPose::T => "T 姿势 · 双臂平举".into(),
-                    HumanoidPose::A => "A 姿势 · 双臂下斜 38°".into(),
-                });
+            )?,
+            Parameters::Motions(settings, selected) => {
+                let path = structure_edits::checked_source(&current.binding, &session, &documents)?;
+                if animation.active.as_deref() != Some(path.as_path()) {
+                    return Err("请返回当前 GLB 再生成动作".into());
+                }
+                let only = (action == Some(Action::Create)).then_some(selected);
+                animation.queue_new_clip(Some(MotionRequest { settings, only }))?;
             }
-            return;
         }
-    }
-    *form = None;
-    node.display = Display::None;
-    commands.entity(panel).despawn_children();
+        current.waiting = true;
+        Ok("正在生成…".into())
+    });
+    report(result.unwrap_or_else(|e| e));
 }

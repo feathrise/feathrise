@@ -41,6 +41,10 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
         .map_err(|_| "动画片段已改变，请重新选择".to_owned());
     let clip = match &command {
         Command::ImportClips { source, rows, adapt } => return super::composition::import(document, source, rows, *adapt),
+        Command::GenerateMotions { expected, request } => {
+            if !std::ptr::eq(expected.as_ref(), document) { return Err("模型已换代，请重新打开动作生成面板".into()); }
+            return super::motion::generate(document, *request);
+        }
         Command::CreateClip => return Ok(Edit::AppendClip(Arc::new(document.create_clip()?))),
         Command::CreateMorphTrack { clip, node } => {
             let original = document.clips.get(*clip).ok_or("动作已改变")?;
@@ -210,35 +214,46 @@ fn pose_edit(document: &AnimationDocument, clip: usize, samples: &[(f32, PoseDra
     }
     let mut existing = HashSet::new();
     let mut values = Vec::new();
-    let insert = |channel: &mut Channel, property| -> Result<(), String> {
-        for (time, draft) in samples {
-            let mut transform = draft.get(channel.node).ok_or("动作中缺少锁脚关节")?.transform;
-            if property == PoseProperty::Rotation {
-                transform.rotation = document.constrain_rotation(channel.node, transform.rotation);
-            }
-            channel.insert_key(*time, pose_key(channel, transform, property, *time))?;
-        }
-        channel.validate()
-    };
+
     for (index, channel) in original.channels.iter().enumerate() {
         let Some(property) = PoseProperty::from_path(&channel.path) else { continue; };
         if !draft.get(channel.node).is_some_and(|pose| pose.contains(property)) { continue; }
         existing.insert((channel.node, property));
         let mut after = channel.clone();
-        insert(&mut after, property)?;
+        insert_poses(document, &mut after, property, samples)?;
         if after.keys != channel.keys { values.push((index, channel.keys.clone(), after.keys)); }
     }
-    let new_tracks: Vec<_> = draft.iter().flat_map(|(node, pose)| {
-        PoseProperty::ALL.into_iter().filter(move |&property| pose.contains(property)).map(move |property| (node, property))
-    }).filter(|target| !existing.contains(target)).collect();
-    let mut appended = document.create_pose_tracks(original, &new_tracks)?;
-    for (channel, (_, property)) in appended.iter_mut().zip(new_tracks) { insert(channel, property)?; }
+    let mut appended = new_pose_tracks(document, original, samples, &existing)?;
     document.prepare_material_channels(&original.channels, &mut appended);
     if values.is_empty() && appended.is_empty() {
         return Err("没有可修改的关键帧；请选择通道中的关键帧或改变姿势".into());
     }
     Ok(Edit::Channels { clip, duration: None, preserve_pose_bone: true, values: Arc::new(values),
         appended: appended.into(), first_appended: original.channels.len() })
+}
+
+/// 手工插帧、镜像、锁脚和人形动作共用旋转限制、四元数半球及采样器校验。
+pub(super) fn new_pose_tracks(document: &AnimationDocument, original: &Clip, samples: &[(f32, PoseDraft)],
+    existing: &HashSet<(usize,PoseProperty)>) -> Result<Vec<Channel>,String> {
+    let (_,draft) = samples.first().ok_or("没有要插入的姿势")?;
+    let new_tracks: Vec<_> = draft.iter().flat_map(|(node, pose)| {
+        PoseProperty::ALL.into_iter().filter(move |&property| pose.contains(property)).map(move |property| (node, property))
+    }).filter(|target| !existing.contains(target)).collect();
+    let mut appended = document.create_pose_tracks(original, &new_tracks)?;
+    for (channel, (_, property)) in appended.iter_mut().zip(new_tracks) { insert_poses(document, channel, property, samples)?; }
+    Ok(appended)
+}
+
+fn insert_poses(document: &AnimationDocument, channel: &mut Channel, property: PoseProperty,
+    samples: &[(f32, PoseDraft)]) -> Result<(), String> {
+    for (time, draft) in samples {
+        let mut transform = draft.get(channel.node).ok_or("动作中缺少目标关节")?.transform;
+        if property == PoseProperty::Rotation {
+            transform.rotation = document.constrain_rotation(channel.node, transform.rotation);
+        }
+        channel.insert_key(*time, pose_key(channel, transform, property, *time))?;
+    }
+    channel.validate()
 }
 
 fn pose_key(channel: &Channel, transform: Transform, property: PoseProperty, time: f32) -> Vec<f32> {

@@ -99,8 +99,8 @@ pub enum StructureOrigin { General, Weights }
 pub enum Edit {
     /// 本会话新建的片段仍有独立稳定身份。
     AppendClip(Arc<Clip>),
-    /// 一次资源粘贴产生的所有片段共用一次撤销，原文档只由现有后台保存事务发布。
-    ImportClips { position: usize, clips: Arc<[Clip]> },
+    /// 导入或生成的一组动作共用一次历史。生成后和手工新建一样打开时间轴。
+    AppendClips { position: usize, clips: Arc<[Clip]>, generated: bool },
     MaterialSlot(super::data::MaterialChange),
     /// 关节限制随节点保存，不改变已存在的键或当前动画选区。
     JointLimit {
@@ -154,7 +154,7 @@ impl Edit {
         match self {
             Self::MaterialSlot(_) | Self::Structure { .. } | Self::MeshGeometry { .. } | Self::JointLimit { .. } => (0, 0), // 文件编辑保留当前动画选区。
             Self::AppendClip(clip) => (clip.source_index, 0),
-            Self::ImportClips { position, .. } => (*position, 0),
+            Self::AppendClips { position, .. } => (*position, 0),
             Self::RenameClip { clip, .. } => (*clip, 0),
             Self::ClipSlot { position, .. } => (*position, 0),
             Self::Channels { clip, values, first_appended, .. } => {
@@ -184,7 +184,7 @@ impl Edit {
                 *doc = next;
                 Ok(None)
             }
-            Self::ImportClips { position, clips } => {
+            Self::AppendClips { position, clips, .. } => {
                 if forward {
                     for (offset, clip) in clips.iter().enumerate() { doc.insert_clip(position + offset, clip, None)?; }
                 } else {

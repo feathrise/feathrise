@@ -46,34 +46,31 @@ pub(super) fn import(
     } else {
         HashMap::new()
     };
-    let mut names: HashSet<_> = target.clips.iter().map(|c| c.name.clone()).collect();
     let mut clips = Vec::new();
     for item in source.resolve_content(rows)? {
         let source_clip = source.selected_clip(item.id)?;
         let mut clip = if let Some(rig) = mapping.as_ref().and_then(|m| m.retarget.as_deref()) {
             adapted_clip(target, source, source_clip, rig, &target_joints)?
         } else {
-            direct
-                .as_mut()
-                .ok_or("来源动作的骨架映射不可用")?
-                .copy(source_clip)?
+            direct.as_mut().ok_or("来源动作的骨架映射不可用")?.copy(source_clip)?
         };
-        let name = &source_clip.name;
-        clip.name = if names.insert(name.clone()) {
-            name.clone()
-        } else {
-            (2..)
-                .map(|i| format!("{name}_{i}"))
-                .find(|s| names.insert(s.clone()))
-                .unwrap()
-        };
-        clip.source_index += clips.len();
+        clip.name.clone_from(&source_clip.name);
         clips.push(clip);
     }
-    Ok(Edit::ImportClips {
-        position: target.clips.len(),
-        clips: clips.into(),
-    })
+    Ok(append_clips(target, clips, false))
+}
+
+/// 生成与跨文件粘贴都从同一冻结文档起算，保证批次内外名称唯一，复用稀疏源索引和撤销。
+pub(super) fn append_clips(target: &AnimationDocument, mut clips: Vec<Clip>, generated: bool) -> Edit {
+    let mut names: HashSet<_> = target.clips.iter().map(|c| c.name.clone()).collect();
+    for (offset, clip) in clips.iter_mut().enumerate() {
+        if !names.insert(clip.name.clone()) {
+            clip.name = (2..).map(|i| format!("{}_{i}", clip.name))
+                .find(|s| names.insert(s.clone())).unwrap();
+        }
+        clip.source_index += offset;
+    }
+    Edit::AppendClips { position: target.clips.len(), clips: clips.into(), generated }
 }
 
 fn adapted_clip(

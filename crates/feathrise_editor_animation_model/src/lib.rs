@@ -7,6 +7,7 @@ pub mod edit_mode;
 pub mod gizmo;
 pub mod host;
 pub mod media;
+pub mod motion;
 pub mod preview;
 pub mod request;
 pub mod resources;

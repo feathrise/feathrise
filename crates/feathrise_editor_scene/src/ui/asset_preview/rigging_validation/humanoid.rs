@@ -1,4 +1,5 @@
 //! 从空 GLB 的真实树根进入基础人形表单，验证文件历史、正式保存、自动绑骨和重开。
+use super::super::project_browser_validation::embedded_frame;
 use super::super::{
     AnimationEditorState,
     humanoid::{Action, Field},
@@ -12,6 +13,14 @@ use crate::{
     },
 };
 use bevy::input::keyboard::Key;
+use feathrise_editor_animation::workflow_validation::{AnimationCommand, original_button};
+use feathrise_editor_animation::{AnimationAction, AnimationButton};
+use feathrise_editor_animation_model::{data::AnimationDocument, motion::MotionKind};
+use feathrise_editor_animation_model::{
+    data::{ContentItem, ContentKind},
+    request::{GlbTreeRow, OpenTreeClip},
+};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
@@ -21,6 +30,9 @@ pub(super) enum Step {
     Focus(usize),
     Type(usize, Entity),
     Switch,
+    RunTab,
+    Edit,
+    Timeline,
     Panel,
     Create,
     Draft,
@@ -29,8 +41,15 @@ pub(super) enum Step {
     Redo,
     Save,
     Saved,
+    Clip(usize),
+    Open(usize),
+    Play(usize),
+    Moving(usize),
+    Picture(usize),
 }
 
+const IDLE_SECONDS: f32 = 2.8;
+const CADENCE: f32 = 108.;
 const DIMENSIONS: [f32; 6] = [1.82, 0.43, 0.81, 7.65, 0.72, 0.84];
 
 pub(super) fn advance(
@@ -40,15 +59,27 @@ pub(super) fn advance(
     step: Step,
 ) -> Result<Option<Phase>, String> {
     use Step::*;
-    let path = world.resource::<DocumentState>().asset_root().join(SOURCE);
+    // 同一工程先造人形，绑骨副本打开后再从其树根新建动作。
+    let motions = run.motions && run.tabs.is_some();
+    let file = if motions { OUTPUT } else { SOURCE };
+    let path = world.resource::<DocumentState>().asset_root().join(file);
     let animation = world.resource::<AnimationEditorState>();
     let Some(session) = animation.sessions.get(&path) else {
         return Ok(None);
     };
     let ready = !animation.busy() && animation.author_path() == Some(path.as_path());
-    let created =
-        ready && session.cursor == 1 && session.dirty() && session.document.has_structure_draft();
-    let empty = ready && session.cursor == 0 && !session.dirty();
+    let created = ready
+        && session.cursor == 1
+        && session.dirty()
+        && if motions {
+            session.document.clips.len() == 3
+        } else {
+            session.document.has_structure_draft()
+        };
+    let empty =
+        ready && session.cursor == 0 && !session.dirty() && session.document.clips.is_empty();
+    let selected = session.timeline_open && session.clip == 0 && animation.can_edit_selected();
+    let editing = animation.editing_animation();
     let saved = ready
         && !session.dirty()
         && animation
@@ -69,8 +100,12 @@ pub(super) fn advance(
             key_state(world, window, KeyCode::ControlLeft, Key::Control, state);
         }
     };
+    let source_changed = session.source_changed;
+    let current = session.clip;
+    let playing = animation.playing;
+    capture_waiting(world, run, "humanoid-wait.png");
     let next = match step {
-        Root if ready => {
+        Root if ready && !source_changed => {
             let Some(row) = gltf_tree::validation_root(world) else {
                 return Ok(None);
             };
@@ -98,11 +133,16 @@ pub(super) fn advance(
             Choose
         }
         Choose => {
-            let button = visible_action_for_validation(world, SceneMenuAction::NewHumanoid);
+            let action = if motions {
+                SceneMenuAction::NewMotions
+            } else {
+                SceneMenuAction::NewHumanoid
+            };
+            let button = visible_action_for_validation(world, action);
             if !click_entity(world, run, window, button) {
                 return Ok(None);
             }
-            Focus(0)
+            Focus(if motions { 2 } else { 0 })
         }
         Focus(i) => {
             let Some(field) = world
@@ -132,18 +172,83 @@ pub(super) fn advance(
             if crate::standalone::validation_fixture::type_numeric(
                 world,
                 Some(field),
-                &DIMENSIONS[i].to_string(),
+                &if motions {
+                    if i == 2 { IDLE_SECONDS } else { CADENCE }
+                } else {
+                    DIMENSIONS[i]
+                }
+                .to_string(),
             )? =>
         {
-            if i + 1 == DIMENSIONS.len() {
+            if motions && i == 1 {
+                RunTab
+            } else if motions || i + 1 == DIMENSIONS.len() {
                 Switch
             } else {
                 Focus(i + 1)
             }
         }
-        Switch if click_matching(world, run, window, |a: &Action| *a == Action::Pose) => Panel,
-        Panel if capture(world, run, "humanoid-form.png", None)? => Create,
-        Create if click_matching(world, run, window, |a: &Action| *a == Action::Create) => Draft,
+        Switch
+            if motions
+                && click_matching(world, run, window, |a: &Action| {
+                    *a == Action::Select(MotionKind::Walk)
+                }) =>
+        {
+            Focus(1)
+        }
+        Switch
+            if !motions && click_matching(world, run, window, |a: &Action| *a == Action::Pose) =>
+        {
+            Panel
+        }
+        RunTab
+            if click_matching(world, run, window, |a: &Action| {
+                *a == Action::Select(MotionKind::Run)
+            }) =>
+        {
+            Panel
+        }
+        Panel
+            if capture(
+                world,
+                run,
+                if motions {
+                    "motion-form.png"
+                } else {
+                    "humanoid-form.png"
+                },
+                None,
+            )? =>
+        {
+            Create
+        }
+        Create
+            if click_matching(world, run, window, |a: &Action| {
+                *a == if motions { Action::All } else { Action::Create }
+            }) =>
+        {
+            if motions {
+                Edit
+            } else {
+                Draft
+            }
+        }
+        Edit if created
+            && selected
+            && !editing
+            && click_matching(world, run, window, |b: &AnimationButton| {
+                b.action == AnimationAction::ToggleEditing
+            }) =>
+        {
+            Timeline
+        }
+        Timeline
+            if editing
+                && embedded_frame(world, &run.assets, OUTPUT).is_some()
+                && capture(world, run, "motion-timeline.png", None)? =>
+        {
+            Draft
+        }
         Draft if created && gltf_tree::validation_tree_settled(world, &path) => {
             shortcut(world, false, ButtonState::Pressed);
             Undo
@@ -168,16 +273,107 @@ pub(super) fn advance(
         {
             Saved
         }
-        Saved if saved => return Ok(Some(Phase::GltfSkyView)),
-        _ => {
-            capture_waiting(world, run, "humanoid-wait.png");
-            return Ok(None);
+        // 存盘回执先于文件通知与画面切换。退出前还要核对当前保存版本已在原视口完整显示。
+        Saved
+            if saved
+                && !source_changed
+                && (!motions
+                    || embedded_frame(world, &run.assets, OUTPUT).is_some()
+                        && capture(world, run, "motion-saved.png", None)?) =>
+        {
+            return Ok(Some(if motions {
+                Phase::FinishCharacter
+            } else {
+                Phase::GltfSkyView
+            }));
         }
+        // 独立进程通过树行和原播放控件逐段验证真实蒙皮，磁盘中有曲线并不能证明画面已切换。
+        Clip(i)
+            if ready
+                && !source_changed
+                && click_matching(world, run, window, |row: &GlbTreeRow| {
+                    row.path == path
+                        && row.item
+                            == (ContentItem {
+                                kind: ContentKind::Animation,
+                                id: i,
+                            })
+                }) =>
+        {
+            Open(i)
+        }
+        Open(i) if click_matching(world, run, window, |_: &OpenTreeClip| true) => Play(i),
+        Play(i) if ready && current == i => {
+            let button = original_button(world, AnimationCommand::TogglePlayback);
+            if !playing && !click_entity(world, run, window, button) {
+                return Ok(None);
+            }
+            Moving(i)
+        }
+        Moving(i) if current == i && playing => {
+            let Some(frame) = frame(world, &run.assets) else {
+                return Ok(None);
+            };
+            let Some((sample, changed)) = moving_pose(&mut run.sample, frame) else {
+                return Ok(None);
+            };
+            let proof = run.motion.get_or_insert_with(|| json!({}));
+            proof[&sample.clip_name] = json!({"time":sample.time,"changed_joints":changed});
+            Picture(i)
+        }
+        Picture(i)
+            if current == i
+                && capture(
+                    world,
+                    run,
+                    ["motion-idle.png", "motion-walk.png", "motion-run.png"][i],
+                    None,
+                )? =>
+        {
+            if i + 1 == MotionKind::ALL.len() {
+                return Ok(Some(Phase::FinishCharacter));
+            }
+            Clip(i + 1)
+        }
+        _ => return Ok(None),
     };
     Ok(Some(Phase::Generate(next)))
 }
 
-pub(super) fn verify(assets: &Path) -> Result<Value, String> {
+fn frame(world: &World, assets: &Path) -> Option<RigAnimationProbe> {
+    let (binding, front, pose, root) = embedded_frame(world, assets, OUTPUT)?;
+    let session = world.resource::<AnimationEditorState>().current()?;
+    let clip = session.document.clips.get(pose.clip)?;
+    let joints = clip
+        .channels
+        .iter()
+        .filter(|track| track.path == "rotation")
+        .map(|track| {
+            let entity = binding.node(front, track.node)?;
+            let rotation = world.get::<Transform>(entity)?.rotation;
+            if !world.get::<InheritedVisibility>(entity)?.get()
+                || rotation.dot(pose.local.get(track.node)?.rotation).abs() < 0.99999
+            {
+                return None;
+            }
+            Some((track.node_name.clone(), rotation))
+        })
+        .collect::<Option<_>>()?;
+    Some(RigAnimationProbe {
+        model_path: OUTPUT.into(),
+        source: assets.join(OUTPUT),
+        clip_index: pose.clip,
+        clip_name: clip.name.clone(),
+        time: pose.time,
+        root,
+        joints,
+    })
+}
+
+pub(super) fn verify(
+    assets: &Path,
+    expected: Option<Arc<AnimationDocument>>,
+) -> Result<Value, String> {
     let mut proof =
         json!({"passed":true, "binding_backend":"native", "model_sha256":hash(assets,OUTPUT)?});
     for (path, skinned) in [(SOURCE, false), (OUTPUT, true)] {
@@ -241,6 +437,20 @@ pub(super) fn verify(assets: &Path) -> Result<Value, String> {
             return Err("基础人形没有完整绑骨".into());
         }
         proof[path] = json!({"vertices":vertices.len(),"joints":joints,"tip":tip,"pose":"A","height":top,"leg":inseam,"waist":girth});
+    }
+    if let Some(expected) = expected {
+        let saved = AnimationDocument::load(&assets.join(OUTPUT))?;
+        let clips = character_motion::verify_clips(&expected, &saved)?;
+        let seconds = [IDLE_SECONDS, 120. / CADENCE, 120. / 180.];
+        if saved.clips.len() != 3
+            || MotionKind::ALL.iter().enumerate().any(|(index, kind)| {
+                let clip = &saved.clips[index];
+                clip.name != kind.name() || (clip.duration() - seconds[index]).abs() > 1e-5
+            })
+        {
+            return Err("切换分页后生成的动作名称、周期或步频不符".into());
+        }
+        proof["clips"] = json!(clips);
     }
     Ok(proof)
 }
