@@ -62,6 +62,19 @@ impl Session {
         self.animations.get(self.selected_file?)
     }
 
+    pub(super) fn reference_ready(&self, backend: RigBackend) -> bool {
+        // 显式选择不兼容文件时必须让作者决定是否切回内置，不能悄悄换一套骨架。
+        match self.reference_path {
+            Some(_) => self.file().is_some(),
+            None => backend == RigBackend::Native,
+        }
+    }
+
+    pub(super) fn use_humanoid(&mut self) {
+        self.reference_path = None;
+        self.selected_file = None;
+    }
+
     pub(super) fn choose_reference(&mut self, path: &str) {
         if self.reference_path.as_deref() != Some(path) {
             self.reference_path = Some(path.to_owned());
@@ -244,8 +257,11 @@ mod tests {
     fn explicit_reference_resolves_by_full_path() {
         let source = candidate("assets", 1);
         let mut session = Session::new(source.key());
+        assert!(session.reference_ready(RigBackend::Native));
+        assert!(!session.reference_ready(RigBackend::Blender));
         session.choose_reference("b/idle.glb"); // 检测期间已点击文件，目录还在后台。
         assert!(session.file().is_none());
+        assert!(!session.reference_ready(RigBackend::Native));
         session.animations = vec![
             AnimationAsset {
                 path: "a/idle.glb".into(),
@@ -260,7 +276,12 @@ mod tests {
         ];
         session.resolve_reference();
         assert_eq!(session.selected_file, Some(1));
+        assert!(session.reference_ready(RigBackend::Blender));
         session.choose_reference("a/idle.glb");
         assert!(session.file().is_none());
+        assert!(!session.reference_ready(RigBackend::Native));
+        session.use_humanoid();
+        assert!(session.reference_ready(RigBackend::Native));
+        assert!(session.reference_path.is_none());
     }
 }

@@ -26,6 +26,20 @@ pub struct PrimitivePositionTransform<'a> {
     pub primitive: usize,
     pub local_linear: Mat3,
     pub affected: &'a [u32],
+    /// 同笔手势自动带动的局部 X 对称点，不与主动选择重复。
+    pub mirrored: &'a [u32],
+}
+
+impl<'a> PrimitivePositionTransform<'a> {
+    /// 预览形态与最终 GLB 对方向使用相同的局部线性变换。反射后旋转，再反射回原空间。
+    pub fn groups(&self) -> [(Mat3, &'a [u32]); 2] {
+        let s = Mat3::from_diagonal(Vec3::new(-1.0, 1.0, 1.0));
+        [(self.local_linear, self.affected), (s * self.local_linear * s, self.mirrored)]
+    }
+
+    pub fn changes_frames(&self) -> bool {
+        self.local_linear != Mat3::IDENTITY && (!self.affected.is_empty() || !self.mirrored.is_empty())
+    }
 }
 
 /// 一个后台事务的共享追加缓冲；无实际变化时不会复制源 BIN。
@@ -156,8 +170,8 @@ impl GlbStructure {
             }
             if let Some(transform) = transform {
                 let mut affected = HashSet::new();
-                affected.try_reserve(transform.affected.len()).map_err(|_| "无法分配手势顶点索引")?;
-                for (index, &vertex) in transform.affected.iter().enumerate() {
+                affected.try_reserve(transform.affected.len() + transform.mirrored.len()).map_err(|_| "无法分配手势顶点索引")?;
+                for (index, &vertex) in transform.affected.iter().chain(transform.mirrored).enumerate() {
                     if index % 4096 == 0 { super::accessor::check_cancel(cancel)?; }
                     if vertex as usize >= positions.len() || !affected.insert(vertex as usize) {
                         return Err("图元手势顶点索引越界或重复".into());
@@ -176,7 +190,7 @@ impl GlbStructure {
             {
                 return Err("顶点变形缺少真实手势，无法安全更新方向或形态目标".into());
             }
-            let linear_effect = transform.is_some_and(|value| value.local_linear != Mat3::IDENTITY && !value.affected.is_empty());
+            let linear_effect = transform.is_some_and(PrimitivePositionTransform::changes_frames);
             if positions_changed || linear_effect {
                 let source = index_field(&primitive["attributes"], "POSITION")?;
                 let accessor = object_at(&self.json, "accessors", source)?;
@@ -261,7 +275,7 @@ impl GlbStructure {
             };
             mesh["primitives"][primitive]["attributes"]["POSITION"] = json!(replacement);
             }
-            let Some(transform) = transform.filter(|value| value.local_linear != Mat3::IDENTITY && !value.affected.is_empty()) else {
+            let Some(transform) = transform.filter(|value| value.changes_frames()) else {
                 continue;
             };
             let attributes = &primitives[primitive]["attributes"];
@@ -281,7 +295,9 @@ impl GlbStructure {
                 original_targets.push((copy_frame(&target.position, cancel)?, copy_frame(&target.normal, cancel)?,
                     copy_frame(&target.tangent, cancel)?));
             }
-            super::frames::transform_frames(transform.local_linear, transform.affected, &mut normals, &mut tangents, &mut targets, cancel)?;
+            for (linear, vertices) in transform.groups() {
+                super::frames::transform_frames(linear, vertices, &mut normals, &mut tangents, &mut targets, cancel)?;
+            }
             for (target_index, (target, (old_position, old_normal, old_tangent))) in targets.into_iter().zip(original_targets).enumerate() {
                     super::accessor::check_cancel(cancel)?;
                     if let (Some((_, old)), Some((source, next))) = (old_position, target.position) {

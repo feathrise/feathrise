@@ -57,20 +57,45 @@ fn default_morph_positions_drive_vertices_edges_faces_and_handle_origin() {
     }
 }
 
-#[test]
-fn world_gestures_transform_base_and_default_offset_once() {
-    let (primitives, offsets) = geometry();
-    let world = Mat4::from_scale_rotation_translation(Vec3::new(2.0, 0.7, 1.3),
-        Quat::from_rotation_z(0.4), Vec3::new(3.0, -2.0, 0.5));
-    let mesh = native_world_mesh_morphed(&primitives, Some(&offsets), world).unwrap();
-    let source = NativeSource { node: 0, mesh: 0, world,
+fn fixture(world: Mat4, primitives: &[(Vec<Vec3>, Vec<u32>)], offsets: &[Option<Vec<Vec3>>]) -> NativeSource {
+    NativeSource { node: 0, mesh: 0, world,
         origin: NativeOrigin::Scene {
             object: SceneObjectTarget { scene_id: feathrise_scene_content::SceneId("morph-test".into()), revision: 1,
                 key: SceneObjectKey::Placement { index: 0, id: "mesh".into(), mesh: None },
                 name: "测试网格".into(), hidden: false, locked: false, copyable: true },
             source: SourceGlbTarget { path: "mesh.glb".into(), node: None, world },
             edits: SourceGlbEdits::default(), hash: "frozen".into(),
-        }, primitives: Arc::new(primitives.clone()), morph_offsets: Some(Arc::new(offsets.clone())) };
+        }, primitives: Arc::new(primitives.to_vec()), morph_offsets: Some(Arc::new(offsets.to_vec())) }
+}
+
+#[test]
+fn symmetric_rotation_preserves_the_independent_displaced_seam() {
+    let (primitives, mut offsets) = geometry();
+    let values = offsets[0].as_mut().unwrap();
+    values[3] = Vec3::new(0.2, 0.0, 0.0);
+    values[4] = -values[3];
+    let mesh = native_world_mesh_morphed(&primitives, Some(&offsets), Mat4::IDENTITY).unwrap();
+    let source = fixture(Mat4::IDENTITY, &primitives, &offsets);
+    let selected = MeshSelection::single(mesh.source_vertices().unwrap()[3]);
+    let rotation = ElementTransform::Rotate { origin: Vec3::ZERO, axis: Vec3::Z, radians: 0.5 };
+    let (mut positions, mut transforms) = source.transform(&mesh, &selected, rotation).unwrap();
+    super::symmetry::sync_native(&source, &mut positions, &mut transforms).unwrap();
+    assert_eq!(transforms[0].affected, [3]);
+    assert_eq!(transforms[0].mirrored, [4]);
+    assert_eq!(&positions[0][..3], &primitives[0].0[..3]);
+    let preview = source.preview_mesh(Some(&positions), Some(&transforms)).unwrap();
+    let ids = preview.source_vertices().unwrap();
+    let active = preview.vertices[ids[3]];
+    assert!(preview.vertices[ids[4]].abs_diff_eq(Vec3::new(-active.x, active.y, active.z), 1e-6));
+}
+
+#[test]
+fn world_gestures_transform_base_and_default_offset_once() {
+    let (primitives, offsets) = geometry();
+    let world = Mat4::from_scale_rotation_translation(Vec3::new(2.0, 0.7, 1.3),
+        Quat::from_rotation_z(0.4), Vec3::new(3.0, -2.0, 0.5));
+    let mesh = native_world_mesh_morphed(&primitives, Some(&offsets), world).unwrap();
+    let source = fixture(world, &primitives, &offsets);
     let offsets = offsets[0].as_ref().unwrap();
     let selected = MeshSelection::all(mesh.vertices.len());
     let origin = Vec3::new(0.3, -0.7, 0.5);

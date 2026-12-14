@@ -24,9 +24,11 @@ pub(crate) struct MeshEditState {
     pub(crate) request: Option<MeshEditAction>,
     pub(super) scene_entry: Option<(super::native_source::SceneNativeEntry, ViewportMode)>,
     pub(crate) kind: MeshElementKind,
+    pub(crate) symmetry_x: bool,
     pub(crate) tool: ViewportMode,
     pub(super) target: Option<EditTarget>,
     pub(super) selected: MeshSelection,
+    pub(super) surface: super::surface::SurfacePanel,
     pub(super) world_mesh: Option<Arc<WorldMesh>>,
     pub(super) jobs: MeshEditJobs,
     pub(super) pivot: Option<(MeshElementKind, MeshSelection, Option<Vec3>)>,
@@ -248,7 +250,7 @@ impl MeshEditState {
     /// 建模手势及等待提交的候选仍占原文件；内置形状存在主 GLB，空气墙保存在自己的文档。
     pub(crate) fn changing_file(&self, draft: Option<&crate::authoring::EditorSceneDraft>) -> Option<std::path::PathBuf> {
         let target = self.target.as_ref()?;
-        if self.movement.is_none() && !matches!(self.jobs.waiting(), Some(JobKind::Subdivide | JobKind::Motion))
+        if self.movement.is_none() && !matches!(self.jobs.waiting(), Some(JobKind::Subdivide | JobKind::Motion | JobKind::Texture))
             && !matches!(target, EditTarget::Native(target) if target.pending_commit.is_some()) {
             return None;
         }
@@ -270,9 +272,14 @@ impl MeshEditState {
     }
     /// 工具栏、检查器、状态栏都读当前元素选集，避免某一处沿用对象数量。
     pub(crate) fn selection_caption(&self, locale: feathrise_editor_ui::localization::EditorLocale) -> String {
-        locale.format("mesh.edit.selection", &[
+        let mut caption = locale.format("mesh.edit.selection", &[
             ("count", self.selected_count().to_string()), ("kind", locale.editor_label(self.kind.label()).into()),
-        ])
+        ]);
+        if self.symmetry_x {
+            caption.push_str(" · ");
+            caption.push_str(locale.editor_label("X 对称"));
+        }
+        caption
     }
 
     pub(crate) fn selected_count(&self) -> usize {

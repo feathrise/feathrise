@@ -163,8 +163,8 @@ fn position_transaction_preserves_shared_mesh_and_authored_attributes() {
         },
     ];
     let transforms = [
-        PrimitivePositionTransform { primitive: 0, local_linear: Mat3::IDENTITY, affected: &[0, 1, 2, 3] },
-        PrimitivePositionTransform { primitive: 1, local_linear: Mat3::IDENTITY, affected: &[0, 1, 2, 3] },
+        PrimitivePositionTransform { primitive: 0, local_linear: Mat3::IDENTITY, affected: &[0, 1, 2, 3], mirrored: &[] },
+        PrimitivePositionTransform { primitive: 1, local_linear: Mat3::IDENTITY, affected: &[0, 1, 2, 3], mirrored: &[] },
     ];
     assert!(glb.replace_mesh_positions_transformed(0, 0, &edits, &transforms).unwrap());
     let reopened = GlbStructure::from_bytes(&glb.encode().unwrap()).unwrap();
@@ -260,7 +260,7 @@ fn rotating_geometry_updates_authored_normals_and_tangents_without_touching_shar
         positions: &next,
     };
     let transform = PrimitivePositionTransform {
-        primitive: 0, local_linear: Mat3::from_quat(rotation), affected: &[0, 1, 2, 3],
+        primitive: 0, local_linear: Mat3::from_quat(rotation), affected: &[0, 1, 2, 3], mirrored: &[],
     };
     assert!(glb.replace_mesh_positions_transformed(0, 0, &[edit], &[transform]).unwrap());
     let reopened = GlbStructure::from_bytes(&glb.encode().unwrap()).unwrap();
@@ -300,6 +300,32 @@ fn rotating_geometry_updates_authored_normals_and_tangents_without_touching_shar
 }
 
 #[test]
+fn mirrored_rotation_updates_opposite_normals_tangents_and_default_morph() {
+    let mut glb = fixture();
+    let (old, indices) = glb.primitive_geometry(0, 0).unwrap();
+    let linear = Mat3::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let mut next = old.clone();
+    next[0] = linear * old[0];
+    next[1] = linear.transpose() * old[1];
+    let edit = PrimitivePositionEdit { primitive: 0, expected_positions: &old, expected_indices: &indices, positions: &next };
+    let transform = PrimitivePositionTransform { primitive: 0, local_linear: linear, affected: &[0], mirrored: &[1] };
+    assert!(glb.replace_mesh_positions_transformed(0, 0, &[edit], &[transform]).unwrap());
+    let reopened = GlbStructure::from_bytes(&glb.encode().unwrap()).unwrap();
+    let part = &reopened.json["meshes"][1]["primitives"][0];
+    let read = |value: &serde_json::Value, i| {
+        let data = reopened.read_vertex_accessor(value.as_u64().unwrap() as usize).unwrap();
+        let element = data.element(i).unwrap();
+        Vec3::from_array([0,1,2].map(|axis| data.component(element, axis).unwrap() as f32))
+    };
+    for (i, sign) in [(0, 1.), (1, -1.)] {
+        assert!(read(&part["attributes"]["NORMAL"], i).abs_diff_eq(Vec3::X * sign, 1e-6));
+        assert!(read(&part["attributes"]["TANGENT"], i).abs_diff_eq(-Vec3::Z * sign, 1e-6));
+        assert!(read(&part["targets"][0]["POSITION"], i).abs_diff_eq(-Vec3::Z * (sign * 0.1), 1e-6));
+    }
+    assert_eq!(read(&part["attributes"]["NORMAL"], 2), Vec3::Z);
+}
+
+#[test]
 fn rotating_geometry_rebases_morph_normal_and_tangent_deltas() {
     use bevy::math::Quat;
     let mut glb = fixture();
@@ -323,7 +349,7 @@ fn rotating_geometry_rebases_morph_normal_and_tangent_deltas() {
     let next = old.iter().map(|&point| rotation * point).collect::<Vec<_>>();
     let edit = PrimitivePositionEdit { primitive: 0, expected_positions: &old, expected_indices: &indices, positions: &next };
     let transform = PrimitivePositionTransform {
-        primitive: 0, local_linear: Mat3::from_quat(rotation), affected: &[0, 1, 2, 3],
+        primitive: 0, local_linear: Mat3::from_quat(rotation), affected: &[0, 1, 2, 3], mirrored: &[],
     };
     assert!(glb.replace_mesh_positions_transformed(0, 0, &[edit], &[transform]).unwrap());
     let target = &glb.json["meshes"][1]["primitives"][0]["targets"][0];
@@ -352,7 +378,7 @@ fn normal_axis_scale_updates_only_selected_morph_without_moving_base_vertices() 
     glb.binary = binary.into();
     let (old, indices) = glb.primitive_geometry(0, 0).unwrap();
     let edit = PrimitivePositionEdit { primitive: 0, expected_positions: &old, expected_indices: &indices, positions: &old };
-    let transform = PrimitivePositionTransform { primitive: 0, local_linear: Mat3::from_diagonal(Vec3::new(1.0, 1.0, 2.0)), affected: &[0] };
+    let transform = PrimitivePositionTransform { primitive: 0, local_linear: Mat3::from_diagonal(Vec3::new(1.0, 1.0, 2.0)), affected: &[0], mirrored: &[] };
     assert!(glb.replace_mesh_positions_transformed(0, 0, &[edit], &[transform]).unwrap());
     let reopened = GlbStructure::from_bytes(&glb.encode().unwrap()).unwrap();
     let primitive = &reopened.json["meshes"][1]["primitives"][0];
@@ -381,9 +407,9 @@ fn missing_or_singular_transform_cannot_damage_directional_attributes() {
     let changed = old.iter().map(|v| Vec3::new(v.x * 2.0, v.y, v.z)).collect::<Vec<_>>();
     let edit = || PrimitivePositionEdit { primitive: 0, expected_positions: &old, expected_indices: &indices, positions: &changed };
     assert!(glb.replace_mesh_positions(0, 0, &[edit()]).unwrap_err().contains("手势"));
-    let singular = PrimitivePositionTransform { primitive: 0, local_linear: Mat3::from_diagonal(Vec3::new(1.0, 0.0, 1.0)), affected: &[0, 1, 2, 3] };
+    let singular = PrimitivePositionTransform { primitive: 0, local_linear: Mat3::from_diagonal(Vec3::new(1.0, 0.0, 1.0)), affected: &[0, 1, 2, 3], mirrored: &[] };
     assert!(glb.replace_mesh_positions_transformed(0, 0, &[edit()], &[singular]).unwrap_err().contains("可逆"));
-    let partial = PrimitivePositionTransform { primitive: 0, local_linear: Mat3::IDENTITY, affected: &[0] };
+    let partial = PrimitivePositionTransform { primitive: 0, local_linear: Mat3::IDENTITY, affected: &[0], mirrored: &[] };
     assert!(glb.replace_mesh_positions_transformed(0, 0, &[edit()], &[partial]).unwrap_err().contains("未受"));
     assert_eq!(glb.encode().unwrap(), original);
 }

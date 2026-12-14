@@ -31,6 +31,9 @@ use feathrise_editor_ui::{ActiveNumericInput, NumericInputValue, UiInteraction, 
 use serde_json::{Value, json};
 use std::{collections::HashSet, fs, path::Path, time::Duration};
 
+#[path = "surface.rs"]
+mod surface;
+
 pub(super) const PATH: &str = "roles/nested/z-author.glb";
 const CUBE: &str = "立方体";
 const ORIGINAL_NODE: &str = "StaticMesh";
@@ -122,6 +125,7 @@ pub(super) enum Stage {
     MeshTopologyUndone,
     MeshTopologyReleaseRedo,
     MeshTopologyRedone,
+    Surface(surface::Step),
     MeshClose,
     MeshClosed,
     MeshOpen { second: bool },
@@ -145,13 +149,16 @@ pub(super) struct Witness {
     mesh_before: Vec<[f32; 3]>,
     mesh_after: Vec<[f32; 3]>,
     mesh_topology: Vec<[f32; 3]>,
+    uv_before: Vec<[f32; 2]>,
+    uv_after: Vec<[f32; 2]>,
 }
 
 impl Witness {
     pub(super) fn new(original: Vec<u8>) -> Self {
         Self { original, pointer: None, tab: None, viewport_distances: [0.0; 2], rows: Vec::new(), readback: None, disk: None,
             morph_generation: 0, morph_node: None, morph_cursor: DVec2::ZERO, mesh_cursor: 0, mesh_counts: [0; 3],
-            mesh_before: Vec::new(), mesh_after: Vec::new(), mesh_topology: Vec::new() }
+            mesh_before: Vec::new(), mesh_after: Vec::new(), mesh_topology: Vec::new(),
+            uv_before: Vec::new(), uv_after: Vec::new() }
     }
 }
 
@@ -852,8 +859,9 @@ pub(super) fn advance(
                 "visible_vertices_after":run.author.mesh_topology.len(),
                 "escape_restored_mesh":true,"escape_kept_history":true,"undo_redo_restored":true,
             }));
-            Stage::Draft(Edit::Mesh)
+            Stage::Surface(surface::Step::Open)
         }
+        Stage::Surface(step) => return surface::advance(world, run, window, step),
         Stage::MeshClose => {
             let tab = run.author.tab.ok_or("缺少建模后标签身份")?;
             let mesh = world.resource::<MeshEditState>();
@@ -1002,18 +1010,21 @@ pub(super) fn fixture_model(world: &World, fixture: Fixture) -> Option<(u64, Ent
     Some((model.generation, model.scene_nodes.get(&fixture.node())?.entity))
 }
 
-fn reopened_positions(world: &World) -> Option<Vec<[f32; 3]>> {
+fn visible_mesh(world: &World) -> Option<Entity> {
     let (_, node) = fixture_model(world, Fixture::Static)?;
-    let meshes = world.resource::<Assets<Mesh>>();
     let mut pending = vec![node];
-    let mut handle = None;
     // 可见图元可能位于临时双缓冲父节点下；隐藏的基准网格不能冒充当前画面。
     while let Some(entity) = pending.pop() {
         if !world.get::<InheritedVisibility>(entity).is_some_and(|visible| visible.get()) { continue; }
-        if let Some(mesh) = world.get::<Mesh3d>(entity) { handle = Some(mesh); break; }
+        if world.get::<Mesh3d>(entity).is_some() { return Some(entity); }
         if let Some(children) = world.get::<Children>(entity) { pending.extend(children.iter()); }
     }
-    let handle = handle?;
+    None
+}
+
+fn reopened_positions(world: &World) -> Option<Vec<[f32; 3]>> {
+    let handle = world.get::<Mesh3d>(visible_mesh(world)?)?;
+    let meshes = world.resource::<Assets<Mesh>>();
     match meshes.get(&handle.0)?.attribute(Mesh::ATTRIBUTE_POSITION)? {
         bevy::mesh::VertexAttributeValues::Float32x3(positions) => Some(positions.clone()),
         _ => None,

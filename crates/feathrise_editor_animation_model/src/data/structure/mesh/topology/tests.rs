@@ -4,6 +4,35 @@ use super::*;
 use crate::data::structure::mesh::position::tests::fixture;
 use std::sync::Arc;
 
+#[test]
+fn mirror_copy_reflects_morph_tangent_and_handedness_but_preserves_uv_and_skin() {
+    let mut glb = fixture();
+    let (positions, indices) = glb.primitive_geometry(0, 0).unwrap();
+    let mut vertices = (0..positions.len()).map(VertexSource::Original).collect::<Vec<_>>();
+    let mut output = positions.clone();
+    let mut faces = indices.clone();
+    for i in [0, 2, 1] {
+        let point = positions[i];
+        faces.push(output.len() as u32);
+        vertices.push(VertexSource::MirroredX(i));
+        output.push(Vec3::new(-point.x, point.y, point.z));
+    }
+    let edit = PrimitiveTopologyEdit { primitive: 0, expected_positions: &positions, expected_indices: &indices,
+        vertices: &vertices, positions: &output, indices: &faces };
+    assert!(glb.replace_mesh_topology(0, 0, &[edit]).unwrap());
+    let saved = GlbStructure::from_bytes(&glb.encode().unwrap()).unwrap();
+    let part = &saved.json["meshes"][1]["primitives"][0];
+    let read = |value: &serde_json::Value| saved.read_vertex_accessor(value.as_u64().unwrap() as usize).unwrap();
+    for name in ["TEXCOORD_0", "JOINTS_0", "WEIGHTS_0"] {
+        let attr = read(&part["attributes"][name]);
+        assert_eq!(attr.element(1).unwrap(), attr.element(6).unwrap());
+    }
+    let tangent = read(&part["attributes"]["TANGENT"]);
+    for axis in [0, 3] { assert_eq!(tangent.component(tangent.element(6).unwrap(), axis).unwrap(), -1.0); }
+    let target = read(&part["targets"][0]["POSITION"]);
+    assert!((target.component(target.element(6).unwrap(), 0).unwrap() + 0.1).abs() < 1e-6);
+}
+
 #[path = "extrusion_position_only_tests.rs"]
 mod extrusion_position_only_tests;
 
@@ -39,6 +68,34 @@ fn components(
     (0..data.dimensions)
         .map(|component| data.component(element, component).unwrap())
         .collect()
+}
+
+#[test]
+fn welding_across_materials_reuses_corner_weights_for_skin_and_morph_directions() {
+    let mut glb = fixture();
+    let (left, a) = glb.primitive_geometry(0, 0).unwrap();
+    let (right, b) = glb.primitive_geometry(0, 1).unwrap();
+    let mut vertices = (0..left.len()).map(VertexSource::Original).collect::<Vec<_>>();
+    let other = vertices.clone();
+    vertices[1] = VertexSource::Welded(vec![(0, 1), (1, 0)]);
+    let mut points = left.clone();
+    points[1] = (left[1] + right[0]) * 0.5;
+    let edits = [
+        PrimitiveTopologyEdit { primitive: 0, expected_positions: &left, expected_indices: &a,
+            vertices: &vertices, positions: &points, indices: &a },
+        PrimitiveTopologyEdit { primitive: 1, expected_positions: &right, expected_indices: &b,
+            vertices: &other, positions: &right, indices: &b },
+    ];
+    assert!(glb.replace_mesh_topology(0, 0, &edits).unwrap());
+    let glb = GlbStructure::from_bytes(&glb.encode().unwrap()).unwrap();
+    assert_eq!(glb.primitive_geometry(0, 0).unwrap().0, points);
+    assert_eq!(components(&glb, 1, 0, "TEXCOORD_0", 1), [0.5, 0.0]);
+    assert_eq!(components(&glb, 1, 0, "WEIGHTS_0", 1)[..2], [0.625, 0.375]);
+    let target = &glb.json["meshes"][1]["primitives"][0]["targets"][0];
+    for name in ["NORMAL", "TANGENT"] {
+        let data = glb.read_vertex_accessor(target[name].as_u64().unwrap() as usize).unwrap();
+        assert_eq!(data.element(1).unwrap(), &[0u8; 12]);
+    }
 }
 
 #[test]

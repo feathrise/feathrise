@@ -19,6 +19,7 @@ mod transfer;
 pub use mesh::{BevelCorner, ExtrusionSide, MeshGeometry, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
 pub use mesh::{GlbAuthorSkinParts, GlbAuthoringNode, GlbAuthoringView, GlbSkinPart, GlbSkinPartSource, GlbSkinPartition, GlbSkinParts, GlbWideWeights};
 pub use weights::{GlbSkinRemap, GlbWeightUpdate};
+pub use mesh::MeshSurfaceEdit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlbParent {

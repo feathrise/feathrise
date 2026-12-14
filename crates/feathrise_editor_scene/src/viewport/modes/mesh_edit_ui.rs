@@ -4,13 +4,15 @@ use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use bevy::prelude::*;
 use bevy::ui::{FocusPolicy, RelativeCursorPosition};
-use feathrise_editor_ui::EditorButtonClick;
+use feathrise_editor_ui::{EditorButtonClick, EditorChecked};
 use feathrise_editor_ui::localization::{EditorLocale, editor_label};
 
 use crate::authoring::mesh_edit::{MeshEditAction, MeshEditState, MeshElementKind, SubdivisionCorner};
+use crate::authoring::mesh_edit::ShapeEdit;
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::ui::theme as colors;
 use crate::viewport::components::{ViewportCanvas, ViewportHost};
+use crate::authoring::mesh_edit::{MeshSurfaceAction, MeshUvPreview, SWATCHES};
 
 #[derive(Component)]
 pub(crate) struct MeshEditToolbarRoot;
@@ -25,6 +27,8 @@ pub(super) struct MeshEditToggleCaption;
 pub(super) enum MeshEditInfo {
     Selection,
     Source,
+    SurfaceMaterial,
+    SurfacePanel,
     ToggleIcon(bool),
 }
 
@@ -82,6 +86,7 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host
                 ("全选 A", MeshEditAction::SelectAll, 74.0),
                 ("框选 B", MeshEditAction::BoxSelect, 74.0),
                 ("挤出 E", MeshEditAction::Extrude, 74.0),
+                ("UV 与材质", MeshEditAction::Surface(MeshSurfaceAction::Toggle), 78.0),
                 ("确认", MeshEditAction::Confirm, 54.0),
                 ("取消 Esc", MeshEditAction::Cancel, 80.0),
             ] {
@@ -119,8 +124,14 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host
                 ("环切", MeshEditAction::LoopCut), ("切割", MeshEditAction::Knife),
                 ("细分", MeshEditAction::Subdivide),
             ] { button(menu, font, label, action, 68.0, true, false); }
+            button(menu, font, "X 对称", MeshEditAction::ToggleSymmetry, 68.0, true, false);
+            for edit in [ShapeEdit::Mirror, ShapeEdit::Merge, ShapeEdit::MergeByDistance,
+                ShapeEdit::Fill, ShapeEdit::Bridge, ShapeEdit::Delete] {
+                button(menu, font, edit.label(), MeshEditAction::Shape(edit), 68.0, true, false);
+            }
         }); // 高级入口仍在原工具栏背景内折行，避免单行拉长或浮层溢出窄视口。
         subdivision_controls(bar, font);
+        surface_controls(bar, font);
     });
 }
 
@@ -154,6 +165,46 @@ fn action_icon(parent: &mut ChildSpawnerCommands, action: MeshEditAction) {
             &[(12.,17.), (12.,22.)], &[(12.,9.), (12.,1.)], &[(8.,5.), (12.,1.), (16.,5.)]]); }
         _ => {}
     }
+}
+
+fn surface_controls(row: &mut ChildSpawnerCommands, font: &Handle<Font>) {
+    use MeshSurfaceAction as Action;
+    let line = Node { width: percent(100), align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap,
+        column_gap: px(3), row_gap: px(3), ..default() };
+    row.spawn((MeshEditInfo::SurfacePanel, Node { display: Display::None, width: percent(100),
+        flex_direction: FlexDirection::Column, row_gap: px(4), ..default() })).with_children(|panel| {
+        // 所有表面按钮都由原工具栏分发，切模式、换标签或开始手势后不消费迟到点击。
+        panel.spawn(line.clone()).with_children(|group| {
+            group.spawn((MeshUvPreview, ImageNode { color: Color::NONE, ..default() }, Pickable::IGNORE,
+                Node { width: px(145), height: px(145), flex_shrink: 0., ..default() }));
+            group.spawn(Node { flex_grow: 1., flex_basis: px(149), min_width: px(0), ..line.clone() })
+                .with_children(|uv| {
+                    for (label, action, width) in [
+                        ("自动展开 UV", Action::Unwrap, 149.),
+                        ("U−", Action::Translate(-1, 0), 35.), ("U+", Action::Translate(1, 0), 35.),
+                        ("V−", Action::Translate(0, -1), 35.), ("V+", Action::Translate(0, 1), 35.),
+                        ("−15°", Action::Rotate(-1), 73.), ("+15°", Action::Rotate(1), 73.),
+                        ("缩小 UV", Action::Scale(-1), 73.), ("放大 UV", Action::Scale(1), 73.),
+                    ] { button(uv, font, label, MeshEditAction::Surface(action), width, false, false); }
+                });
+        });
+        panel.spawn(line.clone()).with_children(|paint| {
+            for index in 0..SWATCHES.len() {
+                button(paint, font, "", MeshEditAction::Surface(Action::Color(index)), 35., false, false);
+            }
+            button(paint, font, "新建并分配", MeshEditAction::Surface(Action::NewMaterial), 149., false, false);
+            button(paint, font, "图片材质", MeshEditAction::Surface(Action::Texture), 149., false, false);
+        });
+        panel.spawn(line).with_children(|slots| {
+            button(slots, font, "‹", MeshEditAction::Surface(Action::StepMaterial(-1)), 27., false, false);
+            slots.spawn((MeshEditInfo::SurfaceMaterial, Text::default(),
+                TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
+                TextColor(colors::TEXT_PRIMARY), TextLayout::no_wrap(), Pickable::IGNORE,
+                Node { min_width: px(0), flex_grow: 1., overflow: Overflow::clip_x(), ..default() }));
+            button(slots, font, "›", MeshEditAction::Surface(Action::StepMaterial(1)), 27., false, false);
+            button(slots, font, "分配到选面", MeshEditAction::Surface(Action::Assign), 84., false, false);
+        });
+    });
 }
 
 fn subdivision_controls(row: &mut ChildSpawnerCommands, font: &Handle<Font>) {
@@ -219,8 +270,17 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
     ));
     if editing_only { button.insert(MeshEditOnly); }
     if moving_only { button.insert(MeshMoveOnly); }
-    if matches!(action, MeshEditAction::Subdivide) {
-        button.insert(crate::ui::tooltips::EditorTooltipTarget(crate::ui::tooltips::TooltipAction::MeshSubdivide));
+    if action == MeshEditAction::ToggleSymmetry { button.insert(EditorChecked::default()); }
+    use crate::ui::tooltips::{EditorTooltipTarget, TooltipAction};
+    let tooltip = match action {
+        MeshEditAction::Subdivide => Some(TooltipAction::MeshSubdivide),
+        MeshEditAction::Shape(edit) => Some(TooltipAction::MeshShape(edit)),
+        MeshEditAction::ToggleSymmetry => Some(TooltipAction::MeshSymmetry),
+        MeshEditAction::Extrude => Some(TooltipAction::MeshExtrude),
+        _ => None,
+    };
+    if let Some(tooltip) = tooltip {
+        button.insert(EditorTooltipTarget(tooltip));
     }
     button.with_children(|parent| {
         action_icon(parent, action);
@@ -229,12 +289,12 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
             TextColor(colors::TEXT_PRIMARY), TextLayout::no_wrap(), FocusPolicy::Pass, Pickable::IGNORE,
         ));
         if matches!(action, MeshEditAction::Toggle) { caption.insert(MeshEditToggleCaption); }
+        if action == MeshEditAction::ToggleSymmetry {
+            let button = parent.target_entity();
+            parent.commands().spawn_scene(feathrise_editor_ui::check_indicator()).insert(ChildOf(button));
+        }
     });
 }
-
-fn extrude_available(state: &MeshEditState) -> bool {
-    state.active() && !state.moving() && state.kind == MeshElementKind::Face && state.selected_count() == 1
-} // UI仅开放当前单面入口；拓扑容量、有效面和几何校验仍由核心在受理时统一复核。
 
 pub(crate) fn mesh_edit_status(state: &MeshEditState, locale: EditorLocale) -> String {
     let label = |zh, en| crate::ui::gltf_browser::content::localized(locale, zh, en);
@@ -259,11 +319,14 @@ fn action_available(state: &MeshEditState, action: MeshEditAction) -> bool {
     if !state.active() || state.moving() || state.boxing() { return false; }
 
     match action {
-        MeshEditAction::Extrude | MeshEditAction::Inset => extrude_available(state),
+        MeshEditAction::Extrude => state.kind == MeshElementKind::Face && state.selected_count() > 0,
+        MeshEditAction::Inset => state.kind == MeshElementKind::Face && state.selected_count() == 1,
+        MeshEditAction::Shape(edit) => edit.unavailable(state.kind, state.selected_count()).is_none(),
         MeshEditAction::Bevel => state.kind == MeshElementKind::Edge && state.selected_count() > 0,
         MeshEditAction::LoopCut => state.kind == MeshElementKind::Edge && state.selected_count() == 1,
         MeshEditAction::Knife => state.selected_count() > 0,
         MeshEditAction::Subdivide => state.selected_count() > 0,
+        MeshEditAction::Surface(action) => state.surface_available(action),
         _ => true,
     }
 }
@@ -342,7 +405,8 @@ pub(super) fn style(
     host: super::ui::WorkbenchHost,
     viewports: super::ui::CanvasSizes,
     mut roots: Query<(&mut Node, Option<&ViewportHost>), (With<MeshEditToolbarRoot>, Without<MeshEditButton>, Without<MeshEditInfo>)>,
-    mut buttons: Query<(&MeshEditButton, &UiInteraction, &mut Node, &mut BackgroundColor, &mut BorderColor, Has<MeshEditOnly>, Has<MeshMoveOnly>), (Without<MeshEditToolbarRoot>, Without<MeshEditInfo>)>,
+    mut buttons: Query<(&MeshEditButton, &UiInteraction, &mut Node, &mut BackgroundColor, &mut BorderColor,
+        Has<MeshEditOnly>, Has<MeshMoveOnly>, Option<&mut EditorChecked>), (Without<MeshEditToolbarRoot>, Without<MeshEditInfo>)>,
     mut captions: Query<(&mut Text, Has<MeshSubdivisionValue>),
         (Or<(With<MeshEditToggleCaption>, With<MeshSubdivisionValue>)>, Without<MeshEditInfo>)>,
     mut info: Query<(&MeshEditInfo, Option<&mut Text>, &mut Node), (Without<MeshEditButton>, Without<MeshEditToolbarRoot>)>,
@@ -375,9 +439,12 @@ pub(super) fn style(
         let owner = owner.copied().unwrap_or(ViewportHost::Scene);
         let display = if active_host == Some(owner) { Display::Flex } else { Display::None };
         if root.display != display { root.display = display; }
-        let preferred = match (active, locale == EditorLocale::English) {
+        // UV 小窗打开时让工具栏和调色板纵向排布，给视口中央的当前选面留出预览空间。
+        let preferred = if active && state.as_ref().is_some_and(|state| state.surface_open()) {
+            310.0
+        } else { match (active, locale == EditorLocale::English) {
             (true, true) => 526.0, (true, false) => 436.0, (false, true) => 136.0, _ => 118.0,
-        };
+        }};
         super::ui::place_controls(&mut root, &viewports, owner, preferred, 8);
         let gap = px(if active { 3 } else { 0 });
         if root.row_gap != gap { root.row_gap = gap; }
@@ -398,24 +465,41 @@ pub(super) fn style(
         let caption = match item {
             MeshEditInfo::Selection => editing.map(|state| state.selection_caption(locale)),
             MeshEditInfo::Source => editing.and_then(|state| state.native_scene_path()).map(|path| source_caption(path, locale)),
+            MeshEditInfo::SurfaceMaterial => editing.filter(|state| !busy && state.surface_open())
+                .and_then(MeshEditState::surface_material_label),
+            MeshEditInfo::SurfacePanel => None,
             MeshEditInfo::ToggleIcon(_) => None,
         };
-        let visible = caption.is_some() || matches!(item, MeshEditInfo::ToggleIcon(mode) if *mode == active);
+        let visible = caption.is_some() || matches!(item, MeshEditInfo::ToggleIcon(mode) if *mode == active)
+            || matches!(item, MeshEditInfo::SurfacePanel) && !busy && editing.is_some_and(MeshEditState::surface_open);
         let display = if visible { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
         if let (Some(caption), Some(mut text)) = (caption, text) && text.as_str() != caption { **text = caption; }
     }
-    for (button, interaction, mut node, mut background, mut border, editing_only, moving_only) in &mut buttons {
+    for (button, interaction, mut node, mut background, mut border, editing_only, moving_only, checked) in &mut buttons {
         let hidden = editing_only && (!active || if moving_only { !busy } else { busy })
             || state.as_ref().is_some_and(|state| !action_available(state, button.0));
         let display = if hidden { Display::None } else { Display::Flex };
         if node.display != display { node.display = display; }
         let selected = state.as_ref().is_some_and(|state| active && match button.0 {
             MeshEditAction::Kind(kind) => state.kind == kind,
+            MeshEditAction::ToggleSymmetry => state.symmetry_x,
             MeshEditAction::SubdivisionCorner(corner) => subdivision.is_some_and(|options| options.corner == corner),
             MeshEditAction::ToggleSubdivisionNgons => subdivision.is_some_and(|options| options.create_ngons),
+            MeshEditAction::Surface(action) => state.surface_selected(action),
             _ => false,
         });
+        if let Some(mut checked) = checked { checked.set_if_neq(EditorChecked(selected)); }
+        if let MeshEditAction::Surface(MeshSurfaceAction::Color(index)) = button.0 {
+            let [r, g, b] = SWATCHES[index];
+            let color = Color::srgb_u8(r, g, b);
+            let edge = if selected { colors::TAB_ACTIVE_BORDER } else if *interaction == UiInteraction::Hovered {
+                colors::TEXT_PRIMARY
+            } else { colors::COPPER_BORDER_WEAK };
+            if border.bottom != edge { *border = BorderColor::all(edge); }
+            if background.0 != color { background.0 = color; }
+            continue;
+        }
         let bottom = if selected && matches!(button.0, MeshEditAction::Kind(_)) { colors::TAB_ACTIVE_BORDER } else { colors::COPPER_BORDER_WEAK };
         if border.bottom != bottom { border.bottom = bottom; }
         let color = match (*interaction, selected) {
@@ -453,8 +537,25 @@ mod tests {
             state.select_for_test(MeshElementKind::Vertex,1);
             assert!(!action_available(&state,MeshEditAction::Extrude));
             assert!(action_available(&state,MeshEditAction::BoxSelect));
+            let shape = MeshEditAction::Shape;
+            assert!(action_available(&state, MeshEditAction::ToggleSymmetry));
+            assert!(action_available(&state, shape(ShapeEdit::Delete)));
+            assert!(!action_available(&state, shape(ShapeEdit::Merge)));
+            assert!(!action_available(&state, shape(ShapeEdit::Mirror)));
+            state.select_for_test(MeshElementKind::Vertex, 3);
+            assert!(action_available(&state, shape(ShapeEdit::Merge)));
+            assert!(action_available(&state, shape(ShapeEdit::MergeByDistance)));
+            assert!(!action_available(&state, shape(ShapeEdit::Fill)));
+            state.select_for_test(MeshElementKind::Edge, 7);
+            assert!(action_available(&state, shape(ShapeEdit::Fill)));
+            assert!(!action_available(&state, shape(ShapeEdit::Bridge)));
+            state.select_for_test(MeshElementKind::Edge, 63);
+            assert!(action_available(&state, shape(ShapeEdit::Bridge)));
             state.select_for_test(MeshElementKind::Face,3);
-            assert!(!action_available(&state,MeshEditAction::Extrude));
+            assert!(action_available(&state, shape(ShapeEdit::Mirror)));
+            assert!(!action_available(&state, shape(ShapeEdit::Merge)));
+            assert!(action_available(&state,MeshEditAction::Extrude));
+            assert!(!action_available(&state,MeshEditAction::Inset));
             state.select_for_test(MeshElementKind::Face,1);
             assert!(action_available(&state,MeshEditAction::Extrude));
             assert!(action_available(&state,MeshEditAction::Inset));

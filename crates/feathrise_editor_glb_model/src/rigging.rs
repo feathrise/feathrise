@@ -26,11 +26,17 @@ pub enum RigBackend {
     Blender,
 }
 
+/// 内置静置骨架没有工程文件身份，不能用空路径或虚构的 GLB 名代替。
+pub enum RigReference {
+    Humanoid,
+    File(String),
+}
+
 /// 检测时冻结源文件及所用后端，生成时把校正点交还同一个来源。
 pub trait RigSource: Send + Sync {
     fn bind(
         self: Arc<Self>,
-        reference_path: String,
+        reference: RigReference,
         landmarks: Landmarks,
         locate_blender: BlenderLocator,
         cancel: Arc<AtomicBool>,

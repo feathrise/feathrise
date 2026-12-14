@@ -147,7 +147,7 @@ mod tests {
         let changed = document.edit_mesh_structure_if_changed(2, |structure| {
             structure.replace_mesh_positions_transformed(2, mesh, &[PrimitivePositionEdit {
                 primitive:0, expected_positions:&positions, expected_indices:&indices, positions:&moved,
-            }], &[PrimitivePositionTransform { primitive:0, local_linear:Mat3::IDENTITY, affected:&affected }])
+            }], &[PrimitivePositionTransform { primitive:0, local_linear:Mat3::IDENTITY, affected:&affected, mirrored: &[] }])
         }).unwrap().unwrap();
         let updated = changed.encode().unwrap();
         let before = feathrise_scene_content::read_scene_placements(&bytes, "scene.glb").unwrap();

@@ -1259,6 +1259,12 @@ label.world-x	世界 X	World X
 label.world-y	世界 Y	World Y
 label.world-z	世界 Z	World Z
 label.extrude	挤出	Extrude
+label.mesh-symmetry-x	X 对称	X Symmetry
+label.mesh-mirror-x	镜像复制 X	Mirror Copy X
+label.mesh-merge-center	合并到中心	Merge at Center
+label.mesh-merge-distance	按距离合并	Merge by Distance
+label.mesh-fill	填充面	Fill Faces
+label.mesh-bridge	桥接边环	Bridge Edge Loops
 label.inset-face	内插面	Inset Face
 label.bevel	倒角	Bevel
 label.loop-cut	环切	Loop Cut
@@ -1922,6 +1928,8 @@ rig.group.output	生成结果	Output
 rig.output.hint	另存为新模型，保留原件，不写入参考动作。	Saves a new model without the reference animation. Keeps the original file.
 rig.file.model	待绑模型	Model
 rig.file.reference	参考骨架	Reference
+rig.file.humanoid	内置标准人形。可从左侧「文件」改选参考动作。	Built-in humanoid. Select a reference animation under Files to switch rigs.
+rig.file.use_humanoid	改用内置标准人形	Use Built-in Humanoid
 rig.file.reference.pick	在左侧「文件」选择带 Mixamo 骨架的动作 GLB。	Select an animation GLB with a Mixamo rig under Files on the left.
 rig.file.reference.incompatible	{file} 缺少兼容的 Mixamo 骨架，请在左侧「文件」重选。	{file} has no compatible Mixamo rig. Choose another file under Files.
 rig.marker.help	拖动圆点校正位置。青色为左侧，橙色为右侧。	Drag a marker to adjust it. Cyan is left, orange is right.
@@ -2041,3 +2049,10 @@ ui_bsn.applying	正在采用上一笔界面编辑	Applying the previous UI edit
 ui_bsn.invalid_layout	布局包含无法写入 BSN 的属性	The layout contains a property that cannot be saved as BSN
 ui_bsn.select_delete	请选择可删除的控件	Select a widget to delete
 ui_bsn.select_container	请选择容器	Select a container
+mesh.surface.toggle	UV 与材质	UV & Materials
+mesh.surface.unwrap	自动展开 UV	Unwrap UV
+mesh.surface.shrink	缩小 UV	UV −
+mesh.surface.enlarge	放大 UV	UV +
+mesh.surface.create	新建并分配	New & Assign
+mesh.surface.image	图片材质	Image Material
+mesh.surface.assign	分配到选面	Assign to Faces

@@ -1,0 +1,172 @@
+//! 角色验收的建模步骤。以工作台坐标选面，逐笔调用生产切割、区域挤出、缩放、UV 和材质写入。
+//! 所有操作在验收后台执行，只接受文件服务刚创建的空 GLB，不导入现成模型或骨架。
+use super::{
+    geometry::native_world_mesh,
+    selection::MeshSelection,
+    topology_ops::{extrude_native, knife_native},
+};
+use crate::{authoring::source_glbs, ui::terrain_objects::tree_shape_target};
+use bevy::prelude::*;
+use feathrise_editor_animation_model::data::{
+    AnimationDocument, GlbStructure, MeshSurfaceEdit, PrimitivePositionEdit, PrimitivePositionTransform,
+    PrimitiveTopologyEdit,
+};
+use std::{io::Cursor, path::Path, sync::Arc};
+
+/// 一次选择同一截面上的全部三角形，关节保留一圈真实的边，供后续蒙皮弯曲。
+enum Step {
+    Cut(Vec3, f32),
+    Extrude(usize, f32, f32),
+    Legs(f32, f32),
+}
+
+fn model(document: &mut GlbStructure) -> Result<(), String> {
+    let parent = document.ensure_scene_zero()?;
+    if !document.children(parent)?.is_empty() { return Err("只能从空 GLB 开始制作人物".into()); }
+    source_glbs::append_primitive(document, parent, tree_shape_target(false)?, Vec3::ZERO)?;
+    let node = document.children(parent)?.into_iter().find(|n| n.mesh.is_some()).ok_or("未创建立方体")?;
+    let mesh = node.mesh.ok_or("立方体网格缺失")?;
+    let id = node.index;
+    let change = |document: &mut GlbStructure, select: &dyn Fn(Vec3) -> bool, scale: Vec3, offset: Vec3| -> Result<(), String> {
+        let (points, indices) = document.primitive_geometry(id, 0)?;
+        let mut positions = points.clone();
+        let mut affected = Vec::new();
+        for (i, p) in positions.iter_mut().enumerate() {
+            if select(*p) {
+                *p = scale * *p + offset;
+                affected.push(i as u32);
+            }
+        }
+        if affected.is_empty() { return Err("未选中目标顶点环".into()); }
+        document.replace_mesh_positions_transformed(id, mesh, &[PrimitivePositionEdit {
+            primitive: 0, expected_positions: &points, expected_indices: &indices, positions: &positions,
+        }], &[PrimitivePositionTransform {
+            primitive: 0, local_linear: Mat3::from_diagonal(scale), affected: &affected, mirrored: &[],
+        }])?;
+        Ok(())
+    };
+    // 从立方体缩放成躯干。底面留出双腿间隙，横切肩线后两侧各选一个连续面区。
+    let (cube, _) = document.primitive_geometry(id, 0)?;
+    let min = cube.iter().copied().reduce(Vec3::min).ok_or("立方体缺少顶点")?;
+    let max = cube.iter().copied().reduce(Vec3::max).unwrap();
+    let scale = Vec3::new(0.38, 0.64, 0.21) / (max - min);
+    change(document, &|_| true, scale, Vec3::Y * 1.18 - (min + max) * 0.5 * scale)?;
+    use Step::*;
+    for (step, operation) in [
+        Cut(Vec3::X, -0.026), Cut(Vec3::X, 0.026), Cut(Vec3::Y, 1.36),
+        Legs(0.86, 0.40), Legs(0.46, 0.35), Legs(0.11, 0.11),
+        Extrude(0, 0.19, 0.29), Extrude(0, 0.48, 0.27), Extrude(0, 0.75, 0.14),
+        Extrude(1, 1.50, 0.045), Extrude(1, 1.545, 0.05), Extrude(1, 1.595, 0.20),
+        Extrude(1, 1.795, 0.025),
+    ].into_iter().enumerate() {
+        let parts = [document.primitive_geometry(id, 0)?];
+        let work = native_world_mesh(&parts, Mat4::IDENTITY)?;
+        let result = match operation {
+            Cut(axis, offset) => knife_native(&parts, &work, Mat4::IDENTITY, axis * offset, axis, None),
+            Extrude(_, _, distance) | Legs(_, distance) => {
+                let selected: MeshSelection = work.source_faces().ok_or("缺少原生网格")?.iter().enumerate()
+                    .filter_map(|(i, face)| {
+                        let points = face.corners.map(|corner| parts[0].0[corner]);
+                        let on_cap = points.iter().all(|p| match operation {
+                            Extrude(0, x, _) => (p.x.abs() - x).abs() < 0.0001 && p.y >= 1.3599,
+                            // 手臂顶面也在肩高，向上挤脖子时只取躯干内侧。
+                            Extrude(_, y, _) => (p.y - y).abs() < 0.0001 && p.x.abs() <= 0.1901,
+                            Legs(y, _) => (p.y - y).abs() < 0.0001 && p.x.abs() >= 0.0259,
+                            Cut(..) => false,
+                        });
+                        (on_cap && (!matches!(operation, Legs(..)) || points.iter().all(|p| p.x.signum() == points[0].x.signum()))).then_some(i)
+                    }).collect();
+                if selected.len() < 2 { return Err(format!("第 {step} 步未选中完整截面")); }
+                extrude_native(&parts, &work, Mat4::IDENTITY, &selected, distance, None)
+            }
+        }.map_err(|e| format!("第 {step} 步建模失败，{e}"))?.ok_or("拓扑操作无变化")?;
+        let part = &result.primitives[0];
+        document.replace_mesh_topology(id, mesh, &[PrimitiveTopologyEdit {
+            primitive: 0, expected_positions: &parts[0].0, expected_indices: &parts[0].1,
+            vertices: &part.vertices, positions: &part.positions, indices: &part.indices,
+        }])?;
+    }
+    // 按顶点环收踝、袖口、脖颈和头顶。重复的面角始终使用同一个局部变换。
+    for (lower, upper, width) in [(1.54, 1.56, 0.36), (1.56, 1.8, 0.69), (1.8, 1.83, 0.56)] {
+        change(document, &|p| p.y > lower && p.y <= upper, Vec3::new(width, 1., width * 1.56), Vec3::ZERO)?;
+    }
+    for side in [-1., 1.] {
+        change(document, &|p| p.y < 0.12 && p.x * side > 0., Vec3::new(0.84, 1., 1.), Vec3::X * side * 0.02128)?;
+    }
+    change(document, &|p| p.y < 0.12 && p.z > 0., Vec3::ONE, Vec3::Z * 0.095)?;
+    for (lower, upper, depth) in [(0.2, 0.74, 0.67), (0.74, 0.9, 0.44)] {
+        change(document, &|p| p.x.abs() > lower && p.x.abs() <= upper,
+            Vec3::new(1., 0.84, depth), Vec3::Y * (1.43 * 0.16))?;
+    }
+
+    let faces = |doc: &GlbStructure, pick: &dyn Fn(Vec3) -> bool| -> Result<Vec<(usize, usize)>, String> {
+        let (points, indices) = doc.primitive_geometry(id, 0)?;
+        Ok(indices.chunks_exact(3).enumerate().filter_map(|(i, tri)| {
+            let center = tri.iter().map(|&v| points[v as usize]).sum::<Vec3>() / 3.;
+            pick(center).then_some((0, i))
+        }).collect())
+    };
+    let all = faces(document, &|_| true)?;
+    document.edit_mesh_surface(id, mesh, &all, MeshSurfaceEdit::Unwrap)?;
+    let tunic = faces(document, &|p| (0.86..=1.515).contains(&p.y) && p.x.abs() < 0.751)?;
+    document.edit_mesh_surface(id, mesh, &tunic, MeshSurfaceEdit::Transform {
+        offset: Vec2::new(0.015, 0.01), angle: 0.08, scale: 0.88,
+    })?;
+    let mut png = Cursor::new(Vec::new());
+    let pattern = image::RgbImage::from_fn(64, 64, |x, y| image::Rgb(if (x + y) % 12 < 2 {
+        [112, 220, 194]
+    } else { [15, 133, 145] }));
+    pattern.write_to(&mut png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    document.edit_mesh_surface(id, mesh, &tunic, MeshSurfaceEdit::Create {
+        color: [1.;4], image: Some(Arc::from(png.into_inner())),
+    })?;
+    let skin = faces(document, &|p| p.y > 1.515 || p.x.abs() > 0.751)?;
+    document.edit_mesh_surface(id, mesh, &skin, MeshSurfaceEdit::Create {
+        color: [0.94, 0.52, 0.29, 1.], image: None,
+    })?;
+    let pants = faces(document, &|_| true)?;
+    document.edit_mesh_surface(id, mesh, &pants, MeshSurfaceEdit::Create {
+        color: [0.04, 0.065, 0.13, 1.], image: None,
+    })?;
+    Ok(())
+}
+
+pub(crate) fn author(path: &Path) -> Result<(), String> {
+    let empty = AnimationDocument::load(path)?;
+    let model = empty.edit_structure(model)?;
+    model.save_rebased(path)?;
+    verify(path, false).map(|_| ())
+}
+
+/// 独立读取标准 GLB，检查纹理、材质分区与每个面的 UV 一直保留到调权和动画落盘后。
+pub(crate) fn verify(path: &Path, skinned: bool) -> Result<serde_json::Value, String> {
+    let model = bevy::gltf::gltf::Gltf::open(path).map_err(|e| e.to_string())?;
+    let mut triangles = 0;
+    let mut materials = std::collections::BTreeSet::new();
+    let mut textured = false;
+    for part in model.meshes().flat_map(|mesh| mesh.primitives()) {
+        let read = part.reader(|_| model.blob.as_deref());
+        let vertices = read.read_positions().ok_or("角色缺少坐标")?.count();
+        let uv = read.read_tex_coords(0).ok_or("角色缺少 UV")?.into_f32();
+        if uv.len() != vertices || !uv.into_iter().flatten().all(f32::is_finite) {
+            return Err("角色 UV 数量或浮点值无效".into());
+        }
+        if skinned && (read.read_joints(0).is_none() || read.read_weights(0).is_none()) {
+            return Err("个别图元在保存时丢失蒙皮".into());
+        }
+        triangles += read.read_indices().ok_or("角色缺少索引")?.into_u32().len() / 3;
+        materials.insert(part.material().index());
+        if let Some(info) = part.material().pbr_metallic_roughness().base_color_texture() {
+            if let bevy::gltf::gltf::image::Source::View {view, ..} = info.texture().source().source() {
+                let data = model.blob.as_ref().ok_or("缺少贴图数据")?;
+                textured = data.get(view.offset()..view.offset()+view.length()).is_some_and(|png| image::load_from_memory(png).is_ok());
+            }
+        }
+    }
+    let clips = model.animations().filter_map(|clip| clip.name()).collect::<Vec<_>>();
+    if triangles <= 12 || materials.len() != 3 || !textured || skinned != model.skins().next().is_some()
+        || (skinned && !["Idle","Walk","Run"].iter().all(|clip| clips.contains(clip))) {
+        return Err(format!("角色回读失败，{triangles} 三角，材质 {materials:?}，贴图 {textured}，动作 {clips:?}"));
+    }
+    Ok(serde_json::json!({"triangles":triangles, "materials":materials.len(),"clips":clips,"texture":textured}))
+}

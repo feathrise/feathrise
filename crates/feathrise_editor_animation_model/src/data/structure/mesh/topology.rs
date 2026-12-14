@@ -21,6 +21,10 @@ mod bevel_tests;
 pub enum VertexSource {
     Original(usize),
     Interpolated(Vec<(usize, f64)>),
+    /// 镜像复制保留原图元角的 UV、色彩和关节；坐标、方向、形态差值沿局部 X 反射。
+    MirroredX(usize),
+    /// 焊接时每个几何点贡献一次，跨材质时保留其原图元和原角身份。
+    Welded(Vec<(usize, usize)>),
     /// 挤出位置必须明确提供原角来源与偏移；侧壁角还携带独立四角和正面绕序。
     Extruded { source: Box<VertexSource>, offset: Vec3, side: Option<ExtrusionSide> },
     /// 倒角新面的角点保留实际来源图元；同一几何边的其他来源用于验证变形后仍闭合。
@@ -101,21 +105,23 @@ impl GlbStructure {
                 return Err("拓扑输出的顶点或三角索引无效".into());
             }
             let bevel = bevel::Bevel::validate(self, primitives, edit, edits)?;
-            let foreign = edit.vertices.iter().any(|source| matches!(source, VertexSource::Beveled(_)))
+            let foreign = edit.vertices.iter().any(|source| matches!(source, VertexSource::Beveled(_) | VertexSource::Welded(_)))
                 .then(|| foreign::Foreign::new(edit, edits)).transpose()?;
             if let Some(foreign) = &foreign { foreign.check_schema(primitives, primitive)?; }
             let weights = if let Some(foreign) = &foreign { foreign.weights.clone() } else {
                 edit.vertices.iter().map(|source| source.weights(old.len())).collect::<Result<Vec<_>, _>>()?
             };
             let positions = foreign.as_ref().map_or(old.as_slice(), |foreign| foreign.positions.as_slice());
-            let extrusion = extrusion::Extrusion::validate(edit, positions, &weights)?;
+            let extrusion = extrusion::Extrusion::validate(edit, positions, &weights, edits)?;
             // 细分只重建来源位置和属性。拓扑算子移动新顶点时，来源权重本身不能说明三维方向变换。
             let attributes = &primitive["attributes"];
             if (attributes.get("NORMAL").is_some() || attributes.get("TANGENT").is_some()
                 || primitive.get("targets").is_some())
                 && edit.vertices.iter().zip(&weights).zip(edit.positions).any(|((vertex, sources), position)| {
+                    let mut expected = *position;
+                    if matches!(vertex, VertexSource::MirroredX(_)) { expected.x = -expected.x; }
                     !matches!(vertex, VertexSource::Extruded { .. })
-                        && !same_weighted_position(positions, sources, *position)
+                        && !same_weighted_position(positions, sources, expected)
                 })
             {
                 return Err("拓扑生成的位置与来源不一致，缺少可安全更新方向和形态目标的变换".into());
@@ -138,6 +144,8 @@ impl GlbStructure {
         let mut output = self.append_output()?;
         let mut binary = &mut output.bytes;
         for (edit, primitive, weights, extrusion, bevel, foreign) in changed {
+            let mirrored = edit.vertices.iter().enumerate().filter_map(|(i, source)|
+                matches!(source, VertexSource::MirroredX(_)).then_some(i)).collect::<Vec<_>>();
             let direction_weights = foreign.as_ref().map(|_| {
                 let mut result = weights.clone();
                 for (index, vertex) in edit.vertices.iter().enumerate() {
@@ -193,7 +201,8 @@ impl GlbStructure {
                 let source = if let Some(foreign) = &foreign {
                     foreign.attribute(self, primitives, source, &name, None, bevel.affects_attribute(&name))?
                 } else { source };
-                let force_float = extrusion.affects_attribute(&name) || bevel.affects_attribute(&name);
+                let reflect = !mirrored.is_empty() && matches!(name.as_str(), "NORMAL" | "TANGENT");
+                let force_float = reflect || extrusion.affects_attribute(&name) || bevel.affects_attribute(&name);
                 let attribute_weights = if bevel.affects_attribute(&name) {
                     direction_weights.as_deref().unwrap_or(&weights)
                 } else { &weights };
@@ -202,6 +211,7 @@ impl GlbStructure {
                 extrusion.write_attribute(self, primitive, &name, &source, &weights,
                     edit.positions, &mut bytes)?;
                 bevel.write_attribute(&name, source.dimensions, edit.positions, &mut bytes)?;
+                if reflect { reflect_vectors(&mirrored, source.dimensions, &mut bytes)?; }
                 let index = self.append_attribute(
                     &mut draft,
                     &mut binary,
@@ -274,14 +284,16 @@ impl GlbStructure {
                         let source = if let Some(foreign) = &foreign {
                             foreign.attribute(self, primitives, source, &name, Some(target_index), false)?
                         } else { source };
-                        let force_float = extrusion.affects_morph(&name) || bevel.affects_morph(&name);
+                        let reflect = !mirrored.is_empty() && matches!(name.as_str(), "POSITION" | "NORMAL" | "TANGENT");
+                        let force_float = reflect || extrusion.affects_morph(&name) || bevel.affects_morph(&name);
                         let attribute_weights = if bevel.affects_morph(&name) {
                             direction_weights.as_deref().unwrap_or(&weights)
                         } else { &weights };
                         let (component_type, normalized, mut bytes) =
                             interpolate_attribute_with_float(&name, &source, attribute_weights, true, force_float)?;
                         if matches!(name.as_str(), "NORMAL" | "TANGENT") {
-                            rescale_morph_directions(self, original, &name, attribute_weights, &mut bytes)?;
+                            rescale_morph_directions(self, original, &name, attribute_weights, &mut bytes,
+                                primitives, foreign.as_ref())?;
                             extrusion.write_morph_direction(self, primitive, target, &name,
                                 &weights, edit.positions, &mut bytes)?;
                             let position = if let Some(position) = target.get("POSITION") {
@@ -294,6 +306,7 @@ impl GlbStructure {
                             }).transpose()?;
                             bevel.write_morph(&name, position.as_ref(), &weights, edit.positions, &mut bytes)?;
                         }
+                        if reflect { reflect_vectors(&mirrored, source.dimensions, &mut bytes)?; }
                         let bounds = name == "POSITION"
                             && object_at(&self.json, "accessors", source_index)?
                                 .get("min")
@@ -334,6 +347,20 @@ impl GlbStructure {
 
 }
 
+/// 方向及形态为浮点三维向量；基础切线附加手性，反射后必须反号才能保留法线贴图方向。
+fn reflect_vectors(mirrored: &[usize], dimensions: usize, bytes: &mut [u8]) -> Result<(), String> {
+    if !matches!(dimensions, 3 | 4) { return Err("镜像向量的维度不正确".into()); }
+    for &i in mirrored {
+        let vector = &mut bytes[i * dimensions * 4..(i + 1) * dimensions * 4];
+        for component in [0, 3].into_iter().take(dimensions - 2) {
+            let slice = &mut vector[component * 4..component * 4 + 4];
+            let value = f32::from_le_bytes(slice.try_into().unwrap());
+            slice.copy_from_slice(&(-value).to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
 fn zero_morph(count: usize) -> Result<AttributeData, String> {
     let bytes = count.checked_mul(12).ok_or("形态目标数量溢出")?;
     Ok(AttributeData { component_type: 5126, normalized: false, dimensions: 3, count, bytes: vec![0; bytes] })
@@ -368,12 +395,18 @@ fn rescale_morph_directions(
     name: &str,
     weights: &[Vec<(usize, f64)>],
     bytes: &mut [u8],
+    primitives: &[Value],
+    foreign: Option<&foreign::Foreign>,
 ) -> Result<(), String> {
     if weights.iter().all(|value| value.len() == 1 && value[0].1 == 1.0) {
         return Ok(());
     }
     let index = index_value(attributes.get(name).ok_or_else(|| format!("形态 {name} 缺少基础方向"))?)?;
     let base = glb.read_vertex_accessor(index)?;
+    // 跨材质焊接的权重引用扩展角表，基础方向也必须按相同的图元顺序展开。
+    let base = if let Some(foreign) = foreign && weights.iter().flatten().any(|&(i, _)| i >= base.count) {
+        foreign.attribute(glb, primitives, base, name, None, false)?
+    } else { base };
     let dimensions = if name == "NORMAL" { 3 } else { 4 };
     if base.dimensions != dimensions {
         return Err(format!("基础 {name} 的维度无效"));
@@ -403,7 +436,7 @@ fn rescale_morph_directions(
 impl VertexSource {
     fn weights(&self, count: usize) -> Result<Vec<(usize, f64)>, String> {
         let values = match self {
-            Self::Original(index) => vec![(*index, 1.0)],
+            Self::Original(index) | Self::MirroredX(index) => vec![(*index, 1.0)],
             Self::Interpolated(values) => values.clone(),
             Self::Extruded { source, .. } => {
                 if matches!(source.as_ref(), Self::Extruded { .. }) {
@@ -411,7 +444,7 @@ impl VertexSource {
                 }
                 return source.weights(count);
             }
-            Self::Beveled(_) => return Err("倒角角点需要解析原图元身份".into()),
+            Self::Beveled(_) | Self::Welded(_) => return Err("新顶点需要解析原图元身份".into()),
         };
         if values.is_empty()
             || values

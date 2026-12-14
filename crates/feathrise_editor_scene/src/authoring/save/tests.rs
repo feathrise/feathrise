@@ -341,7 +341,7 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     let changes: Arc<[SourcePrimitivePositionEdit]> = vec![SourcePrimitivePositionEdit {
         primitive: 0, expected_positions: positions.clone().into(),
         expected_indices: indices.clone().into(), positions: moved.clone().into(),
-        local_linear: Mat3::IDENTITY, affected: vec![0].into(),
+        local_linear: Mat3::IDENTITY, affected: vec![0].into(), mirrored: Default::default(),
     }].into();
     let apply = |draft: &SourceGlbEdits, hash: String, edits| edit(
         &tmp.path, draft, target.clone(), SourceGlbOperation::MeshPositions {
@@ -360,7 +360,7 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     let unchanged = vec![SourcePrimitivePositionEdit {
         primitive: 0, expected_positions: fresh[0].0.clone().into(),
         expected_indices: fresh[0].1.clone().into(), positions: fresh[0].0.clone().into(),
-        local_linear: Mat3::IDENTITY, affected: vec![0].into(),
+        local_linear: Mat3::IDENTITY, affected: vec![0].into(), mirrored: Default::default(),
     }].into();
     assert!(apply(&changed, hash, unchanged).unwrap().is_none(), "无变化不新增历史");
 
@@ -461,7 +461,7 @@ fn source_glb_mesh_transaction_preserves_valid_scene_author_recipes() {
         expected_mesh: node.mesh.unwrap(),
         edits: vec![SourcePrimitivePositionEdit { primitive: 0,
             expected_positions: positions.into(), expected_indices: indices.into(),
-            positions: changed.into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(),
+            positions: changed.into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(), mirrored: Default::default(),
         }].into(),
     };
     assert!(edit(&tmp.path, &empty, target, operation).err().unwrap().contains("作者网格"));

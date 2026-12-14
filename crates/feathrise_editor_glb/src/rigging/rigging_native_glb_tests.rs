@@ -6,6 +6,8 @@ use std::fs;
 
 #[path = "rigging_native_partition_tests.rs"]
 mod wide_partition;
+#[path = "rigging_humanoid_tests.rs"]
+mod humanoid;
 
 const TRAILING: [u8; 12] = [4, 0, 0, 0, b'T', b'E', b'S', b'T', 17, 23, 31, 47];
 

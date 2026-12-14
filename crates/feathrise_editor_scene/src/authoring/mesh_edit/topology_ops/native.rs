@@ -24,10 +24,51 @@ pub(in super::super) struct NativePrimitiveTopology {
     pub indices: Vec<u32>,
 }
 
+impl NativePrimitiveTopology {
+    /// 删除和挤出后只回收本次失去引用的角；原始文件自带的孤点保留其原生属性。
+    /// 新面身份指向候选角表，必须同步重排，原角属性来源则继续指向输入图元。
+    pub(super) fn compact(&mut self, original: &(Vec<Vec3>, Vec<u32>), mut offsets: Option<&mut Vec<Vec3>>,
+        drop_loose: impl Fn(usize) -> bool) {
+        let mut used = vec![false; self.positions.len()];
+        for (i, slot) in used[..original.0.len()].iter_mut().enumerate() { *slot = !drop_loose(i); }
+        for &i in &original.1 { used[i as usize] = false; }
+        for &i in &self.indices { used[i as usize] = true; }
+        if used.iter().all(|&v| v) { return; }
+        let mut remap = vec![0; used.len()];
+        let mut next = 0;
+        for (i, keep) in used.into_iter().enumerate() {
+            if !keep { continue; }
+            remap[i] = next as u32;
+            self.vertices.swap(next, i);
+            self.positions.swap(next, i);
+            if let Some(values) = offsets.as_mut() { values.swap(next, i); }
+            next += 1;
+        }
+        self.vertices.truncate(next);
+        self.positions.truncate(next);
+        if let Some(values) = offsets { values.truncate(next); }
+        for index in &mut self.indices { *index = remap[*index as usize]; }
+        for vertex in &mut self.vertices {
+            match vertex {
+                VertexSource::Extruded { side: Some(side), .. } => side.corners = side.corners.map(|i| remap[i as usize]),
+                VertexSource::Beveled(corner) => corner.triangle = corner.triangle.map(|i| remap[i as usize]),
+                _ => {}
+            }
+        }
+    }
+}
+
 pub(in super::super) struct NativeSubdivision {
     pub primitives: Arc<Vec<NativePrimitiveTopology>>,
     pub mesh: Arc<WorldMesh>,
     pub selected: MeshSelection,
+}
+
+pub(super) fn original_topology(primitives: &[(Vec<Vec3>, Vec<u32>)]) -> Vec<NativePrimitiveTopology> {
+    primitives.iter().map(|(positions, indices)| NativePrimitiveTopology {
+        vertices: (0..positions.len()).map(VertexSource::Original).collect(),
+        positions: positions.clone(), indices: indices.clone(),
+    }).collect()
 }
 
 /// 细分始终在线性局部坐标中执行；一个生成角只从其所属原图元三角插值。
@@ -144,32 +185,45 @@ pub(in super::super) fn bevel_native(
     }
     work.faces = triangles;
     let (mut output, _, mut output_offsets) = topology_from_work(primitives, mesh, &work, &parents, morph_offsets)?;
+    append_caps(&mut output, &mut output_offsets, caps, &work, &boundary, primitives, morph_offsets)?;
+    let candidate = output.iter().map(|part| (part.positions.clone(), part.indices.clone())).collect::<Vec<_>>();
+    let mesh = Arc::new(native_world_mesh_morphed(&candidate, output_offsets.as_deref(), world)?);
+    let selected = mesh.all(MeshElementKind::Face);
+    Ok(Some(NativeSubdivision { primitives: Arc::new(output), mesh, selected }))
+}
+
+/// 倒角、补洞和桥接都从相邻原角继承材质、颜色、形态和蒙皮，独立重建新面的法线与 UV。
+pub(super) fn append_caps(
+    output: &mut [NativePrimitiveTopology], output_offsets: &mut Option<Vec<Option<Vec<Vec3>>>>,
+    caps: Vec<Vec<usize>>, work: &MeshWork, boundary: &HashMap<usize, Vec<PrimitiveVertexSource>>,
+    primitives: &[(Vec<Vec3>, Vec<u32>)], morph_offsets: Option<&[Option<Vec<Vec3>>]>,
+) -> Result<(), String> {
     for cap in caps {
         let cap_triangles = triangulate_native(&cap, &work.points)?;
-        let first = *cap_triangles.first().ok_or("倒角新面为空")?;
+        let first = *cap_triangles.first().ok_or("新面为空")?;
         let material = cap.iter().find_map(|vertex| boundary.get(vertex).and_then(|sources| sources.first()))
-            .ok_or("倒角新面缺少材质来源")?.primitive;
-        // 【需求设计】倒角在静置画面计算，方向和 UV 的基础参考系仍来自原 POSITION。
-        let frame = first.map(|vertex| boundary_source(&boundary, vertex, material).and_then(|source|
+            .ok_or("新面缺少材质来源")?.primitive;
+        // 【需求设计】新面在静置画面计算，方向和 UV 的基础参考系仍来自原 POSITION。
+        let frame = first.map(|vertex| boundary_source(boundary, vertex, material).and_then(|source|
             boundary_coordinates(source, work.points[vertex], primitives, morph_offsets).map(|(base, _)| base)));
         let [a, b, c] = frame;
         let frame = [a?, b?, c?];
         if morph_offsets.is_some() && (frame[1].as_dvec3() - frame[0].as_dvec3())
             .cross(frame[2].as_dvec3() - frame[0].as_dvec3()).try_normalize().is_none() {
-            return Err("倒角的基础参考面退化，无法安全写回形态".into());
+            return Err("新面的基础参考面退化，无法安全写回形态".into());
         }
-        let part = output.get_mut(material).ok_or("倒角材质图元已变化")?;
+        let part = output.get_mut(material).ok_or("新面材质图元已变化")?;
         for triangle in cap_triangles {
             let start = u32::try_from(part.positions.len()).map_err(|_| "顶点索引超出 GLB 范围")?;
             let indices = [start, start.checked_add(1).ok_or("顶点索引超出 GLB 范围")?,
                 start.checked_add(2).ok_or("顶点索引超出 GLB 范围")?];
             for (corner, vertex) in triangle.into_iter().enumerate() {
-                let origins = boundary.get(&vertex).ok_or("倒角边界缺少原三角来源")?;
-                let source = boundary_source(&boundary, vertex, material)?;
+                let origins = boundary.get(&vertex).ok_or("新面边界缺少原三角来源")?;
+                let source = boundary_source(boundary, vertex, material)?;
                 let alternatives = origins.iter().filter(|other| *other != source).cloned().collect();
                 let (position, offset) = boundary_coordinates(source, work.points[vertex], primitives, morph_offsets)?;
                 if let Some(offsets) = output_offsets.as_mut() {
-                    let values = offsets.get_mut(material).ok_or("倒角形态图元已变化")?;
+                    let values = offsets.get_mut(material).ok_or("新面形态图元已变化")?;
                     if values.is_none() && offset != Vec3::ZERO {
                         *values = Some(vec![Vec3::ZERO; part.positions.len()]);
                     }
@@ -183,17 +237,14 @@ pub(in super::super) fn bevel_native(
             part.indices.extend_from_slice(&indices);
         }
     }
-    let candidate = output.iter().map(|part| (part.positions.clone(), part.indices.clone())).collect::<Vec<_>>();
-    let mesh = Arc::new(native_world_mesh_morphed(&candidate, output_offsets.as_deref(), world)?);
-    let selected = mesh.all(MeshElementKind::Face);
-    Ok(Some(NativeSubdivision { primitives: Arc::new(output), mesh, selected }))
+    Ok(())
 }
 
 fn boundary_source(boundary: &HashMap<usize, Vec<PrimitiveVertexSource>>, vertex: usize, material: usize)
     -> Result<&PrimitiveVertexSource, String> {
-    let origins = boundary.get(&vertex).ok_or("倒角边界缺少原三角来源")?;
+    let origins = boundary.get(&vertex).ok_or("新面边界缺少原三角来源")?;
     origins.iter().find(|source| source.primitive == material)
-        .or_else(|| origins.first()).ok_or_else(|| "倒角边界缺少原三角来源".into())
+        .or_else(|| origins.first()).ok_or_else(|| "新面边界缺少原三角来源".into())
 }
 
 /// 同一组来源权重分别插值基础位置与默认形态，不把静置画面写进 POSITION。
@@ -201,28 +252,28 @@ fn boundary_coordinates(source: &PrimitiveVertexSource, displayed: DVec3,
     primitives: &[(Vec<Vec3>, Vec<u32>)], morph_offsets: Option<&[Option<Vec<Vec3>>]>) -> Result<(Vec3, Vec3), String> {
     let Some(morph) = morph_offsets.and_then(|offsets| offsets.get(source.primitive)).and_then(Option::as_deref)
         else { return Ok((displayed.as_vec3(), Vec3::ZERO)); };
-    let points = &primitives.get(source.primitive).ok_or("倒角来源图元已变化")?.0;
+    let points = &primitives.get(source.primitive).ok_or("新面来源图元已变化")?.0;
     let (mut base, mut offset) = (DVec3::ZERO, DVec3::ZERO);
     for &(vertex, weight) in &source.weights {
-        base += points.get(vertex).ok_or("倒角来源顶点已变化")?.as_dvec3() * weight;
-        offset += morph.get(vertex).ok_or("倒角形态顶点已变化")?.as_dvec3() * weight;
+        base += points.get(vertex).ok_or("新面来源顶点已变化")?.as_dvec3() * weight;
+        offset += morph.get(vertex).ok_or("新面形态顶点已变化")?.as_dvec3() * weight;
     }
     let (base, offset) = (base.as_vec3(), offset.as_vec3());
-    if !base.is_finite() || !offset.is_finite() { return Err("倒角形态坐标无效".into()); }
+    if !base.is_finite() || !offset.is_finite() { return Err("新面形态坐标无效".into()); }
     Ok((base, offset))
 }
 
 /// 复用公共耳切前先按面尺度归一化，让微小模型与普通模型得到同样的三角划分。
 fn triangulate_native(face: &[usize], points: &[DVec3]) -> Result<Vec<[usize; 3]>, String> {
-    let origin = *points.get(*face.first().ok_or("倒角面为空")?).ok_or("倒角面顶点已变化")?;
+    let origin = *points.get(*face.first().ok_or("新面为空")?).ok_or("新面顶点已变化")?;
     let span = face.iter().map(|&index| (points[index] - origin).length()).fold(0.0_f64, f64::max);
-    if !span.is_finite() || span == 0.0 { return Err("倒角面退化".into()); }
+    if !span.is_finite() || span == 0.0 { return Err("新面退化".into()); }
     let local = face.iter().map(|&index| (points[index] - origin) / span).collect::<Vec<_>>();
     let indices = (0..face.len()).collect::<Vec<_>>();
     Ok(triangulate(&indices, &local)?.into_iter().map(|triangle| triangle.map(|index| face[index])).collect())
 }
 
-fn source_work(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh,
+pub(super) fn source_work(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh,
     morph_offsets: Option<&[Option<Vec<Vec3>>]>) -> Result<MeshWork, String> {
     let source_vertices = mesh.source_vertices().ok_or("当前不是原生网格")?;
     mesh.source_faces().ok_or("原生网格缺少面来源")?;

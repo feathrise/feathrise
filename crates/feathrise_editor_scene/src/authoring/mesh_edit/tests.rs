@@ -94,6 +94,106 @@ pub(super) fn enter(app: &mut App, node: Entity) {
 }
 
 #[test]
+fn symmetry_toolbar_pairs_extrusion_faces_only_for_the_current_edit_session() {
+    let (mut app, _, node) = app();
+    enter_empty(&mut app, node);
+    request(&mut app, MeshEditAction::ToggleSymmetry);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let cube = current(&app).asset_target.editable_geometry().unwrap();
+    let right = cube.faces().iter().position(|face| face.indices().iter()
+        .all(|&v| cube.vertices()[v as usize][0] > 0)).unwrap();
+    app.world_mut().resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Face, 1 << right);
+    press(&mut app, KeyCode::KeyE);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let state = app.world().resource::<MeshEditState>();
+    let movement = state.movement.as_ref().unwrap();
+    let paired = super::symmetry::extrusion_selection(movement, state.world_mesh.as_ref().unwrap()).unwrap();
+    assert_eq!(paired.len(), 2);
+    assert!(paired.contains(right));
+    request(&mut app, MeshEditAction::Cancel);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().symmetry_x);
+    request(&mut app, MeshEditAction::Toggle);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let state = app.world().resource::<MeshEditState>();
+    assert!(!state.active() && !state.symmetry_x);
+}
+
+#[test]
+fn invalid_shape_hotkey_or_closed_boundary_returns_to_the_same_selection() {
+    use std::time::{Duration, Instant};
+    let (mut app, _, node) = app();
+    enter_empty(&mut app, node);
+    let before = current(&app).clone();
+    app.world_mut().resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Vertex, 1);
+    press(&mut app, KeyCode::KeyM);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<SceneEditorState>().status.contains("至少两个顶点"));
+    assert!(!app.world().resource::<MeshEditState>().moving());
+    app.world_mut().resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Edge, 7);
+    press(&mut app, KeyCode::KeyF);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().moving());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.world().resource::<MeshEditState>().moving() {
+        fixture::step(&mut app, node, Vec2::ZERO);
+        assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+        std::thread::yield_now();
+    }
+    assert!(app.world().resource::<SceneEditorState>().status.contains("开口边界"));
+    assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 3);
+    assert_eq!(current(&app), &before);
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+}
+
+#[test]
+fn delete_and_fill_share_modal_preview_cancellation_and_history() {
+    use std::time::{Duration, Instant};
+    let (mut app, _, node) = app();
+    enter_empty(&mut app, node);
+    let before = current(&app).clone();
+    app.world_mut().resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Face, 1);
+    let preview = |app: &mut App, edit| {
+        request(app, MeshEditAction::Shape(edit));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            fixture::step(app, node, Vec2::ZERO);
+            if app.world().resource::<MeshEditState>().movement.as_ref().is_some_and(|m| m.valid) { break; }
+            assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+            std::thread::yield_now();
+        }
+    };
+    preview(&mut app, ShapeEdit::Delete);
+    request(&mut app, MeshEditAction::Cancel);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert_eq!(current(&app), &before);
+    assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 1);
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    preview(&mut app, ShapeEdit::Delete);
+    request(&mut app, MeshEditAction::Confirm);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let opened = current(&app).clone();
+    let open = opened.asset_target.editable_geometry().unwrap();
+    assert!(open.is_open());
+    assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 0);
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
+    let edges = open.edge_faces().iter().enumerate()
+        .filter(|(_, faces)| faces.contains(&usize::MAX)).fold(0u128, |mask, (i, _)| mask | 1 << i);
+    app.world_mut().resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Edge, edges);
+    preview(&mut app, ShapeEdit::Fill);
+    assert_eq!(current(&app), &opened);
+    request(&mut app, MeshEditAction::Confirm);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let closed = current(&app).asset_target.editable_geometry().unwrap();
+    assert!(!closed.is_open());
+    assert_eq!(closed.face_count(), 6);
+    let history = &app.world().resource::<EditorAuthoringSession>().undo;
+    assert_eq!(history.len(), 2);
+    assert!(matches!(&history[1], EditorCommand::PlacementChanged { before, after, .. }
+        if before == &opened && after == current(&app)));
+}
+
+#[test]
 fn blender_handoff_waits_for_the_active_builtin_mesh_gesture_and_leaves_other_glbs_editable() {
     use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, reserve_blender};
     let (mut app, _, node) = app();

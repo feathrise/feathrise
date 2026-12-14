@@ -12,7 +12,8 @@ pub(super) struct Extrusion {
 }
 
 impl Extrusion {
-    pub(super) fn validate(edit: &PrimitiveTopologyEdit<'_>, old: &[Vec3], weights: &[Vec<(usize, f64)>]) -> Result<Self, String> {
+    pub(super) fn validate(edit: &PrimitiveTopologyEdit<'_>, old: &[Vec3], weights: &[Vec<(usize, f64)>],
+        edits: &[PrimitiveTopologyEdit<'_>]) -> Result<Self, String> {
         let mut keys = BTreeSet::new();
         let mut has_extrusion = false;
         for (index, vertex) in edit.vertices.iter().enumerate() {
@@ -24,11 +25,25 @@ impl Extrusion {
             if let Some(side) = side { keys.insert(side.corners); }
         }
         if !has_extrusion { return Ok(Self::default()); }
-        if keys.is_empty() { return Err("挤出缺少独立侧壁".into()); }
+        // 连通区可以跨材质，内部图元只有顶帽。每个位移必须在本次事务中有真实侧壁，
+        // 不连通的区域可沿不同法线移动；单个侧壁仍须与本图元的顶帽同向同距。
+        let key = |offset: Vec3| offset.to_array().map(|v| if v == 0.0 { 0 } else { v.to_bits() });
+        let caps = edit.vertices.iter().filter_map(|vertex| match vertex {
+            VertexSource::Extruded { offset, side: None, .. } => Some(key(*offset)),
+            _ => None,
+        }).collect::<BTreeSet<_>>();
+        if caps.is_empty() { return Err("挤出缺少独立顶帽".into()); }
+        let mut pending = caps.clone();
+        for vertex in edits.iter().flat_map(|edit| edit.vertices) {
+            if let VertexSource::Extruded { offset, side: Some(_), .. } = vertex && *offset != Vec3::ZERO {
+                pending.remove(&key(*offset));
+                if pending.is_empty() { break; }
+            }
+        }
+        if !pending.is_empty() { return Err("挤出顶帽的偏移缺少对应侧壁".into()); }
 
         let mut sides = Vec::with_capacity(keys.len());
         let mut owners = HashMap::new();
-        let mut offset = None;
         for corners in keys {
             let corners = corners.map(|index| index as usize);
             if corners.iter().any(|index| *index >= edit.vertices.len())
@@ -49,22 +64,12 @@ impl Extrusion {
             if weights[corners[0]] != weights[corners[3]] || weights[corners[1]] != weights[corners[2]]
                 || offsets[0] != Vec3::ZERO || offsets[1] != Vec3::ZERO
                 || offsets[2] == Vec3::ZERO || offsets[2] != offsets[3]
-                || offset.is_some_and(|previous| previous != offsets[2]) {
+                || !caps.contains(&key(offsets[2])) {
                 return Err("挤出侧壁的原角或偏移不一致".into());
             }
-            offset = Some(offsets[2]);
             side_frame(corners.map(|index| edit.positions[index].as_dvec3()))?;
             sides.push(corners);
         }
-        let offset = offset.expect("已验证至少一个侧壁");
-        let mut cap = false;
-        for vertex in edit.vertices {
-            if let VertexSource::Extruded { offset: actual, side: None, .. } = vertex {
-                if *actual != offset { return Err("挤出顶帽的偏移不一致".into()); }
-                cap = true;
-            }
-        }
-        if !cap { return Err("挤出缺少独立顶帽".into()); }
         let mut triangles = vec![[false; 2]; sides.len()];
         for triangle in edit.indices.chunks_exact(3) {
             let side = triangle.iter().find_map(|index| owners.get(&(*index as usize)).copied());

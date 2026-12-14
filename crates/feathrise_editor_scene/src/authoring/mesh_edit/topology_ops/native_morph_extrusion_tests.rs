@@ -42,8 +42,8 @@ fn extrusion_uses_default_morph_normal_and_round_trips_skin_and_targets() {
     let unshaped_normal = extrusion_normal_native(&primitives, &mesh, world, 0, None).unwrap();
     assert!(normal.abs_diff_eq(reference_normal, 1e-6));
     assert!((normal - unshaped_normal).length() > 0.01, "夹具必须区分静置形态与基础面的法线");
-    let result = extrude_native(&primitives, &mesh, world, 0, 0.25, Some(&offsets)).unwrap().unwrap();
-    let reference = extrude_native(&displayed, &reference_mesh, world, 0, 0.25, None).unwrap().unwrap();
+    let result = extrude_native(&primitives, &mesh, world, &MeshSelection::single(0), 0.25, Some(&offsets)).unwrap().unwrap();
+    let reference = extrude_native(&displayed, &reference_mesh, world, &MeshSelection::single(0), 0.25, None).unwrap().unwrap();
     let output = &result.primitives[0];
     assert_eq!(output.indices, reference.primitives[0].indices);
     let mapping = result.mesh.source_vertices().unwrap();
@@ -90,12 +90,12 @@ fn extrusion_rejects_mismatched_morph_identity_and_keeps_the_source() {
     let before = primitives.clone();
     for offsets in [vec![], vec![Some(vec![Vec3::ZERO; 2])]] {
         assert!(extrusion_normal_native(&primitives, &mesh, Mat4::IDENTITY, 0, Some(&offsets)).is_err());
-        assert!(extrude_native(&primitives, &mesh, Mat4::IDENTITY, 0, 0.2, Some(&offsets)).is_err());
+        assert!(extrude_native(&primitives, &mesh, Mat4::IDENTITY, &MeshSelection::single(0), 0.2, Some(&offsets)).is_err());
         assert_eq!(primitives, before, "身份失效时不能更改基础顶点或索引");
     }
     let zero = vec![Some(vec![Vec3::ZERO; 3])];
-    let regular = extrude_native(&primitives, &mesh, Mat4::IDENTITY, 0, 0.2, None).unwrap().unwrap();
-    let zero_result = extrude_native(&primitives, &mesh, Mat4::IDENTITY, 0, 0.2, Some(&zero)).unwrap().unwrap();
+    let regular = extrude_native(&primitives, &mesh, Mat4::IDENTITY, &MeshSelection::single(0), 0.2, None).unwrap().unwrap();
+    let zero_result = extrude_native(&primitives, &mesh, Mat4::IDENTITY, &MeshSelection::single(0), 0.2, Some(&zero)).unwrap().unwrap();
     assert_eq!(zero_result.primitives[0].positions, regular.primitives[0].positions);
     assert_eq!(zero_result.primitives[0].indices, regular.primitives[0].indices);
 }

@@ -144,7 +144,7 @@ pub(super) fn sync_rows(
             .unwrap_or(SceneAssetKind::Unsupported);
         let hint = (thumbnail && !entry.directory).then(|| {
             if !ready && matches!(kind, SceneAssetKind::Scene | SceneAssetKind::Texture) && session.assets {
-                if window.surface_texture_target().is_some() && path.is_some_and(|path| thumbnails.failed(path)) {
+                if window.is_image_picker() && path.is_some_and(|path| thumbnails.failed(path)) {
                     return if english { "Preview unavailable" } else { "预览不可用" };
                 }
                 return if english { "Preparing preview…" } else { "正在生成预览…" };
@@ -268,7 +268,7 @@ pub(super) fn demand(
         }
         // 用户单选候选后，允许原预算内的大文件与已写入槽位的纹理走同一检查和烘焙队列。
         if let Some(path) = files.focused.and_then(|id| files.active(id))
-            .filter(|window| !window.minimized && !window.loading && window.surface_texture_target().is_some())
+            .filter(|window| !window.minimized && !window.loading && window.is_image_picker())
             .and_then(|window| browsers.picker_texture(window))
             && !explicit_textures.iter().any(|key| key == path)
         {

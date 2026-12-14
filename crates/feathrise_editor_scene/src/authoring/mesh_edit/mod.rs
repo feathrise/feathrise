@@ -4,9 +4,13 @@
 //! 所有建模手势独立预览，确认后才采用完整记录与一条撤销；旧八点来源仍兼容坐标编辑。
 
 mod geometry;
+#[cfg(feature = "validation")]
+pub(crate) mod character_validation;
 mod author_affine; // 作者配方的局部几何按完整可逆世界矩阵参与公共工作台。
 mod mesh_geometry; // 有界可变拓扑的选择、拾取和框选；与旧八点夹具保持兼容。
 mod morph; // 形态键沿用原生网格的选区和文件事务。
+mod surface; // 所选三角 UV 与材质使用完整文档事务，允许拆分图元和新增图片。
+mod uv_preview; // 选面的 UV 线框及单位方格只在后台重绘。
 mod native_source; // 原生 GLB 与场景复用工作网格，仅数据读取和事务提交按来源适配。
 pub(crate) mod transform_math; // 移动/旋转/缩放手柄共享有界几何、投影拾取和世界变换逆算。
 mod input;
@@ -14,6 +18,7 @@ mod preview;
 mod render;
 mod resources;
 mod selection;
+mod symmetry;
 mod jobs;
 mod types;
 mod topology_ops; // 受检局部拓扑操作，不改变完整实例姿态或原有历史合同。
@@ -29,7 +34,9 @@ pub(in crate::authoring) use native_source::main_scene_source;
 pub(in crate::authoring) use preview::EditWorld;
 pub(crate) use input::SharedExternalOwners; // 视口共享外部所有者，不将自身预览拖动计入。
 pub(crate) use topology_ops::SubdivisionCorner;
-pub(crate) use types::{MeshEditAction, MeshElementKind};
+pub(crate) use types::{MeshEditAction, MeshElementKind, ShapeEdit, MeshSurfaceAction};
+pub(crate) use surface::SWATCHES;
+pub(crate) use uv_preview::MeshUvPreview;
 
 use bevy::prelude::*;
 
@@ -46,6 +53,7 @@ pub(crate) fn install(app: &mut App) {
             .before(crate::viewport::placement_move::handle_placement_move)
             .before(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard));
     render::install(app);
+    app.add_systems(PostUpdate, uv_preview::sync);
 }
 
 #[cfg(test)]

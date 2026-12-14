@@ -362,6 +362,6 @@ fn mesh_single_face_and_advanced_actions_wrap_within_the_same_toolbar() {
             assert!(!layout.glyphs.is_empty() && layout.size.x <= node.size().x + 1.1);
             labels.push(world.get::<Text>(text).unwrap().as_str().to_owned());
         }
-        assert_eq!(labels, ["内插面", "切割", "细分"]);
+        assert_eq!(labels, ["内插面", "切割", "细分", "X 对称", "镜像复制 X", "删除所选"]);
     }
 }

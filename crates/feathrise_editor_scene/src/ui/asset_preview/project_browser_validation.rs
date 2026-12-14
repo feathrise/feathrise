@@ -511,7 +511,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             }
             run.steps.insert("asset_tools_help".into(), json!(copy));
             run.steps.insert("asset_tools_help_glyphs".into(), json!(glyphs));
-            if !capture_with_text(world, run, "asset-tools-help.png", Some(region))? { return Ok(None); }
+            if !capture_region(world, run, "asset-tools-help.png", Some(evidence::Region::Help(region)))? { return Ok(None); }
             key(world, window, KeyCode::Escape, Key::Escape, None);
             Stage::OpenContentSearch
         }
@@ -710,7 +710,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         Stage::SelectPickerFile => {
             let Some(id) = picker_directory(world, run)? else { return Ok(None); };
             run.picker = Some(id);
-            let row = picker_row(world, id);
+            let row = picker_row(world, id, MOTIONS);
             if !click_entity(world, run, window, row) { return Ok(None); }
             Stage::CapturePicker
         }
@@ -737,7 +737,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             {
                 return Ok(None);
             }
-            let expander = picker_row(world, id)
+            let expander = picker_row(world, id, MOTIONS)
                 .and_then(|row| visible(world, |expand: &ClipExpander| expand.row == row));
             if !click_entity(world, run, window, expander) { return Ok(None); }
             if run.stage == Stage::OpenPickerClips { Stage::PickClipToCancel } else { Stage::ClipMenuCapture }
@@ -1200,9 +1200,9 @@ fn picker_keeps_model(world: &World, run: &Run) -> Result<(), String> {
     Ok(())
 }
 
-fn picker_row(world: &mut World, id: u64) -> Option<Entity> {
+fn picker_row(world: &mut World, id: u64, filename: &str) -> Option<Entity> {
     visible(world, |row: &FileRow| row.window == id
-        && row.path.as_ref().is_some_and(|path| path.ends_with(MOTIONS)))
+        && row.path.as_ref().is_some_and(|path| path.ends_with(filename)))
 }
 
 fn picker_clip(world: &mut World, id: Option<u64>, index: usize) -> Option<Entity> {
@@ -1601,10 +1601,10 @@ fn narrow_menu(world: &mut World, window: Entity) -> Option<Value> {
 }
 
 fn capture(world: &mut World, run: &mut Run, filename: &str) -> Result<bool, String> {
-    capture_with_text(world, run, filename, None)
+    capture_region(world, run, filename, None)
 }
 
-fn capture_with_text(world: &mut World, run: &mut Run, filename: &str, region: Option<URect>) -> Result<bool, String> {
+fn capture_region(world: &mut World, run: &mut Run, filename: &str, region: Option<evidence::Region>) -> Result<bool, String> {
     if let Some(proof) = evidence::capture(world, &mut run.capture, &run.work.join(filename), region)? {
         run.screenshots.insert(filename.into(), proof);
         return Ok(true);

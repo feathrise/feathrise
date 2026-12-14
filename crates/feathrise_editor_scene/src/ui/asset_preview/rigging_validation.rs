@@ -1,5 +1,11 @@
 //! 人形绑骨真窗口验收。只在显式 validation 及本轮自有工程启用，走原按钮、后台和发布流程。
 
+mod character_motion;
+use crate::authoring::mesh_edit::character_validation;
+use feathrise_editor_project_browser_model::file_operations::{
+    FileOperation, FileOperationRequest, FileOperationService, NewFileKind,
+};
+
 use crate::{
     asset_catalog::{EditorAssetCatalog, request_asset_reveal},
     components::{SceneEditorActionButton, SceneEditorAssetRow, SceneEditorOrientationAxisEndpoint},
@@ -73,6 +79,12 @@ const RIGHT_WRIST: usize = 12;
 
 #[derive(Clone, Copy, Debug)]
 enum Phase {
+    CreateBlank,
+    WaitBlank(u64),
+    Model,
+    CharacterImage,
+    CheckHumanoid,
+    FinishCharacter,
     Open,
     Selected,
     NavigateScene,
@@ -187,7 +199,8 @@ struct Run {
     started: Instant,
     phase_started: Instant,
     phase: Phase,
-    source_hashes: [String; 3],
+    // 外部参考专项冻结三份输入。空工程专项的源模型由本轮作者操作创建。
+    source_hashes: Option<[String; 3]>,
     previous_output: Option<String>,
     click: Option<(Entity, bool)>,
     drag: Option<DragWitness>,
@@ -230,20 +243,24 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
     let isolated_preferences = std::env::var_os("FEATHRISE_PREFERENCES_FILE").map(PathBuf::from);
     let isolated_plugins = std::env::var_os("FEATHRISE_VALIDATION_GLOBAL_PLUGINS")
         .and_then(|path| PathBuf::from(path).canonicalize().ok());
+    let character = std::env::var("FEATHRISE_CHARACTER_VALIDATION").as_deref() == Ok("1");
+    let (prefs, plugins) = if character {
+        ("isolated-preferences.json", "isolated-global-plugins")
+    } else { ("preferences.json", "plugins") };
     if project != root.join("project")
         || assets != project.join("assets")
         || fs::read(root.join(".rigging-owner")).ok().as_deref() != Some(OWNER)
         || !isolated_preferences.is_some_and(|path| {
             path.file_name()
-                .is_some_and(|name| name == "preferences.json")
+                .is_some_and(|name| name == prefs)
                 && path
                     .parent()
                     .and_then(|parent| parent.canonicalize().ok())
                     .as_ref()
                     == Some(&root)
         })
-        || isolated_plugins.as_ref() != Some(&root.join("plugins"))
-        || fs::read(root.join("plugins/.feathrise-plugin-fixture-owner"))
+        || isolated_plugins.as_ref() != Some(&root.join(plugins))
+        || fs::read(root.join(plugins).join(".feathrise-plugin-fixture-owner"))
             .ok()
             .as_deref()
             != Some(b"feathrise-single-binary-validation-v1")
@@ -289,7 +306,7 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
         (None, backend)
     };
     app.insert_resource(Run {
-        source_hashes: hashes(&assets)?,
+        source_hashes: if character { None } else { Some(hashes(&assets)?) },
         root,
         assets,
         reopen,
@@ -297,7 +314,7 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
         previous_output,
         started: Instant::now(),
         phase_started: Instant::now(),
-        phase: Phase::Open,
+        phase: if character && !reopen { Phase::CreateBlank } else { Phase::Open },
         click: None,
         capture: None,
         capture_note: None,
@@ -356,7 +373,8 @@ fn drive(world: &mut World) {
     world.resource_scope(|world, mut run: Mut<Run>| {
         let short_phase = matches!(
             run.phase,
-            Phase::NavigateScene | Phase::GltfSkyView | Phase::HidePictureGrid | Phase::GltfTreeImage
+            Phase::CreateBlank | Phase::WaitBlank(_) | Phase::CharacterImage | Phase::CheckHumanoid
+                | Phase::NavigateScene | Phase::GltfSkyView | Phase::HidePictureGrid | Phase::GltfTreeImage
                 | Phase::RestorePictureGrid | Phase::ToggleGrid | Phase::RestoreGrid | Phase::VerifyGridCycle
                 | Phase::SelectWire | Phase::RestoreShading | Phase::OpenShadingMenu | Phase::CloseShadingMenu
                 | Phase::OpenGlbMore | Phase::ReturnToMapTree | Phase::MapTreeRestored
@@ -444,7 +462,42 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         }
     }
     let phase = run.phase;
+    let character = run.source_hashes.is_none();
     let next = match phase {
+        Phase::CreateBlank => {
+            if !world.get_resource::<SceneEditorState>().is_some_and(|state| state.open) { return Ok(None); }
+            // 编辑器打开与文件服务接管工程可跨帧，零票据尚不能提交文件任务。
+            let context = world.resource::<FileManagerState>().service_context();
+            if context == 0 { return Ok(None); }
+            let operation = FileOperation::CreateFile {
+                parent: run.assets.clone(), name: SOURCE.into(), kind: NewFileKind::Glb,
+            };
+            let id = world.resource::<FileOperationService>().enqueue(FileOperationRequest {
+                context,
+                allowed_roots: vec![run.assets.clone()], operation, references: None,
+            })?;
+            Phase::WaitBlank(id)
+        }
+        Phase::WaitBlank(id) => {
+            let Some(receipt) = world.resource::<FileOperationService>().snapshot()
+                .and_then(|s| s.completed.into_iter().find(|r| r.id == id)) else { return Ok(None); };
+            if let Some(error) = &receipt.error { return Err(error.clone()); }
+            let path = run.assets.join(SOURCE);
+            if receipt.cancelled || receipt.completed.len() != 1 || receipt.completed[0].destination.as_ref() != Some(&path) {
+                return Err("文件服务没有在空工程中创建目标 GLB".into());
+            }
+            run.verify = Some(IoTaskPool::get().spawn(async move {
+                character_validation::author(&path)?;
+                Ok(Value::Null)
+            }));
+            Phase::Model
+        }
+        Phase::Model => {
+            let Some(result) = check_ready(run.verify.as_mut().ok_or("缺少建模任务")?) else { return Ok(None); };
+            result?;
+            run.verify = None;
+            Phase::Open
+        }
         Phase::Open => {
             let Some(editor) = world.get_resource::<SceneEditorState>() else {
                 return Ok(None);
@@ -469,7 +522,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             if world.resource::<SceneEditorState>().selected_asset.as_deref() == Some(input) =>
         {
             world.write_message(OpenAssetPreview { path: input.into() });
-            if run.reopen { Phase::BrowseOtherFile } else { Phase::NavigateScene }
+            if run.reopen && !character { Phase::BrowseOtherFile } else { Phase::NavigateScene }
         }
         Phase::NavigateScene if click_matching(world, run, window, |tab: &SceneEditorSidebarTabButton| {
             tab.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree)
@@ -489,7 +542,16 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Ok(None);
             }
             if attached { return Ok(None); }
-            Phase::GltfTreeImage
+            if character { Phase::CharacterImage } else { Phase::GltfTreeImage }
+        }
+        Phase::CharacterImage => {
+            if !gltf_tree_validation(world).is_some_and(|(path, _)| path == input)
+                || active_model_tab(world, input).is_none() { return Ok(None); }
+            let region = motion_region(world);
+            if region.is_none() && run.capture.is_none() { return Ok(None); }
+            let name = if run.reopen { "character-reopen.png" } else { "character.png" };
+            if !capture(world, run, name, region)? { return Ok(None); }
+            if run.reopen { Phase::FinishCharacter } else { Phase::Launch }
         }
         Phase::GltfTreeImage => {
             let Some((path, rows)) = gltf_tree_validation(world) else { return Ok(None) };
@@ -659,7 +721,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Ok(None);
             }
             if click(world, run, window, RigAction::Launch) {
-                Phase::Inspect
+                if character { Phase::CheckHumanoid } else { Phase::Inspect }
             } else {
                 if !run.launch_snapshot && run.phase_started.elapsed() > Duration::from_secs(5) {
                     run.launch_snapshot = true;
@@ -669,6 +731,19 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 }
                 return Ok(None);
             }
+        }
+        Phase::CheckHumanoid => {
+            let status = world.resource::<RiggingState>().validation_status();
+            if !status.open || status.busy || status.source != Some(SOURCE) || status.landmarks != 17 {
+                return Ok(None);
+            }
+            if !status.native || status.reference.is_some() || status.animation.is_some() {
+                return Err("空工程没有采用独立的内置人形骨架".into());
+            }
+            let region = marker_model_region(world);
+            if region.is_none() && run.capture.is_none() { return Ok(None); }
+            if !capture(world, run, "character-bones.png", region)? { return Ok(None); }
+            Phase::Bind
         }
         Phase::Inspect | Phase::InspectBlender => {
             let status = world.resource::<RiggingState>().validation_status();
@@ -931,7 +1006,25 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Err("生成结果没有保留未绑骨的原模型标签".into());
             }
             run.tabs = Some(active_model_tab(world, OUTPUT).ok_or("生成结果没有在中央打开")?);
-            Phase::OpenMotionPicker
+            if character { Phase::FinishCharacter } else { Phase::OpenMotionPicker }
+        }
+        Phase::FinishCharacter => {
+            if let Some(task) = &mut run.verify {
+                return check_ready(task).transpose();
+            }
+            let assets = run.assets.clone();
+            let reopen = run.reopen;
+            let operations = *world.resource::<feathrise_editor_glb_model::weights::WeightOperations>();
+            let window = world.get::<Window>(window).ok_or("缺少编辑器窗口")?.title.clone();
+            run.verify = Some(IoTaskPool::get().spawn(async move {
+                let motion = if reopen { Value::Null } else {
+                    character_motion::author(&assets, OUTPUT, operations).await?
+                };
+                let model = character_validation::verify(&assets.join(OUTPUT), true)?;
+                Ok(json!({"passed":true,"binding_backend":"native","character":OUTPUT,"pid":std::process::id(),
+                    "window":window,"model_sha256":hash(&assets, OUTPUT)?,"model":model,"motion":motion}))
+            }));
+            return Ok(None);
         }
         Phase::PickIdle => {
             let button = run.click.map(|(entity, _)| entity)
@@ -1265,7 +1358,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 };
             }
             let assets = run.assets.clone();
-            let source_hashes = run.source_hashes.clone();
+            let source_hashes = run.source_hashes.clone().ok_or("外部动作验收缺少来源")?;
             let previous_output = run.previous_output.clone();
             let backend = run.backend;
             let mut motion = run.motion.take().ok_or("缺少实际动画证据")?;

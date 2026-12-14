@@ -240,7 +240,7 @@ impl DraftFixture {
                 expected_indices: indices.clone().into(),
                 positions: moved.clone().into(),
                 local_linear: Mat3::IDENTITY,
-                affected: vec![0].into(),
+                affected: vec![0].into(), mirrored: Default::default(),
             }]
             .into(),
         };

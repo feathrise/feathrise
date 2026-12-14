@@ -245,7 +245,7 @@ mod tests {
             after[0] = origin + linear * (before[0] - origin) + translation;
             let edit = PrimitivePositionEdit { primitive: 0, expected_positions: &before,
                 expected_indices: &indices, positions: &after };
-            let transform = PrimitivePositionTransform { primitive: 0, local_linear: linear, affected: &[0] };
+            let transform = PrimitivePositionTransform { primitive: 0, local_linear: linear, affected: &[0], mirrored: &[] };
             assert!(glb.replace_mesh_positions_transformed(0, 0, &[edit], &[transform]).unwrap());
             let saved = GlbStructure::from_bytes(&glb.encode().unwrap()).unwrap();
             let mesh = saved.node(0).unwrap().mesh.unwrap();

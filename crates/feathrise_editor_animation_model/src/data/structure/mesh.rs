@@ -8,7 +8,9 @@ mod position;
 mod preview;
 mod projection;
 mod skin_partition;
+mod surface; // UV、逐面材质与内嵌图片共用原生网格的写时复制和访问器编码。
 mod topology;
+pub use surface::MeshSurfaceEdit;
 pub use position::{PrimitivePositionEdit, PrimitivePositionTransform};
 pub use skin_partition::{GlbAuthorSkinParts, GlbAuthoringNode, GlbAuthoringView, GlbSkinPart, GlbSkinPartSource, GlbSkinPartition, GlbSkinParts, GlbWideWeights};
 pub use topology::{BevelCorner, ExtrusionSide, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};

@@ -13,7 +13,7 @@ use crate::{
     viewport::components::ViewportHost,
 };
 use bevy::prelude::*;
-use feathrise_editor_animation_model::data::{AnimationDocument, GlbStructure, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, verify_scene_document_mesh_node_edit_base, verify_scene_mesh_node_edit};
+use feathrise_editor_animation_model::data::{AnimationDocument, GlbStructure, PrimitivePositionEdit, PrimitiveTopologyEdit, verify_scene_document_mesh_node_edit_base, verify_scene_mesh_node_edit};
 use std::{path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 type Primitive = (Vec<Vec3>, Vec<u32>);
@@ -288,13 +288,15 @@ impl NativeSource {
         let primitives = self.primitives.iter().zip(positions).map(|((_, indices), positions)|
             (positions.clone(), indices.clone())).collect::<Vec<_>>();
         let revised = if let Some(offsets) = &self.morph_offsets
-            && transforms.iter().any(|transform| transform.local_linear != Mat3::IDENTITY && !transform.affected.is_empty()) {
+            && transforms.iter().enumerate().any(|(p, transform)| transform.edit(p).changes_frames()) {
             let mut next = offsets.as_ref().clone();
-            for (offsets, transform) in next.iter_mut().zip(transforms) {
+            for (p, (offsets, transform)) in next.iter_mut().zip(transforms).enumerate() {
                 if let Some(offsets) = offsets {
-                    for &index in &transform.affected {
-                        let offset = offsets.get_mut(index as usize).ok_or("形态顶点索引已变化")?;
-                        *offset = transform.local_linear * *offset;
+                    for (linear, vertices) in transform.edit(p).groups() {
+                        for &index in vertices {
+                            let offset = offsets.get_mut(index as usize).ok_or("形态顶点索引已变化")?;
+                            *offset = linear * *offset;
+                        }
                     }
                 }
             }
@@ -311,7 +313,8 @@ impl NativeSource {
         Ok(Some(self.primitives.iter().zip(positions).zip(transforms).enumerate().map(|(primitive, (((before, indices), after), transform))|
             SourcePrimitivePositionEdit { primitive, expected_positions: before.clone().into(),
                 expected_indices: indices.clone().into(), positions: after.clone().into(),
-                local_linear: transform.local_linear, affected: transform.affected.clone().into() }
+                local_linear: transform.local_linear, affected: transform.affected.clone().into(),
+                mirrored: transform.mirrored.clone().into() }
         ).collect::<Vec<_>>().into()))
     }
 
@@ -391,9 +394,7 @@ fn apply_positions_cancellable(structure: &mut GlbStructure, node: usize, mesh: 
         .map(|(primitive, ((expected_positions, expected_indices), positions))| PrimitivePositionEdit {
             primitive, expected_positions, expected_indices, positions,
         }).collect();
-    let transforms = transforms.iter().enumerate().map(|(primitive, transform)| PrimitivePositionTransform {
-        primitive, local_linear: transform.local_linear, affected: &transform.affected,
-    }).collect::<Vec<_>>();
+    let transforms = transforms.iter().enumerate().map(|(p, transform)| transform.edit(p)).collect::<Vec<_>>();
     structure.replace_mesh_positions_transformed_cancellable(node, mesh, &edits, &transforms, cancel)
 }
 
@@ -415,7 +416,7 @@ fn validate_positions(primitives: &[Primitive], positions: &[Vec<Vec3>], transfo
         return Err("位置候选的图元或方向数量不匹配".into());
     }
     for (((before, _), after), transform) in primitives.iter().zip(positions).zip(transforms) {
-        if before.len() != after.len() || transform.affected.iter().any(|&index| index as usize >= before.len()) {
+        if before.len() != after.len() || transform.affected.iter().chain(&transform.mirrored).any(|&index| index as usize >= before.len()) {
             return Err("位置候选的顶点或变换来源不匹配".into());
         }
     }
@@ -501,7 +502,7 @@ mod tests {
             source, edits: draft, hash, root: entity, node: 0, entity, world: Mat4::IDENTITY,
             ticket: 1, mesh, edit: SceneSurfaceEdit::Positions(vec![SourcePrimitivePositionEdit {
                 primitive: 0, expected_positions: positions.clone().into(), expected_indices: indices.clone().into(),
-                positions: moved.clone().into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(),
+                positions: moved.clone().into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(), mirrored: Default::default(),
             }].into()),
         };
         let cancelled = Arc::new(AtomicBool::new(true));
@@ -543,7 +544,7 @@ mod tests {
         ];
         let positions = primitives.iter().map(|(points, _)| points.clone()).collect::<Vec<_>>();
         let transforms = (0..2).map(|_| NativePositionTransform {
-            local_linear: Mat3::IDENTITY, affected: vec![0, 1],
+            local_linear: Mat3::IDENTITY, affected: vec![0, 1], mirrored: Vec::new(),
         }).collect::<Vec<_>>();
         assert!(validate_positions(&primitives, &positions, &transforms).is_ok());
         assert!(validate_positions(&primitives, &positions[..1], &transforms).is_err());

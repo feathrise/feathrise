@@ -200,6 +200,24 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
         TooltipAction::MeshSubdivide => (
             "细分", "切分选中的边并按面内选边方式连线。预览时可调整切割次数、四边面角点和多边面。", None, None,
         ),
+        TooltipAction::MeshSymmetry => (
+            "X 对称", "移动、旋转、缩放和挤出时，同步模型局部 X=0 两侧相互对应的点和面。", None, None,
+        ),
+        TooltipAction::MeshExtrude => (
+            "挤出", "只在选区边界生成侧壁，分离的面区沿各自法线移动。", None, Some("E"),
+        ),
+        TooltipAction::MeshShape(edit) => {
+            use crate::authoring::mesh_edit::ShapeEdit::*;
+            let (description, key) = match edit {
+                Mirror => ("将所选面复制到局部 X=0 另一侧，沿中线连接。", None),
+                Merge => ("将所选点焊接到它们的平均位置，移除收缩成线或点的面。", Some("M")),
+                MergeByDistance => ("按世界距离合并所选点。移入视口后向右移动可增大范围。", None),
+                Delete => ("删除所选面。选点或边时，同时移除使用它们的面。确认前可按 Esc 还原。", Some("Delete")),
+                Fill => ("选择开口边界上的完整一圈边或顶点，沿边界填面。", Some("F")),
+                Bridge => ("选择两个完整的开口边环，用新面连接两圈。", None),
+            };
+            (edit.label(), description, None, key)
+        }
         TooltipAction::ViewShading(mode) => (mode.label(), match mode {
             crate::viewport::shading::types::ShadingMode::Wireframe => "显示网格真实边；内置网格隐藏面内三角对角线。下拉可切换穿透线框。",
             crate::viewport::shading::types::ShadingMode::Solid => "使用真实表面法线显示灰色实体；下拉可增强凹凸轮廓或显示法线颜色。",

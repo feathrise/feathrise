@@ -100,6 +100,10 @@ impl FileWindow {
         match self.texture_target()? { TextureTarget::Surface(target) => Some(*target), _ => None }
     }
 
+    pub(crate) fn is_image_picker(&self) -> bool {
+        self.texture_target().is_some_and(|target| target.kind() == TextureKind::Surface)
+    }
+
     pub(crate) fn relink_missing(&self) -> Option<&str> {
         match self.picker.as_ref()? { FilePicker::Relink { missing, .. } => Some(missing), _ => None }
     }
@@ -292,14 +296,14 @@ pub(super) struct AnimationPicker {
 pub(crate) enum SkyboxTarget { Scene(feathrise_scene_content::SceneId), Profile(String) }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TextureTarget { Surface(SurfaceTextureTarget), Skybox(SkyboxTarget) }
+pub(crate) enum TextureTarget { Surface(SurfaceTextureTarget), Mesh(u64), Skybox(SkyboxTarget) }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TextureKind { Surface, Skybox }
 
 impl TextureTarget {
     pub(super) fn kind(&self) -> TextureKind {
-        match self { Self::Surface(_) => TextureKind::Surface, Self::Skybox(_) => TextureKind::Skybox }
+        match self { Self::Surface(_) | Self::Mesh(_) => TextureKind::Surface, Self::Skybox(_) => TextureKind::Skybox }
     }
 }
 

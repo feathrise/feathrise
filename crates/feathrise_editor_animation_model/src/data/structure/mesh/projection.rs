@@ -312,7 +312,7 @@ mod tests {
         let after = document.edit_structure_if_changed(|structure| structure.replace_mesh_positions_transformed(node, mesh,
             &[PrimitivePositionEdit { primitive: 0, expected_positions: &positions,
                 expected_indices: &indices, positions: &moved }],
-            &[PrimitivePositionTransform { primitive: 0, local_linear: Mat3::IDENTITY, affected: &affected }])).unwrap().unwrap();
+            &[PrimitivePositionTransform { primitive: 0, local_linear: Mat3::IDENTITY, affected: &affected, mirrored: &[] }])).unwrap().unwrap();
         GlbStructure::verify_mesh_geometry_transition(&before, &after.encode().unwrap(), node).unwrap();
         assert_eq!(after.clips[0].name, "尚未保存的动作");
     }

@@ -2,6 +2,9 @@
 #[path = "native_author_tools_validation.rs"]
 mod author_tools;
 #[cfg(windows)]
+#[path = "native_character_validation.rs"]
+mod character;
+#[cfg(windows)]
 #[path = "native_animation_workspaces.rs"]
 pub(crate) mod animation_workspaces;
 #[path = "native_boundary_validation.rs"]
@@ -130,6 +133,9 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         .canonicalize()
         .map_err(|e| e.to_string())?;
     let control = BuildControl::default();
+    if std::env::var("FEATHRISE_CHARACTER_VALIDATION").as_deref() == Ok("1") {
+        return character::run(&work, &repository, &target, &report);
+    }
     let before = protected_files(&repository)?;
     let started = Instant::now();
     let scene_tree_mode = scene_tree_validation_mode();

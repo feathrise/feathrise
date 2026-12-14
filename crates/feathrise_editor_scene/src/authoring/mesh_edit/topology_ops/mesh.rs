@@ -94,18 +94,30 @@ impl MeshWork {
 
     pub(super) fn finish_in(self, before: &ScenePlacementRecord, world: Option<Mat4>) -> Result<ScenePlacementRecord, String> {
         let space = AuthorAffine::new(before, world)?;
-        self.finish_record(before, |point| space.local_point(point))
+        self.finish_record(before, |point| space.local_point(point), None)
     }
 
     /// 线性细分直接写本地半毫米坐标，避免合法实例变换改变同一条边的切点舍入。
     pub(super) fn finish_local(self, before: &ScenePlacementRecord) -> Result<ScenePlacementRecord, String> {
-        self.finish_record(before, |point| point)
+        self.finish_record(before, |point| point, None)
+    }
+
+    /// 仅在显式开口、补面或接合操作中允许转换开闭属性。仍用作者几何的完整流形校验。
+    pub(super) fn finish_surface(self, before: &ScenePlacementRecord) -> Result<ScenePlacementRecord, String> {
+        let mut boundary = std::collections::HashSet::new();
+        for face in &self.faces {
+            for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
+                if !boundary.remove(&edge(a, b)) { boundary.insert(edge(a, b)); }
+            }
+        }
+        self.finish_record(before, |point| point, Some(!boundary.is_empty()))
     }
 
     fn finish_record(
         self,
         before: &ScenePlacementRecord,
         local_half_mm: impl Fn(DVec3) -> DVec3,
+        open_surface: Option<bool>,
     ) -> Result<ScenePlacementRecord, String> {
         if self.faces.len() > MAX_EDITABLE_MESH_FACES {
             return Err("操作结果超过作者网格内存预算，请缩小选择范围".into());
@@ -138,8 +150,13 @@ impl MeshWork {
             )?);
         }
         // 量化结果交给保存与运行时共用的完整校验，采用成功时直接转移所有权。
-        let geometry = before.asset_target.editable_geometry().ok_or("当前来源没有可编辑网格")?
-            .with_parts(vertices, faces)?;
+        use feathrise_scene_content::EditableMeshGeometry;
+        let geometry = match open_surface {
+            Some(true) => EditableMeshGeometry::from_open_surface(vertices, faces)?,
+            Some(false) => EditableMeshGeometry::from_owned_parts(vertices, faces)?,
+            None => before.asset_target.editable_geometry().ok_or("当前来源没有可编辑网格")?
+                .with_parts(vertices, faces)?,
+        };
         let (color_srgb, roughness_milli, collision) = match before.asset_target {
             ScenePlacementAssetTarget::Cuboid {
                 color_srgb,

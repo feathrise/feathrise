@@ -1,0 +1,126 @@
+//! 以完整场景配方和原生三角面验证焊接、边界操作与镜像。输入快照不随候选变化。
+
+use super::*;
+use crate::authoring::mesh_edit::{geometry::native_world_mesh, topology_ops::{extrude_native, extrude_record}};
+use bevy::math::Vec3;
+use feathrise_scene_content::{ScenePlacementAssetTarget, EditableMeshGeometry};
+
+fn cube() -> ScenePlacementRecord {
+    serde_json::from_value(serde_json::json!({
+        "id":"shape", "asset_path":"", "asset_target":ScenePlacementAssetTarget::DEFAULT_CUBOID,
+        "translation":[0,0,0], "scale":[1,1,1], "yaw_degrees":0
+    })).unwrap()
+}
+
+fn geometry(record: &ScenePlacementRecord) -> EditableMeshGeometry {
+    record.asset_target.editable_geometry().unwrap()
+}
+
+#[test]
+fn delete_opens_the_shell_and_fill_restores_a_checked_closed_mesh() {
+    for kind in [MeshElementKind::Face, MeshElementKind::Edge, MeshElementKind::Vertex] {
+        let original = cube();
+        let open = shape_record(&original, ShapeEdit::Delete, kind, &MeshSelection::single(0), 0.0, None).unwrap();
+        let geo = geometry(&open);
+        assert!(geo.is_open());
+        assert!(!geometry(&original).is_open());
+        let boundary = geo.edges().iter().enumerate().filter_map(|(i, _)|
+            geo.edge_faces()[i].contains(&usize::MAX).then_some(i)).collect();
+        if kind == MeshElementKind::Face {
+            let closed = shape_record(&open, ShapeEdit::Fill, MeshElementKind::Edge, &boundary, 0.0, None).unwrap();
+            assert!(!geometry(&closed).is_open());
+            assert_eq!(geometry(&closed).face_count(), 6);
+            assert_eq!(geometry(&closed).vertex_count(), 8);
+            let text = serde_json::to_string(&closed).unwrap();
+            let reopened: ScenePlacementRecord = serde_json::from_str(&text).unwrap();
+            assert_eq!(geometry(&closed), geometry(&reopened));
+        }
+    }
+    assert!(shape_record(&cube(), ShapeEdit::Delete, MeshElementKind::Face, &MeshSelection::all(6), 0.0, None).is_err());
+}
+
+#[test]
+fn scene_extrusion_keeps_adjacent_caps_and_does_not_build_an_internal_wall() {
+    let record = cube();
+    let geo = geometry(&record);
+    let selected = geo.edge_faces()[0].into_iter().collect();
+    let after = extrude_record(&record, &selected, 0.2, None).unwrap();
+    assert_eq!(geometry(&after).face_count(), 12);
+    assert_eq!(geometry(&after).vertex_count(), 14);
+    assert!(!geometry(&after).is_open());
+    let next = extrude_record(&after, &selected, 0.1, None).unwrap();
+    assert_eq!(geometry(&next).face_count(), 18);
+    assert!(extrude_record(&record, &MeshSelection::all(6), 1.0, None).is_err());
+}
+
+#[test]
+fn native_region_skips_shared_diagonal_and_selects_both_caps_after_another_extrusion() {
+    let mut parts = vec![(vec![Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y], vec![0,1,2,0,2,3])];
+    let mut selected = MeshSelection::all(2);
+    for count in [10, 18] {
+        let mesh = native_world_mesh(&parts, Mat4::IDENTITY).unwrap();
+        let result = extrude_native(&parts, &mesh, Mat4::IDENTITY, &selected, 0.25, None).unwrap().unwrap();
+        assert_eq!(result.mesh.faces().len(), count);
+        let part = &result.primitives[0];
+        assert_eq!(part.indices.iter().collect::<HashSet<_>>().len(), part.positions.len(), "旧顶帽不得留下孤点");
+        assert_eq!(result.selected, MeshSelection::all(2));
+        selected = result.selected;
+        parts = result.primitives.iter().map(|p| (p.positions.clone(), p.indices.clone())).collect();
+    }
+}
+
+#[test]
+fn native_delete_and_weld_compact_unused_vertices_and_reject_empty_primitives() {
+    let parts = vec![(vec![Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y], vec![0,1,2,0,2,3])];
+    let mesh = native_world_mesh(&parts, Mat4::IDENTITY).unwrap();
+    for (action, kind, selection) in [
+        (ShapeEdit::Delete, MeshElementKind::Face, MeshSelection::single(0)),
+        (ShapeEdit::Delete, MeshElementKind::Vertex, MeshSelection::single(1)),
+        (ShapeEdit::Merge, MeshElementKind::Vertex, MeshSelection::all(2)),
+        (ShapeEdit::MergeByDistance, MeshElementKind::Vertex, MeshSelection::all(2)),
+    ] {
+        let result = shape_native(&parts, &mesh, Mat4::IDENTITY, action, kind, &selection, 1.0, None).unwrap();
+        assert_eq!(result.primitives[0].positions.len(), 3);
+        assert_eq!(result.mesh.faces().len(), 1);
+    }
+    assert!(shape_native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Delete,
+        MeshElementKind::Face, &MeshSelection::all(2), 0.0, None).is_err());
+    assert_eq!(mesh.faces().len(), 2);
+}
+
+#[test]
+fn native_mirror_reverses_winding_and_shares_the_center_edge() {
+    let parts = vec![(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0,1,2])];
+    let mesh = native_world_mesh(&parts, Mat4::IDENTITY).unwrap();
+    let result = shape_native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Mirror,
+        MeshElementKind::Face, &MeshSelection::single(0), 0.0, None).unwrap();
+    assert_eq!(result.mesh.vertices.len(), 4);
+    assert_eq!(result.mesh.edges().len(), 5);
+    let part = &result.primitives[0];
+    for tri in part.indices.chunks_exact(3) {
+        let [a,b,c] = [tri[0],tri[1],tri[2]].map(|v| part.positions[v as usize]);
+        assert!((b - a).cross(c - a).z > 0.0);
+    }
+}
+
+#[test]
+fn bridge_two_open_triangles_joins_only_their_boundaries() {
+    let mut points = vec![Vec3::ZERO, Vec3::X, Vec3::Y];
+    points.extend([Vec3::Z, Vec3::Z + Vec3::X, Vec3::Z + Vec3::Y]);
+    let parts = vec![(points, vec![0,2,1,3,4,5])];
+    let mesh = native_world_mesh(&parts, Mat4::IDENTITY).unwrap();
+    let result = shape_native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge,
+        MeshElementKind::Edge, &MeshSelection::all(6), 0.0, None).unwrap();
+    assert_eq!(result.mesh.faces().len(), 8);
+    assert_eq!(result.mesh.vertices.len(), 6);
+    assert_eq!(result.mesh.edges().len(), 12);
+    assert!(shape_native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge,
+        MeshElementKind::Edge, &MeshSelection::all(5), 0.0, None).is_err());
+}
+
+#[test]
+fn distance_welding_uses_world_scale_and_transitive_neighbors() {
+    let points = [DVec3::ZERO, DVec3::X, DVec3::X * 2.0, DVec3::X * 6.0];
+    assert!(weld::nearby(&[0, 1], &points, 1.0, |p| p * 2.0).is_err());
+    assert_eq!(weld::nearby(&[0, 1, 2, 3], &points, 2.0, |p| p * 2.0).unwrap(), vec![vec![0, 1, 2]]);
+}

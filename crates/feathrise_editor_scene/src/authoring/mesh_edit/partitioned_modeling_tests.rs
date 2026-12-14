@@ -347,7 +347,7 @@ fn partitioned_scene_point_transaction_reprojects_or_preserves_disk_and_draft() 
     let (positions, transforms) = point_candidate(&primitives);
     let edits = primitives.iter().zip(&positions).zip(&transforms).enumerate().map(|(primitive, (((old, indices), next), transform))|
         SourcePrimitivePositionEdit { primitive, expected_positions: old.clone().into(), expected_indices: indices.clone().into(),
-            positions: next.clone().into(), local_linear: transform.local_linear, affected: transform.affected.clone().into() })
+            positions: next.clone().into(), local_linear: transform.local_linear, affected: transform.affected.clone().into(), mirrored: transform.mirrored.clone().into() })
         .collect::<Vec<_>>().into();
     let next = match source_glbs::edit(&root, &draft, target, SourceGlbOperation::MeshPositions {
         expected_hash: hash, expected_mesh: mesh, edits }) {
@@ -445,7 +445,7 @@ fn scene_operation(mesh: usize, primitives: &[Primitive], hash: &str, edit: &Sha
         SharedEdit::Positions(positions, transforms) => {
             let edits = primitives.iter().zip(positions).zip(transforms).enumerate().map(|(primitive, (((old, indices), next), transform))|
                 SourcePrimitivePositionEdit { primitive, expected_positions: old.clone().into(), expected_indices: indices.clone().into(),
-                    positions: next.clone().into(), local_linear: transform.local_linear, affected: transform.affected.clone().into() })
+                    positions: next.clone().into(), local_linear: transform.local_linear, affected: transform.affected.clone().into(), mirrored: transform.mirrored.clone().into() })
                 .collect::<Vec<_>>().into();
             SourceGlbOperation::MeshPositions { expected_hash: hash.into(), expected_mesh: mesh, edits }
         }

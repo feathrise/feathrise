@@ -39,7 +39,6 @@ impl AuthorAffine {
         self.world.transform_point3(local_half_mm * 0.0005)
     }
 
-    #[cfg(test)]
     pub fn vector(self, local_half_mm: DVec3) -> DVec3 {
         self.world.transform_vector3(local_half_mm * 0.0005)
     }

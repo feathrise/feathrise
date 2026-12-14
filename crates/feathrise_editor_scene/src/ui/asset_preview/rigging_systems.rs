@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use bevy::{prelude::*, tasks::futures::check_ready};
 use feathrise_editor_core::EditorSettings;
-use feathrise_editor_glb_model::rigging::{BlenderLocator, RigBackend, RiggingOperations};
+use feathrise_editor_glb_model::rigging::{BlenderLocator, RigBackend, RigReference, RiggingOperations};
 use feathrise_editor_ui::{EditorButtonClick, EditorChecked, localization::EditorLocale};
 
 use super::{
@@ -248,6 +248,7 @@ pub(super) fn actions(
     if session.is_none() || state.work.is_some() {
         return;
     }
+    let backend = state.backend;
     let session = state.session.as_mut().expect("已核对当前绑骨会话");
     match action {
         RigAction::Retry => inspect(&mut state, source, *operations, blender_locator(&settings)),
@@ -267,14 +268,13 @@ pub(super) fn actions(
         RigAction::ToggleMirror if session.draft.is_some() => {
             state.independent_markers = !state.independent_markers;
         }
-        RigAction::Bind => {
-            let Some(file) = session.file().filter(|file| file.can_reference) else {
-                return;
-            };
+        RigAction::UseHumanoid if backend == RigBackend::Native => session.use_humanoid(),
+        RigAction::Bind if session.reference_ready(backend) => {
             let Some(draft) = &session.draft else {
                 return;
             };
-            let reference = file.path.clone();
+            let reference = session.reference_path.clone()
+                .map_or(RigReference::Humanoid, RigReference::File);
             let input = draft.input.clone();
             let landmarks = draft.points.clone();
             let locate_blender = blender_locator(&settings);
@@ -380,7 +380,8 @@ fn inspect(state: &mut RiggingState, source: Candidate<'_>, operations: RiggingO
             (operations.inspect)(key.root, key.path, backend, locate_blender, cancel)
                 .await
                 .map(|inspection| {
-                    let has_reference = inspection.animations.iter().any(|asset| asset.can_reference);
+                    let has_reference = backend == RigBackend::Native
+                        || inspection.animations.iter().any(|asset| asset.can_reference);
                     (inspection, has_reference)
                 }),
         )
@@ -594,19 +595,16 @@ pub(super) fn present(
         } else {
             !motion_page && session.is_some_and(|session| match action {
                 Some(RigAction::SwitchBackend) => !busy,
+                Some(RigAction::UseHumanoid) => !busy && state.backend == RigBackend::Native
+                    && session.reference_mode() && session.reference_path.is_some(),
                 Some(RigAction::Retry) => {
-                    !busy
-                        && matches!(
-                            session.notice,
-                            Notice::Failed
-                                | Notice::NoReference
-                                | Notice::Cancelled
-                        )
+                    !busy && (matches!(session.notice, Notice::Failed | Notice::NoReference | Notice::Cancelled)
+                        || session.reference_path.is_some() && session.file().is_none())
                 }
                 Some(RigAction::ResetMarks) => !busy && session.draft.is_some(),
                 Some(RigAction::ToggleMirror) => !busy && session.draft.is_some(),
                 Some(RigAction::Bind) => {
-                    !busy && session.draft.is_some() && session.file().is_some()
+                    !busy && session.draft.is_some() && session.reference_ready(state.backend)
                 }
                 _ => false,
             })
@@ -675,6 +673,7 @@ pub(super) fn present(
                 // 检测未完成时不能把提前选好的文件误报为骨架不兼容。
                 (None, Some(path)) if matches!(session.notice, Notice::Inspecting) => path.clone(),
                 (None, Some(path)) => locale.format("rig.file.reference.incompatible", &[("file", path.clone())]),
+                (None, None) if state.backend == RigBackend::Native => locale.text("rig.file.humanoid").to_owned(),
                 (None, None) => locale.text("rig.file.reference.pick").to_owned(),
             },
             _ => String::new(),

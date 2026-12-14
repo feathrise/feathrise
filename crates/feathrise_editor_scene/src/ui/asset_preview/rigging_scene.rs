@@ -207,7 +207,8 @@ fn panel() -> impl Scene {
             RigOnly @section() Children [
                 @heading("rig.group.files")--
                 @file_row("rig.file.model", RigText::Model, model_icon())--
-                @file_row("rig.file.reference", RigText::Reference, icon(Icon::Bone, colors::TEXT_PRIMARY))
+                @file_row("rig.file.reference", RigText::Reference, icon(Icon::Bone, colors::TEXT_PRIMARY))--
+                @fixed_button(RigAction::UseHumanoid, "rig.file.use_humanoid")
             ]--
             @label(RigText::Notice, colors::TEXT_VALUE, false)--
             @label(RigText::Warning, colors::TEXT_ACCENT, false)--

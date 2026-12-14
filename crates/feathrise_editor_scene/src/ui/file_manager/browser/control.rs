@@ -80,7 +80,8 @@ pub(super) fn control(
     mut cine: Option<ResMut<Messages<crate::ui::asset_preview::documents::cinematic::PickCinematicClip>>>,
     mut controller: Option<ResMut<Messages<crate::ui::asset_preview::documents::animation_controller::PickControllerClip>>>,
     mut glbs: MessageWriter<PickedSceneGlb>,
-    mut textures: (Option<ResMut<Messages<PickedSurfaceTexture>>>, MessageWriter<super::super::PickedSkybox>),
+    mut textures: (Option<ResMut<Messages<PickedSurfaceTexture>>>, MessageWriter<super::super::PickedSkybox>,
+        Option<ResMut<Messages<super::super::PickedMeshTexture>>>),
     mut project_paths: MessageWriter<PickedProjectPath>,
     mut file_commands: MessageWriter<super::super::FileManagerCommand>,
     search_state: Option<Res<AssetSearchState>>,
@@ -264,6 +265,10 @@ pub(super) fn control(
                 TextureTarget::Surface(target) => {
                     let Some(results) = textures.0.as_deref_mut() else { return; };
                     results.write(PickedSurfaceTexture { target: *target, path: path.to_owned() });
+                }
+                TextureTarget::Mesh(ticket) => {
+                    let Some(results) = textures.2.as_deref_mut() else { return; };
+                    results.write(super::super::PickedMeshTexture { ticket: *ticket, path: path.to_owned() });
                 }
             }
             files.close(id);

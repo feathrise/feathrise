@@ -61,15 +61,17 @@ impl GlbStructure {
                 if index % 4096 == 0 { active(cancel)?; }
                 affected.insert(vertex);
             }
-            inputs.insert(edit.primitive, (edit, *transform, affected));
+            let mirrored = transform.mirrored.iter().copied().collect::<HashSet<_>>();
+            inputs.insert(edit.primitive, (edit, *transform, affected, mirrored));
         }
         for (ordinal, part) in author.parts.iter().enumerate() {
             active(cancel)?;
-            let Some((edit, transform, affected)) = inputs.get(&part.primitive) else { continue; };
+            let Some((edit, transform, affected, mirrored)) = inputs.get(&part.primitive) else { continue; };
             let (before, indices) = self.primitive_geometry_for_mesh_inner(part.mesh, 0, Some(cancel))?;
             let mut positions = Vec::new();
             positions.try_reserve_exact(before.len()).map_err(|_| "无法分配分片位置")?;
             let mut local_affected = Vec::new();
+            let mut local_mirrored = Vec::new();
             local_affected.try_reserve(before.len().min(affected.len())).map_err(|_| "无法分配分片手势索引")?;
             for (local, original) in before.iter().enumerate() {
                 if local % 4096 == 0 { active(cancel)?; }
@@ -82,12 +84,14 @@ impl GlbStructure {
                 positions.push(*edit.positions.get(vertex_index).ok_or("作者顶点位置已变化")?);
                 if affected.contains(&vertex) {
                     local_affected.push(u32::try_from(local).map_err(|_| "分片顶点索引溢出")?);
+                } else if mirrored.contains(&vertex) {
+                    local_mirrored.push(u32::try_from(local).map_err(|_| "分片顶点索引溢出")?);
                 }
             }
             let local_edit = PrimitivePositionEdit { primitive: 0, expected_positions: &before,
                 expected_indices: &indices, positions: &positions };
             let local_transform = PrimitivePositionTransform { primitive: 0,
-                local_linear: transform.local_linear, affected: &local_affected };
+                local_linear: transform.local_linear, affected: &local_affected, mirrored: &local_mirrored };
             let Some(mesh) = self.stage_mesh_positions(part.mesh, &[local_edit], Some(&[local_transform]),
                 &mut output, Some(cancel))? else { continue; };
             let shared = references.get(&part.mesh).copied().unwrap_or_default() > 1
@@ -145,7 +149,7 @@ mod tests {
         next[0] += Vec3::Z * 0.25;
         let edit = PrimitivePositionEdit { primitive: 0, expected_positions: &old,
             expected_indices: &indices, positions: &next };
-        let transform = PrimitivePositionTransform { primitive: 0, local_linear: Mat3::IDENTITY, affected: &[0] };
+        let transform = PrimitivePositionTransform { primitive: 0, local_linear: Mat3::IDENTITY, affected: &[0], mirrored: &[] };
         structure.replace_partitioned_mesh_positions(0, mesh, &[edit], &[transform], cancel)
     }
 
@@ -271,7 +275,7 @@ mod tests {
         let edit = PrimitivePositionEdit { primitive: 0, expected_positions: &before,
             expected_indices: &indices, positions: &before };
         let transform = PrimitivePositionTransform { primitive: 0,
-            local_linear: Mat3::from_rotation_z(std::f32::consts::FRAC_PI_2), affected: &[0] };
+            local_linear: Mat3::from_rotation_z(std::f32::consts::FRAC_PI_2), affected: &[0], mirrored: &[] };
         assert!(structure.replace_partitioned_mesh_positions(0, author_mesh, &[edit], &[transform], &cancel).unwrap());
         let reopened = GlbStructure::from_bytes(&structure.encode().unwrap()).unwrap();
         let view = reopened.authoring_view(&cancel).unwrap();

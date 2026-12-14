@@ -45,6 +45,8 @@ struct NativeTopology {
 #[derive(Clone, Copy)]
 pub(super) struct NativeFaceSource {
     pub primitive: usize,
+    /// 原图元内三角序号。退化三角不进入视口选区，不能用工作面序号反推源索引。
+    pub triangle: usize,
     pub corners: [usize; 3],
 }
 
@@ -109,7 +111,7 @@ pub(super) fn native_world_mesh_morphed(primitives: &[(Vec<Vec3>, Vec<u32>)],
         |base, displayed| (point_key(base), point_key(displayed)))
 }
 
-fn point_key(point: Vec3) -> [u32; 3] {
+pub(super) fn point_key(point: Vec3) -> [u32; 3] {
     point.to_array().map(|value| if value == 0.0 { 0 } else { value.to_bits() })
 }
 
@@ -143,7 +145,7 @@ fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
                 displayed.push(point);
             }
         }
-        for triangle in indices.chunks_exact(3) {
+        for (triangle_index, triangle) in indices.chunks_exact(3).enumerate() {
             if triangle.iter().any(|&index| index as usize >= positions.len()) {
                 return Err("原生网格三角索引超出图元顶点范围".into());
             }
@@ -153,7 +155,7 @@ fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
             let [a, b, c] = triangle.map(|index| displayed_points.as_ref()
                 .map_or(source_points[index], |points| points[index]).as_dvec3());
             if (b - a).cross(c - a) == DVec3::ZERO { continue; }
-            source_triangles.push((triangle, NativeFaceSource { primitive,
+            source_triangles.push((triangle, NativeFaceSource { primitive, triangle: triangle_index,
                 corners: [triangle[0] - base, triangle[1] - base, triangle[2] - base] }));
         }
     }

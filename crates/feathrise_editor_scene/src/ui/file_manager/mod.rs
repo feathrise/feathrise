@@ -24,6 +24,7 @@ pub(crate) use file_identity::{BLENDER_FILE_BLOCKER, ExternalFileAuthors, FileWr
 pub(crate) use file_identity::apply_receipt_for_tests;
 pub(crate) use messages::{CancelFileTask, ExtraRequest, FileManagerCommand, FileManagerContextRequest, FileManagerExternalDrag, OpenAnimationPicker, OpenFileWindow, OpenManagedFile, PickedSceneGlb, PickedSkybox};
 pub use messages::PickedProjectPath;
+pub(crate) use messages::PickedMeshTexture;
 pub use resources::ProjectPathPicker;
 pub(crate) use resources::{FileManagerState, FixedFileSelection};
 pub(crate) use types::{ExtraAction, FileAction, ProjectMotionTarget, SkyboxTarget, TextureTarget};
@@ -48,7 +49,7 @@ pub(crate) fn install_windows(app: &mut App) {
     browser::install_windows(app);
     app.init_resource::<FileManagerState>().init_resource::<FixedFileSelection>()
         .add_message::<OpenFileWindow>().add_message::<OpenManagedFile>().add_message::<OpenAnimationPicker>().add_message::<PickedSceneGlb>()
-        .add_message::<PickedProjectPath>().add_message::<PickedSkybox>()
+        .add_message::<PickedProjectPath>().add_message::<PickedSkybox>().add_message::<PickedMeshTexture>()
         .add_message::<FileManagerCommand>().add_message::<FileManagerExternalDrag>().add_message::<CancelFileTask>()
         .add_message::<FileManagerContextRequest>()
         .add_message::<ExtraRequest>()

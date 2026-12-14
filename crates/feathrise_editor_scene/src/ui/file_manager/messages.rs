@@ -15,6 +15,9 @@ pub(crate) struct OpenAnimationPicker {
 }
 #[derive(Message)]
 pub(crate) struct PickedSceneGlb { pub(crate) window: u64, pub(crate) path: String }
+/// 只返回图片路径和选面时冻结的票据，实际模型和选区由网格工作台复核。
+#[derive(Message)]
+pub(crate) struct PickedMeshTexture { pub(crate) ticket: u64, pub(crate) path: String }
 #[derive(Message)]
 pub(crate) struct PickedSkybox {
     pub(crate) context: u64,

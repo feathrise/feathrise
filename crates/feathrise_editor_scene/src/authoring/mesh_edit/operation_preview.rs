@@ -19,6 +19,15 @@ pub(super) enum ElementTransform {
 pub(super) struct NativePositionTransform {
     pub local_linear: Mat3,
     pub affected: Vec<u32>,
+    pub mirrored: Vec<u32>,
+}
+
+impl NativePositionTransform {
+    pub(super) fn edit(&self, primitive: usize) -> feathrise_editor_animation_model::data::PrimitivePositionTransform<'_> {
+        feathrise_editor_animation_model::data::PrimitivePositionTransform {
+            primitive, local_linear: self.local_linear, affected: &self.affected, mirrored: &self.mirrored,
+        }
+    }
 }
 
 /// 原生源顶点保持图元/角身份，几何选区通过映射传播到接缝两侧。
@@ -93,7 +102,7 @@ pub(super) fn native_positions(
             output.push(after);
         }
         result.push(output);
-        transforms.push(NativePositionTransform { local_linear, affected });
+        transforms.push(NativePositionTransform { local_linear, affected, mirrored: Vec::new() });
         offset += points.len();
     }
     Ok((result, transforms))
@@ -114,22 +123,26 @@ pub(super) fn topology_preview(
 ) -> Result<ScenePlacementRecord, String> {
     let operation = movement.topology.ok_or("当前不是拓扑操作")?;
     let before = movement.before.scene()?;
+    if let TopologyOperation::Shape(edit) = operation {
+        let distance = if edit == ShapeEdit::MergeByDistance { merge_distance(movement, cursor, control)? } else { 0.0 };
+        return topology_ops::shape_record(before, edit, kind, &movement.selected_elements, distance, movement.author_world);
+    }
     let start = movement.start_cursor.unwrap_or(cursor);
     let pixels = (cursor - start) * movement.camera.size * movement.camera.inverse_scale;
-    let width = topology_width(movement, mesh, cursor, control)?;
     match operation {
-        TopologyOperation::Extrude { face, normal } => {
+        TopologyOperation::Shape(_) => unreachable!("固定命令已在前面处理"),
+        TopologyOperation::Extrude { normal } => {
             let distance = extrusion_distance(movement, cursor, control, normal)?;
-            match movement.author_world {
-                Some(world) => feathrise_scene_content::extruded_placement_record_in_world(before, face, distance, world),
-                None => feathrise_scene_content::extruded_placement_record(before, face, distance),
-            }
+            let faces = super::symmetry::extrusion_selection(movement, mesh)?;
+            topology_ops::extrude_record(before, &faces, distance, movement.author_world)
         }
         TopologyOperation::Inset => {
-            topology_ops::inset_record_in(before, kind, &movement.selected_elements, width, movement.author_world)
+            topology_ops::inset_record_in(before, kind, &movement.selected_elements,
+                topology_width(movement, mesh, cursor, control)?, movement.author_world)
         }
         TopologyOperation::Bevel => {
-            topology_ops::bevel_record_in(before, kind, &movement.selected_elements, width, movement.author_world)
+            topology_ops::bevel_record_in(before, kind, &movement.selected_elements,
+                topology_width(movement, mesh, cursor, control)?, movement.author_world)
         }
         TopologyOperation::LoopCut => topology_ops::loop_cut_record_in(
             before,
@@ -160,6 +173,19 @@ fn extrusion_distance(movement: &ElementMove, cursor: Vec2, control: bool, norma
     } else { return Err("挤出方向越过相机裁剪面".into()); };
     if movement.snapping.active(control) {
         distance = (distance / movement.snapping.translation_meters).round() * movement.snapping.translation_meters;
+    }
+    Ok(distance)
+}
+
+/// 焊接容差按世界米制调节。起点只处理重合点，水平移动与现有建模手柄同尺度。
+pub(super) fn merge_distance(movement: &ElementMove, cursor: Vec2, control: bool) -> Result<f32, String> {
+    let start = movement.start_cursor.unwrap_or(cursor);
+    let pixels = (cursor - start) * movement.camera.size * movement.camera.inverse_scale;
+    let handle = movement.camera.handle_length(movement.origin).ok_or("合并中心不在有效视口内")?;
+    let mut distance = (pixels.x / 80.0 * handle).max(0.0);
+    if movement.snapping.active(control) {
+        let step = movement.snapping.translation_meters;
+        distance = (distance / step).round() * step;
     }
     Ok(distance)
 }
@@ -208,8 +234,14 @@ pub(super) fn pointer_preview(
         if let MeshDraft::Native { source, .. } = &movement.before {
             let morph_offsets = source.morph_offsets.as_deref().map(Vec::as_slice);
             let result = match operation {
-                TopologyOperation::Extrude { face, normal } => topology_ops::extrude_native(
-                    &source.primitives, mesh, source.world, face, extrusion_distance(movement, cursor, control, normal)?,
+                TopologyOperation::Shape(edit) => {
+                    let distance = if edit == ShapeEdit::MergeByDistance { merge_distance(movement, cursor, control)? } else { 0.0 };
+                    Some(topology_ops::shape_native(&source.primitives, mesh, source.world, edit, kind,
+                        &movement.selected_elements, distance, morph_offsets)?)
+                }
+                TopologyOperation::Extrude { normal } => topology_ops::extrude_native(
+                    &source.primitives, mesh, source.world, &super::symmetry::extrusion_selection(movement, mesh)?,
+                    extrusion_distance(movement, cursor, control, normal)?,
                     morph_offsets)?,
                 TopologyOperation::Knife => {
                     let (origin, normal) = knife_plane(movement, cursor)?;
@@ -244,12 +276,16 @@ pub(super) fn pointer_preview(
             ElementTransform::Move(delta) => translated_record_in(before, selected, delta, movement.author_world),
             ElementTransform::Rotate { origin, axis, radians } => rotated_record_in(before, selected, origin, axis, radians, movement.author_world),
             ElementTransform::Scale { origin, axes, factor } => scaled_record_in(before, selected, origin, axes, factor, movement.author_world),
-        }.map(|draft| (MeshDraft::Scene(draft), None)),
+        }.and_then(|draft| super::symmetry::sync_scene(movement, before, draft))
+            .map(|draft| (MeshDraft::Scene(draft), None)),
         MeshDraft::Native { source, .. } => {
-            let (positions, transforms) = source.transform(mesh, selected, transform)?;
+            let (mut positions, mut transforms) = source.transform(mesh, selected, transform)?;
+            if movement.symmetry_x {
+                super::symmetry::sync_native(source, &mut positions, &mut transforms)?;
+            }
             // 在计算候选的后台任务中判断空操作，避免为没有变化的草稿增加一笔历史。
             let changed = positions.iter().zip(source.primitives.iter()).any(|(after, (before, _))| after != before)
-                || transforms.iter().any(|part| !part.affected.is_empty() && part.local_linear != Mat3::IDENTITY);
+                || transforms.iter().enumerate().any(|(p, part)| part.edit(p).changes_frames());
             let scene_edits = if changed { source.scene_edits(&positions, &transforms)? } else { None };
             Ok((MeshDraft::Native { source: source.clone(), positions: changed.then(|| std::sync::Arc::new(positions)),
                 transforms: changed.then(|| std::sync::Arc::new(transforms)),

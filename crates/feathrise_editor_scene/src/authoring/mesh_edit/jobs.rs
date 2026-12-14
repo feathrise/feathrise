@@ -12,12 +12,14 @@ pub(super) const IMMEDIATE_VERTICES: usize = 64;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum JobKind {
     Enter,
+    Texture,
     Subdivide,
     Motion,
     BoxSelection,
 }
 
 pub(super) enum Prepared {
+    Texture(Arc<[u8]>),
     Source { record: ScenePlacementRecord, mesh: Arc<WorldMesh> },
     NativeSource { source: Arc<NativeSource>, mesh: Arc<WorldMesh>, preserve_selection: bool },
     AuthorSource { record: ScenePlacementRecord, mesh: Arc<WorldMesh>, preserve_selection: bool },
@@ -62,6 +64,7 @@ impl MeshEditJobs {
     pub(super) fn validation_status(&self) -> String {
         let waiting = self.waiting.map(|kind| match kind {
             JobKind::Enter => "进入", JobKind::Subdivide => "细分",
+            JobKind::Texture => "读取基础色贴图",
             JobKind::Motion => "手势", JobKind::BoxSelection => "框选",
         });
         format!("票据 {}，等待 {:?}，排队 {}，运行 {}，退休 {}", self.ticket, waiting,

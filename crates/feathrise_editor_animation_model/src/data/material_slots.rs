@@ -66,6 +66,15 @@ pub(super) fn has_material_choices(json: &Value) -> bool {
 }
 
 impl AnimationDocument {
+    /// 面材质工具和原图元槽都从当前文档读材质表。切换目标不复制整份材质目录。
+    pub fn material_count(&self) -> usize {
+        array(&self.source.json, "materials").len()
+    }
+
+    pub fn material_name(&self, material: usize) -> Option<&str> {
+        array(&self.source.json, "materials").get(material)?.get("name")?.as_str()
+    }
+
     pub fn can_replace_material(&self) -> bool {
         !self.read_only && has_material_choices(&self.source.json)
     }

@@ -41,6 +41,7 @@ pub(crate) enum RigAction {
     Close,
     Retry,
     SwitchBackend,
+    UseHumanoid,
     ToggleMirror,
     ResetMarks,
     Bind,

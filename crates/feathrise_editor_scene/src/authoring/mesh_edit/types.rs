@@ -46,6 +46,8 @@ pub(crate) enum MeshEditAction {
     Scale,
     BoxSelect,
     Extrude,
+    Shape(ShapeEdit),
+    ToggleSymmetry,
     Inset,
     Bevel,
     LoopCut,
@@ -54,9 +56,24 @@ pub(crate) enum MeshEditAction {
     SubdivisionCutsDelta(i8),
     SubdivisionCorner(SubdivisionCorner),
     ToggleSubdivisionNgons,
+    Surface(MeshSurfaceAction),
     SelectAll,
     Cancel,
     Confirm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MeshSurfaceAction {
+    Toggle,
+    Unwrap,
+    Translate(i8, i8),
+    Rotate(i8),
+    Scale(i8),
+    StepMaterial(i8),
+    Color(usize),
+    NewMaterial,
+    Assign,
+    Texture,
 }
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MeshEditTool;
@@ -159,6 +176,7 @@ pub(super) struct ElementMove {
     pub author_world: Option<Mat4>, // 文件中的作者配方保持局部记录，画面姿态由冻结矩阵提供。
     pub selected_vertices: MeshSelection,
     pub selected_elements: MeshSelection,
+    pub symmetry_x: bool,
     pub origin: Vec3,
     pub start_cursor: Option<Vec2>, // 从工具栏开始时，首次真实视口指针才绑定起点，防止模型跳到按钮处。
     pub camera: MoveCamera,
@@ -197,10 +215,49 @@ pub(super) fn handle_constraint(handle: MoveHandle) -> MoveConstraint {
     }
 }
 
+/// 点、边、面的增删和接合统一从当前选择生成候选，选择模式决定删除范围。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShapeEdit {
+    Mirror,
+    Delete,
+    Merge,
+    MergeByDistance,
+    Fill,
+    Bridge,
+}
+
+impl ShapeEdit {
+    /// 菜单、快捷键和后台计算共用前置条件，环是否完整由后台按真实拓扑检查。
+    pub(crate) fn unavailable(self, kind: MeshElementKind, count: usize) -> Option<&'static str> {
+        use MeshElementKind::*;
+        match self {
+            Self::Delete if count == 0 => Some("请先选择要删除的点、边或面"),
+            Self::Mirror if kind != Face || count == 0 => Some("请在面模式选择要镜像的一侧"),
+            Self::Merge | Self::MergeByDistance if kind != Vertex || count < 2 =>
+                Some("请在点模式选择至少两个顶点"),
+            Self::Fill if kind == Face || count < 3 => Some("请选择开口边界上的一圈边或顶点"),
+            Self::Bridge if kind == Face || count < 6 => Some("请选择两个开口边环的边或顶点"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Mirror => "镜像复制 X",
+            Self::Delete => "删除所选",
+            Self::Merge => "合并到中心",
+            Self::MergeByDistance => "按距离合并",
+            Self::Fill => "填充面",
+            Self::Bridge => "桥接边环",
+        }
+    }
+}
+
 /// 拓扑操作与原变换共享冻结记录和一次提交；拖动期间绝不把半成品写入作者场景。
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TopologyOperation {
-    Extrude { face: usize, normal: Vec3 },
+    Extrude { normal: Vec3 },
+    Shape(ShapeEdit),
     Inset,
     Bevel,
     LoopCut,
@@ -212,6 +269,7 @@ impl TopologyOperation {
     pub fn label(self) -> &'static str {
         match self {
             Self::Extrude { .. } => "挤出",
+            Self::Shape(edit) => edit.label(),
             Self::Inset => "内插面",
             Self::Bevel => "倒角",
             Self::LoopCut => "环切",

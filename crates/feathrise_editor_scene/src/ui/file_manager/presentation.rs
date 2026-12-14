@@ -176,7 +176,7 @@ pub(super) fn sync(world: &mut World) {
                     else if window.is_project_picker() { if english { "Choose Project" } else { "选择工程" } }
                     else if window.is_glb_picker() { if english { "Choose GLB" } else { "选择 GLB" } }
                     else if matches!(window.texture_target(), Some(TextureTarget::Skybox(_))) { if english { "Choose Sky Resource" } else { "选择天空资源" } }
-                    else if window.surface_texture_target().is_some() { if english { "Choose Image" } else { "选择图片" } }
+                    else if window.is_image_picker() { if english { "Choose Image" } else { "选择图片" } }
                     else if window.animation_picker().is_some() { if english { "Choose Animation" } else { "选择动画" } }
                     else if english { "Files" } else { "文件" }))
             } else if let Some(task) = task_title {
@@ -216,7 +216,7 @@ pub(super) fn sync(world: &mut World) {
                                 } else if matches!(window.texture_target(), Some(TextureTarget::Skybox(_))) {
                                     if english { "Choose a main KTX2 sky file" } else { "请选择 KTX2 天空主文件" }
                                 } else {
-                                    match (window.is_glb_picker(), window.surface_texture_target().is_some(), english) {
+                                    match (window.is_glb_picker(), window.is_image_picker(), english) {
                                         (true, _, true) => "Select a GLB file from the project assets",
                                         (true, _, false) => "选择当前工程的 GLB 文件",
                                         (_, true, true) => "Choose a PNG, JPG or JPEG image",

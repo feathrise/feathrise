@@ -1,0 +1,208 @@
+//! 共用建模工作台的 UV 与材质入口。面号、图元、工程、文档及贴图选择都绑定同一次作者操作。
+
+use super::{
+    MeshEditState, MeshElementKind, MeshSurfaceAction,
+    jobs::{JobKind, Prepared}, mesh_geometry::WorldMesh, native_source::{NativeOrigin, NativeSource},
+    selection::MeshSelection, types::EditTarget,
+};
+use crate::{
+    authoring::EditorAuthoringSession,
+    ui::{
+        asset_preview::{AnimationEditorState, DocumentState, structure_edits},
+        file_manager::{FileManagerState, PickedMeshTexture, TextureTarget},
+    },
+    viewport::components::ViewportHost,
+};
+use bevy::{prelude::*, tasks::IoTaskPool};
+use feathrise_editor_animation_model::data::{AnimationDocument, MeshSurfaceEdit};
+use std::{path::PathBuf, sync::{Arc, atomic::{AtomicU64, Ordering}}};
+
+/// 工具栏色板为 sRGB，GLB 存储线性分量。图片默认用白色相乘，保留源图颜色。
+pub(crate) const SWATCHES: [[u8; 3]; 8] = [
+    [255, 255, 255], [245, 180, 134], [182, 66, 56], [239, 177, 71],
+    [49, 148, 123], [68, 125, 199], [113, 75, 144], [39, 48, 64],
+];
+
+#[derive(Default)]
+pub(super) struct SurfacePanel {
+    pub open: bool,
+    color: usize,
+    material: usize,
+    picker: Option<(u64, Arc<NativeSource>, MeshSelection)>,
+    // 场景静态模型切到同一工作台的完整源文档时，只允许同一文件、同一节点复用选区。
+    pub entering: Option<(PathBuf, usize, Arc<WorldMesh>, MeshSelection)>,
+}
+
+impl MeshEditState {
+    pub(super) fn surface_source(&self) -> Option<&Arc<NativeSource>> {
+        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
+        target.source.as_ref().filter(|source| target.pending_commit.is_none()
+            && source.node == target.node && source.origin.same_version(&target.origin))
+    }
+
+    fn surface_document(&self) -> Option<&AnimationDocument> {
+        let NativeOrigin::Asset { document, .. } = &self.surface_source()?.origin else { return None; };
+        Some(document)
+    }
+
+    pub(crate) fn surface_open(&self) -> bool {
+        self.surface.open && self.kind == MeshElementKind::Face && self.surface_document().is_some()
+    }
+
+    pub(crate) fn surface_available(&self, action: MeshSurfaceAction) -> bool {
+        if action == MeshSurfaceAction::Toggle {
+            return self.surface_source().is_some_and(|source| match &source.origin {
+                NativeOrigin::Asset { .. } => true,
+                NativeOrigin::Scene { object, .. } => object.allows(crate::ui::scene_context_menu::SceneMenuAction::EditSourceGlb),
+            });
+        }
+        self.surface_open()
+    }
+
+    pub(crate) fn surface_selected(&self, action: MeshSurfaceAction) -> bool {
+        match action {
+            MeshSurfaceAction::Toggle => self.surface_open(),
+            MeshSurfaceAction::Color(index) => index == self.surface.color,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn surface_material_label(&self) -> Option<String> {
+        let document = self.surface_document()?;
+        let count = document.material_count();
+        if count == 0 { return Some("尚无材质".into()); }
+        let index = self.surface.material.min(count - 1);
+        let name = document.material_name(index).unwrap_or_default();
+        Some(format!("{} / {count}  {name}", index + 1))
+    }
+
+    /// 完整根的材质、图元数量和内嵌资源可能变化，沿用文档结构事务及整根草稿重载。
+    pub(super) fn surface_action(&mut self, action: MeshSurfaceAction, image: Option<Arc<[u8]>>,
+        session: &EditorAuthoringSession, documents: Option<&DocumentState>, animation: Option<&mut AnimationEditorState>,
+        files: Option<&mut FileManagerState>) -> Result<&'static str, String>
+    {
+        use MeshSurfaceAction::*;
+        let source = self.surface_source().cloned().ok_or("当前网格尚未就绪")?;
+        let NativeOrigin::Asset { document, binding, .. } = &source.origin else {
+            return Err("请在源 GLB 网格上使用 UV 与材质".into());
+        };
+        let count = document.material_count();
+        match action {
+            Toggle => {
+                if self.kind != MeshElementKind::Face {
+                    self.kind = MeshElementKind::Face;
+                    self.selected = MeshSelection::default();
+                    self.pivot = None;
+                    self.surface.open = false;
+                }
+                self.surface.open = !self.surface.open;
+                self.surface.picker = None;
+                return Ok(if self.surface.open { "选面或按 A 全选，UV 和材质操作只应用到选面" } else { "已收起 UV 与材质" });
+            }
+            Color(index) if index < SWATCHES.len() => {
+                self.surface.color = index;
+                return Ok("已选择新材质的基础色");
+            }
+            StepMaterial(step) if count > 0 => {
+                self.surface.material = self.surface.material.min(count - 1).wrapping_add_signed(step as isize);
+                if self.surface.material == usize::MAX { self.surface.material = count - 1; }
+                self.surface.material %= count;
+                return Ok("点击「分配」应用到选面");
+            }
+            StepMaterial(_) | Assign if count == 0 => return Err("请先创建材质".into()),
+            _ => {}
+        }
+        if self.kind != MeshElementKind::Face || self.selected.is_empty() { return Err("请先选择要编辑的面".into()); }
+        let operation = match action {
+            Unwrap => MeshSurfaceEdit::Unwrap,
+            Translate(x, y) => MeshSurfaceEdit::Transform { offset: Vec2::new(x as f32, y as f32) * 0.05, angle: 0., scale: 1. },
+            Rotate(step) => MeshSurfaceEdit::Transform { offset: Vec2::ZERO, angle: (step as f32 * 15.).to_radians(), scale: 1. },
+            Scale(step) => MeshSurfaceEdit::Transform { offset: Vec2::ZERO, angle: 0., scale: 1.1_f32.powi(step as i32) },
+            Assign => MeshSurfaceEdit::Assign(self.surface.material.min(count - 1)),
+            NewMaterial => {
+                let [r, g, b] = SWATCHES[self.surface.color];
+                MeshSurfaceEdit::Create { color: bevy::prelude::Color::srgb_u8(r, g, b).to_linear().to_f32_array(), image: None }
+            }
+            Texture if image.is_some() => MeshSurfaceEdit::Create { color: [1.; 4], image },
+            Texture => {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
+                if !files.is_some_and(|files| files.open_texture_picker(TextureTarget::Mesh(ticket), None)) {
+                    return Err("图片选择窗口暂时不可用".into());
+                }
+                self.surface.picker = Some((ticket, source, self.selected.clone()));
+                return Ok("选择工程内的 PNG 或 JPEG，将创建带基础色贴图的材质并分配到选面");
+            }
+            _ => return Err("无效的材质或 UV 选项".into()),
+        };
+        let animation = animation.ok_or("GLB 文件工作区不可用")?;
+        let documents = documents.ok_or("工程文件尚未就绪")?;
+        let mesh = self.world_mesh.clone().ok_or("网格选区尚未就绪")?;
+        let (node, expected_mesh) = (source.node, source.mesh);
+        let selected = self.selected.clone();
+        let uv = matches!(operation, MeshSurfaceEdit::Unwrap | MeshSurfaceEdit::Transform { .. });
+        structure_edits::queue_from_if_changed(animation, binding, session, documents, document, None, move |draft| {
+            let faces = mesh.source_faces().ok_or("所选面缺少源 GLB 三角映射")?;
+            let chosen = selected.iter().map(|face| faces.get(face)
+                .map(|face| (face.primitive, face.triangle)).ok_or("选面已变化")).collect::<Result<Vec<_>, _>>()?;
+            draft.edit_mesh_surface(node, expected_mesh, &chosen, operation)
+        })?;
+        if let Some(EditTarget::Native(target)) = &mut self.target {
+            target.pending_commit = Some(0);
+            // UV 接缝仅复制角，三角顺序始终不变。分配材质可能重排面，重读后再核对选区。
+            target.pending_selection = uv.then(|| (self.kind, self.selected.clone()));
+        }
+        if matches!(action, NewMaterial | Texture) { self.surface.material = count; }
+        self.surface.picker = None;
+        Ok("正在更新所选面的 UV 与材质")
+    }
+
+    pub(super) fn receive_texture(&mut self, picked: &PickedMeshTexture) -> Result<(), String> {
+        let Some((ticket, source, selected)) = self.surface.picker.as_ref() else { return Ok(()); };
+        if *ticket != picked.ticket { return Ok(()); }
+        if self.surface_source().is_none_or(|current| !Arc::ptr_eq(source, current)) || !selected.same_snapshot(&self.selected) {
+            return Err("模型或选区已变化，请重新选图".into());
+        }
+        self.start_texture(picked.path.clone())
+    }
+
+    fn start_texture(&mut self, path: String) -> Result<(), String> {
+        if !self.surface_open() || self.moving() || self.selected.is_empty() { return Err("请先选面，再选择贴图".into()); }
+        let Some(NativeOrigin::Asset { binding, .. }) = self.surface_source().map(|source| &source.origin)
+            else { return Err("贴图目标已失效".into()); };
+        let root = binding.asset_root.clone();
+        self.surface.picker = None;
+        self.jobs.submit_async_cancellable(JobKind::Texture, move |cancel| async move {
+            let bytes = IoTaskPool::get().spawn(async move { read_image(root, path) }).await?;
+            if cancel.load(Ordering::Acquire) { return Err("选图已取消".into()); }
+            // 解码由计算池执行，防止损坏图片进入 GLB。正式视口仍由现有加载器从原始压缩字节构建。
+            let format = image::guess_format(&bytes).map_err(|e| format!("无法识别贴图，{e}"))?;
+            if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) { return Err("仅支持 PNG 和 JPEG".into()); }
+            image::load_from_memory_with_format(&bytes, format).map_err(|e| format!("无法读取贴图，{e}"))?;
+            Ok(Prepared::Texture(bytes.into()))
+        });
+        Ok(())
+    }
+
+    pub(super) fn begin_surface_entry(&mut self, origin: &NativeOrigin, node: usize) -> Option<Arc<WorldMesh>> {
+        let (file, expected, previous, selected) = self.surface.entering.take()?;
+        if !matches!(origin, NativeOrigin::Asset { viewport: ViewportHost::Scene, .. }) || origin.file_path() != file || node != expected {
+            return None;
+        }
+        self.surface.open = true;
+        self.kind = MeshElementKind::Face;
+        self.selected = selected;
+        Some(previous)
+    }
+}
+
+fn read_image(root: PathBuf, relative: String) -> Result<Vec<u8>, String> {
+    if !feathrise_editor_surface_model::types::is_surface_texture_path(std::path::Path::new(&relative)) {
+        return Err("请选择工程内的 PNG 或 JPEG 文件".into());
+    }
+    let path = feathrise_editor_assets::files::safe_asset_path(&root, &relative)?;
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let file = path.canonicalize().map_err(|e| e.to_string())?;
+    if !file.starts_with(root) { return Err("贴图路径超出工程资产目录".into()); }
+    std::fs::read(file).map_err(|e| format!("读取贴图失败，{e}"))
+}

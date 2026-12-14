@@ -71,7 +71,7 @@ pub(super) fn start(
                 if window.is_project_picker() { session.filter = BrowserFilter::Project(ProjectFileFilter::Feathrise); }
                 if window.animation_picker().is_some() { session.filter = BrowserFilter::Asset(AssetTypeFilter::Animation); }
                 if window.is_glb_picker() { session.filter = BrowserFilter::Asset(AssetTypeFilter::Glb); }
-                if window.surface_texture_target().is_some() {
+                if window.is_image_picker() {
                     session.filter = BrowserFilter::Asset(AssetTypeFilter::Image);
                     session.view = feathrise_editor_core::AssetBrowserViewMode::Thumbnails;
                 }

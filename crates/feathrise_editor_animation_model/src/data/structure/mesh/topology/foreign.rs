@@ -16,21 +16,33 @@ impl Foreign {
         let mut extra = Vec::new();
         let mut mapped = HashMap::new();
         for vertex in edit.vertices {
-            let VertexSource::Beveled(corner) = vertex else {
-                weights.push(vertex.weights(edit.expected_positions.len())?);
-                continue;
+            let sources = match vertex {
+                VertexSource::Beveled(corner) => {
+                    let source = &corner.source;
+                    let input = edits.iter().find(|input| input.primitive == source.primitive)
+                        .ok_or("新面来源图元没有冻结的完整拓扑")?;
+                    let values = VertexSource::Interpolated(source.weights.clone()).weights(input.expected_positions.len())?;
+                    values.into_iter().map(|(i, weight)| (source.primitive, i, weight)).collect::<Vec<_>>()
+                }
+                VertexSource::Welded(sources) => {
+                    if sources.len() < 2 { return Err("合并至少需要两个顶点".into()); }
+                    let weight = 1.0 / sources.len() as f64;
+                    sources.iter().map(|&(p, i)| (p, i, weight)).collect()
+                }
+                _ => {
+                    weights.push(vertex.weights(edit.expected_positions.len())?);
+                    continue;
+                }
             };
-            let source = &corner.source;
-            let input = edits.iter().find(|input| input.primitive == source.primitive)
-                .ok_or("倒角来源图元没有冻结的完整拓扑")?;
-            let values = VertexSource::Interpolated(source.weights.clone()).weights(input.expected_positions.len())?;
-            let mut resolved = Vec::with_capacity(values.len());
-            for (index, weight) in values {
-                let index = if source.primitive == edit.primitive { index } else {
-                    let key = (source.primitive, index);
+            let mut resolved = Vec::with_capacity(sources.len());
+            for (primitive, index, weight) in sources {
+                let position = edits.iter().find(|input| input.primitive == primitive)
+                    .and_then(|input| input.expected_positions.get(index)).ok_or("新顶点来源已失效")?;
+                let index = if primitive == edit.primitive { index } else {
+                    let key = (primitive, index);
                     if let Some(&index) = mapped.get(&key) { index } else {
                         let index = positions.len();
-                        positions.push(input.expected_positions[key.1]);
+                        positions.push(*position);
                         extra.push(key);
                         mapped.insert(key, index);
                         index

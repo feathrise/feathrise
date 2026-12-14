@@ -160,6 +160,16 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     let mesh_disk = &mesh["disk"];
     let live_mesh = &steps["standalone_glb_mesh_live_preview"];
     let subdivision = &steps["standalone_glb_mesh_subdivision"];
+    let surface = &steps["standalone_glb_surface"];
+    if surface["uv_changed"] != true || surface["uv_count"].as_u64().is_none_or(|count| count == 0)
+        || surface["picked_image"] != "swatch.png" || surface["texture_loaded"] != true
+        || surface["history_offsets"] != json!([2, 1, 2, 1, 0]) || surface["undo_redo_visible"] != true
+        || surface["restored_before_mesh_save"] != true
+        || proof["window"]["screenshots"]["standalone-glb-surface.png"]["uv_selected_pixels"]
+            .as_u64().is_none_or(|pixels| pixels == 0)
+    {
+        return Err("独立 GLB 的 UV 展开、选图、实际材质或撤销重做证据不完整".into());
+    }
     if mesh["path"] != fixture::AUTHOR || mesh["source_untouched_before_save"] != true
         || mesh["save_receipt"] != json!({"Ok":null}) || mesh["reopened_geometry_matches_disk"] != true
         || live_mesh["visible_mesh_changed"] != true || live_mesh["escape_restored_mesh"] != true
@@ -261,7 +271,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         "glb-inspector-more.png", "animation-picker.png", "clip-menu.png", "animation-picker-confirm.png", "second-clip.png",
         "project-motion-edit.png", "replaced.png", "standalone-glb-cuboid.png", "standalone-glb-morph-face.png",
         "standalone-glb-mesh-elements.png", "standalone-glb-mesh-drag.png",
-        "standalone-glb-mesh-subdivision.png", "standalone-glb-mesh-reopened.png",
+        "standalone-glb-mesh-subdivision.png", "standalone-glb-surface.png", "standalone-glb-mesh-reopened.png",
         "standalone-glb-skin-drag.png", "standalone-glb-skin-restored.png", "standalone-glb-skin-reopened.png",
         "standalone-glb-skin-playing.png", "standalone-glb-skin-modeling-rest.png", "standalone-glb-skin-morph-pick.png",
         "standalone-glb-skin-unsaved-rest.png", "standalone-glb-skin-unsaved-playing.png",

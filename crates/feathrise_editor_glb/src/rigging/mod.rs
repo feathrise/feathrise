@@ -5,17 +5,20 @@ use feathrise_editor_glb_model::{
     GlbTask,
     rigging::{
         AnimationAsset, BlenderLocator, DraftRigCandidate, Inspection, Landmarks, PreparedRig,
-        PublishedRig, RigBackend, RigSelection, RigSource, RiggingOperations,
+        PublishedRig, RigBackend, RigReference, RigSelection, RigSource, RiggingOperations,
     },
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
 };
 
 #[path = "rigging_blender.rs"]
 mod blender;
+#[path = "rigging_humanoid.rs"]
+mod humanoid;
 #[path = "rigging_native.rs"]
 mod native;
 #[cfg(test)]
@@ -57,24 +60,24 @@ struct DraftRigInput {
 impl RigSource for DraftRigInput {
     fn bind(
         self: Arc<Self>,
-        reference_path: String,
+        reference: RigReference,
         landmarks: Landmarks,
         _locate_blender: BlenderLocator,
         cancel: Arc<AtomicBool>,
     ) -> GlbTask<PreparedRig> {
-        Box::pin(async move { bind_draft(self, &reference_path, &landmarks, cancel).await })
+        Box::pin(async move { bind_draft(self, reference, &landmarks, cancel).await })
     }
 }
 
 impl RigSource for RigInput {
     fn bind(
         self: Arc<Self>,
-        reference_path: String,
+        reference: RigReference,
         landmarks: Landmarks,
         locate_blender: BlenderLocator,
         cancel: Arc<AtomicBool>,
     ) -> GlbTask<PreparedRig> {
-        Box::pin(async move { bind(self, &reference_path, &landmarks, locate_blender, cancel).await })
+        Box::pin(async move { bind(self, reference, &landmarks, locate_blender, cancel).await })
     }
 }
 
@@ -138,13 +141,13 @@ async fn inspect_draft(
         return Err("场景选区绑骨暂不支持 Blender 后端，请使用原生后端".into());
     }
     let root = files::checked_root(asset_root)?;
-    let detected = native::inspect_bytes(
+    let mut detected = native::inspect_bytes(
         Arc::clone(&source),
         Some(selection.clone()),
         Arc::clone(&cancel),
     ).await?;
     check_landmarks(&detected.landmarks)?;
-    let animations = files::catalog(&root, &cancel)?;
+    let animations = reference_catalog(&root, backend, &mut detected.warnings, &cancel)?;
     Ok(Inspection {
         input: Arc::new(DraftRigInput { root, source, selection }),
         landmarks: detected.landmarks,
@@ -153,25 +156,51 @@ async fn inspect_draft(
     })
 }
 
+struct Reference {
+    document: serde_json::Value,
+    joints: HashSet<String>,
+    frozen: Option<files::FrozenAsset>,
+}
+
+/// 文件和选区共用同一个输入边界。只有真正选了工程文件才读盘并冻结它。
+fn prepare_reference(
+    root: &Path,
+    snapshot: &Path,
+    source: RigReference,
+    backend: RigBackend,
+    cancel: &AtomicBool,
+) -> Result<Reference, String> {
+    files::active(cancel)?;
+    let (document, frozen) = match source {
+        RigReference::Humanoid if backend == RigBackend::Native => (humanoid::reference(), None),
+        RigReference::Humanoid => return Err("使用 Blender 绑骨时请选择工程中的参考动作".into()),
+        RigReference::File(path) => {
+            let frozen = files::snapshot(root, &path, snapshot, cancel)?;
+            (files::glb_json(snapshot)?, Some(frozen))
+        }
+    };
+    let (_, joints) = files::mixamo_skin(&document)
+        .ok_or_else(|| "所选 GLB 缺少可用的 Mixamo 人形参考骨架".to_owned())?;
+    Ok(Reference { document, joints, frozen })
+}
+
 async fn bind_draft(
     input: Arc<DraftRigInput>,
-    reference_path: &str,
+    reference: RigReference,
     landmarks: &Landmarks,
     cancel: Arc<AtomicBool>,
 ) -> Result<PreparedRig, String> {
     check_landmarks(landmarks)?;
     let stage = files::Stage::new(&input.root)?;
-    let reference_snapshot = stage.path("reference.glb");
-    let reference = files::snapshot(&input.root, reference_path, &reference_snapshot, &cancel)?;
-    let reference_doc = files::glb_json(&reference_snapshot)?;
-    let (_, reference_joints) = files::mixamo_skin(&reference_doc)
-        .ok_or_else(|| "所选 GLB 缺少可用的 Mixamo 人形参考骨架".to_owned())?;
-    let expected_joints = reference_joints.len();
+    let reference = prepare_reference(
+        &input.root, &stage.path("reference.glb"), reference, RigBackend::Native, &cancel,
+    )?;
+    let expected_joints = reference.joints.len();
     let (bytes, bound) = native::bind_draft(
         Arc::clone(&input.source),
         input.selection.clone(),
-        reference_doc,
-        reference_joints,
+        reference.document,
+        reference.joints,
         landmarks,
         Arc::clone(&cancel),
     ).await?;
@@ -181,7 +210,10 @@ async fn bind_draft(
     let Bound { warnings, joints, vertices } = bound;
     Ok(PreparedRig::new_draft(joints, vertices, move |cancel| {
         // 参考动作在计算期间可能变化，采用候选前仍由后台工作槽核对原始快照。
-        files::check_frozen(&input.root, &reference, cancel)?;
+        files::active(cancel)?;
+        if let Some(frozen) = &reference.frozen {
+            files::check_frozen(&input.root, frozen, cancel)?;
+        }
         Ok(DraftRigCandidate::new(
             Arc::clone(&input.source),
             input.selection.clone(),
@@ -195,6 +227,23 @@ fn catalog(root: &Path, cancel: &AtomicBool) -> Result<Vec<AnimationAsset>, Stri
     files::catalog(&files::checked_root(root)?, cancel)
 }
 
+fn reference_catalog(
+    root: &Path,
+    backend: RigBackend,
+    warnings: &mut Vec<String>,
+    cancel: &AtomicBool,
+) -> Result<Vec<AnimationAsset>, String> {
+    match files::catalog(root, cancel) {
+        // 原生人形不依赖工程动作。索引读取失败仍可校正和生成，但取消必须照常生效。
+        Err(error) if backend == RigBackend::Native => {
+            files::active(cancel)?;
+            warnings.insert(0, format!("无法读取参考动作，仍可用内置标准人形。{error}"));
+            Ok(Vec::new())
+        }
+        result => result,
+    }
+}
+
 async fn inspect(
     asset_root: &Path,
     model_path: &str,
@@ -206,7 +255,7 @@ async fn inspect(
     let stage = files::Stage::new(&root)?;
     let input = stage.path("model.glb");
     let source = files::snapshot(&root, model_path, &input, &cancel)?;
-    let detected = match backend {
+    let mut detected = match backend {
         RigBackend::Native => native::inspect(&input, Arc::clone(&cancel)).await?,
         RigBackend::Blender => {
             files::check_input_model(&input)?;
@@ -225,7 +274,7 @@ async fn inspect(
         }
     };
     check_landmarks(&detected.landmarks)?;
-    let animations = files::catalog(&root, &cancel)?;
+    let animations = reference_catalog(&root, backend, &mut detected.warnings, &cancel)?;
     Ok(Inspection {
         input: Arc::new(RigInput {
             root,
@@ -240,7 +289,7 @@ async fn inspect(
 
 async fn bind(
     input: Arc<RigInput>,
-    reference_path: &str,
+    reference: RigReference,
     landmarks: &Landmarks,
     locate_blender: BlenderLocator,
     cancel: Arc<AtomicBool>,
@@ -256,14 +305,13 @@ async fn bind(
     if source != input.source {
         return Err("模型已在外部更新，请重新检查关节点后再绑骨".into());
     }
-    let reference = files::snapshot(&input.root, reference_path, &reference_snapshot, &cancel)?;
-    let reference_doc = files::glb_json(&reference_snapshot)?;
-    let (_, reference_joints) = files::mixamo_skin(&reference_doc)
-        .ok_or_else(|| "所选 GLB 缺少可用的 Mixamo 人形参考骨架".to_owned())?;
+    let reference = prepare_reference(
+        &input.root, &reference_snapshot, reference, input.backend, &cancel,
+    )?;
     // 检测时冻结后端，关节点始终交还产生它们的同一套拟合流程。
     let bound = match input.backend {
         RigBackend::Native => {
-            native::bind(&model_path, reference_doc, landmarks, &ordinary_glb, Arc::clone(&cancel)).await?
+            native::bind(&model_path, reference.document, landmarks, &ordinary_glb, Arc::clone(&cancel)).await?
         }
         RigBackend::Blender => {
             let export_plugin = blender::export_plugin(&stage)?;
@@ -292,11 +340,11 @@ async fn bind(
         }
     };
     // 核对后台回执，再独立验证暂存 GLB 的实际骨架和蒙皮结构。
-    if bound.joints != reference_joints.len() || bound.vertices == 0 {
+    if bound.joints != reference.joints.len() || bound.vertices == 0 {
         return Err("蒙皮回执的关节或顶点数量不匹配".into());
     }
     files::active(&cancel)?;
-    files::check_output_model(&stage.path(output_name), &reference_joints, &cancel)?;
+    files::check_output_model(&stage.path(output_name), &reference.joints, &cancel)?;
     files::active(&cancel)?;
     let Bound {
         warnings,
@@ -306,9 +354,11 @@ async fn bind(
     Ok(PreparedRig::new(joints, vertices, move |cancel| {
         let root = &input.root;
         let source = &input.source;
-        // 采用完整候选后再次核对两个输入的精确字节，再无覆盖地落盘。
+        // 采用完整候选后再次核对模型及可选参考文件的精确字节，再无覆盖地落盘。
         files::check_frozen(root, source, cancel)?;
-        files::check_frozen(root, &reference, cancel)?;
+        if let Some(frozen) = &reference.frozen {
+            files::check_frozen(root, frozen, cancel)?;
+        }
         let path = files::publish(&stage.path(output_name), root, source, cancel)?;
         Ok(PublishedRig { path, warnings })
     }))
