@@ -4,12 +4,17 @@ use super::{*, super::{AnimationEditorState, AssetPreviewState, FileAction, File
     FileManagerState, picker_row}};
 use crate::authoring::mesh_edit::{MeshSurfaceAction, MeshUvPreview, NodeAction, NodeKind};
 use crate::authoring::mesh_edit::{PaintAction, UvCheck, SWATCHES};
+use crate::ui::{color_picker::{ColorSlider, Picker}, sidebars::EditorRightSidebarTab as Page};
+use crate::viewport::modes::SurfaceColorChannel;
+use crate::{components::SceneEditorLayoutButton, resources::SceneEditorLayoutState, types::EditorLayoutAction};
 use feathrise_editor_animation_model::data::MaterialSlot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Step {
     Open, Select, Unwrap, Image, Pick, Confirm, History(usize), Release(usize), Close,
     Inspect, InspectFaces(usize), InspectCapture,
+    OpenFromHidden, Properties, ReturnToTool, ColorPreset, Palette, Slider, SliderPreview, Number, Type(Entity), Enter(Entity),
+    ColorPreview, Collapse, Create, Material, ReleaseMaterial, RestoreSelection,
     Nodes(usize), NodePublished, NodeChange, NodeLoad, NodeUndo, NodeRelease, NodeClose, Reselect, Import,
     NodeLoaded, PaintColor, PaintPoint, PaintCheck, PaintVisible, PaintRelease, PaintClose,
 }
@@ -17,6 +22,7 @@ pub(in super::super) enum Step {
 const HISTORY: [usize; 5] = [2, 1, 2, 1, 0];
 const CHECKS: [UvCheck; 3] = [UvCheck::Overlap, UvCheck::Stretch, UvCheck::Collapsed];
 const UV_STEP: &str = "standalone_glb_uv_check";
+const CUSTOM: [u8; 3] = [39, 72, 64];
 
 /// 读取实际可见图元和已加载的材质、贴图，不使用待应用的文档数据代替画面。
 fn displayed(world: &World) -> Option<(&[[f32; 2]], bool)> {
@@ -63,13 +69,43 @@ fn button(world: &mut World, run: &mut Run, window: Entity, action: MeshSurfaceA
     click_entity(world, run, window, entity)
 }
 
+fn paint_bytes(world: &World, run: &Run) -> Result<Vec<u8>, String> {
+    let doc = &world.resource::<AnimationEditorState>().sessions[&run.assets.join(PATH)].document;
+    let mesh = doc.disk_mesh_index(0).ok_or("缺少绘制网格")?;
+    doc.inspect_structure(|d| d.base_paint_source(0, mesh, 0))?.0.ok_or("缺少画笔贴图".into())
+}
+
 pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: Step) -> Result<Option<Stage>, String> {
     let next = match step {
         Step::Open => {
             if !ready(world, run, 0) { return Ok(None); }
             let Some((uv, false)) = displayed(world) else { return Ok(None); };
             run.author.uv_before = uv.to_vec();
+            run.steps.insert("surface_entry_page".into(), json!(format!("{:?}", world.resource::<SceneEditorSidebarState>().right)));
+            if !click(world, run, window, |b: &SceneEditorLayoutButton| b.0 == EditorLayoutAction::Inspector) {
+                return Ok(None);
+            }
+            Step::OpenFromHidden
+        }
+        Step::OpenFromHidden => {
+            if world.resource::<SceneEditorLayoutState>().inspector_shown() { return Ok(None); }
             if !button(world, run, window, MeshSurfaceAction::Toggle) { return Ok(None); }
+            Step::Properties
+        }
+        Step::Properties => {
+            if !world.resource::<SceneEditorLayoutState>().inspector_shown()
+                || world.resource::<SceneEditorSidebarState>().right != Page::Surface
+                || !click(world, run, window, |b: &SceneEditorSidebarTabButton| b.0 == EditorSidebarTab::Right(Page::Scene)) {
+                return Ok(None);
+            }
+            Step::ReturnToTool
+        }
+        Step::ReturnToTool => {
+            if !world.resource::<SceneEditorSidebarState>().tab_active(EditorSidebarTab::Right(Page::Scene))
+                || validation_mesh_button(world, Some(MeshEditAction::Surface(MeshSurfaceAction::Unwrap))).is_some()
+                || !click(world, run, window, |b: &SceneEditorSidebarTabButton| b.0 == EditorSidebarTab::Right(Page::Tools)) {
+                return Ok(None);
+            }
             Step::Inspect
         }
         Step::Inspect => {
@@ -131,12 +167,85 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             }
             run.steps[UV_STEP]["after_unwrap_overlap"] = json!(counts[0]);
             run.author.uv_after = uv.to_vec();
+            if !button(world, run, window, MeshSurfaceAction::Check(UvCheck::Toggle)) { return Ok(None); }
+            Step::ColorPreset
+        }
+        Step::ColorPreset => {
+            if !button(world, run, window, MeshSurfaceAction::Color(7)) { return Ok(None); }
+            Step::Palette
+        }
+        Step::Palette => {
+            if world.resource::<MeshEditState>().surface_color() != SWATCHES[7]
+                || !button(world, run, window, MeshSurfaceAction::Palette) { return Ok(None); }
+            Step::Slider
+        }
+        Step::Slider => {
+            if !click(world, run, window, |slider: &ColorSlider|
+                slider.target == Picker::Surface && slider.channel == 1) { return Ok(None); }
+            Step::SliderPreview
+        }
+        Step::SliderPreview => {
+            if !capture(world, run, "standalone-glb-color-slider.png")? { return Ok(None); }
+            let green = world.resource::<MeshEditState>().surface_color()[1];
+            run.steps.insert("surface_slider_green".into(), json!(green));
+            if !(125..=130).contains(&green) { return Err(format!("点击 G 滑杆中点后读到 {green}")); }
+            Step::Number
+        }
+        Step::Number => {
+            let Some(field) = visible(world, |c: &SurfaceColorChannel| c.0 == 1) else { return Ok(None); };
+            if !click_entity(world, run, window, Some(field)) { return Ok(None); }
+            Step::Type(field)
+        }
+        Step::Type(field) => {
+            if world.resource::<ActiveNumericInput>().entity != Some(field) { return Ok(None); }
+            key(world, window, KeyCode::Digit7, Key::Character("72".into()), Some("72"));
+            Step::Enter(field)
+        }
+        Step::Enter(field) => {
+            if !world.get::<NumericInputEditState>(field).is_some_and(|e| e.editing && e.buffer == "72") { return Ok(None); }
+            key(world, window, KeyCode::Enter, Key::Enter, None);
+            Step::ColorPreview
+        }
+        Step::ColorPreview => {
+            if world.resource::<MeshEditState>().surface_color() != CUSTOM
+                || !capture(world, run, "standalone-glb-custom-color.png")? { return Ok(None); }
+            Step::Collapse
+        }
+        Step::Collapse => {
+            if !button(world, run, window, MeshSurfaceAction::Palette) { return Ok(None); }
+            Step::Create
+        }
+        Step::Create => {
+            if !button(world, run, window, MeshSurfaceAction::NewMaterial) { return Ok(None); }
+            Step::Material
+        }
+        Step::Material => {
+            if !ready(world, run, 2) { return Ok(None); }
+            let Some(entity) = visible_mesh(world) else { return Ok(None); };
+            let handle = &world.get::<MeshMaterial3d<StandardMaterial>>(entity).ok_or("未显示新建材质")?.0;
+            let Some(material) = world.resource::<Assets<StandardMaterial>>().get(handle) else { return Ok(None); };
+            let rgb = material.base_color.to_srgba().to_u8_array();
+            if rgb[..3] != CUSTOM { return Err(format!("选面材质颜色不符，读到 {rgb:?}")); }
+            run.steps.insert("surface_material_rgb".into(), json!(CUSTOM));
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
+            key_state(world, window, KeyCode::KeyZ, Key::Character("z".into()), ButtonState::Pressed);
+            Step::ReleaseMaterial
+        }
+        Step::ReleaseMaterial => {
+            key_state(world, window, KeyCode::KeyZ, Key::Character("z".into()), ButtonState::Released);
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Released);
+            Step::RestoreSelection
+        }
+        Step::RestoreSelection => {
+            if !ready(world, run, 1) { return Ok(None); }
+            let all = validation_mesh_button(world, Some(MeshEditAction::SelectAll));
+            if !click_entity(world, run, window, all) { return Ok(None); }
             Step::Nodes(0)
         }
         Step::Nodes(i) => {
             use NodeAction::*;
             // 新增渐变，A 保留棋格，B 从金色切到棋格再到深色，接粗糙度，验证实际烘焙。
-            let actions = [Toggle, Add(NodeKind::Gradient), Link(1), Link(1), Adjust(1), Output(1), Apply];
+            let actions = [Toggle, Select(1), Tint, Select(-1), Add(NodeKind::Gradient), Link(1), Link(1), Adjust(1), Output(1), Apply];
             if !button(world, run, window, MeshSurfaceAction::Nodes(actions[i])) { return Ok(None); }
             if i + 1 == actions.len() { Step::NodePublished } else { Step::Nodes(i+1) }
         }
@@ -151,7 +260,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             }
             let session = &world.resource::<AnimationEditorState>().sessions[&run.assets.join(PATH)];
             let recipe = session.document.material_nodes(session.document.material_count()-1).ok_or("材质没有节点配方")?;
-            if recipe["nodes"][3]["inputs"] != json!([2,0]) || recipe["nodes"][3]["amount"] != 2
+            if recipe["nodes"][0]["color"] != json!(CUSTOM) || recipe["nodes"][3]["inputs"] != json!([2,0]) || recipe["nodes"][3]["amount"] != 2
                 || recipe["base"] != 3 || recipe["maps"][0] != 3 || recipe != &world.resource::<MeshEditState>().node_snapshot() {
                 return Err(format!("节点连接和实际输出不一致，{recipe}"));
             }
@@ -180,15 +289,15 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             Step::PaintColor
         }
         Step::PaintColor => {
-            if !world.resource::<MeshEditState>().paint_open()
-                || !button(world, run, window, MeshSurfaceAction::Color(2)) { return Ok(None); }
+            if !world.resource::<MeshEditState>().paint_open() { return Ok(None); }
+            run.author.paint_before = paint_bytes(world, run)?;
             Step::PaintPoint
         }
         Step::PaintPoint => {
             let state = world.resource::<MeshEditState>();
             // 只在按下前等释放门。画笔按下后会主动捕获，仍须送达对应的松开事件。
             if run.author.pointer.is_none() && (!state.paint_open() || state.releasing_mouse()
-                || !state.surface_selected(MeshSurfaceAction::Color(2))) {
+                || state.surface_color() != CUSTOM) {
                 return Ok(None);
             }
             let Some((_, node)) = fixture_model(world, Fixture::Static) else { return Ok(None); };
@@ -204,12 +313,13 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             let doc = &world.resource::<AnimationEditorState>().sessions[&run.assets.join(PATH)].document;
             let slot = doc.slot_material(MaterialSlot { node:0, primitive:0 }).flatten().ok_or("绘制后材质缺失")?;
             if doc.material_nodes(slot).is_some() { return Err("画笔结果保留了失效的节点配方".into()); }
-            let mesh = doc.disk_mesh_index(0).ok_or("缺少绘制结果网格")?;
-            let (source, ..) = doc.inspect_structure(|d| d.base_paint_source(0, mesh, 0))?;
-            let png = image::load_from_memory(source.as_deref().ok_or("缺少画笔贴图")?).map_err(|e| e.to_string())?.to_rgba8();
-            let red = png.pixels().filter(|p| p.0[..3] == SWATCHES[2]).count();
-            if red == 0 || red == png.pixels().len() { return Err("画笔未局部改变命中区域".into()); }
-            run.steps.insert("standalone_glb_texture_paint".into(), json!({"brush_pixels":red, "color":SWATCHES[2]}));
+            // 同一自定义色已参与节点烘焙，只统计这次笔触实际改变的像素。
+            let decode = |bytes: &[u8]| image::load_from_memory(bytes).map(|img| img.to_rgba8()).map_err(|e| e.to_string());
+            let png = decode(&paint_bytes(world, run)?)?;
+            let painted = png.pixels().zip(decode(&run.author.paint_before)?.pixels())
+                .filter(|(p, before)| p.0[..3] == CUSTOM && p != before).count();
+            if painted == 0 || painted == png.pixels().len() { return Err("画笔未局部改变命中区域".into()); }
+            run.steps.insert("standalone_glb_texture_paint".into(), json!({"brush_pixels":painted, "color":CUSTOM}));
             Step::PaintVisible
         }
         Step::PaintVisible => {
@@ -311,7 +421,14 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         }
         Step::Close => {
             if world.resource::<MeshEditState>().surface_open() { return Ok(None); }
+            let restored = world.resource::<SceneEditorSidebarState>().right;
+            if json!(format!("{restored:?}")) != run.steps["surface_entry_page"]
+                || world.resource::<SceneEditorLayoutState>().inspector_shown() { return Err("退出 UV 未恢复右栏".into()); }
+            if !click(world, run, window, |b: &SceneEditorLayoutButton| b.0 == EditorLayoutAction::Inspector) {
+                return Ok(None);
+            }
             run.steps.insert("standalone_glb_surface".into(), json!({
+                "hidden_sidebar_restored":true, "properties_roundtrip":true,
                 "uv_changed":true, "uv_count":run.author.uv_after.len(), "picked_image":"swatch.png",
                 "texture_loaded":true, "history_offsets":HISTORY, "undo_redo_visible":true,
                 "restored_before_mesh_save": true,

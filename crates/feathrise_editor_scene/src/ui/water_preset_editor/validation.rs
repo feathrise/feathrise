@@ -368,8 +368,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             {
                 press(world, run, window, WaterPresetAction::ToggleColorPicker);
             } else {
-                let target = visible(world, |c: &super::color_controls::ColorSlider| {
-                    c.channel == 1
+                let target = visible(world, |c: &crate::ui::color_picker::ColorSlider| {
+                    matches!(c.target, crate::ui::color_picker::Picker::Water(_)) && c.channel == 1
                 });
                 if click(world, &mut run.click, window, target) {
                     run.step = ClosePicker;
@@ -389,8 +389,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             }
         }
         SetAlpha => {
-            let target = visible(world, |c: &super::color_controls::ColorSlider| {
-                c.channel == 3
+            let target = visible(world, |c: &crate::ui::color_picker::ColorSlider| {
+                matches!(c.target, crate::ui::color_picker::Picker::Water(_)) && c.channel == 3
             });
             if click(world, &mut run.click, window, target) {
                 run.step = DragAlpha;

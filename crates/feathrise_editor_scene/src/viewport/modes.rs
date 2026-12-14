@@ -10,6 +10,8 @@ use bevy::prelude::*; // 模式资源与固定UI系统注册。 // 模式在输�
 mod ui; // 固定左上角模式和类别筛选按钮。
 mod mesh_edit_ui; // 网格拓扑编辑与普通作者画笔使用独立模式及意图。
 pub(crate) use mesh_edit_ui::{MeshEditToolbarRoot, mesh_edit_status};
+#[cfg(feature = "validation")]
+pub(crate) use mesh_edit_ui::surface::Channel as SurfaceColorChannel;
 #[cfg(any(test, feature = "validation"))]
 pub(crate) use mesh_edit_ui::validation_mesh_button;
 pub(crate) use ui::ControlsRoot as ViewportControlsRoot; // 手柄按本帧真实控件矩形阻止初次按下穿透。
@@ -220,6 +222,7 @@ pub fn block_overlay_cursor(
 }
 
 pub fn install(app: &mut App) {
+    mesh_edit_ui::surface::install(app);
     app.init_resource::<ViewportModeState>() // 独立编辑器启动即有安全默认模式。
         .init_resource::<mesh_edit_ui::MeshAdvancedMenuState>()
         .add_systems(Update, ui::setup.in_set(SceneEditorSystemSet::Tasks)) // 视口节点建立后只生成一次固定控件。

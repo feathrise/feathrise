@@ -13,7 +13,9 @@ use crate::authoring::mesh_edit::{NodeAction, NodeKind};
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::ui::theme as colors;
 use crate::viewport::components::{ViewportCanvas, ViewportHost};
-use crate::authoring::mesh_edit::{MeshSurfaceAction, MeshUvPreview, PaintAction, UvCheck, SWATCHES};
+use crate::authoring::mesh_edit::{MeshSurfaceAction, UvCheck, SWATCHES};
+
+pub(super) mod surface;
 
 #[derive(Component)]
 pub(crate) struct MeshEditToolbarRoot;
@@ -29,7 +31,7 @@ pub(super) enum MeshEditInfo {
     Selection,
     Source,
     SurfaceMaterial,
-    SurfacePanel,
+    SurfaceSource,
     UvStatus,
     SurfacePreview,
     NodePanel,
@@ -156,7 +158,6 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host
             }
         }); // 高级入口仍在原工具栏背景内折行，避免单行拉长或浮层溢出窄视口。
         subdivision_controls(bar, font);
-        surface_controls(bar, font);
     });
 }
 
@@ -190,89 +191,6 @@ fn action_icon(parent: &mut ChildSpawnerCommands, action: MeshEditAction) {
             &[(12.,17.), (12.,22.)], &[(12.,9.), (12.,1.)], &[(8.,5.), (12.,1.), (16.,5.)]]); }
         _ => {}
     }
-}
-
-fn surface_controls(row: &mut ChildSpawnerCommands, font: &Handle<Font>) {
-    use MeshSurfaceAction as Action;
-    let line = Node { width: percent(100), align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap,
-        column_gap: px(3), row_gap: px(3), ..default() };
-    row.spawn((MeshEditInfo::SurfacePanel, Node { display: Display::None, width: percent(100),
-        flex_direction: FlexDirection::Column, row_gap: px(4), ..default() })).with_children(|panel| {
-        // 所有表面按钮都由原工具栏分发，切模式、换标签或开始手势后不消费迟到点击。
-        panel.spawn((MeshEditInfo::SurfacePreview, line.clone())).with_children(|group| {
-            group.spawn((MeshUvPreview, ImageNode { color: Color::NONE, ..default() }, Pickable::IGNORE,
-                Node { width: px(145), height: px(145), flex_shrink: 0., ..default() }));
-            group.spawn(Node { flex_grow: 1., flex_basis: px(149), min_width: px(0), ..line.clone() })
-                .with_children(|uv| {
-                    uv.spawn((MeshEditInfo::NodeStatus, Text::default(), Pickable::IGNORE,
-                        TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
-                        TextColor(colors::TEXT_PRIMARY), Node { width: percent(100), ..default() }));
-                    for (label, action, width) in [
-                        ("上一节点", NodeAction::Select(-1), 73.), ("下一节点", NodeAction::Select(1), 73.),
-                        ("输入 A", NodeAction::Link(0), 73.), ("输入 B", NodeAction::Link(1), 73.),
-                    ] { button(uv, font, label, MeshEditAction::Surface(Action::Nodes(action)), width, false, false); }
-                    uv.spawn((MeshEditInfo::UvStatus, Text::default(), Pickable::IGNORE,
-                        TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
-                        TextColor(colors::TEXT_PRIMARY), Node { width: percent(100), ..default() }));
-                    for (label, category) in [
-                        ("选重叠", UvCheck::Overlap), ("选拉伸", UvCheck::Stretch),
-                        ("选退化", UvCheck::Collapsed), ("选缺 UV", UvCheck::Missing),
-                    ] { button(uv, font, label, MeshEditAction::Surface(Action::Check(category)), 73., false, false); }
-                    for (label, action, width) in [
-                        ("自动展开 UV", Action::Unwrap, 149.),
-                        ("U−", Action::Translate(-1, 0), 35.), ("U+", Action::Translate(1, 0), 35.),
-                        ("V−", Action::Translate(0, -1), 35.), ("V+", Action::Translate(0, 1), 35.),
-                        ("−15°", Action::Rotate(-1), 73.), ("+15°", Action::Rotate(1), 73.),
-                        ("缩小 UV", Action::Scale(-1), 73.), ("放大 UV", Action::Scale(1), 73.),
-                    ] { button(uv, font, label, MeshEditAction::Surface(action), width, false, false); }
-                });
-        });
-        panel.spawn(line.clone()).with_children(|paint| {
-            for index in 0..SWATCHES.len() {
-                button(paint, font, "", MeshEditAction::Surface(Action::Color(index)), 35., false, false);
-            }
-            button(paint, font, "新建并分配", MeshEditAction::Surface(Action::NewMaterial), 149., false, false);
-            button(paint, font, "图片材质", MeshEditAction::Surface(Action::Texture), 149., false, false);
-        });
-        panel.spawn(line.clone()).with_children(|slots| {
-            button(slots, font, "‹", MeshEditAction::Surface(Action::StepMaterial(-1)), 27., false, false);
-            slots.spawn((MeshEditInfo::SurfaceMaterial, Text::default(),
-                TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
-                TextColor(colors::TEXT_PRIMARY), TextLayout::no_wrap(), Pickable::IGNORE,
-                Node { min_width: px(0), flex_grow: 1., overflow: Overflow::clip_x(), ..default() }));
-            button(slots, font, "›", MeshEditAction::Surface(Action::StepMaterial(1)), 27., false, false);
-            button(slots, font, "分配到选面", MeshEditAction::Surface(Action::Assign), 84., false, false);
-        });
-        panel.spawn(line.clone()).with_children(|tools| {
-            button(tools, font, "UV 检查", MeshEditAction::Surface(Action::Check(UvCheck::Toggle)), 98., false, false);
-            button(tools, font, "纹理绘制", MeshEditAction::Surface(Action::Paint(PaintAction::Toggle)), 98., false, false);
-            button(tools, font, "材质节点", MeshEditAction::Surface(Action::Nodes(NodeAction::Toggle)), 98., false, false);
-        });
-        panel.spawn((MeshEditInfo::NodePanel, line.clone())).with_children(|tools| {
-            use NodeAction::*;
-            for (label, action, width) in [
-                ("＋颜色", Add(NodeKind::Color), 73.), ("＋棋格", Add(NodeKind::Checker), 73.),
-                ("＋渐变", Add(NodeKind::Gradient), 73.), ("＋噪波", Add(NodeKind::Noise), 73.),
-                ("＋混合", Add(NodeKind::Mix), 73.), ("＋叠底", Add(NodeKind::Multiply), 73.),
-                ("参数 −", Adjust(-1), 73.), ("参数 +", Adjust(1), 73.),
-                ("接基础色", Output(0), 73.), ("接粗糙度", Output(1), 73.),
-                ("接金属度", Output(2), 73.), ("接发光", Output(3), 73.),
-                ("写入颜色", Tint, 73.), ("删除节点", Remove, 73.),
-                ("读取节点", Load, 73.), ("烘焙选面", Apply, 73.),
-            ] { button(tools, font, label, MeshEditAction::Surface(Action::Nodes(action)), width, false, false); }
-        });
-        panel.spawn((MeshEditInfo::PaintPanel, line)).with_children(|tools| {
-            use PaintAction::*;
-            for (label, action, width) in [
-                ("画笔", Brush, 73.), ("橡皮擦", Erase, 73.), ("填充", Fill, 73.), ("吸色", Sample, 73.),
-                ("笔径 −", Radius(-1), 73.), ("笔径 +", Radius(1), 73.), ("X 镜像", Mirror, 149.),
-                ("空白贴图", Blank, 149.), ("保存贴图", Save, 149.),
-            ] { button(tools, font, label, MeshEditAction::Surface(Action::Paint(action)), width, false, false); }
-            tools.spawn((MeshEditInfo::PaintStatus, Text::default(), Pickable::IGNORE,
-                TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
-                TextColor(colors::TEXT_PRIMARY), Node { width: percent(100), ..default() }));
-        });
-    });
 }
 
 fn subdivision_controls(row: &mut ChildSpawnerCommands, font: &Handle<Font>) {
@@ -323,10 +241,13 @@ fn subdivision_controls(row: &mut ChildSpawnerCommands, font: &Handle<Font>) {
 
 fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
     action: MeshEditAction, width: f32, editing_only: bool, moving_only: bool) {
+    let surface = !editing_only && matches!(action, MeshEditAction::Surface(_));
     let mut button = parent.spawn((
         InteractionButton, MeshEditButton(action), FocusPolicy::Block,
         Node {
             min_width: px(width), height: px(26), flex_shrink: 0.0, column_gap: px(4),
+            flex_grow: if surface && !matches!(action, MeshEditAction::Surface(
+                MeshSurfaceAction::StepMaterial(_) | MeshSurfaceAction::Toggle | MeshSurfaceAction::Assign)) { 1. } else { 0. },
             padding: UiRect::horizontal(px(4)),
             margin: UiRect::left(px(if matches!(action, MeshEditAction::Kind(MeshElementKind::Vertex) | MeshEditAction::Extrude) { 6 } else { 0 })),
             display: if editing_only { Display::None } else { Display::Flex },
@@ -336,6 +257,10 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
         },
         BackgroundColor(colors::SLOT_BG), BorderColor::all(colors::COPPER_BORDER_WEAK),
     ));
+    if matches!(action, MeshEditAction::Surface(MeshSurfaceAction::Color(_))) {
+        button.insert(feathrise_editor_ui::EditorLiteralColor);
+        return;
+    }
     if editing_only { button.insert(MeshEditOnly); }
     if moving_only { button.insert(MeshMoveOnly); }
     let checked = matches!(action, MeshEditAction::ToggleSymmetry | MeshEditAction::ToggleProportional
@@ -435,7 +360,8 @@ pub(crate) fn validation_mesh_button(world: &mut World, action: Option<MeshEditA
 pub(super) fn input(
     editor: Res<SceneEditorState>, guard: Res<SceneEditorNumericScrubMouseGuard>,
     mut state: Option<ResMut<MeshEditState>>,
-    buttons: Query<(Entity, &MeshEditButton, &EditorButtonClick), Changed<EditorButtonClick>>,
+    buttons: Query<(Entity, &MeshEditButton, &EditorButtonClick, Has<MeshEditOnly>), Changed<EditorButtonClick>>,
+    sidebar: Option<Res<crate::ui::sidebars::SceneEditorSidebarState>>,
     nodes: Query<(&Node, Option<&ChildOf>)>,
     owners: Query<(Option<&ChildOf>, Option<&ViewportHost>, Option<&ViewportCanvas>)>,
     toggles: Query<(Entity, &EditorButtonClick), (With<MeshAdvancedToggle>, Changed<EditorButtonClick>)>,
@@ -464,10 +390,15 @@ pub(super) fn input(
         if let Some(menu) = menu.as_deref_mut() { menu.open = !menu.open; }
         return;
     }
-    for (entity, button, click) in &buttons {
+    for (entity, button, click, toolbar) in &buttons {
         if !action_available(state, button.0) { continue; } // 忙碌或元素类型不支持的迟到点击不能替换当前事务。
-        if click.is_clicked() && super::ui::controls_visible(entity, &nodes)
-            && super::ui::control_host(entity, &owners) == host.active() {
+        if !click.is_clicked() || !super::ui::controls_visible(entity, &nodes) { continue; }
+        // 右侧工具页跟随当前网格，不属于任一固定画布。换页或切文档后的旧点击不转发。
+        let owned = if !toolbar && matches!(button.0, MeshEditAction::Surface(_)) {
+            state.viewport_host() == host.active() && sidebar.as_ref().is_some_and(|s|
+                s.right == crate::ui::sidebars::EditorRightSidebarTab::Surface)
+        } else { super::ui::control_host(entity, &owners) == host.active() };
+        if owned {
             state.request = Some(button.0);
             // 连续调节比例半径时保留已展开的参数，不需要每次重开菜单。
             if let Some(menu) = menu.as_deref_mut() && !matches!(button.0, MeshEditAction::ToggleProportional
@@ -523,12 +454,9 @@ pub(super) fn style(
         let owner = owner.copied().unwrap_or(ViewportHost::Scene);
         let display = if active_host == Some(owner) { Display::Flex } else { Display::None };
         if root.display != display { root.display = display; }
-        // UV 小窗打开时让工具栏和调色板纵向排布，给视口中央的当前选面留出预览空间。
-        let preferred = if active && state.as_ref().is_some_and(|state| state.surface_open()) {
-            310.0
-        } else { match (active, locale == EditorLocale::English) {
+        let preferred = match (active, locale == EditorLocale::English) {
             (true, true) => 526.0, (true, false) => 436.0, (false, true) => 136.0, _ => 118.0,
-        }};
+        };
         super::ui::place_controls(&mut root, &viewports, owner, preferred, 8);
         let gap = px(if active { 3 } else { 0 });
         if root.row_gap != gap { root.row_gap = gap; }
@@ -553,7 +481,8 @@ pub(super) fn style(
                 .and_then(MeshEditState::surface_material_label),
             MeshEditInfo::PaintStatus => editing.filter(|state| state.paint_open()).map(MeshEditState::paint_status),
             MeshEditInfo::PaintPanel => None,
-            MeshEditInfo::SurfacePanel => None,
+            MeshEditInfo::SurfaceSource => editing.and_then(|s| s.surface_path().map(|path|
+                format!("{} · {}", crate::ui::gltf_browser::asset_file_name(path), s.selection_caption(locale)))),
             MeshEditInfo::SurfacePreview | MeshEditInfo::NodePanel => None,
             MeshEditInfo::NodeStatus => editing.filter(|state| state.nodes_open()).map(|s| s.node_caption(locale)),
             MeshEditInfo::UvStatus => editing.filter(|state| state.checking_uv()).map(|s| s.uv_caption(locale)),
@@ -562,15 +491,18 @@ pub(super) fn style(
         let visible = caption.is_some() || matches!(item, MeshEditInfo::ToggleIcon(mode) if *mode == active)
             || matches!(item, MeshEditInfo::SurfacePreview) && editing.is_some_and(|s| s.surface_open() && !s.paint_open())
             || matches!(item, MeshEditInfo::NodePanel) && !busy && editing.is_some_and(MeshEditState::nodes_open)
-            || matches!(item, MeshEditInfo::PaintPanel) && !busy && editing.is_some_and(MeshEditState::paint_open)
-            || matches!(item, MeshEditInfo::SurfacePanel) && !busy && editing.is_some_and(MeshEditState::surface_open);
+            || matches!(item, MeshEditInfo::PaintPanel) && !busy && editing.is_some_and(MeshEditState::paint_open);
         let display = if visible { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
         if let (Some(caption), Some(mut text)) = (caption, text) && text.as_str() != caption { **text = caption; }
     }
     for (button, interaction, mut node, mut background, mut border, editing_only, moving_only, checked) in &mut buttons {
         let hidden = editing_only && (!active || if moving_only { !busy } else { busy })
-            || state.as_ref().is_some_and(|state| !action_available(state, button.0));
+            || state.as_ref().is_some_and(|state| match button.0 {
+                // 框选、拖动时保留侧栏布局；输入仍由 action_available 拒绝。
+                MeshEditAction::Surface(action) if !editing_only => !state.surface_available(action),
+                _ => !action_available(state, button.0),
+            });
         let display = if hidden { Display::None } else { Display::Flex };
         if node.display != display { node.display = display; }
         let selected = state.as_ref().is_some_and(|state| active && match button.0 {
@@ -588,6 +520,8 @@ pub(super) fn style(
         });
         if let Some(mut checked) = checked { checked.set_if_neq(EditorChecked(selected)); }
         if let MeshEditAction::Surface(MeshSurfaceAction::Color(index)) = button.0 {
+            let size = UiRect::all(px(if selected { 2 } else { 1 }));
+            if node.border != size { node.border = size; }
             let [r, g, b] = SWATCHES[index];
             let color = Color::srgb_u8(r, g, b);
             let edge = if selected { colors::TAB_ACTIVE_BORDER } else if *interaction == UiInteraction::Hovered {

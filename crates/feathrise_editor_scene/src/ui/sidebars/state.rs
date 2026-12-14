@@ -86,6 +86,7 @@ pub enum EditorRightSidebarTab {
     Environment, // 顶部环境模块的工具正文；天空作者参数与天气调试独立，气候只读。
     Rigging,     // 当前模型的绑骨与外部动作，占用既有动态工具槽。
     Weights,     // 当前模型的蒙皮草稿，占用同一动态工具槽。
+    Surface,     // 点边面工作台的 UV、材质、纹理绘制与节点。
 }
 
 /// 一个静态页签按钮或页面容器的完整左右身份。
@@ -186,6 +187,8 @@ pub struct SceneEditorSidebarState {
     pub right: EditorRightSidebarTab, // 当前唯一可见右栏页。
     pub(crate) rigging_available: bool, // 中央活动绑骨或已蒙皮模型覆盖动态工具槽。
     pub(crate) weight_available: bool, // 调权只跟随具有草稿身份的中央 GLB。
+    // 只有主动进入面编辑工具时记录一次。临时查看属性、切子工具或重载草稿不覆盖返回位置。
+    pub(crate) surface_return: Option<(EditorRightSidebarTab, bool)>,
     pub inspector: EditorInspectorTarget, // 切换工具后返回属性，恢复最后一次显式检查来源。
     pub(crate) scene_config_expanded: bool,
     pub scene_tree: SceneTreeSettings,
@@ -204,6 +207,7 @@ impl Default for SceneEditorSidebarState {
             right: EditorRightSidebarTab::Scene, // 首次打开显示所选属性或空选择提示。
             rigging_available: false,
             weight_available: false,
+            surface_return: None,
             inspector: EditorInspectorTarget::Scene,
             scene_config_expanded: false,
             scene_tree: SceneTreeSettings::default(),
@@ -222,13 +226,7 @@ impl SceneEditorSidebarState {
             EditorSidebarTab::Navigator(navigator) => self.navigator == navigator,
             EditorSidebarTab::Left(left) => self.left == left, // 返回属性或资产后仍记忆上一次工具模块。
             EditorSidebarTab::Right(EditorRightSidebarTab::Tools) => {
-                if self.weight_available {
-                    self.right == EditorRightSidebarTab::Weights
-                } else if self.rigging_available {
-                    self.right == EditorRightSidebarTab::Rigging
-                } else {
-                    matches!(self.right, EditorRightSidebarTab::Tools | EditorRightSidebarTab::Environment)
-                }
+                self.right == self.dynamic_tool_page()
             }
             EditorSidebarTab::Right(EditorRightSidebarTab::Scene) => matches!(self.right, EditorRightSidebarTab::Scene | EditorRightSidebarTab::Assets | EditorRightSidebarTab::SceneEntry | EditorRightSidebarTab::SceneConfig | EditorRightSidebarTab::Cinematic),
             EditorSidebarTab::Right(right) => self.right == right,
@@ -236,7 +234,9 @@ impl SceneEditorSidebarState {
     }
 
     pub(crate) fn dynamic_tool_page(&self) -> EditorRightSidebarTab {
-        if self.weight_available {
+        if self.surface_return.is_some() {
+            EditorRightSidebarTab::Surface
+        } else if self.weight_available {
             EditorRightSidebarTab::Weights
         } else if self.rigging_available {
             EditorRightSidebarTab::Rigging

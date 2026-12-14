@@ -154,6 +154,7 @@ pub(super) struct Witness {
     mesh_topology: Vec<[f32; 3]>,
     uv_before: Vec<[f32; 2]>,
     uv_after: Vec<[f32; 2]>,
+    paint_before: Vec<u8>,
 }
 
 impl Witness {
@@ -161,7 +162,7 @@ impl Witness {
         Self { original, pointer: None, tab: None, viewport_distances: [0.0; 2], rows: Vec::new(), readback: None, disk: None,
             morph_generation: 0, morph_node: None, morph_cursor: DVec2::ZERO, mesh_cursor: 0, mesh_counts: [0; 3],
             mesh_before: Vec::new(), mesh_after: Vec::new(), mesh_topology: Vec::new(),
-            uv_before: Vec::new(), uv_after: Vec::new() }
+            uv_before: Vec::new(), uv_after: Vec::new(), paint_before: Vec::new() }
     }
 }
 

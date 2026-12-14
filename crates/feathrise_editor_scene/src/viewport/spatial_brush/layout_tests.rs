@@ -44,6 +44,7 @@ fn spatial_controls_wrap_with_real_chinese_font_in_narrow_and_scaled_viewports()
         ))
         .init_asset::<Image>() // 竖向模式栏正式加载透明图标；布局夹具也须登记图像资产类型。
         .init_resource::<UiSurface>()
+        .init_resource::<crate::authoring::mesh_edit::MeshEditState>()
         .insert_resource(UiScale(scale))
         .insert_resource({ let mut sidebar = crate::ui::sidebars::SceneEditorSidebarState::default(); sidebar.left = crate::ui::sidebars::EditorLeftSidebarTab::Terrain; sidebar })
         .add_message::<feathrise_editor_ui::NumericInputSetValue>()

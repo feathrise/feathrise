@@ -1,5 +1,6 @@
 //! F12全屏编辑器BSN壳、动态列表和交互系统。
 
+pub(crate) mod color_picker; // 水体和建模共用的 sRGB 色块、色值与滑杆。
 pub(crate) mod action_availability; // 顶栏与视口命令的样式、说明和输入共享真实可用资格。
 pub(crate) mod actions; // 工具按钮、快捷键和选中态回显。
 pub(crate) mod external_files; // 资产外部打开共享结构化请求与唯一后台启动槽。

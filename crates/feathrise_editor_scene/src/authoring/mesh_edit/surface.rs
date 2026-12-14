@@ -18,7 +18,7 @@ use bevy::{prelude::*, tasks::IoTaskPool};
 use feathrise_editor_animation_model::data::{AnimationDocument, MeshSurfaceEdit};
 use std::{path::PathBuf, sync::{Arc, atomic::{AtomicU64, Ordering}}};
 
-/// 工具栏色板为 sRGB，GLB 存储线性分量。图片默认用白色相乘，保留源图颜色。
+/// 快捷色仅提供常用的 sRGB 初值。材质、画笔和颜色节点共同使用当前的实际 RGB。
 pub(crate) const SWATCHES: [[u8; 3]; 8] = [
     [255, 255, 255], [245, 180, 134], [182, 66, 56], [239, 177, 71],
     [49, 148, 123], [68, 125, 199], [113, 75, 144], [39, 48, 64],
@@ -30,7 +30,7 @@ pub(super) struct SurfacePanel {
     pub nodes: NodePanel,
     pub paint: super::paint::PaintPanel,
     pub open: bool,
-    color: usize,
+    palette: bool,
     material: usize,
     picker: Option<(u64, Arc<NativeSource>, MeshSelection)>,
     // 场景静态模型切到同一工作台的完整源文档时，只允许同一文件、同一节点复用选区。
@@ -55,8 +55,26 @@ impl MeshEditState {
         Some(document)
     }
 
+    /// 保存、撤销和材质分配会短暂卸下图元，工具页在此期间仍属于当前网格。
+    pub(crate) fn surface_active(&self) -> bool {
+        self.surface.open && self.kind == MeshElementKind::Face && self.active()
+    }
+
     pub(crate) fn surface_open(&self) -> bool {
-        self.surface.open && self.kind == MeshElementKind::Face && self.surface_document().is_some()
+        self.surface_active() && self.surface_document().is_some()
+    }
+
+    pub(crate) fn surface_path(&self) -> Option<&str> {
+        let NativeOrigin::Asset { binding, .. } = &self.surface_source()?.origin else { return None; };
+        Some(&binding.path)
+    }
+
+    pub(crate) fn surface_color(&self) -> [u8; 3] {
+        self.surface.paint.color
+    }
+
+    pub(crate) fn set_surface_channel(&mut self, channel: usize, value: u8) {
+        self.surface.paint.color[channel] = value;
     }
 
     pub(crate) fn surface_available(&self, action: MeshSurfaceAction) -> bool {
@@ -86,10 +104,10 @@ impl MeshEditState {
         match action {
             MeshSurfaceAction::Check(command) => self.uv_checked(command),
             MeshSurfaceAction::Paint(command) => self.surface.paint.selected(command),
-            MeshSurfaceAction::Color(index) if self.paint_open() => SWATCHES[index] == self.surface.paint.color,
+            MeshSurfaceAction::Palette => self.surface.palette,
             MeshSurfaceAction::Nodes(command) => self.node_selected(command),
             MeshSurfaceAction::Toggle => self.surface_open(),
-            MeshSurfaceAction::Color(index) => index == self.surface.color,
+            MeshSurfaceAction::Color(index) => SWATCHES[index] == self.surface_color(),
             _ => false,
         }
     }
@@ -123,7 +141,7 @@ impl MeshEditState {
             Nodes(command) if command != NodeAction::Apply => {
                 self.surface.picker = None;
                 let slot = self.surface.material.min(count.saturating_sub(1));
-                return self.node_action(command, source, slot, SWATCHES[self.surface.color]);
+                return self.node_action(command, source, slot, self.surface_color());
             }
             Toggle => {
                 self.sculpt.active = None;
@@ -139,8 +157,11 @@ impl MeshEditState {
                 self.surface.picker = None;
                 return Ok(if self.surface.open { "选面或按 A 全选，UV 和材质操作只应用到选面" } else { "已收起 UV 与材质" });
             }
+            Palette => {
+                self.surface.palette = !self.surface.palette;
+                return Ok(if self.surface.palette { "拖动滑杆或输入 0–255 的 RGB 色值" } else { "已收起调色" });
+            }
             Color(index) if index < SWATCHES.len() => {
-                self.surface.color = index;
                 self.surface.paint.color = SWATCHES[index];
                 if self.paint_open() { return Ok("已选择绘制颜色"); }
                 if self.nodes_open() { return Ok("点「写入颜色」修改当前颜色节点，或点「＋颜色」新增节点"); }
@@ -165,7 +186,7 @@ impl MeshEditState {
             Scale(step) => MeshSurfaceEdit::Transform { offset: Vec2::ZERO, angle: 0., scale: 1.1_f32.powi(step as i32) },
             Assign => MeshSurfaceEdit::Assign(self.surface.material.min(count - 1)),
             NewMaterial => {
-                let [r, g, b] = SWATCHES[self.surface.color];
+                let [r, g, b] = self.surface_color();
                 MeshSurfaceEdit::Create { color: bevy::prelude::Color::srgb_u8(r, g, b).to_linear().to_f32_array(), image: None }
             }
             Texture if image.is_some() => MeshSurfaceEdit::Create { color: [1.; 4], image },

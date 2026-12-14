@@ -116,6 +116,14 @@ pub(crate) fn right_sidebar(
                 Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column }--
             @scene_page(asset_properties_page(scenes, weight_scenes, animation_scenes), (animation_scenes.material_slots)())--
             @super::left::tools_page()--
+            SceneEditorSidebarPage(EditorSidebarTab::Right(EditorRightSidebarTab::Surface))
+            SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default()
+            feathrise_editor_ui::EditorScrollArea
+            Node {
+                display: Display::None, width: percent(100), min_width: px(0), min_height: px(0),
+                flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column,
+                overflow: Overflow::scroll_y(),
+            }--
             @super::super::asset_preview::rigging::scene::sidebar_page()--
             @super::super::asset_preview::weights::panel::sidebar_page(weight_scenes)--
             @crate::ui::asset_preview::documents::cinematic::properties_page()--

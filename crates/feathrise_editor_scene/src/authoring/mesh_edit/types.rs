@@ -77,6 +77,7 @@ pub(crate) enum MeshSurfaceAction {
     Rotate(i8),
     Scale(i8),
     StepMaterial(i8),
+    Palette,
     Color(usize),
     NewMaterial,
     Assign,

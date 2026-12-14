@@ -94,6 +94,22 @@ pub(super) fn enter(app: &mut App, node: Entity) {
 }
 
 #[test]
+fn folding_inspector_keeps_mesh_selection_and_discards_simultaneous_input() {
+    use crate::{resources::SceneEditorLayoutState, types::EditorLayoutAction};
+    let (mut app, _, node) = app();
+    enter(&mut app, node);
+    let selected = app.world().resource::<MeshEditState>().selected.clone();
+    app.world_mut().resource_mut::<SceneEditorLayoutState>().toggle(EditorLayoutAction::Inspector);
+    request(&mut app, MeshEditAction::Kind(MeshElementKind::Face));
+    fixture::step(&mut app, node, Vec2::ZERO);
+    app.world_mut().resource_mut::<SceneEditorLayoutState>().owns_mouse_this_frame = false;
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let state = app.world().resource::<MeshEditState>();
+    assert!(state.active() && state.selected.same_snapshot(&selected));
+    assert_eq!(state.kind, MeshElementKind::Vertex);
+}
+
+#[test]
 fn symmetry_toolbar_pairs_extrusion_faces_only_for_the_current_edit_session() {
     let (mut app, _, node) = app();
     enter_empty(&mut app, node);

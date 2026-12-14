@@ -2071,6 +2071,10 @@ ui_bsn.invalid_layout	布局包含无法写入 BSN 的属性	The layout contains
 ui_bsn.select_delete	请选择可删除的控件	Select a widget to delete
 ui_bsn.select_container	请选择容器	Select a container
 mesh.surface.toggle	UV 与材质	UV & Materials
+mesh.surface.close	退出 UV	Exit UV
+mesh.surface.rgb	自定义颜色	Custom color
+mesh.surface.rgb_help	拖动滑杆或输入 0–255 的 RGB 色值	Drag the sliders or enter RGB values from 0 to 255
+mesh.surface.rgb_closed	已收起调色	Color controls collapsed
 mesh.surface.unwrap	自动展开 UV	Unwrap UV
 mesh.uv.inspect	UV 检查	Check UV
 mesh.uv.inspect_help	红色为重叠，橙色为拉伸达到 2 倍，紫色为退化。按类别选面后可直接展开 UV。	Red marks overlaps, amber marks stretch of 2× or more, and purple marks flat triangles. Select a category to unwrap those faces.

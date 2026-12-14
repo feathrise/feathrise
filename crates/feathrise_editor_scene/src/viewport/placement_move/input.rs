@@ -165,6 +165,10 @@ impl MoveInputContext<'_, '_> {
             || self.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| self.fields.contains(entity))
     }
 
+    pub(crate) fn layout_owns_mouse(&self) -> bool {
+        self.layout.drag.is_some() || self.layout.owns_mouse_this_frame
+    }
+
     /// 属性输入暂时接管键鼠，仍保留同一文件上的选区。
     pub(crate) fn asset_document_ready(&self, editor: &SceneEditorState) -> bool {
         (self.asset_host() || self.media.as_ref().is_some_and(|media| media.scene_tool_active()))
@@ -203,8 +207,7 @@ impl MoveInputContext<'_, '_> {
             && !self.deletion.busy()
             && self.courtyard.mode == CourtyardViewportMode::Idle
             && !self.transform.relocation_armed()
-            && self.layout.drag.is_none()
-            && !self.layout.owns_mouse_this_frame
+            && !self.layout_owns_mouse()
     }
 }
 

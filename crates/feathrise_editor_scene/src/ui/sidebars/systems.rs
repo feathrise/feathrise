@@ -242,7 +242,9 @@ pub(crate) fn sync_editor_sidebar_presentation(
                     let label = locale.text(tree_key);
                     if text.as_str() != label { **text = label.to_owned(); }
                 } else if tab_button.is_some_and(|button| button.0 == EditorSidebarTab::Right(EditorRightSidebarTab::Tools)) {
-                    let label = if state.weight_available {
+                    let label = if state.dynamic_tool_page() == EditorRightSidebarTab::Surface {
+                        locale.text("mesh.surface.toggle")
+                    } else if state.weight_available {
                         if locale == feathrise_editor_ui::localization::EditorLocale::English { "Weights" } else { "权重" }
                     } else if state.rigging_available {
                         locale.text("rig.tab")

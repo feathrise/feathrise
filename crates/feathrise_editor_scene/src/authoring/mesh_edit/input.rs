@@ -760,6 +760,7 @@ pub(super) fn handle_input(
         scene_context_ready,
         asset_context_ready,
         field_owns_input,
+        layout_owns_mouse,
         window_focused,
         pointer_over_ui,
         snapping,
@@ -839,6 +840,7 @@ pub(super) fn handle_input(
             context.scene_commands_ready(&editor) && !external_owns_mouse,
             context.asset_document_ready(&editor) && !external_owns_mouse,
             context.field_owns_input(),
+            context.layout_owns_mouse(),
             context.window_focused(),
             context.pointer_over_ui(),
             context.snap_settings(),
@@ -995,8 +997,10 @@ pub(super) fn handle_input(
         },
         _ => false,
     };
+    // 收放右栏或拖动分隔条只暂时占用鼠标。保留空闲网格的选区，仍核对文档、目标和模式。
+    let pause_for_layout = layout_owns_mouse && !state.moving() && !state.surface.paint.drawing();
     if state.active()
-        && (!available
+        && ((!available && !pause_for_layout)
             || mode.mode != ViewportMode::Select
             || !state.target.as_ref().is_some_and(|target| match target {
                 EditTarget::Scene(target) => !asset_host && target_is_current(target, &editor, &session, selected.as_ref(), wall),
@@ -1010,8 +1014,8 @@ pub(super) fn handle_input(
         editor.status = "点边面编辑已结束；未确认的元素变换已取消".into();
         return;
     }
-    // 属性面板输入形态位移时保留当前文件选区，键鼠不能穿透到网格工具。
-    if asset_host && field_owns_input && !state.moving() { return; }
+    // 布局调整和属性数值输入期间，键鼠不能穿透到网格工具。
+    if pause_for_layout || (asset_host && field_owns_input && !state.moving()) { return; }
     if !window_focused {
         state.surface.paint.cancel();
         if state.waiting_pick.take().is_some() {
