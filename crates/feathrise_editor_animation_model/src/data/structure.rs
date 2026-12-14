@@ -15,6 +15,8 @@ mod mesh;
 mod author_mesh; // 场景作者配方沿用同一完整 GLB 草稿与历史，不退化成三角网格。
 mod morph;
 mod weights;
+mod skeleton;
+pub use skeleton::{JointEdit, is_manual_joint};
 mod transfer;
 pub use mesh::{BevelCorner, ExtrusionSide, MeshGeometry, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
 pub use mesh::{GlbAuthorSkinParts, GlbAuthoringNode, GlbAuthoringView, GlbSkinPart, GlbSkinPartSource, GlbSkinPartition, GlbSkinParts, GlbWideWeights};
@@ -415,6 +417,10 @@ impl GlbStructure {
 
     /// 文件内移动保留节点序号、其余场景和所有资源。只有可无损变换父空间时才接纳换父。
     pub fn move_node(&mut self, index: usize, parent: GlbParent) -> Result<(), String> {
+        self.move_node_checked(index, parent, false)
+    }
+
+    fn move_node_checked(&mut self, index: usize, parent: GlbParent, joint: bool) -> Result<(), String> {
         child_indices(&self.json, parent)?;
         let hierarchy = Hierarchy::read(&self.json)?;
         let previous = hierarchy.parent(index)?;
@@ -426,8 +432,8 @@ impl GlbStructure {
         if next_lineage.contains(&index) {
             return Err("不能将节点移动到自身或其子节点下".into());
         }
-        let subtree = subtree_indices(&self.json, index)?;
-        check_unbound(&self.json, &subtree)?;
+        // 骨架专用命令已验证蒙皮归属，其余节点仍须禁止隐式改变骨架结构。
+        if !joint { check_unbound(&self.json, &subtree_indices(&self.json, index)?)?; }
         let shared = previous_lineage
             .iter()
             .zip(&next_lineage)

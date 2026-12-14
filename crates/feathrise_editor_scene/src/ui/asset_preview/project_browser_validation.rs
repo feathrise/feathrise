@@ -4,6 +4,7 @@ mod evidence;
 mod author;
 mod skin;
 mod skin_pick;
+mod kinematics;
 
 pub(crate) use author::offset_x_field;
 pub(crate) use skin::visible_modeling_positions;
@@ -159,6 +160,7 @@ enum Stage {
     VerifyEditorFps,
     GlbAuthor(author::Fixture, author::Stage),
     SkinAuthor(skin::Stage),
+    Kinematics(kinematics::Step),
     Complete,
 }
 
@@ -169,6 +171,7 @@ struct Run {
     original_motion: Vec<u8>,
     author: author::Witness,
     skin: skin::Witness,
+    kinematics: kinematics::Witness,
     replacement_size: u64,
     stage: Stage,
     started: Instant,
@@ -225,6 +228,7 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
     let now = Instant::now();
     app.insert_resource(Run {
         work, assets, original_motion, author, skin, replacement_size, stage: Stage::OpenDirectory, started: now, stage_started: now,
+        kinematics: Default::default(),
         click: None, first_directory_click: false, initial_tools: None,
         splitter_x: None, tab: None, inspector_view: None, picker: None, playback: None,
         motion_model_frame: None, motion_readback: None, saved_motion: None, animation_revision: None,
@@ -289,6 +293,12 @@ fn drive(world: &mut World) {
             "steps":run.steps,"screenshots":run.screenshots,
             "last_asset_directory":directory,"last_project_directory":project,
             "navigator":navigation,"preview":preview,
+            "animation":world.get_resource::<AnimationEditorState>().map(|state| json!({
+                "source":state.source(),"status":state.status,"playing":state.playing,"auto_key":state.auto_key,
+                "editing":state.editable(),"busy":state.busy(),"tool":format!("{:?}",state.pose_tool),
+                "session":state.current().map(|s| json!({"clip":s.clip,"time":s.position,"cursor":s.cursor,
+                    "selected":s.selected_node,"ik":s.ik_enabled,"lock":s.foot_start.as_ref().map(|a| (a.node,a.time))})),
+            })),
             "mesh":world.get_resource::<crate::authoring::mesh_edit::MeshEditState>().map(|mesh| json!({
                 "active":mesh.active(),"moving":mesh.moving(),"selected":mesh.selected_count(),
                 "motion":mesh.validation_motion_status(),
@@ -1110,7 +1120,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let Some(next) = author::advance(world, run, window, fixture, stage)? else { return Ok(None); };
             match (next, fixture) {
                 (author::Stage::Complete, author::Fixture::Static) => Stage::SkinAuthor(skin::Stage::Assets),
-                (author::Stage::Complete, author::Fixture::Skinned) => Stage::Complete,
+                (author::Stage::Complete, author::Fixture::Skinned) => Stage::Kinematics(kinematics::Step::Clip),
                 _ => Stage::GlbAuthor(fixture, next),
             }
         }
@@ -1120,6 +1130,10 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if next == skin::Stage::Complete {
                 Stage::GlbAuthor(author::Fixture::Skinned, author::Stage::SelectPrimitive)
             } else { Stage::SkinAuthor(next) }
+        }
+        Stage::Kinematics(step) => {
+            let Some(next) = kinematics::advance(world, run, window, step)? else { return Ok(None); };
+            if next == kinematics::Step::Complete { Stage::Complete } else { Stage::Kinematics(next) }
         }
         Stage::Complete => return Ok(None),
     };

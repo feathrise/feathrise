@@ -25,7 +25,7 @@ fn displayed(world: &World) -> Option<(&[[f32; 2]], bool)> {
     }
 }
 
-fn ready(world: &World, run: &Run, offset: usize) -> bool {
+pub(super) fn ready(world: &World, run: &Run, offset: usize) -> bool {
     let animation = world.resource::<AnimationEditorState>();
     !animation.busy() && world.resource::<MeshEditState>().input_ready()
         && animation.sessions.get(&run.assets.join(PATH)).is_some_and(|session| {

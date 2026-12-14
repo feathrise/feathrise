@@ -469,6 +469,7 @@ pub(super) fn drive(
                                 revalidation.after = session.document.clone();
                             }
                             if !asset_edit { session.pose = None; }
+                            if structure || resized.is_some() { session.foot_start = None; }
                             if structure { session.selected_node = session.selected_node.filter(|&node| node < session.document.nodes.len()); }
                             clips_changed = previous.clips.len() != session.document.clips.len();
                             channels_changed = !clips_changed && !asset_edit

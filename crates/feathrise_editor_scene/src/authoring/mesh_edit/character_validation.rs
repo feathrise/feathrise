@@ -41,7 +41,7 @@ fn model(document: &mut GlbStructure) -> Result<(), String> {
         document.replace_mesh_positions_transformed(id, mesh, &[PrimitivePositionEdit {
             primitive: 0, expected_positions: &points, expected_indices: &indices, positions: &positions,
         }], &[PrimitivePositionTransform {
-            primitive: 0, local_linear: Mat3::from_diagonal(scale), affected: &affected, mirrored: &[],
+            primitive: 0, local_linear: Mat3::from_diagonal(scale), affected: &affected, mirrored: &[], weighted: &[],
         }])?;
         Ok(())
     };

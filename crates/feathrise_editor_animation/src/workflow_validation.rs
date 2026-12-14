@@ -12,6 +12,13 @@ use feathrise_editor_ui::animation_timeline::panel::{self, Action, Host, PanelIn
 use serde_json::{Value, json};
 use std::path::Path;
 
+/// 从实际落盘文档取片段姿态；验收复用与视口发布相同的采样、层级和静置值规则。
+#[cfg(feature = "validation")]
+pub fn pose_world_at(document: &AnimationDocument, clip: usize, time: f32) -> Option<Vec<Mat4>> {
+    let local = super::preview::sampled_local(&document.nodes, &document.clips.get(clip)?.channels, time);
+    Some(super::preview::world_matrices(&document.nodes, &local))
+}
+
 fn enabled() -> bool {
     #[cfg(feature = "validation")]
     if std::env::var_os("FEATHRISE_ANIMATION_WORKSPACES_PROBE_DIR").is_some() {
@@ -180,6 +187,9 @@ fn animation_action(command: AnimationCommand) -> Control {
         AnimationCommand::RotatePose => Glb(AnimationAction::RotatePose),
         AnimationCommand::ScalePose => Glb(AnimationAction::ScalePose),
         AnimationCommand::TransformPose => Glb(AnimationAction::TransformPose),
+        AnimationCommand::ToggleIk => Glb(AnimationAction::ToggleIk),
+        AnimationCommand::LockFoot => Glb(AnimationAction::LockFoot),
+        AnimationCommand::MirrorPose => Glb(AnimationAction::MirrorPose),
         AnimationCommand::ResetPose => Glb(AnimationAction::ResetPose),
         AnimationCommand::CreateClip => Glb(AnimationAction::CreateClip),
         AnimationCommand::ToggleAutoKey => Glb(AnimationAction::ToggleAutoKey),

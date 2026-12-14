@@ -147,29 +147,45 @@ fn invalid_shape_hotkey_or_closed_boundary_returns_to_the_same_selection() {
 }
 
 #[test]
-fn delete_and_fill_share_modal_preview_cancellation_and_history() {
+fn subdivision_surface_previews_whole_mesh_and_commits_once_without_a_selection() {
+    let (mut app, _, node) = app();
+    enter_empty(&mut app, node);
+    let before = current(&app).clone();
+    preview_shape(&mut app, node, ShapeEdit::SubdivisionSurface);
+    assert_eq!(current(&app), &before);
+    request(&mut app, MeshEditAction::Confirm);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let after = current(&app).asset_target.editable_geometry().unwrap();
+    assert_eq!((after.vertex_count(), after.face_count()), (26, 24));
+    assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 26);
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
+}
+
+fn preview_shape(app: &mut App, node: Entity, edit: ShapeEdit) {
     use std::time::{Duration, Instant};
+    request(app, MeshEditAction::Shape(edit));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        fixture::step(app, node, Vec2::ZERO);
+        if app.world().resource::<MeshEditState>().movement.as_ref().is_some_and(|m| m.valid) { break; }
+        assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn delete_and_fill_share_modal_preview_cancellation_and_history() {
     let (mut app, _, node) = app();
     enter_empty(&mut app, node);
     let before = current(&app).clone();
     app.world_mut().resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Face, 1);
-    let preview = |app: &mut App, edit| {
-        request(app, MeshEditAction::Shape(edit));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            fixture::step(app, node, Vec2::ZERO);
-            if app.world().resource::<MeshEditState>().movement.as_ref().is_some_and(|m| m.valid) { break; }
-            assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
-            std::thread::yield_now();
-        }
-    };
-    preview(&mut app, ShapeEdit::Delete);
+    preview_shape(&mut app, node, ShapeEdit::Delete);
     request(&mut app, MeshEditAction::Cancel);
     fixture::step(&mut app, node, Vec2::ZERO);
     assert_eq!(current(&app), &before);
     assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 1);
     assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
-    preview(&mut app, ShapeEdit::Delete);
+    preview_shape(&mut app, node, ShapeEdit::Delete);
     request(&mut app, MeshEditAction::Confirm);
     fixture::step(&mut app, node, Vec2::ZERO);
     let opened = current(&app).clone();
@@ -180,7 +196,7 @@ fn delete_and_fill_share_modal_preview_cancellation_and_history() {
     let edges = open.edge_faces().iter().enumerate()
         .filter(|(_, faces)| faces.contains(&usize::MAX)).fold(0u128, |mask, (i, _)| mask | 1 << i);
     app.world_mut().resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Edge, edges);
-    preview(&mut app, ShapeEdit::Fill);
+    preview_shape(&mut app, node, ShapeEdit::Fill);
     assert_eq!(current(&app), &opened);
     request(&mut app, MeshEditAction::Confirm);
     fixture::step(&mut app, node, Vec2::ZERO);

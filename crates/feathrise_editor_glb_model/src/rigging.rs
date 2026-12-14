@@ -155,6 +155,8 @@ type InspectDraft = fn(
 
 #[derive(Resource, Clone, Copy)]
 pub struct RiggingOperations {
+    /// 手工骨架由工作台结构事务在后台直接绑定到当前草稿，保留节点与动作地址。
+    pub bind_manual: fn(&mut feathrise_editor_animation_model::data::GlbStructure) -> Result<(), String>,
     pub catalog: fn(&Path, &AtomicBool) -> Result<Vec<AnimationAsset>, String>,
     pub inspect: Inspect,
     pub inspect_draft: InspectDraft,

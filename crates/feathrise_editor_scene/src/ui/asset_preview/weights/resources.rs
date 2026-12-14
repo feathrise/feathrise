@@ -3,7 +3,7 @@
 use feathrise_editor_core::view_projection::ViewProjection;
 use feathrise_editor_animation_model::{data::AnimationDocument, resources::ModelEditOwner};
 use feathrise_editor_glb_model::weights::{Brush, Prepared, Tool, VertexWeights, WeightDocument};
-use super::posed::{Bookmark, Capture, Gesture};
+use super::posed::{Bookmark, Gesture};
 use bevy::{gltf::Gltf, prelude::*, tasks::Task};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
@@ -152,6 +152,7 @@ pub(super) struct Session {
     pub original: bool,
     pub heat: bool,
     pub show_skeleton: bool,
+    pub transfer_source: Option<usize>,
     pub visible_only: bool,
     pub mirror: bool,
     pub mask: bool,
@@ -192,6 +193,7 @@ impl Session {
             original: false,
             heat: true,
             show_skeleton: true,
+            transfer_source: None,
             visible_only: true,
             mirror: false,
             mask: false,
@@ -217,7 +219,7 @@ impl Session {
     }
 
     /// 同步继承工具偏好及活动身份；选区、锁表和对照由后台核对后整体交接。
-    pub fn inherit_settings(&mut self, previous: &Session) {
+    pub fn inherit_settings(&mut self, previous: &Session, same_topology: bool) {
         self.heat = previous.heat;
         self.show_skeleton = previous.show_skeleton;
         self.visible_only = previous.visible_only;
@@ -228,6 +230,11 @@ impl Session {
         self.radius = previous.radius;
         self.strength = previous.strength;
         self.amount = previous.amount;
+        // 连续处理多件服装时保留身体来源。外部重载不能仅凭相同槽号沿用旧身体。
+        self.transfer_source = previous.transfer_source.filter(|_| same_topology).and_then(|index| {
+            let source = previous.doc.surface(index);
+            self.surface_by_node.get(&(source.node, source.primitive)).copied()
+        });
         let old_surface = previous.doc.surface(previous.surface);
         let selected_node = old_surface.skin.joints[previous.joint].node;
         // 写时复制可能改变 Mesh/skin 编号，但同一节点的原图元身份不变。
@@ -519,7 +526,7 @@ pub(crate) struct WeightEditor {
     pub(super) commit_failed: bool,
     pub(super) stroke: Option<Stroke>,
     pub(super) confirmed_pose_stroke: Option<ConfirmedPoseStroke>,
-    pub(super) capture: Option<Capture>,
+    pub(super) capture: Option<super::posed::Sampling>,
     pub(super) problem: Option<Bookmark>,
     pub(super) pose_return: Option<PoseReturn>,
     pub(super) pose_handoff: Option<PoseHandoff>,
@@ -825,7 +832,11 @@ mod tests {
             surface(5, 4, 0, reordered.clone()), surface(5, 4, 1, reordered),
         ]));
         let mut next = Session::new(key, Handle::default(), next_doc, document, owner);
-        next.inherit_settings(&previous);
+        previous.transfer_source = Some(2);
+        next.inherit_settings(&previous, true);
+        assert_eq!(next.transfer_source, Some(2), "网格号变化时仍通过节点和图元找到身体");
+        next.inherit_settings(&previous, false);
+        assert_eq!(next.transfer_source, None, "换源后清除身体来源");
         assert_eq!((next.surface, next.joint), (3, 0), "保留节点和图元，并按骨骼节点恢复关节");
     }
 }

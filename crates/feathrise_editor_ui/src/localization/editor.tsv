@@ -1265,6 +1265,13 @@ label.mesh-merge-center	合并到中心	Merge at Center
 label.mesh-merge-distance	按距离合并	Merge by Distance
 label.mesh-fill	填充面	Fill Faces
 label.mesh-bridge	桥接边环	Bridge Edge Loops
+label.mesh-subdivision-surface	细分曲面	Subdivision Surface
+label.mesh-smooth-shading	平滑着色	Shade Smooth
+label.mesh-proportional	比例编辑	Proportional Editing
+label.mesh-smaller-radius	半径 −	Radius −
+label.mesh-larger-radius	半径 +	Radius +
+label.mesh-linear-falloff	线性衰减	Linear Falloff
+label.mesh-smooth-falloff	平滑衰减	Smooth Falloff
 label.inset-face	内插面	Inset Face
 label.bevel	倒角	Bevel
 label.loop-cut	环切	Loop Cut
@@ -1930,6 +1937,20 @@ rig.file.model	待绑模型	Model
 rig.file.reference	参考骨架	Reference
 rig.file.humanoid	内置标准人形。可从左侧「文件」改选参考动作。	Built-in humanoid. Select a reference animation under Files to switch rigs.
 rig.file.use_humanoid	改用内置标准人形	Use Built-in Humanoid
+rig.manual.open	手动编辑骨架	Edit Skeleton
+rig.manual.prev	上一个关节	Previous Joint
+rig.manual.next	下一个关节	Next Joint
+rig.manual.root	新建根关节	New Root
+rig.manual.extrude	挤出子骨骼	Extrude Child
+rig.manual.apply	应用静置姿态	Apply Rest Pose
+rig.manual.parent	设置父骨骼	Set Parent
+rig.manual.mirror	镜像骨骼	Mirror Joint
+rig.manual.delete	删除末端关节	Delete Leaf Joint
+rig.manual.bind	绑定到未蒙皮网格	Bind to Unskinned Meshes
+rig.manual.transform	局部位置与旋转（度）。P 为父关节序号，0 表示根。改位置可调整骨长。	Local position and rotation in degrees. P is the parent number, or 0 for a root. Move a joint to change bone length.
+rig.manual.hint	单击或拖动画布关节。镜像会更新对侧关节，缺少对侧时复制分支。修改写入当前 GLB 草稿，按 Ctrl+S 保存。	Click or drag joints in the viewport. Mirror updates the opposite joint or copies a missing branch. Press Ctrl+S to save the GLB.
+rig.manual.empty	当前还没有骨架。先添加根关节，再挤出子骨骼。	Add a root joint, then extrude child bones.
+rig.manual.selected	{slot} / {total}　{name}　骨长 {length}	{slot} / {total}  {name}  Length {length}
 rig.file.reference.pick	在左侧「文件」选择带 Mixamo 骨架的动作 GLB。	Select an animation GLB with a Mixamo rig under Files on the left.
 rig.file.reference.incompatible	{file} 缺少兼容的 Mixamo 骨架，请在左侧「文件」重选。	{file} has no compatible Mixamo rig. Choose another file under Files.
 rig.marker.help	拖动圆点校正位置。青色为左侧，橙色为右侧。	Drag a marker to adjust it. Cyan is left, orange is right.
@@ -2056,3 +2077,7 @@ mesh.surface.enlarge	放大 UV	UV +
 mesh.surface.create	新建并分配	New & Assign
 mesh.surface.image	图片材质	Image Material
 mesh.surface.assign	分配到选面	Assign to Faces
+animation.pose.ik	末端 IK	Two-bone IK
+animation.pose.lock	锁脚起点	Start Foot Lock
+animation.pose.lock_end	锁到此帧	Lock to Frame
+animation.pose.mirror	镜像插帧	Key Mirrored Pose

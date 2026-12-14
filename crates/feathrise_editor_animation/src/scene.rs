@@ -151,6 +151,9 @@ fn clip_tools() -> impl Scene {
                 BackgroundColor(timeline::CONTROL_BG) BorderColor::all(timeline::GRID)
                 Children [@feathrise_editor_ui::check_indicator()-- @label("", AnimationLabel::Button(AnimationAction::ToggleAutoKey))]--
                 AnimationWriteControls @button("插入姿势", AnimationAction::InsertPose)--
+                ~{AnimationWriteControls::Skeleton} @button("末端 IK", AnimationAction::ToggleIk)--
+                ~{AnimationWriteControls::Skeleton} @button("锁脚起点", AnimationAction::LockFoot)--
+                ~{AnimationWriteControls::Skeleton} @button("镜像插帧", AnimationAction::MirrorPose)--
                 @numeric_slot(AnimationNumericField::Range(ClipFrameField::Frame))--
                 @numeric_slot(AnimationNumericField::Range(ClipFrameField::EndFrame))--
                 ClipNavigation @wrap_row() Node { flex_shrink: 0.0 }

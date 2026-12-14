@@ -1,7 +1,7 @@
 //! 框选、移动、复制和姿势插帧的后台事务；整组冲突检查通过后才发布一份新文档。
 
 pub(super) use super::types::{Clipboard, Command};
-use super::{data::*, resources::Edit, types::{KeySelection, PoseProperty}};
+use super::{data::*, resources::Edit, types::{KeySelection, PoseDraft, PoseProperty}};
 use bevy::prelude::*;
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
@@ -92,11 +92,20 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
             });
         }
         Command::ScaleClipDuration { id, .. } => clip_position(*id)?,
+        Command::Pose { clip, time, draft } => return pose_edit(document, *clip, &[(*time, draft.clone())]),
+        Command::MirrorPose { clip, time, draft } => {
+            let original = document.clips.get(*clip).ok_or("动作已改变")?;
+            let mirrored = super::kinematics::mirror(document, original, *time, draft.as_ref())?;
+            return pose_edit(document, *clip, &[(*time, mirrored)]);
+        }
+        Command::LockFoot { clip, anchor, end, fps } => {
+            let keys = super::kinematics::lock(document, *clip, anchor, *end, *fps)?;
+            return pose_edit(document, *clip, &keys);
+        }
         Command::Copy { clip, .. }
         | Command::Move { clip, .. }
         | Command::Delete { clip, .. }
         | Command::Paste { clip, .. }
-        | Command::Pose { clip, .. }
         | Command::InsertKeys { clip, .. } => *clip,
     };
     let original = document.clips.get(clip).ok_or("动作已改变")?;
@@ -104,11 +113,6 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
         Command::ScaleClipDuration { duration, .. } => Some(document.duration_change(original, *duration)?),
         _ => None,
     };
-    if let Command::Pose { draft, .. } = &command
-        && draft.iter().any(|(node, _)| !document.can_animate_node(node))
-    {
-        return Err("目标骨骼的变换不可写入动画，整组姿势未插入".into());
-    }
     if let Command::Paste { source, clipboard, .. } = &command {
         if *source != clipboard.source {
             return Err("剪贴板只支持同一动画文件的动作，避免误写不同骨架".into());
@@ -128,12 +132,6 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
     }
     let mut values = Vec::new();
     for (index, channel) in original.channels.iter().enumerate() {
-        if let Command::Pose { draft, .. } = &command
-            && !PoseProperty::from_path(&channel.path).is_some_and(|property|
-                draft.get(channel.node).is_some_and(|pose| pose.contains(property)))
-        {
-            continue; // 批量插帧只复制本次实际修改的曲线。
-        }
         if let Command::InsertKeys { tracks, .. } = &command && !tracks.contains(&index) { continue; }
         // 剪贴板按源节点和属性寻址；返回选区始终使用目标动作的真实通道索引。
         let change = match &command {
@@ -161,12 +159,6 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
                 let change = duration.as_ref().expect("时长已核对");
                 after.scale_times(change.before, change.after)?;
             }
-            Command::Pose { draft, time, .. } => {
-                let transform = draft.get(channel.node).expect("已核对改动通道").transform;
-                let property = PoseProperty::from_path(&channel.path).expect("已核对改动属性");
-                // 精确秒值决定已有键的身份，近邻的合法关键帧仍各自保留。
-                after.insert_key(*time, pose_key(channel, transform, property, *time))?;
-            }
             Command::InsertKeys { time, whole_pose, .. } => {
                 // 空材质行从原始材质取值，已有曲线沿用原插值和切线。
                 after.insert_key(*time, document.channel_value(channel, *time))?;
@@ -179,24 +171,8 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
             values.push((index, channel.keys.clone(), after.keys));
         }
     }
-    let mut appended = Vec::new();
-    let preserve_pose_bone = matches!(command, Command::Pose { .. } | Command::InsertKeys { whole_pose: true, .. });
-    if let Command::Pose { draft, time, .. } = command {
-        let existing: HashSet<_> = original.channels.iter().filter_map(|channel| {
-            Some((channel.node, PoseProperty::from_path(&channel.path)?))
-        }).collect();
-        let new_tracks: Vec<_> = draft.iter().flat_map(|(node, pose)| {
-            PoseProperty::ALL.into_iter().filter(move |&property| pose.contains(property))
-                .map(move |property| (node, property))
-        }).filter(|target| !existing.contains(target)).collect();
-        appended = document.create_pose_tracks(original, &new_tracks)?;
-        for (channel, (node, property)) in appended.iter_mut().zip(new_tracks) {
-            let transform = draft.get(node).expect("新增通道来自当前草稿").transform;
-            channel.insert_key(time, pose_key(channel, transform, property, time))?;
-        }
-        document.prepare_material_channels(&original.channels, &mut appended);
-    }
-    if values.is_empty() && appended.is_empty() && duration.is_none() {
+    let preserve_pose_bone = matches!(command, Command::InsertKeys { whole_pose: true, .. });
+    if values.is_empty() && duration.is_none() {
         return Err("没有可修改的关键帧；请选择通道中的关键帧或改变姿势".into());
     }
     Ok(Edit::Channels {
@@ -204,9 +180,47 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
         duration,
         preserve_pose_bone,
         values: Arc::new(values),
-        appended: appended.into(),
+        appended: Default::default(),
         first_appended: original.channels.len(),
     })
+}
+
+/// 普通姿势、镜像和锁脚都在后台一次核对整组同构姿势，合并已存在的通道并补齐缺轨。
+/// 每条曲线只复制一次，全部关键帧采用一个 Edit，原插值、用户切线和精确秒值按共同规则保留。
+fn pose_edit(document: &AnimationDocument, clip: usize, samples: &[(f32, PoseDraft)]) -> Result<Edit, String> {
+    let original = document.clips.get(clip).ok_or("动作已改变")?;
+    let (_, draft) = samples.first().ok_or("没有要插入的姿势")?;
+    if draft.iter().any(|(node, _)| !document.can_animate_node(node)) {
+        return Err("目标骨骼的变换不可写入动画，整组姿势未插入".into());
+    }
+    let mut existing = HashSet::new();
+    let mut values = Vec::new();
+    let insert = |channel: &mut Channel, property| -> Result<(), String> {
+        for (time, draft) in samples {
+            let transform = draft.get(channel.node).ok_or("动作中缺少锁脚关节")?.transform;
+            channel.insert_key(*time, pose_key(channel, transform, property, *time))?;
+        }
+        channel.validate()
+    };
+    for (index, channel) in original.channels.iter().enumerate() {
+        let Some(property) = PoseProperty::from_path(&channel.path) else { continue; };
+        if !draft.get(channel.node).is_some_and(|pose| pose.contains(property)) { continue; }
+        existing.insert((channel.node, property));
+        let mut after = channel.clone();
+        insert(&mut after, property)?;
+        if after.keys != channel.keys { values.push((index, channel.keys.clone(), after.keys)); }
+    }
+    let new_tracks: Vec<_> = draft.iter().flat_map(|(node, pose)| {
+        PoseProperty::ALL.into_iter().filter(move |&property| pose.contains(property)).map(move |property| (node, property))
+    }).filter(|target| !existing.contains(target)).collect();
+    let mut appended = document.create_pose_tracks(original, &new_tracks)?;
+    for (channel, (_, property)) in appended.iter_mut().zip(new_tracks) { insert(channel, property)?; }
+    document.prepare_material_channels(&original.channels, &mut appended);
+    if values.is_empty() && appended.is_empty() {
+        return Err("没有可修改的关键帧；请选择通道中的关键帧或改变姿势".into());
+    }
+    Ok(Edit::Channels { clip, duration: None, preserve_pose_bone: true, values: Arc::new(values),
+        appended: appended.into(), first_appended: original.channels.len() })
 }
 
 fn pose_key(channel: &Channel, transform: Transform, property: PoseProperty, time: f32) -> Vec<f32> {

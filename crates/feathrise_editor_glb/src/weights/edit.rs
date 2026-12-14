@@ -206,6 +206,13 @@ pub(super) fn prepare(
     let mut picked_vertex = None;
     match operation {
         Operation::Refresh => {}
+        Operation::Transfer { source, weights: body, locks } => {
+            if source == surface { return Err("请切换到要接收权重的服装图元".into()); }
+            let from = doc.surfaces.get(source).ok_or("来源图元已失效")?;
+            let draft = super::transfer::transfer(from, &body, geometry, &before, &locks, cancel)?;
+            changed = draft.iter().zip(before.iter()).filter(|(a, b)| a != b).count();
+            if changed > 0 { weights = draft.into(); }
+        }
         Operation::Select(query, pose) => {
             let mut selected = if let Some(pose) = pose {
                 let (points, occlusion) = deform(pose, doc, surface, query.visible, cancel)?;

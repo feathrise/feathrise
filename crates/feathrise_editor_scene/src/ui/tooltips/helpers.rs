@@ -203,6 +203,15 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
         TooltipAction::MeshSymmetry => (
             "X 对称", "移动、旋转、缩放和挤出时，同步模型局部 X=0 两侧相互对应的点和面。", None, None,
         ),
+        TooltipAction::MeshProportional => (
+            "比例编辑", "移动、旋转或缩放时带动半径内的相连顶点，离选区越远，影响越弱。", None, Some("O"),
+        ),
+        TooltipAction::MeshRadius(increase) => (
+            if increase { "半径 +" } else { "半径 −" }, "调整沿网格边的作用半径。加号加倍，减号减半，单位为米。", None, None,
+        ),
+        TooltipAction::MeshFalloff => (
+            "线性衰减", "勾选后影响随距离线性减小，取消勾选后按平滑曲线减小。", None, None,
+        ),
         TooltipAction::MeshExtrude => (
             "挤出", "只在选区边界生成侧壁，分离的面区沿各自法线移动。", None, Some("E"),
         ),
@@ -215,6 +224,8 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
                 Delete => ("删除所选面。选点或边时，同时移除使用它们的面。确认前可按 Esc 还原。", Some("Delete")),
                 Fill => ("选择开口边界上的完整一圈边或顶点，沿边界填面。", Some("F")),
                 Bridge => ("选择两个完整的开口边环，用新面连接两圈。", None),
+                SubdivisionSurface => ("对整个网格执行一级 Catmull–Clark 细分，平滑原顶点和开口边缘。确认后可再次细分。", None),
+                ShadeSmooth => ("对整个网格按相邻面夹角计算平滑法线，保留顶点位置和 UV 接缝。", None),
             };
             (edit.label(), description, None, key)
         }

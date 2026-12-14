@@ -8,6 +8,8 @@ use bevy::prelude::*;
 mod context;
 #[path = "rigging_landmarks.rs"]
 mod landmarks;
+#[path = "rigging_manual.rs"]
+mod manual;
 #[path = "rigging_resources.rs"]
 mod resources;
 #[path = "rigging_scene.rs"]
@@ -19,7 +21,7 @@ mod types;
 
 pub(crate) use {context::{RigReferenceInput, RigReferenceRows}, resources::RiggingState};
 #[cfg(feature = "validation")]
-pub(crate) use types::{RigAction, RigLandmarkDot};
+pub(crate) use types::{ManualAction, RigAction, RigLandmarkDot};
 #[cfg(feature = "validation")]
 pub(super) use types::RigLandmarkCaption;
 
@@ -28,8 +30,9 @@ pub(super) fn install(app: &mut App) {
         .add_message::<PickProjectAnimationClip>()
         .add_systems(
             Update,
-            (systems::actions, landmarks::input)
+            (systems::actions, landmarks::input, manual::input)
                 .chain()
+                .after(feathrise_editor_ui::EditorUiSystemSet::NumericInput)
                 // 原资产行打开位于共用鼠标门之后，侧栏发出的打开意图由它随后消费。
                 .after(super::workspace::actions)
                 .after(super::interaction::handle_asset_preview_actions)
@@ -72,7 +75,7 @@ pub(super) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            (systems::present, landmarks::present)
+            (systems::present, landmarks::present, manual::mount)
                 .after(super::presentation::sync_asset_preview_controls)
                 .in_set(SceneEditorSystemSet::Presentation),
         );

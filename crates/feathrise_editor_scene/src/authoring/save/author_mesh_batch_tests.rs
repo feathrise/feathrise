@@ -330,7 +330,7 @@ fn main_native_mesh_edits_join_scene_transaction_and_adopt_copied_mesh_identity(
     moved[0] += Vec3::X;
     let edits = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
         expected_indices: indices.clone().into(), positions: moved.clone().into(), local_linear: Mat3::IDENTITY,
-        affected: vec![0].into(), mirrored: Default::default() }].into();
+        affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default() }].into();
     let (staged, _) = edit(root, &draft.source_glb_edits, target.clone(), SourceGlbOperation::MeshPositions {
         expected_hash: content_hash, expected_mesh: first_mesh, edits,
     }).unwrap().unwrap();

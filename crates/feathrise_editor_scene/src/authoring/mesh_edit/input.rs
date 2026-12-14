@@ -571,6 +571,7 @@ fn exit(state: &mut MeshEditState, world: &mut EditWorld, session: &EditorAuthor
     world.restore(state, session);
     state.surface = default();
     state.symmetry_x = false; // 对称只属于当前建模会话，不传播给下一个对象或标签。
+    state.proportional = default();
     state.scene_entry = None;
     state.target = None;
     state.jobs.cancel();
@@ -1727,6 +1728,7 @@ pub(super) fn handle_input(
                                 (prepare_world_mesh_in(record, frozen.author_world)?, None)
                             } else { prepare_draft(&draft)? };
                             let selected = match frozen.topology {
+                                Some(TopologyOperation::Shape(ShapeEdit::SubdivisionSurface)) => Some(mesh.all(kind)),
                                 Some(TopologyOperation::Shape(_)) => Some(MeshSelection::default()),
                                 Some(TopologyOperation::Extrude { .. }) => Some(frozen.selected_elements.clone()),
                                 _ => None,
@@ -1740,6 +1742,7 @@ pub(super) fn handle_input(
                     Ok(Prepared::Motion { draft, mesh, visual, origin, selected })
                 };
                 if file_source || matches!(movement.topology, Some(TopologyOperation::Shape(_))) || movement.symmetry_x
+                    || movement.proportional.enabled
                     || matches!(movement.topology, Some(TopologyOperation::Extrude { .. })) && movement.selected_elements.len() > 1
                     || mesh.vertices.len() > IMMEDIATE_VERTICES
                     || movement.topology.is_some() && mesh.vertices.len() > IMMEDIATE_VERTICES / 2
@@ -2060,6 +2063,15 @@ pub(super) fn handle_input(
         editor.status = "框选：左键拖动，Shift添加，Ctrl减选，Esc取消".into();
         return;
     }
+    if let Some(action) = request.filter(|action| matches!(action, MeshEditAction::ToggleProportional
+        | MeshEditAction::ProportionalRadius(_) | MeshEditAction::ToggleLinearFalloff))
+        .or_else(|| (!modified && keyboard.just_pressed(KeyCode::KeyO)).then_some(MeshEditAction::ToggleProportional))
+    {
+        keyboard.clear_just_pressed(KeyCode::KeyO);
+        state.release_capture = true;
+        editor.status = state.proportional.adjust(action);
+        return;
+    }
     if request == Some(MeshEditAction::ToggleSymmetry) {
         state.symmetry_x = !state.symmetry_x;
         state.release_capture = true;
@@ -2175,6 +2187,7 @@ pub(super) fn handle_input(
             selected_vertices: mask,
             selected_elements: state.selected.clone(),
             symmetry_x: state.symmetry_x,
+            proportional: state.proportional,
             origin,
             start_cursor: if pointer_over_viewport { cursor } else { None },
             camera,
@@ -2375,6 +2388,7 @@ pub(super) fn handle_input(
             selected_vertices: mask,
             selected_elements: state.selected.clone(),
             symmetry_x: state.symmetry_x,
+            proportional: state.proportional,
             origin,
             start_cursor,
             camera,

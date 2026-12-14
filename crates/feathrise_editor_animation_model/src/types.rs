@@ -66,11 +66,11 @@ impl BonePose {
     }
 }
 
-/// 同一帧累积各骨局部变换。指针拖动只更新当前骨，换骨首次修改才合入已完成的草稿。
+/// 同一帧累积各骨局部变换。两节 IK 拖动只更新两个活动骨，避免每帧复制其他已摆好的骨骼。
 #[derive(Clone, Debug, Default)]
 pub struct PoseDraft {
     settled: Arc<BTreeMap<usize, BonePose>>,
-    active: Option<(usize, BonePose)>,
+    active: [Option<(usize, BonePose)>; 2],
 }
 
 impl PartialEq for PoseDraft {
@@ -82,7 +82,7 @@ impl PartialEq for PoseDraft {
 
 impl PoseDraft {
     pub fn get(&self, node: usize) -> Option<BonePose> {
-        self.active.filter(|(index, _)| *index == node).map(|(_, value)| value)
+        self.active.into_iter().flatten().find(|(index, _)| *index == node).map(|(_, value)| value)
             .or_else(|| self.settled.get(&node).copied())
     }
 
@@ -95,26 +95,29 @@ impl PoseDraft {
         if previous == Some(value) {
             return false;
         }
-        if let Some((previous_node, previous_pose)) = self.active.filter(|(index, _)| *index != node) {
-            Arc::make_mut(&mut self.settled).insert(previous_node, previous_pose);
+        if self.active[0].is_none_or(|(previous, _)| previous != node) {
+            if let Some((old, pose)) = self.active[1] && old != node {
+                Arc::make_mut(&mut self.settled).insert(old, pose);
+            }
+            self.active[1] = self.active[0];
         }
-        self.active = Some((node, value));
+        self.active[0] = Some((node, value));
         true
     }
 
     pub fn len(&self) -> usize {
-        self.settled.len() + usize::from(self.active.is_some_and(|(node, _)| !self.settled.contains_key(&node)))
+        self.settled.len() + self.active.iter().flatten().filter(|(node, _)| !self.settled.contains_key(node)).count()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.active.is_none() && self.settled.is_empty()
+        self.active[0].is_none() && self.settled.is_empty()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (usize, BonePose)> + '_ {
         self.settled.iter()
-            .filter(|(node, _)| self.active.is_none_or(|(index, _)| index != **node))
+            .filter(|(node, _)| !self.active.iter().flatten().any(|(index, _)| *index == **node))
             .map(|(&node, &value)| (node, value))
-            .chain(self.active)
+            .chain(self.active.into_iter().rev().flatten())
     }
 }
 
@@ -135,7 +138,16 @@ pub struct PoseGizmoFrame {
     pub cursor: Option<Vec2>,
 }
 
+/// 两节 IK 的按下帧快照。骨序为上段、中间关节、末端，parent 是上段父空间。
+#[derive(Clone, Copy, Debug)]
+pub struct PoseChain {
+    pub nodes: [usize; 3],
+    pub local: [Transform; 3],
+    pub parent: Mat4,
+}
+
 pub struct PoseGesture {
+    pub chain: Option<PoseChain>,
     pub scene_frame: Option<(u64, Entity, Mat4)>,
     pub source: PathBuf,
     pub revision: u64,
@@ -263,6 +275,14 @@ pub struct Clipboard {
     pub keys: Vec<(usize, String, Vec<super::data::Keyframe>)>,
 }
 
+/// 起点可能落在两键之间，后续拖动末帧会改变插值。保留标记时的只读文档，
+/// 确认区间后再在后台取脚掌世界姿态，避免主线程当场遍历整套骨架。
+pub struct FootAnchor {
+    pub node: usize,
+    pub time: f32,
+    pub document: Arc<super::data::AnimationDocument>,
+}
+
 pub enum Command {
     ImportClips { source: Arc<super::data::AnimationDocument>, rows: Arc<[super::data::ContentSpan]>, adapt: bool },
     CreateClip,
@@ -273,6 +293,8 @@ pub enum Command {
     /// 区间和目标时长均为 GLB 秒值，与显示帧率、预览倍速无关。
     TrimClip { id: usize, start: f32, end: f32 },
     ScaleClipDuration { id: usize, duration: f32 },
+    MirrorPose { clip: usize, time: f32, draft: Option<PoseDraft> },
+    LockFoot { clip: usize, anchor: FootAnchor, end: f32, fps: u32 },
     /// 与场景「结束帧」一致，只设置末键后的停留，不改变动作速度。
     SetClipEnd { id: usize, duration: f32 },
     Copy {

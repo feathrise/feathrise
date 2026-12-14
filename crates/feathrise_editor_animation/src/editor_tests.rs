@@ -329,7 +329,7 @@ pub(super) fn app_context() -> (App, PathBuf, PathBuf) {
     (app, alpha, beta)
 }
 
-fn run_until_idle(app: &mut App) {
+pub(super) fn run_until_idle(app: &mut App) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         app.update();
@@ -1176,7 +1176,7 @@ fn pose_toolbar_click_switches_tools_without_modifying_animation() {
     }
 }
 
-fn queue(app: &mut App, action: PendingAction) {
+pub(super) fn queue(app: &mut App, action: PendingAction) {
     app.world_mut()
         .resource_mut::<AnimationEditorState>()
         .pending = Some(action);

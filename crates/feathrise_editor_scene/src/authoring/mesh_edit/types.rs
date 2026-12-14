@@ -48,6 +48,9 @@ pub(crate) enum MeshEditAction {
     Extrude,
     Shape(ShapeEdit),
     ToggleSymmetry,
+    ToggleProportional,
+    ProportionalRadius(bool),
+    ToggleLinearFalloff,
     Inset,
     Bevel,
     LoopCut,
@@ -177,6 +180,7 @@ pub(super) struct ElementMove {
     pub selected_vertices: MeshSelection,
     pub selected_elements: MeshSelection,
     pub symmetry_x: bool,
+    pub proportional: Proportional,
     pub origin: Vec3,
     pub start_cursor: Option<Vec2>, // 从工具栏开始时，首次真实视口指针才绑定起点，防止模型跳到按钮处。
     pub camera: MoveCamera,
@@ -215,6 +219,18 @@ pub(super) fn handle_constraint(handle: MoveHandle) -> MoveConstraint {
     }
 }
 
+/// 比例编辑按相连边的世界距离衰减，每次手势启动时冻结本次参数。
+#[derive(Clone, Copy)]
+pub(crate) struct Proportional {
+    pub enabled: bool,
+    pub radius: f32,
+    pub linear: bool,
+}
+
+impl Default for Proportional {
+    fn default() -> Self { Self { enabled: false, radius: 1.0, linear: false } }
+}
+
 /// 点、边、面的增删和接合统一从当前选择生成候选，选择模式决定删除范围。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShapeEdit {
@@ -224,6 +240,8 @@ pub(crate) enum ShapeEdit {
     MergeByDistance,
     Fill,
     Bridge,
+    SubdivisionSurface,
+    ShadeSmooth,
 }
 
 impl ShapeEdit {
@@ -249,6 +267,8 @@ impl ShapeEdit {
             Self::MergeByDistance => "按距离合并",
             Self::Fill => "填充面",
             Self::Bridge => "桥接边环",
+            Self::SubdivisionSurface => "细分曲面",
+            Self::ShadeSmooth => "平滑着色",
         }
     }
 }

@@ -3,7 +3,8 @@ use super::*;
 
 pub(super) fn run(work: &Path, repository: &Path, target: &Path, report: &Path) -> Result<(), String> {
     fn exercise(work: &Path, repository: &Path, target: &Path) -> Result<Value, String> {
-        let name = fixture_project_name("角色制作验收");
+        let transfer = matches!(std::env::var("FEATHRISE_RIG_VALIDATION_MORPH_TRANSFER").as_deref(), Ok("1" | "motion"));
+        let name = fixture_project_name(if transfer { "形态与服装传递验收" } else { "角色制作验收" });
         let control = BuildControl::default();
         let project = project_template::create_with_control(&work.join("project"), &name, repository, &control)?;
         if project != work.join("project") { return Err("角色制作工程路径与本轮目录不符".into()); }
@@ -14,17 +15,23 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, report: &Path) 
             .env("FEATHRISE_RIG_VALIDATION_DIR", work).env_remove("FEATHRISE_RIG_VALIDATION_REOPEN")
             .env_remove("FEATHRISE_RIG_VALIDATION_WEIGHTS");
         let mut proof = json!({"project":project,"name":name,"os_input_verified":false});
+        // 两个专项都由同一空工程模板和隔离启动器驱动，各自检查对应业务的正式保存与重开回执。
+        let (prefix, digest) = if transfer {
+            command.env("FEATHRISE_RIG_VALIDATION_WEIGHTS", "1");
+            ("large-skeleton-", "saved_sha256")
+        } else { ("", "model_sha256") };
         for phase in ["exercise", "reopen"] {
             if phase == "reopen" { command.env("FEATHRISE_RIG_VALIDATION_REOPEN","1"); }
+            if transfer { command.env("FEATHRISE_RIG_VALIDATION_LARGE_SKELETON", phase); }
             let child = build_process::run(&command, &control, Some(Duration::from_secs(300)), tail)?;
             fs::write(work.join(format!("{phase}.log")), format!("{}\n{}",child.stdout,child.stderr)).map_err(|e| e.to_string())?;
             if child.exit_code != 0 { return Err(format!("角色制作 {phase} 窗口失败，退出码 {}，详见 {phase}.log", child.exit_code)); }
-            let bytes = fs::read(work.join(format!("{phase}.json"))).map_err(|e| e.to_string())?;
+            let bytes = fs::read(work.join(format!("{prefix}{phase}.json"))).map_err(|e| e.to_string())?;
             let data: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             if data["passed"] != true { return Err(format!("角色制作 {phase} 没有通过")); }
             proof[phase] = data;
         }
-        if proof["exercise"]["model_sha256"] != proof["reopen"]["model_sha256"] {
+        if !proof["exercise"][digest].is_string() || proof["exercise"][digest] != proof["reopen"][digest] {
             return Err("重开后的角色不是本轮制作版本".into());
         }
         Ok(proof)

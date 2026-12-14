@@ -1,0 +1,209 @@
+//! 接在蒙皮形态键重开之后，使用原片段、可见关节和移动手柄验证姿势编辑、历史及 GLB 保存。
+
+use super::{AnimationCommand as Action, AnimationEditorState, EditorAction, Run, SceneEditorActionButton,
+    capture, click, click_animation, evidence::sha256, skin, workflow_validation};
+use crate::{standalone::{advance_pose_drag, joint_move_targets},
+    ui::file_manager_validation::pointer_click};
+use bevy::{math::DVec2, prelude::*,
+    tasks::{IoTaskPool, Task, futures::check_ready}};
+use feathrise_editor_animation_model::{data::AnimationDocument, preview::PreviewRuntime, types::PoseTool};
+use serde_json::{Value, json};
+use std::fs;
+
+const HAND: usize = 8;
+const MIRROR: usize = 5;
+const FOOT: usize = 11;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    Clip, Open, Edit, Prepare, Select(usize), Pick(usize), Start, Next, Enable(usize), Drag(usize),
+    Mirror, Mirrored, Lock, History(usize), Capture, Save, Readback, Complete,
+}
+
+#[derive(Default)]
+pub(super) struct Witness {
+    click: Option<(DVec2, u8)>,
+    drag: Option<(DVec2, DVec2, u8)>,
+    cursor: usize,
+    start: Vec3,
+    hand: Vec3,
+    foot: Vec3,
+    displaced: Vec3,
+    time: f32,
+    before: Option<Task<Result<String, String>>>,
+    hash: Option<String>,
+    readback: Option<Task<Result<Value, String>>>,
+}
+
+fn joint(world: &World, node: usize) -> Option<Vec3> {
+    let state = world.resource::<AnimationEditorState>();
+    let pose = world.resource::<PreviewRuntime>().published_pose.as_ref()?;
+    if state.busy() || !pose.can_start_edit(state) { return None; }
+    Some(pose.world.get(node)?.transform_point3(Vec3::ZERO))
+}
+
+pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: Step) -> Result<Option<Step>, String> {
+    // 发生等待时留下原控件与视口截图，便于区分布局、输入和后台发布阻塞。
+    let waiting = "standalone-glb-pose-waiting.png";
+    if step != Step::Capture && run.stage_started.elapsed().as_secs() >= 4
+        && !run.screenshots.contains_key(waiting) && !capture(world, run, waiting)? {
+        return Ok(None);
+    }
+    let source = run.assets.join(skin::PATH);
+    let state = world.resource::<AnimationEditorState>();
+    let Some(session) = state.sessions.get(&source) else { return Ok(None); };
+    let cursor = session.cursor;
+    let next = match step {
+        // 重开保留作者历史时原时间轴可能仍然可见，此时属性栏不再提供「打开动作」按钮。
+        Step::Clip | Step::Open if state.source() == Some(&source) && session.clip == 0
+            && state.timeline_shown() && state.visible() => Step::Edit,
+        Step::Clip | Step::Open => {
+            let phase = if step == Step::Clip { skin::Stage::Clip } else { skin::Stage::OpenClip };
+            if skin::advance(world, run, window, phase)?.is_none() { return Ok(None); }
+            if step == Step::Clip { Step::Open } else { Step::Edit }
+        }
+        Step::Edit => {
+            if !state.visible() || state.source() != Some(&source) || session.clip != 0 { return Ok(None); }
+            if !state.editable() && !click_animation(world, run, window, Action::ToggleEditing) { return Ok(None); }
+            Step::Prepare
+        }
+        Step::Prepare => {
+            if !state.editable() || state.busy() { return Ok(None); }
+            let action = if state.playing { Some(Action::TogglePlayback) }
+                else if session.position != 0. { Some(Action::FirstFrame) }
+                else if !state.auto_key { Some(Action::ToggleAutoKey) } else { None };
+            if let Some(action) = action { click_animation(world, run, window, action); return Ok(None); }
+            let Some(start) = joint(world, HAND) else { return Ok(None); };
+            run.kinematics.start = start;
+            run.kinematics.cursor = cursor;
+            Step::Select(HAND)
+        }
+        Step::Select(node) => {
+            if !click_animation(world, run, window, Action::SelectPose) { return Ok(None); }
+            Step::Pick(node)
+        }
+        Step::Pick(node) => {
+            if state.pose_tool != PoseTool::Select { return Ok(None); }
+            if session.selected_node != Some(node) || run.kinematics.click.is_some() {
+                let Some((at, start, end)) = joint_move_targets(world, node) else { return Ok(None); };
+                let Some(canvas) = crate::standalone::pose_canvas(world) else { return Ok(None); };
+                // 夹具只有躯干和左臂有网格。原网格取景可能裁掉右手或脚掌，先滚轮退到全程可见。
+                if run.kinematics.click.is_none() && [at, start, end].iter().any(|p| !canvas.contains(p.as_vec2())) {
+                    super::author::zoom_viewport(world, window, -1.);
+                    return Ok(None);
+                }
+                pointer_click(world, &mut run.kinematics.click, window, at, MouseButton::Left);
+                return Ok(None);
+            }
+            if node == FOOT { Step::Start } else { Step::Enable(node) }
+        }
+        Step::Start => {
+            let Some(foot) = joint(world, FOOT) else { return Ok(None); };
+            run.kinematics.foot = foot;
+            if !click_animation(world, run, window, Action::LockFoot) { return Ok(None); }
+            Step::Next
+        }
+        Step::Next => {
+            if session.foot_start.as_ref().is_none_or(|a| a.node != FOOT || a.time != 0.)
+                || !click_animation(world, run, window, Action::NextFrame) {
+                return Ok(None);
+            }
+            Step::Enable(FOOT)
+        }
+        Step::Enable(node) => {
+            if node == FOOT && session.position <= 0. { return Ok(None); }
+            if !click_animation(world, run, window, Action::ToggleIk) { return Ok(None); }
+            Step::Drag(node)
+        }
+        Step::Drag(node) => {
+            if !session.ik_enabled || state.pose_tool != PoseTool::Move { return Ok(None); }
+            if run.kinematics.drag.is_none() {
+                let Some((_, start, end)) = joint_move_targets(world, node) else { return Ok(None); };
+                run.kinematics.drag = Some((start, end, 0));
+            }
+            if !advance_pose_drag(world, &mut run.kinematics.drag)? { return Ok(None); }
+            if node == FOOT { Step::Lock } else { Step::Mirror }
+        }
+        Step::Mirror => {
+            let Some(hand) = joint(world, HAND).filter(|_| cursor == run.kinematics.cursor + 1) else { return Ok(None); };
+            if hand.distance(run.kinematics.start) < 0.05 { return Err("移动手柄没有带动右手".into()); }
+            run.kinematics.hand = hand;
+            if !click_animation(world, run, window, Action::MirrorPose) { return Ok(None); }
+            Step::Mirrored
+        }
+        Step::Mirrored => {
+            let Some(hand) = joint(world, MIRROR).filter(|_| cursor == run.kinematics.cursor + 2) else { return Ok(None); };
+            if hand.distance(run.kinematics.hand * Vec3::new(-1., 1., 1.)) > 1e-3 {
+                return Err(format!("左右手镜像落点不符，右手 {:?}，镜像后左手 {hand:?}", run.kinematics.hand));
+            }
+            Step::Select(FOOT)
+        }
+        Step::Lock => {
+            let Some(foot) = joint(world, FOOT).filter(|_| cursor == run.kinematics.cursor + 3) else { return Ok(None); };
+            if foot.distance(run.kinematics.foot) < 0.05 { return Err("下一帧拖动未改变脚掌位置".into()); }
+            run.kinematics.displaced = foot;
+            run.kinematics.time = session.position;
+            if !click_animation(world, run, window, Action::LockFoot) { return Ok(None); }
+            Step::History(0)
+        }
+        Step::History(index) => {
+            let count = if index == 1 { 3 } else { 4 };
+            let Some(foot) = joint(world, FOOT).filter(|_| cursor == run.kinematics.cursor + count) else { return Ok(None); };
+            let expected = if index == 1 { run.kinematics.displaced } else { run.kinematics.foot };
+            if foot.distance(expected) > 1e-3 { return Err(format!("锁脚历史 {index} 位置错误 {foot:?}，预期 {expected:?}")); }
+            if index == 2 { Step::Capture } else {
+                let action = if index == 0 { EditorAction::Undo } else { EditorAction::Redo };
+                if !click(world, run, window, |button: &SceneEditorActionButton| button.0 == action) { return Ok(None); }
+                Step::History(index + 1)
+            }
+        }
+        Step::Capture => {
+            let before = run.kinematics.before.get_or_insert_with(|| IoTaskPool::get().spawn(async move {
+                fs::read(&source).map(|bytes| sha256(&bytes)).map_err(|error| error.to_string())
+            }));
+            if run.kinematics.hash.is_none() {
+                let Some(hash) = check_ready(before) else { return Ok(None); };
+                run.kinematics.hash = Some(hash?);
+            }
+            if !capture(world, run, "standalone-glb-kinematics.png")? { return Ok(None); }
+            Step::Save
+        }
+        Step::Save => {
+            if !session.dirty() { return Err("锁脚后没有待保存的姿势".into()); }
+            if !click(world, run, window, |button: &SceneEditorActionButton| button.0 == EditorAction::Save) { return Ok(None); }
+            Step::Readback
+        }
+        Step::Readback => {
+            let Some((_, receipt)) = state.project_save_receipt.as_ref().filter(|(path, _)| *path == source)
+                else { return Ok(None); };
+            receipt.as_ref().map_err(Clone::clone)?;
+            if state.busy() || session.dirty() { return Ok(None); }
+            let p = &mut run.kinematics;
+            if p.readback.is_none() {
+                let (time, hand, foot) = (p.time, p.hand, p.foot);
+                p.readback = Some(IoTaskPool::get().spawn(async move {
+                    let bytes = fs::read(&source).map_err(|error| error.to_string())?;
+                    let document = AnimationDocument::load(&source)?;
+                    let point = |at: f32, node: usize| workflow_validation::pose_world_at(&document, 0, at)?
+                        .get(node).map(|m| m.transform_point3(Vec3::ZERO));
+                    let left = point(0., MIRROR).ok_or("重载缺少左手")?;
+                    let end = point(time, FOOT).ok_or("重载缺少脚掌")?;
+                    if left.distance(hand * Vec3::new(-1., 1., 1.)) > 1e-3 || end.distance(foot) > 1e-3
+                        || document.morph_weights(skin::NODE) != Some(&[0.5, 0.0][..]) {
+                        return Err("GLB 重载的镜像手、锁脚或原形态权重错误".into());
+                    }
+                    Ok(json!({"source_after_sha256":sha256(&bytes),"left_hand":left.to_array(),"foot":end.to_array()}))
+                }));
+            }
+            let Some(disk) = check_ready(p.readback.as_mut().unwrap()) else { return Ok(None); };
+            run.steps.insert("standalone_glb_pose_tools".into(), json!({
+                "path":skin::PATH, "source_before_sha256":p.hash, "hand_before":p.start.to_array(), "ik_right_hand":p.hand.to_array(),
+                "foot_before":p.foot.to_array(), "foot_displaced":p.displaced.to_array(), "time":p.time,
+                "history_commands":cursor - p.cursor, "save_receipt":receipt, "disk":disk?,
+            }));
+            Step::Complete
+        }
+        Step::Complete => return Ok(None),
+    };
+    Ok(Some(next))
+}

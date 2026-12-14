@@ -18,6 +18,7 @@ use files::read_snapshot;
 
 #[path = "rigging_native_glb.rs"]
 mod glb;
+pub(super) use glb::bind_manual;
 #[path = "rigging_native_skeleton.rs"]
 mod skeleton;
 #[path = "rigging_native_weights.rs"]

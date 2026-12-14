@@ -49,6 +49,11 @@ fn geometry_attributes(old: &Value, new: &Value, primitives: &[Value], old_acces
     }
     let mut slots = Vec::new();
     for key in added {
+        if key == "NORMAL" {
+            // 无原法线的网格可通过平滑着色增加本次生成的等长浮点法线表。
+            if !appended_attribute(new.get(key), accessors, old_accessors, count, 5126, &["VEC3"]) { return false; }
+            continue;
+        }
         if let Some(suffix) = key.strip_prefix("COLOR_") {
             let valid = suffix.parse::<usize>().ok().is_some_and(|slot| suffix == slot.to_string());
             let source = primitives.iter().any(|primitive| primitive.get("attributes").and_then(|attributes| attributes.get(key)).is_some());
@@ -312,7 +317,7 @@ mod tests {
         let after = document.edit_structure_if_changed(|structure| structure.replace_mesh_positions_transformed(node, mesh,
             &[PrimitivePositionEdit { primitive: 0, expected_positions: &positions,
                 expected_indices: &indices, positions: &moved }],
-            &[PrimitivePositionTransform { primitive: 0, local_linear: Mat3::IDENTITY, affected: &affected, mirrored: &[] }])).unwrap().unwrap();
+            &[PrimitivePositionTransform { primitive: 0, local_linear: Mat3::IDENTITY, affected: &affected, mirrored: &[], weighted: &[] }])).unwrap().unwrap();
         GlbStructure::verify_mesh_geometry_transition(&before, &after.encode().unwrap(), node).unwrap();
         assert_eq!(after.clips[0].name, "尚未保存的动作");
     }

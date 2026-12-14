@@ -10,6 +10,7 @@ mod skin_morph;
 mod skin_morph_tests;
 pub(crate) mod skin_partition;
 mod spatial;
+mod transfer;
 
 use asset::Document;
 use bevy::prelude::*;
@@ -27,6 +28,14 @@ pub(super) fn operations() -> WeightOperations {
 }
 
 impl WeightDocument for Document {
+    fn has_position_morphs(&self) -> bool {
+        self.skin_position_morph || self.rigid_position_morph
+    }
+
+    fn rest_matrices(&self, surface: usize) -> Option<Arc<Vec<Mat4>>> {
+        self.surfaces.get(surface).map(|s| s.rest_matrices.clone())
+    }
+
     fn surface_count(&self) -> usize {
         self.surfaces.len()
     }

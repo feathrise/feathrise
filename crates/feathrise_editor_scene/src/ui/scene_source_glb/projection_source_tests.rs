@@ -173,7 +173,7 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     moved[0] += Vec3::Z;
     let changes = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
         expected_indices: indices.clone().into(), positions: moved.into(), local_linear: Mat3::IDENTITY,
-        affected: vec![0].into(), mirrored: Default::default() }].into();
+        affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default() }].into();
     let (draft, _) = source_glbs::edit(&root, &before, target.clone(), SourceGlbOperation::MeshPositions {
         expected_hash: hash, expected_mesh: mesh, edits: changes,
     }).unwrap().unwrap();

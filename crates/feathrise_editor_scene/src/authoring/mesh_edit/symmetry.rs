@@ -41,20 +41,22 @@ pub(super) fn extrusion_selection(movement: &ElementMove, mesh: &WorldMesh) -> R
     Ok(faces)
 }
 
-pub(super) fn sync_scene(movement: &ElementMove, before: &ScenePlacementRecord, mut after: ScenePlacementRecord)
+pub(super) fn sync_scene(movement: &ElementMove, before: &ScenePlacementRecord, mut after: ScenePlacementRecord,
+    affected: &MeshSelection)
     -> Result<ScenePlacementRecord, String> {
     if !movement.symmetry_x { return Ok(after); }
     let original = before.asset_target.editable_geometry().ok_or("作者网格已变化")?;
     let mut vertices = after.asset_target.editable_geometry().ok_or("候选网格已变化")?.vertices().to_vec();
     let reflect = |[x,y,z]: [i32; 3]| [-x,y,z];
     let mut targets = HashMap::new();
-    for i in movement.selected_vertices.iter() {
+    for i in affected.iter() {
         let p = original.vertices()[i];
         if p[0] == 0 { vertices[i][0] = 0; }
-        else { targets.insert(reflect(p), reflect(vertices[i])); }
+        else { targets.insert(reflect(p), (reflect(vertices[i]), movement.selected_vertices.contains(i))); }
     }
     for (i, p) in original.vertices().iter().enumerate() {
-        if let Some(&point) = targets.get(p) && (!movement.selected_vertices.contains(i) || p[0] < 0) {
+        if let Some(&(point, active)) = targets.get(p) && takes_mirror(affected.contains(i),
+            movement.selected_vertices.contains(i), active, p[0] < 0) {
             vertices[i] = point;
         }
     }
@@ -63,27 +65,43 @@ pub(super) fn sync_scene(movement: &ElementMove, before: &ScenePlacementRecord, 
     Ok(after)
 }
 
+/// 主动选区优先于对侧衰减带。同级两侧同时命中时保持原来的 +X 主动侧规则。
+fn takes_mirror(affected: bool, active: bool, other_active: bool, negative: bool) -> bool {
+    !affected || if active == other_active { negative } else { other_active }
+}
+
 pub(super) fn sync_native(source: &NativeSource, positions: &mut [Vec<Vec3>],
     transforms: &mut [NativePositionTransform]) -> Result<(), String> {
+    use bevy::math::Mat3;
+    let s = Mat3::from_diagonal(Vec3::new(-1.0, 1.0, 1.0));
     let mut targets = HashMap::new();
     for (p, transform) in transforms.iter().enumerate() {
-        for &i in &transform.affected {
+        let vertices = transform.affected.iter().map(|&i| (i, None))
+            .chain(transform.weighted.iter().map(|&(i, m)| (i, Some(s * m * s))));
+        for (i, matrix) in vertices {
             let i = i as usize;
             let pair = native_pair(source, p, i);
             if pair[0].x == 0.0 { positions[p][i].x = 0.0; }
-            else { targets.insert(pair.map(|v| point_key(mirror(v))), mirror(positions[p][i])); }
+            else { targets.insert(pair.map(|v| point_key(mirror(v))), (mirror(positions[p][i]), matrix)); }
         }
     }
     for (p, transform) in transforms.iter_mut().enumerate() {
         let selected = transform.affected.iter().copied().collect::<HashSet<_>>();
+        let mut weighted = transform.weighted.drain(..).collect::<HashMap<_, _>>();
+        let mut replaced = HashSet::new();
         for (i, &point) in source.primitives[p].0.iter().enumerate() {
-            let Some(&target) = targets.get(&native_pair(source, p, i).map(point_key)) else { continue; };
-            if selected.contains(&(i as u32)) && point.x > 0.0 { continue; }
-            transform.mirrored.push(i as u32);
+            let Some(&(target, matrix)) = targets.get(&native_pair(source, p, i).map(point_key)) else { continue; };
+            let id = i as u32;
+            let active = selected.contains(&id);
+            if !takes_mirror(active || weighted.contains_key(&id), active, matrix.is_none(), point.x < 0.0) { continue; }
+            if let Some(matrix) = matrix { weighted.insert(id, matrix); }
+            else { weighted.remove(&id); transform.mirrored.push(id); }
+            if active { replaced.insert(id); }
             positions[p][i] = target;
         }
-        // 若双侧都选中，以局部 +X 为主动侧。对侧不能再应用一次主动侧方向变换。
-        transform.affected.retain(|i| transform.mirrored.binary_search(i).is_err());
+        transform.affected.retain(|i| !replaced.contains(i));
+        transform.weighted.extend(weighted);
+        transform.weighted.sort_unstable_by_key(|&(i, _)| i);
     }
     Ok(())
 }

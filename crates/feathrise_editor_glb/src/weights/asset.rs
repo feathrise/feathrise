@@ -1,7 +1,7 @@
 //! 后台读取指定场景的蒙皮，保留 GLB 原始载荷并准备可独立渲染的草稿网格。
 
 use super::{
-    influences::{checked, opposite_name},
+    influences::checked,
     posed::skin_points,
     skin_morph::Targets,
     skin_partition::author_rows,
@@ -25,6 +25,7 @@ use std::{
 pub(super) struct Surface {
     pub info: SurfaceInfo,
     pub points: Points,
+    pub rest_matrices: Arc<Vec<Mat4>>,
     pub(super) morph: Option<Arc<Targets>>,
     base: Mesh,
 }
@@ -118,6 +119,7 @@ pub(super) struct Document {
     pub surfaces: Vec<Surface>,
     pub rigid: Vec<RigidSurface>,
     pub skin_position_morph: bool,
+    pub rigid_position_morph: bool,
     pub occlusion: Occlusion,
     pub extent: f32,
 }
@@ -221,7 +223,7 @@ fn make_skin(
     scene: &[Option<SceneNode>],
     buffers: &[Arc<[u8]>],
     cancel: &AtomicBool,
-) -> Result<(Arc<Skin>, Vec<Mat4>), String> {
+) -> Result<(Arc<Skin>, Arc<Vec<Mat4>>), String> {
     let mut nodes = Vec::new();
     let mut node_indices = Vec::new();
     for (index, node) in source.joints().enumerate() {
@@ -264,19 +266,6 @@ fn make_skin(
             rest: Vec3::ZERO,
         });
     }
-    let mut names = BTreeMap::new();
-    for (index, joint) in joints.iter().enumerate() {
-        if index % 256 == 0 { active(cancel)?; }
-        names
-            .entry(joint.name.to_lowercase())
-            .and_modify(|entry| *entry = None)
-            .or_insert(Some(index));
-    }
-    for (index, joint) in joints.iter_mut().enumerate() {
-        if index % 256 == 0 { active(cancel)?; }
-        joint.opposite =
-            opposite_name(&joint.name).and_then(|name| names.get(&name).copied().flatten());
-    }
     let mut positions = Vec::with_capacity(nodes.len());
     for (index, node) in nodes.iter().enumerate() {
         if index % 256 == 0 { active(cancel)?; }
@@ -294,29 +283,12 @@ fn make_skin(
         if !matrix.is_finite() { return Err("蒙皮矩阵包含无效数值".into()); }
         matrices.push(matrix);
     }
-    // 优先用双臂或双肩恢复角色自身的中面，避免把 GLB 世界 X 轴误认成人物左右。
-    let mut pair: Option<(i32, f32, Vec3, Vec3)> = None;
-    for (index, joint) in joints.iter().enumerate() {
-        if index % 256 == 0 { active(cancel)?; }
-        let Some(other) = joint.opposite else { continue };
-        if index >= other || joints[other].opposite != Some(index) { continue; }
-        let a = positions[index];
-        let b = positions[other];
-        let name = joint.name.to_lowercase();
-        let priority = if name.ends_with("leftarm") || name.ends_with("rightarm") || name.contains("shoulder") {
-            1
-        } else { 0 };
-        let candidate = (priority, a.distance_squared(b), a, b);
-        if pair.as_ref().is_none_or(|previous| candidate.0.cmp(&previous.0)
-            .then(candidate.1.total_cmp(&previous.1)).is_ge()) { pair = Some(candidate); }
+    let symmetry = feathrise_editor_animation_model::data::skeleton_mirror(
+        joints.iter().map(|joint| (joint.name.as_str(), joint.rest)), cancel)?;
+    for (joint, other) in joints.iter_mut().zip(symmetry.opposite) {
+        joint.opposite = other;
     }
-    active(cancel)?;
-    let mirror = pair.and_then(|(_, _, a, b)| {
-        (a - b).with_y(0.0).try_normalize().map(|axis| MirrorPlane {
-            center: a.midpoint(b),
-            axis,
-        })
-    });
+    let mirror = symmetry.plane.map(|(center, axis)| MirrorPlane { center, axis });
     Ok((
         Arc::new(Skin {
             index: source.index(),
@@ -324,7 +296,7 @@ fn make_skin(
             inverse_bindposes: bindings,
             mirror,
         }),
-        matrices,
+        Arc::new(matrices),
     ))
 }
 
@@ -528,6 +500,7 @@ pub(super) fn decode_scene(
                         original: weights,
                     },
                     points: spatial,
+                    rest_matrices: matrices.clone(),
                     morph,
                     base,
                 });
@@ -566,6 +539,7 @@ pub(super) fn decode_scene(
     active(cancel)?;
     let occlusion = Occlusion::new(triangles, cancel)?;
     Ok(Arc::new(Document {
+        rigid_position_morph: rigid.iter().any(RigidSurface::has_position_morph),
         fallback_reason: author_parts.fallback_reason.clone(),
         structure,
         surfaces,

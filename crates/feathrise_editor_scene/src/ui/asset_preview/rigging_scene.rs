@@ -153,6 +153,30 @@ pub(in crate::ui::asset_preview) fn launch() -> impl Scene {
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct RigToolHost;
 
+pub(in crate::ui::asset_preview) fn manual_entry() -> impl Scene {
+    fixed_button(RigAction::Manual(ManualAction::Open), "rig.manual.open")
+}
+
+fn manual_panel() -> impl Scene {
+    use ManualAction::*;
+    let command = |action, key| fixed_button(RigAction::Manual(action), key);
+    bsn! {
+        ManualPanel @section()
+        Children [
+            @row() Children [@heading("rig.manual.open")-- @command(Close, "rig.close")]--
+            @label(RigText::Manual, colors::TEXT_VALUE, false)--
+            @row() Children [@command(Previous, "rig.manual.prev")-- @command(Next, "rig.manual.next")]--
+            @row() Children [@command(Root, "rig.manual.root")-- @command(Extrude, "rig.manual.extrude")]--
+            @hint("rig.manual.transform")--
+            ManualFields Node { min_width: px(0), row_gap: px(2), flex_direction: FlexDirection::Column }--
+            @row() Children [@command(Apply, "rig.manual.apply")-- @command(Parent, "rig.manual.parent")]--
+            @row() Children [@command(Mirror, "rig.manual.mirror")-- @command(Delete, "rig.manual.delete")]--
+            @command(Bind, "rig.manual.bind")--
+            @hint("rig.manual.hint")
+        ]
+    }
+}
+
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct RigMotionHost;
 
@@ -178,7 +202,7 @@ pub(crate) fn sidebar_page() -> impl Scene {
             flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column,
             overflow: Overflow::scroll_y(),
         }
-        Children [@panel()]
+        Children [@panel()-- @manual_panel()]
     }
 }
 
@@ -210,6 +234,7 @@ fn panel() -> impl Scene {
                 @file_row("rig.file.reference", RigText::Reference, icon(Icon::Bone, colors::TEXT_PRIMARY))--
                 @fixed_button(RigAction::UseHumanoid, "rig.file.use_humanoid")
             ]--
+            @fixed_button(RigAction::Manual(ManualAction::FromMarkers), "rig.manual.open")--
             @label(RigText::Notice, colors::TEXT_VALUE, false)--
             @label(RigText::Warning, colors::TEXT_ACCENT, false)--
             @fixed_button(RigAction::ChooseProjectMotion, "rig.motion.choose_project")--

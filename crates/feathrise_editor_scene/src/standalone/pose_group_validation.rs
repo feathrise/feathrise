@@ -792,7 +792,7 @@ fn click_at(world: &mut World, probe: &mut Probe, at: DVec2) -> Result<bool, Str
     ))
 }
 
-pub(super) fn advance_drag(world: &mut World, drag: &mut Option<(DVec2, DVec2, u8)>) -> Result<bool, String> {
+pub(crate) fn advance_drag(world: &mut World, drag: &mut Option<(DVec2, DVec2, u8)>) -> Result<bool, String> {
     let (start, end, frame) = drag.as_mut().ok_or("缺少已定位的手柄")?;
     let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
     // 窗口可能合并相邻的移动事件。等实际手柄读到目标物理像素才松开，防止在上一采样点截断旋转。
@@ -809,7 +809,7 @@ pub(super) fn advance_drag(world: &mut World, drag: &mut Option<(DVec2, DVec2, u
     Ok(finished)
 }
 
-fn pose_canvas(world: &mut World) -> Option<Rect> {
+pub(crate) fn pose_canvas(world: &mut World) -> Option<Rect> {
     use crate::viewport::components::{ViewportCanvas, ViewportHost};
     let host = if world.resource::<AssetPreviewWorkspace>().scene_animation.is_some() {
         ViewportHost::Scene
@@ -873,8 +873,8 @@ fn arm_ring_targets(world: &mut World, arm: usize) -> Option<(DVec2, DVec2)> {
     None
 }
 
-/// 从画面已发布的骨盆和移动箭头取物理像素，拖动仍完全经过原视口的按下、命中、更新和释放。
-pub(super) fn hip_targets(world: &mut World, hip: usize) -> Option<(DVec2, DVec2, DVec2)> {
+/// 从画面已发布的关节和移动箭头取物理像素，拖动仍完全经过原视口的按下、命中、更新和释放。
+pub(crate) fn hip_targets(world: &mut World, hip: usize) -> Option<(DVec2, DVec2, DVec2)> {
     let canvas = pose_canvas(world)?;
     let physical = |point: Vec2| (canvas.center() + point * canvas.size()).as_dvec2();
     let editor = world.resource::<AnimationEditorState>();
@@ -882,10 +882,10 @@ pub(super) fn hip_targets(world: &mut World, hip: usize) -> Option<(DVec2, DVec2
     let runtime = world.resource::<PreviewRuntime>();
     let pose = runtime.published_pose.as_ref()?;
     if !pose.can_start_edit(editor) { return None; }
-    let (view, origin) = if editor.pose_tool == PoseTool::Transform {
+    let (view, origin) = if matches!(editor.pose_tool, PoseTool::Transform | PoseTool::Move) {
         let gizmo = world.resource::<PoseGizmo>();
         let frame = gizmo.frame.as_ref()?;
-        if !gizmo.submitted || session.selected_node != Some(hip) || frame.mode != PoseTool::Transform
+        if !gizmo.submitted || session.selected_node != Some(hip) || frame.mode != editor.pose_tool
             || frame.camera.size != canvas.size() { return None; }
         (frame.camera, frame.origin)
     } else {

@@ -26,7 +26,7 @@ use crate::{
             components::AssetPreviewWorkspaceAction,
             gltf_tree,
             gltf_tree_validation,
-            rigging::{RigAction, RigLandmarkCaption, RigLandmarkDot, RiggingState},
+            rigging::{ManualAction, RigAction, RigLandmarkCaption, RigLandmarkDot, RiggingState},
             sidebar::{GlbInspectorGroup, GlbInspectorToggle, validation_details_text},
             types::{AssetPreviewCanvas, AssetPreviewModelViewport},
         },
@@ -84,6 +84,10 @@ enum Phase {
     Model,
     CharacterImage,
     CheckHumanoid,
+    OpenManual,
+    ExtrudeJoint,
+    SaveJoint,
+    ConfirmJoint,
     FinishCharacter,
     Open,
     Selected,
@@ -374,6 +378,7 @@ fn drive(world: &mut World) {
         let short_phase = matches!(
             run.phase,
             Phase::CreateBlank | Phase::WaitBlank(_) | Phase::CharacterImage | Phase::CheckHumanoid
+                | Phase::OpenManual | Phase::ExtrudeJoint | Phase::SaveJoint | Phase::ConfirmJoint
                 | Phase::NavigateScene | Phase::GltfSkyView | Phase::HidePictureGrid | Phase::GltfTreeImage
                 | Phase::RestorePictureGrid | Phase::ToggleGrid | Phase::RestoreGrid | Phase::VerifyGridCycle
                 | Phase::SelectWire | Phase::RestoreShading | Phase::OpenShadingMenu | Phase::CloseShadingMenu
@@ -1006,7 +1011,46 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Err("生成结果没有保留未绑骨的原模型标签".into());
             }
             run.tabs = Some(active_model_tab(world, OUTPUT).ok_or("生成结果没有在中央打开")?);
-            if character { Phase::FinishCharacter } else { Phase::OpenMotionPicker }
+            if character { Phase::OpenManual } else { Phase::OpenMotionPicker }
+        }
+        Phase::OpenManual => {
+            let animation = world.resource::<super::AnimationEditorState>();
+            let path = world.resource::<DocumentState>().asset_root().join(OUTPUT);
+            let Some(model) = animation.sessions.get(&path) else { return Ok(None); };
+            if animation.busy() || model.document.skin_preview_topology().len() != 65 { return Ok(None); }
+            if !click(world, run, window, RigAction::Manual(ManualAction::Open)) { return Ok(None); }
+            Phase::ExtrudeJoint
+        }
+        Phase::ExtrudeJoint => {
+            let path = world.resource::<DocumentState>().asset_root().join(OUTPUT);
+            if gltf_tree::validation_file_index(world, &path).is_none() { return Ok(None); }
+            if !click(world, run, window, RigAction::Manual(ManualAction::Extrude)) { return Ok(None); }
+            Phase::SaveJoint
+        }
+        Phase::SaveJoint => {
+            let animation = world.resource::<super::AnimationEditorState>();
+            let path = world.resource::<DocumentState>().asset_root().join(OUTPUT);
+            let Some(model) = animation.sessions.get(&path) else { return Ok(None); };
+            if animation.busy() || !model.dirty() || model.document.skin_preview_topology().len() != 66 {
+                if run.phase_started.elapsed() > Duration::from_secs(3) {
+                    capture_waiting(world, run, "manual-edit-wait.png");
+                }
+                return Ok(None);
+            }
+            if !click_matching(world, run, window, |button: &SceneEditorActionButton| button.0 == EditorAction::Save) {
+                return Ok(None);
+            }
+            Phase::ConfirmJoint
+        }
+        Phase::ConfirmJoint => {
+            let animation = world.resource::<super::AnimationEditorState>();
+            let path = world.resource::<DocumentState>().asset_root().join(OUTPUT);
+            if animation.busy() || animation.sessions.get(&path).is_none_or(|model| model.dirty())
+                || !animation.project_save_receipt.as_ref().is_some_and(|(source, result)| source == &path && result.is_ok()) {
+                return Ok(None);
+            }
+            if !capture(world, run, "manual-joint.png", None)? { return Ok(None); }
+            Phase::FinishCharacter
         }
         Phase::FinishCharacter => {
             if let Some(task) = &mut run.verify {
@@ -1021,8 +1065,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                     character_motion::author(&assets, OUTPUT, operations).await?
                 };
                 let model = character_validation::verify(&assets.join(OUTPUT), true)?;
+                let manual = character_motion::manual_joint(&assets.join(OUTPUT))?;
                 Ok(json!({"passed":true,"binding_backend":"native","character":OUTPUT,"pid":std::process::id(),
-                    "window":window,"model_sha256":hash(&assets, OUTPUT)?,"model":model,"motion":motion}))
+                    "window":window,"model_sha256":hash(&assets, OUTPUT)?,"model":model,"motion":motion,"manual_joint":manual}))
             }));
             return Ok(None);
         }

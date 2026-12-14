@@ -132,7 +132,7 @@ pub(super) fn input(
                 };
                 if let Some(gesture) = stroke.problem {
                     // 点选使用已显示动作帧的同一姿态及原始顶点身份。
-                    state.capture = Some(Capture::new(gesture, selection));
+                    state.capture = Some(super::posed::Sampling::Motion(Capture::new(gesture, selection)));
                     state.notice = "正在计算问题帧点选…".into();
                     state.bump();
                 } else {

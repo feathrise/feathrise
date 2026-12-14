@@ -195,11 +195,24 @@ pub(super) fn input(
         }
         let (_, at, _) = camera.unwrap();
         let mut value = gesture.before;
+        let mut ik = None;
         let control = keys.as_ref().is_some_and(|keys|
             keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
         if let Some(delta) = gesture.handle.drag(gesture.camera, gesture.origin, gesture.basis,
             gesture.start, at, gesture.snapping, control) {
             match delta {
+                TransformDelta::Move(delta) if gesture.chain.is_some() => {
+                    let chain = gesture.chain.expect("IK 手柄持有按下帧的骨链");
+                    if delta != Vec3::ZERO {
+                        match super::kinematics::solve(chain, gesture.origin + delta) {
+                            Ok((rotations, clamped)) => {
+                                if clamped { state.status = "已到达骨链可及的边界".into(); }
+                                ik = Some((chain.nodes, rotations));
+                            }
+                            Err(error) => state.status = error,
+                        }
+                    }
+                }
                 TransformDelta::Move(delta) => {
                     let local_delta = gesture.parent.inverse().transform_vector3(delta);
                     // 父级缩放为零时世界位移无法逆算为局部坐标，不能写入非有限关键帧。
@@ -229,8 +242,13 @@ pub(super) fn input(
             }
         }
         let Some(property) = PoseProperty::for_tool(gesture.handle.mode()) else { return };
+        let moved = value != gesture.before || ik.is_some();
         if let Some(s) = state.current_mut() {
-            let changed = if value == gesture.before {
+            let changed = if let Some(([upper, middle, _], [a, b])) = ik {
+                // 两个局部旋转进入同一份姿势，末端的局部位移始终不变。
+                let first = s.set_pose(upper, a, PoseProperty::Rotation);
+                s.set_pose(middle, b, PoseProperty::Rotation) || first
+            } else if !moved {
                 let changed = s.pose != gesture.previous;
                 if changed {
                     s.pose = gesture.previous.clone();
@@ -246,7 +264,7 @@ pub(super) fn input(
         if mouse.pressed(MouseButton::Left) {
             interaction.gesture = Some(gesture);
         } else {
-            if value != gesture.before {
+            if moved {
                 if state.auto_key {
                     super::control::action(&mut state, super::components::AnimationAction::InsertPose);
                 } else {
@@ -339,7 +357,19 @@ pub(super) fn input(
         if state.editable()
             && let Some(handle) = handles.pick(camera, origin, basis, at, false, false, true)
         {
+            let chain = if s.ik_enabled && handle.mode() == PoseTool::Move && !state.retargeting() {
+                let root = scene_frame.map_or(Mat4::IDENTITY, |(_, _, world)| world);
+                match super::kinematics::chain(&s.document, node, &pose.local, &pose.world, root) {
+                    Ok(chain) => Some(chain),
+                    Err(error) => {
+                        state.pose_mouse_owned = true;
+                        state.status = error;
+                        return;
+                    }
+                }
+            } else { None };
             interaction.gesture = Some(PoseGesture {
+                chain,
                 source: state.source().expect("已验证当前动画源").to_owned(),
                 revision: state.revision,
                 source_revision: state.source_revision,
@@ -701,7 +731,11 @@ mod tests {
     }
 
     fn click_published_move_handle(app: &mut App, canvas: Entity) {
-        let origin = app.world().resource::<PreviewRuntime>().published_pose.as_ref().unwrap().world[0]
+        click_move_node(app, canvas, 0);
+    }
+
+    fn click_move_node(app: &mut App, canvas: Entity, node: usize) {
+        let origin = app.world().resource::<PreviewRuntime>().published_pose.as_ref().unwrap().world[node]
             .transform_point3(Vec3::ZERO);
         let camera = app.world_mut().query_filtered::<(&Projection, &GlobalTransform), With<AssetPreviewCamera>>()
             .single(app.world()).unwrap();
@@ -712,6 +746,42 @@ mod tests {
         *app.world_mut().resource_mut::<ButtonInput<MouseButton>>() = default();
         app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
         app.update();
+    }
+
+    #[test]
+    fn kinematics_drag_rotates_both_parents_and_auto_keys_once_or_cancels() {
+        use super::super::{kinematics_tests, components::AnimationAction, control};
+        for cancel in [false, true] {
+            let (mut app, canvas, _) = fixture(true);
+            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+            let path = state.active.clone().unwrap();
+            state.sessions.insert(path, Session::new(kinematics_tests::legs()));
+            state.select_current_clip();
+            state.select_pose_node(3);
+            control::action(&mut state, AnimationAction::ToggleIk);
+            let runtime = super::super::preview::for_input_tests(state.document_snapshot().unwrap());
+            app.insert_resource(runtime);
+            click_move_node(&mut app, canvas, 3);
+            assert!(app.world().resource::<PoseInputState>().gesture.as_ref().unwrap().chain.is_some());
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+            *app.world_mut().get_mut::<RelativeCursorPosition>(canvas).unwrap().normalized.as_mut().unwrap()
+                += Vec2::new(0.035, 0.);
+            app.update();
+            let draft = app.world().resource::<AnimationEditorState>().current().unwrap().pose.as_ref().unwrap();
+            assert_eq!(draft.len(), 2);
+            for node in [1, 2] {
+                let value = draft.get(node).unwrap();
+                assert!(value.contains(PoseProperty::Rotation));
+                assert!(!value.contains(PoseProperty::Translation));
+                assert_ne!(value.transform.rotation, Quat::IDENTITY);
+            }
+            if cancel { app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape); }
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+            app.update();
+            let state = app.world().resource::<AnimationEditorState>();
+            if cancel { assert!(state.pending.is_none() && state.current().unwrap().pose.is_none()); }
+            else { assert!(matches!(state.pending, Some(PendingAction::Command(super::super::types::Command::Pose { .. })))); }
+        }
     }
 
     #[test]

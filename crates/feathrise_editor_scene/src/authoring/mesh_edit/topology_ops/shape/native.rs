@@ -12,6 +12,20 @@ pub(in super::super::super) fn shape_native(
     kind: MeshElementKind, selected: &MeshSelection, distance: f32, morph_offsets: Option<&[Option<Vec<Vec3>>]>,
 ) -> Result<NativeSubdivision, String> {
     let work = native::source_work(primitives, mesh, morph_offsets)?;
+    if action == ShapeEdit::SubdivisionSurface {
+        return super::super::subdivision_surface::subdivide_native(primitives, mesh, world, &work, morph_offsets);
+    }
+    if action == ShapeEdit::ShadeSmooth {
+        // 只指明跨 UV/材质缝的几何点，不把顶点合并成同一个属性角。显示和保存均按此映射重建方向。
+        let mut output = native::original_topology(primitives);
+        let ids = mesh.source_vertices().ok_or("平滑着色缺少顶点映射")?;
+        for (vertex, &point) in output.iter_mut().flat_map(|p| p.vertices.iter_mut()).zip(ids) {
+            let VertexSource::Original(index) = vertex else { unreachable!() };
+            *vertex = VertexSource::Smooth { source: *index, point };
+        }
+        let mesh = Arc::new(native_world_mesh_morphed(primitives, morph_offsets, world)?);
+        return Ok(NativeSubdivision { primitives: Arc::new(output), mesh, selected: selected.clone() });
+    }
     let transform = DMat4::from_cols_array(&world.to_cols_array().map(f64::from));
     let changes = changes(&work, action, kind, selected, distance, |v| transform.transform_vector3(v))?;
     let faces = mesh.source_faces().ok_or("原生网格缺少面来源")?;

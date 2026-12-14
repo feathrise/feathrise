@@ -25,6 +25,7 @@ pub(crate) struct MeshEditState {
     pub(super) scene_entry: Option<(super::native_source::SceneNativeEntry, ViewportMode)>,
     pub(crate) kind: MeshElementKind,
     pub(crate) symmetry_x: bool,
+    pub(crate) proportional: Proportional,
     pub(crate) tool: ViewportMode,
     pub(super) target: Option<EditTarget>,
     pub(super) selected: MeshSelection,
@@ -278,6 +279,10 @@ impl MeshEditState {
         if self.symmetry_x {
             caption.push_str(" · ");
             caption.push_str(locale.editor_label("X 对称"));
+        }
+        if self.proportional.enabled {
+            let label = locale.editor_label(if self.proportional.linear { "线性衰减" } else { "平滑衰减" });
+            caption.push_str(&format!(" · {label} {} m", self.proportional.radius));
         }
         caption
     }

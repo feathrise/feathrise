@@ -16,7 +16,7 @@ pub(super) async fn author(assets: &Path, file: &str, operations: WeightOperatio
     let path = checked_clip_path(assets, file)?;
     let source = AnimationDocument::load(&path)?;
     if !source.source_path().starts_with(assets.canonicalize().map_err(|e| e.to_string())?)
-        || !source.clips.is_empty() || source.skin_preview_topology().len() != 65
+        || !source.clips.is_empty() || source.skin_preview_topology().len() != 66
     {
         return Err("验收要求本工程刚生成的无动作内置人形".into());
     }
@@ -29,7 +29,7 @@ pub(super) async fn author(assets: &Path, file: &str, operations: WeightOperatio
     let edit = adjust_shoulder(&source, &weights, &cancel)?;
     let mut animated = publish(&edit.draft, &path)?;
     let adjusted = load(&animated)?.await?;
-    // 本夹具的 65 个关节不触发分片或调序，逐一核对编辑区和其余顶点。
+    // 原 65 个关节与新增辅助关节均不触发分片或调序，逐一核对编辑区和其余顶点。
     if adjusted.surface_count() != edit.expected.len()
         || adjusted.surfaces().zip(&edit.expected).any(|(part, expected)| &part.original != expected)
     {
@@ -71,6 +71,24 @@ pub(super) async fn author(assets: &Path, file: &str, operations: WeightOperatio
     Ok(json!({"weight_edit":edit.report,"clips":clips,"joints":saved.skin_preview_topology().len(),
         "vertices":final_weights.surfaces().map(|surface| surface.original.len()).sum::<usize>(),
         "material_slots":saved.material_count(),"bytes":saved.disk_bytes().len()}))
+}
+
+/// 从落盘 GLB 独立重读。仅有节点不够，新增的关节必须进入每个网格的蒙皮和逆绑定表。
+pub(super) fn manual_joint(path: &Path) -> Result<Value, String> {
+    let file = gltf::Gltf::open(path).map_err(|error| error.to_string())?;
+    let mut identity = None;
+    for skin in file.skins() {
+        let mut joints = skin.joints();
+        let root = joints.next().ok_or("骨架没有根关节")?;
+        let child = joints.nth(64).ok_or("重开后缺少新挤出的末端骨骼")?;
+        if root.name() != Some("mixamorig:Hips") || !root.children().any(|node| node.index() == child.index())
+            || !child.name().is_some_and(|name| name.starts_with("Bone."))
+            || child.transform().decomposed().0 != [0., 0.2, 0.] || joints.next().is_some()
+            || skin.inverse_bind_matrices().is_none_or(|accessor| accessor.count() != 66)
+            || identity.replace(child.index()).is_some_and(|previous| previous != child.index())
+        { return Err("新增关节的父级、静置姿态或逆绑定未保留".into()); }
+    }
+    Ok(json!({"node":identity.ok_or("新增关节未绑定")?,"parent":"mixamorig:Hips","offset":[0.,0.2,0.]}))
 }
 
 fn publish(document: &AnimationDocument, path: &Path) -> Result<AnimationDocument, String> {

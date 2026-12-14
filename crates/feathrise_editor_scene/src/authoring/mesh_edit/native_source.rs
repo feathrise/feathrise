@@ -314,7 +314,7 @@ impl NativeSource {
             SourcePrimitivePositionEdit { primitive, expected_positions: before.clone().into(),
                 expected_indices: indices.clone().into(), positions: after.clone().into(),
                 local_linear: transform.local_linear, affected: transform.affected.clone().into(),
-                mirrored: transform.mirrored.clone().into() }
+                mirrored: transform.mirrored.clone().into(), weighted: transform.weighted.clone().into() }
         ).collect::<Vec<_>>().into()))
     }
 
@@ -334,8 +334,9 @@ impl NativeSource {
         mesh: &WorldMesh,
         selected: &MeshSelection,
         transform: ElementTransform,
+        weights: &[f32],
     ) -> Result<(Vec<Vec<Vec3>>, Vec<NativePositionTransform>), String> {
-        native_positions(&self.primitives, mesh, selected, self.world, transform)
+        native_positions(&self.primitives, mesh, selected, self.world, transform, weights)
     }
 
     /// 所有图元在一个文件任务内复核节点、mesh、坐标和索引，再以一笔历史同时写入。
@@ -416,7 +417,7 @@ fn validate_positions(primitives: &[Primitive], positions: &[Vec<Vec3>], transfo
         return Err("位置候选的图元或方向数量不匹配".into());
     }
     for (((before, _), after), transform) in primitives.iter().zip(positions).zip(transforms) {
-        if before.len() != after.len() || transform.affected.iter().chain(&transform.mirrored).any(|&index| index as usize >= before.len()) {
+        if before.len() != after.len() || transform.edit(0).groups().flat_map(|(_, ids)| ids).any(|&index| index as usize >= before.len()) {
             return Err("位置候选的顶点或变换来源不匹配".into());
         }
     }
@@ -502,7 +503,7 @@ mod tests {
             source, edits: draft, hash, root: entity, node: 0, entity, world: Mat4::IDENTITY,
             ticket: 1, mesh, edit: SceneSurfaceEdit::Positions(vec![SourcePrimitivePositionEdit {
                 primitive: 0, expected_positions: positions.clone().into(), expected_indices: indices.clone().into(),
-                positions: moved.clone().into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(), mirrored: Default::default(),
+                positions: moved.clone().into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default(),
             }].into()),
         };
         let cancelled = Arc::new(AtomicBool::new(true));
@@ -544,7 +545,7 @@ mod tests {
         ];
         let positions = primitives.iter().map(|(points, _)| points.clone()).collect::<Vec<_>>();
         let transforms = (0..2).map(|_| NativePositionTransform {
-            local_linear: Mat3::IDENTITY, affected: vec![0, 1], mirrored: Vec::new(),
+            local_linear: Mat3::IDENTITY, affected: vec![0, 1], mirrored: Vec::new(), weighted: Vec::new(),
         }).collect::<Vec<_>>();
         assert!(validate_positions(&primitives, &positions, &transforms).is_ok());
         assert!(validate_positions(&primitives, &positions[..1], &transforms).is_err());

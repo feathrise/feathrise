@@ -119,6 +119,37 @@ fn bridge_two_open_triangles_joins_only_their_boundaries() {
 }
 
 #[test]
+fn subdivision_surface_rounds_the_cube_and_preserves_the_new_author_topology_after_reopen() {
+    let record = cube();
+    let old = geometry(&record);
+    let after = shape_record(&record, ShapeEdit::SubdivisionSurface, MeshElementKind::Vertex,
+        &MeshSelection::default(), 0.0, None).unwrap();
+    let geo = geometry(&after);
+    assert_eq!((geo.vertex_count(), geo.face_count()), (26,24));
+    let expected = old.vertices()[0].map(|n| (f64::from(n) * 5.0 / 9.0).round() as i32);
+    assert_eq!(geo.vertices()[0], expected);
+    let reloaded: ScenePlacementRecord = serde_json::from_str(&serde_json::to_string(&after).unwrap()).unwrap();
+    assert_eq!(geometry(&reloaded), geo);
+    let next = shape_record(&after, ShapeEdit::SubdivisionSurface, MeshElementKind::Face,
+        &MeshSelection::all(24), 0.0, None).unwrap();
+    assert_eq!(geometry(&next).face_count(), 96);
+}
+
+#[test]
+fn subdivision_surface_keeps_the_glb_seam_and_smooths_open_boundaries() {
+    let parts = vec![(vec![Vec3::ZERO, Vec3::X, Vec3::ONE - Vec3::Z], vec![0,1,2]),
+        (vec![Vec3::ZERO, Vec3::ONE - Vec3::Z, Vec3::Y], vec![0,1,2])];
+    let mesh = native_world_mesh(&parts, Mat4::IDENTITY).unwrap();
+    let result = shape_native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::SubdivisionSurface,
+        MeshElementKind::Vertex, &MeshSelection::default(), 0.0, None).unwrap();
+    assert_eq!(result.mesh.vertices.len(), 11);
+    assert_eq!(result.mesh.faces().len(), 12);
+    assert_eq!(result.primitives[0].positions[0], Vec3::new(0.125, 0.125, 0.0));
+    assert_eq!(result.primitives[0].positions[0], result.primitives[1].positions[0]);
+    assert!(matches!(result.primitives[0].vertices[0], feathrise_editor_animation_model::data::VertexSource::Refined { .. }));
+}
+
+#[test]
 fn distance_welding_uses_world_scale_and_transitive_neighbors() {
     let points = [DVec3::ZERO, DVec3::X, DVec3::X * 2.0, DVec3::X * 6.0];
     assert!(weld::nearby(&[0, 1], &points, 1.0, |p| p * 2.0).is_err());

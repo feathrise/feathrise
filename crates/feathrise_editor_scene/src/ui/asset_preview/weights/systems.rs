@@ -431,6 +431,19 @@ impl PendingOperation {
 }
 
 pub(super) fn queue(state: &mut WeightEditor, operation: Operation, reason: Reason) {
+    if let Some(session) = state.session.as_ref().filter(|s| s.doc.has_position_morphs()) {
+        let action = match operation {
+            Operation::Select(selection, None) => Captured::Problem(selection),
+            Operation::Paint { view, dabs, brush, pose: None } => Captured::Paint { view, dabs, brush },
+            other => {
+                let _ = queue_pending(state, PendingOperation::Ready(other), reason);
+                return;
+            }
+        };
+        state.capture = Some(super::posed::Sampling::rest(session, action));
+        state.bump();
+        return;
+    }
     let _ = queue_pending(state, PendingOperation::Ready(operation), reason);
 }
 
@@ -1098,6 +1111,20 @@ pub(super) fn actions(
             session.drafts[session.surface].selection = Arc::from([]);
             state.refresh = true;
         }
+        Action::TransferSource | Action::Transfer => {
+            if session.original || !target.projection_ready(session) || session.tool == Tool::Bone
+                || animation.as_ref().is_some_and(|animation| animation.weight_motion_active())
+            { return; }
+            if action == Action::TransferSource {
+                session.transfer_source = Some(session.surface);
+            } else {
+                let Some(source) = session.transfer_source.filter(|&index| index != session.surface) else { return };
+                // 点击时冻结身体最新草稿，服装使用现有单槽、撤销和保存事务。
+                let operation = Operation::Transfer { source, weights: session.drafts[source].weights.clone(),
+                    locks: session.current_locks().clone() };
+                queue(&mut state, operation, Reason::Edit);
+            }
+        }
         Action::Apply | Action::Assign | Action::Remove => {
             if session.original
                 || !target.projection_ready(session)
@@ -1416,7 +1443,7 @@ pub(super) fn poll(
                 if let Some(previous) = state.session.take() {
                     if previous.key == next.key {
                         preserve_baseline = preserve_selection;
-                        next.inherit_settings(&previous);
+                        next.inherit_settings(&previous, preserve_selection);
                     }
                     AsyncComputeTaskPool::get().spawn(async move { drop(previous) }).detach();
                 }
@@ -1645,7 +1672,7 @@ pub(super) fn poll(
                 let brush = stroke.brush.clone();
                 if let Some(gesture) = stroke.problem.clone() {
                     // 每批都读取当前显示权重；上一批改变了网格后不能继续使用旧顶点位置。
-                    state.capture = Some(Capture::paint(gesture, view, dabs, brush));
+                    state.capture = Some(super::posed::Sampling::Motion(Capture::paint(gesture, view, dabs, brush)));
                 } else {
                     queue(&mut state, Operation::Paint { view, dabs, brush, pose: None }, Reason::Stroke);
                 }

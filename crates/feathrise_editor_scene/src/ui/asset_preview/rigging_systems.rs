@@ -129,6 +129,7 @@ pub(super) fn actions(
     let action = buttons
         .iter()
         .find_map(|(action, click)| click.is_clicked().then_some(*action));
+    if matches!(action, Some(RigAction::Manual(_))) { return; }
     let requested = reveal.as_ref().and_then(|reveal| reveal.ready_tool.as_ref())
         .filter(|(_, tool)| matches!(tool, crate::ui::gltf_browser::SourceTool::RigOrWeights(_)));
     if action.is_none() && requested.is_none() { return; }
@@ -191,6 +192,7 @@ pub(super) fn actions(
         return;
     }
     if action == RigAction::Launch && state.work.is_none() {
+        state.manual = None;
         if state.session.as_ref().is_some_and(|session| session.matches(source)) {
             state.panel_open = true;
         } else {
@@ -312,7 +314,8 @@ pub(super) fn sync_sidebar(
         let source = context.central().then(|| context.candidate()).flatten();
         let session = source.and_then(|source| current_session(&state, source, context.preview.scene_tool_active()));
         let motion = source.is_some_and(|source| source.entry == Entry::Skinned);
-        (session.is_some() && !motion, motion, context.owns_properties(), motion && session.is_some())
+        let manual = state.manual_active(&context.preview);
+        (manual || session.is_some() && !motion, motion, context.owns_properties(), motion && session.is_some())
     };
     if let (Ok((host, mut node)), Ok(tool), Ok((entity, parent))) =
         (motion_host.single_mut(), tool_host.single(), panels.single())
@@ -552,12 +555,13 @@ pub(super) fn present(
             &mut Node,
             Option<&RigAction>,
             Has<RigPanel>,
+            Has<ManualPanel>,
             Has<RigMarkerTools>,
             Has<RigOnly>,
             Option<&mut BackgroundColor>,
             Option<&mut EditorChecked>,
         ),
-        (Or<(With<RigAction>, With<RigPanel>, With<RigMarkerTools>, With<RigOnly>)>, Without<RigText>),
+        (Or<(With<RigAction>, With<RigPanel>, With<ManualPanel>, With<RigMarkerTools>, With<RigOnly>)>, Without<RigText>),
     >,
     mut labels: Query<(&RigText, &mut Text, &mut Node)>,
 ) {
@@ -567,11 +571,22 @@ pub(super) fn present(
     let has_motion = candidate.is_some_and(|source| source.entry == Entry::Skinned);
     let motion_page = context.central() && has_motion;
     let busy = state.work.is_some();
-    for (mut node, action, panel, marker_tools, rig_only, background, checked) in &mut nodes {
+    let manual = state.manual.as_ref().filter(|tool| tool.matches(&context.preview));
+    for (mut node, action, panel, manual_panel, marker_tools, rig_only, background, checked) in &mut nodes {
         if let Some(mut checked) = checked {
             checked.set_if_neq(EditorChecked(!state.independent_markers));
         }
-        let show = if panel {
+        let show = if manual_panel {
+            manual.is_some()
+        } else if let Some(RigAction::Manual(action)) = action {
+            match action {
+                ManualAction::Open => context.central() && context.manual_path().is_some()
+                    && !busy && !context.preview.sidebar_model_tools_hidden,
+                ManualAction::FromMarkers => !busy && !motion_page && session.is_some(),
+                ManualAction::Root | ManualAction::Close => manual.is_some(),
+                _ => manual.is_some_and(|tool| tool.count() > 0),
+            }
+        } else if panel {
             // 工程动作入口直接进入属性首屏；绑骨专页继续使用完整控制面板。
             let padding = if motion_page { UiRect::ZERO } else { UiRect::all(px(6)) };
             let border = if motion_page { UiRect::ZERO } else { UiRect::all(px(1)) };
@@ -620,6 +635,7 @@ pub(super) fn present(
     });
     for (kind, mut text, mut node) in &mut labels {
         let wanted = match (kind, session) {
+            (RigText::Manual, _) => manual.map_or_else(String::new, |tool| tool.caption(locale)),
             (RigText::Launch, _) => locale
                 .text(
                     if has_motion {

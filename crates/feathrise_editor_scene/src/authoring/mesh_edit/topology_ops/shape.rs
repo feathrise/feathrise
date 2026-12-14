@@ -30,6 +30,7 @@ fn changes(work: &MeshWork, action: ShapeEdit, kind: MeshElementKind, selected: 
     if let Some(reason) = action.unavailable(kind, ids.len()) { return Err(reason.into()); }
     let mut edits = Changes::default();
     match action {
+        ShapeEdit::SubdivisionSurface | ShapeEdit::ShadeSmooth => unreachable!("整网格操作不修改局部面选区"),
         ShapeEdit::Delete => {
             let edges = if kind == Edge {
                 ids.iter().map(|&i| work.edges[i]).map(|[a, b]| edge(a, b)).collect()
@@ -90,6 +91,8 @@ pub(in super::super) fn shape_record(
 ) -> Result<ScenePlacementRecord, String> {
     let space = AuthorAffine::new(record, world)?;
     let mut work = MeshWork::from_local_record_in(record, world)?;
+    if action == ShapeEdit::SubdivisionSurface { return super::subdivision_surface::subdivide_record(record, work); }
+    if action == ShapeEdit::ShadeSmooth { return Err("内置配方只保存逐三角法线，请在原生 GLB 上使用平滑着色".into()); }
     let changes = changes(&work, action, kind, selected, distance, |v| space.vector(v))?;
     if !changes.mirrored.is_empty() {
         let mut positions: HashMap<_, _> = work.points.iter().enumerate().map(|(i, &p)| (key(p), i)).collect();

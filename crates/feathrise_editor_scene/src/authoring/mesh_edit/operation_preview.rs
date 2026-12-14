@@ -20,12 +20,13 @@ pub(super) struct NativePositionTransform {
     pub local_linear: Mat3,
     pub affected: Vec<u32>,
     pub mirrored: Vec<u32>,
+    pub weighted: Vec<(u32, Mat3)>,
 }
 
 impl NativePositionTransform {
     pub(super) fn edit(&self, primitive: usize) -> feathrise_editor_animation_model::data::PrimitivePositionTransform<'_> {
         feathrise_editor_animation_model::data::PrimitivePositionTransform {
-            primitive, local_linear: self.local_linear, affected: &self.affected, mirrored: &self.mirrored,
+            primitive, local_linear: self.local_linear, affected: &self.affected, mirrored: &self.mirrored, weighted: &self.weighted,
         }
     }
 }
@@ -38,6 +39,7 @@ pub(super) fn native_positions(
     selected: &MeshSelection,
     world: Mat4,
     transform: ElementTransform,
+    weights: &[f32],
 ) -> Result<(Vec<Vec<Vec3>>, Vec<NativePositionTransform>), String> {
     let source = mesh.source_vertices().ok_or("当前工作网格不是原生图元")?;
     let count = primitives.iter().try_fold(0_usize, |count, (points, _)| count.checked_add(points.len()))
@@ -62,14 +64,15 @@ pub(super) fn native_positions(
     if !local_linear.is_finite() || !local_linear.inverse().is_finite() { return Err("元素方向变换无效".into()); }
     enum PreparedTransform {
         Move(DVec3),
-        Rotate { origin: DVec3, rotation: DQuat },
+        Rotate { origin: DVec3, axis: Vec3, radians: f32, rotation: DQuat },
         Scale { origin: DVec3, factors: DVec3 },
     }
     let transform = match transform {
         ElementTransform::Move(delta) if delta.is_finite() => PreparedTransform::Move(delta.as_dvec3()),
         ElementTransform::Rotate { origin, axis, radians } if origin.is_finite() && radians.is_finite() => {
             let axis = axis.try_normalize().ok_or("旋转轴无效")?;
-            PreparedTransform::Rotate { origin: origin.as_dvec3(), rotation: DQuat::from_axis_angle(axis.as_dvec3(), f64::from(radians)) }
+            PreparedTransform::Rotate { origin: origin.as_dvec3(), axis, radians,
+                rotation: DQuat::from_axis_angle(axis.as_dvec3(), f64::from(radians)) }
         }
         ElementTransform::Scale { origin, axes, factor }
             if origin.is_finite() && axes.is_finite() && factor.is_finite() && factor > 0.0 => {
@@ -83,15 +86,34 @@ pub(super) fn native_positions(
     for (points, _) in primitives {
         let mut output = Vec::with_capacity(points.len());
         let mut affected = Vec::new();
+        let mut weighted = Vec::new();
         for (index, &point) in points.iter().enumerate() {
             let vertex = source[offset + index];
             let after = if selected.contains(vertex) {
-                affected.push(u32::try_from(index).map_err(|_| "原顶点索引超出 GLB 范围")?);
+                let id = u32::try_from(index).map_err(|_| "原顶点索引超出 GLB 范围")?;
+                let weight = super::proportional::factor(weights, vertex);
+                let w = f64::from(weight);
+                if weight == 1.0 { affected.push(id); }
                 // 手柄中心来自静置显示点，但写入的 POSITION 必须变换基础点；形态方向由同一事务另行变换。
                 let position = world.transform_point3(point).as_dvec3();
                 let delta = match &transform {
+                    PreparedTransform::Move(delta) if weight != 1.0 => {
+                        weighted.push((id, Mat3::IDENTITY));
+                        *delta * w
+                    }
+                    PreparedTransform::Rotate { origin, axis, radians, .. } if weight != 1.0 => {
+                        // 衰减旋转角而不是在旋转前后两点间线性插值，避免大角度旋转时塌陷。
+                        let q = DQuat::from_axis_angle(axis.as_dvec3(), f64::from(*radians) * w);
+                        weighted.push((id, inverse_linear * Mat3::from_quat(q.as_quat()) * world_linear));
+                        q * (position - *origin) - (position - *origin)
+                    }
+                    PreparedTransform::Scale { origin, factors } if weight != 1.0 => {
+                        let change = (*factors - DVec3::ONE) * w;
+                        weighted.push((id, inverse_linear * Mat3::from_diagonal((DVec3::ONE + change).as_vec3()) * world_linear));
+                        (position - *origin) * change
+                    }
                     PreparedTransform::Move(delta) => *delta,
-                    PreparedTransform::Rotate { origin, rotation } => *rotation * (position - *origin) - (position - *origin),
+                    PreparedTransform::Rotate { origin, rotation, .. } => *rotation * (position - *origin) - (position - *origin),
                     PreparedTransform::Scale { origin, factors } => (position - *origin) * (*factors - DVec3::ONE),
                 };
                 if delta == DVec3::ZERO { point } else { point + inverse.transform_vector3(delta.as_vec3()) }
@@ -102,7 +124,7 @@ pub(super) fn native_positions(
             output.push(after);
         }
         result.push(output);
-        transforms.push(NativePositionTransform { local_linear, affected, mirrored: Vec::new() });
+        transforms.push(NativePositionTransform { local_linear, affected, mirrored: Vec::new(), weighted });
         offset += points.len();
     }
     Ok((result, transforms))
@@ -236,8 +258,10 @@ pub(super) fn pointer_preview(
             let result = match operation {
                 TopologyOperation::Shape(edit) => {
                     let distance = if edit == ShapeEdit::MergeByDistance { merge_distance(movement, cursor, control)? } else { 0.0 };
-                    Some(topology_ops::shape_native(&source.primitives, mesh, source.world, edit, kind,
-                        &movement.selected_elements, distance, morph_offsets)?)
+                    let mut result = topology_ops::shape_native(&source.primitives, mesh, source.world, edit, kind,
+                        &movement.selected_elements, distance, morph_offsets)?;
+                    if edit == ShapeEdit::SubdivisionSurface { result.selected = result.mesh.all(kind); }
+                    Some(result)
                 }
                 TopologyOperation::Extrude { normal } => topology_ops::extrude_native(
                     &source.primitives, mesh, source.world, &super::symmetry::extrusion_selection(movement, mesh)?,
@@ -269,17 +293,18 @@ pub(super) fn pointer_preview(
         }
         return topology_preview(movement, mesh, kind, cursor, control).map(|draft| (MeshDraft::Scene(draft), None));
     }
-    let selected = &movement.selected_vertices;
+    let (mask, weights) = movement.proportional.influence(mesh, &movement.selected_vertices)?;
+    let selected = &mask;
     let transform = pointer_transform(movement, cursor, control)?;
     match &movement.before {
         MeshDraft::Scene(before) => match transform {
-            ElementTransform::Move(delta) => translated_record_in(before, selected, delta, movement.author_world),
-            ElementTransform::Rotate { origin, axis, radians } => rotated_record_in(before, selected, origin, axis, radians, movement.author_world),
-            ElementTransform::Scale { origin, axes, factor } => scaled_record_in(before, selected, origin, axes, factor, movement.author_world),
-        }.and_then(|draft| super::symmetry::sync_scene(movement, before, draft))
+            ElementTransform::Move(delta) => translated_record_in(before, selected, delta, movement.author_world, &weights),
+            ElementTransform::Rotate { origin, axis, radians } => rotated_record_in(before, selected, origin, axis, radians, movement.author_world, &weights),
+            ElementTransform::Scale { origin, axes, factor } => scaled_record_in(before, selected, origin, axes, factor, movement.author_world, &weights),
+        }.and_then(|draft| super::symmetry::sync_scene(movement, before, draft, selected))
             .map(|draft| (MeshDraft::Scene(draft), None)),
         MeshDraft::Native { source, .. } => {
-            let (mut positions, mut transforms) = source.transform(mesh, selected, transform)?;
+            let (mut positions, mut transforms) = source.transform(mesh, selected, transform, &weights)?;
             if movement.symmetry_x {
                 super::symmetry::sync_native(source, &mut positions, &mut transforms)?;
             }
@@ -364,7 +389,7 @@ mod native_tests {
         assert_eq!(vertex, mesh.source_vertices().unwrap()[3]);
         let selected = MeshSelection::single(vertex);
         let delta = Vec3::new(0.25, -0.125, 0.5);
-        let result = native_positions(&primitives, &mesh, &selected, world, ElementTransform::Move(delta)).unwrap();
+        let result = native_positions(&primitives, &mesh, &selected, world, ElementTransform::Move(delta), &[]).unwrap();
         let expected = Vec3::X + world.inverse().transform_vector3(delta);
         assert!(result.0[0][1].distance(expected) < 1e-6);
         assert_eq!(result.0[0][1], result.0[1][0], "接缝两侧必须一起移动");
@@ -379,10 +404,26 @@ mod native_tests {
         let mesh = native_world_mesh(std::slice::from_ref(&primitive), world).unwrap();
         let selected = MeshSelection::all(3);
         let result = native_positions(std::slice::from_ref(&primitive), &mesh, &selected, world,
-            ElementTransform::Move(Vec3::ZERO)).unwrap();
+            ElementTransform::Move(Vec3::ZERO), &[]).unwrap();
         assert_eq!(result.0[0], primitive.0);
         assert!(native_positions(&[primitive], &mesh, &selected, Mat4::ZERO,
-            ElementTransform::Move(Vec3::X)).is_err());
+            ElementTransform::Move(Vec3::X), &[]).is_err());
+    }
+
+    #[test]
+    fn proportional_rotation_preserves_radius_and_supplies_the_same_morph_matrix() {
+        let primitive = (vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 2]);
+        let mesh = native_world_mesh(std::slice::from_ref(&primitive), Mat4::IDENTITY).unwrap();
+        let (positions, transforms) = native_positions(std::slice::from_ref(&primitive), &mesh,
+            &MeshSelection::all(3), Mat4::IDENTITY,
+            ElementTransform::Rotate { origin: Vec3::ZERO, axis: Vec3::Z, radians: std::f32::consts::FRAC_PI_2 },
+            &[1.0, 0.5, 1.0]).unwrap();
+        let expected = Vec3::new(1.0, 1.0, 0.0).normalize();
+        assert!(positions[0][1].distance(expected) < 1e-6);
+        assert_eq!(transforms[0].affected, [0, 2]);
+        let [(index, matrix)] = transforms[0].weighted.as_slice() else { panic!("缺失衰减方向矩阵"); };
+        assert_eq!(*index, 1);
+        assert!((*matrix * Vec3::X).distance(expected) < 1e-6);
     }
 
     #[test]
@@ -391,7 +432,7 @@ mod native_tests {
         let mesh = native_world_mesh(std::slice::from_ref(&primitive), Mat4::IDENTITY).unwrap();
         let (positions, transforms) = native_positions(std::slice::from_ref(&primitive), &mesh,
             &MeshSelection::all(3), Mat4::IDENTITY,
-            ElementTransform::Scale { origin: Vec3::ZERO, axes: Vec3::Z, factor: 2.0 }).unwrap();
+            ElementTransform::Scale { origin: Vec3::ZERO, axes: Vec3::Z, factor: 2.0 }, &[]).unwrap();
         assert_eq!(positions[0], primitive.0);
         assert_eq!(transforms[0].affected, [0, 1, 2]);
         assert_eq!(transforms[0].local_linear * Vec3::Z, Vec3::Z * 2.0);

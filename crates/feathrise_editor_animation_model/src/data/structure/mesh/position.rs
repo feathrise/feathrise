@@ -28,17 +28,20 @@ pub struct PrimitivePositionTransform<'a> {
     pub affected: &'a [u32],
     /// 同笔手势自动带动的局部 X 对称点，不与主动选择重复。
     pub mirrored: &'a [u32],
+    /// 受比例衰减的点有各自的局部方向矩阵，不能沿用主动选区的全量旋转或缩放。
+    pub weighted: &'a [(u32, Mat3)],
 }
 
 impl<'a> PrimitivePositionTransform<'a> {
     /// 预览形态与最终 GLB 对方向使用相同的局部线性变换。反射后旋转，再反射回原空间。
-    pub fn groups(&self) -> [(Mat3, &'a [u32]); 2] {
+    pub fn groups(&self) -> impl Iterator<Item = (Mat3, &'a [u32])> {
         let s = Mat3::from_diagonal(Vec3::new(-1.0, 1.0, 1.0));
-        [(self.local_linear, self.affected), (s * self.local_linear * s, self.mirrored)]
+        [(self.local_linear, self.affected), (s * self.local_linear * s, self.mirrored)].into_iter()
+            .chain(self.weighted.iter().map(|(v, m)| (*m, std::slice::from_ref(v))))
     }
 
     pub fn changes_frames(&self) -> bool {
-        self.local_linear != Mat3::IDENTITY && (!self.affected.is_empty() || !self.mirrored.is_empty())
+        self.groups().any(|(matrix, ids)| matrix != Mat3::IDENTITY && !ids.is_empty())
     }
 }
 
@@ -170,9 +173,10 @@ impl GlbStructure {
             }
             if let Some(transform) = transform {
                 let mut affected = HashSet::new();
-                affected.try_reserve(transform.affected.len() + transform.mirrored.len()).map_err(|_| "无法分配手势顶点索引")?;
-                for (index, &vertex) in transform.affected.iter().chain(transform.mirrored).enumerate() {
+                affected.try_reserve(transform.affected.len() + transform.mirrored.len() + transform.weighted.len()).map_err(|_| "无法分配手势顶点索引")?;
+                for (index, (vertex, matrix)) in transform.groups().flat_map(|(matrix, ids)| ids.iter().map(move |&id| (id, matrix))).enumerate() {
                     if index % 4096 == 0 { super::accessor::check_cancel(cancel)?; }
+                    if !matrix.is_finite() { return Err("比例编辑方向矩阵无效".into()); }
                     if vertex as usize >= positions.len() || !affected.insert(vertex as usize) {
                         return Err("图元手势顶点索引越界或重复".into());
                     }

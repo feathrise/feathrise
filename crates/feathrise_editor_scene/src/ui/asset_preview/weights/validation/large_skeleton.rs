@@ -5,6 +5,8 @@ use crate::ui::asset_preview::{animation::workflow_validation::{self, AnimationC
 use bevy::{render::renderer::{RenderAdapterInfo, RenderDevice}, tasks::IoTaskPool};
 use std::{io::Write, sync::{Mutex, mpsc}};
 
+mod morph_transfer;
+
 const MODEL: &str = "large-skeleton-fixture.glb";
 const MOTION: &str = "large-skeleton-motion.glb";
 const JOINTS: usize = 300;
@@ -16,6 +18,7 @@ const REOPEN: &str = "large-skeleton-reopen.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
+    Morph(morph_transfer::Phase),
     Locate, Open, Enter, Ready, Tree, Scroll, Pick, Picked, Edit, PointTool,
     Aim, Press, Release, Set, RestReady, Apply, Changed, Save, Saved,
     Sidebar, Motion, File, Clip, Confirm, First, Low, HighSeek, High, Finish,
@@ -31,6 +34,7 @@ type Capture = Mutex<mpsc::Receiver<Result<(PixelCentroid, PixelCentroid), Strin
 
 #[derive(Resource)]
 struct LargeRun {
+    morph: Option<morph_transfer::Evidence>,
     root: PathBuf,
     assets: PathBuf,
     reopen: bool,
@@ -81,6 +85,11 @@ pub(super) fn install(app: &mut App, root: PathBuf, assets: PathBuf) -> Result<(
         _ => return Err("大骨架验收模式须为 exercise 或 reopen".into()),
     };
     let dense = std::env::var("FEATHRISE_RIG_VALIDATION_DENSE_JOINTS").as_deref() == Ok("1");
+    let morph = match std::env::var("FEATHRISE_RIG_VALIDATION_MORPH_TRANSFER").as_deref() {
+        Ok("1") => Some(false),
+        Ok("motion") => Some(true),
+        _ => None,
+    };
     let report = root.join(if reopen { REOPEN } else { EXERCISE });
     if report.exists() {
         return Err("大骨架验收报告已存在，请使用新的独占夹具".into());
@@ -91,6 +100,7 @@ pub(super) fn install(app: &mut App, root: PathBuf, assets: PathBuf) -> Result<(
         let saved = previous["saved_sha256"].as_str().ok_or("缺少上次保存摘要")?;
         let motion_hash = previous["motion_sha256"].as_str().ok_or("缺少动作文件摘要")?;
         if previous["passed"] != true || previous["dense_joint_influences"].as_bool().unwrap_or(false) != dense
+            || previous["morph_transfer"]["motion"].as_bool() != morph
             || hash_input(&assets, MODEL)? != saved
             || hash_input(&assets, MOTION)? != motion_hash {
             return Err("重开文件与上次成功保存的文件不一致".into());
@@ -99,14 +109,14 @@ pub(super) fn install(app: &mut App, root: PathBuf, assets: PathBuf) -> Result<(
     } else {
         // 模型和动作都独占创建，避免验收覆盖工程中任何已有资产。
         for (name, reordered) in [(MODEL, false), (MOTION, true)] {
-            let bytes = fixture(reordered, dense)?;
+            let bytes = fixture(reordered, dense, morph.filter(|_| !reordered))?;
             fs::OpenOptions::new().write(true).create_new(true).open(assets.join(name))
                 .and_then(|mut file| file.write_all(&bytes)).map_err(|error| error.to_string())?;
         }
         (hash_input(&assets, MODEL)?, hash_input(&assets, MOTION)?)
     };
-    let model_node = fixture_joint(&assets.join(MODEL))?;
-    let motion_node = fixture_joint(&assets.join(MOTION))?;
+    let model_node = fixture_joint(&assets.join(MODEL), morph.unwrap_or(true))?;
+    let motion_node = fixture_joint(&assets.join(MOTION), true)?;
     if model_node != FAR || motion_node != (FAR + MOTION_NODE_SHIFT) % JOINTS
         || model_node == motion_node || initial_hash == motion_hash
     {
@@ -121,6 +131,7 @@ pub(super) fn install(app: &mut App, root: PathBuf, assets: PathBuf) -> Result<(
         }
     }
     app.insert_resource(LargeRun {
+        morph: morph.map(morph_transfer::Evidence::new),
         root, assets, reopen, dense, step: Step::Locate, started: Instant::now(), changed: Instant::now(),
         wheel: Instant::now(), click: None, cursor: Vec2::ZERO, before: None, saved: None,
         initial_hash, motion_hash, saved_hash: None, capture: None, low: None, high: None, green_low: None, green_high: None,
@@ -135,12 +146,12 @@ pub(super) fn install(app: &mut App, root: PathBuf, assets: PathBuf) -> Result<(
 }
 
 /// 独立读取文件证明动作通道和第 300 个 skin 槽都指向对应文件中的同名节点。
-fn fixture_joint(path: &Path) -> Result<usize, String> {
+fn fixture_joint(path: &Path, animated: bool) -> Result<usize, String> {
     let document = gltf::Gltf::open(path).map_err(|error| error.to_string())?;
     let node = document.nodes().find(|node| node.name() == Some("mixamorig:TreeFarJoint"))
         .ok_or("夹具缺少高编号骨骼节点")?.index();
     if document.skins().next().and_then(|skin| skin.joints().nth(FAR)).map(|joint| joint.index()) != Some(node)
-        || !document.animations().flat_map(|clip| clip.channels()).any(|channel| channel.target().node().index() == node)
+        || animated != document.animations().flat_map(|clip| clip.channels()).any(|channel| channel.target().node().index() == node)
     { return Err("夹具的高编号关节、蒙皮和动作通道不一致".into()); }
     Ok(node)
 }
@@ -199,7 +210,7 @@ fn dense_plan(document: &gltf::Gltf) -> Result<Value, String> {
 
 /// 其中蓝色三角形归根骨骼，红色三角形的全部顶点归第 300 根骨骼。
 /// 单独动作让该骨骼旋转，避免仅统计骨骼数量却未覆盖高编号 GPU 索引。
-fn fixture(reordered: bool, dense: bool) -> Result<Vec<u8>, String> {
+fn fixture(reordered: bool, dense: bool, morph_motion: Option<bool>) -> Result<Vec<u8>, String> {
     fn add(bin: &mut Vec<u8>, views: &mut Vec<Value>, data: &[u8]) {
         while bin.len() % 4 != 0 { bin.push(0); }
         views.push(json!({"buffer":0,"byteOffset":bin.len(),"byteLength":data.len()}));
@@ -272,7 +283,7 @@ fn fixture(reordered: bool, dense: bool) -> Result<Vec<u8>, String> {
     nodes.push(json!({"name":"FixtureMesh","mesh":0,"skin":0}));
     let mut channels = vec![json!({"sampler":0,"target":{"node":node(FAR),"path":"rotation"}})];
     if dense { channels.push(json!({"sampler":0,"target":{"node":node(DENSE_WITNESS),"path":"rotation"}})); }
-    let doc = json!({
+    let mut doc = json!({
         "asset":{"version":"2.0"},"extensionsUsed":["KHR_materials_unlit"],"scene":0,
         "scenes":[{"name":"LargeFixture","nodes":[node(0),JOINTS]}],"nodes":nodes,
         "meshes":[{"name":"FixtureMesh","primitives":[{"attributes":{
@@ -292,6 +303,7 @@ fn fixture(reordered: bool, dense: bool) -> Result<Vec<u8>, String> {
             {"bufferView":7,"componentType":5126,"count":3,"type":"VEC4"}
         ]
     });
+    if let Some(motion) = morph_motion { morph_transfer::extend(&mut doc, &mut bin, vertex_count, motion); }
     let mut json = serde_json::to_vec(&doc).map_err(|error| error.to_string())?;
     while json.len() % 4 != 0 { json.push(b' '); }
     let total = 12 + 8 + json.len() + 8 + bin.len();
@@ -559,6 +571,7 @@ fn advance(world: &mut World, run: &mut LargeRun) -> Result<Option<Value>, Strin
     let Some(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().iter(world).next() else { return Ok(None) };
     let step = run.step;
     let next = match step {
+        Step::Morph(phase) => return morph_transfer::advance(world, run, window, phase),
         Step::Locate if world.resource::<SceneEditorState>().open => {
             world.resource_scope(|world, mut catalog: Mut<EditorAssetCatalog>| {
                 world.resource_scope(|world, mut editor: Mut<SceneEditorState>| {
@@ -572,6 +585,8 @@ fn advance(world: &mut World, run: &mut LargeRun) -> Result<Option<Value>, Strin
             world.write_message(OpenAssetPreview { path: MODEL.into() });
             Step::Enter
         }
+        Step::Enter if run.morph.is_some() && world.resource::<AnimationEditorState>().current().is_none_or(|model|
+            world.resource::<AssetPreviewState>().displayed_model_document(&model.document).is_none()) => step,
         Step::Enter if button(world, run, window, Action::Open) => Step::Ready,
         Step::Ready => {
             let Some(session) = world.resource::<WeightEditor>().session.as_ref().filter(|session| session.key.path == MODEL) else { return Ok(None) };
@@ -584,7 +599,9 @@ fn advance(world: &mut World, run: &mut LargeRun) -> Result<Option<Value>, Strin
             if weights.len() != expected_vertices || !(3..6).all(|index| weights[index].weight(FAR) > 0.99) {
                 return Err("红色图元未被第 300 根关节实际影响".into());
             }
-            if run.reopen {
+            if run.reopen && run.morph.is_some() {
+                Step::Morph(morph_transfer::Phase::Reopen)
+            } else if run.reopen {
                 let exercise: Value = serde_json::from_slice(&fs::read(run.root.join(EXERCISE)).map_err(|error| error.to_string())?)
                     .map_err(|error| error.to_string())?;
                 let expected: Vec<Value> = weights.iter().map(|value| json!({"joints":value.joints,"weights":value.weights})).collect();
@@ -632,7 +649,9 @@ fn advance(world: &mut World, run: &mut LargeRun) -> Result<Option<Value>, Strin
         }
         Step::Picked if world.resource::<WeightEditor>().session.as_ref().is_some_and(|session| session.joint == FAR) => Step::Edit,
         Step::Edit if button(world, run, window, Action::Edit) => Step::PointTool,
-        Step::PointTool if button(world, run, window, Action::Mode(Tool::Point)) => Step::Aim,
+        Step::PointTool if button(world, run, window, Action::Mode(Tool::Point)) => {
+            if run.morph.is_some() { Step::Morph(morph_transfer::Phase::Aim) } else { Step::Aim }
+        }
         Step::Aim => {
             let Some(view) = view(world) else { return Ok(None) };
             let Some(session) = world.resource::<WeightEditor>().session.as_ref() else { return Ok(None) };
@@ -1030,9 +1049,26 @@ mod dense_tests {
     use super::*;
 
     #[test]
+    fn morph_transfer_has_independent_garment_and_nonzero_position_target() {
+        let bytes = fixture(false, false, Some(false)).unwrap();
+        let doc = gltf::Gltf::from_slice(&bytes).unwrap();
+        assert_eq!(doc.meshes().count(), 2);
+        let body = doc.nodes().nth(JOINTS).unwrap();
+        let garment = doc.nodes().nth(JOINTS + 1).unwrap();
+        assert_eq!(body.skin().unwrap().index(), garment.skin().unwrap().index());
+        let mesh = body.mesh().unwrap();
+        assert_eq!(mesh.weights().unwrap(), &[0.75]);
+        let primitive = mesh.primitives().next().unwrap();
+        let mut morphs = primitive.reader(|_| doc.blob.as_deref()).read_morph_targets();
+        assert_eq!(morphs.next().unwrap().0.unwrap().nth(1), Some([0.0, 0.4, 0.0]));
+        assert_eq!(garment.mesh().unwrap().primitives().next().unwrap()
+            .reader(|_| doc.blob.as_deref()).read_positions().unwrap().len(), 3);
+    }
+
+    #[test]
     fn dense_fixture_uses_every_joint_and_separates_visible_witnesses() {
         for reordered in [false, true] {
-            let bytes = fixture(reordered, true).unwrap();
+            let bytes = fixture(reordered, true, None).unwrap();
             let document = gltf::Gltf::from_slice(&bytes).unwrap();
             let plan = dense_plan(&document).unwrap();
             assert_eq!(plan["used_joints"], JOINTS);

@@ -140,6 +140,8 @@ pub enum Operation {
         amount: f32,
         locks: Arc<Vec<bool>>,
     },
+    /// 在同一 GLB 的静置空间内采样来源图元，目标沿用当前草稿与骨骼锁。
+    Transfer { source: usize, weights: Arc<[VertexWeights]>, locks: Arc<Vec<bool>> },
     History(Arc<[VertexWeights]>),
 }
 
@@ -178,6 +180,9 @@ pub trait WeightDocument: Send + Sync {
     fn rigid_primitive(&self, index: usize) -> (usize, usize);
     /// 只检查会改变拾取几何的 POSITION 目标，法线和切线目标不需要位置样本。
     fn has_position_morph(&self, _geometry: Geometry) -> bool { false }
+    /// 预先计算的文档标记，避免每笔扫描整个模型。
+    fn has_position_morphs(&self) -> bool { false }
+    fn rest_matrices(&self, _surface: usize) -> Option<Arc<Vec<Mat4>>> { None }
     fn rest_positions(&self, surface: usize) -> &[Vec3];
     fn rest_visible(&self, ray: Ray3d, point: Vec3, bias: f32) -> bool;
     fn prepare(&self, request: EditRequest, cancel: &AtomicBool) -> Result<Prepared, String>;

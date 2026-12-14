@@ -33,6 +33,8 @@ use std::{collections::HashSet, fs, path::Path, time::Duration};
 
 #[path = "surface.rs"]
 mod surface;
+#[path = "mesh_tools.rs"]
+mod mesh_tools;
 
 pub(super) const PATH: &str = "roles/nested/z-author.glb";
 const CUBE: &str = "立方体";
@@ -125,6 +127,7 @@ pub(super) enum Stage {
     MeshTopologyUndone,
     MeshTopologyReleaseRedo,
     MeshTopologyRedone,
+    MeshTools(mesh_tools::Step),
     Surface(surface::Step),
     MeshClose,
     MeshClosed,
@@ -247,20 +250,9 @@ pub(super) fn advance(
             {
                 return Err("中央 GLB 视口仍显示小预览的缩放、重置或倍率控件".into());
             }
-            let Ok((layout, cursor, interaction)) = world.query_filtered::<
-                (&UiGlobalTransform, &RelativeCursorPosition, &UiInteraction), With<AssetPreviewCanvas>>()
-                .single(world) else { return Ok(None); };
-            if !cursor.cursor_over() || *interaction == UiInteraction::None {
-                let center = layout.translation.as_dvec2();
-                move_cursor(world, window, center);
-                return Ok(None);
-            }
             let Some(distance) = camera_distance(world) else { return Ok(None); };
+            if !zoom_viewport(world, window, 1.0) { return Ok(None); }
             run.author.viewport_distances[0] = distance;
-            // 用一档窗口消息触发公共导航，再读实际渲染相机的位置。
-            window_event(world, MouseWheel {
-                window, unit: MouseScrollUnit::Line, x: 0.0, y: 1.0, phase: TouchPhase::Moved,
-            });
             Stage::FrameViewport
         }
         Stage::FrameViewport => {
@@ -859,8 +851,9 @@ pub(super) fn advance(
                 "visible_vertices_after":run.author.mesh_topology.len(),
                 "escape_restored_mesh":true,"escape_kept_history":true,"undo_redo_restored":true,
             }));
-            Stage::Surface(surface::Step::Open)
+            Stage::MeshTools(mesh_tools::Step::Open)
         }
+        Stage::MeshTools(step) => return mesh_tools::advance(world, run, window, step),
         Stage::Surface(step) => return surface::advance(world, run, window, step),
         Stage::MeshClose => {
             let tab = run.author.tab.ok_or("缺少建模后标签身份")?;
@@ -972,6 +965,22 @@ fn morph_hash(run: &Run) -> Result<&str, String> {
         .ok_or_else(|| "缺少网格建模前的形态键保存摘要".into())
 }
 
+/// 移到原画布后发送窗口滚轮事件，建模取景与骨架手柄验收共用同一导航入口。
+pub(super) fn zoom_viewport(world: &mut World, window: Entity, y: f32) -> bool {
+    let Ok((layout, cursor, interaction)) = world.query_filtered::<
+        (&UiGlobalTransform, &RelativeCursorPosition, &UiInteraction), With<AssetPreviewCanvas>>()
+        .single(world) else { return false; };
+    if !cursor.cursor_over() || *interaction == UiInteraction::None {
+        let center = layout.translation.as_dvec2();
+        move_cursor(world, window, center);
+        return false;
+    }
+    window_event(world, MouseWheel {
+        window, unit: MouseScrollUnit::Line, x: 0.0, y, phase: TouchPhase::Moved,
+    });
+    true
+}
+
 fn frame_button(world: &mut World) -> Option<Entity> {
     world.query::<(Entity, &SceneEditorActionButton, &ViewportHost, &ComputedNode, Has<InteractionDisabled>)>()
         .iter(world).find_map(|(entity, action, host, layout, disabled)| {
@@ -1042,13 +1051,17 @@ pub(super) fn triangle_cursor(world: &mut World, fixture: Fixture, run: &Run) ->
         Vec3::new(0.138, 1.118, 0.0)
     };
     let point = world.get::<GlobalTransform>(entity)?.transform_point(local);
+    Some((generation, project_point(world, point)?))
+}
+
+fn project_point(world: &mut World, point: Vec3) -> Option<DVec2> {
     let (node, layout) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<AssetPreviewCanvas>>()
         .single(world).ok()?;
     let (size, scale, center) = (node.size(), node.inverse_scale_factor(), layout.translation);
     let (projection, pose) = world.query_filtered::<(&Projection, &GlobalTransform), With<AssetPreviewCamera>>()
         .single(world).ok()?;
     let normalized = ViewProjection::from_projection(projection, pose, size, scale)?.project(point)?;
-    (normalized.abs().max_element() < 0.48).then_some((generation, (center + normalized * size).as_dvec2()))
+    (normalized.abs().max_element() < 0.48).then_some((center + normalized * size).as_dvec2())
 }
 
 pub(crate) fn offset_x_field(world: &mut World) -> Option<Entity> {

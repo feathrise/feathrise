@@ -339,6 +339,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
         action,
         Undo | Redo | InsertKey | DeleteKey | CycleInterpolation | InsertPose | PasteKeys
             | SelectPose | MovePose | RotatePose | ScalePose | TransformPose | ToggleAutoKey | ResetPose
+            | ToggleIk | LockFoot | MirrorPose
             | PreviousMorphTarget | NextMorphTarget
     ) && !state.editable()
     {
@@ -358,6 +359,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
                 | InsertKey
                 | DeleteKey
                 | CycleInterpolation
+                | LockFoot
                 | PasteKeys
                 | PreviousClip
                 | NextClip
@@ -418,7 +420,47 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             state.pose_tool = tool;
             // 切换工具仅定位对应通道；手柄松开后由原姿势事务提交历史。
             if let Some(session) = state.current_mut() {
+                session.ik_enabled = false;
                 session.select_tool_channel(tool);
+            }
+            state.changed();
+        }
+        ToggleIk | LockFoot | MirrorPose => {
+            if state.retargeting() || state.busy() { return; }
+            state.playing = false;
+            let fps = state.fps;
+            let Some(session) = state.current_mut() else { return; };
+            let (clip, time) = (session.clip, session.position);
+            match action {
+                ToggleIk => {
+                    session.ik_enabled = !session.ik_enabled;
+                    let enabled = session.ik_enabled;
+                    session.select_tool_channel(super::types::PoseTool::Move);
+                    state.pose_tool = super::types::PoseTool::Move;
+                    state.status = if enabled { "末端 IK 已开启，选择手腕或脚掌并拖动移动手柄" }
+                        else { "已恢复普通移动手柄" }.into();
+                }
+                LockFoot => {
+                    if let Some(anchor) = session.foot_start.take() {
+                        if anchor.time == time {
+                            state.status = "已取消锁脚起点".into();
+                        } else {
+                            state.pending = Some(PendingAction::Command(super::types::Command::LockFoot {
+                                clip, anchor, end: time, fps,
+                            }));
+                            state.status = "正在把锁脚区间写入关节旋转轨道".into();
+                        }
+                    } else if let Some(node) = session.selected_node {
+                        session.foot_start = Some(super::types::FootAnchor { node, time, document: session.document.clone() });
+                        state.status = "已标记脚掌，定位另一帧后点「锁到此帧」，原地再点取消".into();
+                    }
+                }
+                MirrorPose => {
+                    let draft = session.pose.clone();
+                    state.pending = Some(PendingAction::Command(super::types::Command::MirrorPose { clip, time, draft }));
+                    state.status = "正在镜像当前姿势并插帧".into();
+                }
+                _ => unreachable!(),
             }
             state.changed();
         }

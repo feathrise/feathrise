@@ -294,7 +294,7 @@ mod tests {
         moved[0] += Vec3::Z;
         let edits = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
             expected_indices: indices.clone().into(), positions: moved.into(), local_linear: Mat3::IDENTITY,
-            affected: vec![0].into(), mirrored: Default::default() }].into();
+            affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default() }].into();
         let (geometry, _) = source_glbs::edit(&fixture.0, &baseline, target.clone(), SourceGlbOperation::MeshPositions {
             expected_hash: hash, expected_mesh: mesh, edits,
         }).unwrap().unwrap();

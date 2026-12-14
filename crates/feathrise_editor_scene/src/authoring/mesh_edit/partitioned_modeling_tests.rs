@@ -170,7 +170,7 @@ fn point_candidate(primitives: &[Primitive]) -> (Vec<Vec<Vec3>>, Vec<NativePosit
     let mesh = native_world_mesh_morphed(primitives, None, Mat4::IDENTITY).unwrap();
     let vertex = mesh.source_vertices().unwrap()[0];
     native_positions(primitives, &mesh, &MeshSelection::single(vertex), Mat4::IDENTITY,
-        ElementTransform::Move(Vec3::Z * 0.25)).unwrap()
+        ElementTransform::Move(Vec3::Z * 0.25), &[]).unwrap()
 }
 
 fn scene_target(file: &OwnedFile, document: &GlbStructure, node: usize) -> (PathBuf, String, SourceGlbTarget) {
@@ -347,7 +347,7 @@ fn partitioned_scene_point_transaction_reprojects_or_preserves_disk_and_draft() 
     let (positions, transforms) = point_candidate(&primitives);
     let edits = primitives.iter().zip(&positions).zip(&transforms).enumerate().map(|(primitive, (((old, indices), next), transform))|
         SourcePrimitivePositionEdit { primitive, expected_positions: old.clone().into(), expected_indices: indices.clone().into(),
-            positions: next.clone().into(), local_linear: transform.local_linear, affected: transform.affected.clone().into(), mirrored: transform.mirrored.clone().into() })
+            positions: next.clone().into(), local_linear: transform.local_linear, affected: transform.affected.clone().into(), mirrored: transform.mirrored.clone().into(), weighted: transform.weighted.clone().into() })
         .collect::<Vec<_>>().into();
     let next = match source_glbs::edit(&root, &draft, target, SourceGlbOperation::MeshPositions {
         expected_hash: hash, expected_mesh: mesh, edits }) {
@@ -445,7 +445,7 @@ fn scene_operation(mesh: usize, primitives: &[Primitive], hash: &str, edit: &Sha
         SharedEdit::Positions(positions, transforms) => {
             let edits = primitives.iter().zip(positions).zip(transforms).enumerate().map(|(primitive, (((old, indices), next), transform))|
                 SourcePrimitivePositionEdit { primitive, expected_positions: old.clone().into(), expected_indices: indices.clone().into(),
-                    positions: next.clone().into(), local_linear: transform.local_linear, affected: transform.affected.clone().into(), mirrored: transform.mirrored.clone().into() })
+                    positions: next.clone().into(), local_linear: transform.local_linear, affected: transform.affected.clone().into(), mirrored: transform.mirrored.clone().into(), weighted: transform.weighted.clone().into() })
                 .collect::<Vec<_>>().into();
             SourceGlbOperation::MeshPositions { expected_hash: hash.into(), expected_mesh: mesh, edits }
         }

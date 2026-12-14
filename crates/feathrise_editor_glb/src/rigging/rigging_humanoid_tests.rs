@@ -104,3 +104,72 @@ fn humanoid_does_not_override_explicit_files_or_blender() {
     assert!(reference_catalog(&target, RigBackend::Blender, &mut warnings, &active).is_err());
     assert!(reference_catalog(&target, RigBackend::Native, &mut warnings, &AtomicBool::new(true)).is_err());
 }
+
+#[test]
+fn manual_skeleton_reopens_and_preserves_existing_skin_identity() {
+    use bevy::prelude::{Mat4, Quat, Vec3};
+    use feathrise_editor_animation_model::{data::{AnimationDocument, JointEdit::*}, resources::{Edit, StructureOrigin}};
+    let slot = files::Stage::new(&std::env::temp_dir().join("assets")).unwrap();
+    let path = slot.path("manual.glb");
+    fs::write(&path, person()).unwrap();
+    let before = Arc::new(AnimationDocument::load(&path).unwrap());
+    let created = before.edit_structure(|doc| {
+        let root = doc.edit_joint(Add {parent: None, offset: Vec3::Y * 0.9})?.unwrap();
+        let chest = doc.edit_joint(Add {parent: Some(root), offset: Vec3::Y * 0.48})?.unwrap();
+        let arm = doc.edit_joint(Add {parent: Some(chest), offset: Vec3::X * 0.31})?.unwrap();
+        doc.edit_joint(Add {parent: Some(arm), offset: Vec3::X * 0.38})?;
+        doc.edit_joint(Mirror {node: arm})?;
+        // 原手臂和前臂之后追加右臂。移动左臂后再次镜像，不能跟着修改对称面。
+        doc.edit_joint(Rest {node: arm, translation: Vec3::X * 0.35, rotation: Quat::IDENTITY})?;
+        doc.edit_joint(Mirror {node: arm})?;
+        assert!(doc.node_transform(arm + 2)?.translation.abs_diff_eq(-Vec3::X * 0.35, 1e-5));
+        let transient = doc.edit_joint(Add {parent: Some(chest), offset: Vec3::Z})?.unwrap();
+        doc.edit_joint(Reparent {node: transient, parent: Some(root)})?;
+        doc.edit_joint(Delete {node: transient})?;
+        assert!(doc.edit_joint(Reparent {node: root, parent: Some(arm)}).is_err());
+        assert!(doc.edit_joint(Delete {node: arm}).is_err());
+        Ok(())
+    }).unwrap();
+    let mut restored = created.save_rebased(&path).unwrap();
+    let after = Arc::new(AnimationDocument::load(&path).unwrap());
+    assert_eq!(after.skin_preview_topology().len(), 6);
+    let undo = Edit::Structure {before, after: after.clone(), origin: StructureOrigin::General};
+    undo.apply(&mut restored, false).unwrap();
+    assert!(restored.skin_preview_topology().is_empty());
+    undo.apply(&mut restored, true).unwrap();
+    let rig = restored.edit_structure(operations().bind_manual).unwrap();
+    let mut animated = rig.save_rebased(&path).unwrap();
+    let clip = animated.create_clip().unwrap();
+    Edit::AppendClip(Arc::new(clip)).apply(&mut animated, true).unwrap();
+    animated.save_rebased(&path).unwrap();
+    let read = || {
+        let glb = gltf::Gltf::open(&path).unwrap();
+        let source = AnimationDocument::load(&path).unwrap();
+        let matrices: Vec<_> = glb.skins().flat_map(|skin| {
+            let inv = skin.reader(|_| glb.blob.as_deref()).read_inverse_bind_matrices().unwrap();
+            skin.joints().zip(inv).map(|(joint, matrix)| {
+                let world = source.inspect_structure(|doc| doc.node_world_matrix(joint.index())).unwrap();
+                (joint.index(), world * Mat4::from_cols_array_2d(&matrix))
+            }).collect::<Vec<_>>()
+        }).collect();
+        (source, matrices)
+    };
+    let (rig, matrices) = read();
+    assert_eq!(matrices.len(), 6 * 6);
+    let chest = rig.skin_preview_topology()[1].node;
+    let next = rig.edit_structure(|doc| {
+        doc.edit_joint(Rest {node: chest, translation: Vec3::Y * 0.50, rotation: Quat::from_rotation_y(0.3)})?;
+        let extra = doc.edit_joint(Add {parent: Some(chest), offset: Vec3::Y * 0.2})?.unwrap();
+        doc.edit_joint(Delete {node: extra})?;
+        Ok(())
+    }).unwrap();
+    next.save_rebased(&path).unwrap();
+    let (loaded, current) = read();
+    assert_eq!(loaded.clips[0].channels, rig.clips[0].channels);
+    assert_eq!(loaded.nodes[chest].translation, [0., 0.5, 0.]);
+    assert_eq!(current.len(), matrices.len());
+    for ((node, matrix), (now, other)) in current.iter().zip(&matrices) {
+        assert_eq!(node, now);
+        assert!(matrix.abs_diff_eq(*other, 1e-5));
+    }
+}

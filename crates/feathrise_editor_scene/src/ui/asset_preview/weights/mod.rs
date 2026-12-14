@@ -3,6 +3,7 @@
 mod commands;
 mod fields;
 mod input;
+mod morph;
 pub(crate) mod panel;
 mod posed;
 mod preview;
@@ -83,6 +84,7 @@ pub(super) fn install(app: &mut App) {
             .after(bevy::transform::TransformSystems::Propagate)
             .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate));
     skeleton::install(app);
+    morph::install(app);
 }
 
 #[cfg(test)]

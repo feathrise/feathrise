@@ -10,6 +10,7 @@ use crate::{
             numeric_field_style, property_button, property_button_visual, property_column,
         },
         scene::FONT_PATH,
+        sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
         theme,
     },
 };
@@ -132,6 +133,9 @@ fn sync_base_mesh(
     mut tool: ResMut<Tool>,
     mesh_edit: Option<Res<MeshEditState>>,
     surface: Option<Res<super::surface_projection::SurfaceProjection>>,
+    rigging: Option<Res<super::rigging::RiggingState>>,
+    preview: Option<Res<super::AssetPreviewState>>,
+    sidebar: Option<Res<SceneEditorSidebarState>>,
     mut host: ResMut<AnimationHost>,
     mut animation: ResMut<AnimationEditorState>,
 ) {
@@ -143,7 +147,10 @@ fn sync_base_mesh(
     // 场景和 GLB 共用静置画面及动画占用门，保留文件的默认形态权重。
     let owns_viewport = mesh_edit.as_deref().is_some_and(|state|
         state.active() || state.pending_scene_entry().is_some())
-        || surface.as_deref().is_some_and(|surface| surface.held_modeling_node().is_some());
+        || surface.as_deref().is_some_and(|surface| surface.held_modeling_node().is_some())
+        // 手动骨架的点位和逆绑定都针对静置姿态，不能叠加在暂停的动画帧上。
+        || sidebar.is_some_and(|bar| bar.right == EditorRightSidebarTab::Rigging)
+            && rigging.zip(preview).is_some_and(|(state, preview)| state.manual_active(&preview));
     if host.geometry_owns_viewport != owns_viewport {
         host.geometry_owns_viewport = owns_viewport;
         animation.playing = false;

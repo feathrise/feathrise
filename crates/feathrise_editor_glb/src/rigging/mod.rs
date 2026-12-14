@@ -120,6 +120,7 @@ struct BlenderBound {
 
 pub(super) fn operations() -> RiggingOperations {
     RiggingOperations {
+        bind_manual: native::bind_manual,
         catalog,
         inspect: |root, path, backend, locate_blender, cancel| {
             Box::pin(async move { inspect(&root, &path, backend, locate_blender, cancel).await })

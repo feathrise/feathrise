@@ -103,34 +103,8 @@ pub(super) fn edit(
     out
 }
 
-pub(super) fn opposite_name(name: &str) -> Option<String> {
-    let name = name.to_lowercase();
-    let (namespace, tail) = name.rsplit_once(':').unwrap_or(("", &name));
-    let alternate = if let Some(part) = tail.strip_prefix("left") {
-        format!("right{part}")
-    } else if let Some(part) = tail.strip_prefix("right") {
-        format!("left{part}")
-    } else {
-        [
-            (".l", ".r"),
-            ("_l", "_r"),
-            ("-l", "-r"),
-            ("_left", "_right"),
-            (".left", ".right"),
-        ]
-        .into_iter()
-        .find_map(|(left, right)| {
-            tail.strip_suffix(left)
-                .map(|part| format!("{part}{right}"))
-                .or_else(|| tail.strip_suffix(right).map(|part| format!("{part}{left}")))
-        })?
-    };
-    Some(if namespace.is_empty() {
-        alternate
-    } else {
-        format!("{namespace}:{alternate}")
-    })
-}
+#[cfg(test)]
+use feathrise_editor_animation_model::data::opposite_name;
 
 #[cfg(test)]
 mod tests {

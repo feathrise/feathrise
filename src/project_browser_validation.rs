@@ -248,6 +248,16 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         return Err("新建形态键前后的蒙皮数据或默认权重不一致".into());
     }
     let skin_hash = final_skin["source_after_sha256"].as_str().ok_or("新建形态键后缺少蒙皮文件摘要")?;
+    let pose = &steps["standalone_glb_pose_tools"];
+    let saved_pose = &pose["disk"];
+    if pose["path"] != fixture::SKIN_AUTHOR || pose["source_before_sha256"] != skin_hash
+        || pose["history_commands"] != 4 || pose["save_receipt"] != json!({"Ok":null})
+        || pose["hand_before"] == pose["ik_right_hand"] || pose["foot_before"] == pose["foot_displaced"]
+        || pose["time"].as_f64().is_none_or(|time| time <= 0.)
+        || saved_pose["source_after_sha256"] == skin_hash {
+        return Err("原片段 IK、镜像和锁脚历史、保存或重载证据不完整".into());
+    }
+    let skin_hash = saved_pose["source_after_sha256"].as_str().ok_or("姿势保存后缺少蒙皮文件摘要")?;
     let mut final_assets = fixture::fingerprints(&assets)?;
     let authored_bytes = fs::read(assets.join(fixture::AUTHOR)).map_err(|error| error.to_string())?;
     final_assets.insert(fixture::AUTHOR.into(), sha256(&authored_bytes));
@@ -277,6 +287,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         "standalone-glb-skin-unsaved-rest.png", "standalone-glb-skin-unsaved-playing.png",
         "standalone-glb-skin-unsaved-reentered.png",
         "standalone-glb-skin-morph-face.png", "standalone-glb-skin-morph-reopened.png",
+        "standalone-glb-kinematics.png",
         #[cfg(windows)]
         "title-fps.png",
     ] {

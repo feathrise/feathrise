@@ -209,11 +209,12 @@ pub(super) fn translated_record(
     selected: &MeshSelection,
     world_delta: Vec3,
 ) -> Result<ScenePlacementRecord, String> {
-    translated_record_in(before, selected, world_delta, None)
+    translated_record_in(before, selected, world_delta, None, &[])
 }
 
 pub(super) fn translated_record_in(
     before: &ScenePlacementRecord, selected: &MeshSelection, world_delta: Vec3, world: Option<Mat4>,
+    weights: &[f32],
 ) -> Result<ScenePlacementRecord, String> {
     if !world_delta.is_finite() {
         return Err("移动结果不是有限坐标".into());
@@ -228,7 +229,7 @@ pub(super) fn translated_record_in(
     for index in selected.iter() {
         let vertex = vertices.get_mut(index).ok_or("顶点选择已经超出当前拓扑")?;
         for axis in 0..3 {
-            let value = vertex[axis] as f64 + local[axis];
+            let value = vertex[axis] as f64 + local[axis] * f64::from(super::proportional::factor(weights, index));
             if !value.is_finite() || value < i32::MIN as f64 || value > i32::MAX as f64 {
                 return Err("顶点坐标超过可保存范围".into());
             }

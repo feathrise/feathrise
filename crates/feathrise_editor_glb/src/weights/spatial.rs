@@ -361,6 +361,46 @@ impl Occlusion {
         Ok(Self { triangles, tree })
     }
 
+    /// 用同一棵三角形树搜索最近表面。返回原面的编号和三个插值系数。
+    pub fn nearest_surface(&self, point: Vec3, cancel: &AtomicBool) -> Result<(usize, Vec3), String> {
+        let distance = Cell::new(f32::INFINITY);
+        let mut best = None;
+        self.tree.visit(
+            &|bounds| point.distance_squared(point.clamp(bounds.min, bounds.max)) <= distance.get(),
+            &mut |index| {
+                let [a, b, c] = self.triangles[index as usize];
+                let normal = (b - a).cross(c - a);
+                let area = normal.length_squared();
+                let mut consider = |at: Vec3, blend: Vec3| {
+                    let d = at.distance_squared(point);
+                    if d < distance.get() || d == distance.get() && best.is_some_and(|(i, _)| (index as usize) < i) {
+                        distance.set(d);
+                        best = Some((index as usize, blend));
+                    }
+                };
+                if area > 0.0 {
+                    let v = normal.dot((point - a).cross(c - a)) / area;
+                    let w = normal.dot((b - a).cross(point - a)) / area;
+                    if v >= 0.0 && w >= 0.0 && v + w <= 1.0 {
+                        consider(a + (b - a) * v + (c - a) * w, Vec3::new(1.0 - v - w, v, w));
+                        return Ok(());
+                    }
+                }
+                // 投影在面外或三角形退化时，最近点一定在边上。
+                for (p, q, x, y) in [(a,b,Vec3::X,Vec3::Y), (b,c,Vec3::Y,Vec3::Z), (c,a,Vec3::Z,Vec3::X)] {
+                    let edge = q - p;
+                    let t = if edge == Vec3::ZERO { 0.0 } else {
+                        ((point - p).dot(edge) / edge.length_squared()).clamp(0.0, 1.0)
+                    };
+                    consider(p.lerp(q, t), x.lerp(y, t));
+                }
+                Ok(())
+            },
+            cancel,
+        )?;
+        best.ok_or_else(|| "来源图元没有可采样的三角面".into())
+    }
+
     pub fn visible(&self, ray: Ray3d, point: Vec3, tolerance: f32) -> bool {
         self.visible_cancellable(ray, point, tolerance, &AtomicBool::new(false))
             .expect("未取消的遮挡查询不会失败")

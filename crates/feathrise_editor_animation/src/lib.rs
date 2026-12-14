@@ -19,6 +19,9 @@ mod control;
 mod docking;
 mod drive;
 mod editing;
+mod kinematics; // 末端 IK、区间锁脚与姿势镜像共用现有姿势和动画历史。
+#[cfg(test)]
+mod kinematics_tests;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]

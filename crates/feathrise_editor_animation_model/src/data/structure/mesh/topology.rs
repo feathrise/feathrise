@@ -4,6 +4,7 @@ mod skin;
 mod extrusion;
 mod bevel;
 mod foreign;
+mod smooth;
 
 use super::super::{GlbStructure, index_field, index_value, list, object_at, publish_node_mesh, push};
 use super::{accessor::{AttributeData, check_cancel}, append_indices, position::same_positions};
@@ -25,6 +26,10 @@ pub enum VertexSource {
     MirroredX(usize),
     /// 焊接时每个几何点贡献一次，跨材质时保留其原图元和原角身份。
     Welded(Vec<(usize, usize)>),
+    /// 细分曲面的共享几何插值和独立面角属性分开保存，跨材质与 UV 缝仍有相同的形态和蒙皮。
+    Refined { weights: std::sync::Arc<[(usize, usize, f64)]>, corner: Box<VertexSource> },
+    /// 平滑着色沿用原顶点和原始索引，仅按工作网格的几何点编号统一重建方向。
+    Smooth { source: usize, point: usize },
     /// 挤出位置必须明确提供原角来源与偏移；侧壁角还携带独立四角和正面绕序。
     Extruded { source: Box<VertexSource>, offset: Vec3, side: Option<ExtrusionSide> },
     /// 倒角新面的角点保留实际来源图元；同一几何边的其他来源用于验证变形后仍闭合。
@@ -105,7 +110,7 @@ impl GlbStructure {
                 return Err("拓扑输出的顶点或三角索引无效".into());
             }
             let bevel = bevel::Bevel::validate(self, primitives, edit, edits)?;
-            let foreign = edit.vertices.iter().any(|source| matches!(source, VertexSource::Beveled(_) | VertexSource::Welded(_)))
+            let foreign = edit.vertices.iter().any(|source| matches!(source, VertexSource::Beveled(_) | VertexSource::Welded(_) | VertexSource::Refined { .. }))
                 .then(|| foreign::Foreign::new(edit, edits)).transpose()?;
             if let Some(foreign) = &foreign { foreign.check_schema(primitives, primitive)?; }
             let weights = if let Some(foreign) = &foreign { foreign.weights.clone() } else {
@@ -143,16 +148,27 @@ impl GlbStructure {
         let mut draft = self.json.clone();
         let mut output = self.append_output()?;
         let mut binary = &mut output.bytes;
+        // 只改着色时保留原顶点、索引、材质和访问器，沿用同一份节点分离及原子发布协议。
+        if edits.iter().any(|edit| edit.vertices.iter().any(|v| matches!(v, VertexSource::Smooth { .. }))) {
+            if !smooth::write(self, primitives, edits, &mut mesh, &mut draft, binary)? { return Ok(false); }
+            publish_node_mesh(&mut draft, node, mesh_index, mesh, shared)?;
+            self.adopt_output(draft, output)?;
+            return Ok(true);
+        }
         for (edit, primitive, weights, extrusion, bevel, foreign) in changed {
             let mirrored = edit.vertices.iter().enumerate().filter_map(|(i, source)|
                 matches!(source, VertexSource::MirroredX(_)).then_some(i)).collect::<Vec<_>>();
-            let direction_weights = foreign.as_ref().map(|_| {
+            let refined = edit.vertices.iter().any(|v| matches!(v, VertexSource::Refined { .. }));
+            let direction_weights = foreign.as_ref().map(|_| -> Result<_, String> {
                 let mut result = weights.clone();
                 for (index, vertex) in edit.vertices.iter().enumerate() {
                     if matches!(vertex, VertexSource::Beveled(_)) { result[index] = vec![(0, 1.0)]; }
+                    if let VertexSource::Refined { corner, .. } = vertex {
+                        result[index] = corner.weights(edit.expected_positions.len())?;
+                    }
                 }
-                result
-            });
+                Ok(result)
+            }).transpose()?;
             let original = primitive
                 .get("attributes")
                 .and_then(Value::as_object)
@@ -198,12 +214,13 @@ impl GlbStructure {
                 if source.count != edit.expected_positions.len() {
                     return Err(format!("属性 {name} 的顶点数量与位置不一致"));
                 }
-                let source = if let Some(foreign) = &foreign {
+                let local = refined && (matches!(name.as_str(), "NORMAL" | "TANGENT") || name.starts_with("TEXCOORD_"));
+                let source = if !local && let Some(foreign) = &foreign {
                     foreign.attribute(self, primitives, source, &name, None, bevel.affects_attribute(&name))?
                 } else { source };
                 let reflect = !mirrored.is_empty() && matches!(name.as_str(), "NORMAL" | "TANGENT");
                 let force_float = reflect || extrusion.affects_attribute(&name) || bevel.affects_attribute(&name);
-                let attribute_weights = if bevel.affects_attribute(&name) {
+                let attribute_weights = if local || bevel.affects_attribute(&name) {
                     direction_weights.as_deref().unwrap_or(&weights)
                 } else { &weights };
                 let (component_type, normalized, mut bytes) =
@@ -286,7 +303,7 @@ impl GlbStructure {
                         } else { source };
                         let reflect = !mirrored.is_empty() && matches!(name.as_str(), "POSITION" | "NORMAL" | "TANGENT");
                         let force_float = reflect || extrusion.affects_morph(&name) || bevel.affects_morph(&name);
-                        let attribute_weights = if bevel.affects_morph(&name) {
+                        let attribute_weights = if bevel.affects_morph(&name) || refined && matches!(name.as_str(), "NORMAL" | "TANGENT") {
                             direction_weights.as_deref().unwrap_or(&weights)
                         } else { &weights };
                         let (component_type, normalized, mut bytes) =
@@ -436,7 +453,7 @@ fn rescale_morph_directions(
 impl VertexSource {
     fn weights(&self, count: usize) -> Result<Vec<(usize, f64)>, String> {
         let values = match self {
-            Self::Original(index) | Self::MirroredX(index) => vec![(*index, 1.0)],
+            Self::Original(index) | Self::MirroredX(index) | Self::Smooth { source: index, .. } => vec![(*index, 1.0)],
             Self::Interpolated(values) => values.clone(),
             Self::Extruded { source, .. } => {
                 if matches!(source.as_ref(), Self::Extruded { .. }) {
@@ -444,7 +461,7 @@ impl VertexSource {
                 }
                 return source.weights(count);
             }
-            Self::Beveled(_) | Self::Welded(_) => return Err("新顶点需要解析原图元身份".into()),
+            Self::Beveled(_) | Self::Welded(_) | Self::Refined { .. } => return Err("新顶点需要解析原图元身份".into()),
         };
         if values.is_empty()
             || values

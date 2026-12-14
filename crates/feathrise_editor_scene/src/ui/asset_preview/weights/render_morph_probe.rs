@@ -87,17 +87,8 @@ fn member(world: &World, entity: Entity) -> Option<MemberStamp> {
         mesh: entity_ref.get::<Mesh3d>()?.0.id(), world: entity_ref.get::<GlobalTransform>()?.to_matrix() })
 }
 
-/// offset 每帧从原生提取结果查询；storage 是 float 下标，uniform 已是字节偏移。
 fn offset(indices: &MorphIndices, uniforms: &MorphUniforms, entity: Entity) -> Option<u64> {
-    let entity = bevy::render::sync_world::MainEntity::from(entity);
-    match indices {
-        MorphIndices::Uniform { current, .. } => Some(u64::from(current.get(&entity)?.index)),
-        MorphIndices::Storage { gpu_descriptor_indices, .. } => {
-            let index = gpu_descriptor_indices.get(&entity)?.0 as usize;
-            let descriptor = uniforms.descriptors_buffer.as_ref()?.values().get(index)?;
-            (descriptor.weight_count > 0).then_some(u64::from(descriptor.current_weights_offset) * 4)
-        }
-    }
+    super::morph::offset(indices, uniforms, entity, 1)
 }
 
 struct FrameRecording {
@@ -206,6 +197,8 @@ fn rendered_morph_snapshot(limits: Option<WgpuLimits>, shared_mesh: bool) {
     if uniform { assert_eq!(actual.max_storage_buffers_per_shader_stage, 0); assert_eq!(actual.max_compute_workgroup_size_x, 0); }
     let targets = [&fixture.targets[0].1, &fixture.targets[1].1];
     let first = FrameRecording::new(&app, entities, targets).expect("首次形态缓冲尚未就绪");
+    super::morph::check_rendered(&mut app, entities[0], 0.1);
+    super::morph::check_rendered(&mut app, entities[1], 0.2);
     let (first_weights, first_images) = first.submit(&app, false).expect("首次形态帧已过期");
     let first_values = values(&wait_map(&mut app, &first_weights));
     let first_pixels = first_images.each_ref().map(|image| red_center(&wait_map(&mut app, image), 64));
@@ -220,6 +213,8 @@ fn rendered_morph_snapshot(limits: Option<WgpuLimits>, shared_mesh: bool) {
     }
     app.update();
     let second = FrameRecording::new(&app, entities, targets).expect("第二帧形态缓冲尚未就绪");
+    super::morph::check_rendered(&mut app, entities[0], 0.9);
+    super::morph::check_rendered(&mut app, entities[1], 0.8);
     let (second_weights, second_images) = second.submit(&app, false).expect("第二帧形态已过期");
     // 修改主世界后才等待映射，证明迟到回调不会把更新后的值冒充已捕获画面。
     app.world_mut().get_mut::<MorphWeights>(parent).unwrap().weights_mut()[0] = 0.3;

@@ -93,6 +93,7 @@ impl Session {
 
 #[derive(Resource, Default)]
 pub(crate) struct RiggingState {
+    pub(super) manual: Option<super::manual::Tool>,
     pub(super) backend: RigBackend,
     pub(super) session: Option<Session>,
     pub(super) work: Option<Work>,
@@ -103,8 +104,12 @@ pub(crate) struct RiggingState {
 }
 
 impl RiggingState {
+    pub(in crate::ui::asset_preview) fn manual_active(&self, preview: &super::super::AssetPreviewState) -> bool {
+        self.manual.as_ref().is_some_and(|tool| tool.matches(preview))
+    }
+
     pub(crate) fn mounted_tool(&self, preview: &super::super::AssetPreviewState) -> bool {
-        preview.scene_tool_active() && self.current_source(preview).is_some()
+        preview.scene_tool_active() && (self.current_source(preview).is_some() || self.manual_active(preview))
     }
 
     fn current_source(&self, preview: &super::super::AssetPreviewState) -> Option<&Session> {

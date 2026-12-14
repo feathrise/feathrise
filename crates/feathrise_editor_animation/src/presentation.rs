@@ -40,6 +40,9 @@ fn button_label(
         AnimationAction::SelectPose => "选择".into(),
         AnimationAction::ScalePose => "缩放 S".into(),
         AnimationAction::TransformPose => "变换".into(),
+        AnimationAction::ToggleIk => locale.editor_label("末端 IK").into(),
+        AnimationAction::LockFoot => locale.editor_label("锁脚起点").into(),
+        AnimationAction::MirrorPose => locale.editor_label("镜像插帧").into(),
         AnimationAction::MovePose => "移动 G".into(),
         AnimationAction::RotatePose => "旋转 R".into(),
         AnimationAction::InsertPose if view.pose_bones > 1 => locale.format("animation.pose.insert", &[("count", view.pose_bones.to_string())]),
@@ -110,6 +113,9 @@ fn enabled(
         | AnimationAction::MovePose
         | AnimationAction::RotatePose => author,
         AnimationAction::ToggleAutoKey => writing_ui,
+        AnimationAction::ToggleIk | AnimationAction::MirrorPose => author && !state.retargeting(),
+        AnimationAction::LockFoot => author && !state.retargeting() && !view.pose_dirty
+            && state.current().is_some_and(|session| session.selected_node.is_some() || session.foot_start.is_some()),
         AnimationAction::ResetPose => writing_ui && view.pose_dirty,
         _ => true,
     }
@@ -187,6 +193,8 @@ pub(super) fn sync(
     let binding_candidate = expanded_glb && dock.binding_candidate(&state);
     // 复用对象模式的同一组按钮。离开姿势时撤销旧文档的写权限和点击绑定。
     let pose = model.is_some() && writing_ui && clip_ui && !geometry_owns_viewport;
+    let ik = pose && state.current().is_some_and(|s| s.ik_enabled);
+    let locking = pose && state.current().is_some_and(|s| s.foot_start.is_some());
     if let Ok(mut rail) = rails.single_mut() {
         let mut selected = None;
         for (entity, tool, bound) in &tools {
@@ -224,6 +232,7 @@ pub(super) fn sync(
             } else if let Some(write) = write {
                 writing_ui && match write {
                     AnimationWriteControls::Clip => clip_ui,
+                    AnimationWriteControls::Skeleton => pose && !state.retargeting(),
                     AnimationWriteControls::History => true,
                     AnimationWriteControls::MorphTrack => clip_ui && morph_track.is_some(),
                     AnimationWriteControls::MorphValues => clip_ui && morph.is_some(),
@@ -299,6 +308,8 @@ pub(super) fn sync(
         set_disabled(&mut commands, entity, enabled, disabled);
         if marker.action.pose_tool().is_some() { continue; } // 竖栏统一绘制工具状态。
         let selected = marker.action == AnimationAction::InsertPose
+            || marker.action == AnimationAction::ToggleIk && ik
+            || marker.action == AnimationAction::LockFoot && locking
             || (marker.action == AnimationAction::ToggleEditing && (writing_ui || model.is_some() && state.can_edit_selected()));
         color.set_if_neq(background(interaction, enabled, selected));
     }
@@ -390,6 +401,7 @@ pub(super) fn sync(
                 }
                 status
             }
+            AnimationLabel::Button(AnimationAction::LockFoot) if locking => locale.editor_label("锁到此帧").into(),
             AnimationLabel::Button(action) => button_label(action, view, in_place, editing, locale),
         };
         if text.as_str() != value {

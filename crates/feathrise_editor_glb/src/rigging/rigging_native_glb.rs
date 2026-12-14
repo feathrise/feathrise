@@ -1092,6 +1092,66 @@ pub(super) fn encode(
     weights: &[VertexSkin],
     cancel: &AtomicBool,
 ) -> Result<GlbOutput, String> {
+    encode_rig(model, joints, weights, None, cancel)
+}
+
+type ExistingRig = (usize, Vec<usize>, Vec<Mat4>);
+
+/// 手工骨架已是当前文档的真实节点。权重、蒙皮、分片和发布复检全部复用自动绑骨主流程。
+pub(in crate::rigging) fn bind_manual(source: &mut GlbStructure) -> Result<(), String> {
+    feathrise_editor_animation_model::data::verify_scene_mesh_edit(source)?;
+    let cancel = &AtomicBool::new(false);
+    let bytes = Arc::new(source.encode()?);
+    let (json, _) = container(&bytes, cancel)?;
+    let nodes = list(&json, "nodes")?;
+    let graph = NodeGraph::parse(nodes, cancel)?;
+    let (visible, _) = graph.scene_nodes(list(&json, "scenes")?, 0, None, cancel)?;
+    let mut indices = Vec::new();
+    let mut slots = vec![None; nodes.len()];
+    let mut selection = RigSelection { scene: 0, nodes: Vec::new() };
+    for (index, value) in nodes.iter().enumerate().filter(|(i, _)| visible[*i]) {
+        if feathrise_editor_animation_model::data::is_manual_joint(value) {
+            slots[index] = Some(indices.len());
+            indices.push(index);
+        }
+        if value.get("mesh").is_some() && value.get("skin").is_none() {
+            selection.nodes.push(index);
+        }
+    }
+    if selection.nodes.is_empty() { return Err("场景中没有待绑定的网格".into()); }
+    let mut root = None;
+    let mut expected = HashSet::new();
+    let mut inverse = Vec::with_capacity(indices.len());
+    let mut joints = Vec::with_capacity(indices.len());
+    for &node in &indices {
+        let parent = graph.parents[node].and_then(|parent| slots[parent]);
+        if parent.is_none() && (graph.parents[node].is_some() || root.replace(node).is_some()) {
+            return Err("请用设置父骨骼将手动骨架连接到同一个根关节".into());
+        }
+        let name = nodes[node]["name"].as_str().filter(|s| !s.is_empty()).ok_or("关节缺少名称")?;
+        if !expected.insert(name.to_owned()) { return Err("骨骼名称重复".into()); }
+        let world = graph.world[node];
+        joints.push(Joint { name: name.to_owned(), parent,
+            rotation: rigid_basis(world)?, position: world.w_axis.truncate() });
+        inverse.push(world.inverse());
+    }
+    let root = root.ok_or("请先创建手动骨架")?;
+    let model = decode_selection(bytes, Some(&selection), cancel)?;
+    if model.target_scenes.iter().any(|&scene| !list(&json["scenes"][scene], "nodes")
+        .is_ok_and(|roots| roots.iter().any(|item| item.as_u64() == Some(root as u64)))) {
+        return Err("共享网格与手动骨架不在同一组场景内".into());
+    }
+    let (weights, _) = super::weights::solve(&model.geometry, &joints, cancel)?;
+    let bytes = encode_rig(model, &joints, &weights, Some((root, indices, inverse)), cancel)?.into_bytes(cancel)?;
+    verify_selection(&bytes, &selection, &expected, cancel)?;
+    *source = GlbStructure::from_bytes(&bytes)?;
+    Ok(())
+}
+
+fn encode_rig(
+    model: GlbModel, joints: &[Joint], weights: &[VertexSkin],
+    existing: Option<ExistingRig>, cancel: &AtomicBool,
+) -> Result<GlbOutput, String> {
     active(cancel)?;
     let GlbModel {
         geometry,
@@ -1130,7 +1190,10 @@ pub(super) fn encode(
             local_palettes.push(order);
         }
     }
-    let (skeleton, joint_indices, inverse) = joint_nodes(&mut document, joints, &target_scenes, selected, cancel)?;
+    let (skeleton, joint_indices, inverse) = match existing {
+        Some(rig) => rig,
+        None => joint_nodes(&mut document, joints, &target_scenes, selected, cancel)?,
+    };
     let mut additions = reserved(additions_len, "无法分配蒙皮载荷")?;
     let global_view = if local_palettes.is_empty() {
         Some(append_vertex_skin::<true>(&mut document, weights, joints.len(), &palette, &mut additions, binary.len(), cancel)?)

@@ -7,11 +7,15 @@ mod creation;
 mod curves;
 mod external;
 pub mod key_edit;
+mod joint_pose;
+pub use joint_pose::{normalized_rotation, world_matrices_under};
 mod material_slots;
 mod material_animation;
 mod morph;
 mod reader;
 mod scene_recipe_guard;
+mod skeleton_mirror;
+pub use skeleton_mirror::{SkeletonMirror, opposite_name, skeleton_mirror};
 mod structure;
 mod types;
 mod writer;
@@ -22,6 +26,7 @@ pub use external::{GlbExternalSnapshot, file_matches_bytes};
 pub use composition::{ContentItem, ContentKind, ContentSpan, DirectClipMapping};
 pub use material_slots::{MaterialChange, MaterialSlot};
 pub use structure::MeshSurfaceEdit;
+pub use structure::{JointEdit, is_manual_joint};
 pub use types::{
     AnimationDocument, Channel, Clip, ClipSnapshot, Keyframe, Node, PreviewJoint,
 };

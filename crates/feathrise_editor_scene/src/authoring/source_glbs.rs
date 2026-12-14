@@ -669,6 +669,7 @@ pub(crate) struct SourcePrimitivePositionEdit {
     pub(crate) local_linear: Mat3,
     pub(crate) affected: Arc<[u32]>,
     pub(crate) mirrored: Arc<[u32]>,
+    pub(crate) weighted: Arc<[(u32, Mat3)]>,
 }
 
 /// 拓扑结果保留原图元顶点的来源，用于重建 UV、蒙皮和形态键等原生属性。
@@ -936,7 +937,7 @@ fn edit_frozen(
                 primitive: edit.primitive,
                 local_linear: edit.local_linear,
                 affected: &edit.affected,
-                mirrored: &edit.mirrored,
+                mirrored: &edit.mirrored, weighted: &edit.weighted,
             }).collect();
             let changed = match cancel {
                 Some(cancel) => document.replace_mesh_positions_transformed_cancellable(node, expected_mesh, &positions, &transforms, cancel)?,
@@ -1231,7 +1232,7 @@ mod mesh_source_tests {
         moved[0] += Vec3::Z;
         let edits = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
             expected_indices: indices.clone().into(), positions: moved.clone().into(), local_linear: Mat3::IDENTITY,
-            affected: vec![0].into(), mirrored: Default::default() }].into();
+            affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default() }].into();
         let (next, changed_bytes) = edit(&root, &draft, target.clone(), SourceGlbOperation::MeshPositions {
             expected_hash: hash, expected_mesh: mesh, edits,
         }).unwrap().unwrap();

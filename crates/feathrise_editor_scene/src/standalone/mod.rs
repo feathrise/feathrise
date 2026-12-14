@@ -62,6 +62,8 @@ pub use navigation::{author_status, preview_ready_for, request_open_scene};
 #[cfg(feature = "validation")]
 pub use pose_group_validation::install as install_pose_group_validation;
 #[cfg(feature = "validation")]
+pub(crate) use pose_group_validation::{advance_drag as advance_pose_drag, hip_targets as joint_move_targets, pose_canvas};
+#[cfg(feature = "validation")]
 pub use crate::ui::scene_motion::validation as scene_motion_validation;
 #[cfg(feature = "validation")]
 pub use scene_motion_validation::install as install_scene_motion_validation;

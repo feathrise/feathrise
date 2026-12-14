@@ -72,7 +72,35 @@ impl Captured {
     }
 }
 
+pub(super) enum Sampling {
+    Motion(Capture),
+    Rest(Rest),
+}
+
+pub(super) struct Rest {
+    action: Captured,
+    root: Entity,
+    surface: usize,
+    revision: u64,
+    epoch: Option<u64>,
+    next: usize,
+    geometry: SurfaceChunks<PoseSample>,
+    evidence: super::morph::Evidence,
+}
+
+impl Sampling {
+    pub fn rest(session: &Session, action: Captured) -> Self {
+        Self::Rest(Rest { action, root: session.owner.root, surface: session.surface,
+            revision: session.weights_revision(), epoch: None, next: 0, geometry: Default::default(), evidence: default() })
+    }
+
+    pub fn evidence(&self) -> &super::morph::Evidence {
+        match self { Self::Motion(m) => &m.evidence, Self::Rest(r) => &r.evidence }
+    }
+}
+
 pub(super) struct Capture {
+    evidence: super::morph::Evidence,
     gesture: Gesture,
     action: Captured,
     next: usize,
@@ -113,6 +141,7 @@ struct CapturedSkin {
 }
 
 struct PendingSkin {
+    morph_weights: Option<Arc<[f32]>>,
     entity: Entity,
     surface: usize,
     revision: Tick,
@@ -124,6 +153,7 @@ struct PendingSkin {
 impl Capture {
     pub fn new(gesture: Gesture, selection: Selection) -> Self {
         Self {
+            evidence: default(),
             gesture,
             action: Captured::Problem(selection),
             next: 0,
@@ -138,6 +168,7 @@ impl Capture {
 
     pub fn paint(gesture: Gesture, view: ViewProjection, dabs: Vec<Vec2>, brush: Brush) -> Self {
         Self {
+            evidence: default(),
             gesture, action: Captured::Paint { view, dabs, brush }, next: 0, epoch: None,
             stamp: None, pending: None, selected: None, skins: BTreeMap::new(), geometry: SurfaceChunks::default(),
         }
@@ -146,6 +177,7 @@ impl Capture {
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct Readback<'w, 's> {
+    sampler: super::morph::Sampler<'w, 's>,
     transforms: Query<
         'w,
         's,
@@ -180,6 +212,43 @@ impl Readback<'_, '_> {
         let Ok((_, Some(skin), visibility)) = self.transforms.get(proof.selected.entity) else { return false };
         skin.last_changed() == proof.selected.revision && skin.inverse_bindposes.id() == proof.selected.inverse
             && visibility.map(|visibility| (visibility.last_changed(), visibility.get())) == proof.selected.visibility
+    }
+
+    /// 静置使用解码时共享的关节矩阵。场景中的刚性附件转回与画笔投影相同的模型空间。
+    fn advance_rest(&self, rest: &mut Rest, session: &Session, target: &Target, draw: &WeightPreview)
+        -> Result<bool, String>
+    {
+        if !self.hierarchy_current(draw) || session.owner.root != rest.root || session.surface != rest.surface
+            || session.weights_revision() != rest.revision || !target.projection_ready(session) || session.stale {
+            return Err("调权模型已切换".into());
+        }
+        let (epoch, parts) = draw.pose_parts(&session.key, rest.root).ok_or("模型图元尚未显示，请稍后重试")?;
+        if rest.epoch.replace(epoch).is_some_and(|old| old != epoch) { return Err("模型已重新加载".into()); }
+        if !self.sampler.confirmed(&mut rest.evidence)? { return Ok(false); }
+        let end = (rest.next + MATRICES_PER_FRAME).min(parts.len());
+        let model_from_world = target.world_from_model().inverse();
+        for &(entity, part) in &parts[rest.next..end] {
+            if !rest.action.visible() && part != Geometry::Skin(rest.surface) { continue; }
+            let (global, _, visible) = self.transforms.get(entity).map_err(|_| "模型已经换代")?;
+            if visible.is_some_and(|v| !v.get()) { continue; }
+            let morph = session.doc.has_position_morph(part)
+                .then(|| self.sampler.sample(&mut rest.evidence, entity)).transpose()?;
+            let sample = match part {
+                Geometry::Skin(surface) => {
+                    let matrices = session.doc.rest_matrices(surface).ok_or("缺少静置蒙皮矩阵")?;
+                    let draft = &session.drafts[surface];
+                    let weights = if session.original { &draft.original } else { &draft.weights }.clone();
+                    match morph {
+                        Some(morph_weights) => PoseSample::SkinMorph { surface, matrices, weights, morph_weights },
+                        None => PoseSample::Skin { surface, matrices, weights },
+                    }
+                }
+                Geometry::Rigid(surface) => rigid_sample(surface, model_from_world * global.to_matrix(), morph),
+            };
+            rest.geometry.try_push(sample, MATRICES_PER_FRAME)?;
+        }
+        rest.next = end;
+        Ok(self.sampler.confirmed(&mut rest.evidence)? && end == parts.len())
     }
 
     fn advance(
@@ -258,7 +327,7 @@ impl Readback<'_, '_> {
                     }
                 }
                 capture.geometry.try_push(PoseSample::FrozenSkin {
-                    surface: pending.surface, pose: frozen, weights, morph_weights: None,
+                    surface: pending.surface, pose: frozen, weights, morph_weights: pending.morph_weights,
                 }, MATRICES_PER_FRAME)?;
                 capture.next += 1;
                 continue;
@@ -271,10 +340,8 @@ impl Readback<'_, '_> {
                 let (world, skin, visibility) =
                     self.transforms.get(entity).map_err(|_| "动作网格已换代")?;
                 if visibility.as_ref().is_none_or(|visibility| visibility.get()) {
-                    // 当前采集只核验主世界的姿态。位置形态必须有目标相机同次绘制的样本。
-                    if session.doc.has_position_morph(geometry) {
-                        return Err("暂不支持在含形态变形的画面上点选或涂画".into());
-                    }
+                    let morph_weights = session.doc.has_position_morph(geometry)
+                        .then(|| self.sampler.sample(&mut capture.evidence, entity)).transpose()?;
                     match geometry {
                         Geometry::Skin(surface) => {
                             let source = session.doc.surface(surface);
@@ -284,14 +351,14 @@ impl Readback<'_, '_> {
                                 return Err("动作容器中的同一蒙皮绑定不一致".into());
                             }
                             // 每帧只核对一批真实关节；整套完成前不发布或启动编辑任务。
-                            capture.pending = Some(PendingSkin { entity, surface, revision: skin.last_changed(),
+                            capture.pending = Some(PendingSkin { entity, surface, morph_weights, revision: skin.last_changed(),
                                 inverse: skin.inverse_bindposes.id(), cursor: 0,
                                 visibility: visibility.as_ref().map(|visibility| (visibility.last_changed(), visibility.get())) });
                             continue;
                         }
                         Geometry::Rigid(index) => capture
                             .geometry
-                            .try_push(PoseSample::Rigid(index, world.to_matrix()), MATRICES_PER_FRAME)?,
+                            .try_push(rigid_sample(index, world.to_matrix(), morph_weights), MATRICES_PER_FRAME)?,
                     }
                 }
             }
@@ -299,6 +366,13 @@ impl Readback<'_, '_> {
             budget -= 1;
         }
         Ok(capture.next == parts.len())
+    }
+}
+
+fn rigid_sample(surface: usize, world: Mat4, morph: Option<Arc<[f32]>>) -> PoseSample {
+    match morph {
+        Some(weights) => PoseSample::RigidMorph { surface, world, weights },
+        None => PoseSample::Rigid(surface, world),
     }
 }
 
@@ -313,8 +387,34 @@ pub(super) fn capture(
     readback: Readback,
     mut retirement: Option<ResMut<crate::authoring::AuthoringRetirement>>,
 ) {
-    let Some(mut capture) = state.capture.take() else {
-        return;
+    let mut capture = match state.capture.take() {
+        None => return,
+        Some(Sampling::Motion(motion)) => motion,
+        Some(Sampling::Rest(mut rest)) => {
+            let paint = matches!(rest.action, Captured::Paint { .. });
+            let result = state.session.as_ref().filter(|s| target.matches(&s.key)
+                && !super::systems::source_conflict(animation.as_deref(), s)
+                && !animation.as_deref().is_some_and(AnimationEditorState::weight_motion_active)
+                && if paint { state.stroke.as_ref().is_some_and(|stroke| !stroke.cancelled) }
+                    else { sidebar.right == EditorRightSidebarTab::Weights })
+                .ok_or_else(|| "静置模型已切换或操作已取消".to_owned())
+                .and_then(|session| readback.advance_rest(&mut rest, session, &target, &draw));
+            match result {
+                Ok(false) => state.capture = Some(Sampling::Rest(rest)),
+                Ok(true) => {
+                    let reason = if paint { Reason::Stroke } else { Reason::Display };
+                    if !queue_pose(&mut state, rest.action, rest.geometry, reason, retirement.as_deref_mut())
+                        && let Some(stroke) = &mut state.stroke { stroke.cancelled = true; }
+                }
+                Err(error) => {
+                    if let Some(stroke) = &mut state.stroke { stroke.cancelled = true; stroke.dabs.clear(); }
+                    state.notice = state.stroke_error(error);
+                    state.bump();
+                    retire(rest, retirement.as_deref_mut());
+                }
+            }
+            return;
+        }
     };
     let result = (|| {
         let session = state
@@ -358,7 +458,9 @@ pub(super) fn capture(
         {
             return Err("动作网格已重新加载，请重新操作".into());
         }
-        readback.advance(&mut capture, parts, session, motion, binding)
+        if !readback.sampler.confirmed(&mut capture.evidence)? { return Ok(false); }
+        let complete = readback.advance(&mut capture, parts, session, motion, binding)?;
+        Ok(readback.sampler.confirmed(&mut capture.evidence)? && complete)
     })();
     match result {
         Ok(true) => {
@@ -382,7 +484,7 @@ pub(super) fn capture(
                 state.bump();
             }
         }
-        Ok(false) => state.capture = Some(capture),
+        Ok(false) => state.capture = Some(Sampling::Motion(capture)),
         Err(error) => {
             if matches!(capture.action, Captured::Paint { .. })
                 && let Some(stroke) = state.stroke.as_mut()
@@ -511,7 +613,7 @@ pub(crate) mod tests {
             let mut capture = Capture::new(capture.gesture.clone(), selection);
             let error = state.get(&world).unwrap().advance(&mut capture, &parts, &session, &motion, &binding)
                 .unwrap_err();
-            assert!(error.contains("暂不支持在含形态变形的画面上点选或涂画"));
+            assert!(error.contains("缺少同帧形态权重"));
             assert!(capture.pending.is_none(), "缺样本时应在采集 300 个关节前退出");
             assert!(capture.geometry.is_empty());
         }
@@ -533,7 +635,7 @@ pub(crate) mod tests {
             let readback = state.get(&world).unwrap();
             let first = readback.advance(&mut capture, &parts, &session, &motion, &binding);
             if visible_only && visibility.get() {
-                assert!(first.unwrap_err().contains("暂不支持在含形态变形的画面上点选或涂画"));
+                assert!(first.unwrap_err().contains("缺少同帧形态权重"));
                 assert!(capture.geometry.is_empty());
             } else {
                 assert!(!first.unwrap());

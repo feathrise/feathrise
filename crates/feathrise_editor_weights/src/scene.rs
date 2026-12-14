@@ -195,7 +195,9 @@ fn selection() -> impl Scene {
     bsn! { @section() EditControls Children [
         @row() Children [@label(Label::Selection)--@button(Action::Clear)]--
         @influence(0)--@influence(1)--@influence(2)--@influence(3)--
-        @flow() Children [@button(Action::Apply)--@button(Action::Remove)--@button(Action::Assign)]
+        @flow() Children [@button(Action::Apply)--@button(Action::Remove)--@button(Action::Assign)]--
+        @label(Label::TransferSource)--
+        @flow() Children [@button(Action::TransferSource)--@button(Action::Transfer)]
     ] }
 }
 

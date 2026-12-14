@@ -162,6 +162,8 @@ fn caption(action: Action, session: Option<&Session>, locale: EditorLocale) -> &
         }
         Action::Apply => ("设定权重", "Set weight"),
         Action::Assign => ("指定归属", "Assign"),
+        Action::TransferSource => ("设为来源", "Use as source"),
+        Action::Transfer => ("传递到整个图元", "Transfer to primitive"),
         Action::Remove => ("移除影响", "Remove"),
     };
     tr(locale, zh, en)
@@ -291,6 +293,8 @@ pub(super) fn present(
                     session.doc.surface(session.surface).skin.mirror.is_some()
                 }),
                 Action::Mesh(_) => session.is_some_and(|session| session.doc.surface_count() > 1),
+                Action::TransferSource => editable && session.is_some_and(|s| s.doc.surface_count() > 1),
+                Action::Transfer => editable && session.is_some_and(|s| s.transfer_source.is_some_and(|from| from != s.surface)),
                 _ => session.is_some(),
             };
         set_enabled(&mut commands, entity, enabled, disabled);
@@ -305,6 +309,7 @@ pub(super) fn present(
             Action::Mirror => session.mirror,
             Action::Mask => session.mask,
             Action::Lock => session.current_locks()[session.joint as usize],
+            Action::TransferSource => session.transfer_source == Some(session.surface),
             _ => false,
         });
         let desired = if let Some(mut checked) = checked {
@@ -348,11 +353,10 @@ pub(super) fn present(
                 "原作者关联已失效，当前按标准 GLB 中的实际节点编辑。",
                 "The authoring links are stale. Editing the actual nodes in the standard GLB.",
             ).into(),
-            // 与拾取和遮挡检查一致。尚无同帧位置样本时，不能提示作者直接在动作帧上画。
             Label::Notice if editing && session.is_some_and(|s| s.doc.has_position_morph(Geometry::Skin(s.surface))) => tr(
                 locale,
-                "此网格已有位置形态键，暂不支持点选或涂画。建议先调权，再创建形态键。",
-                "Vertex picking and painting are unavailable on meshes with position morphs. Edit weights before adding shape keys.",
+                "按画面中的形态选点和涂画，采样时请保持当前视角。",
+                "Pick or paint the displayed shape. Keep the view still while sampling.",
             ).into(),
             Label::Notice if motion && state.pose_return.is_some() && session.is_some_and(|s| s.tool == Tool::Point) => tr(
                 locale,
@@ -409,7 +413,14 @@ fn session_label(label: Label, session: &Session, vertex: Option<VertexWeights>,
             tr(locale, "图元", "Part"), surface.primitive,
             draft.weights.len(), tr(locale, "顶点", "verts")
         ),
-        Label::Surface => format!("{}  {}", tr(locale, "图元", "Primitive"), surface.name),
+        Label::Surface => format!("{}  {} #{}", tr(locale, "图元", "Primitive"), surface.name, surface.primitive),
+        Label::TransferSource => match session.transfer_source {
+            Some(index) => {
+                let source = session.doc.surface(index);
+                format!("{}  {} #{}", tr(locale, "来源", "Source"), source.name, source.primitive)
+            }
+            None => tr(locale, "传递权重 · 先选身体，再选服装图元", "Select a body, then a garment primitive").into(),
+        },
         Label::Joint => joint.name.clone(),
         Label::JointIndex => format!("{} / {}", usize::from(session.joint) + 1, surface.skin.joints.len()),
         Label::Displayed if session.original => tr(locale, "当前显示原始", "Showing original").into(),

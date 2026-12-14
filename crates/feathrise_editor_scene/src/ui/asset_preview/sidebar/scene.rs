@@ -303,6 +303,7 @@ pub(crate) fn asset_properties_page(
                 @super::super::asset_preview_panel(scenes, animation_scenes)--
                 @super::super::asset_preview_sidebar_launch(scenes)--
                 @super::super::rigging::scene::launch()--
+                @super::super::rigging::scene::manual_entry()--
                 Node { width: percent(100), min_width: px(0), flex_wrap: FlexWrap::Wrap, column_gap: px(4), row_gap: px(4) }
                 Children [@super::super::rigging::scene::motion_properties_host()-- @weight_entry]--
                 @inspector_toggle(GlbInspectorToggle::FileInfo)--

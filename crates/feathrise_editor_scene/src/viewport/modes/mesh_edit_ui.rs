@@ -125,7 +125,13 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host
                 ("细分", MeshEditAction::Subdivide),
             ] { button(menu, font, label, action, 68.0, true, false); }
             button(menu, font, "X 对称", MeshEditAction::ToggleSymmetry, 68.0, true, false);
-            for edit in [ShapeEdit::Mirror, ShapeEdit::Merge, ShapeEdit::MergeByDistance,
+            button(menu, font, "比例编辑", MeshEditAction::ToggleProportional, 80.0, true, false);
+            for (label, action) in [("半径 −", MeshEditAction::ProportionalRadius(false)),
+                ("半径 +", MeshEditAction::ProportionalRadius(true)), ("线性衰减", MeshEditAction::ToggleLinearFalloff)] {
+                button(menu, font, label, action, 68.0, true, false);
+            }
+            for edit in [ShapeEdit::SubdivisionSurface, ShapeEdit::ShadeSmooth,
+                ShapeEdit::Mirror, ShapeEdit::Merge, ShapeEdit::MergeByDistance,
                 ShapeEdit::Fill, ShapeEdit::Bridge, ShapeEdit::Delete] {
                 button(menu, font, edit.label(), MeshEditAction::Shape(edit), 68.0, true, false);
             }
@@ -270,12 +276,16 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
     ));
     if editing_only { button.insert(MeshEditOnly); }
     if moving_only { button.insert(MeshMoveOnly); }
-    if action == MeshEditAction::ToggleSymmetry { button.insert(EditorChecked::default()); }
+    let checked = matches!(action, MeshEditAction::ToggleSymmetry | MeshEditAction::ToggleProportional | MeshEditAction::ToggleLinearFalloff);
+    if checked { button.insert(EditorChecked::default()); }
     use crate::ui::tooltips::{EditorTooltipTarget, TooltipAction};
     let tooltip = match action {
         MeshEditAction::Subdivide => Some(TooltipAction::MeshSubdivide),
         MeshEditAction::Shape(edit) => Some(TooltipAction::MeshShape(edit)),
         MeshEditAction::ToggleSymmetry => Some(TooltipAction::MeshSymmetry),
+        MeshEditAction::ToggleProportional => Some(TooltipAction::MeshProportional),
+        MeshEditAction::ToggleLinearFalloff => Some(TooltipAction::MeshFalloff),
+        MeshEditAction::ProportionalRadius(increase) => Some(TooltipAction::MeshRadius(increase)),
         MeshEditAction::Extrude => Some(TooltipAction::MeshExtrude),
         _ => None,
     };
@@ -289,7 +299,7 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
             TextColor(colors::TEXT_PRIMARY), TextLayout::no_wrap(), FocusPolicy::Pass, Pickable::IGNORE,
         ));
         if matches!(action, MeshEditAction::Toggle) { caption.insert(MeshEditToggleCaption); }
-        if action == MeshEditAction::ToggleSymmetry {
+        if checked {
             let button = parent.target_entity();
             parent.commands().spawn_scene(feathrise_editor_ui::check_indicator()).insert(ChildOf(button));
         }
@@ -321,7 +331,9 @@ fn action_available(state: &MeshEditState, action: MeshEditAction) -> bool {
     match action {
         MeshEditAction::Extrude => state.kind == MeshElementKind::Face && state.selected_count() > 0,
         MeshEditAction::Inset => state.kind == MeshElementKind::Face && state.selected_count() == 1,
+        MeshEditAction::Shape(ShapeEdit::ShadeSmooth) => state.native_mesh_parts().is_some(),
         MeshEditAction::Shape(edit) => edit.unavailable(state.kind, state.selected_count()).is_none(),
+        MeshEditAction::ToggleLinearFalloff | MeshEditAction::ProportionalRadius(_) => state.proportional.enabled,
         MeshEditAction::Bevel => state.kind == MeshElementKind::Edge && state.selected_count() > 0,
         MeshEditAction::LoopCut => state.kind == MeshElementKind::Edge && state.selected_count() == 1,
         MeshEditAction::Knife => state.selected_count() > 0,
@@ -387,7 +399,9 @@ pub(super) fn input(
         if click.is_clicked() && super::ui::controls_visible(entity, &nodes)
             && super::ui::control_host(entity, &owners) == host.active() {
             state.request = Some(button.0);
-            if let Some(menu) = menu.as_deref_mut() { menu.open = false; }
+            // 连续调节比例半径时保留已展开的参数，不需要每次重开菜单。
+            if let Some(menu) = menu.as_deref_mut() && !matches!(button.0, MeshEditAction::ToggleProportional
+                | MeshEditAction::ProportionalRadius(_) | MeshEditAction::ToggleLinearFalloff) { menu.open = false; }
             break; // 元素和竖栏共用一个请求槽，保留本帧已冻结的首个意图。
         }
     }
@@ -484,6 +498,8 @@ pub(super) fn style(
         let selected = state.as_ref().is_some_and(|state| active && match button.0 {
             MeshEditAction::Kind(kind) => state.kind == kind,
             MeshEditAction::ToggleSymmetry => state.symmetry_x,
+            MeshEditAction::ToggleProportional => state.proportional.enabled,
+            MeshEditAction::ToggleLinearFalloff => state.proportional.linear,
             MeshEditAction::SubdivisionCorner(corner) => subdivision.is_some_and(|options| options.corner == corner),
             MeshEditAction::ToggleSubdivisionNgons => subdivision.is_some_and(|options| options.create_ngons),
             MeshEditAction::Surface(action) => state.surface_selected(action),

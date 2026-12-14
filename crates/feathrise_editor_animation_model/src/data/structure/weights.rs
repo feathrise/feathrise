@@ -28,6 +28,32 @@ fn active(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Acquire) { Err("调权任务已取消".into()) } else { Ok(()) }
 }
 
+/// 调权重排和静置关节修改均向原 GLB 追加完整 MAT4，保留未编辑皮肤共用的旧访问器。
+pub(super) fn append_inverses(
+    json: &mut Value, output: &mut AppendBuffer, accessor: Option<&Value>,
+    matrices: impl ExactSizeIterator<Item = Mat4>, cancel: &AtomicBool,
+) -> Result<Value, String> {
+    let count = matrices.len();
+    let length = count.checked_mul(64).ok_or("逆绑定缓冲长度溢出")?;
+    let offset = output.bytes.len();
+    offset.checked_add(length).and_then(|end| u32::try_from(end).ok()).ok_or("GLB 逆绑定缓冲超过 4 GiB")?;
+    output.bytes.try_reserve(length).map_err(|_| "无法为逆绑定缓冲分配空间")?;
+    for (slot, matrix) in matrices.enumerate() {
+        if slot % 4096 == 0 { active(cancel)?; }
+        if !matrix.is_finite() { return Err("蒙皮逆绑定包含无效矩阵".into()); }
+        for value in matrix.to_cols_array() { output.bytes.extend(value.to_le_bytes()); }
+    }
+    let view = list(json, "bufferViews")?.len();
+    push(json, "bufferViews", json!({"buffer": 0, "byteOffset": offset, "byteLength": length}));
+    let replacement = list(json, "accessors")?.len();
+    let mut entry = json!({"bufferView": view, "componentType": 5126, "count": count, "type": "MAT4"});
+    for key in ["name", "extras"] {
+        if let Some(value) = accessor.and_then(|accessor| accessor.get(key)) { entry[key] = value.clone(); }
+    }
+    push(json, "accessors", entry);
+    Ok(json!(replacement))
+}
+
 impl GlbStructure {
     /// 保留原缓冲、外链 URI 和旧访问器，按节点复用建模器的网格写时复制。
     pub fn replace_skin_weights(&mut self, updates: &[GlbWeightUpdate<'_>], remaps: &[GlbSkinRemap<'_>], cancel: &AtomicBool) -> Result<(), String> {
@@ -142,25 +168,8 @@ impl GlbStructure {
                 if accessor.get("extensions").and_then(Value::as_object).is_some_and(|extensions| !extensions.is_empty()) {
                     return Err("逆绑定访问器含未知扩展，无法安全重排".into());
                 }
-                let length = remap.order.len().checked_mul(64).ok_or("逆绑定缓冲长度溢出")?;
-                let offset = output.bytes.len();
-                offset.checked_add(length).and_then(|end| u32::try_from(end).ok()).ok_or("GLB 逆绑定缓冲超过 4 GiB")?;
-                output.bytes.try_reserve(length).map_err(|_| "无法为逆绑定缓冲分配空间")?;
-                for (slot, &source) in remap.order.iter().enumerate() {
-                    if slot % 4096 == 0 { active(cancel)?; }
-                    let matrix = remap.inverse_bindposes[source];
-                    if !matrix.is_finite() { return Err("蒙皮逆绑定包含无效矩阵".into()); }
-                    for value in matrix.to_cols_array() { output.bytes.extend(value.to_le_bytes()); }
-                }
-                let view = list(&json, "bufferViews")?.len();
-                push(&mut json, "bufferViews", json!({"buffer": 0, "byteOffset": offset, "byteLength": length}));
-                let replacement = list(&json, "accessors")?.len();
-                let mut entry = json!({"bufferView": view, "componentType": 5126, "count": remap.order.len(), "type": "MAT4"});
-                for key in ["name", "extras"] {
-                    if let Some(value) = accessor.get(key) { entry[key] = value.clone(); }
-                }
-                push(&mut json, "accessors", entry);
-                skin["inverseBindMatrices"] = json!(replacement);
+                skin["inverseBindMatrices"] = append_inverses(&mut json, &mut output, Some(accessor),
+                    remap.order.iter().map(|&index| remap.inverse_bindposes[index]), cancel)?;
             } else {
                 for (index, &matrix) in remap.inverse_bindposes.iter().enumerate() {
                     if index % 4096 == 0 { active(cancel)?; }

@@ -245,7 +245,7 @@ fn button(world: &mut World, run: &mut SharedRun, window: Entity, action: Action
     click(world, run, window, |value: &Action| *value == action)
 }
 
-fn settled(world: &World) -> bool {
+pub(super) fn settled(world: &World) -> bool {
     use crate::ui::asset_preview::animation::{AnimationPreviewRuntime, WeightBinding};
     let Some(session) = world.resource::<WeightEditor>().session.as_ref() else { return false };
     // 动作开启时原模型根被隐藏，只能核对当前已发布的动作容器。

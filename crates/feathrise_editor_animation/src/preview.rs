@@ -110,25 +110,11 @@ pub fn rig_animation_diagnostic(world: &World) -> Option<&str> {
     Some(if editor.model_status.is_empty() { &editor.status } else { &editor.model_status })
 }
 
-fn rotation(value: [f32; 4]) -> Quat {
-    let quaternion = Quat::from_array(value);
-    if quaternion.is_finite() && quaternion.length_squared() > 1e-12 {
-        quaternion.normalize()
-    } else {
-        Quat::IDENTITY
-    }
-}
+use super::data::{normalized_rotation as rotation, world_matrices_under};
 
 /// 通道插值与 glTF 作者面板共用同一实现，防止保存值和预览值使用不同曲线规则。
-fn sampled_local(nodes: &[Node], channels: &[Channel], time: f32) -> Vec<Transform> {
-    let mut local: Vec<_> = nodes
-        .iter()
-        .map(|node| Transform {
-            translation: Vec3::from_array(node.translation),
-            rotation: rotation(node.rotation),
-            scale: Vec3::from_array(node.scale),
-        })
-        .collect();
+pub(super) fn sampled_local(nodes: &[Node], channels: &[Channel], time: f32) -> Vec<Transform> {
+    let mut local: Vec<_> = nodes.iter().map(Node::rest_transform).collect();
     for channel in channels {
         if !matches!(channel.path.as_str(), "translation" | "scale" | "rotation") { continue; }
         let Some(transform) = local.get_mut(channel.node) else {
@@ -153,37 +139,6 @@ pub(super) fn world_matrices(nodes: &[Node], local: &[Transform]) -> Vec<Mat4> {
     world_matrices_under(nodes, local, Mat4::IDENTITY)
 }
 
-fn world_matrices_under(nodes: &[Node], local: &[Transform], root: Mat4) -> Vec<Mat4> {
-    let mut world = vec![Mat4::IDENTITY; nodes.len()];
-    let mut state = vec![0u8; nodes.len()];
-    let mut chain = Vec::new();
-    for start in 0..nodes.len() {
-        if state[start] == 2 {
-            continue;
-        }
-        let mut cursor = start;
-        loop {
-            if state[cursor] != 0 {
-                break;
-            }
-            state[cursor] = 1;
-            chain.push(cursor);
-            match nodes[cursor].parent.filter(|parent| *parent < nodes.len()) {
-                Some(parent) if state[parent] == 0 => cursor = parent,
-                _ => break,
-            }
-        }
-        while let Some(index) = chain.pop() {
-            let parent = nodes[index]
-                .parent
-                .filter(|parent| *parent < nodes.len() && state[*parent] == 2);
-            world[index] =
-                parent.map_or(root, |parent| world[parent]) * local[index].to_matrix();
-            state[index] = 2; // 非法环的首个节点安全当作根，读入器仍负责向作者报告源问题。
-        }
-    }
-    world
-}
 
 #[cfg(test)]
 fn prepare_pose(document: Arc<AnimationDocument>, clip: usize, time: f32) -> Pose {

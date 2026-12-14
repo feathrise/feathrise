@@ -155,6 +155,15 @@ impl Context<'_, '_> {
         self.media.model_tool_target(self.workspace.active_tab).map(|(id, _)| id)
     }
 
+    /// 空 GLB 也可以先创建骨架，手动编辑不依赖人形检测和已有网格。
+    pub(super) fn manual_path(&self) -> Option<&str> {
+        let (tab, path) = self.media.model_tool_target(self.workspace.active_tab)?;
+        (self.editor.open && !self.editor.close_requested && self.editor.pending_scene_transition.is_none()
+            && self.preview.selected_tab == Some(tab) && self.preview.selected_path.as_deref() == Some(path)
+            && self.preview.external_preview.is_none()
+            && Path::new(path).extension()?.eq_ignore_ascii_case("glb")).then_some(path)
+    }
+
     pub(super) fn world_from_model(&self) -> Mat4 {
         self.media.scene_animation.as_ref().filter(|_| self.preview.scene_tool_active())
             .map_or(Mat4::IDENTITY, |target| target.world)

@@ -36,6 +36,7 @@ pub(super) const LANDMARKS: [(&str, &str); 17] = [
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RigAction {
+    Manual(ManualAction),
     Launch,
     ChooseProjectMotion,
     Close,
@@ -47,6 +48,20 @@ pub(crate) enum RigAction {
     Bind,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ManualAction {
+    Open, FromMarkers, Close, Root, Extrude, Previous, Next, Parent, Apply, Mirror, Delete, Bind,
+}
+
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct ManualPanel;
+
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct ManualFields;
+
+#[derive(Component, Clone, Copy)]
+pub(super) struct ManualField(pub usize);
+
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct RigPanel;
 
@@ -55,6 +70,7 @@ pub(super) struct RigMarkerTools;
 
 #[derive(Component, Clone, Copy)]
 pub(super) enum RigText {
+    Manual,
     Launch,
     Close,
     Backend,

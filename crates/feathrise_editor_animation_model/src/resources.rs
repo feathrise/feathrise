@@ -371,6 +371,9 @@ pub struct Session {
     tree: TreeState,
     pub selected: KeySelection,
     pub pose: Option<PoseDraft>,
+    /// 仅属于当前文件和动作，锁脚起点先标记，确认结束帧后才生成一条通道历史。
+    pub ik_enabled: bool,
+    pub foot_start: Option<FootAnchor>,
     pub model_path: Option<String>,
     pub retarget_model: bool,
 }
@@ -494,6 +497,8 @@ impl Session {
         self.pose.get_or_insert_default().set(node, transform, property)
     }
     pub fn select_clip(&mut self, clip: usize) {
+        self.foot_start = None;
+        self.ik_enabled = false;
         // 撤销唯一新片段后仍可保留文件会话和重做历史。
         let clip = clip.min(self.document.clips.len().saturating_sub(1));
         self.clip = clip;
@@ -558,6 +563,8 @@ impl Session {
             tree: TreeState::default(),
             selected: KeySelection::default(),
             pose: None,
+            ik_enabled: false,
+            foot_start: None,
             model_path: None,
             retarget_model: false,
         }

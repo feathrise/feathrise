@@ -25,6 +25,8 @@ pub enum Action {
     Clear,
     Apply,
     Assign,
+    TransferSource,
+    Transfer,
     Remove,
 }
 
@@ -43,6 +45,7 @@ pub enum Label {
     Mode,
     Geometry,
     Surface,
+    TransferSource,
     Joint,
     JointIndex,
     Selection,

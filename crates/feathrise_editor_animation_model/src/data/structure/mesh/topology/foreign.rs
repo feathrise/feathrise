@@ -24,6 +24,13 @@ impl Foreign {
                     let values = VertexSource::Interpolated(source.weights.clone()).weights(input.expected_positions.len())?;
                     values.into_iter().map(|(i, weight)| (source.primitive, i, weight)).collect::<Vec<_>>()
                 }
+                VertexSource::Refined { weights, .. } => {
+                    if weights.iter().any(|&(_,_,w)| !w.is_finite() || w < 0.0)
+                        || (weights.iter().map(|&(_,_,w)| w).sum::<f64>() - 1.0).abs() > 1e-9 {
+                        return Err("细分曲面顶点来源无效".into());
+                    }
+                    weights.to_vec()
+                }
                 VertexSource::Welded(sources) => {
                     if sources.len() < 2 { return Err("合并至少需要两个顶点".into()); }
                     let weight = 1.0 / sources.len() as f64;

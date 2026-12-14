@@ -18,6 +18,10 @@ impl AnimationDocument {
         self.source.preview_joints.clone()
     }
 
+    pub fn joint_parent_world(&self, slot: usize) -> Option<Mat4> {
+        self.source.rest_parents.get(slot).copied()
+    }
+
     /// 原生预览按 Scene0 节点索引匹配世界实例，其他场景的节点不参与模型发布条件。
     pub fn scene_node_indices(&self) -> Vec<usize> {
         scene0_node_indices(&self.source.json)
@@ -173,6 +177,7 @@ impl AnimationDocument {
             );
         }
         let preview_joints = read_preview_joints(&json, &nodes);
+        let rest_parents = super::joint_pose::rest_parents(&nodes, &preview_joints);
         let mut animation_nodes = if read_only {
             Vec::new()
         } else if !preview_joints.is_empty() {
@@ -208,6 +213,7 @@ impl AnimationDocument {
                 original_clips: clips.clone(),
                 morph_nodes,
                 preview_joints: preview_joints.into(),
+                rest_parents,
                 animation_nodes,
             }),
             clips,
@@ -240,12 +246,10 @@ fn scene0_node_indices(json: &Value) -> Vec<usize> {
 
 fn read_preview_joints(json: &Value, nodes: &[Node]) -> Vec<PreviewJoint> {
     let skins = array(json, "skins");
-    if skins.is_empty() {
-        return Vec::new();
-    }
     let index = |value: &Value| usize::try_from(value.as_u64()?).ok();
     let source_nodes = array(json, "nodes");
-    let mut mesh_nodes = scene0_node_indices(json).into_iter()
+    let scene = scene0_node_indices(json);
+    let mut mesh_nodes = scene.iter().copied()
         .map(|node| &source_nodes[node])
         .filter(|node| index(&node["mesh"]).is_some())
         .peekable();
@@ -255,8 +259,11 @@ fn read_preview_joints(json: &Value, nodes: &[Node]) -> Vec<PreviewJoint> {
         // 纯动作可能保留未被网格引用的 skin。此时直接读取其中记录的关节。
         skins.iter().collect()
     };
-    preview_joint_topology(nodes, used_skins.into_iter().flat_map(|skin|
-        array(skin, "joints").iter().filter_map(index)))
+    // 未蒙皮的作者骨骼仍是实际节点，重开时可继续挤出和制作动作。已绑定的节点沿用原有槽序。
+    let bound = used_skins.into_iter().flat_map(|skin| array(skin, "joints").iter().filter_map(index));
+    let mut manual: Vec<_> = scene.into_iter().filter(|&i| super::is_manual_joint(&source_nodes[i])).collect();
+    manual.sort_unstable();
+    preview_joint_topology(nodes, bound.chain(manual))
 }
 
 pub fn preview_joint_topology(nodes: &[Node], indices: impl IntoIterator<Item = usize>) -> Vec<PreviewJoint> {
@@ -575,6 +582,7 @@ pub(super) fn read_accessor(
         1 => "SCALAR",
         3 => "VEC3",
         4 => "VEC4",
+        16 => "MAT4",
         _ => unreachable!(),
     };
     if accessor.get("type").and_then(Value::as_str) != Some(expected_type) {

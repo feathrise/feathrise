@@ -87,6 +87,8 @@ pub(super) fn input(
     let host = pointer.document_host();
     let canvas = host.and_then(|host| pointer.frame(host));
     let world_from_model = context.world_from_model();
+    let manual = state.manual_active(&context.preview)
+        && context.rigging_sidebar_shown() && context.can_input();
 
     if state.drag.is_some() {
         let drag = state.drag.take().expect("已核对关节点拖动存在");
@@ -97,6 +99,19 @@ pub(super) fn input(
             .is_some_and(|keys| keys.just_pressed(KeyCode::Escape));
         if escape && let Some(keys) = &mut keys {
             keys.clear_just_pressed(KeyCode::Escape);
+        }
+        if let Some(tool) = state.manual.as_mut() {
+            if escape || !manual || drag.world_from_model != world_from_model
+                || canvas.is_none_or(|frame| frame.camera.size != drag.camera.size) {
+                tool.move_to(drag.before);
+            } else {
+                if let Some(position) = canvas.and_then(|frame| frame.cursor).and_then(|cursor| drag.local_position(cursor)) {
+                    tool.move_to(position);
+                }
+                if mouse.pressed(MouseButton::Left) { state.drag = Some(drag); }
+                else { tool.dragged = tool.point(drag.index).is_some_and(|p| !p.abs_diff_eq(drag.before, 1e-6)); }
+            }
+            return;
         }
         let Some(draft) = state
             .session
@@ -130,7 +145,7 @@ pub(super) fn input(
         return;
     }
 
-    if !enabled
+    if !(enabled || manual)
         || host.is_none_or(|host| !pointer.accepts(host))
         || context
             .mouse_guard
@@ -151,18 +166,16 @@ pub(super) fn input(
     }
     let Some(cursor) = frame.cursor else { return };
     let camera = frame.camera;
-    let Some(draft) = state
+    let draft = state
         .session
         .as_ref()
-        .and_then(|session| session.draft.as_ref())
-    else {
-        return;
-    };
+        .and_then(|session| session.draft.as_ref());
     let nearest = LANDMARKS
         .iter()
         .enumerate()
         .filter_map(|(index, (key, _))| {
-            let local = Vec3::from_array(*draft.points.get(*key)?);
+            let local = if manual { state.manual.as_ref()?.point(index)? }
+                else { Vec3::from_array(*draft?.points.get(*key)?) };
             let point = camera.project(world_from_model.transform_point3(local))?;
             let pixels = (point - cursor) * camera.size * camera.inverse_scale;
             (pixels.length_squared() <= 100.0).then_some((index, local, pixels.length_squared()))
@@ -176,13 +189,13 @@ pub(super) fn input(
     let Some(start) = plane_point(camera, cursor, anchor, center.direction) else {
         return;
     };
-    let mirror = if state.independent_markers {
+    let mirror = if state.independent_markers || manual {
         None
     } else {
-        opposite(index).zip(draft.frame).and_then(|(index, frame)| {
+        opposite(index).zip(draft.and_then(|draft| draft.frame)).and_then(|(index, frame)| {
             Some(MirrorDrag {
                 index,
-                before: Vec3::from_array(*draft.points.get(LANDMARKS[index].0)?),
+                before: Vec3::from_array(*draft?.points.get(LANDMARKS[index].0)?),
                 frame,
             })
         })
@@ -195,6 +208,7 @@ pub(super) fn input(
         draft.selected = Some(index);
     }
     state.mouse_owned = true;
+    if let Some(tool) = state.manual.as_mut() { tool.pick(index); }
     if mouse.pressed(MouseButton::Left) {
         // 中央和侧栏是同一模型画布，拖动都读取当前画布工具栏的吸附设置。
         let (_, rotation, _) = frame.transform.to_scale_rotation_translation();
@@ -251,13 +265,12 @@ pub(super) fn present(
         Some((draft, camera?))
     })();
     let mut selected_position = None;
+    let manual = state.manual.as_ref().filter(|tool| context.rigging_sidebar_shown() && tool.matches(&context.preview));
     for (dot, mut node, mut color) in &mut views.p1() {
         // 关节点始终按原件存储，世界摆放只影响投影。
-        let position = view
-            .and_then(|(draft, camera)| {
-                let local = Vec3::from_array(*draft.points.get(LANDMARKS[dot.0].0)?);
-                camera.project(world_from_model.transform_point3(local))
-            })
+        let position = manual.and_then(|tool| tool.point(dot.0))
+            .or_else(|| Some(Vec3::from_array(*view?.0.points.get(LANDMARKS[dot.0].0)?)))
+            .and_then(|local| camera?.project(world_from_model.transform_point3(local)))
             .filter(|position| position.abs().max_element() <= 0.5);
         let display = if position.is_some() {
             Display::Flex
@@ -276,11 +289,12 @@ pub(super) fn present(
             node.left = left;
             node.top = top;
         }
-        let selected = view.is_some_and(|(draft, _)| draft.selected == Some(dot.0));
+        let selected = manual.is_some_and(|tool| tool.selected() == dot.0)
+            || view.is_some_and(|(draft, _)| draft.selected == Some(dot.0));
         let shade = if selected {
             selected_position = Some((dot.0, position));
             Color::WHITE
-        } else if (3..10).contains(&dot.0) {
+        } else if manual.is_some() || (3..10).contains(&dot.0) {
             Color::srgb(0.25, 0.82, 0.92)
         } else if dot.0 >= 10 {
             Color::srgb(0.99, 0.53, 0.24)
@@ -297,7 +311,8 @@ pub(super) fn present(
             if node.display != Display::None { node.display = Display::None; }
             continue;
         };
-        let name = locale.as_deref().copied().unwrap_or_default().text(LANDMARKS[index].1);
+        let joint = manual.and_then(|tool| tool.name());
+        let name = joint.as_deref().unwrap_or_else(|| locale.as_deref().copied().unwrap_or_default().text(LANDMARKS[index].1));
         if text.as_str() != name { **text = name.to_owned(); }
         let (left, right, margin) = if position.x > 64.0 {
             (Val::Auto, percent(100.0 - position.x), UiRect::right(px(13)))

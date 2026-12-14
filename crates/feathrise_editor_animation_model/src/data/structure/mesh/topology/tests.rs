@@ -71,6 +71,58 @@ fn components(
 }
 
 #[test]
+fn smooth_normals_across_materials_preserve_uv_skin_and_rebase_morph_targets() {
+    let mut glb = fixture();
+    let (left, a) = glb.primitive_geometry(0, 0).unwrap();
+    let (right, b) = glb.primitive_geometry(0, 1).unwrap();
+    let vertices = (0..left.len()).map(|i| VertexSource::Smooth { source: i, point: i }).collect::<Vec<_>>();
+    let edits = [
+        PrimitiveTopologyEdit { primitive: 0, expected_positions: &left, expected_indices: &a,
+            vertices: &vertices, positions: &left, indices: &a },
+        PrimitiveTopologyEdit { primitive: 1, expected_positions: &right, expected_indices: &b,
+            vertices: &vertices, positions: &right, indices: &b },
+    ];
+    assert!(glb.replace_mesh_topology(0, 0, &edits).unwrap());
+    let glb = GlbStructure::from_bytes(&glb.encode().unwrap()).unwrap();
+    let normal = components(&glb, 1, 0, "NORMAL", 0);
+    assert!(normal[0] > 0.6 && normal[2] > 0.6);
+    assert_eq!(normal, components(&glb, 1, 1, "NORMAL", 0));
+    let tangent = components(&glb, 1, 0, "TANGENT", 0);
+    assert!((normal[0] * tangent[0] + normal[2] * tangent[2]).abs() < 1e-6);
+    assert_eq!(tangent[3], 1.0);
+    for attr in ["POSITION", "TEXCOORD_0", "JOINTS_0", "WEIGHTS_0", "COLOR_0"] {
+        assert_eq!(components(&glb, 0, 0, attr, 0), components(&glb, 1, 0, attr, 0));
+    }
+    assert!(glb.json["meshes"][1]["primitives"][0]["targets"][0]["NORMAL"].is_number());
+    assert_eq!(glb.node(1).unwrap().mesh, Some(0));
+    bevy::gltf::gltf::Gltf::from_slice(&glb.encode().unwrap()).unwrap();
+}
+
+#[test]
+fn refined_geometry_blends_neighbor_skin_but_preserves_the_source_uv_corner() {
+    let mut glb = fixture();
+    let (left, a) = glb.primitive_geometry(0, 0).unwrap();
+    let (right, b) = glb.primitive_geometry(0, 1).unwrap();
+    let mut vertices = (0..left.len()).map(VertexSource::Original).collect::<Vec<_>>();
+    let other = vertices.clone();
+    vertices[1] = VertexSource::Refined { weights: Arc::from([(0,1,0.5), (1,0,0.5)]),
+        corner: Box::new(VertexSource::Original(1)) };
+    let mut points = left.clone();
+    points[1] = (left[1] + right[0]) * 0.5;
+    let edits = [
+        PrimitiveTopologyEdit { primitive: 0, expected_positions: &left, expected_indices: &a,
+            vertices: &vertices, positions: &points, indices: &a },
+        PrimitiveTopologyEdit { primitive: 1, expected_positions: &right, expected_indices: &b,
+            vertices: &other, positions: &right, indices: &b },
+    ];
+    assert!(glb.replace_mesh_topology(0, 0, &edits).unwrap());
+    let glb = GlbStructure::from_bytes(&glb.encode().unwrap()).unwrap();
+    assert_eq!(glb.primitive_geometry(0, 0).unwrap().0, points);
+    assert_eq!(components(&glb, 1, 0, "TEXCOORD_0", 1), components(&glb, 0, 0, "TEXCOORD_0", 1));
+    assert_eq!(components(&glb, 1, 0, "WEIGHTS_0", 1)[..2], [0.625, 0.375]);
+}
+
+#[test]
 fn welding_across_materials_reuses_corner_weights_for_skin_and_morph_directions() {
     let mut glb = fixture();
     let (left, a) = glb.primitive_geometry(0, 0).unwrap();

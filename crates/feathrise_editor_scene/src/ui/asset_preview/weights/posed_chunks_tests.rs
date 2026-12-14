@@ -142,7 +142,7 @@ fn failed_or_rejected_pose_capture_retires_the_last_weights_in_background() {
     world.insert_resource(VegetationPresetEditorState::default());
     world.insert_resource(SceneEditorSidebarState::default());
     world.insert_resource(WeightPreview::default());
-    world.insert_resource(WeightEditor { capture: Some(capture), ..default() });
+    world.insert_resource(WeightEditor { capture: Some(super::Sampling::Motion(capture)), ..default() });
     world.init_resource::<crate::authoring::AuthoringRetirement>();
     world.run_system_once(super::capture).unwrap(); // 实际来源关闭，采样被拒绝。
     assert!(world.resource::<WeightEditor>().capture.is_none());

@@ -9,6 +9,7 @@ mod native;
 mod shape;
 mod extrusion;
 mod subdivide;
+mod subdivision_surface;
 
 pub(super) use bevel::bevel_record_in;
 pub(super) use cuts::{knife_record_in, loop_cut_record_in};

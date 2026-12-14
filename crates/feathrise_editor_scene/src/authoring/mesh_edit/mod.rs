@@ -19,6 +19,7 @@ mod render;
 mod resources;
 mod selection;
 mod symmetry;
+mod proportional; // 沿模型相连边传播，场景与 GLB 的点、边、面共用世界米制衰减。
 mod jobs;
 mod types;
 mod topology_ops; // 受检局部拓扑操作，不改变完整实例姿态或原有历史合同。
