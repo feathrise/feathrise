@@ -154,6 +154,8 @@ fn clip_tools() -> impl Scene {
                 ~{AnimationWriteControls::Skeleton} @button("末端 IK", AnimationAction::ToggleIk)--
                 ~{AnimationWriteControls::Skeleton} @button("锁脚起点", AnimationAction::LockFoot)--
                 ~{AnimationWriteControls::Skeleton} @button("镜像插帧", AnimationAction::MirrorPose)--
+                ~{AnimationWriteControls::Skeleton} @button("姿势库", AnimationAction::TogglePoseLibrary)--
+                ~{AnimationWriteControls::Skeleton} @button("运动轨迹", AnimationAction::ToggleMotionPath)--
                 @numeric_slot(AnimationNumericField::Range(ClipFrameField::Frame))--
                 @numeric_slot(AnimationNumericField::Range(ClipFrameField::EndFrame))--
                 ClipNavigation @wrap_row() Node { flex_shrink: 0.0 }
@@ -161,6 +163,18 @@ fn clip_tools() -> impl Scene {
                     @step_button(AnimationAction::PreviousClip, Icon::PreviousFrame, "前动作")--
                     @step_button(AnimationAction::NextClip, Icon::NextFrame, "后动作")]--
                 ~{AnimationWriteControls::History} @button("还原姿势", AnimationAction::ResetPose)
+            ]--
+            ~{AnimationWriteControls::PoseLibrary} @wrap_row() Node { display: Display::None, width: percent(100) }
+            Children [
+                @step_button(AnimationAction::Library(LibraryAction::Previous), Icon::Up, "上个姿势")--
+                @label("", AnimationLabel::PoseSummary) Node { flex_grow: 1.0, flex_basis: px(126), overflow: Overflow::clip() }--
+                @step_button(AnimationAction::Library(LibraryAction::Next), Icon::Down, "下个姿势")--
+                @button("应用插帧", AnimationAction::Library(LibraryAction::Apply))--
+                @super::clip_management::field(super::clip_management::Field::PoseName)--
+                @button("另存姿势", AnimationAction::Library(LibraryAction::Save))--
+                @button("改名", AnimationAction::Library(LibraryAction::Rename))--
+                @button("删除姿势", AnimationAction::Library(LibraryAction::Delete))--
+                @button("刷新", AnimationAction::Library(LibraryAction::Refresh))
             ]--
             @property_home(PropertySection::Binding)
             Children [

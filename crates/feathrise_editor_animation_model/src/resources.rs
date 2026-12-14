@@ -373,6 +373,8 @@ pub struct Session {
     pub pose: Option<PoseDraft>,
     /// 仅属于当前文件和动作，锁脚起点先标记，确认结束帧后才生成一条通道历史。
     pub ik_enabled: bool,
+    pub show_pose_library: bool,
+    pub show_motion_path: bool,
     pub foot_start: Option<FootAnchor>,
     pub model_path: Option<String>,
     pub retarget_model: bool,
@@ -564,6 +566,8 @@ impl Session {
             selected: KeySelection::default(),
             pose: None,
             ik_enabled: false,
+            show_pose_library: false,
+            show_motion_path: false,
             foot_start: None,
             model_path: None,
             retarget_model: false,

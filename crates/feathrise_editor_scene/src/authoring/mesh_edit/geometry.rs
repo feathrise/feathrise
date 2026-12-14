@@ -219,17 +219,27 @@ pub(super) fn translated_record_in(
     if !world_delta.is_finite() {
         return Err("移动结果不是有限坐标".into());
     }
+    displaced_record_in(before, selected, world,
+        |index| world_delta.as_dvec3() * f64::from(super::proportional::factor(weights, index)))
+}
+
+/// 位移和笔刷共用半毫米量化、坐标检查和格式校验，局部坐标只在最后舍入一次。
+pub(super) fn displaced_record_in(
+    before: &ScenePlacementRecord, selected: &MeshSelection, world: Option<Mat4>,
+    displacement: impl Fn(usize) -> bevy::math::DVec3,
+) -> Result<ScenePlacementRecord, String> {
     let mut after = before.clone();
     let geometry = before
         .asset_target
         .editable_geometry()
         .ok_or("当前对象不支持点边面编辑")?;
-    let local = super::author_affine::AuthorAffine::new(before, world)?.local_vector(world_delta.as_dvec3());
+    let space = super::author_affine::AuthorAffine::new(before, world)?;
     let mut vertices = geometry.vertices().to_vec();
     for index in selected.iter() {
+        let local = space.local_vector(displacement(index));
         let vertex = vertices.get_mut(index).ok_or("顶点选择已经超出当前拓扑")?;
         for axis in 0..3 {
-            let value = vertex[axis] as f64 + local[axis] * f64::from(super::proportional::factor(weights, index));
+            let value = vertex[axis] as f64 + local[axis];
             if !value.is_finite() || value < i32::MIN as f64 || value > i32::MAX as f64 {
                 return Err("顶点坐标超过可保存范围".into());
             }

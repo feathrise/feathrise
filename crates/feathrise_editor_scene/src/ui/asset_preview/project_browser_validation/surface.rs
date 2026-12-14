@@ -2,11 +2,15 @@
 
 use super::{*, super::{AnimationEditorState, AssetPreviewState, FileAction, FileManagerButton,
     FileManagerState, picker_row}};
-use crate::authoring::mesh_edit::{MeshSurfaceAction, MeshUvPreview};
+use crate::authoring::mesh_edit::{MeshSurfaceAction, MeshUvPreview, NodeAction, NodeKind};
+use crate::authoring::mesh_edit::{PaintAction, SWATCHES};
+use feathrise_editor_animation_model::data::MaterialSlot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Step {
     Open, Select, Unwrap, Image, Pick, Confirm, History(usize), Release(usize), Close,
+    Nodes(usize), NodePublished, NodeChange, NodeLoad, NodeUndo, NodeRelease, NodeClose, Reselect, Import,
+    NodeLoaded, PaintColor, PaintPoint, PaintCheck, PaintVisible, PaintRelease, PaintClose,
 }
 
 const HISTORY: [usize; 5] = [2, 1, 2, 1, 0];
@@ -35,16 +39,19 @@ pub(super) fn ready(world: &World, run: &Run, offset: usize) -> bool {
 }
 
 /// 文档换代早于工具栏重挂，须等真实 UV 图像、按钮与 GPU 绘制证据全部到齐。
-fn capture_surface(world: &mut World, run: &mut Run) -> Result<bool, String> {
+fn capture_surface(world: &mut World, run: &mut Run, nodes: bool) -> Result<bool, String> {
+    let action = if nodes { MeshSurfaceAction::Nodes(NodeAction::Apply) } else { MeshSurfaceAction::Unwrap };
     if !world.resource::<MeshEditState>().surface_open()
-        || validation_mesh_button(world, Some(MeshEditAction::Surface(MeshSurfaceAction::Unwrap))).is_none()
+        || validation_mesh_button(world, Some(MeshEditAction::Surface(action))).is_none()
     { return Ok(false); }
     let Some(panel) = visible(world, |_: &MeshUvPreview| true) else { return Ok(false); };
     if world.get::<ImageNode>(panel).is_none_or(|image| image.image == Handle::default()) { return Ok(false); }
     let Some([min, max]) = panel_pixels(world, panel) else { return Ok(false); };
     let region = URect::from_corners(Vec2::from(min).as_uvec2(), Vec2::from(max).as_uvec2());
-    super::super::capture_region(world, run, "standalone-glb-surface.png",
-        Some(super::super::evidence::Region::Uv(region)))
+    use super::super::evidence::Region;
+    let (name, area) = if nodes { ("standalone-glb-material-nodes.png", Region::NodePreview(region)) }
+        else { ("standalone-glb-surface.png", Region::Uv(region)) };
+    super::super::capture_region(world, run, name, Some(area))
 }
 
 fn button(world: &mut World, run: &mut Run, window: Entity, action: MeshSurfaceAction) -> bool {
@@ -80,6 +87,139 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 return Err("展开 UV 后可见坐标未改变或选面丢失".into());
             }
             run.author.uv_after = uv.to_vec();
+            Step::Nodes(0)
+        }
+        Step::Nodes(i) => {
+            use NodeAction::*;
+            // 新增渐变，A 保留棋格，B 从金色切到棋格再到深色，接粗糙度，验证实际烘焙。
+            let actions = [Toggle, Add(NodeKind::Gradient), Link(1), Link(1), Adjust(1), Output(1), Apply];
+            if !button(world, run, window, MeshSurfaceAction::Nodes(actions[i])) { return Ok(None); }
+            if i + 1 == actions.len() { Step::NodePublished } else { Step::Nodes(i+1) }
+        }
+        Step::NodePublished => {
+            if !ready(world, run, 2) { return Ok(None); }
+            let Some(entity) = visible_mesh(world) else { return Ok(None); };
+            let handle = world.get::<MeshMaterial3d<StandardMaterial>>(entity).ok_or("模型缺少可见材质")?;
+            let Some(material) = world.resource::<Assets<StandardMaterial>>().get(&handle.0) else { return Ok(None); };
+            for map in [&material.base_color_texture, &material.metallic_roughness_texture] {
+                let Some(map) = map.as_ref().and_then(|h| world.resource::<Assets<Image>>().get(h)) else { return Ok(None); };
+                if map.size() != UVec2::splat(512) { return Err("节点贴图尺寸与烘焙不符".into()); }
+            }
+            let session = &world.resource::<AnimationEditorState>().sessions[&run.assets.join(PATH)];
+            let recipe = session.document.material_nodes(session.document.material_count()-1).ok_or("材质没有节点配方")?;
+            if recipe["nodes"][3]["inputs"] != json!([2,0]) || recipe["nodes"][3]["amount"] != 2
+                || recipe["base"] != 3 || recipe["maps"][0] != 3 || recipe != &world.resource::<MeshEditState>().node_snapshot() {
+                return Err(format!("节点连接和实际输出不一致，{recipe}"));
+            }
+            if !capture_surface(world, run, true)? { return Ok(None); }
+            Step::NodeChange
+        }
+        Step::NodeChange => {
+            if !button(world, run, window, MeshSurfaceAction::Nodes(NodeAction::Add(NodeKind::Noise))) {
+                return Ok(None);
+            }
+            Step::NodeLoad
+        }
+        Step::NodeLoad => {
+            if world.resource::<MeshEditState>().node_snapshot()["base"] != 4
+                || !button(world, run, window, MeshSurfaceAction::Nodes(NodeAction::Load)) { return Ok(None); }
+            Step::NodeLoaded
+        }
+        Step::NodeLoaded => {
+            if !ready(world, run, 2) { return Ok(None); }
+            let recipe = world.resource::<MeshEditState>().node_snapshot();
+            if recipe["base"] != 3 || recipe["maps"][0] != 3 { return Ok(None); }
+            if !button(world, run, window, MeshSurfaceAction::Paint(PaintAction::Toggle)) { return Ok(None); }
+            run.steps.insert("standalone_glb_material_nodes".into(), json!({
+                "reloaded_recipe":recipe, "visible_base_and_metallic_roughness":true, "edge":512,
+            }));
+            Step::PaintColor
+        }
+        Step::PaintColor => {
+            if !world.resource::<MeshEditState>().paint_open()
+                || !button(world, run, window, MeshSurfaceAction::Color(2)) { return Ok(None); }
+            Step::PaintPoint
+        }
+        Step::PaintPoint => {
+            let state = world.resource::<MeshEditState>();
+            // 只在按下前等释放门。画笔按下后会主动捕获，仍须送达对应的松开事件。
+            if run.author.pointer.is_none() && (!state.paint_open() || state.releasing_mouse()
+                || !state.surface_selected(MeshSurfaceAction::Color(2))) {
+                return Ok(None);
+            }
+            let Some((_, node)) = fixture_model(world, Fixture::Static) else { return Ok(None); };
+            let [a,b,c] = &run.author.mesh_topology[..3] else { return Err("缺少绘制目标面".into()); };
+            let center = (Vec3::from(*a) + Vec3::from(*b) + Vec3::from(*c)) / 3.0;
+            let point = world.get::<GlobalTransform>(node).ok_or("目标变换缺失")?.transform_point(center);
+            let Some(cursor) = project_point(world, point) else { return Ok(None); };
+            if !pointer_click(world, &mut run.author.pointer, window, cursor, MouseButton::Left) { return Ok(None); }
+            Step::PaintCheck
+        }
+        Step::PaintCheck => {
+            if !ready(world, run, 3) || !matches!(displayed(world), Some((_, true))) { return Ok(None); }
+            let doc = &world.resource::<AnimationEditorState>().sessions[&run.assets.join(PATH)].document;
+            let slot = doc.slot_material(MaterialSlot { node:0, primitive:0 }).flatten().ok_or("绘制后材质缺失")?;
+            if doc.material_nodes(slot).is_some() { return Err("画笔结果保留了失效的节点配方".into()); }
+            let mesh = doc.disk_mesh_index(0).ok_or("缺少绘制结果网格")?;
+            let (source, ..) = doc.inspect_structure(|d| d.base_paint_source(0, mesh, 0))?;
+            let png = image::load_from_memory(source.as_deref().ok_or("缺少画笔贴图")?).map_err(|e| e.to_string())?.to_rgba8();
+            let red = png.pixels().filter(|p| p.0[..3] == SWATCHES[2]).count();
+            if red == 0 || red == png.pixels().len() { return Err("画笔未局部改变命中区域".into()); }
+            run.steps.insert("standalone_glb_texture_paint".into(), json!({"brush_pixels":red, "color":SWATCHES[2]}));
+            Step::PaintVisible
+        }
+        Step::PaintVisible => {
+            if validation_mesh_button(world, Some(MeshEditAction::Surface(MeshSurfaceAction::Paint(PaintAction::Brush)))).is_none() {
+                return Ok(None);
+            }
+            if !capture(world, run, "standalone-glb-texture-paint.png")? { return Ok(None); }
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
+            key_state(world, window, KeyCode::KeyZ, Key::Character("z".into()), ButtonState::Pressed);
+            Step::PaintRelease
+        }
+        Step::PaintRelease => {
+            key_state(world, window, KeyCode::KeyZ, Key::Character("z".into()), ButtonState::Released);
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Released);
+            Step::PaintClose
+        }
+        Step::PaintClose => {
+            if !ready(world, run, 2) { return Ok(None); }
+            let doc = &world.resource::<AnimationEditorState>().sessions[&run.assets.join(PATH)].document;
+            if doc.material_nodes(doc.material_count()-1) != Some(&run.steps["standalone_glb_material_nodes"]["reloaded_recipe"]) {
+                return Err("撤销画笔后没有恢复烘焙材质".into());
+            }
+            if !button(world, run, window, MeshSurfaceAction::Paint(PaintAction::Toggle)) { return Ok(None); }
+            run.steps["standalone_glb_texture_paint"]["undo_restored_nodes"] = json!(true);
+            Step::NodeUndo
+        }
+        Step::NodeUndo => {
+            if world.resource::<MeshEditState>().paint_open() || world.resource::<MeshEditState>().releasing_mouse() {
+                return Ok(None);
+            }
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
+            key_state(world, window, KeyCode::KeyZ, Key::Character("z".into()), ButtonState::Pressed);
+            Step::NodeRelease
+        }
+        Step::NodeRelease => {
+            key_state(world, window, KeyCode::KeyZ, Key::Character("z".into()), ButtonState::Released);
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Released);
+            Step::NodeClose
+        }
+        Step::NodeClose => {
+            if !ready(world, run, 1) || !matches!(displayed(world), Some((_, false))) { return Ok(None); }
+            run.steps["standalone_glb_material_nodes"]["undo_visible"] = json!(true);
+            Step::Reselect
+        }
+        Step::Reselect => {
+            if world.resource::<MeshEditState>().nodes_open() { return Ok(None); }
+            if world.resource::<MeshEditState>().selected_count() == 0 {
+                let entity = validation_mesh_button(world, Some(MeshEditAction::SelectAll));
+                if !click_entity(world, run, window, entity) { return Ok(None); }
+            }
+            Step::Import
+        }
+        Step::Import => {
+            if world.resource::<MeshEditState>().selected_count() == 0 { return Ok(None); }
             if !button(world, run, window, MeshSurfaceAction::Texture) { return Ok(None); }
             Step::Pick
         }
@@ -108,7 +248,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 let Some((uv, textured)) = displayed(world) else { return Ok(None); };
                 let expected = if offset == 0 { &run.author.uv_before } else { &run.author.uv_after };
                 if uv != expected || textured != (offset == 2) { return Ok(None); }
-                if index == 0 && !capture_surface(world, run)? { return Ok(None); }
+                if index == 0 && !capture_surface(world, run, false)? { return Ok(None); }
                 if index + 1 == HISTORY.len() {
                     if !button(world, run, window, MeshSurfaceAction::Toggle) { return Ok(None); }
                     return Ok(Some(Stage::Surface(Step::Close)));

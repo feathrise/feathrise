@@ -61,6 +61,29 @@ fn draw_elements(
     }
     let Some(host) = state.viewport_host() else { return; };
     if pointer.document_host() != Some(host) { return; }
+    if let Some(radius) = state.sculpt.active.map(|_| state.sculpt.radius).or_else(|| state.paint_radius()) {
+        // 绘制和雕刻共用当前宿主的逻辑像素。候选还在后台计算时也要跟手显示笔径。
+        if let Some(frame) = pointer.current_frame(host) && let Some(cursor) = frame.cursor {
+            let size = frame.camera.size * frame.camera.inverse_scale;
+            let mut canvas = foreground.canvas(size);
+            let center = cursor * size;
+            let (ink, previous) = state.surface.paint.tip().unwrap_or((Color::WHITE, None));
+            if let Some(previous) = previous {
+                canvas.line(previous * size, center, radius * 2., ink.with_alpha(0.45));
+            }
+            let mut a = center + Vec2::X * radius;
+            for index in 1..=64 {
+                let b = center + Vec2::from_angle(std::f32::consts::TAU * index as f32 / 64.0) * radius;
+                canvas.line(a, b, 3.0, Color::BLACK);
+                canvas.line(a, b, 1.0, ink);
+                a = b;
+            }
+            for axis in [Vec2::X, Vec2::Y] {
+                canvas.line(center - axis * 3.0, center + axis * 3.0, 1.5, Color::WHITE);
+            }
+        }
+        return;
+    }
     let mesh = state
         .movement
         .as_ref()

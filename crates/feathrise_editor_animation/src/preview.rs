@@ -120,15 +120,29 @@ pub(super) fn sampled_local(nodes: &[Node], channels: &[Channel], time: f32) -> 
         let Some(transform) = local.get_mut(channel.node) else {
             continue;
         };
-        let value = channel.sample(time);
-        if value.iter().any(|value| !value.is_finite()) {
-            continue;
-        }
-        match (channel.path.as_str(), value.as_slice()) {
-            ("translation", [x, y, z]) => transform.translation = Vec3::new(*x, *y, *z),
-            ("scale", [x, y, z]) => transform.scale = Vec3::new(*x, *y, *z),
-            ("rotation", [x, y, z, w]) => transform.rotation = rotation([*x, *y, *z, *w]),
-            _ => {}
+        sample_channel(transform, channel, time);
+    }
+    local
+}
+
+/// 轨迹只需要祖先链，完整姿势和局部采样仍使用同一通道插值与四元数规则。
+pub(super) fn sample_channel(transform: &mut Transform, channel: &Channel, time: f32) {
+    let value = channel.sample(time);
+    if value.iter().any(|value| !value.is_finite()) { return; }
+    match (channel.path.as_str(), value.as_slice()) {
+        ("translation", [x, y, z]) => transform.translation = Vec3::new(*x, *y, *z),
+        ("scale", [x, y, z]) => transform.scale = Vec3::new(*x, *y, *z),
+        ("rotation", [x, y, z, w]) => transform.rotation = rotation([*x, *y, *z, *w]),
+        _ => {}
+    }
+}
+
+pub(super) fn sampled_pose(nodes: &[Node], channels: &[Channel], time: f32, draft: Option<&PoseDraft>) -> Vec<Transform> {
+    let mut local = sampled_local(nodes, channels, time);
+    if let Some(draft) = draft {
+        // 临时姿势在计算世界矩阵或存入姿势库前整体采用。
+        for (node, pose) in draft.iter() {
+            if let Some(local) = local.get_mut(node) { *local = pose.transform; }
         }
     }
     local
@@ -160,20 +174,12 @@ fn prepare_placed_pose(
         .clips
         .get(clip)
         .map_or(&[][..], |clip| clip.channels.as_slice());
-    let mut local = sampled_local(&document.nodes, channels, time);
+    let local = sampled_pose(&document.nodes, channels, time, draft.as_ref());
     // 先采用节点默认权重。切换到不含形态键轨道的动作时，两份预览容器都能恢复默认值。
     let mut morph_weights: HashMap<_, _> = (0..document.nodes.len()).filter_map(|node|
         document.morph_weights(node).map(|weights| (node, weights.to_vec()))).collect();
     for channel in channels.iter().filter(|channel| channel.path == "weights") {
         if let Some(weights) = morph_weights.get_mut(&channel.node) { *weights = channel.sample(time); }
-    }
-    if let Some(draft) = &draft {
-        // 所有局部覆写先一起采用，再沿父子层级计算一份一致的世界姿势。
-        for (node, pose) in draft.iter() {
-            if let Some(local) = local.get_mut(node) {
-                *local = pose.transform;
-            }
-        }
     }
     // 摆放只影响视口世界矩阵。插帧和保存继续使用源 GLB 自己的局部姿态。
     let matrices = world_matrices_under(&document.nodes, &local, root);
@@ -403,6 +409,8 @@ pub(super) fn drive(
     let view = (eligible && !geometry_rest && !editor.retargeting())
         .then(|| skeleton.view(&preview, editor.current().and_then(|session| session.selected_node)))
         .flatten();
+    let root = target.map_or(Mat4::IDENTITY, |target| target.world);
+    skeleton.motion_path(&mut commands, &editor, &runtime, view, root);
     if view.is_none() {
         clear_skeleton(&mut runtime, &mut skeleton, &mut commands);
     }
@@ -514,7 +522,6 @@ pub(super) fn drive(
             let clip = editor.active_clip();
             let position = editor.position();
             let draft = editor.current().and_then(|s| s.pose.clone());
-            let root = target.map_or(Mat4::IDENTITY, |target| target.world);
             let retarget = binding.as_ref().filter(|binding| binding.ready())
                 .and_then(|binding| binding.mapping.as_ref()?.retarget.as_ref())
                 .filter(|rig| rig.supports(clip)).cloned();

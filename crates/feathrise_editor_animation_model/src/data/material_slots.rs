@@ -75,6 +75,11 @@ impl AnimationDocument {
         array(&self.source.json, "materials").get(material)?.get("name")?.as_str()
     }
 
+    /// 配方跟随材质，运行端只需要标准 glTF 通道。借用当前版本，避免在 UI 线程复制外部数据。
+    pub fn material_nodes(&self, material: usize) -> Option<&Value> {
+        array(&self.source.json, "materials").get(material)?.pointer("/extras/feathriseMaterialNodes")
+    }
+
     pub fn can_replace_material(&self) -> bool {
         !self.read_only && has_material_choices(&self.source.json)
     }

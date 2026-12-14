@@ -570,6 +570,8 @@ fn target_is_current(
 fn exit(state: &mut MeshEditState, world: &mut EditWorld, session: &EditorAuthoringSession) {
     world.restore(state, session);
     state.surface = default();
+    state.sculpt = default();
+    state.sculpt_pending = None;
     state.symmetry_x = false; // 对称只属于当前建模会话，不传播给下一个对象或标签。
     state.proportional = default();
     state.scene_entry = None;
@@ -607,7 +609,8 @@ fn apply_preview(
         }
         Prepared::Motion { draft, mesh, visual, origin, selected } => (draft, mesh, visual, selected, origin),
         Prepared::Source { .. } | Prepared::NativeSource { .. } | Prepared::AuthorSource { .. }
-            | Prepared::Selection { .. } | Prepared::Texture(_) => unreachable!("只有网格候选进入预览"),
+            | Prepared::Selection { .. } | Prepared::Texture(_) | Prepared::PaintSample(..)
+            | Prepared::MaterialNodes(..) => unreachable!("只有网格候选进入预览"),
     };
     if let MeshDraft::Scene(record) = &draft {
         if !mesh.matches_record_in(record, movement.author_world) {
@@ -1010,6 +1013,7 @@ pub(super) fn handle_input(
     // 属性面板输入形态位移时保留当前文件选区，键鼠不能穿透到网格工具。
     if asset_host && field_owns_input && !state.moving() { return; }
     if !window_focused {
+        state.surface.paint.cancel();
         if state.waiting_pick.take().is_some() {
             state.release_capture = true;
             editor.status = "窗口失焦，已取消等待中的元素选择".into();
@@ -1445,10 +1449,18 @@ pub(super) fn handle_input(
         if escape {
             state.jobs.cancel();
             keyboard.clear_just_pressed(KeyCode::Escape);
-            editor.status = "已取消读取贴图".into();
+            editor.status = "已取消材质任务".into();
         } else if let Some((_, result)) = ready {
             let mut native = owners.p1();
             editor.status = result.and_then(|prepared| {
+                if let Prepared::MaterialNodes(source, draft) = prepared {
+                    if !state.nodes_open() || state.surface_source().is_none_or(|s| !Arc::ptr_eq(s, &source)) {
+                        return Err("材质节点来源已变化".into());
+                    }
+                    state.surface.nodes = draft;
+                    return Ok("已更新节点草稿，烘焙后应用到选面".into());
+                }
+                if let Prepared::PaintSample(source, color) = prepared { return state.accept_sample(&source, color); }
                 let Prepared::Texture(bytes) = prepared else { return Err("贴图任务已失效".into()); };
                 state.surface_action(MeshSurfaceAction::Texture, Some(bytes), &session, native.documents.as_deref(),
                     native.tree.p1().as_deref_mut(), None).map(String::from)
@@ -1650,6 +1662,7 @@ pub(super) fn handle_input(
             keyboard.clear_just_pressed(key);
         }
         let subdividing = matches!(movement.topology, Some(TopologyOperation::Subdivide(_)));
+        let sculpting = matches!(movement.topology, Some(TopologyOperation::Sculpt(_)));
         let fixed_shape = matches!(movement.topology, Some(TopologyOperation::Shape(edit)) if edit != ShapeEdit::MergeByDistance);
         if let Some((_, result)) = ready {
             match apply_preview(result, &mut movement, &mut state, &mut world, &session) {
@@ -1671,13 +1684,22 @@ pub(super) fn handle_input(
             }
         }
         // 无拖动参数的拓扑命令只计算一次。即使指针仍在工具栏上，也可直接预览并用 Enter 确认。
-        let pointer_input = if fixed_shape {
+        let mut pointer_input = if fixed_shape {
             Some((Vec2::ZERO, false))
         } else if let Some(confirmation) = deferred_confirmation {
             confirmation.cursor.map(|cursor| (cursor, confirmation.control))
         } else if pointer_over_viewport {
             cursor.map(|cursor| (cursor, keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])))
         } else { None };
+        if sculpting {
+            // 一笔内串行采用增量，以队尾最新指针覆盖中间采样。松开时冻结终点，等最后一段完成才提交。
+            if !movement.confirm_pending && let Some((point, _)) = pointer_input {
+                state.sculpt_pending = Some(point);
+            }
+            pointer_input = if state.jobs.waiting().is_none() {
+                state.sculpt_pending.take().map(|point| (point, false))
+            } else { None };
+        }
         if let Some(TopologyOperation::Subdivide(options)) = movement.topology && !movement.confirm_pending {
             let mut next = options;
             match request {
@@ -1699,7 +1721,7 @@ pub(super) fn handle_input(
             if next != options {
                 editor.status = refresh_subdivision(&mut movement, next, &mesh, &mut state, &mut world, &session);
             }
-        } else if !movement.confirm_pending && let Some((cursor, control)) = pointer_input {
+        } else if (!movement.confirm_pending || sculpting) && let Some((cursor, control)) = pointer_input {
             let start = *movement.start_cursor.get_or_insert(cursor);
             if !movement.dragging && movement.topology.is_none() && movement.tool == MeshEditTool::Rotate
                 && rotation_delta(camera, start, start, movement.origin, movement.constraint).is_err()
@@ -1711,13 +1733,23 @@ pub(super) fn handle_input(
             }
             let input = (cursor, control, movement.constraint);
             if movement.last_input != Some(input) {
+                let accumulate = sculpting && !matches!(movement.topology,
+                    Some(TopologyOperation::Sculpt(SculptBrush { active: Some(SculptTip::Grab), .. })));
+                if accumulate && let Some((previous, _, _)) = movement.last_input {
+                    movement.start_cursor = Some(previous);
+                }
                 movement.last_input = movement.start_cursor.map(|_| input);
                 let mut frozen = movement.clone();
-                // 试算只读源记录，后台不持有上一版预览的密集网格缓存。
-                frozen.preview = frozen.before.clone();
+                // 连续笔触只读取最近已采用的候选。抓取和其他手势始终相对最初的冻结网格。
+                let source = if accumulate {
+                    frozen.visual_mesh.clone().unwrap_or_else(|| mesh.clone())
+                } else {
+                    frozen.preview = frozen.before.clone();
+                    mesh.clone()
+                };
                 frozen.visual_mesh = None;
                 frozen.result_selection = None;
-                let (kind, source) = (state.kind, Arc::clone(&mesh));
+                let kind = state.kind;
                 let file_source = matches!(state.target, Some(EditTarget::Native(_)));
                 let work = move || {
                     let (draft, prepared) = super::operation_preview::pointer_preview(&frozen, &source, kind, cursor, control)?;
@@ -1727,10 +1759,14 @@ pub(super) fn handle_input(
                             let (mesh, visual) = if file_source && let MeshDraft::Scene(record) = &draft {
                                 (prepare_world_mesh_in(record, frozen.author_world)?, None)
                             } else { prepare_draft(&draft)? };
+                            if sculpting && matches!(draft, MeshDraft::Native { .. }) {
+                                super::sculpt::validate_native(&source, &mesh)?;
+                            }
                             let selected = match frozen.topology {
                                 Some(TopologyOperation::Shape(ShapeEdit::SubdivisionSurface)) => Some(mesh.all(kind)),
                                 Some(TopologyOperation::Shape(_)) => Some(MeshSelection::default()),
-                                Some(TopologyOperation::Extrude { .. }) => Some(frozen.selected_elements.clone()),
+                                Some(TopologyOperation::Extrude { .. } | TopologyOperation::Sculpt(_)) =>
+                                    Some(frozen.selected_elements.clone()),
                                 _ => None,
                             };
                             (mesh, visual, selected)
@@ -1741,7 +1777,7 @@ pub(super) fn handle_input(
                     }).flatten();
                     Ok(Prepared::Motion { draft, mesh, visual, origin, selected })
                 };
-                if file_source || matches!(movement.topology, Some(TopologyOperation::Shape(_))) || movement.symmetry_x
+                if file_source || sculpting || matches!(movement.topology, Some(TopologyOperation::Shape(_))) || movement.symmetry_x
                     || movement.proportional.enabled
                     || matches!(movement.topology, Some(TopologyOperation::Extrude { .. })) && movement.selected_elements.len() > 1
                     || mesh.vertices.len() > IMMEDIATE_VERTICES
@@ -1791,7 +1827,7 @@ pub(super) fn handle_input(
                 if movement.dragging {
                     world.restore(&mut state, &session);
                     state.release_capture = true;
-                    editor.status = "释放时几何无效，已恢复变换前的网格".into();
+                    if !sculpting { editor.status = "释放时几何无效，已恢复变换前的网格".into(); }
                     return;
                 }
                 if !subdividing {
@@ -1993,7 +2029,9 @@ pub(super) fn handle_input(
                 }
             }
         } else {
-            if movement.valid && movement.topology.is_some() && !subdividing && state.jobs.waiting().is_none() {
+            if sculpting && movement.valid {
+                editor.status = "雕刻中，松开确认整笔，Esc 取消".into();
+            } else if movement.valid && movement.topology.is_some() && !subdividing && state.jobs.waiting().is_none() {
                 let mut message = super::operation_preview::operation_label(&movement).to_owned();
                 if matches!(movement.topology, Some(TopologyOperation::Shape(ShapeEdit::MergeByDistance)))
                     && let Some((cursor, control, _)) = movement.last_input
@@ -2018,7 +2056,20 @@ pub(super) fn handle_input(
         }
         return;
     }
+    if escape && state.surface.paint.drawing() {
+        state.surface.paint.cancel();
+        state.release_capture = true;
+        keyboard.clear_just_pressed(KeyCode::Escape);
+        editor.status = "已取消本次笔触".into();
+        return;
+    }
     if escape {
+        if state.sculpt.active.take().is_some() {
+            keyboard.clear_just_pressed(KeyCode::Escape);
+            state.release_capture = true;
+            editor.status = "已退出雕刻，保留当前选区".into();
+            return;
+        }
         state.selected = MeshSelection::default();
         state.release_capture = true;
         keyboard.clear_just_pressed(KeyCode::Escape);
@@ -2043,6 +2094,35 @@ pub(super) fn handle_input(
             editor.status = state.surface_action(action, None, &session, native.documents.as_deref(),
                 native.tree.p1().as_deref_mut(), native.files.as_deref_mut()).map(String::from).unwrap_or_else(|reason| reason);
             state.release_capture = true;
+        }
+        return;
+    }
+    if let Some(MeshEditAction::Sculpt(action)) = request {
+        state.surface.paint.close();
+        state.surface.nodes.open = false;
+        state.surface.open = false;
+        state.hover = None;
+        state.handle_hover = None;
+        state.release_capture = true;
+        editor.status = state.sculpt.adjust(action);
+        return;
+    }
+    if matches!(request, Some(MeshEditAction::Tool(_) | MeshEditAction::Kind(_) | MeshEditAction::Shape(_)
+        | MeshEditAction::BoxSelect | MeshEditAction::Subdivide | MeshEditAction::Extrude
+        | MeshEditAction::Inset | MeshEditAction::Bevel | MeshEditAction::Knife | MeshEditAction::LoopCut))
+        || !modified && keyboard.any_just_pressed([KeyCode::KeyB, KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]) {
+        state.sculpt.active = None;
+    }
+    if state.paint_open() && (state.surface.paint.drawing()
+        || pointer_over_viewport && mouse.just_pressed(MouseButton::Left) && !release_was_captured)
+    {
+        let mut native = owners.p1();
+        let result = state.paint_pointer(&mouse, cursor.filter(|_| pointer_over_viewport), camera,
+            &session, native.documents.as_deref(), native.tree.p1().as_deref_mut());
+        match result {
+            Ok(Some(message)) => editor.status = message.into(),
+            Err(error) => editor.status = error,
+            _ => {}
         }
         return;
     }
@@ -2075,11 +2155,18 @@ pub(super) fn handle_input(
     if request == Some(MeshEditAction::ToggleSymmetry) {
         state.symmetry_x = !state.symmetry_x;
         state.release_capture = true;
-        editor.status = if state.symmetry_x { "已开启局部 X 对称，移动、旋转、缩放和挤出同步对侧".into() }
+        editor.status = if state.symmetry_x { "已开启局部 X 对称，变换、挤出和雕刻同步对侧".into() }
             else { "已关闭局部 X 对称".into() };
         return;
     }
+    let stroke = if state.sculpt.active.is_some() && request.is_none() && !keyboard.just_pressed(KeyCode::KeyA) {
+        if !pointer_over_viewport || cursor.is_none() || !mouse.just_pressed(MouseButton::Left)
+            || release_was_captured || mouse.any_pressed([MouseButton::Right, MouseButton::Middle]) { return; }
+        state.sculpt_pending = None;
+        Some(state.sculpt.freeze(control, keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])))
+    } else { None };
     let topology = match request {
+        _ if let Some(tip) = stroke.and_then(|brush| brush.active) => Some(MeshEditAction::Sculpt(SculptAction::Tip(tip))),
         Some(MeshEditAction::Shape(_)) => request,
         Some(MeshEditAction::Extrude) => Some(MeshEditAction::Extrude),
         Some(MeshEditAction::Inset) => Some(MeshEditAction::Inset),
@@ -2116,6 +2203,7 @@ pub(super) fn handle_input(
         });
         // 已解析的拓扑动作由下面的公共预览分派；原生 GLB 和场景使用同一入口。
         let operation = match action {
+            MeshEditAction::Sculpt(_) => TopologyOperation::Sculpt(stroke.expect("已冻结画笔")),
             MeshEditAction::Extrude
                 if state.kind == MeshElementKind::Face && state.selected_count() > 0 =>
             {
@@ -2159,7 +2247,7 @@ pub(super) fn handle_input(
             MeshEditAction::Subdivide => TopologyOperation::Subdivide(SubdivisionOptions::default()),
             _ => unreachable!(),
         };
-        let mask = if matches!(operation, TopologyOperation::Subdivide(_) | TopologyOperation::Shape(_) | TopologyOperation::Extrude { .. }) {
+        let mask = if matches!(operation, TopologyOperation::Subdivide(_) | TopologyOperation::Shape(_) | TopologyOperation::Extrude { .. } | TopologyOperation::Sculpt(_)) {
             MeshSelection::default() // 挤出只用首面定义手势。整个选区的区域划分和对称配对留在后台。
         } else {
             mesh.selected_vertices(state.kind, &state.selected)
@@ -2196,7 +2284,7 @@ pub(super) fn handle_input(
             handle: None,
             tool: MeshEditTool::Select,
             topology: Some(operation),
-            dragging: false,
+            dragging: stroke.is_some(),
             valid: false,
             snapping,
             visual_mesh: None,
@@ -2213,6 +2301,8 @@ pub(super) fn handle_input(
                 state.release_capture = true;
                 return;
             }
+        } else if stroke.is_some() {
+            editor.status = "雕刻中，松开确认整笔，Esc 取消".into();
         } else if let TopologyOperation::Shape(edit) = operation {
             editor.status = if edit == ShapeEdit::MergeByDistance {
                 "移入视口并左右移动调节合并距离，Enter 确认，Esc 取消".into()

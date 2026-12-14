@@ -201,7 +201,10 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
             "细分", "切分选中的边并按面内选边方式连线。预览时可调整切割次数、四边面角点和多边面。", None, None,
         ),
         TooltipAction::MeshSymmetry => (
-            "X 对称", "移动、旋转、缩放和挤出时，同步模型局部 X=0 两侧相互对应的点和面。", None, None,
+            "X 对称", "变换、挤出和雕刻时，同步模型局部 X=0 两侧相互对应的点和面。", None, None,
+        ),
+        TooltipAction::MeshSculpt => (
+            "雕刻", "拖动改变可见顶点，Ctrl 反向推拉，Shift 临时平滑。可选中点、边或面后打开「仅选区」。", None, None,
         ),
         TooltipAction::MeshProportional => (
             "比例编辑", "移动、旋转或缩放时带动半径内的相连顶点，离选区越远，影响越弱。", None, Some("O"),
@@ -226,6 +229,8 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
                 Bridge => ("选择两个完整的开口边环，用新面连接两圈。", None),
                 SubdivisionSurface => ("对整个网格执行一级 Catmull–Clark 细分，平滑原顶点和开口边缘。确认后可再次细分。", None),
                 ShadeSmooth => ("对整个网格按相邻面夹角计算平滑法线，保留顶点位置和 UV 接缝。", None),
+                Retopologize => ("在选面原表面插入三角重心点，重新连接共面邻居，保留折痕、材质和 UV 接缝。", None),
+                RotateEdge => ("把两个共面三角形之间的共边换成另一条对角线。", None),
             };
             (edit.label(), description, None, key)
         }

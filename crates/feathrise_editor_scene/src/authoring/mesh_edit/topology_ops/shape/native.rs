@@ -11,6 +11,9 @@ pub(in super::super::super) fn shape_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4, action: ShapeEdit,
     kind: MeshElementKind, selected: &MeshSelection, distance: f32, morph_offsets: Option<&[Option<Vec<Vec3>>]>,
 ) -> Result<NativeSubdivision, String> {
+    if matches!(action, ShapeEdit::Retopologize | ShapeEdit::RotateEdge) {
+        return super::super::retopology::native(primitives, mesh, world, action, kind, selected, morph_offsets);
+    }
     let work = native::source_work(primitives, mesh, morph_offsets)?;
     if action == ShapeEdit::SubdivisionSurface {
         return super::super::subdivision_surface::subdivide_native(primitives, mesh, world, &work, morph_offsets);

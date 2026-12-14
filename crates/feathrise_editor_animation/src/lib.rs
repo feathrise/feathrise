@@ -27,6 +27,8 @@ mod editor_tests;
 #[cfg(test)]
 mod publication_tests;
 mod pose;
+mod pose_library;
+mod motion_path;
 mod presentation;
 mod preview;
 mod request;
@@ -100,6 +102,8 @@ fn install_controls(app: &mut App) {
         .init_resource::<timeline_dock::Layout>()
         .init_resource::<timeline::InputBinding>()
         .init_resource::<clip_management::ClipManagement>()
+        .init_resource::<pose_library::PoseLibrary>()
+        .add_systems(Update, pose_library::poll.in_set(SceneEditorSystemSet::Tasks))
         .configure_sets(Update, feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Prepare
             .before(AnimationSystems::Input))
         .configure_sets(Update, feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Input

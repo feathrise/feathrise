@@ -51,6 +51,7 @@ pub(crate) enum MeshEditAction {
     ToggleProportional,
     ProportionalRadius(bool),
     ToggleLinearFalloff,
+    Sculpt(SculptAction),
     Inset,
     Bevel,
     LoopCut,
@@ -67,6 +68,8 @@ pub(crate) enum MeshEditAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MeshSurfaceAction {
+    Nodes(super::NodeAction),
+    Paint(PaintAction),
     Toggle,
     Unwrap,
     Translate(i8, i8),
@@ -77,6 +80,20 @@ pub(crate) enum MeshSurfaceAction {
     NewMaterial,
     Assign,
     Texture,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PaintAction {
+    Toggle,
+    #[default]
+    Brush,
+    Erase,
+    Fill,
+    Sample,
+    Radius(i8),
+    Mirror,
+    Blank,
+    Save,
 }
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MeshEditTool;
@@ -242,6 +259,8 @@ pub(crate) enum ShapeEdit {
     Bridge,
     SubdivisionSurface,
     ShadeSmooth,
+    Retopologize,
+    RotateEdge,
 }
 
 impl ShapeEdit {
@@ -249,6 +268,8 @@ impl ShapeEdit {
     pub(crate) fn unavailable(self, kind: MeshElementKind, count: usize) -> Option<&'static str> {
         use MeshElementKind::*;
         match self {
+            Self::Retopologize if kind != Face || count == 0 => Some("请在面模式选择要重新布线的区域"),
+            Self::RotateEdge if kind != Edge || count == 0 => Some("请在边模式选择相邻三角形之间的共边"),
             Self::Delete if count == 0 => Some("请先选择要删除的点、边或面"),
             Self::Mirror if kind != Face || count == 0 => Some("请在面模式选择要镜像的一侧"),
             Self::Merge | Self::MergeByDistance if kind != Vertex || count < 2 =>
@@ -269,13 +290,37 @@ impl ShapeEdit {
             Self::Bridge => "桥接边环",
             Self::SubdivisionSurface => "细分曲面",
             Self::ShadeSmooth => "平滑着色",
+            Self::Retopologize => "重拓扑",
+            Self::RotateEdge => "翻转共边",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SculptTip { Raise, Lower, Smooth, Flatten, Grab }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SculptAction {
+    Toggle, Exit, Tip(SculptTip), Radius(bool), Strength(bool), Mask,
+}
+
+/// 半径统一使用逻辑像素，强度以百分比显示。手势中冻结按下时的工具、修饰键和遮罩。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SculptBrush {
+    pub active: Option<SculptTip>,
+    pub radius: f32,
+    pub strength: u8,
+    pub mask: bool,
+}
+
+impl Default for SculptBrush {
+    fn default() -> Self { Self { active: None, radius: 64.0, strength: 25, mask: false } }
 }
 
 /// 拓扑操作与原变换共享冻结记录和一次提交；拖动期间绝不把半成品写入作者场景。
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TopologyOperation {
+    Sculpt(SculptBrush),
     Extrude { normal: Vec3 },
     Shape(ShapeEdit),
     Inset,
@@ -288,6 +333,7 @@ pub(super) enum TopologyOperation {
 impl TopologyOperation {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Sculpt(_) => "雕刻",
             Self::Extrude { .. } => "挤出",
             Self::Shape(edit) => edit.label(),
             Self::Inset => "内插面",

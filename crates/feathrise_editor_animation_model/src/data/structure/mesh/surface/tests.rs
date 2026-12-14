@@ -95,6 +95,37 @@ fn assign_one_triangle_embeds_png_and_shares_material_on_demand() {
 }
 
 #[test]
+fn node_material_reopens_with_standard_channels_and_only_changes_selected_faces() {
+    let mut glb = fixture();
+    let original = glb.json["meshes"][0].clone();
+    let recipe = json!({"version":1,"base":0,"nodes":[{"kind":"Color"}]});
+    glb.edit_mesh_surface(0, 0, &[(1, 0)], MeshSurfaceEdit::Nodes {
+        recipe: recipe.clone(), base: png().to_vec(), factors: Some(png().to_vec()), emissive: Some(png().to_vec()),
+    }).unwrap();
+    let glb = reopen(&glb);
+    assert_eq!(glb.json["meshes"][0], original);
+    assert_eq!(glb.json["meshes"][1]["primitives"][1]["material"], 1);
+    assert_eq!(glb.json["meshes"][1]["primitives"][2]["material"], 2);
+    let slot = &glb.json["materials"][2];
+    let pbr = &slot["pbrMetallicRoughness"];
+    assert_eq!(pbr["baseColorTexture"]["index"], 0);
+    assert_eq!(pbr["metallicRoughnessTexture"]["index"], 1);
+    assert_eq!(pbr["roughnessFactor"], 1.0);
+    assert_eq!(pbr["metallicFactor"], 1.0);
+    assert_eq!(slot["emissiveTexture"]["index"], 2);
+    assert_eq!(slot["emissiveFactor"], json!([1., 1., 1.]));
+    let document = crate::data::AnimationDocument::from_bytes(std::path::Path::new("node.glb"), glb.encode().unwrap()).unwrap();
+    assert_eq!(document.material_nodes(2), Some(&recipe));
+    assert!(document.material_nodes(1).is_none());
+    let before = glb.encode().unwrap();
+    let mut invalid = glb;
+    assert!(invalid.edit_mesh_surface(0, 1, &[(1, 0)], MeshSurfaceEdit::Nodes {
+        recipe, base: png().to_vec(), factors: None, emissive: Some(vec![0; 4]),
+    }).is_err());
+    assert_eq!(invalid.encode().unwrap(), before);
+}
+
+#[test]
 fn new_color_preserves_double_sided_faces_and_linear_factor() {
     let mut glb = fixture();
     glb.json["meshes"][0]["primitives"][0]["material"] = json!(0);

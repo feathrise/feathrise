@@ -43,6 +43,13 @@ fn button_label(
         AnimationAction::ToggleIk => locale.editor_label("末端 IK").into(),
         AnimationAction::LockFoot => locale.editor_label("锁脚起点").into(),
         AnimationAction::MirrorPose => locale.editor_label("镜像插帧").into(),
+        AnimationAction::TogglePoseLibrary => locale.editor_label("姿势库").into(),
+        AnimationAction::ToggleMotionPath => locale.editor_label("运动轨迹").into(),
+        AnimationAction::Library(operation) => locale.editor_label(match operation {
+            LibraryAction::Save => "另存姿势", LibraryAction::Apply => "应用插帧",
+            LibraryAction::Previous => "上个姿势", LibraryAction::Next => "下个姿势",
+            LibraryAction::Rename => "改名", LibraryAction::Delete => "删除姿势", LibraryAction::Refresh => "刷新",
+        }).into(),
         AnimationAction::MovePose => "移动 G".into(),
         AnimationAction::RotatePose => "旋转 R".into(),
         AnimationAction::InsertPose if view.pose_bones > 1 => locale.format("animation.pose.insert", &[("count", view.pose_bones.to_string())]),
@@ -113,7 +120,8 @@ fn enabled(
         | AnimationAction::MovePose
         | AnimationAction::RotatePose => author,
         AnimationAction::ToggleAutoKey => writing_ui,
-        AnimationAction::ToggleIk | AnimationAction::MirrorPose => author && !state.retargeting(),
+        AnimationAction::ToggleIk | AnimationAction::MirrorPose | AnimationAction::TogglePoseLibrary
+        | AnimationAction::ToggleMotionPath | AnimationAction::Library(_) => author && !state.retargeting(),
         AnimationAction::LockFoot => author && !state.retargeting() && !view.pose_dirty
             && state.current().is_some_and(|session| session.selected_node.is_some() || session.foot_start.is_some()),
         AnimationAction::ResetPose => writing_ui && view.pose_dirty,
@@ -172,6 +180,7 @@ pub(super) fn sync(
         Has<NumericInputDisabled>,
     )>,
     mut set_values: MessageWriter<NumericInputSetValue>,
+    library: Option<Res<super::pose_library::PoseLibrary>>,
 ) {
     let locale = locale.as_deref().copied().unwrap_or_default();
     let scene = dock.scene();
@@ -195,6 +204,8 @@ pub(super) fn sync(
     let pose = model.is_some() && writing_ui && clip_ui && !geometry_owns_viewport;
     let ik = pose && state.current().is_some_and(|s| s.ik_enabled);
     let locking = pose && state.current().is_some_and(|s| s.foot_start.is_some());
+    let show_library = pose && !state.retargeting() && state.current().is_some_and(|s| s.show_pose_library);
+    let show_path = pose && state.current().is_some_and(|s| s.show_motion_path);
     if let Ok(mut rail) = rails.single_mut() {
         let mut selected = None;
         for (entity, tool, bound) in &tools {
@@ -233,6 +244,7 @@ pub(super) fn sync(
                 writing_ui && match write {
                     AnimationWriteControls::Clip => clip_ui,
                     AnimationWriteControls::Skeleton => pose && !state.retargeting(),
+                    AnimationWriteControls::PoseLibrary => show_library,
                     AnimationWriteControls::History => true,
                     AnimationWriteControls::MorphTrack => clip_ui && morph_track.is_some(),
                     AnimationWriteControls::MorphValues => clip_ui && morph.is_some(),
@@ -300,6 +312,7 @@ pub(super) fn sync(
                     || enabled(marker.action, &state, view, writing_ui))
                 && match marker.action {
                     AnimationAction::CreateMorphTrack => morph_track.is_some(),
+                    AnimationAction::Library(op) => show_library && library.as_deref().is_some_and(|l| l.enabled(op, view.pose_dirty)),
                     AnimationAction::PreviousMorphTarget => morph.is_some_and(|morph| morph.index > 0),
                     AnimationAction::NextMorphTarget => morph.is_some_and(|morph| morph.index + 1 < morph.count),
                     _ => true,
@@ -309,6 +322,8 @@ pub(super) fn sync(
         if marker.action.pose_tool().is_some() { continue; } // 竖栏统一绘制工具状态。
         let selected = marker.action == AnimationAction::InsertPose
             || marker.action == AnimationAction::ToggleIk && ik
+            || marker.action == AnimationAction::TogglePoseLibrary && show_library
+            || marker.action == AnimationAction::ToggleMotionPath && show_path
             || marker.action == AnimationAction::LockFoot && locking
             || (marker.action == AnimationAction::ToggleEditing && (writing_ui || model.is_some() && state.can_edit_selected()));
         color.set_if_neq(background(interaction, enabled, selected));
@@ -322,6 +337,10 @@ pub(super) fn sync(
         let value = match *kind {
 
             AnimationLabel::Clip if !in_place => view.clip_name.clone(),
+            AnimationLabel::PoseSummary if show_library => library.as_deref().map(|l| l.summary()).unwrap_or_default(),
+            AnimationLabel::PoseSummary => String::new(),
+            AnimationLabel::Button(AnimationAction::Library(LibraryAction::Delete))
+                if library.as_deref().is_some_and(|l| l.confirming) => locale.editor_label("确认删除").into(),
             AnimationLabel::Clip => {
                 if view.clip_count > 0 {
                     locale.format("animation.clip.current", &[

@@ -83,12 +83,8 @@ impl SkeletonBuffers {
                         commands.entity(batch.entity).try_despawn();
                     }
                     let handle = assets.add(lines);
-                    let entity = commands.spawn((
-                        M::default(), SceneEditorOwnedEntity,
-                        Gizmo { handle: handle.clone(), depth_bias: DEPTH_BIAS,
-                            line_config: GizmoLineConfig { width, ..default() } },
-                        RenderLayers::layer(layers[back]),
-                    )).id();
+                    let entity = spawn_skeleton_lines(commands, M::default(), handle.clone(),
+                        RenderLayers::layer(layers[back]), width);
                     *slot = Some(LineBatch { entity, handle });
                 } else if let Some(batch) = slot.take() {
                     commands.entity(batch.entity).try_despawn();
@@ -111,6 +107,16 @@ impl SkeletonBuffers {
         self.written = 0;
         set_camera_layer(commands, camera, layers, Some(layers[self.front]));
     }
+}
+
+/// 骨架轮廓与跨帧不变的运动轨迹共用编辑器前景深度、图层和销毁归属。
+pub fn spawn_skeleton_lines(commands: &mut Commands, marker: impl Component, handle: Handle<GizmoAsset>,
+    layers: RenderLayers, width: f32) -> Entity
+{
+    commands.spawn((marker, SceneEditorOwnedEntity,
+        Gizmo { handle, depth_bias: DEPTH_BIAS, line_config: GizmoLineConfig { width, ..default() } },
+        layers,
+    )).id()
 }
 
 fn despawn_batch(commands: &mut Commands, batch: [Option<LineBatch>; 2]) {

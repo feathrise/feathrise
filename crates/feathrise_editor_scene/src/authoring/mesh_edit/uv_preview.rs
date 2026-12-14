@@ -14,6 +14,7 @@ pub(crate) struct MeshUvPreview;
 #[derive(Default)]
 pub(super) struct Cache {
     source: Weak<NativeSource>,
+    graph: Weak<super::material_nodes::Graph>,
     selected: MeshSelection,
     pending: Option<Task<Result<Image, String>>>,
     image: Handle<Image>,
@@ -23,9 +24,11 @@ pub(super) fn sync(state: Res<MeshEditState>, mut images: Option<ResMut<Assets<I
     mut views: Query<&mut ImageNode, With<MeshUvPreview>>, mut cache: Local<Cache>)
 {
     let Some(images) = images.as_deref_mut() else { return; };
-    let current = state.surface_source().filter(|_| state.surface_open() && !state.moving());
+    let current = state.surface_source().filter(|_| state.surface_open() && !state.paint_open() && !state.moving());
+    let graph = state.nodes_open().then_some(&state.surface.nodes.graph);
     let same = current.is_some_and(|source| cache.source.ptr_eq(&Arc::downgrade(source)))
-        && cache.selected.same_snapshot(&state.selected);
+        && if let Some(graph) = graph { cache.graph.ptr_eq(&Arc::downgrade(graph)) }
+            else { cache.graph.ptr_eq(&Weak::new()) && cache.selected.same_snapshot(&state.selected) };
     // 只跑一份，旧选区尚未画完时不继续排队。每次采用都核对当前工作台的源和选区指针。
     if let Some(done) = cache.pending.as_mut().and_then(check_ready) {
         cache.pending = None;
@@ -37,10 +40,13 @@ pub(super) fn sync(state: Res<MeshEditState>, mut images: Option<ResMut<Assets<I
             cache.source = Weak::new();
             if let (Some(source), Some(mesh)) = (current, state.world_mesh.as_ref()) {
                 cache.source = Arc::downgrade(source);
+                // 小窗二选一。节点的纹理预览与选区无关，切换上游时仍须拒绝旧图。
+                cache.graph = graph.map(Arc::downgrade).unwrap_or_default();
+                let graph = graph.cloned();
                 cache.selected = state.selected.clone();
                 let (source, mesh, selection) = (source.clone(), mesh.clone(), state.selected.clone());
                 cache.pending = Some(AsyncComputeTaskPool::get().spawn(async move {
-                    draw(&source, &mesh, &selection)
+                    if let Some(graph) = graph { Ok(graph.preview()) } else { draw(&source, &mesh, &selection) }
                 }));
             }
         }

@@ -10,6 +10,9 @@ mod author_affine; // 作者配方的局部几何按完整可逆世界矩阵参�
 mod mesh_geometry; // 有界可变拓扑的选择、拾取和框选；与旧八点夹具保持兼容。
 mod morph; // 形态键沿用原生网格的选区和文件事务。
 mod surface; // 所选三角 UV 与材质使用完整文档事务，允许拆分图元和新增图片。
+mod material_nodes;
+pub(crate) use material_nodes::{NodeAction, NodeKind};
+mod paint; // 画布笔触由工作网格拾取，按原面角 UV 修改当前图元的基础色贴图。
 mod uv_preview; // 选面的 UV 线框及单位方格只在后台重绘。
 mod native_source; // 原生 GLB 与场景复用工作网格，仅数据读取和事务提交按来源适配。
 pub(crate) mod transform_math; // 移动/旋转/缩放手柄共享有界几何、投影拾取和世界变换逆算。
@@ -19,6 +22,7 @@ mod render;
 mod resources;
 mod selection;
 mod symmetry;
+mod sculpt; // 网格雕刻共用视口手势、手势投影与历史，后台按连续笔段处理。
 mod proportional; // 沿模型相连边传播，场景与 GLB 的点、边、面共用世界米制衰减。
 mod jobs;
 mod types;
@@ -35,8 +39,10 @@ pub(in crate::authoring) use native_source::main_scene_source;
 pub(in crate::authoring) use preview::EditWorld;
 pub(crate) use input::SharedExternalOwners; // 视口共享外部所有者，不将自身预览拖动计入。
 pub(crate) use topology_ops::SubdivisionCorner;
+pub(crate) use types::{SculptAction, SculptTip};
 pub(crate) use types::{MeshEditAction, MeshElementKind, ShapeEdit, MeshSurfaceAction};
 pub(crate) use surface::SWATCHES;
+pub(crate) use types::PaintAction;
 pub(crate) use uv_preview::MeshUvPreview;
 
 use bevy::prelude::*;

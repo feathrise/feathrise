@@ -43,6 +43,11 @@ impl GlbStructure {
 
 /// 仅转换显示副本；原 URI 和图片字节仍留在作者文档中。
 fn normalize_image_data_uri(uri: &str) -> Result<String, String> {
+    let (mime, bytes) = image_data_uri(uri)?;
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
+pub(super) fn image_data_uri(uri: &str) -> Result<(String, Vec<u8>), String> {
     let (header, payload) = uri.strip_prefix("data:").and_then(|data| data.split_once(','))
         .ok_or("图片 data URI 缺少数据分隔符")?;
     let header = crate::data::reader::decode_buffer_uri(header)?;
@@ -53,5 +58,5 @@ fn normalize_image_data_uri(uri: &str) -> Result<String, String> {
     let bytes = if encoded {
         STANDARD.decode(payload).map_err(|error| format!("图片 data URI 的 base64 无效：{error}"))?
     } else { payload };
-    Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+    Ok((mime.to_owned(), bytes))
 }

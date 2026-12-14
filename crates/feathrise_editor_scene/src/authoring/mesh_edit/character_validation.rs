@@ -13,6 +13,14 @@ use feathrise_editor_animation_model::data::{
 };
 use std::{io::Cursor, path::Path, sync::Arc};
 
+// 角色的正面只占展开图的一小格，给笔迹留出足够纹素，避免镜像的两条衣襟合成色块。
+const SHIRT_EDGE: u32 = 1024;
+
+const THREAD: [u8; 3] = super::SWATCHES[3];
+
+#[cfg(test)]
+mod texture_tests;
+
 /// 一次选择同一截面上的全部三角形，关节保留一圈真实的边，供后续蒙皮弯曲。
 enum Step {
     Cut(Vec3, f32),
@@ -113,8 +121,8 @@ fn model(document: &mut GlbStructure) -> Result<(), String> {
         offset: Vec2::new(0.015, 0.01), angle: 0.08, scale: 0.88,
     })?;
     let mut png = Cursor::new(Vec::new());
-    let pattern = image::RgbImage::from_fn(64, 64, |x, y| image::Rgb(if (x + y) % 12 < 2 {
-        [112, 220, 194]
+    let pattern = image::RgbImage::from_fn(SHIRT_EDGE, SHIRT_EDGE, |x, y| image::Rgb(if (x + y) % 16 < 2 {
+        [44, 162, 160]
     } else { [15, 133, 145] }));
     pattern.write_to(&mut png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
     document.edit_mesh_surface(id, mesh, &tunic, MeshSurfaceEdit::Create {
@@ -125,10 +133,30 @@ fn model(document: &mut GlbStructure) -> Result<(), String> {
         color: [0.94, 0.52, 0.29, 1.], image: None,
     })?;
     let pants = faces(document, &|_| true)?;
-    document.edit_mesh_surface(id, mesh, &pants, MeshSurfaceEdit::Create {
-        color: [0.04, 0.065, 0.13, 1.], image: None,
-    })?;
+    document.edit_mesh_surface(id, mesh, &pants, super::material_nodes::Graph::trousers()?.bake()?)?;
+    // 在衣襟上画一对金线。按建模视口投射真实三维笔触，校验分材质后仍使用原始面角。
+    let (stroke, picked) = shirt(document, id, mesh)?;
+    if !stroke.apply(document, &picked)? || stroke.sample(document, &picked)? != THREAD {
+        return Err("角色衣襟未写入画笔颜色".into());
+    }
     Ok(())
+}
+
+fn shirt(document: &GlbStructure, id: usize, mesh: usize)
+    -> Result<(super::paint::raster::Stroke, super::mesh_geometry::WorldMesh), String>
+{
+    let primitives = (0..3).map(|i| document.primitive_geometry(id, i)).collect::<Result<Vec<_>,_>>()?;
+    let picked = native_world_mesh(&primitives, Mat4::IDENTITY)?;
+    let camera = crate::viewport::placement_move::MoveCamera::from_projection(
+        &Projection::Perspective(PerspectiveProjection::default()),
+        &GlobalTransform::from(Transform::from_xyz(0., 1.25, 2.5)), Vec2::splat(512.), 1.,
+    ).ok_or("角色画布相机无效")?;
+    let points = [(0.095, 1.49), (0., 1.31), (0., 0.99), (0.18, 0.99)]
+        .into_iter().map(|(x, y)| camera.project(Vec3::new(x, y, 0.105)))
+        .collect::<Option<Vec<_>>>().ok_or("衣襟笔触超出视口")?;
+    let stroke = super::paint::raster::Stroke { camera, points, node: id, expected: mesh,
+        radius: 3., color: THREAD, mode: super::PaintAction::Brush, mirror: Some(Mat4::IDENTITY) };
+    Ok((stroke, picked))
 }
 
 pub(crate) fn author(path: &Path) -> Result<(), String> {
@@ -144,6 +172,7 @@ pub(crate) fn verify(path: &Path, skinned: bool) -> Result<serde_json::Value, St
     let mut triangles = 0;
     let mut materials = std::collections::BTreeSet::new();
     let mut textured = false;
+    let mut painted = 0;
     for part in model.meshes().flat_map(|mesh| mesh.primitives()) {
         let read = part.reader(|_| model.blob.as_deref());
         let vertices = read.read_positions().ok_or("角色缺少坐标")?.count();
@@ -159,14 +188,37 @@ pub(crate) fn verify(path: &Path, skinned: bool) -> Result<serde_json::Value, St
         if let Some(info) = part.material().pbr_metallic_roughness().base_color_texture() {
             if let bevy::gltf::gltf::image::Source::View {view, ..} = info.texture().source().source() {
                 let data = model.blob.as_ref().ok_or("缺少贴图数据")?;
-                textured = data.get(view.offset()..view.offset()+view.length()).is_some_and(|png| image::load_from_memory(png).is_ok());
+                let png = data.get(view.offset()..view.offset()+view.length()).ok_or("基础色贴图越界")?;
+                let surface = image::load_from_memory(png).map_err(|e| e.to_string())?.into_rgb8();
+                if surface.dimensions() == (SHIRT_EDGE, SHIRT_EDGE) {
+                    textured |= surface.pixels().any(|p| p.0 == [15, 133, 145]);
+                    painted += surface.pixels().filter(|p| p.0 == THREAD).count();
+                }
             }
         }
     }
     let clips = model.animations().filter_map(|clip| clip.name()).collect::<Vec<_>>();
+    // 同时检查被网格真实引用的作者配方和两张运行时图，防止绑骨后只留下未使用的材质槽。
+    let document = AnimationDocument::load(path)?;
+    let expected = serde_json::to_value(super::material_nodes::Graph::trousers()?).map_err(|e| e.to_string())?;
+    let slot = materials.iter().flatten().find(|&&id| document.material_nodes(id) == Some(&expected))
+        .ok_or("角色长裤缺少可编辑的节点配方")?;
+    let pbr = model.materials().nth(*slot).ok_or("节点材质槽无效")?.pbr_metallic_roughness();
+    for info in [pbr.base_color_texture(), pbr.metallic_roughness_texture()] {
+        let texture = info.ok_or("缺少节点烘焙贴图")?.texture();
+        let bevy::gltf::gltf::image::Source::View { view, .. } = texture.source().source() else {
+            return Err("节点材质未内嵌".into());
+        };
+        let png = model.blob.as_ref().and_then(|blob| blob.get(view.offset()..view.offset()+view.length()))
+            .ok_or("节点贴图数据越界")?;
+        let image = image::load_from_memory(png).map_err(|e| e.to_string())?;
+        if image.width() != 512 || image.height() != 512 { return Err("节点烘焙尺寸错误".into()); }
+    }
     if triangles <= 12 || materials.len() != 3 || !textured || skinned != model.skins().next().is_some()
         || (skinned && !["Idle","Walk","Run"].iter().all(|clip| clips.contains(clip))) {
         return Err(format!("角色回读失败，{triangles} 三角，材质 {materials:?}，贴图 {textured}，动作 {clips:?}"));
     }
-    Ok(serde_json::json!({"triangles":triangles, "materials":materials.len(),"clips":clips,"texture":textured}))
+    if painted == 0 { return Err("角色基础色贴图未保留衣襟金线".into()); }
+    Ok(serde_json::json!({"triangles":triangles, "materials":materials.len(),"clips":clips,"texture":textured,
+        "node_material_slot":slot, "painted_texels":painted}))
 }

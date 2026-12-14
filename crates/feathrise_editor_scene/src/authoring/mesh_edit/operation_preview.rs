@@ -152,7 +152,7 @@ pub(super) fn topology_preview(
     let start = movement.start_cursor.unwrap_or(cursor);
     let pixels = (cursor - start) * movement.camera.size * movement.camera.inverse_scale;
     match operation {
-        TopologyOperation::Shape(_) => unreachable!("固定命令已在前面处理"),
+        TopologyOperation::Shape(_) | TopologyOperation::Sculpt(_) => unreachable!("固定命令和笔刷已在前面处理"),
         TopologyOperation::Extrude { normal } => {
             let distance = extrusion_distance(movement, cursor, control, normal)?;
             let faces = super::symmetry::extrusion_selection(movement, mesh)?;
@@ -253,6 +253,9 @@ pub(super) fn pointer_preview(
     control: bool,
 ) -> Result<(MeshDraft, Option<(std::sync::Arc<WorldMesh>, MeshSelection)>), String> {
     if let Some(operation) = movement.topology {
+        if let TopologyOperation::Sculpt(brush) = operation {
+            return super::sculpt::preview(movement, mesh, kind, brush, cursor).map(|draft| (draft, None));
+        }
         if let MeshDraft::Native { source, .. } = &movement.before {
             let morph_offsets = source.morph_offsets.as_deref().map(Vec::as_slice);
             let result = match operation {
@@ -304,19 +307,26 @@ pub(super) fn pointer_preview(
         }.and_then(|draft| super::symmetry::sync_scene(movement, before, draft, selected))
             .map(|draft| (MeshDraft::Scene(draft), None)),
         MeshDraft::Native { source, .. } => {
-            let (mut positions, mut transforms) = source.transform(mesh, selected, transform, &weights)?;
-            if movement.symmetry_x {
-                super::symmetry::sync_native(source, &mut positions, &mut transforms)?;
-            }
-            // 在计算候选的后台任务中判断空操作，避免为没有变化的草稿增加一笔历史。
-            let changed = positions.iter().zip(source.primitives.iter()).any(|(after, (before, _))| after != before)
-                || transforms.iter().enumerate().any(|(p, part)| part.edit(p).changes_frames());
-            let scene_edits = if changed { source.scene_edits(&positions, &transforms)? } else { None };
-            Ok((MeshDraft::Native { source: source.clone(), positions: changed.then(|| std::sync::Arc::new(positions)),
-                transforms: changed.then(|| std::sync::Arc::new(transforms)),
-                scene_edits, topology: None, scene_topology_edits: None }, None))
+            let (positions, transforms) = source.transform(mesh, selected, transform, &weights)?;
+            native_draft(source, positions, transforms, movement.symmetry_x).map(|draft| (draft, None))
         }
     }
+}
+
+pub(super) fn native_draft(
+    source: &std::sync::Arc<super::native_source::NativeSource>, mut positions: Vec<Vec<Vec3>>,
+    mut transforms: Vec<NativePositionTransform>, symmetry_x: bool,
+) -> Result<MeshDraft, String> {
+    if symmetry_x {
+        super::symmetry::sync_native(source, &mut positions, &mut transforms)?;
+    }
+    // 在计算候选的后台任务中判断空操作，避免为没有变化的草稿增加一笔历史。
+    let changed = positions.iter().zip(source.primitives.iter()).any(|(after, (before, _))| after != before)
+        || transforms.iter().enumerate().any(|(p, part)| part.edit(p).changes_frames());
+    let scene_edits = if changed { source.scene_edits(&positions, &transforms)? } else { None };
+    Ok(MeshDraft::Native { source: source.clone(), positions: changed.then(|| std::sync::Arc::new(positions)),
+        transforms: changed.then(|| std::sync::Arc::new(transforms)),
+        scene_edits, topology: None, scene_topology_edits: None })
 }
 
 pub(super) fn pointer_transform(

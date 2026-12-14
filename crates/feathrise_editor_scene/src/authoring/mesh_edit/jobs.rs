@@ -19,6 +19,8 @@ pub(super) enum JobKind {
 }
 
 pub(super) enum Prepared {
+    PaintSample(Arc<NativeSource>, [u8; 3]),
+    MaterialNodes(Arc<NativeSource>, super::material_nodes::NodePanel),
     Texture(Arc<[u8]>),
     Source { record: ScenePlacementRecord, mesh: Arc<WorldMesh> },
     NativeSource { source: Arc<NativeSource>, mesh: Arc<WorldMesh>, preserve_selection: bool },
@@ -64,7 +66,7 @@ impl MeshEditJobs {
     pub(super) fn validation_status(&self) -> String {
         let waiting = self.waiting.map(|kind| match kind {
             JobKind::Enter => "进入", JobKind::Subdivide => "细分",
-            JobKind::Texture => "读取基础色贴图",
+            JobKind::Texture => "准备材质和贴图",
             JobKind::Motion => "手势", JobKind::BoxSelection => "框选",
         });
         format!("票据 {}，等待 {:?}，排队 {}，运行 {}，退休 {}", self.ticket, waiting,

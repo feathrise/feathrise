@@ -20,11 +20,12 @@ pub(super) struct MenuList;
 pub(super) enum FormKind { Rename, Trim, Scale }
 
 #[derive(Clone, Copy, PartialEq, Eq, Component)]
-pub(super) enum Field { Name, Start, End, Duration }
+pub(super) enum Field { Name, Start, End, Duration, PoseName }
 
 impl Field {
     fn label(self) -> &'static str {
-        match self { Self::Name => "动画名称", Self::Start => "起点（秒）", Self::End => "终点（秒）", Self::Duration => "目标时长（秒）" }
+        match self { Self::Name => "动画名称", Self::Start => "起点（秒）", Self::End => "终点（秒）",
+            Self::Duration => "目标时长（秒）", Self::PoseName => "姿势名" }
     }
 }
 
@@ -96,8 +97,9 @@ fn caption(text: &'static str, color: Color) -> impl Scene {
             font_size: px(metrics::FONT_CONTROL) } TextColor(color) }
 }
 
-fn field(kind: Field) -> impl Scene {
+pub(super) fn field(kind: Field) -> impl Scene {
     let title = kind.label();
+    let width = match kind { Field::Name => 155, Field::PoseName => 124, _ => 78 };
     bsn! { Node { align_items: AlignItems::Center, column_gap: px(3) }
         Children [@caption(title, colors::TEXT_PRIMARY)--
             ~{kind} ~{Name::new(title)} EditorTextInput ~{bevy::input_focus::tab_navigation::TabIndex(0)}
@@ -106,7 +108,7 @@ fn field(kind: Field) -> impl Scene {
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
                 font_size: px(metrics::FONT_CONTROL) }
             TextColor(colors::TEXT_PRIMARY) TextLayout::no_wrap()
-            Node { width: px(if kind == Field::Name { 155 } else { 78 }), min_width: px(0), height: px(26),
+            Node { width: px(width), min_width: px(0), height: px(26),
                 padding: UiRect::horizontal(px(5)), border: px(1), overflow: Overflow::clip() }
             BackgroundColor(colors::INPUT_BG) BorderColor::all(colors::INPUT_BORDER)
         ] }
@@ -301,6 +303,7 @@ pub(super) fn input(
                 if !parents.iter_ancestors(id).any(|parent| parent == row) { continue; }
                 let value: &str = match slot {
                     Field::Name => name, Field::Start => "0",
+                    Field::PoseName => continue,
                     Field::End | Field::Duration => &duration,
                 };
                 field.clear();

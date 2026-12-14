@@ -93,6 +93,10 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
         }
         Command::ScaleClipDuration { id, .. } => clip_position(*id)?,
         Command::Pose { clip, time, draft } => return pose_edit(document, *clip, &[(*time, draft.clone())]),
+        Command::ApplyStoredPose { clip, time, pose } => {
+            let draft = document.restore_pose(pose)?;
+            return pose_edit(document, *clip, &[(*time, draft)]);
+        }
         Command::MirrorPose { clip, time, draft } => {
             let original = document.clips.get(*clip).ok_or("动作已改变")?;
             let mirrored = super::kinematics::mirror(document, original, *time, draft.as_ref())?;

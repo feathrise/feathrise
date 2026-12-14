@@ -161,6 +161,22 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     let live_mesh = &steps["standalone_glb_mesh_live_preview"];
     let subdivision = &steps["standalone_glb_mesh_subdivision"];
     let surface = &steps["standalone_glb_surface"];
+    let nodes = &steps["standalone_glb_material_nodes"];
+    let sculpt = &steps["standalone_glb_sculpt"];
+    let topology = &steps["standalone_glb_retopology"];
+    if sculpt["moved_corners"].as_u64().unwrap_or_default() == 0 || sculpt["separate_arm_unchanged"] != true
+        || topology["vertices"] != 40 || topology["triangles"] != 48 || topology["both_undone"] != true {
+        return Err("独立 GLB 的雕刻、局部重拓扑或连续撤销证据不完整".into());
+    }
+    let paint = &steps["standalone_glb_texture_paint"];
+    if paint["brush_pixels"].as_u64().unwrap_or_default() == 0 || paint["undo_restored_nodes"] != true {
+        return Err("三维纹理绘制未验证笔刷颜色和撤销后恢复原节点".into());
+    }
+    if nodes["visible_base_and_metallic_roughness"] != true || nodes["undo_visible"] != true
+        || proof["window"]["screenshots"]["standalone-glb-material-nodes.png"]["node_gold_pixels"].as_u64().unwrap_or(0) == 0
+        || nodes["reloaded_recipe"]["nodes"][3]["inputs"] != json!([2,0]) {
+        return Err("节点材质的接线、贴图、重读或撤销证据不完整".into());
+    }
     if surface["uv_changed"] != true || surface["uv_count"].as_u64().is_none_or(|count| count == 0)
         || surface["picked_image"] != "swatch.png" || surface["texture_loaded"] != true
         || surface["history_offsets"] != json!([2, 1, 2, 1, 0]) || surface["undo_redo_visible"] != true
@@ -258,6 +274,18 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         return Err("原片段 IK、镜像和锁脚历史、保存或重载证据不完整".into());
     }
     let skin_hash = saved_pose["source_after_sha256"].as_str().ok_or("姿势保存后缺少蒙皮文件摘要")?;
+    let library = &steps["standalone_glb_pose_library"];
+    let poses = read_json(&root.join(".feathrise/poses.json"))?;
+    if library["path"] != fixture::SKIN_AUTHOR || library["pose"] != "pose"
+        || poses["version"] != 1 || poses["poses"][0][0] != library["pose"]
+        || poses["poses"][0][1].as_array().is_none_or(Vec::is_empty)
+        || library["path_points"].as_u64().is_none_or(|n| n < 3)
+        || library["first"] == library["last"] || library["before"] == library["stored"]
+        || library["history_commands"] != 6 || library["save_receipt"] != json!({"Ok":null})
+        || library["disk"]["clips"] != 2 || library["disk"]["source_after_sha256"] == skin_hash {
+        return Err("工程姿势库、关节轨迹或跨动作插帧落盘证据不完整".into());
+    }
+    let skin_hash = library["disk"]["source_after_sha256"].as_str().ok_or("跨动作插帧后缺少文件摘要")?;
     let mut final_assets = fixture::fingerprints(&assets)?;
     let authored_bytes = fs::read(assets.join(fixture::AUTHOR)).map_err(|error| error.to_string())?;
     final_assets.insert(fixture::AUTHOR.into(), sha256(&authored_bytes));
@@ -282,12 +310,16 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         "project-motion-edit.png", "replaced.png", "standalone-glb-cuboid.png", "standalone-glb-morph-face.png",
         "standalone-glb-mesh-elements.png", "standalone-glb-mesh-drag.png",
         "standalone-glb-mesh-subdivision.png", "standalone-glb-surface.png", "standalone-glb-mesh-reopened.png",
+        "standalone-glb-material-nodes.png",
+        "standalone-glb-sculpt.png", "standalone-glb-retopology.png",
+        "standalone-glb-texture-paint.png",
         "standalone-glb-skin-drag.png", "standalone-glb-skin-restored.png", "standalone-glb-skin-reopened.png",
         "standalone-glb-skin-playing.png", "standalone-glb-skin-modeling-rest.png", "standalone-glb-skin-morph-pick.png",
         "standalone-glb-skin-unsaved-rest.png", "standalone-glb-skin-unsaved-playing.png",
         "standalone-glb-skin-unsaved-reentered.png",
         "standalone-glb-skin-morph-face.png", "standalone-glb-skin-morph-reopened.png",
         "standalone-glb-kinematics.png",
+        "standalone-glb-pose-library.png",
         #[cfg(windows)]
         "title-fps.png",
     ] {

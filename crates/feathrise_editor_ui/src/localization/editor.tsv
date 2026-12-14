@@ -2075,9 +2075,62 @@ mesh.surface.unwrap	自动展开 UV	Unwrap UV
 mesh.surface.shrink	缩小 UV	UV −
 mesh.surface.enlarge	放大 UV	UV +
 mesh.surface.create	新建并分配	New & Assign
+mesh.paint.open	纹理绘制	Paint Texture
+mesh.paint.brush	画笔	Brush
+mesh.paint.erase	橡皮擦	Eraser
+mesh.paint.fill	填充	Fill
+mesh.paint.pick	吸色	Sample
+mesh.paint.smaller	笔径 −	Size −
+mesh.paint.larger	笔径 +	Size +
+mesh.paint.mirror	X 镜像	Mirror X
+mesh.paint.blank	空白贴图	Blank Texture
+mesh.paint.save	保存贴图	Save in GLB
 mesh.surface.image	图片材质	Image Material
 mesh.surface.assign	分配到选面	Assign to Faces
 animation.pose.ik	末端 IK	Two-bone IK
 animation.pose.lock	锁脚起点	Start Foot Lock
 animation.pose.lock_end	锁到此帧	Lock to Frame
 animation.pose.mirror	镜像插帧	Key Mirrored Pose
+mesh.nodes.toggle	材质节点	Material Nodes
+mesh.nodes.previous	上一节点	Previous
+mesh.nodes.next	下一节点	Next
+mesh.nodes.input_a	输入 A	Input A
+mesh.nodes.input_b	输入 B	Input B
+mesh.nodes.add_color	＋颜色	+ Color
+mesh.nodes.add_checker	＋棋格	+ Checker
+mesh.nodes.add_gradient	＋渐变	+ Ramp
+mesh.nodes.add_noise	＋噪波	+ Noise
+mesh.nodes.add_mix	＋混合	+ Mix
+mesh.nodes.add_multiply	＋叠底	+ Multiply
+mesh.nodes.less	参数 −	Value −
+mesh.nodes.more	参数 +	Value +
+mesh.nodes.base	接基础色	Base
+mesh.nodes.rough	接粗糙度	Rough
+mesh.nodes.metal	接金属度	Metal
+mesh.nodes.glow	接发光	Emission
+mesh.nodes.tint	写入颜色	Set Color
+mesh.nodes.remove	删除节点	Remove
+mesh.nodes.load	读取节点	Load
+mesh.nodes.apply	烘焙选面	Bake
+mesh.nodes.color	颜色	Color
+mesh.nodes.checker	棋格	Checker
+mesh.nodes.gradient	渐变	Gradient
+mesh.nodes.noise	噪波	Noise
+mesh.nodes.mix	混合	Mix
+mesh.nodes.multiply	正片叠底	Multiply
+mesh.sculpt.lower	压低	Lower
+mesh.sculpt.grab	抓取	Grab
+mesh.sculpt.weaker	力度 −	Power −
+mesh.sculpt.stronger	力度 +	Power +
+mesh.sculpt.exit	退出雕刻	Exit Sculpt
+mesh.shape.retopologize	重拓扑	Retopologize
+mesh.shape.rotate_edge	翻转共边	Flip Edge
+animation.pose.library	姿势库	Pose Library
+animation.pose.motion_path	运动轨迹	Motion Path
+animation.pose.preset_name	姿势名	Pose Name
+animation.pose.previous	上个姿势	Previous Pose
+animation.pose.next	下个姿势	Next Pose
+animation.pose.store	另存姿势	Save New Pose
+animation.pose.apply	应用插帧	Apply and Key
+animation.pose.delete	删除姿势	Delete Pose
+animation.pose.confirm_delete	确认删除	Confirm Delete

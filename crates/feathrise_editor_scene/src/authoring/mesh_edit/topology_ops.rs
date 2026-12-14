@@ -7,6 +7,7 @@ mod loop_cut;
 mod mesh;
 mod native;
 mod shape;
+mod retopology; // 在原始面上插入重心点并局部重连，保留折痕与图元分界。
 mod extrusion;
 mod subdivide;
 mod subdivision_surface;

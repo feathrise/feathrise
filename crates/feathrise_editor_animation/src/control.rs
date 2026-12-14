@@ -48,6 +48,8 @@ pub(super) fn input(
     fields: Query<&AnimationNumericInput, Without<feathrise_editor_ui::NumericInputDisabled>>,
     scene: Option<ResMut<SceneTimelineHost>>,
     management: Option<Res<super::clip_management::ClipManagement>>,
+    mut library: Option<ResMut<super::pose_library::PoseLibrary>>,
+    names: Query<(&super::clip_management::Field, &bevy::text::EditableText)>,
 ) {
     let host = &context.host;
     state.sync_animation_scope(host.tab, host.open && !host.closing && !host.switching_scene, host.weights_own_viewport);
@@ -180,7 +182,14 @@ pub(super) fn input(
                 // 后台采样可能落后于播放头。留在当前标签编辑用户实际看到的帧。
                 state.seek(time);
             }
-            if button.action == AnimationAction::CreateMorphTrack {
+            if let AnimationAction::Library(operation) = button.action {
+                if let Some(library) = library.as_deref_mut()
+                    && let Some((_, name)) = names.iter().find(|(kind, _)| **kind == super::clip_management::Field::PoseName)
+                    && !name.is_composing()
+                {
+                    library.operate(&mut state, operation, &name.value().to_string());
+                }
+            } else if button.action == AnimationAction::CreateMorphTrack {
                 let Some((_, node)) = morph_track_target(&state, selection.as_deref())
                     .filter(|candidate| target.is_some_and(|target| target.0 == Some(*candidate)))
                 else {
@@ -340,6 +349,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
         Undo | Redo | InsertKey | DeleteKey | CycleInterpolation | InsertPose | PasteKeys
             | SelectPose | MovePose | RotatePose | ScalePose | TransformPose | ToggleAutoKey | ResetPose
             | ToggleIk | LockFoot | MirrorPose
+            | TogglePoseLibrary | ToggleMotionPath | Library(_)
             | PreviousMorphTarget | NextMorphTarget
     ) && !state.editable()
     {
@@ -422,6 +432,18 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             if let Some(session) = state.current_mut() {
                 session.ik_enabled = false;
                 session.select_tool_channel(tool);
+            }
+            state.changed();
+        }
+        Library(_) => return, // 依赖工程目录和输入框，已在控件释放时交给姿势库。
+        TogglePoseLibrary | ToggleMotionPath => {
+            if state.retargeting() || state.busy() { return; }
+            let Some(session) = state.current_mut() else { return; };
+            if action == TogglePoseLibrary {
+                session.show_pose_library = !session.show_pose_library;
+            } else {
+                session.show_motion_path = !session.show_motion_path;
+                if session.show_motion_path { state.status = "选中关节查看整段运动轨迹，蓝色起始，橙色结束".into(); }
             }
             state.changed();
         }

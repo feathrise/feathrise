@@ -34,6 +34,101 @@ fn assert_one_commit(app: &App, before: &ScenePlacementRecord, after: &ScenePlac
 }
 
 #[test]
+fn selected_quad_retopology_preserves_the_boundary_and_commits_once() {
+    let (mut app, _, node) = ortho_app();
+    enter(&mut app, node);
+    selection(&mut app, node, MeshElementKind::Face, 1);
+    let before = current(&app).clone();
+    preview_shape(&mut app, node, ShapeEdit::Retopologize);
+    let draft = preview(&app);
+    let geometry = draft.asset_target.editable_geometry().unwrap();
+    assert_eq!((geometry.vertex_count(), geometry.face_count()), (10, 11));
+    assert_eq!(&geometry.vertices()[..8], before.asset_target.editable_geometry().unwrap().vertices());
+    request(&mut app, MeshEditAction::Confirm);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert_one_commit(&app, &before, &draft);
+}
+
+#[test]
+fn sculpt_drag_uses_visible_mask_cancels_and_commits_once_on_release() {
+    use std::time::{Instant, Duration};
+    let (mut app, _, node) = ortho_app();
+    enter(&mut app, node);
+    let before = current(&app).clone();
+    let points = world_vertices(&before).unwrap();
+    let camera = fixture::camera(&app);
+    let chosen = points.iter().position(|&p| visible_point(camera, p, &points)).unwrap();
+    let start = camera.project(points[chosen]).unwrap() * 0.95;
+    selection(&mut app, node, MeshElementKind::Vertex, 1 << chosen);
+    for action in [SculptAction::Toggle, SculptAction::Mask, SculptAction::Radius(true), SculptAction::Strength(true)] {
+        request(&mut app, MeshEditAction::Sculpt(action));
+        fixture::step(&mut app, node, start);
+    }
+    for cancel in [true, false] {
+        fixture::step(&mut app, node, start);
+        mouse(&mut app, true);
+        fixture::step(&mut app, node, start);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            fixture::step(&mut app, node, start);
+            if app.world().resource::<MeshEditState>().movement.as_ref().is_some_and(|m| m.valid) { break; }
+            assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+            std::thread::yield_now();
+        }
+        let draft = preview(&app);
+        let changed = world_vertices(&draft).unwrap();
+        for i in 0..8 { assert_eq!(points[i] != changed[i], i == chosen); }
+        assert_eq!(current(&app), &before);
+        if cancel { request(&mut app, MeshEditAction::Cancel); }
+        mouse(&mut app, false);
+        fixture::step(&mut app, node, start);
+        if cancel {
+            assert_eq!(current(&app), &before);
+            assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+        } else {
+            assert_one_commit(&app, &before, &draft);
+            assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 1);
+        }
+    }
+}
+
+#[test]
+fn sculpt_grab_commits_the_release_point_even_if_a_segment_is_still_running() {
+    use std::time::{Duration, Instant};
+    let (mut app, _, node) = ortho_app();
+    enter(&mut app, node);
+    let before = current(&app).clone();
+    let points = world_vertices(&before).unwrap();
+    let camera = fixture::camera(&app);
+    let index = points.iter().position(|&p| visible_point(camera, p, &points)).unwrap();
+    let projected = camera.project(points[index]).unwrap();
+    let start = projected * 0.95;
+    let delta = Vec2::new(3.0, 0.0) / (camera.size * camera.inverse_scale);
+    selection(&mut app, node, MeshElementKind::Vertex, 1 << index);
+    for action in [SculptAction::Toggle, SculptAction::Mask, SculptAction::Tip(SculptTip::Grab)] {
+        request(&mut app, MeshEditAction::Sculpt(action));
+        fixture::step(&mut app, node, start);
+    }
+    fixture::step(&mut app, node, start);
+    mouse(&mut app, true);
+    fixture::step(&mut app, node, start);
+    fixture::step(&mut app, node, start - delta);
+    mouse(&mut app, false);
+    fixture::step(&mut app, node, start + delta);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.world().resource::<MeshEditState>().moving() {
+        // 松手后继续向反方向移动。迟到的指针不能替换释放时冻结的终点。
+        fixture::step(&mut app, node, start - 2.0 * delta);
+        assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+        std::thread::yield_now();
+    }
+    let after = current(&app);
+    assert_one_commit(&app, &before, after);
+    let point = camera.project(world_vertices(after).unwrap()[index]).unwrap();
+    assert!((point - projected).dot(delta) > 0.0, "必须采用释放时的正向位移");
+}
+
+#[test]
 fn modal_s_scales_only_selected_shared_points_and_cancel_then_commit_has_one_history() {
     let (mut app,_,node) = ortho_app(); enter(&mut app,node);
     let face = (0..6).find(|&i| element_vertices(MeshElementKind::Face, i) == 0b11001100).unwrap();

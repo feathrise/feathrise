@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use super::gizmo::GizmoCamera;
 
 mod buffers;
-pub use buffers::{SkeletonBuffers, has_lines};
+pub use buffers::{SkeletonBuffers, has_lines, spawn_skeleton_lines};
 
 pub const JOINT_COLOR: Color = Color::srgb(0.96, 0.98, 1.0);
 pub const BONE_COLOR: Color = Color::srgba(0.87, 0.93, 0.99, 0.85);

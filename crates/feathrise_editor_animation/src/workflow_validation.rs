@@ -190,6 +190,11 @@ fn animation_action(command: AnimationCommand) -> Control {
         AnimationCommand::ToggleIk => Glb(AnimationAction::ToggleIk),
         AnimationCommand::LockFoot => Glb(AnimationAction::LockFoot),
         AnimationCommand::MirrorPose => Glb(AnimationAction::MirrorPose),
+        AnimationCommand::TogglePoseLibrary => Glb(AnimationAction::TogglePoseLibrary),
+        AnimationCommand::ToggleMotionPath => Glb(AnimationAction::ToggleMotionPath),
+        AnimationCommand::SavePose => Glb(AnimationAction::Library(LibraryAction::Save)),
+        AnimationCommand::RefreshPoses => Glb(AnimationAction::Library(LibraryAction::Refresh)),
+        AnimationCommand::ApplyPose => Glb(AnimationAction::Library(LibraryAction::Apply)),
         AnimationCommand::ResetPose => Glb(AnimationAction::ResetPose),
         AnimationCommand::CreateClip => Glb(AnimationAction::CreateClip),
         AnimationCommand::ToggleAutoKey => Glb(AnimationAction::ToggleAutoKey),
@@ -197,6 +202,7 @@ fn animation_action(command: AnimationCommand) -> Control {
         AnimationCommand::InsertPose => Glb(AnimationAction::InsertPose),
         AnimationCommand::InsertKey => Timeline(Action::InsertKey),
         AnimationCommand::FirstFrame => Timeline(Action::First),
+        AnimationCommand::LastFrame => Timeline(Action::Last),
         AnimationCommand::NextFrame => Timeline(Action::NextFrame),
         AnimationCommand::PreviousKey => Timeline(Action::PreviousKey),
         AnimationCommand::NextKey => Timeline(Action::NextKey),
@@ -233,6 +239,38 @@ pub fn original_manage_button(world: &mut World) -> Option<Entity> {
 #[cfg(feature = "validation")]
 pub fn original_duplicate_button(world: &mut World) -> Option<Entity> {
     super::clip_management::original_button(world, false)
+}
+
+#[cfg(feature = "validation")]
+pub fn pose_name_input(world: &mut World) -> Option<Entity> {
+    world.query::<(Entity, &super::clip_management::Field, &ComputedNode, &InheritedVisibility)>()
+        .iter(world).find_map(|(entity, field, layout, visible)| {
+            (*field == super::clip_management::Field::PoseName && visible.get() && !layout.is_empty()).then_some(entity)
+        })
+}
+
+#[cfg(feature = "validation")]
+pub fn pose_library_entry(world: &World) -> Option<(u64, &str)> {
+    world.get_resource::<super::pose_library::PoseLibrary>()?.confirmed_entry()
+}
+
+/// 核对原相机实际看得到的线带首尾和点数，不能用后台算好的临时点冒充显示结果。
+#[cfg(feature = "validation")]
+pub fn motion_path(world: &World, node: usize) -> Option<(Vec3, Vec3, usize)> {
+    use bevy::camera::visibility::RenderLayers;
+    let state = world.resource::<AnimationEditorState>();
+    let session = state.current()?;
+    if !session.show_motion_path || session.selected_node != Some(node) { return None; }
+    let camera = world.resource::<AssetPreviewState>().camera?;
+    let layers = world.get::<RenderLayers>(camera)?;
+    let assets = world.resource::<Assets<GizmoAsset>>();
+    world.iter_entities().find_map(|entity| {
+        if !entity.contains::<super::motion_path::MotionPath>()
+            || !layers.intersects(entity.get::<RenderLayers>()?) { return None; }
+        let lines = assets.get(&entity.get::<Gizmo>()?.handle)?.buffer().buffer();
+        let points = lines.strip_positions.iter().copied().filter(|point| point.is_finite());
+        Some((points.clone().next()?, points.clone().next_back()?, points.count()))
+    })
 }
 
 /// 返回原控件及其可用性。只读检查同时服务于动画和工程目录的真窗口验收。

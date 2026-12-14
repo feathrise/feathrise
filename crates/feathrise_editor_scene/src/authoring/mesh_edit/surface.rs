@@ -1,6 +1,7 @@
 //! 共用建模工作台的 UV 与材质入口。面号、图元、工程、文档及贴图选择都绑定同一次作者操作。
 
 use super::{
+    NodeAction, material_nodes::{Graph, NodePanel},
     MeshEditState, MeshElementKind, MeshSurfaceAction,
     jobs::{JobKind, Prepared}, mesh_geometry::WorldMesh, native_source::{NativeOrigin, NativeSource},
     selection::MeshSelection, types::EditTarget,
@@ -25,12 +26,20 @@ pub(crate) const SWATCHES: [[u8; 3]; 8] = [
 
 #[derive(Default)]
 pub(super) struct SurfacePanel {
+    pub nodes: NodePanel,
+    pub paint: super::paint::PaintPanel,
     pub open: bool,
     color: usize,
     material: usize,
     picker: Option<(u64, Arc<NativeSource>, MeshSelection)>,
     // 场景静态模型切到同一工作台的完整源文档时，只允许同一文件、同一节点复用选区。
     pub entering: Option<(PathBuf, usize, Arc<WorldMesh>, MeshSelection)>,
+}
+
+// 烘焙也在原结构写入任务内执行，提交前不在主线程生成任何贴图。
+enum SurfaceChange {
+    Direct(MeshSurfaceEdit),
+    Bake(Arc<Graph>),
 }
 
 impl MeshEditState {
@@ -50,6 +59,16 @@ impl MeshEditState {
     }
 
     pub(crate) fn surface_available(&self, action: MeshSurfaceAction) -> bool {
+        use MeshSurfaceAction::*;
+        match action {
+            Paint(super::PaintAction::Toggle) => return self.surface_open(),
+            Paint(_) => return self.paint_open(),
+            Nodes(NodeAction::Toggle) => return self.surface_open(),
+            Nodes(_) => return self.nodes_open(),
+            Unwrap | Translate(..) | Rotate(_) | Scale(_) | NewMaterial | Texture | Assign
+                if self.nodes_open() || self.paint_open() => return false,
+            _ => {}
+        }
         if action == MeshSurfaceAction::Toggle {
             return self.surface_source().is_some_and(|source| match &source.origin {
                 NativeOrigin::Asset { .. } => true,
@@ -61,6 +80,9 @@ impl MeshEditState {
 
     pub(crate) fn surface_selected(&self, action: MeshSurfaceAction) -> bool {
         match action {
+            MeshSurfaceAction::Paint(command) => self.surface.paint.selected(command),
+            MeshSurfaceAction::Color(index) if self.paint_open() => SWATCHES[index] == self.surface.paint.color,
+            MeshSurfaceAction::Nodes(command) => self.node_selected(command),
             MeshSurfaceAction::Toggle => self.surface_open(),
             MeshSurfaceAction::Color(index) => index == self.surface.color,
             _ => false,
@@ -88,7 +110,16 @@ impl MeshEditState {
         };
         let count = document.material_count();
         match action {
+            Paint(command) => return self.paint_action(command, animation),
+            Nodes(command) if command != NodeAction::Apply => {
+                self.surface.picker = None;
+                let slot = self.surface.material.min(count.saturating_sub(1));
+                return self.node_action(command, source, slot, SWATCHES[self.surface.color]);
+            }
             Toggle => {
+                self.sculpt.active = None;
+                self.surface.paint.close();
+                self.surface.nodes.open = false;
                 if self.kind != MeshElementKind::Face {
                     self.kind = MeshElementKind::Face;
                     self.selected = MeshSelection::default();
@@ -101,19 +132,24 @@ impl MeshEditState {
             }
             Color(index) if index < SWATCHES.len() => {
                 self.surface.color = index;
+                self.surface.paint.color = SWATCHES[index];
+                if self.paint_open() { return Ok("已选择绘制颜色"); }
+                if self.nodes_open() { return Ok("点「写入颜色」修改当前颜色节点，或点「＋颜色」新增节点"); }
                 return Ok("已选择新材质的基础色");
             }
             StepMaterial(step) if count > 0 => {
                 self.surface.material = self.surface.material.min(count - 1).wrapping_add_signed(step as isize);
                 if self.surface.material == usize::MAX { self.surface.material = count - 1; }
                 self.surface.material %= count;
-                return Ok("点击「分配」应用到选面");
+                return Ok(if self.nodes_open() { "点「读取节点」载入所选材质的配方" } else { "点击「分配」应用到选面" });
             }
             StepMaterial(_) | Assign if count == 0 => return Err("请先创建材质".into()),
             _ => {}
         }
         if self.kind != MeshElementKind::Face || self.selected.is_empty() { return Err("请先选择要编辑的面".into()); }
-        let operation = match action {
+        let operation = if action == Nodes(NodeAction::Apply) && self.nodes_open() {
+            SurfaceChange::Bake(self.surface.nodes.graph.clone())
+        } else { SurfaceChange::Direct(match action {
             Unwrap => MeshSurfaceEdit::Unwrap,
             Translate(x, y) => MeshSurfaceEdit::Transform { offset: Vec2::new(x as f32, y as f32) * 0.05, angle: 0., scale: 1. },
             Rotate(step) => MeshSurfaceEdit::Transform { offset: Vec2::ZERO, angle: (step as f32 * 15.).to_radians(), scale: 1. },
@@ -134,25 +170,29 @@ impl MeshEditState {
                 return Ok("选择工程内的 PNG 或 JPEG，将创建带基础色贴图的材质并分配到选面");
             }
             _ => return Err("无效的材质或 UV 选项".into()),
-        };
+        }) };
         let animation = animation.ok_or("GLB 文件工作区不可用")?;
         let documents = documents.ok_or("工程文件尚未就绪")?;
         let mesh = self.world_mesh.clone().ok_or("网格选区尚未就绪")?;
         let (node, expected_mesh) = (source.node, source.mesh);
         let selected = self.selected.clone();
-        let uv = matches!(operation, MeshSurfaceEdit::Unwrap | MeshSurfaceEdit::Transform { .. });
+        let uv = matches!(operation, SurfaceChange::Direct(MeshSurfaceEdit::Unwrap | MeshSurfaceEdit::Transform { .. }));
         structure_edits::queue_from_if_changed(animation, binding, session, documents, document, None, move |draft| {
             let faces = mesh.source_faces().ok_or("所选面缺少源 GLB 三角映射")?;
             let chosen = selected.iter().map(|face| faces.get(face)
                 .map(|face| (face.primitive, face.triangle)).ok_or("选面已变化")).collect::<Result<Vec<_>, _>>()?;
-            draft.edit_mesh_surface(node, expected_mesh, &chosen, operation)
+            let edit = match operation {
+                SurfaceChange::Direct(edit) => edit,
+                SurfaceChange::Bake(graph) => graph.bake()?,
+            };
+            draft.edit_mesh_surface(node, expected_mesh, &chosen, edit)
         })?;
         if let Some(EditTarget::Native(target)) = &mut self.target {
             target.pending_commit = Some(0);
             // UV 接缝仅复制角，三角顺序始终不变。分配材质可能重排面，重读后再核对选区。
             target.pending_selection = uv.then(|| (self.kind, self.selected.clone()));
         }
-        if matches!(action, NewMaterial | Texture) { self.surface.material = count; }
+        if matches!(action, NewMaterial | Texture | Nodes(NodeAction::Apply)) { self.surface.material = count; }
         self.surface.picker = None;
         Ok("正在更新所选面的 UV 与材质")
     }

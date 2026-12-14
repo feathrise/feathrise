@@ -16,6 +16,7 @@ pub(super) enum AnimationWriteControls {
     Clip,
     History, // 撤销唯一动作后仍可重做或保存。
     Skeleton, // 仅直接编辑 GLB 骨架，场景摆放轨道与重定向模型不借用它的骨长。
+    PoseLibrary,
     MorphTrack,
     MorphValues,
 }
@@ -26,6 +27,9 @@ pub(super) struct AnimationDirectSourceControls;
 
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct ClipNavigation;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryAction { Previous, Next, Save, Apply, Rename, Delete, Refresh }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AnimationAction {
@@ -56,6 +60,9 @@ pub enum AnimationAction {
     ToggleIk,
     LockFoot,
     MirrorPose,
+    TogglePoseLibrary,
+    ToggleMotionPath,
+    Library(LibraryAction),
     InsertPose,
     ToggleAutoKey,
     ResetPose,
@@ -105,6 +112,7 @@ pub(super) enum AnimationLabel {
     Clip,
     ClipParameters,
     ClipSummary,
+    PoseSummary,
     Status,
     Bone,
     Model,

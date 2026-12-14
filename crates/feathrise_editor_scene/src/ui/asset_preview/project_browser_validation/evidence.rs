@@ -19,7 +19,7 @@ use std::{
 pub(super) type CaptureTask = Mutex<mpsc::Receiver<Result<Option<Value>, String>>>;
 
 #[derive(Clone, Copy)]
-pub(super) enum Region { Help(URect), Uv(URect) }
+pub(super) enum Region { Help(URect), Uv(URect), NodePreview(URect) }
 
 pub(super) fn capture(
     world: &mut World,
@@ -54,12 +54,13 @@ pub(super) fn capture(
                     let (region, key, background) = match check {
                         Region::Help(rect) => (rect, "help_text_pixels", 70),
                         Region::Uv(rect) => (rect, "uv_selected_pixels", 100),
+                        Region::NodePreview(rect) => (rect, "node_gold_pixels", 100),
                     };
                     let max = region.max.min(UVec2::new(width, height));
                     if region.min.cmpge(max).any() { return Ok(None); }
                     let mut light = 0;
                     let mut dark = 0;
-                    // 按控件实际矩形检查正文浅色字形或 UV 选面的橙色边线，均须有深色底。
+                    // 检查控件实际矩形，节点预览还应显示夹具的蓝灰底和金色渐变，排除重载过渡帧。
                     for y in region.min.y..max.y {
                         for x in region.min.x..max.x {
                             let [r, g, b, _] = image.get_pixel(x, y).0;
@@ -68,6 +69,7 @@ pub(super) fn capture(
                             light += u32::from(match check {
                                 Region::Help(_) => dimmest > 100 && brightest - dimmest < 32,
                                 Region::Uv(_) => r > 160 && g > 100 && r.saturating_sub(g) > 20 && g.saturating_sub(b) > 20,
+                                Region::NodePreview(_) => r > 160 && r > g && g > b && b > 35,
                             });
                             dark += u32::from(brightest < background);
                         }

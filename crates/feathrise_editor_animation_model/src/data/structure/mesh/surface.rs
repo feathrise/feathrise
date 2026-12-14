@@ -1,6 +1,7 @@
 //! 面选区的 GLB 表面编辑。新材质和 UV 接缝只影响目标节点，共享网格、其他材质和原文件保持原样。
 
 mod unwrap;
+mod texture;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +16,8 @@ pub enum MeshSurfaceEdit {
     Unwrap,
     Transform { offset: Vec2, angle: f32, scale: f32 },
     Create { color: [f32; 4], image: Option<Arc<[u8]>> },
+    /// 颜色和发光为 sRGB，金属粗糙图使用 glTF 的 G、B 线性通道。
+    Nodes { recipe: Value, base: Vec<u8>, factors: Option<Vec<u8>>, emissive: Option<Vec<u8>> },
     Assign(usize),
 }
 
@@ -58,13 +61,33 @@ impl GlbStructure {
         let mut output = self.append_output()?;
         let binary = &mut output.bytes;
         match operation {
-            MeshSurfaceEdit::Create { .. } | MeshSurfaceEdit::Assign(_) => {
+            MeshSurfaceEdit::Create { .. } | MeshSurfaceEdit::Nodes { .. } | MeshSurfaceEdit::Assign(_) => {
+                // 双面来源常用于衣摆、发片。换色或换图不能让这些薄面从背面消失。
+                let double_sided = || parts.keys().any(|&index| mesh["primitives"][index]["material"].as_u64()
+                    .is_some_and(|slot| self.json["materials"][slot as usize]["doubleSided"] == true));
                 let material = match operation {
                     MeshSurfaceEdit::Create { color, image } => {
-                        // 双面来源常用于衣摆、发片。换色或换图不能让这些薄面从背面消失。
-                        let double_sided = parts.keys().any(|&index| mesh["primitives"][index]["material"].as_u64()
-                            .is_some_and(|slot| self.json["materials"][slot as usize]["doubleSided"] == true));
-                        add_material(&mut draft, binary, color, image.as_deref(), double_sided)?
+                        add_material(&mut draft, binary, color, image.as_deref(), double_sided())?
+                    }
+                    MeshSurfaceEdit::Nodes { recipe, base, factors, emissive } => {
+                        let id = add_material(&mut draft, binary, [1.; 4], Some(&base), double_sided())?;
+                        let slot = &mut draft["materials"][id];
+                        slot["name"] = json!(format!("节点材质 {}", id + 1));
+                        slot["extras"]["feathriseMaterialNodes"] = recipe;
+                        if let Some(bytes) = factors {
+                            let texture = add_base_texture(&mut draft, binary, &bytes)?;
+                            let pbr = &mut draft["materials"][id]["pbrMetallicRoughness"];
+                            pbr["metallicRoughnessTexture"] = json!({"index":texture});
+                            pbr["roughnessFactor"] = json!(1.0);
+                            pbr["metallicFactor"] = json!(1.0);
+                        }
+                        if let Some(bytes) = emissive {
+                            let texture = add_base_texture(&mut draft, binary, &bytes)?;
+                            let slot = &mut draft["materials"][id];
+                            slot["emissiveTexture"] = json!({"index":texture});
+                            slot["emissiveFactor"] = json!([1.,1.,1.]);
+                        }
+                        id
                     }
                     MeshSurfaceEdit::Assign(index) => index,
                     _ => unreachable!(),
@@ -264,20 +287,26 @@ fn add_material(draft: &mut Value, binary: &mut Vec<u8>, color: [f32; 4], image:
     if color[3] < 1. { definition["alphaMode"] = json!("BLEND"); }
     if double_sided { definition["doubleSided"] = json!(true); }
     if let Some(bytes) = image {
-        let mime = crate::data::external::image_mime("", bytes)
-            .filter(|mime| matches!(*mime, "image/png" | "image/jpeg")).ok_or("基础色贴图需要 PNG 或 JPEG 图片")?;
-        let image = list(draft, "images")?.len();
-        let texture = list(draft, "textures")?.len();
-        let view = list(draft, "bufferViews")?.len();
-        let offset = binary.len().next_multiple_of(4);
-        offset.checked_add(bytes.len()).and_then(|end| u32::try_from(end).ok()).ok_or("GLB 贴图超出 4 GiB 缓冲")?;
-        binary.resize(offset, 0);
-        binary.extend_from_slice(bytes);
-        push(draft, "bufferViews", json!({"buffer":0, "byteOffset":offset, "byteLength":bytes.len()}));
-        push(draft, "images", json!({"bufferView":view, "mimeType":mime}));
-        push(draft, "textures", json!({"source":image}));
+        let texture = add_base_texture(draft, binary, bytes)?;
         definition["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index":texture});
     }
     push(draft, "materials", definition);
     Ok(material)
+}
+
+/// 图片材质、节点烘焙与手绘贴图共用一条 GLB 内嵌写入路径。
+fn add_base_texture(draft: &mut Value, binary: &mut Vec<u8>, bytes: &[u8]) -> Result<usize, String> {
+    let mime = crate::data::external::image_mime("", bytes)
+        .filter(|mime| matches!(*mime, "image/png" | "image/jpeg")).ok_or("基础色贴图需要 PNG 或 JPEG 图片")?;
+    let image = list(draft, "images")?.len();
+    let texture = list(draft, "textures")?.len();
+    let view = list(draft, "bufferViews")?.len();
+    let offset = binary.len().next_multiple_of(4);
+    offset.checked_add(bytes.len()).and_then(|end| u32::try_from(end).ok()).ok_or("GLB 贴图超出 4 GiB 缓冲")?;
+    binary.resize(offset, 0);
+    binary.extend_from_slice(bytes);
+    push(draft, "bufferViews", json!({"buffer":0, "byteOffset":offset, "byteLength":bytes.len()}));
+    push(draft, "images", json!({"bufferView":view, "mimeType":mime}));
+    push(draft, "textures", json!({"source":image}));
+    Ok(texture)
 }

@@ -568,7 +568,7 @@ impl WorldMesh {
         });
         selection
     }
-    fn visit_candidates(
+    pub(super) fn visit_candidates(
         &self,
         kind: MeshElementKind,
         camera: MoveCamera,

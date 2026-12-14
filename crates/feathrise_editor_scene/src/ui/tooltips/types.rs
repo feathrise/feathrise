@@ -39,6 +39,7 @@ pub(crate) enum TooltipAction {
     AssetRecent,
     MeshSubdivide,
     MeshShape(crate::authoring::mesh_edit::ShapeEdit),
+    MeshSculpt,
     MeshSymmetry,
     MeshProportional,
     MeshRadius(bool),

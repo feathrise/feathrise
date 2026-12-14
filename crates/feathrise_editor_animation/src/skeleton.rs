@@ -19,7 +19,7 @@ use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ANIMATION_SKEL
 use std::collections::VecDeque;
 
 // 沿用权重骨架一帧的关节量级；每关节至多两条闭合轮廓，上传约 77 KiB/批。
-const JOINTS_PER_BATCH: usize = 256;
+pub(super) const JOINTS_PER_BATCH: usize = 256;
 
 #[derive(Component, Default)]
 struct AnimationSkeleton;
@@ -28,6 +28,7 @@ struct AnimationSkeleton;
 struct Display {
     buffers: SkeletonBuffers,
     view: Option<SkeletonView>,
+    path: super::motion_path::Display,
 }
 
 #[derive(SystemParam)]
@@ -45,6 +46,14 @@ pub(super) struct SkeletonPresentation<'w, 's> {
 }
 
 impl SkeletonPresentation<'_, '_> {
+    pub(super) fn motion_path(&mut self, commands: &mut Commands, state: &super::resources::AnimationEditorState,
+        runtime: &super::preview::PreviewRuntime, view: Option<SkeletonView>, root: Mat4)
+    {
+        if let Some(assets) = self.assets.as_deref_mut() {
+            self.display.path.update(commands, assets, state, runtime, view, root);
+        }
+    }
+
     pub(super) fn view(
         &self,
         preview: &AssetPreviewState,

@@ -26,6 +26,9 @@ pub(crate) struct MeshEditState {
     pub(crate) kind: MeshElementKind,
     pub(crate) symmetry_x: bool,
     pub(crate) proportional: Proportional,
+    pub(crate) sculpt: SculptBrush,
+    // 在途笔段完成前只合并为一个最新坐标，松手时仍要处理最终落点。
+    pub(super) sculpt_pending: Option<Vec2>,
     pub(crate) tool: ViewportMode,
     pub(super) target: Option<EditTarget>,
     pub(super) selected: MeshSelection,
@@ -251,7 +254,8 @@ impl MeshEditState {
     /// 建模手势及等待提交的候选仍占原文件；内置形状存在主 GLB，空气墙保存在自己的文档。
     pub(crate) fn changing_file(&self, draft: Option<&crate::authoring::EditorSceneDraft>) -> Option<std::path::PathBuf> {
         let target = self.target.as_ref()?;
-        if self.movement.is_none() && !matches!(self.jobs.waiting(), Some(JobKind::Subdivide | JobKind::Motion | JobKind::Texture))
+        if self.movement.is_none() && !self.surface.paint.drawing()
+            && !matches!(self.jobs.waiting(), Some(JobKind::Subdivide | JobKind::Motion | JobKind::Texture))
             && !matches!(target, EditTarget::Native(target) if target.pending_commit.is_some()) {
             return None;
         }
@@ -279,6 +283,10 @@ impl MeshEditState {
         if self.symmetry_x {
             caption.push_str(" · ");
             caption.push_str(locale.editor_label("X 对称"));
+        }
+        if let Some(tip) = self.sculpt.active {
+            let name = locale.editor_label(tip.label());
+            return format!("{name} · {:.0} px · {}%", self.sculpt.radius, self.sculpt.strength);
         }
         if self.proportional.enabled {
             let label = locale.editor_label(if self.proportional.linear { "线性衰减" } else { "平滑衰减" });

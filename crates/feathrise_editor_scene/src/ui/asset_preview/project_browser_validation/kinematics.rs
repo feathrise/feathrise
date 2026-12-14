@@ -1,10 +1,10 @@
 //! 接在蒙皮形态键重开之后，使用原片段、可见关节和移动手柄验证姿势编辑、历史及 GLB 保存。
 
 use super::{AnimationCommand as Action, AnimationEditorState, EditorAction, Run, SceneEditorActionButton,
-    capture, click, click_animation, evidence::sha256, skin, workflow_validation};
+    capture, click, click_animation, click_entity, evidence::sha256, key, skin, workflow_validation};
 use crate::{standalone::{advance_pose_drag, joint_move_targets},
     ui::file_manager_validation::pointer_click};
-use bevy::{math::DVec2, prelude::*,
+use bevy::{input::keyboard::Key, input_focus::InputFocus, math::DVec2, prelude::*, text::EditableText,
     tasks::{IoTaskPool, Task, futures::check_ready}};
 use feathrise_editor_animation_model::{data::AnimationDocument, preview::PreviewRuntime, types::PoseTool};
 use serde_json::{Value, json};
@@ -17,7 +17,9 @@ const FOOT: usize = 11;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
     Clip, Open, Edit, Prepare, Select(usize), Pick(usize), Start, Next, Enable(usize), Drag(usize),
-    Mirror, Mirrored, Lock, History(usize), Capture, Save, Readback, Complete,
+    Mirror, Mirrored, Lock, History(usize), Capture, Save, Readback,
+    Path, Library, PoseName, TypeName, Store, Refresh, Inspect, Manage, Duplicate, Last, Apply,
+    Applied, SaveClip, ReloadClip, Complete,
 }
 
 #[derive(Default)]
@@ -33,6 +35,10 @@ pub(super) struct Witness {
     before: Option<Task<Result<String, String>>>,
     hash: Option<String>,
     readback: Option<Task<Result<Value, String>>>,
+    revision: u64,
+    stored_hand: Vec3,
+    before_apply: Vec3,
+    path: Option<(Vec3, Vec3, usize)>,
 }
 
 fn joint(world: &World, node: usize) -> Option<Vec3> {
@@ -45,7 +51,7 @@ fn joint(world: &World, node: usize) -> Option<Vec3> {
 pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: Step) -> Result<Option<Step>, String> {
     // 发生等待时留下原控件与视口截图，便于区分布局、输入和后台发布阻塞。
     let waiting = "standalone-glb-pose-waiting.png";
-    if step != Step::Capture && run.stage_started.elapsed().as_secs() >= 4
+    if !matches!(step, Step::Capture | Step::Inspect) && run.stage_started.elapsed().as_secs() >= 4
         && !run.screenshots.contains_key(waiting) && !capture(world, run, waiting)? {
         return Ok(None);
     }
@@ -95,7 +101,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 pointer_click(world, &mut run.kinematics.click, window, at, MouseButton::Left);
                 return Ok(None);
             }
-            if node == FOOT { Step::Start } else { Step::Enable(node) }
+            match node { FOOT => Step::Start, MIRROR => Step::Path, _ => Step::Enable(node) }
         }
         Step::Start => {
             let Some(foot) = joint(world, FOOT) else { return Ok(None); };
@@ -200,6 +206,115 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 "path":skin::PATH, "source_before_sha256":p.hash, "hand_before":p.start.to_array(), "ik_right_hand":p.hand.to_array(),
                 "foot_before":p.foot.to_array(), "foot_displaced":p.displaced.to_array(), "time":p.time,
                 "history_commands":cursor - p.cursor, "save_receipt":receipt, "disk":disk?,
+            }));
+            p.readback = None;
+            Step::Select(MIRROR)
+        }
+        Step::Path => {
+            if !click_animation(world, run, window, Action::ToggleMotionPath) { return Ok(None); }
+            Step::Library
+        }
+        Step::Library => {
+            if !session.show_motion_path || !click_animation(world, run, window, Action::TogglePoseLibrary) {
+                return Ok(None);
+            }
+            Step::PoseName
+        }
+        Step::PoseName => {
+            // 原生文本框没有工具按钮的 UiInteraction；按实际布局点击，下一帧检查原生焦点。
+            let Some(field) = workflow_validation::pose_name_input(world) else { return Ok(None); };
+            let Some(layout) = world.get::<bevy::ui::UiGlobalTransform>(field) else { return Ok(None); };
+            let at = layout.translation.as_dvec2();
+            if !pointer_click(world, &mut run.kinematics.click, window, at, MouseButton::Left) { return Ok(None); }
+            Step::TypeName
+        }
+        Step::TypeName => {
+            let Some(input) = workflow_validation::pose_name_input(world) else { return Ok(None); };
+            if world.resource::<InputFocus>().get() != Some(input) { return Ok(None); }
+            for (code, name) in [(KeyCode::KeyP, "p"), (KeyCode::KeyO, "o"), (KeyCode::KeyS, "s"), (KeyCode::KeyE, "e")] {
+                key(world, window, code, Key::Character(name.into()), Some(name));
+            }
+            Step::Store
+        }
+        Step::Store => {
+            let Some(input) = workflow_validation::pose_name_input(world) else { return Ok(None); };
+            if world.get::<EditableText>(input).is_none_or(|field| field.value().to_string() != "pose") { return Ok(None); }
+            let Some(hand) = joint(world, MIRROR) else { return Ok(None); };
+            run.kinematics.stored_hand = hand;
+            if !click_animation(world, run, window, Action::SavePose) { return Ok(None); }
+            Step::Refresh
+        }
+        Step::Refresh => {
+            let Some((version, "pose")) = workflow_validation::pose_library_entry(world) else { return Ok(None); };
+            run.kinematics.revision = version;
+            if !click_animation(world, run, window, Action::RefreshPoses) { return Ok(None); }
+            Step::Inspect
+        }
+        Step::Inspect => {
+            let Some((version, "pose")) = workflow_validation::pose_library_entry(world) else { return Ok(None); };
+            let Some(path) = workflow_validation::motion_path(world, MIRROR) else { return Ok(None); };
+            if version <= run.kinematics.revision || path.2 < 3 || path.0.distance(path.1) < 0.01 { return Ok(None); }
+            run.kinematics.path = Some(path);
+            if !capture(world, run, "standalone-glb-pose-library.png")? { return Ok(None); }
+            Step::Manage
+        }
+        Step::Manage | Step::Duplicate => {
+            let button = if step == Step::Manage { workflow_validation::original_manage_button(world) }
+                else { workflow_validation::original_duplicate_button(world) };
+            if !click_entity(world, run, window, button) { return Ok(None); }
+            if step == Step::Manage { Step::Duplicate } else { Step::Last }
+        }
+        Step::Last => {
+            if state.busy() || session.clip != 1 || cursor != run.kinematics.cursor + 5 { return Ok(None); }
+            if !click_animation(world, run, window, Action::LastFrame) { return Ok(None); }
+            Step::Apply
+        }
+        Step::Apply => {
+            if session.position < 0.99 || session.clip != 1 { return Ok(None); }
+            let Some(hand) = joint(world, MIRROR) else { return Ok(None); };
+            if hand.distance(run.kinematics.stored_hand) < 0.01 { return Err("姿势夹具末帧和保存姿势相同".into()); }
+            run.kinematics.before_apply = hand;
+            if !click_animation(world, run, window, Action::ApplyPose) { return Ok(None); }
+            Step::Applied
+        }
+        Step::Applied => {
+            let Some(hand) = joint(world, MIRROR).filter(|_| cursor == run.kinematics.cursor + 6) else { return Ok(None); };
+            if hand.distance(run.kinematics.stored_hand) > 1e-4 { return Err("复制动作末帧应用姿势后位置不符".into()); }
+            Step::SaveClip
+        }
+        Step::SaveClip => {
+            if !click(world, run, window, |button: &SceneEditorActionButton| button.0 == EditorAction::Save) { return Ok(None); }
+            Step::ReloadClip
+        }
+        Step::ReloadClip => {
+            let Some((_, receipt)) = state.project_save_receipt.as_ref().filter(|(path, _)| *path == source)
+                else { return Ok(None); };
+            receipt.as_ref().map_err(Clone::clone)?;
+            if state.busy() || session.dirty() { return Ok(None); }
+            let p = &mut run.kinematics;
+            let (first, last, points) = p.path.ok_or("缺少原始运动轨迹")?;
+            if p.readback.is_none() {
+                let expected = p.stored_hand;
+                p.readback = Some(IoTaskPool::get().spawn(async move {
+                    let bytes = fs::read(&source).map_err(|error| error.to_string())?;
+                    let document = AnimationDocument::load(&source)?;
+                    let point = |clip| workflow_validation::pose_world_at(&document, clip, 1.)?
+                        .get(MIRROR).map(|m| m.transform_point3(Vec3::ZERO));
+                    let before = point(0).ok_or("原动作缺失")?;
+                    let applied = point(1).ok_or("复制的动作缺失")?;
+                    if applied.distance(expected) > 1e-4 || before.distance(last) > 1e-4 {
+                        return Err("姿势落盘后原动作轨迹或复制动作末帧不符".into());
+                    }
+                    Ok(json!({"source_after_sha256":sha256(&bytes),"original_last":before.to_array(),
+                        "applied_last":applied.to_array(),"clips":document.clips.len()}))
+                }));
+            }
+            let Some(disk) = check_ready(p.readback.as_mut().unwrap()) else { return Ok(None); };
+            run.steps.insert("standalone_glb_pose_library".into(), json!({
+                "path":skin::PATH,"pose":workflow_validation::pose_library_entry(world).map(|(_, name)| name),
+                "first":first.to_array(),"last":last.to_array(),"path_points":points,
+                "stored":p.stored_hand.to_array(),"before":p.before_apply.to_array(),
+                "history_commands":cursor-p.cursor,"save_receipt":receipt,"disk":disk?,
             }));
             Step::Complete
         }
