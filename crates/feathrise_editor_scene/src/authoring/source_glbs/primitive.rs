@@ -4,7 +4,6 @@ use super::{GlbParent, GlbStructure, SourceMeshProperties, Vec3};
 use feathrise_scene_content::{
     SceneId, ScenePlacementAssetTarget, ScenePlacementRecord, ScenePlacementsAsset, write_scene_placements_glb,
 };
-use std::collections::HashSet;
 
 // 临时几何也会经过场景作者配方校验，必须有合法的场景标识。移植时只复制网格节点。
 fn primitive_glb(placements: Vec<ScenePlacementRecord>) -> Result<Vec<u8>, String> {
@@ -27,11 +26,7 @@ pub(crate) fn add(
     };
     let collision = *collision;
     let label = crate::authoring::basic_shapes::creation_label(&shape);
-    let children = document.children(parent)?;
-    let names: HashSet<_> = children.iter().map(|node| node.name.as_str()).collect();
-    let name = (0..=children.len()).map(|ordinal| {
-        if ordinal == 0 { label.to_owned() } else { format!("{label}.{ordinal:03}") }
-    }).find(|name| !names.contains(name.as_str())).ok_or("无法为新网格分配名称")?;
+    let name = document.new_mesh_name(parent, label)?;
     let bytes = primitive_glb(vec![ScenePlacementRecord {
         id: name, asset_path: String::new(), asset_target: shape, editor: Default::default(),
         collision_layer: Default::default(), mesh_lod: None, terrain_binding: None, terrain_patch: None, building_preset_id: None, courtyard: None,

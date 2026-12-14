@@ -588,7 +588,7 @@ fn append_accessor_inner(
     let accessor = accessors.len();
     let mut value = json!({"bufferView": view, "componentType": 5126,
         "count": values.len() / dimensions,
-        "type": match dimensions { 1 => "SCALAR", 3 => "VEC3", 4 => "VEC4", _ => return Err("不支持的通道维度".into()) }});
+        "type": match dimensions { 1 => "SCALAR", 2 => "VEC2", 3 => "VEC3", 4 => "VEC4", _ => return Err("不支持的通道维度".into()) }});
     if time {
         value["min"] = json!([values.first().copied().ok_or("关键帧列表为空")?]);
         value["max"] = json!([values.last().copied().ok_or("关键帧列表为空")?]);

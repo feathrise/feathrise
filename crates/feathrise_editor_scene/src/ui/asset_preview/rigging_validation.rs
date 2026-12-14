@@ -1,6 +1,7 @@
 //! 人形绑骨真窗口验收。只在显式 validation 及本轮自有工程启用，走原按钮、后台和发布流程。
 
 mod character_motion;
+mod humanoid;
 use crate::authoring::mesh_edit::character_validation;
 use feathrise_editor_project_browser_model::file_operations::{
     FileOperation, FileOperationRequest, FileOperationService, NewFileKind,
@@ -81,6 +82,7 @@ const RIGHT_WRIST: usize = 12;
 enum Phase {
     CreateBlank,
     WaitBlank(u64),
+    Generate(humanoid::Step),
     Model,
     CharacterImage,
     CheckHumanoid,
@@ -205,6 +207,8 @@ struct Run {
     phase: Phase,
     // 外部参考专项冻结三份输入。空工程专项的源模型由本轮作者操作创建。
     source_hashes: Option<[String; 3]>,
+    generate: bool,
+    pointer: Option<(DVec2, u8)>,
     previous_output: Option<String>,
     click: Option<(Entity, bool)>,
     drag: Option<DragWitness>,
@@ -247,7 +251,9 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
     let isolated_preferences = std::env::var_os("FEATHRISE_PREFERENCES_FILE").map(PathBuf::from);
     let isolated_plugins = std::env::var_os("FEATHRISE_VALIDATION_GLOBAL_PLUGINS")
         .and_then(|path| PathBuf::from(path).canonicalize().ok());
-    let character = std::env::var("FEATHRISE_CHARACTER_VALIDATION").as_deref() == Ok("1");
+    let mode = std::env::var("FEATHRISE_CHARACTER_VALIDATION");
+    let generate = mode.as_deref() == Ok("humanoid");
+    let character = generate || mode.as_deref() == Ok("1");
     let (prefs, plugins) = if character {
         ("isolated-preferences.json", "isolated-global-plugins")
     } else { ("preferences.json", "plugins") };
@@ -310,6 +316,7 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
         (None, backend)
     };
     app.insert_resource(Run {
+        generate, pointer: None,
         source_hashes: if character { None } else { Some(hashes(&assets)?) },
         root,
         assets,
@@ -377,7 +384,7 @@ fn drive(world: &mut World) {
     world.resource_scope(|world, mut run: Mut<Run>| {
         let short_phase = matches!(
             run.phase,
-            Phase::CreateBlank | Phase::WaitBlank(_) | Phase::CharacterImage | Phase::CheckHumanoid
+            Phase::CreateBlank | Phase::WaitBlank(_) | Phase::Generate(_) | Phase::CharacterImage | Phase::CheckHumanoid
                 | Phase::OpenManual | Phase::ExtrudeJoint | Phase::SaveJoint | Phase::ConfirmJoint
                 | Phase::NavigateScene | Phase::GltfSkyView | Phase::HidePictureGrid | Phase::GltfTreeImage
                 | Phase::RestorePictureGrid | Phase::ToggleGrid | Phase::RestoreGrid | Phase::VerifyGridCycle
@@ -491,11 +498,15 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             if receipt.cancelled || receipt.completed.len() != 1 || receipt.completed[0].destination.as_ref() != Some(&path) {
                 return Err("文件服务没有在空工程中创建目标 GLB".into());
             }
-            run.verify = Some(IoTaskPool::get().spawn(async move {
-                character_validation::author(&path)?;
-                Ok(Value::Null)
-            }));
-            Phase::Model
+            if run.generate {
+                Phase::Open
+            } else {
+                run.verify = Some(IoTaskPool::get().spawn(async move {
+                    character_validation::author(&path)?;
+                    Ok(Value::Null)
+                }));
+                Phase::Model
+            }
         }
         Phase::Model => {
             let Some(result) = check_ready(run.verify.as_mut().ok_or("缺少建模任务")?) else { return Ok(None); };
@@ -531,7 +542,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         }
         Phase::NavigateScene if click_matching(world, run, window, |tab: &SceneEditorSidebarTabButton| {
             tab.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree)
-        }) => Phase::GltfSkyView,
+        }) => if run.generate && !run.reopen { Phase::Generate(humanoid::Step::Root) } else { Phase::GltfSkyView },
+        Phase::Generate(step) => {
+            let Some(next) = humanoid::advance(world, run, window, step)? else { return Ok(None); };
+            next
+        }
         // 公共默认视角俯看地面；通过真实公共前视按钮把地平线转入画面，继续检查大气的实际像素。
         Phase::GltfSkyView if click_asset_matching(world, run, window, |button: &SceneEditorActionButton| {
             button.0 == EditorAction::ViewFront
@@ -1011,7 +1026,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Err("生成结果没有保留未绑骨的原模型标签".into());
             }
             run.tabs = Some(active_model_tab(world, OUTPUT).ok_or("生成结果没有在中央打开")?);
-            if character { Phase::OpenManual } else { Phase::OpenMotionPicker }
+            if run.generate { Phase::FinishCharacter } else if character { Phase::OpenManual } else { Phase::OpenMotionPicker }
         }
         Phase::OpenManual => {
             let animation = world.resource::<super::AnimationEditorState>();
@@ -1058,6 +1073,10 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             }
             let assets = run.assets.clone();
             let reopen = run.reopen;
+            if run.generate {
+                run.verify = Some(IoTaskPool::get().spawn(async move { humanoid::verify(&assets) }));
+                return Ok(None);
+            }
             let operations = *world.resource::<feathrise_editor_glb_model::weights::WeightOperations>();
             let window = world.get::<Window>(window).ok_or("缺少编辑器窗口")?.title.clone();
             run.verify = Some(IoTaskPool::get().spawn(async move {

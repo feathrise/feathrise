@@ -4,6 +4,28 @@ use super::*;
 const UNIT: Triangle = [DVec2::ZERO, DVec2::X, DVec2::Y];
 
 #[test]
+fn humanoid_reopens_in_the_common_modeler_without_open_edges_or_overlapping_uvs() {
+    use feathrise_editor_animation_model::data::{GlbStructure, HumanoidPose, HumanoidSpec};
+    use feathrise_scene_content::{SceneId, ScenePlacementsAsset, write_scene_placements_glb};
+    let seed = ScenePlacementsAsset { scene_id: SceneId::parse("humanoid").unwrap(), ..default() };
+    let blank = write_scene_placements_glb(&seed, "person.glb", None).unwrap();
+    for pose in [HumanoidPose::T, HumanoidPose::A] {
+        let mut doc = GlbStructure::from_bytes(&blank).unwrap();
+        let parent = doc.ensure_scene_zero().unwrap();
+        let node = doc.append_humanoid(parent, HumanoidSpec { pose, ..default() }).unwrap();
+        let saved = GlbStructure::from_bytes(&doc.encode().unwrap()).unwrap();
+        let parts = [saved.primitive_geometry(node, 0).unwrap()];
+        let mesh = super::super::native_world_mesh(&parts, Mat4::IDENTITY).unwrap();
+        // 原始 UV 有拆点，公共编辑器仍应识别同一条反向共边和它的两个相邻面。
+        assert_eq!(mesh.faces().len(), parts[0].1.len() / 3);
+        assert!((0..mesh.edges().len()).all(|i| mesh.edge_faces(i).count() == 2));
+        let uv = [saved.primitive_uv(node, 0).unwrap()];
+        let report = Report::analyze(mesh.source_faces().unwrap(), &parts, &uv);
+        assert!(report.missing.is_empty() && report.collapsed.is_empty() && report.overlap.is_empty());
+    }
+}
+
+#[test]
 fn uv_check_requires_positive_area_even_for_reversed_winding() {
     let point = [DVec2::X, DVec2::new(2., 0.), DVec2::ONE];
     let edge = [DVec2::X, DVec2::ONE, DVec2::Y];

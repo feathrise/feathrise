@@ -33,6 +33,7 @@ mod messages;
 mod opening; // 列表和缩略图双击都按路径打开/激活多文件标签。
 pub(crate) mod documents; // 文本、源码、配置与Markdown连续排版，共用整篇草稿和显式受检保存。
 pub(crate) mod gltf_tree; // 中央 GLB 标签的左栏结构，数据只读并在后台解析。
+pub(in crate::ui) mod humanoid;
 pub(crate) mod structure_edits; // 独立 GLB 按现有文档历史提交结构编辑。
 mod model; // 模型专层隔离、固定预算包围盒扫描和自适应取景。
 pub(crate) mod draft_projection; // 草稿沿用同一隐藏 Scene0 与范围扫描，完整后原子换代。
@@ -121,6 +122,7 @@ pub(crate) fn install(app: &mut App) {
     gltf_tree::install(app);
     mesh_assembly::install(app);
     structure_edits::install(app);
+    humanoid::install(app);
     surface_projection::install(app);
     draft_projection::install(app);
     morph_author::install(app);

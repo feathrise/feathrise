@@ -86,6 +86,53 @@ fn humanoid_binds_without_a_reference_asset_and_reopens() {
 }
 
 #[test]
+fn generated_humanoid_poses_bind_as_ordinary_glb() {
+    use feathrise_editor_animation_model::data::{GlbStructure, HumanoidPose, HumanoidSpec};
+    AsyncComputeTaskPool::get_or_init(TaskPool::new);
+    let slot = files::Stage::new(&std::env::temp_dir().join("assets")).unwrap();
+    let api = operations();
+    let cancel = Arc::new(AtomicBool::new(false));
+    for spec in [
+        HumanoidSpec::default(),
+        HumanoidSpec { pose: HumanoidPose::A, ..Default::default() },
+        HumanoidSpec { height: 1.60, shoulders: 0.37, waist: 0.70, heads: 7., arm: 0.61,
+            leg: 0.72, pose: HumanoidPose::A },
+    ] {
+        let blank = file(&json!({"asset":{"version":"2.0"},"scenes":[{"nodes":[]}]}), &[]);
+        let mut document = GlbStructure::from_bytes(&blank).unwrap();
+        let parent = document.ensure_scene_zero().unwrap();
+        let node = document.append_humanoid(parent, spec).unwrap();
+        let original = Arc::new(document.encode().unwrap());
+        let selection = RigSelection { scene: 0, nodes: vec![node] };
+        let draft = block_on((api.inspect_draft)(
+            slot.root().to_owned(), original.clone(), selection.clone(),
+            RigBackend::Native, no_blender(), cancel.clone(),
+        )).unwrap();
+        // 膝盖落在模型的膝弯环，A 姿势的手腕应随手臂下斜，不能回落到 T 姿势。
+        for side in ["left", "right"] {
+            let joint = |part: &str| draft.landmarks[&format!("{side}_{part}")];
+            assert!((joint("knee")[1] - spec.leg * 0.52).abs() < 0.02);
+            assert!((joint("hip")[1] - spec.leg - spec.height*0.034).abs() < 0.02);
+            let drop = if spec.pose == HumanoidPose::A { 38_f32.to_radians().sin() } else { 0. };
+            let wrist = spec.height*(0.945-1./spec.heads) - spec.arm*0.78*drop;
+            assert!((joint("wrist")[1]-wrist).abs() < spec.height*0.03);
+        }
+        let prepared = block_on(draft.input.bind(
+            RigReference::Humanoid, draft.landmarks, no_blender(), cancel.clone(),
+        )).unwrap();
+        let (saved, _) = prepared.into_draft(&cancel).unwrap().into_matching(&original, &selection).unwrap();
+        let scene = gltf::Gltf::from_slice(&saved).unwrap();
+        assert_eq!(scene.skins().next().unwrap().joints().len(), 65);
+        let skin_node = scene.nodes().find(|n| n.skin().is_some()).unwrap();
+        let primitive = skin_node.mesh().unwrap().primitives().next().unwrap();
+        let reader = primitive.reader(|_| scene.blob.as_deref());
+        for row in reader.read_weights(0).unwrap().into_f32() {
+            assert!((row.iter().sum::<f32>() - 1.).abs() < 1e-5);
+        }
+    }
+}
+
+#[test]
 fn humanoid_does_not_override_explicit_files_or_blender() {
     let slot = files::Stage::new(&std::env::temp_dir().join("assets")).unwrap();
     let target = slot.path("reference.glb");

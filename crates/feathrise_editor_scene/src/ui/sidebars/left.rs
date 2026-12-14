@@ -172,6 +172,7 @@ pub(crate) fn scene_tree_page() -> impl Scene {
                 // 场景配置与主 GLB 同级，实际设置都由右侧属性承载。
                 @super::scene_config::navigation()--
                 @crate::ui::gltf_browser::scene_tree_root_row()--
+                @crate::ui::asset_preview::humanoid::panel()--
                 // 根行固定在滚动区上方，正文统一缩进，滚到深处仍可拖回根级。
                 @scene_tree_body()
             ]

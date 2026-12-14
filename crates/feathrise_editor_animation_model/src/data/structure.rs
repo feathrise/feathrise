@@ -21,7 +21,7 @@ mod transfer;
 pub use mesh::{BevelCorner, ExtrusionSide, MeshGeometry, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
 pub use mesh::{GlbAuthorSkinParts, GlbAuthoringNode, GlbAuthoringView, GlbSkinPart, GlbSkinPartSource, GlbSkinPartition, GlbSkinParts, GlbWideWeights};
 pub use weights::{GlbSkinRemap, GlbWeightUpdate};
-pub use mesh::MeshSurfaceEdit;
+pub use mesh::{HumanoidPose, HumanoidSpec, MeshSurfaceEdit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlbParent {
@@ -368,6 +368,15 @@ impl GlbStructure {
     /// 复用 GLB 局部变换的精确检查，编辑器换坐标时也不能把剪切默默丢弃。
     pub fn decompose_node_matrix(matrix: Mat4) -> Result<Transform, String> {
         decompose(matrix)
+    }
+
+    /// 所有新建网格共用同级名称分配规则，不依赖显示顺序或节点索引。
+    pub fn new_mesh_name(&self, parent: GlbParent, label: &str) -> Result<String, String> {
+        let children = self.children(parent)?;
+        let names: HashSet<_> = children.iter().map(|node| node.name.as_str()).collect();
+        (0..=children.len()).map(|ordinal| {
+            if ordinal == 0 { label.to_owned() } else { format!("{label}.{ordinal:03}") }
+        }).find(|name| !names.contains(name.as_str())).ok_or("无法为新网格分配名称".into())
     }
 
     pub fn create_folder(&mut self, parent: GlbParent, name: &str) -> Result<usize, String> {

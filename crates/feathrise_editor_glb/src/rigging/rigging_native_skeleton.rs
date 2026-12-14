@@ -401,10 +401,38 @@ fn estimate_points(
         Ok(quantile(&mut values, 0.5, cancel)?.unwrap_or(0.0))
     };
     let mut markers = Landmarks::new();
-    let hip_depth = depth(0.60)?;
+    // 从两腿之间第一段连到躯干的中线估计内腿长。中线直达脚底、稀疏面片或
+    // 只有一侧采样时仍用原比例，避免把裙摆和单个离群点误判为裆底。
+    let mut inseam = 1.0_f32;
+    for chunk in profile.chunks(CHUNK_SIZE) {
+        active(cancel)?;
+        for p in chunk {
+            if p.x.abs() < 0.003 { inseam = inseam.min(p.y); }
+        }
+    }
+    let mut sections = [false; 2];
+    let mut bridge = (f32::INFINITY, f32::NEG_INFINITY);
+    if (0.32..0.56).contains(&inseam) {
+        for chunk in profile.chunks(CHUNK_SIZE) {
+            active(cancel)?;
+            for p in chunk {
+                if p.x.abs() < 0.003 && p.y < inseam + 0.015 {
+                    bridge = (bridge.0.min(p.z), bridge.1.max(p.z));
+                } else if (0.003..0.035).contains(&p.x.abs()) && (inseam-0.08..inseam).contains(&p.y) {
+                    sections[usize::from(p.x > 0.)] = true;
+                }
+            }
+        }
+    }
+    let (pelvis_y, hip_y, knee_y) = if sections == [true; 2] && bridge.1 - bridge.0 > 0.025 {
+        (inseam + 0.068, inseam + 0.034, inseam * 0.52)
+    } else {
+        (0.60, 0.56, 0.31)
+    };
+    let hip_depth = depth(hip_y)?;
     markers.insert("head".into(), to_world(0.0, 0.86, depth(0.86)?));
     markers.insert("neck".into(), to_world(0.0, 0.81, depth(0.81)?));
-    markers.insert("hips".into(), to_world(0.0, 0.60, hip_depth));
+    markers.insert("hips".into(), to_world(0.0, pelvis_y, hip_depth));
     let shoulder_depth = depth(0.80)?;
     let arm_depth = depth(0.73)?;
     let ankle_depth = depth(0.065)?;
@@ -465,7 +493,7 @@ fn estimate_points(
         let hip_x = 0.048;
         let leg_axis = (hip_x + ankle_x) * 0.5;
         let knee_section =
-            |p: Vec3| (p.x * sign - leg_axis).abs() < 0.045 && (p.y - 0.31).abs() < 0.028;
+            |p: Vec3| (p.x * sign - leg_axis).abs() < 0.045 && (p.y - knee_y).abs() < 0.028;
         let knee_x = quantile(
             &mut samples(&profile, cancel, |p| knee_section(p).then_some(p.x * sign))?,
             0.5,
@@ -487,8 +515,8 @@ fn estimate_points(
         )?
         .unwrap_or(ankle_z + 0.045)
         .clamp(ankle_z + 0.012, ankle_z + 0.085);
-        add("hip", hip_x, 0.56, hip_depth);
-        add("knee", knee_x, 0.31, knee_z);
+        add("hip", hip_x, hip_y, hip_depth);
+        add("knee", knee_x, knee_y, knee_z);
         add("ankle", ankle_x, 0.055, ankle_z);
         add("toe", ankle_x, 0.028, toe_z);
     }

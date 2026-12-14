@@ -39,15 +39,8 @@ fn normals(glb: &GlbStructure, primitives: &[Value], edits: &[PrimitiveTopologyE
         }
         for tri in edit.indices.chunks_exact(3) {
             let face = [tri[0],tri[1],tri[2]].map(|i| points[i as usize]);
-            let [a,b,c] = face.map(|(_, p)| p);
-            let Some(normal) = (b-a).cross(c-a).try_normalize() else { continue; };
-            for i in 0..3 {
-                let (id,p) = face[i];
-                let u = face[(i+1)%3].1 - p;
-                let v = face[(i+2)%3].1 - p;
-                let angle = u.cross(v).length().atan2(u.dot(v));
-                *sums.entry(id).or_default() += normal * angle;
-            }
+            // 原模型可能已有退化面，沿用跳过无效面、只累计有效面的规则。
+            let _ = super::super::accumulate_normals(face, &mut sums);
         }
     }
     sums.into_iter().map(|(id,n)| n.try_normalize().map(|n| (id,n.as_vec3()))

@@ -125,10 +125,11 @@ pub enum SceneMenuAction {
     NewWindZone,
     FillVegetation,
     NewBoundary,
+    NewHumanoid,
 }
 
 impl SceneMenuAction {
-    pub(super) const ALL: [Self; 41] = [
+    pub(super) const ALL: [Self; 42] = [
         Self::Focus,
         Self::OpenCinematic,
         Self::ExpandDescendants,
@@ -141,6 +142,7 @@ impl SceneMenuAction {
         Self::NewSourceGlbAnimation,
         Self::NewGlbCuboid,
         Self::NewGlbPlane,
+        Self::NewHumanoid,
         Self::NewPointLight,
         Self::NewSpotLight,
         Self::NewRectLight,
@@ -201,6 +203,11 @@ impl SceneMenuAction {
         matches!(self, Self::EditSourceGlb | Self::RigOrWeights | Self::NewSourceMorph) || self.is_source_animation()
     }
 
+    // 基础人形只写入独立 GLB，不能落到场景的摆放或引用网格创建分支。
+    pub(super) fn is_asset_creation(self) -> bool {
+        self.is_glb_shape() || matches!(self, Self::NewHumanoid | Self::NewSourceGlbAnimation)
+    }
+
     pub(crate) fn is_glb_shape(self) -> bool {
         matches!(self, Self::NewGlbCuboid | Self::NewGlbPlane)
     }
@@ -226,7 +233,7 @@ impl SceneMenuAction {
 
     pub(super) fn panel_actions(creation: bool) -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(move |action| match action {
-            Self::NewSceneAnimation | Self::NewCinematic | Self::NewGlbCuboid | Self::NewGlbPlane | Self::NewBoundary => creation,
+            Self::NewSceneAnimation | Self::NewCinematic | Self::NewGlbCuboid | Self::NewGlbPlane | Self::NewHumanoid | Self::NewBoundary => creation,
             // 源动画在 GLB 根行是子项，仍为独立源网格行保留原菜单入口。
             Self::NewSourceGlbAnimation => true,
             _ => action.is_effect_creation() == creation,
@@ -270,6 +277,7 @@ impl SceneMenuAction {
             Self::NewCinematic => "剧情演出",
             Self::NewGlbCuboid => "立方体",
             Self::NewGlbPlane => "平面",
+            Self::NewHumanoid => "基础人形",
             Self::NewPointLight => "点光源",
             Self::NewSpotLight => "聚光灯",
             Self::NewRectLight => "矩形面光源",
@@ -481,7 +489,7 @@ impl SceneObjectTarget {
     }
 
     fn supports(&self, action: SceneMenuAction) -> bool {
-        if action.is_branch() || action.is_batch() || action == SceneMenuAction::OpenCinematic { return false; }
+        if action.is_branch() || action.is_batch() || matches!(action, SceneMenuAction::OpenCinematic | SceneMenuAction::NewHumanoid) { return false; }
         if action == SceneMenuAction::FillVegetation {
             return matches!(self.key, SceneObjectKey::Surface { .. });
         }
@@ -605,7 +613,7 @@ impl SceneObjectTarget {
             && match action {
                 SceneMenuAction::ExpandDescendants | SceneMenuAction::CollapseDescendants | SceneMenuAction::CollapseOtherBranches
                 | SceneMenuAction::BatchShow | SceneMenuAction::BatchHide | SceneMenuAction::BatchLock
-                | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder | SceneMenuAction::OpenCinematic => false,
+                | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder | SceneMenuAction::OpenCinematic | SceneMenuAction::NewHumanoid => false,
                 SceneMenuAction::Focus | SceneMenuAction::Visibility | SceneMenuAction::Lock | SceneMenuAction::FillVegetation
                 | SceneMenuAction::RevealGlb | SceneMenuAction::NewSceneAnimation | SceneMenuAction::NewCinematic | SceneMenuAction::NewPlacementFolder
                 | SceneMenuAction::NewEmptyGlb | SceneMenuAction::ChooseExistingGlb | SceneMenuAction::NewGlbContent => {
@@ -694,8 +702,7 @@ impl MenuTarget {
             Self::Cinematic { .. } => !creation && self.allows(action),
             Self::Asset { binding, branch, selected, file, .. } => match action {
                 SceneMenuAction::NewGlbContent => file.is_some() && !creation,
-                SceneMenuAction::NewSourceGlbAnimation | SceneMenuAction::NewGlbCuboid | SceneMenuAction::NewGlbPlane =>
-                    file.is_some() && creation,
+                action if action.is_asset_creation() => file.is_some() && creation,
                 action if action.is_branch() => !creation
                     && *branch && (binding.1 != usize::MAX || action != SceneMenuAction::CollapseOtherBranches),
                 SceneMenuAction::BatchShow | SceneMenuAction::BatchHide => !creation && selected.is_some(),

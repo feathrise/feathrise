@@ -656,7 +656,7 @@ pub(super) fn dispatch(
         MenuTarget::Batch { target, .. } if target.current(&editor, &context.session) => {
             menu.batch_ready = Some((target, action, name));
         }
-        MenuTarget::Asset { file: Some(file), .. } if action == SceneMenuAction::NewSourceGlbAnimation || action.is_glb_shape() => {
+        MenuTarget::Asset { file: Some(file), .. } if action.is_asset_creation() => {
             menu.asset_ready = Some((file, action));
         }
         MenuTarget::Asset { binding, selected: Some(selected), .. } => {

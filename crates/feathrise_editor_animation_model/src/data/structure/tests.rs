@@ -4,6 +4,9 @@ use super::*;
 use crate::data::AnimationDocument;
 use std::path::Path;
 
+#[path = "tests/humanoid.rs"]
+mod humanoid;
+
 const UNKNOWN_CHUNK: u32 = 0x0ab1_23cd;
 
 #[test]

@@ -2,6 +2,8 @@
 
 mod accessor;
 mod frames;
+mod humanoid;
+pub use humanoid::{HumanoidPose, HumanoidSpec};
 mod meshopt;
 mod morph_geometry; // 建模与权重工具共用冻结的形态位置与默认权重。
 mod position;
@@ -23,7 +25,7 @@ use crate::data::{
     reader::{float_array, read_accessor},
     writer::append_accessor,
 };
-use bevy::prelude::{Mat4, Transform, Vec3, Vec4};
+use bevy::{math::DVec3, prelude::{Mat4, Transform, Vec3, Vec4}};
 use serde_json::{Value, json};
 use std::{collections::{HashMap, HashSet}, sync::atomic::AtomicBool};
 
@@ -366,6 +368,20 @@ impl GlbStructure {
         }
         Ok(triangles)
     }
+}
+
+/// 新建曲面与平滑着色按同一空间点和面角累计，避免对角线和 UV 拆点改变法线。
+fn accumulate_normals(face: [(usize, DVec3); 3], sums: &mut HashMap<usize, DVec3>) -> Option<()> {
+    let [a,b,c] = face.map(|(_, p)| p);
+    let normal = (b-a).cross(c-a).try_normalize()?;
+    for i in 0..3 {
+        let (id,p) = face[i];
+        let u = face[(i+1)%3].1 - p;
+        let v = face[(i+2)%3].1 - p;
+        let angle = u.cross(v).length().atan2(u.dot(v));
+        *sums.entry(id).or_default() += normal * angle;
+    }
+    Some(())
 }
 
 fn normalized(matrix: Mat4, vector: Vec3) -> Result<Vec3, String> {

@@ -27,7 +27,7 @@ pub use clip_timing::ClipDurationChange;
 pub use external::{GlbExternalSnapshot, file_matches_bytes};
 pub use composition::{ContentItem, ContentKind, ContentSpan, DirectClipMapping};
 pub use material_slots::{MaterialChange, MaterialSlot};
-pub use structure::MeshSurfaceEdit;
+pub use structure::{HumanoidPose, HumanoidSpec, MeshSurfaceEdit};
 pub use structure::{JointEdit, is_manual_joint};
 pub use types::{
     AnimationDocument, Channel, Clip, ClipSnapshot, Keyframe, Node, PreviewJoint,
