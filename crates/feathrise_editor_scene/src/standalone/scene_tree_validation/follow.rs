@@ -3,7 +3,7 @@
 use super::{ASSET_PATH, GROUP, MESH, MODEL, StartupScreenshot, branch_collapsed, click_control,
     pointer_context, request_screenshot, scene_row, ui_visible, visible_scene_row};
 use crate::{
-    authoring::{EditorAuthoringSession, EditorCommand},
+    authoring::{EditorAuthoringSession, EditorCommand, mesh_edit::{MeshEditAction, MeshEditState}},
     components::SceneEditorViewport,
     resources::{SceneEditorState, SceneEditorViewportState},
     standalone::validation_fixture::{key_state, window_event},
@@ -53,6 +53,10 @@ pub(in crate::standalone::validation_fixture) enum Step {
     VerifyPick { pass: u8, attempt: u8, elapsed: u8, stable: u8 },
     Toggle { enable: bool, frame: u8 },
     FollowScreenshot,
+    MeshButton(u8),
+    MeshReady,
+    MeshScreenshot,
+    ObjectMode,
     OpenSearch(u8),
     CloseSearch(u8),
     OpenSearchFromShortcut(u8),
@@ -207,6 +211,35 @@ pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64) ->
         }
         Step::FollowScreenshot => {
             if !screenshot_ready(world)? { return Ok(None); }
+            Step::MeshButton(0)
+        }
+        Step::MeshButton(frame) => {
+            // 保留射线命中的正式选择和重叠候选，不能补点树行替网格编辑修正目标。
+            let Some(button) = crate::viewport::modes::validation_mesh_button(world, Some(MeshEditAction::Toggle))
+                else { return Ok(None); };
+            click_control(world, button, frame)?.map_or(Step::MeshReady, Step::MeshButton)
+        }
+        Step::MeshReady => {
+            let edit = world.resource::<MeshEditState>();
+            if !edit.input_ready() {
+                let status = &world.resource::<SceneEditorState>().status;
+                if status.contains("请先选择支持点边面编辑的对象") { return Err(status.clone()); }
+                return Ok(None);
+            }
+            let entry = edit.native_scene_base().ok_or("视口点选后未进入场景源网格")?;
+            if entry.source.path != ASSET_PATH || entry.node != 0
+                || !world.get::<ScenePlacementInstance>(entry.root).is_some_and(|instance| instance.id() == FAR)
+            { return Err("网格编辑未绑定视口命中的摆放及源节点".into()); }
+            request_screenshot(world, "scene-tree-viewport-mesh.png")?;
+            Step::MeshScreenshot
+        }
+        Step::MeshScreenshot => {
+            if !screenshot_ready(world)? { return Ok(None); }
+            super::key(world, KeyCode::Tab, Key::Tab, None)?;
+            Step::ObjectMode
+        }
+        Step::ObjectMode => {
+            if world.resource::<MeshEditState>().active() { return Ok(None); }
             Step::Toggle { enable: false, frame: 0 }
         }
         Step::OpenSearch(frame) => {
@@ -355,7 +388,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64) ->
             let asset = world.remove_resource::<AssetFollowProof>().ok_or("缺少普通 GLB 跟随回执")?.0;
             world.remove_resource::<AuthoringBaseline>();
             return Ok(Some(json!({
-                "off_did_not_expand": true, "viewport_mesh": MESH, "placement": FAR,
+                "off_did_not_expand": true, "viewport_mesh": MESH, "placement": FAR, "viewport_mesh_edit": true,
                 "parents_expanded_and_scrolled": true, "off_preserved_scroll": true,
                 "magnifier_opened": true, "ctrl_f_opened_same_dialog": true, "query": "qxz",
                 "search_revealed_placement": MODEL, "follow_screenshot": FOLLOW_SCREENSHOT, "search_screenshot": SEARCH_SCREENSHOT,

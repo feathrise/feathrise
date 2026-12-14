@@ -84,7 +84,7 @@ pub struct LayerCandidateState {
     pub(super) placement_hits:
         std::collections::HashMap<String, super::placement::PlacementViewportHit>, // 与候选结果原子采用的精确网格身份。
     pub(super) selected_placement_hit: Option<super::placement::PlacementViewportHit>, // 正式确认只保留一项；新候选采用不能提前覆盖原子网格。
-    pub(super) confirmed_viewport_selection: bool, // 正式来源独立于临时列表；派生失效后整实例选择不能降为场景树叶片。
+    pub(super) confirmed_viewport_selection: bool, // 正式来源独立于临时列表；派生失效后仍保留原选择范围。
     pub(crate) selected: Option<LayerTarget>, // 正式选中的作者层。
     pub(crate) selection_revision: u64, // 明确点击确认才递增，区分同一对象再次选择与稳定帧/悬停。
     pub(super) viewport_tree_selection: Option<ViewportTreeSelection>,
@@ -328,7 +328,7 @@ impl LayerCandidateState {
     pub(crate) fn has_viewport_candidates(&self) -> bool {
         !self.candidates.is_empty()
     }
-    /// 候选预览和已确认的视口选择共用整实例语义，列表失效不改变正式来源。
+    /// 列表失效不改变正式选择的视口来源。
     pub(crate) fn has_viewport_selection(&self) -> bool {
         self.has_viewport_candidates() || self.confirmed_viewport_selection
     }

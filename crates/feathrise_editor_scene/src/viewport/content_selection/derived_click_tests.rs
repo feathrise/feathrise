@@ -435,6 +435,36 @@ fn derived_click_canvas_author_continuation_cannot_revive_production_waiting_old
     assert_canvas_continuation_does_not_revive_old_pose(2);
 }
 
+fn assert_precise_mesh(app: &App, precise: &EditorGltfMeshSelection) {
+    for ignore_hover in [false, true] {
+        let info = crate::viewport::placement_selection::selected_placement_mesh_info(
+            app.world().resource::<SceneEditorState>(), app.world().resource::<EditorGltfBrowserState>(),
+            app.world().resource::<EditorAuthoringSession>(), app.world().resource::<LayerCandidateState>(), ignore_hover).unwrap();
+        assert!(!info.identity.whole_instance, "已确认的网格节点不能被视口候选降为整件摆放");
+        assert_eq!(info.identity.placement_id, precise.placement_id);
+        assert_eq!(info.identity.node_path, precise.node_path);
+        assert_eq!(info.identity.mesh_name, precise.mesh_name);
+    }
+    assert_eq!(app.world().resource::<EditorGltfBrowserState>().selection.as_ref(), Some(precise));
+}
+
+#[test]
+fn derived_click_viewport_source_node_keeps_precise_mesh_with_and_without_candidates() {
+    let (mut app, roots, mut mesh, _, _) = fixture();
+    // 普通 GLB 射线还带有实际节点索引。没有该索引的旧命中仍由 fixture 核对整件选择。
+    mesh.node_index = Some(3);
+    queue_click(&mut app, &["asset-a", "asset-b"], Vec2::splat(60.0));
+    app.world_mut().resource_mut::<LayerCandidateState>().request.as_mut().unwrap()
+        .placement_hits.insert(mesh.placement_id.clone(), PlacementViewportHit::SceneMesh(mesh.clone()));
+    finish_query(&mut app);
+    assert!(app.world().resource::<LayerCandidateState>().has_viewport_candidates());
+    assert_precise_mesh(&app, &mesh);
+    apply_real_follow(&mut app, &roots);
+    app.update();
+    assert_old_candidates_invalid(&app);
+    assert_precise_mesh(&app, &mesh);
+}
+
 #[test]
 fn derived_click_explicit_scene_tree_takeover_keeps_precise_mesh_after_follow() {
     let (mut app, roots, precise, _, _) = fixture();
@@ -443,17 +473,8 @@ fn derived_click_explicit_scene_tree_takeover_keeps_precise_mesh_after_follow() 
     // 此处隔离交接合同，不声称覆盖私有行组件的UI点击。
     apply_real_follow(&mut app, &roots);
     app.update();
-    for ignore_hover in [false, true] {
-        let info = crate::viewport::placement_selection::selected_placement_mesh_info(
-            app.world().resource::<SceneEditorState>(), app.world().resource::<EditorGltfBrowserState>(),
-            app.world().resource::<EditorAuthoringSession>(), app.world().resource::<LayerCandidateState>(), ignore_hover).unwrap();
-        assert!(!info.identity.whole_instance, "明确场景树网格选择不能被保留视口来源的逻辑反弹成整实例");
-        assert_eq!(info.identity.placement_id, precise.placement_id);
-        assert_eq!(info.identity.node_path, precise.node_path);
-        assert_eq!(info.identity.mesh_name, precise.mesh_name);
-    }
     assert!(!app.world().resource::<LayerCandidateState>().has_viewport_candidates());
-    assert_eq!(app.world().resource::<EditorGltfBrowserState>().selection.as_ref(), Some(&precise));
+    assert_precise_mesh(&app, &precise);
 }
 
 fn assert_author_focus_dispatch_after_follow(water_target: bool) {

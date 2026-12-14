@@ -1193,7 +1193,7 @@ fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &Buil
     let output = work.join("editor-1");
     let (project, observed) = save_scene_tree(root, target, &output, control, "follow")?;
     let proof = &observed["author_save"]["scene_tree"]["startup"]["follow"];
-    if ["off_did_not_expand", "parents_expanded_and_scrolled", "off_preserved_scroll",
+    if ["off_did_not_expand", "parents_expanded_and_scrolled", "off_preserved_scroll", "viewport_mesh_edit",
         "magnifier_opened", "ctrl_f_opened_same_dialog"].into_iter().any(|key| proof[key] != true)
         || proof["search_revealed_placement"] != "sample-model"
         || proof["asset"]["disabled_kept_collapsed"] != true || proof["asset"]["mesh_selected"] != "ProjectAssetQuad"
@@ -1246,6 +1246,7 @@ fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &Buil
         || fs::read(&source).map_err(|error| error.to_string())? != original
     { return Err("实窗保存结果缺少批量归属，或意外改动了既有摆放及源 GLB".into()); }
     let follow = read_author_screenshot(&output.join("scene-tree-follow.png"))?;
+    let mesh = read_author_screenshot(&output.join("scene-tree-viewport-mesh.png"))?;
     let search = read_author_screenshot(&output.join("scene-tree-search.png"))?;
     let pick = read_author_screenshot(&output.join("scene-tree-asset-pick.png"))?;
     let asset = read_author_screenshot(&output.join("scene-tree-asset-follow.png"))?;
@@ -1253,7 +1254,7 @@ fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &Buil
     let file_sidebar = read_author_screenshot(&output.join("scene-tree-file-glb-sidebar.png"))?;
     let main_sidebar = read_author_screenshot(&output.join("scene-tree-main-glb-sidebar.png"))?;
     steps.push(json!({"stage":"scene_tree_follow_and_search_in_original_editor","passed":true,
-        "report":observed,"follow_screenshot":follow,"search_screenshot":search,
+        "report":observed,"follow_screenshot":follow,"viewport_mesh_screenshot":mesh,"search_screenshot":search,
         "asset_pick_screenshot":pick,"asset_follow_screenshot":asset,"batch_menu_screenshot":batch,
         "file_glb_sidebar_screenshot":file_sidebar,"main_glb_sidebar_screenshot":main_sidebar,
         "tree_document_scope":tree_scope,"saved_scene_tree_settings":launch["scene_tree"]}));

@@ -45,7 +45,7 @@ pub(super) const MAX_LOOKUP_PATH_DEPTH: usize = 64; // 与可持久网格水节�
 pub(super) struct SelectedPlacementMeshIdentity {
     pub(super) scene_id: SceneId,        // 切换场景后同名实例不得继承旧双击或实体缓存。
     pub(super) placement_id: String, // 当前placements记录的稳定实例ID。
-    pub(super) whole_instance: bool, // 统一候选选整实例；右栏网格保持精确路径。
+    pub(super) whole_instance: bool, // 摆放根和临时预览使用整件范围，确认的源网格按节点解析。
     pub(super) visual_node: Option<usize>, // 无网格名时，只可按本次加载的源节点高亮和取景。
     pub(super) node_path: Vec<String>, // Scene0根之后的显式Blender对象路径。
     pub(super) mesh_name: String,    // GltfMeshName与路径共同消除共享网格歧义。
@@ -298,7 +298,9 @@ pub(super) fn selected_placement_mesh_info(
         return None; // 关闭F12时不保留可见网格选择表现。
     }
     let draft = session.draft.as_ref()?; // 没有当前草稿时不能把旧选择映射到玩法世界。
-    // 统一候选覆盖整个实例；右栏明确选mesh后候选已清空，仍使用原精确绑定。
+    // 重叠候选按摆放去重，但视口确认的源节点和树行选择共用下方的精确图元解析。
+    // 悬停只预览整件，不能借用正式选区的节点；显式取景始终忽略悬停。
+    let previewing = !ignore_hover && editor.tool == EditorTool::Inspect && candidates.hover.is_some();
     let whole = if ignore_hover {
         if editor.tool == EditorTool::Inspect && candidates.has_viewport_selection() {
             match candidates.selected.as_ref() { Some(LayerTarget::Placement(id)) => Some(id.as_str()), _ => return None }
@@ -307,7 +309,9 @@ pub(super) fn selected_placement_mesh_info(
             browser.selection.is_none().then_some(browser.selected_placement_id.as_deref()).flatten()
         }
     } else { displayed_whole_placement(editor.tool, browser, candidates) };
-    if let Some(id) = whole {
+    if let Some(id) = whole
+        && (previewing || !browser.transform_source_node().is_some_and(|mesh| mesh.valid && mesh.placement_id == id))
+    {
         // 无网格的内置对象使用视口辅助线，跳过网格描边和来源查找。
         if browser.placement_record_index(id, session.placement_structure_revision)
             .and_then(|index| draft.placements.placements.get(index))
@@ -359,7 +363,7 @@ fn displayed_whole_placement<'a>(
     if candidates.has_viewport_selection()
         && let Some(LayerTarget::Placement(id)) = candidates.selected.as_ref()
     {
-        return Some(id); // 场景候选始终选择整实例。
+        return Some(id); // 候选记录所属摆放，具体源节点由浏览器的正式选择决定。
     }
     browser
         .selection
