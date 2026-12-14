@@ -188,10 +188,17 @@ fn animation_action(command: AnimationCommand) -> Control {
         AnimationCommand::ScalePose => Glb(AnimationAction::ScalePose),
         AnimationCommand::TransformPose => Glb(AnimationAction::TransformPose),
         AnimationCommand::ToggleIk => Glb(AnimationAction::ToggleIk),
+        AnimationCommand::ToggleSkeletonTools => Glb(AnimationAction::ToggleSkeletonTools),
         AnimationCommand::LockFoot => Glb(AnimationAction::LockFoot),
         AnimationCommand::MirrorPose => Glb(AnimationAction::MirrorPose),
         AnimationCommand::TogglePoseLibrary => Glb(AnimationAction::TogglePoseLibrary),
         AnimationCommand::ToggleMotionPath => Glb(AnimationAction::ToggleMotionPath),
+        AnimationCommand::ToggleOnion => Glb(AnimationAction::ToggleOnion),
+        AnimationCommand::ToggleJointLimit => Glb(AnimationAction::ToggleJointLimit),
+        AnimationCommand::HingeX => Glb(AnimationAction::Hinge(0)),
+        AnimationCommand::KeyJointLimit => Glb(AnimationAction::KeyJointLimit),
+        AnimationCommand::CopyPose => Glb(AnimationAction::Library(LibraryAction::Copy)),
+        AnimationCommand::PastePose => Glb(AnimationAction::Library(LibraryAction::Paste)),
         AnimationCommand::SavePose => Glb(AnimationAction::Library(LibraryAction::Save)),
         AnimationCommand::RefreshPoses => Glb(AnimationAction::Library(LibraryAction::Refresh)),
         AnimationCommand::ApplyPose => Glb(AnimationAction::Library(LibraryAction::Apply)),
@@ -252,6 +259,17 @@ pub fn pose_name_input(world: &mut World) -> Option<Entity> {
 #[cfg(feature = "validation")]
 pub fn pose_library_entry(world: &World) -> Option<(u64, &str)> {
     world.get_resource::<super::pose_library::PoseLibrary>()?.confirmed_entry()
+}
+
+#[cfg(feature = "validation")]
+pub fn copied_pose(world: &World) -> Option<(u64, usize)> {
+    world.get_resource::<super::pose_library::PoseLibrary>()?.copied_pose()
+}
+
+/// 返回实际显示的前、后帧洋葱皮线带顶点数。当前渲染层没有重影时为 None。
+#[cfg(feature = "validation")]
+pub fn onion_skin(world: &World) -> Option<[usize; 2]> {
+    super::skeleton::onion_skin(world)
 }
 
 /// 核对原相机实际看得到的线带首尾和点数，不能用后台算好的临时点冒充显示结果。

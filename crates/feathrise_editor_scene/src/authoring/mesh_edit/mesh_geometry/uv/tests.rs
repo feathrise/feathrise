@@ -1,0 +1,74 @@
+//! UV 诊断既要捕捉面积重叠，也要允许岛之间共点、共边和一致缩放。
+use super::*;
+
+const UNIT: Triangle = [DVec2::ZERO, DVec2::X, DVec2::Y];
+
+#[test]
+fn uv_check_requires_positive_area_even_for_reversed_winding() {
+    let point = [DVec2::X, DVec2::new(2., 0.), DVec2::ONE];
+    let edge = [DVec2::X, DVec2::ONE, DVec2::Y];
+    let separate = [DVec2::splat(0.6), DVec2::new(1., 0.6), DVec2::new(0.6, 1.)];
+    for mut triangle in [point, edge, separate] {
+        for _ in 0..2 {
+            assert!(!positive_intersection(UNIT, triangle));
+            assert!(!positive_intersection(triangle, UNIT));
+            triangle.swap(1, 2);
+        }
+    }
+    let thin = [DVec2::new(1. - 1e-7, 0.), DVec2::ONE, DVec2::Y];
+    let inner = UNIT.map(|p| p * 0.1 + DVec2::splat(0.1));
+    for mut triangle in [thin, inner, UNIT] {
+        triangle.swap(1, 2);
+        assert!(positive_intersection(UNIT, triangle));
+    }
+}
+
+#[test]
+fn uv_check_stretch_measures_direction_not_uniform_scale_or_density() {
+    let positions = [Vec3::ZERO, 2. * Vec3::Z, Vec3::Y];
+    for size in [1e-10, 0.25, 1e10] {
+        let reflected = [DVec2::ZERO, DVec2::Y * (2. * size), DVec2::X * size];
+        assert!((stretch(positions, reflected).unwrap() - 1.).abs() < 1e-7);
+    }
+    assert!((stretch(positions, UNIT).unwrap() - 2.).abs() < 1e-10);
+    assert_eq!(stretch(positions, [DVec2::X; 3]), None);
+    assert_eq!(stretch([Vec3::Y; 3], UNIT), None);
+}
+
+#[test]
+fn uv_check_distinguishes_missing_collapsed_and_rotated_corner_indices() {
+    let primitives = vec![(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 2]); 5];
+    let faces: Vec<_> = [2, 0, 4, 1, 3]
+        .map(|primitive| NativeFaceSource {
+            primitive,
+            triangle: 0,
+            corners: [1, 2, 0],
+        })
+        .to_vec();
+    let uv = [
+        Some(vec![Vec2::ZERO, Vec2::X, Vec2::Y]),
+        Some(vec![Vec2::X, Vec2::ZERO, Vec2::Y]),
+        None,
+        Some(vec![Vec2::ZERO; 3]),
+        Some(vec![Vec2::splat(2.), Vec2::new(6., 2.), Vec2::new(2., 3.)]),
+    ];
+    let report = Report::analyze(&faces, &primitives, &uv);
+    assert_eq!(report.missing, MeshSelection::single(0));
+    assert_eq!(report.collapsed, MeshSelection::single(4));
+    assert_eq!(report.overlap.iter().collect::<Vec<_>>(), [1, 3]);
+    assert!(report.stretch.contains(2));
+    assert!((report.peak - 4.).abs() < 1e-8);
+}
+
+#[test]
+fn uv_check_shared_spatial_index_retains_every_copy_but_not_its_neighbors() {
+    let mut faces: Vec<_> = (0..120)
+        .map(|i| (i, UNIT.map(|p| p + DVec2::X * i as f64)))
+        .collect();
+    assert!(overlaps(&faces).is_empty());
+    let copy = faces[64].1;
+    faces.extend((120..240).map(|i| (i, copy)));
+    let result = overlaps(&faces);
+    assert_eq!(result.len(), 121);
+    assert!(result.contains(64) && (120..240).all(|i| result.contains(i)));
+}

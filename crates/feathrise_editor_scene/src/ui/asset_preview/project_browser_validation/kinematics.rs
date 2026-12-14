@@ -7,6 +7,9 @@ use crate::{standalone::{advance_pose_drag, joint_move_targets},
 use bevy::{input::keyboard::Key, input_focus::InputFocus, math::DVec2, prelude::*, text::EditableText,
     tasks::{IoTaskPool, Task, futures::check_ready}};
 use feathrise_editor_animation_model::{data::AnimationDocument, preview::PreviewRuntime, types::PoseTool};
+use feathrise_editor_animation::{AnimationNumericField as Field, AnimationNumericInput};
+use feathrise_editor_animation_model::assembly::ClipFrameField;
+use feathrise_editor_ui::{ActiveNumericInput, NumericInputDisabled, components::NumericInputEditState};
 use serde_json::{Value, json};
 use std::fs;
 
@@ -19,7 +22,9 @@ pub(super) enum Step {
     Clip, Open, Edit, Prepare, Select(usize), Pick(usize), Start, Next, Enable(usize), Drag(usize),
     Mirror, Mirrored, Lock, History(usize), Capture, Save, Readback,
     Path, Library, PoseName, TypeName, Store, Refresh, Inspect, Manage, Duplicate, Last, Apply,
-    Applied, SaveClip, ReloadClip, Complete,
+    Copy, Copied, Pasted, UndoPaste, Applied, SaveClip, ReloadClip,
+    Onion, EndGhost, StartGhost, Gap, Middle, Ghosts, Limit, Axis, Minimum, Key, VerifyKey,
+    HideOnion, SaveLimit, ReadLimit, Complete,
 }
 
 #[derive(Default)]
@@ -39,6 +44,30 @@ pub(super) struct Witness {
     stored_hand: Vec3,
     before_apply: Vec3,
     path: Option<(Vec3, Vec3, usize)>,
+    typing: Option<Entity>,
+    end_ghost: [usize; 2],
+    start_ghost: [usize; 2],
+    inspector_x: f32,
+}
+
+/// 走原生数值框的点击、输入、确认流程。后续步骤再从会话与磁盘核对实际采用值。
+fn number(world: &mut World, run: &mut Run, window: Entity, field: Field, value: &'static str) -> bool {
+    if let Some(entity) = run.kinematics.typing {
+        if world.resource::<ActiveNumericInput>().entity != Some(entity) { return false; }
+        let Some(edit) = world.get::<NumericInputEditState>(entity) else { return false; };
+        if edit.buffer != value {
+            key(world, window, KeyCode::Digit0, Key::Character(value.into()), Some(value));
+            return false;
+        }
+        key(world, window, KeyCode::Enter, Key::Enter, None);
+        run.kinematics.typing = None;
+        return true;
+    }
+    let entity = world.query_filtered::<(Entity, &AnimationNumericInput, &ComputedNode, &InheritedVisibility),
+        Without<NumericInputDisabled>>().iter(world)
+        .find_map(|(id, f, area, vis)| (f.field == field && !area.is_empty() && vis.get()).then_some(id));
+    if click_entity(world, run, window, entity) { run.kinematics.typing = entity; }
+    false
 }
 
 fn joint(world: &World, node: usize) -> Option<Vec3> {
@@ -76,6 +105,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         Step::Prepare => {
             if !state.editable() || state.busy() { return Ok(None); }
             let action = if state.playing { Some(Action::TogglePlayback) }
+                else if !session.show_skeleton_tools { Some(Action::ToggleSkeletonTools) }
                 else if session.position != 0. { Some(Action::FirstFrame) }
                 else if !state.auto_key { Some(Action::ToggleAutoKey) } else { None };
             if let Some(action) = action { click_animation(world, run, window, action); return Ok(None); }
@@ -101,7 +131,10 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 pointer_click(world, &mut run.kinematics.click, window, at, MouseButton::Left);
                 return Ok(None);
             }
-            match node { FOOT => Step::Start, MIRROR => Step::Path, _ => Step::Enable(node) }
+            match node {
+                FOOT => Step::Start, MIRROR if session.clip == 1 => Step::Limit,
+                MIRROR => Step::Path, _ => Step::Enable(node),
+            }
         }
         Step::Start => {
             let Some(foot) = joint(world, FOOT) else { return Ok(None); };
@@ -256,6 +289,16 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             if version <= run.kinematics.revision || path.2 < 3 || path.0.distance(path.1) < 0.01 { return Ok(None); }
             run.kinematics.path = Some(path);
             if !capture(world, run, "standalone-glb-pose-library.png")? { return Ok(None); }
+            Step::Copy
+        }
+        Step::Copy => {
+            if !click_animation(world, run, window, Action::CopyPose) { return Ok(None); }
+            Step::Copied
+        }
+        Step::Copied => {
+            let Some((_, records)) = workflow_validation::copied_pose(world) else { return Ok(None); };
+            if cursor != run.kinematics.cursor + 4 || records == 0 { return Err("复制姿势意外更改历史或内容为空".into()); }
+            run.steps.insert("standalone_glb_pose_clipboard".into(), json!({"records": records}));
             Step::Manage
         }
         Step::Manage | Step::Duplicate => {
@@ -274,6 +317,20 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             let Some(hand) = joint(world, MIRROR) else { return Ok(None); };
             if hand.distance(run.kinematics.stored_hand) < 0.01 { return Err("姿势夹具末帧和保存姿势相同".into()); }
             run.kinematics.before_apply = hand;
+            if !click_animation(world, run, window, Action::PastePose) { return Ok(None); }
+            Step::Pasted
+        }
+        Step::Pasted => {
+            let Some(hand) = joint(world, MIRROR).filter(|_| cursor == run.kinematics.cursor + 6) else { return Ok(None); };
+            if hand.distance(run.kinematics.stored_hand) > 1e-4 { return Err("粘贴插帧与复制的左手姿势不符".into()); }
+            run.steps["standalone_glb_pose_clipboard"]["pasted"] = json!(hand.to_array());
+            if !click(world, run, window, |button: &SceneEditorActionButton| button.0 == EditorAction::Undo) { return Ok(None); }
+            Step::UndoPaste
+        }
+        Step::UndoPaste => {
+            let Some(hand) = joint(world, MIRROR).filter(|_| cursor == run.kinematics.cursor + 5) else { return Ok(None); };
+            if hand.distance(run.kinematics.before_apply) > 1e-4 { return Err("撤销粘贴未还原副本末帧".into()); }
+            run.steps["standalone_glb_pose_clipboard"]["undo"] = json!(hand.to_array());
             if !click_animation(world, run, window, Action::ApplyPose) { return Ok(None); }
             Step::Applied
         }
@@ -316,6 +373,105 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 "stored":p.stored_hand.to_array(),"before":p.before_apply.to_array(),
                 "history_commands":cursor-p.cursor,"save_receipt":receipt,"disk":disk?,
             }));
+            p.readback = None;
+            Step::Onion
+        }
+        Step::Onion => {
+            if !click_animation(world, run, window, Action::ToggleOnion) { return Ok(None); }
+            Step::EndGhost
+        }
+        Step::EndGhost => {
+            let Some(counts) = workflow_validation::onion_skin(world).filter(|c| c[0] > 0 && c[1] == 0) else { return Ok(None); };
+            run.kinematics.end_ghost = counts;
+            if !click_animation(world, run, window, Action::FirstFrame) { return Ok(None); }
+            Step::StartGhost
+        }
+        Step::StartGhost => {
+            let Some(counts) = workflow_validation::onion_skin(world).filter(|c| c[0] == 0 && c[1] > 0) else { return Ok(None); };
+            run.kinematics.start_ghost = counts;
+            Step::Gap
+        }
+        Step::Gap => {
+            if !number(world, run, window, Field::OnionStep, "10") { return Ok(None); }
+            Step::Middle
+        }
+        Step::Middle => {
+            if session.onion_frames != 10 || !number(world, run, window, Field::Range(ClipFrameField::Frame), "10") { return Ok(None); }
+            Step::Ghosts
+        }
+        Step::Ghosts => {
+            let Some(counts) = workflow_validation::onion_skin(world).filter(|c| c[0] > 0 && c[1] > 0) else { return Ok(None); };
+            if (session.position * state.fps as f32 - 10.).abs() > 1e-4 { return Ok(None); }
+            run.steps.insert("standalone_glb_onion_skin".into(), json!({"start":run.kinematics.start_ghost,
+                "end":run.kinematics.end_ghost,"middle":counts,"gap":session.onion_frames,"time":session.position}));
+            if !capture(world, run, "standalone-glb-onion.png")? { return Ok(None); }
+            Step::Select(MIRROR)
+        }
+        Step::Limit => {
+            if !click_animation(world, run, window, Action::ToggleJointLimit) { return Ok(None); }
+            Step::Axis
+        }
+        Step::Axis => {
+            if !session.show_joint_limit || !click_animation(world, run, window, Action::HingeX) { return Ok(None); }
+            Step::Minimum
+        }
+        Step::Minimum => {
+            if state.busy() || cursor != run.kinematics.cursor + 7 || session.selected_node != Some(MIRROR)
+                || !number(world, run, window, Field::MinAngle, "25") { return Ok(None); }
+            Step::Key
+        }
+        Step::Key => {
+            if state.busy() || cursor != run.kinematics.cursor + 8
+                || session.document.joint_limit(MIRROR).is_none_or(|limit| limit.axis != 0 || limit.min != 25.) {
+                return Ok(None);
+            }
+            if !click_animation(world, run, window, Action::KeyJointLimit) { return Ok(None); }
+            Step::VerifyKey
+        }
+        Step::VerifyKey => {
+            if state.busy() || cursor != run.kinematics.cursor + 9 { return Ok(None); }
+            // 骨架发布与属性栏数值回显可能跨帧，截图须等九个真实字段都与当前左手姿势一致。
+            let Some(local) = world.resource::<PreviewRuntime>().published_pose.as_ref()
+                .filter(|pose| pose.can_start_edit(state)).and_then(|pose| pose.local.get(MIRROR)).copied()
+                else { return Ok(None); };
+            let Some(axes) = crate::ui::scene_source_glb::file_axes_for_validation(world, "mixamorig:LeftHand", Some(local))
+                else { return Ok(None); };
+            if (axes[3] - 25.).abs() > 0.01 { return Err(format!("左手 X 轴未受限到 25°，属性栏为 {}°", axes[3])); }
+            run.kinematics.inspector_x = axes[3];
+            if !capture(world, run, "standalone-glb-joint-limit.png")? { return Ok(None); }
+            Step::HideOnion
+        }
+        Step::HideOnion => {
+            if !click_animation(world, run, window, Action::ToggleOnion) { return Ok(None); }
+            Step::SaveLimit
+        }
+        Step::SaveLimit => {
+            if workflow_validation::onion_skin(world).is_some() || session.onion_frames != 0 { return Ok(None); }
+            if !click(world, run, window, |button: &SceneEditorActionButton| button.0 == EditorAction::Save) { return Ok(None); }
+            Step::ReadLimit
+        }
+        Step::ReadLimit => {
+            let Some((_, receipt)) = state.project_save_receipt.as_ref().filter(|(path, _)| *path == source) else { return Ok(None); };
+            receipt.as_ref().map_err(Clone::clone)?;
+            if state.busy() || session.dirty() { return Ok(None); }
+            let time = session.position;
+            let readback = run.kinematics.readback.get_or_insert_with(|| IoTaskPool::get().spawn(async move {
+                let document = AnimationDocument::load(&source)?;
+                let limit = document.joint_limit(MIRROR).ok_or("重读 GLB 后缺少旋转限制")?;
+                let track = document.clips[1].channels.iter().find(|c| c.node == MIRROR && c.path == "rotation")
+                    .ok_or("限制插帧没有生成旋转通道")?;
+                let sample = track.key_at(time).ok_or("限制插帧时间不符")?;
+                let value = Quat::from_array(sample.value.as_slice().try_into().map_err(|_| "旋转键不是四元数")?);
+                let expected = document.nodes[MIRROR].rest_transform().rotation * Quat::from_rotation_x(25_f32.to_radians());
+                if limit.axis != 0 || limit.min != 25. || limit.max != 180. || value.dot(expected).abs() < 0.999999 {
+                    return Err(format!("关节限制或旋转键与实际输入不符 {limit:?} {value:?}"));
+                }
+                Ok(json!({"source_after_sha256":sha256(&fs::read(source).map_err(|e|e.to_string())?),
+                    "axis":limit.axis,"min":limit.min,"max":limit.max,"time":time,"rotation":value.to_array()}))
+            }));
+            let Some(disk) = check_ready(readback) else { return Ok(None); };
+            run.steps.insert("standalone_glb_joint_limit".into(), json!({"disk":disk?,"save_receipt":receipt,
+                "history_commands":cursor-run.kinematics.cursor,"onion_hidden":true,"inspector_x":run.kinematics.inspector_x}));
             Step::Complete
         }
         Step::Complete => return Ok(None),

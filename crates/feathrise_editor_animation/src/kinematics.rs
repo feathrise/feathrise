@@ -127,6 +127,11 @@ pub(super) fn lock(document: &AnimationDocument, index: usize, anchor: &FootAnch
         foot.rotation = ((parent * upper.rotation * middle.rotation).inverse() * orientation).normalize();
         let mut draft = PoseDraft::default();
         for (node, transform) in current.nodes.into_iter().zip([upper, middle, foot]) {
+            // 锁脚承诺保持原位置和朝向。不能在求解后静默截断角度，造成脚掌滑移。
+            let limited = document.constrain_rotation(node, transform.rotation);
+            if limited.dot(transform.rotation).abs() < 1. - 1e-6 {
+                return Err(format!("锁脚在 {time:.3} 秒与关节旋转限制冲突，整段未写入"));
+            }
             draft.set(node, transform, PoseProperty::Rotation);
         }
         Ok((time, draft))

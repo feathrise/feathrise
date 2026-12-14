@@ -161,6 +161,14 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     let live_mesh = &steps["standalone_glb_mesh_live_preview"];
     let subdivision = &steps["standalone_glb_mesh_subdivision"];
     let surface = &steps["standalone_glb_surface"];
+    let uv = &steps["standalone_glb_uv_check"];
+    if [("overlap_faces","selected_overlap"), ("stretch_faces","selected_stretch"), ("collapsed_faces","selected_collapsed")]
+        .into_iter().any(|(count, selected)| uv[count].as_u64().unwrap_or(0) == 0 || uv[count] != uv[selected])
+        || uv["overlap_faces"] != 6 || uv["stretch_faces"] != 4 || uv["collapsed_faces"] != 4
+        || uv["missing_faces"] != 0 || uv["after_unwrap_overlap"] != 0
+        || uv["peak_ratio"].as_f64().is_none_or(|r| r < 2.) {
+        return Err("UV 问题统计、按类别选面或展开后复查证据不完整".into());
+    }
     let nodes = &steps["standalone_glb_material_nodes"];
     let sculpt = &steps["standalone_glb_sculpt"];
     let topology = &steps["standalone_glb_retopology"];
@@ -285,7 +293,24 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         || library["disk"]["clips"] != 2 || library["disk"]["source_after_sha256"] == skin_hash {
         return Err("工程姿势库、关节轨迹或跨动作插帧落盘证据不完整".into());
     }
-    let skin_hash = library["disk"]["source_after_sha256"].as_str().ok_or("跨动作插帧后缺少文件摘要")?;
+    let clipboard = &steps["standalone_glb_pose_clipboard"];
+    if clipboard["records"].as_u64() != poses["poses"][0][1].as_array().map(|a| a.len() as u64)
+        || clipboard["pasted"] != library["stored"] || clipboard["undo"] != library["before"] {
+        return Err("姿势复制、跨动作粘贴或撤销后的手部位置不符".into());
+    }
+    let onion = &steps["standalone_glb_onion_skin"];
+    let limit = &steps["standalone_glb_joint_limit"];
+    if onion["start"][0] != 0 || onion["end"][1] != 0 || onion["gap"] != 10
+        || [("start",1),("middle",0),("middle",1),("end",0)].into_iter()
+            .any(|(phase, i)| onion[phase][i].as_u64().unwrap_or(0) == 0)
+        || limit["onion_hidden"] != true || limit["history_commands"] != 9
+        || limit["save_receipt"] != json!({"Ok":null}) || limit["disk"]["axis"] != 0
+        || limit["disk"]["min"] != 25. || limit["disk"]["max"] != 180.
+        || limit["inspector_x"].as_f64().is_none_or(|angle| (angle - 25.).abs() > 0.01)
+        || limit["disk"]["source_after_sha256"] == library["disk"]["source_after_sha256"] {
+        return Err("洋葱皮可见线带、关节限制或受限插帧保存证据不完整".into());
+    }
+    let skin_hash = limit["disk"]["source_after_sha256"].as_str().ok_or("限制插帧后缺少文件摘要")?;
     let mut final_assets = fixture::fingerprints(&assets)?;
     let authored_bytes = fs::read(assets.join(fixture::AUTHOR)).map_err(|error| error.to_string())?;
     final_assets.insert(fixture::AUTHOR.into(), sha256(&authored_bytes));
@@ -311,6 +336,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         "standalone-glb-mesh-elements.png", "standalone-glb-mesh-drag.png",
         "standalone-glb-mesh-subdivision.png", "standalone-glb-surface.png", "standalone-glb-mesh-reopened.png",
         "standalone-glb-material-nodes.png",
+        "standalone-glb-uv-check.png",
         "standalone-glb-sculpt.png", "standalone-glb-retopology.png",
         "standalone-glb-texture-paint.png",
         "standalone-glb-skin-drag.png", "standalone-glb-skin-restored.png", "standalone-glb-skin-reopened.png",
@@ -320,6 +346,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         "standalone-glb-skin-morph-face.png", "standalone-glb-skin-morph-reopened.png",
         "standalone-glb-kinematics.png",
         "standalone-glb-pose-library.png",
+        "standalone-glb-onion.png", "standalone-glb-joint-limit.png",
         #[cfg(windows)]
         "title-fps.png",
     ] {

@@ -93,6 +93,17 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
         }
         Command::ScaleClipDuration { id, .. } => clip_position(*id)?,
         Command::Pose { clip, time, draft } => return pose_edit(document, *clip, &[(*time, draft.clone())]),
+        Command::LimitPose { clip, time, node } => {
+            let source = document.clips.get(*clip).ok_or("动作已改变")?;
+            if document.joint_limit(*node).is_none() { return Err("请先设置关节旋转限制".into()); }
+            let mut value = document.nodes[*node].rest_transform();
+            if let Some(track) = source.channels.iter().find(|c| c.node == *node && c.path == "rotation") {
+                super::preview::sample_channel(&mut value, track, *time);
+            }
+            let mut draft = PoseDraft::default();
+            draft.set(*node, value, PoseProperty::Rotation);
+            return pose_edit(document, *clip, &[(*time, draft)]);
+        }
         Command::ApplyStoredPose { clip, time, pose } => {
             let draft = document.restore_pose(pose)?;
             return pose_edit(document, *clip, &[(*time, draft)]);
@@ -201,7 +212,10 @@ fn pose_edit(document: &AnimationDocument, clip: usize, samples: &[(f32, PoseDra
     let mut values = Vec::new();
     let insert = |channel: &mut Channel, property| -> Result<(), String> {
         for (time, draft) in samples {
-            let transform = draft.get(channel.node).ok_or("动作中缺少锁脚关节")?.transform;
+            let mut transform = draft.get(channel.node).ok_or("动作中缺少锁脚关节")?.transform;
+            if property == PoseProperty::Rotation {
+                transform.rotation = document.constrain_rotation(channel.node, transform.rotation);
+            }
             channel.insert_key(*time, pose_key(channel, transform, property, *time))?;
         }
         channel.validate()

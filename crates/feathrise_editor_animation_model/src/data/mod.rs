@@ -8,6 +8,8 @@ mod curves;
 mod external;
 pub mod key_edit;
 mod joint_pose;
+mod joint_limit;
+pub use joint_limit::JointLimit;
 pub use joint_pose::{normalized_rotation, world_matrices_under};
 mod material_slots;
 mod material_animation;

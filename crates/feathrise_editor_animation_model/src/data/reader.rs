@@ -201,6 +201,7 @@ impl AnimationDocument {
             retained_clips: Default::default(),
             clip_durations: Default::default(),
             materials: Default::default(),
+            joint_limits: Default::default(),
             structure_disk: None,
             source: Arc::new(Source {
                 path: path.to_owned(),

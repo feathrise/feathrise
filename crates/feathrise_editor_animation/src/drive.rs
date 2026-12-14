@@ -427,6 +427,7 @@ pub(super) fn drive(
                                 }
                             }
                             let renamed_clip = matches!(applied_edit, Some(Edit::RenameClip { .. }));
+                            let joint_limit = matches!(applied_edit, Some(Edit::JointLimit { .. }));
                             let pose_bone = session.selected_node.filter(|_| session.clip == target.0
                                 && matches!(applied_edit, Some(Edit::Channels { preserve_pose_bone: true, .. })));
                             let resized = match applied_edit {
@@ -503,7 +504,7 @@ pub(super) fn drive(
                                     session.selected.0.clear();
                                 }
                                 session.position = session.position.min(session.metadata.durations[session.clip]);
-                            } else if !renamed_clip && !asset_edit {
+                            } else if !renamed_clip && !asset_edit && !joint_limit {
                                 let channels = &session.document.clips[target.0].channels;
                                 let clip_changed = session.clip != target.0;
                                 session.clip = target.0;

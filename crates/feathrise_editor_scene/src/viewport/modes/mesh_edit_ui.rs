@@ -13,7 +13,7 @@ use crate::authoring::mesh_edit::{NodeAction, NodeKind};
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::ui::theme as colors;
 use crate::viewport::components::{ViewportCanvas, ViewportHost};
-use crate::authoring::mesh_edit::{MeshSurfaceAction, MeshUvPreview, PaintAction, SWATCHES};
+use crate::authoring::mesh_edit::{MeshSurfaceAction, MeshUvPreview, PaintAction, UvCheck, SWATCHES};
 
 #[derive(Component)]
 pub(crate) struct MeshEditToolbarRoot;
@@ -30,6 +30,7 @@ pub(super) enum MeshEditInfo {
     Source,
     SurfaceMaterial,
     SurfacePanel,
+    UvStatus,
     SurfacePreview,
     NodePanel,
     NodeStatus,
@@ -210,6 +211,13 @@ fn surface_controls(row: &mut ChildSpawnerCommands, font: &Handle<Font>) {
                         ("上一节点", NodeAction::Select(-1), 73.), ("下一节点", NodeAction::Select(1), 73.),
                         ("输入 A", NodeAction::Link(0), 73.), ("输入 B", NodeAction::Link(1), 73.),
                     ] { button(uv, font, label, MeshEditAction::Surface(Action::Nodes(action)), width, false, false); }
+                    uv.spawn((MeshEditInfo::UvStatus, Text::default(), Pickable::IGNORE,
+                        TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
+                        TextColor(colors::TEXT_PRIMARY), Node { width: percent(100), ..default() }));
+                    for (label, category) in [
+                        ("选重叠", UvCheck::Overlap), ("选拉伸", UvCheck::Stretch),
+                        ("选退化", UvCheck::Collapsed), ("选缺 UV", UvCheck::Missing),
+                    ] { button(uv, font, label, MeshEditAction::Surface(Action::Check(category)), 73., false, false); }
                     for (label, action, width) in [
                         ("自动展开 UV", Action::Unwrap, 149.),
                         ("U−", Action::Translate(-1, 0), 35.), ("U+", Action::Translate(1, 0), 35.),
@@ -236,8 +244,9 @@ fn surface_controls(row: &mut ChildSpawnerCommands, font: &Handle<Font>) {
             button(slots, font, "分配到选面", MeshEditAction::Surface(Action::Assign), 84., false, false);
         });
         panel.spawn(line.clone()).with_children(|tools| {
-            button(tools, font, "纹理绘制", MeshEditAction::Surface(Action::Paint(PaintAction::Toggle)), 149., false, false);
-            button(tools, font, "材质节点", MeshEditAction::Surface(Action::Nodes(NodeAction::Toggle)), 149., false, false);
+            button(tools, font, "UV 检查", MeshEditAction::Surface(Action::Check(UvCheck::Toggle)), 98., false, false);
+            button(tools, font, "纹理绘制", MeshEditAction::Surface(Action::Paint(PaintAction::Toggle)), 98., false, false);
+            button(tools, font, "材质节点", MeshEditAction::Surface(Action::Nodes(NodeAction::Toggle)), 98., false, false);
         });
         panel.spawn((MeshEditInfo::NodePanel, line.clone())).with_children(|tools| {
             use NodeAction::*;
@@ -337,6 +346,7 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
         MeshEditAction::Subdivide => Some(TooltipAction::MeshSubdivide),
         MeshEditAction::Shape(edit) => Some(TooltipAction::MeshShape(edit)),
         MeshEditAction::Sculpt(SculptAction::Toggle) => Some(TooltipAction::MeshSculpt),
+        MeshEditAction::Surface(MeshSurfaceAction::Check(UvCheck::Toggle)) => Some(TooltipAction::MeshUvCheck),
         MeshEditAction::ToggleSymmetry => Some(TooltipAction::MeshSymmetry),
         MeshEditAction::ToggleProportional => Some(TooltipAction::MeshProportional),
         MeshEditAction::ToggleLinearFalloff => Some(TooltipAction::MeshFalloff),
@@ -546,6 +556,7 @@ pub(super) fn style(
             MeshEditInfo::SurfacePanel => None,
             MeshEditInfo::SurfacePreview | MeshEditInfo::NodePanel => None,
             MeshEditInfo::NodeStatus => editing.filter(|state| state.nodes_open()).map(|s| s.node_caption(locale)),
+            MeshEditInfo::UvStatus => editing.filter(|state| state.checking_uv()).map(|s| s.uv_caption(locale)),
             MeshEditInfo::ToggleIcon(_) => None,
         };
         let visible = caption.is_some() || matches!(item, MeshEditInfo::ToggleIcon(mode) if *mode == active)

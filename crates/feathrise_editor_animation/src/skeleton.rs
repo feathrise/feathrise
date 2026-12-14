@@ -1,6 +1,7 @@
 //! 用与蒙皮权重相同的轮廓显示已发布的动作姿态，并复用轮廓完成选骨。
 
-use super::preview::{Pose, SkeletonFrame, SkeletonView};
+use super::preview::{OnionSkin, Pose, SkeletonFrame, SkeletonView, sampled_local};
+use super::data::world_matrices_under;
 use bevy::{ecs::system::SystemParam, prelude::*};
 #[cfg(any(test, feature = "validation"))]
 use bevy::camera::visibility::RenderLayers;
@@ -20,6 +21,9 @@ use std::collections::VecDeque;
 
 // 沿用权重骨架一帧的关节量级；每关节至多两条闭合轮廓，上传约 77 KiB/批。
 pub(super) const JOINTS_PER_BATCH: usize = 256;
+
+// 蓝色为过去，橙红色为未来。重影始终走普通线宽，当前帧的选中高亮保留在前景。
+const ONION_COLORS: [Color; 2] = [Color::srgba(0.12, 0.30, 1.0, 0.60), Color::srgba(1.0, 0.20, 0.04, 0.60)];
 
 #[derive(Component, Default)]
 struct AnimationSkeleton;
@@ -58,6 +62,7 @@ impl SkeletonPresentation<'_, '_> {
         &self,
         preview: &AssetPreviewState,
         selected: Option<usize>,
+        onion: Option<OnionSkin>,
     ) -> Option<SkeletonView> {
         if preview.model.as_ref()?.target != AssetPreviewModelTarget::Scene0
             || self
@@ -69,7 +74,7 @@ impl SkeletonPresentation<'_, '_> {
             return None;
         }
         if let Some(view) = self.host.as_ref().and_then(|host| host.scene_view) {
-            return Some(SkeletonView { camera: view.camera, selected });
+            return Some(SkeletonView { camera: view.camera, selected, onion });
         }
         if !preview.render_visible { return None; }
         let canvas = self.canvases.single().ok()?;
@@ -85,6 +90,7 @@ impl SkeletonPresentation<'_, '_> {
                 canvas.inverse_scale_factor(),
             )?,
             selected,
+            onion,
         })
     }
 
@@ -132,7 +138,7 @@ impl SkeletonPresentation<'_, '_> {
     }
 }
 
-fn glyphs(pose: &Pose, view: SkeletonView) -> Vec<Option<JointGlyph>> {
+fn glyphs(pose: &Pose, world: &[Mat4], view: SkeletonView) -> Vec<Option<JointGlyph>> {
     let mut selected = None;
     let mut glyphs: Vec<_> = pose
         .skeleton
@@ -145,7 +151,7 @@ fn glyphs(pose: &Pose, view: SkeletonView) -> Vec<Option<JointGlyph>> {
             }
             JointGlyph::project(
                 view.camera,
-                pose.world[joint.node].transform_point3(Vec3::ZERO),
+                world[joint.node].transform_point3(Vec3::ZERO),
                 active,
             )
         })
@@ -158,37 +164,67 @@ fn glyphs(pose: &Pose, view: SkeletonView) -> Vec<Option<JointGlyph>> {
     glyphs
 }
 
-/// 与姿态使用同一后台任务。投影完整骨架后分批编码线带，跨批连接共用同一帧的关节点。
-pub(super) fn build(pose: &Pose, view: SkeletonView) -> SkeletonFrame {
-    let glyphs = glyphs(pose, view);
-    let mut batches = VecDeque::new();
-    for (batch, joints) in pose.skeleton.chunks(JOINTS_PER_BATCH).enumerate() {
-        let mut lines = [GizmoAsset::default(), GizmoAsset::default()];
-        for (joint, glyph) in joints.iter().zip(&glyphs[batch * JOINTS_PER_BATCH..]) {
+/// 各层复用同一套关节轮廓、跨批骨段连接及线宽。重影不复制关节拓扑，也不注册拾取对象。
+fn append_layer(
+    batches: &mut VecDeque<[GizmoAsset; 2]>, pose: &Pose, world: &[Mat4], view: SkeletonView,
+    batch_size: usize, tint: Option<Color>,
+) {
+    let glyphs = glyphs(pose, world, view);
+    for (batch, joints) in pose.skeleton.chunks(batch_size).enumerate() {
+        if batch == batches.len() { batches.push_back(Default::default()); }
+        let lines = &mut batches[batch];
+        for (joint, glyph) in joints.iter().zip(&glyphs[batch * batch_size..]) {
             let Some(glyph) = *glyph else { continue };
             let active = Some(joint.node) == view.selected;
             lines[usize::from(active)].linestrip(
                 glyph.diamond(),
-                if active { SELECTED_COLOR } else { JOINT_COLOR },
+                if active { SELECTED_COLOR } else { tint.unwrap_or(JOINT_COLOR) },
             );
             if let Some(parent) = joint.parent
                 && let Some(outline) = glyphs[parent].and_then(|head| head.bone_to(glyph))
             {
                 let active = Some(pose.skeleton[parent].node) == view.selected;
                 lines[usize::from(active)]
-                    .linestrip(outline, if active { SELECTED_COLOR } else { BONE_COLOR });
+                    .linestrip(outline, if active { SELECTED_COLOR } else { tint.unwrap_or(BONE_COLOR) });
             }
         }
-        if lines.iter().any(has_lines) {
-            batches.push_back(lines);
+    }
+}
+
+/// 与当前姿态共用唯一后台任务。相邻帧按已插帧动画独立采样，不套用播放头上的临时姿势。
+/// 片段边界只显示存在的一侧，不把循环播放设置当作首尾帧必然连续。
+pub(super) fn build(pose: &Pose, view: SkeletonView) -> SkeletonFrame {
+    let mut batches = VecDeque::new();
+    let mut batch_size = JOINTS_PER_BATCH;
+    if let Some(onion) = view.onion
+        && let Some(document) = pose.document.upgrade()
+        && let Some(clip) = document.clips.get(pose.clip)
+    {
+        let end = document.clip_duration(clip);
+        let times = [pose.time - onion.seconds, pose.time + onion.seconds].map(|time| {
+            // 帧号换秒后再加减，有可能比整段边界多一个浮点舍入误差。
+            let clamped = time.clamp(0., end);
+            let epsilon = f32::EPSILON * (pose.time.abs() + onion.seconds);
+            ((time - clamped).abs() <= epsilon && clamped != pose.time).then_some(clamped)
+        });
+        // 所有可见层共同分摊原每批上传预算，关节总数不设上限。
+        batch_size /= 1 + times.iter().flatten().count();
+        for (time, color) in times.into_iter().zip(ONION_COLORS) {
+            let Some(time) = time else { continue; };
+            let local = sampled_local(&document.nodes, &clip.channels, time);
+            let world = world_matrices_under(&document.nodes, &local, onion.root);
+            append_layer(&mut batches, pose, &world, SkeletonView { selected: None, ..view }, batch_size, Some(color));
         }
     }
+    append_layer(&mut batches, pose, &pose.world, view, batch_size, None);
+    batches.retain(|lines| lines.iter().any(has_lines));
     SkeletonFrame { view, batches }
 }
 
 pub(super) fn pick(pose: &Pose, view: SkeletonView, at: Vec2) -> Option<usize> {
     let point = at * view.camera.size * view.camera.inverse_scale;
-    let glyphs = glyphs(pose, view);
+    // 选骨只投影当前已发布姿势，绝不把前后帧轮廓当作可命中的关节。
+    let glyphs = glyphs(pose, &pose.world, view);
     let joint = glyphs
         .iter()
         .enumerate()
@@ -217,39 +253,50 @@ pub(super) fn pick(pose: &Pose, view: SkeletonView, at: Vec2) -> Option<usize> {
 }
 
 #[cfg(any(test, feature = "validation"))]
-pub(super) fn submitted(world: &World) -> bool {
-    let Some(assets) = world.get_resource::<Assets<GizmoAsset>>() else {
-        return false;
-    };
-    let Some(camera) = world
-        .get_resource::<AssetPreviewState>()
-        .and_then(|preview| preview.camera)
-    else {
-        return false;
-    };
-    let Some(layers) = world.get::<RenderLayers>(camera) else {
-        return false;
-    };
-    world.iter_entities().any(|entity| {
-        entity.contains::<AnimationSkeleton>()
-            && entity
-                .get::<RenderLayers>()
-                .is_some_and(|layer| layers.intersects(layer))
-            && entity
-                .get::<Gizmo>()
-                .and_then(|gizmo| assets.get(&gizmo.handle))
-                .is_some_and(has_lines)
+fn visible_lines(world: &World) -> impl Iterator<Item = &GizmoAsset> {
+    let assets = world.get_resource::<Assets<GizmoAsset>>();
+    let camera = world.get_resource::<AnimationHost>().and_then(|host| host.scene_view.map(|v| v.entity))
+        .or_else(|| world.get_resource::<AssetPreviewState>()?.camera);
+    let layers = camera.and_then(|camera| world.get::<RenderLayers>(camera));
+    world.iter_entities().filter_map(move |entity| {
+        if !entity.contains::<AnimationSkeleton>() || !layers?.intersects(entity.get::<RenderLayers>()?) {
+            return None;
+        }
+        assets?.get(&entity.get::<Gizmo>()?.handle)
     })
+}
+
+#[cfg(any(test, feature = "validation"))]
+pub(super) fn submitted(world: &World) -> bool {
+    visible_lines(world).any(has_lines)
+}
+
+#[cfg(any(test, feature = "validation"))]
+pub(super) fn onion_skin(world: &World) -> Option<[usize; 2]> {
+    // 只数已切到相机当前渲染层的真实顶点，跳过线带分隔符、隐藏层和独立运动轨迹。
+    let colors = ONION_COLORS.map(LinearRgba::from);
+    let mut counts = [0; 2];
+    for lines in visible_lines(world) {
+        let data = lines.buffer().buffer();
+        for (point, color) in data.strip_positions.iter().zip(data.strip_colors) {
+            if point.is_finite() && let Some(side) = colors.iter().position(|c| c == color) {
+                counts[side] += 1;
+            }
+        }
+    }
+    (counts != [0; 2]).then_some(counts)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{data::{AnimationDocument, tests::test_scene}, preview::for_input_tests_at};
     use bevy::ecs::system::SystemState;
     use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER;
+    use serde_json::json;
+    use std::sync::Arc;
 
-    #[test]
-    fn skeleton_layer_switches_only_after_all_batches_are_staged() {
+    fn renderer() -> (World, Entity, SkeletonView, RenderLayers) {
         let mut world = World::new();
         world.init_resource::<Assets<GizmoAsset>>();
         let projection = Projection::Perspective(PerspectiveProjection::default());
@@ -258,6 +305,7 @@ mod tests {
             camera: GizmoCamera::from_projection(&projection, &transform, Vec2::splat(400.0), 1.0)
                 .unwrap(),
             selected: None,
+            onion: None,
         };
         let model_layers = RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER);
         let camera = world
@@ -272,6 +320,81 @@ mod tests {
             camera: Some(camera),
             ..default()
         });
+        (world, camera, view, model_layers)
+    }
+
+    fn moving_joints(count: usize) -> Arc<AnimationDocument> {
+        // 独立根节点没有骨段，每关节恰好贡献一个五点闭合菱形。
+        let nodes: Vec<_> = (0..count).map(|i| json!({
+            "name":format!("Joint{i}"), "translation":[0.,0.,-5.]
+        })).collect();
+        let mut document = test_scene(&json!({
+            "asset":{"version":"2.0"}, "scene":0,
+            "scenes":[{"nodes":(0..count).collect::<Vec<_>>()}], "nodes":nodes
+        }));
+        let mut clip = document.create_clip().unwrap();
+        let motion = clip.channels.iter_mut().find(|c| c.node == 0 && c.path == "translation").unwrap();
+        motion.insert_key(0., vec![-1., 0., -5.]).unwrap();
+        motion.insert_key(1., vec![1., 0., -5.]).unwrap();
+        document.clips.push(clip);
+        Arc::new(document)
+    }
+
+    #[test]
+    fn onion_skin_samples_both_sides_without_moving_the_pick_target() {
+        let document = moving_joints(1);
+        let pose = for_input_tests_at(document.clone(), 0, 0.5, None).published_pose.unwrap();
+        let (_, _, mut view, _) = renderer();
+        view.selected = Some(0);
+        view.onion = Some(OnionSkin { seconds: 0.25, root: Mat4::IDENTITY });
+        let frame = build(&pose, view);
+        let data = frame.batches[0][0].buffer().buffer();
+        for (color, x) in ONION_COLORS.into_iter().zip([-0.5, 0.5]) {
+            let color = LinearRgba::from(color);
+            assert!(color.alpha > 0. && color.alpha < 1.);
+            let points: Vec<_> = data.strip_positions.iter().zip(data.strip_colors)
+                .filter_map(|(p, c)| (*c == color && p.is_finite()).then_some(*p)).collect();
+            assert_eq!(points.len(), 5);
+            let expected = Vec3::new(x, 0., -5.);
+            assert!(((points[0] + points[2]) * 0.5).abs_diff_eq(expected, 1e-5));
+            assert_eq!(pick(&pose, view, view.camera.project(expected).unwrap()), None);
+        }
+        let current = view.camera.project(Vec3::new(0., 0., -5.)).unwrap();
+        assert_eq!(pick(&pose, view, current), Some(0));
+        assert!(!view.same_overlay(SkeletonView { onion: None, ..view }));
+    }
+
+    #[test]
+    fn onion_skin_shares_the_upload_budget_and_skips_missing_frames() {
+        let count = JOINTS_PER_BATCH + 1;
+        let document = moving_joints(count);
+        let (mut world, _, mut view, _) = renderer();
+        let mut state = SystemState::<(Commands, SkeletonPresentation)>::new(&mut world);
+        let points = 5 * count;
+        for (time, expected) in [
+            (0., Some([0, points])), (0.5, Some([points, points])), (1., Some([points, 0])), (0.5, None),
+        ] {
+            view.onion = expected.map(|_| OnionSkin { seconds: 0.25, root: Mat4::IDENTITY });
+            let pose = for_input_tests_at(document.clone(), 0, time, None).published_pose.unwrap();
+            let mut frame = build(&pose, view);
+            let layers = 1 + expected.unwrap_or_default().into_iter().filter(|&n| n > 0).count();
+            assert_eq!(frame.batches.len(), count.div_ceil(JOINTS_PER_BATCH / layers));
+            let old = onion_skin(&world);
+            loop {
+                let (mut commands, mut skeleton) = state.get_mut(&mut world).unwrap();
+                let ready = skeleton.stage(&mut commands, &mut frame);
+                if ready { skeleton.publish(&mut commands, frame.view); }
+                state.apply(&mut world);
+                if ready { break; }
+                assert_eq!(onion_skin(&world), old);
+            }
+            assert_eq!(onion_skin(&world), expected);
+        }
+    }
+
+    #[test]
+    fn skeleton_layer_switches_only_after_all_batches_are_staged() {
+        let (mut world, camera, view, model_layers) = renderer();
 
         let batch = || {
             let mut normal = GizmoAsset::default();

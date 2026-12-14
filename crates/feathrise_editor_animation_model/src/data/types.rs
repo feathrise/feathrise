@@ -21,6 +21,8 @@ pub struct AnimationDocument {
     /// 只记录显式时长变更，未编辑的片段保留原 JSON。
     pub(super) clip_durations: BTreeMap<usize, super::clip_timing::DurationField>,
     pub(super) materials: super::material_slots::MaterialDraft,
+    /// 仅存明确修改的节点，None 表示从源文件删除该限制。
+    pub(super) joint_limits: BTreeMap<usize, Option<super::JointLimit>>,
     /// 结构草稿会生成新的 JSON/BIN；冲突核验始终沿用上次读取或实际保存的磁盘字节。
     pub(super) structure_disk: Option<Arc<[u8]>>,
     pub(super) source: Arc<Source>,

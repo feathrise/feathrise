@@ -102,6 +102,12 @@ pub enum Edit {
     /// 一次资源粘贴产生的所有片段共用一次撤销，原文档只由现有后台保存事务发布。
     ImportClips { position: usize, clips: Arc<[Clip]> },
     MaterialSlot(super::data::MaterialChange),
+    /// 关节限制随节点保存，不改变已存在的键或当前动画选区。
+    JointLimit {
+        node: usize,
+        before: Option<super::data::JointLimit>,
+        after: Option<super::data::JointLimit>,
+    },
     /// 结构操作与同文件内的动画和材质共用历史；大文件版本只在后台生成。
     Structure { before: Arc<AnimationDocument>, after: Arc<AnimationDocument>, origin: StructureOrigin },
     /// 共用网格事务只改变指定节点的图元，撤销/重做仍沿用完整文档历史。
@@ -146,7 +152,7 @@ pub enum Edit {
 impl Edit {
     pub fn target(&self) -> (usize, usize) {
         match self {
-            Self::MaterialSlot(_) | Self::Structure { .. } | Self::MeshGeometry { .. } => (0, 0), // 文件编辑保留当前动画选区。
+            Self::MaterialSlot(_) | Self::Structure { .. } | Self::MeshGeometry { .. } | Self::JointLimit { .. } => (0, 0), // 文件编辑保留当前动画选区。
             Self::AppendClip(clip) => (clip.source_index, 0),
             Self::ImportClips { position, .. } => (*position, 0),
             Self::RenameClip { clip, .. } => (*clip, 0),
@@ -166,6 +172,11 @@ impl Edit {
     ) -> Result<Option<usize>, String> {
         match self {
             Self::MaterialSlot(edit) => doc.apply_material(edit, forward).map(|_| None),
+            Self::JointLimit { node, before, after } => {
+                let (expected, value) = if forward { (before, after) } else { (after, before) };
+                doc.set_joint_limit(*node, *expected, *value)?;
+                Ok(None)
+            }
             Self::Structure { before, after, .. } | Self::MeshGeometry { before, after, .. } => {
                 let snapshot = if forward { after } else { before };
                 let mut next = (**snapshot).clone();
@@ -373,8 +384,12 @@ pub struct Session {
     pub pose: Option<PoseDraft>,
     /// 仅属于当前文件和动作，锁脚起点先标记，确认结束帧后才生成一条通道历史。
     pub ik_enabled: bool,
+    pub show_skeleton_tools: bool,
     pub show_pose_library: bool,
     pub show_motion_path: bool,
+    /// 0 关闭洋葱皮，正数表示相邻姿势与播放头相隔多少帧。
+    pub onion_frames: u32,
+    pub show_joint_limit: bool,
     pub foot_start: Option<FootAnchor>,
     pub model_path: Option<String>,
     pub retarget_model: bool,
@@ -495,7 +510,12 @@ impl Session {
         }
     }
 
-    pub fn set_pose(&mut self, node: usize, transform: Transform, property: PoseProperty) -> bool {
+    pub fn set_pose(&mut self, node: usize, mut transform: Transform, property: PoseProperty) -> bool {
+        // 手柄、属性栏与 IK 都经此处，保证临时姿势与最终写入关节键的方向一致。
+        if property == PoseProperty::Rotation || self.pose.as_ref().and_then(|p| p.get(node))
+            .is_some_and(|p| p.contains(PoseProperty::Rotation)) {
+            transform.rotation = self.document.constrain_rotation(node, transform.rotation);
+        }
         self.pose.get_or_insert_default().set(node, transform, property)
     }
     pub fn select_clip(&mut self, clip: usize) {
@@ -566,8 +586,11 @@ impl Session {
             selected: KeySelection::default(),
             pose: None,
             ik_enabled: false,
+            show_skeleton_tools: false,
             show_pose_library: false,
             show_motion_path: false,
+            onion_frames: 0,
+            show_joint_limit: false,
             foot_start: None,
             model_path: None,
             retarget_model: false,

@@ -203,6 +203,9 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
         TooltipAction::MeshSymmetry => (
             "X 对称", "变换、挤出和雕刻时，同步模型局部 X=0 两侧相互对应的点和面。", None, None,
         ),
+        TooltipAction::MeshUvCheck => (
+            "UV 检查", "红色为重叠，橙色为拉伸达到 2 倍，紫色为退化。按类别选面后可直接展开 UV。", None, None,
+        ),
         TooltipAction::MeshSculpt => (
             "雕刻", "拖动改变可见顶点，Ctrl 反向推拉，Shift 临时平滑。可选中点、边或面后打开「仅选区」。", None, None,
         ),

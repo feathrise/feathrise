@@ -3,17 +3,20 @@
 use super::{*, super::{AnimationEditorState, AssetPreviewState, FileAction, FileManagerButton,
     FileManagerState, picker_row}};
 use crate::authoring::mesh_edit::{MeshSurfaceAction, MeshUvPreview, NodeAction, NodeKind};
-use crate::authoring::mesh_edit::{PaintAction, SWATCHES};
+use crate::authoring::mesh_edit::{PaintAction, UvCheck, SWATCHES};
 use feathrise_editor_animation_model::data::MaterialSlot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Step {
     Open, Select, Unwrap, Image, Pick, Confirm, History(usize), Release(usize), Close,
+    Inspect, InspectFaces(usize), InspectCapture,
     Nodes(usize), NodePublished, NodeChange, NodeLoad, NodeUndo, NodeRelease, NodeClose, Reselect, Import,
     NodeLoaded, PaintColor, PaintPoint, PaintCheck, PaintVisible, PaintRelease, PaintClose,
 }
 
 const HISTORY: [usize; 5] = [2, 1, 2, 1, 0];
+const CHECKS: [UvCheck; 3] = [UvCheck::Overlap, UvCheck::Stretch, UvCheck::Collapsed];
+const UV_STEP: &str = "standalone_glb_uv_check";
 
 /// 读取实际可见图元和已加载的材质、贴图，不使用待应用的文档数据代替画面。
 fn displayed(world: &World) -> Option<(&[[f32; 2]], bool)> {
@@ -50,6 +53,7 @@ fn capture_surface(world: &mut World, run: &mut Run, nodes: bool) -> Result<bool
     let region = URect::from_corners(Vec2::from(min).as_uvec2(), Vec2::from(max).as_uvec2());
     use super::super::evidence::Region;
     let (name, area) = if nodes { ("standalone-glb-material-nodes.png", Region::NodePreview(region)) }
+        else if world.resource::<MeshEditState>().checking_uv() { ("standalone-glb-uv-check.png", Region::Uv(region)) }
         else { ("standalone-glb-surface.png", Region::Uv(region)) };
     super::super::capture_region(world, run, name, Some(area))
 }
@@ -66,7 +70,40 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             let Some((uv, false)) = displayed(world) else { return Ok(None); };
             run.author.uv_before = uv.to_vec();
             if !button(world, run, window, MeshSurfaceAction::Toggle) { return Ok(None); }
-            Step::Select
+            Step::Inspect
+        }
+        Step::Inspect => {
+            if !world.resource::<MeshEditState>().surface_open()
+                || !button(world, run, window, MeshSurfaceAction::Check(UvCheck::Toggle)) { return Ok(None); }
+            Step::InspectFaces(0)
+        }
+        Step::InspectFaces(i) => {
+            // 逐项点击真实分类按钮。必须等上一次选面已经生效，不能只检查后台统计。
+            let state = world.resource::<MeshEditState>();
+            let Some((counts, peak)) = state.uv_check_stats() else { return Ok(None); };
+            if i == 0 {
+                if counts[..3].contains(&0) || counts[3] != 0 || peak < 2. {
+                    return Err(format!("作者夹具未识别出重叠、拉伸与退化面，{counts:?}，峰值 {peak}"));
+                }
+                run.steps.insert(UV_STEP.into(), json!({
+                    "overlap_faces":counts[0], "stretch_faces":counts[1], "collapsed_faces":counts[2],
+                    "missing_faces":counts[3], "peak_ratio":peak,
+                }));
+            } else {
+                if !state.surface_selected(MeshSurfaceAction::Check(CHECKS[i-1]))
+                    || state.selected_count() != counts[i-1] { return Ok(None); }
+                let key = ["selected_overlap", "selected_stretch", "selected_collapsed"][i-1];
+                run.steps[UV_STEP][key] = json!(state.selected_count());
+            }
+            if i == CHECKS.len() { Step::Select } else {
+                if !button(world, run, window, MeshSurfaceAction::Check(CHECKS[i])) { return Ok(None); }
+                if i == 0 { Step::InspectCapture } else { Step::InspectFaces(i+1) }
+            }
+        }
+        Step::InspectCapture => {
+            if !world.resource::<MeshEditState>().surface_selected(MeshSurfaceAction::Check(UvCheck::Overlap))
+                || !capture_surface(world, run, false)? { return Ok(None); }
+            Step::InspectFaces(1)
         }
         Step::Select => {
             if !world.resource::<MeshEditState>().surface_open() { return Ok(None); }
@@ -76,7 +113,8 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         }
         Step::Unwrap => {
             let state = world.resource::<MeshEditState>();
-            if state.kind != MeshElementKind::Face || state.selected_count() == 0 { return Ok(None); }
+            if state.kind != MeshElementKind::Face || state.selected_count() == 0
+                || state.surface_selected(MeshSurfaceAction::Check(UvCheck::Collapsed)) { return Ok(None); }
             if !button(world, run, window, MeshSurfaceAction::Unwrap) { return Ok(None); }
             Step::Image
         }
@@ -86,6 +124,12 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             if uv == run.author.uv_before || world.resource::<MeshEditState>().selected_count() == 0 {
                 return Err("展开 UV 后可见坐标未改变或选面丢失".into());
             }
+            // 仍在原 UV 小窗，等新一代源文档对应的报告，确认展开后旧诊断和旧图均失效。
+            let Some((counts, _)) = world.resource::<MeshEditState>().uv_check_stats() else { return Ok(None); };
+            if counts[0] != 0 || counts[2] != 0 || counts[3] != 0 {
+                return Err(format!("自动展开后检查仍有重叠、退化或缺失，{counts:?}"));
+            }
+            run.steps[UV_STEP]["after_unwrap_overlap"] = json!(counts[0]);
             run.author.uv_after = uv.to_vec();
             Step::Nodes(0)
         }

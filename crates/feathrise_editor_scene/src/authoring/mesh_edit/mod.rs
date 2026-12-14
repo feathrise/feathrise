@@ -42,7 +42,7 @@ pub(crate) use topology_ops::SubdivisionCorner;
 pub(crate) use types::{SculptAction, SculptTip};
 pub(crate) use types::{MeshEditAction, MeshElementKind, ShapeEdit, MeshSurfaceAction};
 pub(crate) use surface::SWATCHES;
-pub(crate) use types::PaintAction;
+pub(crate) use types::{PaintAction, UvCheck};
 pub(crate) use uv_preview::MeshUvPreview;
 
 use bevy::prelude::*;

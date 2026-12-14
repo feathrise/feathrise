@@ -88,9 +88,23 @@ pub struct PendingPose {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+pub struct OnionSkin {
+    pub seconds: f32,
+    pub root: Mat4,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub struct SkeletonView {
     pub camera: GizmoCamera,
     pub selected: Option<usize>,
+    /// 同一姿势可以只重投视图。帧距、帧率或场景实例变化后，旧重影不能认领新的骨架层。
+    pub onion: Option<OnionSkin>,
+}
+
+impl SkeletonView {
+    pub fn same_overlay(self, other: Self) -> bool {
+        self.selected == other.selected && self.onion == other.onion
+    }
 }
 
 pub struct SkeletonFrame {

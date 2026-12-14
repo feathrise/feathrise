@@ -172,7 +172,7 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
         Display::None
     );
     app.update();
-    assert_eq!(count::<AnimationNumericInput>(&mut app), 8);
+    assert_eq!(count::<AnimationNumericInput>(&mut app), 11);
     let fields: Vec<_> = app
         .world_mut()
         .query_filtered::<Entity, With<AnimationNumericInput>>()
@@ -222,7 +222,7 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
                 }
             }
             assert_eq!(app.world().entities().len(), entity_count);
-            assert_eq!(count::<AnimationNumericInput>(&mut app), 8);
+            assert_eq!(count::<AnimationNumericInput>(&mut app), 11);
         }
     }
     assert_eq!(
@@ -256,7 +256,8 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
             AnimationNumericField::Frame => {
                 assert!((value.0.as_f32().unwrap() - 34.0).abs() < 0.001)
             }
-            AnimationNumericField::Color(_) | AnimationNumericField::Roughness | AnimationNumericField::MorphWeight =>
+            AnimationNumericField::Color(_) | AnimationNumericField::Roughness | AnimationNumericField::MorphWeight
+            | AnimationNumericField::OnionStep | AnimationNumericField::MinAngle | AnimationNumericField::MaxAngle =>
                 assert!(app.world().get::<NumericInputDisabled>(entity).is_some()),
         }
     }
@@ -516,7 +517,7 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
             "{name}动画面板需要保留骨骼及其轨道两行，当前 {rows} 像素");
         let mut summaries = 0;
         for (text, node, layout) in world.query::<(&Text, &ComputedNode, &bevy::text::TextLayoutInfo)>().iter(world) {
-            if text.as_str() == "双手剑 测试动作" || text.starts_with("动作 1 / 1 · ") {
+            if text.as_str() == "双手剑 测试动作" || text.as_str() == "1/1 · 1.13秒" {
                 let lines = layout.glyphs.iter().map(|glyph| glyph.line_index + 1).max().unwrap_or_default();
                 assert!(node.size().x >= 72. && lines == 1,
                     "{name}片段名称和时长应各占一行：{text:?}，宽 {}，共 {lines} 行", node.size().x);

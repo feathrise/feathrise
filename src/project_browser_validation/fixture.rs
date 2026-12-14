@@ -107,7 +107,17 @@ fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
         // 作者夹具保留不同顶点的 UV 和归一化颜色，验收必须核对编辑后这些原生属性仍在。
         let normals = glb.floats((0..12).flat_map(|_| [0.0, 0.0, 1.0]), 12, "VEC3");
         let tangents = glb.floats((0..12).flat_map(|_| [1.0, 0.0, 0.0, 1.0]), 12, "VEC4");
-        let uv = glb.floats((0..12).flat_map(|index| [index as f32 / 11.0, (index % 3) as f32 / 2.0]), 12, "VEC2");
+        let uv = if skinned {
+            glb.floats((0..12).flat_map(|index| [index as f32 / 11.0, (index % 3) as f32 / 2.0]), 12, "VEC2")
+        } else {
+            // 静态作者夹具的躯干两面部分重叠，手臂一面拉伸、一面共线。细分后仍可按面诊断。
+            glb.floats([
+                [0.0625_f32, 0.0625], [0.4375, 0.6875], [0.4375, 0.0625],
+                [0.1875, 0.125], [0.1875, 0.75], [0.5625, 0.75],
+                [0.625, 0.125], [0.9375, 0.125], [0.9375, 0.5],
+                [0.625, 0.75], [0.75, 0.75], [0.9375, 0.75],
+            ].into_iter().flatten(), 12, "VEC2")
+        };
         let colors = glb.accessor((0..12_u8).flat_map(|index| [index * 17, 255 - index * 13, 60, 255]), 5121, 12, "VEC4");
         glb.accessors[colors]["normalized"] = json!(true);
         attributes["NORMAL"] = json!(normals);

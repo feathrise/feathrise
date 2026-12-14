@@ -491,7 +491,7 @@ mod tests {
         let camera =
             GizmoCamera::from_projection(&projection, &transform, Vec2::splat(600.), 1.).unwrap();
         let at = |world| camera.project(world).unwrap();
-        let view = super::super::preview::SkeletonView { camera, selected: None };
+        let view = super::super::preview::SkeletonView { camera, selected: None, onion: None };
         assert_eq!(skeleton::pick(pose, view, at(Vec3::X)), Some(0));
         assert_eq!(skeleton::pick(pose, view, at(Vec3::ZERO)), Some(0));
         assert_eq!(
@@ -815,7 +815,7 @@ mod tests {
         let selected = app.world().resource::<AnimationEditorState>().current().unwrap().selected_node;
         let mut runtime = app.world_mut().resource_mut::<PreviewRuntime>();
         let target = runtime.published_pose.as_ref().unwrap().world[node].transform_point3(Vec3::ZERO);
-        runtime.published_skeleton_view = Some(super::super::preview::SkeletonView { camera, selected });
+        runtime.published_skeleton_view = Some(super::super::preview::SkeletonView { camera, selected, onion: None });
         drop(runtime);
         app.world_mut().get_mut::<RelativeCursorPosition>(canvas).unwrap().normalized = camera.project(target);
         let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();

@@ -1,6 +1,7 @@
 //! 当前网格的世界坐标缓存与选择。遮挡沿用作者几何共享的局部三角加速索引。
 
 mod spatial;
+pub(super) mod uv; // UV 诊断复用同一包围盒索引，面号与三维工作网格严格一致。
 
 use self::spatial::{Bounds, ScreenIndex};
 use super::{author_affine::AuthorAffine, selection::MeshSelection, types::MeshElementKind};

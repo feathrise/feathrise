@@ -43,9 +43,16 @@ fn button_label(
         AnimationAction::ToggleIk => locale.editor_label("末端 IK").into(),
         AnimationAction::LockFoot => locale.editor_label("锁脚起点").into(),
         AnimationAction::MirrorPose => locale.editor_label("镜像插帧").into(),
+        AnimationAction::ToggleSkeletonTools => locale.editor_label("骨架工具").into(),
         AnimationAction::TogglePoseLibrary => locale.editor_label("姿势库").into(),
         AnimationAction::ToggleMotionPath => locale.editor_label("运动轨迹").into(),
+        AnimationAction::ToggleOnion => locale.editor_label("洋葱皮").into(),
+        AnimationAction::ToggleJointLimit => locale.editor_label("旋转限制").into(),
+        AnimationAction::Hinge(axis) => locale.editor_label(["绕 X 轴", "绕 Y 轴", "绕 Z 轴"][axis]).into(),
+        AnimationAction::ClearJointLimit => locale.editor_label("解除限制").into(),
+        AnimationAction::KeyJointLimit => locale.editor_label("限制插帧").into(),
         AnimationAction::Library(operation) => locale.editor_label(match operation {
+            LibraryAction::Copy => "复制姿势", LibraryAction::Paste => "粘贴插帧",
             LibraryAction::Save => "另存姿势", LibraryAction::Apply => "应用插帧",
             LibraryAction::Previous => "上个姿势", LibraryAction::Next => "下个姿势",
             LibraryAction::Rename => "改名", LibraryAction::Delete => "删除姿势", LibraryAction::Refresh => "刷新",
@@ -120,8 +127,13 @@ fn enabled(
         | AnimationAction::MovePose
         | AnimationAction::RotatePose => author,
         AnimationAction::ToggleAutoKey => writing_ui,
-        AnimationAction::ToggleIk | AnimationAction::MirrorPose | AnimationAction::TogglePoseLibrary
-        | AnimationAction::ToggleMotionPath | AnimationAction::Library(_) => author && !state.retargeting(),
+        AnimationAction::ToggleSkeletonTools | AnimationAction::ToggleIk | AnimationAction::MirrorPose | AnimationAction::TogglePoseLibrary
+        | AnimationAction::ToggleMotionPath | AnimationAction::ToggleOnion | AnimationAction::ToggleJointLimit
+        | AnimationAction::Library(_) => author && !state.retargeting(),
+        AnimationAction::Hinge(_) | AnimationAction::ClearJointLimit | AnimationAction::KeyJointLimit =>
+            author && !view.pose_dirty && !state.retargeting() && state.current().is_some_and(|s|
+                s.show_joint_limit && s.selected_node.is_some_and(|i| s.document.can_limit_joint(i)
+                    && (matches!(action, AnimationAction::Hinge(_)) || s.document.joint_limit(i).is_some()))),
         AnimationAction::LockFoot => author && !state.retargeting() && !view.pose_dirty
             && state.current().is_some_and(|session| session.selected_node.is_some() || session.foot_start.is_some()),
         AnimationAction::ResetPose => writing_ui && view.pose_dirty,
@@ -204,8 +216,12 @@ pub(super) fn sync(
     let pose = model.is_some() && writing_ui && clip_ui && !geometry_owns_viewport;
     let ik = pose && state.current().is_some_and(|s| s.ik_enabled);
     let locking = pose && state.current().is_some_and(|s| s.foot_start.is_some());
-    let show_library = pose && !state.retargeting() && state.current().is_some_and(|s| s.show_pose_library);
-    let show_path = pose && state.current().is_some_and(|s| s.show_motion_path);
+    let skeleton = state.current().filter(|s| pose && !state.retargeting() && s.show_skeleton_tools);
+    let show_library = skeleton.is_some_and(|s| s.show_pose_library);
+    let show_path = skeleton.is_some_and(|s| s.show_motion_path);
+    let onion = skeleton.map_or(0, |s| s.onion_frames);
+    let limits = skeleton.filter(|s| s.show_joint_limit);
+    let limit = limits.and_then(|s| s.document.joint_limit(s.selected_node?));
     if let Ok(mut rail) = rails.single_mut() {
         let mut selected = None;
         for (entity, tool, bound) in &tools {
@@ -244,7 +260,9 @@ pub(super) fn sync(
                 writing_ui && match write {
                     AnimationWriteControls::Clip => clip_ui,
                     AnimationWriteControls::Skeleton => pose && !state.retargeting(),
+                    AnimationWriteControls::SkeletonTools => skeleton.is_some(),
                     AnimationWriteControls::PoseLibrary => show_library,
+                    AnimationWriteControls::JointLimit => limits.is_some(),
                     AnimationWriteControls::History => true,
                     AnimationWriteControls::MorphTrack => clip_ui && morph_track.is_some(),
                     AnimationWriteControls::MorphValues => clip_ui && morph.is_some(),
@@ -272,6 +290,7 @@ pub(super) fn sync(
         } else if let Some(slot) = numeric {
             let display = match slot.0 {
                 AnimationNumericField::Range(_) if !clip_ui => Display::None,
+                AnimationNumericField::OnionStep if onion == 0 => Display::None,
                 AnimationNumericField::Color(_) | AnimationNumericField::Roughness
                     if slot.0.material_axis(path).is_none() => Display::None,
                 _ => Display::Flex,
@@ -322,8 +341,12 @@ pub(super) fn sync(
         if marker.action.pose_tool().is_some() { continue; } // 竖栏统一绘制工具状态。
         let selected = marker.action == AnimationAction::InsertPose
             || marker.action == AnimationAction::ToggleIk && ik
+            || marker.action == AnimationAction::ToggleSkeletonTools && skeleton.is_some()
             || marker.action == AnimationAction::TogglePoseLibrary && show_library
             || marker.action == AnimationAction::ToggleMotionPath && show_path
+            || marker.action == AnimationAction::ToggleOnion && onion > 0
+            || marker.action == AnimationAction::ToggleJointLimit && limits.is_some()
+            || limit.is_some_and(|l| marker.action == AnimationAction::Hinge(l.axis))
             || marker.action == AnimationAction::LockFoot && locking
             || (marker.action == AnimationAction::ToggleEditing && (writing_ui || model.is_some() && state.can_edit_selected()));
         color.set_if_neq(background(interaction, enabled, selected));
@@ -337,7 +360,7 @@ pub(super) fn sync(
         let value = match *kind {
 
             AnimationLabel::Clip if !in_place => view.clip_name.clone(),
-            AnimationLabel::PoseSummary if show_library => library.as_deref().map(|l| l.summary()).unwrap_or_default(),
+            AnimationLabel::PoseSummary if show_library => library.as_deref().map(|l| l.summary(locale)).unwrap_or_default(),
             AnimationLabel::PoseSummary => String::new(),
             AnimationLabel::Button(AnimationAction::Library(LibraryAction::Delete))
                 if library.as_deref().is_some_and(|l| l.confirming) => locale.editor_label("确认删除").into(),
@@ -437,6 +460,9 @@ pub(super) fn sync(
             AnimationNumericField::Color(_) | AnimationNumericField::Roughness =>
                 marker.field.material_axis(path).and_then(|axis| view.key_values.get(axis).copied()),
             AnimationNumericField::MorphWeight => morph.and_then(|morph| view.key_values.get(morph.index).copied()),
+            AnimationNumericField::OnionStep => (onion > 0).then_some(onion as f32),
+            AnimationNumericField::MinAngle => limit.map(|l| l.min),
+            AnimationNumericField::MaxAngle => limit.map(|l| l.max),
         };
         let enabled = ready && target.is_some() && match marker.field {
             AnimationNumericField::Range(ClipFrameField::Frame) => !view.pose_dirty,
@@ -463,7 +489,8 @@ pub(super) fn sync(
         }
         let editing = active.entity == Some(entity) || active_scrub.entity == Some(entity);
         let decimals = match marker.field {
-            AnimationNumericField::Range(_) => 0,
+            AnimationNumericField::Range(_) | AnimationNumericField::OnionStep => 0,
+            AnimationNumericField::MinAngle | AnimationNumericField::MaxAngle => 2,
             AnimationNumericField::Frame => 3,
             AnimationNumericField::Color(_) | AnimationNumericField::Roughness | AnimationNumericField::MorphWeight => 5,
         };

@@ -26,6 +26,7 @@ pub(crate) const SWATCHES: [[u8; 3]; 8] = [
 
 #[derive(Default)]
 pub(super) struct SurfacePanel {
+    pub inspection: super::uv_preview::Inspection,
     pub nodes: NodePanel,
     pub paint: super::paint::PaintPanel,
     pub open: bool,
@@ -61,6 +62,9 @@ impl MeshEditState {
     pub(crate) fn surface_available(&self, action: MeshSurfaceAction) -> bool {
         use MeshSurfaceAction::*;
         match action {
+            Check(super::UvCheck::Toggle) => return self.surface_open(),
+            Check(_) => return self.checking_uv(),
+            Translate(..) | Rotate(_) | Scale(_) if self.checking_uv() => return false,
             Paint(super::PaintAction::Toggle) => return self.surface_open(),
             Paint(_) => return self.paint_open(),
             Nodes(NodeAction::Toggle) => return self.surface_open(),
@@ -80,6 +84,7 @@ impl MeshEditState {
 
     pub(crate) fn surface_selected(&self, action: MeshSurfaceAction) -> bool {
         match action {
+            MeshSurfaceAction::Check(command) => self.uv_checked(command),
             MeshSurfaceAction::Paint(command) => self.surface.paint.selected(command),
             MeshSurfaceAction::Color(index) if self.paint_open() => SWATCHES[index] == self.surface.paint.color,
             MeshSurfaceAction::Nodes(command) => self.node_selected(command),
@@ -109,7 +114,11 @@ impl MeshEditState {
             return Err("请在源 GLB 网格上使用 UV 与材质".into());
         };
         let count = document.material_count();
+        if matches!(action, Toggle | Nodes(NodeAction::Toggle) | Paint(super::PaintAction::Toggle)) {
+            self.surface.inspection.open = false;
+        }
         match action {
+            Check(command) => return self.check_uv(command),
             Paint(command) => return self.paint_action(command, animation),
             Nodes(command) if command != NodeAction::Apply => {
                 self.surface.picker = None;

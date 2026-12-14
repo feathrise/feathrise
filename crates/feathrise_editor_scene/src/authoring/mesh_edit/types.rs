@@ -68,6 +68,7 @@ pub(crate) enum MeshEditAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MeshSurfaceAction {
+    Check(UvCheck),
     Nodes(super::NodeAction),
     Paint(PaintAction),
     Toggle,
@@ -80,6 +81,15 @@ pub(crate) enum MeshSurfaceAction {
     NewMaterial,
     Assign,
     Texture,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UvCheck {
+    Toggle,
+    Overlap,
+    Stretch,
+    Collapsed,
+    Missing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

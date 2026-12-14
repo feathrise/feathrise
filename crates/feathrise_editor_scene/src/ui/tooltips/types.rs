@@ -40,6 +40,7 @@ pub(crate) enum TooltipAction {
     MeshSubdivide,
     MeshShape(crate::authoring::mesh_edit::ShapeEdit),
     MeshSculpt,
+    MeshUvCheck,
     MeshSymmetry,
     MeshProportional,
     MeshRadius(bool),

@@ -93,6 +93,71 @@ fn locking_remembers_the_interpolated_anchor_when_a_later_edit_changed_its_curve
 }
 
 #[test]
+fn hinge_limits_manual_pose_mirroring_and_rejects_an_unreachable_foot_lock() {
+    use super::{data::JointLimit, resources::Edit, types::{Command, FootAnchor}};
+    let mut doc = legs();
+    let hinge = JointLimit { axis: 0, min: 10., max: 30. };
+    let edit = Edit::JointLimit { node: 2, before: None, after: Some(hinge) };
+    edit.apply(&mut doc, true).unwrap();
+    let mut session = Session::new(doc);
+    let pose = Transform::from_rotation(Quat::from_rotation_z(1.) * Quat::from_rotation_x(1.));
+    assert!(session.set_pose(2, pose, PoseProperty::Rotation));
+    let clamped = session.pose.as_ref().unwrap().get(2).unwrap().transform.rotation;
+    assert!(clamped.abs_diff_eq(Quat::from_rotation_x(30_f32.to_radians()), 1e-5));
+    let source = &session.document;
+    let anchor = FootAnchor { node: 3, time: 0., document: source.clone() };
+    let error = kinematics::lock(source, 0, &anchor, 1., 12).unwrap_err();
+    assert!(error.contains("关节旋转限制"), "{error}");
+    let mut opposite = PoseDraft::default();
+    opposite.set(5, pose, PoseProperty::Rotation);
+    let mirrored = super::editing::build(source, Command::MirrorPose {
+        clip: 0, time: 0.5, draft: Some(opposite),
+    }).unwrap();
+    let mut changed = (**source).clone();
+    mirrored.apply(&mut changed, true).unwrap();
+    let keyed = sampled_local(&changed.nodes, &changed.clips[0].channels, 0.5);
+    assert!(keyed[2].rotation.abs_diff_eq(clamped, 1e-5));
+}
+
+#[test]
+fn limit_edits_preserve_joint_selection_and_only_key_on_request() {
+    let fixture = TemporaryDirectory::new();
+    // app_context 的活动资产和宿主选区指向此次独占目录下的同一名称。
+    let path = fixture.0.join("animation-regression-alpha.glb");
+    std::fs::write(&path, legs().encode().unwrap()).unwrap();
+    let (mut app, _, _) = app_context();
+    app.add_systems(Update, drive::drive);
+    app.world_mut().resource_mut::<AnimationHost>().asset_root = fixture.0.clone();
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    state.active = Some(path.clone());
+    state.sessions.insert(path.clone(), Session::new(AnimationDocument::load(&path).unwrap()));
+    state.select_current_clip();
+    state.select_pose_node(2);
+    state.seek(0.5);
+    let initial = state.document_snapshot().unwrap();
+    control::action(&mut state, AnimationAction::ToggleJointLimit);
+    control::action(&mut state, AnimationAction::Hinge(0));
+    run_until_idle(&mut app);
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    let s = state.current().unwrap();
+    assert_eq!((s.selected_node, s.position, s.cursor), (Some(2), 0.5, 1));
+    assert_eq!(s.document.clips[0].channels, initial.clips[0].channels);
+    control::action(&mut state, AnimationAction::KeyJointLimit);
+    run_until_idle(&mut app);
+    let current = |app: &App| app.world().resource::<AnimationEditorState>().document_snapshot().unwrap();
+    assert_ne!(current(&app).clips[0].channels, initial.clips[0].channels);
+    queue(&mut app, PendingAction::Undo);
+    assert_eq!(current(&app).clips[0].channels, initial.clips[0].channels);
+    queue(&mut app, PendingAction::Save);
+    let saved = AnimationDocument::load(&path).unwrap();
+    assert_eq!(saved.joint_limit(2).unwrap().axis, 0);
+    queue(&mut app, PendingAction::Undo);
+    assert!(current(&app).joint_limit(2).is_none());
+    queue(&mut app, PendingAction::Redo);
+    assert_eq!(current(&app).joint_limit(2), saved.joint_limit(2));
+}
+
+#[test]
 fn lock_and_mirror_are_each_one_reversible_edit_and_survive_real_save() {
     let fixture = TemporaryDirectory::new();
     let path = fixture.0.join("animation-regression-alpha.glb");

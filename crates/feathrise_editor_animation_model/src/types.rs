@@ -295,6 +295,7 @@ pub enum Command {
     ScaleClipDuration { id: usize, duration: f32 },
     MirrorPose { clip: usize, time: f32, draft: Option<PoseDraft> },
     ApplyStoredPose { clip: usize, time: f32, pose: Arc<serde_json::Value> },
+    LimitPose { clip: usize, time: f32, node: usize },
     LockFoot { clip: usize, anchor: FootAnchor, end: f32, fps: u32 },
     /// 与场景「结束帧」一致，只设置末键后的停留，不改变动作速度。
     SetClipEnd { id: usize, duration: f32 },

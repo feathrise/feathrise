@@ -347,6 +347,7 @@ impl AnimationDocument {
             super::verify_scene_document_mesh_edit_base(self)?;
         }
         let mut changed = materials_changed || self.clips.len() != self.source.original_clips.len();
+        changed |= self.write_joint_limits(&mut json)?;
         let mut animations = Vec::with_capacity(self.clips.len());
         let mut clip_indices = HashSet::new();
         for (position, clip) in self.clips_in_file_order().into_iter().enumerate() {

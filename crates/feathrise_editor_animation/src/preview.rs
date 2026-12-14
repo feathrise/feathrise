@@ -406,10 +406,12 @@ pub(super) fn drive(
     let eligible = (!in_place || in_place_ready) && editor.visible()
         && editor.active_document().is_some_and(|document| !document.clips.is_empty());
     let geometry_rest = host.as_ref().is_some_and(|host| host.geometry_owns_viewport);
-    let view = (eligible && !geometry_rest && !editor.retargeting())
-        .then(|| skeleton.view(&preview, editor.current().and_then(|session| session.selected_node)))
-        .flatten();
     let root = target.map_or(Mat4::IDENTITY, |target| target.world);
+    let onion = editor.current().filter(|s| editor.editable() && s.onion_frames > 0 && editor.fps > 0)
+        .map(|s| OnionSkin { seconds: s.onion_frames as f32 / editor.fps as f32, root });
+    let view = (eligible && !geometry_rest && !editor.retargeting())
+        .then(|| skeleton.view(&preview, editor.current().and_then(|session| session.selected_node), onion))
+        .flatten();
     skeleton.motion_path(&mut commands, &editor, &runtime, view, root);
     if view.is_none() {
         clear_skeleton(&mut runtime, &mut skeleton, &mut commands);
@@ -485,7 +487,7 @@ pub(super) fn drive(
                     if runtime.complete
                         && runtime.published_pose.as_ref().is_some_and(|pose| Arc::ptr_eq(pose, &prepared.pose))
                         && let Some(frame) = prepared.skeleton.as_ref()
-                        && view.is_some_and(|view| view.selected == frame.view.selected)
+                        && view.is_some_and(|view| view.same_overlay(frame.view))
                     {
                         skeleton.discard_candidate();
                         runtime.discard_candidate_skeleton();
@@ -579,7 +581,7 @@ pub(super) fn drive(
         publish_bound_scene(&mut runtime, binding, &preview, in_place, &mut commands);
     }
     if runtime.candidate_skeleton.as_ref().is_some_and(|frame|
-        !view.is_some_and(|view| view.selected == frame.view.selected))
+        !view.is_some_and(|view| view.same_overlay(frame.view)))
     {
         runtime.discard_candidate_skeleton();
         skeleton.discard_candidate();

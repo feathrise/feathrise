@@ -117,6 +117,25 @@ pub(super) fn input(
             continue;
         }
         if !state.editable() || !event.changed { continue; }
+        match field.field {
+            AnimationNumericField::MinAngle | AnimationNumericField::MaxAngle => {
+                change_joint_limit(&mut state, |old| {
+                    let mut limit = old?;
+                    if field.field == AnimationNumericField::MinAngle { limit.min = value; }
+                    else { limit.max = value; }
+                    Some(limit)
+                });
+                continue;
+            }
+            AnimationNumericField::OnionStep => {
+                if !state.retargeting() && let Some(s) = state.current_mut().filter(|s| s.onion_frames > 0) {
+                    s.onion_frames = value.round().max(1.) as u32;
+                    state.changed();
+                }
+                continue;
+            }
+            _ => {}
+        }
         if let Some(edit) = numeric_edit(&state, field.field, value) {
             state.playing = false;
             state.pending = Some(PendingAction::Edit(edit));
@@ -183,11 +202,14 @@ pub(super) fn input(
                 state.seek(time);
             }
             if let AnimationAction::Library(operation) = button.action {
-                if let Some(library) = library.as_deref_mut()
-                    && let Some((_, name)) = names.iter().find(|(kind, _)| **kind == super::clip_management::Field::PoseName)
-                    && !name.is_composing()
-                {
-                    library.operate(&mut state, operation, &name.value().to_string());
+                if let Some(library) = library.as_deref_mut() {
+                    // 仅命名操作读取输入框。内存剪贴板与库中选中的条目、名称编辑互不依赖。
+                    let name = if matches!(operation, LibraryAction::Save | LibraryAction::Rename) {
+                        let Some((_, name)) = names.iter().find(|(kind, _)| **kind == super::clip_management::Field::PoseName)
+                            .filter(|(_, name)| !name.is_composing()) else { continue; };
+                        name.value().to_string()
+                    } else { String::new() };
+                    library.operate(&mut state, operation, &name, host.project_identity.as_ref());
                 }
             } else if button.action == AnimationAction::CreateMorphTrack {
                 let Some((_, node)) = morph_track_target(&state, selection.as_deref())
@@ -336,6 +358,20 @@ fn numeric_edit(
     })
 }
 
+/// 关节配置与插帧共用同一历史，调整上下限不改旧键。未完成的姿势不能被另一笔历史清除。
+fn change_joint_limit(state: &mut AnimationEditorState, update: impl FnOnce(Option<super::data::JointLimit>)
+    -> Option<super::data::JointLimit>) {
+    if state.busy() || !state.editable() || state.retargeting() { return; }
+    let Some(session) = state.current().filter(|s| s.show_joint_limit && s.pose.is_none()) else { return; };
+    let Some(node) = session.selected_node.filter(|&i| session.document.can_limit_joint(i)) else { return; };
+    let before = session.document.joint_limit(node);
+    let after = update(before);
+    if before != after {
+        state.playing = false;
+        state.pending = Some(PendingAction::Edit(Edit::JointLimit { node, before, after }));
+    }
+}
+
 pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) {
     use AnimationAction::*;
     if state.in_place_rig_preview()
@@ -350,6 +386,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             | SelectPose | MovePose | RotatePose | ScalePose | TransformPose | ToggleAutoKey | ResetPose
             | ToggleIk | LockFoot | MirrorPose
             | TogglePoseLibrary | ToggleMotionPath | Library(_)
+            | ToggleSkeletonTools | ToggleOnion | ToggleJointLimit | Hinge(_) | ClearJointLimit | KeyJointLimit
             | PreviousMorphTarget | NextMorphTarget
     ) && !state.editable()
     {
@@ -370,6 +407,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
                 | DeleteKey
                 | CycleInterpolation
                 | LockFoot
+                | Hinge(_) | ClearJointLimit | KeyJointLimit
                 | PasteKeys
                 | PreviousClip
                 | NextClip
@@ -436,14 +474,41 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             state.changed();
         }
         Library(_) => return, // 依赖工程目录和输入框，已在控件释放时交给姿势库。
-        TogglePoseLibrary | ToggleMotionPath => {
+        Hinge(axis) => change_joint_limit(state, |old| Some(super::data::JointLimit {
+            axis, min: old.map_or(-180., |l| l.min), max: old.map_or(180., |l| l.max),
+        })),
+        ClearJointLimit => change_joint_limit(state, |_| None),
+        KeyJointLimit => {
+            if state.retargeting() || state.busy() { return; }
+            let Some(s) = state.current().filter(|s| s.show_joint_limit) else { return; };
+            let Some(node) = s.selected_node.filter(|&i| s.document.joint_limit(i).is_some()) else { return; };
+            state.pending = Some(PendingAction::Command(super::editing::Command::LimitPose {
+                clip: s.clip, time: s.position, node,
+            }));
+            state.playing = false;
+        }
+        ToggleSkeletonTools | TogglePoseLibrary | ToggleMotionPath | ToggleOnion | ToggleJointLimit => {
             if state.retargeting() || state.busy() { return; }
             let Some(session) = state.current_mut() else { return; };
-            if action == TogglePoseLibrary {
-                session.show_pose_library = !session.show_pose_library;
-            } else {
-                session.show_motion_path = !session.show_motion_path;
-                if session.show_motion_path { state.status = "选中关节查看整段运动轨迹，蓝色起始，橙色结束".into(); }
+            match action {
+                ToggleSkeletonTools => session.show_skeleton_tools = !session.show_skeleton_tools,
+                TogglePoseLibrary => {
+                    session.show_pose_library = !session.show_pose_library;
+                    session.show_joint_limit = false;
+                }
+                ToggleJointLimit => {
+                    session.show_joint_limit = !session.show_joint_limit;
+                    session.show_pose_library = false;
+                    if session.show_joint_limit { state.status = "选中关节，按静置局部轴限制姿势旋转。限制插帧只改当前帧".into(); }
+                }
+                ToggleOnion => {
+                    session.onion_frames = if session.onion_frames == 0 { 1 } else { 0 };
+                    if session.onion_frames > 0 { state.status = "洋葱皮显示前后帧骨架，调整间隔帧可比较更远的姿势".into(); }
+                }
+                _ => {
+                    session.show_motion_path = !session.show_motion_path;
+                    if session.show_motion_path { state.status = "选中关节查看整段运动轨迹，蓝色起始，橙色结束".into(); }
+                }
             }
             state.changed();
         }

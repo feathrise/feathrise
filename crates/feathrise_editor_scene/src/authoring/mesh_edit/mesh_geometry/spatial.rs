@@ -124,37 +124,29 @@ impl ScreenIndex {
     }
 
     pub(super) fn visit(&self, camera: MoveCamera, min: Vec2, max: Vec2, mut found: impl FnMut(usize)) {
-        self.visit_node(0, camera, min, max, &mut found);
+        self.find(0, &|b| b.intersects(camera, min, max), &mut |i| { found(i); false });
     }
 
     /// 同一冻结包围盒同时服务屏幕候选和三角遮挡，不为 GLB 再维护一棵索引。
     pub(super) fn visit_ray(&self, origin: DVec3, direction: DVec3, far: f64, mut found: impl FnMut(usize)) {
-        self.visit_ray_node(0, origin, direction, far, &mut found);
+        self.find(0, &|b| b.intersects_ray(origin, direction, far), &mut |i| { found(i); false });
     }
 
-    fn visit_ray_node(&self, index: usize, origin: DVec3, direction: DVec3, far: f64, found: &mut impl FnMut(usize)) {
-        let node = &self.nodes[index];
-        if !node.bounds.intersects_ray(origin, direction, far) { return; }
-        match &node.kind {
-            NodeKind::Leaf(range) => self.order[range.clone()].iter().copied().for_each(found),
-            NodeKind::Branch([a, b]) => {
-                self.visit_ray_node(*a, origin, direction, far, found);
-                self.visit_ray_node(*b, origin, direction, far, found);
-            }
-        }
+    /// UV 包围盒只使用 XY。只需找到任一正面积重叠即可标记当前面，重合岛不枚举全部面配对。
+    pub(super) fn first_xy(&self, bounds: Bounds, mut test: impl FnMut(usize) -> bool) -> Option<usize> {
+        self.find(0, &|b| b.min.x < bounds.max.x && b.min.y < bounds.max.y
+            && b.max.x > bounds.min.x && b.max.y > bounds.min.y, &mut test)
     }
 
-    fn visit_node(&self, index: usize, camera: MoveCamera, min: Vec2, max: Vec2, found: &mut impl FnMut(usize)) {
+    fn find(&self, index: usize, intersects: &impl Fn(Bounds) -> bool, test: &mut impl FnMut(usize) -> bool)
+        -> Option<usize>
+    {
         let node = &self.nodes[index];
-        if !node.bounds.intersects(camera, min, max) {
-            return;
-        }
+        if !intersects(node.bounds) { return None; }
         match &node.kind {
-            NodeKind::Leaf(range) => self.order[range.clone()].iter().copied().for_each(found),
-            NodeKind::Branch([a, b]) => {
-                self.visit_node(*a, camera, min, max, found);
-                self.visit_node(*b, camera, min, max, found);
-            }
+            NodeKind::Leaf(range) => self.order[range.clone()].iter().copied().find(|&i| test(i)),
+            NodeKind::Branch([a, b]) => self.find(*a, intersects, test)
+                .or_else(|| self.find(*b, intersects, test)),
         }
     }
 }

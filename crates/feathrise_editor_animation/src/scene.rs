@@ -134,10 +134,10 @@ fn clip_tools() -> impl Scene {
     bsn! {
         Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column }
         Children [
-            @wrap_row() Node { width: percent(100), column_gap: px(4) }
+            @wrap_row() Node { width: percent(100), column_gap: px(2) }
             Children [
                 // 名称只用这一行的剩余宽度，切换到长骨骼名不能挤走右侧的还原按钮。
-                @property_home(PropertySection::Pose) Node { flex_basis: px(148), flex_grow: 1.0, max_width: px(230) }
+                @property_home(PropertySection::Pose) Node { flex_basis: px(126), flex_grow: 1.0, max_width: px(230) }
                 Children [
                     ~{PropertySection::Pose} @wrap_row() Node { width: percent(100), flex_wrap: FlexWrap::NoWrap }
                     Children [@icon(Icon::Bone, timeline::MUTED)--
@@ -151,21 +151,41 @@ fn clip_tools() -> impl Scene {
                 BackgroundColor(timeline::CONTROL_BG) BorderColor::all(timeline::GRID)
                 Children [@feathrise_editor_ui::check_indicator()-- @label("", AnimationLabel::Button(AnimationAction::ToggleAutoKey))]--
                 AnimationWriteControls @button("插入姿势", AnimationAction::InsertPose)--
-                ~{AnimationWriteControls::Skeleton} @button("末端 IK", AnimationAction::ToggleIk)--
-                ~{AnimationWriteControls::Skeleton} @button("锁脚起点", AnimationAction::LockFoot)--
-                ~{AnimationWriteControls::Skeleton} @button("镜像插帧", AnimationAction::MirrorPose)--
-                ~{AnimationWriteControls::Skeleton} @button("姿势库", AnimationAction::TogglePoseLibrary)--
-                ~{AnimationWriteControls::Skeleton} @button("运动轨迹", AnimationAction::ToggleMotionPath)--
+                ~{AnimationWriteControls::Skeleton} @button("骨架工具", AnimationAction::ToggleSkeletonTools)--
                 @numeric_slot(AnimationNumericField::Range(ClipFrameField::Frame))--
                 @numeric_slot(AnimationNumericField::Range(ClipFrameField::EndFrame))--
                 ClipNavigation @wrap_row() Node { flex_shrink: 0.0 }
-                Children [@label("", AnimationLabel::ClipSummary)--
+                Children [@label("", AnimationLabel::ClipSummary) Node { min_width: px(72) }--
                     @step_button(AnimationAction::PreviousClip, Icon::PreviousFrame, "前动作")--
                     @step_button(AnimationAction::NextClip, Icon::NextFrame, "后动作")]--
                 ~{AnimationWriteControls::History} @button("还原姿势", AnimationAction::ResetPose)
             ]--
+            // 高级工具按需展开。默认停靠时为整组变换通道保留五行，所有控件仍按自然宽度换行。
+            ~{AnimationWriteControls::SkeletonTools} @wrap_row() Node { display: Display::None, width: percent(100) }
+            Children [
+                @button("末端 IK", AnimationAction::ToggleIk)--
+                @button("锁脚起点", AnimationAction::LockFoot)--
+                @button("镜像插帧", AnimationAction::MirrorPose)--
+                @button("姿势库", AnimationAction::TogglePoseLibrary)--
+                @button("运动轨迹", AnimationAction::ToggleMotionPath)--
+                @button("洋葱皮", AnimationAction::ToggleOnion)--
+                @numeric_slot(AnimationNumericField::OnionStep) Node { max_width: px(118) }--
+                @button("旋转限制", AnimationAction::ToggleJointLimit)
+            ]--
+            ~{AnimationWriteControls::JointLimit} @wrap_row() Node { display: Display::None, width: percent(100) }
+            Children [
+                @button("绕 X 轴", AnimationAction::Hinge(0))--
+                @button("绕 Y 轴", AnimationAction::Hinge(1))--
+                @button("绕 Z 轴", AnimationAction::Hinge(2))--
+                @numeric_slot(AnimationNumericField::MinAngle) Node { max_width: px(146) }--
+                @numeric_slot(AnimationNumericField::MaxAngle) Node { max_width: px(146) }--
+                @button("限制插帧", AnimationAction::KeyJointLimit)--
+                @button("解除限制", AnimationAction::ClearJointLimit)
+            ]--
             ~{AnimationWriteControls::PoseLibrary} @wrap_row() Node { display: Display::None, width: percent(100) }
             Children [
+                @button("复制姿势", AnimationAction::Library(LibraryAction::Copy))--
+                @button("粘贴插帧", AnimationAction::Library(LibraryAction::Paste))--
                 @step_button(AnimationAction::Library(LibraryAction::Previous), Icon::Up, "上个姿势")--
                 @label("", AnimationLabel::PoseSummary) Node { flex_grow: 1.0, flex_basis: px(126), overflow: Overflow::clip() }--
                 @step_button(AnimationAction::Library(LibraryAction::Next), Icon::Down, "下个姿势")--
@@ -253,6 +273,9 @@ pub(super) fn setup_numeric_inputs(
             AnimationNumericField::Color(axis) => (["R", "G", "B"][axis], 0.001, 0.0, 1.0, 5),
             AnimationNumericField::Roughness => ("粗糙度", 0.001, 0.0, 1.0, 5),
             AnimationNumericField::MorphWeight => ("权重", 0.001, f32::MIN, f32::MAX, 5),
+            AnimationNumericField::OnionStep => ("间隔帧", 1.0, 1.0, u32::MAX as f32, 0),
+            AnimationNumericField::MinAngle => ("最小角°", 1.0, -180.0, 180.0, 2),
+            AnimationNumericField::MaxAngle => ("最大角°", 1.0, -180.0, 180.0, 2),
         };
         let spec = NumericInputSpec::f32(decimals)
             .with_step_buttons(false)

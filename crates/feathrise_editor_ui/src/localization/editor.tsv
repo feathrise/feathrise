@@ -631,7 +631,7 @@ animation.mode.exit	退出动画编辑	Exit Animation Editing
 animation.manage	动作管理	Manage Clips
 animation.exit	退出编辑	Exit Edit
 animation.edit	编辑动画	Edit Clip
-animation.summary	动作 {index} / {count} · {duration} 秒	Clip {index} / {count} · {duration} s
+animation.summary	{index}/{count} · {duration}秒	{index}/{count} · {duration}s
 animation.channel.current	当前通道	Active
 animation.channel.bones	骨骼	Bones
 animation.channel.position	位置	Position
@@ -2072,6 +2072,24 @@ ui_bsn.select_delete	请选择可删除的控件	Select a widget to delete
 ui_bsn.select_container	请选择容器	Select a container
 mesh.surface.toggle	UV 与材质	UV & Materials
 mesh.surface.unwrap	自动展开 UV	Unwrap UV
+mesh.uv.inspect	UV 检查	Check UV
+mesh.uv.inspect_help	红色为重叠，橙色为拉伸达到 2 倍，紫色为退化。按类别选面后可直接展开 UV。	Red marks overlaps, amber marks stretch of 2× or more, and purple marks flat triangles. Select a category to unwrap those faces.
+mesh.uv.checking	正在检查 UV0…	Checking UV0…
+mesh.uv.overlap	选重叠	Overlap
+mesh.uv.stretch	选拉伸	Stretch
+mesh.uv.collapsed	选退化	Flat UV
+mesh.uv.missing	选缺 UV	No UV
+mesh.uv.report	重叠 {overlap}   拉伸 {stretch}\n退化 {flat}   缺 UV {missing}\n峰值 {peak}   提示 2×	Overlap {overlap}   Stretch {stretch}\nFlat {flat}   No UV {missing}\nPeak {peak}   Alert 2×
+mesh.uv.opened	UV0 检查覆盖当前网格所有面，点击分类定位到三维选区	UV0 checks all faces. Choose a category to select faces in 3D.
+mesh.uv.closed	已返回 UV 编辑，保留选面	Returned to UV editing with the same faces selected.
+mesh.uv.open_first	请先打开 UV 检查	Open Check UV first.
+mesh.uv.pending	正在检查当前网格的 UV	Checking UVs on the current mesh.
+mesh.uv.select_issue	请选择要定位的 UV 问题	Choose a UV issue to locate.
+mesh.uv.none	当前网格没有这类 UV 问题，保留原选区	No matching UV issues. Selection unchanged.
+mesh.uv.selected_missing	已选中缺少 UV0 的面，请展开 UV 或为当前图元创建 UV	Selected faces without UV0. Unwrap or create UVs for this primitive.
+mesh.uv.selected_flat	已选中退化面，请检查三角形和 UV 面积	Selected degenerate faces. Check triangle and UV areas.
+mesh.uv.selected_overlap	已选中有正面积重叠的面。有意共用贴图的面可以保留	Selected overlapping faces. Intentional overlaps can be kept.
+mesh.uv.selected_stretch	已选中最大与最小方向放大倍率之比达到 2 倍的面	Selected faces with a directional stretch ratio of 2× or greater.
 mesh.surface.shrink	缩小 UV	UV −
 mesh.surface.enlarge	放大 UV	UV +
 mesh.surface.create	新建并分配	New & Assign
@@ -2127,6 +2145,33 @@ mesh.shape.retopologize	重拓扑	Retopologize
 mesh.shape.rotate_edge	翻转共边	Flip Edge
 animation.pose.library	姿势库	Pose Library
 animation.pose.motion_path	运动轨迹	Motion Path
+animation.pose.copy	复制姿势	Copy Pose
+animation.pose.paste	粘贴插帧	Paste as Keys
+animation.pose.onion	洋葱皮	Onion Skin
+animation.pose.tools	骨架工具	Bone Tools
+animation.pose.onion_step	间隔帧	Frame Step
+animation.pose.joint_limit	旋转限制	Rotation Limit
+animation.pose.hinge_x	绕 X 轴	Hinge X
+animation.pose.hinge_y	绕 Y 轴	Hinge Y
+animation.pose.hinge_z	绕 Z 轴	Hinge Z
+animation.pose.min_angle	最小角°	Min °
+animation.pose.max_angle	最大角°	Max °
+animation.pose.limit_key	限制插帧	Key Limited Pose
+animation.pose.limit_clear	解除限制	Clear Limit
+animation.pose.hint_limit	选中关节，按静置局部轴限制姿势旋转。限制插帧只改当前帧	Select a joint and a local rest axis. Key Limited Pose changes only the current frame.
+animation.pose.hint_onion	洋葱皮显示前后帧骨架，调整间隔帧可比较更远的姿势	Onion skin shows the previous and next poses. Adjust Frame Step to compare more distant frames.
+animation.pose.processing	正在处理姿势…	Processing pose…
+animation.pose.empty	暂无姿势	No poses yet
+animation.pose.limit_changed	目标关节或限制已改变，请重新选择	The joint or limit has changed. Select it again.
+animation.pose.needs_limit	请先设置关节旋转限制	Set a joint rotation limit first.
+animation.pose.missing_joint	限制所指的骨骼已不存在	The joint for this limit no longer exists.
+animation.pose.copying	正在复制当前姿势	Copying current pose
+animation.pose.copied	已复制姿势，定位到目标帧后粘贴	Pose copied. Move to the target frame and paste.
+animation.pose.copy_error	复制姿势失败，{error}	Could not copy pose. {error}
+animation.pose.needs_clip	请在当前工程中打开可编辑的动作	Open an editable clip in this project.
+animation.pose.invalid_limit	角度应在 -180° 到 180° 之间，最小角不能大于最大角	Use angles from -180° to 180°. The minimum cannot exceed the maximum.
+animation.pose.limit_conflict	锁脚在 {time} 秒与关节旋转限制冲突，整段未写入	Foot lock conflicts with a joint limit at {time} s. No keys were written.
+animation.pose.invalid_metadata	关节扩展数据格式不兼容，已保留源数据	Unrecognized joint metadata. Original data preserved.
 animation.pose.preset_name	姿势名	Pose Name
 animation.pose.previous	上个姿势	Previous Pose
 animation.pose.next	下个姿势	Next Pose
