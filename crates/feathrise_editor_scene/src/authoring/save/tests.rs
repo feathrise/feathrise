@@ -389,6 +389,7 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     let mut topology_indices = vec![a, midpoint, c, midpoint, b, c];
     topology_indices.extend_from_slice(&old_indices[3..]);
     let topology: Arc<[SourcePrimitiveTopologyEdit]> = vec![SourcePrimitiveTopologyEdit {
+        faces: Default::default(),
         primitive: 0,
         expected_positions: old_positions.clone().into(),
         expected_indices: old_indices.clone().into(),

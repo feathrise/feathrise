@@ -260,6 +260,9 @@ impl SceneMotionDocument {
         self.clips.directory.foreign_by_source(source)
     }
     pub(crate) fn main_file(&self) -> Option<&Arc<MainFile>> { self.file.as_ref() }
+
+    /// 表面事务只同步节点目录，保留其他动画及撤销记录。
+    pub(crate) fn set_surface_file(&mut self, file: Option<Arc<MainFile>>) { self.file = file; }
     pub(crate) fn tree_clip_count(&self) -> usize { self.clips.directory.len() }
     pub(crate) fn tree_clip_at(&self, visible: usize) -> Option<SceneTreeClip<'_>> {
         self.clips.directory.at(visible, &self.clips.items)
@@ -625,7 +628,7 @@ impl SceneMotionDocument {
         let retain_geometry = glb.inspect_glb(|json, bin| {
             json["nodes"][marker]["extras"]["feathrise_geometry_hash"]
                 .as_str()
-                .is_some_and(|hash| geometry_hash(json, bin) == hash)
+                .is_some_and(|hash| feathrise_editor_animation_model::data::GlbStructure::scene_geometry_hash(json, bin) == hash)
         });
         let bindings = glb.inspect_glb(|json, _| self.bindings(json, &nodes, placements_changed));
         let original_slots: BTreeMap<_, _> =

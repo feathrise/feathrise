@@ -1,7 +1,7 @@
 //! 环切的场景适配与贯穿平面切割；结果保持来源的开口或闭壳约定。
 
 use super::super::{selection::MeshSelection, types::MeshElementKind};
-use super::mesh::{EPSILON, MeshWork, edge, triangulate};
+use super::mesh::{EPSILON, MeshWork, edge, planar_convex, triangulate};
 use super::subdivide::append_quantized;
 use bevy::math::DVec3;
 use bevy::prelude::{Mat4, Vec3};
@@ -93,17 +93,22 @@ pub(super) fn knife_work(
         } else {
             changed = true;
             // 切割凹面或非平面四边面时先沿正式表面拆三角；不会跨面补一条错误直线或删除半边。
-            for triangle in triangulate(&face, &work.points)? {
-                if triangle.iter().all(|&vertex| distances[vertex].abs() <= tolerance) {
-                    result.push(triangle.to_vec());
+            let rings = if face.len() == 3 || planar_convex(&face, &work.points) {
+                vec![face]
+            } else {
+                triangulate(&face, &work.points)?.into_iter().map(Vec::from).collect()
+            };
+            for ring in rings {
+                if ring.iter().all(|&vertex| distances[vertex].abs() <= tolerance) {
+                    result.push(ring);
                     continue; // 切平面上的原三角只保留一次。
                 }
                 let mut sides = [Vec::new(), Vec::new()];
                 for side in 0..2 {
                     let sign = if side == 0 { 1.0 } else { -1.0 };
-                    for i in 0..3 {
-                        let a = triangle[i];
-                        let b = triangle[(i + 1) % 3];
+                    for i in 0..ring.len() {
+                        let a = ring[i];
+                        let b = ring[(i + 1) % ring.len()];
                         let da = distances[a] * sign;
                         let db = distances[b] * sign;
                         if da >= -tolerance {
@@ -125,8 +130,7 @@ pub(super) fn knife_work(
                     sides[side].dedup();
                     if sides[side].len() >= 3 {
                         let child = std::mem::take(&mut sides[side]);
-                        if work.quantized { result.push(child); }
-                        else { append_quantized(&mut result, child, &work)?; }
+                        append_quantized(&mut result, child, &work)?;
                     }
                 }
             }

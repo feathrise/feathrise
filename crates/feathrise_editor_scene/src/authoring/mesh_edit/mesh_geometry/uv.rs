@@ -22,6 +22,14 @@ pub(in crate::authoring::mesh_edit) struct Report {
 type Triangle = [DVec2; 3];
 
 impl Report {
+    /// 诊断仍按三角逐像素计算，统计与三维定位按编辑面去重。
+    pub fn editing_faces(mut self, mesh: &super::WorldMesh) -> Self {
+        for selection in [&mut self.overlap, &mut self.stretch, &mut self.missing, &mut self.collapsed] {
+            *selection = selection.iter().filter_map(|triangle| mesh.triangle_face(triangle)).collect();
+        }
+        self
+    }
+
     pub fn analyze(
         faces: &[NativeFaceSource],
         primitives: &[(Vec<Vec3>, Vec<u32>)],

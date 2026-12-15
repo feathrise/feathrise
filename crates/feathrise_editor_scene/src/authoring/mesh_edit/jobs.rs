@@ -19,13 +19,16 @@ pub(super) enum JobKind {
 }
 
 pub(super) enum Prepared {
+    SurfaceLoaded(Box<super::surface::SurfaceEntry>),
+    SurfaceChanged(Option<Box<crate::authoring::source_glbs::surface::SurfaceCommit>>, super::selection::SelectionTransfer),
     PaintSample(Arc<NativeSource>, [u8; 3]),
     MaterialNodes(Arc<NativeSource>, super::material_nodes::NodePanel),
     Texture(Arc<[u8]>),
     Source { record: ScenePlacementRecord, mesh: Arc<WorldMesh> },
-    NativeSource { source: Arc<NativeSource>, mesh: Arc<WorldMesh>, preserve_selection: bool },
-    AuthorSource { record: ScenePlacementRecord, mesh: Arc<WorldMesh>, preserve_selection: bool },
-    Subdivision {
+    NativeSource { source: Arc<NativeSource>, mesh: Arc<WorldMesh>, selected: MeshSelection },
+    AuthorSource { record: ScenePlacementRecord, mesh: Arc<WorldMesh>, selected: MeshSelection },
+    Topology {
+        join: Option<super::types::JoinCounts>,
         draft: MeshDraft,
         selected: MeshSelection,
         mesh: Arc<WorldMesh>,

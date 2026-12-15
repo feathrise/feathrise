@@ -1456,6 +1456,13 @@ impl AnimationEditorState {
         self.queue_structure_edit_checked(source, Some(expected), None, None, edit)
     }
 
+    /// 材质允许新增图元，走整根重载，不能冒充仅更新顶点的原位投影。
+    pub fn queue_surface_edit(&mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize,
+        edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static) -> Result<(), String> {
+        self.queue_document_edit_checked(source, Some(expected), None, None, StructureOrigin::General, None,
+            move |before| before.edit_surface_if_changed(node, edit))
+    }
+
     /// 明确记录并验证单节点几何事务，供完整模型保持原实体时换代表面。
     pub fn queue_mesh_geometry_edit(
         &mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize, target: MeshGeometryTarget,

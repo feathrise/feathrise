@@ -59,6 +59,7 @@ fn default_morph_positions_drive_vertices_edges_faces_and_handle_origin() {
 
 fn fixture(world: Mat4, primitives: &[(Vec<Vec3>, Vec<u32>)], offsets: &[Option<Vec<Vec3>>]) -> NativeSource {
     NativeSource { node: 0, mesh: 0, world,
+        editing: Default::default(),
         origin: NativeOrigin::Scene {
             object: SceneObjectTarget { scene_id: feathrise_scene_content::SceneId("morph-test".into()), revision: 1,
                 key: SceneObjectKey::Placement { index: 0, id: "mesh".into(), mesh: None },

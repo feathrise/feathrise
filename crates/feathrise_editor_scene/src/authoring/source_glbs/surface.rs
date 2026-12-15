@@ -1,0 +1,179 @@
+//! 主场景内联表面适配。只准备当前摆放，首次有效写入时才把配方替换成标准网格。
+//! 与几何操作共用冻结来源、历史、显示版本及联合保存，不创建独立文件。
+
+use super::*;
+use crate::{
+    authoring::{EditorAuthoringSession, scene_motion::SceneMotionDocument},
+    ui::{gltf_browser::main_file::MainFile, scene_context_menu::{SceneObjectKey, SceneObjectTarget}},
+};
+use feathrise_editor_animation_model::data::AnimationDocument;
+use feathrise_scene_content::{ScenePlacementRecord, read_scene_placements, replace_scene_author_placements};
+
+pub(crate) struct SurfaceState {
+    pub index: usize,
+    pub before: ScenePlacementRecord,
+    pub after: ScenePlacementRecord,
+    pub before_file: Option<Arc<MainFile>>,
+    pub after_file: Arc<MainFile>,
+    pub nodes: BTreeMap<String, usize>,
+    pub(super) bytes: Arc<Vec<u8>>,
+    pub(super) content_hash: String,
+}
+
+impl SourceGlbEdits {
+    /// 几何手势会沿用上个表面快照，撤销该手势时不回退材质或对象类型。
+    pub(crate) fn surface_change_since(&self, previous: &Self) -> Option<&SurfaceState> {
+        let path = &self.1.as_ref()?.path;
+        let surface = self.version(path)?.surface.as_ref()?;
+        if previous.version(path).and_then(|v| v.surface.as_ref()).is_some_and(|old| Arc::ptr_eq(old, surface)) {
+            return None;
+        }
+        Some(surface)
+    }
+}
+
+pub(crate) struct SurfaceInput {
+    before: SourceGlbEdits,
+    path: String,
+    motion: SceneMotionDocument,
+    record: ScenePlacementRecord,
+    pub object: SceneObjectTarget,
+    index: usize,
+}
+
+pub(crate) struct SurfaceDraft {
+    pub input: SurfaceInput,
+    pub document: Arc<AnimationDocument>,
+    pub source: SourceGlbTarget,
+    pub hash: String,
+    pub node: usize,
+    original_hash: String,
+    external: GlbExternalSnapshot,
+    original: OriginalGlb,
+}
+
+pub(crate) struct SurfaceCommit {
+    pub before: SourceGlbEdits,
+    pub after: SourceGlbEdits,
+    pub revision: u64,
+    pub bytes: usize,
+}
+
+impl SurfaceInput {
+    pub fn new(session: &EditorAuthoringSession, index: usize) -> Result<Self, String> {
+        let draft = session.draft.as_ref().ok_or("场景已关闭")?;
+        let record = draft.placements.placements.get(index).ok_or("场景对象已变化")?.clone();
+        if draft.placement_glb_hash.is_none() {
+            return Err("当前场景没有 scene.glb，无法保存内嵌网格的 UV 和材质".into());
+        }
+        let path = draft.placements_path();
+        if !record.asset_target.is_builtin_mesh() && record.asset_path != path {
+            return Err("该网格不是场景内嵌对象".into());
+        }
+        let object = SceneObjectTarget {
+            scene_id: draft.scene_id.clone(), revision: session.revision,
+            key: SceneObjectKey::Placement { index, id: record.id.clone(), mesh: None },
+            name: record.editor.name.clone(), hidden: record.editor.hidden, locked: record.editor.locked, copyable: false,
+        };
+        Ok(Self { before: draft.source_glb_edits.clone(), path, motion: draft.motion.clone(), record, object, index })
+    }
+
+    pub fn current(&self, session: &EditorAuthoringSession) -> bool {
+        !session.saving && session.revision == self.object.revision
+            && session.draft.as_ref().is_some_and(|draft| draft.scene_id == self.object.scene_id
+                && self.before.same_working_copy(&draft.source_glb_edits)
+                && draft.placements.placements.get(self.index) == Some(&self.record))
+    }
+
+    pub fn edits(&self) -> &SourceGlbEdits { &self.before }
+
+    /// 仅物化目标的未保存几何，保留其他摆放的原始节点图及历史编辑。
+    pub async fn open(self, root: &Path, world: Mat4, cancel: &AtomicBool) -> Result<SurfaceDraft, String> {
+        let (base, current_hash, external, original) = freeze_source_with_original(root, &self.before, &self.path).await?;
+        check_edit_cancel(Some(cancel))?;
+        let mut staged = read_scene_placements(&base, &self.path)?;
+        if staged.scene_id != self.object.scene_id { return Err("主场景已变化".into()); }
+        let mut bytes = None;
+        if self.record.asset_target.is_builtin_mesh() {
+            if let Some(target) = staged.placements.iter_mut().find(|r| r.id == self.record.id) {
+                if !target.asset_target.is_builtin_mesh() { return Err("内置网格配方已变化".into()); }
+                target.asset_target = self.record.asset_target.clone();
+            } else {
+                staged.placements.push(self.record.clone());
+            }
+            bytes = replace_scene_author_placements(&base, &self.path, &staged)?;
+        }
+        // 已加载的场景目录和摘要绑定同一份来源。仅物化了未保存对象时才重建。
+        let (bytes, directory, hash) = if let Some(bytes) = bytes {
+            let directory = self.motion.refresh_file(&root.join(&self.path), &bytes, &staged)?;
+            let hash = source_content_hash(&bytes_hash(&bytes), &external);
+            (bytes, directory, hash)
+        } else {
+            (base.as_ref().clone(), self.motion.clone(), current_hash)
+        };
+        let address = directory.main_file().and_then(|file| file.scene_node(&self.record.id)).ok_or("找不到网格所属场景节点")?;
+        let node = address.index;
+        let source = SourceGlbTarget { path: self.path.clone(), world, node: Some(SourceNodeAddress {
+            scene: address.scene, index: node, path: address.path.clone(), mesh: address.mesh,
+        }) };
+        let original_hash = self.before.scene(&self.path).ok_or("主场景尚未完成来源核验")?.hash.clone();
+        check_edit_cancel(Some(cancel))?;
+        let document = Arc::new(external.open_document(bytes)?);
+        Ok(SurfaceDraft { input: self, source, node, document, hash, original_hash, external, original })
+    }
+}
+
+impl SurfaceDraft {
+    pub async fn edit(&self, root: &Path, cancel: &AtomicBool,
+        edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<SurfaceCommit>, String> {
+        check_edit_cancel(Some(cancel))?;
+        let Some(next) = self.document.inspect_structure(|s| s.edit_surface_transaction(self.node, edit))?
+            else { return Ok(None); };
+        let input = &self.input;
+        let path = &input.path;
+        let bytes = Arc::new(next.encode()?);
+        let staged = read_scene_placements(&bytes, path)?;
+        let changed = staged.placements.iter().find(|r| r.id == input.record.id).ok_or("修改后场景对象丢失")?;
+        if changed.asset_path != *path || !matches!(changed.asset_target,
+            ScenePlacementAssetTarget::Primitive { .. } | ScenePlacementAssetTarget::Mesh { .. }) {
+            return Err("修改后未能取得内嵌网格".into());
+        }
+        let mut after = input.record.clone();
+        after.asset_path = changed.asset_path.clone();
+        after.asset_target = changed.asset_target.clone();
+        // 主场景中的碰撞开关可能仍是未保存的摆放属性，表面事务只替换网格与材质绑定。
+        if let (ScenePlacementAssetTarget::Primitive { collision: previous, .. } | ScenePlacementAssetTarget::Mesh { collision: previous, .. },
+                ScenePlacementAssetTarget::Primitive { collision, .. } | ScenePlacementAssetTarget::Mesh { collision, .. })
+            = (&input.record.asset_target, &mut after.asset_target) {
+            *collision = *previous;
+        }
+        let directory = input.motion.refresh_file(&root.join(path), &bytes, &staged)?;
+        let after_file = directory.main_file().cloned().ok_or("修改后场景文件无效")?;
+        if after_file.scene_node(&after.id).is_none_or(|n| n.index != self.node) {
+            return Err("场景节点身份已变化".into());
+        }
+        let previous = input.before.version(path);
+        let mut nodes = previous.and_then(|v| v.surface.as_ref()).map(|s| s.nodes.clone()).unwrap_or_default();
+        nodes.insert(after.id.clone(), self.node);
+        let content_hash = source_content_hash(&bytes_hash(&bytes), &self.external);
+        let surface = SurfaceState { content_hash: content_hash.clone(), before: input.record.clone(), after, index: input.index, nodes,
+            before_file: input.motion.main_file().cloned(), after_file, bytes: bytes.clone() };
+        check_edit_cancel(Some(cancel))?;
+        let file = surface.after_file.file.clone();
+        // 新图片都内嵌在 BIN，冻结的外链集合不变。
+        let preview_requires_rewrite = self.document.requires_self_contained_preview();
+        let mut result = input.before.clone();
+        let version = SourceGlbVersion {
+            original_hash: self.original_hash.clone(), original: self.original.clone(), external: self.external.clone(),
+            content_hash, bytes: bytes.clone(), file,
+            original_node_poses: previous.map(|v| v.original_node_poses.clone()).unwrap_or_default(),
+            original_scene_meshes: previous.map(|v| v.original_scene_meshes.clone()).unwrap_or_default(),
+            geometry_projection: previous.map(|v| v.geometry_projection.clone()).unwrap_or_default().after_edit(Some(self.node)),
+            preview_requires_rewrite, surface: Some(Arc::new(surface)),
+        };
+        Arc::make_mut(&mut result.0).insert(path.clone(), version);
+        check_edit_cancel(Some(cancel))?;
+        freeze_source_async(root, &result, path).await?;
+        Ok(Some(SurfaceCommit { before: input.before.clone(), after: result, revision: input.object.revision, bytes: bytes.capacity() }))
+    }
+}

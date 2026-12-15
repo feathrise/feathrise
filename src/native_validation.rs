@@ -70,6 +70,10 @@ pub(crate) fn scene_mesh_stress(mode: &str) -> bool {
 }
 
 pub(crate) fn expects_saved_scene_reopened() -> bool {
+    if std::env::var("FEATHRISE_PLANE_VALIDATION").as_deref() == Ok("surface") {
+        // 重开时等待物理世界就绪，再核对内嵌网格的实际射线命中。
+        return std::env::var("NEW_EDITOR_NATIVE_SMOKE_SAVE").as_deref() != Ok("1");
+    }
     scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
@@ -153,6 +157,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         && std::env::var(animation_workspaces::SHARED_TIMELINE).as_deref() == Ok("1");
     let export_lifecycle = std::env::var_os("FEATHRISE_NATIVE_EXPORT").as_deref() == Some(std::ffi::OsStr::new("1"));
     let blender_mesh = std::env::var("FEATHRISE_BLENDER_MESH_VALIDATION").as_deref() == Ok("1");
+    let plane_surface = std::env::var("FEATHRISE_PLANE_VALIDATION").as_deref() == Ok("surface");
     let water_preset = std::env::var(feathrise_editor_scene::standalone::WATER_PRESET_VALIDATION).as_deref() == Ok("1");
     let grass_preset = std::env::var(grass_preset::SCENARIO).as_deref() == Ok("1");
     let model_preset = std::env::var(grass_preset::MESH_SCENARIO).as_deref() == Ok("1");
@@ -204,6 +209,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
             steps.push(json!({"stage":"production_template_dependency_boundary","index":index,"passed":true,"report":dependencies}));
         }
         let recovery_project = project::open(&roots[0])?;
+        // 平面专项使用同一保存、失败恢复和 F12 流程。专业动画、河流和建筑另由整套验收驱动。
+        // 关闭和保存冲突验收也要用到这里创建的独占文本。
         author_tools::prepare(&roots[0])?;
         write_author_fixture_owner(&recovery_project)?;
         let mut saved_edit = None;
@@ -220,8 +227,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                     .env("NEW_EDITOR_NATIVE_SMOKE_RECOVERY", "1")
                     .env("NEW_EDITOR_NATIVE_SMOKE_CLOSE", "1")
                     .env("NEW_EDITOR_NATIVE_SMOKE_SCENE_TOOLS", "1")
-                    .env("NEW_EDITOR_NATIVE_SMOKE_AUTHOR_TOOLS", "1")
                     .env("NEW_EDITOR_GAME_SMOKE_DIR", work.join("game-f12"));
+                if !plane_surface { command.env("NEW_EDITOR_NATIVE_SMOKE_AUTHOR_TOOLS", "1"); }
             }
             let (project, observed) = run_author_window(&command, &control, root, &output)?;
             if index == 0 {
@@ -247,7 +254,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                 }
                 let close: Value = serde_json::from_slice(
                     &fs::read(output.join("project-close.json"))
-                        .map_err(|error| error.to_string())?,
+                        .map_err(|error| format!("缺少关闭工程回执 project-close.json：{error}"))?,
                 )
                 .map_err(|error| error.to_string())?;
                 if close["schema"] != 3 || close["scope"] != "ordinary_document_close_cancel_conflict_retry" {
@@ -304,7 +311,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                 verify_placement(&game, proof)?;
                 verify_game_presets(&game, presets)?;
                 verify_scene_tools(root, &game, &proof["scene_tools"])?;
-                author_tools::verify(root, &game, &proof["author_tools"])?;
+                if !plane_surface { author_tools::verify(root, &game, &proof["author_tools"])?; }
                 model_surfaces::verify_initial(root,&output,&game,&proof["model_surfaces"])?;
                 geometry::verify_saved(root,&output,&game,&proof["geometry_unification"])?;
                 saved_edit = Some(proof.clone());
@@ -316,12 +323,6 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                     != json!(feathrise_editor_scene::standalone::validation_fixture::CLOSE_SCENE_SKYBOX_YAW) {
                     return Err("重开原场景没有采用退出时保存的环境参数".into());
                 }
-                author_tools::verify_reopen(
-                    root,
-                    &observed["current_author_document"],
-                    &saved_edit.as_ref().ok_or("缺少A保存证据")?["author_tools"],
-                    true,
-                )?;
                 verify_placement(&observed, saved_edit.as_ref().ok_or("缺少A保存证据")?)?;
                 model_surfaces::verify_reopen(root,&observed["current_author_document"],true)?;
                 geometry::verify_reopen(root,&observed["current_author_document"],&saved_edit.as_ref().ok_or("缺少A保存证据")?["geometry_unification"],true)?;
@@ -333,22 +334,20 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
             } else {
                 model_surfaces::verify_reopen(root,&observed["current_author_document"],false)?;
                 geometry::verify_reopen(root,&observed["current_author_document"],&saved_edit.as_ref().ok_or("缺少A保存证据")?["geometry_unification"],false)?;
-                author_tools::verify_reopen(
-                    root,
-                    &observed["current_author_document"],
-                    &saved_edit.as_ref().ok_or("缺少A保存证据")?["author_tools"],
-                    false,
-                )?;
                 verify_preset_reopen(
                     &observed["preset_authoring"],
                     saved_presets.as_ref().ok_or("缺少A预设保存证据")?,
                     false,
                 )?;
             }
+            if index != 0 && !plane_surface {
+                author_tools::verify_reopen(root, &observed["current_author_document"],
+                    &saved_edit.as_ref().ok_or("缺少A保存证据")?["author_tools"], index == 2)?;
+            }
             steps.push(json!({"stage":if index == 2 { "saved_scene_reopened_in_original_editor" } else { "original_editor_world" },"index":index,"passed":true,"report":observed}));
         }
         // 往返专项已核对原场景保存、F12 和新进程重开。常驻视口及额外发行分支由原整套验收负责。
-        if blender_mesh { return Ok(()); }
+        if blender_mesh || plane_surface { return Ok(()); }
         // 独立cargo run从工程cwd启动相同正式game；不设置EDITOR_SAVED_PLAY，避免仅验证开发专用入口。
         let other = project::open(&roots[1])?;
         let mut command = Command::new(
@@ -436,6 +435,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         else if scene_tree_wind_zone { "scene_tree_wind_zone_save_and_reopen" }
         else if scene_tree_startup { "native_editor_scene_tree_startup" }
         else if blender_mesh { "blender_mesh_roundtrip_saved_play_and_reopened_editor" }
+        else if plane_surface { "plane_uv_material_saved_play_and_reopened_editor" }
         else if export_lifecycle { "saved_project_lifecycle_with_same_project_export" }
         else { "dual_world_modes_neutral_scene_and_ordinary_authoring" };
     let mut not_verified = vec!["same-window project-manager UI flow", "physical keyboard and system folder dialog",
@@ -445,13 +445,13 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     }
     fs::write(&report, serde_json::to_vec_pretty(&json!({
         "schema":4,"scope":scope,"passed":passed,
-        "resident_mode_comparison_included":!water_preset && !layer_preset && !model_preset && !grass_preset && !animation_workspaces && !animation_edit && !scene_tree_startup && !blender_mesh && !export_lifecycle,
+        "resident_mode_comparison_included":!water_preset && !layer_preset && !model_preset && !grass_preset && !animation_workspaces && !animation_edit && !scene_tree_startup && !blender_mesh && !plane_surface && !export_lifecycle,
         "excluded_scope":if water_preset || layer_preset || model_preset || grass_preset || glb_tree_pose || scene_clip || wall_line || motion_triggers { "independent game, packaged export, physical input" }
             else if shared_timeline { "role animation authoring, independent game, packaged export, physical keyboard and mouse, private RPG project" }
             else if animation_workspaces { "packaged export, physical keyboard and mouse, private RPG project" }
             else if scene_tree_startup { "saved play, independent game and export" }
             else if animation_edit { "saved play, independent game, project reopening and export" }
-            else if blender_mesh { "independent cargo runs, resident viewport comparison, export and gameplay" }
+            else if blender_mesh || plane_surface { "independent cargo runs, resident viewport comparison, export and gameplay" }
             else { "player initialization, movement, inventory, skills and combat" },
         "elapsed_seconds":started.elapsed().as_secs_f64(),"work_directory":work,
         // 移动程序验收必须记录实际绑定的资源根，不能只凭窗口成功推定使用了安装资源。
@@ -484,6 +484,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         else if scene_tree_rect_light { "矩形面光源保存与重开验收完成" }
         else if scene_tree_wind_zone { "局部风区保存与重开验收完成" }
         else if scene_tree_startup { "首次打开场景树窗口验收完成" }
+        else if plane_surface { "内置平面 UV 和材质窗口验收完成" }
         else if blender_mesh { "Blender 网格往返窗口验收完成" } else { "双模式窗口验收完成" };
     println!("{label}：{}", report.display());
     Ok(())
@@ -1625,17 +1626,21 @@ fn digest(bytes: &[u8]) -> String {
 
 #[cfg(windows)]
 fn read_author_screenshot(path: &Path) -> Result<Value, String> {
+    let bytes = fs::read(path).map_err(|error| format!("无法读取GPU截图：{error}"))?;
+    let image = decode_png(&bytes)?;
+    Ok(json!({"path":path,"width":image.width(),"height":image.height(),"sha256":digest(&bytes)}))
+}
+
+fn decode_png(bytes: &[u8]) -> Result<bevy::prelude::Image, String> {
     use bevy::{
         asset::RenderAssetUsages,
         image::{CompressedImageFormats, ImageSampler, ImageType},
         prelude::Image,
     };
 
-    let bytes = fs::read(path).map_err(|error| format!("无法读取GPU截图：{error}"))?;
-    let image = Image::from_buffer(&bytes, ImageType::Extension("png"), CompressedImageFormats::NONE,
+    Image::from_buffer(bytes, ImageType::Extension("png"), CompressedImageFormats::NONE,
         true, ImageSampler::nearest(), RenderAssetUsages::default())
-        .map_err(|error| format!("GPU截图无法解码：{error}"))?;
-    Ok(json!({"path":path,"width":image.width(),"height":image.height(),"sha256":digest(&bytes)}))
+        .map_err(|error| format!("PNG 无法解码：{error}"))
 }
 
 fn verify_preset_edits(report: &Value) -> Result<(), String> {
@@ -1840,7 +1845,8 @@ fn verify_placement(observed: &Value, proof: &Value) -> Result<(), String> {
     if std::env::var("FEATHRISE_BLENDER_MESH_VALIDATION").as_deref() == Ok("1") {
         verify_blender_mesh(observed, proof)?;
     }
-    if std::env::var("FEATHRISE_PLANE_VALIDATION").as_deref() == Ok("1") && proof["plane"].is_null() {
+    let plane_mode = std::env::var("FEATHRISE_PLANE_VALIDATION");
+    if matches!(plane_mode.as_deref(), Ok("1" | "surface")) && proof["plane"].is_null() {
         return Err("平面专项缺少原创建与建模证据".into());
     }
     if !proof["plane"].is_null() {
@@ -1853,10 +1859,44 @@ fn verify_placement(observed: &Value, proof: &Value) -> Result<(), String> {
         let relative = plane["placements_path"].as_str().ok_or("平面没有冻结摆放源")?;
         let path = assets.join(relative).canonicalize().map_err(|e| e.to_string())?;
         if !path.starts_with(&assets) { return Err("平面摆放源越出自有工程".into()); }
-        let saved = feathrise_scene_content::read_scene_placements(&fs::read(path).map_err(|e| e.to_string())?, relative)?;
+        let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        let saved = feathrise_scene_content::read_scene_placements(&bytes, relative)?;
         let expected: feathrise_scene_content::ScenePlacementRecord = serde_json::from_value(plane["saved_record"].clone()).map_err(|e| e.to_string())?;
-        if !expected.asset_target.editable_geometry().is_some_and(|g| g.is_open() && (g.vertex_count(), g.face_count()) == (9, 4))
-            || saved.placements.iter().find(|record| record.id == expected.id) != Some(&expected) {
+        if plane_mode.as_deref() == Ok("surface") {
+            let feathrise_scene_content::ScenePlacementAssetTarget::Primitive { mesh, primitive, material: Some(material), collision: true }
+                = expected.asset_target else { return Err("展开后缺少内嵌图元、材质或碰撞".into()); };
+            if plane["surface_edit"] != true || expected.asset_path != relative { return Err("内嵌网格未正确归属原场景".into()); }
+            if observed["current_author_document"].is_object() &&
+                observed["current_author_document"]["plane_collision"]["id"] != expected.id {
+                return Err("重开后没有命中内嵌平面的四个碰撞区域".into());
+            }
+            let glb = bevy::gltf::gltf::binary::Glb::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let json: Value = serde_json::from_slice(&glb.json).map_err(|e| e.to_string())?;
+            let mesh = &json["meshes"][mesh as usize];
+            let part = &mesh["primitives"][primitive as usize];
+            let topology = &mesh["extras"]["feathriseTopology"];
+            if topology["version"] != 1 || !topology["faces"].as_array().is_some_and(|faces| faces.len() == 4
+                && faces.iter().all(|f| f["boundary"].as_array().is_some_and(|r| r.len() == 4)
+                    && f["triangles"].as_array().is_some_and(|r| r.len() == 2)))
+                || !part["attributes"]["TEXCOORD_0"].is_number() || part["material"] != material {
+                return Err("主场景 GLB 未保留四个四边面、UV 或选定的材质".into());
+            }
+            // 画笔把线性基础色乘入 PNG。沿实际材质引用取图，检查底色及局部笔触。
+            let doc = bevy::gltf::gltf::Gltf::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let pbr = doc.materials().nth(material as usize).ok_or("绘制后材质缺失")?.pbr_metallic_roughness();
+            let image = pbr.base_color_texture().ok_or("绘制后基础色贴图缺失")?.texture().source();
+            let bevy::gltf::gltf::image::Source::View { view, mime_type: "image/png" } = image.source()
+                else { return Err("笔触没有内嵌为 PNG".into()); };
+            let png = doc.blob.as_deref().and_then(|bin| bin.get(view.offset()..view.offset()+view.length())).ok_or("贴图引用越界")?;
+            let rgba = decode_png(png)?.try_into_dynamic().map_err(|e| e.to_string())?.to_rgba8();
+            if pbr.base_color_factor() != [1.; 4] || !rgba.pixels().any(|p| p.0 == [182, 66, 56, 255])
+                || !rgba.pixels().any(|p| p.0 == [68, 125, 199, 255]) {
+                return Err("保存后的基础色贴图缺少原红色或蓝色笔触".into());
+            }
+        } else if !expected.asset_target.editable_geometry().is_some_and(|g| g.is_open() && (g.vertex_count(), g.face_count()) == (9, 4)) {
+            return Err("原保存没有保留平面的作者配方".into());
+        }
+        if saved.placements.iter().find(|record| record.id == expected.id) != Some(&expected) {
             return Err("原保存未保留完整细分平面".into());
         }
         if let Some(records) = observed["current_author_document"]["placements"].as_array()

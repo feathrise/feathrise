@@ -8,7 +8,7 @@ mod tests;
 use super::{
     MeshEditState, SWATCHES,
     jobs::{JobKind, Prepared},
-    native_source::{NativeOrigin, NativeSource},
+    native_source::NativeSource,
 };
 use feathrise_editor_ui::localization::EditorLocale;
 use serde::{Deserialize, Serialize};
@@ -343,11 +343,9 @@ impl MeshEditState {
             return Ok("已更新节点草稿，烘焙后应用到选面");
         }
         let mut draft = panel.clone();
+        let document = self.surface_document().cloned().ok_or("材质来源已更换")?;
         self.jobs.submit(JobKind::Texture, move || {
             if action == Load {
-                let NativeOrigin::Asset { document, .. } = &source.origin else {
-                    return Err("材质来源已更换".into());
-                };
                 let data = document
                     .material_nodes(slot)
                     .ok_or("当前材质没有可读取的节点")?;

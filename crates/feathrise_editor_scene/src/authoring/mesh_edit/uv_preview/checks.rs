@@ -38,7 +38,7 @@ impl MeshEditState {
     pub(super) fn uv_result(&self) -> Option<&Result<Arc<Report>, String>> {
         let published = self.surface.inspection.published.as_ref()?;
         (published.source.as_ptr() == Arc::as_ptr(self.surface_source()?)
-            && published.mesh.as_ptr() == Arc::as_ptr(self.world_mesh.as_ref()?))
+            && published.mesh.as_ptr() == Arc::as_ptr(self.surface_mesh()?))
         .then_some(&published.result)
     }
 

@@ -35,8 +35,11 @@ use std::{collections::HashSet, fs, path::Path, time::Duration};
 mod surface;
 #[path = "mesh_tools.rs"]
 mod mesh_tools;
+#[path = "quads.rs"]
+mod quads;
 
 pub(super) const PATH: &str = "roles/nested/z-author.glb";
+pub(super) const QUADS: &str = "roles/z-quads.glb";
 const CUBE: &str = "立方体";
 const ORIGINAL_NODE: &str = "StaticMesh";
 const MORPH_X: f32 = 0.25;
@@ -75,6 +78,7 @@ pub(super) enum Stage {
     Assets,
     Roles,
     Nested,
+    Quads(quads::Step),
     OpenFile { reopened: bool, second: bool },
     View { reopened: bool },
     ZoomViewport,
@@ -138,6 +142,7 @@ pub(super) enum Stage {
 
 pub(super) struct Witness {
     original: Vec<u8>,
+    original_quads: Vec<u8>,
     pointer: Option<(DVec2, u8)>,
     tab: Option<u64>,
     viewport_distances: [f32; 2],
@@ -158,12 +163,19 @@ pub(super) struct Witness {
 }
 
 impl Witness {
-    pub(super) fn new(original: Vec<u8>) -> Self {
-        Self { original, pointer: None, tab: None, viewport_distances: [0.0; 2], rows: Vec::new(), readback: None, disk: None,
+    pub(super) fn new(original: Vec<u8>, original_quads: Vec<u8>) -> Self {
+        Self { original, original_quads, pointer: None, tab: None, viewport_distances: [0.0; 2], rows: Vec::new(), readback: None, disk: None,
             morph_generation: 0, morph_node: None, morph_cursor: DVec2::ZERO, mesh_cursor: 0, mesh_counts: [0; 3],
             mesh_before: Vec::new(), mesh_after: Vec::new(), mesh_topology: Vec::new(),
             uv_before: Vec::new(), uv_after: Vec::new(), paint_before: Vec::new() }
     }
+}
+
+/// 关闭当前模型后，工作台可能回到另一个模型的场景树。重开文件前统一切回资产目录。
+fn show_assets(world: &mut World, run: &mut Run, window: Entity) -> bool {
+    world.resource::<SceneEditorSidebarState>().assets_browser_visible()
+        || click(world, run, window, |button: &SceneEditorSidebarTabButton|
+            button.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::Assets))
 }
 
 pub(super) fn advance(
@@ -183,7 +195,7 @@ pub(super) fn advance(
         }
         Stage::Roles | Stage::Nested => {
             let (folder, path, next) = if stage == Stage::Roles {
-                ("", "roles", Stage::Nested)
+                ("", "roles", Stage::Quads(quads::Step::Open(false)))
             } else {
                 ("roles", "roles/nested", Stage::OpenFile { reopened: false, second: false })
             };
@@ -191,6 +203,7 @@ pub(super) fn advance(
             if !open_directory(world, run, window, ProjectBrowserView::Assets, path, ready)? { return Ok(None); }
             next
         }
+        Stage::Quads(step) => return quads::advance(world, run, window, step),
         Stage::OpenFile { reopened: false, second: true } => {
             if active_file(world, fixture.path()).is_some() { return Err("固定栏单击文件后提前打开了中央标签".into()); }
             key(world, window, KeyCode::Enter, Key::Enter, None);
@@ -428,11 +441,7 @@ pub(super) fn advance(
             if world.resource::<super::AssetPreviewWorkspace>().tabs().any(|entry| Some(entry.id) == run.author.tab) {
                 return Ok(None);
             }
-            if !world.resource::<SceneEditorSidebarState>().assets_browser_visible()
-                && !click(world, run, window, |button: &SceneEditorSidebarTabButton| {
-                    button.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::Assets)
-                })
-            { return Ok(None); }
+            if !show_assets(world, run, window) { return Ok(None); }
             Stage::OpenFile { reopened: true, second: false }
         }
         Stage::SelectPrimitive => {
@@ -556,10 +565,7 @@ pub(super) fn advance(
             if world.resource::<super::AssetPreviewWorkspace>().tabs().any(|entry| Some(entry.id) == run.author.tab) {
                 return Ok(None);
             }
-            if !world.resource::<SceneEditorSidebarState>().assets_browser_visible()
-                && !click(world, run, window, |button: &SceneEditorSidebarTabButton| {
-                    button.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::Assets)
-                }) { return Ok(None); }
+            if !show_assets(world, run, window) { return Ok(None); }
             Stage::MorphOpen { second: false }
         }
         Stage::MorphOpen { second } => {
@@ -906,10 +912,7 @@ pub(super) fn advance(
                 { capture(world, run, "standalone-glb-mesh-close-wait.png")?; }
                 return Ok(None);
             }
-            if !world.resource::<SceneEditorSidebarState>().assets_browser_visible()
-                && !click(world, run, window, |button: &SceneEditorSidebarTabButton| {
-                    button.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::Assets)
-                }) { return Ok(None); }
+            if !show_assets(world, run, window) { return Ok(None); }
             Stage::MeshOpen { second: false }
         }
         Stage::MeshOpen { second } => {

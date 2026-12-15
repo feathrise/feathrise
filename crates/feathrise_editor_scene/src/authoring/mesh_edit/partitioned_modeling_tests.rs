@@ -388,6 +388,7 @@ fn partitioned_scene_topology_transaction_preserves_other_faces_or_rejects() {
         &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
     let edits = primitives.iter().zip(result.primitives.iter()).enumerate().map(|(primitive, ((before, indices), output))|
         SourcePrimitiveTopologyEdit { primitive, expected_positions: before.clone().into(), expected_indices: indices.clone().into(),
+            faces: Default::default(),
             vertices: output.vertices.clone().into(), positions: output.positions.clone().into(),
             indices: output.indices.clone().into() }).collect::<Vec<_>>().into();
     let next = match source_glbs::edit(&root, &draft, target, SourceGlbOperation::MeshTopology {
@@ -452,6 +453,7 @@ fn scene_operation(mesh: usize, primitives: &[Primitive], hash: &str, edit: &Sha
         SharedEdit::Topology(output) => {
             let edits = primitives.iter().zip(output.iter()).enumerate().map(|(primitive, ((before, indices), output))|
                 SourcePrimitiveTopologyEdit { primitive, expected_positions: before.clone().into(), expected_indices: indices.clone().into(),
+                    faces: Default::default(),
                     vertices: output.vertices.clone().into(), positions: output.positions.clone().into(),
                     indices: output.indices.clone().into() }).collect::<Vec<_>>().into();
             SourceGlbOperation::MeshTopology { expected_hash: hash.into(), expected_mesh: mesh, edits }

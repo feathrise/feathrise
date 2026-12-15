@@ -38,6 +38,7 @@ pub(crate) enum TooltipAction {
     AssetFavorites,
     AssetRecent,
     MeshSubdivide,
+    MeshJoinTriangles,
     MeshShape(crate::authoring::mesh_edit::ShapeEdit),
     MeshSculpt,
     MeshUvCheck,

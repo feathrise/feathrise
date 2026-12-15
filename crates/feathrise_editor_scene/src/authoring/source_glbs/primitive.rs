@@ -27,6 +27,7 @@ pub(crate) fn add(
     let collision = *collision;
     let label = crate::authoring::basic_shapes::creation_label(&shape);
     let name = document.new_mesh_name(parent, label)?;
+    let geometry = shape.editable_geometry().ok_or("新建网格缺少作者拓扑")?;
     let bytes = primitive_glb(vec![ScenePlacementRecord {
         id: name, asset_path: String::new(), asset_target: shape, editor: Default::default(),
         collision_layer: Default::default(), mesh_lod: None, terrain_binding: None, terrain_patch: None, building_preset_id: None, courtyard: None,
@@ -43,6 +44,7 @@ pub(crate) fn add(
     seed.rename_mesh(mesh, &node.name)?;
     // 保留标准几何、材质与节点变换；临时场景的摆放身份不进入外部 GLB。
     seed.clear_node_extras(node.index)?;
+    seed.set_author_topology(node.index, &geometry)?;
     let index = seed.transfer_node_to(node.index, document, parent)?;
     SourceMeshProperties { collision: Some(collision), ..Default::default() }.write(document, index)
 }
@@ -103,6 +105,11 @@ mod tests {
         assert_eq!(shapes.iter().map(|node| node.name.as_str()).collect::<Vec<_>>(), names);
         // 偏移引用中的立方体使用文件原点，平面仍执行世界中心到本地的换算。
         for (node, local) in shapes.into_iter().zip([Vec3::ZERO, plane_local]) {
+            let part = saved.primitive_geometry(node.index, 0).unwrap();
+            let editing = saved.mesh_editing_data(node.mesh.unwrap(), &[part], &std::sync::atomic::AtomicBool::new(false)).unwrap();
+            assert!(!editing.stale);
+            assert_eq!(editing.faces.len(), if local == Vec3::ZERO { 6 } else { 1 });
+            assert!(editing.faces.iter().all(|f| f.boundary.len() == 4 && f.triangles.len() == 2));
             assert_eq!(saved.node_transform(node.index).unwrap().translation, local);
             assert_eq!(SourceMeshProperties::read(&saved, node.index).unwrap().collision, Some(true));
         }

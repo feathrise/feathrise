@@ -451,6 +451,13 @@ pub fn current_author_runtime_snapshot(world: &mut World) -> Option<serde_json::
     if let Some(record) = blender_mesh::saved_model(world) {
         snapshot["blender_mesh_collision"] = blender_mesh::saved_collision(world, &record)?;
     }
+    if std::env::var("FEATHRISE_PLANE_VALIDATION").as_deref() == Ok("surface") {
+        let draft = world.resource::<EditorAuthoringSession>().draft.as_ref()?;
+        if let Some(record) = draft.placements.placements.iter().find(|r|
+            r.translation == POSITION && r.asset_path == draft.placements_path()).cloned() {
+            snapshot["plane_collision"] = plane::collision(world, &record)?;
+        }
+    }
     #[cfg(feature = "validation")]
     if std::env::var("FEATHRISE_SCENE_TREE_REOPEN_VALIDATION").as_deref() == Ok("1") {
         snapshot["reopened_source_node"] = scene_tree::reopened_source_position(world)?;

@@ -1,6 +1,8 @@
 //! 源 GLB 网格的几何摘要及变换应用。仅在后台重写受影响的几何访问器。
 
 mod accessor;
+mod polygons;
+pub use polygons::{EditFace, MeshEditingData};
 mod frames;
 mod humanoid;
 pub use humanoid::{HumanoidPose, HumanoidSpec};
@@ -287,7 +289,17 @@ impl GlbStructure {
                 write_trs(&mut draft["nodes"][child], pose);
             }
         }
+        let mut polygons = self.checked_faces(mesh_index).unwrap_or_default();
+        if mirrored {
+            for face in &mut polygons {
+                face.boundary[1..].reverse();
+                for corner in &mut face.boundary {
+                    *corner = *corner / 3 * 3 + [0, 2, 1][*corner % 3];
+                }
+            }
+        }
         self.adopt_output(draft, output)?;
+        self.set_edit_faces(index, &polygons)?;
         Ok(true)
     }
 

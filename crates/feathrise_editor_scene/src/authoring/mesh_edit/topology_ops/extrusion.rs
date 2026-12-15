@@ -2,7 +2,7 @@
 
 use super::{mesh::{MeshWork, chosen, edge}, native::{self, NativePrimitiveTopology, NativeSubdivision}};
 use crate::authoring::mesh_edit::{
-    author_affine::AuthorAffine, geometry::{NativeFaceSource, WorldMesh, native_world_mesh_morphed}, selection::MeshSelection,
+    author_affine::AuthorAffine, geometry::{NativeFaceSource, WorldMesh}, selection::MeshSelection,
 };
 use bevy::{math::{DMat4, DVec3}, prelude::*};
 use feathrise_editor_animation_model::data::{ExtrusionSide, VertexSource};
@@ -14,10 +14,21 @@ pub(in super::super) fn extrusion_normal_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4, face: usize,
     morph_offsets: Option<&[Option<Vec<Vec3>>]>,
 ) -> Result<Vec3, String> {
-    let (_, corners, offsets) = source_corners(primitives, mesh, face, morph_offsets)?;
     let transform = checked_transform(world)?;
-    let points = std::array::from_fn::<_, 3, _>(|index|
-        transform.transform_vector3((corners[index] + offsets[index]).as_dvec3()));
+    let ring = mesh.faces().get(face).ok_or("所选面已失效")?.indices();
+    let mut points = Vec::with_capacity(ring.len());
+    for i in 0..ring.len() {
+        let (p, index, _) = mesh.face_edge_source(face,i).ok_or("挤出面缺少边界角")?;
+        let base = primitives.get(p).and_then(|part| part.0.get(index)).ok_or("原面角已失效")?;
+        let delta = match morph_offsets {
+            Some(values) => match values.get(p).ok_or("静置形态的图元数量不一致")? {
+                Some(values) => *values.get(index).ok_or("静置形态的顶点数量不一致")?,
+                None => Vec3::ZERO,
+            },
+            None => Vec3::ZERO,
+        };
+        points.push(transform.transform_vector3((*base + delta).as_dvec3()));
+    }
     Ok(feathrise_scene_content::extrusion_face_normal(&points)?.as_vec3())
 }
 
@@ -113,8 +124,8 @@ pub(in super::super) fn extrude_native(
     let transform = checked_transform(world)?;
     let work = native::source_work(primitives, mesh, morph_offsets)?;
     let regions = regions(&work, selected, distance, |v| transform.transform_vector3(v))?;
-    let faces = mesh.source_faces().ok_or("当前不是原生网格")?;
     let mut result = native::original_topology(primitives);
+    mesh.write_face_groups(&mut result)?;
     let mut offsets = morph_offsets.map(<[Option<Vec<Vec3>>]>::to_vec);
     let mut added = vec![0; primitives.len()];
     for region in regions {
@@ -122,8 +133,8 @@ pub(in super::super) fn extrude_native(
         let delta = transform.inverse().transform_vector3(region.delta).as_vec3();
         if !delta.is_finite() || delta == Vec3::ZERO { return Err("挤出距离超出浮点精度".into()); }
         let mut caps = HashMap::new();
-        for id in region.faces {
-            let NativeFaceSource { primitive, corners, triangle } = faces[id];
+        for &NativeFaceSource { primitive, corners, triangle } in region.faces.into_iter()
+            .flat_map(|id| mesh.face_sources(id).into_iter().flatten()) {
             let output = &mut result[primitive];
             if output.indices.get(triangle * 3..triangle * 3 + 3) != Some(&corners.map(|v| v as u32)[..]) {
                 return Err("所选原图元三角已变化".into());
@@ -141,18 +152,17 @@ pub(in super::super) fn extrude_native(
             }
         }
         for (id, i) in region.boundary {
-            let NativeFaceSource { primitive, corners, .. } = faces[id];
+            let (primitive, a, b) = mesh.face_edge_source(id,i).ok_or("挤出边界已失效")?;
             let output = &mut result[primitive];
             let start = u32::try_from(output.positions.len()).map_err(|_| "顶点索引超出 GLB 范围")?;
             start.checked_add(3).ok_or("顶点索引超出 GLB 范围")?;
             let quad = [start, start + 1, start + 2, start + 3];
-            let (a, b) = (corners[i], corners[(i + 1) % 3]);
             for (j, corner) in [a, b, b, a].into_iter().enumerate() {
                 append_corner(output, &mut offsets, primitive, corner, if j < 2 { Vec3::ZERO } else { delta },
                     Some(ExtrusionSide { corners: quad, corner: j as u8 }))?;
             }
-            output.indices.extend_from_slice(&[quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]]);
-            added[primitive] += 2;
+            output.push_quad(primitive, quad);
+            added[primitive] += 1;
         }
     }
     for (p, part) in result.iter_mut().enumerate() {
@@ -161,10 +171,9 @@ pub(in super::super) fn extrude_native(
     // 每个图元在自己的索引尾部追加侧壁，后续图元的顶帽序号因此需要平移。
     let mut preceding = 0;
     for count in &mut added { preceding += *count; *count = preceding - *count; }
-    let selected = selected.iter().map(|id| id + added[faces[id].primitive]).collect();
-    let candidate = result.iter().map(|part| (part.positions.clone(), part.indices.clone())).collect::<Vec<_>>();
-    let candidate = Arc::new(native_world_mesh_morphed(&candidate, offsets.as_deref(), world)?);
-    if candidate.faces().len() != faces.len() + preceding { return Err("挤出会产生退化面，请调整距离或选择".into()); }
+    let selected = selected.iter().map(|id| id + added[mesh.face_sources(id).unwrap()[0].primitive]).collect();
+    let candidate = Arc::new(native::output_mesh(&result, offsets.as_deref(), world)?);
+    if candidate.faces().len() != mesh.faces().len() + preceding { return Err("挤出会产生退化面，请调整距离或选择".into()); }
     Ok(Some(NativeSubdivision { primitives: Arc::new(result), mesh: candidate, selected }))
 }
 
@@ -181,30 +190,6 @@ fn append_corner(output: &mut NativePrimitiveTopology, offsets: &mut Option<Vec<
         values.push(values[corner]);
     }
     Ok(())
-}
-
-/// 输入帧只核对所选图元与三个角，不能为法线扫描整个大网格。
-fn source_corners(
-    primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, face: usize,
-    morph_offsets: Option<&[Option<Vec<Vec3>>]>,
-) -> Result<(NativeFaceSource, [Vec3; 3], [Vec3; 3]), String> {
-    if morph_offsets.is_some_and(|offsets| offsets.len() != primitives.len()) {
-        return Err("静置形态的图元数量不一致".into());
-    }
-    let source = *mesh.source_faces().and_then(|faces| faces.get(face)).ok_or("所选面已失效")?;
-    let points = &primitives.get(source.primitive).ok_or("原图元已失效")?.0;
-    let morph = morph_offsets.and_then(|offsets| offsets[source.primitive].as_deref());
-    if morph.is_some_and(|offsets| offsets.len() != points.len()) {
-        return Err("静置形态的顶点数量不一致".into());
-    }
-    let corners = source.corners.map(|index| points.get(index).copied().ok_or("原面角已失效"));
-    let [a, b, c] = corners;
-    let corners = [a?, b?, c?];
-    let offsets = source.corners.map(|index| morph.map_or(Vec3::ZERO, |values| values[index]));
-    if corners.iter().zip(offsets).any(|(point, offset)| !(*point + offset).is_finite()) {
-        return Err("静置形态包含无效坐标".into());
-    }
-    Ok((source, corners, offsets))
 }
 
 fn checked_transform(world: Mat4) -> Result<DMat4, String> {

@@ -4,7 +4,7 @@ mod checks;
 mod heatmap;
 pub(super) use checks::Inspection;
 
-use super::{MeshEditState, mesh_geometry::{WorldMesh, uv::Report}, native_source::{NativeOrigin, NativeSource}, selection::MeshSelection};
+use super::{MeshEditState, mesh_geometry::{WorldMesh, uv::Report}, native_source::NativeSource, selection::MeshSelection};
 use bevy::{
     asset::RenderAssetUsages, math::DVec2, prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -46,7 +46,7 @@ pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<A
 {
     let Some(images) = images.as_deref_mut() else { return; };
     let current = state.surface_source().filter(|_| state.surface_open() && !state.paint_open() && !state.moving())
-        .cloned().zip(state.world_mesh.clone());
+        .cloned().zip(state.surface_mesh().cloned());
     let graph = state.nodes_open().then(|| state.surface.nodes.graph.clone());
     let checking = state.checking_uv();
     let same_source = current.as_ref().is_some_and(|(source, mesh)|
@@ -81,17 +81,18 @@ pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<A
                 cache.selected = state.selected.clone();
                 cache.checking = checking;
                 let selection = state.selected.clone();
+                let document = state.surface_document().cloned();
                 let layout = cache.layout.clone();
                 let existing = state.uv_result().and_then(|report| report.as_ref().ok()).cloned();
                 cache.pending = Some(AsyncComputeTaskPool::get().spawn(async move {
                     if let Some(graph) = graph {
                         return Ok(Frame { image: graph.preview(), layout: None, report: None });
                     }
-                    let layout = match layout { Some(data) => data, None => Arc::new(Layout::load(&source)?) };
+                    let layout = match layout { Some(data) => data, None => Arc::new(Layout::load(&source, document.as_deref().ok_or("没有 GLB 文档")?)?) };
                     let faces = mesh.source_faces().ok_or("所选节点没有原始三角")?;
                     let report = checking.then(|| existing.unwrap_or_else(||
-                        Arc::new(Report::analyze(faces, &source.primitives, &layout.uv))));
-                    let image = draw(&layout, faces, &selection, report.as_deref());
+                        Arc::new(Report::analyze(faces, &source.primitives, &layout.uv).editing_faces(&mesh))));
+                    let image = draw(&layout, &mesh, faces, &selection, report.as_deref());
                     Ok(Frame { image, layout: Some(layout), report })
                 }));
             }
@@ -106,8 +107,7 @@ pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<A
 }
 
 impl Layout {
-    fn load(source: &NativeSource) -> Result<Self, String> {
-        let NativeOrigin::Asset { document, .. } = &source.origin else { return Err("没有 GLB 文档".into()); };
+    fn load(source: &NativeSource, document: &feathrise_editor_animation_model::data::AnimationDocument) -> Result<Self, String> {
         let uv = document.inspect_structure(|draft| (0..source.primitives.len())
             .map(|i| draft.primitive_uv(source.node, i)).collect::<Result<Vec<_>, _>>())?;
         // 双精度归一化，远超单位方格的 UV 也不会扩大栅格循环。
@@ -121,7 +121,7 @@ impl Layout {
     }
 }
 
-fn draw(layout: &Layout, faces: &[super::mesh_geometry::NativeFaceSource], selected: &MeshSelection,
+fn draw(layout: &Layout, mesh: &WorldMesh, faces: &[super::mesh_geometry::NativeFaceSource], selected: &MeshSelection,
     report: Option<&Report>) -> Image
 {
     let project = |point: Vec2| ((point.as_dvec2() - layout.center) * layout.scale).as_vec2() + Vec2::splat(SIZE as f32 * 0.5);
@@ -137,14 +137,21 @@ fn draw(layout: &Layout, faces: &[super::mesh_geometry::NativeFaceSource], selec
         pixel.copy_from_slice(&if !tile.contains(point) { [17, 20, 29, 255] }
             else if light { [58, 67, 80, 255] } else { [41, 49, 61, 255] });
     }
-    if let Some(report) = report { heatmap::fill(&mut bytes, report, |i| triangle(&faces[i])); }
+    if let Some(report) = report { heatmap::fill(&mut bytes, report, mesh, |i| triangle(&faces[i])); }
     // 选中边最后绘制，避免相邻的未选中面盖住高亮。GLB 和图片均以左上为原点。
     for (active, color) in [(false, [157, 186, 207, 255]), (true, [255, 184, 85, 255])] {
         for (i, face) in faces.iter().enumerate() {
-            if selected.contains(i) != active { continue; }
+            let Some(owner) = mesh.triangle_face(i) else { continue; };
+            if selected.contains(owner) != active { continue; }
             let Some([a, b, c]) = triangle(face) else { continue; };
-            let color = if !active && report.is_some_and(|r| r.collapsed.contains(i)) { [233, 136, 255, 255] } else { color };
-            for (start, end) in [(a, b), (b, c), (c, a)] {
+            let color = if !active && report.is_some_and(|r| r.collapsed.contains(owner)) { [233, 136, 255, 255] } else { color };
+            let Some(indices) = mesh.native_triangle(i) else { continue; };
+            let boundary = mesh.faces()[owner].indices();
+            for (side, (start, end)) in [(a, b), (b, c), (c, a)].into_iter().enumerate() {
+                if boundary.len() > 3 && !boundary.iter().enumerate().any(|(j, &v)|
+                    v as usize == indices[side] && boundary[(j + 1) % boundary.len()] as usize == indices[(side + 1) % 3]) {
+                    continue;
+                }
                 let steps = (end - start).abs().max_element().ceil().max(1.) as usize;
                 for step in 0..=steps {
                     let point = start.lerp(end, step as f32 / steps as f32).round().as_uvec2();

@@ -57,6 +57,8 @@ pub(crate) enum MeshEditAction {
     LoopCut,
     Knife,
     Subdivide,
+    JoinTriangles,
+    JoinAngle(u8),
     SubdivisionCutsDelta(i8),
     SubdivisionCorner(SubdivisionCorner),
     ToggleSubdivisionNgons,
@@ -149,7 +151,7 @@ pub(super) struct NativeTarget {
     /// 0 表示文件工作区任务，非零值对应场景源事务回执。
     pub pending_commit: Option<u64>,
     /// 新拓扑的选区必须等待对应草稿与画布真正采用后才能发布。
-    pub pending_selection: Option<(MeshElementKind, MeshSelection)>,
+    pub pending_selection: Option<super::selection::SelectionTransfer>,
 }
 
 /// 手势携带完整来源草稿，场景记录与 GLB 浮点图元各保留自己的真实表示。
@@ -328,6 +330,23 @@ impl Default for SculptBrush {
     fn default() -> Self { Self { active: None, radius: 64.0, strength: 25, mask: false } }
 }
 
+/// 预览统计由后台针对冻结选区生成。滑块换代时清空旧计数，避免把旧候选当成当前角度的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct JoinCounts {
+    pub triangles: usize,
+    pub quads: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct QuadPreview {
+    pub degrees: u8,
+    pub counts: Option<JoinCounts>,
+}
+
+impl Default for QuadPreview {
+    fn default() -> Self { Self { degrees: 15, counts: None } }
+}
+
 /// 拓扑操作与原变换共享冻结记录和一次提交；拖动期间绝不把半成品写入作者场景。
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TopologyOperation {
@@ -339,6 +358,7 @@ pub(super) enum TopologyOperation {
     LoopCut,
     Knife,
     Subdivide(SubdivisionOptions),
+    JoinTriangles(QuadPreview),
 }
 
 impl TopologyOperation {
@@ -352,6 +372,7 @@ impl TopologyOperation {
             Self::LoopCut => "环切",
             Self::Knife => "切割",
             Self::Subdivide(_) => "细分",
+            Self::JoinTriangles(_) => "三角面转四边面",
         }
     }
 }

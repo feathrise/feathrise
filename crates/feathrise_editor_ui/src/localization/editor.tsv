@@ -2146,6 +2146,12 @@ mesh.sculpt.weaker	力度 −	Power −
 mesh.sculpt.stronger	力度 +	Power +
 mesh.sculpt.exit	退出雕刻	Exit Sculpt
 mesh.shape.retopologize	重拓扑	Retopologize
+mesh.edit.topology	拓扑	Topology
+mesh.join.triangles	三角面转四边面	Tris to Quads
+mesh.join.angle	最大面夹角	Max Face Angle
+mesh.join.pending	正在匹配三角面…	Matching triangles…
+mesh.join.counts	已选三角面 {selected} · 生成四边面 {quads} · 保留三角面 {left}	Selected triangles {selected} · New quads {quads} · Remaining triangles {left}
+tooltip.mesh-join-triangles	合并选区内的相邻三角面，保留材质分界、UV 接缝和硬边。预览时可调整最大面夹角。	Join adjacent selected triangles while preserving material boundaries, UV seams, and sharp edges. Adjust the maximum face angle in the preview.
 mesh.shape.rotate_edge	翻转共边	Flip Edge
 animation.pose.library	姿势库	Pose Library
 animation.pose.motion_path	运动轨迹	Motion Path

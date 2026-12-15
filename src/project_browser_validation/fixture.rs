@@ -8,6 +8,8 @@ pub(super) const MOTIONS: &str = "motions.glb";
 pub(super) const STATIC: &str = "roles/nested/static.glb";
 pub(super) const HERO: &str = "roles/nested/hero.glb";
 pub(super) const AUTHOR: &str = "roles/nested/z-author.glb";
+// 使用上级目录，保留原四个模型在窄文件栏中的可见位置。
+pub(super) const QUADS: &str = "roles/z-quads.glb";
 pub(super) const SKIN_AUTHOR: &str = "roles/nested/z-skin.glb";
 const FILES: &[&str] = &[MOTIONS, STATIC, HERO, "swatch.png", "beep.wav", "sample.avi"];
 const MODEL_JOINTS: usize = 49;
@@ -41,6 +43,28 @@ pub(crate) fn fingerprints(assets: &Path) -> Result<BTreeMap<String, String>, St
 pub(super) fn prepare_author(assets: &Path) -> Result<String, String> {
     let bytes = model(false, true);
     write_new(&assets.join(AUTHOR), &bytes)?;
+    Ok(sha256(&bytes))
+}
+
+/// 裸 GLB 刻意不写编辑配方。确认转四边面后，渲染索引和原始顶点应逐字节保留。
+pub(super) fn prepare_quads(assets: &Path) -> Result<String, String> {
+    let mut glb = Glb::default();
+    let positions = glb.floats([
+        [-1.,-1.,-1.], [1.,-1.,-1.], [1.,1.,-1.], [-1.,1.,-1.],
+        [-1.,-1.,1.], [1.,-1.,1.], [1.,1.,1.], [-1.,1.,1.],
+    ].into_iter().flatten(), 8, "VEC3");
+    glb.accessors[positions]["min"] = json!([-1,-1,-1]);
+    glb.accessors[positions]["max"] = json!([1,1,1]);
+    let indices = glb.accessor([
+        0_u16,2,1, 0,3,2, 4,5,6, 4,6,7, 0,1,5, 0,5,4,
+        1,2,6, 1,6,5, 2,3,7, 2,7,6, 3,0,4, 3,4,7,
+    ].into_iter().flat_map(u16::to_le_bytes), 5123, 36, "SCALAR");
+    glb.document = json!({
+        "nodes":[{"name":"三角化立方体","mesh":0}], "scenes":[{"nodes":[0]}], "scene":0,
+        "meshes":[{"primitives":[{"attributes":{"POSITION":positions},"indices":indices}]}]
+    });
+    let bytes = glb.finish();
+    write_new(&assets.join(QUADS), &bytes)?;
     Ok(sha256(&bytes))
 }
 

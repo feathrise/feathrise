@@ -93,6 +93,9 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
         write_model_surface_fixture(&staging)?;
     } else if label == "独立工程 A" && std::env::var("FEATHRISE_SCENE_TREE_VALIDATION").as_deref() == Ok("1") {
         write_scene_tree_group(&staging, false)?;
+    } else if label == "独立工程 A" && std::env::var("FEATHRISE_PLANE_VALIDATION").as_deref() == Ok("surface") {
+        // 与正式新建场景一致，让内嵌网格、图元、贴图和场景对象共用主 GLB。
+        write_sample_scene_glb(&staging, &read_sample_placements(&staging)?, None)?;
     } else if label == "独立工程 A" && std::env::var("FEATHRISE_BLENDER_MESH_VALIDATION").as_deref() == Ok("1") {
         let mut placements = read_sample_placements(&staging)?;
         // 复用实际带索引的 GLB。额外碰撞面分开放置，让验收能逐个用物理射线核验。

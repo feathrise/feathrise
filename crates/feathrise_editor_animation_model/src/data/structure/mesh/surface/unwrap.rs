@@ -12,7 +12,7 @@ struct Triangle {
 
 type Edge = [[u32; 3]; 2];
 
-pub(super) fn layout(parts: &Parts) -> Result<Layout, String> {
+pub(super) fn layout(parts: &Parts, polygons: &[super::super::EditFace]) -> Result<Layout, String> {
     let mut faces = Vec::new();
     let mut edges = HashMap::<Edge, Vec<(usize, bool)>>::new();
     for (&index, part) in parts {
@@ -27,6 +27,25 @@ pub(super) fn layout(parts: &Parts) -> Result<Layout, String> {
                 edges.entry(edge).or_default().push((faces.len(), a < b));
             }
             faces.push(Triangle { key: (index, face), points, normal, neighbours: Vec::new() });
+        }
+    }
+    // 折角四边面仍然是一张编辑面，按整面投影，不能在不可见的对角线上切开 UV。
+    if !polygons.is_empty() {
+        let at = faces.iter().enumerate().map(|(i, f)| (f.key, i)).collect::<HashMap<_,_>>();
+        for face in polygons {
+            let ids = face.triangles.iter().filter_map(|&t| at.get(&(face.primitive,t)).copied()).collect::<Vec<_>>();
+            if ids.is_empty() { continue; }
+            let normal = ids.iter().map(|&i| {
+                let [a,b,c] = faces[i].points.map(|v| v.as_dvec3());
+                (b-a).cross(c-a)
+            }).sum::<bevy::math::DVec3>().try_normalize().ok_or("多边面没有有效投影方向")?.as_vec3();
+            for &id in &ids {
+                faces[id].normal = normal;
+                if id != ids[0] {
+                    faces[id].neighbours.push(ids[0]);
+                    faces[ids[0]].neighbours.push(id);
+                }
+            }
         }
     }
     // 精确重合且反向共边才跨原 UV 拆点缝合。重叠面、非流形边不强行连接。

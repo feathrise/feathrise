@@ -15,6 +15,124 @@ use crate::authoring::scene_motion::{
 };
 
 #[test]
+fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together() {
+    use crate::authoring::{EditorAuthoringSession, source_glbs::{SourceGlbEdits, surface::SurfaceInput}};
+    use bevy::{math::Mat4, tasks::block_on};
+    use feathrise_editor_animation_model::data::{GlbExternalSnapshot, GlbStructure, MeshSurfaceEdit};
+    use feathrise_scene_content::ScenePlacementAssetTarget;
+    use std::sync::atomic::AtomicBool;
+
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let root = &temporary.path;
+    let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+    draft.placements.schema_version = feathrise_scene_content::SCENE_SCHEMA_VERSION;
+    draft.placements.placements = vec![serde_json::from_value(json!({
+        "id":"keep", "asset_target":{"kind":"cuboid", "size_mm":[1000,1000,1000],
+            "color_srgb":[128,128,128], "roughness_milli":500, "collision":true},
+        "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1]
+    })).unwrap()];
+    draft.placement_glb_hash = Some(String::new());
+    let relative = draft.placements_path();
+    let path = root.join(&relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut scene = GlbStructure::from_bytes(&write_scene_placements_glb(&draft.placements, &relative, None).unwrap()).unwrap();
+    scene.set_node_extra(1, "vendor", Some(json!({"keep":true}))).unwrap();
+    let bytes = scene.encode().unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let hash = bytes_hash(&bytes);
+    let external = block_on(GlbExternalSnapshot::capture_async(&path, Arc::new(bytes.clone()))).unwrap();
+    draft.source_glb_edits = SourceGlbEdits::for_scene(relative.clone(), hash.clone(), external);
+    draft.placement_glb_hash = Some(hash.clone());
+    draft.motion = SceneMotionDocument::from_glb(&path, bytes.clone(), &draft.placements).unwrap();
+    let mut new = draft.placements.placements[0].clone();
+    new.id = "local".into();
+    new.translation[0] = 2.;
+    new.scale = [1.25, 0.75, 2.];
+    new.mesh_lod = Some(feathrise_scene_content::MeshLodPolicy {
+        display: feathrise_scene_content::MeshLodMode::Override(Default::default()),
+        collision: feathrise_scene_content::MeshLodMode::Disabled,
+    });
+    draft.placements.placements.push(new.clone());
+    let mut session = EditorAuthoringSession { draft: Some(draft), revision: 8, ..Default::default() };
+    let cancel = AtomicBool::new(false);
+    let source = block_on(SurfaceInput::new(&session, 1).unwrap().open(root, Mat4::IDENTITY, &cancel)).unwrap();
+    let node = source.node;
+    assert!(source.input.current(&session));
+    assert!(block_on(source.edit(root, &cancel, |_| Ok(false))).unwrap().is_none());
+    assert_eq!(session.draft.as_ref().unwrap().placements.placements[1], new);
+
+    let change = block_on(source.edit(root, &cancel, |doc| {
+        let mesh = doc.node(node)?.mesh.unwrap();
+        doc.edit_mesh_surface(node, mesh, &(0..12).map(|i| (0, i)).collect::<Vec<_>>(), MeshSurfaceEdit::Unwrap)
+    })).unwrap().unwrap();
+    let delta = change.after.surface_change_since(&change.before).unwrap();
+    assert_eq!(delta.before, new);
+    assert!(matches!(delta.after.asset_target, ScenePlacementAssetTarget::Primitive { collision:true, .. }));
+    assert_eq!(delta.after.translation, new.translation);
+    assert_eq!(delta.after.scale, new.scale);
+    assert_eq!(delta.after.mesh_lod, new.mesh_lod);
+    let draft = session.draft.as_mut().unwrap();
+    draft.placements.placements[1] = delta.after.clone();
+    draft.motion.set_surface_file(Some(delta.after_file.clone()));
+    draft.source_glb_edits = change.after;
+    assert!(!source.input.current(&session));
+    let (_, target, _) = crate::authoring::mesh_edit::main_scene_source(&session, 1).unwrap();
+    let source = block_on(SurfaceInput::new(&session, 1).unwrap().open(root, target.world, &cancel)).unwrap();
+    let mut image = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(2, 2).write_to(&mut image, image::ImageFormat::Png).unwrap();
+    let change = block_on(source.edit(root, &cancel, |doc| {
+        let mesh = doc.node(node)?.mesh.unwrap();
+        doc.edit_mesh_surface(node, mesh, &[(0, 0), (0, 1)], MeshSurfaceEdit::Create {
+            color: [1.; 4], image: Some(image.into_inner().into())
+        })
+    })).unwrap().unwrap();
+    let delta = change.after.surface_change_since(&change.before).unwrap();
+    assert!(matches!(delta.after.asset_target, ScenePlacementAssetTarget::Mesh { collision:true, .. }));
+    let draft = session.draft.as_mut().unwrap();
+    draft.placements.placements[1] = delta.after.clone();
+    draft.motion.set_surface_file(Some(delta.after_file.clone()));
+    draft.source_glb_edits = change.after;
+    let (_, target, _) = crate::authoring::mesh_edit::main_scene_source(&session, 1).unwrap();
+    let draft = session.draft.as_mut().unwrap();
+    use crate::authoring::source_glbs::{SourcePrimitivePositionEdit, SourceGlbOperation, edit, read_mesh};
+    use bevy::math::{Mat3, Vec3};
+    let (expected_mesh, parts, expected_hash) = read_mesh(root, &target, &draft.source_glb_edits).unwrap();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[1].1.len(), 6);
+    // 转为多图元后，继续使用原生建模事务，验证同一节点可再次修改形状。
+    let changes = parts.iter().enumerate().map(|(primitive, (positions, indices))| SourcePrimitivePositionEdit {
+        primitive, expected_positions: positions.clone().into(), expected_indices: indices.clone().into(),
+        positions: positions.iter().map(|p| *p + Vec3::Y).collect::<Vec<_>>().into(), local_linear: Mat3::IDENTITY,
+        affected: (0..positions.len() as u32).collect::<Vec<_>>().into(), mirrored: Default::default(), weighted: Default::default(),
+    }).collect::<Vec<_>>();
+    let (moved, _) = edit(root, &draft.source_glb_edits, target.clone(), SourceGlbOperation::MeshPositions {
+        expected_mesh, expected_hash, edits: changes.into(),
+    }).unwrap().unwrap();
+    assert!(moved.surface_change_since(&draft.source_glb_edits).is_none());
+    draft.source_glb_edits = moved;
+    let (_, changed, _) = read_mesh(root, &target, &draft.source_glb_edits).unwrap();
+    assert_eq!(changed[1].0[0], parts[1].0[0] + Vec3::Y);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    draft.motion.create("动作").unwrap();
+    draft.placements.placements[0].translation[0] = 1.;
+    let mut writes = vec![];
+    let (_, digest, _, _) = prepare_placements_write(root, draft, &mut writes).unwrap();
+    assert_eq!(writes.len(), 1);
+    commit_prepared_writes_checked(writes, |_, target| verify_placement_glb_hash(&hash, &file_hash(target)?))
+        .unwrap_or_else(|e| panic!("{}", e.message()));
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(digest.unwrap(), bytes_hash(&saved));
+    let reopened = read_scene_placements(&saved, &relative).unwrap();
+    assert_eq!(reopened.placements, draft.placements.placements);
+    assert_eq!(reopened.placements[1].mesh_lod, new.mesh_lod);
+    let actual = GlbStructure::from_bytes(&saved).unwrap();
+    assert_eq!(actual.node_extra(1,"vendor").unwrap(), Some(&json!({"keep":true})));
+    assert!(actual.primitive_uv(node, 1).unwrap().is_some());
+    assert_eq!(bevy::gltf::gltf::Gltf::from_slice(&saved).unwrap().images().count(), 1);
+    assert_eq!(SceneMotionDocument::from_glb(&path, saved, &reopened).unwrap().clip_name(), Some("动作"));
+}
+
+#[test]
 fn blender_locked_main_glb_allows_a_scene_transaction_to_save_an_independent_model() {
     use crate::authoring::source_glbs::{SourceGlbOperation, SourceGlbSave, SourceGlbTarget, edit};
     use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};

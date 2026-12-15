@@ -14,6 +14,8 @@ pub(crate) use mesh_edit_ui::{MeshEditToolbarRoot, mesh_edit_status};
 pub(crate) use mesh_edit_ui::surface::Channel as SurfaceColorChannel;
 #[cfg(any(test, feature = "validation"))]
 pub(crate) use mesh_edit_ui::validation_mesh_button;
+#[cfg(feature = "validation")]
+pub(crate) use mesh_edit_ui::join_angle::AngleTrack as JoinAngleTrack;
 pub(crate) use ui::ControlsRoot as ViewportControlsRoot; // 手柄按本帧真实控件矩形阻止初次按下穿透。
 pub(crate) use ui::{GlobalModeToolbar as ViewportModeMenuRoot, ModeToolsRoot as ViewportModeToolsRoot};
 pub(crate) use ui::global_mode_toolbar;
@@ -223,6 +225,7 @@ pub fn block_overlay_cursor(
 
 pub fn install(app: &mut App) {
     mesh_edit_ui::surface::install(app);
+    mesh_edit_ui::join_angle::install(app);
     app.init_resource::<ViewportModeState>() // 独立编辑器启动即有安全默认模式。
         .init_resource::<mesh_edit_ui::MeshAdvancedMenuState>()
         .add_systems(Update, ui::setup.in_set(SceneEditorSystemSet::Tasks)) // 视口节点建立后只生成一次固定控件。

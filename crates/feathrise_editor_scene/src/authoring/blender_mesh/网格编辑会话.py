@@ -12,8 +12,9 @@ import sys
 import uuid
 from pathlib import Path
 
-import bmesh
 import bpy
+
+PolygonSession = runpy.run_path(str(Path(__file__).with_name("多边面往返.py")))["PolygonSession"]
 
 
 def load_exporter(path):
@@ -27,14 +28,36 @@ def load_exporter(path):
     # 只接管项目导出回调。保留正常启动已启用的第三方插件和用户偏好。
     handlers = bpy.app.handlers.save_post
     handlers[:] = [handler for handler in handlers if not owns_handler(handler)]
-    return plugin, export, saved_path
+    set_target = plugin.get("set_glb_export_path_override")
+    clear_target = plugin.get("clear_glb_export_path_override")
+    if not callable(set_target) or not callable(clear_target):
+        raise RuntimeError("项目 Blender 插件缺少受检导出入口。")
+
+    def export_candidate(candidate, args, polygons, restore=None):
+        # 插件会捕获内部错误。只向本次独占候选导出，核对实际图元后再随动画一起发布。
+        try:
+            set_target(candidate)
+            with polygons.active("Export"):
+                export(*args)
+        finally:
+            clear_target()
+        check_export(candidate)
+        document, offset = read_glb_json(candidate)
+        changed = restore(document) if restore else False
+        if polygons.finish(candidate, document, offset) or changed:
+            write_glb_json(candidate, document, offset)
+    return export_candidate, saved_path
 
 
-def import_model(source, builtin_seed, require_mesh=True):
+def import_model(source, builtin_seed, require_mesh=True, original=None):
     for obj in tuple(bpy.context.scene.objects):
         bpy.data.objects.remove(obj, do_unlink=True)
-    if "FINISHED" not in bpy.ops.import_scene.gltf(filepath=str(source)):
-        raise RuntimeError(f"Blender 无法导入 GLB：{source}")
+    polygons = PolygonSession(source, *(original or read_glb_json(source)))
+    with polygons.active("Import"):
+        if "FINISHED" not in bpy.ops.import_scene.gltf(filepath=str(source)):
+            raise RuntimeError(f"Blender 无法导入 GLB：{source}")
+    if not polygons.used and any(obj.type == "MESH" for obj in bpy.context.scene.objects):
+        raise RuntimeError("Blender 官方导入器未执行网格钩子，无法安全交接。")
     if builtin_seed:
         # 内置种子由场景写入器生成。只取实际模型，去掉该种子的场景标记与编辑配方。
         for obj in tuple(bpy.context.scene.objects):
@@ -44,19 +67,13 @@ def import_model(source, builtin_seed, require_mesh=True):
                 for key in tuple(obj.keys()):
                     if key.startswith("feathrise_"):
                         del obj[key]
-                # 内置 GLB 会为平面法线拆点。Blender 焊接重合顶点后可编辑相连的表面。
-                mesh = bmesh.new()
-                mesh.from_mesh(obj.data)
-                bmesh.ops.remove_doubles(mesh, verts=list(mesh.verts), dist=0.0000001)
-                mesh.to_mesh(obj.data)
-                mesh.free()
     view_layer = bpy.context.view_layer
     view_layer.update()  # 刷新移除场景标记后的活动对象列表。
     meshes = [obj for obj in view_layer.objects if obj.type == "MESH" and obj.visible_get()]
     if not meshes:
         if require_mesh:
             raise RuntimeError("输入 GLB 没有可建模的网格。")
-        return None
+        return None, polygons
     # 读取启动文件后可能还没有区域上下文，直接通过已刷新的视图层读写选择。
     for obj in view_layer.objects:
         if obj.select_get(view_layer=view_layer):
@@ -64,7 +81,7 @@ def import_model(source, builtin_seed, require_mesh=True):
     for obj in meshes:
         obj.select_set(True, view_layer=view_layer)
     view_layer.objects.active = meshes[0]
-    return max(obj.dimensions.length for obj in meshes)
+    return max(obj.dimensions.length for obj in meshes), polygons
 
 
 def frame_model(span):
@@ -84,21 +101,12 @@ def frame_model(span):
                 bpy.ops.view3d.view_selected()
 
 
-def file_identity(path):
-    try:
-        stat = path.stat()
-        return stat.st_ino, stat.st_mtime_ns, stat.st_size
-    except FileNotFoundError:
-        return None
-
-
-def check_export(path, previous):
-    current = file_identity(path)
-    if current is None or current == previous or current[2] < 20:
+def check_export(path):
+    if not path.is_file() or path.stat().st_size < 20:
         raise RuntimeError(f"保存后未生成新的 GLB：{path}")
     with path.open("rb") as file:
         header = struct.unpack("<4sII", file.read(12))
-    if header != (b"glTF", 2, current[2]):
+    if header != (b"glTF", 2, path.stat().st_size):
         raise RuntimeError(f"导出的 GLB 无效：{path}")
 
 
@@ -242,26 +250,20 @@ def write_glb_json(path, data, old_header_size):
         temporary.unlink(missing_ok=True)
 
 
-def open_main_scene(directory, source, plugin_path, scene_id, expected):
-    if initial_digest(source) != expected:
-        raise RuntimeError("主场景 GLB 已换代，请重新打开场景。")
-    original, _ = read_glb_json(source)
-    original_root = main_scene_extras(original, scene_id)
-    version = original_root["feathrise_scene_version"]
-    draft = original_root.get("feathrise_scene_animation_draft")
-    plugin, export, saved_path = load_exporter(plugin_path)
-    set_target = plugin.get("set_glb_export_path_override")
-    clear_target = plugin.get("clear_glb_export_path_override")
-    if not callable(set_target) or not callable(clear_target):
-        raise RuntimeError("项目 Blender 插件缺少受检导出入口。")
+def restore_mode(active, mode):
+    # 原导出器可能退出编辑模式。保留用户当前 Blender 建模操作环境。
+    if mode != "OBJECT" and active == bpy.context.view_layer.objects.active and active.mode == "OBJECT":
+        if bpy.ops.object.mode_set.poll():
+            bpy.ops.object.mode_set(mode=mode)
 
-    # 始终编辑当前主 GLB 的完整副本。工程中的同名 Blend 可能早于当前版本。
-    span = import_model(source, builtin_seed=False, require_mesh=False)
-    if span is not None:
-        frame_model(span)
+
+def scene_restore(original, scene_id):
+    # 主场景也可直接从文件管理器打开，两个入口共用相同的根和动画身份保护。
+    root = main_scene_extras(original, scene_id)
+    version = root["feathrise_scene_version"]
+    draft = root.get("feathrise_scene_animation_draft")
     animations = original.get("animations", ())
-    metadata = {}
-    signatures = {}
+    metadata, signatures = {}, {}
     for index, clip in enumerate(animations):
         extra = {key: value for key, value in (clip.get("extras") or {}).items() if key.startswith("feathrise_")}
         if extra:
@@ -271,123 +273,51 @@ def open_main_scene(directory, source, plugin_path, scene_id, expected):
             signatures.setdefault(signature, []).append(index)
     marker = f"feathrise_session_{uuid.uuid4().hex}"
     tagged = tag_scene_animations(len(animations), metadata, marker)
-    blend = directory / "model.blend"
-    if "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=str(blend), check_existing=False):
-        raise RuntimeError("无法创建主场景工作副本。")
-    if initial_digest(source) != expected:
-        raise RuntimeError("导入期间主场景 GLB 已换代，请重新打开场景。")
-    baseline, revision = expected, 0
 
-    @bpy.app.handlers.persistent
-    def saved(*args):
-        if saved_path(args) != blend:
-            return
-        nonlocal expected, revision
-        revision += 1
-        candidate = source.with_name(f".{source.stem}.{uuid.uuid4().hex}.glb")
-        active = bpy.context.view_layer.objects.active
-        mode = active.mode if active else "OBJECT"
-        try:
-            publish_receipt(directory, revision, "writing", baseline)
-            if initial_digest(source) != expected:
-                raise RuntimeError("主场景 GLB 已被其他程序修改。")
-            # 只在本次保存临时导出。校验来源身份与输出完整性后替换同名主场景。
-            set_target(candidate)
-            export(*args)
-            check_export(candidate, None)
-            document, old_header_size = read_glb_json(candidate)
-            root = main_scene_extras(document, scene_id)
-            if root["feathrise_scene_version"] != version:
-                raise RuntimeError("导出的主场景格式版本不同。")
-            clips_changed = restore_scene_animations(signatures, document, metadata, marker, tagged)
-            draft_changed = restore_scene_animation_draft(draft, root, document.get("animations", ()))
-            if clips_changed or draft_changed:
-                write_glb_json(candidate, document, old_header_size)
-            next_digest = initial_digest(candidate)
-            if initial_digest(source) != expected:
-                raise RuntimeError("导出期间主场景 GLB 已被其他程序修改。")
-            os.replace(candidate, source)
-            expected = next_digest
-            publish_receipt(directory, revision, "ready", baseline, expected)
-            print(f"[Feathrise 建模] 已更新主场景：{source}", flush=True)
-        except Exception as error:
-            publish_receipt(directory, revision, "error", baseline, str(error))
-            print(f"[Feathrise 建模] 主场景导出失败：{error}", file=sys.stderr, flush=True)
-            if not bpy.app.background and bpy.context.window is not None:
-                message = str(error)
-                bpy.context.window_manager.popup_menu(
-                    lambda menu, _context: menu.layout.label(text=message),
-                    title="主场景导出失败", icon="ERROR",
-                )
-        finally:
-            clear_target()
-            candidate.unlink(missing_ok=True)
-            restore_mode(active, mode)
-
-    bpy.app.handlers.save_post.append(saved)
-    publish_receipt(directory, revision, "ready", baseline)
-    print(f"[Feathrise 建模] 已打开主场景：{blend}", flush=True)
+    def restore(document):
+        root = main_scene_extras(document, scene_id)
+        if root["feathrise_scene_version"] != version:
+            raise RuntimeError("导出的主场景格式版本不同。")
+        clips_changed = restore_scene_animations(signatures, document, metadata, marker, tagged)
+        draft_changed = restore_scene_animation_draft(draft, root, document.get("animations", ()))
+        return clips_changed or draft_changed
+    return restore
 
 
-def restore_mode(active, mode):
-    # 原导出器可能退出编辑模式。保留用户当前 Blender 建模操作环境。
-    if mode != "OBJECT" and active == bpy.context.view_layer.objects.active and active.mode == "OBJECT":
-        if bpy.ops.object.mode_set.poll():
-            bpy.ops.object.mode_set(mode=mode)
-
-
-def open_asset_file(directory, source, plugin_path, frozen=None):
-    # 导入前冻结源版本；首次保存仍由 Blender 询问 Blend 路径。
+def open_asset_file(directory, source, plugin_path, frozen=None, main_scene_id=None):
+    # 主场景在临时 Blend 中编辑并写回原路径；独立文件仍由 Blender 首次保存时询问 Blend 路径。
     source = source.resolve()
     expected = initial_digest(source)
     if frozen is not None and expected != frozen:
         raise RuntimeError("打开前源 GLB 已换代，请回到 Feathrise 重新选择。")
     baseline, revision = expected, 0
-    original, _ = read_glb_json(source)
-    plugin, export, saved_path = load_exporter(plugin_path)
-    set_target = plugin.get("set_glb_export_path_override")
-    clear_target = plugin.get("clear_glb_export_path_override")
-    if not callable(set_target) or not callable(clear_target):
-        raise RuntimeError("项目 Blender 插件缺少受检导出入口。")
-
-    # 文件入口也可能直接打开场景主 GLB，复用主场景的根标记和动画元数据保护。
+    original, offset = read_glb_json(source)
+    export_candidate, saved_path = load_exporter(plugin_path)
     scenes = original.get("scenes", ())
     scene_index = original.get("scene", 0)
     roots = scenes[scene_index].get("nodes", ()) if 0 <= scene_index < len(scenes) else ()
     nodes = original.get("nodes", ())
     markers = [(nodes[index].get("extras") or {}).get("feathrise_scene_id") for index in roots
                if "feathrise_scene_id" in (nodes[index].get("extras") or {})]
-    scene_id = markers[0] if markers else None
-    original_root = main_scene_extras(original, scene_id) if markers else None
-    version = original_root["feathrise_scene_version"] if original_root is not None else None
-    draft = original_root.get("feathrise_scene_animation_draft") if original_root is not None else None
-    animations = original.get("animations", ())
-    metadata, signatures = {}, {}
-    if original_root is not None:
-        for index, clip in enumerate(animations):
-            extra = {key: value for key, value in (clip.get("extras") or {}).items() if key.startswith("feathrise_")}
-            if extra:
-                metadata[index] = extra
-            signature = clip_signature(original, clip)
-            if signature is not None:
-                signatures.setdefault(signature, []).append(index)
-    span = import_model(source, builtin_seed=False, require_mesh=False)
+    span, polygons = import_model(source, builtin_seed=False, require_mesh=False, original=(original, offset))
     if span is not None:
         frame_model(span)
-    marker = f"feathrise_session_{uuid.uuid4().hex}"
-    tagged = tag_scene_animations(len(animations), metadata, marker) if original_root is not None else set()
+    restore = scene_restore(original, main_scene_id or markers[0]) if main_scene_id or markers else None
+    working_copy = directory / "model.blend" if main_scene_id else None
+    if working_copy and "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=str(working_copy), check_existing=False):
+        raise RuntimeError("无法创建主场景工作副本。")
     if initial_digest(source) != expected:
         raise RuntimeError("导入期间 GLB 已被其他程序修改，请重新打开。")
 
     @bpy.app.handlers.persistent
     def saved(*args):
         blend = saved_path(args)
-        if blend is None or blend.suffix.casefold() != ".blend":
+        if blend is None or blend.suffix.casefold() != ".blend" or (working_copy and blend != working_copy):
             return
         nonlocal expected, revision
-        target = blend.with_suffix(".glb")
+        target = source if working_copy else blend.with_suffix(".glb")
         same_source = target.resolve() == source
-        candidate = source.with_name(f".{source.stem}.{uuid.uuid4().hex}.glb") if same_source else None
+        candidate = target.with_name(f".{target.stem}.{uuid.uuid4().hex}.glb")
         active = bpy.context.view_layer.objects.active
         mode = active.mode if active else "OBJECT"
         try:
@@ -396,22 +326,8 @@ def open_asset_file(directory, source, plugin_path, frozen=None):
                 publish_receipt(directory, revision, "writing", baseline)
                 if initial_digest(source) != expected:
                     raise RuntimeError("源 GLB 已被其他程序修改，未覆盖原文件。")
-                # 插件捕获内部错误，所以校验新暂存文件，再核对源摘要后才原子替换。
-                try:
-                    set_target(candidate)
-                    export(*args)
-                finally:
-                    clear_target()
-                check_export(candidate, None)
-                if original_root is not None:
-                    document, old_header_size = read_glb_json(candidate)
-                    root = main_scene_extras(document, scene_id)
-                    if root["feathrise_scene_version"] != version:
-                        raise RuntimeError("导出的主场景格式版本不同。")
-                    clips_changed = restore_scene_animations(signatures, document, metadata, marker, tagged)
-                    draft_changed = restore_scene_animation_draft(draft, root, document.get("animations", ()))
-                    if clips_changed or draft_changed:
-                        write_glb_json(candidate, document, old_header_size)
+            export_candidate(candidate, args, polygons, restore)
+            if same_source:
                 next_digest = initial_digest(candidate)
                 if initial_digest(source) != expected:
                     raise RuntimeError("导出期间源 GLB 已被其他程序修改，未覆盖原文件。")
@@ -419,10 +335,7 @@ def open_asset_file(directory, source, plugin_path, frozen=None):
                 expected = next_digest
                 publish_receipt(directory, revision, "ready", baseline, expected)
             else:
-                # 另存仍按插件约定写入 Blend 同目录；旧文件未更新即视为导出失败。
-                previous = file_identity(target)
-                export(*args)
-                check_export(target, previous)
+                os.replace(candidate, target)
             print(f"[Feathrise 建模] 已更新 GLB：{target}", flush=True)
         except Exception as error:
             if same_source:
@@ -440,8 +353,7 @@ def open_asset_file(directory, source, plugin_path, frozen=None):
                             title="GLB 导出失败", icon="ERROR",
                         )
         finally:
-            if candidate is not None:
-                candidate.unlink(missing_ok=True)
+            candidate.unlink(missing_ok=True)
             restore_mode(active, mode)
 
     bpy.app.handlers.save_post.append(saved)
@@ -454,7 +366,7 @@ def start_session(directory, source, plugin_path):
     glb_path = directory / "model.glb"
     if blend_path.exists() or glb_path.exists():
         raise RuntimeError("会话目录已有模型文件。")
-    _, export, saved_path = load_exporter(plugin_path)
+    export_candidate, saved_path = load_exporter(plugin_path)
     if hasattr(bpy.app, "use_userpref_skip_save_on_exit"):
         bpy.app.use_userpref_skip_save_on_exit = True
     bpy.context.preferences.filepaths.temporary_directory = str(directory)
@@ -463,21 +375,29 @@ def start_session(directory, source, plugin_path):
     if expected is not None and initial_digest(source) != expected:
         raise RuntimeError("打开前源 GLB 已换代，请回到 Feathrise 重新选择。")
     # 新建的独立 GLB 是合法空场景，从空白画布开始建模。内置种子仍须导入网格。
-    span = import_model(source, builtin_seed, require_mesh=builtin_seed)
+    span, polygons = import_model(source, builtin_seed, require_mesh=builtin_seed)
     if expected is not None and initial_digest(source) != expected:
         raise RuntimeError("导入期间 GLB 已被其他程序修改，请重新打开。")
     if span is not None:
         frame_model(span)
 
     handlers = bpy.app.handlers.save_post
-    handlers.append(export)
+    def write_model(*args):
+        candidate = directory / f".{uuid.uuid4().hex}.glb"
+        try:
+            export_candidate(candidate, args, polygons)
+            os.replace(candidate, glb_path)
+        finally:
+            candidate.unlink(missing_ok=True)
+
+    handlers.append(write_model)
     try:
         result = bpy.ops.wm.save_as_mainfile(filepath=str(blend_path), check_existing=False)
     finally:
-        handlers.remove(export)
+        handlers.remove(write_model)
     if "FINISHED" not in result or not blend_path.is_file() or blend_path.stat().st_size == 0:
         raise RuntimeError("Blender 未生成会话文件。")
-    check_export(glb_path, None)
+    check_export(glb_path)
     baseline = initial_digest(glb_path)
     glb_path.unlink()  # 初始出件只验证插件就绪，不能进入场景历史。
     revision = 0
@@ -492,9 +412,7 @@ def start_session(directory, source, plugin_path):
         mode = active.mode if active else "OBJECT"
         try:
             publish_receipt(directory, revision, "writing", baseline)
-            previous = file_identity(glb_path)
-            export(*args)
-            check_export(glb_path, previous)
+            write_model(*args)
             publish_receipt(directory, revision, "ready", baseline)
         except Exception as error:
             print(f"[Feathrise 建模] 回传失败：{error}", file=sys.stderr, flush=True)
@@ -514,7 +432,7 @@ if __name__ == "__main__":
     if "FINISHED" not in bpy.ops.wm.read_homefile(use_factory_startup=True, use_empty=True, app_template=""):
         raise RuntimeError("Blender 未能准备空白建模场景。")
     if len(arguments) == 6 and arguments[3] == "main_scene":
-        open_main_scene(directory, source, plugin_path, arguments[4], arguments[5])
+        open_asset_file(directory, source, plugin_path, arguments[5], main_scene_id=arguments[4])
     elif len(arguments) in (4, 5) and arguments[3] == "asset_file":
         open_asset_file(directory, source, plugin_path, arguments[4] if len(arguments) == 5 else None)
     else:

@@ -29,7 +29,7 @@ use crate::authoring::is_builtin_mesh;
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::SceneEditorScrubField; // 三类变换手感各自持久化一个倍率。 // 公共控件继续拥有字符输入、左右拖动、周期角和显示规范化。
 
-pub(crate) use actions::{handle_placement_transform_actions, sync_placement_record_world, sync_placement_record_world_with_terrain}; // Input处理高度模式、复制和删除按钮。
+pub(crate) use actions::{handle_placement_transform_actions, sync_placement_record_world, sync_placement_record_world_impl, sync_placement_record_world_with_terrain}; // Input处理高度模式、复制和删除按钮。
 pub(crate) use numeric_input::handle_placement_transform_numeric_input; // Input消费七字段公共消息。
 pub(crate) use relocation::apply_selected_placement_relocation; // Tasks在现有地形光标更新后采用一次真实三角落点。
 pub(super) use scene::{numeric_field_style, placement_transform_panel, property_button,

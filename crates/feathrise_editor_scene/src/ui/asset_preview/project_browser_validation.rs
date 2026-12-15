@@ -218,7 +218,12 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
     if author_source.canonicalize().ok().as_ref() != Some(&author_source) {
         return Err("网格验收夹具必须位于自有资产根".into());
     }
-    let author = author::Witness::new(fs::read(author_source).map_err(|error| error.to_string())?);
+    let quads_source = assets.join(author::QUADS);
+    if quads_source.canonicalize().ok().as_ref() != Some(&quads_source) {
+        return Err("四边面验收夹具必须位于自有资产根".into());
+    }
+    let author = author::Witness::new(fs::read(author_source).map_err(|error| error.to_string())?,
+        fs::read(quads_source).map_err(|error| error.to_string())?);
     let skin_source = assets.join(skin::PATH);
     if skin_source.canonicalize().ok().as_ref() != Some(&skin_source) {
         return Err("蒙皮网格验收夹具必须位于自有资产根".into());

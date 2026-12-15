@@ -238,6 +238,7 @@ pub(crate) fn resolve_selected_placement_mesh(
     root_index: Res<PlacementInstanceIndex>,
     instance_spawner: Res<WorldInstanceSpawner>,
     mut state: ResMut<SelectedPlacementViewportState>,
+    pending: Query<(), With<crate::authoring::DirectMeshPreviewPending>>,
     roots: Query<(Entity, &ScenePlacementInstance)>,
     world_instances: Query<&WorldInstance>,
     children: Query<&Children>,
@@ -292,7 +293,16 @@ pub(crate) fn resolve_selected_placement_mesh(
                 return;
             }
         };
-    // 完整GLB必须等World票据Ready；直接Primitive仅依赖已验证的活动根。
+    // 直接网格先建根、再异步加载草稿。子图元完整发布前不能把空层级缓存成缺失。
+    if pending.contains(root) {
+        reset_if_changed(
+            &mut state,
+            Some(info.identity),
+            PlacementMeshResolution::WaitingForWorld,
+        );
+        return;
+    }
+    // 完整 GLB 仍需等待 World 票据就绪。
     let instance_id = world_instances.get(root).ok().map(|instance| **instance);
     let scene_instance = roots.get(root).is_ok_and(|(_, instance)| instance.asset_target().is_scene0());
     if scene_instance && instance_id.is_none_or(|id| !instance_spawner.instance_is_ready(id)) {

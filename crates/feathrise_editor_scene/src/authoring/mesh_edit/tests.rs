@@ -190,6 +190,65 @@ fn preview_shape(app: &mut App, node: Entity, edit: ShapeEdit) {
 }
 
 #[test]
+fn join_triangles_preview_recomputes_from_the_original_and_commits_once() {
+    use feathrise_scene_content::{EditableMeshGeometry, MeshFace};
+    use std::time::{Duration, Instant};
+    let (mut app, root, node) = app();
+    let mut before = current(&app).clone();
+    before.asset_target = ScenePlacementAssetTarget::EditableMesh {
+        geometry: EditableMeshGeometry::from_open_surface(
+            vec![[0,0,0], [2000,0,0], [0,2000,0], [2000,2000,1000]],
+            vec![MeshFace::new(&[0,1,2]).unwrap(), MeshFace::new(&[2,1,3]).unwrap()],
+        ).unwrap(),
+        color_srgb: [160;3], roughness_milli: 700, collision: true,
+    };
+    let scene_id = {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let draft = session.draft.as_mut().unwrap();
+        draft.placements.placements[0] = before.clone();
+        draft.scene_id.clone()
+    };
+    app.world_mut().entity_mut(root).insert(feathrise_scene::ScenePlacementInstance::new(&scene_id, &before));
+    enter_empty(&mut app, node);
+    app.world_mut().resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Face, 3);
+    let preview = |app: &mut App, action, degrees, quads| {
+        request(app, action);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            fixture::step(app, node, Vec2::ZERO);
+            let state = app.world().resource::<MeshEditState>();
+            if let Some(QuadPreview { degrees: actual, counts: Some(counts) }) = state.quad_preview() {
+                assert_eq!(actual, degrees);
+                assert_eq!(counts, JoinCounts { triangles: 2, quads });
+                assert_eq!(state.movement.as_ref().unwrap().valid, quads > 0);
+                break;
+            }
+            assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+            std::thread::yield_now();
+        }
+        assert_eq!(current(app), &before);
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    };
+    preview(&mut app, MeshEditAction::JoinTriangles, 15, 0);
+    preview(&mut app, MeshEditAction::JoinAngle(45), 45, 1);
+    preview(&mut app, MeshEditAction::JoinAngle(10), 10, 0);
+    request(&mut app, MeshEditAction::Cancel);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 2);
+    preview(&mut app, MeshEditAction::JoinTriangles, 15, 0);
+    preview(&mut app, MeshEditAction::JoinAngle(45), 45, 1);
+    request(&mut app, MeshEditAction::Confirm);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let after = current(&app).asset_target.editable_geometry().unwrap();
+    assert_eq!((after.vertex_count(), after.face_count()), (4, 1));
+    assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 1);
+    let history = &app.world().resource::<EditorAuthoringSession>().undo;
+    assert_eq!(history.len(), 1);
+    assert!(matches!(&history[0], EditorCommand::PlacementChanged { before: old, after, .. }
+        if old == &before && after == current(&app)));
+}
+
+#[test]
 fn delete_and_fill_share_modal_preview_cancellation_and_history() {
     let (mut app, _, node) = app();
     enter_empty(&mut app, node);
@@ -888,6 +947,7 @@ fn save_cancels_stale_scene_glb_gesture_without_consuming_the_shortcut() {
         edits: SourceGlbEdits::default(), hash: "frozen".into(),
     };
     let source = Arc::new(NativeSource { node: 0, mesh: 0, world: Mat4::IDENTITY,
+        editing: Default::default(),
         origin: origin.clone(), primitives: Arc::new(Vec::new()), morph_offsets: None });
     let preview = MeshDraft::Native { source: source.clone(), positions: None, transforms: None,
         scene_edits: None, topology: None, scene_topology_edits: None };

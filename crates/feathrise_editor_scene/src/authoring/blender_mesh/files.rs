@@ -20,6 +20,8 @@ use std::{
 };
 
 const BRIDGE: &str = include_str!("网格编辑会话.py");
+const POLYGONS: &str = include_str!("多边面往返.py");
+const POLYGONS_FILENAME: &str = "多边面往返.py";
 const VERSION: &str = "save.version";
 const RESULT: &str = "model.glb";
 const GLB_FORMAT_MAX_BYTES: u64 = u32::MAX as u64; // GLB 文件头以 32 位无符号整数记录文件总长度。
@@ -410,7 +412,7 @@ fn changed(path: &Path) -> String {
 
 fn cleanup_file_directory(directory: &Path) {
     // 文件导入会话不拥有任何 Blend 或 GLB；作者可以主动另存到会话目录。
-    for name in ["bridge.py", EXPORTER_FILENAME, VERSION, ".save.version.tmp", "stdout.log", "stderr.log"] {
+    for name in ["bridge.py", POLYGONS_FILENAME, EXPORTER_FILENAME, VERSION, ".save.version.tmp", "stdout.log", "stderr.log"] {
         let _ = fs::remove_file(directory.join(name));
     }
     let _ = fs::remove_dir(directory);
@@ -459,6 +461,7 @@ fn prepare_bridge(directory: &Path) -> Result<(PathBuf, PathBuf), String> {
     let exporter = blender_export::prepare(directory, std::env::var_os("FEATHRISE_BLENDER_TOOLS_DIR"))?;
     let script = directory.join("bridge.py");
     fs::write(&script, BRIDGE).map_err(|error| error.to_string())?;
+    fs::write(directory.join(POLYGONS_FILENAME), POLYGONS).map_err(|error| error.to_string())?;
     Ok((script, exporter))
 }
 
@@ -563,7 +566,7 @@ fn cleanup_directory(directory: &Path) {
         let exporter_stage = name.strip_prefix(".model.").and_then(|value| value.strip_suffix(".exporting.glb"))
             .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()));
         if backup || exporter_stage || matches!(name.as_ref(), "model.blend" | RESULT | "input.glb"
-            | "bridge.py" | EXPORTER_FILENAME | VERSION | ".save.version.tmp" | "stdout.log" | "stderr.log" | "quit.blend")
+            | "bridge.py" | POLYGONS_FILENAME | EXPORTER_FILENAME | VERSION | ".save.version.tmp" | "stdout.log" | "stderr.log" | "quit.blend")
         {
             let _ = fs::remove_file(entry.path());
         }
@@ -576,6 +579,69 @@ fn cleanup_directory(directory: &Path) {
 mod file_tests {
     use super::*;
     use feathrise_editor_project_browser_model::file_operations::FileEntryStamp;
+
+    // 后台 Blender 打开 SDK 真实主场景，修改其中一个立方体。两端都读回，不能仅检查 Python 自己生成的摘要。
+    #[test]
+    #[ignore = "需要 FEATHRISE_VALIDATION_REAL_BLENDER 指向本机 Blender"]
+    fn blender_polygon_main_scene_roundtrip() {
+        use feathrise_editor_animation_model::data::{GlbParent, GlbStructure};
+        use feathrise_scene_content::{SceneId, read_scene_placements};
+        use std::sync::atomic::AtomicBool;
+        let executable = std::env::var_os("FEATHRISE_VALIDATION_REAL_BLENDER").expect("指定隔离验收用 Blender");
+        let directory = create_session_directory().unwrap();
+        let (bridge, exporter) = prepare_bridge(&directory).unwrap();
+        let source = directory.join("scene.glb");
+        let mut draft = ScenePlacementsAsset {
+            scene_id: SceneId::parse("SCENE-polygon").unwrap(), ..Default::default()
+        };
+        for (id, size) in [("edit", 2000), ("other", 3100)] {
+            draft.placements.push(serde_json::from_value(serde_json::json!({
+                "id":id, "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1],
+                "asset_target":{"kind":"cuboid","size_mm":[size,2000,2000],
+                    "color_srgb":[164,132,88],"roughness_milli":850,"collision":true}
+            })).unwrap());
+        }
+        let bytes = write_scene_placements_glb(&draft, "scene.glb", None).unwrap();
+        fs::write(&source, &bytes).unwrap();
+        let probe = r#"import bpy
+objects = {o.get("feathrise_id"): o for o in bpy.context.scene.objects if o.type == "MESH"}
+assert set(objects) == {"edit", "other"}
+for obj in objects.values():
+    assert (len(obj.data.vertices), len(obj.data.edges), len(obj.data.polygons)) == (8, 12, 6)
+mesh = objects["edit"].data
+mesh.vertices[0].co.x -= 0.125
+mesh.update()
+assert "FINISHED" in bpy.ops.wm.save_mainfile()
+"#;
+        let output = Command::new(executable)
+            .env("BLENDER_USER_RESOURCES", directory.join("blender-user"))
+            .env("PYTHONIOENCODING", "utf-8")
+            .args(["--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1", "--python"])
+            .arg(bridge).args(["--python-expr", probe, "--"]).arg(&directory).arg(&source).arg(&exporter)
+            .args(["main_scene", draft.scene_id.as_str()]).arg(bytes_hash(&bytes)).output().unwrap();
+        let received = read_receipt(&directory).unwrap_or_default();
+        assert!(output.status.success() && received.lines().take(2).eq(["1", "ready"]), "{directory:?}\n{received}\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let bytes = fs::read(source).unwrap();
+        let records = read_scene_placements(&bytes, "scene.glb").unwrap().placements;
+        let target = |id: &str| &records.iter().find(|r| r.id == id).unwrap().asset_target;
+        assert_eq!(target("other"), &draft.placements[1].asset_target);
+        assert!(!target("edit").is_builtin_mesh());
+        let doc = GlbStructure::from_bytes(&bytes).unwrap();
+        let nodes = doc.children(GlbParent::Scene(0)).unwrap();
+        assert_eq!(nodes.iter().filter(|node| node.mesh.is_some()).count(), 2);
+        let mut moved = false;
+        for node in nodes.into_iter().filter(|node| node.mesh.is_some()) {
+            let part = doc.primitive_geometry(node.index, 0).unwrap();
+            moved |= part.0.iter().any(|point| (point.x + 0.125).abs() == 1.0);
+            let topology = doc.mesh_editing_data(node.mesh.unwrap(), &[part], &AtomicBool::new(false)).unwrap();
+            assert!(!topology.stale && topology.faces.len() == 6);
+            assert!(topology.faces.iter().all(|f| f.boundary.len() == 4));
+        }
+        assert!(moved, "被修改的顶点应保留 Blender 中的坐标");
+        // 目录由本次测试创建，可能同时有 Blender 自动备份和本次隔离偏好。
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn file_launch_checks_frozen_identity_and_preserves_author_saves() {

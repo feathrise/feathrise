@@ -56,6 +56,14 @@ impl GlbStructure {
             let uv = self.read_uv(source, positions.len())?;
             parts.insert(primitive, Part { positions, indices, selected, uv });
         }
+        let mut polygons = self.checked_faces(expected_mesh).unwrap_or_default();
+        // 表面命令以一张编辑面为单位，不能把半个多边面分配进另一个图元。
+        for face in &polygons {
+            if let Some(part) = parts.get(&face.primitive) {
+                let chosen = face.triangles.iter().filter(|id| part.selected.contains(id)).count();
+                if chosen != 0 && chosen != face.triangles.len() { return Err("请完整选择多边面".into()); }
+            }
+        }
         let mut mesh = original.clone();
         let mut draft = self.json.clone();
         let mut output = self.append_output()?;
@@ -110,6 +118,19 @@ impl GlbStructure {
                         let mut picked = self.split_part(&mut draft, binary, primitive, &part, true)?;
                         let rest = self.split_part(&mut draft, binary, primitive, &part, false)?;
                         picked["material"] = json!(material);
+                        let added = mesh["primitives"].as_array().ok_or("图元列表无效")?.len();
+                        // 两组图元各自按原序压紧。边界角偏移与三角号同时换代，保留每个角的绕序。
+                        let mut counts = [0, 0];
+                        let remap = (0..part.indices.len()/3).map(|old| {
+                            let count = &mut counts[part.selected.contains(&old) as usize];
+                            *count += 1;
+                            *count - 1
+                        }).collect::<Vec<usize>>();
+                        for face in polygons.iter_mut().filter(|face| face.primitive == index) {
+                            if part.selected.contains(&face.triangles[0]) { face.primitive = added; }
+                            for t in &mut face.triangles { *t = remap[*t]; }
+                            for c in &mut face.boundary { *c = remap[*c / 3] * 3 + *c % 3; }
+                        }
                         mesh["primitives"][index] = rest;
                         push(&mut mesh, "primitives", picked);
                     }
@@ -119,7 +140,7 @@ impl GlbStructure {
             }
             MeshSurfaceEdit::Unwrap | MeshSurfaceEdit::Transform { .. } => {
                 let layout = match operation {
-                    MeshSurfaceEdit::Unwrap => unwrap::layout(&parts)?,
+                    MeshSurfaceEdit::Unwrap => unwrap::layout(&parts, &polygons)?,
                     MeshSurfaceEdit::Transform { offset, angle, scale } => transform(&parts, offset, angle, scale)?,
                     _ => unreachable!(),
                 };
@@ -132,6 +153,7 @@ impl GlbStructure {
         }
         publish_node_mesh(&mut draft, node, expected_mesh, mesh, self.mesh_is_shared(expected_mesh)?)?;
         self.adopt_output(draft, output)?;
+        self.set_edit_faces(node, &polygons)?;
         Ok(true)
     }
 

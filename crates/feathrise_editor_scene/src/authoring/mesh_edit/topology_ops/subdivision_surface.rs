@@ -1,6 +1,6 @@
 //! 单级 Catmull–Clark 曲面。共用的几何权重与原图元的面角插值分离，保证 UV 缝不拉开网格。
 use super::{mesh::{MeshWork, edge}, native::{self, NativeSubdivision}};
-use crate::authoring::mesh_edit::{geometry::{WorldMesh, native_world_mesh_morphed}, selection::MeshSelection};
+use crate::authoring::mesh_edit::{geometry::WorldMesh, selection::MeshSelection};
 use bevy::math::{DVec3, Mat4, Vec3};
 use feathrise_editor_animation_model::data::VertexSource;
 use feathrise_scene_content::{MAX_EDITABLE_MESH_FACES, MAX_EDITABLE_MESH_VERTICES, ScenePlacementRecord};
@@ -119,21 +119,29 @@ pub(super) fn subdivide_native(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &Worl
     }
     let mut output = native::original_topology(primitives);
     let mut revised = offsets.map(<[Option<Vec<Vec3>>]>::to_vec);
-    let faces = mesh.source_faces().ok_or("网格缺少原生面映射")?;
-    let mut next = 0;
+    let mut source = primitives.iter().map(|(_,indices)| vec![None;indices.len()/3]).collect::<Vec<_>>();
+    let mut start = 0;
+    for (id, ring) in work.faces.iter().enumerate() {
+        let faces = mesh.face_sources(id).ok_or("网格缺少原生面映射")?;
+        for face in faces { source[face.primitive][face.triangle] = Some((id, start, false)); }
+        source[faces[0].primitive][faces[0].triangle] = Some((id, start, true));
+        start += ring.len();
+    }
     for (p, part) in output.iter_mut().enumerate() {
         let mut cache = HashMap::new();
         part.indices.clear();
         for (triangle, indices) in primitives[p].1.chunks_exact(3).enumerate() {
-            let Some(face) = faces.get(next).filter(|face| face.primitive == p && face.triangle == triangle)
-                else { part.indices.extend_from_slice(indices); continue; };
-            let corners = face.corners;
-            for i in 0..3 {
-                let quad = result.quads[next * 3 + i];
+            let Some((id, start, first)) = source[p][triangle] else { part.indices.extend_from_slice(indices); continue; };
+            if !first { continue; }
+            let n = work.faces[id].len();
+            let corners = (0..n).map(|side| mesh.face_edge_source(id,side).map(|(_,v,_)| v)
+                .ok_or("细分曲面缺少边界角")).collect::<Result<Vec<_>,_>>()?;
+            for i in 0..n {
+                let quad = result.quads[start + i];
                 let mut q = [0; 4];
                 q[0] = corners[i] as u32;
-                for (j, source) in [(1, vec![corners[i], corners[(i+1)%3]]), (2, corners.to_vec()),
-                    (3, vec![corners[(i+2)%3], corners[i]])] {
+                for (j, source) in [(1, vec![corners[i], corners[(i+1)%n]]), (2, corners.clone()),
+                    (3, vec![corners[(i+n-1)%n], corners[i]])] {
                     let mut source = source;
                     source.sort_unstable();
                     let weight = 1.0 / source.len() as f64;
@@ -146,10 +154,8 @@ pub(super) fn subdivide_native(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &Worl
                         index
                     });
                 }
-                let [a,b,c,d] = q;
-                part.indices.extend_from_slice(&[a,b,c, a,c,d]);
+                part.push_quad(p, q);
             }
-            next += 1;
         }
         let mut deltas = Vec::new();
         for (i, &v) in ids[p].iter().enumerate() {
@@ -161,8 +167,8 @@ pub(super) fn subdivide_native(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &Worl
         }
         if let Some(revised) = revised.as_mut() { revised[p] = Some(deltas); }
     }
-    let candidate = output.iter().map(|p| (p.positions.clone(), p.indices.clone())).collect::<Vec<_>>();
-    let result = native_world_mesh_morphed(&candidate, revised.as_deref(), world)?;
-    if result.faces().len() != faces.len() * 6 { return Err("曲面产生退化三角，请先清理网格".into()); }
+    let expected = result.quads.len();
+    let result = native::output_mesh(&output, revised.as_deref(), world)?;
+    if result.faces().len() != expected { return Err("曲面产生退化子面，请先清理网格".into()); }
     Ok(NativeSubdivision { primitives: Arc::new(output), mesh: Arc::new(result), selected: MeshSelection::default() })
 }

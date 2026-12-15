@@ -1,7 +1,7 @@
 //! 线性细分先在原拓扑上标记选边，再生成共用边点、自有面片与结果选区。
 
 use super::super::{selection::MeshSelection, types::MeshElementKind};
-use super::mesh::{MeshWork, chosen, edge, face_normal, triangulate};
+use super::mesh::{MeshWork, chosen, edge, planar_convex, triangulate};
 use bevy::math::DVec3;
 use feathrise_scene_content::{
     MAX_EDITABLE_MESH_BYTES, MAX_EDITABLE_MESH_FACE_VERTICES, MAX_EDITABLE_MESH_FACES,
@@ -138,7 +138,7 @@ fn subdivide_face(
             push_face(faces, face, work.quantized)?;
             return Ok(());
         }
-        if face.len() == 4 && !regular_quad(&face, &work.points) {
+        if face.len() == 4 && !planar_convex(&face, &work.points) {
             // 现有四边面的固定0→2剖分承载真实折面；在其三角片内生成网格，避免双线性插值移走表面。
             let triangles = [[face[0], face[1], face[2]], [face[0], face[2], face[3]]];
             if cuts_on_sides.len() == 4 {
@@ -264,16 +264,6 @@ impl EdgePoints {
     }
 }
 
-fn regular_quad(face: &[usize], points: &[DVec3]) -> bool {
-    let Ok(normal) = face_normal(face, points) else { return false; };
-    let origin = points[face[0]];
-    // 使用本地半毫米点判断真实折面或凹角，实例缩放和世界位置不参与判定。
-    (0..4).all(|index| {
-        let [a, b, c] = [points[face[index]], points[face[(index + 1) % 4]], points[face[(index + 2) % 4]]];
-        normal.dot(a - origin).abs() <= 1e-6 && normal.dot((b - a).cross(c - b)) > 0.0
-    })
-}
-
 fn push_face(faces: &mut Vec<Vec<usize>>, face: Vec<usize>, quantized: bool) -> Result<(), String> {
     if quantized && faces.len() >= MAX_EDITABLE_MESH_FACES {
         return Err("细分结果超过作者网格内存预算，请减少切割次数或选择范围".into());
@@ -295,7 +285,8 @@ pub(super) fn append_quantized(
     work: &MeshWork,
 ) -> Result<(), String> {
     if !work.quantized {
-        // 所有 GLB 子面都来自一个三角；归一化后剖分，避免按世界尺寸猜测精度。
+        // 保留可编辑子面，写回图元时才三角化。仅超出单面表示能力时提前拆分。
+        if face.len() <= MAX_EDITABLE_MESH_FACE_VERTICES { return push_face(faces, face, false); }
         let origin = work.points[face[0]];
         let span = face.iter().map(|&vertex| (work.points[vertex] - origin).length())
             .fold(0.0_f64, f64::max);

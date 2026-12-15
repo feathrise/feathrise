@@ -1,7 +1,7 @@
 //! 原生网格的数据适配：后台冻结完整草稿，确认时经现有 GLB 文件事务原子提交。
 
 use super::{
-    geometry::{WorldMesh, native_world_mesh_morphed},
+    geometry::{WorldMesh, native_edit_mesh},
     operation_preview::{ElementTransform, NativePositionTransform, native_positions},
     selection::MeshSelection,
     topology_ops::NativePrimitiveTopology,
@@ -240,6 +240,7 @@ impl NativeOrigin {
 /// 保留每个图元原始浮点坐标和索引，不能转换为场景半毫米作者网格。
 #[derive(Clone)]
 pub(super) struct NativeSource {
+    pub editing: Arc<feathrise_editor_animation_model::data::MeshEditingData>,
     pub node: usize,
     pub mesh: usize,
     pub world: Mat4,
@@ -253,33 +254,50 @@ impl NativeSource {
     /// 只在网格后台任务执行，避免完整草稿编码、解码和空间索引进入帧关键路径。
     pub async fn load(origin: NativeOrigin, node: usize, world: Mat4, cancel: Arc<AtomicBool>)
         -> Result<(Self, Arc<WorldMesh>), String> {
-        let (mesh, primitives, offsets) = match &origin {
+        let parts = match &origin {
             NativeOrigin::Asset { document, .. } => {
                 verify_scene_document_mesh_node_edit_base(document, node)?;
                 document.inspect_structure(|structure| {
                 verify_scene_mesh_node_edit(structure, node)?;
-                source_glbs::read_native_mesh_geometry(structure, node, &cancel)
+                source_glbs::read_editable_geometry(structure, node, &cancel)
                 })?
             },
             NativeOrigin::Scene { source, edits, hash, .. } => {
-                let (mesh, primitives, offsets, actual_hash) = source_glbs::read_mesh_async(
+                let (mesh, primitives, offsets, editing, actual_hash) = source_glbs::read_mesh_async(
                     &feathrise_editor_core::workspace_asset_root(), source, edits, cancel.clone()).await?;
                 if actual_hash != *hash { return Err("源 GLB 在读取网格时发生变化".into()); }
-                (mesh, primitives, offsets)
+                (mesh, primitives, offsets, editing)
             }
         };
         if cancel.load(Ordering::Acquire) { return Err("网格读取已取消".into()); }
+        Self::from_parts(origin, node, world, parts)
+    }
+
+    /// 场景临时表面和原生文件使用同一角映射与空间索引。
+    pub fn from_parts(origin: NativeOrigin, node: usize, world: Mat4,
+        (mesh, primitives, offsets, editing): (usize, Vec<Primitive>, Vec<Option<Vec<Vec3>>>,
+            Arc<feathrise_editor_animation_model::data::MeshEditingData>)) -> Result<(Self, Arc<WorldMesh>), String> {
         let morph_offsets = offsets.iter().any(Option::is_some).then(|| Arc::new(offsets));
-        let world_mesh = Arc::new(native_world_mesh_morphed(&primitives,
-            morph_offsets.as_deref().map(Vec::as_slice), world)?);
-        Ok((Self { node, mesh, world, origin, primitives: Arc::new(primitives), morph_offsets }, world_mesh))
+        let offsets = morph_offsets.as_deref().map(Vec::as_slice);
+        let mut editing = editing;
+        let world_mesh = Arc::new(match native_edit_mesh(&primitives, offsets, world, editing.clone()) {
+            // 外部工具也可能只改了静置形态或将三角折成零面积。仅在读取时退回实际三角。
+            Err(_) if !editing.faces.is_empty() => {
+                editing = Arc::new(feathrise_editor_animation_model::data::MeshEditingData {
+                    faces: Vec::new(), corner_classes: editing.corner_classes.clone(), stale: true,
+                });
+                native_edit_mesh(&primitives, offsets, world, editing.clone())?
+            }
+            result => result?,
+        });
+        Ok((Self { node, mesh, world, origin, primitives: Arc::new(primitives), morph_offsets, editing }, world_mesh))
     }
 
     /// 手势预览沿用当前源角映射，线性变换同时作用于静置形态位移。
     pub fn preview_mesh(&self, positions: Option<&[Vec<Vec3>]>, transforms: Option<&[NativePositionTransform]>)
         -> Result<WorldMesh, String> {
         let Some(positions) = positions else {
-            return native_world_mesh_morphed(&self.primitives, self.morph_offsets.as_deref().map(Vec::as_slice), self.world);
+            return native_edit_mesh(&self.primitives, self.morph_offsets.as_deref().map(Vec::as_slice), self.world, self.editing.clone());
         };
         let transforms = transforms.ok_or("原生候选缺少形态变换")?;
         if positions.len() != self.primitives.len() || transforms.len() != self.primitives.len() {
@@ -303,7 +321,7 @@ impl NativeSource {
             Some(next)
         } else { None };
         let offsets = revised.as_deref().or_else(|| self.morph_offsets.as_deref().map(Vec::as_slice));
-        native_world_mesh_morphed(&primitives, offsets, self.world)
+        native_edit_mesh(&primitives, offsets, self.world, self.editing.clone())
     }
 
     /// 场景事务的原图元与新位置在候选任务中冻结，确认时只传递 Arc。
@@ -323,6 +341,7 @@ impl NativeSource {
         if !matches!(self.origin, NativeOrigin::Scene { .. }) { return Ok(None); }
         Ok(Some(self.primitives.iter().zip(output).enumerate().map(|(primitive, ((before, indices), result))|
             SourcePrimitiveTopologyEdit { primitive, expected_positions: before.clone().into(),
+                faces: result.faces.clone().into(),
                 expected_indices: indices.clone().into(), vertices: result.vertices.clone().into(),
                 positions: result.positions.clone().into(), indices: result.indices.clone().into() }
         ).collect::<Vec<_>>().into()))
@@ -408,7 +427,7 @@ fn apply_topology(structure: &mut GlbStructure, node: usize, mesh: usize, primit
         PrimitiveTopologyEdit { primitive, expected_positions: before, expected_indices: indices,
             vertices: &result.vertices, positions: &result.positions, indices: &result.indices }
     ).collect::<Vec<_>>();
-    structure.replace_mesh_topology(node, mesh, &edits)
+    structure.replace_editable_topology(node, mesh, &edits, output.iter().flat_map(|part| &part.faces))
 }
 
 /// 数量核对必须在后台先于 zip；否则缺少末尾图元会被静默截断。
@@ -437,6 +456,8 @@ fn validate_topology(primitives: &[Primitive], output: &[NativePrimitiveTopology
 }
 
 #[cfg(test)]
+use super::geometry::native_world_mesh_morphed;
+#[cfg(test)]
 #[path = "partitioned_modeling_tests.rs"]
 mod partitioned_modeling_tests;
 
@@ -444,6 +465,38 @@ mod partitioned_modeling_tests;
 mod tests {
     use super::*;
     use feathrise_editor_animation_model::data::VertexSource;
+
+    #[test]
+    fn join_triangles_on_skinned_glb_records_and_replays_a_metadata_only_edit() {
+        use super::super::topology_ops::join_triangles::JoinPlan;
+        use feathrise_editor_animation_model::{data::tests::skin_partition_fixture, resources::Edit};
+
+        let bytes = skin_partition_fixture::original();
+        let document = AnimationDocument::from_glb_bytes(Path::new("quad.glb"), bytes.clone()).unwrap();
+        let source = GlbStructure::from_bytes(&bytes).unwrap();
+        let cancel = AtomicBool::new(false);
+        let (mesh, primitives, _) = source_glbs::read_native_mesh_geometry(&source, 0, &cancel).unwrap();
+        let read = |glb: &GlbStructure| {
+            let data = glb.mesh_editing_data(mesh, &primitives, &cancel).unwrap();
+            native_edit_mesh(&primitives, None, Mat4::IDENTITY, Arc::new(data)).unwrap()
+        };
+        let world = read(&source);
+        assert_eq!(world.faces().len(), 2);
+        let joined = JoinPlan::build(&world, &MeshSelection::all(2), 15, &cancel).unwrap()
+            .native(&world, &primitives).unwrap();
+        let change = |next: &mut GlbStructure| apply_topology(next, 0, mesh, &primitives, &joined.primitives);
+        let mut after = document.edit_mesh_structure_if_changed(0, change).unwrap().expect("面分组改变必须写入历史");
+        let saved = after.encode().unwrap();
+        GlbStructure::verify_mesh_geometry_transition(&bytes, &saved, 0).unwrap();
+        assert_eq!(gltf::binary::Glb::from_slice(&bytes).unwrap().bin, gltf::binary::Glb::from_slice(&saved).unwrap().bin);
+        assert_eq!(read(&GlbStructure::from_bytes(&saved).unwrap()).faces().len(), 1);
+        assert!(after.edit_mesh_structure_if_changed(0, change).unwrap().is_none());
+        let history = Edit::MeshGeometry { node: 0, before: Arc::new(document), after: Arc::new(after.clone()) };
+        for (forward, count) in [(false, 2), (true, 1)] {
+            history.apply(&mut after, forward).unwrap();
+            assert_eq!(read(&GlbStructure::from_bytes(&after.encode().unwrap()).unwrap()).faces().len(), count);
+        }
+    }
 
     #[test]
     fn scene_gesture_embeds_the_frozen_external_geometry_and_image() {
@@ -555,6 +608,7 @@ mod tests {
         assert!(validate_positions(&primitives, &positions, &bad_transform).is_err());
 
         let topology = primitives.iter().map(|(points, indices)| NativePrimitiveTopology {
+            faces: vec![],
             vertices: (0..points.len()).map(VertexSource::Original).collect(),
             positions: points.clone(), indices: indices.clone(),
         }).collect::<Vec<_>>();

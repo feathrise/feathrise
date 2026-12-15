@@ -119,9 +119,9 @@ mod tests {
             &MeshSelection::single(0), 0.25).unwrap().unwrap();
         assert_eq!(selected.len(), 5);
         assert_eq!(work.points.len(), 11);
-        assert_eq!(work.faces.len(), 12);
-        assert_eq!(parents, [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3]);
-        assert!(work.faces.iter().all(|face| face.len() == 3));
+        assert_eq!(work.faces.len(), 8);
+        assert_eq!(parents, [0, 0, 1, 1, 2, 2, 3, 3]);
+        assert_eq!(work.faces.iter().filter(|face| face.len() == 4).count(), 4);
         assert_eq!(work.points[6], DVec3::new(0.25, 0.0, 0.0));
     }
 
@@ -144,7 +144,8 @@ mod tests {
         let (work, parents, selected) = loop_cut_work(work, MeshElementKind::Edge,
             &MeshSelection::single(0), 0.25).unwrap().unwrap();
         assert_eq!(selected.len(), 2);
-        assert_eq!(parents, [0, 0, 0, 0]);
+        assert_eq!(parents, [0, 0]);
+        assert!(work.faces.iter().all(|face| face.len() == 4));
         assert!(work.points.iter().any(|point| point.abs_diff_eq(DVec3::new(0.25, 0.0, 0.0), 1e-12)));
         assert!(work.points.iter().any(|point| point.abs_diff_eq(DVec3::new(0.25, 1.0, 0.0), 1e-12)));
     }
@@ -160,7 +161,7 @@ mod tests {
         let (work, parents, selected) = loop_cut_work(work, MeshElementKind::Edge,
             &MeshSelection::single(0), 0.25).unwrap().unwrap();
         assert_eq!(selected.len(), 5);
-        assert_eq!(parents, [0, 0, 0, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3]);
+        assert_eq!(parents, [0, 0, 1, 1, 2, 2, 3, 3]);
         assert!(selected.iter().any(|index| (work.points[index].y - 2.0).abs() < 1e-12));
         assert!(selected.iter().any(|index| work.points[index].y > 2.0));
     }

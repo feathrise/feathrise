@@ -16,6 +16,7 @@ use crate::viewport::components::{ViewportCanvas, ViewportHost};
 use crate::authoring::mesh_edit::{MeshSurfaceAction, UvCheck, SWATCHES};
 
 pub(super) mod surface;
+pub(super) mod join_angle;
 
 #[derive(Component)]
 pub(crate) struct MeshEditToolbarRoot;
@@ -29,6 +30,10 @@ pub(super) struct MeshEditToggleCaption;
 #[derive(Component)]
 pub(super) enum MeshEditInfo {
     Selection,
+    JoinControls,
+    TopologyControls,
+    JoinDegrees,
+    JoinCounts,
     Source,
     SurfaceMaterial,
     SurfaceSource,
@@ -137,13 +142,18 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host
         });
         bar.spawn((
             MeshAdvancedMenuRoot,
-            Node { display: Display::None, ..row },
+            Node { display: Display::None, ..row.clone() },
         )).with_children(|menu| {
-            for (label, action) in [
-                ("内插面", MeshEditAction::Inset), ("倒角", MeshEditAction::Bevel),
-                ("环切", MeshEditAction::LoopCut), ("切割", MeshEditAction::Knife),
-                ("细分", MeshEditAction::Subdivide),
-            ] { button(menu, font, label, action, 68.0, true, false); }
+            menu.spawn((MeshEditInfo::TopologyControls, row)).with_children(|tools| {
+                tools.spawn((editor_label("拓扑"), TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
+                    TextColor(colors::TEXT_MUTED), Pickable::IGNORE));
+                for (label, action) in [
+                    ("内插面", MeshEditAction::Inset), ("倒角", MeshEditAction::Bevel),
+                    ("环切", MeshEditAction::LoopCut), ("切割", MeshEditAction::Knife),
+                    ("细分", MeshEditAction::Subdivide),
+                ] { button(tools, font, label, action, 68.0, true, false); }
+                button(tools, font, "三角面转四边面", MeshEditAction::JoinTriangles, 106.0, true, false);
+            });
             button(menu, font, "X 对称", MeshEditAction::ToggleSymmetry, 68.0, true, false);
             button(menu, font, "比例编辑", MeshEditAction::ToggleProportional, 80.0, true, false);
             button(menu, font, "雕刻", MeshEditAction::Sculpt(SculptAction::Toggle), 68.0, true, false);
@@ -158,6 +168,7 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host
             }
         }); // 高级入口仍在原工具栏背景内折行，避免单行拉长或浮层溢出窄视口。
         subdivision_controls(bar, font);
+        join_angle::spawn(bar, font);
     });
 }
 
@@ -185,6 +196,10 @@ fn action_icon(parent: &mut ChildSpawnerCommands, action: MeshEditAction) {
         Kind(MeshElementKind::Vertex) => { icon(parent, &[cube, top, edge, &[(10.,10.),(14.,10.),(14.,14.),(10.,14.),(10.,10.)]]); }
         Kind(MeshElementKind::Edge) => { icon(parent, &[cube, top, &[(11.,12.), (11.,21.)], &[(13.,12.), (13.,21.)]]); }
         SelectAll => { icon(parent, &[&[(3.,3.), (21.,3.), (21.,21.), (3.,21.), (3.,3.)], &[(8.,8.), (16.,8.), (16.,16.), (8.,16.), (8.,8.)]]); }
+        Surface(MeshSurfaceAction::Toggle) => { icon(parent, &[
+            &[(3.,3.), (21.,3.), (21.,21.), (3.,21.), (3.,3.)],
+            &[(12.,3.), (12.,21.)], &[(3.,12.), (21.,12.)], &[(3.,12.), (12.,3.)], &[(12.,21.), (21.,12.)],
+        ]); }
         BoxSelect => { icon(parent, &[&[(8.,3.), (3.,3.), (3.,8.)], &[(16.,3.), (21.,3.), (21.,8.)],
             &[(3.,16.), (3.,21.), (8.,21.)], &[(16.,21.), (21.,21.), (21.,16.)]]); }
         Extrude => { icon(parent, &[&[(3.,13.), (12.,9.), (21.,13.), (12.,17.), (3.,13.), (3.,18.), (12.,22.), (21.,18.), (21.,13.)],
@@ -269,6 +284,7 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
     use crate::ui::tooltips::{EditorTooltipTarget, TooltipAction};
     let tooltip = match action {
         MeshEditAction::Subdivide => Some(TooltipAction::MeshSubdivide),
+        MeshEditAction::JoinTriangles => Some(TooltipAction::MeshJoinTriangles),
         MeshEditAction::Shape(edit) => Some(TooltipAction::MeshShape(edit)),
         MeshEditAction::Sculpt(SculptAction::Toggle) => Some(TooltipAction::MeshSculpt),
         MeshEditAction::Surface(MeshSurfaceAction::Check(UvCheck::Toggle)) => Some(TooltipAction::MeshUvCheck),
@@ -333,6 +349,7 @@ fn action_available(state: &MeshEditState, action: MeshEditAction) -> bool {
         MeshEditAction::LoopCut => state.kind == MeshElementKind::Edge && state.selected_count() == 1,
         MeshEditAction::Knife => state.selected_count() > 0,
         MeshEditAction::Subdivide => state.selected_count() > 0,
+        MeshEditAction::JoinTriangles => state.kind == MeshElementKind::Face && state.selected_count() >= 2,
         MeshEditAction::Surface(action) => state.surface_available(action),
         _ => true,
     }
@@ -434,6 +451,7 @@ pub(super) fn style(
     let moving = state.as_ref().is_some_and(|state| state.moving());
     let busy = moving || state.as_ref().is_some_and(|state| state.boxing());
     let subdivision = state.as_ref().and_then(|state| state.subdivision_options());
+    let join = state.as_ref().and_then(|state| state.quad_preview());
     let menu_open = active && !busy && menu.as_ref().is_some_and(|menu| menu.open);
     let active_host = host.active();
     for (mut node, toggle, subdivision_controls, interaction, background) in &mut advanced {
@@ -476,7 +494,18 @@ pub(super) fn style(
         let editing = state.as_deref().filter(|_| active);
         let caption = match item {
             MeshEditInfo::Selection => editing.map(|state| state.selection_caption(locale)),
-            MeshEditInfo::Source => editing.and_then(|state| state.native_scene_path()).map(|path| source_caption(path, locale)),
+            MeshEditInfo::JoinControls | MeshEditInfo::TopologyControls => None,
+            MeshEditInfo::JoinDegrees => join.map(|preview| format!("{}°", preview.degrees)),
+            MeshEditInfo::JoinCounts => join.map(|preview| match preview.counts {
+                Some(counts) => locale.format("mesh.join.counts", &[
+                    ("selected", counts.triangles.to_string()), ("quads", counts.quads.to_string()),
+                    ("left", (counts.triangles - counts.quads * 2).to_string()),
+                ]),
+                None => locale.editor_label("正在匹配三角面…").into(),
+            }),
+            // 表面工具页已有文件名，避免同一来源提示在悬浮工具栏里额外占一行。
+            MeshEditInfo::Source => editing.filter(|state| !state.surface_active())
+                .and_then(|state| state.native_scene_path()).map(|path| source_caption(path, locale)),
             MeshEditInfo::SurfaceMaterial => editing.filter(|state| !busy && state.surface_open())
                 .and_then(MeshEditState::surface_material_label),
             MeshEditInfo::PaintStatus => editing.filter(|state| state.paint_open()).map(MeshEditState::paint_status),
@@ -489,6 +518,8 @@ pub(super) fn style(
             MeshEditInfo::ToggleIcon(_) => None,
         };
         let visible = caption.is_some() || matches!(item, MeshEditInfo::ToggleIcon(mode) if *mode == active)
+            || matches!(item, MeshEditInfo::JoinControls) && join.is_some()
+            || matches!(item, MeshEditInfo::TopologyControls) && editing.is_some_and(|s| s.selected_count() > 0)
             || matches!(item, MeshEditInfo::SurfacePreview) && editing.is_some_and(|s| s.surface_open() && !s.paint_open())
             || matches!(item, MeshEditInfo::NodePanel) && !busy && editing.is_some_and(MeshEditState::nodes_open)
             || matches!(item, MeshEditInfo::PaintPanel) && !busy && editing.is_some_and(MeshEditState::paint_open);
@@ -590,6 +621,7 @@ mod tests {
             state.select_for_test(MeshElementKind::Edge, 63);
             assert!(action_available(&state, shape(ShapeEdit::Bridge)));
             state.select_for_test(MeshElementKind::Face,3);
+            assert!(action_available(&state, MeshEditAction::JoinTriangles));
             assert!(action_available(&state, shape(ShapeEdit::Retopologize)));
             assert!(!action_available(&state, shape(ShapeEdit::RotateEdge)));
             assert!(action_available(&state, shape(ShapeEdit::Mirror)));
@@ -597,9 +629,11 @@ mod tests {
             assert!(action_available(&state,MeshEditAction::Extrude));
             assert!(!action_available(&state,MeshEditAction::Inset));
             state.select_for_test(MeshElementKind::Face,1);
+            assert!(!action_available(&state, MeshEditAction::JoinTriangles));
             assert!(action_available(&state,MeshEditAction::Extrude));
             assert!(action_available(&state,MeshEditAction::Inset));
             state.select_for_test(MeshElementKind::Edge,3);
+            assert!(!action_available(&state, MeshEditAction::JoinTriangles));
             assert!(action_available(&state,MeshEditAction::Bevel));
             assert!(!action_available(&state,MeshEditAction::LoopCut));
             state.select_for_test(MeshElementKind::Edge,1);

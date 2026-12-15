@@ -20,6 +20,7 @@ use crate::resources::SceneEditorState; // 失败、完成和等待状态回显�
 /// 作者修订变化时启动最多一个完整编译任务；在途旧任务结束前只合并最新期望身份。
 pub(crate) fn start_vegetation_compile(
     session: Res<EditorAuthoringSession>,
+    editor: Res<SceneEditorState>,
     mut state: ResMut<VegetationCompileState>,
 ) {
     let Some(draft) = session.draft.as_ref() else {
@@ -47,11 +48,21 @@ pub(crate) fn start_vegetation_compile(
         .expect("上方已确认植被存在")
         .clone(); // 描述符很小，可作为任务不可变快照。
     let densities = draft.vegetation_author_densities.clone(); // BTreeMap只克隆键与Arc，不复制R8像素。
+    // 保存或切换画布后会重建预览与冲突诊断。无作者修改时在后台比对已保存的 R8，
+    // 相同输出复用原句柄。作者操作仍完整派生，覆盖路径或分辨率变化但像素相同的情况。
+    let baseline = (!editor.dirty && !session.has_scene_data_changes()).then(|| draft.vegetation_densities.clone());
     let revision = session.vegetation_revision; // 任务输入修订。
     let world_min = draft.terrain_manifest().world_min;
     let world_max = draft.terrain_manifest().world_max;
     state.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-        let result = compile_vegetation_authoring(&vegetation, &densities, world_min, world_max); // 后台只返回纯Vec/Arc数据，不借用World或Assets。
+        let mut result = compile_vegetation_authoring(&vegetation, &densities, world_min, world_max);
+        if let (Ok(compiled), Some(previous)) = (&mut result, baseline) {
+            for (id, output) in &mut compiled.outputs {
+                if let Some(old) = previous.get(id) && old == output {
+                    *output = old.clone();
+                }
+            }
+        }
         (source, revision, result) // 场景/网格/结构共同冻结，像素新修订不会饿死完整预览。
     }));
 }
@@ -87,12 +98,15 @@ pub(crate) fn poll_vegetation_compile(
             let Some(draft) = session.draft.as_mut() else {
                 return; // 上方身份判断后的防御性借用门。
             };
-            let output_ids = compiled.outputs.keys().cloned().collect::<Vec<_>>(); // 先冻结本次原子正式输出全集。
+            for (id, output) in &compiled.outputs {
+                if draft.vegetation_densities.get(id).is_none_or(|old| !std::sync::Arc::ptr_eq(old, output)) {
+                    draft.vegetation_dirty_layers.insert(id.clone());
+                }
+            }
             draft.vegetation_densities = compiled.outputs; // 一次替换所有正式层，绝不发布半组结果。
             draft.vegetation_nonzero_layers = compiled.nonzero_output_ids; // 后台完成的非零身份与R8同次采用，预览无需在主线程重扫像素。
             draft.vegetation_density_stats = compiled.output_stats; // F4只读取同修订常数统计，不在显示帧重新遍历R8。
             draft.vegetation_conflicts = compiled.conflicts; // 冲突预览与正式输出保持同修订。
-            draft.vegetation_dirty_layers.extend(output_ids); // 保存时派生全部受当前作者图影响的正式R8/KTX2。
             session.vegetation_compiled_revision = revision; // 实际模型与Blade Image只观察完成修订。
             session.vegetation_compiled_structure_revision = source.structure_revision;
             state.failed_scene_id = None; // 新修订成功解除旧错误门。

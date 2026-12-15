@@ -57,10 +57,12 @@ fn scene_extrusion_keeps_adjacent_caps_and_does_not_build_an_internal_wall() {
 fn native_region_skips_shared_diagonal_and_selects_both_caps_after_another_extrusion() {
     let mut parts = vec![(vec![Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y], vec![0,1,2,0,2,3])];
     let mut selected = MeshSelection::all(2);
-    for count in [10, 18] {
-        let mesh = native_world_mesh(&parts, Mat4::IDENTITY).unwrap();
+    let mut mesh = std::sync::Arc::new(native_world_mesh(&parts, Mat4::IDENTITY).unwrap());
+    for (count, triangles) in [(6, 10), (10, 18)] {
         let result = extrude_native(&parts, &mesh, Mat4::IDENTITY, &selected, 0.25, None).unwrap().unwrap();
         assert_eq!(result.mesh.faces().len(), count);
+        assert_eq!(result.mesh.source_faces().unwrap().len(), triangles);
+        mesh = result.mesh;
         let part = &result.primitives[0];
         assert_eq!(part.indices.iter().collect::<HashSet<_>>().len(), part.positions.len(), "旧顶帽不得留下孤点");
         assert_eq!(result.selected, MeshSelection::all(2));
@@ -111,9 +113,10 @@ fn bridge_two_open_triangles_joins_only_their_boundaries() {
     let mesh = native_world_mesh(&parts, Mat4::IDENTITY).unwrap();
     let result = shape_native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge,
         MeshElementKind::Edge, &MeshSelection::all(6), 0.0, None).unwrap();
-    assert_eq!(result.mesh.faces().len(), 8);
+    assert_eq!(result.mesh.faces().len(), 5);
+    assert_eq!(result.mesh.source_faces().unwrap().len(), 8);
     assert_eq!(result.mesh.vertices.len(), 6);
-    assert_eq!(result.mesh.edges().len(), 12);
+    assert_eq!(result.mesh.edges().len(), 9);
     assert!(shape_native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge,
         MeshElementKind::Edge, &MeshSelection::all(5), 0.0, None).is_err());
 }
@@ -143,7 +146,9 @@ fn subdivision_surface_keeps_the_glb_seam_and_smooths_open_boundaries() {
     let result = shape_native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::SubdivisionSurface,
         MeshElementKind::Vertex, &MeshSelection::default(), 0.0, None).unwrap();
     assert_eq!(result.mesh.vertices.len(), 11);
-    assert_eq!(result.mesh.faces().len(), 12);
+    assert_eq!(result.mesh.faces().len(), 6);
+    assert_eq!(result.mesh.source_faces().unwrap().len(), 12);
+    assert!(result.mesh.faces().iter().all(|f| f.indices().len() == 4));
     assert_eq!(result.primitives[0].positions[0], Vec3::new(0.125, 0.125, 0.0));
     assert_eq!(result.primitives[0].positions[0], result.primitives[1].positions[0]);
     assert!(matches!(result.primitives[0].vertices[0], feathrise_editor_animation_model::data::VertexSource::Refined { .. }));

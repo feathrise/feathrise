@@ -6,7 +6,7 @@ use feathrise_scene_content::ScenePlacementAssetTarget;
 use std::{collections::{BTreeMap, HashMap}, sync::Arc};
 
 pub(crate) struct MainFile {
-    pub(super) file: Arc<MountedFile>,
+    pub(crate) file: Arc<MountedFile>,
     draft_geometry: Arc<MountedFile>,
     draft_node: Arc<MountedFile>,
     native_start: usize,

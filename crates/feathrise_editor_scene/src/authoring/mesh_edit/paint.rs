@@ -5,11 +5,10 @@ use super::{MeshEditState, PaintAction, SWATCHES};
 use super::{
     jobs::{JobKind, Prepared},
     native_source::{NativeOrigin, NativeSource},
-    types::EditTarget,
 };
 use crate::{
     authoring::EditorAuthoringSession,
-    ui::asset_preview::{AnimationEditorState, DocumentState, structure_edits},
+    ui::asset_preview::{AnimationEditorState, DocumentState},
     viewport::placement_move::MoveCamera,
 };
 use bevy::prelude::*;
@@ -238,13 +237,6 @@ impl MeshEditState {
         if !mouse.just_released(MouseButton::Left) {
             return Ok(Some("已取消本次笔触"));
         }
-        let NativeOrigin::Asset {
-            document, binding, ..
-        } = &source.origin
-        else {
-            return Err("请打开源 GLB".into());
-        };
-        let mesh = self.world_mesh.clone().ok_or("当前工作网格已失效")?;
         let node = source.node;
         let expected = source.mesh;
         let stroke = raster::Stroke {
@@ -257,27 +249,17 @@ impl MeshEditState {
             node,
             expected,
         };
-        if panel.mode == PaintAction::Sample {
-            let document = document.clone();
+        let sampling = panel.mode == PaintAction::Sample;
+        let mesh = self.surface_mesh().cloned().ok_or("当前工作网格已失效")?;
+        if sampling {
+            let document = self.surface_document().cloned().ok_or("当前工作文档已失效")?;
             self.jobs.submit(JobKind::Texture, move || {
                 let rgb = document.inspect_structure(|draft| stroke.sample(draft, &mesh))?;
                 Ok(Prepared::PaintSample(source, rgb))
             });
             return Ok(Some("正在读取基础色"));
         }
-        structure_edits::queue_from_if_changed(
-            animation.ok_or("GLB 工作区不可用")?,
-            binding,
-            session,
-            documents.ok_or("工程不可用")?,
-            document,
-            None,
-            move |draft| stroke.apply(draft, &mesh),
-        )?;
-        if let Some(EditTarget::Native(target)) = &mut self.target {
-            target.pending_commit = Some(0);
-            target.pending_selection = Some((self.kind, self.selected.clone()));
-        }
+        self.queue_surface_edit(&source, session, documents, animation, move |draft| stroke.apply(draft, &mesh))?;
         Ok(Some("正在更新基础色贴图"))
     }
 }

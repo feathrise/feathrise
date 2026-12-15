@@ -323,18 +323,8 @@ fn project_channel(channel: &Channel) -> Vec<SceneMotionKey> {
     }).collect()
 }
 
-fn geometry_hash(json: &Value, bin: &[u8]) -> String {
-    let mut hash = Sha256::new();
-    // SDK 用完整缓冲校验参数化网格。动画追加缓冲后同步更新同一个摘要。
-    for field in ["buffers", "bufferViews", "accessors", "meshes", "materials", "textures", "images"] {
-        hash.update(json[field].to_string());
-    }
-    hash.update(bin);
-    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 fn refresh_geometry_hash(json: &mut Value, bin: &[u8], marker: usize) {
-    let digest = geometry_hash(json, bin);
+    let digest = feathrise_editor_animation_model::data::GlbStructure::scene_geometry_hash(json, bin);
     json["nodes"][marker]["extras"]["feathrise_geometry_hash"] = json!(digest);
 }
 

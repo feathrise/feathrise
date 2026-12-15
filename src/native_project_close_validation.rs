@@ -232,8 +232,9 @@ pub(crate) fn drive(world: &mut World) {
         match fixture.phase {
             Phase::LoadingDocument => {
                 if validation_fixture::close_document_ready(world)? {
-                    if !feathrise_editor_scene::standalone::project_close_snapshot(world).unsaved.is_empty() {
-                        return Err("清洁工程关闭验收开始前仍有未保存内容".into());
+                    let pending = feathrise_editor_scene::standalone::project_close_snapshot(world).unsaved;
+                    if !pending.is_empty() {
+                        return Err(format!("清洁工程关闭验收开始前仍有未保存内容：{}", pending.outline()));
                     }
                     fixture.marker = Some(world.spawn_empty().id());
                     fixture.clean_prompt_started = Some(Instant::now());

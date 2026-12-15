@@ -42,13 +42,9 @@ pub fn verify_scene_mesh_node_edit(structure: &GlbStructure, node: usize) -> Res
     Ok(())
 }
 
-/// 草稿和磁盘都核对目标身份；不能先改动画或其他字段来绕过作者配方。
+/// 当前受检结构快照先于动画、材质编码。磁盘上的旧作者配方可能已在一次表面事务中合法转换。
 pub fn verify_scene_document_mesh_node_edit_base(document: &AnimationDocument, node: usize) -> Result<(), String> {
-    verify_scene_mesh_node_edit(&GlbStructure::from_bytes(document.disk_bytes())?, node)?;
-    if !std::sync::Arc::ptr_eq(document.disk_bytes(), &document.source.bytes) {
-        verify_scene_mesh_node_edit(&GlbStructure::from_bytes(&document.source.bytes)?, node)?;
-    }
-    Ok(())
+    verify_scene_mesh_node_edit(&GlbStructure::from_bytes(&document.source.bytes)?, node)
 }
 
 #[cfg(test)]

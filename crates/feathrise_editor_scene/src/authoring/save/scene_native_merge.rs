@@ -8,10 +8,11 @@ pub(super) fn merge(
     original: &ScenePlacementsAsset,
     staged: &ScenePlacementsAsset,
     desired: &ScenePlacementsAsset,
+    surface: Option<&crate::authoring::source_glbs::surface::SurfaceState>,
 ) -> Result<ScenePlacementsAsset, String> {
     if original.scene_id != staged.scene_id || original.scene_id != desired.scene_id
         || original.schema_version != staged.schema_version || original.schema_version != desired.schema_version
-        || original.placements.len() != staged.placements.len()
+        || original.placements.len() > staged.placements.len()
     {
         return Err("主场景网格候选的场景或节点身份已变化".into());
     }
@@ -19,10 +20,37 @@ pub(super) fn merge(
     let indices: HashMap<_, _> = merged.placements.iter().enumerate()
         .map(|(index, record)| (record.id.clone(), index)).collect();
     if indices.len() != merged.placements.len() { return Err("场景对象身份重复".into()); }
-    for (before, after) in original.placements.iter().zip(&staged.placements) {
-        let mut unchanged = after.clone();
-        unchanged.asset_target = before.asset_target.clone();
-        if unchanged != *before { return Err("主场景网格候选改变了其他摆放信息".into()); }
+    // 仅允许事务已登记的新建内置对象进入原文件。其他身份仍逐一核对，不能因重新排序误认节点。
+    let old: HashMap<_, _> = original.placements.iter().map(|r| (&r.id, r)).collect();
+    if old.len() != original.placements.len() { return Err("主场景原对象身份重复".into()); }
+    let mut remaining = old;
+    for after in &staged.placements {
+        let changed = surface.is_some_and(|s| s.nodes.contains_key(&after.id));
+        let before = remaining.remove(&after.id);
+        if let Some(before) = before {
+            let mut unchanged = after.clone();
+            unchanged.asset_target = before.asset_target.clone();
+            if changed { unchanged.asset_path = before.asset_path.clone(); }
+            if unchanged != *before { return Err("主场景网格候选改变了其他摆放信息".into()); }
+        }
+        if changed {
+            // 表面变化已经进入场景历史；后续几何写时复制只更新网格号，不覆盖摆放和碰撞。
+            if let Some(&index) = indices.get(&after.id) {
+                let desired = &mut merged.placements[index];
+                if desired.asset_path == after.asset_path {
+                    match (&mut desired.asset_target, &after.asset_target) {
+                        (ScenePlacementAssetTarget::Mesh { mesh, materials, .. },
+                         ScenePlacementAssetTarget::Mesh { mesh: new, materials: check, .. }) if materials == check => *mesh = *new,
+                        (ScenePlacementAssetTarget::Primitive { mesh, material, primitive, .. },
+                         ScenePlacementAssetTarget::Primitive { mesh: new, material: m, primitive: p, .. })
+                            if material == m && primitive == p => *mesh = *new,
+                        _ => return Err("主场景表面候选的材质或图元已变化".into()),
+                    }
+                }
+            }
+            continue;
+        }
+        let before = before.ok_or("主场景候选新增了未登记的对象")?;
         if before.asset_target == after.asset_target { continue; }
         match (&before.asset_target, &after.asset_target) {
             (ScenePlacementAssetTarget::Primitive { primitive: a, material: b, collision: c, .. },
@@ -41,6 +69,7 @@ pub(super) fn merge(
             } // 删除或替换后的对象以场景草稿为准，不重新绑定旧网格。
         }
     }
+    if !remaining.is_empty() { return Err("主场景候选丢失了对象".into()); }
     Ok(merged)
 }
 
@@ -64,12 +93,12 @@ mod tests {
         *mesh = 7;
         let mut desired = original.clone();
         desired.placements[0].translation = [3.0, 0.0, 0.0];
-        let merged = merge(&original, &staged, &desired).unwrap();
+        let merged = merge(&original, &staged, &desired, None).unwrap();
         assert_eq!(merged.placements[0].asset_target, staged.placements[0].asset_target);
         assert_eq!(merged.placements[0].translation, desired.placements[0].translation);
 
         let ScenePlacementAssetTarget::Mesh { materials, .. } = &mut staged.placements[0].asset_target else { unreachable!() };
         *materials = SceneMeshMaterials::from(vec![Some(2), Some(3), Some(4)]);
-        assert!(merge(&original, &staged, &desired).is_err());
+        assert!(merge(&original, &staged, &desired, None).is_err());
     }
 }

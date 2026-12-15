@@ -1,7 +1,7 @@
 //! 局部重拓扑采用三角形重心加点、共面内边换向。跨折痕或属性缝不换边，保留输入表面的边界。
 
 use super::super::{
-    geometry::{WorldMesh, native_world_mesh_morphed},
+    geometry::WorldMesh,
     selection::MeshSelection,
     types::{MeshElementKind, ShapeEdit},
 };
@@ -164,14 +164,18 @@ pub(super) fn native(
         .collect::<Vec<_>>();
     for id in chosen(selected, mesh.count(kind))? {
         if action == ShapeEdit::Retopologize {
-            let face = source[id];
-            regions[face.primitive].faces.insert(face.triangle);
+            for face in mesh.face_sources(id).ok_or("重拓扑面已失效")? {
+                regions[face.primitive].faces.insert(face.triangle);
+            }
         } else {
             let adjacent = mesh.edge_faces(id).collect::<Vec<_>>();
             let &[face, _] = adjacent.as_slice() else {
                 return Err("所选共边必须恰好连接两个面".into());
             };
-            let origin = source[face];
+            if adjacent.iter().any(|&id| mesh.faces()[id].indices().len()!=3) {
+                return Err("翻转共边需要两侧都是三角面".into());
+            }
+            let origin = mesh.face_sources(face).unwrap()[0];
             let corners = mesh.faces()[face].indices();
             let [a, b] = mesh.edges()[id].map(|v| {
                 let local = corners
@@ -184,6 +188,7 @@ pub(super) fn native(
         }
     }
     let mut output = glb::original_topology(primitives);
+    mesh.write_face_groups(&mut output)?;
     let mut revised = offsets.map(<[Option<Vec<Vec3>>]>::to_vec);
     let mut expected = source.len();
     for (p, region) in regions.into_iter().enumerate() {
@@ -210,6 +215,11 @@ pub(super) fn native(
                 .map(|(&point, delta)| point + delta.as_dvec3())
                 .collect()
         });
+        let mut next = 0;
+        let remap = (0..work.faces.len()).map(|t| {
+            if region.faces.contains(t) { next += 3; None } else { next += 1; Some(next-1) }
+        }).collect::<Vec<_>>();
+        part.remap_faces(&remap);
         let centers = rebuild(&mut work, region, displayed)?;
         expected += centers.len() * 2;
         for tri @ [a, b, c] in centers {
@@ -228,12 +238,8 @@ pub(super) fn native(
         }
         part.indices = work.faces.into_iter().flatten().map(|i| i as u32).collect();
     }
-    let candidate = output
-        .iter()
-        .map(|p| (p.positions.clone(), p.indices.clone()))
-        .collect::<Vec<_>>();
-    let mesh = native_world_mesh_morphed(&candidate, revised.as_deref(), world)?;
-    if mesh.faces().len() != expected {
+    let mesh = glb::output_mesh(&output, revised.as_deref(), world)?;
+    if mesh.source_faces().map_or(0, |faces| faces.len()) != expected {
         return Err("重拓扑产生了退化面，请先清理网格".into());
     }
     Ok(glb::NativeSubdivision {
@@ -245,7 +251,7 @@ pub(super) fn native(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::geometry::native_world_mesh;
+    use super::super::super::geometry::{native_world_mesh, native_world_mesh_morphed};
     use super::*;
 
     fn square() -> (Vec<Vec3>, Vec<u32>) {

@@ -71,6 +71,20 @@ pub struct PrimitiveTopologyEdit<'a> {
 }
 
 impl GlbStructure {
+    /// 面分组变化也属于一次完整拓扑操作。纯合并沿用原始访问器，不重新插值或改写 BIN。
+    pub fn replace_editable_topology<'a>(
+        &mut self, node: usize, mesh: usize, edits: &[PrimitiveTopologyEdit<'_>],
+        faces: impl Iterator<Item = &'a super::EditFace>,
+    ) -> Result<bool, String> {
+        // 组成三角和编辑面是一笔事务。即使后者校验失败，也不能只采用前者。
+        let mut next = self.clone();
+        let changed = next.replace_mesh_topology(node, mesh, edits)?;
+        let polygons = faces.cloned().collect::<Vec<_>>();
+        if !next.set_edit_faces(node, &polygons)? && !changed { return Ok(false); }
+        *self = next;
+        Ok(true)
+    }
+
     /// 所有图元先完成校验和属性重建，再一次性替换文档，任何失败都保留原数据。
     pub fn replace_mesh_topology(
         &mut self,
@@ -109,6 +123,12 @@ impl GlbStructure {
             {
                 return Err("拓扑输出的顶点或三角索引无效".into());
             }
+            // 仅改编辑分组时不为每个原顶点分配一份插值权重，也不重算属性。
+            if same_positions(&old, edit.positions) && old_indices == edit.indices
+                && edit.vertices.iter().enumerate().all(|(i, source)|
+                    matches!(source, VertexSource::Original(index) if *index == i)) {
+                continue;
+            }
             let bevel = bevel::Bevel::validate(self, primitives, edit, edits)?;
             let foreign = edit.vertices.iter().any(|source| matches!(source, VertexSource::Beveled(_) | VertexSource::Welded(_) | VertexSource::Refined { .. }))
                 .then(|| foreign::Foreign::new(edit, edits)).transpose()?;
@@ -131,14 +151,7 @@ impl GlbStructure {
             {
                 return Err("拓扑生成的位置与来源不一致，缺少可安全更新方向和形态目标的变换".into());
             }
-            let unchanged = same_positions(&old, edit.positions)
-                && old_indices == edit.indices
-                && edit.vertices.iter().enumerate().all(
-                    |(i, source)| matches!(source, VertexSource::Original(index) if *index == i),
-                );
-            if !unchanged {
-                changed.push((edit, primitive, weights, extrusion, bevel, foreign));
-            }
+            changed.push((edit, primitive, weights, extrusion, bevel, foreign));
         }
         if changed.is_empty() {
             return Ok(false);

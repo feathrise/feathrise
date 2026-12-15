@@ -12,6 +12,8 @@ use std::{collections::HashSet, sync::Arc};
 #[cfg(test)]
 mod tests;
 mod mesh;
+mod surface_work;
+pub use mesh::{EditFace, MeshEditingData};
 mod author_mesh; // 场景作者配方沿用同一完整 GLB 草稿与历史，不退化成三角网格。
 mod morph;
 mod weights;
@@ -101,9 +103,10 @@ impl AnimationDocument {
         let updated = if let Some(node) = mesh_node {
             feathrise_scene_content::rebind_scene_native_geometry_hash(&previous, &updated, node)?.unwrap_or(updated)
         } else { updated };
-        // 同时保护磁盘基线和未保存草稿，避免先改动画后绕过场景作者配方的身份校验。
-        feathrise_scene_content::verify_scene_author_geometry_preserved(self.disk_bytes(), &updated)?;
-        if self.disk_bytes().as_ref() != previous.as_slice() {
+        // 已采用的结构快照可能包含合法的表面转换。磁盘只用于保存冲突，后续结构操作校验当前
+        // 受检来源和本次动画编码，不能因源文件仍有旧配方而回退转换，也不能借动画绕过校验。
+        feathrise_scene_content::verify_scene_author_geometry_preserved(&self.source.bytes, &updated)?;
+        if self.source.bytes.as_ref() != previous.as_slice() {
             feathrise_scene_content::verify_scene_author_geometry_preserved(&previous, &updated)?;
         }
         let mut next = self.rebase(self.from_frozen_bytes(updated)?)?;

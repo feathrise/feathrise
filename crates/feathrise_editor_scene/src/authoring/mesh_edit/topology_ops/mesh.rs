@@ -200,6 +200,17 @@ pub(super) fn face_normal(face: &[usize], points: &[DVec3]) -> Result<DVec3, Str
         .ok_or_else(|| "面法线退化，不能执行拓扑操作".into())
 }
 
+/// 平面凸多边形的交线只跨越一次外轮廓，切割和细分都不需要先暴露内部对角线。
+pub(super) fn planar_convex(face: &[usize], points: &[DVec3]) -> bool {
+    let Ok(normal) = face_normal(face, points) else { return false; };
+    let origin = points[face[0]];
+    let extent = face.iter().map(|&i| points[i].distance(origin)).fold(0.0, f64::max);
+    (0..face.len()).all(|i| {
+        let [a, b, c] = [i, i + 1, i + 2].map(|j| points[face[j % face.len()]]);
+        normal.dot(a - origin).abs() <= 1e-6 * extent && normal.dot((b - a).cross(c - b)) > 0.0
+    })
+}
+
 pub(super) fn planar_normal(face: &[usize], points: &[DVec3]) -> Result<DVec3, String> {
     let normal = face_normal(face, points)?;
     let origin = points[face[0]];

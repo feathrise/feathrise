@@ -16,6 +16,22 @@ fn references(value: &Value, field: &str, id: usize) -> usize {
     }
 }
 
+/// 画笔写入和场景采用都依据完整的材质、纹理、图片和缓冲视图引用链判断归属。
+fn owned_image(json: &Value, texture: usize) -> Result<Option<(usize, usize)>, String> {
+    if json.pointer("/buffers/0/uri").is_some() || references(&json["materials"], "index", texture) != 1 {
+        return Ok(None);
+    }
+    let image = index_field(object_at(json, "textures", texture)?, "source")?;
+    if references(&json["textures"], "source", image) != 1 { return Ok(None); }
+    let Some(view) = object_at(json, "images", image)?.get("bufferView").map(index_value).transpose()?
+        else { return Ok(None); };
+    let target = object_at(json, "bufferViews", view)?;
+    if target["buffer"] != 0 || target.get("extensions").is_some() || references(json, "bufferView", view) != 1 {
+        return Ok(None);
+    }
+    Ok(Some((image, view)))
+}
+
 /// 仅收回已证实独占的 BIN 区间。保留所有下标和其他字节，镜像跨图元也不会逐笔累积旧图。
 /// 遇到共享贴图、重叠视图、外链或绕过 bufferViews 的二进制扩展，回到公共写时复制路径。
 fn replace_owned_image(
@@ -24,29 +40,8 @@ fn replace_owned_image(
     texture: usize,
     png: &[u8],
 ) -> Result<bool, String> {
-    if json.pointer("/buffers/0/uri").is_some()
-        || references(&json["materials"], "index", texture) != 1
-    {
-        return Ok(false);
-    }
-    let image = index_field(object_at(json, "textures", texture)?, "source")?;
-    if references(&json["textures"], "source", image) != 1 {
-        return Ok(false);
-    }
-    let Some(view) = object_at(json, "images", image)?
-        .get("bufferView")
-        .map(index_value)
-        .transpose()?
-    else {
-        return Ok(false);
-    };
+    let Some((image, view)) = owned_image(json, texture)? else { return Ok(false); };
     let target = object_at(json, "bufferViews", view)?;
-    if target["buffer"] != 0
-        || target.get("extensions").is_some()
-        || references(json, "bufferView", view) != 1
-    {
-        return Ok(false);
-    }
     let views = list(json, "bufferViews")?;
     let start = target
         .get("byteOffset")
@@ -110,6 +105,63 @@ fn replace_owned_image(
 }
 
 impl GlbStructure {
+    /// 表面事务通常只追加资源。画笔可原位覆盖独占材质和 PNG，PNG 长度变化会移动其后所有视图。
+    /// 按引用链和实际视图字节复核，避免共享材质串色或把其他对象的顶点一起改掉。
+    pub(in crate::data::structure) fn verify_surface_assets(&self, next: &Self, mesh: usize) -> Result<(), String> {
+        let prefix = |key| -> Result<bool, String> {
+            Ok(list(&next.json, key)?.starts_with(list(&self.json, key)?))
+        };
+        for key in ["textures", "accessors", "samplers"] {
+            if !prefix(key)? { return Err(format!("表面操作改写了已有的 {key}")); }
+        }
+        let appended = next.binary.starts_with(&self.binary) && prefix("bufferViews")? && prefix("images")?;
+        if appended && prefix("materials")? { return Ok(()); }
+        if self.mesh_is_shared(mesh)? { return Err("共享网格的表面资源必须写时复制".into()); }
+        let parts = list(object_at(&self.json, "meshes", mesh)?, "primitives")?;
+        let mut owned_images = BTreeMap::new();
+        for (id, material) in list(&self.json, "materials")?.iter().enumerate() {
+            let updated = object_at(&next.json, "materials", id)?;
+            if material == updated && appended { continue; }
+            let owned = parts.iter().any(|p| p["material"].as_u64() == Some(id as u64))
+                && references(&self.json, "material", id) == 1;
+            if material != updated && !owned { return Err("表面操作改写了共享或无关材质".into()); }
+            if owned && !appended
+                && let Some(texture) = material.pointer("/pbrMetallicRoughness/baseColorTexture/index")
+                && let Some((image, view)) = owned_image(&self.json, index_value(texture)?)? {
+                owned_images.insert(image, view);
+            }
+        }
+        if appended { return Ok(()); }
+        for (i, image) in list(&self.json, "images")?.iter().enumerate() {
+            let updated = object_at(&next.json, "images", i)?;
+            if image == updated { continue; }
+            let mut expected = image.clone();
+            if owned_images.contains_key(&i) { expected["mimeType"] = json!("image/png"); }
+            if &expected != updated { return Err("表面操作改写了无关图片".into()); }
+        }
+        for (i, view) in list(&self.json, "bufferViews")?.iter().enumerate() {
+            let updated = object_at(&next.json, "bufferViews", i)?;
+            if view["buffer"] != 0 {
+                if updated != view { return Err("表面操作改写了外链视图".into()); }
+                continue;
+            }
+            let range = |item: &Value| -> Result<std::ops::Range<usize>, String> {
+                let start = item.get("byteOffset").map(index_value).transpose()?.unwrap_or(0);
+                let end = start.checked_add(index_field(item, "byteLength")?).ok_or("缓冲视图溢出")?;
+                Ok(start..end)
+            };
+            let mut expected = view.clone();
+            if let Some(offset) = updated.get("byteOffset") { expected["byteOffset"] = offset.clone(); }
+            let old_bytes = self.binary.get(range(view)?).ok_or("原缓冲视图越界")?;
+            let new_bytes = next.binary.get(range(updated)?).ok_or("新缓冲视图越界")?;
+            if owned_images.values().any(|&id| id == i) {
+                expected["byteLength"] = updated["byteLength"].clone();
+            } else if old_bytes != new_bytes { return Err("表面操作改变了无关缓冲内容".into()); }
+            if &expected != updated { return Err("表面操作改写了无关缓冲视图".into()); }
+        }
+        Ok(())
+    }
+
     fn painted_primitive(
         &self,
         node: usize,

@@ -87,7 +87,7 @@ pub(crate) fn queue_author_mesh(
         })
 }
 
-pub(super) fn checked_source(binding: &TreeItemBinding, session: &EditorAuthoringSession, documents: &DocumentState)
+pub(crate) fn checked_source(binding: &TreeItemBinding, session: &EditorAuthoringSession, documents: &DocumentState)
     -> Result<std::path::PathBuf, String>
 {
     let source = binding.asset_root.join(&binding.path);

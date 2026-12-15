@@ -19,6 +19,7 @@ mod scene_recipe_guard;
 mod skeleton_mirror;
 pub use skeleton_mirror::{SkeletonMirror, opposite_name, skeleton_mirror};
 mod structure;
+pub use structure::{EditFace, MeshEditingData};
 mod types;
 mod writer;
 

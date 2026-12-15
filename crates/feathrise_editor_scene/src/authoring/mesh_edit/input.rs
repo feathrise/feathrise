@@ -6,7 +6,7 @@ use super::{
     native_source::{NativeOrigin, main_scene_source},
     preview::{EditWorld, make_preview_mesh},
     resources::MeshEditState,
-    selection::MeshSelection,
+    selection::{MeshSelection, SelectionTransfer},
     topology_ops::{
         MAX_SUBDIVISION_CUTS, SubdivisionCorner, SubdivisionOptions, subdivide_record_with_options,
     },
@@ -604,13 +604,25 @@ fn apply_preview(
 ) -> Result<(), String> {
     movement.valid = false;
     let (draft, mesh, visual, selected, origin) = match result? {
-        Prepared::Subdivision { draft, selected, mesh, visual } => {
+        Prepared::Topology { draft, selected, mesh, visual, join } => {
+            if let (Some(TopologyOperation::JoinTriangles(preview)), Some(counts)) = (&mut movement.topology, join) {
+                preview.counts = Some(counts);
+                if counts.quads == 0 {
+                    // 降低夹角后可能没有可合并的面；还原原画面，保留参数面板，不能提交上一角度的结果。
+                    world.restore(state, session);
+                    movement.preview = draft;
+                    movement.visual_mesh = None;
+                    movement.result_selection = None;
+                    movement.surface_ticket = 0;
+                    return Ok(());
+                }
+            }
             (draft, mesh, visual, Some(selected), None)
         }
         Prepared::Motion { draft, mesh, visual, origin, selected } => (draft, mesh, visual, selected, origin),
         Prepared::Source { .. } | Prepared::NativeSource { .. } | Prepared::AuthorSource { .. }
             | Prepared::Selection { .. } | Prepared::Texture(_) | Prepared::PaintSample(..)
-            | Prepared::MaterialNodes(..) => unreachable!("只有网格候选进入预览"),
+            | Prepared::SurfaceLoaded(_) | Prepared::SurfaceChanged(..) | Prepared::MaterialNodes(..) => unreachable!("只有网格候选进入预览"),
     };
     if let MeshDraft::Scene(record) = &draft {
         if !mesh.matches_record_in(record, movement.author_world) {
@@ -629,9 +641,9 @@ fn apply_preview(
     Ok(())
 }
 
-fn refresh_subdivision(
+fn refresh_topology(
     movement: &mut ElementMove,
-    options: SubdivisionOptions,
+    operation: TopologyOperation,
     mesh: &WorldMesh,
     state: &mut MeshEditState,
     world: &mut EditWorld,
@@ -639,41 +651,64 @@ fn refresh_subdivision(
 ) -> String {
     // 冻结源和选择随任务共享；大操作等待结果时保留上一有效画面，旧票据不可采用。
     movement.valid = false;
-    movement.topology = Some(TopologyOperation::Subdivide(options));
+    movement.topology = Some(operation);
     let (before, kind, selected) = (movement.before.clone(), state.kind, movement.selected_elements.clone());
     let native = matches!(state.target, Some(EditTarget::Native(_)));
     let author_world = movement.author_world;
-    let source_mesh = state.world_mesh.clone().expect("细分需要已准备的工作网格");
-    let work = move || {
+    let source_mesh = state.world_mesh.clone().expect("拓扑操作需要已准备的工作网格");
+    let work = move |cancel: &AtomicBool| {
+        let pairs = if let TopologyOperation::JoinTriangles(preview) = operation {
+            let plan = super::topology_ops::join_triangles::JoinPlan::build(
+                &source_mesh, &selected, preview.degrees, cancel)?;
+            if plan.counts.quads == 0 {
+                return Ok(Prepared::Topology { draft: before, selected, mesh: source_mesh,
+                    visual: None, join: Some(plan.counts) });
+            }
+            Some(plan)
+        } else { None };
+        let join = pairs.as_ref().map(|plan| plan.counts);
         match before {
             MeshDraft::Scene(record) => {
-                let result = subdivide_record_with_options(&record, kind, &selected, options)?;
+                let result = match (operation, pairs) {
+                    (_, Some(plan)) => plan.record(&record, author_world)?,
+                    (TopologyOperation::Subdivide(options), _) => subdivide_record_with_options(&record, kind, &selected, options)?,
+                    _ => unreachable!("只处理参数面板操作"),
+                };
                 let (mesh, visual) = if native { (prepare_world_mesh_in(&result.record, author_world)?, None) }
                     else { prepare_preview(&result.record)? };
-                Ok(Prepared::Subdivision { draft: MeshDraft::Scene(result.record), selected: result.selected, mesh, visual })
+                Ok(Prepared::Topology { draft: MeshDraft::Scene(result.record), selected: result.selected, mesh, visual, join })
             }
             MeshDraft::Native { source, .. } => {
                 if selected.is_empty() { return Err("请先选择需要细分的元素".into()); }
-                let result = super::topology_ops::subdivide_native(
-                    &source.primitives, &source_mesh, source.world, kind, &selected, options,
-                    source.morph_offsets.as_deref().map(Vec::as_slice))?;
+                let result = match (operation, pairs) {
+                    (_, Some(plan)) => plan.native(&source_mesh, &source.primitives)?,
+                    (TopologyOperation::Subdivide(options), _) => super::topology_ops::subdivide_native(
+                        &source.primitives, &source_mesh, source.world, kind, &selected, options,
+                        source.morph_offsets.as_deref().map(Vec::as_slice))?,
+                    _ => unreachable!("只处理参数面板操作"),
+                };
                 let scene_topology_edits = source.scene_topology_edits(&result.primitives)?;
-                Ok(Prepared::Subdivision { draft: MeshDraft::Native { source, positions: None, transforms: None,
+                Ok(Prepared::Topology { draft: MeshDraft::Native { source, positions: None, transforms: None,
                     scene_edits: None, topology: Some(result.primitives), scene_topology_edits },
-                    selected: result.selected, mesh: result.mesh, visual: None })
+                    selected: result.selected, mesh: result.mesh, visual: None, join })
             }
         }
+    };
+    let TopologyOperation::Subdivide(options) = operation else {
+        // 共边配对包含排序，始终使用原有单任务槽，连续滑动只等待最新角度。
+        state.jobs.submit_async_cancellable(JobKind::Motion, move |cancel| async move { work(&cancel) });
+        return "正在匹配选中的三角面，Esc 取消".into();
     };
     // 保守估计整网的最多新增点；小网格沿用原即时预览，超过旧同步预算走后台。
     let cuts = usize::from(options.cuts);
     let estimate = mesh.vertices.len().saturating_add(mesh.edges().len().saturating_mul(cuts))
         .saturating_add(mesh.faces().len().saturating_mul(cuts).saturating_mul(cuts));
     if native || estimate > IMMEDIATE_VERTICES {
-        state.jobs.submit(JobKind::Subdivide, work);
+        state.jobs.submit(JobKind::Subdivide, move || work(&AtomicBool::new(false)));
         return format!("正在计算细分 · {} 切，Esc 取消", options.cuts);
     }
     state.jobs.cancel();
-    match apply_preview(work(), movement, state, world, session) {
+    match apply_preview(work(&AtomicBool::new(false)), movement, state, world, session) {
         Ok(()) => subdivision_status(options),
         Err(error) => format!("细分预览无效：{error}"),
     }
@@ -693,21 +728,19 @@ fn prepare_draft(draft: &MeshDraft) -> Result<(Arc<WorldMesh>, Option<Mesh>), St
     }
 }
 
-async fn native_entry(frame: NativeFrame, previous: Option<Arc<WorldMesh>>, cancel: Arc<AtomicBool>) -> Result<Prepared, String> {
-        if cancel.load(Ordering::Acquire) { return Err("网格读取已取消".into()); }
-        if let NativeOrigin::Asset { document, .. } = &frame.origin
-            && let Some(record) = document.scene_author_mesh_node(frame.node)?
-        {
-            let mesh = prepare_world_mesh_in(&record, Some(frame.world))?;
-            let preserve_selection = previous.as_ref().is_some_and(|old|
-                old.source_vertices().is_none() && old.edges() == mesh.edges() && old.faces() == mesh.faces());
-            return Ok(Prepared::AuthorSource { record, mesh, preserve_selection });
-        }
-        let (source, mesh) = super::native_source::NativeSource::load(frame.origin, frame.node, frame.world, cancel).await?;
-        let preserve_selection = previous.as_ref().is_some_and(|old| {
-            old.source_vertices() == mesh.source_vertices() && old.edges() == mesh.edges() && old.faces() == mesh.faces()
-        });
-        Ok(Prepared::NativeSource { source: Arc::new(source), mesh, preserve_selection })
+async fn native_entry(frame: NativeFrame, previous: Option<SelectionTransfer>,
+    cancel: Arc<AtomicBool>) -> Result<Prepared, String> {
+    if cancel.load(Ordering::Acquire) { return Err("网格读取已取消".into()); }
+    let restore = |mesh: &WorldMesh, source| previous.map_or_else(MeshSelection::default,
+        |transfer| transfer.restore(mesh, source));
+    if let NativeOrigin::Asset { document, .. } = &frame.origin
+        && let Some(record) = document.scene_author_mesh_node(frame.node)?
+    {
+        let mesh = prepare_world_mesh_in(&record, Some(frame.world))?;
+        return Ok(Prepared::AuthorSource { record, selected: restore(&mesh, None), mesh });
+    }
+    let (source, mesh) = super::native_source::NativeSource::load(frame.origin, frame.node, frame.world, cancel).await?;
+    Ok(Prepared::NativeSource { selected: restore(&mesh, Some(&source)), source: Arc::new(source), mesh })
 }
 
 fn subdivision_status(options: SubdivisionOptions) -> String {
@@ -1006,7 +1039,8 @@ pub(super) fn handle_input(
                 EditTarget::Scene(target) => !asset_host && target_is_current(target, &editor, &session, selected.as_ref(), wall),
                 EditTarget::Native(target) => if asset_host { asset_target_current } else {
                     native_frame.is_some_and(|frame| frame.node == target.node && target.origin.same_target(&frame.origin))
-                        || scene_selection_current(target)
+                        // 撤销首次表面修改后已是内置对象，同名选择不能再替代原生来源票据。
+                        || selected.is_none() && scene_selection_current(target)
                 },
             }))
     {
@@ -1179,8 +1213,11 @@ pub(super) fn handle_input(
         // 场景投影以目标草稿驱动画面准备：先更新该身份，仍由 ready 阻止用户操作。
         // 文件标签继续等待画布就绪，避免用旧节点身份进入新文档。
         if changed && (frame.ready || matches!(&frame.origin, NativeOrigin::Scene { .. })) {
+            let pending = target.pending_selection.clone();
             if state.moving() { cancel_move(&mut state, &mut world, &session); }
-            let previous = state.world_mesh.take();
+            state.surface.entry = None;
+            let previous = pending.or(state.world_mesh.take().map(|mesh|
+                SelectionTransfer::Reload(mesh, state.kind, state.selected.clone())));
             let target = match state.target.as_mut() {
                 Some(EditTarget::Native(target)) => target,
                 _ => unreachable!(),
@@ -1233,6 +1270,12 @@ pub(super) fn handle_input(
     }
     if matches!(state.target, Some(EditTarget::Native(_))) && native_frame.is_none() {
         if state.moving() { cancel_move(&mut state, &mut world, &session); }
+        if request == Some(MeshEditAction::Toggle) || keyboard.just_pressed(KeyCode::Tab) {
+            keyboard.clear_just_pressed(KeyCode::Tab);
+            exit(&mut state, &mut world, &session);
+            editor.status = "已返回对象模式，保留已确认的表面编辑".into();
+            return;
+        }
         editor.status = "正在等待选中节点与 GLB 草稿同步".into();
         return;
     }
@@ -1299,7 +1342,8 @@ pub(super) fn handle_input(
             state.selected = MeshSelection::default();
             state.kind = MeshElementKind::Vertex;
             if !state.supports_tool(state.tool) { state.tool = ViewportMode::Move; }
-            let previous = state.begin_surface_entry(&frame.origin, frame.node);
+            let previous = state.begin_surface_entry(&frame.origin, frame.node)
+                .map(|mesh| SelectionTransfer::Reload(mesh, state.kind, state.selected.clone()));
             state.jobs.submit_async_cancellable(JobKind::Enter, move |cancel| native_entry(frame, previous, cancel));
             state.release_capture = true;
             editor.tool = EditorTool::Inspect;
@@ -1410,38 +1454,41 @@ pub(super) fn handle_input(
                 state.world_mesh = Some(mesh);
                 editor.status = "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象".into();
             }
-            Some((JobKind::Enter, Ok(Prepared::NativeSource { source, mesh, preserve_selection }))) => {
+            Some((JobKind::Enter, Ok(loaded @ (Prepared::NativeSource { .. } | Prepared::AuthorSource { .. })))) => {
                 let Some(EditTarget::Native(target)) = state.target.as_mut() else { return; };
-                if !source.origin.same_version(&target.origin) || source.world != target.world { return; }
-                target.source = Some(source);
-                if let Some((kind, selected)) = target.pending_selection.take() {
+                let (mesh, selected, stale_topology) = match loaded {
+                    Prepared::NativeSource { source, mesh, selected } => {
+                        if !source.origin.same_version(&target.origin) || source.world != target.world { return; }
+                        let stale = source.editing.stale;
+                        target.source = Some(source);
+                        (mesh, selected, stale)
+                    }
+                    Prepared::AuthorSource { record, mesh, selected } => {
+                        target.author = Some(record);
+                        (mesh, selected, false)
+                    }
+                    _ => unreachable!(),
+                };
+                if let Some(SelectionTransfer::Elements(kind, _)) = target.pending_selection.take() {
                     state.kind = kind;
-                    state.selected = if selected.iter().all(|index| index < mesh.count(kind)) {
-                        selected
-                    } else { MeshSelection::default() };
-                } else if !preserve_selection { state.selected = MeshSelection::default(); }
+                }
+                state.selected = selected;
                 state.world_mesh = Some(mesh);
                 state.pivot = None;
-                editor.status = "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象".into();
-            }
-            Some((JobKind::Enter, Ok(Prepared::AuthorSource { record, mesh, preserve_selection }))) => {
-                let Some(EditTarget::Native(target)) = state.target.as_mut() else { return; };
-                target.author = Some(record);
-                if let Some((kind, selected)) = target.pending_selection.take() {
-                    state.kind = kind;
-                    state.selected = if selected.iter().all(|index| index < mesh.count(kind)) {
-                        selected
-                    } else { MeshSelection::default() };
-                } else if !preserve_selection { state.selected = MeshSelection::default(); }
-                state.world_mesh = Some(mesh);
-                state.pivot = None;
-                editor.status = "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象".into();
+                editor.status = if stale_topology { "多边面数据与模型不符，已按实际三角面打开" }
+                    else { "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象" }.into();
             }
             Some((JobKind::Enter, Err(error))) => {
                 exit(&mut state, &mut world, &session);
                 editor.status = format!("无法进入网格编辑：{error}");
             }
             _ => {}
+        }
+        if state.world_mesh.is_some() && state.surface.open && !state.surface_open() {
+            if let Err(reason) = state.start_surface_entry(&session) {
+                state.surface.open = false;
+                editor.status = reason;
+            }
         }
         return;
     }
@@ -1457,6 +1504,32 @@ pub(super) fn handle_input(
         } else if let Some((_, result)) = ready {
             let mut native = owners.p1();
             editor.status = result.and_then(|prepared| {
+                if let Prepared::SurfaceLoaded(entry) = prepared {
+                    state.accept_surface_entry(&session, entry)?;
+                    if state.surface.open { return Ok("已更新 UV 与材质".into()); }
+                    return state.surface_action(MeshSurfaceAction::Toggle, None, &session,
+                        native.documents.as_deref(), native.tree.p1().as_deref_mut(), None).map(String::from);
+                }
+                if let Prepared::SurfaceChanged(change, transfer) = prepared {
+                    let Some(change) = change else { return Ok("表面未变化".into()); };
+                    let index = world.commit_surface(&mut session, &mut editor, *change)?;
+                    let Some((object, source, hash)) = main_scene_source(&session, index) else {
+                        exit(&mut state, &mut world, &session);
+                        return Ok("表面已更新，等待场景预览".into());
+                    };
+                    let node = source.node.as_ref().ok_or("场景节点已失效")?.index;
+                    let edits = session.draft.as_ref().expect("已采用场景表面").source_glb_edits.clone();
+                    let pending_selection = Some(transfer);
+                    state.target = Some(EditTarget::Native(NativeTarget {
+                        world: source.world, node, origin: NativeOrigin::Scene { object, source, edits, hash },
+                        root: Entity::PLACEHOLDER, entity: Entity::PLACEHOLDER, source: None, author: None,
+                        pending_commit: None, pending_selection,
+                    }));
+                    state.surface.entry = None;
+                    state.world_mesh = None;
+                    state.pivot = None;
+                    return Ok("已更新场景表面，正在同步网格".into());
+                }
                 if let Prepared::MaterialNodes(source, draft) = prepared {
                     if !state.nodes_open() || state.surface_source().is_none_or(|s| !Arc::ptr_eq(s, &source)) {
                         return Err("材质节点来源已变化".into());
@@ -1665,7 +1738,7 @@ pub(super) fn handle_input(
             }
             keyboard.clear_just_pressed(key);
         }
-        let subdividing = matches!(movement.topology, Some(TopologyOperation::Subdivide(_)));
+        let parameter_preview = matches!(movement.topology, Some(TopologyOperation::Subdivide(_) | TopologyOperation::JoinTriangles(_)));
         let sculpting = matches!(movement.topology, Some(TopologyOperation::Sculpt(_)));
         let fixed_shape = matches!(movement.topology, Some(TopologyOperation::Shape(edit)) if edit != ShapeEdit::MergeByDistance);
         if let Some((_, result)) = ready {
@@ -1673,6 +1746,12 @@ pub(super) fn handle_input(
                 Ok(()) => {
                     if let Some(TopologyOperation::Subdivide(options)) = movement.topology {
                         editor.status = subdivision_status(options);
+                    } else if let Some(TopologyOperation::JoinTriangles(preview)) = movement.topology {
+                        editor.status = if movement.valid {
+                            format!("三角面转四边面 · 最大面夹角 {}°，Enter 确认，Esc 取消", preview.degrees)
+                        } else {
+                            "没有可合并的相邻三角面，请调整夹角或按 Esc 重新选面".into()
+                        };
                     }
                 }
                 Err(error) if fixed_shape => {
@@ -1723,7 +1802,14 @@ pub(super) fn handle_input(
                 next.corner = SubdivisionCorner::InnerVertex;
             }
             if next != options {
-                editor.status = refresh_subdivision(&mut movement, next, &mesh, &mut state, &mut world, &session);
+                editor.status = refresh_topology(&mut movement, TopologyOperation::Subdivide(next), &mesh, &mut state, &mut world, &session);
+            }
+        } else if let Some(TopologyOperation::JoinTriangles(preview)) = movement.topology {
+            if !movement.confirm_pending && let Some(MeshEditAction::JoinAngle(degrees)) = request
+                && degrees <= 180 && degrees != preview.degrees
+            {
+                let operation = TopologyOperation::JoinTriangles(QuadPreview { degrees, counts: None });
+                editor.status = refresh_topology(&mut movement, operation, &mesh, &mut state, &mut world, &session);
             }
         } else if (!movement.confirm_pending || sculpting) && let Some((cursor, control)) = pointer_input {
             let start = *movement.start_cursor.get_or_insert(cursor);
@@ -1820,7 +1906,7 @@ pub(super) fn handle_input(
                 return;
             }
             if state.jobs.waiting().is_some() {
-                if !subdividing {
+                if !parameter_preview {
                     // 手柄释放后等待这一次真实输入对应的候选，不采用前一个落点。
                     movement.confirm_pending = true;
                 }
@@ -1834,7 +1920,7 @@ pub(super) fn handle_input(
                     if !sculpting { editor.status = "释放时几何无效，已恢复变换前的网格".into(); }
                     return;
                 }
-                if !subdividing {
+                if !parameter_preview {
                     editor.status = "当前几何无效，不能确认；请继续移动或 Esc 取消".into();
                 }
                 movement.confirm_pending = false; // 无效落点必须允许继续调整，不能被等待态永久锁住。
@@ -1994,7 +2080,7 @@ pub(super) fn handle_input(
                         // 异步事务发布后用新草稿重建空间索引；失败时保留原工作网格。
                         target.pending_commit = pending_commit;
                         target.pending_selection = changed.then(|| movement.result_selection.take()
-                            .map(|selected| (selection_kind, selected))).flatten();
+                            .map(|selected| SelectionTransfer::Elements(selection_kind, selected))).flatten();
                     }
                     if !matches!(state.target, Some(EditTarget::Native(_))) {
                         if let Some(selected) = movement.result_selection.take() {
@@ -2010,6 +2096,9 @@ pub(super) fn handle_input(
                         if let Some(mesh) = movement.visual_mesh.take() {
                             state.world_mesh = Some(mesh);
                             state.pivot = None;
+                            if state.surface.entry.take().is_some() && state.surface.open {
+                                if state.start_surface_entry(&session).is_err() { state.surface.open = false; }
+                            }
                         }
                     }
                     state.release_capture = true;
@@ -2035,7 +2124,7 @@ pub(super) fn handle_input(
         } else {
             if sculpting && movement.valid {
                 editor.status = "雕刻中，松开确认整笔，Esc 取消".into();
-            } else if movement.valid && movement.topology.is_some() && !subdividing && state.jobs.waiting().is_none() {
+            } else if movement.valid && movement.topology.is_some() && !parameter_preview && state.jobs.waiting().is_none() {
                 let mut message = super::operation_preview::operation_label(&movement).to_owned();
                 if matches!(movement.topology, Some(TopologyOperation::Shape(ShapeEdit::MergeByDistance)))
                     && let Some((cursor, control, _)) = movement.last_input
@@ -2044,7 +2133,7 @@ pub(super) fn handle_input(
                     message.push_str(&format!(" · {distance:.6} 米，左右移动调节"));
                 }
                 editor.status = format!("{message} · 左键/Enter 确认，Esc 取消");
-            } else if movement.valid && !subdividing && state.jobs.waiting().is_none() {
+            } else if movement.valid && !parameter_preview && state.jobs.waiting().is_none() {
                 editor.status = format!(
                     "正在{} · {}；XYZ 约束，{}，Esc/右键取消",
                     super::operation_preview::operation_label(&movement),
@@ -2083,7 +2172,19 @@ pub(super) fn handle_input(
     let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     if let Some(MeshEditAction::Surface(action)) = request {
         let mut native = owners.p1();
-        if action == MeshSurfaceAction::Toggle && let Some(entry) = state.native_scene_base() {
+        if action == MeshSurfaceAction::Paint(super::PaintAction::Save) && state.inline_surface() {
+            editor.save_requested = true;
+            editor.status = "正在保存场景及贴图".into();
+            return;
+        }
+        if action == MeshSurfaceAction::Toggle && !state.surface.open {
+            match state.start_surface_entry(&session) {
+                Ok(true) => { editor.status = "正在准备 UV 与材质".into(); return; }
+                Err(reason) => { editor.status = reason; return; }
+                Ok(false) => {}
+            }
+        }
+        if action == MeshSurfaceAction::Toggle && !state.inline_surface() && let Some(entry) = state.native_scene_base() {
             // 逐面材质会增加图元。场景静态投影只替换原网格，须复用形态工具的原位完整模型。
             if entry.edits.version(&entry.source.path).is_some() {
                 editor.status = "请先保存该 GLB 的结构改动，再进入 UV 与材质".into();
@@ -2105,6 +2206,7 @@ pub(super) fn handle_input(
         state.surface.paint.close();
         state.surface.nodes.open = false;
         state.surface.open = false;
+        state.surface.entry = None;
         state.hover = None;
         state.handle_hover = None;
         state.release_capture = true;
@@ -2112,7 +2214,7 @@ pub(super) fn handle_input(
         return;
     }
     if matches!(request, Some(MeshEditAction::Tool(_) | MeshEditAction::Kind(_) | MeshEditAction::Shape(_)
-        | MeshEditAction::BoxSelect | MeshEditAction::Subdivide | MeshEditAction::Extrude
+        | MeshEditAction::BoxSelect | MeshEditAction::Subdivide | MeshEditAction::JoinTriangles | MeshEditAction::Extrude
         | MeshEditAction::Inset | MeshEditAction::Bevel | MeshEditAction::Knife | MeshEditAction::LoopCut))
         || !modified && keyboard.any_just_pressed([KeyCode::KeyB, KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]) {
         state.sculpt.active = None;
@@ -2178,6 +2280,7 @@ pub(super) fn handle_input(
         Some(MeshEditAction::LoopCut) => Some(MeshEditAction::LoopCut),
         Some(MeshEditAction::Knife) => Some(MeshEditAction::Knife),
         Some(MeshEditAction::Subdivide) => Some(MeshEditAction::Subdivide),
+        Some(MeshEditAction::JoinTriangles) => request,
         _ if !modified && keyboard.just_pressed(KeyCode::KeyE) => Some(MeshEditAction::Extrude),
         _ if !modified && keyboard.just_pressed(KeyCode::Delete) => Some(MeshEditAction::Shape(ShapeEdit::Delete)),
         _ if !modified && keyboard.just_pressed(KeyCode::KeyM) => Some(MeshEditAction::Shape(ShapeEdit::Merge)),
@@ -2249,9 +2352,16 @@ pub(super) fn handle_input(
             MeshEditAction::LoopCut => TopologyOperation::LoopCut,
             MeshEditAction::Knife => TopologyOperation::Knife,
             MeshEditAction::Subdivide => TopologyOperation::Subdivide(SubdivisionOptions::default()),
+            MeshEditAction::JoinTriangles if state.kind == MeshElementKind::Face && state.selected_count() >= 2 =>
+                TopologyOperation::JoinTriangles(QuadPreview::default()),
+            MeshEditAction::JoinTriangles => {
+                editor.status = "请在面模式选择至少两个相邻三角面".into();
+                return;
+            }
             _ => unreachable!(),
         };
-        let mask = if matches!(operation, TopologyOperation::Subdivide(_) | TopologyOperation::Shape(_) | TopologyOperation::Extrude { .. } | TopologyOperation::Sculpt(_)) {
+        let mask = if matches!(operation, TopologyOperation::Subdivide(_) | TopologyOperation::JoinTriangles(_)
+            | TopologyOperation::Shape(_) | TopologyOperation::Extrude { .. } | TopologyOperation::Sculpt(_)) {
             MeshSelection::default() // 挤出只用首面定义手势。整个选区的区域划分和对称配对留在后台。
         } else {
             mesh.selected_vertices(state.kind, &state.selected)
@@ -2299,8 +2409,8 @@ pub(super) fn handle_input(
             confirm_pending: false,
             waiting_source: None,
         };
-        if let TopologyOperation::Subdivide(options) = operation {
-            editor.status = refresh_subdivision(&mut movement, options, &mesh, &mut state, &mut world, &session);
+        if matches!(operation, TopologyOperation::Subdivide(_) | TopologyOperation::JoinTriangles(_)) {
+            editor.status = refresh_topology(&mut movement, operation, &mesh, &mut state, &mut world, &session);
             if !movement.valid && state.jobs.waiting().is_none() {
                 state.release_capture = true;
                 return;

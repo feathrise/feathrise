@@ -18,6 +18,10 @@ use bevy::{prelude::*, tasks::IoTaskPool};
 use feathrise_editor_animation_model::data::{AnimationDocument, MeshSurfaceEdit};
 use std::{path::PathBuf, sync::{Arc, atomic::{AtomicU64, Ordering}}};
 
+#[path = "surface_entry.rs"]
+mod entry;
+pub(super) use entry::SurfaceEntry;
+
 /// 快捷色仅提供常用的 sRGB 初值。材质、画笔和颜色节点共同使用当前的实际 RGB。
 pub(crate) const SWATCHES: [[u8; 3]; 8] = [
     [255, 255, 255], [245, 180, 134], [182, 66, 56], [239, 177, 71],
@@ -26,6 +30,7 @@ pub(crate) const SWATCHES: [[u8; 3]; 8] = [
 
 #[derive(Default)]
 pub(super) struct SurfacePanel {
+    pub entry: Option<Box<SurfaceEntry>>,
     pub inspection: super::uv_preview::Inspection,
     pub nodes: NodePanel,
     pub paint: super::paint::PaintPanel,
@@ -44,13 +49,24 @@ enum SurfaceChange {
 }
 
 impl MeshEditState {
+    pub(super) fn surface_mesh(&self) -> Option<&Arc<WorldMesh>> {
+        if let Some(entry) = &self.surface.entry { return Some(&entry.mesh); }
+        self.world_mesh.as_ref()
+    }
+
     pub(super) fn surface_source(&self) -> Option<&Arc<NativeSource>> {
+        if let Some(entry) = &self.surface.entry {
+            return self.world_mesh.as_ref().filter(|mesh| Arc::ptr_eq(mesh, &entry.owner)).map(|_| &entry.source);
+        }
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         target.source.as_ref().filter(|source| target.pending_commit.is_none()
             && source.node == target.node && source.origin.same_version(&target.origin))
     }
 
-    fn surface_document(&self) -> Option<&AnimationDocument> {
+    pub(super) fn surface_document(&self) -> Option<&Arc<AnimationDocument>> {
+        if let Some(scene) = self.surface.entry.as_ref().and_then(|entry| entry.scene.as_ref()) {
+            return self.surface_source().map(|_| &scene.document);
+        }
         let NativeOrigin::Asset { document, .. } = &self.surface_source()?.origin else { return None; };
         Some(document)
     }
@@ -65,8 +81,10 @@ impl MeshEditState {
     }
 
     pub(crate) fn surface_path(&self) -> Option<&str> {
-        let NativeOrigin::Asset { binding, .. } = &self.surface_source()?.origin else { return None; };
-        Some(&binding.path)
+        match &self.surface_source()?.origin {
+            NativeOrigin::Scene { source, .. } => Some(&source.path),
+            NativeOrigin::Asset { binding, .. } => Some(&binding.path),
+        }
     }
 
     pub(crate) fn surface_color(&self) -> [u8; 3] {
@@ -92,9 +110,12 @@ impl MeshEditState {
             _ => {}
         }
         if action == MeshSurfaceAction::Toggle {
+            if let Some(EditTarget::Scene(target)) = &self.target { return target.boundary.is_none(); }
+            if matches!(&self.target, Some(EditTarget::Native(target)) if target.author.is_some()) { return true; }
             return self.surface_source().is_some_and(|source| match &source.origin {
                 NativeOrigin::Asset { .. } => true,
-                NativeOrigin::Scene { object, .. } => object.allows(crate::ui::scene_context_menu::SceneMenuAction::EditSourceGlb),
+                NativeOrigin::Scene { object, .. } => matches!(&object.key,
+                    crate::ui::scene_context_menu::SceneObjectKey::Placement { mesh: None, .. }) || object.allows(crate::ui::scene_context_menu::SceneMenuAction::EditSourceGlb),
             });
         }
         self.surface_open()
@@ -128,10 +149,7 @@ impl MeshEditState {
     {
         use MeshSurfaceAction::*;
         let source = self.surface_source().cloned().ok_or("当前网格尚未就绪")?;
-        let NativeOrigin::Asset { document, binding, .. } = &source.origin else {
-            return Err("请在源 GLB 网格上使用 UV 与材质".into());
-        };
-        let count = document.material_count();
+        let count = self.surface_document().ok_or("材质所属文档已变化")?.material_count();
         if matches!(action, Toggle | Nodes(NodeAction::Toggle) | Paint(super::PaintAction::Toggle)) {
             self.surface.inspection.open = false;
         }
@@ -154,6 +172,7 @@ impl MeshEditState {
                     self.surface.open = false;
                 }
                 self.surface.open = !self.surface.open;
+                if !self.surface.open { self.surface.entry = None; }
                 self.surface.picker = None;
                 return Ok(if self.surface.open { "选面或按 A 全选，UV 和材质操作只应用到选面" } else { "已收起 UV 与材质" });
             }
@@ -201,27 +220,22 @@ impl MeshEditState {
             }
             _ => return Err("无效的材质或 UV 选项".into()),
         }) };
-        let animation = animation.ok_or("GLB 文件工作区不可用")?;
-        let documents = documents.ok_or("工程文件尚未就绪")?;
-        let mesh = self.world_mesh.clone().ok_or("网格选区尚未就绪")?;
+        let mesh = self.surface_mesh().cloned().ok_or("网格选区尚未就绪")?;
         let (node, expected_mesh) = (source.node, source.mesh);
         let selected = self.selected.clone();
-        let uv = matches!(operation, SurfaceChange::Direct(MeshSurfaceEdit::Unwrap | MeshSurfaceEdit::Transform { .. }));
-        structure_edits::queue_from_if_changed(animation, binding, session, documents, document, None, move |draft| {
-            let faces = mesh.source_faces().ok_or("所选面缺少源 GLB 三角映射")?;
-            let chosen = selected.iter().map(|face| faces.get(face)
-                .map(|face| (face.primitive, face.triangle)).ok_or("选面已变化")).collect::<Result<Vec<_>, _>>()?;
+        self.queue_surface_edit(&source, session, documents, animation, move |draft| {
+            let mut chosen = Vec::new();
+            for face in selected.iter() {
+                // 编辑面是不可拆分的材质单元，图元写入器仍按原始三角号处理属性角。
+                let sources = mesh.face_sources(face).ok_or("选面已变化")?;
+                chosen.extend(sources.iter().map(|face| (face.primitive, face.triangle)));
+            }
             let edit = match operation {
                 SurfaceChange::Direct(edit) => edit,
                 SurfaceChange::Bake(graph) => graph.bake()?,
             };
             draft.edit_mesh_surface(node, expected_mesh, &chosen, edit)
         })?;
-        if let Some(EditTarget::Native(target)) = &mut self.target {
-            target.pending_commit = Some(0);
-            // UV 接缝仅复制角，三角顺序始终不变。分配材质可能重排面，重读后再核对选区。
-            target.pending_selection = uv.then(|| (self.kind, self.selected.clone()));
-        }
         if matches!(action, NewMaterial | Texture | Nodes(NodeAction::Apply)) { self.surface.material = count; }
         self.surface.picker = None;
         Ok("正在更新所选面的 UV 与材质")
@@ -238,9 +252,10 @@ impl MeshEditState {
 
     fn start_texture(&mut self, path: String) -> Result<(), String> {
         if !self.surface_open() || self.moving() || self.selected.is_empty() { return Err("请先选面，再选择贴图".into()); }
-        let Some(NativeOrigin::Asset { binding, .. }) = self.surface_source().map(|source| &source.origin)
-            else { return Err("贴图目标已失效".into()); };
-        let root = binding.asset_root.clone();
+        let root = match &self.surface_source().ok_or("贴图目标已失效")?.origin {
+            NativeOrigin::Asset { binding, .. } => binding.asset_root.clone(),
+            NativeOrigin::Scene { .. } => feathrise_editor_core::workspace_asset_root(),
+        };
         self.surface.picker = None;
         self.jobs.submit_async_cancellable(JobKind::Texture, move |cancel| async move {
             let bytes = IoTaskPool::get().spawn(async move { read_image(root, path) }).await?;

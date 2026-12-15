@@ -312,7 +312,7 @@ fn mesh_element_toolbar_wraps_beside_the_shared_transform_rail() {
             }
         }
         assert!(count);
-        assert_eq!(visible, ["返回对象 Tab", "点 1", "边 2", "面 3", "全选 A", "框选 B", "更多"]);
+        assert_eq!(visible, ["返回对象 Tab", "点 1", "边 2", "面 3", "全选 A", "框选 B", "UV 与材质", "更多"]);
     }
 }
 
@@ -351,7 +351,11 @@ fn mesh_single_face_and_advanced_actions_wrap_within_the_same_toolbar() {
             assert!((world.get::<ComputedNode>(menu).unwrap().size().x-(rect.width()-6.0*scale*dpi)).abs()<1.1);
         }
         let mut labels = Vec::new();
-        for button in world.get::<Children>(menu).unwrap().iter() {
+        // 拓扑操作属于“更多”内的独立分组，按显示顺序检查该组和其余操作的每个按钮。
+        let mut children = world.query::<&Children>();
+        let hierarchy = children.query(world);
+        for button in hierarchy.iter_descendants_depth_first::<Children>(menu).filter(|&entity|
+            world.get::<mesh_edit_ui::MeshEditButton>(entity).is_some()) {
             let node = world.get::<ComputedNode>(button).unwrap();
             if node.size().min_element() <= 0.0 { continue; }
             let button_rect = Rect::from_center_size(world.get::<UiGlobalTransform>(button).unwrap().translation, node.size());

@@ -1194,6 +1194,24 @@ fn set_test_name(world: &mut World, input: Entity, name: &str) -> Result<(), Str
     Ok(())
 }
 
+/// 空气墙编辑与场景表面画笔共用实际画布布局和投影。
+fn canvas(world: &mut World) -> Result<(Entity, bevy::math::DVec2, Vec2), String> {
+    let canvas = world.query_filtered::<Entity, With<crate::components::SceneEditorViewport>>()
+        .single(world).map_err(|_| "缺少场景视口")?;
+    let (window, center) = pointer_context(world, canvas)?;
+    let size = world.get::<ComputedNode>(canvas).ok_or("视口尚未布局")?.size();
+    Ok((window, center, size))
+}
+
+pub(super) fn viewport_point(world: &mut World, point: Vec3) -> Result<(Entity, bevy::math::DVec2), String> {
+    let (window, center, size) = canvas(world)?;
+    let view = world.resource::<SceneEditorViewportState>();
+    let pose = world.get::<Transform>(view.camera).ok_or("缺少真实视口姿态")?;
+    let p = world.get::<Camera>(view.camera).ok_or("缺少真实视口相机")?
+        .world_to_viewport(&GlobalTransform::from(*pose), point).map_err(|e| e.to_string())?;
+    Ok((window, center + ((p / view.render_size.as_vec2() - Vec2::splat(0.5)) * size).as_dvec2()))
+}
+
 fn pointer_context(world: &mut World, entity: Entity) -> Result<(Entity, bevy::math::DVec2), String> {
     let position = world.get::<UiGlobalTransform>(entity).ok_or("树控件尚未布局")?.translation.as_dvec2();
     let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world)

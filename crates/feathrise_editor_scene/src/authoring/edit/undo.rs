@@ -30,7 +30,7 @@ use crate::authoring::{
     BuildingPlacementChange, WaterFileHandoff, command_uses_bounded_water_history,
     placement_structure_differs, placement_water_differs, }; // 摆放结构使用独立修订；大水域命令重做回undo时仍服从同一内存硬门。
 use crate::resources::SceneEditorState; // 撤销请求、选择钳制与用户可见状态。
-use crate::ui::placement_transform::sync_placement_record_world_with_terrain; // 历史恢复与普通编辑共用地形父归属的预检和采用。
+use crate::ui::placement_transform::sync_placement_record_world_impl; // 历史恢复与普通编辑共用地形父归属的预检和采用。
 use crate::ui::placement_water::PlacementInstanceIndex; // 网格水撤销按稳定ID命中少量并存根。 // 地表差分撤销同样禁止在Input帧复制整图。
 
 mod courtyard; // 院落整批命令在修改任何成员前完成共同身份与容量预检。
@@ -401,6 +401,7 @@ pub(crate) fn apply_undo_redo(
     let entry = command;
     let command = entry.unscoped();
     let mut placement_override_update = None; // 只有PlacementChanged需要在命令采用后重施当前Scene0材质。
+    let mut refresh_surface = false;
     let mut placement_world_update = None; // 变换撤销及已有记录删除/恢复在借用结束后定向同步可见根。
     let mut courtyard_world_updates = None; // 整组成员先原子采用作者数组，修订发布后再排队同步画面。
     let mut portal_preview_update = None; // 名称撤销/重做在草稿借用结束后替换未保存Billboard。
@@ -577,6 +578,20 @@ pub(crate) fn apply_undo_redo(
                 EditorCommand::SourceGlbsChanged { before, after, .. } => {
                     let (expected, replacement) = if undoing { (after, before) } else { (before, after) };
                     draft.source_glb_edits.verify_current(expected)?;
+                    if let Some(change) = after.surface_change_since(before) {
+                        let (current, desired, file) = if undoing {
+                            (&change.after, &change.before, change.before_file.clone())
+                        } else { (&change.before, &change.after, Some(change.after_file.clone())) };
+                        let bounds = placement_record_bounds(draft, desired)?;
+                        desired.validated_transform(&draft.scene_id, bounds)?;
+                        patch_preview_parent(draft, &terrain_queries, desired)?;
+                        let target = draft.placements.placements.get_mut(change.index)
+                            .filter(|r| *r == current).ok_or("表面历史的目标对象已变化")?;
+                        *target = desired.clone();
+                        draft.motion.set_surface_file(file);
+                        refresh_surface = true;
+                        placement_world_update = Some((desired.clone(), bounds, true, true));
+                    }
                     draft.source_glb_edits = replacement.clone();
                 }
                 EditorCommand::PlacementChanged {
@@ -1161,7 +1176,7 @@ pub(crate) fn apply_undo_redo(
         }
     }
     if let Some((ref record, bounds, visible, spawn_when_missing)) = placement_world_update
-        && let Err(error) = sync_placement_record_world_with_terrain(
+        && let Err(error) = sync_placement_record_world_impl(
             &mut commands,      // 同帧恢复Transform或删除显隐。
             &asset_server,      // 缺根恢复时按Scene0来源补预览。
             &mut session,       // 维护补预览所有权。
@@ -1171,7 +1186,7 @@ pub(crate) fn apply_undo_redo(
             bounds,             // 当前场景正式范围。
             visible,            // 撤销恢复或重做隐藏。
             spawn_when_missing, // 删除不补根，恢复允许补根。
-            &terrain_queries,
+            Some(&terrain_queries), refresh_surface,
         )
     {
         editor.status = format!("作者历史已采用，但资产画面同步失败：{error}"); // 草稿仍是权威，保存/热接管可最终修复画面。
@@ -1276,6 +1291,7 @@ pub(crate) fn apply_undo_redo(
             | EditorCommand::PortalLabelChanged { .. }
     ); // 增删或改名都会刷新当前列表、目标列表和保存修订。
     let placement_structure_changed = match &command {
+        EditorCommand::SourceGlbsChanged { .. } => refresh_surface,
         EditorCommand::PlacementFolderAdded(_) => true, // 空文件夹的撤销和重做也会改变已发布的树行。
         EditorCommand::PlacementAdded(_) => true, // 撤销和重做都增删一个实例根。
         EditorCommand::PlacementRemoved { .. } => true, // 删除与恢复都改变实例根和场景树结构。

@@ -4,6 +4,7 @@ mod bevel;
 mod cuts;
 mod inset;
 mod loop_cut;
+pub(super) mod join_triangles; // 仅合并可见编辑面，保留原三角形、属性角和对角线。
 mod mesh;
 mod native;
 mod shape;

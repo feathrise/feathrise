@@ -1,6 +1,7 @@
 //! 在真实窗口核对空气墙的工具页、属性页、树行和选择/编辑模式，再走公共保存及重开。
 use super::{
-    StartupScreenshot, check_ready, click_control, move_cursor, named_button, pointer_click,
+    StartupScreenshot, canvas, check_ready, click_control, move_cursor, named_button, pointer_click,
+    viewport_point as project,
     pointer_context, request_screenshot, ui_visible, visible_text,
 };
 use crate::{
@@ -261,14 +262,6 @@ fn verify_standard_row(world: &World, row: Entity) -> Result<(), String> {
     Ok(())
 }
 
-fn canvas(world: &mut World) -> Result<(Entity, DVec2, Vec2), String> {
-    let canvas = world.query_filtered::<Entity, With<SceneEditorViewport>>()
-        .single(world).map_err(|_| "缺少空气墙视口")?;
-    let (window, center) = pointer_context(world, canvas)?;
-    let size = world.get::<ComputedNode>(canvas).ok_or("视口尚未布局")?.size();
-    Ok((window, center, size))
-}
-
 fn cursor(world: &mut World, second_wall: bool, second: bool) -> Result<(Entity, DVec2), String> {
     let (window, center, size) = canvas(world)?;
     let offset = match (second_wall, second) {
@@ -295,15 +288,6 @@ fn wall_origin(wall: &SceneBoundaryPath) -> Vec3 {
 }
 
 /// 用绘制轮廓的相机把可见墙顶点转换为窗口像素。
-fn project(world: &mut World, point: Vec3) -> Result<(Entity, DVec2), String> {
-    let (window, center, size) = canvas(world)?;
-    let view = world.resource::<SceneEditorViewportState>();
-    let pose = world.get::<Transform>(view.camera).ok_or("缺少真实视口姿态")?;
-    let p = world.get::<Camera>(view.camera).ok_or("缺少真实视口相机")?
-        .world_to_viewport(&GlobalTransform::from(*pose), point).map_err(|e| e.to_string())?;
-    Ok((window, center + ((p / view.render_size.as_vec2() - Vec2::splat(0.5)) * size).as_dvec2()))
-}
-
 fn verify_wall_drag(world: &World, point_only: bool, revision: u64) -> Result<(), String> {
     let placed = world.resource::<PlacedWall>();
     let session = world.resource::<EditorAuthoringSession>();

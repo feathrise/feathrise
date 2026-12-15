@@ -519,7 +519,10 @@ fn prepare_sources(entry: &SceneNativeEntry, displayed: Option<DisplayedSource>)
         let baseline = DisplayedSource::Baseline {
             bytes: baseline_bytes.clone(), external: baseline_external.clone(), hash: baseline_hash.clone(),
         };
-        let displayed = displayed.unwrap_or_else(|| baseline.clone());
+        let displayed = displayed.or_else(|| {
+            let (bytes, external, hash) = edits.scene_version(&path)?.displayed_surface(node)?;
+            Some(DisplayedSource::Baseline { bytes, external, hash })
+        }).unwrap_or_else(|| baseline.clone());
         let desired = edits.version(&path).cloned().map(DisplayedSource::Draft).unwrap_or(baseline);
         let hash = desired.hash().to_owned();
         // 保存后普通外部 GLB 的新基线需后台重新读取；空票据只用于该后台重投影。

@@ -1,6 +1,7 @@
 //! 当前网格的世界坐标缓存与选择。遮挡沿用作者几何共享的局部三角加速索引。
 
 mod spatial;
+mod polygons;
 pub(super) mod uv; // UV 诊断复用同一包围盒索引，面号与三维工作网格严格一致。
 
 use self::spatial::{Bounds, ScreenIndex};
@@ -8,8 +9,9 @@ use super::{author_affine::AuthorAffine, selection::MeshSelection, types::MeshEl
 use crate::authoring::placement_pose::placement_rotation;
 use crate::viewport::placement_move::MoveCamera;
 use bevy::{math::DVec3, prelude::*};
+use feathrise_editor_animation_model::data::MeshEditingData;
 use feathrise_scene_content::{EditableMeshGeometry, MeshFace, ScenePlacementAssetTarget, ScenePlacementRecord};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 pub(super) struct WorldMesh {
     pub vertices: Vec<Vec3>,
@@ -40,9 +42,13 @@ struct NativeTopology {
     edge_faces: Vec<Vec<usize>>,
     source_vertices: Vec<usize>,
     source_faces: Vec<NativeFaceSource>,
+    // 拾取和属性仍按真实三角执行，编辑工具按多边面访问同一份连续三角表。
+    face_offsets: Vec<usize>,
+    triangle_faces: Vec<usize>,
+    editing: Arc<MeshEditingData>,
 }
 
-/// 一个工作面对应原图元三角；角索引用于恢复 UV、法线、蒙皮和形态数据。
+/// 每个组成三角的原图元身份。角索引用于恢复 UV、法线、蒙皮和形态数据。
 #[derive(Clone, Copy)]
 pub(super) struct NativeFaceSource {
     pub primitive: usize,
@@ -61,7 +67,7 @@ impl Topology {
     fn face_triangles(&self, face: usize) -> Option<&[[usize; 3]]> {
         match self {
             Self::Scene(scene) => scene.geometry.face_triangles(face),
-            Self::Native(native) => native.triangles.get(face).map(std::slice::from_ref),
+            Self::Native(native) => native.triangles.get(native.range(face)?),
         }
     }
 }
@@ -100,16 +106,25 @@ pub(super) fn world_mesh_in(record: &ScenePlacementRecord, world_override: Optio
 
 /// 原生图元只适配数据和空间变换；拾取、选区及工具始终走场景的同一套工作台。
 /// 调用者需在后台冻结图元，且按 source_vertices 映射将编辑顶点路由回原图元。
+#[cfg(any(test, feature = "validation"))]
 pub(super) fn native_world_mesh(primitives: &[(Vec<Vec3>, Vec<u32>)], world: Mat4) -> Result<WorldMesh, String> {
-    build_native_world_mesh(primitives, None, world, |base, _| point_key(base))
+    native_edit_mesh(primitives, None, world, Default::default())
+}
+
+#[cfg(test)]
+pub(super) fn native_world_mesh_morphed(primitives: &[(Vec<Vec3>, Vec<u32>)],
+    offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4) -> Result<WorldMesh, String> {
+    native_edit_mesh(primitives, offsets, world, Default::default())
 }
 
 /// 静置形态只改变显示与拾取坐标；源角仍按基础 POSITION 路由回原图元。
-pub(super) fn native_world_mesh_morphed(primitives: &[(Vec<Vec3>, Vec<u32>)],
-    offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4) -> Result<WorldMesh, String> {
-    let Some(offsets) = offsets else { return native_world_mesh(primitives, world); };
-    build_native_world_mesh(primitives, Some(offsets), world,
-        |base, displayed| (point_key(base), point_key(displayed)))
+pub(super) fn native_edit_mesh(primitives: &[(Vec<Vec3>, Vec<u32>)],
+    offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4, editing: Arc<MeshEditingData>) -> Result<WorldMesh, String> {
+    if offsets.is_some() {
+        build_native_world_mesh(primitives, offsets, world, editing, |base, displayed| (point_key(base), point_key(displayed)))
+    } else {
+        build_native_world_mesh(primitives, None, world, editing, |base, _| point_key(base))
+    }
 }
 
 pub(super) fn point_key(point: Vec3) -> [u32; 3] {
@@ -118,7 +133,7 @@ pub(super) fn point_key(point: Vec3) -> [u32; 3] {
 
 fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
     primitives: &[(Vec<Vec3>, Vec<u32>)], offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4,
-    key: impl Fn(Vec3, Vec3) -> K,
+    editing: Arc<MeshEditingData>, key: impl Fn(Vec3, Vec3) -> K,
 ) -> Result<WorldMesh, String> {
     if !world.is_finite() { return Err("网格节点的世界变换无效".into()); }
     if offsets.is_some_and(|offsets| offsets.len() != primitives.len()) {
@@ -214,29 +229,20 @@ fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
         source_vertices.push(vertex);
     }
     if vertices.iter().any(|point| !point.is_finite()) { return Err("网格世界坐标无效".into()); }
-    let mut native = NativeTopology {
-        faces: Vec::new(), triangles: Vec::new(), edges: Vec::new(), edge_faces: Vec::new(), source_vertices,
-        source_faces: Vec::new(),
-    };
-    let mut edges = HashMap::<[usize; 2], usize>::new();
+    let mut native = NativeTopology::empty(source_vertices, editing.clone());
+    let mut edges = HashMap::new();
     for (source, origin) in source_triangles {
-            let triangle = source.map(|vertex| native.source_vertices[vertex]);
-            if triangle[0] == triangle[1] || triangle[1] == triangle[2] || triangle[2] == triangle[0] { continue; }
-            let face = native.faces.len();
-            native.faces.push(MeshFace::new(&triangle.map(|index| index as u32))?);
+        let triangle = source.map(|vertex| native.source_vertices[vertex]);
+        if triangle[0] == triangle[1] || triangle[1] == triangle[2] || triangle[2] == triangle[0] { continue; }
+        if editing.faces.is_empty() {
+            native.push_face(&triangle, [(triangle, origin)], &mut edges)?;
+        } else {
+            // 有分组时只收集真实角。等边界确定后再构造一次邻接及空间索引。
             native.triangles.push(triangle);
             native.source_faces.push(origin);
-            for [a, b] in [[triangle[0], triangle[1]], [triangle[1], triangle[2]], [triangle[2], triangle[0]]] {
-                let key = [a.min(b), a.max(b)];
-                let index = *edges.entry(key).or_insert_with(|| {
-                    let index = native.edges.len();
-                    native.edges.push(key);
-                    native.edge_faces.push(Vec::new());
-                    index
-                });
-                native.edge_faces[index].push(face);
-            }
+        }
     }
+    if !editing.faces.is_empty() { native = native.grouped(editing)?; }
     Ok(WorldMesh::new(vertices, Topology::Native(native)))
 }
 
@@ -353,18 +359,17 @@ impl WorldMesh {
             }).collect(),
         }
     }
-    fn nearest_face_within(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<(usize, f64)> {
+    fn nearest_triangle_within(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<(usize, f64)> {
         match &self.topology {
             Topology::Scene(SceneTopology { geometry, space, .. }) => {
                 // 射线逆变换后方向保留尺度，交距参数继续以世界米计，非均匀缩放也可比较遮挡。
                 let origin = space.local_point(origin);
                 let direction = space.local_vector(direction);
-                let (triangle, distance) = geometry.nearest_triangle(origin, direction, max_distance)?;
-                Some((geometry.triangles_with_faces()[triangle].0, distance))
+                geometry.nearest_triangle(origin, direction, max_distance)
             }
             Topology::Native(native) => {
                 let mut nearest: Option<(usize, f64)> = None;
-                let mut test = |face: usize| {
+                let mut triangle = |face: usize| {
                     let [a, b, c] = native.triangles[face].map(|vertex| self.vertices[vertex].as_dvec3());
                     let ab = b - a;
                     let ac = c - a;
@@ -382,14 +387,25 @@ impl WorldMesh {
                         nearest = Some((face, distance));
                     }
                 };
+                let mut test = |face: usize| {
+                    for t in native.face_offsets[face]..native.face_offsets[face+1] { triangle(t); }
+                };
                 if let Some(index) = &self.screen[2] {
                     index.visit_ray(origin, direction, max_distance, &mut test);
                 } else {
-                    (0..native.triangles.len()).for_each(test);
+                    (0..native.faces.len()).for_each(test);
                 }
                 nearest
             }
         }
+    }
+    fn nearest_face_within(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<(usize, f64)> {
+        let (triangle, distance) = self.nearest_triangle_within(origin, direction, max_distance)?;
+        Some((self.triangle_face(triangle)?, distance))
+    }
+    pub fn nearest_triangle(&self, ray: Ray3d) -> Option<(usize, f32)> {
+        self.nearest_triangle_within(ray.origin.as_dvec3(), ray.direction.as_dvec3(), f64::INFINITY)
+            .map(|(t, distance)| (t, distance as f32))
     }
     pub fn nearest_face(&self, ray: Ray3d) -> Option<(usize, f32)> {
         self.nearest_face_within(ray.origin.as_dvec3(), ray.direction.as_dvec3(), f64::INFINITY)

@@ -4,14 +4,14 @@ use super::AnimationDocument;
 use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord, read_scene_author_mesh_node, replace_scene_author_mesh};
 
 impl AnimationDocument {
-    /// 后台读取当前作者配方，同时核对磁盘中的节点身份未被其他结构操作冒用。
+    /// 后台读取已受检结构快照。表面转换和撤销都能合法改变网格类型，磁盘身份另由文件事务核对。
     pub fn scene_author_mesh_node(&self, node: usize) -> Result<Option<ScenePlacementRecord>, String> {
-        let disk = read_scene_author_mesh_node(self.disk_bytes(), node)?;
+        let source = read_scene_author_mesh_node(&self.source.bytes, node)?;
         let current = read_scene_author_mesh_node(&self.encode()?, node)?;
-        match (disk, current) {
-            (Some(disk), Some(current)) if disk.id == current.id => Ok(Some(current)),
+        match (source, current) {
+            (Some(source), Some(current)) if source.id == current.id => Ok(Some(current)),
             (None, None) => Ok(None),
-            _ => Err("场景作者节点的磁盘和草稿身份不一致".into()),
+            _ => Err("场景作者节点的来源和草稿身份不一致".into()),
         }
     }
 
@@ -19,10 +19,10 @@ impl AnimationDocument {
     pub fn edit_author_mesh_if_changed(
         &self, node: usize, id: &str, before: &ScenePlacementAssetTarget, after: &ScenePlacementAssetTarget,
     ) -> Result<Option<Self>, String> {
-        // 磁盘与草稿都必须证明这是同一个作者节点；先编辑动画不能绕开原始身份。
-        let disk = read_scene_author_mesh_node(self.disk_bytes(), node)?
-            .ok_or("磁盘中的场景作者节点已变化")?;
-        if disk.id != id { return Err("磁盘中的场景作者节点身份已变化".into()); }
+        // 与当前受检的结构快照逐节点核对，先编辑动画不能绕过作者身份。
+        let source = read_scene_author_mesh_node(&self.source.bytes, node)?
+            .ok_or("来源中的场景作者节点已变化")?;
+        if source.id != id { return Err("来源中的场景作者节点身份已变化".into()); }
         let previous = self.encode()?;
         let current = read_scene_author_mesh_node(&previous, node)?
             .ok_or("场景作者网格草稿已变化")?;

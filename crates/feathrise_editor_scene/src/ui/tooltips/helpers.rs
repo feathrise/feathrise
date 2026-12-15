@@ -200,6 +200,9 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
         TooltipAction::MeshSubdivide => (
             "细分", "切分选中的边并按面内选边方式连线。预览时可调整切割次数、四边面角点和多边面。", None, None,
         ),
+        TooltipAction::MeshJoinTriangles => (
+            "三角面转四边面", "合并选区内的相邻三角面，保留材质分界、UV 接缝和硬边。预览时可调整最大面夹角。", None, None,
+        ),
         TooltipAction::MeshSymmetry => (
             "X 对称", "变换、挤出和雕刻时，同步模型局部 X=0 两侧相互对应的点和面。", None, None,
         ),

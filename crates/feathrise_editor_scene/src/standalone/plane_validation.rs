@@ -1,13 +1,13 @@
 //! 独占工程的平面创建与建模验收；原工具执行细分、撤销重做，原保存链负责落盘与重开。
 
 use crate::{
-    authoring::{EditorAuthoringSession, mesh_edit::{MeshEditAction, MeshEditState, MeshElementKind}},
+    authoring::{EditorAuthoringSession, mesh_edit::{MeshEditAction, MeshEditState, MeshElementKind, MeshSurfaceAction, UvCheck}},
     components::SceneEditorActionButton, resources::SceneEditorViewportState, types::EditorAction,
 };
 use bevy::{prelude::*, render::view::screenshot::{Screenshot, ScreenshotCaptured}, tasks::{IoTaskPool, Task, futures::check_ready}};
 use feathrise_scene_content::{EditableMeshGeometry, ScenePlacementAssetTarget, ScenePlacementRecord};
 
-pub(super) fn enabled() -> bool { std::env::var("FEATHRISE_PLANE_VALIDATION").as_deref() == Ok("1") }
+pub(super) fn enabled() -> bool { matches!(std::env::var("FEATHRISE_PLANE_VALIDATION").as_deref(), Ok("1" | "surface")) }
 
 pub(super) fn target() -> ScenePlacementAssetTarget {
     ScenePlacementAssetTarget::EditableMesh {
@@ -16,11 +16,30 @@ pub(super) fn target() -> ScenePlacementAssetTarget {
     }
 }
 
+/// 原场景重开后从平面四个象限向下探测。短射线不会碰到下方地形。
+pub(super) fn collision(world: &mut World, record: &ScenePlacementRecord) -> Option<serde_json::Value> {
+    use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
+    use bevy::ecs::system::RunSystemOnce;
+    let center = Vec3::from_array(record.translation);
+    let distances = world.run_system_once(move |physics: SpatialQuery, ground: feathrise_grounding::GroundSurfaceFilter| {
+        [[-1.5, -1.5], [-1.5, 1.5], [1.5, -1.5], [1.5, 1.5]].map(|[x, z]| {
+            physics.cast_ray_predicate(center + Vec3::new(x, 0.125, z), Dir3::NEG_Y, 0.25, true,
+                &SpatialQueryFilter::default(), &|entity| ground.is_active(entity)).map(|hit| hit.distance)
+        })
+    }).ok()?;
+    distances.iter().all(|d| d.is_some_and(|v| (v - 0.125).abs() < 0.001))
+        .then(|| serde_json::json!({"id":record.id,"distances":distances}))
+}
+
 #[derive(Resource)]
 struct PlaneFixture {
     before: ScenePlacementRecord, after: Option<ScenePlacementRecord>, phase: u8,
     pulse: Option<Entity>, ticks: u8, started: std::time::Instant,
     surface_attempt: u8, surface_proof: Option<serde_json::Value>,
+    converted: Option<ScenePlacementRecord>,
+    #[cfg(feature = "validation")]
+    brush: Option<(bevy::math::DVec2, u8)>,
+    paint_revision: u64,
 }
 #[derive(Resource)]
 struct Capture(Task<Result<(), String>>);
@@ -33,11 +52,125 @@ pub(super) fn begin(world: &mut World, before: ScenePlacementRecord) {
     view.extent = 10.0; view.pitch = 0.7; view.yaw = 0.7;
     world.insert_resource(PlaneFixture {
         before, after: None, phase: 0, pulse: None, ticks: 0, started: std::time::Instant::now(),
-        surface_attempt: 0, surface_proof: None,
+        surface_attempt: 0, surface_proof: None, converted: None,
+        #[cfg(feature = "validation")]
+        brush: None,
+        paint_revision: 0,
     });
 }
 
 fn action(world: &mut World, action: MeshEditAction) { world.resource_mut::<MeshEditState>().request = Some(action); }
+
+fn enter(world: &mut World, record: &ScenePlacementRecord) {
+    // 首次进入原生图元可能要等待草稿投影。重复发 Tab 会取消刚启动的进入请求。
+    if world.resource::<MeshEditState>().pending_scene_entry().is_some() { return; }
+    let revision = world.resource::<EditorAuthoringSession>().placement_structure_revision;
+    let mut browser = world.resource_mut::<crate::ui::gltf_browser::EditorGltfBrowserState>();
+    if browser.placement_record_index(&record.id, revision).is_some() {
+        browser.select_primitive_placement_from_viewport(record.id.clone());
+        action(world, MeshEditAction::Toggle);
+    }
+}
+
+fn proof(world: &World, state: &PlaneFixture, record: &ScenePlacementRecord) -> serde_json::Value {
+    serde_json::json!({"complete":true,"vertices":9,"faces":4,"triangles":8,
+        "undo_exact":true,"redo_exact":true,"saved_record":record,
+        "object_surface":state.surface_proof,"surface_edit":state.converted.is_some(),
+        "placements_path":world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap().placements_path(),
+        "screenshot":"plane-created-subdivided.png","edit_screenshot":"plane-subdivided-edit.png","os_input_verified":false})
+}
+
+/// 首笔 UV 前后的两份真实记录分别作为撤销、重做的判据，跨越作者配方和原生图元两种身份。
+fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacementRecord) -> Result<Option<serde_json::Value>, String> {
+    use MeshSurfaceAction as Op;
+    let edit = world.resource::<MeshEditState>();
+    if state.started.elapsed().as_secs() > 90 {
+        #[cfg(feature = "validation")]
+        let projection = world.get_resource::<crate::ui::scene_source_glb::SceneProjection>()
+            .map(|p| p.validation_status(world)).unwrap_or_default();
+        #[cfg(not(feature = "validation"))]
+        let projection = String::new();
+        return Err(format!("平面 UV 验收超时，阶段 {}，就绪 {}，面板 {}，选中 {}，记录 {:?}，投影 {projection}，{}",
+            state.phase, edit.input_ready(), edit.surface_open(), edit.selected_count(), record.asset_target,
+            world.resource::<crate::resources::SceneEditorState>().status));
+    }
+    if state.phase < 16 && state.after.as_ref() != Some(&record) { return Err("检查 UV 或取色提前修改了网格".into()); }
+    let ready = edit.input_ready() && edit.surface_open();
+    let surface = |world: &mut World, op| action(world, MeshEditAction::Surface(op));
+    match state.phase {
+        11 | 20 if !edit.active() => enter(world, &record),
+        11 | 20 if edit.input_ready() && !edit.surface_active() => surface(world, Op::Toggle),
+        11 | 20 if ready => {
+            if edit.mesh_counts() != Some([9, 12, 4]) { return Err("表面面板的建模边界不匹配".into()); }
+            if edit.selected_count() != 4 { action(world, MeshEditAction::SelectAll); }
+            state.phase += 1;
+        }
+        12 if ready && edit.selected_count() == 4 => { surface(world, Op::Check(UvCheck::Toggle)); state.phase = 13; }
+        13 if ready && edit.checking_uv() => { surface(world, Op::Check(UvCheck::Toggle)); state.phase = 14; }
+        14 if ready && !edit.checking_uv() => { surface(world, Op::Color(2)); state.phase = 15; }
+        15 if ready && edit.surface_color() == [182, 66, 56] => { surface(world, Op::Unwrap); state.phase = 16; }
+        16 if ready && !record.asset_target.is_builtin_mesh() => {
+            let mut expected = state.after.clone().unwrap();
+            expected.asset_path = record.asset_path.clone();
+            expected.asset_target = record.asset_target.clone();
+            if expected != record || edit.mesh_counts() != Some([9, 12, 4]) { return Err("首次展开更改了对象属性或拓扑".into()); }
+            state.converted = Some(record);
+            state.pulse = Some(world.spawn((SceneEditorActionButton(EditorAction::Undo), feathrise_editor_ui::EditorButtonClick::triggered())).id());
+            state.phase = 17;
+        }
+        17 if state.after.as_ref() == Some(&record) && !edit.owns_mouse()
+            && !world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked() => {
+            state.pulse = Some(world.spawn((SceneEditorActionButton(EditorAction::Redo), feathrise_editor_ui::EditorButtonClick::triggered())).id());
+            state.phase = 18;
+        }
+        18 if state.converted.as_ref() == Some(&record) => state.phase = 20,
+        21 if ready && edit.selected_count() == 4 => { surface(world, Op::Color(2)); state.phase = 22; }
+        22 if ready && edit.surface_color() == [182, 66, 56] => { surface(world, Op::NewMaterial); state.phase = 23; }
+        23 if ready && state.converted.as_ref() != Some(&record) => {
+            if edit.selected_count() != 4 { return Err("新建材质后丢失了原四边面选区".into()); }
+            state.ticks = 0;
+            state.phase = 24;
+        }
+        24 | 29 if ready => {
+            state.ticks += 1;
+            if state.ticks < 12 { return Ok(None); }
+            capture(world, if state.phase == 24 { "plane-uv-material.png" } else { "plane-texture.png" })?;
+            state.phase += 1;
+        }
+        25 | 30 => {
+            let Some(mut capture) = world.get_resource_mut::<Capture>() else { return Ok(None); };
+            let Some(result) = check_ready(&mut capture.0) else { return Ok(None); };
+            result?;
+            world.remove_resource::<Capture>();
+            if state.phase == 25 {
+                surface(world, Op::Paint(crate::authoring::mesh_edit::PaintAction::Toggle));
+                state.phase = 26;
+            } else {
+                action(world, MeshEditAction::Toggle);
+                state.phase = 31;
+            }
+        }
+        26 if edit.paint_open() => { surface(world, Op::Color(5)); state.phase = 27; }
+        #[cfg(feature = "validation")]
+        27 if state.brush.is_some() || (edit.paint_open() && !edit.releasing_mouse()
+            && edit.surface_color() == [68, 125, 199]) => {
+            // 点击面内部，保留其余红色作为落盘纹理的对照。按下、松开均走窗口输入。
+            if state.brush.is_none() { state.paint_revision = world.resource::<EditorAuthoringSession>().revision; }
+            let point = Vec3::from_array(record.translation) + Vec3::new(-1.8, 0., 0.9);
+            let (window, cursor) = super::scene_tree::viewport_point(world, point)?;
+            if crate::ui::file_manager_validation::pointer_click(world, &mut state.brush, window, cursor, MouseButton::Left) {
+                state.phase = 28;
+            }
+        }
+        28 if ready && edit.paint_open() && world.resource::<EditorAuthoringSession>().revision != state.paint_revision => {
+            state.ticks = 0;
+            state.phase = 29;
+        }
+        31 if !edit.active() => return Ok(Some(proof(world, state, &record))),
+        _ => {}
+    }
+    Ok(None)
+}
 
 /// 实际主窗口完成渲染后异步写图，不能用作者几何或内部状态代替画面证据。
 fn capture(world: &mut World, filename: &'static str) -> Result<(), String> {
@@ -92,6 +225,8 @@ pub(super) fn advance(world: &mut World) -> Option<Result<serde_json::Value, Str
         let session = world.resource::<EditorAuthoringSession>();
         let current = session.draft.as_ref().and_then(|draft| draft.placements.placements.iter().find(|r| r.id == state.before.id))
             .cloned().ok_or("平面验收对象已经失效")?;
+        // 细分画面已通过并完成截图后，表面阶段同时覆盖内置配方和转换后的原生图元。
+        if state.surface_proof.is_some() && state.phase != 10 { return surface_edit(world, &mut state, current); }
         let geometry = current.asset_target.editable_geometry().ok_or("平面缺少作者网格")?;
         if !geometry.is_open() { return Err("平面编辑意外改变了开口身份".into()); }
         let edit = world.resource::<MeshEditState>();
@@ -103,15 +238,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<serde_json::Value, Str
         }
         match state.phase {
             0 if edit.active() => { state.phase = 1; }
-            0 => {
-                let revision = session.placement_structure_revision;
-                let mut browser = world.resource_mut::<crate::ui::gltf_browser::EditorGltfBrowserState>();
-                if browser.placement_record_index(&current.id, revision).is_some() {
-                    browser.select_primitive_placement_from_viewport(current.id.clone());
-                    // 创建按钮的释放门可能仍持有输入；等原编辑会话真正进入后再推进阶段。
-                    action(world, MeshEditAction::Toggle);
-                }
-            }
+            0 => enter(world, &current),
             1 if edit.active() => { action(world, MeshEditAction::Kind(MeshElementKind::Face)); state.phase = 2; }
             2 => { action(world, MeshEditAction::SelectAll); state.phase = 3; }
             3 if edit.selected_count() == 1 => { action(world, MeshEditAction::Subdivide); state.phase = 4; }
@@ -180,11 +307,12 @@ pub(super) fn advance(world: &mut World) -> Option<Result<serde_json::Value, Str
             10 => {
                 if let Some(mut capture) = world.get_resource_mut::<Capture>() && let Some(result) = check_ready(&mut capture.0) {
                     result?;
-                    return Ok(Some(serde_json::json!({"complete":true,"vertices":9,"faces":4,"triangles":8,
-                        "undo_exact":true,"redo_exact":true,"saved_record":current,
-                        "object_surface":state.surface_proof,
-                        "placements_path":world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap().placements_path(),
-                        "screenshot":"plane-created-subdivided.png","edit_screenshot":"plane-subdivided-edit.png","os_input_verified":false})));
+                    world.remove_resource::<Capture>();
+                    if std::env::var("FEATHRISE_PLANE_VALIDATION").as_deref() != Ok("surface") {
+                        return Ok(Some(proof(world, &state, &current)));
+                    }
+                    state.started = std::time::Instant::now();
+                    state.phase = 11;
                 }
             }
             _ => {}

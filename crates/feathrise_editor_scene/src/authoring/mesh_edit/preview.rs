@@ -276,6 +276,31 @@ impl EditWorld<'_, '_> {
         Ok(true)
     }
 
+    /// 表面草稿、目录、摆放及其可见版本组成一次提交。空操作和失败都不转换对象。
+    pub(super) fn commit_surface(&mut self, session: &mut EditorAuthoringSession, editor: &mut SceneEditorState,
+        change: crate::authoring::source_glbs::surface::SurfaceCommit) -> Result<usize, String> {
+        let delta = change.after.surface_change_since(&change.before).ok_or("缺少场景表面改动")?;
+        let draft = session.draft.as_ref().ok_or("原场景已关闭")?;
+        if session.saving || session.revision != change.revision
+            || !draft.source_glb_edits.same_working_copy(&change.before)
+            || draft.placements.placements.get(delta.index) != Some(&delta.before) {
+            return Err("场景或对象已变化，请重新编辑".into());
+        }
+        let bounds = draft.manifest.world_bounds().ok_or("场景世界范围无效")?;
+        crate::ui::placement_transform::sync_placement_record_world_impl(&mut self.commands,
+            &self.assets, session, &self.index, &self.roots, &delta.after, bounds, true, true, None, true)?;
+        let draft = session.draft.as_mut().expect("已校验场景");
+        let index = delta.index;
+        draft.placements.placements[index] = delta.after.clone();
+        draft.motion.set_surface_file(Some(delta.after_file.clone()));
+        draft.source_glb_edits = change.after.clone();
+        session.push_bounded_water_history(EditorCommand::SourceGlbsChanged {
+            before: change.before, after: change.after, bytes: change.bytes, coupled: None,
+        });
+        session.mark_placement_structure_changed(editor);
+        Ok(index)
+    }
+
     /// Blender 与内置工具都提交单条完整记录，复用作者预览和撤销。
     /// 调用方已核对场景、对象和确实发生的几何改变。
     pub(in crate::authoring) fn commit_record(

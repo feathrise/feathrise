@@ -35,7 +35,7 @@ pub(crate) fn sync_placement_record_world(
     spawn_when_missing: bool,   // 变换时允许补预览，删除时禁止。
 ) -> Result<usize, String> {
     sync_placement_record_world_impl(commands, asset_server, session, root_index, roots,
-        record, world_bounds, visible, spawn_when_missing, None)
+        record, world_bounds, visible, spawn_when_missing, None, false)
 }
 
 /// 允许静态补丁的路径必须提供真实地形查询；源父尚未采用时不能退回世界根显示。
@@ -47,16 +47,17 @@ pub(crate) fn sync_placement_record_world_with_terrain(
     terrain_queries: &feathrise_scene::TerrainObjectQueries,
 ) -> Result<usize, String> {
     sync_placement_record_world_impl(commands, asset_server, session, root_index, roots,
-        record, world_bounds, visible, spawn_when_missing, Some(terrain_queries))
+        record, world_bounds, visible, spawn_when_missing, Some(terrain_queries), false)
 }
 
 /// 校验和父级预检必须先于隐藏旧根、回收作者根或更新所有权表，失败只返回错误。
 #[allow(clippy::too_many_arguments)]
-fn sync_placement_record_world_impl(
+pub(crate) fn sync_placement_record_world_impl(
     commands: &mut Commands, asset_server: &AssetServer, session: &mut EditorAuthoringSession,
     root_index: &PlacementInstanceIndex, roots: &Query<(Entity, &ScenePlacementInstance)>,
     record: &ScenePlacementRecord, world_bounds: Rect, visible: bool, spawn_when_missing: bool,
     terrain_queries: Option<&feathrise_scene::TerrainObjectQueries>,
+    refresh_surface: bool, // UV 改动可能保留同一 mesh 和材质编号，仍须重建该实例的可见表面。
 ) -> Result<usize, String> {
     if visible && !crate::authoring::placement_participation::participates(&record.editor) {
         return Ok(0); // 作者位置已经更新，停用期间不恢复旧根或创建新预览。
@@ -111,7 +112,7 @@ fn sync_placement_record_world_impl(
                 || std::mem::discriminant(&previous_target) == std::mem::discriminant(&record.asset_target));
         // 【需求设计】GLB换源和跨来源撤销必须重建实际网格或WorldAsset根，并接过同ID的正式根遮蔽。
         let same_scene_model = previous_target.is_scene0() && record.asset_target.is_scene0();
-        if instance.asset_path() != record.asset_path.as_str()
+        if refresh_surface || instance.asset_path() != record.asset_path.as_str()
             || (target_changed && !builtin_changed && !same_scene_model)
             || (visible && instance.is_terrain_patch() != record.terrain_patch.is_some())
         {

@@ -51,6 +51,48 @@ fn unwrap_splits_hard_edges_and_preserves_morph_skin_and_sibling() {
 }
 
 #[test]
+fn editing_quad_preserves_diagonal_attributes_and_other_users_of_the_mesh() {
+    use crate::data::EditFace;
+    let mut glb = fixture();
+    let original = glb.json["meshes"][0].clone();
+    let face = EditFace { primitive: 1, triangles: vec![0, 1], boundary: vec![0, 1, 2, 5] };
+    assert!(glb.set_edit_faces(0, std::slice::from_ref(&face)).unwrap());
+    assert_eq!(glb.json["nodes"][0]["mesh"], 1);
+    assert_eq!(glb.json["nodes"][1]["mesh"], 0);
+    assert_eq!(glb.json["meshes"][0], original);
+    let mut glb = reopen(&glb);
+    assert_eq!(glb.checked_faces(1).unwrap(), [face.clone()]);
+    let bytes = glb.encode().unwrap();
+    assert!(glb.edit_mesh_surface(0, 1, &[(1, 1)], MeshSurfaceEdit::Assign(0)).is_err());
+    assert_eq!(glb.encode().unwrap(), bytes, "不能发布只包含半个四边面的修改");
+    let corners = [(1, 0), (1, 1)];
+    glb.edit_mesh_surface(0, 1, &corners, MeshSurfaceEdit::Unwrap).unwrap();
+    let uv = glb.primitive_uv(0, 1).unwrap().unwrap();
+    let (_, indices) = glb.primitive_geometry(0, 1).unwrap();
+    for [a, b] in [[0, 3], [2, 4]] {
+        assert_eq!(uv[indices[a] as usize], uv[indices[b] as usize], "折面内部不能切开 UV");
+    }
+    glb.edit_mesh_surface(0, 1, &corners, MeshSurfaceEdit::Create { color: [1.;4], image: Some(png()) }).unwrap();
+    let mut glb = reopen(&glb);
+    assert_eq!(glb.checked_faces(1).unwrap(), [face]);
+    assert_eq!(glb.json["meshes"][0], original);
+    assert_eq!(glb.json["meshes"][1]["primitives"][1]["material"], 2);
+    assert_eq!(glb.json["meshes"][1]["primitives"][0]["material"], 0);
+    let parts = (0..2).map(|p| glb.primitive_geometry(0, p).unwrap()).collect::<Vec<_>>();
+    let check = std::sync::atomic::AtomicBool::new(false);
+    let valid = glb.json["meshes"][1]["extras"]["feathriseTopology"].clone();
+    for (field, invalid) in [("/hash", json!("stale")), ("/faces/0/boundary", json!([0,2,1,5])),
+        ("/faces/0/triangles", json!([0,0])), ("/faces/0/primitive", json!(2))] {
+        let mut bad = valid.clone();
+        *bad.pointer_mut(field).unwrap() = invalid;
+        glb.json["meshes"][1]["extras"]["feathriseTopology"] = bad;
+        let read = glb.mesh_editing_data(1, &parts, &check).unwrap();
+        assert!(read.stale && read.faces.is_empty());
+        assert!(glb.checked_faces(0).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn transforming_one_face_does_not_move_uv_of_unselected_neighbours() {
     let mut glb = fixture();
     let old = glb.primitive_uv(0, 1).unwrap().unwrap();

@@ -4,12 +4,13 @@ use super::{Report, SIZE, Vec2};
 pub(super) fn fill(
     bytes: &mut [u8],
     report: &Report,
+    mesh: &super::WorldMesh,
     triangle: impl Fn(usize) -> Option<[Vec2; 3]>,
 ) {
     let mut spans = vec![[0i32; 2]; (SIZE + 1) * SIZE];
     let pixel = |edge: f32| ((edge - 0.5).ceil() as usize).min(SIZE);
     for (channel, selection) in [&report.overlap, &report.stretch].into_iter().enumerate() {
-        for face in selection.iter() {
+        for face in selection.iter().filter_map(|face| mesh.face_triangle_range(face)).flatten() {
             let Some(mut points) = triangle(face) else {
                 continue;
             };

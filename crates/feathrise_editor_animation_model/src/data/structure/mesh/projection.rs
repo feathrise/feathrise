@@ -232,7 +232,15 @@ impl GlbStructure {
         { return Err(reject()); }
         let old_mesh = object_at(&before.json, "meshes", old_index)?;
         let new_mesh = object_at(&after.json, "meshes", new_index)?;
-        if !same_except(old_mesh, new_mesh, &["primitives"]) { return Err(reject()); }
+        if !same_except(old_mesh, new_mesh, &["primitives", "extras"]) { return Err(reject()); }
+        // 只允许更新经过当前几何验证的面映射。其他插件的 extras 仍必须逐项一致。
+        if old_mesh.get("extras") != new_mesh.get("extras") {
+            let empty = Value::Object(Map::new());
+            if !same_except(old_mesh.get("extras").unwrap_or(&empty), new_mesh.get("extras").unwrap_or(&empty),
+                &[super::polygons::KEY]) || after.checked_faces(new_index).is_err() {
+                return Err(reject());
+            }
+        }
         let old_primitives = list(old_mesh, "primitives")?;
         let new_primitives = list(new_mesh, "primitives")?;
         if old_primitives.len() != new_primitives.len() { return Err(reject()); }

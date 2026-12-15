@@ -57,16 +57,17 @@ impl MorphSource {
 pub(super) fn primitive_vertices(mesh: &WorldMesh, primitives: &[(Vec<Vec3>, Vec<u32>)], primitive: usize,
     kind: MeshElementKind, selected: &MeshSelection) -> Result<Vec<usize>, String>
 {
-    let faces = mesh.source_faces().ok_or("图元面映射已失效")?;
-    let belongs = |face: usize| faces.get(face).is_some_and(|value| value.primitive == primitive);
+    let belongs = |face: usize| mesh.face_sources(face).is_some_and(|values| values.iter().all(|s| s.primitive == primitive));
     let outside = "请仅选择当前图元内的点、边或面";
     if kind == MeshElementKind::Face {
         // 面有明确的原三角角号，不能连带写入相邻面上同位置的 UV 拆点。
         let mut result = Vec::new();
         for face in selected.iter() {
             if !belongs(face) { return Err(outside.into()); }
-            result.extend(faces[face].corners);
+            for source in mesh.face_sources(face).ok_or("图元面映射已失效")? { result.extend(source.corners); }
         }
+        result.sort_unstable();
+        result.dedup();
         return Ok(result);
     }
     if kind == MeshElementKind::Edge && !selected.iter().all(|edge| mesh.edge_faces(edge).any(belongs)) {

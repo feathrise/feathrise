@@ -83,13 +83,19 @@ pub(super) fn validate_native(before: &WorldMesh, after: &WorldMesh) -> Result<(
     {
         return Err("雕刻使面退化或接缝发生变化，请减小力度".into());
     }
-    for (old, new) in before.faces().iter().zip(after.faces()) {
-        if old.indices() != new.indices() {
+    // 一张编辑面的首三个边界点可能共线。逐个核对原渲染三角，以免漏掉对角线另一侧的翻转。
+    let triangles = before.source_faces().ok_or("雕刻来源缺少实际三角")?;
+    if after.source_faces().is_none_or(|t| t.len() != triangles.len()) {
+        return Err("雕刻改变了工作面，请减小力度".into());
+    }
+    for i in 0..triangles.len() {
+        let triangle = before.native_triangle(i).ok_or("雕刻来源缺少实际三角")?;
+        if after.native_triangle(i) != Some(triangle) || before.triangle_face(i) != after.triangle_face(i) {
             return Err("雕刻改变了工作面，请减小力度".into());
         }
         let normal = |mesh: &WorldMesh| {
-            let point = |i: usize| mesh.vertices[old.indices()[i] as usize].as_dvec3();
-            (point(1) - point(0)).cross(point(2) - point(0))
+            let [a,b,c] = triangle.map(|v| mesh.vertices[v].as_dvec3());
+            (b - a).cross(c - a)
         };
         if normal(before).dot(normal(after)) <= 0.0 {
             return Err("雕刻使三角面翻转，请减小力度".into());
@@ -292,6 +298,15 @@ mod tests {
         assert_eq!(falloff(span * 0.5, span, 10.0), 1.0);
         assert_eq!(falloff(span * 0.5 + Vec2::Y * 5.0, span, 10.0), 0.5);
         assert_eq!(falloff(span + Vec2::Y * 10.0, span, 10.0), 0.0);
+    }
+
+    #[test]
+    fn sculpt_checks_the_second_triangle_of_a_quad() {
+        let quad = |last| native_world_mesh(&[(vec![Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, last],
+            vec![0,1,2,0,2,3])], Mat4::IDENTITY).unwrap().join_native_faces(&[(0, 1, [0,1,2,3])]).unwrap();
+        let original = quad(Vec3::Y);
+        assert!(validate_native(&original, &quad(Vec3::Y + Vec3::Z * 0.1)).is_ok());
+        assert!(validate_native(&original, &quad(Vec3::X * 0.5)).is_err());
     }
 
     #[test]

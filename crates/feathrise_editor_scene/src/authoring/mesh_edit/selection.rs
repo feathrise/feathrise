@@ -1,10 +1,31 @@
 //! 随拓扑增长的点、边、面选区；快照共享未改动的位集，取消与后台预览使用同一份选择。
 
-use std::sync::Arc;
+use super::{mesh_geometry::WorldMesh, native_source::NativeSource, types::MeshElementKind};
+use std::{collections::HashMap, sync::Arc};
 
 /// 计数随选区快照一起复制和撤销，避免工具栏、检查器、状态栏各自逐帧扫描整个位集。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct MeshSelection(Arc<Vec<u64>>, usize);
+
+/// 跨文档换代时，只在后台将原选区映射到已读回的实际编辑面。
+#[derive(Clone)]
+pub(super) enum SelectionTransfer {
+    Elements(MeshElementKind, MeshSelection),
+    Reload(Arc<WorldMesh>, MeshElementKind, MeshSelection),
+    Surface(Arc<WorldMesh>, Arc<NativeSource>, MeshSelection),
+}
+
+impl SelectionTransfer {
+    pub(super) fn restore(self, mesh: &WorldMesh, source: Option<&NativeSource>) -> MeshSelection {
+        match self {
+            Self::Elements(kind, selected) if selected.fits(mesh.count(kind)) => selected,
+            Self::Reload(old, kind, selected) => selected.after_reload(kind, &old, mesh),
+            Self::Surface(old, before, selected) => source.map_or_else(MeshSelection::default, |after|
+                selected.after_surface(&old, mesh, &before.primitives, &after.primitives)),
+            _ => MeshSelection::default(),
+        }
+    }
+}
 
 impl MeshSelection {
     /// 等待票据只需判断共享选区是否换代，不在交互帧逐位比较大选区。
@@ -88,6 +109,60 @@ impl MeshSelection {
         self.0.is_empty()
     }
 
+    /// 位集尾部始终没有空字。采用后台选区时只核对最高一位，避免全选后在界面帧遍历所有面。
+    pub(super) fn fits(&self, count: usize) -> bool {
+        self.0.last().is_none_or(|word| self.0.len() * 64 - word.leading_zeros() as usize <= count)
+    }
+
+    /// 撤销或重做仅修改编辑分组时，按原始三角来源恢复选面。共边合并可重排工作三角，不能按行号重用。
+    pub(super) fn after_reload(self, kind: MeshElementKind, old: &WorldMesh, new: &WorldMesh) -> Self {
+        if self.is_empty() || old.source_vertices() != new.source_vertices() { return Self::default(); }
+        if old.edges() == new.edges() && old.faces() == new.faces() { return self; }
+        if kind != MeshElementKind::Face { return Self::default(); }
+        let (Some(before), Some(after)) = (old.source_faces(), new.source_faces()) else { return Self::default(); };
+        if before.len() != after.len() { return Self::default(); }
+        let mut sources = HashMap::with_capacity(before.len());
+        for (triangle, source) in before.iter().enumerate() {
+            let selected = old.triangle_face(triangle).is_some_and(|id| self.contains(id));
+            sources.insert((source.primitive, source.triangle), (source.corners, selected));
+        }
+        let mut result = Self::default();
+        for face in 0..new.faces().len() {
+            let Some(triangles) = new.face_sources(face) else { return Self::default(); };
+            let mut selected = true;
+            for source in triangles {
+                let Some((corners, active)) = sources.get(&(source.primitive, source.triangle)) else { return Self::default(); };
+                if *corners != source.corners { return Self::default(); }
+                selected &= *active;
+            }
+            if selected { result.insert(face); }
+        }
+        result
+    }
+
+    /// UV 和完整图元换材质均不改变编辑面顺序。部分分配时，写入器把选面压紧到追加的图元，
+    /// 未拆分图元（包括已经使用目标材质的图元）只按真实三角来源认领，不能沿用旧的全局面号。
+    fn after_surface(self, old: &WorldMesh, new: &WorldMesh, before: &[(Vec<bevy::prelude::Vec3>, Vec<u32>)],
+        after: &[(Vec<bevy::prelude::Vec3>, Vec<u32>)]) -> Self {
+        if old.faces().len() != new.faces().len() || after.len() < before.len() { return Self::default(); }
+        if before.len() == after.len() { return self; }
+        let mut retained = std::collections::HashSet::new();
+        for face in self.iter() {
+            let Some(first) = old.face_sources(face).and_then(|s| s.first()) else { return Self::default(); };
+            if before[first.primitive].1.len() == after[first.primitive].1.len() {
+                retained.insert((first.primitive, first.triangle));
+            }
+        }
+        let mut result = Self::default();
+        for face in 0..new.faces().len() {
+            let Some(first) = new.face_sources(face).and_then(|s| s.first()) else { return Self::default(); };
+            if first.primitive >= before.len() || retained.remove(&(first.primitive, first.triangle)) {
+                result.insert(face);
+            }
+        }
+        if result.len() == self.len() && retained.is_empty() { result } else { Self::default() }
+    }
+
     pub(super) fn same_storage(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -139,8 +214,48 @@ fn trim(words: &mut Vec<u64>) {
 }
 
 #[test]
+fn scene_surface_selection_follows_assigned_polygons_and_mixed_unchanged_parts() -> Result<(), String> {
+    use bevy::math::Mat4;
+    use feathrise_editor_animation_model::data::{GlbStructure, MeshSurfaceEdit};
+    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementAssetTarget, write_scene_placements_glb};
+    use std::sync::atomic::AtomicBool;
+
+    let mut scene = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121])).placements;
+    scene.schema_version = SCENE_SCHEMA_VERSION;
+    let mut record = crate::viewport::placement_move::interaction_tests::record();
+    record.asset_path.clear();
+    record.water_surfaces.clear();
+    record.asset_target = ScenePlacementAssetTarget::DEFAULT_CUBOID;
+    scene.placements.push(record);
+    let mut glb = GlbStructure::from_bytes(&write_scene_placements_glb(&scene, "scene.glb", None)?)?;
+    glb.prepare_surface(1)?;
+    let read = |glb: &GlbStructure| -> Result<_, String> {
+        let (id, parts, _, editing) = crate::authoring::source_glbs::read_editable_geometry(glb, 1, &AtomicBool::new(false))?;
+        let mesh = super::mesh_geometry::native_edit_mesh(&parts, None, Mat4::IDENTITY, editing)?;
+        Ok((id, parts, mesh))
+    };
+    let color = || MeshSurfaceEdit::Create { color: [1., 0., 0., 1.], image: None };
+    for (selected, edit, expected) in [
+        (MeshSelection::all(6), color(), MeshSelection::all(6)),
+        (MeshSelection::single(0), color(), MeshSelection::single(5)),
+        ([0, 5].into_iter().collect(), MeshSurfaceEdit::Assign(2), [4, 5].into_iter().collect()),
+    ] {
+        let (id, before, old) = read(&glb)?;
+        let chosen = selected.iter().flat_map(|f| old.face_sources(f).unwrap())
+            .map(|source| (source.primitive, source.triangle)).collect::<Vec<_>>();
+        assert!(glb.edit_mesh_surface(1, id, &chosen, edit)?);
+        let (_, after, new) = read(&glb)?;
+        assert_eq!(new.faces().len(), 6);
+        assert_eq!(selected.after_surface(&old, &new, &before, &after), expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn count_follows_word_boundaries_and_shared_snapshots() {
     let original = MeshSelection::all(65);
+    assert!(original.fits(65) && !original.fits(64));
+    assert!(MeshSelection::default().fits(0));
     let mut selected = original.clone();
     selected.insert(64);
     selected.toggle(63);

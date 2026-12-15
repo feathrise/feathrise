@@ -18,6 +18,7 @@ use std::{
 pub(crate) mod deletion;
 mod mesh_properties;
 mod primitive;
+pub(crate) mod surface;
 pub(crate) use mesh_properties::{SourceMeshHeight, SourceMeshProperties};
 pub(crate) use primitive::add as append_primitive;
 
@@ -54,6 +55,7 @@ struct OriginalGlb {
 
 #[derive(Clone)]
 pub(crate) struct SourceGlbVersion {
+    pub(crate) surface: Option<Arc<surface::SurfaceState>>,
     pub(crate) original_hash: String,
     pub(crate) content_hash: String,
     pub(crate) bytes: Arc<Vec<u8>>,
@@ -91,6 +93,13 @@ impl SourceGlbVersion {
     pub(crate) fn preview_bytes(&self) -> Result<Arc<Vec<u8>>, String> {
         if !self.preview_requires_rewrite { return Ok(self.bytes.clone()); }
         self.external.preview_bytes(&self.bytes).map(Arc::new)
+    }
+
+    /// 未保存的原生场景根从最近一次表面事务读取完整图元；几何手势仍在该实物基础上投影。
+    pub(crate) fn displayed_surface(&self, node: usize) -> Option<(Arc<Vec<u8>>, GlbExternalSnapshot, String)> {
+        let surface = self.surface.as_ref()?;
+        surface.nodes.values().any(|&value| value == node)
+            .then(|| (surface.bytes.clone(), self.external.clone(), surface.content_hash.clone()))
     }
 
     pub(crate) fn original_node_pose(&self, index: usize) -> Option<Transform> {
@@ -574,7 +583,11 @@ fn source_content_hash(file_hash: &str, external: &GlbExternalSnapshot) -> Strin
 async fn load_mesh_baseline(root: &Path, relative: &str, draft: &SourceGlbEdits)
     -> Result<Option<GlbStructure>, String>
 {
-    if draft.version(relative).is_none() { return Ok(None); }
+    let Some(version) = draft.version(relative) else { return Ok(None); };
+    // 场景内联表面事务已核验原作者配方，后续几何只允许在该受信快照上继续。
+    if let Some(surface) = &version.surface {
+        return version.external.open_structure(&surface.bytes).map(Some);
+    }
     let (bytes, _, external) = freeze_baseline_async(root, draft, relative).await?;
     let baseline = AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async move {
         external.open_structure(&bytes)
@@ -645,18 +658,25 @@ pub(crate) async fn read_mesh_async(
     target: &SourceGlbTarget,
     draft: &SourceGlbEdits,
     cancel: Arc<AtomicBool>,
-) -> Result<(usize, Vec<(Vec<Vec3>, Vec<u32>)>, Vec<Option<Vec<Vec3>>>, String), String> {
+) -> Result<(usize, Vec<(Vec<Vec3>, Vec<u32>)>, Vec<Option<Vec<Vec3>>>, Arc<feathrise_editor_animation_model::data::MeshEditingData>, String), String> {
     let (bytes, content_hash, external) = freeze_source_async(root, draft, &target.path).await?;
     let baseline = load_mesh_baseline(root, &target.path, draft).await?;
     let target_snapshot = target.clone();
     let draft_snapshot = draft.clone();
-    let (mesh, primitives, offsets) = AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async move {
+    let (mesh, primitives, offsets, editing) = AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async move {
         let document = external.open_structure(&bytes)?;
         let node = target_snapshot.for_version(&document, &draft_snapshot)?.node(&document)?;
         verify_mesh_source_for_node(&document, baseline.as_ref(), Some(node))?;
-        read_native_mesh_geometry(&document, node, &cancel)
+        read_editable_geometry(&document, node, &cancel)
     }).await?;
-    Ok((mesh, primitives, offsets, content_hash))
+    Ok((mesh, primitives, offsets, editing, content_hash))
+}
+
+pub(crate) fn read_editable_geometry(document: &GlbStructure, node: usize, cancel: &AtomicBool)
+    -> Result<(usize, Vec<(Vec<Vec3>, Vec<u32>)>, Vec<Option<Vec<Vec3>>>, Arc<feathrise_editor_animation_model::data::MeshEditingData>), String> {
+    let (mesh, primitives, offsets) = read_native_mesh_geometry(document, node, cancel)?;
+    let editing = document.mesh_editing_data(mesh, &primitives, cancel)?;
+    Ok((mesh, primitives, offsets, Arc::new(editing)))
 }
 
 /// 按原图元身份冻结位置和拓扑，供场景、独立 GLB 使用同一原生网格事务。
@@ -675,6 +695,7 @@ pub(crate) struct SourcePrimitivePositionEdit {
 /// 拓扑结果保留原图元顶点的来源，用于重建 UV、蒙皮和形态键等原生属性。
 #[derive(Clone)]
 pub(crate) struct SourcePrimitiveTopologyEdit {
+    pub(crate) faces: Arc<[feathrise_editor_animation_model::data::EditFace]>,
     pub(crate) primitive: usize,
     pub(crate) expected_positions: Arc<[Vec3]>,
     pub(crate) expected_indices: Arc<[u32]>,
@@ -857,9 +878,11 @@ fn edit_frozen(
             {
                 Arc::make_mut(&mut original_scene_meshes).entry(address.index).or_insert(mesh as usize);
             }
+            let surface = before.version(&path).and_then(|version| version.surface.clone());
             next.insert(
                 path,
                 SourceGlbVersion {
+                    surface,
                     file,
                     original_hash,
                     content_hash: source_content_hash(&bytes_hash(&bytes), &external),
@@ -956,6 +979,7 @@ fn edit_frozen(
             let node = source.node(&document)?;
             verify_mesh_source_for_node(&document, baseline.as_ref(), Some(node))?;
             verify_native_mesh_partition_baseline(&document, baseline.as_ref(), node, cancel)?;
+            let polygons = edits.iter().flat_map(|edit| edit.faces.iter());
             let edits: Vec<_> = edits.iter().map(|edit| PrimitiveTopologyEdit {
                 primitive: edit.primitive,
                 expected_positions: &edit.expected_positions,
@@ -964,7 +988,7 @@ fn edit_frozen(
                 positions: &edit.positions,
                 indices: &edit.indices,
             }).collect();
-            if !document.replace_mesh_topology(node, expected_mesh, &edits)? {
+            if !document.replace_editable_topology(node, expected_mesh, &edits, polygons)? {
                 return Ok(None);
             }
             check_edit_cancel(cancel)?;
@@ -1097,7 +1121,7 @@ pub(crate) fn read_mesh(root: &Path, target: &SourceGlbTarget, draft: &SourceGlb
     -> Result<(usize, Vec<(Vec<Vec3>, Vec<u32>)>, String), String>
 {
     bevy::tasks::block_on(read_mesh_async(root, target, draft, Arc::new(AtomicBool::new(false))))
-        .map(|(mesh, primitives, _, hash)| (mesh, primitives, hash))
+        .map(|(mesh, primitives, _, _, hash)| (mesh, primitives, hash))
 }
 
 #[cfg(test)]
@@ -1320,6 +1344,7 @@ mod mesh_source_tests {
         assert!(verify_scene_mesh_edit(&document).is_ok());
         let bytes = document.encode().unwrap();
         let version = SourceGlbVersion {
+            surface: None,
             original_hash: bytes_hash(&original), content_hash: bytes_hash(&bytes),
             original: OriginalGlb { bytes: Arc::new(original.clone()), canonical: path.canonicalize().unwrap() },
             external: bevy::tasks::block_on(GlbExternalSnapshot::capture_async(&path, Arc::new(original.clone()))).unwrap(),

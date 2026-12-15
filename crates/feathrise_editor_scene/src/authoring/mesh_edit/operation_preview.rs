@@ -177,7 +177,7 @@ pub(super) fn topology_preview(
             let (a, normal) = knife_plane(movement, cursor)?;
             topology_ops::knife_record_in(before, a, normal, movement.author_world)
         }
-        TopologyOperation::Subdivide(_) => unreachable!("细分由参数面板刷新"),
+        TopologyOperation::Subdivide(_) | TopologyOperation::JoinTriangles(_) => unreachable!("由拓扑参数面板刷新"),
     }
 }
 

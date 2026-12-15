@@ -115,6 +115,8 @@ impl MeshEditState {
     pub(crate) fn native_scene_base(&self) -> Option<super::native_source::SceneNativeEntry> {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         let super::native_source::NativeOrigin::Scene { object, source, edits, hash } = &target.origin else { return None; };
+        // 表面修改替换真实实例期间，不能给尚未认领的根派发投影。
+        if target.root == Entity::PLACEHOLDER && target.entity == Entity::PLACEHOLDER { return None; }
         Some(super::native_source::SceneNativeEntry { object: object.clone(), source: source.clone(),
             edits: edits.clone(), hash: hash.clone(), root: target.root, node: target.node,
             entity: target.entity, world: target.world })
@@ -147,9 +149,14 @@ impl MeshEditState {
         selection.start.zip(selection.current)
     }
 
-    #[cfg(feature = "validation")]
+    #[cfg(any(test, feature = "validation"))]
     pub(crate) fn input_ready(&self) -> bool {
         self.active() && self.world_mesh.is_some() && !self.moving()
+    }
+    #[cfg(any(test, feature = "validation"))]
+    pub(crate) fn mesh_counts(&self) -> Option<[usize; 3]> {
+        let mesh = self.world_mesh.as_ref()?;
+        Some([mesh.vertices.len(), mesh.edges().len(), mesh.faces().len()])
     }
     #[cfg(feature = "validation")]
     pub(crate) fn native_node(&self) -> Option<Entity> {
@@ -311,6 +318,13 @@ impl MeshEditState {
         );
         self.pivot = Some((self.kind, self.selected.clone(), origin));
         origin
+    }
+
+    pub(crate) fn quad_preview(&self) -> Option<QuadPreview> {
+        match self.movement.as_ref()?.topology? {
+            TopologyOperation::JoinTriangles(preview) => Some(preview),
+            _ => None,
+        }
     }
 
     pub(crate) fn subdivision_options(&self) -> Option<SubdivisionOptions> {

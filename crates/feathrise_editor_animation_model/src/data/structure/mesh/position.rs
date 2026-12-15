@@ -109,10 +109,12 @@ impl GlbStructure {
             return Ok(false);
         };
         let mut output = output.expect("实际网格变更已经准备追加缓冲");
+        let polygons = self.checked_faces(mesh_index).unwrap_or_default();
         let shared = self.mesh_is_shared(mesh_index)?;
         super::accessor::check_cancel(cancel)?;
         publish_node_mesh(&mut output.draft, node, mesh_index, mesh, shared)?;
         self.adopt_output(output.draft, output.output)?;
+        self.set_edit_faces(node, &polygons)?;
         Ok(true)
     }
 
