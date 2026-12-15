@@ -4,6 +4,8 @@ use super::{
     geometry::native_world_mesh,
     selection::MeshSelection,
     topology_ops::{extrude_native, knife_native},
+    mesh_geometry::{WorldMesh, native_edit_mesh},
+    paint::raster::Stroke,
 };
 use crate::{authoring::source_glbs, ui::terrain_objects::tree_shape_target};
 use bevy::prelude::*;
@@ -17,15 +19,40 @@ use std::{io::Cursor, path::Path, sync::Arc};
 const SHIRT_EDGE: u32 = 1024;
 
 const THREAD: [u8; 3] = super::SWATCHES[3];
+const BLOCK_SEAM: [(f32, f32); 4] = [(0.095, 1.49), (0., 1.31), (0., 0.99), (0.18, 0.99)];
 
 #[cfg(test)]
 mod texture_tests;
+
+pub(crate) mod outfit;
 
 /// 一次选择同一截面上的全部三角形，关节保留一圈真实的边，供后续蒙皮弯曲。
 enum Step {
     Cut(Vec3, f32),
     Extrude(usize, f32, f32),
     Legs(f32, f32),
+}
+
+fn change_ring(
+    document: &mut GlbStructure, id: usize, mesh: usize, select: &dyn Fn(Vec3) -> bool,
+    scale: Vec3, offset: Vec3,
+) -> Result<(), String> {
+    let (points, indices) = document.primitive_geometry(id, 0)?;
+    let mut positions = points.clone();
+    let mut affected = Vec::new();
+    for (i, p) in positions.iter_mut().enumerate() {
+        if select(*p) {
+            *p = scale * *p + offset;
+            affected.push(i as u32);
+        }
+    }
+    if affected.is_empty() { return Err("未选中目标顶点环".into()); }
+    document.replace_mesh_positions_transformed(id, mesh, &[PrimitivePositionEdit {
+        primitive: 0, expected_positions: &points, expected_indices: &indices, positions: &positions,
+    }], &[PrimitivePositionTransform {
+        primitive: 0, local_linear: Mat3::from_diagonal(scale), affected: &affected, mirrored: &[], weighted: &[],
+    }])?;
+    Ok(())
 }
 
 fn model(document: &mut GlbStructure) -> Result<(), String> {
@@ -35,23 +62,8 @@ fn model(document: &mut GlbStructure) -> Result<(), String> {
     let node = document.children(parent)?.into_iter().find(|n| n.mesh.is_some()).ok_or("未创建立方体")?;
     let mesh = node.mesh.ok_or("立方体网格缺失")?;
     let id = node.index;
-    let change = |document: &mut GlbStructure, select: &dyn Fn(Vec3) -> bool, scale: Vec3, offset: Vec3| -> Result<(), String> {
-        let (points, indices) = document.primitive_geometry(id, 0)?;
-        let mut positions = points.clone();
-        let mut affected = Vec::new();
-        for (i, p) in positions.iter_mut().enumerate() {
-            if select(*p) {
-                *p = scale * *p + offset;
-                affected.push(i as u32);
-            }
-        }
-        if affected.is_empty() { return Err("未选中目标顶点环".into()); }
-        document.replace_mesh_positions_transformed(id, mesh, &[PrimitivePositionEdit {
-            primitive: 0, expected_positions: &points, expected_indices: &indices, positions: &positions,
-        }], &[PrimitivePositionTransform {
-            primitive: 0, local_linear: Mat3::from_diagonal(scale), affected: &affected, mirrored: &[], weighted: &[],
-        }])?;
-        Ok(())
+    let change = |document: &mut GlbStructure, select: &dyn Fn(Vec3) -> bool, scale, offset| {
+        change_ring(document, id, mesh, select, scale, offset)
     };
     // 从立方体缩放成躯干。底面留出双腿间隙，横切肩线后两侧各选一个连续面区。
     let (cube, _) = document.primitive_geometry(id, 0)?;
@@ -120,14 +132,7 @@ fn model(document: &mut GlbStructure) -> Result<(), String> {
     document.edit_mesh_surface(id, mesh, &tunic, MeshSurfaceEdit::Transform {
         offset: Vec2::new(0.015, 0.01), angle: 0.08, scale: 0.88,
     })?;
-    let mut png = Cursor::new(Vec::new());
-    let pattern = image::RgbImage::from_fn(SHIRT_EDGE, SHIRT_EDGE, |x, y| image::Rgb(if (x + y) % 16 < 2 {
-        [44, 162, 160]
-    } else { [15, 133, 145] }));
-    pattern.write_to(&mut png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
-    document.edit_mesh_surface(id, mesh, &tunic, MeshSurfaceEdit::Create {
-        color: [1.;4], image: Some(Arc::from(png.into_inner())),
-    })?;
+    document.edit_mesh_surface(id, mesh, &tunic, fabric()?)?;
     let skin = faces(document, &|p| p.y > 1.515 || p.x.abs() > 0.751)?;
     document.edit_mesh_surface(id, mesh, &skin, MeshSurfaceEdit::Create {
         color: [0.94, 0.52, 0.29, 1.], image: None,
@@ -135,28 +140,53 @@ fn model(document: &mut GlbStructure) -> Result<(), String> {
     let pants = faces(document, &|_| true)?;
     document.edit_mesh_surface(id, mesh, &pants, super::material_nodes::Graph::trousers()?.bake()?)?;
     // 在衣襟上画一对金线。按建模视口投射真实三维笔触，校验分材质后仍使用原始面角。
-    let (stroke, picked) = shirt(document, id, mesh)?;
+    let (stroke, picked) = shirt(document, id, mesh, BLOCK_SEAM)?;
     if !stroke.apply(document, &picked)? || stroke.sample(document, &picked)? != THREAD {
         return Err("角色衣襟未写入画笔颜色".into());
     }
     Ok(())
 }
 
-fn shirt(document: &GlbStructure, id: usize, mesh: usize)
-    -> Result<(super::paint::raster::Stroke, super::mesh_geometry::WorldMesh), String>
-{
-    let primitives = (0..3).map(|i| document.primitive_geometry(id, i)).collect::<Result<Vec<_>,_>>()?;
-    let picked = native_world_mesh(&primitives, Mat4::IDENTITY)?;
+fn fabric() -> Result<MeshSurfaceEdit, String> {
+    let pattern = image::RgbImage::from_fn(SHIRT_EDGE, SHIRT_EDGE, |x, y| image::Rgb(if (x + y) % 16 < 2 {
+        [44, 162, 160]
+    } else { [15, 133, 145] }));
+    image_material(pattern)
+}
+
+fn image_material(pattern: image::RgbImage) -> Result<MeshSurfaceEdit, String> {
+    let mut png = Cursor::new(Vec::new());
+    pattern.write_to(&mut png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    Ok(MeshSurfaceEdit::Create {
+        color: [1.;4], image: Some(Arc::from(png.into_inner())),
+    })
+}
+
+fn editable(doc: &GlbStructure, id: usize) -> Result<WorldMesh, String> {
+    let (_, parts, _, editing) = source_glbs::read_editable_geometry(doc, id, &std::sync::atomic::AtomicBool::new(false))?;
+    if editing.stale { return Err("角色编辑后多边面映射失效".into()); }
+    native_edit_mesh(&parts, None, Mat4::IDENTITY, editing)
+}
+
+/// 以工作台视口的投影落笔，实际命中面、纹素半径和镜像均走原画笔。
+fn brush(
+    id: usize, mesh: usize, eye: Vec3, path: &[(f32, f32)], color: [u8; 3], radius: f32,
+) -> Result<Stroke, String> {
     let camera = crate::viewport::placement_move::MoveCamera::from_projection(
         &Projection::Perspective(PerspectiveProjection::default()),
-        &GlobalTransform::from(Transform::from_xyz(0., 1.25, 2.5)), Vec2::splat(512.), 1.,
+        &GlobalTransform::from(Transform::from_translation(eye)), Vec2::splat(512.), 1.,
     ).ok_or("角色画布相机无效")?;
-    let points = [(0.095, 1.49), (0., 1.31), (0., 0.99), (0.18, 0.99)]
-        .into_iter().map(|(x, y)| camera.project(Vec3::new(x, y, 0.105)))
-        .collect::<Option<Vec<_>>>().ok_or("衣襟笔触超出视口")?;
-    let stroke = super::paint::raster::Stroke { camera, points, node: id, expected: mesh,
-        radius: 3., color: THREAD, mode: super::PaintAction::Brush, mirror: Some(Mat4::IDENTITY) };
-    Ok((stroke, picked))
+    let points = path.iter().map(|&(x, y)| camera.project(Vec3::new(x, y, 0.105)))
+        .collect::<Option<Vec<_>>>().ok_or("画笔超出角色视口")?;
+    Ok(Stroke { camera, points, node: id, expected: mesh,
+        radius, color, mode: super::PaintAction::Brush, mirror: Some(Mat4::IDENTITY) })
+}
+
+fn shirt(document: &GlbStructure, id: usize, mesh: usize, seam: [(f32, f32); 4])
+    -> Result<(Stroke, WorldMesh), String>
+{
+    let stroke = brush(id, mesh, Vec3::new(0., 1.25, 2.5), &seam, THREAD, 3.)?;
+    Ok((stroke, editable(document, id)?))
 }
 
 pub(crate) fn author(path: &Path) -> Result<(), String> {
@@ -168,6 +198,10 @@ pub(crate) fn author(path: &Path) -> Result<(), String> {
 
 /// 独立读取标准 GLB，检查纹理、材质分区与每个面的 UV 一直保留到调权和动画落盘后。
 pub(crate) fn verify(path: &Path, skinned: bool) -> Result<serde_json::Value, String> {
+    verify_surface(path, skinned, 3)
+}
+
+fn verify_surface(path: &Path, skinned: bool, material_count: usize) -> Result<serde_json::Value, String> {
     let model = bevy::gltf::gltf::Gltf::open(path).map_err(|e| e.to_string())?;
     let mut triangles = 0;
     let mut materials = std::collections::BTreeSet::new();
@@ -214,7 +248,7 @@ pub(crate) fn verify(path: &Path, skinned: bool) -> Result<serde_json::Value, St
         let image = image::load_from_memory(png).map_err(|e| e.to_string())?;
         if image.width() != 512 || image.height() != 512 { return Err("节点烘焙尺寸错误".into()); }
     }
-    if triangles <= 12 || materials.len() != 3 || !textured || skinned != model.skins().next().is_some()
+    if triangles <= 12 || materials.len() != material_count || !textured || skinned != model.skins().next().is_some()
         || (skinned && !["Idle","Walk","Run"].iter().all(|clip| clips.contains(clip))) {
         return Err(format!("角色回读失败，{triangles} 三角，材质 {materials:?}，贴图 {textured}，动作 {clips:?}"));
     }

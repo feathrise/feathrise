@@ -142,6 +142,13 @@ fn disk_hot_reload_updates_only_owned_geometry_then_material_without_corrupting_
             mime_type: None
         }
     ));
+    // 真实原子换图后主文件字节没变，旧文档仍只显示原快照，后台比较须识别外链变化。
+    use feathrise_editor_animation_model::data::AnimationDocument;
+    let model_path = fixture.paths.assets.join(MODEL);
+    let before = AnimationDocument::load(&model_path).unwrap();
+    assert!(before.references_external(&fixture.paths.assets.join(TEXTURE)));
+    assert!(!before.references_external(&fixture.paths.assets.join("elsewhere/albedo.png")));
+    let original_preview = before.encode_self_contained_preview().unwrap();
     let texture = Arc::new(fs::read(fixture.paths.assets.join(TEXTURE)).unwrap());
     let IoResult::Written { bytes: texture, .. } =
         write(&fixture.paths, Mutation::Texture, texture).unwrap()
@@ -151,6 +158,12 @@ fn disk_hot_reload_updates_only_owned_geometry_then_material_without_corrupting_
     let decoded = image::load_from_memory(&texture).unwrap().to_rgba8();
     assert_eq!(decoded.dimensions(), (2, 2));
     assert_eq!(decoded.get_pixel(0, 0).0, PIXEL);
+    assert_eq!(fs::read(&model_path).unwrap(), *material);
+    assert!(!before.disk_unchanged(&model_path).unwrap());
+    assert_eq!(before.encode_self_contained_preview().unwrap(), original_preview);
+    let reloaded = AnimationDocument::load(&model_path).unwrap();
+    assert!(reloaded.disk_unchanged(&model_path).unwrap());
+    assert_ne!(reloaded.encode_self_contained_preview().unwrap(), original_preview);
 }
 
 #[test]

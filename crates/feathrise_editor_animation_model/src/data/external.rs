@@ -173,6 +173,13 @@ pub(super) fn image_mime(uri: &str, bytes: &[u8]) -> Option<&'static str> {
 }
 
 impl AnimationDocument {
+    /// 预览监听只按已冻结的工程文件身份认领外链变更，不在帧内重读或遍历所有 URI。
+    pub fn references_external(&self, path: &Path) -> bool {
+        self.source.external.binary_search_by(|entry| entry.path.as_path().cmp(path)).is_ok()
+    }
+
+    pub fn has_external_files(&self) -> bool { !self.source.external.is_empty() }
+
     /// 判断显示副本是否需要改写 URI；可在后台冻结文档时复用，避免每次手势重解析普通 GLB。
     pub fn requires_self_contained_preview(&self) -> bool {
         // Bevy 会先把整个 URI 解转义为 UTF-8，百分号编码的二进制必须只在显示副本中转为 base64。
@@ -250,7 +257,11 @@ impl<'a> ExternalCapture<'a> {
         Ok(bytes)
     }
 
-    pub fn finish(self) -> Arc<[FrozenExternal]> { self.entries.into() }
+    pub fn finish(mut self) -> Arc<[FrozenExternal]> {
+        // URI 查找不依赖顺序。后台以真实路径排序，让外链图片事件可直接二分查询。
+        self.entries.sort_by(|a, b| a.path.cmp(&b.path));
+        self.entries.into()
+    }
 }
 
 impl FrozenExternal {

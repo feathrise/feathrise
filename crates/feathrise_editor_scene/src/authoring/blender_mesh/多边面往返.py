@@ -3,11 +3,13 @@
 
 import hashlib
 import json
+import runpy
 import struct
 import sys
 import uuid
 from collections import defaultdict
 from contextlib import contextmanager
+from pathlib import Path
 
 import bmesh
 import bpy
@@ -20,6 +22,8 @@ KEY = "feathriseTopology"
 RECIPE = "feathrise_builtin"
 BINDING = "feathrise_builtin_mesh"
 GEOMETRY = "feathrise_geometry_hash"
+MATERIAL_NODES = "feathriseMaterialNodes"
+RigClips = runpy.run_path(str(Path(__file__).with_name("骨架动作往返.py")))["RigClips"]
 
 
 def warn(message):
@@ -305,6 +309,28 @@ def surface(material):
             pbr.get("roughnessFactor", 1), material.get("doubleSided", False))
 
 
+def shader_state(material):
+    # 材质图可能经 Blender 重新布局。只比较节点、输入、连线和实际贴图，移动节点不改变材质。
+    tree = material.node_tree
+    if not tree:
+        return None
+    nodes = []
+    for node in tree.nodes:
+        image = getattr(node, "image", None)
+        texture = None
+        if image:
+            if image.is_dirty or not image.packed_file:
+                return None
+            texture = image.session_uid, hashlib.sha256(image.packed_file.data).digest()
+        inputs = []
+        for socket in node.inputs:
+            value = getattr(socket, "default_value", None)
+            inputs.append(tuple(value) if hasattr(value, "__len__") else value)
+        nodes.append((node.name, node.type, node.mute, inputs, texture))
+    return nodes, [(link.from_node.name, link.from_socket.identifier, link.to_node.name,
+                    link.to_socket.identifier) for link in tree.links]
+
+
 def frame(mesh, skinned_object, settings, morphs):
     # 此处拿到的是官方插件实际使用的求值后网格，包含修改器。导出器可按材质拆图元、按法线/UV 拆点。
     mesh.calc_loop_triangles()
@@ -379,6 +405,8 @@ class PolygonSession:
         self.recipes = {}
         self.nodes = {}
         self.states = {}
+        self.clips = None
+        self.material_recipes = {}
         self.exported = {}
         self.error = None
         self.used = False
@@ -456,6 +484,35 @@ class PolygonSession:
                 self.states[number] = state(mesh)
         except Exception as error:
             warn(f"{mesh.name} 无法验证多边面，保留实际三角形。{error}")
+
+    def gather_import_material_after_hook(self, source, vertex_color, material, gltf):
+        # 官方导入把含 null 插口的 JSON 图退化成 Python 字符串。只保留原结构，拒绝解析字符串。
+        graph = source.extras.get(MATERIAL_NODES) if isinstance(source.extras, dict) else None
+        if isinstance(graph, dict):
+            if MATERIAL_NODES in material:
+                del material[MATERIAL_NODES]
+            state = shader_state(material)
+            if state:
+                self.material_recipes[material.session_uid] = state, graph
+
+    def gather_material_hook(self, output, material, settings):
+        # 这里拿到的通常是依赖图的求值副本，副本的 session_uid 为零。
+        material = material.original
+        entry = self.material_recipes.get(material.session_uid)
+        if entry and entry[0] == shader_state(material):
+            output.extras = output.extras or {}
+            output.extras[MATERIAL_NODES] = entry[1]
+
+    def gather_import_scene_after_animation_hook(self, source, scene, gltf):
+        if gltf.data.animations and gltf.data.skins:
+            self.clips = RigClips(scene, gltf)
+
+    def gather_gltf_hook(self, active, scenes, animations, settings):
+        if self.clips:
+            try:
+                self.clips.restore(animations)
+            except Exception as error:
+                self.error = error
 
     def gather_mesh_hook(self, output, mesh, skinned, groups, modifiers, materials, settings):
         self.used = True

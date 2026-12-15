@@ -106,6 +106,12 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                 if state.phase==Phase::MaterialSlots {return Err(format!("材质槽验收超时：{}；{}",material_slots::diagnostic(world),bridge::diagnostic(world)));}
                 #[cfg(feature = "validation")]
                 if state.phase==Phase::ClipTiming {return Err(format!("动画时间编辑验收超时：{}；{}",clip_timing::diagnostic(world),bridge::diagnostic(world)));}
+                if matches!(state.phase, Phase::OpenModel | Phase::MeshReload | Phase::MaterialReload | Phase::TextureReload) {
+                    let evidence = json!({"initial":state.model_before, "mesh":state.model_mesh, "material":state.model_material,
+                        "probe":bridge::model_probe(world, MODEL)?, "baseline":state.event_baseline, "events":state.events,
+                        "document_ready":displayed_model_ready(world)});
+                    return Err(format!("动画资产验收超时：{:?}；{}；{}",state.phase,evidence,bridge::diagnostic(world)));
+                }
                 return Err(format!("动画资产验收超时：{:?}；{}",state.phase,bridge::diagnostic(world)));
             }
             observe_events(world,&mut state)?;
@@ -650,7 +656,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     }
                 }
                 Phase::OpenModel=>{
-                    if !expanded_model_ready(world, MODEL) { return Ok(()); }
+                    if !expanded_model_ready(world, MODEL) || !displayed_model_ready(world) { return Ok(()); }
                     let Some(probe)=bridge::model_probe(world,MODEL)?else{return Ok(());};
                     state.model_before=Some(probe);launch_write(&mut state,Mutation::Mesh)?;state.phase=Phase::MeshWrite;
                 }
@@ -663,18 +669,23 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                 Phase::MeshReload=>{
                     let Some(probe)=bridge::model_probe(world,MODEL)?else{return Ok(());};let before=state.model_before.as_ref().unwrap();
                     let expected=before.positions.iter().map(|point|[point[0]*1.375,point[1],point[2]]).collect::<Vec<_>>();
-                    if probe.generation<=before.generation||probe.positions!=expected||state.events.mesh<=state.event_baseline.mesh||state.events.gltf<=state.event_baseline.gltf{return Ok(());}
+                    if !projection_reloaded(world, before, &probe) || probe.positions != expected
+                        || state.events.mesh <= state.event_baseline.mesh || state.events.gltf <= state.event_baseline.gltf { return Ok(()); }
                     state.model_mesh=Some(probe);launch_write(&mut state,Mutation::Material)?;state.phase=Phase::MaterialWrite;
                 }
                 Phase::MaterialReload=>{
                     let Some(probe)=bridge::model_probe(world,MODEL)?else{return Ok(());};let mesh=state.model_mesh.as_ref().unwrap();
-                    if probe.generation<=mesh.generation||!near_color(probe.base_color_linear,COLOR)||(probe.roughness-0.45).abs()>0.00001||state.events.material<=state.event_baseline.material{return Ok(());}
+                    if !projection_reloaded(world, mesh, &probe) || !near_color(probe.base_color_linear, COLOR)
+                        || (probe.roughness - 0.45).abs() > 0.00001 || state.events.material <= state.event_baseline.material
+                        || state.events.gltf <= state.event_baseline.gltf { return Ok(()); }
                     if probe.positions!=mesh.positions{return Err("材质热更意外改变原顶点".into());}
                     state.model_material=Some(probe);launch_write(&mut state,Mutation::Texture)?;state.phase=Phase::TextureWrite;
                 }
                 Phase::TextureReload=>{
                     let Some(probe)=bridge::model_probe(world,MODEL)?else{return Ok(());};
-                    if probe.image_size!=[2,2]||probe.first_pixel!=PIXEL||state.events.image<=state.event_baseline.image{return Ok(());}
+                    if !projection_reloaded(world, state.model_material.as_ref().unwrap(), &probe)
+                        || probe.image_size != [2, 2] || probe.first_pixel != PIXEL
+                        || state.events.image <= state.event_baseline.image { return Ok(()); }
                     if probe.positions!=state.model_mesh.as_ref().unwrap().positions||!near_color(probe.base_color_linear,COLOR){return Err("贴图热更意外回退Mesh或材质".into());}
                     state.model_texture=Some(probe);
                     state.pulse=Some(crate::standalone::validation_fixture::request_scene_tab(world)?);state.phase=Phase::ReturnScene;
@@ -912,6 +923,20 @@ fn expanded_model_ready(world: &mut World, path: &str) -> bool {
         world.write_message(OpenAssetPreview { path: path.into() });
     }
     false
+}
+
+/// 先等原始文件完成作者文档投影，避免把第一次临时根接管当成外部改写的结果。
+fn displayed_model_ready(world: &World) -> bool {
+    let editor = world.resource::<AnimationEditorState>();
+    let preview = world.resource::<AssetPreviewState>();
+    !editor.busy() && editor.document_snapshot().is_some_and(|document|
+        preview.selected_path.as_deref() == Some(MODEL) && preview.displayed_model_document(&document).is_some())
+}
+
+/// 同一标签的完整草稿投影沿用建模代次，真实 Scene0 根与图元实体随文件版本更换。
+/// 各阶段还必须收到原磁盘资源的 Modified 并核对更新后的几何、材质或贴图像素。
+fn projection_reloaded(world: &World, before: &bridge::ModelProbe, current: &bridge::ModelProbe) -> bool {
+    before.root != current.root && before.mesh_entity != current.mesh_entity && displayed_model_ready(world)
 }
 
 fn launch_write(state: &mut Fixture, mutation: Mutation) -> Result<(), String> {

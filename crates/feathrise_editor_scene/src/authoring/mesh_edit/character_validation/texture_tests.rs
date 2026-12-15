@@ -54,7 +54,7 @@ fn texture_paint_reloads_mirrored_shirt_undo_and_erase() -> Result<(), String> {
             .find(|&i| draft.node(i).is_ok_and(|n| n.mesh.is_some()))
             .unwrap();
         let expected = draft.node(node)?.mesh.unwrap();
-        let (mut stroke, mesh) = shirt(draft, node, expected)?;
+        let (mut stroke, mesh) = shirt(draft, node, expected, super::BLOCK_SEAM)?;
         // 从对侧读取，防止只有原笔触生效。抹去一侧后另一侧不变。
         let clicked = stroke.points[0];
         stroke.points = vec![Vec2::new(-clicked.x, clicked.y)];

@@ -20,8 +20,10 @@ use std::{
 };
 
 const BRIDGE: &str = include_str!("网格编辑会话.py");
-const POLYGONS: &str = include_str!("多边面往返.py");
-const POLYGONS_FILENAME: &str = "多边面往返.py";
+const BRIDGE_MODULES: &[(&str, &str)] = &[
+    ("多边面往返.py", include_str!("多边面往返.py")),
+    ("骨架动作往返.py", include_str!("骨架动作往返.py")),
+];
 const VERSION: &str = "save.version";
 const RESULT: &str = "model.glb";
 const GLB_FORMAT_MAX_BYTES: u64 = u32::MAX as u64; // GLB 文件头以 32 位无符号整数记录文件总长度。
@@ -412,7 +414,9 @@ fn changed(path: &Path) -> String {
 
 fn cleanup_file_directory(directory: &Path) {
     // 文件导入会话不拥有任何 Blend 或 GLB；作者可以主动另存到会话目录。
-    for name in ["bridge.py", POLYGONS_FILENAME, EXPORTER_FILENAME, VERSION, ".save.version.tmp", "stdout.log", "stderr.log"] {
+    for name in ["bridge.py", EXPORTER_FILENAME, VERSION, ".save.version.tmp", "stdout.log", "stderr.log"]
+        .into_iter().chain(BRIDGE_MODULES.iter().map(|(name, _)| *name))
+    {
         let _ = fs::remove_file(directory.join(name));
     }
     let _ = fs::remove_dir(directory);
@@ -461,7 +465,9 @@ fn prepare_bridge(directory: &Path) -> Result<(PathBuf, PathBuf), String> {
     let exporter = blender_export::prepare(directory, std::env::var_os("FEATHRISE_BLENDER_TOOLS_DIR"))?;
     let script = directory.join("bridge.py");
     fs::write(&script, BRIDGE).map_err(|error| error.to_string())?;
-    fs::write(directory.join(POLYGONS_FILENAME), POLYGONS).map_err(|error| error.to_string())?;
+    for &(name, module) in BRIDGE_MODULES {
+        fs::write(directory.join(name), module).map_err(|error| error.to_string())?;
+    }
     Ok((script, exporter))
 }
 
@@ -565,8 +571,9 @@ fn cleanup_directory(directory: &Path) {
             .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()));
         let exporter_stage = name.strip_prefix(".model.").and_then(|value| value.strip_suffix(".exporting.glb"))
             .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()));
-        if backup || exporter_stage || matches!(name.as_ref(), "model.blend" | RESULT | "input.glb"
-            | "bridge.py" | POLYGONS_FILENAME | EXPORTER_FILENAME | VERSION | ".save.version.tmp" | "stdout.log" | "stderr.log" | "quit.blend")
+        if backup || exporter_stage || BRIDGE_MODULES.iter().any(|(file, _)| *file == &*name)
+            || matches!(name.as_ref(), "model.blend" | RESULT | "input.glb"
+            | "bridge.py" | EXPORTER_FILENAME | VERSION | ".save.version.tmp" | "stdout.log" | "stderr.log" | "quit.blend")
         {
             let _ = fs::remove_file(entry.path());
         }

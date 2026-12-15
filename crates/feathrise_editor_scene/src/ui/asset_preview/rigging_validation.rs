@@ -209,6 +209,7 @@ struct Run {
     source_hashes: Option<[String; 3]>,
     generate: bool,
     motions: bool,
+    outfit: bool,
     pointer: Option<(DVec2, u8)>,
     previous_output: Option<String>,
     click: Option<(Entity, bool)>,
@@ -253,7 +254,8 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
     let isolated_plugins = std::env::var_os("FEATHRISE_VALIDATION_GLOBAL_PLUGINS")
         .and_then(|path| PathBuf::from(path).canonicalize().ok());
     let mode = std::env::var("FEATHRISE_CHARACTER_VALIDATION");
-    let motions = mode.as_deref() == Ok("motion");
+    let outfit = mode.as_deref() == Ok("outfit");
+    let motions = outfit || mode.as_deref() == Ok("motion");
     let generate = motions || mode.as_deref() == Ok("humanoid");
     let character = generate || mode.as_deref() == Ok("1");
     let (prefs, plugins) = if character {
@@ -297,6 +299,16 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
         let expected = exercise["model_sha256"]
             .as_str()
             .ok_or("缺少上一轮已生成模型摘要")?;
+        // 可选的 Blender 往返必须同时匹配首次正式保存与本次落盘的摘要。
+        let exchange;
+        let expected = if outfit && root.join("blender.json").is_file() {
+            exchange = serde_json::from_slice::<Value>(&fs::read(root.join("blender.json")).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+            if exchange["passed"] != true || exchange["input_sha256"] != expected {
+                return Err("Blender 往返没有使用本轮制作的原始角色".into());
+            }
+            exchange["output_sha256"].as_str().ok_or("Blender 回执没有导出模型摘要")?
+        } else { expected };
         if exercise["passed"] != true || hash(&assets, OUTPUT)? != expected {
             return Err("重开前落盘模型与上次验收不同".into());
         }
@@ -318,7 +330,7 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
         (None, backend)
     };
     app.insert_resource(Run {
-        generate, motions, pointer: None,
+        generate, motions, outfit, pointer: None,
         source_hashes: if character { None } else { Some(hashes(&assets)?) },
         root,
         assets,
@@ -1094,8 +1106,19 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                     Some(state.sessions.get(&assets.join(OUTPUT)).ok_or("缺少动作作者会话")?.document.clone())
                 } else { None };
                 let playback = run.motion.take();
+                let outfit = run.outfit;
+                let operations = *world.resource::<feathrise_editor_glb_model::weights::WeightOperations>();
                 run.verify = Some(IoTaskPool::get().spawn(async move {
+                    let path = assets.join(OUTPUT);
+                    let adjustment = if outfit && !reopen {
+                        // 先核对面板保存的原骨架和曲线，再用同一文件走网格编辑与跨图元调权。
+                        humanoid::verify(&assets, expected.clone())?;
+                        let clothed = character_validation::outfit::author(&path)?;
+                        Some(character_motion::adjust_and_save(&path, clothed, operations).await?)
+                    } else { None };
                     let mut proof = humanoid::verify(&assets, expected)?;
+                    if outfit { proof["outfit"] = character_validation::outfit::verify(&path)?; }
+                    if let Some(adjustment) = adjustment { proof["adjustment"] = adjustment; }
                     if let Some(playback) = playback { proof["playback"] = playback; }
                     Ok(proof)
                 }));

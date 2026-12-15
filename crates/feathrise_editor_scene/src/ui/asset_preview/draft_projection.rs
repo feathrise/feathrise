@@ -111,6 +111,7 @@ struct SourceWatch {
     tab: u64,
     generation: u64,
     source_gltf: Handle<Gltf>,
+    recheck_images: bool,
 }
 
 
@@ -216,6 +217,7 @@ pub(super) fn install(app: &mut App) {
 /// 候选使用临时资产路径，仍须保留源 GLB 句柄观察磁盘换代。
 fn watch_source(
     mut events: feathrise_scene_core::residency::ResidentAssetEventReader<Gltf>,
+    mut images: Option<feathrise_scene_core::residency::ResidentAssetEventReader<Image>>,
     mut projection: ResMut<DraftProjection>,
     mut preview: ResMut<AssetPreviewState>,
     workspace: Res<AssetPreviewWorkspace>,
@@ -232,17 +234,19 @@ fn watch_source(
     let Some(((tab, path), model)) = source else {
         projection.source = None;
         events.clear();
+        if let Some(images) = images.as_mut() { images.clear(); }
         return;
     };
     let same_source = projection.source.as_ref().is_some_and(|source|
         &source.path == path && source.tab == tab && source.generation == model.generation);
     if !same_source {
         projection.source = Some(SourceWatch { path: path.clone(), tab,
-            generation: model.generation, source_gltf: server.load(path.clone()) });
+            generation: model.generation, source_gltf: server.load(path.clone()), recheck_images: false });
         // 新订阅也须消费已排队的同句柄事件；文件比较会过滤属于自身保存的通知。
     }
     // 完整根升级不改变磁盘源，仍要消费同一帧已排队事件。
-    let source = projection.source.as_ref().expect("已认领当前磁盘来源");
+    let projecting = projection.task.is_some() || projection.candidate.is_some();
+    let source = projection.source.as_mut().expect("已认领当前磁盘来源");
     let overflow = events.len() > 128;
     let changed = events.read().take(128).any(|event| match event {
         AssetEvent::Modified { id } | AssetEvent::Removed { id } => {
@@ -251,10 +255,27 @@ fn watch_source(
         _ => false,
     });
     events.clear();
-    if !overflow && !changed { return; }
-    let Some(path) = preview.selected_path.as_ref().map(|path| host.asset_root().join(path)) else { return; };
-    if editor.active.as_deref() != Some(path.as_path()) { return; }
-    mark_model_changed(&mut editor, &mut preview, &path);
+    // 完整预览已将外链贴图冻结到临时 GLB，原 PNG 修改只发 Image 事件。
+    // 仅认领当前模型引用的项目图片，仍由动画单槽复核磁盘，脏会话保留历史。
+    let mut reload = overflow || changed;
+    if let Some(images) = images.as_mut() {
+        if !reload && let Some(session) = editor.active.as_ref().and_then(|path| editor.sessions.get(path))
+            && session.document.has_external_files() {
+            source.recheck_images |= images.len() > 128;
+            reload = images.read().take(128).any(|event| {
+                let AssetEvent::Modified { id } = event else { return false; };
+                server.get_path(*id).is_some_and(|asset| asset.label().is_none()
+                    && asset.source() == &bevy::asset::io::AssetSourceId::Default
+                    && session.document.references_external(&host.asset_root().join(asset.path())))
+            });
+        }
+        images.clear();
+    }
+    // 临时 GLB 自己也能产生大量图片 Added 事件。超预算时只约一次空闲磁盘复核，
+    // 不让候选反复取消和重建。已确认的源文件修改仍立即阻止采用旧版本。
+    if !reload && (!source.recheck_images || projecting || editor.busy()) { return; }
+    source.recheck_images = false;
+    mark_model_changed(&mut editor, &mut preview, &host.asset_root().join(path), reload);
 }
 
 #[cfg(test)]
@@ -262,13 +283,15 @@ pub(super) fn install_source_watch_for_tests(app: &mut App) {
     app.init_resource::<DraftProjection>().add_systems(Update, watch_source.before(AnimationSystems::Drive));
 }
 
-fn mark_model_changed(editor: &mut AnimationEditorState, preview: &mut AssetPreviewState, path: &std::path::Path) {
+fn mark_model_changed(editor: &mut AnimationEditorState, preview: &mut AssetPreviewState,
+    path: &std::path::Path, invalidate_display: bool) {
     // 外部动作播放时 current 指向动作文件；磁盘事件属于画布中的模型文件。
     if let Some(session) = editor.sessions.get_mut(path) {
         session.source_changed = true;
         session.external_change_confirmed = false;
         // 失败后不会逐帧重试；只有新的真实文件事件才能允许下一轮重验。
         if editor.failed.as_deref() == Some(path) { editor.failed = None; }
+        if !invalidate_display { return; }
         if let Some(displayed) = preview.displayed_document.as_mut() { displayed.valid = false; }
         preview.status = "源文件已更新，正在核对磁盘版本".into();
     }
@@ -697,7 +720,7 @@ mod tests {
         assert!(Arc::ptr_eq(&version.document, &target));
         assert!(!Arc::ptr_eq(&version.document, &motion_source));
         editor.failed = Some("model.glb".into());
-        mark_model_changed(&mut editor, &mut preview, std::path::Path::new("model.glb"));
+        mark_model_changed(&mut editor, &mut preview, std::path::Path::new("model.glb"), true);
         assert!(wanted(&preview, &workspace, &editor, &host).is_none());
         assert!(editor.failed.is_none(), "新文件事件应允许失败后的下一次重验");
         assert!(!editor.sessions[std::path::Path::new("motion.glb")].source_changed);
@@ -752,6 +775,23 @@ mod tests {
             assert_eq!(shown.complete_root, complete);
             assert_eq!(preview.scene_root(), Some(root), "等待期间继续显示旧草稿根");
         }
+    }
+
+    #[test]
+    fn image_backlog_rechecks_disk_once_without_invalidating_the_complete_root() {
+        let (mut app, _) = projection_app(true);
+        app.add_systems(Update, watch_source);
+        app.update();
+        app.world_mut().resource_mut::<DraftProjection>().source.as_mut().unwrap().recheck_images = true;
+        app.update();
+        let path = std::path::Path::new("model.glb");
+        let mut editor = app.world_mut().resource_mut::<AnimationEditorState>();
+        let session = editor.sessions.get_mut(path).unwrap();
+        assert!(session.source_changed);
+        session.source_changed = false; // 单槽复核磁盘未变化。
+        app.update();
+        assert!(!app.world().resource::<AnimationEditorState>().sessions[path].source_changed);
+        assert!(app.world().resource::<AssetPreviewState>().displayed_document.as_ref().unwrap().valid);
     }
 
     #[test]

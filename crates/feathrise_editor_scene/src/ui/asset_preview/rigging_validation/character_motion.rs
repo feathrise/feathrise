@@ -18,6 +18,13 @@ pub(super) async fn author(assets: &Path, file: &str, operations: WeightOperatio
     {
         return Err("验收要求本工程刚生成的无动作内置人形".into());
     }
+    adjust_and_save(&path, source, operations).await
+}
+
+/// 立方体角色在此生成动作。已经通过面板制作过动作的人形只调权，逐帧核对原动作。
+pub(super) async fn adjust_and_save(
+    path: &Path, source: AnimationDocument, operations: WeightOperations,
+) -> Result<Value, String> {
     let cancel = Arc::new(AtomicBool::new(false));
     let load = |doc: &AnimationDocument| -> Result<_, String> {
         let structure = GlbStructure::from_bytes(doc.disk_bytes())?;
@@ -25,25 +32,26 @@ pub(super) async fn author(assets: &Path, file: &str, operations: WeightOperatio
     };
     let weights = load(&source)?.await?;
     let edit = adjust_shoulder(&source, &weights, &cancel)?;
-    let mut animated = publish(&edit.draft, &path)?;
+    let mut animated = publish(&edit.draft, path)?;
     let adjusted = load(&animated)?.await?;
-    // 原 65 个关节与新增辅助关节均不触发分片或调序，逐一核对编辑区和其余顶点。
+    // 逐个图元核对编辑区以及其余顶点，防止跨 UV 或材质边界调权时漏掉同位点。
     if adjusted.surface_count() != edit.expected.len()
         || adjusted.surfaces().zip(&edit.expected).any(|(part, expected)| &part.original != expected)
     {
         return Err("调权后重读的关节或权重与实际草稿不符".into());
     }
 
-    // 从立方体制作的角色和「基础动作」面板共用同一个生成器与批量历史事务。
-    feathrise_editor_animation::generate_humanoid_motions(&animated, Default::default())?
-        .apply(&mut animated, true)?;
-    publish(&animated, &path)?;
+    if source.clips.is_empty() {
+        feathrise_editor_animation::generate_humanoid_motions(&animated, Default::default())?
+            .apply(&mut animated, true)?;
+        publish(&animated, path)?;
+    }
     // 独立重开，不使用保存返回的作者曲线。重新验证每个图元的几何、关节、逆绑定与权重。
-    let saved = AnimationDocument::load(&path)?;
+    let saved = AnimationDocument::load(path)?;
     let final_weights = load(&saved)?.await?;
     adjusted.verify_source_geometry_and_weights(final_weights.as_ref(), &cancel)?;
     verify_appearance(source.disk_bytes(), saved.disk_bytes())?;
-    let clips = verify_clips(&animated, &saved)?;
+    let clips = verify_clips(if source.clips.is_empty() { &animated } else { &source }, &saved)?;
     Ok(json!({"weight_edit":edit.report,"clips":clips,"joints":saved.skin_preview_topology().len(),
         "vertices":final_weights.surfaces().map(|surface| surface.original.len()).sum::<usize>(),
         "material_slots":saved.material_count(),"bytes":saved.disk_bytes().len()}))
@@ -112,12 +120,20 @@ fn adjust_shoulder(
     doc: &Arc<dyn WeightDocument>,
     cancel: &AtomicBool,
 ) -> Result<WeightEdit, String> {
-    // 找靠近左肩的实际顶点，增强上臂影响；若已完全归属上臂，则适量补给锁骨。
+    // 选择左肩附近被 UV 或材质拆分的同位点，确保摆臂时接缝两边使用同一笔调权。
+    let mut counts = std::collections::HashMap::new();
+    for (index, part) in doc.surfaces().enumerate() {
+        for point in doc.rest_positions(index).iter() {
+            *counts.entry((part.node, point.to_array().map(f32::to_bits))).or_insert(0usize) += 1;
+        }
+    }
     let (surface, vertex, arm, _) = doc.surfaces().enumerate().filter_map(|(surface, part)| {
         let arm = part.skin.joints.iter().position(|bone| bone.name == "mixamorig:LeftArm")?;
         let center = part.skin.joints[arm].rest;
-        let (vertex, dist) = doc.rest_positions(surface).iter().map(|point| point.distance_squared(center))
-            .enumerate().min_by(|a,b| a.1.total_cmp(&b.1))?;
+        let (vertex, dist) = doc.rest_positions(surface).iter().enumerate()
+            .filter(|(_, p)| counts[&(part.node, p.to_array().map(f32::to_bits))] > 1)
+            .map(|(index, point)| (index, point.distance_squared(center)))
+            .min_by(|a,b| a.1.total_cmp(&b.1))?;
         Some((surface, vertex, arm, dist))
     }).min_by(|a,b| a.3.total_cmp(&b.3)).ok_or("未找到左臂可调权的顶点")?;
     let part = doc.surface(surface);

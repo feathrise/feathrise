@@ -810,6 +810,9 @@ fn external_image_snapshot_survives_structure_edit_and_guards_save() {
     let doc = AnimationDocument::load(&path).unwrap();
     assert!(!doc.read_only);
     assert_eq!(doc.source.external.len(), 1);
+    assert!(doc.has_external_files());
+    assert!(doc.references_external(&image.canonicalize().unwrap()));
+    assert!(!doc.references_external(&path.canonicalize().unwrap()));
     assert!(doc.disk_unchanged(&path).unwrap());
 
     std::fs::write(&image, b"changed texture").unwrap();

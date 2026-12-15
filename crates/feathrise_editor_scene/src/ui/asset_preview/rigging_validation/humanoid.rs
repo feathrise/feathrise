@@ -375,7 +375,7 @@ pub(super) fn verify(
     expected: Option<Arc<AnimationDocument>>,
 ) -> Result<Value, String> {
     let mut proof =
-        json!({"passed":true, "binding_backend":"native", "model_sha256":hash(assets,OUTPUT)?});
+        json!({"passed":true, "character":OUTPUT, "binding_backend":"native", "model_sha256":hash(assets,OUTPUT)?});
     for (path, skinned) in [(SOURCE, false), (OUTPUT, true)] {
         let glb = bevy::gltf::gltf::Gltf::open(assets.join(path)).map_err(|e| e.to_string())?;
         let node = glb
@@ -383,9 +383,21 @@ pub(super) fn verify(
             .find(|n| n.mesh().is_some() && n.skin().is_some() == skinned)
             .ok_or("基础人形缺少实际网格节点")?;
         let mesh = node.mesh().unwrap();
-        let part = mesh.primitives().next().ok_or("人形网格没有图元")?;
-        let read = part.reader(|_| glb.blob.as_deref());
-        let vertices: Vec<_> = read.read_positions().ok_or("人形缺少顶点")?.collect();
+        // 按面分材质后，鞋、腰环和指尖可来自不同图元。先逐图元核对面角属性，再量整个人形。
+        let mut vertices = Vec::new();
+        for part in mesh.primitives() {
+            let read = part.reader(|_| glb.blob.as_deref());
+            let points = read.read_positions().ok_or("人形缺少顶点")?;
+            let count = points.len();
+            if read.read_normals().is_none_or(|n| n.len() != count)
+                || read.read_tex_coords(0).is_none_or(|uv| uv.into_f32().len() != count)
+                || skinned && (read.read_weights(0).is_none_or(|w| w.into_f32().len() != count)
+                    || read.read_joints(0).is_none_or(|j| j.into_u16().len() != count))
+            {
+                return Err(format!("人形图元 {} 的法线、UV 或蒙皮不完整", part.index()));
+            }
+            vertices.extend(points);
+        }
         let tip = vertices
             .iter()
             .max_by(|a, b| a[0].total_cmp(&b[0]))
@@ -398,14 +410,15 @@ pub(super) fn verify(
         let top = vertices.iter().map(|p| p[1]).fold(0., f32::max);
         let inseam = vertices
             .iter()
-            .filter(|p| p[0] == 0.)
+            // Blender 对坐标轴做过浮点变换，正中缝可能有亚微米级偏移。
+            .filter(|p| p[0].abs() < 1e-5)
             .map(|p| p[1])
             .fold(top, f32::min);
         let pelvis = leg + 0.034 * height;
         let waist_y = pelvis + 0.41 * (shoulder - 0.054 * height - pelvis);
         let mut ring: Vec<_> = vertices
             .iter()
-            .filter(|p| p[0] >= 0. && (p[1] - waist_y).abs() < 1e-5)
+            .filter(|p| p[0] >= -1e-5 && (p[1] - waist_y).abs() < 1e-5)
             .map(|p| Vec3::from_array(*p))
             .collect();
         ring.sort_by(|a, b| a.z.total_cmp(&b.z));
@@ -416,23 +429,13 @@ pub(super) fn verify(
             || (top - height).abs() > 1e-4
             || (inseam - leg).abs() > 1e-4
             || (girth - waist).abs() > 1e-4
-            || read
-                .read_normals()
-                .is_none_or(|n| n.count() != vertices.len())
-            || read
-                .read_tex_coords(0)
-                .is_none_or(|uv| uv.into_f32().count() != vertices.len())
         {
             return Err(format!(
                 "尺寸、姿势或网格属性错误，身高 {top}、腿长 {inseam}、腰围 {girth}、指尖 {tip:?}"
             ));
         }
         let joints = node.skin().map_or(0, |skin| skin.joints().len());
-        if skinned
-            && (joints != 65
-                || read
-                    .read_weights(0)
-                    .is_none_or(|w| w.into_f32().count() != vertices.len()))
+        if skinned && joints != 65
         {
             return Err("基础人形没有完整绑骨".into());
         }
