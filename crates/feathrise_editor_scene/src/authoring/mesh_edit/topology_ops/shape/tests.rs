@@ -3,6 +3,7 @@
 use super::*;
 use crate::authoring::mesh_edit::{geometry::native_world_mesh, topology_ops::{extrude_native, extrude_record}};
 use bevy::math::Vec3;
+use std::sync::atomic::AtomicBool;
 use feathrise_scene_content::{ScenePlacementAssetTarget, EditableMeshGeometry};
 
 fn cube() -> ScenePlacementRecord {
@@ -37,6 +38,26 @@ fn delete_opens_the_shell_and_fill_restores_a_checked_closed_mesh() {
         }
     }
     assert!(shape_record(&cube(), ShapeEdit::Delete, MeshElementKind::Face, &MeshSelection::all(6), 0.0, None).is_err());
+}
+
+#[test]
+fn normal_tools_preserve_the_compulsory_orientation_of_author_recipes() {
+    use crate::authoring::mesh_edit::{mesh_geometry::world_mesh, quality::{check, Issue}};
+    let original = cube();
+    let all = MeshSelection::all(6);
+    let face = MeshElementKind::Face;
+    let report = check(&world_mesh(&original).unwrap(), None, &AtomicBool::new(false)).unwrap();
+    assert!(Issue::ALL.into_iter().all(|issue| report.count(issue) == 0));
+    for action in [ShapeEdit::RecalculateNormals, ShapeEdit::FlipNormals] {
+        assert!(shape_record(&original, action, face, &all, 0., None).is_err());
+    }
+    let first = MeshSelection::single(0);
+    let open = shape_record(&original, ShapeEdit::Delete, face, &first, 0., None).unwrap();
+    assert!(shape_record(&open, ShapeEdit::FlipNormals, face, &first, 0., None).is_err());
+    let flip = |record| shape_record(record, ShapeEdit::FlipNormals, face, &MeshSelection::all(5), 0., None).unwrap();
+    let flipped = flip(&open);
+    assert_ne!(geometry(&flipped), geometry(&open));
+    assert_eq!(geometry(&flip(&flipped)), geometry(&open));
 }
 
 #[test]
@@ -81,12 +102,12 @@ fn native_delete_and_weld_compact_unused_vertices_and_reject_empty_primitives() 
         (ShapeEdit::Merge, MeshElementKind::Vertex, MeshSelection::all(2)),
         (ShapeEdit::MergeByDistance, MeshElementKind::Vertex, MeshSelection::all(2)),
     ] {
-        let result = shape_native(&parts, &mesh, Mat4::IDENTITY, action, kind, &selection, 1.0, None).unwrap();
+        let result = shape_native_checked(&parts, &mesh, Mat4::IDENTITY, action, kind, &selection, 1.0, None, &AtomicBool::new(false)).unwrap();
         assert_eq!(result.primitives[0].positions.len(), 3);
         assert_eq!(result.mesh.faces().len(), 1);
     }
-    assert!(shape_native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Delete,
-        MeshElementKind::Face, &MeshSelection::all(2), 0.0, None).is_err());
+    assert!(shape_native_checked(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Delete,
+        MeshElementKind::Face, &MeshSelection::all(2), 0.0, None, &AtomicBool::new(false)).is_err());
     assert_eq!(mesh.faces().len(), 2);
 }
 
@@ -94,8 +115,8 @@ fn native_delete_and_weld_compact_unused_vertices_and_reject_empty_primitives() 
 fn native_mirror_reverses_winding_and_shares_the_center_edge() {
     let parts = vec![(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0,1,2])];
     let mesh = native_world_mesh(&parts, Mat4::IDENTITY).unwrap();
-    let result = shape_native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Mirror,
-        MeshElementKind::Face, &MeshSelection::single(0), 0.0, None).unwrap();
+    let result = shape_native_checked(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Mirror,
+        MeshElementKind::Face, &MeshSelection::single(0), 0.0, None, &AtomicBool::new(false)).unwrap();
     assert_eq!(result.mesh.vertices.len(), 4);
     assert_eq!(result.mesh.edges().len(), 5);
     let part = &result.primitives[0];
@@ -111,14 +132,14 @@ fn bridge_two_open_triangles_joins_only_their_boundaries() {
     points.extend([Vec3::Z, Vec3::Z + Vec3::X, Vec3::Z + Vec3::Y]);
     let parts = vec![(points, vec![0,2,1,3,4,5])];
     let mesh = native_world_mesh(&parts, Mat4::IDENTITY).unwrap();
-    let result = shape_native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge,
-        MeshElementKind::Edge, &MeshSelection::all(6), 0.0, None).unwrap();
+    let result = shape_native_checked(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge,
+        MeshElementKind::Edge, &MeshSelection::all(6), 0.0, None, &AtomicBool::new(false)).unwrap();
     assert_eq!(result.mesh.faces().len(), 5);
     assert_eq!(result.mesh.source_faces().unwrap().len(), 8);
     assert_eq!(result.mesh.vertices.len(), 6);
     assert_eq!(result.mesh.edges().len(), 9);
-    assert!(shape_native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge,
-        MeshElementKind::Edge, &MeshSelection::all(5), 0.0, None).is_err());
+    assert!(shape_native_checked(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge,
+        MeshElementKind::Edge, &MeshSelection::all(5), 0.0, None, &AtomicBool::new(false)).is_err());
 }
 
 #[test]
@@ -143,8 +164,8 @@ fn subdivision_surface_keeps_the_glb_seam_and_smooths_open_boundaries() {
     let parts = vec![(vec![Vec3::ZERO, Vec3::X, Vec3::ONE - Vec3::Z], vec![0,1,2]),
         (vec![Vec3::ZERO, Vec3::ONE - Vec3::Z, Vec3::Y], vec![0,1,2])];
     let mesh = native_world_mesh(&parts, Mat4::IDENTITY).unwrap();
-    let result = shape_native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::SubdivisionSurface,
-        MeshElementKind::Vertex, &MeshSelection::default(), 0.0, None).unwrap();
+    let result = shape_native_checked(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::SubdivisionSurface,
+        MeshElementKind::Vertex, &MeshSelection::default(), 0.0, None, &AtomicBool::new(false)).unwrap();
     assert_eq!(result.mesh.vertices.len(), 11);
     assert_eq!(result.mesh.faces().len(), 6);
     assert_eq!(result.mesh.source_faces().unwrap().len(), 12);
@@ -152,6 +173,25 @@ fn subdivision_surface_keeps_the_glb_seam_and_smooths_open_boundaries() {
     assert_eq!(result.primitives[0].positions[0], Vec3::new(0.125, 0.125, 0.0));
     assert_eq!(result.primitives[0].positions[0], result.primitives[1].positions[0]);
     assert!(matches!(result.primitives[0].vertices[0], feathrise_editor_animation_model::data::VertexSource::Refined { .. }));
+}
+
+#[test]
+fn subdivision_reclaims_only_replaced_corners_and_keeps_morphed_loose_points() {
+    use crate::authoring::mesh_edit::geometry::native_edit_mesh;
+    use feathrise_editor_animation_model::data::{EditFace, MeshEditingData};
+    // 对角线的两端各有两个渲染角。最后一点是原文件中的孤点，有独立形态偏移。
+    let xy = Vec3::X + Vec3::Y;
+    let parts = [(vec![Vec3::ZERO, Vec3::X, xy, Vec3::ZERO, xy, Vec3::Y, Vec3::Z], vec![0,1,2,3,4,5])];
+    let offsets = [Some(vec![Vec3::Z, Vec3::Z, Vec3::Z, Vec3::Z, Vec3::Z, Vec3::Z, Vec3::Z * 2.])];
+    let face = EditFace { primitive: 0, triangles: vec![0,1], boundary: vec![0,1,4,5] };
+    let data = MeshEditingData { faces: vec![face], ..Default::default() };
+    let mesh = native_edit_mesh(&parts, Some(&offsets), Mat4::IDENTITY, std::sync::Arc::new(data)).unwrap();
+    let result = shape_native_checked(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::SubdivisionSurface,
+        MeshElementKind::Face, &MeshSelection::all(1), 0., Some(&offsets), &AtomicBool::new(false)).unwrap();
+    assert_eq!(result.mesh.vertices.len(), 10);
+    assert_eq!(result.mesh.faces().len(), 4);
+    assert!(result.mesh.vertices.contains(&(Vec3::Z * 3.)));
+    assert_eq!(result.mesh.vertices.iter().filter(|v| v.z == 1.).count(), 9);
 }
 
 #[test]

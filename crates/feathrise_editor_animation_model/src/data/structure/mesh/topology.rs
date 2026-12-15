@@ -30,6 +30,9 @@ pub enum VertexSource {
     Refined { weights: std::sync::Arc<[(usize, usize, f64)]>, corner: Box<VertexSource> },
     /// 平滑着色沿用原顶点和原始索引，仅按工作网格的几何点编号统一重建方向。
     Smooth { source: usize, point: usize },
+    /// 重算保留每个原属性角的硬边；手动翻面允许复制选区边界，不能牵连另一侧。
+    Recalculated(usize),
+    Flipped(usize),
     /// 挤出位置必须明确提供原角来源与偏移；侧壁角还携带独立四角和正面绕序。
     Extruded { source: Box<VertexSource>, offset: Vec3, side: Option<ExtrusionSide> },
     /// 倒角新面的角点保留实际来源图元；同一几何边的其他来源用于验证变形后仍闭合。
@@ -98,6 +101,8 @@ impl GlbStructure {
         }
         let original_mesh = object_at(&self.json, "meshes", mesh_index)?;
         let primitives = list(original_mesh, "primitives")?;
+        let directions = edits.iter().any(|edit| edit.vertices.iter().any(|v| matches!(v,
+            VertexSource::Smooth { .. } | VertexSource::Recalculated(_) | VertexSource::Flipped(_))));
         let mut seen = HashSet::new();
         let mut changed = Vec::new();
         for edit in edits {
@@ -123,6 +128,8 @@ impl GlbStructure {
             {
                 return Err("拓扑输出的顶点或三角索引无效".into());
             }
+            // 方向写入由 smooth::prepare 检查来源和绕序，逐角一一对应，无须为每个顶点分配插值表。
+            if directions { continue; }
             // 仅改编辑分组时不为每个原顶点分配一份插值权重，也不重算属性。
             if same_positions(&old, edit.positions) && old_indices == edit.indices
                 && edit.vertices.iter().enumerate().all(|(i, source)|
@@ -153,17 +160,18 @@ impl GlbStructure {
             }
             changed.push((edit, primitive, weights, extrusion, bevel, foreign));
         }
-        if changed.is_empty() {
-            return Ok(false);
-        }
+        if !directions && changed.is_empty() { return Ok(false); }
         let shared = self.mesh_is_shared(mesh_index)?;
         let mut mesh = original_mesh.clone();
         let mut draft = self.json.clone();
         let mut output = self.append_output()?;
         let mut binary = &mut output.bytes;
-        // 只改着色时保留原顶点、索引、材质和访问器，沿用同一份节点分离及原子发布协议。
-        if edits.iter().any(|edit| edit.vertices.iter().any(|v| matches!(v, VertexSource::Smooth { .. }))) {
+        // 方向工具共用角权重和形态方向写入。翻面还要按新绕序恢复缝的起始角。
+        if directions {
             if !smooth::write(self, primitives, edits, &mut mesh, &mut draft, binary)? { return Ok(false); }
+            if edits.iter().any(|edit| edit.indices != edit.expected_indices) {
+                self.stage_topology_seams(mesh_index, &mut mesh, edits)?;
+            }
             publish_node_mesh(&mut draft, node, mesh_index, mesh, shared)?;
             self.adopt_output(draft, output)?;
             return Ok(true);
@@ -467,7 +475,8 @@ fn rescale_morph_directions(
 impl VertexSource {
     fn weights(&self, count: usize) -> Result<Vec<(usize, f64)>, String> {
         let values = match self {
-            Self::Original(index) | Self::MirroredX(index) | Self::Smooth { source: index, .. } => vec![(*index, 1.0)],
+            Self::Original(index) | Self::MirroredX(index) | Self::Recalculated(index)
+            | Self::Flipped(index) | Self::Smooth { source: index, .. } => vec![(*index, 1.0)],
             Self::Interpolated(values) => values.clone(),
             Self::Extruded { source, .. } => {
                 if matches!(source.as_ref(), Self::Extruded { .. }) {

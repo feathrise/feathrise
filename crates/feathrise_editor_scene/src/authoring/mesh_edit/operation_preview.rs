@@ -152,7 +152,7 @@ pub(super) fn topology_preview(
     let start = movement.start_cursor.unwrap_or(cursor);
     let pixels = (cursor - start) * movement.camera.size * movement.camera.inverse_scale;
     match operation {
-        TopologyOperation::Shape(_) | TopologyOperation::Sculpt(_) => unreachable!("固定命令和笔刷已在前面处理"),
+        TopologyOperation::Shape(_) | TopologyOperation::Sculpt(_) | TopologyOperation::Slide => unreachable!("固定命令和笔刷已在前面处理"),
         TopologyOperation::Extrude { normal } => {
             let distance = extrusion_distance(movement, cursor, control, normal)?;
             let faces = super::symmetry::extrusion_selection(movement, mesh)?;
@@ -199,8 +199,17 @@ fn extrusion_distance(movement: &ElementMove, cursor: Vec2, control: bool, norma
     Ok(distance)
 }
 
+/// 与环切共用逻辑像素。Ctrl 按 10% 吸附，终点留在相邻边内，防止整圈塌缩。
+pub(super) fn slide_factor(movement: &ElementMove, cursor: Vec2, control: bool) -> f32 {
+    if let Some(factor) = movement.parameter { return factor; }
+    let pixels = (cursor - movement.start_cursor.unwrap_or(cursor)) * movement.camera.size * movement.camera.inverse_scale;
+    let factor = pixels.x / 100.;
+    (if control { (factor * 10.).round() / 10. } else { factor }).clamp(-0.99, 0.99)
+}
+
 /// 焊接容差按世界米制调节。起点只处理重合点，水平移动与现有建模手柄同尺度。
 pub(super) fn merge_distance(movement: &ElementMove, cursor: Vec2, control: bool) -> Result<f32, String> {
+    if let Some(distance) = movement.parameter { return Ok(distance); }
     let start = movement.start_cursor.unwrap_or(cursor);
     let pixels = (cursor - start) * movement.camera.size * movement.camera.inverse_scale;
     let handle = movement.camera.handle_length(movement.origin).ok_or("合并中心不在有效视口内")?;
@@ -251,8 +260,14 @@ pub(super) fn pointer_preview(
     kind: MeshElementKind,
     cursor: Vec2,
     control: bool,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(MeshDraft, Option<(std::sync::Arc<WorldMesh>, MeshSelection)>), String> {
     if let Some(operation) = movement.topology {
+        if let TopologyOperation::Slide = operation {
+            let factor = slide_factor(movement, cursor, control);
+            let (affected, delta) = super::loops::slide(mesh, &movement.selected_elements, factor, cancel)?;
+            return super::sculpt::displaced_draft(movement, mesh, &affected, &delta).map(|draft| (draft, None));
+        }
         if let TopologyOperation::Sculpt(brush) = operation {
             return super::sculpt::preview(movement, mesh, kind, brush, cursor).map(|draft| (draft, None));
         }
@@ -261,8 +276,8 @@ pub(super) fn pointer_preview(
             let result = match operation {
                 TopologyOperation::Shape(edit) => {
                     let distance = if edit == ShapeEdit::MergeByDistance { merge_distance(movement, cursor, control)? } else { 0.0 };
-                    let mut result = topology_ops::shape_native(&source.primitives, mesh, source.world, edit, kind,
-                        &movement.selected_elements, distance, morph_offsets)?;
+                    let mut result = topology_ops::shape_native_checked(&source.primitives, mesh, source.world, edit, kind,
+                        &movement.selected_elements, distance, morph_offsets, cancel)?;
                     if edit == ShapeEdit::SubdivisionSurface { result.selected = result.mesh.all(kind); }
                     Some(result)
                 }

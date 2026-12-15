@@ -23,9 +23,14 @@ pub struct MeshEditingData {
     pub faces: Vec<EditFace>,
     /// 作者手工标记的 UV 缝，保存图元和实际有向三角边的起始角偏移。
     pub seams: Vec<(usize, usize)>,
+    /// 失效配方只允许保留标准图元并清除。与面映射、UV 缝的独立回退互不影响。
+    pub modifiers: Option<super::MeshModifiers>,
+    pub modifiers_stale: bool,
     /// 同图元属性完全一致的角具有相同编号。允许仅因导出拆点的相邻三角参加配对。
     pub corner_classes: Vec<Vec<usize>>,
     pub stale: bool,
+    /// 缺失、退化或全部背向相邻面的法线。按原图元和属性角定位，不在界面帧读取访问器。
+    pub bad_normals: Vec<(usize, usize)>,
 }
 
 pub(super) fn digest(parts: &[Primitive]) -> String {
@@ -39,6 +44,10 @@ pub(super) fn digest(parts: &[Primitive]) -> String {
         sha.update((indices.len() as u32).to_le_bytes());
         for index in indices { sha.update(index.to_le_bytes()); }
     }
+    digest_hex(sha)
+}
+
+pub(super) fn digest_hex(sha: Sha256) -> String {
     sha.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -96,6 +105,39 @@ pub(super) fn decode(data: &Value, parts: &[Primitive], hash: &str) -> Result<Ve
     }
     validate(&faces, parts)?;
     Ok(faces)
+}
+
+
+/// 只把所有相邻面都反对的方向视为翻转。硬边分角独立判断，平滑顶点不必贴合同一个面的法线。
+fn bad_normals(positions: &[Vec3], indices: &[u32], data: Option<&super::accessor::AttributeData>,
+    output: &mut Vec<(usize, usize)>, primitive: usize, cancel: &AtomicBool) -> Result<(), String> {
+    let mut incident = vec![0u8; positions.len()];
+    // 归一化整数分量有半个量化步长误差，三维长度容差取误差向量的模。
+    let tolerance = match data.map(|d| d.component_type) {
+        Some(5120) => 3f64.sqrt() / (2. * 127.),
+        Some(5122) => 3f64.sqrt() / (2. * 32767.),
+        _ => f64::from(f32::EPSILON.sqrt()),
+    };
+    for (index, tri) in indices.chunks_exact(3).enumerate() {
+        if index % 4096 == 0 { check_cancel(Some(cancel))?; }
+        let [Some(a),Some(b),Some(c)] = [tri[0],tri[1],tri[2]].map(|i| positions.get(i as usize).map(|p| p.as_dvec3()))
+            else { return Err("法线检查的原三角索引越界".into()); };
+        let Some(normal) = (b-a).cross(c-a).try_normalize() else { continue; };
+        for &v in tri {
+            let i = v as usize;
+            if incident[i] == 2 { continue; }
+            incident[i] = 1;
+            let Some(data) = data else { continue; };
+            let row = data.element(i)?;
+            let [Ok(x),Ok(y),Ok(z)] = [0,1,2].map(|j| data.component(row,j)) else { continue; };
+            let authored = bevy::math::DVec3::new(x,y,z);
+            if (authored.length() - 1.).abs() <= tolerance && normal.dot(authored) >= -tolerance {
+                incident[i] = 2;
+            }
+        }
+    }
+    output.extend(incident.iter().enumerate().filter_map(|(i, &state)| (state == 1).then_some((primitive, i))));
+    Ok(())
 }
 
 impl GlbStructure {
@@ -162,13 +204,30 @@ impl GlbStructure {
         -> Result<MeshEditingData, String> {
         let mut result = self.mesh_editing_metadata(mesh, parts)?;
         let source = object_at(&self.json, "meshes", mesh)?;
+        match self.read_modifiers(source, Some(cancel)) {
+            Ok(options) => result.modifiers = options,
+            Err(_) => {
+                check_cancel(Some(cancel))?;
+                result.modifiers_stale = true;
+            }
+        }
         for (part, (positions, _)) in parts.iter().enumerate() {
             check_cancel(Some(cancel))?;
             let primitive = object_at(source, "primitives", part)?;
+            let normal = primitive["attributes"].get("NORMAL").map(index_value).transpose()?;
+            let mut authored = normal.map(|id| self.read_vertex_accessor_cancellable(id, cancel)).transpose()?;
+            if authored.as_ref().is_some_and(|data| data.count != positions.len() || data.dimensions != 3) {
+                return Err("顶点法线数量或维度无效".into());
+            }
+            bad_normals(positions, &parts[part].1, authored.as_ref(), &mut result.bad_normals, part, cancel)?;
             let mut classes = vec![0usize; positions.len()];
             for attrs in std::iter::once(&primitive["attributes"]).chain(list(primitive, "targets")?) {
                 for accessor in attrs.as_object().ok_or("图元属性无效")?.values() {
-                    let values = self.read_vertex_accessor_cancellable(index_value(accessor)?, cancel)?;
+                    let index = index_value(accessor)?;
+                    let values = match authored.take_if(|_| Some(index) == normal) {
+                        Some(values) => values,
+                        None => self.read_vertex_accessor_cancellable(index, cancel)?,
+                    };
                     if values.count != positions.len() { return Err("图元属性角数量不匹配".into()); }
                     let mut ids = HashMap::new();
                     for (i, class) in classes.iter_mut().enumerate() {

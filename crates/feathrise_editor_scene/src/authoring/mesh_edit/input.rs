@@ -570,6 +570,7 @@ fn target_is_current(
 fn exit(state: &mut MeshEditState, world: &mut EditWorld, session: &EditorAuthoringSession) {
     world.restore(state, session);
     state.surface = default();
+    state.inspection = None;
     state.sculpt = default();
     state.sculpt_pending = None;
     state.symmetry_x = false; // 对称只属于当前建模会话，不传播给下一个对象或标签。
@@ -622,7 +623,7 @@ fn apply_preview(
         Prepared::Motion { draft, mesh, visual, origin, selected } => (draft, mesh, visual, selected, origin),
         Prepared::Source { .. } | Prepared::NativeSource { .. } | Prepared::AuthorSource { .. }
             | Prepared::Selection { .. } | Prepared::Texture(_) | Prepared::PaintSample(..)
-            | Prepared::SurfaceLoaded(_) | Prepared::SurfaceChanged(..) | Prepared::MaterialNodes(..) => unreachable!("只有网格候选进入预览"),
+            | Prepared::SurfaceLoaded(..) | Prepared::Checked(_) | Prepared::LoopSelection(..) | Prepared::SurfaceChanged(..) | Prepared::MaterialNodes(..) => unreachable!("只有网格候选进入预览"),
     };
     if let MeshDraft::Scene(record) = &draft {
         if !mesh.matches_record_in(record, movement.author_world) {
@@ -631,6 +632,8 @@ fn apply_preview(
         if matches!(state.target, Some(EditTarget::Scene(_))) {
             world.show_prepared(state, session, record, visual)?;
         } // 文件标签使用同一作者几何，表面交由 GLB 原节点的候选票据显示。
+    } else if let MeshDraft::Scene(record) = &movement.before && matches!(state.target, Some(EditTarget::Scene(_))) {
+        world.show_prepared(state, session, record, visual)?;
     }
     movement.preview = draft;
     movement.visual_mesh = Some(mesh);
@@ -1485,7 +1488,9 @@ pub(super) fn handle_input(
                 state.selected = selected;
                 state.world_mesh = Some(mesh);
                 state.pivot = None;
-                editor.status = if stale_topology { "部分多边面或 UV 接缝与模型不符，已忽略失效记录" }
+                editor.status = if state.stale_modifiers() { "修改器配方与几何不符，已保留当前网格，可用「保留结果」清除失效配方" }
+                    else if state.evaluated() { "当前显示修改器结果，点「编辑基础」继续改形" }
+                    else if stale_topology { "部分多边面或 UV 接缝与模型不符，已忽略失效记录" }
                     else { "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象" }.into();
             }
             Some((JobKind::Enter, Err(error))) => {
@@ -1494,8 +1499,11 @@ pub(super) fn handle_input(
             }
             _ => {}
         }
-        if state.world_mesh.is_some() && state.surface.open && !state.surface_open() {
-            if let Err(reason) = state.start_surface_entry(&session) {
+        if state.world_mesh.is_some() && let Some(action) = state.surface.pending_modifier.take() {
+            // 外链静态 GLB 切到同一模型文档后再派发，仍走原节点与版本校验。
+            state.request = Some(MeshEditAction::Modifier(action));
+        } else if state.world_mesh.is_some() && state.surface.open && !state.surface_open() {
+            if let Err(reason) = state.start_surface_entry(&session, None) {
                 state.surface.open = false;
                 editor.status = reason;
             }
@@ -1506,6 +1514,16 @@ pub(super) fn handle_input(
     let escape = keyboard.just_pressed(KeyCode::Escape)
         || (state.moving() && mouse.just_pressed(MouseButton::Right))
         || request == Some(MeshEditAction::Cancel);
+    if state.jobs.waiting() == Some(JobKind::Analyze) || matches!(ready, Some((JobKind::Analyze, _))) {
+        if escape {
+            state.jobs.cancel();
+            keyboard.clear_just_pressed(KeyCode::Escape);
+            editor.status = "已取消网格分析，保留原选择".into();
+        } else if let Some((_, result)) = ready {
+            editor.status = result.and_then(|r| state.accept_analysis(r)).unwrap_or_else(|e| e);
+        }
+        return;
+    }
     if state.jobs.waiting() == Some(JobKind::Texture) || matches!(ready, Some((JobKind::Texture, _))) {
         if escape {
             state.jobs.cancel();
@@ -1514,8 +1532,15 @@ pub(super) fn handle_input(
         } else if let Some((_, result)) = ready {
             let mut native = owners.p1();
             editor.status = result.and_then(|prepared| {
-                if let Prepared::SurfaceLoaded(entry) = prepared {
+                if let Prepared::SurfaceLoaded(entry, resume) = prepared {
                     state.accept_surface_entry(&session, entry)?;
+                    if let Some(MeshEditAction::Shape(ShapeEdit::Bridge)) = resume {
+                        state.request = resume;
+                        return Ok("正在准备桥接预览".into());
+                    }
+                    if let Some(MeshEditAction::Modifier(action)) = resume {
+                        return state.modifier_action(action, &session, native.documents.as_deref(), native.tree.p1().as_deref_mut());
+                    }
                     if state.surface.open { return Ok("已更新 UV 与材质".into()); }
                     return state.surface_action(MeshSurfaceAction::Toggle, None, &session,
                         native.documents.as_deref(), native.tree.p1().as_deref_mut(), None).map(String::from);
@@ -1771,13 +1796,22 @@ pub(super) fn handle_input(
                     editor.status = format!("{}未执行，{error}", super::operation_preview::operation_label(&movement));
                     return;
                 }
-                Err(error) => editor.status = format!(
-                    "{}预览无效：{error}", super::operation_preview::operation_label(&movement),
-                ),
+                Err(error) => {
+                    if matches!(movement.topology, Some(TopologyOperation::Slide | TopologyOperation::Shape(ShapeEdit::MergeByDistance))) {
+                        // 微调失败时旧结果已不对应当前参数，退回初态再允许作者继续调节。
+                        world.restore(&mut state, &session);
+                        movement.preview = movement.before.clone();
+                        movement.visual_mesh = None;
+                        movement.result_selection = None;
+                        movement.surface_ticket = 0;
+                    }
+                    editor.status = format!("{}预览无效：{error}", super::operation_preview::operation_label(&movement));
+                }
             }
         }
         // 无拖动参数的拓扑命令只计算一次。即使指针仍在工具栏上，也可直接预览并用 Enter 确认。
-        let mut pointer_input = if fixed_shape {
+        movement.adjust_parameter(request);
+        let mut pointer_input = if fixed_shape || movement.parameter.is_some() {
             Some((Vec2::ZERO, false))
         } else if let Some(confirmation) = deferred_confirmation {
             confirmation.cursor.map(|cursor| (cursor, confirmation.control))
@@ -1851,19 +1885,37 @@ pub(super) fn handle_input(
                 frozen.result_selection = None;
                 let kind = state.kind;
                 let file_source = matches!(state.target, Some(EditTarget::Native(_)));
-                let work = move || {
-                    let (draft, prepared) = super::operation_preview::pointer_preview(&frozen, &source, kind, cursor, control)?;
+                let sliding = matches!(frozen.topology, Some(TopologyOperation::Slide));
+                let bridge = if matches!(frozen.topology, Some(TopologyOperation::Shape(ShapeEdit::Bridge)))
+                    && matches!(frozen.before, MeshDraft::Scene(_)) {
+                    state.surface_source().cloned().zip(state.surface_mesh().cloned())
+                } else { None };
+                let work = move |cancel: &AtomicBool| {
+                    let converting = bridge.is_some();
+                    let source = if let Some((native, prepared)) = bridge {
+                        frozen.selected_elements = super::selection::recipe_selection(
+                            &source, &prepared, &native.primitives, kind, &frozen.selected_elements, cancel)?;
+                        frozen.before = MeshDraft::Native { source: native, positions: None, transforms: None,
+                            scene_edits: None, topology: None, scene_topology_edits: None };
+                        prepared
+                    } else { source };
+                    let (draft, prepared) = super::operation_preview::pointer_preview(&frozen, &source, kind, cursor, control, cancel)?;
                     let (mesh, visual, selected) = match prepared {
-                        Some((mesh, selected)) => (mesh, None, Some(selected)),
+                        Some((mesh, selected)) => {
+                            let visual = if converting && !file_source { Some(super::preview::converted_mesh(&draft)?) } else { None };
+                            (mesh, visual, Some(selected))
+                        }
                         None => {
                             let (mesh, visual) = if file_source && let MeshDraft::Scene(record) = &draft {
                                 (prepare_world_mesh_in(record, frozen.author_world)?, None)
                             } else { prepare_draft(&draft)? };
-                            if sculpting && matches!(draft, MeshDraft::Native { .. }) {
+                            if (sculpting || sliding) && matches!(draft, MeshDraft::Native { .. }) {
                                 super::sculpt::validate_native(&source, &mesh)?;
                             }
                             let selected = match frozen.topology {
                                 Some(TopologyOperation::Shape(ShapeEdit::SubdivisionSurface)) => Some(mesh.all(kind)),
+                                Some(TopologyOperation::Slide | TopologyOperation::Shape(ShapeEdit::RecalculateNormals | ShapeEdit::FlipNormals)) =>
+                                    Some(frozen.selected_elements.clone()),
                                 Some(TopologyOperation::Shape(_)) => Some(MeshSelection::default()),
                                 Some(TopologyOperation::Extrude { .. } | TopologyOperation::Sculpt(_)) =>
                                     Some(frozen.selected_elements.clone()),
@@ -1877,16 +1929,16 @@ pub(super) fn handle_input(
                     }).flatten();
                     Ok(Prepared::Motion { draft, mesh, visual, origin, selected })
                 };
-                if file_source || sculpting || matches!(movement.topology, Some(TopologyOperation::Shape(_))) || movement.symmetry_x
+                if file_source || sculpting || sliding || matches!(movement.topology, Some(TopologyOperation::Shape(_))) || movement.symmetry_x
                     || movement.proportional.enabled
                     || matches!(movement.topology, Some(TopologyOperation::Extrude { .. })) && movement.selected_elements.len() > 1
                     || mesh.vertices.len() > IMMEDIATE_VERTICES
                     || movement.topology.is_some() && mesh.vertices.len() > IMMEDIATE_VERTICES / 2
                 {
                     movement.valid = false;
-                    state.jobs.submit(JobKind::Motion, work);
+                    state.jobs.submit_async_cancellable(JobKind::Motion, move |cancel| async move { work(&cancel) });
                     editor.status = format!("正在计算{}预览", super::operation_preview::operation_label(&movement));
-                } else if let Err(error) = apply_preview(work(), &mut movement, &mut state, &mut world, &session) {
+                } else if let Err(error) = apply_preview(work(&AtomicBool::new(false)), &mut movement, &mut state, &mut world, &session) {
                     editor.status = format!("{}预览无效：{error}", super::operation_preview::operation_label(&movement));
                 }
             }
@@ -1983,6 +2035,21 @@ pub(super) fn handle_input(
                         return;
                     }
                 }
+            }
+            if let (MeshDraft::Scene(_), MeshDraft::Native { source, topology: Some(output), .. }) =
+                (&movement.before, &movement.preview)
+            {
+                // 通过同一 GLB 表面事务一次提交配方转换与桥接，撤销不留下中间状态。
+                world.restore(&mut state, &session);
+                let mut native = owners.p1();
+                let (before, output) = (source.clone(), output.clone());
+                state.surface.open = false;
+                editor.status = state.queue_surface_edit(source, &session, native.documents.as_deref(),
+                    native.tree.p1().as_deref_mut(), move |draft, _| super::native_source::apply_topology(
+                        draft, before.node, before.mesh, &before.primitives, &output))
+                    .map_or_else(|reason| reason, |_| "正在提交桥接网格".into());
+                state.release_capture = true;
+                return;
             }
             let result = match (state.target.as_ref(), &movement.preview) {
                 (Some(EditTarget::Scene(target)), MeshDraft::Scene(record)) =>
@@ -2107,7 +2174,7 @@ pub(super) fn handle_input(
                             state.world_mesh = Some(mesh);
                             state.pivot = None;
                             if state.surface.entry.take().is_some() && state.surface.open {
-                                if state.start_surface_entry(&session).is_err() { state.surface.open = false; }
+                                if state.start_surface_entry(&session, None).is_err() { state.surface.open = false; }
                             }
                         }
                     }
@@ -2140,7 +2207,8 @@ pub(super) fn handle_input(
                     && let Some((cursor, control, _)) = movement.last_input
                     && let Ok(distance) = super::operation_preview::merge_distance(&movement, cursor, control)
                 {
-                    message.push_str(&format!(" · {distance:.6} 米，左右移动调节"));
+                    message.push_str(&format!(" · {distance:.6} 米"));
+                    if movement.parameter.is_none() { message.push_str("，左右移动调节"); }
                 }
                 editor.status = format!("{message} · 左键/Enter 确认，Esc 取消");
             } else if movement.valid && !parameter_preview && state.jobs.waiting().is_none() {
@@ -2181,36 +2249,57 @@ pub(super) fn handle_input(
         return;
     }
     let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    if let Some(MeshEditAction::Surface(action)) = request {
+    if let Some(action @ (MeshEditAction::Surface(_) | MeshEditAction::Modifier(_))) = request {
         let mut native = owners.p1();
-        if action == MeshSurfaceAction::Paint(super::PaintAction::Save) && state.inline_surface() {
+        let modifier = match action { MeshEditAction::Modifier(edit) => Some(edit), _ => None };
+        let opening = action == MeshEditAction::Surface(MeshSurfaceAction::Toggle);
+        if action == MeshEditAction::Surface(MeshSurfaceAction::Paint(super::PaintAction::Save)) && state.inline_surface() {
             editor.save_requested = true;
             editor.status = "正在保存场景及贴图".into();
             return;
         }
-        if action == MeshSurfaceAction::Toggle && !state.surface.open {
-            match state.start_surface_entry(&session) {
-                Ok(true) => { editor.status = "正在准备 UV 与材质".into(); return; }
+        if (opening || modifier.is_some()) && !state.surface.open {
+            match state.start_surface_entry(&session, modifier.map(MeshEditAction::Modifier)) {
+                Ok(true) => { editor.status = if opening { "正在准备 UV 与材质" } else { "正在准备修改器" }.into(); return; }
                 Err(reason) => { editor.status = reason; return; }
                 Ok(false) => {}
             }
         }
-        if action == MeshSurfaceAction::Toggle && !state.inline_surface() && let Some(entry) = state.native_scene_base() {
+        if (opening || modifier.is_some()) && !state.inline_surface() && let Some(entry) = state.native_scene_base() {
             // 逐面材质会增加图元。场景静态投影只替换原网格，须复用形态工具的原位完整模型。
             if entry.edits.version(&entry.source.path).is_some() {
-                editor.status = "请先保存该 GLB 的结构改动，再进入 UV 与材质".into();
+                editor.status = "请先保存该 GLB 的结构改动，再编辑完整模型".into();
             } else if let Some(messages) = native.source_mesh.as_mut() {
                 let path = feathrise_editor_core::workspace_asset_root().join(&entry.source.path);
                 let selected = if state.kind == MeshElementKind::Face { state.selected.clone() } else { default() };
                 messages.write(crate::ui::asset_preview::animation::OpenSourceMesh(entry.object));
                 exit(&mut state, &mut world, &session);
-                state.surface.entering = Some((path, entry.node, mesh, selected));
+                state.surface.entering = Some((path, entry.node, mesh, selected, modifier));
             }
         } else {
-            editor.status = state.surface_action(action, None, &session, native.documents.as_deref(),
-                native.tree.p1().as_deref_mut(), native.files.as_deref_mut()).map(String::from).unwrap_or_else(|reason| reason);
+            editor.status = match action {
+                MeshEditAction::Modifier(edit) => state.modifier_action(edit, &session, native.documents.as_deref(),
+                    native.tree.p1().as_deref_mut()),
+                MeshEditAction::Surface(edit) => state.surface_action(edit, None, &session, native.documents.as_deref(),
+                    native.tree.p1().as_deref_mut(), native.files.as_deref_mut()).map(String::from),
+                _ => unreachable!(),
+            }.unwrap_or_else(|reason| reason);
             state.release_capture = true;
         }
+        return;
+    }
+    if let Some(action @ (MeshEditAction::Inspect | MeshEditAction::SelectIssue(_) | MeshEditAction::SelectLoop { .. })) = request {
+        state.release_capture = true;
+        state.sculpt.active = None;
+        editor.status = match action {
+            MeshEditAction::Inspect => state.inspect(mesh).into(),
+            MeshEditAction::SelectIssue(issue) => state.locate_issue(issue).unwrap_or_else(|e| e),
+            MeshEditAction::SelectLoop { ring } => {
+                let seeds = state.selected.clone();
+                state.select_loop(mesh, seeds, ring).into()
+            }
+            _ => unreachable!(),
+        };
         return;
     }
     if let Some(MeshEditAction::Sculpt(action)) = request {
@@ -2226,7 +2315,7 @@ pub(super) fn handle_input(
     }
     if matches!(request, Some(MeshEditAction::Tool(_) | MeshEditAction::Kind(_) | MeshEditAction::Shape(_)
         | MeshEditAction::BoxSelect | MeshEditAction::Subdivide | MeshEditAction::JoinTriangles | MeshEditAction::Extrude
-        | MeshEditAction::Inset | MeshEditAction::Bevel | MeshEditAction::Knife | MeshEditAction::LoopCut))
+        | MeshEditAction::Inset | MeshEditAction::Bevel | MeshEditAction::Knife | MeshEditAction::LoopCut | MeshEditAction::Slide))
         || !modified && keyboard.any_just_pressed([KeyCode::KeyB, KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]) {
         state.sculpt.active = None;
     }
@@ -2284,7 +2373,7 @@ pub(super) fn handle_input(
     } else { None };
     let topology = match request {
         _ if let Some(tip) = stroke.and_then(|brush| brush.active) => Some(MeshEditAction::Sculpt(SculptAction::Tip(tip))),
-        Some(MeshEditAction::Shape(_)) => request,
+        Some(MeshEditAction::Shape(_) | MeshEditAction::Slide) => request,
         Some(MeshEditAction::Extrude) => Some(MeshEditAction::Extrude),
         Some(MeshEditAction::Inset) => Some(MeshEditAction::Inset),
         Some(MeshEditAction::Bevel) => Some(MeshEditAction::Bevel),
@@ -2303,6 +2392,10 @@ pub(super) fn handle_input(
         _ => None,
     };
     if let Some(action) = topology {
+        if state.evaluated() {
+            editor.status = "要修改网格，请先编辑基础或应用修改器".into();
+            return;
+        }
         for key in [
             KeyCode::KeyE,
             KeyCode::Delete,
@@ -2357,10 +2450,21 @@ pub(super) fn handle_input(
                     editor.status = reason.into();
                     return;
                 }
+                // 两个开口来自同一连通配方时，封合会生成带柄曲面。只在确认时改用原生网格保存。
+                if edit == ShapeEdit::Bridge && scene_before.is_some() && state.surface.entry.is_none() {
+                    editor.status = match state.start_surface_entry(&session, Some(action)) {
+                        Ok(true) => "正在读取桥接边界".into(),
+                        Ok(false) => "当前对象不支持桥接".into(),
+                        Err(reason) => reason,
+                    };
+                    return;
+                }
                 TopologyOperation::Shape(edit)
             }
             MeshEditAction::Bevel => TopologyOperation::Bevel,
             MeshEditAction::LoopCut => TopologyOperation::LoopCut,
+            MeshEditAction::Slide if state.kind == MeshElementKind::Edge && !state.selected.is_empty() => TopologyOperation::Slide,
+            MeshEditAction::Slide => { editor.status = "请先选择要滑移的边环".into(); return; }
             MeshEditAction::Knife => TopologyOperation::Knife,
             MeshEditAction::Subdivide => TopologyOperation::Subdivide(SubdivisionOptions::default()),
             MeshEditAction::JoinTriangles if state.kind == MeshElementKind::Face && state.selected_count() >= 2 =>
@@ -2372,7 +2476,7 @@ pub(super) fn handle_input(
             _ => unreachable!(),
         };
         let mask = if matches!(operation, TopologyOperation::Subdivide(_) | TopologyOperation::JoinTriangles(_)
-            | TopologyOperation::Shape(_) | TopologyOperation::Extrude { .. } | TopologyOperation::Sculpt(_)) {
+            | TopologyOperation::Shape(_) | TopologyOperation::Extrude { .. } | TopologyOperation::Sculpt(_) | TopologyOperation::Slide) {
             MeshSelection::default() // 挤出只用首面定义手势。整个选区的区域划分和对称配对留在后台。
         } else {
             mesh.selected_vertices(state.kind, &state.selected)
@@ -2409,6 +2513,7 @@ pub(super) fn handle_input(
             handle: None,
             tool: MeshEditTool::Select,
             topology: Some(operation),
+            parameter: None,
             dragging: stroke.is_some(),
             valid: false,
             snapping,
@@ -2428,6 +2533,8 @@ pub(super) fn handle_input(
             }
         } else if stroke.is_some() {
             editor.status = "雕刻中，松开确认整笔，Esc 取消".into();
+        } else if matches!(operation, TopologyOperation::Slide) {
+            editor.status = "左右移动调整滑移比例，Ctrl 按 10% 吸附，Enter 确认，Esc 取消".into();
         } else if let TopologyOperation::Shape(edit) = operation {
             editor.status = if edit == ShapeEdit::MergeByDistance {
                 "移入视口并左右移动调节合并距离，Enter 确认，Esc 取消".into()
@@ -2539,6 +2646,10 @@ pub(super) fn handle_input(
         let detail = format!("；拾取 {:?}，变换手柄 {:?}，处理后选区 {}", state.hover, drag_handle, state.selected_count());
         state.validation_pick_press_context.push_str(&detail);
     }
+    if state.evaluated() {
+        if drag_handle.is_some() || requested_transform { editor.status = "要修改网格，请先编辑基础或应用修改器".into(); }
+        return;
+    }
     if state.tool.transforms_placement() {
         state.selection_origin(&mesh);
     }
@@ -2612,6 +2723,7 @@ pub(super) fn handle_input(
             handle: drag_handle,
             tool,
             topology: None,
+            parameter: None,
             dragging: drag_handle.is_some(),
             valid: true,
             snapping,

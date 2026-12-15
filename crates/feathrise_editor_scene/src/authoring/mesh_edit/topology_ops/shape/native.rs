@@ -5,12 +5,16 @@ use super::super::native::{self, NativeSubdivision};
 use crate::authoring::mesh_edit::geometry::WorldMesh;
 use bevy::math::{DMat4, DVec3, Mat4, Vec3};
 use feathrise_editor_animation_model::data::{PrimitiveVertexSource, VertexSource};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
-pub(in super::super::super) fn shape_native(
+pub(in super::super::super) fn shape_native_checked(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4, action: ShapeEdit,
     kind: MeshElementKind, selected: &MeshSelection, distance: f32, morph_offsets: Option<&[Option<Vec<Vec3>>]>,
+    cancel: &AtomicBool,
 ) -> Result<NativeSubdivision, String> {
+    if matches!(action, ShapeEdit::RecalculateNormals | ShapeEdit::FlipNormals) {
+        return orient(primitives, mesh, world, action == ShapeEdit::FlipNormals, kind, selected, morph_offsets, cancel);
+    }
     if matches!(action, ShapeEdit::Retopologize | ShapeEdit::RotateEdge) {
         return super::super::retopology::native(primitives, mesh, world, action, kind, selected, morph_offsets);
     }
@@ -156,4 +160,90 @@ pub(in super::super::super) fn shape_native(
     let mesh = Arc::new(native::output_mesh(&output, offsets.as_deref(), world)?);
     if mesh.faces().is_empty() { return Err("操作后没有可编辑的三角面".into()); }
     Ok(NativeSubdivision { primitives: Arc::new(output), mesh, selected: MeshSelection::default() })
+}
+
+/// 手动翻面只复制被选区两侧共用的属性角。重算则始终沿用原顶点，用相同三角和对角线修正方向。
+fn orient(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4, manual: bool,
+    kind: MeshElementKind, selected: &MeshSelection, morph_offsets: Option<&[Option<Vec<Vec3>>]>,
+    cancel: &AtomicBool) -> Result<NativeSubdivision, String> {
+    if cancel.load(Ordering::Relaxed) { return Err("法线操作已取消".into()); }
+    let reverse = if manual {
+        if kind != MeshElementKind::Face || selected.is_empty() || !selected.fits(mesh.faces().len()) {
+            return Err("请选择要翻转的面".into());
+        }
+        selected.clone()
+    } else { crate::authoring::mesh_edit::quality::corrections(mesh, primitives, morph_offsets, cancel)? };
+    let mut output = native::original_topology(primitives);
+    mesh.write_face_groups(&mut output)?;
+    let mut changed = vec![MeshSelection::default(); output.len()];
+    for face in reverse.iter() {
+        if cancel.load(Ordering::Relaxed) { return Err("法线操作已取消".into()); }
+        for tri in mesh.face_sources(face).ok_or("翻转面缺少来源三角")? {
+            changed[tri.primitive].insert(tri.triangle);
+        }
+    }
+    let mut offsets = morph_offsets.map(<[Option<Vec<Vec3>>]>::to_vec);
+    for (part_index, part) in output.iter_mut().enumerate() {
+        if cancel.load(Ordering::Relaxed) { return Err("法线操作已取消".into()); }
+        let reverse = &changed[part_index];
+        if manual && reverse.is_empty() { continue; }
+        let mut retained = vec![false; part.vertices.len()];
+        if manual {
+            for (i, tri) in part.indices.chunks_exact(3).enumerate() {
+                if !reverse.contains(i) { for &v in tri { retained[v as usize] = true; } }
+            }
+        } else {
+            for (i, v) in part.vertices.iter_mut().enumerate() { *v = VertexSource::Recalculated(i); }
+        }
+        let mut copies = HashMap::new();
+        for triangle in reverse.iter() {
+            if cancel.load(Ordering::Relaxed) { return Err("法线操作已取消".into()); }
+            let corners = &mut part.indices[triangle*3..triangle*3+3];
+            if manual {
+                for corner in &mut *corners {
+                    let vertex = *corner as usize;
+                    if retained[vertex] {
+                        let index = copies.entry(vertex).or_insert_with(|| {
+                            let index = part.positions.len();
+                            part.positions.push(part.positions[vertex]);
+                            part.vertices.push(VertexSource::Flipped(vertex));
+                            if let Some(values) = offsets.as_mut().and_then(|p| p[part_index].as_mut()) {
+                                values.push(values[vertex]);
+                            }
+                            index
+                        });
+                        *corner = u32::try_from(*index).map_err(|_| "翻面结果超过 GLB 索引范围")?;
+                    } else { part.vertices[vertex] = VertexSource::Flipped(vertex); }
+                }
+            }
+            corners.swap(1, 2);
+        }
+        for face in &mut part.faces {
+            if !reverse.contains(face.triangles[0]) { continue; }
+            face.boundary[1..].reverse();
+            for corner in &mut face.boundary { *corner = *corner / 3 * 3 + [0, 2, 1][*corner % 3]; }
+        }
+    }
+    let after = Arc::new(native::output_mesh(&output, offsets.as_deref(), world)?);
+    // 改正同向边后，原先拆开的属性角可能重新焊成同一工作点，边编号也会变化。
+    // 原始三角仍按旧序存放，因此按源角恢复点、边；编辑面序号始终不变。
+    let selected = match kind {
+        MeshElementKind::Vertex if !reverse.is_empty() && !selected.is_empty() => {
+            let before = mesh.source_vertices().ok_or("缺少原生顶点来源")?;
+            let next = after.source_vertices().ok_or("缺少原生顶点来源")?;
+            before.iter().zip(next).filter_map(|(&old,&new)| selected.contains(old).then_some(new)).collect()
+        }
+        MeshElementKind::Edge if !reverse.is_empty() && !selected.is_empty() => {
+            let mut corners = HashSet::new();
+            for edge in selected.iter() {
+                for (p, i) in mesh.edge_corners(edge) {
+                    let corner = if changed[p].contains(i/3) { i/3*3 + 2 - i%3 } else { i };
+                    corners.insert((p, corner));
+                }
+            }
+            (0..after.edges().len()).filter(|&edge| after.edge_corners(edge).any(|c| corners.contains(&c))).collect()
+        }
+        _ => selected.clone(),
+    };
+    Ok(NativeSubdivision { primitives: Arc::new(output), mesh: after, selected })
 }

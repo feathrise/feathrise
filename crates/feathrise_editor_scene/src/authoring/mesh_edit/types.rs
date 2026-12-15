@@ -55,6 +55,13 @@ pub(crate) enum MeshEditAction {
     Inset,
     Bevel,
     LoopCut,
+    SelectLoop { ring: bool },
+    Slide,
+    Inspect,
+    SelectIssue(super::quality::Issue),
+    Modifier(ModifierAction),
+    AdjustParameter(i8),
+    PointerParameter,
     Knife,
     Subdivide,
     JoinTriangles,
@@ -241,6 +248,8 @@ pub(super) struct ElementMove {
     pub handle: Option<MoveHandle>, // 捕获的共用手柄身份，包含平面约束。
     pub tool: MeshEditTool,
     pub topology: Option<TopologyOperation>,
+    /// 微调键锁住阈值或滑移比例，指针移向确认按钮时不继续改变几何。
+    pub parameter: Option<f32>,
     /// 手柄捕获到释放时提交；G/R/S及拓扑预览采用一次点击或Enter确认的模态操作。
     pub dragging: bool,
     pub valid: bool,
@@ -283,6 +292,10 @@ impl Default for Proportional {
     fn default() -> Self { Self { enabled: false, radius: 1.0, linear: false } }
 }
 
+/// 增减细分级数和镜像开关都以原始控制网格为基准，只有显式应用才固化几何。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModifierAction { Mirror, Subdivision(i8), ToggleBase, Apply, Remove }
+
 /// 点、边、面的增删和接合统一从当前选择生成候选，选择模式决定删除范围。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShapeEdit {
@@ -294,6 +307,8 @@ pub(crate) enum ShapeEdit {
     Bridge,
     SubdivisionSurface,
     ShadeSmooth,
+    RecalculateNormals,
+    FlipNormals,
     Retopologize,
     RotateEdge,
 }
@@ -303,6 +318,7 @@ impl ShapeEdit {
     pub(crate) fn unavailable(self, kind: MeshElementKind, count: usize) -> Option<&'static str> {
         use MeshElementKind::*;
         match self {
+            Self::FlipNormals if kind != Face || count == 0 => Some("请在面模式选择要翻转法线的面"),
             Self::Retopologize if kind != Face || count == 0 => Some("请在面模式选择要重新布线的区域"),
             Self::RotateEdge if kind != Edge || count == 0 => Some("请在边模式选择相邻三角形之间的共边"),
             Self::Delete if count == 0 => Some("请先选择要删除的点、边或面"),
@@ -325,6 +341,8 @@ impl ShapeEdit {
             Self::Bridge => "桥接边环",
             Self::SubdivisionSurface => "细分曲面",
             Self::ShadeSmooth => "平滑着色",
+            Self::RecalculateNormals => "重算法线",
+            Self::FlipNormals => "翻转法线",
             Self::Retopologize => "重拓扑",
             Self::RotateEdge => "翻转共边",
         }
@@ -378,6 +396,7 @@ pub(super) enum TopologyOperation {
     Inset,
     Bevel,
     LoopCut,
+    Slide,
     Knife,
     Subdivide(SubdivisionOptions),
     JoinTriangles(QuadPreview),
@@ -392,6 +411,7 @@ impl TopologyOperation {
             Self::Inset => "内插面",
             Self::Bevel => "倒角",
             Self::LoopCut => "环切",
+            Self::Slide => "边环滑移",
             Self::Knife => "切割",
             Self::Subdivide(_) => "细分",
             Self::JoinTriangles(_) => "三角面转四边面",

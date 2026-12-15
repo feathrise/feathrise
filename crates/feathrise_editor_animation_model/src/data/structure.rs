@@ -14,6 +14,7 @@ mod tests;
 mod mesh;
 mod surface_work;
 pub use mesh::{EditFace, MeshEditingData};
+pub use mesh::{MeshModifierEdit, MeshModifiers};
 mod author_mesh; // 场景作者配方沿用同一完整 GLB 草稿与历史，不退化成三角网格。
 mod morph;
 mod weights;
@@ -231,7 +232,11 @@ impl GlbStructure {
         }
         // 独占网格直接替换，否则加载器还会读到一个没有蒙皮节点引用的旧网格。
         let shared = self.mesh_is_shared(mesh_index)?;
-        publish_node_mesh(&mut self.json, node, mesh_index, mesh, shared)?;
+        // 只读预览不进入作者事务，不能把去掉蒙皮后的临时图元误当成可编辑的修改器结果。
+        if let Some(extras) = mesh.get_mut("extras").and_then(Value::as_object_mut) {
+            extras.remove(mesh::modifiers::KEY);
+        }
+        publish_node_resource(&mut self.json, node, mesh_index, mesh, shared, NodeResource::Mesh)?;
         self.json["nodes"][node].as_object_mut().ok_or("预览节点不存在")?.remove("skin");
         Ok(())
     }
@@ -743,6 +748,7 @@ fn publish_node_resource(json: &mut Value, node: usize, original: usize, value: 
 }
 
 fn publish_node_mesh(json: &mut Value, node: usize, original: usize, mesh: Value, shared: bool) -> Result<(), String> {
+    GlbStructure::check_mesh_modifier_write(object_at(json, "meshes", original)?)?;
     publish_node_resource(json, node, original, mesh, shared, NodeResource::Mesh)
 }
 fn push(value: &mut Value, key: &str, item: Value) {

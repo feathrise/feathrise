@@ -27,6 +27,35 @@ impl SelectionTransfer {
     }
 }
 
+/// 配方点号与 GLB 的拆角及边序不同。按唯一的本地位置恢复控制点，再按无向端点恢复边。
+pub(super) fn recipe_selection(owner: &WorldMesh, native: &WorldMesh, parts: &[(Vec<bevy::math::Vec3>, Vec<u32>)], kind: MeshElementKind,
+    selected: &MeshSelection, cancel: &std::sync::atomic::AtomicBool) -> Result<MeshSelection, String> {
+    use super::mesh_geometry::point_key;
+    let vertices = owner.recipe_points().ok_or("缺少作者网格")?;
+    let ids = native.source_vertices().ok_or("缺少图元顶点映射")?;
+    let mut index = HashMap::new();
+    for (&id, &point) in ids.iter().zip(parts.iter().flat_map(|part| &part.0)) {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err("已取消桥接".into()); }
+        if index.insert(point_key(point), id).is_some_and(|old| old != id) { return Err("开口含重合顶点，无法唯一映射".into()); }
+    }
+    let vertex = |id: usize| {
+        let key = point_key(bevy::math::Vec3::from_array(vertices[id].map(|v| v as f32 * 0.0005)));
+        index.get(&key).copied().ok_or("桥接边界顶点已变化")
+    };
+    if kind == MeshElementKind::Vertex {
+        return selected.iter().map(vertex).collect::<Result<_, _>>().map_err(String::from);
+    }
+    if kind != MeshElementKind::Edge { return Err("请选择边界或边界顶点".into()); }
+    let order = |[a,b]: [usize; 2]| [a.min(b), a.max(b)];
+    let edges: HashMap<_, _> = native.edges().iter().enumerate().map(|(id, &pair)| (order(pair), id)).collect();
+    let mut mapped = MeshSelection::default();
+    for i in selected.iter() {
+        let [a,b] = owner.edges()[i];
+        mapped.insert(*edges.get(&order([vertex(a)?, vertex(b)?])).ok_or("无法定位要桥接的边")?);
+    }
+    Ok(mapped)
+}
+
 impl MeshSelection {
     /// 等待票据只需判断共享选区是否换代，不在交互帧逐位比较大选区。
     pub(super) fn same_snapshot(&self, other: &Self) -> bool {

@@ -77,6 +77,28 @@ fn file(document: &Value, binary: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn native_rigging_respects_mesh_modifiers_before_writing_skin_attributes() {
+    use feathrise_editor_animation_model::data::{MeshModifierEdit, MeshModifiers};
+    let cancel = AtomicBool::new(false);
+    let (source, binary) = fixture();
+    let mut draft = GlbStructure::from_bytes(&file(&source, &binary)).unwrap();
+    let bind = |doc: &GlbStructure| -> Result<(), String> {
+        let model = decode(doc.encode()?, &cancel)?;
+        let joint = Joint { name: "joint".into(), parent: None, position: Vec3::ZERO, rotation: Quat::IDENTITY };
+        let weights = vec![VertexSkin { joints: [0; 4], weights: [1., 0., 0., 0.] }; model.geometry.vertices.len()];
+        encode(model, &[joint], &weights, &cancel)?;
+        Ok(())
+    };
+    let options = MeshModifiers { mirror_x: true, ..Default::default() };
+    draft.edit_mesh_modifiers(1, 0, MeshModifierEdit::Set(options), |_, _, _| Ok(())).unwrap();
+    assert!(bind(&draft).unwrap_err().contains("修改器"));
+    let mesh = draft.node(1).unwrap().mesh.unwrap();
+    let base = MeshModifierEdit::Set(MeshModifiers { show_base: true, ..options });
+    draft.edit_mesh_modifiers(1, mesh, base, |_, _, _| unreachable!()).unwrap();
+    bind(&draft).unwrap();
+}
+
+#[test]
 fn native_rigging_preserves_large_metadata_and_all_reference_joints() {
     let cancel = AtomicBool::new(false);
     let (mut source, binary) = fixture();

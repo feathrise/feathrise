@@ -8,7 +8,7 @@ use feathrise_editor_ui::{EditorButtonClick, EditorChecked};
 use feathrise_editor_ui::localization::{EditorLocale, editor_label};
 
 use crate::authoring::mesh_edit::{MeshEditAction, MeshEditState, MeshElementKind, SubdivisionCorner};
-use crate::authoring::mesh_edit::{SculptAction, SculptTip, ShapeEdit};
+use crate::authoring::mesh_edit::{SculptAction, SculptTip, ShapeEdit, ModifierAction, MeshIssue};
 use crate::authoring::mesh_edit::{NodeAction, NodeKind};
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::ui::theme as colors;
@@ -17,6 +17,7 @@ use crate::authoring::mesh_edit::{MeshSurfaceAction, UvAction, UvCheck, UvMode, 
 
 pub(super) mod surface;
 pub(super) mod join_angle;
+mod modeling;
 
 #[derive(Component)]
 pub(crate) struct MeshEditToolbarRoot;
@@ -32,6 +33,13 @@ pub(super) enum MeshEditInfo {
     Selection,
     JoinControls,
     TopologyControls,
+    ModifierControls,
+    ModifierCaption,
+    InspectionControls,
+    InspectionCaption,
+    AdjustmentControls,
+    AdjustmentCaption,
+    DynamicLabel(MeshEditAction),
     JoinDegrees,
     JoinCounts,
     Source,
@@ -149,7 +157,7 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host
             MeshAdvancedMenuRoot,
             Node { display: Display::None, ..row.clone() },
         )).with_children(|menu| {
-            menu.spawn((MeshEditInfo::TopologyControls, row)).with_children(|tools| {
+            menu.spawn((MeshEditInfo::TopologyControls, row.clone())).with_children(|tools| {
                 tools.spawn((editor_label("拓扑"), TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
                     TextColor(colors::TEXT_MUTED), Pickable::IGNORE));
                 for (label, action) in [
@@ -157,6 +165,11 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host
                     ("环切", MeshEditAction::LoopCut), ("切割", MeshEditAction::Knife),
                     ("细分", MeshEditAction::Subdivide),
                 ] { button(tools, font, label, action, 68.0, true, false); }
+                for (label, action) in [
+                    ("边环", MeshEditAction::SelectLoop { ring: false }),
+                    ("并排边", MeshEditAction::SelectLoop { ring: true }),
+                    ("边环滑移", MeshEditAction::Slide),
+                ] { button(tools, font, label, action, 65., true, false); }
                 button(tools, font, "三角面转四边面", MeshEditAction::JoinTriangles, 106.0, true, false);
             });
             button(menu, font, "X 对称", MeshEditAction::ToggleSymmetry, 68.0, true, false);
@@ -166,12 +179,15 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host
                 ("半径 +", MeshEditAction::ProportionalRadius(true)), ("线性衰减", MeshEditAction::ToggleLinearFalloff)] {
                 button(menu, font, label, action, 68.0, true, false);
             }
-            for edit in [ShapeEdit::SubdivisionSurface, ShapeEdit::ShadeSmooth, ShapeEdit::Retopologize, ShapeEdit::RotateEdge,
+            button(menu, font, "网格检查", MeshEditAction::Inspect, 68., true, false);
+            for edit in [ShapeEdit::SubdivisionSurface, ShapeEdit::ShadeSmooth, ShapeEdit::RecalculateNormals,
+                ShapeEdit::FlipNormals, ShapeEdit::Retopologize, ShapeEdit::RotateEdge,
                 ShapeEdit::Mirror, ShapeEdit::Merge, ShapeEdit::MergeByDistance,
                 ShapeEdit::Fill, ShapeEdit::Bridge, ShapeEdit::Delete] {
                 button(menu, font, edit.label(), MeshEditAction::Shape(edit), 68.0, true, false);
             }
         }); // 高级入口仍在原工具栏背景内折行，避免单行拉长或浮层溢出窄视口。
+        modeling::spawn(bar, font, &row);
         subdivision_controls(bar, font);
         join_angle::spawn(bar, font);
     });
@@ -306,9 +322,11 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
     button.with_children(|parent| {
         action_icon(parent, action);
         let mut caption = parent.spawn((
-            editor_label(label), TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
+            TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
             TextColor(colors::TEXT_PRIMARY), TextLayout::no_wrap(), FocusPolicy::Pass, Pickable::IGNORE,
         ));
+        if modeling::dynamic_label(action) { caption.insert((Text::default(), MeshEditInfo::DynamicLabel(action))); }
+        else { caption.insert(editor_label(label)); }
         if matches!(action, MeshEditAction::Toggle) { caption.insert(MeshEditToggleCaption); }
         if checked {
             let button = parent.target_entity();
@@ -348,14 +366,23 @@ fn action_available(state: &MeshEditState, action: MeshEditAction) -> bool {
     if matches!(action, MeshEditAction::SubdivisionCutsDelta(_) | MeshEditAction::SubdivisionCorner(_) | MeshEditAction::ToggleSubdivisionNgons) {
         return state.subdivision_options().is_some();
     }
+    if let MeshEditAction::AdjustParameter(_) | MeshEditAction::PointerParameter = action {
+        return state.adjustment().is_some_and(|(_, _, locked)| locked || action != MeshEditAction::PointerParameter);
+    }
     if !state.active() || state.moving() || state.boxing() { return false; }
-
+    // 求值结果可检查和选择。改形或改面角前须回到基础，避免调参时覆盖用户的修改。
+    if state.evaluated() && !matches!(action, MeshEditAction::Modifier(_) | MeshEditAction::Inspect
+        | MeshEditAction::SelectIssue(_) | MeshEditAction::SelectLoop { .. } | MeshEditAction::SelectAll
+        | MeshEditAction::BoxSelect | MeshEditAction::Kind(_) | MeshEditAction::Tool(_)) { return false; }
     match action {
+        MeshEditAction::Modifier(edit) => state.modifier_available(edit),
+        MeshEditAction::SelectIssue(issue) => state.issue_count(issue) > 0,
+        MeshEditAction::SelectLoop { .. } | MeshEditAction::Slide => state.kind == MeshElementKind::Edge && state.selected_count() > 0,
         MeshEditAction::Sculpt(SculptAction::Toggle) => true,
         MeshEditAction::Sculpt(_) => state.sculpt.active.is_some(),
         MeshEditAction::Extrude => state.kind == MeshElementKind::Face && state.selected_count() > 0,
         MeshEditAction::Inset => state.kind == MeshElementKind::Face && state.selected_count() == 1,
-        MeshEditAction::Shape(ShapeEdit::ShadeSmooth) => state.native_mesh_parts().is_some(),
+        MeshEditAction::Shape(ShapeEdit::ShadeSmooth | ShapeEdit::RecalculateNormals) => state.native_mesh_parts().is_some(),
         MeshEditAction::Shape(edit) => edit.unavailable(state.kind, state.selected_count()).is_none(),
         MeshEditAction::ToggleLinearFalloff | MeshEditAction::ProportionalRadius(_) => state.proportional.enabled,
         MeshEditAction::Bevel => state.kind == MeshElementKind::Edge && state.selected_count() > 0,
@@ -509,6 +536,14 @@ pub(super) fn style(
         let editing = state.as_deref().filter(|_| active);
         let caption = match item {
             MeshEditInfo::Selection => editing.map(|state| state.selection_caption(locale)),
+            MeshEditInfo::ModifierControls | MeshEditInfo::InspectionControls | MeshEditInfo::AdjustmentControls => None,
+            MeshEditInfo::ModifierCaption => editing.map(|s| modeling::modifier_caption(s, locale)),
+            MeshEditInfo::InspectionCaption => editing.filter(|s| s.inspecting()).map(|s| {
+                let any = MeshIssue::ALL.into_iter().any(|i| s.issue_count(i) > 0);
+                locale.editor_label(if any { "检查结果" } else { "未发现异常" }).to_owned()
+            }),
+            MeshEditInfo::AdjustmentCaption => editing.and_then(|s| modeling::adjustment_caption(s, locale)),
+            MeshEditInfo::DynamicLabel(action) => editing.and_then(|s| modeling::caption(s, *action, locale)),
             MeshEditInfo::JoinControls | MeshEditInfo::TopologyControls => None,
             MeshEditInfo::JoinDegrees => join.map(|preview| format!("{}°", preview.degrees)),
             MeshEditInfo::JoinCounts => join.map(|preview| match preview.counts {
@@ -536,6 +571,10 @@ pub(super) fn style(
         };
         let visible = caption.is_some() || matches!(item, MeshEditInfo::ToggleIcon(mode) if *mode == active)
             || matches!(item, MeshEditInfo::JoinControls) && join.is_some()
+            || matches!(item, MeshEditInfo::ModifierControls) && !busy && editing.is_some_and(|s|
+                s.stale_modifiers() || s.modifiers().is_some() || menu_open && s.modifier_available(ModifierAction::Mirror))
+            || matches!(item, MeshEditInfo::InspectionControls) && !busy && editing.is_some_and(MeshEditState::inspecting)
+            || matches!(item, MeshEditInfo::AdjustmentControls) && editing.is_some_and(|s| s.adjustment().is_some())
             || matches!(item, MeshEditInfo::TopologyControls) && editing.is_some_and(|s| s.selected_count() > 0)
             || matches!(item, MeshEditInfo::SurfacePreview) && editing.is_some_and(|s| s.surface_open() && !s.paint_open())
             || matches!(item, MeshEditInfo::UvThumbnail) && editing.is_some_and(|s| !s.uv_expanded())
@@ -558,6 +597,8 @@ pub(super) fn style(
         let selected = state.as_ref().is_some_and(|state| active && match button.0 {
             MeshEditAction::Kind(kind) => state.kind == kind,
             MeshEditAction::ToggleSymmetry => state.symmetry_x,
+            MeshEditAction::Modifier(ModifierAction::Mirror) => state.modifiers().is_some_and(|m| m.mirror_x),
+            MeshEditAction::Modifier(ModifierAction::ToggleBase) => state.modifiers().is_some_and(|m| m.show_base),
             MeshEditAction::Sculpt(SculptAction::Toggle) => state.sculpt.active.is_some(),
             MeshEditAction::Sculpt(SculptAction::Tip(tip)) => state.sculpt.active == Some(tip),
             MeshEditAction::Sculpt(SculptAction::Mask) => state.sculpt.mask,

@@ -22,6 +22,12 @@ mod preview;
 mod render;
 mod resources;
 mod selection;
+mod loops;
+mod quality;
+mod modeling;
+mod modifiers;
+pub(crate) use quality::Issue as MeshIssue;
+pub(crate) use types::ModifierAction;
 mod symmetry;
 mod sculpt; // 网格雕刻共用视口手势、手势投影与历史，后台按连续笔段处理。
 mod proportional; // 沿模型相连边传播，场景与 GLB 的点、边、面共用世界米制衰减。

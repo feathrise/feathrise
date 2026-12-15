@@ -7,12 +7,16 @@ use crate::viewport::modes::JoinAngleTrack;
 use feathrise_editor_animation_model::{data::{ContentKind, GlbStructure}, request::GlbTreeSelection};
 use std::sync::atomic::AtomicBool;
 
+#[path = "quads/tools.rs"]
+mod tools;
+
 const REPORT: &str = "standalone_glb_join_triangles";
 const TRIANGLES: [usize; 3] = [8, 18, 12];
 const QUADRANGLES: [usize; 3] = [8, 12, 6];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Step {
+    Model(tools::Tool),
     Open(bool), Enter(bool), Select(bool), Tab(bool), Face(bool), All(bool), Selected(bool),
     More(bool), Start(bool), Preview(bool), Capture, Adjust, Adjusted, Cancelled, Applied,
     Release(KeyCode), Undone, Redone, Saved, Close(bool), Closed(bool),
@@ -52,6 +56,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         && edit.mesh_counts() == Some(counts) && !animation.busy()
         && session.is_some_and(|s| s.cursor == run.author.mesh_cursor + offset && modeling_document_ready(preview, &s.document));
     let next = match step {
+        Model(tool) => return tools::advance(world, run, window, tool).map(|next| next.map(Stage::Quads)),
         Open(reopened) => {
             let row = asset_row(world, QUADS);
             if !click_entity(world, run, window, row) { return Ok(None); }
@@ -101,6 +106,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             Selected(reopened)
         }
         Selected(reopened) => {
+            if reopened && run.steps.contains_key(tools::REPORT_KEY) {
+                return Ok(Some(Stage::Quads(Model(tools::Tool::Reopened))));
+            }
             let expected = if reopened { QUADRANGLES } else { TRIANGLES };
             if edit.mesh_counts() != Some(expected) || edit.selected_count() != expected[2] { return Ok(None); }
             if reopened {
@@ -108,7 +116,8 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 let report = run.steps.get_mut(REPORT).unwrap();
                 report["reopened_counts"] = json!(expected);
                 report["reopened_tab"] = json!(run.author.tab);
-                Close(true)
+                run.author.mesh_cursor = world.resource::<AnimationEditorState>().sessions[&source].cursor;
+                Model(tools::Tool::MoreCheck)
             } else {
                 run.author.mesh_cursor = session.map_or(0, |s| s.cursor);
                 More(false)

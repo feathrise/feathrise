@@ -365,7 +365,9 @@ fn exclusive(source: &GlbStructure, claims: &Claims, roots: &BTreeSet<usize>, ca
     }
     for (id, mesh) in list(json, "meshes")?.iter().enumerate() {
         active(cancel)?;
-        for primitive in list(mesh, "primitives")? {
+        // 隐藏的基网格也持有真实访问器，不能把它引用的权重缓冲当作独占资源。
+        let base = &mesh["extras"][super::super::modifiers::KEY]["base"];
+        for primitive in list(mesh, "primitives")?.iter().chain(list(base, "primitives")?) {
             let fields = primitive["attributes"].as_object().ok_or("图元属性无效")?;
             for (name, value) in fields {
                 let index = index_value(value)?;

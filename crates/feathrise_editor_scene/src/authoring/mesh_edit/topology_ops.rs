@@ -20,7 +20,7 @@ pub(super) use inset::inset_record_in;
 pub(super) use {bevel::bevel_record, cuts::{knife_record, loop_cut_record}, inset::inset_record};
 pub(super) use native::{NativePrimitiveTopology, bevel_native, inset_native, knife_native, loop_cut_native, subdivide_native};
 pub(super) use extrusion::{extrude_native, extrude_record, extrusion_normal_native};
-pub(super) use shape::{shape_record, shape_native};
+pub(super) use shape::{shape_record, shape_native_checked};
 pub(crate) use subdivide::{MAX_SUBDIVISION_CUTS, SubdivisionCorner, SubdivisionOptions};
 pub(super) use subdivide::subdivide_record_with_options;
 #[cfg(test)]

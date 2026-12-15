@@ -124,6 +124,13 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         || quads["render_binary_unchanged"] != true || quads["history_delta"] != 1 {
         return Err("三角面转四边面的原始渲染数据、撤销重做、保存回执或重新打开结果不完整".into());
     }
+    let modeling = &steps["standalone_glb_modeling"];
+    if modeling["source_before_sha256"] != quads["source_after_sha256"] || modeling["save_receipt"] != json!({"Ok":null})
+        || modeling["level"] != 1 || modeling["undo_remove"] != true || modeling["tab"] == quads["reopened_tab"]
+        || modeling["counts"] != json!([26,48,24]) || modeling["base_quads_triangles"] != json!([6,12])
+        || modeling["evaluated_quads_triangles"] != json!([24,48]) {
+        return Err("法线修复、修改器基础网格、保存重开或移除撤销证据不完整".into());
+    }
     let authored_disk = &authored["disk"];
     if authored["path"] != fixture::AUTHOR || authored["source_untouched_before_save"] != true
         || authored["save_receipt"] != json!({"Ok":null})
@@ -328,7 +335,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         let expected = match name.as_str() {
             fixture::MOTIONS => original[fixture::STATIC].as_str(),
             fixture::AUTHOR => authored_hash,
-            fixture::QUADS => quads["source_after_sha256"].as_str().ok_or("四边面夹具缺少落盘摘要")?,
+            fixture::QUADS => modeling["source_after_sha256"].as_str().ok_or("四边面夹具缺少落盘摘要")?,
             fixture::SKIN_AUTHOR => skin_hash,
             _ => initial,
         };
@@ -344,6 +351,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         "project-motion-edit.png", "replaced.png", "standalone-glb-cuboid.png", "standalone-glb-morph-face.png",
         "standalone-glb-mesh-elements.png", "standalone-glb-mesh-drag.png",
         "standalone-glb-join-preview.png", "standalone-glb-join-reopened.png",
+        "standalone-glb-mesh-check.png", "standalone-glb-modifier.png",
         "standalone-glb-mesh-subdivision.png", "standalone-glb-surface.png", "standalone-glb-mesh-reopened.png",
         "standalone-glb-material-nodes.png",
         "standalone-glb-uv-check.png",

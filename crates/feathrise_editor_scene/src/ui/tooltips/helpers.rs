@@ -234,6 +234,8 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
                 Fill => ("选择开口边界上的完整一圈边或顶点，沿边界填面。", Some("F")),
                 Bridge => ("选择两个完整的开口边环，用新面连接两圈。", None),
                 SubdivisionSurface => ("对整个网格执行一级 Catmull–Clark 细分，平滑原顶点和开口边缘。确认后可再次细分。", None),
+                RecalculateNormals => ("统一相邻面的绕序，闭合外壳朝外，按几何更新法线和切线。", None),
+                FlipNormals => ("反转选面朝向，保留面角上的 UV、颜色和蒙皮数据。", None),
                 ShadeSmooth => ("对整个网格按相邻面夹角计算平滑法线，保留顶点位置和 UV 接缝。", None),
                 Retopologize => ("在选面原表面插入三角重心点，重新连接共面邻居，保留折痕、材质和 UV 接缝。", None),
                 RotateEdge => ("把两个共面三角形之间的共边换成另一条对角线。", None),

@@ -956,6 +956,8 @@ fn append_skin_attributes(
     first_vertex: usize,
     cancel: &AtomicBool,
 ) -> Result<Value, String> {
+    // 原生及 Blender 绑骨在此追加普通蒙皮属性，须与建模器共用修改器基础网格保护。
+    GlbStructure::check_mesh_modifier_write(&document["meshes"][part.mesh])?;
     let mut mesh = document["meshes"][part.mesh].clone();
     let primitives = mesh["primitives"].as_array_mut().ok_or("网格没有图元列表")?;
     if primitives.len() != part.primitives.len() {

@@ -8,6 +8,8 @@ mod frames;
 mod humanoid;
 pub use humanoid::{HumanoidPose, HumanoidSpec};
 mod meshopt;
+pub(super) mod modifiers;
+pub use modifiers::{MeshModifierEdit, MeshModifiers};
 mod morph_geometry; // 建模与权重工具共用冻结的形态位置与默认权重。
 mod position;
 mod preview;

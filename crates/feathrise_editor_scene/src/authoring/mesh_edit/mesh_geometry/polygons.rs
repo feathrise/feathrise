@@ -164,7 +164,7 @@ impl WorldMesh {
             faces.push(t.encode(&ring, &[t.face_offsets[a], t.face_offsets[b]])?);
         }
         let editing = Arc::new(MeshEditingData { faces, seams: t.editing.seams.clone(),
-            corner_classes: t.editing.corner_classes.clone(), stale: false });
+            corner_classes: t.editing.corner_classes.clone(), ..Default::default() });
         Ok(Self::new(self.vertices.clone(), Topology::Native(t.grouped(editing)?)))
     }
 

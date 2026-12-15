@@ -81,7 +81,8 @@ impl GlbStructure {
 
 impl AnimationDocument {
     /// 主场景直接编辑和资产标签均走同一表面事务，后者再把结果合回原动画文档。
-    pub(crate) fn edit_surface_if_changed(&self, node: usize,
+    /// 含内置配方的资产预览和确认须走同一转换与校验流程，预览仅消费返回的候选。
+    pub fn edit_surface_if_changed(&self, node: usize,
         edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
         let Some(next) = self.inspect_structure(|draft| draft.edit_surface_transaction(node, edit))?
             else { return Ok(None); };
@@ -112,6 +113,44 @@ mod tests {
         let len = bytes.len() as u32;
         bytes[8..12].copy_from_slice(&len.to_le_bytes());
         (AnimationDocument::from_glb_bytes(std::path::Path::new("scene.glb"), bytes).unwrap(), scene)
+    }
+
+    #[test]
+    fn mesh_modifiers_share_builtin_conversion_and_keep_other_scene_recipes() {
+        use crate::data::{MeshModifierEdit, MeshModifiers, PrimitivePositionEdit, PrimitivePositionTransform};
+        use bevy::prelude::{Mat3, Vec3};
+        let (document, scene) = authored();
+        let options = MeshModifiers { subdivisions: 1, ..Default::default() };
+        let change = |doc: &AnimationDocument, edit| doc.edit_surface_if_changed(1, |draft| {
+            let mesh = draft.node(1)?.mesh.unwrap();
+            draft.edit_mesh_modifiers(1, mesh, edit, |draft, mesh, _| {
+                // 只验证事务。使用真实位置变形替代场景层的求值器，所有拆分角同时移动。
+                let (old, indices) = draft.primitive_geometry(1, 0)?;
+                let moved = old.iter().map(|&p| p + Vec3::X).collect::<Vec<_>>();
+                let affected = (0..old.len() as u32).collect::<Vec<_>>();
+                draft.replace_mesh_positions_transformed(1, mesh, &[PrimitivePositionEdit {
+                    primitive: 0, expected_positions: &old, expected_indices: &indices, positions: &moved,
+                }], &[PrimitivePositionTransform {
+                    primitive: 0, local_linear: Mat3::IDENTITY, affected: &affected, mirrored: &[], weighted: &[],
+                }])?;
+                Ok(())
+            })
+        }).unwrap().unwrap();
+        let shown = change(&document, MeshModifierEdit::Set(options));
+        let restored = change(&shown, MeshModifierEdit::Remove);
+        for (doc, settings) in [(&shown, Some(options)), (&restored, None)] {
+            let bytes = doc.encode().unwrap();
+            let after = read_scene_placements(&bytes, "scene.glb").unwrap();
+            assert_eq!(after.placements[1], scene.placements[1]);
+            assert_eq!(after.placements[0].id, scene.placements[0].id);
+            assert!(doc.scene_author_mesh_node(1).unwrap().is_none());
+            let glb = GlbStructure::from_bytes(&bytes).unwrap();
+            assert_eq!(glb.mesh_modifiers(1).unwrap(), settings);
+            let mesh = glb.node(1).unwrap().mesh.unwrap();
+            let parts = [glb.primitive_geometry(1, 0).unwrap()];
+            let editing = glb.mesh_editing_data(mesh, &parts, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+            assert!(!editing.stale && !editing.modifiers_stale && editing.faces.len() == 6);
+        }
     }
 
     #[test]

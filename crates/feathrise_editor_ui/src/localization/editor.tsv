@@ -2165,6 +2165,34 @@ mesh.join.triangles	三角面转四边面	Tris to Quads
 mesh.join.angle	最大面夹角	Max Face Angle
 mesh.join.pending	正在匹配三角面…	Matching triangles…
 mesh.join.counts	已选三角面 {selected} · 生成四边面 {quads} · 保留三角面 {left}	Selected triangles {selected} · New quads {quads} · Remaining triangles {left}
+mesh.modifiers.caption	修改器 · 细分 {level}	Modifiers · Subdiv {level}
+label.modeling-loop	边环	Edge Loop
+label.modeling-ring	并排边	Edge Ring
+label.modeling-slide	边环滑移	Edge Slide
+label.modeling-recalculate	重算法线	Recalculate Normals
+label.modeling-flip	翻转法线	Flip Normals
+label.modeling-inspect	网格检查	Check Mesh
+label.modeling-inspect-close	关闭检查	Close Checks
+label.modeling-results	检查结果	Results
+label.modeling-passed	未发现异常	No issues found
+label.modeling-open	开放边界	Boundary
+label.modeling-non-manifold	非流形边	Non-manifold
+label.modeling-degenerate	退化三角	Degenerate
+label.modeling-duplicate	重复面	Duplicate Faces
+label.modeling-isolated	孤立点	Loose Vertices
+label.modeling-winding	绕序冲突	Winding
+label.modeling-inward	朝内面	Inward
+label.modeling-normals	异常法线	Bad Normals
+label.modeling-modifiers	修改器	Modifiers
+label.modeling-mirror-mod	镜像	X Mirror X
+label.modeling-level-up	细分 +	Subdiv +
+label.modeling-level-down	细分 −	Subdiv −
+label.modeling-base	编辑基础	Edit Base
+label.modeling-result	显示结果	Show Result
+label.modeling-keep	保留结果	Keep Result
+label.modeling-stale	修改器配方已失效	Stale modifier data
+label.modeling-mouse	鼠标调节	Use Pointer
+label.modeling-distance	合并距离	Distance
 tooltip.mesh-join-triangles	合并选区内的相邻三角面，保留材质分界、UV 接缝和硬边。预览时可调整最大面夹角。	Join adjacent selected triangles while preserving material boundaries, UV seams, and sharp edges. Adjust the maximum face angle in the preview.
 mesh.shape.rotate_edge	翻转共边	Flip Edge
 animation.pose.library	姿势库	Pose Library

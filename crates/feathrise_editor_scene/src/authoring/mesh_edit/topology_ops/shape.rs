@@ -11,7 +11,7 @@ use bevy::math::{DVec3, Mat4};
 use feathrise_scene_content::ScenePlacementRecord;
 use std::collections::{HashMap, HashSet};
 
-pub(in super::super) use native::shape_native;
+pub(in super::super) use native::shape_native_checked;
 
 /// 这里的面号和顶点号始终属于原网格，删除时不能让压实后的编号参与本次计算。
 #[derive(Default)]
@@ -30,7 +30,8 @@ fn changes(work: &MeshWork, action: ShapeEdit, kind: MeshElementKind, selected: 
     if let Some(reason) = action.unavailable(kind, ids.len()) { return Err(reason.into()); }
     let mut edits = Changes::default();
     match action {
-        ShapeEdit::SubdivisionSurface | ShapeEdit::ShadeSmooth | ShapeEdit::Retopologize | ShapeEdit::RotateEdge =>
+        ShapeEdit::RecalculateNormals | ShapeEdit::FlipNormals | ShapeEdit::SubdivisionSurface
+        | ShapeEdit::ShadeSmooth | ShapeEdit::Retopologize | ShapeEdit::RotateEdge =>
             unreachable!("曲面与重新布线已有专门的面计划"),
         ShapeEdit::Delete => {
             let edges = if kind == Edge {
@@ -97,6 +98,17 @@ pub(in super::super) fn shape_record(
         return super::retopology::record(record, work, action, kind, selected);
     }
     if action == ShapeEdit::ShadeSmooth { return Err("内置配方只保存逐三角法线，请在原生 GLB 上使用平滑着色".into()); }
+    if action == ShapeEdit::RecalculateNormals { return Err("内置配方按面生成法线，写入时已检查绕序".into()); }
+    if action == ShapeEdit::FlipNormals {
+        if !record.asset_target.editable_geometry().is_some_and(|geometry| geometry.is_open()) {
+            return Err("内置闭壳配方必须保持朝外，不能反转".into());
+        }
+        if kind != MeshElementKind::Face || selected.len() != work.faces.len() || !selected.fits(work.faces.len()) {
+            return Err("开口配方要求相邻面方向一致，请全选后翻转".into());
+        }
+        for face in &mut work.faces { face[1..].reverse(); }
+        return work.finish_local(record);
+    }
     let changes = changes(&work, action, kind, selected, distance, |v| space.vector(v))?;
     if !changes.mirrored.is_empty() {
         let mut positions: HashMap<_, _> = work.points.iter().enumerate().map(|(i, &p)| (key(p), i)).collect();

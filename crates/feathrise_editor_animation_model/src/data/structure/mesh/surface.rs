@@ -247,7 +247,7 @@ impl GlbStructure {
                 indices.push(index);
             }
         }
-        self.remap_part(draft, binary, &mut primitive, &vertices, &indices, false)?;
+        self.remap_part(draft, binary, &mut primitive, &vertices, &indices, |_,_| false)?;
         Ok(primitive)
     }
 
@@ -284,7 +284,7 @@ impl GlbStructure {
         let old = attributes.get("TEXCOORD_0").map(index_value).transpose()?;
         let template = old.unwrap_or(index_field(attributes, "POSITION")?);
         if vertices.len() != part.positions.len() {
-            self.remap_part(draft, binary, primitive, &vertices, &indices, true)?;
+            self.remap_part(draft, binary, primitive, &vertices, &indices, |base,name| base && name == "TEXCOORD_0")?;
         }
         let values = uv.iter().flat_map(|coord| coord.to_array()).collect::<Vec<_>>();
         let new = self.append_float_attribute(draft, binary, template, &values, 2, false)?;
@@ -299,13 +299,13 @@ impl GlbStructure {
     }
 
     /// 逐面分材质和 UV 拆点共用严格的角复制，不对颜色、骨骼、归一化整数或形态通道重新插值。
-    fn remap_part(&self, draft: &mut Value, binary: &mut Vec<u8>, primitive: &mut Value,
-        vertices: &[usize], indices: &[u32], replacing_uv: bool) -> Result<(), String>
+    pub(super) fn remap_part(&self, draft: &mut Value, binary: &mut Vec<u8>, primitive: &mut Value,
+        vertices: &[usize], indices: &[u32], replacing: impl Fn(bool, &str) -> bool) -> Result<(), String>
     {
         let attributes = primitive.get_mut("attributes").ok_or("图元缺少顶点属性")?;
         let mut copy = |table: &mut Value, base: bool| -> Result<(), String> {
             for (name, value) in table.as_object_mut().ok_or("图元属性无效")? {
-                if base && replacing_uv && name == "TEXCOORD_0" { continue; }
+                if replacing(base, name) { continue; }
                 let index = index_value(value)?;
                 let source = self.read_vertex_accessor(index)?;
                 let mut data = Vec::new();

@@ -15,6 +15,7 @@ impl GlbStructure {
         let view = self.authoring_view(cancel)?;
         let author = view.parts().nodes.get(&node).ok_or("所选节点没有有效的作者分片")?;
         if author.mesh != expected_mesh { return Err("作者网格已换代，请重新开始编辑".into()); }
+        Self::check_mesh_modifier_write(object_at(&self.json, "meshes", author.mesh)?)?;
         let entry_index = metadata::entries(&self.json)?.iter().position(|entry|
             index_field(entry, "node").ok() == Some(node)).ok_or("缺少作者分片来源")?;
 

@@ -42,7 +42,8 @@ pub(super) struct SurfacePanel {
     material: usize,
     picker: Option<(u64, Arc<NativeSource>, MeshSelection)>,
     // 场景静态模型切到同一工作台的完整源文档时，只允许同一文件、同一节点复用选区。
-    pub entering: Option<(PathBuf, usize, Arc<WorldMesh>, MeshSelection)>,
+    pub entering: Option<(PathBuf, usize, Arc<WorldMesh>, MeshSelection, Option<super::ModifierAction>)>,
+    pub pending_modifier: Option<super::ModifierAction>,
 }
 
 // 烘焙也在原结构写入任务内执行，提交前不在主线程生成任何贴图。
@@ -339,11 +340,12 @@ impl MeshEditState {
     }
 
     pub(super) fn begin_surface_entry(&mut self, origin: &NativeOrigin, node: usize) -> Option<Arc<WorldMesh>> {
-        let (file, expected, previous, selected) = self.surface.entering.take()?;
+        let (file, expected, previous, selected, modifier) = self.surface.entering.take()?;
         if !matches!(origin, NativeOrigin::Asset { viewport: ViewportHost::Scene, .. }) || origin.file_path() != file || node != expected {
             return None;
         }
-        self.surface.open = true;
+        self.surface.open = modifier.is_none();
+        self.surface.pending_modifier = modifier;
         self.kind = MeshElementKind::Face;
         self.selected = selected;
         Some(previous)

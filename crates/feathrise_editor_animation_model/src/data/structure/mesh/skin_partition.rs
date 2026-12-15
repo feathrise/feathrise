@@ -160,6 +160,11 @@ impl GlbStructure {
         cancel: &AtomicBool,
     ) -> Result<(), String> {
         active(cancel)?;
+        // 分片可以原位写权重，不经过普通网格发布。先验证作者来源再进入两个分支。
+        for partition in partitions {
+            active(cancel)?;
+            Self::check_mesh_modifier_write(object_at(&self.json, "meshes", partition.mesh)?)?;
+        }
         let staged = {
             // 同映射优先保留所有标准资源身份，不能依赖解析外部应用自定义引用的编码。
             let authored = self.author_skin_parts(cancel)?;

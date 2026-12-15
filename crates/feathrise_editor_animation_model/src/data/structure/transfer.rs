@@ -185,6 +185,21 @@ impl Copier<'_> {
         if declares(self.source, "extensionsUsed", "KHR_mesh_quantization")? {
             self.extensions.insert("KHR_mesh_quantization".into());
         }
+        self.copy_primitives(mesh)?;
+        // 选区另存和跨文件移动只复制可达资源。基础图元不可丢弃，显示基础时的求值缓存可直接舍弃。
+        if let Some(recipe) = mesh.get_mut("extras").and_then(|v| v.get_mut(mesh::modifiers::KEY))
+            .and_then(Value::as_object_mut) {
+            if let Some(base) = recipe.get_mut("base") {
+                self.copy_primitives(base).map_err(|e| format!("修改器基础网格无法移植，需先应用修改器。{e}"))?;
+            } else if recipe.remove("result").is_some() {
+                recipe.remove("hash");
+                recipe.remove("weights");
+            }
+        }
+        Ok(())
+    }
+
+    fn copy_primitives(&mut self, mesh: &mut Value) -> Result<(), String> {
         let primitives = mesh["primitives"]
             .as_array_mut()
             .ok_or("GLB 网格缺少 primitive")?;

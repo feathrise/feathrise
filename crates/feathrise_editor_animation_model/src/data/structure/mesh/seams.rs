@@ -192,6 +192,15 @@ fn remap(edges: Vec<Edge>, edits: &[PrimitiveTopologyEdit<'_>]) -> Vec<Edge> {
         if edit.expected_indices == edit.indices && edit.vertices.iter().enumerate()
             .all(|(i, v)| matches!(v, VertexSource::Original(j) if *j == i)) { continue; }
         let Some(marked) = old.remove(&p) else { continue; };
+        // 方向写入已验证三角不重排。交换角 1、2 后，旧有向边 0、1、2 分别落在 2、1、0。
+        if edit.vertices.iter().any(|v| matches!(v, VertexSource::Recalculated(_) | VertexSource::Flipped(_))) {
+            for corner in marked {
+                let base = corner / 3 * 3;
+                let flipped = edit.expected_indices[base..base+3] != edit.indices[base..base+3];
+                result.push((p, if flipped { base + 2 - corner % 3 } else { corner }));
+            }
+            continue;
+        }
         let pair = |i: usize| (edit.expected_indices[i] as usize, edit.expected_indices[next(i)] as usize);
         let mut allowed: HashSet<_> = marked.iter().map(|&i| pair(i)).collect();
         // 非流形的重复同向边若标记不一致，源顶点对不能唯一指向其中一侧。

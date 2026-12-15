@@ -53,6 +53,7 @@ impl GlbStructure {
         }
         let mesh_index = self.node(node)?.mesh.ok_or("所选节点没有网格")?;
         let mesh = object_at(&self.json, "meshes", mesh_index)?;
+        Self::check_mesh_modifier_write(mesh)?;
         let width = morph_target_count(mesh).ok_or("网格图元的形态目标数量不一致")?;
         if width >= MAX_MORPH_WEIGHTS {
             return Err(format!(

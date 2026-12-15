@@ -85,6 +85,7 @@ fn proof(world: &World, state: &PlaneFixture, record: &ScenePlacementRecord) -> 
         "undo_exact":true,"redo_exact":true,"saved_record":record,
         "object_surface":state.surface_proof,"surface_edit":state.converted.is_some(),
         "uv_editor":state.converted.is_some().then_some("plane-uv-editor.png"),
+        "mesh_tools":state.converted.is_some().then_some(["plane-mesh-check.png", "plane-modifier.png"]),
         "placements_path":world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap().placements_path(),
         "screenshot":"plane-created-subdivided.png","edit_screenshot":"plane-subdivided-edit.png","os_input_verified":false})
 }
@@ -109,7 +110,9 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
     let ready = edit.input_ready() && edit.surface_open();
     let surface = |world: &mut World, op| action(world, MeshEditAction::Surface(op));
     match state.phase {
-        11 | 20 if !edit.active() => enter(world, &record),
+        11 | 20 | 70 if !edit.active() => enter(world, &record),
+        #[cfg(feature = "validation")]
+        70..=83 => modeling_tools(world, state, &record)?,
         11 | 20 if edit.input_ready() && !edit.surface_active() => surface(world, Op::Toggle),
         11 | 20 if ready => {
             if edit.mesh_counts() != Some([9, 12, 4]) { return Err("表面面板的建模边界不匹配".into()); }
@@ -191,7 +194,7 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
 #[cfg(feature = "validation")]
 fn uv_editor(world: &mut World, state: &mut PlaneFixture) -> Result<(), String> {
     use crate::authoring::mesh_edit::{MeshUvPreview, UvAction as U, UvMode};
-    use crate::ui::file_manager_validation::{click, move_cursor, pointer_click, pointer_drag};
+    use crate::ui::file_manager_validation::{pointer_click, pointer_drag};
     let window = world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
     let edit = world.resource::<MeshEditState>();
     let Some((mode, islands, edges, seams)) = edit.validation_uv() else { return Ok(()); };
@@ -274,7 +277,72 @@ fn uv_editor(world: &mut World, state: &mut PlaneFixture) -> Result<(), String> 
         58 if !edit.uv_expanded() && faces == 4 => { state.phase = 32; return Ok(()); }
         _ => return Ok(()),
     };
-    let Some(target) = crate::viewport::modes::validation_mesh_button(world, Some(command)) else { return Ok(()); };
+    mesh_click(world, state, window, Some(command))
+}
+
+/// 先验证四边形平面的开放边界和并排边，再用修改器求值，撤销一笔必须恢复原作者配方。
+#[cfg(feature = "validation")]
+fn modeling_tools(world: &mut World, state: &mut PlaneFixture, record: &ScenePlacementRecord) -> Result<(), String> {
+    use crate::authoring::mesh_edit::{MeshIssue, ModifierAction};
+    let window = world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
+    let edit = world.resource::<MeshEditState>();
+    if state.phase == 83 {
+        if state.after.as_ref() == Some(record) && !edit.owns_mouse() { state.phase = 11; }
+        return Ok(());
+    }
+    if !edit.input_ready() || edit.releasing_mouse() { return Ok(()); }
+    if state.phase < 79 && state.after.as_ref() != Some(record) { return Err("拓扑检查或选择修改了作者配方".into()); }
+    let command = match state.phase {
+        70 | 75 => None,
+        71 => Some(MeshEditAction::Inspect),
+        72 if edit.inspecting() => {
+            if edit.issue_count(MeshIssue::Boundary) != 8 || MeshIssue::ALL.into_iter()
+                .any(|issue| issue != MeshIssue::Boundary && edit.issue_count(issue) != 0) {
+                return Err("四边形平面应只检出八条开放边".into());
+            }
+            Some(MeshEditAction::SelectIssue(MeshIssue::Boundary))
+        }
+        73 if edit.kind == MeshElementKind::Edge && edit.selected_count() == 8 => {
+            capture(world, "plane-mesh-check.png")?;
+            state.phase += 1;
+            return Ok(());
+        }
+        74 | 81 => {
+            let Some(mut capture) = world.get_resource_mut::<Capture>() else { return Ok(()); };
+            let Some(result) = check_ready(&mut capture.0) else { return Ok(()); };
+            result?;
+            world.remove_resource::<Capture>();
+            state.phase += 1;
+            return Ok(());
+        }
+        76 => Some(MeshEditAction::SelectLoop { ring: true }),
+        77 if edit.selected_count() == 12 => None,
+        78 => Some(MeshEditAction::Modifier(ModifierAction::Subdivision(1))),
+        79 if !record.asset_target.is_builtin_mesh() && edit.modifiers().is_some_and(|m| m.subdivisions == 1 && !m.show_base) => {
+            if edit.mesh_counts() != Some([25, 40, 16]) { return Err(format!("一级平面细分结果异常 {:?}", edit.mesh_counts())); }
+            Some(MeshEditAction::SelectAll)
+        }
+        80 if edit.kind == MeshElementKind::Edge && edit.selected_count() == 40 => {
+            // 选中全部求值边，截图同时证明显示的是编辑四边面边界，内部三角线不进入选区。
+            capture(world, "plane-modifier.png")?;
+            state.phase += 1;
+            return Ok(());
+        }
+        82 => {
+            state.pulse = Some(world.spawn((SceneEditorActionButton(EditorAction::Undo), feathrise_editor_ui::EditorButtonClick::triggered())).id());
+            state.phase += 1;
+            return Ok(());
+        }
+        _ => return Ok(()),
+    };
+    mesh_click(world, state, window, command)
+}
+
+#[cfg(feature = "validation")]
+fn mesh_click(world: &mut World, state: &mut PlaneFixture, window: Entity, command: Option<MeshEditAction>) -> Result<(), String> {
+    use crate::ui::file_manager_validation::{click, move_cursor};
+    let revision = world.resource::<EditorAuthoringSession>().revision;
+    let Some(target) = crate::viewport::modes::validation_mesh_button(world, command) else { return Ok(()); };
     if state.uv_click.is_none() {
         if world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked() { return Ok(()); }
         if world.get::<feathrise_editor_ui::UiInteraction>(target) != Some(&feathrise_editor_ui::UiInteraction::Hovered) {
@@ -430,7 +498,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<serde_json::Value, Str
                         return Ok(Some(proof(world, &state, &current)));
                     }
                     state.started = std::time::Instant::now();
-                    state.phase = 11;
+                    state.phase = if cfg!(feature = "validation") { 70 } else { 11 };
                 }
             }
             _ => {}

@@ -16,10 +16,13 @@ pub(super) enum JobKind {
     Subdivide,
     Motion,
     BoxSelection,
+    Analyze,
 }
 
 pub(super) enum Prepared {
-    SurfaceLoaded(Box<super::surface::SurfaceEntry>),
+    SurfaceLoaded(Box<super::surface::SurfaceEntry>, Option<super::MeshEditAction>),
+    Checked(super::modeling::Inspection),
+    LoopSelection(Arc<WorldMesh>, MeshSelection),
     SurfaceChanged(Option<Box<crate::authoring::source_glbs::surface::SurfaceCommit>>, super::selection::SelectionTransfer),
     PaintSample(Arc<NativeSource>, [u8; 3]),
     MaterialNodes(Arc<NativeSource>, super::material_nodes::NodePanel),
@@ -70,7 +73,7 @@ impl MeshEditJobs {
         let waiting = self.waiting.map(|kind| match kind {
             JobKind::Enter => "进入", JobKind::Subdivide => "细分",
             JobKind::Texture => "准备材质和贴图",
-            JobKind::Motion => "手势", JobKind::BoxSelection => "框选",
+            JobKind::Motion => "手势", JobKind::BoxSelection => "框选", JobKind::Analyze => "网格分析",
         });
         format!("票据 {}，等待 {:?}，排队 {}，运行 {}，退休 {}", self.ticket, waiting,
             self.next.is_some(), self.running.is_some(), self.retiring.is_some())

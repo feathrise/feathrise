@@ -75,30 +75,35 @@ fn falloff(offset: Vec2, span: Vec2, radius: f32) -> f32 {
     weight * weight * (3.0 - 2.0 * weight)
 }
 
-/// 贴缝、几何点编号或三角朝向变化会让下一笔段沿错误的表面传播。原生格式允许退化三角，
+/// 在世界空间用双精度比较有向面积，避免小比例模型在单精度叉积中下溢。
+pub(super) fn preserves_orientation(before: [Vec3; 3], after: [Vec3; 3]) -> bool {
+    let normal = |points: [Vec3; 3]| {
+        let [a, b, c] = points.map(|point| point.as_dvec3());
+        (b - a).cross(c - a)
+    };
+    normal(before).dot(normal(after)) > 0.0
+}
+
+/// 贴缝、几何点编号或三角朝向变化会让滑移或下一笔段沿错误的表面传播。原生格式允许退化三角，
 /// 因此还需在候选入队显示前检查工作网格，场景配方则由 SDK 的完整几何校验负责。
 pub(super) fn validate_native(before: &WorldMesh, after: &WorldMesh) -> Result<(), String> {
     if before.source_vertices() != after.source_vertices()
         || before.faces().len() != after.faces().len()
     {
-        return Err("雕刻使面退化或接缝发生变化，请减小力度".into());
+        return Err("位移使面退化或接缝发生变化，请减小位移".into());
     }
     // 一张编辑面的首三个边界点可能共线。逐个核对原渲染三角，以免漏掉对角线另一侧的翻转。
-    let triangles = before.source_faces().ok_or("雕刻来源缺少实际三角")?;
+    let triangles = before.source_faces().ok_or("原生网格缺少实际三角")?;
     if after.source_faces().is_none_or(|t| t.len() != triangles.len()) {
-        return Err("雕刻改变了工作面，请减小力度".into());
+        return Err("位移改变了工作面，请减小位移".into());
     }
     for i in 0..triangles.len() {
-        let triangle = before.native_triangle(i).ok_or("雕刻来源缺少实际三角")?;
+        let triangle = before.native_triangle(i).ok_or("原生网格缺少实际三角")?;
         if after.native_triangle(i) != Some(triangle) || before.triangle_face(i) != after.triangle_face(i) {
-            return Err("雕刻改变了工作面，请减小力度".into());
+            return Err("位移改变了工作面，请减小位移".into());
         }
-        let normal = |mesh: &WorldMesh| {
-            let [a,b,c] = triangle.map(|v| mesh.vertices[v].as_dvec3());
-            (b - a).cross(c - a)
-        };
-        if normal(before).dot(normal(after)) <= 0.0 {
-            return Err("雕刻使三角面翻转，请减小力度".into());
+        if !preserves_orientation(triangle.map(|v| before.vertices[v]), triangle.map(|v| after.vertices[v])) {
+            return Err("三角面翻转或退化，请减小位移".into());
         }
     }
     Ok(())
@@ -236,12 +241,28 @@ pub(super) fn preview(
             Err("笔刷内没有可见顶点，请加大半径、检查选区或先细分".into())
         };
     }
+    displaced_draft(movement, mesh, &affected, &delta)
+}
+
+/// 雕刻和边环滑移都只提交世界空间位移。冻结稿由手势决定，连续笔触累积，滑移从按下时重算。
+pub(super) fn displaced_draft(
+    movement: &ElementMove,
+    mesh: &WorldMesh,
+    affected: &MeshSelection,
+    delta: &[Vec3],
+) -> Result<MeshDraft, String> {
+    if affected.is_empty() {
+        return Ok(movement.preview.clone());
+    }
+    if delta.len() != mesh.vertices.len() || !affected.fits(delta.len()) {
+        return Err("位移与当前网格的顶点不匹配".into());
+    }
     match &movement.preview {
         MeshDraft::Scene(before) => {
-            let draft = displaced_record_in(before, &affected, movement.author_world, |i| {
+            let draft = displaced_record_in(before, affected, movement.author_world, |i| {
                 delta[i].as_dvec3()
             })?;
-            super::symmetry::sync_scene(movement, before, draft, &affected).map(MeshDraft::Scene)
+            super::symmetry::sync_scene(movement, before, draft, affected).map(MeshDraft::Scene)
         }
         MeshDraft::Native {
             source, positions, ..
@@ -264,6 +285,9 @@ pub(super) fn preview(
                     let vertex = mapping[base + i];
                     if affected.contains(vertex) {
                         *point += inverse.transform_vector3(delta[vertex]);
+                        if !point.is_finite() {
+                            return Err("网格位移超出坐标范围".into());
+                        }
                         ids.push(i as u32);
                     }
                 }

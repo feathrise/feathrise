@@ -33,6 +33,9 @@ fn mirror_copy_reflects_morph_tangent_and_handedness_but_preserves_uv_and_skin()
     assert!((target.component(target.element(6).unwrap(), 0).unwrap() + 0.1).abs() < 1e-6);
 }
 
+#[path = "normal_tests.rs"]
+mod normal_tests;
+
 #[path = "extrusion_position_only_tests.rs"]
 mod extrusion_position_only_tests;
 

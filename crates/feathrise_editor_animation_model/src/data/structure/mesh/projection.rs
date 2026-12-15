@@ -233,21 +233,47 @@ impl GlbStructure {
         let old_mesh = object_at(&before.json, "meshes", old_index)?;
         let new_mesh = object_at(&after.json, "meshes", new_index)?;
         if !same_except(old_mesh, new_mesh, &["primitives", "extras"]) { return Err(reject()); }
-        // 三角网格也能只有手工缝。只放行这两类作者数据，其他插件的 extras 仍必须逐项一致。
-        let editable = [super::polygons::KEY, super::seams::KEY];
+        // 面、接缝与修改器按各自协议校验，其他插件的 extras 仍必须逐项一致。
+        let mappings = [super::polygons::KEY, super::seams::KEY];
+        let modifier = super::modifiers::KEY;
         if old_mesh.get("extras") != new_mesh.get("extras") {
             let empty = Value::Object(Map::new());
             if !same_except(old_mesh.get("extras").unwrap_or(&empty), new_mesh.get("extras").unwrap_or(&empty),
-                &editable) {
+                &[mappings[0], mappings[1], modifier]) {
                 return Err(reject());
             }
         }
         // 坐标或索引已变却沿用旧摘要时，extras 字节可能完全相同，仍须按实际输出复核。
-        if editable.iter().any(|key| new_mesh["extras"].get(*key).is_some())
+        if mappings.iter().any(|key| new_mesh["extras"].get(*key).is_some())
             && after.mesh_editing_metadata(new_index, &after.polygon_parts(new_index)?)?.stale {
             return Err(reject());
         }
-        let old_primitives = list(old_mesh, "primitives")?;
+        // 恢复原始图元可以合法地引用较早的访问器，须按上次已核验的基础架构校验。
+        // 显式应用只清除配方时不接触旧引用，因此也能安全地接管失效配方的当前结果。
+        let clear_only = old_mesh["extras"].get(modifier).is_some() && new_mesh["extras"].get(modifier).is_none()
+            && old_mesh["primitives"] == new_mesh["primitives"]
+            && mappings.iter().all(|&key| old_mesh["extras"].get(key) == new_mesh["extras"].get(key));
+        let mut restored;
+        let baseline = if !clear_only && before.read_modifiers(old_mesh, None)?.is_some_and(|o| !o.show_base) {
+            restored = old_mesh.clone();
+            super::modifiers::restore(&mut restored, &old_mesh["extras"][modifier]["base"])?;
+            &restored
+        } else { old_mesh };
+        if after.read_modifiers(new_mesh, None)?.is_some_and(|o| !o.show_base)
+            && new_mesh["extras"][modifier]["base"] != super::modifiers::base_geometry(baseline)? {
+            return Err(reject());
+        }
+        // 从编辑基础切回未改变的结果时，旧访问器同样合法。只接受已校验缓存逐项还原的那组图元。
+        let mut cached;
+        let baseline = if !clear_only && old_mesh["extras"][modifier].get("result").is_some()
+            && let Some(options) = before.read_modifiers(old_mesh, None)?
+            && before.reusable_result(node, old_mesh, options, None)?
+            && super::modifiers::base_geometry(new_mesh)? == old_mesh["extras"][modifier]["result"] {
+            cached = old_mesh.clone();
+            super::modifiers::restore(&mut cached, &old_mesh["extras"][modifier]["result"])?;
+            &cached
+        } else { baseline };
+        let old_primitives = list(baseline, "primitives")?;
         let new_primitives = list(new_mesh, "primitives")?;
         if old_primitives.len() != new_primitives.len() { return Err(reject()); }
         let old_accessors = list(&before.json, "accessors")?.len();

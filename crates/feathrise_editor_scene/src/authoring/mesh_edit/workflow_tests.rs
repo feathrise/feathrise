@@ -3,6 +3,9 @@
 use super::*;
 use bevy::{ecs::system::RunSystemOnce, ui::RelativeCursorPosition};
 
+#[path = "modeling_workflow_tests.rs"]
+mod modeling;
+
 fn ortho_app() -> (App, Entity, Entity) {
     let (mut app,root,node) = app(); app.world_mut().resource_mut::<SceneEditorState>().orthographic = true;
     (app,root,node)

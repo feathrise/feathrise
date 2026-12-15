@@ -347,7 +347,20 @@ impl EditWorld<'_, '_> {
 /// 密集网格完整编码进后台任务；主世界只登记已计算的网格与固定材质。
 pub(super) fn make_preview_mesh(record: &ScenePlacementRecord) -> Result<Mesh, String> {
     let geometry = record.asset_target.editable_geometry().ok_or("当前对象不支持点边面预览")?;
-    let mut mesh = feathrise_scene::editable_mesh_mesh(geometry);
+    Ok(shaded_preview(feathrise_scene::editable_mesh_mesh(geometry)))
+}
+
+/// 形成通孔后结果不再是无柄配方。用已核对的实际图元生成同一网格预览所需的局部几何。
+pub(super) fn converted_mesh(draft: &super::types::MeshDraft) -> Result<Mesh, String> {
+    let super::types::MeshDraft::Native { topology: Some(parts), .. } = draft else { return Err("缺少桥接图元".into()); };
+    let positions = parts.iter().flat_map(|part| part.indices.iter().map(|&i| part.positions[i as usize].to_array())).collect::<Vec<_>>();
+    let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, Default::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.compute_flat_normals();
+    Ok(shaded_preview(mesh))
+}
+
+fn shaded_preview(mut mesh: Mesh) -> Mesh {
     if let Some(bevy::mesh::VertexAttributeValues::Float32x3(normals)) =
         mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
     {
@@ -357,7 +370,7 @@ pub(super) fn make_preview_mesh(record: &ScenePlacementRecord) -> Result<Mesh, S
         }).collect::<Vec<_>>();
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     } // 夜间仍能辨认非平面四边形的正式三角化与体积。
-    Ok(mesh)
+    mesh
 }
 
 /// 未装显隐资源的旧夹具可验证原事务；生产票据缺失、移除或换代一律撤销信用。

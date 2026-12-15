@@ -20,6 +20,7 @@ mod skeleton_mirror;
 pub use skeleton_mirror::{SkeletonMirror, opposite_name, skeleton_mirror};
 mod structure;
 pub use structure::{EditFace, MeshEditingData};
+pub use structure::{MeshModifierEdit, MeshModifiers};
 mod types;
 mod writer;
 

@@ -297,6 +297,16 @@ impl WorldMesh {
         self.topology.faces()
     }
 
+    /// 滑移、质量检查按实际渲染三角形验证，尤其要保留非平面四边面的原始对角线。
+    pub fn face_triangles(&self, face: usize) -> Option<&[[usize; 3]]> {
+        self.topology.face_triangles(face)
+    }
+
+    /// 朝向以局部坐标为准，实例负缩放不属于源网格翻面。
+    pub fn recipe_points(&self) -> Option<&[[i32; 3]]> {
+        match &self.topology { Topology::Scene(s) => Some(s.geometry.vertices()), Topology::Native(_) => None }
+    }
+
     pub fn edge_faces(&self, edge: usize) -> impl Iterator<Item = usize> {
         let faces: &[usize] = match &self.topology {
             Topology::Scene(scene) => scene.geometry.edge_faces().get(edge).map_or(&[], |faces| faces.as_slice()),

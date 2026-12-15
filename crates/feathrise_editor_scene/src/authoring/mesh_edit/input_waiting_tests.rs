@@ -51,6 +51,74 @@ fn ready(app: &mut App) {
 }
 
 #[test]
+fn native_edge_loop_requests_bridge_two_skin_boundaries_and_reopen_as_quads() {
+    use super::super::native_source::{NativeSource, apply_topology};
+    use crate::authoring::source_glbs::read_editable_geometry;
+    use feathrise_editor_animation_model::data::{
+        GlbStructure, PrimitiveTopologyEdit, VertexSource, tests::skin_partition_fixture,
+    };
+
+    // 在真实蒙皮 GLB 上准备两个方向相反的三角端盖，每个端盖只选一条边。
+    let mut glb = GlbStructure::from_bytes(&skin_partition_fixture::original()).unwrap();
+    let (positions, indices) = glb.primitive_geometry(0, 0).unwrap();
+    let source = [0, 1, 3, 0, 1, 3].map(VertexSource::Original);
+    let points = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, Vec3::X + Vec3::Z, Vec3::Y + Vec3::Z];
+    glb.replace_mesh_topology(0, 0, &[PrimitiveTopologyEdit {
+        primitive: 0, expected_positions: &positions, expected_indices: &indices,
+        vertices: &source, positions: &points, indices: &[0, 2, 1, 3, 4, 5],
+    }]).unwrap();
+    let before = glb.encode().unwrap();
+    let (mut app, _, node, _) = waiting_app();
+    ready(&mut app);
+    let frame = app.world().resource::<TestSceneFrame>().0.clone();
+    let load = |doc: &GlbStructure| {
+        let data = read_editable_geometry(doc, frame.node, &AtomicBool::new(false)).unwrap();
+        NativeSource::from_parts(frame.origin.clone(), frame.node, frame.world, data).unwrap()
+    };
+    let (native, mesh) = load(&GlbStructure::from_bytes(&before).unwrap());
+    assert_eq!((mesh.faces().len(), mesh.edges().len()), (2, 6));
+    {
+        // 夹具只提供已读回的来源。扩选、桥接及候选生成走真实输入与有界任务。
+        let mut state = app.world_mut().resource_mut::<MeshEditState>();
+        let Some(EditTarget::Native(target)) = state.target.as_mut() else { unreachable!() };
+        target.author = None;
+        target.source = Some(Arc::new(native));
+        state.kind = MeshElementKind::Edge;
+        state.selected = (0..2).map(|face| (0..6).find(|&e| mesh.edge_faces(e).next() == Some(face)).unwrap()).collect();
+        state.world_mesh = Some(mesh);
+    }
+    tests::run_mesh_action(&mut app, node, MeshEditAction::SelectLoop { ring: false });
+    assert_eq!(app.world().resource::<MeshEditState>().selected, MeshSelection::all(6));
+    tests::preview_shape(&mut app, node, ShapeEdit::Bridge);
+    let state = app.world().resource::<MeshEditState>();
+    let movement = state.movement.as_ref().unwrap();
+    let MeshDraft::Native { source, topology: Some(result), scene_topology_edits: Some(_), .. } = &movement.preview
+        else { panic!("桥接必须产生完整原生拓扑预览") };
+    // 无窗口夹具不伪造显示回执。用与文件提交相同的 GLB 写入器验证候选，重新解码检查连通性。
+    assert!(apply_topology(&mut glb, source.node, source.mesh, &source.primitives, result).unwrap());
+    let saved = glb.encode().unwrap();
+    GlbStructure::verify_mesh_geometry_transition(&before, &saved, frame.node).unwrap();
+    let (source, closed) = load(&GlbStructure::from_bytes(&saved).unwrap());
+    assert!(!source.editing.stale);
+    assert_eq!((closed.vertices.len(), closed.edges().len(), closed.faces().len()), (6, 9, 5));
+    assert_eq!(closed.faces().iter().filter(|f| f.indices().len() == 4).count(), 3);
+    assert_eq!(closed.source_faces().unwrap().len(), 8);
+    assert!((0..9).all(|e| closed.edge_faces(e).count() == 2));
+    let parsed = bevy::gltf::gltf::Gltf::from_slice(&saved).unwrap();
+    let actor = parsed.nodes().nth(frame.node).unwrap();
+    assert_eq!(actor.skin().unwrap().joints().count(), 2);
+    let primitive = actor.mesh().unwrap().primitives().next().unwrap();
+    let reader = primitive.reader(|_| parsed.blob.as_deref());
+    let count = reader.read_positions().unwrap().count();
+    assert!(reader.read_joints(0).unwrap().into_u16().eq((0..count).map(|_| [0; 4])));
+    assert!(reader.read_weights(0).unwrap().into_f32().eq((0..count).map(|_| [1., 0., 0., 0.])));
+
+    tests::run_mesh_action(&mut app, node, MeshEditAction::Cancel);
+    assert_eq!(app.world().resource::<MeshEditState>().selected, MeshSelection::all(6));
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+}
+
+#[test]
 fn pending_entry_rechecks_the_same_instance_after_its_pose_is_restored() {
     use crate::ui::asset_preview::{AssetPreviewState, morph_author::{Tool, install_base_mesh_sync_for_test}};
     use feathrise_editor_animation_model::{host::AnimationHost, resources::AnimationEditorState};

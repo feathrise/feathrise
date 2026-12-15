@@ -67,6 +67,7 @@ pub(crate) struct NativeSurfaceCandidate {
 enum NativeSurfaceEdit {
     Positions(Arc<NativeSource>, Arc<Vec<Vec<Vec3>>>, Arc<Vec<NativePositionTransform>>),
     Topology(Arc<NativeSource>, Arc<Vec<NativePrimitiveTopology>>),
+    Convert(Arc<NativeSource>, Arc<Vec<NativePrimitiveTopology>>),
     Author { before: feathrise_scene_content::ScenePlacementRecord, after: feathrise_scene_content::ScenePlacementRecord },
 }
 
@@ -80,6 +81,9 @@ impl NativeSurfaceCandidate {
                     structure, self.node, source.mesh, &source.primitives, positions, transforms, cancel))?,
             NativeSurfaceEdit::Topology(source, topology) =>
                 self.document.edit_mesh_structure_if_changed(self.node, |structure| apply_topology(
+                    structure, self.node, source.mesh, &source.primitives, topology))?,
+            NativeSurfaceEdit::Convert(source, topology) =>
+                self.document.edit_surface_if_changed(self.node, |structure| apply_topology(
                     structure, self.node, source.mesh, &source.primitives, topology))?,
             NativeSurfaceEdit::Author { before, after } => self.document.edit_author_mesh_if_changed(
                 self.node, &before.id, &before.asset_target, &after.asset_target)?,
@@ -100,6 +104,10 @@ pub(super) fn surface_candidate(target: &super::types::NativeTarget, movement: &
             if let Some(topology) = topology { NativeSurfaceEdit::Topology(source.clone(), topology.clone()) }
             else { NativeSurfaceEdit::Positions(source.clone(), positions.as_ref()?.clone(), transforms.as_ref()?.clone()) }
         }
+        (super::types::MeshDraft::Scene(before), super::types::MeshDraft::Native { source, topology: Some(output), .. })
+            if target.author.as_ref() == Some(before) && source.origin.same_version(&target.origin)
+                && source.node == target.node && source.world == target.world =>
+            NativeSurfaceEdit::Convert(source.clone(), output.clone()),
         (super::types::MeshDraft::Scene(before), super::types::MeshDraft::Scene(after)) if target.author.as_ref() == Some(before) =>
             NativeSurfaceEdit::Author { before: before.clone(), after: after.clone() },
         _ => return None,
@@ -284,7 +292,9 @@ impl NativeSource {
             // 外部工具也可能只改了静置形态或将三角折成零面积。仅在读取时退回实际三角。
             Err(_) if !editing.faces.is_empty() => {
                 editing = Arc::new(feathrise_editor_animation_model::data::MeshEditingData {
-                    faces: Vec::new(), seams: editing.seams.clone(), corner_classes: editing.corner_classes.clone(), stale: true,
+                    faces: Vec::new(), stale: true, seams: editing.seams.clone(),
+                    corner_classes: editing.corner_classes.clone(), bad_normals: editing.bad_normals.clone(),
+                    modifiers: editing.modifiers, modifiers_stale: editing.modifiers_stale,
                 });
                 native_edit_mesh(&primitives, offsets, world, editing.clone())?
             }
@@ -418,7 +428,7 @@ fn apply_positions_cancellable(structure: &mut GlbStructure, node: usize, mesh: 
     structure.replace_mesh_positions_transformed_cancellable(node, mesh, &edits, &transforms, cancel)
 }
 
-fn apply_topology(structure: &mut GlbStructure, node: usize, mesh: usize, primitives: &[Primitive],
+pub(super) fn apply_topology(structure: &mut GlbStructure, node: usize, mesh: usize, primitives: &[Primitive],
     output: &[NativePrimitiveTopology]) -> Result<bool, String> {
     verify_scene_mesh_node_edit(structure, node)?;
     source_glbs::verify_native_mesh_partition(structure, node, &AtomicBool::new(false))?;

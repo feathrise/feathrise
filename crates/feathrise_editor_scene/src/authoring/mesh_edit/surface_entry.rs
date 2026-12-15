@@ -18,7 +18,8 @@ impl MeshEditState {
     }
 
     /// 普通文件已有原生来源。内置对象先只读物化角映射，首次有效操作才发布标准网格。
-    pub(in crate::authoring::mesh_edit) fn start_surface_entry(&mut self, session: &EditorAuthoringSession) -> Result<bool, String> {
+    pub(in crate::authoring::mesh_edit) fn start_surface_entry(&mut self, session: &EditorAuthoringSession,
+        resume: Option<super::super::MeshEditAction>) -> Result<bool, String> {
         let (index, asset, world) = match self.target.as_ref().ok_or("当前没有网格")? {
             EditTarget::Scene(target) if target.boundary.is_none() => {
                 let record = &target.record;
@@ -50,7 +51,7 @@ impl MeshEditState {
                     || !matches!(&source.origin, NativeOrigin::Scene { hash, .. } if hash == &draft.hash) {
                     return Err("场景网格版本已变化".into());
                 }
-                return Ok(Prepared::SurfaceLoaded(Box::new(SurfaceEntry { source, mesh: owner.clone(), owner, scene })));
+                return Ok(Prepared::SurfaceLoaded(Box::new(SurfaceEntry { source, mesh: owner.clone(), owner, scene }), resume));
             }
             let (origin, node, document) = if let Some(scene) = &scene {
                 (NativeOrigin::Scene { object: scene.input.object.clone(), source: scene.source.clone(),
@@ -67,7 +68,7 @@ impl MeshEditState {
             })?;
             let (source, mesh) = NativeSource::from_parts(origin, node, world, parts)?;
             if owner.faces().len() != mesh.faces().len() { return Err("网格面映射已变化，请重新选择".into()); }
-            Ok(Prepared::SurfaceLoaded(Box::new(SurfaceEntry { source: Arc::new(source), mesh, owner, scene })))
+            Ok(Prepared::SurfaceLoaded(Box::new(SurfaceEntry { source: Arc::new(source), mesh, owner, scene }), resume))
         });
         Ok(true)
     }
@@ -82,13 +83,19 @@ impl MeshEditState {
         Ok(())
     }
 
-    /// UV、贴图、分配和节点烘焙都从这一处提交，来源只决定提交到哪个文档的历史。
+    /// 修改器、UV、贴图、分配和节点烘焙共用完整文档事务。来源只决定提交到哪个文档的历史。
     pub(in crate::authoring::mesh_edit) fn queue_surface_edit(&mut self, source: &Arc<NativeSource>, session: &EditorAuthoringSession,
         documents: Option<&DocumentState>, animation: Option<&mut AnimationEditorState>,
         edit: impl FnOnce(&mut GlbStructure, &AtomicBool) -> Result<bool, String> + Send + Sync + 'static) -> Result<(), String> {
         let documents = documents.ok_or("工程文件尚未就绪")?;
-        let transfer = super::super::selection::SelectionTransfer::Surface(
-            self.surface_mesh().cloned().ok_or("网格选区尚未就绪")?, source.clone(), self.selected.clone());
+        use super::super::selection::SelectionTransfer;
+        let mesh = self.surface_mesh().cloned().ok_or("网格选区尚未就绪")?;
+        // 修改器会更换几何拓扑，不能把原编号当成纹理编辑前后的同一个面。
+        let transfer = if self.surface_active() {
+            SelectionTransfer::Surface(mesh, source.clone(), self.selected.clone())
+        } else {
+            SelectionTransfer::Reload(mesh, self.kind, self.selected.clone())
+        };
         if let Some(scene) = self.surface.entry.as_ref().and_then(|e| e.scene.clone()) {
             let root = documents.asset_root().to_owned();
             if !scene.input.current(session) || root != feathrise_editor_core::workspace_asset_root() {

@@ -33,6 +33,7 @@ pub(crate) struct MeshEditState {
     pub(super) target: Option<EditTarget>,
     pub(super) selected: MeshSelection,
     pub(super) surface: super::surface::SurfacePanel,
+    pub(super) inspection: Option<super::modeling::Inspection>,
     pub(super) world_mesh: Option<Arc<WorldMesh>>,
     pub(super) jobs: MeshEditJobs,
     pub(super) pivot: Option<(MeshElementKind, MeshSelection, Option<Vec3>)>,

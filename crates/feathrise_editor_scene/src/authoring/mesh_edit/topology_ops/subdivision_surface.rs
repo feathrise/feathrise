@@ -165,6 +165,9 @@ pub(super) fn subdivide_native(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &Worl
             let corner = std::mem::replace(&mut part.vertices[i], VertexSource::Original(0));
             part.vertices[i] = VertexSource::Refined { weights: weights.clone(), corner: Box::new(corner) };
         }
+        // 原四边面的对角线可能拆成两个相同的渲染角。改用边界角后只回收本次失去引用的角，
+        // 否则每级细分都会把这些角当作新增的孤立编辑点，形态偏移也必须同步重排。
+        part.compact(&primitives[p], revised.as_ref().map(|_| &mut deltas), |_| false);
         if let Some(revised) = revised.as_mut() { revised[p] = Some(deltas); }
     }
     let expected = result.quads.len();
