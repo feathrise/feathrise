@@ -337,11 +337,13 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     let (mesh, primitives, original_hash) = read_mesh(&tmp.path, &target, &empty).unwrap();
     let (positions, indices) = &primitives[0];
     let mut moved = positions.clone();
-    moved[0] += Vec3::new(0.25, 0.0, 0.0);
+    // 与工作台拖动一个几何点一致，法线或 UV 拆出的每个属性角都要移动，避免撕开四边面。
+    let affected = positions.iter().enumerate().filter_map(|(i, p)| (*p == positions[0]).then_some(i as u32)).collect::<Vec<_>>();
+    for &i in &affected { moved[i as usize] += Vec3::new(0.25, 0.0, 0.0); }
     let changes: Arc<[SourcePrimitivePositionEdit]> = vec![SourcePrimitivePositionEdit {
         primitive: 0, expected_positions: positions.clone().into(),
         expected_indices: indices.clone().into(), positions: moved.clone().into(),
-        local_linear: Mat3::IDENTITY, affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default(),
+        local_linear: Mat3::IDENTITY, affected: affected.into(), mirrored: Default::default(), weighted: Default::default(),
     }].into();
     let apply = |draft: &SourceGlbEdits, hash: String, edits| edit(
         &tmp.path, draft, target.clone(), SourceGlbOperation::MeshPositions {
@@ -370,6 +372,8 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
         SourceGlbOperation::ReplaceBytes { expected_hash, bytes });
     assert!(replacement(frozen.clone(), hash.clone()).unwrap().is_none());
     let mut other_edit = GlbStructure::from_bytes(&frozen).unwrap();
+    let metadata = other_edit.mesh_editing_data(mesh, &draft_primitives, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    assert!(!metadata.stale && !metadata.faces.is_empty(), "几何手势必须同步更新有效面分组");
     other_edit.rename_mesh(mesh, "后续源编辑").unwrap();
     let bytes = Arc::new(other_edit.encode().unwrap());
     assert!(replacement(bytes.clone(), "过期版本".into()).is_err());

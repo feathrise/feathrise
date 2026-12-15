@@ -1,166 +1,229 @@
-//! GLB 面选区 UV 小窗。两个宿主只持有一份后台任务，换选区时复用源坐标和诊断结果。
+//! UV 小窗和展开视口共用一份布局、诊断与后台槽。任务只消费冻结快照，采用时核对来源、选区和拾取票据。
 
 mod checks;
+mod draw;
 mod heatmap;
+mod layout;
+mod pick;
+mod view;
+#[cfg(test)]
+mod tests;
+
 pub(super) use checks::Inspection;
+pub(super) use view::UvViewport;
 
-use super::{MeshEditState, mesh_geometry::{WorldMesh, uv::Report}, native_source::NativeSource, selection::MeshSelection};
-use bevy::{
-    asset::RenderAssetUsages, math::DVec2, prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-    tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
-};
-use std::sync::{Arc, Weak};
-
-const SIZE: usize = 224;
+use self::{layout::Layout, view::{Pick, Projection}};
+use super::{MeshEditState, material_nodes::Graph, mesh_geometry::{NativeFaceSource, WorldMesh, uv::Report},
+    native_source::NativeSource, selection::MeshSelection, types::UvMode};
+use bevy::{math::DVec2, prelude::*, tasks::{AsyncComputeTaskPool, Task, futures::check_ready}, window::PrimaryWindow};
+use feathrise_editor_animation_model::data::AnimationDocument;
+use std::sync::{Arc, Weak, atomic::{AtomicBool, Ordering}};
 
 #[derive(Component)]
 pub(crate) struct MeshUvPreview;
 
-struct Layout {
-    uv: Vec<Option<Vec<Vec2>>>,
-    center: DVec2,
-    scale: f64,
+#[derive(Clone)]
+struct Request {
+    selected: MeshSelection,
+    edges: MeshSelection,
+    mode: UvMode,
+    camera: Option<Projection>,
+    offset: Vec2,
+    marquee: Option<Rect>,
+    pick: Option<Pick>,
+    size: usize,
+    radius: f64,
+    checking: bool,
+    graph: Weak<Graph>,
+}
+
+impl Request {
+    fn same_context(&self, other: &Self) -> bool {
+        self.graph.ptr_eq(&other.graph) && self.selected.same_snapshot(&other.selected)
+            && self.edges.same_snapshot(&other.edges) && self.checking == other.checking
+            && self.size == other.size && self.radius == other.radius && self.mode == other.mode
+            && self.pick == other.pick
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.same_context(other) && self.camera == other.camera
+            && self.offset == other.offset && self.marquee == other.marquee
+    }
+
+    // 单槽确保完成顺序单调。拖动较快时显示同一手势最近完成的位置，再渲染最新输入。
+    // 框选、移动或手动视图结束后，旧预览和迟到的拾取均不得覆盖当前画面。
+    fn can_display(&self, current: &Self) -> bool {
+        if self.pick.is_some() { return self.same(current); }
+        self.same_context(current) && self.camera.is_some() == current.camera.is_some()
+            && self.marquee.is_some() == current.marquee.is_some()
+            && (self.offset == Vec2::ZERO) == (current.offset == Vec2::ZERO)
+    }
+
+    fn render(mut self, source: &NativeSource, mesh: &WorldMesh, document: &AnimationDocument,
+        layout: Option<Arc<Layout>>, existing: Option<Arc<Report>>, cancel: &AtomicBool)
+        -> Result<Frame, String> {
+        check_cancel(cancel)?;
+        if let Some(graph) = self.graph.upgrade() {
+            return Ok(Frame { image: graph.preview(), layout: None, report: None, rendered: self });
+        }
+        let layout = match layout {
+            Some(data) => data,
+            None => Arc::new(Layout::load(source, mesh, document, cancel)?),
+        };
+        let projection = self.camera.unwrap_or(layout.fitted);
+        if let Some(pick) = self.pick.take() {
+            let selected = pick::select(&layout, mesh, projection, &self, pick, cancel)?;
+            if pick.mode == UvMode::Edge { self.edges = selected; } else { self.selected = selected; }
+        }
+        let faces = mesh.source_faces().ok_or("所选节点没有原始三角")?;
+        let report = self.checking.then(|| existing.unwrap_or_else(||
+            Arc::new(Report::analyze(faces, &source.primitives, &layout.uv).editing_faces(mesh))));
+        let image = draw::draw(&layout, mesh, projection, &self, report.as_deref(), cancel)?;
+        Ok(Frame { image, layout: Some(layout), report, rendered: self })
+    }
+}
+
+fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) { Err("UV 视口已切换".into()) } else { Ok(()) }
 }
 
 struct Frame {
     image: Image,
     layout: Option<Arc<Layout>>,
     report: Option<Arc<Report>>,
+    rendered: Request,
 }
 
 #[derive(Default)]
 pub(super) struct Cache {
     source: Weak<NativeSource>,
     mesh: Weak<WorldMesh>,
-    graph: Weak<super::material_nodes::Graph>,
-    selected: MeshSelection,
-    checking: bool,
+    request: Option<Request>,
+    waiting_pick: Option<Request>,
     layout: Option<Arc<Layout>>,
     pending: Option<Task<Result<Frame, String>>>,
+    cancel: Arc<AtomicBool>,
     image: Handle<Image>,
 }
 
+impl Cache {
+    fn bind(&mut self, view: &mut UvViewport, source: Weak<NativeSource>, mesh: Weak<WorldMesh>) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.source = source;
+        self.mesh = mesh;
+        self.layout = None;
+        self.image = default();
+        self.request = None;
+        self.waiting_pick = None;
+        view.invalidate();
+    }
+
+    /// 前一帧绘制还占用后台槽时，从首次排队起就绑定原选区。期间 A 全选等操作优先。
+    fn retain_pick(&mut self, input: &Request) -> bool {
+        let waiting = self.waiting_pick.take();
+        if input.pick.is_none() { return true; }
+        if waiting.is_some_and(|old| old.pick == input.pick && !old.same(input)) { return false; }
+        if self.pending.is_some() { self.waiting_pick = Some(input.clone()); }
+        true
+    }
+
+    fn adopt(&mut self, state: &mut MeshEditState, images: &mut Assets<Image>, input: &Request,
+        done: Result<Frame, String>) {
+        let Some(request) = self.request.as_ref() else { return; };
+        // 诊断只依赖同源面角。即便选择在计算期间变化，仍复用完整检查结果。
+        if request.checking && input.checking && state.uv_result().is_none() {
+            let result = done.as_ref().map_err(Clone::clone)
+                .and_then(|frame| frame.report.clone().ok_or_else(|| "没有 UV 检查结果".into()));
+            state.surface.inspection.published = Some(checks::Published {
+                source: self.source.clone(), mesh: self.mesh.clone(), result,
+            });
+        }
+        if let Ok(Frame { layout: Some(layout), .. }) = &done {
+            self.layout = Some(layout.clone());
+        }
+        if request.pick.is_some() && request.pick == input.pick {
+            state.surface.view.cancel_pick();
+        }
+        if !request.can_display(input) { return; }
+        let frame = match done {
+            Ok(frame) => frame,
+            Err(error) => {
+                state.surface.view.problem = Some(format!("UV 视口更新失败，{error}"));
+                self.image = default();
+                return;
+            }
+        };
+        if let Some(layout) = &frame.layout && !state.surface.view.ready() {
+            state.surface.view.problem = None;
+            state.surface.view.bind(layout.fitted, layout.count);
+        }
+        // 画面、三维选面和几何边同帧更新。其他来源或已换选区的旧票据没有写权限。
+        if request.pick.is_some() {
+            state.selected = frame.rendered.selected.clone();
+            state.surface.view.edges = frame.rendered.edges.clone();
+            state.pivot = None;
+        }
+        self.request = Some(frame.rendered);
+        self.image = images.add(frame.image);
+    }
+}
+
 pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<Assets<Image>>>,
-    mut views: Query<&mut ImageNode, With<MeshUvPreview>>, mut cache: Local<Cache>)
+    mut views: Query<(&mut ImageNode, &ComputedNode, &InheritedVisibility), With<MeshUvPreview>>,
+    window: Query<&Window, With<PrimaryWindow>>, mut cache: Local<Cache>)
 {
     let Some(images) = images.as_deref_mut() else { return; };
     let current = state.surface_source().filter(|_| state.surface_open() && !state.paint_open() && !state.moving())
-        .cloned().zip(state.surface_mesh().cloned());
-    let graph = state.nodes_open().then(|| state.surface.nodes.graph.clone());
-    let checking = state.checking_uv();
-    let same_source = current.as_ref().is_some_and(|(source, mesh)|
-        cache.source.as_ptr() == Arc::as_ptr(source) && cache.mesh.as_ptr() == Arc::as_ptr(mesh));
-    let same = same_source && cache.checking == checking
-        && if let Some(graph) = &graph { cache.graph.as_ptr() == Arc::as_ptr(graph) }
-            else { cache.graph.ptr_eq(&Weak::new()) && cache.selected.same_snapshot(&state.selected) };
-    // 报告只依赖源和工作网格；选区不同的旧图不能上屏，但可复用同源坐标及检查结果。
-    if let Some(done) = cache.pending.as_mut().and_then(check_ready) {
-        cache.pending = None;
-        if same_source {
-            if let Ok(frame) = &done && frame.layout.is_some() { cache.layout = frame.layout.clone(); }
-            if cache.checking && checking && state.uv_result().is_none() {
-                let result = done.as_ref().map_err(Clone::clone)
-                    .and_then(|frame| frame.report.clone().ok_or_else(|| "没有 UV 检查结果".into()));
-                state.surface.inspection.published = Some(checks::Published {
-                    source: cache.source.clone(), mesh: cache.mesh.clone(), result,
-                });
+        .cloned().zip(state.surface_mesh().cloned()).zip(state.surface_document().cloned());
+    let (source, mesh) = current.as_ref().map(|((s, m), _)| (Arc::downgrade(s), Arc::downgrade(m))).unwrap_or_default();
+    if !cache.source.ptr_eq(&source) || !cache.mesh.ptr_eq(&mesh) {
+        cache.bind(&mut state.surface.view, source, mesh);
+    }
+    let done = cache.pending.as_mut().and_then(check_ready);
+    if done.is_some() { cache.pending = None; }
+    if let Some(((source, mesh), document)) = current {
+        let graph = state.nodes_open().then(|| Arc::downgrade(&state.surface.nodes.graph)).unwrap_or_default();
+        if state.surface.view.pending.is_some_and(|p| p.mode != state.surface.view.mode || state.nodes_open()) {
+            state.surface.view.cancel_pick();
+        }
+        // 最大边长由真实可见画布与窗口共同约束，隐藏的小窗不参与大视口分辨率计算。
+        let (pixels, dpi) = views.iter().filter(|(_, node, visible)| visible.get() && node.size().min_element() > 0.)
+            .map(|(_, node, _)| (node.size().min_element(), node.inverse_scale_factor()))
+            .max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((224., 1.));
+        let limit = window.single().map_or(224., |w| w.physical_width().min(w.physical_height()) as f32);
+        let size = pixels.min(limit).round().max(1.) as usize;
+        let view = &state.surface.view;
+        let mut input = Request { selected: state.selected.clone(), edges: view.edges.clone(), mode: view.mode,
+            camera: view.camera, offset: view.offset, marquee: view.marquee, pick: view.pending,
+            size, radius: 6. / f64::from((pixels * dpi).max(1.)), checking: state.checking_uv(), graph };
+        if !cache.retain_pick(&input) {
+            state.surface.view.cancel_pick();
+            input.pick = None;
+        }
+        if let Some(done) = done {
+            cache.adopt(&mut state, images, &input, done);
+            input.selected = state.selected.clone();
+            input.edges = state.surface.view.edges.clone();
+            input.pick = state.surface.view.pending;
+        }
+        if cache.pending.is_none() && cache.request.as_ref().is_none_or(|r| !r.same(&input)) {
+            if cache.request.as_ref().is_some_and(|r| r.checking != input.checking || !r.graph.ptr_eq(&input.graph)) {
+                cache.image = default();
             }
-            if same && let Ok(frame) = done { cache.image = images.add(frame.image); }
+            cache.request = Some(input.clone());
+            let layout = cache.layout.clone();
+            let existing = state.uv_result().and_then(|report| report.as_ref().ok()).cloned();
+            cache.cancel = Arc::new(AtomicBool::new(false));
+            let cancel = cache.cancel.clone();
+            cache.pending = Some(AsyncComputeTaskPool::get().spawn(async move {
+                input.render(&source, &mesh, &document, layout, existing, &cancel)
+            }));
         }
     }
-    if !same {
-        cache.image = default();
-        if cache.pending.is_none() {
-            if !same_source { cache.layout = None; }
-            cache.source = Weak::new();
-            if let Some((source, mesh)) = current {
-                cache.source = Arc::downgrade(&source);
-                cache.mesh = Arc::downgrade(&mesh);
-                cache.graph = graph.as_ref().map(Arc::downgrade).unwrap_or_default();
-                cache.selected = state.selected.clone();
-                cache.checking = checking;
-                let selection = state.selected.clone();
-                let document = state.surface_document().cloned();
-                let layout = cache.layout.clone();
-                let existing = state.uv_result().and_then(|report| report.as_ref().ok()).cloned();
-                cache.pending = Some(AsyncComputeTaskPool::get().spawn(async move {
-                    if let Some(graph) = graph {
-                        return Ok(Frame { image: graph.preview(), layout: None, report: None });
-                    }
-                    let layout = match layout { Some(data) => data, None => Arc::new(Layout::load(&source, document.as_deref().ok_or("没有 GLB 文档")?)?) };
-                    let faces = mesh.source_faces().ok_or("所选节点没有原始三角")?;
-                    let report = checking.then(|| existing.unwrap_or_else(||
-                        Arc::new(Report::analyze(faces, &source.primitives, &layout.uv).editing_faces(&mesh))));
-                    let image = draw(&layout, &mesh, faces, &selection, report.as_deref());
-                    Ok(Frame { image, layout: Some(layout), report })
-                }));
-            }
-        }
-    }
-    for mut view in &mut views {
+    for (mut view, _, _) in &mut views {
         if view.image != cache.image {
             view.image = cache.image.clone();
             view.color = if cache.image == Handle::default() { Color::NONE } else { Color::WHITE };
         }
     }
-}
-
-impl Layout {
-    fn load(source: &NativeSource, document: &feathrise_editor_animation_model::data::AnimationDocument) -> Result<Self, String> {
-        let uv = document.inspect_structure(|draft| (0..source.primitives.len())
-            .map(|i| draft.primitive_uv(source.node, i)).collect::<Result<Vec<_>, _>>())?;
-        // 双精度归一化，远超单位方格的 UV 也不会扩大栅格循环。
-        let (mut min, mut max) = (DVec2::ZERO, DVec2::ONE);
-        for point in uv.iter().flatten().flatten() {
-            if !point.is_finite() { return Err("UV 坐标无效".into()); }
-            min = min.min(point.as_dvec2());
-            max = max.max(point.as_dvec2());
-        }
-        Ok(Self { uv, center: (max + min) * 0.5, scale: (SIZE - 8) as f64 / (max - min).max_element() })
-    }
-}
-
-fn draw(layout: &Layout, mesh: &WorldMesh, faces: &[super::mesh_geometry::NativeFaceSource], selected: &MeshSelection,
-    report: Option<&Report>) -> Image
-{
-    let project = |point: Vec2| ((point.as_dvec2() - layout.center) * layout.scale).as_vec2() + Vec2::splat(SIZE as f32 * 0.5);
-    let triangle = |face: &super::mesh_geometry::NativeFaceSource| {
-        let uv = layout.uv[face.primitive].as_ref()?;
-        Some(face.corners.map(|corner| project(uv[corner])))
-    };
-    let tile = Rect::from_corners(project(Vec2::ZERO), project(Vec2::ONE));
-    let mut bytes = vec![0; SIZE * SIZE * 4];
-    for (i, pixel) in bytes.chunks_exact_mut(4).enumerate() {
-        let point = Vec2::new((i % SIZE) as f32, (i / SIZE) as f32);
-        let light = ((point - tile.min) * (8. / tile.width().max(1.))).floor().element_sum() as u32 % 2 == 0;
-        pixel.copy_from_slice(&if !tile.contains(point) { [17, 20, 29, 255] }
-            else if light { [58, 67, 80, 255] } else { [41, 49, 61, 255] });
-    }
-    if let Some(report) = report { heatmap::fill(&mut bytes, report, mesh, |i| triangle(&faces[i])); }
-    // 选中边最后绘制，避免相邻的未选中面盖住高亮。GLB 和图片均以左上为原点。
-    for (active, color) in [(false, [157, 186, 207, 255]), (true, [255, 184, 85, 255])] {
-        for (i, face) in faces.iter().enumerate() {
-            let Some(owner) = mesh.triangle_face(i) else { continue; };
-            if selected.contains(owner) != active { continue; }
-            let Some([a, b, c]) = triangle(face) else { continue; };
-            let color = if !active && report.is_some_and(|r| r.collapsed.contains(owner)) { [233, 136, 255, 255] } else { color };
-            let Some(indices) = mesh.native_triangle(i) else { continue; };
-            let boundary = mesh.faces()[owner].indices();
-            for (side, (start, end)) in [(a, b), (b, c), (c, a)].into_iter().enumerate() {
-                if boundary.len() > 3 && !boundary.iter().enumerate().any(|(j, &v)|
-                    v as usize == indices[side] && boundary[(j + 1) % boundary.len()] as usize == indices[(side + 1) % 3]) {
-                    continue;
-                }
-                let steps = (end - start).abs().max_element().ceil().max(1.) as usize;
-                for step in 0..=steps {
-                    let point = start.lerp(end, step as f32 / steps as f32).round().as_uvec2();
-                    let index = (point.y as usize * SIZE + point.x as usize) * 4;
-                    bytes[index..index + 4].copy_from_slice(&color);
-                }
-            }
-        }
-    }
-    Image::new(Extent3d { width: SIZE as u32, height: SIZE as u32, depth_or_array_layers: 1 },
-        TextureDimension::D2, bytes, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default())
 }

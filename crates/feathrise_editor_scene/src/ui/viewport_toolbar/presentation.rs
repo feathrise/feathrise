@@ -17,6 +17,7 @@ pub(super) fn sync(
     mut commands: Commands,
     views: Views,
     inputs: EditorActionInputs,
+    mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     media: Option<Res<AssetPreviewWorkspace>>,
     workspace: Option<Res<VegetationPresetEditorState>>,
     preview: Option<Res<AssetPreviewState>>,
@@ -39,7 +40,9 @@ pub(super) fn sync(
                 && matches!(preview.content, AssetPreviewContent::Model { .. })
         });
     for (shell, mut node) in &mut shells {
-        let display = if shell.0 == ViewportHost::Scene || show_asset { Display::Flex } else { Display::None };
+        // UV 工作区拥有自己的取景工具，退出时由原宿主重新决定三维工具栏显隐。
+        let uv = mesh.as_deref().is_some_and(|m| m.uv_expanded() && m.viewport_host() == Some(shell.0));
+        let display = if !uv && (shell.0 == ViewportHost::Scene || show_asset) { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
     }
     let availability = inputs.snapshot(views.editor(), views.scene_viewport());

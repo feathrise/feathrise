@@ -304,7 +304,8 @@ pub(super) fn input(
     mut editor: ResMut<SceneEditorState>,          // 五种模式共用原手柄启用与收尾入口。
     guard: Res<SceneEditorNumericScrubMouseGuard>, // 数值拖动的释放帧继续让出指针。
     mut mode: ResMut<ViewportModeState>,         // UI只修改模式意图，不直接改笔刷。
-    roots: Query<(Entity, &RelativeCursorPosition), Or<(With<ControlsRoot>, With<ModeToolsRoot>, With<GlobalModeToolbar>, With<super::MeshEditToolbarRoot>, With<crate::components::SceneEditorOrientationAxisRoot>, With<super::super::shading::ViewShadingRoot>)>>, // 图标栏、方向球、菜单及容器空隙沿用同一鼠标门。
+    roots: Query<(Entity, &RelativeCursorPosition), Or<(With<ControlsRoot>, With<ModeToolsRoot>, With<GlobalModeToolbar>, With<super::MeshEditToolbarRoot>,
+        With<super::mesh_edit_ui::surface::UvEditor>, With<crate::components::SceneEditorOrientationAxisRoot>, With<super::super::shading::ViewShadingRoot>)>>, // 含 UV 画布空隙，整块区域都不透传三维相机。
     buttons: Query<(Entity, &ModeButton, &EditorButtonClick), Changed<EditorButtonClick>>, // 只消费本帧交互边沿。
     nodes: Query<(&Node, Option<&ChildOf>)>,
     owners: Query<(Option<&ChildOf>, Option<&ViewportHost>, Option<&ViewportCanvas>)>,

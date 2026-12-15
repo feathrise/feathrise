@@ -25,7 +25,63 @@ pub(in crate::viewport::modes) fn install(app: &mut App) {
     app.add_observer(change_slider)
         .add_systems(Update, read_channels.after(EditorUiSystemSet::NumericInput).before(MeshEditInput))
         .add_systems(Update, (mount, follow).in_set(SceneEditorSystemSet::Tasks))
-        .add_systems(Update, sync_color.in_set(SceneEditorSystemSet::Presentation));
+        .add_systems(Update, (sync_color, sync_editor).in_set(SceneEditorSystemSet::Presentation));
+}
+
+#[derive(Component)]
+pub(in crate::viewport::modes) struct UvEditor;
+
+fn canvas(size: f32) -> impl Bundle {
+    (MeshUvPreview, UiInteraction::default(), ImageNode { color: Color::NONE, ..default() },
+        FocusPolicy::Block, Node { width: px(size), height: px(size), flex_shrink: 0., ..default() })
+}
+
+/// 只替换当前文档中央工作区，右栏仍然操作同一个 SurfacePanel。大小视图共用图像和命中逻辑。
+pub(super) fn spawn_editor(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host: ViewportHost) {
+    parent.spawn((UvEditor, host, RelativeCursorPosition::default(), FocusPolicy::Block, ZIndex(60),
+        BackgroundColor(colors::PANEL_BG_STRONG),
+        Node { position_type: PositionType::Absolute, display: Display::None, width: percent(100), height: percent(100),
+            flex_direction: FlexDirection::Column, overflow: Overflow::clip(), ..default() }))
+        .with_children(|editor| {
+            editor.spawn(Node { flex_shrink: 0., flex_wrap: FlexWrap::Wrap, align_items: AlignItems::Center,
+                padding: UiRect::all(px(5)), column_gap: px(4), row_gap: px(3), ..default() }).with_children(|bar| {
+                let uv = |a| MeshEditAction::Surface(Action::Uv(a));
+                for (label, action, width) in [
+                    ("返回 3D", uv(UvAction::Expand), 72.),
+                    ("岛", uv(UvAction::Mode(UvMode::Island)), 40.),
+                    ("面", uv(UvAction::Mode(UvMode::Face)), 40.),
+                    ("边", uv(UvAction::Mode(UvMode::Edge)), 40.),
+                    ("移动", uv(UvAction::Mode(UvMode::Move)), 50.),
+                    ("全选 A", MeshEditAction::SelectAll, 62.),
+                    ("−", uv(UvAction::Zoom(-1)), 28.), ("+", uv(UvAction::Zoom(1)), 28.),
+                    ("适配", uv(UvAction::Fit), 48.),
+                ] { button(bar, font, label, action, width, true, false); }
+            });
+            editor.spawn((UvArea, BackgroundColor(colors::SLOT_BG), Node { width: percent(100), flex_grow: 1.,
+                flex_basis: px(0.), min_height: px(0.), justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center, overflow: Overflow::clip(), ..default() }))
+                .with_children(|root| { root.spawn((host, canvas(0.))); });
+        });
+}
+
+#[derive(Component)]
+struct UvArea;
+
+fn sync_editor(state: Res<MeshEditState>, host: super::super::ui::WorkbenchHost,
+    mut panels: Query<(&ViewportHost, &mut Node), With<UvEditor>>,
+    areas: Query<&ComputedNode, With<UvArea>>,
+    mut views: Query<(&ChildOf, &mut Node), (With<MeshUvPreview>, With<ViewportHost>, Without<UvEditor>)>) {
+    let active = host.active().filter(|h| state.uv_expanded() && state.viewport_host() == Some(*h));
+    for (owner, mut panel) in &mut panels {
+        let display = if active == Some(*owner) { Display::Flex } else { Display::None };
+        if panel.display != display { panel.display = display; }
+    }
+    if active.is_none() { return; }
+    for (parent, mut view) in &mut views {
+        let Ok(area) = areas.get(parent.parent()) else { continue; };
+        let side = px(area.size().min_element() * area.inverse_scale_factor());
+        if view.width != side { view.width = side; view.height = side; }
+    }
 }
 
 fn mount(mut commands: Commands, assets: Res<AssetServer>,
@@ -79,8 +135,13 @@ fn controls(root: &mut ChildSpawnerCommands, font: &Handle<Font>) {
         });
         panel.spawn((Info::SurfacePreview, Node { justify_content: JustifyContent::Center, ..line.clone() }))
             .with_children(|uv| {
-                uv.spawn((MeshUvPreview, ImageNode { color: Color::NONE, ..default() }, Pickable::IGNORE,
-                    Node { width: px(174), height: px(174), flex_shrink: 0., ..default() }));
+                uv.spawn((Info::UvThumbnail, Node { justify_content: JustifyContent::Center, ..line.clone() }))
+                    .with_children(|row| {
+                        row.spawn(canvas(174.));
+                        add(row, "UV 编辑器", Action::Uv(UvAction::Expand), 100.);
+                    });
+                text(uv, Info::UvSummary, true);
+                text(uv, Info::UvHint, true);
                 text(uv, Info::NodeStatus, true);
                 text(uv, Info::UvStatus, true);
                 for (label, action) in [("上一节点", NodeAction::Select(-1)), ("下一节点", NodeAction::Select(1)),
@@ -92,6 +153,12 @@ fn controls(root: &mut ChildSpawnerCommands, font: &Handle<Font>) {
                     add(uv, label, Action::Check(category), 56.);
                 }
             });
+        panel.spawn((Info::UvTools, line.clone())).with_children(|tools| {
+            for (label, op) in [("标记接缝", UvAction::Mark(true)), ("清除接缝", UvAction::Mark(false)),
+                ("按缝展开", UvAction::UnwrapSeams), ("自动排列", UvAction::Pack)] {
+                add(tools, label, Action::Uv(op), 100.);
+            }
+        });
         panel.spawn(line.clone()).with_children(|uv| {
             add(uv, "自动展开 UV", Action::Unwrap, 91.);
             for (label, x, y) in [("U−", -1, 0), ("U+", 1, 0), ("V−", 0, -1), ("V+", 0, 1)] {

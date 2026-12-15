@@ -5,15 +5,19 @@ mod texture;
 #[cfg(test)]
 mod tests;
 
-use super::{GlbStructure, append_indices, index_field, index_value, list, object_at, publish_node_mesh, push};
+use super::{GlbStructure, accessor::check_cancel, append_indices, index_field, index_value, list, object_at, publish_node_mesh, push};
 use bevy::prelude::{Mat2, Vec2, Vec3};
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, BTreeSet, HashMap}, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, sync::{Arc, atomic::AtomicBool}};
 
 /// 图片已由文件窗口在后台读取并验证。内嵌原始字节，导出后无需保留工程贴图目录。
 #[derive(Clone)]
 pub enum MeshSurfaceEdit {
     Unwrap,
+    UnwrapSeams,
+    Pack,
+    /// 边引用 (图元号，原始三角索引流中的起始角偏移)，由源网格统一判断同一条几何边。
+    Seams { edges: Vec<(usize, usize)>, marked: bool },
     Transform { offset: Vec2, angle: f32, scale: f32 },
     Create { color: [f32; 4], image: Option<Arc<[u8]>> },
     /// 颜色和发光为 sRGB，金属粗糙图使用 glTF 的 G、B 线性通道。
@@ -43,7 +47,17 @@ impl GlbStructure {
     pub fn edit_mesh_surface(&mut self, node: usize, expected_mesh: usize, faces: &[(usize, usize)],
         operation: MeshSurfaceEdit) -> Result<bool, String>
     {
+        self.edit_mesh_surface_cancellable(node, expected_mesh, faces, operation, &AtomicBool::new(false))
+    }
+
+    pub fn edit_mesh_surface_cancellable(&mut self, node: usize, expected_mesh: usize, faces: &[(usize, usize)],
+        operation: MeshSurfaceEdit, cancel: &AtomicBool) -> Result<bool, String>
+    {
+        check_cancel(Some(cancel))?;
         if self.node(node)?.mesh != Some(expected_mesh) { return Err("选中节点的网格已变化".into()); }
+        if let MeshSurfaceEdit::Seams { edges, marked } = operation {
+            return self.set_uv_seams(node, &edges, marked);
+        }
         if faces.is_empty() { return Err("请先选择要编辑的面".into()); }
         let original = object_at(&self.json, "meshes", expected_mesh)?;
         let mut selected = BTreeMap::<usize, BTreeSet<usize>>::new();
@@ -51,12 +65,13 @@ impl GlbStructure {
         let mut parts = Parts::new();
         for (primitive, selected) in selected {
             let source = object_at(original, "primitives", primitive)?;
-            let (positions, indices) = self.primitive_geometry(node, primitive)?;
+            let (positions, indices) = self.primitive_geometry_cancellable(node, primitive, cancel)?;
             if selected.last().is_none_or(|&i| i >= indices.len() / 3) { return Err("所选三角面已变化".into()); }
-            let uv = self.read_uv(source, positions.len())?;
+            let uv = self.read_uv(source, positions.len(), cancel)?;
             parts.insert(primitive, Part { positions, indices, selected, uv });
         }
         let mut polygons = self.checked_faces(expected_mesh).unwrap_or_default();
+        let mut seams = self.uv_seams(node)?;
         // 表面命令以一张编辑面为单位，不能把半个多边面分配进另一个图元。
         for face in &polygons {
             if let Some(part) = parts.get(&face.primitive) {
@@ -126,6 +141,7 @@ impl GlbStructure {
                             *count += 1;
                             *count - 1
                         }).collect::<Vec<usize>>();
+                        super::seams::split(&mut seams, index, added, &part.selected, &remap);
                         for face in polygons.iter_mut().filter(|face| face.primitive == index) {
                             if part.selected.contains(&face.triangles[0]) { face.primitive = added; }
                             for t in &mut face.triangles { *t = remap[*t]; }
@@ -138,30 +154,69 @@ impl GlbStructure {
                 }
                 if !changed { return Ok(false); }
             }
-            MeshSurfaceEdit::Unwrap | MeshSurfaceEdit::Transform { .. } => {
+            MeshSurfaceEdit::Seams { .. } => unreachable!("边标记在读选面前处理"),
+            _ => {
                 let layout = match operation {
-                    MeshSurfaceEdit::Unwrap => unwrap::layout(&parts, &polygons)?,
                     MeshSurfaceEdit::Transform { offset, angle, scale } => transform(&parts, offset, angle, scale)?,
-                    _ => unreachable!(),
+                    _ => unwrap::layout(&parts, &polygons, &seams, operation, cancel)?,
                 };
+                if layout.is_empty() { return Ok(false); }
                 let mut changed = false;
                 for (index, part) in parts {
+                    check_cancel(Some(cancel))?;
                     changed |= self.write_uv(&mut draft, binary, &mut mesh["primitives"][index], index, &part, &layout)?;
                 }
                 if !changed { return Ok(false); }
             }
         }
         publish_node_mesh(&mut draft, node, expected_mesh, mesh, self.mesh_is_shared(expected_mesh)?)?;
-        self.adopt_output(draft, output)?;
-        self.set_edit_faces(node, &polygons)?;
+        // 属性、可编辑面与缝引用必须一次采用，任一校验出错都不发布未完成的文档。
+        let mut next = self.clone();
+        next.adopt_output(draft, output)?;
+        next.set_edit_faces(node, &polygons)?;
+        next.replace_uv_seams(node, &seams)?;
+        check_cancel(Some(cancel))?;
+        *self = next;
         Ok(true)
     }
 
-    fn read_uv(&self, primitive: &Value, count: usize) -> Result<Option<Vec<Vec2>>, String> {
+    /// 缺少第一套 UV 的图元没有可选岛，不阻塞同一模型上的其他图元。
+    pub fn uv_islands(&self, node: usize) -> Result<Vec<Vec<(usize, usize)>>, String> {
+        Ok(self.uv_layout(node, &AtomicBool::new(false))?.1)
+    }
+
+    /// 视口只解码一次。校验多边面、缝身份和分岛共用原始几何，岛算完后将 UV 所有权交还视口。
+    pub fn uv_layout(&self, node: usize, cancel: &AtomicBool)
+        -> Result<(Vec<Option<Vec<Vec2>>>, Vec<Vec<(usize, usize)>>), String>
+    {
+        check_cancel(Some(cancel))?;
+        let mesh = self.node(node)?.mesh.ok_or("所选节点没有网格")?;
+        let primitives = list(object_at(&self.json, "meshes", mesh)?, "primitives")?;
+        let mut uv = vec![None; primitives.len()];
+        if primitives.iter().all(|data| data["attributes"].get("TEXCOORD_0").is_none()) {
+            return Ok((uv, Vec::new()));
+        }
+        let geometry = (0..primitives.len()).map(|p| self.primitive_geometry_cancellable(node, p, cancel))
+            .collect::<Result<Vec<_>, _>>()?;
+        let metadata = self.mesh_editing_metadata(mesh, &geometry)?;
+        let mut parts = Parts::new();
+        for (primitive, (positions, indices)) in geometry.into_iter().enumerate() {
+            let uv = self.read_uv(&primitives[primitive], positions.len(), cancel)?;
+            if uv.is_none() { continue; }
+            let selected = (0..indices.len()/3).collect();
+            parts.insert(primitive, Part { positions, indices, selected, uv });
+        }
+        let groups = unwrap::islands(&parts, &metadata.faces, &metadata.seams, cancel)?;
+        for (index, part) in parts { uv[index] = part.uv; }
+        Ok((uv, groups))
+    }
+
+    fn read_uv(&self, primitive: &Value, count: usize, cancel: &AtomicBool) -> Result<Option<Vec<Vec2>>, String> {
         let Some(uv) = primitive["attributes"].get("TEXCOORD_0") else { return Ok(None); };
-        let attribute = self.read_vertex_accessor(index_value(uv)?)?;
+        let attribute = self.read_vertex_accessor_cancellable(index_value(uv)?, cancel)?;
         if attribute.count != count || attribute.dimensions != 2 { return Err("UV 与顶点数量或维度不符".into()); }
         (0..count).map(|index| {
+            if index % 4096 == 0 { check_cancel(Some(cancel))?; }
             let bytes = attribute.element(index)?;
             Ok(Vec2::new(attribute.component(bytes, 0)? as f32, attribute.component(bytes, 1)? as f32))
         }).collect::<Result<_, _>>().map(Some)
@@ -172,7 +227,7 @@ impl GlbStructure {
         let mesh = self.node(node)?.mesh.ok_or("所选节点没有网格")?;
         let primitive = object_at(object_at(&self.json, "meshes", mesh)?, "primitives", primitive)?;
         let position = index_field(&primitive["attributes"], "POSITION")?;
-        self.read_uv(primitive, index_field(object_at(&self.json, "accessors", position)?, "count")?)
+        self.read_uv(primitive, index_field(object_at(&self.json, "accessors", position)?, "count")?, &AtomicBool::new(false))
     }
 
     fn split_part(&self, draft: &mut Value, binary: &mut Vec<u8>, source: &Value, part: &Part, picked: bool)

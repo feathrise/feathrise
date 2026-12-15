@@ -2,6 +2,7 @@
 
 mod accessor;
 mod polygons;
+mod seams;
 pub use polygons::{EditFace, MeshEditingData};
 mod frames;
 mod humanoid;
@@ -290,7 +291,12 @@ impl GlbStructure {
             }
         }
         let mut polygons = self.checked_faces(mesh_index).unwrap_or_default();
+        let mut seams = self.uv_seams(index)?;
         if mirrored {
+            // 反射将三角 [a,b,c] 改成 [a,c,b]，原 ab、bc、ca 对应新起始角 2、1、0。
+            for (_, corner) in &mut seams {
+                *corner = *corner / 3 * 3 + (2 - *corner % 3);
+            }
             for face in &mut polygons {
                 face.boundary[1..].reverse();
                 for corner in &mut face.boundary {
@@ -300,6 +306,7 @@ impl GlbStructure {
         }
         self.adopt_output(draft, output)?;
         self.set_edit_faces(index, &polygons)?;
+        self.replace_uv_seams(index, &seams)?;
         Ok(true)
     }
 

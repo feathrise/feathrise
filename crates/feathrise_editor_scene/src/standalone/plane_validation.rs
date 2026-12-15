@@ -39,6 +39,10 @@ struct PlaneFixture {
     converted: Option<ScenePlacementRecord>,
     #[cfg(feature = "validation")]
     brush: Option<(bevy::math::DVec2, u8)>,
+    #[cfg(feature = "validation")]
+    uv_click: Option<(Entity, bool)>,
+    #[cfg(feature = "validation")]
+    uv_step: Option<(u8, u64, usize, usize, usize, usize)>,
     paint_revision: u64,
 }
 #[derive(Resource)]
@@ -55,6 +59,10 @@ pub(super) fn begin(world: &mut World, before: ScenePlacementRecord) {
         surface_attempt: 0, surface_proof: None, converted: None,
         #[cfg(feature = "validation")]
         brush: None,
+        #[cfg(feature = "validation")]
+        uv_click: None,
+        #[cfg(feature = "validation")]
+        uv_step: None,
         paint_revision: 0,
     });
 }
@@ -76,6 +84,7 @@ fn proof(world: &World, state: &PlaneFixture, record: &ScenePlacementRecord) -> 
     serde_json::json!({"complete":true,"vertices":9,"faces":4,"triangles":8,
         "undo_exact":true,"redo_exact":true,"saved_record":record,
         "object_surface":state.surface_proof,"surface_edit":state.converted.is_some(),
+        "uv_editor":state.converted.is_some().then_some("plane-uv-editor.png"),
         "placements_path":world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap().placements_path(),
         "screenshot":"plane-created-subdivided.png","edit_screenshot":"plane-subdivided-edit.png","os_input_verified":false})
 }
@@ -90,6 +99,8 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
             .map(|p| p.validation_status(world)).unwrap_or_default();
         #[cfg(not(feature = "validation"))]
         let projection = String::new();
+        #[cfg(feature = "validation")]
+        let projection = format!("{projection}，UV {:?}，展开 {}", edit.validation_uv(), edit.uv_expanded());
         return Err(format!("平面 UV 验收超时，阶段 {}，就绪 {}，面板 {}，选中 {}，记录 {:?}，投影 {projection}，{}",
             state.phase, edit.input_ready(), edit.surface_open(), edit.selected_count(), record.asset_target,
             world.resource::<crate::resources::SceneEditorState>().status));
@@ -124,7 +135,11 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
             state.phase = 18;
         }
         18 if state.converted.as_ref() == Some(&record) => state.phase = 20,
-        21 if ready && edit.selected_count() == 4 => { surface(world, Op::Color(2)); state.phase = 22; }
+        #[cfg(feature = "validation")]
+        21 if ready && edit.selected_count() == 4 => { state.phase = 40; state.ticks = 0; }
+        #[cfg(feature = "validation")]
+        40.. if ready => uv_editor(world, state)?,
+        32 if ready && edit.selected_count() == 4 => { surface(world, Op::Color(2)); state.phase = 22; }
         22 if ready && edit.surface_color() == [182, 66, 56] => { surface(world, Op::NewMaterial); state.phase = 23; }
         23 if ready && state.converted.as_ref() != Some(&record) => {
             if edit.selected_count() != 4 { return Err("新建材质后丢失了原四边面选区".into()); }
@@ -170,6 +185,109 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
         _ => {}
     }
     Ok(None)
+}
+
+/// 四个共面四边面原为一座岛。框选中央十字的四条边，验证标记、清除与重标，再按缝展开。
+#[cfg(feature = "validation")]
+fn uv_editor(world: &mut World, state: &mut PlaneFixture) -> Result<(), String> {
+    use crate::authoring::mesh_edit::{MeshUvPreview, UvAction as U, UvMode};
+    use crate::ui::file_manager_validation::{click, move_cursor, pointer_click, pointer_drag};
+    let window = world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
+    let edit = world.resource::<MeshEditState>();
+    let Some((mode, islands, edges, seams)) = edit.validation_uv() else { return Ok(()); };
+    let faces = edit.selected_count();
+    let revision = world.resource::<EditorAuthoringSession>().revision;
+    let changed = revision != state.paint_revision;
+    let progress = (state.phase, revision, islands, faces, edges, seams);
+    if state.uv_step != Some(progress) {
+        state.uv_step = Some(progress);
+        eprintln!("UV 窗口验收 · 阶段/修订/岛/面/边/有向缝 {progress:?} · {mode:?} · {}",
+            world.resource::<crate::resources::SceneEditorState>().status);
+    }
+    if matches!(state.phase, 43 | 45 | 47 | 56) && state.ticks == 0 {
+        // 松开画布后先核对当次完成的画面，再把指针移到另一控件，避免串用上一次按下。
+        capture(world, match state.phase {
+            43 => "plane-uv-selection.png",
+            45 => "plane-uv-marked.png",
+            47 => "plane-uv-cleared.png",
+            _ => "plane-uv-moved.png",
+        })?;
+        state.ticks = 1;
+        return Ok(());
+    }
+    if matches!(state.phase, 43 | 45 | 47 | 56) && state.ticks == 1 {
+        let Some(mut capture) = world.get_resource_mut::<Capture>() else { return Ok(()); };
+        let Some(result) = check_ready(&mut capture.0) else { return Ok(()); };
+        result?;
+        world.remove_resource::<Capture>();
+        state.ticks = 2;
+        return Ok(());
+    }
+    let uv = |command| MeshEditAction::Surface(MeshSurfaceAction::Uv(command));
+    let command = match state.phase {
+        40 if islands == 1 => uv(U::Expand),
+        41 if edit.uv_expanded() => uv(U::Mode(UvMode::Edge)),
+        42 | 44 | 46 | 49 | 55 => {
+            if !match state.phase {
+                42 => mode == UvMode::Edge,
+                44 => changed && seams == 8 && islands == 4,
+                46 => changed && seams == 0 && islands == 1,
+                49 => mode == UvMode::Island,
+                _ => mode == UvMode::Move,
+            } { return Ok(()); }
+            let Some((node, transform, _, _)) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform,
+                &InheritedVisibility, &ImageNode), (With<MeshUvPreview>, With<crate::viewport::components::ViewportHost>)>().iter(world)
+                .find(|(n, _, visible, image)| visible.get() && n.size().min_element() > 0. && image.image != Handle::default())
+                else { return Ok(()); };
+            let center = transform.translation.as_dvec2();
+            let size = node.size().as_dvec2();
+            let at = |x, y| center + size * bevy::math::DVec2::new(x, y);
+            let done = match state.phase {
+                49 => pointer_click(world, &mut state.brush, window, at(-0.23, -0.19), MouseButton::Left),
+                55 => pointer_drag(world, window, center, at(0.08, 0.05), &mut state.ticks),
+                _ => pointer_drag(world, window, at(-0.03, -0.26), at(0.03, 0.26), &mut state.ticks),
+            };
+            // 拖动松开后后台任务可能先于下一次采样完成，仍比较按下之前的版本。
+            if done { state.phase += 1; state.ticks = 0; }
+            return Ok(());
+        }
+        43 | 45 | 47 if edges == 4 => uv(U::Mark(state.phase != 45)),
+        48 if changed && islands == 4 && seams == 8 => uv(U::Mode(UvMode::Island)),
+        50 if faces == 1 => {
+            state.ticks += 1;
+            if state.ticks >= 8 { capture(world, "plane-uv-editor.png")?; state.phase += 1; }
+            return Ok(());
+        }
+        51 => {
+            let Some(mut capture) = world.get_resource_mut::<Capture>() else { return Ok(()); };
+            let Some(result) = check_ready(&mut capture.0) else { return Ok(()); };
+            result?;
+            world.remove_resource::<Capture>();
+            state.phase += 1;
+            return Ok(());
+        }
+        52 => MeshEditAction::SelectAll,
+        53 if faces == 4 => uv(U::UnwrapSeams),
+        54 if changed && islands == 4 && seams == 8 => uv(U::Mode(UvMode::Move)),
+        56 if changed && faces == 4 => uv(U::Pack),
+        57 if changed && islands == 4 && seams == 8 => uv(U::Expand),
+        58 if !edit.uv_expanded() && faces == 4 => { state.phase = 32; return Ok(()); }
+        _ => return Ok(()),
+    };
+    let Some(target) = crate::viewport::modes::validation_mesh_button(world, Some(command)) else { return Ok(()); };
+    if state.uv_click.is_none() {
+        if world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked() { return Ok(()); }
+        if world.get::<feathrise_editor_ui::UiInteraction>(target) != Some(&feathrise_editor_ui::UiInteraction::Hovered) {
+            move_cursor(world, window, world.get::<UiGlobalTransform>(target).unwrap().translation.as_dvec2());
+            return Ok(());
+        }
+    }
+    if click(world, &mut state.uv_click, window, Some(target)) {
+        state.phase += 1;
+        state.paint_revision = revision;
+        state.ticks = 0;
+    }
+    Ok(())
 }
 
 /// 实际主窗口完成渲染后异步写图，不能用作者几何或内部状态代替画面证据。

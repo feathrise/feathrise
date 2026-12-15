@@ -85,7 +85,7 @@ impl MeshEditState {
     /// UV、贴图、分配和节点烘焙都从这一处提交，来源只决定提交到哪个文档的历史。
     pub(in crate::authoring::mesh_edit) fn queue_surface_edit(&mut self, source: &Arc<NativeSource>, session: &EditorAuthoringSession,
         documents: Option<&DocumentState>, animation: Option<&mut AnimationEditorState>,
-        edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + Sync + 'static) -> Result<(), String> {
+        edit: impl FnOnce(&mut GlbStructure, &AtomicBool) -> Result<bool, String> + Send + Sync + 'static) -> Result<(), String> {
         let documents = documents.ok_or("工程文件尚未就绪")?;
         let transfer = super::super::selection::SelectionTransfer::Surface(
             self.surface_mesh().cloned().ok_or("网格选区尚未就绪")?, source.clone(), self.selected.clone());
@@ -96,7 +96,7 @@ impl MeshEditState {
             }
             if let Some(reason) = documents.file_writes.write_blocker(&root.join(&scene.source.path)) { return Err(reason.into()); }
             self.jobs.submit_async_cancellable(JobKind::Texture, move |cancel| async move {
-                let change = scene.edit(&root, &cancel, edit).await?;
+                let change = scene.edit(&root, &cancel, |draft| edit(draft, &cancel)).await?;
                 Ok(Prepared::SurfaceChanged(change.map(Box::new), transfer))
             });
         } else {
@@ -104,9 +104,13 @@ impl MeshEditState {
             let file = structure_edits::checked_source(binding, session, documents)?;
             let root = binding.asset_root.clone();
             let path = binding.path.clone();
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.surface.file_cancel = Arc::downgrade(&cancel);
             animation.ok_or("GLB 文件工作区不可用")?.queue_surface_edit(&file, document, source.node, move |draft| {
                 source_glbs::source_path(&root, &path)?;
-                edit(draft)
+                let changed = edit(draft, &cancel)?;
+                if cancel.load(Ordering::Relaxed) { return Err("已取消表面编辑".into()); }
+                Ok(changed)
             })?;
             if let Some(EditTarget::Native(target)) = &mut self.target {
                 target.pending_commit = Some(0);

@@ -1872,9 +1872,14 @@ fn verify_placement(observed: &Value, proof: &Value) -> Result<(), String> {
             }
             let glb = bevy::gltf::gltf::binary::Glb::from_slice(&bytes).map_err(|e| e.to_string())?;
             let json: Value = serde_json::from_slice(&glb.json).map_err(|e| e.to_string())?;
-            let mesh = &json["meshes"][mesh as usize];
+            let mesh_index = mesh as usize;
+            let mesh = &json["meshes"][mesh_index];
             let part = &mesh["primitives"][primitive as usize];
             let topology = &mesh["extras"]["feathriseTopology"];
+            let seams = &mesh["extras"]["feathriseUvSeams"];
+            if seams["version"] != 1 || seams["edges"].as_array().is_none_or(|e| e.len() != 8) {
+                return Err("重开后中央四条接缝没有保留双侧角映射".into());
+            }
             if topology["version"] != 1 || !topology["faces"].as_array().is_some_and(|faces| faces.len() == 4
                 && faces.iter().all(|f| f["boundary"].as_array().is_some_and(|r| r.len() == 4)
                     && f["triangles"].as_array().is_some_and(|r| r.len() == 2)))
@@ -1883,6 +1888,14 @@ fn verify_placement(observed: &Value, proof: &Value) -> Result<(), String> {
             }
             // 画笔把线性基础色乘入 PNG。沿实际材质引用取图，检查底色及局部笔触。
             let doc = bevy::gltf::gltf::Gltf::from_slice(&bytes).map_err(|e| e.to_string())?;
+            // 检查实际引用的坐标。只验证属性存在或场景修订增加会漏掉把排列点击当成拖动的问题。
+            let geometry = doc.meshes().nth(mesh_index).and_then(|m| m.primitives().nth(primitive as usize))
+                .ok_or("排列后的网格图元不存在")?;
+            let mut uv = geometry.reader(|_| doc.blob.as_deref()).read_tex_coords(0)
+                .ok_or("无法读取保存的 UV0")?.into_f32();
+            if uv.len() == 0 || uv.any(|[u, v]| !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v)) {
+                return Err("自动排列后的 UV 岛超出单位方格".into());
+            }
             let pbr = doc.materials().nth(material as usize).ok_or("绘制后材质缺失")?.pbr_metallic_roughness();
             let image = pbr.base_color_texture().ok_or("绘制后基础色贴图缺失")?.texture().source();
             let bevy::gltf::gltf::image::Source::View { view, mime_type: "image/png" } = image.source()

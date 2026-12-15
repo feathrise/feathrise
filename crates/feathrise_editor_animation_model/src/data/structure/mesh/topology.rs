@@ -370,6 +370,7 @@ impl GlbStructure {
             mesh["primitives"][edit.primitive]["indices"] = json!(index);
             mesh["primitives"][edit.primitive]["mode"] = json!(4);
         }
+        self.stage_topology_seams(mesh_index, &mut mesh, edits)?;
         publish_node_mesh(&mut draft, node, mesh_index, mesh, shared)?;
         self.adopt_output(draft, output)?;
         Ok(true)

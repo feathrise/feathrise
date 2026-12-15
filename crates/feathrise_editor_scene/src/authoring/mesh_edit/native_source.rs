@@ -284,7 +284,7 @@ impl NativeSource {
             // 外部工具也可能只改了静置形态或将三角折成零面积。仅在读取时退回实际三角。
             Err(_) if !editing.faces.is_empty() => {
                 editing = Arc::new(feathrise_editor_animation_model::data::MeshEditingData {
-                    faces: Vec::new(), corner_classes: editing.corner_classes.clone(), stale: true,
+                    faces: Vec::new(), seams: editing.seams.clone(), corner_classes: editing.corner_classes.clone(), stale: true,
                 });
                 native_edit_mesh(&primitives, offsets, world, editing.clone())?
             }

@@ -193,3 +193,153 @@ fn invalid_face_material_image_or_transform_never_publishes_partial_data() {
         assert_eq!(glb.encode().unwrap(), original);
     }
 }
+
+// 沿用真实 GLB 夹具的蒙皮、颜色、形态和共享节点，只移除重复覆盖首三角的另一图元。
+fn folded_pair() -> GlbStructure {
+    let mut glb = fixture();
+    glb.json["meshes"][0]["primitives"].as_array_mut().unwrap().remove(0);
+    glb
+}
+
+fn corners(glb: &GlbStructure, part: usize) -> Vec<Vec2> {
+    let uv = glb.primitive_uv(0, part).unwrap().unwrap();
+    glb.primitive_geometry(0, part).unwrap().1.iter().map(|&v| uv[v as usize]).collect()
+}
+
+#[test]
+fn uv_seam_splits_and_unmarks_across_a_material_split_without_a_face_selection() {
+    let mut glb = folded_pair();
+    assert_eq!(glb.uv_islands(0).unwrap(), [vec![(0,0),(0,1)]]);
+    let edit = |edge, marked| MeshSurfaceEdit::Seams { edges: vec![edge], marked };
+    assert!(glb.edit_mesh_surface(0, 0, &[], edit((0,3), true)).unwrap());
+    assert!(!glb.edit_mesh_surface(0, 1, &[], edit((0,3), true)).unwrap());
+    assert!(glb.uv_seams(1).unwrap().is_empty());
+    assert_eq!(glb.uv_islands(0).unwrap().len(), 2);
+    glb.edit_mesh_surface(0, 1, &[(0,1)], MeshSurfaceEdit::Assign(0)).unwrap();
+    let mut glb = reopen(&glb);
+    assert_eq!(glb.uv_seams(0).unwrap(), [(1,0)]);
+    assert_eq!(glb.uv_islands(0).unwrap(), [vec![(0,0)], vec![(1,0)]]);
+    assert!(glb.edit_mesh_surface(0, 1, &[], edit((1,0), false)).unwrap());
+    assert_eq!(glb.uv_islands(0).unwrap(), [vec![(0,0),(1,0)]]);
+}
+
+#[test]
+fn seam_unwrap_welds_old_uv_cuts_and_preserves_intrinsic_lengths_on_a_fold() {
+    let mut glb = folded_pair();
+    let selected = [(0,0),(0,1)];
+    glb.edit_mesh_surface(0, 0, &selected, MeshSurfaceEdit::Unwrap).unwrap();
+    assert_eq!(glb.uv_islands(0).unwrap().len(), 2);
+    glb.edit_mesh_surface(0, 1, &selected, MeshSurfaceEdit::UnwrapSeams).unwrap();
+    let mut glb = reopen(&glb);
+    assert_eq!(glb.uv_islands(0).unwrap(), [selected.to_vec()]);
+    let (positions, indices) = glb.primitive_geometry(0, 0).unwrap();
+    let xyz = indices.iter().map(|&v| positions[v as usize]).collect::<Vec<_>>();
+    let uv = corners(&glb, 0);
+    let scale = uv[0].distance(uv[1]) / xyz[0].distance(xyz[1]);
+    for i in 0..6 {
+        let j = 3 * (i/3) + (i+1)%3;
+        assert!((uv[i].distance(uv[j]) - scale * xyz[i].distance(xyz[j])).abs() < 1e-6);
+    }
+    assert!(!glb.edit_mesh_surface(0, 1, &selected, MeshSurfaceEdit::UnwrapSeams).unwrap());
+}
+
+#[test]
+fn pack_preserves_relative_density_rotation_unselected_corners_and_seam_identity() {
+    let mut glb = folded_pair();
+    glb.edit_mesh_surface(0, 0, &[(0,0)], MeshSurfaceEdit::Transform {
+        offset: Vec2::new(-3., 5.), angle: 0.3, scale: 2.,
+    }).unwrap();
+    let transformed = corners(&glb, 0);
+    assert_eq!(glb.uv_islands(0).unwrap().len(), 2);
+    let mut partial = glb.clone();
+    partial.edit_mesh_surface(0, 1, &[(0,0)], MeshSurfaceEdit::Pack).unwrap();
+    assert_eq!(&corners(&reopen(&partial), 0)[3..], &transformed[3..]);
+    glb.edit_mesh_surface(0, 1, &[(0,0),(0,1)], MeshSurfaceEdit::Pack).unwrap();
+    let mut glb = reopen(&glb);
+    let packed = corners(&glb, 0);
+    let scale = packed[0].distance(packed[1]) / transformed[0].distance(transformed[1]);
+    for i in 0..6 {
+        let j = 3 * (i/3) + (i+1)%3;
+        assert!(packed[i].min_element() > 0. && packed[i].max_element() < 1.);
+        assert!((packed[i] - packed[j]).distance((transformed[i] - transformed[j]) * scale) < 1e-6);
+    }
+    assert_eq!(glb.uv_islands(0).unwrap().len(), 2);
+    let old = glb.encode().unwrap();
+    assert!(!glb.edit_mesh_surface(0, 1, &[(0,0),(0,1)], MeshSurfaceEdit::Pack).unwrap());
+    assert_eq!(glb.encode().unwrap(), old);
+}
+
+#[test]
+fn missing_uv_and_cancel_do_not_publish_but_marking_and_unwrap_work_without_uv() {
+    let mut glb = folded_pair();
+    glb.json["meshes"][0]["primitives"][0]["attributes"].as_object_mut().unwrap().remove("TEXCOORD_0");
+    let selected = [(0,0),(0,1)];
+    let before = glb.encode().unwrap();
+    assert!(glb.uv_islands(0).unwrap().is_empty());
+    assert!(glb.edit_mesh_surface(0, 0, &selected, MeshSurfaceEdit::Pack).is_err());
+    let cancelled = AtomicBool::new(true);
+    assert!(glb.edit_mesh_surface_cancellable(0, 0, &selected, MeshSurfaceEdit::UnwrapSeams, &cancelled).is_err());
+    assert!(glb.uv_layout(0, &cancelled).is_err());
+    assert_eq!(glb.encode().unwrap(), before);
+    glb.edit_mesh_surface(0, 0, &[], MeshSurfaceEdit::Seams { edges: vec![(0,2)], marked: true }).unwrap();
+    glb.edit_mesh_surface(0, 1, &selected, MeshSurfaceEdit::UnwrapSeams).unwrap();
+    let glb = reopen(&glb);
+    assert_eq!(glb.uv_seams(0).unwrap(), [(0,2)]);
+    assert_eq!(glb.uv_islands(0).unwrap().len(), 2);
+    let uv = corners(&glb, 0);
+    assert!(uv[0] != uv[3] && uv[2] != uv[4]);
+}
+
+fn chart(positions: Vec<Vec3>, indices: Vec<u32>) -> Parts {
+    let selected = (0..indices.len()/3).collect();
+    BTreeMap::from([(0, Part { positions, indices, selected, uv: None })])
+}
+
+#[test]
+fn packing_six_equal_islands_twice_preserves_rows_after_float_rounding() {
+    let mut parts = chart(
+        (0..6).flat_map(|i| [Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y]
+            .map(|p| p + Vec3::Z * i as f32)).collect(),
+        (0..6).flat_map(|i| [0,1,2,0,2,3].map(|v| v + i*4)).collect(),
+    );
+    let pack = |parts: &Parts| unwrap::layout(parts, &[], &[], MeshSurfaceEdit::Pack, &AtomicBool::new(false)).unwrap();
+    // 六座形状相同但互不相连的岛，分别验证正方形、极宽、极高以及高度贴近舍入分界的情形。
+    for height in [1., 1e-5, 1e5, 12. * f32::EPSILON] {
+        parts.get_mut(&0).unwrap().uv = Some([Vec2::ZERO, Vec2::X, Vec2::new(1., height), Vec2::Y * height].repeat(6));
+        let first = pack(&parts);
+        assert_eq!(first.len(), 12);
+        let mut saved = Vec::new();
+        for island in 0..6 {
+            saved.extend(first[&(0, 2*island)]);
+            saved.push(first[&(0, 2*island+1)][2]);
+        }
+        parts.get_mut(&0).unwrap().uv = Some(saved);
+        assert!(pack(&parts).is_empty(), "等高岛重复排列产生了改动，高度 {height}");
+    }
+}
+
+#[test]
+fn automatic_projection_respects_marked_coplanar_edges_and_closed_unwrap_requires_cuts() {
+    let parts = chart(vec![Vec3::ZERO,Vec3::X,Vec3::X+Vec3::Y,Vec3::Y], vec![0,1,2,0,2,3]);
+    let cancel = AtomicBool::new(false);
+    let project = |seams: &[(usize,usize)]| unwrap::layout(&parts, &[], seams, MeshSurfaceEdit::Unwrap, &cancel).unwrap();
+    let plain = project(&[]);
+    let marked = project(&[(0,3)]);
+    assert_eq!(plain[&(0,0)][0], plain[&(0,1)][0]);
+    assert_ne!(marked[&(0,0)][0], marked[&(0,1)][0]);
+    let tetra = chart(vec![Vec3::ZERO,Vec3::X,Vec3::Y,Vec3::Z], vec![0,2,1,0,1,3,1,2,3,2,0,3]);
+    assert!(unwrap::layout(&tetra, &[], &[], MeshSurfaceEdit::UnwrapSeams, &cancel).unwrap_err().contains("接缝"));
+}
+
+#[test]
+fn conformal_chart_closes_a_curved_fan_without_cutting_the_interior() {
+    let parts = chart(vec![0.4*Vec3::Z,Vec3::X,Vec3::Y,-Vec3::X,-Vec3::Y],
+        vec![0,1,2, 0,2,3, 0,3,4, 0,4,1]);
+    let uv = unwrap::layout(&parts, &[], &[], MeshSurfaceEdit::UnwrapSeams, &AtomicBool::new(false)).unwrap();
+    for i in 0..4 {
+        let [a,b,c] = uv[&(0,i)];
+        assert_eq!(a, uv[&(0,0)][0]);
+        assert_eq!(c, uv[&(0,(i+1)%4)][1]);
+        assert!((b-a).perp_dot(c-a) < 0.);
+    }
+}

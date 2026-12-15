@@ -112,15 +112,44 @@ impl WorldMesh {
     pub fn native_triangle(&self, index: usize) -> Option<[usize;3]> {
         match &self.topology { Topology::Native(t) => t.triangles.get(index).copied(), _ => None }
     }
+    pub fn seam_corners(&self) -> &[(usize, usize)] {
+        match &self.topology {
+            Topology::Native(t) => &t.editing.seams,
+            _ => &[],
+        }
+    }
+
+    /// 表面编辑按原图元的三角号和角序寻址。对共边写入两侧，属性拆点不能丢掉另一侧。
+    pub fn edge_corners(&self, edge: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.edge_faces(edge).filter_map(move |face| {
+            let [a, b] = self.edges()[edge];
+            self.face_triangle_range(face)?.find_map(|index| {
+                let triangle = self.native_triangle(index)?;
+                let i = triangle.iter().position(|&v| v == a)?;
+                let side = if triangle[(i + 1) % 3] == b { i }
+                    else if triangle[(i + 2) % 3] == b { (i + 2) % 3 } else { return None; };
+                let source = self.source_faces()?[index];
+                Some((source.primitive, source.triangle * 3 + side))
+            })
+        })
+    }
+
     pub fn can_join_edge(&self, a: usize, b: usize) -> bool {
         let Topology::Native(t) = &self.topology else { return true; };
         let (Some([left]), Some([right])) = (self.face_sources(a), self.face_sources(b)) else { return false; };
         if left.primitive != right.primitive { return false; }
         let class = |i: usize| t.editing.corner_classes.get(left.primitive).map_or(i, |classes| classes[i]);
         let mut matched = 0;
-        for (i, v) in t.triangles[t.face_offsets[a]].iter().enumerate() {
-            if let Some(j) = t.triangles[t.face_offsets[b]].iter().position(|w| w == v) {
+        let first = t.triangles[t.face_offsets[a]];
+        let second = t.triangles[t.face_offsets[b]];
+        for (i, v) in first.iter().enumerate() {
+            if let Some(j) = second.iter().position(|w| w == v) {
                 if class(left.corners[i]) != class(right.corners[j]) { return false; }
+                if !t.editing.seams.is_empty() && first[(i + 1) % 3] == second[(j + 2) % 3]
+                    && (t.editing.seams.binary_search(&(left.primitive, left.triangle * 3 + i)).is_ok()
+                        || t.editing.seams.binary_search(&(right.primitive, right.triangle * 3 + (j + 2) % 3)).is_ok()) {
+                    return false;
+                }
                 matched += 1;
             }
         }
@@ -134,7 +163,8 @@ impl WorldMesh {
             if !self.can_join_edge(a,b) { return Err("不能合并属性缝两侧的三角".into()); }
             faces.push(t.encode(&ring, &[t.face_offsets[a], t.face_offsets[b]])?);
         }
-        let editing = Arc::new(MeshEditingData { faces, corner_classes: t.editing.corner_classes.clone(), stale: false });
+        let editing = Arc::new(MeshEditingData { faces, seams: t.editing.seams.clone(),
+            corner_classes: t.editing.corner_classes.clone(), stale: false });
         Ok(Self::new(self.vertices.clone(), Topology::Native(t.grouped(editing)?)))
     }
 

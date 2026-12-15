@@ -21,6 +21,7 @@ use std::{
 struct Region {
     faces: MeshSelection,
     edges: HashSet<[usize; 2]>,
+    seams: HashSet<[usize; 2]>,
 }
 
 /// 只有新旧两个三角对都同向且共面时，换边才会覆盖完全相同的表面。凹四边形禁止换边。
@@ -90,7 +91,9 @@ fn rebuild(
         return Err("选中边已经不在原三角表中".into());
     }
     let mut changed = HashSet::new();
-    for pair in adjacent.into_values() {
+    for (key, pair) in adjacent {
+        // 接缝仅阻止换向。沿缝的细分三角仍须全部生成，不能在表面留下孔洞。
+        if region.seams.contains(&key) { continue; }
         let &[(left, [a, b, c]), (right, [v, u, d])] = pair.as_slice() else {
             if automatic {
                 continue;
@@ -162,6 +165,12 @@ pub(super) fn native(
     let mut regions = (0..primitives.len())
         .map(|_| Region::default())
         .collect::<Vec<_>>();
+    // 标记接缝尚未展开时属性角仍共用，自动换边和手动翻边都需保护这条边。
+    for &(part, corner) in mesh.seam_corners() {
+        let indices = &primitives[part].1;
+        let next = corner / 3 * 3 + (corner + 1) % 3;
+        regions[part].seams.insert(edge(indices[corner] as usize, indices[next] as usize));
+    }
     for id in chosen(selected, mesh.count(kind))? {
         if action == ShapeEdit::Retopologize {
             for face in mesh.face_sources(id).ok_or("重拓扑面已失效")? {
@@ -184,6 +193,9 @@ pub(super) fn native(
                     .expect("相邻三角面包含共边");
                 origin.corners[local]
             });
+            if regions[origin.primitive].seams.contains(&edge(a, b)) {
+                return Err("不能翻转已标记的 UV 接缝".into());
+            }
             regions[origin.primitive].edges.insert(edge(a, b));
         }
     }
@@ -259,6 +271,26 @@ mod tests {
             vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::X + Vec3::Y],
             vec![0, 1, 2, 2, 1, 3],
         )
+    }
+
+    #[test]
+    fn marked_diagonal_is_protected_before_unwrap() {
+        let parts = [square()];
+        let editing = feathrise_editor_animation_model::data::MeshEditingData {
+            seams: vec![(0, 1), (0, 3)], ..Default::default()
+        };
+        let mesh = crate::authoring::mesh_edit::mesh_geometry::native_edit_mesh(
+            &parts, None, Mat4::IDENTITY, Arc::new(editing)).unwrap();
+        let edge = mesh.edges().iter().position(|e| *e == [1, 2]).unwrap();
+        assert_eq!(mesh.edge_corners(edge).collect::<Vec<_>>(), mesh.seam_corners());
+        assert!(!mesh.can_join_edge(0, 1));
+        assert!(!mesh.can_join_edge(1, 0));
+        assert!(native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::RotateEdge, MeshElementKind::Edge,
+            &MeshSelection::single(edge), None).is_err());
+        let result = native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Retopologize,
+            MeshElementKind::Face, &MeshSelection::all(2), None).unwrap();
+        assert_eq!(result.primitives[0].indices.len(), 6 * 3);
+        assert!(result.mesh.edges().contains(&[1, 2]));
     }
 
     #[test]

@@ -1,0 +1,169 @@
+//! 小窗和独立视口共用归一化指针坐标。手势只修改视图，移动释放才走一次表面事务。
+use super::{MeshEditAction, MeshEditState, MeshElementKind, MeshSurfaceAction, MeshUvPreview, UvAction, UvMode,
+    native_source::NativeSource, selection::MeshSelection};
+use bevy::{ecs::system::SystemParam, input::mouse::{AccumulatedMouseScroll, MouseScrollUnit}, prelude::*,
+    window::PrimaryWindow};
+use feathrise_editor_ui::{UiInteraction, localization::EditorLocale};
+use std::sync::{Arc, Weak};
+
+#[derive(Default)]
+pub(super) struct Canvas {
+    pub expanded: bool,
+    drag: Option<Drag>,
+}
+
+struct Drag {
+    entity: Entity,
+    source: Weak<NativeSource>,
+    selection: MeshSelection,
+    start: Vec2,
+    last: Vec2,
+    pan: bool,
+    extend: bool,
+}
+
+#[derive(SystemParam)]
+pub(super) struct Pointer<'w, 's> {
+    window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    images: Query<'w, 's, (Entity, &'static UiGlobalTransform, &'static ComputedNode, &'static InheritedVisibility,
+        Option<&'static crate::viewport::components::ViewportHost>, &'static UiInteraction), With<MeshUvPreview>>,
+    wheel: Option<Res<'w, AccumulatedMouseScroll>>,
+}
+
+impl MeshEditState {
+    #[cfg(feature = "validation")]
+    pub(crate) fn validation_uv(&self) -> Option<(UvMode, usize, usize, usize)> {
+        let view = &self.surface.view;
+        (view.ready() && !view.picking()).then_some((view.mode, view.island_count(), view.edges.len(),
+            self.surface_mesh()?.seam_corners().len()))
+    }
+
+    pub(crate) fn uv_summary(&self, locale: EditorLocale) -> String {
+        let view = &self.surface.view;
+        if let Some(error) = view.error() { return error.to_owned(); }
+        if !view.ready() || view.picking() { return locale.editor_label("正在更新 UV 视图…").into(); }
+        let islands = ("islands", view.island_count().to_string());
+        if view.mode == UvMode::Edge {
+            locale.format("mesh.uv.edges", &[islands, ("edges", view.edges.len().to_string())])
+        } else {
+            locale.format("mesh.uv.summary", &[islands, ("faces", self.selected_count().to_string())])
+        }
+    }
+
+    pub(crate) fn uv_hint(&self, locale: EditorLocale) -> String {
+        let text = match self.surface.view.mode {
+            UvMode::Edge => "单击或框选边，Shift 多选。标缝后按缝展开选面。",
+            UvMode::Move => "拖动选面 UV，松开确认，Esc 取消。",
+            _ => "单击或框选，Shift 多选。接缝操作应用到选面边界。",
+        };
+        format!("{} {}", locale.editor_label(text), locale.editor_label("中键平移，滚轮缩放。"))
+    }
+
+    pub(crate) fn uv_dragging(&self) -> bool { self.surface.canvas.drag.is_some() }
+
+    pub(super) fn cancel_uv_drag(&mut self) {
+        self.surface.canvas.drag = None;
+        self.surface.view.marquee = None;
+        self.surface.view.offset = Vec2::ZERO;
+    }
+
+    /// 只在文档、焦点、鼠标门和网格身份均由 handle_input 验证后运行。
+    pub(super) fn uv_input(&mut self, pointer: &Pointer, mouse: &ButtonInput<MouseButton>,
+        keyboard: &mut ButtonInput<KeyCode>, request: &mut Option<MeshEditAction>, modified: bool,
+        status: &mut String) -> bool {
+        if !self.surface_open() || self.paint_open() || self.nodes_open() { return false; }
+        let expanded = self.uv_expanded();
+        if (self.uv_dragging() || self.surface.view.picking())
+            && (keyboard.just_pressed(KeyCode::Escape) || mouse.just_pressed(MouseButton::Right)) {
+            self.surface.view.cancel_pick();
+            self.cancel_uv_drag();
+            keyboard.clear_just_pressed(KeyCode::Escape);
+            self.release_capture = true;
+            *status = "已取消 UV 手势".into();
+            return true;
+        }
+        if expanded && keyboard.just_pressed(KeyCode::Escape) {
+            keyboard.clear_just_pressed(KeyCode::Escape);
+            self.surface.canvas.expanded = false;
+            *status = "已返回三维视口，保留 UV 选区".into();
+            return true;
+        }
+        if expanded && (*request == Some(MeshEditAction::SelectAll) || !modified && keyboard.just_pressed(KeyCode::KeyA)) {
+            keyboard.clear_just_pressed(KeyCode::KeyA);
+            self.surface.view.cancel_pick();
+            self.cancel_uv_drag();
+            let kind = if self.surface.view.mode == UvMode::Edge { MeshElementKind::Edge } else { MeshElementKind::Face };
+            if let Some(mesh) = self.surface_mesh() {
+                let all = mesh.all(kind);
+                if kind == MeshElementKind::Edge { self.surface.view.edges = all; }
+                else { self.selected = all; self.pivot = None; }
+            }
+            return true;
+        }
+        if request.is_some() {
+            self.cancel_uv_drag();
+            return expanded && !matches!(request, Some(MeshEditAction::Surface(_)));
+        }
+        if expanded && !modified && keyboard.just_pressed(KeyCode::KeyG) {
+            self.cancel_uv_drag();
+            self.surface.view.cancel_pick();
+            self.surface.view.mode = UvMode::Move;
+            keyboard.clear_just_pressed(KeyCode::KeyG);
+        }
+        let owner = if expanded { self.viewport_host() } else { None };
+        // 控件和画布共享一次 UI 拾取。仅在画布获得按下时开始手势，移出画布后由原实例完成释放。
+        let Some(point) = pointer.window.single().ok().and_then(Window::physical_cursor_position)
+            else { self.cancel_uv_drag(); return expanded; };
+        let Some((entity, transform, node, _, _, interaction)) = pointer.images.iter().find(|(entity, _, node, visible, host, interaction)|
+            host.copied() == owner && visible.get() && node.size().min_element() > 0.
+                && self.surface.canvas.drag.as_ref().map_or(**interaction != UiInteraction::None, |d| d.entity == *entity))
+            else { self.cancel_uv_drag(); return expanded; };
+        let Some(position) = node.normalize_point(*transform, point).map(|p| p + Vec2::splat(0.5))
+            else { self.cancel_uv_drag(); return true; };
+        if !self.surface.view.ready() || self.surface.view.picking() { return true; }
+        let source = Arc::downgrade(self.surface_source().expect("surface_open"));
+        let canvas = &mut self.surface.canvas;
+        let view = &mut self.surface.view;
+        if canvas.drag.is_none() {
+            // 右侧小窗上滚轮仍归滚动栏，避免和面板同时缩放。
+            if expanded && let Some(wheel) = &pointer.wheel && wheel.delta.y != 0. {
+                let lines = match wheel.unit { MouseScrollUnit::Line => wheel.delta.y, MouseScrollUnit::Pixel => wheel.delta.y / 48. };
+                view.zoom(position, 1.15_f32.powf(lines));
+            }
+            let pan = mouse.just_pressed(MouseButton::Middle);
+            if !pan && (!mouse.just_pressed(MouseButton::Left) || *interaction != UiInteraction::Pressed) { return true; }
+            canvas.drag = Some(Drag { entity, source: source.clone(), selection: self.selected.clone(), start: position,
+                last: position, pan, extend: keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) });
+        }
+        let drag = canvas.drag.as_mut().unwrap();
+        if !source.ptr_eq(&drag.source) || !drag.selection.same_snapshot(&self.selected) {
+            self.cancel_uv_drag();
+            return true;
+        }
+        let button = if drag.pan { MouseButton::Middle } else { MouseButton::Left };
+        let released = mouse.just_released(button);
+        if !released && !mouse.pressed(button) { self.cancel_uv_drag(); return true; }
+        let delta = position - drag.start;
+        let moved = (delta * node.size() * node.inverse_scale_factor()).length() >= 3.;
+        let translate = view.mode == UvMode::Move && !self.selected.is_empty();
+        if drag.pan {
+            view.pan(position - drag.last);
+            drag.last = position;
+        } else if translate {
+            view.offset = if moved { view.uv_delta(delta) } else { Vec2::ZERO };
+        } else {
+            view.marquee = moved.then(|| Rect::from_corners(drag.start, position));
+        }
+        if !released { return true; }
+        self.release_capture = true;
+        let drag = canvas.drag.take().unwrap();
+        view.marquee = None;
+        if drag.pan { return true; }
+        if translate && moved && view.offset != Vec2::ZERO {
+            *request = Some(MeshEditAction::Surface(MeshSurfaceAction::Uv(UvAction::CommitMove)));
+            return false;
+        }
+        view.pick(drag.start, if moved { position } else { drag.start }, drag.extend);
+        true
+    }
+}

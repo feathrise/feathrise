@@ -14,6 +14,7 @@ mod material_nodes;
 pub(crate) use material_nodes::{NodeAction, NodeKind};
 mod paint; // 画布笔触由工作网格拾取，按原面角 UV 修改当前图元的基础色贴图。
 mod uv_preview; // 选面的 UV 线框及单位方格只在后台重绘。
+mod uv_input;
 mod native_source; // 原生 GLB 与场景复用工作网格，仅数据读取和事务提交按来源适配。
 pub(crate) mod transform_math; // 移动/旋转/缩放手柄共享有界几何、投影拾取和世界变换逆算。
 mod input;
@@ -42,7 +43,7 @@ pub(crate) use topology_ops::SubdivisionCorner;
 pub(crate) use types::{SculptAction, SculptTip};
 pub(crate) use types::{MeshEditAction, MeshElementKind, ShapeEdit, MeshSurfaceAction};
 pub(crate) use surface::SWATCHES;
-pub(crate) use types::{PaintAction, UvCheck};
+pub(crate) use types::{PaintAction, UvAction, UvCheck, UvMode};
 pub(crate) use uv_preview::MeshUvPreview;
 
 use bevy::prelude::*;

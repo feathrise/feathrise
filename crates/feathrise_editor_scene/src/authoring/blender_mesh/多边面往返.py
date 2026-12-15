@@ -19,6 +19,7 @@ from io_scene_gltf2.io.imp.gltf2_io_binary import BinaryData
 
 
 KEY = "feathriseTopology"
+SEAMS = "feathriseUvSeams"
 RECIPE = "feathrise_builtin"
 BINDING = "feathrise_builtin_mesh"
 GEOMETRY = "feathrise_geometry_hash"
@@ -231,9 +232,24 @@ def weld_neighbors(bm):
         bmesh.ops.weld_verts(bm, targetmap={vertex: root(vertex) for vertex in parents})
 
 
-def restore_faces(mesh, parts, faces, allow_weld):
+def read_seams(data, parts, digest):
+    if not isinstance(data, dict) or data.get("version") != 1 or data.get("hash") != digest:
+        raise ValueError("UV 接缝版本或几何摘要不符")
+    starts = np.cumsum([0] + [len(indices) for _, indices in parts])
+    result = set()
+    for p, offset in data["edges"]:
+        if (type(p) is not int or type(offset) is not int or not 0 <= p < len(parts)
+                or not 0 <= offset < len(parts[p][1])):
+            raise ValueError("UV 接缝引用越界")
+        result.add(int(starts[p]) + offset)
+    return result
+
+
+def restore_faces(mesh, parts, faces, allow_weld, seams):
     groups = checked_groups(parts, faces, mesh)
     if not groups and not allow_weld:
+        for i in seams:
+            mesh.edges[mesh.loops[i].edge_index].use_seam = True
         return
     bm = bmesh.new()
     try:
@@ -250,6 +266,12 @@ def restore_faces(mesh, parts, faces, allow_weld):
         table = {face[identity]: face for face in bm.faces}
         if len(table) != len(mesh.polygons):
             raise ValueError("重合表面不能安全焊接")
+        # 焊接可能改变面序或留下共边的另一侧。按焊接前的角身份标记实际边。
+        if seams:
+            for face in bm.faces:
+                for loop in face.loops:
+                    if loop[corner] in seams:
+                        loop.edge.seam = True
         remove = []
         custom = mesh.has_custom_normals
         for members, boundary in groups:
@@ -291,7 +313,7 @@ def state(mesh):
     for values, key, size, dtype in (
             (mesh.vertices, "co", 3, np.float32), (mesh.loops, "vertex_index", 1, np.int32),
             (mesh.polygons, "loop_start", 1, np.int32), (mesh.polygons, "use_smooth", 1, np.bool_),
-            (mesh.corner_normals, "vector", 3, np.float32)):
+            (mesh.corner_normals, "vector", 3, np.float32), (mesh.edges, "use_seam", 1, np.bool_)):
         data = np.empty(len(values) * size, dtype=dtype)
         values.foreach_get(key, data)
         sha.update(data)
@@ -331,7 +353,7 @@ def shader_state(material):
                     link.to_socket.identifier) for link in tree.links]
 
 
-def frame(mesh, skinned_object, settings, morphs):
+def frame(mesh, skinned_object, settings, morphs, seams):
     # 此处拿到的是官方插件实际使用的求值后网格，包含修改器。导出器可按材质拆图元、按法线/UV 拆点。
     mesh.calc_loop_triangles()
     points = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
@@ -356,32 +378,55 @@ def frame(mesh, skinned_object, settings, morphs):
     mesh.loop_triangles.foreach_get("vertices", verts)
     mesh.loop_triangles.foreach_get("polygon_index", polygons)
     mesh.loop_triangles.foreach_get("material_index", slots)
-    return points[verts].reshape(-1, 3, 3), polygons, slots
+    marked = None
+    if np.any(seams):
+        # 仅真实的相邻面角构成编辑边。三角化对角线也会指向原面角，不能沿用该角的缝。
+        loops = np.empty(count * 3, dtype=np.int32)
+        edges = np.empty(len(mesh.loops), dtype=np.int32)
+        starts = np.empty(len(mesh.polygons) + 1, dtype=np.int32)
+        mesh.loop_triangles.foreach_get("loops", loops)
+        mesh.loops.foreach_get("edge_index", edges)
+        mesh.polygons.foreach_get("loop_start", starts[:-1])
+        starts[-1] = len(edges)
+        loops = loops.reshape(-1, 3)
+        following = np.where(loops + 1 == starts[polygons + 1, None], starts[polygons, None], loops + 1)
+        marked = seams[edges[loops]] & (np.roll(loops, -1, axis=1) == following)
+    return points[verts].reshape(-1, 3, 3), polygons, slots, marked
 
 
 def export_faces(snapshot, parts):
     # 用实际输出的面角坐标核对三角身份，不能假定顶点编号或编辑面序号保持不变。
-    coords, polygons, slots = snapshot
+    coords, polygons, slots, marked = snapshot
     _, counts = np.unique(slots, return_counts=True)
     if len(counts) != len(parts):
         raise ValueError("材质拆分后图元数量不一致")
     masks = np.split(np.argsort(slots, kind="stable"), counts.cumsum()[:-1])
-    faces, skipped = [], 0
+    faces, seams, skipped = [], [], 0
     for p, ((points, indices), mask) in enumerate(zip(parts, masks)):
         source, ids = coords[mask], polygons[mask]
+        flags = marked[mask] if marked is not None else None
         actual = points[indices].reshape(-1, 3, 3)
         if not np.array_equal(source, actual):
             # 三角顺序或循环起点变化时，按有向顶点环查回来源。重叠三角无法唯一认领时拒绝写入。
             def key(t):
                 values = tuple(map(tuple, t))
                 return min(values, values[1:] + values[:1], values[2:] + values[:2])
-            mapping = {key(t): face for t, face in zip(source, ids)}
+            mapping = {key(t): i for i, t in enumerate(source)}
             if len(mapping) != len(source) or len(source) != len(actual):
                 raise ValueError("无法唯一匹配导出三角")
             try:
-                ids = [mapping.pop(key(t)) for t in actual]
+                order = [mapping.pop(key(t)) for t in actual]
             except KeyError as error:
                 raise ValueError("求值网格与导出网格的三角顶点不匹配") from error
+            ids = ids[order]
+            if flags is not None:
+                match = np.all(source[order] == actual[:, :1], axis=2)
+                if np.any(match.sum(axis=1) != 1):
+                    raise ValueError("无法唯一匹配导出接缝的起始角")
+                rotation = match.argmax(axis=1)[:, None]
+                flags = np.take_along_axis(flags[order], (rotation + np.arange(3)) % 3, axis=1)
+        if flags is not None:
+            seams.extend([p, int(i)] for i in np.flatnonzero(flags))
         groups = defaultdict(list)
         for triangle, face in enumerate(ids):
             groups[face].append(triangle)
@@ -394,7 +439,7 @@ def export_faces(snapshot, parts):
             faces.append({"primitive": p, "triangles": members, "boundary": ring(points, indices, members)})
     if skipped:
         warn(f"{skipped} 个超过 16 边的面按实际三角形保存。")
-    return faces
+    return faces, seams
 
 
 class PolygonSession:
@@ -451,16 +496,16 @@ class PolygonSession:
     def gather_import_mesh_before_hook(self, source, gltf):
         if not self.imported:
             self.imported = {id(mesh): i for i, mesh in enumerate(gltf.data.meshes)}
-        if isinstance(source.extras, dict) and KEY in source.extras:
+        if isinstance(source.extras, dict) and (KEY in source.extras or SEAMS in source.extras):
             # 禁止把旧映射留在 Blender 自定义属性中。每次实际出件后重新计算。
-            self.pending[id(source)] = source.extras.pop(KEY)
+            self.pending[id(source)] = source.extras.pop(KEY, None), source.extras.pop(SEAMS, None)
 
     def gather_import_mesh_after_hook(self, source, mesh, gltf):
         self.used = True
         try:
             number = self.imported[id(source)]
-            payload = self.pending.get(id(source))
-            if number not in self.recipes and payload is None:
+            payload, marks = self.pending.get(id(source), (None, None))
+            if number not in self.recipes and payload is None and marks is None:
                 return
             parts = []
             allow_weld = True
@@ -473,14 +518,21 @@ class PolygonSession:
                 parts.append((points, indices))
                 if prim.targets or any(k.startswith(("JOINTS_", "WEIGHTS_", "_")) for k in prim.attributes):
                     allow_weld = False
-            if isinstance(payload, dict) and payload.get("version") == 1 and payload.get("hash") == mesh_hash(parts):
+            digest = mesh_hash(parts)
+            seams, faces = set(), []
+            if marks is not None:
+                try:
+                    seams = read_seams(marks, parts, digest)
+                except (KeyError, TypeError, ValueError) as error:
+                    warn(f"{mesh.name} 忽略无效 UV 接缝。{error}")
+            if isinstance(payload, dict) and payload.get("version") == 1 and payload.get("hash") == digest:
                 faces = payload["faces"]
             elif payload is None and number in self.recipes:
                 faces = recipe_faces(self.recipes[number], parts[0])
-            else:
-                raise ValueError("拓扑版本或几何摘要不符")
-            restore_faces(mesh, parts, faces, allow_weld)
-            if number in self.recipes:
+            elif payload is not None:
+                warn(f"{mesh.name} 拓扑版本或几何摘要不符，保留实际三角形。")
+            restore_faces(mesh, parts, faces, allow_weld and bool(faces), seams)
+            if number in self.recipes and (faces or payload is None):
                 self.states[number] = state(mesh)
         except Exception as error:
             warn(f"{mesh.name} 无法验证多边面，保留实际三角形。{error}")
@@ -522,7 +574,9 @@ class PolygonSession:
             counts = np.empty(len(mesh.polygons), dtype=np.int32)
             mesh.polygons.foreach_get("loop_total", counts)
             morphs = any(part.targets for part in output.primitives)
-            geometry = frame(mesh, skinned, settings, morphs) if np.any(counts > 3) else None
+            seams = np.empty(len(mesh.edges), dtype=np.bool_)
+            mesh.edges.foreach_get("use_seam", seams)
+            geometry = frame(mesh, skinned, settings, morphs, seams) if np.any(counts > 3) or np.any(seams) else None
             if geometry is not None or self.states:
                 index = len(self.exported)
                 output.extras = output.extras or {}
@@ -541,9 +595,10 @@ class PolygonSession:
         meshes = document.get("meshes", ())
         for index, mesh in enumerate(meshes):
             extras = mesh.get("extras") or {}
-            if KEY in extras:
-                del extras[KEY]
-                changed = True
+            for key in (KEY, SEAMS):
+                if key in extras:
+                    del extras[key]
+                    changed = True
             if self.marker not in extras:
                 continue
             changed = True
@@ -551,11 +606,14 @@ class PolygonSession:
             if snapshot is not None:
                 try:
                     parts = triangles(document, binary, mesh)
-                    faces = export_faces(snapshot, parts)
+                    faces, seams = export_faces(snapshot, parts)
                 except Exception as error:
                     raise RuntimeError(f"无法核对网格 {index} 的多边面，原 GLB 已保留。{error}") from error
+                header = {"version": 1, "hash": mesh_hash(parts)}
                 if faces:
-                    extras[KEY] = {"version": 1, "hash": mesh_hash(parts), "faces": faces}
+                    extras[KEY] = {**header, "faces": faces}
+                if seams:
+                    extras[SEAMS] = {**header, "edges": seams}
             if not extras:
                 mesh.pop("extras", None)
         self.exported.clear()

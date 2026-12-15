@@ -760,6 +760,7 @@ pub(super) fn handle_input(
     mut session: ResMut<EditorAuthoringSession>,
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    uv_pointer: super::uv_input::Pointer,
     viewport: Option<Res<SceneEditorViewportState>>,
     mode: Res<ViewportModeState>,
     mut owners: ParamSet<(MeshEditExternalOwners, NativeContext)>,
@@ -913,7 +914,7 @@ pub(super) fn handle_input(
     {
         state.release_capture = false;
     }
-    let request = state.request.take();
+    let mut request = state.request.take();
     state.hover = None;
     state.handle_hover = None;
     // F12 必须先收回未确认的幽灵，再进入现有关闭保护；输入所有权不能让编辑器无法关闭。
@@ -1049,6 +1050,9 @@ pub(super) fn handle_input(
         return;
     }
     // 布局调整和属性数值输入期间，键鼠不能穿透到网格工具。
+    if !window_focused || pause_for_layout || field_owns_input || save_pressed || history_pressed {
+        state.cancel_uv_drag();
+    }
     if pause_for_layout || (asset_host && field_owns_input && !state.moving()) { return; }
     if !window_focused {
         state.surface.paint.cancel();
@@ -1206,6 +1210,11 @@ pub(super) fn handle_input(
     let mut pointer_while_waiting = false;
     if let (Some(EditTarget::Native(target)), Some(frame)) = (&state.target, native_frame) {
         if target.pending_commit.is_some_and(|id| id != 0) || target.pending_commit == Some(0) && frame.busy {
+            if keyboard.just_pressed(KeyCode::Escape) && let Some(cancel) = state.surface.file_cancel.upgrade() {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                keyboard.clear_just_pressed(KeyCode::Escape);
+                editor.status = "正在取消表面编辑".into();
+            }
             return; // 等待与本次事务匹配的真实回执，不能使用旧来源继续编辑。
         }
         let changed = !target.origin.same_version(&frame.origin)
@@ -1215,6 +1224,7 @@ pub(super) fn handle_input(
         if changed && (frame.ready || matches!(&frame.origin, NativeOrigin::Scene { .. })) {
             let pending = target.pending_selection.clone();
             if state.moving() { cancel_move(&mut state, &mut world, &session); }
+            state.cancel_uv_drag();
             state.surface.entry = None;
             let previous = pending.or(state.world_mesh.take().map(|mesh|
                 SelectionTransfer::Reload(mesh, state.kind, state.selected.clone())));
@@ -1475,7 +1485,7 @@ pub(super) fn handle_input(
                 state.selected = selected;
                 state.world_mesh = Some(mesh);
                 state.pivot = None;
-                editor.status = if stale_topology { "多边面数据与模型不符，已按实际三角面打开" }
+                editor.status = if stale_topology { "部分多边面或 UV 接缝与模型不符，已忽略失效记录" }
                     else { "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象" }.into();
             }
             Some((JobKind::Enter, Err(error))) => {
@@ -2149,6 +2159,7 @@ pub(super) fn handle_input(
         }
         return;
     }
+    if state.uv_input(&uv_pointer, &mouse, &mut keyboard, &mut request, modified, &mut editor.status) { return; }
     if escape && state.surface.paint.drawing() {
         state.surface.paint.cancel();
         state.release_capture = true;

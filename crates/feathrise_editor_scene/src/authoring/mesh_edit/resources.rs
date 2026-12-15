@@ -250,7 +250,7 @@ impl MeshEditState {
 
     /// 【需求设计】后台重建基础网格不占鼠标；真实手势、其任务和最后的释放边沿仍独占公共门。
     pub(crate) fn guards_other_mouse(&self) -> bool {
-        self.owns_mouse() && (self.release_capture || self.movement.is_some() || self.boxing()
+        self.owns_mouse() && (self.release_capture || self.uv_dragging() || self.movement.is_some() || self.boxing()
             || self.jobs.waiting().is_some_and(|kind| kind != JobKind::Enter))
     }
 

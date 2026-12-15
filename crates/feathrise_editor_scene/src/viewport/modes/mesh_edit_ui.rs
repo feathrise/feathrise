@@ -13,7 +13,7 @@ use crate::authoring::mesh_edit::{NodeAction, NodeKind};
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::ui::theme as colors;
 use crate::viewport::components::{ViewportCanvas, ViewportHost};
-use crate::authoring::mesh_edit::{MeshSurfaceAction, UvCheck, SWATCHES};
+use crate::authoring::mesh_edit::{MeshSurfaceAction, UvAction, UvCheck, UvMode, SWATCHES};
 
 pub(super) mod surface;
 pub(super) mod join_angle;
@@ -38,6 +38,10 @@ pub(super) enum MeshEditInfo {
     SurfaceMaterial,
     SurfaceSource,
     UvStatus,
+    UvThumbnail,
+    UvTools,
+    UvSummary,
+    UvHint,
     SurfacePreview,
     NodePanel,
     NodeStatus,
@@ -70,6 +74,7 @@ pub(super) struct MeshSubdivisionControls;
 pub(super) struct MeshSubdivisionValue;
 
 pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host: ViewportHost) {
+    surface::spawn_editor(parent, font, host);
     parent.spawn((
         MeshEditToolbarRoot, host, UiInteraction::default(), RelativeCursorPosition::default(), FocusPolicy::Block,
         Node {
@@ -314,6 +319,14 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
 
 pub(crate) fn mesh_edit_status(state: &MeshEditState, locale: EditorLocale) -> String {
     let label = |zh, en| crate::ui::gltf_browser::content::localized(locale, zh, en);
+    if state.uv_expanded() {
+        let hint = if state.moving() || state.uv_dragging() {
+            label(" · Esc 取消", " · Esc Cancel")
+        } else {
+            label(" · G 移动 · Esc 返回 3D", " · G Move · Esc Back to 3D")
+        };
+        return format!("{}{hint}", state.uv_summary(locale));
+    }
     let mut caption = state.selection_caption(locale);
     if state.moving() || state.boxing() {
         caption.push_str(label(" · Esc 取消", " · Esc Cancel"));
@@ -470,7 +483,9 @@ pub(super) fn style(
     }
     for (mut root, owner) in &mut roots {
         let owner = owner.copied().unwrap_or(ViewportHost::Scene);
-        let display = if active_host == Some(owner) { Display::Flex } else { Display::None };
+        let display = if active_host == Some(owner) && !state.as_deref().is_some_and(MeshEditState::uv_expanded) {
+            Display::Flex
+        } else { Display::None };
         if root.display != display { root.display = display; }
         let preferred = match (active, locale == EditorLocale::English) {
             (true, true) => 526.0, (true, false) => 436.0, (false, true) => 136.0, _ => 118.0,
@@ -512,7 +527,9 @@ pub(super) fn style(
             MeshEditInfo::PaintPanel => None,
             MeshEditInfo::SurfaceSource => editing.and_then(|s| s.surface_path().map(|path|
                 format!("{} · {}", crate::ui::gltf_browser::asset_file_name(path), s.selection_caption(locale)))),
-            MeshEditInfo::SurfacePreview | MeshEditInfo::NodePanel => None,
+            MeshEditInfo::SurfacePreview | MeshEditInfo::NodePanel | MeshEditInfo::UvThumbnail | MeshEditInfo::UvTools => None,
+            MeshEditInfo::UvSummary => editing.filter(|s| s.uv_expanded()).map(|s| s.uv_summary(locale)),
+            MeshEditInfo::UvHint => editing.filter(|s| s.uv_expanded()).map(|s| s.uv_hint(locale)),
             MeshEditInfo::NodeStatus => editing.filter(|state| state.nodes_open()).map(|s| s.node_caption(locale)),
             MeshEditInfo::UvStatus => editing.filter(|state| state.checking_uv()).map(|s| s.uv_caption(locale)),
             MeshEditInfo::ToggleIcon(_) => None,
@@ -521,6 +538,8 @@ pub(super) fn style(
             || matches!(item, MeshEditInfo::JoinControls) && join.is_some()
             || matches!(item, MeshEditInfo::TopologyControls) && editing.is_some_and(|s| s.selected_count() > 0)
             || matches!(item, MeshEditInfo::SurfacePreview) && editing.is_some_and(|s| s.surface_open() && !s.paint_open())
+            || matches!(item, MeshEditInfo::UvThumbnail) && editing.is_some_and(|s| !s.uv_expanded())
+            || matches!(item, MeshEditInfo::UvTools) && editing.is_some_and(MeshEditState::uv_expanded)
             || matches!(item, MeshEditInfo::NodePanel) && !busy && editing.is_some_and(MeshEditState::nodes_open)
             || matches!(item, MeshEditInfo::PaintPanel) && !busy && editing.is_some_and(MeshEditState::paint_open);
         let display = if visible { Display::Flex } else { Display::None };

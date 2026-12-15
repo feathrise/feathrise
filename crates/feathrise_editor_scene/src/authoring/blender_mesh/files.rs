@@ -617,6 +617,7 @@ for obj in objects.values():
     assert (len(obj.data.vertices), len(obj.data.edges), len(obj.data.polygons)) == (8, 12, 6)
 mesh = objects["edit"].data
 mesh.vertices[0].co.x -= 0.125
+mesh.edges[0].use_seam = True
 mesh.update()
 assert "FINISHED" in bpy.ops.wm.save_mainfile()
 "#;
@@ -640,10 +641,14 @@ assert "FINISHED" in bpy.ops.wm.save_mainfile()
         let mut moved = false;
         for node in nodes.into_iter().filter(|node| node.mesh.is_some()) {
             let part = doc.primitive_geometry(node.index, 0).unwrap();
-            moved |= part.0.iter().any(|point| (point.x + 0.125).abs() == 1.0);
+            let changed = part.0.iter().any(|point| (point.x + 0.125).abs() == 1.0);
+            moved |= changed;
             let topology = doc.mesh_editing_data(node.mesh.unwrap(), &[part], &AtomicBool::new(false)).unwrap();
             assert!(!topology.stale && topology.faces.len() == 6);
             assert!(topology.faces.iter().all(|f| f.boundary.len() == 4));
+            // Blender 只标一条共用边，GLB 须在相邻两面的实际三角角上分别记录，另一对象保持无缝。
+            assert_eq!(topology.seams.len(), if changed { 2 } else { 0 });
+            assert_eq!(topology.seams, doc.uv_seams(node.index).unwrap());
         }
         assert!(moved, "被修改的顶点应保留 Blender 中的坐标");
         // 目录由本次测试创建，可能同时有 Blender 自动备份和本次隔离偏好。

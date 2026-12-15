@@ -233,13 +233,19 @@ impl GlbStructure {
         let old_mesh = object_at(&before.json, "meshes", old_index)?;
         let new_mesh = object_at(&after.json, "meshes", new_index)?;
         if !same_except(old_mesh, new_mesh, &["primitives", "extras"]) { return Err(reject()); }
-        // 只允许更新经过当前几何验证的面映射。其他插件的 extras 仍必须逐项一致。
+        // 三角网格也能只有手工缝。只放行这两类作者数据，其他插件的 extras 仍必须逐项一致。
+        let editable = [super::polygons::KEY, super::seams::KEY];
         if old_mesh.get("extras") != new_mesh.get("extras") {
             let empty = Value::Object(Map::new());
             if !same_except(old_mesh.get("extras").unwrap_or(&empty), new_mesh.get("extras").unwrap_or(&empty),
-                &[super::polygons::KEY]) || after.checked_faces(new_index).is_err() {
+                &editable) {
                 return Err(reject());
             }
+        }
+        // 坐标或索引已变却沿用旧摘要时，extras 字节可能完全相同，仍须按实际输出复核。
+        if editable.iter().any(|key| new_mesh["extras"].get(*key).is_some())
+            && after.mesh_editing_metadata(new_index, &after.polygon_parts(new_index)?)?.stale {
+            return Err(reject());
         }
         let old_primitives = list(old_mesh, "primitives")?;
         let new_primitives = list(new_mesh, "primitives")?;

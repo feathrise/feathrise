@@ -2,7 +2,7 @@
 
 use super::{
     NodeAction, material_nodes::{Graph, NodePanel},
-    MeshEditState, MeshElementKind, MeshSurfaceAction,
+    MeshEditState, MeshElementKind, MeshSurfaceAction, UvAction, UvMode,
     jobs::{JobKind, Prepared}, mesh_geometry::WorldMesh, native_source::{NativeOrigin, NativeSource},
     selection::MeshSelection, types::EditTarget,
 };
@@ -16,7 +16,7 @@ use crate::{
 };
 use bevy::{prelude::*, tasks::IoTaskPool};
 use feathrise_editor_animation_model::data::{AnimationDocument, MeshSurfaceEdit};
-use std::{path::PathBuf, sync::{Arc, atomic::{AtomicU64, Ordering}}};
+use std::{path::PathBuf, sync::{Arc, Weak, atomic::{AtomicBool, AtomicU64, Ordering}}};
 
 #[path = "surface_entry.rs"]
 mod entry;
@@ -32,6 +32,9 @@ pub(crate) const SWATCHES: [[u8; 3]; 8] = [
 pub(super) struct SurfacePanel {
     pub entry: Option<Box<SurfaceEntry>>,
     pub inspection: super::uv_preview::Inspection,
+    pub view: super::uv_preview::UvViewport,
+    pub canvas: super::uv_input::Canvas,
+    pub file_cancel: Weak<AtomicBool>,
     pub nodes: NodePanel,
     pub paint: super::paint::PaintPanel,
     pub open: bool,
@@ -46,9 +49,14 @@ pub(super) struct SurfacePanel {
 enum SurfaceChange {
     Direct(MeshSurfaceEdit),
     Bake(Arc<Graph>),
+    Seams { marked: bool, edges: Option<MeshSelection> },
 }
 
 impl MeshEditState {
+    pub(crate) fn uv_expanded(&self) -> bool {
+        self.surface_active() && self.surface.canvas.expanded
+    }
+
     pub(super) fn surface_mesh(&self) -> Option<&Arc<WorldMesh>> {
         if let Some(entry) = &self.surface.entry { return Some(&entry.mesh); }
         self.world_mesh.as_ref()
@@ -98,6 +106,8 @@ impl MeshEditState {
     pub(crate) fn surface_available(&self, action: MeshSurfaceAction) -> bool {
         use MeshSurfaceAction::*;
         match action {
+            Uv(UvAction::Expand) => return self.surface_open() && !self.nodes_open() && !self.paint_open(),
+            Uv(_) => return self.uv_expanded() && self.surface_open(),
             Check(super::UvCheck::Toggle) => return self.surface_open(),
             Check(_) => return self.checking_uv(),
             Translate(..) | Rotate(_) | Scale(_) if self.checking_uv() => return false,
@@ -123,6 +133,7 @@ impl MeshEditState {
 
     pub(crate) fn surface_selected(&self, action: MeshSurfaceAction) -> bool {
         match action {
+            MeshSurfaceAction::Uv(UvAction::Mode(mode)) => self.surface.view.mode == mode,
             MeshSurfaceAction::Check(command) => self.uv_checked(command),
             MeshSurfaceAction::Paint(command) => self.surface.paint.selected(command),
             MeshSurfaceAction::Palette => self.surface.palette,
@@ -152,8 +163,36 @@ impl MeshEditState {
         let count = self.surface_document().ok_or("材质所属文档已变化")?.material_count();
         if matches!(action, Toggle | Nodes(NodeAction::Toggle) | Paint(super::PaintAction::Toggle)) {
             self.surface.inspection.open = false;
+            self.surface.canvas.expanded = false;
+            self.surface.view.cancel_pick();
+            self.cancel_uv_drag();
         }
         match action {
+            Uv(UvAction::Expand) => {
+                self.surface.canvas.expanded = !self.surface.canvas.expanded;
+                self.surface.view.cancel_pick();
+                self.cancel_uv_drag();
+                return Ok(if self.uv_expanded() { "单击或框选，Shift 多选，中键平移，滚轮缩放" }
+                    else { "已返回三维视口，保留 UV 选区" });
+            }
+            Uv(UvAction::Mode(mode)) => {
+                self.surface.view.cancel_pick();
+                self.surface.view.mode = mode;
+                return Ok(match mode {
+                    UvMode::Island => "选取整座 UV 岛，Shift 多选",
+                    UvMode::Face => "选择多边面，可标记选区边界",
+                    UvMode::Edge => "点选或框选 UV 边，再标记或清除接缝",
+                    UvMode::Move => "在画布拖动选面 UV，松开确认，Esc 取消",
+                });
+            }
+            Uv(UvAction::Fit) => {
+                self.surface.view.fit();
+                return Ok("已适配 UV 视图");
+            }
+            Uv(UvAction::Zoom(step)) => {
+                self.surface.view.zoom(Vec2::splat(0.5), 1.25_f32.powi(step as i32));
+                return Ok("已缩放 UV 视图");
+            }
             Check(command) => return self.check_uv(command),
             Paint(command) => return self.paint_action(command, animation),
             Nodes(command) if command != NodeAction::Apply => {
@@ -195,11 +234,24 @@ impl MeshEditState {
             StepMaterial(_) | Assign if count == 0 => return Err("请先创建材质".into()),
             _ => {}
         }
-        if self.kind != MeshElementKind::Face || self.selected.is_empty() { return Err("请先选择要编辑的面".into()); }
-        let operation = if action == Nodes(NodeAction::Apply) && self.nodes_open() {
+        if self.surface.view.picking() { return Err("请等待 UV 选区更新".into()); }
+        let operation = if let Uv(UvAction::Mark(marked)) = action {
+            let edges = (self.surface.view.mode == UvMode::Edge).then(|| self.surface.view.edges.clone());
+            if edges.as_ref().unwrap_or(&self.selected).is_empty() {
+                return Err(if edges.is_some() { "请先选择 UV 边" } else { "请先选择要处理边界的面" }.into());
+            }
+            SurfaceChange::Seams { marked, edges }
+        } else if self.kind != MeshElementKind::Face || self.selected.is_empty() {
+            return Err("请先选择要编辑的面".into());
+        } else if action == Nodes(NodeAction::Apply) && self.nodes_open() {
             SurfaceChange::Bake(self.surface.nodes.graph.clone())
         } else { SurfaceChange::Direct(match action {
             Unwrap => MeshSurfaceEdit::Unwrap,
+            Uv(UvAction::UnwrapSeams) => MeshSurfaceEdit::UnwrapSeams,
+            Uv(UvAction::Pack) => MeshSurfaceEdit::Pack,
+            Uv(UvAction::CommitMove) => MeshSurfaceEdit::Transform {
+                offset: std::mem::take(&mut self.surface.view.offset), angle: 0., scale: 1.,
+            },
             Translate(x, y) => MeshSurfaceEdit::Transform { offset: Vec2::new(x as f32, y as f32) * 0.05, angle: 0., scale: 1. },
             Rotate(step) => MeshSurfaceEdit::Transform { offset: Vec2::ZERO, angle: (step as f32 * 15.).to_radians(), scale: 1. },
             Scale(step) => MeshSurfaceEdit::Transform { offset: Vec2::ZERO, angle: 0., scale: 1.1_f32.powi(step as i32) },
@@ -223,18 +275,35 @@ impl MeshEditState {
         let mesh = self.surface_mesh().cloned().ok_or("网格选区尚未就绪")?;
         let (node, expected_mesh) = (source.node, source.mesh);
         let selected = self.selected.clone();
-        self.queue_surface_edit(&source, session, documents, animation, move |draft| {
+        self.queue_surface_edit(&source, session, documents, animation, move |draft, cancel| {
             let mut chosen = Vec::new();
-            for face in selected.iter() {
-                // 编辑面是不可拆分的材质单元，图元写入器仍按原始三角号处理属性角。
-                let sources = mesh.face_sources(face).ok_or("选面已变化")?;
-                chosen.extend(sources.iter().map(|face| (face.primitive, face.triangle)));
-            }
             let edit = match operation {
+                SurfaceChange::Seams { marked, edges } => {
+                    // 选面时只标区域外轮廓。显式选边时保留区域内部的切口。
+                    let mut corners = Vec::new();
+                    for edge in 0..mesh.edges().len() {
+                        if cancel.load(Ordering::Relaxed) { return Err("已取消接缝编辑".into()); }
+                        if edges.as_ref().map_or_else(
+                            || mesh.edge_faces(edge).filter(|&f| selected.contains(f)).count() == 1,
+                            |edges| edges.contains(edge)) {
+                            corners.extend(mesh.edge_corners(edge));
+                        }
+                    }
+                    if corners.is_empty() { return Err("选区没有边界，请切换到边模式选取接缝".into()); }
+                    MeshSurfaceEdit::Seams { edges: corners, marked }
+                }
                 SurfaceChange::Direct(edit) => edit,
                 SurfaceChange::Bake(graph) => graph.bake()?,
             };
-            draft.edit_mesh_surface(node, expected_mesh, &chosen, edit)
+            if !matches!(edit, MeshSurfaceEdit::Seams { .. }) {
+                for face in selected.iter() {
+                    if cancel.load(Ordering::Relaxed) { return Err("已取消表面编辑".into()); }
+                    // 多边面按整体操作，图元写入器仍按三角号处理属性角。
+                    let sources = mesh.face_sources(face).ok_or("选面已变化")?;
+                    chosen.extend(sources.iter().map(|face| (face.primitive, face.triangle)));
+                }
+            }
+            draft.edit_mesh_surface_cancellable(node, expected_mesh, &chosen, edit, cancel)
         })?;
         if matches!(action, NewMaterial | Texture | Nodes(NodeAction::Apply)) { self.surface.material = count; }
         self.surface.picker = None;

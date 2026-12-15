@@ -2076,6 +2076,20 @@ mesh.surface.rgb	自定义颜色	Custom color
 mesh.surface.rgb_help	拖动滑杆或输入 0–255 的 RGB 色值	Drag the sliders or enter RGB values from 0 to 255
 mesh.surface.rgb_closed	已收起调色	Color controls collapsed
 mesh.surface.unwrap	自动展开 UV	Unwrap UV
+mesh.uv.editor	UV 编辑器	UV Editor
+mesh.uv.close	返回 3D	Back to 3D
+mesh.uv.island	岛	Island
+mesh.uv.mark	标记接缝	Mark Seam
+mesh.uv.clear	清除接缝	Clear Seam
+mesh.uv.unfold	按缝展开	Unwrap by Seams
+mesh.uv.pack	自动排列	Pack Islands
+mesh.uv.summary	{islands} 个 UV 岛 · 已选 {faces} 面	{islands} UV islands · {faces} faces selected
+mesh.uv.edges	{islands} 个 UV 岛 · 已选 {edges} 边	{islands} UV islands · {edges} edges selected
+mesh.uv.select	单击或框选，Shift 多选。接缝操作应用到选面边界。	Click or drag to select. Shift toggles selection. Seam tools affect the selection boundary.
+mesh.uv.edge_help	单击或框选边，Shift 多选。标缝后按缝展开选面。	Click or drag to select edges. Shift toggles selection. Mark seams and unwrap the selected faces.
+mesh.uv.move_help	拖动选面 UV，松开确认，Esc 取消。	Drag selected UVs. Release to apply, Esc to cancel.
+mesh.uv.navigate	中键平移，滚轮缩放。	Middle drag to pan, scroll to zoom.
+mesh.uv.busy	正在更新 UV 视图…	Updating UV view…
 mesh.uv.inspect	UV 检查	Check UV
 mesh.uv.inspect_help	红色为重叠，橙色为拉伸达到 2 倍，紫色为退化。按类别选面后可直接展开 UV。	Red marks overlaps, amber marks stretch of 2× or more, and purple marks flat triangles. Select a category to unwrap those faces.
 mesh.uv.checking	正在检查 UV0…	Checking UV0…

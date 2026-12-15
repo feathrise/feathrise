@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, HashSet}, sync::atomic::AtomicBool};
 
 pub(super) const KEY: &str = "feathriseTopology";
-type Primitive = (Vec<Vec3>, Vec<u32>);
+pub(super) type Primitive = (Vec<Vec3>, Vec<u32>);
 
 /// 一个编辑面只属于一个图元。边界引用索引流的角偏移，拆 UV 顶点后仍可追到原面。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,12 +21,14 @@ pub struct EditFace {
 #[derive(Default, Debug)]
 pub struct MeshEditingData {
     pub faces: Vec<EditFace>,
+    /// 作者手工标记的 UV 缝，保存图元和实际有向三角边的起始角偏移。
+    pub seams: Vec<(usize, usize)>,
     /// 同图元属性完全一致的角具有相同编号。允许仅因导出拆点的相邻三角参加配对。
     pub corner_classes: Vec<Vec<usize>>,
     pub stale: bool,
 }
 
-fn digest(parts: &[Primitive]) -> String {
+pub(super) fn digest(parts: &[Primitive]) -> String {
     let mut sha = Sha256::new();
     sha.update((parts.len() as u32).to_le_bytes());
     for (positions, indices) in parts {
@@ -81,8 +83,8 @@ fn validate(faces: &[EditFace], parts: &[Primitive]) -> Result<(), String> {
     Ok(())
 }
 
-fn decode(data: &Value, parts: &[Primitive]) -> Result<Vec<EditFace>, String> {
-    if data["version"] != 1 || data["hash"].as_str() != Some(digest(parts).as_str()) {
+pub(super) fn decode(data: &Value, parts: &[Primitive], hash: &str) -> Result<Vec<EditFace>, String> {
+    if data["version"] != 1 || data["hash"].as_str() != Some(hash) {
         return Err("网格的编辑拓扑已过期".into());
     }
     let mut faces = Vec::new();
@@ -97,26 +99,69 @@ fn decode(data: &Value, parts: &[Primitive]) -> Result<Vec<EditFace>, String> {
 }
 
 impl GlbStructure {
-    fn polygon_parts(&self, mesh: usize) -> Result<Vec<Primitive>, String> {
+    pub(super) fn polygon_parts(&self, mesh: usize) -> Result<Vec<Primitive>, String> {
         (0..self.primitive_count_for_mesh(mesh)?).map(|p| self.primitive_geometry_for_mesh(mesh, p)).collect()
     }
 
     pub(super) fn checked_faces(&self, mesh: usize) -> Result<Vec<EditFace>, String> {
         let Some(data) = self.json["meshes"][mesh]["extras"].get(KEY) else { return Ok(vec![]); };
-        decode(data, &self.polygon_parts(mesh)?)
+        let parts = self.polygon_parts(mesh)?;
+        decode(data, &parts, &digest(&parts))
+    }
+
+    /// 位置手势不改索引。先校验旧版本，再随新坐标刷新摘要，普通网格与蒙皮分片共用此路径。
+    pub(super) fn update_position_metadata(&self, index: usize, mesh: &mut Value,
+        edits: &[super::PrimitivePositionEdit<'_>], cancel: Option<&AtomicBool>) -> Result<(), String>
+    {
+        let Some(extras) = mesh.get_mut("extras").and_then(Value::as_object_mut) else { return Ok(()); };
+        if !extras.contains_key(KEY) && !extras.contains_key(super::seams::KEY) { return Ok(()); }
+        let mut parts = (0..self.primitive_count_for_mesh(index)?)
+            .map(|p| self.primitive_geometry_for_mesh_inner(index, p, cancel)).collect::<Result<Vec<_>, _>>()?;
+        let old = digest(&parts);
+        let faces = extras.get(KEY).and_then(|data| decode(data, &parts, &old).ok());
+        if faces.is_none() { extras.remove(KEY); }
+        if extras.get(super::seams::KEY).is_some_and(|s| super::seams::decode(s, &parts, &old).is_err()) {
+            extras.remove(super::seams::KEY);
+        }
+        for edit in edits {
+            check_cancel(cancel)?;
+            parts[edit.primitive].0.copy_from_slice(edit.positions);
+        }
+        if let Some(faces) = faces { validate(&faces, &parts)?; }
+        let hash = digest(&parts);
+        for key in [KEY, super::seams::KEY] {
+            if let Some(data) = extras.get_mut(key) { data["hash"] = json!(hash); }
+        }
+        Ok(())
+    }
+
+    /// UV 视图与正式建模共用已解码的图元和一次摘要，不为读取缝线遍历其余顶点属性。
+    pub(super) fn mesh_editing_metadata(&self, mesh: usize, parts: &[Primitive])
+        -> Result<MeshEditingData, String> {
+        let source = object_at(&self.json, "meshes", mesh)?;
+        let mut result = MeshEditingData::default();
+        let extras = &source["extras"];
+        let hash = std::cell::LazyCell::new(|| digest(parts));
+        if let Some(data) = extras.get(KEY) {
+            match decode(data, parts, &hash) {
+                Ok(faces) => result.faces = faces,
+                Err(_) => result.stale = true,
+            }
+        }
+        if let Some(data) = extras.get(super::seams::KEY) {
+            match super::seams::decode(data, parts, &hash) {
+                Ok(edges) => result.seams = edges,
+                Err(_) => result.stale = true,
+            }
+        }
+        Ok(result)
     }
 
     /// 冻结时复用已解码位置与索引。任意角通道（包括形态与蒙皮）不同都不能消掉公共边。
     pub fn mesh_editing_data(&self, mesh: usize, parts: &[Primitive], cancel: &AtomicBool)
         -> Result<MeshEditingData, String> {
+        let mut result = self.mesh_editing_metadata(mesh, parts)?;
         let source = object_at(&self.json, "meshes", mesh)?;
-        let mut result = MeshEditingData::default();
-        if let Some(data) = source["extras"].get(KEY) {
-            match decode(data, parts) {
-                Ok(faces) => result.faces = faces,
-                Err(_) => result.stale = true,
-            }
-        }
         for (part, (positions, _)) in parts.iter().enumerate() {
             check_cancel(Some(cancel))?;
             let primitive = object_at(source, "primitives", part)?;
@@ -141,23 +186,34 @@ impl GlbStructure {
     /// 一次操作即使没有改变顶点和三角，也可能改变编辑面；共享 mesh 此时同样写时复制。
     pub fn set_edit_faces(&mut self, node: usize, faces: &[EditFace]) -> Result<bool, String> {
         let index = self.node(node)?.mesh.ok_or("节点没有可编辑网格")?;
-        let source = object_at(&self.json, "meshes", index)?;
         let data = if faces.is_empty() {
-            if source["extras"].get(KEY).is_none() { return Ok(false); }
             None
         } else {
             let parts = self.polygon_parts(index)?;
             validate(faces, &parts)?;
             let encoded = json!({"version":1, "hash":digest(&parts), "faces":faces.iter().map(|f|
                 json!({"primitive":f.primitive, "triangles":f.triangles, "boundary":f.boundary})).collect::<Vec<_>>()});
-            if source["extras"][KEY] == encoded { return Ok(false); }
             Some(encoded)
         };
+        self.publish_mesh_extra(node, index, KEY, data)
+    }
+
+    /// 接缝和分组共用元数据发布。无实际变化时不能为共享实例分离网格。
+    pub(super) fn publish_mesh_extra(&mut self, node: usize, index: usize, key: &str, data: Option<Value>)
+        -> Result<bool, String> {
+        let source = object_at(&self.json, "meshes", index)?;
+        if source["extras"].get(key) == data.as_ref() { return Ok(false); }
         let mut mesh = source.clone();
         if mesh["extras"].is_null() { mesh["extras"] = json!({}); }
         let extras = mesh["extras"].as_object_mut().ok_or("网格 extras 不是对象，无法安全保留其他编辑数据")?;
-        if let Some(data) = data { extras.insert(KEY.into(), data); }
-        else { extras.remove(KEY); }
+        if let Some(data) = data {
+            // 仅合并三角面或标缝不会改 BIN。外部留下的另一类旧摘要也不能跟随新映射发布。
+            let other = if key == KEY { super::seams::KEY } else { KEY };
+            if extras.get(other).is_some_and(|v| v["hash"] != data["hash"] || v["version"] != 1) {
+                extras.remove(other);
+            }
+            extras.insert(key.into(), data);
+        } else { extras.remove(key); }
         let shared = self.mesh_is_shared(index)?;
         publish_node_mesh(&mut self.json, node, index, mesh, shared)?;
         Ok(true)

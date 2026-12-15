@@ -68,8 +68,30 @@ pub(crate) enum MeshEditAction {
     Confirm,
 }
 
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UvMode {
+    #[default]
+    Island,
+    Face,
+    Edge,
+    Move,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UvAction {
+    Expand,
+    Mode(UvMode),
+    Fit,
+    Zoom(i8),
+    Mark(bool),
+    UnwrapSeams,
+    Pack,
+    CommitMove,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MeshSurfaceAction {
+    Uv(UvAction),
     Check(UvCheck),
     Nodes(super::NodeAction),
     Paint(PaintAction),
