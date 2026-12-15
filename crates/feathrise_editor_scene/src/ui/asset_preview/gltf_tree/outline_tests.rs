@@ -124,9 +124,12 @@ fn document_selection_click_cube_without_follow_selects_the_object_and_outlines_
     world.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     app.update();
     assert!(app.world().resource::<TreeState>().selected_row.is_none(), "按下时还不能区分单击和拖框");
+    // 鼠标释放时 UI 会先撤掉按下反馈，已捕获的单击仍按起点选择对象。
+    app.world_mut().entity_mut(canvas).insert(UiInteraction::None);
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
     app.update();
+    app.world_mut().entity_mut(canvas).insert(UiInteraction::Pressed);
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().reset_all();
     let state = app.world().resource::<TreeState>();
     assert!(state.root_collapsed);

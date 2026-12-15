@@ -35,6 +35,7 @@ pub(crate) fn handle_multi_select_pointer(
     context: MoveInputContext,
     move_state: Res<PlacementMoveState>,
     document: SelectionDocument,
+    press: crate::viewport::context::ViewportPress,
 ) {
     selection.click = None;
     if !mouse.any_pressed([MouseButton::Left, MouseButton::Right, MouseButton::Middle])
@@ -48,37 +49,34 @@ pub(crate) fn handle_multi_select_pointer(
         || guard.blocked() || context.pointer_over_ui() || escaped || chord) { return; }
     let sample = document.frame(&editor, &session, &modes, &context)
         .filter(|_| !move_state.owns_mouse());
-    let gesture = if let Some(mut gesture) = selection.gesture.take() {
+    let (mut gesture, frame) = if let Some(gesture) = selection.gesture.take() {
         let Some((_, frame)) = sample.filter(|(source, frame)| !escaped && !chord && gesture.matches(source, frame, &modes))
         else {
             selection.owns_mouse = true;
             keyboard.clear();
             return; // 切换标签、换代、相机变化或和弦均取消整次手势，不补发单击。
         };
-        if let Some(point) = frame.cursor {
-            gesture.current = point.clamp(Vec2::splat(-0.5), Vec2::splat(0.5));
-        }
-        let delta =
-            (gesture.current - gesture.start) * gesture.camera.size * gesture.camera.inverse_scale;
-        if delta.length_squared() > 16.0 {
-            gesture.dragging = true;
-            selection.owns_mouse = true;
-        }
-        if gesture.dragging {
-            keyboard.clear();
-        }
-        gesture
+        (gesture, frame)
     } else {
-        let Some((source, frame)) = sample.filter(|(_, frame)| frame.hovered) else { return; };
-        let Some(start) = frame.cursor else { return; };
+        let Some((source, frame)) = sample else { return; };
+        let Some(start) = press.start(&frame) else { return; };
         selection.scan = None;
-        SelectionGesture {
+        (SelectionGesture {
             source, camera: frame.camera, camera_entity: frame.camera_entity,
             filter: modes.filter, start, current: start,
             additive: keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
             dragging: false,
-        }
+        }, frame)
     };
+    if let Some(point) = frame.cursor {
+        gesture.current = point.clamp(Vec2::splat(-0.5), Vec2::splat(0.5));
+    }
+    let delta = (gesture.current - gesture.start) * gesture.camera.size * gesture.camera.inverse_scale;
+    if delta.length_squared() > 16.0 {
+        gesture.dragging = true;
+        selection.owns_mouse = true;
+    }
+    if gesture.dragging { keyboard.clear(); }
     // 一帧内按下并松开的短点击也走同一次正式拾取，不留下永远等不到松手的手势。
     if !mouse.just_released(MouseButton::Left) {
         selection.gesture = Some(gesture);

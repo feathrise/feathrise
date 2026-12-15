@@ -46,6 +46,9 @@ pub(super) enum Step {
     Play(usize),
     Moving(usize),
     Picture(usize),
+    WalkStart,
+    Close,
+    Rest,
 }
 
 const IDLE_SECONDS: f32 = 2.8;
@@ -103,6 +106,7 @@ pub(super) fn advance(
     let source_changed = session.source_changed;
     let current = session.clip;
     let playing = animation.playing;
+    let timeline = animation.timeline_shown();
     capture_waiting(world, run, "humanoid-wait.png");
     let next = match step {
         Root if ready && !source_changed => {
@@ -333,11 +337,45 @@ pub(super) fn advance(
             if i + 1 == MotionKind::ALL.len() {
                 return Ok(Some(Phase::FinishCharacter));
             }
-            Clip(i + 1)
+            if i == 1 { WalkStart } else { Clip(i + 1) }
         }
+        WalkStart => {
+            let button = original_button(world, AnimationCommand::FirstFrame);
+            if !click_entity(world, run, window, button) { return Ok(None); }
+            Close
+        }
+        Close if !playing && frame(world, &run.assets).is_some_and(|f| f.clip_index == 1 && f.time == 0.)
+            && capture(world, run, "motion-walk-zero.png", None)? =>
+        {
+            let button = original_button(world, AnimationCommand::CloseTimeline);
+            if !click_entity(world, run, window, button) { return Ok(None); }
+            Rest
+        }
+        Rest if ready && !timeline && native_rest_visible(world) == Some(true)
+            && capture(world, run, "motion-rest.png", None)? => Clip(2),
         _ => return Ok(None),
     };
     Ok(Some(Phase::Generate(next)))
+}
+
+/// 关闭 Walk 后逐个核对实际可见的原生关节，不能只验证时间轴收起或播放已暂停。
+fn native_rest_visible(world: &World) -> Option<bool> {
+    use feathrise_editor_animation_model::{preview::PreviewRuntime, resources::BindingState};
+    let runtime = world.resource::<PreviewRuntime>();
+    if world.resource::<BindingState>().active || runtime.in_place_hidden_scene.is_some()
+        || runtime.published_pose.is_some() { return Some(false); }
+    let doc = &world.resource::<AnimationEditorState>().current()?.document;
+    let model = world.resource::<AssetPreviewState>().model.as_ref()?;
+    for track in &doc.clips.get(1)?.channels {
+        let entity = model.scene_nodes.get(&track.node)?.entity;
+        let actual = world.get::<Transform>(entity)?;
+        let rest = doc.nodes.get(track.node)?.rest_transform();
+        if !world.get::<InheritedVisibility>(entity)?.get()
+            || actual.rotation.dot(rest.rotation).abs() < 0.99999
+            || !actual.translation.abs_diff_eq(rest.translation, 1e-5)
+        { return Some(false); }
+    }
+    Some(true)
 }
 
 fn frame(world: &World, assets: &Path) -> Option<RigAnimationProbe> {

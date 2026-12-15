@@ -18,7 +18,7 @@ pub(crate) use mesh_edit_ui::validation_mesh_button;
 pub(crate) use mesh_edit_ui::join_angle::AngleTrack as JoinAngleTrack;
 pub(crate) use ui::ControlsRoot as ViewportControlsRoot; // 手柄按本帧真实控件矩形阻止初次按下穿透。
 pub(crate) use ui::{GlobalModeToolbar as ViewportModeMenuRoot, ModeToolsRoot as ViewportModeToolsRoot};
-pub(crate) use ui::global_mode_toolbar;
+pub(crate) use ui::{WorkbenchHost, global_mode_toolbar};
 #[cfg(test)]
 pub(crate) use ui::mode_tools;
 pub(crate) use ui::controls_visible;

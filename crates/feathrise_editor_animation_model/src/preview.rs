@@ -5,6 +5,14 @@ use std::{path::{Path, PathBuf}, sync::{Arc, Weak}};
 use super::{data::{AnimationDocument, PreviewJoint}, gizmo::GizmoCamera, media::{AssetPreviewState, AssetPreviewModelBounds},
     resources::{AnimationEditorState, BindingState, Session, WeightFrame}, types::{BindingIdentity, PoseDraft}};
 
+impl AnimationEditorState {
+    /// 独立模型关闭时间轴后显示静置网格。文件栏小预览和纯动作文件仍可直接预览动作。
+    pub fn preview_requested(&self, preview: &AssetPreviewState) -> bool {
+        self.visible() && (self.timeline_shown() || preview.selected_tab.is_none()
+            || preview.model.as_ref().is_none_or(|model| model.scene_mesh_count == 0))
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct SourceIdentity {
     pub path: PathBuf,

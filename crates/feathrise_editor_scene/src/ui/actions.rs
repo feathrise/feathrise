@@ -361,6 +361,8 @@ impl PresetSaveCommands<'_> {
 /// 原生文本焦点与IME候选的保护集中在一个参数，避免漏掉传送名称等静态文本槽。
 #[derive(SystemParam)]
 pub(crate) struct EditorShortcutInputContext<'w, 's> {
+    workbench: crate::viewport::modes::WorkbenchHost<'w>,
+    key_events: Option<Res<'w, bevy::ecs::message::Messages<bevy::input::keyboard::KeyboardInput>>>,
     tool_labels: Option<Res<'w, crate::game_authoring::DomainToolLabels>>,
     sidebar: Option<Res<'w, super::sidebars::SceneEditorSidebarState>>,
     settings: ResMut<'w, EditorSettings>,
@@ -468,7 +470,7 @@ pub(crate) fn handle_editor_shortcuts(
                 continue;
             }
             let timeline_owns_action = timeline_command == Some(action);
-            if !timeline_owns_action && !input.settings.editor_keybindings.pressed(action, &keyboard) { continue; }
+            if !timeline_owns_action && !input.settings.editor_keybindings.pressed(action, &keyboard, input.key_events.as_deref()) { continue; }
             if let Some(command) = EditorActionAvailability::shortcut_action(action) {
                 let availability = input.availability.snapshot(&editor, input.viewport.as_deref());
                 if input.preset_saves.dispatch(&availability, command) { continue; }
@@ -519,11 +521,14 @@ pub(crate) fn handle_editor_shortcuts(
                     continue;
                 }
             }
-            if action != EditorShortcutAction::AddObjectMenu
-                && preset_editor.active_tab != PresetWorkspaceTab::Scene {
-                continue; // 添加网格是跨中央标签的工具入口，其他场景快捷键只在场景页使用。
+            // W/E/R 与左侧工具栏共用画布归属。独立 GLB 可以变换，侧栏预览和其他文档不接管工具。
+            let transform = matches!(action, EditorShortcutAction::MoveSelected | EditorShortcutAction::RotateSelected | EditorShortcutAction::ScaleSelected);
+            if transform {
+                if input.workbench.active().is_none() || viewport_input.blocked() { continue; }
+            } else if action != EditorShortcutAction::AddObjectMenu && preset_editor.active_tab != PresetWorkspaceTab::Scene {
+                continue;
             }
-            if matches!(action, EditorShortcutAction::MoveSelected | EditorShortcutAction::RotateSelected | EditorShortcutAction::ScaleSelected | EditorShortcutAction::ToggleSnapping | EditorShortcutAction::AddObjectMenu)
+            if (transform || matches!(action, EditorShortcutAction::ToggleSnapping | EditorShortcutAction::AddObjectMenu))
                 && input.mouse.as_ref().is_some_and(|mouse| mouse.any_pressed([MouseButton::Left, MouseButton::Right, MouseButton::Middle])) {
                 continue; // 拖动时不切换工具；笔刷快捷调节仍沿用原有行为。
             }

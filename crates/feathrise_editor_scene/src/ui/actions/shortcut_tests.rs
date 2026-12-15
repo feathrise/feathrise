@@ -336,6 +336,27 @@ fn hover_canvas(app: &mut App, scene: Entity, asset: Entity, over_asset: bool) {
 }
 
 #[test]
+fn central_glb_transform_shortcuts_follow_the_visible_mode_toolbar() {
+    use crate::viewport::modes::{ViewportMode, ViewportModeState};
+    use crate::ui::asset_preview::AssetPreviewState;
+    use feathrise_editor_animation_model::media::AssetPreviewModelTarget;
+    let mut app = app();
+    app.init_resource::<ViewportModeState>();
+    model_preview(&mut app, true);
+    press(&mut app, &[KeyCode::KeyW]); // 单图元检查不显示整件变换工具。
+    assert!(!app.world().resource::<SceneEditorState>().placement_transform_enabled);
+    app.world_mut().resource_mut::<AssetPreviewState>().model.as_mut().unwrap().target = AssetPreviewModelTarget::Scene0;
+    for (key, expected) in [(KeyCode::KeyW, ViewportMode::Move), (KeyCode::KeyE, ViewportMode::Rotate),
+        (KeyCode::KeyR, ViewportMode::Scale), (KeyCode::KeyR, ViewportMode::Select)] {
+        press(&mut app, &[key]);
+        assert_eq!(app.world().resource::<ViewportModeState>().mode, expected);
+    }
+    app.world_mut().resource_mut::<AssetPreviewState>().render_visible = false;
+    press(&mut app, &[KeyCode::KeyW]);
+    assert!(!app.world().resource::<SceneEditorState>().placement_transform_enabled);
+}
+
+#[test]
 fn central_glb_focus_shortcuts_use_current_binding_and_selection() {
     use crate::ui::asset_preview::{AssetPreviewNavigation, AssetPreviewState};
     let mut app = app();

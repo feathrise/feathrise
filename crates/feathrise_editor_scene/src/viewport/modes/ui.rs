@@ -93,7 +93,7 @@ pub(crate) fn mode_tools(host: ViewportHost) -> impl Scene {
 
 /// 同一工具树只属于活动的三维作者画布；动画姿势和调权各自持有画布时让出操作。
 #[derive(SystemParam)]
-pub(super) struct WorkbenchHost<'w> {
+pub(crate) struct WorkbenchHost<'w> {
     workspace: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     media: Option<Res<'w, crate::ui::asset_preview::AssetPreviewWorkspace>>,
     preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewState>>,
@@ -102,7 +102,7 @@ pub(super) struct WorkbenchHost<'w> {
 }
 
 impl WorkbenchHost<'_> {
-    pub(super) fn active(&self) -> Option<ViewportHost> {
+    pub(crate) fn active(&self) -> Option<ViewportHost> {
         use crate::ui::asset_preview::types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase};
         use crate::ui::sidebars::EditorRightSidebarTab;
         use crate::ui::vegetation_preset_editor::PresetWorkspaceTab;

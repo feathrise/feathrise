@@ -32,6 +32,7 @@ pub(super) struct Capture {
 
 #[derive(SystemParam)]
 pub(super) struct Controls<'w, 's> {
+    key_events: Option<Res<'w, bevy::ecs::message::Messages<bevy::input::keyboard::KeyboardInput>>>,
     lanes: Query<'w, 's, (Entity, &'static Host, &'static Lane, &'static Target, &'static ComputedNode)>,
     buttons: Query<'w, 's, (&'static Host, &'static Target, &'static EditorButtonClick, Option<&'static Button>, Option<&'static RowButton>),
         (Changed<EditorButtonClick>, Without<InteractionDisabled>)>,
@@ -118,6 +119,7 @@ const SHORTCUTS: [(KeyCode, bool, bool, Action); 5] = [
 
 fn document_shortcut(
     keys: &ButtonInput<KeyCode>,
+    events: Option<&bevy::ecs::message::Messages<bevy::input::keyboard::KeyboardInput>>,
     settings: Option<&EditorSettings>,
     shared: bool,
 ) -> Option<(KeyCode, EditorShortcutAction)> {
@@ -128,13 +130,13 @@ fn document_shortcut(
         if action == Save && !shared {
             continue;
         }
-        if let Some(binding) = bindings.get(action).filter(|binding| binding.just_pressed(keys)) {
+        if let Some(binding) = bindings.get(action).filter(|binding| binding.just_pressed(keys, events)) {
             return Some((binding.key, action));
         }
     }
     // 仅在默认重做键仍生效且没有其他命令占用时兼容 Ctrl+Shift+Z。
     let legacy_redo = EditorKeyBinding { key: KeyCode::KeyZ, control: true, shift: true, alt: false };
-    (legacy_redo.just_pressed(keys) && bindings.get(Redo) == defaults.get(Redo)
+    (legacy_redo.just_pressed(keys, events) && bindings.get(Redo) == defaults.get(Redo)
         && EditorShortcutAction::ALL.into_iter().all(|action| bindings.get(action) != Some(legacy_redo)))
         .then_some((legacy_redo.key, Redo))
 }
@@ -185,7 +187,7 @@ pub(super) fn interact(
             // 导航已按真实可见的帧尺、名称列和轨道判定悬停。姿势工具与属性栏保留自己的按键。
             if panel.allow_shortcuts && panel.wheel_owned && let Some(keys) = keys.as_deref_mut() {
                 if *host != Host::Cinematic
-                    && let Some((key, action)) = document_shortcut(keys, settings.as_deref(), panel.shared_document_commands) {
+                    && let Some((key, action)) = document_shortcut(keys, controls.key_events.as_deref(), settings.as_deref(), panel.shared_document_commands) {
                     // 空历史、只读或忙碌时仍消费边沿，保护同屏场景的历史。
                     keys.clear_just_pressed(key);
                     if !blocked && !occupied {
@@ -201,7 +203,7 @@ pub(super) fn interact(
                 }
                 for (key, control, shift, action) in SHORTCUTS {
                     if (*host != Host::Cinematic || action == Action::Play)
-                        && (EditorKeyBinding { key, control, shift, alt: false }).just_pressed(keys) {
+                        && (EditorKeyBinding { key, control, shift, alt: false }).just_pressed(keys, controls.key_events.as_deref()) {
                         // 忙碌或只读的时间轴也消费本地按键，防止 Delete 或撤销落入场景。
                         keys.clear_just_pressed(key);
                         if !blocked && !occupied && panel.can_start && let Some(cmd) = panel.action_command(action) {

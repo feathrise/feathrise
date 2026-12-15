@@ -233,8 +233,7 @@ fn drive(
     mut binding: ResMut<BindingState>,
     workspace: Option<Res<feathrise_editor_animation_model::media::AssetPreviewWorkspace>>,
 ) {
-    let desired = editor
-        .visible()
+    let desired = editor.preview_requested(&preview)
         .then(|| {
             let source = editor.source()?;
             // 工程动作的角色由当前标签请求拥有，原文件会话仍保留自己的模型绑定。

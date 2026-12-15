@@ -38,7 +38,7 @@ impl UiPointerHit<'_, '_> {
     }
 
     /// 已捕获的轨道可以拖出边缘。沿用按下命中的相机与坐标变换，保留超出节点的坐标。
-    pub(crate) fn normalized(&self, location: &Location, entity: Entity) -> Option<Vec2> {
+    pub fn normalized(&self, location: &Location, entity: Entity) -> Option<Vec2> {
         let (node, transform, visible, target, ..) = self.nodes.get(entity).ok()?;
         if !visible.get() || node.is_empty() { return None; }
         let point = self.viewport_point(location, target, self.primary.single().ok(), false)?;

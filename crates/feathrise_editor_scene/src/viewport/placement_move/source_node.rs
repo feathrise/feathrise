@@ -236,6 +236,7 @@ use feathrise_editor_animation_model::gizmo::transform::node_scale_basis;
 
 #[derive(SystemParam)]
 pub(crate) struct SourceNodeWorld<'w, 's> {
+    press: crate::viewport::context::ViewportPress<'w, 's>,
     files: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
     inspector: Option<Res<'w, SourceNodeInspector>>,
     selected: Option<Res<'w, SelectedPlacementViewportState>>,
@@ -296,7 +297,7 @@ impl SourceNodeWorld<'_, '_> {
         let entity = model.scene_nodes.get(&index)?.entity;
         let animation = self.tree.p1();
         let animation = animation.as_deref()?;
-        if animation.busy() || animation.editing_animation() || animation.owns_mouse()
+        if animation.busy() || animation.preview_requested(preview) || animation.owns_mouse()
             || animation.source() != Some(binding.asset_root.join(&binding.path).as_path())
         { return None; }
         let document = animation.document_snapshot()?;
@@ -381,6 +382,32 @@ impl SourceNodeWorld<'_, '_> {
         } else { None };
         let current = current.filter(|node| !self.files.as_ref().is_some_and(|files| files.blender_paths().next().is_some()
             && node.source.file_path(Some(session)).is_some_and(|path| files.blocks_blender(&path))));
+        if state.source_drag.is_none() {
+            let Some((current, view)) = current.as_ref().zip(view) else {
+                state.source_display = None;
+                return;
+            };
+            let origin = current.identity.world_from_parent.transform_point3(current.visual_pose.translation);
+            let basis = node_scale_basis(current.identity.world_from_parent, current.visual_pose);
+            state.source_display = Some(SourceNodeDisplay { source: current.source.clone(), identity: current.identity, origin, basis });
+            if blocked || state.owns_mouse || context.pointer_over_ui() { return; }
+            let pressed = mouse.just_pressed(MouseButton::Left);
+            let cursor = if pressed { self.press.start(&view) } else { view.cursor.filter(|_| view.hovered) };
+            let Some(cursor) = cursor else { return; };
+            let Some(handle) = pick_placement_handle(mode, view.camera, origin, basis, cursor, false, false, true) else { return; };
+            state.hover = Some(handle);
+            if !pressed || mouse.any_pressed([MouseButton::Right, MouseButton::Middle]) { return; }
+            let Some(start_point) = view.camera.ray(cursor).and_then(|ray| handle_point(ray, origin, handle)) else { return; };
+            // 标签、文档、实体、完整父矩阵和相机共同定义手势所有权。
+            state.capture_mouse();
+            state.source_drag = Some(SourceNodeDrag {
+                source: current.source.clone(), identity: current.identity, camera: view.camera, mode, handle,
+                world_origin: origin, basis, start_cursor: cursor, start_point,
+                snapping: context.snap_settings(), source_before: current.source_pose, visual_before: current.visual_pose,
+                applied: current.visual_pose, source_after: current.source_pose, valid: true,
+            });
+        }
+        // 按下后立即采用本帧末位置，按下和松开落在同一帧时也只提交一次。
         if let Some(mut drag) = state.source_drag.take() {
             // 清理快捷键前先冻结 Ctrl 电平；否则临时吸附在被捕获的手势里永远失效。
             let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
@@ -458,28 +485,6 @@ impl SourceNodeWorld<'_, '_> {
             state.source_display = None;
             return;
         }
-        let Some((current, view)) = current.zip(view) else {
-            state.source_display = None;
-            return;
-        };
-        let origin = current.identity.world_from_parent.transform_point3(current.visual_pose.translation);
-        let basis = node_scale_basis(current.identity.world_from_parent, current.visual_pose);
-        state.source_display = Some(SourceNodeDisplay { source: current.source.clone(), identity: current.identity, origin, basis });
-        if blocked || state.owns_mouse || context.pointer_over_ui() || !view.hovered { return; }
-        let Some(cursor) = view.cursor else { return; };
-        let Some(handle) = pick_placement_handle(mode, view.camera, origin, basis, cursor, false, false, true) else { return; };
-        state.hover = Some(handle);
-        if !mouse.just_pressed(MouseButton::Left) || mouse.any_pressed([MouseButton::Right, MouseButton::Middle]) { return; }
-        let Some(start_point) = view.camera.ray(cursor).and_then(|ray| handle_point(ray, origin, handle)) else { return; };
-        // 标签、文档、实体、完整父矩阵和相机共同定义手势所有权。
-        state.capture_mouse();
-        state.source_drag = Some(SourceNodeDrag {
-            source: current.source, identity: current.identity, camera: view.camera, mode, handle,
-            world_origin: origin, basis, start_cursor: cursor, start_point,
-            snapping: context.snap_settings(), source_before: current.source_pose, visual_before: current.visual_pose,
-            applied: current.visual_pose, source_after: current.source_pose, valid: true,
-        });
-        keyboard.clear();
     }
 }
 

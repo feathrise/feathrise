@@ -762,6 +762,7 @@ pub(super) fn handle_input(
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
+    key_events: Option<Res<bevy::ecs::message::Messages<bevy::input::keyboard::KeyboardInput>>>,
     mouse: Res<ButtonInput<MouseButton>>,
     uv_pointer: super::uv_input::Pointer,
     viewport: Option<Res<SceneEditorViewportState>>,
@@ -839,40 +840,13 @@ pub(super) fn handle_input(
             .map(|(index, record)| (index, record.clone()));
         let scene_selection = context.browser.selection.clone();
         let scene_placement = context.browser.transform_placement_id().map(str::to_owned);
-        let (save_pressed, save_key, history_pressed) = context.preferences.as_ref().map_or_else(
-            || {
-                let bindings = feathrise_editor_core::EditorKeyBindings::default();
-                (
-                    bindings.pressed(feathrise_editor_core::EditorShortcutAction::Save, &keyboard),
-                    bindings
-                        .get(feathrise_editor_core::EditorShortcutAction::Save)
-                        .map(|binding| binding.key),
-                    [
-                        feathrise_editor_core::EditorShortcutAction::Undo,
-                        feathrise_editor_core::EditorShortcutAction::Redo,
-                    ]
-                    .into_iter()
-                    .any(|action| bindings.pressed(action, &keyboard)),
-                )
-            },
-            |settings| {
-                (
-                    settings
-                        .editor_keybindings
-                        .pressed(feathrise_editor_core::EditorShortcutAction::Save, &keyboard),
-                    settings
-                        .editor_keybindings
-                        .get(feathrise_editor_core::EditorShortcutAction::Save)
-                        .map(|binding| binding.key),
-                    [
-                        feathrise_editor_core::EditorShortcutAction::Undo,
-                        feathrise_editor_core::EditorShortcutAction::Redo,
-                    ]
-                    .into_iter()
-                    .any(|action| settings.editor_keybindings.pressed(action, &keyboard)),
-                )
-            },
-        );
+        use feathrise_editor_core::EditorShortcutAction::{Redo, Save, Undo};
+        let defaults = feathrise_editor_core::EditorKeyBindings::default();
+        let bindings = context.preferences.as_ref().map_or(&defaults, |settings| &settings.editor_keybindings);
+        let pressed = |action| bindings.pressed(action, &keyboard, key_events.as_deref());
+        let save_pressed = pressed(Save);
+        let save_key = bindings.get(Save).map(|binding| binding.key);
+        let history_pressed = pressed(Undo) || pressed(Redo);
         (
             context.scene_commands_ready(&editor) && !external_owns_mouse,
             context.asset_document_ready(&editor) && !external_owns_mouse,

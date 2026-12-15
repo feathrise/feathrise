@@ -399,12 +399,12 @@ pub(super) fn drive(
         && binding.as_ref().is_some_and(|binding| binding.ready() && (embedded ||
             binding.mapping.as_ref().and_then(|mapping| mapping.retarget.as_ref())
                 .is_some_and(|rig| rig.supports(editor.active_clip()))));
-    let embedded_motion = embedded && in_place_ready;
+    let requested = editor.preview_requested(&preview);
+    let eligible = requested && (!in_place || in_place_ready);
+    let embedded_motion = embedded && eligible;
     if editor.embedded_motion != embedded_motion {
         editor.embedded_motion = embedded_motion;
     }
-    let eligible = (!in_place || in_place_ready) && editor.visible()
-        && editor.active_document().is_some_and(|document| !document.clips.is_empty());
     let geometry_rest = host.as_ref().is_some_and(|host| host.geometry_owns_viewport);
     let root = target.map_or(Mat4::IDENTITY, |target| target.world);
     let onion = editor.current().filter(|s| editor.editable() && s.onion_frames > 0 && editor.fps > 0)
@@ -416,7 +416,7 @@ pub(super) fn drive(
     if view.is_none() {
         clear_skeleton(&mut runtime, &mut skeleton, &mut commands);
     }
-    if geometry_rest || (in_place_ready && editor.weight_rest_active()) {
+    if requested && (geometry_rest || in_place_ready && editor.weight_rest_active()) {
         // 形态和权重工具共用原生静置网格，保留动作容器以便退出后恢复。
         if let Some(binding) = binding.as_mut().filter(|binding| binding.active) {
             binding.hide(&mut commands);
@@ -424,8 +424,8 @@ pub(super) fn drive(
         set_native_scene_hidden(&mut runtime, &preview, false, &mut commands);
         return;
     }
-    if in_place && let Some(binding) = binding.as_mut().filter(|binding| binding.active)
-        && (!in_place_ready || runtime.published_pose.as_ref().is_none_or(|pose|
+    if let Some(binding) = binding.as_mut().filter(|binding| binding.active)
+        && (!eligible || in_place && runtime.published_pose.as_ref().is_none_or(|pose|
             !editor.current().is_some_and(|session| pose.matches_session(session))))
     {
         binding.hide(&mut commands);

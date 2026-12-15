@@ -143,7 +143,8 @@ impl MoveInputContext<'_, '_> {
     }
 
     pub(crate) fn pointer_over_ui(&self) -> bool {
-        self.mode.pointer_over_controls || self.candidates.pointer_over_ui
+        // 模式栏在对象输入之后才更新悬停缓存。这里直接读取本帧控件，避免离开工具栏后吞掉首次按下。
+        self.candidates.pointer_over_ui
             || self.controls.iter().any(|cursor| cursor.cursor_over())
             || self.popups.iter().any(|cursor| cursor.cursor_over())
     }
@@ -675,19 +676,7 @@ pub(crate) fn handle_placement_move(
         keyboard.clear();
         return;
     }
-    if !(available || light_available)
-        || guard.blocked()
-        || context.mode.pointer_over_controls
-        || context.candidates.pointer_over_ui
-        || context
-            .controls
-            .iter()
-            .any(RelativeCursorPosition::cursor_over)
-        || context
-            .popups
-            .iter()
-            .any(RelativeCursorPosition::cursor_over)
-    {
+    if !(available || light_available) || guard.blocked() || context.pointer_over_ui() {
         return;
     }
     let (Some(viewport), Some(camera), Some((cursor, node))) = (viewport, camera, node) else {

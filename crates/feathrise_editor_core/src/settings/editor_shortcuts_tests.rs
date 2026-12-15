@@ -3,14 +3,47 @@
 use super::*;
 
 #[test]
+fn fast_history_chords_use_modifiers_at_key_down_without_replaying_consumed_keys() {
+    use bevy::{input::{ButtonState, keyboard::Key}, prelude::Entity};
+    use EditorShortcutAction::{Redo, ToggleSnapping, Undo};
+    use KeyCode::{ControlLeft, ControlRight, KeyY, KeyZ};
+    let bindings = EditorKeyBindings::default();
+    for (ctrl, key, action) in [(ControlLeft, KeyZ, Undo), (ControlRight, KeyY, Redo)] {
+        for overlapping in [true, false] {
+            let mut input = ButtonInput::default();
+            let mut events = Messages::default();
+            let keys = if overlapping { [ctrl, key, key, ctrl] } else { [ctrl, ctrl, key, key] };
+            for code in keys {
+                let state = if input.pressed(code) {
+                    input.release(code);
+                    ButtonState::Released
+                } else {
+                    input.press(code);
+                    ButtonState::Pressed
+                };
+                events.write(KeyboardInput {
+                    key_code: code, logical_key: Key::Control, state, text: None, repeat: false, window: Entity::PLACEHOLDER,
+                });
+            }
+            assert_eq!(bindings.pressed(action, &input, Some(&events)), overlapping);
+            events.update(); // Winit 在 App::update 前发出的事件已经经过 First 的缓冲交换。
+            assert_eq!(bindings.pressed(action, &input, Some(&events)), overlapping);
+            assert_eq!(bindings.pressed(ToggleSnapping, &input, Some(&events)), key == KeyY && !overlapping);
+            input.clear_just_pressed(key);
+            assert!(!bindings.pressed(action, &input, Some(&events)));
+        }
+    }
+}
+
+#[test]
 fn add_object_menu_defaults_to_shift_a_and_preserves_old_conflicts() {
     let mut input = ButtonInput::default();
     input.press(KeyCode::ShiftRight);
     input.press(KeyCode::KeyA);
     let defaults = EditorKeyBindings::default();
-    assert!(defaults.pressed(EditorShortcutAction::AddObjectMenu, &input));
+    assert!(defaults.pressed(EditorShortcutAction::AddObjectMenu, &input, None));
     input.press(KeyCode::ControlLeft);
-    assert!(!defaults.pressed(EditorShortcutAction::AddObjectMenu, &input));
+    assert!(!defaults.pressed(EditorShortcutAction::AddObjectMenu, &input, None));
     let old = BTreeMap::from([("focus_selected".into(), Some("Shift+KeyA".into()))]);
     let mut bindings = EditorKeyBindings::from_saved(&old);
     assert_eq!(bindings.get(EditorShortcutAction::AddObjectMenu), None);
@@ -54,18 +87,18 @@ fn matching_requires_exact_modifiers_and_accepts_both_sides() {
     let bindings = EditorKeyBindings::default();
     let mut keys = ButtonInput::default();
     keys.press(KeyCode::KeyF);
-    assert!(bindings.pressed(EditorShortcutAction::FocusSelected, &keys));
+    assert!(bindings.pressed(EditorShortcutAction::FocusSelected, &keys, None));
     keys.press(KeyCode::ControlRight);
-    assert!(!bindings.pressed(EditorShortcutAction::FocusSelected, &keys));
+    assert!(!bindings.pressed(EditorShortcutAction::FocusSelected, &keys, None));
     keys.reset_all();
     keys.press(KeyCode::ControlRight);
     keys.press(KeyCode::KeyS);
-    assert!(bindings.pressed(EditorShortcutAction::Save, &keys));
+    assert!(bindings.pressed(EditorShortcutAction::Save, &keys, None));
     keys.press(KeyCode::ShiftLeft);
-    assert!(!bindings.pressed(EditorShortcutAction::Save, &keys));
+    assert!(!bindings.pressed(EditorShortcutAction::Save, &keys, None));
     keys.reset(KeyCode::ShiftLeft);
     keys.press(KeyCode::SuperLeft);
-    assert!(!bindings.pressed(EditorShortcutAction::Save, &keys));
+    assert!(!bindings.pressed(EditorShortcutAction::Save, &keys, None));
 }
 
 #[test]

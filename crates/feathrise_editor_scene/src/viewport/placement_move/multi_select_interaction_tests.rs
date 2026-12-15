@@ -704,6 +704,46 @@ fn multi_rectangle_selects_both_origins_and_shift_click_toggle_does_not_dirty_sc
 }
 
 #[test]
+fn same_frame_press_uses_the_render_surface_under_the_press_and_respects_occlusion() {
+    use crate::viewport::{
+        components::{ViewportHost, ViewportSurface},
+        context::{ViewportPointer, ViewportPress},
+    };
+    use bevy::{
+        app::{HierarchyPropagatePlugin, PropagateSet}, camera::RenderTarget, ecs::message::Messages,
+        picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput},
+        ui::{UiStack, update::propagate_ui_target_cameras}, window::{PrimaryWindow, WindowRef},
+    };
+    let (mut app, _, canvas, _) = group_app();
+    box_systems(&mut app);
+    app.init_resource::<UiScale>()
+        .add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate))
+        .configure_sets(PostUpdate, PropagateSet::<ComputedUiTargetCamera>::default().after(propagate_ui_target_cameras))
+        .add_systems(PostUpdate, propagate_ui_target_cameras);
+    let world = app.world_mut();
+    let window = world.spawn((Window::default(), PrimaryWindow)).id();
+    let target = RenderTarget::Window(WindowRef::Entity(window));
+    let location = Location { target: target.normalize(Some(window)).unwrap(), position: Vec2::new(400.0, 240.0) };
+    let camera = world.spawn((Camera::default(), target)).id();
+    let layout = || (Node::default(), UiTargetCamera(camera), UiGlobalTransform::from_xy(400.0, 300.0),
+        ComputedNode { size: Vec2::new(800.0, 600.0), ..default() }, InheritedVisibility::VISIBLE);
+    world.entity_mut(canvas).insert(layout());
+    let surface = world.spawn((layout(), ChildOf(canvas), ViewportSurface(ViewportHost::Scene))).id();
+    world.insert_resource(UiStack { partition: vec![0..2], uinodes: vec![canvas, surface] });
+    step(&mut app, canvas, Vec2::new(0.0, -0.25));
+    // 按下在箭头上，帧末鼠标已经向上移动 90 像素。用帧末坐标将无法抓到手柄。
+    let world = app.world_mut();
+    world.init_resource::<Messages<PointerInput>>();
+    world.write_message(PointerInput::new(PointerId::Mouse, location, PointerAction::Press(PointerButton::Primary)));
+    let start = |press: ViewportPress, pointer: ViewportPointer|
+        press.start(&pointer.document_input(ViewportHost::Scene).unwrap());
+    let press = world.run_system_once(start).unwrap().unwrap();
+    assert!(press.abs_diff_eq(Vec2::new(0.0, -0.1), 1e-6));
+    world.entity_mut(surface).insert(UiInteraction::Hovered); // 同位置的交互控件不能穿透。
+    assert_eq!(world.run_system_once(start).unwrap(), None);
+}
+
+#[test]
 fn multi_short_click_freezes_shift_and_filter_change_cancels_rectangle() {
     let (mut app, _, node, _) = group_app();
     box_systems(&mut app);
@@ -723,7 +763,7 @@ fn multi_short_click_freezes_shift_and_filter_change_cancels_rectangle() {
         .release(MouseButton::Left);
     step(&mut app, node, cursor);
     let click = |app: &App| app.world().resource::<PlacementSelectionSet>()
-        .click_additive(crate::viewport::components::ViewportHost::Scene, None);
+        .click_ray(crate::viewport::components::ViewportHost::Scene, None).map(|(_, _, additive)| additive);
     assert_eq!(click(&app), Some(true));
     step(&mut app, node, cursor);
     app.world_mut()

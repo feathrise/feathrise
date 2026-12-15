@@ -279,12 +279,14 @@ pub(crate) fn select_editor_viewport_content(
             Some(source)
         }
     };
-    let additive = if deferred {
-        let Some(additive) = queries.multi_selection.as_ref().and_then(|s| s.click_additive(host, source))
+    let (ray, cursor, additive) = if deferred {
+        let Some(click) = queries.multi_selection.as_ref().and_then(|s| s.click_ray(host, source))
             else { return; };
-        additive
-    } else { keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) };
-    let Some((ray, cursor)) = queries.pointer.ray(host) else { return; };
+        click
+    } else {
+        let Some((ray, cursor)) = queries.pointer.ray(host) else { return; };
+        (ray, cursor, keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]))
+    };
     let draft = session.draft.as_ref().filter(|_| host == ViewportHost::Scene);
     if source.is_none() && draft.is_none() { return; }
     let model_hit = |entity| displayed.as_ref()?.hit_row(entity, &queries.identities);

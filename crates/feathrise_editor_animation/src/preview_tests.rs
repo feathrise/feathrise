@@ -175,7 +175,7 @@ fn embedded_material_frames_are_private_to_the_hidden_bank_and_restore_each_prim
 }
 
 #[test]
-fn geometry_tool_restores_native_scene_and_keeps_the_bound_pose() {
+fn geometry_tool_suspends_the_pose_but_closing_the_timeline_releases_it() {
     use bevy::gltf::Gltf;
     use crate::{resources::Session, types::{BindingIdentity, ModelBank, SkeletonMapping}};
 
@@ -200,6 +200,7 @@ fn geometry_tool_restores_native_scene_and_keeps_the_bound_pose() {
         let source = PathBuf::from("fixture.glb");
         let mut editor = AnimationEditorState { active: Some(source.clone()), visible: true, ..default() };
         editor.sessions.insert(source.clone(), Session::new(crate::data::tests::test_document()));
+        editor.current_mut().unwrap().timeline_open = true;
         let pose = Arc::new(prepare_pose(editor.document_snapshot().unwrap(), 0, 0.0));
         let request = (editor.revision(), editor.active_clip(), pose_request_time(&editor));
         let identity = SourceIdentity { path: source.clone(), revision: editor.source_revision(), scene };
@@ -207,7 +208,7 @@ fn geometry_tool_restores_native_scene_and_keeps_the_bound_pose() {
         model.scene_mesh_count = 1;
         app.insert_resource(editor)
             .insert_resource(AssetPreviewState {
-                model: Some(model), render_visible: true,
+                model: Some(model), render_visible: true, selected_tab: Some(1),
                 content: AssetPreviewContent::Model {
                     handle: Handle::default(), root: scene, phase: AssetPreviewPhase::Ready,
                 },
@@ -252,6 +253,19 @@ fn geometry_tool_restores_native_scene_and_keeps_the_bound_pose() {
         assert!(app.world().resource::<BindingState>().active);
         let runtime = app.world().resource::<PreviewRuntime>();
         assert!(Arc::ptr_eq(runtime.published_pose.as_ref().unwrap(), &pose));
+
+        // 暂停的第 0 帧也会改变关节。关闭时间轴后，模型和拾取都必须回到原始场景。
+        assert!(app.world_mut().resource_mut::<AnimationEditorState>().close_animation_timeline());
+        for _ in 0..3 {
+            app.update();
+            let world = app.world();
+            assert_eq!(world.get::<Visibility>(scene), Some(&Visibility::Inherited));
+            assert_eq!(world.get::<Visibility>(motion), Some(&Visibility::Hidden));
+            assert!(!world.resource::<BindingState>().active);
+            assert!(!world.resource::<AnimationEditorState>().weight_motion_active());
+            let runtime = world.resource::<PreviewRuntime>();
+            assert!(runtime.published_pose.is_none() && !runtime.applying && runtime.identity.is_none());
+        }
     }
 }
 

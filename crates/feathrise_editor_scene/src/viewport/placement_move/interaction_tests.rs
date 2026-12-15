@@ -120,7 +120,10 @@ fn orientation_and_shading_roots_block_the_same_frame_pointer_before_mode_cache_
         assert!(!app.world().resource::<ViewportModeState>().pointer_over_controls);
         assert!(app.world_mut().run_system_once(pointer_over_ui).unwrap());
         app.world_mut().despawn(root);
+        // 鼠标从工具栏直接按到模型时，缓存还是上一帧的命中。
+        app.world_mut().resource_mut::<ViewportModeState>().pointer_over_controls = true;
         assert!(!app.world_mut().run_system_once(pointer_over_ui).unwrap());
+        app.world_mut().resource_mut::<ViewportModeState>().pointer_over_controls = false;
     }
 }
 

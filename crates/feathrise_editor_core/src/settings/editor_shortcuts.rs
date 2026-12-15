@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use bevy::prelude::{ButtonInput, KeyCode};
+use bevy::{ecs::message::Messages, input::keyboard::KeyboardInput, prelude::{ButtonInput, KeyCode}};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(usize)]
@@ -132,11 +132,15 @@ impl EditorKeyBinding {
     }
 
     pub fn from_input(key: KeyCode, input: &ButtonInput<KeyCode>) -> Self {
+        Self::with_modifiers(key, |code| input.pressed(code))
+    }
+
+    fn with_modifiers(key: KeyCode, held: impl Fn(KeyCode) -> bool) -> Self {
         Self {
             key,
-            control: input.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
-            shift: input.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
-            alt: input.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]),
+            control: held(KeyCode::ControlLeft) || held(KeyCode::ControlRight),
+            shift: held(KeyCode::ShiftLeft) || held(KeyCode::ShiftRight),
+            alt: held(KeyCode::AltLeft) || held(KeyCode::AltRight),
         }
     }
 
@@ -158,10 +162,26 @@ impl EditorKeyBinding {
         )
     }
 
-    pub fn just_pressed(self, input: &ButtonInput<KeyCode>) -> bool {
-        input.just_pressed(self.key)
-            && !input.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight])
-            && Self::from_input(self.key, input) == self
+    pub fn just_pressed(self, input: &ButtonInput<KeyCode>, events: Option<&Messages<KeyboardInput>>) -> bool {
+        if !input.just_pressed(self.key) { return false; } // 已被控件消费的按键不能重放。
+        // 窗口事件在 First 交换缓冲区前写入，帧内输入在交换后写入。只取最近一次主键按下后的修饰键变化。
+        let after_key = events.and_then(|events| {
+            let (index, _) = events.get_cursor().read(events).enumerate()
+                .filter(|(_, event)| event.key_code == self.key && event.state.is_pressed() && !event.repeat).last()?;
+            Some((events, index + 1))
+        });
+        // 同帧松开 Ctrl 时，松开之前按下的 Z 仍是 Ctrl+Z。
+        let held = |code| {
+            if (input.just_pressed(code) || input.just_released(code))
+                && let Some((events, offset)) = after_key
+                && let Some(change) = events.get_cursor().read(events).skip(offset)
+                    .find(|event| event.key_code == code && !event.repeat)
+            {
+                return !change.state.is_pressed();
+            }
+            input.pressed(code)
+        };
+        !held(KeyCode::SuperLeft) && !held(KeyCode::SuperRight) && Self::with_modifiers(self.key, held) == self
     }
 
     fn formatted(self, saved: bool) -> String {
@@ -276,9 +296,8 @@ impl EditorKeyBindings {
         Ok(())
     }
 
-    pub fn pressed(&self, action: EditorShortcutAction, input: &ButtonInput<KeyCode>) -> bool {
-        self.get(action)
-            .is_some_and(|binding| binding.just_pressed(input))
+    pub fn pressed(&self, action: EditorShortcutAction, input: &ButtonInput<KeyCode>, events: Option<&Messages<KeyboardInput>>) -> bool {
+        self.get(action).is_some_and(|binding| binding.just_pressed(input, events))
     }
 
     pub fn to_saved(&self) -> BTreeMap<String, Option<String>> {

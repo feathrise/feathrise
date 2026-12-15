@@ -860,15 +860,17 @@ impl TreeView<'_> {
     pub(super) fn eye_source(&self) -> Option<u64> {
         let state = self.state()?;
         let sidebar = self.sidebar.as_ref()?;
+        let preview = self.preview.as_deref()?;
+        // 是否由动画接管取决于当前模型的预览状态，切换属性与网格页不改变显隐权。
         if matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging)
-            || sidebar.right == EditorRightSidebarTab::Assets && self.animation.as_ref().is_some_and(|animation|
-                animation_rows(state, animation, self.binding.as_deref()).is_some())
+            || self.animation.as_ref().is_some_and(|animation| animation.preview_requested(preview)
+                && animation_rows(state, animation, self.binding.as_deref()).is_some())
         {
             return None;
         }
         state.result()?.as_ref().ok()?;
         current_source(state, self.documents.as_deref()?, self.media.as_deref()?,
-            self.preview.as_deref()?, self.workspace.as_deref()?).then_some(state.scroll_revision)
+            preview, self.workspace.as_deref()?).then_some(state.scroll_revision)
     }
 
     pub(crate) fn eye_node(&self, raw: usize) -> Option<(usize, usize)> {
@@ -1592,6 +1594,21 @@ mod selection_tests {
         app.world_mut().resource_mut::<SceneEditorState>().open = true;
         app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
         app.world_mut().resource_mut::<SceneEditorSidebarState>().navigator = EditorNavigatorTab::SceneTree;
+        // 有内嵌动作的模型只有打开时间轴才交给动画预览，切右栏本身不能增减眼睛。
+        app.world_mut().resource_mut::<AssetPreviewState>().model.as_mut().unwrap().scene_mesh_count = 1;
+        let check_eyes = |app: &mut App, available| {
+            for tab in [EditorRightSidebarTab::Tools, EditorRightSidebarTab::Assets] {
+                app.world_mut().resource_mut::<SceneEditorSidebarState>().right = tab;
+                assert_eq!(app.world_mut().run_system_once(|tree: TreeView| tree.eye_source().is_some()).unwrap(), available);
+            }
+        };
+        check_eyes(&mut app, false);
+        let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+        assert!(animation.close_animation_timeline());
+        check_eyes(&mut app, true);
+        let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+        assert!(animation.select_current_clip() && animation.enter_animation_edit());
+        animation.current_mut().unwrap().select_node(0);
         // 用正式公共树的真实行组件，去掉仅用于文件根的标记，模拟行池换绑。
         let row = app.world_mut().spawn_scene(scene_tree_root_row()).unwrap().id();
         app.world_mut().entity_mut(row).remove::<SceneTreeRootRow>();

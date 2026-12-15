@@ -20,6 +20,7 @@ use crate::{
 #[derive(SystemParam)]
 pub(super) struct TimelineInput<'w, 's> {
     keyboard: Option<ResMut<'w, ButtonInput<KeyCode>>>,
+    key_events: Option<Res<'w, bevy::ecs::message::Messages<bevy::input::keyboard::KeyboardInput>>>,
     text: Option<Res<'w, EditorTextInputGuard>>,
     numeric: Option<Res<'w, ActiveNumericInput>>,
     scrub: Option<Res<'w, ActiveNumericInputScrub>>,
@@ -36,7 +37,7 @@ impl TimelineInput<'_, '_> {
             || self.focus.active() || !self.viewport.iter().any(RelativeCursorPosition::cursor_over) { return false; }
         let Some(keys) = self.keyboard.as_mut() else { return false; };
         let binding = EditorKeyBinding { key: KeyCode::KeyI, control: false, shift: false, alt: false };
-        if !binding.just_pressed(keys) { return false; }
+        if !binding.just_pressed(keys, self.key_events.as_deref()) { return false; }
         keys.clear_just_pressed(KeyCode::KeyI);
         true
     }

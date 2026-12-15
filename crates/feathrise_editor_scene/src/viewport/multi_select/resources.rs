@@ -88,11 +88,12 @@ pub(crate) struct PlacementSelectionSet {
 }
 
 impl PlacementSelectionSet {
-    pub(crate) fn click_additive(&self, host: ViewportHost, model: Option<ModelSelectionSource>) -> Option<bool> {
+    /// 松手只确认手势。用按下时的相机与坐标投射，避免边缘短点击因帧末悬停变化而丢失。
+    pub(crate) fn click_ray(&self, host: ViewportHost, model: Option<ModelSelectionSource>) -> Option<(Ray3d, Vec2, bool)> {
         let click = self.click.as_ref()?;
         if click.source.host() != host { return None; }
         if let SelectionSource::Model(source) = click.source && Some(source) != model { return None; }
-        Some(click.additive)
+        Some((click.camera.ray(click.start)?, click.start, click.additive))
     }
     pub(crate) fn owns_mouse(&self) -> bool {
         self.owns_mouse

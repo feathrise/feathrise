@@ -94,6 +94,7 @@ pub(super) fn input(
     parents: Query<&ChildOf>, roots: Query<(), With<TimelineViewRoot>>,
     windows: Query<(Entity, &Window), With<PrimaryWindow>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>, mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
+    key_events: Option<Res<bevy::ecs::message::Messages<bevy::input::keyboard::KeyboardInput>>>,
     mut wheels: MessageReader<MouseWheel>, mut guard: ResMut<SceneEditorNumericScrubMouseGuard>,
     mut ownership: ResMut<TimelineDockPointer>,
     mut capture: Local<Option<Capture>>,
@@ -167,7 +168,7 @@ pub(super) fn input(
         target.wheel_owned = over_panel;
         if guard.blocked() { continue; }
         let fit_requested = over_panel && target.allow_shortcuts && keys.as_ref().is_some_and(|keys|
-            EditorKeyBinding::plain(KeyCode::Home).just_pressed(keys));
+            EditorKeyBinding::plain(KeyCode::Home).just_pressed(keys, key_events.as_deref()));
         // 忙碌的时间轴仍消费已归属的 Home，避免其他使用同一快捷键的工具收到按键。
         if fit_requested && let Some(keys) = keys.as_mut() {
             keys.clear_just_pressed(KeyCode::Home);
