@@ -157,12 +157,20 @@ impl MoveInputContext<'_, '_> {
         self.window_focused() && self.scene_commands_ready(editor)
     }
 
+    pub(crate) fn scene_document_ready(&self, editor: &SceneEditorState) -> bool {
+        self.document_ready(editor) && self.lod.ready()
+    }
+
     pub(crate) fn scene_commands_ready(&self, editor: &SceneEditorState) -> bool {
-        self.document_ready(editor) && self.lod.ready() && !self.field_owns_input()
+        self.scene_document_ready(editor) && !self.field_owns_input()
+    }
+
+    pub(crate) fn numeric_field(&self) -> Option<Entity> {
+        self.numeric.entity.or(self.scrub.entity)
     }
 
     pub(crate) fn field_owns_input(&self) -> bool {
-        self.numeric.entity.is_some() || self.scrub.entity.is_some() || self.text.block_shortcuts
+        self.numeric_field().is_some() || self.text.block_shortcuts
             || self.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| self.fields.contains(entity))
     }
 

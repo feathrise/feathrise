@@ -412,7 +412,7 @@ fn local_light_without_geometry_moves_using_the_viewport_handle_and_commits_one_
         [EditorCommand::PlacementChanged {before, after, ..}] if before == &lamp && after.asset_target == lamp.asset_target));
 }
 
-fn register_formal_root(app: &mut App, root: Entity, record: &ScenePlacementRecord) {
+pub(crate) fn register_formal_root(app: &mut App, root: Entity, record: &ScenePlacementRecord) {
     app.add_observer(crate::ui::placement_water::register_placement_instance_root);
     let map = {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();

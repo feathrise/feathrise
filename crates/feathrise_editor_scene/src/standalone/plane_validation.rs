@@ -84,6 +84,7 @@ fn proof(world: &World, state: &PlaneFixture, record: &ScenePlacementRecord) -> 
     serde_json::json!({"complete":true,"vertices":9,"faces":4,"triangles":8,
         "undo_exact":true,"redo_exact":true,"saved_record":record,
         "object_surface":state.surface_proof,"surface_edit":state.converted.is_some(),
+        "rgb_input":state.converted.is_some().then_some("plane-rgb.png"),
         "uv_editor":state.converted.is_some().then_some("plane-uv-editor.png"),
         "mesh_tools":state.converted.is_some().then_some(["plane-mesh-check.png", "plane-modifier.png"]),
         "placements_path":world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap().placements_path(),
@@ -106,7 +107,9 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
             state.phase, edit.input_ready(), edit.surface_open(), edit.selected_count(), record.asset_target,
             world.resource::<crate::resources::SceneEditorState>().status));
     }
-    if state.phase < 16 && state.after.as_ref() != Some(&record) { return Err("检查 UV 或取色提前修改了网格".into()); }
+    if matches!(state.phase, 0..=15 | 33..=38) && state.after.as_ref() != Some(&record) {
+        return Err("检查 UV 或取色提前修改了网格".into());
+    }
     let ready = edit.input_ready() && edit.surface_open();
     let surface = |world: &mut World, op| action(world, MeshEditAction::Surface(op));
     match state.phase {
@@ -122,7 +125,34 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
         12 if ready && edit.selected_count() == 4 => { surface(world, Op::Check(UvCheck::Toggle)); state.phase = 13; }
         13 if ready && edit.checking_uv() => { surface(world, Op::Check(UvCheck::Toggle)); state.phase = 14; }
         14 if ready && !edit.checking_uv() => { surface(world, Op::Color(2)); state.phase = 15; }
-        15 if ready && edit.surface_color() == [182, 66, 56] => { surface(world, Op::Unwrap); state.phase = 16; }
+        15 if ready && edit.surface_color() == [182, 66, 56] => { surface(world, Op::Palette); state.phase = 33; }
+        #[cfg(feature = "validation")]
+        33..=37 => {
+            use crate::ui::file_manager_validation::{click, visible};
+            use crate::viewport::modes::SurfaceColorChannel;
+            if !edit.surface_active() || edit.selected_count() != 4 {
+                return Err(format!("场景 RGB 输入阶段 {} 丢失面板或选面，模式 {:?}，选中 {}，{}",
+                    state.phase, edit.kind, edit.selected_count(), world.resource::<crate::resources::SceneEditorState>().status));
+            }
+            let color = edit.surface_color();
+            let field = visible(world, |c: &SurfaceColorChannel| c.0 == 1);
+            let window = world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
+            match state.phase {
+                33 if click(world, &mut state.uv_click, window, field) => state.phase = 34,
+                34 if crate::standalone::validation_fixture::type_numeric(world, field, "72")? => state.phase = 35,
+                35 if color == [182, 72, 56] => { capture(world, "plane-rgb.png")?; state.phase = 36; }
+                36 => {
+                    let Some(mut capture) = world.get_resource_mut::<Capture>() else { return Ok(None); };
+                    let Some(result) = check_ready(&mut capture.0) else { return Ok(None); };
+                    result?;
+                    world.remove_resource::<Capture>();
+                    state.phase = 37;
+                }
+                37 => mesh_click(world, state, window, Some(MeshEditAction::Surface(Op::Palette)))?,
+                _ => {}
+            }
+        }
+        38 if ready && !edit.surface_selected(Op::Palette) => { surface(world, Op::Unwrap); state.phase = 16; }
         16 if ready && !record.asset_target.is_builtin_mesh() => {
             let mut expected = state.after.clone().unwrap();
             expected.asset_path = record.asset_path.clone();

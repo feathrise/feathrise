@@ -67,6 +67,35 @@ fn commit(
 }
 
 #[test]
+fn first_scrub_batch_keeps_one_author_root_on_commit_or_cancel() {
+    use crate::{components::EditorPlacedAsset, viewport::placement_move::interaction_tests::register_formal_root};
+    for cancel in [false, true] {
+        let (mut app, input, formal) = app(PlacementTransformField::TranslationX);
+        let before = record(&app).clone();
+        register_formal_root(&mut app, formal, &before);
+        // 尚未有作者根时，同一轮输入的后续档位或取消必须覆盖前一档待执行的预览。
+        for x in [6., 7.] {
+            app.world_mut().write_message(NumericInputChanged { entity: input, value: NumericValue::F32(x) });
+        }
+        let expected = if cancel { before.translation[0] } else { 7. };
+        app.world_mut().write_message(NumericInputCommitted {
+            entity: input, value: NumericValue::F32(expected), source: NumericInputCommitSource::Scrub,
+            outcome: if cancel { NumericInputCommitOutcome::Canceled } else { NumericInputCommitOutcome::Accepted },
+            changed: true, edited: true,
+        });
+        app.update();
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert_eq!(session.undo.len(), usize::from(!cancel));
+        assert_eq!(record(&app).translation[0], expected);
+        let owner = session.placement_previews[&before.id];
+        let mut roots = app.world_mut().query_filtered::<Entity, With<EditorPlacedAsset>>();
+        assert_eq!(roots.single(app.world()).unwrap(), owner);
+        assert_eq!(app.world().get::<Transform>(owner).unwrap().translation.x, expected);
+        assert_eq!(app.world().get::<Visibility>(formal), Some(&Visibility::Hidden));
+    }
+}
+
+#[test]
 fn terrain_patch_numeric_cutout_rejects_source_overflow_without_committing() {
     // 容器范围较大不能授权把洞口写出实际关联源；走真实字符及左拖消息验证采用门。
     for scrub in [false, true] {

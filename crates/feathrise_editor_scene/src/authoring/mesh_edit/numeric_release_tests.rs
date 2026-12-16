@@ -38,6 +38,48 @@ fn numeric_app() -> (App, Entity, Entity) {
 }
 
 #[test]
+fn surface_rgb_input_keeps_the_scene_face_selection_and_owns_shortcuts() {
+    let (mut app, field, node) = numeric_app();
+    // 暂停固定更新，模拟同一批窗口消息跨过多帧。输入系统仍须在提交后归还快捷键。
+    app.configure_sets(First, bevy::ecs::message::MessageUpdateSystems.run_if(|| false));
+    enter_empty(&mut app, node);
+    request(&mut app, MeshEditAction::Kind(MeshElementKind::Face));
+    fixture::step(&mut app, node, Vec2::ZERO);
+    request(&mut app, MeshEditAction::SelectAll);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    app.world_mut().resource_mut::<MeshEditState>().surface.open = true;
+    let selected = app.world().resource::<MeshEditState>().selected.clone();
+    app.world_mut().entity_mut(field).insert(crate::viewport::modes::SurfaceColorChannel(1));
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert_eq!(app.world().resource::<ActiveNumericInputScrub>().entity, Some(field));
+    let state = app.world().resource::<MeshEditState>();
+    assert!(state.surface_active() && state.selected.same_snapshot(&selected));
+
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert_eq!(app.world().resource::<ActiveNumericInput>().entity, Some(field));
+    press(&mut app, KeyCode::KeyG);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let state = app.world().resource::<MeshEditState>();
+    assert!(state.surface_active() && state.selected.same_snapshot(&selected) && !state.moving());
+
+    // 快速输入最后一位并回车时，数值系统已经交还焦点，数字 2 仍属于 G 通道。
+    press(&mut app, KeyCode::Digit2);
+    press(&mut app, KeyCode::Enter);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<ActiveNumericInput>().entity.is_none());
+    let state = app.world().resource::<MeshEditState>();
+    assert_eq!(state.kind, MeshElementKind::Face);
+    assert!(state.surface_active() && state.selected.same_snapshot(&selected));
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+
+    press(&mut app, KeyCode::Digit1);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert_eq!(app.world().resource::<MeshEditState>().kind, MeshElementKind::Vertex);
+}
+
+#[test]
 fn real_numeric_scrub_release_rejects_mesh_tab_until_the_complete_quiet_frame() {
     for button in [MouseButton::Left, MouseButton::Right] {
         let (mut app, field, node) = numeric_app();

@@ -260,7 +260,7 @@ pub(super) fn actions(
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
                         && media.expanded.as_ref().is_some_and(|old| editor.selected_asset.as_deref() == Some(&old.path));
                     if let Err(error) =
-                        activate_tab(&mut media, &mut workspace, &path, &state, &navigation)
+                        expand(&mut media, &mut workspace, &path, &state, &navigation)
                     {
                         editor.status = error;
                     } else if follow_glb {
@@ -276,6 +276,9 @@ pub(super) fn actions(
                         expand(&mut media, &mut workspace, path, &state, &navigation)
                     {
                         editor.status = error;
+                    } else if state.selected_tab.is_none() && let Some(entry) = media.expanded.as_mut() {
+                        // 只有显式放大小预览才采用它的视角。双击文件与点回标签共用该标签的取景。
+                        remember_view(entry, &state, &navigation);
                     }
                 }
             }
@@ -334,23 +337,6 @@ pub(super) fn actions(
 }
 
 pub(super) fn expand(
-    media: &mut AssetPreviewWorkspace,
-    workspace: &mut VegetationPresetEditorState,
-    path: &str,
-    state: &AssetPreviewState,
-    navigation: &AssetPreviewNavigation,
-) -> Result<(), String> {
-    activate_tab(media, workspace, path, state, navigation)?;
-    // 只有从小预览显式放大才接过它的视角。点回标签时，同一路径可能正被场景或侧栏借用。
-    if !media.central_active && state.selected_tab.is_none() && file_preview_path(state) == Some(path)
-        && let Some(entry) = media.expanded.as_mut()
-    {
-        remember_view(entry, state, navigation);
-    }
-    Ok(())
-}
-
-fn activate_tab(
     media: &mut AssetPreviewWorkspace,
     workspace: &mut VegetationPresetEditorState,
     path: &str,

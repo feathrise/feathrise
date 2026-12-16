@@ -987,9 +987,11 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
     let (mut app, _, node) = app();
     enter(&mut app, node);
     let before = current(&app).clone();
-    app.world_mut()
-        .resource_mut::<ViewportModeState>()
-        .pointer_over_controls = true;
+    // 交互读取本帧工具栏区域。模式栏缓存晚一帧刷新，故意保留上一帧值以检查首次按下。
+    let toolbar = app.world_mut().spawn((
+        crate::viewport::modes::MeshEditToolbarRoot,
+        bevy::ui::RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) },
+    )).id();
     request(&mut app, MeshEditAction::Move);
     fixture::step(&mut app, node, Vec2::new(-0.4, -0.4));
     assert!(
@@ -1011,9 +1013,8 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
             .preview.scene().unwrap().clone(),
         before
     );
-    app.world_mut()
-        .resource_mut::<ViewportModeState>()
-        .pointer_over_controls = false;
+    app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(toolbar).unwrap().cursor_over = false;
+    app.world_mut().resource_mut::<ViewportModeState>().pointer_over_controls = true;
     fixture::step(&mut app, node, Vec2::ZERO);
     assert_eq!(
         app.world()
@@ -1034,9 +1035,8 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
         .preview.scene().unwrap()
         .clone();
     assert_ne!(preview, before);
-    app.world_mut()
-        .resource_mut::<ViewportModeState>()
-        .pointer_over_controls = true;
+    app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(toolbar).unwrap().cursor_over = true;
+    app.world_mut().resource_mut::<ViewportModeState>().pointer_over_controls = false;
     fixture::step(&mut app, node, Vec2::new(-0.4, -0.4));
     assert_eq!(
         app.world()

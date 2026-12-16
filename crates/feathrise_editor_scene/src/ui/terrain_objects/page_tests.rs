@@ -1651,7 +1651,11 @@ fn mesh_delete_lives_in_source_properties_and_requires_the_visible_inspector() {
     }
     app.update();
     assert!(app.world().get::<bevy::ui::InteractionDisabled>(remove).is_some());
-    click(&mut app, window, remove, MouseButton::Left);
+    // 切页后按钮已经退出布局，模拟切页前发出的点击迟到，验证业务入口也拒绝删除。
+    assert_eq!(app.world().get::<ComputedNode>(remove).unwrap().size(), Vec2::ZERO);
+    app.world_mut().entity_mut(remove).insert(feathrise_editor_ui::EditorButtonClick::triggered());
+    app.update();
+    assert!(!app.world().resource::<TerrainObjectsEditorState>().busy());
     assert_eq!(app.world().resource::<EditorAuthoringSession>().next_serial, 0);
     assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
     // 返回属性页后可操作已选对象，与左侧停留目录或场景树无关。

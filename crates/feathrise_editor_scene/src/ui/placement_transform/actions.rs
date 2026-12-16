@@ -96,12 +96,25 @@ pub(crate) fn sync_placement_record_world_impl(
     } else {
         Visibility::Hidden // 删除后立即从作者视口消失但正式根仍可由撤销恢复。
     };
+    use crate::authoring::placement_preview_ownership::{claim_preview, retained};
+    use feathrise_scene_content::ScenePlacementAssetTarget::{Mesh, Primitive};
+    let direct = matches!(record.asset_target, Primitive { .. } | Mesh { .. });
+    let install = |commands: &mut Commands, session: &mut EditorAuthoringSession, previous: Option<Entity>| {
+        let entity = spawn_placement_preview(commands, asset_server, &draft_scene_id, record);
+        commands.entity(entity).insert((transform, visibility));
+        attach_preview(commands, entity);
+        session.placement_previews.insert(record.id.clone(), entity);
+        if let Some(old) = previous {
+            if direct {
+                retained::replace(commands, old, entity, &draft_scene_id, &record.id);
+            } else {
+                retained::retire_replaced(commands, old, &draft_scene_id, &record.id);
+            }
+        }
+        claim_preview(commands, &draft_scene_id, &record.id, entity);
+    };
     let author_preview = session.placement_previews.get(&record.id).copied().filter(|entity|
         roots.get(*entity).is_ok_and(|(_, instance)| instance.scene_id() == &draft_scene_id && instance.id() == record.id));
-    if author_preview.is_none() {
-        // 源父退役可能已级联删除旧根；通过全部前置校验后才撤销陈旧地址，不写死实体或其他拥有者。
-        session.placement_previews.remove(&record.id);
-    }
     if let Some(entity) = author_preview {
         let (_, instance) = roots.get(entity).expect("已核对作者预览归属");
         let previous_target = instance.asset_target();
@@ -116,26 +129,13 @@ pub(crate) fn sync_placement_record_world_impl(
             || (target_changed && !builtin_changed && !same_scene_model)
             || (visible && instance.is_terrain_patch() != record.terrain_patch.is_some())
         {
-            let direct_target = |target: &feathrise_scene_content::ScenePlacementAssetTarget| matches!(target,
-                feathrise_scene_content::ScenePlacementAssetTarget::Primitive { .. }
-                    | feathrise_scene_content::ScenePlacementAssetTarget::Mesh { .. });
-            let (new_direct, old_direct) = (direct_target(&record.asset_target), direct_target(&previous_target));
-            if !new_direct && !old_direct { commands.entity(entity).try_despawn(); }
-            let replacement =
-                spawn_placement_preview(commands, asset_server, &draft_scene_id, record);
-            commands.entity(replacement).insert((transform, visibility));
-            attach_preview(commands, replacement);
-            session
-                .placement_previews
-                .insert(record.id.clone(), replacement);
-            if new_direct {
-                crate::authoring::placement_preview_ownership::retained::replace(
-                    commands, entity, replacement, &draft_scene_id, &record.id);
-            } else if old_direct {
-                crate::authoring::placement_preview_ownership::retained::retire_replaced(
-                    commands, entity, &draft_scene_id, &record.id);
-            }
-            crate::authoring::placement_preview_ownership::claim_preview(commands, &draft_scene_id, &record.id, replacement);
+            let previous = if direct || matches!(previous_target, Primitive { .. } | Mesh { .. }) {
+                Some(entity)
+            } else {
+                commands.entity(entity).try_despawn();
+                None
+            };
+            install(commands, session, previous);
             return Ok(1);
         }
         attach_preview(commands, entity);
@@ -154,11 +154,14 @@ pub(crate) fn sync_placement_record_world_impl(
         if record.asset_target.is_builtin() {
             feathrise_scene::set_builtin_placement_collision_enabled(commands, entity, visible);
         }
-        crate::authoring::placement_preview_ownership::claim_preview(commands, &draft_scene_id, &record.id, entity);
+        claim_preview(commands, &draft_scene_id, &record.id, entity);
         return Ok(1); // 精确作者预览优先于任何正式旧根。
     }
+    // 同帧连续修改时，上次创建的根可能还在命令队列中。只交接这个预留地址，忽略已删除或另有归属的根。
+    let queued = session.placement_previews.remove(&record.id).filter(|entity|
+        matches!(commands.get_spawned_entity(*entity), Err(bevy::ecs::entity::EntityNotSpawnedError::ValidButNotSpawned(_))));
+    let mut updated = 0usize;
     if record.building_preset_id.is_some() {
-        let mut updated = 0;
         root_index.for_each_active_root(&draft_scene_id, &record.id, roots, |entity| {
             // 建筑复用正式碰撞根；只更新LOD元数据，保留原批次的采用/退役门，避免退役后仍冒充活动根。
             let instance = roots.get(entity).expect("活动根索引已经复核实例").1
@@ -166,18 +169,14 @@ pub(crate) fn sync_placement_record_world_impl(
             commands.entity(entity).insert((transform, visibility, instance));
             updated += 1;
         });
-        if updated > 0 { return Ok(updated); }
-    } // 建筑暂沿用受检碰撞链；验证失败和取消也必须恢复原姿态，不能只在提交分支更新。
-    if visible && spawn_when_missing {
-        // 【需求设计】首次编辑也要取得独立作者根。旧保存候选可以随时采用并退役旧正式树，
-        // 不能把后续修改写入该树；静态三维地形仍只预览模型，洞口与正式碰撞等待联合采用。
-        let entity = spawn_placement_preview(commands, asset_server, &draft_scene_id, record);
-        attach_preview(commands, entity);
-        session.placement_previews.insert(record.id.clone(), entity);
-        crate::authoring::placement_preview_ownership::claim_preview(commands, &draft_scene_id, &record.id, entity);
+    }
+    if updated == 0 && visible && spawn_when_missing {
+        // 首次编辑也要取得独立作者根，不能把修改写入随时会退役的正式批次。
+        install(commands, session, queued);
         return Ok(1);
     }
-    let mut updated = 0usize; // 正常稳定状态只会命中一个活动正式根。
+    if let Some(old) = queued { retained::retire_replaced(commands, old, &draft_scene_id, &record.id); }
+    if updated > 0 { return Ok(updated); }
     root_index.for_each_active_root(&draft_scene_id, &record.id, roots, |entity| {
         commands.entity(entity).insert(visibility); // 删除或无自有预览的取消只改显隐，不取得正式姿态/记录写权限。
         if record.asset_target.is_builtin() {

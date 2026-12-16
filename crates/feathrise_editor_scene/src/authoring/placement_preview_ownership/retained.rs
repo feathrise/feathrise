@@ -150,9 +150,13 @@ pub(crate) fn sync(commands: &mut Commands, owner: Entity, map: &SceneId, id: &s
 pub(crate) fn replace(commands: &mut Commands, old: Entity, new: Entity, map: &SceneId, id: &str) {
     let (map, id) = (map.clone(), id.to_owned());
     commands.queue(move |world: &mut World| {
+        // 同一命令队列里后续的根尚未生成时，先按顺序传递旧画面，最后一次交接才持有它。
+        // 已经生成的其他所有者仍拒绝这次交接，不能让迟到命令取走它的画面。
         let current = world.get_resource::<EditorAuthoringSession>().is_some_and(|session|
             session.draft.as_ref().is_some_and(|draft| draft.scene_id == map)
-                && session.placement_previews.get(&id) == Some(&new));
+                && session.placement_previews.get(&id).is_some_and(|&owner| owner == new
+                    || matches!(world.entities().get_spawned(owner),
+                        Err(bevy::ecs::entity::EntityNotSpawnedError::ValidButNotSpawned(_)))));
         if !current || !matches_preview(world, new, &map, &id) { return; }
         if !matches_preview(world, old, &map, &id) {
             super::release_preview(world, &map, &id, old);

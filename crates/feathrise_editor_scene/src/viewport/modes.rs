@@ -10,7 +10,6 @@ use bevy::prelude::*; // 模式资源与固定UI系统注册。 // 模式在输�
 mod ui; // 固定左上角模式和类别筛选按钮。
 mod mesh_edit_ui; // 网格拓扑编辑与普通作者画笔使用独立模式及意图。
 pub(crate) use mesh_edit_ui::{MeshEditToolbarRoot, mesh_edit_status};
-#[cfg(feature = "validation")]
 pub(crate) use mesh_edit_ui::surface::Channel as SurfaceColorChannel;
 #[cfg(any(test, feature = "validation"))]
 pub(crate) use mesh_edit_ui::validation_mesh_button;

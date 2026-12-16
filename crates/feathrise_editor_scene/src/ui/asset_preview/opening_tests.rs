@@ -88,6 +88,42 @@ fn glb_double_click_reopens_the_same_tab_as_animation_preview() {
 }
 
 #[test]
+fn glb_double_click_restores_the_open_tab_after_the_sidebar_reloads_the_same_file() {
+    use feathrise_editor_core::PresetWorkspaceTab;
+    let (mut app, row) = fixture();
+    app.add_systems(Update, workspace::sync_activity.after(open));
+    click(&mut app, row, 3, 0.05);
+    click(&mut app, row, 3, 0.12);
+    let tab = app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().id;
+    {
+        let mut state = app.world_mut().resource_mut::<AssetPreviewState>();
+        state.selected_path = Some("b.glb".into());
+        state.selected_tab = Some(tab);
+    }
+    app.world_mut().resource_mut::<AssetPreviewWorkspace>().restore_view = false;
+    let view = {
+        let mut nav = app.world_mut().resource_mut::<AssetPreviewNavigation>();
+        nav.framed = true;
+        nav.view.extent = 2.3;
+        nav.view.center = Vec3::new(3., 5., 8.);
+        nav.view
+    };
+    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+    app.update();
+    // 单击后，右栏可能已经接管同一 GLB 并按默认范围重新取景。
+    click(&mut app, row, 3, 0.5);
+    app.world_mut().resource_mut::<AssetPreviewState>().selected_tab = None;
+    app.world_mut().resource_mut::<AssetPreviewNavigation>().reset_for_model_target();
+    click(&mut app, row, 3, 0.12);
+    let media = app.world().resource::<AssetPreviewWorkspace>();
+    let active = media.expanded.as_ref().unwrap();
+    assert!(media.central_active && media.restore_view);
+    assert_eq!(active.id, tab);
+    assert_eq!(active.view, view);
+    assert!(active.framed);
+}
+
+#[test]
 fn asset_double_click_rejects_slow_different_recycled_or_directory_rows() {
     let (mut app, row) = fixture();
     click(&mut app, row, 0, 0.05);

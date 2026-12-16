@@ -350,17 +350,35 @@ fn retained_direct_record(mut source: ScenePlacementRecord, path: &str) -> Scene
 }
 
 fn sync_record(app: &mut App, record: &ScenePlacementRecord) -> Entity {
-    app.world_mut().resource_mut::<EditorAuthoringSession>()
-        .draft.as_mut().unwrap().placements.placements[0] = record.clone();
-    let record = record.clone();
+    sync_records(app, std::slice::from_ref(record))
+}
+
+fn sync_records(app: &mut App, records: &[ScenePlacementRecord]) -> Entity {
+    let records = records.to_vec();
     app.world_mut().run_system_once(move |mut commands: Commands, assets: Res<AssetServer>,
         mut session: ResMut<EditorAuthoringSession>, index: Res<PlacementInstanceIndex>,
         roots: Query<(Entity, &ScenePlacementInstance)>| {
         let bounds = session.draft.as_ref().unwrap().manifest.world_bounds().unwrap();
-        crate::ui::placement_transform::sync_placement_record_world(
-            &mut commands, &assets, &mut session, &index, &roots, &record, bounds, true, true)
-    }).unwrap().unwrap();
+        for record in &records {
+            session.draft.as_mut().unwrap().placements.placements[0] = record.clone();
+            crate::ui::placement_transform::sync_placement_record_world(
+                &mut commands, &assets, &mut session, &index, &roots, record, bounds, true, true).unwrap();
+        }
+    }).unwrap();
     app.world().resource::<EditorAuthoringSession>().placement_previews[&record_id(app)]
+}
+
+#[test]
+fn same_frame_replacement_keeps_one_fallback_at_the_latest_position() {
+    let (mut app, _, record, old, formal, visual) = retained_fixture();
+    let first = retained_direct_record(record, "gltf/retained-same-frame.glb");
+    let mut moved = first.clone();
+    moved.translation = [2.0, 3.0, 4.0];
+    let owner = sync_records(&mut app, &[first, moved]);
+    assert!(super::retained::has_owned_visual(app.world(), owner));
+    assert!(app.world().get::<ScenePlacementInstance>(old).is_none());
+    assert_eq!(app.world().get::<Transform>(old), app.world().get::<Transform>(owner));
+    assert_suppressed(&app, formal, visual, owner);
 }
 
 fn record_id(app: &App) -> String {

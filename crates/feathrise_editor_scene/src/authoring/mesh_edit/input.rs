@@ -346,12 +346,24 @@ impl SharedExternalOwners<'_> {
 
 /// 元素编辑还要让位于资产预览本身；该额外资源不能放进预览自己的控制器。
 #[derive(SystemParam)]
-pub(crate) struct MeshEditExternalOwners<'w> {
+pub(crate) struct MeshEditExternalOwners<'w, 's> {
     shared: SharedExternalOwners<'w>,
     preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewNavigation>>,
+    colors: Query<'w, 's, (), With<crate::viewport::modes::SurfaceColorChannel>>,
+    commits: Option<MessageReader<'w, 's, feathrise_editor_ui::NumericInputCommitted>>,
 }
 
-impl MeshEditExternalOwners<'_> {
+impl MeshEditExternalOwners<'_, '_> {
+    // 同帧输入末位数字和回车时焦点已经清空，1/2/3 仍属于色值，不能再切换点边面。
+    fn owns_color_input(&mut self, field: Option<Entity>) -> bool {
+        let mut owned = field.is_some_and(|entity| self.colors.contains(entity));
+        // 编辑器暂停时消息可能多帧留在同一批次，只拦截首次收到提交的那一帧。
+        if let Some(commits) = &mut self.commits {
+            for event in commits.read() { owned |= self.colors.contains(event.entity); }
+        }
+        owned
+    }
+
     pub(crate) fn owns_mouse(&self) -> bool {
         self.shared.owns_mouse() || self.preview.as_ref().is_some_and(|preview| preview.dragging())
     }
@@ -795,9 +807,9 @@ pub(super) fn handle_input(
     };
     let entering_mesh = keyboard.just_pressed(KeyCode::Tab) || inputs.p1().request == Some(MeshEditAction::Toggle);
     let (
-        scene_context_ready,
-        asset_context_ready,
+        document_ready,
         field_owns_input,
+        color_input,
         layout_owns_mouse,
         window_focused,
         pointer_over_ui,
@@ -847,10 +859,12 @@ pub(super) fn handle_input(
         let save_pressed = pressed(Save);
         let save_key = bindings.get(Save).map(|binding| binding.key);
         let history_pressed = pressed(Undo) || pressed(Redo);
+        let ready = if asset_host { context.asset_document_ready(&editor) } else { context.scene_document_ready(&editor) };
+        let color_input = owners.p0().owns_color_input(context.numeric_field());
         (
-            context.scene_commands_ready(&editor) && !external_owns_mouse,
-            context.asset_document_ready(&editor) && !external_owns_mouse,
-            context.field_owns_input(),
+            ready && !external_owns_mouse,
+            context.field_owns_input() || color_input,
+            color_input,
             context.layout_owns_mouse(),
             context.window_focused(),
             context.pointer_over_ui(),
@@ -866,8 +880,10 @@ pub(super) fn handle_input(
             history_pressed,
         )
     };
-    let context_ready = if asset_host { asset_context_ready } else { scene_context_ready };
     let mut state = inputs.p1();
+    // 本网格的调色框只暂停工具。场景中改用其他输入框仍结束编辑，文档和选中对象也须继续有效。
+    let context_ready = document_ready && (asset_host || !field_owns_input
+        || color_input && state.surface_active() && !state.moving());
     #[cfg(feature = "validation")]
     let validation_move_key = keyboard.just_pressed(KeyCode::KeyG);
     #[cfg(feature = "validation")]
@@ -1030,7 +1046,7 @@ pub(super) fn handle_input(
     if !window_focused || pause_for_layout || field_owns_input || save_pressed || history_pressed {
         state.cancel_uv_drag();
     }
-    if pause_for_layout || (asset_host && field_owns_input && !state.moving()) { return; }
+    if pause_for_layout || (field_owns_input && !state.moving()) { return; }
     if !window_focused {
         state.surface.paint.cancel();
         if state.waiting_pick.take().is_some() {
