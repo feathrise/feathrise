@@ -355,21 +355,21 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
             }
         }
         Phase::DragScale => {
-            if probe.drag.is_none() {
-                if world.resource::<AnimationEditorState>().pose_tool != PoseTool::Scale { return Ok(false); }
-                let arm = probe.tracks.as_ref().unwrap().arm;
-                let Some((camera, origin, canvas)) = arm_frame(world, arm) else { return Ok(false); };
-                let Some(center) = camera.project(origin) else { return Ok(false); };
-                // 从中心圆内沿半径向外拖一个圆半径。按窗口实际整数像素计算预期的等比放大倍率。
-                let pivot = canvas.center() + center * canvas.size();
-                let radius = UNIFORM_SCALE_RADIUS / camera.inverse_scale;
-                let start = (pivot + Vec2::X * (radius * 0.5)).round();
-                let end = start + Vec2::X * radius.round();
-                if !canvas.contains(end) { return Err("所选骨骼的缩放轨迹超出夹具视口".into()); }
-                probe.arm_scale_factor = 1.0 + (end.distance(pivot) - start.distance(pivot)) / radius;
-                probe.drag = Some((start.as_dvec2(), end.as_dvec2(), 0));
-            }
-            if advance_drag(world, &mut probe.drag)? { probe.phase = Phase::ResetScale; }
+            if world.resource::<AnimationEditorState>().pose_tool != PoseTool::Scale { return Ok(false); }
+            let arm = probe.tracks.as_ref().unwrap().arm;
+            let Some((camera, origin, canvas)) = arm_frame(world, arm) else { return Ok(false); };
+            let Some(center) = camera.project(origin) else { return Ok(false); };
+            // 从中心圆内沿半径向外拖一个圆半径。按窗口实际整数像素计算预期的等比放大倍率。
+            let pivot = canvas.center() + center * canvas.size();
+            let radius = UNIFORM_SCALE_RADIUS / camera.inverse_scale;
+            let start = (pivot + Vec2::X * (radius * 0.5)).round();
+            let end = start + Vec2::X * radius.round();
+            if !canvas.contains(end) { return Err("所选骨骼的缩放轨迹超出夹具视口".into()); }
+            probe.arm_scale_factor = 1.0 + (end.distance(pivot) - start.distance(pivot)) / radius;
+            // 同一批窗口事件完成缩放，后续旋转和移动继续验证逐帧拖动。
+            let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
+            crate::ui::asset_preview::rigging_validation::drag_window_in_one_batch(world, window, start.as_dvec2(), end.as_dvec2());
+            probe.phase = Phase::ResetScale;
         }
         Phase::ResetScale => {
             // 核对发布姿势、渲染关节和属性，再用原按钮还原。最终动作只保存随后明确插入的两条轨道。

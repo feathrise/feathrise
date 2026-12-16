@@ -12,7 +12,7 @@ use super::{
     rotation::{pick_rotation, rotation_yaw},
     scale::scale_values,
     transaction::{MoveWorld, update_preview, update_world_rotation},
-    types::{MoveDrag, MoveHandle, PendingBuildingMove},
+    types::{MoveDrag, MoveHandle, PendingBuildingMove, PlacementPointer},
 };
 use crate::authoring::buildings::{
     BuildingEditRequest, BuildingEditTarget, BuildingEditValidation, clipmap_controls_identity,
@@ -311,7 +311,7 @@ pub(crate) fn handle_placement_move(
     mut state: ResMut<PlacementMoveState>,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    pointer: feathrise_editor_ui::CanvasPointer,
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
     viewport: Option<Res<SceneEditorViewportState>>,
@@ -329,36 +329,28 @@ pub(crate) fn handle_placement_move(
         editor.toggle_close_request();
         keyboard.clear_just_pressed(KeyCode::F12);
     } // 整组手势先恢复当前作者姿态，再沿统一安全关闭流程收尾，不让输入占用永久锁住F12。
-    state.release_when_quiet(&mouse);
+    let mouse = &*pointer.buttons;
+    state.release_when_quiet(mouse);
     state.hover = None;
-    let node = nodes.single().ok();
-    let camera = viewport.as_ref().and_then(|viewport| {
-        node.and_then(|(_, node)| MoveCamera::new(&editor, viewport, node.inverse_scale_factor()))
-    });
     let can_edit = !session.saving && batch.as_ref().is_none_or(|batch| !batch.busy());
     let available = can_edit && context.available(&editor);
-    if state.wall.dragging() {
-        super::wall::update(&mut state.wall, &mut editor, &mut session, &context, &mouse,
-            &mut keyboard, available, viewport.as_deref(), camera, node);
-        return;
-    }
     let light_available = can_edit && context.local_gizmos()
         && (available || context.selection_available(&editor, ViewportHost::Scene))
         && multi_selection.as_ref().is_none_or(|selection| selection.members.len() <= 1);
     let asset_host = context.asset_host();
     let scene_gesture = state.drag.is_some() || state.group.is_some() || state.pending_building.is_some();
     // 切到文件时先让场景侧的已有手势收到失效并恢复，不能让新的宿主分支截断收尾。
-    if state.source_drag.is_some() || state.source_pending.is_some() || asset_host && !scene_gesture
+    if !state.wall.dragging() && (state.source_drag.is_some() || state.source_pending.is_some() || asset_host && !scene_gesture
         || state.drag.is_none() && state.group.is_none() && state.pending_building.is_none()
             && multi_selection.as_ref().is_none_or(|selection| selection.members.len() <= 1)
-            && context.browser.transform_source_node().is_some()
+            && context.browser.transform_source_node().is_some())
     {
         let view = worlds.p2().document_input(if asset_host { ViewportHost::Asset } else { ViewportHost::Scene });
         let node_available = if asset_host {
             can_edit && context.asset_document_ready(&editor) && !context.field_owns_input() && context.window_focused()
                 && !context.mesh_edit_active() && editor.tool == EditorTool::Inspect && editor.placement_transform_enabled
         } else { available };
-        worlds.p1().update(&mut state, &mut editor, &session, &context, &mouse, &mut keyboard,
+        worlds.p1().update(&mut state, &mut editor, &session, &context, &pointer, &mut keyboard,
             node_available, guard.blocked(), asset_host, viewport.as_deref(), view);
         return;
     }
@@ -367,6 +359,40 @@ pub(crate) fn handle_placement_move(
     let placements_locked = files.as_ref().zip(session.draft.as_ref()).is_some_and(|(files, draft)| files.blocks_main_scene(draft));
     let available = available && !placements_locked;
     let light_available = light_available && !placements_locked;
+    let sample = nodes.single().ok().and_then(|(cursor, node)| {
+        let camera = MoveCamera::new(&editor, viewport.as_deref()?, node.inverse_scale_factor())?;
+        let inside = cursor.cursor_over();
+        let position = pointer.position(cursor.normalized).filter(|p| p.is_finite());
+        let handle = if !(available || light_available) || guard.blocked() || state.owns_mouse || context.pointer_over_ui() {
+            None
+        } else if mouse.just_pressed(MouseButton::Left) {
+            pointer.start(inside, cursor.normalized).filter(|_| pointer.primary_active())
+        } else {
+            cursor.normalized.filter(|_| inside)
+        };
+        Some(PlacementPointer { camera, ui_size: node.size(), handle, position, inside })
+    });
+    let wall_target = viewport.as_ref().filter(|_| available && state.drag.is_none()
+        && state.group.is_none() && state.pending_building.is_none()
+        && multi_selection.as_ref().is_none_or(|s| s.members.len() <= 1))
+        .and_then(|view| super::wall::Target::selected(&editor, &session, &context.candidates, view));
+    if state.wall.dragging() || wall_target.is_some() {
+        if !state.wall.dragging()
+            && let (Some(target), Some(PlacementPointer { camera, ui_size, handle: Some(normalized), .. })) = (wall_target, sample)
+            && let Some(origin) = state.wall.origin(&target, session.boundary_revision)
+        {
+            let handle = pick_placement_handle(context.mode.mode, camera, origin,
+                target.scale_basis(), normalized, false, true, context.local_gizmos());
+            if let Some(handle) = capture_gizmo(&mut state, mouse, handle) {
+                state.wall.start(target, &session, context.mode.mode, camera, ui_size,
+                    origin, handle, normalized, context.snap_settings(), &mut editor);
+                keyboard.clear();
+            }
+        }
+        super::wall::update(&mut state.wall, &mut editor, &mut session, &context, mouse,
+            &mut keyboard, available, viewport.as_deref(), sample);
+        return;
+    }
     let mut world = worlds.p0();
     let terrain_content = clipmap
         .as_ref()
@@ -381,7 +407,7 @@ pub(crate) fn handle_placement_move(
         .map(|snapshot| snapshot.content_revision_words());
     let group_available = available && (!guard.blocked() || state.group.is_some());
     if super::group::handle_group(&mut state, multi_selection.as_deref_mut(), &mut editor, &mut session,
-        &mouse, &mut keyboard, &context, viewport.as_deref(), node, camera, group_available,
+        mouse, &mut keyboard, &context, viewport.as_deref(), sample, group_available,
         terrain_content, clipmap.as_deref(), &mut world) { return; }
     if let Some(pending) = state.pending_building.take() {
         let drag = &pending.drag;
@@ -411,9 +437,114 @@ pub(crate) fn handle_placement_move(
             world.cancel(&mut session, drag);
         }
     }
+    if state.drag.is_none() {
+        if state.owns_mouse {
+            keyboard.clear();
+            return;
+        }
+        let (Some(viewport), Some(PlacementPointer { camera, ui_size, handle: Some(normalized), .. })) =
+            (viewport.as_ref(), sample) else { return; };
+        let Some((record_index, record)) = selected_record(
+            &editor,
+            &session,
+            &context.browser,
+            &context.candidates,
+            viewport,
+        ) else {
+            return;
+        };
+        let Some(draft) = session.draft.as_ref() else { return; };
+        let Ok(frame) = placement_record_frame(draft, record) else { return; };
+        let frame_pose = match animation.as_deref().filter(|workbench| workbench.owns(&draft.scene_id, &record.id)) {
+            Some(workbench) => {
+                if !workbench.can_pose(&draft.scene_id, &record.id) {
+                    return;
+                }
+                let Some(pose) = workbench.pose_for(record, &draft.scene_id) else { return; };
+                Some(AnimationDrag::new(workbench, pose))
+            }
+            None => None,
+        };
+        let origin = if let Some(edit) = &frame_pose { Vec3::from_array(edit.pose.translation) }
+            else if let Ok(origin) = placement_record_world_position(draft, record) { origin }
+            else { return; };
+        let Ok(source_bounds) = crate::authoring::placement_record_bounds(draft, record) else { return; };
+        let Ok(local_before) = record.validated_transform(&draft.scene_id, source_bounds) else { return; };
+        let world_before = frame.as_transform().to_matrix() * local_before.to_matrix();
+        let basis = frame_pose.as_ref().map_or_else(|| placement_scale_basis(frame, record),
+            |edit| super::scale::frame_scale_basis(edit.pose.rotation_degrees));
+        let local = context.local_gizmos();
+        let handle = pick_placement_handle(context.mode.mode, camera, origin, basis, normalized,
+            record.building_preset_id.is_some(), frame_pose.is_none() && yaw_only(record), local)
+            .filter(|handle| local || frame_pose.is_none() || handle.mode() != ViewportMode::Rotate);
+        // 轴、平面和旋转环先取得其原有命中区域，灯界只接管剩余指针位置。
+        let optical = if handle.is_none() && light_available && frame_pose.is_none() {
+            super::light::LightGuide::new(origin, basis, record).and_then(|guide| guide.pick(camera, normalized))
+        } else { None };
+        let Some(handle) = capture_gizmo(&mut state, mouse, handle.or_else(|| optical.map(|(handle, _)| MoveHandle::Light(handle)))) else {
+            return;
+        };
+        if record.building_preset_id.is_some() && context.validation.pending() {
+            editor.status = "上一项建筑操作仍在校验，请等待完成后继续变换".into();
+            keyboard.clear();
+            return;
+        }
+        if record.building_preset_id.is_some()
+            && controls.level_terrain
+            && handle.mode() == ViewportMode::Move
+        {
+            editor.status = "联合整平需要真实地形表层；请用“吸附地面”，或关闭联合整平后拖动手柄".into();
+            keyboard.clear();
+            return;
+        }
+        let patch_source = match world.patch_source_snapshot(draft, record) {
+            Ok(source) => source,
+            Err(error) => { editor.status = format!("暂不能变换：{error}"); keyboard.clear(); return; }
+        };
+        if draft.manifest.world_bounds().is_none() { return; }
+        let Some(start_point) = optical.map(|(_, point)| point).or_else(|| camera.ray(normalized)
+            .and_then(|ray| handle_point(ray, origin, handle)))
+        else {
+            return;
+        };
+        state.drag = Some(MoveDrag {
+            scene_id: draft.scene_id.clone(),
+            record_index,
+            structure_revision: session.placement_structure_revision,
+            author_revision: session.revision,
+            terrain_revision: session.terrain_revision,
+            terrain_content,
+            before: record.clone(),
+            preview: record.clone(),
+            animation: frame_pose,
+            applied_world: world_before,
+            frame,
+            world_origin: origin,
+            world_before,
+            source_bounds,
+            patch_source,
+            formal_runtime_identity: world.group_runtime_identity(),
+            handle,
+            viewport_mode: context.mode.mode,
+            start_point,
+            start_cursor: normalized,
+            camera,
+            viewport_ui_size: ui_size,
+            building_controls: clipmap_controls_identity(&controls),
+            snapping: context.snap_settings(),
+            translation_control: keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
+            valid: true,
+            preview_applied: false,
+        });
+        editor.status = if matches!(handle, MoveHandle::Light(_)) { format!("正在拖动 {}；Esc 取消", handle.label()) }
+            else { format!("正在拖动 {}；Ctrl 吸附，Esc 取消", handle.label()) };
+        keyboard.clear();
+        // 同帧按下、拖动并释放也走下方的正式事务，不能等到下一帧丢掉松手事件。
+        if !mouse.just_released(MouseButton::Left) { return; }
+    }
     if let Some(mut drag) = state.drag.take() {
         let escaped = keyboard.just_pressed(KeyCode::Escape);
-        let chord = mouse.any_pressed([MouseButton::Right, MouseButton::Middle]);
+        let interrupted = !pointer.primary_active();
         keyboard.clear(); // 只消费边沿，保留 Ctrl 电平用于吸附；F12/保存/撤销不能泄漏到并行入口。
         let current = (if matches!(drag.handle, MoveHandle::Light(_)) { light_available } else { available })
             && drag.formal_runtime_current(world.runtime_status.as_deref())
@@ -423,28 +554,24 @@ pub(crate) fn handle_placement_move(
             }
             && session.draft.as_ref().is_some_and(|draft| drag.patch_source.as_ref()
                 .is_none_or(|source| world.patch_source_current(draft, source)))
-            && node.is_some_and(|(_, node)| node.size() == drag.viewport_ui_size)
+            && sample.is_some_and(|s| s.ui_size == drag.viewport_ui_size)
             && drag
                 .terrain_content
                 .is_none_or(|content| terrain_content == Some(content))
             && viewport
                 .as_ref()
-                .zip(camera)
+                .zip(sample.map(|s| s.camera))
                 .is_some_and(|(viewport, camera)| {
                     drag_is_current(
                         &drag, &editor, &session, &context, viewport, camera, &controls,
                     )
                 });
-        if escaped || chord || !current || node.and_then(|(cursor, _)| cursor.normalized).is_none()
-        {
+        let Some(normalized) = sample.and_then(|s| s.position).filter(|_| current && !escaped && !interrupted) else {
             world.cancel(&mut session, &drag);
             editor.status = if placements_locked { crate::ui::file_manager::BLENDER_FILE_BLOCKER }
                 else { "已取消变换，恢复当前资产姿态" }.into();
             return; // owns_mouse 留到静默帧，失焦和和弦均不能立刻归还。
-        }
-        let normalized = node
-            .and_then(|(cursor, _)| cursor.normalized)
-            .expect("已确认指针存在");
+        };
         if drag.terrain_content.is_none() {
             drag.terrain_content = terrain_content;
         } // 首次等待可在同作者修订下绑定完整快照，此后内容换代必须取消。
@@ -677,146 +804,7 @@ pub(crate) fn handle_placement_move(
             return;
         }
         state.drag = Some(drag);
-        return;
     }
-    let wall_target = viewport.as_ref().filter(|_| available).and_then(|view|
-        super::wall::Target::selected(&editor, &session, &context.candidates, view));
-    let wall_origin = wall_target.as_ref().and_then(|target| state.wall.origin(target, session.boundary_revision));
-    if state.owns_mouse {
-        keyboard.clear();
-        return;
-    }
-    if !(available || light_available) || guard.blocked() || context.pointer_over_ui() {
-        return;
-    }
-    let (Some(viewport), Some(camera), Some((cursor, node))) = (viewport, camera, node) else {
-        return;
-    };
-    if !cursor.cursor_over() {
-        return;
-    }
-    let Some(normalized) = cursor.normalized else {
-        return;
-    };
-    if let Some(target) = wall_target {
-        if let Some(origin) = wall_origin {
-            let handle = pick_placement_handle(context.mode.mode, camera, origin,
-                target.scale_basis(), normalized, false, true, context.local_gizmos());
-            if let Some(handle) = capture_gizmo(&mut state, &mouse, handle) {
-                state.wall.start(target, &session, context.mode.mode, camera, node.size(),
-                    origin, handle, normalized, context.snap_settings(), &mut editor);
-                keyboard.clear();
-            }
-        }
-        return;
-    }
-    let Some((record_index, record)) = selected_record(
-        &editor,
-        &session,
-        &context.browser,
-        &context.candidates,
-        &viewport,
-    ) else {
-        return;
-    };
-    let Some(draft) = session.draft.as_ref() else { return; };
-    let Ok(frame) = placement_record_frame(draft, record) else { return; };
-    let frame_pose = match animation.as_deref().filter(|workbench| workbench.owns(&draft.scene_id, &record.id)) {
-        Some(workbench) => {
-            if !workbench.can_pose(&draft.scene_id, &record.id) {
-                return;
-            }
-            let Some(pose) = workbench.pose_for(record, &draft.scene_id) else { return; };
-            Some(AnimationDrag::new(workbench, pose))
-        }
-        None => None,
-    };
-    let origin = if let Some(edit) = &frame_pose { Vec3::from_array(edit.pose.translation) }
-        else if let Ok(origin) = placement_record_world_position(draft, record) { origin }
-        else { return; };
-    let Ok(source_bounds) = crate::authoring::placement_record_bounds(draft, record) else { return; };
-    let Ok(local_before) = record.validated_transform(&draft.scene_id, source_bounds) else { return; };
-    let world_before = frame.as_transform().to_matrix() * local_before.to_matrix();
-    let basis = frame_pose.as_ref().map_or_else(|| placement_scale_basis(frame, record),
-        |edit| super::scale::frame_scale_basis(edit.pose.rotation_degrees));
-    let local = context.local_gizmos();
-    let handle = pick_placement_handle(context.mode.mode, camera, origin, basis, normalized,
-        record.building_preset_id.is_some(), frame_pose.is_none() && yaw_only(record), local)
-        .filter(|handle| local || frame_pose.is_none() || handle.mode() != ViewportMode::Rotate);
-    // 轴、平面和旋转环先取得其原有命中区域，灯界只接管剩余指针位置。
-    let optical = if handle.is_none() && light_available && frame_pose.is_none() {
-        super::light::LightGuide::new(origin, basis, record).and_then(|guide| guide.pick(camera, normalized))
-    } else { None };
-    let Some(handle) = capture_gizmo(&mut state, &mouse, handle.or_else(|| optical.map(|(handle, _)| MoveHandle::Light(handle)))) else {
-        return;
-    };
-    if record.building_preset_id.is_some() && context.validation.pending() {
-        editor.status = "上一项建筑操作仍在校验，请等待完成后继续变换".into();
-        keyboard.clear();
-        return;
-    }
-    if record.building_preset_id.is_some()
-        && controls.level_terrain
-        && handle.mode() == ViewportMode::Move
-    {
-        editor.status = "联合整平需要真实地形表层；请用“吸附地面”，或关闭联合整平后拖动手柄".into();
-        keyboard.clear();
-        return;
-    }
-    let patch_source = match world.patch_source_snapshot(draft, record) {
-        Ok(source) => source,
-        Err(error) => { editor.status = format!("暂不能变换：{error}"); keyboard.clear(); return; }
-    };
-    if session
-        .draft
-        .as_ref()
-        .and_then(|draft| draft.manifest.world_bounds())
-        .is_none()
-    {
-        return;
-    }
-    let Some(start_point) = optical.map(|(_, point)| point).or_else(|| camera.ray(normalized)
-        .and_then(|ray| handle_point(ray, origin, handle)))
-    else {
-        return;
-    };
-    state.drag = Some(MoveDrag {
-        scene_id: session
-            .draft
-            .as_ref()
-            .expect("选中草稿已就绪")
-            .scene_id
-            .clone(),
-        record_index,
-        structure_revision: session.placement_structure_revision,
-        author_revision: session.revision,
-        terrain_revision: session.terrain_revision,
-        terrain_content,
-        before: record.clone(),
-        preview: record.clone(),
-        animation: frame_pose,
-        applied_world: world_before,
-        frame,
-        world_origin: origin,
-        world_before,
-        source_bounds,
-        patch_source,
-        formal_runtime_identity: world.group_runtime_identity(),
-        handle,
-        viewport_mode: context.mode.mode,
-        start_point,
-        start_cursor: normalized,
-        camera,
-        viewport_ui_size: node.size(),
-        building_controls: clipmap_controls_identity(&controls),
-        snapping: context.preferences.as_ref().map_or_else(Default::default, |settings| settings.editor_snapping.sanitized()),
-        translation_control: keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
-        valid: true,
-        preview_applied: false,
-    });
-    editor.status = if matches!(handle, MoveHandle::Light(_)) { format!("正在拖动 {}；Esc 取消", handle.label()) }
-        else { format!("正在拖动 {}；Ctrl 吸附，Esc 取消", handle.label()) };
-    keyboard.clear();
 }
 
 /// 悬停、主键捕获及和弦拒绝对全部普通对象使用同一入口。

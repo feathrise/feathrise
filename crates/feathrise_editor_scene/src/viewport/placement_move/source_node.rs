@@ -236,7 +236,6 @@ use feathrise_editor_animation_model::gizmo::transform::node_scale_basis;
 
 #[derive(SystemParam)]
 pub(crate) struct SourceNodeWorld<'w, 's> {
-    press: crate::viewport::context::ViewportPress<'w, 's>,
     files: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
     inspector: Option<Res<'w, SourceNodeInspector>>,
     selected: Option<Res<'w, SelectedPlacementViewportState>>,
@@ -365,10 +364,11 @@ impl SourceNodeWorld<'_, '_> {
     pub(super) fn update(
         &mut self, state: &mut PlacementMoveState, editor: &mut SceneEditorState,
         session: &EditorAuthoringSession, context: &MoveInputContext,
-        mouse: &ButtonInput<MouseButton>, keyboard: &mut ButtonInput<KeyCode>,
+        pointer: &feathrise_editor_ui::CanvasPointer, keyboard: &mut ButtonInput<KeyCode>,
         available: bool, blocked: bool, asset_host: bool,
         viewport: Option<&SceneEditorViewportState>, view: Option<crate::viewport::context::ViewportPointerFrame>,
     ) {
+        let mouse = &pointer.buttons;
         if self.pending(state, asset_host, editor) {
             state.source_display = None;
             return;
@@ -392,11 +392,11 @@ impl SourceNodeWorld<'_, '_> {
             state.source_display = Some(SourceNodeDisplay { source: current.source.clone(), identity: current.identity, origin, basis });
             if blocked || state.owns_mouse || context.pointer_over_ui() { return; }
             let pressed = mouse.just_pressed(MouseButton::Left);
-            let cursor = if pressed { self.press.start(&view) } else { view.cursor.filter(|_| view.hovered) };
+            let cursor = if pressed { pointer.start(view.hovered, view.cursor) } else { view.cursor.filter(|_| view.hovered) };
             let Some(cursor) = cursor else { return; };
             let Some(handle) = pick_placement_handle(mode, view.camera, origin, basis, cursor, false, false, true) else { return; };
             state.hover = Some(handle);
-            if !pressed || mouse.any_pressed([MouseButton::Right, MouseButton::Middle]) { return; }
+            if !pressed || !pointer.primary_active() { return; }
             let Some(start_point) = view.camera.ray(cursor).and_then(|ray| handle_point(ray, origin, handle)) else { return; };
             // 标签、文档、实体、完整父矩阵和相机共同定义手势所有权。
             state.capture_mouse();
@@ -411,13 +411,12 @@ impl SourceNodeWorld<'_, '_> {
         if let Some(mut drag) = state.source_drag.take() {
             // 清理快捷键前先冻结 Ctrl 电平；否则临时吸附在被捕获的手势里永远失效。
             let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-            let escaped = keyboard.just_pressed(KeyCode::Escape)
-                || mouse.any_pressed([MouseButton::Right, MouseButton::Middle]);
+            let escaped = keyboard.just_pressed(KeyCode::Escape) || !pointer.primary_active();
             keyboard.clear();
             let current = current.filter(|current| current.source.same(&drag.source)
                 && current.identity == drag.identity && current.visual_pose == drag.applied);
             let cursor = view.filter(|view| view.camera == drag.camera)
-                .and_then(|view| view.cursor);
+                .and_then(|view| pointer.position(view.cursor));
             if escaped || mode != drag.mode || current.is_none() || cursor.is_none() {
                 self.restore(&drag);
                 state.source_display = None;

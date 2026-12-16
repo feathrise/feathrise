@@ -129,7 +129,7 @@ pub(super) fn input(
     media: Res<AssetPreviewWorkspace>,
     settings: Option<Res<feathrise_editor_core::EditorSettings>>,
     documents: Res<AnimationHost>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    pointer: feathrise_editor_ui::CanvasPointer,
     mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
     mut state: ResMut<AnimationEditorState>,
     mut interaction: ResMut<PoseInputState>,
@@ -170,8 +170,13 @@ pub(super) fn input(
         .as_ref()
         .is_some_and(|k| k.just_pressed(KeyCode::Escape));
     let scene_frame = targets.scene_frame();
+    let mouse = &pointer.buttons;
+    let released = mouse.just_released(MouseButton::Left);
+    let primary = pointer.primary_active();
+    let control = keys.as_ref().is_some_and(|keys|
+        keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
     let camera = camera(scene_frame.is_some(), Some(&documents), &canvases, &cameras)
-        .and_then(|(camera, cursor, hovered)| Some((camera, cursor?, hovered)));
+        .and_then(|(camera, cursor, hovered)| Some((camera, pointer.position(cursor)?, hovered)));
     if let Some(gesture) = interaction.gesture.take() {
         state.pose_mouse_owned = true;
         // 编辑权限随动作和工具页变化，失效时还原按下前的姿势，禁止松手自动插帧。
@@ -185,7 +190,7 @@ pub(super) fn input(
             && state.active_clip() == gesture.clip
             && (!state.in_place_rig_preview() || runtime.published_pose.as_ref()
                 .is_some_and(|pose| targets.frame(&state, &runtime, pose, gesture.node).is_some()))
-            && camera.is_some();
+            && primary && camera.is_some_and(|(camera, ..)| gesture.camera == camera);
         if !valid {
             if let Some(s) = state.sessions.get_mut(&gesture.source) {
                 s.pose = gesture.previous;
@@ -194,85 +199,7 @@ pub(super) fn input(
             return;
         }
         let (_, at, _) = camera.unwrap();
-        let mut value = gesture.before;
-        let mut ik = None;
-        let control = keys.as_ref().is_some_and(|keys|
-            keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
-        if let Some(delta) = gesture.handle.drag(gesture.camera, gesture.origin, gesture.basis,
-            gesture.start, at, gesture.snapping, control) {
-            match delta {
-                TransformDelta::Move(delta) if gesture.chain.is_some() => {
-                    let chain = gesture.chain.expect("IK 手柄持有按下帧的骨链");
-                    if delta != Vec3::ZERO {
-                        match super::kinematics::solve(chain, gesture.origin + delta) {
-                            Ok((rotations, clamped)) => {
-                                if clamped { state.status = "已到达骨链可及的边界".into(); }
-                                ik = Some((chain.nodes, rotations));
-                            }
-                            Err(error) => state.status = error,
-                        }
-                    }
-                }
-                TransformDelta::Move(delta) => {
-                    let local_delta = gesture.parent.inverse().transform_vector3(delta);
-                    // 父级缩放为零时世界位移无法逆算为局部坐标，不能写入非有限关键帧。
-                    if local_delta.is_finite() { value.translation += local_delta; }
-                }
-                TransformDelta::Scale(factor) => {
-                    if let TransformHandle::Scale(target) = gesture.handle {
-                        for axis in MoveAxis::ALL {
-                            let affected = match target {
-                                ScaleTarget::Uniform => true,
-                                ScaleTarget::Axis(selected) => selected == axis,
-                                ScaleTarget::Plane(plane) => plane.normal() != axis,
-                            };
-                            if affected { value.scale[axis.index()] *= factor; }
-                        }
-                        if !value.scale.is_finite() { value = gesture.before; }
-                    }
-                }
-                TransformDelta::Rotate { axis, radians } => {
-                    if radians != 0.0 {
-                        let (_, parent, _) = gesture.parent.to_scale_rotation_translation();
-                        let rotated = parent.inverse() * Quat::from_axis_angle(axis, radians)
-                            * parent * gesture.before.rotation;
-                        if rotated.is_finite() { value.rotation = rotated.normalize(); }
-                    }
-                }
-            }
-        }
-        let Some(property) = PoseProperty::for_tool(gesture.handle.mode()) else { return };
-        let moved = value != gesture.before || ik.is_some();
-        if let Some(s) = state.current_mut() {
-            let changed = if let Some(([upper, middle, _], [a, b])) = ik {
-                // 两个局部旋转进入同一份姿势，末端的局部位移始终不变。
-                let first = s.set_pose(upper, a, PoseProperty::Rotation);
-                s.set_pose(middle, b, PoseProperty::Rotation) || first
-            } else if !moved {
-                let changed = s.pose != gesture.previous;
-                if changed {
-                    s.pose = gesture.previous.clone();
-                }
-                changed
-            } else {
-                s.set_pose(gesture.node, value, property)
-            };
-            if changed {
-                state.pose_revision = state.pose_revision.wrapping_add(1);
-            }
-        }
-        if mouse.pressed(MouseButton::Left) {
-            interaction.gesture = Some(gesture);
-        } else {
-            if moved {
-                if state.auto_key {
-                    super::control::action(&mut state, super::components::AnimationAction::InsertPose);
-                } else {
-                    state.status = "继续调整骨骼，或将整组姿势插入当前帧".into();
-                }
-            }
-            state.changed();
-        }
+        update_pose_drag(&mut state, &mut interaction, gesture, at, control, released);
         return;
     }
     if !available
@@ -330,14 +257,8 @@ pub(super) fn input(
             return;
         }
     }
-    if !hovered
-        || !mouse.just_pressed(MouseButton::Left)
-        || [MouseButton::Right, MouseButton::Middle]
-            .into_iter()
-            .any(|b| mouse.pressed(b) || mouse.just_released(b))
-    {
-        return;
-    }
+    if !primary || !mouse.just_pressed(MouseButton::Left) { return; }
+    let Some(start) = pointer.start(hovered, Some(at)) else { return; };
     let Some(pose) = runtime.published_pose.as_ref() else {
         return;
     };
@@ -355,7 +276,7 @@ pub(super) fn input(
         let basis = node_scale_basis(parent, pose.local[node]);
         let handles = TransformHandles::from(pose_mode(&state));
         if state.editable()
-            && let Some(handle) = handles.pick(camera, origin, basis, at, false, false, true)
+            && let Some(handle) = handles.pick(camera, origin, basis, start, false, false, true)
         {
             let chain = if s.ik_enabled && handle.mode() == PoseTool::Move && !state.retargeting() {
                 let root = scene_frame.map_or(Mat4::IDENTITY, |(_, _, world)| world);
@@ -368,7 +289,7 @@ pub(super) fn input(
                     }
                 }
             } else { None };
-            interaction.gesture = Some(PoseGesture {
+            let gesture = PoseGesture {
                 chain,
                 source: state.source().expect("已验证当前动画源").to_owned(),
                 revision: state.revision,
@@ -380,12 +301,12 @@ pub(super) fn input(
                 snapping: feathrise_editor_core::EditorSettings::snapping(settings.as_deref()),
                 parent,
                 origin,
-                start: at,
+                start,
                 camera,
                 scene_frame,
                 basis,
                 handle,
-            });
+            };
             if state.pose_tool == PoseTool::Transform && let Some(session) = state.current_mut() {
                 session.select_tool_channel(handle.mode());
             }
@@ -393,6 +314,11 @@ pub(super) fn input(
             state.seek(pose.time);
             state.playing = false;
             state.pose_mouse_owned = true;
+            if released {
+                update_pose_drag(&mut state, &mut interaction, gesture, at, control, true);
+            } else {
+                interaction.gesture = Some(gesture);
+            }
             return;
         }
     }
@@ -410,10 +336,98 @@ pub(super) fn input(
     interaction.pick = Some(PosePick {
         source,
         revisions: Some((state.revision, selection.revision)),
-        task: AsyncComputeTaskPool::get().spawn(async move { skeleton::pick(&pose, view, at) }),
+        task: AsyncComputeTaskPool::get().spawn(async move { skeleton::pick(&pose, view, start) }),
     });
     state.playing = false;
     state.pose_mouse_owned = true;
+}
+
+/// 按下即松手与跨帧拖动共用同一套变换和自动插帧。调用前已核对画布、来源与鼠标所有权。
+fn update_pose_drag(
+    state: &mut AnimationEditorState,
+    interaction: &mut PoseInputState,
+    gesture: PoseGesture,
+    at: Vec2,
+    control: bool,
+    released: bool,
+) {
+    let mut value = gesture.before;
+    let mut ik = None;
+    if let Some(delta) = gesture.handle.drag(gesture.camera, gesture.origin, gesture.basis,
+        gesture.start, at, gesture.snapping, control) {
+        match delta {
+            TransformDelta::Move(delta) if gesture.chain.is_some() => {
+                let chain = gesture.chain.expect("IK 手柄持有按下帧的骨链");
+                if delta != Vec3::ZERO {
+                    match super::kinematics::solve(chain, gesture.origin + delta) {
+                        Ok((rotations, clamped)) => {
+                            if clamped { state.status = "已到达骨链可及的边界".into(); }
+                            ik = Some((chain.nodes, rotations));
+                        }
+                        Err(error) => state.status = error,
+                    }
+                }
+            }
+            TransformDelta::Move(delta) => {
+                let local_delta = gesture.parent.inverse().transform_vector3(delta);
+                // 父级缩放为零时世界位移无法逆算为局部坐标，不能写入非有限关键帧。
+                if local_delta.is_finite() { value.translation += local_delta; }
+            }
+            TransformDelta::Scale(factor) => {
+                if let TransformHandle::Scale(target) = gesture.handle {
+                    for axis in MoveAxis::ALL {
+                        let affected = match target {
+                            ScaleTarget::Uniform => true,
+                            ScaleTarget::Axis(selected) => selected == axis,
+                            ScaleTarget::Plane(plane) => plane.normal() != axis,
+                        };
+                        if affected { value.scale[axis.index()] *= factor; }
+                    }
+                    if !value.scale.is_finite() { value = gesture.before; }
+                }
+            }
+            TransformDelta::Rotate { axis, radians } => {
+                if radians != 0.0 {
+                    let (_, parent, _) = gesture.parent.to_scale_rotation_translation();
+                    let rotated = parent.inverse() * Quat::from_axis_angle(axis, radians)
+                        * parent * gesture.before.rotation;
+                    if rotated.is_finite() { value.rotation = rotated.normalize(); }
+                }
+            }
+        }
+    }
+    let Some(property) = PoseProperty::for_tool(gesture.handle.mode()) else { return };
+    let moved = value != gesture.before || ik.is_some();
+    if let Some(s) = state.current_mut() {
+        let changed = if let Some(([upper, middle, _], [a, b])) = ik {
+            // 两个局部旋转进入同一份姿势，末端的局部位移始终不变。
+            let first = s.set_pose(upper, a, PoseProperty::Rotation);
+            s.set_pose(middle, b, PoseProperty::Rotation) || first
+        } else if !moved {
+            let changed = s.pose != gesture.previous;
+            if changed {
+                s.pose = gesture.previous.clone();
+            }
+            changed
+        } else {
+            s.set_pose(gesture.node, value, property)
+        };
+        if changed {
+            state.pose_revision = state.pose_revision.wrapping_add(1);
+        }
+    }
+    if !released {
+        interaction.gesture = Some(gesture);
+    } else {
+        if moved {
+            if state.auto_key {
+                super::control::action(state, super::components::AnimationAction::InsertPose);
+            } else {
+                state.status = "继续调整骨骼，或将整组姿势插入当前帧".into();
+            }
+        }
+        state.changed();
+    }
 }
 
 fn draw(
@@ -844,6 +858,30 @@ mod tests {
         assert_eq!(app.world().resource::<GlbTreeSelection>().pending_node(state.source().unwrap()), Some(0));
         click_published_move_handle(&mut app, canvas);
         assert!(app.world().resource::<PoseInputState>().gesture.is_some());
+    }
+
+    #[test]
+    fn interrupted_pose_drag_never_inserts_a_key() {
+        for reason in ["丢失左键", "中键导航", "右键取消", "视口变宽"] {
+            let (mut app, canvas, at) = fixture(true);
+            begin_move(&mut app, canvas, at);
+            if reason == "视口变宽" {
+                app.world_mut().get_mut::<ComputedNode>(canvas).unwrap().size.x += 80.;
+            }
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.release(MouseButton::Left);
+            match reason {
+                "丢失左键" => mouse.clear(),
+                "中键导航" => mouse.press(MouseButton::Middle),
+                "右键取消" => mouse.press(MouseButton::Right),
+                _ => {}
+            }
+            app.update();
+            let state = app.world().resource::<AnimationEditorState>();
+            assert!(app.world().resource::<PoseInputState>().gesture.is_none(), "{reason}");
+            assert!(state.current().unwrap().pose.is_none(), "{reason}");
+            assert!(state.pending.is_none() && !state.current().unwrap().dirty(), "{reason}");
+        }
     }
 
     #[test]

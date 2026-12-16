@@ -12,9 +12,7 @@ pub(crate) enum ViewportHost {
 
 pub(crate) use feathrise_editor_core::viewport::ViewportWorkspace;
 
-/// 编辑画布与文件列表的小预览可以同屏，只有这个画布承载文档编辑工具。
-#[derive(Component, Clone, Default)]
-pub(crate) struct DocumentCanvas;
+pub(crate) use feathrise_editor_ui::DocumentCanvas;
 
 /// 可以在小预览和编辑器之间转移的媒体内容，不同时注册两次鼠标目标。
 #[derive(Component, Clone, Default)]

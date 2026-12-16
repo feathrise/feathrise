@@ -8,8 +8,8 @@ mod systems;
 mod tests;
 
 use crate::InteractionButton;
-pub use components::EditorButtonClick;
-pub use pointer_hit::UiPointerHit;
+pub use components::{DocumentCanvas, EditorButtonClick};
+pub use pointer_hit::{CanvasPointer, UiPointerHit};
 pub use systems::{EditorButtonInput, update_editor_button_clicks};
 
 use bevy::{input::InputSystems, prelude::*, ui::UiSystems};

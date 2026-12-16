@@ -32,11 +32,12 @@ pub(super) fn input(
     mut motion: Option<ResMut<AnimationPreviewRuntime>>,
     binding: Option<Res<WeightBinding>>,
     navigation: Res<AssetPreviewNavigation>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    input: feathrise_editor_ui::CanvasPointer,
     mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
     pointer: ViewportPointer,
     mut bones: ResMut<BoneTargets>,
 ) {
+    let mouse = &input.buttons;
     state.mouse = false;
     let canvas = pointer.frame(target.host());
     let moving = animation.as_deref().is_some_and(AnimationEditorState::weight_motion_active);
@@ -85,6 +86,83 @@ pub(super) fn input(
         state.bump();
         return;
     }
+    if state.stroke.is_none() {
+        if !enabled || !gate.can_press(&editor) || state.busy() || bones.picking()
+            || !mouse.just_pressed(MouseButton::Left) || !input.primary_active()
+            || !pointer.accepts(target.host()) { return; }
+        let Some(frame) = canvas else { return; };
+        let Some(position) = input.start(frame.hovered, frame.cursor) else { return; };
+        let view = frame.camera;
+        let Some(session) = state.session.as_ref() else {
+            return;
+        };
+        if session.tool == Tool::Bone {
+            // 骨骼点击只更新当前关节，播放仍使用已发布的动作姿态。
+            let pose = moving.then(|| motion.as_deref().and_then(|motion| motion.published_pose.as_ref())).flatten();
+            bones.request_pick(session, view, pose, position);
+            state.mouse = true;
+            return;
+        }
+        let problem = if moving {
+            let (Some(animation), Some(motion), Some(binding)) = (
+                animation.as_deref_mut(),
+                motion.as_deref_mut(),
+                binding.as_deref(),
+            ) else {
+                return;
+            };
+            let Some((frame, root)) = motion.freeze_weight_frame(animation, binding, &session.key.path)
+            else {
+                state.notice = "请等待工程动作的当前姿态显示后再操作".into();
+                state.bump();
+                return;
+            };
+            Some(Gesture::new(
+                Bookmark {
+                    frame,
+                    view: navigation.view,
+                },
+                root,
+                std::sync::Arc::downgrade(motion.published_pose.as_ref().expect("冻结动作帧必须有已发布姿态")),
+            ))
+        } else {
+            None
+        };
+        let brush = session.brush();
+        let dabs = if brush.tool.paint() {
+            VecDeque::from([position])
+        } else {
+            VecDeque::new()
+        };
+        let extend = keys
+            .as_ref()
+            .is_some_and(|keys| keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
+        // 静置索引用模型局部坐标，动作采样已包含实例世界变换，不能再乘一次。
+        let projection = view.projection();
+        let projection = if !moving && target.preview.scene_tool_active() {
+            let Some(local) = projection.in_model_space(target.world_from_model()) else { return };
+            local
+        } else { projection };
+        state.stroke = Some(Stroke {
+            surface: session.surface,
+            document: std::sync::Arc::downgrade(&session.doc),
+            before: session.drafts[session.surface].weights.clone(),
+            brush,
+            view: projection,
+            latest: position,
+            last_queued: position,
+            dabs,
+            extend,
+            released: false,
+            cancelled: false,
+            cancelled_by_user: false,
+            problem,
+        });
+        state.mouse = true;
+        // 快速笔画也要取到真实终点。不能延迟到下一帧再把那时的鼠标位置当作松手。
+        if !mouse.just_released(MouseButton::Left) { return; }
+    }
+
     if let Some(stroke) = state.stroke.as_mut() {
         let escape = keys
             .as_ref()
@@ -92,7 +170,8 @@ pub(super) fn input(
         if escape && let Some(keys) = keys.as_deref_mut() {
             keys.clear_just_pressed(KeyCode::Escape);
         }
-        let release = mouse.just_released(MouseButton::Left) || !mouse.pressed(MouseButton::Left);
+        let release = mouse.just_released(MouseButton::Left);
+        let position = canvas.and_then(|frame| input.position(frame.cursor));
         if escape
             || !enabled
             || stroke.problem.as_ref().is_some_and(|gesture| {
@@ -103,15 +182,12 @@ pub(super) fn input(
             || canvas.is_none_or(|frame| frame.camera.size != stroke.view.size)
             || stroke.problem.is_none() && target.preview.scene_tool_active()
                 && canvas.is_none_or(|frame| frame.camera.projection().in_model_space(target.world_from_model()) != Some(stroke.view))
-            || mouse.pressed(MouseButton::Right)
-            || mouse.pressed(MouseButton::Middle)
+            || !input.primary_active() || position.is_none()
         {
             stroke.cancelled = true;
             stroke.cancelled_by_user = escape;
             stroke.dabs.clear();
-        } else if let Some(frame) = canvas
-            && let Some(position) = frame.cursor
-        {
+        } else if let (Some(frame), Some(position)) = (canvas, position) {
             let normalized = position.clamp(Vec2::splat(-0.5), Vec2::splat(0.5));
             if !stroke.brush.tool.paint() || frame.cursor_over {
                 stroke.advance(normalized, release);
@@ -144,93 +220,7 @@ pub(super) fn input(
                 }
             }
         }
-        return;
     }
-    if !enabled
-        || !gate.can_press(&editor)
-        || state.busy()
-        || bones.picking()
-        || !mouse.just_pressed(MouseButton::Left)
-        || mouse.pressed(MouseButton::Right)
-        || mouse.pressed(MouseButton::Middle)
-        || !pointer.accepts(target.host())
-    {
-        return;
-    }
-    let Some(frame) = canvas else {
-        return;
-    };
-    if !frame.hovered {
-        return;
-    }
-    let Some(position) = frame.cursor else { return };
-    let view = frame.camera;
-    let Some(session) = state.session.as_ref() else {
-        return;
-    };
-    if session.tool == Tool::Bone {
-        // 骨骼点击只更新当前关节，播放仍使用已发布的动作姿态。
-        let pose = moving.then(|| motion.as_deref().and_then(|motion| motion.published_pose.as_ref())).flatten();
-        bones.request_pick(session, view, pose, position);
-        state.mouse = true;
-        return;
-    }
-    let problem = if moving {
-        let (Some(animation), Some(motion), Some(binding)) = (
-            animation.as_deref_mut(),
-            motion.as_deref_mut(),
-            binding.as_deref(),
-        ) else {
-            return;
-        };
-        let Some((frame, root)) = motion.freeze_weight_frame(animation, binding, &session.key.path)
-        else {
-            state.notice = "请等待工程动作的当前姿态显示后再操作".into();
-            state.bump();
-            return;
-        };
-        Some(Gesture::new(
-            Bookmark {
-                frame,
-                view: navigation.view,
-            },
-            root,
-            std::sync::Arc::downgrade(motion.published_pose.as_ref().expect("冻结动作帧必须有已发布姿态")),
-        ))
-    } else {
-        None
-    };
-    let brush = session.brush();
-    let dabs = if brush.tool.paint() {
-        VecDeque::from([position])
-    } else {
-        VecDeque::new()
-    };
-    let extend = keys
-        .as_ref()
-        .is_some_and(|keys| keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
-    // 静置索引用模型局部坐标，动作采样已包含实例世界变换，不能再乘一次。
-    let projection = view.projection();
-    let projection = if !moving && target.preview.scene_tool_active() {
-        let Some(local) = projection.in_model_space(target.world_from_model()) else { return };
-        local
-    } else { projection };
-    state.stroke = Some(Stroke {
-        surface: session.surface,
-        document: std::sync::Arc::downgrade(&session.doc),
-        before: session.drafts[session.surface].weights.clone(),
-        brush,
-        view: projection,
-        latest: position,
-        last_queued: position,
-        dabs,
-        extend,
-        released: false,
-        cancelled: false,
-        cancelled_by_user: false,
-        problem,
-    });
-    state.mouse = true;
 }
 
 #[derive(Component)]

@@ -47,7 +47,6 @@ pub(super) enum Prepared {
     Selection {
         selected: MeshSelection,
         camera: MoveCamera,
-        viewport_size: Vec2,
     },
 }
 

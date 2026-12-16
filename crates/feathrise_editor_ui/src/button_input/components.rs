@@ -2,6 +2,10 @@
 
 use bevy::prelude::*;
 
+/// 编辑画布与文件列表的小预览可以同屏，只有这个画布承载文档编辑工具。
+#[derive(Component, Clone, Default)]
+pub struct DocumentCanvas;
+
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EditorButtonClick {
     pub(super) clicked: bool,

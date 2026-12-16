@@ -3,11 +3,73 @@
 use bevy::{
     camera::RenderTarget,
     ecs::system::SystemParam,
-    picking::{Pickable, pointer::Location},
+    picking::{Pickable, pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput}},
     prelude::*,
     ui::{CalculatedClip, UiStack},
     window::PrimaryWindow,
 };
+
+use super::DocumentCanvas;
+
+/// 同一帧可能先按下、移动、松开，再移到别处。手势两端使用各自的事件，连续拖动读取当前光标。
+#[derive(SystemParam)]
+pub struct CanvasPointer<'w, 's> {
+    pub buttons: Res<'w, ButtonInput<MouseButton>>,
+    events: Option<Res<'w, Messages<PointerInput>>>,
+    hit: UiPointerHit<'w, 's>,
+    document: Query<'w, 's, Entity, With<DocumentCanvas>>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    controls: Query<'w, 's, (), With<crate::UiInteraction>>,
+}
+
+impl CanvasPointer<'_, '_> {
+    /// 丢失按键状态或同时导航时结束捕获，不能把输入中断当作确认。
+    pub fn primary_active(&self) -> bool {
+        let mouse = &self.buttons;
+        (mouse.pressed(MouseButton::Left) || mouse.just_released(MouseButton::Left))
+            && ![MouseButton::Right, MouseButton::Middle].into_iter()
+                .any(|button| mouse.pressed(button) || mouse.just_released(button))
+    }
+
+    pub fn start(&self, hovered: bool, cursor: Option<Vec2>) -> Option<Vec2> {
+        self.start_on(self.document.single().ok(), PointerButton::Primary, cursor.filter(|_| hovered))
+    }
+
+    pub fn start_on(&self, canvas: Option<Entity>, button: PointerButton, fallback: Option<Vec2>) -> Option<Vec2> {
+        let Some(press) = self.location(button, true) else { return fallback; };
+        let canvas = canvas?;
+        if !self.hit.covers(press, canvas) { return None; }
+        let start = self.hit.normalized(press, canvas)?;
+        // 光标已经移开时，按原位置检查遮挡。渲染层可冒泡到画布，按钮和浮窗不能穿透。
+        if fallback != Some(start) {
+            let hit = self.hit.target_at(press, |_| true)?;
+            let owner = std::iter::once(hit).chain(self.parents.iter_ancestors(hit))
+                .find(|entity| self.controls.contains(*entity))?;
+            if owner != canvas { return None; }
+        }
+        Some(start)
+    }
+
+    pub fn position(&self, cursor: Option<Vec2>) -> Option<Vec2> {
+        if !self.buttons.just_released(MouseButton::Left) { return cursor; }
+        self.release_on(self.document.single().ok(), PointerButton::Primary, cursor)
+    }
+
+    /// 捕获后允许拖出画布。只在没有原始事件时沿用当前光标。
+    pub fn release_on(&self, canvas: Option<Entity>, button: PointerButton, fallback: Option<Vec2>) -> Option<Vec2> {
+        let Some(release) = self.location(button, false) else { return fallback; };
+        self.hit.normalized(release, canvas?)
+    }
+
+    fn location(&self, button: PointerButton, down: bool) -> Option<&Location> {
+        self.events.as_ref()?.iter_current_update_messages()
+            .filter(|event| event.pointer_id == PointerId::Mouse && match event.action {
+                PointerAction::Press(b) => down && b == button,
+                PointerAction::Release(b) => !down && b == button,
+                _ => false,
+            }).last().map(|event| &event.location)
+    }
+}
 
 /// 输入系统从原事件传入位置，同帧后续移动不会改变这次按下的目标。
 #[derive(SystemParam)]

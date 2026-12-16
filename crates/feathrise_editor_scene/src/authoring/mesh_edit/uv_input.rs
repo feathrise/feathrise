@@ -3,6 +3,7 @@ use super::{MeshEditAction, MeshEditState, MeshElementKind, MeshSurfaceAction, M
     native_source::NativeSource, selection::MeshSelection};
 use bevy::{ecs::system::SystemParam, input::mouse::{AccumulatedMouseScroll, MouseScrollUnit}, prelude::*,
     window::PrimaryWindow};
+use bevy::picking::pointer::PointerButton;
 use feathrise_editor_ui::{UiInteraction, localization::EditorLocale};
 use std::sync::{Arc, Weak};
 
@@ -68,9 +69,10 @@ impl MeshEditState {
     }
 
     /// 只在文档、焦点、鼠标门和网格身份均由 handle_input 验证后运行。
-    pub(super) fn uv_input(&mut self, pointer: &Pointer, mouse: &ButtonInput<MouseButton>,
+    pub(super) fn uv_input(&mut self, pointer: &Pointer, input: &feathrise_editor_ui::CanvasPointer,
         keyboard: &mut ButtonInput<KeyCode>, request: &mut Option<MeshEditAction>, modified: bool,
         status: &mut String) -> bool {
+        let mouse = &input.buttons;
         if !self.surface_open() || self.paint_open() || self.nodes_open() { return false; }
         let expanded = self.uv_expanded();
         if (self.uv_dragging() || self.surface.view.picking())
@@ -116,10 +118,23 @@ impl MeshEditState {
             else { self.cancel_uv_drag(); return expanded; };
         let Some((entity, transform, node, _, _, interaction)) = pointer.images.iter().find(|(entity, _, node, visible, host, interaction)|
             host.copied() == owner && visible.get() && node.size().min_element() > 0.
-                && self.surface.canvas.drag.as_ref().map_or(**interaction != UiInteraction::None, |d| d.entity == *entity))
+                && self.surface.canvas.drag.as_ref().map_or_else(
+                    || **interaction != UiInteraction::None || mouse.any_just_pressed([MouseButton::Left, MouseButton::Middle]),
+                    |d| d.entity == *entity))
             else { self.cancel_uv_drag(); return expanded; };
         let Some(position) = node.normalize_point(*transform, point).map(|p| p + Vec2::splat(0.5))
             else { self.cancel_uv_drag(); return true; };
+        let pan = self.surface.canvas.drag.as_ref().map_or(mouse.just_pressed(MouseButton::Middle), |d| d.pan);
+        let (button, other, kind) = if pan { (MouseButton::Middle, MouseButton::Left, PointerButton::Middle) }
+            else { (MouseButton::Left, MouseButton::Middle, PointerButton::Primary) };
+        let hovered = *interaction != UiInteraction::None;
+        let center = Vec2::splat(0.5);
+        let start = if self.surface.canvas.drag.is_none() && mouse.just_pressed(button) {
+            // 原始按下点决定由三维视口还是 UV 画布接管。松手时交互态可能已经变回悬停。
+            let fallback = (hovered && (pan || *interaction == UiInteraction::Pressed)).then_some(position - center);
+            input.start_on(Some(entity), kind, fallback).map(|p| p + center)
+        } else { None };
+        if self.surface.canvas.drag.is_none() && !hovered && start.is_none() { return expanded; }
         if !self.surface.view.ready() || self.surface.view.picking() { return true; }
         let source = Arc::downgrade(self.surface_source().expect("surface_open"));
         let canvas = &mut self.surface.canvas;
@@ -130,19 +145,22 @@ impl MeshEditState {
                 let lines = match wheel.unit { MouseScrollUnit::Line => wheel.delta.y, MouseScrollUnit::Pixel => wheel.delta.y / 48. };
                 view.zoom(position, 1.15_f32.powf(lines));
             }
-            let pan = mouse.just_pressed(MouseButton::Middle);
-            if !pan && (!mouse.just_pressed(MouseButton::Left) || *interaction != UiInteraction::Pressed) { return true; }
-            canvas.drag = Some(Drag { entity, source: source.clone(), selection: self.selected.clone(), start: position,
-                last: position, pan, extend: keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) });
+            let Some(start) = start else { return true; };
+            canvas.drag = Some(Drag { entity, source: source.clone(), selection: self.selected.clone(), start,
+                last: start, pan, extend: keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) });
         }
         let drag = canvas.drag.as_mut().unwrap();
-        if !source.ptr_eq(&drag.source) || !drag.selection.same_snapshot(&self.selected) {
+        if !source.ptr_eq(&drag.source) || !drag.selection.same_snapshot(&self.selected)
+            || mouse.any_pressed([MouseButton::Right, other]) || mouse.just_pressed(other) {
             self.cancel_uv_drag();
             return true;
         }
-        let button = if drag.pan { MouseButton::Middle } else { MouseButton::Left };
         let released = mouse.just_released(button);
-        if !released && !mouse.pressed(button) { self.cancel_uv_drag(); return true; }
+        let position = if released {
+            let Some(end) = input.release_on(Some(entity), kind, Some(position - center))
+                else { self.cancel_uv_drag(); return true; };
+            end + center
+        } else if mouse.pressed(button) { position } else { self.cancel_uv_drag(); return true; };
         let delta = position - drag.start;
         let moved = (delta * node.size() * node.inverse_scale_factor()).length() >= 3.;
         let translate = view.mode == UvMode::Move && !self.selected.is_empty();

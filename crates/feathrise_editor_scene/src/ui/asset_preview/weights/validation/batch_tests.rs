@@ -189,6 +189,38 @@ fn encoding_discards_partial_snapshot_after_weight_revision_changes() {
 }
 
 #[test]
+fn fast_weight_brush_keeps_both_ends_and_interrupted_brush_discards_queued_dabs() {
+    use bevy::ecs::system::RunSystemOnce;
+    use crate::{authoring::test_support::{asset_pointer_canvas, quick_drag}, ui::asset_preview::AssetPreviewNavigation};
+
+    for interrupted in [false, true] {
+        let (_root, mut app) = fixture();
+        app.init_resource::<AssetPreviewNavigation>().init_resource::<BoneTargets>();
+        asset_pointer_canvas(&mut app, Vec3::ZERO);
+        let world = app.world_mut();
+        world.resource_mut::<WeightEditor>().session.as_mut().unwrap().set_tool(Tool::Add);
+        let (from, to) = (Vec2::new(-0.1, 0.), Vec2::new(0.15, 0.));
+        if interrupted {
+            world.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+            world.run_system_once(input::input).unwrap();
+            *world.resource_mut::<ButtonInput<MouseButton>>() = default();
+        } else {
+            quick_drag(&mut app, from, to);
+        }
+        let world = app.world_mut();
+        world.run_system_once(input::input).unwrap();
+        let stroke = world.resource::<WeightEditor>().stroke.as_ref().expect("真实画笔应捕获笔画");
+        if interrupted {
+            assert!(stroke.cancelled && stroke.dabs.is_empty());
+        } else {
+            assert!(stroke.released && !stroke.cancelled);
+            assert!(stroke.dabs.front().unwrap().abs_diff_eq(from, 1e-6));
+            assert!(stroke.dabs.back().unwrap().abs_diff_eq(to, 1e-6));
+        }
+    }
+}
+
+#[test]
 fn escaped_weight_task_reports_weight_cancellation_and_restores_previous_draft() {
     let (root, mut app) = fixture();
     let original = std::fs::read(&root.0).unwrap();

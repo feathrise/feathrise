@@ -775,7 +775,7 @@ pub(super) fn handle_input(
     mut session: ResMut<EditorAuthoringSession>,
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     key_events: Option<Res<bevy::ecs::message::Messages<bevy::input::keyboard::KeyboardInput>>>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    pointer: feathrise_editor_ui::CanvasPointer,
     uv_pointer: super::uv_input::Pointer,
     viewport: Option<Res<SceneEditorViewportState>>,
     mode: Res<ViewportModeState>,
@@ -787,6 +787,7 @@ pub(super) fn handle_input(
     writes: Option<Res<FileWriteReservations>>,
 ) {
     // 公共对象上下文也只读编辑模式状态；先提取常量大小的身份/门，再取得状态写权，避免读写冲突。
+    let mouse = &*pointer.buttons;
     let external_owns_mouse = owners.p0().owns_mouse();
     let (asset_host, asset_frame, view, asset_target_current) = {
         let state = inputs.p1();
@@ -977,10 +978,14 @@ pub(super) fn handle_input(
     if !state.active() && guard.blocked() {
         return; // 数字捕获在松键帧已清空，公共门仍持有该次释放；只拦新会话，不能用自身预览的门取消自己。
     }
+    // MoveCamera 的投影已包含当前画布尺寸和 DPI，手势与异步结果只需核对这一份快照。
     let camera = view.map(|view| view.camera);
-    let view_size = camera.map(|camera| camera.size);
-    let cursor = view.and_then(|view| view.cursor);
-    let pointer_over_viewport = view.is_some_and(|view| view.hovered) && !pointer_over_ui;
+    let cursor = view.and_then(|view| pointer.position(view.cursor));
+    let pointer_over_viewport = view.is_some_and(|view| view.hovered) && !pointer_over_ui
+        && cursor.is_some_and(|p| p.abs().max_element() <= 0.5);
+    let press_cursor = if state.active() && !pointer_over_ui && mouse.just_pressed(MouseButton::Left) && pointer.primary_active() {
+        view.as_ref().and_then(|frame| pointer.start(frame.hovered, frame.cursor))
+    } else { None };
     let document_available = context_ready
         && !session.saving
         && !editor.save_requested
@@ -1153,7 +1158,7 @@ pub(super) fn handle_input(
                 (Some(EditTarget::Native(target)), Some(frame)) if frame.matches_scene_target(target))
             && state.kind == pick.kind && state.tool == pick.tool && state.selected.same_snapshot(&pick.original)
             && state.world_mesh.as_ref().is_some_and(|mesh| Arc::ptr_eq(mesh, &pick.mesh))
-            && camera == Some(pick.camera) && view_size == Some(pick.viewport_size);
+            && camera == Some(pick.camera);
         let cancel = keyboard.just_pressed(KeyCode::Escape) || request == Some(MeshEditAction::Cancel)
             || mouse.just_pressed(MouseButton::Right) || mouse.just_pressed(MouseButton::Middle);
         let kind = match request {
@@ -1238,8 +1243,7 @@ pub(super) fn handle_input(
             return;
         }
         // 同版来源仅等待事件冲刷时保留真实按键和指针起点；确认前不发布未核验的结果。
-        let requested_pointer = request.is_none() && pointer_over_viewport && cursor.is_some()
-            && !release_was_captured && mouse.just_pressed(MouseButton::Left)
+        let requested_pointer = request.is_none() && press_cursor.is_some() && !release_was_captured
             && !mouse.any_pressed([MouseButton::Right, MouseButton::Middle]);
         starting_while_waiting = !frame.ready && frame.waiting_for_assets && !frame.busy
             && frame.matches_scene_target(target) && state.world_mesh.is_some()
@@ -1577,10 +1581,8 @@ pub(super) fn handle_input(
             state.jobs.cancel();
             keyboard.clear_just_pressed(KeyCode::Escape);
             editor.status = "已取消框选，保留原选择".into();
-        } else if let Some((_, Ok(Prepared::Selection {
-            selected, camera: frozen_camera, viewport_size,
-        }))) = ready {
-            if camera == frozen_camera && view_size == Some(viewport_size) {
+        } else if let Some((_, Ok(Prepared::Selection { selected, camera: frozen_camera }))) = ready {
+            if camera == frozen_camera {
                 state.selected = selected;
                 editor.status = format!("框选完成，已选 {} {}", state.selected_count(), state.kind.label());
             } else {
@@ -1589,75 +1591,11 @@ pub(super) fn handle_input(
         }
         return;
     }
-    if let Some(mut selection) = state.box_selection.take() {
-        if escape
-            || camera != selection.camera
-            || view_size != Some(selection.viewport_size)
-        {
-            state.selected = selection.before;
-            state.release_capture = true;
-            keyboard.clear_just_pressed(KeyCode::Escape);
-            editor.status = "已取消框选，保留原选择".into();
-            return;
+    if state.boxing() {
+        if let Some(status) = state.update_box(camera, &pointer, &mut keyboard, request,
+            press_cursor, cursor.filter(|_| pointer_over_viewport)) {
+            editor.status = status;
         }
-        if pointer_over_viewport && let Some(cursor) = cursor {
-            if selection.start.is_none() && mouse.just_pressed(MouseButton::Left) {
-                selection.start = Some(cursor);
-                selection.add = keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-                selection.subtract =
-                    keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-            }
-            selection.current = Some(cursor);
-        }
-        let confirm =
-            request == Some(MeshEditAction::Confirm) || keyboard.just_pressed(KeyCode::Enter);
-        keyboard.clear_just_pressed(KeyCode::Enter);
-        if confirm || (selection.start.is_some() && mouse.just_released(MouseButton::Left)) {
-            // 按钮/Enter采用最后冻结的框；尚未画框时明确退出并保留选择，不留无效确认入口。
-            if (confirm || pointer_over_viewport)
-                && let (Some(start), Some(end)) = (selection.start, selection.current)
-            {
-                let source = Arc::clone(&mesh);
-                let kind = state.kind;
-                let viewport_size = selection.viewport_size;
-                let work = move || {
-                    let selected = source.in_box(kind, camera, start, end);
-                    let mut result = selection.before;
-                    if selection.subtract {
-                        result.subtract(&selected);
-                    } else if selection.add {
-                        result.union_with(&selected);
-                    } else {
-                        result = selected;
-                    }
-                    result
-                };
-                if mesh.vertices.len() > IMMEDIATE_VERTICES {
-                    state.jobs.submit(JobKind::BoxSelection, move || Ok(Prepared::Selection {
-                        selected: work(), camera, viewport_size,
-                    }));
-                    editor.status = "正在计算框选，Esc 取消".into();
-                } else {
-                    state.selected = work();
-                    editor.status = format!("框选完成：已选{}{}", state.selected_count(), state.kind.label());
-                }
-            } else {
-                state.selected = selection.before;
-                editor.status = if confirm {
-                    "框选已结束，保留原选择"
-                } else {
-                    "框选在视口外释放，保留原选择"
-                }
-                .into();
-            }
-            state.release_capture = true;
-        } else if selection.start.is_some() && !mouse.pressed(MouseButton::Left) {
-            state.selected = selection.before;
-            state.release_capture = true;
-        } else {
-            state.box_selection = Some(selection);
-        }
-        keyboard.clear_just_pressed(KeyCode::KeyB);
         return;
     }
     if state.movement.is_some() {
@@ -1669,7 +1607,7 @@ pub(super) fn handle_input(
             return;
         }
         let mut movement = state.movement.take().expect("移动状态已检查");
-        let current_camera = movement.camera == camera && view_size == Some(movement.viewport_size);
+        let current_camera = movement.camera == camera;
         if !current_camera || mouse.pressed(MouseButton::Middle) {
             world.restore(&mut state, &session);
             state.jobs.cancel();
@@ -1677,9 +1615,8 @@ pub(super) fn handle_input(
             editor.status = "视口或导航状态变化，已取消元素变换".into();
             return;
         }
-        let waiting_release = movement.waiting_source.as_ref().is_some_and(|waiting| waiting.confirmation.is_some());
-        if movement.dragging && !movement.confirm_pending && !waiting_release
-            && ((!mouse.pressed(MouseButton::Left) && !mouse.just_released(MouseButton::Left))
+        if movement.dragging && !movement.confirm_pending && movement.confirmation.is_none()
+            && (!pointer.primary_active()
                 || (mouse.just_released(MouseButton::Left) && !pointer_over_viewport))
         {
             world.restore(&mut state, &session);
@@ -1688,7 +1625,7 @@ pub(super) fn handle_input(
             editor.status = "手柄在视口外释放，已取消元素变换".into();
             return;
         }
-        let deferred_confirmation = if let Some(mut waiting) = movement.waiting_source.take() {
+        if let Some(waiting) = movement.waiting_source.take() {
             let same_target = matches!((&state.target, native_frame),
                 (Some(EditTarget::Native(target)), Some(frame)) if frame.matches_scene_target(target));
             let selection_changed = state.kind != waiting.kind || state.tool != waiting.tool || !state.selected.same_snapshot(&movement.selected_elements)
@@ -1723,7 +1660,7 @@ pub(super) fn handle_input(
             if native_frame.is_some_and(|frame| frame.waiting_for_assets) {
                 for (key, constraint) in [(KeyCode::KeyX, MoveConstraint::X),
                     (KeyCode::KeyY, MoveConstraint::Y), (KeyCode::KeyZ, MoveConstraint::Z)] {
-                    if waiting.confirmation.is_none() && keyboard.just_pressed(key) {
+                    if movement.confirmation.is_none() && keyboard.just_pressed(key) {
                         movement.constraint = if movement.constraint == constraint { MoveConstraint::View } else { constraint };
                     }
                     keyboard.clear_just_pressed(key);
@@ -1732,8 +1669,8 @@ pub(super) fn handle_input(
                     || pointer_over_viewport && if movement.dragging {
                         mouse.just_released(MouseButton::Left)
                     } else { mouse.just_pressed(MouseButton::Left) };
-                if confirm && waiting.confirmation.is_none() {
-                    waiting.confirmation = Some(WaitingSourceConfirmation {
+                if confirm && movement.confirmation.is_none() {
+                    movement.confirmation = Some(MoveConfirmation {
                         cursor: pointer_over_viewport.then_some(cursor).flatten(),
                         control: keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
                     });
@@ -1744,8 +1681,8 @@ pub(super) fn handle_input(
                 editor.status = "正在等待网格资源校验，再开始元素变换，Esc 取消".into();
                 return;
             }
-            waiting.confirmation
-        } else { None };
+        }
+        let deferred_confirmation = movement.confirmation.take();
         for (key, constraint) in [
             (KeyCode::KeyX, MoveConstraint::X),
             (KeyCode::KeyY, MoveConstraint::Y),
@@ -2217,7 +2154,7 @@ pub(super) fn handle_input(
         }
         return;
     }
-    if state.uv_input(&uv_pointer, &mouse, &mut keyboard, &mut request, modified, &mut editor.status) { return; }
+    if state.uv_input(&uv_pointer, &pointer, &mut keyboard, &mut request, modified, &mut editor.status) { return; }
     if escape && state.surface.paint.drawing() {
         state.surface.paint.cancel();
         state.release_capture = true;
@@ -2310,10 +2247,10 @@ pub(super) fn handle_input(
         state.sculpt.active = None;
     }
     if state.paint_open() && (state.surface.paint.drawing()
-        || pointer_over_viewport && mouse.just_pressed(MouseButton::Left) && !release_was_captured)
+        || pointer_over_viewport && press_cursor.is_some() && !release_was_captured)
     {
         let mut native = owners.p1();
-        let result = state.paint_pointer(&mouse, cursor.filter(|_| pointer_over_viewport), camera,
+        let result = state.paint_pointer(mouse, press_cursor, cursor.filter(|_| pointer_over_viewport), camera,
             &session, native.documents.as_deref(), native.tree.p1().as_deref_mut());
         match result {
             Ok(Some(message)) => editor.status = message.into(),
@@ -2325,18 +2262,10 @@ pub(super) fn handle_input(
     if request == Some(MeshEditAction::BoxSelect)
         || (!modified && keyboard.just_pressed(KeyCode::KeyB))
     {
-        state.box_selection = Some(BoxSelection {
-            start: None,
-            current: cursor,
-            before: state.selected.clone(),
-            add: false,
-            subtract: false,
-            camera,
-            viewport_size: view_size.expect("框选需要视口尺寸"),
-        });
-        state.release_capture = true;
-        keyboard.clear_just_pressed(KeyCode::KeyB);
-        editor.status = "框选：左键拖动，Shift添加，Ctrl减选，Esc取消".into();
+        state.begin_box(camera);
+        editor.status = state.update_box(camera, &pointer, &mut keyboard, request,
+            press_cursor, cursor.filter(|_| pointer_over_viewport))
+            .unwrap_or_else(|| "框选：左键拖动，Shift添加，Ctrl减选，Esc取消".into());
         return;
     }
     if let Some(action) = request.filter(|action| matches!(action, MeshEditAction::ToggleProportional
@@ -2355,8 +2284,11 @@ pub(super) fn handle_input(
             else { "已关闭局部 X 对称".into() };
         return;
     }
+    // 按下和松开可能落在同一帧。首帧确定工具和目标，下一帧复用正常的预览与确认流程。
+    let quick_release = (press_cursor.is_some() && pointer_over_viewport && mouse.just_released(MouseButton::Left))
+        .then_some(MoveConfirmation { cursor, control });
     let stroke = if state.sculpt.active.is_some() && request.is_none() && !keyboard.just_pressed(KeyCode::KeyA) {
-        if !pointer_over_viewport || cursor.is_none() || !mouse.just_pressed(MouseButton::Left)
+        if !pointer_over_viewport || press_cursor.is_none()
             || release_was_captured || mouse.any_pressed([MouseButton::Right, MouseButton::Middle]) { return; }
         state.sculpt_pending = None;
         Some(state.sculpt.freeze(control, keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])))
@@ -2496,9 +2428,8 @@ pub(super) fn handle_input(
             symmetry_x: state.symmetry_x,
             proportional: state.proportional,
             origin,
-            start_cursor: if pointer_over_viewport { cursor } else { None },
+            start_cursor: if stroke.is_some() { press_cursor } else { cursor.filter(|_| pointer_over_viewport) },
             camera,
-            viewport_size: view_size.expect("有视口尺寸"),
             constraint: MoveConstraint::View,
             handle: None,
             tool: MeshEditTool::Select,
@@ -2513,6 +2444,7 @@ pub(super) fn handle_input(
             surface_ticket: 0,
             last_input: None,
             confirm_pending: false,
+            confirmation: stroke.and(quick_release),
             waiting_source: None,
         };
         if matches!(operation, TopologyOperation::Subdivide(_) | TopologyOperation::JoinTriangles(_)) {
@@ -2577,13 +2509,14 @@ pub(super) fn handle_input(
     }
     let vertices = &mesh.vertices;
     let shift = keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let hit_cursor = if mouse.just_pressed(MouseButton::Left) { press_cursor } else { cursor };
     if pointer_over_viewport
         && !shift
         && state.tool.transforms_placement()
         && !mouse.any_pressed([MouseButton::Right, MouseButton::Middle])
         && let Some(origin) = state.selection_origin(&mesh)
     {
-        state.handle_hover = cursor.and_then(|cursor| {
+        state.handle_hover = hit_cursor.and_then(|cursor| {
             pick_placement_handle(state.transform_handles(), camera, origin, Mat3::IDENTITY,
                 cursor, false, false, true)
         });
@@ -2594,10 +2527,10 @@ pub(super) fn handle_input(
         state.waiting_pick = None; // 手柄使用已有变换等待事务，不能同时保留普通选择。
     }
     if drag_handle.is_none()
-        && pointer_over_viewport
+        && pointer_over_viewport && hit_cursor.is_some()
         && !mouse.any_pressed([MouseButton::Right, MouseButton::Middle])
     {
-        state.hover = cursor.and_then(|cursor| mesh.pick(state.kind, camera, cursor));
+        state.hover = hit_cursor.and_then(|cursor| mesh.pick(state.kind, camera, cursor));
         if mouse.just_pressed(MouseButton::Left) && !release_was_captured {
             if pointer_while_waiting {
                 // 只冻结预期选区；来源或画面换代时整项撤销，不提前显示未经核验的拾取。
@@ -2610,7 +2543,7 @@ pub(super) fn handle_input(
                 state.waiting_pick = Some(WaitingSourcePick {
                     entry: native_frame.and_then(NativeFrame::scene_entry).expect("等待状态已核对场景来源"),
                     mesh: Arc::clone(&mesh), original, proposed, kind: state.kind, tool: state.tool,
-                    camera, viewport_size: view_size.expect("拾取需要视口尺寸"),
+                    camera,
                     #[cfg(feature = "validation")]
                     serial: state.validation_pick_press_serial,
                 });
@@ -2675,7 +2608,7 @@ pub(super) fn handle_input(
             editor.status = "请先选择需要变换的点、边或面".into();
             return;
         };
-        let start_cursor = if pointer_over_viewport { cursor } else { None };
+        let start_cursor = if drag_handle.is_some() { press_cursor } else { cursor.filter(|_| pointer_over_viewport) };
         let before = match state.target.as_ref().expect("活动编辑目标存在") {
             EditTarget::Scene(target) => MeshDraft::Scene(target.record.clone()),
             EditTarget::Native(target) if target.author.is_some() => MeshDraft::Scene(target.author.as_ref().unwrap().clone()),
@@ -2688,12 +2621,12 @@ pub(super) fn handle_input(
             kind: state.kind,
             tool: if state.tool.accepts_transform(mode) { state.tool } else { mode },
             mesh: Arc::clone(&mesh),
-            confirmation: (keyboard.just_pressed(KeyCode::Enter) || request == Some(MeshEditAction::Confirm)
-                || drag_handle.is_none() && pointer_over_viewport && mouse.just_pressed(MouseButton::Left)).then(|| WaitingSourceConfirmation {
-                    cursor: pointer_over_viewport.then_some(cursor).flatten(),
-                    control: keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
-                }),
         });
+        let confirmation = if drag_handle.is_some() { quick_release } else {
+            (starting_while_waiting && (keyboard.just_pressed(KeyCode::Enter)
+                || request == Some(MeshEditAction::Confirm) || press_cursor.is_some()))
+                .then_some(MoveConfirmation { cursor: cursor.filter(|_| pointer_over_viewport), control })
+        };
         state.movement = Some(ElementMove {
             preview: before.clone(),
             before,
@@ -2708,7 +2641,6 @@ pub(super) fn handle_input(
             origin,
             start_cursor,
             camera,
-            viewport_size: view_size.expect("相机需要视口尺寸"),
             constraint: drag_handle.map_or(MoveConstraint::View, handle_constraint),
             handle: drag_handle,
             tool,
@@ -2723,6 +2655,7 @@ pub(super) fn handle_input(
             surface_ticket: 0,
             last_input: None,
             confirm_pending: false,
+            confirmation,
             waiting_source,
         });
         #[cfg(feature = "validation")]

@@ -314,6 +314,69 @@ pub fn install_viewport_navigation(app: &mut bevy::prelude::App) {
         );
 }
 
+/// 给无窗口测试安装与实际文档画布相同的渲染层、UI 栈和按下位置换算。
+#[cfg(test)]
+pub(crate) fn pointer_canvas(app: &mut bevy::prelude::App, canvas: bevy::prelude::Entity) -> bevy::prelude::Entity {
+    use bevy::{
+        app::{HierarchyPropagatePlugin, PropagateSet}, camera::RenderTarget, prelude::*,
+        ui::{UiStack, update::propagate_ui_target_cameras}, window::{PrimaryWindow, WindowRef},
+    };
+    use crate::viewport::components::{ViewportHost, ViewportSurface};
+    app.init_resource::<UiScale>()
+        .add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate))
+        .configure_sets(PostUpdate, PropagateSet::<ComputedUiTargetCamera>::default().after(propagate_ui_target_cameras))
+        .add_systems(PostUpdate, propagate_ui_target_cameras);
+    let world = app.world_mut();
+    let window = world.spawn((Window::default(), PrimaryWindow)).id();
+    let target = RenderTarget::Window(WindowRef::Entity(window));
+    let camera = world.spawn((Camera::default(), target)).id();
+    let layout = || (Node::default(), UiTargetCamera(camera), UiGlobalTransform::from_xy(400.0, 300.0),
+        ComputedNode { size: Vec2::new(800.0, 600.0), ..default() }, InheritedVisibility::VISIBLE);
+    world.entity_mut(canvas).insert(layout());
+    let host = world.get::<crate::viewport::components::ViewportCanvas>(canvas).map_or(ViewportHost::Scene, |v| v.0);
+    let surface = world.spawn((layout(), ChildOf(canvas), ViewportSurface(host))).id();
+    world.insert_resource(UiStack { partition: vec![0..2], uinodes: vec![canvas, surface] });
+    app.update();
+    surface
+}
+
+/// 骨架与权重输入都在同一资产画布上测试，窗口、遮挡和相机布局与场景测试共用。
+#[cfg(test)]
+pub(crate) fn asset_pointer_canvas(app: &mut bevy::prelude::App, center: bevy::prelude::Vec3) -> bevy::prelude::Entity {
+    use bevy::{prelude::*, ui::RelativeCursorPosition};
+    use crate::{ui::asset_preview::AssetPreviewState,
+        viewport::components::{DocumentCanvas, ViewportCamera, ViewportCanvas, ViewportHost}};
+
+    app.init_resource::<ButtonInput<MouseButton>>();
+    let host = ViewportHost::Asset;
+    let canvas = app.world_mut().spawn((DocumentCanvas, ViewportCanvas(host),
+        RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) },
+        feathrise_editor_ui::UiInteraction::Hovered)).id();
+    let pose = Transform::from_translation(center + Vec3::Z * 5.);
+    let camera = app.world_mut().spawn((ViewportCamera(host), Projection::default(), GlobalTransform::from(pose), pose)).id();
+    app.world_mut().resource_mut::<AssetPreviewState>().camera = Some(camera);
+    pointer_canvas(app, canvas);
+    canvas
+}
+
+/// 同一渲染帧内完成按下和松开，光标的帧末位置由调用方另外提供。
+#[cfg(test)]
+pub(crate) fn quick_drag(app: &mut bevy::prelude::App, start: bevy::prelude::Vec2, end: bevy::prelude::Vec2) {
+    use bevy::{camera::RenderTarget, prelude::*, window::{PrimaryWindow, WindowRef},
+        picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput}};
+    let world = app.world_mut();
+    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).unwrap();
+    let target = RenderTarget::Window(WindowRef::Entity(window)).normalize(Some(window)).unwrap();
+    world.init_resource::<bevy::ecs::message::Messages<PointerInput>>();
+    for (point, action) in [(start, PointerAction::Press(PointerButton::Primary)), (end, PointerAction::Release(PointerButton::Primary))] {
+        let location = Location { target: target.clone(), position: (point + 0.5) * Vec2::new(800., 600.) };
+        world.write_message(PointerInput::new(PointerId::Mouse, location, action));
+    }
+    let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+    mouse.press(MouseButton::Left);
+    mouse.release(MouseButton::Left);
+}
+
 /// 给已有的场景测试节点装配正式画布和相机身份；测试自行提供唯一主窗口及输入事件。
 pub fn attach_scene_viewport_navigation(app: &mut bevy::prelude::App, node: bevy::prelude::Entity) {
     use bevy::prelude::*;

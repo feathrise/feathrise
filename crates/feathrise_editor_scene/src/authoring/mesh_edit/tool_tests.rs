@@ -172,6 +172,28 @@ fn rebound_idle_history_keys_preserve_element_selection_and_global_dispatch_edge
 }
 
 #[test]
+fn mesh_handle_quick_drag_applies_the_release_on_the_selected_vertex() {
+    use crate::authoring::test_support::{pointer_canvas, quick_drag};
+    let (mut app, _, node) = orthographic_app();
+    pointer_canvas(&mut app, node);
+    enter(&mut app, node);
+    app.world_mut().resource_mut::<MeshEditState>().selected = (1 << 7).into();
+    choose_tool(&mut app, node, ViewportMode::Move);
+    let before = current(&app).clone();
+    let points = world_vertices(&before).unwrap();
+    let (start, start_world) = x_handle(&app, points[7]);
+    let end = fixture::camera(&app).project(start_world + Vec3::X * 0.125).unwrap();
+    quick_drag(&mut app, start, end);
+    fixture::step(&mut app, node, end);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let moved = world_vertices(current(&app)).unwrap();
+    assert!((moved[7] - points[7] - Vec3::X * 0.125).length() < 0.001);
+    assert_eq!(moved[..7], points[..7]);
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
+    assert!(!app.world().resource::<MeshEditState>().moving());
+}
+
+#[test]
 fn move_tool_drags_only_selected_vertex_and_release_commits_one_complete_history() {
     let (mut app, _, node) = orthographic_app();
     enter(&mut app, node);

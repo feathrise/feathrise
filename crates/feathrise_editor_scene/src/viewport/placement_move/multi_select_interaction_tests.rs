@@ -705,42 +705,70 @@ fn multi_rectangle_selects_both_origins_and_shift_click_toggle_does_not_dirty_sc
 
 #[test]
 fn same_frame_press_uses_the_render_surface_under_the_press_and_respects_occlusion() {
-    use crate::viewport::{
-        components::{ViewportHost, ViewportSurface},
-        context::{ViewportPointer, ViewportPress},
-    };
-    use bevy::{
-        app::{HierarchyPropagatePlugin, PropagateSet}, camera::RenderTarget, ecs::message::Messages,
-        picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput},
-        ui::{UiStack, update::propagate_ui_target_cameras}, window::{PrimaryWindow, WindowRef},
-    };
+    use crate::{authoring::test_support::{pointer_canvas, quick_drag},
+        viewport::{components::ViewportHost, context::ViewportPointer}};
     let (mut app, _, canvas, _) = group_app();
     box_systems(&mut app);
-    app.init_resource::<UiScale>()
-        .add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate))
-        .configure_sets(PostUpdate, PropagateSet::<ComputedUiTargetCamera>::default().after(propagate_ui_target_cameras))
-        .add_systems(PostUpdate, propagate_ui_target_cameras);
+    let surface = pointer_canvas(&mut app, canvas);
+    quick_drag(&mut app, Vec2::new(0., -0.1), Vec2::new(0., -0.25));
     let world = app.world_mut();
-    let window = world.spawn((Window::default(), PrimaryWindow)).id();
-    let target = RenderTarget::Window(WindowRef::Entity(window));
-    let location = Location { target: target.normalize(Some(window)).unwrap(), position: Vec2::new(400.0, 240.0) };
-    let camera = world.spawn((Camera::default(), target)).id();
-    let layout = || (Node::default(), UiTargetCamera(camera), UiGlobalTransform::from_xy(400.0, 300.0),
-        ComputedNode { size: Vec2::new(800.0, 600.0), ..default() }, InheritedVisibility::VISIBLE);
-    world.entity_mut(canvas).insert(layout());
-    let surface = world.spawn((layout(), ChildOf(canvas), ViewportSurface(ViewportHost::Scene))).id();
-    world.insert_resource(UiStack { partition: vec![0..2], uinodes: vec![canvas, surface] });
-    step(&mut app, canvas, Vec2::new(0.0, -0.25));
-    // 按下在箭头上，帧末鼠标已经向上移动 90 像素。用帧末坐标将无法抓到手柄。
-    let world = app.world_mut();
-    world.init_resource::<Messages<PointerInput>>();
-    world.write_message(PointerInput::new(PointerId::Mouse, location, PointerAction::Press(PointerButton::Primary)));
-    let start = |press: ViewportPress, pointer: ViewportPointer|
-        press.start(&pointer.document_input(ViewportHost::Scene).unwrap());
+    let start = |press: feathrise_editor_ui::CanvasPointer, pointer: ViewportPointer| {
+        let frame = pointer.document_input(ViewportHost::Scene).unwrap();
+        press.start(frame.hovered, frame.cursor)
+    };
     let press = world.run_system_once(start).unwrap().unwrap();
     assert!(press.abs_diff_eq(Vec2::new(0.0, -0.1), 1e-6));
     world.entity_mut(surface).insert(UiInteraction::Hovered); // 同位置的交互控件不能穿透。
     assert_eq!(world.run_system_once(start).unwrap(), None);
+}
+
+#[test]
+fn scene_handle_quick_drag_moves_from_the_press_point_once() {
+    use crate::authoring::test_support::{pointer_canvas, quick_drag};
+    for covered in [false, true] {
+        let (mut app, _, canvas) = app();
+        super::install_gizmo_camera(&mut app);
+        let overlay = pointer_canvas(&mut app, canvas);
+        if covered { app.world_mut().entity_mut(overlay).insert(UiInteraction::Hovered); }
+        let start = point_on_axis(&app, MoveAxis::X, 0.);
+        let end = point_on_axis(&app, MoveAxis::X, 6.);
+        quick_drag(&mut app, start, end);
+        // 松手后指针又移开，帧末位置不再代表松手位置。
+        step(&mut app, canvas, Vec2::ZERO);
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert_eq!(session.undo.len(), usize::from(!covered));
+        let expected = record().translation[0] + if covered { 0. } else { 6. };
+        assert!((draft_record(&app).translation[0] - expected).abs() < 0.002);
+        assert!(app.world().resource::<PlacementMoveState>().drag.is_none());
+    }
+}
+
+#[test]
+fn group_quick_drag_freezes_release_before_preview_is_ready() {
+    use crate::authoring::test_support::{pointer_canvas, quick_drag};
+    for same_frame in [false, true] {
+        let (mut app, _, canvas, _) = group_app();
+        super::install_gizmo_camera(&mut app);
+        pointer_canvas(&mut app, canvas);
+        let start = group_point(&app, MoveAxis::X, 0.);
+        let end = group_point(&app, MoveAxis::X, 6.);
+        if same_frame {
+            quick_drag(&mut app, start, end);
+        } else {
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+            step(&mut app, canvas, start);
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        }
+        step(&mut app, canvas, end);
+        // 后台校验和准备后续成员期间鼠标已经移开，仍须采用释放时的落点。
+        finish(&mut app, canvas, Vec2::ZERO);
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert_eq!(session.undo.len(), 1, "同帧按下松开 {same_frame}");
+        let after = &session.draft.as_ref().unwrap().placements.placements;
+        for (record, x) in after.iter().zip([11., 13.]) {
+            assert!((record.translation[0] - x).abs() < 0.002);
+        }
+    }
 }
 
 #[test]

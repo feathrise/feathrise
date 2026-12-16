@@ -248,6 +248,52 @@ pub(super) fn input(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quick_joint_drag_uses_the_press_and_lost_input_restores_the_original_pose() {
+        use bevy::{ecs::system::RunSystemOnce, ui::RelativeCursorPosition};
+        use crate::{authoring::test_support::{asset_pointer_canvas, quick_drag},
+            ui::{asset_preview::AssetPreviewWorkspace, vegetation_preset_editor::VegetationPresetEditorState}};
+        use feathrise_editor_core::PresetWorkspaceTab;
+
+        let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"),
+            "/../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb"));
+        let doc = Arc::new(AnimationDocument::load(path).unwrap());
+        for interrupted in [false, true] {
+            let mut tool = Tool { path: "fixture.glb".into(), tab: 1, ..default() };
+            tool.select(0, &doc);
+            let before = tool.point(0).unwrap();
+            let mut app = App::new();
+            app.init_resource::<SceneEditorState>().init_resource::<SceneEditorSidebarState>()
+                .init_resource::<VegetationPresetEditorState>().init_resource::<DocumentState>()
+                .init_resource::<AssetPreviewWorkspace>()
+                .insert_resource(AssetPreviewState { selected_tab: Some(1), selected_path: Some(tool.path.clone()), ..default() })
+                .init_resource::<RiggingState>();
+            app.world_mut().resource_mut::<RiggingState>().manual = Some(tool);
+            app.world_mut().resource_mut::<VegetationPresetEditorState>().workspace.active_tab = PresetWorkspaceTab::AssetPreview;
+            app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Rigging;
+            let canvas = asset_pointer_canvas(&mut app, before);
+            let end = Vec2::X * 0.08;
+            let input = super::super::landmarks::input;
+            let point = |app: &App| app.world().resource::<RiggingState>().manual.as_ref().unwrap().point(0).unwrap();
+            if interrupted {
+                app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+                app.world_mut().run_system_once(input).unwrap();
+                app.world_mut().get_mut::<RelativeCursorPosition>(canvas).unwrap().normalized = Some(end);
+                app.world_mut().run_system_once(input).unwrap();
+                assert!(point(&app).x > before.x);
+                *app.world_mut().resource_mut::<ButtonInput<MouseButton>>() = default();
+            } else {
+                quick_drag(&mut app, Vec2::ZERO, end);
+            }
+            app.world_mut().run_system_once(input).unwrap();
+            let state = app.world().resource::<RiggingState>();
+            assert!(state.drag.is_none());
+            assert_eq!(state.manual.as_ref().unwrap().dragged, !interrupted);
+            if interrupted { assert!(point(&app).abs_diff_eq(before, 1e-6)); }
+            else { assert!(point(&app).x > before.x); }
+        }
+    }
+
     use bevy::ecs::system::{IntoSystem, System};
     #[test]
     fn manual_skeleton_controls_share_workspace_resources() {

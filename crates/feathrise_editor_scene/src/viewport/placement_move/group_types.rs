@@ -51,6 +51,8 @@ pub(super) struct GroupDrag {
     pub members: Arc<Vec<SelectedMember>>,
     pub origin: Vec3,
     pub start_point: Vec3,
+    /// 松手可能早于首批预览完成。保留当时的指针和 Ctrl 吸附，后续帧不得重采样。
+    pub release: Option<(Vec2, bool)>,
     pub start_cursor: Vec2,
     pub camera: MoveCamera,
     pub ui_size: Vec2,

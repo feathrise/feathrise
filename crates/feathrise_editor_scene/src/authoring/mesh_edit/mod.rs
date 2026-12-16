@@ -22,6 +22,7 @@ mod preview;
 mod render;
 mod resources;
 mod selection;
+mod box_selection;
 mod loops;
 mod quality;
 mod modeling;

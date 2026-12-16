@@ -277,7 +277,13 @@ fn uv_editor(world: &mut World, state: &mut PlaneFixture) -> Result<(), String> 
             let at = |x, y| center + size * bevy::math::DVec2::new(x, y);
             let done = match state.phase {
                 49 => pointer_click(world, &mut state.brush, window, at(-0.23, -0.19), MouseButton::Left),
-                55 => pointer_drag(world, window, center, at(0.08, 0.05), &mut state.ticks),
+                // 第二次框边和移动整岛都在一帧内完成，另外两次仍覆盖逐帧拖动。
+                44 | 55 => {
+                    let (from, to) = if state.phase == 44 { (at(-0.03, -0.26), at(0.03, 0.26)) }
+                        else { (center, at(0.08, 0.05)) };
+                    crate::ui::asset_preview::rigging_validation::drag_window_in_one_batch(world, window, from, to);
+                    true
+                }
                 _ => pointer_drag(world, window, at(-0.03, -0.26), at(0.03, 0.26), &mut state.ticks),
             };
             // 拖动松开后后台任务可能先于下一次采样完成，仍比较按下之前的版本。

@@ -930,8 +930,14 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 left_before: read_marker(state, LEFT_WRIST)?,
                 right_before: read_marker(state, RIGHT_WRIST)?,
             });
-            move_cursor(world, window, dot);
-            Phase::PressMarker
+            if run.mirrored_marker {
+                // 关闭镜像后的独立校正走快速拖动，前一笔镜像校正保留逐帧输入。
+                drag_window_in_one_batch(world, window, dot, dot + delta * scale);
+                Phase::VerifyMarker
+            } else {
+                move_cursor(world, window, dot);
+                Phase::PressMarker
+            }
         }
         Phase::PressMarker => {
             let drag = run.drag.ok_or("缺少关节点拖动起点")?;

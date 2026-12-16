@@ -3,10 +3,10 @@
 use super::{
     group_types::*,
     input::{MoveInputContext, pick_placement_handle},
-    math::{MoveCamera, handle_point},
+    math::handle_point,
     resources::PlacementMoveState,
     transaction::MoveWorld,
-    types::{MoveAxis, MoveHandle},
+    types::{MoveAxis, MoveHandle, PlacementPointer},
 };
 use crate::authoring::{
     CourtyardBatchChange, EditorAuthoringSession, PlacementTerrainSampler,
@@ -20,7 +20,6 @@ use crate::viewport::{modes::ViewportMode, multi_select::PlacementSelectionSet};
 use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, futures::check_ready},
-    ui::RelativeCursorPosition,
 };
 use feathrise_scene::DynamicClipmapGroundSurface;
 use feathrise_editor_animation_model::gizmo::{rotation_delta, snapped_rotation_delta};
@@ -34,14 +33,16 @@ pub(super) fn handle_group(
     keyboard: &mut ButtonInput<KeyCode>,
     context: &MoveInputContext,
     viewport: Option<&SceneEditorViewportState>,
-    node: Option<(&RelativeCursorPosition, &ComputedNode)>,
-    camera: Option<MoveCamera>,
+    sample: Option<PlacementPointer>,
     available: bool,
     terrain_content: Option<[u64; 7]>,
     clipmap: Option<&DynamicClipmapGroundSurface>,
     world: &mut MoveWorld,
 ) -> bool {
     let mut ready = state.group_task.as_mut().and_then(check_ready);
+    let cursor = sample.and_then(|s| s.position);
+    let release = cursor.filter(|_| mouse.just_released(MouseButton::Left))
+        .map(|point| (point, keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])));
     if ready.is_some() {
         state.group_task = None;
     }
@@ -64,8 +65,7 @@ pub(super) fn handle_group(
         }
         let current = available
             && context.mode.mode == drag.viewport_mode
-            && camera == Some(drag.camera)
-            && node.is_some_and(|(_, node)| node.size() == drag.ui_size)
+            && sample.is_some_and(|s| s.camera == drag.camera && s.ui_size == drag.ui_size)
             && session.revision == drag.author_revision
             && session.placement_structure_revision == drag.structure_revision
             && session.terrain_revision == drag.terrain_revision
@@ -99,12 +99,15 @@ pub(super) fn handle_group(
         if drag.terrain_content.is_none() {
             drag.terrain_content = terrain_content;
         }
-        if drag.phase == GroupPhase::Preparing {
-            if !mouse.pressed(MouseButton::Left) {
+        if matches!(drag.phase, GroupPhase::Preparing | GroupPhase::Dragging) {
+            drag.release = drag.release.or(release);
+            if drag.release.is_none() && !mouse.pressed(MouseButton::Left) {
                 cancel_group(state, world, &mut drag);
                 state.group = Some(drag);
                 return true;
             }
+        }
+        if drag.phase == GroupPhase::Preparing {
             if drag.pending_preview.take().is_some() || drag.prepared == 0 {
                 drag.root_epoch = world.root_epoch();
             } // 上方已确认确切自有补生根；采用其一次成员Add后才继续本帧固定预算。
@@ -211,9 +214,7 @@ pub(super) fn handle_group(
             state.group = Some(drag);
             return true;
         }
-        let normalized = node
-            .and_then(|(cursor, _)| cursor.normalized)
-            .filter(|p| p.is_finite());
+        let normalized = drag.release.map(|(position, _)| position).or(cursor);
         let point = normalized
             .and_then(|p| drag.camera.ray(p))
             .and_then(|ray| handle_point(ray, drag.origin, drag.handle));
@@ -226,7 +227,8 @@ pub(super) fn handle_group(
             ((normalized - drag.start_cursor) * drag.camera.size * drag.camera.inverse_scale)
                 .length_squared()
                 > 4.0;
-        let snapping = drag.snapping.active(keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
+        let control = drag.release.map_or_else(|| keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]), |(_, ctrl)| ctrl);
+        let snapping = drag.snapping.active(control);
         let step = if snapping {
             drag.snapping.translation_meters
         } else {
@@ -295,7 +297,7 @@ pub(super) fn handle_group(
                 drag.prefetch_cursor = (drag.prefetch_cursor + 1) % drag.members.len();
             }
         }
-        if mouse.just_released(MouseButton::Left) {
+        if drag.release.is_some() {
             if drag.delta.length_squared() <= 1.0e-10
                 && Vec3::new(drag.rotation.x, drag.rotation.y, drag.rotation.z).length_squared() <= 1.0e-12
                 && drag.factor.abs_diff_eq(Vec3::ONE, 1.0e-6)
@@ -334,15 +336,12 @@ pub(super) fn handle_group(
     {
         return true;
     }
-    let (Some(camera), Some((cursor, node)), Some(viewport), Some(draft)) =
-        (camera, node, viewport, session.draft.as_ref())
+    let (Some(PlacementPointer { camera, ui_size, handle: Some(normalized), .. }), Some(viewport), Some(draft)) =
+        (sample, viewport, session.draft.as_ref())
     else {
         return true;
     };
-    if !cursor.cursor_over() || viewport.framed_scene_id.as_ref() != Some(&draft.scene_id) {
-        return true;
-    }
-    let Some(normalized) = cursor.normalized.filter(|p| p.is_finite()) else {
+    if viewport.framed_scene_id.as_ref() != Some(&draft.scene_id) {
         return true;
     };
     let handle = pick_placement_handle(context.mode.mode, camera, selection.center, Mat3::IDENTITY, normalized,
@@ -374,8 +373,9 @@ pub(super) fn handle_group(
         origin: selection.center,
         start_point: point,
         start_cursor: normalized,
+        release,
         camera,
-        ui_size: node.size(),
+        ui_size,
         handle,
         viewport_mode: context.mode.mode,
         snapping: context.preferences.as_ref().map_or_else(Default::default, |settings| settings.editor_snapping.sanitized()),

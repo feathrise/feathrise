@@ -271,7 +271,7 @@ fn waiting_start_keeps_origin_constraint_and_confirmed_cursor() {
     fixture::step(&mut app, node, confirmed);
     fixture::step(&mut app, node, Vec2::new(0.2, 0.2));
     let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
-    let queued = movement.waiting_source.as_ref().unwrap().confirmation.unwrap();
+    let queued = movement.confirmation.unwrap();
     assert_eq!(queued.cursor, Some(confirmed));
     assert_eq!(movement.constraint, MoveConstraint::X);
     assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
@@ -460,12 +460,12 @@ fn waiting_handle_release_and_escape_do_not_publish_a_transform() {
     fixture::step(&mut app, node, cursor);
     let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
     assert!(movement.dragging && movement.waiting_source.is_some());
-    assert!(movement.waiting_source.as_ref().unwrap().confirmation.is_none());
+    assert!(movement.confirmation.is_none());
     let released = cursor + Vec2::splat(0.01);
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
     fixture::step(&mut app, node, released);
     let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
-    assert_eq!(movement.waiting_source.as_ref().unwrap().confirmation.unwrap().cursor, Some(released));
+    assert_eq!(movement.confirmation.unwrap().cursor, Some(released));
     fixture::step(&mut app, node, released); // 释放后的安静帧不能丢失已排队的确认。
     assert!(app.world().resource::<MeshEditState>().movement.is_some());
     app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);

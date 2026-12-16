@@ -208,7 +208,6 @@ pub(super) struct WaitingSourceStart {
     pub kind: MeshElementKind,
     pub tool: ViewportMode,
     pub mesh: Arc<WorldMesh>,
-    pub confirmation: Option<WaitingSourceConfirmation>,
 }
 
 /// 资源事件收口前只冻结选择意图；完整来源复验后才公布结果。
@@ -220,13 +219,12 @@ pub(super) struct WaitingSourcePick {
     pub kind: MeshElementKind,
     pub tool: ViewportMode,
     pub camera: MoveCamera,
-    pub viewport_size: Vec2,
     #[cfg(feature = "validation")]
     pub serial: u64,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct WaitingSourceConfirmation {
+pub(super) struct MoveConfirmation {
     pub cursor: Option<Vec2>,
     pub control: bool,
 }
@@ -243,7 +241,6 @@ pub(super) struct ElementMove {
     pub origin: Vec3,
     pub start_cursor: Option<Vec2>, // 从工具栏开始时，首次真实视口指针才绑定起点，防止模型跳到按钮处。
     pub camera: MoveCamera,
-    pub viewport_size: Vec2,
     pub constraint: MoveConstraint,
     pub handle: Option<MoveHandle>, // 捕获的共用手柄身份，包含平面约束。
     pub tool: MeshEditTool,
@@ -261,6 +258,8 @@ pub(super) struct ElementMove {
     pub surface_ticket: u64,
     pub last_input: Option<(Vec2, bool, MoveConstraint)>,
     pub confirm_pending: bool,
+    /// 快速拖动或等待来源校验时，先保存释放落点，下一次计算仍使用该位置与吸附状态。
+    pub confirmation: Option<MoveConfirmation>,
     /// 仅等待来源事件的初始按键使用；已有手势的常规等待仍沿用原确认流程。
     pub waiting_source: Option<WaitingSourceStart>,
 }
@@ -427,8 +426,7 @@ pub(super) struct BoxSelection {
     pub before: MeshSelection,
     pub add: bool,
     pub subtract: bool,
-    pub camera: MoveCamera,
-    pub viewport_size: Vec2, // 侧栏布局可先于渲染尺寸换代，框选也必须冻结实际节点范围。
+    pub camera: MoveCamera, // 同时冻结画布尺寸和 DPI，侧栏布局可先于渲染相机改变。
 }
 
 /// 只缓存当前实例少量活动根；取消只恢复仍归同一记录所有的根，不扫描场景。

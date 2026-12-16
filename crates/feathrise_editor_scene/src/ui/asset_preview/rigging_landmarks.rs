@@ -68,14 +68,12 @@ fn edit_markers(points: &mut Landmarks, drag: &LandmarkDrag, wanted: Vec3) {
 pub(super) fn input(
     context: Context,
     mut state: ResMut<RiggingState>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    input: feathrise_editor_ui::CanvasPointer,
     mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
     settings: Option<Res<feathrise_editor_core::EditorSettings>>,
     pointer: ViewportPointer,
 ) {
-    if state.mouse_owned {
-        state.mouse_owned = false;
-    }
+    if state.mouse_owned { state.mouse_owned = false; }
     let source = context.candidate();
     let enabled = state.panel_open && context.central()
         && state.work.is_none()
@@ -90,81 +88,52 @@ pub(super) fn input(
     let manual = state.manual_active(&context.preview)
         && context.rigging_sidebar_shown() && context.can_input();
 
-    if state.drag.is_some() {
-        let drag = state.drag.take().expect("已核对关节点拖动存在");
-        // 鼠标拖出或换源后，释放帧仍归原手势，不能落进场景放置或相机操作。
-        state.mouse_owned = true;
-        let escape = keys
-            .as_ref()
-            .is_some_and(|keys| keys.just_pressed(KeyCode::Escape));
-        if escape && let Some(keys) = &mut keys {
-            keys.clear_just_pressed(KeyCode::Escape);
-        }
-        if let Some(tool) = state.manual.as_mut() {
-            if escape || !manual || drag.world_from_model != world_from_model
-                || canvas.is_none_or(|frame| frame.camera.size != drag.camera.size) {
-                tool.move_to(drag.before);
-            } else {
-                if let Some(position) = canvas.and_then(|frame| frame.cursor).and_then(|cursor| drag.local_position(cursor)) {
-                    tool.move_to(position);
-                }
-                if mouse.pressed(MouseButton::Left) { state.drag = Some(drag); }
-                else { tool.dragged = tool.point(drag.index).is_some_and(|p| !p.abs_diff_eq(drag.before, 1e-6)); }
-            }
-            return;
-        }
-        let Some(draft) = state
-            .session
-            .as_mut()
-            .and_then(|session| session.draft.as_mut())
-        else {
-            return;
-        };
-        if escape || !enabled || drag.world_from_model != world_from_model
-            || canvas.is_none_or(|frame| frame.camera.size != drag.camera.size)
-        {
-            edit_markers(&mut draft.points, &drag, drag.before);
-            return;
-        }
-        if let Some(frame) = canvas
-            && let Some(cursor) = frame.cursor
-            && let Some(mut wanted) = drag.local_position(cursor)
-        {
-            if let Some(bounds) = context.preview.model_bounds {
-                let padding = ((bounds.maximum - bounds.minimum).max_element() * 0.15).max(0.001);
-                wanted = wanted.clamp(
-                    bounds.minimum - Vec3::splat(padding),
-                    bounds.maximum + Vec3::splat(padding),
-                );
-            }
-            edit_markers(&mut draft.points, &drag, wanted);
-        }
-        if mouse.pressed(MouseButton::Left) {
-            state.drag = Some(drag);
-        }
-        return;
+    let mouse = &input.buttons;
+    let escape = keys.as_ref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape));
+    if state.drag.is_none() {
+        if !(enabled || manual) || !mouse.just_pressed(MouseButton::Left) || !input.primary_active()
+            || escape || host.is_none_or(|host| !pointer.accepts(host))
+            || context.mouse_guard.as_ref().is_some_and(|guard| guard.blocked()) { return; }
+        let Some(frame) = canvas else { return; };
+        let Some(start) = input.start(frame.hovered, frame.cursor) else { return; };
+        let control = keys.as_ref().is_some_and(|keys|
+            keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
+        state.drag = begin_drag(&mut state, frame, start, world_from_model, manual, control, settings.as_deref());
+        if !mouse.just_released(MouseButton::Left) { return; }
     }
 
-    if !(enabled || manual)
-        || host.is_none_or(|host| !pointer.accepts(host))
-        || context
-            .mouse_guard
-            .as_ref()
-            .is_some_and(|guard| guard.blocked())
-        || !mouse.just_pressed(MouseButton::Left)
-        || [MouseButton::Right, MouseButton::Middle]
-            .into_iter()
-            .any(|button| mouse.pressed(button) || mouse.just_released(button))
-    {
-        return;
+    let Some(drag) = state.drag.take() else { return; };
+    // 关节和人形标记使用同一冻结平面。失焦、换源或丢失按键时还原，不能把上一帧预览留在草稿里。
+    state.mouse_owned = true;
+    if escape && let Some(keys) = &mut keys { keys.clear_just_pressed(KeyCode::Escape); }
+    let wanted = canvas.filter(|frame| !escape && input.primary_active() && pointer.focused()
+        && drag.world_from_model == world_from_model && frame.camera == drag.camera)
+        .and_then(|frame| input.position(frame.cursor))
+        .and_then(|cursor| drag.local_position(cursor));
+    let mut wanted = wanted.filter(|_| if state.manual.is_some() { manual } else { enabled });
+    if let Some(tool) = state.manual.as_mut() {
+        tool.move_to(wanted.unwrap_or(drag.before));
+        tool.dragged = wanted.is_some() && mouse.just_released(MouseButton::Left)
+            && tool.point(drag.index).is_some_and(|p| !p.abs_diff_eq(drag.before, 1e-6));
+    } else if let Some(draft) = state.session.as_mut().and_then(|session| session.draft.as_mut()) {
+        if let (Some(point), Some(bounds)) = (&mut wanted, context.preview.model_bounds) {
+            let padding = ((bounds.maximum - bounds.minimum).max_element() * 0.15).max(0.001);
+            *point = point.clamp(bounds.minimum - Vec3::splat(padding), bounds.maximum + Vec3::splat(padding));
+        }
+        edit_markers(&mut draft.points, &drag, wanted.unwrap_or(drag.before));
     }
-    let Some(frame) = canvas else {
-        return;
-    };
-    if !frame.hovered {
-        return;
-    }
-    let Some(cursor) = frame.cursor else { return };
+    if wanted.is_some() && mouse.pressed(MouseButton::Left) { state.drag = Some(drag); }
+}
+
+fn begin_drag(
+    state: &mut RiggingState,
+    frame: crate::viewport::context::ViewportPointerFrame,
+    cursor: Vec2,
+    world_from_model: Mat4,
+    manual: bool,
+    control: bool,
+    settings: Option<&feathrise_editor_core::EditorSettings>,
+) -> Option<LandmarkDrag> {
     let camera = frame.camera;
     let draft = state
         .session
@@ -181,14 +150,11 @@ pub(super) fn input(
             (pixels.length_squared() <= 100.0).then_some((index, local, pixels.length_squared()))
         })
         .min_by(|a, b| a.2.total_cmp(&b.2));
-    let (Some((index, before, _)), Some(center)) = (nearest, camera.ray(Vec2::ZERO)) else {
-        return;
-    };
+    let (index, before, _) = nearest?;
+    let center = camera.ray(Vec2::ZERO)?;
     let anchor = world_from_model.transform_point3(before);
-    if !world_from_model.inverse().is_finite() { return; }
-    let Some(start) = plane_point(camera, cursor, anchor, center.direction) else {
-        return;
-    };
+    if !world_from_model.inverse().is_finite() { return None; }
+    let start = plane_point(camera, cursor, anchor, center.direction)?;
     let mirror = if state.independent_markers || manual {
         None
     } else {
@@ -209,33 +175,17 @@ pub(super) fn input(
     }
     state.mouse_owned = true;
     if let Some(tool) = state.manual.as_mut() { tool.pick(index); }
-    if mouse.pressed(MouseButton::Left) {
-        // 中央和侧栏是同一模型画布，拖动都读取当前画布工具栏的吸附设置。
-        let (_, rotation, _) = frame.transform.to_scale_rotation_translation();
-        let (horizontal, vertical) = if center.direction.y.abs() > 0.999_999 {
-            (Vec3::X, Vec3::Z) // 顶视和水平世界网格使用同一组轴。
-        } else {
-            (rotation * Vec3::X, rotation * Vec3::Y)
-        };
-        let control = keys.as_ref().is_some_and(|keys| {
-            keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
-        });
-        let snap = feathrise_editor_core::EditorSettings::snapping(settings.as_deref()).translation_snap(
-            control,
-            [anchor.dot(horizontal), anchor.dot(vertical), 0.0],
-        );
-        let snap = snap.active().then_some((snap, horizontal, vertical));
-        state.drag = Some(LandmarkDrag {
-            index,
-            before,
-            world_from_model,
-            start,
-            normal: center.direction,
-            camera,
-            snap,
-            mirror,
-        });
-    }
+    // 中央和侧栏是同一模型画布，拖动都读取当前画布工具栏的吸附设置。
+    let (_, rotation, _) = frame.transform.to_scale_rotation_translation();
+    let (horizontal, vertical) = if center.direction.y.abs() > 0.999_999 {
+        (Vec3::X, Vec3::Z) // 顶视和水平世界网格使用同一组轴。
+    } else {
+        (rotation * Vec3::X, rotation * Vec3::Y)
+    };
+    let snap = feathrise_editor_core::EditorSettings::snapping(settings)
+        .translation_snap(control, [anchor.dot(horizontal), anchor.dot(vertical), 0.0]);
+    let snap = snap.active().then_some((snap, horizontal, vertical));
+    Some(LandmarkDrag { index, before, world_from_model, start, normal: center.direction, camera, snap, mirror })
 }
 
 pub(super) fn present(

@@ -65,6 +65,7 @@ struct Target {
 #[derive(Clone, Copy)]
 struct Drag {
     target: Target,
+    size: Vec2,
     plot: Plot,
     outgoing: bool,
     slope: f32,
@@ -386,10 +387,10 @@ fn input(
     mut state: ResMut<AnimationEditorState>,
     scene: Option<ResMut<SceneTimelineHost>>,
     mut curve: ResMut<CurveEditor>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    pointer: feathrise_editor_ui::CanvasPointer,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Query<(&ButtonKind, &EditorButtonClick), Changed<EditorButtonClick>>,
-    graph: Query<(&RelativeCursorPosition, &ComputedNode, &Displayed), With<Graph>>,
+    graph: Query<(Entity, &RelativeCursorPosition, &ComputedNode, &Displayed), With<Graph>>,
 ) {
     let scene = scene.filter(|s| s.open);
     let Some((target, track, _, span)) = selection(&state, scene.as_deref()) else {
@@ -404,7 +405,8 @@ fn input(
             && !state.busy() && !state.playing && !context.host.weights_own_viewport
             && !state.current().is_some_and(|s| s.pose.is_some())
     };
-    if !allowed || keys.just_pressed(KeyCode::Escape) {
+    let mouse = &pointer.buttons;
+    if !allowed || keys.just_pressed(KeyCode::Escape) || curve.drag.is_some() && !pointer.primary_active() {
         curve.drag = None;
         return;
     }
@@ -432,7 +434,7 @@ fn input(
         curve.drag = None;
         return;
     }
-    let Ok((cursor, node, displayed)) = graph.single() else {
+    let Ok((graph, cursor, node, displayed)) = graph.single() else {
         curve.drag = None;
         return;
     };
@@ -447,11 +449,12 @@ fn input(
         return;
     };
     let size = node.size() * node.inverse_scale_factor();
-    let position = cursor.normalized.map(|v| v + Vec2::splat(0.5));
-    if mouse.just_pressed(MouseButton::Left)
-        && cursor.cursor_over()
-        && let Some(position) = position
+    let primary = bevy::picking::pointer::PointerButton::Primary;
+    let center = Vec2::splat(0.5);
+    if mouse.just_pressed(MouseButton::Left) && pointer.primary_active()
+        && let Some(start) = pointer.start_on(Some(graph), primary, cursor.normalized.filter(|_| cursor.cursor_over()))
     {
+        let position = start + center;
         for outgoing in [false, true] {
             let Some(point) = plot::handle(channel, index, curve.axis, outgoing, span) else {
                 continue;
@@ -464,6 +467,7 @@ fn input(
                 }[curve.axis];
                 curve.drag = Some(Drag {
                     target: shown,
+                    size,
                     plot,
                     outgoing,
                     slope,
@@ -478,11 +482,14 @@ fn input(
     let Some(drag) = &mut curve.drag else {
         return;
     };
-    if drag.target != target {
+    let position = if mouse.just_released(MouseButton::Left) {
+        pointer.release_on(Some(graph), primary, cursor.normalized)
+    } else { cursor.normalized };
+    let Some(position) = position.filter(|_| drag.target == target && drag.size == size).map(|p| p + center) else {
         curve.drag = None;
         return;
-    }
-    if let Some(position) = position.filter(|p| *p != drag.origin) {
+    };
+    if position != drag.origin {
         // 保留抓取点与手柄中心的偏移，单击手柄不会创建一笔微小的浮点修改。
         let desired = drag.plot.sample(drag.handle + (position - drag.origin));
         let dt = desired.x - key.time;
@@ -493,7 +500,7 @@ fn input(
                 drag.slope = slope;
             }
         }
-    } else if position == Some(drag.origin) {
+    } else {
         drag.slope = if drag.outgoing {
             &key.out_tangent
         } else {
@@ -845,7 +852,8 @@ mod tests {
         // 第一键的出切线水平，手柄位于时间窗的 1/8 处。
         let (_, plot) = app.world().get::<Displayed>(graph).unwrap().0.unwrap();
         let origin = plot.point(0.25, 0.0) - Vec2::splat(0.5);
-        for rebind in [false, true] {
+        for end in ["松手", "丢失左键", "右键取消", "切换轨道"] {
+            *app.world_mut().resource_mut::<ButtonInput<MouseButton>>() = default();
             app.world_mut().get_mut::<RelativeCursorPosition>(graph).unwrap().normalized = Some(origin);
             app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
             app.update();
@@ -853,14 +861,16 @@ mod tests {
             assert!(app.world().resource::<SceneTimelineHost>().command.is_none());
             app.world_mut().get_mut::<RelativeCursorPosition>(graph).unwrap().normalized =
                 Some(origin - Vec2::Y * 0.1);
-            if rebind { app.world_mut().resource_mut::<SceneTimelineHost>().identity = Some(7); }
+            if end == "切换轨道" { app.world_mut().resource_mut::<SceneTimelineHost>().identity = Some(7); }
             let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
             mouse.clear_just_pressed(MouseButton::Left);
             mouse.release(MouseButton::Left);
+            if end == "丢失左键" { mouse.clear(); }
+            if end == "右键取消" { mouse.press(MouseButton::Right); }
             app.update();
             let command = app.world_mut().resource_mut::<SceneTimelineHost>().command.take();
-            if rebind {
-                assert!(command.is_none(), "换绑后松手不能改动新轨道");
+            if end != "松手" {
+                assert!(command.is_none(), "{end}后不能改动轨道");
             } else {
                 assert!(matches!(command, Some(SceneClipCommand::SetTangent {
                     time, axis: 0, outgoing: true, slope,

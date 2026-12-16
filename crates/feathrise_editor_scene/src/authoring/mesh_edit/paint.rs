@@ -196,6 +196,7 @@ impl MeshEditState {
     pub(super) fn paint_pointer(
         &mut self,
         mouse: &ButtonInput<MouseButton>,
+        start: Option<Vec2>,
         cursor: Option<Vec2>,
         camera: MoveCamera,
         session: &EditorAuthoringSession,
@@ -204,13 +205,11 @@ impl MeshEditState {
     ) -> Result<Option<&'static str>, String> {
         let source = self.surface_source().cloned().ok_or("请等待模型加载完成")?;
         let panel = &mut self.surface.paint;
-        if mouse.just_pressed(MouseButton::Left)
-            && let Some(cursor) = cursor
-        {
+        if let Some(start) = start {
             panel.stroke = Some(Gesture {
                 source: source.clone(),
                 camera,
-                points: vec![cursor],
+                points: vec![start],
             });
         }
         let Some(gesture) = panel.stroke.as_mut() else {

@@ -7,6 +7,16 @@ use super::super::modes::ViewportMode;
 use super::math::MoveCamera;
 use crate::authoring::buildings::BuildingEditTarget;
 
+/// 普通摆放、多选和空气墙使用同一份取样。手柄命中看按下点，预览和提交使用当前点或松手点。
+#[derive(Clone, Copy)]
+pub(super) struct PlacementPointer {
+    pub camera: MoveCamera,
+    pub ui_size: Vec2,
+    pub handle: Option<Vec2>,
+    pub position: Option<Vec2>,
+    pub inside: bool,
+}
+
 pub(crate) use feathrise_editor_animation_model::gizmo::MoveAxis;
 use feathrise_editor_animation_model::gizmo::MoveConstraint;
 

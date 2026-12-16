@@ -12,7 +12,7 @@ use crate::{
     resources::{SceneEditorState, SceneEditorViewportState},
     viewport::{LayerCandidateState, modes::ViewportMode},
 };
-use bevy::{prelude::*, ui::RelativeCursorPosition};
+use bevy::prelude::*;
 use feathrise_editor_core::{EditorSnapSettings, EditorTranslationSnap};
 use feathrise_scene_content::{SceneBoundaryPath, SceneId};
 
@@ -176,16 +176,16 @@ impl WallDrag {
 pub(super) fn update(state: &mut WallMoveState, editor: &mut SceneEditorState,
     session: &mut EditorAuthoringSession, context: &MoveInputContext, mouse: &ButtonInput<MouseButton>,
     keyboard: &mut ButtonInput<KeyCode>, available: bool, view: Option<&SceneEditorViewportState>,
-    camera: Option<MoveCamera>, node: Option<(&RelativeCursorPosition, &ComputedNode)>) {
+    sample: Option<super::types::PlacementPointer>) {
     let Some(mut drag) = state.drag.take() else { return; };
-    let cancel = !available || context.mode.mode != drag.mode || camera != Some(drag.camera)
+    let cancel = !available || context.mode.mode != drag.mode
         || session.revision != drag.author_revision || session.boundary_revision != drag.boundary_revision
         || keyboard.just_pressed(KeyCode::Escape) || mouse.any_pressed([MouseButton::Right, MouseButton::Middle]);
     keyboard.clear();
     let target = view.filter(|_| !cancel).and_then(|view| Target::selected(editor, session, &context.candidates, view))
         .filter(|target| target.index == drag.index && target.path.id == drag.id && *target.scene == drag.scene);
-    let cursor = node.filter(|(cursor, node)| cursor.cursor_over() && node.size() == drag.ui_size)
-        .and_then(|(cursor, _)| cursor.normalized);
+    let cursor = sample.filter(|s| s.inside && s.camera == drag.camera && s.ui_size == drag.ui_size)
+        .and_then(|s| s.position);
     let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let sample = target.zip(cursor).and_then(|(target, cursor)|
         drag.sample(cursor, control).map(|pose| (target, pose)));

@@ -28,29 +28,29 @@ pub(crate) fn handle_multi_select_pointer(
     mut selection: ResMut<PlacementSelectionSet>,
     mut editor: ResMut<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    pointer: feathrise_editor_ui::CanvasPointer,
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
     modes: Res<ViewportModeState>,
     context: MoveInputContext,
     move_state: Res<PlacementMoveState>,
     document: SelectionDocument,
-    press: crate::viewport::context::ViewportPress,
 ) {
+    let mouse = &pointer.buttons;
     selection.click = None;
     if !mouse.any_pressed([MouseButton::Left, MouseButton::Right, MouseButton::Middle])
         && !mouse.any_just_released([MouseButton::Left, MouseButton::Right, MouseButton::Middle])
     {
         selection.owns_mouse = false;
     }
-    let chord = mouse.any_pressed([MouseButton::Right, MouseButton::Middle]);
+    let interrupted = !pointer.primary_active();
     let escaped = keyboard.just_pressed(KeyCode::Escape);
     if selection.gesture.is_none() && (!mouse.just_pressed(MouseButton::Left)
-        || guard.blocked() || context.pointer_over_ui() || escaped || chord) { return; }
+        || guard.blocked() || context.pointer_over_ui() || escaped || interrupted) { return; }
     let sample = document.frame(&editor, &session, &modes, &context)
         .filter(|_| !move_state.owns_mouse());
     let (mut gesture, frame) = if let Some(gesture) = selection.gesture.take() {
-        let Some((_, frame)) = sample.filter(|(source, frame)| !escaped && !chord && gesture.matches(source, frame, &modes))
+        let Some((_, frame)) = sample.filter(|(source, frame)| !escaped && !interrupted && gesture.matches(source, frame, &modes))
         else {
             selection.owns_mouse = true;
             keyboard.clear();
@@ -59,7 +59,7 @@ pub(crate) fn handle_multi_select_pointer(
         (gesture, frame)
     } else {
         let Some((source, frame)) = sample else { return; };
-        let Some(start) = press.start(&frame) else { return; };
+        let Some(start) = pointer.start(frame.hovered, frame.cursor) else { return; };
         selection.scan = None;
         (SelectionGesture {
             source, camera: frame.camera, camera_entity: frame.camera_entity,
@@ -68,7 +68,7 @@ pub(crate) fn handle_multi_select_pointer(
             dragging: false,
         }, frame)
     };
-    if let Some(point) = frame.cursor {
+    if let Some(point) = pointer.position(frame.cursor) {
         gesture.current = point.clamp(Vec2::splat(-0.5), Vec2::splat(0.5));
     }
     let delta = (gesture.current - gesture.start) * gesture.camera.size * gesture.camera.inverse_scale;

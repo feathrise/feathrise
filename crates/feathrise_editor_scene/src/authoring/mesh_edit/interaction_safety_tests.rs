@@ -37,6 +37,46 @@ fn mouse(app: &mut App, down: bool) {
 }
 
 #[test]
+fn mesh_quick_drag_keeps_both_box_corners() {
+    use crate::authoring::test_support::{pointer_canvas, quick_drag};
+    for same_frame in [false, true] {
+        let (mut app, _, node) = ortho_app();
+        pointer_canvas(&mut app, node);
+        enter_empty(&mut app, node);
+        let (start, end) = (Vec2::splat(-0.3), Vec2::splat(0.3));
+        press(&mut app, KeyCode::KeyB);
+        if !same_frame { fixture::step(&mut app, node, start); }
+        quick_drag(&mut app, start, end);
+        fixture::step(&mut app, node, Vec2::ZERO);
+        let state = app.world().resource::<MeshEditState>();
+        assert!(!state.boxing());
+        assert!(state.selected_count() > 1);
+        assert_eq!(state.selected, world_mesh(current(&app)).unwrap().in_box(
+            MeshElementKind::Vertex, fixture::camera(&app), start, end));
+    }
+}
+
+#[test]
+fn interrupted_box_selection_keeps_the_previous_vertices() {
+    for button in [MouseButton::Right, MouseButton::Middle] {
+        let (mut app, _, node) = ortho_app();
+        enter(&mut app, node);
+        app.world_mut().resource_mut::<MeshEditState>().selected = (1 << 7).into();
+        press(&mut app, KeyCode::KeyB);
+        fixture::step(&mut app, node, Vec2::ZERO);
+        mouse(&mut app, true);
+        fixture::step(&mut app, node, Vec2::splat(-0.3));
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(button);
+        mouse(&mut app, false);
+        fixture::step(&mut app, node, Vec2::splat(0.3));
+        let state = app.world().resource::<MeshEditState>();
+        assert!(!state.boxing());
+        assert_eq!(state.selected, 1 << 7);
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    }
+}
+
+#[test]
 fn box_selection_rejects_layout_resize_even_before_render_camera_changes() {
     let (mut app, _, node) = ortho_app();
     enter(&mut app, node);

@@ -69,37 +69,6 @@ pub(crate) struct ViewportPointerFrame {
     pub(crate) hovered: bool,
 }
 
-/// 对象点选、框选和节点手柄按同一个按下点起手。低帧率下同一帧可能还包含移动和松开。
-#[derive(SystemParam)]
-pub(crate) struct ViewportPress<'w, 's> {
-    events: Option<Res<'w, Messages<bevy::picking::pointer::PointerInput>>>,
-    hit: feathrise_editor_ui::UiPointerHit<'w, 's>,
-    canvas: Query<'w, 's, Entity, With<DocumentCanvas>>,
-    parents: Query<'w, 's, &'static ChildOf>,
-    controls: Query<'w, 's, (), With<UiInteraction>>,
-}
-
-impl ViewportPress<'_, '_> {
-    pub(super) fn start(&self, frame: &ViewportPointerFrame) -> Option<Vec2> {
-        use bevy::picking::pointer::{PointerAction, PointerButton, PointerId};
-        let press = self.events.as_ref().and_then(|events| events.iter_current_update_messages()
-            .filter(|event| event.pointer_id == PointerId::Mouse
-                && matches!(event.action, PointerAction::Press(PointerButton::Primary))).last());
-        let Some(press) = press else { return frame.hovered.then_some(frame.cursor).flatten(); };
-        let canvas = self.canvas.single().ok()?;
-        if !self.hit.covers(&press.location, canvas) { return None; }
-        let start = self.hit.normalized(&press.location, canvas)?;
-        // 同帧移动时按原位置查找最近的交互控件。画布内的渲染层会冒泡到画布，浮窗和按钮不会。
-        if !frame.hovered || frame.cursor != Some(start) {
-            let hit = self.hit.target_at(&press.location, |_| true)?;
-            let owner = std::iter::once(hit).chain(self.parents.iter_ancestors(hit))
-                .find(|entity| self.controls.contains(*entity))?;
-            if owner != canvas { return None; }
-        }
-        Some(start)
-    }
-}
-
 impl ViewportPointer<'_, '_> {
     /// 编辑手势和高亮跟随唯一文档画布，不能用同屏的文件预览推断当前对象。
     pub(crate) fn document_host(&self) -> Option<ViewportHost> {
