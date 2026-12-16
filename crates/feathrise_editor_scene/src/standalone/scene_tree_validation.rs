@@ -57,6 +57,8 @@ mod environment;
 mod follow;
 #[path = "scene_tree_validation/loose.rs"]
 mod loose;
+#[path = "scene_tree_validation/materials.rs"]
+mod materials;
 #[path = "scene_tree_validation/lights.rs"]
 mod lights;
 #[path = "scene_tree_validation/wind_zone.rs"]
@@ -111,6 +113,7 @@ pub(super) enum Step {
     StartupTreeReady,
     StartupScreenshot,
     Loose(loose::Stage),
+    Materials(materials::Stage),
     StillWater(still_water::Step),
     StillWaterScreenshot,
     SelectCube,
@@ -176,6 +179,10 @@ impl FolderDrop {
 
 pub(super) fn enabled() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_VALIDATION").as_deref() == Ok("1")
+}
+
+pub(super) fn materials_only() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("materials")
 }
 
 fn startup_enabled() -> bool {
@@ -277,6 +284,14 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
     if follow_only() {
         return follow::reopened(world);
     }
+    if materials_only() {
+        let instance = world.query::<&ScenePlacementInstance>().iter(world).find(|item|
+            item.scene_id() == &scene && item.id() == MODEL && item.asset_path() == ASSET_PATH && item.is_active())?;
+        let draft = world.resource::<EditorAuthoringSession>().draft.as_ref()?;
+        draft.placements.placements.iter().find(|r| r.id == MAIN_MODEL && matches!(r.asset_target,
+            feathrise_scene_content::ScenePlacementAssetTarget::Primitive { material: Some(0), .. }))?;
+        return Some(json!({"placement":instance.id()}));
+    }
     if loose::removal_only() {
         if !open_scene_tree(world).ok()? || !loose::visible(world, "验收独立节点") { return None; }
         let instance = world.query::<&ScenePlacementInstance>().iter(world).find(|item|
@@ -329,7 +344,7 @@ pub(super) fn advance(
     let session = world.resource::<EditorAuthoringSession>();
     if session.revision != *revision && !(follow_only() && matches!(step, Step::Open))
         && !matches!(step, Step::SourceSpaceEdited | Step::MeshScaleApplied | Step::MeshRenamed
-        | Step::FolderRenamed | Step::ChildFolderCreated | Step::CreateObjects(_) | Step::CreateLights(_) | Step::FolderDropped(_) | Step::StillWater(_) | Step::Loose(_)
+        | Step::FolderRenamed | Step::ChildFolderCreated | Step::CreateObjects(_) | Step::CreateLights(_) | Step::FolderDropped(_) | Step::StillWater(_) | Step::Loose(_) | Step::Materials(_)
         | Step::AirWall(_) | Step::NativeMesh(_) | Step::BlenderHandoff(_) | Step::Environment(_) | Step::Follow(_) | Step::CreateWindZone(_))
     {
         return Err(format!("切换视口工具和树行选择不应修改场景修订：{step:?}，{} → {}", *revision, session.revision));
@@ -359,6 +374,8 @@ pub(super) fn advance(
                     Step::CreateObjects(creation::begin())
                 } else if blender_handoff_only() {
                     Step::BlenderHandoff(blender_handoff::begin(world)?)
+                } else if materials_only() {
+                    Step::Materials(materials::Stage::Show(0))
                 } else if follow_only() {
                     Step::Follow(follow::begin(world, revision))
                 } else if main_mesh_only() {
@@ -426,6 +443,11 @@ pub(super) fn advance(
                 world.remove_resource::<StartupScreenshot>();
                 *step = Step::Loose(loose::Stage::Show(0));
             }
+        }
+        Step::Materials(mut stage) => {
+            let proof = materials::advance(world, &mut stage, revision, pulse)?;
+            *step = Step::Materials(stage);
+            return Ok(proof);
         }
         Step::Loose(mut stage) => {
             *step = if loose::advance(world, &mut stage, revision, pulse)? {

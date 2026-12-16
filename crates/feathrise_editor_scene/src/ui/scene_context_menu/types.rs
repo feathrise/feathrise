@@ -15,6 +15,7 @@ pub(crate) enum SceneObjectKey {
     PlacementTreeRoot,
     PlacementFolder { empty: bool },
     MainSceneGlb,
+    GlbMaterials { file: crate::ui::gltf_browser::mounted::FileRow, placement: Option<usize> },
     LooseNodes, // 仅主场景目录中的未挂接节点分组。
     MainSceneAnimation(String), // 显示名可重复，菜单以主场景片段的稳定 ID 定位。
     MainFileAnimation(usize), // 主场景原文件的普通 glTF 片段，用真实源序号打开预览时间轴。
@@ -340,6 +341,7 @@ impl SceneObjectTarget {
         match &self.key {
             SceneObjectKey::PlacementTreeRoot | SceneObjectKey::AuthorCategory(_) => true,
             SceneObjectKey::PlacementFolder { .. } => draft.object_folders.contains(&self.name),
+            SceneObjectKey::GlbMaterials { file, placement } => file.material_path(*placement, draft).is_some(),
             SceneObjectKey::MainSceneGlb | SceneObjectKey::LooseNodes => draft.placement_glb_hash.is_some(),
             SceneObjectKey::MainSceneAnimation(id) => draft.placement_glb_hash.is_some()
                 && draft.motion.clip_name_for(id).is_some(),
@@ -499,6 +501,9 @@ impl SceneObjectTarget {
     }
 
     fn supports(&self, action: SceneMenuAction) -> bool {
+        if matches!(self.key, SceneObjectKey::GlbMaterials { .. }) {
+            return action == SceneMenuAction::CleanUnusedMaterials;
+        }
         if action.is_branch() || action.is_batch() || matches!(action, SceneMenuAction::OpenCinematic
             | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions | SceneMenuAction::CleanUnusedMaterials) { return false; }
         if action == SceneMenuAction::CleanLoosePlacements || self.key == SceneObjectKey::LooseNodes {
@@ -628,7 +633,7 @@ impl SceneObjectTarget {
                 SceneMenuAction::ExpandDescendants | SceneMenuAction::CollapseDescendants | SceneMenuAction::CollapseOtherBranches
                 | SceneMenuAction::BatchShow | SceneMenuAction::BatchHide | SceneMenuAction::BatchLock
                 | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder | SceneMenuAction::OpenCinematic
-                | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions | SceneMenuAction::CleanUnusedMaterials => false,
+                | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions => false,
                 SceneMenuAction::Focus | SceneMenuAction::Visibility | SceneMenuAction::Lock | SceneMenuAction::FillVegetation
                 | SceneMenuAction::RevealGlb | SceneMenuAction::NewSceneAnimation | SceneMenuAction::NewCinematic | SceneMenuAction::NewPlacementFolder
                 | SceneMenuAction::NewEmptyGlb | SceneMenuAction::ChooseExistingGlb | SceneMenuAction::NewGlbContent => {
@@ -640,7 +645,7 @@ impl SceneObjectTarget {
                 SceneMenuAction::Rename | SceneMenuAction::RenameSourceNode => !self.locked,
                 SceneMenuAction::Delete if matches!(self.key, SceneObjectKey::MainSceneAnimation(_) | SceneObjectKey::Boundary { .. }) => !self.locked,
                 SceneMenuAction::NewSourceFolder | SceneMenuAction::DeleteSourceFolder
-                | SceneMenuAction::CleanLoosePlacements => !self.locked && !self.hidden,
+                | SceneMenuAction::CleanLoosePlacements | SceneMenuAction::CleanUnusedMaterials => !self.locked && !self.hidden,
                 SceneMenuAction::Delete if matches!(self.key, SceneObjectKey::PlacementFolder { empty: true }) => true,
                 SceneMenuAction::EditSourceGlb | SceneMenuAction::EditSourceGlbAnimation | SceneMenuAction::NewSourceGlbAnimation => !self.locked,
                 SceneMenuAction::RigOrWeights | SceneMenuAction::NewSourceMorph => !self.locked && !self.hidden,
@@ -708,6 +713,15 @@ impl MenuTarget {
     }
 
     pub(super) fn shows(&self, action: SceneMenuAction, session: &EditorAuthoringSession, creation: bool) -> bool {
+        // 同一套 GLB 材质菜单。两个入口只负责冻结不同的文件身份，分组有分支操作，明细只能清理。
+        let materials = match self {
+            Self::Author { source, branch } if matches!(source.object.key, SceneObjectKey::GlbMaterials { .. }) => Some(*branch),
+            Self::Asset { binding, branch, file: Some(_), .. } if binding.1 != usize::MAX => Some(*branch),
+            _ => None,
+        };
+        if let Some(branch) = materials {
+            return !creation && (action == SceneMenuAction::CleanUnusedMaterials || branch && action.is_branch());
+        }
         match self {
             Self::Author { source, branch } | Self::Batch { source, branch, .. } if action.is_branch() =>
                 *branch && !creation
@@ -719,7 +733,6 @@ impl MenuTarget {
             Self::Asset { binding, branch, selected, file, .. } => match action {
                 SceneMenuAction::NewGlbContent | SceneMenuAction::EditInBlender =>
                     file.is_some() && binding.1 == usize::MAX && !creation,
-                SceneMenuAction::CleanUnusedMaterials => file.is_some() && binding.1 != usize::MAX && !creation,
                 action if action.is_asset_creation() => file.is_some() && binding.1 == usize::MAX && creation,
                 action if action.is_branch() => !creation
                     && *branch && (binding.1 != usize::MAX || action != SceneMenuAction::CollapseOtherBranches),

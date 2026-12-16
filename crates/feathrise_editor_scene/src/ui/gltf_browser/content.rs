@@ -39,6 +39,11 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
+    /// 两棵树都按文件目录识别材质，分组和明细执行相同的文件操作。
+    pub(crate) fn is_material(self) -> bool {
+        matches!(self, Self::Resources(ContentKind::Material) | Self::Material)
+    }
+
     fn is_tree_detail(self) -> bool {
         !matches!(self, Self::Animation | Self::Scene | Self::Node | Self::Joint | Self::LooseNodes)
     }
@@ -392,6 +397,20 @@ impl Folds {
 }
 
 impl Index {
+    pub(super) fn branch_edit(&self, raw: usize, compact: bool, operation: BranchOperation) -> Option<BranchEdit> {
+        let root = (raw != usize::MAX).then_some(raw);
+        if root.is_some_and(|raw| self.view_depth(raw, compact).is_none() || !self.view_has_children(raw, compact)) {
+            return None;
+        }
+        // 材质分组的子行都是叶子，整组展开或折叠只需设置分组自身。
+        let end = root.map_or_else(|| self.len(), |raw| if self.rows[raw].kind.is_material() { raw + 1 } else { self.ends[raw] });
+        match operation {
+            BranchOperation::ExpandAll => Some(BranchEdit::Expand { start: root.unwrap_or(0), end }),
+            BranchOperation::CollapseAll => Some(BranchEdit::Collapse { cursor: root.map_or(0, |raw| raw + 1), end, root }),
+            BranchOperation::CollapseOthers => root.map(|keep| BranchEdit::CollapseOther { cursor: 0, keep }),
+        }
+    }
+
     pub(super) fn branch_at_baseline(&self, raw: usize, baseline: FoldBaseline) -> Option<bool> {
         self.has_children(raw).then(|| match baseline {
             FoldBaseline::Default => self.default_collapsed(raw),
@@ -424,42 +443,52 @@ pub(crate) enum BranchEdit {
 
 impl BranchEdit {
     pub(crate) fn advance(&mut self, tree: &mut Tree) -> (bool, bool) {
+        self.advance_with(&tree.index.clone(), tree.compact, tree, |tree, range| {
+            // 独立树有折叠索引，只访问可能需要展开的行。
+            let defaults = tree.default_folds.iter().copied().filter(|raw| range.contains(raw) && tree.is_collapsed(*raw));
+            let explicit = tree.folds.toggled.range(range.clone()).next().copied();
+            defaults.chain(explicit).min()
+        }, |tree, raw, collapsed| tree.is_collapsed(raw) != collapsed && tree.toggle(raw))
+    }
+
+    /// 目录区间、祖先保护和分帧预算共用。开合状态由独立标签或具体挂载实例持有。
+    pub(super) fn advance_with<T>(&mut self, index: &Index, compact: bool, view: &mut T,
+        next_fold: impl Fn(&T, Range<usize>) -> Option<usize>, set: impl Fn(&mut T, usize, bool) -> bool,
+    ) -> (bool, bool) {
         let mut changed = false;
         for _ in 0..super::MAX_GLTF_ENTRY_ROWS_PER_FRAME {
             match self {
                 Self::Expand { start, end } => {
-                    let range = *start..*end;
-                    let defaults = tree.default_folds.iter().copied().filter(|raw| range.contains(raw) && tree.is_collapsed(*raw));
-                    // 精简显示可能隐藏许多已折叠行，每次只从索引取一个候选并计入本帧预算。
-                    let explicit = tree.folds.toggled.range(range.clone()).next().copied();
-                    let Some(raw) = defaults.chain(explicit).min() else { return (true, changed); };
-                    if tree.is_collapsed(raw) { changed |= tree.toggle(raw); }
-                    *start = raw + 1;
+                    let Some(raw) = next_fold(view, *start..*end) else { return (true, changed); };
+                    if index.view_depth(raw, compact).is_some() && index.view_has_children(raw, compact) {
+                        changed |= set(view, raw, false);
+                    }
+                    *start = index.view_next(raw, compact);
                 }
                 Self::Collapse { cursor, end, root } => {
                     let raw = *cursor;
                     if raw >= *end {
                         // 目标最后折叠，重新打开这一行时，后代的状态已写完。
-                        changed |= root.is_some_and(|raw| !tree.is_collapsed(raw) && tree.toggle(raw));
+                        changed |= root.is_some_and(|raw| set(view, raw, true));
                         return (true, changed);
                     }
-                    if tree.tree_depth(raw).is_some() && tree.has_children(raw) && !tree.is_collapsed(raw) {
-                        changed |= tree.toggle(raw);
+                    if index.view_depth(raw, compact).is_some() && index.view_has_children(raw, compact) {
+                        changed |= set(view, raw, true);
                     }
-                    *cursor = tree.tree_next(raw);
+                    *cursor = index.view_next(raw, compact);
                 }
                 Self::CollapseOther { cursor, keep } => {
                     let raw = *cursor;
-                    let Some(end) = tree.subtree_end(raw) else { return (true, changed); };
-                    if tree.tree_depth(raw).is_none() {
-                        *cursor = tree.tree_next(raw);
+                    let Some(end) = index.subtree_end(raw) else { return (true, changed); };
+                    if index.view_depth(raw, compact).is_none() {
+                        *cursor = index.view_next(raw, compact);
                         continue;
                     }
                     if raw < *keep && *keep < end {
-                        if tree.is_collapsed(raw) { changed |= tree.toggle(raw); }
+                        changed |= set(view, raw, false);
                         *cursor += 1;
                     } else {
-                        if raw != *keep && tree.has_children(raw) && !tree.is_collapsed(raw) { changed |= tree.toggle(raw); }
+                        if raw != *keep && index.view_has_children(raw, compact) { changed |= set(view, raw, true); }
                         *cursor = end;
                     }
                 }
@@ -526,7 +555,6 @@ impl Tree {
     }
     pub(crate) fn compact(&self) -> bool { self.compact }
     pub(crate) fn tree_depth(&self, raw: usize) -> Option<usize> { self.index.view_depth(raw, self.compact) }
-    fn tree_next(&self, raw: usize) -> usize { self.index.view_next(raw, self.compact) }
     pub(crate) fn has_children(&self, raw: usize) -> bool { self.index.view_has_children(raw, self.compact) }
     pub(crate) fn visible_len(&self) -> usize { self.visible[1][usize::from(self.compact)] }
     pub(crate) fn is_collapsed(&self, index: usize) -> bool {
@@ -534,14 +562,7 @@ impl Tree {
     }
 
     pub(crate) fn start_branch_edit(&self, raw: usize, operation: BranchOperation) -> Option<BranchEdit> {
-        let root = (raw != usize::MAX).then_some(raw);
-        if root.is_some_and(|raw| self.tree_depth(raw).is_none() || !self.has_children(raw)) { return None; }
-        let end = root.map_or_else(|| self.len(), |raw| self.ends[raw]);
-        match operation {
-            BranchOperation::ExpandAll => Some(BranchEdit::Expand { start: root.unwrap_or(0), end }),
-            BranchOperation::CollapseAll => Some(BranchEdit::Collapse { cursor: root.map_or(0, |raw| raw + 1), end, root }),
-            BranchOperation::CollapseOthers => root.map(|keep| BranchEdit::CollapseOther { cursor: 0, keep }),
-        }
+        self.index.branch_edit(raw, self.compact, operation)
     }
 
     pub(crate) fn reveal(&mut self, raw: usize) -> Option<usize> {
@@ -1156,7 +1177,7 @@ mod tests {
         assert_eq!(tree.tree_depth(3), Some(1));
         assert_eq!(tree.search_path(3).as_deref(), Some("Root"));
         assert_eq!(tree.full_path(3).as_deref(), Some("Main / Root"));
-        assert_eq!(tree.tree_next(4), 6);
+        assert_eq!(tree.view_next(4, tree.compact()), 6);
         assert_eq!(tree.reveal(5), None);
         assert_eq!(tree.get(5).unwrap().name, "OtherRoot");
         assert!(tree.toggle(2));

@@ -28,6 +28,25 @@ pub use geometry_unification::GeometryUnificationProof;
 #[cfg(feature = "validation")]
 pub use scene_tree::{SurfaceTreeStartup, install_surface_layer_fill_validation};
 
+#[cfg(feature = "validation")]
+/// 两份验收文件都在使用中的材质之前插入同名闲置项，显式检验文件范围和引用重排。
+pub fn add_unused_material(doc: &mut serde_json::Value, scene_bin: Option<&[u8]>) -> Result<(), String> {
+    use serde_json::json;
+    doc["materials"].as_array_mut().ok_or("验收文件缺少材质")?.insert(0, json!({"name":"验收闲置材质"}));
+    for mesh in doc["meshes"].as_array_mut().ok_or("验收文件缺少网格")? {
+        for primitive in mesh["primitives"].as_array_mut().ok_or("验收文件缺少图元")? {
+            if let Some(index) = primitive["material"].as_u64() { primitive["material"] = json!(index + 1); }
+        }
+    }
+    if let Some(binary) = scene_bin {
+        let hash = feathrise_editor_animation_model::data::GlbStructure::scene_geometry_hash(doc, binary);
+        let marker = doc["nodes"].as_array_mut().ok_or("验收主文件缺少节点")?.iter_mut()
+            .find(|node| node["extras"]["feathrise_geometry_hash"].is_string()).ok_or("未找到主场景配方摘要")?;
+        marker["extras"]["feathrise_geometry_hash"] = json!(hash);
+    }
+    Ok(())
+}
+
 /// 自有夹具专项只形成待保存的真实作者修改；完成后宿主继续使用原 Save 与 F12。
 pub fn request_geometry_unification(world: &mut World) -> Result<(), String> { geometry_unification::request(world) }
 pub fn geometry_unification_result(world: &World) -> Option<GeometryUnificationProof> { geometry_unification::result(world) }
@@ -324,7 +343,7 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
     #[cfg(not(feature = "validation"))]
     let choose_glb = false;
     #[cfg(feature = "validation")]
-    let without_cube = choose_glb || (scene_tree::enabled() && scene_tree::blender_handoff_only());
+    let without_cube = choose_glb || (scene_tree::enabled() && (scene_tree::blender_handoff_only() || scene_tree::materials_only()));
     #[cfg(not(feature = "validation"))]
     let without_cube = choose_glb;
     let session = world.resource::<EditorAuthoringSession>();
@@ -678,7 +697,7 @@ fn drive(world: &mut World) {
                             proof.new_placement_id = Some(record.id.clone());
                             proof.translation = record.translation;
                             fixture.phase = Phase::SaveButton;
-                        } else if scene_tree::air_wall_only() || scene_tree::native_mesh_only() || scene_tree::blender_handoff_only() {
+                        } else if scene_tree::air_wall_only() || scene_tree::native_mesh_only() || scene_tree::blender_handoff_only() || scene_tree::materials_only() {
                             fixture.phase = Phase::SaveButton;
                         } else {
                             begin_geometry_unification(world, fixture);

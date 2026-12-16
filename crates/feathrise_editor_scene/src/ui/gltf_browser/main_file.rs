@@ -84,7 +84,7 @@ impl MainFile {
         Arc::new(Self { file, draft_geometry, draft_node, native_start, by_raw, by_id, scene_nodes, owners })
     }
 
-    /// 清理只改动无父级、未挂接的摆放节点，活动场景的节点号和稳定身份沿用原目录。
+    /// 清理未挂接的摆放或未使用材质后，活动场景的节点号和稳定身份沿用原目录。
     pub(crate) fn after_cleanup(&self, file: Arc<MountedFile>) -> Arc<Self> {
         let ids = self.by_raw.iter().map(|(&raw, id)| (self.file.index.get(raw).unwrap().index, id.to_string())).collect();
         Self::new_with_previous(file, &ids, Some(self))

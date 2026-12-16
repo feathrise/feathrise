@@ -75,7 +75,7 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
         write_scene_tree_water(&staging)?;
         match super::scene_tree_validation_mode().as_deref() {
             Some("environment") => write_environment_skies(&staging)?,
-            Some("main-mesh") => write_main_mesh_fixture(&staging)?,
+            Some("main-mesh" | "materials") => write_main_mesh_fixture(&staging)?,
             Some("air-wall") => {
                 // 中性样例可能自带外框。从本轮独占夹具的空列表开始验证两种新建墙形。
                 let path = staging.join(SAMPLE_FOLDER).join(feathrise_scene_content::SCENE_BOUNDARIES_FILE_NAME);
@@ -176,6 +176,9 @@ fn write_main_mesh_fixture(assets: &Path) -> Result<(), String> {
         let extras = node["extras"].as_object_mut().ok_or("夹具节点缺少属性")?;
         extras.remove("feathrise_builtin");
         extras.remove("feathrise_builtin_mesh"); // 两个对象都须从同一 GLB 网格加载，才能比较切换时的可见画面。
+    }
+    if super::scene_tree_validation_mode().as_deref() == Some("materials") {
+        feathrise_editor_scene::standalone::validation_fixture::add_unused_material(&mut document, glb.bin.as_deref())?;
     }
     let default = document["scenes"][0].clone();
     document["scenes"] = json!([{"nodes":[]}, default]);
@@ -729,6 +732,9 @@ fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, Str
                     "feathrise_scene_version":feathrise_scene_content::SCENE_SCHEMA_VERSION
                 }}));
                 document["scenes"][0]["nodes"] = json!([1, metadata]);
+            }
+            if super::scene_tree_validation_mode().as_deref() == Some("materials") {
+                feathrise_editor_scene::standalone::validation_fixture::add_unused_material(&mut document, None)?;
             }
             // 场景树会把这个网格拖到另一个 GLB。贴图随原 BIN 一起迁移，保留实际材质。
             let pixels = scene_fixture("albedo.png")?;

@@ -54,7 +54,7 @@ pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender") || is_scene_tree_glb_mode(mode))
+        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender") || is_scene_tree_glb_mode(mode))
 }
 
 fn is_scene_tree_glb_mode(mode: &str) -> bool {
@@ -74,7 +74,7 @@ pub(crate) fn expects_saved_scene_reopened() -> bool {
         // 重开时等待物理世界就绪，再核对内嵌网格的实际射线命中。
         return std::env::var("NEW_EDITOR_NATIVE_SMOKE_SAVE").as_deref() != Ok("1");
     }
-    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "loose" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender"))
+    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -939,6 +939,25 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     let folder_glb = bevy::gltf::gltf::Glb::from_slice(&saved).map_err(|error| error.to_string())?;
     let folder_document: Value = serde_json::from_slice(&folder_glb.json).map_err(|error| error.to_string())?;
     let startup = &proof["scene_tree"]["startup"];
+    if mode == "materials" {
+        let source = project.context.asset_roots[0].join("scene/probe.glb");
+        let model = fs::read(&source).map_err(|e| e.to_string())?;
+        for bytes in [&saved, &model] {
+            let glb = bevy::gltf::gltf::Gltf::from_slice(bytes).map_err(|e| e.to_string())?;
+            if glb.materials().any(|m| m.name() == Some("验收闲置材质"))
+                || !glb.meshes().flat_map(|m| m.primitives()).any(|p| p.material().index() == Some(0))
+            { return Err("材质清理未写盘或图元引用未重排".into()); }
+        }
+        let source_menu = read_author_screenshot(&output.join("source-material-menu.png"))?;
+        let main_menu = read_author_screenshot(&output.join("main-material-menu.png"))?;
+        steps.push(json!({"stage":"scene_tree_material_cleanup","passed":true,"source":source_menu,"main":main_menu,"report":observed}));
+        let reopened = reopen_tree(&root, target, &work.join("editor-2"), control, Some(mode))?;
+        if reopened["current_author_document"]["reopened_source_node"]["placement"] != "sample-model"
+            || fs::read(glb_path).map_err(|e| e.to_string())? != saved || fs::read(source).map_err(|e| e.to_string())? != model
+        { return Err("重开后材质清理结果或引用实例不符".into()); }
+        steps.push(json!({"stage":"reopen_scene_materials","passed":true,"report":reopened}));
+        return Ok(());
+    }
     if let Some(source) = loose_source {
         // 正常摆放回读只遍历场景根，不能据此断言移除后节点表已经清空。
         let nodes = folder_document["nodes"].as_array().ok_or("移除后主 GLB 缺少节点表")?;

@@ -163,8 +163,13 @@ impl SurfaceDraft {
         // 新图片都内嵌在 BIN，冻结的外链集合不变。
         let preview_requires_rewrite = self.document.requires_self_contained_preview();
         let mut result = input.before.clone();
+        // 该对象的表面修改已采用当前材质号，保存时不再重放之前的清理映射。
+        let mut material_changes = previous.map(|v| v.material_changes.clone()).unwrap_or_default();
+        if material_changes.contains_key(&input.record.id) {
+            Arc::make_mut(&mut material_changes).remove(&input.record.id);
+        }
         let version = SourceGlbVersion {
-            cleanup: None,
+            cleanup: None, material_changes,
             original_hash: self.original_hash.clone(), original: self.original.clone(), external: self.external.clone(),
             content_hash, bytes: bytes.clone(), file,
             original_node_poses: previous.map(|v| v.original_node_poses.clone()).unwrap_or_default(),

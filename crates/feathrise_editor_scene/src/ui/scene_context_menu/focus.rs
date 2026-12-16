@@ -29,7 +29,7 @@ pub(crate) fn select_target(
     let mut request = menu.ready.as_ref().filter(|request| !request.action.is_source_glb_open() && !matches!(
         (&request.target.key, request.action),
         (SceneObjectKey::MainSceneGlb | SceneObjectKey::MainSceneAnimation(_) | SceneObjectKey::PlacementTreeRoot | SceneObjectKey::PlacementFolder { .. }, _) | (_, SceneMenuAction::RevealGlb)
-            | (_, SceneMenuAction::NewEmptyGlb)
+            | (_, SceneMenuAction::NewEmptyGlb | SceneMenuAction::CleanUnusedMaterials)
             | (_, SceneMenuAction::ChooseExistingGlb)
             | (SceneObjectKey::Vegetation { .. }, SceneMenuAction::Visibility)
             | (SceneObjectKey::Boundary { .. }, SceneMenuAction::Delete)

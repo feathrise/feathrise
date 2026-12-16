@@ -8,7 +8,7 @@ pub(super) fn merge(
     original: &ScenePlacementsAsset,
     staged: &ScenePlacementsAsset,
     desired: &ScenePlacementsAsset,
-    surface: Option<&crate::authoring::source_glbs::surface::SurfaceState>,
+    source: Option<&crate::authoring::source_glbs::SourceGlbVersion>,
 ) -> Result<ScenePlacementsAsset, String> {
     if original.scene_id != staged.scene_id || original.scene_id != desired.scene_id
         || original.schema_version != staged.schema_version || original.schema_version != desired.schema_version
@@ -25,7 +25,14 @@ pub(super) fn merge(
     if old.len() != original.placements.len() { return Err("主场景原对象身份重复".into()); }
     let mut remaining = old;
     for after in &staged.placements {
-        let changed = surface.is_some_and(|s| s.nodes.contains_key(&after.id));
+        let changed = source.and_then(|v| v.surface.as_deref()).is_some_and(|s| s.nodes.contains_key(&after.id));
+        let remap = source.and_then(|v| v.material_changes.get(&after.id));
+        if let Some((from, to)) = remap && let Some(&index) = indices.get(&after.id) {
+            let record = &mut merged.placements[index];
+            if record.asset_path == after.asset_path {
+                remap_materials(&mut record.asset_target, from, to);
+            }
+        }
         let before = remaining.remove(&after.id);
         if let Some(before) = before {
             let mut unchanged = after.clone();
@@ -51,8 +58,10 @@ pub(super) fn merge(
             continue;
         }
         let before = before.ok_or("主场景候选新增了未登记的对象")?;
-        if before.asset_target == after.asset_target { continue; }
-        match (&before.asset_target, &after.asset_target) {
+        let mut original_target = std::borrow::Cow::Borrowed(&before.asset_target);
+        if let Some((from, to)) = remap { remap_materials(original_target.to_mut(), from, to); }
+        if *original_target == after.asset_target { continue; }
+        match (original_target.as_ref(), &after.asset_target) {
             (ScenePlacementAssetTarget::Primitive { primitive: a, material: b, collision: c, .. },
              ScenePlacementAssetTarget::Primitive { primitive: x, material: y, collision: z, .. })
                 if a == x && b == y && c == z => {}
@@ -64,13 +73,25 @@ pub(super) fn merge(
         }
         if let Some(&index) = indices.get(&before.id) {
             let target = &mut merged.placements[index];
-            if target.asset_path == before.asset_path && target.asset_target == before.asset_target {
+            if target.asset_path == before.asset_path && target.asset_target == *original_target {
                 target.asset_target = after.asset_target.clone();
             } // 删除或替换后的对象以场景草稿为准，不重新绑定旧网格。
         }
     }
     if !remaining.is_empty() { return Err("主场景候选丢失了对象".into()); }
     Ok(merged)
+}
+
+/// 只重映射已核对的原材质，保留另行编辑的碰撞和网格身份。
+fn remap_materials(target: &mut ScenePlacementAssetTarget, from: &ScenePlacementAssetTarget, to: &ScenePlacementAssetTarget) {
+    use ScenePlacementAssetTarget::{Mesh, Primitive};
+    match (target, from, to) {
+        (Primitive { material, .. }, Primitive { material: old, .. }, Primitive { material: new, .. })
+            if material == old => *material = *new,
+        (Mesh { materials, .. }, Mesh { materials: old, .. }, Mesh { materials: new, .. })
+            if materials == old => *materials = new.clone(),
+        _ => {}
+    }
 }
 
 #[cfg(test)]

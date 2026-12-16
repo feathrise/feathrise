@@ -54,6 +54,25 @@ pub(crate) fn bind_scene_menu_rows(
                     hidden: false, locked: false, copyable: false,
                 });
             }
+            // 材质属于整份文件，没有网格选区。冻结所挂载的版本和实例，不能从当前选中对象反推文件。
+            if let EditorGltfBrowserEntryKind::FileContent(file) = &entry.kind
+                && file.file.index.get(file.raw)?.kind.is_material() && file.current(&browser)
+            {
+                let mut placement = None;
+                let mut hidden = false;
+                let mut locked = false;
+                if let Some(id) = &file.instance {
+                    let slot = browser.placement_record_index(id, session.placement_structure_revision)?;
+                    let record = draft.placements.placements.get(slot).filter(|r| &r.id == id)?;
+                    let metadata = crate::ui::scene_objects::effective_metadata(objects.as_deref(), &session, record);
+                    (placement, hidden, locked) = (Some(slot), metadata.hidden, metadata.locked);
+                }
+                return Some(SceneObjectTarget {
+                    scene_id: draft.scene_id.clone(), revision: session.revision,
+                    key: SceneObjectKey::GlbMaterials { file: file.clone(), placement },
+                    name: entry.display_name.clone(), hidden, locked, copyable: false,
+                });
+            }
             let clip = match &entry.kind {
                 EditorGltfBrowserEntryKind::FileContent(file) => file.instance.as_ref().zip(file.file.index.source_clip(file.raw)),
                 _ => None,

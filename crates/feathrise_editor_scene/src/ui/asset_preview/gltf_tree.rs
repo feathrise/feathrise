@@ -836,9 +836,7 @@ impl TreeView<'_> {
 
     /// 材质分组和每个材质行都对整份 GLB 清理未用材质，不能把右击的材质当成删除目标。
     pub(crate) fn menu_file(&self, raw: usize) -> Option<TreeItemBinding> {
-        use feathrise_editor_animation_model::data::ContentKind;
-        if raw != usize::MAX && !matches!(self.state()?.result()?.as_ref().ok()?.get(raw)?.kind,
-            data::Kind::Resources(ContentKind::Material) | data::Kind::Material) {
+        if raw != usize::MAX && !self.state()?.result()?.as_ref().ok()?.get(raw)?.kind.is_material() {
             return None;
         }
         self.freeze_file()

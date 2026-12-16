@@ -54,7 +54,7 @@ struct OriginalGlb {
     canonical: PathBuf,
 }
 
-pub(crate) struct LoosePlacementCleanup {
+pub(crate) struct MainFileCleanup {
     pub(crate) before: Arc<MainFile>,
     pub(crate) after: Arc<MainFile>,
     pub(crate) count: usize,
@@ -62,7 +62,9 @@ pub(crate) struct LoosePlacementCleanup {
 
 #[derive(Clone)]
 pub(crate) struct SourceGlbVersion {
-    cleanup: Option<Arc<LoosePlacementCleanup>>,
+    cleanup: Option<Arc<MainFileCleanup>>,
+    // 主场景按对象记录清理前后的材质引用，写时复制和后续编辑仍沿用同一份校验依据。
+    pub(super) material_changes: Arc<BTreeMap<String, (ScenePlacementAssetTarget, ScenePlacementAssetTarget)>>,
     pub(crate) surface: Option<Arc<surface::SurfaceState>>,
     pub(crate) original_hash: String,
     pub(crate) content_hash: String,
@@ -170,7 +172,7 @@ impl PreparedSceneMeshEdit {
 }
 
 impl SourceGlbEdits {
-    pub(crate) fn cleanup_since(&self, previous: &Self) -> Option<&LoosePlacementCleanup> {
+    pub(crate) fn cleanup_since(&self, previous: &Self) -> Option<&MainFileCleanup> {
         let path = &self.1.as_ref()?.path;
         self.differs_at(previous, path).then_some(())?;
         self.version(path)?.cleanup.as_deref()
@@ -720,6 +722,7 @@ pub(crate) struct SourcePrimitiveTopologyEdit {
 
 pub(crate) enum SourceGlbOperation {
     CleanLoosePlacements(Arc<MainFile>),
+    CleanUnusedMaterials(Option<Arc<MainFile>>),
     Rename { name: String, expected_hash: Option<String> },
     Folder(String),
     DeleteFolder,
@@ -860,7 +863,18 @@ fn edit_frozen(
     let mut next = before.0.as_ref().clone();
     let mut changed_bytes = 0usize;
     let mut geometry_node = None;
-    let cleanup = if let SourceGlbOperation::CleanLoosePlacements(main) = &operation {
+    let materials = matches!(operation, SourceGlbOperation::CleanUnusedMaterials(_));
+    let cleanup = if let SourceGlbOperation::CleanUnusedMaterials(main) = &operation {
+        // 只整理已冻结的文件。压缩材质表不改变几何，保留当前网格预览和其他摆放的编辑。
+        if source.node.is_some() || before.scene(&source.path).is_some() != main.is_some()
+            || main.as_ref().is_some_and(|file| file.path() != root.join(&source.path))
+        {
+            return Err("材质所属的 GLB 已变化".into());
+        }
+        let count = document.clean_unused_materials()?;
+        if count == 0 { return Ok(None); }
+        main.as_ref().map(|file| (file.clone(), count))
+    } else if let SourceGlbOperation::CleanLoosePlacements(main) = &operation {
         if before.scene(&source.path).is_none() || source.node.is_some() || main.path() != root.join(&source.path) {
             return Err("只能清理当前主场景的未挂接摆放".into());
         }
@@ -894,13 +908,13 @@ fn edit_frozen(
             let (file, cleanup) = if let Some((main, count)) = &cleanup {
                 let file = MountedFile::from_scene_bytes(&root.join(&path), &bytes)?;
                 let after = main.after_cleanup(file.clone());
-                (file, Some(Arc::new(LoosePlacementCleanup { before: main.clone(), after, count: *count })))
+                (file, Some(Arc::new(MainFileCleanup { before: main.clone(), after, count: *count })))
             } else { (MountedFile::from_bytes(&root.join(&path), &bytes)?, None) };
             check_edit_cancel(cancel)?;
             // 该清单随完整草稿进入历史，切换选择、撤销或新增同源实例都能重放。
             let projection = before.version(&path).map_or_else(SourceGlbGeometryProjection::default,
                 |version| version.geometry_projection.clone());
-            let projection = if cleanup.is_some() { projection } else { projection.after_edit(mesh_node) };
+            let projection = if cleanup.is_some() || materials { projection } else { projection.after_edit(mesh_node) };
             let mut original_scene_meshes = before.version(&path).map_or_else(Arc::default,
                 |version| version.original_scene_meshes.clone());
             if before.scene(&path).is_some() && path == source_path
@@ -909,10 +923,25 @@ fn edit_frozen(
                 Arc::make_mut(&mut original_scene_meshes).entry(address.index).or_insert(mesh as usize);
             }
             let surface = before.version(&path).and_then(|version| version.surface.clone());
+            let mut material_changes = before.version(&path).map(|v| v.material_changes.clone()).unwrap_or_default();
+            if materials && cleanup.is_some() {
+                // 只在后台比较这次清理实际改变的原生绑定。场景历史仍持有保存前的网格号和材质号。
+                let old = feathrise_scene_content::read_scene_placements(&base, &path)?;
+                let new = feathrise_scene_content::read_scene_placements(&bytes, &path)?;
+                if old.placements.len() != new.placements.len() { return Err("清理材质改变了场景摆放数量".into()); }
+                for (old, new) in old.placements.into_iter().zip(new.placements) {
+                    if old.id != new.id { return Err("清理材质改变了场景对象身份".into()); }
+                    if old.asset_target != new.asset_target {
+                        Arc::make_mut(&mut material_changes).entry(old.id)
+                            .and_modify(|pair| pair.1 = new.asset_target.clone())
+                            .or_insert((old.asset_target, new.asset_target));
+                    }
+                }
+            }
             next.insert(
                 path,
                 SourceGlbVersion {
-                    surface, cleanup,
+                    surface, cleanup, material_changes,
                     file,
                     original_hash,
                     content_hash: source_content_hash(&bytes_hash(&bytes), &external),
@@ -929,7 +958,7 @@ fn edit_frozen(
         Ok(())
     };
     match operation {
-        SourceGlbOperation::CleanLoosePlacements(_) => {} // 目录与几何投影在发布时一起采用。
+        SourceGlbOperation::CleanLoosePlacements(_) | SourceGlbOperation::CleanUnusedMaterials(_) => {} // 目录与几何投影在发布时一起采用。
         SourceGlbOperation::PreparedMesh(_) => return Err("场景网格候选必须异步复核后提交".into()),
         SourceGlbOperation::Rename { name, expected_hash } => {
             if expected_hash.is_some_and(|hash| hash != content_hash) {
@@ -1375,7 +1404,7 @@ mod mesh_source_tests {
         assert!(verify_scene_mesh_edit(&document).is_ok());
         let bytes = document.encode().unwrap();
         let version = SourceGlbVersion {
-            surface: None, cleanup: None,
+            surface: None, cleanup: None, material_changes: Arc::default(),
             original_hash: bytes_hash(&original), content_hash: bytes_hash(&bytes),
             original: OriginalGlb { bytes: Arc::new(original.clone()), canonical: path.canonicalize().unwrap() },
             external: bevy::tasks::block_on(GlbExternalSnapshot::capture_async(&path, Arc::new(original.clone()))).unwrap(),

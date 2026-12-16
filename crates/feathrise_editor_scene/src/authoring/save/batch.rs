@@ -612,7 +612,7 @@ pub(in crate::authoring) fn prepare_main_glb_write(
     let (staged, desired) = if let Some(source) = source {
         if source.original_hash != expected { return Err("主场景网格来源的磁盘基线已变化".into()); }
         let staged = read_scene_placements(&source.bytes, relative)?;
-        let merged = super::scene_native_merge::merge(&original, &staged, placements, source.surface.as_deref())?;
+        let merged = super::scene_native_merge::merge(&original, &staged, placements, Some(source))?;
         (staged, std::borrow::Cow::Owned(merged))
     } else { (original, std::borrow::Cow::Borrowed(placements)) };
     let base = source.map_or(previous, |source| source.bytes.as_slice());

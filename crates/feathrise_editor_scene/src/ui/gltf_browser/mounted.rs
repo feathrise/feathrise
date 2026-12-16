@@ -297,6 +297,26 @@ impl FileRow {
     pub(super) fn next(&self) -> usize {
         if self.collapsed == Some(true) { self.file.index.subtree_end(self.raw).unwrap_or(self.raw + 1) } else { self.raw + 1 }
     }
+    #[cfg(feature = "validation")]
+    pub(crate) fn validation_material(&self, instance: Option<&str>, item: Option<usize>) -> bool {
+        self.instance.as_deref() == instance && self.file.index.get(self.raw).is_some_and(|row|
+            row.kind.is_material() && (row.kind == Kind::Material).then_some(row.index) == item)
+    }
+
+    /// 放在主文件和引用实例下的同名材质不能互相借用路径，重绑后的旧行也不能继续写。
+    pub(crate) fn material_path(&self, placement: Option<usize>, draft: &crate::authoring::EditorSceneDraft) -> Option<String> {
+        let path = match (&self.instance, placement) {
+            (Some(id), Some(slot)) => {
+                let record = draft.placements.placements.get(slot)?;
+                if record.id != *id || record.asset_target.is_builtin() { return None; }
+                record.asset_path.clone()
+            }
+            (None, None) if draft.placement_glb_hash.is_some() => draft.placements_path(),
+            _ => return None,
+        };
+        (self.file.path == crate::authoring::workspace_asset_root().join(&path)).then_some(path)
+    }
+
     pub(crate) fn source_mesh(&self) -> Option<&CachedGltfMesh> { self.file.binding(self.raw) }
 
     pub(in crate::ui) fn source_primitive(&self) -> Option<usize> {

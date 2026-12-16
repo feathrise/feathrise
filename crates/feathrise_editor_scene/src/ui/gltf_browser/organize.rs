@@ -251,6 +251,10 @@ pub(crate) fn current_row_target<'a>(
     row.0
         .as_ref()
         .filter(|target| target.current(editor, session))
+        .filter(|target| match &target.key {
+            SceneObjectKey::GlbMaterials { file, .. } => browser.is_some_and(|state| file.current(state)),
+            _ => true,
+        })
 }
 
 /// 取主窗口有序消息中的按下点；同帧随后移动可改变窗口位置与悬停行。

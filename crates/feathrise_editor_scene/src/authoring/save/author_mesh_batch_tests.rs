@@ -430,6 +430,62 @@ fn ordinary_placement_edits_keep_original_nodes_animation_and_extensions() {
 }
 
 #[test]
+fn material_cleanup_remaps_native_scene_slots_and_preserves_pending_placement_edits() {
+    use crate::authoring::source_glbs::{SourceGlbEdits, SourceGlbOperation, SourceGlbTarget, edit};
+    use feathrise_editor_animation_model::data::GlbExternalSnapshot;
+    use feathrise_scene_content::ScenePlacementAssetTarget;
+
+    let tmp = super::super::tests::SaveTransactionTestDirectory::new();
+    let root = &tmp.path;
+    let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+    draft.placement_glb_hash = Some(String::new());
+    let relative = draft.placements_path();
+    let path = root.join(&relative);
+    draft.placements.placements = vec![serde_json::from_value(json!({
+        "id": "native", "asset_target": {"kind":"cuboid", "size_mm":[1000,1000,1000],
+            "color_srgb":[100,120,140], "roughness_milli":500, "collision":true},
+        "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1]
+    })).unwrap()];
+    let bytes = write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
+    let mut glb = Glb::from_slice(&bytes).unwrap();
+    let mut doc: Value = serde_json::from_slice(&glb.json).unwrap();
+    // 模拟原生网格使用第二个材质。清理首项必须同时改正文件和场景引用。
+    let extras = doc["nodes"][1]["extras"].as_object_mut().unwrap();
+    extras.remove("feathrise_builtin");
+    extras.remove("feathrise_builtin_mesh");
+    doc["materials"].as_array_mut().unwrap().insert(0, json!({"name":"闲置"}));
+    doc["meshes"][0]["primitives"][0]["material"] = json!(1);
+    glb.json = Cow::Owned(serde_json::to_vec(&doc).unwrap());
+    let bytes = glb.to_vec().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let hash = bytes_hash(&bytes);
+    draft.placement_glb_hash = Some(hash.clone());
+    draft.placements = read_scene_placements(&bytes, &relative).unwrap();
+    assert!(matches!(draft.placements.placements[0].asset_target, ScenePlacementAssetTarget::Primitive { material: Some(1), .. }));
+    draft.motion = SceneMotionDocument::from_glb(&path, bytes.clone(), &draft.placements).unwrap();
+    let external = bevy::tasks::block_on(GlbExternalSnapshot::capture_async(&path, Arc::new(bytes.clone()))).unwrap();
+    let before = SourceGlbEdits::for_scene(relative.clone(), hash, external);
+    let target = SourceGlbTarget { path: relative.clone(), world: bevy::math::Mat4::IDENTITY, node: None };
+    let clean = |edits: &SourceGlbEdits, main| edit(root, edits, target.clone(), SourceGlbOperation::CleanUnusedMaterials(Some(main))).unwrap();
+    let (after, _) = clean(&before, draft.motion.main_file().unwrap().clone()).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let change = after.cleanup_since(&before).unwrap();
+    assert_eq!(change.count, 1);
+    assert!(clean(&after, change.after.clone()).is_none());
+    draft.motion.set_main_file(Some(change.after.clone()));
+    draft.source_glb_edits = after;
+    draft.placements.placements[0].translation[0] = 5.;
+    let mut writes = Vec::new();
+    let (_, _, _, adopted) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    let adopted = adopted.unwrap();
+    assert_eq!(adopted.placements[0].translation[0], 5.);
+    assert!(matches!(adopted.placements[0].asset_target, ScenePlacementAssetTarget::Primitive { material: Some(0), .. }));
+    commit_prepared_writes_checked(writes, |_, _| Ok(())).unwrap_or_else(|e| panic!("{}", e.message()));
+    assert_eq!(read_scene_placements(&std::fs::read(path).unwrap(), &relative).unwrap().placements, adopted.placements);
+}
+
+#[test]
 fn main_native_mesh_edits_join_scene_transaction_and_adopt_copied_mesh_identity() {
     use crate::authoring::source_glbs::{
         SourceGlbEdits, SourceGlbOperation, SourceGlbSave, SourceGlbTarget, SourceNodeAddress,

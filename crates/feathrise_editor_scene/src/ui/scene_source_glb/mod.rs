@@ -108,6 +108,7 @@ struct Pending {
     revision: u64,
     before: SourceGlbEdits,
     task: Task<Prepared>,
+    cleaning_materials: bool,
     paths: [Option<PathBuf>; 2],
     coupled: Option<[String; 2]>,
     receipt: Option<ReceiptGuard>,
@@ -173,6 +174,13 @@ fn target(
         return Err("GLB 目标已变化、隐藏或锁定".into());
     }
     let draft = session.draft.as_ref().ok_or("场景尚未打开")?;
+    if let SceneObjectKey::GlbMaterials { file, placement } = &object.key {
+        let path = file.material_path(*placement, draft).ok_or("材质所属的 GLB 已变化")?;
+        if placement.is_none() {
+            draft.source_glb_edits.verify_scene(&path, draft.placement_glb_hash.as_deref())?;
+        }
+        return Ok(SourceGlbTarget { path, node: None, world: Mat4::IDENTITY });
+    }
     if object.key == SceneObjectKey::LooseNodes {
         let path = draft.placements_path();
         draft.source_glb_edits.verify_scene(&path, draft.placement_glb_hash.as_deref())?;
@@ -317,7 +325,7 @@ mod receipt_tests {
             Err("另一笔源事务失败".to_owned())
         });
         app.insert_resource(Editing(Some(Pending { scene, revision: 0, before: SourceGlbEdits::default(), paths: default(), coupled: None,
-            task, receipt: None }), None));
+            task, cleaning_materials: false, receipt: None }), None));
         app.world_mut().resource_mut::<EditorAuthoringSession>().source_glb_busy = true;
         {
             let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
@@ -405,7 +413,11 @@ fn advance(
                     let draft = session.draft.as_mut().unwrap();
                     let cleanup = after.cleanup_since(&pending.before);
                     if let Some(change) = cleanup { draft.motion.set_main_file(Some(change.after.clone())); }
-                    let status = cleanup.map(|change| format!("已清理 {} 个未引用的摆放节点，可撤销。保存场景后生效，源文件保留", change.count));
+                    let status = if pending.cleaning_materials {
+                        Some("已清理未使用材质，可撤销。保存场景后写回所属 GLB".to_owned())
+                    } else {
+                        cleanup.map(|change| format!("已清理 {} 个未引用的摆放节点，可撤销。保存场景后生效，源文件保留", change.count))
+                    };
                     draft.source_glb_edits = after.clone();
                     let coupled = pending.coupled.filter(|paths| paths.iter().all(|path| pending.before.differs_at(&after, path)));
                     let command = EditorCommand::SourceGlbsChanged {
@@ -424,7 +436,7 @@ fn advance(
                     }
                 }
                 Ok(None) => {
-                    editor.status = "源 GLB 保持原状".into();
+                    editor.status = if pending.cleaning_materials { "没有未使用的材质" } else { "源 GLB 保持原状" }.into();
                     if let Some(guard) = pending.receipt {
                         receipts.write(SourceGlbReceipt { id: guard.id, result: Ok(false) });
                     }
@@ -457,7 +469,7 @@ fn advance(
                 SceneMenuAction::NewGlbCuboid | SceneMenuAction::NewGlbPlane =>
                     matches!(request.target.key, SceneObjectKey::Placement { mesh: None, .. }),
                 SceneMenuAction::RenameSourceNode | SceneMenuAction::NewSourceFolder
-                | SceneMenuAction::DeleteSourceFolder | SceneMenuAction::CleanLoosePlacements => true,
+                | SceneMenuAction::DeleteSourceFolder | SceneMenuAction::CleanLoosePlacements | SceneMenuAction::CleanUnusedMaterials => true,
                 _ => false,
             };
             source_action && request.target.allows(request.action)
@@ -511,6 +523,13 @@ fn advance(
                     SourceGlbOperation::Rename { name: request.name.clone(), expected_hash: None }
                 }
                 SceneMenuAction::DeleteSourceFolder => SourceGlbOperation::DeleteFolder,
+                SceneMenuAction::CleanUnusedMaterials => {
+                    let draft = session.draft.as_ref().ok_or("场景尚未打开")?;
+                    let main = if target.path == draft.placements_path() {
+                        Some(draft.motion.main_file().ok_or("主场景目录尚未就绪")?.clone())
+                    } else { None };
+                    SourceGlbOperation::CleanUnusedMaterials(main)
+                }
                 SceneMenuAction::CleanLoosePlacements => {
                     let main = session.draft.as_ref().and_then(|draft| draft.motion.main_file()).ok_or("主场景目录尚未就绪")?;
                     SourceGlbOperation::CleanLoosePlacements(main.clone())
@@ -560,6 +579,7 @@ fn advance(
         } else { editor.status = reason.into(); }
         return;
     }
+    let cleaning_materials = matches!(operation, SourceGlbOperation::CleanUnusedMaterials(_));
     let task = IoTaskPool::get()
         .spawn(async move { source_glbs::edit_async(&root, &original, source, operation).await });
     editing.0 = Some(Pending {
@@ -567,6 +587,7 @@ fn advance(
         revision: session.revision,
         before,
         task,
+        cleaning_materials,
         paths,
         coupled,
         receipt,

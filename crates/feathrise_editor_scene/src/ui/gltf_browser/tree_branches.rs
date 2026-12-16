@@ -1,7 +1,7 @@
 //! 公共树右键沿用箭头的展开状态；各数据源分别核对文档及已呈现的树行身份。
 
 use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, MainSceneGlbRow,
-    MAX_GLTF_SIGNATURE_PLACEMENTS_PER_FRAME, SceneEditorGltfBrowserRow, content::{BranchOperation, FoldBaseline},
+    MAX_GLTF_SIGNATURE_PLACEMENTS_PER_FRAME, SceneEditorGltfBrowserRow, content::{BranchEdit, BranchOperation, FoldBaseline},
     entries::request_visible_entries_rebuild};
 use crate::{SceneEditorSystemSet, authoring::{EditorAuthoringSession, placement_folders::PlacementFolders},
     resources::SceneEditorState, ui::{asset_preview::gltf_tree::TreeInput,
@@ -28,6 +28,8 @@ impl EditorGltfBrowserState {
             || row.entries_revision != self.published_entries_revision
         { return false; }
         match row.entry_index.and_then(|index| self.entries.get(index)).map(|entry| &entry.kind) {
+            Some(EditorGltfBrowserEntryKind::FileContent(file)) => file.collapsed.is_some()
+                && file.file.index.get(file.raw).is_some_and(|row| row.kind.is_material()) && file.current(self),
             Some(EditorGltfBrowserEntryKind::Group { expandable, .. }) => *expandable,
             Some(EditorGltfBrowserEntryKind::Placement { placement_id, expandable, .. }) =>
                 *expandable && self.placement_asset_paths.contains_key(placement_id),
@@ -36,7 +38,7 @@ impl EditorGltfBrowserState {
     }
 }
 
-enum Scope { Root, Folder(String), Placement { id: String, parent: String } }
+enum Scope { Root, File(BranchEdit), Folder(String), Placement { id: String, parent: String } }
 
 enum Phase { Folders(Option<String>), SetPlacements(usize), CollapseOtherPlacements(Option<String>), Done }
 
@@ -51,6 +53,9 @@ struct AuthorEdit {
 impl AuthorEdit {
     fn new(target: SceneObjectTarget, operation: BranchOperation, session: &EditorAuthoringSession) -> Option<Self> {
         let scope = match &target.key {
+            SceneObjectKey::GlbMaterials { file, .. } => {
+                Scope::File(file.file.index.branch_edit(file.raw, false, operation)?)
+            }
             SceneObjectKey::MainSceneGlb if operation != BranchOperation::CollapseOthers => Scope::Root,
             SceneObjectKey::PlacementFolder { .. } | SceneObjectKey::Group { .. } => Scope::Folder(target.name.clone()),
             SceneObjectKey::Placement { index, id, mesh: None } => {
@@ -63,6 +68,14 @@ impl AuthorEdit {
     }
 
     fn advance(&mut self, browser: &mut EditorGltfBrowserState, folders: &PlacementFolders) -> bool {
+        if let Scope::File(edit) = &mut self.scope {
+            let SceneObjectKey::GlbMaterials { file, .. } = &self.target.key else { return true; };
+            if !file.current(browser) || browser.compact_tree { return true; }
+            let (done, changed) = edit.advance_with(&file.file.index, browser.compact_tree, browser,
+                |_, mut range| range.next(), |browser, raw, collapsed| browser.set_file_branch(file, raw, collapsed));
+            self.changed |= changed;
+            return done;
+        }
         let expand = self.operation == BranchOperation::ExpandAll;
         let collapse = self.operation == BranchOperation::CollapseAll;
         let baseline = if expand { FoldBaseline::Expanded } else { FoldBaseline::Collapsed };
@@ -91,7 +104,7 @@ impl AuthorEdit {
                         self.phase = Phase::SetPlacements(0);
                     } else if let Some(name) = next_name(&browser.expanded_groups, cursor.as_deref()) {
                         let keep = match &self.scope {
-                            Scope::Root => !collapse,
+                            Scope::Root | Scope::File(_) => !collapse,
                             Scope::Folder(anchor) if collapse => name == *anchor || !folders.contains_member(anchor, &name),
                             Scope::Folder(anchor) => folders.contains_member(anchor, &name) || folders.contains_member(&name, anchor),
                             Scope::Placement { parent, .. } => folders.contains_member(&name, parent),
@@ -158,6 +171,7 @@ fn next_name(names: &BTreeSet<String>, cursor: Option<&str>) -> Option<String> {
 fn matches_scope(scope: &Scope, group: &str, placement: &str, folders: &PlacementFolders) -> bool {
     match scope {
         Scope::Root => true,
+        Scope::File(_) => false,
         Scope::Folder(anchor) => folders.contains_member(anchor, group),
         Scope::Placement { id, .. } => placement == id,
     }

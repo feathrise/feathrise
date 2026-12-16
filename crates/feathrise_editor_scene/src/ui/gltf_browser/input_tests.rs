@@ -371,6 +371,7 @@ fn scene_file_click_shows_author_fields_only_for_placement_and_bound_source_node
     for (instance, kind, index, right) in [
         (None, Kind::Node, 0, Scene), (None, Kind::Mesh(1), 0, Assets),
         (None, Kind::Primitive { mesh: 0 }, 0, Assets), (None, Kind::Node, 1, Assets),
+        (None, Kind::Material, 0, Assets),
         (Some("引用实例"), Kind::Node, 0, Scene), (Some("引用实例"), Kind::Node, 2, Scene),
         (Some("引用实例"), Kind::Node, 3, Assets), (Some("引用实例"), Kind::Joint, 4, Assets),
         (Some("引用实例"), Kind::Joint, 5, Assets), (Some("引用实例"), Kind::Animation, 0, Assets),
@@ -394,7 +395,8 @@ fn scene_file_click_shows_author_fields_only_for_placement_and_bound_source_node
         world.entity_mut(entity).remove::<EditorButtonClick>();
         assert_eq!(world.resource::<SceneEditorSidebarState>().right, right, "{instance:?} {kind:?}");
         let state = world.resource::<EditorGltfBrowserState>();
-        assert_eq!(state.selected_placement_id.as_deref(), Some(instance.unwrap_or(&placement)));
+        // 主文件的全局材质没有所属摆放，引用模型的材质仍保留该实例身份。
+        assert_eq!(state.selected_placement_id.as_deref(), instance.or_else(|| (!kind.is_material()).then_some(placement.as_str())));
         assert_eq!(state.selection, selection);
         if instance.is_some() {
             match (kind, index) {
@@ -419,6 +421,19 @@ fn scene_file_click_shows_author_fields_only_for_placement_and_bound_source_node
         assert_eq!(viewport_target.map(|(_, record)| record.id.as_str()), placement_editable.then_some(placement.as_str()), "{instance:?} {kind:?}");
         assert_eq!(crate::ui::placement_transform::selected_target(state, session).is_some(), placement_editable);
         assert_eq!(crate::ui::scene_source_glb::selected_record(state, editor, session).is_some(), source_editable);
+        if kind.is_material() {
+            use crate::ui::scene_context_menu::{SceneMenuAction, SceneObjectKey, SceneObjectRow};
+            world.run_system_once(super::super::bind_scene_menu_rows).unwrap();
+            let target = world.get::<SceneObjectRow>(entity).unwrap().0.as_ref().unwrap();
+            let SceneObjectKey::GlbMaterials { file, placement } = &target.key else { panic!("材质误绑定为场景对象") };
+            let session = world.resource::<EditorAuthoringSession>();
+            assert_eq!(file.material_path(*placement, session.draft.as_ref().unwrap()).as_deref(), Some(relative));
+            assert!(target.allows(SceneMenuAction::CleanUnusedMaterials));
+            assert!(!target.allows(SceneMenuAction::Delete) && !target.allows(SceneMenuAction::RenameSourceNode));
+            let mut locked = target.clone();
+            locked.locked = true;
+            assert!(!locked.allows(SceneMenuAction::CleanUnusedMaterials));
+        }
         if instance.is_some() && selection.is_some() {
             use crate::ui::scene_context_menu::{SceneMenuAction, SceneObjectKey, SceneObjectRow};
             world.run_system_once(super::super::bind_scene_menu_rows).unwrap();
