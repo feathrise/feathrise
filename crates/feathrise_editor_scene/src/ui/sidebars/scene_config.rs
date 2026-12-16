@@ -198,6 +198,7 @@ pub(crate) fn sync_scene_config_presentation(
 }
 
 pub(crate) fn navigation() -> impl Scene {
+    use SceneTreeOption::{Compact, FollowSelection};
     bsn! {
         Node { width: percent(100), min_width: px(0), min_height: px(24), flex_direction: FlexDirection::Column, row_gap: px(2) }
         Children [
@@ -213,13 +214,13 @@ pub(crate) fn navigation() -> impl Scene {
                 SceneTreeActionBar
                 Node { display: Display::None, flex_shrink: 0., column_gap: px(2), align_items: AlignItems::Center }
                 Children [
-                    @tree_tool_button("跟随视口选择", TooltipAction::SceneTreeFollow, follow_icon())
-                        ~{SceneConfigAction::ToggleTree(SceneTreeOption::FollowSelection)}--
+                    @tree_tool_button(FollowSelection.label(), TooltipAction::SceneTreeFollow, follow_icon())
+                        ~{SceneConfigAction::ToggleTree(FollowSelection)}--
                     @tree_tool_button("查找场景对象", TooltipAction::SceneTreeSearch, crate::ui::scene::tree_icon("icons/editor/tool_search.png"))
                         ~{feathrise_editor_ui::ButtonColors::new(colors::PANEL_BG_STRONG, colors::SELECT_BG_HOVER, colors::SELECT_BG_PRESSED)}
                         super::scene_tree_search::OpenSceneTreeSearch--
-                    @tree_tool_button("精简显示", TooltipAction::SceneTreeCompact, compact_icon())
-                        ~{SceneConfigAction::ToggleTree(SceneTreeOption::Compact)}
+                    @tree_tool_button(Compact.label(), TooltipAction::SceneTreeCompact, compact_icon())
+                        ~{SceneConfigAction::ToggleTree(Compact)}
                 ]
             ]--
 

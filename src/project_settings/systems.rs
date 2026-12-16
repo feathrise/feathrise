@@ -281,7 +281,6 @@ fn activate(
 pub(super) fn input(
     mut opens: MessageReader<OpenProjectSettings>,
     mut state: ResMut<ProjectSettingsState>,
-    mut sidebar: ResMut<feathrise_editor_scene::SceneEditorSidebarState>,
     mut workspace: ResMut<VegetationPresetEditorState>,
     mut domains: ResMut<WorkspaceDomainState>,
     mut preview_focus: ResMut<AssetPreviewFocus>,
@@ -383,7 +382,6 @@ pub(super) fn input(
             state.status.clear();
         }
         // 工程页和场景树工具栏修改同一份设置，由工程配置后台队列自动保存。
-        Action::SceneTree(option) => option.toggle(&mut sidebar.scene_tree),
         Action::Save if state.dirty() => {
             if let Err(error) = begin_save(&mut state) {
                 state.status = error;

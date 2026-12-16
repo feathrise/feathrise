@@ -180,7 +180,8 @@ impl Probe {
         }
         proof["collision_stage"] = self.stage.into();
         let clicked = match self.stage {
-            0 => click_text(world, "碰撞层　默认环境 ▼"),
+            // 层名和下拉箭头分开排版，按可见标题定位所属按钮。
+            0 | 18 => click_text(world, "碰撞层　默认环境"),
             1 => click_text(world, "管理工程碰撞层…"),
             2 => {
                 if !has_label(world, "目标层") || !has_label(world, "查看引用") {
@@ -279,11 +280,10 @@ impl Probe {
                 close_tab(world)?
             }
             // 经属性下拉改变实际摆放记录，再从交互目录打开同一管理页。
-            18 => click_text(world, "碰撞层　默认环境 ▼"),
             19 => click_text(world, NAME),
             20 => {
                 if Some(record.collision_layer) != self.id
-                    || !has_label(world, "碰撞层　验收地板 ▼")
+                    || !has_label(world, &format!("碰撞层　{NAME}"))
                 {
                     return Ok(false);
                 }

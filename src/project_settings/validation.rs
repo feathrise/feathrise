@@ -1,6 +1,6 @@
 //! 仅显式验收启动，用独占工程驱动原生菜单、表单与保存事务，再开新进程复核。
 
-use super::{ProjectSettingsSaved, components::{Action, Field, SettingsIcon, SettingsStatus, SettingsTreeLabel}};
+use super::{ProjectSettingsSaved, components::{Action, Field, SettingsBody, SettingsIcon, SettingsStatus}};
 use crate::{
     build_process::{self, BuildControl},
     project::{self, Project, metadata::{self, Edit, IconEdit}},
@@ -14,7 +14,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use feathrise_editor_core::{EditorLocalePreference, EditorSettings};
-use feathrise_editor_scene::{SceneEditorSidebarState, SceneTreeOption, SceneTreeSettings};
+use feathrise_editor_scene::{SceneEditorSidebarState, SceneTreeSettings};
 use feathrise_editor_ui::{EditorButtonClick, InteractionButton};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -29,7 +29,7 @@ const INITIAL: &str = "工程设置验收";
 const NAME: &str = "羽立 · 正式工程名称";
 const DESCRIPTION: &str = "从工程设置保存的简介\n保留中文和换行。";
 const SCREENSHOT: &str = "project-settings-saved.png";
-const TREE_SAVED: SceneTreeSettings = SceneTreeSettings { follow_selection: true, compact: false };
+const TREE_PREFERENCE: SceneTreeSettings = SceneTreeSettings { follow_selection: true, compact: false };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode { Edit, Reopen }
@@ -75,9 +75,10 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         &work.join("project"), &initial_name, &crate::project_template_root(), &BuildControl::default(),
     )?;
     let project = project::open(&root)?;
-    // 从未设置过场景树偏好的工程启动，验证默认精简和切换至完整显示后的保存。
+    // 使用与默认值相反的偏好，确认保存工程资料不会重置工具栏设置。
     let launch = project.context.ensure_launch_settings_file()?;
-    write_new(&launch, br#"{"format":1,"mode":"saved_world","profile":"debug","backend":"cargo"}"#)?;
+    write_json(&launch, &json!({"format":1,"mode":"saved_world","profile":"debug","backend":"cargo",
+        "scene_tree":TREE_PREFERENCE}))?;
     let seed = work.join("preexisting-icon.png");
     write_new(&seed, include_bytes!("../../assets/icons/editor/tree_water.png"))?;
     let initial = metadata::read(&project)?;
@@ -96,9 +97,8 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     {
         return Err("重新读取工程清单时，名称、简介、图标或原工程身份与验收手势不一致".into());
     }
-    // 配置保存由独立队列完成，清单回执不能代替启动配置的落盘证据。
     let scene_tree = read_json(&launch)?["scene_tree"].clone();
-    if scene_tree != json!(TREE_SAVED) { return Err(format!("工程配置未保存全部场景树开关：{scene_tree}")); }
+    if scene_tree != json!(TREE_PREFERENCE) { return Err(format!("保存工程资料改变了场景树偏好：{scene_tree}")); }
     let screenshot = work.join(Mode::Edit.directory()).join(SCREENSHOT);
     let png = fs::read(&screenshot).map_err(|error| error.to_string())?;
     proof["disk"] = json!({"root":root,"id":reopened.id,"name":disk.name,"description":disk.description,
@@ -186,7 +186,7 @@ fn preflight(project: &Project, output: PathBuf) -> Result<Plan, String> {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Stage { Window, Menu, Fields, Tree(SceneTreeOption), Save, Receipt, Capture }
+enum Stage { Window, Menu, Fields, Save, Receipt, Capture }
 
 #[derive(Resource)]
 struct Plan {
@@ -228,7 +228,6 @@ fn drive(world: &mut World, mut saves: Local<MessageCursor<ProjectSettingsSaved>
 }
 
 fn step(world: &mut World, plan: &mut Plan) -> Result<bool, String> {
-    use SceneTreeOption::{Compact, FollowSelection};
     plan.stage = match plan.stage {
         Stage::Window => {
             let mut locale = world.resource_mut::<EditorSettings>();
@@ -255,6 +254,18 @@ fn step(world: &mut World, plan: &mut Plan) -> Result<bool, String> {
         }
         Stage::Fields => {
             let [Some(name), Some(description)] = editable_fields(world) else { return Ok(false); };
+            let body = world.query_filtered::<Entity, With<SettingsBody>>().single(world)
+                .map_err(|_| "工程设置表单应唯一")?;
+            // 只检查表单内部，允许场景树工具栏和碰撞管理在工作区其他位置继续使用。
+            if world.query::<&Children>().query(world).iter_descendants(body).any(|entity| {
+                world.get::<InteractionButton>(entity).is_some()
+                    && !matches!(world.get::<Action>(entity), Some(Action::ChooseIcon | Action::ResetIcon | Action::Save | Action::Reload))
+            }) {
+                return Err("工程设置表单出现了工程资料以外的按钮".into());
+            }
+            if world.resource::<SceneEditorSidebarState>().scene_tree != TREE_PREFERENCE {
+                return Err("打开工程设置时未保留场景树偏好".into());
+            }
             let text = |entity| world.get::<EditableText>(entity).map(|text| text.value().to_string());
             if plan.mode == Mode::Reopen {
                 if text(name).as_deref() != Some(plan.name.as_str()) || text(description).as_deref() != Some(DESCRIPTION)
@@ -262,7 +273,7 @@ fn step(world: &mut World, plan: &mut Plan) -> Result<bool, String> {
                 {
                     return Err("新进程打开工程设置时未还原已保存的名称、简介和默认图标".into());
                 }
-                return Ok(scene_tree_presented(world, TREE_SAVED));
+                return Ok(true);
             }
             if text(name).as_deref() != Some(plan.project.name.as_str()) { return Err("原工程名称未加载到表单".into()); }
             let Some(reset) = action(world, Action::ResetIcon).filter(|_| icon_visible(world)) else { return Ok(false); };
@@ -270,17 +281,9 @@ fn step(world: &mut World, plan: &mut Plan) -> Result<bool, String> {
             world.get_mut::<EditableText>(name).unwrap().editor.set_text(&plan.name);
             world.get_mut::<EditableText>(description).unwrap().editor.set_text(DESCRIPTION);
             pulse(world, plan, reset);
-            Stage::Tree(FollowSelection)
-        }
-        Stage::Tree(option) => {
-            let expected = SceneTreeSettings { follow_selection: option == Compact, compact: true };
-            if !scene_tree_presented(world, expected) { return Ok(false); }
-            let Some(button) = action(world, Action::SceneTree(option)) else { return Ok(false); };
-            pulse(world, plan, button);
-            if option == FollowSelection { Stage::Tree(Compact) } else { Stage::Save }
+            Stage::Save
         }
         Stage::Save => {
-            if !scene_tree_presented(world, TREE_SAVED) { return Ok(false); }
             let Some(save) = action(world, Action::Save).filter(|_| !icon_visible(world)) else { return Ok(false); };
             pulse(world, plan, save);
             Stage::Receipt
@@ -352,14 +355,4 @@ fn icon_visible(world: &mut World) -> bool {
 fn updated_title(world: &mut World, name: &str) -> bool {
     world.query_filtered::<&Window, With<PrimaryWindow>>().iter(world)
         .any(|window| window.title == format!("{name} · Feathrise（羽立）"))
-}
-
-fn scene_tree_presented(world: &mut World, expected: SceneTreeSettings) -> bool {
-    world.resource::<SceneEditorSidebarState>().scene_tree == expected
-        && [SceneTreeOption::FollowSelection, SceneTreeOption::Compact].into_iter().all(|option| {
-            let value = if option.enabled(expected) { "开启" } else { "关闭" };
-            let label = format!("{} · {value}", option.label());
-            world.query::<(Entity, &Text, &SettingsTreeLabel)>().iter(world)
-                .any(|(entity, text, marker)| marker.0 == option && text.as_str() == label && visible(world, entity))
-        })
 }

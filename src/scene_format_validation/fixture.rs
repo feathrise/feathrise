@@ -63,15 +63,14 @@ fn exercise(work: &Path, target: &Path, proof: &mut Value) -> Result<(), String>
         return Err("新建工程返回路径不属于本轮独占根".into());
     }
     verify_empty(&project)?;
-    if !cube_only() {
+    let mut launch = json!({"format":1,"mode":"saved_world","profile":"debug","backend":"cargo"});
+    if cube_only() {
+        // 立方体和碰撞专项都要展开网格、点选图元，夹具从完整树开始。
+        launch["scene_tree"] = json!({"compact":false});
+    } else {
         enable_runtime_validation(&project)?;
-        // 完整场景格式验收使用生产预览与导出。立方体问题只经过编辑器3D的保存、热接管和重开。
-        let launch = project.context.ensure_launch_settings_file()?;
-        write_json_new(
-            &launch,
-            &json!({"format":1,"mode":"saved_world","profile":"debug","backend":"cargo"}),
-        )?;
     }
+    write_json_new(&project.context.ensure_launch_settings_file()?, &launch)?;
     write_json_new(
         &project.root.join(OWNER),
         &json!({"schema":1,"purpose":PURPOSE,"project_id":project.id,"project_root":project.root,"work":work}),

@@ -80,10 +80,14 @@ impl Probe {
         let viewport_ready = standalone::preview_ready_for(world, scene.as_str());
         if !viewport_ready && (self.reopen.is_some() || !super::collision_probe()) { return Ok(false); }
         let record = author::draft_record(world, scene).ok_or("目标草稿没有恰好一个立方体")?;
-        // 碰撞配置占用中央标签时场景相机会暂停；全局表单应能独立运行。
-        if super::collision_probe() && !self.collision.advance(world, &record, self.reopen.is_some(), pulse, directory, proof)? { return Ok(false); }
-        if !viewport_ready { return Ok(false); }
         let testing_controls = matches!(self.phase, Phase::Controls(_));
+        // 碰撞管理页可暂停场景相机。行控件临时关闭参与时碰撞体会退出，恢复参与后再核对绑定。
+        if super::collision_probe() && (!testing_controls || author::placement_flags(&record)[0])
+            && !self.collision.advance(world, &record, self.reopen.is_some(), pulse, directory, proof)?
+        {
+            return Ok(false);
+        }
+        if !viewport_ready { return Ok(false); }
         if record.asset_target != ScenePlacementAssetTarget::DEFAULT_CUBOID
             || record.translation != [0.0; 3]
             || !testing_controls && (record.editor.hidden

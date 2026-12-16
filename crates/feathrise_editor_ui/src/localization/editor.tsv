@@ -663,7 +663,6 @@ label.close-scene-animation	关闭动画	Close Animation
 label.timeline-zoom-in	放大时间轴	Zoom In on Timeline
 label.timeline-zoom-out	缩小时间轴	Zoom Out on Timeline
 label.first-frame	首帧	First Frame
-label.project-scene-tree-autosave	场景树设置（自动保存）	Scene Tree (Auto-saved)
 label.previous-frame	前帧	Previous Frame
 label.next-frame	后帧	Next Frame
 label.last-frame	末帧	Last Frame

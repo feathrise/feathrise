@@ -51,10 +51,7 @@ pub(super) fn mount(
                 },
             ))
             .with_children(|body| {
-                let style = feathrise_editor_ui::dialog_button_style(false);
-                body.spawn((InteractionButton, feathrise_editor_scene::OpenCollisionSettings, style.node, style.colors,
-                    BackgroundColor(style.colors.normal), BorderColor::all(c::DIALOG_BORDER)))
-                    .with_child(label(&font, "碰撞层与关系…", c::TEXT_PRIMARY));
+                // 表单只编辑工程清单。树偏好由场景树工具栏自动保存，碰撞层在碰撞管理页编辑。
                 body.spawn(label(&font, "工程名称", c::TEXT_PRIMARY));
                 body.spawn(field(&font, Field::Name, &state.name));
                 body.spawn(label(&font, "工程图标", c::TEXT_PRIMARY));
@@ -101,13 +98,6 @@ pub(super) fn mount(
                     field(&font, Field::Description, &state.description),
                     PresetNotesScroll, RelativeCursorPosition::default(),
                 ));
-                body.spawn(label(&font, "场景树设置（自动保存）", c::TEXT_PRIMARY));
-                body.spawn(wrapping_row()).with_children(|row| {
-                    use feathrise_editor_scene::SceneTreeOption::{Compact, FollowSelection};
-                    for option in [FollowSelection, Compact] {
-                        button(row, &font, Action::SceneTree(option), option.label(), false);
-                    }
-                });
                 body.spawn(wrapping_row()).with_children(|row| {
                     button(row, &font, Action::Save, "保存设置", true);
                     button(row, &font, Action::Reload, "重新读取工程设置", false);
@@ -223,12 +213,7 @@ fn button(
             BackgroundColor(style.colors.normal),
             BorderColor::all(c::DIALOG_BORDER),
         ))
-        .with_children(|button| {
-            let mut text = button.spawn(label(font, name, c::TEXT_PRIMARY));
-            if let Action::SceneTree(option) = action {
-                text.insert(SettingsTreeLabel(option));
-            }
-        });
+        .with_child(label(font, name, c::TEXT_PRIMARY));
 }
 
 type TabView = (Entity, u64, bool, bool, bool, EditorLocale);
@@ -236,7 +221,7 @@ type TabView = (Entity, u64, bool, bool, bool, EditorLocale);
 #[allow(clippy::too_many_arguments)] // 各身份固定，不与工程的普通预设和独立工具页竞争实体。
 pub(super) fn present(
     mut commands: Commands,
-    settings: (Res<ProjectSettingsState>, Res<feathrise_editor_scene::SceneEditorSidebarState>),
+    state: Res<ProjectSettingsState>,
     picker: NonSend<IconPicker>,
     workspace: Res<VegetationPresetEditorState>,
     domains: Res<WorkspaceDomainState>,
@@ -256,12 +241,11 @@ pub(super) fn present(
     >,
     mut fields: Query<&mut TextReadWriteMode, With<Field>>,
     mut texts: Query<
-        (&mut Text, Has<SettingsStatus>, Option<&SettingsTreeLabel>),
-        Or<(With<SettingsStatus>, With<SettingsIconPath>, With<SettingsTreeLabel>)>,
+        (&mut Text, Has<SettingsStatus>),
+        Or<(With<SettingsStatus>, With<SettingsIconPath>)>,
     >,
     mut cache: Local<Option<TabView>>,
 ) {
-    let (state, sidebar) = settings;
     let active = state.open && workspace.active_tab == TAB;
     let locale = locale.as_deref().copied().unwrap_or_default();
     if let Ok(host) = hosts.single() {
@@ -335,7 +319,6 @@ pub(super) fn present(
             Action::Close => state.open && !busy,
             Action::ChooseIcon => active && state.snapshot.is_some() && !busy,
             Action::ResetIcon => active && has_icon && !busy,
-            Action::SceneTree(_) => active && !busy,
             Action::Save => active && state.dirty() && !busy,
             Action::Reload => active && state.allow_reload && !busy,
         };
@@ -393,13 +376,8 @@ pub(super) fn present(
             .and_then(|saved| saved.metadata.icon.as_deref()),
         IconEdit::Remove => None,
     };
-    for (mut text, status, tree) in &mut texts {
-        if let Some(SettingsTreeLabel(option)) = tree {
-            let name = locale.editor_label(option.label());
-            let value = locale.editor_label(if option.enabled(sidebar.scene_tree) { "开启" } else { "关闭" });
-            let label = format!("{name} · {value}");
-            text.set_if_neq(Text::new(label));
-        } else if status {
+    for (mut text, status) in &mut texts {
+        if status {
             if text.as_str() != state.status {
                 state.status.clone_into(&mut text.0);
             }
