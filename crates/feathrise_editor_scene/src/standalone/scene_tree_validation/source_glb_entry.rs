@@ -1,7 +1,7 @@
 //! 在独占场景中经真实树菜单验证源 GLB 打开、场景保存门及模型标签重开。
 
 use super::{
-    StartupScreenshot, check_ready, chosen_glb, click_control, open_scene_tree,
+    chosen_glb, click_control, native_mesh, open_scene_tree, source_mesh_entry, ui_visible,
     request_screenshot, right_click_tree, row_name, scene_row,
 };
 use crate::{
@@ -13,15 +13,19 @@ use crate::{
         vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
-use bevy::prelude::*;
-use feathrise_editor_animation_model::media::{AssetPreviewContent, AssetPreviewPhase};
-use feathrise_editor_core::PresetWorkspaceTab;
+use bevy::{input::{mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase}, prelude::*};
+use feathrise_editor_animation_model::{
+    media::{AssetPreviewContent, AssetPreviewNavigation, AssetPreviewPhase},
+    request::GlbContentDropTarget,
+};
+use feathrise_editor_core::{PresetWorkspaceTab, viewport::{EditorView, ViewportView}};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug)]
 enum Phase {
     DirtyMenu(u8), DirtyAction(u8), DirtyBlocked, AwaitSave,
     SavedMenu(bool, u8), SavedAction(bool, u8), Model(bool, u8),
+    Side(u8), Zoom, Zoomed(f32), CaptureSide, SceneTab(u8), ModelTab(u8),
     Screenshot(bool), More(bool, u8), Close(bool, u8), Closed(bool), Complete,
 }
 
@@ -34,6 +38,7 @@ struct Run {
     before_save: u64,
     first_tab: Option<u64>,
     current_tab: Option<u64>,
+    side: Option<(ViewportView, Mat4)>,
 }
 
 pub(super) fn begin(world: &mut World, startup: Value) -> Result<(), String> {
@@ -45,7 +50,7 @@ pub(super) fn begin(world: &mut World, startup: Value) -> Result<(), String> {
     }
     let before_save = session.successful_save_sequence;
     world.insert_resource(Run { phase: Phase::DirtyMenu(0), id, path, startup,
-        before_save, first_tab: None, current_tab: None });
+        before_save, first_tab: None, current_tab: None, side: None });
     Ok(())
 }
 
@@ -103,10 +108,11 @@ pub(super) fn advance_saved(world: &mut World) -> Result<Option<Value>, String> 
                 let tab = media.expanded.as_ref().filter(|tab| media.central_active && tab.path == run.path)
                     .map(|tab| tab.id);
                 let preview = world.resource::<AssetPreviewState>();
+                let selected_tab = preview.selected_tab;
                 let ready = tab.is_some() && preview.selected_path.as_deref() == Some(run.path.as_str())
                     && preview.render_visible && matches!(preview.content,
                         AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. });
-                if !ready { return Ok(None); }
+                if !ready || media.restore_view { return Ok(None); }
                 let tab = tab.unwrap();
                 if reopen && run.first_tab == Some(tab) {
                     return Err("关闭后重开应创建新的 GLB 标签身份".into());
@@ -118,19 +124,76 @@ pub(super) fn advance_saved(world: &mut World) -> Result<Option<Value>, String> 
                     {
                         return Err("普通 GLB 建模入口不应自动进入动画或显示时间轴".into());
                     }
-                    if !reopen { run.first_tab = Some(tab); }
+                    let screenshot = if reopen {
+                        "scene-tree-source-glb-reopen.png"
+                    } else if let Some((before, pose)) = run.side {
+                        // 检查实际标签、取景和已提交的相机，避免只核对缓存或侧视按钮的高亮。
+                        let (after, restored) = model_view(world)?;
+                        if run.first_tab != Some(tab) || selected_tab != Some(tab)
+                            || before != after || !pose.abs_diff_eq(restored, 1e-5)
+                        { return Err(format!("切回源 GLB 后视角改变，切出前 {before:?}，返回后 {after:?}，相机 {pose:?} → {restored:?}")); }
+                        "scene-tree-source-glb-side-return.png"
+                    } else {
+                        run.first_tab = Some(tab);
+                        "scene-tree-source-glb-open.png"
+                    };
                     run.current_tab = Some(tab);
-                    request_screenshot(world, if reopen { "scene-tree-source-glb-reopen.png" }
-                        else { "scene-tree-source-glb-open.png" })?;
+                    request_screenshot(world, screenshot)?;
                     Phase::Screenshot(reopen)
                 }
             }
             Phase::Screenshot(reopen) => {
-                let Some(result) = world.get_resource_mut::<StartupScreenshot>()
-                    .and_then(|mut capture| check_ready(&mut capture.0)) else { return Ok(None); };
-                result?;
-                world.remove_resource::<StartupScreenshot>();
-                Phase::More(reopen, 0)
+                if !native_mesh::screenshot_done(world)? { return Ok(None); }
+                if !reopen && super::source_roundtrip() && run.side.is_none() { Phase::Side(0) }
+                else { Phase::More(reopen, 0) }
+            }
+            // 从场景树打开的标签保持打开。实际点击侧视、滚轮缩放，再点场景和原文件标签。
+            Phase::Side(3) => Phase::Zoom,
+            Phase::Side(frame) => {
+                let Some(button) = source_mesh_entry::editor_button(world, crate::types::EditorAction::ViewSide)
+                    else { return Ok(None); };
+                click_control(world, button, frame)?.map_or(Phase::Zoom, Phase::Side)
+            }
+            Phase::Zoom => {
+                let view = world.resource::<AssetPreviewNavigation>().view;
+                if view.direction(0.0) != EditorView::Side { return Ok(None); }
+                let Some((window, _)) = source_mesh_entry::model_canvas(world, source_mesh_entry::Entry::File)?
+                    else { return Ok(None); };
+                crate::standalone::validation_fixture::window_event(world, MouseWheel {
+                    window, unit: MouseScrollUnit::Line, x: 0.0, y: 2.0, phase: TouchPhase::Moved,
+                });
+                eprintln!("源 GLB 侧视缩放前 {:?}", view);
+                Phase::Zoomed(view.extent)
+            }
+            Phase::Zoomed(original) => {
+                let (view, _) = model_view(world)?;
+                if view.extent == original { return Ok(None); }
+                request_screenshot(world, "scene-tree-source-glb-side.png")?;
+                Phase::CaptureSide
+            }
+            Phase::CaptureSide => {
+                if !native_mesh::screenshot_done(world)? { return Ok(None); }
+                let (view, pose) = model_view(world)?;
+                if view.direction(0.0) != EditorView::Side { return Err("源 GLB 缩放后丢失侧视".into()); }
+                eprintln!("源 GLB 切换到场景前 {:?}", view);
+                run.side = Some((view, pose));
+                Phase::SceneTab(0)
+            }
+            Phase::SceneTab(3) => Phase::ModelTab(0),
+            Phase::SceneTab(frame) => {
+                let Some(tab) = source_mesh_entry::scene_tab(world) else { return Ok(None); };
+                click_control(world, tab, frame)?.map_or(Phase::ModelTab(0), Phase::SceneTab)
+            }
+            Phase::ModelTab(3) => Phase::Model(false, 0),
+            Phase::ModelTab(frame) => {
+                if world.resource::<VegetationPresetEditorState>().active_tab != PresetWorkspaceTab::Scene
+                    || world.resource::<AssetPreviewWorkspace>().central_active
+                    || !world.get::<Camera>(world.resource::<crate::resources::SceneEditorViewportState>().camera)
+                        .is_some_and(|camera| camera.is_active)
+                { return Ok(None); }
+                let Some(tab) = world.query::<(Entity, &GlbContentDropTarget)>().iter(world).find_map(|(entity, target)|
+                    (target.0 == run.path && ui_visible(world, entity)).then_some(entity)) else { return Ok(None); };
+                click_control(world, tab, frame)?.map_or(Phase::Model(false, 0), Phase::ModelTab)
             }
             // 「返回侧栏」位于更多菜单中，先使用原控件展开，再点击实际按钮。
             Phase::More(reopen, 3) => Phase::Close(reopen, 0),
@@ -163,12 +226,26 @@ pub(super) fn advance_saved(world: &mut World) -> Result<Option<Value>, String> 
                     "open_screenshot": "scene-tree-source-glb-open.png",
                     "reopen_screenshot": "scene-tree-source-glb-reopen.png"
                 });
+                if let Some((view, _)) = run.side {
+                    proof["source_glb_entry"]["side_view_restored"] = json!({
+                        "tab":run.first_tab, "yaw":view.yaw, "pitch":view.pitch, "extent":view.extent,
+                        "center":view.center.to_array(), "orthographic":view.orthographic,
+                        "before":"scene-tree-source-glb-side.png", "after":"scene-tree-source-glb-side-return.png",
+                    });
+                }
                 return Ok(Some(json!({"startup": proof})));
             }
             _ => return Err("源 GLB 保存后入口验收阶段错误".into()),
         };
         Ok(None)
     })
+}
+
+fn model_view(world: &World) -> Result<(ViewportView, Mat4), String> {
+    let camera = world.resource::<AssetPreviewState>().camera
+        .filter(|id| world.get::<Camera>(*id).is_some_and(|camera| camera.is_active)).ok_or("源 GLB 相机未激活")?;
+    let pose = world.get::<GlobalTransform>(camera).ok_or("缺少源 GLB 相机变换")?.to_matrix();
+    Ok((world.resource::<AssetPreviewNavigation>().view, pose))
 }
 
 pub(in crate::standalone) fn open_menu(world: &mut World, id: &str, frame: u8) -> Result<Option<u8>, String> {

@@ -42,7 +42,7 @@ use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 const SCREENSHOT: &str = "scene-tree-source-glb-node.png";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Entry { File, Morph, Weights, Rig, Mesh }
+pub(super) enum Entry { File, Morph, Weights, Rig, Mesh }
 
 impl Entry {
     fn action(self) -> Option<SceneMenuAction> {
@@ -630,9 +630,7 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
             Phase::Back(3) => Phase::Returned,
             Phase::Back(frame) => {
                 // 子项属性页不显示文件的更多菜单，直接单击原场景标签返回。
-                let Some(tab) = world.query::<(Entity, &SceneDocumentButton)>().iter(world).find_map(|(entity, button)|
-                    (matches!(button, SceneDocumentButton::Activate(scene) if scene.as_str() == "M1-SAMPLE")
-                        && ui_visible(world, entity)).then_some(entity)) else { return Ok(None); };
+                let Some(tab) = scene_tab(world) else { return Ok(None); };
                 click_control(world, tab, frame)?.map_or(Phase::Returned, Phase::Back)
             }
             Phase::Returned | Phase::ReturnCapture => {
@@ -770,7 +768,13 @@ fn modeling_positions(world: &World) -> Option<Vec<[f32; 3]>> {
     crate::ui::asset_preview::project_browser_validation::visible_modeling_positions(world, base.entity, 5)
 }
 
-fn editor_button(world: &mut World, action: EditorAction) -> Option<Entity> {
+pub(super) fn scene_tab(world: &mut World) -> Option<Entity> {
+    world.query::<(Entity, &SceneDocumentButton)>().iter(world).find_map(|(entity, button)|
+        (matches!(button, SceneDocumentButton::Activate(scene) if scene.as_str() == "M1-SAMPLE")
+            && ui_visible(world, entity)).then_some(entity))
+}
+
+pub(super) fn editor_button(world: &mut World, action: EditorAction) -> Option<Entity> {
     world.query_filtered::<(Entity, &SceneEditorActionButton), Without<bevy::ui::InteractionDisabled>>()
         .iter(world).find_map(|(entity, button)| (button.0 == action && ui_visible(world, entity)).then_some(entity))
 }
@@ -826,7 +830,7 @@ pub(super) fn instances(world: &mut World) -> Option<Value> {
         .then(|| json!({"ids":ids,"positions":positions}))
 }
 
-fn model_canvas(world: &mut World, entry: Entry) -> Result<Option<(Entity, DVec2)>, String> {
+pub(super) fn model_canvas(world: &mut World, entry: Entry) -> Result<Option<(Entity, DVec2)>, String> {
     let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|_| "缺少验收窗口")?;
     let (center, cursor) = if entry == Entry::Mesh {
         let Some(scene) = native_mesh::canvas(world) else { return Ok(None); };
