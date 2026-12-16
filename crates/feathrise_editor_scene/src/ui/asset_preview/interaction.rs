@@ -46,7 +46,7 @@ pub(super) fn selected_material_reference(path: &str, target: AssetPreviewModelT
 }
 
 /// 切回Scene0时优先复用同代缓存范围，否则从已经Ready的根重新有界扫描。
-fn show_scene0(
+pub(super) fn show_scene0(
     commands: &mut Commands,                 // 回收最多一个单体实体。
     state: &mut AssetPreviewState,           // 当前互斥模型目标和阶段。
     navigation: &mut AssetPreviewNavigation, // 新目标不继承单体平移或缩放。

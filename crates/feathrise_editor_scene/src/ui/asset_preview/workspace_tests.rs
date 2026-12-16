@@ -529,6 +529,47 @@ fn asset_center_reopening_same_sidebar_file_uses_latest_view() {
 }
 
 #[test]
+fn glb_tab_waits_for_the_scene_to_return_the_same_file() {
+    let (mut app, panel, _, _) = fixture();
+    let path = "models/123.glb";
+    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
+    {
+        let mut state = app.world_mut().resource_mut::<AssetPreviewState>();
+        state.selected_path = Some(path.into());
+        state.content = AssetPreviewContent::Model { root: panel, handle: default(), phase: AssetPreviewPhase::Ready };
+        state.model = Some(AssetPreviewModelSession::new(1, default()));
+    }
+    press(&mut app, AssetPreviewWorkspaceAction::OpenSelected);
+    let tab = app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().id;
+    app.world_mut().resource_mut::<AssetPreviewState>().selected_tab = Some(tab);
+    app.world_mut().run_system_once(restore_navigation).unwrap();
+    let view = {
+        let mut nav = app.world_mut().resource_mut::<AssetPreviewNavigation>();
+        nav.framed = true;
+        nav.view.center = Vec3::new(4., 1.5, 8.);
+        nav.view.extent = 3.4;
+        nav.view.yaw = 0.15;
+        nav.view.pitch = 0.5;
+        nav.view.orthographic = true;
+        nav.view
+    };
+    crate::standalone::viewport_projection::return_from_central_glb(app.world_mut());
+    app.update();
+    // 场景原位工具已经接管同路径模型，路径相同也不能提前恢复或覆盖文档相机。
+    app.world_mut().resource_mut::<AssetPreviewState>().selected_tab = Some(tab + 1);
+    app.world_mut().resource_mut::<AssetPreviewNavigation>().reset_for_model_target();
+    press(&mut app, AssetPreviewWorkspaceAction::ActivateTab(tab));
+    app.world_mut().run_system_once(restore_navigation).unwrap();
+    assert!(app.world().resource::<AssetPreviewWorkspace>().restore_view);
+    assert!(!app.world().resource::<AssetPreviewNavigation>().framed);
+    app.world_mut().resource_mut::<AssetPreviewState>().selected_tab = Some(tab);
+    app.world_mut().run_system_once(restore_navigation).unwrap();
+    let nav = app.world().resource::<AssetPreviewNavigation>();
+    assert!(nav.framed);
+    assert_eq!(nav.view, view);
+}
+
+#[test]
 fn embedded_primitive_leaves_the_same_file_tab_view_independent() {
     let (mut app, panel, _, _) = fixture();
     let path = "models/shared.glb";

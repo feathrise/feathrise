@@ -153,7 +153,8 @@ fn sync_collision_preview(
     if let Some(mut store) = store {
         if store.get_config::<avian3d::debug_render::PhysicsGizmos>()
             .is_some_and(|(config, _)| config.enabled != settings.scene.show_physics_debug) {
-            store.config_mut::<avian3d::debug_render::PhysicsGizmos>().0.enabled = settings.scene.show_physics_debug;
+            crate::viewport::tool_preview::overlay_config::<avian3d::debug_render::PhysicsGizmos>(&mut store)
+                .enabled = settings.scene.show_physics_debug;
         }
     }
     for (interaction, mut background) in &mut buttons {
@@ -487,6 +488,7 @@ mod tests {
         show_preview(&mut app);
         let button = app.world_mut().spawn((TerrainCollisionButton, feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed, BackgroundColor::default())).id();
         let collider = app.world_mut().spawn(avian3d::prelude::Collider::cuboid(2.0, 1.0, 3.0)).id();
+        let before = app.world().resource_ref::<GizmoConfigStore>().last_changed();
         app.update();
         assert!(app.world().resource::<feathrise_editor_core::EditorSettings>().scene.show_physics_debug);
         assert!(app.world().resource::<GizmoConfigStore>().config::<PhysicsGizmos>().0.enabled);
@@ -506,6 +508,8 @@ mod tests {
         app.world_mut().resource_mut::<feathrise_editor_core::EditorSettings>().scene.show_physics_debug = false;
         app.update();
         assert!(!app.world().resource::<GizmoConfigStore>().config::<PhysicsGizmos>().0.enabled);
+        assert_eq!(app.world().resource_ref::<GizmoConfigStore>().last_changed(), before,
+            "碰撞线开关不能触发 Avian 对场景刚体的显隐重写");
     }
 
     #[test]

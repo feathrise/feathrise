@@ -412,6 +412,48 @@ fn local_light_without_geometry_moves_using_the_viewport_handle_and_commits_one_
         [EditorCommand::PlacementChanged {before, after, ..}] if before == &lamp && after.asset_target == lamp.asset_target));
 }
 
+fn register_formal_root(app: &mut App, root: Entity, record: &ScenePlacementRecord) {
+    app.add_observer(crate::ui::placement_water::register_placement_instance_root);
+    let map = {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        session.placement_previews.clear();
+        session.draft.as_ref().unwrap().scene_id.clone()
+    };
+    // 基础夹具已带作者身份，重新添加组件触发实际的正式根索引。
+    app.world_mut().entity_mut(root)
+        .remove::<feathrise_scene::ScenePlacementInstance>()
+        .insert(feathrise_scene::ScenePlacementInstance::new(&map, record));
+}
+
+#[test]
+fn first_motion_on_release_creates_one_glb_preview_that_follows_undo() {
+    use bevy::ecs::system::RunSystemOnce;
+    use crate::components::EditorPlacedAsset;
+
+    let (mut app, formal, node) = app();
+    app.init_asset::<bevy::world_serialization::WorldAsset>();
+    batch_undo_resources(&mut app);
+    let before = draft_record(&app).clone();
+    register_formal_root(&mut app, formal, &before);
+    begin(&mut app, node, MoveAxis::X);
+    // 第一次有效位移和松手在同一帧。重复创建的两个根会重叠，直到撤销才分开。
+    let cursor = point_on_axis(&app, MoveAxis::X, 2.0);
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+    step(&mut app, node, cursor);
+    assert!((draft_record(&app).translation[0] - 7.0).abs() < 0.002);
+    let session = app.world().resource::<EditorAuthoringSession>();
+    assert_eq!(session.undo.len(), 1);
+    let owner = session.placement_previews[&before.id];
+    let mut previews = app.world_mut().query_filtered::<Entity, With<EditorPlacedAsset>>();
+    assert_eq!(previews.single(app.world()).unwrap(), owner);
+    app.world_mut().resource_mut::<SceneEditorState>().undo_requested = true;
+    app.world_mut().run_system_once(crate::authoring::apply_undo_redo).unwrap();
+    assert_eq!(draft_record(&app), &before);
+    assert_eq!(previews.single(app.world()).unwrap(), owner);
+    assert_eq!(app.world().get::<Transform>(owner).unwrap().translation.to_array(), before.translation);
+    assert_eq!(app.world().get::<Visibility>(formal), Some(&Visibility::Hidden));
+}
+
 #[test]
 fn drag_previews_only_root_and_release_commits_one_complete_undo() {
     let (mut app, root, node) = app();
@@ -710,17 +752,7 @@ fn building_preview_waits_without_snapback_and_real_validation_accepts_or_restor
         }
         let before = draft_record(&app).clone();
         if formal_root {
-            app.add_observer(crate::ui::placement_water::register_placement_instance_root);
-            let map = {
-                let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
-                session.placement_previews.clear();
-                session.draft.as_ref().unwrap().scene_id.clone()
-            };
-            app.world_mut()
-                .entity_mut(root)
-                // 基础夹具已带作者身份，正式根须重新添加组件触发Add观察者登记真实活动索引。
-                .remove::<feathrise_scene::ScenePlacementInstance>()
-                .insert(feathrise_scene::ScenePlacementInstance::new(&map, &before));
+            register_formal_root(&mut app, root, &before);
         } // 已保存场景走活动根索引，新放置建筑走作者根；二者都必须实时移动而非额外补一个模型。
         install_existing_edit_validator(
             &mut app,

@@ -580,7 +580,9 @@ pub(crate) fn handle_placement_move(
                 ); // 复用已有有界高度页通道，不创建新的任务槽。
             }
             editor.status = format!("暂不能变换：{error}；松手将取消");
-        } else if preview_changed {
+        } else if preview_changed && (mouse.pressed(MouseButton::Left) || drag.before.building_preset_id.is_some()) {
+            // 普通对象在松手帧由 commit 校验并同步一次。提前预览会让提交查不到尚未生成的根，
+            // 再生成一份重叠的模型。建筑则要保留最终预览，等待异步校验。
             if let Err(error) = world.preview(&mut session, &drag.preview) {
                 drag.valid = false;
                 editor.status = format!("变换预览失败：{error}");

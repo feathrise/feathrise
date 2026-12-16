@@ -335,6 +335,19 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     assert_eq!(dimensions.x, viewport_size.x.round() as u32);
     assert_eq!(dimensions.y, viewport_size.y.round() as u32);
     snapshot(&mut app, target.clone(), "asset-browser-central-model.png", bright);
+    // 即使场景页的小预览也在看同一个文件，重新点击模型标签仍要取回工作台的视角。
+    let tab = app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().id;
+    let before = app.world().resource::<AssetPreviewNavigation>().view;
+    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+    frames(&mut app, 4);
+    wait_ready(&mut app, true);
+    assert_eq!(app.world().resource::<AssetPreviewState>().selected_tab, None);
+    app.world_mut().resource_mut::<AssetPreviewNavigation>().reset_for_model_target();
+    frames(&mut app, 3);
+    press(&mut app, AssetPreviewWorkspaceAction::ActivateTab(tab));
+    frames(&mut app, 4);
+    wait_ready(&mut app, true);
+    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view, before);
     // 中央子模型入口沿用原函数和原材质；之后把唯一视图借给另一文件，验证完整恢复链。
     super::interaction::inspect_primitive(app.world_mut(), MODEL_GLTF, AssetPreviewPrimitiveId { mesh: 0, primitive: 0 });
     let button = app

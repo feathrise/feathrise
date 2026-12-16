@@ -258,16 +258,13 @@ impl PlacementTransformField {
     pub(super) fn limits(self, bounds: Option<Rect>, editing_animation: bool) -> (f32, f32) {
         if let Self::Light(field) = self { return field.limits(); }
         if let Self::WindZone(field) = self { return field.limits(); }
+        let free = (-f32::MAX / 2.0, f32::MAX / 2.0); // 与源节点和时间轴共用，保证拖动范围的差仍为有限值。
         if self.animation_rotation_axis().is_some() || editing_animation && self.translation_axis().is_some() {
-            return (-f32::MAX / 2.0, f32::MAX / 2.0); // 动画帧可以越出静态摆放边界，沿用原时间轴数值范围。
+            return free;
         }
         match self {
-            Self::TranslationX => bounds
-                .map(|bounds| (bounds.min.x, bounds.max.x))
-                .unwrap_or((TRANSLATION_Y_MIN, TRANSLATION_Y_MAX)), // 清单异常时先禁用，宽范围只供首帧壳。
-            Self::TranslationZ => bounds
-                .map(|bounds| (bounds.min.y, bounds.max.y))
-                .unwrap_or((TRANSLATION_Y_MIN, TRANSLATION_Y_MAX)), // Rect的Y分量对应世界Z。
+            Self::TranslationX => bounds.map_or(free, |bounds| (bounds.min.x, bounds.max.x)),
+            Self::TranslationZ => bounds.map_or(free, |bounds| (bounds.min.y, bounds.max.y)),
             Self::TranslationY => (TRANSLATION_Y_MIN, TRANSLATION_Y_MAX), // 高度只要求有限安全范围。
             Self::Yaw => (0.0, 360.0), // 公共NumericInput按半开区间循环。
             Self::ScaleX | Self::ScaleY | Self::ScaleZ => {

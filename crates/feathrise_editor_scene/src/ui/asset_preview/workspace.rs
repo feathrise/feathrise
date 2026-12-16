@@ -260,7 +260,7 @@ pub(super) fn actions(
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
                         && media.expanded.as_ref().is_some_and(|old| editor.selected_asset.as_deref() == Some(&old.path));
                     if let Err(error) =
-                        expand(&mut media, &mut workspace, &path, &state, &navigation)
+                        activate_tab(&mut media, &mut workspace, &path, &state, &navigation)
                     {
                         editor.status = error;
                     } else if follow_glb {
@@ -340,6 +340,23 @@ pub(super) fn expand(
     state: &AssetPreviewState,
     navigation: &AssetPreviewNavigation,
 ) -> Result<(), String> {
+    activate_tab(media, workspace, path, state, navigation)?;
+    // 只有从小预览显式放大才接过它的视角。点回标签时，同一路径可能正被场景或侧栏借用。
+    if !media.central_active && state.selected_tab.is_none() && file_preview_path(state) == Some(path)
+        && let Some(entry) = media.expanded.as_mut()
+    {
+        remember_view(entry, state, navigation);
+    }
+    Ok(())
+}
+
+fn activate_tab(
+    media: &mut AssetPreviewWorkspace,
+    workspace: &mut VegetationPresetEditorState,
+    path: &str,
+    state: &AssetPreviewState,
+    navigation: &AssetPreviewNavigation,
+) -> Result<(), String> {
     if !media.tabs().any(|entry| entry.path == path) && media.tabs().count() >= MAX_MEDIA_TABS {
         return Err(
             "媒体预览标签已占满，请先关闭一个预览标签；其他文件的观察状态和试听位置仍会保留".into(),
@@ -353,7 +370,12 @@ pub(super) fn expand(
     } else {
         workspace.active_tab
     };
-    let current = file_preview_path(state) == Some(path);
+    if media.central_active && !media.restore_view
+        && let Some(previous) = media.expanded.as_mut()
+        && file_preview_path(state) == Some(previous.path.as_str())
+    {
+        remember_view(previous, state, navigation);
+    }
     if media
         .expanded
         .as_ref()
@@ -364,13 +386,7 @@ pub(super) fn expand(
             .iter()
             .position(|entry| entry.path == path)
             .map(|index| media.parked.remove(index));
-        if let Some(mut previous) = media.expanded.take() {
-            if media.central_active
-                && !media.restore_view
-                && file_preview_path(state) == Some(previous.path.as_str())
-            {
-                remember_view(&mut previous, state, navigation);
-            }
+        if let Some(previous) = media.expanded.take() {
             media.parked.push(previous);
         }
         media.expanded = Some(cached.unwrap_or_else(|| {
@@ -379,26 +395,13 @@ pub(super) fn expand(
                 id: media.next_tab,
                 path: path.to_owned(),
                 return_tab,
-                view: if current { navigation.view } else { default() },
-                image: if current { navigation.image } else { default() },
-                framed: current && navigation.framed,
-                target: if current {
-                    state.model.as_ref().map_or(default(), |model| model.target)
-                } else {
-                    default()
-                },
-                audio_position: 0.0, // 新音频不继承上一文件进度，已有标签从轻量会话恢复。
+                view: default(),
+                image: default(),
+                framed: false,
+                target: default(),
+                audio_position: 0.0,
             }
         }));
-        if current && !media.central_active {
-            let entry = media.expanded.as_mut().unwrap();
-            remember_view(entry, state, navigation); // 从侧栏打开已有标签，采用作者刚在侧栏调整的观察状态。
-        }
-    } else {
-        let entry = media.expanded.as_mut().unwrap();
-        if current && (!media.central_active || !media.restore_view) {
-            remember_view(entry, state, navigation); // 从侧栏再次放大同一文件采用作者刚调整的视角。
-        }
     }
     media.expanded.as_mut().unwrap().return_tab = return_tab; // 从其他作者页激活旧标签也更新返回目标。
     media.restore_view = true;
@@ -454,7 +457,10 @@ pub(super) fn restore_navigation(
     let Some(entry) = media.expanded.as_mut() else {
         return;
     };
-    if file_preview_path(&state) != Some(entry.path.as_str()) {
+    // 场景原位编辑也可能加载同一文件，等唯一画布交还给本标签后再消费快照。
+    if file_preview_path(&state) != Some(entry.path.as_str())
+        || state.selected_tab.is_some_and(|id| id != entry.id)
+    {
         return;
     }
     if matches!(
@@ -464,6 +470,15 @@ pub(super) fn restore_navigation(
         }
     ) {
         media.restore_view = false; // 音频不需要恢复相机；完整准备或明确失败都交给专用播放器回显。
+        return;
+    }
+    // 小预览可能只在看单个图元；恢复整模相机前也要归还同一个观察目标。
+    if entry.target == AssetPreviewModelTarget::Scene0
+        && state.model.as_ref().is_some_and(|model| model.target != entry.target)
+    {
+        if let Err(error) = super::interaction::show_scene0(&mut commands, &mut state, &mut navigation, &mut roots) {
+            state.status = error;
+        }
         return;
     }
     if let AssetPreviewModelTarget::Primitive(id) = entry.target

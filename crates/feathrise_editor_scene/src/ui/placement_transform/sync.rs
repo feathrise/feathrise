@@ -191,10 +191,9 @@ pub(crate) fn sync_placement_transform_panel(
         }
     }
 
-    let bounds = session
-        .draft
-        .as_ref()
-        .and_then(|draft| record.and_then(|record| crate::authoring::placement_record_bounds(draft, record).ok())); // 补丁数值按源局部范围配置，容器不能截断合法源坐标。
+    // 旧清单的占位矩形不限制普通摆放。只有地形块的局部 X/Z 使用所属地形范围。
+    let bounds = record.filter(|record| record.terrain_patch.is_some())
+        .and_then(|record| crate::authoring::placement_record_bounds(session.draft.as_ref()?, record).ok());
     let context_editable = visible
         && !mesh_editing
         && !editor.close_requested

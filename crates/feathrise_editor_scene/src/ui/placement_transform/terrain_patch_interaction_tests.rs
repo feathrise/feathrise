@@ -492,6 +492,19 @@ fn terrain_patch_panel_uses_source_local_limits_and_explains_coordinate_space() 
     assert_eq!(app.world().get::<feathrise_editor_ui::NumericInputScrubConfig>(input).unwrap(),
         &field.scrub_config(&feathrise_editor_core::EditorSettings::default(), Some(bounds), false));
     assert!(app.world().get::<Text>(summary).unwrap().contains("源局部"));
+
+    // 同一面板切回普通摆放，坐标 150 不能被场景占位范围 [-20, 20] 截断。
+    app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap()
+        .placements.placements[0].terrain_patch = None;
+    for field in [PlacementTransformField::TranslationX, PlacementTransformField::TranslationZ] {
+        app.world_mut().entity_mut(input).insert(field);
+        app.world_mut().run_system_once(sync_placement_transform_panel).unwrap();
+        let spec = app.world().get::<feathrise_editor_ui::NumericInputConfig>(input).unwrap().0;
+        let value = NumericValue::F32(150.0);
+        assert_eq!(feathrise_editor_ui::normalize_numeric_value(value, spec), value);
+        assert_eq!(app.world().get::<feathrise_editor_ui::NumericInputScrubConfig>(input).unwrap(),
+            &field.scrub_config(&feathrise_editor_core::EditorSettings::default(), None, false));
+    }
 }
 
 #[test]

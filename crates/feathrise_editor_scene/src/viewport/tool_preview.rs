@@ -73,6 +73,34 @@ fn clear(mut frame: ResMut<AuthorToolFrame>, mut foreground: ResMut<foreground::
 }
 
 #[test]
+fn tool_layers_never_reveal_a_rigid_body_hidden_by_the_editor() {
+    use avian3d::{debug_render::{PhysicsDebugPlugin, PhysicsGizmos}, prelude::RigidBody};
+    use super::components::{DocumentCanvas, ViewportCanvas};
+
+    let mut app = App::new();
+    app.add_plugins(PhysicsDebugPlugin)
+        .init_resource::<foreground::Foreground>()
+        .init_gizmo_group::<AuthorToolGizmos>()
+        .init_gizmo_group::<AuthorSpatialToolGizmos>()
+        .init_gizmo_group::<AuthorTransformGizmos>()
+        .add_systems(PostUpdate, configure_host);
+    app.world_mut().resource_mut::<GizmoConfigStore>().config_mut::<PhysicsGizmos>().0.enabled = false;
+    let canvas = app.world_mut().spawn((DocumentCanvas, ViewportCanvas(ViewportHost::Scene))).id();
+    app.world_mut().run_schedule(PostUpdate); // 首次初始化后再模拟未保存预览接管正式刚体。
+    let original = app.world_mut().spawn((RigidBody::Static, Visibility::Hidden)).id();
+    for host in [ViewportHost::Scene, ViewportHost::Asset, ViewportHost::Scene] {
+        app.world_mut().entity_mut(canvas).insert(ViewportCanvas(host));
+        app.world_mut().run_schedule(PostUpdate);
+        app.world_mut().run_schedule(PostUpdate); // 物理插件可能在下一帧才读到工具层变更。
+        assert_eq!(app.world().get::<Visibility>(original), Some(&Visibility::Hidden));
+        let store = app.world().resource::<GizmoConfigStore>();
+        let asset_layer = feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER;
+        assert_eq!(store.config::<AuthorTransformGizmos>().0.render_layers, RenderLayers::layer(
+            if host == ViewportHost::Asset { asset_layer } else { super::SCENE_EDITOR_BRUSH_RENDER_LAYER }));
+    }
+}
+
+#[test]
 fn switching_documents_clears_scene_tools_before_the_asset_draws() {
     use crate::{
         authoring::{EditorAuthoringSession, test_heightfield_draft}, resources::SceneEditorState,
@@ -102,6 +130,14 @@ fn switching_documents_clears_scene_tools_before_the_asset_draws() {
     }
 }
 
+/// Bevy 每帧读取线条配置。Avian 0.8 却把整个配置表的变更当成刚体显隐指令，
+/// 即使关闭调试也会重显已由编辑预览接管的旧实例。只改绘制参数时不发这个通知。
+pub(crate) fn overlay_config<'a, G: GizmoConfigGroup>(
+    store: &'a mut ResMut<GizmoConfigStore>,
+) -> &'a mut bevy::gizmos::config::GizmoConfig {
+    store.bypass_change_detection().config_mut::<G>().0
+}
+
 pub(crate) fn configure_host(
     document: ActiveDocument,
     mut foreground: ResMut<foreground::Foreground>,
@@ -114,9 +150,11 @@ pub(crate) fn configure_host(
         feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER
     } else { super::SCENE_EDITOR_BRUSH_RENDER_LAYER };
     let layers = RenderLayers::layer(layer);
-    store.config_mut::<AuthorToolGizmos>().0.render_layers = layers.clone();
-    store.config_mut::<AuthorSpatialToolGizmos>().0.render_layers = layers.clone();
-    store.config_mut::<AuthorTransformGizmos>().0.render_layers = layers;
+    if store.config::<AuthorToolGizmos>().0.render_layers != layers {
+        overlay_config::<AuthorToolGizmos>(&mut store).render_layers = layers.clone();
+        overlay_config::<AuthorSpatialToolGizmos>(&mut store).render_layers = layers.clone();
+        overlay_config::<AuthorTransformGizmos>(&mut store).render_layers = layers;
+    }
 }
 
 fn configure(mut store: ResMut<GizmoConfigStore>) {
