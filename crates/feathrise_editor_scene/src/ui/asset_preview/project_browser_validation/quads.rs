@@ -4,11 +4,14 @@ use super::*;
 use super::super::{AnimationEditorState, AssetPreviewContent, AssetPreviewPhase, AssetPreviewState,
     AssetPreviewWorkspace, AssetPreviewWorkspaceAction};
 use crate::viewport::modes::JoinAngleTrack;
+use bevy::input::mouse::{MouseButtonInput, MouseMotion};
 use feathrise_editor_animation_model::{data::{ContentKind, GlbStructure}, request::GlbTreeSelection};
 use std::sync::atomic::AtomicBool;
 
 #[path = "quads/tools.rs"]
 mod tools;
+#[path = "quads/materials.rs"]
+mod materials;
 
 const REPORT: &str = "standalone_glb_join_triangles";
 const TRIANGLES: [usize; 3] = [8, 18, 12];
@@ -17,7 +20,8 @@ const QUADRANGLES: [usize; 3] = [8, 12, 6];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Step {
     Model(tools::Tool),
-    Open(bool), Enter(bool), Select(bool), Tab(bool), Face(bool), All(bool), Selected(bool),
+    Materials(materials::Phase),
+    Open(bool), Enter(bool), Select(bool), Tab(bool), Navigate(MouseButton, u8), Face(bool), All(bool), Selected(bool),
     More(bool), Start(bool), Preview(bool), Capture, Adjust, Adjusted, Cancelled, Applied,
     Release(KeyCode), Undone, Redone, Saved, Close(bool), Closed(bool),
 }
@@ -57,6 +61,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         && session.is_some_and(|s| s.cursor == run.author.mesh_cursor + offset && modeling_document_ready(preview, &s.document));
     let next = match step {
         Model(tool) => return tools::advance(world, run, window, tool).map(|next| next.map(Stage::Quads)),
+        Materials(phase) => return materials::advance(world, run, window, phase).map(|next| next.map(Stage::Quads)),
         Open(reopened) => {
             let row = asset_row(world, QUADS);
             if !click_entity(world, run, window, row) { return Ok(None); }
@@ -82,7 +87,12 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             run.author.tab = Some(tab);
             Tab(reopened)
         }
-        Tab(reopened) => {
+        Tab(false) => {
+            let button = validation_mesh_button(world, Some(MeshEditAction::Toggle));
+            if !click_entity(world, run, window, button) { return Ok(None); }
+            Navigate(MouseButton::Right, 0)
+        }
+        Tab(true) => {
             if !world.resource::<GlbTreeSelection>().item.is_some_and(|item| item.kind == ContentKind::Node && item.id == 0) {
                 return Ok(None);
             }
@@ -93,7 +103,47 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 return Ok(None);
             }
             key(world, window, KeyCode::Tab, Key::Tab, None);
-            Face(reopened)
+            Face(true)
+        }
+        Navigate(button, frame) => {
+            // 首次从工具栏进入零选点状态。真实按下、移动、松开分别跨帧，确保相机捕获会被网格读取。
+            if frame == 0 && button == MouseButton::Right && (!edit.input_ready() || edit.releasing_mouse()) {
+                return Ok(None);
+            }
+            if !edit.input_ready() || edit.kind != MeshElementKind::Vertex || edit.selected_count() != 0 {
+                return Err(format!("网格编辑中拖动视角丢失了点模式或选区：{button:?}，阶段 {frame}"));
+            }
+            let nav = *world.resource::<AssetPreviewNavigation>();
+            match frame {
+                0 => {
+                    let Some(cursor) = project_point(world, Vec3::ZERO) else { return Ok(None); };
+                    run.author.mesh_view = nav.view;
+                    move_cursor(world, window, cursor);
+                }
+                1 => window_event(world, MouseButtonInput { window, button, state: ButtonState::Pressed }),
+                2 => {
+                    if nav.drag.map(|drag| drag.button()) != Some(button) {
+                        return Err(format!("模型视口未捕获 {button:?} 导航"));
+                    }
+                    world.write_message(MouseMotion { delta: Vec2::new(32., -16.) });
+                }
+                3 => window_event(world, MouseButtonInput { window, button, state: ButtonState::Released }),
+                _ => {
+                    if nav.dragging() { return Ok(None); }
+                    let before = run.author.mesh_view;
+                    if button == MouseButton::Right {
+                        if nav.view.yaw == before.yaw { return Err("右键拖动未旋转模型视角".into()); }
+                        return Ok(Some(Stage::Quads(Navigate(MouseButton::Middle, 0))));
+                    }
+                    if nav.view.center == before.center { return Err("中键拖动未平移模型视角".into()); }
+                    if !capture(world, run, "standalone-glb-mesh-navigation.png")? { return Ok(None); }
+                    run.steps.insert("standalone_glb_mesh_navigation".into(), json!({
+                        "orbit": true, "pan": true, "mode": "vertex", "selected": 0
+                    }));
+                    return Ok(Some(Stage::Quads(Face(false))));
+                }
+            }
+            Navigate(button, frame + 1)
         }
         Face(reopened) => {
             if !edit.input_ready() || edit.releasing_mouse() { return Ok(None); }
@@ -106,6 +156,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             Selected(reopened)
         }
         Selected(reopened) => {
+            if reopened && run.steps.contains_key(materials::REPORT_KEY) {
+                return Ok(Some(Stage::Quads(Materials(materials::Phase::Reopened))));
+            }
             if reopened && run.steps.contains_key(tools::REPORT_KEY) {
                 return Ok(Some(Stage::Quads(Model(tools::Tool::Reopened))));
             }

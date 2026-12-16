@@ -609,40 +609,64 @@ pub(in crate::authoring) fn prepare_main_glb_write(
     verify_placement_glb_hash(expected, &bytes_hash(&previous))?;
     let original = read_scene_placements(previous, relative)?;
     let source = edits.scene_version(relative);
-    let desired = if let Some(source) = source {
+    let (staged, desired) = if let Some(source) = source {
         if source.original_hash != expected { return Err("主场景网格来源的磁盘基线已变化".into()); }
         let staged = read_scene_placements(&source.bytes, relative)?;
-        std::borrow::Cow::Owned(super::scene_native_merge::merge(&original, &staged, placements, source.surface.as_deref())?)
-    } else { std::borrow::Cow::Borrowed(placements) };
+        let merged = super::scene_native_merge::merge(&original, &staged, placements, source.surface.as_deref())?;
+        (staged, std::borrow::Cow::Owned(merged))
+    } else { (original, std::borrow::Cow::Borrowed(placements)) };
     let base = source.map_or(previous, |source| source.bytes.as_slice());
-    let staged = read_scene_placements(base, relative)?;
-    let placements_changed = original.placements != desired.placements || source.is_some();
+    let patch_placements = staged.placements != desired.placements;
+    let placements_changed = patch_placements || source.is_some();
     let folders_changed = super::super::placement_folders::read_glb(base)? != *folders;
     if !placements_changed && !motion.dirty && !folders_changed {
         return Ok((false, None, None, None, None));
     }
     // 场景动画和摆放即使没有网格草稿，也必须保护打开时冻结的外部资源。
     edits.check_scene_external(relative)?;
-    let glb = if staged.placements != desired.placements {
+    let glb = if patch_placements {
         // 摆放和作者网格都在原节点图上更新，同一候选继续合并动画与文件夹。
         replace_scene_author_placements(base, relative, &desired)?
             .ok_or("场景摆放变化未生成候选")?
     } else { base.to_vec() };
     // 同一个文件同时含网格节点和动画。候选只发布一次，两个编辑域共用原子的冲突检查。
-    let (glb, motion) = if motion.dirty {
+    let (mut glb, mut saved) = if motion.dirty {
         let (glb, saved) = motion.encode_glb(path, glb, &desired, false)?;
         (glb, Some(saved))
-    } else if placements_changed {
-        let saved = motion.refresh_file(path, &glb, &desired)?;
-        (glb, Some(saved))
     } else { (glb, None) };
-    let glb = if folders_changed {
-        super::super::placement_folders::write_glb(&glb, folders)?
-    } else { glb };
+    // SDK 只断开场景边。等本批动画也合并完，再按最终引用回收空摆放，目录与落盘采用同一份结果。
+    let cleaned = patch_placements && clean_removed_placements(&mut glb, &staged, &desired)?;
+    if folders_changed {
+        glb = super::super::placement_folders::write_glb(&glb, folders)?;
+    }
+    if cleaned || (placements_changed && saved.is_none()) {
+        saved = Some(saved.as_ref().unwrap_or(motion).refresh_file(path, &glb, &desired)?);
+    }
     let digest = bytes_hash(&glb);
-    if digest == expected { return Ok((false, None, motion, None, None)); }
+    if digest == expected { return Ok((false, None, saved, None, None)); }
     let adopted = (desired.placements != placements.placements).then(|| desired.into_owned());
-    Ok((placements_changed, Some(digest), motion, adopted, Some(glb)))
+    Ok((placements_changed, Some(digest), saved, adopted, Some(glb)))
+}
+
+fn clean_removed_placements(glb: &mut Vec<u8>, before: &ScenePlacementsAsset, after: &ScenePlacementsAsset) -> Result<bool, String> {
+    use feathrise_editor_animation_model::data::GlbStructure;
+    use std::collections::HashSet;
+    let mut removed: HashSet<_> = before.placements.iter().map(|record| record.id.as_str()).collect();
+    for record in &after.placements { removed.remove(record.id.as_str()); }
+    if removed.is_empty() { return Ok(false); }
+    let mut document = GlbStructure::from_bytes(glb)?;
+    match document.clean_loose_placements_matching(|id| removed.contains(id)) {
+        Ok(0) => Ok(false),
+        Ok(_) => {
+            *glb = document.encode()?;
+            Ok(true)
+        }
+        Err(reason) => {
+            // 未知扩展等无法核对引用时仍允许正常移除，保留原节点供作者检查。
+            bevy::log::warn!("保留已移除的场景节点：{reason}");
+            Ok(false)
+        }
+    }
 }
 
 /// JSON排版和默认字段省略不属于作者内容变化；损坏字节则继续沿旧行为完整覆盖。

@@ -186,6 +186,13 @@ fn file_preview_path(state: &AssetPreviewState) -> Option<&str> {
     state.selected_path.as_deref()
 }
 
+/// 场景没有借用资产预览时，唯一已加载的文件可以停在原位。标签仅保留导航快照，
+/// 同路径重新打开、场景原位工具或其他来源都不能认领这个实例。
+pub(super) fn idle_model_tab<'a>(media: &'a AssetPreviewWorkspace, state: &AssetPreviewState) -> Option<&'a ExpandedAssetPreview> {
+    media.expanded.as_ref().filter(|tab| !media.central_active && media.scene_animation.is_none()
+        && state.selected_tab == Some(tab.id) && file_preview_path(state) == Some(&tab.path))
+}
+
 pub(super) fn actions(
     mut editor: ResMut<SceneEditorState>,
     mut sidebar: ResMut<SceneEditorSidebarState>,

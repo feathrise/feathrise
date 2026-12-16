@@ -64,7 +64,7 @@ fn capture_surface(world: &mut World, run: &mut Run, nodes: bool) -> Result<bool
     super::super::capture_region(world, run, name, Some(area))
 }
 
-fn button(world: &mut World, run: &mut Run, window: Entity, action: MeshSurfaceAction) -> bool {
+pub(super) fn button(world: &mut World, run: &mut Run, window: Entity, action: MeshSurfaceAction) -> bool {
     let entity = validation_mesh_button(world, Some(MeshEditAction::Surface(action)));
     click_entity(world, run, window, entity)
 }

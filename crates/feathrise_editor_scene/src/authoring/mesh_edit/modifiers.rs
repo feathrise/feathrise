@@ -55,7 +55,7 @@ impl MeshEditState {
         };
         let (node, world) = (source.node, source.world);
         self.surface.open = false;
-        self.queue_surface_edit(&source, session, documents, animation, move |draft, cancel| {
+        self.queue_surface_edit(&source, session, documents, animation, move |draft, cancel, _| {
             // 内置配方转换及共享网格写时复制可能已分配新的 mesh，身份以本次事务绑定的节点为准。
             let index = draft.node(node)?.mesh.ok_or("修改器目标缺少网格")?;
             draft.edit_mesh_modifiers_cancellable(node, index, edit, cancel, |next, mesh, settings|

@@ -12,7 +12,7 @@ use crate::{
         file_manager_validation::{pointer_click, right_click},
         gltf_browser::content::Kind,
         scene_context_menu::{SceneMenuAction, scene_menu_panels_for_validation, visible_action_for_validation},
-        sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
+        sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneConfigAction, SceneEditorSidebarState, SceneEditorSidebarTabButton, SceneTreeOption},
         vegetation_preset_editor::VegetationPresetEditorState,
     },
     viewport::{components::ViewportHost, modes::validation_mesh_button},
@@ -146,6 +146,7 @@ pub(super) struct Witness {
     pointer: Option<(DVec2, u8)>,
     tab: Option<u64>,
     viewport_distances: [f32; 2],
+    mesh_view: feathrise_editor_core::viewport::ViewportView,
     rows: Vec<String>,
     readback: Option<Task<Result<Value, String>>>,
     disk: Option<Value>,
@@ -164,7 +165,8 @@ pub(super) struct Witness {
 
 impl Witness {
     pub(super) fn new(original: Vec<u8>, original_quads: Vec<u8>) -> Self {
-        Self { original, original_quads, pointer: None, tab: None, viewport_distances: [0.0; 2], rows: Vec::new(), readback: None, disk: None,
+        Self { original, original_quads, pointer: None, tab: None, viewport_distances: [0.0; 2], mesh_view: default(),
+            rows: Vec::new(), readback: None, disk: None,
             morph_generation: 0, morph_node: None, morph_cursor: DVec2::ZERO, mesh_cursor: 0, mesh_counts: [0; 3],
             mesh_before: Vec::new(), mesh_after: Vec::new(), mesh_topology: Vec::new(),
             uv_before: Vec::new(), uv_after: Vec::new(), paint_before: Vec::new() }
@@ -176,6 +178,14 @@ fn show_assets(world: &mut World, run: &mut Run, window: Entity) -> bool {
     world.resource::<SceneEditorSidebarState>().assets_browser_visible()
         || click(world, run, window, |button: &SceneEditorSidebarTabButton|
             button.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::Assets))
+}
+
+/// 精简显示是跨文件偏好。材质分组和图元行都要先通过真实工具栏切到完整树，等释放生效再查行。
+fn tree_compact(world: &mut World, run: &mut Run, window: Entity, compact: bool) -> bool {
+    if world.resource::<SceneEditorSidebarState>().scene_tree.compact == compact { return true; }
+    click(world, run, window, |action: &SceneConfigAction|
+        matches!(action, SceneConfigAction::ToggleTree(SceneTreeOption::Compact)));
+    false
 }
 
 pub(super) fn advance(
@@ -451,6 +461,7 @@ pub(super) fn advance(
                 });
                 return Ok(None);
             }
+            if !tree_compact(world, run, window, false) { return Ok(None); }
             let row = fixture_primitive(world, &run.assets.join(fixture.path()), fixture.node());
             if fixture == Fixture::Skinned && row.is_none() {
                 super::skin::collapse_skeleton(world, run, window);

@@ -133,7 +133,103 @@ fn assign_one_triangle_embeds_png_and_shares_material_on_demand() {
     assert_eq!(&glb.binary[start..start + png().len()], png().as_ref());
     assert!(!glb.edit_mesh_surface(0, 1, &[(2, 0)], MeshSurfaceEdit::Assign(2)).unwrap());
     assert!(glb.edit_mesh_surface(0, 1, &[(1, 0)], MeshSurfaceEdit::Assign(2)).unwrap());
-    assert_eq!(reopen(&glb).json["meshes"][1]["primitives"][1]["material"], 2);
+    let glb = reopen(&glb);
+    assert_eq!(glb.json["meshes"][1]["primitives"][1]["material"], 2);
+    assert_eq!(glb.json["meshes"][1]["primitives"].as_array().unwrap().len(), 2);
+    assert_eq!(glb.primitive_geometry(0, 1).unwrap().1.len(), 6);
+}
+
+#[test]
+fn material_assignment_combines_independent_accessors_without_welding_corners() {
+    let mut glb = fixture();
+    let sibling = glb.json["meshes"][0].clone();
+    glb.edit_mesh_surface(0, 0, &[(1, 1)], MeshSurfaceEdit::Create { color: [1.; 4], image: None }).unwrap();
+    let mut glb = reopen(&glb);
+    let before = glb.json["meshes"][1]["primitives"].as_array().unwrap();
+    assert_eq!(before.len(), 3);
+    assert_ne!(before[1]["attributes"]["POSITION"], before[2]["attributes"]["POSITION"]);
+    // 不同图元可有重合的三角和完全相同的位置。核对每个实际渲染角的属性原字节。
+    let values = |doc: &GlbStructure, path: &str| {
+        let mut bytes = Vec::new();
+        for (p, part) in doc.json["meshes"][1]["primitives"].as_array().unwrap().iter().enumerate() {
+            let data = doc.read_vertex_accessor(index_value(part.pointer(path).unwrap()).unwrap()).unwrap();
+            for v in doc.primitive_geometry(0, p).unwrap().1 { bytes.extend_from_slice(data.element(v as usize).unwrap()); }
+        }
+        bytes
+    };
+    let first = glb.clone();
+    assert!(glb.edit_mesh_surface(0, 1, &[(0, 0), (1, 0), (2, 0)], MeshSurfaceEdit::Assign(0)).unwrap());
+    let mut glb = reopen(&glb);
+    assert_eq!(glb.json["meshes"][0], sibling);
+    assert_eq!(glb.json["meshes"][1]["primitives"].as_array().unwrap().len(), 1);
+    assert_eq!(glb.primitive_geometry(0, 0).unwrap().0.len(), 9);
+    for path in ["/attributes/POSITION", "/attributes/NORMAL", "/attributes/TANGENT", "/attributes/COLOR_0",
+        "/attributes/TEXCOORD_0", "/attributes/JOINTS_0", "/attributes/WEIGHTS_0", "/targets/0/POSITION"] {
+        assert_eq!(values(&glb, path), values(&first, path), "{path}");
+    }
+    let bytes = glb.encode().unwrap();
+    assert!(!glb.edit_mesh_surface(0, 1, &[(0, 2)], MeshSurfaceEdit::Assign(0)).unwrap());
+    assert_eq!(glb.encode().unwrap(), bytes);
+}
+
+#[test]
+fn reassigning_an_existing_slot_merges_duplicates_and_keeps_unsaved_slot_edits() {
+    use crate::data::{AnimationDocument, MaterialSlot};
+    let mut doc = AnimationDocument::from_bytes(std::path::Path::new("slots.glb"), fixture().encode().unwrap()).unwrap();
+    let slot = MaterialSlot { node: 0, primitive: 0 };
+    let edit = doc.plan_material(slot, 1).unwrap();
+    doc.apply_material(&edit, true).unwrap();
+    // 尚未保存的直接拖拽已使两个图元都用 1 号材质。面分配应只合并，不改变兄弟节点。
+    let mut after = doc.edit_surface_if_changed(0, |draft| {
+        let mesh = draft.node(0)?.mesh.unwrap();
+        assert_eq!(draft.json["meshes"][mesh]["primitives"][0]["material"], 1);
+        draft.edit_mesh_surface(0, mesh, &[(0, 0)], MeshSurfaceEdit::Assign(1))
+    }).unwrap().unwrap();
+    assert_eq!(doc.material_slot_count(0), 2);
+    assert_eq!(after.material_slot_count(0), 1);
+    assert_eq!(after.slot_material(slot), Some(Some(1)));
+    assert_eq!(after.slot_material(MaterialSlot { node: 1, ..slot }), Some(Some(0)));
+    let edit = after.plan_material(slot, 0).unwrap();
+    after.apply_material(&edit, true).unwrap();
+    let saved = GlbStructure::from_bytes(&after.encode().unwrap()).unwrap();
+    let mesh = saved.node(0).unwrap().mesh.unwrap();
+    assert_eq!(saved.json["meshes"][mesh]["primitives"][0]["material"], 0);
+    assert_eq!(saved.primitive_geometry(0, 0).unwrap().1.len(), 9);
+    assert!(saved.primitive_geometry(0, 1).is_err());
+    assert_eq!(saved.primitive_geometry(1, 1).unwrap().1.len(), 6);
+}
+
+#[test]
+fn merging_materials_moves_polygon_boundaries_and_seams_with_original_triangles() {
+    use crate::data::EditFace;
+    let mut glb = fixture();
+    glb.set_edit_faces(0, &[EditFace { primitive: 1, triangles: vec![0, 1], boundary: vec![0, 1, 2, 5] }]).unwrap();
+    glb.set_uv_seams(0, &[(0, 1), (1, 5)], true).unwrap();
+    glb.edit_mesh_surface(0, 1, &[(1, 0), (1, 1)], MeshSurfaceEdit::Assign(0)).unwrap();
+    let glb = reopen(&glb);
+    assert_eq!(glb.checked_faces(1).unwrap(), [EditFace {
+        primitive: 0, triangles: vec![1, 2], boundary: vec![3, 4, 5, 8],
+    }]);
+    assert_eq!(glb.uv_seams(0).unwrap(), [(0, 1), (0, 8)]);
+}
+
+#[test]
+fn incompatible_channels_or_primitive_metadata_keep_their_own_material_part() {
+    for variant in 0..4 {
+        let mut glb = fixture();
+        let part = &mut glb.json["meshes"][0]["primitives"][1];
+        match variant {
+            0 => { part["attributes"].as_object_mut().unwrap().remove("TEXCOORD_0"); }
+            1 => part["attributes"]["COLOR_0"] = json!(2), // FLOAT VEC4 和归一化 U8 VEC4
+            2 => part["targets"][0] = json!({"NORMAL":7}),
+            _ => part["extras"] = json!({"tag":"separate"}),
+        }
+        glb.edit_mesh_surface(0, 0, &[(1, 0), (1, 1)], MeshSurfaceEdit::Assign(0)).unwrap();
+        let glb = reopen(&glb);
+        let parts = glb.json["meshes"][1]["primitives"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert!(parts.iter().all(|p| p["material"] == 0));
+    }
 }
 
 #[test]

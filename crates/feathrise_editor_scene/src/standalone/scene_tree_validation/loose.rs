@@ -3,6 +3,12 @@
 use super::*;
 use crate::types::EditorAction;
 
+pub(super) const REMOVE_IDS: [&str; 2] = ["scene-tree-group-0", "scene-tree-group-1"];
+
+pub(super) fn removal_only() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("loose")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::standalone::validation_fixture) enum Stage {
     Show(u8), Menu(u8), Capture, Clean(u8), Verify(u8), Hide(u8), Restore(u8), Restored,

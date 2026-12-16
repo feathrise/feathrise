@@ -660,6 +660,53 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
     app.world_mut().get_mut::<Camera>(camera).unwrap().clear_color = previous_clear;
 }
 
+/// 沿用正式实体着色与深度预通道。密集三角面会逐块舍入深度，单个大四边形无法覆盖这种断线。
+fn verify_solid_grid(app: &mut App, target: &Handle<Image>, camera: Entity, ground: Entity) {
+    use crate::viewport::shading::{ShadingMode, ShadingState};
+    let original = app.world().get::<Mesh3d>(ground).unwrap().clone();
+    let mesh = app.world_mut().resource_mut::<Assets<Mesh>>()
+        .add(Plane3d::default().mesh().size(10.0, 10.0).subdivisions(99));
+    app.world_mut().entity_mut(ground).insert((Mesh3d(mesh), Transform::from_scale(Vec3::splat(10.0))));
+    app.world_mut().resource_mut::<ShadingState>().mode = ShadingMode::Solid;
+    *app.world_mut().get_mut::<Transform>(camera).unwrap() =
+        Transform::from_xyz(62.0, 42.0, 85.0).looking_at(Vec3::ZERO, Vec3::Y);
+    for (orthographic, name) in [(false, "perspective"), (true, "orthographic")] {
+        set_grid_view(app, crate::types::EditorView::Perspective, orthographic);
+        *app.world_mut().get_mut::<Projection>(camera).unwrap() = if orthographic {
+            Projection::Orthographic(OrthographicProjection {
+                scaling_mode: bevy::camera::ScalingMode::FixedVertical { viewport_height: 90.0 },
+                ..OrthographicProjection::default_3d()
+            })
+        } else { Projection::Perspective(default()) };
+        for _ in 0..40 { app.update(); std::thread::sleep(Duration::from_millis(16)); }
+        let mut shot = |y, show, suffix| {
+            app.world_mut().get_mut::<Transform>(ground).unwrap().translation.y = y;
+            app.world_mut().resource_mut::<EditorSettings>().editor_snapping.show_grid = show;
+            for _ in 0..4 { app.update(); }
+            capture(app, target.clone(), &format!("editor-grid-solid-{name}-{suffix}.png"))
+        };
+        // 网格固定在世界零面。只移动地面，用稍低的地面确定每个本应显线的像素。
+        let off = shot(0.0, false, "off");
+        let below = shot(-0.02, true, "below");
+        let above = shot(0.02, true, "above");
+        let flat = shot(0.0, true, "flat");
+        let (mut lines, mut lost, mut leaked) = (0, 0, 0);
+        for (index, height) in ground_heights(app, camera, ground).into_iter().enumerate() {
+            if height.is_none() { continue; }
+            let changed = |pixels: &[u8]| (index * 4..index * 4 + 3).any(|i| pixels[i].abs_diff(off[i]) >= 8);
+            if changed(&below) {
+                lines += 1;
+                lost += usize::from(!changed(&flat));
+                leaked += usize::from(changed(&above));
+            }
+        }
+        println!("实体共面网格 {name} 共 {lines} 个线像素，缺失 {lost}，穿透 {leaked}");
+        assert!(lines > 1000 && lost == 0 && leaked == 0, "实体网格在共面处须连续，前方地面须遮挡网格");
+    }
+    app.world_mut().entity_mut(ground).insert(original);
+    app.world_mut().resource_mut::<ShadingState>().mode = ShadingMode::Rendered;
+}
+
 #[test]
 #[ignore = "显式执行网格GPU回归；不启动系统窗口或改动场景和设置"]
 fn gpu_grid_is_visible_and_close_restores_the_same_resident_scene() {
@@ -815,6 +862,7 @@ fn gpu_grid_is_visible_and_close_restores_the_same_resident_scene() {
     assert_eq!(capture(&mut app, game_target, "editor-grid-game-after-modes.png"), game_baseline,
         "四种着色、无限远景和相对吸附切换不能污染玩法相机");
     app.world_mut().resource_mut::<SceneEditorState>().open = true;
+    verify_solid_grid(&mut app, &target, camera, resident);
     let material = app
         .world()
         .get::<MeshMaterial3d<StandardMaterial>>(resident)

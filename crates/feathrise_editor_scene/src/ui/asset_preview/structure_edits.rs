@@ -15,7 +15,7 @@ use feathrise_editor_animation_model::{assembly::AnimationSystems, data::GlbStru
 use std::sync::Arc;
 
 pub(super) fn install(app: &mut App) {
-    app.add_systems(Update, create_mesh.after(SceneMenuDispatch).in_set(SceneEditorSystemSet::Input))
+    app.add_systems(Update, edit_file.after(SceneMenuDispatch).in_set(SceneEditorSystemSet::Input))
         .add_systems(Update, forward_feedback.after(AnimationSystems::Drive).in_set(SceneEditorSystemSet::Tasks));
 }
 
@@ -127,7 +127,7 @@ fn queue_checked(
     }
 }
 
-fn create_mesh(
+fn edit_file(
     menu: Option<Res<SceneContextMenuState>>,
     documents: Res<DocumentState>,
     workspaces: Res<VegetationPresetEditorState>,
@@ -138,15 +138,22 @@ fn create_mesh(
     mut animation: ResMut<AnimationEditorState>,
 ) {
     let Some((binding, action)) = menu.as_ref().and_then(|menu| menu.asset_ready.as_ref())
-        .filter(|(_, action)| action.is_glb_shape()) else { return; };
+        .filter(|(_, action)| action.is_glb_shape() || *action == SceneMenuAction::CleanUnusedMaterials) else { return; };
     if !editor.open || editor.close_requested || editor.scene_transition_in_progress
         || !binding.matches(documents.asset_root(), &media, workspaces.active_tab, &preview)
     { return; }
-    let shape = crate::ui::terrain_objects::tree_shape_target(*action == SceneMenuAction::NewGlbPlane);
-    let result = shape.and_then(|shape| queue(&mut animation, binding, &session, &documents, move |document| {
-        let parent = document.ensure_scene_zero()?;
-        source_glbs::append_primitive(document, parent, shape, Vec3::ZERO)
-    }));
+    let result = if *action == SceneMenuAction::CleanUnusedMaterials {
+        // 清理针对当前完整草稿。没有可清理的材质时不改选区、不产生撤销记录。
+        animation.document_snapshot().ok_or_else(|| "请等待 GLB 草稿加载完成".to_string())
+            .and_then(|before| queue_from_if_changed(&mut animation, binding, &session, &documents, &before,
+                None, |document| Ok(document.clean_unused_materials()? > 0)))
+    } else {
+        let shape = crate::ui::terrain_objects::tree_shape_target(*action == SceneMenuAction::NewGlbPlane);
+        shape.and_then(|shape| queue(&mut animation, binding, &session, &documents, move |document| {
+            let parent = document.ensure_scene_zero()?;
+            source_glbs::append_primitive(document, parent, shape, Vec3::ZERO)
+        }))
+    };
     if let Err(error) = result {
         editor.status = error;
     }

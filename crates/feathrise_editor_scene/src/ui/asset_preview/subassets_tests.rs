@@ -300,6 +300,7 @@ fn mesh_hot_reload_is_scoped_to_the_current_catalog() {
     model.scene_ready = true; // Scene根仍存在，可在依赖换代后重新扫描。
     app.insert_resource(AssetPreviewState {
         selected_path: Some("models/tree.glb".to_owned()), // 当前文件路径。
+        selected_tab: Some(1),
         content: AssetPreviewContent::Model {
             handle: Handle::default(),       // 本测试不读取WorldAsset。
             root: scene_root,                // 真实测试Scene根。
@@ -323,6 +324,7 @@ fn mesh_hot_reload_is_scoped_to_the_current_catalog() {
         AssetPreviewModelTarget::Primitive(choice.id)
     ); // 当前选择不能被无关文件重置。
     assert!(app.world().get_entity(primitive_root).is_ok()); // 单体仍存在。
+    app.world_mut().resource_mut::<AssetPreviewNavigation>().framed = true;
     app.world_mut()
         .write_message(AssetEvent::<GltfMesh>::Modified {
             id: current_mesh_id, // 当前文件真实网格换代。
@@ -331,6 +333,7 @@ fn mesh_hot_reload_is_scoped_to_the_current_catalog() {
     let state = app.world().resource::<AssetPreviewState>(); // 检查新安全代。
     let model = state.model.as_ref().unwrap(); // 当前模型会话继续存在。
     assert_eq!(model.target, AssetPreviewModelTarget::Scene0); // 热更默认回到完整Scene0。
+    assert!(!app.world().resource::<AssetPreviewNavigation>().framed, "整模不能沿用旧单体的取景");
     assert!(model.primitive_root.is_none()); // 旧单体身份已释放。
     assert!(model.scene_ready); // 纯网格换代不等待不会发生的WorldReady。
     assert_eq!(model.catalog.phase, AssetPreviewCatalogPhase::Loading); // 子资产编号重新验证。
@@ -451,6 +454,7 @@ fn late_gltf_metadata_event_gets_a_fresh_scene_ready_without_a_world_asset_chang
     model.catalog.phase = AssetPreviewCatalogPhase::Ready;
     app.insert_resource(AssetPreviewState {
         selected_path: Some("models/humanoid.glb".to_owned()),
+        selected_tab: Some(7),
         content: AssetPreviewContent::Model {
             handle: scene.clone(),
             root: old_root,
@@ -462,6 +466,16 @@ fn late_gltf_metadata_event_gets_a_fresh_scene_ready_without_a_world_asset_chang
     });
     app.update();
     assert!(app.world().resource::<AssetPreviewState>().model.as_ref().unwrap().scene_ready);
+
+    // 模拟切回已取景的文件标签，补载可能迟于首次 Ready 和视角恢复。
+    app.world_mut().resource_mut::<AssetPreviewState>().render_visible = true;
+    let mut navigation = app.world_mut().resource_mut::<AssetPreviewNavigation>();
+    navigation.view.yaw = 1.4;
+    navigation.view.pitch = 0.37;
+    navigation.view.center = Vec3::new(-0.2, 1.5, 11.6);
+    navigation.view.extent = 8.5;
+    navigation.framed = true;
+    let before = *navigation;
 
     // 只发布 GLTF 根元数据事件，保留 Scene0 资产原字节和句柄，不伪造第二个 Ready。
     app.world_mut().write_message(AssetEvent::<Gltf>::Modified { id: gltf.id() });
@@ -475,7 +489,17 @@ fn late_gltf_metadata_event_gets_a_fresh_scene_ready_without_a_world_asset_chang
     assert!(world.get_entity(old_root).is_err());
     assert_eq!(world.get::<WorldAssetRoot>(fresh_root).unwrap().id(), scene.id());
     assert_eq!(world.get::<Visibility>(fresh_root), Some(&Visibility::Hidden));
+    assert!(!state.render_visible);
     assert_eq!(model.generation, 2);
     assert!(model.scene_ready);
     assert_eq!(state.bounds_scan.as_ref().map(|scan| scan.root), Some(fresh_root));
+    assert_eq!(*world.resource::<AssetPreviewNavigation>(), before);
+
+    // 等 Bevy 对 Added 后紧随的 Modified 的去重窗口结束，让同根真实重建再次发出 Ready。
+    for _ in 0..4 { app.update(); }
+    app.world_mut().write_message(AssetEvent::<WorldAsset>::Modified { id: scene.id() });
+    app.update();
+    let world = app.world();
+    assert!(world.resource::<AssetPreviewState>().model.as_ref().unwrap().generation > 2);
+    assert_eq!(*world.resource::<AssetPreviewNavigation>(), before);
 }

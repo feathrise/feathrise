@@ -319,6 +319,45 @@ fn author_mesh_motion_and_folders_share_checked_atomic_glb_save() {
 }
 
 #[test]
+fn repeated_external_placement_removal_preserves_siblings_and_reclaims_nodes() {
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+    draft.placement_glb_hash = Some(String::new());
+    let relative = draft.placements_path();
+    let path = temporary.path.join(&relative);
+    let instance = |id: &str| serde_json::from_value::<ScenePlacementRecord>(json!({
+        "id":id, "asset_path":"models/123.glb", "editor":{"name":"123"},
+        "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1]
+    })).unwrap();
+    draft.placements.placements = vec![instance("removed"), instance("keep")];
+    let mut bytes = write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
+    let mut motion = SceneMotionDocument::from_glb(&path, bytes.clone(), &draft.placements).unwrap();
+    // 先移除中间节点，再反复增加、保存、移除同源实例。保留对象的位置及编号都不能变化。
+    draft.placements.placements.remove(0);
+    for step in 0..7 {
+        if step % 2 == 1 {
+            draft.placements.placements.push(instance(&format!("new-{step}")));
+        } else {
+            draft.placements.placements.truncate(1);
+        }
+        if step == 2 { motion.create("同批动画").unwrap(); }
+        let (_, hash, saved, _, output) = prepare_main_glb_write(&path, &bytes, MainGlbDraft {
+            relative: &relative, expected: &bytes_hash(&bytes), placements: &draft.placements,
+            folders: &draft.object_folders, motion: &motion, edits: &draft.source_glb_edits,
+        }).unwrap();
+        bytes = output.unwrap();
+        assert_eq!(hash.unwrap(), bytes_hash(&bytes));
+        motion = saved.unwrap();
+        assert_eq!(motion.main_file().unwrap().scene_node("keep").unwrap().index, 2);
+        assert_eq!(read_scene_placements(&bytes, &relative).unwrap().placements, draft.placements.placements);
+        let json: Value = serde_json::from_slice(&Glb::from_slice(&bytes).unwrap().json).unwrap();
+        assert_eq!(json["nodes"][1], json!({"extras":{"feathrise_empty_placement_slot":true}}));
+        assert_eq!(json["nodes"].as_array().unwrap().len(), 3 + step % 2);
+        assert_eq!(json["nodes"][2]["extras"]["feathrise_id"], "keep");
+    }
+}
+
+#[test]
 fn ordinary_placement_edits_keep_original_nodes_animation_and_extensions() {
     let temporary = super::super::tests::SaveTransactionTestDirectory::new();
     let root = &temporary.path;

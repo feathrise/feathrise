@@ -118,6 +118,10 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         return Err("工程动作在原标签的编辑、插帧或原动画文件保存证据不完整".into());
     }
     let authored = &steps["standalone_glb_cuboid_saved"];
+    let nav = &steps["standalone_glb_mesh_navigation"];
+    if nav["orbit"] != true || nav["pan"] != true || nav["mode"] != "vertex" || nav["selected"] != 0 {
+        return Err("网格编辑中旋转和平移后未保留零选点状态".into());
+    }
     let quads = &steps["standalone_glb_join_triangles"];
     if quads["save_receipt"] != json!({"Ok":null}) || quads["source_before_sha256"] != original[fixture::QUADS]
         || quads["original_tab"] == quads["reopened_tab"] || quads["reopened_counts"] != json!([8,12,6])
@@ -130,6 +134,15 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         || modeling["counts"] != json!([26,48,24]) || modeling["base_quads_triangles"] != json!([6,12])
         || modeling["evaluated_quads_triangles"] != json!([24,48]) {
         return Err("法线修复、修改器基础网格、保存重开或移除撤销证据不完整".into());
+    }
+    let cleanup = &steps["standalone_glb_material_cleanup"];
+    let cleaned = &cleanup["disk"];
+    if cleanup["source_before_sha256"] != modeling["source_after_sha256"] || cleanup["undo_redo"] != true
+        || cleanup["before_cleanup"] != 2 || cleanup["merged_primitives"] != 1
+        || cleanup["save_receipt"] != json!({"Ok":null}) || cleanup["tab"] == cleanup["reopened_tab"]
+        || cleanup["reopened_materials"] != 1 || cleaned["materials"] != 1 || cleaned["primitives"] != 1
+        || cleaned["slot"] != 0 || cleaned["quads"] != 6 || cleaned["triangles"] != 12 {
+        return Err("材质分配合并、分组清理、保存重开或拓扑回读证据不完整".into());
     }
     let authored_disk = &authored["disk"];
     if authored["path"] != fixture::AUTHOR || authored["source_untouched_before_save"] != true
@@ -335,7 +348,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         let expected = match name.as_str() {
             fixture::MOTIONS => original[fixture::STATIC].as_str(),
             fixture::AUTHOR => authored_hash,
-            fixture::QUADS => modeling["source_after_sha256"].as_str().ok_or("四边面夹具缺少落盘摘要")?,
+            fixture::QUADS => cleaned["source_after_sha256"].as_str().ok_or("四边面夹具缺少落盘摘要")?,
             fixture::SKIN_AUTHOR => skin_hash,
             _ => initial,
         };
@@ -352,6 +365,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         "standalone-glb-mesh-elements.png", "standalone-glb-mesh-drag.png",
         "standalone-glb-join-preview.png", "standalone-glb-join-reopened.png",
         "standalone-glb-mesh-check.png", "standalone-glb-modifier.png",
+        "standalone-glb-mesh-navigation.png", "standalone-glb-clean-menu.png",
         "standalone-glb-mesh-subdivision.png", "standalone-glb-surface.png", "standalone-glb-mesh-reopened.png",
         "standalone-glb-material-nodes.png",
         "standalone-glb-uv-check.png",

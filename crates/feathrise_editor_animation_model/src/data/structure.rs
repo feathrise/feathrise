@@ -13,6 +13,8 @@ use std::{collections::HashSet, sync::Arc};
 mod tests;
 mod mesh;
 mod surface_work;
+mod extensions;
+mod materials;
 pub use mesh::{EditFace, MeshEditingData};
 pub use mesh::{MeshModifierEdit, MeshModifiers};
 mod loose_placements;
@@ -111,7 +113,14 @@ impl AnimationDocument {
         if self.source.bytes.as_ref() != previous.as_slice() {
             feathrise_scene_content::verify_scene_author_geometry_preserved(&previous, &updated)?;
         }
+        self.rebase_structure(updated)
+    }
+
+    /// 结构事务先编码全部未保存的槽替换。新版本必须从已写出的网格读取槽位，否则下次拖材质
+    /// 时旧草稿会整表覆盖刚编辑的图元、UV 和材质编号。撤销仍持有上一个完整文档。
+    fn rebase_structure(&self, updated: Vec<u8>) -> Result<Option<Self>, String> {
         let mut next = self.rebase(self.from_frozen_bytes(updated)?)?;
+        next.materials = Default::default();
         next.follow_structure_disk(self);
         Ok(Some(next))
     }

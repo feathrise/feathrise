@@ -24,7 +24,9 @@ pub(crate) fn install(app: &mut App) {
                 .after(super::poll_draft_save),
         )
         // 文件窗口不依赖活动场景；场景驻留切换时仍接收冻结的文件请求并回收进程。
-        .add_systems(Update, systems::collect_file_requests.after(crate::ui::file_manager::FileManagerInput))
+        .add_systems(Update, systems::collect_file_requests
+            .after(crate::ui::file_manager::FileManagerInput)
+            .after(crate::ui::scene_context_menu::SceneMenuDispatch))
         .add_systems(Update, (
             handoff::advance.run_if(handoff::has_work),
             systems::update.run_if(systems::has_open_session),

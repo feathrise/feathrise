@@ -72,13 +72,27 @@ pub(crate) fn include_transformed_aabb(
     }
 }
 
+/// 返回文件标签后可能依次收到目录补载与 WorldAsset 重建通知。整模目标没有改变时
+/// 只结束旧手势，新的包围盒仍交给公共相机更新，不能重复触发首次自动取景。
+pub(super) fn begin_scene_refresh(state: &mut AssetPreviewState, navigation: &mut AssetPreviewNavigation) {
+    // 目录失效可以晚于本帧的加载与可见性判定，不能再用旧代的渲染资格绘制隐藏的新根。
+    state.render_visible = false;
+    if state.selected_tab.is_some() && state.scene_animation_tab.is_none()
+        && state.model.as_ref().is_some_and(|model| model.target == AssetPreviewModelTarget::Scene0)
+    {
+        *navigation = AssetPreviewNavigation { view: navigation.view, framed: navigation.framed, ..default() };
+    } else {
+        navigation.reset_for_model_target();
+    }
+}
+
 /// Scene0首次生成或热更重建后立刻隐藏根，并启动新的固定预算后代扫描。
 pub(super) fn observe_asset_preview_world_ready(
     ready: On<WorldInstanceReady>,
     mut commands: Commands, // 热更时精确回收当前最多一个primitive实体。
     mut roots: Query<&mut Visibility, With<AssetPreviewModelRoot>>,
     mut state: ResMut<AssetPreviewState>,
-    mut navigation: ResMut<AssetPreviewNavigation>, // 新Scene代不能继承旧几何的观察中心。
+    mut navigation: ResMut<AssetPreviewNavigation>,
 ) {
     if state.scene_root() != Some(ready.entity) {
         return; // 玩法场景、摆放实例和已经换掉的旧预览不属于本观察者。
@@ -101,8 +115,8 @@ pub(super) fn observe_asset_preview_world_ready(
         let generation = state.allocate_model_generation(); // 所有旧Mesh/材质结果失效。
         let mut replacement = AssetPreviewModelSession::new(generation, gltf); // 重建候选、页码和目标。
         replacement.scene_ready = true; // 当前通知已经证明新Scene0实体完整生成。
+        begin_scene_refresh(&mut state, &mut navigation);
         state.model = Some(replacement); // 热更安全回到用户确认的默认Scene0。
-        navigation.reset_for_model_target(); // 同一文件的新几何重新居中，参考网格偏好保留。
     } else if let Some(model) = state.model.as_mut() {
         model.scene_ready = true; // 首次成功门只发布当前根可扫描身份。
         model.scene_bounds = None; // 防御旧缓存意外残留。

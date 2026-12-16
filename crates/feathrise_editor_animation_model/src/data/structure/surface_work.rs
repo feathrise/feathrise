@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 impl GlbStructure {
-    fn scene_marker(&self) -> Result<Option<usize>, String> {
+    pub(super) fn scene_marker(&self) -> Result<Option<usize>, String> {
         let Some(index) = self.scene_index() else { return Ok(None); };
         for root in self.children(super::GlbParent::Scene(index))? {
             if self.node_extra(root.index, "feathrise_scene_id")?.is_some() { return Ok(Some(root.index)); }
@@ -86,9 +86,7 @@ impl AnimationDocument {
         edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
         let Some(next) = self.inspect_structure(|draft| draft.edit_surface_transaction(node, edit))?
             else { return Ok(None); };
-        let mut updated = self.rebase(self.from_frozen_bytes(next.encode()?)?)?;
-        updated.follow_structure_disk(self);
-        Ok(Some(updated))
+        self.rebase_structure(next.encode()?)
     }
 }
 
@@ -113,6 +111,28 @@ mod tests {
         let len = bytes.len() as u32;
         bytes[8..12].copy_from_slice(&len.to_le_bytes());
         (AnimationDocument::from_glb_bytes(std::path::Path::new("scene.glb"), bytes).unwrap(), scene)
+    }
+
+    #[test]
+    fn clean_unused_materials_updates_only_a_trusted_scene_hash() {
+        let (doc, scene) = authored();
+        let mut glb = GlbStructure::from_bytes(&doc.encode().unwrap()).unwrap();
+        let marker = glb.scene_marker().unwrap().unwrap();
+        glb.json["materials"].as_array_mut().unwrap().insert(0, json!({"name":"闲置"}));
+        for mesh in glb.json["meshes"].as_array_mut().unwrap() {
+            let original = mesh["primitives"][0]["material"].as_u64().unwrap();
+            mesh["primitives"][0]["material"] = json!(original + 1);
+        }
+        let mut stale = glb.clone();
+        stale.set_node_extra(marker, "feathrise_geometry_hash", Some(json!("过期"))).unwrap();
+        assert_eq!(stale.clean_unused_materials().unwrap(), 1);
+        assert_eq!(stale.node_extra(marker, "feathrise_geometry_hash").unwrap(), Some(&json!("过期")));
+        let hash = GlbStructure::scene_geometry_hash(&glb.json, &glb.binary);
+        glb.set_node_extra(marker, "feathrise_geometry_hash", Some(json!(hash))).unwrap();
+        assert_eq!(glb.clean_unused_materials().unwrap(), 1);
+        let bytes = glb.encode().unwrap();
+        assert_eq!(read_scene_placements(&bytes, "scene.glb").unwrap().placements, scene.placements);
+        assert!(bytes.ends_with(b"EXT1abcd"));
     }
 
     #[test]

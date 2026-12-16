@@ -22,6 +22,30 @@ struct Fixture {
 }
 
 #[test]
+fn standalone_glb_menu_separates_file_commands_from_material_cleanup() {
+    use crate::ui::asset_preview::gltf_tree::TreeItemBinding;
+    let session = EditorAuthoringSession::default();
+    let target = |raw, with_file: bool| MenuTarget::Asset {
+        row: Entity::PLACEHOLDER, binding: (7, raw), branch: true, selected: None,
+        file: with_file.then(|| TreeItemBinding {
+            asset_root: "assets".into(), path: "Cube.glb".into(), tab: 1, revision: 7, generation: 2,
+        }),
+    };
+    let root = target(usize::MAX, true);
+    let materials = target(3, true);
+    let other = target(4, false);
+    for (action, creation) in [(SceneMenuAction::EditInBlender, false), (SceneMenuAction::NewGlbContent, false),
+        (SceneMenuAction::NewGlbCuboid, true)] {
+        assert!(root.shows(action, &session, creation));
+        assert!(!materials.shows(action, &session, creation));
+        assert!(!other.shows(action, &session, creation));
+    }
+    assert!(materials.shows(SceneMenuAction::CleanUnusedMaterials, &session, false));
+    assert!(!root.shows(SceneMenuAction::CleanUnusedMaterials, &session, false));
+    assert!(!other.shows(SceneMenuAction::CleanUnusedMaterials, &session, false));
+}
+
+#[test]
 fn scene_tree_double_click_rejects_rebound_slots_modifiers_and_expired_first_click() {
     use bevy::time::Real;
 

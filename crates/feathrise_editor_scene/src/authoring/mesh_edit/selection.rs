@@ -1,7 +1,10 @@
 //! 随拓扑增长的点、边、面选区；快照共享未改动的位集，取消与后台预览使用同一份选择。
 
-use super::{mesh_geometry::WorldMesh, native_source::NativeSource, types::MeshElementKind};
-use std::{collections::HashMap, sync::Arc};
+use super::{mesh_geometry::WorldMesh, types::MeshElementKind};
+use std::{collections::{HashMap, HashSet}, sync::{Arc, OnceLock}};
+
+/// 结构任务和网格重读是两次后台工作，以同一笔操作的实际输出编号交接选面。
+pub(super) type AssignedFaces = OnceLock<HashSet<(usize, usize)>>;
 
 /// 计数随选区快照一起复制和撤销，避免工具栏、检查器、状态栏各自逐帧扫描整个位集。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -12,16 +15,20 @@ pub(super) struct MeshSelection(Arc<Vec<u64>>, usize);
 pub(super) enum SelectionTransfer {
     Elements(MeshElementKind, MeshSelection),
     Reload(Arc<WorldMesh>, MeshElementKind, MeshSelection),
-    Surface(Arc<WorldMesh>, Arc<NativeSource>, MeshSelection),
+    Surface(usize, MeshSelection, Arc<AssignedFaces>),
 }
 
 impl SelectionTransfer {
-    pub(super) fn restore(self, mesh: &WorldMesh, source: Option<&NativeSource>) -> MeshSelection {
+    pub(super) fn restore(self, mesh: &WorldMesh) -> MeshSelection {
         match self {
             Self::Elements(kind, selected) if selected.fits(mesh.count(kind)) => selected,
             Self::Reload(old, kind, selected) => selected.after_reload(kind, &old, mesh),
-            Self::Surface(old, before, selected) => source.map_or_else(MeshSelection::default, |after|
-                selected.after_surface(&old, mesh, &before.primitives, &after.primitives)),
+            Self::Surface(count, selected, assigned) if count == mesh.faces().len() => {
+                match assigned.get() {
+                    Some(triangles) => selected.after_surface(mesh, triangles),
+                    None => selected,
+                }
+            }
             _ => MeshSelection::default(),
         }
     }
@@ -169,27 +176,18 @@ impl MeshSelection {
         result
     }
 
-    /// UV 和完整图元换材质均不改变编辑面顺序。部分分配时，写入器把选面压紧到追加的图元，
-    /// 未拆分图元（包括已经使用目标材质的图元）只按真实三角来源认领，不能沿用旧的全局面号。
-    fn after_surface(self, old: &WorldMesh, new: &WorldMesh, before: &[(Vec<bevy::prelude::Vec3>, Vec<u32>)],
-        after: &[(Vec<bevy::prelude::Vec3>, Vec<u32>)]) -> Self {
-        if old.faces().len() != new.faces().len() || after.len() < before.len() { return Self::default(); }
-        if before.len() == after.len() { return self; }
-        let mut retained = std::collections::HashSet::new();
-        for face in self.iter() {
-            let Some(first) = old.face_sources(face).and_then(|s| s.first()) else { return Self::default(); };
-            if before[first.primitive].1.len() == after[first.primitive].1.len() {
-                retained.insert((first.primitive, first.triangle));
-            }
-        }
+    /// 同一次分配可能同时拆出、合入图元，图元数量不变也会重排。只按写回的真实三角恢复完整编辑面。
+    fn after_surface(self, new: &WorldMesh, assigned: &HashSet<(usize, usize)>) -> Self {
         let mut result = Self::default();
+        let mut used = 0;
         for face in 0..new.faces().len() {
-            let Some(first) = new.face_sources(face).and_then(|s| s.first()) else { return Self::default(); };
-            if first.primitive >= before.len() || retained.remove(&(first.primitive, first.triangle)) {
+            let Some(triangles) = new.face_sources(face) else { return Self::default(); };
+            if triangles.iter().all(|s| assigned.contains(&(s.primitive, s.triangle))) {
                 result.insert(face);
+                used += triangles.len();
             }
         }
-        if result.len() == self.len() && retained.is_empty() { result } else { Self::default() }
+        if result.len() == self.len() && used == assigned.len() { result } else { Self::default() }
     }
 
     pub(super) fn same_storage(&self, other: &Self) -> bool {
@@ -264,18 +262,24 @@ fn scene_surface_selection_follows_assigned_polygons_and_mixed_unchanged_parts()
         Ok((id, parts, mesh))
     };
     let color = || MeshSurfaceEdit::Create { color: [1., 0., 0., 1.], image: None };
-    for (selected, edit, expected) in [
-        (MeshSelection::all(6), color(), MeshSelection::all(6)),
-        (MeshSelection::single(0), color(), MeshSelection::single(5)),
-        ([0, 5].into_iter().collect(), MeshSurfaceEdit::Assign(2), [4, 5].into_iter().collect()),
+    for (selected, edit, expected, parts) in [
+        (MeshSelection::all(6), color(), MeshSelection::all(6), 1),
+        (MeshSelection::single(0), color(), MeshSelection::single(5), 2),
+        ([0, 5].into_iter().collect(), MeshSurfaceEdit::Assign(2), [4, 5].into_iter().collect(), 2),
+        (MeshSelection::single(0), MeshSurfaceEdit::Assign(2), MeshSelection::single(5), 2),
+        ((3..6).collect(), MeshSurfaceEdit::Assign(1), (3..6).collect(), 1),
     ] {
-        let (id, before, old) = read(&glb)?;
+        let (id, _, old) = read(&glb)?;
         let chosen = selected.iter().flat_map(|f| old.face_sources(f).unwrap())
             .map(|source| (source.primitive, source.triangle)).collect::<Vec<_>>();
-        assert!(glb.edit_mesh_surface(1, id, &chosen, edit)?);
+        let mut mapped = HashSet::new();
+        assert!(glb.edit_mesh_surface_mapped(1, id, &chosen, edit, &AtomicBool::new(false), Some(&mut mapped))?);
+        glb = GlbStructure::from_bytes(&glb.encode()?)?;
         let (_, after, new) = read(&glb)?;
+        assert_eq!(after.len(), parts);
         assert_eq!(new.faces().len(), 6);
-        assert_eq!(selected.after_surface(&old, &new, &before, &after), expected);
+        let receipt = Arc::new(AssignedFaces::from(mapped));
+        assert_eq!(SelectionTransfer::Surface(6, selected, receipt).restore(&new), expected);
     }
     Ok(())
 }

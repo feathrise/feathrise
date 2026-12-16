@@ -529,6 +529,44 @@ fn asset_center_reopening_same_sidebar_file_uses_latest_view() {
 }
 
 #[test]
+fn glb_scene_roundtrip_keeps_the_idle_root_until_the_tab_closes() {
+    use super::super::loading::sync_asset_preview_selection;
+
+    let (mut app, _, _, _) = fixture();
+    let path = "scenes/2/models/cube.glb";
+    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
+    press(&mut app, AssetPreviewWorkspaceAction::OpenSelected);
+    let tab = app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().id;
+    let root = app.world_mut().spawn((AssetPreviewModelRoot, Visibility::Inherited)).id();
+    app.insert_resource(AssetPreviewState {
+        selected_path: Some(path.into()), selected_tab: Some(tab), render_visible: true,
+        content: AssetPreviewContent::Model { root, handle: default(), phase: AssetPreviewPhase::Ready },
+        model: Some(AssetPreviewModelSession::new(1, default())), ..default()
+    });
+    app.world_mut().run_system_once(restore_navigation).unwrap();
+    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = None;
+    for return_to_file in [true, false] {
+        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+        app.update();
+        app.world_mut().run_system_once(sync_asset_preview_selection).unwrap();
+        let preview = app.world().resource::<AssetPreviewState>();
+        assert!(!preview.model_document_visible() && preview.sidebar_model_tools_hidden);
+        assert_eq!(preview.scene_root(), Some(root));
+        if return_to_file {
+            press(&mut app, AssetPreviewWorkspaceAction::ActivateTab(tab));
+            app.world_mut().run_system_once(restore_navigation).unwrap();
+            app.world_mut().run_system_once(sync_asset_preview_selection).unwrap();
+            assert_eq!(app.world().resource::<AssetPreviewState>().scene_root(), Some(root));
+        }
+    }
+    press(&mut app, AssetPreviewWorkspaceAction::CloseTab(tab));
+    app.world_mut().run_system_once(sync_asset_preview_selection).unwrap();
+    assert!(app.world().resource::<AssetPreviewState>().scene_root().is_none());
+    assert_eq!(app.world().get::<Visibility>(root), Some(&Visibility::Hidden));
+    assert!(app.world().get::<AssetPreviewRetiredRoot>(root).is_some());
+}
+
+#[test]
 fn glb_tab_waits_for_the_scene_to_return_the_same_file() {
     let (mut app, panel, _, _) = fixture();
     let path = "models/123.glb";

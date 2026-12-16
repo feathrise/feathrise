@@ -4,57 +4,6 @@ use super::{GlbSkinParts, active, index_value, list};
 use serde_json::Value;
 use std::{collections::BTreeSet, sync::atomic::AtomicBool};
 
-fn known_extension(name: &str) -> bool {
-    // 这些扩展的标准字段只引用材质、纹理、图像、灯光或缓冲；另外三种在下方核验。
-    matches!(name,
-        "FEATHRISE_skin_partitions" | "KHR_animation_pointer" | "KHR_interactivity" | "MSFT_lod"
-        | "KHR_lights_punctual" | "KHR_materials_variants" | "KHR_materials_unlit"
-        | "KHR_materials_ior" | "KHR_materials_pbrSpecularGlossiness" | "KHR_materials_specular"
-        | "KHR_materials_clearcoat" | "KHR_materials_transmission" | "KHR_materials_volume"
-        | "KHR_materials_emissive_strength" | "KHR_materials_anisotropy" | "KHR_materials_iridescence"
-        | "KHR_materials_sheen" | "KHR_materials_dispersion" | "KHR_materials_diffuse_transmission"
-        | "KHR_texture_transform" | "KHR_texture_basisu" | "EXT_texture_webp" | "EXT_texture_avif"
-        | "MSFT_texture_dds" | "KHR_mesh_quantization" | "KHR_draco_mesh_compression"
-        | "EXT_meshopt_compression" | "KHR_meshopt_compression" | "EXT_mesh_gpu_instancing")
-}
-
-fn check_extensions(json: &Value, cancel: &AtomicBool) -> Result<(), String> {
-    let mut stack = vec![json];
-    let mut visited = 0usize;
-    while let Some(value) = stack.pop() {
-        visited = visited.wrapping_add(1);
-        if visited % 256 == 0 { active(cancel)?; }
-        match value {
-            Value::Object(fields) => for (key, child) in fields {
-                if key == "extras" { continue; } // extras 不属于 glTF 扩展声明。
-                if key == "extensions" {
-                    let extensions = child.as_object().ok_or("GLB 扩展表无效")?;
-                    for (name, extension) in extensions {
-                        if !known_extension(name) {
-                            return Err(format!("无法确认扩展 {name} 是否引用了派生片，保留标准节点"));
-                        }
-                        if name != "FEATHRISE_skin_partitions" {
-                            stack.try_reserve(1).map_err(|_| "无法分配扩展引用检查空间")?;
-                            stack.push(extension);
-                        }
-                    }
-                } else if matches!(child, Value::Object(_) | Value::Array(_)) {
-                    stack.try_reserve(1).map_err(|_| "无法分配扩展引用检查空间")?;
-                    stack.push(child);
-                }
-            },
-            Value::Array(items) => for child in items {
-                if matches!(child, Value::Object(_) | Value::Array(_)) {
-                    stack.try_reserve(1).map_err(|_| "无法分配扩展引用检查空间")?;
-                    stack.push(child);
-                }
-            },
-            _ => {}
-        }
-    }
-    active(cancel)
-}
-
 fn part_pointer(pointer: &str, meshes: &BTreeSet<usize>, skins: &BTreeSet<usize>) -> bool {
     let Some(path) = pointer.strip_prefix('/') else { return false; };
     let mut segments = path.split('/');
@@ -131,7 +80,11 @@ fn opaque_extra_field(extras: &Value, node: bool) -> Option<&str> {
 
 pub(super) fn check_external_references(json: &Value, parts: &GlbSkinParts<'_>,
     cancel: &AtomicBool) -> Result<(), String> {
-    check_extensions(json, cancel)?;
+    use crate::data::structure::extensions::{check_extensions, known_extension};
+    check_extensions(json, |name| {
+        if known_extension(name) { Ok(()) }
+        else { Err(format!("无法确认扩展 {name} 是否引用了派生片，保留标准节点")) }
+    }, || active(cancel))?;
     for (index, node) in list(json, "nodes")?.iter().enumerate() {
         if index % 256 == 0 { active(cancel)?; }
         if let Some(lod) = node.pointer("/extensions/MSFT_lod") {

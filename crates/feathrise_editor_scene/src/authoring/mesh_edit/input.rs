@@ -344,10 +344,11 @@ impl SharedExternalOwners<'_> {
     }
 }
 
-/// 元素编辑还要让位于资产预览本身；该额外资源不能放进预览自己的控制器。
+/// 公共相机和图片预览只借用鼠标，不改变正在编辑的文档与对象。
 #[derive(SystemParam)]
 pub(crate) struct MeshEditExternalOwners<'w, 's> {
     shared: SharedExternalOwners<'w>,
+    navigation: Option<Res<'w, crate::viewport::navigation::ViewportNavigationState>>,
     preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewNavigation>>,
     colors: Query<'w, 's, (), With<crate::viewport::modes::SurfaceColorChannel>>,
     commits: Option<MessageReader<'w, 's, feathrise_editor_ui::NumericInputCommitted>>,
@@ -364,8 +365,9 @@ impl MeshEditExternalOwners<'_, '_> {
         owned
     }
 
-    pub(crate) fn owns_mouse(&self) -> bool {
-        self.shared.owns_mouse() || self.preview.as_ref().is_some_and(|preview| preview.dragging())
+    fn navigating(&self) -> bool {
+        self.navigation.as_ref().is_some_and(|nav| nav.owns_mouse())
+            || self.preview.as_ref().is_some_and(|preview| preview.dragging())
     }
 }
 
@@ -746,16 +748,15 @@ fn prepare_draft(draft: &MeshDraft) -> Result<(Arc<WorldMesh>, Option<Mesh>), St
 async fn native_entry(frame: NativeFrame, previous: Option<SelectionTransfer>,
     cancel: Arc<AtomicBool>) -> Result<Prepared, String> {
     if cancel.load(Ordering::Acquire) { return Err("网格读取已取消".into()); }
-    let restore = |mesh: &WorldMesh, source| previous.map_or_else(MeshSelection::default,
-        |transfer| transfer.restore(mesh, source));
+    let restore = |mesh: &WorldMesh| previous.map_or_else(MeshSelection::default, |transfer| transfer.restore(mesh));
     if let NativeOrigin::Asset { document, .. } = &frame.origin
         && let Some(record) = document.scene_author_mesh_node(frame.node)?
     {
         let mesh = prepare_world_mesh_in(&record, Some(frame.world))?;
-        return Ok(Prepared::AuthorSource { record, selected: restore(&mesh, None), mesh });
+        return Ok(Prepared::AuthorSource { record, selected: restore(&mesh), mesh });
     }
     let (source, mesh) = super::native_source::NativeSource::load(frame.origin, frame.node, frame.world, cancel).await?;
-    Ok(Prepared::NativeSource { selected: restore(&mesh, Some(&source)), source: Arc::new(source), mesh })
+    Ok(Prepared::NativeSource { selected: restore(&mesh), source: Arc::new(source), mesh })
 }
 
 fn subdivision_status(options: SubdivisionOptions) -> String {
@@ -788,7 +789,10 @@ pub(super) fn handle_input(
 ) {
     // 公共对象上下文也只读编辑模式状态；先提取常量大小的身份/门，再取得状态写权，避免读写冲突。
     let mouse = &*pointer.buttons;
-    let external_owns_mouse = owners.p0().owns_mouse();
+    let (external_owns_mouse, navigating) = {
+        let owners = owners.p0();
+        (owners.shared.owns_mouse(), owners.navigating())
+    };
     let (asset_host, asset_frame, view, asset_target_current) = {
         let state = inputs.p1();
         let editing = matches!(state.target.as_ref(), Some(EditTarget::Native(target))
@@ -1047,11 +1051,12 @@ pub(super) fn handle_input(
         editor.status = "点边面编辑已结束；未确认的元素变换已取消".into();
         return;
     }
-    // 布局调整和属性数值输入期间，键鼠不能穿透到网格工具。
-    if !window_focused || pause_for_layout || field_owns_input || save_pressed || history_pressed {
+    // 视口旋转、平移直到松键只暂停工具；上面仍须处理文档失效，已启动的网格手势仍走原取消流程。
+    let input_borrowed = navigating || field_owns_input;
+    if !window_focused || pause_for_layout || input_borrowed || save_pressed || history_pressed {
         state.cancel_uv_drag();
     }
-    if pause_for_layout || (field_owns_input && !state.moving()) { return; }
+    if pause_for_layout || (input_borrowed && !state.moving()) { return; }
     if !window_focused {
         state.surface.paint.cancel();
         if state.waiting_pick.take().is_some() {
@@ -1972,7 +1977,7 @@ pub(super) fn handle_input(
                 let (before, output) = (source.clone(), output.clone());
                 state.surface.open = false;
                 editor.status = state.queue_surface_edit(source, &session, native.documents.as_deref(),
-                    native.tree.p1().as_deref_mut(), move |draft, _| super::native_source::apply_topology(
+                    native.tree.p1().as_deref_mut(), move |draft, _, _| super::native_source::apply_topology(
                         draft, before.node, before.mesh, &before.primitives, &output))
                     .map_or_else(|reason| reason, |_| "正在提交桥接网格".into());
                 state.release_capture = true;

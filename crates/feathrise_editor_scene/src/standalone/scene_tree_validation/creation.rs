@@ -18,7 +18,7 @@ pub(super) const CREATION_MENU_SCREENSHOT: &str = "scene-tree-new-glb-submenu.pn
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Case {
-    RootFolder, RootGlb, NestedGlb, SourceFolder, RemoveSourceFolder, RemoveEmptyFolder, RemoveGlb, RemoveCube,
+    RootFolder, RootGlb, NestedGlb, SourceFolder, RemoveSourceFolder, RemoveEmptyFolder, RemoveGlb, RemoveSaved(usize), RemoveCube,
     ChooseGlb, NewMotion, RemoveMotion, NewMainPlane, NewMainCuboid, NewPointLight, NewSpotLight, NewRectLight, NewWindZone, NewSourceCuboid, DisposableGlb, DeleteGlbFile,
 }
 
@@ -37,7 +37,7 @@ impl Case {
             Self::NewSpotLight => SceneMenuAction::NewSpotLight,
             Self::NewRectLight => SceneMenuAction::NewRectLight,
             Self::NewWindZone => SceneMenuAction::NewWindZone,
-            Self::RemoveGlb => SceneMenuAction::RemoveGlb,
+            Self::RemoveGlb | Self::RemoveSaved(_) => SceneMenuAction::RemoveGlb,
             Self::DeleteGlbFile => SceneMenuAction::DeleteGlbFile,
             Self::RemoveEmptyFolder | Self::RemoveCube | Self::RemoveMotion => SceneMenuAction::Delete,
         }
@@ -68,6 +68,7 @@ impl Case {
             Self::RootFolder | Self::RootGlb => world.query_filtered::<Entity, With<InspectorTree>>().single(world).ok(),
             Self::NestedGlb | Self::ChooseGlb | Self::DisposableGlb => folder_row(world, ROOT_FOLDER),
             Self::SourceFolder | Self::RemoveGlb => model_row(world),
+            Self::RemoveSaved(index) => scene_row(world, loose::REMOVE_IDS[index], false),
             Self::NewSourceCuboid => scene_row(world, MODEL, false),
             Self::DeleteGlbFile => named_model_row(world, DELETED_GLB),
             Self::RemoveSourceFolder => {
@@ -271,6 +272,10 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
                 RemoveSourceFolder => !source_folder_exists(),
                 RemoveEmptyFolder => !draft.object_folders.contains(CREATED_CHILD),
                 RemoveGlb => !model_exists(ROOT_GLB, ""),
+                RemoveSaved(index) => loose::REMOVE_IDS.iter().enumerate().all(|(i, id)|
+                    draft.placements.placements.iter().any(|item| item.id == *id) == (i > index))
+                    && draft.placements.placements.iter().any(|item| item.id == MODEL && item.asset_path == ASSET_PATH)
+                    && draft.glb_deletions.is_empty(),
                 DeleteGlbFile => !model_exists(DELETED_GLB, ROOT_FOLDER),
                 RemoveCube => !draft.placements.placements.iter().any(|item| item.id == cube),
                 NewMotion => draft.motion.clip_name().is_some(),
@@ -316,6 +321,8 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
             *revision = session.revision;
             match case {
                 RootFolder | RootGlb => Stage::RootVisible(case),
+                RemoveSaved(index) if index + 1 < loose::REMOVE_IDS.len() => Stage::Menu(RemoveSaved(index + 1), 0),
+                RemoveSaved(_) => return Ok(true),
                 NestedGlb => Stage::Menu(ChooseGlb, 0),
                 DisposableGlb => Stage::Menu(DeleteGlbFile, 0),
                 ChooseGlb if choose_glb_only() => return Ok(true),

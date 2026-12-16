@@ -37,6 +37,36 @@ fn mouse(app: &mut App, down: bool) {
 }
 
 #[test]
+fn model_navigation_pauses_mesh_input_without_losing_selection_or_masking_a_stale_target() {
+    use feathrise_editor_animation_model::media::{AssetPreviewDrag, AssetPreviewNavigation};
+    let (mut app, _, node) = app();
+    enter(&mut app, node);
+    let selected = app.world().resource::<MeshEditState>().selected.clone();
+    for drag in [AssetPreviewDrag::ModelOrbit, AssetPreviewDrag::ModelPan] {
+        // 模型控制器在松键帧清除 drag，但仍独占这次释放。
+        for held in [true, false] {
+            app.insert_resource(AssetPreviewNavigation {
+                drag: held.then_some(drag), mouse_captured: true, ..default()
+            });
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            if held { mouse.press(drag.button()); } else { mouse.release(drag.button()); }
+            request(&mut app, MeshEditAction::Kind(MeshElementKind::Face));
+            fixture::step(&mut app, node, Vec2::ZERO);
+            let state = app.world().resource::<MeshEditState>();
+            assert!(state.input_ready() && state.selected.same_snapshot(&selected));
+            assert_eq!(state.kind, MeshElementKind::Vertex);
+        }
+        app.insert_resource(AssetPreviewNavigation::default());
+        fixture::step(&mut app, node, Vec2::ZERO);
+        assert_eq!(app.world().resource::<MeshEditState>().kind, MeshElementKind::Vertex);
+    }
+    app.insert_resource(AssetPreviewNavigation { drag: Some(AssetPreviewDrag::ModelOrbit), ..default() });
+    app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1;
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(!app.world().resource::<MeshEditState>().active());
+}
+
+#[test]
 fn mesh_quick_drag_keeps_both_box_corners() {
     use crate::authoring::test_support::{pointer_canvas, quick_drag};
     for same_frame in [false, true] {

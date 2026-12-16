@@ -116,7 +116,8 @@ pub(super) fn sync_asset_preview_presentation(
         return;
     }
     *previous_expanded = Some((expanded, central, restoring, document_failed, same_selection)); // 正文逐字输入不重复刷新图片/模型的固定UI。
-    let selected = state.selected_path.is_some() || embedded;
+    let idle = media.as_deref().and_then(|media| super::workspace::idle_model_tab(media, &state)).is_some();
+    let selected = !idle && (state.selected_path.is_some() || embedded);
     let image_handle = match &state.content {
         AssetPreviewContent::Image {
             phase: AssetPreviewPhase::Ready,
@@ -125,7 +126,7 @@ pub(super) fn sync_asset_preview_presentation(
             .and_then(|images| images.get(*handle)).is_some_and(sample_compatible)).cloned(),
         _ => None,
     };
-    let model_ready = !restoring && matches!(
+    let model_ready = !idle && !restoring && matches!(
         &state.content,
         AssetPreviewContent::Model {
             phase: AssetPreviewPhase::Ready,

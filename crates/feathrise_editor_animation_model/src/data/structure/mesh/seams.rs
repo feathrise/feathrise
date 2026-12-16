@@ -128,15 +128,6 @@ fn encode(edges: &[Edge], hash: &str) -> Option<Value> {
     (!edges.is_empty()).then(|| json!({"version":1, "hash":hash, "edges":edges}))
 }
 
-pub(super) fn split(edges: &mut [Edge], source: usize, added: usize, selected: &BTreeSet<usize>, remap: &[usize]) {
-    for (primitive, corner) in edges {
-        if *primitive != source { continue; }
-        let triangle = *corner / 3;
-        if selected.contains(&triangle) { *primitive = added; }
-        *corner = remap[triangle] * 3 + *corner % 3;
-    }
-}
-
 // 拓扑工具会重排三角和顶点。仅沿原端点或同一条边上的插值参数传递缝，不用空间近邻猜测。
 #[derive(Clone, Copy)]
 enum Origin {

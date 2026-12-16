@@ -193,7 +193,7 @@ pub(super) fn invalidate_model_hot_reload(
     mut roots: feathrise_scene_core::residency::ResidentAssetEventReader<Gltf>, // 根换代可能重排Scene、Mesh和Material编号。
     mut meshes: MessageReader<AssetEvent<GltfMesh>>, // 局部网格换代同样可能重排primitive。
     mut state: ResMut<AssetPreviewState>,            // 当前文件会话与画布阶段。
-    mut navigation: ResMut<AssetPreviewNavigation>,  // 新几何不能继承旧中心和缩放。
+    mut navigation: ResMut<AssetPreviewNavigation>,
     mut scene_roots: Query<&mut Visibility, With<AssetPreviewModelRoot>>, // 换代过程禁止显示混合内容。
 ) {
     if state.external_constructed || state.embedded_model.is_some() || state.embedded_root.is_some() {
@@ -283,10 +283,10 @@ pub(super) fn invalidate_model_hot_reload(
     let rescan_root = scene_root.filter(|_| scene_was_ready && !rebuild_scene); // 纯GltfMesh换代继续复用现有Scene0。
     let mut replacement = AssetPreviewModelSession::new(generation, gltf); // 清空候选、页码、边界和目标。
     replacement.scene_ready = rescan_root.is_some(); // 根换代必须等待新实例，网格换代可重扫现有层级。
+    super::model::begin_scene_refresh(&mut state, &mut navigation);
     state.model = Some(replacement); // 原位采用同一路径新会话。
     state.bounds_scan = rescan_root.map(AssetPreviewBoundsScan::new);
     state.model_bounds = None; // 旧几何范围不能用于新代取景。
-    navigation.reset_for_model_target(); // 热更回到完整Scene0视角，保留当前文件的吸附偏好。
     if let AssetPreviewContent::Model { phase, .. } = &mut state.content {
         *phase = if rescan_root.is_some() {
             AssetPreviewPhase::Scanning // Mesh依赖更新后按固定节点预算重新取景。

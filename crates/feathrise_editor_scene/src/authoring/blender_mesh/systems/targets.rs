@@ -7,6 +7,7 @@ use crate::{
     ui::{file_manager::{ExtraAction, ExtraRequest}, gltf_browser::EditorGltfBrowserState, scene_documents::SceneDocuments},
     workbench::WorkbenchModel,
 };
+use crate::ui::scene_context_menu::{SceneContextMenuState, SceneMenuAction};
 use bevy::prelude::*;
 use feathrise_editor_project_browser_model::file_operations::{FileEntryStamp, path_key};
 use feathrise_scene_content::{SceneId, ScenePlacementRecord};
@@ -204,7 +205,14 @@ pub(in crate::authoring::blender_mesh) fn collect_scene_requests(
     }
 }
 
-pub(in crate::authoring::blender_mesh) fn collect_file_requests(mut requests: MessageReader<ExtraRequest>, mut commands: Commands) {
+pub(in crate::authoring::blender_mesh) fn collect_file_requests(
+    mut requests: MessageReader<ExtraRequest>, menu: Option<Res<SceneContextMenuState>>, mut commands: Commands,
+) {
+    // GLB 树在派发时已复核文件和标签代次。与文件窗口共用草稿交接，不读取当前文件选择。
+    if let Some((file, SceneMenuAction::EditInBlender)) = menu.as_ref().and_then(|menu| menu.asset_ready.as_ref()) {
+        let path = file.asset_root.join(&file.path);
+        commands.queue(move |world: &mut World| collect_file(world, path, FileEntryStamp::Untracked));
+    }
     for request in requests.read().filter(|request| request.action == ExtraAction::Blender) {
         let target = &request.target;
         if target.is_directory != Some(false) || target.sources.len() != 1 { continue; }

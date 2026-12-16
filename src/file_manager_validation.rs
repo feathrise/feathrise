@@ -162,7 +162,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     if proof["window"]["title"] != format!("{} · Feathrise（羽立）", project.name) {
         return Err("文件桌面窗口标题与本轮夹具工程名称不符".into());
     }
-    if std::env::var("FEATHRISE_FILE_MANAGER_BLENDER_PROBE").as_deref() == Ok("1") {
+    if let Ok(mode @ ("1" | "glb-root")) = std::env::var("FEATHRISE_FILE_MANAGER_BLENDER_PROBE").as_deref() {
         let evidence = proof["window"]["steps"]["blender_file_import"].clone();
         let fixture = source.join("move-me.glb");
         let expected = fs::canonicalize(&fixture).map_err(|error| error.to_string())?;
@@ -176,7 +176,14 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         if fs::read(&fixture).map_err(|error| error.to_string())? != model || source.join("move-me.blend").exists() {
             return Err("打开 Blender 改变了源 GLB 或创建了同名 Blend".into());
         }
-        verify_screenshot(work, &proof["window"]["screenshots"]["files-blender-menu.png"], "files-blender-menu.png")?;
+        let menu = if mode == "glb-root" {
+            let action = &proof["window"]["steps"]["glb_root_blender_menu"];
+            if action["path"] != "整理来源/move-me.glb" || !action["label"].as_str().is_some_and(|s| s.contains("在 Blender 编辑")) {
+                return Err("未通过当前 GLB 的树根右键菜单启动 Blender".into());
+            }
+            "glb-root-blender-menu.png"
+        } else { "files-blender-menu.png" };
+        verify_screenshot(work, &proof["window"]["screenshots"][menu], menu)?;
         proof["blender_import"] = evidence;
         proof["source_unchanged"] = json!(true);
         return Ok(());

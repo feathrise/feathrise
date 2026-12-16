@@ -40,7 +40,7 @@ const MOVED_ASSET: &str = "整理目标/move-me.glb";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     OpenSource, FixedSelection, FixedBlankContext, FixedBlankEscape, FixedBlankCopy, FixedBlankVerify,
-    FixedEntry, FixedRootReady, EnterAssets, EnterSource, SourceReady, BlenderMenu, BlenderWait,
+    FixedEntry, FixedRootReady, EnterAssets, EnterSource, SourceReady, BlenderMenu, BlenderRoot, BlenderWait,
     ReferenceMenu(ReferenceSample), ReferenceResults(ReferenceSample), CloseReferences,
     OpenSecond, SecondReady, TargetUp, TargetEnter, TargetReady,
     CopySelect, CopyCommand, CopyTarget, CopyPaste, CopyWait,
@@ -208,6 +208,14 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         Stage::OpenSource => {
             if !world.get_resource::<SceneEditorState>().is_some_and(|editor| editor.open && editor.pending_scene_transition.is_none())
                 || !world.contains_resource::<FileManagerState>() { return Ok(None); }
+            if std::env::var("FEATHRISE_FILE_MANAGER_BLENDER_PROBE").as_deref() == Ok("glb-root") {
+                if world.get_resource::<crate::workbench::WorkbenchModel>().is_some_and(|model| !model.visible || model.modal || model.busy) {
+                    return Ok(None);
+                }
+                // 直接走文件双击的打开命令，避免浮窗遮挡中央标签左侧的 GLB 树。
+                world.write_message(OpenManagedFile { path: run.source.join("move-me.glb") });
+                return Ok(Some(Stage::BlenderRoot));
+            }
             let tab = visible(world, |tab: &SceneEditorSidebarTabButton| tab.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::Assets));
             let Some(tab) = tab else { return Ok(None); };
             let label = descendant_text(world, tab);
@@ -310,6 +318,10 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         }
         Stage::BlenderMenu => {
             if !blender::open(world, run, window, source)? { return Ok(None); }
+            Stage::BlenderWait
+        }
+        Stage::BlenderRoot => {
+            if !blender::open_root(world, run, window)? { return Ok(None); }
             Stage::BlenderWait
         }
         Stage::BlenderWait => {
@@ -1127,6 +1139,11 @@ fn click_file_menu_item(
     // 通过实际菜单文字找到原控件，再投递按下和释放。
     let item = visible(world, |text: &Text| text.as_str() == label);
     let Some(button) = item.and_then(|item| world.get::<ChildOf>(item)).map(ChildOf::parent) else { return Ok(false); };
+    click_menu_button(world, run, window, button, capture)
+}
+
+fn click_menu_button(world: &mut World, run: &mut Run, window: Entity, button: Entity,
+    capture: Option<&str>) -> Result<bool, String> {
     run.pointer = world.get::<UiGlobalTransform>(button).map(|transform| transform.translation.as_dvec2());
     if let Some(name) = capture.filter(|name| !run.screenshots.contains_key(*name)) {
         let Some(proof) = evidence::capture(world, &mut run.capture, &run.work.join(name))? else { return Ok(false); };

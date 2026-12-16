@@ -149,8 +149,17 @@ pub(super) fn sync_asset_preview_selection(
     let compact_glb = browsing && !central && controller.is_none() && tree_file.is_none()
         && wanted_path.as_deref().and_then(|path| std::path::Path::new(path).extension())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"));
+    // 切到场景且没有新的预览需求时，仅暂停已就绪的整模。关闭、换文件、切到其他作者
+    // 或真正打开侧栏预览仍走原换代流程。临时手势和未完成的草稿不能跨宿主复用。
+    let idle = editor.open && workspace.active_tab == feathrise_editor_core::PresetWorkspaceTab::Scene
+        && controller.is_none() && !embedded && !preview_active && !browsing && wanted_path.is_none()
+        && media.as_deref().and_then(|media| super::workspace::idle_model_tab(media, &state)).is_some()
+        && matches!(state.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
+        && state.model.as_ref().is_some_and(|model| model.target == AssetPreviewModelTarget::Scene0)
+        && !state.modeling_surface_active && state.displayed_gesture.is_none()
+        && state.displayed_document.as_ref().is_none_or(|shown| shown.valid && shown.complete_root);
     let tool_layer = in_scene.filter(|target| target.model_tool).map(|target| target.layer);
-    let hide_sidebar_tools = main_scene_file || compact_glb || embedded || in_scene.is_some() && tool_layer.is_none();
+    let hide_sidebar_tools = idle || main_scene_file || compact_glb || embedded || in_scene.is_some() && tool_layer.is_none();
     if state.sidebar_model_tools_hidden != hide_sidebar_tools {
         state.sidebar_model_tools_hidden = hide_sidebar_tools;
     }
@@ -162,12 +171,11 @@ pub(super) fn sync_asset_preview_selection(
     if same_model && tool_layer.is_none() && state.selected_tab.is_none() && wanted_tab.is_some() {
         state.selected_tab = wanted_tab;
     }
-    if controller_changed || state.selected_path != wanted_path || state.selected_tab != wanted_tab
+    if !idle && (controller_changed || state.selected_path != wanted_path || state.selected_tab != wanted_tab
         || state.embedded_model != embedded_model || state.embedded_primitive != embedded_primitive
         || state.embedded_root != embedded_root
         || state.external_preview != wanted_identity
-        || preview_active && external.constructed && state.scene_root() != external.root
-
+        || preview_active && external.constructed && state.scene_root() != external.root)
     {
         if projection.as_ref().is_some_and(|projection| projection.retirement_busy()) { return; }
         *controller_host = next_controller_host;
@@ -322,7 +330,7 @@ pub(super) fn sync_asset_preview_selection(
     if state.scene_tool_layer != tool_layer { state.scene_tool_layer = tool_layer; }
     let scene_tab = in_scene.filter(|_| editor.open && model_ready).map(|target| target.id);
     if state.scene_animation_tab != scene_tab { state.scene_animation_tab = scene_tab; }
-    let render_active = editor.open && in_scene.is_none()
+    let render_active = editor.open && !idle && in_scene.is_none()
         && (embedded || controller.is_none() && central || layout.as_ref().is_none_or(|layout| layout.inspector_shown())) // 中央画布与右栏开关独立。
         && (if controller.is_some() { sidebar.tab_active(crate::ui::sidebars::EditorSidebarTab::Right(EditorRightSidebarTab::Scene)) }
             else { embedded || central || if preview_active { preview_page_visible } else { sidebar.right == EditorRightSidebarTab::Assets } }) // 隐藏页不继续执行额外渲染。

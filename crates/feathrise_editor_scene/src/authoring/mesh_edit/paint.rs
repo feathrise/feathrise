@@ -258,7 +258,7 @@ impl MeshEditState {
             });
             return Ok(Some("正在读取基础色"));
         }
-        self.queue_surface_edit(&source, session, documents, animation, move |draft, _| stroke.apply(draft, &mesh))?;
+        self.queue_surface_edit(&source, session, documents, animation, move |draft, _, _| stroke.apply(draft, &mesh))?;
         Ok(Some("正在更新基础色贴图"))
     }
 }

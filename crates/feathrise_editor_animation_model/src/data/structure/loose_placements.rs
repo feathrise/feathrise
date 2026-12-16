@@ -8,6 +8,11 @@ impl GlbStructure {
     pub const EMPTY_PLACEMENT_SLOT: &'static str = "feathrise_empty_placement_slot";
 
     pub fn clean_loose_placements(&mut self) -> Result<usize, String> {
+        self.clean_loose_placements_matching(|_| true)
+    }
+
+    /// 手动清理检查全文件。联合保存只回收本次移除的摆放，不能按名称或来源路径清理同名实例。
+    pub fn clean_loose_placements_matching(&mut self, removed: impl Fn(&str) -> bool) -> Result<usize, String> {
         let hierarchy = Hierarchy::read(&self.json)?;
         let mut used = HashSet::new();
         for skin in list(&self.json, "skins")? {
@@ -27,17 +32,7 @@ impl GlbStructure {
                 }
             }
         }
-        // 未知扩展可能从其他对象引用节点，不能仅凭标准层级判定可清理。
-        for extension in list(&self.json, "extensionsUsed")? {
-            let name = extension.as_str().ok_or("GLB 扩展名无效")?;
-            if !matches!(name, "KHR_animation_pointer" | "KHR_lights_punctual" | "KHR_texture_transform"
-                | "KHR_mesh_quantization" | "EXT_meshopt_compression" | "KHR_draco_mesh_compression"
-                | "EXT_mesh_gpu_instancing" | "KHR_texture_basisu" | "EXT_texture_webp")
-                && !name.starts_with("KHR_materials_")
-            {
-                return Err(format!("无法核对扩展 {name} 的节点引用，已取消清理"));
-            }
-        }
+        super::extensions::check_cleanup_extensions(&self.json)?;
         let Some(nodes) = self.json["nodes"].as_array_mut() else { return Ok(0); };
         let empty = json!({"extras":{(Self::EMPTY_PLACEMENT_SLOT):true}});
         let mut count = 0;
@@ -45,7 +40,7 @@ impl GlbStructure {
             if hierarchy.parents[index].is_some() || !hierarchy.roots[index].is_empty() || used.contains(&index) {
                 continue;
             }
-            if is_placement_stub(node) {
+            if is_placement_stub(node, &removed) {
                 *node = empty.clone();
                 count += 1;
             }
@@ -60,12 +55,12 @@ impl GlbStructure {
     }
 }
 
-fn is_placement_stub(node: &Value) -> bool {
+fn is_placement_stub(node: &Value, removed: &impl Fn(&str) -> bool) -> bool {
     let Some(fields) = node.as_object() else { return false; };
     let Some(extras) = node["extras"].as_object() else { return false; };
     // 避免把自行创建的脱离节点、网格、灯光、含有其他作者数据的对象当成摆放残留。
     fields.keys().all(|key| matches!(key.as_str(), "name" | "extras" | "translation" | "rotation" | "scale" | "matrix"))
-        && extras.len() == 2 && node["extras"]["feathrise_id"].as_str().is_some_and(|id| !id.is_empty())
+        && extras.len() == 2 && node["extras"]["feathrise_id"].as_str().is_some_and(|id| !id.is_empty() && removed(id))
         && node["extras"]["feathrise_placement"].as_str()
             .and_then(|text| serde_json::from_str::<Value>(text).ok())
             .is_some_and(|placement| placement["asset_path"].as_str().is_some_and(|path| !path.is_empty()))

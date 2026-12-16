@@ -61,7 +61,8 @@ pub(super) fn prepare_quads(assets: &Path) -> Result<String, String> {
     ].into_iter().flat_map(u16::to_le_bytes), 5123, 36, "SCALAR");
     glb.document = json!({
         "nodes":[{"name":"三角化立方体","mesh":0}], "scenes":[{"nodes":[0]}], "scene":0,
-        "meshes":[{"primitives":[{"attributes":{"POSITION":positions},"indices":indices}]}]
+        "materials":[{"name":"立方体初始材质"}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":positions},"indices":indices,"material":0}]}]
     });
     let bytes = glb.finish();
     write_new(&assets.join(QUADS), &bytes)?;

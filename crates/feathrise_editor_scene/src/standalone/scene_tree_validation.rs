@@ -277,6 +277,12 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
     if follow_only() {
         return follow::reopened(world);
     }
+    if loose::removal_only() {
+        if !open_scene_tree(world).ok()? || !loose::visible(world, "验收独立节点") { return None; }
+        let instance = world.query::<&ScenePlacementInstance>().iter(world).find(|item|
+            item.scene_id() == &scene && item.id() == MODEL && item.asset_path() == ASSET_PATH && item.is_active())?;
+        return Some(json!({"placement":instance.id(), "loose_removed_visible":loose::visible(world, "123")}));
+    }
     if lights_only() { return Some(json!({"reopened_local_lights": lights::rendered(world)?})); }
     if rect_light_only() { return Some(json!({"reopened_rect_light": lights::rendered_rect(world)?})); }
     if wind_zone_only() { return Some(json!({"reopened_wind_zone": wind_zone::adopted(world)?})); }
@@ -405,7 +411,7 @@ pub(super) fn advance(
             *step = Step::NativeMesh(native_mesh::begin());
         }
         Step::StartupTreeReady => {
-            if !startup_enabled() {
+            if !startup_enabled() && !loose::removal_only() {
                 *step = Step::SelectCube;
             } else if startup_tree_visible(world, cube)? {
                 request_screenshot(world, "scene-tree-startup.png")?;
@@ -423,7 +429,9 @@ pub(super) fn advance(
         }
         Step::Loose(mut stage) => {
             *step = if loose::advance(world, &mut stage, revision, pulse)? {
-                Step::StillWater(still_water::Step::Click(0, 0))
+                // 手动清理在移除之前完成，不能用第二次手动清理掩盖保存时的残留。
+                if loose::removal_only() { Step::CreateObjects(creation::Stage::Menu(creation::Case::RemoveSaved(0), 0)) }
+                else { Step::StillWater(still_water::Step::Click(0, 0)) }
             } else { Step::Loose(stage) };
         }
         Step::StillWater(mut action) => {
@@ -758,6 +766,7 @@ pub(super) fn advance(
         }
         Step::CreateObjects(mut stage) => {
             *step = if creation::advance(world, &mut stage, cube, revision, pulse)? {
+                if loose::removal_only() { return Ok(Some(json!({"startup":{"removed":loose::REMOVE_IDS}}))); }
                 if choose_glb_only() { Step::ChosenGlb(default()) }
                 else { Step::DragFolder { drop: FolderDrop::IntoParent, frame: 0 } }
             } else { Step::CreateObjects(stage) };

@@ -564,7 +564,13 @@ fn update(
     let wanted = file.filter(|path| preview.selected_path.as_deref() == Some(*path))
         .and_then(|path| Some((root, path, preview.model.as_ref()?.generation)));
     // 三维点选依赖同一份对象目录。即使左栏收起，也为活动文档异步准备索引，保留原折叠和滚动。
-    let same_display = state.complete.as_ref().is_some_and(|(source, _)| source.root == root && Some(source.path.as_str()) == file);
+    // 唯一模型在场景页暂停时保留上次完整行表，仍撤下 selected 与活动标签，禁止旧行参与拾取。
+    // 回切后由下方同一份索引复用或换代校验恢复选区，属性、变换和轮廓使用相同的行身份。
+    let same_display = state.complete.as_ref().is_some_and(|(source, rows)| source.root == root
+        && (Some(source.path.as_str()) == file || file.is_none()
+            && super::workspace::idle_model_tab(&media, &preview).is_some_and(|tab| tab.path == source.path)
+            && selection.as_ref().is_some_and(|pick| pick.path.as_ref() == Some(&source.absolute)
+                && state.selected_row.and_then(|raw| rows.as_ref().ok()?.get(raw)?.content_item()) == pick.item)));
     directory.request_standalone_file(file);
     let loaded = wanted.and_then(|(_, path, _)| directory.file_index(path));
     let key = wanted.filter(|_| loaded.is_some());
@@ -826,6 +832,15 @@ impl TreeView<'_> {
         model.catalog.primitive(primitive)?;
         model.scene_nodes.get(&node)?;
         Some(crate::authoring::mesh_edit::MorphSource { file, node, primitive })
+    }
+
+    /// 只有文件根和材质分组提供整份 GLB 的命令。右键行和当前选中的对象可以不同。
+    pub(crate) fn menu_file(&self, raw: usize) -> Option<TreeItemBinding> {
+        use feathrise_editor_animation_model::data::ContentKind;
+        if raw != usize::MAX && self.state()?.result()?.as_ref().ok()?.get(raw)?.kind != data::Kind::Resources(ContentKind::Material) {
+            return None;
+        }
+        self.freeze_file()
     }
 
     pub(crate) fn menu_branch(&self, (revision, raw): (u64, usize)) -> bool {
@@ -1278,14 +1293,18 @@ pub(crate) fn validation_root(world: &mut World) -> Option<Entity> {
 /// 返回当前绑定到指定节点的真实树按钮，验收仍需通过普通鼠标输入选中它。
 #[cfg(feature = "validation")]
 pub(crate) fn validation_node_row(world: &mut World, node: usize) -> Option<Entity> {
+    validation_row(world, |kind, index| matches!(kind, data::Kind::Node | data::Kind::Joint) && index == node)
+}
+
+#[cfg(feature = "validation")]
+pub(crate) fn validation_row(world: &mut World, matches: impl Fn(data::Kind, usize) -> bool) -> Option<Entity> {
     let mut slots = world.query::<(Entity, &Slot, &Node)>();
     let state = world.get_resource::<TreeState>()?;
     let tree = state.result()?.as_ref().ok()?;
     slots.iter(world).find_map(|(entity, slot, layout)| {
         let (revision, raw, ..) = slot.bound?;
         let row = tree.get(raw)?;
-        (layout.display == Display::Flex && revision == state.revision
-            && matches!(row.kind, data::Kind::Node | data::Kind::Joint) && row.index == node).then_some(entity)
+        (layout.display == Display::Flex && revision == state.revision && matches(row.kind, row.index)).then_some(entity)
     })
 }
 

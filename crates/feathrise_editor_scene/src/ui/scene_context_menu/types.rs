@@ -129,10 +129,11 @@ pub enum SceneMenuAction {
     NewHumanoid,
     NewMotions,
     CleanLoosePlacements,
+    CleanUnusedMaterials,
 }
 
 impl SceneMenuAction {
-    pub(super) const ALL: [Self; 44] = [
+    pub(super) const ALL: [Self; 45] = [
         Self::Focus,
         Self::OpenCinematic,
         Self::ExpandDescendants,
@@ -170,6 +171,7 @@ impl SceneMenuAction {
         Self::Delete,
         Self::DeleteSourceFolder,
         Self::CleanLoosePlacements,
+        Self::CleanUnusedMaterials,
         Self::Visibility,
         Self::Lock,
         Self::BatchShow,
@@ -270,6 +272,7 @@ impl SceneMenuAction {
             Self::Copy => "复制",
             Self::FillVegetation => "填充植被层",
             Self::CleanLoosePlacements => "清理未引用的摆放节点",
+            Self::CleanUnusedMaterials => "清理未使用材质",
             Self::Delete | Self::DeleteSourceFolder | Self::DeleteGlbFile => "删除",
             Self::RemoveGlb => "移除",
             Self::Visibility if target.is_some_and(|target| target.hidden) => "显示",
@@ -496,7 +499,8 @@ impl SceneObjectTarget {
     }
 
     fn supports(&self, action: SceneMenuAction) -> bool {
-        if action.is_branch() || action.is_batch() || matches!(action, SceneMenuAction::OpenCinematic | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions) { return false; }
+        if action.is_branch() || action.is_batch() || matches!(action, SceneMenuAction::OpenCinematic
+            | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions | SceneMenuAction::CleanUnusedMaterials) { return false; }
         if action == SceneMenuAction::CleanLoosePlacements || self.key == SceneObjectKey::LooseNodes {
             return action == SceneMenuAction::CleanLoosePlacements && self.key == SceneObjectKey::LooseNodes;
         }
@@ -623,7 +627,8 @@ impl SceneObjectTarget {
             && match action {
                 SceneMenuAction::ExpandDescendants | SceneMenuAction::CollapseDescendants | SceneMenuAction::CollapseOtherBranches
                 | SceneMenuAction::BatchShow | SceneMenuAction::BatchHide | SceneMenuAction::BatchLock
-                | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder | SceneMenuAction::OpenCinematic | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions => false,
+                | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder | SceneMenuAction::OpenCinematic
+                | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions | SceneMenuAction::CleanUnusedMaterials => false,
                 SceneMenuAction::Focus | SceneMenuAction::Visibility | SceneMenuAction::Lock | SceneMenuAction::FillVegetation
                 | SceneMenuAction::RevealGlb | SceneMenuAction::NewSceneAnimation | SceneMenuAction::NewCinematic | SceneMenuAction::NewPlacementFolder
                 | SceneMenuAction::NewEmptyGlb | SceneMenuAction::ChooseExistingGlb | SceneMenuAction::NewGlbContent => {
@@ -712,8 +717,10 @@ impl MenuTarget {
             Self::Batch { .. } => !creation && action.is_batch(),
             Self::Cinematic { .. } => !creation && self.allows(action),
             Self::Asset { binding, branch, selected, file, .. } => match action {
-                SceneMenuAction::NewGlbContent => file.is_some() && !creation,
-                action if action.is_asset_creation() => file.is_some() && creation,
+                SceneMenuAction::NewGlbContent | SceneMenuAction::EditInBlender =>
+                    file.is_some() && binding.1 == usize::MAX && !creation,
+                SceneMenuAction::CleanUnusedMaterials => file.is_some() && binding.1 != usize::MAX && !creation,
+                action if action.is_asset_creation() => file.is_some() && binding.1 == usize::MAX && creation,
                 action if action.is_branch() => !creation
                     && *branch && (binding.1 != usize::MAX || action != SceneMenuAction::CollapseOtherBranches),
                 SceneMenuAction::BatchShow | SceneMenuAction::BatchHide => !creation && selected.is_some(),

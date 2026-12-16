@@ -225,13 +225,17 @@ fn watch_source(
     host: Res<AnimationHost>,
     server: Res<AssetServer>,
 ) {
-    let source = workspace.model_document()
+    // 暂停的完整模型仍须订阅原文件和外链贴图。场景此时可能已切换动画会话，
+    // 不能把另一份文档的变化当成该模型的来源。
+    let idle = super::workspace::idle_model_tab(&workspace, &preview);
+    let source = workspace.model_document().or_else(|| idle.map(|tab| (tab.id, &tab.path)))
         .filter(|(_, path)| preview.selected_path.as_ref() == Some(*path))
         .and_then(|tab| preview.modeling_base().map(|(model, _)| (tab, model)))
-        .filter(|((_, path), model)| !preview.is_embedded() && preview.external_preview.is_none()
-            && model.target == AssetPreviewModelTarget::Scene0
-            && editor.active.as_deref() == Some(host.asset_root().join(path).as_path()));
-    let Some(((tab, path), model)) = source else {
+        .filter(|(_, model)| !preview.is_embedded() && preview.external_preview.is_none()
+            && model.target == AssetPreviewModelTarget::Scene0)
+        .map(|((tab, path), model)| (tab, path, model, host.asset_root().join(path)))
+        .filter(|(_, _, _, absolute)| idle.is_some() || editor.active.as_ref() == Some(absolute));
+    let Some((tab, path, model, absolute)) = source else {
         projection.source = None;
         events.clear();
         if let Some(images) = images.as_mut() { images.clear(); }
@@ -259,7 +263,7 @@ fn watch_source(
     // 仅认领当前模型引用的项目图片，仍由动画单槽复核磁盘，脏会话保留历史。
     let mut reload = overflow || changed;
     if let Some(images) = images.as_mut() {
-        if !reload && let Some(session) = editor.active.as_ref().and_then(|path| editor.sessions.get(path))
+        if !reload && let Some(session) = editor.sessions.get(&absolute)
             && session.document.has_external_files() {
             source.recheck_images |= images.len() > 128;
             reload = images.read().take(128).any(|event| {
@@ -275,7 +279,7 @@ fn watch_source(
     // 不让候选反复取消和重建。已确认的源文件修改仍立即阻止采用旧版本。
     if !reload && (!source.recheck_images || projecting || editor.busy()) { return; }
     source.recheck_images = false;
-    mark_model_changed(&mut editor, &mut preview, &host.asset_root().join(path), reload);
+    mark_model_changed(&mut editor, &mut preview, &absolute, reload);
 }
 
 #[cfg(test)]
@@ -792,6 +796,22 @@ mod tests {
         app.update();
         assert!(!app.world().resource::<AnimationEditorState>().sessions[path].source_changed);
         assert!(app.world().resource::<AssetPreviewState>().displayed_document.as_ref().unwrap().valid);
+    }
+
+    #[test]
+    fn inactive_model_tab_still_detects_external_replacement_of_its_source() {
+        let (mut app, _) = projection_app(true);
+        app.add_systems(Update, watch_source);
+        app.update();
+        let id = app.world().resource::<DraftProjection>().source.as_ref().unwrap().source_gltf.id();
+        app.world_mut().resource_mut::<AssetPreviewWorkspace>().central_active = false;
+        app.world_mut().resource_mut::<AnimationEditorState>().active = None;
+        app.world_mut().resource_mut::<AssetPreviewState>().render_visible = false;
+        app.update();
+        app.world_mut().write_message(AssetEvent::<Gltf>::Modified { id });
+        app.update();
+        assert!(app.world().resource::<AnimationEditorState>().sessions[std::path::Path::new("model.glb")].source_changed);
+        assert!(!app.world().resource::<AssetPreviewState>().displayed_document.as_ref().unwrap().valid);
     }
 
     #[test]

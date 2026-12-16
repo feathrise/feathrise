@@ -6,6 +6,8 @@ use std::path::Path;
 
 #[path = "tests/humanoid.rs"]
 mod humanoid;
+#[path = "tests/materials.rs"]
+mod materials;
 
 const UNKNOWN_CHUNK: u32 = 0x0ab1_23cd;
 
@@ -61,7 +63,15 @@ fn loose_placements_preserve_scene_roots_hierarchy_skin_animation_and_unknown_co
         "animations":[{"channels":[{"target":{"node":3,"path":"translation"}},
             {"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/nodes/6/scale"}}}}]}]
     }), &[]);
-    // 只有尾部编号 12 可移除。下一笔释放中间编号，仍保留其他数字引用。
+    // 保存只检查本次移除的摆放。动画仍使用编号 3，旧的脱离节点 12 留给手动清理。
+    assert_eq!(doc.clean_loose_placements_matching(|id| id == "object-3").unwrap(), 0);
+    assert_eq!(doc.json["nodes"].as_array().unwrap(), &nodes);
+    // 即使外部工具漏填 extensionsUsed，也要保护扩展可能指向的旧编号。
+    let mut linked = doc.clone();
+    linked.json["nodes"][0]["extensions"] = json!({"EXT_foreign_bindings":{"target":12}});
+    assert!(linked.clean_loose_placements_matching(|id| id == "object-12").is_err());
+    assert_eq!(linked.json["nodes"][12], nodes[12]);
+    // 手动清理时只有尾部编号 12 可移除。下一笔释放中间编号，仍保留其他数字引用。
     assert_eq!(doc.clean_loose_placements().unwrap(), 1);
     assert_eq!(doc.json["nodes"].as_array().unwrap(), &nodes[..12]);
     doc.json["animations"][0]["channels"][0]["target"]["node"] = json!(4);

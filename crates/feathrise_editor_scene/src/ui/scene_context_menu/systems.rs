@@ -402,7 +402,7 @@ pub(super) fn control_menu(
                     .is_some_and(|(eyes, preview)| eyes.selection_available(&context.asset, preview, selected))
             });
             let branch = context.asset.menu_branch(binding);
-            let file = if binding.1 == usize::MAX { context.asset.freeze_file() } else { None };
+            let file = context.asset.menu_file(binding.1);
             return (selected.is_some() || branch || file.is_some())
                 .then_some(MenuTarget::Asset { row: entity, binding, branch, selected, file });
         }
@@ -656,7 +656,8 @@ pub(super) fn dispatch(
         MenuTarget::Batch { target, .. } if target.current(&editor, &context.session) => {
             menu.batch_ready = Some((target, action, name));
         }
-        MenuTarget::Asset { file: Some(file), .. } if action.is_asset_creation() => {
+        MenuTarget::Asset { file: Some(file), .. } if action.is_asset_creation()
+            || matches!(action, SceneMenuAction::EditInBlender | SceneMenuAction::CleanUnusedMaterials) => {
             menu.asset_ready = Some((file, action));
         }
         MenuTarget::Asset { binding, selected: Some(selected), .. } => {

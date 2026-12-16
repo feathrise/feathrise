@@ -134,7 +134,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: To
         Restored => {
             if session.is_none_or(|s| s.dirty()) || !edit.evaluated() || edit.mesh_counts() != Some(SUBDIVIDED) { return Ok(None); }
             run.steps.get_mut(REPORT_KEY).unwrap()["undo_remove"] = json!(true);
-            return Ok(Some(Step::Close(true)));
+            // 用原重做入口恢复基础网格，继续在同一份立方体上分配并清理材质。
+            shortcut(world, window, KeyCode::KeyY, ButtonState::Pressed);
+            return Ok(Some(Step::Materials(materials::Phase::ReleaseBase)));
         }
     };
     Ok(Some(Step::Model(next)))

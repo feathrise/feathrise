@@ -348,6 +348,10 @@ impl Index {
         let raw = raw.filter(|&raw| previous.get(raw).is_some_and(|row| row.content_item() == item))
             .or_else(|| indexed(previous))?;
         let old = previous.get(raw)?;
+        // 压缩材质表会复用旧序号。即使名称相同（尤其是未命名材质），也不能把属性编辑转给另一项。
+        if old.kind == Kind::Material && self.details.materials.len() < previous.details.materials.len() {
+            return None;
+        }
         let same = |&next: &usize| self.get(next).is_some_and(|new| new.index == old.index
             && new.kind == old.kind && new.name == old.name && self.owner_node(next) == previous.owner_node(raw));
         // 动画总在文件最前面；几何、材质及图元常常只因新建或删除动作而整体换行。
@@ -1342,6 +1346,17 @@ mod tests {
         assert_eq!(draft.reloaded_row(&disk, None, clip(1)), Some(0));
         let material = Some(ContentItem { kind: ContentKind::Material, id: 0 });
         assert_eq!(draft.reloaded_row(&disk, Some(3), material), Some(2));
+    }
+
+    #[test]
+    fn material_cleanup_cannot_retarget_selection_to_the_next_unnamed_material() {
+        let cancel = AtomicBool::new(false);
+        let before = decode(br#"{"materials":[{},{}]}"#, &cancel).unwrap();
+        let after = decode(br#"{"materials":[{}]}"#, &cancel).unwrap();
+        let raw = before.rows.iter().position(|row| row.kind == Kind::Material);
+        let item = Some(ContentItem { kind: ContentKind::Material, id: 0 });
+        assert_eq!(before.reloaded_row(&before, raw, item), Some(raw.unwrap()));
+        assert_eq!(after.reloaded_row(&before, raw, item), None);
     }
 
     #[test]

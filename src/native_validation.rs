@@ -54,7 +54,7 @@ pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender") || is_scene_tree_glb_mode(mode))
+        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender") || is_scene_tree_glb_mode(mode))
 }
 
 fn is_scene_tree_glb_mode(mode: &str) -> bool {
@@ -74,7 +74,7 @@ pub(crate) fn expects_saved_scene_reopened() -> bool {
         // 重开时等待物理世界就绪，再核对内嵌网格的实际射线命中。
         return std::env::var("NEW_EDITOR_NATIVE_SMOKE_SAVE").as_deref() != Ok("1");
     }
-    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender"))
+    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "loose" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -771,6 +771,8 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     if mode == "follow" {
         return run_scene_tree_follow(&root, work, target, control, steps);
     }
+    let loose_source = (mode == "loose").then(|| fs::read(root.join("assets/scene/probe.glb")))
+        .transpose().map_err(|error| error.to_string())?;
     let original_mesh = if matches!(mode, "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender") {
         let relative = if mode == "main-mesh" { fixture::MODEL_SURFACE_SOURCE } else { "scene/probe.glb" };
         Some(fs::read(root.join("assets").join(relative)).map_err(|error| error.to_string())?)
@@ -937,6 +939,29 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     let folder_glb = bevy::gltf::gltf::Glb::from_slice(&saved).map_err(|error| error.to_string())?;
     let folder_document: Value = serde_json::from_slice(&folder_glb.json).map_err(|error| error.to_string())?;
     let startup = &proof["scene_tree"]["startup"];
+    if let Some(source) = loose_source {
+        // 正常摆放回读只遍历场景根，不能据此断言移除后节点表已经清空。
+        let nodes = folder_document["nodes"].as_array().ok_or("移除后主 GLB 缺少节点表")?;
+        let source_path = project.context.asset_roots[0].join("scene/probe.glb");
+        if startup["removed"] != json!(["scene-tree-group-0", "scene-tree-group-1"])
+            || nodes.iter().any(|node| matches!(node["extras"]["feathrise_id"].as_str(),
+                Some("scene-tree-group-0" | "scene-tree-group-1" | "detached-placement")) || node["name"] == "123")
+            || !nodes.iter().any(|node| node["name"] == "验收独立节点")
+            || fs::read(&source_path).map_err(|e| e.to_string())? != source
+        { return Err("连续移除同名摆放后留下空节点或改变了独立节点和源文件".into()); }
+        let menu = read_author_screenshot(&output.join("scene-tree-loose-menu.png"))?;
+        steps.push(json!({"stage":"remove_saved_glb_instances","passed":true,"menu":menu,"report":observed}));
+        let output = work.join("editor-2");
+        let reopened = reopen_tree(&root, target, &output, control, Some(mode))?;
+        let tree = &reopened["current_author_document"]["reopened_source_node"];
+        if reopened["author_save_requested"] != false || tree["placement"] != "sample-model"
+            || tree["loose_removed_visible"] != false || fs::read(glb_path).map_err(|e| e.to_string())? != saved
+            || fs::read(source_path).map_err(|e| e.to_string())? != source
+        { return Err(format!("重开后存在残留摆放或同源实例不符：{tree}")); }
+        let screenshot = read_author_screenshot(&output.join("native-editor.png"))?;
+        steps.push(json!({"stage":"reopen_after_glb_removals","passed":true,"screenshot":screenshot,"report":reopened}));
+        return Ok(());
+    }
     if mode == SCENE_TREE_RECT_LIGHT {
         use bevy::math::Quat;
 

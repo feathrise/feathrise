@@ -8,17 +8,26 @@ use crate::ui::{
 use bevy::{ecs::system::RunSystemOnce, tasks::{IoTaskPool, TaskPool}};
 use std::{path::PathBuf, time::{Duration, Instant}};
 
-fn file_prompt() -> (World, PathBuf, PathBuf) {
+fn file_prompt(from_tree: bool) -> (World, PathBuf, PathBuf) {
     // 只建立内存作者文档。放弃测试特意让其磁盘来源缺失，真实启动任务应把失败带回原确认层。
     let root = std::env::temp_dir().join(format!("feathrise-handoff-missing-{}", std::process::id()));
     let (mut world, path, other) = model_drafts::tests::world_with_model_drafts(root.clone());
     world.insert_resource(SceneEditorState { open: true, ..default() });
     world.init_resource::<Handoffs>();
     world.init_resource::<Messages<ExtraRequest>>();
-    world.write_message(ExtraRequest { action: ExtraAction::Blender, target: FileManagerContextRequest {
-        position: Vec2::ZERO, directory: root.clone(), open_directory: root,
-        sources: vec![path.clone()].into(), is_directory: Some(false),
-    } });
+    if from_tree {
+        use crate::ui::{asset_preview::gltf_tree::TreeItemBinding, scene_context_menu::{SceneContextMenuState, SceneMenuAction}};
+        let binding = TreeItemBinding {
+            path: "Model.glb".into(), asset_root: root, tab: 9, revision: 11, generation: 3,
+        };
+        world.init_resource::<SceneContextMenuState>();
+        world.resource_mut::<SceneContextMenuState>().asset_ready = Some((binding, SceneMenuAction::EditInBlender));
+    } else {
+        world.write_message(ExtraRequest { action: ExtraAction::Blender, target: FileManagerContextRequest {
+            position: Vec2::ZERO, directory: root.clone(), open_directory: root,
+            sources: vec![path.clone()].into(), is_directory: Some(false),
+        } });
+    }
     world.run_system_once(systems::collect_file_requests).unwrap();
     advance(&mut world);
     advance(&mut world);
@@ -32,8 +41,16 @@ fn choose(world: &mut World, choice: BlenderChoice) {
 }
 
 #[test]
+fn standalone_glb_tree_uses_the_same_draft_prompt_as_file_manager() {
+    let (mut world, path, _) = file_prompt(true);
+    choose(&mut world, BlenderChoice::Cancel);
+    assert!(world.resource::<Handoffs>().active.is_none());
+    assert!(model_drafts::inspect(&world, &path).unwrap().is_some());
+}
+
+#[test]
 fn file_prompt_retries_save_and_cancels_before_new_io() {
-    let (mut world, path, other) = file_prompt();
+    let (mut world, path, other) = file_prompt(false);
     world.clear_trackers();
     advance(&mut world);
     assert!(!world.is_resource_changed::<SceneEditorState>(), "等待选择不能标脏整个编辑器");
@@ -66,7 +83,7 @@ fn file_prompt_retries_save_and_cancels_before_new_io() {
 
 #[test]
 fn failed_blender_start_keeps_model_and_releases_its_lease() {
-    let (mut world, path, _) = file_prompt();
+    let (mut world, path, _) = file_prompt(false);
     assert!(!path.exists());
     IoTaskPool::get_or_init(TaskPool::new);
     world.init_resource::<systems::BlenderMeshSession>();

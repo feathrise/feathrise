@@ -386,6 +386,11 @@ fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(),
         let editor = std::sync::Arc::make_mut(&mut member.editor);
         editor.group = if extra { "验收组压力摆放" } else if follow && index != 1 { "定位子文件夹" } else { "验收组" }.into();
         if follow { editor.name = format!("验收定位对象 {index}"); }
+        if mode.as_deref() == Some("loose") {
+            // 两行同名同源，右键移除必须只命中各自的摆放 ID；第三个同源实例保留。
+            editor.group.clear();
+            editor.name = "123".into();
+        }
         placements.placements.push(member);
     }
     if super::scene_tree_validation_mode().as_deref() == Some("mesh-blender") {
@@ -414,7 +419,7 @@ fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(),
         } else {
             document["extras"]["feathrise_object_folders"] = json!(["验收目标"]);
         }
-        if mode.as_deref() == Some("1") {
+        if matches!(mode.as_deref(), Some("1" | "loose")) {
             let nodes = document["nodes"].as_array_mut().ok_or("场景树夹具缺少节点")?;
             let mut removed = nodes.iter().find(|node| node["extras"]["feathrise_id"] == "sample-model")
                 .ok_or("场景树夹具缺少外部摆放")?.clone();

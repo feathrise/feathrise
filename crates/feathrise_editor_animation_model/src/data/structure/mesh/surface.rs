@@ -1,5 +1,6 @@
 //! 面选区的 GLB 表面编辑。新材质和 UV 接缝只影响目标节点，共享网格、其他材质和原文件保持原样。
 
+mod assignment;
 mod unwrap;
 mod texture;
 #[cfg(test)]
@@ -8,7 +9,7 @@ mod tests;
 use super::{GlbStructure, accessor::check_cancel, append_indices, index_field, index_value, list, object_at, publish_node_mesh, push};
 use bevy::prelude::{Mat2, Vec2, Vec3};
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, BTreeSet, HashMap}, sync::{Arc, atomic::AtomicBool}};
+use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, sync::{Arc, atomic::AtomicBool}};
 
 /// 图片已由文件窗口在后台读取并验证。内嵌原始字节，导出后无需保留工程贴图目录。
 #[derive(Clone)]
@@ -53,6 +54,13 @@ impl GlbStructure {
     pub fn edit_mesh_surface_cancellable(&mut self, node: usize, expected_mesh: usize, faces: &[(usize, usize)],
         operation: MeshSurfaceEdit, cancel: &AtomicBool) -> Result<bool, String>
     {
+        self.edit_mesh_surface_mapped(node, expected_mesh, faces, operation, cancel, None)
+    }
+
+    /// 分材质会拆分或合并图元。需要恢复选区的调用方可接收与多边面、UV 缝同源的新三角编号。
+    pub fn edit_mesh_surface_mapped(&mut self, node: usize, expected_mesh: usize, faces: &[(usize, usize)],
+        operation: MeshSurfaceEdit, cancel: &AtomicBool, mapped: Option<&mut HashSet<(usize, usize)>>) -> Result<bool, String>
+    {
         check_cancel(Some(cancel))?;
         if self.node(node)?.mesh != Some(expected_mesh) { return Err("选中节点的网格已变化".into()); }
         if let MeshSurfaceEdit::Seams { edges, marked } = operation {
@@ -83,7 +91,7 @@ impl GlbStructure {
         let mut draft = self.json.clone();
         let mut output = self.append_output()?;
         let binary = &mut output.bytes;
-        match operation {
+        let selection = match operation {
             MeshSurfaceEdit::Create { .. } | MeshSurfaceEdit::Nodes { .. } | MeshSurfaceEdit::Assign(_) => {
                 // 双面来源常用于衣摆、发片。换色或换图不能让这些薄面从背面消失。
                 let double_sided = || parts.keys().any(|&index| mesh["primitives"][index]["material"].as_u64()
@@ -118,41 +126,10 @@ impl GlbStructure {
                 let definition = object_at(&draft, "materials", material)?;
                 let tex_coord = definition.pointer("/pbrMetallicRoughness/baseColorTexture")
                     .map(|slot| slot.get("texCoord").map(index_value).transpose().map(|i| i.unwrap_or(0))).transpose()?;
-                let mut changed = false;
-                for (index, part) in parts {
-                    let primitive = &mesh["primitives"][index];
-                    if primitive["material"].as_u64() == Some(material as u64) { continue; }
-                    if let Some(set) = tex_coord
-                        && primitive["attributes"].get(format!("TEXCOORD_{set}")).is_none() {
-                        return Err(format!("所选面缺少 UV{set}，请先展开 UV"));
-                    }
-                    // 保留其余图元的原编号。拆分时压紧两边的独立属性表，避免未使用点参与拾取和蒙皮。
-                    if part.selected.len() == part.indices.len() / 3 {
-                        mesh["primitives"][index]["material"] = json!(material);
-                    } else {
-                        let mut picked = self.split_part(&mut draft, binary, primitive, &part, true)?;
-                        let rest = self.split_part(&mut draft, binary, primitive, &part, false)?;
-                        picked["material"] = json!(material);
-                        let added = mesh["primitives"].as_array().ok_or("图元列表无效")?.len();
-                        // 两组图元各自按原序压紧。边界角偏移与三角号同时换代，保留每个角的绕序。
-                        let mut counts = [0, 0];
-                        let remap = (0..part.indices.len()/3).map(|old| {
-                            let count = &mut counts[part.selected.contains(&old) as usize];
-                            *count += 1;
-                            *count - 1
-                        }).collect::<Vec<usize>>();
-                        super::seams::split(&mut seams, index, added, &part.selected, &remap);
-                        for face in polygons.iter_mut().filter(|face| face.primitive == index) {
-                            if part.selected.contains(&face.triangles[0]) { face.primitive = added; }
-                            for t in &mut face.triangles { *t = remap[*t]; }
-                            for c in &mut face.boundary { *c = remap[*c / 3] * 3 + *c % 3; }
-                        }
-                        mesh["primitives"][index] = rest;
-                        push(&mut mesh, "primitives", picked);
-                    }
-                    changed = true;
-                }
-                if !changed { return Ok(false); }
+                let Some(mapping) = self.assign_material(node, &mut draft, binary, &mut mesh, &parts, material, tex_coord, cancel)?
+                    else { return Ok(false); };
+                mapping.update(&mut polygons, &mut seams);
+                mapped.map(|out| (out, faces.iter().map(|&(p, t)| mapping.triangle(p, t)).collect()))
             }
             MeshSurfaceEdit::Seams { .. } => unreachable!("边标记在读选面前处理"),
             _ => {
@@ -167,8 +144,9 @@ impl GlbStructure {
                     changed |= self.write_uv(&mut draft, binary, &mut mesh["primitives"][index], index, &part, &layout)?;
                 }
                 if !changed { return Ok(false); }
+                None
             }
-        }
+        };
         publish_node_mesh(&mut draft, node, expected_mesh, mesh, self.mesh_is_shared(expected_mesh)?)?;
         // 属性、可编辑面与缝引用必须一次采用，任一校验出错都不发布未完成的文档。
         let mut next = self.clone();
@@ -176,6 +154,7 @@ impl GlbStructure {
         next.set_edit_faces(node, &polygons)?;
         next.replace_uv_seams(node, &seams)?;
         check_cancel(Some(cancel))?;
+        if let Some((out, triangles)) = selection { *out = triangles; }
         *self = next;
         Ok(true)
     }
@@ -230,27 +209,6 @@ impl GlbStructure {
         self.read_uv(primitive, index_field(object_at(&self.json, "accessors", position)?, "count")?, &AtomicBool::new(false))
     }
 
-    fn split_part(&self, draft: &mut Value, binary: &mut Vec<u8>, source: &Value, part: &Part, picked: bool)
-        -> Result<Value, String>
-    {
-        let mut primitive = source.clone();
-        let mut mapping = HashMap::new();
-        let mut vertices = Vec::new();
-        let mut indices = Vec::new();
-        for (face, corners) in part.indices.chunks_exact(3).enumerate() {
-            if part.selected.contains(&face) != picked { continue; }
-            for &corner in corners {
-                let index = *mapping.entry(corner).or_insert_with(|| {
-                    vertices.push(corner as usize);
-                    (vertices.len() - 1) as u32
-                });
-                indices.push(index);
-            }
-        }
-        self.remap_part(draft, binary, &mut primitive, &vertices, &indices, |_,_| false)?;
-        Ok(primitive)
-    }
-
     fn write_uv(&self, draft: &mut Value, binary: &mut Vec<u8>, primitive: &mut Value, index: usize,
         part: &Part, layout: &Layout) -> Result<bool, String>
     {
@@ -302,22 +260,43 @@ impl GlbStructure {
     pub(super) fn remap_part(&self, draft: &mut Value, binary: &mut Vec<u8>, primitive: &mut Value,
         vertices: &[usize], indices: &[u32], replacing: impl Fn(bool, &str) -> bool) -> Result<(), String>
     {
+        let source = primitive.clone();
+        self.copy_parts(draft, binary, primitive, &[(&source, vertices)], indices, replacing, &AtomicBool::new(false))
+    }
+
+    fn copy_parts(&self, draft: &mut Value, binary: &mut Vec<u8>, primitive: &mut Value,
+        sources: &[(&Value, &[usize])], indices: &[u32], replacing: impl Fn(bool, &str) -> bool,
+        cancel: &AtomicBool) -> Result<(), String>
+    {
         let attributes = primitive.get_mut("attributes").ok_or("图元缺少顶点属性")?;
-        let mut copy = |table: &mut Value, base: bool| -> Result<(), String> {
+        let mut copy = |table: &mut Value, target: Option<usize>| -> Result<(), String> {
             for (name, value) in table.as_object_mut().ok_or("图元属性无效")? {
-                if replacing(base, name) { continue; }
+                if replacing(target.is_none(), name) { continue; }
                 let index = index_value(value)?;
-                let source = self.read_vertex_accessor(index)?;
                 let mut data = Vec::new();
-                for &v in vertices { data.extend_from_slice(source.element(v)?); }
-                *value = json!(self.append_attribute(draft, binary, index, &data, source.component_type,
-                    source.normalized, source.dimensions, vertices.len(), name == "POSITION")?);
+                let mut count = 0;
+                let mut layout = None;
+                for &(part, vertices) in sources {
+                    let attrs = target.map_or(&part["attributes"], |i| &part["targets"][i]);
+                    let source = self.read_vertex_accessor_cancellable(index_field(attrs, name)?, cancel)?;
+                    layout = Some((source.component_type, source.normalized, source.dimensions));
+                    for (i, &v) in vertices.iter().enumerate() {
+                        if i % 4096 == 0 { check_cancel(Some(cancel))?; }
+                        data.extend_from_slice(source.element(v)?);
+                    }
+                    count += vertices.len();
+                }
+                let (ty, normalized, dimensions) = layout.ok_or("图元没有顶点来源")?;
+                *value = json!(self.append_attribute_cancellable(draft, binary, index, &data, ty,
+                    normalized, dimensions, count, name == "POSITION", cancel)?);
             }
             Ok(())
         };
-        copy(attributes, true)?;
+        copy(attributes, None)?;
         if let Some(targets) = primitive.get_mut("targets") {
-            for target in targets.as_array_mut().ok_or("形态目标无效")? { copy(target, false)?; }
+            for (i, target) in targets.as_array_mut().ok_or("形态目标无效")?.iter_mut().enumerate() {
+                copy(target, Some(i))?;
+            }
         }
         primitive["indices"] = json!(append_indices(draft, binary, indices)?);
         primitive["mode"] = json!(4);

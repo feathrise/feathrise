@@ -1,7 +1,12 @@
 //! 独占文件夹具的 Blender 右键专项；只核验并结束本轮编辑器创建的子进程。
 
-use super::{Run, visible};
-use crate::ui::file_manager::FileRow;
+use super::{Run, SOURCE_ASSET, click, right_click, visible};
+use crate::ui::{
+    asset_preview::{gltf_tree, types::{AssetPreviewContent, AssetPreviewPhase, AssetPreviewState}},
+    file_manager::FileRow,
+    scene_context_menu::{SceneMenuAction, visible_action_for_validation},
+    sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
+};
 use bevy::{prelude::*, tasks::{IoTaskPool, Task as IoTask, futures::check_ready}};
 use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}, sync::{Mutex, mpsc}, time::{Duration, Instant}};
@@ -20,6 +25,33 @@ pub(super) fn open(world: &mut World, run: &mut Run, window: Entity, source: u64
     let target = run.source.join("move-me.glb");
     let row = visible(world, |row: &FileRow| row.window == source && row.path.as_deref() == Some(target.as_path()));
     super::click_file_menu_item(world, run, window, row, "用 Blender 打开", Some("files-blender-menu.png"))
+}
+
+/// 核对活动标签和树的真实来源，再用原始鼠标事件打开根菜单，不能直接构造 Blender 请求。
+pub(super) fn open_root(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, String> {
+    if !super::assets::central(world, SOURCE_ASSET) || !matches!(world.resource::<AssetPreviewState>().content,
+        AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }) { return Ok(false); }
+    if !world.resource::<SceneEditorSidebarState>().scene_tree_visible() {
+        let tab = visible(world, |tab: &SceneEditorSidebarTabButton|
+            tab.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree));
+        click(world, &mut run.click, window, tab);
+        return Ok(false);
+    }
+    if run.menu_step == 0 {
+        let Some((path, _)) = gltf_tree::validation_rows(world) else { return Ok(false); };
+        if path != SOURCE_ASSET { return Ok(false); }
+        let Some(root) = gltf_tree::validation_root(world) else { return Ok(false); };
+        let position = world.get::<UiGlobalTransform>(root).ok_or("GLB 根行没有布局")?.translation.as_dvec2();
+        if !right_click(world, &mut run.right, window, position) { return Ok(false); }
+        run.menu_step = 1;
+        return Ok(false);
+    }
+    let Some(button) = visible_action_for_validation(world, SceneMenuAction::EditInBlender) else { return Ok(false); };
+    let label = super::descendant_text(world, button);
+    if !label.contains("在 Blender 编辑") { return Err(format!("GLB 根菜单文字与操作不符：{label}")); }
+    if !super::click_menu_button(world, run, window, button, Some("glb-root-blender-menu.png"))? { return Ok(false); }
+    run.steps.insert("glb_root_blender_menu".into(), json!({"path":SOURCE_ASSET, "label":label}));
+    Ok(true)
 }
 
 pub(super) fn poll(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
@@ -64,7 +96,10 @@ pub(super) fn poll(world: &mut World, run: &mut Run) -> Result<Option<Value>, St
             return Ok(None);
         }
     }
-    let proof = task.proof.take().expect("已取得 Blender 导入证据");
+    let mut proof = task.proof.take().expect("已取得 Blender 导入证据");
+    if run.steps.contains_key("glb_root_blender_menu") {
+        proof["input"] = json!("OpenManagedFile 打开模型，GLB 树根行右键和菜单左键 WindowEvent");
+    }
     run.steps.insert("blender_file_import".into(), proof.clone());
     if proof["imported"] != true || proof["child_closed"] != true || proof["log_written"] != true {
         return Err(format!("Blender 文件导入验收失败：{proof}"));

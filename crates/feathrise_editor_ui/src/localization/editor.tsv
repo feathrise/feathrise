@@ -1046,6 +1046,7 @@ scene.tree.branch_expand	全部展开	Expand All
 scene.tree.branch_collapse	全部折叠	Collapse All
 scene.tree.branch_collapse_others	收起其他分支	Collapse Other Branches
 scene.tree.clean_loose_placements	清理未引用的摆放节点	Clean Up Unreferenced Placement Nodes
+scene.tree.clean_unused_materials	清理未使用材质	Clean Up Unused Materials
 scene.tree.batch_show	显示所选	Show Selected
 scene.tree.batch_hide	隐藏所选	Hide Selected
 scene.tree.batch_lock	锁定所选	Lock Selected

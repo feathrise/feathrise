@@ -276,7 +276,7 @@ impl MeshEditState {
         let mesh = self.surface_mesh().cloned().ok_or("网格选区尚未就绪")?;
         let (node, expected_mesh) = (source.node, source.mesh);
         let selected = self.selected.clone();
-        self.queue_surface_edit(&source, session, documents, animation, move |draft, cancel| {
+        self.queue_surface_edit(&source, session, documents, animation, move |draft, cancel, assigned| {
             let mut chosen = Vec::new();
             let edit = match operation {
                 SurfaceChange::Seams { marked, edges } => {
@@ -304,7 +304,10 @@ impl MeshEditState {
                     chosen.extend(sources.iter().map(|face| (face.primitive, face.triangle)));
                 }
             }
-            draft.edit_mesh_surface_cancellable(node, expected_mesh, &chosen, edit, cancel)
+            let mut mapped = std::collections::HashSet::new();
+            let changed = draft.edit_mesh_surface_mapped(node, expected_mesh, &chosen, edit, cancel, Some(&mut mapped))?;
+            if !mapped.is_empty() { let _ = assigned.set(mapped); }
+            Ok(changed)
         })?;
         if matches!(action, NewMaterial | Texture | Nodes(NodeAction::Apply)) { self.surface.material = count; }
         self.surface.picker = None;

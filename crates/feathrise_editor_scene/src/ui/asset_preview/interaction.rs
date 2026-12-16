@@ -245,7 +245,8 @@ pub(super) fn handle_asset_preview_actions(
             continue; // 整理回执采用前，旧地址可能已从磁盘移除。
         }
         let result = match *action {
-            AssetPreviewAction::PreviewSelected if state.selected_path.as_deref() != Some(path) => {
+            AssetPreviewAction::PreviewSelected if state.selected_path.as_deref() != Some(path)
+                || media.as_deref().and_then(|media| super::workspace::idle_model_tab(media, &state)).is_some() => {
                 let (Some(media), Some(workspace)) = (media.as_deref_mut(), workspace.as_deref_mut()) else { return };
                 if let Err(error) = super::workspace::expand(media, workspace, path, &state, &navigation) {
                     editor.status = error;

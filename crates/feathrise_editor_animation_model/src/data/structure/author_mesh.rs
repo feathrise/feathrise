@@ -32,9 +32,7 @@ impl AnimationDocument {
         let Some(updated) = replace_scene_author_mesh(&previous, node, id, before, after)? else {
             return Ok(None);
         };
-        let mut next = self.rebase(self.from_frozen_bytes(updated)?)?;
-        next.follow_structure_disk(self);
-        Ok(Some(next))
+        self.rebase_structure(updated)
     }
 }
 
