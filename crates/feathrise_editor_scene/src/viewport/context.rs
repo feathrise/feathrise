@@ -262,7 +262,7 @@ impl Views<'_, '_> {
 
     pub(crate) fn view(&self, host: ViewportHost) -> Option<ViewportView> {
         match host {
-            ViewportHost::Scene => self.viewport.as_ref().map(|viewport| viewport.view(self.editor.orthographic)),
+            ViewportHost::Scene => self.viewport.as_ref().map(|viewport| viewport.view(self.editor.orthographic, self.editor.shading)),
             ViewportHost::Asset => self.navigation.as_ref().map(|navigation| navigation.view),
         }
     }
@@ -271,7 +271,8 @@ impl Views<'_, '_> {
         match host {
             ViewportHost::Scene => {
                 if let Some(viewport) = self.viewport.as_mut() {
-                    if viewport.view(self.editor.orthographic) != view { viewport.set_view(view); }
+                    if self.editor.shading != view.shading { self.editor.shading = view.shading; }
+                    if viewport.view(self.editor.orthographic, self.editor.shading) != view { viewport.set_view(view); }
                     if self.editor.orthographic != view.orthographic { self.editor.orthographic = view.orthographic; }
                     let direction = view.direction(0.0);
                     if self.editor.view != direction { self.editor.view = direction; }

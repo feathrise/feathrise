@@ -217,11 +217,16 @@ fn scene_context_menu_gpu_snapshot() {
         .unwrap();
     let panel = Rect::from_center_size(transform.translation, node.size());
     assert!(panel.min.cmpge(Vec2::ZERO).all() && panel.max.cmple(Vec2::new(1280.0, 720.0)).all());
-    let mut count = 0;
-    for (node, transform, children) in world
-        .query_filtered::<(&ComputedNode, &UiGlobalTransform, &Children), With<MenuButton>>()
-        .iter(world)
-    {
+    // 主菜单和子菜单都预建了所有候选行。只量取当前主菜单，同时核对每项显隐，防止漏掉可用动作。
+    let mut buttons = world.query_filtered::<(&MenuButton, &Node, &ComputedNode, &UiGlobalTransform, &Children), Without<SubmenuItem>>();
+    let target_row = world.resource::<SceneContextMenuState>().target.as_ref().unwrap();
+    let session = world.resource::<EditorAuthoringSession>();
+    let mut visible = Vec::new();
+    for (action, style, node, transform, children) in buttons.iter(world) {
+        assert_eq!(style.display != Display::None, target_row.shows(action.0, session, false), "{:?}", action.0);
+        if style.display == Display::None { continue; }
+        assert!(!node.is_empty(), "主菜单按钮没有布局 {:?}", action.0);
+        visible.push(action.0);
         let rect = Rect::from_center_size(transform.translation, node.size());
         assert!(
             rect.min.cmpge(panel.min - Vec2::ONE).all()
@@ -232,9 +237,11 @@ fn scene_context_menu_gpu_snapshot() {
                 .get::<bevy::text::TextLayoutInfo>(child)
                 .is_some_and(|text| !text.glyphs.is_empty())
         }));
-        count += 1;
     }
-    assert_eq!(count, 6);
+    for action in [SceneMenuAction::Rename, SceneMenuAction::Copy, SceneMenuAction::RemoveGlb, SceneMenuAction::DeleteGlbFile] {
+        assert!(visible.contains(&action), "完整 GLB 实例缺少 {action:?}，实际为 {visible:?}");
+    }
+    assert!(!visible.contains(&SceneMenuAction::CleanUnusedMaterials));
     snapshot(&mut app, target.clone(), "scene-context-menu.png");
     {
         let world = app.world_mut();
@@ -259,8 +266,15 @@ fn scene_context_menu_gpu_snapshot() {
     assert!(!text.glyphs.is_empty());
     snapshot(&mut app, target.clone(), "scene-context-menu-rename.png");
 
-    // 同一正式 GPU／中文字体链验证四种作者内容；夹具只构造内存草稿。
+    // 快照核对所有作者分类，通用夹具只有水域、植被、地表和交互数据，还需一条空气墙。
     crate::ui::scene_layers::tests::load_author_layers_fixture(&mut app);
+    {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let draft = session.draft.as_mut().unwrap();
+        draft.boundaries = Some(feathrise_scene_content::SceneBoundariesAsset::rectangular_default(
+            &draft.scene_id, [0.0; 2], [10.0; 2], 0.0, 3.0,
+        ).unwrap());
+    }
     app.world_mut()
         .resource_mut::<SceneContextMenuState>()
         .target = None;

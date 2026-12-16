@@ -6,14 +6,14 @@ use crate::{
 };
 use bevy::prelude::*;
 use components::*;
-use resources::ShadingState;
+use crate::ui::asset_preview::AssetPreviewNavigation;
 use feathrise_editor_ui::EditorButtonClick;
 use types::*;
 
 #[test]
 fn completed_shading_clicks_only_update_the_editor_camera_and_hidden_events_do_not_replay() {
     let mut app = App::new();
-    app.init_resource::<ShadingState>()
+    app.init_resource::<ShadingMenuState>()
         .insert_resource(SceneEditorState {
             open: true,
             ..default()
@@ -48,7 +48,7 @@ fn completed_shading_clicks_only_update_the_editor_camera_and_hidden_events_do_n
         .id();
     app.update();
     assert_eq!(
-        app.world().resource::<ShadingState>().mode,
+        app.world().resource::<SceneEditorState>().shading.mode,
         ShadingMode::Rendered
     );
     assert!(
@@ -62,7 +62,7 @@ fn completed_shading_clicks_only_update_the_editor_camera_and_hidden_events_do_n
         .insert(EditorButtonClick::triggered());
     app.update();
     assert_eq!(
-        app.world().resource::<ShadingState>().mode,
+        app.world().resource::<SceneEditorState>().shading.mode,
         ShadingMode::MaterialPreview
     );
     assert_eq!(
@@ -86,13 +86,13 @@ fn completed_shading_clicks_only_update_the_editor_camera_and_hidden_events_do_n
     ));
     app.update();
     assert_eq!(
-        app.world().resource::<ShadingState>().mode,
+        app.world().resource::<SceneEditorState>().shading.mode,
         ShadingMode::MaterialPreview
     );
     app.world_mut().get_mut::<Node>(button).unwrap().display = Display::Flex;
     app.update();
     assert_eq!(
-        app.world().resource::<ShadingState>().mode,
+        app.world().resource::<SceneEditorState>().shading.mode,
         ShadingMode::MaterialPreview
     );
     app.world_mut()
@@ -100,7 +100,7 @@ fn completed_shading_clicks_only_update_the_editor_camera_and_hidden_events_do_n
         .insert(EditorButtonClick::triggered());
     app.update();
     assert_eq!(
-        app.world().resource::<ShadingState>().mode,
+        app.world().resource::<SceneEditorState>().shading.mode,
         ShadingMode::Solid
     );
     assert!(
@@ -114,12 +114,12 @@ fn reset_capture(mut editor: ResMut<SceneEditorState>) {
 }
 
 #[test]
-fn shared_shading_updates_both_cameras_and_releases_inactive_attachments() {
+fn each_camera_uses_its_own_shading_and_releases_inactive_attachments() {
     use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
     use crate::{ui::asset_preview::{AssetPreviewState, types::{AssetPreviewContent, AssetPreviewPhase}},
         viewport::components::{ViewportCamera, ViewportHost}};
     let mut app = App::new();
-    app.init_resource::<ShadingState>()
+    app.init_resource::<SceneEditorState>()
         .add_systems(Update, camera::sync);
     let scene = app.world_mut().spawn((ViewportCamera(ViewportHost::Scene), Camera3d::default())).id();
     let asset = app.world_mut().spawn((
@@ -134,15 +134,21 @@ fn shared_shading_updates_both_cameras_and_releases_inactive_attachments() {
     });
     app.update();
     assert!(app.world().get::<ShadingView>(asset).is_some());
-    app.world_mut().resource_mut::<ShadingState>().apply(ShadingAction::Mode(ShadingMode::Solid));
+    app.init_resource::<AssetPreviewNavigation>();
+    app.world_mut().resource_mut::<SceneEditorState>().shading.mode = ShadingMode::Wireframe;
+    app.world_mut().resource_mut::<AssetPreviewNavigation>().view.shading.mode = ShadingMode::Solid;
     app.update();
+    assert_eq!(app.world().get::<ShadingView>(scene).unwrap().options.x, 0.);
+    assert_eq!(app.world().get::<ShadingView>(asset).unwrap().options.x, 1.);
     assert_eq!(app.world().get::<Msaa>(asset), Some(&Msaa::Off));
     assert!(app.world().get::<NormalPrepass>(asset).is_some());
-    app.world_mut().resource_mut::<ShadingState>().apply(ShadingAction::Mode(ShadingMode::MaterialPreview));
+    app.world_mut().resource_mut::<AssetPreviewNavigation>().view.shading.mode = ShadingMode::MaterialPreview;
     app.update();
     assert_eq!(app.world().get::<AmbientLight>(asset).unwrap().brightness, 800.0);
     let scene_view = *app.world().get::<ShadingView>(scene).unwrap();
-    assert!(app.world().get::<ShadingView>(asset) == Some(&scene_view));
+    assert_eq!(scene_view.options.x, 0.);
+    assert_eq!(app.world().get::<ShadingView>(asset).unwrap().options.x, 2.);
+    assert!(app.world().get::<AmbientLight>(scene).is_none());
     app.world_mut().resource_mut::<AssetPreviewState>().render_visible = false;
     app.update();
     assert!(app.world().get::<ShadingView>(asset).is_none());
@@ -157,7 +163,7 @@ fn shared_shading_updates_both_cameras_and_releases_inactive_attachments() {
 fn temporary_solid_and_wire_prepasses_restore_the_original_camera_attachments() {
     use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
     let mut app = App::new();
-    app.init_resource::<ShadingState>()
+    app.init_resource::<SceneEditorState>()
         .add_systems(Update, camera::sync);
     let camera = app
         .world_mut()
@@ -167,12 +173,12 @@ fn temporary_solid_and_wire_prepasses_restore_the_original_camera_attachments() 
     assert_eq!(app.world().get::<Msaa>(camera), Some(&Msaa::Sample4));
     assert!(app.world().get::<NormalPrepass>(camera).is_none());
     for mode in [ShadingMode::Solid, ShadingMode::Wireframe] {
-        app.world_mut().resource_mut::<ShadingState>().mode = mode;
+        app.world_mut().resource_mut::<SceneEditorState>().shading.mode = mode;
         app.update();
         assert_eq!(app.world().get::<Msaa>(camera), Some(&Msaa::Off));
         assert!(app.world().get::<DepthPrepass>(camera).is_some());
         assert!(app.world().get::<NormalPrepass>(camera).is_some());
-        app.world_mut().resource_mut::<ShadingState>().mode = ShadingMode::Rendered;
+        app.world_mut().resource_mut::<SceneEditorState>().shading.mode = ShadingMode::Rendered;
         app.update();
         assert_eq!(app.world().get::<Msaa>(camera), Some(&Msaa::Sample4));
         assert!(app.world().get::<DepthPrepass>(camera).is_some());
@@ -185,18 +191,18 @@ fn temporary_solid_and_wire_prepasses_restore_the_original_camera_attachments() 
 fn wire_prepass_lease_can_move_to_solid_and_restores_a_camera_without_original_prepasses() {
     use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
     let mut app = App::new();
-    app.init_resource::<ShadingState>()
+    app.init_resource::<SceneEditorState>()
         .add_systems(Update, camera::sync);
     let camera = app.world_mut().spawn((SceneEditorCamera, Msaa::Sample4)).id();
     // 在线框与实体之间切换不能重新记录临时附件，否则退出时会把租来的预通道当成原附件。
     for mode in [ShadingMode::Wireframe, ShadingMode::Solid, ShadingMode::Wireframe] {
-        app.world_mut().resource_mut::<ShadingState>().mode = mode;
+        app.world_mut().resource_mut::<SceneEditorState>().shading.mode = mode;
         app.update();
         assert_eq!(app.world().get::<Msaa>(camera), Some(&Msaa::Off));
         assert!(app.world().get::<DepthPrepass>(camera).is_some());
         assert!(app.world().get::<NormalPrepass>(camera).is_some());
     }
-    app.world_mut().resource_mut::<ShadingState>().mode = ShadingMode::Rendered;
+    app.world_mut().resource_mut::<SceneEditorState>().shading.mode = ShadingMode::Rendered;
     app.update();
     assert_eq!(app.world().get::<Msaa>(camera), Some(&Msaa::Sample4));
     assert!(app.world().get::<DepthPrepass>(camera).is_none());

@@ -22,14 +22,14 @@ use feathrise_editor_animation_model::{
     media::{AssetPreviewContent, AssetPreviewNavigation, AssetPreviewPhase},
     request::{GlbContentDropTarget, GlbTreeSelection},
 };
-use feathrise_editor_core::{PresetWorkspaceTab, viewport::{EditorView, ViewportView}};
+use feathrise_editor_core::{PresetWorkspaceTab, viewport::{EditorView, ShadingMode, ViewportView}};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug)]
 enum Phase {
     DirtyMenu(u8), DirtyAction(u8), DirtyBlocked, AwaitSave,
     SavedMenu(bool, u8), SavedAction(bool, u8), Model(bool, u8),
-    Select, Navigate(u8, ViewportView), Side(u8), Zoom, Zoomed(f32), Capture, SceneTab(u8), ModelTab(u8),
+    Solid(u8), Select, Navigate(u8, ViewportView), Side(u8), Scroll(u8, f32), Zoom, Zoomed(f32), Capture, SceneTab(u8), ModelTab(u8),
     Screenshot(bool), FileRoot(u8), More(bool, u8), Close(bool, u8), Closed(bool), Complete,
 }
 
@@ -165,12 +165,20 @@ pub(super) fn advance_saved(world: &mut World) -> Result<Option<Value>, String> 
             }
             Phase::Screenshot(reopen) => {
                 if !native_mesh::screenshot_done(world)? { return Ok(None); }
-                if !reopen && super::source_roundtrip() && run.free.is_none() { Phase::Select }
+                if !reopen && super::source_roundtrip() && run.free.is_none() { Phase::Solid(0) }
                 else if !reopen && super::source_roundtrip() && run.side.is_none() { Phase::Side(0) }
                 else if !reopen && run.side.is_some() { Phase::FileRoot(0) }
                 else { Phase::More(reopen, 0) }
             }
+            Phase::Solid(3) => Phase::Select,
+            Phase::Solid(frame) => {
+                let Some(button) = crate::viewport::shading::validation_asset_mode_button(world, 1) else { return Ok(None); };
+                click_control(world, button, frame)?.map_or(Phase::Select, Phase::Solid)
+            }
             Phase::Select => {
+                if world.resource::<AssetPreviewNavigation>().view.shading.mode != ShadingMode::Solid {
+                    return Err("点击实体后 GLB 视图未切换着色".into());
+                }
                 let Some((window, center)) = source_mesh_entry::model_canvas(world, source_mesh_entry::Entry::File)?
                     else { return Ok(None); };
                 if !pointer_click(world, &mut run.click, window, center, MouseButton::Left) { return Ok(None); }
@@ -187,7 +195,7 @@ pub(super) fn advance_saved(world: &mut World) -> Result<Option<Value>, String> 
                     if view.orthographic || view.yaw == before.yaw || view.pitch == before.pitch || view.center == before.center {
                         return Err(format!("选中模型后自由透视旋转或平移未生效，{before:?} → {view:?}"));
                     }
-                    Phase::Zoom
+                    Phase::Scroll(0, view.extent)
                 } else {
                     let button = if frame < 3 { MouseButton::Right } else { MouseButton::Middle };
                     match frame % 3 {
@@ -205,14 +213,26 @@ pub(super) fn advance_saved(world: &mut World) -> Result<Option<Value>, String> 
                     else { return Ok(None); };
                 click_control(world, button, frame)?.map_or(Phase::Zoom, Phase::Side)
             }
+            // 连续滚过原模型上限，再沿相反方向滚回。逐段检查，排除只响应第一段的情况。
+            Phase::Scroll(step, start) => {
+                let expected = start * (f32::from(step.min(8 - step)) * 1.1).exp();
+                let extent = model_view(world)?.0.extent;
+                if (extent / expected - 1.).abs() > 0.001 {
+                    return Err(format!("连续滚轮第 {step} 段错误，距离 {extent}，预期 {expected}"));
+                }
+                if step == 8 { Phase::Zoom } else {
+                    let Some((window, _)) = source_mesh_entry::model_canvas(world, source_mesh_entry::Entry::File)?
+                        else { return Ok(None); };
+                    scroll(world, window, if step < 4 { -10. } else { 10. });
+                    Phase::Scroll(step + 1, start)
+                }
+            }
             Phase::Zoom => {
                 let view = world.resource::<AssetPreviewNavigation>().view;
                 if run.free.is_some() && view.direction(0.0) != EditorView::Side { return Ok(None); }
                 let Some((window, _)) = source_mesh_entry::model_canvas(world, source_mesh_entry::Entry::File)?
                     else { return Ok(None); };
-                window_event(world, MouseWheel {
-                    window, unit: MouseScrollUnit::Line, x: 0.0, y: if run.free.is_none() { -7.0 } else { 2.0 }, phase: TouchPhase::Moved,
-                });
+                scroll(world, window, if run.free.is_none() { -7.0 } else { 2.0 });
                 eprintln!("源 GLB 缩放前 {:?}", view);
                 Phase::Zoomed(view.extent)
             }
@@ -248,6 +268,10 @@ pub(super) fn advance_saved(world: &mut World) -> Result<Option<Value>, String> 
                     || !world.get::<Camera>(world.resource::<crate::resources::SceneEditorViewportState>().camera)
                         .is_some_and(|camera| camera.is_active)
                 { return Ok(None); }
+                let scene = world.resource::<crate::resources::SceneEditorViewportState>().camera;
+                if world.resource::<SceneEditorState>().shading.mode != ShadingMode::Rendered
+                    || !world.get::<feathrise_scene::author_view::ShadingView>(scene).is_some_and(|view| view.options.x == 3.)
+                { return Err("GLB 的实体模式串到了场景相机".into()); }
                 let preview = world.resource::<AssetPreviewState>();
                 verify_model(preview, run.model)?;
                 if preview.model_document_visible() || preview.camera.and_then(|id| world.get::<Camera>(id)).is_some_and(|c| c.is_active) {
@@ -298,6 +322,7 @@ pub(super) fn advance_saved(world: &mut World) -> Result<Option<Value>, String> 
                     proof["source_glb_entry"][format!("{key}_view_restored")] = json!({
                         "tab":run.first_tab, "retained_model":true, "yaw":view.yaw, "pitch":view.pitch, "extent":view.extent,
                         "center":view.center.to_array(), "orthographic":view.orthographic,
+                        "model_shading":view.shading.mode.label(), "scene_shading":"渲染",
                         "before":format!("scene-tree-source-glb-{key}.png"), "after":format!("scene-tree-source-glb-{key}-return.png"),
                     });
                 }
@@ -320,9 +345,18 @@ fn verify_model(preview: &AssetPreviewState, expected: Option<(Entity, u64)>) ->
     Ok(())
 }
 
+fn scroll(world: &mut World, window: Entity, y: f32) {
+    window_event(world, MouseWheel {
+        window, unit: MouseScrollUnit::Line, x: 0.0, y, phase: TouchPhase::Moved,
+    });
+}
+
 fn model_view(world: &World) -> Result<(ViewportView, Mat4), String> {
     let camera = world.resource::<AssetPreviewState>().camera
         .filter(|id| world.get::<Camera>(*id).is_some_and(|camera| camera.is_active)).ok_or("源 GLB 相机未激活")?;
+    if !world.get::<feathrise_scene::author_view::ShadingView>(camera).is_some_and(|view| view.options.x == 1.) {
+        return Err("GLB 相机没有保持实体着色".into());
+    }
     let pose = world.get::<GlobalTransform>(camera).ok_or("缺少源 GLB 相机变换")?.to_matrix();
     Ok((world.resource::<AssetPreviewNavigation>().view, pose))
 }

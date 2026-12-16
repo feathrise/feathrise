@@ -87,6 +87,7 @@ fn fixture(recreate_camera: bool) -> (App, SceneId, SceneId) {
 fn snapshot(app: &App) -> SceneEditorViewSnapshot {
     let viewport = app.world().resource::<SceneEditorViewportState>();
     SceneEditorViewSnapshot {
+        shading: app.world().resource::<SceneEditorState>().shading,
         view: app.world().resource::<SceneEditorState>().view,
         orthographic: app.world().resource::<SceneEditorState>().orthographic,
         center: viewport.center,
@@ -133,6 +134,22 @@ fn enter_via_loading(app: &mut App, target: &SceneId) {
     assert_eq!(app.world().resource::<Assets<Image>>().len(), 0);
     app.insert_resource(State::new(ScenePhase::Active));
     app.update(); // 真实创建新RTT后才运行同一个正式取景系统。
+}
+
+#[test]
+fn scene_round_trip_retains_private_shading_even_when_recreating_the_camera() {
+    use feathrise_editor_core::viewport::{ShadingMode, ViewportShading};
+    let (mut app, a, b) = fixture(true);
+    let left = ViewportShading { mode: ShadingMode::Solid, normals: true, cavity: false, ..default() };
+    let right = ViewportShading { mode: ShadingMode::MaterialPreview, studio: false, background: false, ..default() };
+    app.world_mut().resource_mut::<SceneEditorState>().shading = left;
+    enter_via_loading(&mut app, &b);
+    assert_eq!(snapshot(&app).shading, ViewportShading::default());
+    app.world_mut().resource_mut::<SceneEditorState>().shading = right;
+    enter_via_loading(&mut app, &a);
+    assert_eq!(snapshot(&app).shading, left);
+    enter_via_loading(&mut app, &b);
+    assert_eq!(snapshot(&app).shading, right);
 }
 
 #[test]

@@ -15,6 +15,8 @@ pub(crate) use mesh_edit_ui::surface::Channel as SurfaceColorChannel;
 pub(crate) use mesh_edit_ui::validation_mesh_button;
 #[cfg(feature = "validation")]
 pub(crate) use mesh_edit_ui::join_angle::AngleTrack as JoinAngleTrack;
+#[cfg(test)]
+pub(crate) use mesh_edit_ui::join_angle::quick_angle_drag;
 pub(crate) use ui::ControlsRoot as ViewportControlsRoot; // 手柄按本帧真实控件矩形阻止初次按下穿透。
 pub(crate) use ui::{GlobalModeToolbar as ViewportModeMenuRoot, ModeToolsRoot as ViewportModeToolsRoot};
 pub(crate) use ui::{WorkbenchHost, global_mode_toolbar};

@@ -243,6 +243,7 @@ fn join_triangles_preview_recomputes_from_the_original_and_commits_once() {
         assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
     };
     preview(&mut app, MeshEditAction::JoinTriangles, 15, 0);
+    assert_eq!(crate::viewport::modes::quick_angle_drag(&mut app), Some(MeshEditAction::JoinAngle(90)));
     preview(&mut app, MeshEditAction::JoinAngle(45), 45, 1);
     preview(&mut app, MeshEditAction::JoinAngle(10), 10, 0);
     request(&mut app, MeshEditAction::Cancel);

@@ -95,7 +95,10 @@ fn instance(world: &mut World, host: ViewportHost) -> Option<(Entity, Entity)> {
 
 fn view(world: &World, host: ViewportHost) -> Option<ViewportView> {
     match host {
-        ViewportHost::Scene => Some(world.get_resource::<SceneEditorViewportState>()?.view(world.resource::<SceneEditorState>().orthographic)),
+        ViewportHost::Scene => {
+            let editor = world.resource::<SceneEditorState>();
+            Some(world.get_resource::<SceneEditorViewportState>()?.view(editor.orthographic, editor.shading))
+        }
         ViewportHost::Asset => Some(world.get_resource::<AssetPreviewNavigation>()?.view),
     }
 }

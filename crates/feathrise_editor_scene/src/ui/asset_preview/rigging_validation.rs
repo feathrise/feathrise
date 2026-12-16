@@ -678,8 +678,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             Phase::CloseShadingMenu
         }
         Phase::CloseShadingMenu => {
-            use crate::viewport::shading::ShadingState;
-            if !world.resource::<ShadingState>().menu_open() {
+            use crate::viewport::shading::ShadingMenuState;
+            if !world.resource::<ShadingMenuState>().open_for(crate::viewport::components::ViewportHost::Asset) {
                 return Ok(None);
             }
             let button = crate::viewport::shading::validation_asset_menu_button(world);
@@ -1896,12 +1896,13 @@ pub(super) fn click_window_entity(
     let Some(transform) = world.get::<UiGlobalTransform>(entity) else {
         return false;
     };
-    let physical = transform.affine().translation.as_dvec2();
-    if world.get::<Window>(window).and_then(Window::physical_cursor_position)
-        .is_none_or(|current| current.distance_squared(physical.as_vec2()) > 0.25)
+    // 奇数宽度的控件中心可能在半像素上。按下前对齐窗口后端实际回报的物理像素，
+    // 避免按住时回正半像素触发 Bevy DragStart，用拖动前的滑杆数值覆盖轨道点击。
+    let physical = transform.affine().translation.round();
+    if world.get::<Window>(window).and_then(Window::physical_cursor_position) != Some(physical)
     {
         // 命中状态属于上一帧；移动到新布局中心后先等 UI picking 更新，不能立刻按旧悬停。
-        move_cursor(world, window, physical);
+        move_cursor(world, window, physical.as_dvec2());
         return false;
     }
     match *click {

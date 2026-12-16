@@ -405,9 +405,8 @@ fn assert_wire_axis(app: &App, camera: Entity, pixels: &[u8], point: Vec3, chann
 
 /// 复用正式网格和着色通道，核验后还原现场，不改变后续地表/阴影验收。
 fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, resident: Entity) {
-    use crate::viewport::shading::{ShadingMode, ShadingState};
-    use crate::viewport::shading::types::ShadingAction;
-    let previous_shading = app.world_mut().remove_resource::<ShadingState>();
+    use crate::viewport::shading::ShadingMode;
+    let previous_shading = app.world().resource::<SceneEditorState>().shading;
     let previous_snap = app.world().resource::<EditorSettings>().editor_snapping;
     let (previous_open, previous_view, previous_orthographic, previous_cursor) = {
         let editor = app.world().resource::<SceneEditorState>();
@@ -423,11 +422,9 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
     let previous_msaa = *app.world().get::<Msaa>(camera).unwrap();
     let previous_clear = app.world().get::<Camera>(camera).unwrap().clear_color.clone();
     let previous_visibility = *app.world().get::<Visibility>(resident).unwrap();
-    let mut working_shading = ShadingState::default();
-    working_shading.apply(ShadingAction::Background);
-    app.insert_resource(working_shading);
     {
         let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+        editor.shading = feathrise_editor_core::viewport::ViewportShading { background: false, ..default() };
         editor.open = true;
         editor.cursor_world = None;
     }
@@ -475,7 +472,7 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
         (ShadingMode::MaterialPreview, "material-preview"),
         (ShadingMode::Rendered, "rendered"),
     ] {
-        app.world_mut().resource_mut::<ShadingState>().mode = mode;
+        app.world_mut().resource_mut::<SceneEditorState>().shading.mode = mode;
         for _ in 0..40 {
             app.update();
             std::thread::sleep(Duration::from_millis(16));
@@ -486,7 +483,7 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
         assert_wire_axis(app, camera, &pixels, Vec3::new(2.35, 0.0, 0.0), 0, "X红");
         assert_wire_axis(app, camera, &pixels, Vec3::new(0.0, 0.0, 2.35), 1, "水平Z绿");
     }
-    app.world_mut().resource_mut::<ShadingState>().mode = ShadingMode::Rendered;
+    app.world_mut().resource_mut::<SceneEditorState>().shading.mode = ShadingMode::Rendered;
     for _ in 0..4 { app.update(); }
     assert!(capture(app, target.clone(), "editor-grid-wireframe-restored.png") == ordinary,
         "退出线框仍须保持统一网格，不残留额外粗线");
@@ -635,11 +632,7 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
     assert_wire_axis(app, camera, &relative_on, Vec3::new(2.35, 0.0, 0.0), 0, "世界X红");
     assert_wire_axis(app, camera, &relative_on, Vec3::new(0.0, 0.0, 2.35), 1, "世界Z绿");
     app.world_mut().resource_mut::<PlacementSelectionSet>().clear();
-    if let Some(previous) = previous_shading {
-        app.insert_resource(previous);
-    } else {
-        let _ = app.world_mut().remove_resource::<ShadingState>();
-    }
+    app.world_mut().resource_mut::<SceneEditorState>().shading = previous_shading;
     app.world_mut().resource_mut::<EditorSettings>().editor_snapping = previous_snap;
     {
         let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
@@ -662,12 +655,12 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
 
 /// 沿用正式实体着色与深度预通道。密集三角面会逐块舍入深度，单个大四边形无法覆盖这种断线。
 fn verify_solid_grid(app: &mut App, target: &Handle<Image>, camera: Entity, ground: Entity) {
-    use crate::viewport::shading::{ShadingMode, ShadingState};
+    use crate::viewport::shading::ShadingMode;
     let original = app.world().get::<Mesh3d>(ground).unwrap().clone();
     let mesh = app.world_mut().resource_mut::<Assets<Mesh>>()
         .add(Plane3d::default().mesh().size(10.0, 10.0).subdivisions(99));
     app.world_mut().entity_mut(ground).insert((Mesh3d(mesh), Transform::from_scale(Vec3::splat(10.0))));
-    app.world_mut().resource_mut::<ShadingState>().mode = ShadingMode::Solid;
+    app.world_mut().resource_mut::<SceneEditorState>().shading.mode = ShadingMode::Solid;
     *app.world_mut().get_mut::<Transform>(camera).unwrap() =
         Transform::from_xyz(62.0, 42.0, 85.0).looking_at(Vec3::ZERO, Vec3::Y);
     for (orthographic, name) in [(false, "perspective"), (true, "orthographic")] {
@@ -704,7 +697,7 @@ fn verify_solid_grid(app: &mut App, target: &Handle<Image>, camera: Entity, grou
         assert!(lines > 1000 && lost == 0 && leaked == 0, "实体网格在共面处须连续，前方地面须遮挡网格");
     }
     app.world_mut().entity_mut(ground).insert(original);
-    app.world_mut().resource_mut::<ShadingState>().mode = ShadingMode::Rendered;
+    app.world_mut().resource_mut::<SceneEditorState>().shading.mode = ShadingMode::Rendered;
 }
 
 #[test]

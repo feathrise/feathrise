@@ -58,6 +58,7 @@ fn fixture(view: EditorView) -> App {
 fn snapshot(app: &App) -> SceneEditorViewSnapshot {
     let viewport = app.world().resource::<SceneEditorViewportState>();
     SceneEditorViewSnapshot {
+        shading: app.world().resource::<SceneEditorState>().shading,
         view: app.world().resource::<SceneEditorState>().view,
         orthographic: app.world().resource::<SceneEditorState>().orthographic,
         center: viewport.center,
@@ -506,7 +507,7 @@ fn scene_viewport_replacement_does_not_inherit_drag() {
 }
 
 #[test]
-fn wheel_after_large_scene_framing_zooms_continuously_and_remains_bounded() {
+fn wheel_after_large_scene_framing_can_zoom_beyond_the_whole_map_and_back() {
     let mut app = fixture(EditorView::Top);
     let framed_extent;
     {
@@ -523,20 +524,17 @@ fn wheel_after_large_scene_framing_zooms_continuously_and_remains_bounded() {
         assert!(framed_extent > MAX_EXTENT_METERS);
         viewport.extent = framed_extent;
     }
-    for lines in [1.0, -1.0, -100.0] {
+    for lines in [1.0, -1.0, -10.0, -10.0, 10.0, 10.0] {
         let before = snapshot(&app);
         wheel(&mut app, lines);
         app.update();
         let after = snapshot(&app);
-        if lines == 1.0 {
-            assert!((after.extent / before.extent - (-0.11_f32).exp()).abs() < 0.0001); // 首次滚轮缩放不能跳回旧20千米上限。
-            assert!(after.extent > MAX_EXTENT_METERS);
-        } else {
-            assert!((after.extent - framed_extent).abs() < 0.01); // 超大滚轮输入也只回到有限全图范围。
-        }
+        assert!((after.extent / before.extent - (-0.11_f32 * lines).exp()).abs() < 0.0001);
+        assert!(after.extent > MAX_EXTENT_METERS);
         assert_eq!(after.center, before.center);
         assert!(!app.world().resource::<SceneEditorState>().dirty);
     }
+    assert!((snapshot(&app).extent / framed_extent - 1.0).abs() < 1e-5);
 }
 
 #[test]

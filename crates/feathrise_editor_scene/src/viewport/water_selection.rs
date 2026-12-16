@@ -10,7 +10,7 @@ use bevy::prelude::*; // Resource、Handle、Transform与三维数学类型。
 use feathrise_scene_content::SceneId; // 点击序列和预览实体通过稳定场景身份隔离。
 use feathrise_scene::{ClipmapWaterMaterial, DynamicWaterMaterial, PaintedWaterSurface, WaterSurfaceKind}; // 两种水面高亮均复用正式波形与覆盖，三类marker提供稳定身份。
 
-use super::camera_math::{MAX_EXTENT_METERS, MIN_EXTENT_METERS}; // 定位量程服从既有CAD导航边界。
+use super::camera_math::{MAX_EXTENT_METERS, MIN_EXTENT_METERS};
 use super::{LayerCandidateState, LayerTarget}; // 统一候选只提供临时高亮身份，不改变水域正式选择。
 use crate::authoring::{EditorAuthoringSession, WaterPreviewState}; // 当前草稿和联合预览修订决定缓存身份。
 use crate::resources::SceneEditorState; // 纯选择快照只读取当前会话态。
@@ -380,7 +380,7 @@ fn focus_extent(frame: WaterSelectionFrame) -> f32 {
         .max(frame.size.y)
         .max(frame.size.z) // 瀑布在前/侧视图也必须完整容纳世界Y跨度。
         .mul_add(FOCUS_PADDING_SCALE, FOCUS_PADDING_METERS) // 大湖按比例留白，小池按固定米数留白。
-        .clamp(MIN_EXTENT_METERS, MAX_EXTENT_METERS) // 与滚轮导航和场景一键取景共用安全边界。
+        .clamp(MIN_EXTENT_METERS, MAX_EXTENT_METERS) // 仅用于双击定位的初始距离。
 }
 
 #[cfg(test)]

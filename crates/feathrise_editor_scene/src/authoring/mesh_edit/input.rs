@@ -32,9 +32,9 @@ use super::native_source::direct_scene_content_hash;
 /// 公共外部所有者不包含三维预览本身，允许它持续接收已经捕获的拖动。
 #[derive(SystemParam)]
 pub(crate) struct SharedExternalOwners<'w> {
+    tree_menu: Option<Res<'w, crate::ui::scene_context_menu::SceneContextMenuState>>,
     menus: (
         Option<Res<'w, crate::ui::asset_context_menu::AssetContextMenuState>>,
-        Option<Res<'w, crate::ui::scene_context_menu::SceneContextMenuState>>,
         Option<Res<'w, crate::ui::scene_sidebar::SceneDirectoryMenuState>>,
         Option<Res<'w, crate::ui::asset_preview::AssetTabMenuState>>,
     ),
@@ -266,30 +266,18 @@ mod native_save_tests {
 
 impl SharedExternalOwners<'_> {
     pub(crate) fn owns_mouse(&self) -> bool {
-        self.menus
-            .0
-            .as_ref()
-            .is_some_and(|state| state.owns_mouse())
-            || self
-                .menus
-                .1
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
-            || self
-                .menus
-                .2
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
-            || self
-                .menus
-                .3
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
-            || self
-                .previews
-                .0
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
+        self.tree_owns_mouse() || self.other_owns_mouse()
+    }
+
+    fn tree_owns_mouse(&self) -> bool {
+        self.tree_menu.as_ref().is_some_and(|state| state.owns_mouse())
+    }
+
+    fn other_owns_mouse(&self) -> bool {
+        self.menus.0.as_ref().is_some_and(|state| state.owns_mouse())
+            || self.menus.1.as_ref().is_some_and(|state| state.owns_mouse())
+            || self.menus.2.as_ref().is_some_and(|state| state.owns_mouse())
+            || self.previews.0.as_ref().is_some_and(|state| state.owns_mouse())
             || self
                 .previews
                 .1
@@ -789,9 +777,9 @@ pub(super) fn handle_input(
 ) {
     // 公共对象上下文也只读编辑模式状态；先提取常量大小的身份/门，再取得状态写权，避免读写冲突。
     let mouse = &*pointer.buttons;
-    let (external_owns_mouse, navigating) = {
+    let (external_owns_mouse, menu_or_navigation) = {
         let owners = owners.p0();
-        (owners.shared.owns_mouse(), owners.navigating())
+        (owners.shared.other_owns_mouse(), owners.shared.tree_owns_mouse() || owners.navigating())
     };
     let (asset_host, asset_frame, view, asset_target_current) = {
         let state = inputs.p1();
@@ -1051,8 +1039,8 @@ pub(super) fn handle_input(
         editor.status = "点边面编辑已结束；未确认的元素变换已取消".into();
         return;
     }
-    // 视口旋转、平移直到松键只暂停工具；上面仍须处理文档失效，已启动的网格手势仍走原取消流程。
-    let input_borrowed = navigating || field_owns_input;
+    // 树菜单可直接操作当前网格。与相机导航一样只暂借输入，外部文件菜单和真正的目标失效仍由上面处理。
+    let input_borrowed = menu_or_navigation || field_owns_input;
     if !window_focused || pause_for_layout || input_borrowed || save_pressed || history_pressed {
         state.cancel_uv_drag();
     }

@@ -11,7 +11,7 @@ use bevy::prelude::*; // Resource、Handle、GlobalTransform与三维数学类�
 use bevy::world_serialization::InstanceId; // World热重载通过不可伪造实例票据精确失效旧解析。
 use feathrise_scene_content::SceneId; // 同名摆放ID只能在所属场景内构成同一选择。
 
-use super::camera_math::{MAX_EXTENT_METERS, MIN_EXTENT_METERS}; // 双击量程服从既有CAD导航边界。
+use super::camera_math::{MAX_EXTENT_METERS, MIN_EXTENT_METERS};
 use super::content_selection::{LayerCandidateState, LayerTarget}; // 统一候选悬停只覆盖表现，不改场景树选择。
 use crate::authoring::{EditorAuthoringSession, is_builtin_mesh}; // 当前草稿场景身份和精确摆放预览根属于作者权威。
 use crate::resources::SceneEditorState; // 关闭F12时选择表现必须完整隐藏。
@@ -423,7 +423,7 @@ pub(super) fn transformed_placement_bounds(
 pub(super) fn placement_focus_extent(frame: PlacementSelectionFrame) -> f32 {
     let longest_axis = frame.size.max_element().max(0.1); // 退化薄片仍保持可用最小尺度。
     (longest_axis * FOCUS_PADDING_SCALE + FOCUS_PADDING_METERS)
-        .clamp(MIN_EXTENT_METERS, MAX_EXTENT_METERS) // 继续服从CAD相机正式上下界。
+        .clamp(MIN_EXTENT_METERS, MAX_EXTENT_METERS) // 仅用于双击定位的初始距离。
 }
 
 #[cfg(test)]

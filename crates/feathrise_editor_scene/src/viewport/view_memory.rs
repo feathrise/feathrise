@@ -15,6 +15,7 @@ pub(super) fn remember_editor_viewport(
     memory.scenes.insert(
         scene_id.clone(), // 切换场景请求已可能把selected_scene_id指向目标，源身份只能取当前视口。
         SceneEditorViewSnapshot {
+            shading: editor.shading,
             view: editor.view,
             orthographic: editor.orthographic,
             center: viewport.center,

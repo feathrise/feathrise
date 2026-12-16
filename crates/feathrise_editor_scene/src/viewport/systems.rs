@@ -48,7 +48,7 @@ pub(crate) fn editor_camera_pose(
     let mut transform = Transform::default();
     let mut projection = Projection::Perspective(default());
     let aspect = viewport.render_size.x.max(1) as f32 / viewport.render_size.y.max(1) as f32;
-    viewport.view(orthographic).apply(aspect, &mut transform, &mut projection);
+    viewport.view(orthographic, default()).apply(aspect, &mut transform, &mut projection);
     (projection, transform)
 }
 
@@ -115,6 +115,7 @@ pub(crate) fn frame_selected_scene(
     viewport.scene_half_extents = scene_half_extents; // 正交任意旋转时沿实际方向投影深度，不能使用旧场景的裁剪包围。
     viewport.extent = 48.0;
     if let Some(saved) = view_memory.scenes.get(&scene_id) {
+        editor.shading = saved.shading;
         editor.view = saved.view;
         editor.orthographic = saved.orthographic;
         viewport.center = saved.center;
@@ -123,6 +124,7 @@ pub(crate) fn frame_selected_scene(
         viewport.pitch = saved.pitch;
         editor.viewport_framing_requested = Some(crate::types::EditorViewportFraming::RefreshDepth);
     } else {
+        editor.shading = default();
         editor.view = EditorView::Perspective;
         editor.orthographic = false;
         (viewport.yaw, viewport.pitch) = orbit_angles_from_view(EditorView::Perspective);

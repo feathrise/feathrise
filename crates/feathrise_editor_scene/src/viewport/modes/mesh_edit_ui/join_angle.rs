@@ -17,6 +17,29 @@ pub(in crate::viewport::modes) fn install(app: &mut App) {
         .add_systems(Update, sync_angle.in_set(crate::SceneEditorSystemSet::Presentation));
 }
 
+#[cfg(test)]
+pub(crate) fn quick_angle_drag(app: &mut App) -> Option<MeshEditAction> {
+    use bevy::{camera::NormalizedRenderTarget, picking::{backend::HitData,
+        events::{Pointer, PointerDrag, PointerDragStart, PointerPress}, hover::PointerCaptureMap,
+        pointer::{Location, PointerButton, PointerId}}, ui_widgets::SliderPlugin};
+    app.add_plugins(SliderPlugin).init_resource::<PointerCaptureMap>().init_resource::<UiScale>();
+    install(app);
+    let world = app.world_mut();
+    let entity = world.spawn((AngleTrack, Node::default(), InheritedVisibility::VISIBLE,
+        ComputedNode { size: Vec2::new(400., 12.), ..default() }, SliderValue(15. / 180.))).id();
+    let pointer = |position| Pointer::new(PointerId::Mouse, Location {
+        target: NormalizedRenderTarget::None { width: 400, height: 12 }, position,
+    });
+    let hit = HitData::new(entity, 0., None, None);
+    let button = PointerButton::Primary;
+    // 一批输入：点中轨道正中后向右移动一个物理像素，取整后仍应为 90°。
+    world.commands().trigger(PointerPress { entity, pointer: pointer(Vec2::ZERO), button, hit: hit.clone(), count: 1 });
+    world.commands().trigger(PointerDragStart { entity, pointer: pointer(Vec2::X), button, hit });
+    world.commands().trigger(PointerDrag { entity, pointer: pointer(Vec2::X), button, delta: Vec2::X, distance: Vec2::X });
+    world.flush();
+    world.resource_mut::<MeshEditState>().request.take()
+}
+
 pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>) {
     let style = TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() };
     parent.spawn((
@@ -40,7 +63,7 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>) {
 
 fn change_angle(event: On<ValueChange<f32>>, tracks: Query<&InheritedVisibility, With<AngleTrack>>,
     owners: Query<(Option<&ChildOf>, Option<&ViewportHost>, Option<&ViewportCanvas>)>,
-    mut state: ResMut<MeshEditState>) {
+    mut state: ResMut<MeshEditState>, commands: Commands) {
     let Ok(visible) = tracks.get(event.source) else { return; };
     // 工作台会把已有工具栏交给新标签，须从当前父链核验画布归属，不能缓存创建时的宿主。
     if !visible.get() || state.viewport_host() != super::super::ui::control_host(event.source, &owners)
@@ -48,6 +71,8 @@ fn change_angle(event: On<ValueChange<f32>>, tracks: Query<&InheritedVisibility,
     // 拖动事件可合并，已经按下的取消和确认不能被同一帧的末次滑动覆盖。
     if matches!(state.request, None | Some(MeshEditAction::JoinAngle(_))) {
         state.request = Some(MeshEditAction::JoinAngle((event.value.clamp(0., 1.) * 180.).round() as u8));
+        // 同帧按下轨道再移动时，DragStart 立即读取 SliderValue 作为起点，不能等到呈现阶段。
+        bevy::ui_widgets::slider_self_update(event, commands);
     }
 }
 

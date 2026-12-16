@@ -7,7 +7,7 @@ use bevy::prelude::*; // Resource、Vec3和纯取景数学。
 use feathrise_scene_content::SceneId; // 双击与选择必须隔离不同场景中的相同传送点ID。
 use feathrise_portal::{PORTAL_EDGE_BEAM_HEIGHT, PORTAL_VISUAL_RADIUS}; // 定位范围覆盖正式完整视觉高度。
 
-use super::camera_math::{MAX_EXTENT_METERS, MIN_EXTENT_METERS}; // 定位继续服从CAD视口统一上下界。
+use super::camera_math::{MAX_EXTENT_METERS, MIN_EXTENT_METERS};
 
 mod systems; // 作者记录解析、中央世界标记和相机定位。
 mod ui; // 视口左上角紧凑身份徽标。

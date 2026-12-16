@@ -7,6 +7,46 @@ use bevy::prelude::*;
 #[derive(Component, Default, Clone)]
 pub struct ViewportWorkspace;
 
+/// 观察模式随视图保存，不修改模型的原始材质。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShadingMode {
+    Wireframe,
+    Solid,
+    MaterialPreview,
+    #[default]
+    Rendered,
+}
+
+impl ShadingMode {
+    pub const ALL: [Self; 4] = [Self::Wireframe, Self::Solid, Self::MaterialPreview, Self::Rendered];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Wireframe => "线框",
+            Self::Solid => "实体",
+            Self::MaterialPreview => "材质预览",
+            Self::Rendered => "渲染",
+        }
+    }
+}
+
+/// 每个三维标签只保存四球和显示选项，菜单展开状态由当前画布管理。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewportShading {
+    pub mode: ShadingMode,
+    pub xray: bool,
+    pub cavity: bool,
+    pub normals: bool,
+    pub studio: bool,
+    pub background: bool,
+}
+
+impl Default for ViewportShading {
+    fn default() -> Self {
+        Self { mode: ShadingMode::Rendered, xray: true, cavity: true, normals: false, studio: true, background: true }
+    }
+}
+
 /// 各视口实例保存各自模式；对象、骨骼与网格元素从同一工具集合绑定允许的操作。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewportMode {
@@ -39,7 +79,7 @@ pub enum EditorView {
     Side,
 }
 
-/// 来源只提供裁剪和缩放余量；姿态、导航及投影由同一套公式计算。
+/// 来源只提供裁剪余量；姿态、导航及投影由同一套公式计算。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewportProfile {
     Scene,
@@ -48,13 +88,14 @@ pub enum ViewportProfile {
 }
 
 pub const PERSPECTIVE_FOV_RADIANS: f32 = 50.0_f32.to_radians();
-// 此值只保护浮点相机矩阵，实际缩放下界还随内容尺度变化。
+// 此值只保护浮点相机矩阵，实际缩放下界还随焦点坐标精度变化。
 pub const MIN_EXTENT_METERS: f32 = f32::EPSILON;
-pub const MAX_EXTENT_METERS: f32 = 20_000.0; // 旧场景控制器兼容；公共控制器不按地图尺寸限制模型。
+pub const MAX_EXTENT_METERS: f32 = 20_000.0; // 仅用于场景对象的双击定位，滚轮不受此范围约束。
 
 /// 每个标签保留自己的观察状态，不包含相机实体、加载状态或文档身份。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewportView {
+    pub shading: ViewportShading,
     pub center: Vec3,
     pub extent: f32,
     pub yaw: f32,
@@ -69,6 +110,7 @@ pub struct ViewportView {
 impl Default for ViewportView {
     fn default() -> Self {
         Self {
+            shading: default(),
             center: Vec3::ZERO,
             extent: 1.0,
             yaw: -0.72,
@@ -123,27 +165,17 @@ impl ViewportView {
         }
     }
 
-    /// 指数缩放以内容精度为下界，不把小模型固定限制在地图级距离。
+    /// 完整取景只是初始观察距离。滚轮跨越该距离后仍按相同比例缩放，反向立即生效。
     pub fn zoom(&mut self, lines: f32) {
         if !lines.is_finite() || lines == 0.0 {
             return;
         }
-        let minimum = minimum_distance(self.scene_half_extents);
-        let extent = if self.extent.is_finite() { self.extent.max(minimum) } else { minimum };
-        let fitted = framing_extent(self.scene_half_extents, self.yaw, self.pitch, self.render_size, self.orthographic);
-        let maximum = match self.profile {
-            ViewportProfile::Scene => MAX_EXTENT_METERS.max(fitted),
-            ViewportProfile::Model => {
-                // 原模型允许缩至完整取景的十分之一；沿用其球形包围估计作为上界，避免缩窗或旋转时范围变小。
-                let radius = self.scene_half_extents.length().max(0.05);
-                let aspect = (self.render_size.x.max(1) as f32 / self.render_size.y.max(1) as f32).clamp(0.05, 20.0);
-                let tangent = (42.0_f32.to_radians() * 0.5).tan();
-                (radius / tangent.min(tangent * aspect) * 1.18 * 10.0).max(fitted)
-            }
-        }.max(extent).min(f32::MAX.sqrt() * 0.25).max(minimum);
-        // 上限按原场景或模型完整取景范围确定，并防止矩阵运算溢出。
-        self.extent = (extent * (-lines.clamp(-64.0, 64.0) * 0.11).exp())
-            .clamp(minimum, maximum);
+        self.extent = self.bounded_extent(self.bounded_extent(self.extent) * (-lines * 0.11).exp());
+    }
+
+    fn bounded_extent(self, extent: f32) -> f32 {
+        // 近端保证焦点和相机仍能分辨。远端为正交投影逆矩阵的三轴乘积及场景裁剪余量留空间。
+        extent.max(minimum_distance(self.center)).min(f32::MAX.cbrt() / 16.0)
     }
 
     /// 使用独立俯仰旋转以跨越顶视和底视，避免 look_at 在极点翻转。
@@ -158,7 +190,7 @@ impl ViewportView {
     pub fn pan(&mut self, delta: Vec2, canvas_height: f32) {
         if delta.is_finite() && canvas_height.is_finite() && canvas_height > 0.0 {
             let (right, up) = navigation_axes(self.yaw, self.pitch);
-            let extent = self.extent.max(minimum_distance(self.scene_half_extents));
+            let extent = self.bounded_extent(self.extent);
             self.center += (-right * delta.x + up * delta.y) * focus_plane_height(extent) / canvas_height;
         }
     }
@@ -174,7 +206,7 @@ impl ViewportView {
                 + (self.center - self.scene_center).length(), // 静态包围盒之外保留动画活动及观察平移余量。
         };
         // 两种投影和拖动画布必须使用同一有效距离，切换时焦点平面的尺寸才不会突变。
-        let extent = self.extent.max(minimum_distance(self.scene_half_extents));
+        let extent = self.bounded_extent(self.extent);
         if self.orthographic {
             *transform = orthographic_transform_with_margin(self.center, self.scene_center, self.scene_half_extents, self.yaw, self.pitch, margin);
             let mut camera = orthographic_projection_with_margin(focus_plane_height(extent), half_depth, self.scene_half_extents, margin,
@@ -190,7 +222,8 @@ impl ViewportView {
             let far = back.max(extent + margin).max(near * 2.0);
             let far = match self.profile {
                 ViewportProfile::Scene => far.max(10_000.0).max(extent * 12.0),
-                ViewportProfile::Model => far.max(near + 1.0), // 延续小模型动画的最小深度范围。
+                // 极远时模型半径可能小于一个浮点间距，避免远裁剪和焦点深度取整为同一值。
+                ViewportProfile::Model => far.max(near + 1.0).max(extent * (1.0 + 16.0 * f32::EPSILON)),
             };
             *projection = Projection::Perspective(PerspectiveProjection {
                 fov: PERSPECTIVE_FOV_RADIANS, aspect_ratio: aspect, near, far, ..default()
@@ -203,8 +236,8 @@ fn rotation(yaw: f32, pitch: f32) -> Quat {
     Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch)
 }
 
-fn minimum_distance(half_extents: Vec3) -> f32 {
-    (half_extents.abs().max_element() * f32::EPSILON * 16.0).max(MIN_EXTENT_METERS)
+fn minimum_distance(scale: Vec3) -> f32 {
+    (scale.abs().max_element() * f32::EPSILON * 16.0).max(MIN_EXTENT_METERS)
 }
 
 pub fn perspective_transform(center: Vec3, extent: f32, yaw: f32, pitch: f32) -> Transform {
@@ -341,11 +374,12 @@ mod tests {
     }
 
     #[test]
-    fn projection_switch_uses_the_same_content_scaled_minimum() {
-        let mut view = ViewportView { yaw: 0.0, pitch: 0.0, extent: f32::EPSILON, ..default() };
-        view.set_bounds(Vec3::ZERO, Vec3::splat(500.0));
-        let effective = minimum_distance(view.scene_half_extents);
-        assert!(effective > view.extent);
+    fn projection_switch_keeps_small_details_in_a_large_scene() {
+        let mut view = ViewportView { yaw: 0.0, pitch: 0.0, ..default() };
+        view.set_bounds(Vec3::ZERO, Vec3::splat(50_000.0));
+        view.zoom(100.0);
+        let effective = (-11.0_f32).exp();
+        assert!((view.extent - effective).abs() < effective * 1e-5);
         let mut transform = Transform::default();
         let mut projection = Projection::Perspective(PerspectiveProjection::default());
         view.apply(1.0, &mut transform, &mut projection);
@@ -456,24 +490,45 @@ mod tests {
     }
 
     #[test]
-    fn zoom_limits_keep_scene_framing_and_small_model_legacy_range() {
-        let mut scene = ViewportView { profile: ViewportProfile::Scene, ..default() };
-        scene.set_bounds(Vec3::ZERO, Vec3::new(50_000.0, 10.0, 50_000.0));
-        scene.frame(Vec3::ZERO, scene.scene_half_extents, UVec2::new(320, 800));
-        let fitted = scene.extent;
-        scene.zoom(8.0);
-        scene.zoom(-8.0);
-        assert!((scene.extent - fitted).abs() < fitted * 1e-5);
-        for _ in 0..10 { scene.zoom(-64.0); }
-        assert!(scene.extent <= fitted * 1.00001);
+    fn zoom_past_full_framing_and_back_is_reversible_for_both_sources() {
+        for profile in [ViewportProfile::Model, ViewportProfile::Scene] {
+            for orthographic in [false, true] {
+                let half = if profile == ViewportProfile::Model { Vec3::splat(0.001) } else { Vec3::splat(50_000.0) };
+                let mut view = ViewportView { profile, orthographic, ..default() };
+                view.set_bounds(Vec3::ZERO, half);
+                view.frame(Vec3::ZERO, half, UVec2::new(320, 800));
+                let fitted = view.extent;
+                // 同一帧积累的大量刻度也不能截断，来回滚动方式不同仍应回到原处。
+                view.zoom(-100.0);
+                assert!((view.extent / fitted / 11.0_f32.exp() - 1.0).abs() < 1e-5);
+                for _ in 0..10 { view.zoom(10.0); }
+                assert!((view.extent / fitted - 1.0).abs() < 1e-5);
+            }
+        }
+    }
 
-        let mut model = ViewportView::default();
-        model.set_bounds(Vec3::ZERO, Vec3::splat(0.001));
-        model.frame(Vec3::ZERO, model.scene_half_extents, UVec2::splat(512));
-        for _ in 0..10 { model.zoom(-64.0); }
-        let original_maximum = 0.05 / (21.0_f32.to_radians().tan()) * 1.18 * 10.0;
-        assert!(model.extent >= original_maximum * 0.99999 && model.extent <= original_maximum * 1.00001);
-        for _ in 0..3 { model.zoom(64.0); }
-        assert!(model.extent < 0.001 && model.extent > 0.0);
+    #[test]
+    fn extreme_wheel_keeps_projections_finite_and_reverses_immediately() {
+        for profile in [ViewportProfile::Model, ViewportProfile::Scene] {
+            for orthographic in [false, true] {
+                let mut view = ViewportView { center: Vec3::splat(100.0), profile, orthographic, ..default() };
+                view.set_bounds(Vec3::ZERO, Vec3::splat(50_000.0));
+                for direction in [-1.0_f32, 1.0] {
+                    view.zoom(direction * f32::MAX);
+                    let mut transform = Transform::default();
+                    let mut projection = Projection::Perspective(PerspectiveProjection::default());
+                    view.apply(1.5, &mut transform, &mut projection);
+                    assert!(transform.translation.is_finite() && transform.translation != view.center);
+                    let clip = projection.get_clip_from_view();
+                    assert!(clip.is_finite() && clip.inverse().is_finite());
+                    if let Projection::Perspective(p) = projection {
+                        assert!(p.near > 0.0 && p.near < view.extent && p.far > view.extent && p.far.is_finite());
+                    }
+                    let limit = view.extent;
+                    view.zoom(-direction);
+                    assert!((view.extent / limit - (direction * 0.11).exp()).abs() < 1e-5);
+                }
+            }
+        }
     }
 }

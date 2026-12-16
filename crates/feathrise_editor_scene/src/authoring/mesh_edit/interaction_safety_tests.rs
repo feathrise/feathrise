@@ -67,6 +67,23 @@ fn model_navigation_pauses_mesh_input_without_losing_selection_or_masking_a_stal
 }
 
 #[test]
+fn tree_menu_owns_input_but_keeps_the_current_mesh_and_selection() {
+    use crate::ui::scene_context_menu::SceneContextMenuState;
+    let (mut app, _, node) = app();
+    enter(&mut app, node);
+    let selected = app.world().resource::<MeshEditState>().selected.clone();
+    app.insert_resource(SceneContextMenuState::captured_for_test());
+    request(&mut app, MeshEditAction::Kind(MeshElementKind::Face));
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let state = app.world().resource::<MeshEditState>();
+    assert!(state.input_ready() && state.selected.same_snapshot(&selected));
+    assert_eq!(state.kind, MeshElementKind::Vertex);
+    app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1;
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(!app.world().resource::<MeshEditState>().active());
+}
+
+#[test]
 fn mesh_quick_drag_keeps_both_box_corners() {
     use crate::authoring::test_support::{pointer_canvas, quick_drag};
     for same_frame in [false, true] {

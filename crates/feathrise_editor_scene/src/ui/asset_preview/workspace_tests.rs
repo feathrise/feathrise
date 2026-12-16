@@ -567,6 +567,36 @@ fn glb_scene_roundtrip_keeps_the_idle_root_until_the_tab_closes() {
 }
 
 #[test]
+fn glb_tabs_restore_independent_shading_on_the_shared_canvas() {
+    use feathrise_editor_core::viewport::{ShadingMode, ViewportShading};
+    let (mut app, panel, _, _) = fixture();
+    let open = |app: &mut App, path: &str| {
+        app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
+        press(app, AssetPreviewWorkspaceAction::OpenSelected);
+        let id = app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().id;
+        {
+            let mut state = app.world_mut().resource_mut::<AssetPreviewState>();
+            state.selected_path = Some(path.into());
+            state.selected_tab = Some(id);
+            state.content = AssetPreviewContent::Model { root: panel, handle: default(), phase: AssetPreviewPhase::Ready };
+        }
+        app.world_mut().run_system_once(restore_navigation).unwrap();
+        assert!(!app.world().resource::<AssetPreviewWorkspace>().restore_view);
+        app.world().resource::<AssetPreviewNavigation>().view.shading
+    };
+    let first = ViewportShading { mode: ShadingMode::Wireframe, xray: false, ..default() };
+    let second = ViewportShading { mode: ShadingMode::Solid, normals: true, background: false, ..default() };
+    assert_eq!(open(&mut app, "a.glb"), ViewportShading::default());
+    app.world_mut().resource_mut::<AssetPreviewNavigation>().view.shading = first;
+    assert_eq!(open(&mut app, "b.glb"), ViewportShading::default());
+    app.world_mut().resource_mut::<AssetPreviewNavigation>().view.shading = second;
+    app.world_mut().resource_mut::<AssetPreviewNavigation>().reset_for_model_target();
+    assert_eq!(open(&mut app, "a.glb"), first);
+    assert_eq!(open(&mut app, "b.glb"), second);
+    assert_eq!(app.world().resource::<SceneEditorState>().shading, ViewportShading::default());
+}
+
+#[test]
 fn glb_tab_waits_for_the_scene_to_return_the_same_file() {
     let (mut app, panel, _, _) = fixture();
     let path = "models/123.glb";

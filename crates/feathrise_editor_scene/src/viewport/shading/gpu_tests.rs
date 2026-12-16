@@ -218,7 +218,7 @@ fn shading_modes_and_axis_use_real_release_clicks_and_keep_game_camera_material_
         feathrise_editor_ui::EditorButtonInputPlugin,
         render::ShadingRenderPlugin,
     ))
-    .init_resource::<resources::ShadingState>()
+    .init_resource::<resources::ShadingMenuState>()
     .insert_resource(SceneEditorState {
         open: true,
         ..default()

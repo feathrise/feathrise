@@ -1,84 +1,37 @@
-//! 视口着色偏好随编辑器会话保留，独立于场景作者历史。
-use super::{
-    components::ShadingView,
-    types::{ShadingAction, ShadingMode},
-};
+//! 模式与选项随各自视图保存，工作台只共享一次性的菜单交互。
+use super::types::{ShadingAction, ViewportShading};
+use crate::viewport::components::ViewportHost;
 use bevy::prelude::*;
 
-#[derive(Resource)]
-pub(crate) struct ShadingState {
-    pub(crate) mode: ShadingMode,
-    pub(super) menu_open: bool,
-    pub(super) xray: bool,
-    pub(super) cavity: bool,
-    pub(super) normals: bool,
-    pub(super) studio: bool,
-    pub(super) background: bool,
-}
-impl Default for ShadingState {
-    fn default() -> Self {
-        Self {
-            mode: ShadingMode::Rendered,
-            menu_open: false,
-            // Blender式线框默认观察完整拓扑，包括地面以下和背面的边；可手动关闭穿透。
-            xray: true,
-            cavity: true,
-            normals: false,
-            studio: true,
-            background: true,
-        }
-    }
+#[derive(Resource, Default)]
+pub(crate) struct ShadingMenuState {
+    pub(super) owner: Option<ViewportHost>,
 }
 
-/// 地形面板的平面着色与三角线只叠到目标表面。四球、穿透和光照统一归 ShadingState。
+/// 地形面板的平面着色与三角线只叠到目标表面。
 #[derive(Resource, Default)]
 pub(crate) struct ModelSurfaceDisplay {
     pub(crate) flat: bool,
     pub(crate) triangles: bool,
 }
 
-impl ShadingState {
-    pub(crate) fn apply(&mut self, action: ShadingAction) {
+impl ShadingMenuState {
+    pub(super) fn apply(&mut self, owner: ViewportHost, state: &mut ViewportShading, action: ShadingAction) {
         match action {
             ShadingAction::Mode(mode) => {
-                self.mode = mode;
-                self.menu_open = false;
+                state.mode = mode;
+                self.owner = None;
             }
-            ShadingAction::Menu => self.menu_open = !self.menu_open,
-            ShadingAction::Xray => self.xray = !self.xray,
-            ShadingAction::Cavity => self.cavity = !self.cavity,
-            ShadingAction::Normals => self.normals = !self.normals,
-            ShadingAction::Studio => self.studio = !self.studio,
-            ShadingAction::Background => self.background = !self.background,
+            ShadingAction::Menu => self.owner = (self.owner != Some(owner)).then_some(owner),
+            ShadingAction::Xray => state.xray = !state.xray,
+            ShadingAction::Cavity => state.cavity = !state.cavity,
+            ShadingAction::Normals => state.normals = !state.normals,
+            ShadingAction::Studio => state.studio = !state.studio,
+            ShadingAction::Background => state.background = !state.background,
         }
     }
 
-    pub(crate) fn dismiss(&mut self, keyboard: &mut ButtonInput<KeyCode>) -> bool {
-        if !self.menu_open || !keyboard.just_pressed(KeyCode::Escape) {
-            return false;
-        }
-        self.menu_open = false;
-        keyboard.clear_just_pressed(KeyCode::Escape);
-        true
-    }
-
-    pub(crate) fn close_menu(&mut self) {
-        self.menu_open = false;
-    }
-
-    pub(crate) fn menu_open(&self) -> bool {
-        self.menu_open
-    }
-
-    pub(crate) fn view(&self) -> ShadingView {
-        ShadingView {
-            options: Vec4::new(
-                self.mode.index(),
-                self.cavity as u8 as f32,
-                self.normals as u8 as f32,
-                self.background as u8 as f32,
-            ),
-            wire: Vec4::new(self.xray as u8 as f32, self.studio as u8 as f32, 0., 0.),
-        }
+    pub(crate) fn open_for(&self, host: ViewportHost) -> bool {
+        self.owner == Some(host)
     }
 }

@@ -374,6 +374,7 @@ pub use feathrise_editor_core::viewport::EditorView;
 /// 单个场景离开时的观察状态；只记会话视角，不包含世界实体、纹理或作者草稿。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SceneEditorViewSnapshot {
+    pub(crate) shading: feathrise_editor_core::viewport::ViewportShading,
     pub(crate) view: EditorView,
     pub(crate) orthographic: bool,
     pub(crate) center: Vec3,

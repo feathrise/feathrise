@@ -1,18 +1,32 @@
 //! 原作者控件只发布固定相机参数；附件租约与GPU实现由两种3D方式共同使用。
-use super::resources::{ModelSurfaceDisplay, ShadingState};
+use super::{resources::ModelSurfaceDisplay, types::{ShadingMode, ViewportShading}};
+use crate::{resources::SceneEditorState, ui::asset_preview::AssetPreviewNavigation};
 use crate::components::SceneEditorCamera;
 use crate::{ui::asset_preview::{AssetPreviewState, types::{AssetPreviewContent, AssetPreviewPhase}}, viewport::components::{ViewportCamera, ViewportHost}};
 use bevy::{camera::{Hdr, Projection}, light::{Atmosphere, atmosphere::ScatteringMedium}, pbr::AtmosphereSettings, prelude::*};
 use feathrise_atmosphere::{WorldCelestialLight, WorldCelestialLightKind};
-use feathrise_scene::author_view::ShadingView;
+use super::components::ShadingView;
 use crate::ui::asset_preview::types::AssetPreviewLight;
+
+/// 两个宿主共用参数编码，着色源分别取自各自的活动文档。
+fn shading_view(state: ViewportShading) -> ShadingView {
+    let mode = match state.mode {
+        ShadingMode::Wireframe => 0.0,
+        ShadingMode::Solid => 1.0,
+        ShadingMode::MaterialPreview => 2.0,
+        ShadingMode::Rendered => 3.0,
+    };
+    ShadingView {
+        options: Vec4::new(mode, state.cavity as u8 as f32, state.normals as u8 as f32, state.background as u8 as f32),
+        wire: Vec4::new(state.xray as u8 as f32, state.studio as u8 as f32, 0., 0.),
+    }
+}
 
 pub(super) fn sync(
     world: &mut World,
     mut cameras: Local<Option<QueryState<(Entity, Option<&ViewportCamera>), Or<(With<ViewportCamera>, With<SceneEditorCamera>)>>>>,
 ) {
-    let base = world.resource::<ShadingState>().view();
-    let mut desired = base;
+    let mut desired = shading_view(world.resource::<SceneEditorState>().shading);
     if let Some(request) = world.get_resource::<feathrise_scene::MeshLodInspection>()
         .and_then(|inspection| inspection.request)
     {
@@ -29,9 +43,10 @@ pub(super) fn sync(
         let embedded = world.resource::<AssetPreviewState>().embedded_model;
         if let Some(source) = embedded.and_then(|key| world.get_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
             .and_then(|workspace| workspace.mesh_preview()).filter(|source| source.key == key)) {
-            return Some(if source.wire { ShadingView::mesh_triangles() } else { ShadingState { background: false, ..default() }.view() });
+            return Some(if source.wire { ShadingView::mesh_triangles() } else { shading_view(ViewportShading { background: false, ..default() }) });
         }
-        let mut view = base;
+        let mut view = shading_view(world.get_resource::<AssetPreviewNavigation>()
+            .map_or_else(default, |navigation| navigation.view.shading));
         if let Some(surface) = world.get_resource::<ModelSurfaceDisplay>() {
             view.wire.w = (u8::from(surface.flat) | (u8::from(surface.triangles) << 1)) as f32;
         }

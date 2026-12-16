@@ -834,10 +834,11 @@ impl TreeView<'_> {
         Some(crate::authoring::mesh_edit::MorphSource { file, node, primitive })
     }
 
-    /// 只有文件根和材质分组提供整份 GLB 的命令。右键行和当前选中的对象可以不同。
+    /// 材质分组和每个材质行都对整份 GLB 清理未用材质，不能把右击的材质当成删除目标。
     pub(crate) fn menu_file(&self, raw: usize) -> Option<TreeItemBinding> {
         use feathrise_editor_animation_model::data::ContentKind;
-        if raw != usize::MAX && self.state()?.result()?.as_ref().ok()?.get(raw)?.kind != data::Kind::Resources(ContentKind::Material) {
+        if raw != usize::MAX && !matches!(self.state()?.result()?.as_ref().ok()?.get(raw)?.kind,
+            data::Kind::Resources(ContentKind::Material) | data::Kind::Material) {
             return None;
         }
         self.freeze_file()
@@ -1479,6 +1480,25 @@ mod selection_tests {
 
     fn collect_picks(mut reader: MessageReader<super::super::weights::TreePick>, mut picks: ResMut<Picks>) {
         picks.0.extend(reader.read().copied());
+    }
+
+    #[test]
+    fn material_group_and_item_offer_cleanup_for_the_same_file_without_selection() {
+        let row = |kind, depth| data::Row { kind, index: 0, name: String::new(), depth };
+        let tree = test_tree(vec![
+            row(data::Kind::Resources(ContentKind::Material), 0), row(data::Kind::Material, 1),
+            row(data::Kind::Resources(ContentKind::Texture), 0), row(data::Kind::Texture, 1),
+        ]);
+        let source = Source::new(Path::new("project"), "model.glb", 1, None);
+        let mut world = World::new();
+        world.init_resource::<AssetPreviewState>();
+        world.insert_resource(TreeState { last_central_glb: Some(7), selected: Some(source.clone()),
+            complete: Some((source, Ok(tree))), ..default() });
+        let mut params = bevy::ecs::system::SystemState::<TreeView>::new(&mut world);
+        let view = params.get(&world).unwrap();
+        let root = view.menu_file(usize::MAX).unwrap();
+        assert!(view.menu_file(0).as_ref() == Some(&root) && view.menu_file(1).as_ref() == Some(&root));
+        assert!(view.menu_file(2).is_none() && view.menu_file(3).is_none() && view.menu_file(4).is_none());
     }
 
     #[test]

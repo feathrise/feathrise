@@ -8,7 +8,7 @@ use crate::{
     },
     viewport::{
         content_selection::LayerCandidateState,
-        shading::{self, ShadingState, types::ShadingAction},
+        shading::{self, ShadingMenuState, types::ShadingAction},
     },
 };
 use bevy::{
@@ -123,7 +123,7 @@ impl StyleFixture {
         let ground = TerrainId::parse("starter-ground")?;
         let camera = world.resource::<SceneEditorViewportState>().camera;
         let Some(view) = world.get::<ShadingView>(camera).copied() else { return Ok(()); };
-        let menu_open = world.resource::<ShadingState>().menu_open();
+        let menu_open = world.resource::<ShadingMenuState>().open_for(crate::viewport::components::ViewportHost::Scene);
         let press_option = |world: &mut World, action: ShadingAction| {
             shading::validation_press_map_action(world, |button| {
                 matches!((button, action), (ShadingAction::Menu, ShadingAction::Menu)

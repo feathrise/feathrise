@@ -3,10 +3,9 @@ use super::{
     camera,
     gpu_tests::{black, black_count, dark_gray, frames, image_target, read, red_count, save},
     render::ShadingRenderPlugin,
-    resources::ShadingState,
     types::ShadingMode,
 };
-use crate::components::SceneEditorCamera;
+use crate::{components::SceneEditorCamera, resources::SceneEditorState};
 use bevy::{
     asset::RenderAssetUsages,
     camera::Exposure,
@@ -54,7 +53,7 @@ fn fixture(
             .disable::<bevy::log::LogPlugin>(),
     )
     .add_plugins(ShadingRenderPlugin)
-    .init_resource::<ShadingState>()
+    .init_resource::<SceneEditorState>()
     .insert_resource(RenderErrorHandler(|error, _, _| {
         panic!("穿地线框GPU验证失败：{error:?}")
     }))
@@ -301,10 +300,10 @@ fn wireframe_default_xray_removes_filled_prepass_occlusion_in_forward_and_deferr
             "{label}实体面不能误当成背景"
         );
         assert!(
-            app.world().resource::<ShadingState>().xray,
+            app.world().resource::<SceneEditorState>().shading.xray,
             "Blender式线框默认需要穿透"
         );
-        app.world_mut().resource_mut::<ShadingState>().mode = ShadingMode::Wireframe;
+        app.world_mut().resource_mut::<SceneEditorState>().shading.mode = ShadingMode::Wireframe;
         frames(&mut app, 35);
         let wire = read(&mut app, editor_target.clone());
         assert!(
@@ -338,7 +337,7 @@ fn wireframe_default_xray_removes_filled_prepass_occlusion_in_forward_and_deferr
             baseline,
             "{label}作者线框不得改变玩法相机像素"
         );
-        app.world_mut().resource_mut::<ShadingState>().mode = ShadingMode::Rendered;
+        app.world_mut().resource_mut::<SceneEditorState>().shading.mode = ShadingMode::Rendered;
         frames(&mut app, 12);
         let restored = read(&mut app, editor_target);
         save(
@@ -455,7 +454,7 @@ fn authoring_wire_metadata_keeps_twelve_real_edges_and_hides_quad_diagonals() {
                 material.fog_enabled = false;
                 material.opaque_render_method = method;
             }
-            app.world_mut().resource_mut::<ShadingState>().mode = ShadingMode::Wireframe;
+            app.world_mut().resource_mut::<SceneEditorState>().shading.mode = ShadingMode::Wireframe;
             frames(&mut app, 40);
             let hidden = read(&mut app, editor_target.clone());
             assert!(dark_gray(&hidden[..4]));

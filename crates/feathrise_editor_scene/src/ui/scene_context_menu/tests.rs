@@ -12,6 +12,12 @@ use crate::{
 use bevy::ui::RelativeCursorPosition;
 use bevy::{input_focus::InputFocus, math::DVec2, prelude::*, window::PrimaryWindow};
 
+impl SceneContextMenuState {
+    pub(crate) fn captured_for_test() -> Self {
+        Self { captured_this_frame: true, ..default() }
+    }
+}
+
 struct Fixture {
     app: App,
     row: Entity,

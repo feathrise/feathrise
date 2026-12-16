@@ -856,9 +856,11 @@ pub struct AssetPreviewNavigation {
 }
 
 impl AssetPreviewNavigation {
-    /// 标签只保存视角。网格和吸附属于整个编辑器，不随文件恢复。
+    /// 同一标签内切换整模与图元只重新取景。打开其他文件时由加载流程接管整份视图。
     pub fn reset_for_model_target(&mut self) {
+        let shading = self.view.shading;
         *self = Self::default();
+        self.view.shading = shading;
     }
 
     /// 共用编辑器鼠标门，使拖动越过画布也不会触发场景相机或笔刷。

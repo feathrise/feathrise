@@ -28,7 +28,6 @@ pub(crate) fn install(app: &mut App) {
 
 fn sync(editor: Res<SceneEditorState>, mut lod: ResMut<MeshLodAuthoringState>,
     mesh_edit: Option<Res<super::mesh_edit::MeshEditState>>,
-    shading: Option<Res<crate::viewport::shading::ShadingState>>,
     mut preview: ResMut<MeshChunkLodPreview>) {
     let active = editor.open || editor.close_requested;
     if lod.active != active { lod.active = active; }
@@ -36,7 +35,7 @@ fn sync(editor: Res<SceneEditorState>, mut lod: ResMut<MeshLodAuthoringState>,
     preview.active = editor.open && !editor.close_requested
         && editor.tool == crate::types::EditorTool::Inspect
         && mesh_edit.as_ref().is_none_or(|state| !state.owns_mouse())
-        && shading.as_ref().is_none_or(|state| state.mode != crate::viewport::shading::ShadingMode::Wireframe);
+        && editor.shading.mode != crate::viewport::shading::ShadingMode::Wireframe;
     // 关闭门完成之前仍保留完整几何；只改作者精度请求，不写场景、全局设置或历史。
 }
 
@@ -67,16 +66,15 @@ mod tests {
     fn chunk_preview_stops_for_editing_wireframe_and_brushes() {
         let mut app = App::new();
         app.init_resource::<SceneEditorState>()
-            .init_resource::<super::super::mesh_edit::MeshEditState>()
-            .init_resource::<crate::viewport::shading::ShadingState>();
+            .init_resource::<super::super::mesh_edit::MeshEditState>();
         install(&mut app);
         app.world_mut().resource_mut::<SceneEditorState>().open = true;
         app.update();
         assert!(app.world().resource::<MeshChunkLodPreview>().active);
-        app.world_mut().resource_mut::<crate::viewport::shading::ShadingState>().mode = crate::viewport::shading::ShadingMode::Wireframe;
+        app.world_mut().resource_mut::<SceneEditorState>().shading.mode = crate::viewport::shading::ShadingMode::Wireframe;
         app.update();
         assert!(!app.world().resource::<MeshChunkLodPreview>().active);
-        app.world_mut().resource_mut::<crate::viewport::shading::ShadingState>().mode = crate::viewport::shading::ShadingMode::Rendered;
+        app.world_mut().resource_mut::<SceneEditorState>().shading.mode = crate::viewport::shading::ShadingMode::Rendered;
         app.world_mut().resource_mut::<SceneEditorState>().tool = crate::types::EditorTool::Vegetation;
         app.update();
         assert!(!app.world().resource::<MeshChunkLodPreview>().active);

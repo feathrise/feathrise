@@ -3,11 +3,12 @@ use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use super::{
     components::*,
-    resources::ShadingState,
+    resources::ShadingMenuState,
     types::*,
 };
 use crate::{
-    resources::SceneEditorNumericScrubMouseGuard,
+    resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
+    ui::asset_preview::AssetPreviewNavigation,
     ui::theme as colors,
     viewport::{components::{DocumentCanvas, ViewportCanvas, ViewportHost}, context::Views, navigation::NavigationGate},
 };
@@ -284,19 +285,22 @@ pub(super) fn sync_toolbar_visibility(
 }
 
 pub(super) fn close_menu_escape(
-    mut state: ResMut<ShadingState>,
+    mut menu: ResMut<ShadingMenuState>,
     mut keyboard: Option<ResMut<ButtonInput<KeyCode>>>,
     views: Views,
     toolbar: Query<&ViewportHost, With<ShadingToolbarRoot>>,
 ) {
-    if !state.menu_open() { return; }
-    let owner = toolbar.single().copied().unwrap_or_default();
-    if !views.available(owner) { state.close_menu(); }
-    else if let Some(keys) = keyboard.as_deref_mut() { state.dismiss(keys); }
+    let Some(owner) = menu.owner else { return; };
+    if !views.available(owner) || !toolbar.iter().any(|host| *host == owner) {
+        menu.owner = None;
+    } else if let Some(keys) = keyboard.as_deref_mut() && keys.just_pressed(KeyCode::Escape) {
+        menu.owner = None;
+        keys.clear_just_pressed(KeyCode::Escape);
+    }
 }
 
 pub(super) fn input(
-    mut state: ResMut<ShadingState>,
+    mut menu: ResMut<ShadingMenuState>,
     mut views: Views,
     gate: NavigationGate,
     guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
@@ -308,13 +312,16 @@ pub(super) fn input(
     {
         return;
     }
-    if let Some((owner, action)) = clicks.action() && views.available(owner) {
-        state.apply(action);
+    if let Some((owner, action)) = clicks.action() && views.available(owner)
+        && let Some(mut view) = views.view(owner)
+    {
+        menu.apply(owner, &mut view.shading, action);
+        views.set_view(owner, view);
         views.capture_click(owner);
     }
 }
 
-fn option(action: ShadingAction, state: &ShadingState) -> (&'static str, bool, bool) {
+fn option(action: ShadingAction, state: &ViewportShading) -> (&'static str, bool, bool) {
     match action {
         ShadingAction::Xray => ("穿透线框", state.xray, state.mode == ShadingMode::Wireframe),
         ShadingAction::Cavity => (
@@ -333,14 +340,19 @@ fn option(action: ShadingAction, state: &ShadingState) -> (&'static str, bool, b
     }
 }
 pub(super) fn style(
-    state: Res<ShadingState>,
-    mut menus: Query<&mut Node, (With<ShadingMenu>, Without<ShadingButton>)>,
-    mut buttons: Query<(&ShadingButton, &UiInteraction, &mut Node, &mut BackgroundColor), Without<ShadingMenu>>,
-    mut texts: Query<(&ShadingOptionText, &mut Text)>,
+    menu: Res<ShadingMenuState>,
+    editor: Res<SceneEditorState>,
+    navigation: Option<Res<AssetPreviewNavigation>>,
+    mut menus: Query<(&ViewportHost, &mut Node), (With<ShadingMenu>, Without<ShadingButton>)>,
+    mut buttons: Query<(&ViewportHost, &ShadingButton, &UiInteraction, &mut Node, &mut BackgroundColor), Without<ShadingMenu>>,
+    mut texts: Query<(&ViewportHost, &ShadingOptionText, &mut Text)>,
 ) {
-    let state = state.into_inner();
-    for mut node in &mut menus {
-        let display = if state.menu_open {
+    let settings = |host: &ViewportHost| match host {
+        ViewportHost::Scene => editor.shading,
+        ViewportHost::Asset => navigation.as_ref().map_or_else(default, |nav| nav.view.shading),
+    };
+    for (host, mut node) in &mut menus {
+        let display = if menu.open_for(*host) {
             Display::Flex
         } else {
             Display::None
@@ -349,10 +361,11 @@ pub(super) fn style(
             node.display = display;
         }
     }
-    for (button, interaction, mut node, mut bg) in &mut buttons {
+    for (host, button, interaction, mut node, mut bg) in &mut buttons {
+        let state = &settings(host);
         let selected = match button.0 {
             ShadingAction::Mode(mode) => state.mode == mode,
-            ShadingAction::Menu => state.menu_open,
+            ShadingAction::Menu => menu.open_for(*host),
             action => option(action, state).1,
         };
         let display = if option(button.0, state).2 {
@@ -373,8 +386,8 @@ pub(super) fn style(
             bg.0 = color;
         }
     }
-    for (option_text, mut text) in &mut texts {
-        let (label, enabled, _) = option(option_text.0, state);
+    for (host, option_text, mut text) in &mut texts {
+        let (label, enabled, _) = option(option_text.0, &settings(host));
         let prefix = if enabled { "✓ " } else { "   " };
         if text.as_str().strip_prefix(prefix) != Some(label) {
             **text = format!("{prefix}{label}");

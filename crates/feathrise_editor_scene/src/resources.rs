@@ -522,6 +522,8 @@ pub struct SceneEditorState {
     pub view: EditorView,
     /// 正交投影独立于方向；默认透视，旋转或对准方向均不自动切换投影。
     pub orthographic: bool,
+    /// 活动场景独有的着色选项。其他场景随各自的视角快照保存，GLB 随模型标签保存。
+    pub(crate) shading: feathrise_editor_core::viewport::ViewportShading,
     /// 世界米制笔刷半径。
     pub brush_radius: f32,
     /// 扩展散布工具的最小间距，复用公共数值控件。
@@ -645,6 +647,7 @@ impl Default for SceneEditorState {
             placement_transform_enabled: false,
             view: EditorView::Perspective,
             orthographic: false,
+            shading: default(),
             brush_radius: brush.radius,
             brush_spacing: 3.0,
             domain_brush_active: false,
@@ -868,10 +871,10 @@ pub struct SceneEditorViewportState {
 
 impl SceneEditorViewportState {
     /// 作者工具保留原数据入口，所有观察逻辑只消费同一公共快照。
-    pub(crate) fn view(&self, orthographic: bool) -> feathrise_editor_core::viewport::ViewportView {
+    pub(crate) fn view(&self, orthographic: bool, shading: feathrise_editor_core::viewport::ViewportShading) -> feathrise_editor_core::viewport::ViewportView {
         feathrise_editor_core::viewport::ViewportView {
             center: self.center, extent: self.extent, yaw: self.yaw, pitch: self.pitch,
-            orthographic, scene_center: self.scene_center, scene_half_extents: self.scene_half_extents,
+            orthographic, shading, scene_center: self.scene_center, scene_half_extents: self.scene_half_extents,
             profile: feathrise_editor_core::viewport::ViewportProfile::Scene,
             render_size: self.render_size,
         }

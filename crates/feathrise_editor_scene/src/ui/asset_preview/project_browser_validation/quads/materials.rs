@@ -8,8 +8,9 @@ pub(super) const REPORT_KEY: &str = "standalone_glb_material_cleanup";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super::super) enum Phase {
-    ReleaseBase, Panel, Pick, Color, Create, SelectAll, Assign, Exit, FullTree, Menu, Clean,
-    Applied, Release(KeyCode), Undone, Redone, Saved, Reopened,
+    ReleaseBase, Panel, Pick, Color, Create, SelectAll, Assign, Assigned, FullTree, IconMenu, Dismiss, Expand,
+    ItemMenu, DismissItem, Menu, Clean,
+    Applied, Undo, Release(KeyCode), Undone, Redone, Saved, Reopened,
 }
 
 fn slot(document: &AnimationDocument, primitive: usize) -> Option<usize> {
@@ -88,9 +89,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, phase: P
         Assign => {
             if !mesh_ready || edit.selected_count() != 6
                 || !surface::button(world, run, window, MeshSurfaceAction::Assign) { return Ok(None); }
-            Exit
+            Assigned
         }
-        Exit => {
+        Assigned => {
             if !mesh_ready || doc.material_slot_count(0) != 1 { return Ok(None); }
             if doc.material_count() != 2 || slot(doc, 0) != Some(1) || edit.selected_count() != 6 {
                 return Err("全选重新分配后图元、材质或编辑面选区不符".into());
@@ -101,35 +102,62 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, phase: P
                 "compact":world.resource::<SceneEditorSidebarState>().scene_tree.compact,
                 "tab":run.author.tab,"merged_primitives":doc.material_slot_count(0),"before_cleanup":doc.material_count(),
             }));
-            let button = validation_mesh_button(world, Some(MeshEditAction::Toggle));
-            if !click_entity(world, run, window, button) { return Ok(None); }
             FullTree
         }
         FullTree => {
-            if edit.active() || edit.releasing_mouse() || animation.busy() { return Ok(None); }
             if !tree_compact(world, run, window, false) { return Ok(None); }
-            Menu
+            IconMenu
         }
-        Menu => {
-            let Some(group) = gltf_tree::validation_row(world, |kind, _| kind == Kind::Resources(ContentKind::Material))
-                else { return Ok(None); };
-            let at = world.get::<UiGlobalTransform>(group).ok_or("材质分组缺少布局")?.translation.as_dvec2();
-            if !right_click(world, &mut run.author.pointer, window, at) { return Ok(None); }
-            Clean
+        IconMenu | Expand | ItemMenu | Menu => {
+            let name = matches!(phase, ItemMenu | Menu);
+            if !edit.active() { return Err("打开材质菜单时意外退出了网格编辑".into()); }
+            if !mesh_ready { return Ok(None); }
+            // 折叠时右击覆盖在展开按钮下方的材质图标，再左击展开、在名称上右击，不只检查行中心的空白。
+            let target = if phase == ItemMenu { Kind::Material } else { Kind::Resources(ContentKind::Material) };
+            let Some(row) = gltf_tree::validation_row(world, |kind, _| kind == target) else { return Ok(None); };
+            let Some(at) = world.query::<&Children>().query(world).iter_descendants(row).find_map(|child| {
+                let hit = if name { world.get::<crate::ui::gltf_browser::SceneEditorGltfBrowserRowText>(child).is_some() }
+                    else { world.get::<crate::components::SceneEditorGltfBrowserRowGlyph>(child).is_some() };
+                if !hit || world.get::<ComputedNode>(child)?.is_empty() { return None; }
+                Some(world.get::<UiGlobalTransform>(child)?.translation.as_dvec2())
+            }) else { return Ok(None); };
+            if run.author.pointer.is_none() && scene_menu_panels_for_validation(world).is_some() { return Ok(None); }
+            let button = if phase == Expand { MouseButton::Left } else { MouseButton::Right };
+            if !pointer_click(world, &mut run.author.pointer, window, at, button) { return Ok(None); }
+            match phase { Expand => ItemMenu, ItemMenu => DismissItem, Menu => Clean, _ => Dismiss }
+        }
+        Dismiss | DismissItem => {
+            if !edit.active() { return Err("材质分组或材质项右键意外退出了网格编辑".into()); }
+            if visible_action_for_validation(world, SceneMenuAction::CleanUnusedMaterials).is_none() { return Ok(None); }
+            let (field, next) = if phase == Dismiss { ("mesh_icon_menu", Expand) } else { ("item_menu", Menu) };
+            run.steps.get_mut(REPORT_KEY).unwrap()[field] = json!(true);
+            key(world, window, KeyCode::Escape, Key::Escape, None);
+            next
         }
         Clean => {
             let Some(button) = visible_action_for_validation(world, SceneMenuAction::CleanUnusedMaterials) else { return Ok(None); };
+            run.steps.get_mut(REPORT_KEY).unwrap()["expanded_name_menu"] = json!(true);
             if !run.screenshots.contains_key("standalone-glb-clean-menu.png")
                 && !capture(world, run, "standalone-glb-clean-menu.png")? { return Ok(None); }
             if !click_entity(world, run, window, Some(button)) { return Ok(None); }
             Applied
         }
-        Applied | Undone | Redone => {
+        Applied => {
+            if !edit.active() { return Err("清理未使用材质意外退出了网格编辑".into()); }
+            if !mesh_ready || session.cursor != run.author.mesh_cursor + 1 { return Ok(None); }
+            if !edit.surface_open() || edit.selected_count() != 6 { return Err("清理材质后面选区或 UV 面板丢失".into()); }
+            run.steps.get_mut(REPORT_KEY).unwrap()["selected_after_cleanup"] = json!(edit.selected_count());
+            let button = validation_mesh_button(world, Some(MeshEditAction::Toggle));
+            if !click_entity(world, run, window, button) { return Ok(None); }
+            Undo
+        }
+        Undo | Undone | Redone => {
             let undo = phase == Undone;
-            if animation.busy() || session.cursor != run.author.mesh_cursor + usize::from(!undo) { return Ok(None); }
+            if edit.active() || edit.releasing_mouse() || animation.busy()
+                || session.cursor != run.author.mesh_cursor + usize::from(!undo) { return Ok(None); }
             if doc.material_count() != 1 + usize::from(undo) || slot(doc, 0) != Some(usize::from(undo))
                 || doc.material_slot_count(0) != 1 { return Err("清理、撤销或重做后的材质表和图元引用不一致".into()); }
-            let key = if undo { KeyCode::KeyY } else if phase == Applied { KeyCode::KeyZ } else { KeyCode::KeyS };
+            let key = if undo { KeyCode::KeyY } else if phase == Undo { KeyCode::KeyZ } else { KeyCode::KeyS };
             shortcut(world, window, key, ButtonState::Pressed);
             Release(key)
         }

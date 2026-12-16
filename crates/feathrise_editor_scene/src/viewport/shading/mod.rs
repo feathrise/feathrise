@@ -13,7 +13,7 @@ use super::components::ViewportHost;
 pub(crate) use resources::ModelSurfaceDisplay;
 pub(crate) use ui::Pointer;
 
-/// 单测与显式窗口验收转发原可见四球按钮的点击协议，不直接改ShadingState。
+/// 单测与显式窗口验收转发原可见四球按钮的点击协议，不直接改视图设置。
 #[cfg(any(test, feature = "validation"))]
 pub(crate) fn validation_press_mode(world: &mut bevy::prelude::World, index: u8) -> Result<bevy::prelude::Entity, String> {
     let mode = *types::ShadingMode::ALL.get(usize::from(index)).ok_or("四球验收模式越界")?;
@@ -60,7 +60,8 @@ fn validation_asset_button(
             (*host == ViewportHost::Asset && visible.get() && node.size().min_element() > 0.0
                 && predicate(button.0)).then_some(entity))
 }
-pub(crate) use resources::ShadingState;
+#[cfg(any(test, feature = "validation"))]
+pub(crate) use resources::ShadingMenuState;
 pub(crate) use types::ShadingMode;
 #[cfg(test)]
 pub(super) mod gpu_tests;
@@ -72,7 +73,7 @@ mod tests;
 /// 网格GPU夹具复用正式着色与相机附件，覆盖合成顺序而不创建编辑器UI。
 #[cfg(test)]
 pub(crate) fn install_grid_gpu_validation(app: &mut App) {
-    app.init_resource::<ShadingState>()
+    app.init_resource::<crate::resources::SceneEditorState>()
         .add_plugins(render::ShadingRenderPlugin)
         .add_systems(Update, camera::sync);
 }
@@ -82,7 +83,7 @@ use bevy::prelude::*;
 /// 截图夹具也装正式节点和定位系统，避免只验独立控件而遗漏窄视口的互相遮挡。
 #[cfg(test)]
 pub(crate) fn install_snapshot_controls(app: &mut App) {
-    app.init_resource::<resources::ShadingState>().add_systems(
+    app.init_resource::<resources::ShadingMenuState>().add_systems(
         Update,
         (
             ui::setup,
@@ -96,7 +97,7 @@ pub(crate) fn install_snapshot_controls(app: &mut App) {
 }
 
 pub(crate) fn install(app: &mut App) {
-    app.init_resource::<resources::ShadingState>()
+    app.init_resource::<resources::ShadingMenuState>()
         .init_resource::<ModelSurfaceDisplay>()
         .add_plugins(render::ShadingRenderPlugin)
         .add_systems(Update, ui::setup)
