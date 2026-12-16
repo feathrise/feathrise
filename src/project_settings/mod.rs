@@ -50,7 +50,8 @@ impl Plugin for ProjectSettingsPlugin {
             )
             .add_systems(
                 Update,
-                (scene::mount, scene::present)
+                // 先应用标签和表单的增删命令，再同步当前按钮，避免向已销毁的旧标签写入禁用状态。
+                ((scene::mount, scene::sync_tab), scene::present)
                     .chain()
                     .after(SceneEditorSystemSet::Presentation),
             );

@@ -328,7 +328,6 @@ pub(super) fn input(
     if action == Action::Close {
         if state.dirty() && !state.confirm_close {
             state.confirm_close = true;
-            state.status = "再次点击关闭可放弃未保存的工程设置".into();
             return;
         }
         restore_fields(&mut state, presentation.icon.clone());
@@ -381,7 +380,6 @@ pub(super) fn input(
             state.confirm_close = false;
             state.status.clear();
         }
-        // 工程页和场景树工具栏修改同一份设置，由工程配置后台队列自动保存。
         Action::Save if state.dirty() => {
             if let Err(error) = begin_save(&mut state) {
                 state.status = error;

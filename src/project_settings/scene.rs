@@ -218,18 +218,56 @@ fn button(
 
 type TabView = (Entity, u64, bool, bool, bool, EditorLocale);
 
+/// 标签随工作区、草稿和关闭确认重建，正文输入框始终保留。
+pub(super) fn sync_tab(
+    mut commands: Commands,
+    state: Res<ProjectSettingsState>,
+    workspace: Res<VegetationPresetEditorState>,
+    domains: Res<WorkspaceDomainState>,
+    server: Res<AssetServer>,
+    locale: Option<Res<EditorLocale>>,
+    hosts: Query<Entity, With<PresetWorkspaceTabHost>>,
+    tab_roots: Query<Entity, With<SettingsTab>>,
+    mut cache: Local<Option<TabView>>,
+) {
+    let Ok(host) = hosts.single() else { return };
+    let locale = locale.as_deref().copied().unwrap_or_default();
+    let active = workspace.active_tab == TAB;
+    let dirty = state.dirty();
+    let shown = state.open.then_some((
+        host, domains.presented_revision, active, dirty, state.confirm_close, locale,
+    ));
+    if *cache == shown {
+        return;
+    }
+    *cache = shown;
+    for root in &tab_roots {
+        commands.entity(root).try_despawn();
+    }
+    if !state.open {
+        return;
+    }
+    let font = feathrise_editor_core::editor_font(&server, feathrise_editor_core::FONT_PATH);
+    let title = format!("{}{}", locale.editor_label(TITLE), if dirty { "*" } else { "" });
+    commands.entity(host).with_children(|parent| {
+        parent
+            .spawn((SettingsTab, workspace_tabs::tab_list_node()))
+            .with_children(|tab| {
+                workspace_tabs::spawn_preset_tab(
+                    tab, &font, &title, Action::Activate, Action::Close, active, state.confirm_close,
+                );
+            });
+    });
+}
+
 #[allow(clippy::too_many_arguments)] // 各身份固定，不与工程的普通预设和独立工具页竞争实体。
 pub(super) fn present(
     mut commands: Commands,
     state: Res<ProjectSettingsState>,
     picker: NonSend<IconPicker>,
     workspace: Res<VegetationPresetEditorState>,
-    domains: Res<WorkspaceDomainState>,
-    server: Res<AssetServer>,
     images: Res<Assets<Image>>,
     locale: Option<Res<EditorLocale>>,
-    hosts: Query<Entity, With<PresetWorkspaceTabHost>>,
-    tab_roots: Query<Entity, With<SettingsTab>>,
     mut bodies: Query<&mut Node, (With<SettingsBody>, Without<SettingsIcon>, Without<Action>)>,
     mut icon_nodes: Query<
         (&mut ImageNode, &mut Node),
@@ -244,52 +282,9 @@ pub(super) fn present(
         (&mut Text, Has<SettingsStatus>),
         Or<(With<SettingsStatus>, With<SettingsIconPath>)>,
     >,
-    mut cache: Local<Option<TabView>>,
 ) {
     let active = state.open && workspace.active_tab == TAB;
     let locale = locale.as_deref().copied().unwrap_or_default();
-    if let Ok(host) = hosts.single() {
-        let shown = state.open.then_some((
-            host,
-            domains.presented_revision,
-            active,
-            state.dirty(),
-            state.confirm_close,
-            locale,
-        ));
-        if *cache != shown {
-            *cache = shown;
-            for root in &tab_roots {
-                commands.entity(root).try_despawn();
-            }
-            if state.open {
-                let font =
-                    feathrise_editor_core::editor_font(&server, feathrise_editor_core::FONT_PATH);
-                let title = format!(
-                    "{}{}",
-                    locale.editor_label(TITLE),
-                    if state.dirty() { "*" } else { "" }
-                );
-                let confirming = state.confirm_close;
-                // 跟随原工作区重建后再追加，始终使用现有标签排版、横滚与关闭反馈。
-                commands.entity(host).with_children(|parent| {
-                    parent
-                        .spawn((SettingsTab, workspace_tabs::tab_list_node()))
-                        .with_children(|tab| {
-                            workspace_tabs::spawn_preset_tab(
-                                tab,
-                                &font,
-                                &title,
-                                Action::Activate,
-                                Action::Close,
-                                active,
-                                confirming,
-                            );
-                        });
-                });
-            }
-        }
-    }
     for mut node in &mut bodies {
         let display = if active { Display::Flex } else { Display::None };
         if node.display != display {
@@ -315,8 +310,8 @@ pub(super) fn present(
     };
     for (entity, action, mut node, disabled) in &mut actions {
         let available = match action {
-            Action::Activate => state.open,
-            Action::Close => state.open && !busy,
+            Action::Activate => continue,
+            Action::Close => !busy,
             Action::ChooseIcon => active && state.snapshot.is_some() && !busy,
             Action::ResetIcon => active && has_icon && !busy,
             Action::Save => active && state.dirty() && !busy,
@@ -376,10 +371,11 @@ pub(super) fn present(
             .and_then(|saved| saved.metadata.icon.as_deref()),
         IconEdit::Remove => None,
     };
-    for (mut text, status) in &mut texts {
-        if status {
-            if text.as_str() != state.status {
-                state.status.clone_into(&mut text.0);
+    let status = if state.confirm_close { "再次点击关闭可放弃未保存的工程设置" } else { &state.status };
+    for (mut text, is_status) in &mut texts {
+        if is_status {
+            if text.as_str() != status {
+                status.clone_into(&mut text.0);
             }
         } else if let Some(path) = path {
             let label = path.to_string_lossy();

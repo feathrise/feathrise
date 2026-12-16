@@ -1,6 +1,7 @@
 //! 仅显式验收启动，用独占工程驱动原生菜单、表单与保存事务，再开新进程复核。
 
-use super::{ProjectSettingsSaved, components::{Action, Field, SettingsBody, SettingsIcon, SettingsStatus}};
+use super::{ProjectSettingsSaved, ProjectSettingsState, TAB,
+    components::{Action, Field, SettingsBody, SettingsIcon, SettingsStatus, SettingsTab}};
 use crate::{
     build_process::{self, BuildControl},
     project::{self, Project, metadata::{self, Edit, IconEdit}},
@@ -13,7 +14,8 @@ use bevy::{
     text::{EditableText, TextReadWriteMode}, ui::InteractionDisabled,
     window::PrimaryWindow,
 };
-use feathrise_editor_core::{EditorLocalePreference, EditorSettings};
+use feathrise_editor_core::{EditorLocalePreference, EditorSettings, WorkspaceDomainState};
+use feathrise_editor_scene::game_authoring::scene_api::ui::vegetation_preset_editor::VegetationPresetEditorState;
 use feathrise_editor_scene::{SceneEditorSidebarState, SceneTreeSettings};
 use feathrise_editor_ui::{EditorButtonClick, InteractionButton};
 use serde_json::{Value, json};
@@ -182,11 +184,11 @@ fn preflight(project: &Project, output: PathBuf) -> Result<Plan, String> {
     }
     let name = if mode == Mode::Edit { edited_name(&project.name) } else { project.name.clone() };
     Ok(Plan { output, mode, project: project.clone(), name, stage: Stage::Window, pulse: None,
-        started: Instant::now(), receipt: false, done: false })
+        started: Instant::now(), receipt: false, pointer: None, closed: false, done: false })
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Stage { Window, Menu, Fields, Save, Receipt, Capture }
+enum Stage { Window, Menu, Fields, Save, Receipt, Capture, Close, Confirm, Closed }
 
 #[derive(Resource)]
 struct Plan {
@@ -198,6 +200,8 @@ struct Plan {
     pulse: Option<Entity>,
     started: Instant,
     receipt: bool,
+    pointer: Option<(Entity, bool)>,
+    closed: bool,
     done: bool,
 }
 
@@ -218,6 +222,7 @@ fn drive(world: &mut World, mut saves: Local<MessageCursor<ProjectSettingsSaved>
         if matches!(result, Ok(false)) { return; }
         let window = json!({"passed":result.is_ok(),"stage":format!("{:?}",plan.stage),
             "error":result.as_ref().err(),"saved_receipt":plan.receipt,"mode":plan.mode.directory(),
+            "tab_closed_and_reopened":plan.closed && result.is_ok(),
             "scene_tree":world.resource::<SceneEditorSidebarState>().scene_tree});
         let written = write_json(&plan.output.join("window.json"), &window);
         plan.done = true;
@@ -267,13 +272,19 @@ fn step(world: &mut World, plan: &mut Plan) -> Result<bool, String> {
                 return Err("打开工程设置时未保留场景树偏好".into());
             }
             let text = |entity| world.get::<EditableText>(entity).map(|text| text.value().to_string());
-            if plan.mode == Mode::Reopen {
+            if plan.closed || plan.mode == Mode::Reopen {
                 if text(name).as_deref() != Some(plan.name.as_str()) || text(description).as_deref() != Some(DESCRIPTION)
                     || icon_visible(world) || !updated_title(world, &plan.name)
                 {
-                    return Err("新进程打开工程设置时未还原已保存的名称、简介和默认图标".into());
+                    return Err("重开工程设置时未还原已保存的名称、简介和默认图标".into());
                 }
-                return Ok(true);
+                if plan.closed {
+                    return Ok(action(world, Action::Close).is_some());
+                }
+                // 第二个进程再改一次简介，第一次点击应保留草稿，确认关闭后应还原。
+                world.get_mut::<EditableText>(description).unwrap().editor.set_text("待放弃的临时简介");
+                plan.stage = Stage::Close;
+                return Ok(false);
             }
             if text(name).as_deref() != Some(plan.project.name.as_str()) { return Err("原工程名称未加载到表单".into()); }
             let Some(reset) = action(world, Action::ResetIcon).filter(|_| icon_visible(world)) else { return Ok(false); };
@@ -297,7 +308,33 @@ fn step(world: &mut World, plan: &mut Plan) -> Result<bool, String> {
         }
         Stage::Capture => {
             let Ok(png) = fs::read(plan.output.join(SCREENSHOT)) else { return Ok(false); };
-            return Ok(png.starts_with(b"\x89PNG\r\n\x1a\n") && png.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82"));
+            if !png.starts_with(b"\x89PNG\r\n\x1a\n") || !png.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82") { return Ok(false); }
+            Stage::Close
+        }
+        Stage::Close | Stage::Confirm => {
+            let state = world.resource::<ProjectSettingsState>();
+            if !state.open || state.dirty() != (plan.mode == Mode::Reopen)
+                || state.confirm_close != matches!(plan.stage, Stage::Confirm) {
+                return Err("工程设置关闭时的草稿或二次确认状态不符".into());
+            }
+            // 确认时标签已重建，每次手势都重新定位当前的关闭键，走实际窗口鼠标输入。
+            let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world)
+                .map_err(|_| "工程设置缺少主窗口")?;
+            let close = action(world, Action::Close);
+            if !crate::locale_validation::click_entity(world, &mut plan.pointer, window, close, MouseButton::Left) {
+                return Ok(false);
+            }
+            if plan.mode == Mode::Reopen && matches!(plan.stage, Stage::Close) { Stage::Confirm } else { Stage::Closed }
+        }
+        Stage::Closed => {
+            let state = world.resource::<ProjectSettingsState>();
+            if state.open || state.dirty() || world.resource::<WorkspaceDomainState>().is_open(TAB)
+                || world.resource::<VegetationPresetEditorState>().active_tab != state.return_tab
+                || world.query_filtered::<Entity, With<SettingsTab>>().iter(world).next().is_some() {
+                return Err("关闭工程设置后未移除标签或未回到之前的工作台".into());
+            }
+            plan.closed = true;
+            Stage::Window
         }
     };
     Ok(false)
