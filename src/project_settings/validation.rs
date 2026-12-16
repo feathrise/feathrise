@@ -29,7 +29,7 @@ const INITIAL: &str = "工程设置验收";
 const NAME: &str = "羽立 · 正式工程名称";
 const DESCRIPTION: &str = "从工程设置保存的简介\n保留中文和换行。";
 const SCREENSHOT: &str = "project-settings-saved.png";
-const TREE_ENABLED: SceneTreeSettings = SceneTreeSettings { follow_selection: true, compact: true };
+const TREE_SAVED: SceneTreeSettings = SceneTreeSettings { follow_selection: true, compact: false };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode { Edit, Reopen }
@@ -75,7 +75,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         &work.join("project"), &initial_name, &crate::project_template_root(), &BuildControl::default(),
     )?;
     let project = project::open(&root)?;
-    // 旧版配置不带场景树字段，首窗必须默认关闭，再通过工程设置的原按钮写入。
+    // 从未设置过场景树偏好的工程启动，验证默认精简和切换至完整显示后的保存。
     let launch = project.context.ensure_launch_settings_file()?;
     write_new(&launch, br#"{"format":1,"mode":"saved_world","profile":"debug","backend":"cargo"}"#)?;
     let seed = work.join("preexisting-icon.png");
@@ -98,7 +98,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     }
     // 配置保存由独立队列完成，清单回执不能代替启动配置的落盘证据。
     let scene_tree = read_json(&launch)?["scene_tree"].clone();
-    if scene_tree != json!(TREE_ENABLED) { return Err(format!("工程配置缺少两项场景树开关：{scene_tree}")); }
+    if scene_tree != json!(TREE_SAVED) { return Err(format!("工程配置未保存全部场景树开关：{scene_tree}")); }
     let screenshot = work.join(Mode::Edit.directory()).join(SCREENSHOT);
     let png = fs::read(&screenshot).map_err(|error| error.to_string())?;
     proof["disk"] = json!({"root":root,"id":reopened.id,"name":disk.name,"description":disk.description,
@@ -262,7 +262,7 @@ fn step(world: &mut World, plan: &mut Plan) -> Result<bool, String> {
                 {
                     return Err("新进程打开工程设置时未还原已保存的名称、简介和默认图标".into());
                 }
-                return Ok(scene_tree_presented(world, TREE_ENABLED));
+                return Ok(scene_tree_presented(world, TREE_SAVED));
             }
             if text(name).as_deref() != Some(plan.project.name.as_str()) { return Err("原工程名称未加载到表单".into()); }
             let Some(reset) = action(world, Action::ResetIcon).filter(|_| icon_visible(world)) else { return Ok(false); };
@@ -273,14 +273,14 @@ fn step(world: &mut World, plan: &mut Plan) -> Result<bool, String> {
             Stage::Tree(FollowSelection)
         }
         Stage::Tree(option) => {
-            let expected = SceneTreeSettings { follow_selection: option == Compact, compact: false };
+            let expected = SceneTreeSettings { follow_selection: option == Compact, compact: true };
             if !scene_tree_presented(world, expected) { return Ok(false); }
             let Some(button) = action(world, Action::SceneTree(option)) else { return Ok(false); };
             pulse(world, plan, button);
             if option == FollowSelection { Stage::Tree(Compact) } else { Stage::Save }
         }
         Stage::Save => {
-            if !scene_tree_presented(world, TREE_ENABLED) { return Ok(false); }
+            if !scene_tree_presented(world, TREE_SAVED) { return Ok(false); }
             let Some(save) = action(world, Action::Save).filter(|_| !icon_visible(world)) else { return Ok(false); };
             pulse(world, plan, save);
             Stage::Receipt

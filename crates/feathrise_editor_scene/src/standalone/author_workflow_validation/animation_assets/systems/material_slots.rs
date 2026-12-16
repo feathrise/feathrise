@@ -18,6 +18,7 @@ enum Step {
     Open,
     OpenCreateMenu,
     CreateClip,
+    FullTree(u8),
     Tree,
     Slots,
     Primitive,
@@ -144,14 +145,15 @@ fn step(
         Step::CreateClip
             if click_animation_button(world, fixture, bridge::AnimationCommand::CreateClip)? =>
         {
-            probe.step = Step::Tree
+            probe.step = Step::FullTree(0);
         }
-        Step::Tree if ready && count == Some(2) && cursor == Some(1) => {
-            if crate::standalone::validation_fixture::open_scene_tree(world)?
-                && click_tree_item(world, fixture, ContentKind::Node, 0)? {
-                probe.step = Step::Slots;
+        Step::FullTree(frame) if ready && count == Some(2) && cursor == Some(1) => {
+            if crate::standalone::validation_fixture::open_scene_tree(world)? {
+                probe.step = crate::standalone::validation_fixture::scene_tree::set_compact(world, false, frame)?
+                    .map_or(Step::Tree, Step::FullTree);
             }
         }
+        Step::Tree if click_tree_item(world, fixture, ContentKind::Node, 0)? => probe.step = Step::Slots,
         Step::Slots if click(world, fixture, "slots")? => probe.step = Step::Primitive,
         Step::Primitive if click(world, fixture, "slot-first")? => probe.step = Step::Materials,
         Step::Materials => {

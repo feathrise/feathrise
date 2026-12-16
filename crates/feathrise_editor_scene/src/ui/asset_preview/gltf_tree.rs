@@ -1593,7 +1593,9 @@ mod selection_tests {
         install(&mut app); // 使用正式安装顺序，验证配置页选骨与公共树分派同帧衔接。
         app.world_mut().resource_mut::<SceneEditorState>().open = true;
         app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
-        app.world_mut().resource_mut::<SceneEditorSidebarState>().navigator = EditorNavigatorTab::SceneTree;
+        let mut sidebar = app.world_mut().resource_mut::<SceneEditorSidebarState>();
+        sidebar.navigator = EditorNavigatorTab::SceneTree;
+        sidebar.scene_tree.compact = false; // 下方会按完整目录的行号依次点击网格、蒙皮和骨骼。
         // 有内嵌动作的模型只有打开时间轴才交给动画预览，切右栏本身不能增减眼睛。
         app.world_mut().resource_mut::<AssetPreviewState>().model.as_mut().unwrap().scene_mesh_count = 1;
         let check_eyes = |app: &mut App, available| {

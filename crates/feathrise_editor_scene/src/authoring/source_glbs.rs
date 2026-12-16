@@ -1,5 +1,6 @@
 //! 保存场景所引用 GLB 的源文件草稿；跨文件编辑沿用场景的单个写盘事务。
 
+use crate::ui::gltf_browser::{main_file::MainFile, mounted::MountedFile};
 use bevy::prelude::{Mat3, Mat4, Transform, Vec3};
 use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, TaskPool};
 use feathrise_editor_animation_model::data::{
@@ -53,8 +54,15 @@ struct OriginalGlb {
     canonical: PathBuf,
 }
 
+pub(crate) struct LoosePlacementCleanup {
+    pub(crate) before: Arc<MainFile>,
+    pub(crate) after: Arc<MainFile>,
+    pub(crate) count: usize,
+}
+
 #[derive(Clone)]
 pub(crate) struct SourceGlbVersion {
+    cleanup: Option<Arc<LoosePlacementCleanup>>,
     pub(crate) surface: Option<Arc<surface::SurfaceState>>,
     pub(crate) original_hash: String,
     pub(crate) content_hash: String,
@@ -162,6 +170,12 @@ impl PreparedSceneMeshEdit {
 }
 
 impl SourceGlbEdits {
+    pub(crate) fn cleanup_since(&self, previous: &Self) -> Option<&LoosePlacementCleanup> {
+        let path = &self.1.as_ref()?.path;
+        self.differs_at(previous, path).then_some(())?;
+        self.version(path)?.cleanup.as_deref()
+    }
+
     /// 主场景只认领打开时冻结的文件版本，其他场景的受管 GLB 仍不能作为普通来源写入。
     pub(crate) fn for_scene(path: String, hash: String, external: GlbExternalSnapshot) -> Self {
         Self(Arc::default(), Some(Arc::new(SceneSource { path, hash, external, placements: None })))
@@ -705,6 +719,7 @@ pub(crate) struct SourcePrimitiveTopologyEdit {
 }
 
 pub(crate) enum SourceGlbOperation {
+    CleanLoosePlacements(Arc<MainFile>),
     Rename { name: String, expected_hash: Option<String> },
     Folder(String),
     DeleteFolder,
@@ -845,6 +860,16 @@ fn edit_frozen(
     let mut next = before.0.as_ref().clone();
     let mut changed_bytes = 0usize;
     let mut geometry_node = None;
+    let cleanup = if let SourceGlbOperation::CleanLoosePlacements(main) = &operation {
+        if before.scene(&source.path).is_none() || source.node.is_some() || main.path() != root.join(&source.path) {
+            return Err("只能清理当前主场景的未挂接摆放".into());
+        }
+        let count = document.clean_loose_placements()?;
+        if count == 0 {
+            return Err("没有可清理的摆放节点。动画、骨架引用和其他作者数据均已保留".into());
+        }
+        Some((main.clone(), count))
+    } else { None };
     let mut store = |path: String,
                      document: GlbStructure,
                      original_hash: String,
@@ -866,11 +891,16 @@ fn edit_frozen(
             // 非几何结构事务同样不能悄悄破坏同文件的作者配方或未知数据块。
             feathrise_scene_content::verify_scene_author_geometry_preserved(&base, &bytes)?;
             changed_bytes = changed_bytes.saturating_add(bytes.capacity());
-            let file = crate::ui::gltf_browser::mounted::MountedFile::from_bytes(&root.join(&path), &bytes)?;
+            let (file, cleanup) = if let Some((main, count)) = &cleanup {
+                let file = MountedFile::from_scene_bytes(&root.join(&path), &bytes)?;
+                let after = main.after_cleanup(file.clone());
+                (file, Some(Arc::new(LoosePlacementCleanup { before: main.clone(), after, count: *count })))
+            } else { (MountedFile::from_bytes(&root.join(&path), &bytes)?, None) };
             check_edit_cancel(cancel)?;
             // 该清单随完整草稿进入历史，切换选择、撤销或新增同源实例都能重放。
             let projection = before.version(&path).map_or_else(SourceGlbGeometryProjection::default,
-                |version| version.geometry_projection.clone()).after_edit(mesh_node);
+                |version| version.geometry_projection.clone());
+            let projection = if cleanup.is_some() { projection } else { projection.after_edit(mesh_node) };
             let mut original_scene_meshes = before.version(&path).map_or_else(Arc::default,
                 |version| version.original_scene_meshes.clone());
             if before.scene(&path).is_some() && path == source_path
@@ -882,7 +912,7 @@ fn edit_frozen(
             next.insert(
                 path,
                 SourceGlbVersion {
-                    surface,
+                    surface, cleanup,
                     file,
                     original_hash,
                     content_hash: source_content_hash(&bytes_hash(&bytes), &external),
@@ -899,6 +929,7 @@ fn edit_frozen(
         Ok(())
     };
     match operation {
+        SourceGlbOperation::CleanLoosePlacements(_) => {} // 目录与几何投影在发布时一起采用。
         SourceGlbOperation::PreparedMesh(_) => return Err("场景网格候选必须异步复核后提交".into()),
         SourceGlbOperation::Rename { name, expected_hash } => {
             if expected_hash.is_some_and(|hash| hash != content_hash) {
@@ -1344,7 +1375,7 @@ mod mesh_source_tests {
         assert!(verify_scene_mesh_edit(&document).is_ok());
         let bytes = document.encode().unwrap();
         let version = SourceGlbVersion {
-            surface: None,
+            surface: None, cleanup: None,
             original_hash: bytes_hash(&original), content_hash: bytes_hash(&bytes),
             original: OriginalGlb { bytes: Arc::new(original.clone()), canonical: path.canonicalize().unwrap() },
             external: bevy::tasks::block_on(GlbExternalSnapshot::capture_async(&path, Arc::new(original.clone()))).unwrap(),

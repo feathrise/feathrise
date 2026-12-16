@@ -588,9 +588,11 @@ pub(crate) fn apply_undo_redo(
                         let target = draft.placements.placements.get_mut(change.index)
                             .filter(|r| *r == current).ok_or("表面历史的目标对象已变化")?;
                         *target = desired.clone();
-                        draft.motion.set_surface_file(file);
+                        draft.motion.set_main_file(file);
                         refresh_surface = true;
                         placement_world_update = Some((desired.clone(), bounds, true, true));
+                    } else if let Some(change) = after.cleanup_since(before) {
+                        draft.motion.set_main_file(Some(if undoing { change.before.clone() } else { change.after.clone() }));
                     }
                     draft.source_glb_edits = replacement.clone();
                 }

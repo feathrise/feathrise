@@ -185,7 +185,7 @@ impl FileRow {
 
     /// 热更、撤销或换场景后，行号只对建立它的那一份已采用文件有效。
     pub(crate) fn current(&self, state: &super::EditorGltfBrowserState) -> bool {
-        if self.file.index.scene_view_depth(self.raw, false).is_none() { return false; }
+        if !self.file.index.scene_selection_valid(self.raw, state.compact_tree) { return false; }
         if let Some((id, _)) = &self.builtin {
             let Some(placement) = state.builtin_placement(id) else { return false; };
             if self.draft_builtin {
@@ -214,7 +214,7 @@ impl FileRow {
             let raw = file.index.node_row(old.index)?;
             (file.index.get(raw)?.kind == old.kind && file.binding(raw).is_some()).then_some(raw)
         })?;
-        file.index.scene_view_depth(raw, false)?;
+        if !file.index.scene_selection_valid(raw, state.compact_tree) { return None; }
         Some(Self::at(file, self.instance.clone(), raw, state))
     }
 

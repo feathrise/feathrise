@@ -44,6 +44,16 @@ pub(crate) fn bind_scene_menu_rows(
             let index = row.bound_entry(&browser)?;
             let entry = browser.entries.get(index)?;
             let draft = draft?;
+            if let EditorGltfBrowserEntryKind::FileContent(file) = &entry.kind
+                && file.instance.is_none() && file.current(&browser)
+                && file.file.index.get(file.raw)?.kind == content::Kind::LooseNodes
+            {
+                return Some(SceneObjectTarget {
+                    scene_id: draft.scene_id.clone(), revision: session.revision,
+                    key: SceneObjectKey::LooseNodes, name: entry.display_name.clone(),
+                    hidden: false, locked: false, copyable: false,
+                });
+            }
             let clip = match &entry.kind {
                 EditorGltfBrowserEntryKind::FileContent(file) => file.instance.as_ref().zip(file.file.index.source_clip(file.raw)),
                 _ => None,

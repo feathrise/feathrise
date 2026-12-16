@@ -17,6 +17,7 @@ impl PlacementDeletionIntents {
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize { self.ids.len() }
     pub(crate) fn is_empty(&self) -> bool { self.ids.is_empty() }
+    pub(crate) fn contains(&self, id: &str) -> bool { self.ids.contains_key(id) }
     pub(crate) fn write_shared(&self) -> bool { Arc::strong_count(&self.ids) > 1 }
     pub(crate) fn identity(&self) -> PlacementDeletionIdentity {
         PlacementDeletionIdentity { scope: Arc::downgrade(&self.scope) }
@@ -82,6 +83,7 @@ impl PlacementDeletionSource {
 }
 
 impl PreparedPlacementDeletions {
+    pub(crate) fn contains(&self, id: &str) -> bool { self.ids.contains_key(id) }
     pub(crate) fn matches(&self, intents: &PlacementDeletionIntents) -> bool { self.identity.matches(intents) }
 }
 

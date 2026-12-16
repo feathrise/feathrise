@@ -4,7 +4,9 @@ use bevy::world_serialization::WorldAsset;
 use super::*;
 
 fn cached_asset(handle: Handle<WorldAsset>, revision: u64) -> CachedGltfAsset {
-    let mut asset = CachedGltfAsset::test_file("gltf/river.glb", serde_json::json!({"nodes":[{"name":"旧节点"}]}));
+    let mut asset = CachedGltfAsset::test_file("gltf/river.glb", serde_json::json!({
+        "scenes":[{"nodes":[0]}], "nodes":[{"name":"旧节点"},{"name":"未挂接"}]
+    }));
     asset.handle = handle;
     asset.phase = CachedGltfAssetPhase::Loading;
     asset.content_revision = revision;
@@ -20,7 +22,9 @@ fn stale_or_failed_file_results_preserve_the_previous_complete_index() {
     state.loading_asset_count = 1;
     let original = state.assets[&path].file.clone().unwrap();
     state.placement_asset_paths.insert("角色".into(), path.clone());
-    let selected = super::super::mounted::FileRow::at(&original, Some("角色".into()), 0, &state);
+    let row = |index| super::super::mounted::FileRow::at(&original, Some("角色".into()), original.index.node_row(index).unwrap(), &state);
+    let selected = row(0);
+    let loose = row(1);
     let replacement = CachedGltfAsset::test_file(&path, serde_json::json!({})).file.unwrap();
     assert!(!file::adopt(&mut state, &path, handle.id(), 1, Ok(replacement.clone())));
     assert!(std::sync::Arc::ptr_eq(state.assets[&path].file.as_ref().unwrap(), &original));
@@ -28,6 +32,14 @@ fn stale_or_failed_file_results_preserve_the_previous_complete_index() {
     assert_eq!(state.assets[&path].phase, CachedGltfAssetPhase::Failed);
     assert!(std::sync::Arc::ptr_eq(state.assets[&path].file.as_ref().unwrap(), &original));
     assert!(selected.current(&state), "失败时仍可从上一份完整目录检查所选行");
+    state.compact_tree = true;
+    assert!(!loose.current(&state));
+    state.compact_tree = false;
+    assert!(loose.current(&state), "显示独立节点时仍使用上次完整目录");
+    state.picked_file = Some(loose);
+    state.compact_tree = true;
+    session::reload_file_selection(&mut state, false);
+    assert!(state.picked_file.is_none(), "关闭分支后不能保留隐藏的选中行");
     invalidate_cached_paths(&mut state, BTreeSet::from([path.clone()]));
     assert!(file::adopt(&mut state, &path, handle.id(), 3, Ok(replacement.clone())));
     assert!(std::sync::Arc::ptr_eq(state.assets[&path].file.as_ref().unwrap(), &replacement));

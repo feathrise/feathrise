@@ -45,8 +45,9 @@ pub(super) fn advance(world: &mut World, probe: &mut Probe, fixture: &mut Fixtur
     use bridge::AnimationCommand::{NextClip, ToggleEditing};
     let ready = bridge::input_ready(world);
     let next = match stage {
+        // 新路径先显示磁盘模型，再采用作者文档。等两者一致再点片段，避免按下时仍是上一版目录。
         Tree(reopened) if expanded_model_ready(world, if reopened { SAVED } else { REOPENED })
-            && open_scene_tree(world)? => Select(reopened),
+            && ready && super::published(world) && open_scene_tree(world)? => Select(reopened),
         Select(reopened) if click_tree_item(world, fixture, ContentKind::Animation, 0)? => Open(reopened),
         Open(reopened) => {
             let button = bridge::composition_button(world, "open-clip");

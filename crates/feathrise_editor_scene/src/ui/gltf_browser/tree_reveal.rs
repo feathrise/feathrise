@@ -318,7 +318,7 @@ fn prepare(
     let Some(scene) = request.scene.as_ref().filter(|scene| Some(*scene) == editor.selected_scene_id.as_ref())
         else { reveal.pending = None; return; };
     if let TreeTarget::Mounted(file) = &request.target
-        && file.file.index.scene_view_depth(file.raw, browser.compact_tree).is_none()
+        && file.file.index.scene_row(file.raw, browser.compact_tree).is_err()
     {
         reveal.pending = None; // 当前场景树隐藏的旧查找结果不再展开祖先或进入行池。
         return;

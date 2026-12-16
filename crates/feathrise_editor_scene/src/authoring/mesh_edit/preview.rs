@@ -292,7 +292,7 @@ impl EditWorld<'_, '_> {
         let draft = session.draft.as_mut().expect("已校验场景");
         let index = delta.index;
         draft.placements.placements[index] = delta.after.clone();
-        draft.motion.set_surface_file(Some(delta.after_file.clone()));
+        draft.motion.set_main_file(Some(delta.after_file.clone()));
         draft.source_glb_edits = change.after.clone();
         session.push_bounded_water_history(EditorCommand::SourceGlbsChanged {
             before: change.before, after: change.after, bytes: change.bytes, coupled: None,

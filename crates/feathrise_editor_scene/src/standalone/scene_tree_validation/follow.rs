@@ -1,7 +1,7 @@
 //! 独占实窗验收：从真实 3D 拾取反向展开并滚动场景树，再从原查找入口定位同一场景的对象。
 
-use super::{ASSET_PATH, GROUP, MESH, MODEL, StartupScreenshot, branch_collapsed, click_control,
-    pointer_context, request_screenshot, scene_row, ui_visible, visible_scene_row};
+use super::{ASSET_PATH, COMPACT, GROUP, MESH, MODEL, StartupScreenshot, branch_collapsed, click_control,
+    named, pointer_context, request_screenshot, scene_row, set_compact, ui_visible, visible_scene_row};
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand, mesh_edit::{MeshEditAction, MeshEditState}},
     components::SceneEditorViewport,
@@ -37,7 +37,6 @@ const FAR: &str = "scene-tree-group-0";
 const OTHER: &str = "scene-tree-group-1";
 const COMPANION: &str = "scene-tree-group-2";
 const TOGGLE: &str = "跟随视口选择";
-const COMPACT: &str = "精简显示";
 const SEARCH: &str = "查找场景对象";
 const DIALOG: &str = "查找场景对象浮窗";
 const FIELD: &str = "场景树查找输入";
@@ -48,6 +47,7 @@ const SEARCH_SCREENSHOT: &str = "scene-tree-search.png";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::standalone::validation_fixture) enum Step {
+    FullTree(u8),
     Frame { pass: u8, attempt: u8 },
     Pick { pass: u8, attempt: u8, frame: u8 },
     VerifyPick { pass: u8, attempt: u8, elapsed: u8, stable: u8 },
@@ -111,7 +111,7 @@ pub(super) fn begin(world: &mut World, revision: &mut u64) -> Step {
     *revision = session.revision;
     let baseline = AuthoringBaseline::capture(session);
     world.insert_resource(baseline);
-    Step::Frame { pass: 0, attempt: 0 }
+    Step::FullTree(0)
 }
 
 pub(super) fn enabled(world: &World) -> bool {
@@ -145,6 +145,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64) ->
         world.insert_resource(current);
     }
     *step = match *step {
+        Step::FullTree(frame) => set_compact(world, false, frame)?.map_or(Step::Frame { pass: 0, attempt: 0 }, Step::FullTree),
         Step::Frame { pass, attempt } => {
             let sidebar = world.resource::<SceneEditorSidebarState>();
             if enabled(world) != (pass == 1) || sidebar.scene_tree.compact || sidebar.scene_config_expanded {
@@ -407,11 +408,6 @@ fn placement(pass: u8) -> &'static str { [MODEL, FAR, OTHER][usize::from(pass)] 
 
 fn window(world: &mut World) -> Result<Entity, String> {
     world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|_| "场景树定位验收缺少主窗口".into())
-}
-
-fn named(world: &mut World, name: &str) -> Option<Entity> {
-    world.query::<(Entity, &Name)>().iter(world).find_map(|(entity, item)|
-        (item.as_str() == name && ui_visible(world, entity)).then_some(entity))
 }
 
 fn placement_eye(world: &World, row: Entity) -> Option<Entity> {

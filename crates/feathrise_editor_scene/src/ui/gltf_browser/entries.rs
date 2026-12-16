@@ -492,9 +492,12 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
                     build.stage = BrowserEntryBuildStage::MissingWaterBinding;
                     continue;
                 };
-                let Some(depth) = file.index.scene_view_depth(raw, state.compact_tree) else {
-                    build.stage = BrowserEntryBuildStage::FileContent(file.index.view_next(raw, state.compact_tree));
-                    continue;
+                let depth = match file.index.scene_row(raw, state.compact_tree) {
+                    Ok(depth) => depth,
+                    Err(next) => {
+                        build.stage = BrowserEntryBuildStage::FileContent(next);
+                        continue;
+                    }
                 };
                 let item = super::mounted::FileRow::at(file, Some(placement.placement_id.clone()), raw, state);
                 let row = file.index.get(raw).unwrap();

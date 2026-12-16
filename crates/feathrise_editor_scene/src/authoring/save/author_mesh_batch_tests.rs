@@ -73,7 +73,7 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     assert_eq!(delta.after.mesh_lod, new.mesh_lod);
     let draft = session.draft.as_mut().unwrap();
     draft.placements.placements[1] = delta.after.clone();
-    draft.motion.set_surface_file(Some(delta.after_file.clone()));
+    draft.motion.set_main_file(Some(delta.after_file.clone()));
     draft.source_glb_edits = change.after;
     assert!(!source.input.current(&session));
     let (_, target, _) = crate::authoring::mesh_edit::main_scene_source(&session, 1).unwrap();
@@ -90,7 +90,7 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     assert!(matches!(delta.after.asset_target, ScenePlacementAssetTarget::Mesh { collision:true, .. }));
     let draft = session.draft.as_mut().unwrap();
     draft.placements.placements[1] = delta.after.clone();
-    draft.motion.set_surface_file(Some(delta.after_file.clone()));
+    draft.motion.set_main_file(Some(delta.after_file.clone()));
     draft.source_glb_edits = change.after;
     let (_, target, _) = crate::authoring::mesh_edit::main_scene_source(&session, 1).unwrap();
     let draft = session.draft.as_mut().unwrap();

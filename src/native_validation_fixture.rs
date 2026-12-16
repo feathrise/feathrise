@@ -414,6 +414,15 @@ fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(),
         } else {
             document["extras"]["feathrise_object_folders"] = json!(["验收目标"]);
         }
+        if mode.as_deref() == Some("1") {
+            let nodes = document["nodes"].as_array_mut().ok_or("场景树夹具缺少节点")?;
+            let mut removed = nodes.iter().find(|node| node["extras"]["feathrise_id"] == "sample-model")
+                .ok_or("场景树夹具缺少外部摆放")?.clone();
+            removed["name"] = json!("验收已移除摆放");
+            removed["extras"]["feathrise_id"] = json!("detached-placement");
+            nodes.push(removed);
+            nodes.push(json!({"name":"验收独立节点"})); // 非摆放节点必须保留。
+        }
         glb.json = std::borrow::Cow::Owned(serde_json::to_vec(&document).map_err(|error| error.to_string())?);
         fs::write(path, glb.to_vec().map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
     }

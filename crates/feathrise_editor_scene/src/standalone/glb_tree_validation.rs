@@ -3,7 +3,9 @@
 use super::{preview_ready_for, request_open_scene, scene_format_validation, validation_fixture};
 use validation_fixture::scene_tree::source_glb_entry;
 use crate::{
+    authoring::EditorAuthoringSession,
     resources::SceneEditorState,
+    types::EditorAction,
     ui::{
         asset_preview::{self, AnimationEditorState, AssetPreviewWorkspace, gltf_tree,
             animation::workflow_validation::{self as bridge, AnimationCommand}},
@@ -12,6 +14,7 @@ use crate::{
             self, EditorGltfBrowserState, SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText,
             content::{Index, Kind},
         },
+        scene_context_menu::{SceneMenuAction, visible_action_for_validation},
         scene_motion::validation::{check_object_axes, request_screenshot, screenshot_result, visible_keyed_track},
         vegetation_preset_editor::VegetationPresetEditorState,
     },
@@ -44,7 +47,8 @@ enum ObjectView { Normal, Preview, Edit }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     OpenScene,
-    SaveMigration(u64),
+    SaveScene { before: u64, migration: bool },
+    FullTree(u8),
     ExpandReference,
     ReadTree,
     SelectJointBeforeMesh,
@@ -76,6 +80,10 @@ enum Step {
     SaveReceipt,
     CloseClip,
     CheckScene,
+    ReferenceMenu(SceneMenuAction, u8),
+    ReferenceAction(SceneMenuAction),
+    UndoRemoval(SceneMenuAction),
+    Restored(SceneMenuAction),
     SourceMenu(u8),
     EditSource(u8),
     OpenFile,
@@ -193,6 +201,7 @@ fn drive(world: &mut World) {
                 "object_transform_axes":run.object_axes.map(|axes| axes.map(Entity::to_bits)),
                 "scene_object_sections":run.object_sections.as_ref().map(|ids| ids.iter().map(|e| e.to_bits()).collect::<Vec<_>>()),
                 "pose_targets":run.pose_targets, "scene_preview_and_edit":true, "scene_restored":true,
+                "animated_placement_remove_delete_undo":!run.save_from_scene,
                 "saved_clip":run.saved_clip, "physical_input":false,
                 "drag":run.save_from_scene.then(|| json!({"node":run.bone.as_ref().unwrap().0.id,
                     "time":run.key_time,"before":run.before.to_array(),"after":run.after.to_array()}))}),
@@ -219,7 +228,7 @@ fn drive(world: &mut World) {
 
 fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
     // 只有显式打开文件这一步可以切标签。即使内部动画状态正确，误开模型页也必须失败。
-    if !run.direct && !matches!(run.step, Step::OpenScene | Step::SaveMigration(_) | Step::EditSource(_) | Step::OpenFile)
+    if !run.direct && !matches!(run.step, Step::OpenScene | Step::SaveScene { .. } | Step::EditSource(_) | Step::OpenFile)
         && (world.resource::<VegetationPresetEditorState>().active_tab != PresetWorkspaceTab::Scene
             || world.resource::<AssetPreviewWorkspace>().has_tabs())
     {
@@ -245,25 +254,25 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 if session.loaded_migration_revision != Some(session.revision) {
                     return Err("打开夹具时出现非迁移的场景改动".into());
                 }
-                let sequence = session.successful_save_sequence;
-                let at = scene_format_validation::action_button(world, crate::types::EditorAction::Save)
-                    .and_then(|entity| world.get::<UiGlobalTransform>(entity))
-                    .map(|transform| transform.translation.as_dvec2());
-                if click(world, run, at) { run.step = Step::SaveMigration(sequence); }
+                save_scene(world, run, true);
             } else if validation_fixture::open_scene_tree(world)? {
-                run.step = Step::ExpandReference;
+                run.step = Step::FullTree(0);
             }
         }
-        Step::SaveMigration(before) => {
+        Step::SaveScene { before, migration } => {
             let session = world.resource::<crate::authoring::EditorAuthoringSession>();
             let editor = world.resource::<SceneEditorState>();
             if !session.saving && !editor.save_requested && !editor.dirty
                 && session.successful_save_sequence == before.wrapping_add(1)
             {
-                run.step = Step::OpenScene;
+                run.step = if migration { Step::OpenScene } else { Step::CheckScene };
             } else {
                 run.diagnostic = editor.status.clone();
             }
+        }
+        Step::FullTree(frame) => {
+            run.step = validation_fixture::scene_tree::set_compact(world, false, frame)?
+                .map_or(Step::ExpandReference, Step::FullTree);
         }
         Step::ExpandReference => {
             let scene = SceneId::parse(SCENE)?;
@@ -648,8 +657,53 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         Step::WaitForScenePicture => {
             if let Some(result) = screenshot_result(world) {
                 result?;
-                run.step = if run.save_from_scene { Step::ManageClip } else { Step::CloseClip };
+                run.step = if run.save_from_scene { Step::ManageClip }
+                    else { Step::ReferenceMenu(SceneMenuAction::RemoveGlb, 0) };
             }
+        }
+        Step::ReferenceMenu(action, frame) => {
+            if action != SceneMenuAction::EditSourceGlbAnimation
+                && (!world.resource::<AssetPreviewWorkspace>().scene_animation.as_ref()
+                    .is_some_and(|target| target.instance == PLACEMENT && !target.model_tool)
+                    || bridge::timeline_ruler(world).is_none() || !world.resource::<BindingState>().active)
+            { return Ok(false); }
+            run.step = source_glb_entry::open_menu(world, PLACEMENT, frame)?
+                .map_or(Step::ReferenceAction(action), |next| Step::ReferenceMenu(action, next));
+        }
+        Step::ReferenceAction(action) => {
+            let button = visible_action_for_validation(world, action);
+            if click_button(world, run, button) {
+                run.step = if action == SceneMenuAction::EditSourceGlbAnimation {
+                    Step::ReferenceMenu(SceneMenuAction::DeleteGlbFile, 0)
+                } else { Step::UndoRemoval(action) };
+            }
+        }
+        Step::UndoRemoval(action) => {
+            // 动画显示本身会隐藏原根，必须同时核对作者记录、源文件删除票据和另一个同源实例。
+            let draft = world.resource::<EditorAuthoringSession>().draft.as_ref().ok_or("缺少场景草稿")?;
+            if draft.placements.placements.iter().any(|item| item.id == PLACEMENT)
+                || world.resource::<AssetPreviewWorkspace>().scene_animation.is_some()
+                || world.resource::<BindingState>().active || bridge::timeline_ruler(world).is_some()
+                || placement_origin(world, PLACEMENT).is_some() || placement_origin(world, "second-model").is_none()
+            { return Ok(false); }
+            let draft = world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap();
+            if draft.glb_deletions.contains_key(PLACEMENT) != (action == SceneMenuAction::DeleteGlbFile)
+                || !world.resource::<SceneEditorState>().dirty || !run.path.is_file()
+            { return Err(format!("动画面板内 {action:?} 后源文件或删除票据不符")); }
+            let button = scene_format_validation::action_button(world, EditorAction::Undo);
+            if click_button(world, run, button) { run.step = Step::Restored(action); }
+        }
+        Step::Restored(action) => {
+            let draft = world.resource::<EditorAuthoringSession>().draft.as_ref().ok_or("缺少撤销后的场景草稿")?;
+            if placement_origin(world, PLACEMENT).is_none() { return Ok(false); }
+            if !draft.placements.placements.iter().any(|item| item.id == PLACEMENT && run.path.ends_with(&item.asset_path))
+                || draft.glb_deletions.contains_key(PLACEMENT) || !run.path.is_file()
+            { return Err(format!("撤销 {action:?} 后未恢复同一个 GLB 摆放")); }
+            if action == SceneMenuAction::RemoveGlb {
+                run.step = Step::ReferenceMenu(SceneMenuAction::EditSourceGlbAnimation, 0);
+            } else if world.resource::<SceneEditorState>().dirty {
+                save_scene(world, run, false);
+            } else { run.step = Step::CheckScene; }
         }
         Step::ManageClip => {
             let button = bridge::original_manage_button(world);
@@ -768,6 +822,12 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         Step::FailureImage => unreachable!(),
     }
     Ok(false)
+}
+
+fn save_scene(world: &mut World, run: &mut Run, migration: bool) {
+    let before = world.resource::<EditorAuthoringSession>().successful_save_sequence;
+    let button = scene_format_validation::action_button(world, EditorAction::Save);
+    if click_button(world, run, button) { run.step = Step::SaveScene { before, migration }; }
 }
 
 fn click_button(world: &mut World, run: &mut Run, button: Option<Entity>) -> bool {

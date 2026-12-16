@@ -38,6 +38,7 @@ pub(crate) struct BatchEnvironment<'w, 's> {
     pub(super) registry: Option<Res<'w, BuildingPresetRegistry>>,
     pub(super) clipmap: Option<Res<'w, feathrise_scene::DynamicClipmapGroundSurface>>,
     pub(super) terrain_queries: feathrise_scene::TerrainObjectQueries<'w, 's>,
+    animation: crate::ui::asset_preview::animation::AnimatedPlacement<'w>,
     pub(super) external_file_authors: crate::ui::file_manager::ExternalFileAuthors<'w>,
     pub(super) file_writes: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
     pub(super) close_buttons: Query<
@@ -524,9 +525,13 @@ fn accept_output(
             cancel(state, env);
         }
         BatchOutput::Deleted(Ok((history, updates, prepared))) => {
-            // 读取源摘要期间也可发生交接；先核对实际待删除路径，再动摆放、删除票据与历史。
-            if let Some(reason) = history.glb_delete.as_ref().and_then(|deletion| env.file_writes.as_ref()?
-                .write_blocker(&feathrise_editor_core::workspace_asset_root().join(deletion.relative()))) {
+            // 读取源摘要期间也可能开始调整姿势。采用前再核对目标，禁止移除尚未插入关键帧的实例。
+            let draft = session.draft.as_ref().unwrap();
+            let blocker = env.animation.temporary_pose_owner(&draft.scene_id)
+                .is_some_and(|id| prepared.contains(id)).then_some("请先插入或还原临时姿势")
+                .or_else(|| history.glb_delete.as_ref().and_then(|deletion| env.file_writes.as_ref()?
+                    .write_blocker(&feathrise_editor_core::workspace_asset_root().join(deletion.relative()))));
+            if let Some(reason) = blocker {
                 editor.status = reason.into();
                 retire(state, BatchIdentity::from_session(session, content(env, session)).unwrap(), (history, updates, prepared));
                 return;
@@ -537,7 +542,6 @@ fn accept_output(
                     (history, updates, prepared));
                 return; // 保存确认不推进作者修订，也必须使旧完整票据表失去采用信用。
             }
-            let draft = session.draft.as_ref().unwrap();
             if history.original_len != Some(draft.placements.placements.len())
                 || history
                     .removed

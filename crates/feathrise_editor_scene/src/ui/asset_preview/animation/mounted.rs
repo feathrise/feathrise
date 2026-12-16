@@ -18,12 +18,30 @@ use feathrise_scene_content::SceneId;
 
 #[derive(SystemParam)]
 pub(super) struct Roots<'w, 's> {
+    browser: Option<Res<'w, crate::ui::gltf_browser::EditorGltfBrowserState>>,
     index: Option<Res<'w, PlacementInstanceIndex>>,
     instances: Query<'w, 's, (Entity, &'static ScenePlacementInstance)>,
     poses: Query<'w, 's, (&'static GlobalTransform, Option<&'static Visibility>)>,
 }
 
 impl Roots<'_, '_> {
+    fn still_present(&self, session: &EditorAuthoringSession, target: &SceneAnimationTarget) -> bool {
+        let Some(draft) = session.draft.as_ref() else { return false; };
+        if draft.scene_id != target.scene || draft.source_glb_edits.version(&target.path).is_some() { return false; }
+        let records = &draft.placements.placements;
+        let mut record = records.get(target.index);
+        if record.is_none_or(|item| item.id != target.instance) {
+            // 删除别的摆放可能把末项交换到空位。树索引重建期间按删除票据判断，不扫描整份场景。
+            let Some(browser) = self.browser.as_ref() else { return false; };
+            let revision = session.placement_structure_revision;
+            if !browser.placement_index_ready(revision) {
+                return !session.placement_deletions.contains(&target.instance);
+            }
+            record = browser.placement_record_index(&target.instance, revision).and_then(|index| records.get(index));
+        }
+        record.is_some_and(|item| item.id == target.instance && item.asset_path == target.path && !item.editor.hidden)
+    }
+
     fn placement(&self, session: &EditorAuthoringSession, scene: &SceneId, id: &str, path: &str,
         current: Option<Entity>) -> Option<(Entity, Mat4)> {
         // 选择和动画都认领同一活动根，作者预览优先，多重活动实例不允许任选其一。
@@ -93,10 +111,7 @@ pub(super) fn maintain(
     let current = workspace.active_tab == PresetWorkspaceTab::Scene && editor.open && !editor.close_requested
         && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
         && editor.selected_scene_id.as_ref() == Some(&target.scene) && documents.asset_root() == target.asset_root
-        && session.draft.as_ref().is_some_and(|draft| draft.scene_id == target.scene
-            && draft.placements.placements.get(target.index).is_some_and(|item| item.id == target.instance
-                && item.asset_path == target.path && !item.editor.hidden)
-            && draft.source_glb_edits.version(&target.path).is_none())
+        && roots.still_present(&session, target)
         && if target.model_tool {
             // 形态键提交和退出网格都可能先归还输入。让当前文档收到异步回执，再交还场景快捷键。
             tools.active(target.id) || same_document && (animation.busy()
@@ -139,6 +154,12 @@ pub(crate) struct AnimatedPlacement<'w> {
 }
 
 impl AnimatedPlacement<'_> {
+    pub(crate) fn temporary_pose_owner(&self, scene: &SceneId) -> Option<&str> {
+        let target = self.media.as_ref()?.scene_animation.as_ref()?;
+        (!target.model_tool && &target.scene == scene && self.animation.as_ref()?.current()?.pose.is_some())
+            .then_some(target.instance.as_str())
+    }
+
     pub(crate) fn selected_joint(&self, scene: &SceneId, instance: &str) -> Option<&str> {
         let target = self.media.as_ref()?.scene_animation.as_ref()?;
         if target.model_tool || &target.scene != scene || target.instance != instance { return None; }

@@ -541,6 +541,35 @@ mod tests {
     }
 
     #[test]
+    fn mounted_animation_follows_the_same_instance_when_removing_another_placement() {
+        use crate::ui::gltf_browser::EditorGltfBrowserState;
+        let (mut app, _) = scene_app(SceneMenuAction::EditSourceGlbAnimation);
+        app.init_resource::<EditorGltfBrowserState>()
+            .add_systems(Update, super::super::mounted::maintain.before(open));
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let records = &mut session.draft.as_mut().unwrap().placements.placements;
+        let mut other = records[0].clone();
+        other.id = "other".into();
+        records.insert(0, other);
+        let request = app.world_mut().resource_mut::<SceneContextMenuState>().into_inner().ready.as_mut().unwrap();
+        let SceneObjectKey::Placement { index, .. } = &mut request.target.key else { unreachable!() };
+        *index = 1;
+        app.update();
+        let target = app.world().resource::<AssetPreviewWorkspace>().scene_animation.as_ref().unwrap();
+        let (tab, id) = (target.id, target.instance.clone());
+        app.world_mut().resource_mut::<SceneContextMenuState>().ready = None;
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        session.draft.as_mut().unwrap().placements.placements.swap_remove(0);
+        session.placement_structure_revision += 1;
+        let revision = session.placement_structure_revision;
+        app.update();
+        app.world_mut().resource_mut::<EditorGltfBrowserState>().select_indexed_test_placement(&id, 0, revision);
+        app.update();
+        let target = app.world().resource::<AssetPreviewWorkspace>().scene_animation.as_ref().unwrap();
+        assert_eq!((target.id, &target.instance), (tab, &id));
+    }
+
+    #[test]
     fn double_click_reuses_animated_instance_and_retires_when_source_changes() {
         use crate::ui::scene_motion::OpenSceneAnimation;
         use feathrise_editor_animation_model::request::SourceAnimationClip;

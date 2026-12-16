@@ -15,6 +15,7 @@ pub(crate) enum SceneObjectKey {
     PlacementTreeRoot,
     PlacementFolder { empty: bool },
     MainSceneGlb,
+    LooseNodes, // 仅主场景目录中的未挂接节点分组。
     MainSceneAnimation(String), // 显示名可重复，菜单以主场景片段的稳定 ID 定位。
     MainFileAnimation(usize), // 主场景原文件的普通 glTF 片段，用真实源序号打开预览时间轴。
     AuthorCategory(crate::ui::scene_layers::AuthorLayerCategory),
@@ -127,10 +128,11 @@ pub enum SceneMenuAction {
     NewBoundary,
     NewHumanoid,
     NewMotions,
+    CleanLoosePlacements,
 }
 
 impl SceneMenuAction {
-    pub(super) const ALL: [Self; 43] = [
+    pub(super) const ALL: [Self; 44] = [
         Self::Focus,
         Self::OpenCinematic,
         Self::ExpandDescendants,
@@ -167,6 +169,7 @@ impl SceneMenuAction {
         Self::DeleteGlbFile,
         Self::Delete,
         Self::DeleteSourceFolder,
+        Self::CleanLoosePlacements,
         Self::Visibility,
         Self::Lock,
         Self::BatchShow,
@@ -266,6 +269,7 @@ impl SceneMenuAction {
             Self::Copy if target.is_none_or(|target| !matches!(target.key, SceneObjectKey::Placement { .. })) => "复制副本",
             Self::Copy => "复制",
             Self::FillVegetation => "填充植被层",
+            Self::CleanLoosePlacements => "清理未引用的摆放节点",
             Self::Delete | Self::DeleteSourceFolder | Self::DeleteGlbFile => "删除",
             Self::RemoveGlb => "移除",
             Self::Visibility if target.is_some_and(|target| target.hidden) => "显示",
@@ -333,7 +337,7 @@ impl SceneObjectTarget {
         match &self.key {
             SceneObjectKey::PlacementTreeRoot | SceneObjectKey::AuthorCategory(_) => true,
             SceneObjectKey::PlacementFolder { .. } => draft.object_folders.contains(&self.name),
-            SceneObjectKey::MainSceneGlb => draft.placement_glb_hash.is_some(),
+            SceneObjectKey::MainSceneGlb | SceneObjectKey::LooseNodes => draft.placement_glb_hash.is_some(),
             SceneObjectKey::MainSceneAnimation(id) => draft.placement_glb_hash.is_some()
                 && draft.motion.clip_name_for(id).is_some(),
             SceneObjectKey::MainFileAnimation(source) => draft.placement_glb_hash.is_some()
@@ -493,6 +497,9 @@ impl SceneObjectTarget {
 
     fn supports(&self, action: SceneMenuAction) -> bool {
         if action.is_branch() || action.is_batch() || matches!(action, SceneMenuAction::OpenCinematic | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions) { return false; }
+        if action == SceneMenuAction::CleanLoosePlacements || self.key == SceneObjectKey::LooseNodes {
+            return action == SceneMenuAction::CleanLoosePlacements && self.key == SceneObjectKey::LooseNodes;
+        }
         if action == SceneMenuAction::FillVegetation {
             return matches!(self.key, SceneObjectKey::Surface { .. });
         }
@@ -627,7 +634,8 @@ impl SceneObjectTarget {
                 | SceneMenuAction::NewWindZone | SceneMenuAction::NewBoundary => !self.locked && !self.hidden,
                 SceneMenuAction::Rename | SceneMenuAction::RenameSourceNode => !self.locked,
                 SceneMenuAction::Delete if matches!(self.key, SceneObjectKey::MainSceneAnimation(_) | SceneObjectKey::Boundary { .. }) => !self.locked,
-                SceneMenuAction::NewSourceFolder | SceneMenuAction::DeleteSourceFolder => !self.locked && !self.hidden,
+                SceneMenuAction::NewSourceFolder | SceneMenuAction::DeleteSourceFolder
+                | SceneMenuAction::CleanLoosePlacements => !self.locked && !self.hidden,
                 SceneMenuAction::Delete if matches!(self.key, SceneObjectKey::PlacementFolder { empty: true }) => true,
                 SceneMenuAction::EditSourceGlb | SceneMenuAction::EditSourceGlbAnimation | SceneMenuAction::NewSourceGlbAnimation => !self.locked,
                 SceneMenuAction::RigOrWeights | SceneMenuAction::NewSourceMorph => !self.locked && !self.hidden,

@@ -15,7 +15,7 @@ use std::{collections::VecDeque, ops::Bound::{Excluded, Unbounded}, sync::Arc};
 
 #[derive(PartialEq, Eq)]
 enum Scope {
-    Scene(SceneId, u64, u64, u64),
+    Scene(SceneId, u64, u64, u64, bool),
     Asset(String, u64, bool),
 }
 
@@ -176,8 +176,8 @@ impl Search {
                     self.next_stage(Stage::Files(Some(slot.map_or(0, |i| i + 1))));
                     return Step::Continue;
                 };
-                if file.index.scene_view_depth(raw, browser.compact_tree).is_none() {
-                    self.index = file.index.view_next(raw, browser.compact_tree);
+                if let Err(next) = file.index.scene_row(raw, browser.compact_tree) {
+                    self.index = next;
                     return Step::Continue;
                 }
                 if instance.is_none() && row.kind == Kind::Animation {
@@ -258,7 +258,8 @@ fn advance(
     // 查询使用本帧的显示设置，旧结果在虚拟树采用新行序前就失效。
     let scope = view.path().map(|path| Scope::Asset(path.to_owned(), view.revision(), view.compact())).or_else(|| {
         let draft = session.draft.as_ref().filter(|draft| editor.selected_scene_id.as_ref() == Some(&draft.scene_id))?;
-        Some(Scope::Scene(draft.scene_id.clone(), session.revision, browser.entries_revision, inventory.generation()))
+        Some(Scope::Scene(draft.scene_id.clone(), session.revision, browser.entries_revision, inventory.generation(),
+            browser.compact_tree))
     });
     if let Some((revision, index)) = choice
         && let Some(search) = active.as_ref().filter(|search| Some(&search.scope) == scope.as_ref() && search.revision == revision && search.published)
@@ -345,6 +346,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compact_scene_search_skips_the_entire_loose_branch() {
+        use crate::ui::gltf_browser::{CachedGltfAsset, main_file::MainFile};
+        let draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+        let file = CachedGltfAsset::test_file("scene.glb", serde_json::json!({
+            "scenes":[{"nodes":[0]}], "nodes":[{"name":"保留甲"}, {"children":[2]}, {"name":"保留乙"}]
+        })).file.unwrap();
+        let mut browser = EditorGltfBrowserState { main_file: Some(MainFile::new(file, &Default::default())), ..default() };
+        for compact in [true, false] {
+            browser.compact_tree = compact;
+            let mut search = Search::new(0, Scope::Scene(draft.scene_id.clone(), 0, 0, 0, compact), "保留".into());
+            search.next_stage(Stage::Files(None));
+            let mut frame = SearchFrame::new(Default::default());
+            while matches!(search.scene_step(&draft, &browser, &mut frame, |_, _| None), Step::Continue) {}
+            let labels: Vec<_> = search.rows.iter().map(|row| row.label.as_str()).collect();
+            assert_eq!(labels, &["保留甲", "保留乙"][..if compact { 1 } else { 2 }]);
+        }
+    }
+
+    #[test]
     fn search_indexes_legacy_and_explicit_folders_once() {
         let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
         Arc::make_mut(&mut draft.object_folders).insert("Group A".into());
@@ -352,7 +372,7 @@ mod tests {
             placement_group_names: ["Group A".into(), "Group B".into()].into(),
             ..default()
         };
-        let mut search = Search::new(0, Scope::Scene(draft.scene_id.clone(), 0, 0, 0), "group".into());
+        let mut search = Search::new(0, Scope::Scene(draft.scene_id.clone(), 0, 0, 0, false), "group".into());
         search.next_stage(Stage::Folders(None));
         let mut frame = SearchFrame::new(Default::default());
         for _ in 0..3 { search.scene_step(&draft, &browser, &mut frame, |_, _| None); }

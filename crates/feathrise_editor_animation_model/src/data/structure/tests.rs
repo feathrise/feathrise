@@ -44,6 +44,38 @@ fn unskinned_preview_keeps_shared_mesh_and_morph_data() {
     assert_eq!(GlbStructure::from_bytes(&original).unwrap().json["meshes"][0]["primitives"][0]["attributes"]["JOINTS_0"], 1);
 }
 
+#[test]
+fn loose_placements_preserve_scene_roots_hierarchy_skin_animation_and_unknown_content() {
+    let stub = |id: usize| json!({"name":format!("old-{id}"),"extras":{
+        "feathrise_id":format!("object-{id}"), "feathrise_placement":json!({"asset_path":"models/123.glb"}).to_string()
+    }});
+    let mut nodes: Vec<_> = (0..13).map(stub).collect();
+    nodes[0]["children"] = json!([1]);
+    nodes[7]["extras"]["custom"] = json!(42);
+    nodes[8]["mesh"] = json!(0);
+    nodes[9] = json!({"name":"普通节点"});
+    nodes[10]["children"] = json!([11]);
+    let mut doc = fixture(&json!({
+        "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}, {"nodes":[2]}], "nodes":nodes,
+        "skins":[{"joints":[4], "skeleton":5}],
+        "animations":[{"channels":[{"target":{"node":3,"path":"translation"}},
+            {"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/nodes/6/scale"}}}}]}]
+    }), &[]);
+    // 只有尾部编号 12 可移除。下一笔释放中间编号，仍保留其他数字引用。
+    assert_eq!(doc.clean_loose_placements().unwrap(), 1);
+    assert_eq!(doc.json["nodes"].as_array().unwrap(), &nodes[..12]);
+    doc.json["animations"][0]["channels"][0]["target"]["node"] = json!(4);
+    assert_eq!(doc.clean_loose_placements().unwrap(), 1);
+    let mut reopened = GlbStructure::from_bytes(&doc.encode().unwrap()).unwrap();
+    assert_eq!(reopened.json["nodes"][3], json!({"extras":{(GlbStructure::EMPTY_PLACEMENT_SLOT):true}}));
+    assert_eq!(&reopened.json["nodes"].as_array().unwrap()[4..], &nodes[4..12]);
+    assert_eq!(reopened.clean_loose_placements().unwrap(), 0);
+    reopened.json["extensionsUsed"] = json!(["EXT_foreign_bindings"]);
+    let before = reopened.json.clone();
+    assert!(reopened.clean_loose_placements().is_err());
+    assert_eq!(reopened.json, before);
+}
+
 fn fixture(json: &Value, binary: &[u8]) -> GlbStructure {
     let chunks = [
         Chunk {

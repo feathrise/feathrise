@@ -133,7 +133,7 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
             "查找场景对象", "按名称查找当前场景中的对象，选择结果可定位到树行。", None, Some("Ctrl+F"),
         ),
         TooltipAction::SceneTreeCompact => (
-            "精简显示", "隐藏网格、图元、材质等 GLB 文件明细。关闭后恢复完整目录和展开状态。", None, None,
+            "精简显示", "隐藏网格、图元和资源组。场景树还会隐藏「未加入场景的节点」。关闭后恢复完整目录和展开状态。", None, None,
         ),
         TooltipAction::SceneTreeName => ("完整名称", "", None, None),
         TooltipAction::SceneTreeParticipation => (

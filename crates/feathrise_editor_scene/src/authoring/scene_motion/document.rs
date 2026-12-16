@@ -261,8 +261,8 @@ impl SceneMotionDocument {
     }
     pub(crate) fn main_file(&self) -> Option<&Arc<MainFile>> { self.file.as_ref() }
 
-    /// 表面事务只同步节点目录，保留其他动画及撤销记录。
-    pub(crate) fn set_surface_file(&mut self, file: Option<Arc<MainFile>>) { self.file = file; }
+    /// 表面编辑和未挂接节点清理只同步节点目录，保留其他动画及撤销记录。
+    pub(crate) fn set_main_file(&mut self, file: Option<Arc<MainFile>>) { self.file = file; }
     pub(crate) fn tree_clip_count(&self) -> usize { self.clips.directory.len() }
     pub(crate) fn tree_clip_at(&self, visible: usize) -> Option<SceneTreeClip<'_>> {
         self.clips.directory.at(visible, &self.clips.items)

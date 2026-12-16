@@ -15,6 +15,7 @@ mod mesh;
 mod surface_work;
 pub use mesh::{EditFace, MeshEditingData};
 pub use mesh::{MeshModifierEdit, MeshModifiers};
+mod loose_placements;
 mod author_mesh; // 场景作者配方沿用同一完整 GLB 草稿与历史，不退化成三角网格。
 mod morph;
 mod weights;

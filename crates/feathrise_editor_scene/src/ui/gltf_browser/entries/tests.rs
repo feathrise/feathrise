@@ -170,7 +170,7 @@ fn standalone_and_two_placements_show_the_same_content_and_fold_independently() 
 }
 
 #[test]
-fn scene_tree_omits_marker_rows_but_the_standalone_glb_keeps_them() {
+fn compact_scene_hides_loose_branches_but_the_standalone_glb_keeps_them() {
     use crate::ui::gltf_browser::{content::{Kind, Tree}, main_file::MainFile};
     use serde_json::json;
     use std::sync::atomic::AtomicBool;
@@ -181,7 +181,8 @@ fn scene_tree_omits_marker_rows_but_the_standalone_glb_keeps_them() {
     let json = json!({
         "scenes":[{"nodes":[0,1,2]}], "nodes":[
             {"name":"Feathrise","extras":{"feathrise_scene_id":"map-local","feathrise_scene_version":feathrise_scene_content::SCENE_SCHEMA_VERSION}},
-            {"name":"Feathrise"}, {"name":"组","children":[3]}, {"name":"网格","mesh":0}],
+            {"name":"Feathrise"}, {"name":"组","children":[3]}, {"name":"网格","mesh":0},
+            {"name":"已移除","children":[5]}, {"name":"下级","mesh":0}],
         "meshes":[{"primitives":[{}]}]
     });
     let main = CachedGltfAsset::test_file(main_path, json.clone()).file.unwrap();
@@ -189,18 +190,27 @@ fn scene_tree_omits_marker_rows_but_the_standalone_glb_keeps_them() {
         main_glb_path: Some(main_path.into()), main_file: Some(MainFile::new(main.clone(), &Default::default())),
         placement_asset_paths: [(source.placement_id.clone(), source_path.clone())].into(),
         expanded_placements: [source.placement_id.clone()].into_iter().collect(),
-        signature: vec![source], ..Default::default()
+        signature: vec![source], compact_tree: true, ..Default::default()
     };
     state.assets.insert(source_path.clone(), CachedGltfAsset::test_file(&source_path, json));
     request_visible_entries_rebuild(&mut state);
     assert!(advance_visible_entries_build(&mut state));
-    for instance in [None, Some("instance-0")] {
-        let nodes: Vec<_> = state.entries.iter().filter_map(|entry| {
+    let visible = |state: &EditorGltfBrowserState, instance: Option<&str>| {
+        state.entries.iter().filter_map(|entry| {
             let EditorGltfBrowserEntryKind::FileContent(row) = &entry.kind else { return None; };
             let node = row.file.index.get(row.raw)?;
             (row.instance.as_deref() == instance && node.kind == Kind::Node).then_some(node.index)
-        }).collect();
-        assert_eq!(nodes, [1, 2, 3]);
+        }).collect::<Vec<_>>()
+    };
+    for instance in [None, Some("instance-0")] {
+        assert_eq!(visible(&state, instance), [1, 2, 3]);
+    }
+    state.compact_tree = false;
+    request_visible_entries_rebuild(&mut state);
+    state.retirement.advance_frame();
+    assert!(advance_visible_entries_build(&mut state));
+    for instance in [None, Some("instance-0")] {
+        assert_eq!(visible(&state, instance), [1, 2, 3, 4, 5]);
     }
     let standalone = Tree::new(main.index.clone(), &AtomicBool::new(false)).unwrap();
     let marker = standalone.node_row(0).unwrap();
@@ -208,6 +218,7 @@ fn scene_tree_omits_marker_rows_but_the_standalone_glb_keeps_them() {
     assert_eq!(standalone.get(marker).unwrap().name, "Feathrise");
     assert_eq!(standalone.parent(standalone.node_row(3).unwrap()), standalone.node_row(2));
     assert!(standalone.scene_mesh_row(3).is_some());
+    assert!(standalone.visible_position(standalone.node_row(5).unwrap()).is_some());
 }
 
 #[test]

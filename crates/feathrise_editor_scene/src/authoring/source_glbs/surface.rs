@@ -164,6 +164,7 @@ impl SurfaceDraft {
         let preview_requires_rewrite = self.document.requires_self_contained_preview();
         let mut result = input.before.clone();
         let version = SourceGlbVersion {
+            cleanup: None,
             original_hash: self.original_hash.clone(), original: self.original.clone(), external: self.external.clone(),
             content_hash, bytes: bytes.clone(), file,
             original_node_poses: previous.map(|v| v.original_node_poses.clone()).unwrap_or_default(),

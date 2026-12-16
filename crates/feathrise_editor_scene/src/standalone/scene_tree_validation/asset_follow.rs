@@ -1,7 +1,7 @@
 //! 在原生编辑器中验证普通 GLB 画布与场景共用的跟随按钮和虚拟树。
 
 use super::{
-    ASSET_PATH, COMPACT, DIALOG, FIELD, MESH, RESULT, SEARCH, TOGGLE, click_control, enabled, named,
+    ASSET_PATH, DIALOG, FIELD, MESH, RESULT, SEARCH, TOGGLE, click_control, enabled, named, set_compact,
     pointer_click, request_screenshot, screenshot_ready, ui_visible, window, window_event,
 };
 use crate::{
@@ -178,8 +178,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
         }
         Step::Compact { enable, frame } => {
             if world.run_system_cached(current_tree).ok().flatten().is_none() { return Ok(None); }
-            let Some(button) = named(world, COMPACT) else { return Ok(None); };
-            let next = click_control(world, button, frame)?;
+            let next = set_compact(world, enable, frame)?;
             next.map_or(if enable { Step::Collapse { search: false, frame: 0 } }
                 else { Step::Toggle { enable: true, frame: 0 } }, |frame| Step::Compact { enable, frame })
         }

@@ -145,11 +145,15 @@ impl EditorSidebarHelp {
 }
 
 /// 场景和普通 GLB 共用的工程级树设置，由独立宿主负责保存。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SceneTreeSettings {
     pub follow_selection: bool,
     pub compact: bool,
+}
+
+impl Default for SceneTreeSettings {
+    fn default() -> Self { Self { follow_selection: false, compact: true } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -84,6 +84,12 @@ impl MainFile {
         Arc::new(Self { file, draft_geometry, draft_node, native_start, by_raw, by_id, scene_nodes, owners })
     }
 
+    /// 清理只改动无父级、未挂接的摆放节点，活动场景的节点号和稳定身份沿用原目录。
+    pub(crate) fn after_cleanup(&self, file: Arc<MountedFile>) -> Arc<Self> {
+        let ids = self.by_raw.iter().map(|(&raw, id)| (self.file.index.get(raw).unwrap().index, id.to_string())).collect();
+        Self::new_with_previous(file, &ids, Some(self))
+    }
+
     pub(super) fn draft_builtin(&self, target: &ScenePlacementAssetTarget) -> &Arc<MountedFile> {
         // 灯具和风区保存为无网格节点，创建后先用同结构的叶节点绑定作者记录。
         if crate::authoring::is_builtin_mesh(target) { &self.draft_geometry } else { &self.draft_node }
@@ -164,9 +170,9 @@ impl MainRows {
     pub(super) fn step(&mut self, main: &MainFile, compact: bool, collapsed: impl FnOnce(usize) -> bool, relocate: impl FnOnce(&str) -> bool) -> MainStep {
         if self.raw >= self.end { return MainStep::Done; }
         let raw = self.raw;
-        let Some(depth) = main.file.index.scene_view_depth(raw, compact) else {
-            self.raw = main.file.index.view_next(raw, compact);
-            return MainStep::Skipped;
+        let depth = match main.file.index.scene_row(raw, compact) {
+            Ok(depth) => depth,
+            Err(next) => { self.raw = next; return MainStep::Skipped; }
         };
         // 无组的内嵌摆放仍是文件中原位置的节点；显式移入场景文件夹的摆放才转交场景编排。
         let placement = main.placement_at(raw).is_some_and(relocate);

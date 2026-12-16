@@ -173,6 +173,11 @@ fn target(
         return Err("GLB 目标已变化、隐藏或锁定".into());
     }
     let draft = session.draft.as_ref().ok_or("场景尚未打开")?;
+    if object.key == SceneObjectKey::LooseNodes {
+        let path = draft.placements_path();
+        draft.source_glb_edits.verify_scene(&path, draft.placement_glb_hash.as_deref())?;
+        return Ok(SourceGlbTarget { path, node: None, world: Mat4::IDENTITY });
+    }
     resolve_source_target(object, draft, hierarchy_changed)
 }
 
@@ -397,7 +402,11 @@ fn advance(
         } else {
             match result {
                 Ok(Some((after, bytes))) => {
-                    session.draft.as_mut().unwrap().source_glb_edits = after.clone();
+                    let draft = session.draft.as_mut().unwrap();
+                    let cleanup = after.cleanup_since(&pending.before);
+                    if let Some(change) = cleanup { draft.motion.set_main_file(Some(change.after.clone())); }
+                    let status = cleanup.map(|change| format!("已清理 {} 个未引用的摆放节点，可撤销。保存场景后生效，源文件保留", change.count));
+                    draft.source_glb_edits = after.clone();
                     let coupled = pending.coupled.filter(|paths| paths.iter().all(|path| pending.before.differs_at(&after, path)));
                     let command = EditorCommand::SourceGlbsChanged {
                         before: pending.before,
@@ -409,7 +418,7 @@ fn advance(
                     session.push_bounded_history_retiring(command, &mut retired);
                     retirement.push(retired);
                     session.mark_changed(&mut editor);
-                    editor.status = "源 GLB 草稿已修改，保存场景将写回源文件".into();
+                    editor.status = status.unwrap_or_else(|| "源 GLB 草稿已修改，保存场景将写回源文件".into());
                     if let Some(guard) = pending.receipt {
                         receipts.write(SourceGlbReceipt { id: guard.id, result: Ok(true) });
                     }
@@ -447,7 +456,8 @@ fn advance(
             let source_action = match request.action {
                 SceneMenuAction::NewGlbCuboid | SceneMenuAction::NewGlbPlane =>
                     matches!(request.target.key, SceneObjectKey::Placement { mesh: None, .. }),
-                SceneMenuAction::RenameSourceNode | SceneMenuAction::NewSourceFolder | SceneMenuAction::DeleteSourceFolder => true,
+                SceneMenuAction::RenameSourceNode | SceneMenuAction::NewSourceFolder
+                | SceneMenuAction::DeleteSourceFolder | SceneMenuAction::CleanLoosePlacements => true,
                 _ => false,
             };
             source_action && request.target.allows(request.action)
@@ -501,6 +511,10 @@ fn advance(
                     SourceGlbOperation::Rename { name: request.name.clone(), expected_hash: None }
                 }
                 SceneMenuAction::DeleteSourceFolder => SourceGlbOperation::DeleteFolder,
+                SceneMenuAction::CleanLoosePlacements => {
+                    let main = session.draft.as_ref().and_then(|draft| draft.motion.main_file()).ok_or("主场景目录尚未就绪")?;
+                    SourceGlbOperation::CleanLoosePlacements(main.clone())
+                }
                 SceneMenuAction::NewGlbCuboid | SceneMenuAction::NewGlbPlane => {
                     let plane = request.action == SceneMenuAction::NewGlbPlane;
                     let world_center = if plane { Some(viewport.as_deref().ok_or("场景中心尚未就绪")?.scene_center) }

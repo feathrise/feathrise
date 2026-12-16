@@ -130,12 +130,14 @@ impl MoveInputContext<'_, '_> {
     }
 
     pub(crate) fn batch_available(&self, editor: &SceneEditorState) -> bool {
-        editor.tool == EditorTool::Inspect && self.tree_batch_available(editor)
+        editor.tool == EditorTool::Inspect && !self.mesh_edit_active() && self.scene_commands_available(editor)
     }
 
-    /// 右键菜单锁定明确树行，工具模式只限制视口快捷键，不影响该菜单入口。
+    /// 树菜单已锁定具体摆放。源动画只接管视口和快捷键，原位建模、绑骨等工具仍独占文档。
     pub(crate) fn tree_batch_available(&self, editor: &SceneEditorState) -> bool {
-        !self.mesh_edit_active() && self.scene_commands_available(editor)
+        self.window_focused() && !self.mesh_edit_active() && self.scene_tab_ready(editor)
+            && self.lod.ready() && !self.field_owns_input()
+            && !self.media.as_ref().is_some_and(|media| media.scene_tool_active())
     }
 
     fn mesh_edit_active(&self) -> bool {
@@ -195,9 +197,12 @@ impl MoveInputContext<'_, '_> {
         self.windows.single().map_or(true, |window| window.focused)
     }
 
+    fn scene_tab_ready(&self, editor: &SceneEditorState) -> bool {
+        !self.asset_host() && self.common_document_ready(editor)
+    }
+
     fn document_ready(&self, editor: &SceneEditorState) -> bool {
-        self.workspace.active_tab == PresetWorkspaceTab::Scene && self.common_document_ready(editor)
-            && self.media.as_ref().is_none_or(|media| media.scene_animation.is_none())
+        self.scene_tab_ready(editor) && self.media.as_ref().is_none_or(|media| media.scene_animation.is_none())
     }
 
     fn common_document_ready(&self, editor: &SceneEditorState) -> bool {

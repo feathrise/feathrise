@@ -80,6 +80,7 @@ pub(crate) struct Index {
     scene_zero: Range<usize>,
     default_scene: usize,
     scenes: Range<usize>,
+    loose_nodes: Range<usize>,
     default_folds: Vec<usize>,
     compact_branches: Vec<bool>,
     long_names: HashMap<usize, Option<String>>,
@@ -111,6 +112,7 @@ impl Index {
         let mut mesh_rows = HashMap::new();
         let mut scene_zero_start = None;
         let mut scenes = None;
+        let mut loose_root = None;
         let mut default_folds = Vec::new();
         let mut compact_branches = vec![false; rows.len()];
         let mut long_names = HashMap::new();
@@ -125,6 +127,7 @@ impl Index {
                 scenes = Some((scenes.map_or(index, |(first, _)| first), index));
                 if row.index == 0 { scene_zero_start = Some(index); }
             }
+            if row.kind == Kind::LooseNodes { loose_root = Some(index); }
             if matches!(row.kind, Kind::Mesh(_)) { mesh_rows.entry(row.index).or_insert(index); }
             if matches!(row.kind, Kind::Resources(_)) { default_folds.push(index); }
             if row.name.chars().nth(CAPTION_CHARS).is_some() {
@@ -145,7 +148,8 @@ impl Index {
         }
         let scene_zero = scene_zero_start.map_or(0..0, |raw| raw..ends[raw]);
         let scenes = scenes.map_or(0..0, |(first, last)| first..ends[last]);
-        Ok(Self { rows, ends, parents, node_rows, node_identities: Mutex::new(HashMap::new()), mesh_rows, scene_zero, default_scene: 0, scenes, default_folds, compact_branches,
+        let loose_nodes = loose_root.map_or(0..0, |root| root..ends[root]);
+        Ok(Self { loose_nodes, rows, ends, parents, node_rows, node_identities: Mutex::new(HashMap::new()), mesh_rows, scene_zero, default_scene: 0, scenes, default_folds, compact_branches,
             long_names, scene_metadata_node: None, details: Default::default() })
     }
 
@@ -191,12 +195,22 @@ impl Index {
         self.tree_depth(raw)
     }
 
-    /// 仅场景作者树略去元数据空节点。独立 GLB 保留原目录、源节点号和全部资源关系。
-    pub(super) fn scene_view_depth(&self, raw: usize, compact: bool) -> Option<usize> {
-        if self.scene_metadata_node.is_some_and(|node|
+    /// 场景树和查找共用分支筛选。精简时整支跳过未挂接节点，独立 GLB 仍可检查这些源节点。
+    fn scene_skip(&self, raw: usize, compact: bool) -> Option<usize> {
+        if compact && self.loose_nodes.contains(&raw) { return Some(self.loose_nodes.end); }
+        self.scene_metadata_node.is_some_and(|node|
             self.get(raw).is_some_and(|row| row.kind == Kind::Node && row.index == node))
-        { return None; }
-        self.view_depth(raw, compact)
+            .then_some(raw + 1)
+    }
+
+    pub(super) fn scene_row(&self, raw: usize, compact: bool) -> Result<usize, usize> {
+        if let Some(next) = self.scene_skip(raw, compact) { return Err(next); }
+        self.view_depth(raw, compact).ok_or_else(|| self.view_next(raw, compact))
+    }
+
+    /// 精简时网格和图元仍可由所属对象承接选中，未挂接分支没有场景对象可承接。
+    pub(super) fn scene_selection_valid(&self, raw: usize, compact: bool) -> bool {
+        self.scene_skip(raw, compact).is_none() && self.tree_depth(raw).is_some()
     }
 
     pub(crate) fn view_next(&self, raw: usize, compact: bool) -> usize {
@@ -659,6 +673,14 @@ struct Node {
 }
 
 impl Node {
+    fn is_empty_placement_slot(&self) -> bool {
+        use feathrise_editor_animation_model::data::GlbStructure;
+        self.name.is_none() && self.children.is_empty() && self.mesh.is_none() && self.skin.is_none()
+            && self.camera.is_none() && self.extensions.is_null()
+            && self.extras.as_object().is_some_and(|fields| fields.len() == 1)
+            && self.extras[GlbStructure::EMPTY_PLACEMENT_SLOT].as_bool() == Some(true)
+    }
+
     fn is_scene_metadata(&self) -> bool {
         use feathrise_scene_content::{SCENE_SCHEMA_VERSION, SceneId};
         // 场景协议以 extras 标记默认场景中的根空节点。带内容的对象始终按普通 GLB 节点保留。
@@ -927,7 +949,12 @@ impl Build<'_> {
             .iter()
             .enumerate()
             .filter_map(|(index, &parented)| {
-                (!parented && self.visited[index] == 0).then_some(index)
+                if parented || self.visited[index] != 0 { return None; }
+                if self.document.nodes[index].is_empty_placement_slot() {
+                    self.visited[index] = scene_count + 1;
+                    return None;
+                }
+                Some(index)
             })
             .collect();
         if !loose.is_empty() {

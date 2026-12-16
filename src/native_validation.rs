@@ -1139,6 +1139,12 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     if original == applied || source["nodes"][0]["scale"][0].as_f64() != Some(1.0)
         || source["accessors"][applied]["max"][0].as_f64() != baseline["accessors"][original]["max"][0].as_f64().map(|x| x * 2.0)
     { return Err("应用缩放后没有归一姿态并写入二倍的真实源网格几何".into()); }
+    let nodes = folder_document["nodes"].as_array().ok_or("清理后主 GLB 缺少节点表")?;
+    if nodes.iter().any(|node| node["extras"]["feathrise_id"] == "detached-placement" || node["name"] == "验收已移除摆放")
+        || !nodes.iter().any(|node| node["name"] == "验收独立节点") {
+        return Err("清理未移除旧摆放数据或误删了独立节点".into());
+    }
+    let loose_menu = read_author_screenshot(&output.join("scene-tree-loose-menu.png"))?;
     let screenshot = read_author_screenshot(&output.join("scene-tree-startup.png"))?;
     let coordinates = read_author_screenshot(&output.join("scene-tree-glb-coordinates.png"))?;
     let cube_properties = read_author_screenshot(&output.join("scene-tree-cube-properties.png"))?;
@@ -1149,7 +1155,7 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     let local_lights = (!saved_light_ids.is_null()).then(|| read_author_screenshot(&output.join("scene-tree-local-lights.png"))).transpose()?;
     let point_range = (!saved_light_ids.is_null()).then(|| read_author_screenshot(&output.join("scene-tree-point-light-range.png"))).transpose()?;
     steps.push(json!({"stage":"scene_tree_startup_in_original_editor","passed":true,"report":observed,"saved_placement_id":placement,
-        "startup_screenshot":screenshot,"source_coordinates_screenshot":coordinates,"mesh_properties_screenshot":cube_properties,
+        "loose_cleanup_menu":loose_menu,"startup_screenshot":screenshot,"source_coordinates_screenshot":coordinates,"mesh_properties_screenshot":cube_properties,
         "drag_preview_screenshot":drag_preview,"nested_folder_screenshot":nested_folder,"creation_submenu_screenshot":creation_submenu,
         "still_water_screenshot":still_water,"saved_still_water":stored_water,
         "local_lights_screenshot":local_lights,"point_range_screenshot":point_range,"saved_local_lights":saved_light_ids,"saved_light_optics":saved_light_optics,
@@ -1167,6 +1173,7 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         return Err(format!("重开工程后静水子行参与、锁定或临时显隐不符：{}", node["reopened_still_water"]));
     }
     if reopened["author_save_requested"] != false || node["placement"] != "sample-model"
+        || node["reopened_loose_visible"] != true
         || node["local_x"].as_f64() != Some(1.25) || node["world_x"].as_f64() != Some(7.5)
         || node["reopened_folder_parent"] != "验收目标" || node["reopened_folder_members"] != 2
         || node["reopened_created_child_parent"] != "验收文件夹"

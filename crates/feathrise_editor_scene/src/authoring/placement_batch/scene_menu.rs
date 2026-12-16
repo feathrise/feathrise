@@ -123,13 +123,44 @@ mod tests {
         },
     };
     use bevy::ecs::system::RunSystemOnce;
+    use feathrise_editor_animation_model::{
+        data::tests::test_document, media::SceneAnimationTarget, resources::{AnimationEditorState, Session},
+        types::PoseProperty,
+    };
+
+    fn mount(app: &mut App, index: usize, model_tool: bool) {
+        let draft = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap();
+        let record = &draft.placements.placements[index];
+        let target = SceneAnimationTarget {
+            id: 1, asset_root: default(), scene: draft.scene_id.clone(), instance: record.id.clone(),
+            index, path: record.asset_path.clone(), root: Entity::PLACEHOLDER,
+            world: Mat4::IDENTITY, layer: 0, model_tool,
+        };
+        app.insert_resource(crate::ui::asset_preview::AssetPreviewWorkspace {
+            scene_animation: Some(target), ..default()
+        });
+    }
+
+    #[test]
+    fn scene_tree_actions_do_not_release_animation_shortcuts_or_override_model_tools() {
+        let (mut app, _, _) = base_app();
+        app.world_mut().resource_mut::<SceneEditorState>().tool = crate::types::EditorTool::Inspect;
+        let gates = |context: MoveInputContext, editor: Res<SceneEditorState>|
+            (context.tree_batch_available(&editor), context.batch_available(&editor));
+        assert_eq!(app.world_mut().run_system_once(gates).unwrap(), (true, true));
+        mount(&mut app, 0, false);
+        assert_eq!(app.world_mut().run_system_once(gates).unwrap(), (true, false));
+        mount(&mut app, 0, true);
+        assert_eq!(app.world_mut().run_system_once(gates).unwrap(), (false, false));
+    }
 
     #[test]
     fn scene_context_menu_copy_and_delete_keep_the_complete_frozen_record_and_single_history() {
-        for (action, cuboid) in [
+        for (action, temporary_pose) in [
             (SceneMenuAction::Copy, false),
             (SceneMenuAction::RemoveGlb, false),
-            (SceneMenuAction::Delete, true),
+            (SceneMenuAction::RemoveGlb, true),
+            (SceneMenuAction::Delete, false),
         ] {
             let (mut app, _, _) = base_app();
             app.init_resource::<PlacementBatchState>()
@@ -156,7 +187,7 @@ mod tests {
                 let draft = session.draft.as_mut().unwrap();
                 let mut record = draft.placements.placements[0].clone();
                 record.id = "right-clicked".into();
-                if cuboid {
+                if action == SceneMenuAction::Delete {
                     record.asset_path.clear();
                     record.asset_target = feathrise_scene_content::ScenePlacementAssetTarget::Cuboid {
                         size_mm: [1000; 3], color_srgb: [160; 3], roughness_milli: 600, collision: false,
@@ -179,6 +210,9 @@ mod tests {
                     copyable: true,
                 }
             };
+            if action == SceneMenuAction::RemoveGlb {
+                mount(&mut app, 1, false);
+            }
             let mut menu = SceneContextMenuState::default();
             menu.ready = Some(SceneObjectRequest {
                 target,
@@ -197,6 +231,16 @@ mod tests {
                 .resource_mut::<SceneContextMenuState>()
                 .ready = None;
             assert!(app.world().resource::<PlacementBatchState>().busy());
+            if temporary_pose {
+                // 首次检查通过后才开始摆姿势，后台结果返回时也必须保护当前实例。
+                let mut animation = AnimationEditorState::default();
+                let mut clip = Session::new(test_document());
+                assert!(clip.set_pose(0, Transform::from_xyz(2., 0., 0.), PoseProperty::Translation));
+                let path = std::path::PathBuf::from("gltf/test.glb");
+                animation.sessions.insert(path.clone(), clip);
+                animation.active = Some(path);
+                app.insert_resource(animation);
+            }
             // 正式 Cursor 同步把菜单选中的对象投影为选集，必须在后台捕获消费前实际换代。
             let revision = app.world().resource::<PlacementSelectionSet>().revision;
             app.world_mut().run_system_once(advance_multi_selection).unwrap();
@@ -211,7 +255,11 @@ mod tests {
             assert_eq!(app.world().resource::<SceneEditorState>().tool, crate::types::EditorTool::Vegetation);
             let records = &session.draft.as_ref().unwrap().placements.placements;
             assert_eq!(records[0].id, "move-test");
-            if action == SceneMenuAction::Copy {
+            if temporary_pose {
+                assert!(app.world().resource::<SceneEditorState>().status.contains("临时姿势"));
+                assert!(app.world().resource::<AnimationEditorState>().current().unwrap().pose.is_some());
+                assert!(session.undo.is_empty() && records.len() == 2);
+            } else if action == SceneMenuAction::Copy {
                 let clipboard = app
                     .world()
                     .resource::<PlacementBatchState>()

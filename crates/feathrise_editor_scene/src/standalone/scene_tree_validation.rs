@@ -55,6 +55,8 @@ pub(super) use source_mesh_entry::advance_saved_source_glb;
 mod environment;
 #[path = "scene_tree_validation/follow.rs"]
 mod follow;
+#[path = "scene_tree_validation/loose.rs"]
+mod loose;
 #[path = "scene_tree_validation/lights.rs"]
 mod lights;
 #[path = "scene_tree_validation/wind_zone.rs"]
@@ -108,6 +110,7 @@ pub(super) enum Step {
     CreateWindZone(creation::Stage),
     StartupTreeReady,
     StartupScreenshot,
+    Loose(loose::Stage),
     StillWater(still_water::Step),
     StillWaterScreenshot,
     SelectCube,
@@ -304,6 +307,7 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
         Some(json!({"placement": MODEL, "local_x": world.get::<Transform>(entity)?.translation.x,
             "world_x": world.get::<GlobalTransform>(entity)?.translation().x,
             "reopened_folder_parent": folder_parent, "reopened_folder_members": folder_members,
+            "reopened_loose_visible": loose::visible(world, "验收独立节点"),
             "reopened_created_child_parent": child_parent, "reopened_empty_glbs": restored_glbs,
             "reopened_picked_glb": restored_picked, "reopened_local_lights":local_lights, "reopened_still_water": still_water::proof(world)}))
     })
@@ -319,7 +323,7 @@ pub(super) fn advance(
     let session = world.resource::<EditorAuthoringSession>();
     if session.revision != *revision && !(follow_only() && matches!(step, Step::Open))
         && !matches!(step, Step::SourceSpaceEdited | Step::MeshScaleApplied | Step::MeshRenamed
-        | Step::FolderRenamed | Step::ChildFolderCreated | Step::CreateObjects(_) | Step::CreateLights(_) | Step::FolderDropped(_) | Step::StillWater(_)
+        | Step::FolderRenamed | Step::ChildFolderCreated | Step::CreateObjects(_) | Step::CreateLights(_) | Step::FolderDropped(_) | Step::StillWater(_) | Step::Loose(_)
         | Step::AirWall(_) | Step::NativeMesh(_) | Step::BlenderHandoff(_) | Step::Environment(_) | Step::Follow(_) | Step::CreateWindZone(_))
     {
         return Err(format!("切换视口工具和树行选择不应修改场景修订：{step:?}，{} → {}", *revision, session.revision));
@@ -414,8 +418,13 @@ pub(super) fn advance(
             {
                 result?;
                 world.remove_resource::<StartupScreenshot>();
-                *step = Step::StillWater(still_water::Step::Click(0, 0));
+                *step = Step::Loose(loose::Stage::Show(0));
             }
+        }
+        Step::Loose(mut stage) => {
+            *step = if loose::advance(world, &mut stage, revision, pulse)? {
+                Step::StillWater(still_water::Step::Click(0, 0))
+            } else { Step::Loose(stage) };
         }
         Step::StillWater(mut action) => {
             if still_water::advance(world, &mut action, revision)? {
@@ -1023,6 +1032,20 @@ fn request_checked_screenshot(world: &mut World, name: &str, screenshot: Screens
 fn visible_text(world: &mut World, label: &str) -> bool {
     world.query::<(Entity, &Text)>().iter(world)
         .any(|(entity, text)| text.as_str() == label && ui_visible(world, entity))
+}
+
+const COMPACT: &str = "精简显示";
+
+fn named(world: &mut World, name: &str) -> Option<Entity> {
+    world.query::<(Entity, &Name)>().iter(world).find_map(|(entity, item)|
+        (item.as_str() == name && ui_visible(world, entity)).then_some(entity))
+}
+
+/// 共用工具栏的真实点击流程。只有按下前能跳过操作，释放后仍需完成整次指针输入。
+pub(in crate::standalone) fn set_compact(world: &mut World, compact: bool, frame: u8) -> Result<Option<u8>, String> {
+    if frame == 0 && world.resource::<crate::SceneEditorSidebarState>().scene_tree.compact == compact { return Ok(None); }
+    let Some(button) = named(world, COMPACT) else { return Ok(Some(frame)); };
+    click_control(world, button, frame)
 }
 
 fn named_button(world: &mut World, label: &str) -> Option<Entity> {
