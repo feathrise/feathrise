@@ -28,6 +28,7 @@ pub(in crate::ui) enum ApplyPart {
     Position,
     Rotation,
     Scale,
+    RotationScale,
     All,
 }
 
@@ -37,7 +38,19 @@ impl ApplyPart {
             Self::Position => "位置",
             Self::Rotation => "旋转",
             Self::Scale => "缩放",
+            Self::RotationScale => "旋转和缩放",
             Self::All => "全部变换",
+        }
+    }
+
+    // 场景摆放和源 GLB 必须使用同一组分量，组合项保留位置。
+    pub(in crate::ui) const fn components(self) -> (bool, bool, bool) {
+        match self {
+            Self::Position => (true, false, false),
+            Self::Rotation => (false, true, false),
+            Self::Scale => (false, false, true),
+            Self::RotationScale => (false, true, true),
+            Self::All => (true, true, true),
         }
     }
 }
@@ -175,6 +188,7 @@ pub(in crate::ui) fn transform_apply_menu<T: Component + Clone + Unpin>(
                 @button(ApplyPart::Position.label(), marker(Some(ApplyPart::Position)))--
                 @button(ApplyPart::Rotation.label(), marker(Some(ApplyPart::Rotation)))--
                 @button(ApplyPart::Scale.label(), marker(Some(ApplyPart::Scale)))--
+                @button(ApplyPart::RotationScale.label(), marker(Some(ApplyPart::RotationScale)))--
                 @button(ApplyPart::All.label(), marker(Some(ApplyPart::All)))
             ]
         ]
@@ -274,17 +288,18 @@ fn bake_record(
     part: ApplyPart,
 ) -> Result<Option<Candidate>, String> {
     let mut record = before.clone();
-    if matches!(part, ApplyPart::Position | ApplyPart::All) && record.translation != [0.0; 3] {
+    let (position, rotation, scale) = part.components();
+    if position && record.translation != [0.0; 3] {
         if record.height_mode == ScenePlacementHeightMode::FollowTerrain {
             return Err("请先将跟随地形的对象设为固定高度，再应用位置".into());
         }
         record.translation = [0.0; 3];
     }
     let original_rotation = placement_rotation(before);
-    if matches!(part, ApplyPart::Rotation | ApplyPart::All) {
+    if rotation {
         set_placement_rotation(&mut record, Quat::IDENTITY)?;
     }
-    if matches!(part, ApplyPart::Scale | ApplyPart::All) {
+    if scale {
         record.scale = [1.0; 3];
     }
     if record == *before {
@@ -532,11 +547,12 @@ mod tests {
     fn each_part_clears_its_fields_and_keeps_nonuniform_world_geometry_on_reload() {
         let scene = SceneId("SCENE-apply-transform".into());
         let before = record();
-        for part in [
-            ApplyPart::Position,
-            ApplyPart::Rotation,
-            ApplyPart::Scale,
-            ApplyPart::All,
+        for (part, position, rotation, scale) in [
+            (ApplyPart::Position, true, false, false),
+            (ApplyPart::Rotation, false, true, false),
+            (ApplyPart::Scale, false, false, true),
+            (ApplyPart::RotationScale, false, true, true),
+            (ApplyPart::All, true, true, true),
         ] {
             let result = bake_record(&before, &scene, Rect::default(), part)
                 .unwrap()
@@ -544,7 +560,7 @@ mod tests {
                 .record;
             assert_eq!(
                 result.translation,
-                if matches!(part, ApplyPart::Position | ApplyPart::All) {
+                if position {
                     [0.0; 3]
                 } else {
                     before.translation
@@ -552,7 +568,7 @@ mod tests {
             );
             assert_eq!(
                 placement_rotation(&result),
-                if matches!(part, ApplyPart::Rotation | ApplyPart::All) {
+                if rotation {
                     Quat::IDENTITY
                 } else {
                     placement_rotation(&before)
@@ -560,7 +576,7 @@ mod tests {
             );
             assert_eq!(
                 result.scale,
-                if matches!(part, ApplyPart::Scale | ApplyPart::All) {
+                if scale {
                     [1.0; 3]
                 } else {
                     before.scale
@@ -596,6 +612,7 @@ mod tests {
         before.height_mode = ScenePlacementHeightMode::FollowTerrain;
         assert!(bake_record(&before, &scene, Rect::default(), ApplyPart::Position).is_err());
         assert!(bake_record(&before, &scene, Rect::default(), ApplyPart::Rotation).is_ok());
+        assert!(bake_record(&before, &scene, Rect::default(), ApplyPart::RotationScale).is_ok());
         before.scale = [1.0; 3];
         assert!(
             bake_record(&before, &scene, Rect::default(), ApplyPart::Scale)

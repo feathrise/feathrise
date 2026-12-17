@@ -135,6 +135,35 @@ fn mesh_apply_preserves_world_geometry_children_and_shared_mesh_after_reopen() {
 }
 
 #[test]
+fn mesh_apply_rotation_and_scale_keeps_translation_and_world_geometry_after_reopen() {
+    let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0];
+    let bytes = positions.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+    let rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_4);
+    let mut document = fixture(&json!({
+        "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}],
+        "nodes":[{"mesh":0,"children":[1],"translation":[4.0,5.0,6.0],
+            "rotation":rotation.to_array(),"scale":[2.0,3.0,4.0]}, {"translation":[0.0,3.0,0.0]}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "buffers":[{"byteLength":36}], "bufferViews":[{"buffer":0,"byteLength":36}],
+        "accessors":[{"bufferView":0,"type":"VEC3","componentType":5126,"count":3}]
+    }), &bytes);
+    let world = document.node_world_matrix(0).unwrap();
+    let child = document.node_world_matrix(1).unwrap();
+    let remaining = Transform::from_xyz(4.0, 5.0, 6.0);
+    assert!(document.bake_mesh_transform(0, remaining).unwrap());
+    let document = GlbStructure::from_bytes(&document.encode().unwrap()).unwrap();
+    assert_eq!(document.node_transform(0).unwrap(), remaining);
+    assert!(document.node_world_matrix(1).unwrap().abs_diff_eq(child, 1.0e-5));
+    let primitive = &document.json["meshes"][0]["primitives"][0];
+    let index = index_field(&primitive["attributes"], "POSITION").unwrap();
+    let floats = super::super::reader::read_accessor(&document.json, &[document.binary.clone()], index, 3).unwrap();
+    for (before, after) in positions.chunks_exact(3).zip(floats.chunks_exact(3)) {
+        assert!(world.transform_point3(Vec3::from_slice(before))
+            .abs_diff_eq(remaining.to_matrix().transform_point3(Vec3::from_slice(after)), 1.0e-5));
+    }
+}
+
+#[test]
 fn writes_real_folder_and_keeps_node_world_transform() {
     let mut document = fixture(
         &json!({

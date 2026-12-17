@@ -198,6 +198,8 @@ mesh.edit.source	源文件 {file}	Source {file}
 mesh.edit.single_primitive	网格 {mesh} / 图元 0	Mesh {mesh} / Primitive 0
 mesh.edit.multiple_primitives	网格 {mesh} / 共 {count} 个图元	Mesh {mesh} / {count} primitives
 label.object-apply-transform	应用变换	Apply Transform
+label.object-apply-rotation-scale	旋转和缩放	Rotation and Scale
+label.object-apply-all	全部变换	All Transforms
 mesh.edit.mode	{kind}模式	{kind} Mode
 mesh.edit.warning	正在编辑 {file}，修改影响该源节点的全部引用。	Editing {file}. Changes affect all references to this source node.
 inspector.source_transform	变换写回 {file}，影响该源节点的全部引用。	Transforms are saved to {file} and affect all references to this source node.

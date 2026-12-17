@@ -173,13 +173,14 @@ fn input(
             };
             controls.open = false;
             // 显示档只改变回显。应用始终归零源节点的对应局部分量，与 GLB 文件中的姿势一致。
-            if matches!(part, ApplyPart::Position | ApplyPart::All) {
+            let (position, rotation, scale) = part.components();
+            if position {
                 pose.translation = Vec3::ZERO;
             }
-            if matches!(part, ApplyPart::Rotation | ApplyPart::All) {
+            if rotation {
                 pose.rotation = Quat::IDENTITY;
             }
-            if matches!(part, ApplyPart::Scale | ApplyPart::All) {
+            if scale {
                 pose.scale = Vec3::ONE;
             }
             if let Some(model) = model {
