@@ -148,29 +148,15 @@ pub(super) fn sync_root_row(
             if let Some(slot) = asset_slot.as_deref_mut() { slot.bound = asset_binding; }
             click.invalidate(); // 固定行换场景或文件格式时丢弃上一行的按压。
         }
-        if let Some(path) = asset_path {
-            if object.0.is_some() {
-                object.0 = None; // 换为普通文件时才清除场景身份，稳定帧保留根行悬停缓存。
-            }
+        let (name, icon) = if let Some(path) = asset_path {
+            if object.0.is_some() { object.0 = None; }
             let name = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path);
-            if let Some(caption) = children.iter().find_map(|child| captions.get(child).ok()) {
-                for child in caption.iter() {
-                    if let Ok(mut text) = labels.get_mut(child)
-                        && text.strip_prefix("主场景 · ") != Some(name)
-                    { text.0 = format!("主场景 · {name}"); }
-                    if let Some(server) = server.as_ref().filter(|_| images.is_some())
-                        && let Ok(mut image) = icons.get_mut(child)
-                        && image.image.path().is_none_or(|path| path.path() != std::path::Path::new(asset_icons::GLB))
-                    { image.image = server.load(asset_icons::GLB); image.color = asset_icons::tint(asset_icons::GLB, crate::ui::theme::TEXT_ACCENT); }
-                }
-            }
+            (name, asset_icons::GLB)
         } else if let Some(draft) = draft {
-            // 老格式没有可选的主 GLB，沿用场景名称承接根级归类。
-            let (key, name, label, icon) = if main.is_some() {
-                (SceneObjectKey::MainSceneGlb, "scene.glb", locale.text("label.main-scene-glb"), asset_icons::GLB)
+            let (key, name, icon) = if main.is_some() {
+                (SceneObjectKey::MainSceneGlb, "scene.glb", asset_icons::GLB)
             } else {
-                let name = draft.manifest.display_name.as_str();
-                (SceneObjectKey::PlacementTreeRoot, name, name, "icons/editor/tree_scene.png")
+                (SceneObjectKey::PlacementTreeRoot, draft.manifest.display_name.as_str(), "icons/editor/tree_scene.png")
             };
             if object.0.as_ref().is_none_or(|target| target.scene_id != draft.scene_id
                 || target.revision != session.revision || target.key != key || target.name != name)
@@ -180,22 +166,26 @@ pub(super) fn sync_root_row(
                     key, name: name.into(), hidden: false, locked: false, copyable: false,
                 });
             }
-            if let Some(caption) = children.iter().find_map(|child| captions.get(child).ok()) {
-                for child in caption.iter() {
-                    if let Ok(mut text) = labels.get_mut(child) && text.as_str() != label {
-                        label.clone_into(&mut text.0);
-                    }
-                    if let Some(server) = server.as_ref().filter(|_| images.is_some())
-                        && let Ok(mut image) = icons.get_mut(child)
-                        && image.image.path().is_none_or(|path| path.path() != std::path::Path::new(icon))
-                    {
-                        image.image = server.load(icon);
-                        image.color = asset_icons::tint(icon, crate::ui::theme::TEXT_ACCENT);
-                    }
+            (name, icon)
+        } else {
+            if object.0.is_some() { object.0 = None; }
+            continue;
+        };
+        // 固定根行和虚拟行一样只在展示内容变化时更新，工作台切换不保留旧文件的图标和标题。
+        let prefix = if kind.is_some() { super::content::localized(locale, "主场景 · ", "Main Scene · ") } else { "" };
+        if let Some(caption) = children.iter().find_map(|child| captions.get(child).ok()) {
+            for child in caption.iter() {
+                if let Ok(mut text) = labels.get_mut(child) && text.strip_prefix(prefix) != Some(name) {
+                    text.0 = format!("{prefix}{name}");
+                }
+                if let Some(server) = server.as_ref().filter(|_| images.is_some())
+                    && let Ok(mut image) = icons.get_mut(child)
+                    && image.image.path().is_none_or(|path| path.path() != std::path::Path::new(icon))
+                {
+                    image.image = server.load(icon);
+                    image.color = asset_icons::tint(icon, crate::ui::theme::TEXT_ACCENT);
                 }
             }
-        } else if object.0.is_some() {
-            object.0 = None;
         }
         let highlighted = asset_path.is_none() && drag.highlights(entity);
         let selected = if asset_path.is_some() { asset.root_selected(&editor) }

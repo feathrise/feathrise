@@ -13,7 +13,7 @@ use super::{
     AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace,
     animation::{active_project_clip, project_clip_properties, rig_animation_identity, rig_animation_probe, workflow_validation},
     components::AssetPreviewWorkspaceAction,
-    gltf_tree::{self, Branch, Slot},
+    gltf_tree::{self, Slot},
     gltf_tree_validation,
     resources::AssetPreviewNavigation,
     rigging::RigAction,
@@ -636,7 +636,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                 .map(|(revision, raw, ..)| (revision, raw))
             else { return Ok(None); };
             // 收起真实骨骼分支。如果另一个场景被错误展示，其空节点会出现在同一屏。
-            if !click(world, run, window, |branch: &Branch| branch.bound == Some(binding)) {
+            if !click(world, run, window, |branch: &crate::ui::gltf_browser::PlacementTreeExpander| branch.asset_binding() == Some(binding)) {
                 return Ok(None);
             }
             Stage::VerifyStandaloneGlbTree

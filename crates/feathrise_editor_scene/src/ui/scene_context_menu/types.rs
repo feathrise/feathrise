@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneId, SceneInstanceId, TerrainId};
 
-use crate::ui::{asset_preview::gltf_tree::TreeItemBinding, gltf_browser::{EditorGltfMeshSelection, content::BranchOperation}};
+use crate::ui::{asset_preview::gltf_tree::TreeItemBinding, gltf_browser::{EditorGltfMeshSelection, content::BranchOperation, tree_branches::BranchSubject}};
 use crate::{
     authoring::{EditorAuthoringSession, blender_mesh},
     resources::SceneEditorState,
@@ -677,14 +677,15 @@ pub(super) struct SceneMenuRow {
 #[derive(PartialEq)]
 pub(super) enum TreeClickTarget {
     Scene(SceneMenuRow),
-    Asset { row: Entity, binding: (u64, usize), source: feathrise_editor_animation_model::request::GlbTreeRow },
+    Asset { row: Entity, binding: (u64, usize), clip: Option<feathrise_editor_animation_model::request::GlbTreeRow> },
     Cinematic { row: Entity, revision: u64, path: std::path::PathBuf },
 }
 
 #[derive(Clone)]
 pub(super) enum MenuTarget {
-    Author { source: SceneMenuRow, branch: bool },
-    Batch { source: SceneMenuRow, branch: bool, target: super::batch::BatchTarget },
+    Author { source: SceneMenuRow, branch: Option<BranchSubject> },
+    Batch { source: SceneMenuRow, branch: Option<BranchSubject>, target: super::batch::BatchTarget },
+    BranchOnly { row: Entity, branch: BranchSubject },
     Cinematic {
         row: Entity,
         revision: u64,
@@ -695,6 +696,7 @@ pub(super) enum MenuTarget {
         row: Entity,
         binding: (u64, usize),
         branch: bool,
+        focus: bool,
         selected: Option<std::sync::Arc<Vec<usize>>>,
         file: Option<TreeItemBinding>,
     },
@@ -702,40 +704,47 @@ pub(super) enum MenuTarget {
 
 impl MenuTarget {
     pub(super) fn author(row: Entity, object: SceneObjectTarget) -> Self {
-        Self::Author { source: SceneMenuRow { row, object }, branch: false }
+        Self::Author { source: SceneMenuRow { row, object }, branch: None }
     }
 
     pub(super) fn source(&self) -> Option<&SceneMenuRow> {
         match self {
             Self::Author { source, .. } | Self::Batch { source, .. } => Some(source),
-            Self::Asset { .. } | Self::Cinematic { .. } => None,
+            Self::Asset { .. } | Self::Cinematic { .. } | Self::BranchOnly { .. } => None,
+        }
+    }
+
+    pub(super) fn branch(&self) -> Option<BranchSubject> {
+        match self {
+            Self::Author { branch, .. } | Self::Batch { branch, .. } => *branch,
+            Self::BranchOnly { branch, .. } => Some(*branch),
+            Self::Asset { binding, branch: true, .. } => Some(BranchSubject::Asset(*binding)),
+            _ => None,
         }
     }
 
     pub(super) fn shows(&self, action: SceneMenuAction, session: &EditorAuthoringSession, creation: bool) -> bool {
-        // 同一套 GLB 材质菜单。两个入口只负责冻结不同的文件身份，分组有分支操作，明细只能清理。
-        let materials = match self {
-            Self::Author { source, branch } if matches!(source.object.key, SceneObjectKey::GlbMaterials { .. }) => Some(*branch),
-            Self::Asset { binding, branch, file: Some(_), .. } if binding.1 != usize::MAX => Some(*branch),
-            _ => None,
-        };
-        if let Some(branch) = materials {
-            return !creation && (action == SceneMenuAction::CleanUnusedMaterials || branch && action.is_branch());
+        // 所有目录按同一规则提供分支操作。多选不扩大操作范围，根行没有其他同级分支。
+        if action.is_branch() {
+            return !creation && self.branch().is_some_and(|branch|
+                !branch.is_root() || action != SceneMenuAction::CollapseOtherBranches);
+        }
+        if matches!(self, Self::Author { source, .. } if matches!(source.object.key, SceneObjectKey::GlbMaterials { .. }))
+            || matches!(self, Self::Asset { binding, file: Some(_), .. } if binding.1 != usize::MAX)
+        {
+            return !creation && action == SceneMenuAction::CleanUnusedMaterials;
         }
         match self {
-            Self::Author { source, branch } | Self::Batch { source, branch, .. } if action.is_branch() =>
-                *branch && !creation
-                    && (source.object.key != SceneObjectKey::MainSceneGlb || action != SceneMenuAction::CollapseOtherBranches),
+            Self::BranchOnly { .. } => false,
             Self::Author { source, .. } => action.is_creation_child(&source.object) == creation
                 && source.object.menu_has(action, session),
             Self::Batch { .. } => !creation && action.is_batch(),
             Self::Cinematic { .. } => !creation && self.allows(action),
-            Self::Asset { binding, branch, selected, file, .. } => match action {
+            Self::Asset { binding, selected, file, focus, .. } => match action {
+                SceneMenuAction::Focus => !creation && *focus && selected.is_none(),
                 SceneMenuAction::NewGlbContent | SceneMenuAction::EditInBlender =>
                     file.is_some() && binding.1 == usize::MAX && !creation,
                 action if action.is_asset_creation() => file.is_some() && binding.1 == usize::MAX && creation,
-                action if action.is_branch() => !creation
-                    && *branch && (binding.1 != usize::MAX || action != SceneMenuAction::CollapseOtherBranches),
                 SceneMenuAction::BatchShow | SceneMenuAction::BatchHide => !creation && selected.is_some(),
                 _ => false,
             },

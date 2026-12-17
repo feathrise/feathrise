@@ -88,6 +88,10 @@ impl MenuContext<'_, '_> {
         })
     }
 
+    fn scene_branch(&self, entity: Entity, editor: &SceneEditorState) -> Option<BranchSubject> {
+        self.glb_rows.get(entity).ok()?.menu_branch(self.browser.as_deref()?, &self.session, editor)
+    }
+
     pub(crate) fn enabled(&self, editor: &SceneEditorState) -> bool {
         self.base_enabled(editor)
             && self.workspace.as_ref().is_none_or(|state| state.active_tab == crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene)
@@ -187,16 +191,21 @@ pub(super) fn valid_target<F: QueryFilter>(
         MenuTarget::Cinematic { row, revision, path, stamp } => context.cinematic_enabled(editor)
             && rows.get(*row).is_ok_and(|(_, _, _, node, _)| node.display != Display::None)
             && context.cinematic_row(*row, editor) == Some((*revision, path.as_path(), *stamp)),
-        MenuTarget::Asset { row, binding, selected, file, .. } => context.asset_enabled(editor)
+        MenuTarget::Asset { row, binding, branch, focus, file, .. } => context.asset_enabled(editor)
             && file.as_ref().is_none_or(|file| context.asset.file_binding_matches(file))
-            && (if selected.is_some() || file.is_some() { context.asset.menu_row(*binding) } else { context.asset.menu_branch(*binding) })
+            && context.asset.menu_row(*binding) && (!branch || context.asset.menu_branch(*binding))
+            && (!focus || context.asset.menu_focus(*binding))
             && rows.get(*row).is_ok_and(|(_, _, slot, node, _)| node.display != Display::None
-                && slot.and_then(slot_identity) == Some(*binding)),
-        MenuTarget::Author { source, .. } | MenuTarget::Batch { source, .. } => {
+                && slot.and_then(AssetSlot::identity) == Some(*binding)),
+        MenuTarget::BranchOnly { row, branch } => context.enabled(editor)
+            && rows.get(*row).is_ok_and(|(_, _, _, node, _)| node.display != Display::None)
+            && context.scene_branch(*row, editor) == Some(*branch),
+        MenuTarget::Author { source, branch } | MenuTarget::Batch { source, branch, .. } => {
             let SceneMenuRow { row, object } = source;
             context.enabled(editor)
                 && (rows.get(*row).is_ok_and(|(entity, row, _, node, _)| {
                     context.author_row(entity, row, node, editor) == Some(object)
+                        && branch.is_none_or(|b| context.scene_branch(entity, editor) == Some(b))
                 }) || matches!(object.key, SceneObjectKey::PlacementTreeRoot)
                     && object.current(editor, &context.session)
                     && context.tree.get(*row).is_ok_and(|(_, layout, _)| !layout.is_empty()))
@@ -204,7 +213,6 @@ pub(super) fn valid_target<F: QueryFilter>(
     }
 }
 
-fn slot_identity(slot: &AssetSlot) -> Option<(u64, usize)> { slot.bound.map(|(revision, raw, _, _)| (revision, raw)) }
 
 pub(super) fn control_menu(
     context: MenuContext,
@@ -396,26 +404,28 @@ pub(super) fn control_menu(
     let bound = |(entity, row, slot, node, _): (Entity, &SceneObjectRow, Option<&AssetSlot>, &Node, &UiInteraction)| {
         if node.display == Display::None { return None; }
         if is_asset {
-            let binding = slot.and_then(slot_identity).filter(|binding| context.asset.menu_row(*binding))?;
+            let binding = slot.and_then(AssetSlot::identity).filter(|binding| context.asset.menu_row(*binding))?;
             let selected = context.asset.multi_selection().filter(|selected| {
                 selected.binary_search(&binding.1).is_ok() && asset_eyes.as_deref().zip(preview.as_deref())
                     .is_some_and(|(eyes, preview)| eyes.selection_available(&context.asset, preview, selected))
             });
             let branch = context.asset.menu_branch(binding);
             let file = context.asset.menu_file(binding.1);
-            return (selected.is_some() || branch || file.is_some())
-                .then_some(MenuTarget::Asset { row: entity, binding, branch, selected, file });
+            let focus = context.asset.menu_focus(binding);
+            return (selected.is_some() || branch || file.is_some() || focus)
+                .then_some(MenuTarget::Asset { row: entity, binding, branch, focus, selected, file });
         }
         if cinematic_enabled && let Some((revision, path, stamp)) = context.cinematic_row(entity, &editor) {
             return Some(MenuTarget::Cinematic { row: entity, revision, path: path.to_owned(), stamp });
         }
         if !is_scene { return None; }
-        let glyph = context.glb_rows.get(entity).ok();
         let browser = context.browser.as_deref();
-        let object = context.author_row(entity, row, node, &editor)?;
+        let branch = context.scene_branch(entity, &editor);
+        let Some(object) = context.author_row(entity, row, node, &editor) else {
+            // 资源分组、骨骼等只有目录身份，不能借用所属摆放的删除或变换操作。
+            return Some(MenuTarget::BranchOnly { row: entity, branch: branch? });
+        };
         let source = SceneMenuRow { row: entity, object: object.clone() };
-        // 多选冻结整批编辑目标，分支命令仍只使用这次右击的树行。
-        let branch = browser.zip(glyph).is_some_and(|(browser, glyph)| browser.can_branch_menu(glyph, &context.session));
         if let (Some(selection), Some(browser)) = (context.multi.as_deref(), browser)
             && let Some(target) = super::batch::target_from_selection(object, selection, browser, &context.session)
         {
@@ -427,7 +437,7 @@ pub(super) fn control_menu(
         // 真实按下与后续移动可能同帧到达。两种标签都按原按下点检查裁剪、遮挡并定位菜单。
         let tree = context.tree.single().ok().map(|(entity, _, _)| entity);
         let within = tree.is_some_and(|tree| press.hit.contains(origin, tree))
-            || rows.iter().any(|(entity, row, slot, _, _)| (row.0.is_some() || slot.and_then(slot_identity).is_some()
+            || rows.iter().any(|(entity, row, slot, _, _)| (row.0.is_some() || context.glb_rows.contains(entity) || slot.and_then(AssetSlot::identity).is_some()
                 || cinematic_enabled && context.cinematic_row(entity, &editor).is_some()) && press.hit.contains(origin, entity));
         if !within { return; }
         let owner = |entity| {
@@ -526,9 +536,10 @@ pub(super) fn queue_tree_double_click(
         }
         if !objects_enabled { return None; }
         if central_glb {
-            let source = source.filter(|s| s.item.kind == feathrise_editor_animation_model::data::ContentKind::Animation)?;
-            let (rev, raw, _, _) = slot?.bound?;
-            return Some((TreeClickTarget::Asset { row, binding: (rev, raw), source: source.clone() }, click, slot));
+            let binding = slot?.identity().filter(|binding| context.asset.menu_row(*binding))?;
+            let clip = source.filter(|s| s.item.kind == feathrise_editor_animation_model::data::ContentKind::Animation).cloned();
+            if clip.is_none() && !context.asset.menu_focus(binding) { return None; }
+            return Some((TreeClickTarget::Asset { row, binding, clip }, click, slot));
         }
         let object = current_row_target(binding?, node, context.glb_rows.get(row).ok(), context.browser.as_deref(), &editor, &context.session)?;
         (matches!(object.key, SceneObjectKey::MainSceneAnimation(_) | SceneObjectKey::MainFileAnimation(_))
@@ -543,19 +554,26 @@ pub(super) fn queue_tree_double_click(
             TreeClickTarget::Cinematic { path, .. } => {
                 if let Some(files) = files.as_deref_mut() { files.write(OpenManagedFile { path }); }
             }
-            TreeClickTarget::Asset { source, .. } => {
+            TreeClickTarget::Asset { clip: Some(source), .. } => {
                 if let Some(slot) = slot { contexts.p1().open_clip(slot, &source); }
             }
             TreeClickTarget::Scene(source) if matches!(source.object.key, SceneObjectKey::MainSceneAnimation(_) | SceneObjectKey::MainFileAnimation(_) | SceneObjectKey::SourceGlbAnimation { .. }) => {
                 animation.write(OpenSceneAnimation(source.object));
             }
-            TreeClickTarget::Scene(source) => {
-                menu.queued = Some((MenuTarget::Author { source, branch: false }, SceneMenuAction::Focus, MenuArgument::None));
-                menu.tree_focus_queued = true;
-            }
+            TreeClickTarget::Scene(source) => menu.queue_focus(MenuTarget::Author { source, branch: None }),
+            TreeClickTarget::Asset { row, binding, clip: None } => menu.queue_focus(MenuTarget::Asset {
+                row, binding, branch: false, focus: true, selected: None, file: None,
+            }),
         }
     } else {
         menu.bypass_change_detection().last_tree_click = Some((target, seconds));
+    }
+}
+
+impl SceneContextMenuState {
+    fn queue_focus(&mut self, target: MenuTarget) {
+        self.queued = Some((target, SceneMenuAction::Focus, MenuArgument::None));
+        self.tree_focus_queued = true;
     }
 }
 
@@ -583,6 +601,7 @@ pub(super) fn dispatch(
     }
     if menu.vegetation_fill_ready.is_some() { menu.vegetation_fill_ready = None; }
     if menu.asset_ready.is_some() { menu.asset_ready = None; }
+    if menu.asset_focus_ready.is_some() { menu.asset_focus_ready = None; }
     if menu.batch_ready.is_some() { menu.batch_ready = None; }
     if menu.asset_batch_ready.is_some() { menu.asset_batch_ready = None; }
     let Some((target, _, _)) = menu.queued.as_ref() else {
@@ -628,12 +647,7 @@ pub(super) fn dispatch(
         _ => String::new(),
     };
     if let Some(operation) = action.branch_operation() {
-        let subject = match target {
-            MenuTarget::Author { source, branch: true } | MenuTarget::Batch { source, branch: true, .. } =>
-                BranchSubject::Author(source.object),
-            MenuTarget::Asset { binding, branch: true, .. } => BranchSubject::Asset(binding),
-            _ => return,
-        };
+        let Some(subject) = target.branch() else { return; };
         branch_actions.write(BranchCommand { subject, operation });
         return;
     }
@@ -656,6 +670,9 @@ pub(super) fn dispatch(
         MenuTarget::Batch { target, .. } if target.current(&editor, &context.session) => {
             menu.batch_ready = Some((target, action, name));
         }
+        MenuTarget::Asset { binding, focus: true, .. } if action == SceneMenuAction::Focus => {
+            menu.asset_focus_ready = Some(binding);
+        }
         MenuTarget::Asset { file: Some(file), .. } if action.is_asset_creation()
             || matches!(action, SceneMenuAction::EditInBlender | SceneMenuAction::CleanUnusedMaterials) => {
             menu.asset_ready = Some((file, action));
@@ -663,7 +680,7 @@ pub(super) fn dispatch(
         MenuTarget::Asset { binding, selected: Some(selected), .. } => {
             menu.asset_batch_ready = Some((binding, selected, action));
         }
-        MenuTarget::Batch { .. } | MenuTarget::Asset { .. } => {}
+        MenuTarget::Batch { .. } | MenuTarget::Asset { .. } | MenuTarget::BranchOnly { .. } => {}
     }
 }
 

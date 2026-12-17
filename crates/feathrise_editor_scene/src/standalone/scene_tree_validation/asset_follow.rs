@@ -4,19 +4,20 @@ use super::{
     ASSET_PATH, DIALOG, FIELD, MESH, RESULT, SEARCH, TOGGLE, click_control, enabled, named, set_compact,
     pointer_click, request_screenshot, screenshot_ready, ui_visible, window, window_event,
 };
+use super::super::{SceneMenuAction, pointer_context, row_name, source_glb_entry, source_mesh_entry, visible_action_for_validation};
 use crate::{
     authoring::EditorAuthoringSession,
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::{
         asset_preview::{
-            AssetPreviewState, AssetPreviewWorkspace, AssetTreeEyes, DocumentState, OpenAssetPreview,
-            gltf_tree::{Branch, Slot, TreeView, validation_file_index, validation_root},
+            AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, AssetTreeEyes, DocumentState, OpenAssetPreview,
+            gltf_tree::{Slot, TreeView, validation_file_index, validation_root},
             project_browser_validation::{asset_row, project_row},
             rigging::RigAction,
             types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewModelViewport},
             validation_item_fields,
         },
-        gltf_browser::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, SceneTreeContents, SceneTreeRootRow, content::Kind},
+        gltf_browser::{PlacementTreeExpander, EditorGltfBrowserEntryKind, EditorGltfBrowserState, SceneTreeContents, SceneTreeRootRow, content::Kind},
         project_browser::ProjectBrowserState,
         scene_sidebar::{TreeRowToggle, TreeToggleControl},
         sidebars::{EditorNavigatorTab, EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarState,
@@ -78,6 +79,9 @@ pub(in crate::standalone::validation_fixture) enum Step {
     TypeSearch,
     ChooseResult(u8),
     Return,
+    Zoom { menu: bool, previous: Option<u32> },
+    Focus { menu: bool, press: u8, frame: u8, before: u32 },
+    Focused { menu: bool, before: u32 },
     VerifyReturned(usize),
 }
 
@@ -192,8 +196,8 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             if collapsed {
                 if search { Step::OpenSearch(0) } else { Step::SelectRoot { following: false, frame: 0 } }
             } else {
-                let Some(arrow) = world.query::<(Entity, &Branch)>().iter(world).find_map(|(entity, branch)|
-                    (branch.bound == Some((revision, usize::MAX)) && ui_visible(world, entity)).then_some(entity))
+                let Some(arrow) = world.query::<(Entity, &PlacementTreeExpander)>().iter(world).find_map(|(entity, branch)|
+                    (branch.asset_binding() == Some((revision, usize::MAX)) && ui_visible(world, entity)).then_some(entity))
                     else { return Ok(None); };
                 Step::Collapse { search, frame: click_control(world, arrow, frame)?.unwrap_or(0) }
             }
@@ -289,10 +293,19 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             Step::ChooseResult(0)
         }
         Step::ChooseResult(frame) => {
-            let Some(result) = named(world, RESULT) else { return Ok(None); };
-            if !world.get::<Children>(result).and_then(|children| children.first())
-                .and_then(|&label| world.get::<Text>(label)).is_some_and(|label| label.0.contains(SEARCH_NODE))
-            { return Err("普通 GLB 查找未给出夹具父节点".into()); }
+            // 父节点直接命中，带网格的子对象通过路径命中。行池的 ECS 遍历顺序不等于显示顺序。
+            let mut parent = None;
+            let mut child = false;
+            for (entity, name, labels) in world.query::<(Entity, &Name, &Children)>().iter(world) {
+                if name.as_str() != RESULT || !ui_visible(world, entity) { continue; }
+                let label = |i: usize| labels.get(i).and_then(|&id| world.get::<Text>(id)).map(|text| text.as_str());
+                match (label(0), label(1)) {
+                    (Some(SEARCH_NODE), Some(ASSET_PATH)) if parent.is_none() => parent = Some(entity),
+                    (Some(OBJECT), Some(path)) if path.ends_with(SEARCH_NODE) && !child => child = true,
+                    other => return Err(format!("普通 GLB 查找出现意外结果 {other:?}")),
+                }
+            }
+            let Some(result) = parent.filter(|_| child) else { return Ok(None); };
             click_control(world, result, frame)?;
             if frame == 2 { Step::Return } else { Step::ChooseResult(frame + 1) }
         }
@@ -307,7 +320,51 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             }).collect();
             if !rows.into_iter().any(|(raw, offset)| source_kind(world, raw) == Some(Kind::Node)
                 && world.run_system_cached_with(selected_row, (raw, offset, SEARCH_NODE)).unwrap_or(false)) { return Ok(None); }
-            let raw = object_row(world).ok_or("GLB 原网格所属对象已失效")?;
+            Step::Zoom { menu: true, previous: None }
+        }
+        Step::Zoom { menu, previous } => {
+            // 先用实际滚轮拉远，避免初次打开正好已经对准目标，无法观察取景结果。
+            let extent = world.resource::<AssetPreviewNavigation>().view.extent.to_bits();
+            if let Some(previous) = previous {
+                if extent == previous { return Ok(None); }
+                Step::Focus { menu, press: 0, frame: 0, before: extent }
+            } else {
+                let Some((window, _)) = source_mesh_entry::model_canvas(world, source_mesh_entry::Entry::File)?
+                    else { return Ok(None); };
+                source_glb_entry::scroll(world, window, -6.);
+                Step::Zoom { menu, previous: Some(extent) }
+            }
+        }
+        Step::Focus { menu, press, frame, before } => {
+            let hit = if menu && press == 1 {
+                let Some(action) = visible_action_for_validation(world, SceneMenuAction::Focus) else { return Ok(None); };
+                if frame == 0 { request_screenshot(world, "glb-tree-focus-menu.png")?; }
+                if frame == 1 && !screenshot_ready(world)? { return Ok(None); }
+                action
+            } else {
+                let Some(raw) = object_row(world) else { return Ok(None); };
+                let Some((false, revision)) = world.run_system_cached(current_tree).ok().flatten() else { return Ok(None); };
+                let Some(name) = world.query::<(Entity, &Slot)>().iter(world).find_map(|(entity, slot)|
+                    (slot.identity() == Some((revision, raw))).then(|| row_name(world, entity)).flatten()) else { return Ok(None); };
+                name
+            };
+            if press == 1 && frame == 0 && world.resource::<AssetPreviewNavigation>().view.extent.to_bits() != before {
+                return Err("GLB 单击或仅打开菜单就改变了相机取景".into());
+            }
+            let (window, point) = pointer_context(world, hit)?;
+            let mut click = Some((point, frame));
+            let button = if menu && press == 0 { MouseButton::Right } else { MouseButton::Left };
+            // 菜单在释放后立即收起，下一帧只核对业务结果。
+            if !pointer_click(world, &mut click, window, point, button) && !(menu && press == 1 && frame == 2) {
+                Step::Focus { menu, press, frame: frame + 1, before }
+            } else if press == 0 {
+                Step::Focus { menu, press: 1, frame: 0, before }
+            } else { Step::Focused { menu, before } }
+        }
+        Step::Focused { menu, before } => {
+            if world.resource::<AssetPreviewNavigation>().view.extent.to_bits() == before { return Ok(None); }
+            let raw = selected_object(world).ok_or("GLB 取景未选中所点击的源对象")?;
+            if menu { *step = Step::Zoom { menu: false, previous: None }; return Ok(None); }
             // 恢复原场景标签，后续保存仍使用场景作者入口。
             crate::standalone::viewport_projection::return_from_central_glb(world);
             world.resource_mut::<SceneEditorSidebarState>().reveal_scene_properties();
@@ -317,7 +374,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             if !tree_tab_has_label(world, SCENE_TREE_LABEL) { return Ok(None); }
             return Ok(Some(json!({"disabled_kept_collapsed":true, "compact_pick_without_follow":true, "selected_object":OBJECT, "mesh_selected":MESH,
                 "raw":raw, "screenshot":SCREENSHOT, "pick_screenshot":PICK_SCREENSHOT, "scene0_eye":true, "selection_outline":true,
-                "search_selected_node":SEARCH_NODE,
+                "search_selected_node":SEARCH_NODE, "search_by_parent":OBJECT, "menu_focus":true, "double_click_focus":true,
                 "tree_document_scope": {"scene_label":SCENE_TREE_LABEL, "glb_label":GLB_TREE_LABEL,
                     "returned_scene_label":SCENE_TREE_LABEL, "main_metadata_hidden":true, "source_metadata_visible":true},
                 "sidebar": {"file_glb_preview": true, "file_glb_tools_hidden": true, "main_glb_preview_hidden": true}})));

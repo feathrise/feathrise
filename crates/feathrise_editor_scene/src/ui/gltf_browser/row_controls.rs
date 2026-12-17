@@ -1,4 +1,4 @@
-//! 场景树摆放和逻辑组的小箭头与行内开关，共用可见行的身份校验。
+//! 场景树与独立 GLB 树共用箭头、开关和虚拟行的释放身份校验。
 
 use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, MainSceneGlbRow, SceneEditorGltfBrowserRow, systems::main_glb_draft};
 use crate::{
@@ -22,20 +22,20 @@ use feathrise_scene_content::ScenePlacementRecord;
 pub(super) enum BranchTarget {
     MainGlb,
     Entry(usize),
+    Asset((u64, usize)),
 }
 
 #[derive(Clone)]
 struct RowBinding {
-    document: PlacementDeletionIdentity,
-    revision: u64,
-    entries_revision: u64,
     target: BranchTarget,
+    // 独立文件由标签目录代次定位，不受背后场景的作者操作影响。
+    scene: Option<(PlacementDeletionIdentity, u64, u64)>,
 }
 
 impl RowBinding {
     fn matches(&self, session: &EditorAuthoringSession, row: &SceneEditorGltfBrowserRow, target: BranchTarget) -> bool {
-        self.document.matches(&session.placement_deletions) && self.revision == session.revision
-            && self.entries_revision == row.entries_revision && self.target == target
+        self.target == target && self.scene.as_ref().is_none_or(|(document, revision, entries)|
+            document.matches(&session.placement_deletions) && *revision == session.revision && *entries == row.entries_revision)
     }
 
     fn sync(
@@ -49,8 +49,8 @@ impl RowBinding {
         };
         if unchanged { return; }
         *binding = target.map(|target| Self {
-            document: session.placement_deletions.identity(),
-            revision: session.revision, entries_revision: row.entries_revision, target,
+            target, scene: (!matches!(target, BranchTarget::Asset(_))).then(||
+                (session.placement_deletions.identity(), session.revision, row.entries_revision)),
         }); // 同场景重开或虚拟行换绑后，旧按压不得落在新对象。
         if let Some(click) = click { click.invalidate(); }
     }
@@ -75,31 +75,50 @@ fn published_index(
 pub(crate) struct PlacementTreeToggle {
     pub(crate) kind: TreeRowToggle,
     binding: Option<RowBinding>,
-    asset_binding: Option<(u64, usize)>,
 }
 
-/// 独立小箭头复用虚拟行的释放身份校验。
+/// 箭头与菜单只接受当前投影真正有子项的分支。作者操作权限不决定文件目录能否展开。
+impl SceneEditorGltfBrowserRow {
+    pub(super) fn scene_branch(&self, browser: &EditorGltfBrowserState, session: &EditorAuthoringSession,
+        editor: &SceneEditorState) -> Option<(bool, Option<BranchTarget>)> {
+        if self.main_glb == Some(MainSceneGlbRow::File) {
+            let scene = &main_glb_draft(editor, session)?.scene_id;
+            return Some((browser.collapsed_main_glb.as_ref() == Some(scene), Some(BranchTarget::MainGlb)));
+        }
+        // 新投影构建中仍显示上一份完整目录的箭头，期间不接受对旧行的操作。
+        let (collapsed, valid) = match &browser.entries.get(self.entry_index?)?.kind {
+            EditorGltfBrowserEntryKind::Group { collapsed, expandable: true, .. } => (*collapsed, true),
+            EditorGltfBrowserEntryKind::Placement { collapsed, expandable: true, placement_id, .. } =>
+                (*collapsed, browser.placement_asset_paths.contains_key(placement_id)),
+            EditorGltfBrowserEntryKind::FileContent(file) => (file.collapsed?, file.current(browser)),
+            _ => return None,
+        };
+        let target = published_index(browser, session, self).filter(|_| valid).map(BranchTarget::Entry);
+        Some((collapsed, target))
+    }
+}
+
 #[derive(Component, Clone, Default)]
 pub(crate) struct PlacementTreeExpander(Option<RowBinding>);
 
 impl PlacementTreeExpander {
-    pub(super) fn target(
-        &self, editor: &SceneEditorState, browser: &EditorGltfBrowserState,
+    #[cfg(feature = "validation")]
+    pub(crate) fn asset_binding(&self) -> Option<(u64, usize)> {
+        match self.0.as_ref()?.target { BranchTarget::Asset(binding) => Some(binding), _ => None }
+    }
+
+    pub(super) fn target(&self, editor: &SceneEditorState, browser: &EditorGltfBrowserState,
         session: &EditorAuthoringSession, row: &SceneEditorGltfBrowserRow,
-    ) -> Option<BranchTarget> {
-        let target = if row.main_glb == Some(MainSceneGlbRow::File) {
-            main_glb_draft(editor, session)?;
-            BranchTarget::MainGlb
-        } else {
-            BranchTarget::Entry(published_index(browser, session, row)?)
-        };
+        asset: Option<&crate::ui::asset_preview::gltf_tree::Slot>) -> Option<BranchTarget> {
+        let target = if let Some(slot) = asset { BranchTarget::Asset(slot.identity()?) }
+            else { row.scene_branch(browser, session, editor)?.1? };
         self.0.as_ref()?.matches(session, row, target).then_some(target)
     }
 }
 
 impl PlacementTreeToggle {
     pub(super) fn new(kind: TreeRowToggle) -> Self {
-        Self { kind, binding: None, asset_binding: None }
+        Self { kind, binding: None }
     }
 
     pub(crate) fn target<'a>(
@@ -147,7 +166,6 @@ pub(crate) fn sync(
     mut expanders: Query<(
         Entity, &ChildOf, &Children, &mut PlacementTreeExpander, Option<&mut EditorButtonClick>,
         &UiInteraction, Has<InteractionDisabled>, &mut BackgroundColor, &mut Visibility,
-        Option<&mut crate::ui::asset_preview::gltf_tree::Branch>,
     ), Without<PlacementTreeToggle>>,
     mut icons: Query<&mut ImageNode>,
 ) {
@@ -197,19 +215,16 @@ pub(crate) fn sync(
                 TreeRowToggle::Lock => metadata.locked,
             }), false, metadata.is_some_and(|metadata| metadata.locked)),
         };
-        let target = if show && ready && !asset_open {
+        let target = if asset_state.is_some() {
+            slot.and_then(|slot| slot.identity()).map(BranchTarget::Asset)
+        } else if show && ready && !asset_open {
             if scene_root.is_some() { Some(BranchTarget::MainGlb) }
             else if record.is_some() || matches!(kind, Some(EditorGltfBrowserEntryKind::Group { .. })) {
                 published_index(&browser, &session, row).map(BranchTarget::Entry)
             } else { None }
         } else { None };
         RowBinding::sync(&mut toggle.binding, &session, row, target, click.as_deref_mut());
-        let asset_binding = asset_state.and_then(|_| slot?.bound.map(|(rev, raw, ..)| (rev, raw)));
-        if toggle.asset_binding != asset_binding {
-            toggle.asset_binding = asset_binding;
-            if let Some(mut click) = click { click.invalidate(); }
-        }
-        let available = asset_binding.is_some() || target.is_some()
+        let available = target.is_some()
             && (toggle.kind != TreeRowToggle::Participation || placement_participation::available() && !locked);
         if available == disabled {
             let mut entity = commands.entity(entity);
@@ -232,41 +247,18 @@ pub(crate) fn sync(
         }
     }
 
-    let main_glb = main_glb_draft(&editor, &session);
     let arrow_images = arrow_images.get_or_insert_with(|| load_tree_branch_images(&server));
-    for (entity, parent, children, mut expander, mut click, interaction, disabled, mut fill, mut visibility, mut asset_branch) in &mut expanders {
-        let Ok((row, slot, root)) = rows.get(parent.parent()) else { continue; };
-        let entry = row.entry_index.and_then(|index| browser.entries.get(index));
-        let (scene_collapsed, target) = match (row.main_glb.as_ref(), entry.map(|entry| &entry.kind)) {
-            (Some(MainSceneGlbRow::File), _) => (
-                main_glb.map(|draft| browser.collapsed_main_glb.as_ref() == Some(&draft.scene_id)),
-                main_glb.map(|_| BranchTarget::MainGlb),
-            ),
-            (_, Some(EditorGltfBrowserEntryKind::Group { collapsed, expandable: true, .. })) =>
-                (Some(*collapsed), published_index(&browser, &session, row).map(BranchTarget::Entry)),
-            (_, Some(EditorGltfBrowserEntryKind::FileContent(file))) if file.collapsed.is_some() =>
-                (file.collapsed, published_index(&browser, &session, row).map(BranchTarget::Entry)),
-            (_, Some(EditorGltfBrowserEntryKind::Placement { collapsed, expandable: true, placement_id, .. })) => {
-                let target = browser.placement_asset_paths.contains_key(placement_id)
-                    .then(|| published_index(&browser, &session, row)).flatten().map(BranchTarget::Entry);
-                (Some(*collapsed), target)
-            }
-            _ => (None, None),
-        };
-        let asset_target = asset.path().and_then(|_| {
-            let raw = slot.and_then(|slot| slot.bound)
-                .filter(|(revision, _, _, _)| *revision == asset.revision()).map(|(_, raw, _, _)| raw);
-            asset.branch(raw, root)
-        });
-        let target = target.filter(|_| ready && asset.path().is_none());
+    for (entity, parent, children, mut expander, mut click, interaction, disabled, mut fill, mut visibility) in &mut expanders {
+        let Ok((row, slot, _)) = rows.get(parent.parent()) else { continue; };
+        let asset_open = asset.path().is_some();
+        let branch = if asset_open {
+            slot.and_then(|slot| slot.identity()).and_then(|binding| asset.branch(binding)
+                .map(|collapsed| (collapsed, Some(BranchTarget::Asset(binding)))))
+        } else { row.scene_branch(&browser, &session, &editor) };
+        let collapsed = branch.map(|(collapsed, _)| collapsed);
+        let target = branch.filter(|_| asset_open || ready).and_then(|(_, target)| target);
         RowBinding::sync(&mut expander.0, &session, row, target, click.as_deref_mut());
-        let binding = asset_target.map(|(_, binding)| binding);
-        if let Some(branch) = asset_branch.as_deref_mut() && branch.bound != binding {
-            branch.bound = binding;
-            if let Some(click) = click.as_deref_mut() { click.invalidate(); }
-        }
-        let collapsed = if asset.path().is_some() { asset_target.map(|(collapsed, _)| collapsed) } else { scene_collapsed };
-        let available = target.is_some() || binding.is_some();
+        let available = target.is_some();
         if available == disabled {
             let mut entity = commands.entity(entity);
             if available {

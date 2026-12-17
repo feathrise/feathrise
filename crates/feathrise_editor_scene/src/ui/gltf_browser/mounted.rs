@@ -219,11 +219,7 @@ impl FileRow {
     }
 
     pub(super) fn at(file: &Arc<MountedFile>, instance: Option<String>, raw: usize, state: &super::EditorGltfBrowserState) -> Self {
-        if instance.is_none() && let Some(main) = state.main_file.as_ref().filter(|main| Arc::ptr_eq(file, &main.file))
-            && let Some(id) = main.owner(raw).filter(|id| state.builtin_placement(id).is_some())
-            && let Some(part) = file.index.get(raw).and_then(|row| BuiltinPart::from_kind(row.kind))
-            && main.builtin_raw(id, part) == Some(raw)
-        {
+        if instance.is_none() && let Some((id, part)) = Self::main_builtin(file, raw, state) {
             return Self::builtin(file, id, part, raw, false, state);
         }
         let preference = state.file_folds.get(&instance);
@@ -253,10 +249,18 @@ impl FileRow {
             .or_else(|| state.main_file.as_ref()?.owner(self.raw))
     }
 
-    pub(super) fn builtin_branch<'a>(&'a self, raw: usize, state: &super::EditorGltfBrowserState) -> Option<(&'a String, BuiltinPart)> {
-        let (id, _) = self.builtin.as_ref()?;
-        let part = BuiltinPart::from_kind(self.file.index.get(raw)?.kind)?;
-        (self.draft_builtin || state.main_file.as_ref()?.builtin_raw(id, part) == Some(raw)).then_some((id, part))
+    fn main_builtin<'a>(file: &Arc<MountedFile>, raw: usize, state: &'a super::EditorGltfBrowserState) -> Option<(&'a str, BuiltinPart)> {
+        let main = state.main_file.as_ref().filter(|main| Arc::ptr_eq(file, &main.file))?;
+        let id = main.owner(raw).filter(|id| state.builtin_placement(id).is_some())?;
+        let part = BuiltinPart::from_kind(file.index.get(raw)?.kind)?;
+        (main.builtin_raw(id, part) == Some(raw)).then_some((id, part))
+    }
+
+    pub(super) fn builtin_branch<'a>(&'a self, raw: usize, state: &'a super::EditorGltfBrowserState) -> Option<(&'a str, BuiltinPart)> {
+        // 收起其他分支会访问同一主文件的其他摆放，必须按当前处理行找归属。
+        if self.instance.is_some() { return None; }
+        if !self.draft_builtin { return Self::main_builtin(&self.file, raw, state); }
+        Some((&self.builtin.as_ref()?.0, BuiltinPart::from_kind(self.file.index.get(raw)?.kind)?))
     }
 
     #[cfg(feature = "validation")]
@@ -298,9 +302,9 @@ impl FileRow {
         if self.collapsed == Some(true) { self.file.index.subtree_end(self.raw).unwrap_or(self.raw + 1) } else { self.raw + 1 }
     }
     #[cfg(feature = "validation")]
-    pub(crate) fn validation_material(&self, instance: Option<&str>, item: Option<usize>) -> bool {
-        self.instance.as_deref() == instance && self.file.index.get(self.raw).is_some_and(|row|
-            row.kind.is_material() && (row.kind == Kind::Material).then_some(row.index) == item)
+    pub(crate) fn validation_row(&self, instance: Option<&str>) -> Option<(&content::Row, Option<bool>)> {
+        if self.instance.as_deref() != instance { return None; }
+        Some((self.file.index.get(self.raw)?, self.collapsed))
     }
 
     /// 放在主文件和引用实例下的同名材质不能互相借用路径，重绑后的旧行也不能继续写。

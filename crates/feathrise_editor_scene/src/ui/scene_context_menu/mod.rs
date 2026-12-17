@@ -207,7 +207,7 @@ fn install_controls(app: &mut App) {
         )
         .add_systems(
             Update,
-            (systems::dispatch, focus::select_target)
+            (systems::dispatch, focus::select_target, focus::focus_asset)
                 .chain()
                 .after(
                     super::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard,

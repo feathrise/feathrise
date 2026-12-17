@@ -86,7 +86,7 @@ fn input(
         (node.display != Display::None && (root || right || is_asset)).then_some((root, row, slot))
     }) else { return; };
     if is_asset {
-        let Some((_, raw, ..)) = slot.and_then(|slot| slot.bound).filter(|(revision, ..)| *revision == view.revision()) else { return; };
+        let Some((_, raw)) = slot.and_then(Slot::identity).filter(|(revision, _)| *revision == view.revision()) else { return; };
         if asset_eyes.apply(&view, &preview, (!root).then_some(raw), right) { eyes.right_consumed = right; }
         return;
     }

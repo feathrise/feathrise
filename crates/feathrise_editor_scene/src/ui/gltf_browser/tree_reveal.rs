@@ -482,7 +482,7 @@ fn activate_result(mut reveal: ResMut<TreeReveal>, editor: Res<SceneEditorState>
 fn matches_binding(target: &TreeTarget, scene: Option<&SceneId>, row: Option<&SceneObjectRow>, slot: Option<&Slot>,
     binding: Option<&SceneEditorGltfBrowserRow>, browser: &EditorGltfBrowserState) -> bool {
     if let TreeTarget::Asset { revision, raw, .. } = target {
-        return slot.and_then(|slot| slot.bound).is_some_and(|(live, index, ..)| live == *revision && index == *raw);
+        return slot.and_then(Slot::identity) == Some((*revision, *raw));
     }
     if let TreeTarget::Mounted(file) = target {
         return file.current(browser) && binding.and_then(|slot| slot.bound_entry(browser)).and_then(|i| browser.entries.get(i))

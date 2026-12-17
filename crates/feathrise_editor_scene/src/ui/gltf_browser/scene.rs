@@ -47,7 +47,7 @@ pub(crate) fn scene_tree_root_row() -> impl Scene {
             border: UiRect::all(px(TREE_ROOT_BORDER)), border_radius: BorderRadius::all(px(3)), overflow: Overflow::clip_x() }
         BackgroundColor(colors::PANEL_BG) BorderColor::all(colors::COPPER_BORDER_WEAK)
         Children [
-            @tree_object_branch_button() PlacementTreeExpander::default() crate::ui::asset_preview::gltf_tree::Branch::default() bevy::ui::InteractionDisabled Visibility::Hidden Pickable::IGNORE--
+            @tree_object_branch_button() PlacementTreeExpander::default() bevy::ui::InteractionDisabled Visibility::Hidden Pickable::IGNORE--
             GltfRowCaption Pickable::IGNORE
             Node { align_items: AlignItems::Center, column_gap: px(TREE_CAPTION_GAP), flex_grow: 1.0, min_width: px(0), overflow: Overflow::clip_x() }
             Children [

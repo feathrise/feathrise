@@ -28,7 +28,7 @@ use std::{
     },
 };
 
-use crate::ui::gltf_browser::content as data;
+use crate::ui::gltf_browser::{TreeModifiers, content as data, visible_span};
 use data::localized;
 
 /// 公共行池上的 GLB 数据身份，换绑时废弃上一行的点击。
@@ -37,9 +37,11 @@ pub(crate) struct Slot {
     pub(crate) bound: Option<(u64, usize, usize, EditorLocale)>,
 }
 
-/// 公共箭头上的 GLB 数据身份；根行使用 `usize::MAX`。
-#[derive(Component, Clone, Default)]
-pub(crate) struct Branch { pub(crate) bound: Option<(u64, usize)> }
+impl Slot {
+    pub(crate) fn identity(&self) -> Option<(u64, usize)> {
+        self.bound.map(|(revision, raw, ..)| (revision, raw))
+    }
+}
 
 #[derive(Clone)]
 struct Source {
@@ -156,17 +158,17 @@ impl TreeState {
         self.queued_toggles.clear();
     }
 
-    fn select_rows(&mut self, raw: usize, visible: usize, modifiers: crate::ui::gltf_browser::TreeModifiers) {
+    fn select_rows(&mut self, raw: usize, visible: usize, modifiers: TreeModifiers) {
         self.discard_stale_selection();
         if modifiers.range
             && let Some(tree) = self.result().and_then(|result| result.as_ref().ok())
             && let Some(anchor) = self.selection_anchor.and_then(|anchor| tree.visible_position(anchor))
         {
-            let (start, end) = (anchor.min(visible), anchor.max(visible));
-            let count = end - start + 1;
+            let span = visible_span(anchor, visible);
+            let count = span.len();
             self.queued_toggles.clear();
             self.pending_selection = Some(PendingSelection {
-                revision: self.revision, target: raw, edit: SelectionEdit::Range { start },
+                revision: self.revision, target: raw, edit: SelectionEdit::Range { start: span.start },
                 count, rows: Vec::with_capacity(count),
             });
             self.advance_selection();
@@ -842,10 +844,20 @@ impl TreeView<'_> {
         self.freeze_file()
     }
 
+    /// 只向已在当前 3D 画布实例化的对象提供聚焦。动画和仅存在于文件里的资源各走原入口。
+    pub(crate) fn menu_focus(&self, (revision, raw): (u64, usize)) -> bool {
+        let Some(preview) = self.preview.as_deref() else { return false; };
+        if self.animation.as_ref().is_some_and(|animation| animation.editable() && animation.preview_requested(preview)) {
+            return false;
+        }
+        self.state().filter(|state| state.revision == revision).and_then(TreeState::search_index)
+            .filter(|index| index.is_scene_zero_row(raw)).and_then(|index| index.owner_node(raw))
+            .is_some_and(|node| preview.model.as_ref().is_some_and(|model| model.scene_nodes.contains_key(&node)))
+    }
+
     pub(crate) fn menu_branch(&self, (revision, raw): (u64, usize)) -> bool {
-        self.state().is_some_and(|state| state.revision == revision && state.branch_edit.is_none()
-            && state.result().and_then(|result| result.as_ref().ok()).is_some_and(|tree|
-                if raw == usize::MAX { tree.visible_len() > 0 } else { tree.tree_depth(raw).is_some() && tree.has_children(raw) }))
+        self.menu_row((revision, raw)) && self.branch((revision, raw)).is_some()
+            && (raw != usize::MAX || self.state().and_then(|state| state.result()?.as_ref().ok()).is_some_and(|tree| tree.visible_len() > 0))
     }
 
     pub(crate) fn menu_row(&self, (revision, raw): (u64, usize)) -> bool {
@@ -969,12 +981,11 @@ impl TreeView<'_> {
         self.selection.as_ref().filter(|selection| selection.path.as_deref() == Some(path))
             .map(|selection| selection.contains(path, item))
     }
-    pub(crate) fn branch(&self, raw: Option<usize>, root: bool) -> Option<(bool, (u64, usize))> {
-        let state = self.state()?;
-        if root { return Some((state.root_collapsed, (state.revision, usize::MAX))); }
-        let raw = raw?;
+    pub(crate) fn branch(&self, (revision, raw): (u64, usize)) -> Option<bool> {
+        let state = self.state().filter(|state| state.revision == revision)?;
+        if raw == usize::MAX { return Some(state.root_collapsed); }
         let tree = self.displayed()?.1.as_ref().ok()?;
-        tree.has_children(raw).then_some((tree.is_collapsed(raw), (state.revision, raw)))
+        tree.has_children(raw).then(|| tree.is_collapsed(raw))
     }
 }
 
@@ -993,7 +1004,6 @@ pub(crate) struct TreeInput<'w> {
     documents: Option<Res<'w, DocumentState>>,
     hosted: Option<Res<'w, crate::workbench::WorkbenchModel>>,
     selection: Option<ResMut<'w, GlbTreeSelection>>,
-    keyboard: Option<Res<'w, ButtonInput<KeyCode>>>,
 }
 
 fn tree_input_allowed(editor: &SceneEditorState, host: Option<&crate::workbench::WorkbenchModel>) -> bool {
@@ -1004,12 +1014,10 @@ fn tree_input_allowed(editor: &SceneEditorState, host: Option<&crate::workbench:
 
 impl TreeInput<'_> {
     /// 两个正常入口共用一次选区提交；行选择只查看，打开动画交给已验收的树双击。
-    pub(crate) fn inspect_content(&mut self, path: PathBuf, item: Option<ContentItem>, properties: Option<GlbTreeProperties>, with_modifiers: bool) {
+    pub(crate) fn inspect_content(&mut self, path: PathBuf, item: Option<ContentItem>, properties: Option<GlbTreeProperties>, modifiers: TreeModifiers) {
         let Some(selection) = self.selection.as_mut() else { return; };
-        let keys = self.keyboard.as_deref().filter(|_| with_modifiers);
-        let ctrl = keys.is_some_and(|k| k.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
-        let shift = keys.is_some_and(|k| k.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
-        selection.select(path, item, ctrl, shift, false);
+        // 属性选区和可见行必须消费同一次手势，查找、聚焦和切换标签不会继承键盘上的 Ctrl/Shift。
+        selection.select(path, item, modifiers.toggle, modifiers.range, false);
         selection.properties = properties;
     }
     pub(crate) fn active(&self) -> bool {
@@ -1041,7 +1049,7 @@ impl TreeInput<'_> {
         state.clear_selection();
         let source = state.selected.as_ref().map(|s| s.absolute.clone())
             .or_else(|| self.documents.as_ref().map(|doc| doc.asset_root().join(path)));
-        if let Some(source) = source { self.inspect_tree_row(source, None, None, false); }
+        if let Some(source) = source { self.inspect_tree_row(source, None, None, default()); }
         sidebar.reveal_asset_properties();
     }
 
@@ -1057,7 +1065,7 @@ impl TreeInput<'_> {
                 let primary = if remove {
                     state.selected_rows.iter().rev().copied().find(|&old| old != raw)
                 } else { Some(raw) };
-                state.select_rows(raw, 0, crate::ui::gltf_browser::TreeModifiers { toggle: additive, range: false });
+                state.select_rows(raw, 0, TreeModifiers { toggle: additive, range: false });
                 primary
             }
             ViewportRows::Click { hit: None, additive: true } => return,
@@ -1074,7 +1082,7 @@ impl TreeInput<'_> {
             self.inspect_root(editor, sidebar);
             return;
         };
-        self.inspect_row(raw, editor, sidebar, false, false);
+        self.inspect_row(raw, editor, sidebar, false, default());
         if sidebar.scene_tree.follow_selection && sidebar.scene_tree_visible()
             && let (Some(reveal), Some(path)) = (reveal, editor.selected_asset.as_deref())
         {
@@ -1082,7 +1090,7 @@ impl TreeInput<'_> {
         }
     }
     pub(crate) fn select(&mut self, slot: &Slot, editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState,
-        modifiers: crate::ui::gltf_browser::TreeModifiers, open_materials: bool) {
+        modifiers: TreeModifiers, open_materials: bool) {
         let Some((revision, index, visible, _)) = slot.bound else { return; };
         if !self.select_row(revision, index, visible, editor, sidebar, modifiers) { return; }
         if open_materials && let Some(selection) = self.selection.as_deref_mut()
@@ -1095,17 +1103,17 @@ impl TreeInput<'_> {
     /// 树点击与画布命中共用一次提交，选区、对象属性和姿势目标同步更新。仅 Shift 连选依赖可见序号。
     pub(in crate::ui) fn select_row(&mut self, revision: u64, index: usize, visible: usize,
         editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState,
-        modifiers: crate::ui::gltf_browser::TreeModifiers) -> bool {
+        modifiers: TreeModifiers) -> bool {
         if !self.allowed(editor) || !self.current() { return false; }
         let Some(state) = self.state.as_mut().filter(|s| s.revision == revision) else { return false; };
         if state.result().and_then(|result| result.as_ref().ok()).and_then(|tree| tree.tree_depth(index)).is_none() { return false; }
         let modifiers = if sidebar.right == EditorRightSidebarTab::Weights { Default::default() } else { modifiers };
         state.select_rows(index, visible, modifiers);
-        self.inspect_row(index, editor, sidebar, false, modifiers.toggle || modifiers.range);
+        self.inspect_row(index, editor, sidebar, false, modifiers);
         true
     }
 
-    fn inspect_row(&mut self, index: usize, editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState, already_selected: bool, with_modifiers: bool) {
+    fn inspect_row(&mut self, index: usize, editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState, already_selected: bool, modifiers: TreeModifiers) {
         let Some(state) = self.state.as_mut() else { return; };
         let Some(tree) = state.result().and_then(|result| result.as_ref().ok()) else { return; };
         let Some(row) = tree.get(index) else { return; };
@@ -1123,7 +1131,7 @@ impl TreeInput<'_> {
                     selection.revision = selection.revision.wrapping_add(1);
                 }
             } else {
-                self.inspect_tree_row(source, item, properties, with_modifiers);
+                self.inspect_tree_row(source, item, properties, modifiers);
             }
             sidebar.reveal_asset_properties();
         }
@@ -1134,8 +1142,8 @@ impl TreeInput<'_> {
             .is_some_and(|source| !source.model_tool && Some(source.instance.as_str()) == instance && source.path == path)
     }
 
-    pub(in crate::ui) fn inspect_tree_row(&mut self, path: PathBuf, item: Option<ContentItem>, properties: Option<GlbTreeProperties>, with_modifiers: bool) {
-        self.inspect_content(path, item, properties, with_modifiers);
+    pub(in crate::ui) fn inspect_tree_row(&mut self, path: PathBuf, item: Option<ContentItem>, properties: Option<GlbTreeProperties>, modifiers: TreeModifiers) {
+        self.inspect_content(path, item, properties, modifiers);
         if let Some((state, selection)) = self.state.as_mut().zip(self.selection.as_ref()) { state.pose_pick = Some(selection.revision); }
     }
 
@@ -1152,10 +1160,10 @@ impl TreeInput<'_> {
         selection.properties = tree.properties(raw);
         true
     }
-    pub(crate) fn toggle(&mut self, branch: &Branch) {
+    pub(crate) fn toggle(&mut self, (revision, index): (u64, usize)) {
         if !self.current() { return; }
         let Some(state) = self.state.as_mut() else { return; };
-        let Some((revision, index)) = branch.bound else { return; };
+
         if revision != state.revision { return; }
         if index == usize::MAX { state.root_collapsed = !state.root_collapsed; }
         else if !state.result_mut().and_then(|result| result.as_mut().ok()).is_some_and(|tree| tree.toggle(index)) { return; }
@@ -1230,7 +1238,7 @@ fn inspect_picked_node(
         let item = ContentItem { kind: feathrise_editor_animation_model::data::ContentKind::Node, id: node };
         tree.selection.as_mut().unwrap().select(source.absolute.clone(), Some(item), false, false, false);
     }
-    tree.inspect_row(raw, &mut editor, &mut sidebar, true, false);
+    tree.inspect_row(raw, &mut editor, &mut sidebar, true, default());
 }
 
 #[cfg(feature = "validation")]

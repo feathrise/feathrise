@@ -272,6 +272,16 @@ impl Index {
     pub(crate) fn extended_search_name(&self, raw: usize) -> Option<&str> {
         Some(self.long_names.get(&raw)?.as_deref().unwrap_or(&self.get(raw)?.name))
     }
+    /// 文件目录按「对象、直属网格、父节点…」提供别名，不依赖场景专用的摆放绑定。
+    pub(super) fn next_search_alias(&self, raw: usize, current: usize) -> Option<usize> {
+        if current == raw {
+            if !matches!(self.get(raw)?.kind, Kind::Node | Kind::Joint) { return None; }
+            let mesh = raw + 1;
+            return (self.parent(mesh) == Some(raw) && matches!(self.get(mesh)?.kind, Kind::Mesh(_))).then_some(mesh);
+        }
+        let child = if current == raw + 1 { raw } else { current };
+        self.parent(child).filter(|&i| matches!(self.rows[i].kind, Kind::Node | Kind::Joint))
+    }
     pub(crate) fn search_path(&self, raw: usize) -> Option<String> { self.ancestor_path(raw, true) }
     pub(crate) fn full_path(&self, raw: usize) -> Option<String> { self.ancestor_path(raw, false) }
 
@@ -402,8 +412,11 @@ impl Index {
         if root.is_some_and(|raw| self.view_depth(raw, compact).is_none() || !self.view_has_children(raw, compact)) {
             return None;
         }
-        // 材质分组的子行都是叶子，整组展开或折叠只需设置分组自身。
-        let end = root.map_or_else(|| self.len(), |raw| if self.rows[raw].kind.is_material() { raw + 1 } else { self.ends[raw] });
+        // 资源分组和网格下面只有叶子，展开与折叠只需修改分组自身。
+        let end = root.map_or_else(|| self.len(), |raw| match self.rows[raw].kind {
+            Kind::Resources(_) | Kind::Mesh(_) => raw + 1,
+            _ => self.ends[raw],
+        });
         match operation {
             BranchOperation::ExpandAll => Some(BranchEdit::Expand { start: root.unwrap_or(0), end }),
             BranchOperation::CollapseAll => Some(BranchEdit::Collapse { cursor: root.map_or(0, |raw| raw + 1), end, root }),

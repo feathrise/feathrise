@@ -345,7 +345,7 @@ fn verify_model(preview: &AssetPreviewState, expected: Option<(Entity, u64)>) ->
     Ok(())
 }
 
-fn scroll(world: &mut World, window: Entity, y: f32) {
+pub(super) fn scroll(world: &mut World, window: Entity, y: f32) {
     window_event(world, MouseWheel {
         window, unit: MouseScrollUnit::Line, x: 0.0, y, phase: TouchPhase::Moved,
     });

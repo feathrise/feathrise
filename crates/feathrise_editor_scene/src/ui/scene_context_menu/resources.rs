@@ -25,6 +25,7 @@ pub struct SceneContextMenuState {
     pub(crate) vegetation_fill_ready: Option<(SceneObjectTarget, FillVegetationPreset)>,
     /// 独立 GLB 与主场景共用菜单派发时机；文件作者在同一输入帧消费已核对的目标。
     pub(crate) asset_ready: Option<(TreeItemBinding, SceneMenuAction)>,
+    pub(super) asset_focus_ready: Option<(u64, usize)>,
     pub(super) batch_ready: Option<(super::batch::BatchTarget, SceneMenuAction, String)>,
     pub(crate) asset_batch_ready: Option<((u64, usize), std::sync::Arc<Vec<usize>>, SceneMenuAction)>,
 }
@@ -95,6 +96,6 @@ impl SceneContextMenuState {
     /// 后台采用若推进作者修订，须等菜单编辑与已冻结的点击分派完成。
     pub(crate) fn has_pending_interaction(&self) -> bool {
         self.owns_mouse() || self.queued.is_some() || self.ready.is_some() || self.vegetation_fill_ready.is_some() || self.asset_ready.is_some()
-            || self.batch_ready.is_some() || self.asset_batch_ready.is_some()
+            || self.asset_focus_ready.is_some() || self.batch_ready.is_some() || self.asset_batch_ready.is_some()
     }
 }

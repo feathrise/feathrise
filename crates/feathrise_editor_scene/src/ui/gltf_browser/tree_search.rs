@@ -1,7 +1,7 @@
 //! 场景和普通 GLB 共用查询、发布和定位，数据来源只提供稳定对象身份。
 
 use super::{EditorGltfBrowserState, MAX_GLTF_ENTRY_ROWS_PER_FRAME, MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME,
-    content::{Index, Kind}, entries::{EntryBuildFrameBudget, path_string_bytes}, mounted::FileRow,
+    content::{Index, Kind}, mounted::FileRow,
     tree_reveal::{TreeReveal, TreeTarget, main_clip}};
 use crate::{SceneEditorSystemSet, authoring::{EditorAuthoringSession, EditorSceneDraft},
     game_authoring::scene_interaction::SceneInteractionState,
@@ -40,6 +40,7 @@ struct Search {
     scope: Scope,
     needle: String,
     index: usize,
+    name_row: Option<usize>,
     name_offset: usize,
     stage: Stage,
     rows: Arc<Vec<SceneTreeSearchRow>>,
@@ -49,7 +50,7 @@ struct Search {
 
 impl Search {
     fn new(revision: u64, scope: Scope, needle: String) -> Self {
-        Self { revision, scope, needle, index: 0, name_offset: 0, stage: Stage::default(),
+        Self { revision, scope, needle, index: 0, name_row: None, name_offset: 0, stage: Stage::default(),
             rows: Arc::new(Vec::new()), targets: Vec::new(), published: false }
     }
 
@@ -68,16 +69,34 @@ impl Search {
         (matched || end == lowercase.len()).then_some(matched)
     }
 
-    /// 两种入口按相同的标题和完整源名称匹配。超长名称跨帧继续，完整判断后才推进到下一行。
-    fn match_file_row(&mut self, index: &Index, raw: usize, frame: &mut SearchFrame) -> Option<(String, bool)> {
-        let label = index.search_label(raw, frame.locale)?;
+    fn file_root(&mut self, path: &str, target: impl FnOnce() -> TreeTarget) {
+        let name = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path);
+        if self.matches(path) { self.add(name.to_owned(), path.to_owned(), target()); }
+    }
+
+    /// 目录行的标题、原名、所挂网格和父路径共用一个游标。精简显示隐藏网格行时仍能定位所属对象。
+    fn file_step(&mut self, index: &Index, path: &str, frame: &mut SearchFrame, target: impl FnOnce(usize) -> TreeTarget) -> Step {
+        let raw = self.index;
+        let label = index.search_label(raw, frame.locale).expect("调用方已确认目录行可见");
         let mut matched = self.matches(&label);
-        if !matched && let Some(name) = index.extended_search_name(raw) {
-            if frame.string_bytes < 4 { return None; }
-            matched = self.matches_extended_name(name, &mut frame.string_bytes)?;
+        let mut cursor = self.name_row.or(Some(raw));
+        while !matched && let Some(i) = cursor {
+            self.name_row = Some(i);
+            if frame.path_segments == 0 || frame.string_bytes < 4 { return Step::NextFrame; }
+            frame.path_segments -= 1;
+            matched = if let Some(name) = index.extended_search_name(i) {
+                let Some(hit) = self.matches_extended_name(name, &mut frame.string_bytes) else { return Step::NextFrame; };
+                hit
+            } else {
+                i != raw && index.full_name(i).is_some_and(|name| self.matches(name))
+            };
+            self.name_offset = 0;
+            cursor = index.next_search_alias(raw, i);
         }
-        self.name_offset = 0;
-        Some((label, matched))
+        self.name_row = None;
+        if matched { self.add(label, file_location(path, index, raw), target(raw)); }
+        self.index += 1;
+        Step::Continue
     }
 
     fn add(&mut self, label: String, path: String, target: TreeTarget) {
@@ -88,6 +107,7 @@ impl Search {
     fn next_stage(&mut self, stage: Stage) {
         self.stage = stage;
         self.index = 0;
+        self.name_row = None;
         self.name_offset = 0;
     }
 
@@ -150,6 +170,9 @@ impl Search {
             Stage::Animations => {
                 let Some(clip) = draft.motion.tree_clip_at(self.index).filter(|_| draft.placement_glb_hash.is_some()) else {
                     self.next_stage(Stage::Files(None));
+                    if draft.placement_glb_hash.is_some() && let Some(path) = browser.main_glb_path.as_deref() {
+                        self.file_root(path, || TreeTarget::Object(SceneObjectKey::MainSceneGlb));
+                    }
                     return Step::Continue;
                 };
                 let (key, name) = main_clip(clip);
@@ -192,20 +215,13 @@ impl Search {
                         self.index = file.index.subtree_end(raw).unwrap_or(raw + 1);
                         return Step::Continue;
                     }
-                    if record.is_some_and(|record| row.name == record.editor.name || row.name == record.placement_id) {
+                    if self.matches(&row.name) && record.is_some_and(|record| row.name == record.editor.name || row.name == record.placement_id) {
                         self.index += 1; // 相同的摆放名称已由场景索引列出，子资源仍逐项查找。
                         return Step::Continue;
                     }
                 }
-                // 带网格的源对象仍可按源网格名和父路径查找；具体数据行保留自己的类型和实例。
-                let binding = matches!(row.kind, Kind::Node | Kind::Joint).then(|| file.binding(raw)).flatten();
-                if let Some(mesh) = binding && !frame.paths.try_charge(mesh.node_path.len(),
-                    path_string_bytes(&mesh.node_path).saturating_add(mesh.mesh_name.len())) { return Step::NextFrame; }
-                let Some((label, matched)) = self.match_file_row(&file.index, raw, frame) else { return Step::NextFrame; };
-                if matched || binding.is_some_and(|mesh| self.matches(&mesh.mesh_name) || mesh.node_path.iter().any(|name| self.matches(name))) {
-                    let location = file_location(path, &file.index, raw);
-                    self.add(label, location, TreeTarget::Mounted(FileRow::at(file, instance.cloned(), raw, browser)));
-                }
+                return self.file_step(&file.index, path, frame, |raw|
+                    TreeTarget::Mounted(FileRow::at(file, instance.cloned(), raw, browser)));
             }
             Stage::AssetRows | Stage::Done => return Step::Finish,
         }
@@ -217,12 +233,12 @@ impl Search {
 struct SearchFrame {
     locale: EditorLocale,
     string_bytes: usize,
-    paths: EntryBuildFrameBudget,
+    path_segments: usize,
 }
 
 impl SearchFrame {
     fn new(locale: EditorLocale) -> Self {
-        Self { locale, string_bytes: MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME, paths: EntryBuildFrameBudget::default() }
+        Self { locale, string_bytes: MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME, path_segments: super::MAX_GLTF_ENTRY_PATH_SEGMENTS_PER_FRAME }
     }
 }
 
@@ -287,10 +303,7 @@ fn advance(
             let (path, revision, compact) = (path.clone(), *revision, *compact);
             if !matches!(search.stage, Stage::AssetRows) {
                 search.next_stage(Stage::AssetRows);
-                let name = std::path::Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or(&path);
-                if search.matches(name) || search.matches(&path) {
-                    search.add(name.to_owned(), path.clone(), TreeTarget::Asset { path: path.clone(), revision, raw: usize::MAX });
-                }
+                search.file_root(&path, || TreeTarget::Asset { path: path.clone(), revision, raw: usize::MAX });
             }
             let Some(state) = view.state() else { return; };
             let Some(index) = state.search_index() else {
@@ -306,11 +319,8 @@ fn advance(
                     search.index = index.view_next(raw, compact);
                     continue;
                 }
-                let Some((name, matched)) = search.match_file_row(index, raw, &mut frame) else { break; };
-                if matched {
-                    search.add(name, file_location(&path, index, raw), TreeTarget::Asset { path: path.clone(), revision, raw });
-                }
-                search.index = raw + 1;
+                if matches!(search.file_step(index, &path, &mut frame, |raw|
+                    TreeTarget::Asset { path: path.clone(), revision, raw }), Step::NextFrame) { break; }
             }
             search.index == count
         }
@@ -379,6 +389,34 @@ mod tests {
         let labels: Vec<_> = search.rows.iter().map(|row| row.label.as_str()).collect();
         assert_eq!(labels, ["Group A", "Group B"]);
         assert!(matches!(search.stage, Stage::Terrains));
+    }
+
+    #[test]
+    fn compact_file_search_finds_mesh_and_parent_aliases_across_frames_in_both_trees() {
+        use crate::ui::gltf_browser::{CachedGltfAsset, main_file::MainFile};
+        let draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+        let file = CachedGltfAsset::test_file("scene.glb", serde_json::json!({
+            "scenes":[{"nodes":[0]}], "nodes":[{"name":"衣架","children":[1]}, {"name":"上衣","mesh":0}],
+            "meshes":[{"name":format!("{}领口", "甲".repeat(210)), "primitives":[{}]}]
+        })).file.unwrap();
+        let owner = file.index.node_row(1).unwrap();
+        let browser = EditorGltfBrowserState { compact_tree: true, main_file: Some(MainFile::new(file.clone(), &Default::default())), ..default() };
+        for needle in ["领口", "衣架"] {
+            let mut scene = Search::new(0, Scope::Scene(draft.scene_id.clone(), 0, 0, 0, true), needle.into());
+            scene.next_stage(Stage::Files(None));
+            let mut asset = Search::new(0, Scope::Asset("scene.glb".into(), 1, true), needle.into());
+            asset.index = owner;
+            scene.index = owner;
+            for _ in 0..32 {
+                let frame = || SearchFrame { locale: default(), path_segments: 1, string_bytes: 39 };
+                if scene.index == owner { scene.scene_step(&draft, &browser, &mut frame(), |_, _| None); }
+                if asset.index == owner { asset.file_step(&file.index, "scene.glb", &mut frame(), |raw|
+                    TreeTarget::Asset { path: "scene.glb".into(), revision: 1, raw }); }
+            }
+            assert!(matches!(&scene.targets[..], [TreeTarget::Mounted(row)] if row.raw == owner));
+            assert!(matches!(&asset.targets[..], [TreeTarget::Asset { raw, .. }] if *raw == owner));
+            assert_eq!(scene.rows[0].label, asset.rows[0].label);
+        }
     }
 
     #[test]

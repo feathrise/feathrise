@@ -22,6 +22,11 @@ impl TreeModifiers {
     }
 }
 
+/// 正序和反向 Shift 连选都包含两个端点，游标只在当前可见投影中推进。
+pub(crate) fn visible_span(anchor: usize, endpoint: usize) -> std::ops::Range<usize> {
+    anchor.min(endpoint)..anchor.max(endpoint) + 1
+}
+
 struct Anchor {
     scene: SceneId,
     id: String,
@@ -34,9 +39,8 @@ struct Pending {
     selection_revision: u64,
     projection: u64,
     endpoint: usize,
-    anchor_row: Option<usize>,
-    cursor: usize,
-    end: Option<usize>,
+    scan: usize,
+    rows: Option<std::ops::Range<usize>>,
     members: Vec<SelectedMember>,
 }
 
@@ -57,10 +61,9 @@ impl TreeRange {
         selection: &PlacementSelectionSet, session: &EditorAuthoringSession) -> bool {
         let Some(draft) = session.draft.as_ref() else { return false; };
         let Some(anchor) = self.anchor.as_ref().filter(|anchor| anchor.scene == draft.scene_id) else { return false; };
-        let known = (anchor.projection == projection).then_some(anchor.entry);
+        let rows = (anchor.projection == projection).then(|| visible_span(anchor.entry, endpoint));
         self.pending = Some(Pending { revision: session.revision, selection_revision: selection.revision, projection,
-            endpoint, anchor_row: known, cursor: known.map_or(0, |index| index.min(endpoint)),
-            end: known.map(|index| index.max(endpoint) + 1), members: Vec::new() });
+            endpoint, rows, scan: 0, members: Vec::new() });
         true
     }
 }
@@ -97,23 +100,19 @@ fn advance(editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>, 
     else { range.pending = None; return; };
     if browser.signature_build.is_some() || browser.entries_build.is_some() { range.pending = None; return; }
 
-    let until = work.end.unwrap_or(browser.entries.len()).min(work.cursor + MAX_GLTF_ENTRY_ROWS_PER_FRAME);
-    while work.cursor < until {
-        let index = work.cursor;
-        work.cursor += 1;
-        let entry = &browser.entries[index];
-        let root = entry.placement_id(&browser);
-        if work.end.is_none() {
-            if root == Some(anchor.id.as_str()) {
-                // 展开修订换代后重新发现同一个锚点，不能用旧行槽或附加组名猜测。
-                work.anchor_row = Some(index);
-                work.cursor = index.min(work.endpoint);
-                work.end = Some(index.max(work.endpoint) + 1);
-                return;
-            }
-            continue;
-        }
-        let Some(id) = root else { continue; };
+    let Some(rows) = &mut work.rows else {
+        // 投影换代后从新目录找同一个锚点，不把旧行号套到当前树上。
+        let until = browser.entries.len().min(work.scan + MAX_GLTF_ENTRY_ROWS_PER_FRAME);
+        if let Some(index) = (work.scan..until).find(|&i| browser.entries[i].placement_id(&browser) == Some(anchor.id.as_str())) {
+            work.rows = Some(visible_span(index, work.endpoint));
+        } else if until == browser.entries.len() {
+            browser.status = "起始对象已折叠，请重新指定连选起点".into();
+            range.pending = None;
+        } else { work.scan = until; }
+        return;
+    };
+    for index in rows.by_ref().take(MAX_GLTF_ENTRY_ROWS_PER_FRAME) {
+        let Some(id) = browser.entries[index].placement_id(&browser) else { continue; };
         let Some(record_index) = browser.placement_record_index(id, session.placement_structure_revision) else { continue; };
         let Some(record) = draft.placements.placements.get(record_index).filter(|record| record.id == id
             && record.building_preset_id.is_none()
@@ -128,15 +127,12 @@ fn advance(editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>, 
         let Ok(position) = crate::authoring::placement_pose::placement_record_world_position(draft, record) else { continue; };
         work.members.push(SelectedMember { id: id.to_owned(), index: record_index, position });
     }
-    if work.end == Some(work.cursor) {
+    if rows.len() == 0 {
         selection.publish_from_tree(std::mem::take(&mut work.members), &session, objects.as_deref());
         candidates.clear_for_scene_tree();
         publish_primary(&selection, &mut browser, &mut candidates);
         selected.clear_click_sequence();
         browser.status = format!("已选择{}个场景对象", selection.members.len());
-        range.pending = None;
-    } else if work.end.is_none() && work.cursor == browser.entries.len() {
-        browser.status = "起始对象已折叠，请重新指定连选起点".into();
         range.pending = None;
     }
 }

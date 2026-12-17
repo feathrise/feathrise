@@ -29,7 +29,7 @@ mod tree_range;
 pub(crate) mod tree_branches;
 mod tree_visibility;
 pub(crate) use tree_visibility::{SceneTreeEyeUpdate, TreeEyeInput, TreeEyePress};
-pub(crate) use tree_range::TreeModifiers;
+pub(crate) use tree_range::{TreeModifiers, visible_span};
 pub(crate) use tree_reveal::{SourceTool, TreeReveal, matches_object};
 pub(crate) fn install_tree_navigation(app: &mut App) {
     cinematic_files::install(app);
@@ -514,7 +514,7 @@ impl EditorGltfBrowserState {
         if !row.current(self) || row.file.index.tree_depth(raw).is_none()
             || !row.file.index.has_children(raw) { return false; }
         if let Some((id, part)) = row.builtin_branch(raw, self) {
-            let expanded = &mut self.builtin_folds.entry(id.clone()).or_default()[part.slot()];
+            let expanded = &mut self.builtin_folds.entry(id.to_owned()).or_default()[part.slot()];
             if *expanded != collapsed { return false; }
             *expanded = !collapsed;
             return true;

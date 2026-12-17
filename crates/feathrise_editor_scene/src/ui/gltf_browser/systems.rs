@@ -21,7 +21,7 @@ use crate::ui::scene_sidebar::{
 };
 use crate::viewport::placement_move::PlacementMoveState;
 use crate::viewport::SelectedPlacementViewportState;
-use crate::ui::asset_preview::gltf_tree::{Branch as AssetBranch, Slot as AssetSlot, TreeInput, TreeView};
+use crate::ui::asset_preview::gltf_tree::{Slot as AssetSlot, TreeInput, TreeView};
 
 use super::{helpers::selection_matches, row_controls::BranchTarget}; // 选择身份不受热更索引漂移影响。
 use super::{
@@ -78,7 +78,7 @@ pub(crate) fn validation_entry_top(world: &mut World, index: usize) -> Option<f3
 pub(crate) fn present_scene_properties(
     state: &EditorGltfBrowserState, session: &EditorAuthoringSession, input: &mut TreeInput,
     editor: &mut SceneEditorState, sidebar: Option<&mut crate::ui::sidebars::SceneEditorSidebarState>,
-    with_modifiers: bool,
+    modifiers: super::TreeModifiers,
 ) {
     let draft = main_glb_draft(editor, session);
     let (relative, file, item, properties) = if let Some(file) = &state.picked_file {
@@ -104,8 +104,8 @@ pub(crate) fn present_scene_properties(
     let animating = input.animating_instance(state.selected_placement_id.as_deref(), &relative)
         && item.is_some_and(|item| item.kind == feathrise_editor_animation_model::data::ContentKind::Node);
     editor.selected_asset = Some(relative);
-    if animating { input.inspect_tree_row(file.path.clone(), item, properties, with_modifiers); }
-    else { input.inspect_content(file.path.clone(), item, properties, with_modifiers); }
+    if animating { input.inspect_tree_row(file.path.clone(), item, properties, modifiers); }
+    else { input.inspect_content(file.path.clone(), item, properties, modifiers); }
     if let Some(sidebar) = sidebar {
         state.reveal_item_properties(editor, session, sidebar);
     }
@@ -175,7 +175,7 @@ pub(crate) fn spawn_gltf_browser_rows(
                     width: px(1), height: px(SCENE_OBJECT_ROW_PITCH), ..default() },
                 UiTransform::default(), BackgroundColor(colors::COPPER_BORDER_WEAK)));
             commands.spawn_scene(tree_object_branch_button()).insert((
-                ChildOf(row), PlacementTreeExpander::default(), AssetBranch::default(),
+                ChildOf(row), PlacementTreeExpander::default(),
                 bevy::ui::InteractionDisabled, Visibility::Hidden, Pickable::IGNORE,
             ));
             // 单独裁切图标和文字区，为三个行内按钮保留固定宽度。
@@ -216,7 +216,7 @@ pub(crate) fn handle_gltf_browser_input(
     session: Res<EditorAuthoringSession>, // 当前草稿提供不可跨场景复用的SceneId。
     rows: Query<(Ref<EditorButtonClick>, &SceneEditorGltfBrowserRow, Option<&AssetSlot>, Has<SceneTreeRootRow>,
         Option<&crate::ui::scene_context_menu::SceneObjectRow>)>,
-    expanders: Query<(&EditorButtonClick, &ChildOf, &PlacementTreeExpander, Option<&AssetBranch>), Changed<EditorButtonClick>>,
+    expanders: Query<(&EditorButtonClick, &ChildOf, &PlacementTreeExpander), Changed<EditorButtonClick>>,
     movement: Option<Res<PlacementMoveState>>,
     mut state: ResMut<EditorGltfBrowserState>, // 只修改树的折叠和选择。
     mut selected_viewport: ResMut<SelectedPlacementViewportState>,
@@ -234,7 +234,7 @@ pub(crate) fn handle_gltf_browser_input(
     let outside_scene = workspace.as_ref().is_some_and(|state| state.active_tab != crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene);
     if state.outside_scene_tab != outside_scene {
         state.outside_scene_tab = outside_scene;
-        if !outside_scene { present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), false); }
+        if !outside_scene { present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), default()); }
     }
     if let Some((scene, MainSceneSelection::Animation(id))) = &state.selected_main_row
         && session.draft.as_ref().is_some_and(|draft| &draft.scene_id == scene && draft.motion.clip_name_for(id).is_none())
@@ -248,47 +248,41 @@ pub(crate) fn handle_gltf_browser_input(
         return; // 系统持续推进Changed tick；隐藏或所有权帧保持选择且不延迟点击。
     }
     let asset_active = asset.active();
-    let search_row = reveal.as_ref().and_then(|reveal| rows.get(reveal.search_click()?).ok())
-        .filter(|(click, row, ..)| click.is_changed() && click.is_clicked()
-            && (asset_active || row.entries_revision == state.published_entries_revision));
+    if asset_active && !asset.allowed(&editor) { return; }
+    if !asset_active && outside_scene && workspace.as_ref().is_none_or(|state|
+        state.active_tab != feathrise_editor_core::PresetWorkspaceTab::Document) { return; }
+    // 箭头优先于名称与查找。即使释放时绑定已经过期，也不能把这次点击交给父行。
+    if let Some((_, parent, expander)) = expanders.iter().find(|(click, ..)| click.is_clicked()) {
+        let Ok((_, row, slot, ..)) = rows.get(parent.parent()) else { return; };
+        let file = if asset_active { let Some(slot) = slot else { return; }; Some(slot) }
+            else if outside_scene { return; } else { None };
+        match expander.target(&editor, &state, &session, row, file) {
+            Some(BranchTarget::Asset(binding)) => asset.toggle(binding),
+            Some(BranchTarget::Entry(index)) => state.toggle_tree_branch(index),
+            Some(BranchTarget::MainGlb) => {
+                let scene = editor.selected_scene_id.as_ref();
+                state.collapsed_main_glb = if state.collapsed_main_glb.as_ref() == scene { None } else { scene.cloned() };
+            }
+            None => {}
+        }
+        return;
+    }
+    let clicked = |(click, row, slot, ..): &(Ref<EditorButtonClick>, &SceneEditorGltfBrowserRow, Option<&AssetSlot>, bool, _)| {
+        click.is_changed() && click.is_clicked() && if asset_active { slot.is_some_and(|slot| slot.identity().is_some()) }
+            else { row.entries_revision == state.published_entries_revision }
+    };
+    let search_row = reveal.as_ref().and_then(|reveal| rows.get(reveal.search_click()?).ok()).filter(clicked);
     let modifiers = if search_row.is_some() { super::TreeModifiers::default() }
         else { super::TreeModifiers::read(keyboard.as_deref()) };
     let open_materials = search_row.is_some() && reveal.as_ref().is_some_and(|reveal| reveal.open_materials);
+    let Some((_, row, slot, root, object)) = search_row.or_else(|| rows.iter().find(clicked)) else { return; };
     if asset_active {
-        if !asset.allowed(&editor) { return; }
-        if let Some((_, _, _, Some(branch))) = expanders.iter().find(|(click, ..)| click.is_clicked()) {
-            asset.toggle(branch);
-            return;
-        }
-        if let Some((_, _, slot, root, _)) = search_row.or_else(|| rows.iter().find(|(click, ..)| click.is_changed() && click.is_clicked())) {
-            if root {
-                if let (Some(slot), Some(sidebar)) = (slot, sidebar.as_mut()) { asset.select_root(slot, &mut editor, sidebar); }
-            } else if let (Some(slot), Some(sidebar)) = (slot, sidebar.as_mut()) {
-                asset.select(slot, &mut editor, sidebar, modifiers, open_materials);
-            }
+        if let (Some(slot), Some(sidebar)) = (slot, sidebar.as_mut()) {
+            if root { asset.select_root(slot, &mut editor, sidebar); }
+            else { asset.select(slot, &mut editor, sidebar, modifiers, open_materials); }
         }
         return;
     }
-    if outside_scene && workspace.as_ref().is_none_or(|state| state.active_tab != feathrise_editor_core::PresetWorkspaceTab::Document) {
-        return;
-    }
-    if !outside_scene && let Some((_, parent, expander, _)) = expanders.iter().find(|(click, ..)| click.is_clicked()) {
-        if let Ok((_, row, ..)) = rows.get(parent.parent())
-            && let Some(target) = expander.target(&editor, &state, &session, row)
-        {
-            match target {
-                BranchTarget::Entry(index) => state.toggle_tree_branch(index),
-                BranchTarget::MainGlb => {
-                    let scene = editor.selected_scene_id.as_ref();
-                    state.collapsed_main_glb = if state.collapsed_main_glb.as_ref() == scene { None } else { scene.cloned() };
-                }
-            }
-        }
-        return; // 箭头释放不会改派给名称行。
-    }
-    let Some((_, row, _, _, object)) = search_row.or_else(|| rows.iter().find(|(click, row, ..)|
-        click.is_changed() && click.is_clicked() && row.entries_revision == state.published_entries_revision))
-    else { return; }; // 点击只采用上一呈现阶段发布的树行身份。
     let cinematic = state.cinematic_row_file(row, &editor, &session, host.as_deref());
     if outside_scene && cinematic.is_none() { return; }
     let object = object.and_then(|row| row.0.as_ref());
@@ -298,7 +292,7 @@ pub(crate) fn handle_gltf_browser_input(
         if let Some(file) = cinematic {
             if !asset.allowed(&editor) { return; }
             editor.selected_asset = Some(file.asset_path.clone());
-            asset.inspect_content(file.path.clone(), None, None, false);
+            asset.inspect_content(file.path.clone(), None, None, default());
             state.clear_viewport_selection();
             if let Some(sidebar) = sidebar.as_deref_mut() { sidebar.reveal_asset_properties(); }
             if let Some(layout) = layout.as_deref_mut() { layout.inspector_visible = true; }
@@ -306,7 +300,7 @@ pub(crate) fn handle_gltf_browser_input(
             let Some(draft) = main_glb_draft(&editor, &session) else { return; };
             state.clear_viewport_selection();
             state.selected_main_row = Some((draft.scene_id.clone(), MainSceneSelection::File));
-            present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), true);
+            present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), modifiers);
         }
         viewport_selection.clear_vegetation_selection();
         candidates.clear_for_scene_tree();
@@ -326,7 +320,7 @@ pub(crate) fn handle_gltf_browser_input(
             state.selected_group = None;
             state.picked_file = None;
             state.clip_target = object.cloned();
-            present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), true);
+            present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), modifiers);
         }
         return;
     }
@@ -338,7 +332,7 @@ pub(crate) fn handle_gltf_browser_input(
             state.picked_file = Some(super::mounted::FileRow::at(&main.file, None, raw, &state));
             state.selected_main_row = None;
             state.clip_target = object.cloned();
-            present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), true);
+            present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), modifiers);
         }
         return;
     }
@@ -418,8 +412,7 @@ pub(crate) fn handle_gltf_browser_input(
             selected_viewport.clear_click_sequence();
             state.select_file_row(&file, entry.selection);
             state.clip_target = object.filter(|_| row.kind == super::content::Kind::Animation).cloned();
-            present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(),
-                modifiers.toggle || modifiers.range);
+            present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), modifiers);
         }
         EditorGltfBrowserEntryKind::Group { .. } | EditorGltfBrowserEntryKind::Cinematic(_) => unreachable!("组行和文档行已由上方分派"),
         EditorGltfBrowserEntryKind::Placement { placement_id, .. } => {

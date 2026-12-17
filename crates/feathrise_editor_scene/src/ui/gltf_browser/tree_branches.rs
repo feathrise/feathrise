@@ -1,18 +1,26 @@
 //! 公共树右键沿用箭头的展开状态；各数据源分别核对文档及已呈现的树行身份。
 
-use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, MainSceneGlbRow,
+use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, mounted::FileRow, row_controls::BranchTarget,
     MAX_GLTF_SIGNATURE_PLACEMENTS_PER_FRAME, SceneEditorGltfBrowserRow, content::{BranchEdit, BranchOperation, FoldBaseline},
     entries::request_visible_entries_rebuild};
 use crate::{SceneEditorSystemSet, authoring::{EditorAuthoringSession, placement_folders::PlacementFolders},
     resources::SceneEditorState, ui::{asset_preview::gltf_tree::TreeInput,
-        scene_context_menu::{SceneObjectKey, SceneObjectTarget}, scene_layers::LayerTreeFolds,
+        scene_layers::LayerTreeFolds,
         vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}}};
 use bevy::prelude::*;
 use std::{collections::BTreeSet, ops::Bound::{Excluded, Unbounded}};
 
+/// 分支操作只依赖目录身份。没有作者对象的骨骼、网格和资源分组也能使用同一菜单。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BranchSubject {
-    Author(SceneObjectTarget),
+    Scene { revision: u64, entries: u64, index: Option<usize> },
     Asset((u64, usize)),
+}
+
+impl BranchSubject {
+    pub(crate) fn is_root(self) -> bool {
+        matches!(self, Self::Scene { index: None, .. } | Self::Asset((_, usize::MAX)))
+    }
 }
 
 #[derive(Message)]
@@ -21,29 +29,25 @@ pub(crate) struct BranchCommand {
     pub(crate) operation: BranchOperation,
 }
 
-impl EditorGltfBrowserState {
-    pub(crate) fn can_branch_menu(&self, row: &SceneEditorGltfBrowserRow, session: &EditorAuthoringSession) -> bool {
-        if row.main_glb == Some(MainSceneGlbRow::File) { return true; }
-        if !self.placement_index_ready(session.placement_structure_revision) || self.entries_build.is_some()
-            || row.entries_revision != self.published_entries_revision
-        { return false; }
-        match row.entry_index.and_then(|index| self.entries.get(index)).map(|entry| &entry.kind) {
-            Some(EditorGltfBrowserEntryKind::FileContent(file)) => file.collapsed.is_some()
-                && file.file.index.get(file.raw).is_some_and(|row| row.kind.is_material()) && file.current(self),
-            Some(EditorGltfBrowserEntryKind::Group { expandable, .. }) => *expandable,
-            Some(EditorGltfBrowserEntryKind::Placement { placement_id, expandable, .. }) =>
-                *expandable && self.placement_asset_paths.contains_key(placement_id),
-            _ => false,
-        }
+impl SceneEditorGltfBrowserRow {
+    pub(crate) fn menu_branch(&self, browser: &EditorGltfBrowserState, session: &EditorAuthoringSession,
+        editor: &SceneEditorState) -> Option<BranchSubject> {
+        let index = match self.scene_branch(browser, session, editor)?.1? {
+            BranchTarget::MainGlb => None,
+            BranchTarget::Entry(index) => Some(index),
+            BranchTarget::Asset(_) => return None,
+        };
+        Some(BranchSubject::Scene { revision: session.revision, entries: browser.published_entries_revision, index })
     }
 }
 
-enum Scope { Root, File(BranchEdit), Folder(String), Placement { id: String, parent: String } }
+enum Scope { Root, File { row: FileRow, edit: BranchEdit, compact: bool }, Folder(String), Placement { id: String, parent: String } }
 
 enum Phase { Folders(Option<String>), SetPlacements(usize), CollapseOtherPlacements(Option<String>), Done }
 
 struct AuthorEdit {
-    target: SceneObjectTarget,
+    scene: feathrise_scene_content::SceneId,
+    revision: u64,
     operation: BranchOperation,
     scope: Scope,
     phase: Phase,
@@ -51,28 +55,34 @@ struct AuthorEdit {
 }
 
 impl AuthorEdit {
-    fn new(target: SceneObjectTarget, operation: BranchOperation, session: &EditorAuthoringSession) -> Option<Self> {
-        let scope = match &target.key {
-            SceneObjectKey::GlbMaterials { file, .. } => {
-                Scope::File(file.file.index.branch_edit(file.raw, false, operation)?)
+    fn new(index: Option<usize>, operation: BranchOperation, session: &EditorAuthoringSession,
+        browser: &EditorGltfBrowserState) -> Option<Self> {
+        let draft = session.draft.as_ref()?;
+        let scope = if let Some(index) = index {
+            match &browser.entries.get(index)?.kind {
+                EditorGltfBrowserEntryKind::FileContent(row) if row.current(browser) => {
+                    let compact = browser.compact_tree;
+                    let edit = row.file.index.branch_edit(row.raw, compact, operation)?;
+                    Scope::File { row: row.clone(), edit, compact }
+                }
+                EditorGltfBrowserEntryKind::Group { name, .. } => Scope::Folder(name.clone()),
+                EditorGltfBrowserEntryKind::Placement { placement_id, .. } => {
+                    let slot = browser.placement_record_index(placement_id, session.placement_structure_revision)?;
+                    let record = draft.placements.placements.get(slot).filter(|r| &r.id == placement_id)?;
+                    Scope::Placement { id: placement_id.clone(), parent: record.editor.group.clone() }
+                }
+                _ => return None,
             }
-            SceneObjectKey::MainSceneGlb if operation != BranchOperation::CollapseOthers => Scope::Root,
-            SceneObjectKey::PlacementFolder { .. } | SceneObjectKey::Group { .. } => Scope::Folder(target.name.clone()),
-            SceneObjectKey::Placement { index, id, mesh: None } => {
-                let record = session.draft.as_ref()?.placements.placements.get(*index)?;
-                Scope::Placement { id: id.clone(), parent: record.editor.group.clone() }
-            }
-            _ => return None,
-        };
-        Some(Self { target, operation, scope, phase: Phase::Folders(None), changed: false })
+        } else if operation != BranchOperation::CollapseOthers { Scope::Root } else { return None; };
+        Some(Self { scene: draft.scene_id.clone(), revision: session.revision, operation, scope,
+            phase: Phase::Folders(None), changed: false })
     }
 
     fn advance(&mut self, browser: &mut EditorGltfBrowserState, folders: &PlacementFolders) -> bool {
-        if let Scope::File(edit) = &mut self.scope {
-            let SceneObjectKey::GlbMaterials { file, .. } = &self.target.key else { return true; };
-            if !file.current(browser) || browser.compact_tree { return true; }
-            let (done, changed) = edit.advance_with(&file.file.index, browser.compact_tree, browser,
-                |_, mut range| range.next(), |browser, raw, collapsed| browser.set_file_branch(file, raw, collapsed));
+        if let Scope::File { row, edit, compact } = &mut self.scope {
+            if !row.current(browser) || *compact != browser.compact_tree { return true; }
+            let (done, changed) = edit.advance_with(&row.file.index, *compact, browser,
+                |_, mut range| range.next(), |browser, raw, collapsed| browser.set_file_branch(row, raw, collapsed));
             self.changed |= changed;
             return done;
         }
@@ -104,7 +114,7 @@ impl AuthorEdit {
                         self.phase = Phase::SetPlacements(0);
                     } else if let Some(name) = next_name(&browser.expanded_groups, cursor.as_deref()) {
                         let keep = match &self.scope {
-                            Scope::Root | Scope::File(_) => !collapse,
+                            Scope::Root | Scope::File { .. } => !collapse,
                             Scope::Folder(anchor) if collapse => name == *anchor || !folders.contains_member(anchor, &name),
                             Scope::Folder(anchor) => folders.contains_member(anchor, &name) || folders.contains_member(&name, anchor),
                             Scope::Placement { parent, .. } => folders.contains_member(&name, parent),
@@ -152,9 +162,9 @@ impl AuthorEdit {
             match &self.scope {
                 Scope::Root => {
                     // 主根最后改变。重新打开主根时，分类和对象的各自展开偏好已经全部写入。
-                    browser.collapsed_main_glb = collapse.then(|| self.target.scene_id.clone());
+                    browser.collapsed_main_glb = collapse.then(|| self.scene.clone());
                     self.changed |= browser.set_file_baseline(None, if collapse { FoldBaseline::Collapsed } else { FoldBaseline::Expanded });
-                    if let Some(layers) = layers { layers.set_all(&self.target.scene_id, collapse); }
+                    if let Some(layers) = layers { layers.set_all(&self.scene, collapse); }
                 }
                 Scope::Folder(name) if collapse => self.changed |= browser.expanded_groups.remove(name),
                 _ => {}
@@ -171,7 +181,7 @@ fn next_name(names: &BTreeSet<String>, cursor: Option<&str>) -> Option<String> {
 fn matches_scope(scope: &Scope, group: &str, placement: &str, folders: &PlacementFolders) -> bool {
     match scope {
         Scope::Root => true,
-        Scope::File(_) => false,
+        Scope::File { .. } => false,
         Scope::Folder(anchor) => folders.contains_member(anchor, group),
         Scope::Placement { id, .. } => placement == id,
     }
@@ -191,16 +201,18 @@ fn advance(
     if let Some(request) = requests.read().last() {
         match &request.subject {
             BranchSubject::Asset(binding) => asset.queue_branch_edit(*binding, request.operation),
-            BranchSubject::Author(object) if author_tab && object.current(&editor, &session) => {
+            BranchSubject::Scene { revision, entries, index } if author_tab && *revision == session.revision
+                && *entries == browser.published_entries_revision => {
                 if let Some(old) = pending.take() { old.finish(&mut browser, None, false); }
-                *pending = AuthorEdit::new(object.clone(), request.operation, &session);
+                *pending = AuthorEdit::new(*index, request.operation, &session, &browser);
             }
             _ => {}
         }
     }
     asset.advance_branch_edit();
     let Some(mut edit) = pending.take() else { return; };
-    if !edit.target.current(&editor, &session) {
+    if edit.revision != session.revision || editor.selected_scene_id.as_ref() != Some(&edit.scene)
+        || session.draft.as_ref().is_none_or(|draft| draft.scene_id != edit.scene) {
         edit.finish(&mut browser, None, false);
         return;
     }

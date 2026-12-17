@@ -539,7 +539,7 @@ pub(super) fn collapse_skeleton(world: &mut World, run: &mut Run, window: Entity
         .map(|(revision, raw, ..)| (revision, raw));
     if let Some(binding) = binding {
         // 通过真实展开按钮暴露动作与网格行，不能直接修改树选区。
-        click(world, run, window, |branch: &gltf_tree::Branch| branch.bound == Some(binding));
+        click(world, run, window, |branch: &crate::ui::gltf_browser::PlacementTreeExpander| branch.asset_binding() == Some(binding));
     }
 }
 

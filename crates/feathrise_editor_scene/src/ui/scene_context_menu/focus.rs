@@ -9,6 +9,24 @@ use crate::{
 };
 use bevy::prelude::*;
 
+/// 右键和双击按同一条已复核的目录行选中目标，再走工具栏的「聚焦所选」取景。
+pub(super) fn focus_asset(menu: Res<SceneContextMenuState>,
+    mut input: ParamSet<(
+        (crate::ui::asset_preview::gltf_tree::TreeInput, ResMut<SceneEditorState>, ResMut<crate::ui::sidebars::SceneEditorSidebarState>),
+        crate::viewport::context::Views,
+    )>,
+) {
+    use crate::viewport::components::ViewportHost;
+    let Some((revision, raw)) = menu.asset_focus_ready else { return; };
+    let host = ViewportHost::Asset;
+    let views = input.p1();
+    if !views.available(host) || views.rigging_owns_mouse() { return; }
+    let (mut tree, mut editor, mut sidebar) = input.p0();
+    if tree.select_row(revision, raw, 0, &mut editor, &mut sidebar, default()) {
+        input.p1().focus(host, true);
+    }
+}
+
 pub(crate) fn select_target(
     mut menu: ResMut<SceneContextMenuState>,
     mut editor: ResMut<SceneEditorState>,
@@ -121,7 +139,7 @@ pub(crate) fn select_target(
         SceneObjectKey::SourceGlbData { file, id, .. } => {
             if let Some(browser) = browser.as_mut() {
                 browser.select_file_row(file, file.mesh_selection(false));
-                crate::ui::gltf_browser::present_scene_properties(browser, &session, &mut tree, &mut editor, None, false);
+                crate::ui::gltf_browser::present_scene_properties(browser, &session, &mut tree, &mut editor, None, default());
             }
             if let Some(candidates) = candidates.as_mut() { candidates.selected = Some(LayerTarget::Placement(id.clone())); }
         }
