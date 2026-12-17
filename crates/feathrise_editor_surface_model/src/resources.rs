@@ -180,28 +180,18 @@ impl SurfacePresetEditorState {
 
     /// 编辑同一稳定 ID 时聚焦已有标签；新建标签身份仅在本次 F12 会话内使用。
     pub fn open_draft(&mut self, draft: SurfaceDraft) -> u64 {
-        if let SurfaceDraftMode::Edit { original_id } = &draft.mode
-            && let Some(id) = self
-                .tabs
-                .iter()
-                .find(|tab| {
-                    matches!(&tab.draft.mode, SurfaceDraftMode::Edit { original_id: current } if current == original_id)
-                })
-                .map(|tab| tab.id)
-        {
-            return id;
-        }
-        let id = self.next_tab_id;
-        self.next_tab_id = self.next_tab_id.wrapping_add(1).max(1);
-        self.tabs.push(SurfaceTab {
-            id,
+        let tab = SurfaceTab {
+            id: self.next_tab_id,
             draft,
             section: SurfaceSection::default(),
             preview_grid_visible: true,
             close_confirmation: false,
             return_to_scene: false,
-        });
-        self.touch_ui();
+        };
+        let (id, created) = feathrise_editor_core::workspace_tabs::open_preset(
+            &mut self.tabs, &mut self.next_tab_id, tab,
+        );
+        if created { self.touch_ui(); }
         id
     }
 

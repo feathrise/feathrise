@@ -1,6 +1,6 @@
 //! 真实相机与Collider回归：自身高度更新保持刷圈，源姿态/场景/可见性换代立即撤销旧显示。
 use super::*;
-use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState, types::EditorTool};
+use crate::{authoring::EditorAuthoringSession, resources::{SceneCursorHit, SceneEditorState}, types::EditorTool};
 use bevy::prelude::*;
 use std::{
     sync::Arc,
@@ -105,7 +105,7 @@ fn sculpt_display_survives_two_real_height_generations_without_granting_stale_au
             assert!(cursor.paint_hit().is_none());
             assert!(
                 app.world()
-                    .resource::<SceneEditorState>()
+                    .resource::<SceneCursorHit>()
                     .brush_cursor_world
                     .is_none()
             );
@@ -223,13 +223,13 @@ fn continuous_paint_keeps_a_real_inflight_ray_across_its_own_non_geometry_adopti
     );
     assert!(
         app.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_none()
     );
     assert!(
         app.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .ground_click_world
             .is_none()
     );
@@ -383,9 +383,10 @@ fn planar_display_follows_the_current_camera_ray_during_height_wait_without_auth
         assert!(cursor.paint_hit().is_none());
         assert!(cursor.pending_click.is_none() && cursor.click_terrain.is_none());
         let editor = app.world().resource::<SceneEditorState>();
-        assert!(editor.cursor_world.is_none() && editor.brush_cursor_world.is_none()
-            && editor.ground_click_world.is_none(), "仅显示跟随绝不能给选择或作者输入补落点");
-        assert_eq!(crate::viewport::scene_editor_brush_display_hit(editor, Some(cursor)), Some((displayed, false)),
+        let cursor_hit = app.world().resource::<SceneCursorHit>();
+        assert!(cursor_hit.cursor_world.is_none() && cursor_hit.brush_cursor_world.is_none()
+            && cursor_hit.ground_click_world.is_none(), "仅显示跟随绝不能给选择或作者输入补落点");
+        assert_eq!(crate::viewport::scene_editor_brush_display_hit(editor, cursor_hit, Some(cursor)), Some((displayed, false)),
             "刷圈和系统鼠标所有权必须消费同一个显示位置");
     }
     {
@@ -441,7 +442,7 @@ fn planar_display_rejects_source_local_bounds_and_parallel_rays_but_keeps_volume
         assert_eq!(cursor.display_point(), None);
         assert!(cursor.display_hit().is_some() && cursor.paint_hit().is_none());
         assert_eq!(crate::viewport::scene_editor_brush_display_hit(
-            app.world().resource::<SceneEditorState>(), Some(cursor)), None);
+            app.world().resource::<SceneEditorState>(), app.world().resource::<SceneCursorHit>(), Some(cursor)), None);
     }
     move_pointer(&mut app, 0.02);
     step(&mut app);

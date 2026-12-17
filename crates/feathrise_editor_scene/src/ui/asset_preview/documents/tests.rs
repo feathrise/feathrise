@@ -1078,6 +1078,26 @@ fn gpu_external_document_roundtrip_refreshes_clean_content_and_confirms_draft_re
     gpu_document_sidebar("外部联动.rs", "// 外部编辑器联动\nfn main() {}\n", "\n", "external", true);
 }
 
+/// 离屏按钮也走正式窗口事件、拾取和手势换代。按下和释放分别交给原业务系统。
+pub(super) fn gpu_click(
+    app: &mut App, window: Entity, camera: Entity, position: Vec2, button: MouseButton,
+    mut handle: impl FnMut(&mut App, bevy::input::ButtonState),
+) {
+    use bevy::input::ButtonState;
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        super::super::tab_menu::gpu_pointer_frame(app, window, camera, position, Some((button, state)));
+        handle(app, state);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+    }
+}
+
+/// 像素断言和快照写入必须指向本轮同一目录，避免读取上次验收文件。
+pub(super) fn gpu_snapshot_dir() -> PathBuf {
+    std::env::var_os("RPG_EDITOR_VALIDATION_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/validation"))
+}
+
 fn gpu_document_sidebar(
     path: &str,
     original: &str,
@@ -1108,8 +1128,8 @@ fn gpu_document_sidebar(
     let with_asset_navigation = matches!(screenshot_type,
         "cross-search" | "cross-replace" | "batch-save" | "references" | "missing-assets" | "shortcuts" | "multi-document");
     let fixture = Fixture::new();
-    // 混合保存需要独立工程/资产受检根；两者仍只位于本轮独占夹具之内。
-    let asset_root = if screenshot_type == "batch-save" {
+    // 混合保存与源码引用需要独立工程/资产受检根；两者仍只位于本轮独占夹具之内。
+    let asset_root = if matches!(screenshot_type, "batch-save" | "references") {
         let assets = fixture.root.join("assets");
         std::fs::create_dir(&assets).unwrap();
         assets
@@ -1123,11 +1143,11 @@ fn gpu_document_sidebar(
         std::fs::write(asset_root.join("scripts/剑.rs"), "// 长剑 角色技能\n".repeat(40)).unwrap();
     }
     if matches!(screenshot_type, "references" | "missing-assets") {
-        std::fs::create_dir_all(fixture.root.join("config")).unwrap();
-        std::fs::create_dir_all(fixture.root.join("scenes/HN-01")).unwrap();
+        std::fs::create_dir_all(asset_root.join("config")).unwrap();
+        std::fs::create_dir_all(asset_root.join("scenes/HN-01")).unwrap();
         let json = serde_json::json!({"presets": (0..24).map(|i| serde_json::json!({"model_path": format!("gltf/中文 空格.glb#Mesh{i}/Primitive0")})).collect::<Vec<_>>()});
-        std::fs::write(fixture.root.join("config/模型预设.json"), serde_json::to_string_pretty(&json).unwrap()).unwrap();
-        std::fs::write(fixture.root.join("scenes/HN-01/map.manifest.json"), "{\n  \"terrain\": {\"glb_path\": \"gltf/中文 空格.glb#Scene0\"}\n}\n").unwrap();
+        std::fs::write(asset_root.join("config/模型预设.json"), serde_json::to_string_pretty(&json).unwrap()).unwrap();
+        std::fs::write(asset_root.join("scenes/HN-01/map.manifest.json"), "{\n  \"terrain\": {\"glb_path\": \"gltf/中文 空格.glb#Scene0\"}\n}\n").unwrap();
     }
     if screenshot_type == "multi-document" {
         std::fs::write(fixture.root.join("第二代码.rs"), "fn main() {\n    println!(\"第二文件\");\n}\n").unwrap();
@@ -1445,7 +1465,7 @@ fn gpu_document_sidebar(
         return;
     }
     if screenshot_type == "references" {
-        super::search::gpu_assert_references(&mut app, window, camera, target, width, snapshot);
+        super::search::gpu_assert_references(&mut app, window, camera, target, width, &fixture.root, snapshot);
         return;
     }
     if screenshot_type == "missing-assets" {
@@ -2109,9 +2129,7 @@ fn gpu_document_sidebar(
             pixel.swap(0, 2);
         }
         // 分库验收可指定独立输出目录，避免覆盖其他会话持有的旧截图；默认路径保持兼容。
-        let output = std::env::var_os("RPG_EDITOR_VALIDATION_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/validation"));
+        let output = gpu_snapshot_dir();
         std::fs::create_dir_all(&output).unwrap();
         image::RgbaImage::from_raw(width, height, bytes)
             .unwrap()

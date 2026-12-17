@@ -1,5 +1,6 @@
 //! 地表待补折线、静止曝光与固定队列背压回归；真实输入系统排空后检验配对作者像素和唯一撤销。
 
+use crate::resources::SceneCursorHit;
 use super::*;
 use bevy::time::TimeUpdateStrategy;
 
@@ -24,17 +25,14 @@ fn dense_app() -> App {
         draft.surface_indices = Some(Arc::new(vec![0; SIDE * SIDE * 16]));
         session.undo.clear();
     }
-    {
-        let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
-        editor.brush_cursor_world = Some(A);
-        editor.brush_radius = 0.75;
-    }
+    app.world_mut().resource_mut::<SceneEditorState>().brush_radius = 0.75;
+    app.world_mut().resource_mut::<SceneCursorHit>().brush_cursor_world = Some(A);
     app
 }
 
 fn step_at(app: &mut App, point: Vec3) {
     app.world_mut()
-        .resource_mut::<SceneEditorState>()
+        .resource_mut::<SceneCursorHit>()
         .brush_cursor_world = Some(point);
     app.update();
     app.world_mut()
@@ -86,8 +84,8 @@ fn finish_requested(app: &mut App) -> usize {
         let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
         editor.close_requested = true;
         editor.save_requested = true;
-        editor.brush_cursor_world = Some(Vec3::new(100.0, 0.0, 100.0));
     }
+    app.world_mut().resource_mut::<SceneCursorHit>().brush_cursor_world = Some(Vec3::new(100.0, 0.0, 100.0));
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
         .release(MouseButton::Left);

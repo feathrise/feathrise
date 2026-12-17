@@ -335,33 +335,19 @@ pub(super) fn close_all_tabs(
         PresetWorkspaceTab::AssetPreview => preview,
         _ => None, // 作者页及未保存预设保持原来的独立关闭确认。
     };
-    if let Some((path, return_tab)) = active {
-        workspace.active_tab = return_tabs.resolve(return_tab, false, false);
-        if !super::super::documents::is_project_document(&path) {
-            editor.selected_asset = Some(path);
-        } // 工程文件关闭只释放标签；保持资产选择与场景拖放原身份。
-        sidebar.reveal_asset_properties();
-        if let Some(preview_focus) = preview_focus.as_mut() {
-            preview_focus.browse(workspace.active_tab);
-        }
-        if let Some(layout) = layout.as_mut() {
-            if let Some((content, _)) = layout.focus_restore.take() {
-                layout.content_visible = content;
-            }
-            layout.inspector_visible = true;
-            if !layout.inspector_fits {
-                layout.content_visible = false;
-            }
-            layout.drag = None;
-            layout.owns_mouse_this_frame = true;
-        }
+    if let Some(returned) = active {
+        return_tabs.restore(
+            returned, (next_document, media.has_tabs()),
+            &mut workspace, &mut editor, &mut sidebar, preview_focus.as_deref_mut(), layout.as_deref_mut(),
+        );
+    } else {
+        workspace.touch_ui();
     }
     if let Some(focus) = focus.as_mut()
         && focus.get().is_some_and(|entity| sources.contains(entity))
     {
         focus.clear();
     }
-    workspace.touch_ui();
     editor.status = if all {
         "已关闭全部文件标签；未保存文档草稿仍保留"
     } else {

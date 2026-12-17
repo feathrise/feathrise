@@ -3,8 +3,6 @@
 use bevy::prelude::App;
 use feathrise_editor_core::{PresetWorkspaceState, WorkspaceDomainState};
 
-pub(super) use feathrise_editor_ui::workspace_tabs::{spawn_preset_tab, tab_list_node};
-
 pub(crate) fn init(app: &mut App) {
     app.init_resource::<PresetWorkspaceState>()
         .init_resource::<WorkspaceDomainState>();

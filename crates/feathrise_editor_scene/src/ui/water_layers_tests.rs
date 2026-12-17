@@ -1,4 +1,5 @@
 //! 独立根静水的新建、取消、空场景与旧私有水兼容回归。
+use crate::resources::SceneCursorHit;
 use super::*;
 use feathrise_scene_content::{SceneId, SceneTerrainKind, SceneWaterRiver, SceneWaterfall, TerrainId};
 use bevy::ecs::system::RunSystemOnce;
@@ -20,7 +21,8 @@ fn root_fixture() -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(draft.scene_id.clone()),
-            water_selected_preset_id: Some("windy_lake".into()), cursor_world: Some(Vec3::splat(900.0)), ..default() })
+            water_selected_preset_id: Some("windy_lake".into()), ..default() })
+        .insert_resource(SceneCursorHit { cursor_world: Some(Vec3::splat(900.0)), ..default() })
         .insert_resource(EditorAuthoringSession { draft: Some(draft), revision: 9, ..default() })
         .init_resource::<PendingClipmapWaterLayerCreate>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()

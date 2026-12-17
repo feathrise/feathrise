@@ -33,6 +33,21 @@ pub(super) struct ExpandedDocument {
     pub return_tab: crate::ui::vegetation_preset_editor::PresetWorkspaceTab,
 }
 
+impl feathrise_editor_core::workspace_tabs::FileTab for ExpandedDocument {
+    const KIND: feathrise_editor_core::PresetWorkspaceTab = feathrise_editor_core::PresetWorkspaceTab::Document;
+    fn id(&self) -> u64 { self.id }
+    fn path(&self) -> &str { &self.path }
+    fn return_tab(&mut self) -> &mut feathrise_editor_core::PresetWorkspaceTab { &mut self.return_tab }
+
+    fn new(id: u64, path: String, return_tab: feathrise_editor_core::PresetWorkspaceTab) -> Self {
+        Self {
+            id,
+            path,
+            return_tab,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DiskIdentity {
     pub path: PathBuf, // 保存前再次规范化并验证目标；禁止符号链接换成另一文件。

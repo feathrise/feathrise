@@ -31,7 +31,8 @@ fn fixture(view: EditorView) -> App {
     };
     let mut viewport = viewport_state();
     set_editor_view(&mut editor, Some(&mut viewport), view);
-    app.insert_resource(editor)
+    app.init_resource::<crate::resources::SceneCursorHit>()
+        .insert_resource(editor)
         .insert_resource(viewport)
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<WaterNetworkEditState>()

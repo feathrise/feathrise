@@ -123,7 +123,7 @@ fn operation_message<'a>(source: &'a SidebarSources, phase: OperationPhase) -> &
         // 拖拽过程与拒绝原因由原随鼠标浮层完整显示；不再用重复正文压缩树高、移动滚动边缘。
         OperationPhase::Dragging => "",
         OperationPhase::FolderDialog => "请在弹框中确认文件夹操作 · 场景资产路径保持原样",
-        OperationPhase::SceneDialog if source.editor.new_scene_edit_target.is_some() => {
+        OperationPhase::SceneDialog if source.form.edit_target.is_some() => {
             "请在弹框中编辑场景资料 · 确认后由原事务保存"
         }
         OperationPhase::SceneDialog => "请在弹框中设置新场景 · 确认后由原事务创建",

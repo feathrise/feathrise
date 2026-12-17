@@ -33,6 +33,12 @@ pub(in crate::ui) struct EditorActionAvailability {
     pub(in crate::ui) focus_available: bool,
 }
 
+impl EditorAction {
+    pub(in crate::ui) fn is_document_command(self) -> bool {
+        matches!(self, Self::Save | Self::Undo | Self::Redo)
+    }
+}
+
 impl EditorActionAvailability {
     pub(in crate::ui) fn needs_save(&self) -> bool {
         if let Some(preset) = &self.preset { return preset.dirty; }
@@ -48,13 +54,11 @@ impl EditorActionAvailability {
     }
 
     pub(in crate::ui) fn uses_weight_context(&self, action: EditorAction) -> bool {
-        self.weights.is_some()
-            && matches!(action, EditorAction::Save | EditorAction::Undo | EditorAction::Redo)
+        self.weights.is_some() && action.is_document_command()
     }
 
     pub(in crate::ui) fn uses_document_context(&self, action: EditorAction) -> bool {
-        self.document.is_some()
-            && matches!(action, EditorAction::Save | EditorAction::Undo | EditorAction::Redo)
+        self.document.is_some() && action.is_document_command()
     }
 
     pub(in crate::ui) fn preset_save_tab(&self) -> Option<PresetWorkspaceTab> {
@@ -63,12 +67,9 @@ impl EditorActionAvailability {
 
     /// 顶栏事务与视口命令共享资格检查，新建、关闭、布局和设置沿用独立入口。
     pub(in crate::ui) fn supports(action: EditorAction) -> bool {
-        matches!(
+        action.is_document_command() || matches!(
             action,
-            EditorAction::Save
-                | EditorAction::Undo
-                | EditorAction::Redo
-                | EditorAction::ViewPerspective
+            EditorAction::ViewPerspective
                 | EditorAction::ViewTop
                 | EditorAction::ViewFront
                 | EditorAction::ViewSide

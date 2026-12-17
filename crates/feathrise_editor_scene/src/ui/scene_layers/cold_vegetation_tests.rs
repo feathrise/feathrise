@@ -46,6 +46,7 @@ fn run_case(root: &Path, action: FirstAction) {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin { file_path: root.display().to_string(), ..default() }, SceneContentPlugin))
         .init_asset::<Image>()
+        .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(SceneEditorState { open: true, ..default() })
         .init_resource::<EditorAuthoringSession>()
         .init_resource::<ButtonInput<MouseButton>>()

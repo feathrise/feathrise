@@ -27,6 +27,7 @@ pub(crate) fn asset_app() -> App {
             dirty: true,
             ..default()
         })
+        .init_resource::<crate::resources::NewSceneForm>()
         .init_resource::<EditorStatusBarState>()
         .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
         .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
@@ -245,8 +246,8 @@ fn creation_receipt_uses_frozen_name_and_published_files_do_not_mean_scene_is_re
         ..default()
     });
     app.world_mut()
-        .resource_mut::<SceneEditorState>()
-        .new_scene_name = "后来输入的名字".into();
+        .resource_mut::<crate::resources::NewSceneForm>()
+        .name = "后来输入的名字".into();
     app.world_mut()
         .run_system_once(crate::authoring::poll_scene_creation)
         .unwrap();

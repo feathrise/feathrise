@@ -6,7 +6,7 @@ use crate::components::{
     NewSceneConfirmText, NewSceneDialog, NewSceneDialogBodyScroll, NewSceneDialogHint, NewSceneDialogTitle, NewSceneNotesText,
     NewSceneStatusText, SceneEditorActionButton,
 };
-use crate::resources::{SceneCreationTask, SceneEditorState};
+use crate::resources::{NewSceneForm, SceneCreationTask, SceneEditorState};
 use crate::types::EditorAction;
 use crate::ui::theme as colors;
 use bevy::input::mouse::MouseWheel;
@@ -29,6 +29,26 @@ pub(crate) fn install(app: &mut App) {
         Update,
         systems::scroll_feedback.in_set(crate::SceneEditorSystemSet::Presentation),
     );
+}
+
+/// 按钮和 Escape 共用撤销逻辑。后台复制取消完成前仍需显示清理进度。
+pub(super) fn cancel(
+    editor: &mut SceneEditorState,
+    form: &mut NewSceneForm,
+    creation: &mut SceneCreationTask,
+    windows: &mut Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+) {
+    if form.copy_target.is_some() {
+        copy::cancel(editor, form, creation);
+    } else {
+        if creation.cancel_pending_after_save() {
+            editor.save_requested = false;
+        }
+        form.close(editor);
+    }
+    if !editor.new_scene_dialog_open {
+        super::actions::set_ime_enabled(windows, false);
+    }
 }
 
 pub(super) fn new_scene_dialog() -> impl Scene {
@@ -92,6 +112,7 @@ pub(crate) fn scroll_new_scene_dialog_body(
 /// 名称、备注与确认动作是场景资料唯一作者入口，不读取地形类型或LOD快照。
 pub(crate) fn sync_new_scene_dialog_status(
     editor: Res<SceneEditorState>,
+    form: Res<NewSceneForm>,
     creation: Option<Res<SceneCreationTask>>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     mut controls: Query<(
@@ -119,14 +140,16 @@ pub(crate) fn sync_new_scene_dialog_status(
         )>,
     >,
 ) {
+    if !editor.new_scene_dialog_open { return; }
     if !editor.is_changed()
-        && !(editor.new_scene_copy_target.is_some() && creation.as_ref().is_some_and(|task| task.is_changed()))
+        && !form.is_changed()
+        && !(form.copy_target.is_some() && creation.as_ref().is_some_and(|task| task.is_changed()))
         && !locale.as_ref().is_some_and(|locale| locale.is_changed())
     {
         return;
     }
-    let editing = editor.new_scene_edit_target.is_some();
-    let copying = editor.new_scene_copy_target.as_ref();
+    let editing = form.edit_target.is_some();
+    let copying = form.copy_target.as_ref();
     let busy = copying.is_some() && creation.as_ref().is_some_and(|task| task.busy());
     for (mut node, action, notes, saved_version) in &mut controls {
         let shown = if notes {

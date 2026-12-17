@@ -1,4 +1,5 @@
 //! 通用场景领域的真实输入桥；缺页暂停/断笔、换代取消，绝不把旧悬停坐标补成新落点。
+use feathrise_editor_scene::game_authoring::scene_api::resources::SceneCursorHit;
 use super::*;
 use bevy::ui::RelativeCursorPosition;
 use feathrise_editor_core::PresetWorkspaceState;
@@ -219,13 +220,13 @@ pub(super) fn input(world: &mut World) {
                             )
                     })
                     .filter(|position| {
-                        world.resource::<SceneEditorState>().brush_cursor_world == Some(*position)
+                        world.resource::<SceneCursorHit>().brush_cursor_world == Some(*position)
                     })
             } else {
                 world
-                    .resource::<SceneEditorState>()
+                    .resource::<SceneCursorHit>()
                     .brush_cursor_world
-                    .or(world.resource::<SceneEditorState>().cursor_world)
+                    .or(world.resource::<SceneCursorHit>().cursor_world)
             };
             let Some(position) = position else {
                 if !world
@@ -292,7 +293,7 @@ pub(super) fn input(world: &mut World) {
                 })
         } else {
             world
-                .resource_mut::<SceneEditorState>()
+                .resource_mut::<SceneCursorHit>()
                 .ground_click_world
                 .take()
         };

@@ -68,6 +68,18 @@ pub(super) struct BuildingTab {
     pub(super) close_confirmation: bool, // 脏标签需要第二次关闭确认。
 }
 
+impl feathrise_editor_core::workspace_tabs::PresetTab for BuildingTab {
+    const KIND: fn(u64) -> feathrise_editor_core::PresetWorkspaceTab = feathrise_editor_core::PresetWorkspaceTab::Building;
+    fn id(&self) -> u64 { self.id }
+    fn confirmation(&mut self) -> &mut bool { &mut self.close_confirmation }
+    fn original_id(&self) -> Option<&str> {
+        match &self.draft.mode {
+            BuildingDraftMode::Edit { original_id } => Some(original_id),
+            _ => None,
+        }
+    }
+}
+
 /// 中央表单可精确输入的文字或数值字段。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuildingPresetField {
@@ -288,24 +300,16 @@ impl BuildingPresetEditorState {
 
     /// 打开草稿；同一正式预设只保留一个编辑标签。
     pub(super) fn open_draft(&mut self, draft: BuildingDraft) -> u64 {
-        if let BuildingDraftMode::Edit { original_id } = &draft.mode
-            && let Some(id) = self
-                .tabs
-                .iter()
-                .find(|tab| matches!(&tab.draft.mode, BuildingDraftMode::Edit { original_id: current } if current == original_id))
-                .map(|tab| tab.id)
-        {
-            return id; // 调用方只需把已有标签设为活动。
-        }
-        let id = self.next_tab_id; // 冻结本标签会话身份。
-        self.next_tab_id = self.next_tab_id.wrapping_add(1).max(1); // 回绕时跳过零。
-        self.tabs.push(BuildingTab {
-            id,                        // 标签和动作共享同一 ID。
+        let tab = BuildingTab {
+            id: self.next_tab_id,                        // 标签和动作共享同一 ID。
             draft,                     // 草稿所有权移入编辑器会话。
             close_confirmation: false, // 新打开不显示危险确认。
-        });
-        self.touch_ui(); // 标签条需要追加新项目。
-        id // 调用方切换共享活动页。
+        };
+        let (id, created) = feathrise_editor_core::workspace_tabs::open_preset(
+            &mut self.tabs, &mut self.next_tab_id, tab,
+        );
+        if created { self.touch_ui(); }
+        id
     }
 
     /// 推进动态工作区显式修订。

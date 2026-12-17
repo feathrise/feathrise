@@ -45,6 +45,7 @@ pub(crate) mod validation; // 仅显式有限验收访问固定文本会话，�
 
 pub(crate) use resources::{DocumentState, DocumentMinimapState};
 pub(crate) use types::UiDocumentCommandStatus;
+pub(in crate::ui) use components::SharedDocumentTarget;
 pub(in crate::ui) use commands::{DocumentCommands, RequestDocumentCommand};
 pub(crate) use project_files::OpenProjectDocument;
 pub(crate) use rules::RulesEditorDialogOverlay;

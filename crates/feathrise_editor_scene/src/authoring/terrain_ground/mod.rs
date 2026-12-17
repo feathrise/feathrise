@@ -29,7 +29,7 @@ pub(crate) fn cursor_validation_snapshot(world: &bevy::prelude::World) -> serde_
         && cursor.accepted.as_ref().is_some_and(|(snapshot, ray, hidden, hit)|
             cursor.ray == Some(*ray) && ground.is_some_and(|ground| std::sync::Arc::ptr_eq(ground, snapshot))
                 && std::sync::Arc::ptr_eq(hidden, &editor.terrain_hidden)
-                && hit.as_ref().is_some_and(|hit| editor.cursor_world == Some(hit.point) && hit.point.is_finite()));
+                && hit.as_ref().is_some_and(|hit| world.resource::<crate::resources::SceneCursorHit>().cursor_world == Some(hit.point) && hit.point.is_finite()));
     serde_json::json!({"ready":ready,"input_available":cursor.input_available,"click_ticket":cursor.click_ticket,
         "ray":cursor.ray.map(|ray|serde_json::json!({"origin":ray.origin.to_array(),"direction":ray.direction.to_array(),"epoch":ray.epoch})),
         "pending_click":cursor.pending_click.is_some(),"running":cursor.work.is_some(),

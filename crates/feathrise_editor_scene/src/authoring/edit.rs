@@ -23,7 +23,7 @@ use feathrise_scene::{
 use super::resources::{EditorAuthoringSession, EditorCommand, EditorPreviewAssets};
 use super::placement_pose::placement_rotation;
 use crate::components::{EditorPlacedAsset, EditorPortalPreview, SceneEditorViewport};
-use crate::resources::SceneEditorState; // 传送落点由玩法页显式双列表写入编辑器状态。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 传送落点由玩法页显式双列表写入编辑器状态。
 use crate::types::EditorTool;
 use crate::ui::asset_preview::AssetPreviewState; // 摆放读取当前预览中明确选择的Scene0或primitive。
 use crate::viewport::VegetationGroundCursor; // Clipmap普通摆放消费一次冻结真实三角点击。
@@ -582,7 +582,7 @@ pub(crate) fn place_from_viewport(
     preview_assets: Res<EditorPreviewAssets>,
     registry: Option<Res<SceneContentRegistry>>, // 新传送点名称通过当前目录解析目标场景清单。
     manifests: Res<Assets<SceneManifestAsset>>,  // 目标场景显示名必须已经异步Ready。
-    mut editor: ResMut<SceneEditorState>,
+    (mut editor, mut cursor_hit): (ResMut<SceneEditorState>, ResMut<SceneCursorHit>),
     mut session: ResMut<EditorAuthoringSession>,
     asset_preview: Res<AssetPreviewState>, // 当前模型子列表选择只在真正落点时转入作者记录。
     transform_state: Res<crate::ui::placement_transform::PlacementTransformInputState>, // 移动模式必须独占下一次视口左键。
@@ -633,7 +633,7 @@ pub(crate) fn place_from_viewport(
         .as_ref()
         .map(|draft| (draft.scene_id.clone(), draft.manifest.terrain.kind))
     else {
-        editor.status = if editor.cursor_world.is_none() {
+        editor.status = if cursor_hit.cursor_world.is_none() {
             "视口光标没有命中地形基准面".to_owned() // 保持既有同步放置的失败优先级。
         } else {
             "场景作者数据尚未就绪".to_owned()
@@ -689,7 +689,7 @@ pub(crate) fn place_from_viewport(
             object_terrain_id = mesh_snap.as_ref().and_then(|snap| snap.frozen_terrain()).cloned();
             let completion = mesh_snap.as_mut().and_then(|snap| snap.take_click(&draft_scene, &target, session.revision, session.terrain_revision));
             if completion.is_some() {
-                editor.ground_click_world = None; // 原点只用于吸附确认；采用后不得在下一帧重复冻结或放置。
+                cursor_hit.ground_click_world = None; // 原点只用于吸附确认；采用后不得在下一帧重复冻结或放置。
             }
             match completion {
                 Some(ClipmapGroundHit::Hit(point)) => point,
@@ -697,7 +697,7 @@ pub(crate) fn place_from_viewport(
                 None => { if clicked_in_viewport { editor.status = "正在核验对象吸附位置的真实地形…".into(); } return; }
             }
         } else {
-            let Some(position) = editor.ground_click_world.take() else {
+            let Some(position) = cursor_hit.ground_click_world.take() else {
                 if clicked_in_viewport { editor.status = "正在后台查询真实地形表面，命中后完成放置".into(); }
                 return;
             };
@@ -807,7 +807,7 @@ pub(crate) fn place_from_viewport(
         if !clicked_in_viewport {
             return; // GLB资产与传送点继续只消费同步点击边沿。
         }
-        let Some(position) = editor.cursor_world else {
+        let Some(position) = cursor_hit.cursor_world else {
             editor.status = "视口光标没有命中地形基准面".to_owned();
             return;
         };
@@ -846,7 +846,7 @@ pub(crate) fn place_from_viewport(
                 && clipmap_surface.as_deref().and_then(|surface|surface.snapshot.as_ref()).is_some_and(|snapshot| {
                     !matches!(snapshot.sample_authoritative_surface(position.xz()),feathrise_scene::ClipmapGroundHit::Hit(hit) if (hit.y-position.y).abs()<0.001)
                 });
-            let height_mode = if !work_plane && !mesh_ground && !(object_map && editor.ground_click_is_lower_layer)
+            let height_mode = if !work_plane && !mesh_ground && !(object_map && cursor_hit.ground_click_is_lower_layer)
                 && (object_map || terrain_kind == feathrise_scene_content::SceneTerrainKind::SparseClipmap
                     || session
                         .draft
@@ -1123,6 +1123,7 @@ mod tests {
             })
             .init_resource::<EditorAuthoringSession>()
             .init_resource::<SceneEditorState>()
+            .init_resource::<SceneCursorHit>() // 精确射线未到达，不得覆盖当前工具的提示。
             .add_systems(Update, place_from_viewport);
         app.world_mut().spawn((
             SceneEditorViewport,
@@ -1155,7 +1156,6 @@ mod tests {
                     open: true,
                     tool,
                     selected_scene_id: scene_id,
-                    cursor_world: None, // 按下换代时精确射线尚在后台，不能被通用入口误报平面未命中。
                     status: "正在等待当前工具的精确落点".into(),
                     ..default()
                 };
@@ -1190,12 +1190,12 @@ mod tests {
                 draft: Some(draft),
                 ..default()
             })
+            .insert_resource(SceneCursorHit { cursor_world: Some(Vec3::new(4., 400., 4.)), ..Default::default() })
             .insert_resource(SceneEditorState {
                 open: true,
                 tool: EditorTool::Portal,
                 selected_scene_id: Some(scene_id.clone()),
                 portal_target: Some(ScenePortalTarget::default_spawn(scene_id)),
-                cursor_world: Some(Vec3::new(4., 400., 4.)),
                 ..default()
             })
             .insert_resource(EditorPreviewAssets {
@@ -1241,6 +1241,7 @@ mod tests {
             .init_resource::<EditorAuthoringSession>()
             .init_resource::<AssetPreviewState>()
             .init_resource::<crate::ui::placement_transform::PlacementTransformInputState>()
+            .init_resource::<SceneCursorHit>()
             .insert_resource(SceneEditorState {
                 open: true,
                 new_scene_dialog_open: true,

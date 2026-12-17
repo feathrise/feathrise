@@ -31,7 +31,7 @@ use super::resources::{
 }; // 地形作者状态、撤销命令和同任务画面/物理采用值。
 use super::water_paint::{poll_terrain_materialization, start_terrain_materialization_if_shared};
 use crate::components::{EditorTerrainPreview, SceneEditorViewport}; // 作者预览与中央视口身份。
-use crate::resources::SceneEditorState; // F12工具、笔刷参数和用户状态。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // F12工具、笔刷参数和用户状态。
 use crate::types::EditorTool; // 抬高、降低、平滑和压平工具枚举。 // 不等待长期历史引用释放。
 
 /// 判断当前工具是否直接修改GLB顶点Y。
@@ -65,6 +65,7 @@ pub(crate) fn apply_terrain_brush(
     time: Res<Time<Real>>,
     viewport: Query<&RelativeCursorPosition, With<SceneEditorViewport>>,
     mut editor: ResMut<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>,
     mut stroke: ResMut<TerrainBrushStroke>,
     mut materialize: ResMut<WaterMaskMaterializeTask>, // 与水笔、撤销共享唯一GLB后台复制槽。
@@ -97,7 +98,7 @@ pub(crate) fn apply_terrain_brush(
         } // 完成外部松手处理。
         return; // 当前帧不修改顶点。
     } // 完成编辑入口门。
-    let Some(world) = editor.brush_cursor_world else {
+    let Some(world) = cursor_hit.brush_cursor_world else {
         if mouse.just_released(MouseButton::Left) {
             finish_stroke(&mut editor, &mut session, &mut stroke); // 射线离开实际Mesh后松手仍结束命令。
         } // 完成无命中松手处理。
@@ -136,7 +137,7 @@ pub(crate) fn apply_terrain_brush(
             editor.terrain_sculpt_speed,
             time.delta_secs().clamp(0.0, 0.05),
             stroke.flatten_target,
-            editor.brush_cursor_triangle,
+            cursor_hit.brush_cursor_triangle,
             &mut stroke.before,
             session.draft.as_mut(),
         ); // X/Z空间索引只访问实际圆内顶点。

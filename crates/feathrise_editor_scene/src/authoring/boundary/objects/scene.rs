@@ -1,4 +1,5 @@
 //! 属性表单固定挂在检查器，交互页负责新建和放置。
+use crate::resources::SceneCursorHit;
 use super::components::*;
 use crate::ui::{scene::FONT_PATH, theme as colors};
 use bevy::{prelude::*, text::{FontSourceTemplate, LineHeight}};
@@ -139,7 +140,7 @@ pub(super) fn setup_hint(
 
 pub(super) fn sync_hint(
     edit: Option<Res<crate::authoring::BoundaryEditState>>,
-    editor: Res<crate::resources::SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     canvas: Query<
         (&bevy::ui::RelativeCursorPosition, &ComputedNode),
         With<crate::components::SceneEditorViewport>,
@@ -162,7 +163,7 @@ pub(super) fn sync_hint(
     if let (Some((cursor, size)), Some(sketch)) =
         (cursor, edit.as_deref().and_then(|e| e.sketch.as_ref()))
     {
-        let help = if editor.cursor_world.is_none() { "请指向地面 · Esc 取消" }
+        let help = if cursor_hit.cursor_world.is_none() { "请指向地面 · Esc 取消" }
             else { sketch.hint() };
         if text.as_str() != help {
             **text = help.into();

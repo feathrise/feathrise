@@ -18,7 +18,7 @@ use super::{
 }; // 独立编辑器与 F12 共用同一局部作者接口。
 use crate::authoring::{EditorAuthoringSession, EditorCommand, GlobalEnvironmentAuthoringState}; // 统一历史与保存门。
 use crate::components::SceneEditorViewport; // 防止 UI 外左键误雕刻。
-use crate::resources::SceneEditorState; // 当前工具、光标和可见状态。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 当前工具、光标和可见状态。
 use crate::types::EditorTool; // 抬升、压低、平滑和压平共享同一稀疏雕刻入口。
 use crate::viewport::VegetationGroundCursor; // 复用单飞精确光标，雕刻不再消费通用零平面落点。
 
@@ -572,7 +572,8 @@ pub(crate) fn poll_sparse_terrain_task(
 pub(crate) fn prefetch_sparse_terrain_cursor(
     mut state: ResMut<SparseTerrainAuthoringState>, // 独占作者会话只在任务启动时短暂移入单飞槽。
     session: Res<EditorAuthoringSession>,           // 保存、笔划与光标预取不能并发修改同一作者源。
-    editor: Res<SceneEditorState>,                    // 使用本帧相机系统刚发布的严格场景命中点。
+    editor: Res<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,                    // 使用本帧相机系统刚发布的严格场景命中点。
 ) {
     if !editor.open
         || session.saving
@@ -591,7 +592,7 @@ pub(crate) fn prefetch_sparse_terrain_cursor(
     if draft.terrain_manifest().legacy_terrain().kind != SceneTerrainKind::SparseClipmap {
         return; // 旧 GLB 场景继续由真实三角索引命中。
     }
-    let Some(point) = editor.cursor_world.map(|point| draft.terrain_point(point)) else {
+    let Some(point) = cursor_hit.cursor_world.map(|point| draft.terrain_point(point)) else {
         return; // 场景外或视口外光标不读取作者块。
     };
     let Some(author) = state.author.as_ref() else {
@@ -638,6 +639,7 @@ pub(crate) fn apply_sparse_terrain_brush(
     mut state: ResMut<SparseTerrainAuthoringState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     ground: Res<VegetationGroundCursor>,
     surface: Option<feathrise_scene::TerrainObjectClipmapGround>,
     live: Option<Res<SparseHeightLiveOverride>>,
@@ -740,7 +742,7 @@ pub(crate) fn apply_sparse_terrain_brush(
             &draft.scene_id,
             editor.tool,
             session.terrain_revision,
-        ).filter(|world| editor.brush_cursor_world == Some(*world))
+        ).filter(|world| cursor_hit.brush_cursor_world == Some(*world))
     };
     let Some(world_hit) = hit else {
         // 模式浮层和数值输入可在查询完成后撤销视口落点，雕刻必须继续尊重该输入屏障。
@@ -1120,13 +1122,13 @@ mod tests {
         let mut editor = SceneEditorState::default();
         editor.open = true;
         editor.tool = tool;
-        editor.brush_cursor_world = Some(Vec3::ZERO); // 模拟旧通用光标的零平面托底。
         let mut mouse = ButtonInput::<MouseButton>::default();
         mouse.press(MouseButton::Left);
         let mut world = World::new();
         world.insert_resource(mouse);
         world.insert_resource(Time::<Real>::default());
         world.insert_resource(editor);
+        world.insert_resource(SceneCursorHit { brush_cursor_world: Some(Vec3::ZERO), ..Default::default() }); // 模拟旧通用光标的零平面托底。
         world.insert_resource(VegetationGroundCursor::default());
         world.insert_resource(EditorAuthoringSession {
             draft: Some(draft),

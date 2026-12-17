@@ -19,7 +19,7 @@ use super::resources::{EditorAuthoringSession, EditorCommand, WaterLevelScrubSta
 use super::water_network::sync_water_network_connections; // 静水位与河流首尾、瀑布静水端保持同一作者事务连续。
 use crate::components::SceneEditorWaterLevelInput; // 只消费F12水位根的公共数字消息。
 use crate::constants::{MAX_WATER_LEVEL_METERS, MIN_WATER_LEVEL_METERS}; // 输入与作者应用共享防损坏范围。
-use crate::resources::SceneEditorState; // 精确请求、dirty门和用户可见状态。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 精确请求、dirty门和用户可见状态。
 use crate::types::{WaterLevelInputTarget, WaterLevelSetRequest}; // 场景、修订和稳定层联合身份。
 use transaction::rollback_water_level_scrub_if_owned; // 异常不用完整旧水网快照覆盖外部结构。
 
@@ -72,6 +72,7 @@ fn reject_water_level_request(editor: &mut SceneEditorState, reason: impl Into<S
 /// 消费精确输入或“取地形水位”请求；每次有效提交形成一条可撤销JSON参数操作。
 pub(crate) fn apply_water_level_requests(
     mut editor: ResMut<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>,
     mut ground_cursor: Option<ResMut<crate::viewport::vegetation_ground::VegetationGroundCursor>>, // Clipmap水位采样消费独立用途身份。
     clipmap_surface: Option<feathrise_scene::TerrainObjectClipmapGround>, // 只接受同代已采用真实三角面。
@@ -142,7 +143,7 @@ pub(crate) fn apply_water_level_requests(
                 )
             })
         } else {
-            editor.cursor_world
+            cursor_hit.cursor_world
         };
         let Some(cursor_level) = cursor_level.map(|point| point.y) else {
             if clipmap {

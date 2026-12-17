@@ -2,7 +2,7 @@
 
 use feathrise_scene_content::{SceneId, SceneWaterAsset}; // 三类水域作者对象共享的正式描述与当前场景身份。
 
-use crate::resources::SceneEditorState; // 纯选择只修改F12会话索引、页码和工具。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 纯选择只修改F12会话索引、页码和工具。
 use crate::types::{EditorTool, WaterAuthoringFeatureKind}; // 行类别映射到既有三类作者工具。
 use crate::viewport::SelectedWaterViewportState; // “查看”工具直接点选也必须高亮同一固定列表行。
 
@@ -61,6 +61,7 @@ pub(super) fn listed_active_water_feature<'a>(
 /// 选择只恢复来源和淘汰迟到网格载入，不新增历史，也不创建任何水文档或遮罩。
 pub(crate) fn focus_water_source(
     editor: &mut SceneEditorState,
+    cursor_hit: &mut SceneCursorHit,
     session: &mut crate::authoring::EditorAuthoringSession,
     terrain: Option<&feathrise_scene_content::TerrainId>,
     source_busy: bool,
@@ -69,12 +70,13 @@ pub(crate) fn focus_water_source(
 ) -> Result<(), String> {
     let draft = session.draft.as_ref().ok_or("当前场景没有可选择的水域作者数据")?;
     crate::authoring::terrain_documents::root_water::validate_listed_focus(draft, terrain)?;
-    focus_author_source(editor, session, terrain, source_busy, selection, documents)
+    focus_author_source(editor, cursor_hit, session, terrain, source_busy, selection, documents)
 }
 
 /// 候选卡片按原来源恢复地表、植被或水域；全部资格门共享水域列表的固定预算与事务保护。
 pub(crate) fn focus_author_source(
     editor: &mut SceneEditorState,
+    cursor_hit: &mut SceneCursorHit,
     session: &mut crate::authoring::EditorAuthoringSession,
     terrain: Option<&feathrise_scene_content::TerrainId>,
     source_busy: bool,
@@ -114,8 +116,7 @@ pub(crate) fn focus_author_source(
     if let Some(documents) = documents { documents.requested = None; }
     draft.terrain_documents.loading = false;
     editor.terrain_canvas_target = terrain.cloned();
-    editor.cursor_world = None;
-    editor.brush_cursor_world = None;
+    *cursor_hit = SceneCursorHit::default(); // 文档或画布切换时一并撤回旧表层身份和单击。
     if changed {
         session.advance_terrain_canvas_revision(preserve_load_migration);
     }
@@ -124,6 +125,7 @@ pub(crate) fn focus_author_source(
 
 pub(crate) fn activate_listed_water_feature(
     editor: &mut SceneEditorState,
+    cursor_hit: &mut SceneCursorHit,
     session: &mut crate::authoring::EditorAuthoringSession,
     terrain: Option<&feathrise_scene_content::TerrainId>,
     source_busy: bool,
@@ -140,7 +142,7 @@ pub(crate) fn activate_listed_water_feature(
         WaterAuthoringFeatureKind::Waterfall => water.waterfalls.iter().any(|waterfall| waterfall.id == id),
     };
     if !exists { return Err("水域对象已变化，请重新选择当前列表项".into()); }
-    focus_water_source(editor, session, terrain, source_busy, selection, documents)?;
+    focus_water_source(editor, cursor_hit, session, terrain, source_busy, selection, documents)?;
     let draft = session.draft.as_ref().unwrap();
     activate_water_feature(editor, draft.water.as_ref().unwrap(), kind, id)?;
     if terrain.is_some() {

@@ -1,5 +1,6 @@
 //! 显式Clipmap地表起笔的真实相机→单飞Collider射线→笔刷/历史回归，不改磁盘场景。
 
+use crate::resources::SceneCursorHit;
 use super::*;
 use crate::{
     authoring::{
@@ -208,14 +209,14 @@ fn until(app: &mut App, done: impl Fn(&App) -> bool) {
 fn warm_hover(app: &mut App) {
     until(app, |app| {
         app.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_some()
             && !cursor_running_for_tests(app.world())
     });
     assert!(
         app.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .unwrap()
             .distance(Vec3::new(0.0, 2.0, 0.0))
@@ -245,7 +246,7 @@ fn begin_waiting(app: &mut App) -> std::sync::mpsc::Sender<()> {
     );
     assert!(
         app.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_none(),
         "真实按下换代必须撤销旧hover命中"
@@ -541,7 +542,7 @@ fn explicit_surface_continuous_drag_consumes_delayed_real_points_and_fills_the_e
         .is_some_and(|point| point.x > 1.0));
     let endpoint = app.world().resource::<SurfaceBrushStroke>().last_world.unwrap();
     assert!(endpoint.x < 5.0, "先采用0.25处的真实完成点，不能冒用0.45处的新射线");
-    assert!(app.world().resource::<SceneEditorState>().brush_cursor_world.is_none(),
+    assert!(app.world().resource::<SceneCursorHit>().brush_cursor_world.is_none(),
         "连续画笔不能把旧射线完成点冒充当前严格悬停或单击");
     let (weights, _) = pixels(&app);
     for x in 65..=70 {
@@ -640,7 +641,7 @@ fn object_cursor_moving_hover_keeps_a_display_point_without_granting_brush_or_cl
     release.send(()).unwrap();
     until(&mut app, |app| app.world().resource::<TerrainGroundCursor>().display_hit()
         .is_some_and(|hit| hit.point.x > 1.0));
-    assert!(app.world().resource::<SceneEditorState>().ground_click_world.is_none());
+    assert!(app.world().resource::<SceneCursorHit>().ground_click_world.is_none());
     assert!(app.world().resource::<TerrainGroundCursor>().paint_hit().is_none());
     assert!(!app.world().resource::<SurfaceBrushStroke>().active);
 }
@@ -724,7 +725,7 @@ fn begin_cold_surface(app: &mut App, map: feathrise_scene_content::SceneId) -> f
     let (cold, adopt) = feathrise_scene::runtime_test_support::cold_clipmap_height_query_fixture(map, 0);
     let old_revision = cold.authoritative_page_revision();
     install_surface_slope(app, cold, 1, 1, None);
-    until(app, |app| app.world().resource::<SceneEditorState>().brush_cursor_world.is_some()
+    until(app, |app| app.world().resource::<SceneCursorHit>().brush_cursor_world.is_some()
         && !cursor_running_for_tests(app.world()));
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     step(app);

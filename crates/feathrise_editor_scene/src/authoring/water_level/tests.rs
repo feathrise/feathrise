@@ -75,7 +75,8 @@ fn clipmap_cursor_level_request_waits_without_mutating_or_losing_identity() {
         authoring_revision: 4,
     };
     let mut app = App::new();
-    app.insert_resource(SceneEditorState {
+    app.init_resource::<crate::resources::SceneCursorHit>()
+        .insert_resource(SceneEditorState {
         open: true,
         tool: crate::types::EditorTool::Water,
         water_level_from_cursor_requested: Some(target.clone()),

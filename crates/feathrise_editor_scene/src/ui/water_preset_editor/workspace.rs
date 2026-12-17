@@ -13,25 +13,25 @@ use super::types::{
 use super::widgets::{action_button, row, text_font};
 use crate::ui::theme as colors;
 use crate::ui::vegetation_preset_editor::{PresetWorkspaceDynamicRoot, PresetWorkspaceTab};
-use crate::ui::workspace_tabs::spawn_preset_tab;
+use feathrise_editor_ui::workspace_tabs::{TabKey, TabWriter};
 
 pub(crate) fn spawn_water_tabs(
-    tabs: &mut ChildSpawnerCommands,
-    font: &Handle<Font>,
+    tabs: &mut TabWriter,
     state: &WaterPresetEditorState,
     active_tab: PresetWorkspaceTab,
 ) {
     for tab in &state.tabs {
-        let active = active_tab == PresetWorkspaceTab::Water(tab.id);
-        let title = tab_title(tab, state.needs_save(tab, active_tab));
-        spawn_preset_tab(
-            tabs,                                                      // 水体继续共享同一横向标签容器。
-            font,                                                      // 使用工作区统一中文字体。
-            &title, // 完整名称决定标题宽度，不截断字形。
-            WaterPresetButton(WaterPresetAction::ActivateTab(tab.id)), // 保留原有活动标签切换。
-            WaterPresetButton(WaterPresetAction::CloseTab(tab.id)), // 保留未保存与忙碌时的关闭保护。
-            active,                 // 当前标签显示统一铜色活动外框。
-            tab.close_confirmation, // 二次确认仍显式回显。
+        let key = PresetWorkspaceTab::Water(tab.id);
+        tabs.tab(
+            TabKey::Preset(key),
+            &format!("水体·{}", tab.draft.descriptor.label),
+            state.needs_save(tab, active_tab),
+            active_tab == key,
+            tab.close_confirmation,
+            || (
+                WaterPresetButton(WaterPresetAction::ActivateTab(tab.id)),
+                WaterPresetButton(WaterPresetAction::CloseTab(tab.id)),
+            ),
         );
     }
 }
@@ -180,10 +180,6 @@ fn header(
                 },
             )); // 保存/采用失败与关闭确认留在页头，不再只能到左栏找诊断。
         });
-}
-
-pub(super) fn tab_title(tab: &WaterTab, dirty: bool) -> String {
-    format!("水体·{}{}", tab.draft.descriptor.label, if dirty { "*" } else { "" })
 }
 
 pub(super) fn draft_badge(draft: &WaterDraft, dirty: bool, busy: bool) -> &'static str {

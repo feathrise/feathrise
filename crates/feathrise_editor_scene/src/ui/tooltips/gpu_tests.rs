@@ -314,6 +314,7 @@ fn tooltip_gpu_actual_hover_clipping_three_themes_and_scaled_roots() {
             selected_scene_id: Some(map.clone()),
             ..default()
         })
+        .init_resource::<crate::resources::NewSceneForm>()
         .insert_resource(EditorAuthoringSession {
             draft: Some(draft),
             ..default()

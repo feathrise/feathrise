@@ -33,13 +33,15 @@ use crate::ui::water_preset_editor::{
     WaterPresetEditorState, spawn_active_water_editor, spawn_water_tabs,
 }; // 建筑空间语义与其他全局预设共享同一中央标签条和正文页。
 // 三类预设共用文字自适应标签，不再分别维护固定宽按钮。
-use crate::ui::workspace_tabs::{spawn_preset_tab, tab_list_node};
+use feathrise_editor_ui::workspace_tabs::{TabKey, TabList};
 use feathrise_editor_core::WorkspaceDomainState;
 
 /// 上一次已构造的工作区修订。
 #[derive(Default)]
 pub(super) struct WorkspaceUiCache {
-    revision: u64, // 零值保证首次 Presentation 必定构造标签与正文。
+    revision: u64,
+    tab_revision: Option<(Entity, u64, (u64, bool))>,
+    tabs: TabList, // 零值保证首次 Presentation 必定构造标签与正文。
     active_tab: Option<PresetWorkspaceTab>, // 区分同页轻量刷新和真实换页。
 }
 
@@ -115,8 +117,40 @@ pub(super) fn sync_workspace(
     let (Ok(tab_host), Ok(editor_host)) = (tab_hosts.single(), editor_hosts.single()) else {
         return; // 静态BSN壳尚未应用时不消费修订，下一帧仍会完成首次构造。
     };
+    // 标签独立于正文挂载，连续编辑时也可更新名称、脏标记与关闭确认，不打断输入焦点。
+    let revision = (tab_host, workspace.ui_revision, water_state.tab_revision());
+    if cache.tab_revision != Some(revision) {
+        cache.tab_revision = Some(revision);
+        let font = feathrise_editor_core::editor_font(&asset_server, FONT_PATH);
+        commands.entity(tab_host).with_children(|parent| {
+            cache.tabs.sync(parent, (), &font, |tabs| {
+                let active = workspace.active_tab;
+                if let Some(documents) = scene_documents.as_deref() {
+                    let selected = scene_editor.as_ref().and_then(|editor| editor.selected_scene_id.as_ref());
+                    crate::ui::scene_documents::spawn_scene_tabs(tabs, documents, selected, active);
+                }
+                for tab in &state.tabs {
+                    let key = PresetWorkspaceTab::Vegetation(tab.id);
+                    tabs.tab(
+                        TabKey::Preset(key),
+                        &tab.draft.descriptor.label,
+                        tab.draft.needs_save(),
+                        active == key,
+                        tab.close_confirmation,
+                        || (
+                            PresetEditorButton(PresetEditorAction::ActivatePresetTab(tab.id)),
+                            PresetEditorButton(PresetEditorAction::ClosePresetTab(tab.id)),
+                        ),
+                    );
+                }
+                spawn_surface_tabs(tabs, &surface_state, active);
+                spawn_water_tabs(tabs, &water_state, active);
+                spawn_building_tabs(tabs, &building_state, active);
+            });
+        });
+    }
     if cache.revision == workspace.ui_revision {
-        return; // 稳定帧不重建任何标签、文字或字段实体。
+        return;
     }
     // 只保护当前工作区内正在编辑或拖动的控件，标签切换仍立即生效。
     let numeric_focus = numeric.as_ref().and_then(|input| input.entity)
@@ -136,24 +170,6 @@ pub(super) fn sync_workspace(
         commands.entity(entity).despawn(); // Children 关系会递归释放本次动态子树。
     }
     let font = feathrise_editor_core::editor_font(&asset_server, FONT_PATH);
-    spawn_tabs(
-        &mut commands,
-        tab_host,
-        &font,
-        &state,
-        workspace.active_tab,
-        &surface_state,
-        &water_state,
-        &building_state,
-        scene_documents.as_deref().map(|docs| {
-            (
-                docs,
-                scene_editor
-                    .as_ref()
-                    .and_then(|editor| editor.selected_scene_id.as_ref()),
-            )
-        }),
-    );
     if let PresetWorkspaceTab::Vegetation(tab) = workspace.active_tab
         && let Some(draft) = state.active_draft(workspace.active_tab)
     {
@@ -197,56 +213,6 @@ pub(super) fn sync_workspace(
     }
 }
 
-/// 构造全部当前打开的预设标签；标签数量只等于作者实际打开的草稿数。
-fn spawn_tabs(
-    commands: &mut Commands,
-    host: Entity,
-    font: &Handle<Font>,
-    state: &VegetationPresetEditorState,
-    active: PresetWorkspaceTab,
-    surface_state: &SurfacePresetEditorState,
-    water_state: &WaterPresetEditorState,
-    building_state: &BuildingPresetEditorState, // 独立建筑语义草稿列表。
-    scene_documents: Option<(
-        &crate::ui::scene_documents::SceneDocuments,
-        Option<&feathrise_scene_content::SceneId>,
-    )>,
-) {
-    commands.entity(host).with_children(|parent| {
-        parent
-            .spawn((
-                PresetWorkspaceDynamicRoot,
-                tab_list_node(), // 标签根保留自然宽度，超宽统一由外层横滚处理。
-            ))
-            .with_children(|tabs| {
-                if let Some((documents, selected)) = scene_documents {
-                    crate::ui::scene_documents::spawn_scene_tabs(
-                        tabs,
-                        font,
-                        documents,
-                        selected,
-                        active,
-                    );
-                }
-                for tab in &state.tabs {
-                    let active = active == PresetWorkspaceTab::Vegetation(tab.id);
-                    let dirty = if tab.draft.needs_save() { "*" } else { "" };
-                    spawn_preset_tab(
-                        tabs,                                                // 继续按当前打开顺序加入中央标签条。
-                        font, // 与编辑正文共用项目字体。
-                        &format!("{}{}", tab.draft.descriptor.label, dirty), // 名称与未保存标记共同决定宽度。
-                        PresetEditorButton(PresetEditorAction::ActivatePresetTab(tab.id)), // 原有激活动作不变。
-                        PresetEditorButton(PresetEditorAction::ClosePresetTab(tab.id)), // 原有关闭保护不变。
-                        active,                 // 当前活动标签使用统一亮铜外框。
-                        tab.close_confirmation, // 未保存草稿仍须再次点击确认。
-                    );
-                }
-                spawn_surface_tabs(tabs, font, surface_state, active);
-                spawn_water_tabs(tabs, font, water_state, active);
-                spawn_building_tabs(tabs, font, building_state, active); // 建筑标签使用同一脏标记和关闭确认。
-            });
-    });
-}
 
 #[cfg(test)]
 mod workbench_tests;

@@ -30,6 +30,7 @@ pub(super) fn app() -> App {
     ))
     .init_asset::<Font>()
     .init_resource::<SceneEditorState>()
+    .init_resource::<crate::resources::NewSceneForm>()
     .init_resource::<SceneBrowserState>()
     .init_resource::<SceneDeletionTask>()
     .init_resource::<TerrainExternalChangeState>()

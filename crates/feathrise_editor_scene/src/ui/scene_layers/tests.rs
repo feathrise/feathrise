@@ -202,7 +202,8 @@ pub(crate) fn load_author_layers_fixture(app: &mut App) {
 
     // 六十个独立来源超过固定四十行槽，末尾滚动仍须按真实文档索引找到最后一个。
     draft.domain = Some(fixtures::document("fixture-domain-v1"));
-    app.insert_resource(fixtures::state("fixture-domain-v1", 60));
+    app.init_resource::<crate::resources::SceneCursorHit>()
+        .insert_resource(fixtures::state("fixture-domain-v1", 60));
     app.world_mut().resource_mut::<EditorAuthoringSession>().draft = Some(draft);
     app.world_mut()
         .resource_mut::<SceneEditorState>()
@@ -771,7 +772,7 @@ fn water_selection_refresh_keeps_same_source_edits_and_rejects_restored_other_so
         let map = session.draft.as_ref().unwrap().scene_id.clone();
         let mut editor = SceneEditorState { open: true, selected_scene_id: Some(map), tool: EditorTool::Inspect, ..default() };
         if !completed_canvas {
-            crate::ui::water_feature_list::activate_listed_water_feature(&mut editor, &mut session,
+            crate::ui::water_feature_list::activate_listed_water_feature(&mut editor, &mut Default::default(), &mut session,
                 Some(&private), false, WaterAuthoringFeatureKind::StillWater, &id, None, None).unwrap();
         }
         editor.tool = EditorTool::Inspect;
@@ -788,7 +789,7 @@ fn water_selection_refresh_keeps_same_source_edits_and_rejects_restored_other_so
         let before = app.world().resource::<EditorAuthoringSession>().revision;
         app.world_mut().resource_scope(|world, mut session: Mut<EditorAuthoringSession>| {
             let mut editor = world.resource_mut::<SceneEditorState>();
-            crate::ui::water_feature_list::activate_listed_water_feature(&mut editor, &mut session,
+            crate::ui::water_feature_list::activate_listed_water_feature(&mut editor, &mut Default::default(), &mut session,
                 completed_canvas.then_some(&private), false, WaterAuthoringFeatureKind::StillWater, &id, None, None).unwrap();
             editor.tool = EditorTool::Inspect;
         }); // 通过真实来源恢复桥换槽；同ID的另一个文档没有继承旧选择的权限。

@@ -46,6 +46,18 @@ pub(super) struct WaterTab {
     pub(super) time_offset: f32,
 }
 
+impl feathrise_editor_core::workspace_tabs::PresetTab for WaterTab {
+    const KIND: fn(u64) -> feathrise_editor_core::PresetWorkspaceTab = feathrise_editor_core::PresetWorkspaceTab::Water;
+    fn id(&self) -> u64 { self.id }
+    fn confirmation(&mut self) -> &mut bool { &mut self.close_confirmation }
+    fn original_id(&self) -> Option<&str> {
+        match &self.draft.mode {
+            WaterDraftMode::Edit { original_id } => Some(original_id),
+            _ => None,
+        }
+    }
+}
+
 impl WaterTab {
     pub(super) fn sample_time(&self, now: f32) -> f32 {
         self.paused_at.unwrap_or(now - self.time_offset)
@@ -294,6 +306,10 @@ impl WaterPresetEditorState {
         Some((dirty, reason, saving))
     }
 
+    pub(crate) fn tab_revision(&self) -> (u64, bool) {
+        (self.ui_revision, self.busy())
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.delete_preflight.is_some() || self.write_task.is_some() || self.adoption.is_some()
     }
@@ -332,21 +348,8 @@ impl WaterPresetEditorState {
     }
 
     pub(super) fn open_draft(&mut self, draft: WaterDraft) -> u64 {
-        if let WaterDraftMode::Edit { original_id } = &draft.mode
-            && let Some(id) = self
-                .tabs
-                .iter()
-                .find(|tab| {
-                    matches!(&tab.draft.mode, WaterDraftMode::Edit { original_id: current } if current == original_id)
-                })
-                .map(|tab| tab.id)
-        {
-            return id;
-        }
-        let id = self.next_tab_id;
-        self.next_tab_id = self.next_tab_id.wrapping_add(1).max(1);
-        self.tabs.push(WaterTab {
-            id,
+        let tab = WaterTab {
+            id: self.next_tab_id,
             draft,
             section: WaterSection::default(),
             close_confirmation: false,
@@ -354,8 +357,11 @@ impl WaterPresetEditorState {
             color_picker_open: false,
             paused_at: None,
             time_offset: 0.0,
-        });
-        self.touch_ui();
+        };
+        let (id, created) = feathrise_editor_core::workspace_tabs::open_preset(
+            &mut self.tabs, &mut self.next_tab_id, tab,
+        );
+        if created { self.touch_ui(); }
         id
     }
 

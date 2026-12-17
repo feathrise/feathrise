@@ -18,7 +18,7 @@ use super::helpers::{
 }; // 视口编辑复用稳定ID、命中、默认参数和原子事务。
 use crate::authoring::resources::{EditorAuthoringSession, EditorCommand, WaterNetworkEditState}; // 当前水域草稿、统一撤销栈和跨帧拖动身份。
 use crate::components::{SceneEditorCamera, SceneEditorViewport}; // 独立相机提供真实屏幕投影和鼠标世界射线。
-use crate::resources::{SceneEditorState, SceneEditorViewportState}; // 工具、光标、选择与视口缩放。
+use crate::resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState}; // 工具、光标、选择与视口缩放。
 use crate::types::{EditorTool, EditorView}; // 连续水网只在独立工具及顶视/透视中消费左键。
 
 /// 返回新控制点Y：首点优先吸附源连接，其余点默认不高于上一点。
@@ -174,6 +174,7 @@ pub(crate) fn edit_water_network_from_viewport(
     surface: Option<feathrise_scene::TerrainObjectClipmapGround>, // Clipmap异步点击只接受当前已采用真实三角面。
     mut ground: Option<ResMut<crate::viewport::VegetationGroundCursor>>, // 唯一single-flight查询保存冻结点击。
     mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>,
     mut edit: ResMut<WaterNetworkEditState>,
     objects_ground: Option<Res<crate::authoring::terrain_ground::TerrainGroundCursor>>,
@@ -353,7 +354,7 @@ pub(crate) fn edit_water_network_from_viewport(
             }
             return; // 后台完成值由后续帧按同一冻结身份消费，不能读取平面回退。
         } else {
-            let Some(cursor) = editor.cursor_world else {
+            let Some(cursor) = cursor_hit.cursor_world else {
                 editor.status = "视口光标没有命中当前地形".to_owned();
                 return;
             };
@@ -365,7 +366,8 @@ pub(crate) fn edit_water_network_from_viewport(
         && !edit.dragging()
         && let Some(point) = super::object_click::take(
             &mut pending_object,
-            &mut editor,
+            &editor,
+            &mut cursor_hit,
             &session,
             objects_ground.as_deref(),
         )

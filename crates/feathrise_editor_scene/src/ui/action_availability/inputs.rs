@@ -13,9 +13,9 @@ use crate::resources::{
     SceneEditorState, SceneEditorViewportState, SceneEditorWorldSession,
 };
 use crate::standalone::EmbeddedAuthorInput;
-use crate::types::{EditorAction, EditorTool};
-use crate::ui::asset_preview::weights::{RequestWeightCommand, WeightCommands};
-use crate::ui::asset_preview::documents::{DocumentCommands, RequestDocumentCommand};
+use crate::types::EditorTool;
+use crate::ui::asset_preview::weights::WeightCommands;
+use crate::ui::asset_preview::documents::DocumentCommands;
 use crate::ui::gltf_browser::EditorGltfBrowserState;
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::viewport::{LayerCandidateState, LayerTarget};
@@ -24,14 +24,14 @@ use feathrise_editor_surface_model::{SurfacePresetEditorState, types::SurfaceDra
 /// 不借用编辑器或视口资源，让输入入口可在同帧修改它们后重新判断，避免ECS读写冲突。
 #[derive(SystemParam)]
 pub(crate) struct EditorActionInputs<'w> {
-    session: Res<'w, EditorAuthoringSession>,
+    pub(super) session: Res<'w, EditorAuthoringSession>,
     global_environment: Option<Res<'w, GlobalEnvironmentAuthoringState>>,
     environment_inputs: crate::authoring::EnvironmentSaveInputs<'w>,
     world: SceneEditorWorldSession<'w>,
     vegetation: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     workspace: Option<Res<'w, PresetWorkspaceState>>,
-    weights: WeightCommands<'w>,
-    documents: DocumentCommands<'w>,
+    pub(super) weights: WeightCommands<'w>,
+    pub(super) documents: DocumentCommands<'w>,
     surface: Option<Res<'w, SurfacePresetEditorState>>,
     water: Option<Res<'w, crate::ui::water_preset_editor::WaterPresetEditorState>>,
     browser: Option<Res<'w, EditorGltfBrowserState>>,
@@ -134,27 +134,6 @@ impl EditorActionInputs<'_> {
             _ => return None,
         };
         Some(PresetSaveStatus { tab, busy_reason, dirty, saving })
-    }
-
-    /// 只投递当前 GLB 会话的命令，保留中央标签切换后的接收端身份校验。
-    pub(in crate::ui) fn send_weight_command(
-        &self,
-        action: EditorAction,
-        requests: Option<&mut Messages<RequestWeightCommand>>,
-    ) {
-        if let Some(requests) = requests
-            && let Some(request) = self.weights.request(action)
-        {
-            requests.write(request);
-        }
-    }
-
-    pub(in crate::ui) fn send_document_command(
-        &self, action: EditorAction, requests: Option<&mut Messages<RequestDocumentCommand>>,
-    ) {
-        if let Some(requests) = requests && let Some(request) = self.documents.request(action) {
-            requests.write(request);
-        }
     }
 
     /// 复用取景入口的选择分支：只看已确认对象与O(1)层下标，悬停候选不算选择。

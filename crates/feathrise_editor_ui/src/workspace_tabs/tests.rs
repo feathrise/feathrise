@@ -402,3 +402,48 @@ fn actual_tab_hit_testing_only_activates_on_original_button_release() {
     test.step(close, &[ButtonState::Released]);
     assert!(clicked(&test, close) && !clicked(&test, title));
 }
+
+/// 同名但不同种类的标签可以共存。只允许成员变化创建或释放实体，交互命中与滚动保持原身份。
+#[test]
+fn tab_list_updates_labels_confirmation_and_order_in_place() {
+    use feathrise_editor_core::PresetWorkspaceTab;
+    let mut world = World::new();
+    let host = world.spawn(Node::default()).id();
+    let mut tabs = TabList::default();
+    let mut draw = |world: &mut World, dirty: bool, reversed: bool, empty: bool| {
+        let mut queue = CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, world);
+        commands.entity(host).with_children(|parent| {
+            tabs.sync(parent, (), &Handle::default(), |row| {
+                if empty { return; }
+                for i in if reversed { [1, 0] } else { [0, 1] } {
+                    let key = [PresetWorkspaceTab::Surface(1), PresetWorkspaceTab::Water(1)][i];
+                    row.tab(TabKey::Preset(key), "草地", dirty && i == 0, (i == 0) != reversed,
+                        dirty && i == 0, || (Action::Activate(i), Action::Close(i)));
+                }
+            });
+        });
+        queue.apply(world);
+    };
+    draw(&mut world, false, false, false);
+    let root = world.get::<Children>(host).unwrap()[0];
+    let frames = world.get::<Children>(root).unwrap().to_vec();
+    let buttons = world.get::<Children>(frames[0]).unwrap().to_vec();
+    let title = world.get::<Children>(buttons[0]).unwrap()[0];
+    let close = world.get::<Children>(buttons[1]).unwrap()[0];
+    draw(&mut world, true, true, false);
+    assert_eq!(world.get::<Children>(root).unwrap().to_vec(), [frames[1], frames[0]]);
+    assert_eq!(world.get::<Text>(title).unwrap().as_str(), "草地*");
+    assert_eq!(world.get::<Text>(close).unwrap().as_str(), "确认×");
+    assert_eq!(world.get::<BackgroundColor>(buttons[1]).unwrap().0, colors::DANGER_BG);
+    assert_eq!(world.get::<BackgroundColor>(frames[1]).unwrap().0, colors::SELECT_BG);
+    draw(&mut world, false, false, false);
+    assert_eq!(world.get::<Text>(title).unwrap().as_str(), "草地");
+    assert_eq!(world.get::<Text>(close).unwrap().as_str(), "×");
+    assert_eq!(world.get::<BackgroundColor>(buttons[1]).unwrap().0, colors::SELECT_BG);
+    draw(&mut world, false, false, true);
+    assert!(!world.entities().contains(root));
+    assert!(!world.entities().contains(title));
+    draw(&mut world, false, false, false);
+    assert_ne!(world.get::<Children>(host).unwrap()[0], root);
+}

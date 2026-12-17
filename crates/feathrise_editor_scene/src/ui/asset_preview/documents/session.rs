@@ -131,16 +131,13 @@ impl DocumentState {
                     || doc.has_cinematic_form(&self.cinematic_forms)))
                 || self.saving_batch.iter().any(|key| key.path == tab.path)
         };
-        self.parked.retain(keep);
-        if self.expanded.as_ref().is_none_or(keep) {
-            return None;
-        }
-        let removed = self.expanded.take().map(|tab| (tab.path, tab.return_tab));
-        self.expanded = self.parked.pop(); // 活动已保存文件关闭后，优先继续最近使用的未保存文档。
+        let removed = feathrise_editor_core::workspace_tabs::retain(
+            &mut self.expanded, &mut self.parked, keep,
+        )?; // 活动已保存文件关闭后，优先继续最近使用的未保存文档。
         if self.expanded.is_none() {
             self.central_active = false;
         }
-        removed
+        Some((removed.path, removed.return_tab))
     }
 
     /// 放大固定路径并复用已有标签；满槽拒绝新文件，不替换当前标签或丢弃草稿。
@@ -156,28 +153,10 @@ impl DocumentState {
             return Err("8个文档标签已打开，请先关闭一个标签再打开新文件；草稿仍会保留".into());
         }
         self.reserve_slot(&path)?;
-        let return_tab = if workspace.active_tab == PresetWorkspaceTab::Document {
-            self.expanded
-                .as_ref()
-                .map_or(PresetWorkspaceTab::Scene, |doc| doc.return_tab)
-        } else {
-            workspace.active_tab
-        };
-        if self.expanded.as_ref().is_none_or(|tab| tab.path != path) {
-            let entry = self.parked.iter().position(|tab| tab.path == path)
-                .map(|index| self.parked.remove(index));
-            if let Some(previous) = self.expanded.take() {
-                self.parked.push(previous);
-            }
-            self.expanded = Some(entry.unwrap_or_else(|| {
-                self.next_tab = self.next_tab.wrapping_add(1).max(1);
-                ExpandedDocument { id: self.next_tab, path, return_tab }
-            }));
-        }
-        self.expanded.as_mut().unwrap().return_tab = return_tab;
-        workspace.active_tab = PresetWorkspaceTab::Document;
+        feathrise_editor_core::workspace_tabs::open(
+            &mut self.expanded, &mut self.parked, &mut self.next_tab, path, workspace,
+        );
         self.center_activation = self.center_activation.wrapping_add(1);
-        workspace.touch_ui();
         Ok(())
     }
 

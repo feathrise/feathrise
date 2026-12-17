@@ -9,7 +9,7 @@ use crate::authoring::{
     SurfaceLayerEditTask, TerrainBrushStroke, VegetationBrushStroke, VegetationCompileState,
     WaterFileHandoff, WaterMaskMaterializeTask, WaterNetworkEditState,
 };
-use crate::resources::{EditorViewportSelectionState, SceneEditorState};
+use crate::resources::{EditorViewportSelectionState, SceneCursorHit, SceneEditorState};
 use crate::ui::gltf_browser::EditorGltfBrowserState;
 use bevy::{ecs::system::SystemParam, prelude::*, tasks::AsyncComputeTaskPool};
 use feathrise_scene_content::{SceneAuthorPreview, SparseHeightLiveOverride};
@@ -122,6 +122,7 @@ impl SceneDocumentTransition<'_> {
 pub(crate) fn park_document(
     state: &mut SceneDocumentTransition,
     editor: &mut SceneEditorState,
+    cursor_hit: &mut SceneCursorHit,
     session: &mut EditorAuthoringSession,
     target: &feathrise_scene_content::SceneId,
     commands: &mut Commands,
@@ -271,8 +272,7 @@ pub(crate) fn park_document(
     editor.dirty = false;
     editor.undo_requested = false;
     editor.redo_requested = false;
-    editor.cursor_world = None;
-    editor.brush_cursor_world = None;
+    *cursor_hit = default(); // 文档或画布切换时一并撤回旧表层身份和单击。
 }
 
 #[derive(SystemParam)]

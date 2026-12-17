@@ -7,7 +7,7 @@ use super::{
 use crate::{
     authoring::{BoundaryEditState, EditorAuthoringSession, EditorCommand, mesh_edit::{MeshEditState, MeshElementKind}},
     components::SceneEditorViewport,
-    resources::{SceneEditorState, SceneEditorViewportState},
+    resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     ui::{
         scene_context_menu::{SceneMenuAction, SceneObjectKey, SceneObjectRow, visible_action_for_validation},
         sidebars::{EditorLeftSidebarTab, EditorRightSidebarTab, EditorSidebarTab, SceneConfigEntries, SceneEditorSidebarTabButton},
@@ -575,7 +575,7 @@ pub(super) fn advance(
                 return Ok(None);
             };
             let label = format!("{}（待放置）", sketch.path.label);
-            let Some(hit) = world.resource::<SceneEditorState>().cursor_world else {
+            let Some(hit) = world.resource::<SceneCursorHit>().cursor_world else {
                 return Ok(None);
             };
             let Some((start, end)) = sketch.preview_segment(hit) else { return Ok(None); };

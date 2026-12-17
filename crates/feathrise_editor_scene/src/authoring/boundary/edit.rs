@@ -2,7 +2,7 @@
 use super::helpers::placing;
 use crate::authoring::{BoundaryEditState, EditorAuthoringSession, terrain_ground::TerrainGroundCursor};
 use crate::components::SceneEditorViewport;
-use crate::resources::SceneEditorState;
+use crate::resources::{SceneCursorHit, SceneEditorState};
 use crate::viewport::vegetation_ground::VegetationGroundCursor;
 use bevy::{input_focus::InputFocus, prelude::*, ui::RelativeCursorPosition};
 use feathrise_editor_ui::ActiveNumericInput;
@@ -20,6 +20,7 @@ pub(crate) fn edit_boundary_from_viewport(
     text_inputs: Query<(), With<bevy::text::EditableText>>,
     viewport_node: Query<&RelativeCursorPosition, With<SceneEditorViewport>>,
     mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     session: Res<EditorAuthoringSession>,
     mut edit: ResMut<BoundaryEditState>,
     surface: Option<Res<DynamicClipmapGroundSurface>>,
@@ -115,11 +116,11 @@ pub(crate) fn edit_boundary_from_viewport(
             return;
         }
         // 射线可以在松键后完成。消费冻结点击一次，悬停显示点不充当落点。
-        let Some(point) = editor.ground_click_world.take() else { return; };
+        let Some(point) = cursor_hit.ground_click_world.take() else { return; };
         *terrain_click = None;
         Some(point)
     } else if mouse.just_pressed(MouseButton::Left) {
-        editor.cursor_world
+        cursor_hit.cursor_world
     } else {
         None
     };

@@ -67,7 +67,9 @@ fn render_scene_document_tabs_with_chinese_font() {
                         ScrollPosition::default(),
                     ))
                     .with_children(|tabs| {
-                        spawn_scene_tabs(tabs, &font, &docs, Some(&first), PresetWorkspaceTab::Scene)
+                        feathrise_editor_ui::workspace_tabs::TabList::default().sync(tabs, (), &font, |row| {
+                            spawn_scene_tabs(row, &docs, Some(&first), PresetWorkspaceTab::Scene)
+                        });
                     });
             });
     });

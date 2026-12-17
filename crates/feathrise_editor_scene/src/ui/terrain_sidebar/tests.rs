@@ -60,6 +60,7 @@ fn page_with_shell(shell: bool) -> (App, Entity) {
         .init_resource::<InputFocus>()
         .init_resource::<EditorTextInputGuard>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
+        .init_resource::<crate::resources::NewSceneForm>()
         .init_resource::<SceneBrowserState>()
         .init_resource::<SceneBrowserDragState>()
         .init_resource::<SceneFolderPersistence>()
@@ -101,7 +102,8 @@ fn page_with_shell(shell: bool) -> (App, Entity) {
     });
     draft.surface_indices = Some(Arc::new(vec![0; 64]));
     draft.surface_weights = Some(Arc::new(vec![0; 16]));
-    app.insert_resource(SceneEditorState {
+    app.init_resource::<crate::resources::SceneCursorHit>()
+        .insert_resource(SceneEditorState {
         open: true,
         selected_scene_id: Some(draft.scene_id.clone()),
         brush_radius: 7.0,

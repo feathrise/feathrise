@@ -1,4 +1,5 @@
 //! 场景领域显示的单飞后台准备；主帧只比较完整身份、交换Mesh/Arc并更新唯一ghost姿态。
+use feathrise_editor_scene::game_authoring::scene_api::resources::SceneCursorHit;
 use super::*;
 use bevy::camera::visibility::RenderLayers;
 use feathrise_runtime::project::author_visuals::{
@@ -242,9 +243,9 @@ fn position(world: &World, state: &Visuals) -> Option<[f32; 3]> {
             return None;
         }
         return if editor.domain_brush_active {
-            editor.brush_cursor_world
+            world.resource::<SceneCursorHit>().brush_cursor_world
         } else {
-            editor.cursor_world
+            world.resource::<SceneCursorHit>().cursor_world
         }
         .map(|p| p.to_array());
     }

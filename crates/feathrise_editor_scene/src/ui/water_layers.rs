@@ -16,7 +16,7 @@ use crate::authoring::{
     WaterNetworkEditState, default_water_layer, sync_water_network_connections, validate_water_network_edit,
 }; // 水层结构与遮罩表作为一次可撤销事务。
 use crate::components::{SceneEditorActionButton, SceneEditorViewport}; // 静态按钮和视口命中水位来源。
-use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 当前鼠标所有权、选择、状态和统一脏标记。
+use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneCursorHit, SceneEditorState}; // 当前鼠标所有权、选择、状态和统一脏标记。
 use crate::types::{EditorAction, EditorTool}; // 消费两个静水专用动作和列表级删除所选。
 use crate::ui::{scene_layers::LayerCategoryVisibility, water_actions::reject_water_feature_switch};
 
@@ -25,7 +25,8 @@ mod create; // 空白R8在单个后台任务中分配，完成后复验身份再
 /// 菜单的静默请求已确认具体水域；静水复用完整遮罩事务，水网删除沿原控制点写侧。
 pub(crate) fn handle_scene_menu(
     menu: Res<crate::ui::scene_context_menu::SceneContextMenuState>,
-    mut editor: ResMut<SceneEditorState>, mut session: ResMut<EditorAuthoringSession>,
+    mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>, mut session: ResMut<EditorAuthoringSession>,
     stroke: Res<WaterBrushStroke>, network: Res<WaterNetworkEditState>,
     mut terrains: Option<ResMut<crate::ui::terrain_objects::TerrainObjectsEditorState>>,
     mut documents: Option<ResMut<crate::authoring::terrain_documents::TerrainDocumentTask>>,
@@ -44,7 +45,7 @@ pub(crate) fn handle_scene_menu(
     }
     let old_tool = editor.tool;
     let busy = source_guard.busy(&session);
-    if let Err(error) = crate::ui::water_feature_list::activate_listed_water_feature(&mut editor, &mut session,
+    if let Err(error) = crate::ui::water_feature_list::activate_listed_water_feature(&mut editor, &mut cursor_hit, &mut session,
         terrain.as_ref(), busy, *kind, id, terrains.as_deref_mut(), documents.as_deref_mut()) {
         editor.status = error;
         return;
@@ -222,7 +223,9 @@ pub(crate) fn handle_water_layer_buttons(
     mut visibility: Option<ResMut<LayerCategoryVisibility>>,
 ) {
     if numeric_scrub_mouse.blocked() { return; }
-    create::poll(&mut pending_create, &mut editor, &mut session, visibility.as_deref_mut());
+    if pending_create.blank.is_some() {
+        create::poll(&mut pending_create, &mut editor, &mut session, visibility.as_deref_mut());
+    }
     observe_legacy_creation(&mut pending_create, &editor, &session);
     if pending_create.legacy.as_ref().is_some_and(|wait| wait.adopted) {
         let wait = pending_create.legacy.take().unwrap();

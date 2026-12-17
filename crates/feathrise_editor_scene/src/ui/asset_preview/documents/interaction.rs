@@ -24,16 +24,13 @@ pub(super) fn actions(
     replacement: Option<Res<super::search::AssetReplaceState>>,
     guard: Res<EditorTextInputGuard>,
     mouse: Res<SceneEditorNumericScrubMouseGuard>,
-    keyboard: Res<ButtonInput<KeyCode>>,
+    mut keyboard: super::commands::DocumentShortcuts,
     mut state: ResMut<DocumentState>,
     ui_layouts: Option<Res<super::ui_layout::UiLayouts>>,
     mut focus: ResMut<InputFocus>,
     buttons: Query<
-        (&feathrise_editor_ui::EditorButtonClick, Option<&DocumentAction>,
-            Option<&crate::components::SceneEditorActionButton>, Option<&SharedDocumentTarget>,
-            Has<bevy::ui::InteractionDisabled>),
-        (Changed<feathrise_editor_ui::EditorButtonClick>, Without<super::rules::AuthorButton>,
-            Or<(With<DocumentAction>, With<crate::components::SceneEditorActionButton>)>),
+        (&feathrise_editor_ui::EditorButtonClick, &DocumentAction, Option<&SharedDocumentTarget>),
+        (Changed<feathrise_editor_ui::EditorButtonClick>, Without<super::rules::AuthorButton>),
     >,
     source: Query<(Entity, &EditableText, Has<DocumentSource>),
         Or<(With<DocumentSource>, With<super::ui_layout::Field>)>>,
@@ -60,27 +57,18 @@ pub(super) fn actions(
             .is_none_or(|state| !state.preview_visible())
         && (central || state.expanded.is_none())
         && (central || state.active.as_deref() == editor.selected_asset.as_deref());
-    let save_key = (keyboard.pressed(KeyCode::ControlLeft)
-        || keyboard.pressed(KeyCode::ControlRight))
-        && keyboard.just_pressed(KeyCode::KeyS)
-        && !keyboard.pressed(KeyCode::ShiftLeft)
-        && !keyboard.pressed(KeyCode::ShiftRight)
-        && state.active.is_some()
-        && state.current().is_none_or(|doc| !super::commands::owns_document(doc))
-        && document_visible;
-    let mut actions: Vec<_> = buttons
-        .iter()
-        .filter(|(interaction, _, _, _, _)| interaction.is_clicked())
-        .filter_map(|(_, local, shared, target, disabled)| {
-            if let Some(action) = local { return Some((*action, None)); }
-            (!disabled && workspace.active_tab == PresetWorkspaceTab::Document
-                && shared.is_some_and(|button| button.0 == crate::types::EditorAction::Save)
-                && target.is_some_and(|target| target.matches(&state)))
-                .then(|| (DocumentAction::Save, target.unwrap().ui_layout.clone()))
+    let mut actions: Vec<_> = buttons.iter()
+        .filter_map(|(click, action, binding)| {
+            (click.is_clicked() && (*action != DocumentAction::Save
+                || binding.is_none_or(|target| target.matches_text(&state)))).then_some(*action)
         })
-        .collect(); // 工具条和最多8个文件标签，不扫描文件系统或全文。
-    if save_key {
-        actions.push((DocumentAction::Save, None));
+        .collect();
+    if document_visible && state.active.is_some()
+        && state.current().is_none_or(|doc| !super::commands::owns_document(doc))
+        && keyboard.take(feathrise_editor_core::EditorShortcutAction::Save, focus.get().is_some_and(|entity| source.contains(entity)))
+        && !actions.contains(&DocumentAction::Save)
+    {
+        actions.push(DocumentAction::Save);
     }
     if actions.is_empty() {
         return;
@@ -97,25 +85,20 @@ pub(super) fn actions(
         }
         return;
     }
-    for (mut action, target) in actions {
-        if target.is_some() && (workspace.active_tab != PresetWorkspaceTab::Document
-            || target != state.ui_layout_target()
-            || state.ui_layout_command_status(ui_layouts.as_deref())
-                .is_none_or(|status| status.reason(crate::types::EditorAction::Save).is_some()))
-        {
-            continue; // 同帧标签动作先执行时，旧公共保存不能改用新的活动文件。
-        }
+    // 同帧还可能有切换或关闭标签，不能在执行保存时改取新的活动文件。
+    let save_target = actions.contains(&DocumentAction::Save).then(|| state.text_target()).flatten();
+    for mut action in actions {
         if let DocumentAction::CloseTab(id) = action {
-            if state.expanded.as_ref().is_none_or(|tab| tab.id != id) {
-                state.parked.retain(|tab| tab.id != id);
-                continue; // 关闭后台标签不改变活动文件、选择或焦点。
+            use feathrise_editor_core::workspace_tabs::{close, CloseTab};
+            let state = &mut *state;
+            match close(&mut state.expanded, &mut state.parked, id, central) {
+                CloseTab::Background => continue,
+                CloseTab::Resumed => {
+                    workspace.touch_ui();
+                    continue;
+                }
+                CloseTab::Restore => action = DocumentAction::RestoreSidebar,
             }
-            if central && !state.parked.is_empty() {
-                state.expanded = state.parked.pop();
-                workspace.touch_ui();
-                continue; // 关闭活动标签优先回到最近使用的文档，其他文件仍保留。
-            }
-            action = DocumentAction::RestoreSidebar;
         }
         match action {
             DocumentAction::ToggleExpand if document_visible && !central => {
@@ -152,31 +135,14 @@ pub(super) fn actions(
             DocumentAction::RestoreSidebar | DocumentAction::ToggleExpand
                 if central || action == DocumentAction::RestoreSidebar =>
             {
-                if let Some(expanded) = state.expanded.take() {
-                    if workspace.active_tab == PresetWorkspaceTab::Document {
-                        if !super::source::is_project(&expanded.path) {
-                            editor.selected_asset = Some(expanded.path);
-                        } // 工程源码标签返回侧栏不能武装资产预览或场景摆放。
-                        workspace.active_tab = destinations.0.resolve(
-                            expanded.return_tab, false, destinations.1.as_ref().is_some_and(|media| media.has_tabs()),
-                        ); // 期间被关掉的预设不能还原为空白失效页。
-                        workspace.touch_ui();
-                        sidebar.reveal_asset_properties();
-                        if let Some(focus) = preview_focus.as_mut() {
-                            focus.browse(workspace.active_tab); // 返回角色/技能预设时仍显示归还的文档，不被预设预览替换。
-                        }
-                        if let Some(layout) = layout.as_mut() {
-                            if let Some((content, _)) = layout.focus_restore.take() {
-                                layout.content_visible = content;
-                            }
-                            layout.inspector_visible = true; // 专注模式下也能使用“返回侧栏”。
-                            if !layout.inspector_fits {
-                                layout.content_visible = false;
-                            }
-                            layout.drag = None;
-                            layout.owns_mouse_this_frame = true;
-                        }
-                    }
+                if let Some(expanded) = state.expanded.take()
+                    && workspace.active_tab == PresetWorkspaceTab::Document
+                {
+                    destinations.0.restore(
+                        (expanded.path, expanded.return_tab),
+                        (false, destinations.1.as_ref().is_some_and(|media| media.has_tabs())),
+                        &mut workspace, &mut editor, &mut sidebar, preview_focus.as_deref_mut(), layout.as_deref_mut(),
+                    );
                 }
             }
             _ => (),
@@ -205,8 +171,8 @@ pub(super) fn actions(
                 if let Some(doc) = state.current_mut() {
                     doc.status = "正在采用上一笔界面编辑".into();
                 }
-            } else {
-                state.request_save();
+            } else if let Some(target) = &save_target {
+                target.apply(&mut state, crate::types::EditorAction::Save, ui_layouts.as_deref());
             }
             continue;
         }

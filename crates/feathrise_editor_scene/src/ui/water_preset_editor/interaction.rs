@@ -388,11 +388,10 @@ fn activate_tab(
         return Err("目标水体预设标签已关闭".to_owned());
     }
     clear_input(state, windows);
-    workspace.active_tab = PresetWorkspaceTab::Water(id);
-    for tab in &mut state.tabs {
-        tab.close_confirmation = false;
-    }
-    touch(state, workspace);
+    feathrise_editor_core::workspace_tabs::activate_preset(
+        &mut state.tabs, workspace, PresetWorkspaceTab::Water(id),
+    );
+    state.touch_ui();
     Ok(())
 }
 
@@ -411,27 +410,19 @@ fn close_tab(
         .iter()
         .position(|tab| tab.id == id)
         .ok_or_else(|| "目标水体预设标签已关闭".to_owned())?;
-    if state.needs_save(&state.tabs[index], workspace.active_tab) && !state.tabs[index].close_confirmation {
-        for tab in &mut state.tabs {
-            tab.close_confirmation = tab.id == id;
-        }
+    let active = workspace.active_tab == PresetWorkspaceTab::Water(id);
+    let dirty = state.needs_save(&state.tabs[index], workspace.active_tab);
+    let Some(closed) = feathrise_editor_core::workspace_tabs::close_preset(
+        &mut state.tabs, index, dirty, workspace, fallback,
+    ) else {
         state.status = format!(
             "“{}”有未保存修改；再次点击标签关闭按钮确认丢弃",
             state.tabs[index].draft.descriptor.label
         );
         touch(state, workspace);
         return Ok(());
-    }
-    let active = workspace.active_tab == PresetWorkspaceTab::Water(id);
+    };
     if active { clear_input(state, windows); }
-    let closed = state.tabs.remove(index);
-    if active {
-        workspace.active_tab = state
-            .tabs
-            .get(index.saturating_sub(1))
-            .map(|tab| PresetWorkspaceTab::Water(tab.id))
-            .unwrap_or(fallback);
-    }
     state.status = format!("已关闭“{}”水体预设标签", closed.draft.descriptor.label);
     touch(state, workspace);
     Ok(())

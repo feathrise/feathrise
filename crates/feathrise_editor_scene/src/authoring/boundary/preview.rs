@@ -13,7 +13,7 @@ use crate::authoring::resources::{
     BoundaryEditState, BoundaryLiveOverrideState, EditorAuthoringSession,
 }; // 拖动高亮、发布身份和当前草稿。
 use crate::components::SceneEditorBoundaryText; // 所选墙的状态摘要。
-use crate::resources::{SceneEditorState, SceneEditorViewportState}; // 工具显隐和视图缩放。
+use crate::resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState}; // 工具显隐和视图缩放。
 use crate::viewport::SceneEditorBrushGizmos; // 复用只进入F12离屏相机的独立渲染层配置。
 use crate::viewport::content_selection::{LayerCandidateState, LayerTarget}; // 跨类型选择与悬停共用视觉身份。
 use crate::viewport::modes::{SelectionFilter, ViewportMode, ViewportModeState}; // 选择模式显示可点击墙轮廓。
@@ -21,7 +21,8 @@ use crate::viewport::modes::{SelectionFilter, ViewportMode, ViewportModeState}; 
 
 /// 每帧按固定控制点预算绘制主边界线、控制点和开放路径下一段预览。
 pub(crate) fn draw_scene_boundaries(
-    editor: Res<SceneEditorState>,          // 当前工具、光标与F12显隐。
+    editor: Res<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,          // 当前工具、光标与F12显隐。
     session: Res<EditorAuthoringSession>, // 当前小型边界草稿与GLB派生高度。
     edit: Res<BoundaryEditState>,
     movement: Option<Res<PlacementMoveState>>,
@@ -58,7 +59,7 @@ pub(crate) fn draw_scene_boundaries(
         let tint = Color::srgb(1.0, 0.74, 0.20);
         let shape = BoundaryShape::from(&sketch.path);
         gizmos.sphere(Vec3::new(last[0], shape.top, last[1]), 0.28, tint);
-        let cursor_segment = editor.cursor_world.and_then(|cursor| sketch.preview_segment(cursor));
+        let cursor_segment = cursor_hit.cursor_world.and_then(|cursor| sketch.preview_segment(cursor));
         let segments = sketch.path.points.windows(2).rev().take(256).map(|pair| (pair[0], pair[1]));
         for (start, end) in cursor_segment.into_iter().chain(segments) {
             let _ = faces.segment(start, end, shape);

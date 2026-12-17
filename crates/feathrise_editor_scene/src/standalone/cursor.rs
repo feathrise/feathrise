@@ -52,7 +52,8 @@ mod tests {
     fn fixture() -> (App, Entity) {
         let mut app = App::new();
         app.insert_resource(SceneEditorState { open: true, tool: EditorTool::Water,
-                view: EditorView::Top, brush_cursor_world: Some(Vec3::ZERO), ..default() })
+                view: EditorView::Top, ..default() })
+            .insert_resource(crate::resources::SceneCursorHit { brush_cursor_world: Some(Vec3::ZERO), ..default() })
             .insert_resource(EditorInputState { scene_editor_open: true, scene_editor_custom_cursor_visible: true })
             .init_resource::<InputGateState>()
             .init_resource::<EditorHostOverlay>()

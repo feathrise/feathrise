@@ -9,7 +9,7 @@ use feathrise_scene_core::input::{EditorInputState, InputGateState}; // 自定�
 use feathrise_scene_content::SceneTerrainKind; // 接管 Clipmap 植被与静水刷圈。
 use feathrise_scene::{ClipmapVegetationBrush, DynamicClipmapVegetationOverlay, TerrainObjectClipmapGround}; // 向唯一正式地形发布小覆盖参数。 // 当前草稿确认地形种类和场景身份。
 
-use crate::resources::SceneEditorState;
+use crate::resources::{SceneCursorHit, SceneEditorState};
 use crate::types::{EditorTool, EditorView};
 use feathrise_terrain::volume::VolumeBrushShape;
 
@@ -58,10 +58,11 @@ pub(crate) fn scene_editor_brush_follows_cursor(
 /// 该值不携带本笔写权限，雕刻和涂绘必须另取共享游标的paint_hit。
 pub(crate) fn scene_editor_brush_display_hit(
     editor: &SceneEditorState,
+    cursor_hit: &SceneCursorHit,
     objects: Option<&crate::authoring::terrain_ground::TerrainGroundCursor>,
 ) -> Option<(Vec3, bool)> {
     if editor.tool == EditorTool::Water && !editor.domain_brush_active {
-        return editor.brush_cursor_world.map(|point| (point, false)); // 水圈跟随独立水位平面，不能借用旧地形显示点。
+        return cursor_hit.brush_cursor_world.map(|point| (point, false)); // 水圈跟随独立水位平面，不能借用旧地形显示点。
     }
     if uses_brush(editor.tool) && !editor.domain_brush_active
         && let Some(cursor) = objects
@@ -71,7 +72,7 @@ pub(crate) fn scene_editor_brush_display_hit(
         if editor.terrain_hidden.contains(&hit.terrain) { return None; }
         return cursor.display_point().map(|point| (point, hit.volume_surface));
     }
-    editor.brush_cursor_world.map(|point| (point, false))
+    cursor_hit.brush_cursor_world.map(|point| (point, false))
 }
 
 /// 判断中央视口本帧是否应由跟随笔刷接管鼠标显示；还须核对空间笔刷的跟随状态。
@@ -117,6 +118,7 @@ fn strength_ring_radius(outer_radius: f32, strength: f32) -> f32 {
 /// 每帧仅发布固定大小笔刷语义；两种视口共享外圈、强度内圈与体积轮廓绘制。
 pub(crate) fn draw_scene_editor_brush(
     editor: Res<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     session: Res<EditorAuthoringSession>, // 只读取原草稿已确认的来源，不改变作者业务。
     mut clipmap: Option<ResMut<DynamicClipmapVegetationOverlay>>, // 无场景插件时不发布覆盖。
     ground_cursor: Option<Res<super::vegetation_ground::VegetationGroundCursor>>, // 刷圈携带真实命中原高度身份。
@@ -140,7 +142,7 @@ pub(crate) fn draw_scene_editor_brush(
     if !blocks.scene_editor_custom_cursor_visible || gate.system_cursor_required {
         return;
     }
-    let Some((world, object_volume_surface)) = scene_editor_brush_display_hit(&editor, objects_cursor.as_deref()) else {
+    let Some((world, object_volume_surface)) = scene_editor_brush_display_hit(&editor, &cursor_hit, objects_cursor.as_deref()) else {
         return;
     };
     let erasing = editor.domain_brush_erase
@@ -262,16 +264,15 @@ mod tests {
             open: true,
             tool: EditorTool::Domain("test.domain"),
             view: EditorView::Top,
-            brush_cursor_world: Some(Vec3::ZERO),
             domain_brush_active: true,
             ..default()
         };
         assert!(scene_editor_brush_cursor_visible(
-            &editor, true, false, false, false, editor.brush_cursor_world
+            &editor, true, false, false, false, Some(Vec3::ZERO)
         ));
         editor.domain_brush_active = false;
         assert!(!scene_editor_brush_cursor_visible(
-            &editor, true, false, false, false, editor.brush_cursor_world
+            &editor, true, false, false, false, Some(Vec3::ZERO)
         ));
     }
 
@@ -286,59 +287,54 @@ mod tests {
     #[test]
     fn moving_brush_display_keeps_the_custom_pointer_without_granting_strict_hover() {
         let editor = SceneEditorState { open: true, tool: EditorTool::Raise, view: EditorView::Top, ..default() };
-        assert!(editor.brush_cursor_world.is_none());
         let completed = Some(Vec3::new(2.0, 1.0, 3.0));
         assert!(scene_editor_brush_cursor_visible(&editor, true, false, false, false, completed));
         for (hovered, modal, ordinary_ui) in [(false, false, false), (true, true, false), (true, false, true)] {
             assert!(!scene_editor_brush_cursor_visible(&editor, hovered, modal, ordinary_ui, false, completed));
         }
         assert!(!scene_editor_brush_cursor_visible(&editor, true, false, false, false, None));
-        assert!(editor.brush_cursor_world.is_none(), "纯显示落点不能写回严格hover以授权作者操作");
     }
     #[test]
     fn cave_wall_paint_cursor_supports_front_and_side_views_without_exterior_projection() {
         let mut editor = SceneEditorState {
             open: true,
             tool: EditorTool::Surface,
-            brush_cursor_world: Some(Vec3::ZERO),
             ..default()
         };
         for view in [EditorView::Front, EditorView::Side] {
             editor.view = view;
             assert!(scene_editor_brush_cursor_visible(
-                &editor, true, false, false, true, editor.brush_cursor_world
+                &editor, true, false, false, true, Some(Vec3::ZERO)
             ));
             assert!(!scene_editor_brush_cursor_visible(
-                &editor, true, false, false, false, editor.brush_cursor_world
+                &editor, true, false, false, false, Some(Vec3::ZERO)
             ));
             assert!(!scene_editor_brush_cursor_visible(
-                &editor, true, true, false, true, editor.brush_cursor_world
+                &editor, true, true, false, true, Some(Vec3::ZERO)
             ));
         }
     }
 
     #[test] // 世界笔刷接管条件必须与实际Gizmo显示严格一致，防止再次出现双光标。
     fn custom_cursor_requires_a_visible_editable_brush_hit() {
-        let mut editor = SceneEditorState {
+        let editor = SceneEditorState {
             open: true,                           // F12已经打开。
             tool: EditorTool::Vegetation,         // 当前是圆形绘制工具。
             view: EditorView::Top,                // 顶视图允许绘制。
-            brush_cursor_world: Some(Vec3::ZERO), // 场景内或边缘交集产生了有效笔刷中心。
             ..default()
         };
         assert!(scene_editor_brush_cursor_visible(
-            &editor, true, false, false, false, editor.brush_cursor_world
+            &editor, true, false, false, false, Some(Vec3::ZERO)
         )); // 只有此时系统鼠标才应隐藏。
         assert!(!scene_editor_brush_cursor_visible(
-            &editor, false, false, false, false, editor.brush_cursor_world
+            &editor, false, false, false, false, Some(Vec3::ZERO)
         )); // 离开中央视口立即归还系统鼠标。
         assert!(!scene_editor_brush_cursor_visible(
-            &editor, true, true, false, false, editor.brush_cursor_world
+            &editor, true, true, false, false, Some(Vec3::ZERO)
         )); // 删除确认框不能被世界笔刷抢走鼠标。
 
-        editor.brush_cursor_world = None; // 圆已经完全离开场景，Gizmo不会提交。
         assert!(!scene_editor_brush_cursor_visible(
-            &editor, true, false, false, false, editor.brush_cursor_world
+            &editor, true, false, false, false, None
         )); // 没有实际笔刷时系统鼠标必须可见。
     }
 

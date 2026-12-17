@@ -156,7 +156,7 @@ pub(super) fn project(
         ..default()
     };
     panel.identity = host.identity;
-    panel.shared_document_commands = false;
+    panel.shared_document_commands = true;
     panel.active_channel = None;
     panel.rows.clear();
     panel.controls.clear();

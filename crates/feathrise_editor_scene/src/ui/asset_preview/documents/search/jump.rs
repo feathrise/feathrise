@@ -96,7 +96,9 @@ pub(super) fn select(
     if state.jump.is_none() {
         return;
     }
-    if gate.followup_blocked(&editor) || inputs.iter().any(busy) || focus.get().is_some() {
+    if gate.followup_blocked(&editor) || focus.get().is_some()
+        || inputs.iter().any(|input| input.is_composing() || input.pending_paste.is_some())
+    {
         state.jump = None;
         return;
     }
@@ -118,9 +120,9 @@ pub(super) fn select(
         state.jump = None;
         return;
     }
-    // 新文件绑定会排队TextStart；先让官方队列在下一帧完成。真实改字会使内容身份失效，
-    // 手工接管焦点则在上面的检查取消，不能为等待初始化而覆盖作者后续输入。
-    if !text.pending_edits.is_empty() {
+    // 切换文档会排队清空导航栏并将正文移到开头。等待这些编辑落地，下一帧再核对
+    // 焦点和内容身份，避免把控件初始化当成作者接管输入，或让初始化覆盖匹配选区。
+    if !text.pending_edits.is_empty() || inputs.iter().any(|input| !input.pending_edits.is_empty()) {
         return;
     }
     let range = jump.range.clone();

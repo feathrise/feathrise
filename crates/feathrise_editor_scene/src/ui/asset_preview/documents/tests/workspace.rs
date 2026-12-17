@@ -508,3 +508,34 @@ fn asset_multiple_unloaded_tabs_reserve_capacity_without_evicting_drafts() {
     assert_eq!(state.documents.len(), 7);
     assert!(app.world().resource::<SceneEditorState>().status.contains("8份文档"));
 }
+
+#[test]
+fn local_text_save_rejects_a_click_carried_across_document_activation() {
+    use feathrise_editor_ui::EditorButtonClick;
+    let fixture = Fixture::new();
+    fixture.write("# 原文\n");
+    let path = "另一份.md";
+    std::fs::write(fixture.root.join(path), "# 另一份\n").unwrap();
+    let mut app = workspace_app(&fixture);
+    app.world_mut().resource_mut::<DocumentState>().visible = true;
+    app.add_systems(Update, (super::super::commands::bind, super::super::interaction::actions)
+        .chain().before(session::drive_tasks));
+    let save = app.world_mut().spawn((DocumentAction::Save, EditorButtonClick::default())).id();
+    app.update();
+    let mut second = fixture.document_at(path);
+    second.edit("# 新草稿\n");
+    {
+        let mut docs = app.world_mut().resource_mut::<DocumentState>();
+        docs.documents.push(second);
+        docs.active = Some(path.into());
+    }
+    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
+    app.world_mut().entity_mut(save).insert(EditorButtonClick::triggered());
+    app.update();
+    assert!(!app.world().get::<EditorButtonClick>(save).unwrap().is_clicked());
+    assert!(app.world().resource::<DocumentState>().io.is_none());
+    assert_eq!(std::fs::read_to_string(fixture.root.join(path)).unwrap(), "# 另一份\n");
+    app.world_mut().entity_mut(save).insert(EditorButtonClick::triggered());
+    settle(&mut app);
+    assert_eq!(std::fs::read_to_string(fixture.root.join(path)).unwrap(), "# 新草稿\n");
+}

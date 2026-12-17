@@ -191,6 +191,26 @@ pub struct ExpandedAssetPreview {
     pub audio_position: f64, // 后台标签只记试听秒数，音频输出和解码数据仍由唯一会话持有。
 }
 
+impl feathrise_editor_core::workspace_tabs::FileTab for ExpandedAssetPreview {
+    const KIND: feathrise_editor_core::PresetWorkspaceTab = feathrise_editor_core::PresetWorkspaceTab::AssetPreview;
+    fn id(&self) -> u64 { self.id }
+    fn path(&self) -> &str { &self.path }
+    fn return_tab(&mut self) -> &mut feathrise_editor_core::PresetWorkspaceTab { &mut self.return_tab }
+
+    fn new(id: u64, path: String, return_tab: feathrise_editor_core::PresetWorkspaceTab) -> Self {
+        Self {
+            id,
+            path,
+            return_tab,
+            view: Default::default(),
+            image: Default::default(),
+            framed: false,
+            target: Default::default(),
+            audio_position: 0.0,
+        }
+    }
+}
+
 impl ExpandedAssetPreview {
     pub fn remember(&mut self, navigation: &AssetPreviewNavigation) {
         self.view = navigation.view;
@@ -795,13 +815,12 @@ impl AssetPreviewWorkspace {
     /// 动画媒体已经具有草稿；关闭未修改文件时保留这些标签，并延续唯一画布。
     pub fn close_unmodified_tabs(&mut self, mut dirty: impl FnMut(&str) -> bool)
         -> Option<(String, feathrise_editor_core::PresetWorkspaceTab)> {
-        self.parked.retain(|tab| dirty(&tab.path));
-        if self.expanded.as_ref().is_none_or(|tab| dirty(&tab.path)) { return None; }
-        let removed = self.expanded.take().map(|tab| (tab.path, tab.return_tab));
-        self.expanded = self.parked.pop();
+        let removed = feathrise_editor_core::workspace_tabs::retain(
+            &mut self.expanded, &mut self.parked, |tab| dirty(&tab.path),
+        )?;
         self.restore_view = self.expanded.is_some();
         if self.expanded.is_none() { self.central_active = false; }
-        removed
+        Some((removed.path, removed.return_tab))
     }
 
     pub fn active(&self, tab: feathrise_editor_core::PresetWorkspaceTab) -> bool {

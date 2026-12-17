@@ -1,4 +1,5 @@
 //! 所选对象完整载入后才交换作者槽；历史与异步结果始终带稳定对象身份。
+use crate::resources::SceneCursorHit;
 use super::super::{EditorAuthoringSession, EditorCommand};
 use super::{TerrainDocumentIdentity, TerrainDocumentTask, resources::Pending};
 use crate::{resources::SceneEditorState, ui::terrain_objects::TerrainObjectsEditorState};
@@ -92,6 +93,7 @@ fn layer_asset_changed<A: Asset>(events: Option<&Messages<AssetEvent<A>>>,
 
 pub(super) fn focus(
     mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>,
     mut selection: ResMut<TerrainObjectsEditorState>,
     mut candidates: Option<ResMut<crate::viewport::LayerCandidateState>>,
@@ -109,7 +111,9 @@ pub(super) fn focus(
         Local<MessageCursor<AssetEvent<SceneSurfaceAsset>>>),
 ) {
     if session.preset_delete_pending() { return; } // 保持引用检查过的当前/停放槽稳定，后台载入句柄仍由原槽持有。
-    editor.terrain_canvas_target = selection.selected.clone();
+    if editor.terrain_canvas_target != selection.selected {
+        editor.terrain_canvas_target = selection.selected.clone();
+    }
     let water_revision = session.water_revision;
     if let Some(draft) = session.draft.as_mut() {
         super::root_water::remember_revision(draft, water_revision);
@@ -247,8 +251,7 @@ pub(super) fn focus(
                         // 载入独立画布会推进作者修订，但已确认网格仍有效；同帧撤销旧点击资格并保留属性目标。
                         candidates.complete_terrain_canvas(&pending.object.id, pending.index, pending.revision, session.revision);
                     }
-                    editor.cursor_world = None;
-                    editor.brush_cursor_world = None;
+                    cursor_hit.set_if_neq(default()); // 换画布后不能沿用旧地形的命中或待消费单击。
                     if let Some(water) = pending_water.as_deref_mut() {
                         water.terrain_canvas_adopted(&pending.scene_id, &pending.object, pending.index, pending.revision, session.revision);
                     } // 仅旧nonEmpty兼容图等待原primary文件；独立根水从不经过此分支。

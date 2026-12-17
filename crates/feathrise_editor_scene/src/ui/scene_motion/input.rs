@@ -1,7 +1,7 @@
 //! 普通鼠标、键盘和精确输入都操作同一条场景时间线；插帧才提交作者历史。
 
 use bevy::{clipboard::Clipboard, ui::{InteractionDisabled, RelativeCursorPosition}};
-use feathrise_editor_core::{EditorKeyBinding, animation_timeline::Viewport};
+use feathrise_editor_core::{EditorKeyBinding, EditorShortcutAction, animation_timeline::Viewport};
 use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, EditorButtonClick};
 use super::*;
 use std::sync::Arc;
@@ -252,6 +252,13 @@ impl panel::TimelineDocument for SceneTimeline<'_, '_> {
         if !self.blocked() { keys::start(self.workbench, self.session, keys::Operation::Move(delta)); }
     }
 
+    fn shortcut(&mut self, action: EditorShortcutAction) {
+        if action != EditorShortcutAction::Save && (self.busy() || !self.editable()) { return; }
+        if let Some(scene) = self.workbench.scene.as_ref() {
+            self.workbench.document_command = Some((scene.clone(), self.session.revision, action));
+        }
+    }
+
     fn edit(&mut self, action: Action) {
         if !self.workbench.editing && !matches!(action, Action::Copy | Action::PlaybackMode) { return; }
         match action {
@@ -274,8 +281,8 @@ impl panel::TimelineDocument for SceneTimeline<'_, '_> {
                     keys::start(self.workbench, self.session, op);
                 }
             }
-            Action::Undo => self.editor.undo_requested = true,
-            Action::Redo => self.editor.redo_requested = true,
+            Action::Undo => self.shortcut(EditorShortcutAction::Undo),
+            Action::Redo => self.shortcut(EditorShortcutAction::Redo),
             _ => {}
         }
     }
@@ -305,6 +312,7 @@ pub(super) fn input(
     mut view: ResMut<tree::SceneTimeline>,
     (mut clipboard, files): (ResMut<Clipboard>, Option<Res<crate::ui::file_manager::FileWriteReservations>>),
 ) {
+    workbench.document_command = None;
     let panel = timeline.panels.iter().find(|(host, _)| **host == Host::Animation).map(|(_, state)| state);
     let host = timeline.scene.as_deref_mut().filter(|scene| scene.open && panel.is_some_and(|p| p.identity == scene.identity));
     workbench.wheel_owned = host.is_some() && panel.is_some_and(|p| p.wheel_owned);

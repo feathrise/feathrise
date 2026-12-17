@@ -9,7 +9,7 @@ use super::connections::endpoint_label; // 状态文本只通过连接模块解�
 use super::helpers::{active_points, point_pick_radius}; // 当前选择和固定像素控制点尺寸。
 use crate::authoring::resources::{EditorAuthoringSession, WaterNetworkEditState}; // 当前草稿与拖动高亮身份。
 use crate::components::SceneEditorWaterNetworkText; // 左栏固定状态节点。
-use crate::resources::{SceneEditorState, SceneEditorViewportState}; // 工具、选择、光标与缩放。
+use crate::resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState}; // 工具、选择、光标与缩放。
 use crate::types::EditorTool; // 只在河流或瀑布工具中显示水网Gizmo。
 use crate::viewport::SceneEditorBrushGizmos; // 线条只进入F12离屏相机。
 
@@ -61,6 +61,7 @@ fn draw_path(
 /// 每帧按固定水网预算绘制河流、急流、瀑布、宽度边和选中控制点。
 pub(crate) fn draw_water_network(
     editor: Res<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     session: Res<EditorAuthoringSession>,
     categories: Option<Res<crate::ui::scene_layers::LayerCategoryVisibility>>,
     edit: Res<WaterNetworkEditState>,
@@ -120,7 +121,7 @@ pub(crate) fn draw_water_network(
                 )
                 .resolution(12);
         }
-        if let (Some(last), Some(cursor)) = (points.last(), editor.cursor_world) {
+        if let (Some(last), Some(cursor)) = (points.last(), cursor_hit.cursor_world) {
             gizmos.line(
                 Vec3::from_array(last.position),
                 Vec3::new(cursor.x, last.position[1].min(cursor.y + 0.05), cursor.z),

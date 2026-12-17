@@ -297,7 +297,20 @@ impl EditorKeyBindings {
     }
 
     pub fn pressed(&self, action: EditorShortcutAction, input: &ButtonInput<KeyCode>, events: Option<&Messages<KeyboardInput>>) -> bool {
-        self.get(action).is_some_and(|binding| binding.just_pressed(input, events))
+        self.pressed_key(action, input, events).is_some()
+    }
+
+    /// 返回实际需要消费的键。时间轴、文档和工作区共用重绑及 Ctrl+Shift+Z 的兼容规则。
+    pub fn pressed_key(
+        &self, action: EditorShortcutAction, input: &ButtonInput<KeyCode>, events: Option<&Messages<KeyboardInput>>,
+    ) -> Option<KeyCode> {
+        let binding = self.get(action)?;
+        if binding.just_pressed(input, events) { return Some(binding.key); }
+        if action != EditorShortcutAction::Redo { return None; }
+        let alias = EditorKeyBinding { key: KeyCode::KeyZ, control: true, shift: true, alt: false };
+        (alias.just_pressed(input, events) && Some(binding) == Self::default().get(action)
+            && EditorShortcutAction::ALL.into_iter().all(|other| self.get(other) != Some(alias)))
+            .then_some(alias.key)
     }
 
     pub fn to_saved(&self) -> BTreeMap<String, Option<String>> {

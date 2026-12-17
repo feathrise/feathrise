@@ -4,7 +4,7 @@ use super::{resources::BasicShapeState, *};
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand, EditorPreviewAssets},
     components::{EditorPlacedAsset, SceneEditorViewport},
-    resources::SceneEditorState,
+    resources::{SceneCursorHit, SceneEditorState},
     ui::{
         asset_preview::AssetPreviewState, gltf_browser::EditorGltfBrowserState,
         placement_transform::PlacementTransformInputState, sidebars::SceneEditorSidebarState,
@@ -160,12 +160,12 @@ fn fixture(empty: bool, with_preview: bool) -> App {
             revision: 7,
             ..default()
         })
+        .insert_resource(SceneCursorHit { cursor_world: Some(Vec3::new(3.0, 6.0, 4.0)), ..Default::default() })
         .insert_resource(SceneEditorState {
             open: true,
             tool: crate::types::EditorTool::PlaceAsset,
             selected_asset: Some(CUBOID_SELECTION.into()),
             selected_scene_id: Some(map.clone()),
-            cursor_world: Some(Vec3::new(3.0, 6.0, 4.0)),
             ..default()
         })
         .insert_resource(BasicShapeState {
@@ -307,7 +307,7 @@ fn relocation_app() -> (App, Entity) {
         .resource_mut::<EditorGltfBrowserState>()
         .select_indexed_test_placement(&id, 0, structure);
     app.world_mut()
-        .resource_mut::<SceneEditorState>()
+        .resource_mut::<SceneCursorHit>()
         .cursor_world = None;
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()

@@ -36,6 +36,7 @@ fn document_selection_click_cube_without_follow_selects_the_object_and_outlines_
         .init_resource::<TerrainObjectsEditorState>().init_resource::<AuthorToolFrame>()
         .init_resource::<Assets<Mesh>>().init_resource::<Assets<StandardMaterial>>()
         .init_resource::<PresetWorkspaceState>().init_resource::<EditorSettings>()
+        .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(SceneEditorState { open: true, ..default() });
     app.init_resource::<SceneEditorSidebarState>().init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<GlbTreeSelection>().init_resource::<ButtonInput<MouseButton>>();

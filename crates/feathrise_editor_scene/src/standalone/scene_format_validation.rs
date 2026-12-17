@@ -191,7 +191,7 @@ pub fn submit_creation(world: &mut World, name: &str) -> Result<Option<Entity>, 
     if !editor.new_scene_dialog_open {
         return Ok(None);
     }
-    if editor.new_scene_name == name {
+    if world.resource::<crate::resources::NewSceneForm>().name == name {
         let action = press_action(world, EditorAction::ConfirmNewScene);
         if action.is_some() {
             world.resource_mut::<OwnedSceneFixture>().name_queued = false;

@@ -1,4 +1,5 @@
 //! 多地形共享既有作者工具，每个对象独立持有画布、源版本与脏责任；场景文档始终保留容器清单。
+use crate::resources::SceneCursorHit;
 mod load;
 pub(crate) use load::load_vegetation_canvas;
 mod resources;
@@ -27,9 +28,10 @@ pub(crate) use types::{TerrainCanvas, TerrainDocumentIdentity, TerrainDocumentSt
 pub(crate) fn paint_point(
     session: &super::EditorAuthoringSession,
     editor: &crate::resources::SceneEditorState,
+    cursor_hit: &SceneCursorHit,
     point: Option<bevy::prelude::Vec3>,
 ) -> Option<bevy::prelude::Vec3> {
-    paint_point_on_terrain(session, editor, editor.brush_terrain_id.as_ref(), point)
+    paint_point_on_terrain(session, editor, cursor_hit.brush_terrain_id.as_ref(), point)
 }
 
 /// 异步完成的画笔点保留其真实命中对象；严格当前悬停可以为空，不能因此丢失已验证点。

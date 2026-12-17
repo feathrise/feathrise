@@ -2,7 +2,7 @@
 
 use crate::{
     authoring::{EditorAuthoringSession, VegetationBrushStroke, terrain_documents::{TerrainDocumentTask, TreeLayerAction}},
-    resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
+    resources::{SceneEditorNumericScrubMouseGuard, SceneCursorHit, SceneEditorState},
     types::EditorAction,
     ui::{
         scene_context_menu::{FillVegetationPreset, MenuContext, SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectRow},
@@ -33,6 +33,7 @@ pub(in crate::ui) fn input(
             Option<ResMut<TerrainDocumentTask>>, Option<ResMut<super::VegetationBlankLayerAllocation>>),
     )>,
     mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     stroke: Res<VegetationBrushStroke>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
     buttons: Query<(&EditorButtonClick, &VegetationRowToggle, &ChildOf), Changed<EditorButtonClick>>,
@@ -109,7 +110,7 @@ pub(in crate::ui) fn input(
         }
         // 右键菜单冻结地表行，二级菜单冻结所选预设。恢复同一地形画布后才开始取形。
         if let Err(error) = crate::ui::water_feature_list::focus_author_source(
-            &mut editor, &mut session, terrain.as_ref(), false, terrains.as_deref_mut(), documents.as_deref_mut(),
+            &mut editor, &mut cursor_hit, &mut session, terrain.as_ref(), false, terrains.as_deref_mut(), documents.as_deref_mut(),
         ) {
             editor.status = error;
             return;
@@ -189,7 +190,7 @@ pub(in crate::ui) fn input(
             return;
         }
         // 参与和锁定复用正规的作者命令与预览编译，写侧先恢复被点中的完整来源。
-        if let Err(error) = crate::ui::water_feature_list::focus_author_source(&mut editor, &mut session,
+        if let Err(error) = crate::ui::water_feature_list::focus_author_source(&mut editor, &mut cursor_hit, &mut session,
             terrain.as_ref(), busy, terrains.as_deref_mut(), documents.as_deref_mut())
         {
             editor.status = error;

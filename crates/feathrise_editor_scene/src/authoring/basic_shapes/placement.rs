@@ -7,7 +7,7 @@ use super::{CUBOID_SELECTION, components::{CuboidGhost, PlaneGhost}, resources::
 use crate::{
     authoring::EditorAuthoringSession,
     components::SceneEditorViewport,
-    resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState},
+    resources::{SceneEditorNumericScrubMouseGuard, SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     types::EditorTool,
     viewport::placement_move::MoveCamera,
 };
@@ -88,7 +88,7 @@ pub(crate) fn plane_hit(ray: Ray3d) -> Option<Vec3> {
 
 pub(super) fn update_preview(
     mut state: ResMut<BasicShapeState>,
-    editor: Res<SceneEditorState>,
+    (editor, cursor_hit): (Res<SceneEditorState>, Res<SceneCursorHit>),
     session: Res<EditorAuthoringSession>,
     viewport: Option<Res<SceneEditorViewportState>>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
@@ -169,7 +169,7 @@ pub(super) fn update_preview(
         if let Some(snap) = snap.as_deref().filter(|snap| snap.requires_query()) {
             snap.preview
         } else {
-            editor.cursor_world
+            cursor_hit.cursor_world
         }
     })();
     for (mut transform, mut visibility, material, plane) in &mut ghost {

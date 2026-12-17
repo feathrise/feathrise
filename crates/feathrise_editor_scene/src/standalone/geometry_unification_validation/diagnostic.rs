@@ -1,6 +1,6 @@
 //! 悬停失败时只读固定输入槽、相机和已完成查询；不造命中、不扫描网格或发起额外射线。
 use crate::{authoring::EditorAuthoringSession, components::SceneEditorViewport,
-    resources::{SceneEditorState, SceneEditorViewportState}, ui::sidebars::SceneEditorSidebarState};
+    resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState}, ui::sidebars::SceneEditorSidebarState};
 use bevy::{ecs::system::RunSystemOnce, prelude::*, ui::RelativeCursorPosition};
 use serde_json::json;
 
@@ -10,8 +10,8 @@ pub(super) fn hover(world: &mut World) -> serde_json::Value {
     let viewport = world.resource::<SceneEditorViewportState>();
     let mode = world.get_resource::<crate::viewport::modes::ViewportModeState>();
     let input = json!({"tool":format!("{:?}",editor.tool),"view":format!("{:?}",editor.view),
-        "orthographic":editor.orthographic,"brush_terrain":editor.brush_terrain_id.as_ref().map(|id|id.as_str()),
-        "brush_point":editor.brush_cursor_world.map(|point|point.to_array()),
+        "orthographic":editor.orthographic,"brush_terrain":world.resource::<SceneCursorHit>().brush_terrain_id.as_ref().map(|id|id.as_str()),
+        "brush_point":world.resource::<SceneCursorHit>().brush_cursor_world.map(|point|point.to_array()),
         "selected_scene":editor.selected_scene_id.as_ref().map(|id|id.as_str()),
         "mode":mode.map(|mode|format!("{:?}",mode.mode)),"pointer_over_controls":mode.map(|mode|mode.pointer_over_controls),
         "sidebar":world.get_resource::<SceneEditorSidebarState>().map(|sidebar|format!("{:?}",sidebar.left)),

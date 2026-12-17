@@ -96,6 +96,7 @@ fn root_and_private_water_share_one_save_transaction_and_reopen_without_source_m
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .insert_resource(EditorAuthoringSession { draft: Some(draft), water_revision: 31, ..default() })
+        .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(crate::resources::SceneEditorState { open: true, ..default() })
         .insert_resource(selection)
         .init_resource::<ButtonInput<MouseButton>>()
@@ -184,6 +185,7 @@ fn saved_root_water_stays_in_lists_after_selecting_empty_private_clipmap_and_can
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .insert_resource(EditorAuthoringSession { draft: Some(reopened), water_revision: 41, ..default() })
+        .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(map), ..default() })
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<WaterBrushStroke>()

@@ -1,4 +1,5 @@
 //! 多地形重定位的真实Collider、吸附补查与单记录作者事务回归；不加载窗口或修改场景资产。
+use crate::resources::SceneCursorHit;
 use super::*;
 use crate::{
     authoring::terrain_ground::{
@@ -74,7 +75,7 @@ fn fixture(enabled: bool) -> (App, Entity, TerrainId) {
     }
     app.world_mut().resource_mut::<SceneEditorState>().tool = crate::types::EditorTool::Inspect;
     app.world_mut().resource_mut::<SceneEditorState>().placement_transform_enabled = false;
-    app.world_mut().resource_mut::<SceneEditorState>().cursor_world = None;
+    app.world_mut().resource_mut::<SceneCursorHit>().cursor_world = None;
     app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Select;
     let mut settings = EditorSettings::default(); settings.editor_snapping.enabled = enabled;
     app.insert_resource(settings)
@@ -93,7 +94,7 @@ fn fixture(enabled: bool) -> (App, Entity, TerrainId) {
 }
 
 fn step(app: &mut App) {
-    app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+    app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
     cursor_for_tests(app.world_mut());
     app.update();
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();

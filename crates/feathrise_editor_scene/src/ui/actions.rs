@@ -12,12 +12,11 @@ use feathrise_scene_content::{SceneSkyMode, SceneVegetationKind, VegetationPrese
 use feathrise_scene::DynamicMeshProfileRequests; // 动态场景Mesh画布选择时按需请求既有正式四级原型。
 use crate::ui::theme as colors;
 use feathrise_editor_ui::{ActiveNumericInput}; // 字符焦点与场景编辑器鼠标门共同隔离快捷键。
-use feathrise_editor_surface_model::types::SaveSurfacePreset;
 
 use crate::authoring::{EditorAuthoringSession, WaterNetworkEditState, selected_vegetation_layer}; // 作者层到固定正式profile的唯一映射。
 use crate::components::{SceneEditorActionButton, SceneEditorBrushSliderKind}; // 静态与动态作者按钮共享统一视觉回显。
 use crate::resources::{
-    SceneDeletionTask, SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState,
+    NewSceneForm, SceneDeletionTask, SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState,
 }; // 快捷键在删除模态或数值拖动和弦期间停用。
 use crate::types::{EditorAction, EditorTool, EditorView, NewSceneInputField};
 use crate::viewport::{components::{ViewportCanvas, ViewportHost}, context::Views,
@@ -28,13 +27,10 @@ use super::brush_controls::{
     brush_radius_bounds, brush_shortcut_start, remember_brush_value, BRUSH_STRENGTH_MAX, BRUSH_STRENGTH_MIN,
 }; // 键盘快捷键和中央滑杆必须共享完全相同的正式范围。
 use super::surface_preset_editor::SurfacePresetEditorState;
-use super::action_availability::{EditorActionAvailability, EditorActionInputs};
+use super::action_availability::{CommandOrigin, EditorActionAvailability, EditorActionInputs, EditorCommands};
 use super::asset_preview::AnimationEditorState;
-use super::asset_preview::weights::RequestWeightCommand;
-use super::asset_preview::documents::RequestDocumentCommand;
 use super::scene_motion::Workbench as SceneMotionWorkbench;
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
-use super::vegetation_preset_editor::SaveVegetationPreset; // 预设名称或数值聚焦时必须独占字符快捷键。 // PBR预设输入与植被表单具有同等键盘所有权。
 use super::water_preset_editor::WaterPresetEditorState; // 水体波浪表单同样拥有当前字符输入。
 mod buttons; // 静态BSN按钮的一帧结构化动作分派。
 #[cfg(test)]
@@ -77,11 +73,11 @@ pub(crate) fn request_terrain_tool(action: EditorAction, editor: &mut SceneEdito
 
 /// 名称和备注共用官方文本焦点与中文IME。
 pub(super) fn focus_new_scene_field(
-    editor: &mut SceneEditorState,
+    form: &mut NewSceneForm,
     field: NewSceneInputField,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
 ) {
-    editor.new_scene_input_field = field;
+    form.input_field = field;
     set_ime_enabled(windows, true);
 }
 
@@ -201,6 +197,7 @@ const HEADER_IDLE: ButtonColors = ButtonColors::new(
 pub(crate) fn sync_editor_action_button_styles(
     mut commands: Commands,               // 按当前地形能力增删Bevy正式禁用标记。
     editor: Res<SceneEditorState>,          // 视图、工具与预览按钮仍读取编辑器交互状态。
+    form: Res<NewSceneForm>,
     session: Res<EditorAuthoringSession>, // 天空二选一必须直接回显当前场景草稿，而不是一次点击后的临时状态。
     availability: EditorActionInputs,
     viewport: Option<Res<SceneEditorViewportState>>,
@@ -309,7 +306,7 @@ pub(crate) fn sync_editor_action_button_styles(
             EditorAction::SkyModeSkybox => session.draft.as_ref().is_some_and(|draft| {
                 draft.manifest.environment.sky_mode == SceneSkyMode::Skybox // 只有已通过作者校验的天空盒草稿才显示选中态。
             }),
-            EditorAction::FocusNewSceneName => editor.new_scene_input_field == NewSceneInputField::Name,
+            EditorAction::FocusNewSceneName => form.input_field == NewSceneInputField::Name,
             _ => false,
         }; // 水域独立工具按钮移除后，通用按钮样式只需处理仍存在的可选入口。
         let input_field = button.0 == EditorAction::FocusNewSceneName; // 仅名称仍使用旧表单按钮；长宽公共控件自行管理视觉。
@@ -326,36 +323,6 @@ pub(crate) fn sync_editor_action_button_styles(
                 UiInteraction::None => colors::BUTTON_DEV_SMALL_NORMAL,
             }
         };
-    }
-}
-
-/// 顶栏和快捷键向同一个活动预设分派保存，具体目录事务由所属预设编辑器处理。
-#[derive(SystemParam)]
-struct PresetSaveCommands<'w> {
-    water: Option<ResMut<'w, Messages<super::water_preset_editor::SaveWaterPreset>>>,
-    surface: Option<ResMut<'w, Messages<SaveSurfacePreset>>>,
-    vegetation: Option<ResMut<'w, Messages<SaveVegetationPreset>>>,
-}
-
-impl PresetSaveCommands<'_> {
-    fn dispatch(&mut self, availability: &EditorActionAvailability, action: EditorAction) -> bool {
-        if action != EditorAction::Save { return false; }
-        let Some(tab) = availability.preset_save_tab() else { return false; };
-        if availability.reason(action).is_none() {
-            match tab {
-                PresetWorkspaceTab::Water(id) => {
-                    if let Some(messages) = &mut self.water { messages.write(super::water_preset_editor::SaveWaterPreset(id)); }
-                }
-                PresetWorkspaceTab::Surface(id) => {
-                    if let Some(messages) = &mut self.surface { messages.write(SaveSurfacePreset(id)); }
-                }
-                PresetWorkspaceTab::Vegetation(id) => {
-                    if let Some(messages) = &mut self.vegetation { messages.write(SaveVegetationPreset(id)); }
-                }
-                _ => return false,
-            }
-        }
-        true // 当前标签拥有保存，即使暂时忙碌也不能回落到旁边的工具或场景。
     }
 }
 
@@ -376,10 +343,7 @@ pub(crate) struct EditorShortcutInputContext<'w, 's> {
     text_guard: Option<Res<'w, super::text_input::EditorTextInputGuard>>,
     mouse: Option<Res<'w, ButtonInput<MouseButton>>>,
     mode: Option<ResMut<'w, crate::viewport::modes::ViewportModeState>>,
-    availability: EditorActionInputs<'w>,
-    weight_commands: Option<ResMut<'w, Messages<RequestWeightCommand>>>,
-    document_commands: Option<ResMut<'w, Messages<RequestDocumentCommand>>>,
-    preset_saves: PresetSaveCommands<'w>,
+    commands: EditorCommands<'w>,
     viewport: Option<Res<'w, SceneEditorViewportState>>,
     shapes: Option<ResMut<'w, crate::authoring::basic_shapes::BasicShapeState>>,
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
@@ -466,23 +430,32 @@ pub(crate) fn handle_editor_shortcuts(
             animation.timeline_document_command.filter(|(revision, _)| *revision == animation.source_revision())
                 .map(|(_, command)| command)
         });
+        let scene_command = viewport_input.scene_timeline.as_ref().and_then(|timeline| timeline.document_command.as_ref());
         for action in EditorShortcutAction::ALL {
             // 水体字段和环境拖动都通过公共入口保存，其他快捷键继续由当前输入拦截。
             if (water_field || numeric_scrub_mouse.blocked()) && action != EditorShortcutAction::Save {
                 continue;
             }
-            let timeline_owns_action = timeline_command == Some(action);
+            let scene_origin = scene_command.filter(|(_, _, command)| *command == action);
+            let timeline_owns_action = timeline_command == Some(action) || scene_origin.is_some();
             if !timeline_owns_action && !input.settings.editor_keybindings.pressed(action, &keyboard, input.key_events.as_deref()) { continue; }
-            if let Some(command) = EditorActionAvailability::shortcut_action(action) {
-                let availability = input.availability.snapshot(&editor, input.viewport.as_deref());
-                if input.preset_saves.dispatch(&availability, command) { continue; }
-                if availability.uses_document_context(command) {
-                    if availability.reason(command).is_none() {
-                        input.availability.send_document_command(command, input.document_commands.as_deref_mut());
-                    }
-                    continue; // 中央文档拥有保存与历史，不能回落到旁边的工具或场景。
-                }
-                if timeline_owns_action { continue; } // 只读或暂无作者来源的时间轴不能改动旁边的场景。
+            if let Some(command) = EditorActionAvailability::shortcut_action(action)
+                && command.is_document_command()
+            {
+                let origin = if let Some((scene, revision, _)) = scene_origin {
+                    CommandOrigin::SceneTimeline(scene, *revision)
+                } else if timeline_owns_action {
+                    CommandOrigin::AnimationTimeline
+                } else {
+                    let local_owner = documents.as_ref().is_some_and(|state| state.owns_shortcuts())
+                        || input.sidebar.as_ref().zip(input.tool_labels.as_ref()).is_some_and(|(sidebar, labels)| {
+                            matches!(sidebar.left, super::sidebars::EditorLeftSidebarTab::Domain(id)
+                                if labels.0.contains_key(id) && sidebar.tool_page_visible(sidebar.left))
+                        });
+                    CommandOrigin::Shortcut { local_owner }
+                };
+                input.commands.dispatch(&mut editor, command, origin);
+                continue;
             }
             if matches!(action, EditorShortcutAction::FocusSelected | EditorShortcutAction::FrameScene) {
                 if viewport_input.blocked()
@@ -492,36 +465,16 @@ pub(crate) fn handle_editor_shortcuts(
                 let Some(host) = viewport_input.target(workspace.active_tab) else { continue; };
                 if host == ViewportHost::Scene {
                     let Some(command) = EditorActionAvailability::shortcut_action(action) else { continue; };
-                    if input.availability.snapshot(&editor, input.viewport.as_deref()).reason(command).is_some() { continue; }
+                    if input.commands.inputs.snapshot(&editor, input.viewport.as_deref()).reason(command).is_some() { continue; }
                 }
                 viewport_request = Some((host, action == EditorShortcutAction::FocusSelected));
                 continue; // 公共视口统一执行；不可用的资产不会退回修改场景。
             }
-            // 右侧原生工具拥有自己的保存/历史，中央仍为场景时也不能同时撤销场景。
-            if matches!(action, EditorShortcutAction::Save | EditorShortcutAction::Undo | EditorShortcutAction::Redo)
-                && input.sidebar.as_ref().zip(input.tool_labels.as_ref()).is_some_and(|(sidebar, labels)| {
-                    matches!(sidebar.left, super::sidebars::EditorLeftSidebarTab::Domain(id)
-                        if labels.0.contains_key(id) && sidebar.tool_page_visible(sidebar.left))
-                }) { continue; }
-            if input.mesh_edit.as_ref().is_some_and(|state| state.active())
-                && !matches!(action, EditorShortcutAction::Save | EditorShortcutAction::Undo | EditorShortcutAction::Redo)
-            { continue; } // 元素快捷键由网格编辑域消费；已确认几何仍可沿原事务保存或撤销，完整对象工具不得串线。
+            // 元素快捷键由网格编辑域消费，已确认几何仍可通过上面的公共命令保存或撤销。
+            if input.mesh_edit.as_ref().is_some_and(|state| state.active()) { continue; }
             if action != EditorShortcutAction::AddObjectMenu
                 && documents.as_ref().is_some_and(|state| state.owns_shortcuts()) {
                 continue; // 文档仍优先消费自己的快捷键。
-            }
-            if let Some(command) = EditorActionAvailability::shortcut_action(action) {
-                let availability = input.availability.snapshot(&editor, input.viewport.as_deref());
-                if availability.reason(command).is_some() {
-                    continue; // 与鼠标入口和悬停说明共用实时资格。
-                }
-                if availability.uses_weight_context(command) {
-                    input.availability.send_weight_command(
-                        command,
-                        input.weight_commands.as_deref_mut(),
-                    );
-                    continue;
-                }
             }
             // W/E/R 与左侧工具栏共用画布归属。独立 GLB 可以变换，侧栏预览和其他文档不接管工具。
             let transform = matches!(action, EditorShortcutAction::MoveSelected | EditorShortcutAction::RotateSelected | EditorShortcutAction::ScaleSelected);
@@ -546,9 +499,7 @@ pub(crate) fn handle_editor_shortcuts(
                     input.settings.editor_snapping.enabled = !input.settings.editor_snapping.enabled;
                     editor.status = if input.settings.editor_snapping.enabled { "吸附常开；按住Ctrl临时关闭" } else { "吸附已关闭；按住Ctrl临时启用" }.into();
                 }
-                EditorShortcutAction::Save => editor.save_requested = true,
-                EditorShortcutAction::Undo => editor.undo_requested = true,
-                EditorShortcutAction::Redo => editor.redo_requested = true,
+                EditorShortcutAction::Save | EditorShortcutAction::Undo | EditorShortcutAction::Redo => unreachable!(),
                 EditorShortcutAction::DecreaseRadius | EditorShortcutAction::IncreaseRadius => {
                     let kind = SceneEditorBrushSliderKind::Radius;
                     let before = brush_shortcut_start(kind, &editor, &input.settings);

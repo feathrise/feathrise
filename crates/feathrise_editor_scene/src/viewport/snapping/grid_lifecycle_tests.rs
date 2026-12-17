@@ -6,7 +6,7 @@ use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     authoring::{EditorAuthoringSession, placement_batch::PlacementBatchState},
     components::SceneEditorCamera,
-    resources::{SceneEditorState, SceneEditorViewportState},
+    resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     types::EditorView,
     ui::{
         building_presets::BuildingPlacementControls, gltf_browser::EditorGltfBrowserState,
@@ -41,7 +41,8 @@ fn fixture() -> (App, Entity, Entity) {
     grid_resources(&mut app);
     let draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
     let map = draft.scene_id.clone();
-    app.insert_resource(SceneEditorState {
+    app.init_resource::<SceneCursorHit>()
+        .insert_resource(SceneEditorState {
         open: true,
         selected_scene_id: Some(map.clone()),
         ..default()
@@ -141,7 +142,7 @@ fn actual_grid_does_not_mark_unchanged_parameters_or_in_plane_panning_as_changed
     assert_eq!(app.world().entity(author).get_ref::<GridView>().unwrap().last_changed(), changed,
         "稳定输入不应每帧重插组件并重复提取uniform");
     app.world_mut().resource_mut::<SceneEditorViewportState>().center += Vec3::new(1000.0, 50.0, -1000.0);
-    app.world_mut().resource_mut::<SceneEditorState>().cursor_world = Some(Vec3::new(2.3, -81.0, 3.7));
+    app.world_mut().resource_mut::<SceneCursorHit>().cursor_world = Some(Vec3::new(2.3, -81.0, 3.7));
     app.world_mut().resource_mut::<MeshSnapCursor>().preview = Some(Vec3::new(-1.2, 49.0, 4.6));
     publish(&mut app);
     assert!(grid(&app, author) == original, "相机、观察高度及真实光标只改变各自状态，不搬动参考平面或原点");

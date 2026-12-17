@@ -4,7 +4,7 @@ use bevy::{prelude::*, ui::RelativeCursorPosition, window::PrimaryWindow};
 use crate::{
     authoring::{EditorAuthoringSession, water_canvas::{self, WaterCanvasIdentity}},
     components::SceneEditorViewport,
-    resources::{SceneEditorState, SceneEditorViewportState},
+    resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     types::{EditorTool, EditorView},
 };
 use super::placement_move::MoveCamera;
@@ -46,7 +46,8 @@ fn intersect_water_plane(ray: Ray3d, frame: Mat4, level: f32) -> Option<(Vec3, V
 
 /// 所有权取消代次每帧推进；恢复焦点/模态后仍按住鼠标，不能复活已经废止的笔划。
 pub(crate) fn sync_water_plane_cursor(
-    mut cursor: ResMut<WaterPlaneCursor>, mut editor: ResMut<SceneEditorState>,
+    mut cursor: ResMut<WaterPlaneCursor>, editor: Res<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     session: Res<EditorAuthoringSession>, viewport: Option<Res<SceneEditorViewportState>>,
     nodes: Query<&RelativeCursorPosition, With<SceneEditorViewport>>,
     mouse: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>,
@@ -79,9 +80,9 @@ pub(crate) fn sync_water_plane_cursor(
         cursor.authority = cursor.authority.wrapping_add(1);
         return; // 显式“取地形水位”继续走独立严格查询，不把水平面伪装为地形。
     }
-    editor.cursor_world = None; editor.cursor_triangle = None;
-    editor.brush_cursor_world = None; editor.brush_cursor_triangle = None;
-    editor.brush_terrain_id = None;
+    cursor_hit.cursor_world = None; cursor_hit.cursor_triangle = None;
+    cursor_hit.brush_cursor_world = None; cursor_hit.brush_cursor_triangle = None;
+    cursor_hit.brush_terrain_id = None;
     let available = editor.open && !editor.close_requested && !editor.save_requested && !session.saving
         && !editor.new_scene_dialog_open && !editor.suppress_world_pick_this_frame
         && !editor.undo_requested && !editor.redo_requested && !editor.unsaved_changes_confirmation_open()
@@ -126,8 +127,8 @@ pub(crate) fn sync_water_plane_cursor(
     if !previous_valid { cursor.segment = cursor.segment.wrapping_add(1); }
     cursor.point = Some(source);
     cursor.world = Some(world);
-    editor.cursor_world = Some(world);
-    editor.brush_cursor_world = Some(world); // 后续子场景只读门与模式浮层仍可撤回本帧写权限。
+    cursor_hit.cursor_world = Some(world);
+    cursor_hit.brush_cursor_world = Some(world); // 后续子场景只读门与模式浮层仍可撤回本帧写权限。
 }
 
 #[cfg(test)]

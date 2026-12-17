@@ -498,6 +498,7 @@ fn legacy_metadata_migration_binds_existing_previews_to_the_primary_instance_wit
     selection.selected_index = Some(0);
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
+        .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(crate::resources::SceneEditorState {
             open: true,
             ..default()
@@ -577,6 +578,7 @@ fn explicit_primary_focus_fixture(cached: bool) -> bevy::prelude::App {
     selection.selected_index = Some(0);
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
+        .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(crate::resources::SceneEditorState { open: true, ..default() })
         .insert_resource(selection)
         .insert_resource(crate::authoring::EditorAuthoringSession { draft: Some(draft), ..default() })
@@ -676,7 +678,7 @@ fn browsing_terrain_canvas_keeps_load_migration_out_of_project_close_prompt() {
     app.world_mut().resource_scope(|world, mut session: bevy::prelude::Mut<EditorAuthoringSession>| {
         let mut editor = world.resource_mut::<SceneEditorState>();
         crate::ui::water_feature_list::focus_author_source(
-            &mut editor, &mut session, Some(&TerrainId::legacy()), false, None, None,
+            &mut editor, &mut Default::default(), &mut session, Some(&TerrainId::legacy()), false, None, None,
         ).unwrap();
     });
     assert_unedited(&app, 3, true);
@@ -770,6 +772,7 @@ fn auto_water_canvas_fixture(cached: bool) -> (bevy::prelude::App, Arc<TerrainCa
     selection.scene_id = Some(draft.scene_id.clone());
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
+        .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(crate::resources::SceneEditorState {
             open: true, selected_scene_id: Some(draft.scene_id.clone()),
             water_selected_preset_id: Some("windy_lake".into()), ..default()

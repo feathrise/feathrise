@@ -8,6 +8,9 @@ use bevy::tasks::Task; // 创建场景与资产扫描均使用有界后台任务
 use feathrise_scene_content::{SceneId, ScenePortalTarget}; // 当前编辑目标与作者层选择。
 use feathrise_scene_core::state::{ScenePhase, LoadingProgress, SceneStartupGate}; // 场景可用性以正式场景及加载完成证据为准。
 
+mod cursor;
+pub use cursor::SceneCursorHit;
+
 pub use crate::asset_catalog::EditorAssetCatalog; // 资产浏览状态由专属领域维护，保留既有资源导入路径。
 
 /// 加载恢复只有一个请求；完成文档交接后回到空世界，再允许同图冷重试。
@@ -474,6 +477,25 @@ pub(crate) struct BlenderPrompt {
     pub(crate) choice: Option<BlenderChoice>,
 }
 
+/// 新建、编辑和复制共用的表单草稿。输入和切换焦点只更新此资源，避免刷新整个编辑器。
+/// 模态开关仍由 SceneEditorState 持有，每次打开均整体替换草稿及目标。
+#[derive(Resource, Debug, Default)]
+pub(crate) struct NewSceneForm {
+    /// 编辑目标保留打开时的文本基线，复制目标冻结源场景及保存选项。
+    pub(crate) edit_target: Option<SceneEditTarget>,
+    pub(crate) copy_target: Option<SceneCopyTarget>,
+    pub(crate) name: String,
+    pub(crate) notes: String,
+    pub(crate) input_field: NewSceneInputField,
+}
+
+impl NewSceneForm {
+    pub(crate) fn close(&mut self, editor: &mut SceneEditorState) {
+        editor.new_scene_dialog_open = false;
+        *self = default();
+    }
+}
+
 /// F12编辑器当前会话状态。
 #[derive(Resource, Debug)]
 pub struct SceneEditorState {
@@ -483,21 +505,10 @@ pub struct SceneEditorState {
     pub(crate) empty_workspace_closed: bool,
     /// 用户已请求关闭；未保存地形的同修订碰撞确认完成后才真正解除F12暂停。
     pub close_requested: bool,
-    /// 新建场景名称输入弹框是否显示。
+    /// 新建、编辑或复制场景的共用弹框是否显示。
     pub new_scene_dialog_open: bool,
     /// 弹框关闭同帧禁止视口世界点选；取消/保存的左键不得再选中传送/边界/摆放并跳到玩法页。
     pub suppress_world_pick_this_frame: bool,
-    /// 有目标时复用新建弹框，只允许修改名称和备注；None时仍为新建流程。
-    pub(crate) new_scene_edit_target: Option<SceneEditTarget>,
-    /// 复制沿用同一模态焦点，但使用独立的源场景身份和保存选项。
-    pub(crate) new_scene_copy_target: Option<SceneCopyTarget>,
-    /// 当前输入的场景显示名称。
-    pub(crate) new_scene_name: String,
-    /// 可选场景备注；新建请求与编辑事务在确认帧各自冻结此值。
-    pub(crate) new_scene_notes: String,
-    /// 新建场景弹框当前键盘焦点，保证中文名称与数值输入互不污染。
-    pub(crate) new_scene_input_field: NewSceneInputField,
-    /// 中文输入法尚未提交的预编辑文本，只用于回显，不写入最终名称。
     /// 当前已真正进入并加载作者草稿的场景；不得被目录行单击改写。
     pub selected_scene_id: Option<SceneId>,
     /// 场景目录中的高亮选择；仅供“进入/删除”按钮取目标，不触发加载。
@@ -540,23 +551,11 @@ pub struct SceneEditorState {
     pub(crate) volume_brush_shape: feathrise_terrain::volume::VolumeBrushShape,
     pub(crate) volume_brush_half_height: f32,
     pub(crate) volume_brush_lock_height: bool,
-    /// 视口光标当前严格场景命中；摆放、传送、边界与取水位不得读取外扩笔刷坐标。
-    pub cursor_world: Option<Vec3>,
-    /// 后台完成的冻结单击仅发布一帧，松键不会丢失落点，也不会重复创建对象。
-    pub ground_click_world: Option<Vec3>,
-    pub(crate) ground_click_is_lower_layer: bool,
-    /// 视口光标当前实际命中的地形三角序号；建筑联合整平据此冻结洞穴中的真实表层。
-    pub(crate) cursor_triangle: Option<u32>,
-    /// 圆形作者笔刷当前世界坐标；允许圆心位于场景外，但只在笔刷圆仍覆盖场景时存在。
-    pub brush_cursor_world: Option<Vec3>,
-    pub(crate) brush_terrain_id: Option<feathrise_scene_content::TerrainId>,
     pub(crate) terrain_canvas_target: Option<feathrise_scene_content::TerrainId>,
     /// 对象会话写保护由列表输入增量镜像，公共画笔不再依赖某个侧栏是否可见。
     pub(crate) terrain_locked: std::collections::BTreeSet<feathrise_scene_content::TerrainId>,
     pub(crate) terrain_hidden: std::sync::Arc<std::collections::BTreeSet<feathrise_scene_content::TerrainId>>,
     pub(crate) terrain_volume_field_active: bool,
-    /// 地形笔刷当前实际命中的源三角序号；用于避免同一X/Z的洞顶与洞底被一笔同时修改。
-    pub(crate) brush_cursor_triangle: Option<u32>,
     /// 最新用户可见状态。
     pub status: String,
     /// 固定七槽避免同帧不同操作的回执覆盖；这些元数据不参与作者事务。
@@ -629,11 +628,6 @@ impl Default for SceneEditorState {
             close_requested: false,
             new_scene_dialog_open: false,
             suppress_world_pick_this_frame: false,
-            new_scene_edit_target: None, // 初次弹框总是新建模式。
-            new_scene_copy_target: None,
-            new_scene_name: String::new(),
-            new_scene_notes: String::new(), // 旧场景不带备注仍可直接编辑。
-            new_scene_input_field: NewSceneInputField::Name,
             selected_scene_id: None,
             scene_list_selection_id: None,
             pending_scene_transition: None,
@@ -657,17 +651,10 @@ impl Default for SceneEditorState {
             volume_brush_shape: default(),
             volume_brush_half_height: 2.0,
             volume_brush_lock_height: false,
-            cursor_world: None,
-            ground_click_world: None,
-            ground_click_is_lower_layer: false,
-            cursor_triangle: None,
-            brush_cursor_world: None,
-            brush_terrain_id: None,
             terrain_canvas_target: None,
             terrain_locked: Default::default(),
             terrain_hidden: Default::default(),
             terrain_volume_field_active: false,
-            brush_cursor_triangle: None,
             status: "场景编辑器已打开".to_owned(),
             status_results: Default::default(),
             status_sequence: 0,
@@ -830,8 +817,6 @@ impl SceneEditorState {
     /// 用户关闭F12时同时关闭新建弹框并取消尚未采用的切换场景请求。
     pub(crate) fn cancel_pending_scene_transition(&mut self) {
         self.new_scene_dialog_open = false; // 不让新建弹框残留到下次打开编辑器。
-        self.new_scene_edit_target = None; // 关闭F12不保留旧场景的编辑目标。
-        self.new_scene_copy_target = None;
         self.pending_scene_transition = None; // 迟到目录热加载结果不得在关闭后突然切换场景。
         self.pending_reference_coordinates = None;
         self.scene_switch_confirmation = None; // 放弃授权不能跨编辑器关闭或下次打开复用。

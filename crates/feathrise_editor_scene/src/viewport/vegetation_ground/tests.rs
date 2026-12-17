@@ -549,6 +549,7 @@ fn boundary_blocked_input_discards_frozen_click_instead_of_replaying_after_unloc
             .init_resource::<SceneEditorNumericScrubMouseGuard>()
             .init_resource::<ViewportModeState>()
             .init_resource::<feathrise_editor_ui::ActiveNumericInput>()
+            .init_resource::<crate::resources::SceneCursorHit>()
             .insert_resource(SceneEditorState {
                 open: true,
                 tool: EditorTool::Boundary,

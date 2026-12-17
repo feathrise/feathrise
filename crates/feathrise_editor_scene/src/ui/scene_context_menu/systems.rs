@@ -8,7 +8,7 @@ use crate::{
         blender_mesh::{BlenderMainSceneAction, BlenderMeshAction},
     },
     components::SceneEditorRoot,
-    resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
+    resources::{SceneEditorNumericScrubMouseGuard, SceneCursorHit, SceneEditorState},
     ui::file_manager::{FileAction, FileManagerCommand, FileManagerState, OpenManagedFile},
     ui::scene_motion::OpenSceneAnimation,
     ui::{asset_preview::{AssetPreviewState, tree_eyes::AssetTreeEyes, gltf_tree::{Slot as AssetSlot, TreeView}},
@@ -733,6 +733,7 @@ pub(super) fn queue_main_glb_shape(
 pub(super) fn boundary_action(
     menu: Res<SceneContextMenuState>,
     mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>,
     edit: Option<ResMut<crate::authoring::BoundaryEditState>>,
     mut view: crate::authoring::boundary::placement::BoundaryView,
@@ -754,7 +755,7 @@ pub(super) fn boundary_action(
     let (SceneMenuAction::Delete, SceneObjectKey::Boundary { index, .. }) = (request.action, &target.key)
         else { return; };
     if edit.sketch.as_ref().is_some_and(|sketch| sketch.matches_pending_row(target, &editor, &session)) {
-        view.discard_sketch(&mut edit, &mut session, &mut editor, ground.as_deref_mut());
+        view.discard_sketch(&mut edit, &mut session, &mut editor, &mut cursor_hit, ground.as_deref_mut());
         editor.status = "已取消放置空气墙".into();
     } else if target.current(&editor, &session) {
         let before = session.draft.as_ref().and_then(|draft| draft.boundaries.as_ref())

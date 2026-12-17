@@ -16,7 +16,7 @@ use crate::{
         terrain_documents,
     },
     components::{SceneEditorActionButton, SceneEditorViewport},
-    resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState},
+    resources::{SceneEditorNumericScrubMouseGuard, SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     types::{EditorAction, EditorTool, EditorView, WaterLevelInputTarget, WaterLevelSetRequest},
     ui::{
         sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
@@ -376,8 +376,8 @@ pub(super) fn advance(world: &mut World) {
                 }
                 Phase::HoverVegetation => {
                     if state.terrain.as_ref().is_some_and(|terrain|
-                        world.resource::<SceneEditorState>().brush_terrain_id.as_ref() == Some(terrain))
-                        && world.resource::<SceneEditorState>().brush_cursor_world.is_some()
+                        world.resource::<SceneCursorHit>().brush_terrain_id.as_ref() == Some(terrain))
+                        && world.resource::<SceneCursorHit>().brush_cursor_world.is_some()
                         && crate::authoring::terrain_ground::cursor_validation_snapshot(world)["ready"] == true
                         && height_hover_ready(world)? {
                         state.undo_before = world.resource::<EditorAuthoringSession>().undo.len(); state.first = None; state.last = None;
@@ -470,7 +470,7 @@ pub(super) fn advance(world: &mut World) {
                     }
                 }
                 Phase::HoverWater => {
-                    if world.resource::<SceneEditorState>().brush_cursor_world.is_some() {
+                    if world.resource::<SceneCursorHit>().brush_cursor_world.is_some() {
                         state.undo_before = world.resource::<EditorAuthoringSession>().undo.len(); state.advance(Phase::PaintWater);
                     }
                 }

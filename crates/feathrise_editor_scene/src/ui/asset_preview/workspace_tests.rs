@@ -1334,3 +1334,71 @@ fn asset_audio_hides_image_model_controls_and_generic_placeholder() {
     }
     assert!(app.world().get::<Text>(hint).unwrap().0.is_empty());
 }
+
+// 直接驱动生产系统，隔离帧循环、GPU 和异步加载，观察空闲、光标变化与激活切换。
+#[test]
+fn media_tabs_keep_entities_and_bindings_across_motion_switch_and_rename() {
+    use bevy::ecs::system::{IntoSystem, System};
+    use crate::{resources::SceneCursorHit, ui::external_files::ExternalFileTab};
+    use feathrise_editor_animation_model::request::GlbContentDropTarget;
+    use feathrise_editor_ui::workspace_tabs::WorkspaceTabButton;
+    let (mut app, ..) = fixture();
+    app.init_asset::<Font>().init_resource::<SceneCursorHit>();
+    let world = app.world_mut();
+    let host = world.spawn((Node::default(), SceneEditorPresetTabScroll, ScrollPosition(Vec2::new(31., 0.)))).id();
+    let mut system = IntoSystem::into_system(sync_presentation);
+    system.initialize(world);
+    let mut media = AssetPreviewWorkspace::default();
+    let mut workspace = PresetWorkspaceState::default();
+    for index in 0..8 {
+        expand(&mut media, &mut workspace, &format!("models/{index}.glb"),
+            world.resource::<AssetPreviewState>(), world.resource::<AssetPreviewNavigation>()).unwrap();
+    }
+    media.central_active = true;
+    world.insert_resource(media);
+    system.run((), world).unwrap();
+    let mut buttons = world.query_filtered::<Entity, With<WorkspaceTabButton>>();
+    let initial: Vec<_> = buttons.iter(world).collect();
+    assert_eq!(initial.len(), 16);
+    let root = world.query_filtered::<Entity, With<AssetPreviewTabRoot>>().single(world).unwrap();
+    let order = world.get::<Children>(root).unwrap().to_vec();
+    assert_eq!(order.len(), 8);
+    for stage in ["idle", "cursor", "switch"] {
+        let mut elapsed = std::time::Duration::ZERO;
+        for frame in 0..512 {
+            if stage == "cursor" {
+                world.resource_mut::<SceneCursorHit>().cursor_world = Some(Vec3::X * frame as f32);
+            } else if stage == "switch" {
+                let mut media = world.resource_mut::<AssetPreviewWorkspace>();
+                let old = media.parked.pop().unwrap();
+                let parked = media.expanded.replace(old).unwrap();
+                media.parked.push(parked);
+            }
+            let start = std::time::Instant::now();
+            system.run((), world).unwrap();
+            elapsed += start.elapsed();
+        }
+        eprintln!("media tabs {stage}: {:?}/frame", elapsed / 512);
+        assert_eq!(buttons.iter(world).collect::<Vec<_>>(), initial);
+        assert_eq!(world.get::<Children>(root).unwrap().to_vec(), order);
+    }
+    world.resource_mut::<AssetPreviewWorkspace>().expanded.as_mut().unwrap().path = "models/改名.glb".into();
+    system.run((), world).unwrap();
+    let mut actions = world.query::<(Entity, &AssetPreviewWorkspaceAction, &ExternalFileTab, Option<&GlbContentDropTarget>)>();
+    for (entity, action, target, drop) in actions.iter(world) {
+        if matches!(action, AssetPreviewWorkspaceAction::ActivateTab(8) | AssetPreviewWorkspaceAction::CloseTab(8)) {
+            assert!(initial.contains(&entity));
+            assert_eq!(target.0, "models/改名.glb");
+            if let AssetPreviewWorkspaceAction::ActivateTab(_) = action {
+                assert_eq!(drop.unwrap().0, target.0);
+                let label = world.get::<Children>(entity).unwrap()[0];
+                assert_eq!(world.get::<Text>(label).unwrap().as_str(), "改名.glb");
+            }
+        }
+    }
+    assert_eq!(world.get::<ScrollPosition>(host).unwrap().0.x, 31.);
+    world.resource_mut::<AssetPreviewWorkspace>().parked.remove(0);
+    system.run((), world).unwrap();
+    assert_eq!(buttons.iter(world).count(), 14);
+    assert_eq!(world.get::<Children>(root).unwrap().to_vec(), order[1..]);
+}

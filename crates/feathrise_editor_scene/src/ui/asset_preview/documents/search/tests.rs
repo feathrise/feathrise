@@ -506,6 +506,33 @@ fn cross_file_cancel_retains_old_slot_until_completion_and_runs_latest_request()
 }
 
 #[test]
+fn cross_file_jump_waits_for_field_reset_but_cancels_when_focus_changes() {
+    use bevy::{ecs::system::RunSystemOnce, input_focus::FocusCause, text::{FontCx, LayoutCx}};
+
+    let fixture = Fixture::new();
+    fixture.write("a.txt", "长剑");
+    let (mut app, field) = control_app(&fixture);
+    let world = app.world_mut();
+    world.init_resource::<FontCx>();
+    world.init_resource::<LayoutCx>();
+    world.resource_mut::<AssetSearchState>().jump = Some(PendingJump {
+        path: "a.txt".into(),
+        identity: ContentIdentity::Disk(fixture.doc("a.txt").disk.digest),
+        range: 0.."长剑".len(),
+    });
+
+    // 与导航栏换页时一样，框架的清空指令会在正文绑定前入队。
+    world.get_mut::<EditableText>(field).unwrap().clear();
+    assert!(!world.get::<EditableText>(field).unwrap().pending_edits.is_empty());
+    world.run_system_once(jump::select).unwrap();
+    assert!(world.resource::<AssetSearchState>().jump.is_some());
+    world.resource_mut::<InputFocus>().set(field, FocusCause::Navigated);
+    world.run_system_once(jump::select).unwrap();
+    assert!(world.resource::<AssetSearchState>().jump.is_none());
+    assert_eq!(world.resource::<InputFocus>().get(), Some(field));
+}
+
+#[test]
 fn cross_file_jump_identity_refuses_external_changes_and_edited_drafts() {
     let fixture = Fixture::new();
     fixture.write("a.txt", "长剑");

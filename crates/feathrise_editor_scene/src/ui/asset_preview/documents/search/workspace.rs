@@ -8,10 +8,10 @@ use crate::{
         asset_preview::{AssetPreviewFocus, AssetPreviewWorkspace, DocumentState, workspace::MediaReturnTabs},
         file_manager::FileManagerState,
         vegetation_preset_editor::PresetWorkspaceEditorHost,
-        workspace_tabs::{spawn_preset_tab, tab_list_node},
     },
 };
 use bevy::{ecs::system::SystemParam, input_focus::InputFocus, prelude::*};
+use feathrise_editor_ui::workspace_tabs::{TabKey, TabList};
 use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab, WorkspaceDomainState};
 use feathrise_editor_documents_model::DocumentScenes;
 use feathrise_editor_documents_model::search::components::ReferencePanel;
@@ -44,9 +44,6 @@ impl ReferenceWorkspace {
         Some((self.search.ticket, hits, paths))
     }
 }
-
-#[derive(Component)]
-pub(super) struct TabRoot;
 
 #[derive(Component, Copy, Clone, PartialEq, Eq)]
 pub(crate) enum ReferenceTabAction {
@@ -115,8 +112,7 @@ pub(super) fn input(
     } else if action != Some(ReferenceTabAction::Activate) || tab.origin.is_none() {
         return;
     }
-    workspace.active_tab = TAB;
-    workspace.touch_ui();
+    workspace.activate(TAB);
     preview.show_workspace();
     // 文件窗浮在工作区上方。沿用状态栏最小化，使引用立即可见并保留各窗目录和位置。
     if let Some(files) = files.as_mut() { files.minimize_file_windows(); }
@@ -131,34 +127,32 @@ pub(super) fn present(
     locale: Option<Res<EditorLocale>>,
     server: Res<AssetServer>,
     hosts: (Query<Entity, With<SceneEditorPresetTabScroll>>, Query<Entity, With<PresetWorkspaceEditorHost>>),
-    tabs: Query<Entity, With<TabRoot>>,
+    mut tabs: Local<TabList>,
     panels: Query<Entity, With<ReferencePanel>>,
     mut previous: Local<Option<(Entity, bool, EditorLocale)>>,
 ) {
     let (Ok(tab_host), Ok(body_host)) = (hosts.0.single(), hosts.1.single()) else { return; };
-    if tab.origin.is_none() {
-        *previous = None;
-        for entity in tabs.iter().chain(panels.iter()) {
+    let open = tab.origin.is_some();
+    if !open {
+        for entity in &panels {
             commands.entity(entity).try_despawn();
         }
-        return;
-    }
-    if panels.is_empty() {
+        if previous.take().is_none() { return; }
+    } else if panels.is_empty() {
         commands.spawn_scene(scene::panel(&scenes)).insert((ReferencePanel, ChildOf(body_host)));
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
     let active = tab.active(workspace.active_tab);
     let key = (tab_host, active, locale);
-    if *previous == Some(key) && !tabs.is_empty() { return; }
-    *previous = Some(key);
-    for tab in &tabs {
-        commands.entity(tab).try_despawn();
-    }
+    if *previous == Some(key) { return; }
+    *previous = open.then_some(key);
     let font = feathrise_editor_core::editor_font(&server, feathrise_editor_core::FONT_PATH);
     commands.entity(tab_host).with_children(|parent| {
-        parent.spawn((TabRoot, tab_list_node())).with_children(|tabs| {
-            spawn_preset_tab(tabs, &font, locale.text("asset.search.references"),
-                ReferenceTabAction::Activate, ReferenceTabAction::Close, active, false);
+        tabs.sync(parent, (), &font, |row| {
+            if open {
+                row.tab(TabKey::Preset(TAB), locale.text("asset.search.references"), false, active, false,
+                    || (ReferenceTabAction::Activate, ReferenceTabAction::Close));
+            }
         });
     });
 }

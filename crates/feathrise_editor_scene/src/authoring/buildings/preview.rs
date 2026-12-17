@@ -10,7 +10,7 @@ use super::resources::BuildingAuthoringState; // 最近一次后台校验结果�
 use super::snapping::resolve_building_pose_snapped; // 幽灵和点击请求共用唯一网格/连接姿态解析。
 use super::types::{BuildingConnectionSnapState, BuildingPreviewTone}; // 模型幽灵、连接点和Gizmo共用状态语义。
 use crate::authoring::EditorAuthoringSession; // 当前场景和作者修订身份。
-use crate::resources::SceneEditorState; // 当前工具、选择与世界光标。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 当前工具、选择与世界光标。
 use crate::types::EditorTool; // 只有专用建筑工具绘制辅助线。
 use crate::ui::building_presets::BuildingPlacementControls; // 当前网格和九十度朝向。
 use crate::viewport::SceneEditorBrushGizmos; // 线条只进入 F12 离屏相机。
@@ -31,6 +31,7 @@ pub(super) struct BuildingPreviewFrame<'a> {
 /// 解析当前唯一建筑候选；不分配字符串、不加载资产，也不扫描任何场景实体。
 pub(super) fn resolve_building_preview<'a>(
     editor: &SceneEditorState,
+    cursor_hit: &SceneCursorHit,
     session: &EditorAuthoringSession,
     registry: &'a BuildingPresetRegistry,
     controls: &BuildingPlacementControls,
@@ -40,7 +41,7 @@ pub(super) fn resolve_building_preview<'a>(
     if !editor.open || editor.tool != EditorTool::Building {
         return None; // 关闭F12或切换工具后不得保留世界候选。
     }
-    let cursor = editor.cursor_world?; // 光标离开视口时模型和辅助线同帧隐藏。
+    let cursor = cursor_hit.cursor_world?; // 光标离开视口时模型和辅助线同帧隐藏。
     let selected_id = editor.building_selected_preset_id.as_deref()?; // 没有选择时不猜首项。
     let preset = registry.resolve(selected_id)?; // 悬空选择不能借用旧模型或旧几何。
     let identity = current_identity(session, registry); // 索引与连接候选必须属于同一完整修订。
@@ -111,6 +112,7 @@ fn tone_color(tone: BuildingPreviewTone) -> Color {
 /// 每帧提交固定的十二条占地/门区线和三条正门箭头线。
 pub(super) fn draw_building_preview(
     editor: Res<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     session: Res<EditorAuthoringSession>,
     registry: Option<Res<BuildingPresetRegistry>>,
     controls: Res<BuildingPlacementControls>,
@@ -123,7 +125,7 @@ pub(super) fn draw_building_preview(
         return; // 目录尚未形成有效快照时没有可靠几何。
     };
     let snap = preferences.as_ref().map(|settings| controls.snap_policy(settings.editor_snapping, keyboard.as_ref().is_some_and(|keys| keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])), [0.0; 3]));
-    let Some(preview) = resolve_building_preview(&editor, &session, registry, &controls, &state, snap)
+    let Some(preview) = resolve_building_preview(&editor, &cursor_hit, &session, registry, &controls, &state, snap)
     else {
         return; // 工具、选择或真实地形命中不完整时辅助线与模型共同隐藏。
     };

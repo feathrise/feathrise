@@ -20,7 +20,8 @@ fn validation_terrain_focus_dispatch_replaces_a_previous_model_selection() {
     let mut browser = EditorGltfBrowserState::default();
     browser.selected_placement_id = Some("previous-model".into());
     let mut app = App::new();
-    app.insert_resource(SceneEditorState { open: true, selected_scene_id: Some(draft.scene_id.clone()), ..default() })
+    app.init_resource::<crate::resources::SceneCursorHit>()
+        .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(draft.scene_id.clone()), ..default() })
         .insert_resource(EditorAuthoringSession { draft: Some(draft), revision: 7, ..default() })
         .insert_resource(browser).init_resource::<SceneContextMenuState>()
         .init_resource::<TerrainObjectsEditorState>().init_resource::<LayerCandidateState>()
@@ -52,7 +53,7 @@ fn rejected_water_source_keeps_confirmed_selection_and_cancels_its_menu_command(
             let map = session.draft.as_ref().unwrap().scene_id.clone();
             let mut editor = SceneEditorState { open: true, selected_scene_id: Some(map.clone()),
                 tool: EditorTool::Inspect, ..default() };
-            crate::ui::water_feature_list::activate_listed_water_feature(&mut editor, &mut session,
+            crate::ui::water_feature_list::activate_listed_water_feature(&mut editor, &mut Default::default(), &mut session,
                 Some(&private), false, WaterAuthoringFeatureKind::StillWater, &id, None, None).unwrap();
             editor.tool = EditorTool::Inspect;
             let target = crate::ui::scene_layers::tests::water_snapshot(&session).into_iter()
@@ -86,7 +87,8 @@ fn rejected_water_source_keeps_confirmed_selection_and_cancels_its_menu_command(
             if from_menu { menu.ready = Some(SceneObjectRequest { target, action: SceneMenuAction::Focus, name: String::new() }); }
             else { tree.0 = Some(target); }
             let mut app = App::new();
-            app.insert_resource(editor).insert_resource(session).insert_resource(menu).insert_resource(tree)
+            app.init_resource::<crate::resources::SceneCursorHit>()
+                .insert_resource(editor).insert_resource(session).insert_resource(menu).insert_resource(tree)
                 .insert_resource(candidates).insert_resource(browser).insert_resource(legacy)
                 .insert_resource(multi).insert_resource(terrains);
             app.world_mut().run_system_once(super::select_target).unwrap();

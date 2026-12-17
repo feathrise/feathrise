@@ -2,7 +2,7 @@
 #[cfg(test)]
 mod tests;
 use crate::authoring::{EditorAuthoringSession, safe_asset_path, workspace_asset_root};
-use crate::resources::{SceneEditorState, SceneFolderPersistence};
+use crate::resources::{NewSceneForm, SceneEditorState, SceneFolderPersistence};
 use crate::types::SceneEditTarget;
 use bevy::prelude::*;
 use bevy::tasks::{IoTaskPool, futures::check_ready};
@@ -163,6 +163,7 @@ pub(crate) fn poll_scene_edit(
     mut persistence: ResMut<SceneFolderPersistence>,
     mut session: ResMut<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
+    mut form: ResMut<NewSceneForm>,
     registry: Option<Res<feathrise_scene_content::SceneContentRegistry>>,
     mut catalogs: ResMut<Assets<SceneCatalogAsset>>,
     mut manifests: ResMut<Assets<SceneManifestAsset>>,
@@ -181,6 +182,7 @@ pub(crate) fn poll_scene_edit(
         Ok(result) => {
             let closed = finish_edit_dialog(
                 &mut editor,
+                &mut form,
                 &result,
                 numeric.as_ref().is_some_and(|input| input.entity.is_some()),
             );
@@ -215,8 +217,7 @@ pub(crate) fn poll_scene_edit(
             asset_server.reload(result.manifest_path);
             editor.status = format!("场景“{}”名称和备注已保存", result.name);
             if editor.new_scene_dialog_open
-                && editor
-                    .new_scene_edit_target
+                && form.edit_target
                     .as_ref()
                     .is_some_and(|target| target.id == result.id)
             {
@@ -233,26 +234,26 @@ pub(crate) fn poll_scene_edit(
 
 fn finish_edit_dialog(
     editor: &mut SceneEditorState,
+    form: &mut NewSceneForm,
     saved: &EditedScene,
     numeric_editing: bool,
 ) -> bool {
+    if !editor.new_scene_dialog_open { return false; }
     let unchanged = !numeric_editing
-        && editor.new_scene_name.trim() == saved.name
-        && editor.new_scene_notes == saved.notes;
-    let Some(target) = editor
-        .new_scene_edit_target
+        && form.name.trim() == saved.name
+        && form.notes == saved.notes;
+    let Some(target) = form.edit_target
         .as_mut()
         .filter(|target| target.id == saved.id)
     else {
         return false;
     };
-    target.original_name.clone_from(&saved.name);
-    target.original_notes.clone_from(&saved.notes);
     if unchanged {
-        editor.new_scene_dialog_open = false;
-        editor.new_scene_edit_target = None;
+        form.close(editor);
         return true;
     }
+    target.original_name.clone_from(&saved.name);
+    target.original_notes.clone_from(&saved.notes);
     false
 }
 

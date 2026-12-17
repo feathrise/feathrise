@@ -139,18 +139,18 @@ fn successful_save_closes_only_the_matching_unchanged_text_dialog() {
     for pending in [false, true] {
         let fixture = Fixture::new();
         let saved = fixture.save("原名称", "新备注").unwrap();
-        let mut editor = SceneEditorState {
-            new_scene_dialog_open: true,
-            new_scene_edit_target: Some(fixture.target.clone()),
-            new_scene_name: "原名称".into(),
-            new_scene_notes: if pending { "后续备注" } else { "新备注" }.into(),
+        let mut editor = SceneEditorState { new_scene_dialog_open: true, ..default() };
+        let mut form = NewSceneForm {
+            edit_target: Some(fixture.target.clone()),
+            name: "原名称".into(),
+            notes: if pending { "后续备注" } else { "新备注" }.into(),
             ..default()
         };
-        assert_eq!(finish_edit_dialog(&mut editor, &saved, false), !pending);
+        assert_eq!(finish_edit_dialog(&mut editor, &mut form, &saved, false), !pending);
         assert_eq!(editor.new_scene_dialog_open, pending);
         if pending {
             assert_eq!(
-                editor.new_scene_edit_target.as_ref().unwrap().original_notes,
+                form.edit_target.as_ref().unwrap().original_notes,
                 "新备注"
             );
         }
@@ -161,20 +161,20 @@ fn successful_save_closes_only_the_matching_unchanged_text_dialog() {
 fn a_late_success_does_not_close_another_scene_and_failure_keeps_text_drafts() {
     let fixture = Fixture::new();
     let saved = fixture.save("原名称", "新备注").unwrap();
-    let mut editor = SceneEditorState {
-        new_scene_dialog_open: true,
-        new_scene_edit_target: Some(SceneEditTarget {
+    let mut editor = SceneEditorState { new_scene_dialog_open: true, ..default() };
+    let mut form = NewSceneForm {
+        edit_target: Some(SceneEditTarget {
             id: SceneId::parse("MAP-other").unwrap(),
             ..fixture.target.clone()
         }),
-        new_scene_name: "后续名称".into(),
-        new_scene_notes: "后续备注".into(),
+        name: "后续名称".into(),
+        notes: "后续备注".into(),
         ..default()
     };
-    assert!(!finish_edit_dialog(&mut editor, &saved, false));
+    assert!(!finish_edit_dialog(&mut editor, &mut form, &saved, false));
     report_edit_failure(&mut editor, "外部修改");
     assert!(editor.new_scene_dialog_open);
-    assert_eq!(editor.new_scene_name, "后续名称");
-    assert_eq!(editor.new_scene_notes, "后续备注");
+    assert_eq!(form.name, "后续名称");
+    assert_eq!(form.notes, "后续备注");
     assert!(editor.status.contains("外部修改"));
 }

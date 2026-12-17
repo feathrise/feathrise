@@ -21,7 +21,7 @@ use super::resources::{
 };
 use super::selected_vegetation_layer; // 作者层、组规则与固定正式输出使用同一选择映射。
 use crate::components::EditorVegetationDensityOverlay;
-use crate::resources::SceneEditorState; // 当前笔刷作者选择。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 当前笔刷作者选择。
 use crate::types::{EditorTool, VegetationPreviewMode};
 use crate::viewport::{LayerCandidateState, LayerTarget}; // 统一选择与临时悬停身份。
 
@@ -360,6 +360,7 @@ fn update_local_overlay(
 pub(crate) fn sync_density_overlay(
     mut commands: Commands,
     editor: Res<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     session: Res<EditorAuthoringSession>,
     categories: Option<Res<crate::ui::scene_layers::LayerCategoryVisibility>>,
     viewport_selection: Res<LayerCandidateState>, // 悬停结束自动回到正式选择。
@@ -392,7 +393,7 @@ pub(crate) fn sync_density_overlay(
         super::terrain_documents::canvas_transform(draft, pose.as_deref())
     });
     let metric = draft.map(super::terrain_documents::PaintMetricSpace::from_draft);
-    let metric_cursor = editor
+    let metric_cursor = cursor_hit
         .brush_cursor_world
         .zip(draft)
         .zip(metric)

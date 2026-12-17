@@ -22,7 +22,7 @@ use crate::authoring::EditorAuthoringSession; // 当前场景草稿与校验结�
 use crate::components::{
     EditorBuildingGhost, EditorBuildingGhostPrimitive, SceneEditorCamera, SceneEditorOwnedEntity,
 }; // 根、已隔离网格、F12相机和作者所有权标记。
-use crate::resources::SceneEditorState; // 当前工具、选择和真实地形光标。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 当前工具、选择和真实地形光标。
 use crate::types::EditorTool; // 切离建筑工具时立即回收幽灵根。
 use crate::ui::building_presets::BuildingPlacementControls; // 网格和九十度旋转驱动根变换。
 use crate::viewport::SCENE_EDITOR_BRUSH_RENDER_LAYER; // 与占地Gizmo相同的F12专用层。
@@ -228,7 +228,8 @@ pub(super) fn advance_building_ghost_primitive(
 pub(super) fn sync_building_ghost(
     mut commands: Commands,                        // 模型变化时替换唯一根。
     asset_server: Res<AssetServer>,                // 新根按正式标签请求异步资产。
-    editor: Res<SceneEditorState>,                   // 工具、选择和光标决定当前候选。
+    editor: Res<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,                   // 工具、选择和光标决定当前候选。
     session: Res<EditorAuthoringSession>,          // 红绿结果必须仍属于当前场景草稿。
     registry: Option<Res<BuildingPresetRegistry>>, // 目录损坏时不借用悬空模型。
     controls: Res<BuildingPlacementControls>,      // 网格和旋转与Gizmo一致。
@@ -255,7 +256,7 @@ pub(super) fn sync_building_ghost(
     };
     let preview = registry.as_deref().and_then(|registry| {
         let snap = preferences.as_ref().map(|settings| controls.snap_policy(settings.editor_snapping, keyboard.as_ref().is_some_and(|keys| keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])), [0.0; 3]));
-        resolve_building_preview(&editor, &session, registry, &controls, &authoring, snap)
+        resolve_building_preview(&editor, &cursor_hit, &session, registry, &controls, &authoring, snap)
     }); // 缺光标只隐藏并缓存同一根，避免鼠标经过侧栏时重复加载GLB。
     let same_asset = state.key.as_ref().is_some_and(|key| key.matches(preset)); // 借用比较不会在鼠标移动帧分配字符串。
     let root_alive = state.root.is_some_and(|root| roots.contains(root)); // 外部清理后允许安全重建。

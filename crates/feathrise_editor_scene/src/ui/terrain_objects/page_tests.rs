@@ -136,6 +136,7 @@ fn page_with_render(render: bool, standalone_tree_input: bool) -> (App, Entity) 
         draft: Some(draft),
         ..default()
     })
+    .init_resource::<crate::resources::SceneCursorHit>()
     .insert_resource(SceneEditorState {
         open: true,
         selected_scene_id: Some(map.clone()),

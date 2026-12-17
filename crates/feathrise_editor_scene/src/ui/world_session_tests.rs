@@ -15,7 +15,7 @@ use crate::authoring::{
 };
 use crate::components::{SceneEditorCamera, SceneEditorViewport};
 use crate::resources::{
-    EditorAssetCatalog, SceneBrowserState, SceneCreationTask, SceneDeletionTask,
+    EditorAssetCatalog, NewSceneForm, SceneBrowserState, SceneCreationTask, SceneDeletionTask,
     SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState, SceneFolderPersistence,
 };
 use crate::ui::systems::{sync_scene_editor_blocker, toggle_scene_editor};
@@ -278,6 +278,8 @@ fn init_close_resources(app: &mut App) {
 #[test]
 fn editor_world_final_close_waits_for_loading_but_keeps_the_close_request() {
     let mut app = close_app();
+    app.insert_resource(NewSceneForm { notes: "尚未提交".into(), ..default() });
+    app.world_mut().resource_mut::<SceneEditorState>().new_scene_dialog_open = true;
     app.add_systems(Update, crate::ui::close::finish_scene_editor_close);
     for scene in [
         ScenePhase::Loading,
@@ -304,9 +306,12 @@ fn editor_world_final_close_waits_for_loading_but_keeps_the_close_request() {
         .request_close();
     app.update();
     assert!(app.world().resource::<SceneEditorState>().open);
+    assert_eq!(app.world().resource::<NewSceneForm>().notes, "尚未提交");
     app.world_mut().resource_mut::<SceneStartupGate>().ready = true;
     app.update();
     assert!(!app.world().resource::<SceneEditorState>().open);
+    assert!(!app.world().resource::<SceneEditorState>().new_scene_dialog_open);
+    assert!(app.world().resource::<NewSceneForm>().notes.is_empty());
 }
 
 #[test]
@@ -441,6 +446,7 @@ fn editor_world_empty_close_keeps_the_in_flight_scene_transition() {
 fn button_app() -> App {
     let mut app = close_app();
     app.init_resource::<EditorAssetCatalog>()
+        .init_resource::<NewSceneForm>()
         .init_resource::<SceneBrowserState>()
         .init_resource::<TerrainPreviewState>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
@@ -451,6 +457,31 @@ fn button_app() -> App {
         .init_resource::<bevy::input_focus::InputFocus>()
         .add_systems(Update, crate::ui::actions::handle_editor_action_buttons);
     app
+}
+
+#[test]
+fn scene_form_focus_only_changes_the_form_and_closed_confirmation_is_ignored() {
+    use crate::types::NewSceneInputField;
+
+    let mut app = button_app();
+    app.world_mut().resource_mut::<SceneEditorState>().new_scene_dialog_open = true;
+    app.world_mut().resource_mut::<NewSceneForm>().input_field = NewSceneInputField::Notes;
+    app.update();
+    let press = |app: &mut App, action| {
+        app.world_mut().spawn((feathrise_editor_ui::EditorButtonClick::triggered(), SceneEditorActionButton(action)));
+        app.update();
+    };
+    let session_tick = app.world().resource_ref::<SceneEditorState>().last_changed();
+    press(&mut app, EditorAction::FocusNewSceneName);
+    assert_eq!(app.world().resource::<NewSceneForm>().input_field, NewSceneInputField::Name);
+    assert_eq!(app.world().resource_ref::<SceneEditorState>().last_changed(), session_tick);
+
+    press(&mut app, EditorAction::CancelNewScene);
+    assert!(!app.world().resource::<SceneEditorState>().new_scene_dialog_open);
+    let closed_tick = app.world().resource_ref::<SceneEditorState>().last_changed();
+    press(&mut app, EditorAction::ConfirmNewScene);
+    assert_eq!(app.world().resource_ref::<SceneEditorState>().last_changed(), closed_tick);
+    assert!(!app.world().resource::<SceneCreationTask>().busy());
 }
 
 #[test]

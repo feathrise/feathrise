@@ -104,6 +104,18 @@ pub(crate) struct PresetEditorTabState {
     pub(super) close_confirmation: bool,
 }
 
+impl feathrise_editor_core::workspace_tabs::PresetTab for PresetEditorTabState {
+    const KIND: fn(u64) -> feathrise_editor_core::PresetWorkspaceTab = feathrise_editor_core::PresetWorkspaceTab::Vegetation;
+    fn id(&self) -> u64 { self.id }
+    fn confirmation(&mut self) -> &mut bool { &mut self.close_confirmation }
+    fn original_id(&self) -> Option<&str> {
+        match &self.draft.mode {
+            PresetDraftMode::Edit { original_id } => Some(original_id),
+            _ => None,
+        }
+    }
+}
+
 /// GLTF 检查完成后可直接写入正式描述的资产事实。
 #[derive(Clone, Debug)]
 pub(super) struct InspectedAsset {
@@ -368,28 +380,15 @@ impl VegetationPresetEditorState {
 
     /// 打开一个新草稿；编辑同一稳定预设时直接聚焦已有标签。
     pub(super) fn open_draft(&mut self, workspace: &mut PresetWorkspaceState, draft: PresetDraft) -> u64 {
-        if let PresetDraftMode::Edit { original_id } = &draft.mode
-            && let Some(tab_id) = self
-                .tabs
-                .iter()
-                .find(|tab| {
-                    matches!(&tab.draft.mode, PresetDraftMode::Edit { original_id: current } if current == original_id)
-                })
-                .map(|tab| tab.id)
-        {
-            workspace.active_tab = PresetWorkspaceTab::Vegetation(tab_id);
-            workspace.touch_ui();
-            return tab_id;
-        }
-        let id = self.next_tab_id;
-        self.next_tab_id = self.next_tab_id.wrapping_add(1).max(1);
-        self.tabs.push(PresetEditorTabState {
-            id,
+        let tab = PresetEditorTabState {
+            id: self.next_tab_id,
             draft,
             close_confirmation: false,
-        });
-        workspace.active_tab = PresetWorkspaceTab::Vegetation(id);
-        workspace.touch_ui();
+        };
+        let (id, _) = feathrise_editor_core::workspace_tabs::open_preset(
+            &mut self.tabs, &mut self.next_tab_id, tab,
+        );
+        workspace.activate(PresetWorkspaceTab::Vegetation(id));
         id
     }
 }

@@ -6,7 +6,7 @@ use crate::{
         EditorAuthoringSession, EditorCommand, buildings,
         terrain_documents::{self, TerrainDocumentTask},
     },
-    resources::{SceneEditorState, SceneEditorViewportState},
+    resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     types::{EditorTool, WaterNetworkAction},
     ui::{building_presets::BuildingPlacementControls, terrain_objects::TerrainObjectsEditorState},
 };
@@ -100,7 +100,7 @@ fn step(world: &mut World, fixture: &mut Fixture) -> Result<(), String> {
             fixture.point,
             session.undo.len(),
             session.redo.len(),
-            editor.ground_click_world,
+            world.resource::<SceneCursorHit>().ground_click_world,
             editor.status
         ));
     }
@@ -375,7 +375,6 @@ fn step(world: &mut World, fixture: &mut Fixture) -> Result<(), String> {
 }
 
 fn ground_ready(world: &World, fixture: &Fixture, tool: EditorTool) -> bool {
-    let editor = world.resource::<SceneEditorState>();
     let session = world.resource::<EditorAuthoringSession>();
     world
         .get_resource::<crate::authoring::terrain_ground::TerrainGroundCursor>()
@@ -388,7 +387,7 @@ fn ground_ready(world: &World, fixture: &Fixture, tool: EditorTool) -> bool {
                 })
                 && ground.terrain.as_ref() == fixture.terrain.as_ref()
         })
-        && editor.cursor_world.is_some()
+        && world.resource::<SceneCursorHit>().cursor_world.is_some()
         && !world
             .resource::<ButtonInput<MouseButton>>()
             .pressed(MouseButton::Left)

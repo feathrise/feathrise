@@ -4,7 +4,7 @@ use crate::{
         EditorAuthoringSession, terrain_documents,
         terrain_ground::{CursorGroundSnapshot, CursorIdentity, TerrainGroundCursor},
     },
-    resources::SceneEditorState,
+    resources::{SceneCursorHit, SceneEditorState},
     types::EditorTool,
 };
 use bevy::prelude::*;
@@ -78,7 +78,8 @@ fn capture(
 pub(super) fn update(
     pending: &mut Option<ObjectVegetationPress>,
     available: bool,
-    editor: &mut SceneEditorState,
+    editor: &mut ResMut<SceneEditorState>, // 保留变更检测，只有真正写入等待提示时才标记会话。
+    cursor_hit: &SceneCursorHit,
     session: &EditorAuthoringSession,
     cursor: Option<&TerrainGroundCursor>,
     mouse: &ButtonInput<MouseButton>,
@@ -98,7 +99,7 @@ pub(super) fn update(
     }
     if mouse.just_pressed(MouseButton::Left) {
         *pending = current;
-        if pending.is_some() && editor.brush_cursor_world.is_none() {
+        if pending.is_some() && cursor_hit.brush_cursor_world.is_none() {
             editor.status = "正在等待所选网格的真实表面；按住继续刷草，松开取消起笔".into();
         }
     }

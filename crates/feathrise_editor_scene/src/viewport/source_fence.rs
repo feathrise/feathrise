@@ -2,7 +2,7 @@
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task, futures::check_ready}};
 use feathrise_scene_content::{ExpandedSceneInstance, SceneId, SceneInstanceGraph, SceneInstanceGraphPhase};
 use std::sync::Arc;
-use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState};
+use crate::{authoring::EditorAuthoringSession, resources::{SceneCursorHit, SceneEditorState}};
 use crate::authoring::terrain_ground::TerrainGroundCursor;
 use super::vegetation_ground::VegetationGroundCursor;
 
@@ -73,6 +73,7 @@ fn occupied(nodes: &[Node], point: Vec3) -> bool {
 }
 
 pub(crate) fn update(mut fence: ResMut<SourceAuthoringFence>, mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     session: Res<EditorAuthoringSession>, graph: Option<Res<SceneInstanceGraph>>,
     mut ground: ResMut<VegetationGroundCursor>, objects_cursor: Option<Res<TerrainGroundCursor>>,
     mut water: Option<ResMut<super::water_plane::WaterPlaneCursor>>) {
@@ -99,7 +100,7 @@ pub(crate) fn update(mut fence: ResMut<SourceAuthoringFence>, mut editor: ResMut
     let paint = objects_cursor.as_deref().and_then(|cursor| cursor.paint_hit());
     // 异步连续笔刷可以消费原射线完成点；严格悬停空窗不能绕过子场景只读保护。
     // 只补两个受检作者点，查询仍有固定上界；纯显示圆环不授予任何写入权限。
-    let points = [editor.cursor_world, editor.brush_cursor_world, points[0], points[1], points[2],
+    let points = [cursor_hit.cursor_world, cursor_hit.brush_cursor_world, points[0], points[1], points[2],
         paint.map(|hit| hit.point), paint.and_then(|hit| hit.from)];
     let bypass = !editor.open || editor.tool == crate::types::EditorTool::Inspect
         || (!has_references && graph.is_none_or(|graph| graph.instances.len() <= 1)); // 整体选择保留真实父地面遮挡，保护门只约束内部作者操作。
@@ -109,12 +110,13 @@ pub(crate) fn update(mut fence: ResMut<SourceAuthoringFence>, mut editor: ResMut
     ground.source_fence_closed = !allowed;
     if !allowed {
         if let Some(water) = water.as_mut() { water.point = None; water.world = None; } // 只读区域同样切断平面轨迹，返回可写区域后不得跨区补线。
-        editor.cursor_world = None; editor.cursor_triangle = None;
-        editor.brush_cursor_world = None; editor.brush_cursor_triangle = None;
+        cursor_hit.cursor_world = None; cursor_hit.cursor_triangle = None;
+        cursor_hit.brush_cursor_world = None; cursor_hit.brush_cursor_triangle = None;
         ground.paint_ready = false;
         if blocked {
             ground.reject_source_click();
-            editor.status = "此处属于子场景范围，请打开源场景编辑内部内容".into();
+            let status = "此处属于子场景范围，请打开源场景编辑内部内容";
+            if editor.status != status { editor.status = status.into(); }
         }
     }
 }
@@ -217,6 +219,7 @@ mod tests {
                 phase: SceneInstanceGraphPhase::Ready, ..default() })
             .insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() })
             .insert_resource(SceneEditorState { open: true, tool: crate::types::EditorTool::Vegetation, ..default() })
+            .init_resource::<SceneCursorHit>()
             .init_resource::<VegetationGroundCursor>()
             .init_resource::<TerrainGroundCursor>()
             .add_systems(Update, update);

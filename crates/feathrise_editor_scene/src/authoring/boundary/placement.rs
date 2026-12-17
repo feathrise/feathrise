@@ -1,6 +1,6 @@
 //! 空气墙的逐点放置。完成前的点独立于可保存的作者场景。
 use super::{helpers::validate_path_geometry, path_history::commit_path_change};
-use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState};
+use crate::{authoring::EditorAuthoringSession, resources::{SceneCursorHit, SceneEditorState}};
 use bevy::prelude::*;
 use feathrise_scene_content::{
     SCENE_SCHEMA_VERSION, SceneBoundariesAsset, SceneBoundaryPath, SceneBoundaryRole, SceneId,
@@ -307,6 +307,7 @@ impl BoundaryView<'_> {
         edit: &mut crate::authoring::BoundaryEditState,
         session: &mut EditorAuthoringSession,
         editor: &mut SceneEditorState,
+        cursor_hit: &mut SceneCursorHit,
         ground: Option<&mut crate::viewport::vegetation_ground::VegetationGroundCursor>,
     ) {
         let Some(sketch) = edit.sketch.take() else { return; };
@@ -330,7 +331,7 @@ impl BoundaryView<'_> {
         if let Some(ground) = ground {
             ground.cancel_boundary_click();
         }
-        editor.ground_click_world = None;
+        cursor_hit.ground_click_world = None;
         if editor.tool == crate::types::EditorTool::Boundary {
             if let Some(mode) = self.mode.as_deref_mut()
                 && mode.mode == crate::viewport::modes::ViewportMode::Edit
@@ -379,6 +380,7 @@ pub(crate) fn cancel_sketch(
     mut edit: ResMut<crate::authoring::BoundaryEditState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     mut view: BoundaryView,
     mut ground: Option<ResMut<crate::viewport::vegetation_ground::VegetationGroundCursor>>,
     workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
@@ -411,7 +413,7 @@ pub(crate) fn cancel_sketch(
     {
         sidebar.reveal_scene_properties();
     }
-    view.discard_sketch(&mut edit, &mut session, &mut editor, ground.as_deref_mut());
+    view.discard_sketch(&mut edit, &mut session, &mut editor, &mut cursor_hit, ground.as_deref_mut());
     if escaped {
         keys.clear_just_pressed(KeyCode::Escape);
         editor.status = "已取消放置空气墙".into();

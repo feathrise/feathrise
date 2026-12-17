@@ -88,6 +88,13 @@ impl Default for PresetWorkspaceState {
 }
 
 impl PresetWorkspaceState {
+    /// 即使仍在同一类宿主中，激活另一文件也要发布新的展示修订。
+    pub fn activate(&mut self, tab: PresetWorkspaceTab) {
+        self.active_tab = tab;
+        self.touch_ui();
+    }
+
+
     /// 零值只代表尚未建立 UI；回绕也必须保持有效重建身份。
     pub fn touch_ui(&mut self) {
         self.ui_revision = self.ui_revision.wrapping_add(1).max(1);

@@ -76,6 +76,7 @@ fn scene_directory_gpu_snapshot() {
         })
         .init_resource::<SceneBrowserDragState>()
         .init_resource::<SceneFolderPersistence>()
+        .init_resource::<crate::resources::NewSceneForm>()
         .init_resource::<SceneCreationTask>()
         .init_resource::<SceneDeletionTask>()
         .init_resource::<EditorAssetCatalog>()

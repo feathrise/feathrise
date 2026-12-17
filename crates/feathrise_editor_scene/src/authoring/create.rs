@@ -14,7 +14,7 @@ use crate::constants::SCENE_FOLDER_ASSET_PATH; // 创建归入虚拟文件夹后
 use crate::scene_browser::prepare_scene_assignment_mutation; // 新场景归属与catalog入口组成联合发布事务。
 use crate::scene_browser::{expand_folder_ancestors, selected_container_folder_id}; // 树选择决定创建归属并在成功后展开完整父链。
 use crate::resources::{
-    EditorAssetCatalog, SceneBrowserState, SceneCreationResult, SceneCreationTask, SceneEditorState, SceneFolderPersistence,
+    EditorAssetCatalog, NewSceneForm, SceneBrowserState, SceneCreationResult, SceneCreationTask, SceneEditorState, SceneFolderPersistence,
 };
 use crate::types::{CreatedScene, SceneBrowserItem, SceneCreationRequest, NewSceneTerrainMode};
 use crate::types::{EditorStatusKind, EditorStatusOperation, EditorStatusTarget};
@@ -427,8 +427,8 @@ fn start_scene_creation(
 }
 
 /// 前台拒绝只形成需处理回执，不启动IO、不修改保存等待或创建票据。
-fn record_creation_warning(editor: &mut SceneEditorState) {
-    let name = editor.new_scene_name.trim();
+fn record_creation_warning(editor: &mut SceneEditorState, form: &NewSceneForm) {
+    let name = form.name.trim();
     let target = EditorStatusTarget::new(name, name);
     editor.record_operation_result(
         EditorStatusOperation::SceneCreate,
@@ -440,6 +440,7 @@ fn record_creation_warning(editor: &mut SceneEditorState) {
 /// 从UI请求一次创建；多文档入口保留源草稿，独立旧入口继续先保存。
 pub(crate) fn request_scene_creation(
     editor: &mut SceneEditorState,
+    form: &NewSceneForm,
     task: &mut SceneCreationTask,
     browser: &SceneBrowserState,
     persistence: &SceneFolderPersistence,
@@ -447,21 +448,21 @@ pub(crate) fn request_scene_creation(
 ) {
     if task.busy() {
         editor.status = "已有场景创建请求正在执行".to_owned();
-        record_creation_warning(editor);
+        record_creation_warning(editor, form);
         return;
     }
     if persistence.busy() {
         editor.status = "场景归类保存完成前不能新建场景".to_owned();
-        record_creation_warning(editor);
+        record_creation_warning(editor, form);
         return; // 创建任务必须冻结已落盘的归类字节基线。
     }
     if let Some(reason) = browser.write_blocked.as_deref() {
         editor.status = format!("场景归类尚未就绪，不能新建场景：{reason}");
-        record_creation_warning(editor);
+        record_creation_warning(editor, form);
         return; // 首载或损坏时不能误把已选归类上下文猜成根。
     }
     let mut request = match validated_creation_request(
-        &editor.new_scene_name,
+        &form.name,
         "",
         "",
         "",
@@ -470,13 +471,13 @@ pub(crate) fn request_scene_creation(
         Ok(value) => value,
         Err(error) => {
             editor.status = error; // 弹框内和底栏同时显示精确字段错误。
-            record_creation_warning(editor);
+            record_creation_warning(editor, form);
             return;
         }
     };
     request.folder_id =
         selected_container_folder_id(&browser.document, browser.selected_item.as_ref()); // 目录选择归入该目录，场景选择沿用其父级，根或空选择归入根。
-    request.notes.clone_from(&editor.new_scene_notes); // 保存当前场景期间冻结备注，后续输入不能改写本次创建。
+    request.notes.clone_from(&form.notes); // 保存当前场景期间冻结备注，后续输入不能改写本次创建。
     request.folder_source_bytes = browser.source_bytes.clone(); // 后台发布前使用精确原字节检测并发。
     if editor.dirty && !preserve_document {
         let display_name = request.display_name.clone();
@@ -519,6 +520,7 @@ fn adopt_created_scene_directory(
 pub(crate) fn poll_scene_creation(
     mut task: ResMut<SceneCreationTask>,
     mut editor: ResMut<SceneEditorState>,
+    mut form: ResMut<NewSceneForm>,
     mut assets: ResMut<EditorAssetCatalog>,
     mut browser: ResMut<SceneBrowserState>,
     asset_server: Res<AssetServer>,
@@ -568,8 +570,7 @@ pub(crate) fn poll_scene_creation(
                     created.terrain_mesh_resolution[1],
                 ),
             ); // 创建结果不能只停留在选中态，必须登记等待清单就绪的正式切换场景请求。
-            editor.new_scene_dialog_open = false;
-            editor.new_scene_name.clear();
+            form.close(&mut editor);
             assets.current_folder = created.folder;
             assets.requested_revision = assets.requested_revision.wrapping_add(1);
             if let Some(target) = task.feedback_target.take() {
@@ -585,9 +586,7 @@ pub(crate) fn poll_scene_creation(
             adopt_created_scene_directory(&mut editor, &mut browser, &asset_server,
                 &copied.scene_id, copied.folder_snapshot.as_ref());
             // 复制只登记并选中副本，当前作者文档、视口和草稿继续由原会话持有。
-            editor.new_scene_dialog_open = false;
-            editor.new_scene_copy_target = None;
-            editor.new_scene_name.clear();
+            form.close(&mut editor);
             assets.requested_revision = assets.requested_revision.wrapping_add(1);
             editor.status = format!("场景“{}”已复制，可在场景列表打开副本", copied.display_name);
             if let Some(target) = task.feedback_target.take() {
@@ -597,9 +596,7 @@ pub(crate) fn poll_scene_creation(
         Err(error) => {
             let (operation, kind) = if let Some(control) = copy {
                 if control.is_cancel_requested() {
-                    editor.new_scene_dialog_open = false;
-                    editor.new_scene_copy_target = None;
-                    editor.new_scene_name.clear();
+                    form.close(&mut editor);
                 }
                 editor.status = format!("复制场景未完成：{error}");
                 (EditorStatusOperation::SceneCopy, if control.is_cancel_requested() {
@@ -756,10 +753,10 @@ mod tests {
 
     #[test]
     fn dirty_scene_confirmation_queues_save_then_creation_snapshot() {
-        let mut editor = SceneEditorState {
-            dirty: true,
-            new_scene_name: "  第二个场景  ".to_owned(),
-            new_scene_notes: "入口村落\n待完善河岸".to_owned(), // 保存等待期间也必须冻结多行备注。
+        let mut editor = SceneEditorState { dirty: true, ..default() };
+        let form = NewSceneForm {
+            name: "  第二个场景  ".to_owned(),
+            notes: "入口村落\n待完善河岸".to_owned(), // 保存等待期间也必须冻结多行备注。
             ..default()
         };
         let mut task = SceneCreationTask::default();
@@ -769,6 +766,7 @@ mod tests {
         };
         request_scene_creation(
             &mut editor,
+            &form,
             &mut task,
             &browser,
             &SceneFolderPersistence::default(),
@@ -795,13 +793,13 @@ mod tests {
 
     #[test]
     fn scene_creation_ignores_stale_geometry_and_never_creates_scene_level_lods() {
-        let mut editor = SceneEditorState {
-            dirty: true,
-            new_scene_name: "空容器场景".into(),
+        let mut editor = SceneEditorState { dirty: true, ..default() };
+        let form = NewSceneForm {
+            name: "空容器场景".into(),
             ..default()
         };
         let mut task = SceneCreationTask::default();
-        request_scene_creation(&mut editor, &mut task, &SceneBrowserState {
+        request_scene_creation(&mut editor, &form, &mut task, &SceneBrowserState {
             write_blocked: None, ..default()
         }, &SceneFolderPersistence::default(), false);
         let request = task.pending_after_save.as_ref().expect("先保存当前场景，再创建空容器");

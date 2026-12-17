@@ -1,5 +1,6 @@
 //! 原状态与固定实体的场景侧栏回归；不启动场景加载、目录写入或真实回收。
 
+use crate::resources::SceneCursorHit;
 use feathrise_editor_ui::UiInteraction;
 use super::{components::*, resources::*, systems::sync_sidebar, types::*};
 use crate::authoring::{EditorAuthoringSession, GlobalEnvironmentAuthoringState};
@@ -71,6 +72,7 @@ pub(super) fn initialize(app: &mut App) {
     .init_resource::<SceneEditorSidebarState>()
     .init_resource::<SceneBrowserDragState>()
     .init_resource::<SceneFolderPersistence>()
+    .init_resource::<crate::resources::NewSceneForm>()
     .init_resource::<SceneCreationTask>()
     .init_resource::<SceneDeletionTask>()
     .init_resource::<EditorAuthoringSession>()
@@ -539,6 +541,7 @@ fn cursor_and_other_tool_status_do_not_rewrite_sidebar_text() {
     let mut app = sidebar_app();
     select(&mut app, Some(scene_item("SCENE-2")));
     app.init_resource::<Writes>()
+        .init_resource::<SceneCursorHit>()
         .add_systems(Update, observe.after(sync_sidebar));
     app.update();
     app.world_mut().resource_mut::<Writes>().0 = 0;
@@ -546,9 +549,9 @@ fn cursor_and_other_tool_status_do_not_rewrite_sidebar_text() {
         {
             let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
             editor.status = format!("笔刷新提示{index}");
-            editor.cursor_world = Some(Vec3::new(index as f32, 0.0, 0.0));
             editor.brush_radius = 10.0 + index as f32;
         }
+        app.world_mut().resource_mut::<SceneCursorHit>().cursor_world = Some(Vec3::new(index as f32, 0.0, 0.0));
         app.update();
     }
     assert_eq!(app.world().resource::<Writes>().0, 0);

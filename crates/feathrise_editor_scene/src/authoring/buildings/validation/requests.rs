@@ -2,6 +2,7 @@
 //!
 //! 【功能设计】请求只冻结轻量预设、地形与不可变 BVH；同一时间最多保留一个在途任务。
 
+use crate::resources::SceneCursorHit;
 use super::*; // 复用父模块的统一几何校验、状态反馈与建筑作者协议。
 
 /// 左键冻结当前候选并启动唯一后台校验任务。
@@ -10,6 +11,7 @@ pub(in crate::authoring::buildings) fn request_from_viewport(
     mouse: Res<ButtonInput<MouseButton>>,
     viewport: Query<&RelativeCursorPosition, With<SceneEditorViewport>>,
     mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     session: Res<EditorAuthoringSession>,
     registry: Option<Res<BuildingPresetRegistry>>,
     controls: Res<BuildingPlacementControls>,
@@ -37,7 +39,7 @@ pub(in crate::authoring::buildings) fn request_from_viewport(
         }
         return; // 保存或模态抢占只撤销尚未受理的射线意图，已受理地基任务仍独立收口。
     }
-    if (!is_clipmap && !mouse.just_pressed(MouseButton::Left) && editor.ground_click_world.is_none())
+    if (!is_clipmap && !mouse.just_pressed(MouseButton::Left) && cursor_hit.ground_click_world.is_none())
         || !editor.open
         || editor.close_requested
         || editor.new_scene_dialog_open
@@ -56,7 +58,7 @@ pub(in crate::authoring::buildings) fn request_from_viewport(
         if let Some(ground) = ground_cursor.as_deref_mut() {
             ground.cancel_building_click();
         }
-        if editor.ground_click_world.take().is_some() || mouse.just_pressed(MouseButton::Left) {
+        if cursor_hit.ground_click_world.take().is_some() || mouse.just_pressed(MouseButton::Left) {
             report(&mut editor, &mut building_ui, BLENDER_FILE_BLOCKER);
         }
         return;
@@ -110,7 +112,7 @@ pub(in crate::authoring::buildings) fn request_from_viewport(
             }
         }
     } else {
-        editor.ground_click_world.take().or(editor.cursor_world)
+        cursor_hit.ground_click_world.take().or(cursor_hit.cursor_world)
     };
     let Some(cursor_world) = cursor_world else {
         if is_clipmap {
@@ -229,7 +231,7 @@ pub(in crate::authoring::buildings) fn request_from_viewport(
         Vec2::from_array(draft.manifest.world_min), // 清单世界 X/Z 最小角。
         Vec2::from_array(draft.manifest.world_max), // 清单世界 X/Z 最大角。
     );
-    let terrain_hit = editor.cursor_triangle.map(|triangle| BuildingTerrainHit {
+    let terrain_hit = cursor_hit.cursor_triangle.map(|triangle| BuildingTerrainHit {
         position: cursor_world, // 世界点与三角来自同一帧视口射线。
         triangle,               // 真实拓扑身份用于隔离洞穴层。
     });
@@ -299,6 +301,7 @@ pub(in crate::authoring::buildings) fn request_from_viewport(
 pub(in crate::authoring::buildings) fn request_existing_edit(
     mut requests: MessageReader<BuildingEditRequest>,
     mut editor: ResMut<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     session: Res<EditorAuthoringSession>,
     browser: Res<EditorGltfBrowserState>,
     registry: Option<Res<BuildingPresetRegistry>>,
@@ -437,9 +440,9 @@ pub(in crate::authoring::buildings) fn request_existing_edit(
     let world_xz = requested_xz.unwrap_or(Vec2::new(source.translation[0], source.translation[2]));
     let selected = requested_xz
         .and_then(|_| {
-            editor
+            cursor_hit
                 .brush_cursor_world
-                .or(editor.cursor_world)
+                .or(cursor_hit.cursor_world)
                 .filter(|p| Vec2::new(p.x, p.z) == world_xz)
         })
         .unwrap_or(Vec3::new(

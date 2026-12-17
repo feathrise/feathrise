@@ -640,7 +640,7 @@ fn ui_app(mode: ViewMode) -> (App, Entity, Entity, Entity) {
         key
     };
     app.world_mut().get_mut::<DocumentSource>(source).unwrap().key = Some(key);
-    app.add_systems(Update, super::super::commands::bind.before(control::input));
+    super::super::commands::install_test_controls(&mut app);
     let undo = app.world_mut().spawn((
         crate::components::SceneEditorActionButton(crate::types::EditorAction::Undo),
         feathrise_editor_ui::EditorButtonClick::default(),
@@ -659,6 +659,28 @@ fn shared_click(app: &mut App, entity: Entity) {
     app.update();
     app.world_mut().entity_mut(entity).insert(feathrise_editor_ui::EditorButtonClick::default());
     app.update();
+}
+
+#[test]
+fn local_text_history_rejects_pressed_undo_and_redo_after_another_edit() {
+    use feathrise_editor_ui::EditorButtonClick;
+    use super::components::HistoryAction;
+    let (mut app, source) = app("原文");
+    app.add_systems(Update, super::super::commands::bind.after(session::capture_edits).before(control::input));
+    let undo = app.world_mut().spawn((HistoryAction::Undo, EditorButtonClick::default())).id();
+    let redo = app.world_mut().spawn((HistoryAction::Redo, EditorButtonClick::default())).id();
+    insert(&mut app, source, "甲");
+    app.world_mut().entity_mut(undo).insert(EditorButtonClick::triggered());
+    app.world_mut().entity_mut(redo).insert(EditorButtonClick::triggered());
+    insert(&mut app, source, "乙");
+    for button in [undo, redo] {
+        assert!(!app.world().get::<EditorButtonClick>(button).unwrap().is_clicked());
+    }
+    assert_eq!(app.world().get::<EditableText>(source).unwrap().value(), "原文甲乙");
+    shared_click(&mut app, undo);
+    assert!(app.world().resource::<DocumentState>().current().unwrap().history.can_redo());
+    shared_click(&mut app, redo);
+    assert_eq!(app.world().get::<EditableText>(source).unwrap().value(), "原文甲乙");
 }
 
 #[test]
@@ -697,6 +719,28 @@ fn shared_ui_history_cancels_old_file_generation_click_and_keeps_other_input_sho
 }
 
 #[test]
+fn shared_ui_history_uses_configured_shortcuts_without_falling_back_to_scene() {
+    use feathrise_editor_core::{EditorKeyBinding, EditorSettings, EditorShortcutAction};
+    let (mut app, source, _undo, _redo) = ui_app(ViewMode::Edit);
+    app.world_mut().resource_mut::<InputFocus>().set(source, FocusCause::Navigated);
+    let ctrl = |key| Some(EditorKeyBinding { control: true, ..EditorKeyBinding::plain(key) });
+    let mut settings = app.world_mut().resource_mut::<EditorSettings>();
+    settings.editor_keybindings.assign(EditorShortcutAction::Undo, ctrl(KeyCode::KeyK)).unwrap();
+    settings.editor_keybindings.assign(EditorShortcutAction::Redo, ctrl(KeyCode::KeyJ)).unwrap();
+    let dirty = |app: &App| app.world().resource::<DocumentState>().current().unwrap().dirty();
+    chord(&mut app, KeyCode::KeyZ, false);
+    assert!(dirty(&app));
+    chord(&mut app, KeyCode::KeyK, false);
+    assert!(!dirty(&app));
+    chord(&mut app, KeyCode::KeyZ, true);
+    assert!(!dirty(&app));
+    chord(&mut app, KeyCode::KeyJ, false);
+    assert!(dirty(&app));
+    let editor = app.world().resource::<crate::resources::SceneEditorState>();
+    assert!(!editor.undo_requested && !editor.redo_requested);
+}
+
+#[test]
 fn shared_ui_history_waits_for_native_input_and_ime_confirmation() {
     let (mut app, source, undo, _redo) = ui_app(ViewMode::Edit);
     app.world_mut().resource_mut::<crate::resources::EditorTextInputGuard>().block_shortcuts = true;
@@ -714,6 +758,10 @@ fn shared_ui_history_waits_for_native_input_and_ime_confirmation() {
 
 #[test]
 fn shared_ui_history_waits_for_property_paste_and_queued_edits_in_both_modes() {
+    let dispatch = |app: &mut App| {
+        app.world_mut().run_system_cached(crate::ui::actions::handle_editor_action_buttons).unwrap();
+        app.world_mut().run_system_cached(super::super::commands::receive).unwrap();
+    };
     for mode in [ViewMode::Preview, ViewMode::Edit] {
         for redo in [false, true] {
             for paste in [false, true] {
@@ -730,7 +778,7 @@ fn shared_ui_history_waits_for_property_paste_and_queued_edits_in_both_modes() {
                 let field = app.world_mut().spawn((super::super::ui_layout::Field::Width, text)).id();
                 app.world_mut().entity_mut(button).insert(feathrise_editor_ui::EditorButtonClick::triggered());
                 // 定点停在官方队列采用之前，验证真实历史接收端拒绝跨过属性输入。
-                app.world_mut().run_system_cached(control::input).unwrap();
+                dispatch(&mut app);
                 assert_eq!(app.world().resource::<DocumentState>().current().unwrap().revision, before);
                 {
                     let mut text = app.world_mut().get_mut::<EditableText>(field).unwrap();
@@ -738,11 +786,11 @@ fn shared_ui_history_waits_for_property_paste_and_queued_edits_in_both_modes() {
                     text.pending_paste = None;
                     text.pending_edits.clear();
                 }
-                app.world_mut().run_system_cached(control::input).unwrap();
+                dispatch(&mut app);
                 assert_eq!(app.world().resource::<DocumentState>().current().unwrap().revision, before,
                     "输入完成后不能补发已经拒收的旧点击");
                 app.world_mut().entity_mut(button).insert(feathrise_editor_ui::EditorButtonClick::triggered());
-                app.world_mut().run_system_cached(control::input).unwrap();
+                dispatch(&mut app);
                 assert!(app.world().resource::<DocumentState>().current().unwrap().revision > before);
             }
         }

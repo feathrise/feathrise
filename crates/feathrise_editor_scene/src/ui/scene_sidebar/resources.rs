@@ -68,6 +68,7 @@ impl SceneSidebarInputContext<'_> {
 pub(super) struct SidebarSources<'w, 's> {
     pub(super) hosted: Option<Res<'w, crate::workbench::WorkbenchModel>>, // 新宿主只开放已接通的真实动作；一体入口保持原资格。
     pub(super) editor: Res<'w, SceneEditorState>,
+    pub(super) form: Res<'w, crate::resources::NewSceneForm>,
     pub(super) browser: Res<'w, SceneBrowserState>,
     pub(super) index: Res<'w, SceneBrowserIndexState>,
     pub(super) drag: Res<'w, SceneBrowserDragState>,

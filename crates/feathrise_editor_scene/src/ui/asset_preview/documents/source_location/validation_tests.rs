@@ -35,7 +35,9 @@ fn fixture() -> (App, Entity, Entity, Entity) {
         .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(a.clone()), ..default() });
     app.world_mut().run_system_once(|mut commands: Commands, scenes: Res<SceneDocuments>| {
         commands.spawn(Node::default()).with_children(|tabs| {
-            spawn_scene_tabs(tabs, &Handle::default(), &scenes, None, PresetWorkspaceTab::Document);
+            feathrise_editor_ui::workspace_tabs::TabList::default().sync(tabs, (), &Handle::default(), |row| {
+                spawn_scene_tabs(row, &scenes, None, PresetWorkspaceTab::Document);
+            });
         });
     }).unwrap();
     let buttons = app.world_mut().query::<(Entity, &SceneDocumentButton)>().iter(app.world())

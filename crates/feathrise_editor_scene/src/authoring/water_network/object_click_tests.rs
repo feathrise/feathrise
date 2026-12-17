@@ -6,7 +6,7 @@ use crate::{
         EditorAuthoringSession,
         terrain_ground::{CursorIdentity, TerrainGroundCursor},
     },
-    resources::SceneEditorState,
+    resources::{SceneCursorHit, SceneEditorState},
     types::{EditorTool, EditorView},
 };
 use bevy::prelude::*;
@@ -65,20 +65,21 @@ fn fixture() -> (SceneEditorState, EditorAuthoringSession, TerrainGroundCursor) 
 
 #[test]
 fn deferred_object_river_click_consumes_only_a_completed_point_once() {
-    let (mut editor, session, ground) = fixture();
+    let (editor, session, ground) = fixture();
     let mut pending = capture(&editor, &session, &ground);
     assert!(pending.is_some());
     // 按下时只有冻结身份；悬停不构成点击，松手后正式完成点仍可被一次消费。
-    editor.cursor_world = Some(Vec3::splat(99.));
-    assert!(take(&mut pending, &mut editor, &session, Some(&ground)).is_none());
+    let mut cursor_hit = SceneCursorHit::default();
+    cursor_hit.cursor_world = Some(Vec3::splat(99.));
+    assert!(take(&mut pending, &editor, &mut cursor_hit, &session, Some(&ground)).is_none());
     assert!(pending.is_some());
-    editor.ground_click_world = Some(Vec3::new(3., 2., 7.));
+    cursor_hit.ground_click_world = Some(Vec3::new(3., 2., 7.));
     assert_eq!(
-        take(&mut pending, &mut editor, &session, Some(&ground)),
+        take(&mut pending, &editor, &mut cursor_hit, &session, Some(&ground)),
         Some(Vec3::new(3., 2., 7.))
     );
     assert!(pending.is_none());
-    assert!(editor.ground_click_world.is_none());
+    assert!(cursor_hit.ground_click_world.is_none());
 }
 
 #[test]
@@ -86,7 +87,8 @@ fn changed_scene_river_revision_canvas_or_input_authority_rejects_old_river_poin
     for branch in 0..5 {
         let (mut editor, mut session, mut ground) = fixture();
         let mut pending = capture(&editor, &session, &ground);
-        editor.ground_click_world = Some(Vec3::ONE);
+        let mut cursor_hit = SceneCursorHit::default();
+        cursor_hit.ground_click_world = Some(Vec3::ONE);
         match branch {
             0 => editor.selected_scene_id = Some(feathrise_scene_content::SceneId::parse("OTHER-map").unwrap()),
             1 => {
@@ -105,7 +107,7 @@ fn changed_scene_river_revision_canvas_or_input_authority_rejects_old_river_poin
             _ => ground.cancel_click(),
         }
         assert!(
-            take(&mut pending, &mut editor, &session, Some(&ground)).is_none(),
+            take(&mut pending, &editor, &mut cursor_hit, &session, Some(&ground)).is_none(),
             "分支{branch}不得复活旧点"
         );
         assert!(pending.is_none());
@@ -114,15 +116,16 @@ fn changed_scene_river_revision_canvas_or_input_authority_rejects_old_river_poin
 
 #[test]
 fn completed_other_terrain_or_removed_draft_cannot_append_to_current_river() {
-    let (mut editor, mut session, mut ground) = fixture();
+    let (editor, mut session, mut ground) = fixture();
     let mut pending = capture(&editor, &session, &ground);
-    editor.ground_click_world = Some(Vec3::ONE);
+    let mut cursor_hit = SceneCursorHit::default();
+    cursor_hit.ground_click_world = Some(Vec3::ONE);
     ground.click_terrain = Some(TerrainId::parse("overlap-ground").unwrap());
-    assert!(take(&mut pending, &mut editor, &session, Some(&ground)).is_none());
+    assert!(take(&mut pending, &editor, &mut cursor_hit, &session, Some(&ground)).is_none());
     assert!(pending.is_none());
     let mut pending = capture(&editor, &session, &ground);
     session.draft = None;
-    assert!(take(&mut pending, &mut editor, &session, Some(&ground)).is_none());
+    assert!(take(&mut pending, &editor, &mut cursor_hit, &session, Some(&ground)).is_none());
     assert!(pending.is_none());
 }
 
@@ -165,7 +168,7 @@ fn object_river_three_released_clicks_follow_original_collider_and_history() {
         }
         until(&mut app, |app| {
             app.world()
-                .resource::<SceneEditorState>()
+                .resource::<SceneCursorHit>()
                 .cursor_world
                 .is_some()
         });

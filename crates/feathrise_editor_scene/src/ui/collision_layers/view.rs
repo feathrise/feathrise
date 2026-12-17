@@ -6,13 +6,10 @@ use bevy::{
     ui::FocusPolicy,
 };
 use feathrise_editor_core::EditorTextInput;
-use feathrise_editor_ui::data_table::{self, Column, Table};
+use feathrise_editor_ui::{data_table::{self, Column, Table}, workspace_tabs::{TabKey, TabList}};
 
 #[derive(Component)]
 pub(super) struct Body;
-
-#[derive(Component)]
-struct Tab;
 
 #[derive(Component, Clone, Copy)]
 enum Part {
@@ -344,37 +341,26 @@ fn present_tab(
     domains: Res<WorkspaceDomainState>,
     server: Res<AssetServer>,
     hosts: Query<Entity, With<PresetWorkspaceTabHost>>,
-    tabs: Query<Entity, With<Tab>>,
-    mut previous: Local<Option<(Entity, u64, bool, bool)>>,
+    mut tabs: Local<TabList>,
+    mut previous: Local<Option<(Entity, bool, bool)>>,
 ) {
     let open = domains.is_open(TAB);
     let active = open && workspace.active_tab == TAB;
     let Ok(host) = hosts.single() else { return };
-    let key = (host, domains.presented_revision, open, active);
+    let key = (host, open, active);
     if *previous == Some(key) {
         return;
     }
     *previous = Some(key);
-    for tab in &tabs {
-        commands.entity(tab).try_despawn();
-    }
-    if open {
-        let font = feathrise_editor_core::editor_font(&server, feathrise_editor_core::FONT_PATH);
-        commands.entity(host).with_children(|p| {
-            p.spawn((Tab, feathrise_editor_ui::workspace_tabs::tab_list_node()))
-                .with_children(|r| {
-                    feathrise_editor_ui::workspace_tabs::spawn_preset_tab(
-                        r,
-                        &font,
-                        "碰撞层与关系",
-                        OpenCollisionSettings,
-                        Action::Close,
-                        active,
-                        false,
-                    )
-                });
+    let font = feathrise_editor_core::editor_font(&server, feathrise_editor_core::FONT_PATH);
+    commands.entity(host).with_children(|parent| {
+        tabs.sync(parent, (), &font, |row| {
+            if open {
+                row.tab(TabKey::Preset(TAB), "碰撞层与关系", false, active, false,
+                    || (OpenCollisionSettings, Action::Close));
+            }
         });
-    }
+    });
 }
 
 #[derive(Default)]

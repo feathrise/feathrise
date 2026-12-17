@@ -1,4 +1,5 @@
 //! 边界真实输入门、缺页拖动和单墙撤销回归；不安装渲染或访问场景文件。
+use crate::resources::SceneCursorHit;
 use super::*;
 use crate::viewport::modes::ViewportModeState;
 use crate::authoring::boundary::placement::{BoundarySketch, BoundaryView, cancel_sketch};
@@ -40,11 +41,11 @@ fn app(clipmap: bool) -> App {
             selected_boundary_path: Some((map.clone(), id)),
             ..default()
         })
+        .insert_resource(SceneCursorHit { cursor_world: Some(Vec3::new(4., 400., 3.)), ..Default::default() })
         .insert_resource(SceneEditorState {
             open: true,
             tool: EditorTool::Boundary,
             selected_scene_id: Some(map),
-            cursor_world: Some(Vec3::new(4., 400., 3.)),
             ..default()
         })
         .insert_resource(SceneEditorViewportState {
@@ -95,7 +96,7 @@ fn begin(app: &mut App, role: SceneBoundaryRole) {
 }
 
 fn click(app: &mut App, at: Vec3) {
-    app.world_mut().resource_mut::<SceneEditorState>().cursor_world = Some(at);
+    app.world_mut().resource_mut::<SceneCursorHit>().cursor_world = Some(at);
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     app.update();
     let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();

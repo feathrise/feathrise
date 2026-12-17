@@ -5,7 +5,7 @@ use super::{PuddleAuthoringState, PuddleSnapshot, apply_snapshot}; // 唯一版�
 use crate::viewport::vegetation_ground::{GroundCursorTarget, VegetationGroundCursor}; // 独立积水只受理共享精确光标的当前完成点。
 use crate::{
     components::SceneEditorViewport,
-    resources::SceneEditorState,
+    resources::{SceneCursorHit, SceneEditorState},
     types::{EditorTool, EditorView},
 };
 use bevy::prelude::*; // ECS、输入和实时计时。
@@ -20,7 +20,8 @@ pub(crate) fn apply_puddle_brush(
     keys: Res<ButtonInput<KeyCode>>,      // Shift擦除、Ctrl选择。
     time: Res<Time<Real>>,                // 编辑器笔刷不随世界暂停冻结。
     viewport: Query<&RelativeCursorPosition, With<SceneEditorViewport>>, // 防止侧栏点击穿透。
-    mut editor: ResMut<SceneEditorState>,   // 公共笔刷半径及强度。
+    mut editor: ResMut<SceneEditorState>, // 公共笔刷半径及强度。
+    cursor_hit: Res<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>, // 当前完整草稿与撤销栈。
     mut state: ResMut<PuddleAuthoringState>, // 单在途操作和尾段。
     scrub: Res<crate::resources::SceneEditorNumericScrubMouseGuard>, // 数值拖动不能绘制场景。
@@ -181,11 +182,11 @@ pub(crate) fn apply_puddle_brush(
                     })
                 })
             })
-            .filter(|world| editor.brush_cursor_world == Some(*world)) // 模式浮层撤销点后不能穿透绘制。
+            .filter(|world| cursor_hit.brush_cursor_world == Some(*world)) // 模式浮层撤销点后不能穿透绘制。
     } else {
-        editor.brush_cursor_world
+        cursor_hit.brush_cursor_world
     };
-    let paint_point = super::super::terrain_documents::paint_point(&session, &editor, paint_point);
+    let paint_point = super::super::terrain_documents::paint_point(&session, &editor, &cursor_hit, paint_point);
     let starting = context
         && !control
         && !state.busy()

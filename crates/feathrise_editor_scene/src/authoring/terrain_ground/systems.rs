@@ -3,7 +3,7 @@ use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, futures::check_ready}};
 use feathrise_scene::TerrainObjectQueries;
 use std::sync::Arc;
 use super::{index::TerrainGroundSnapshot, resources::*};
-use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState};
+use crate::{authoring::EditorAuthoringSession, resources::{SceneCursorHit, SceneEditorState}};
 
 pub(crate) fn capture(editor: Res<SceneEditorState>, mut session: ResMut<EditorAuthoringSession>,
     mut state: ResMut<TerrainGroundCapture>, queries: TerrainObjectQueries,
@@ -49,7 +49,8 @@ pub(crate) fn capture(editor: Res<SceneEditorState>, mut session: ResMut<EditorA
         }
     }
 }
-pub(super) fn cursor(mut editor: ResMut<SceneEditorState>, session: Res<EditorAuthoringSession>, mut cursor: ResMut<TerrainGroundCursor>,
+pub(super) fn cursor(mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>, session: Res<EditorAuthoringSession>, mut cursor: ResMut<TerrainGroundCursor>,
     ownership: (
         Option<Res<crate::resources::SceneEditorNumericScrubMouseGuard>>,
         Option<Res<crate::resources::SceneBrowserState>>,
@@ -104,8 +105,8 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>, session: Res<EditorAu
             || current.as_ref().is_none_or(|ground| !Arc::ptr_eq(ground, &work.snapshot))));
     if !input_available || pending_changed || running_changed {
         cursor.cancel_click(); // 阻塞帧立即换票；解锁、相机或偏好恢复后，旧原始射线也不能重新获得点击权限。
-        editor.ground_click_world = None;
-        editor.ground_click_is_lower_layer = false;
+        cursor_hit.ground_click_world = None;
+        cursor_hit.ground_click_is_lower_layer = false;
     }
     if !input_available || cursor.display.as_ref().is_some_and(|sample|
         sample.authority != cursor.click_ticket
@@ -143,7 +144,7 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>, session: Res<EditorAu
                 // 连续鼠标移动只改变射线位置，不能把真实后台完成点当成悬停过期而永久饿死。
             }
             if strict_context && work.click && input_available && work.click_ticket == cursor.click_ticket {
-                if let Some(hit) = &result { editor.ground_click_world = Some(hit.point); editor.ground_click_is_lower_layer=hit.lower_layer; cursor.click_terrain = Some(hit.terrain.clone()); cursor.click_snap = work.click_snap; }
+                if let Some(hit) = &result { cursor_hit.ground_click_world = Some(hit.point); cursor_hit.ground_click_is_lower_layer=hit.lower_layer; cursor.click_terrain = Some(hit.terrain.clone()); cursor.click_snap = work.click_snap; }
                 else { editor.status = "本次单击没有命中真实地形表面".into(); }
             }
             if strict_context && cursor.ray == Some(work.ray) { cursor.accepted = Some((work.snapshot, work.ray, work.hidden, result)); }
@@ -151,11 +152,11 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>, session: Res<EditorAu
     }
     if !input_available {
         cursor.accepted = None; cursor.terrain = None; cursor.volume_ray = None;
-        editor.brush_terrain_id = None;
+        cursor_hit.brush_terrain_id = None;
         // 旧单地形由相机系统发布真实GLB命中；多对象查询退出时只回收自己的槽，不能抹掉另一条拾取路径。
         if owns_cursor {
-            editor.cursor_world = None; editor.brush_cursor_world = None;
-            editor.cursor_triangle = None; editor.brush_cursor_triangle = None;
+            cursor_hit.cursor_world = None; cursor_hit.brush_cursor_world = None;
+            cursor_hit.cursor_triangle = None; cursor_hit.brush_cursor_triangle = None;
         }
         return; // 阻塞只轮询既有任务；解锁后可恢复悬停，但必须有新按下才重新获得点击权限。
     }
@@ -174,9 +175,9 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>, session: Res<EditorAu
     }
     cursor.terrain = terrain;
     cursor.volume_ray=volume_ray;
-    editor.brush_terrain_id = cursor.terrain.clone();
-    editor.cursor_world = point; editor.brush_cursor_world = editor.cursor_world;
-    editor.cursor_triangle = None; editor.brush_cursor_triangle = None;
+    cursor_hit.brush_terrain_id = cursor.terrain.clone();
+    cursor_hit.cursor_world = point; cursor_hit.brush_cursor_world = cursor_hit.cursor_world;
+    cursor_hit.cursor_triangle = None; cursor_hit.brush_cursor_triangle = None;
     if cursor.work.is_some() {
         cursor.paint_pending = paint_available && !paint_completed && cursor.paint_hit.is_none()
             && cursor.work.as_ref().is_some_and(|work| cursor.identity.as_ref().is_some_and(|identity|

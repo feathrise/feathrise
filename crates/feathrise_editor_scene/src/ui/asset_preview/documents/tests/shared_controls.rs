@@ -28,8 +28,10 @@ fn shared_app(fixture: &Fixture) -> (App, Entity) {
         .init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<bevy::input_focus::InputFocus>()
-        .add_systems(Update, (commands::bind, interaction::actions).chain().before(session::drive_tasks))
+        .add_systems(Update, interaction::actions.before(crate::ui::actions::handle_editor_shortcuts)
+            .before(session::drive_tasks))
         .add_systems(Update, crate::ui::world_session::sync_editor_world_controls.after(session::drive_tasks));
+    commands::install_test_controls(&mut app);
     let save = app.world_mut().spawn((SceneEditorActionButton(EditorAction::Save), EditorButtonClick::default(), Node::default())).id();
     app.update();
     (app, save)
@@ -119,5 +121,33 @@ fn shared_ui_save_waits_for_property_paste_and_queued_edits_in_both_modes() {
             assert_eq!(std::fs::read_to_string(fixture.root.join("layout.rs")).unwrap(),
                 "// feathrise-ui: editable\n// 新内容\n");
         }
+    }
+}
+
+#[test]
+fn shared_ui_request_does_not_follow_a_new_revision_or_reopened_tab() {
+    use bevy::ecs::system::RunSystemOnce;
+    let fixture = Fixture::new();
+    fixture.write("unused");
+    let original = "// feathrise-ui: editable\n// 原文\n";
+    std::fs::write(fixture.root.join("layout.rs"), original).unwrap();
+    let (mut app, _) = shared_app(&fixture);
+    for reopen in [false, true] {
+        let request = app.world_mut().run_system_once(|commands: commands::DocumentCommands| {
+            commands.request(EditorAction::Save)
+        }).unwrap().unwrap();
+        {
+            let mut docs = app.world_mut().resource_mut::<DocumentState>();
+            if reopen {
+                docs.expanded.as_mut().unwrap().id += 1;
+            } else {
+                docs.current_mut().unwrap().edit("// feathrise-ui: editable\n// 再次修改\n");
+            }
+        }
+        app.world_mut().write_message(request);
+        app.update();
+        settle(&mut app);
+        assert!(app.world().resource::<DocumentState>().current().unwrap().dirty());
+        assert_eq!(std::fs::read_to_string(fixture.root.join("layout.rs")).unwrap(), original);
     }
 }

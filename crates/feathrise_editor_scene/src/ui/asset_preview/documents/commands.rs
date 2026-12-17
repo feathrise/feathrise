@@ -1,14 +1,18 @@
 //! 中央界面、动画状态机和剧情演出共用文档保存和历史，命令按当前文件身份发出。
 
-use super::{components::SharedDocumentTarget, resources::DocumentState, types::{Document, SourceKey, UiDocumentCommandStatus}, ui_layout::UiLayouts};
+mod text;
+pub(super) use text::{DocumentShortcuts, NativeText};
+
+use super::{components::{DocumentAction, SharedDocumentTarget, TextTarget}, resources::DocumentState, types::{Document, UiDocumentCommandStatus}, ui_layout::UiLayouts};
 use super::super::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace};
 use crate::{components::SceneEditorActionButton, types::EditorAction};
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use bevy::{ecs::system::SystemParam, prelude::*};
 use super::animation_controller::Studio;
-use crate::resources::SceneEditorState;
-use feathrise_editor_ui::EditorButtonClick;
+use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState, ui::asset_preview::weights::WeightCommands};
+use feathrise_editor_ui::{EditorButtonClick, workspace_tabs::WorkspaceTabButton};
+use feathrise_editor_documents_model::history::components::HistoryAction;
 use feathrise_editor_animation_model::{
     data::AnimationDocument, host::AnimationHost, media::AssetPreviewContent,
     resources::{PendingAction, Session},
@@ -23,8 +27,14 @@ impl DocumentState {
         })
     }
 
-    pub(super) fn ui_layout_target(&self) -> Option<SourceKey> {
-        self.ui_layout_in_center().then(|| self.current().unwrap().source_key())
+    pub(super) fn text_target(&self) -> Option<TextTarget> {
+        let doc = self.current()?;
+        Some(TextTarget {
+            key: doc.source_key(),
+            revision: doc.revision,
+            tab: self.active_tab_id(),
+            mode: doc.mode,
+        })
     }
 
     pub(crate) fn ui_layout_command_status(&self, layouts: Option<&UiLayouts>) -> Option<super::types::UiDocumentCommandStatus> {
@@ -49,35 +59,48 @@ impl DocumentState {
 }
 
 impl SharedDocumentTarget {
-    pub(super) fn matches(&self, documents: &DocumentState) -> bool {
-        self.ui_layout.is_some() && self.ui_layout == documents.ui_layout_target()
+    pub(super) fn matches_text(&self, documents: &DocumentState) -> bool {
+        self.text.as_ref().is_some_and(|target| target.matches(documents))
     }
 }
 
-/// 在所有按钮接收端之前换绑身份，防止旧按下在另一标签上松开后执行。
+/// 顶栏和正文共用手势换代。稳定帧只比较借用的身份，不复制路径或场景名，也不遍历工作区标签。
 pub(super) fn bind(
     mut commands: Commands,
     documents: DocumentCommands,
-    mut buttons: Query<(Entity, &SceneEditorActionButton, &mut EditorButtonClick, Option<&mut SharedDocumentTarget>)>,
+    session: Option<Res<EditorAuthoringSession>>,
+    weights: WeightCommands,
+    mut header: Local<SharedDocumentTarget>,
+    mut native: Local<SharedDocumentTarget>,
+    mut buttons: Query<
+        (Entity, AnyOf<(&SceneEditorActionButton, &DocumentAction, &HistoryAction)>,
+            &mut EditorButtonClick, Option<&mut SharedDocumentTarget>),
+        (Without<WorkspaceTabButton>, Without<super::rules::AuthorButton>),
+    >,
 ) {
-    let active = documents.workspace.as_ref().map(|workspace| workspace.active_tab);
-    let central = documents.documents.as_deref().filter(|_| active.is_none_or(|tab| tab == PresetWorkspaceTab::Document));
-    let next = SharedDocumentTarget {
-        ui_layout: central.and_then(DocumentState::ui_layout_target),
-        visual_document: documents.visual_document().map(Document::source_key),
-        glb: documents.glb().zip(documents.animation.as_deref())
-            .map(|((tab, _, _), animation)| (tab, animation.source_revision())),
-        preset_tab: active.filter(|tab| matches!(tab, PresetWorkspaceTab::Surface(_) | PresetWorkspaceTab::Vegetation(_) | PresetWorkspaceTab::Water(_))),
-    };
-    for (entity, action, mut click, binding) in &mut buttons {
-        if !matches!(action.0, EditorAction::Save | EditorAction::Undo | EditorAction::Redo) { continue; }
+    if let Some(changed) = documents.changed_binding(&header, session.as_deref(), &weights) {
+        *header = changed;
+    }
+    if let Some(docs) = documents.documents.as_deref().filter(|docs| docs.visible) {
+        if !native.matches_text(docs) { native.text = docs.text_target(); }
+    } else {
+        native.text = None;
+    }
+    for (entity, (shared, local, history), mut click, binding) in &mut buttons {
+        let next = if shared.is_some_and(|button| button.0.is_document_command()) {
+            &*header
+        } else if local == Some(&DocumentAction::Save) || history.is_some() {
+            &*native
+        } else {
+            continue;
+        };
         if let Some(mut binding) = binding {
-            if *binding != next {
+            if *binding != *next {
                 click.invalidate();
                 *binding = next.clone();
             }
         } else {
-            if next != SharedDocumentTarget::default() { click.invalidate(); }
+            if next.scene.is_none() && *next != SharedDocumentTarget::default() { click.invalidate(); }
             commands.entity(entity).insert(next.clone());
         }
     }
@@ -121,8 +144,8 @@ pub(in crate::ui) struct RequestDocumentCommand {
 }
 
 enum CommandTarget {
-    Text { key: SourceKey, revision: u64 },
-    Glb { tab: Option<u64>, source_revision: u64, document: Weak<AnimationDocument> },
+    Text(TextTarget),
+    Glb { tab: Option<u64>, source_revision: u64, cursor: usize, document: Weak<AnimationDocument> },
 }
 
 fn glb_status<'a>(
@@ -187,15 +210,48 @@ pub(crate) struct DocumentCommands<'w> {
 }
 
 impl DocumentCommands<'_> {
+    pub(in crate::ui) fn changed_binding(
+        &self,
+        previous: &SharedDocumentTarget,
+        session: Option<&EditorAuthoringSession>,
+        weights: &WeightCommands,
+    ) -> Option<SharedDocumentTarget> {
+        let tab = self.workspace.as_ref().map(|workspace| workspace.active_tab);
+        let mut target = SharedDocumentTarget::default();
+        if let Some(tab @ (PresetWorkspaceTab::Surface(_) | PresetWorkspaceTab::Vegetation(_) | PresetWorkspaceTab::Water(_))) = tab {
+            target.preset_tab = Some(tab);
+        } else if let Some(documents) = self.text_document() {
+            if previous.matches_text(documents) { return None; }
+            target.text = documents.text_target();
+        } else if let Some((tab, model, _)) = self.glb() {
+            target.glb = Some((tab, self.animation.as_ref()?.source_revision(), model.cursor));
+        } else if let Some(binding) = weights.binding() {
+            target.weights = Some(binding);
+        } else if tab == Some(PresetWorkspaceTab::Scene) && let Some(session) = session
+            && let Some(draft) = &session.draft
+        {
+            if previous.scene.as_ref().is_some_and(|(id, rev)| *id == draft.scene_id && *rev == session.revision) {
+                return None;
+            }
+            target.scene = Some((draft.scene_id.clone(), session.revision));
+        }
+        (previous != &target).then_some(target)
+    }
+
+    pub(in crate::ui) fn has_glb_target(&self) -> bool {
+        self.text_document().is_none() && self.glb().is_some()
+    }
+
     fn cinematic_active(&self) -> bool {
         self.workspace.as_ref().is_some_and(|workspace| workspace.active_tab == PresetWorkspaceTab::Scene)
             && self.documents.as_deref().is_some_and(super::cinematic::in_scene)
     }
 
-    fn visual_document(&self) -> Option<&Document> {
+    fn text_document(&self) -> Option<&DocumentState> {
         let documents = self.documents.as_deref()?;
-        (self.cinematic_active() || self.workspace.as_ref().is_none_or(|workspace|
-            workspace.active_tab == PresetWorkspaceTab::Document)).then(|| current(documents)).flatten()
+        let center = self.workspace.as_ref().is_none_or(|workspace| workspace.active_tab == PresetWorkspaceTab::Document);
+        (self.cinematic_active() || center && (current(documents).is_some() || documents.ui_layout_in_center()))
+            .then_some(documents)
     }
 
     pub(in crate::ui) fn status(&self) -> Option<super::types::UiDocumentCommandStatus> {
@@ -221,17 +277,17 @@ impl DocumentCommands<'_> {
     }
 
     pub(in crate::ui) fn request(&self, action: EditorAction) -> Option<RequestDocumentCommand> {
-        if !matches!(action, EditorAction::Save | EditorAction::Undo | EditorAction::Redo)
+        if !action.is_document_command()
             || self.status()?.reason(action).is_some() { return None; }
-        if let Some(doc) = self.visual_document() {
-            return Some(RequestDocumentCommand { action, target: CommandTarget::Text { key: doc.source_key(), revision: doc.revision } });
+        if let Some(documents) = self.text_document() {
+            return Some(RequestDocumentCommand { action, target: CommandTarget::Text(documents.text_target()?) });
         }
         if let Some((tab, session, _)) = self.glb() {
             return Some(RequestDocumentCommand { action,
                 target: CommandTarget::Glb { tab, source_revision: self.animation.as_ref()?.source_revision(),
-                    document: Arc::downgrade(&session.document) } });
+                    cursor: session.cursor, document: Arc::downgrade(&session.document) } });
         }
-        None // 原生界面由自己的输入端接收命令。
+        None
     }
 
     fn glb(&self) -> Option<(Option<u64>, &Session, UiDocumentCommandStatus)> {
@@ -240,7 +296,7 @@ impl DocumentCommands<'_> {
     }
 }
 
-fn receive(
+pub(super) fn receive(
     mut requests: MessageReader<RequestDocumentCommand>,
     mut documents: ResMut<DocumentState>,
     studio: Option<Res<Studio>>,
@@ -251,17 +307,26 @@ fn receive(
     sidebar: Option<Res<SceneEditorSidebarState>>,
     host: Option<Res<AnimationHost>>,
     mut animation: Option<ResMut<AnimationEditorState>>,
+    mut native: NativeText,
+    guard: Option<Res<crate::resources::EditorTextInputGuard>>,
+    replacement: Option<Res<super::search::AssetReplaceState>>,
 ) {
     for request in requests.read() {
-        if !editor.open || editor.close_requested { continue; }
-        let (key, revision) = match &request.target {
-            CommandTarget::Text { key, revision } => (key, *revision),
-            CommandTarget::Glb { tab, source_revision, document } => {
+        if !editor.open || editor.close_requested || editor.new_scene_dialog_open
+            || editor.scene_transition_in_progress || editor.pending_scene_transition.is_some()
+            || editor.unsaved_changes_confirmation_open()
+            || guard.as_ref().is_some_and(|guard| guard.block_shortcuts)
+        {
+            continue;
+        }
+        let target = match &request.target {
+            CommandTarget::Text(target) => target,
+            CommandTarget::Glb { tab, source_revision, cursor, document } => {
                 if let (Some(media), Some(workspace), Some(preview), Some(animation)) =
                     (media.as_deref(), workspace.as_deref(), preview.as_deref(), animation.as_deref_mut())
                     && let Some((active_tab, session, status)) = glb_status(
                         &documents, media, workspace.active_tab, preview, animation, sidebar.as_deref(), host.as_deref())
-                    && active_tab == *tab && Arc::as_ptr(&session.document) == document.as_ptr()
+                    && active_tab == *tab && session.cursor == *cursor && Arc::as_ptr(&session.document) == document.as_ptr()
                     && animation.source_revision() == *source_revision
                     && status.reason(request.action).is_none()
                 {
@@ -280,16 +345,13 @@ fn receive(
         let tab = workspace.as_ref().map_or(PresetWorkspaceTab::Document, |workspace| workspace.active_tab);
         if !(tab == PresetWorkspaceTab::Document && documents.in_center()
             || super::cinematic::in_scene(&documents) && documents.cinematic_in_scene(&editor, tab))
-            || status(&documents, studio.as_deref()).is_none_or(|status| status.reason(request.action).is_some())
-            || current(&documents).is_none_or(|doc| &doc.source_key() != key || doc.revision != revision)
         { continue; }
-        // 排队后切标签、确认另一笔编辑或打开弹框，都不能把旧命令写入新的作者现场。
-        match request.action {
-            EditorAction::Save => documents.request_save(),
-            EditorAction::Undo | EditorAction::Redo => {
-                if let Some(doc) = documents.current_mut() { doc.travel(request.action == EditorAction::Redo); }
+        if documents.ui_layout_in_center() {
+            if !replacement.as_ref().is_some_and(|state| state.preview_visible()) {
+                native.apply(&mut documents, target, request.action);
             }
-            _ => {}
+        } else if status(&documents, studio.as_deref()).is_some_and(|status| status.reason(request.action).is_none()) {
+            target.apply(&mut documents, request.action, None);
         }
     }
 }
@@ -301,6 +363,17 @@ pub(super) fn install(app: &mut App) {
             .after(crate::ui::actions::handle_editor_shortcuts)
             .before(super::session::sync_selection)
             .in_set(crate::SceneEditorSystemSet::Input));
+}
+
+#[cfg(test)]
+pub(super) fn install_test_controls(app: &mut App) {
+    crate::ui::action_availability::install_test_commands(app);
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Document;
+    install(app);
+    app.add_systems(Update, bind
+        .after(super::session::capture_edits)
+        .before(super::interaction::actions)
+        .before(crate::ui::actions::handle_editor_action_buttons));
 }
 
 #[cfg(test)]
@@ -331,6 +404,29 @@ mod tests {
             app.update();
             assert!(!app.world().get::<EditorButtonClick>(save).unwrap().is_clicked());
         }
+    }
+
+    #[test]
+    fn shared_header_checks_scene_revision_at_binding_and_dispatch() {
+        use crate::ui::actions::handle_editor_action_buttons;
+        let mut app = crate::ui::action_availability::test_editor_app(true);
+        app.add_systems(Update, bind.before(handle_editor_action_buttons));
+        app.world_mut().resource_mut::<SceneEditorState>().dirty = true;
+        let save = app.world_mut().spawn((
+            SceneEditorActionButton(EditorAction::Save), EditorButtonClick::default(),
+        )).id();
+        app.update();
+        app.world_mut().entity_mut(save).insert(EditorButtonClick::triggered());
+        app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1;
+        // 用一次独立消费模拟绑定后、按钮执行前恰好采用另一笔作者编辑。
+        app.world_mut().run_system_once(handle_editor_action_buttons).unwrap();
+        assert!(!app.world().resource::<SceneEditorState>().save_requested);
+        app.update();
+        assert!(!app.world().get::<EditorButtonClick>(save).unwrap().is_clicked());
+        assert!(!app.world().resource::<SceneEditorState>().save_requested);
+        app.world_mut().entity_mut(save).insert(EditorButtonClick::triggered());
+        app.update();
+        assert!(app.world().resource::<SceneEditorState>().save_requested);
     }
 
     #[test]

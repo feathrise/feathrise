@@ -13,7 +13,7 @@ use crate::authoring::buildings::{BuildingEditRequest, BuildingTerrainHit}; // �
 use crate::authoring::placement_pose::placement_rotation;
 use crate::authoring::{EditorAuthoringSession, EditorCommand}; // 单次落点写回草稿并进入既有有界撤销链。
 use crate::components::SceneEditorViewport; // 中央视口稳定命中marker。
-use crate::resources::SceneEditorState; // 当前真实地形光标、dirty和状态栏。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 当前真实地形光标、dirty和状态栏。
 use crate::ui::building_presets::BuildingPlacementControls; // 建筑已有实例继续使用当前世界网格吸附。
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 当前完整实例选择。
 use crate::ui::placement_water::PlacementInstanceIndex; // 稳定ID只命中少量活动、候选和预览根。
@@ -101,7 +101,7 @@ pub(crate) fn apply_selected_placement_relocation(
     browser: Res<EditorGltfBrowserState>, // 当前完整实例选择。
     building_controls: Res<BuildingPlacementControls>, // 建筑移动与复制共享左栏网格。
     mut transform_state: ResMut<PlacementTransformInputState>, // 成功、失败或失效后收口吸附模式。
-    mut editor: ResMut<SceneEditorState>, // 当前地表光标、dirty和状态栏。
+    (mut editor, mut cursor_hit): (ResMut<SceneEditorState>, ResMut<SceneCursorHit>), // 当前地表光标、dirty和状态栏。
     mut session: ResMut<EditorAuthoringSession>, // 修改完整草稿并登记历史。
     mut building_edits: MessageWriter<BuildingEditRequest>, // 建筑候选由专用后台索引校验。
     mut ground_cursor: ResMut<VegetationGroundCursor>, // 普通Clipmap吸附在松键后的完成帧消费冻结点击。
@@ -236,14 +236,14 @@ pub(crate) fn apply_selected_placement_relocation(
     } else if !is_building && snap_inputs.2.as_ref().is_some_and(|snap| snap.requires_query()) {
         let identity = crate::viewport::vegetation_ground::GroundCursorTarget::RelocatePlacement(target.placement_id.clone());
         let completion = snap_inputs.2.as_mut().and_then(|snap| snap.take_click(&target.scene_id, &identity, target.authoring_revision, session.terrain_revision));
-        if completion.is_some() { editor.ground_click_world = None; } // 吸附确认用过的原始点击不得再落入非吸附路径。
+        if completion.is_some() { cursor_hit.ground_click_world = None; } // 吸附确认用过的原始点击不得再落入非吸附路径。
         match completion {
             Some(ClipmapGroundHit::Hit(point)) => point,
             Some(_) => { editor.status = "吸附网格位置没有命中当前地形承托层，请重新选择落点".into(); return; }
             None => return,
         }
     } else if object_map && !is_building {
-        let Some(position) = editor.ground_click_world.take() else {
+        let Some(position) = cursor_hit.ground_click_world.take() else {
             if clicked_in_viewport { editor.status = "正在后台查询真实地形；命中后完成资产吸附".into(); }
             return; // 多地形关闭网格吸附时仍只采用正式点击，松键后完成一次，不读取上一射线hover。
         };
@@ -253,7 +253,7 @@ pub(crate) fn apply_selected_placement_relocation(
         if !clicked_in_viewport {
             return; // GLB继续只在中央视口左键边沿消费同步命中。
         }
-        let Some(position) = editor.cursor_world else {
+        let Some(position) = cursor_hit.cursor_world else {
             editor.status = "视口光标没有命中真实地形，请重新选择吸附落点".to_owned(); // 失败后保留模式，方便在洞壁、斜坡或悬空层上重试。
             return; // 仍保持吸附模式，允许下一次有效点击重试。
         };
@@ -263,7 +263,7 @@ pub(crate) fn apply_selected_placement_relocation(
         let world_xz = click_snap.filter(|snap| snap.active()).and_then(|snap| snap.horizontal(position.to_array()))
             .map_or_else(|| building_controls.snapped_xz(position), |point| Vec2::new(point[0], point[2])); // 连接/五点校验仍由原建筑事务受理。
         let frozen = target.building_edit_target();
-        let terrain_hit = editor.cursor_triangle.map(|triangle| BuildingTerrainHit {
+        let terrain_hit = cursor_hit.cursor_triangle.map(|triangle| BuildingTerrainHit {
             position, // 与三角序号来自同一帧相机命中。
             triangle, // 后台据此隔离洞顶、洞底和悬空层。
         });

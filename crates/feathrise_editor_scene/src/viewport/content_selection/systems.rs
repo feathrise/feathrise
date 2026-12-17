@@ -21,7 +21,7 @@ use super::placement::{
 use super::water::{nearest_water_surface_hit, select_water_surface, water_layer_candidates}; // 水体在选择模式加入候选，编辑吸取保留旧入口。
 use crate::authoring::{EditorAuthoringSession, WaterBrushStroke, WaterNetworkEditState, layer_categories}; // 当前草稿与水域跨帧事务门。
 use crate::components::SceneEditorCamera;
-use crate::resources::{EditorViewportSelectionState, SceneEditorState, SceneEditorViewportState}; // 当前工具、相机规格和整层选择会话身份。
+use crate::resources::{EditorViewportSelectionState, SceneCursorHit, SceneEditorState, SceneEditorViewportState}; // 当前工具、相机规格和整层选择会话身份。
 use crate::types::{EditorTool, VegetationPreviewMode}; // 查看/植被输入门与真实覆盖模式。
 use crate::ui::actions::activate_vegetation_layer; // 选择Mesh层继续复用正式profile预加载路径。
 use crate::ui::courtyard::{CourtyardUiState, CourtyardViewportMode}; // 院落框选与落印武装时普通拾取必须让出左键。
@@ -227,7 +227,7 @@ pub(crate) fn select_editor_viewport_content(
     asset_server: Res<AssetServer>,       // Scene0 Mesh句柄恢复当前glTF子资产标签。
     viewport: Option<Res<SceneEditorViewportState>>, // RTT尚未建立时安全忽略点击。
     relocation: Res<PlacementTransformInputState>, // 已武装的资产移动拥有下一次左键。
-    mut editor: ResMut<SceneEditorState>,   // 发布选择、预览模式和可见状态文案。
+    (mut editor, cursor_hit): (ResMut<SceneEditorState>, Res<SceneCursorHit>),   // 发布选择、预览模式和可见状态文案。
     session: Res<EditorAuthoringSession>, // 只读当前草稿、作者层和正式R8。
     mut browser: ResMut<EditorGltfBrowserState>, // 显式摆放选择继续成为场景树权威。
     mut selected_viewport: ResMut<SelectedPlacementViewportState>, // 复用精确高亮与双击定位。
@@ -358,7 +358,7 @@ pub(crate) fn select_editor_viewport_content(
         (None, Some(water)) => Some(water),    // RenderWorld-only水面无需CPU顶点也能成为选择目标。
         (None, None) => None,                  // 两条有限拾取路径都没有命中时继续尝试地形R8植被。
     };
-    let terrain_distance = editor
+    let terrain_distance = cursor_hit
         .cursor_world
         .filter(|_| draft.manifest.terrains.is_none())
         .map(|terrain| ray.origin.distance(terrain)); // 前序相机系统已发布最近真实地形三角命中。
@@ -424,7 +424,7 @@ pub(crate) fn select_editor_viewport_content(
     });
     let mut preferred_runtime_layer_id = None; // 只有逐株Mesh命中提供比R8落点更强的冠层身份。
     let mut preferred_author_hit = None; // 新作者候选同时冻结冠层位置及真实射线距离。
-    let mut vegetation_world = editor.cursor_world.map(|world| Vec2::new(world.x, world.z)); // Blade和动态批次以严格地形落点采样。
+    let mut vegetation_world = cursor_hit.cursor_world.map(|world| Vec2::new(world.x, world.z)); // Blade和动态批次以严格地形落点采样。
     if let Some((entity, hit_point, hit_distance)) = selectable_hit {
         let allow_objects = filter == crate::viewport::modes::SelectionFilter::All
             || editor.tool != EditorTool::Inspect; // 类型筛选时不被其他对象抢占。
@@ -552,7 +552,7 @@ pub(crate) fn select_editor_viewport_content(
             }
         }
         // 全局选择模式统一收集地表、植被和角色作者层。
-        let depth = editor
+        let depth = cursor_hit
             .cursor_world
             .map_or(100.0, |world| ray.origin.distance(world)); // 标记点击容差跟随当前观察尺度。
         let radius = queries
@@ -583,7 +583,7 @@ pub(crate) fn select_editor_viewport_content(
         queries.layer_candidates.request(
             identity,
             ray,
-            editor.cursor_world,
+            cursor_hit.cursor_world,
             click_position,
             viewport.render_size.as_vec2(),
             radius,

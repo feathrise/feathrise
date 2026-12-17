@@ -344,6 +344,7 @@ fn assert_clipmap_delete_gate(app: &mut App) {
     let mut clipmap = draft(OTHER);
     clipmap.manifest.terrain.kind = SceneTerrainKind::SparseClipmap;
     app.init_resource::<VolumeAuthoringState>()
+        .init_resource::<crate::resources::SceneCursorHit>()
         .init_resource::<WaterFileHandoff>()
         .init_resource::<feathrise_scene::TerrainVolumeStreamControl>()
         .init_resource::<ButtonInput<KeyCode>>()

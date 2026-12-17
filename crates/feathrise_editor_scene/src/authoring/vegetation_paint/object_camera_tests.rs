@@ -1,4 +1,5 @@
 //! 真实CameraUpdate与按压身份回归；使用正式离屏Image目标，不手填computed投影。
+use crate::resources::SceneCursorHit;
 use super::*;
 use bevy::{
     asset::{AssetEvent, RenderAssetUsages},
@@ -28,13 +29,31 @@ fn real_camera_fixture() -> App {
 }
 
 #[test]
+fn cursor_motion_does_not_change_editor_state() {
+    let mut app = real_camera_fixture();
+    until(&mut app, |app| app.world().resource::<SceneCursorHit>().cursor_world.is_some()
+        && !cursor_running_for_tests(app.world()));
+    let first = app.world().resource::<SceneCursorHit>().cursor_world.unwrap();
+    let editor_tick = app.world().resource_ref::<SceneEditorState>().last_changed();
+
+    // 跑完整相机、异步地形命中和植被笔刷链路，空悬停不能因借用编辑器而唤醒无关面板。
+    move_pointer(&mut app, 0.12);
+    until(&mut app, |app| app.world().resource::<SceneCursorHit>().cursor_world
+        .is_some_and(|point| point.distance(first) > 0.01));
+    let hit = app.world().resource::<SceneCursorHit>();
+    assert_eq!(hit.brush_cursor_world, hit.cursor_world);
+    assert!(hit.ground_click_world.is_none());
+    assert_eq!(app.world().resource_ref::<SceneEditorState>().last_changed(), editor_tick);
+}
+
+#[test]
 fn real_camera_update_keeps_the_settled_hover_press_valid() {
     let mut app = real_camera_fixture();
-    until(&mut app, |app| app.world().resource::<SceneEditorState>().brush_cursor_world.is_some()
+    until(&mut app, |app| app.world().resource::<SceneCursorHit>().brush_cursor_world.is_some()
         && !cursor_running_for_tests(app.world()));
     app.world_mut().resource_mut::<SceneEditorState>().orthographic = true;
     step(&mut app); // 等同原夹具首次Hover：先正式相机发布，再由PostUpdate采用投影。
-    until(&mut app, |app| app.world().resource::<SceneEditorState>().brush_cursor_world.is_some());
+    until(&mut app, |app| app.world().resource::<SceneCursorHit>().brush_cursor_world.is_some());
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     step(&mut app);
     until(&mut app, |app| app.world().resource::<VegetationBrushStroke>().active);

@@ -16,6 +16,7 @@ fn puddles_ui_exposes_numeric_controls_and_updates_real_brush_values() {
     .init_resource::<ActiveNumericInput>() // 当前没有精确输入焦点。
     .init_resource::<ActiveNumericInputScrub>() // 当前没有相对拖动捕获。
     .init_resource::<BrushNumericInputState>() // 笔刷数值提交状态。
+    .init_resource::<crate::resources::NewSceneForm>()
     .init_resource::<EditorAuthoringSession>() // 样式系统不需要真实场景像素。
     .add_message::<NumericInputChanged>() // 公共左拖实时消息。
     .add_message::<NumericInputCommitted>() // 公共精确输入提交。

@@ -97,6 +97,7 @@ fn page_with_input(width: f32, scale: f32, dpi: f32, tool: EditorTool, domain_br
         })
         .init_resource::<EditorSettings>()
         .init_resource::<BrushNumericInputState>()
+        .init_resource::<crate::resources::NewSceneForm>()
         .init_resource::<EditorAuthoringSession>()
         .insert_resource(UiScale(scale));
     app.add_systems(

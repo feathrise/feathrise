@@ -9,6 +9,8 @@ use bevy::prelude::*; // 标签布局、文字和结构化按钮组件。
 use bevy::ui::FocusPolicy; // 标题文字穿透，两个按钮各自独占鼠标命中。 // 沿用F12的暗墨底、铜边与米白文字。
 
 mod components;
+mod list;
+pub use list::{TabKey, TabList, TabWriter};
 pub use components::WorkspaceTabButton; // 共享标签不再被各预设正文的普通按钮配色覆盖。
 
 const TAB_HEIGHT: f32 = 28.0; // 文档标签比普通对象行稍高，给标题与关闭命中区留足空间。
@@ -64,8 +66,8 @@ fn spawn_tab_button<B: Bundle>(
     node: Node,                        // 仅改变视觉尺寸，不改动作分派。
     background: Color,                 // 标题和关闭键继承同一标签基色，悬停按压仍由共享按钮系统反馈。
     text_color: Color,                 // 活动与非活动项以文字明暗区分。
-) {
-    parent
+) -> (Entity, Entity) {
+    let button = parent
         .spawn((
             InteractionButton, // 为原有按钮系统提供Interaction。
             WorkspaceTabButton, // 视觉属于整个共享标签；保留业务action但排除正文样式覆写。
@@ -75,7 +77,8 @@ fn spawn_tab_button<B: Bundle>(
             BorderColor::all(colors::COPPER_BORDER_WEAK), // 保留既有配色查询契约，零边宽不会画第二道框。
             FocusPolicy::Block, // 命中只交给本按钮，不误触同标签的另一动作。
         ))
-        .with_child((
+        .id();
+    let label = parent.commands().spawn((ChildOf(button),
             label, // 不截断标题，不按字符个数猜测宽度。
             TextFont {
                 font: font.clone().into(),       // 只克隆句柄，不复制字体资源。
@@ -86,7 +89,8 @@ fn spawn_tab_button<B: Bundle>(
             TextColor(text_color), // 标题与关闭符号共享活动项文字层级。
             Pickable::IGNORE,     // FocusPolicy只服务旧输入仲裁；现代拾取须明确穿透到所属按钮。
             FocusPolicy::Pass,     // 点击字形区域也能命中所属按钮。
-        ));
+        )).id();
+    (button, label)
 }
 
 /// 三类预设共用同一紧凑标签，只传入各自原有的激活/关闭动作。
@@ -99,9 +103,35 @@ pub fn spawn_preset_tab(
     active: bool,                      // 当前活动标签只使用选中填色与文字层级。
     close_confirmation: bool,          // 等待确认时仍显式显示“确认×”，不静默丢弃草稿。
 ) {
-    let background = if active { colors::SELECT_BG } else { colors::BUTTON_DEV_SMALL_NORMAL };
-    let text_color = if active { colors::TEXT_TAB_ACTIVE } else { colors::TEXT_TAB_INACTIVE };
-    parent
+    spawn_tab(parent, font, label, activate, close, active, close_confirmation);
+}
+
+fn tab_colors(active: bool) -> (Color, Color) {
+    if active {
+        (colors::SELECT_BG, colors::TEXT_TAB_ACTIVE)
+    } else {
+        (colors::BUTTON_DEV_SMALL_NORMAL, colors::TEXT_TAB_INACTIVE)
+    }
+}
+
+struct TabEntities {
+    frame: Entity,
+    title: (Entity, Entity),
+    close: (Entity, Entity),
+}
+
+fn spawn_tab(
+    parent: &mut ChildSpawnerCommands,
+    font: &Handle<Font>,
+    label: &str,
+    activate: impl Bundle,
+    close: impl Bundle,
+    active: bool,
+    close_confirmation: bool,
+) -> TabEntities {
+    let (background, text_color) = tab_colors(active);
+    let mut buttons = None;
+    let frame = parent
         .spawn((
             tab_frame_node(), // 用内容自然测量替代原168px固定宽度。
             BackgroundColor(background), // 外框、标题与关闭键基色一致，关闭键普通态不再显出独立方块。
@@ -110,7 +140,7 @@ pub fn spawn_preset_tab(
             FocusPolicy::Pass, // 外框不是第三个按钮，不参与激活或关闭分派。
         ))
         .with_children(|row| {
-            spawn_tab_button(
+            let title = spawn_tab_button(
                 row,      // 标题和关闭键是同级节点，点击不会父子联动。
                 font,     // 与关闭键共用字体。
                 Text::new(label), // 原样显示完整名称。
@@ -127,7 +157,7 @@ pub fn spawn_preset_tab(
                 background, // 标题与所在标签保持同一填色，仍有独立悬停和按压反馈。
                 text_color,
             );
-            spawn_tab_button(
+            let close = spawn_tab_button(
                 row,                                            // 关闭键位于所属标签框内右侧。
                 font,                                           // 保证关闭字形可以正常显示。
                 crate::localization::editor_label(if close_confirmation { "确认×" } else { "×" }),
@@ -146,5 +176,8 @@ pub fn spawn_preset_tab(
                 if close_confirmation { colors::DANGER_BG } else { background }, // 仅显式关闭确认强调危险，普通×融入当前标签。
                 if close_confirmation { colors::DANGER_TEXT } else { text_color },
             );
-        });
+            buttons = Some((title, close));
+        }).id();
+    let (title, close) = buttons.expect("标签创建时同步登记两个独立命中区");
+    TabEntities { frame, title, close }
 }

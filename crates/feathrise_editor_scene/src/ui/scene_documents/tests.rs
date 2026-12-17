@@ -7,7 +7,7 @@ use crate::authoring::{
     SparseTerrainAuthoringState, SurfacePreviewState, VegetationPreviewState, WaterBrushStroke,
     WaterPreviewState,
 };
-use crate::resources::{EditorViewportSelectionState, SceneEditorState};
+use crate::resources::{EditorViewportSelectionState, SceneCursorHit, SceneEditorState};
 use crate::ui::gltf_browser::EditorGltfBrowserState;
 use bevy::{asset::AssetPlugin, ecs::system::RunSystemOnce, tasks::AsyncComputeTaskPool};
 use feathrise_scene_content::sparse_height::{SparseHeightSpec, SparseHeightTile, SparseHeightTileKey};
@@ -122,6 +122,7 @@ fn document_app() -> App {
         .init_resource::<SceneAuthorPreview>()
         .init_resource::<EditorAuthoringSession>()
         .init_resource::<DraftLoadTask>()
+        .init_resource::<SceneCursorHit>()
         .init_resource::<SceneEditorState>()
         .init_resource::<GlobalEnvironmentAuthoringState>()
         .init_resource::<SparseTerrainAuthoringState>()
@@ -166,12 +167,13 @@ fn pause_to_target(
     mut state: SceneDocumentTransition,
     mut session: ResMut<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     mut load: ResMut<DraftLoadTask>,
     target: Res<Target>,
     mut commands: Commands,
 ) {
     assert!(!state.busy());
-    park_document(&mut state, &mut editor, &mut session, &target.0, &mut commands);
+    park_document(&mut state, &mut editor, &mut cursor_hit, &mut session, &target.0, &mut commands);
     editor.selected_scene_id = Some(target.0.clone());
     load.desired_scene_id = Some(target.0.clone());
     load.ticket += 1;
@@ -796,13 +798,9 @@ fn scene_tab_title_and_close_button_have_independent_sibling_hit_targets() {
     app.world_mut()
         .run_system_once(|mut commands: Commands, docs: Res<SceneDocuments>| {
             commands.spawn(Node::default()).with_children(|parent| {
-                spawn_scene_tabs(
-                    parent,
-                    &Handle::default(),
-                    &docs,
-                    None,
-                    PresetWorkspaceTab::Scene,
-                );
+                feathrise_editor_ui::workspace_tabs::TabList::default().sync(parent, (), &Handle::default(), |tabs| {
+                    spawn_scene_tabs(tabs, &docs, None, PresetWorkspaceTab::Scene);
+                });
             });
         })
         .unwrap();

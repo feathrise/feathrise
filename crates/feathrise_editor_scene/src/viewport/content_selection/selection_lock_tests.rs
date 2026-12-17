@@ -24,6 +24,7 @@ fn app() -> App {
     let hash = draft.adopted_domain_hash().to_owned();
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(SceneEditorState {
             open: true,
             selected_scene_id: Some(map.clone()),

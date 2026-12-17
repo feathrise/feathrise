@@ -14,7 +14,7 @@ use crate::{
         buildings::{BuildingAuthoringState, courtyard_validator_snapshot},
     },
     components::SceneEditorViewport,
-    resources::SceneEditorState,
+    resources::{SceneCursorHit, SceneEditorState},
     types::EditorTool,
     ui::{
         building_sidebar::BuildingSidebarPage,
@@ -157,6 +157,7 @@ fn input(
     mut tool: ResMut<WallTool>,
     mut mode: ResMut<ViewportModeState>,
     mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>,
     page: Res<BuildingSidebarPage>,
     side: Res<SceneEditorSidebarState>,
@@ -283,7 +284,7 @@ fn input(
     tool.plan.draw(&mut gizmos);
     if let Some(&first) = tool.points.first() {
         gizmos.cross(tool.plan.end(first), 0.35, Color::srgb(1., 0.8, 0.3));
-        if let Some(cursor) = editor.cursor_world
+        if let Some(cursor) = cursor_hit.cursor_world
             && !tool.picking_gate
             && let Some((start, end)) = tool
                 .wall
@@ -317,9 +318,9 @@ fn input(
             })
     } else if draft.manifest.terrains.is_some() {
         // 冻结的真实地形点击可在松键后完成；悬停点没有本次点击的身份。
-        editor.ground_click_world.take()
+        cursor_hit.ground_click_world.take()
     } else if mouse.just_pressed(MouseButton::Left) {
-        editor.cursor_world
+        cursor_hit.cursor_world
     } else {
         None
     };

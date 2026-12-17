@@ -3,7 +3,7 @@
 use crate::{
     authoring::{EditorAuthoringSession, terrain_documents::{TerrainDocumentTask, TreeLayerAction, TreeLayerRequest}},
     game_authoring::scene_interaction::SceneInteractionState,
-    resources::{EditorViewportSelectionState, SceneEditorState},
+    resources::{EditorViewportSelectionState, SceneCursorHit, SceneEditorState},
     types::{EditorTool, VegetationPreviewMode},
     ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget},
     viewport::{
@@ -15,6 +15,7 @@ use super::catalog::VegetationCatalogAssets;
 
 #[derive(SystemParam)]
 pub(crate) struct LayerSelectionContext<'w> {
+    cursor_hit: ResMut<'w, SceneCursorHit>,
     pub domain: Option<ResMut<'w, SceneInteractionState>>,
     pub modes: Option<ResMut<'w, ViewportModeState>>,
     water: Option<ResMut<'w, SelectedWaterViewportState>>,
@@ -112,12 +113,12 @@ pub(crate) fn select(
     let before_revision = session.revision;
     let result = match &target.key {
         SceneObjectKey::Water { kind, id, terrain, .. } =>
-            crate::ui::water_feature_list::activate_listed_water_feature(editor, session,
+            crate::ui::water_feature_list::activate_listed_water_feature(editor, &mut context.cursor_hit, session,
                 terrain.as_ref(), context.source_guard.busy(session), *kind, id, terrains, context.documents.as_deref_mut()),
         SceneObjectKey::Surface { .. } if context.source_guard.busy(session) =>
             Err("当前画布仍有编辑事务，请完成后再选择地表作者层".into()),
         SceneObjectKey::Vegetation { terrain, .. } | SceneObjectKey::Surface { terrain, .. } =>
-            crate::ui::water_feature_list::focus_author_source(editor, session,
+            crate::ui::water_feature_list::focus_author_source(editor, &mut context.cursor_hit, session,
                 terrain.as_ref(), context.source_guard.busy(session), terrains, context.documents.as_deref_mut()),
         _ => Ok(()),
     };

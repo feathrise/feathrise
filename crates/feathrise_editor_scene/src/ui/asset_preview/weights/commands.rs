@@ -34,7 +34,7 @@ impl WeightCommandStatus {
     }
 
     pub(in crate::ui) fn reason(self, action: EditorAction) -> Option<&'static str> {
-        if !is_weight_command(action) {
+        if !action.is_document_command() {
             return None;
         }
         if self.stale {
@@ -56,13 +56,6 @@ impl WeightCommandStatus {
     }
 }
 
-fn is_weight_command(action: EditorAction) -> bool {
-    matches!(
-        action,
-        EditorAction::Save | EditorAction::Undo | EditorAction::Redo
-    )
-}
-
 /// 只认同一共享历史中的权重条目，普通结构修改不能继承问题帧。
 pub(super) fn weight_history(history: &[Edit], cursor: usize, action: ModelDocumentAction)
     -> Option<(bool, Weak<AnimationDocument>, Weak<AnimationDocument>)>
@@ -79,6 +72,7 @@ pub(in crate::ui) struct RequestWeightCommand {
     action: EditorAction,
     key: Key,
     owner: ModelEditOwner,
+    revision: u64,
     source: Weak<AnimationDocument>,
 }
 
@@ -116,6 +110,10 @@ impl WeightCommands<'_> {
             .session
             .as_ref()
             .filter(|session| self.matches(&session.key))
+    }
+
+    pub(in crate::ui) fn binding(&self) -> Option<(ModelEditOwner, u64)> {
+        self.session().map(|session| (session.owner, session.weights_revision()))
     }
 
     pub(in crate::ui) fn status(&self) -> Option<WeightCommandStatus> {
@@ -160,7 +158,7 @@ impl WeightCommands<'_> {
     }
 
     pub(in crate::ui) fn request(&self, action: EditorAction) -> Option<RequestWeightCommand> {
-        if !is_weight_command(action) || self.status()?.reason(action).is_some() {
+        if !action.is_document_command() || self.status()?.reason(action).is_some() {
             return None;
         }
         let session = self.session()?;
@@ -168,6 +166,7 @@ impl WeightCommands<'_> {
             action,
             key: session.key.clone(),
             owner: session.owner,
+            revision: session.weights_revision(),
             source: Arc::downgrade(&session.source),
         })
     }
@@ -200,7 +199,7 @@ pub(super) fn receive(
         .session
         .as_ref()
         .filter(|session| session.key == request.key && !session.stale
-            && !session.dirty() && session.owner == request.owner
+            && !session.dirty() && session.owner == request.owner && session.weights_revision() == request.revision
             && Arc::as_ptr(&session.source) == request.source.as_ptr()
             && target.projection_ready(session) && !source_conflict(animation.as_deref(), session))
     else {

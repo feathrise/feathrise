@@ -18,7 +18,7 @@ use crate::authoring::surface_layer_edit::{
     start_surface_materialization_if_shared, // 保持当前地表操作的数据和原子采用边界。
 }; // 删除和写侧准备共用一个后台CPU槽。
 use crate::components::SceneEditorViewport; // 中央视口业务身份。
-use crate::resources::SceneEditorState; // 工具、笔刷参数、场景选择和状态。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 工具、笔刷参数、场景选择和状态。
 use crate::types::{EditorTool, EditorView}; // 笔刷只在顶视/透视中受理明确的XZ位置。
 use crate::viewport::SurfaceStrokeTrail; // 只记录真实受理样本，不把鼠标悬停误作绘制。
 use crate::viewport::vegetation_ground::{GroundCursorTarget, VegetationGroundCursor}; // Clipmap地表与其他作者工具共用唯一精确射线槽。
@@ -241,7 +241,7 @@ fn stop_stale_stroke(
     stroke: &mut SurfaceBrushStroke,
 ) -> bool {
     // 普通连续笔和共享等待笔使用相同的换代保护。
-    if !stroke.active || origin_is_current(editor, session, stroke) {
+    if origin_is_current(editor, session, stroke) {
         // 新笔或仍然有效的当前笔无需清理。
         return false; // 继续按原输入处理完整样本。
     } // 作者来源校验结束。
@@ -268,7 +268,7 @@ pub(crate) fn apply_surface_brush(
     keyboard: Res<ButtonInput<KeyCode>>,  // Shift冻结当前段的擦除语义。
     time: Res<Time<Real>>,                // 连续笔刷按真实帧时间计算强度。
     viewport: Query<&RelativeCursorPosition, With<SceneEditorViewport>>, // 只允许中央视口开始新笔。
-    mut editor: ResMut<SceneEditorState>,   // 当前场景、工具、参数和状态。
+    (mut editor, cursor_hit): (ResMut<SceneEditorState>, Res<SceneCursorHit>),   // 当前场景、工具、参数和状态。
     mut session: ResMut<EditorAuthoringSession>, // 当前定义、配对像素和统一历史。
     mut stroke: ResMut<SurfaceBrushStroke>, // 待补段及首次字节差分。
     surface_presets: Option<Res<SurfacePresetRegistry>>, // 当前原子全局预设目录。
@@ -294,7 +294,7 @@ pub(crate) fn apply_surface_brush(
         // 关闭或切工具同样先补完旧笔。
         stroke.release_requested = true; // 松键意图保留到最后待补段收口。
     } // 收口意图捕获结束。
-    if stop_stale_stroke(&mut editor, &mut session, &mut stroke) {
+    if stroke.active && stop_stale_stroke(&mut editor, &mut session, &mut stroke) {
         // 同图地表换代和跨场景切换都先结束旧输入。
         trail.clear(); // 已取消输入不留下像是成功受理的路径。
         return; // 本帧不允许旧笔借用新地表继续绘制或构造历史。
@@ -331,7 +331,7 @@ pub(crate) fn apply_surface_brush(
     }
     object_press::update(
         &mut object_press, objects && active_context && !stroke.active,
-        &mut editor, &session, objects_cursor.as_deref(), &mouse, erase,
+        &mut editor, &cursor_hit, &session, objects_cursor.as_deref(), &mouse, erase,
     );
     let target = session
         .draft
@@ -404,16 +404,16 @@ pub(crate) fn apply_surface_brush(
                     ground.accepted_paint_hit(snapshot, scene_id, target, session.terrain_revision)
                 })
             })
-            .filter(|world| editor.brush_cursor_world == Some(*world)) // 模式浮层撤销落点后仍禁止穿透写入。
+            .filter(|world| cursor_hit.brush_cursor_world == Some(*world)) // 模式浮层撤销落点后仍禁止穿透写入。
     } else {
-        editor.brush_cursor_world
+        cursor_hit.brush_cursor_world
     };
     let object_hit = objects_cursor.as_ref().and_then(|cursor| cursor.paint_hit());
     let paint_point = if objects {
         object_hit.and_then(|hit| super::super::terrain_documents::paint_point_on_terrain(
             &session, &editor, Some(&hit.terrain), Some(hit.point)))
     } else {
-        super::super::terrain_documents::paint_point(&session, &editor, paint_point)
+        super::super::terrain_documents::paint_point(&session, &editor, &cursor_hit, paint_point)
     };
     let object_from = object_hit.and_then(|hit| hit.from.and_then(|from|
         super::super::terrain_documents::paint_point_on_terrain(&session, &editor, Some(&hit.terrain), Some(from))));
@@ -516,7 +516,7 @@ pub(crate) fn apply_surface_brush(
     if !active_context {
         // 依据完整作者条件选择有限处理分支。
         // 离开工具或视口时先把已有局部笔划收口。
-        finish_surface_stroke(&mut editor, &mut session, &mut stroke); // 无待补段才允许立即结束。
+        if stroke.active { finish_surface_stroke(&mut editor, &mut session, &mut stroke); } // 无待补段才允许立即结束。
         return; // 非活动上下文不读取或修改像素。
     } // 活动上下文检查结束。
     let Some(world) = paint_point else {
@@ -529,7 +529,7 @@ pub(crate) fn apply_surface_brush(
         {
             stroke.last_world = None; // 明确缺页/未命中切断连续段，正常单飞射线延迟只暂停。
         }
-        if mouse.just_released(MouseButton::Left) || (clipmap && !mouse.pressed(MouseButton::Left))
+        if stroke.active && (mouse.just_released(MouseButton::Left) || (clipmap && !mouse.pressed(MouseButton::Left)))
         {
             // 依据完整作者条件选择有限处理分支。
             finish_surface_stroke(&mut editor, &mut session, &mut stroke); // 完成当前地表作者事务的受检参数或值转换。

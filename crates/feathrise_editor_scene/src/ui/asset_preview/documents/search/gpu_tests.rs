@@ -3,6 +3,8 @@
 use feathrise_editor_ui::UiInteraction;
 use super::super::{components::DocumentSource, resources::DocumentState};
 use super::{components::*, constants::*, control, resources::AssetSearchState, types::ResultRow};
+use super::workspace::{PanelScope, ReferenceWorkspace};
+use feathrise_editor_core::PresetWorkspaceState;
 use bevy::{
     ecs::system::RunSystemOnce,
     input::{
@@ -354,12 +356,11 @@ pub(super) fn frames(app: &mut App, n: usize) {
 pub(super) fn settle(app: &mut App) {
     for _ in 0..200 {
         frames(app, 1);
-        let state = app.world().resource::<AssetSearchState>();
+        let idle = |state: &AssetSearchState| state.task.is_none() && state.pending.is_none()
+            && !state.reference_requested && state.jump.is_none();
         let documents = app.world().resource::<DocumentState>();
-        if state.task.is_none()
-            && state.pending.is_none()
-            && !state.reference_requested
-            && state.jump.is_none()
+        if idle(app.world().resource::<AssetSearchState>())
+            && app.world().get_resource::<ReferenceWorkspace>().is_none_or(|tab| idle(&tab.search))
             && documents.io.is_none()
             && documents.pending_load.is_none()
         {
@@ -385,12 +386,19 @@ pub(super) fn source(app: &mut App) -> Entity {
         .single(world)
         .unwrap()
 }
+/// 引用页和侧栏共用同一控件类型。按正式面板归属取活动页，隐藏行不能替代可见结果。
+pub(super) fn panel_entities<T: Component>(world: &mut World) -> Vec<Entity> {
+    world.run_system_once(|scope: PanelScope, workspace: Res<PresetWorkspaceState>,
+        references: Res<ReferenceWorkspace>, nodes: Query<Entity, With<T>>| {
+        let center = references.active(workspace.active_tab);
+        nodes.iter().filter(|entity| scope.is_reference(*entity) == center).collect::<Vec<_>>()
+    }).unwrap()
+}
+
 fn result_view(app: &mut App) -> Entity {
-    let world = app.world_mut();
-    world
-        .query_filtered::<Entity, With<SearchResults>>()
-        .single(world)
-        .unwrap()
+    let views = panel_entities::<SearchResults>(app.world_mut());
+    assert_eq!(views.len(), 1);
+    views[0]
 }
 pub(super) fn set_field(app: &mut App, entity: Entity, value: &str) {
     app.world_mut()
@@ -433,17 +441,29 @@ pub(super) fn assert_result_height(app: &mut App, expected: f32) {
 }
 pub(super) fn assert_external_buttons(app: &mut App) {
     let world = app.world_mut();
-    assert_eq!(world.query_filtered::<Entity, With<SearchExternalRow>>().iter(world).count(), ROW_SLOTS * 2);
-    let buttons: Vec<_> = world.query::<(&SearchExternalRow, &Node, &ComputedNode, &UiGlobalTransform, &ChildOf)>()
+    let external = panel_entities::<SearchExternalRow>(world);
+    let labels = panel_entities::<SearchLabel>(world);
+    assert_eq!(external.len(), ROW_SLOTS * 2);
+    let buttons: Vec<_> = world.query::<(Entity, &SearchExternalRow, &Node, &ComputedNode, &UiGlobalTransform, &ChildOf)>()
         .iter(world)
-        .filter(|(_, node, computed, _, _)| node.display == Display::Flex && computed.size().y > 0.0)
-        .map(|(slot, _, node, transform, parent)| (slot.0, slot.1, Rect::from_center_size(transform.affine().translation, node.size()), parent.parent()))
+        .filter(|(entity, _, node, computed, _, _)| external.contains(entity) && node.display == Display::Flex && computed.size().y > 0.0)
+        .map(|(_, slot, _, node, transform, parent)| (slot.0, slot.1, Rect::from_center_size(transform.affine().translation, node.size()), parent.parent()))
         .collect();
-    let clips: Vec<_> = world.query::<(&SearchLabel, &bevy::ui::CalculatedClip, &ComputedNode, &UiGlobalTransform)>().iter(world)
-        .filter_map(|(label, clip, node, transform)| {
+    // 行池有 16 个槽，视口仅容纳 11 行。屏外缓冲行没有可见多边形，也必须保留独立横向裁剪。
+    let clips: Vec<_> = world.query::<(Entity, &SearchLabel, &ChildOf, &bevy::ui::CalculatedClip)>()
+        .iter(world)
+        .filter_map(|(entity, label, parent, clip)| {
+            if !labels.contains(&entity) { return None; }
             let SearchLabel::Row(slot) = label else { return None; };
-            let bounds = Rect::from_center_size(transform.affine().translation, node.size());
-            feathrise_editor_ui::clipped_ui_bounds(clip, bounds).map(|bounds| (*slot, bounds.max.x))
+            let host = parent.parent();
+            assert_eq!(world.get::<Node>(host).unwrap().overflow.x, OverflowAxis::Clip);
+            let rect = |id| Rect::from_center_size(world.get::<UiGlobalTransform>(id).unwrap().affine().translation,
+                world.get::<ComputedNode>(id).unwrap().size());
+            let right = rect(host).max.x;
+            if let Some(visible) = feathrise_editor_ui::clipped_ui_bounds(clip, rect(entity)) {
+                assert!(visible.max.x <= right, "可见文字不得越过片段容器");
+            }
+            Some((*slot, right))
         })
         .collect();
     assert!(!buttons.is_empty());
@@ -462,53 +482,24 @@ pub(super) fn assert_external_buttons(app: &mut App) {
 pub(super) fn click(app: &mut App, window: Entity, camera: Entity, action: SearchAction) {
     let (entity, position) = {
         let world = app.world_mut();
+        let active = panel_entities::<SearchAction>(world);
         world
             .query::<(Entity, &SearchAction, &UiGlobalTransform, &ComputedNode)>()
             .iter(world)
-            .find(|(_, candidate, _, node)| **candidate == action && node.size().y > 0.0)
+            .find(|(entity, candidate, _, node)| active.contains(entity) && **candidate == action && node.size().y > 0.0)
             .map(|(entity, _, transform, _)| (entity, transform.affine().translation))
             .unwrap()
     };
-    let target = app
-        .world()
-        .get::<bevy::camera::RenderTarget>(camera)
-        .unwrap()
-        .clone();
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .set_physical_cursor_position(Some(position.as_dvec2()));
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    assert_eq!(
-        *app.world().get::<UiInteraction>(entity).unwrap(),
-        UiInteraction::Pressed,
-        "真实鼠标未命中搜索行或按钮：{action:?}"
-    );
-    app.world_mut().run_system_once(control::input).unwrap();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    app.world_mut().run_system_once(super::control::input).unwrap();
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = target;
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .clear();
+    super::super::tests::gpu_click(app, window, camera, position, MouseButton::Left, |app, state| {
+        if state == ButtonState::Pressed {
+            assert_eq!(
+                *app.world().get::<UiInteraction>(entity).unwrap(),
+                UiInteraction::Pressed,
+                "真实鼠标未命中搜索行或按钮：{action:?}"
+            );
+        }
+        app.world_mut().run_system_once(control::input).unwrap();
+    });
     frames(app, 2);
 }
 pub(super) fn chord(app: &mut App, window: Entity, code: KeyCode, ctrl_shift: bool) {

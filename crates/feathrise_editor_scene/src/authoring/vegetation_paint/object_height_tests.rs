@@ -1,5 +1,6 @@
 //! 普通Clipmap坡面通过真实相机和后台光标进入二维R8；两套光标不能把同一高度面分流到三维字段。
 
+use crate::resources::SceneCursorHit;
 use super::*;
 use feathrise_scene::{ClipmapGroundHit, TerrainObjectRaySnapshot};
 use feathrise_scene_core::residency::SceneSourceFrame;
@@ -65,7 +66,7 @@ fn real_clipmap_height_cursor_starts_only_the_two_dimensional_vegetation_brush()
     let ground = feathrise_scene::runtime_test_support::clipmap_with_surface_sheet(ground, visible - Vec3::Y * 0.0005);
     assert!(ground.is_three_dimensional_surface(visible), "半毫米背面须能触发旧点距误判");
     install_slope_ground(&mut app, &id, ground, 1, 1, None);
-    until(&mut app, |app| app.world().resource::<SceneEditorState>().brush_cursor_world.is_some()
+    until(&mut app, |app| app.world().resource::<SceneCursorHit>().brush_cursor_world.is_some()
         && !cursor_running_for_tests(app.world()));
     let cursor = app.world().resource::<TerrainGroundCursor>();
     assert_eq!(cursor.terrain.as_ref(), Some(&id));

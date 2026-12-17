@@ -122,7 +122,8 @@ fn page(shell: bool) -> (App, Entity) {
         perceptual_roughness: 0.06,
     });
     draft.water = Some(water);
-    app.insert_resource(SceneEditorState {
+    app.init_resource::<crate::resources::SceneCursorHit>()
+        .insert_resource(SceneEditorState {
         open: true,
         selected_scene_id: Some(draft.scene_id.clone()),
         ..default()

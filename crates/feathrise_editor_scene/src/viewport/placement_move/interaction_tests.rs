@@ -188,6 +188,7 @@ fn app_with_record(record: ScenePlacementRecord) -> (App, Entity, Entity) {
     let map = draft.scene_id.clone();
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(SceneEditorState {
             open: true,
             selected_scene_id: Some(map.clone()),

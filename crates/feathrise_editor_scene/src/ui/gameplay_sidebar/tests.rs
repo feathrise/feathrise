@@ -7,7 +7,7 @@ use crate::authoring::{BoundaryEditState, EditorAuthoringSession, EditorPreviewA
 use crate::components::*;
 use crate::resources::{
     EditorStaticTextInputState, SceneBrowserDragState, SceneBrowserState, SceneDeletionTask,
-    SceneEditorNumericScrubMouseGuard, SceneEditorState,
+    SceneEditorNumericScrubMouseGuard, SceneCursorHit, SceneEditorState,
 };
 use crate::types::{EditorTool, SceneBrowserItem};
 use crate::ui::courtyard::CourtyardUiState;
@@ -50,6 +50,7 @@ fn page(shell: bool) -> (App, Entity) {
         .init_resource::<EditorTextInputGuard>()
         .init_resource::<ActiveNumericInput>()
         .init_resource::<EditorStaticTextInputState>()
+        .init_resource::<crate::resources::NewSceneForm>()
         .init_resource::<SceneBrowserState>()
         .init_resource::<SceneBrowserDragState>()
         .init_resource::<SceneDeletionTask>()
@@ -91,7 +92,8 @@ fn page(shell: bool) -> (App, Entity) {
     app.world_mut()
         .resource_mut::<SceneBrowserState>()
         .selected_item = Some(SceneBrowserItem::Scene(scene_id.clone()));
-    app.insert_resource(SceneEditorState {
+    app.init_resource::<SceneCursorHit>()
+        .insert_resource(SceneEditorState {
         open: true,
         selected_scene_id: Some(scene_id.clone()),
         ..default()
@@ -559,7 +561,7 @@ fn wall_creation_commits_once_without_mounting_property_inputs_in_tools() {
     });
     app.init_resource::<ButtonInput<KeyCode>>().init_resource::<ButtonInput<MouseButton>>();
     app.world_mut().spawn((SceneEditorViewport, bevy::ui::RelativeCursorPosition { normalized: Some(Vec2::ZERO), cursor_over: true }));
-    app.world_mut().resource_mut::<SceneEditorState>().cursor_world = Some(Vec3::new(4., 2., 6.));
+    app.world_mut().resource_mut::<SceneCursorHit>().cursor_world = Some(Vec3::new(4., 2., 6.));
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     use bevy::ecs::system::RunSystemOnce;
     app.world_mut().run_system_once(crate::authoring::boundary::edit_boundary_from_viewport).unwrap();
@@ -570,7 +572,7 @@ fn wall_creation_commits_once_without_mounting_property_inputs_in_tools() {
         mouse.clear();
         mouse.press(MouseButton::Left);
     }
-    app.world_mut().resource_mut::<SceneEditorState>().cursor_world = Some(Vec3::new(8., 2., 7.));
+    app.world_mut().resource_mut::<SceneCursorHit>().cursor_world = Some(Vec3::new(8., 2., 7.));
     app.world_mut().run_system_once(crate::authoring::boundary::edit_boundary_from_viewport).unwrap();
     assert_eq!(author(&app), before);
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().reset_all();

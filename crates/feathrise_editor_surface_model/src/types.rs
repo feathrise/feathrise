@@ -54,6 +54,19 @@ pub struct SurfaceTab {
     pub return_to_scene: bool,
 }
 
+impl feathrise_editor_core::workspace_tabs::PresetTab for SurfaceTab {
+    const KIND: fn(u64) -> feathrise_editor_core::PresetWorkspaceTab = feathrise_editor_core::PresetWorkspaceTab::Surface;
+    fn id(&self) -> u64 { self.id }
+    fn confirmation(&mut self) -> &mut bool { &mut self.close_confirmation }
+    fn return_to_scene(&self) -> bool { self.return_to_scene }
+    fn original_id(&self) -> Option<&str> {
+        match &self.draft.mode {
+            SurfaceDraftMode::Edit { original_id } => Some(original_id),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SurfaceSection {
     Textures,

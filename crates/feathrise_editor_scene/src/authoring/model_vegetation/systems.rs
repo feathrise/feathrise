@@ -4,7 +4,7 @@ use super::resources::*;
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand, placement_pose::placement_rotation, terrain_documents},
     components::{SceneEditorCamera, SceneEditorViewport},
-    resources::{SceneEditorState, SceneEditorViewportState},
+    resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     types::EditorTool,
     ui::{gltf_browser::EditorGltfBrowserState, terrain_objects::TerrainObjectsEditorState},
 };
@@ -305,6 +305,7 @@ pub(super) fn advance(
     mut state: ResMut<ModelVegetationState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     browser: Res<EditorGltfBrowserState>,
     server: Res<AssetServer>,
     viewport: Option<Res<SceneEditorViewportState>>,
@@ -350,7 +351,7 @@ pub(super) fn advance(
                     if record(&session, &pending.source).is_some_and(|record| matrix(record) == pending.matrix) {
                         state.hit = hit;
                         if editor.open && editor.tool == EditorTool::Vegetation {
-                            editor.brush_cursor_world = state.hit.as_ref().map(|hit| hit.position);
+                            cursor_hit.brush_cursor_world = state.hit.as_ref().map(|hit| hit.position);
                         }
                     }
                 }

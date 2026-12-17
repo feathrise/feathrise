@@ -328,12 +328,10 @@ pub(super) fn activate_tab(
     // 媒体工作区可独立返回场景，只有安装了植被会话时才清理其焦点和关闭确认。
     if let Some(state) = state {
         clear_input(state, windows);
-        for candidate in &mut state.tabs {
-            candidate.close_confirmation = false;
-        }
+        feathrise_editor_core::workspace_tabs::activate_preset(&mut state.tabs, workspace, tab);
+    } else {
+        workspace.activate(tab);
     }
-    workspace.active_tab = tab;
-    workspace.touch_ui();
     Ok(())
 }
 
@@ -366,28 +364,18 @@ fn close_tab(
             field_value(&state.tabs[index].draft.descriptor, field)
                 .is_ok_and(|value| value != state.input_buffer)
         }); // 未按提交的备注也属于待丢弃修改，不能绕过二次关闭确认。
-    if (state.tabs[index].draft.needs_save() || pending_dirty) && !state.tabs[index].close_confirmation {
-        // 已提交草稿和未提交字符共同决定关闭保护。
-        for tab in &mut state.tabs {
-            tab.close_confirmation = tab.id == tab_id;
-        }
+    let dirty = state.tabs[index].draft.needs_save() || pending_dirty;
+    let Some(closed) = feathrise_editor_core::workspace_tabs::close_preset(
+        &mut state.tabs, index, dirty, workspace, PresetWorkspaceTab::Scene,
+    ) else {
         state.status = format!(
             "“{}”有未保存修改；再次点击标签关闭按钮确认丢弃",
             state.tabs[index].draft.descriptor.label
         );
         workspace.touch_ui();
         return Ok(());
-    }
+    };
     clear_input(state, windows);
-    let was_active = workspace.active_tab == PresetWorkspaceTab::Vegetation(tab_id);
-    let closed = state.tabs.remove(index);
-    if was_active {
-        workspace.active_tab = state
-            .tabs
-            .get(index.saturating_sub(1))
-            .map(|tab| PresetWorkspaceTab::Vegetation(tab.id))
-            .unwrap_or(PresetWorkspaceTab::Scene);
-    }
     state.status = format!("已关闭“{}”预设标签", closed.draft.descriptor.label);
     workspace.touch_ui();
     Ok(())

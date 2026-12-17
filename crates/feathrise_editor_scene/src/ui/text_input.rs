@@ -5,7 +5,8 @@ use bevy::window::Ime; // 只观察事件种类，绝不复制或提交输入法
 
 pub(crate) fn install(app: &mut App) {
     // 独立编辑器测试同样具备公共输入资源。
-    app.init_resource::<crate::resources::EditorStaticTextInputState>() // 静态字段首次初始化身份。
+    app.init_resource::<crate::resources::NewSceneForm>()
+        .init_resource::<crate::resources::EditorStaticTextInputState>() // 静态字段首次初始化身份。
         .init_resource::<EditorTextInputGuard>() // 每帧保护默认关闭。
         .init_resource::<bevy::input_focus::InputFocus>() // 与主菜单共享官方唯一焦点。
         .add_message::<Ime>() // 与窗口插件重复注册安全，不创建额外输入源。
@@ -45,6 +46,7 @@ pub(crate) fn install(app: &mut App) {
 #[allow(clippy::too_many_arguments)] // 同一条短日志对齐焦点、窗口事件、控件排版和业务写回。
 fn diagnose_new_scene_name_input(
     editor: Res<crate::resources::SceneEditorState>,
+    form: Res<crate::resources::NewSceneForm>,
     focus: Res<bevy::input_focus::InputFocus>,
     numeric: Res<feathrise_editor_ui::ActiveNumericInput>,
     names: Query<
@@ -103,10 +105,10 @@ fn diagnose_new_scene_name_input(
     let window_focused = windows.single().is_ok_and(|window| window.focused);
     let signature = (
         focus.get(),
-        editor.new_scene_input_field,
+        form.input_field,
         numeric.entity,
         value_chars,
-        editor.new_scene_name.chars().count(),
+        form.name.chars().count(),
         window_focused,
         caret_height > 0.0,
     );
@@ -117,13 +119,13 @@ fn diagnose_new_scene_name_input(
     info!(
         "[NEW_SCENE_INPUT] focus_name={} field={:?} keys={}/{} ime={}/{} text_chars={} model_chars={} numeric={} node_h={:.1} caret_h={:.1} window_focus={}",
         name_focused,
-        editor.new_scene_input_field,
+        form.input_field,
         pressed,
         with_text,
         preedit,
         commit,
         value_chars,
-        editor.new_scene_name.chars().count(),
+        form.name.chars().count(),
         numeric.entity.is_some(),
         name.as_ref().map_or(0.0, |(_, _, node, _)| node.size().y),
         caret_height,
@@ -201,7 +203,7 @@ mod tests {
     // 不启动游戏、不访问系统剪贴板内容。
     use super::*; // 使用正式安装入口和字段配置。
     use crate::components::NewSceneNameText; // 正式场景名称输入实体。
-    use crate::resources::{SceneBrowserState, SceneEditorState}; // 场景名称与弹框数据。
+    use crate::resources::{NewSceneForm, SceneBrowserState, SceneEditorState}; // 场景名称与弹框数据。
     use bevy::text::{EditableText, EditableTextFilter, FontCx, LayoutCx, TextEdit}; // 测试真实官方编辑队列。
 
     #[test] // 最后一个字与业务确认同帧时不能读取上一帧旧值。
@@ -210,7 +212,10 @@ mod tests {
         app.insert_resource(SceneEditorState {
             open: true,
             new_scene_dialog_open: true,
-            new_scene_name: "开封".to_owned(),
+            ..default()
+        });
+        app.insert_resource(NewSceneForm {
+            name: "开封".to_owned(),
             ..default()
         }); // 模拟已打开新场景表单。
         app.init_resource::<SceneBrowserState>()
@@ -230,13 +235,14 @@ mod tests {
             ))
             .id(); // 正式单行过滤与长度配置。
         app.update(); // 首帧建立可见字段会话并恢复开封初值。
+        let editor_tick = app.world().resource_ref::<SceneEditorState>().last_changed();
         app.world_mut()
             .get_mut::<EditableText>(input)
             .unwrap()
             .queue_edit(TextEdit::Insert("城郊".into())); // 同帧普通Unicode末字。
         app.update(); // 官方先处理队列，业务随后读取完整值。
         assert_eq!(
-            app.world().resource::<SceneEditorState>().new_scene_name,
+            app.world().resource::<NewSceneForm>().name,
             "开封城郊"
         ); // 不遗漏最后一个字，也不让控制字符进入名称。
         app.world_mut()
@@ -245,8 +251,24 @@ mod tests {
             .pending_paste = Some(bevy::clipboard::ClipboardRead::Ready(Ok("河道".to_owned()))); // 注入已完成读取，避免接触用户真实剪贴板。
         app.update(); // 官方正常消费完成的粘贴票据。
         assert_eq!(
-            app.world().resource::<SceneEditorState>().new_scene_name,
+            app.world().resource::<NewSceneForm>().name,
             "开封城郊河道"
         ); // 粘贴与普通文字同样在业务提交前可见。
+        let notes = app.world_mut()
+            .spawn((EditableText::default(), EditorTextInput, crate::components::NewSceneNotesText))
+            .id();
+        app.world_mut().resource_mut::<bevy::input_focus::InputFocus>()
+            .set(notes, bevy::input_focus::FocusCause::Navigated);
+        app.update();
+        app.world_mut().get_mut::<EditableText>(notes).unwrap()
+            .queue_edit(TextEdit::Insert("北门".into()));
+        app.update();
+        assert_eq!(app.world().resource::<NewSceneForm>().notes, "北门");
+        assert_eq!(app.world().resource::<NewSceneForm>().name, "开封城郊河道");
+        // 输入只更新表单，其他依赖编辑器会话的界面无需跟随每个字符刷新。
+        assert_eq!(app.world().resource_ref::<SceneEditorState>().last_changed(), editor_tick);
+        let form_tick = app.world().resource_ref::<NewSceneForm>().last_changed();
+        app.update();
+        assert_eq!(app.world().resource_ref::<NewSceneForm>().last_changed(), form_tick);
     } // 正式调度与粘贴顺序回归完成。
 } // 所有测试均不创建原生窗口。

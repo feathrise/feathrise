@@ -1,11 +1,21 @@
 //! 文档界面与业务共享同一稳定契约，不创建重复组件身份。
 pub(crate) use feathrise_editor_documents_model::components::*;
 
-/// 公共工具栏绑定当前文档、GLB 动作源或预设标签；切标签或重载换代会作废已经按下的旧手势。
+/// 正文和共享控件都绑定文档代次、标签与修订，避免切回同一路径后误用旧输入。
+#[derive(Clone, PartialEq)]
+pub(super) struct TextTarget {
+    pub key: super::types::SourceKey,
+    pub revision: u64,
+    pub tab: Option<u64>,
+    pub mode: super::types::ViewMode,
+}
+
+/// 随顶栏手势冻结编辑目标。场景和权重也要参与比对，否则切页会继承旧按下。
 #[derive(bevy::prelude::Component, Clone, Default, PartialEq)]
-pub(super) struct SharedDocumentTarget {
-    pub(super) ui_layout: Option<super::types::SourceKey>,
-    pub(super) visual_document: Option<super::types::SourceKey>,
-    pub(super) glb: Option<(Option<u64>, u64)>, // GLB 标签及动作源代，侧栏没有中央标签。
-    pub(super) preset_tab: Option<crate::ui::vegetation_preset_editor::PresetWorkspaceTab>,
+pub(crate) struct SharedDocumentTarget {
+    pub(super) text: Option<TextTarget>,
+    pub(super) glb: Option<(Option<u64>, u64, usize)>, // GLB 标签、动作源代与历史游标。
+    pub(super) preset_tab: Option<feathrise_editor_core::PresetWorkspaceTab>,
+    pub(super) weights: Option<(feathrise_editor_animation_model::resources::ModelEditOwner, u64)>,
+    pub(super) scene: Option<(feathrise_scene_content::SceneId, u64)>,
 }

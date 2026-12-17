@@ -159,6 +159,7 @@ fn fixture() -> Fixture {
     app.add_plugins(feathrise_editor_ui::EditorButtonInputPlugin)
         .add_message::<bevy::picking::pointer::PointerInput>()
         .insert_resource(session)
+        .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(SceneEditorState {
             open: true,
             selected_scene_id: Some(map),

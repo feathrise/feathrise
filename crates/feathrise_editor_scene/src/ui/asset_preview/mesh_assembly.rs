@@ -7,7 +7,7 @@ use super::{
 use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     components::SceneEditorOwnedEntity,
-    ui::vegetation_preset_editor::MeshPreview,
+    ui::vegetation_preset_editor::{MeshPreview, VegetationPresetEditorState},
 };
 use bevy::{
     asset::{AssetPath, UntypedAssetId, UntypedHandle},
@@ -38,7 +38,7 @@ pub(super) fn invalidate_sources(
     mut materials: MessageReader<AssetEvent<StandardMaterial>>,
     mut sources: ResMut<Sources>,
     workspace: Res<PresetWorkspaceState>,
-    mut presets: ResMut<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
+    mut presets: ResMut<VegetationPresetEditorState>,
     editor: Res<crate::resources::SceneEditorState>,
 ) {
     let owner = editor
@@ -306,7 +306,7 @@ pub(super) fn advance_preview(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut sources: ResMut<Sources>,
     workspace: Res<PresetWorkspaceState>,
-    presets: Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
+    presets: Res<VegetationPresetEditorState>,
     mut state: ResMut<AssetPreviewState>,
     mut active: Local<Option<(Entity, Assembly)>>,
 ) {
@@ -374,14 +374,14 @@ pub(super) fn install(app: &mut App) {
             config.depth_bias = -1.0;
             config.line.width = 2.5;
         })
-        .add_systems(PostUpdate, draw_collision);
+        .add_systems(PostUpdate, draw_collision.run_if(resource_exists::<VegetationPresetEditorState>));
 }
 
 /// 只在碰撞分区向资产专层提交轮廓，世界下扎不乘实例缩放，符合近场碰撞的实例根定义。
 fn draw_collision(
     state: Res<AssetPreviewState>,
     workspace: Res<PresetWorkspaceState>,
-    presets: Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
+    presets: Res<VegetationPresetEditorState>,
     mut gizmos: Gizmos<CollisionGizmos>,
 ) {
     let Some(key) = state.embedded_model.filter(|_| state.render_visible) else {

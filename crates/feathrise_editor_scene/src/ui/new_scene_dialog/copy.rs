@@ -9,24 +9,26 @@ use crate::authoring::{
 };
 use crate::resources::{
     SceneCopyAfterSave, SceneCopyControl, SceneCopySaveStage, SceneCreationResult, SceneCreationTask,
-    SceneEditorState,
+    NewSceneForm, SceneEditorState,
 };
 use crate::types::{EditorStatusKind, EditorStatusOperation, EditorStatusTarget, SceneCopyTarget};
 use crate::ui::scene_documents::SceneDocuments;
 
 pub(crate) fn open(
     editor: &mut SceneEditorState,
+    form: &mut NewSceneForm,
     session: &EditorAuthoringSession,
     documents: Option<&SceneDocuments>,
     entry: &SceneCatalogEntry,
 ) {
     let dirty = source_dirty(editor, session, documents, &entry.id);
-    editor.new_scene_name = format!("{} 副本", entry.display_name);
-    editor.new_scene_notes.clear();
-    editor.new_scene_edit_target = None;
-    editor.new_scene_copy_target = Some(SceneCopyTarget {
-        scene_id: entry.id.clone(), display_name: entry.display_name.clone(), dirty,
-    });
+    *form = NewSceneForm {
+        name: format!("{} 副本", entry.display_name),
+        copy_target: Some(SceneCopyTarget {
+            scene_id: entry.id.clone(), display_name: entry.display_name.clone(), dirty,
+        }),
+        ..default()
+    };
     editor.new_scene_dialog_open = true;
     editor.status = if dirty {
         UNSAVED_PROMPT.into()
@@ -37,19 +39,20 @@ pub(crate) fn open(
 
 pub(crate) fn confirm(
     editor: &mut SceneEditorState,
+    form: &mut NewSceneForm,
     task: &mut SceneCreationTask,
     session: &EditorAuthoringSession,
     documents: Option<&SceneDocuments>,
     use_saved_version: bool,
 ) {
-    let Some(target) = editor.new_scene_copy_target.as_ref().filter(|_| editor.new_scene_dialog_open) else {
+    let Some(target) = form.copy_target.as_mut().filter(|_| editor.new_scene_dialog_open) else {
         return;
     };
     if task.busy() || editor.save_requested || session.saving {
         return; // 确认只产生一张复制票据，重复点击不会接续其他保存。
     }
     let source = target.scene_id.clone();
-    let name = match normalize_display_name(&editor.new_scene_name).and_then(|name| {
+    let name = match normalize_display_name(&form.name).and_then(|name| {
         scene_directory_name(&name)?;
         Ok(name)
     }) {
@@ -60,7 +63,7 @@ pub(crate) fn confirm(
         }
     };
     if !use_saved_version && !target.dirty && source_dirty(editor, session, documents, &source) {
-        editor.new_scene_copy_target.as_mut().unwrap().dirty = true;
+        target.dirty = true;
         editor.status = UNSAVED_PROMPT.into();
         return; // 模态打开后收口的作者笔划必须重新给出选择，普通复制按钮不能隐式保存。
     }
@@ -120,13 +123,14 @@ fn request_save(editor: &mut SceneEditorState, session: &EditorAuthoringSession,
 /// 保存、场景加载及后台复制各自继续在原任务组运行。等待票据只核对当前源和回执。
 pub(crate) fn resume_after_save(
     mut editor: ResMut<SceneEditorState>,
+    form: Res<NewSceneForm>,
     mut task: ResMut<SceneCreationTask>,
     session: Res<EditorAuthoringSession>,
 ) {
     if task.copy_after_save.is_none() { return; }
     let Some(mut pending) = task.copy_after_save.take() else { return; };
     if editor.close_requested || !editor.open || !editor.new_scene_dialog_open
-        || editor.new_scene_copy_target.as_ref().is_none_or(|target| target.scene_id != pending.source)
+        || form.copy_target.as_ref().is_none_or(|target| target.scene_id != pending.source)
     {
         cancel_pending(&mut editor, &pending);
         return;
@@ -203,24 +207,18 @@ fn cancel_pending(editor: &mut SceneEditorState, pending: &SceneCopyAfterSave) {
 }
 
 /// 返回是否接管这次取消。运行中的复制继续持有模态直到底层事务确认收口。
-pub(crate) fn cancel(editor: &mut SceneEditorState, task: &mut SceneCreationTask) -> bool {
-    if editor.new_scene_copy_target.is_none() {
-        return false;
-    }
+pub(super) fn cancel(editor: &mut SceneEditorState, form: &mut NewSceneForm, task: &mut SceneCreationTask) {
     if let Some(control) = &task.copy_control {
         control.cancel();
         editor.status = "正在取消场景复制，等待后台清理".into();
-        return true;
+        return;
     }
     if let Some(pending) = task.copy_after_save.take() {
         cancel_pending(editor, &pending);
     }
-    editor.new_scene_dialog_open = false;
-    editor.new_scene_copy_target = None;
-    editor.new_scene_name.clear();
+    form.close(editor);
     editor.suppress_world_pick_this_frame = true;
     editor.status = "已取消场景复制".into();
-    true
 }
 
 #[cfg(test)]
@@ -231,14 +229,17 @@ mod tests {
     fn scene_copy_invalid_destination_cannot_request_source_save() {
         let source = SceneId::parse("MAP-copy-source").unwrap();
         let mut editor = SceneEditorState {
-            open: true, dirty: true, new_scene_dialog_open: true, new_scene_name: "CON".into(),
-            new_scene_copy_target: Some(SceneCopyTarget {
+            open: true, dirty: true, new_scene_dialog_open: true, ..default()
+        };
+        let mut form = NewSceneForm {
+            name: "CON".into(),
+            copy_target: Some(SceneCopyTarget {
                 scene_id: source, display_name: "源场景".into(), dirty: true,
             }),
             ..default()
         };
         let mut task = SceneCreationTask::default();
-        confirm(&mut editor, &mut task, &EditorAuthoringSession::default(), None, false);
+        confirm(&mut editor, &mut form, &mut task, &EditorAuthoringSession::default(), None, false);
         assert!(editor.status.contains("系统保留名称"));
         assert!(!editor.save_requested && !task.busy());
         assert!(editor.new_scene_dialog_open && editor.dirty);

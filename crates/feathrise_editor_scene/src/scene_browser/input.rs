@@ -14,7 +14,7 @@ use crate::components::{SceneEditorActionButton, SceneEditorSceneRootRow, SceneE
 use crate::constants::SCENE_FOLDER_MAX_FOLDERS; // 创建按钮在打开模态框前执行结构硬预算。
 use crate::resources::{
     SceneBrowserDragState, SceneBrowserIndexState, SceneBrowserState, SceneCreationTask, SceneDeletionTask,
-    SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneFolderPersistence,
+    NewSceneForm, SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneFolderPersistence,
 }; // 导航、任务互斥、拖拽和回滚状态。
 use crate::types::{
     EditorAction, SceneBrowserDragPress, SceneBrowserIndexSignature, SceneBrowserItem, SceneEditTarget,
@@ -164,6 +164,7 @@ pub(crate) fn handle_scene_browser_input(
         Option<Res<crate::authoring::TerrainExternalChangeState>>,
         Query<(&RelativeCursorPosition, &Node), With<SceneEditorSceneRowDisclosure>>,
         Local<Option<Entity>>,
+        ResMut<NewSceneForm>,
     ),
 ) {
     let (
@@ -179,6 +180,7 @@ pub(crate) fn handle_scene_browser_input(
         terrain_conflict,
         folder_branches,
         mut folder_branch_press,
+        mut form,
     ) = context;
     let directory_visible = sidebar_context.visible();
     let blocked = !editor.open
@@ -594,14 +596,16 @@ pub(crate) fn handle_scene_browser_input(
                         continue;
                     };
                     // 场景资料只冻结身份与文本基线，网格规格和LOD由对象属性独立编辑。
-                    editor.new_scene_edit_target = Some(SceneEditTarget {
-                        id: scene_id,
-                        original_name: manifest.display_name.clone(),
-                        original_notes: manifest.notes.clone(),
-                    });
-                    editor.new_scene_name = manifest.display_name.clone();
-                    editor.new_scene_notes = manifest.notes.clone();
-                    editor.new_scene_input_field = crate::types::NewSceneInputField::Name; // 打开先聚焦可编辑名称。
+                    *form = NewSceneForm {
+                        edit_target: Some(SceneEditTarget {
+                            id: scene_id,
+                            original_name: manifest.display_name.clone(),
+                            original_notes: manifest.notes.clone(),
+                        }),
+                        name: manifest.display_name.clone(),
+                        notes: manifest.notes.clone(),
+                        ..default()
+                    };
                     editor.new_scene_dialog_open = true; // 复用新建弹框布局，不弹出旧重命名小框。
                     editor.status =
                         "可修改名称和备注；从左侧场景树选择网格，在右侧属性编辑参数与LOD"

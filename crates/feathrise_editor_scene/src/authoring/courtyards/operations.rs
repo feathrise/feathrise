@@ -21,7 +21,7 @@ use crate::authoring::buildings::{
 }; // 院落建筑与单栋建筑共享 BVH、地基和门前规则。
 use crate::authoring::{EditorAuthoringSession, EditorCommand}; // 场景记录、预览与撤销共用原作者协议。
 use crate::components::SceneEditorViewport; // 中央离屏视口是唯一落点入口。
-use crate::resources::SceneEditorState; // 真实光标世界点和场景编辑状态。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 真实光标世界点和场景编辑状态。
 use crate::ui::courtyard::{CourtyardUiRequest, CourtyardUiState, CourtyardViewportMode}; // 组合 UI 只提交操作意图。
 use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
 use crate::ui::gltf_browser::EditorGltfBrowserState;
@@ -33,6 +33,7 @@ pub(super) fn request_viewport(
     mouse: Res<ButtonInput<MouseButton>>,
     viewport: Query<&RelativeCursorPosition, With<SceneEditorViewport>>,
     mut editor: ResMut<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     session: Res<EditorAuthoringSession>,
     courtyard_registry: Option<Res<CourtyardPresetRegistry>>,
     building_registry: Option<Res<BuildingPresetRegistry>>,
@@ -116,7 +117,7 @@ pub(super) fn request_viewport(
                 }
             })
     } else {
-        editor.cursor_world
+        cursor_hit.cursor_world
     };
     if is_clipmap && clicked.is_none() {
         return;

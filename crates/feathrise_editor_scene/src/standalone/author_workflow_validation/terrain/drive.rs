@@ -8,7 +8,7 @@ use crate::{
         terrain_documents::{self, TerrainDocumentTask},
     },
     components::SceneEditorActionButton,
-    resources::SceneEditorState,
+    resources::{SceneCursorHit, SceneEditorState},
     standalone::validation_fixture::press_preset_save,
     types::{EditorAction, EditorTool},
     ui::{
@@ -230,9 +230,9 @@ pub(super) fn advance(world: &mut World, state: &mut TerrainWorkflow) -> Result<
         Phase::WaitLayer => wait_layer(world, state)?,
         Phase::Before | Phase::After | Phase::Undone | Phase::Redone => hash_phase(world, state)?,
         Phase::Hover => {
-            let editor = world.resource::<SceneEditorState>();
-            if editor.brush_terrain_id.as_ref() == state.terrain.as_ref()
-                && editor.brush_cursor_world.is_some()
+            let cursor_hit = world.resource::<SceneCursorHit>();
+            if cursor_hit.brush_terrain_id.as_ref() == state.terrain.as_ref()
+                && cursor_hit.brush_cursor_world.is_some()
                 && !world.resource::<TerrainObjectsEditorState>().busy()
                 && state.clock.phase.elapsed() > Duration::from_millis(80)
             {

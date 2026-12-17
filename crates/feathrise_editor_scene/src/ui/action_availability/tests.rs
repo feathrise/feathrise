@@ -68,7 +68,14 @@ pub(in crate::ui) fn app(ready: bool) -> App {
         pitch: 0.5,
         framed_scene_id: Some(scene_id),
         render_size: UVec2::new(800, 600),
-    })
+    });
+    install_test_commands(&mut app);
+    app
+}
+
+/// 文档与作者域测试共用生产按钮、快捷键和样式系统，允许仅安装文档而不载入场景。
+pub(in crate::ui) fn install_test_commands(app: &mut App) {
+    app.init_resource::<EditorAuthoringSession>()
     .init_resource::<ButtonInput<KeyCode>>()
     .init_resource::<ButtonInput<MouseButton>>()
     .init_resource::<ActiveNumericInput>()
@@ -77,6 +84,7 @@ pub(in crate::ui) fn app(ready: bool) -> App {
     .init_resource::<SceneEditorSettingsState>()
     .init_resource::<SceneEditorNumericScrubMouseGuard>()
     .init_resource::<SceneDeletionTask>()
+    .init_resource::<crate::resources::NewSceneForm>()
     .init_resource::<SceneCreationTask>()
     .init_resource::<EditorAssetCatalog>()
     .init_resource::<SceneBrowserState>()
@@ -103,7 +111,6 @@ pub(in crate::ui) fn app(ready: bool) -> App {
             .chain(),
     );
     app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
-    app
 }
 
 fn button(app: &mut App, action: EditorAction) -> Entity {
@@ -706,4 +713,21 @@ fn central_ui_document_commands_use_document_save_point_and_history_without_a_sc
     state.document.as_mut().unwrap().saving = true;
     assert_eq!(state.reason(EditorAction::Save), Some("文件任务进行中，请完成后再保存"));
     assert_eq!(state.reason(EditorAction::Undo), None, "保存回执沿提交内容身份结清，原历史可继续编辑");
+}
+
+#[test]
+fn scene_timeline_only_dispatches_to_the_current_scene_revision() {
+    use crate::ui::scene_motion::Workbench;
+    let mut app = app(true);
+    let scene = app.world().resource::<SceneEditorState>().selected_scene_id.clone().unwrap();
+    let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+    session.undo.push(history());
+    session.revision = 2;
+    app.init_resource::<Workbench>();
+    for revision in [1, 2] {
+        app.world_mut().resource_mut::<Workbench>().document_command =
+            Some((scene.clone(), revision, EditorShortcutAction::Undo));
+        app.update();
+        assert_eq!(app.world().resource::<SceneEditorState>().undo_requested, revision == 2);
+    }
 }

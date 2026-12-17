@@ -15,7 +15,7 @@ use resources::GeometryFixture;
 use types::{Creation, Domain, GeometryStrokeProof, Phase};
 use crate::{authoring::{EditorAuthoringSession, TerrainBrushStroke, VegetationBrushStroke,
     terrain_documents::{self, TerrainDocumentTask}},
-    components::SceneEditorActionButton, resources::{SceneEditorState, SceneEditorViewportState},
+    components::SceneEditorActionButton, resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     types::EditorAction, ui::terrain_objects::{self, CreationSource, Mutation, TerrainObjectsEditorState}};
 use bevy::{prelude::*, ecs::system::RunSystemOnce, tasks::futures::check_ready};
 use feathrise_scene_content::{SceneTerrainObject, TerrainId};
@@ -249,10 +249,10 @@ fn advance(world: &mut World, state: &mut GeometryFixture) -> Result<(), String>
         }
         Phase::Before | Phase::After | Phase::Undone | Phase::Redone => capture_phase(world, state)?,
         Phase::Hover => {
-            let editor = world.resource::<SceneEditorState>();
-            if editor.brush_terrain_id.as_ref() == state.target() && editor.brush_cursor_world.is_some()
+            let cursor_hit = world.resource::<SceneCursorHit>();
+            if cursor_hit.brush_terrain_id.as_ref() == state.target() && cursor_hit.brush_cursor_world.is_some()
                 && idle(world) && state.phase_started.elapsed() > Duration::from_millis(100) {
-                state.hit = editor.brush_cursor_world;
+                state.hit = cursor_hit.brush_cursor_world;
                 state.undo_before = world.resource::<EditorAuthoringSession>().undo.len(); state.advance(Phase::Paint);
             }
             if state.phase == Phase::Hover && state.phase_started.elapsed() > Duration::from_secs(10) {

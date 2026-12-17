@@ -3,7 +3,7 @@ use super::{jobs, types::*};
 use crate::{
     authoring::{EditorAuthoringSession, WaterFileHandoff},
     components::SceneEditorViewport,
-    resources::SceneEditorState,
+    resources::{SceneCursorHit, SceneEditorState},
     types::EditorTool,
     ui::file_manager::FileWriteReservations,
     viewport::{
@@ -47,7 +47,7 @@ pub(super) fn brush(
     mode: Res<ViewportModeState>,
     mut state: ResMut<VolumeAuthoringState>,
     mut session: ResMut<EditorAuthoringSession>,
-    mut editor: ResMut<SceneEditorState>,
+    (mut editor, cursor_hit): (ResMut<SceneEditorState>, Res<SceneCursorHit>),
     mut ground: ResMut<VegetationGroundCursor>,
     object_cursor: Option<Res<super::super::terrain_ground::TerrainGroundCursor>>,
     surface: Option<feathrise_scene::TerrainObjectClipmapGround>,
@@ -255,7 +255,7 @@ pub(super) fn brush(
         state.stroke.as_mut().unwrap().first_click_done = true;
     }
     let point = if draft.manifest.terrains.is_some() && allowed && !state.stroke.as_ref().unwrap().released {
-        super::super::terrain_documents::paint_point(&session, &editor, editor.brush_cursor_world)
+        super::super::terrain_documents::paint_point(&session, &editor, &cursor_hit, cursor_hit.brush_cursor_world)
     } else if let Some(ClipmapGroundHit::Hit(p)) = frozen_click {
         Some(p)
     } else if allowed
@@ -274,7 +274,7 @@ pub(super) fn brush(
                     .unwrap_or(GroundCursorTarget::VolumeSculpt(tool)),
                 session.terrain_revision,
             )
-            .filter(|p| editor.brush_cursor_world == Some(*p))
+            .filter(|p| cursor_hit.brush_cursor_world == Some(*p))
     } else {
         None
     };

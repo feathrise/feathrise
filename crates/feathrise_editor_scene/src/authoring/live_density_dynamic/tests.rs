@@ -3,7 +3,7 @@
 use feathrise_editor_ui::UiInteraction;
 use super::*; // 生产快照类型与任务状态。
 use crate::authoring::live_density::{LiveBladeDensityState, sync_live_blade_density}; // 测试实际调度入口。
-use crate::resources::SceneEditorState;
+use crate::resources::{SceneCursorHit, SceneEditorState};
 use bevy::asset::{AssetApp, AssetPlugin}; // 真实资产注册服务，用于断言没有文件加载请求。
 use feathrise_scene_content::{
     ActiveDynamicScene, SCENE_SCHEMA_VERSION, SceneVegetationKind, SceneVegetationLayer,
@@ -53,7 +53,8 @@ fn setup() -> (App, SceneId) {
     }); // 当前玩法图。
     app.init_resource::<LiveBladeDensityState>()
         .init_resource::<DynamicBladeDraft>()
-        .init_resource::<SceneEditorState>(); // 默认编辑器关闭。
+        .init_resource::<SceneEditorState>()
+        .init_resource::<SceneCursorHit>(); // 默认编辑器关闭。
     app.add_systems(Update, sync_live_blade_density); // 与生产相同入口而非调用测试替身。
     (app, scene_id) // 返回可继续刷制和切换场景的会话。
 }
@@ -526,7 +527,7 @@ fn clipmap_brush_erase_compile_and_closed_editor_publish_same_density() {
         app.init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
             .init_resource::<VegetationBlankLayerAllocation>()
             .init_resource::<crate::ui::sidebars::SceneEditorSidebarState>()
-            .init_resource::<feathrise_editor_core::PresetWorkspaceState>(); // 按钮分派拥有完整资源。
+            .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>(); // 按钮分派拥有完整资源。
         app.world_mut().spawn((
             crate::components::SceneEditorViewport,
             bevy::ui::RelativeCursorPosition {
@@ -561,13 +562,13 @@ fn clipmap_brush_erase_compile_and_closed_editor_publish_same_density() {
             projection.enabled = true; projection.session = 1; projection.generation = 1;
         } // 同一生产笔刷的跨进程投影也必须在按住期间持续完成。
         for erase in [false, true] {
+        app.world_mut().resource_mut::<SceneCursorHit>().brush_cursor_world = Some(Vec3::ZERO); // 画布左上端点。
             // 每个预设分别画草和擦除。
             {
                 // 真实笔刷用户上下文。
                 let mut editor = app.world_mut().resource_mut::<SceneEditorState>(); // 每次重新打开同一会话。
                 editor.open = true; // 输入只在F12打开时生效。
                 editor.tool = crate::types::EditorTool::Vegetation; // 选择植被笔刷。
-                editor.brush_cursor_world = Some(Vec3::ZERO); // 画布左上端点。
                 editor.brush_radius = 2.0; // 不波及10米外另一端点。
                 editor.brush_strength = 1.0; // 一次落笔达到精确目标值。
             } // 保持会话稳定身份。
@@ -726,7 +727,7 @@ fn clipmap_ground_wait_press_release_and_delayed_segment() {
         .resource_mut::<ButtonInput<MouseButton>>()
         .clear_just_pressed(MouseButton::Left); // 下一帧仍按住。
     app.world_mut()
-        .resource_mut::<SceneEditorState>()
+        .resource_mut::<SceneCursorHit>()
         .brush_cursor_world = Some(Vec3::ZERO);
     app.world_mut()
         .resource_mut::<VegetationGroundCursor>()
@@ -751,7 +752,7 @@ fn clipmap_ground_wait_press_release_and_delayed_segment() {
         Some(Vec3::ZERO)
     ); // 暂停而不丢连续段起点。
     app.world_mut()
-        .resource_mut::<SceneEditorState>()
+        .resource_mut::<SceneCursorHit>()
         .brush_cursor_world = Some(Vec3::X);
     app.world_mut()
         .resource_mut::<VegetationGroundCursor>()

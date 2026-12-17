@@ -3,7 +3,7 @@ use super::{resources::MeshSnapCursor, surface, types::{MeshSnapKey, ObjectSnapI
 use crate::{
     authoring::{EditorAuthoringSession, PlacementTerrainSampler},
     components::SceneEditorViewport,
-    resources::{SceneEditorState, SceneEditorViewportState},
+    resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     types::EditorTool,
     ui::{asset_preview::AssetPreviewState, placement_transform::PlacementTransformInputState},
     viewport::vegetation_ground::GroundCursorTarget,
@@ -29,7 +29,7 @@ enum SnapSurface {
 
 pub(crate) fn update_mesh_cursor(
     mut state: ResMut<MeshSnapCursor>,
-    editor: Res<SceneEditorState>,
+    (editor, cursor_hit): (Res<SceneEditorState>, Res<SceneCursorHit>),
     session: Res<EditorAuthoringSession>,
     settings: Res<EditorSettings>,
     viewport: Option<Res<SceneEditorViewportState>>,
@@ -121,7 +121,7 @@ pub(crate) fn update_mesh_cursor(
                             object.pose == [pose.translation[0], pose.translation[1], pose.translation[2],
                                 pose.yaw_degrees, pose.scale[0], pose.scale[1], pose.scale[2]].map(f32::to_bits)));
                 // 同一有效快照内，移向空隙或另一对象不能改写尚在补查的真实点击落点。
-                let id = if editor.ground_click_world.is_some() {
+                let id = if cursor_hit.ground_click_world.is_some() {
                     cursor.click_terrain.as_ref()
                 } else {
                     frozen.map(|object| &object.id).or(cursor.terrain.as_ref())
@@ -214,9 +214,9 @@ pub(crate) fn update_mesh_cursor(
             ]
             .map(f32::to_bits),
             render_size: viewport.render_size,
-            point: editor
+            point: cursor_hit
                 .ground_click_world
-                .or(editor.cursor_world)
+                .or(cursor_hit.cursor_world)
                 .unwrap_or(Vec3::ZERO)
                 .to_array()
                 .map(f32::to_bits),
@@ -229,7 +229,7 @@ pub(crate) fn update_mesh_cursor(
         return;
     };
     // 原始Collider尚无hover也能捕获单击；补查完成后使用按下时Ctrl，而不是松键后的当前语义。
-    let raw_object_snap = (current.object.is_some() && editor.ground_click_world.is_some())
+    let raw_object_snap = (current.object.is_some() && cursor_hit.ground_click_world.is_some())
         .then(|| terrain_cursor.as_ref().and_then(|cursor| cursor.click_snap)).flatten();
     if let Some(snap) = raw_object_snap {
         current.snap = snap;
@@ -257,14 +257,14 @@ pub(crate) fn update_mesh_cursor(
     }
     state.requires_query = current.snap.active();
     let hovered =
-        nodes.single().is_ok_and(|cursor| cursor.cursor_over()) && editor.cursor_world.is_some();
+        nodes.single().is_ok_and(|cursor| cursor.cursor_over()) && cursor_hit.cursor_world.is_some();
     if mouse.just_pressed(MouseButton::Left) && hovered && current.snap.active() {
         state.pending = Some(current.clone());
         state.awaiting_object_hit = current.object.is_some();
         state.completed = None;
         state.last_started = None;
     }
-    if current.object.is_some() && editor.ground_click_world.is_some()
+    if current.object.is_some() && cursor_hit.ground_click_world.is_some()
         && raw_object_snap.or(frozen_object_snap).unwrap_or(current.snap).active()
     {
         let mut confirmed = current.clone();

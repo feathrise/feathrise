@@ -11,7 +11,7 @@ use super::paint::{
 }; // 地表、植被和河水共享相同米制连续笔刷核心。
 use super::resources::{EditorAuthoringSession, EditorCommand, VegetationBrushStroke}; // 作者画布修订、局部撤销与稳定笔划身份。
 use crate::components::SceneEditorViewport; // 视口外按键不得写作者数据。
-use crate::resources::SceneEditorState; // 当前工具、笔刷参数与可见状态。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 当前工具、笔刷参数与可见状态。
 use crate::types::EditorTool; // 只有植被工具消费当前作者层。
 
 mod object_press;
@@ -31,6 +31,7 @@ pub(crate) fn apply_vegetation_brush(
     time: Res<Time<Real>>,
     viewport: Query<&RelativeCursorPosition, With<SceneEditorViewport>>,
     mut editor: ResMut<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>,
     mut stroke: ResMut<VegetationBrushStroke>,
     surface: Option<feathrise_scene::TerrainObjectClipmapGround>, // 跨采样插值也不得越过缺页区域。
@@ -97,7 +98,7 @@ pub(crate) fn apply_vegetation_brush(
         &mut object_press,
         objects && active_context && !stroke.active && !editor.save_requested && !editor.close_requested
             && ground.as_ref().is_none_or(|ground| ground.source_authoring_available()),
-        &mut editor, &session, objects_cursor.as_deref(), &mouse, erase,
+        &mut editor, &cursor_hit, &session, objects_cursor.as_deref(), &mouse, erase,
     ); // 显式网格按下先撤销旧悬停；等待同次按压的新命中，不能丢掉起笔边沿。
     if !active_context {
         stroke.pending_ground = None;
@@ -143,9 +144,9 @@ pub(crate) fn apply_vegetation_brush(
             &session, &editor, Some(&hit.terrain), Some(hit.point),
         ))
     } else {
-        let point = editor.brush_cursor_world
+        let point = cursor_hit.brush_cursor_world
             .filter(|_| !clipmap || ground.as_ref().is_some_and(|ground| ground.paint_ready));
-        super::terrain_documents::paint_point(&session, &editor, point)
+        super::terrain_documents::paint_point(&session, &editor, &cursor_hit, point)
     };
     let waiting = (objects && objects_cursor.as_ref().is_some_and(|cursor| cursor.paint_pending()))
         || (clipmap && ground.as_ref().is_some_and(|ground| ground.pending_same_context));
@@ -275,7 +276,7 @@ pub(crate) fn apply_vegetation_brush(
             erase, amount, exposure: flow_exposure }, &layer, &mut session, &mut editor, &mut stroke);
         path.record_revision(&session);
     }
-    if !mouse.pressed(MouseButton::Left) && path.pending.is_none() {
+    if stroke.active && !mouse.pressed(MouseButton::Left) && path.pending.is_none() {
         finish_vegetation_stroke(&mut editor, &mut session, &mut stroke); // 松手形成一个完整撤销命令。
     }
 }

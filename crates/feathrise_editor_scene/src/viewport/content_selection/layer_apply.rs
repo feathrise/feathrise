@@ -156,7 +156,7 @@ pub(crate) fn sync_sidebar_layer_selection(
 }
 use crate::authoring::EditorAuthoringSession;
 use crate::game_authoring::scene_interaction::{SceneInteractionState, DomainItemKind}; // 外部作者层选择端口。
-use crate::resources::{EditorViewportSelectionState, SceneEditorState}; // 统一工具和旧植被输出覆盖。
+use crate::resources::{EditorViewportSelectionState, SceneCursorHit, SceneEditorState}; // 统一工具和旧植被输出覆盖。
 use crate::types::EditorTool; // 工具记忆不等于立即绘制。
 use crate::types::VegetationPreviewMode; // 选择独立作者画布而非合并输出。
 use crate::types::WaterAuthoringFeatureKind; // 稳定水体类别决定下次编辑工具。
@@ -176,6 +176,7 @@ use feathrise_scene::DynamicMeshProfileRequests; // 树木层仍走现有正式�
 pub(crate) fn apply_layer_candidate(
     mut state: ResMut<LayerCandidateState>,
     mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>,
     mut domain: ResMut<SceneInteractionState>,
     mut sidebars: ResMut<SceneEditorSidebarState>,
@@ -288,7 +289,7 @@ pub(crate) fn apply_layer_candidate(
         let terrain = state.candidate_terrain(&target).cloned();
         let before_revision = session.revision;
         let busy = source_guard.busy(&session);
-        if let Err(error) = crate::ui::water_feature_list::focus_author_source(&mut editor, &mut session,
+        if let Err(error) = crate::ui::water_feature_list::focus_author_source(&mut editor, &mut cursor_hit, &mut session,
             terrain.as_ref(), busy, terrains.as_deref_mut(), documents.as_deref_mut()) {
             editor.status = error;
             return;

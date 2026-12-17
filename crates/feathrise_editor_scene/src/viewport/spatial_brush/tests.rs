@@ -1,4 +1,5 @@
 //! 空间笔刷的真实输入、冻结请求与取消门验证。
+use crate::resources::SceneCursorHit;
 use feathrise_editor_ui::UiInteraction;
 use super::{
     components::*, request::build_request, resources::SpatialBrushState, systems, types::*, ui,
@@ -53,12 +54,12 @@ fn spatial_fixed_brush_preserves_pointer_with_a_valid_terrain_hit_and_restores_m
     let (mut app, _) = app();
     app.init_resource::<EditorInputState>().init_resource::<InputGateState>();
     app.world_mut()
-        .resource_mut::<SceneEditorState>()
+        .resource_mut::<SceneCursorHit>()
         .brush_cursor_world = Some(Vec3::ZERO);
     // 固定轮廓不能替代鼠标：即使地形拾取继续成功，也必须归还系统指针。
     assert!(!publish_cursor(&mut app));
     app.world_mut()
-        .resource_mut::<SceneEditorState>()
+        .resource_mut::<SceneCursorHit>()
         .brush_cursor_world = Some(Vec3::X);
     assert!(!publish_cursor(&mut app));
 
@@ -78,7 +79,7 @@ fn spatial_cursor_returns_on_the_placement_click_before_ground_resolution() {
     let (mut app, _) = app();
     app.init_resource::<EditorInputState>().init_resource::<InputGateState>();
     app.world_mut()
-        .resource_mut::<SceneEditorState>()
+        .resource_mut::<SceneCursorHit>()
         .brush_cursor_world = Some(Vec3::ZERO);
     {
         let mut state = app.world_mut().resource_mut::<SpatialBrushState>();
@@ -99,7 +100,7 @@ fn spatial_cursor_remains_visible_during_underground_handle_drag_and_cancel() {
     let (mut app, node) = app();
     app.init_resource::<EditorInputState>().init_resource::<InputGateState>();
     app.world_mut()
-        .resource_mut::<SceneEditorState>()
+        .resource_mut::<SceneCursorHit>()
         .brush_cursor_world = Some(Vec3::ZERO);
     let grabbed = begin_drag(&mut app, node);
     assert!(!publish_cursor(&mut app));
@@ -142,6 +143,7 @@ pub(super) fn app() -> (App, Entity) {
     let map = draft.scene_id.clone();
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
+        .init_resource::<SceneCursorHit>()
         .insert_resource(SceneEditorState {
             open: true,
             selected_scene_id: Some(map.clone()),

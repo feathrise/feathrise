@@ -137,15 +137,13 @@ fn scene_properties_edit_uses_original_transaction_with_hidden_directory_and_rej
     app.update();
     let editor = app.world().resource::<SceneEditorState>();
     assert!(editor.new_scene_dialog_open);
-    assert_eq!(editor.new_scene_edit_target.as_ref().unwrap().id, scene_id);
-    assert_eq!(editor.new_scene_name, "第二张中文场景");
-    assert_eq!(editor.new_scene_notes, "真实备注");
+    let form = app.world().resource::<crate::resources::NewSceneForm>();
+    assert_eq!(form.edit_target.as_ref().unwrap().id, scene_id);
+    assert_eq!(form.name, "第二张中文场景");
+    assert_eq!(form.notes, "真实备注");
     assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::SceneEntry);
-    {
-        let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
-        editor.new_scene_dialog_open = false;
-        editor.new_scene_edit_target = None;
-    }
+    app.world_mut().resource_mut::<SceneEditorState>().new_scene_dialog_open = false;
+    app.world_mut().insert_resource(crate::resources::NewSceneForm::default());
     *app.world_mut().get_mut::<UiInteraction>(button).unwrap() = UiInteraction::None;
     app.update();
     app.world_mut().resource_mut::<SceneBrowserState>().select_only(Some(scene_item("SCENE-1")));
@@ -929,11 +927,12 @@ fn numeric_guard_and_hidden_page_press_are_not_replayed() {
     press(&mut app, EditorAction::SceneFolderRename);
     let editor = app.world().resource::<SceneEditorState>();
     assert!(editor.new_scene_dialog_open);
+    let form = app.world().resource::<crate::resources::NewSceneForm>();
     assert_eq!(
-        editor.new_scene_edit_target.as_ref().unwrap().id,
+        form.edit_target.as_ref().unwrap().id,
         SceneId::parse("SCENE-2").unwrap()
     );
-    assert_eq!(editor.new_scene_notes, "真实备注");
+    assert_eq!(form.notes, "真实备注");
     assert!(!editor.dirty);
     assert!(text(&mut app, SidebarField::OperationFeedback).contains("编辑场景资料"));
 }

@@ -72,6 +72,7 @@ impl Plugin for WorkbenchUiPlugin {
             .init_resource::<resources::CatalogJob>()
             .add_message::<WorkbenchIntent>()
             .init_resource::<SceneEditorState>()
+            .init_resource::<crate::resources::SceneCursorHit>()
             .init_resource::<SceneEditorLayoutState>()
             .init_resource::<SceneEditorNumericScrubMouseGuard>()
             .init_resource::<SceneEditorSidebarState>()
@@ -80,6 +81,7 @@ impl Plugin for WorkbenchUiPlugin {
             .init_resource::<SceneBrowserState>()
             .init_resource::<SceneBrowserDragState>()
             .init_resource::<SceneFolderPersistence>()
+            .init_resource::<crate::resources::NewSceneForm>()
             .init_resource::<SceneCreationTask>()
             .init_resource::<SceneDeletionTask>()
             .init_resource::<crate::authoring::EditorAuthoringSession>() // 只为原只读回显提供空会话，不安装仓库IO或伪造作者草稿。

@@ -1,4 +1,5 @@
 //! 根水与同ID私有水的真实选择回归；点击只恢复对应作者槽，不能串用像素或撤销来源。
+use crate::resources::SceneCursorHit;
 use feathrise_editor_ui::UiInteraction;
 use super::helpers::*;
 use crate::authoring::{EditorAuthoringSession, EditorCommand,
@@ -48,12 +49,14 @@ pub(crate) fn same_id_sources() -> (EditorAuthoringSession, TerrainId, String) {
 fn source_switch_waits_for_all_bounded_history_before_parking_same_id_water() {
     let (mut session, private, id) = same_id_sources();
     let mut editor = SceneEditorState::default();
+    let mut cursor_hit = SceneCursorHit { cursor_world: Some(Vec3::ONE), ground_click_world: Some(Vec3::X), ..default() };
     for _ in 0..130 {
         session.undo.push(EditorCommand::WaterLevelChanged { layer_id: id.clone(), before: 3.0, after: 7.0 });
     }
     for expected in [64, 128] {
-        let error = focus_water_source(&mut editor, &mut session, Some(&private), false, None, None).unwrap_err();
+        let error = focus_water_source(&mut editor, &mut cursor_hit, &mut session, Some(&private), false, None, None).unwrap_err();
         assert!(error.contains("撤销记录"));
+        assert_eq!(cursor_hit.ground_click_world, Some(Vec3::X), "切换尚未生效，不能提前吞掉当前画布的单击");
         let draft = session.draft.as_ref().unwrap();
         assert!(draft.terrain_documents.active.is_none(), "有未归属历史时不能先切到目标私有槽");
         assert_eq!(draft.terrain_documents.scoped_through, expected);
@@ -62,15 +65,16 @@ fn source_switch_waits_for_all_bounded_history_before_parking_same_id_water() {
         assert!(session.undo.iter().take(expected).all(|command| matches!(command, EditorCommand::RootWater(_))));
         assert!(session.undo.iter().skip(expected).all(|command| matches!(command, EditorCommand::WaterLevelChanged { .. })));
     }
-    focus_water_source(&mut editor, &mut session, Some(&private), false, None, None).unwrap();
+    focus_water_source(&mut editor, &mut cursor_hit, &mut session, Some(&private), false, None, None).unwrap();
+    assert!(cursor_hit == SceneCursorHit::default(), "切换来源时旧命中和单击必须同时失效");
     assert!(session.undo.iter().all(|command| matches!(command, EditorCommand::RootWater(_))));
     assert_eq!(session.draft.as_ref().unwrap().water.as_ref().unwrap().layers[0].water_level, 900.0);
     for _ in 0..65 {
         session.undo.push(EditorCommand::WaterLevelChanged { layer_id: id.clone(), before: 899.0, after: 900.0 });
     }
-    assert!(focus_water_source(&mut editor, &mut session, None, false, None, None).is_err());
+    assert!(focus_water_source(&mut editor, &mut cursor_hit, &mut session, None, false, None, None).is_err());
     assert_eq!(session.draft.as_ref().unwrap().terrain_documents.active.as_ref().unwrap().definition.id, private);
-    focus_water_source(&mut editor, &mut session, None, false, None, None).unwrap();
+    focus_water_source(&mut editor, &mut cursor_hit, &mut session, None, false, None, None).unwrap();
     assert!(session.undo.iter().take(130).all(|command| matches!(command, EditorCommand::RootWater(_))));
     assert!(session.undo.iter().skip(130).all(|command| matches!(command, EditorCommand::TerrainCanvas { id, command }
         if id == &private && matches!(command.as_ref(), EditorCommand::WaterLevelChanged { .. }))));
@@ -87,8 +91,8 @@ fn rejected_source_selection_does_not_scope_park_or_clear_a_pending_canvas_reque
         let (mut session, private, id) = same_id_sources();
         session.undo.push(EditorCommand::WaterLevelChanged { layer_id: id.clone(), before: 3.0, after: 7.0 });
         let pixels = session.draft.as_ref().unwrap().water_masks[&id].clone();
-        let mut editor = SceneEditorState { tool: EditorTool::Raise,
-            cursor_world: Some(Vec3::new(1.0, 2.0, 3.0)), ..default() };
+        let mut editor = SceneEditorState { tool: EditorTool::Raise, ..default() };
+        let mut cursor_hit = SceneCursorHit { cursor_world: Some(Vec3::new(1.0, 2.0, 3.0)), ..default() };
         let mut selection = TerrainObjectsEditorState::default();
         selection.selected = Some(private.clone());
         selection.selected_index = Some(0);
@@ -101,7 +105,7 @@ fn rejected_source_selection_does_not_scope_park_or_clear_a_pending_canvas_reque
             Arc::make_mut(session.draft.as_mut().unwrap().manifest.terrains.as_mut().unwrap())[0].transform.translation[0] += 1.0;
         }
         let requested_id = if reason == "missing-id" { "no-longer-present" } else { &id };
-        assert!(activate_listed_water_feature(&mut editor, &mut session, Some(&private), reason == "busy",
+        assert!(activate_listed_water_feature(&mut editor, &mut cursor_hit, &mut session, Some(&private), reason == "busy",
             WaterAuthoringFeatureKind::StillWater, requested_id, Some(&mut selection), Some(&mut documents)).is_err(), "{reason}");
         let draft = session.draft.as_ref().unwrap();
         assert!(draft.terrain_documents.active.is_none(), "{reason}");
@@ -116,7 +120,7 @@ fn rejected_source_selection_does_not_scope_park_or_clear_a_pending_canvas_reque
         assert_eq!(selection.documents_loading, reason == "canvas-loading");
         assert_eq!(documents.requested.as_ref(), Some(&private));
         assert_eq!(editor.tool, EditorTool::Raise);
-        assert_eq!(editor.cursor_world, Some(Vec3::new(1.0, 2.0, 3.0)));
+        assert_eq!(cursor_hit.cursor_world, Some(Vec3::new(1.0, 2.0, 3.0)));
         assert!(editor.terrain_canvas_target.is_none() && !editor.dirty);
     }
 }
@@ -126,7 +130,7 @@ fn same_active_private_source_rejects_loading_or_changed_definition_before_clear
     for reason in ["draft-loading", "selection-loading", "definition-changed"] {
         let (mut session, private, id) = same_id_sources();
         let mut editor = SceneEditorState::default();
-        focus_water_source(&mut editor, &mut session, Some(&private), false, None, None).unwrap();
+        focus_water_source(&mut editor, &mut Default::default(), &mut session, Some(&private), false, None, None).unwrap();
         let revision = session.revision;
         let mut selection = TerrainObjectsEditorState::default();
         selection.selected = Some(private.clone());
@@ -139,7 +143,7 @@ fn same_active_private_source_rejects_loading_or_changed_definition_before_clear
         if reason == "definition-changed" {
             Arc::make_mut(draft.manifest.terrains.as_mut().unwrap())[0].terrain.glb_path = "scenes/new/terrain.glb".into();
         }
-        assert!(activate_listed_water_feature(&mut editor, &mut session, Some(&private), false,
+        assert!(activate_listed_water_feature(&mut editor, &mut Default::default(), &mut session, Some(&private), false,
             WaterAuthoringFeatureKind::StillWater, &id, Some(&mut selection), Some(&mut documents)).is_err(), "{reason}");
         let draft = session.draft.as_ref().unwrap();
         assert_eq!(draft.terrain_documents.loading, reason == "draft-loading");
@@ -157,11 +161,12 @@ fn same_id_list_rows_highlight_their_source_and_cross_source_clicks_do_not_form_
     use feathrise_editor_ui::EditorButtonClick;
     let (mut session, private, id) = same_id_sources();
     let mut editor = SceneEditorState { open: true, ..default() };
-    activate_listed_water_feature(&mut editor, &mut session, Some(&private), false,
+    activate_listed_water_feature(&mut editor, &mut Default::default(), &mut session, Some(&private), false,
         WaterAuthoringFeatureKind::StillWater, &id, None, None).unwrap();
     assert_eq!(root_water::listed_count(session.draft.as_ref().unwrap()), 2);
     let mut app = App::new();
-    app.add_plugins(MinimalPlugins).insert_resource(editor).insert_resource(session)
+    app.add_plugins(MinimalPlugins).init_resource::<SceneCursorHit>()
+        .insert_resource(editor).insert_resource(session)
         .init_resource::<SelectedWaterViewportState>().init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<WaterBrushStroke>().init_resource::<WaterNetworkEditState>();
     let rows = [0, 1].map(|slot| {

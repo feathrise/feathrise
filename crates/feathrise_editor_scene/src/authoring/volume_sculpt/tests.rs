@@ -111,6 +111,7 @@ fn volume_brush_waits_for_its_main_glb_but_accepts_input_with_another_glb_leased
     world.insert_resource(session);
     world.insert_resource(state);
     world.insert_resource(editor);
+    world.init_resource::<crate::resources::SceneCursorHit>();
     world.insert_resource(mode);
     world.insert_resource(mouse);
     world.init_resource::<ButtonInput<KeyCode>>();

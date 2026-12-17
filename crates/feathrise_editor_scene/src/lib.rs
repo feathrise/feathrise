@@ -188,6 +188,7 @@ impl Plugin for SceneEditorPlugin {
             .init_resource::<TerrainGridPreview>() // F12单独安装时也从关闭网格开始。
             .init_resource::<TerrainShadingSession>() // 切换场景恢复各图着色与网格，关闭F12仍保留玩家视角设置。
             .init_resource::<SceneEditorState>()
+            .init_resource::<crate::resources::SceneCursorHit>()
             .init_resource::<feathrise_scene_core::input::InputGateState>()
             .init_resource::<feathrise_scene_core::input::EditorInputState>()
             .init_resource::<PlacementMoveState>() // 只有一个手柄拖动槽，不进入场景或偏好保存。

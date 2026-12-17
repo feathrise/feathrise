@@ -1,4 +1,5 @@
 //! Clipmap作者工具的精确地面射线单飞查询；任务只读已采用曲面，未命中绝不回退水平面。
+use crate::resources::SceneCursorHit;
 use crate::types::{EditorTool, EditorView};
 use bevy::prelude::*; // 场景视口射线、资源与不可变数学值。
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready}; // 一个在途CPU任务，帧内只非阻塞轮询。
@@ -841,6 +842,7 @@ pub fn resolve_vegetation_ground_cursor(
     mut ground: ResMut<VegetationGroundCursor>,
     surface: Option<Res<feathrise_scene::DynamicClipmapGroundSurface>>,
     mut editor: ResMut<crate::resources::SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
 ) {
     // 不要求独立测试安装scene插件。
     let Some((mut context, ray, author_click)) = ground.captured.take() else {
@@ -858,9 +860,10 @@ pub fn resolve_vegetation_ground_cursor(
         || snapshot.authoring_height_revision() != Some(context.terrain_revision)
     {
         ground.clear();
-        editor.cursor_world = None;
-        editor.brush_cursor_world = None;
-        editor.status = "正在等待当前作者高度修订正式采用；地表操作暂停".to_owned();
+        cursor_hit.cursor_world = None;
+        cursor_hit.brush_cursor_world = None;
+        let status = "正在等待当前作者高度修订正式采用；地表操作暂停";
+        if editor.status != status { editor.status = status.into(); }
         return; // 旧页即使ready也不能为新雕刻修订提供落点。
     }
     context.surface_revision = snapshot.revision;
@@ -877,47 +880,48 @@ pub fn resolve_vegetation_ground_cursor(
             .is_some_and(|hit| hit.point.is_some()); // 同代任务等待暂停写入但不打断连续刷段。
     ground.paint_ready = point.is_some(); // 鼠标移动查询期间禁止重复刷旧射线。
     if ground.completed_status() == Some(ClipmapGroundHit::WaitingForHeight) {
-        editor.status = match ground
+        let status = match ground
             .desired
             .as_ref()
             .and_then(|request| request.context.target.as_ref())
         {
             Some(GroundCursorTarget::TerrainSculpt(_)) => {
-                "正在等待当前地形高度页；地形雕刻暂停".to_owned()
+                "正在等待当前地形高度页；地形雕刻暂停"
             }
             Some(GroundCursorTarget::Surface { .. }) => {
-                "正在等待当前地形高度页；地表绘制暂停".to_owned()
+                "正在等待当前地形高度页；地表绘制暂停"
             }
-            Some(GroundCursorTarget::Puddles) => "正在等待当前地形高度页；积水绘制暂停".to_owned(),
+            Some(GroundCursorTarget::Puddles) => "正在等待当前地形高度页；积水绘制暂停",
             Some(
                 GroundCursorTarget::Domain(_),
-            ) => "\u{6b63}\u{5728}\u{7b49}\u{5f85}\u{5f53}\u{524d}\u{5730}\u{5f62}\u{9ad8}\u{5ea6}\u{9875}\u{ff1b}\u{6269}\u{5c55}\u{5de5}\u{5177}\u{843d}\u{70b9}\u{6682}\u{505c}".to_owned(),
+            ) => "\u{6b63}\u{5728}\u{7b49}\u{5f85}\u{5f53}\u{524d}\u{5730}\u{5f62}\u{9ad8}\u{5ea6}\u{9875}\u{ff1b}\u{6269}\u{5c55}\u{5de5}\u{5177}\u{843d}\u{70b9}\u{6682}\u{505c}",
             Some(GroundCursorTarget::Portal(_)) => {
-                "正在等待当前地形高度页；传送点落点暂停".to_owned()
+                "正在等待当前地形高度页；传送点落点暂停"
             }
             Some(
                 GroundCursorTarget::BoundaryPoint { .. },
-            ) => "正在等待当前地形高度页；空气墙落点暂停".to_owned(),
+            ) => "正在等待当前地形高度页；空气墙落点暂停",
             Some(GroundCursorTarget::StillWater(_) | GroundCursorTarget::WaterLevel(_)) => {
-                "正在等待当前地形高度页；静水笔刷暂停".to_owned()
+                "正在等待当前地形高度页；静水笔刷暂停"
             }
             Some(GroundCursorTarget::River(_) | GroundCursorTarget::Waterfall(_)) => {
-                "正在等待当前地形高度页；样条水落点暂停".to_owned()
+                "正在等待当前地形高度页；样条水落点暂停"
             }
             Some(
                 GroundCursorTarget::PlaceAsset { .. } | GroundCursorTarget::RelocatePlacement(_),
-            ) => "正在等待当前地形高度页；摆放物落点暂停".to_owned(),
+            ) => "正在等待当前地形高度页；摆放物落点暂停",
             Some(
                 GroundCursorTarget::Building { .. }
                 | GroundCursorTarget::RelocateBuilding { .. }
                 | GroundCursorTarget::Courtyard { .. },
-            ) => "正在等待当前地形高度页；建筑与院落落点暂停".to_owned(),
-            _ => "正在等待当前地形高度页；植被笔刷暂停".to_owned(),
+            ) => "正在等待当前地形高度页；建筑与院落落点暂停",
+            _ => "正在等待当前地形高度页；植被笔刷暂停",
         };
+        if editor.status != status { editor.status = status.into(); }
     } // 明确等待真实地表而非静默刷平地。
     let display = ground.accepted.as_ref().and_then(|hit| hit.point); // 同上下文有效命中保留显示，避免后台帧闪烁。
-    editor.cursor_world = display;
-    editor.brush_cursor_world = display; // 两个消费者使用同一真实地形交点。
+    cursor_hit.cursor_world = display;
+    cursor_hit.brush_cursor_world = display; // 两个消费者使用同一真实地形交点。
 } // 三角身份不伪造GLB triangle索引。
 
 #[cfg(test)] // 非GPU身份回归独立于场景曲面几何测试。

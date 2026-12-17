@@ -24,7 +24,8 @@ pub(crate) use systems::{
 };
 
 use crate::ui::vegetation_preset_editor::PresetWorkspaceTab;
-use crate::ui::workspace_tabs::spawn_preset_tab;
+use feathrise_editor_ui::workspace_tabs::{TabKey, TabWriter};
+#[cfg(test)]
 use bevy::prelude::*;
 use feathrise_scene_content::SceneId;
 #[cfg(feature = "validation")]
@@ -33,21 +34,22 @@ pub(crate) use types::SceneDocumentButton; // 显式验收只读查找真实场�
 use types::SceneDocumentButton;
 
 pub(crate) fn spawn_scene_tabs(
-    parent: &mut ChildSpawnerCommands,
-    font: &Handle<Font>,
+    tabs: &mut TabWriter,
     documents: &SceneDocuments,
     selected: Option<&SceneId>,
     workspace: PresetWorkspaceTab,
 ) {
     for tab in &documents.tabs {
-        spawn_preset_tab(
-            parent,
-            font,
-            &format!("{}{}", tab.name, if tab.dirty { "*" } else { "" }),
-            SceneDocumentButton::Activate(tab.scene_id.clone()),
-            SceneDocumentButton::Close(tab.scene_id.clone()),
+        tabs.tab(
+            TabKey::Scene(tab.scene_id.0.clone()),
+            &tab.name,
+            tab.dirty,
             workspace == PresetWorkspaceTab::Scene && selected == Some(&tab.scene_id),
-            false, // 未保存关闭由完整三选一模态处理，不用再次点×直接丢弃。
+            false,
+            || (
+                SceneDocumentButton::Activate(tab.scene_id.clone()),
+                SceneDocumentButton::Close(tab.scene_id.clone()),
+            ),
         );
     }
 }

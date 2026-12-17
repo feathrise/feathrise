@@ -213,11 +213,10 @@ fn activate_tab(
         return Err("目标建筑预设标签已关闭".to_owned());
     }
     clear_input(state, windows); // 输入缓冲不得跨标签身份。
-    workspace.active_tab = PresetWorkspaceTab::Building(id);
-    for tab in &mut state.tabs {
-        tab.close_confirmation = false; // 激活另一标签撤销旧二次确认。
-    }
-    touch(state, workspace);
+    feathrise_editor_core::workspace_tabs::activate_preset(
+        &mut state.tabs, workspace, PresetWorkspaceTab::Building(id),
+    );
+    state.touch_ui();
     Ok(())
 }
 
@@ -237,27 +236,18 @@ fn close_tab(
         .iter()
         .position(|tab| tab.id == id)
         .ok_or_else(|| "目标建筑预设标签已关闭".to_owned())?;
-    if state.tabs[index].draft.dirty() && !state.tabs[index].close_confirmation {
-        for tab in &mut state.tabs {
-            tab.close_confirmation = tab.id == id; // 只有目标标签进入确认态。
-        }
+    let dirty = state.tabs[index].draft.dirty();
+    let Some(closed) = feathrise_editor_core::workspace_tabs::close_preset(
+        &mut state.tabs, index, dirty, workspace, fallback,
+    ) else {
         state.status = format!(
             "“{}”有未保存修改；再次点击标签关闭按钮确认丢弃",
             state.tabs[index].draft.descriptor.label,
         );
         touch(state, workspace);
         return Ok(());
-    }
+    };
     clear_input(state, windows);
-    let was_active = workspace.active_tab == PresetWorkspaceTab::Building(id);
-    let closed = state.tabs.remove(index); // 草稿释放不修改磁盘目录。
-    if was_active {
-        workspace.active_tab = state
-            .tabs
-            .get(index.saturating_sub(1))
-            .map(|tab| PresetWorkspaceTab::Building(tab.id))
-            .unwrap_or(fallback); // 没有草稿时回到永久场景页。
-    }
     state.status = format!("已关闭“{}”建筑预设标签", closed.draft.descriptor.label);
     touch(state, workspace);
     Ok(())

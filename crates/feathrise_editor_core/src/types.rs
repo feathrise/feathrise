@@ -21,7 +21,7 @@ impl ProjectBuildProfile {
 }
 
 /// 中央工作区的顶层标签身份。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PresetWorkspaceTab {
     /// 永久存在且不可关闭的场景三维视口。
     #[default]

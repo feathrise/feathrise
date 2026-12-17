@@ -236,6 +236,8 @@ pub(crate) struct Workbench {
     clipboard: Option<keys::Clipboard>,
     pending_keys: Option<keys::Pending>,
     wheel_owned: bool,
+    // 时间轴先消费按键，公共分派只接受同一场景修订上的命令。
+    pub(super) document_command: Option<(SceneId, u64, feathrise_editor_core::EditorShortcutAction)>,
 }
 
 impl Workbench {

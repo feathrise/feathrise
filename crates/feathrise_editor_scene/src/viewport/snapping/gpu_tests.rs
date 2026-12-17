@@ -3,7 +3,7 @@ use super::*;
 use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     authoring::EditorAuthoringSession,
-    resources::{SceneEditorState, SceneEditorViewportState},
+    resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     ui::{
         gltf_browser::EditorGltfBrowserState,
     },
@@ -411,7 +411,7 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
     let previous_snap = app.world().resource::<EditorSettings>().editor_snapping;
     let (previous_open, previous_view, previous_orthographic, previous_cursor) = {
         let editor = app.world().resource::<SceneEditorState>();
-        (editor.open, editor.view, editor.orthographic, editor.cursor_world)
+        (editor.open, editor.view, editor.orthographic, app.world().resource::<SceneCursorHit>().cursor_world)
     };
     let previous_preview = app.world().resource::<MeshSnapCursor>().preview;
     let (previous_center, previous_yaw, previous_pitch) = {
@@ -427,8 +427,8 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
         let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
         editor.shading = feathrise_editor_core::viewport::ViewportShading { background: false, ..default() };
         editor.open = true;
-        editor.cursor_world = None;
     }
+    app.world_mut().resource_mut::<SceneCursorHit>().cursor_world = None;
     set_grid_view(app, crate::types::EditorView::Top, true);
     {
         let mut settings = app.world_mut().resource_mut::<EditorSettings>();
@@ -640,8 +640,8 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
         editor.open = previous_open;
         editor.view = previous_view;
         editor.orthographic = previous_orthographic;
-        editor.cursor_world = previous_cursor;
     }
+    app.world_mut().resource_mut::<SceneCursorHit>().cursor_world = previous_cursor;
     app.world_mut().resource_mut::<MeshSnapCursor>().preview = previous_preview;
     {
         let mut view = app.world_mut().resource_mut::<SceneEditorViewportState>();
@@ -749,7 +749,8 @@ fn gpu_grid_is_visible_and_close_restores_the_same_resident_scene() {
     crate::viewport::shading::install_grid_gpu_validation(&mut app);
     let draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
     let map = draft.scene_id.clone();
-    app.insert_resource(SceneEditorState {
+    app.init_resource::<SceneCursorHit>()
+        .insert_resource(SceneEditorState {
         open: true,
         selected_scene_id: Some(map.clone()),
         ..default()

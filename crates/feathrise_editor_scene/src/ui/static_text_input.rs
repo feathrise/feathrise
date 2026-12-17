@@ -4,7 +4,7 @@ use super::text_input::EditorTextInput; // 会话切换保留已完成样式同�
 use crate::components::{
     SceneEditorPortalNameInputText, SceneFolderDialogNameText, NewSceneNameText, NewSceneNotesText,
 }; // 名称与多行备注分别绑定官方输入实体。
-use crate::resources::{SceneBrowserState, SceneEditorState}; // 已有业务缓冲与模态状态。
+use crate::resources::{NewSceneForm, SceneBrowserState, SceneEditorState}; // 已有业务缓冲与模态状态。
 use crate::types::{SceneFolderDialogMode, NewSceneInputField}; // 静态字段实际可编辑条件。
 use super::portal_list::PortalSidebarNavigation; // 名称绑定不能被Select中的Inspect收起。
 use bevy::input_focus::{FocusCause, InputFocus}; // 与姓名框共享唯一官方焦点。
@@ -38,13 +38,16 @@ pub(crate) fn read_values(
         Option<&SceneFolderDialogNameText>,
         Option<&SceneEditorPortalNameInputText>,
     )>, // 同帧切焦点时仍从旧业务会话读回末字。
-    mut editor: ResMut<SceneEditorState>, // 场景与传送名称保持既有事务入口。
+    mut editor: ResMut<SceneEditorState>,
+    mut form: ResMut<NewSceneForm>, // 场景与传送名称保持既有事务入口。
     mut browser: ResMut<SceneBrowserState>, // 文件夹名称保留原验证和保存事务。
 ) {
     // 隐藏域不能把残留文本写到新业务会话。
     if !editor.open {
         return;
     } // 主菜单输入不属于本绑定器。
+    // 先读完旧焦点最后一次提交，再采用鼠标点选的新字段，不依赖 UI 实体迭代顺序。
+    let mut focused_field = form.input_field;
     for (entity, text, map, notes, folder, portal) in &inputs {
         // 固定三个业务输入域，不随场景内容规模增长。
         let initialized = binding
@@ -54,21 +57,21 @@ pub(crate) fn read_values(
         if initialized
             && map.is_some()
             && editor.new_scene_dialog_open
-            && editor.new_scene_input_field == NewSceneInputField::Name
+            && form.input_field == NewSceneInputField::Name
         {
             // 仅真实名称焦点接收文字。
-            let value = text.value().to_string(); // value排除未确认的拼音。
-            if editor.new_scene_name != value {
-                editor.new_scene_name = value;
+            let value = text.value(); // value排除未确认的拼音。
+            if value != form.name.as_str() {
+                form.name = value.to_string();
             } // 稳定帧不标记业务资源变化。
         } else if initialized
             && notes.is_some()
             && editor.new_scene_dialog_open
-            && editor.new_scene_input_field == NewSceneInputField::Notes
+            && form.input_field == NewSceneInputField::Notes
         {
-            let value = text.value().to_string(); // 已提交多行文字不包含未确认的IME候选。
-            if editor.new_scene_notes != value {
-                editor.new_scene_notes = value; // 新建或编辑只在点击确认时写入清单。
+            let value = text.value(); // 已提交多行文字不包含未确认的IME候选。
+            if value != form.notes.as_str() {
+                form.notes = value.to_string(); // 新建或编辑只在点击确认时写入清单。
             }
         } else if initialized
             && folder.is_some()
@@ -93,16 +96,20 @@ pub(crate) fn read_values(
             } // 名称仅进输入事务，应用时才写撤销栈。
         } else if map.is_some() && editor.new_scene_dialog_open && focus.get() == Some(entity) {
             // 点击真实文字区可从数值字段回到名称。
-            editor.new_scene_input_field = NewSceneInputField::Name; // 本帧末由绑定器恢复名称，不读取尚未初始化的旧控件值。
+            focused_field = NewSceneInputField::Name; // 本帧末由绑定器恢复名称，不读取尚未初始化的旧控件值。
         } else if notes.is_some() && editor.new_scene_dialog_open && focus.get() == Some(entity) {
-            editor.new_scene_input_field = NewSceneInputField::Notes; // 鼠标点击备注直接取得多行IME焦点。
+            focused_field = NewSceneInputField::Notes; // 鼠标点击备注直接取得多行IME焦点。
         } // 数字输入仍由专业控件处理。
     } // 完成全部仍有效会话的读取，包括刚失焦的最后一个字。
+    if focused_field != form.input_field {
+        form.input_field = focused_field;
+    }
 } // 完成官方文本到业务缓冲的单向同步。
 
 pub(crate) fn sync_focus(
     // 输入按钮与模态收口后只在身份变化时初始化控件。
-    editor: Res<SceneEditorState>,   // 三个静态字段共享编辑器可见边界。
+    editor: Res<SceneEditorState>,
+    form: Res<NewSceneForm>,   // 三个静态字段共享编辑器可见边界。
     navigation: PortalSidebarNavigation,
     browser: Res<SceneBrowserState>, // 文件夹模态优先于底层表单。
     workspace: Res<feathrise_editor_core::PresetWorkspaceState>, // 传送名称不能抢走中央预设标签的焦点。
@@ -119,10 +126,6 @@ pub(crate) fn sync_focus(
         && !editor.close_requested
         && browser.dialog.is_none()
         && editor.new_scene_dialog_open
-        && matches!(
-            editor.new_scene_input_field,
-            NewSceneInputField::Name | NewSceneInputField::Notes
-        )
         && let Some(entity) = numeric.entity
         && let Ok(value) = numeric_values.get(entity)
     {
@@ -143,30 +146,22 @@ pub(crate) fn sync_focus(
                 (folder.is_some() && dialog.mode != SceneFolderDialogMode::Delete).then(|| {
                     (
                         format!("folder:{:?}:{:?}", dialog.mode, dialog.target_folder_id),
-                        dialog.name.clone(),
+                        dialog.name.as_str(),
                     )
                 }) // 冻结操作和目标身份。
             } else if editor.new_scene_dialog_open {
                 // 场景资料弹框仅名称和备注能取得官方文本焦点。
-                if map.is_some() && editor.new_scene_input_field == NewSceneInputField::Name {
-                    Some((
-                        format!(
-                            "map:name:{:?}",
-                            editor.new_scene_edit_target.as_ref().map(|target| &target.id)
-                        ),
-                        editor.new_scene_name.clone(),
-                    )) // 切换场景或新建模式重开必须刷新文本。
-                } else if notes.is_some() && editor.new_scene_input_field == NewSceneInputField::Notes {
-                    Some((
-                        format!(
-                            "map:notes:{:?}",
-                            editor.new_scene_edit_target.as_ref().map(|target| &target.id)
-                        ),
-                        editor.new_scene_notes.clone(),
-                    )) // 备注与名称绝不能互相覆盖。
-                } else {
-                    None // 禁用的尺寸控件不创建文本会话。
-                }
+                let value = match form.input_field {
+                    NewSceneInputField::Name if map.is_some() => Some(form.name.as_str()),
+                    NewSceneInputField::Notes if notes.is_some() => Some(form.notes.as_str()),
+                    _ => None,
+                };
+                value.map(|value| {
+                    // 同一输入实体会被新建、资料编辑和复制复用，目标或字段变化时才重设文本。
+                    let edit = form.edit_target.as_ref().map(|target| &target.id);
+                    let copy = form.copy_target.as_ref().map(|target| &target.scene_id);
+                    (format!("scene:{:?}:{edit:?}:{copy:?}", form.input_field), value)
+                })
             } else {
                 // 普通场景页只允许当前所选传送名称。
                 (portal.is_some()
@@ -178,7 +173,7 @@ pub(crate) fn sync_focus(
                     .then(|| {
                         (
                             format!("portal:{:?}", editor.portal_name_edit.portal_id),
-                            editor.portal_name_edit.value.clone(),
+                            editor.portal_name_edit.value.as_str(),
                         )
                     }) // 稳定ID变化必须重置输入。
             }; // 无效字段不取得焦点。
@@ -190,10 +185,10 @@ pub(crate) fn sync_focus(
     } // 隐藏时不恢复任何静态会话。
     if let Some((entity, key, value)) = target {
         // 新会话从业务值初始化，持续输入原位保存。
-        if binding.previous.as_ref() != Some(&(entity, key.clone())) {
+        if binding.previous.as_ref().is_none_or(|(bound, id)| *bound != entity || *id != key) {
             // 只在实体或业务身份变化时重置。
             if let Ok((_, mut text, _, _, _, _)) = inputs.get_mut(entity) {
-                reset_session_text(&mut text, &value); // 原位重置业务文本，保留字体与布局代次。
+                reset_session_text(&mut text, value); // 原位重置业务文本，保留字体与布局代次。
             } // 同步原字符上限。
             binding.previous = Some((entity, key)); // 保存当前会话供下一帧复用。
         } // 鼠标定位和中文组合期间不重建EditableText。

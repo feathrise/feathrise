@@ -2,7 +2,7 @@
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     authoring::EditorAuthoringSession,
-    resources::{SceneEditorState, SceneEditorViewportState},
+    resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     types::EditorView,
     ui::{
         gltf_browser::EditorGltfBrowserState,
@@ -94,6 +94,7 @@ pub(crate) fn sync_reference_grid(
 
 pub(crate) fn draw_grid(
     editor: Res<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     settings: Res<EditorSettings>,
     viewport: Option<Res<SceneEditorViewportState>>,
     session: Res<EditorAuthoringSession>,
@@ -160,7 +161,7 @@ pub(crate) fn draw_grid(
         } else {
             let focus = selected
                 .or(cursor.preview)
-                .or(editor.cursor_world)
+                .or(cursor_hit.cursor_world)
                 .unwrap_or(viewport.center);
             let mut reference = snap;
             if (editor.tool == crate::types::EditorTool::Building || selected_building)
@@ -176,7 +177,7 @@ pub(crate) fn draw_grid(
             (!cursor.requires_query()
                 && (editor.tool == crate::types::EditorTool::PlaceAsset
                     || transform.relocation_armed()))
-            .then_some(editor.cursor_world)
+            .then_some(cursor_hit.cursor_world)
             .flatten()
         }) {
             let radius = (translation_snap.step() * 0.2).clamp(0.05, 0.5);

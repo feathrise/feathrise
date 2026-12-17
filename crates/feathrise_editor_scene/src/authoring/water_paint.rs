@@ -24,7 +24,7 @@ use super::resources::{
     EditorAuthoringSession, PendingWaterBrushSample, WaterBrushStroke, WaterMaskMaterializeTask,
 }; // 新水笔划只记录R8；旧联合高度历史继续兼容，整图写侧复制使用独立single-flight任务。
 use crate::components::SceneEditorViewport; // 中央视口业务标记。
-use crate::resources::SceneEditorState; // 当前工具、笔刷参数与状态提示。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 当前工具、笔刷参数与状态提示。
 use crate::types::EditorTool; // 河水工具身份。
 
 use self::history::{cancel_water_stroke, checkpoint_water_stroke, finish_water_stroke};
@@ -227,7 +227,8 @@ pub(crate) fn apply_water_brush(
     keyboard: Res<ButtonInput<KeyCode>>,  // Shift切换为只擦R8。
     time: Res<Time<Real>>,                // 连续按住按真实时间向固定目标收敛。
     viewport: Query<&RelativeCursorPosition, With<SceneEditorViewport>>, // 拒绝视口外点透绘制。
-    mut editor: ResMut<SceneEditorState>,   // 读取工具参数并发布状态与dirty。
+    mut editor: ResMut<SceneEditorState>, // 读取工具参数并发布状态与dirty。
+    cursor_hit: Res<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>, // 只修改当前根水或私有水画布的R8覆盖。
     mut stroke: ResMut<WaterBrushStroke>, // 保存整笔稳定层、水位与首次值。
     mut materialize: ResMut<WaterMaskMaterializeTask>, // 共享大R8只在后台复制一次。
@@ -273,7 +274,7 @@ pub(crate) fn apply_water_brush(
         && !selecting_water && !session.saving && editor.water_level_from_cursor_requested.is_none();
     // 子场景只读门和模式浮层能在Cursor后半程撤回世界点；不能绕过它直接消费平面缓存。
     let paint_point = plane.as_deref().filter(|plane| plane.available
-        && plane.world.is_some() && plane.world == editor.brush_cursor_world).and_then(|plane| plane.point);
+        && plane.world.is_some() && plane.world == cursor_hit.brush_cursor_world).and_then(|plane| plane.point);
     let segment = plane.as_deref().map_or(0, |plane| plane.segment);
     object_press::update(&mut object_press,
         active_context && !stroke.active && !editor.save_requested && paint_point.is_some()

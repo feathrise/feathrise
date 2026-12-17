@@ -51,6 +51,7 @@ fn world() -> (World, std::path::PathBuf, TerrainId) {
         draft: Some(draft),
         ..default()
     });
+    world.init_resource::<crate::resources::SceneCursorHit>();
     world.insert_resource(SceneEditorState {
         open: true,
         selected_scene_id: Some(map.clone()),

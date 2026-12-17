@@ -1,7 +1,7 @@
 //! 独立体素表面涂绘使用对象事务与整笔历史，不创建Clipmap洞口或临时摆放记录。
 use crate::{
     authoring::{EditorAuthoringSession, terrain_editing::NativeFieldInput},
-    resources::SceneEditorState,
+    resources::{SceneCursorHit, SceneEditorState},
     types::EditorTool,
     ui::terrain_objects::{Mutation, TerrainObjectsEditorState, selected, start},
 };
@@ -19,6 +19,7 @@ pub(super) struct NativeFieldGesture {
 
 pub(super) fn input(
     mut editor: ResMut<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>,
     mut selection: ResMut<TerrainObjectsEditorState>,
     mut gesture: ResMut<NativeFieldGesture>,
@@ -28,7 +29,10 @@ pub(super) fn input(
     keyboard: Res<ButtonInput<KeyCode>>,
     time: Res<Time<Real>>,
 ) {
-    editor.terrain_volume_field_active = false;
+    // 三维字段是否接管二维画笔仅在所有权改变时发布，避免先清零再恢复造成空悬停写入。
+    let set_active = |editor: &mut ResMut<SceneEditorState>, active: bool| {
+        if editor.terrain_volume_field_active != active { editor.terrain_volume_field_active = active; }
+    };
     if gesture.active.is_some()
         && (!mouse.pressed(MouseButton::Left) || editor.save_requested || editor.close_requested)
     {
@@ -44,6 +48,7 @@ pub(super) fn input(
         }
         gesture.active = None;
         gesture.elapsed = 0.;
+        set_active(&mut editor, false);
         return;
     };
     if !crate::authoring::terrain_documents::canvas_writable(&session, &editor)
@@ -59,12 +64,14 @@ pub(super) fn input(
         }
         gesture.active = None;
         gesture.elapsed = 0.;
+        set_active(&mut editor, false);
         return;
     }
     let Some(draft) = session.draft.as_ref() else {
         selection.brushing = false;
         gesture.active = None;
         gesture.elapsed = 0.;
+        set_active(&mut editor, false);
         return;
     };
     let field = match editor.tool {
@@ -91,10 +98,11 @@ pub(super) fn input(
         selection.brushing = false;
         gesture.active = None;
         gesture.elapsed = 0.;
+        set_active(&mut editor, false);
         return;
     };
     // 当前工具由真实三维字段接管，不能让同帧二维R8作者写入使对象事务持续过期。
-    editor.terrain_volume_field_active = true;
+    set_active(&mut editor, true);
     // 删除时保留三维输入所有权，暂停新刷印，避免同次按压落入二维画布。
     if session.preset_delete_pending() || !mouse.pressed(MouseButton::Left) {
         if gesture.active.take().is_some() {
@@ -110,7 +118,7 @@ pub(super) fn input(
     {
         return;
     }
-    let Some(point) = editor.brush_cursor_world else {
+    let Some(point) = cursor_hit.brush_cursor_world else {
         return;
     };
     let Some(ray) = ground.ray else {

@@ -485,11 +485,10 @@ fn activate_tab(
         return Err("目标地表预设标签已关闭".to_owned());
     }
     clear_input(state, windows);
-    workspace.active_tab = PresetWorkspaceTab::Surface(id);
-    for tab in &mut state.tabs {
-        tab.close_confirmation = false;
-    }
-    touch(state, workspace);
+    feathrise_editor_core::workspace_tabs::activate_preset(
+        &mut state.tabs, workspace, PresetWorkspaceTab::Surface(id),
+    );
+    state.touch_ui();
     Ok(())
 }
 
@@ -508,28 +507,18 @@ fn close_tab(
         .iter()
         .position(|tab| tab.id == id)
         .ok_or_else(|| "目标地表预设标签已关闭".to_owned())?;
-    if state.tabs[index].draft.dirty() && !state.tabs[index].close_confirmation {
-        for tab in &mut state.tabs {
-            tab.close_confirmation = tab.id == id;
-        }
+    let dirty = state.tabs[index].draft.dirty();
+    let Some(closed) = feathrise_editor_core::workspace_tabs::close_preset(
+        &mut state.tabs, index, dirty, workspace, fallback,
+    ) else {
         state.status = format!(
             "“{}”有未保存修改；再次点击标签关闭按钮确认丢弃",
             state.tabs[index].draft.descriptor.label
         );
         touch(state, workspace);
         return Ok(());
-    }
+    };
     clear_input(state, windows);
-    let active = workspace.active_tab == PresetWorkspaceTab::Surface(id);
-    let closed = state.tabs.remove(index);
-    if active {
-        workspace.active_tab = if closed.return_to_scene {
-            PresetWorkspaceTab::Scene
-        } else {
-            state.tabs.get(index.saturating_sub(1))
-                .map_or(fallback, |tab| PresetWorkspaceTab::Surface(tab.id))
-        };
-    }
     state.status = format!("已关闭“{}”地表预设标签", closed.draft.descriptor.label);
     touch(state, workspace);
     Ok(())

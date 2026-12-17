@@ -2,7 +2,7 @@
 
 use super::{probe, Installed};
 use crate::{authoring::{EditorAuthoringSession, VegetationBrushStroke, terrain_documents::{self, TerrainDocumentTask}},
-    components::{SceneEditorActionButton, SceneEditorViewport}, resources::{SceneEditorState, SceneEditorViewportState},
+    components::{SceneEditorActionButton, SceneEditorViewport}, resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     types::{EditorAction, EditorTool, EditorView}, ui::{terrain_objects::TerrainObjectsEditorState,
     gltf_browser::EditorGltfBrowserState, placement_transform::{PlacementTransformField, PlacementTransformInputState}},
     viewport::modes::{ViewportMode, ViewportModeState}};
@@ -109,11 +109,11 @@ pub fn grass_probe(world:&World)->Result<Value,String> {
     let session=world.resource::<EditorAuthoringSession>();
     let draft=session.draft.as_ref().unwrap();
     let stroke=world.resource::<VegetationBrushStroke>();
-    let editor=world.resource::<SceneEditorState>();
+    let cursor_hit=world.resource::<SceneCursorHit>();
     let published=world.resource::<DynamicBladeDraft>().frozen_for_scene(&draft.scene_id);
     Ok(json!({"author":author,"active":stroke.active,"changed_samples":stroke.before.len(),
         "last_world":stroke.last_world.map(|value|value.to_array()),"mouse_down":world.resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left),
-        "cursor":editor.brush_cursor_world.map(|value|value.to_array()),"terrain":editor.brush_terrain_id,
+        "cursor":cursor_hit.brush_cursor_world.map(|value|value.to_array()),"terrain":cursor_hit.brush_terrain_id,
         "source_revision":published.as_ref().map(|value|value.source_revision),
         "nonzero":published.as_ref().is_some_and(|value|value.nonzero_layers.contains("embedded-live-blade")),
         "vegetation_revision":session.vegetation_revision,"compiled_revision":session.vegetation_compiled_revision}))

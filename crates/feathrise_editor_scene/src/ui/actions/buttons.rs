@@ -7,7 +7,7 @@ use bevy::prelude::*; // 按钮交互、资源与资产集合。
 use bevy::window::{PrimaryWindow, Window}; // 新建场景字段切换时同步IME。
 use feathrise_scene_content::{SceneCatalogAsset, SceneContentRegistry, SceneSkyMode}; // 编辑资料时重新验证正式目录身份。
 
-use super::{PresetSaveCommands, focus_new_scene_field, set_ime_enabled}; // 新建场景输入焦点与公共保存分派。
+use super::{CommandOrigin, EditorCommands, focus_new_scene_field};
 use crate::authoring::{
     DraftLoadTask, EditorAuthoringSession, WaterBrushStroke,
     WaterNetworkEditState, request_scene_creation,
@@ -15,14 +15,13 @@ use crate::authoring::{
 use crate::components::{SceneEditorActionButton, NewSceneNameText}; // BSN按钮携带结构化动作，名称使用真实编辑实体。
 use crate::resources::{
     EditorAssetCatalog, SceneBrowserState, SceneCreationTask, SceneDeletionTask,
-    SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState, SceneFolderPersistence,
+    NewSceneForm, SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState, SceneFolderPersistence,
 }; // 目录、新建、删除和数值拖动鼠标所有权状态。
 use crate::types::{
     EditorAction, EditorTool, EditorView, EnvironmentEditAction, NewSceneInputField, SceneBrowserItem,
 }; // 按钮只发布结构化编辑器动作。
-use crate::ui::action_availability::{EditorActionAvailability, EditorActionInputs};
-use crate::ui::asset_preview::weights::RequestWeightCommand;
-use crate::ui::asset_preview::documents::RequestDocumentCommand;
+use crate::ui::action_availability::EditorActionAvailability;
+use crate::ui::asset_preview::documents::SharedDocumentTarget;
 use crate::ui::water_actions::handle_water_action; // 水域按钮由独立领域分派器优先消费。
 use crate::viewport::set_editor_view; // 快捷方向与投影解耦，共用视口角度采用入口。
 
@@ -36,10 +35,7 @@ pub(crate) struct EditorButtonInputGuard<'w> {
     folder_persistence: ResMut<'w, SceneFolderPersistence>, // 编辑与归类共享唯一写入互斥。
     viewport: Option<ResMut<'w, SceneEditorViewportState>>, // 只对准当前相机；空世界尚无RTT时不创建新视图。
     documents: Option<Res<'w, crate::ui::scene_documents::SceneDocuments>>,
-    availability: EditorActionInputs<'w>,
-    weight_commands: Option<ResMut<'w, Messages<RequestWeightCommand>>>,
-    document_commands: Option<ResMut<'w, Messages<RequestDocumentCommand>>>,
-    preset_saves: PresetSaveCommands<'w>,
+    commands: EditorCommands<'w>,
     sidebar: Option<Res<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
     layout: Option<Res<'w, crate::resources::SceneEditorLayoutState>>,
     project_browser: Option<Res<'w, crate::ui::project_browser::ProjectBrowserState>>,
@@ -71,11 +67,13 @@ pub(crate) fn handle_editor_action_buttons(
             Has<bevy::ui::InteractionDisabled>,
             Option<&crate::ui::scene_sidebar::SceneSidebarActionBinding>,
             Option<&crate::viewport::components::ViewportHost>,
+            Option<&SharedDocumentTarget>,
         ),
         Changed<EditorButtonClick>,
     >,
     mut editor: ResMut<SceneEditorState>,
     mut catalog: ResMut<EditorAssetCatalog>,
+    mut form: ResMut<NewSceneForm>,
     mut creation: ResMut<SceneCreationTask>,
     deletion: Res<SceneDeletionTask>, // 回收事务期间禁止发起另一次catalog写入。
     scene_browser: Res<SceneBrowserState>, // 新场景确认时冻结当前虚拟文件夹和有效文件基线。
@@ -90,7 +88,7 @@ pub(crate) fn handle_editor_action_buttons(
     if !editor.open || numeric_scrub_mouse.blocked() && !input_guard.mesh_edit.as_ref().is_some_and(|state| state.moving()) {
         return; // 关闭和拖动帧仍推进Changed tick，隐藏控件的按下不能在重新打开后延迟执行。
     }
-    for (interaction, button, disabled, binding, viewport_host) in &buttons {
+    for (interaction, button, disabled, binding, viewport_host, target) in &buttons {
         if viewport_host.is_some() { continue; } // 视口组件拥有同一份方向/投影/取景分派，通用按钮不得重复执行。
         if !interaction.is_clicked()
             || (disabled && !EditorActionAvailability::supports(button.0))
@@ -114,53 +112,36 @@ pub(crate) fn handle_editor_action_buttons(
             continue; // 工程目录由文件目录系统接管同一个按钮，资产路径只消费当前资产目录的点击。
         }
         // 禁用组件是上一轮表现结果；业务必须读取本帧真实状态，防止刚阻塞或刚恢复时错发/漏发。
-        if EditorActionAvailability::supports(button.0) {
-            let availability = input_guard
-                .availability
-                .snapshot(&editor, input_guard.viewport.as_deref());
-            if input_guard.preset_saves.dispatch(&availability, button.0)
-                || availability.reason(button.0).is_some()
-            {
-                continue;
-            }
-            if availability.uses_document_context(button.0) {
-                input_guard.availability.send_document_command(
-                    button.0, input_guard.document_commands.as_deref_mut(),
-                );
-                continue; // 当前状态机使用原文档保存和历史，不向隐藏场景登记事务。
-            }
-            if availability.uses_weight_context(button.0) {
-                input_guard.availability.send_weight_command(
-                    button.0,
-                    input_guard.weight_commands.as_deref_mut(),
-                );
-                continue; // 顶栏优先交给当前权重标签，保持地图的保存和历史请求独立。
-            }
+        if button.0.is_document_command() {
+            input_guard.commands.dispatch(&mut editor, button.0, CommandOrigin::Button(target));
+            continue;
+        }
+        if EditorActionAvailability::supports(button.0)
+            && input_guard.commands.inputs.snapshot(&editor, input_guard.viewport.as_deref())
+                .reason(button.0).is_some()
+        {
+            continue;
         }
         if editor.scene_transition_in_progress
             && button.0 != EditorAction::Close
-            && !(button.0 == EditorAction::CancelNewScene && editor.new_scene_copy_target.is_some())
+            && !(button.0 == EditorAction::CancelNewScene && form.copy_target.is_some())
         {
             continue; // 外壳继续显示，但加载期间不能新建、保存或修改另一份场景草稿。
+        }
+        // 模态独占按下边沿。关闭后迟到的确认不能提交旧草稿，切换表单焦点也不借用水域工具的可变会话。
+        let form_action = matches!(button.0,
+            EditorAction::CancelNewScene | EditorAction::ConfirmNewScene
+                | EditorAction::ConfirmSceneCopy | EditorAction::CopySavedScene | EditorAction::FocusNewSceneName
+        );
+        if form_action != editor.new_scene_dialog_open {
+            continue;
         }
         if water_edit.dragging() {
             editor.status = "请先松开正在拖动的水网控制点".to_owned();
             continue; // 拖动事务只在松手形成完整收口，期间不接受任何面板动作。
         }
-        if handle_water_action(button.0, &mut editor, &session, &water_stroke, &water_edit) {
+        if !form_action && handle_water_action(button.0, &mut editor, &session, &water_stroke, &water_edit) {
             continue; // 水域选择与一帧动作已由独立模块完整消费。
-        }
-        if editor.new_scene_dialog_open
-            && !matches!(
-                button.0,
-                EditorAction::CancelNewScene
-                    | EditorAction::ConfirmNewScene
-                    | EditorAction::ConfirmSceneCopy
-                    | EditorAction::CopySavedScene
-                    | EditorAction::FocusNewSceneName
-            )
-        {
-            continue; // 弹框独占期间底层工具/保存/关闭按钮不得改工具或触发切模块。
         }
         match button.0 {
             EditorAction::Close => {
@@ -184,12 +165,9 @@ pub(crate) fn handle_editor_action_buttons(
                     editor.cancel_close_request("已转入新建场景"); // 显式新建意图继续使用F12，不能让待关闭门阻止名称获得光标。
                 }
                 editor.new_scene_dialog_open = true;
-                editor.new_scene_edit_target = None; // 新建不会沿用此前编辑场景的冻结目标。
-                editor.new_scene_copy_target = None;
-                editor.new_scene_name.clear();
-                editor.new_scene_notes.clear(); // 每次创建从空可选备注开始。
+                *form = default(); // 每次新建都重置名称、备注和之前冻结的目标。
                 editor.status = "请输入场景名称和可选备注，创建后可添加网格".to_owned();
-                focus_new_scene_field(&mut editor, NewSceneInputField::Name, &mut windows);
+                focus_new_scene_field(&mut form, NewSceneInputField::Name, &mut windows);
                 new_scene_focus.activate(); // 弹框本帧打开后，下一键直接路由到名称组件。
             }
             EditorAction::CopySelectedScene => {
@@ -210,8 +188,8 @@ pub(crate) fn handle_editor_action_buttons(
                     editor.status = "所选源场景已不在当前目录".into();
                     continue;
                 };
-                crate::ui::new_scene_dialog::copy::open(&mut editor, &session, input_guard.documents.as_deref(), entry);
-                focus_new_scene_field(&mut editor, NewSceneInputField::Name, &mut windows);
+                crate::ui::new_scene_dialog::copy::open(&mut editor, &mut form, &session, input_guard.documents.as_deref(), entry);
+                focus_new_scene_field(&mut form, NewSceneInputField::Name, &mut windows);
                 new_scene_focus.activate();
             }
             EditorAction::EnterSelectedScene
@@ -230,12 +208,12 @@ pub(crate) fn handle_editor_action_buttons(
             | EditorAction::CancelSceneFolderDialog
             | EditorAction::FocusSceneFolderName => {} // 场景树与文件夹模态由独立scene_browser功能域处理。
             EditorAction::ConfirmNewScene => {
-                if editor.new_scene_copy_target.is_some() { continue; }
+                if form.copy_target.is_some() { continue; }
                 if input_guard.input_guard.block_shortcuts {
                     editor.status = "请先确认输入法候选".to_owned();
                     continue;
                 } // 保留官方候选提交与业务创建的先后边界。
-                if let Some(target) = editor.new_scene_edit_target.clone() {
+                if let Some(target) = form.edit_target.as_ref() {
                     let catalog = input_guard
                         .registry
                         .as_deref()
@@ -247,9 +225,9 @@ pub(crate) fn handle_editor_action_buttons(
                         Err("场景创建、加载或回收尚未完成，请稍后保存资料".to_owned())
                     } else {
                         crate::scene_browser::rename::begin_scene_edit(
-                            &target,                             // 稳定SceneId、名称和备注原值必须一起核对。
-                            &editor.new_scene_name, // 中文名称支持与新建相同的输入范围。
-                            &editor.new_scene_notes, // 多行备注在确认帧一次性冻结。
+                            target,                             // 稳定SceneId、名称和备注原值必须一起核对。
+                            &form.name, // 中文名称支持与新建相同的输入范围。
+                            &form.notes, // 多行备注在确认帧一次性冻结。
                             &session,             // 当前草稿保存期间禁止资料双文件事务。
                             &mut input_guard.folder_persistence, // 后台写入与其他目录修改互斥。
                             catalog,              // 目录新修订不能被旧弹框覆盖。
@@ -269,6 +247,7 @@ pub(crate) fn handle_editor_action_buttons(
                 } else {
                     request_scene_creation(
                         &mut editor,
+                        &form,
                         &mut creation,
                         &scene_browser,
                         &input_guard.folder_persistence,
@@ -283,27 +262,16 @@ pub(crate) fn handle_editor_action_buttons(
                     editor.status = "等待场景归类或回收操作完成后再复制".into();
                 } else {
                     crate::ui::new_scene_dialog::copy::confirm(
-                        &mut editor, &mut creation, &session, input_guard.documents.as_deref(),
+                        &mut editor, &mut form, &mut creation, &session, input_guard.documents.as_deref(),
                         button.0 == EditorAction::CopySavedScene,
                     );
                 }
             }
             EditorAction::CancelNewScene => {
-                if crate::ui::new_scene_dialog::copy::cancel(&mut editor, &mut creation) {
-                    if !editor.new_scene_dialog_open { set_ime_enabled(&mut windows, false); }
-                    continue;
-                }
-                editor.new_scene_dialog_open = false;
-                editor.new_scene_edit_target = None; // 取消只关闭当前编辑目标，不触及磁盘。
-                if creation.cancel_pending_after_save() {
-                    editor.save_requested = false; // 取消弹框同时撤销尚未启动的自动保存请求。
-                }
-                editor.new_scene_name.clear();
-                editor.new_scene_notes.clear(); // 关闭表单后不把旧备注带入下一个场景。
-                set_ime_enabled(&mut windows, false);
+                crate::ui::new_scene_dialog::cancel(&mut editor, &mut form, &mut creation, &mut windows);
             }
             EditorAction::FocusNewSceneName => {
-                focus_new_scene_field(&mut editor, NewSceneInputField::Name, &mut windows);
+                focus_new_scene_field(&mut form, NewSceneInputField::Name, &mut windows);
                 new_scene_focus.activate(); // 点击边框也命中真实文本，而不是保留Button焦点。
             }
             EditorAction::RefreshAssets | EditorAction::AssetFolderUp
@@ -318,9 +286,7 @@ pub(crate) fn handle_editor_action_buttons(
                 editor.environment_action_requested =
                     Some(EnvironmentEditAction::SetSkyMode(SceneSkyMode::Skybox)); // 作者域统一检查主 KTX2 前置条件。
             }
-            EditorAction::Save => editor.save_requested = true,
-            EditorAction::Undo => editor.undo_requested = true,
-            EditorAction::Redo => editor.redo_requested = true,
+            EditorAction::Save | EditorAction::Undo | EditorAction::Redo => unreachable!(),
             EditorAction::ViewPerspective => set_editor_view(
                 &mut editor,
                 input_guard.viewport.as_deref_mut(),

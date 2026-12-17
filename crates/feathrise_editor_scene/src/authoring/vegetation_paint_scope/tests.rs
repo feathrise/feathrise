@@ -5,7 +5,7 @@ use crate::authoring::{
     terrain_documents::{TerrainCanvas, TerrainDocumentIdentity},
     terrain_ground::TerrainGroundSnapshot,
 };
-use crate::resources::SceneEditorState;
+use crate::resources::{SceneCursorHit, SceneEditorState};
 use bevy::prelude::*;
 use feathrise_scene_content::*;
 use std::{
@@ -495,7 +495,7 @@ fn cross_mesh_real_camera_hold_release_records_one_complete_history_and_keeps_pa
     let mut app = input_app();
     until(&mut app, |a| {
         a.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_some()
     });
@@ -645,7 +645,7 @@ fn cross_mesh_locked_target_is_excluded_and_late_source_generation_is_discarded(
         .insert(other.clone());
     until(&mut app, |a| {
         a.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_some()
     });
@@ -674,7 +674,7 @@ fn cross_mesh_locked_target_is_excluded_and_late_source_generation_is_discarded(
     let mut app = input_app();
     until(&mut app, |a| {
         a.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_some()
     });
@@ -755,7 +755,7 @@ fn cross_mesh_same_content_page_snapshot_refresh_does_not_end_the_frozen_stroke(
     let mut app = input_app();
     until(&mut app, |a| {
         a.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_some()
     });
@@ -805,7 +805,7 @@ fn cross_mesh_missing_pages_keep_brush_segments_and_do_not_spin_same_snapshot() 
     let mut app = input_app();
     until(&mut app, |a| {
         a.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_some()
     });
@@ -864,7 +864,7 @@ fn cross_mesh_selection_mode_and_held_mode_switch_cannot_start_painting() {
     app.init_resource::<crate::viewport::modes::ViewportModeState>(); // 默认选择模式，即使记忆工具仍为植被也不能写。
     until(&mut app, |a| {
         a.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_some()
     });
@@ -892,7 +892,7 @@ fn cross_mesh_waits_for_previous_author_compile_before_freezing_history_baseline
     let mut app = input_app();
     until(&mut app, |a| {
         a.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_some()
     });
@@ -987,7 +987,7 @@ fn cross_mesh_cancelled_old_worker_cannot_append_history_after_a_new_author_oper
     let mut app = input_app();
     until(&mut app, |a| {
         a.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_some()
     });
@@ -1059,7 +1059,7 @@ fn continuous_cross_app() -> App {
 fn start_cross_hold(app: &mut App) -> Vec3 {
     use crate::authoring::terrain_ground::cursor_running_for_tests;
     until(app, |app| {
-        app.world().resource::<SceneEditorState>().brush_cursor_world.is_some()
+        app.world().resource::<SceneCursorHit>().brush_cursor_world.is_some()
             && !cursor_running_for_tests(app.world())
     });
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
@@ -1155,7 +1155,7 @@ fn continuous_cross_grass_delayed_real_camera_points_continue_while_strict_hover
     let state = app.world().resource::<VegetationPaintState>();
     assert_eq!(state.last, Some(start), "真实射线在途不能把跨网格路径清成孤立圆印");
     assert!(state.waiting_exposure > 0.0, "等待同代查询也必须保留按住时间");
-    assert!(app.world().resource::<SceneEditorState>().brush_cursor_world.is_none());
+    assert!(app.world().resource::<SceneCursorHit>().brush_cursor_world.is_none());
     release.send(()).unwrap();
     until(&mut app, |app| {
         app.world().resource::<VegetationPaintState>().last.is_some_and(|point| point.x > 2.0)
@@ -1163,7 +1163,7 @@ fn continuous_cross_grass_delayed_real_camera_points_continue_while_strict_hover
     let accepted = app.world().resource::<VegetationPaintState>().last.unwrap();
     let cursor = app.world().resource::<TerrainGroundCursor>();
     assert!(cursor.paint_hit().is_some_and(|hit| hit.point.distance(accepted) < 0.0001));
-    assert!(app.world().resource::<SceneEditorState>().brush_cursor_world.is_none(),
+    assert!(app.world().resource::<SceneCursorHit>().brush_cursor_world.is_none(),
         "较早的真实完成点可以继续刷草，但不能冒充最新严格悬停");
     assert!(accepted.x < 3.0, "本帧必须消费受控延迟的中间真点，不能跳到鼠标终点");
     until(&mut app, |app| app.world().resource::<VegetationPaintState>().last.is_some_and(|point| point.x > 3.0));

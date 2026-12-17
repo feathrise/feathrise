@@ -145,7 +145,6 @@ pub(super) fn sync_document_badge(
     mut badges: Query<(Entity, &mut TextColor), With<WaterDocumentBadge>>,
     names: Query<Entity, With<super::components::WaterDocumentName>>,
     mut name_inputs: Query<&mut bevy::text::EditableText, With<WaterPresetButton>>,
-    buttons: Query<(&WaterPresetButton, &Children), With<feathrise_editor_ui::workspace_tabs::WorkspaceTabButton>>,
     mut texts: Query<&mut Text>,
 ) {
     let signature = (state.ui_revision, workspace.ui_revision, state.busy());
@@ -165,11 +164,6 @@ pub(super) fn sync_document_badge(
     if state.active_field != Some(super::types::WaterPresetField::Label)
         && let Ok(mut input) = name_inputs.single_mut() && input.value() != tab.draft.descriptor.label.as_str() {
         input.editor_mut().set_text(&tab.draft.descriptor.label); // 失焦后反映正式去空白的名称。
-    }
-    for (button, children) in &buttons {
-        if button.0 == WaterPresetAction::ActivateTab(tab.id) && let Some(title) = children.first() {
-            set(*title, &super::workspace::tab_title(tab, dirty));
-        }
     }
 
 }

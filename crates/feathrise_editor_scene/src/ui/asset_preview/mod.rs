@@ -7,6 +7,7 @@
 
 use bevy::camera::visibility::VisibilitySystems; // Scene0取景必须等待Bevy补齐Mesh Aabb。
 use bevy::clipboard::Clipboard; // 子资产完整引用复制复用项目唯一系统剪贴板。
+use super::vegetation_preset_editor::VegetationPresetEditorState;
 use bevy::prelude::*; // App、PostUpdate与系统排序。
 
 use crate::SceneEditorSystemSet; // 加载、表现继续服从编辑器既有阶段。
@@ -54,6 +55,7 @@ mod subasset_presentation; // 同步选中场景或图元的预览操作与引�
 mod subassets; // 根元数据有界枚举、热更新失效和单primitive加载。
 pub(crate) mod types; // 预览状态、阶段和专用marker。
 mod view_math; // 二维图片数学与公共三维取景的缩略图适配。
+mod file_tabs;
 mod workspace; // 图片/模型中央页只迁移唯一画布，切标签保留轻量观察状态。
 mod tab_menu; // 文件标签右键批量关闭，草稿和作者预设仍由原会话维护。
 #[cfg(test)]
@@ -165,11 +167,12 @@ pub(crate) fn install(app: &mut App) {
             (
                 workspace::sync_activity, // 离开中央标签前冻结轻量观察状态，唯一视图随后可借给作者工作台。
                 workspace::restore_navigation, // 先恢复同身份的完整目标，随后由唯一加载系统计算本帧渲染资格。
-                mesh_assembly::invalidate_sources,
+                // 轻量工作台可以只安装文件预览。植被组合预览的三个系统只在对应会话存在时运行。
+                mesh_assembly::invalidate_sources.run_if(resource_exists::<VegetationPresetEditorState>),
                 loading::sync_asset_preview_selection,
                 subassets::invalidate_model_hot_reload,     // 旧编号、材质和单体实体共同换代。
                 subassets::advance_model_catalog,           // 根就绪后每帧最多推进64项元数据。
-                mesh_assembly::advance_preview,
+                mesh_assembly::advance_preview.run_if(resource_exists::<VegetationPresetEditorState>),
                 embedded::advance_embedded_target,         // 作者指定的图元也走同一个加载和取景目标。
                 loading::poll_asset_preview_loading,
                 subassets::advance_primitive_preview, // 原材质与完整边界就绪后原子生成一个实体。

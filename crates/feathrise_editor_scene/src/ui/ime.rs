@@ -45,7 +45,7 @@ mod tests {
             open: true,
             ..default()
         }); // 测试F12打开时的所有权。
-        app.init_resource::<SceneBrowserState>();
+        app.init_resource::<SceneBrowserState>().init_resource::<crate::resources::NewSceneForm>();
         app.init_resource::<crate::resources::EditorStaticTextInputState>(); // 正式静态字段绑定身份。 // 初始没有模态。
         app.init_resource::<PresetWorkspaceState>(); // 默认场景中央标签。
         app.init_resource::<ActiveNumericInput>(); // 数值输入初始空闲。
@@ -158,8 +158,9 @@ mod tests {
         {
             let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
             editor.new_scene_dialog_open = true;
-            editor.new_scene_name = "洛阳".to_owned();
-            editor.new_scene_input_field = crate::types::NewSceneInputField::Notes;
+            let mut form = app.world_mut().resource_mut::<crate::resources::NewSceneForm>();
+            form.name = "洛阳".to_owned();
+            form.input_field = crate::types::NewSceneInputField::Notes;
         } // 原先正在编辑备注。
         app.world_mut()
             .resource_mut::<InputFocus>()

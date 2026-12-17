@@ -38,8 +38,8 @@ fn dialog() -> (App, Entity) {
         ),
     );
     app.world_mut()
-        .resource_mut::<SceneEditorState>()
-        .new_scene_name = "含中文名称的场景".into();
+        .resource_mut::<NewSceneForm>()
+        .name = "含中文名称的场景".into();
     app.world_mut().spawn((Window::default(), PrimaryWindow));
     let camera = app
         .world_mut()
@@ -110,10 +110,9 @@ fn create_and_edit_modal_fit_48_window_scale_dpi_combinations_with_long_feedback
     let (mut app, camera) = dialog();
     for editing in [false, true] {
         {
-            let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
-            editor.new_scene_edit_target =
+            app.world_mut().resource_mut::<NewSceneForm>().edit_target =
                 editing.then(|| target("MAP-complete-chinese"));
-            editor.status = format!(
+            app.world_mut().resource_mut::<SceneEditorState>().status = format!(
                 "保存失败：{}\n尚未写入，完整诊断可滚动查看。",
                 "完整中文路径/".repeat(50)
             );

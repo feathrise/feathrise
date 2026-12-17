@@ -7,28 +7,28 @@ use super::components::*;
 use super::types::*;
 use crate::ui::theme as colors;
 use crate::ui::vegetation_preset_editor::{PresetWorkspaceDynamicRoot, PresetWorkspaceTab};
-use crate::ui::workspace_tabs::spawn_preset_tab;
+use feathrise_editor_ui::workspace_tabs::{TabKey, TabWriter};
 use bevy::prelude::*;
 use widgets::{button, row, text_font};
 
 /// 把全部打开建筑草稿追加到公共中央标签条。
 pub(crate) fn spawn_building_tabs(
-    tabs: &mut ChildSpawnerCommands,
-    font: &Handle<Font>,
+    tabs: &mut TabWriter,
     state: &BuildingPresetEditorState,
     active_tab: PresetWorkspaceTab,
 ) {
     for tab in &state.tabs {
-        let active = active_tab == PresetWorkspaceTab::Building(tab.id);
-        let dirty = if tab.draft.dirty() { "*" } else { "" };
-        spawn_preset_tab(
-            tabs, // 建筑与植被、地表、水体共享同一横向标签内容根。
-            font, // 使用中央工作区已经加载的中文字体。
-            &format!("建筑·{}{}", tab.draft.descriptor.label, dirty), // 类型和脏标记完整显示。
-            BuildingPresetButton(BuildingPresetAction::ActivateTab(tab.id)), // 标题只负责激活。
-            BuildingPresetButton(BuildingPresetAction::CloseTab(tab.id)), // 小关闭键保留二次确认。
-            active, // 当前活动标签使用统一强铜边。
-            tab.close_confirmation, // 脏草稿第一次关闭后显示“确认×”。
+        let key = PresetWorkspaceTab::Building(tab.id);
+        tabs.tab(
+            TabKey::Preset(key),
+            &format!("建筑·{}", tab.draft.descriptor.label),
+            tab.draft.dirty(),
+            active_tab == key,
+            tab.close_confirmation,
+            || (
+                BuildingPresetButton(BuildingPresetAction::ActivateTab(tab.id)),
+                BuildingPresetButton(BuildingPresetAction::CloseTab(tab.id)),
+            ),
         );
     }
 }

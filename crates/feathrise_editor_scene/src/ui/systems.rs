@@ -18,8 +18,8 @@ use crate::components::*; // 根、文本、弹框和动作按钮marker。
 use crate::game_authoring::scene_interaction::DomainScrollViewport;
 use crate::scene_identity::active_gameplay_scene_id; // 目录高亮和当前作者场景初始化使用同一真实身份。
 use crate::resources::{
-    EditorAssetCatalog, SceneBrowserState, SceneCreationTask, SceneDeletionTask,
-    SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorWorldSession, SceneFolderPersistence,
+    EditorAssetCatalog, NewSceneForm, SceneBrowserState, SceneCreationTask, SceneDeletionTask,
+    SceneEditorNumericScrubMouseGuard, SceneCursorHit, SceneEditorState, SceneEditorWorldSession, SceneFolderPersistence,
 }; // 新建、删除、鼠标所有权与编辑器会话共享明确资源边界。
 use crate::types::NewSceneInputField; // 名称、X宽度、Z长度与地形格距共享一个明确键盘焦点。
 use crate::viewport::{
@@ -27,7 +27,7 @@ use crate::viewport::{
     spatial_brush::SpatialBrushState,
 }; // Gizmo与鼠标显隐共用跟随判定，固定空间轮廓不能占用指针。
 
-use super::actions::{focus_new_scene_field, set_ime_enabled}; // F12关闭、字段切换与中文名称共用同一IME入口。
+use super::actions::focus_new_scene_field; // F12关闭、字段切换与中文名称共用同一IME入口。
 use super::vegetation_preset_editor::PresetNotesScroll; // 多行备注先在自身有限视区内滚动，到边界才交给正文。
 use super::viewport_toolbar::ViewportToolbarScroll; // 同排工具条复用标签条横滚与原鼠标所有权门。
 
@@ -326,6 +326,7 @@ pub(crate) fn handle_new_scene_form_input(
     guard: Res<crate::ui::text_input::EditorTextInputGuard>,
     official_inputs: Query<&bevy::text::EditableText, With<crate::ui::text_input::EditorTextInput>>,
     mut editor: ResMut<SceneEditorState>,
+    mut form: ResMut<NewSceneForm>,
     mut creation: ResMut<SceneCreationTask>,
     deletion: Res<SceneDeletionTask>,
     scene_browser: Res<SceneBrowserState>,
@@ -344,25 +345,20 @@ pub(crate) fn handle_new_scene_form_input(
     for input in keyboard_inputs.read() {
         if !input.state.is_pressed() || ime_owns_keyboard { continue; }
         match input.logical_key {
-            Key::Enter if editor.new_scene_input_field == NewSceneInputField::Name => {
+            Key::Enter if form.input_field == NewSceneInputField::Name => {
                 // 名称Enter仅确认创建；已有场景资料仍由保存按钮提交，备注Enter保留换行。
-                confirm = editor.new_scene_edit_target.is_none() && editor.new_scene_copy_target.is_none();
+                confirm = form.edit_target.is_none() && form.copy_target.is_none();
             }
             Key::Tab => {
-                if editor.new_scene_copy_target.is_none() {
-                    let next = editor.new_scene_input_field.next();
-                    focus_new_scene_field(&mut editor, next, &mut windows);
+                if form.copy_target.is_none() {
+                    let next = form.input_field.next();
+                    focus_new_scene_field(&mut form, next, &mut windows);
                 }
             }
             Key::Escape => {
-                if super::new_scene_dialog::copy::cancel(&mut editor, &mut creation) {
-                    if !editor.new_scene_dialog_open { set_ime_enabled(&mut windows, false); }
-                    continue;
-                }
-                editor.new_scene_dialog_open = false;
-                editor.new_scene_edit_target = None;
-                if creation.cancel_pending_after_save() { editor.save_requested = false; }
-                set_ime_enabled(&mut windows, false);
+                super::new_scene_dialog::cancel(&mut editor, &mut form, &mut creation, &mut windows);
+                keyboard_inputs.clear();
+                return;
             }
             _ => {}
         }
@@ -371,7 +367,7 @@ pub(crate) fn handle_new_scene_form_input(
         if deletion.busy() {
             editor.status = "场景回收事务完成前不能新建场景".to_owned();
         } else {
-            request_scene_creation(&mut editor, &mut creation, &scene_browser, &folder_persistence, documents.is_some());
+            request_scene_creation(&mut editor, &form, &mut creation, &scene_browser, &folder_persistence, documents.is_some());
         }
     }
 }
@@ -395,6 +391,7 @@ pub(crate) fn sync_scene_editor_blocker(
 /// 在本帧最终视口命中完成后发布世界笔刷鼠标所有权。
 pub(crate) fn sync_scene_editor_custom_cursor(
     editor: Res<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>,
     ground_cursor: Option<Res<crate::viewport::vegetation_ground::VegetationGroundCursor>>,
     objects_cursor: Option<Res<crate::authoring::terrain_ground::TerrainGroundCursor>>,
     spatial: Option<Res<SpatialBrushState>>,
@@ -407,7 +404,7 @@ pub(crate) fn sync_scene_editor_custom_cursor(
     mut blocks: ResMut<EditorInputState>,
 ) {
     let viewport_hovered = viewport.single().is_ok_and(|cursor| cursor.cursor_over()); // 侧栏和弹框区域必须继续使用系统鼠标。
-    let display = scene_editor_brush_display_hit(&editor, objects_cursor.as_deref());
+    let display = scene_editor_brush_display_hit(&editor, &cursor_hit, objects_cursor.as_deref());
     // 点击定位后在同帧归还指针；后续真实地形命中也不能把固定轮廓误认作鼠标。
     let custom_cursor_visible = scene_editor_brush_follows_cursor(&editor, spatial.as_deref())
         && scene_editor_brush_cursor_visible(

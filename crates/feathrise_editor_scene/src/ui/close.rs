@@ -25,7 +25,7 @@ use crate::authoring::{
 #[cfg(test)]
 use crate::authoring::TerrainLiveApplyState; // 退休有限网格测试仍可构造原候选；正式关闭不再等待GLB地形交接。
 use crate::resources::{
-    SceneBrowserDragState, SceneBrowserState, SceneCreationTask, SceneDeletionTask, SceneEditorState,
+    NewSceneForm, SceneBrowserDragState, SceneBrowserState, SceneCreationTask, SceneDeletionTask, SceneEditorState,
     SceneFolderPersistence,
 }; // 关闭请求、虚拟目录、拖拽、创建与未确认删除事务。
 
@@ -33,6 +33,7 @@ use super::actions::set_ime_enabled; // 与新建弹框共用唯一IME开关实�
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct AuthoringCloseGate<'w, 's> {
+    form: Option<ResMut<'w, NewSceneForm>>,
     objects: Option<Res<'w, super::scene_objects::SceneObjectState>>,
     object_visibility: Option<Res<'w, super::scene_objects::ObjectVisibilityState>>,
     layer_draws: Option<Res<'w, super::scene_layers::DrawRoots>>,
@@ -356,6 +357,10 @@ pub(crate) fn finish_scene_editor_close(
         close_gate.commands.remove_resource::<feathrise_scene_core::state::EditorStartup>();
     } // 空世界保留启动标记以禁止菜单；独立关闭状态阻止它再次自动打开F12。
     editor.close_requested = false; // 当前关闭请求已经完整消费。
+    // F12 可能等待保存或加载。只有真正关闭时才丢弃未提交的表单及其目标。
+    if editor.new_scene_dialog_open && let Some(form) = close_gate.form.as_deref_mut() {
+        form.close(&mut editor);
+    }
     editor.cancel_pending_scene_transition(); // 保持旧语义：关闭时取消弹框和等待中的自动切换场景。
     if creation.cancel_pending_after_save() {
         editor.save_requested = false; // 自动保存尚未启动时一并取消；在途保存仍按原子事务完成。

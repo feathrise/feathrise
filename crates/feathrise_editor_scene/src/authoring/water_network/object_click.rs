@@ -3,7 +3,7 @@
 use super::{helpers::active_feature_identity, types::ObjectWaterPointClick};
 use crate::{
     authoring::{EditorAuthoringSession, terrain_ground::TerrainGroundCursor},
-    resources::SceneEditorState,
+    resources::{SceneCursorHit, SceneEditorState},
 };
 use bevy::prelude::*;
 
@@ -33,7 +33,8 @@ pub(super) fn capture(
 
 pub(super) fn take(
     pending: &mut Option<ObjectWaterPointClick>,
-    editor: &mut SceneEditorState,
+    editor: &SceneEditorState,
+    cursor_hit: &mut SceneCursorHit,
     session: &EditorAuthoringSession,
     ground: Option<&TerrainGroundCursor>,
 ) -> Option<Vec3> {
@@ -69,7 +70,7 @@ pub(super) fn take(
         *pending = None;
         return None;
     }
-    let point = editor.ground_click_world.take()?;
+    let point = cursor_hit.ground_click_world.take()?;
     // 其它重叠网格不能成为当前作者画布的水网来源；通过后才转换到该画布的源坐标。
     let same_terrain =
         ground.is_some_and(|ground| ground.click_terrain.as_ref() == Some(&frozen.terrain));

@@ -1,10 +1,11 @@
 //! 独立地形只响应明确的所选对象；一帧至多提交一份参数，不克隆源数组。
 use bevy::prelude::*;
-use crate::{authoring::{EditorAuthoringSession, terrain_documents}, resources::SceneEditorState, types::EditorTool,
+use crate::{authoring::{EditorAuthoringSession, terrain_documents}, resources::{SceneCursorHit, SceneEditorState}, types::EditorTool,
     ui::terrain_objects::{TerrainObjectsEditorState, Mutation, selected, start},
     viewport::{modes::{ViewportMode, ViewportModeState}, placement_move::MoveInputContext}};
 use super::{ObjectBrushInput, resources::BrushGesture};
-pub(super) fn brush(mut editor: ResMut<SceneEditorState>, mut session: ResMut<EditorAuthoringSession>,
+pub(super) fn brush(mut editor: ResMut<SceneEditorState>,
+    cursor_hit: Res<SceneCursorHit>, mut session: ResMut<EditorAuthoringSession>,
     mut selection: ResMut<TerrainObjectsEditorState>, mut gesture: ResMut<BrushGesture>,
     modes: Res<ViewportModeState>, context: MoveInputContext,
     sparse: Option<Res<crate::authoring::SparseTerrainAuthoringState>>,
@@ -56,7 +57,7 @@ pub(super) fn brush(mut editor: ResMut<SceneEditorState>, mut session: ResMut<Ed
         // 连续移动时完成点仍属于本笔原位置；严格hover可为空，不能因此饿死雕刻，也不能用display补写。
         ground.paint_hit().filter(|hit| hit.terrain == object.id).map(|hit| hit.point)
     } else {
-        (ground.terrain.as_ref() == Some(&object.id)).then_some(editor.brush_cursor_world).flatten()
+        (ground.terrain.as_ref() == Some(&object.id)).then_some(cursor_hit.brush_cursor_world).flatten()
     };
     let Some(center) = center else { return; };
     let map = draft.scene_id.clone(); let id = object.id.clone();

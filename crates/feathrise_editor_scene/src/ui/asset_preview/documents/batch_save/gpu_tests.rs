@@ -373,50 +373,19 @@ fn click(app: &mut App, window: Entity, camera: Entity, action: DocumentAction) 
             .map(|(entity, _, transform, _)| (entity, transform.affine().translation))
             .unwrap()
     };
-    let target = app
-        .world()
-        .get::<bevy::camera::RenderTarget>(camera)
-        .unwrap()
-        .clone();
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .set_physical_cursor_position(Some(position.as_dvec2()));
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    assert_eq!(
-        *app.world().get::<UiInteraction>(entity).unwrap(),
-        UiInteraction::Pressed,
-        "实际鼠标命中：{action:?}"
-    );
-    app.world_mut()
-        .run_system_once(super::super::interaction::actions)
-        .unwrap();
-    app.world_mut().run_system_once(control::input).unwrap();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    app.world_mut().run_system_once(super::super::interaction::actions).unwrap();
-    app.world_mut().run_system_once(control::input).unwrap();
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = target;
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .clear();
+    super::super::tests::gpu_click(app, window, camera, position, MouseButton::Left, |app, state| {
+        if state == ButtonState::Pressed {
+            assert_eq!(
+                *app.world().get::<UiInteraction>(entity).unwrap(),
+                UiInteraction::Pressed,
+                "实际鼠标命中：{action:?}"
+            );
+        }
+        app.world_mut()
+            .run_system_once(super::super::interaction::actions)
+            .unwrap();
+        app.world_mut().run_system_once(control::input).unwrap();
+    });
     frames(app, 3);
 }
 fn assert_report_layout(app: &mut App) {

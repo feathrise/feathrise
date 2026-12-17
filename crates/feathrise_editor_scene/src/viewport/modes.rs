@@ -1,7 +1,7 @@
 //! 视口级选择、三类变换与编辑模式；只改变输入意图，不改变作者层数据或撤销历史。
 
 use crate::SceneEditorSystemSet;
-use crate::resources::SceneEditorState; // 实际工具始终由模式门统一收口。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 实际工具始终由模式门统一收口。
 use crate::types::EditorTool; // 复用现有工具与各笔划的切换收尾路径。
 use crate::ui::courtyard::{CourtyardUiState, CourtyardViewportMode}; // 院落占用编辑视口时暂停单体工具。
 use crate::ui::sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState}; // 按作者模块恢复最近工具。
@@ -214,13 +214,13 @@ pub fn sync_mode(
 
 pub fn block_overlay_cursor(
     mode: Res<ViewportModeState>, // 当前浮层拥有指针时场景射线必须失效。
-    mut editor: ResMut<SceneEditorState>, // 清除本帧射线，所有绘制入口共用此门。
+    mut cursor_hit: ResMut<SceneCursorHit>, // 清除本帧射线，所有绘制入口共用此门。
 ) {
     if mode.pointer_over_controls {
-        editor.cursor_world = None; // 选择/放置不读取浮层背后的世界落点。
-        editor.cursor_triangle = None; // 建筑联合整平不能穿透浮层冻结背后的三角。
-        editor.brush_cursor_world = None; // 刷子不在按钮背后绘制。
-        editor.brush_cursor_triangle = None; // 精确三角身份与有效笔刷同步清理。
+        cursor_hit.cursor_world = None; // 选择/放置不读取浮层背后的世界落点。
+        cursor_hit.cursor_triangle = None; // 建筑联合整平不能穿透浮层冻结背后的三角。
+        cursor_hit.brush_cursor_world = None; // 刷子不在按钮背后绘制。
+        cursor_hit.brush_cursor_triangle = None; // 精确三角身份与有效笔刷同步清理。
     }
 }
 
@@ -412,25 +412,25 @@ mod tests {
     fn controls_do_not_leave_a_world_hit_behind() {
         let mut app = App::new(); // 仅验证浮层对所有共享落点的统一门。
         app.init_resource::<ViewportModeState>()
-            .init_resource::<SceneEditorState>()
+            .init_resource::<SceneCursorHit>()
             .add_systems(Update, block_overlay_cursor); // 使用真实模式浮层阻挡系统。
         app.world_mut()
             .resource_mut::<ViewportModeState>()
             .pointer_over_controls = true; // 鼠标进入模式按钮。
         {
-            let mut editor = app.world_mut().resource_mut::<SceneEditorState>(); // 模拟相机刚算出的背后世界命中。
-            editor.cursor_world = Some(Vec3::ONE); // 普通选择/放置来源。
-            editor.cursor_triangle = Some(0); // 普通建筑整平的真实表层来源。
-            editor.brush_cursor_world = Some(Vec3::ONE); // 绘制来源。
-            editor.brush_cursor_triangle = Some(0); // 地形精确命中来源。
+            let mut cursor_hit = app.world_mut().resource_mut::<SceneCursorHit>(); // 模拟相机刚算出的背后世界命中。
+            cursor_hit.cursor_world = Some(Vec3::ONE); // 普通选择/放置来源。
+            cursor_hit.cursor_triangle = Some(0); // 普通建筑整平的真实表层来源。
+            cursor_hit.brush_cursor_world = Some(Vec3::ONE); // 绘制来源。
+            cursor_hit.brush_cursor_triangle = Some(0); // 地形精确命中来源。
         }
         app.update(); // 浮层截断本帧场景输入。
-        let editor = app.world().resource::<SceneEditorState>(); // 检查三个共享来源均清除。
+        let cursor_hit = app.world().resource::<SceneCursorHit>(); // 检查三个共享来源均清除。
         assert!(
-            editor.cursor_world.is_none()
-                && editor.cursor_triangle.is_none()
-                && editor.brush_cursor_world.is_none()
-                && editor.brush_cursor_triangle.is_none()
+            cursor_hit.cursor_world.is_none()
+                && cursor_hit.cursor_triangle.is_none()
+                && cursor_hit.brush_cursor_world.is_none()
+                && cursor_hit.brush_cursor_triangle.is_none()
         ); // 选择和编辑模式按钮都不能穿透落笔。
     }
 }

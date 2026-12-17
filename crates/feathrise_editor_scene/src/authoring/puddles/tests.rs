@@ -1,4 +1,5 @@
 //! 积水作者完整生命周期回归：旧图默认、创建撤销、事务失败和重新加载。
+use crate::resources::SceneCursorHit;
 use super::*; // 使用生产入口验证快照与IO。
 use feathrise_scene_content::ScenePuddleDescriptor;
 use std::sync::Arc; // 同一版本的指针身份需要精确验证。 // 唯一作者数据协议。
@@ -32,11 +33,11 @@ fn puddle_brush_app(clipmap: bool) -> bevy::prelude::App {
     if clipmap {
         draft.manifest.terrain.kind = feathrise_scene_content::SceneTerrainKind::SparseClipmap;
     }
-    app.insert_resource(crate::resources::SceneEditorState {
+    app.insert_resource(SceneCursorHit { brush_cursor_world: Some(Vec3::new(5., 40., 5.)), ..Default::default() })
+    .insert_resource(crate::resources::SceneEditorState {
         open: true,
         tool: crate::types::EditorTool::Puddles,
         selected_scene_id: Some(draft.scene_id.clone()),
-        brush_cursor_world: Some(Vec3::new(5., 40., 5.)),
         brush_radius: 2.,
         brush_strength: 1.,
         ..Default::default()

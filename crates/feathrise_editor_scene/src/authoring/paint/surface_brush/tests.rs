@@ -1,5 +1,6 @@
 //! 真实地表笔刷与后台轮询的跨帧回归；不创建窗口、渲染世界或磁盘场景。
 
+use crate::resources::SceneCursorHit;
 use super::*; // 子测试直接安装正式输入系统并检查私有笔划来源门。
 use crate::authoring::{poll_surface_layer_edit, start_surface_layer_delete}; // 删层、物化和补画走正式single-flight系统。
 use feathrise_scene_content::{SCENE_SURFACE_SCHEMA_VERSION, SceneSurfaceAsset, SceneSurfaceLayer}; // 地表夹具沿用正式作者格式。
@@ -64,7 +65,6 @@ fn deleted_surface_app() -> App {
         selected_scene_id: Some(draft.scene_id.clone()), // UI场景和作者草稿严格匹配。
         tool: EditorTool::Surface,                   // 输入系统允许地表落笔。
         selected_surface_layer: 1,                   // 首次操作删除原中间层。
-        brush_cursor_world: Some(Vec3::new(5.0, 0.0, 5.0)), // 中心纹素的实际世界命中。
         brush_radius: 2.0,                           // 只写中心纹素，便于精确验证短按完整强度。
         brush_strength: 0.35, // 快速单击应产生约89权重，不能退化为等待后一帧delta。
         ..Default::default()  // 其余生命周期请求保持未设置。
@@ -77,6 +77,7 @@ fn deleted_surface_app() -> App {
     start_surface_layer_delete(&mut editor, &session, &mut task, 1, "layer-1")
         .expect("当前中间作者层可以删除"); // 使用正式入口启动真实CPU重映射。
     app.insert_resource(editor); // 安装同一个可见场景选择与状态。
+    app.insert_resource(SceneCursorHit { brush_cursor_world: Some(Vec3::new(5.0, 0.0, 5.0)), ..Default::default() });
     app.insert_resource(session); // 安装删除开始时冻结的权威草稿。
     app.insert_resource(task); // 保留真实在途任务直到实际完成。
     app.world_mut().spawn((
@@ -121,7 +122,7 @@ fn clipmap_surface_app() -> App {
     app.init_resource::<VegetationGroundCursor>()
         .init_resource::<feathrise_scene::DynamicClipmapGroundSurface>();
     app.world_mut()
-        .resource_mut::<SceneEditorState>()
+        .resource_mut::<SceneCursorHit>()
         .brush_cursor_world = Some(Vec3::new(5., 400., 5.));
     app // 故意保留通用旧点，但没有正式已采用曲面。
 }

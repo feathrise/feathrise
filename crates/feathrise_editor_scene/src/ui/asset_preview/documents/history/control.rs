@@ -1,14 +1,14 @@
 //! 在原生队列采用前记录事务边界，采用后只处理当前文件的显式撤销/重做。
 
-use super::super::{components::{DocumentSource, SharedDocumentTarget}, resources::DocumentState, types::ViewMode};
+use super::super::{commands::{DocumentShortcuts, NativeText}, components::{DocumentSource, SharedDocumentTarget}, resources::DocumentState, types::ViewMode};
 use super::{components::HistoryAction, resources::HistoryCapture, types::*};
 use crate::resources::{
     EditorTextInputGuard, SceneEditorNumericScrubMouseGuard, SceneEditorSettingsState, SceneEditorState,
 };
 use bevy::{
-    input_focus::{FocusCause, InputFocus},
+    input_focus::InputFocus,
     prelude::*,
-    text::{EditableText, FontCx, LayoutCx, TextEdit},
+    text::{EditableText, TextEdit},
 };
 use std::time::Instant;
 
@@ -83,19 +83,13 @@ pub(super) fn input(
     settings: Option<Res<SceneEditorSettingsState>>,
     guard: Res<EditorTextInputGuard>,
     mouse: Res<SceneEditorNumericScrubMouseGuard>,
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut focus: ResMut<InputFocus>,
+    mut keys: DocumentShortcuts,
+    mut native: NativeText,
     mut documents: ResMut<DocumentState>,
-    mut sources: Query<(Entity, &DocumentSource, &mut EditableText)>,
-    fields: Query<&EditableText, (With<super::super::ui_layout::Field>, Without<DocumentSource>)>,
-    buttons: Query<(&HistoryAction, &feathrise_editor_ui::EditorButtonClick), Changed<feathrise_editor_ui::EditorButtonClick>>,
-    shared_buttons: Query<(&crate::components::SceneEditorActionButton, &feathrise_editor_ui::EditorButtonClick,
-        &SharedDocumentTarget, Has<bevy::ui::InteractionDisabled>), Changed<feathrise_editor_ui::EditorButtonClick>>,
+    buttons: Query<(&HistoryAction, &feathrise_editor_ui::EditorButtonClick, Option<&SharedDocumentTarget>),
+        Changed<feathrise_editor_ui::EditorButtonClick>>,
     inputs: Query<(), Or<(With<EditableText>, With<crate::components::EditorTextInput>)>>,
-    ui_layouts: Option<Res<super::super::ui_layout::UiLayouts>>,
     workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
-    mut font: ResMut<FontCx>,
-    mut layout: ResMut<LayoutCx>,
 ) {
     if !editor.open
         || editor.close_requested
@@ -117,74 +111,29 @@ pub(super) fn input(
         && workspace.as_ref().is_none_or(|workspace| {
             workspace.active_tab == feathrise_editor_core::PresetWorkspaceTab::Document
         });
-    let source_entity = sources.iter().find_map(|(entity, binding, _)| {
-        (documents.editing() && binding.key.as_ref() == Some(&doc.source_key())).then_some(entity)
-    });
+    let source_entity = native.source(&documents);
     let canvas = ui_document && doc.mode == ViewMode::Preview;
     if source_entity.is_none() && !canvas { return; }
-    if sources.iter().any(|(_, _, text)| super::super::ui_layout::input_pending(text))
-        || fields.iter().any(super::super::ui_layout::input_pending)
+    let owns_shortcuts = source_entity.is_some_and(|entity| native.focus() == Some(entity))
+        || (canvas && native.focus().is_none_or(|entity| !inputs.contains(entity)));
+    use crate::types::EditorAction;
+    use feathrise_editor_core::EditorShortcutAction;
+    let action = if owns_shortcuts && keys.take(EditorShortcutAction::Undo, !canvas) {
+        EditorAction::Undo
+    } else if owns_shortcuts && keys.take(EditorShortcutAction::Redo, !canvas) {
+        EditorAction::Redo
+    } else if let Some((action, _, _)) = buttons.iter()
+        .find(|(_, click, binding)| source_entity.is_some() && click.is_clicked()
+            && binding.is_none_or(|target| target.matches_text(&documents)))
     {
-        return;
-    }
-    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
-    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    let mut action = buttons
-        .iter()
-        .find(|(_, interaction)| source_entity.is_some() && interaction.is_clicked())
-        .map(|(action, _)| *action);
-    if ui_document {
-        action = shared_buttons.iter().find_map(|(button, click, target, disabled)| {
-            if disabled || !click.is_clicked() || !target.matches(&documents) { return None; }
-            match button.0 {
-                crate::types::EditorAction::Undo => Some(HistoryAction::Undo),
-                crate::types::EditorAction::Redo => Some(HistoryAction::Redo),
-                _ => None,
-            }
-        }).or(action);
-    }
-    // 画布沿用原文件历史；属性、查找及其他文本框仍独占自己的撤销快捷键。
-    let owns_shortcuts = source_entity.is_some_and(|entity| focus.get() == Some(entity))
-        || (canvas && focus.get().is_none_or(|entity| !inputs.contains(entity)));
-    if owns_shortcuts && ctrl {
-        if keys.just_pressed(KeyCode::KeyZ) {
-            action = Some(if shift {
-                HistoryAction::Redo
-            } else {
-                HistoryAction::Undo
-            });
-            keys.clear_just_pressed(KeyCode::KeyZ);
-        } else if keys.just_pressed(KeyCode::KeyY) {
-            action = Some(HistoryAction::Redo);
-            keys.clear_just_pressed(KeyCode::KeyY);
+        match action {
+            HistoryAction::Undo => EditorAction::Undo,
+            HistoryAction::Redo => EditorAction::Redo,
         }
-    }
-    let Some(action) = action else {
-        return;
-    };
-    if ui_document && documents.ui_layout_command_status(ui_layouts.as_deref()).is_none_or(|status| {
-        status.reason(if action == HistoryAction::Redo {
-            crate::types::EditorAction::Redo
-        } else { crate::types::EditorAction::Undo }).is_some()
-    }) {
-        return; // 后台属性变更采用前不能越过它撤销同一文档。
-    }
-    let available = if action == HistoryAction::Redo {
-        doc.history.can_redo()
     } else {
-        doc.history.can_undo()
-    };
-    if !available {
         return;
+    };
+    if let Some(target) = documents.text_target() {
+        native.apply(&mut documents, &target, action);
     }
-    let doc = documents.current_mut().unwrap();
-    let selection = doc.travel(action == HistoryAction::Redo).unwrap();
-    let Some(entity) = source_entity else { return; }; // 画布由新修订派生，不另造正文输入。
-    let Ok((_, _, mut text)) = sources.get_mut(entity) else { return; };
-    text.editor.set_text(doc.source_text());
-    // 业务快照保留UTF-8字节选区方向；官方driver一次重排并恢复光标，原实体/样式/视区保持。
-    text.editor
-        .driver(&mut font.context, &mut layout.0)
-        .select_byte_range(selection.anchor, selection.focus);
-    focus.set(entity, FocusCause::Navigated);
 }

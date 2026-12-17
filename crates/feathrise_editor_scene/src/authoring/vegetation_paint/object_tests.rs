@@ -1,4 +1,5 @@
 //! 多网格植被按压经过真实相机、单飞Collider命中及R8笔划，验证等待起笔和失效取消。
+use crate::resources::SceneCursorHit;
 use super::*;
 use crate::{
     authoring::{
@@ -162,7 +163,7 @@ fn until(app: &mut App, done: impl Fn(&App) -> bool) {
 fn begin(app: &mut App) -> std::sync::mpsc::Sender<()> {
     until(app, |app| {
         app.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_some()
             && !cursor_running_for_tests(app.world())
@@ -173,7 +174,7 @@ fn begin(app: &mut App) -> std::sync::mpsc::Sender<()> {
     step(app);
     assert!(
         app.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_none(),
         "按下换代会作废旧悬停，起笔必须等待新命中"
@@ -200,7 +201,7 @@ fn explicit_clipmap_grass_press_waits_for_real_hit_and_creates_one_stroke() {
     release.send(()).unwrap();
     until(&mut app, |app| {
         app.world()
-            .resource::<SceneEditorState>()
+            .resource::<SceneCursorHit>()
             .brush_cursor_world
             .is_some()
             && !cursor_running_for_tests(app.world())
@@ -437,7 +438,7 @@ fn continuous_grass_drag_consumes_delayed_real_points_and_fills_the_segment_with
     release.send(()).unwrap();
     until(&mut app, |app| app.world().resource::<VegetationBrushStroke>().last_world
         .is_some_and(|point| point.x > 1.0));
-    assert!(app.world().resource::<SceneEditorState>().brush_cursor_world.is_none(),
+    assert!(app.world().resource::<SceneCursorHit>().brush_cursor_world.is_none(),
         "较早完成的画笔点不冒充最新悬停或选择位置");
     let density = pixels(&app, "grass-a");
     for x in 65..=70 {

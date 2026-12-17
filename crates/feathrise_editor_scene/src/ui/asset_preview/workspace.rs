@@ -5,9 +5,9 @@ use bevy::{
     ecs::system::SystemParam,
     prelude::*,
     text::FontSourceTemplate,
-    ui::{FocusPolicy, RelativeCursorPosition},
+    ui::FocusPolicy,
 };
-use feathrise_editor_ui::{localization::EditorLocale, metrics as ui_metrics, workspace_tabs::WorkspaceTabButton};
+use feathrise_editor_ui::{localization::EditorLocale, metrics as ui_metrics, workspace_tabs::TabList};
 
 use super::{components::*, resources::*, types::*};
 use crate::components::SceneEditorPresetTabScroll;
@@ -48,6 +48,38 @@ impl MediaReturnTabs<'_> {
             PresetWorkspaceTab::Domain(_, _) => self.domains.as_ref().is_some_and(|state| state.is_open(tab)),
         };
         if open { tab } else { PresetWorkspaceTab::Scene }
+    }
+
+    /// 文件标签回到侧栏时统一校验返回目标、退出专注布局，并让预览保留刚归还的文件。
+    pub(super) fn restore(
+        &self,
+        (path, previous): (String, PresetWorkspaceTab),
+        (documents, media): (bool, bool),
+        workspace: &mut PresetWorkspaceState,
+        editor: &mut SceneEditorState,
+        sidebar: &mut SceneEditorSidebarState,
+        focus: Option<&mut AssetPreviewFocus>,
+        layout: Option<&mut SceneEditorLayoutState>,
+    ) {
+        workspace.activate(self.resolve(previous, documents, media));
+        if !super::documents::is_project_document(&path) {
+            editor.selected_asset = Some(path);
+        }
+        sidebar.reveal_asset_properties();
+        if let Some(focus) = focus {
+            focus.browse(workspace.active_tab);
+        }
+        if let Some(layout) = layout {
+            if let Some((content, _)) = layout.focus_restore.take() {
+                layout.content_visible = content;
+            }
+            layout.inspector_visible = true;
+            if !layout.inspector_fits {
+                layout.content_visible = false;
+            }
+            layout.drag = None;
+            layout.owns_mouse_this_frame = true;
+        }
     }
 }
 
@@ -241,15 +273,16 @@ pub(super) fn actions(
         }
         let central = media.active(workspace.active_tab);
         if let AssetPreviewWorkspaceAction::CloseTab(id) = action {
-            if media.expanded.as_ref().is_none_or(|entry| entry.id != *id) {
-                media.parked.retain(|entry| entry.id != *id);
-                continue; // 后台标签的关闭键不改变当前文件或作者页。
-            }
-            if central && !media.parked.is_empty() {
-                media.expanded = media.parked.pop();
-                media.restore_view = true;
-                workspace.touch_ui();
-                continue;
+            use feathrise_editor_core::workspace_tabs::{close, CloseTab};
+            let media = &mut *media;
+            match close(&mut media.expanded, &mut media.parked, *id, central) {
+                CloseTab::Background => continue,
+                CloseTab::Resumed => {
+                    media.restore_view = true;
+                    workspace.touch_ui();
+                    continue;
+                }
+                CloseTab::Restore => {}
             }
         }
         let sidebar_visible = sidebar.right == EditorRightSidebarTab::Assets
@@ -320,24 +353,11 @@ pub(super) fn actions(
                 if !central {
                     continue;
                 } // 关闭后台标签不抢走当前作者页或文件选择。
-                workspace.active_tab = return_tabs.resolve(
-                    expanded.return_tab, document.as_ref().is_some_and(|state| state.expanded()), false,
+                return_tabs.restore(
+                    (expanded.path, expanded.return_tab),
+                    (document.as_ref().is_some_and(|state| state.expanded()), false),
+                    &mut workspace, &mut editor, &mut sidebar, Some(&mut preview_focus), layout.as_deref_mut(),
                 );
-                workspace.touch_ui();
-                editor.selected_asset = Some(expanded.path);
-                sidebar.reveal_asset_properties();
-                preview_focus.browse(workspace.active_tab); // 返回作者页后继续展示归还的文件，不被作者模型抢走。
-                if let Some(layout) = layout.as_mut() {
-                    if let Some((content, _)) = layout.focus_restore.take() {
-                        layout.content_visible = content;
-                    }
-                    layout.inspector_visible = true;
-                    if !layout.inspector_fits {
-                        layout.content_visible = false;
-                    }
-                    layout.drag = None;
-                    layout.owns_mouse_this_frame = true;
-                }
             }
             _ => (),
         }
@@ -356,51 +376,17 @@ pub(super) fn expand(
             "媒体预览标签已占满，请先关闭一个预览标签；其他文件的观察状态和试听位置仍会保留".into(),
         );
     }
-    let return_tab = if workspace.active_tab == PresetWorkspaceTab::AssetPreview {
-        media
-            .expanded
-            .as_ref()
-            .map_or(PresetWorkspaceTab::Scene, |entry| entry.return_tab)
-    } else {
-        workspace.active_tab
-    };
+
     if media.central_active && !media.restore_view
         && let Some(previous) = media.expanded.as_mut()
         && file_preview_path(state) == Some(previous.path.as_str())
     {
         remember_view(previous, state, navigation);
     }
-    if media
-        .expanded
-        .as_ref()
-        .is_none_or(|entry| entry.path != path)
-    {
-        let cached = media
-            .parked
-            .iter()
-            .position(|entry| entry.path == path)
-            .map(|index| media.parked.remove(index));
-        if let Some(previous) = media.expanded.take() {
-            media.parked.push(previous);
-        }
-        media.expanded = Some(cached.unwrap_or_else(|| {
-            media.next_tab = media.next_tab.wrapping_add(1).max(1);
-            ExpandedAssetPreview {
-                id: media.next_tab,
-                path: path.to_owned(),
-                return_tab,
-                view: default(),
-                image: default(),
-                framed: false,
-                target: default(),
-                audio_position: 0.0,
-            }
-        }));
-    }
-    media.expanded.as_mut().unwrap().return_tab = return_tab; // 从其他作者页激活旧标签也更新返回目标。
+    feathrise_editor_core::workspace_tabs::open(
+        &mut media.expanded, &mut media.parked, &mut media.next_tab, path, workspace,
+    );
     media.restore_view = true;
-    workspace.active_tab = PresetWorkspaceTab::AssetPreview;
-    workspace.touch_ui();
     Ok(())
 }
 
@@ -534,9 +520,7 @@ pub(super) fn sync_presentation(
     >,
     mut labels: Query<&mut Text>,
     expand_labels: Query<Entity, With<AssetPreviewExpandLabel>>,
-    tab_buttons: Query<(&AssetPreviewWorkspaceAction, &Children), With<WorkspaceTabButton>>,
     hosts: Query<Entity, With<SceneEditorPresetTabScroll>>,
-    roots: Query<Entity, With<AssetPreviewTabRoot>>,
     added: Query<
         (),
         Or<(
@@ -545,18 +529,17 @@ pub(super) fn sync_presentation(
             Added<SceneEditorPresetTabScroll>,
         )>,
     >,
-    mut painted: Local<Option<Vec<(u64, String, bool, bool)>>>,
+    mut tabs: Local<TabList>,
+    mut project: Local<std::path::PathBuf>,
 ) {
     let locale_changed = locale.as_ref().is_some_and(|locale| locale.is_changed());
-    if !media.is_changed()
-        && !state.is_changed()
-        && !editor.is_changed()
-        && !locale_changed
-        && added.is_empty()
-        && !drafts.0.as_ref().is_some_and(|state| state.is_changed())
-    {
+    // 侧栏显隐还依赖文件选择和预览状态，这些变化不应触碰中央标签的排序与动画草稿检查。
+    let root = drafts.1.as_ref().map_or(std::path::Path::new(""), |documents| documents.asset_root());
+    let refresh_tabs = media.is_changed() || locale_changed || !added.is_empty()
+        || drafts.0.as_ref().is_some_and(|state| state.is_changed()) || *project != root;
+    if !refresh_tabs && !state.is_changed() && !editor.is_changed() {
         return;
-    } // 稳定帧不复制路径或遍历入口。
+    }
     let file_media = file_preview_path(&state).is_some_and(media_path);
     // 标题已能归还当前文件；只有侧栏改看其他文件时才需另外提供打开与返回入口。
     let actions_in_sidebar = media.central_active
@@ -593,84 +576,22 @@ pub(super) fn sync_presentation(
             text.0 = label.into();
         }
     }
-    let Ok(host) = hosts.single() else {
-        return;
-    };
-    let mut key: Vec<_> =
-        media
-            .tabs()
-            .map(|entry| {
-                (
-                    entry.id,
-                    entry.path.clone(),
-                    media.central_active
-                        && media
-                            .expanded
-                            .as_ref()
-                            .is_some_and(|current| current.id == entry.id),
-                    drafts.0.as_ref().zip(drafts.1.as_ref()).is_some_and(
-                        |(animation, documents)| {
-                            animation.has_unsaved_draft(documents.asset_root(), &entry.path)
-                        },
-                    ),
-                )
-            })
-            .collect();
-    key.sort_by_key(|entry| entry.0);
-    if painted.as_ref() == Some(&key) && (key.is_empty() || !roots.is_empty()) {
-        // 媒体标签切换语言时仅更新标题，保留画布、活动标签和当前点击身份。
-        if locale_changed {
-            for (action, children) in &tab_buttons {
-                let AssetPreviewWorkspaceAction::ActivateTab(id) = action else { continue };
-                let Some((_, path, _, dirty)) = key.iter().find(|tab| tab.0 == *id) else { continue };
-                for child in children.iter() {
-                    if let Ok(mut text) = labels.get_mut(child) {
-                        text.set_if_neq(Text::new(media_tab_caption(locale, path, *dirty)));
-                    }
-                }
-            }
-        }
-        return;
-    }
-    *painted = Some(key.clone());
-    for root in &roots {
-        commands.entity(root).despawn();
-    }
-    if key.is_empty() {
-        return;
-    }
-    let font = feathrise_editor_core::editor_font(&server, FONT_PATH);
-    commands.entity(host).with_children(|parent| {
-        parent
-            .spawn((
-                AssetPreviewTabRoot,
-                RelativeCursorPosition::default(), // 文件菜单沿真实可见标签范围命中。
-                crate::ui::workspace_tabs::tab_list_node(),
-            ))
-            .with_children(|row| {
-                for (id, path, active, dirty) in key {
-                    let label = media_tab_caption(locale, &path, dirty);
-                    crate::ui::workspace_tabs::spawn_preset_tab(
-                        row,
-                        &font,
-                        &label,
-                        (
-                            AssetPreviewWorkspaceAction::ActivateTab(id),
-                            feathrise_editor_animation_model::request::GlbContentDropTarget(path.clone()),
-                            crate::ui::external_files::ExternalFileTab(path.clone()),
-                            RelativeCursorPosition::default(),
-                        ),
-                        (
-                            AssetPreviewWorkspaceAction::CloseTab(id),
-                            crate::ui::external_files::ExternalFileTab(path),
-                            RelativeCursorPosition::default(),
-                        ),
-                        active,
-                        false,
-                    );
-                }
-            });
-    });
+    if !refresh_tabs { return; }
+    let Ok(host) = hosts.single() else { return; };
+    if *project != root { *project = root.to_owned(); }
+    let active = media.expanded.as_ref().filter(|_| media.central_active).map(|tab| tab.id);
+    super::file_tabs::sync(
+        &mut commands, &mut tabs, host, AssetPreviewTabRoot, &server,
+        locale, media.tabs(), active,
+        |path| drafts.0.as_ref().zip(drafts.1.as_ref())
+            .is_some_and(|(animation, _)| animation.has_unsaved_draft(root, path)),
+        media_tab_caption,
+        |id, path| (
+            (AssetPreviewWorkspaceAction::ActivateTab(id),
+             feathrise_editor_animation_model::request::GlbContentDropTarget(path.to_owned())),
+            AssetPreviewWorkspaceAction::CloseTab(id),
+        ),
+    );
 }
 
 fn media_tab_caption(locale: EditorLocale, path: &str, dirty: bool) -> String {

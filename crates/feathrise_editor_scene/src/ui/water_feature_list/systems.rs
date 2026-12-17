@@ -13,7 +13,7 @@ use crate::components::{
     SceneEditorActionButton, SceneEditorWaterFeatureList, SceneEditorWaterFeatureListTitle,
     SceneEditorWaterFeatureRow, SceneEditorWaterFeatureRowText,
 }; // BSN容器只生成一次固定行池。
-use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 统一鼠标所有权、选择和页码。
+use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneCursorHit, SceneEditorState}; // 统一鼠标所有权、选择和页码。
 use crate::types::{EditorAction, EditorTool, WaterAuthoringFeatureKind}; // 分页按钮、工具与三类稳定行目标。
 use crate::ui::list_layout::FixedRowPoolLayout; // 五类固定行池共享同一动态高度规则。
 use crate::ui::water_actions::reject_water_feature_switch; // 水域列表和结构入口共享跨帧事务保护。
@@ -214,7 +214,7 @@ pub(crate) fn sync_water_feature_rows(
     let signature = water_feature_list_signature(&editor, &session, &selected_water_viewport); // 常数时间读取相关修订和选择。
     let container_added = !added_containers.is_empty(); // 新BSN容器必须绕过稳定签名早退一次。
     if last_signature.as_ref() == Some(&signature) && !container_added {
-        return; // 光标和相机即使每帧改写SceneEditorState，也不扫描数组或重分配六行字符串。
+        return; // 水域列表签名未改变时不扫描数组或重分配六行字符串。
     }
     let draft = session.draft.as_ref(); // 当前草稿同时提供列表数据和跨场景隔离身份。
     let water = draft.and_then(|draft| draft.water.as_ref()); // 当前草稿是列表唯一数据源。
@@ -348,6 +348,7 @@ pub(crate) fn handle_water_feature_row_clicks(
     numeric_scrub_mouse: Res<SceneEditorNumericScrubMouseGuard>,
     real_time: Res<Time<Real>>, // 玩法暂停期间仍能识别作者双击节奏。
     mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>,
     stroke: Res<WaterBrushStroke>,
     network_edit: Res<WaterNetworkEditState>,
@@ -371,7 +372,7 @@ pub(crate) fn handle_water_feature_row_clicks(
         };
         let before_revision = session.revision; // 仅成功切换来源时终止旧水域点击序列。
         let source_busy = source_guard.busy(&session);
-        if let Err(error) = activate_listed_water_feature(&mut editor, &mut session, row.terrain.as_ref(), source_busy, row.kind, feature_id,
+        if let Err(error) = activate_listed_water_feature(&mut editor, &mut cursor_hit, &mut session, row.terrain.as_ref(), source_busy, row.kind, feature_id,
             terrain_selection.as_deref_mut(), terrain_documents.as_deref_mut()) {
             editor.status = error;
             return;
@@ -414,6 +415,7 @@ pub(crate) fn handle_water_feature_page_buttons(
     buttons: Query<(&EditorButtonClick, &SceneEditorActionButton), Changed<EditorButtonClick>>,
     numeric_scrub_mouse: Res<SceneEditorNumericScrubMouseGuard>,
     mut editor: ResMut<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>,
     stroke: Res<WaterBrushStroke>,
     network_edit: Res<WaterNetworkEditState>,
@@ -451,7 +453,7 @@ pub(crate) fn handle_water_feature_page_buttons(
         let (terrain, id) = (terrain.cloned(), id.to_owned()); // 只冻结目标短身份，恢复画布不能继续借用旧槽。
         selected_water_viewport.clear_click_sequence(); // 任意显式分页都结束旧行双击时间窗。
         let source_busy = source_guard.busy(&session);
-        match activate_listed_water_feature(&mut editor, &mut session, terrain.as_ref(), source_busy, kind, &id,
+        match activate_listed_water_feature(&mut editor, &mut cursor_hit, &mut session, terrain.as_ref(), source_busy, kind, &id,
             terrain_selection.as_deref_mut(), terrain_documents.as_deref_mut()) {
             Ok(()) => selected_water_viewport.clear_explicit_viewport_selection(), // 作者工具接管后撤销查看工具旁路身份。
             Err(error) => editor.status = error, // 空列表或结构换代失败时保持当前选择。
@@ -516,13 +518,11 @@ mod tests {
     }
 
     #[test]
-    fn presentation_signature_ignores_per_frame_cursor_and_status_changes() {
+    fn presentation_signature_ignores_status_changes() {
         let session = EditorAuthoringSession::default(); // 默认水域修订保持稳定。
         let mut editor = SceneEditorState::default(); // 两次签名共享相同作者选择。
         let selected_water_viewport = SelectedWaterViewportState::default(); // 默认没有查看工具水域单选。
         let before = water_feature_list_signature(&editor, &session, &selected_water_viewport); // 冻结无光标状态的列表身份。
-        editor.cursor_world = Some(Vec3::new(1.0, 2.0, 3.0)); // 视口每帧可能更新严格命中。
-        editor.brush_cursor_world = Some(Vec3::new(4.0, 5.0, 6.0)); // 笔刷外扩命中同样无关。
         editor.status = "仅底栏变化".to_owned(); // 状态提示不应重新格式化六行。
         assert_eq!(
             water_feature_list_signature(&editor, &session, &selected_water_viewport),

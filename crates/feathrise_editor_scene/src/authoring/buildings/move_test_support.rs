@@ -40,6 +40,7 @@ pub(crate) fn install_existing_edit_validator(app: &mut App, preset: BuildingPre
             ..default()
         })
         .init_resource::<BuildingPresetEditorState>()
+        .init_resource::<crate::resources::SceneCursorHit>()
         .init_resource::<ValidationPollingEnabled>()
         .add_systems(
             Update,

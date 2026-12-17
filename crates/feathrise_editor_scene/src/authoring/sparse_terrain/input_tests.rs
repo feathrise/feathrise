@@ -1,4 +1,5 @@
 //! Clipmap输入经正式局部页任务及历史收口；CPU夹具不声称完成GPU或窗口验收。
+use crate::resources::SceneCursorHit;
 use super::*;
 use bevy::ecs::system::RunSystemOnce;
 use feathrise_scene_content::{SceneTerrainDescriptor, SparseHeightDocument, SparseHeightSpec, TerrainId};
@@ -80,8 +81,7 @@ impl Fixture {
         let mut cursor = self.app.world_mut().resource_mut::<TerrainGroundCursor>();
         cursor.identity = Some(identity); cursor.terrain = None;
         cursor.test_paint_hit(self.id.clone(), Vec3::new(x, 0., 0.), None);
-        let mut editor = self.app.world_mut().resource_mut::<SceneEditorState>();
-        editor.brush_cursor_world = None; editor.brush_terrain_id = None; // 连续完成点不依赖严格hover。
+        self.app.insert_resource(SceneCursorHit::default()); // 连续完成点不依赖严格hover。
     }
 
     fn apply(&mut self) { self.app.world_mut().run_system_once(apply_sparse_terrain_brush).unwrap(); }

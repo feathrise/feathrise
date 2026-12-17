@@ -111,13 +111,15 @@ pub(crate) fn freeze_sidebar_tab_for_new_scene_dialog(
     mut state: ResMut<SceneEditorSidebarState>,
     mut was_open: Local<bool>,
 ) {
-    editor.suppress_world_pick_this_frame = false; // 每帧Input开头清掉上一帧的一次性门。
+    // 关闭帧拦截弹框按钮的同一次点击，下一帧恢复。普通悬停无需写入编辑器会话。
+    let just_closed = !editor.new_scene_dialog_open && *was_open;
+    if editor.suppress_world_pick_this_frame != just_closed {
+        editor.suppress_world_pick_this_frame = just_closed;
+    }
     if editor.new_scene_dialog_open && !*was_open {
         state.freeze_left_for_new_scene_dialog();
-    } else if !editor.new_scene_dialog_open && *was_open {
+    } else if just_closed {
         state.restore_left_after_new_scene_dialog();
-        // 取消/保存按钮的同一次左键不得在Cursor阶段被当成视口点选并跳到玩法对象。
-        editor.suppress_world_pick_this_frame = true;
     }
     *was_open = editor.new_scene_dialog_open;
 }

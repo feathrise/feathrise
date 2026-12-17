@@ -22,7 +22,7 @@ use crate::authoring::{
 };
 use crate::components::{SceneEditorCamera, SceneEditorViewport};
 use crate::resources::{
-    SceneEditorState, SceneEditorViewMemory, SceneEditorViewportState,
+    SceneCursorHit, SceneEditorState, SceneEditorViewMemory, SceneEditorViewportState,
 }; // 视口导航服从统一数值拖动鼠标所有权，空世界不创建场景相机。
 use crate::types::EditorView;
 use crate::ui::asset_preview::AssetPreviewState; // 普通摆放查询身份冻结当前Scene0或primitive选择。
@@ -135,7 +135,8 @@ pub(crate) fn frame_selected_scene(
 
 /// 应用相机显隐、投影、姿态，并分别发布严格场景命中与允许跨边缘的笔刷命中。
 pub(crate) fn sync_editor_viewport_camera(
-    mut editor: ResMut<SceneEditorState>,
+    editor: Res<SceneEditorState>,
+    mut cursor_hit: ResMut<SceneCursorHit>,
     session: Res<EditorAuthoringSession>,
     mut ground: ResMut<super::vegetation_ground::VegetationGroundCursor>, // 独立查询槽。
     mut objects_ground: Option<ResMut<crate::authoring::terrain_ground::TerrainGroundCursor>>,
@@ -171,46 +172,30 @@ pub(crate) fn sync_editor_viewport_camera(
 ) {
     let (mouse, keyboard, snap_settings, lod) = inputs;
     ground.captured = None; // 每帧必须由当前相机重新证明输入。
-    editor.ground_click_world = None;
-    editor.ground_click_is_lower_layer = false;
+    // 当前帧重新发布命中；相机缺失、工具换代和等待精确地面时也不能沿用上帧的三角或单击。
+    cursor_hit.set_if_neq(default());
     if let Some(ground) = objects_ground.as_mut() { ground.ray = None; ground.identity = None; ground.terrain = None; }
     let epoch = ground.observe_input(
         mouse.pressed(MouseButton::Left),
         mouse.just_pressed(MouseButton::Left) || mouse.just_released(MouseButton::Left),
     ); // 移动不换按压代次。
     let Some(viewport) = viewport else {
-        editor.cursor_world = None; // 视口尚未建立时不能沿用上一帧普通命中。
-        editor.cursor_triangle = None; // 建筑整平同样不能沿用上一帧真实表层身份。
-        editor.brush_cursor_world = None; // 同时归还系统鼠标，避免不可见Gizmo仍声明所有权。
-        editor.brush_cursor_triangle = None; // 洞穴分层命中身份必须与光标位置同步清除。
         return;
     };
     let Ok((camera, transform, mut clipmap_view)) =
         camera_query.get_mut(viewport.camera)
     else {
-        editor.cursor_world = None; // 相机实体失效时清除全部作者落点。
-        editor.cursor_triangle = None; // 相机失效后旧三角不得继续用于建筑整平。
-        editor.brush_cursor_world = None; // 下一系统据此恢复系统鼠标。
-        editor.brush_cursor_triangle = None; // 不允许下一笔沿用上一相机的源三角。
         return;
     };
     clipmap_view.focus_xz = Vec2::new(viewport.center.x, viewport.center.z); // 透视机位远离地面时仍把最细环放在编辑焦点。
     clipmap_view.focus_y = viewport.center.y;
     if editor.tool == crate::types::EditorTool::Water && editor.water_level_from_cursor_requested.is_none() {
-        editor.cursor_world = None; editor.cursor_triangle = None;
-        editor.brush_cursor_world = None; editor.brush_cursor_triangle = None;
-        editor.brush_terrain_id = None;
         return; // 静水随后由水位平面发布；普通绘制不等待网格LOD或启动地形射线任务。
     }
     let legacy_hidden = !editor.terrain_hidden.is_empty()
         && session.draft.as_ref().is_some_and(|draft| draft.manifest.terrains.is_none())
         && editor.terrain_hidden.contains(&feathrise_scene_content::TerrainId::legacy());
     if !lod.ready() || legacy_hidden {
-        editor.cursor_world = None;
-        editor.cursor_triangle = None;
-        editor.brush_cursor_world = None;
-        editor.brush_cursor_triangle = None;
-        editor.brush_terrain_id = None;
         return; // 隐藏的旧主地形和等待恢复的 LOD 均不能遮挡或进入拾取。
     }
     let ray = cursor
@@ -307,10 +292,6 @@ pub(crate) fn sync_editor_viewport_camera(
         })
     {
         // 已接入的Clipmap作者工具共享真实可见面XZ和基础作者Y，缺页不回退平面。
-        editor.cursor_world = None;
-        editor.cursor_triangle = None; // 本帧尚无精确地面证据。
-        editor.brush_cursor_world = None;
-        editor.brush_cursor_triangle = None; // 等待或未命中禁止落笔。
         if editor.open
             && !mode.as_ref().is_some_and(|mode| mode.pointer_over_controls)
             && let Some(ray) = ray
@@ -586,10 +567,10 @@ pub(crate) fn sync_editor_viewport_camera(
             (strict, None, brush, None)
         })
         .unwrap_or((None, None, None, None));
-    editor.cursor_world = cursor_world; // 摆放、传送、边界与取水位继续读取严格命中。
-    editor.cursor_triangle = cursor_triangle; // 建筑联合整平只接受与当前世界点同帧发布的真实三角。
-    editor.brush_cursor_world = brush_cursor_world; // 圆形笔刷单独读取可裁剪到场景边缘的中心。
-    editor.brush_cursor_triangle = brush_cursor_triangle; // 地形笔刷据此只修改命中层的局部拓扑连通分量。
+    cursor_hit.cursor_world = cursor_world; // 摆放、传送、边界与取水位继续读取严格命中。
+    cursor_hit.cursor_triangle = cursor_triangle; // 建筑联合整平只接受与当前世界点同帧发布的真实三角。
+    cursor_hit.brush_cursor_world = brush_cursor_world; // 圆形笔刷单独读取可裁剪到场景边缘的中心。
+    cursor_hit.brush_cursor_triangle = brush_cursor_triangle; // 地形笔刷据此只修改命中层的局部拓扑连通分量。
 }
 
 #[cfg(test)]

@@ -34,10 +34,10 @@ fn every_scene_dialog_contains_only_text_metadata_and_two_actions() {
     .unwrap();
     for entry in scenes.scenes.into_iter().map(Some).chain([None]) {
         {
-            let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
-            editor.new_scene_edit_target = entry.as_ref().map(|entry| target(&entry.id.0));
+            let mut form = app.world_mut().resource_mut::<NewSceneForm>();
+            form.edit_target = entry.as_ref().map(|entry| target(&entry.id.0));
             if let Some(entry) = entry {
-                editor.new_scene_name = entry.display_name;
+                form.name = entry.display_name;
             }
         }
         app.update();
@@ -82,11 +82,11 @@ fn every_scene_dialog_contains_only_text_metadata_and_two_actions() {
 fn existing_multiline_notes_keep_official_text_and_focus() {
     let mut app = super::tests::app();
     {
-        let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
-        editor.new_scene_edit_target = Some(target("MAP-notes"));
-        editor.new_scene_name = "河畔".into();
-        editor.new_scene_notes = "第一行\n第二行".into();
-        editor.new_scene_input_field = crate::types::NewSceneInputField::Notes;
+        let mut form = app.world_mut().resource_mut::<NewSceneForm>();
+        form.edit_target = Some(target("MAP-notes"));
+        form.name = "河畔".into();
+        form.notes = "第一行\n第二行".into();
+        form.input_field = crate::types::NewSceneInputField::Notes;
     }
     app.update();
     let notes = entity::<NewSceneNotesText>(&mut app);
@@ -121,8 +121,8 @@ fn feedback_keeps_the_complete_message_without_dirtying_unchanged_text() {
         .unwrap()
         .last_changed();
     app.world_mut()
-        .resource_mut::<SceneEditorState>()
-        .new_scene_name
+        .resource_mut::<NewSceneForm>()
+        .name
         .push('新');
     app.update();
     assert_eq!(app.world().get::<Text>(status).unwrap().0, diagnostic);

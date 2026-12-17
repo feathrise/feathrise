@@ -7,7 +7,7 @@ use crate::{
         place_from_viewport,
     },
     scene_browser::scene_browser_general_input_available,
-    resources::{SceneBrowserDragState, SceneBrowserState, SceneEditorState},
+    resources::{SceneBrowserDragState, SceneBrowserState, SceneCursorHit, SceneEditorState},
     types::{EditorTool, SceneFolderDialogMode, SceneFolderDialogState},
     ui::{
         asset_preview::AssetPreviewState,
@@ -43,8 +43,8 @@ fn app() -> App {
         editor.tool = EditorTool::PlaceAsset;
         editor.placement_transform_enabled = false;
         editor.selected_asset = Some("gltf/test.glb".into());
-        editor.cursor_world = Some(Vec3::new(6.3, 2.0, 6.3));
     }
+    app.insert_resource(SceneCursorHit { cursor_world: Some(Vec3::new(6.3, 2.0, 6.3)), ..default() });
     app.init_asset::<WorldAsset>()
         .init_asset::<feathrise_scene_content::SceneManifestAsset>()
         .init_resource::<AssetPreviewState>()
@@ -291,7 +291,7 @@ fn object_cursor_snaps_moved_scaled_surface_without_container_mesh_and_rejects_o
     cursor.terrain = Some(id.clone());
     app.insert_resource(cursor);
     let point = pose.as_transform().to_matrix().transform_point3(Vec3::new(0.25, 0.25, 0.125));
-    app.world_mut().resource_mut::<SceneEditorState>().cursor_world = Some(point);
+    app.world_mut().resource_mut::<SceneCursorHit>().cursor_world = Some(point);
     for _ in 0..1000 {
         step(&mut app);
         if app.world().resource::<MeshSnapCursor>().preview.is_some() { break; }
@@ -369,7 +369,7 @@ fn object_click_app(enabled: bool) -> (App, feathrise_scene_content::TerrainId) 
     cursor.ray = Some(CursorRay { origin: Vec3::new(6.3, 20.0, 6.3), direction: Vec3::NEG_Y, epoch: 1 });
     cursor.identity = Some(identity);
     app.insert_resource(cursor);
-    app.world_mut().resource_mut::<SceneEditorState>().cursor_world = None;
+    app.world_mut().resource_mut::<SceneCursorHit>().cursor_world = None;
     (app, id)
 }
 
@@ -409,7 +409,7 @@ fn queue_object_click_behind_hover(app: &mut App, control: bool) -> std::sync::m
     app.world_mut().resource_mut::<TerrainGroundCursor>().ray.as_mut().unwrap().origin = Vec3::new(7.3, 20.0, 8.3);
     start_object_click(app, control); // 与hover不同的真实按下射线，此时只能排队，不能另起查询。
     assert!(app.world().resource::<TerrainGroundCursor>().pending_click.is_some());
-    assert!(app.world().resource::<SceneEditorState>().ground_click_world.is_none());
+    assert!(app.world().resource::<SceneCursorHit>().ground_click_world.is_none());
     assert_author_unchanged(app);
     release
 }
@@ -424,7 +424,7 @@ fn queued_object_click_finishes_once_after_hover_without_ground_change() {
         assert_author_unchanged(&app);
         release.send(()).unwrap();
         for _ in 0..1000 {
-            app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+            app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
             cursor_for_tests(app.world_mut());
             step(&mut app);
             if app.world().resource::<EditorAuthoringSession>().revision != 7 { break; }
@@ -477,9 +477,9 @@ fn queued_object_click_cannot_revive_after_ground_changes_and_returns() {
         }
         release.send(()).unwrap(); // 恢复原快照与修订，没有第二次按下时绝不能重新授权旧射线。
         for _ in 0..1000 {
-            app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+            app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
             cursor_for_tests(app.world_mut());
-            assert!(app.world().resource::<SceneEditorState>().ground_click_world.is_none(), "恢复地形{change}后排队点击不得复活");
+            assert!(app.world().resource::<SceneCursorHit>().ground_click_world.is_none(), "恢复地形{change}后排队点击不得复活");
             assert!(app.world().resource::<TerrainGroundCursor>().click_terrain.is_none());
             step(&mut app);
             if !cursor_running_for_tests(app.world()) { break; }
@@ -501,14 +501,14 @@ fn object_cold_click_freezes_control_until_real_collider_and_surface_confirmatio
     ] {
         let (mut app, id) = object_click_app(enabled);
         assert!(app.world().resource::<TerrainGroundCursor>().terrain.is_none());
-        assert!(app.world().resource::<SceneEditorState>().cursor_world.is_none());
+        assert!(app.world().resource::<SceneCursorHit>().cursor_world.is_none());
         start_object_click(&mut app, control);
         let release = hold_cursor_result_for_tests(app.world_mut());
         step(&mut app); // 真正命中前释放Ctrl及左键，不允许读取完成帧的修饰键。
         assert_author_unchanged(&app);
         release.send(()).unwrap();
         for _ in 0..1000 {
-            app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+            app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
             cursor_for_tests(app.world_mut());
             step(&mut app);
             if app.world().resource::<EditorAuthoringSession>().revision != 7 { break; }
@@ -536,20 +536,20 @@ fn switching_to_legacy_terrain_drains_object_click_without_erasing_new_hit() {
     ); // 换回旧GLB作者源，上一张多网格场景的后台任务仍在途。
     let point = Some(Vec3::new(5.0, 2.0, 5.0));
     {
-        let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
-        editor.cursor_world = point; editor.brush_cursor_world = point;
-        editor.cursor_triangle = Some(120); editor.brush_cursor_triangle = Some(120);
+        let mut cursor_hit = app.world_mut().resource_mut::<SceneCursorHit>();
+        cursor_hit.cursor_world = point; cursor_hit.brush_cursor_world = point;
+        cursor_hit.cursor_triangle = Some(120); cursor_hit.brush_cursor_triangle = Some(120);
     }
     cursor_for_tests(app.world_mut());
     assert!(cursor_running_for_tests(app.world())); // 不能丢弃句柄后提前归还CPU槽。
     release.send(()).unwrap();
     for _ in 0..1000 {
         cursor_for_tests(app.world_mut());
-        let editor = app.world().resource::<SceneEditorState>();
-        assert_eq!(editor.cursor_world, point);
-        assert_eq!(editor.brush_cursor_world, point);
-        assert_eq!(editor.brush_cursor_triangle, Some(120));
-        assert!(editor.ground_click_world.is_none());
+        let cursor_hit = app.world().resource::<SceneCursorHit>();
+        assert_eq!(cursor_hit.cursor_world, point);
+        assert_eq!(cursor_hit.brush_cursor_world, point);
+        assert_eq!(cursor_hit.brush_cursor_triangle, Some(120));
+        assert!(cursor_hit.ground_click_world.is_none());
         if !cursor_running_for_tests(app.world()) { break; }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
@@ -578,9 +578,9 @@ fn object_raw_click_cannot_revive_after_ui_blocks_and_releases_before_completion
         step(&mut app);
         release.send(()).unwrap();
         for _ in 0..1000 {
-            app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+            app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
             cursor_for_tests(app.world_mut());
-            assert!(app.world().resource::<SceneEditorState>().ground_click_world.is_none(), "解除{blocker:?}后旧点击不得复活");
+            assert!(app.world().resource::<SceneCursorHit>().ground_click_world.is_none(), "解除{blocker:?}后旧点击不得复活");
             assert!(app.world().resource::<TerrainGroundCursor>().click_terrain.is_none());
             step(&mut app);
             if !cursor_running_for_tests(app.world()) { break; }
@@ -620,9 +620,9 @@ fn object_cold_click_does_not_revive_when_zoom_or_projection_changes_and_returns
         app.world_mut().resource_mut::<TerrainGroundCursor>().identity = Some(before);
         release.send(()).unwrap();
         for _ in 0..1000 {
-            app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+            app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
             cursor_for_tests(app.world_mut());
-            assert!(app.world().resource::<SceneEditorState>().ground_click_world.is_none(), "恢复投影场景{change}后旧点击不得复活");
+            assert!(app.world().resource::<SceneCursorHit>().ground_click_world.is_none(), "恢复投影场景{change}后旧点击不得复活");
             assert!(app.world().resource::<TerrainGroundCursor>().click_terrain.is_none());
             step(&mut app);
             if !cursor_running_for_tests(app.world()) { break; }
@@ -639,7 +639,7 @@ fn second_object_click_with_control_disabling_snap_replaces_older_active_click()
     let (mut app, id) = object_click_app(true);
     start_object_click(&mut app, false);
     for _ in 0..1000 {
-        app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+        app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
         cursor_for_tests(app.world_mut());
         step(&mut app);
         let snap = app.world().resource::<MeshSnapCursor>();
@@ -649,7 +649,7 @@ fn second_object_click_with_control_disabling_snap_replaces_older_active_click()
     assert!(app.world().resource::<MeshSnapCursor>().pending.as_ref().unwrap().snap.active());
     let release_mesh = hold_mesh_result(&mut app);
     assert_author_unchanged(&app);
-    app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+    app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
     app.world_mut().resource_mut::<TerrainGroundCursor>().ray.as_mut().unwrap().origin = Vec3::new(7.3, 20.0, 8.3);
     start_object_click(&mut app, true); // 同目标快速第二次点击：常开吸附由Ctrl临时关闭。
     let release_raw = hold_cursor_result_for_tests(app.world_mut());
@@ -659,7 +659,7 @@ fn second_object_click_with_control_disabling_snap_replaces_older_active_click()
     step(&mut app); // 原始结果到达前已松Ctrl，不能继承第一笔或当前常开状态。
     release_raw.send(()).unwrap();
     for _ in 0..1000 {
-        app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+        app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
         cursor_for_tests(app.world_mut());
         step(&mut app);
         if app.world().resource::<EditorAuthoringSession>().revision != 7 { break; }
@@ -674,7 +674,7 @@ fn second_object_click_with_control_disabling_snap_replaces_older_active_click()
     assert!(app.world().resource::<MeshSnapCursor>().task.is_some()); // 第二笔无需等待或丢弃第一笔在途CPU槽。
     release_mesh.send(()).unwrap();
     for _ in 0..40 {
-        app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+        app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
         cursor_for_tests(app.world_mut());
         step(&mut app);
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -690,9 +690,9 @@ fn object_click_finishes_real_surface_snap_after_hover_moves_into_empty_space_an
         let (mut app, id) = object_click_app(enabled);
         start_object_click(&mut app, control);
         for _ in 0..1000 {
-            app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+            app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
             cursor_for_tests(app.world_mut());
-            let hit = app.world().resource::<SceneEditorState>().ground_click_world.is_some();
+            let hit = app.world().resource::<SceneCursorHit>().ground_click_world.is_some();
             step(&mut app);
             if hit { break; }
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -702,7 +702,7 @@ fn object_click_finishes_real_surface_snap_after_hover_moves_into_empty_space_an
         let release = hold_mesh_result(&mut app); // 指针离开之前延后真实补查输出，保留同一个在途任务槽。
         app.world_mut().resource_mut::<TerrainGroundCursor>().ray.as_mut().unwrap().origin.x = 50.0;
         for _ in 0..1000 {
-            app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+            app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
             cursor_for_tests(app.world_mut());
             step(&mut app);
             if app.world().resource::<TerrainGroundCursor>().terrain.is_none() { break; }
@@ -713,7 +713,7 @@ fn object_click_finishes_real_surface_snap_after_hover_moves_into_empty_space_an
         assert_author_unchanged(&app);
         release.send(()).unwrap();
         for _ in 0..1000 {
-            app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+            app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
             cursor_for_tests(app.world_mut());
             step(&mut app);
             if app.world().resource::<EditorAuthoringSession>().revision != 7 { break; }
@@ -739,9 +739,9 @@ fn object_raw_click_rejects_changed_snap_preferences_before_mesh_confirmation() 
     let changed = app.world().resource::<EditorSettings>().editor_snapping.translation_snap(false, [0.0; 3]);
     app.world_mut().resource_mut::<TerrainGroundCursor>().identity.as_mut().unwrap().translation_snap = Some(changed);
     for _ in 0..30 {
-        app.world_mut().resource_mut::<SceneEditorState>().ground_click_world = None;
+        app.world_mut().resource_mut::<SceneCursorHit>().ground_click_world = None;
         cursor_for_tests(app.world_mut());
-        assert!(app.world().resource::<SceneEditorState>().ground_click_world.is_none());
+        assert!(app.world().resource::<SceneCursorHit>().ground_click_world.is_none());
         step(&mut app);
         std::thread::sleep(std::time::Duration::from_millis(1));
     }

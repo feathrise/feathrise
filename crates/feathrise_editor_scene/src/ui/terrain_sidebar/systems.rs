@@ -17,7 +17,7 @@ use crate::authoring::{
 use crate::components::SceneEditorViewport;
 use crate::resources::{
     SceneBrowserDragState, SceneBrowserState, SceneDeletionTask, SceneEditorNumericScrubMouseGuard,
-    SceneEditorState,
+    SceneCursorHit, SceneEditorState,
 };
 use crate::types::{EditorTool, EditorView};
 use crate::ui::sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState};
@@ -219,6 +219,7 @@ pub(super) fn sync_tools(
 
 #[derive(SystemParam)]
 pub(super) struct TerrainSidebarFeedback<'w> {
+    cursor_hit: Res<'w, SceneCursorHit>,
     volume: Option<Res<'w, crate::authoring::volume_sculpt::VolumeAuthoringState>>,
     session: Res<'w, EditorAuthoringSession>,
     registry: Option<Res<'w, SurfacePresetRegistry>>,
@@ -361,7 +362,7 @@ impl TerrainSidebarFeedback<'_> {
         }
         if kind == SceneTerrainKind::SparseClipmap
             && over_viewport
-            && editor.brush_cursor_world.is_none()
+            && self.cursor_hit.brush_cursor_world.is_none()
         {
             let status = self
                 .ground

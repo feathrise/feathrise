@@ -13,7 +13,7 @@ use feathrise_scene_core::state::{ScenePhase, LoadingProgress, PendingSceneTrans
 use super::actions::set_ime_enabled; // 切换场景时释放旧新建场景弹框的输入法上下文。
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState}; // 切换场景返回永久场景页，保留全局预设的已开标签和草稿。
 use crate::authoring::{EditorAuthoringSession, GlobalEnvironmentAuthoringState, WaterBrushStroke}; // 切换场景保护区分真实编辑与可重建加载补齐。
-use crate::resources::SceneEditorState; // 唯一选中目标和等待切换场景请求。
+use crate::resources::{SceneCursorHit, SceneEditorState}; // 唯一选中目标和等待切换场景请求。
 
 /// 类型兼容由公共场景格式解释，本地只负责进入正式加载生命周期。
 fn manifest_scene(value: &str) -> Option<ScenePhase> {
@@ -72,7 +72,7 @@ pub(crate) fn drive_pending_scene_transition(
     registry: Option<Res<SceneContentRegistry>>,
     manifests: Res<Assets<SceneManifestAsset>>,
     current_scene: Res<State<ScenePhase>>,
-    mut editor: ResMut<SceneEditorState>,
+    (mut editor, mut cursor_hit): (ResMut<SceneEditorState>, ResMut<SceneCursorHit>),
     mut workspace: ResMut<PresetWorkspaceState>,
     mut active_dynamic: ResMut<ActiveDynamicScene>,
     mut portal_destination: ResMut<PortalDestination>,
@@ -209,6 +209,7 @@ pub(crate) fn drive_pending_scene_transition(
         super::scene_documents::park_document(
             &mut documents,
             &mut editor,
+            &mut cursor_hit,
             &mut authoring.session,
             &scene_id,
             &mut commands,
@@ -528,6 +529,7 @@ mod tests {
         let mut app = App::new(); // 用最小ECS应用验证真实资源写侧。
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), StatesPlugin)) // 提供资产、Update与状态调度。
             .init_state::<ScenePhase>() // 提供当前场景与NextState正式资源。
+            .init_resource::<SceneCursorHit>()
             .init_resource::<SceneEditorState>() // 提供F12选中和等待请求。
             .init_resource::<EditorAuthoringSession>() // 最终进入门必须读取实际作者修订。
             .init_resource::<GlobalEnvironmentAuthoringState>() // 全局未保存修改继续受保护。

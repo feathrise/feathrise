@@ -130,15 +130,11 @@ fn document_shortcut(
         if action == Save && !shared {
             continue;
         }
-        if let Some(binding) = bindings.get(action).filter(|binding| binding.just_pressed(keys, events)) {
-            return Some((binding.key, action));
+        if let Some(key) = bindings.pressed_key(action, keys, events) {
+            return Some((key, action));
         }
     }
-    // 仅在默认重做键仍生效且没有其他命令占用时兼容 Ctrl+Shift+Z。
-    let legacy_redo = EditorKeyBinding { key: KeyCode::KeyZ, control: true, shift: true, alt: false };
-    (legacy_redo.just_pressed(keys, events) && bindings.get(Redo) == defaults.get(Redo)
-        && EditorShortcutAction::ALL.into_iter().all(|action| bindings.get(action) != Some(legacy_redo)))
-        .then_some((legacy_redo.key, Redo))
+    None
 }
 
 pub(super) fn interact(

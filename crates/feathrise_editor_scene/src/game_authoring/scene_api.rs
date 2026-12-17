@@ -6,7 +6,7 @@ pub mod validation;
 pub mod resources {
     pub use crate::resources::{
         EditorAssetCatalog, SceneBrowserDragState, SceneBrowserState, SceneEditorLayoutState,
-        SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState,
+        SceneCursorHit, SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState,
     };
 }
 pub mod components {
