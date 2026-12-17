@@ -3,7 +3,8 @@ use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::EditorButtonClick;
 use feathrise_editor_ui::metrics as ui_metrics;
-use super::{components::*, systems::TerrainSidebarInputGate};
+use crate::ui::input_ownership::SidebarInput;
+use super::components::*;
 use crate::ui::sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState};
 use crate::{
     resources::SceneEditorState,
@@ -171,7 +172,7 @@ pub(super) fn setup(
 
 pub(super) fn handle(
     mut editor: ResMut<SceneEditorState>,
-    gate: TerrainSidebarInputGate,
+    gate: SidebarInput,
     sidebar: Res<SceneEditorSidebarState>,
     spatial: Option<Res<crate::viewport::spatial_brush::SpatialBrushState>>,
     shapes: Query<(&EditorButtonClick, &VolumeBrushShapeButton), Changed<EditorButtonClick>>,
@@ -185,7 +186,7 @@ pub(super) fn handle(
         && !editor.new_scene_dialog_open
         && editor.tool.is_volume_sculpt()
         && sidebar.tool_page_visible(EditorLeftSidebarTab::Terrain)
-        && !gate.modal_blocked();
+        && !gate.modal_blocked(&editor);
     for event in changed.read() {
         if enabled
             && editor.volume_brush_shape != VolumeBrushShape::Sphere
@@ -205,7 +206,7 @@ pub(super) fn handle(
             editor.volume_brush_half_height = value.clamp(0.5, 8.);
         }
     }
-    if !enabled || gate.blocked() {
+    if !enabled || gate.blocked(&editor) {
         return;
     }
     for (interaction, shape) in &shapes {
@@ -230,7 +231,7 @@ pub(super) fn sync(
     mut commands: Commands,
     editor: Res<SceneEditorState>,
     sidebar: Res<SceneEditorSidebarState>,
-    gate: TerrainSidebarInputGate,
+    gate: SidebarInput,
     volume: Option<Res<crate::authoring::volume_sculpt::VolumeAuthoringState>>,
     spatial: Option<Res<crate::viewport::spatial_brush::SpatialBrushState>>,
     active_input: Res<ActiveNumericInput>,
@@ -277,7 +278,7 @@ pub(super) fn sync(
         && !editor.close_requested
         && !editor.new_scene_dialog_open
         && editor.volume_brush_shape != VolumeBrushShape::Sphere
-        && !gate.modal_blocked();
+        && !gate.modal_blocked(&editor);
     for (mut node, height) in &mut nodes {
         let display =
             if visible && (!height || editor.volume_brush_shape != VolumeBrushShape::Sphere) {
@@ -322,7 +323,7 @@ pub(super) fn sync(
             *border = next;
         }
         let disable =
-            space || editor.tool == EditorTool::VolumeFlatten || !visible || gate.modal_blocked();
+            space || editor.tool == EditorTool::VolumeFlatten || !visible || gate.modal_blocked(&editor);
         if disabled != disable {
             if disable {
                 commands

@@ -2,6 +2,7 @@
 
 use feathrise_editor_core::PresetWorkspaceState;
 use super::super::types::{PresetEditorFieldText, PresetNumericField, PresetReferenceOwner};
+use crate::ui::preset_numeric::{Fields, InputGate};
 use crate::ui::text_input::EditorTextInputGuard; // 同帧候选事件保护业务快捷键。
 use bevy::input::keyboard::{Key, KeyboardInput}; // 逻辑字符与按键分别处理。
 use bevy::prelude::*; // 消息、资源和当前键盘修饰键。
@@ -147,13 +148,12 @@ pub(in super::super) fn handle_numeric_input(
     fields: Query<(&PresetNumericField, &NumericInputConfig), Without<NumericInputDisabled>>,
     parents: Query<&ChildOf>,
     owners: Query<&PresetReferenceOwner>,
-    guard: Res<EditorTextInputGuard>,
-    browser: Option<Res<SceneBrowserState>>,
+    gate: InputGate,
     mut state: ResMut<VegetationPresetEditorState>,
     mut workspace: ResMut<PresetWorkspaceState>,
     mut editor: ResMut<SceneEditorState>,
 ) {
-    if numeric_input_disabled(&state, &editor, &guard, browser.as_deref()) {
+    if gate.blocked(&editor, state.busy()) {
         commits.clear();
         return;
     }
@@ -181,26 +181,11 @@ pub(in super::super) fn handle_numeric_input(
 }
 
 pub(in super::super) fn sync_numeric_availability(
-    mut commands: Commands,
     state: Res<VegetationPresetEditorState>,
-    editor: Res<SceneEditorState>,
-    guard: Res<EditorTextInputGuard>,
-    browser: Option<Res<SceneBrowserState>>,
-    fields: Query<(Entity, Has<NumericInputDisabled>), With<PresetNumericField>>,
+    mut fields: Fields<PresetNumericField>,
 ) {
-    let disabled = numeric_input_disabled(&state, &editor, &guard, browser.as_deref());
-    for (entity, was_disabled) in &fields {
-        if disabled != was_disabled {
-            if disabled { commands.entity(entity).insert(NumericInputDisabled); }
-            else { commands.entity(entity).remove::<NumericInputDisabled>(); }
-        }
-    }
-}
-
-fn numeric_input_disabled(state: &VegetationPresetEditorState, editor: &SceneEditorState, guard: &EditorTextInputGuard, browser: Option<&SceneBrowserState>) -> bool {
-    !editor.open || editor.close_requested || editor.pending_scene_transition.is_some()
-        || editor.new_scene_dialog_open || browser.is_some_and(|browser| browser.dialog.is_some())
-        || state.busy() || guard.block_shortcuts
+    // 草稿修订触发正文重建，稳定帧不用把所有字段转成文本再解析一遍。
+    fields.sync(state.busy(), |_| None);
 }
 
 /// 提交活动字符缓冲；备注允许空串并完整保留换行和空白。

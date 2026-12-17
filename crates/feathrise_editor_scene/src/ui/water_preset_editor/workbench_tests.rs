@@ -369,6 +369,51 @@ fn four_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
 }
 
 #[test]
+fn preset_numeric_water_slider_obeys_modals_and_refreshes_only_after_scrubbing() {
+    use crate::ui::color_picker::ColorSlider;
+    use bevy::{ecs::message::MessageCursor, ui_widgets::ValueChange};
+    use feathrise_editor_core::EditorHostOverlay;
+    use feathrise_editor_ui::{
+        ActiveNumericInput, ActiveNumericInputScrub, NumericInputSetValue, NumericValue,
+    };
+
+    let (mut app, _) = page(760.0, 1.0, 1.0, state(WaterSection::Appearance, true));
+    app.init_resource::<EditorTextInputGuard>()
+        .init_resource::<InputFocus>()
+        .init_resource::<ActiveNumericInput>()
+        .init_resource::<ActiveNumericInputScrub>()
+        .insert_resource(EditorHostOverlay { active: true })
+        .add_message::<NumericInputSetValue>()
+        .add_observer(super::color_controls::change)
+        .add_systems(Update, super::numeric::sync_values);
+    app.update();
+    let world = app.world_mut();
+    let input = world.query::<(Entity, &super::WaterNumericField)>().iter(world)
+        .find_map(|(entity, binding)| (binding.field == WaterPresetField::BaseColor(3)).then_some(entity)).unwrap();
+    let source = world.query::<(Entity, &ColorSlider)>().iter(world)
+        .find_map(|(entity, slider)| (slider.channel == 3).then_some(entity)).unwrap();
+    let change = ValueChange { source, value: 0.42_f32, is_final: true };
+    world.trigger(change);
+    assert!(!world.resource::<WaterPresetEditorState>().tabs[0].draft.dirty());
+
+    world.resource_mut::<EditorHostOverlay>().active = false;
+    app.update();
+    // 通过水色滑杆写草稿。数字框捕获指针期间不能用外部值重置它的候选值。
+    app.world_mut().resource_mut::<ActiveNumericInputScrub>().entity = Some(input);
+    app.world_mut().trigger(change);
+    app.update();
+    assert_eq!(app.world().resource::<WaterPresetEditorState>().tabs[0].draft.descriptor.base_color_srgba[3], 0.42);
+    let mut values = MessageCursor::<NumericInputSetValue>::default();
+    assert_eq!(values.read(app.world().resource()).count(), 0);
+    app.world_mut().resource_mut::<ActiveNumericInputScrub>().entity = None;
+    app.update();
+    let mut values = values.read(app.world().resource());
+    let value = values.next().unwrap();
+    assert_eq!((value.entity, value.value, value.cancel_edit), (input, NumericValue::F32(0.42), false));
+    assert!(values.next().is_none());
+}
+
+#[test]
 fn sections_are_per_document_and_do_not_change_author_data_or_start_scene_work() {
     let mut state = state(WaterSection::Appearance, true);
     let mut descriptor = state.tabs[0].draft.descriptor.clone();

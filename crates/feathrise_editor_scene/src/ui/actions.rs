@@ -3,7 +3,6 @@
 use feathrise_editor_ui::{ButtonColors, UiInteraction};
 use bevy::prelude::*; // ECS、按钮交互与键盘输入。
 use bevy::ecs::system::SystemParam;
-use bevy::input_focus::InputFocus;
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::EditorShortcutAction;
 use bevy::ui::{InteractionDisabled, RelativeCursorPosition}; // 不支持样条水的地形仍保留按钮并明确禁用。
@@ -11,12 +10,11 @@ use bevy::window::{PrimaryWindow, Window}; // 关闭弹框时同步中文IME状�
 use feathrise_scene_content::{SceneSkyMode, SceneVegetationKind, VegetationPresetDescriptor}; // 天空按钮读取草稿模式；植被选择读取开发者目录项并只保存稳定预设身份。
 use feathrise_scene::DynamicMeshProfileRequests; // 动态场景Mesh画布选择时按需请求既有正式四级原型。
 use crate::ui::theme as colors;
-use feathrise_editor_ui::{ActiveNumericInput}; // 字符焦点与场景编辑器鼠标门共同隔离快捷键。
 
-use crate::authoring::{EditorAuthoringSession, WaterNetworkEditState, selected_vegetation_layer}; // 作者层到固定正式profile的唯一映射。
+use crate::authoring::{EditorAuthoringSession, selected_vegetation_layer}; // 作者层到固定正式profile的唯一映射。
 use crate::components::{SceneEditorActionButton, SceneEditorBrushSliderKind}; // 静态与动态作者按钮共享统一视觉回显。
 use crate::resources::{
-    NewSceneForm, SceneDeletionTask, SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState,
+    NewSceneForm, SceneEditorState, SceneEditorViewportState,
 }; // 快捷键在删除模态或数值拖动和弦期间停用。
 use crate::types::{EditorAction, EditorTool, EditorView, NewSceneInputField};
 use crate::viewport::{components::{ViewportCanvas, ViewportHost}, context::Views,
@@ -26,12 +24,9 @@ use crate::workbench::WorkbenchHeaderItem;
 use super::brush_controls::{
     brush_radius_bounds, brush_shortcut_start, remember_brush_value, BRUSH_STRENGTH_MAX, BRUSH_STRENGTH_MIN,
 }; // 键盘快捷键和中央滑杆必须共享完全相同的正式范围。
-use super::surface_preset_editor::SurfacePresetEditorState;
 use super::action_availability::{CommandOrigin, EditorActionAvailability, EditorActionInputs, EditorCommands};
-use super::asset_preview::AnimationEditorState;
-use super::scene_motion::Workbench as SceneMotionWorkbench;
+use super::input_ownership::{ShortcutGate, TimelineInput};
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
-use super::water_preset_editor::WaterPresetEditorState; // 水体波浪表单同样拥有当前字符输入。
 mod buttons; // 静态BSN按钮的一帧结构化动作分派。
 #[cfg(test)]
 mod shortcut_tests;
@@ -326,21 +321,15 @@ pub(crate) fn sync_editor_action_button_styles(
     }
 }
 
-/// 原生文本焦点与IME候选的保护集中在一个参数，避免漏掉传送名称等静态文本槽。
+/// 通用命令和视口操作使用同一份实时输入归属。
 #[derive(SystemParam)]
 pub(crate) struct EditorShortcutInputContext<'w, 's> {
-    vegetation: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    gate: ShortcutGate<'w, 's>,
     workbench: crate::viewport::modes::WorkbenchHost<'w>,
     key_events: Option<Res<'w, bevy::ecs::message::Messages<bevy::input::keyboard::KeyboardInput>>>,
     tool_labels: Option<Res<'w, crate::game_authoring::DomainToolLabels>>,
     sidebar: Option<Res<'w, super::sidebars::SceneEditorSidebarState>>,
     settings: ResMut<'w, EditorSettings>,
-    focus: Option<Res<'w, InputFocus>>,
-    fields: Query<'w, 's, (), With<super::text_input::EditorTextInput>>,
-    native_text: Query<'w, 's, (), With<bevy::text::EditableText>>,
-    water_numbers: Query<'w, 's, &'static super::water_preset_editor::WaterNumericField>,
-    water_fields: Query<'w, 's, (), With<super::water_preset_editor::WaterPresetButton>>,
-    text_guard: Option<Res<'w, super::text_input::EditorTextInputGuard>>,
     mouse: Option<Res<'w, ButtonInput<MouseButton>>>,
     mode: Option<ResMut<'w, crate::viewport::modes::ViewportModeState>>,
     commands: EditorCommands<'w>,
@@ -354,8 +343,7 @@ pub(crate) struct EditorShortcutInputContext<'w, 's> {
 pub(crate) struct ShortcutViewportInput<'w, 's> {
     canvases: Query<'w, 's, (&'static ViewportCanvas, &'static ComputedNode,
         &'static RelativeCursorPosition, &'static UiInteraction)>,
-    scene_timeline: Option<Res<'w, SceneMotionWorkbench>>,
-    animation: Option<Res<'w, AnimationEditorState>>,
+    timelines: TimelineInput<'w, 's>,
     navigation: Option<Res<'w, ViewportNavigationState>>,
 }
 
@@ -374,24 +362,15 @@ impl ShortcutViewportInput<'_, '_> {
     }
 
     fn blocked(&self) -> bool {
-        self.scene_timeline.as_ref().is_some_and(|timeline| timeline.owns_wheel())
-            || self.animation.as_ref().is_some_and(|timeline| timeline.owns_wheel())
+        self.timelines.owns_wheel()
             || self.navigation.as_ref().is_some_and(|navigation| navigation.owns_mouse())
     }
 }
 
 /// 场景、GLB 和权重共用可配置快捷键；文本和其他中央文档拥有各自的输入。
 pub(crate) fn handle_editor_shortcuts(
-    scene_characters: Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>, // 场景角色自由文字独占快捷键。
     keyboard: Res<ButtonInput<KeyCode>>,
-    active_numeric_input: Res<ActiveNumericInput>, // 延迟取消的一帧内仍必须阻止负号等按键泄漏给笔刷。
-    numeric_scrub_mouse: Res<SceneEditorNumericScrubMouseGuard>, // 捕获指针时仅让保存键进入统一资格判断。
-    deletion: Res<SceneDeletionTask>, // 删除二次确认属于模态步骤，不能同时保存、撤销或改笔刷。
-    water_edit: Res<WaterNetworkEditState>, // 控制点拖动途中不得并发保存、撤销或改通用参数。
     workspace: Res<PresetWorkspaceState>, // 全局预设字段输入期间屏蔽方括号、负号和Ctrl快捷键泄漏。
-    surface_preset_editor: Res<SurfacePresetEditorState>, // 地表名称或PBR数值输入同样独占字符键。
-    water_preset_editor: Res<WaterPresetEditorState>, // 水体名称、波浪与法线数值输入期间屏蔽编辑器快捷键。
-    building_preset_editor: Res<super::building_presets::BuildingPresetEditorState>, // 建筑名称与空间数值输入不能泄漏到底层场景工具。
     documents: Option<Res<super::asset_preview::DocumentState>>, // 文档预览/编辑页的Ctrl+S只能保存当前文档，不能保存隐藏场景。
     mut dispatch: ParamSet<((ResMut<SceneEditorState>, EditorShortcutInputContext), (Views, NavigationGate))>,
     viewport_input: ShortcutViewportInput,
@@ -399,41 +378,17 @@ pub(crate) fn handle_editor_shortcuts(
     let mut viewport_request = None;
     {
         let (mut editor, mut input) = dispatch.p0();
-        let focus = input.focus.as_ref().and_then(|focus| focus.get());
-        let water_number = active_numeric_input.entity.and_then(|id| input.water_numbers.get(id).ok())
-            .is_some_and(|binding| workspace.active_tab == PresetWorkspaceTab::Water(binding.tab));
-        let water_field = water_number || water_preset_editor.text_input_active()
-            && matches!(workspace.active_tab, PresetWorkspaceTab::Water(_))
-            && focus.is_none_or(|entity| input.water_fields.contains(entity));
-        if !editor.open
-            || editor.close_requested
-            || editor.scene_transition_in_progress
-            || editor.pending_scene_transition.is_some()
-            || editor.unsaved_changes_confirmation_open()
-            || !water_field && focus.is_some_and(|e| input.fields.contains(e) || input.native_text.contains(e))
-            || input.text_guard.as_ref().is_some_and(|guard| guard.block_shortcuts)
-            || scene_characters.as_ref().is_some_and(|state|state.text_input_active)
-            || editor.new_scene_dialog_open
-            || active_numeric_input.entity.is_some() && !water_number
-            || editor.water_level_input_target.is_some()
-            || deletion.busy()
-            || water_edit.dragging()
-            || input.vegetation.as_ref().is_some_and(|state| state.text_input_active())
-            || surface_preset_editor.text_input_active()
-            || water_preset_editor.text_input_active() && !water_field
-            || building_preset_editor.text_input_active()
-        {
+        let Some(shortcuts) = input.gate.allowed(&editor, workspace.active_tab) else {
             return;
-        } // 文本输入、确认、切换场景等待和回收任务期间都不登记迟到的保存或编辑快捷键。
+        };
         let (radius_min, radius_max) = brush_radius_bounds(&editor);
-        let timeline_command = viewport_input.animation.as_deref().and_then(|animation| {
+        let timeline_command = viewport_input.timelines.animation.as_deref().and_then(|animation| {
             animation.timeline_document_command.filter(|(revision, _)| *revision == animation.source_revision())
                 .map(|(_, command)| command)
         });
-        let scene_command = viewport_input.scene_timeline.as_ref().and_then(|timeline| timeline.document_command.as_ref());
+        let scene_command = viewport_input.timelines.scene.as_ref().and_then(|timeline| timeline.document_command.as_ref());
         for action in EditorShortcutAction::ALL {
-            // 水体字段和环境拖动都通过公共入口保存，其他快捷键继续由当前输入拦截。
-            if (water_field || numeric_scrub_mouse.blocked()) && action != EditorShortcutAction::Save {
+            if !shortcuts.allows(action) {
                 continue;
             }
             let scene_origin = scene_command.filter(|(_, _, command)| *command == action);
@@ -519,7 +474,7 @@ pub(crate) fn handle_editor_shortcuts(
     }
     if let Some((host, selected)) = viewport_request {
         let (mut views, gate) = dispatch.p1();
-        if !gate.blocked() && !views.rigging_owns_mouse() && views.available(host) {
+        if !gate.blocked() && views.available(host) {
             views.focus(host, selected);
         }
     }

@@ -71,6 +71,7 @@ pub(crate) use scene::center_host;
 pub(crate) use workspace::{install_snapshot_document_tabs, set_snapshot_document_tabs_active};
 
 pub(super) fn install(app: &mut App) {
+    crate::ui::input_ownership::TextEscape::install(app);
     commands::install(app);
     project_files::install(app);
     animation_controller::install(app);

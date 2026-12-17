@@ -95,7 +95,11 @@ impl EditorActionAvailability {
         if !Self::supports(action) {
             return None;
         }
-        // 原数字框持有指针时，只有当前场景的环境保存意图可排队。其他文档仍保留自己的快捷键范围。
+
+        // 回收确认同时属于模态输入。场景命令优先显示具体事务原因，后台回收不占用其他文档。
+        if self.deletion_busy && !self.other_workspace {
+            return Some("场景回收事务尚未完成");
+        }
         if self.blocked || (self.environment_save_only && (action != EditorAction::Save
             || self.other_workspace || self.preset.is_some() || self.document.is_some() || self.weights.is_some())) {
             return Some("请先结束当前弹窗或编辑操作");
@@ -124,9 +128,6 @@ impl EditorActionAvailability {
         }
         if !self.current_scene {
             return Some("尚未进入就绪场景");
-        }
-        if self.deletion_busy {
-            return Some("场景回收事务尚未完成");
         }
         match action {
             EditorAction::Save | EditorAction::Undo | EditorAction::Redo if self.saving => {

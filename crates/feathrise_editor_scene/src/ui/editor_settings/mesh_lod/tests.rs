@@ -20,11 +20,7 @@ fn app() -> (App, [Entity; 4]) {
         .add_systems(Startup, |mut commands: Commands| {
             commands.spawn_empty().with_children(|parent| {
                 for field in [MeshLodField::ScreenError, MeshLodField::Hysteresis, MeshLodField::SafeNear, MeshLodField::CollisionError] {
-                    let (label, unit, min, max, step) = field.config();
-                    spawn_numeric_scrub_field(parent, field, default(), NumericScrubFieldOptions::new(
-                        label, unit, NumericValue::F32(field.value(default())),
-                        NumericInputSpec::f32(4).with_min(NumericValue::F32(min)).with_max(NumericValue::F32(max)),
-                        NumericInputScrubConfig::linear(step, step, min, max, 1.0)));
+                    field.mount(parent, default(), default());
                 }
             });
         })

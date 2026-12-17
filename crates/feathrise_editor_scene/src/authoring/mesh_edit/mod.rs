@@ -45,7 +45,6 @@ pub(crate) use native_source::SceneNativeEntry;
 #[cfg(test)]
 pub(in crate::authoring) use native_source::main_scene_source;
 pub(in crate::authoring) use preview::EditWorld;
-pub(crate) use input::SharedExternalOwners; // 视口共享外部所有者，不将自身预览拖动计入。
 pub(crate) use topology_ops::SubdivisionCorner;
 pub(crate) use types::{SculptAction, SculptTip};
 pub(crate) use types::{MeshEditAction, MeshElementKind, ShapeEdit, MeshSurfaceAction};

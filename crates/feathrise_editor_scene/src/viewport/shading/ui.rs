@@ -7,7 +7,7 @@ use super::{
     types::*,
 };
 use crate::{
-    resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
+    resources::SceneEditorState,
     ui::asset_preview::AssetPreviewNavigation,
     ui::theme as colors,
     viewport::{components::{DocumentCanvas, ViewportCanvas, ViewportHost}, context::Views, navigation::NavigationGate},
@@ -303,11 +303,10 @@ pub(super) fn input(
     mut menu: ResMut<ShadingMenuState>,
     mut views: Views,
     gate: NavigationGate,
-    guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
     mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     clicks: ShadingClicks,
 ) {
-    if gate.blocked() || guard.as_ref().is_some_and(|guard| guard.blocked()) || views.rigging_owns_mouse()
+    if gate.blocked()
         || mesh.as_ref().is_some_and(|mesh| mesh.moving())
     {
         return;

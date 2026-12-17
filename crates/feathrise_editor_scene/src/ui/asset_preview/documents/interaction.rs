@@ -2,8 +2,7 @@
 
 use super::{components::*, resources::DocumentState, session, types::ViewMode};
 use crate::resources::{
-    EditorTextInputGuard, SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard,
-    SceneEditorSettingsState, SceneEditorState,
+    EditorTextInputGuard, SceneEditorLayoutState, SceneEditorState,
 };
 use crate::ui::sidebars::SceneEditorSidebarState;
 use crate::ui::systems::EDITOR_SCROLL_LINE_HEIGHT;
@@ -20,10 +19,9 @@ use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 pub(super) fn actions(
     mut editor: ResMut<SceneEditorState>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
-    settings: Option<Res<SceneEditorSettingsState>>,
+    background: crate::ui::input_ownership::BackgroundInput,
     replacement: Option<Res<super::search::AssetReplaceState>>,
     guard: Res<EditorTextInputGuard>,
-    mouse: Res<SceneEditorNumericScrubMouseGuard>,
     mut keyboard: super::commands::DocumentShortcuts,
     mut state: ResMut<DocumentState>,
     ui_layouts: Option<Res<super::ui_layout::UiLayouts>>,
@@ -39,15 +37,7 @@ pub(super) fn actions(
     mut preview_focus: Option<ResMut<super::super::AssetPreviewFocus>>,
     destinations: (super::super::workspace::MediaReturnTabs, Option<Res<super::super::AssetPreviewWorkspace>>),
 ) {
-    if !editor.open
-        || editor.close_requested
-        || editor.new_scene_dialog_open
-        || editor.scene_transition_in_progress
-        || editor.pending_scene_transition.is_some()
-        || editor.unsaved_changes_confirmation_open()
-        || settings.is_some_and(|settings| settings.open || settings.owns_mouse_this_frame)
-        || mouse.blocked()
-    {
+    if background.blocked(&editor) {
         return;
     }
     let central = state.expanded.is_some() && workspace.active_tab == PresetWorkspaceTab::Document;
@@ -235,6 +225,8 @@ pub(super) fn actions(
 pub(super) fn scroll(
     mut wheels: MessageReader<MouseWheel>,
     settings: Option<Res<EditorSettings>>,
+    editor: Res<SceneEditorState>,
+    background: crate::ui::input_ownership::BackgroundInput,
     mut state: ResMut<DocumentState>,
     mut areas: Query<
         (&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),
@@ -249,7 +241,7 @@ pub(super) fn scroll(
     if state.wheel_owned {
         state.wheel_owned = false;
     }
-    if !state.visible
+    if !state.visible || background.blocked(&editor)
         || state
             .current()
             .is_none_or(|doc| doc.mode != ViewMode::Preview)

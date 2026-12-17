@@ -6,10 +6,10 @@ use bevy::prelude::*;
 use super::EditorActionAvailability;
 use super::types::PresetSaveStatus;
 use crate::authoring::{
-    EditorAuthoringSession, GlobalEnvironmentAuthoringState, TerrainExternalChangeState, WaterNetworkEditState,
+    EditorAuthoringSession, GlobalEnvironmentAuthoringState, WaterNetworkEditState,
 };
 use crate::resources::{
-    SceneBrowserState, SceneDeletionTask, SceneEditorNumericScrubMouseGuard, SceneEditorSettingsState,
+    SceneEditorNumericScrubMouseGuard,
     SceneEditorState, SceneEditorViewportState, SceneEditorWorldSession,
 };
 use crate::standalone::EmbeddedAuthorInput;
@@ -36,12 +36,9 @@ pub(crate) struct EditorActionInputs<'w> {
     water: Option<Res<'w, crate::ui::water_preset_editor::WaterPresetEditorState>>,
     browser: Option<Res<'w, EditorGltfBrowserState>>,
     candidates: Option<Res<'w, LayerCandidateState>>,
-    deletion: Option<Res<'w, SceneDeletionTask>>,
+    modals: crate::ui::input_ownership::EditorModals<'w>,
     guard: Option<Res<'w, SceneEditorNumericScrubMouseGuard>>,
     water_edit: Option<Res<'w, WaterNetworkEditState>>,
-    settings_modal: Option<Res<'w, SceneEditorSettingsState>>,
-    folders: Option<Res<'w, SceneBrowserState>>,
-    conflict: Option<Res<'w, TerrainExternalChangeState>>,
     terrain_objects: Option<Res<'w, crate::ui::terrain_objects::TerrainObjectsEditorState>>,
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
     embedded_input: Option<Res<'w, EmbeddedAuthorInput>>,
@@ -62,29 +59,12 @@ impl EditorActionInputs<'_> {
         let mouse_captured = self.guard.as_ref().is_some_and(|guard| guard.blocked());
         EditorActionAvailability {
             environment_save_only: mouse_captured && environment_dragging,
-            blocked: !editor.open
+            blocked: self.modals.blocks_background(editor)
                 || self.documents.modal_open()
                 || self.mesh_edit.as_ref().is_some_and(|state| state.moving())
                 || self.terrain_objects.as_ref().is_some_and(|state| state.busy())
-                || editor.close_requested
-                || editor.new_scene_dialog_open
-                || editor.scene_transition_in_progress
-                || editor.pending_scene_transition.is_some()
-                || editor.unsaved_changes_confirmation_open()
                 || (mouse_captured && !environment_dragging)
-                || self.water_edit.as_ref().is_some_and(|edit| edit.dragging())
-                || self
-                    .settings_modal
-                    .as_ref()
-                    .is_some_and(|state| state.open || state.owns_mouse_this_frame)
-                || self
-                    .folders
-                    .as_ref()
-                    .is_some_and(|state| state.dialog.is_some())
-                || self
-                    .conflict
-                    .as_ref()
-                    .is_some_and(|state| state.modal_open()),
+                || self.water_edit.as_ref().is_some_and(|edit| edit.dragging()),
             other_workspace: self
                 .workspace
                 .as_ref()
@@ -105,7 +85,7 @@ impl EditorActionInputs<'_> {
             saving: self.session.saving,
             undo_empty: self.session.undo.is_empty(),
             redo_empty: self.session.redo.is_empty(),
-            deletion_busy: self.deletion.as_ref().is_some_and(|state| state.busy()),
+            deletion_busy: self.modals.deletion_busy(),
             focus_available: self.focus_available(editor),
         }
     }

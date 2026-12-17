@@ -7,7 +7,8 @@ use crate::ui::editor_settings::handle_settings_input;
 use crate::{components::SceneEditorSettingsButton, types::EditorSettingsAction};
 use bevy::ecs::system::RunSystemOnce;
 use feathrise_editor_ui::{
-    EditorUiPlugin, EditorUiSystemSet, NumericInputCommitSource, NumericInputEditState,
+    ActiveNumericInput, ActiveNumericInputScrub, EditorUiPlugin, EditorUiSystemSet,
+    NumericInputCommitSource, NumericInputEditState, NumericInputSetValue, NumericValue,
 };
 
 fn app() -> (App, [Entity; 3]) {
@@ -33,22 +34,7 @@ fn app() -> (App, [Entity; 3]) {
                     SnapField::Rotation,
                     SnapField::Scale,
                 ] {
-                    let (label, unit, min, max, step) = field.config();
-                    // 复用设置页的双语控件，覆盖实际吸附字段的数值输入协议。
-                    spawn_localized_numeric_scrub_field(
-                        parent,
-                        field,
-                        default(),
-                        NumericScrubFieldOptions::new(
-                            label,
-                            unit,
-                            NumericValue::F32(field.value(default())),
-                            NumericInputSpec::f32(3)
-                                .with_min(NumericValue::F32(min))
-                                .with_max(NumericValue::F32(max)),
-                            NumericInputScrubConfig::linear(step, step, min, max, 1.0),
-                        ),
-                    );
+                    field.mount(parent, default(), default());
                 }
             });
         })
@@ -68,6 +54,10 @@ fn app() -> (App, [Entity; 3]) {
             SnapField::Rotation => 1,
             SnapField::Scale => 2,
         }] = entity;
+    }
+    for id in ids {
+        let spec = world.get::<feathrise_editor_ui::NumericInputConfig>(id).unwrap().0;
+        assert!(spec.replace_on_first_key, "精确输入必须能直接替换已有小数");
     }
     (app, ids)
 }

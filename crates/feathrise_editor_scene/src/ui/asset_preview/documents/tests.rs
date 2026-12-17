@@ -1091,6 +1091,23 @@ pub(super) fn gpu_click(
     }
 }
 
+/// 查找替换和 JSON 工具共用正式拾取、按下与松开流程。只向实际命中的按钮分派操作。
+pub(super) fn gpu_click_action<A: Component + PartialEq>(
+    app: &mut App, window: Entity, camera: Entity, action: A, mut input: impl FnMut(&mut World),
+) {
+    let world = app.world_mut();
+    let (entity, _, transform) = world.query::<(Entity, &A, &UiGlobalTransform)>().iter(world)
+        .find(|(_, candidate, _)| **candidate == action).expect("文档工具按钮应已挂载");
+    let position = transform.affine().translation;
+    gpu_click(app, window, camera, position, MouseButton::Left, |app, state| {
+        if state == bevy::input::ButtonState::Pressed {
+            assert_eq!(*app.world().get::<UiInteraction>(entity).unwrap(), UiInteraction::Pressed,
+                "真实鼠标必须命中文档工具 {entity:?}，位置 {position:?}");
+        }
+        input(app.world_mut());
+    });
+}
+
 /// 像素断言和快照写入必须指向本轮同一目录，避免读取上次验收文件。
 pub(super) fn gpu_snapshot_dir() -> PathBuf {
     std::env::var_os("RPG_EDITOR_VALIDATION_DIR")

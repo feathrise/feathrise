@@ -7,7 +7,7 @@ use crate::resources::SceneEditorState;
 use crate::ui::placement_water::{register_placement_instance_root, unregister_placement_instance_root};
 use feathrise_editor_ui::{NumericInputChanged, NumericInputCommitted, NumericInputCommitOutcome,
     NumericInputCommitSource, NumericInputScrubSensitivityChanged, NumericInputScrubSensitivityCommitted,
-    NumericInputSetValue};
+    NumericInputSetValue, NumericValue};
 use feathrise_scene_content::{ScenePlacementTerrainPatch, SceneTerrainCutout, SceneTerrainDescriptor,
     SceneTerrainKind, SceneTerrainObject, TerrainId, TerrainObjectTransform};
 use feathrise_scene::{ScenePlacementInstance, TerrainVolumeAuthorPreviewRoot};
@@ -505,6 +505,37 @@ fn terrain_patch_panel_uses_source_local_limits_and_explains_coordinate_space() 
         assert_eq!(app.world().get::<feathrise_editor_ui::NumericInputScrubConfig>(input).unwrap(),
             &field.scrub_config(&feathrise_editor_core::EditorSettings::default(), None, false));
     }
+}
+
+#[test]
+fn transform_numeric_rebind_cancels_the_previous_source_even_when_both_show_the_same_coordinate() {
+    use feathrise_editor_ui::{ActiveNumericInput, NumericInputConfig, NumericInputDisabled, NumericInputValue};
+
+    let field = PlacementTransformField::TranslationX;
+    let (mut app, input, _, _, _) = fixture(field, source_pose(), true, true);
+    let world = app.world_mut();
+    let shown = NumericValue::F32(150.0);
+    let initial = field.spec(None, false);
+    world.entity_mut(input).insert((
+        NumericInputConfig(initial), NumericInputValue(shown),
+        field.scrub_config(&EditorSettings::default(), None, false),
+    ));
+    world.resource_mut::<ActiveNumericInput>().entity = Some(input);
+    let mut updates = world.resource::<Messages<NumericInputSetValue>>().get_cursor_current();
+    world.run_system_once(sync_placement_transform_panel).unwrap();
+    assert_eq!(world.get::<NumericInputConfig>(input).unwrap().0, initial, "同一输入的字符缓冲保留原规格");
+    assert_eq!(updates.read(world.resource::<Messages<NumericInputSetValue>>()).count(), 0);
+
+    // 重用源节点的轴输入显示所选摆放时，即使数值相同也要交还旧焦点。
+    world.entity_mut(input).insert(SourceTransformField(field));
+    world.run_system_once(sync_placement_transform_panel).unwrap();
+    assert!(world.get::<SourceTransformField>(input).is_none());
+    assert!(world.get::<NumericInputDisabled>(input).is_some());
+    let mut messages = updates.read(world.resource::<Messages<NumericInputSetValue>>());
+    let reset = messages.next().unwrap();
+    assert_eq!((reset.entity, reset.value, reset.cancel_edit), (input, shown, true));
+    assert!(messages.next().is_none());
+    assert!(world.resource::<EditorAuthoringSession>().undo.is_empty());
 }
 
 #[test]

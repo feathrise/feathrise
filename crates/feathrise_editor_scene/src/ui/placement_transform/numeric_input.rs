@@ -5,7 +5,7 @@ use bevy::prelude::*; // Commands、消息、查询和资源系统参数。
 use feathrise_editor_ui::{
     ActiveNumericInput, NumericInputChanged, NumericInputCommitOutcome, NumericInputCommitSource,
     NumericInputCommitted, NumericInputScrubSensitivityChanged,
-    NumericInputScrubSensitivityCommitted, NumericInputSetValue, NumericValue,
+    NumericInputScrubSensitivityCommitted, NumericInputSetValue, NumericProperty, NumericValue,
 };
 use feathrise_scene_content::ScenePlacementRecord; // 每次正式历史都保存完整摆放记录快照。
 use feathrise_scene::{DynamicClipmapGroundSurface, ScenePlacementInstance}; // Clipmap跟随变换读取已采用三角面；预览同步只复核当前活动根身份。
@@ -29,6 +29,7 @@ type PlacementRoots<'w, 's> = Query<'w, 's, (Entity, &'static ScenePlacementInst
 /// 数值变换共同使用的只读运行时资源；分组只为保持系统参数数量有界。
 #[derive(SystemParam)]
 pub(crate) struct PlacementTransformRuntime<'w, 's> {
+    modals: crate::ui::input_ownership::EditorModals<'w>,
     files: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
     // 灵敏度属于数值框，切到源节点后仍沿用同一套拖动设置。
     fields: Query<'w, 's, &'static PlacementTransformField>,
@@ -105,21 +106,6 @@ fn restore_patch_scrub_value(
     if changed { session.mark_changed(editor); }
     if restore_dirty && unchanged_outside_transaction { editor.dirty = transaction.dirty_before; }
     Ok(true)
-}
-
-/// 当前作者上下文是否允许开始或继续变换输入。
-fn input_context_valid(editor: &SceneEditorState, session: &EditorAuthoringSession) -> bool {
-    editor.open
-        && !editor.close_requested
-        && !editor.new_scene_dialog_open
-        && !editor.scene_transition_in_progress
-        && editor.pending_scene_transition.is_none()
-        && !editor.unsaved_changes_confirmation_open()
-        && !session.saving
-        && session
-            .draft
-            .as_ref()
-            .is_some_and(|draft| editor.selected_scene_id.as_ref() == Some(&draft.scene_id)) // 保存、切换场景和模态弹框都不能接纳旧输入。
 }
 
 /// 冻结目标是否仍精确对应当前完整实例选择和作者数组槽。
@@ -462,13 +448,15 @@ pub(crate) fn handle_placement_transform_numeric_input(
     mut session: ResMut<EditorAuthoringSession>, // 草稿、预览和统一历史。
     mut set_values: MessageWriter<NumericInputSetValue>, // 目标失效时取消旧字符缓冲。
 ) {
+    let input_context_valid = !runtime.modals.blocks_scene_edit(&editor) && !session.saving
+        && session.draft.as_ref().is_some_and(|draft| editor.selected_scene_id.as_ref() == Some(&draft.scene_id));
     let animation = &mut runtime.animation;
     // 数值拖动先恢复原字段，再消费旧松手。主文件被占用时与网格模式共用同一退出路径。
     let object_writes_blocked = runtime.mesh_edit.as_ref().is_some_and(|state| state.active())
         || runtime.files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session));
     if state.animation_scrub.as_ref().is_some_and(|capture|
-        inputs.get(capture.entity).is_err() || object_writes_blocked || editor.close_requested
-            || !input_context_valid(&editor, &session) || !target_is_current(&capture.target, &browser, &session)
+        inputs.get(capture.entity).is_err() || object_writes_blocked
+            || !input_context_valid || !target_is_current(&capture.target, &browser, &session)
             || capture.target.authoring_revision != session.revision
             || animation.as_deref().is_none_or(|workbench| workbench.frame_time() != capture.time
                 || !workbench.can_pose(&capture.target.scene_id, &capture.target.placement_id)))
@@ -496,7 +484,7 @@ pub(crate) fn handle_placement_transform_numeric_input(
     if state.scrub.as_ref().is_some_and(|capture| {
         let pose_active = animation.as_deref().is_some_and(|workbench|
             workbench.owns(&capture.target.scene_id, &capture.target.placement_id));
-        inputs.get(capture.entity).is_err() || object_writes_blocked || !input_context_valid(&editor, &session)
+        inputs.get(capture.entity).is_err() || object_writes_blocked || !input_context_valid
             || pose_active && (capture.field.is_animation_pose() || !capture.field.available_in_mode(true))
     }) {
         let transaction = state.scrub.take().expect("上方已确认资产变换拖动存在");
@@ -536,14 +524,9 @@ pub(crate) fn handle_placement_transform_numeric_input(
     }
     for event in sensitivity_committed.read() {
         let Ok(field) = runtime.fields.get(event.entity) else { continue; };
-        let sensitivity = if event.after.is_finite() {
-            event.after.clamp(0.01, 100.0) // 与公共ScrubConfig标准范围一致。
-        } else {
-            1.0 // 异常消息回退标准手感，不能污染settings.json。
-        };
-        settings
-            .scene_editor_scrub_sensitivities
-            .set(field.scrub_field(), sensitivity); // 三轴同类字段共享一个持久槽。
+        let slot = field.scrub_field(); // 三轴同类字段共享一个持久槽。
+        NumericProperty::commit_sensitivity(&mut settings, slot, event.after);
+        let sensitivity = NumericProperty::sensitivity(&settings, slot);
         editor.status = format!("{}拖动灵敏度已设为 ×{sensitivity:.3}", field.label());
     }
 
@@ -562,7 +545,7 @@ pub(crate) fn handle_placement_transform_numeric_input(
                 .filter(|(target, workbench)| workbench.owns(&target.scene_id, &target.placement_id));
             if !field.available_in_mode(pose_scope.is_some()) { continue; }
             if let Some((target, workbench)) = pose_scope {
-                if input_context_valid(&editor, &session)
+                if input_context_valid
                     && workbench.can_pose(&target.scene_id, &target.placement_id)
                     && let Some(pose) = frame_pose(workbench, target, &session)
                 {
@@ -576,7 +559,7 @@ pub(crate) fn handle_placement_transform_numeric_input(
                 continue; // 帧姿势和隐藏的静态朝向都不能落入常规摆放事务。
             }
         }
-        if !input_context_valid(&editor, &session) {
+        if !input_context_valid {
             editor.status = "当前界面或保存状态不能拖动资产变换".to_owned();
             continue;
         }
@@ -790,7 +773,7 @@ pub(crate) fn handle_placement_transform_numeric_input(
                 editor.status = "资产变换拖动结束消息与活动事务不匹配".to_owned();
                 continue;
             }
-            if !input_context_valid(&editor, &session)
+            if !input_context_valid
                 || transaction.expected_revision != session.revision
                 || !target_is_current(&transaction.target, &browser, &session)
             {
@@ -883,7 +866,7 @@ pub(crate) fn handle_placement_transform_numeric_input(
             NumericInputCommitOutcome::Accepted if !event.edited => continue, // 未编辑失焦不量化作者值。
             NumericInputCommitOutcome::Accepted => {} // 有效字符提交继续业务复核。
         }
-        if !input_context_valid(&editor, &session) {
+        if !input_context_valid {
             editor.status = "当前界面或保存状态不能提交资产变换".to_owned();
             continue;
         }
@@ -953,7 +936,7 @@ pub(crate) fn handle_placement_transform_numeric_input(
             && (!active_field.is_animation_pose() || pose_scope.is_none_or(|workbench|
                 workbench.can_pose(&target.scene_id, &target.placement_id)))
     });
-    if !input_context_valid(&editor, &session) || current_target.is_none() {
+    if !input_context_valid || current_target.is_none() {
         set_values.write(NumericInputSetValue {
             entity: active_entity,         // 只取消当前资产字段根。
             value: NumericValue::F32(0.0), // Presentation随后同步真实或安全零值。

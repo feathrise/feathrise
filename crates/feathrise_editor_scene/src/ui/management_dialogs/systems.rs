@@ -5,40 +5,12 @@ use super::components::*;
 use super::types::ScrollSessions;
 use crate::authoring::TerrainExternalChangeState;
 use crate::components::SceneEditorActionButton;
-use crate::resources::{SceneBrowserDragState, SceneBrowserState, SceneDeletionTask, SceneEditorState};
+use crate::resources::{SceneBrowserState, SceneDeletionTask, SceneEditorState};
 use crate::types::{EditorAction, SceneFolderDialogMode};
 use crate::ui::theme as colors;
-use bevy::ecs::system::SystemParam;
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
-
-/// 几何悬停不受遮罩FocusPolicy影响；底层滚动必须另查原模态所有权。
-#[derive(SystemParam)]
-pub(crate) struct ManagementWheelGuard<'w> {
-    scene_drag: Res<'w, SceneBrowserDragState>,
-    browser: Option<Res<'w, SceneBrowserState>>,
-    deletion: Option<Res<'w, SceneDeletionTask>>,
-    terrain: Option<Res<'w, TerrainExternalChangeState>>,
-}
-
-impl ManagementWheelGuard<'_> {
-    pub(crate) fn blocked(&self) -> bool {
-        self.scene_drag.blocks_other_mouse()
-            || self
-                .browser
-                .as_ref()
-                .is_some_and(|state| state.dialog.is_some())
-            || self
-                .deletion
-                .as_ref()
-                .is_some_and(|state| state.confirmation.is_some())
-            || self
-                .terrain
-                .as_ref()
-                .is_some_and(|state| state.modal_open())
-    }
-}
 
 pub(super) fn scroll_dialogs(
     mut wheel: MessageReader<MouseWheel>,

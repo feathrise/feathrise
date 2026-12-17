@@ -4,9 +4,8 @@ use super::super::{
     components::DocumentSource, history::Selection, resources::DocumentState, types::ViewMode,
 };
 use super::{components::*, index, resources::DocumentNavigation, types::*};
-use crate::resources::{
-    EditorTextInputGuard, SceneEditorNumericScrubMouseGuard, SceneEditorSettingsState, SceneEditorState,
-};
+use crate::resources::{EditorTextInputGuard, SceneEditorState};
+use crate::ui::input_ownership::{BackgroundInput, TextEscape};
 use bevy::{
     input_focus::{FocusCause, InputFocus},
     prelude::*,
@@ -15,10 +14,10 @@ use bevy::{
 
 pub(super) fn input(
     editor: Res<SceneEditorState>,
-    settings: Option<Res<SceneEditorSettingsState>>,
+    background: BackgroundInput,
     guard: Res<EditorTextInputGuard>,
-    mouse: Res<SceneEditorNumericScrubMouseGuard>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
+    escape: Option<Res<TextEscape>>,
     mut documents: ResMut<DocumentState>,
     mut state: ResMut<DocumentNavigation>,
     mut focus: ResMut<InputFocus>,
@@ -27,11 +26,7 @@ pub(super) fn input(
     buttons: Query<(&feathrise_editor_ui::EditorButtonClick, &NavigationAction), Changed<feathrise_editor_ui::EditorButtonClick>>,
     editor_inputs: Query<(), With<crate::ui::text_input::EditorTextInput>>,
 ) {
-    if !editor.open
-        || editor.close_requested
-        || editor.new_scene_dialog_open
-        || settings.is_some_and(|settings| settings.open)
-        || mouse.blocked()
+    if background.blocked(&editor)
         || !documents.visible
     {
         state.pending = None; // 隐藏或模态后的旧请求不能在恢复时补放。
@@ -61,9 +56,10 @@ pub(super) fn input(
         state.invalidate();
         state.hint = "正文已变化，请重新选择范围或关闭“仅选区”".into();
     }
-    let own_focus = focus
-        .get()
-        .is_some_and(|entity| sources.contains(entity) || fields.contains(entity));
+    let owned = |entity| sources.contains(entity) || fields.contains(entity);
+    let own_focus = focus.get().is_some_and(owned);
+    let owns_escape = keys.just_pressed(KeyCode::Escape)
+        && TextEscape::owner(&focus, escape.as_deref()).is_some_and(owned);
     if focus
         .get()
         .is_some_and(|entity| editor_inputs.contains(entity))
@@ -118,7 +114,7 @@ pub(super) fn input(
         actions.push(NavigationAction::Replace);
         keys.clear_just_pressed(KeyCode::KeyH);
     }
-    if state.mode != NavigationMode::Closed && own_focus && keys.just_pressed(KeyCode::Escape) {
+    if state.mode != NavigationMode::Closed && owns_escape {
         actions.push(NavigationAction::Close);
         keys.clear_just_pressed(KeyCode::Escape);
     }
@@ -314,9 +310,8 @@ pub(super) fn busy(text: &EditableText) -> bool {
 
 pub(super) fn navigate(
     editor: Res<SceneEditorState>,
-    settings: Option<Res<SceneEditorSettingsState>>,
+    background: BackgroundInput,
     guard: Res<EditorTextInputGuard>,
-    mouse: Res<SceneEditorNumericScrubMouseGuard>,
     fields: Query<&EditableText, (With<NavigationField>, Without<DocumentSource>)>,
     documents: Res<DocumentState>,
     mut state: ResMut<DocumentNavigation>,
@@ -325,12 +320,8 @@ pub(super) fn navigate(
     mut layout: ResMut<LayoutCx>,
     mut focus: ResMut<InputFocus>,
 ) {
-    if !editor.open
-        || editor.close_requested
-        || editor.new_scene_dialog_open
-        || settings.is_some_and(|settings| settings.open)
+    if background.blocked(&editor)
         || guard.block_shortcuts
-        || mouse.blocked()
         || fields.iter().any(busy)
     {
         state.pending = None; // 新模态、手势或中文候选接管后取消旧导航。

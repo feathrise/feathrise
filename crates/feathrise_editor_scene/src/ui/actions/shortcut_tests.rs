@@ -1,6 +1,13 @@
 //! 场景快捷键的真实分派回归：改键生效、裸键精确匹配及中央文档/文本/拖动隔离。
 
 use super::*;
+use crate::{
+    authoring::WaterNetworkEditState,
+    resources::{SceneDeletionTask, SceneEditorNumericScrubMouseGuard},
+    ui::{surface_preset_editor::SurfacePresetEditorState, water_preset_editor::WaterPresetEditorState},
+};
+use bevy::input_focus::InputFocus;
+use feathrise_editor_ui::ActiveNumericInput;
 use crate::types::EditorViewportFraming;
 use feathrise_editor_core::PresetWorkspaceTab;
 use feathrise_editor_core::EditorKeyBinding;

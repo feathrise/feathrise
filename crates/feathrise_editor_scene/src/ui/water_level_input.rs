@@ -5,16 +5,17 @@
 
 use feathrise_editor_ui::metrics as ui_metrics;
 use bevy::prelude::*; // 原生挂载公共控件、查询焦点并同步禁用态。
-use feathrise_editor_core::EditorSettings; // 水位字段独立右拖灵敏度进入统一settings.json。
+use feathrise_editor_core::{EditorSettings, SceneEditorScrubField}; // 水位字段独立右拖灵敏度进入统一settings.json。
 use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, NumericInputCommitOutcome,
+    ActiveNumericInput, NumericFieldSync, NumericInputCommitOutcome,
     NumericInputCommitSource, NumericInputCommitted, NumericInputDisabled, NumericInputScrubConfig,
-    NumericInputScrubMapping, NumericInputScrubSensitivityChanged,
-    NumericInputScrubSensitivityCommitted, NumericInputSetValue, NumericInputSpec,
-    NumericInputValue, NumericScrubFieldOptions, NumericScrubFieldStyle, NumericValue,
-    round_to_decimals, spawn_numeric_scrub_field,
+    NumericInputScrubSensitivityChanged,
+    NumericInputScrubSensitivityCommitted, NumericInputSetValue, NumericProperty,
+    NumericInputValue, NumericRefresh, NumericScrubFieldStyle, NumericValue,
+    round_to_decimals,
 }; // 不复制字符编辑、三种鼠标手势、自动fill、失焦提交、Esc字符恢复或视觉逻辑。
 
+use feathrise_scene_content::{SceneId, SceneWaterLayer};
 use crate::authoring::EditorAuthoringSession; // 当前草稿提供选中水层的稳定身份和正式水位。
 use crate::components::{SceneEditorWaterLevelInput, SceneEditorWaterLevelInputSlot}; // BSN槽位与业务输入根。
 use crate::constants::{
@@ -27,74 +28,31 @@ use super::scene::FONT_PATH; // 动态挂载控件仍复用编辑器统一中文
 
 const WATER_LEVEL_UNITS_PER_PIXEL: f32 = 0.1; // 一倍灵敏度下水平一像素改变零点一米。
 const WATER_LEVEL_SCRUB_STEP: f32 = 0.001; // 左拖继续保留毫米级可复现吸附。
-const SCRUB_SENSITIVITY_MIN: f32 = 0.01; // 水位最细允许标准手感的百分之一。
-const SCRUB_SENSITIVITY_MAX: f32 = 100.0; // 水位最快限制为标准手感的一百倍。
-const SCRUB_DRAG_THRESHOLD_PIXELS: f32 = 4.0; // 四像素以内的左右键位移保持无动作单击。
-const SCRUB_SENSITIVITY_PIXELS_PER_OCTAVE: f32 = 48.0; // 右拖四十八像素翻倍或减半。
 
-fn water_level_scrub_sensitivity(settings: &EditorSettings) -> f32 {
-    let value = settings.scene_editor_scrub_sensitivities.water_level;
-    if value.is_finite() {
-        value.clamp(SCRUB_SENSITIVITY_MIN, SCRUB_SENSITIVITY_MAX)
-    } else {
-        1.0 // 手改配置中的NaN或无穷不能污染水位作者值。
-    }
+/// 水位输入与拖动共享作者域的米制边界和毫米步长。
+fn water_level_property() -> NumericProperty<'static> {
+    NumericProperty::linear(
+        "水位", "m", WATER_LEVEL_INPUT_DECIMALS, (MIN_WATER_LEVEL_METERS, MAX_WATER_LEVEL_METERS),
+        WATER_LEVEL_SCRUB_STEP, WATER_LEVEL_UNITS_PER_PIXEL,
+    )
 }
 
-fn water_level_scrub_config(settings: &EditorSettings) -> NumericInputScrubConfig {
-    NumericInputScrubConfig {
-        mapping: NumericInputScrubMapping::Linear {
-            units_per_pixel: WATER_LEVEL_UNITS_PER_PIXEL,
-        },
-        drag_step: WATER_LEVEL_SCRUB_STEP,
-        minimum: MIN_WATER_LEVEL_METERS,
-        maximum: MAX_WATER_LEVEL_METERS,
-        sensitivity: water_level_scrub_sensitivity(settings),
-        minimum_sensitivity: SCRUB_SENSITIVITY_MIN,
-        maximum_sensitivity: SCRUB_SENSITIVITY_MAX,
-        drag_threshold_pixels: SCRUB_DRAG_THRESHOLD_PIXELS,
-        sensitivity_pixels_per_octave: SCRUB_SENSITIVITY_PIXELS_PER_OCTAVE,
-    }
-}
-
-/// 精确字符、左拖吸附和自动进度共同读取同一正式水位范围。
-fn water_level_input_spec() -> NumericInputSpec {
-    NumericInputSpec::f32(WATER_LEVEL_INPUT_DECIMALS)
-        .with_min(NumericValue::F32(MIN_WATER_LEVEL_METERS))
-        .with_max(NumericValue::F32(MAX_WATER_LEVEL_METERS))
-        .with_step(NumericValue::F32(WATER_LEVEL_SCRUB_STEP))
-        .with_step_buttons(false) // 用户要求精确输入，旧水位加减按钮不再并存。
-        .with_live_update(false) // 一次Enter/失焦只形成一条撤销命令和一次水面换代。
-        .with_replace_on_first_key(true) // 聚焦后首个数值直接替换旧水位，减少逐字删除。
-}
-
-/// 当前选择解析为完整作者目标与正式水位，所有输入同步只读取这一个入口。
-fn selected_water_layer(
+/// 回显只借用当前水层；开始输入和提交时才冻结跨帧身份。
+fn selected_water_layer<'a>(
     editor: &SceneEditorState,
-    session: &EditorAuthoringSession,
-) -> Option<(WaterLevelInputTarget, f32)> {
+    session: &'a EditorAuthoringSession,
+) -> Option<(&'a SceneId, &'a SceneWaterLayer)> {
     let draft = session.draft.as_ref()?;
-    let layer = draft
-        .water
-        .as_ref()?
-        .layers
-        .get(editor.selected_water_layer)?;
-    Some((
-        WaterLevelInputTarget {
-            scene_id: draft.scene_id.clone(),
-            layer_id: layer.id.clone(),
-            authoring_revision: session.revision,
-        },
-        layer.water_level,
-    ))
+    Some((&draft.scene_id, draft.water.as_ref()?.layers.get(editor.selected_water_layer)?))
 }
 
 /// 首次聚焦尚未绑定不算过期；场景、层或作者修订任一变化都会使旧输入失效。
 fn water_level_binding_is_stale(
     bound: Option<&WaterLevelInputTarget>,
-    selected: Option<&WaterLevelInputTarget>,
+    selected: Option<(&SceneId, &str, u64)>,
 ) -> bool {
-    selected.is_none() || bound.is_some_and(|bound| Some(bound) != selected)
+    let Some((scene, layer, revision)) = selected else { return true; };
+    bound.is_some_and(|bound| &bound.scene_id != scene || bound.layer_id != layer || bound.authoring_revision != revision)
 }
 
 /// 输入失败与同帧保存使用一个出口，避免旧值继续保存后覆盖真正错误状态。
@@ -116,8 +74,6 @@ pub(crate) fn setup_water_level_input(
 ) {
     for slot in &slots {
         let font: Handle<Font> = feathrise_editor_core::editor_font(&asset_server, FONT_PATH); // 与静态BSN文字使用同一字体资产。
-        let spec = water_level_input_spec(); // 公共输入层与作者二次校验共享完整范围和毫米步进。
-        let initial = NumericValue::F32(0.0); // 尚无水层绑定时安全显示零并由同步系统禁用。
         let style = NumericScrubFieldStyle {
             width: 125.0,          // builder占位；返回根立即适配独占整行的水位槽。
             height: 24.0,          // 与周围静水作者按钮行高一致。
@@ -127,36 +83,16 @@ pub(crate) fn setup_water_level_input(
             value_font_size: ui_metrics::FONT_CONTROL, // 毫米精度数值保持主要视觉层级。
             unit_font_size: 9.0,   // 米制单位作为辅助信息。
         };
-        let options = NumericScrubFieldOptions::new(
-            "水位",                              // 左侧稳定业务名。
-            "m",                                 // 正式世界高度单位为米。
-            initial,                             // builder首帧建立公共数值模型。
-            spec,                                // 左键单击字符编辑保留三位小数。
-            water_level_scrub_config(&settings), // 左拖水位与右拖独立倍率保持原手感。
-        )
-        .with_style(style); // 只覆盖水位栏所需外观，交互完全复用公共实现。
-        commands.entity(slot).with_children(|slot| {
-            let root = spawn_numeric_scrub_field(
-                slot,                     // 完整控件作为固定槽位的唯一子项。
-                SceneEditorWaterLevelInput, // 业务marker直接挂在返回根上供消息查询。
-                font.clone(),             // 标签、数值与单位共享F12中文字体。
-                options,                  // builder一次生成文字、自动fill与三种鼠标手势。
-            );
-            slot.commands()
-                .entity(root)
-                .remove::<feathrise_editor_ui::NumericInputScrubSettingsKey>() // 水位沿用原类型化速度槽，统一写入工程设置。
-                .entry::<Node>()
-                .and_modify(|mut node| {
-                    node.width = percent(100);
-                    node.min_width = px(0);
-                    node.max_width = percent(100);
-                }); // 整行水位随侧栏伸缩，仍由原公共控件独占输入与事务。
+        let property = water_level_property().with_sensitivity(&settings, SceneEditorScrubField::WaterLevel);
+        commands.entity(slot).with_children(|parent| {
+            property.spawn(parent, SceneEditorWaterLevelInput, font, NumericValue::F32(0.0), style);
         });
     }
 }
 
 /// 消费公共控件提交并冻结完整作者目标；字符编辑仍完全由共享 UI 控件处理。
 pub(crate) fn handle_water_level_input(
+    modals: crate::ui::input_ownership::EditorModals,
     mut committed: MessageReader<NumericInputCommitted>,
     mut sensitivity_changed: MessageReader<NumericInputScrubSensitivityChanged>,
     mut sensitivity_committed: MessageReader<NumericInputScrubSensitivityCommitted>,
@@ -171,21 +107,26 @@ pub(crate) fn handle_water_level_input(
         committed.clear(); // 控件尚未挂载时丢弃其他界面的历史提交，不让reader无界滞留。
         sensitivity_changed.clear(); // 动态控件尚未生成时同样推进右拖即时消息reader。
         sensitivity_committed.clear(); // 无主右拖提交不得在控件稍后出现时误写设置。
-        editor.water_level_input_target = None; // UI换代或异常重复根不得留下永久快捷键焦点门。
-        editor.water_level_set_requested = None; // 没有对应控件时也不能保留无主作者请求。
+        if editor.water_level_input_target.is_some() || editor.water_level_set_requested.is_some() {
+            editor.water_level_input_target = None;
+            editor.water_level_set_requested = None;
+        }
         return;
     };
     let selected = selected_water_layer(&editor, &session);
+    let freeze = || selected.map(|(scene, layer)| WaterLevelInputTarget {
+        scene_id: scene.clone(), layer_id: layer.id.clone(), authoring_revision: session.revision,
+    });
     let input_is_active = active.entity == Some(input_entity);
     let binding_is_stale = water_level_binding_is_stale(
         editor.water_level_input_target.as_ref(),
-        selected.as_ref().map(|(target, _)| target),
+        selected.map(|(scene, layer)| (scene, layer.id.as_str(), session.revision)),
     );
     let input_context_invalid =
-        !editor.open || editor.close_requested || editor.new_scene_dialog_open || session.saving;
+        modals.blocks_scene_edit(&editor) || session.saving;
     let must_cancel = input_is_active && (input_context_invalid || binding_is_stale);
     if must_cancel {
-        let value = selected.as_ref().map_or(0.0, |(_, level)| *level);
+        let value = selected.map_or(0.0, |(_, layer)| layer.water_level);
         set_values.write(NumericInputSetValue {
             entity: input_entity,
             value: NumericValue::F32(value),
@@ -193,8 +134,8 @@ pub(crate) fn handle_water_level_input(
         }); // F12关闭、保存、切换场景或切层时绝不留下隐藏键盘焦点。
         editor.water_level_input_target = None;
     } else if input_is_active && editor.water_level_input_target.is_none() {
-        if let Some((target, _)) = selected.as_ref() {
-            editor.water_level_input_target = Some(target.clone()); // 首帧焦点冻结场景、修订与稳定层身份。
+        if let Some(target) = freeze() {
+            editor.water_level_input_target = Some(target); // 首帧焦点冻结场景、修订与稳定层身份。
             editor.status = format!(
                 "正在输入水位：Enter或点击空白提交，Esc恢复；范围{MIN_WATER_LEVEL_METERS:.0}～{MAX_WATER_LEVEL_METERS:.0}m"
             );
@@ -206,13 +147,13 @@ pub(crate) fn handle_water_level_input(
         if event.entity != input_entity {
             continue;
         }
-        if event.source == NumericInputCommitSource::Scrub {
+        if must_cancel || event.source == NumericInputCommitSource::Scrub {
             continue; // 左拖由作者事务系统实时采用并在松开合并撤销，不能再冒充一次文本请求。
         }
         let target = editor
             .water_level_input_target
             .take()
-            .or_else(|| selected.as_ref().map(|(target, _)| target.clone()));
+            .or_else(freeze);
         if cursor_overrides_input {
             continue; // 光标地形高度具有本次显式按钮操作的最终优先级。
         }
@@ -266,23 +207,18 @@ pub(crate) fn handle_water_level_input(
         if event.entity != input_entity {
             continue;
         }
-        let value = event
-            .after
-            .clamp(SCRUB_SENSITIVITY_MIN, SCRUB_SENSITIVITY_MAX);
-        if settings.scene_editor_scrub_sensitivities.water_level != value {
-            settings.scene_editor_scrub_sensitivities.water_level = value; // 松开右键才触发统一设置自动保存。
-        }
+        NumericProperty::commit_sensitivity(&mut settings, SceneEditorScrubField::WaterLevel, event.after);
+        let value = NumericProperty::sensitivity(&settings, SceneEditorScrubField::WaterLevel);
         editor.status = format!("水位拖动灵敏度已设为 ×{value:.3}");
     }
 }
 
 /// 把当前草稿水位与可用性回写公共控件；活动编辑期间绝不覆盖用户缓冲。
 pub(crate) fn sync_water_level_input(
-    mut commands: Commands,
+    modals: crate::ui::input_ownership::EditorModals,
+    mut fields: NumericFieldSync,
     editor: Res<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
-    active: Res<ActiveNumericInput>,
-    active_scrub: Res<ActiveNumericInputScrub>,
     settings: Res<EditorSettings>,
     mut inputs: Query<
         (
@@ -293,46 +229,20 @@ pub(crate) fn sync_water_level_input(
         ),
         With<SceneEditorWaterLevelInput>,
     >,
-    mut set_values: MessageWriter<NumericInputSetValue>,
 ) {
-    let Ok((input_entity, current, disabled, mut scrub)) = inputs.single_mut() else {
+    let Ok((input_entity, current, disabled, scrub)) = inputs.single_mut() else {
         return;
     };
     let selected = selected_water_layer(&editor, &session);
-    let should_enable = editor.open
-        && !editor.close_requested
-        && !editor.new_scene_dialog_open
+    let should_enable = !modals.blocks_scene_edit(&editor)
         && !session.saving
-        && selected.as_ref().is_some_and(|(target, _)| session.draft.as_ref().is_some_and(|draft|
-            crate::authoring::water_canvas::layer_edit_error(draft, &target.layer_id).is_none()));
-    if should_enable == disabled {
-        if should_enable {
-            commands
-                .entity(input_entity)
-                .remove::<NumericInputDisabled>();
-        } else {
-            commands.entity(input_entity).insert(NumericInputDisabled);
-        }
-    }
-    if active_scrub.entity != Some(input_entity) {
-        let sensitivity = water_level_scrub_sensitivity(&settings);
-        if scrub.sensitivity != sensitivity {
-            scrub.sensitivity = sensitivity; // 启动加载或外部恢复设置后更新下一次拖动手感。
-        }
-    }
-    if active.entity == Some(input_entity) || active_scrub.entity == Some(input_entity) {
-        return; // 共享 UI 控件拥有字符缓冲或指针捕获时，作者同步不能覆盖当前显示。
-    }
-    let target = selected.as_ref().map_or(0.0, |(_, level)| {
-        round_to_decimals(*level, WATER_LEVEL_INPUT_DECIMALS)
+        && selected.is_some_and(|(_, layer)| session.draft.as_ref().is_some_and(|draft|
+            crate::authoring::water_canvas::layer_edit_error(draft, &layer.id).is_none()));
+    fields.sync_sensitivity(input_entity, scrub, &settings, SceneEditorScrubField::WaterLevel);
+    let target = selected.map_or(0.0, |(_, layer)| {
+        round_to_decimals(layer.water_level, WATER_LEVEL_INPUT_DECIMALS)
     });
-    if current.0.as_f32() != Some(target) {
-        set_values.write(NumericInputSetValue {
-            entity: input_entity,
-            value: NumericValue::F32(target),
-            cancel_edit: true,
-        }); // 切层、撤销、重做、取地形水位和草稿重载均走公共外部赋值桥。
-    }
+    fields.sync(input_entity, current, disabled, should_enable, Some(NumericValue::F32(target)), NumericRefresh::Idle);
 }
 
 #[cfg(test)]
@@ -363,7 +273,10 @@ mod tests {
 
     #[test]
     fn water_level_input_spec_matches_authoring_range_and_scrub_step() {
-        let spec = water_level_input_spec();
+        let property = water_level_property();
+        let spec = property.input;
+        assert_eq!(property.scrub.drag_step, WATER_LEVEL_SCRUB_STEP);
+        assert_eq!((property.scrub.minimum, property.scrub.maximum), (MIN_WATER_LEVEL_METERS, MAX_WATER_LEVEL_METERS));
         assert_eq!(
             spec.min.and_then(NumericValue::as_f32),
             Some(MIN_WATER_LEVEL_METERS)
@@ -379,27 +292,47 @@ mod tests {
     }
 
     #[test]
+    fn water_level_rebinding_cancels_same_frame_commit_from_the_old_revision() {
+        let mut app = App::new();
+        let mut draft = crate::authoring::test_heightfield_draft(std::sync::Arc::new(vec![0; 121]));
+        draft.water = Some(crate::authoring::water_asset_with_layer_for_tests(&draft.scene_id, "scenes/test"));
+        let root = app.world_mut().spawn(SceneEditorWaterLevelInput).id();
+        app.insert_resource(SceneEditorState { open: true, selected_water_layer: 0, ..default() })
+            .init_resource::<EditorAuthoringSession>()
+            .init_resource::<EditorSettings>()
+            .insert_resource(ActiveNumericInput { entity: Some(root) })
+            .add_message::<NumericInputCommitted>()
+            .add_message::<NumericInputScrubSensitivityChanged>()
+            .add_message::<NumericInputScrubSensitivityCommitted>()
+            .add_message::<NumericInputSetValue>()
+            .add_systems(Update, handle_water_level_input);
+        app.world_mut().resource_mut::<EditorAuthoringSession>().draft = Some(draft);
+        app.update();
+        assert!(app.world().resource::<SceneEditorState>().water_level_input_target.is_some());
+
+        app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1;
+        app.world_mut().write_message(NumericInputCommitted {
+            entity: root, value: NumericValue::F32(12.5), outcome: NumericInputCommitOutcome::Accepted,
+            source: NumericInputCommitSource::Text, changed: true, edited: true,
+        });
+        app.update();
+        let editor = app.world().resource::<SceneEditorState>();
+        assert!(editor.water_level_input_target.is_none() && editor.water_level_set_requested.is_none());
+        let mut resets = app.world_mut().resource_mut::<Messages<NumericInputSetValue>>();
+        assert!(resets.drain().any(|reset| reset.entity == root && reset.cancel_edit));
+    }
+
+    #[test]
     fn first_focus_binds_but_an_existing_binding_cannot_cross_authoring_identity() {
-        let target = |scene_id: &str, layer_id: &str, authoring_revision| WaterLevelInputTarget {
-            scene_id: feathrise_scene_content::SceneId::parse(scene_id).expect("测试场景ID有效"),
-            layer_id: layer_id.to_owned(),
-            authoring_revision,
-        };
-        let river = target("MAP-a", "river", 7);
-        assert!(!water_level_binding_is_stale(None, Some(&river))); // 首次聚焦必须允许建立绑定。
-        assert!(!water_level_binding_is_stale(Some(&river), Some(&river)));
-        assert!(water_level_binding_is_stale(
-            Some(&river),
-            Some(&target("MAP-a", "pond", 7))
-        ));
-        assert!(water_level_binding_is_stale(
-            Some(&river),
-            Some(&target("MAP-b", "river", 7))
-        ));
-        assert!(water_level_binding_is_stale(
-            Some(&river),
-            Some(&target("MAP-a", "river", 8))
-        ));
+        let scene = SceneId::parse("MAP-a").unwrap();
+        let other = SceneId::parse("MAP-b").unwrap();
+        let river = WaterLevelInputTarget { scene_id: scene.clone(), layer_id: "river".into(), authoring_revision: 7 };
+        let selection = Some((&scene, "river", 7));
+        assert!(!water_level_binding_is_stale(None, selection));
+        assert!(!water_level_binding_is_stale(Some(&river), selection));
+        assert!(water_level_binding_is_stale(Some(&river), Some((&scene, "pond", 7))));
+        assert!(water_level_binding_is_stale(Some(&river), Some((&other, "river", 7))));
+        assert!(water_level_binding_is_stale(Some(&river), Some((&scene, "river", 8))));
         assert!(water_level_binding_is_stale(Some(&river), None));
     }
 }

@@ -133,7 +133,7 @@ fn handle(
     mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
     buttons: Query<(Entity, &PaletteAction, Option<&ViewportHost>, &EditorButtonClick), Changed<EditorButtonClick>>,
 ) {
-    if gate.blocked() || views.rigging_owns_mouse()
+    if gate.blocked()
         || palette.anchor.is_some_and(|(_, host)| !views.available(host))
     {
         if palette.anchor.is_some() { palette.anchor = None; }

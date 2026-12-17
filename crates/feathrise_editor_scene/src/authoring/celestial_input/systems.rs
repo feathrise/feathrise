@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use feathrise_editor_ui::{
     ActiveNumericInput, NumericInputChanged, NumericInputCommitOutcome, NumericInputCommitSource,
     NumericInputCommitted, NumericInputScrubSensitivityChanged,
-    NumericInputScrubSensitivityCommitted, NumericInputSetValue, NumericValue, EditorButtonClick,
+    NumericInputScrubSensitivityCommitted, NumericInputSetValue, NumericProperty, NumericValue, EditorButtonClick,
 };
 use feathrise_scene_content::{CelestialLightingProfile, SceneEnvironmentDescriptor, resolve};
 use feathrise_editor_core::EditorSettings;
@@ -489,6 +489,7 @@ fn finish_scrub(
 /// 消费二十个天体光照字段的公共数值消息。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_celestial_numeric_inputs(
+    modals: crate::ui::input_ownership::EditorModals,
     mut changed: MessageReader<NumericInputChanged>,
     mut committed: MessageReader<NumericInputCommitted>,
     mut sensitivity_changed: MessageReader<NumericInputScrubSensitivityChanged>,
@@ -503,16 +504,12 @@ pub(crate) fn handle_celestial_numeric_inputs(
     mut state: ResMut<CelestialNumericInputState>,
     mut set_values: MessageWriter<NumericInputSetValue>,
 ) {
+    let unavailable = modals.blocks_scene_edit(&editor) || session.saving || global_save.task.is_some();
     let mut canceled_focus = None;
     if let Some(entity) = active.entity
         && let Some(key) = input_key(&inputs, entity)
     {
         let stamp = current_stamp(key, &session, &global);
-        let unavailable = !editor.open
-            || editor.close_requested
-            || editor.new_scene_dialog_open
-            || session.saving
-            || global_save.task.is_some();
         let stale = state.focus.as_ref().is_some_and(|focus| {
             focus.entity != entity || focus.key != key || stamp.as_ref() != Some(&focus.stamp)
         });
@@ -527,6 +524,7 @@ pub(crate) fn handle_celestial_numeric_inputs(
     }
 
     for event in changed.read() {
+        if unavailable { continue; }
         let Some(key) = input_key(&inputs, event.entity) else {
             continue;
         };
@@ -549,14 +547,11 @@ pub(crate) fn handle_celestial_numeric_inputs(
             continue;
         };
         // 选择其他套装时，不能用新的身份重新接收上一套装同帧的输入。
-        if canceled_focus == Some(event.entity) && event.source != NumericInputCommitSource::Scrub {
-            continue;
-        }
         if event.source == NumericInputCommitSource::Scrub {
             finish_scrub(
                 event.entity,
                 key,
-                event.outcome == NumericInputCommitOutcome::Accepted && event.changed,
+                !unavailable && event.outcome == NumericInputCommitOutcome::Accepted && event.changed,
                 &mut editor,
                 &mut session,
                 &mut global,
@@ -565,10 +560,8 @@ pub(crate) fn handle_celestial_numeric_inputs(
             );
             continue;
         }
-        let focus = state
-            .focus
-            .take()
-            .filter(|focus| focus.entity == event.entity && focus.key == key);
+        let focus = state.focus.take_if(|focus| focus.entity == event.entity && focus.key == key);
+        if unavailable || canceled_focus == Some(event.entity) { continue; }
         match event.outcome {
             NumericInputCommitOutcome::Canceled => {
                 editor.status = format!("已取消{}精确输入", key.field.label());
@@ -619,8 +612,10 @@ pub(crate) fn handle_celestial_numeric_inputs(
         let Some(key) = input_key(&inputs, event.entity) else {
             continue;
         };
-        key.field.set_sensitivity(&mut settings, event.after);
-        editor.status = format!("{}拖动灵敏度已设为 ×{:.3}", key.field.label(), event.after);
+        let field = key.field.sensitivity_field();
+        NumericProperty::commit_sensitivity(&mut settings, field, event.after);
+        let value = NumericProperty::sensitivity(&settings, field);
+        editor.status = format!("{}拖动灵敏度已设为 ×{value:.3}", key.field.label());
     }
 }
 

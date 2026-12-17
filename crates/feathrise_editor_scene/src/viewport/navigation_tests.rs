@@ -568,3 +568,85 @@ fn blocked_navigation_consumes_motion_without_replaying_it_afterwards() {
         assert_eq!(snapshot(&app), before);
     }
 }
+
+#[test]
+fn native_text_focus_or_host_overlay_interrupts_viewport_until_a_new_press() {
+    use bevy::{input_focus::{FocusCause, InputFocus}, text::EditableText};
+    use feathrise_editor_core::EditorHostOverlay;
+    use crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard;
+
+    for overlay in [false, true] {
+        let mut app = fixture(EditorView::Top);
+        app.init_resource::<InputFocus>().init_resource::<EditorHostOverlay>()
+            .add_systems(Update, update_scene_editor_numeric_scrub_mouse_guard.after(control_editor_viewport));
+        let field = app.world_mut().spawn(EditableText::default()).id();
+        let before = snapshot(&app);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Right);
+        app.update();
+        assert!(app.world().resource::<ViewportNavigationState>().drag_target().is_some());
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+        if overlay {
+            app.world_mut().resource_mut::<EditorHostOverlay>().active = true;
+        } else {
+            app.world_mut().resource_mut::<InputFocus>().set(field, FocusCause::Navigated);
+        }
+        wheel(&mut app, 1.0);
+        app.world_mut().write_message(MouseMotion { delta: Vec2::splat(18.0) });
+        app.update();
+        assert_eq!(snapshot(&app), before);
+        assert!(app.world().resource::<ViewportNavigationState>().drag_target().is_none());
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        app.world_mut().resource_mut::<EditorHostOverlay>().active = false;
+        app.world_mut().write_message(MouseMotion { delta: Vec2::splat(12.0) });
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Right);
+        wheel(&mut app, 1.0);
+        app.update();
+        assert_eq!(snapshot(&app), before, "焦点归还和松手帧均不得重启原手势");
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+        app.update();
+        drag(&mut app, MouseButton::Right, Vec2::splat(18.0));
+        assert_ne!(snapshot(&app), before);
+    }
+}
+
+#[test]
+fn wheel_moves_only_hovered_timeline_then_viewport_then_outer_panel() {
+    use crate::{components::SceneEditorRightPanelScroll, ui::systems::scroll_editor_side_panels};
+    use feathrise_editor_ui::animation_timeline::{TimelineDockInputPlugin, TimelineViewInput, TimelineViewInputSet, TimelineViewRoot};
+
+    let mut app = fixture(EditorView::Top);
+    app.add_plugins((MinimalPlugins, TimelineDockInputPlugin))
+        .init_resource::<ButtonInput<KeyCode>>()
+        .configure_sets(Update, TimelineViewInputSet::Input.before(control_editor_viewport))
+        .add_systems(Update, scroll_editor_side_panels.after(control_editor_viewport));
+    let cursor = || RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) };
+    let node = || ComputedNode {
+        size: Vec2::new(400., 80.), content_size: Vec2::new(400., 900.), inverse_scale_factor: 1., ..default()
+    };
+    let root = app.world_mut().spawn(TimelineViewRoot).id();
+    let mut timeline = TimelineViewInput::default();
+    timeline.available = true;
+    timeline.can_start = true;
+    timeline.rows = 80;
+    let list = app.world_mut().spawn((timeline, ChildOf(root), InheritedVisibility::VISIBLE, cursor(), node())).id();
+    let panel = app.world_mut().spawn((SceneEditorRightPanelScroll, node(), cursor(), ScrollPosition::default())).id();
+    let canvas = app.world_mut().query_filtered::<Entity, With<ViewportCanvas>>().single(app.world()).unwrap();
+    let before = snapshot(&app);
+    wheel(&mut app, -1.);
+    app.update();
+    assert!(app.world().get::<TimelineViewInput>(list).unwrap().wheel_owned);
+    assert_eq!(snapshot(&app), before);
+    assert_eq!(app.world().get::<ScrollPosition>(panel).unwrap().y, 0.);
+    app.world_mut().get_mut::<RelativeCursorPosition>(list).unwrap().cursor_over = false;
+    wheel(&mut app, -1.);
+    app.update();
+    let zoomed = snapshot(&app);
+    assert!(zoomed.extent > before.extent);
+    assert_eq!(app.world().get::<ScrollPosition>(panel).unwrap().y, 0.);
+    app.world_mut().get_mut::<RelativeCursorPosition>(canvas).unwrap().cursor_over = false;
+    wheel(&mut app, -1.);
+    app.update();
+    assert_eq!(snapshot(&app), zoomed);
+    assert!(app.world().get::<ScrollPosition>(panel).unwrap().y > 0.);
+}

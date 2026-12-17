@@ -20,7 +20,7 @@ use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     resources::SceneEditorState,
     ui::{
-        text_input::EditorTextInputGuard,
+        preset_numeric::InputGate,
         theme as colors,
     },
 };
@@ -78,7 +78,7 @@ pub(super) fn change(
     mut state: ResMut<WaterPresetEditorState>,
     workspace: Res<PresetWorkspaceState>,
     editor: Res<SceneEditorState>,
-    guard: Res<EditorTextInputGuard>,
+    gate: InputGate,
     names: Query<(Entity, &EditableText), With<WaterPresetButton>>,
     mut focus: ResMut<InputFocus>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
@@ -88,11 +88,7 @@ pub(super) fn change(
     };
     let Picker::Water(tab) = slider.target else { return; };
     let active = workspace.active_tab;
-    if !editor.open
-        || active != PresetWorkspaceTab::Water(tab)
-        || state.busy()
-        || guard.block_shortcuts
-    {
+    if active != PresetWorkspaceTab::Water(tab) || gate.blocked(&editor, state.busy()) {
         return;
     }
     let field = WaterPresetField::BaseColor(slider.channel);

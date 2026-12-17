@@ -4,7 +4,10 @@ use std::collections::BTreeMap; // 撤销命令保留作者层ID到R8 Arc的稳�
 use std::sync::Arc; // 参数拖动不复制任何R8像素。
 
 use bevy::prelude::*; // Entity用于冻结消息根身份。
-use feathrise_scene_content::{SceneId, SceneVegetationAuthorGroupMode, SceneVegetationAuthoring}; // 作者快照和组规则直接使用正式公共格式。
+use feathrise_scene_content::{
+    SceneId, SceneVegetationAuthorGroup, SceneVegetationAuthorLayer,
+    SceneVegetationAuthoring,
+}; // 作者快照和组规则直接使用正式公共格式。
 use feathrise_editor_ui::NumericValue; // I32/F32消息在业务边界做第二次类型和值域复核。
 
 use crate::authoring::{EditorAuthoringSession, EditorCommand, VegetationAuthoringChange}; // 完整前后快照进入既有撤销、保存和single-flight编译链路。
@@ -40,60 +43,63 @@ pub(super) struct VegetationNumericScrub {
     latest_value: NumericValue, // 判断当前字段是否仍等于本拖动最后写入值。
 }
 
-/// 当前选择的数值、稳定目标和编辑可用性，供输入与Presentation共享。
-pub(super) struct SelectedVegetationNumeric {
-    pub(super) target: VegetationNumericTarget, // 下一次聚焦或拖动可冻结的身份。
-    pub(super) value: NumericValue,             // UI百分比已经完成作者值转换。
-    pub(super) editable: bool,                  // 锁定或规则不相关时仍显示但禁止输入。
+/// 五个字段共享同一份只读选择。刷新时只查一次组，不为每个字段复制场景、图层和组 ID。
+#[derive(Clone, Copy)]
+pub(super) struct SelectedVegetationNumeric<'a> {
+    scene_id: &'a SceneId,
+    layer: &'a SceneVegetationAuthorLayer,
+    group: &'a SceneVegetationAuthorGroup,
+    revision: u64,
+    editable: bool,
 }
 
-/// 从当前选择解析完整稳定身份；缺失任一正式引用都不建立半有效输入。
-pub(super) fn selected_numeric(
-    kind: VegetationNumericKind,
+impl SelectedVegetationNumeric<'_> {
+    pub(super) fn editable(self, kind: VegetationNumericKind) -> bool {
+        self.editable && kind.relevant_for_group(self.group.mode)
+    }
+
+    pub(super) fn value(self, kind: VegetationNumericKind) -> NumericValue {
+        displayed_value(kind, self.layer, self.group)
+    }
+
+    pub(super) fn matches(self, target: &VegetationNumericTarget) -> bool {
+        self.revision == target.authoring_revision && self.scene_id == &target.scene_id
+            && self.layer.id == target.layer_id && self.group.id == target.group_id
+    }
+
+    /// 只有聚焦、提交或开始拖动才需要跨帧拥有目标身份。
+    pub(super) fn freeze(self, kind: VegetationNumericKind) -> VegetationNumericTarget {
+        VegetationNumericTarget {
+            scene_id: self.scene_id.clone(),
+            layer_id: self.layer.id.clone(),
+            group_id: self.group.id.clone(),
+            kind,
+            authoring_revision: self.revision,
+        }
+    }
+}
+
+pub(super) fn selected_numeric<'a>(
     editor: &SceneEditorState,
-    session: &EditorAuthoringSession,
-) -> Option<SelectedVegetationNumeric> {
-    let draft = session.draft.as_ref()?; // 草稿未载入时字段统一禁用。
-    let authoring = draft.vegetation.as_ref()?.authoring.as_ref()?; // 旧场景未建立作者层时不伪造值。
-    let layer = authoring.layers.get(editor.selected_vegetation_layer)?; // UI索引只在此处转成稳定ID。
-    let group = authoring
-        .groups
-        .iter()
-        .find(|group| group.id == layer.group_id)?; // 组字段必须绑定层当前引用的真实组。
-    let target = VegetationNumericTarget {
-        scene_id: draft.scene_id.clone(),
-        layer_id: layer.id.clone(),
-        group_id: group.id.clone(),
-        kind,
-        authoring_revision: session.revision,
-    };
-    let value = value_from_authoring(authoring, &target)?; // 统一转换百分比和I32。
-    let editable = editor.open
-        && !editor.close_requested
-        && !editor.new_scene_dialog_open
-        && !session.saving
-        && !session.vegetation_cross_busy
-        && crate::authoring::layer_categories::edit_error(draft, true).is_none()
-        && !layer.locked
-        && kind.relevant_for_group(group.mode); // 不相关共享参数明确禁用，避免改了却看不出效果。
-    Some(SelectedVegetationNumeric {
-        target,
-        value,
-        editable,
-    })
+    session: &'a EditorAuthoringSession,
+) -> Option<SelectedVegetationNumeric<'a>> {
+    let draft = session.draft.as_ref()?;
+    let authoring = draft.vegetation.as_ref()?.authoring.as_ref()?;
+    let layer = authoring.layers.get(editor.selected_vegetation_layer)?;
+    let group = authoring.groups.iter().find(|group| group.id == layer.group_id)?;
+    let editable = editor.open && !editor.close_requested && !editor.new_scene_dialog_open
+        && !session.saving && !session.vegetation_cross_busy && !layer.locked
+        && crate::authoring::layer_categories::edit_error(draft, true).is_none();
+    Some(SelectedVegetationNumeric { scene_id: &draft.scene_id, layer, group, revision: session.revision, editable })
 }
 
-/// 复核冻结目标仍对应当前场景、修订、选择层和组。
-pub(super) fn target_is_current(
+fn target_is_current(
     target: &VegetationNumericTarget,
     editor: &SceneEditorState,
     session: &EditorAuthoringSession,
 ) -> bool {
-    if session.revision != target.authoring_revision {
-        return false; // 任一外部作者命令都使旧焦点失效。
-    }
-    selected_numeric(target.kind, editor, session)
-        .is_some_and(|selected| selected.target == *target) // 当前选择也必须仍是冻结稳定层和组。
+    session.revision == target.authoring_revision
+        && selected_numeric(editor, session).is_some_and(|selected| selected.matches(target) && selected.editable(target.kind))
 }
 
 /// 返回冻结目标在指定作者描述中的业务显示值。
@@ -109,7 +115,11 @@ fn value_from_authoring(
         .groups
         .iter()
         .find(|group| group.id == target.group_id)?;
-    Some(match target.kind {
+    Some(displayed_value(target.kind, layer, group))
+}
+
+fn displayed_value(kind: VegetationNumericKind, layer: &SceneVegetationAuthorLayer, group: &SceneVegetationAuthorGroup) -> NumericValue {
+    match kind {
         VegetationNumericKind::Priority => NumericValue::I32(layer.priority),
         VegetationNumericKind::Weight => NumericValue::F32(layer.weight),
         VegetationNumericKind::OpacityPercent => NumericValue::F32(layer.opacity * 100.0),
@@ -117,7 +127,7 @@ fn value_from_authoring(
         VegetationNumericKind::ClaimThresholdPercent => {
             NumericValue::F32(group.claim_threshold * 100.0)
         }
-    })
+    }
 }
 
 /// 把受检公共值写进局部作者描述；返回是否发生真实变化。
@@ -154,63 +164,31 @@ fn set_authoring_value(
             _ => "当前植被参数与组规则不匹配".to_owned(),
         });
     }
-    match target.kind {
+    // 业务提交再次核对类型、有限性和值域，精确输入和拖动共用字段声明。
+    let (slot, scale) = match target.kind {
         VegetationNumericKind::Priority => {
-            let value = value
-                .as_i32()
-                .ok_or_else(|| "植被优先级控件返回了非I32数值".to_owned())?;
+            let value = value.as_i32().ok_or_else(|| "植被优先级控件返回了非I32数值".to_owned())?;
             let slot = &mut authoring.layers[layer_index].priority;
             let changed = *slot != value;
             *slot = value;
-            Ok(changed)
+            return Ok(changed);
         }
-        VegetationNumericKind::Weight => {
-            let value = require_f32_range(value, 0.05, 16.0, "植被权重")?;
-            let slot = &mut authoring.layers[layer_index].weight;
-            let changed = *slot != value;
-            *slot = value;
-            Ok(changed)
-        }
-        VegetationNumericKind::OpacityPercent => {
-            let value = require_f32_range(value, 0.0, 100.0, "植被透明度")? / 100.0;
-            let slot = &mut authoring.layers[layer_index].opacity;
-            let changed = *slot != value;
-            *slot = value;
-            Ok(changed)
-        }
-        VegetationNumericKind::GroupCapacityPercent => {
-            debug_assert_eq!(group_mode, SceneVegetationAuthorGroupMode::WeightedPartition); // 上方规则门已经验证相关性。
-            let value = require_f32_range(value, 0.0, 100.0, "植被组容量")? / 100.0;
-            let slot = &mut authoring.groups[group_index].capacity;
-            let changed = *slot != value;
-            *slot = value;
-            Ok(changed)
-        }
-        VegetationNumericKind::ClaimThresholdPercent => {
-            debug_assert_eq!(group_mode, SceneVegetationAuthorGroupMode::PriorityOverride); // 上方规则门已经验证相关性。
-            let value = require_f32_range(value, 0.0, 100.0, "植被覆盖阈值")? / 100.0;
-            let slot = &mut authoring.groups[group_index].claim_threshold;
-            let changed = *slot != value;
-            *slot = value;
-            Ok(changed)
-        }
+        VegetationNumericKind::Weight => (&mut authoring.layers[layer_index].weight, 1.0),
+        VegetationNumericKind::OpacityPercent => (&mut authoring.layers[layer_index].opacity, 100.0),
+        VegetationNumericKind::GroupCapacityPercent => (&mut authoring.groups[group_index].capacity, 100.0),
+        VegetationNumericKind::ClaimThresholdPercent => (&mut authoring.groups[group_index].claim_threshold, 100.0),
+    };
+    let property = target.kind.property();
+    let label = property.label;
+    let value = value.as_f32().ok_or_else(|| format!("植被{label}控件返回了非浮点数值"))?;
+    let (min, max) = (property.scrub.minimum, property.scrub.maximum);
+    if !value.is_finite() || !(min..=max).contains(&value) {
+        return Err(format!("植被{label}必须在{min}至{max}之间"));
     }
-}
-
-/// 公共控件外再拒绝非有限和越界浮点，作者格式不能依赖UI正确性。
-fn require_f32_range(
-    value: NumericValue,
-    minimum: f32,
-    maximum: f32,
-    label: &str,
-) -> Result<f32, String> {
-    let value = value
-        .as_f32()
-        .ok_or_else(|| format!("{label}控件返回了非浮点数值"))?;
-    if !value.is_finite() || !(minimum..=maximum).contains(&value) {
-        return Err(format!("{label}必须在{minimum}至{maximum}之间"));
-    }
-    Ok(value)
+    let raw = value / scale;
+    let changed = *slot != raw;
+    *slot = raw;
+    Ok(changed)
 }
 
 /// 精确输入在局部副本完成修改和完整校验后一次原子采用。
@@ -256,22 +234,23 @@ pub(super) fn begin_scrub(
     entity: Entity,
     editor: &SceneEditorState,
     session: &EditorAuthoringSession,
-    selected: SelectedVegetationNumeric,
+    kind: VegetationNumericKind,
 ) -> Result<VegetationNumericScrub, String> {
-    if !selected.editable {
+    let selected = selected_numeric(editor, session)
+        .ok_or_else(|| format!("当前没有可编辑的{}目标", kind.label()))?;
+    if !selected.editable(kind) {
         return Err("当前植被参数因图层锁定或组规则不匹配而不可编辑".to_owned());
     }
-    if !target_is_current(&selected.target, editor, session) {
-        return Err("植被拖动开始前作者目标已经换代".to_owned());
-    }
-    let (_, before, before_densities) = authoring_snapshot(session, &selected.target.scene_id)?;
+    let target = selected.freeze(kind);
+    let before_value = selected.value(kind);
+    let (_, before, before_densities) = authoring_snapshot(session, &target.scene_id)?;
     Ok(VegetationNumericScrub {
         entity,
-        target: selected.target,
+        target,
         before,
         before_densities,
-        before_value: selected.value,
-        latest_value: selected.value,
+        before_value,
+        latest_value: before_value,
     })
 }
 
@@ -511,28 +490,6 @@ fn adopt_authoring(
     Ok(())
 }
 
-/// 目标中断时由系统取得并清空唯一左拖资源。
-pub(super) fn take_scrub(
-    state: &mut VegetationNumericInputState,
-) -> Option<VegetationNumericScrub> {
-    state.scrub.take() // 封装私有字段，系统只通过明确事务函数转移所有权。
-}
-
-/// 系统第一次Changed建立唯一左拖事务。
-pub(super) fn set_scrub(
-    state: &mut VegetationNumericInputState,
-    transaction: VegetationNumericScrub,
-) {
-    state.scrub = Some(transaction); // 共享 UI 控件全局捕获保证同一时间至多一个根。
-}
-
-/// 系统以可变借用应用当前Changed，不暴露资源内部结构。
-pub(super) fn scrub_mut(
-    state: &mut VegetationNumericInputState,
-) -> Option<&mut VegetationNumericScrub> {
-    state.scrub.as_mut()
-}
-
 /// 返回当前事务根和字段，用于拒绝跨根迟到消息。
 pub(super) fn scrub_identity(
     state: &VegetationNumericInputState,
@@ -541,26 +498,6 @@ pub(super) fn scrub_identity(
         .scrub
         .as_ref()
         .map(|scrub| (scrub.entity, scrub.target.kind))
-}
-
-/// 精确输入系统原地更新或清除冻结焦点。
-pub(super) fn set_focus(
-    state: &mut VegetationNumericInputState,
-    focus: Option<VegetationNumericFocus>,
-) {
-    state.focus = focus; // 只允许当前公共ActiveNumericInput对应一个业务目标。
-}
-
-/// 提交时取得焦点所有权，防止同一提交重复采用。
-pub(super) fn take_focus(
-    state: &mut VegetationNumericInputState,
-) -> Option<VegetationNumericFocus> {
-    state.focus.take() // 任何Accepted/Canceled/Rejected都会结束本次业务绑定。
-}
-
-/// Presentation/输入阶段只读当前焦点身份。
-pub(super) fn focus(state: &VegetationNumericInputState) -> Option<&VegetationNumericFocus> {
-    state.focus.as_ref() // 不泄露可写字段，切换必须通过set/take。
 }
 
 #[cfg(test)]

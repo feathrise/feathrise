@@ -1,23 +1,21 @@
 //! 三个墙体字段共用选择缓存与UI同步；稳定帧只按已核验索引读取当前墙。
 use super::{
-    BoundaryThicknessInput, BoundaryThicknessInputState, cached_target, input_contract, rollback,
+    BoundaryThicknessInput, BoundaryThicknessInputState, cached_target, rollback,
 };
 use crate::authoring::resources::EditorAuthoringSession;
 use crate::resources::SceneEditorState;
 use bevy::prelude::*;
-use feathrise_editor_core::EditorSettings;
+use feathrise_editor_core::{EditorSettings, SceneEditorScrubField};
 use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, NumericInputDisabled, NumericInputScrubConfig,
-    NumericInputSetValue, NumericInputValue, NumericValue,
+    NumericFieldSync, NumericInputDisabled, NumericInputScrubConfig, NumericInputValue, NumericRefresh, NumericValue,
 };
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_boundary_thickness_input(
-    mut commands: Commands,
+    modals: crate::ui::input_ownership::EditorModals,
+    mut fields: NumericFieldSync,
     editor: Res<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     settings: Res<EditorSettings>,
-    active: Res<ActiveNumericInput>,
-    active_scrub: Res<ActiveNumericInputScrub>,
     mut state: ResMut<BoundaryThicknessInputState>,
     mut inputs: Query<(
         Entity,
@@ -26,21 +24,20 @@ pub(crate) fn sync_boundary_thickness_input(
         Has<NumericInputDisabled>,
         &mut NumericInputScrubConfig,
     )>,
-    mut values: MessageWriter<NumericInputSetValue>,
 ) {
     let enabled =
-        editor.open && !editor.close_requested && !editor.new_scene_dialog_open && !session.saving;
+        !modals.blocks_scene_edit(&editor) && !session.saving;
     if state
         .scrub
         .as_ref()
-        .is_some_and(|scrub| !enabled || active_scrub.entity != Some(scrub.entity))
+        .is_some_and(|scrub| !enabled || fields.active_scrub.entity != Some(scrub.entity))
     {
         if let Some(scrub) = state.scrub.take() {
             rollback(&mut session, &scrub);
         } // 丢失松手消息也不能遗留无历史实时值。
     }
     let target = cached_target(&session, &mut state);
-    for (entity, field, current, disabled, mut scrub) in &mut inputs {
+    for (entity, field, current, disabled, scrub) in &mut inputs {
         let value = target
             .as_ref()
             .and_then(|(_, index)| {
@@ -53,26 +50,8 @@ pub(crate) fn sync_boundary_thickness_input(
                     .get(*index)
             })
             .map(|path| field.0.get(path));
-        let field_enabled = enabled && value.is_some();
-        if field_enabled && disabled {
-            commands.entity(entity).remove::<NumericInputDisabled>();
-        } else if !field_enabled && !disabled {
-            commands.entity(entity).insert(NumericInputDisabled);
-        }
-        let desired = value.unwrap_or(0.0);
-        if active.entity != Some(entity)
-            && active_scrub.entity != Some(entity)
-            && current.0.as_f32() != Some(desired)
-        {
-            values.write(NumericInputSetValue {
-                entity,
-                value: NumericValue::F32(desired),
-                cancel_edit: true,
-            });
-        }
-        let (_, desired_scrub) = input_contract(&settings, field.0);
-        if active_scrub.entity != Some(entity) && scrub.sensitivity != desired_scrub.sensitivity {
-            scrub.sensitivity = desired_scrub.sensitivity;
-        }
+        fields.sync_sensitivity(entity, scrub, &settings, SceneEditorScrubField::BoundaryThickness);
+        fields.sync(entity, current, disabled, enabled && value.is_some(),
+            Some(NumericValue::F32(value.unwrap_or(0.0))), NumericRefresh::Idle);
     }
 }

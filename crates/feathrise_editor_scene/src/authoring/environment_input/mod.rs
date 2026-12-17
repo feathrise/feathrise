@@ -13,10 +13,7 @@ use bevy::prelude::*; // Component、Entity和跨帧Resource。
 use feathrise_scene_content::{SceneEnvironmentDescriptor, SceneId}; // 完整环境快照与稳定场景身份。
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::SceneEditorScrubField; // 四个逻辑字段各自持久倍率。
-use feathrise_editor_ui::{
-    NumericInputBoundaryMode, NumericInputScrubConfig, NumericInputScrubMapping, NumericInputSpec,
-    NumericValue,
-}; // 共享 UI 控件统一处理左键单击字符、左右拖动和循环角度。
+use feathrise_editor_ui::{NumericInputBoundaryMode, NumericProperty, NumericScrubFieldStyle};
 
 use super::environment::SKYBOX_MAX_BRIGHTNESS; // 环境模块集中声明天空亮度硬上限。
 use crate::authoring::resources::EditorAuthoringSession; // 当前环境草稿和作者修订。
@@ -27,8 +24,10 @@ pub(crate) use library::{LibrarySkyInputState, handle_library_sky_inputs, sync_l
 pub(crate) use sync::sync_environment_numeric_inputs; // Presentation同步当前作者与预览值。
 pub(crate) use systems::handle_environment_numeric_inputs; // Input消费四类公共消息。
 
-const SCRUB_SENSITIVITY_MIN: f32 = 0.01; // 最细允许标准手感百分之一。
-const SCRUB_SENSITIVITY_MAX: f32 = 100.0; // 最快限制为标准手感一百倍。
+/// 场景、全局套装和日月数值槽共享右栏紧凑布局，根节点宽度交给公共属性组件。
+pub(super) fn field_style() -> NumericScrubFieldStyle {
+    NumericScrubFieldStyle { height: 24.0, label_font_size: 9.5, column_gap: 3.0, ..default() }
+}
 
 /// 右栏四个历史环境字段的业务身份。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,27 +60,18 @@ impl EnvironmentNumericKind {
         }
     }
 
-    /// 公共精确输入规格；天空方向使用循环边界而不是端点钳制。
-    pub(super) const fn spec(self) -> NumericInputSpec {
-        match self {
-            Self::SkyboxBrightness
-            | Self::EnvironmentDiffuseIntensity
-            | Self::EnvironmentSpecularIntensity => NumericInputSpec::f32(0)
-                .with_min(NumericValue::F32(0.0)) // 零亮度仍是合法作者选择。
-                .with_max(NumericValue::F32(SKYBOX_MAX_BRIGHTNESS)) // 防止极端Uniform破坏精度。
-                .with_step(NumericValue::F32(1.0)) // 背景、补光和反射均使用整数cd/m²显示与吸附。
-                .with_step_buttons(false) // 旧按钮由专业字段取代。
-                .with_live_update(false) // 字符只在提交边沿写场景环境。
-                .with_replace_on_first_key(true), // 左键单击输入首字符替换旧值。
-            Self::SkyboxYaw => NumericInputSpec::f32(1)
-                .with_min(NumericValue::F32(0.0)) // 循环区间从零度开始。
-                .with_max(NumericValue::F32(360.0)) // 三百六十度与零度等价。
-                .with_step(NumericValue::F32(0.1)) // 十分之一度足以精确对齐天空纹理。
-                .with_step_buttons(false) // 旧左右十五度按钮完全移除。
-                .with_live_update(false) // 字符提交形成一次环境命令。
-                .with_replace_on_first_key(true) // 首字符替换当前角度。
-                .with_boundary_mode(NumericInputBoundaryMode::Wrap), // -15和375分别归一到345和15。
+    pub(super) fn numeric_property(self, settings: &EditorSettings) -> NumericProperty<'static> {
+        let mut property = match self {
+            Self::SkyboxYaw => NumericProperty::linear(self.label(), self.unit(), 1, (0.0, 360.0), 0.1, 0.25),
+            Self::SkyboxBrightness | Self::EnvironmentDiffuseIntensity | Self::EnvironmentSpecularIntensity => {
+                NumericProperty::linear(self.label(), self.unit(), 0, (0.0, SKYBOX_MAX_BRIGHTNESS), 1.0, 10.0)
+            }
+        };
+        if self == Self::SkyboxYaw {
+            // 天空与 IBL 共用一圈角度，精确键入负角或跨过一周时仍需回绕。
+            property.input = property.input.with_boundary_mode(NumericInputBoundaryMode::Wrap);
         }
+        property.with_sensitivity(settings, self.sensitivity_field())
     }
 
     /// 当前字段对应的独立设置键。
@@ -91,39 +81,6 @@ impl EnvironmentNumericKind {
             Self::EnvironmentDiffuseIntensity => SceneEditorScrubField::EnvironmentDiffuseIntensity, // 天空补光自己的倍率。
             Self::EnvironmentSpecularIntensity => SceneEditorScrubField::EnvironmentSpecularIntensity, // 天空反射自己的倍率。
             Self::SkyboxYaw => SceneEditorScrubField::SkyboxYaw, // 方向自己的倍率。
-        }
-    }
-
-    /// 读取并修复本字段持久倍率。
-    pub(super) fn sensitivity(self, settings: &EditorSettings) -> f32 {
-        let value = settings
-            .scene_editor_scrub_sensitivities
-            .get(self.sensitivity_field()); // 设置按逻辑字段而不是控件实体保存。
-        if value.is_finite() {
-            value.clamp(SCRUB_SENSITIVITY_MIN, SCRUB_SENSITIVITY_MAX) // 手改设置仍服从公共范围。
-        } else {
-            1.0 // 非有限配置回退标准手感。
-        }
-    }
-
-    /// 左值和右倍率拖动共享的公共配置。
-    pub(super) fn scrub_config(self, settings: &EditorSettings) -> NumericInputScrubConfig {
-        let (units_per_pixel, step, minimum, maximum) = match self {
-            Self::SkyboxBrightness
-            | Self::EnvironmentDiffuseIntensity
-            | Self::EnvironmentSpecularIntensity => (10.0, 1.0, 0.0, SKYBOX_MAX_BRIGHTNESS), // 三个cd/m²字段每像素十单位线性变化，可从零开始。
-            Self::SkyboxYaw => (0.25, 0.1, 0.0, 360.0), // 每四像素一度并由公共Wrap保持循环。
-        };
-        NumericInputScrubConfig {
-            mapping: NumericInputScrubMapping::Linear { units_per_pixel }, // 四项都允许零值，统一使用线性映射。
-            drag_step: step,                            // 各字段显示精度决定吸附档。
-            minimum,                                    // 公共左拖下界。
-            maximum,                                    // 公共左拖上界；Yaw由Spec进一步循环。
-            sensitivity: self.sensitivity(settings),    // 每个字段自己的持久倍率。
-            minimum_sensitivity: SCRUB_SENSITIVITY_MIN, // 右拖最细倍率。
-            maximum_sensitivity: SCRUB_SENSITIVITY_MAX, // 右拖最快倍率。
-            drag_threshold_pixels: 4.0,                 // 四像素内不误判拖动。
-            sensitivity_pixels_per_octave: 48.0,        // 右拖四十八像素翻倍或减半。
         }
     }
 

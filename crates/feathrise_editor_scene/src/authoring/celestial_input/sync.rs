@@ -6,8 +6,8 @@ use feathrise_scene_content::{CelestialLightingProfile, resolve_scene_environmen
 use feathrise_editor_core::EditorSettings;
 use crate::ui::theme as colors;
 use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, NumericInputDisabled, NumericInputScrubConfig,
-    NumericInputSetValue, NumericInputValue, NumericValue,
+    NumericFieldSync, NumericInputDisabled, NumericInputScrubConfig, NumericInputValue,
+    NumericRefresh, NumericValue,
 };
 
 use super::contract::{
@@ -34,14 +34,13 @@ fn scene_profile(
 /// 选择、撤销、重做、切换场景、全局热更和设置恢复后同步全部天体控件。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_celestial_controls(
-    mut commands: Commands,
+    modals: crate::ui::input_ownership::EditorModals,
+    mut fields: NumericFieldSync,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut global: ResMut<GlobalEnvironmentAuthoringState>,
     global_save: Res<GlobalEnvironmentSaveTask>,
     settings: Res<EditorSettings>,
-    active: Res<ActiveNumericInput>,
-    active_scrub: Res<ActiveNumericInputScrub>,
     mut input_state: ResMut<CelestialNumericInputState>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     shared: Option<Res<crate::ui::environment::SharedEnvironment>>,
@@ -66,14 +65,13 @@ pub(crate) fn sync_celestial_controls(
         (&CelestialColorSwatch, &mut BackgroundColor),
         Without<CelestialOverrideToggle>, // 即使静态 UI 误挂双 marker，也不让同一实体进入两个写查询。
     >,
-    mut set_values: MessageWriter<NumericInputSetValue>,
 ) {
-    if input_state.scrub.as_ref().is_some_and(|drag| active_scrub.entity != Some(drag.entity))
+    if input_state.scrub.as_ref().is_some_and(|drag| modals.blocks_scene_edit(&editor) || fields.active_scrub.entity != Some(drag.entity))
         && let Some(drag) = input_state.scrub.take() && !drag.aborted {
         // 控件消失后的迟到输入不能继续占用保存，也不能留下没有历史的日月预览值。
         rollback_owned_scrub(&drag, &mut editor, &mut session, &mut global);
     }
-    if !editor.open && active.entity.is_none() && active_scrub.entity.is_none() {
+    if !editor.open && fields.active.entity.is_none() && fields.active_scrub.entity.is_none() {
         input_state.focus = None;
     }
 
@@ -86,13 +84,11 @@ pub(crate) fn sync_celestial_controls(
         .as_ref()
         .filter(|draft| draft.manifest.is_data_driven())
         .map(|draft| &draft.manifest.environment);
-    let common_enabled = editor.open
-        && !editor.close_requested
-        && !editor.new_scene_dialog_open
+    let common_enabled = !modals.blocks_scene_edit(&editor)
         && !session.saving
         && global_save.task.is_none();
 
-    for (entity, marker, current, disabled, mut scrub) in &mut inputs {
+    for (entity, marker, current, disabled, scrub) in &mut inputs {
         let key = marker.0;
         let value = match key.scope {
             CelestialNumericScope::Global => Some(key.field.read(global_profile)),
@@ -105,28 +101,9 @@ pub(crate) fn sync_celestial_controls(
                     environment.is_some_and(|environment| key.scene_editable(environment))
                 }
             };
-        if should_enable && disabled {
-            commands.entity(entity).remove::<NumericInputDisabled>();
-        } else if !should_enable && !disabled {
-            commands.entity(entity).insert(NumericInputDisabled);
-        }
-        let desired = value.unwrap_or(0.0);
-        if active.entity != Some(entity)
-            && active_scrub.entity != Some(entity)
-            && current.0.as_f32() != Some(desired)
-        {
-            set_values.write(NumericInputSetValue {
-                entity,
-                value: NumericValue::F32(desired),
-                cancel_edit: true,
-            });
-        }
-        if active_scrub.entity != Some(entity) {
-            let sensitivity = key.field.sensitivity(&settings);
-            if scrub.sensitivity != sensitivity {
-                scrub.sensitivity = sensitivity;
-            }
-        }
+        fields.sync(entity, current, disabled, should_enable,
+            Some(NumericValue::F32(value.unwrap_or_default())), NumericRefresh::Idle);
+        fields.sync_sensitivity(entity, scrub, &settings, key.field.sensitivity_field());
     }
 
     for (toggle, interaction, mut background, mut border) in &mut override_buttons {
@@ -185,6 +162,7 @@ pub(crate) fn sync_celestial_controls(
 
 #[cfg(test)]
 mod tests {
+    use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, NumericInputSetValue};
     use super::*; // 直接注册正式同步系统，覆盖系统参数初始化阶段的 ECS 借用校验。
 
     #[test]

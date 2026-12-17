@@ -5,7 +5,6 @@ use feathrise_editor_ui::EditorButtonClick;
 
 use crate::{
     components::SceneEditorActionButton,
-    resources::SceneEditorNumericScrubMouseGuard,
     types::{EditorAction, EditorView},
     ui::action_availability::EditorActionInputs,
     viewport::{
@@ -19,7 +18,6 @@ pub(super) fn handle(
     mut views: Views,
     inputs: EditorActionInputs,
     gate: NavigationGate,
-    guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
     // Bevy 将资源存为实体组件，整实体读取须排除 Views 借用的可变资源。
     cameras: Query<EntityRef, (With<ViewportCamera>, Without<IsResource>)>,
     buttons: Query<
@@ -33,8 +31,6 @@ pub(super) fn handle(
     >,
 ) {
     if gate.blocked()
-        || views.rigging_owns_mouse()
-        || guard.as_ref().is_some_and(|guard| guard.blocked())
     {
         return;
     }

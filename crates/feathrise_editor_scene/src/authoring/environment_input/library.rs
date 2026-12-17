@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_ui::{
     ActiveNumericInput, ActiveNumericInputScrub, NumericInputChanged, NumericInputCommitOutcome,
+    NumericFieldSync, NumericProperty, NumericRefresh,
     NumericInputCommitSource, NumericInputCommitted, NumericInputDisabled, NumericInputScrubConfig,
     NumericInputScrubSensitivityCommitted, NumericInputSetValue, NumericInputValue, NumericValue,
 };
@@ -55,13 +56,12 @@ impl LibrarySkyInputState {
 }
 
 fn enabled(
+    modals: &crate::ui::input_ownership::EditorModals,
     editor: &SceneEditorState,
     session: &EditorAuthoringSession,
     save: &GlobalEnvironmentSaveTask,
 ) -> bool {
-    editor.open
-        && !editor.close_requested
-        && !editor.new_scene_dialog_open
+    !modals.blocks_scene_edit(editor)
         && !session.saving
         && save.task.is_none()
 }
@@ -110,6 +110,7 @@ fn rollback_drag(
 }
 
 pub(crate) fn handle_library_sky_inputs(
+    modals: crate::ui::input_ownership::EditorModals,
     mut changed: MessageReader<NumericInputChanged>,
     mut committed: MessageReader<NumericInputCommitted>,
     mut sensitivity: MessageReader<NumericInputScrubSensitivityCommitted>,
@@ -123,7 +124,7 @@ pub(crate) fn handle_library_sky_inputs(
     mut state: ResMut<LibrarySkyInputState>,
     mut values: MessageWriter<NumericInputSetValue>,
 ) {
-    let target = enabled(&editor, &session, &save)
+    let target = enabled(&modals, &editor, &session, &save)
         .then(|| LibrarySkyTarget::current(&global))
         .flatten();
     if state
@@ -287,25 +288,19 @@ pub(crate) fn handle_library_sky_inputs(
 
     for event in sensitivity.read() {
         if let Ok(input) = inputs.get(event.entity) {
-            let field = input.0.sensitivity_field();
-            let value = event
-                .after
-                .clamp(super::SCRUB_SENSITIVITY_MIN, super::SCRUB_SENSITIVITY_MAX);
-            if value != settings.scene_editor_scrub_sensitivities.get(field) {
-                settings.scene_editor_scrub_sensitivities.set(field, value);
-            }
+            NumericProperty::commit_sensitivity(&mut settings, input.0.sensitivity_field(), event.after);
         }
     }
 }
 
 pub(crate) fn sync_library_sky_inputs(
-    mut commands: Commands,
+    modals: crate::ui::input_ownership::EditorModals,
+    mut fields: NumericFieldSync,
     editor: Res<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
     save: Res<GlobalEnvironmentSaveTask>,
     global: Res<GlobalEnvironmentAuthoringState>,
     settings: Res<EditorSettings>,
-    (active, drag): (Res<ActiveNumericInput>, Res<ActiveNumericInputScrub>),
     mut inputs: Query<(
         Entity,
         &GlobalEnvironmentNumericInput,
@@ -313,34 +308,12 @@ pub(crate) fn sync_library_sky_inputs(
         Has<NumericInputDisabled>,
         &mut NumericInputScrubConfig,
     )>,
-    mut values: MessageWriter<NumericInputSetValue>,
 ) {
     let profile = global.selected_environment();
-    let enable = profile.is_some() && enabled(&editor, &session, &save);
-    for (entity, marker, current, disabled, mut scrub) in &mut inputs {
-        if enable == disabled {
-            if enable {
-                commands.entity(entity).remove::<NumericInputDisabled>();
-            } else {
-                commands.entity(entity).insert(NumericInputDisabled);
-            }
-        }
+    let enable = profile.is_some() && enabled(&modals, &editor, &session, &save);
+    for (entity, marker, current, disabled, scrub) in &mut inputs {
         let desired = profile.map_or(0.0, |profile| editable_value(profile, marker.0));
-        if active.entity != Some(entity)
-            && drag.entity != Some(entity)
-            && current.0.as_f32() != Some(desired)
-        {
-            values.write(NumericInputSetValue {
-                entity,
-                value: NumericValue::F32(desired),
-                cancel_edit: true,
-            });
-        }
-        if drag.entity != Some(entity) {
-            let sensitivity = marker.0.sensitivity(&settings);
-            if scrub.sensitivity != sensitivity {
-                scrub.sensitivity = sensitivity;
-            }
-        }
+        fields.sync(entity, current, disabled, enable, Some(NumericValue::F32(desired)), NumericRefresh::Idle);
+        fields.sync_sensitivity(entity, scrub, &settings, marker.0.sensitivity_field());
     }
 }

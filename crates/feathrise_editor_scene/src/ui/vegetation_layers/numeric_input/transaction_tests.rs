@@ -2,7 +2,7 @@
 
 use super::*; // 直接验证私有业务边界，无需启动渲染App。
 use feathrise_scene_content::{
-    SceneVegetationAuthorGroup, SceneVegetationAuthorLayer, SceneVegetationOutputMergeMode,
+    SceneVegetationAuthorGroupMode, SceneVegetationOutputMergeMode,
 }; // 构造最小合法层组验证百分比与I32语义。
 
 fn authoring(mode: SceneVegetationAuthorGroupMode) -> SceneVegetationAuthoring {
@@ -42,6 +42,27 @@ fn target(kind: VegetationNumericKind) -> VegetationNumericTarget {
         kind,
         authoring_revision: 0,
     }
+}
+
+#[test]
+fn numeric_binding_freezes_one_selection_and_rejects_stale_or_invalid_fields() {
+    let mut source = authoring(SceneVegetationAuthorGroupMode::WeightedPartition);
+    let field = VegetationNumericKind::OpacityPercent;
+    let expected = target(field);
+    let selected = SelectedVegetationNumeric {
+        scene_id: &expected.scene_id, revision: expected.authoring_revision,
+        layer: &source.layers[0], group: &source.groups[0], editable: true,
+    };
+    assert_eq!(selected.freeze(field), expected);
+    assert_eq!(selected.value(field), NumericValue::F32(100.0));
+    assert_eq!(selected.value(VegetationNumericKind::Priority), NumericValue::I32(-3));
+    assert!(selected.editable(VegetationNumericKind::GroupCapacityPercent));
+    assert!(!selected.editable(VegetationNumericKind::ClaimThresholdPercent));
+    assert!(!selected.matches(&VegetationNumericTarget { authoring_revision: 1, ..expected.clone() }));
+    for value in [NumericValue::F32(f32::NAN), NumericValue::F32(101.0), NumericValue::I32(1)] {
+        assert!(set_authoring_value(&mut source, &expected, value).is_err());
+    }
+    assert_eq!(source.layers[0].opacity, 1.0);
 }
 
 #[test]

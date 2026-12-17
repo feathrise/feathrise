@@ -5,13 +5,14 @@ use super::{
     interaction::commit_pending_input,
     types::*,
 };
+use crate::resources::SceneEditorState;
 use crate::ui::preset_numeric::{self, Fields, InputGate};
 use bevy::{prelude::*, window::PrimaryWindow};
 use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_ui::{
     ActiveNumericInput, ActiveNumericInputScrub, NumericInputCommitOutcome, NumericInputCommitted,
     NumericInputDisabled, NumericInputDisplayText, NumericInputEditState, NumericInputScrubConfig,
-    NumericInputSetValue, NumericInputValue, NumericScrubFieldOptions, NumericValue,
+    NumericInputSetValue, NumericInputValue, NumericProperty, NumericValue,
     exact_float_input_spec,
 };
 
@@ -40,19 +41,19 @@ pub(super) fn spawn(
         FoundationMaxDelta => (0.01, 0.001, 0.0, MAX_LOCAL_DISTANCE),
         _ => (0.01, 0.001, -MAX_LOCAL_DISTANCE, MAX_LOCAL_DISTANCE),
     };
-    let mut options = NumericScrubFieldOptions::new(
+    let property = NumericProperty::new(
         label,
         "",
-        NumericValue::F32(number(&tab.draft.descriptor, field)),
-        exact_float_input_spec().with_replace_on_first_key(true),
+        exact_float_input_spec(),
         NumericInputScrubConfig::linear(speed, step, min, max, 1.0),
     );
-    options.style.height = height;
     preset_numeric::spawn(
         parent,
         BuildingNumericField { tab: tab.id, field },
         font,
-        options,
+        property,
+        NumericValue::F32(number(&tab.draft.descriptor, field)),
+        height,
         200.0,
     );
 }
@@ -75,6 +76,7 @@ pub(super) fn read_inputs(
     mut state: ResMut<BuildingPresetEditorState>,
     mut workspace: ResMut<PresetWorkspaceState>,
     gate: InputGate,
+    editor: Res<SceneEditorState>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
 ) {
     let tab = workspace.active_tab;
@@ -82,7 +84,7 @@ pub(super) fn read_inputs(
         .active_field
         .is_some_and(|field| !field.accepts_text());
     let open = state.active_draft(tab).is_some();
-    if !open || gate.blocked(state.busy()) {
+    if !open || gate.blocked(&editor, state.busy()) {
         commits.clear();
         if pending && (!open || active.entity.is_none() && scrub.entity.is_none()) {
             state.active_field = None;
@@ -202,6 +204,6 @@ pub(super) fn sync_fields(
         return;
     };
     fields.sync(state.busy(), |binding| {
-        (tab.id == binding.tab).then(|| number(&tab.draft.descriptor, binding.field))
+        (tab.id == binding.tab).then(|| NumericValue::F32(number(&tab.draft.descriptor, binding.field)))
     });
 }

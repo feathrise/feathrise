@@ -12,7 +12,7 @@ use feathrise_scene_content::{
     VegetationPresetDescriptor, VegetationPresetRuntime,
 }; // 全部表单值直接落入发布目录的正式类型。
 use feathrise_editor_ui::{
-    NumericInputScrubConfig, NumericInputSpec, NumericScrubFieldOptions, NumericValue,
+    NumericInputScrubConfig, NumericInputSpec, NumericProperty, NumericValue,
     exact_float_input_spec, wide_unsigned_input,
 };
 
@@ -21,11 +21,11 @@ use super::types::{
     CollisionField, MeshLodField, MeshPartField, PresetField,
 }; // 强类型字段路径避免依赖标签文本反查。
 
-pub(super) fn numeric_field(
+pub(super) fn numeric_field<'a>(
     descriptor: &VegetationPresetDescriptor,
     field: PresetField,
-    label: &str,
-) -> Option<NumericScrubFieldOptions> {
+    label: &'a str,
+) -> Option<(NumericProperty<'a>, NumericValue)> {
     let (value, spec, scrub) = match field {
         PresetField::Seed | PresetField::MeshPart { field: MeshPartField::DerivationBudget, .. } => {
             // 散布种子和派生预算需要整数全精度。自动种子显示当前实际派生值，显式提交才变成固定种子。
@@ -58,7 +58,7 @@ pub(super) fn numeric_field(
         }
     };
     // 交叉范围及 LOD 顺序由原目录保存校验处理，精确编辑保留原字段类型及范围。
-    Some(NumericScrubFieldOptions::new(label, "", value, spec.with_replace_on_first_key(true), scrub))
+    Some((NumericProperty::new(label, "", spec, scrub), value))
 }
 
 /// 返回一个字段当前用于输入框的无损文本表示。

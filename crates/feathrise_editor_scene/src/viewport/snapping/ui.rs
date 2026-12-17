@@ -3,7 +3,6 @@ use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::EditorButtonClick;
 use super::components::{SnapAction, SnapButton, SnapLabel};
 use crate::{
-    resources::SceneEditorNumericScrubMouseGuard,
     ui::{theme as colors, viewport_toolbar::{control_group, control_surface, control_text}},
     viewport::{components::ViewportHost, context::Views, navigation::NavigationGate},
 };
@@ -28,14 +27,12 @@ pub(crate) fn toolbar(host: ViewportHost) -> impl Scene {
 
 pub(crate) fn handle_buttons(
     mut views: Views,
-    guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
     gate: NavigationGate,
     buttons: Query<(&SnapButton, &ViewportHost, &EditorButtonClick), Changed<EditorButtonClick>>,
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
 ) {
     let Some((action, host)) = buttons.iter().find_map(|(action, host, interaction)| {
-        (interaction.is_clicked() && views.available(*host) && !gate.blocked() && !views.rigging_owns_mouse()
-            && guard.as_ref().is_none_or(|guard| !guard.blocked())).then_some((action.0, *host))
+        (interaction.is_clicked() && views.available(*host) && !gate.blocked()).then_some((action.0, *host))
     }) else {
         return;
     };

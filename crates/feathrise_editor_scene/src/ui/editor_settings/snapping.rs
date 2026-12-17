@@ -1,14 +1,9 @@
 //! 设置模态中的手柄吸附字段；复用专业数值控件、取消协议与已有自动保存链。
 
-use feathrise_editor_ui::metrics as ui_metrics;
+use super::numeric::{self, SettingFields};
 use crate::resources::{SceneEditorSettingsState, SceneEditorState};
 use bevy::prelude::*;
-use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, NumericInputCommitOutcome, NumericInputCommitted,
-    NumericInputDisabled, NumericInputScrubConfig, NumericInputSetValue, NumericInputSpec,
-    NumericInputValue, NumericScrubFieldOptions, NumericScrubFieldStyle, NumericValue,
-    spawn_localized_numeric_scrub_field,
-};
+use feathrise_editor_ui::{NumericInputCommitOutcome, NumericInputCommitted, NumericProperty};
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::EditorSnapSettings;
 
@@ -37,6 +32,13 @@ impl SnapField {
             Self::Scale => snap.scale_factor = value,
         }
     }
+    fn mount(self, parent: &mut ChildSpawnerCommands, font: Handle<Font>, settings: EditorSnapSettings) {
+        let (label, unit, min, max, step) = self.config();
+        // 首键覆盖回显，避免把 2.5 追加到原来的 1.000 后。拖动和键入共用同一范围。
+        let property = NumericProperty::linear(label, unit, 3, (min, max), step, step);
+        numeric::mount(parent, self, font, property, self.value(settings));
+    }
+
     fn config(self) -> (&'static str, &'static str, f32, f32, f32) {
         match self {
             Self::Translation => ("移动步长", "米", 0.001, 1000.0, 0.01),
@@ -57,37 +59,10 @@ pub(crate) fn setup_snap_inputs(
     slots: Query<(Entity, &SnapInputSlot), Added<SnapInputSlot>>,
 ) {
     for (entity, slot) in &slots {
-        let field = slot.0;
-        let (label, unit, min, max, step) = field.config();
-        let spec = NumericInputSpec::f32(3)
-            .with_min(NumericValue::F32(min))
-            .with_max(NumericValue::F32(max));
-        let options = NumericScrubFieldOptions::new(
-            label,
-            unit,
-            NumericValue::F32(field.value(settings.editor_snapping.sanitized())),
-            spec,
-            NumericInputScrubConfig::linear(step, step, min, max, 1.0),
-        )
-        .with_style(NumericScrubFieldStyle {
-            width: 300.0,
-            height: 26.0,
-            label_font_size: ui_metrics::FONT_HINT,
-            value_font_size: 12.0,
-            unit_font_size: 10.0,
-            ..default()
-        });
         let font = feathrise_editor_core::editor_font(&assets, super::FONT_PATH);
-        let mut input = None;
         commands.entity(entity).with_children(|parent| {
-            input = Some(spawn_localized_numeric_scrub_field(parent, field, font, options));
+            slot.0.mount(parent, font, settings.editor_snapping.sanitized());
         });
-        if let Some(input) = input {
-            commands
-                .entity(input)
-                .entry::<Node>()
-                .and_modify(|mut node| node.width = percent(100));
-        }
     }
 }
 
@@ -104,8 +79,7 @@ pub(crate) fn handle_snap_inputs(
         let Ok(field) = fields.get(event.entity) else {
             continue;
         };
-        if !editor.open || !modal.open || modal.shortcuts || editor.scene_transition_in_progress
-            || access.as_ref().is_some_and(|access| !access.editable) {
+        if !numeric::editable(&editor, &modal, access.as_deref()) {
             continue;
         }
         modal.owns_mouse_this_frame = true; // 数值提交/取消不能同帧点透模态或改作者选择。
@@ -128,48 +102,9 @@ pub(crate) fn handle_snap_inputs(
     }
 }
 
-pub(crate) fn sync_snap_inputs(
-    mut commands: Commands,
-    editor: Res<SceneEditorState>,
-    modal: Res<SceneEditorSettingsState>,
-    settings: Res<EditorSettings>,
-    active: Res<ActiveNumericInput>,
-    scrub: Res<ActiveNumericInputScrub>,
-    fields: Query<(
-        Entity,
-        &SnapField,
-        &NumericInputValue,
-        Has<NumericInputDisabled>,
-    )>,
-    mut values: MessageWriter<NumericInputSetValue>,
-    access: Option<Res<crate::workbench::WorkbenchSettingsAccess>>,
-) {
-    let blocked = access.as_ref().is_some_and(|access| !access.editable);
-    let enabled =
-        editor.open && modal.open && !modal.shortcuts && !editor.scene_transition_in_progress
-            && !blocked;
+pub(crate) fn sync_snap_inputs(mut fields: SettingFields<SnapField>, settings: Res<EditorSettings>) {
     let snap = settings.editor_snapping.sanitized();
-    for (entity, field, current, disabled) in &fields {
-        if enabled == disabled {
-            if enabled {
-                commands.entity(entity).remove::<NumericInputDisabled>();
-            } else {
-                commands.entity(entity).insert(NumericInputDisabled);
-            }
-        }
-        let editing = active.entity == Some(entity) || scrub.entity == Some(entity);
-        if editing && !blocked {
-            continue;
-        }
-        let value = field.value(snap);
-        if editing || current.0.as_f32() != Some(value) {
-            values.write(NumericInputSetValue {
-                entity,
-                value: NumericValue::F32(value),
-                cancel_edit: true,
-            });
-        }
-    }
+    fields.sync(|field| field.value(snap));
 }
 
 #[cfg(test)]

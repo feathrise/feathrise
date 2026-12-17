@@ -9,56 +9,20 @@ use feathrise_scene_content::WaterPresetRegistry;
 use super::types::WaterSidebarFeedbackKind;
 use super::{components::*, resources::*};
 use crate::authoring::{
-    EditorAuthoringSession, TerrainExternalChangeState, WaterBrushStroke, WaterNetworkEditState,
+    EditorAuthoringSession, WaterBrushStroke, WaterNetworkEditState,
     WaterPreviewState,
 };
 use crate::resources::{
-    SceneBrowserDragState, SceneBrowserState, SceneDeletionTask, SceneEditorNumericScrubMouseGuard,
     SceneEditorState,
 };
 use crate::ui::sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState};
-use crate::ui::text_input::EditorTextInputGuard;
+use crate::ui::input_ownership::SidebarInput;
 use crate::ui::theme as colors;
 use crate::viewport::modes::{ViewportMode, ViewportModeState};
 
-#[derive(SystemParam)]
-pub(super) struct WaterSidebarInputGate<'w> {
-    numeric: Res<'w, SceneEditorNumericScrubMouseGuard>,
-    numeric_input: Option<Res<'w, feathrise_editor_ui::ActiveNumericInput>>,
-    text: Res<'w, EditorTextInputGuard>,
-    browser: Option<Res<'w, SceneBrowserState>>,
-    drag: Option<Res<'w, SceneBrowserDragState>>,
-    deletion: Option<Res<'w, SceneDeletionTask>>,
-    conflict: Option<Res<'w, TerrainExternalChangeState>>,
-}
-
-impl WaterSidebarInputGate<'_> {
-    fn blocked(&self) -> bool {
-        self.numeric.blocked()
-            || self
-                .numeric_input
-                .as_ref()
-                .is_some_and(|state| state.entity.is_some())
-            || self.text.block_shortcuts
-            || self
-                .browser
-                .as_ref()
-                .is_some_and(|state| state.dialog.is_some())
-            || self
-                .drag
-                .as_ref()
-                .is_some_and(|state| state.blocks_other_mouse())
-            || self.deletion.as_ref().is_some_and(|state| state.busy())
-            || self
-                .conflict
-                .as_ref()
-                .is_some_and(|state| state.modal_open())
-    }
-}
-
 pub(super) fn handle_tabs(
     tabs: Query<(&EditorButtonClick, &WaterSidebarTab), Changed<EditorButtonClick>>,
-    gate: WaterSidebarInputGate,
+    gate: SidebarInput,
     sidebar: Res<SceneEditorSidebarState>,
     session: Res<EditorAuthoringSession>,
     stroke: Res<WaterBrushStroke>,
@@ -66,15 +30,11 @@ pub(super) fn handle_tabs(
     mut editor: ResMut<SceneEditorState>,
     mut state: ResMut<WaterSidebarState>,
 ) {
-    if !editor.open
-        || editor.close_requested
-        || editor.new_scene_dialog_open
-        || editor.scene_transition_in_progress
+    if gate.blocked(&editor)
         || !sidebar.tool_page_visible(EditorLeftSidebarTab::Water)
         || session.saving
         || stroke.active
         || network.dragging()
-        || gate.blocked()
     {
         return; // 系统保持运行以消费Changed边沿，解锁后不重放模态/拖动期间的旧点击。
     }

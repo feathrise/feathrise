@@ -1,7 +1,7 @@
 //! 全局LOD设置只写偏好；数值收口、隐藏取消和同帧鼠标所有权沿用正式模态协议。
 
 use feathrise_editor_ui::UiInteraction;
-use feathrise_editor_ui::metrics as ui_metrics;
+use crate::ui::editor_settings::numeric::{self, SettingFields};
 use feathrise_editor_ui::{EditorButtonClick, localization::EditorLocale};
 use super::components::*;
 use bevy::prelude::*;
@@ -9,30 +9,26 @@ use crate::resources::{SceneEditorSettingsState, SceneEditorState};
 use feathrise_editor_core::EditorSettings;
 use feathrise_settings::{ MeshLodSettings};
 use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, NumericInputCommitOutcome, NumericInputCommitted,
-    NumericInputDisabled, NumericInputScrubConfig, NumericInputSetValue, NumericInputSpec,
-    NumericInputValue, NumericScrubFieldOptions, NumericScrubFieldStyle, NumericValue,
-    spawn_localized_numeric_scrub_field,
+    ActiveNumericInput, ActiveNumericInputScrub, NumericInputCommitOutcome, NumericInputCommitted, NumericProperty,
 };
 use crate::ui::theme as colors;
+
+impl MeshLodField {
+    pub(super) fn mount(self, parent: &mut ChildSpawnerCommands, font: Handle<Font>, settings: MeshLodSettings) {
+        let (label, unit, min, max, step) = self.config();
+        let property = NumericProperty::linear(label, unit, 4, (min, max), step, step);
+        numeric::mount(parent, self, font, property, self.value(settings));
+    }
+}
 
 pub(crate) fn setup_mesh_lod_inputs(
     mut commands: Commands, server: Res<AssetServer>, settings: Res<EditorSettings>,
     slots: Query<(Entity, &Slot), Added<Slot>>,
 ) {
     for (entity, slot) in &slots {
-        let field = slot.0;
-        let (label, unit, min, max, step) = field.config();
-        let spec = NumericInputSpec::f32(4).with_min(NumericValue::F32(min)).with_max(NumericValue::F32(max))
-            .with_live_update(false).with_step_buttons(false);
-        let options = NumericScrubFieldOptions::new(label, unit,
-            NumericValue::F32(field.value(settings.render.mesh_lod.sanitized())), spec,
-            NumericInputScrubConfig::linear(step, step, min, max, 1.0))
-            .with_style(NumericScrubFieldStyle { width: 300.0, height: 26.0,
-                label_font_size: ui_metrics::FONT_HINT, value_font_size: 12.0, unit_font_size: 10.0, ..default() });
+        let font = feathrise_editor_core::editor_font(&server, crate::ui::scene::FONT_PATH);
         commands.entity(entity).with_children(|parent| {
-            let root = spawn_localized_numeric_scrub_field(parent, field, feathrise_editor_core::editor_font(&server, crate::ui::scene::FONT_PATH), options);
-            parent.commands().entity(root).entry::<Node>().and_modify(|mut node| node.width = percent(100));
+            slot.0.mount(parent, font, settings.render.mesh_lod.sanitized());
         });
     }
 }
@@ -45,8 +41,7 @@ pub(crate) fn handle_mesh_lod_inputs(
     numeric: Res<ActiveNumericInput>, scrub: Res<ActiveNumericInputScrub>,
     access: Option<Res<crate::workbench::WorkbenchSettingsAccess>>,
 ) {
-    let visible = editor.open && modal.open && !modal.shortcuts && !editor.scene_transition_in_progress
-        && access.as_ref().is_none_or(|access| access.editable);
+    let visible = numeric::editable(&editor, &modal, access.as_deref());
     for event in commits.read() {
         let Ok(field) = fields.get(event.entity) else { continue; };
         if !visible { continue; }
@@ -74,30 +69,14 @@ pub(crate) fn handle_mesh_lod_inputs(
 }
 
 pub(crate) fn sync_mesh_lod_inputs(
-    mut commands: Commands, editor: Res<SceneEditorState>, modal: Res<SceneEditorSettingsState>,
-    settings: Res<EditorSettings>, numeric: Res<ActiveNumericInput>, scrub: Res<ActiveNumericInputScrub>,
-    fields: Query<(Entity, &MeshLodField, &NumericInputValue, Has<NumericInputDisabled>)>,
-    mut values: MessageWriter<NumericInputSetValue>,
+    mut fields: SettingFields<MeshLodField>,
+    settings: Res<EditorSettings>,
     mut labels: Query<(&ActionLabel, &mut Text)>,
     mut buttons: Query<(&ActionButton, &UiInteraction, &mut BackgroundColor, &mut BorderColor)>,
-    access: Option<Res<crate::workbench::WorkbenchSettingsAccess>>,
     locale: Option<Res<EditorLocale>>,
 ) {
-    let visible = editor.open && modal.open && !modal.shortcuts && !editor.scene_transition_in_progress
-        && access.as_ref().is_none_or(|access| access.editable);
     let policy = settings.render.mesh_lod.sanitized();
-    for (entity, field, current, disabled) in &fields {
-        if visible == disabled {
-            if visible { commands.entity(entity).remove::<NumericInputDisabled>(); }
-            else { commands.entity(entity).insert(NumericInputDisabled); }
-        }
-        let editing = numeric.entity == Some(entity) || scrub.entity == Some(entity);
-        if editing && visible { continue; }
-        let value = field.value(policy);
-        if editing || current.0.as_f32() != Some(value) {
-            values.write(NumericInputSetValue { entity, value: NumericValue::F32(value), cancel_edit: true });
-        } // 隐藏或换页取消精确输入，迟到99不能成为关闭模态的最后一次偏好修改。
-    }
+    fields.sync(|field| field.value(policy));
     let locale = locale.as_deref().copied().unwrap_or_default();
     for (label, mut text) in &mut labels {
         let key = match label.0 {

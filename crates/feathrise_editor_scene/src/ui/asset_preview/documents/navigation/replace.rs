@@ -6,9 +6,8 @@ use super::super::{
     resources::DocumentState,
 };
 use super::{control::busy, index, resources::DocumentNavigation, types::*};
-use crate::resources::{
-    EditorTextInputGuard, SceneEditorNumericScrubMouseGuard, SceneEditorSettingsState, SceneEditorState,
-};
+use crate::resources::{EditorTextInputGuard, SceneEditorState};
+use crate::ui::input_ownership::BackgroundInput;
 use bevy::{
     input_focus::InputFocus,
     prelude::*,
@@ -52,9 +51,8 @@ pub(super) fn prepare(
 
 pub(super) fn apply(
     editor: Res<SceneEditorState>,
-    settings: Option<Res<SceneEditorSettingsState>>,
+    background: BackgroundInput,
     guard: Res<EditorTextInputGuard>,
-    mouse: Res<SceneEditorNumericScrubMouseGuard>,
     focus: Res<InputFocus>,
     mut documents: ResMut<DocumentState>,
     mut state: ResMut<DocumentNavigation>,
@@ -69,12 +67,8 @@ pub(super) fn apply(
     mut font: ResMut<FontCx>,
     mut layout: ResMut<LayoutCx>,
 ) {
-    if !editor.open
-        || editor.close_requested
-        || editor.new_scene_dialog_open
-        || settings.is_some_and(|settings| settings.open)
+    if background.blocked(&editor)
         || guard.block_shortcuts
-        || mouse.blocked()
         || !documents.visible
         || documents.pending_load.is_some()
         || (documents.io.is_some() && documents.saving.is_none())

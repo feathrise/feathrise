@@ -408,20 +408,20 @@ pub(crate) fn expose_field(world: &mut World, field: Entity) -> bool {
         || world.get::<ComputedNode>(field).is_none_or(|node| node.is_empty())
     { return false; }
     if world.get::<CalculatedClip>(field).is_none_or(|clip| clip.contains_point(point)) { return true; }
+    // Bevy 为每个 Node 都附带 ScrollPosition。跳过普通布局槽，找到真正滚动的设置正文或工具栏。
     let mut entity = field;
-    for _ in 0..32 {
-        let Some(parent) = world.get::<ChildOf>(entity) else { break; };
+    while let Some(parent) = world.get::<ChildOf>(entity) {
         entity = parent.parent();
-        if world.get::<ScrollPosition>(entity).is_some() {
-            let Some((transform, layout)) = world.get::<UiGlobalTransform>(entity).zip(world.get::<ComputedNode>(entity)) else { break; };
-            let overflow = world.get::<Node>(entity).unwrap().overflow;
-            let offset = (point - transform.translation) * layout.inverse_scale_factor();
-            let mut scroll = world.get_mut::<ScrollPosition>(entity).unwrap();
-            // 设置正文使用纵向滚动，视口笔刷工具栏使用横向滚动，均移动原宿主。
-            if overflow.x == bevy::ui::OverflowAxis::Scroll { scroll.x += offset.x; }
-            if overflow.y == bevy::ui::OverflowAxis::Scroll { scroll.y += offset.y; }
-            break;
-        }
+        let Some(node) = world.get::<Node>(entity) else { continue; };
+        let x = node.overflow.x == bevy::ui::OverflowAxis::Scroll;
+        let y = node.overflow.y == bevy::ui::OverflowAxis::Scroll;
+        if !x && !y { continue; }
+        let Some((transform, layout)) = world.get::<UiGlobalTransform>(entity).zip(world.get::<ComputedNode>(entity)) else { break; };
+        let offset = (point - transform.translation) * layout.inverse_scale_factor();
+        let Some(mut scroll) = world.get_mut::<ScrollPosition>(entity) else { continue; };
+        if x { scroll.x += offset.x; }
+        if y { scroll.y += offset.y; }
+        break;
     }
     false
 }

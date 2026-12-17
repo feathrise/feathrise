@@ -5,7 +5,6 @@ pub(crate) mod scene;
 mod systems;
 mod types;
 
-pub(crate) use systems::ManagementWheelGuard;
 pub(crate) use types::DialogKind;
 
 use bevy::prelude::*;

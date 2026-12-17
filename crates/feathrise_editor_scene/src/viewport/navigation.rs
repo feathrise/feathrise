@@ -13,20 +13,19 @@ use crate::{
 use bevy::{
     ecs::system::SystemParam,
     input::mouse::{MouseMotion, MouseScrollUnit, MouseWheel},
-    input_focus::InputFocus,
     prelude::*,
     ui::RelativeCursorPosition,
     window::PrimaryWindow,
 };
-use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, EditorButtonClick, UiInteraction,
-};
+use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
+use crate::ui::input_ownership::{FieldFocus, PointerCapture, TimelineInput};
 
 /// 一个鼠标只能捕获一个实例，移出画布后继续处理原手势，松键帧仍归原实例。
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ViewportNavigationState {
     drag: Option<ViewportDrag>,
     captured: bool,
+    pub(crate) wheel_captured: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,65 +49,31 @@ impl ViewportNavigationState {
 
 #[derive(SystemParam)]
 pub(crate) struct NavigationGate<'w, 's> {
-    numeric: Res<'w, SceneEditorNumericScrubMouseGuard>,
-    external: crate::authoring::mesh_edit::SharedExternalOwners<'w>,
-    active_numeric: Option<Res<'w, ActiveNumericInput>>,
-    scrub: Option<Res<'w, ActiveNumericInputScrub>>,
+    guard: Res<'w, SceneEditorNumericScrubMouseGuard>,
+    capture: PointerCapture<'w, 's>,
+    fields: FieldFocus<'w, 's>,
     water: Option<Res<'w, crate::authoring::WaterNetworkEditState>>,
     domain: Option<Res<'w, crate::game_authoring::scene_interaction::SceneInteractionState>>,
-    scene_drag: Option<Res<'w, crate::resources::SceneBrowserDragState>>,
-    weights: Option<Res<'w, crate::ui::asset_preview::weights::WeightEditor>>,
     courtyard: Option<Res<'w, crate::ui::courtyard::CourtyardUiState>>,
     transform: Option<Res<'w, crate::ui::placement_transform::PlacementTransformInputState>>,
-    layout: Option<Res<'w, crate::resources::SceneEditorLayoutState>>,
     session: Option<Res<'w, crate::authoring::EditorAuthoringSession>>,
-    text: Option<Res<'w, crate::ui::text_input::EditorTextInputGuard>>,
-    focus: Option<Res<'w, InputFocus>>,
-    fields: Query<'w, 's, (), With<crate::ui::text_input::EditorTextInput>>,
 }
 
 impl NavigationGate<'_, '_> {
     pub(crate) fn blocked(&self) -> bool {
-        self.external.owns_mouse()
-            || self
-                .active_numeric
-                .as_ref()
-                .is_some_and(|numeric| numeric.entity.is_some())
-            || self
-                .scrub
-                .as_ref()
-                .is_some_and(|scrub| scrub.owns_mouse())
+        self.guard.blocked() || self.interrupted()
+    }
+
+    // 正在拖动的画布也会写入公共释放门，不能用自己上帧的捕获取消本帧的拖动。
+    fn interrupted(&self) -> bool {
+        self.capture.active() || self.capture.scene_press() || self.fields.occupied()
             || self.water.as_ref().is_some_and(|state| state.dragging())
             || self.domain.as_ref().is_some_and(|state| state.owns_mouse())
-            || self
-                .scene_drag
-                .as_ref()
-                .is_some_and(|state| state.blocks_other_mouse() || state.press.is_some())
-            || self
-                .weights
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
             || self.courtyard.as_ref().is_some_and(|state| {
                 state.mode != crate::ui::courtyard::CourtyardViewportMode::Idle
             })
-            || self
-                .transform
-                .as_ref()
-                .is_some_and(|state| state.relocation_armed())
-            || self
-                .layout
-                .as_ref()
-                .is_some_and(|state| state.drag.is_some() || state.owns_mouse_this_frame)
+            || self.transform.as_ref().is_some_and(|state| state.relocation_armed())
             || self.session.as_ref().is_some_and(|state| state.saving)
-            || self
-                .text
-                .as_ref()
-                .is_some_and(|state| state.block_shortcuts)
-            || self
-                .focus
-                .as_ref()
-                .and_then(|focus| focus.get())
-                .is_some_and(|entity| self.fields.contains(entity))
     }
 }
 
@@ -138,6 +103,7 @@ pub(crate) fn control_editor_viewport(
     mouse: Res<ButtonInput<MouseButton>>,
     mut views: Views,
     gate: NavigationGate,
+    timelines: TimelineInput,
     mut navigation: ResMut<ViewportNavigationState>,
     canvases: Query<(
         Entity,
@@ -169,8 +135,12 @@ pub(crate) fn control_editor_viewport(
             MouseScrollUnit::Pixel => event.y / 27.0,
         })
         .sum();
+    // 文档与预览滚动回执在视口之后更新。这里只读取前置时间轴系统本帧的归属，
+    // 不从上一帧的文档或动画回执推断光标位置。
+    let timeline_wheel = wheel != 0.0 && timelines.over_panel();
     let mut next = *navigation;
     next.captured = false;
+    next.wheel_captured = false;
     // 拖动及松键帧的滚轮跟随实际画布，即使两张画布共用场景相机。
     let mut wheel_owner = next.drag.map(|drag| drag.canvas);
     // 二维图片的所有权由图片适配发布；模型默认归还所有权，命中后才重新捕获。
@@ -189,8 +159,7 @@ pub(crate) fn control_editor_viewport(
         .as_ref()
         .and_then(|preview| preview.model.as_ref())
         .map_or(0, |model| model.generation);
-    if gate.blocked()
-        || views.rigging_owns_mouse()
+    if gate.interrupted() || (next.drag.is_none() && gate.guard.blocked())
         || next.drag.is_some_and(|drag| {
             !views.available(drag.host)
                 || (drag.host == ViewportHost::Asset && generation != drag.generation)
@@ -238,9 +207,6 @@ pub(crate) fn control_editor_viewport(
                 }
             }
         }
-        if held.is_none() && gate.numeric.blocked() {
-            continue;
-        }
         if next.drag.is_none() && hovered {
             let pressed = [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
             for button in [MouseButton::Right, MouseButton::Middle] {
@@ -255,8 +221,10 @@ pub(crate) fn control_editor_viewport(
             }
         }
         let drag = next.drag.filter(|drag| drag.canvas == entity);
-        let wheel_owned = wheel_owner.map_or(hovered, |owner| owner == entity);
-        if wheel_owned {
+        let wheel_owned = wheel_owner.map_or(hovered && !timeline_wheel, |owner| owner == entity);
+        if wheel_owned && wheel != 0.0 {
+            next.wheel_captured = true;
+            wheel_owner = Some(entity);
             view.zoom(wheel);
         }
         if let Some(held) = held

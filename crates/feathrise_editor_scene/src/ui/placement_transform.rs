@@ -21,7 +21,7 @@ mod terrain; // 静态三维地形分类与矩形洞口元数据，沿用完整�
 mod terrain_patch_interaction_tests; // 真实属性消息、源父层级与完整记录事务的回归。
 
 use bevy::prelude::*; // Component、Entity、Rect和Resource等领域类型。
-use feathrise_editor_ui::{NumericInputScrubConfig, NumericInputSpec, NumericValue};
+use feathrise_editor_ui::{NumericInputScrubConfig, NumericInputScrubMapping, NumericInputSpec, NumericProperty};
 use feathrise_scene_content::{
     MAX_SCENE_PLACEMENT_SCALE, MIN_SCENE_PLACEMENT_SCALE, SceneId, ScenePlacementRecord,
 }; // 专业输入与正式运行时共享同一缩放边界和记录格式。
@@ -281,77 +281,54 @@ impl PlacementTransformField {
         }
     }
 
-    pub(super) fn spec(self, bounds: Option<Rect>, editing_animation: bool) -> NumericInputSpec {
+    /// 初次挂载与换选后的回显使用同一份规格。源节点的缩放允许镜像，摆放仍受场景范围约束。
+    fn numeric_property(self, bounds: Option<Rect>, editing_animation: bool, inputs: TransformInputs) -> NumericProperty<'static> {
         if self == Self::WindZone(WindZoneField::WindGrade) {
-            return crate::world_environment_controls::wind_grade_input_spec();
+            return NumericProperty::new(self.label(), self.unit(),
+                crate::world_environment_controls::wind_grade_input_spec(),
+                crate::world_environment_controls::wind_grade_scrub(1.0));
         }
-        let (minimum, maximum) = self.limits(bounds, editing_animation);
-        NumericInputSpec::f32(self.decimals())
-            .with_min(NumericValue::F32(minimum)) // 精确输入复用正式下界。
-            .with_max(NumericValue::F32(maximum)) // 精确输入复用正式上界。
-            .with_step(NumericValue::F32(match self {
-                Self::Yaw | Self::RotationX | Self::RotationY | Self::RotationZ => ROTATION_STEP, // 角度吸附到十分之一度。
-                Self::ScaleX | Self::ScaleY | Self::ScaleZ => SCALE_STEP, // 缩放吸附到千分之一。
-                Self::CuboidColorR | Self::CuboidColorG | Self::CuboidColorB => 1.0,
-                Self::LodScreenError => 0.1,
-                Self::LodHysteresis => 0.01,
-                Self::LodSafeNear => 1.0,
-                Self::LodCollisionError => 0.0001,
-                _ => TRANSLATION_STEP,      // 平移吸附到毫米。
-            }))
-            .with_wrap(self == Self::Yaw) // 360度与0度使用周期语义。
-            .with_step_buttons(false) // 专业属性框不生成另一套加减按钮。
-            .with_live_update(false) // 字符输入只在提交时形成一条历史。
-            .with_replace_on_first_key(true) // 首键替换旧值，适合坐标精确录入。
+        let source = inputs == TransformInputs::Source;
+        let range = self.limits(bounds, source || editing_animation);
+        let (step, speed) = match self {
+            Self::Yaw | Self::RotationX | Self::RotationY | Self::RotationZ => (ROTATION_STEP, ROTATION_UNITS_PER_PIXEL),
+            Self::ScaleX | Self::ScaleY | Self::ScaleZ => (SCALE_STEP, SCALE_EXPONENT_PER_PIXEL),
+            Self::CuboidColorR | Self::CuboidColorG | Self::CuboidColorB | Self::LodSafeNear => (1.0, 1.0),
+            Self::CuboidRoughness | Self::Light(LightField::Red | LightField::Green | LightField::Blue) => (0.001, 0.005),
+            Self::Light(LightField::Intensity | LightField::Power) => (TRANSLATION_STEP, 5.0),
+            Self::Light(LightField::InnerAngle | LightField::OuterAngle) => (TRANSLATION_STEP, ROTATION_UNITS_PER_PIXEL),
+            Self::LodScreenError => (0.1, 0.05),
+            Self::LodHysteresis => (0.01, 0.005),
+            Self::LodCollisionError => (0.0001, 0.0001),
+            _ => (TRANSLATION_STEP, TRANSLATION_UNITS_PER_PIXEL),
+        };
+        let mut property = NumericProperty::linear(self.label(), self.unit(), self.decimals(), range, step, speed);
+        match self {
+            Self::Yaw => property.input = property.input.with_wrap(true),
+            Self::ScaleX | Self::ScaleY | Self::ScaleZ => {
+                property.scrub.mapping = NumericInputScrubMapping::Exponential { exponent_per_pixel: speed };
+                if source {
+                    property.input.min = None;
+                    property.input.max = None;
+                }
+            }
+            // 灯光保留精确键入的千分位和更大的拖动步长。
+            Self::Light(LightField::Intensity | LightField::Power) => property.scrub.drag_step = 0.1,
+            Self::Light(LightField::InnerAngle | LightField::OuterAngle) => property.scrub.drag_step = ROTATION_STEP,
+            _ => {}
+        }
+        property
+    }
+
+    pub(super) fn spec(self, bounds: Option<Rect>, editing_animation: bool) -> NumericInputSpec {
+        self.numeric_property(bounds, editing_animation, TransformInputs::Placement).input
     }
 
     pub(super) fn scrub_config(
-        self,
-        settings: &EditorSettings,
-        bounds: Option<Rect>,
-        editing_animation: bool,
+        self, settings: &EditorSettings, bounds: Option<Rect>, editing_animation: bool,
     ) -> NumericInputScrubConfig {
-        let sensitivity = settings
-            .scene_editor_scrub_sensitivities
-            .get(self.scrub_field()); // 每类变换读取自己的持久倍率。
-        let (minimum, maximum) = self.limits(bounds, editing_animation); // 左拖与精确输入共享同一业务范围。
-        match self {
-            Self::ScaleX | Self::ScaleY | Self::ScaleZ => NumericInputScrubConfig::exponential(
-                SCALE_EXPONENT_PER_PIXEL, // 正比例拖动覆盖千分之一到一千倍而不丢低值精度。
-                SCALE_STEP,               // 最终结果吸附到三位小数。
-                minimum,                  // 正缩放闭区间下界。
-                maximum,                  // 正缩放闭区间上界。
-                sensitivity,              // 用户持久手感倍率。
-            ),
-            Self::Yaw | Self::RotationX | Self::RotationY | Self::RotationZ => NumericInputScrubConfig::linear(
-                ROTATION_UNITS_PER_PIXEL, // 固定角度/像素映射。
-                ROTATION_STEP,            // 十分之一度吸附。
-                minimum,
-                maximum,
-                sensitivity,              // 旋转独立倍率。
-            ),
-            Self::CuboidColorR | Self::CuboidColorG | Self::CuboidColorB => {
-                NumericInputScrubConfig::linear(1.0, 1.0, minimum, maximum, sensitivity)
-            }
-            Self::WindZone(WindZoneField::WindGrade) => crate::world_environment_controls::wind_grade_scrub(sensitivity),
-            Self::CuboidRoughness | Self::Light(LightField::Red | LightField::Green | LightField::Blue) => {
-                NumericInputScrubConfig::linear(0.005, 0.001, minimum, maximum, sensitivity)
-            }
-            Self::Light(LightField::Intensity | LightField::Power) => NumericInputScrubConfig::linear(5.0, 0.1, minimum, maximum, sensitivity),
-            Self::Light(LightField::InnerAngle | LightField::OuterAngle) => NumericInputScrubConfig::linear(
-                ROTATION_UNITS_PER_PIXEL, ROTATION_STEP, minimum, maximum, sensitivity),
-            Self::LodScreenError => NumericInputScrubConfig::linear(0.05, 0.1, minimum, maximum, sensitivity),
-            Self::LodHysteresis => NumericInputScrubConfig::linear(0.005, 0.01, minimum, maximum, sensitivity),
-            Self::LodSafeNear => NumericInputScrubConfig::linear(1.0, 1.0, minimum, maximum, sensitivity),
-            Self::LodCollisionError => NumericInputScrubConfig::linear(0.0001, 0.0001, minimum, maximum, sensitivity),
-            _ => NumericInputScrubConfig::linear(
-                TRANSLATION_UNITS_PER_PIXEL, // 固定米/像素映射。
-                TRANSLATION_STEP,            // 毫米吸附。
-                minimum,                     // 当前轴正式下界。
-                maximum,                     // 当前轴正式上界。
-                sensitivity,                 // 平移共用倍率。
-            ),
-        }
+        self.numeric_property(bounds, editing_animation, TransformInputs::Placement)
+            .with_sensitivity(settings, self.scrub_field()).scrub
     }
 
     pub(super) fn value(self, record: &ScenePlacementRecord) -> f32 {

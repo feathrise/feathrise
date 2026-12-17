@@ -1,5 +1,6 @@
 // XYZ方向轴世界到屏幕投影的纯算法回归测试。
 use super::*;
+use crate::resources::SceneEditorNumericScrubMouseGuard;
 
 #[test]
 fn only_document_canvas_has_an_orientation_axis() {

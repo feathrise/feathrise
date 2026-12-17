@@ -67,14 +67,7 @@ pub(crate) fn scroll_editor_side_panels(
         Option<Res<ButtonInput<KeyCode>>>,
         Option<Res<EditorSettings>>,
     ),
-    mouse: (Res<SceneEditorNumericScrubMouseGuard>, Option<Res<super::project_browser::ProjectBrowserPopup>>), // 轻量工作台也让目录菜单独占滚轮。
-    scene_wheel: super::management_dialogs::ManagementWheelGuard<'_>, // 原场景拖拽/release门加管理模态所有权；保持16个顶层参数以内。
-    asset_preview: (Option<Res<super::asset_preview::AssetPreviewNavigation>>, Option<Res<super::asset_preview::AudioPreviewState>>, Option<Res<super::asset_preview::AnimationEditorState>>, Option<Res<super::scene_motion::Workbench>>), // 音频滑杆、动画时间轴和画布手势不能同时滚外栏。
-    documents: Option<Res<super::asset_preview::DocumentState>>, // 文档正文已消费的滚轮不再移动资产外栏。
-    minimap: Option<Res<super::asset_preview::DocumentMinimapState>>,
-    asset_search: Option<Res<super::asset_preview::AssetSearchState>>, // 搜索虚拟结果视区接管后的滚轮不再滚动外层资产页。
-    asset_replace: Option<Res<super::asset_preview::AssetReplaceState>>,
-    asset_batch_save: Option<Res<super::asset_preview::DocumentBatchSaveState>>,
+    ownership: super::input_ownership::PanelWheel,
     mut nested_scrolls: Query<
         (&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),
         (Or<(With<SceneEditorSceneTreeScroll>, With<super::asset_shortcuts::ShortcutList>, With<super::list_layout::SceneObjectListScroll>, With<DomainScrollViewport>)>, Without<PresetNotesScroll>),
@@ -133,24 +126,8 @@ pub(crate) fn scroll_editor_side_panels(
             horizontal + editor_scroll_delta(settings, event.unit, event.x, EDITOR_SCROLL_LINE_HEIGHT),
         )
     });
-    if mouse.0.blocked() || mouse.1.as_ref().is_some_and(|popup| popup.owns_mouse())
-        || documents.as_ref().is_some_and(|state| state.owns_wheel())
-        || minimap.as_ref().is_some_and(|state| state.owns_wheel())
-        || asset_search.as_ref().is_some_and(|state| state.owns_wheel())
-        || asset_replace.as_ref().is_some_and(|state| state.owns_wheel())
-        || asset_batch_save.as_ref().is_some_and(|state| state.owns_wheel())
-        || scene_wheel.blocked() || editor.new_scene_dialog_open
-        || asset_preview.1.as_ref().is_some_and(|audio| audio.owns_wheel())
-        || asset_preview.2.as_ref().is_some_and(|animation| animation.owns_wheel())
-        || asset_preview.3.as_ref().is_some_and(|animation| animation.owns_wheel())
-        || asset_preview.0
-            .as_ref()
-            .is_some_and(|preview| preview.owns_wheel())
-    {
-        // 当前帧已交给预览的滚轮只消费一次。
-        return; // MessageReader已显式读空，解锁后不会补滚数值拖动期间积累的事件。
-    }
-    if !editor.open || (delta == 0.0 && horizontal == 0.0) {
+    // 先读空本帧事件，模态关闭或拖动结束后不会补滚。
+    if (delta == 0.0 && horizontal == 0.0) || ownership.blocked(&editor) {
         return;
     }
     let shift = keys.as_ref().is_some_and(|keys| {

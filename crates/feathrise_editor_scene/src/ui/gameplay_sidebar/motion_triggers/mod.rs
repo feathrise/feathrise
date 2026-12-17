@@ -2,7 +2,8 @@
 
 mod controls;
 mod handles;
-use super::{GameplaySidebarPage, GameplaySidebarState, systems::GameplaySidebarInputGate};
+use crate::ui::input_ownership::SidebarInput;
+use super::{GameplaySidebarPage, GameplaySidebarState};
 use crate::{
     authoring::{
         AuthoringRetirement, EditorAuthoringSession, EditorCommand,
@@ -239,7 +240,7 @@ fn input(
     sidebar: Res<SceneEditorSidebarState>,
     pages: Res<GameplaySidebarState>,
     workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
-    gate: GameplaySidebarInputGate,
+    gate: SidebarInput,
     mut mode: ResMut<ViewportModeState>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -333,7 +334,7 @@ fn input(
             );
         }
     }
-    if gate.blocked() {
+    if gate.blocked(&editor) {
         tool.drag = None;
         return;
     }

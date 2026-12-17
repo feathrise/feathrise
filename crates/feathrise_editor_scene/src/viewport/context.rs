@@ -12,9 +12,8 @@ use feathrise_editor_animation_model::{
 use super::{components::{DocumentCanvas, ViewportCamera, ViewportCanvas, ViewportHost}, placement_move::MoveCamera, shading};
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
-    authoring::TerrainExternalChangeState,
     components::SceneEditorOrientationAxisRoot,
-    resources::{SceneBrowserState, SceneDeletionTask, SceneEditorLayoutState, SceneEditorSettingsState, SceneEditorState, SceneEditorViewportState},
+    resources::{SceneEditorLayoutState, SceneEditorState, SceneEditorViewportState},
     types::EditorViewportFraming,
     ui::{
         asset_preview::{AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, DocumentState,
@@ -153,10 +152,7 @@ pub(crate) struct Views<'w, 's> {
     settings: Option<ResMut<'w, EditorSettings>>,
     workspace: Option<Res<'w, PresetWorkspaceState>>,
     media: Option<Res<'w, AssetPreviewWorkspace>>,
-    dialog: Option<Res<'w, SceneEditorSettingsState>>,
-    browser: Option<Res<'w, SceneBrowserState>>,
-    deletion: Option<Res<'w, SceneDeletionTask>>,
-    conflict: Option<Res<'w, TerrainExternalChangeState>>,
+    modals: crate::ui::input_ownership::EditorModals<'w>,
     layout: Option<Res<'w, SceneEditorLayoutState>>,
     sidebar: Option<Res<'w, SceneEditorSidebarState>>,
     external: Option<Res<'w, crate::game_authoring::ExternalAssetPreviewRequest>>,
@@ -198,14 +194,8 @@ impl Views<'_, '_> {
     }
 
     pub(crate) fn available(&self, host: ViewportHost) -> bool {
-        if !self.editor.open || self.editor.close_requested || self.editor.new_scene_dialog_open
+        if self.modals.blocks_scene_edit(&self.editor)
             || self.editor.suppress_world_pick_this_frame
-            || self.editor.scene_transition_in_progress || self.editor.pending_scene_transition.is_some()
-            || self.editor.unsaved_changes_confirmation_open()
-            || self.dialog.as_ref().is_some_and(|dialog| dialog.open || dialog.owns_mouse_this_frame)
-            || self.browser.as_ref().is_some_and(|browser| browser.dialog.is_some())
-            || self.deletion.as_ref().is_some_and(|deletion| deletion.busy())
-            || self.conflict.as_ref().is_some_and(|conflict| conflict.modal_open())
             || !self.windows.single().is_ok_and(|window| window.focused)
         {
             return false;
@@ -431,7 +421,7 @@ impl Views<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{resources::SceneEditorNumericScrubMouseGuard, viewport::navigation::NavigationGate};
+    use crate::{resources::{SceneEditorNumericScrubMouseGuard, SceneEditorSettingsState}, viewport::navigation::NavigationGate};
     use feathrise_editor_ui::ActiveNumericInput;
 
     #[derive(Resource, Default)]

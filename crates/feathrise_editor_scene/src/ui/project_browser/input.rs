@@ -16,10 +16,7 @@ pub(super) struct BrowserInputGate<'w, 's> {
     mouse: Res<'w, SceneEditorNumericScrubMouseGuard>,
     hosted: Option<Res<'w, crate::workbench::WorkbenchModel>>,
     windows: Query<'w, 's, &'static Window>,
-    settings: Option<Res<'w, SceneEditorSettingsState>>,
-    scenes: Option<Res<'w, SceneBrowserState>>,
-    deletion: Option<Res<'w, SceneDeletionTask>>,
-    conflict: Option<Res<'w, crate::authoring::TerrainExternalChangeState>>,
+    modals: crate::ui::input_ownership::EditorModals<'w>,
 }
 
 impl BrowserInputGate<'_, '_> {
@@ -28,15 +25,10 @@ impl BrowserInputGate<'_, '_> {
     }
 
     pub(super) fn context_available(&self, editor: &SceneEditorState) -> bool {
-        editor.open && !editor.close_requested && !editor.new_scene_dialog_open
-            && editor.pending_scene_transition.is_none() && !editor.unsaved_changes_confirmation_open()
+        !self.modals.blocks_background(editor)
             && self.sidebar.assets_browser_visible() && self.layout.content_shown()
             && !self.windows.iter().any(|window| !window.focused)
             && !self.hosted.as_ref().is_some_and(|model| !model.visible || model.modal || model.busy)
-            && !self.settings.as_ref().is_some_and(|settings| settings.open)
-            && !self.scenes.as_ref().is_some_and(|scenes| scenes.dialog.is_some())
-            && !self.deletion.as_ref().is_some_and(|deletion| deletion.confirmation.is_some())
-            && !self.conflict.as_ref().is_some_and(|conflict| conflict.modal_open())
     }
 }
 

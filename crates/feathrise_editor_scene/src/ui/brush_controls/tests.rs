@@ -95,8 +95,9 @@ fn brush_specs_share_exact_input_and_drag_ranges() {
             TERRAIN_SPEED_MAX_METERS_PER_SECOND,
         ),
     ] {
-        let spec = numeric_spec(kind);
-        let scrub = scrub_config(kind, 1.0);
+        let property = brush_property(kind, &SceneEditorState::default());
+        let (spec, scrub) = (property.input, property.scrub);
+        assert_eq!(spec.step, Some(NumericValue::F32(scrub.drag_step)));
         assert_eq!(spec.min.and_then(NumericValue::as_f32), Some(minimum));
         assert_eq!(spec.max.and_then(NumericValue::as_f32), Some(maximum));
         assert_eq!(scrub.minimum, minimum);
@@ -121,13 +122,13 @@ fn invalid_saved_sensitivity_falls_back_without_polluting_config() {
     let mut settings = EditorSettings::default();
     settings.scene_editor_scrub_sensitivities.brush_radius = f32::NAN;
     assert_eq!(
-        scrub_sensitivity(SceneEditorBrushSliderKind::Radius, &settings),
+        NumericProperty::sensitivity(&settings, brush_scrub_field(SceneEditorBrushSliderKind::Radius)),
         1.0
     );
     settings.scene_editor_scrub_sensitivities.brush_radius = 10_000.0;
     assert_eq!(
-        scrub_sensitivity(SceneEditorBrushSliderKind::Radius, &settings),
-        SCRUB_SENSITIVITY_MAX
+        NumericProperty::sensitivity(&settings, brush_scrub_field(SceneEditorBrushSliderKind::Radius)),
+        100.0
     );
 }
 
@@ -200,11 +201,11 @@ fn domain_brush_spacing_uses_common_numeric_bridge() {
         .scene_editor_scrub_sensitivities
         .set(SceneEditorScrubField::BrushSpacing, 2.0);
     assert_eq!(
-        scrub_sensitivity(SceneEditorBrushSliderKind::Spacing, &settings),
+        NumericProperty::sensitivity(&settings, brush_scrub_field(SceneEditorBrushSliderKind::Spacing)),
         2.0
     );
     assert_eq!(
-        scrub_sensitivity(SceneEditorBrushSliderKind::Radius, &settings),
+        NumericProperty::sensitivity(&settings, brush_scrub_field(SceneEditorBrushSliderKind::Radius)),
         1.0
     );
 }

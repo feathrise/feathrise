@@ -851,6 +851,57 @@ fn blade_wind_inputs_commit_speed_and_centimeters_to_the_same_preset() {
 }
 
 #[test]
+fn preset_numeric_properties_guard_overlay_and_keep_their_original_tab() {
+    use feathrise_editor_core::EditorHostOverlay;
+    use feathrise_editor_ui::{
+        ActiveNumericInput, ActiveNumericInputScrub, NumericInputDisabled,
+        NumericInputScrubSettingsKey, NumericInputSetValue,
+    };
+
+    let (mut app, _) = page(760.0, 1.0, 1.0, state(true, PresetEditorSection::Basics, true));
+    enable_input(&mut app);
+    app.init_resource::<ActiveNumericInput>()
+        .init_resource::<ActiveNumericInputScrub>()
+        .add_message::<NumericInputSetValue>()
+        .add_systems(Update, interaction::sync_numeric_availability.after(interaction::handle_numeric_input));
+    let world = app.world_mut();
+    let entity = world.query::<(Entity, &PresetNumericField)>().iter(world)
+        .find_map(|(entity, field)| (field.0 == PresetField::ResolutionX).then_some(entity)).unwrap();
+    assert!(world.get::<NumericInputScrubSettingsKey>(entity).is_some());
+    let commit = |app: &mut App| {
+        app.world_mut().write_message(NumericInputCommitted {
+            entity, value: NumericValue::U32(16_777_217), outcome: NumericInputCommitOutcome::Accepted,
+            source: NumericInputCommitSource::Text, changed: true, edited: true,
+        });
+        app.update();
+    };
+
+    // 弹层打开的同帧，实体还没收到禁用标记，提交也必须被拒绝。
+    app.insert_resource(EditorHostOverlay { active: true });
+    commit(&mut app);
+    assert!(app.world().get::<NumericInputDisabled>(entity).is_some());
+    assert!(!app.world().resource::<VegetationPresetEditorState>().tabs[0].draft.dirty());
+    app.world_mut().resource_mut::<EditorHostOverlay>().active = false;
+    app.update();
+    assert!(app.world().get::<NumericInputDisabled>(entity).is_none());
+
+    // 控件仍在旧页时切换中央标签，回执不得写进另一个预设的同名字段。
+    let original = app.world().resource::<PresetWorkspaceState>().active_tab;
+    app.world_mut().resource_scope(|world, mut workspace: Mut<PresetWorkspaceState>| {
+        let second = state(false, PresetEditorSection::Basics, true).tabs.remove(0).draft;
+        world.resource_mut::<VegetationPresetEditorState>().open_draft(&mut workspace, second);
+    });
+    commit(&mut app);
+    assert!(app.world().resource::<VegetationPresetEditorState>().tabs.iter().all(|tab| !tab.draft.dirty()));
+
+    app.world_mut().resource_mut::<PresetWorkspaceState>().activate(original);
+    commit(&mut app);
+    let tabs = &app.world().resource::<VegetationPresetEditorState>().tabs;
+    assert_eq!(tabs[0].draft.descriptor.resolution[0], 16_777_217); // 超过 f32 可逐个表示的整数。
+    assert!(!tabs[1].draft.dirty());
+}
+
+#[test]
 fn numeric_rejection_keeps_the_draft_and_navigation_flushes_latest_official_name() {
     let (mut app, _) = page(
         760.0,

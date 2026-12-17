@@ -1,61 +1,24 @@
 //! 玩法工具准备先经过全局模式门；页面只观察稳定选择和原作者状态，不制造额外事务。
 
 use super::{components::*, resources::*, types::*};
-use crate::authoring::{EditorAuthoringSession, TerrainExternalChangeState};
+use crate::authoring::{EditorAuthoringSession};
 use crate::resources::{
-    SceneBrowserDragState, SceneBrowserState, SceneDeletionTask, SceneEditorNumericScrubMouseGuard,
     SceneEditorState,
 };
 use crate::ui::sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState};
-use crate::ui::text_input::EditorTextInputGuard;
+use crate::ui::input_ownership::SidebarInput;
 use crate::ui::theme as colors;
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::viewport::content_selection::{LayerCandidateState, LayerTarget};
 use crate::viewport::modes::{ViewportMode, ViewportModeState};
-use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use feathrise_editor_ui::EditorButtonClick;
 use feathrise_editor_ui::UiInteraction;
 use feathrise_scene_content::SceneId;
 
-#[derive(SystemParam)]
-pub(super) struct GameplaySidebarInputGate<'w> {
-    numeric: Res<'w, SceneEditorNumericScrubMouseGuard>,
-    numeric_input: Option<Res<'w, feathrise_editor_ui::ActiveNumericInput>>,
-    text: Res<'w, EditorTextInputGuard>,
-    browser: Option<Res<'w, SceneBrowserState>>,
-    drag: Option<Res<'w, SceneBrowserDragState>>,
-    deletion: Option<Res<'w, SceneDeletionTask>>,
-    conflict: Option<Res<'w, TerrainExternalChangeState>>,
-}
-
-impl GameplaySidebarInputGate<'_> {
-    pub(super) fn blocked(&self) -> bool {
-        self.numeric.blocked()
-            || self
-                .numeric_input
-                .as_ref()
-                .is_some_and(|state| state.entity.is_some())
-            || self.text.block_shortcuts
-            || self
-                .browser
-                .as_ref()
-                .is_some_and(|state| state.dialog.is_some())
-            || self
-                .drag
-                .as_ref()
-                .is_some_and(|state| state.blocks_other_mouse())
-            || self.deletion.as_ref().is_some_and(|state| state.busy())
-            || self
-                .conflict
-                .as_ref()
-                .is_some_and(|state| state.modal_open())
-    }
-}
-
 pub(super) fn handle_tabs(
     tabs: Query<(&EditorButtonClick, &GameplaySidebarTab), Changed<EditorButtonClick>>,
-    gate: GameplaySidebarInputGate,
+    gate: SidebarInput,
     sidebar: Res<SceneEditorSidebarState>,
     session: Res<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
@@ -64,14 +27,9 @@ pub(super) fn handle_tabs(
     mut mode: ResMut<ViewportModeState>,
     workspace: Option<Res<PresetWorkspaceState>>,
 ) {
-    if !editor.open
-        || editor.close_requested
-        || editor.new_scene_dialog_open
-        || editor.scene_transition_in_progress
-        || editor.unsaved_changes_confirmation_open()
+    if gate.blocked(&editor)
         || !sidebar.tool_page_visible(EditorLeftSidebarTab::Gameplay)
         || session.saving
-        || gate.blocked()
     {
         return; // 保持系统运行来消费阻塞期间的Changed边沿，松键或关闭模态后不重放旧点击。
     }

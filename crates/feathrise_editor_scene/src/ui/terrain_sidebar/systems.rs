@@ -11,71 +11,30 @@ use feathrise_scene::ClipmapGroundHit;
 use super::{components::*, resources::*};
 use crate::authoring::{
     EditorAuthoringSession, PuddleAuthoringState, SurfaceBrushStroke, SurfaceLayerEditTask,
-    TerrainExternalChangeState, TerrainPreviewState,
+    TerrainPreviewState,
     terrain_documents::{TerrainDocumentTask, request_focus},
 };
 use crate::components::SceneEditorViewport;
 use crate::resources::{
-    SceneBrowserDragState, SceneBrowserState, SceneDeletionTask, SceneEditorNumericScrubMouseGuard,
     SceneCursorHit, SceneEditorState,
 };
 use crate::types::{EditorTool, EditorView};
 use crate::ui::sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState};
 use crate::ui::terrain_objects::TerrainObjectsEditorState;
-use crate::ui::text_input::EditorTextInputGuard;
+use crate::ui::input_ownership::SidebarInput;
 use crate::ui::theme as colors;
 use crate::viewport::modes::{ViewportMode, ViewportModeState};
 use crate::viewport::vegetation_ground::VegetationGroundCursor;
 
-#[derive(SystemParam)]
-pub(super) struct TerrainSidebarInputGate<'w> {
-    numeric: Res<'w, SceneEditorNumericScrubMouseGuard>,
-    text: Res<'w, EditorTextInputGuard>,
-    browser: Option<Res<'w, SceneBrowserState>>,
-    drag: Option<Res<'w, SceneBrowserDragState>>,
-    deletion: Option<Res<'w, SceneDeletionTask>>,
-    conflict: Option<Res<'w, TerrainExternalChangeState>>,
-}
-
-impl TerrainSidebarInputGate<'_> {
-    pub(super) fn modal_blocked(&self) -> bool {
-        self.browser.as_ref().is_some_and(|s| s.dialog.is_some())
-            || self.drag.as_ref().is_some_and(|s| s.blocks_other_mouse())
-            || self.deletion.as_ref().is_some_and(|s| s.busy())
-            || self.conflict.as_ref().is_some_and(|s| s.modal_open())
-    }
-
-    pub(super) fn blocked(&self) -> bool {
-        self.numeric.blocked()
-            || self.text.block_shortcuts
-            || self
-                .browser
-                .as_ref()
-                .is_some_and(|state| state.dialog.is_some())
-            || self
-                .drag
-                .as_ref()
-                .is_some_and(|state| state.blocks_other_mouse())
-            || self.deletion.as_ref().is_some_and(|state| state.busy())
-            || self
-                .conflict
-                .as_ref()
-                .is_some_and(|state| state.modal_open())
-    }
-}
-
 pub(super) fn handle_tabs(
     tabs: Query<(&EditorButtonClick, &TerrainSidebarTab), Changed<EditorButtonClick>>,
-    gate: TerrainSidebarInputGate,
+    gate: SidebarInput,
     sidebar: Res<SceneEditorSidebarState>,
     mut editor: ResMut<SceneEditorState>,
     mut state: ResMut<TerrainSidebarState>,
 ) {
-    if !editor.open
-        || editor.close_requested
-        || editor.new_scene_dialog_open
+    if gate.blocked(&editor)
         || !sidebar.tool_page_visible(EditorLeftSidebarTab::Terrain)
-        || gate.blocked()
     {
         return; // 仍执行Changed查询推进tick，模态/拖动期间的点击不会在解锁后重放。
     }

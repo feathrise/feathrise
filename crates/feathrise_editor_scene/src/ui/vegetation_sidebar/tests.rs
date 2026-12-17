@@ -746,6 +746,47 @@ fn existing_six_row_pool_copy_on_write_and_delete_transactions_are_preserved() {
 }
 
 #[test]
+fn vegetation_numeric_field_cancels_an_old_revision_and_rejects_modal_commits() {
+    use feathrise_editor_core::EditorHostOverlay;
+    use feathrise_editor_ui::{
+        ActiveNumericInput, NumericInputCommitOutcome, NumericInputCommitSource,
+        NumericInputCommitted, NumericInputDisabled, NumericInputScrubSensitivityChanged,
+        NumericInputScrubSensitivityCommitted, NumericInputValue, NumericValue,
+    };
+
+    let (mut app, ..) = page(false);
+    app.add_message::<NumericInputCommitted>()
+        .add_message::<NumericInputScrubSensitivityChanged>()
+        .add_message::<NumericInputScrubSensitivityCommitted>()
+        .add_systems(Update, handle_vegetation_numeric_input.in_set(SceneEditorSystemSet::Input));
+    // 侧栏只有优先级使用有符号整数。沿用真实挂载的输入根，不构造另一套字段。
+    let world = app.world_mut();
+    let root = world.query_filtered::<(Entity, &NumericInputValue), With<NumericInputRoot>>()
+        .iter(world).find(|(_, value)| matches!(value.0, NumericValue::I32(_))).unwrap().0;
+    assert!(world.get::<NumericInputDisabled>(root).is_none());
+    world.resource_mut::<ActiveNumericInput>().entity = Some(root);
+    app.update();
+    app.world_mut().resource_mut::<Messages<NumericInputSetValue>>().clear();
+    app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1;
+    app.update();
+    assert!(app.world_mut().resource_mut::<Messages<NumericInputSetValue>>().drain()
+        .any(|update| update.entity == root && update.cancel_edit && update.value == NumericValue::I32(-3)));
+
+    app.world_mut().resource_mut::<ActiveNumericInput>().entity = None;
+    app.insert_resource(EditorHostOverlay { active: true });
+    app.world_mut().write_message(NumericInputCommitted {
+        entity: root, value: NumericValue::I32(5), outcome: NumericInputCommitOutcome::Accepted,
+        source: NumericInputCommitSource::Text, changed: true, edited: true,
+    });
+    app.update();
+    assert!(app.world().get::<NumericInputDisabled>(root).is_some());
+    let session = app.world().resource::<EditorAuthoringSession>();
+    assert!(session.undo.is_empty());
+    let vegetation = session.draft.as_ref().unwrap().vegetation.as_ref().unwrap();
+    assert_eq!(vegetation.authoring.as_ref().unwrap().layers[0].priority, -3);
+}
+
+#[test]
 fn real_cjk_layout_fits_narrow_sidebar_scales_dpi_and_long_values() {
     let (mut app, host, scroll) = page(false);
     let world = app.world_mut();

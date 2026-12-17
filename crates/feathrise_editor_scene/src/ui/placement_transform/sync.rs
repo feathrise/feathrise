@@ -3,8 +3,8 @@
 use feathrise_editor_ui::UiInteraction;
 use bevy::prelude::*; // Commands、Node、文本、颜色、查询和资源。
 use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, NumericInputConfig, NumericInputDisabled,
-    NumericInputScrubConfig, NumericInputSetValue, NumericInputValue, NumericValue,
+    NumericFieldSync, NumericInputConfig, NumericInputDisabled, NumericInputScrubConfig,
+    NumericInputValue, NumericRefresh, NumericValue,
     normalize_numeric_value, round_to_decimals,
 };
 use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementHeightMode}; // 摘要与两种持久高度模式选中态读取正式数据枚举。
@@ -23,7 +23,8 @@ use crate::ui::gltf_browser::EditorGltfBrowserState; // 完整实例选择和O(1
 /// 选择、撤销、设置或结构换代后原地同步完整资产属性面板。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_placement_transform_panel(
-    mut commands: Commands,               // 增删公共NumericInputDisabled标记。
+    modals: crate::ui::input_ownership::EditorModals,
+    mut commands: Commands, // 切换源节点标记，按需挂载灯光和风场特有控件。
     special_controls: Query<(Entity, Has<super::scene::LightControlsInstalled>, Has<super::scene::WindZoneControlsInstalled>),
         With<SceneEditorPlacementTransformPanel>>,
     editor: Res<SceneEditorState>,          // F12与当前场景状态决定可编辑性。
@@ -33,8 +34,7 @@ pub(crate) fn sync_placement_transform_panel(
         Option<Res<crate::ui::scene_motion::Workbench>>, Option<Res<crate::viewport::placement_move::PlacementMoveState>>,
         Option<Res<crate::ui::scene_source_glb::SourceNodeInspector>>), // 网格、动画和灯光手势共享所选对象的属性。
     mut state: ResMut<PlacementTransformInputState>, // 吸附目标失效时收口模式，活动期间禁用数字框。
-    active: Res<ActiveNumericInput>,      // 字符缓冲期间不得覆盖显示或规格。
-    active_scrub: Res<ActiveNumericInputScrub>, // 左右拖动期间不得覆盖数值和倍率。
+    mut fields: NumericFieldSync,
     mut panels: Query<
         (&mut Node, Option<&PlacementPropertiesSection>, Has<SceneEditorCuboidGeometryRow>, Has<SceneEditorAnimationRotationRow>),
         (
@@ -57,7 +57,6 @@ pub(crate) fn sync_placement_transform_panel(
         &mut NumericInputConfig,      // X/Z随场景清单动态更新范围。
         &mut NumericInputScrubConfig, // 左拖范围和三类持久倍率。
     )>,
-    mut set_values: MessageWriter<NumericInputSetValue>, // 外部作者值通过公共桥同步并取消旧缓冲。
     mut buttons: Query<
         (
             &UiInteraction,
@@ -194,15 +193,8 @@ pub(crate) fn sync_placement_transform_panel(
     // 旧清单的占位矩形不限制普通摆放。只有地形块的局部 X/Z 使用所属地形范围。
     let bounds = record.filter(|record| record.terrain_patch.is_some())
         .and_then(|record| crate::authoring::placement_record_bounds(session.draft.as_ref()?, record).ok());
-    let context_editable = visible
-        && !mesh_editing
-        && !editor.close_requested
-        && !session.saving
-        && !editor.new_scene_dialog_open
-        && !editor.scene_transition_in_progress
-        && editor.pending_scene_transition.is_none()
-        && !editor.unsaved_changes_confirmation_open()
-        && !state.relocation_armed(); // 建筑只能走五点地基受检动作，禁用七个普通任意数值入口。
+    let input_allowed = !modals.blocks_scene_edit(&editor);
+    let context_editable = visible && input_allowed && !mesh_editing && !session.saving && !state.relocation_armed(); // 建筑只能走五点地基受检动作，禁用七个普通任意数值入口。
     let displayed_record = record.map(|record| target.as_ref().and_then(|target| moving?.light_preview(&target.scene_id, &record.id)).unwrap_or(record));
     for (entity, field, was_source, current, disabled, mut config, mut scrub) in &mut inputs {
         let node = axes.filter(|_| field.is_axis());
@@ -225,32 +217,26 @@ pub(crate) fn sync_placement_transform_panel(
                 round_to_decimals(value, field.decimals())
             })
         };
-        let enabled = !rebound && value.is_some() && (!disabled || active_scrub.entity != Some(entity))
+        let enabled = input_allowed && !rebound && value.is_some() && (!disabled || fields.active_scrub.entity != Some(entity))
             && node.map_or_else(|| context_editable && (!is_building || field.is_lod())
                 && field.available_in_mode(editing_animation)
                 && (!field.is_cutout() || has_cutout)
                 && record.is_some_and(|record| field.supported_by(record))
                 && animation_target.is_none_or(|(workbench, target)| !field.is_animation_pose()
                     || workbench.can_pose(&target.scene_id, &target.placement_id)), |node| node.enabled);
-        if enabled == disabled {
-            if enabled { commands.entity(entity).remove::<NumericInputDisabled>(); }
-            else { commands.entity(entity).insert(NumericInputDisabled); }
-        }
-        if !rebound && (active.entity == Some(entity) || active_scrub.entity == Some(entity)) {
-            continue;
-        }
-        let spec = if node.is_some() { super::TransformInputs::Source.spec(*field) }
-            else { field.spec(bounds, editing_animation) };
-        if config.0 != spec { config.0 = spec; }
-        let next = value.map(|n| normalize_numeric_value(NumericValue::F32(n), spec));
-        let mut drag = field.scrub_config(settings, bounds, node.is_some() || editing_animation);
+        let binding = if node.is_some() { super::TransformInputs::Source } else { super::TransformInputs::Placement };
+        let property = field.numeric_property(bounds, editing_animation, binding)
+            .with_sensitivity(settings, field.scrub_field());
+        let next = value.map(|n| normalize_numeric_value(NumericValue::F32(n), property.input));
+        // 实体跨来源复用时，即使新旧读数相同，也必须终止前一节点的字符和拖动会话。
+        let policy = if rebound { NumericRefresh::Rebind } else { NumericRefresh::Idle };
+        if !fields.sync(entity, current, disabled, enabled, next, policy) { continue; }
+        if config.0 != property.input { config.0 = property.input; }
+        let mut drag = property.scrub;
         if node.is_some() && field.scale_axis().is_some() && let Some(shown) = next.and_then(|n| n.as_f32()) {
             drag = crate::ui::scene_source_glb::node_scale_scrub(drag, shown);
         }
         scrub.set_if_neq(drag);
-        if rebound || next.is_some_and(|value| value != current.0) {
-            set_values.write(NumericInputSetValue { entity, value: next.unwrap_or(current.0), cancel_edit: true });
-        }
     }
 
     for (interaction, button, mut node, mut background, mut border) in &mut buttons {

@@ -27,11 +27,9 @@ use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 #[derive(SystemParam)]
 pub(in super::super) struct SearchGate<'w> {
     guard: Res<'w, EditorTextInputGuard>,
+    escape: Option<Res<'w, crate::ui::input_ownership::TextEscape>>,
     mouse: Res<'w, SceneEditorNumericScrubMouseGuard>,
-    settings: Option<Res<'w, SceneEditorSettingsState>>,
-    browser: Option<Res<'w, SceneBrowserState>>,
-    deletion: Option<Res<'w, SceneDeletionTask>>,
-    conflict: Option<Res<'w, crate::authoring::TerrainExternalChangeState>>,
+    modals: crate::ui::input_ownership::EditorModals<'w>,
     menu: Option<Res<'w, crate::ui::asset_preview::AssetTabMenuState>>,
     available: Res<'w, crate::ui::external_files::ExternalEditors>,
     floating: Option<Res<'w, crate::ui::file_manager::browser::BrowserSessions>>,
@@ -62,25 +60,7 @@ impl SearchGate<'_> {
     }
 
     fn blocked_with_mouse(&self, editor: &SceneEditorState, mouse_blocked: bool) -> bool {
-        !editor.open
-            || editor.close_requested
-            || editor.new_scene_dialog_open
-            || editor.pending_scene_transition.is_some()
-            || self.guard.block_shortcuts
-            || mouse_blocked
-            || self.settings.as_ref().is_some_and(|state| state.open)
-            || self
-                .browser
-                .as_ref()
-                .is_some_and(|state| state.dialog.is_some())
-            || self
-                .deletion
-                .as_ref()
-                .is_some_and(|state| state.confirmation.is_some())
-            || self
-                .conflict
-                .as_ref()
-                .is_some_and(|state| state.modal_open())
+        self.modals.blocks_background(editor) || self.guard.block_shortcuts || mouse_blocked
             || self.menu.as_ref().is_some_and(|state| state.owns_mouse())
     }
 }
@@ -248,12 +228,15 @@ pub(super) fn input(
         }
         keys.clear_just_pressed(KeyCode::KeyF); // 与当前文件Ctrl+F共享实体键盘，先消费组合边沿。
     }
-    if form_input && shown && focus.get().is_some_and(|entity| fields.contains(entity)) {
-        if keys.just_pressed(KeyCode::Enter) {
+    if form_input && shown {
+        if keys.just_pressed(KeyCode::Enter) && focus.get().is_some_and(|entity| fields.contains(entity)) {
             actions.push((SearchAction::Submit, false, false));
             keys.clear_just_pressed(KeyCode::Enter);
         }
-        if keys.just_pressed(KeyCode::Escape) {
+        if keys.just_pressed(KeyCode::Escape)
+            && crate::ui::input_ownership::TextEscape::owner(&focus, gate.escape.as_deref())
+                .is_some_and(|entity| fields.contains(entity))
+        {
             actions.push((SearchAction::Toggle, false, false));
             keys.clear_just_pressed(KeyCode::Escape);
         }

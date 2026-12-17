@@ -3,11 +3,11 @@
 use bevy::prelude::*; // ECS查询、Commands、资源和字体加载。
 use feathrise_editor_core::EditorSettings; // 右拖松手持久化字段独立灵敏度。
 use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, NumericInputChanged, NumericInputCommitOutcome,
+    ActiveNumericInput, NumericFieldSync, NumericInputChanged, NumericInputCommitOutcome,
     NumericInputCommitSource, NumericInputCommitted, NumericInputDisabled, NumericInputScrubConfig,
     NumericInputScrubSensitivityChanged, NumericInputScrubSensitivityCommitted,
-    NumericInputSetValue, NumericInputValue, NumericScrubFieldOptions, NumericScrubFieldStyle,
-    format_numeric_value, spawn_numeric_scrub_field,
+    NumericInputSetValue, NumericInputValue, NumericProperty, NumericRefresh, NumericScrubFieldStyle,
+    format_numeric_value,
 }; // 开箱即用字段拥有完整视觉、输入模型、左右拖和左键单击精确输入。
 
 use crate::authoring::EditorAuthoringSession; // 当前作者草稿、修订、撤销和编译门。
@@ -15,9 +15,8 @@ use crate::resources::SceneEditorState; // 当前植被选择与用户可见状�
 use crate::ui::scene::FONT_PATH; // 动态公共字段与F12静态文字使用同一中文字体。
 
 use super::transaction::{
-    VegetationNumericFocus, apply_exact_value, apply_scrub_value, begin_scrub, finish_scrub, focus,
-    restore_scrub_raw_origin, rollback_scrub, scrub_identity, scrub_mut, selected_numeric,
-    set_focus, set_scrub, take_focus, take_scrub, target_is_current,
+    VegetationNumericFocus, apply_exact_value, apply_scrub_value, begin_scrub, finish_scrub,
+    restore_scrub_raw_origin, rollback_scrub, scrub_identity, selected_numeric,
 }; // 所有作者变更都通过稳定ID事务边界。
 use super::{VegetationNumericInput, VegetationNumericInputSlot, VegetationNumericInputState}; // 根与槽位marker以及唯一焦点/拖动状态。
 
@@ -33,30 +32,12 @@ pub(crate) fn setup_vegetation_numeric_inputs(
     let font: Handle<Font> = feathrise_editor_core::editor_font(&asset_server, FONT_PATH); // 五个字段共享一个字体句柄。
     for (slot, marker) in &slots {
         let kind = marker.0; // 冻结字段身份供根marker、规格和设置槽共同使用。
-        let options = NumericScrubFieldOptions::new(
-            kind.label(),
-            kind.unit(),
-            kind.initial_value(),
-            kind.spec(),
-            kind.scrub_config(&settings),
-        )
-        .with_style(NumericScrubFieldStyle {
-            width: VEGETATION_NUMERIC_FIELD_WIDTH, // 创建后使用槽位百分比宽度，不限制侧栏尺寸。
-            height: 24.0,                          // 与邻近操作行保持可点击高度。
-            ..default()                            // 字号、圆角和间距沿用公共专业样式。
-        });
+        let property = kind.property().with_sensitivity(&settings, kind.scrub_field());
         commands.entity(slot).with_children(|parent| {
-            let root = spawn_numeric_scrub_field(
-                parent, VegetationNumericInput(kind), font.clone(), options,
+            property.spawn(
+                parent, VegetationNumericInput(kind), font.clone(), kind.initial_value(),
+                NumericScrubFieldStyle { width: VEGETATION_NUMERIC_FIELD_WIDTH, height: 24.0, ..default() },
             );
-            // 图层字段沿用原类型化速度槽，统一保存到当前工程。
-            parent.commands().entity(root).remove::<feathrise_editor_ui::NumericInputScrubSettingsKey>().entry::<Node>().and_modify(
-                |mut node| {
-                    node.width = percent(100);
-                    node.min_width = px(0);
-                    node.max_width = percent(100);
-                },
-            ); // 仅一次适配原公共控件根；数值规格、实时拖动和撤销协议不变。
         });
     }
 }
@@ -64,6 +45,7 @@ pub(crate) fn setup_vegetation_numeric_inputs(
 /// 左键单击字符编辑提交和右键灵敏度提交；左拖Scrub由独立事务系统收口。
 #[allow(clippy::too_many_arguments)] // 输入消息、稳定目标、设置和取消桥均是明确业务边界。
 pub(crate) fn handle_vegetation_numeric_input(
+    modals: crate::ui::input_ownership::EditorModals,
     mut committed: MessageReader<NumericInputCommitted>,
     mut sensitivity_changed: MessageReader<NumericInputScrubSensitivityChanged>,
     mut sensitivity_committed: MessageReader<NumericInputScrubSensitivityCommitted>,
@@ -75,45 +57,8 @@ pub(crate) fn handle_vegetation_numeric_input(
     mut session: ResMut<EditorAuthoringSession>,
     mut settings: ResMut<EditorSettings>,
 ) {
-    let active_vegetation = active.entity.and_then(|entity| {
-        inputs
-            .get(entity)
-            .ok()
-            .map(|(_, marker)| (entity, marker.0))
-    }); // 只接管本面板根，水位和笔刷仍由各自reader处理。
-    if let Some((entity, kind)) = active_vegetation {
-        let selected = selected_numeric(kind, &editor, &session);
-        let focus_matches = focus(&state).is_some_and(|focus| {
-            focus.entity == entity
-                && selected
-                    .as_ref()
-                    .is_some_and(|selected| selected.target == focus.target && selected.editable)
-        });
-        if !focus_matches {
-            if let Some(selected) = selected.filter(|selected| selected.editable) {
-                set_focus(
-                    &mut state,
-                    Some(VegetationNumericFocus {
-                        entity,
-                        target: selected.target,
-                    }),
-                ); // 左键单击激活首帧冻结场景、层、组、字段和作者修订。
-                editor.status = format!(
-                    "正在精确输入{}；Enter或点击空白提交，Esc恢复原值",
-                    kind.label()
-                );
-            } else {
-                set_values.write(NumericInputSetValue {
-                    entity,
-                    value: kind.initial_value(),
-                    cancel_edit: true,
-                }); // 锁定、规则切换或草稿失效时立即释放隐藏字符缓冲。
-                set_focus(&mut state, None);
-                editor.status = format!("当前{}不可编辑", kind.label());
-            }
-        }
-    }
-
+    let blocked = modals.blocks_scene_edit(&editor);
+    // 同帧从 A 转向 B 时先消费 A 冻结的目标，再为 B 建立绑定。
     for event in committed.read() {
         let Ok((_, marker)) = inputs.get(event.entity) else {
             continue; // 其他公共数字框的消息由各自业务reader消费。
@@ -121,12 +66,9 @@ pub(crate) fn handle_vegetation_numeric_input(
         if event.source == NumericInputCommitSource::Scrub {
             continue; // 左拖松手只允许事务系统形成一条作者命令。
         }
-        let bound_target = focus(&state)
-            .filter(|focus| focus.entity == event.entity)
-            .map(|focus| focus.target.clone()); // 先复制冻结身份再结束焦点。
-        if focus(&state).is_some_and(|focus| focus.entity == event.entity) {
-            let _ = take_focus(&mut state); // Accepted/Canceled/Rejected均结束本次业务绑定。
-        }
+        let bound_target = state.focus.take_if(|focus| focus.entity == event.entity)
+            .map(|focus| focus.target);
+        if blocked { continue; }
         match event.outcome {
             NumericInputCommitOutcome::Canceled => {
                 editor.status = format!("已取消{}精确输入；原值保持不变", marker.0.label());
@@ -142,7 +84,7 @@ pub(crate) fn handle_vegetation_numeric_input(
             NumericInputCommitOutcome::Accepted => {} // 有效字符提交进入作者域完整复核。
         }
         let target = bound_target.or_else(|| {
-            selected_numeric(marker.0, &editor, &session).map(|selected| selected.target)
+            selected_numeric(&editor, &session).map(|selected| selected.freeze(marker.0))
         }); // 防御左键单击激活和提交恰好发生在同一帧。
         let Some(target) = target else {
             editor.status = format!("{}提交时没有有效作者目标", marker.0.label());
@@ -153,11 +95,11 @@ pub(crate) fn handle_vegetation_numeric_input(
                 editor.status = format!(
                     "{}已精确设为{}；正在编译正式植被结果",
                     marker.0.label(),
-                    format_numeric_value(event.value, marker.0.spec().with_decimals(2)),
+                    format_numeric_value(event.value, marker.0.property().input.with_decimals(2)),
                 );
             }
             Ok(false) => {
-                let value = format_numeric_value(event.value, marker.0.spec().with_decimals(2));
+                let value = format_numeric_value(event.value, marker.0.property().input.with_decimals(2));
                 editor.status = format!("{}保持{value}", marker.0.label());
             }
             Err(error) => editor.status = error, // 失败不污染草稿、撤销栈或编译修订。
@@ -178,28 +120,44 @@ pub(crate) fn handle_vegetation_numeric_input(
         let Ok((_, marker)) = inputs.get(event.entity) else {
             continue;
         };
-        if marker.0.sensitivity_changed(&settings, event.after) {
-            marker.0.set_sensitivity(&mut settings, event.after); // 拖回起点不取得可变资源，避免无意义自动保存。
-        }
+        let field = marker.0.scrub_field();
+        NumericProperty::commit_sensitivity(&mut settings, field, event.after);
         editor.status = format!(
             "{}拖动灵敏度已设为 ×{:.3}",
             marker.0.label(),
-            marker.0.sensitivity(&settings),
+            NumericProperty::sensitivity(&settings, field),
         );
     }
 
-    let focused_is_valid = focus(&state).is_some_and(|focus| {
-        target_is_current(&focus.target, &editor, &session)
-            && selected_numeric(focus.target.kind, &editor, &session)
-                .is_some_and(|selected| selected.editable)
-    });
-    if focus(&state).is_some() && active_vegetation.is_none() && !focused_is_valid {
-        set_focus(&mut state, None); // 草稿换代后不能把迟到失焦消息写到另一层。
+    let Some((entity, marker)) = active.entity.and_then(|entity| inputs.get(entity).ok()) else {
+        if state.focus.is_some() { state.focus = None; }
+        return;
+    };
+    let kind = marker.0;
+    let selected = selected_numeric(&editor, &session);
+    if let Some(selection) = selected.filter(|selection| !blocked && selection.editable(kind)) {
+        match state.focus.as_ref().filter(|focus| focus.entity == entity) {
+            Some(focus) if focus.target.kind == kind && selection.matches(&focus.target) => return,
+            None => {
+                state.focus = Some(VegetationNumericFocus { entity, target: selection.freeze(kind) });
+                editor.status = format!("正在精确输入{}；Enter或点击空白提交，Esc恢复原值", kind.label());
+                return;
+            }
+            _ => {} // 同一输入根已经换层或换代，不能把旧缓冲直接重新绑定。
+        }
     }
+    state.focus = None;
+    set_values.write(NumericInputSetValue {
+        entity,
+        value: selected.map_or_else(|| kind.initial_value(), |selection| selection.value(kind)),
+        cancel_edit: true,
+    });
+    editor.status = format!("{}目标已改变或不可编辑，已取消输入", kind.label());
 }
 
 /// 消费左拖Changed并实时修改一个小型作者标量，Scrub松手只形成一条完整撤销。
 pub(crate) fn apply_vegetation_numeric_scrub(
+    modals: crate::ui::input_ownership::EditorModals,
     mut changed: MessageReader<NumericInputChanged>,
     mut committed: MessageReader<NumericInputCommitted>,
     inputs: Query<(Entity, &VegetationNumericInput)>,
@@ -207,7 +165,9 @@ pub(crate) fn apply_vegetation_numeric_scrub(
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
 ) {
+    let blocked = modals.blocks_scene_edit(&editor);
     for event in changed.read() {
+        if blocked { continue; }
         let Ok((_, marker)) = inputs.get(event.entity) else {
             continue; // 只消费植被根的左拖实际值。
         };
@@ -215,13 +175,8 @@ pub(crate) fn apply_vegetation_numeric_scrub(
             continue; // 外部换代回滚后，同一次物理拖动的第三个及后续Changed不得重新begin。
         }
         if scrub_identity(&state).is_none() {
-            let Some(selected) = selected_numeric(marker.0, &editor, &session) else {
-                state.abort_scrub_until_release(event.entity, marker.0); // 首个Changed无稳定目标时也等到松键再重试。
-                editor.status = format!("当前没有可编辑的{}目标", marker.0.label());
-                continue;
-            };
-            match begin_scrub(event.entity, &editor, &session, selected) {
-                Ok(transaction) => set_scrub(&mut state, transaction), // 第一次真实变化才冻结起点。
+            match begin_scrub(event.entity, &editor, &session, marker.0) {
+                Ok(transaction) => state.scrub = Some(transaction), // 第一次真实变化才冻结起点。
                 Err(error) => {
                     state.abort_scrub_until_release(event.entity, marker.0); // 建立失败后的余下Changed全部丢弃。
                     editor.status = error;
@@ -230,7 +185,7 @@ pub(crate) fn apply_vegetation_numeric_scrub(
             }
         }
         if scrub_identity(&state) != Some((event.entity, marker.0)) {
-            if let Some(transaction) = take_scrub(&mut state) {
+            if let Some(transaction) = state.scrub.take() {
                 rollback_scrub(&mut session, &transaction); // 跨根迟到消息不能遗留无历史参数变化。
             }
             state.abort_scrub_until_release(event.entity, marker.0); // 当前物理捕获根保持拒绝到对应松键。
@@ -238,7 +193,7 @@ pub(crate) fn apply_vegetation_numeric_scrub(
             continue;
         }
         let result = {
-            let Some(transaction) = scrub_mut(&mut state) else {
+            let Some(transaction) = state.scrub.as_mut() else {
                 continue;
             };
             apply_scrub_value(&editor, &mut session, transaction, event.value)
@@ -248,12 +203,12 @@ pub(crate) fn apply_vegetation_numeric_scrub(
                 editor.status = format!(
                     "正在拖动{}：{}；松手后编译一次正式结果",
                     marker.0.label(),
-                    format_numeric_value(event.value, marker.0.spec().with_decimals(2)),
+                    format_numeric_value(event.value, marker.0.property().input.with_decimals(2)),
                 ); // 列表文字随草稿Changed即时刷新，正式大图编译仍等待松手。
             }
             Ok(false) => {} // 同一吸附档不重复更新状态或分配快照。
             Err(error) => {
-                if let Some(transaction) = take_scrub(&mut state) {
+                if let Some(transaction) = state.scrub.take() {
                     rollback_scrub(&mut session, &transaction); // 目标失效时恢复仍由本拖动拥有的值。
                     state.abort_scrub_until_release(transaction.entity, transaction.target.kind); // 外部修订/场景换代后吞掉余下物理Changed。
                 }
@@ -272,10 +227,10 @@ pub(crate) fn apply_vegetation_numeric_scrub(
         if state.release_aborted_scrub(event.entity, marker.0) {
             continue; // 异常事务已owned-field回滚；松键只清拒绝门，不进入finish或编译。
         }
-        let Some(transaction) = take_scrub(&mut state) else {
+        let Some(transaction) = state.scrub.take() else {
             continue; // 未越过阈值或未改变吸附档不建立作者事务。
         };
-        if transaction.entity != event.entity || transaction.target.kind != marker.0 {
+        if blocked || transaction.entity != event.entity || transaction.target.kind != marker.0 {
             rollback_scrub(&mut session, &transaction);
             editor.status = "植被拖动结束消息与活动事务不匹配，已恢复安全起点".to_owned();
             continue;
@@ -316,12 +271,11 @@ pub(crate) fn apply_vegetation_numeric_scrub(
 /// 撤销、切层、规则切换和设置加载后原地同步值、禁用状态与下一次拖动倍率。
 #[allow(clippy::too_many_arguments)] // 四类公共模型状态需要在一个稳定遍历中保持一致。
 pub(crate) fn sync_vegetation_numeric_inputs(
-    mut commands: Commands,
+    modals: crate::ui::input_ownership::EditorModals,
+    mut fields: NumericFieldSync,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     settings: Res<EditorSettings>,
-    active: Res<ActiveNumericInput>,
-    active_scrub: Res<ActiveNumericInputScrub>,
     mut state: ResMut<VegetationNumericInputState>,
     mut inputs: Query<(
         Entity,
@@ -330,27 +284,25 @@ pub(crate) fn sync_vegetation_numeric_inputs(
         &mut NumericInputScrubConfig,
         Has<NumericInputDisabled>,
     )>,
-    mut set_values: MessageWriter<NumericInputSetValue>,
 ) {
+    let blocked = modals.blocks_scene_edit(&editor);
     let scrub_needs_fallback = state.scrub.as_ref().is_some_and(|transaction| {
         let root_matches = inputs
             .get(transaction.entity)
             .ok()
             .is_some_and(|(_, marker, _, _, _)| marker.0 == transaction.target.kind); // 根换代不能把旧事务串到同位置的新字段。
-        let target_matches = target_is_current(&transaction.target, &editor, &session)
-            && selected_numeric(transaction.target.kind, &editor, &session)
-                .is_some_and(|selected| selected.editable); // 场景、稳定层组、修订、锁定和规则必须仍连续。
-        !editor.open
-            || editor.close_requested
-            || editor.new_scene_dialog_open
+        let target_matches = selected_numeric(&editor, &session).is_some_and(|selected| {
+            selected.matches(&transaction.target) && selected.editable(transaction.target.kind)
+        }); // 场景、稳定层组、修订、锁定和规则必须仍连续。
+        blocked
             || session.saving
-            || active_scrub.entity != Some(transaction.entity)
+            || fields.active_scrub.entity != Some(transaction.entity)
             || !root_matches
             || !target_matches
     }); // 强制隐藏、根/场景换代或物理捕获消失时必须先owned-field恢复，不能直接drop live事务。
     if scrub_needs_fallback {
-        let transaction = take_scrub(&mut state).expect("上方已确认存在orphaned植被拖动"); // 保留完整raw起点直到恢复结束。
-        let captured_root_still_current = active_scrub.entity == Some(transaction.entity)
+        let transaction = state.scrub.take().expect("上方已确认存在orphaned植被拖动"); // 保留完整raw起点直到恢复结束。
+        let captured_root_still_current = fields.active_scrub.entity == Some(transaction.entity)
             && inputs
                 .get(transaction.entity)
                 .ok()
@@ -379,10 +331,10 @@ pub(crate) fn sync_vegetation_numeric_inputs(
         }
     }
     if !editor.open {
-        let _ = take_focus(&mut state); // 强制隐藏后精确字符稳定身份也不能跨会话保留。
+        state.focus = None; // 强制隐藏后精确字符稳定身份也不能跨会话保留。
         state.aborted_scrub = None; // 关闭会话释放任何尚在等待旧release的拒绝门。
     } else if let Some((entity, kind)) = state.aborted_scrub {
-        let aborted_root_is_current = active_scrub.entity == Some(entity)
+        let aborted_root_is_current = fields.active_scrub.entity == Some(entity)
             && inputs
                 .get(entity)
                 .ok()
@@ -391,32 +343,11 @@ pub(crate) fn sync_vegetation_numeric_inputs(
             state.aborted_scrub = None; // 根换代后旧release不会到达，安全解除拒绝门。
         }
     }
-    for (entity, marker, current, mut scrub, disabled) in &mut inputs {
-        let selected = selected_numeric(marker.0, &editor, &session);
-        let should_enable = selected.as_ref().is_some_and(|selected| selected.editable);
-        if should_enable == disabled {
-            if should_enable {
-                commands.entity(entity).remove::<NumericInputDisabled>();
-            } else {
-                commands.entity(entity).insert(NumericInputDisabled);
-            } // 锁定和组规则变化在同一Presentation阶段更新命中与公共暗色视觉。
-        }
-        if active_scrub.entity != Some(entity) {
-            let sensitivity = marker.0.sensitivity(&settings);
-            if scrub.sensitivity != sensitivity {
-                scrub.sensitivity = sensitivity; // 设置重载只影响下一次拖动，不改变正在进行的快照。
-            }
-        }
-        if active.entity == Some(entity) || active_scrub.entity == Some(entity) {
-            continue; // 字符缓冲和指针捕获期间业务同步不得覆盖显示。
-        }
-        let target = selected.map_or_else(|| marker.0.initial_value(), |selected| selected.value);
-        if current.0 != target {
-            set_values.write(NumericInputSetValue {
-                entity,
-                value: target,
-                cancel_edit: true,
-            }); // 撤销、重做、切层和规则切换统一走公共外部赋值桥。
-        }
+    let selected = selected_numeric(&editor, &session);
+    for (entity, marker, current, scrub, disabled) in &mut inputs {
+        let enabled = !blocked && selected.is_some_and(|selected| selected.editable(marker.0));
+        let target = selected.map_or_else(|| marker.0.initial_value(), |selected| selected.value(marker.0));
+        fields.sync_sensitivity(entity, scrub, &settings, marker.0.scrub_field());
+        fields.sync(entity, current, disabled, enabled, Some(target), NumericRefresh::Idle);
     }
 }

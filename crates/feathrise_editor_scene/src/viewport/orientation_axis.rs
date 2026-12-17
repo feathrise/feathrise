@@ -11,7 +11,6 @@ use bevy::ui::{FocusPolicy, RelativeCursorPosition};
 use feathrise_editor_ui::EditorButtonClick;
 
 use crate::components::{SceneEditorCamera, SceneEditorOrientationAxisEndpoint, SceneEditorOrientationAxisLine, SceneEditorOrientationAxisRoot};
-use crate::resources::SceneEditorNumericScrubMouseGuard;
 #[cfg(test)]
 use crate::resources::{SceneEditorState, SceneEditorViewportState};
 use super::{components::{DocumentCanvas, ViewportCanvas, ViewportHost}, context::Views, navigation::NavigationGate};
@@ -227,7 +226,6 @@ pub(crate) fn axis_angles(axis: Vec3, positive: bool) -> (f32, f32) {
 /// UI只更新观察状态，不改作者记录、对象选择或几何事务。
 pub(crate) fn orientation_axis_input(
     mut views: Views,
-    guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
     gate: NavigationGate,
     mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     endpoints: Query<
@@ -249,8 +247,7 @@ pub(crate) fn orientation_axis_input(
     >,
     nodes: Query<(&Node, Option<&ChildOf>)>,
 ) {
-    if gate.blocked() || guard.as_ref().is_some_and(|guard| guard.blocked())
-        || views.rigging_owns_mouse()
+    if gate.blocked()
         || mesh.as_ref().is_some_and(|mesh| mesh.moving())
     {
         return;

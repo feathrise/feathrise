@@ -1,5 +1,4 @@
 //! 空气墙底部和顶部共用专业数值输入及单次撤销事务。
-mod contract;
 mod scene;
 mod sync;
 #[cfg(test)]
@@ -19,14 +18,10 @@ use feathrise_editor_core::SceneEditorScrubField;
 use feathrise_editor_ui::{
     ActiveNumericInput, NumericInputChanged, NumericInputCommitOutcome, NumericInputCommitSource,
     NumericInputCommitted, NumericInputScrubSensitivityCommitted, NumericInputSetValue,
-    NumericValue,
+    NumericProperty, NumericValue,
 };
-use contract::input_contract;
 pub(crate) use scene::setup_boundary_thickness_input;
 pub(crate) use sync::sync_boundary_thickness_input;
-
-const SCRUB_SENSITIVITY_MIN: f32 = 0.01;
-const SCRUB_SENSITIVITY_MAX: f32 = 100.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum BoundaryField {
@@ -41,8 +36,8 @@ impl BoundaryField {
             Self::Top => "顶部高度",
         }
     }
-    fn range(self) -> (f32, f32) {
-        (f32::MIN, f32::MAX)
+    fn property(self) -> NumericProperty<'static> {
+        NumericProperty::linear(self.label(), "m", 2, (f32::MIN, f32::MAX), 0.01, 0.05)
     }
     fn get(self, path: &SceneBoundaryPath) -> f32 {
         let shape = super::BoundaryShape::from(path);
@@ -234,6 +229,7 @@ fn reset(
 }
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_boundary_thickness_input(
+    modals: crate::ui::input_ownership::EditorModals,
     mut changed: MessageReader<NumericInputChanged>,
     mut committed: MessageReader<NumericInputCommitted>,
     mut sensitivities: MessageReader<NumericInputScrubSensitivityCommitted>,
@@ -246,7 +242,7 @@ pub(crate) fn handle_boundary_thickness_input(
     mut values: MessageWriter<NumericInputSetValue>,
 ) {
     let enabled =
-        editor.open && !editor.close_requested && !editor.new_scene_dialog_open && !session.saving;
+        !modals.blocks_scene_edit(&editor) && !session.saving;
     if let Some(entity) = active.entity.filter(|entity| inputs.contains(*entity)) {
         if state.focus.as_ref().is_none_or(|(root, _)| *root != entity) {
             state.focus = cached_target(&session, &mut state).map(|(target, _)| (entity, target));
@@ -408,12 +404,7 @@ pub(crate) fn handle_boundary_thickness_input(
     }
     for event in sensitivities.read() {
         if inputs.contains(event.entity) {
-            settings.scene_editor_scrub_sensitivities.set(
-                SceneEditorScrubField::BoundaryThickness,
-                event
-                    .after
-                    .clamp(SCRUB_SENSITIVITY_MIN, SCRUB_SENSITIVITY_MAX),
-            );
+            NumericProperty::commit_sensitivity(&mut settings, SceneEditorScrubField::BoundaryThickness, event.after);
         } // 两个高度字段共用空气墙灵敏度。
     }
 }

@@ -5,7 +5,7 @@ use feathrise_editor_core::EditorSettings; // 四个逻辑字段独立保存右�
 use feathrise_editor_ui::{
     ActiveNumericInput, NumericInputChanged, NumericInputCommitOutcome, NumericInputCommitSource,
     NumericInputCommitted, NumericInputScrubSensitivityChanged,
-    NumericInputScrubSensitivityCommitted, NumericInputSetValue,
+    NumericInputScrubSensitivityCommitted, NumericInputSetValue, NumericProperty,
 }; // 公共控件发布规范化实际值、事务收口和倍率消息。
 
 use super::transaction::{authored_field_value, current_value, reset_input}; // 权威读值、回显和raw事务辅助由同一模块集中实现。
@@ -34,32 +34,27 @@ fn target_for_kind(
     authored_target(session) // 只有动态场景草稿提供持久环境目标。
 }
 
-/// 中键焦点首次出现时冻结根、字段和可选场景目标；上下文变化立即取消。
+/// 首次输入冻结场景与字段。返回本帧被撤销的根，拒绝同帧到达的旧提交。
 fn maintain_focus(
+    unavailable: bool,
     active: &ActiveNumericInput,
     inputs: &Query<(Entity, &EnvironmentNumericInput)>,
     editor: &mut SceneEditorState,
     session: &EditorAuthoringSession,
     state: &mut EnvironmentNumericInputState,
     set_values: &mut MessageWriter<NumericInputSetValue>,
-) {
-    let Some(entity) = active.entity else {
-        return; // 提交消息仍需要上一帧焦点，不能提前清空。
-    };
-    let Some(kind) = input_kind(inputs, entity) else {
-        return; // 其他公共数字框不影响环境焦点。
-    };
+) -> Option<Entity> {
+    let entity = active.entity?;
+    let kind = input_kind(inputs, entity)?;
     let target = target_for_kind(kind, session); // 当前可用性与稳定身份一次派生。
-    let context_invalid =
-        !editor.open || editor.close_requested || editor.new_scene_dialog_open || session.saving;
     let stale = state.focus.as_ref().is_some_and(|focus| {
         focus.entity != entity || focus.kind != kind || target.as_ref() != Some(&focus.target)
     }); // 根、字段、场景或修订变化都使旧焦点失效。
-    if context_invalid || stale || target.is_none() {
+    if unavailable || stale || target.is_none() {
         reset_input(entity, kind, session, set_values); // 公共模型恢复当前权威显示。
         state.focus = None; // 释放旧场景身份。
         editor.status = format!("{}输入因场景或作者状态变化而取消", kind.label()); // 不串写新草稿。
-        return;
+        return Some(entity);
     }
     if state.focus.is_none() {
         state.focus = target.map(|target| EnvironmentNumericFocus {
@@ -69,6 +64,7 @@ fn maintain_focus(
         });
         editor.status = format!("正在精确输入{}；Enter或点击空白提交", kind.label()); // 左键单击字符行为由公共控件拥有。
     }
+    None
 }
 
 /// 应用一次左键单击精确提交并生成一条场景环境撤销。
@@ -302,6 +298,7 @@ fn finish_scrub(
 /// 消费四个环境字段的公共消息。
 #[allow(clippy::too_many_arguments)] // 单系统需在同一Input阶段顺序收口焦点、值事务和设置倍率。
 pub(crate) fn handle_environment_numeric_inputs(
+    modals: crate::ui::input_ownership::EditorModals,
     mut changed: MessageReader<NumericInputChanged>, // 左拖规范化实际值。
     mut committed: MessageReader<NumericInputCommitted>, // 左键单击精确或Scrub松手提交。
     mut sensitivity_changed: MessageReader<NumericInputScrubSensitivityChanged>, // 右拖即时倍率仅回显。
@@ -314,7 +311,9 @@ pub(crate) fn handle_environment_numeric_inputs(
     mut state: ResMut<EnvironmentNumericInputState>, // 唯一焦点与左拖事务。
     mut set_values: MessageWriter<NumericInputSetValue>, // 异常路径恢复公共模型。
 ) {
-    maintain_focus(
+    let unavailable = modals.blocks_scene_edit(&editor) || session.saving;
+    let canceled_focus = maintain_focus(
+        unavailable,
         &active,
         &inputs,
         &mut editor,
@@ -324,6 +323,7 @@ pub(crate) fn handle_environment_numeric_inputs(
     ); // 先冻结本帧中键目标，失焦提交才能使用旧场景身份。
 
     for event in changed.read() {
+        if unavailable { continue; }
         let Some(kind) = input_kind(&inputs, event.entity) else {
             continue; // 其他公共数字框由各自领域处理。
         };
@@ -349,7 +349,7 @@ pub(crate) fn handle_environment_numeric_inputs(
             finish_scrub(
                 event.entity,
                 kind,
-                event.outcome == NumericInputCommitOutcome::Accepted && event.changed,
+                !unavailable && event.outcome == NumericInputCommitOutcome::Accepted && event.changed,
                 &mut editor,
                 &mut session,
                 &mut state,
@@ -357,10 +357,8 @@ pub(crate) fn handle_environment_numeric_inputs(
             ); // 松手按事务类型收口一次。
             continue;
         }
-        let focus = state
-            .focus
-            .take()
-            .filter(|focus| focus.entity == event.entity && focus.kind == kind); // 精确提交必须匹配冻结根和字段。
+        let focus = state.focus.take_if(|focus| focus.entity == event.entity && focus.kind == kind);
+        if unavailable || canceled_focus == Some(event.entity) { continue; }
         match event.outcome {
             NumericInputCommitOutcome::Canceled => {
                 editor.status = format!("已取消{}精确输入；原值保持不变", kind.label()); // 公共控件已恢复显示。
@@ -407,13 +405,9 @@ pub(crate) fn handle_environment_numeric_inputs(
         let Some(kind) = input_kind(&inputs, event.entity) else {
             continue; // 其他倍率提交由其业务域保存。
         };
-        let value = event
-            .after
-            .clamp(super::SCRUB_SENSITIVITY_MIN, super::SCRUB_SENSITIVITY_MAX); // 持久化前再次收口公共范围。
-        let field = kind.sensitivity_field(); // 当前根决定唯一设置键。
-        if settings.scene_editor_scrub_sensitivities.get(field) != value {
-            settings.scene_editor_scrub_sensitivities.set(field, value); // 松开右键只触发一次EditorSettings变化与自动保存。
-        }
+        let field = kind.sensitivity_field();
+        NumericProperty::commit_sensitivity(&mut settings, field, event.after);
+        let value = NumericProperty::sensitivity(&settings, field);
         editor.status = format!("{}拖动灵敏度已设为 ×{value:.3}", kind.label()); // 确认字段独立倍率。
     }
 }

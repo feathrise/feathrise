@@ -29,33 +29,6 @@ use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
 #[cfg(test)]
 use super::native_source::direct_scene_content_hash;
 
-/// 公共外部所有者不包含三维预览本身，允许它持续接收已经捕获的拖动。
-#[derive(SystemParam)]
-pub(crate) struct SharedExternalOwners<'w> {
-    tree_menu: Option<Res<'w, crate::ui::scene_context_menu::SceneContextMenuState>>,
-    menus: (
-        Option<Res<'w, crate::ui::asset_context_menu::AssetContextMenuState>>,
-        Option<Res<'w, crate::ui::scene_sidebar::SceneDirectoryMenuState>>,
-        Option<Res<'w, crate::ui::asset_preview::AssetTabMenuState>>,
-    ),
-    previews: (
-        Option<Res<'w, crate::ui::asset_preview::AudioPreviewState>>,
-        Option<Res<'w, crate::ui::asset_preview::DocumentMinimapState>>,
-        Option<Res<'w, crate::ui::asset_preview::AnimationEditorState>>,
-    ),
-    authoring: (
-        Option<Res<'w, crate::ui::status_bar::EditorStatusBarState>>,
-        Option<Res<'w, crate::ui::scene_objects::SceneObjectState>>,
-        Option<Res<'w, crate::ui::terrain_objects::TerrainObjectsEditorState>>,
-        Option<Res<'w, crate::ui::context_help::EditorContextHelpState>>,
-        Option<Res<'w, crate::authoring::basic_shapes::BasicShapeState>>,
-        Option<Res<'w, crate::viewport::spatial_brush::SpatialBrushState>>,
-        Option<Res<'w, crate::viewport::subscenes::SubsceneTransformState>>,
-        Option<Res<'w, crate::viewport::placement_move::PlacementMoveState>>,
-        Option<Res<'w, crate::viewport::multi_select::PlacementSelectionSet>>,
-    ),
-}
-
 #[cfg(test)]
 #[path = "input_waiting_tests.rs"]
 mod waiting_tests;
@@ -264,78 +237,9 @@ mod native_save_tests {
     }
 }
 
-impl SharedExternalOwners<'_> {
-    pub(crate) fn owns_mouse(&self) -> bool {
-        self.tree_owns_mouse() || self.other_owns_mouse()
-    }
-
-    fn tree_owns_mouse(&self) -> bool {
-        self.tree_menu.as_ref().is_some_and(|state| state.owns_mouse())
-    }
-
-    fn other_owns_mouse(&self) -> bool {
-        self.menus.0.as_ref().is_some_and(|state| state.owns_mouse())
-            || self.menus.1.as_ref().is_some_and(|state| state.owns_mouse())
-            || self.menus.2.as_ref().is_some_and(|state| state.owns_mouse())
-            || self.previews.0.as_ref().is_some_and(|state| state.owns_mouse())
-            || self
-                .previews
-                .1
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
-            || self
-                .previews
-                .2
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse()) // 场景页和右侧动画可同时可见；时间轴及释放帧也必须封锁建模快捷键。
-            || self
-                .authoring
-                .0
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
-            || self.authoring.1.as_ref().is_some_and(|state| state.busy())
-            || self
-                .authoring
-                .2
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
-            || self
-                .authoring
-                .3
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
-            || self
-                .authoring
-                .4
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
-            || self
-                .authoring
-                .5
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
-            || self
-                .authoring
-                .6
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
-            || self
-                .authoring
-                .7
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
-            || self
-                .authoring
-                .8
-                .as_ref()
-                .is_some_and(|state| state.owns_mouse())
-    }
-}
-
-/// 公共相机和图片预览只借用鼠标，不改变正在编辑的文档与对象。
 #[derive(SystemParam)]
 pub(crate) struct MeshEditExternalOwners<'w, 's> {
-    shared: SharedExternalOwners<'w>,
+    shared: crate::ui::input_ownership::PointerOwners<'w>,
     navigation: Option<Res<'w, crate::viewport::navigation::ViewportNavigationState>>,
     preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewNavigation>>,
     colors: Query<'w, 's, (), With<crate::viewport::modes::SurfaceColorChannel>>,

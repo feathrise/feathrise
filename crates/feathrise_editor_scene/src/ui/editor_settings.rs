@@ -43,6 +43,7 @@ use crate::types::{EditorSettingsAction, EditorShortcutNoticeKind};
 use crate::workbench::{BlenderAutoPath, BlenderPathPicker};
 use std::path::PathBuf;
 
+mod numeric;
 mod snapping; // 三个公共数值框只改编辑器偏好，不进入场景作者历史。
 pub(crate) use snapping::{handle_snap_inputs, setup_snap_inputs, sync_snap_inputs};
 mod mesh_lod; // 全局简化精度独立于作者高级分层，关闭F12后继续保留。

@@ -315,7 +315,6 @@ pub(super) fn input(
     workbench.document_command = None;
     let panel = timeline.panels.iter().find(|(host, _)| **host == Host::Animation).map(|(_, state)| state);
     let host = timeline.scene.as_deref_mut().filter(|scene| scene.open && panel.is_some_and(|p| p.identity == scene.identity));
-    workbench.wheel_owned = host.is_some() && panel.is_some_and(|p| p.wheel_owned);
     let command = host.and_then(|scene| {
         let command = scene.command.take()?;
         if matches!(command, SceneClipCommand::SetMaterial(..) | SceneClipCommand::SetKeyFrame(_)

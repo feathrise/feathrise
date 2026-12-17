@@ -3,11 +3,11 @@
 #[cfg(test)]
 use feathrise_editor_ui::UiInteraction;
 use bevy::prelude::*; // 鼠标按钮、资源和Bevy系统条件。
-use feathrise_editor_ui::ActiveNumericInputScrub; // 共享 UI 控件提供当前专业数字拖动的唯一实体身份。
-
-use super::asset_context_menu::AssetContextMenuState; // 菜单活动和关闭帧也不得向下透传鼠标。
+#[cfg(test)]
+use feathrise_editor_ui::ActiveNumericInputScrub;
+use super::input_ownership::{EditorModals, FileInput, PointerCapture};
 use super::asset_preview::AssetPreviewNavigation;
-use crate::resources::{SceneBrowserDragState, SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 所有作者鼠标手势共享静默帧释放门。
+use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::workbench::{WorkbenchFloatingPanel, WorkbenchFloatingPanels};
 
 /// 与详情一致，原始鼠标和滚轮读者运行前先认领上一帧实际呈现的浮层区域。
@@ -15,56 +15,33 @@ pub(crate) fn track_floating_panel_pointer(
     panels: WorkbenchFloatingPanels,
     host_panels: Query<(), With<WorkbenchFloatingPanel>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    file_input: (Option<Res<super::file_manager::FileManagerState>>, Option<Res<ButtonInput<KeyCode>>>, Option<Res<super::asset_preview::documents::animation_controller::Studio>>),
+    files: FileInput,
+    studio: Option<Res<super::asset_preview::documents::animation_controller::Studio>>,
     mut guard: ResMut<SceneEditorNumericScrubMouseGuard>,
 ) {
     guard.floating_panel_hovered = panels.hovered().is_some_and(|entity| host_panels.contains(entity));
     if guard.floating_panel_hovered && mouse.get_just_pressed().next().is_some() {
         guard.advance(true, false, false); // 只为从面板开始的手势延续到松键和静默帧。
     }
-    if file_input.2.as_ref().is_some_and(|studio| studio.modal_open()) {
+    if studio.as_ref().is_some_and(|studio| studio.modal_open()) {
         guard.advance(true, false, false); // PreUpdate 的场景目录键盘入口也不能穿透状态机弹框。
     }
     // 场景目录的Delete早于Update总鼠标门；文件键盘焦点必须在PreUpdate先隔离同一键盘边沿。
-    if file_input.0.as_ref().zip(file_input.1.as_ref()).is_some_and(|(manager, keys)|
-        manager.owns_keyboard() && (keys.get_pressed().next().is_some() || keys.get_just_released().next().is_some())) {
+    if files.owns_keys() {
         guard.advance(true, false, false);
     }
 }
 
 /// 在其余场景编辑器输入系统之前推进公共数值拖动鼠标门。
 pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
-    active: Res<ActiveNumericInputScrub>, // 共享 UI 控件本帧完成拖动起止判定后的最终身份。
+    capture: PointerCapture,
+    files: FileInput,
+    modals: EditorModals,
     mouse: Res<ButtonInput<MouseButton>>, // 和弦与release边沿必须覆盖左、右、中三枚作者鼠标键。
     mut guard: ResMut<SceneEditorNumericScrubMouseGuard>, // 唯一场景编辑器级鼠标所有权状态。
-    preview: (Option<Res<AssetPreviewNavigation>>, Option<Res<super::asset_preview::AudioPreviewState>>, Option<Res<super::asset_preview::AnimationEditorState>>, Option<Res<super::asset_preview::rigging::RiggingState>>, Option<Res<super::asset_preview::weights::WeightEditor>>, Option<Res<crate::viewport::navigation::ViewportNavigationState>>), // 所有三维实例、图片、时间轴和内容工具共用释放门。
-    minimap: Option<Res<super::asset_preview::DocumentMinimapState>>,
-    asset_menu: (Option<Res<AssetContextMenuState>>, Option<Res<super::scene_context_menu::SceneContextMenuState>>, Option<Res<super::scene_sidebar::SceneDirectoryMenuState>>, Option<Res<super::project_browser::ProjectBrowserPopup>>), // 目录、场景和资产菜单共用关闭点击及松键帧隔离。
-    tab_menu: (Option<Res<super::asset_preview::AssetTabMenuState>>, Option<Res<super::file_manager::FileManagerState>>, Option<Res<ButtonInput<KeyCode>>>), // 文件标签菜单、桌面文件手势与键盘焦点共用释放门。
-    layout: Option<Res<SceneEditorLayoutState>>, // 分隔条与布局按钮不能把同次点击穿透到刚移动的场景画布。
-    settings: Option<Res<crate::resources::SceneEditorSettingsState>>,
+    preview: Option<Res<AssetPreviewNavigation>>,
+    navigation: Option<Res<crate::viewport::navigation::ViewportNavigationState>>,
     editor: Option<Res<SceneEditorState>>,
-    scene_drag: (Option<Res<SceneBrowserDragState>>, Option<Res<super::gltf_browser::PlacementTreeDrag>>),
-    placement_move: Option<Res<crate::viewport::placement_move::PlacementMoveState>>,
-    selection_owners: (
-        Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>,
-        Option<Res<crate::authoring::placement_batch::PlacementBatchState>>,
-        Option<Res<super::status_bar::EditorStatusBarState>>,
-        Option<Res<super::scene_objects::SceneObjectState>>,
-        Option<Res<super::terrain_objects::TerrainObjectsEditorState>>,
-        Option<Res<super::context_help::EditorContextHelpState>>,
-        Option<Res<crate::authoring::basic_shapes::BasicShapeState>>,
-        Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
-    ),
-    subscene_move: Option<Res<crate::viewport::subscenes::SubsceneTransformState>>,
-    spatial: (
-        Option<Res<crate::viewport::spatial_brush::SpatialBrushState>>,
-        Option<Res<feathrise_editor_core::EditorHostOverlay>>,
-        Query<&Node, With<super::asset_preview::documents::RulesEditorDialogOverlay>>,
-        Option<Res<feathrise_editor_ui::data_table::ResizeCapture>>,
-        Option<Res<super::asset_preview::documents::animation_controller::Studio>>,
-        Option<Res<feathrise_editor_ui::animation_timeline::TimelineDockPointer>>,
-    ),
 ) {
     let any_button_pressed = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
         .into_iter()
@@ -73,48 +50,10 @@ pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
         .into_iter()
         .any(|button| mouse.just_released(button)); // 最后一枚键的release帧仍丢弃UI与世界输入。
     guard.advance(
-        active.owns_mouse() // 同帧按下并Esc时事务已清空，取消后的原按压仍必须先取得释放门。
-            // 纯后台网格准备不持有鼠标；手势、相关任务和退出释放帧仍共用此门。
-            || selection_owners.7.as_ref().is_some_and(|state| state.guards_other_mouse())
-            || subscene_move.as_ref().is_some_and(|state| state.owns_mouse())
-            || placement_move.as_ref().is_some_and(|state| state.owns_mouse()) // 手柄优先于相机、世界拾取和笔刷；release 后同样等待静默帧。
-            || selection_owners.0.as_ref().is_some_and(|state| state.owns_mouse()) // 拖框与释放和弦也归入同一输入门。
-            || selection_owners.1.as_ref().is_some_and(|state| state.owns_mouse()) // 粘贴/批量任务和取消释放帧不穿透相机与笔刷。
-            || selection_owners.2.as_ref().is_some_and(|state| state.owns_mouse()) // 诊断阅读及关闭帧也等待三键静默，不把复制点击或滚轮传给场景。
-            || selection_owners.3.as_ref().is_some_and(|state| state.busy()) // 完整组捕获完成前保持唯一作者版本。
-            || selection_owners.4.as_ref().is_some_and(|state| state.owns_mouse()) // 地形手柄、创建确认与最终release帧共享静默释放门。
-            || selection_owners.5.as_ref().is_some_and(|state| state.owns_mouse()) // 帮助正文滚动及关闭点击必须等静默帧再归还场景。
-            || selection_owners.6.as_ref().is_some_and(|state| state.owns_mouse()) // 网格创建确认与取消释放帧独占鼠标，不把面板点击解释为放置。
-            || spatial.0.as_ref().is_some_and(|state| state.owns_mouse()) // 空间笔刷定位与手柄拖动等到三键静默后归还。
-            || spatial.1.as_ref().is_some_and(|overlay| overlay.active) // 宿主工程菜单与关闭点击复用同一静默释放门。
-            || spatial.2.iter().any(|node| node.display != Display::None) // 嵌入式编辑器也阻断规则表单浮层背后的视口和滚轮。
-            || spatial.3.as_ref().is_some_and(|resize| resize.owns_mouse()) // 表头宽度拖出侧栏后仍持有鼠标，松键不落到场景。
-            || spatial.4.as_ref().is_some_and(|studio| studio.modal_open()) // 状态机弹框及关闭释放帧复用同一鼠标所有权门。
-            || spatial.5.as_ref().is_some_and(|pointer| pointer.owned_this_frame) // 时间轴拖动取消时即使没有松键边沿，本帧也不能归还鼠标。
+        capture.active() || files.owns_keys() || modals.captures_pointer()
             || editor.as_ref().is_some_and(|editor| editor.unsaved_changes_confirmation_open())
-            || scene_drag.1.as_ref().is_some_and(|drag| drag.owns_mouse())
-            || scene_drag.0.as_ref().is_some_and(|drag| drag.blocks_other_mouse()) // 切换场景模态及取消 release 同时阻止并列工作区输入，不只隔离场景笔刷。
-            || preview.0.as_ref().is_some_and(|preview| preview.dragging())
-            || preview.5.as_ref().is_some_and(|navigation| navigation.owns_mouse())
-            || preview.1.as_ref().is_some_and(|audio| audio.owns_mouse())
-            || preview.2.as_ref().is_some_and(|animation| animation.owns_mouse())
-            || preview.3.as_ref().is_some_and(|rigging| rigging.owns_mouse())
-            || preview.4.as_ref().is_some_and(|weights| weights.owns_mouse())
-            || minimap.as_ref().is_some_and(|minimap| minimap.owns_mouse()) // 小地图拖出代码栏也不能改场景。
-            || asset_menu.0.as_ref().is_some_and(|menu| menu.owns_mouse())
-            || asset_menu.1.as_ref().is_some_and(|menu| menu.owns_mouse())
-            || asset_menu.2.as_ref().is_some_and(|menu| menu.owns_mouse())
-            || asset_menu.3.as_ref().is_some_and(|menu| menu.owns_mouse())
-            || tab_menu.0.as_ref().is_some_and(|menu| menu.owns_mouse())
-            || tab_menu.1.as_ref().is_some_and(|manager| manager.owns_mouse()
-                || manager.owns_keyboard() && tab_menu.2.as_ref().is_some_and(|keys|
-                    keys.get_pressed().next().is_some() || keys.get_just_released().next().is_some())) // 键盘焦点隔离快捷键，空闲指针离开浮窗后仍可滚动其他区域。
-            || layout
-                .as_ref()
-                .is_some_and(|layout| layout.owns_mouse_this_frame || layout.drag.is_some())
-            || settings
-                .as_ref()
-                .is_some_and(|settings| settings.open || settings.owns_mouse_this_frame), // 设置窗口及关闭点击也经过同一静默帧门，避免缩放后点透新的画布。
+            || preview.as_ref().is_some_and(|state| state.dragging())
+            || navigation.as_ref().is_some_and(|state| state.owns_mouse()),
         any_button_pressed,  // 和弦未全部松开时不归还所有权。
         any_button_released, // release边沿消失后的下一帧才允许新动作。
     );

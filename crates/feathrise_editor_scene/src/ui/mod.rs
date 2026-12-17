@@ -45,6 +45,7 @@ pub(crate) mod management_dialogs; // 管理模态共用有界阅读区、固定
 pub(crate) mod scene_switch_dialog; // 未保存切换场景的三选一确认、保存成功续接与一次性放弃授权。
 pub(crate) mod scene_transition; // 新建与显式“进入场景”共用等待热加载的正式切换场景事务。
 pub(crate) mod new_scene_dialog; // 名称、米制长宽与创建事务状态弹框。
+pub(crate) mod input_ownership;
 pub(crate) mod numeric_scrub_mouse_guard; // 数值拖动延迟到三键全松后的静默帧再归还场景编辑器鼠标。
 pub(crate) mod collision_layers;
 pub(crate) mod placement_transform; // 完整摆放实例的变换、复制、删除与视口移动作者桥。

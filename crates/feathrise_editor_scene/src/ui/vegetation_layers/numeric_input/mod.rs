@@ -6,10 +6,9 @@
 
 use bevy::prelude::*; // 业务marker、资源和BSN槽位使用Bevy ECS类型。
 use feathrise_scene_content::SceneVegetationAuthorGroupMode; // 组容量和覆盖阈值按正式组规则决定可用性。
-use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::SceneEditorScrubField; // 强类型键保证五份持久倍率不串槽。
 use feathrise_editor_ui::{
-    NumericInputScrubConfig, NumericInputScrubMapping, NumericInputSpec, NumericValue,
+    NumericInputScrubConfig, NumericInputSpec, NumericProperty, NumericValue,
 }; // 公共控件负责手势、规范化、精确输入和灵敏度消息。
 
 mod scene; // 固定槽位与开箱即用公共控件子树。
@@ -21,12 +20,6 @@ pub(crate) use systems::{
     apply_vegetation_numeric_scrub, handle_vegetation_numeric_input,
     setup_vegetation_numeric_inputs, sync_vegetation_numeric_inputs,
 }; // 插件分别挂到Input与Presentation阶段。
-
-const SCRUB_DRAG_THRESHOLD_PIXELS: f32 = 4.0; // 四像素以内的左右键位移保持无动作单击。
-const SCRUB_SENSITIVITY_MIN: f32 = 0.01; // 最慢允许标准手感的百分之一。
-const SCRUB_SENSITIVITY_MAX: f32 = 100.0; // 最快限制为标准手感的一百倍。
-const SCRUB_SENSITIVITY_PIXELS_PER_OCTAVE: f32 = 48.0; // 右拖四十八像素让倍率翻倍或减半。
-const EXPONENTIAL_SCRUB_PER_PIXEL: f32 = std::f32::consts::LN_2 / 48.0; // 权重每四十八像素翻倍。
 
 /// 五个字段共享一套输入基础设施，但业务值域、显示单位和规则相关性保持独立。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -51,126 +44,28 @@ impl VegetationNumericKind {
         }
     }
 
-    /// 百分比字段显示百分号，其余字段无需伪造业务单位。
-    pub(super) const fn unit(self) -> &'static str {
+    /// 优先级保留完整有符号整数精度；其他字段的键盘和拖动共用一份范围与步长。
+    fn property(self) -> NumericProperty<'static> {
         match self {
-            Self::OpacityPercent | Self::GroupCapacityPercent | Self::ClaimThresholdPercent => "%",
-            Self::Priority | Self::Weight => "",
+            Self::Priority => NumericProperty::new(
+                self.label(), "",
+                NumericInputSpec::i32().with_min(NumericValue::I32(i32::MIN))
+                    .with_max(NumericValue::I32(i32::MAX)).with_step_buttons(false)
+                    .with_replace_on_first_key(true),
+                NumericInputScrubConfig::linear(0.25, 1.0, i32::MIN as f32, i32::MAX as f32, 1.0),
+            ),
+            Self::Weight => NumericProperty::exponential(self.label(), "", 2, (0.05, 16.0), 0.05),
+            Self::OpacityPercent | Self::GroupCapacityPercent | Self::ClaimThresholdPercent =>
+                NumericProperty::linear(self.label(), "%", 0, (0.0, 100.0), 1.0, 1.0),
         }
     }
 
-    /// 精确输入和拖动使用同一个正式值域，避免两套合法数据口径。
-    pub(super) fn spec(self) -> NumericInputSpec {
-        match self {
-            Self::Priority => NumericInputSpec::i32()
-                .with_min(NumericValue::I32(i32::MIN))
-                .with_max(NumericValue::I32(i32::MAX))
-                .with_step(NumericValue::I32(1))
-                .with_step_buttons(false)
-                .with_replace_on_first_key(true),
-            Self::Weight => NumericInputSpec::f32(2)
-                .with_min(NumericValue::F32(0.05))
-                .with_max(NumericValue::F32(16.0))
-                .with_step(NumericValue::F32(0.05))
-                .with_step_buttons(false)
-                .with_replace_on_first_key(true),
-            Self::OpacityPercent | Self::GroupCapacityPercent | Self::ClaimThresholdPercent => {
-                NumericInputSpec::f32(0)
-                    .with_min(NumericValue::F32(0.0))
-                    .with_max(NumericValue::F32(100.0))
-                    .with_step(NumericValue::F32(1.0))
-                    .with_step_buttons(false)
-                    .with_replace_on_first_key(true)
-            }
-        }
-    }
-
-    /// 字段默认显示值；真正选择会在同一Presentation阶段同步进来。
-    pub(super) const fn initial_value(self) -> NumericValue {
+    fn initial_value(self) -> NumericValue {
         match self {
             Self::Priority => NumericValue::I32(0),
             Self::Weight => NumericValue::F32(1.0),
-            Self::OpacityPercent | Self::GroupCapacityPercent | Self::ClaimThresholdPercent => {
-                NumericValue::F32(0.0)
-            }
+            Self::OpacityPercent | Self::GroupCapacityPercent | Self::ClaimThresholdPercent => NumericValue::F32(0.0),
         }
-    }
-
-    /// 每个字段的基础手感和吸附精度；用户倍率只在此基础上缩放。
-    pub(super) fn scrub_config(self, settings: &EditorSettings) -> NumericInputScrubConfig {
-        let (mapping, drag_step, minimum, maximum) = match self {
-            Self::Priority => (
-                NumericInputScrubMapping::Linear {
-                    units_per_pixel: 0.25, // 四像素至少形成一个整数档，避免轻微手抖跨多级。
-                },
-                1.0,
-                i32::MIN as f32,
-                i32::MAX as f32,
-            ),
-            Self::Weight => (
-                NumericInputScrubMapping::Exponential {
-                    exponent_per_pixel: EXPONENTIAL_SCRUB_PER_PIXEL,
-                },
-                0.05,
-                0.05,
-                16.0,
-            ),
-            Self::OpacityPercent | Self::GroupCapacityPercent => (
-                NumericInputScrubMapping::Linear {
-                    units_per_pixel: 1.0, // 一像素对应一个百分点。
-                },
-                1.0,
-                0.0,
-                100.0,
-            ),
-            Self::ClaimThresholdPercent => (
-                NumericInputScrubMapping::Linear {
-                    units_per_pixel: 1.0, // 精确到一个百分点，右拖倍率可进一步降速。
-                },
-                1.0,
-                0.0,
-                100.0,
-            ),
-        };
-        NumericInputScrubConfig {
-            mapping,
-            drag_step,
-            minimum,
-            maximum,
-            sensitivity: self.sensitivity(settings),
-            minimum_sensitivity: SCRUB_SENSITIVITY_MIN,
-            maximum_sensitivity: SCRUB_SENSITIVITY_MAX,
-            drag_threshold_pixels: SCRUB_DRAG_THRESHOLD_PIXELS,
-            sensitivity_pixels_per_octave: SCRUB_SENSITIVITY_PIXELS_PER_OCTAVE,
-        }
-    }
-
-    /// 从统一设置读取本字段倍率；非法手改值在控件边界回退到一倍。
-    pub(super) fn sensitivity(self, settings: &EditorSettings) -> f32 {
-        let value = settings
-            .scene_editor_scrub_sensitivities
-            .get(self.scrub_field()); // 公共设置表集中维护字段到存储槽映射。
-        if value.is_finite() {
-            value.clamp(SCRUB_SENSITIVITY_MIN, SCRUB_SENSITIVITY_MAX)
-        } else {
-            1.0 // NaN与无穷不能进入指数映射。
-        }
-    }
-
-    /// 松开右键时仅改写对应设置槽，自动保存因此最多触发一次。
-    pub(super) fn set_sensitivity(self, settings: &mut EditorSettings, value: f32) {
-        settings.scene_editor_scrub_sensitivities.set(
-            self.scrub_field(),
-            value.clamp(SCRUB_SENSITIVITY_MIN, SCRUB_SENSITIVITY_MAX),
-        ); // 强类型入口写设置前再次收紧公共安全范围。
-    }
-
-    /// 只读判断倍率是否真的变化，调用侧据此避免无意义触发EditorSettings自动保存。
-    pub(super) fn sensitivity_changed(self, settings: &EditorSettings, value: f32) -> bool {
-        settings
-            .scene_editor_scrub_sensitivities
-            .get(self.scrub_field())
-            != value.clamp(SCRUB_SENSITIVITY_MIN, SCRUB_SENSITIVITY_MAX)
     }
 
     /// 返回统一设置表中的稳定字段键。
@@ -245,20 +140,24 @@ impl VegetationNumericInputState {
 
 #[cfg(test)]
 mod sensitivity_tests {
-    use super::*; // 只读倍率比较不需要启动Bevy App或作者编译任务。
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use feathrise_editor_core::EditorSettings;
 
     #[test]
     fn unchanged_vegetation_sensitivities_do_not_request_a_settings_write() {
-        let settings = EditorSettings::default(); // 五个逻辑字段默认各自为一倍。
-        for kind in [
-            VegetationNumericKind::Priority,
-            VegetationNumericKind::Weight,
-            VegetationNumericKind::OpacityPercent,
-            VegetationNumericKind::GroupCapacityPercent,
-            VegetationNumericKind::ClaimThresholdPercent,
-        ] {
-            assert!(!kind.sensitivity_changed(&settings, 1.0)); // 拖走再回起点保持只读。
-            assert!(kind.sensitivity_changed(&settings, 2.0)); // 不同终点才允许触发自动保存。
-        }
+        let mut world = World::new();
+        world.init_resource::<EditorSettings>();
+        world.run_system_once(|mut settings: ResMut<EditorSettings>| {
+            for kind in [
+                VegetationNumericKind::Priority, VegetationNumericKind::Weight, VegetationNumericKind::OpacityPercent,
+                VegetationNumericKind::GroupCapacityPercent, VegetationNumericKind::ClaimThresholdPercent,
+            ] {
+                let key = kind.scrub_field();
+                assert!(!NumericProperty::commit_sensitivity(&mut settings, key, 1.0));
+                assert!(NumericProperty::commit_sensitivity(&mut settings, key, 2.0));
+                assert_eq!(kind.property().with_sensitivity(&settings, key).scrub.sensitivity, 2.0);
+            }
+        }).unwrap();
     }
 }

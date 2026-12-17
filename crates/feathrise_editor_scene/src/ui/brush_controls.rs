@@ -3,6 +3,8 @@
 //! 【功能设计】左键水平拖动实时修改实际数值，右键水平拖动只修改当前字段的
 //! 独立灵敏度，左键单击进入精确字符输入。Esc 不打断笔刷调值，确认的值进入当前工程偏好。
 
+#[cfg(test)]
+use feathrise_editor_ui::NumericInputSetValue;
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::metrics as ui_metrics;
 use bevy::input::keyboard::{Key, KeyboardInput, NativeKey, NativeKeyCode};
@@ -14,10 +16,8 @@ use crate::ui::theme as colors;
 use feathrise_editor_ui::{
     ActiveNumericInput, ActiveNumericInputScrub, NumericInputChanged, NumericInputConfig, NumericInputCommitOutcome,
     NumericInputCommitSource, NumericInputCommitted, NumericInputDisabled, NumericInputScrubConfig,
-    NumericInputScrubMapping, NumericInputScrubSensitivityChanged,
-    NumericInputScrubSensitivityCommitted, NumericInputSetValue, NumericInputSpec,
-    NumericInputValue, NumericScrubFieldOptions, NumericScrubFieldStyle, NumericValue,
-    spawn_numeric_scrub_field,
+    NumericInputScrubSensitivityChanged, NumericInputScrubSensitivityCommitted,
+    NumericInputValue, NumericScrubFieldStyle, NumericValue, NumericFieldSync, NumericProperty, NumericRefresh,
 }; // 一次复用公共完整子树、三种手势、自动fill、显示模型与业务消息。
 
 use crate::components::{SceneEditorBrushSlider, SceneEditorBrushSliderKind}; // 静态槽位与公共控件根共享稳定字段身份。
@@ -45,12 +45,6 @@ pub(crate) const BRUSH_STRENGTH_MIN: f32 = SceneBrushSettings::STRENGTH_MIN;
 pub(crate) const BRUSH_STRENGTH_MAX: f32 = SceneBrushSettings::STRENGTH_MAX;
 pub(crate) const TERRAIN_SPEED_MIN_METERS_PER_SECOND: f32 = SceneBrushPreferences::SPEED_MIN;
 pub(crate) const TERRAIN_SPEED_MAX_METERS_PER_SECOND: f32 = SceneBrushPreferences::SPEED_MAX;
-
-const SCRUB_DRAG_THRESHOLD_PIXELS: f32 = 4.0; // 四物理像素以内仍按普通左键单击处理。
-const SCRUB_SENSITIVITY_MIN: f32 = 0.01; // 最细允许标准手感的百分之一。
-const SCRUB_SENSITIVITY_MAX: f32 = 100.0; // 最快限制为标准手感的一百倍。
-const SCRUB_SENSITIVITY_PIXELS_PER_OCTAVE: f32 = 48.0; // 右拖四十八像素使当前倍率翻倍或减半。
-const EXPONENTIAL_SCRUB_PER_PIXEL: f32 = std::f32::consts::LN_2 / 48.0; // 一倍灵敏度下四十八像素使正数翻倍。
 
 /// 四种高度雕刻共用米制速度；三维密度刷与纹理绘制仍保留各自的有效参数。
 fn brush_field_applies(kind: SceneEditorBrushSliderKind, editor: &SceneEditorState) -> bool {
@@ -203,13 +197,13 @@ fn field_label(kind: SceneEditorBrushSliderKind) -> &'static str {
     }
 }
 
-/// 公共控件中显示的单位只做UI边界转换，不改正式业务存储。
-fn field_unit(kind: SceneEditorBrushSliderKind) -> &'static str {
+/// 速度偏好按字段隔离，与工具和场景的临时取值无关。
+fn brush_scrub_field(kind: SceneEditorBrushSliderKind) -> SceneEditorScrubField {
     match kind {
-        SceneEditorBrushSliderKind::Spacing => "m",
-        SceneEditorBrushSliderKind::Radius => "m", // 笔刷半径以米表示。
-        SceneEditorBrushSliderKind::Strength => "%", // 强度以整数百分比表示。
-        SceneEditorBrushSliderKind::TerrainSpeed => "m/s", // 雕刻速度以米每秒表示。
+        SceneEditorBrushSliderKind::Spacing => SceneEditorScrubField::BrushSpacing,
+        SceneEditorBrushSliderKind::Radius => SceneEditorScrubField::BrushRadius,
+        SceneEditorBrushSliderKind::Strength => SceneEditorScrubField::BrushStrength,
+        SceneEditorBrushSliderKind::TerrainSpeed => SceneEditorScrubField::TerrainSpeed,
     }
 }
 
@@ -228,11 +222,16 @@ pub(in crate::ui) fn brush_field_style() -> NumericScrubFieldStyle {
 
 /// 返回当前业务值在公共数字框中的显示单位；强度在输入边界转换为整数百分比。
 fn displayed_value(kind: SceneEditorBrushSliderKind, editor: &SceneEditorState) -> f32 {
+    let raw = raw_brush_value(kind, editor);
+    if kind == SceneEditorBrushSliderKind::Strength { raw * 100.0 } else { raw }
+}
+
+fn brush_value_mut(kind: SceneEditorBrushSliderKind, editor: &mut SceneEditorState) -> &mut f32 {
     match kind {
-        SceneEditorBrushSliderKind::Spacing => editor.brush_spacing,
-        SceneEditorBrushSliderKind::Radius => editor.brush_radius,
-        SceneEditorBrushSliderKind::Strength => editor.brush_strength * 100.0,
-        SceneEditorBrushSliderKind::TerrainSpeed => editor.terrain_sculpt_speed,
+        SceneEditorBrushSliderKind::Spacing => &mut editor.brush_spacing,
+        SceneEditorBrushSliderKind::Radius => &mut editor.brush_radius,
+        SceneEditorBrushSliderKind::Strength => &mut editor.brush_strength,
+        SceneEditorBrushSliderKind::TerrainSpeed => &mut editor.terrain_sculpt_speed,
     }
 }
 
@@ -254,143 +253,30 @@ fn restore_brush_scrub_if_owned(
     if raw_brush_value(transaction.kind, editor).to_bits() != transaction.latest_raw.to_bits() {
         return false; // 外部快捷键或模式逻辑已经接管同字段时绝不覆盖。
     }
-    match transaction.kind {
-        SceneEditorBrushSliderKind::Spacing => editor.brush_spacing = transaction.raw_start,
-        SceneEditorBrushSliderKind::Radius => editor.brush_radius = transaction.raw_start, // 位级恢复隐藏半径尾数。
-        SceneEditorBrushSliderKind::Strength => editor.brush_strength = transaction.raw_start, // 不经百分比往返恢复强度raw。
-        SceneEditorBrushSliderKind::TerrainSpeed => {
-            editor.terrain_sculpt_speed = transaction.raw_start; // 位级恢复隐藏速度尾数。
-        }
-    }
+    // 回滚直接恢复原始精度，不做百分比和显示位数往返。
+    *brush_value_mut(transaction.kind, editor) = transaction.raw_start;
     true // 本事务仍拥有字段，恢复过程没有场景撤销或dirty语义。
 }
 
 /// 每个字段的精确输入范围与拖动吸附完全一致，避免单击输入产生另一套合法值域。
-fn numeric_spec(kind: SceneEditorBrushSliderKind) -> NumericInputSpec {
-    let (minimum, maximum, step, decimals) = match kind {
-        SceneEditorBrushSliderKind::Spacing => (0.01, f32::MAX, 0.01, 2),
+fn brush_property(kind: SceneEditorBrushSliderKind, editor: &SceneEditorState) -> NumericProperty<'static> {
+    let label = field_label(kind);
+    match kind {
+        SceneEditorBrushSliderKind::Spacing => NumericProperty::exponential(label, "m", 2, (0.01, f32::MAX), 0.01),
         SceneEditorBrushSliderKind::Radius => {
-            (BRUSH_RADIUS_MIN_METERS, BRUSH_RADIUS_MAX_METERS, 0.5, 1)
+            let step = if editor.tool.is_volume_sculpt() { 0.1 } else { 0.5 };
+            NumericProperty::exponential(label, "m", 1, brush_radius_bounds(editor), step)
         }
-        SceneEditorBrushSliderKind::Strength => (
-            BRUSH_STRENGTH_MIN * 100.0,
-            BRUSH_STRENGTH_MAX * 100.0,
-            1.0,
-            0,
+        SceneEditorBrushSliderKind::Strength => NumericProperty::linear(
+            label, "%", 0, (BRUSH_STRENGTH_MIN * 100.0, BRUSH_STRENGTH_MAX * 100.0), 1.0, 1.0,
         ),
-        SceneEditorBrushSliderKind::TerrainSpeed => (
-            TERRAIN_SPEED_MIN_METERS_PER_SECOND,
-            TERRAIN_SPEED_MAX_METERS_PER_SECOND,
-            0.5,
-            1,
+        SceneEditorBrushSliderKind::TerrainSpeed => NumericProperty::exponential(
+            label, "m/s", 1, (TERRAIN_SPEED_MIN_METERS_PER_SECOND, TERRAIN_SPEED_MAX_METERS_PER_SECOND), 0.5,
         ),
-    };
-    NumericInputSpec::f32(decimals)
-        .with_min(NumericValue::F32(minimum))
-        .with_max(NumericValue::F32(maximum))
-        .with_step(NumericValue::F32(step))
-        .with_step_buttons(false)
-        .with_live_update(false) // 字符缓冲只在Enter或失焦后进入业务；左拖仍由公共Changed实时发布。
-        .with_replace_on_first_key(true)
-}
-
-fn numeric_spec_for_tool(
-    kind: SceneEditorBrushSliderKind,
-    editor: &SceneEditorState,
-) -> NumericInputSpec {
-    let spec = numeric_spec(kind);
-    if kind == SceneEditorBrushSliderKind::Radius && editor.tool.is_volume_sculpt() {
-        let (minimum, maximum) = brush_radius_bounds(editor);
-        spec.with_min(NumericValue::F32(minimum))
-            .with_max(NumericValue::F32(maximum))
-            .with_step(NumericValue::F32(0.1))
-    } else {
-        spec
     }
 }
 
-/// 从统一设置取得当前字段倍率；非法手改配置在控件边界回退一倍并钳制。
-fn scrub_sensitivity(kind: SceneEditorBrushSliderKind, settings: &EditorSettings) -> f32 {
-    let value = match kind {
-        SceneEditorBrushSliderKind::Spacing => settings.scene_editor_scrub_sensitivities.brush_spacing,
-        SceneEditorBrushSliderKind::Radius => settings.scene_editor_scrub_sensitivities.brush_radius,
-        SceneEditorBrushSliderKind::Strength => {
-            settings.scene_editor_scrub_sensitivities.brush_strength
-        }
-        SceneEditorBrushSliderKind::TerrainSpeed => {
-            settings.scene_editor_scrub_sensitivities.terrain_speed
-        }
-    };
-    if value.is_finite() {
-        value.clamp(SCRUB_SENSITIVITY_MIN, SCRUB_SENSITIVITY_MAX)
-    } else {
-        1.0 // NaN与无穷设置不能污染拖动映射。
-    }
-}
-
-/// 创建字段专属相对拖动映射；指数参数保留大小与速度的低值精修空间。
-fn scrub_config(kind: SceneEditorBrushSliderKind, sensitivity: f32) -> NumericInputScrubConfig {
-    let (mapping, drag_step, minimum, maximum) = match kind {
-        SceneEditorBrushSliderKind::Spacing => (
-            NumericInputScrubMapping::Exponential {
-                exponent_per_pixel: EXPONENTIAL_SCRUB_PER_PIXEL,
-            },
-            0.01,
-            0.01,
-            f32::MAX,
-        ),
-        SceneEditorBrushSliderKind::Radius => (
-            NumericInputScrubMapping::Exponential {
-                exponent_per_pixel: EXPONENTIAL_SCRUB_PER_PIXEL,
-            },
-            0.5,
-            BRUSH_RADIUS_MIN_METERS,
-            BRUSH_RADIUS_MAX_METERS,
-        ),
-        SceneEditorBrushSliderKind::Strength => (
-            NumericInputScrubMapping::Linear {
-                units_per_pixel: 1.0, // 显示值每像素一个百分点。
-            },
-            1.0,
-            BRUSH_STRENGTH_MIN * 100.0,
-            BRUSH_STRENGTH_MAX * 100.0,
-        ),
-        SceneEditorBrushSliderKind::TerrainSpeed => (
-            NumericInputScrubMapping::Exponential {
-                exponent_per_pixel: EXPONENTIAL_SCRUB_PER_PIXEL,
-            },
-            0.5,
-            TERRAIN_SPEED_MIN_METERS_PER_SECOND,
-            TERRAIN_SPEED_MAX_METERS_PER_SECOND,
-        ),
-    };
-    NumericInputScrubConfig {
-        mapping,
-        drag_step,
-        minimum,
-        maximum,
-        sensitivity,
-        minimum_sensitivity: SCRUB_SENSITIVITY_MIN,
-        maximum_sensitivity: SCRUB_SENSITIVITY_MAX,
-        drag_threshold_pixels: SCRUB_DRAG_THRESHOLD_PIXELS,
-        sensitivity_pixels_per_octave: SCRUB_SENSITIVITY_PIXELS_PER_OCTAVE,
-    }
-}
-
-fn scrub_config_for_tool(
-    kind: SceneEditorBrushSliderKind,
-    sensitivity: f32,
-    editor: &SceneEditorState,
-) -> NumericInputScrubConfig {
-    let mut scrub = scrub_config(kind, sensitivity);
-    if kind == SceneEditorBrushSliderKind::Radius && editor.tool.is_volume_sculpt() {
-        (scrub.minimum, scrub.maximum) = brush_radius_bounds(editor);
-        scrub.drag_step = 0.1;
-    }
-    scrub
-}
-
-/// BSN首次生成槽位后，通过editor_ui开箱即用builder挂载三个完整数值控件。
+/// BSN 槽位只在初始化时挂载，各工具直接更新现有输入根的范围。
 pub(crate) fn configure_brush_slider_focus(
     mut commands: Commands,
     tracks: Query<(Entity, &BrushNumericInputSlot), Added<BrushNumericInputSlot>>, // 只处理静态槽位，业务根不会再匹配。
@@ -401,32 +287,10 @@ pub(crate) fn configure_brush_slider_focus(
     let font: Handle<Font> = feathrise_editor_core::editor_font(&asset_server, FONT_PATH); // 三个字段复用同一AssetServer句柄。
     for (slot_entity, slider) in &tracks {
         let kind = slider.0; // 闭包挂载前冻结当前字段身份。
-        let spec = numeric_spec_for_tool(kind, &editor); // 精确输入和左拖共享当前工具范围。
-        let initial = NumericValue::F32(displayed_value(kind, &editor)); // 首帧直接显示当前编辑器业务值。
-        let options = NumericScrubFieldOptions::new(
-            field_label(kind),                                      // builder生成稳定中文标签。
-            field_unit(kind),                                       // builder生成业务单位。
-            initial,                                                // builder同时建立公共数值模型。
-            spec, // 左键单击字符输入使用原有精度与范围。
-            scrub_config_for_tool(kind, scrub_sensitivity(kind, &settings), &editor), // 左拖映射与独立右拖倍率保持不变。
-        )
-        .with_style(brush_field_style()); // 只改变局部排版，不改变字符编辑、三种手势或数值映射。
+        let property = brush_property(kind, &editor).with_sensitivity(&settings, brush_scrub_field(kind));
+        let initial = NumericValue::F32(displayed_value(kind, &editor));
         commands.entity(slot_entity).with_children(|slot| {
-            let root = spawn_numeric_scrub_field(
-                slot,                       // 公共控件挂在当前固定槽位。
-                SceneEditorBrushSlider(kind), // 业务marker挂在builder返回的根上。
-                font.clone(),               // 数值、标签与单位共享编辑器字体。
-                options,                    // 一次生成文字、fill与全部手势组件。
-            );
-            slot.commands()
-                .entity(root)
-                .remove::<feathrise_editor_ui::NumericInputScrubSettingsKey>() // 速度沿用原类型化槽，避免同字段存在两份倍率。
-                .entry::<Node>()
-                .and_modify(|mut node| {
-                    node.width = Val::Percent(100.0);
-                    node.min_width = Val::Px(0.0);
-                    node.max_width = Val::Percent(100.0);
-                }); // 只绑定builder返回根的宽度；标签、数值、单位、fill及输入状态机仍由公共控件维护。
+            property.spawn(slot, SceneEditorBrushSlider(kind), font.clone(), initial, brush_field_style());
         });
     }
 }
@@ -440,35 +304,21 @@ fn apply_numeric_brush_value(
     if !value.is_finite() {
         return None; // 公共控件已拒绝非法字符，业务边界再次拒绝非有限消息。
     }
-    match kind {
-        SceneEditorBrushSliderKind::Spacing => {
-            editor.brush_spacing = value.max(0.01);
-            Some(format!("最小间距已调整为 {:.2} 米", editor.brush_spacing))
-        }
-        SceneEditorBrushSliderKind::Radius => {
-            let (minimum, maximum) = brush_radius_bounds(editor);
-            let value = value.clamp(minimum, maximum);
-            editor.brush_radius = value;
-            Some(format!("笔刷大小已调整为 {value:.1} 米"))
-        }
-        SceneEditorBrushSliderKind::Strength => {
-            let percent = value.clamp(BRUSH_STRENGTH_MIN * 100.0, BRUSH_STRENGTH_MAX * 100.0);
-            editor.brush_strength = percent / 100.0; // 只有UI边界使用百分比，作者算法继续使用零至一强度。
-            Some(format!("笔刷强度已调整为 {percent:.0}%"))
-        }
-        SceneEditorBrushSliderKind::TerrainSpeed => {
-            let value = value.clamp(
-                TERRAIN_SPEED_MIN_METERS_PER_SECOND,
-                TERRAIN_SPEED_MAX_METERS_PER_SECOND,
-            );
-            editor.terrain_sculpt_speed = value;
-            Some(format!("地形雕刻速度已调整为 {value:.1} 米/秒"))
-        }
-    }
+    let property = brush_property(kind, editor);
+    let value = value.clamp(property.scrub.minimum, property.scrub.maximum);
+    let raw = if kind == SceneEditorBrushSliderKind::Strength { value / 100.0 } else { value };
+    *brush_value_mut(kind, editor) = raw;
+    Some(match kind {
+        SceneEditorBrushSliderKind::Spacing => format!("最小间距已调整为 {value:.2} 米"),
+        SceneEditorBrushSliderKind::Radius => format!("笔刷大小已调整为 {value:.1} 米"),
+        SceneEditorBrushSliderKind::Strength => format!("笔刷强度已调整为 {value:.0}%"),
+        SceneEditorBrushSliderKind::TerrainSpeed => format!("地形雕刻速度已调整为 {value:.1} 米/秒"),
+    })
 }
 
 /// 消费左拖实时值、精确输入提交和右拖灵敏度提交。
 pub(crate) fn handle_brush_numeric_inputs(
+    modals: crate::ui::input_ownership::EditorModals,
     mut changed: MessageReader<NumericInputChanged>,
     mut committed: MessageReader<NumericInputCommitted>,
     mut sensitivity_changed: MessageReader<NumericInputScrubSensitivityChanged>,
@@ -479,7 +329,7 @@ pub(crate) fn handle_brush_numeric_inputs(
     mut settings: ResMut<EditorSettings>,
 ) {
     // 同一数值控件服务多组，未采用新组时丢弃旧根的迟到输入。
-    let context_ready = editor.open && !editor.close_requested && !editor.new_scene_dialog_open
+    let context_ready = !modals.blocks_scene_edit(&editor)
         && state.group == memory::current_group(&editor)
         && state.scene_id == editor.selected_scene_id;
     for event in changed.read() {
@@ -601,44 +451,28 @@ pub(crate) fn handle_brush_numeric_inputs(
         let Ok(slider) = sliders.get(event.entity) else {
             continue;
         };
-        let label = match slider.0 {
-            SceneEditorBrushSliderKind::Spacing => "最小间距",
-            SceneEditorBrushSliderKind::Radius => "笔刷大小",
-            SceneEditorBrushSliderKind::Strength => "笔刷强度",
-            SceneEditorBrushSliderKind::TerrainSpeed => "雕刻速度",
-        };
+        let label = field_label(slider.0);
         editor.status = format!("正在调整{label}拖动灵敏度：×{:.3}", event.value); // 数字框继续显示实际值，状态栏实时说明右拖结果。
     }
     for event in sensitivity_committed.read() {
         let Ok(slider) = sliders.get(event.entity) else {
             continue;
         };
-        let value = event
-            .after
-            .clamp(SCRUB_SENSITIVITY_MIN, SCRUB_SENSITIVITY_MAX);
-        let (field, label) = match slider.0 {
-            SceneEditorBrushSliderKind::Spacing => (SceneEditorScrubField::BrushSpacing, "最小间距"),
-            SceneEditorBrushSliderKind::Radius => (SceneEditorScrubField::BrushRadius, "笔刷大小"),
-            SceneEditorBrushSliderKind::Strength => (SceneEditorScrubField::BrushStrength, "笔刷强度"),
-            SceneEditorBrushSliderKind::TerrainSpeed => {
-                (SceneEditorScrubField::TerrainSpeed, "雕刻速度")
-            }
-        };
-        if settings.scene_editor_scrub_sensitivities.get(field) != value {
-            settings.scene_editor_scrub_sensitivities.set(field, value); // 比较完成后才取得ResMut可变引用，拖回起点不会误触发设置自动保存。
-        }
+        let label = field_label(slider.0);
+        let field = brush_scrub_field(slider.0);
+        NumericProperty::commit_sensitivity(&mut settings, field, event.after);
+        let value = NumericProperty::sensitivity(&settings, field);
         editor.status = format!("{label}拖动灵敏度已设为 ×{value:.3}");
     }
 }
 
 /// 同步快捷键、会话默认值和已加载灵敏度到四个公共数值框。
 pub(crate) fn sync_brush_sliders(
-    mut commands: Commands,
+    modals: crate::ui::input_ownership::EditorModals,
+    mut fields: NumericFieldSync,
     workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
     mut editor: ResMut<SceneEditorState>,
     settings: Res<EditorSettings>,
-    active_input: Res<ActiveNumericInput>,
-    active_scrub: Res<ActiveNumericInputScrub>,
     mut state: ResMut<BrushNumericInputState>,
     mut sliders: Query<(
         Entity,
@@ -648,7 +482,6 @@ pub(crate) fn sync_brush_sliders(
         &mut NumericInputScrubConfig,
         Has<NumericInputDisabled>,
     )>,
-    mut set_values: MessageWriter<NumericInputSetValue>,
     mut slots: Query<(&BrushNumericInputSlot, &mut Node), Without<ViewportBrushParameters>>, // 隐藏完整字段槽位。
     mut panels: Query<
         &mut Node,
@@ -656,7 +489,7 @@ pub(crate) fn sync_brush_sliders(
     >, // 与槽位查询显式互斥。
 ) {
     let scene = workspace.is_none_or(|workspace| workspace.active_tab == feathrise_editor_core::PresetWorkspaceTab::Scene);
-    let should_enable = scene && editor.open && !editor.close_requested && !editor.new_scene_dialog_open;
+    let should_enable = scene && !modals.blocks_scene_edit(&editor);
     let has_parameters = scene && [
         SceneEditorBrushSliderKind::Radius,
         SceneEditorBrushSliderKind::Spacing,
@@ -689,7 +522,7 @@ pub(crate) fn sync_brush_sliders(
     let scrub_needs_fallback = state.scrub.is_some_and(|transaction| {
         !should_enable
             || !brush_field_applies(transaction.kind, &editor) // 参数失效时取消仍在进行的拖动。
-            || active_scrub.entity != Some(transaction.entity)
+            || fields.active_scrub.entity != Some(transaction.entity)
             || !sliders
                 .get(transaction.entity)
                 .ok()
@@ -699,7 +532,7 @@ pub(crate) fn sync_brush_sliders(
     }); // 强制隐藏、根/捕获换代或外部同字段接管时先安全结束轻量事务。
     if scrub_needs_fallback {
         let transaction = state.scrub.take().expect("上方已确认存在orphaned笔刷拖动"); // Copy事务在清理前仍保留raw起点。
-        let captured_root_still_current = active_scrub.entity == Some(transaction.entity)
+        let captured_root_still_current = fields.active_scrub.entity == Some(transaction.entity)
             && sliders
                 .get(transaction.entity)
                 .ok()
@@ -718,7 +551,7 @@ pub(crate) fn sync_brush_sliders(
         }
     }
     if let Some((entity, kind)) = state.aborted_scrub {
-        let captured_root_still_current = active_scrub.entity == Some(entity)
+        let captured_root_still_current = fields.active_scrub.entity == Some(entity)
             && sliders
                 .get(entity)
                 .ok()
@@ -728,47 +561,18 @@ pub(crate) fn sync_brush_sliders(
         }
     }
     for (entity, slider, current, mut config, mut scrub, disabled) in &mut sliders {
-        let should_enable = should_enable && brush_field_applies(slider.0, &editor); // 隐藏根同步禁用公共输入与鼠标捕获。
-        if should_enable == disabled {
-            if should_enable {
-                commands.entity(entity).remove::<NumericInputDisabled>();
-            } else {
-                commands.entity(entity).insert(NumericInputDisabled);
-            } // 公共输入根统一拒绝隐藏F12和新建场景模态后的三种鼠标手势。
-        }
-        if active_input.entity != Some(entity) && active_scrub.entity != Some(entity) {
-            let spec = numeric_spec_for_tool(slider.0, &editor);
-            if config.0 != spec {
-                config.0 = spec; // 模式切换更新现有控件，不重建或改写正在编辑的字符缓冲。
-            }
-            let range = scrub_config_for_tool(slider.0, scrub.sensitivity, &editor);
-            if (scrub.minimum, scrub.maximum, scrub.drag_step)
-                != (range.minimum, range.maximum, range.drag_step)
-            {
-                scrub.minimum = range.minimum;
-                scrub.maximum = range.maximum;
-                scrub.drag_step = range.drag_step;
-            }
-        }
-        let target = displayed_value(slider.0, &editor);
-        if active_input.entity != Some(entity)
-            && active_scrub.entity != Some(entity)
-            && current.0.as_f32() != Some(target)
-        {
-            set_values.write(NumericInputSetValue {
-                entity,
-                value: NumericValue::F32(target),
-                cancel_edit: true,
-            }); // 快捷键等外部改值经公共模型桥回写，不直接篡改精确输入缓冲。
-        }
-        if active_scrub.entity != Some(entity) {
-            let sensitivity = scrub_sensitivity(slider.0, &settings);
-            if scrub.sensitivity != sensitivity {
-                scrub.sensitivity = sensitivity; // 设置加载或外部恢复后更新下一次左拖手感。
-            }
+        let enabled = should_enable && brush_field_applies(slider.0, &editor);
+        let value = NumericValue::F32(displayed_value(slider.0, &editor));
+        let key = brush_scrub_field(slider.0);
+        if fields.sync(entity, current, disabled, enabled, Some(value), NumericRefresh::Idle) {
+            // 工具切换可改变半径范围；精确输入及拖动完成前保持原规格。
+            let property = brush_property(slider.0, &editor).with_sensitivity(&settings, key);
+            if config.0 != property.input { config.0 = property.input; }
+            scrub.set_if_neq(property.scrub);
+        } else {
+            fields.sync_sensitivity(entity, scrub, &settings, key);
         }
     }
-    // 进度底色由editor_ui根据NumericInputValue与映射类型自动同步，业务层不再重复计算。
 }
 
 /// 悬停和按压只强化紧凑数值区，不改变业务值或生成额外实体。

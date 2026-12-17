@@ -1,7 +1,7 @@
 //! 文件窗拥有独立焦点与捕获；拖出窗口仍完成同一手势，不把释放事件传给场景。
 
 use super::{components::*, messages::*, resources::*, types::*};
-use crate::{components::SceneEditorRoot, resources::{SceneEditorState, SceneEditorSettingsState}, workbench::WorkbenchFloatingPanels};
+use crate::{components::SceneEditorRoot, resources::SceneEditorState, workbench::WorkbenchFloatingPanels};
 use crate::ui::file_activation::opens_row;
 use bevy::{ecs::system::SystemParam, input::{mouse::{MouseWheel, MouseScrollUnit}}, input_focus::{InputFocus, FocusCause}, prelude::*, text::EditableText, ui::RelativeCursorPosition, window::PrimaryWindow};
 use feathrise_editor_core::{EditorSettings, ProjectInputSettings, editor_scroll_delta};
@@ -10,23 +10,15 @@ use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
 #[derive(SystemParam)]
 pub(super) struct InputGate<'w, 's> {
     editor: Res<'w, SceneEditorState>,
-    settings: Option<Res<'w, SceneEditorSettingsState>>,
     host: Option<Res<'w, crate::workbench::WorkbenchModel>>,
-    overlays: Option<Res<'w, feathrise_editor_core::EditorHostOverlay>>,
     ime: Option<Res<'w, crate::resources::EditorTextInputGuard>>,
-    modals: (Option<Res<'w, crate::resources::SceneBrowserState>>, Option<Res<'w, crate::resources::SceneDeletionTask>>, Option<Res<'w, crate::authoring::TerrainExternalChangeState>>),
+    modals: crate::ui::input_ownership::EditorModals<'w>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
 }
 impl InputGate<'_, '_> {
     fn available(&self) -> bool {
-        self.editor.open && !self.editor.close_requested && !self.editor.new_scene_dialog_open
-            && !self.editor.unsaved_changes_confirmation_open() && self.editor.pending_scene_transition.is_none()
-            && !self.settings.as_ref().is_some_and(|settings| settings.open)
+        !self.modals.blocks_background(&self.editor)
             && !self.host.as_ref().is_some_and(|host| host.modal || host.busy || !host.visible)
-            && !self.overlays.as_ref().is_some_and(|overlay| overlay.active)
-            && !self.modals.0.as_ref().is_some_and(|browser| browser.dialog.is_some())
-            && !self.modals.1.as_ref().is_some_and(|deletion| deletion.confirmation.is_some())
-            && !self.modals.2.as_ref().is_some_and(|conflict| conflict.modal_open())
             && self.windows.single().is_ok_and(|window| window.focused)
     }
 }

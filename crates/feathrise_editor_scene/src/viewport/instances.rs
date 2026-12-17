@@ -36,6 +36,7 @@ pub(crate) fn install(app: &mut App) {
         .add_systems(Update, super::navigation::control_editor_viewport
             .after(crate::ui::asset_preview::AssetTabMenuInputSet)
             .after(crate::ui::asset_preview::AssetPreviewInputSet)
+            .after(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Input)
             .after(crate::scene_browser::handle_scene_browser_input)
             .before(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
             .in_set(crate::SceneEditorSystemSet::Input))

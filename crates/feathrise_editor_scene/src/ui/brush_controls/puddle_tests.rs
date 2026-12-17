@@ -43,13 +43,14 @@ fn puddles_ui_exposes_numeric_controls_and_updates_real_brush_values() {
             .world_mut()
             .spawn((BrushNumericInputSlot(kind), Node::default()))
             .id(); // 生产BSN相同的显隐容器。
+        let property = brush_property(kind, app.world().resource::<SceneEditorState>());
         let field = app
             .world_mut()
             .spawn((
                 SceneEditorBrushSlider(kind),
                 NumericInputValue(NumericValue::F32(0.0)),
-                NumericInputConfig(numeric_spec(kind)),
-                scrub_config(kind, 1.0),
+                NumericInputConfig(property.input),
+                property.scrub,
                 NumericInputDisabled,
             ))
             .id(); // 模拟已挂载的公共输入根。
@@ -142,13 +143,14 @@ fn volume_radius_updates_live_field_limits_and_accepts_sub_two_meter_input() {
         (handle_brush_numeric_inputs, sync_brush_sliders).chain(),
     );
     let kind = SceneEditorBrushSliderKind::Radius;
+    let property = brush_property(kind, app.world().resource::<SceneEditorState>());
     let field = app
         .world_mut()
         .spawn((
             SceneEditorBrushSlider(kind),
             NumericInputValue(NumericValue::F32(72.0)),
-            NumericInputConfig(numeric_spec(kind)),
-            scrub_config(kind, 1.0),
+            NumericInputConfig(property.input),
+            property.scrub,
         ))
         .id();
     for action in [

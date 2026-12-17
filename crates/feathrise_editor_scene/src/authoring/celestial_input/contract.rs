@@ -8,13 +8,8 @@ use feathrise_scene_content::{
 };
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::SceneEditorScrubField;
-use feathrise_editor_ui::{
-    NumericInputBoundaryMode, NumericInputScrubConfig, NumericInputScrubMapping, NumericInputSpec,
-    NumericValue,
-};
+use feathrise_editor_ui::{NumericInputBoundaryMode, NumericProperty};
 
-const SCRUB_SENSITIVITY_MIN: f32 = 0.01;
-const SCRUB_SENSITIVITY_MAX: f32 = 100.0;
 const ILLUMINANCE_SCRUB_MAX: f32 = 1_000_000.0; // 精确输入仍只要求有限非负；该值仅限制一次指针拖动。
 
 /// 数值框修改全局基础配置或当前场景覆盖。
@@ -156,49 +151,27 @@ impl CelestialValueField {
         }
     }
 
-    pub(crate) const fn spec(self) -> NumericInputSpec {
+    pub(super) fn numeric_property(self, settings: &EditorSettings) -> NumericProperty<'static> {
+        let (decimals, range, step, speed) = match self {
+            Self::DayIlluminance | Self::NightIlluminance => (0, (0.0, ILLUMINANCE_SCRUB_MAX), 1.0, 10.0),
+            Self::DayRed | Self::DayGreen | Self::DayBlue
+            | Self::NightRed | Self::NightGreen | Self::NightBlue => (3, (0.0, 1.0), 0.001, 0.005),
+            Self::Azimuth => (1, (0.0, 360.0), 0.1, 0.25),
+            Self::AngularDiameter => (3, (MIN_EDITABLE_LIGHT_SOURCE_ANGULAR_DIAMETER_DEGREES,
+                MAX_EDITABLE_LIGHT_SOURCE_ANGULAR_DIAMETER_DEGREES), 0.001, 0.005),
+        };
+        let mut property = NumericProperty::linear(self.label(), self.unit(), decimals, range, step, speed)
+            .with_sensitivity(settings, self.sensitivity_field());
         match self {
-            Self::DayIlluminance | Self::NightIlluminance => NumericInputSpec::f32(0)
-                .with_min(NumericValue::F32(0.0))
-                .with_step(NumericValue::F32(1.0))
-                .with_step_buttons(false)
-                .with_live_update(false)
-                .with_replace_on_first_key(true),
-            Self::DayRed
-            | Self::DayGreen
-            | Self::DayBlue
-            | Self::NightRed
-            | Self::NightGreen
-            | Self::NightBlue => NumericInputSpec::f32(3)
-                .with_min(NumericValue::F32(0.0))
-                .with_max(NumericValue::F32(1.0))
-                .with_step(NumericValue::F32(0.001))
-                .with_step_buttons(false)
-                .with_live_update(false)
-                .with_replace_on_first_key(true),
-            Self::Azimuth => NumericInputSpec::f32(1)
-                .with_min(NumericValue::F32(0.0))
-                .with_max(NumericValue::F32(360.0))
-                .with_step(NumericValue::F32(0.1))
-                .with_step_buttons(false)
-                .with_live_update(false)
-                .with_replace_on_first_key(true)
-                .with_boundary_mode(NumericInputBoundaryMode::Wrap),
-            Self::AngularDiameter => NumericInputSpec::f32(3)
-                .with_min(NumericValue::F32(
-                    MIN_EDITABLE_LIGHT_SOURCE_ANGULAR_DIAMETER_DEGREES,
-                ))
-                .with_max(NumericValue::F32(
-                    MAX_EDITABLE_LIGHT_SOURCE_ANGULAR_DIAMETER_DEGREES,
-                ))
-                .with_step(NumericValue::F32(0.001))
-                .with_step_buttons(false)
-                .with_live_update(false)
-                .with_replace_on_first_key(true),
+            // 照度拖动有界，但精确输入仍可提交更高的有限非负值。
+            Self::DayIlluminance | Self::NightIlluminance => property.input.max = None,
+            Self::Azimuth => property.input = property.input.with_boundary_mode(NumericInputBoundaryMode::Wrap),
+            _ => {}
         }
+        property
     }
 
-    const fn sensitivity_field(self) -> SceneEditorScrubField {
+    pub(super) const fn sensitivity_field(self) -> SceneEditorScrubField {
         match self {
             Self::DayIlluminance | Self::NightIlluminance => SceneEditorScrubField::SkyboxBrightness,
             Self::DayRed
@@ -208,56 +181,6 @@ impl CelestialValueField {
             | Self::NightGreen
             | Self::NightBlue => SceneEditorScrubField::EnvironmentDiffuseIntensity,
             Self::Azimuth | Self::AngularDiameter => SceneEditorScrubField::SkyboxYaw,
-        }
-    }
-
-    pub(crate) fn sensitivity(self, settings: &EditorSettings) -> f32 {
-        let value = settings
-            .scene_editor_scrub_sensitivities
-            .get(self.sensitivity_field());
-        if value.is_finite() {
-            value.clamp(SCRUB_SENSITIVITY_MIN, SCRUB_SENSITIVITY_MAX)
-        } else {
-            1.0
-        }
-    }
-
-    pub(crate) fn set_sensitivity(self, settings: &mut EditorSettings, value: f32) {
-        settings.scene_editor_scrub_sensitivities.set(
-            self.sensitivity_field(),
-            value.clamp(SCRUB_SENSITIVITY_MIN, SCRUB_SENSITIVITY_MAX),
-        );
-    }
-
-    pub(crate) fn scrub_config(self, settings: &EditorSettings) -> NumericInputScrubConfig {
-        let (units_per_pixel, step, minimum, maximum) = match self {
-            Self::DayIlluminance | Self::NightIlluminance => {
-                (10.0, 1.0, 0.0, ILLUMINANCE_SCRUB_MAX)
-            }
-            Self::DayRed
-            | Self::DayGreen
-            | Self::DayBlue
-            | Self::NightRed
-            | Self::NightGreen
-            | Self::NightBlue => (0.005, 0.001, 0.0, 1.0),
-            Self::Azimuth => (0.25, 0.1, 0.0, 360.0),
-            Self::AngularDiameter => (
-                0.005,
-                0.001,
-                MIN_EDITABLE_LIGHT_SOURCE_ANGULAR_DIAMETER_DEGREES,
-                MAX_EDITABLE_LIGHT_SOURCE_ANGULAR_DIAMETER_DEGREES,
-            ),
-        };
-        NumericInputScrubConfig {
-            mapping: NumericInputScrubMapping::Linear { units_per_pixel },
-            drag_step: step,
-            minimum,
-            maximum,
-            sensitivity: self.sensitivity(settings),
-            minimum_sensitivity: SCRUB_SENSITIVITY_MIN,
-            maximum_sensitivity: SCRUB_SENSITIVITY_MAX,
-            drag_threshold_pixels: 4.0,
-            sensitivity_pixels_per_octave: 48.0,
         }
     }
 

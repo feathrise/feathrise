@@ -1,6 +1,5 @@
 //! 正式文档工作区的离屏GPU回归；真实键鼠/IME验证替换、范围、撤销与受检保存。
 
-use feathrise_editor_ui::UiInteraction;
 use super::super::{components::DocumentSource, resources::DocumentState};
 use super::{components::*, control, index, resources::DocumentNavigation, types::NavigationMode};
 use bevy::{
@@ -66,6 +65,8 @@ pub(in super::super) fn gpu_assert_replacement(
     assert!(changed.contains("weapon_extra"));
     assert_eq!(std::fs::read(root.join(path)).unwrap(), disk_before);
     chord(app, window, KeyCode::Escape, false);
+    assert_eq!(app.world().resource::<DocumentNavigation>().mode, NavigationMode::Closed);
+    assert_eq!(app.world().resource::<InputFocus>().get(), Some(source));
     chord(app, window, KeyCode::KeyZ, true);
     settle(app);
     assert_eq!(
@@ -181,6 +182,8 @@ pub(in super::super) fn gpu_assert_replacement(
     assert!(app.world().resource::<DocumentNavigation>().in_selection);
     snapshot(app, "replaced");
     chord(app, window, KeyCode::Escape, false);
+    assert_eq!(app.world().resource::<DocumentNavigation>().mode, NavigationMode::Closed);
+    assert_eq!(app.world().resource::<InputFocus>().get(), Some(source));
     chord(app, window, KeyCode::KeyZ, true);
     settle(app);
     assert_eq!(
@@ -372,55 +375,9 @@ fn assert_layout(app: &mut App, window: Entity, replacement: Entity) {
 }
 
 fn click(app: &mut App, window: Entity, camera: Entity, action: NavigationAction) {
-    let (entity, position) = {
-        let world = app.world_mut();
-        world
-            .query::<(Entity, &NavigationAction, &UiGlobalTransform)>()
-            .iter(world)
-            .find(|(_, candidate, _)| **candidate == action)
-            .map(|(entity, _, transform)| (entity, transform.affine().translation))
-            .unwrap()
-    };
-    let target = app
-        .world()
-        .get::<bevy::camera::RenderTarget>(camera)
-        .unwrap()
-        .clone();
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .set_physical_cursor_position(Some(position.as_dvec2()));
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    assert_eq!(
-        *app.world().get::<UiInteraction>(entity).unwrap(),
-        UiInteraction::Pressed,
-        "真实鼠标必须命中替换工具"
-    );
-    app.world_mut().run_system_once(control::input).unwrap();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    app.world_mut().run_system_once(super::control::input).unwrap();
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = target;
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .clear();
+    super::super::tests::gpu_click_action(app, window, camera, action, |world| {
+        world.run_system_once(control::input).unwrap();
+    });
     frames(app, 1);
 }
 

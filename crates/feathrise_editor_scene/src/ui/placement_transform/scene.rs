@@ -6,8 +6,7 @@ use crate::ui::theme as colors;
 use bevy::prelude::*; // BSN静态场景、Commands和字体资产。
 use bevy::text::FontSourceTemplate; // 静态标题与按钮沿用项目中文字体。
 use feathrise_editor_ui::{
-    NumericScrubFieldOptions, NumericScrubFieldStyle, NumericValue, spawn_localized_numeric_scrub_field,
-    spawn_numeric_scrub_field,
+    NumericScrubFieldOptions, NumericScrubFieldStyle, NumericSlot, NumericValue, spawn_numeric_property,
 }; // 一次复用字符输入、左右拖动、进度填充和统一水墨控件视觉。
 
 use super::{
@@ -304,36 +303,20 @@ pub(in crate::ui) fn numeric_field_style(axis: bool) -> NumericScrubFieldStyle {
 }
 
 impl TransformInputs {
+    #[cfg(test)]
     pub(in crate::ui) fn spec(self, field: PlacementTransformField) -> feathrise_editor_ui::NumericInputSpec {
-        let mut spec = field.spec(None, self == Self::Source);
-        if self == Self::Source && field.scale_axis().is_some() {
-            // 父级组合后可超过整件摆放的范围，GLB 节点还可以镜像或缩到零。
-            spec.min = None;
-            spec.max = None;
-        }
-        spec
+        field.numeric_property(None, false, self).input
     }
 
     pub(in crate::ui) fn mount(self, commands: &mut Commands, slot: Entity, marker: impl Component,
         font: Handle<Font>, options: NumericScrubFieldOptions, localized: bool) {
         commands.entity(slot).with_children(|parent| {
-            let root = if localized {
-                spawn_localized_numeric_scrub_field(parent, marker, font, options)
-            } else {
-                spawn_numeric_scrub_field(parent, marker, font, options)
-            };
-            let mut commands = parent.commands();
-            let mut input = commands.entity(root);
-            if self == Self::Placement {
-                input.remove::<feathrise_editor_ui::NumericInputScrubSettingsKey>();
-            } else {
-                input.insert(feathrise_editor_ui::NumericInputDisabled);
+            // 源文件保留按控件持久的倍率，摆放属性使用已有的三轴共享倍率槽。
+            let binding = if self == Self::Source { NumericSlot::Automatic } else { NumericSlot::Field };
+            let root = spawn_numeric_property(parent, marker, font, options, localized, binding);
+            if self == Self::Source {
+                parent.commands().entity(root).insert(feathrise_editor_ui::NumericInputDisabled);
             }
-            input.entry::<Node>().and_modify(|mut node| {
-                node.width = percent(100);
-                node.min_width = px(0);
-                node.max_width = percent(100);
-            });
         });
     }
 }
@@ -359,13 +342,10 @@ pub(crate) fn setup_placement_transform_numeric_inputs(
             _ => None,
         }; // 组标签已说明位置/缩放；短轴名给完整精度的数字保留更多宽度。
         let style = numeric_field_style(axis_label.is_some());
-        let options = NumericScrubFieldOptions::new(
-            axis_label.unwrap_or(field.label()), // 保留原字段的单位、精度和输入协议。
-            field.unit(),                        // 米、度或倍率符号。
-            NumericValue::F32(0.0),              // 尚无选择时由同步系统禁用并保持安全零值。
-            TransformInputs::Placement.spec(field),
-            field.scrub_config(&settings, None, false),
-        ).with_style(style);
+        let mut property = field.numeric_property(None, false, TransformInputs::Placement)
+            .with_sensitivity(&settings, field.scrub_field());
+        property.label = axis_label.unwrap_or(property.label);
+        let options = property.options(NumericValue::F32(0.0)).with_style(style);
         TransformInputs::Placement.mount(&mut commands, slot, field, font.clone(), options,
             matches!(field, PlacementTransformField::WindZone(_)));
     }

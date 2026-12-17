@@ -463,6 +463,40 @@ fn environment_link_opens_the_effective_profile_and_shows_its_read_only_sky() {
 }
 
 #[test]
+fn environment_numeric_properties_share_brightness_sensitivity_without_capping_typed_lux() {
+    use feathrise_editor_core::{EditorSettings, SceneEditorScrubField};
+
+    let (mut app, _) = page();
+    app.world_mut().resource_mut::<EditorSettings>().scene_editor_scrub_sensitivities
+        .set(SceneEditorScrubField::SkyboxBrightness, 2.5);
+    app.update();
+    let world = app.world_mut();
+    let mut observed = 0;
+    for (scene, global, light, children) in world.query::<(
+        Option<&EnvironmentNumericInputSlot>, Option<&GlobalEnvironmentNumericInputSlot>,
+        Option<&CelestialNumericInputSlot>, &Children,
+    )>().iter(world) {
+        let brightness = scene.is_some_and(|slot| slot.0 == EnvironmentNumericKind::SkyboxBrightness)
+            || global.is_some_and(|slot| slot.0 == EnvironmentNumericKind::SkyboxBrightness);
+        let lux = light.is_some_and(|slot| slot.0.field == CelestialValueField::DayIlluminance);
+        if !brightness && !lux { continue; }
+        let root = children.iter().find(|child| world.get::<NumericInputRoot>(*child).is_some()).unwrap();
+        let scrub = world.get::<NumericInputScrubConfig>(root).unwrap();
+        assert_eq!(scrub.sensitivity, 2.5);
+        assert!(world.get::<NumericInputScrubSettingsKey>(root).is_none());
+        let spec = world.get::<NumericInputConfig>(root).unwrap().0;
+        if lux {
+            let typed = NumericValue::F32(scrub.maximum * 2.0);
+            assert_eq!(normalize_numeric_value(typed, spec), typed, "照度的拖动上限不能截断精确值");
+        } else {
+            assert_eq!(spec.max, Some(NumericValue::F32(scrub.maximum)));
+        }
+        observed += 1;
+    }
+    assert_eq!(observed, 4, "场景和全局套装各有天空亮度与日间照度");
+}
+
+#[test]
 fn environment_simulation_inputs_require_local_scene_or_library_scope() {
     use bevy::ui::RelativeCursorPosition;
     use feathrise_scene_content::{EnvironmentSimulation, SceneEnvironmentSource};

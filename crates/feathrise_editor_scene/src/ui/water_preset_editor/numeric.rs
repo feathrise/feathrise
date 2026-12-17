@@ -1,23 +1,24 @@
 //! 水体标量接入编辑器多功能数值框。公共控件负责键盘、左右拖动与灵敏度，本文只适配草稿。
 use super::{WaterNumericField, fields::{commit_field, number, range}, types::*};
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
+use crate::resources::SceneEditorState;
 use crate::ui::preset_numeric::{self, Fields, InputGate};
 use bevy::prelude::*;
 use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, NumericInputCommitted, NumericInputCommitOutcome,
     NumericInputDisabled, NumericInputEditState, NumericInputScrubConfig, NumericInputValue,
-    NumericScrubFieldOptions, NumericValue, exact_float_input_spec};
+    NumericProperty, NumericValue, exact_float_input_spec};
 
 pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, tab: &WaterTab, field: WaterPresetField, label: &str) {
     let Some(value) = number(&tab.draft.descriptor, field) else { return; };
     let (min, max) = range(field);
     let speed = if matches!(field, WaterPresetField::WaveWavelength(_) | WaterPresetField::NormalTile(_)) { 0.1 } else { 0.01 };
-    let spec = exact_float_input_spec().with_replace_on_first_key(true)
+    let spec = exact_float_input_spec()
         .with_min(NumericValue::F32(min)).with_max(NumericValue::F32(max));
-    let mut options = NumericScrubFieldOptions::new(label, "", NumericValue::F32(value), spec,
+    let property = NumericProperty::new(label, "", spec,
         NumericInputScrubConfig::linear(speed, speed / 10.0, min, max, 1.0));
-    options.style.height = 24.0;
     let basis = if matches!(field, WaterPresetField::BaseColor(_)) { 138.0 } else { 185.0 };
-    preset_numeric::spawn(parent, WaterNumericField { tab: tab.id, field }, font, options, basis);
+    preset_numeric::spawn(parent, WaterNumericField { tab: tab.id, field }, font,
+        property, NumericValue::F32(value), 24.0, basis);
 }
 
 /// 松手/回车只提交所属标签的字段。手势中读取公共控件的候选，让样品即时更新，Esc 恢复原稿。
@@ -26,6 +27,7 @@ pub(super) fn read_inputs(
     fields: Query<(&WaterNumericField, &NumericInputEditState, &NumericInputValue), Without<NumericInputDisabled>>,
     owners: (Res<ActiveNumericInput>, Res<ActiveNumericInputScrub>),
     gate: InputGate,
+    editor: Res<SceneEditorState>,
     workspace: Res<PresetWorkspaceState>,
     mut state: ResMut<WaterPresetEditorState>,
 ) {
@@ -35,7 +37,7 @@ pub(super) fn read_inputs(
         state.input_buffer.clear();
         state.touch_ui();
     }
-    if gate.blocked(state.busy()) {
+    if gate.blocked(&editor, state.busy()) {
         commits.clear();
         return;
     }
@@ -81,6 +83,6 @@ pub(super) fn sync_values(
     let Some(tab) = state.active_water_tab(workspace.active_tab) else { return; };
     fields.sync(state.busy(), |binding| {
         if tab.id != binding.tab { return None; }
-        number(&tab.draft.descriptor, binding.field)
+        number(&tab.draft.descriptor, binding.field).map(NumericValue::F32)
     });
 }
