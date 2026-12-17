@@ -1793,17 +1793,21 @@ pub(super) fn handle_input(
             }
             if state.jobs.waiting().is_some() {
                 if !parameter_preview {
-                    // 手柄释放后等待这一次真实输入对应的候选，不采用前一个落点。
+                    // 先等松手位置算完。仍在计算时不能提前确认上一次预览。
                     movement.confirm_pending = true;
                 }
                 state.movement = Some(movement);
                 return;
             }
-            if !movement.valid {
+            // valid 只描述最新落点。手柄越过几何边界时，画面仍停在本次拖动最后成功的
+            // preview、visual_mesh 和 surface_ticket。沿用整组结果，继续核对显示和来源再提交一次。
+            let keep_preview = !movement.valid && movement.dragging && movement.topology.is_none()
+                && movement.visual_mesh.is_some();
+            if !movement.valid && !keep_preview {
                 if movement.dragging {
                     world.restore(&mut state, &session);
                     state.release_capture = true;
-                    if !sculpting { editor.status = "释放时几何无效，已恢复变换前的网格".into(); }
+                    if !sculpting { editor.status = "没有有效的变换位置，网格未改变".into(); }
                     return;
                 }
                 if !parameter_preview {
@@ -2003,7 +2007,9 @@ pub(super) fn handle_input(
                         }
                     }
                     state.release_capture = true;
-                    editor.status = if changed && matches!(state.target, Some(EditTarget::Native(_))) {
+                    editor.status = if changed && keep_preview {
+                        "松手位置无效，保留最后一次有效变换".into()
+                    } else if changed && matches!(state.target, Some(EditTarget::Native(_))) {
                         "正在提交 GLB 网格修改".into()
                     } else if changed && let Some(TopologyOperation::Shape(edit)) = movement.topology {
                         format!("已完成{}，可一次撤销", edit.label())

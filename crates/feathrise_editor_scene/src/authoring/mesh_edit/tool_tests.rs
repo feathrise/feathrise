@@ -456,7 +456,56 @@ fn single_vertex_rotation_keeps_parameter_recipe_revision_and_redo() {
 }
 
 #[test]
-fn invalid_or_outside_handle_release_restores_authority_without_partial_history() {
+fn invalid_handle_release_keeps_the_last_valid_vertex_preview_once() {
+    // 比例编辑走后台。两条路径都先采用两次移动，再把选点拖到相邻顶点上。
+    for background in [false, true] {
+        let (mut app, _, node) = orthographic_app();
+        enter(&mut app, node);
+        let mut edit = app.world_mut().resource_mut::<MeshEditState>();
+        edit.selected = (1 << 7).into();
+        edit.proportional.enabled = background;
+        choose_tool(&mut app, node, ViewportMode::Move);
+        let before = current(&app).clone();
+        let pivot = world_vertices(&before).unwrap()[7];
+        let (start, handle) = x_handle(&app, pivot);
+        let camera = fixture::camera(&app);
+        let at = |x: f32| camera.project(handle + Vec3::X * x).unwrap();
+        mouse(&mut app, true);
+        fixture::step(&mut app, node, start);
+        step_until_ready(&mut app, node, at(-0.25));
+        step_until_ready(&mut app, node, at(-0.75));
+        let (preview, valid) = app.world().resource::<MeshEditState>().scene_preview_for_validation().unwrap();
+        assert!(valid);
+        let last = preview.clone();
+        assert!((world_vertices(&last).unwrap()[7] - pivot + Vec3::X * 0.75).length() < 0.001);
+        assert_eq!(current(&app), &before);
+        // 同步路径先停在无效位置，后台路径在松手当帧才收到无效落点。
+        if !background { fixture::step(&mut app, node, at(-2.0)); }
+        mouse(&mut app, false);
+        step_until_ready(&mut app, node, at(-2.0));
+        let edit = app.world().resource::<MeshEditState>();
+        assert!(!edit.moving());
+        assert_eq!(edit.selected, 1 << 7);
+        assert_eq!(current(&app), &last);
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert_eq!(session.undo.len(), 1);
+        assert!(matches!(&session.undo[0], EditorCommand::PlacementChanged { before: old, after, .. }
+            if old == &before && after == &last));
+
+        fixture::step(&mut app, node, Vec2::ZERO);
+        run_mesh_action(&mut app, node, MeshEditAction::Toggle);
+        super::workflows::install_history(&mut app);
+        app.world_mut().resource_mut::<SceneEditorState>().undo_requested = true;
+        crate::authoring::drive_undo_redo_to_completion(&mut app);
+        assert_eq!(current(&app), &before);
+        app.world_mut().resource_mut::<SceneEditorState>().redo_requested = true;
+        crate::authoring::drive_undo_redo_to_completion(&mut app);
+        assert_eq!(current(&app), &last);
+    }
+}
+
+#[test]
+fn invalid_first_sample_or_outside_handle_release_keeps_original_without_history() {
     for outside in [false, true] {
         let (mut app, root, node) = orthographic_app();
         enter(&mut app, node);

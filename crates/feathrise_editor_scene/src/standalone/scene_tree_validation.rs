@@ -201,6 +201,10 @@ fn wind_zone_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("wind-zone")
 }
 
+pub(super) fn mesh_drag_only() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh-drag")
+}
+
 pub(super) fn air_wall_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("air-wall")
 }
@@ -277,6 +281,12 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
     preflight(paths.project_root(), &scene).ok()?;
     if blender_handoff_only() { return blender_handoff::reopened(world); }
     if native_mesh_only() { return mesh_instances::reopened(world); }
+    if mesh_drag_only() {
+        let draft = world.resource::<EditorAuthoringSession>().draft.as_ref()?;
+        let cube = draft.placements.placements.iter().find(|record|
+            record.translation == super::POSITION && record.asset_target.editable_geometry().is_some())?;
+        return Some(json!({"cube":cube.id}));
+    }
     if air_wall_only() { return Some(json!({"air_walls": air_wall::walls(world)?})); }
     if environment::enabled() {
         return Some(json!({"reopened_environment": environment::reopened(world, &scene)?}));
@@ -359,7 +369,7 @@ pub(super) fn advance(
                 return Ok(None);
             }
             if open_scene_tree(world)? {
-                *step = if air_wall_only() {
+                *step = if air_wall_only() || mesh_drag_only() {
                     Step::AirWall(air_wall::Step::SelectObject(0))
                 } else if lights_only() {
                     if !crate::authoring::local_lights::AVAILABLE { return Err("当前 SDK 不支持局部灯具验收".into()); }
@@ -386,7 +396,7 @@ pub(super) fn advance(
         Step::AirWall(mut action) => {
             let proof = air_wall::advance(world, &mut action, cube, revision)?;
             *step = Step::AirWall(action);
-            return Ok(proof.map(|walls| json!({"startup":{"air_walls":walls}})));
+            return Ok(proof.map(|startup| json!({"startup":startup})));
         }
         Step::Environment(mut current) => {
             let proof = environment::advance(world, &mut current)?;

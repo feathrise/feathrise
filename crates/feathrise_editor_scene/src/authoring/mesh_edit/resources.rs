@@ -335,14 +335,20 @@ impl MeshEditState {
         }
     }
 
-    // 库测试和显式验收读取同一个已生成的细分预览。
+    // 验收对照画面保留的候选与最新鼠标位置，落点越界时两者可以不同。
+    #[cfg(any(test, feature = "validation"))]
+    pub(crate) fn scene_preview_for_validation(&self) -> Option<(&feathrise_scene_content::ScenePlacementRecord, bool)> {
+        let movement = self.movement.as_ref()?;
+        Some((movement.preview.scene().ok()?, movement.valid))
+    }
+
     #[cfg(any(test, feature = "validation"))]
     pub(crate) fn subdivision_preview_for_validation(
         &self,
     ) -> Option<(SubdivisionOptions, &feathrise_scene_content::ScenePlacementRecord, bool)> {
         let options = self.subdivision_options()?;
-        let movement = self.movement.as_ref()?;
-        Some((options, movement.preview.scene().ok()?, movement.valid))
+        let (record, valid) = self.scene_preview_for_validation()?;
+        Some((options, record, valid))
     }
 
     #[cfg(any(test, feature = "validation"))]

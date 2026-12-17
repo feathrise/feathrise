@@ -202,7 +202,7 @@ fn b_box_selects_visible_elements_without_history_and_escape_or_outside_release_
     }
 }
 
-fn install_history(app: &mut App) {
+pub(super) fn install_history(app: &mut App) {
     use crate::authoring::*;
     app.insert_resource(EditorPreviewAssets {
         portal_base_mesh:default(),portal_arrow_head_mesh:default(),portal_arrow_shaft_mesh:default(),

@@ -179,13 +179,17 @@ fn subdivision_surface_previews_whole_mesh_and_commits_once_without_a_selection(
 
 /// 等待当前菜单命令提交的后台票据。参数无效也是完整结果，不能只等 valid。
 pub(super) fn run_mesh_action(app: &mut App, node: Entity, command: MeshEditAction) {
-    use std::time::{Duration, Instant};
     request(app, command);
+    step_until_ready(app, node, Vec2::ZERO);
+}
+
+fn step_until_ready(app: &mut App, node: Entity, cursor: Vec2) {
+    use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        fixture::step(app, node, Vec2::ZERO);
+        fixture::step(app, node, cursor);
         if app.world().resource::<MeshEditState>().jobs.waiting().is_none() { return; }
-        assert!(Instant::now() < deadline, "{command:?} 超时，{}", app.world().resource::<SceneEditorState>().status);
+        assert!(Instant::now() < deadline, "网格计算超时，{}", app.world().resource::<SceneEditorState>().status);
         std::thread::yield_now();
     }
 }

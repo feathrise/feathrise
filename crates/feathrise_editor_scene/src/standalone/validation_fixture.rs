@@ -697,7 +697,7 @@ fn drive(world: &mut World) {
                             proof.new_placement_id = Some(record.id.clone());
                             proof.translation = record.translation;
                             fixture.phase = Phase::SaveButton;
-                        } else if scene_tree::air_wall_only() || scene_tree::native_mesh_only() || scene_tree::blender_handoff_only() || scene_tree::materials_only() {
+                        } else if scene_tree::air_wall_only() || scene_tree::mesh_drag_only() || scene_tree::native_mesh_only() || scene_tree::blender_handoff_only() || scene_tree::materials_only() {
                             fixture.phase = Phase::SaveButton;
                         } else {
                             begin_geometry_unification(world, fixture);

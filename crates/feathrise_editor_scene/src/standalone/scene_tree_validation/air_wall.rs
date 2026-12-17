@@ -49,6 +49,10 @@ pub(in crate::standalone::validation_fixture) enum Step {
     GridTool(u8),
     CheckGrid(u8),
     GridCapture,
+    GridMove(u8),
+    GridDrag(u8),
+    GridReleased,
+    GridReleasedCapture,
     Module(u8),
     Tool(u8),
     Create(u8),
@@ -124,6 +128,9 @@ struct DeleteProof {
 #[derive(Resource)]
 struct WallPointer((Entity, DVec2, DVec2));
 
+#[derive(Resource)]
+struct GridPreview(feathrise_scene_content::ScenePlacementRecord, usize);
+
 pub(super) fn walls(world: &World) -> Option<Value> {
     let paths = &world
         .resource::<EditorAuthoringSession>()
@@ -170,11 +177,11 @@ fn closest_grid_vertex(world: &World, id: &str) -> Option<Vec3> {
 
 /// 立方体和空气墙沿同一个实际手柄发送鼠标按下、拖动和释放。
 fn x_axis_drag(world: &mut World, origin: Vec3) -> Option<(Entity, DVec2, DVec2)> {
-    axis_drag(world, origin, MoveAxis::X, Vec3::X)
+    axis_drag(world, origin, MoveAxis::X, 2.0)
 }
 
 fn axis_drag(
-    world: &mut World, origin: Vec3, axis: MoveAxis, direction: Vec3,
+    world: &mut World, origin: Vec3, axis: MoveAxis, distance: f32,
 ) -> Option<(Entity, DVec2, DVec2)> {
     let canvas = world.query_filtered::<Entity, With<SceneEditorViewport>>().single(world).ok()?;
     let (window, center) = pointer_context(world, canvas).ok()?;
@@ -182,12 +189,13 @@ fn axis_drag(
     let camera = MoveCamera::new(world.resource::<SceneEditorState>(),
         world.resource::<SceneEditorViewportState>(), node.inverse_scale_factor())?;
     let handle = MoveHandle::Axis(axis);
+    let direction = axis.direction();
     let (point, from) = [0.76, 0.88, 0.65].into_iter().find_map(|fraction| {
         let point = origin + direction * camera.handle_length(origin)? * fraction;
         let pixel = camera.project(point)?;
         (camera.pick_mesh_move(origin, pixel, false) == Some(handle)).then_some((point, pixel))
     })?;
-    let to = camera.project(point + direction * 2.0)?;
+    let to = camera.project(point + direction * distance)?;
     let pixel = |p: Vec2| center + (p * node.size()).as_dvec2();
     (from.abs().max_element() < 0.49 && to.abs().max_element() < 0.49)
         .then_some((window, pixel(from), pixel(to)))
@@ -354,7 +362,8 @@ pub(super) fn advance(
         }
         Step::ObjectOutline(frame) => {
             if selected_outline(world).is_none() { return Ok(None); }
-            if frame < 8 { Step::ObjectOutline(frame + 1) } else {
+            if super::mesh_drag_only() { Step::EnterGrid }
+            else if frame < 8 { Step::ObjectOutline(frame + 1) } else {
                 request_screenshot(world, "mesh-object-outline.png")?;
                 Step::ObjectCaptured
             }
@@ -484,7 +493,8 @@ pub(super) fn advance(
             let (window, position) = project(world, vertex)?;
             let mut action = Some((position, frame));
             pointer_click(world, &mut action, window, position, MouseButton::Left);
-            action.map_or(Step::GridFocus(0), |(_, f)| Step::GridPoint(f))
+            let next = if super::mesh_drag_only() { Step::GridMove(0) } else { Step::GridFocus(0) };
+            action.map_or(next, |(_, f)| Step::GridPoint(f))
         }
         Step::GridFocus(frame) => {
             let edit = world.resource::<MeshEditState>();
@@ -538,6 +548,47 @@ pub(super) fn advance(
         Step::GridCapture if captured(world)? => {
             super::key(world, KeyCode::Tab, Key::Tab, None)?;
             Step::Module(0)
+        }
+        Step::GridMove(frame) => {
+            if world.resource::<MeshEditState>().selected_count() != 1 { return Err("未选中最近的立方体角点".into()); }
+            let Some(button) = mode_button(world, ViewportMode::Move) else { return Ok(None); };
+            click_control(world, button, frame)?.map_or(Step::GridDrag(0), Step::GridMove)
+        }
+        Step::GridDrag(frame) => {
+            // 把最近的角点拖向中心，再越过相邻顶点。保留松手前的真实预览供重开核对。
+            let origin = closest_grid_vertex(world, cube).ok_or("缺少拖动前的角点")?;
+            let toward_center = object_position(world, cube).ok_or("缺少立方体中心")?.x - origin.x;
+            let distance = toward_center * if frame < 3 { 0.75 } else { 2.5 };
+            let pointer = axis_drag(world, origin, MoveAxis::X, distance).ok_or("无法投影顶点的移动手柄")?;
+            if frame >= 3 {
+                let edit = world.resource::<MeshEditState>();
+                let (preview, valid) = edit.scene_preview_for_validation().ok_or("顶点手柄未进入预览")?;
+                if frame == 3 && valid {
+                    world.insert_resource(GridPreview(preview.clone(), world.resource::<EditorAuthoringSession>().undo.len()));
+                } else if frame != 4 || valid || preview != &world.resource::<GridPreview>().0 {
+                    return Err(format!("没有在无效落点保留上一帧的有效预览，{}", edit.validation_motion_status()));
+                }
+            }
+            drag(world, pointer, if frame < 3 { frame } else { frame - 1 });
+            if frame == 4 { Step::GridReleased } else { Step::GridDrag(frame + 1) }
+        }
+        Step::GridReleased => {
+            let session = world.resource::<EditorAuthoringSession>();
+            let preview = &world.resource::<GridPreview>().0;
+            if session.revision != *revision + 1 || session.undo.len() != world.resource::<GridPreview>().1 + 1
+                || !matches!(session.undo.last(), Some(EditorCommand::PlacementChanged { before, after, .. })
+                    if before.id == cube && before.asset_target != after.asset_target && after == preview)
+                || world.resource::<MeshEditState>().moving()
+            {
+                return Err(format!("松手未一次提交最后有效的顶点位置，{}", world.resource::<SceneEditorState>().status));
+            }
+            *revision = session.revision;
+            request_screenshot(world, "mesh-vertex-released.png")?;
+            Step::GridReleasedCapture
+        }
+        Step::GridReleasedCapture if captured(world)? => {
+            super::key(world, KeyCode::Tab, Key::Tab, None)?;
+            return Ok(Some(serde_json::json!({"vertex_preview": world.resource::<GridPreview>().0})));
         }
         Step::Module(frame) => {
             let Some(button) = tab(world, EditorSidebarTab::Left(EditorLeftSidebarTab::Gameplay)) else {
@@ -791,7 +842,7 @@ pub(super) fn advance(
         }
         Step::PointHandle(frame) => {
             let point = vertex(wall(world, 0).ok_or("缺少正在编辑的墙")?);
-            let Some(pointer) = axis_drag(world, point, MoveAxis::Y, Vec3::Y) else { return Ok(None); };
+            let Some(pointer) = axis_drag(world, point, MoveAxis::Y, 2.0) else { return Ok(None); };
             move_cursor(world, pointer.0, pointer.1);
             if frame < 6 {
                 Step::PointHandle(frame + 1)
@@ -958,7 +1009,7 @@ pub(super) fn advance(
             let surface = wall(world, 1).ok_or("缺少待移动的折墙")?.editable_surface()?;
             let count = surface.geometry.vertex_count();
             let origin = (0..count).map(|i| surface.world_point(i)).sum::<Vec3>() / count as f32;
-            let Some(pointer) = axis_drag(world, origin, MoveAxis::Y, Vec3::Y) else { return Ok(None); };
+            let Some(pointer) = axis_drag(world, origin, MoveAxis::Y, 2.0) else { return Ok(None); };
             move_cursor(world, pointer.0, pointer.1);
             if frame < 10 {
                 Step::FaceHandle(frame + 1)
@@ -1078,7 +1129,8 @@ pub(super) fn advance(
             }
         }
         Step::TerrainCaptured if captured(world)? => {
-            return Ok(Some(walls(world).ok_or("地形选择后缺少保存前空气墙数据")?));
+            let walls = walls(world).ok_or("地形选择后缺少保存前空气墙数据")?;
+            return Ok(Some(serde_json::json!({"air_walls":walls})));
         }
         other => other,
     };

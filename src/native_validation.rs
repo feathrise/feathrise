@@ -54,7 +54,7 @@ pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender") || is_scene_tree_glb_mode(mode))
+        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender") || is_scene_tree_glb_mode(mode))
 }
 
 fn is_scene_tree_glb_mode(mode: &str) -> bool {
@@ -74,7 +74,7 @@ pub(crate) fn expects_saved_scene_reopened() -> bool {
         // 重开时等待物理世界就绪，再核对内嵌网格的实际射线命中。
         return std::env::var("NEW_EDITOR_NATIVE_SMOKE_SAVE").as_deref() != Ok("1");
     }
-    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender"))
+    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -789,6 +789,28 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         return scene_mesh::verify(&root, work, target, control, steps, &observed, &original, mode);
     }
     let proof = &observed["author_save"];
+    if mode == "mesh-drag" {
+        let released = read_author_screenshot(&output.join("mesh-vertex-released.png"))?;
+        let reopened = reopen_tree(&root, target, &work.join("editor-2"), control, Some(mode))?;
+        let document = &reopened["current_author_document"];
+        // 对照松手前保留下来的候选，分别检查实际 GLB 和新进程读取的网格。
+        let expected = &proof["scene_tree"]["startup"]["vertex_preview"];
+        let id = proof["new_placement_id"].as_str().ok_or("缺少本轮立方体身份")?;
+        let scene = fixture::MODEL_SURFACE_SOURCE;
+        let saved = fs::read(project.context.asset_roots[0].join(scene)).map_err(|e| e.to_string())?;
+        let placements = feathrise_scene_content::read_scene_placements(&saved, scene)?;
+        let cube = placements.placements.iter().find(|record| record.id == id).ok_or("保存后缺少立方体")?;
+        if reopened["author_save_requested"] != false || document["scene_id"] != "M1-SAMPLE"
+            || document["reopened_source_node"]["cube"] != id
+            || expected["id"] != id || json!(cube.asset_target) != expected["asset_target"]
+            || !document["placements"].as_array().is_some_and(|rows| rows.iter().any(|row|
+                row["id"] == id && row["asset_target"] == expected["asset_target"]))
+        {
+            return Err("保存或重开后立方体没有保留最后一次有效变换".into());
+        }
+        steps.push(json!({"stage":"retain_last_valid_vertex_on_release","passed":true,"placement_id":id,"screenshot":released}));
+        return Ok(());
+    }
     if mode == "air-wall" {
         let walls = &proof["scene_tree"]["startup"]["air_walls"];
         let path = project.context.asset_roots[0].join("scenes/M1-SAMPLE").join(feathrise_scene_content::SCENE_BOUNDARIES_FILE_NAME);
