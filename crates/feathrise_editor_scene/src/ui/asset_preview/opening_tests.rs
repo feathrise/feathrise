@@ -23,7 +23,7 @@ fn fixture() -> (App, Entity) {
         .init_resource::<AssetPreviewState>()
         .init_resource::<AssetPreviewNavigation>()
         .init_resource::<AssetPreviewFocus>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .add_systems(Update, (crate::asset_catalog::handle_asset_row_clicks, open).chain());
     app.world_mut().resource_mut::<EditorAssetCatalog>().entries = ["a.json", "b.json", "a.png", "b.glb", "audio/剑声.OGG", "audio/音乐.WAV"]
         .into_iter().map(|path| EditorAssetEntry { asset_path: path.into(), display_name: path.into(),
@@ -108,7 +108,7 @@ fn glb_double_click_restores_the_open_tab_after_the_sidebar_reloads_the_same_fil
         nav.view.center = Vec3::new(3., 5., 8.);
         nav.view
     };
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Scene;
     app.update();
     // 单击后，右栏可能已经接管同一 GLB 并按默认范围重新取景。
     click(&mut app, row, 3, 0.5);

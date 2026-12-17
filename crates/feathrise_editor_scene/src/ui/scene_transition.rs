@@ -11,7 +11,7 @@ use feathrise_portal::PortalDestination; // 正式场景加载沿用统一出生
 use feathrise_scene_core::state::{ScenePhase, LoadingProgress, PendingSceneTransition}; // 复用就绪门，展示方式由编辑器请求单独指定。
 
 use super::actions::set_ime_enabled; // 切换场景时释放旧新建场景弹框的输入法上下文。
-use super::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}; // 切换场景返回永久场景页，保留全局预设的已开标签和草稿。
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState}; // 切换场景返回永久场景页，保留全局预设的已开标签和草稿。
 use crate::authoring::{EditorAuthoringSession, GlobalEnvironmentAuthoringState, WaterBrushStroke}; // 切换场景保护区分真实编辑与可重建加载补齐。
 use crate::resources::SceneEditorState; // 唯一选中目标和等待切换场景请求。
 
@@ -73,7 +73,7 @@ pub(crate) fn drive_pending_scene_transition(
     manifests: Res<Assets<SceneManifestAsset>>,
     current_scene: Res<State<ScenePhase>>,
     mut editor: ResMut<SceneEditorState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut active_dynamic: ResMut<ActiveDynamicScene>,
     mut portal_destination: ResMut<PortalDestination>,
     mut next_scene: ResMut<NextState<ScenePhase>>,
@@ -531,7 +531,7 @@ mod tests {
             .init_resource::<SceneEditorState>() // 提供F12选中和等待请求。
             .init_resource::<EditorAuthoringSession>() // 最终进入门必须读取实际作者修订。
             .init_resource::<GlobalEnvironmentAuthoringState>() // 全局未保存修改继续受保护。
-            .init_resource::<VegetationPresetEditorState>() // 正式切换场景同时选中永久场景工作区。
+            .init_resource::<PresetWorkspaceState>() // 正式切换场景同时选中永久场景工作区。
             .init_resource::<WaterBrushStroke>() // 切换场景事务需要确认没有待补水笔刷段。
             .init_resource::<ActiveDynamicScene>() // 提供动态场景唯一身份。
             .init_resource::<PortalDestination>() // 提供统一玩家出生点。

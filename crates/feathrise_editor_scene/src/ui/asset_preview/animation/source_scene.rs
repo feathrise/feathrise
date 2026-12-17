@@ -3,6 +3,7 @@
 use super::super::{
     AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, DocumentState, workspace,
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     authoring::{DraftSaveTask, EditorAuthoringSession, GlobalEnvironmentSaveTask},
     resources::{SceneEditorLayoutState, SceneEditorState},
@@ -10,7 +11,6 @@ use crate::{
         gltf_browser::{SourceTool, TreeReveal},
         scene_context_menu::{SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectTarget},
         sidebars::SceneEditorSidebarState,
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::prelude::*;
@@ -37,7 +37,7 @@ pub(super) fn open(
     navigation: Res<AssetPreviewNavigation>,
     mut editor: ResMut<SceneEditorState>,
     mut media: ResMut<AssetPreviewWorkspace>,
-    mut workspaces: ResMut<VegetationPresetEditorState>,
+    mut workspaces: ResMut<PresetWorkspaceState>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
     mut animation: ResMut<AnimationEditorState>,
     mut layout: Option<ResMut<SceneEditorLayoutState>>,
@@ -294,7 +294,7 @@ mod tests {
             .init_resource::<AssetPreviewState>()
             .init_resource::<AssetPreviewNavigation>()
             .init_resource::<AssetPreviewWorkspace>()
-            .init_resource::<VegetationPresetEditorState>()
+            .init_resource::<PresetWorkspaceState>()
             .init_resource::<SceneEditorSidebarState>()
             .init_resource::<AnimationEditorState>()
             .add_message::<crate::ui::scene_motion::OpenSceneAnimation>()

@@ -22,7 +22,6 @@ use bevy::{
     window::{PrimaryWindow, RawHandleWrapper},
 };
 use feathrise_editor_core::{AssetPreviewFocus, PresetWorkspaceState, PresetWorkspaceTab, WorkspaceDomainState};
-use feathrise_editor_scene::game_authoring::scene_api::ui::vegetation_preset_editor::VegetationPresetEditorState;
 use feathrise_editor_scene::standalone::{
     ProjectAuthorAdapter, ProjectAuthorAdapters, ProjectAuthorDocument, ProjectAuthorSnapshot,
 };
@@ -281,7 +280,7 @@ fn activate(
 pub(super) fn input(
     mut opens: MessageReader<OpenProjectSettings>,
     mut state: ResMut<ProjectSettingsState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut domains: ResMut<WorkspaceDomainState>,
     mut preview_focus: ResMut<AssetPreviewFocus>,
     mut picker: NonSendMut<IconPicker>,

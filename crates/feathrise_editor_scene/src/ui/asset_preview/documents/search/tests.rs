@@ -6,11 +6,11 @@ use super::{
     components::*, constants::*, control, jump, resources::AssetSearchState, tasks, types::*,
     worker,
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     resources::*,
     ui::{
         sidebars::{EditorInspectorTarget, EditorNavigatorTab, EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{
@@ -288,7 +288,7 @@ pub(super) fn control_app(fixture: &Fixture) -> (App, Entity) {
         .init_resource::<EditorAssetCatalog>()
         .init_resource::<EditorTextInputGuard>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .add_message::<crate::ui::external_files::OpenExternalFile>()
         .insert_resource(crate::ui::external_files::ExternalEditors::for_tests(&[crate::ui::external_files::ExternalEditor::VsCode]))
         .insert_resource(SceneEditorState {

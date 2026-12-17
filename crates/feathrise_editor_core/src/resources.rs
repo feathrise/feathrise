@@ -71,7 +71,7 @@ impl Default for EditorApplicationViewLayers {
     }
 }
 
-/// 单一中央标签与重建票据；具体预设会话只持有这份共享契约，不复制状态。
+/// 中央标签和工作区重建票据由宿主独立持有。各预设只保存自己的草稿和编辑上下文。
 #[derive(Resource, Debug)]
 pub struct PresetWorkspaceState {
     pub active_tab: PresetWorkspaceTab,
@@ -91,6 +91,15 @@ impl PresetWorkspaceState {
     /// 零值只代表尚未建立 UI；回绕也必须保持有效重建身份。
     pub fn touch_ui(&mut self) {
         self.ui_revision = self.ui_revision.wrapping_add(1).max(1);
+    }
+}
+
+/// 扩展接口接收普通可变引用。只在工作区实际变化时通知订阅者，避免每次调用都标记资源变化。
+pub fn edit_shared_workspace(workspace: &mut ResMut<PresetWorkspaceState>, edit: impl FnOnce(&mut PresetWorkspaceState)) {
+    let before = (workspace.active_tab, workspace.ui_revision);
+    edit(workspace.bypass_change_detection());
+    if before != (workspace.active_tab, workspace.ui_revision) {
+        workspace.set_changed();
     }
 }
 

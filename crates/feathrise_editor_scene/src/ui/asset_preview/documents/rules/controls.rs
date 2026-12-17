@@ -162,7 +162,7 @@ pub(super) fn input(
     fields: Query<(Entity, &Field, Ref<EditableText>)>,
     pointer: Query<&bevy::ui::RelativeCursorPosition, With<view::Panel>>,
     source: Query<Entity, With<DocumentSource>>,
-    mut workspace: Option<ResMut<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    mut workspace: Option<ResMut<feathrise_editor_core::PresetWorkspaceState>>,
     mut draw: MessageWriter<super::location_draw::DrawLocation>,
 ) {
     if !editor.open

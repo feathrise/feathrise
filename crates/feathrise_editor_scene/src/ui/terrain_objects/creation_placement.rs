@@ -1,11 +1,11 @@
 //! 统一创建入口的坐标请求和视口点放；地形射线仅在单飞后台任务查询，空图显式使用工作平面。
 
 use super::{creation, resources::TerrainObjectsEditorState, systems, types::{CreationSource, CreationPlacementMode, Mutation}};
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use crate::{authoring::{EditorAuthoringSession, terrain_ground::TerrainGroundSnapshot}, components::SceneEditorViewport,
     resources::{SceneEditorState, SceneEditorViewportState, SceneEditorNumericScrubMouseGuard},
     viewport::{placement_move::MoveCamera, modes::{ViewportMode, ViewportModeState}},
-    ui::{file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations},
-        vegetation_preset_editor::{VegetationPresetEditorState, PresetWorkspaceTab}}};
+    ui::{file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations}}};
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task, futures::check_ready}, ui::RelativeCursorPosition};
 use feathrise_scene_content::{SceneId, TerrainId};
 use feathrise_scene::ClipmapGroundHit;
@@ -64,7 +64,7 @@ fn current(intent: &PointPlacement, editor: &SceneEditorState, session: &EditorA
 pub(super) fn control(
     mut state: ResMut<TerrainObjectsEditorState>, mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>, mouse: Res<ButtonInput<MouseButton>>,
-    mut keyboard: ResMut<ButtonInput<KeyCode>>, mut workspace: Option<ResMut<VegetationPresetEditorState>>,
+    mut keyboard: ResMut<ButtonInput<KeyCode>>, mut workspace: Option<ResMut<PresetWorkspaceState>>,
     mut mode: Option<ResMut<ViewportModeState>>,
     mut shapes: Option<ResMut<crate::authoring::basic_shapes::BasicShapeState>>,
     mut models: ModelCreationContext,
@@ -155,7 +155,7 @@ pub(super) fn point_place(
     viewport: Option<Res<SceneEditorViewportState>>,
     nodes: Query<(&RelativeCursorPosition, &ComputedNode), With<SceneEditorViewport>>,
     settings: Option<Res<feathrise_editor_core::EditorSettings>>, mut mode: Option<ResMut<ViewportModeState>>,
-    workspace: Option<Res<VegetationPresetEditorState>>, windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    workspace: Option<Res<PresetWorkspaceState>>, windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     gate: super::resources::PanelWorkspaceGate,
     sidebar: Option<Res<crate::ui::sidebars::SceneEditorSidebarState>>,
     numeric: (Option<Res<feathrise_editor_ui::ActiveNumericInput>>, Option<Res<feathrise_editor_ui::ActiveNumericInputScrub>>),

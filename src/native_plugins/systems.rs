@@ -1,4 +1,5 @@
 //! 主线程处理真实控件输入并非阻塞采用有界响应；磁盘及插件调用始终在串行后台线程。
+use feathrise_editor_core::PresetWorkspaceState;
 use super::resources::Event;
 use super::types::{CONFIRM_PLAY, NEW_FROM_GLB, TRIAL, TRIAL_FROM_GLB, PlayConfirmation};
 use super::{components::*, resources::*};
@@ -24,7 +25,7 @@ use feathrise_editor_scene::standalone::StandalonePlayRequest;
 pub(super) fn input(
     mut state: ResMut<NativeTools>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     buttons: Query<(&ToolButton, &EditorButtonClick, Option<&WorkbenchActionRevision>,
         Option<&ComputedNode>, Option<&InheritedVisibility>, Has<bevy::ui::InteractionDisabled>)>,
     mut fields: Query<(Entity, &mut ToolText, &mut EditableText)>,
@@ -421,7 +422,7 @@ pub(super) fn poll(
     mut state: ResMut<NativeTools>,
     mut editor: ResMut<SceneEditorState>,
     mut domains: ResMut<WorkspaceDomainState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut clipboard: ResMut<bevy::clipboard::Clipboard>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
     mut preview_focus: ResMut<AssetPreviewFocus>,
@@ -671,7 +672,7 @@ pub(super) fn poll(
 }
 
 impl PlayConfirmation {
-    fn current(&self, tool: &Tool, workspace: &VegetationPresetEditorState) -> bool {
+    fn current(&self, tool: &Tool, workspace: &PresetWorkspaceState) -> bool {
         self.sequence == tool.sequence && tool.fault.is_none()
             && self.document == tool.snapshot.active && self.revision == tool.snapshot.revision
             && self.workspace_revision == workspace.ui_revision
@@ -739,7 +740,7 @@ fn publish_feedback(
 pub(super) fn preview(
     mut commands: Commands,
     state: Res<NativeTools>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     focus: Res<AssetPreviewFocus>,
     mut external: ResMut<game_authoring::ExternalAssetPreviewRequest>,
     mut hosts: Query<(Entity, &ToolPreviewHost, &mut Node, Option<&ImageNode>, Option<&super::runtime_preview::RuntimeCanvas>)>,
@@ -869,7 +870,7 @@ pub(super) fn preview(
 fn tool_visible(
     tool: &Tool,
     sidebar: &SceneEditorSidebarState,
-    workspace: &VegetationPresetEditorState,
+    workspace: &PresetWorkspaceState,
 ) -> bool {
     if tool.snapshot.workbench.is_some() {
         matches!(workspace.active_tab,feathrise_editor_core::PresetWorkspaceTab::Domain(domain,_) if domain==tool.domain)

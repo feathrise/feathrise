@@ -6,9 +6,9 @@ use crate::ui::asset_preview::{
     loading::sync_asset_preview_selection, mounting::mount_asset_preview_panel,
     resources::AssetPreviewNavigation, types::*,
 }; // 执行正式系统，不复制路径选择逻辑。
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::ui::{
     sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-    vegetation_preset_editor::VegetationPresetEditorState,
 }; // 真实共享宿主与作者会话。
 use crate::{
     asset_catalog::handle_asset_row_clicks,
@@ -34,7 +34,7 @@ struct FixturePreview {
 }
 fn publish_fixture_preview(
     editor: Res<SceneEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     focus: Res<AssetPreviewFocus>,
     fixture: Res<FixturePreview>,
     mut request: ResMut<crate::game_authoring::ExternalAssetPreviewRequest>,
@@ -75,7 +75,7 @@ fn fixture(model: Option<&str>) -> (App, Entity, Entity, Entity, Entity, PresetW
         .init_resource::<SceneEditorSidebarState>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>() // 真正输入门。
         .init_resource::<EditorAssetCatalog>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<crate::game_authoring::ExternalAssetPreviewRequest>()
         .add_systems(
             Update,
@@ -116,7 +116,7 @@ fn fixture(model: Option<&str>) -> (App, Entity, Entity, Entity, Entity, PresetW
     app.world_mut().resource_mut::<AssetPreviewState>().camera = Some(camera); // 公共生命周期只启停当前实例。
     app.update(); // 先记录资产面板原父级。
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = tab; // 随后进入独立装备草稿。
     app.update(); // 完整装备预览会将面板借到场景栏宿主。
     (app, original, equipment_host, panel, camera, tab) // 保留轻量可观测身份。
@@ -170,7 +170,7 @@ fn external_browser_click_restores_sidebar_even_for_the_same_glb() {
     ); // 画布确实归还右侧。
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         tab
     ); // 不通过关闭草稿来实现浏览。

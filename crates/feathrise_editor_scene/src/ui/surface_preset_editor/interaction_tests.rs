@@ -3,11 +3,12 @@
 use feathrise_editor_ui::{NumericInputCommitted, UiInteraction};
 use super::*;
 use bevy::{prelude::*, text::EditableText, input_focus::{InputFocus, FocusCause}, input::keyboard::KeyboardInput};
-use crate::{resources::SceneEditorState, authoring::EditorAuthoringSession, ui::{vegetation_preset_editor::VegetationPresetEditorState, text_input::EditorTextInputGuard}};
+use feathrise_editor_core::PresetWorkspaceState;
+use crate::{resources::SceneEditorState, authoring::EditorAuthoringSession, ui::{text_input::EditorTextInputGuard}};
 use feathrise_editor_surface_model::{SurfacePresetEditorState, types::*, components::*};
 use feathrise_scene_content::SurfacePresetRegistry;
 // 通过真实 Create 动作构造夹具，不复制预设工厂，也不公开实现库私有函数。
-fn create_preset(state: &mut SurfacePresetEditorState, workspace: &mut VegetationPresetEditorState, registry: Option<&SurfacePresetRegistry>) -> Result<(), String> {
+fn create_preset(state: &mut SurfacePresetEditorState, workspace: &mut PresetWorkspaceState, registry: Option<&SurfacePresetRegistry>) -> Result<(), String> {
     let mut app = App::new();
     app.add_plugins(feathrise_editor_surface::SurfaceEditorPlugin);
     app.insert_resource(std::mem::take(state)).insert_resource(std::mem::take(workspace))
@@ -27,7 +28,7 @@ fn create_preset(state: &mut SurfacePresetEditorState, workspace: &mut Vegetatio
     app.world_mut().spawn((SurfacePresetButton(SurfacePresetAction::Create), feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed));
     app.update();
     *state = app.world_mut().remove_resource::<SurfacePresetEditorState>().unwrap();
-    *workspace = app.world_mut().remove_resource::<VegetationPresetEditorState>().unwrap();
+    *workspace = app.world_mut().remove_resource::<PresetWorkspaceState>().unwrap();
     assert!(!state.tabs.is_empty());
     Ok(())
 } // 调用生产选择与新建预设夹具生成逻辑。
@@ -45,7 +46,7 @@ fn surface_preset_selection_never_creates_author_layers() {
         last_error: None,
     }; // 空目录供生产预设工厂生成合法描述。
     let mut state = SurfacePresetEditorState::default(); // 默认没有编辑标签。
-    let mut workspace = VegetationPresetEditorState::default(); // 生产工厂所需工作区状态。
+    let mut workspace = PresetWorkspaceState::default(); // 生产工厂所需工作区状态。
     create_preset(&mut state, &mut workspace, Some(&registry)).unwrap(); // 复用正式有效预设字段，避免另造参数模板。
     let descriptor = state.tabs[0].draft.descriptor.clone(); // 取工厂生成的完整预设。
     let catalog = SurfacePresetCatalogAsset {
@@ -108,7 +109,7 @@ fn official_name_edit_keeps_entity_and_draft_until_submit() {
         last_error: None,
     }; // 创建工厂所需空目录。
     let mut state = SurfacePresetEditorState::default(); // 独立地表会话。
-    let mut workspace = VegetationPresetEditorState::default(); // 独立共享工作区。
+    let mut workspace = PresetWorkspaceState::default(); // 独立共享工作区。
     create_preset(&mut state, &mut workspace, Some(&registry)).unwrap(); // 使用生产创建逻辑生成合法描述符。
     state.active_field = Some(SurfacePresetField::Label); // 模拟名称已经聚焦。
     let revision = state.ui_revision; // 捕获不允许被打字改变的界面修订。

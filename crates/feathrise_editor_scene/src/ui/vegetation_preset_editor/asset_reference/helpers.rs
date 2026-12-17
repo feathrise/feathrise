@@ -1,5 +1,6 @@
 //! 资产引用字段分类、冻结目标和单字段原子赋值；不进行IO或完整目录扫描。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use super::super::fields::{commit_field, field_value}; // 复用现有强类型字段读写，不维护旁路值。
 use super::super::types::{
     BladeLodField, MeshPartField, PresetDraft, PresetField, PresetWorkspaceTab, ReferenceKind,
@@ -29,11 +30,12 @@ pub(in super::super) fn reference_kind(field: PresetField) -> Option<ReferenceKi
 
 /// 从真实详细页拥有者建立目标，而不是记住会漂移的最后焦点。
 pub(super) fn freeze_target(
-    state: &VegetationPresetEditorState, // 只读当前工作区。
+    state: &VegetationPresetEditorState,
+    active: feathrise_editor_core::PresetWorkspaceTab, // 只读当前工作区。
     tab_id: u64,                         // 点击按钮所属详细页的稳定会话身份。
     field: PresetField,                  // 点击行明确声明的字段。
 ) -> Result<ReferenceTarget, String> {
-    if state.active_tab != PresetWorkspaceTab::Vegetation(tab_id) {
+    if active != PresetWorkspaceTab::Vegetation(tab_id) {
         return Err("资产引用所在标签已切换，请在当前字段重新操作".to_owned()); // 旧UI动作失败关闭。
     }
     reference_kind(field).ok_or_else(|| "这个字段不是资产引用".to_owned())?; // 不允许用资产字符串写入普通参数。
@@ -102,9 +104,10 @@ fn target_ids(
 /// 真正写入前复验会话、导航、稳定ID和原值；不允许迟到覆盖。
 pub(super) fn target_is_current(
     state: &VegetationPresetEditorState,
+    active: feathrise_editor_core::PresetWorkspaceTab,
     target: &ReferenceTarget,
 ) -> bool {
-    target_navigation_is_current(state, target)
+    target_navigation_is_current(state, active, target)
         && field_value(&state.tabs[target.tab_index].draft.descriptor, target.field)
             .is_ok_and(|path| path == target.original_path) // 导航身份先验证，成功赋值前再拒绝覆盖后来值。
 }
@@ -112,9 +115,10 @@ pub(super) fn target_is_current(
 /// 完成选择后的UI回位只检查导航，不把已经成功更新的路径误认为换了页面。
 pub(super) fn target_navigation_is_current(
     state: &VegetationPresetEditorState,
+    active: feathrise_editor_core::PresetWorkspaceTab,
     target: &ReferenceTarget,
 ) -> bool {
-    if state.active_tab != PresetWorkspaceTab::Vegetation(target.tab_id) {
+    if active != PresetWorkspaceTab::Vegetation(target.tab_id) {
         return false;
     } // 不再构造每帧目标说明字符串。
     let Some(tab) = state.tabs.get(target.tab_index) else {
@@ -128,10 +132,11 @@ pub(super) fn target_navigation_is_current(
 /// 最终采用只修改这一字段，其余LOD距离、半径、变换、材质和作者源均不连带变化。
 pub(super) fn apply_value(
     state: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     target: &ReferenceTarget,
     path: &str,
 ) -> Result<(), String> {
-    if !target_is_current(state, target) {
+    if !target_is_current(state, workspace.active_tab, target) {
         return Err("目标字段已变化，本次资产选择已取消，原值保留".to_owned()); // 任何失败均在写入前结束。
     }
     let draft = &mut state.tabs[target.tab_index].draft; // 上方已完整验证索引和稳定ID，采用不再扫描标签集合。
@@ -142,7 +147,7 @@ pub(super) fn apply_value(
         "已设置 {}：{path}；仅修改当前引用，保存预设后生效",
         target.description
     ); // 不谎称已写入磁盘。
-    state.touch_ui(); // 只在实际结果采用时重建有限活动表单。
+    workspace.touch_ui(); // 只在实际结果采用时重建有限活动表单。
     Ok(())
 }
 

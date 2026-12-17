@@ -3,8 +3,8 @@ use super::resources::NativeTools;
 use bevy::{camera::visibility::RenderLayers, prelude::*, tasks::{IoTaskPool, Task, futures::check_ready}};
 use feathrise_runtime::project::author_visuals::{self as render, AuthorPrefabError, AuthorPrefabReady};
 use feathrise_scene_content::author_visuals::{AuthorPrefabPreview, AUTHOR_PREFAB_PREVIEW_KIND};
-use feathrise_editor_core::{AssetPreviewFocus, PresetWorkspaceTab};
-use feathrise_editor_scene::game_authoring::scene_api::ui::{sidebars::*, vegetation_preset_editor::VegetationPresetEditorState};
+use feathrise_editor_core::{AssetPreviewFocus, PresetWorkspaceState, PresetWorkspaceTab};
+use feathrise_editor_scene::game_authoring::scene_api::ui::{sidebars::*};
 use feathrise_editor_scene::game_authoring::scene_api::ui::asset_preview::AssetPreviewState;
 use feathrise_editor_scene::game_authoring::scene_api::ui::asset_preview::types::AssetPreviewRetiredRoot;
 use feathrise_editor_scene::game_authoring::scene_api::resources::SceneEditorState;
@@ -68,7 +68,7 @@ fn wanted(world: &World) -> Option<Key> {
         || world.get_resource::<crate::native_project_close::NativeProjectCloseState>().is_some_and(|close| close.active())
     { return None; }
     let sidebar = world.resource::<SceneEditorSidebarState>();
-    let workspace = world.resource::<VegetationPresetEditorState>();
+    let workspace = world.resource::<PresetWorkspaceState>();
     if world.resource::<AssetPreviewFocus>().browsing(workspace.active_tab) { return None; }
     world.resource::<NativeTools>().tools.iter().find_map(|(&index, tool)| {
         if !sidebar.tool_page_visible(EditorLeftSidebarTab::Domain(tool.domain))

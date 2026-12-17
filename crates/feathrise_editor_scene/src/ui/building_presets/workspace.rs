@@ -41,9 +41,10 @@ pub(crate) fn spawn_active_building_editor(
     state: &BuildingPresetEditorState,
     active_tab: PresetWorkspaceTab,
 ) -> bool {
-    let Some(draft) = state.active_draft(active_tab) else {
+    let Some(tab) = state.active_tab(active_tab) else {
         return false;
     };
+    let draft = &tab.draft;
     commands.entity(host).with_children(|parent| {
         parent
             .spawn((
@@ -170,7 +171,7 @@ pub(crate) fn spawn_active_building_editor(
                         ..default()
                     },
                 ))
-                .with_children(|form| sections::spawn(form, font, state, draft));
+                .with_children(|form| sections::spawn(form, font, state, tab));
             });
     });
     true

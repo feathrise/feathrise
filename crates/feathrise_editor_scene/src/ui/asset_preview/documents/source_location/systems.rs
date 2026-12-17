@@ -2,11 +2,11 @@
 
 use super::{resources::SourceLocationState, types::*};
 use super::super::{components::{DocumentScrollState, DocumentSource}, resources::DocumentState, source, types::ViewMode};
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     asset_catalog::{document_format, project_files::EditorProjectFileCatalog},
     resources::{SceneEditorSettingsState, SceneEditorState},
     standalone::OpenProjectSourceLocation,
-    ui::vegetation_preset_editor::VegetationPresetEditorState,
     workbench::WorkbenchModel,
 };
 use bevy::{input_focus::{FocusCause, InputFocus}, prelude::*,
@@ -40,7 +40,7 @@ pub(super) fn receive(
     catalog: Res<EditorProjectFileCatalog>, model: Option<Res<WorkbenchModel>>,
     settings: Option<Res<SceneEditorSettingsState>>,
     inputs: Query<(Entity, &EditableText, Option<&DocumentSource>)>, mut documents: ResMut<DocumentState>,
-    mut workspace: ResMut<VegetationPresetEditorState>, mut editor: ResMut<SceneEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>, mut editor: ResMut<SceneEditorState>,
     mut state: ResMut<SourceLocationState>, mut focus: ResMut<InputFocus>,
 ) {
     let Some(request) = requests.read().last().cloned() else { return; };

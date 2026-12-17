@@ -3,7 +3,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use crate::{game_authoring::ExternalAssetPreviewRequest, resources::SceneEditorState};
 use super::{EmbeddedPreviewHost, types::{AssetPreviewPanel, AssetPreviewState}, components::{AssetPreviewCenterHost, AssetPreviewSidebarFrame}, AssetPreviewWorkspace};
-use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
+use feathrise_editor_core::PresetWorkspaceState;
 
 #[derive(SystemParam)]
 pub(crate) struct AssetPreviewMounts<'w, 's> {
@@ -29,7 +29,7 @@ impl AssetPreviewMounts<'_, '_> {
 pub(super) fn mount_asset_preview_panel(
     mut commands: Commands,
     editor: Res<SceneEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     media: Option<Res<AssetPreviewWorkspace>>,
     external: Res<ExternalAssetPreviewRequest>,
     controller: Option<Res<super::documents::animation_controller::ControllerPreviewRequest>>,

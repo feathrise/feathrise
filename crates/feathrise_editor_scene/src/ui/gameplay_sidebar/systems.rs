@@ -9,7 +9,7 @@ use crate::resources::{
 use crate::ui::sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState};
 use crate::ui::text_input::EditorTextInputGuard;
 use crate::ui::theme as colors;
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::viewport::content_selection::{LayerCandidateState, LayerTarget};
 use crate::viewport::modes::{ViewportMode, ViewportModeState};
 use bevy::ecs::system::SystemParam;
@@ -62,7 +62,7 @@ pub(super) fn handle_tabs(
     mut state: ResMut<GameplaySidebarState>,
     mut request: ResMut<super::project_rules::RuleOpenRequest>,
     mut mode: ResMut<ViewportModeState>,
-    workspace: Option<Res<VegetationPresetEditorState>>,
+    workspace: Option<Res<PresetWorkspaceState>>,
 ) {
     if !editor.open
         || editor.close_requested

@@ -4,9 +4,10 @@ use super::super::{
     AssetPreviewWorkspace,
     types::{AssetPreviewContent, AssetPreviewState},
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     resources::*,
-    ui::{sidebars::*, vegetation_preset_editor::VegetationPresetEditorState},
+    ui::{sidebars::*},
 };
 use bevy::{ecs::system::SystemParam, prelude::*, window::PrimaryWindow};
 
@@ -14,7 +15,7 @@ use bevy::{ecs::system::SystemParam, prelude::*, window::PrimaryWindow};
 pub(super) struct AudioContext<'w, 's> {
     pub editor: Res<'w, SceneEditorState>,
     pub sidebar: Res<'w, SceneEditorSidebarState>,
-    pub workspace: Res<'w, VegetationPresetEditorState>,
+    pub workspace: Res<'w, PresetWorkspaceState>,
     pub layout: Option<Res<'w, SceneEditorLayoutState>>,
     pub guard: Res<'w, SceneEditorNumericScrubMouseGuard>,
     pub numeric: Option<Res<'w, feathrise_editor_ui::ActiveNumericInputScrub>>,

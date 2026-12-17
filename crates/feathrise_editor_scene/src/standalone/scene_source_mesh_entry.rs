@@ -21,7 +21,6 @@ use crate::{
         scene_documents::SceneDocumentButton,
         sidebars::SceneEditorSidebarState,
         scene_source_glb::{file_axes_for_validation, source_name_input_for_validation, source_position_field_for_validation},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{input::{ButtonState, keyboard::Key}, math::DVec2, prelude::*,
@@ -32,7 +31,7 @@ use feathrise_editor_animation_model::{
     media::{AssetPreviewCanvas, AssetPreviewContent, AssetPreviewPhase},
     request::GlbTreeSelection,
 };
-use feathrise_editor_core::PresetWorkspaceTab;
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_glb_model::weights::Tool as WeightTool;
 use feathrise_editor_ui::{ActiveNumericInput, components::NumericInputEditState};
 use feathrise_editor_weights_model::components::Action as WeightAction;
@@ -72,7 +71,7 @@ fn scene_view(world: &World, rig: bool) -> Result<SceneView, String> {
     let sidebar = world.resource::<SceneEditorSidebarState>();
     // 绑骨共用左侧文件列表选择参考动作，工具关闭后必须恢复场景树。
     let reference = rig && sidebar.assets_browser_visible() && world.resource::<RiggingState>().validation_status().open;
-    if world.resource::<VegetationPresetEditorState>().active_tab != PresetWorkspaceTab::Scene
+    if world.resource::<PresetWorkspaceState>().active_tab != PresetWorkspaceTab::Scene
         || editor.selected_scene_id.as_ref().is_none_or(|id| id.as_str() != "M1-SAMPLE")
         || (!sidebar.scene_tree_visible() && !reference)
         || !world.get::<Camera>(view.camera).is_some_and(|camera| camera.is_active)
@@ -130,7 +129,7 @@ fn waiting(world: &World, run: &Run) {
         "reapply":run.reapply, "motion":animation.weight_motion_active(), "tool":format!("{:?}", run.entry), "phase":format!("{:?}", run.phase),
         "before_save":format!("{:?}", run.before_save), "ready_source":format!("{:?}", world.resource::<EditorGltfBrowserState>().ready_source_revision(chosen_glb::asset_path())),
         "editor":editor.status, "animation":animation.status, "extent":view.extent, "focus_pending":editor.viewport_framing_requested.is_some(),
-        "scene":format!("{:?}", world.resource::<VegetationPresetEditorState>().active_tab),
+        "scene":format!("{:?}", world.resource::<PresetWorkspaceState>().active_tab),
         "node":world.resource::<EditorGltfBrowserState>().transform_source_node().and_then(|n| n.node_index),
         "base":mesh.native_model_base().map(|base| base.node), "surface":modeling_positions(world).map(|p| p.len()),
         "gesture":preview.displayed_gesture.is_some(), "rig_landmarks":rig.landmarks,
@@ -634,7 +633,7 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
                 click_control(world, tab, frame)?.map_or(Phase::Returned, Phase::Back)
             }
             Phase::Returned | Phase::ReturnCapture => {
-                let active = world.resource::<VegetationPresetEditorState>().active_tab;
+                let active = world.resource::<PresetWorkspaceState>().active_tab;
                 if active != PresetWorkspaceTab::Scene || world.resource::<AssetPreviewWorkspace>().active(active)
                     || !open_scene_tree(world)? || scene_row(world, &run.id, false).is_none()
                 { return Ok(None); }
@@ -859,7 +858,7 @@ fn observed_node(world: &mut World, mesh: &EditorGltfMeshSelection) -> Result<Op
     let name = mesh.node_path.last().ok_or("场景网格缺少源对象名称")?;
     let path = chosen_glb::asset_path();
     let absolute = world.resource::<DocumentState>().asset_root().join(path);
-    let active = world.resource::<VegetationPresetEditorState>().active_tab;
+    let active = world.resource::<PresetWorkspaceState>().active_tab;
     let preview = world.resource::<AssetPreviewState>();
     if gltf_tree::central_glb(world.resource::<AssetPreviewWorkspace>(), active) != Some(path)
         || preview.selected_path.as_deref() != Some(path) || !preview.render_visible

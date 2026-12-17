@@ -3,6 +3,7 @@
 //! 【功能设计】只有会话 `ui_revision` 变化时才替换动态实体；稳定帧只切换两个页面的 Display。
 //! 活动正文一次仅构造一个分区、一个 LOD 和一个部件，作者目录与预设总量不进入每帧复杂度。
 
+use feathrise_editor_core::PresetWorkspaceState;
 mod document; // 植被文档的页头和表单，不混入共享标签条重建逻辑。
 mod notes;
 mod sections; // Blade/Mesh各分区字段清单与结构动作。
@@ -53,6 +54,7 @@ pub(super) fn sync_workspace(
     surface_state: Res<SurfacePresetEditorState>,
     water_state: Res<WaterPresetEditorState>,
     shared_content: (
+        Res<PresetWorkspaceState>,
         Res<BuildingPresetEditorState>, // 建筑草稿通过共享工作区修订触发原子正文换代。
         Option<Res<feathrise_editor_surface_model::SurfaceEditorExtension>>,
         ResMut<WorkspaceDomainState>,
@@ -89,9 +91,9 @@ pub(super) fn sync_workspace(
     dynamic_roots: Query<Entity, With<PresetWorkspaceDynamicRoot>>,
     preview_mounts: crate::ui::asset_preview::AssetPreviewMounts,
 ) {
-    let (building_state, surface_extension, mut domains) = shared_content;
+    let (workspace, building_state, surface_extension, mut domains) = shared_content;
     let (focus, parents, text_inputs, world, scene_documents, scene_editor, media, numeric, scrub) = text_focus;
-    let scene_active = state.active_tab == PresetWorkspaceTab::Scene;
+    let scene_active = workspace.active_tab == PresetWorkspaceTab::Scene;
     for mut node in &mut scene_pages {
         node.display = if scene_active && world.ready() || media.as_ref().is_some_and(|media| media.editing_model()) {
             Display::Flex
@@ -102,7 +104,7 @@ pub(super) fn sync_workspace(
     for mut node in &mut editor_pages {
         node.display = if scene_active
             || matches!(
-                state.active_tab,
+                workspace.active_tab,
                 PresetWorkspaceTab::Document | PresetWorkspaceTab::AssetPreview
             ) {
             Display::None
@@ -113,23 +115,22 @@ pub(super) fn sync_workspace(
     let (Ok(tab_host), Ok(editor_host)) = (tab_hosts.single(), editor_hosts.single()) else {
         return; // 静态BSN壳尚未应用时不消费修订，下一帧仍会完成首次构造。
     };
-    if cache.revision == state.ui_revision {
+    if cache.revision == workspace.ui_revision {
         return; // 稳定帧不重建任何标签、文字或字段实体。
     }
-    let numeric_focus = matches!(state.active_tab, PresetWorkspaceTab::Vegetation(_) | PresetWorkspaceTab::Water(_))
-        .then(|| numeric.as_ref().and_then(|input| input.entity)
-            .or_else(|| scrub.as_ref().and_then(|input| input.entity)))
-        .flatten();
-    if cache.active_tab == Some(state.active_tab)
+    // 只保护当前工作区内正在编辑或拖动的控件，标签切换仍立即生效。
+    let numeric_focus = numeric.as_ref().and_then(|input| input.entity)
+        .or_else(|| scrub.as_ref().and_then(|input| input.entity));
+    if cache.active_tab == Some(workspace.active_tab)
         && (focus.get().filter(|entity| text_inputs.contains(*entity))
             .into_iter().chain(numeric_focus)
             .any(|entity| parents.iter_ancestors(entity).any(|parent| parent == editor_host)))
     {
         return; // 同页输入期间保留官方文本焦点和公共数值框的精确编辑或拖动捕获。
     } // 换页或明确失焦后再采用最新修订。
-    cache.active_tab = Some(state.active_tab); // 新动态页的身份。
-    cache.revision = state.ui_revision;
-    domains.presented_revision = state.ui_revision;
+    cache.active_tab = Some(workspace.active_tab); // 新动态页的身份。
+    cache.revision = workspace.ui_revision;
+    domains.presented_revision = workspace.ui_revision;
     preview_mounts.park_embedded_panel(&mut commands);
     for entity in &dynamic_roots {
         commands.entity(entity).despawn(); // Children 关系会递归释放本次动态子树。
@@ -140,6 +141,7 @@ pub(super) fn sync_workspace(
         tab_host,
         &font,
         &state,
+        workspace.active_tab,
         &surface_state,
         &water_state,
         &building_state,
@@ -152,12 +154,15 @@ pub(super) fn sync_workspace(
             )
         }),
     );
-    if let Some(draft) = state.active_draft() {
+    if let PresetWorkspaceTab::Vegetation(tab) = workspace.active_tab
+        && let Some(draft) = state.active_draft(workspace.active_tab)
+    {
         spawn_editor(
             &mut commands,
             editor_host,
             &font,
             draft,
+            tab,
             &state,
             &gltfs,
             &gltf_meshes,
@@ -168,7 +173,7 @@ pub(super) fn sync_workspace(
             editor_host,
             &font,
             &surface_state,
-            state.active_tab,
+            workspace.active_tab,
             surface_extension.as_deref(),
         );
         if !spawned_surface {
@@ -177,7 +182,7 @@ pub(super) fn sync_workspace(
                 editor_host,
                 &font,
                 &water_state,
-                state.active_tab,
+                workspace.active_tab,
             );
             if !spawned_water {
                 spawn_active_building_editor(
@@ -185,7 +190,7 @@ pub(super) fn sync_workspace(
                     editor_host,
                     &font,
                     &building_state,
-                    state.active_tab,
+                    workspace.active_tab,
                 );
             } // 建筑表单不会被错误地交给水体编辑器。
         }
@@ -198,6 +203,7 @@ fn spawn_tabs(
     host: Entity,
     font: &Handle<Font>,
     state: &VegetationPresetEditorState,
+    active: PresetWorkspaceTab,
     surface_state: &SurfacePresetEditorState,
     water_state: &WaterPresetEditorState,
     building_state: &BuildingPresetEditorState, // 独立建筑语义草稿列表。
@@ -219,11 +225,11 @@ fn spawn_tabs(
                         font,
                         documents,
                         selected,
-                        state.active_tab,
+                        active,
                     );
                 }
                 for tab in &state.tabs {
-                    let active = state.active_tab == PresetWorkspaceTab::Vegetation(tab.id);
+                    let active = active == PresetWorkspaceTab::Vegetation(tab.id);
                     let dirty = if tab.draft.needs_save() { "*" } else { "" };
                     spawn_preset_tab(
                         tabs,                                                // 继续按当前打开顺序加入中央标签条。
@@ -235,9 +241,9 @@ fn spawn_tabs(
                         tab.close_confirmation, // 未保存草稿仍须再次点击确认。
                     );
                 }
-                spawn_surface_tabs(tabs, font, surface_state, state.active_tab);
-                spawn_water_tabs(tabs, font, water_state, state.active_tab);
-                spawn_building_tabs(tabs, font, building_state, state.active_tab); // 建筑标签使用同一脏标记和关闭确认。
+                spawn_surface_tabs(tabs, font, surface_state, active);
+                spawn_water_tabs(tabs, font, water_state, active);
+                spawn_building_tabs(tabs, font, building_state, active); // 建筑标签使用同一脏标记和关闭确认。
             });
     });
 }

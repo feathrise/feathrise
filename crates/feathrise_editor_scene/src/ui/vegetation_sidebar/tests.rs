@@ -72,7 +72,7 @@ fn page(shell: bool) -> (App, Entity, Entity) {
         .init_resource::<feathrise_editor_ui::ActiveNumericInputScrub>()
         .init_resource::<DynamicBladeDraft>()
         .init_resource::<crate::viewport::modes::ViewportModeState>()
-        .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
+        .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
         .add_message::<NumericInputSetValue>()
         .insert_resource(UiScale(1.0));
     let registry = registry();

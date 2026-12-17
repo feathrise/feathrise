@@ -14,17 +14,17 @@ use super::{
     super::{components::*, resources::*, types::*},
     math::OverviewMetrics,
 };
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     resources::*,
     ui::systems::EDITOR_SCROLL_LINE_HEIGHT,
-    ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
 };
 use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 
 #[derive(SystemParam)]
 pub(in super::super) struct InputContext<'w, 's> {
     editor: Res<'w, SceneEditorState>,
-    workspace: Res<'w, VegetationPresetEditorState>,
+    workspace: Res<'w, PresetWorkspaceState>,
     guard: Res<'w, SceneEditorNumericScrubMouseGuard>,
     numeric: Option<Res<'w, feathrise_editor_ui::ActiveNumericInputScrub>>,
     settings: Option<Res<'w, SceneEditorSettingsState>>,

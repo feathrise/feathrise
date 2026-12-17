@@ -33,7 +33,8 @@ use super::asset_preview::AnimationEditorState;
 use super::asset_preview::weights::RequestWeightCommand;
 use super::asset_preview::documents::RequestDocumentCommand;
 use super::scene_motion::Workbench as SceneMotionWorkbench;
-use super::vegetation_preset_editor::{PresetWorkspaceTab, SaveVegetationPreset, VegetationPresetEditorState}; // 预设名称或数值聚焦时必须独占字符快捷键。 // PBR预设输入与植被表单具有同等键盘所有权。
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
+use super::vegetation_preset_editor::SaveVegetationPreset; // 预设名称或数值聚焦时必须独占字符快捷键。 // PBR预设输入与植被表单具有同等键盘所有权。
 use super::water_preset_editor::WaterPresetEditorState; // 水体波浪表单同样拥有当前字符输入。
 mod buttons; // 静态BSN按钮的一帧结构化动作分派。
 #[cfg(test)]
@@ -361,6 +362,7 @@ impl PresetSaveCommands<'_> {
 /// 原生文本焦点与IME候选的保护集中在一个参数，避免漏掉传送名称等静态文本槽。
 #[derive(SystemParam)]
 pub(crate) struct EditorShortcutInputContext<'w, 's> {
+    vegetation: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     workbench: crate::viewport::modes::WorkbenchHost<'w>,
     key_events: Option<Res<'w, bevy::ecs::message::Messages<bevy::input::keyboard::KeyboardInput>>>,
     tool_labels: Option<Res<'w, crate::game_authoring::DomainToolLabels>>,
@@ -422,7 +424,7 @@ pub(crate) fn handle_editor_shortcuts(
     numeric_scrub_mouse: Res<SceneEditorNumericScrubMouseGuard>, // 捕获指针时仅让保存键进入统一资格判断。
     deletion: Res<SceneDeletionTask>, // 删除二次确认属于模态步骤，不能同时保存、撤销或改笔刷。
     water_edit: Res<WaterNetworkEditState>, // 控制点拖动途中不得并发保存、撤销或改通用参数。
-    preset_editor: Res<VegetationPresetEditorState>, // 全局预设字段输入期间屏蔽方括号、负号和Ctrl快捷键泄漏。
+    workspace: Res<PresetWorkspaceState>, // 全局预设字段输入期间屏蔽方括号、负号和Ctrl快捷键泄漏。
     surface_preset_editor: Res<SurfacePresetEditorState>, // 地表名称或PBR数值输入同样独占字符键。
     water_preset_editor: Res<WaterPresetEditorState>, // 水体名称、波浪与法线数值输入期间屏蔽编辑器快捷键。
     building_preset_editor: Res<super::building_presets::BuildingPresetEditorState>, // 建筑名称与空间数值输入不能泄漏到底层场景工具。
@@ -435,9 +437,9 @@ pub(crate) fn handle_editor_shortcuts(
         let (mut editor, mut input) = dispatch.p0();
         let focus = input.focus.as_ref().and_then(|focus| focus.get());
         let water_number = active_numeric_input.entity.and_then(|id| input.water_numbers.get(id).ok())
-            .is_some_and(|binding| preset_editor.active_tab == PresetWorkspaceTab::Water(binding.tab));
+            .is_some_and(|binding| workspace.active_tab == PresetWorkspaceTab::Water(binding.tab));
         let water_field = water_number || water_preset_editor.text_input_active()
-            && matches!(preset_editor.active_tab, PresetWorkspaceTab::Water(_))
+            && matches!(workspace.active_tab, PresetWorkspaceTab::Water(_))
             && focus.is_none_or(|entity| input.water_fields.contains(entity));
         if !editor.open
             || editor.close_requested
@@ -452,7 +454,7 @@ pub(crate) fn handle_editor_shortcuts(
             || editor.water_level_input_target.is_some()
             || deletion.busy()
             || water_edit.dragging()
-            || preset_editor.text_input_active()
+            || input.vegetation.as_ref().is_some_and(|state| state.text_input_active())
             || surface_preset_editor.text_input_active()
             || water_preset_editor.text_input_active() && !water_field
             || building_preset_editor.text_input_active()
@@ -487,7 +489,7 @@ pub(crate) fn handle_editor_shortcuts(
                     || input.mouse.as_ref().is_some_and(|mouse| mouse.any_pressed([MouseButton::Left, MouseButton::Right, MouseButton::Middle]))
                     || documents.as_ref().is_some_and(|state| state.owns_shortcuts())
                 { continue; }
-                let Some(host) = viewport_input.target(preset_editor.active_tab) else { continue; };
+                let Some(host) = viewport_input.target(workspace.active_tab) else { continue; };
                 if host == ViewportHost::Scene {
                     let Some(command) = EditorActionAvailability::shortcut_action(action) else { continue; };
                     if input.availability.snapshot(&editor, input.viewport.as_deref()).reason(command).is_some() { continue; }
@@ -525,7 +527,7 @@ pub(crate) fn handle_editor_shortcuts(
             let transform = matches!(action, EditorShortcutAction::MoveSelected | EditorShortcutAction::RotateSelected | EditorShortcutAction::ScaleSelected);
             if transform {
                 if input.workbench.active().is_none() || viewport_input.blocked() { continue; }
-            } else if action != EditorShortcutAction::AddObjectMenu && preset_editor.active_tab != PresetWorkspaceTab::Scene {
+            } else if action != EditorShortcutAction::AddObjectMenu && workspace.active_tab != PresetWorkspaceTab::Scene {
                 continue;
             }
             if (transform || matches!(action, EditorShortcutAction::ToggleSnapping | EditorShortcutAction::AddObjectMenu))

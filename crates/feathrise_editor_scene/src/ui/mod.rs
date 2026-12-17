@@ -34,6 +34,7 @@ pub(crate) mod layout; // 两个可调侧栏、可还原专注模式与按任务
 pub(crate) mod list_layout; // 五类固定行池共享零项退出与按末页真实行数增高规则。
 pub(crate) mod scene_deletion; // 高亮项删除保护门；先关闭目标标签，不切换到固定场景。
 pub(crate) mod scene_documents; // 多场景标签保留独立作者草稿、历史和稀疏高度，活动图复用正式运行时。
+mod preset_numeric;
 pub(crate) mod preset_reference_check; // 地表和水体全局预设复用同一草稿和历史引用预检。
 pub(crate) mod scene_loading; // 切换场景保留工作台，在中央显示真实进度并锁定作者输入。
 pub(crate) mod scene_loading_recovery; // 失败冷重试与取消回工作台，不放弃作者文档。
@@ -84,7 +85,7 @@ pub(crate) mod water_level_input; // 公共精确数值输入到稳定水层作�
 pub(crate) mod water_preset_editor; // 全局静水外观预设、不分页目录和中央完整波浪表单。
 mod water_scene; // 静水体、河流样条与瀑布共享的可滚动作者面板。
 pub(crate) mod water_sidebar; // 水域横向工具页、统一列表外壳与只读反馈。
-mod workspace_tabs; // 中央场景及三类预设共用文字自适应标签和内嵌小关闭键。
+pub(crate) mod workspace_tabs; // 中央场景及三类预设共用文字自适应标签和内嵌小关闭键。
 pub(super) mod window_camera; // F12窗口UI固定承载者，独立于切换场景暂停和每图RTT。
 pub(crate) mod world_session; // 空世界隐藏场景专属入口，保留预设工作区和独立样品预览。
 

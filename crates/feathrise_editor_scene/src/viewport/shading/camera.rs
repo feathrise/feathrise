@@ -41,8 +41,8 @@ pub(super) fn sync(
         && matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }));
     let asset_view = asset.then(|| {
         let embedded = world.resource::<AssetPreviewState>().embedded_model;
-        if let Some(source) = embedded.and_then(|key| world.get_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
-            .and_then(|workspace| workspace.mesh_preview()).filter(|source| source.key == key)) {
+        if let Some(source) = embedded.and_then(|key| world.get_resource::<feathrise_editor_core::PresetWorkspaceState>()
+            .and_then(|workspace| world.get_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()?.mesh_preview(workspace.active_tab)).filter(|source| source.key == key)) {
             return Some(if source.wire { ShadingView::mesh_triangles() } else { shading_view(ViewportShading { background: false, ..default() }) });
         }
         let mut view = shading_view(world.get_resource::<AssetPreviewNavigation>()

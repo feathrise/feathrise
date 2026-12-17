@@ -42,6 +42,7 @@ pub(super) fn spawn_editor(
     host: Entity,
     font: &Handle<Font>,
     draft: &PresetDraft,
+    tab: u64,
     state: &VegetationPresetEditorState,
     gltfs: &Assets<bevy::gltf::Gltf>,
     gltf_meshes: &Assets<bevy::gltf::GltfMesh>,
@@ -50,7 +51,7 @@ pub(super) fn spawn_editor(
         parent
             .spawn((
                 PresetWorkspaceDynamicRoot,
-                PresetReferenceOwner(state.active_preset_tab_id().expect("只构造活动植被草稿")),
+                PresetReferenceOwner(tab),
                 Node {
                     width: Val::Percent(100.0),
                     min_width: Val::Px(0.0),
@@ -63,7 +64,7 @@ pub(super) fn spawn_editor(
             ))
             .with_children(|root| {
                 // 沿用首部非模态选择区与原滚动恢复：矮窗口也能操作冻结目标的候选，右侧资产不被遮挡。
-                super::super::asset_reference::spawn_picker(root, font, state, gltfs, gltf_meshes);
+                super::super::asset_reference::spawn_picker(root, font, state, tab, gltfs, gltf_meshes);
                 root.spawn((
                     PresetDocumentHeader,
                     Node {

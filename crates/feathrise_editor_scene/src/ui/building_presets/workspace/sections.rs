@@ -9,13 +9,13 @@ pub(super) fn spawn(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
     state: &BuildingPresetEditorState,
-    draft: &BuildingDraft,
+    tab: &BuildingTab,
 ) {
-    match draft.section {
-        BuildingPresetSection::Basics => basics(parent, font, state, draft),
-        BuildingPresetSection::Footprint => footprint(parent, font, state, draft),
-        BuildingPresetSection::Entrance => entrance(parent, font, state, draft),
-        BuildingPresetSection::Connections => connections(parent, font, state, draft),
+    match tab.draft.section {
+        BuildingPresetSection::Basics => basics(parent, font, state, tab),
+        BuildingPresetSection::Footprint => footprint(parent, font, state, tab),
+        BuildingPresetSection::Entrance => entrance(parent, font, state, tab),
+        BuildingPresetSection::Connections => connections(parent, font, state, tab),
     }
 }
 
@@ -23,9 +23,9 @@ fn basics(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
     state: &BuildingPresetEditorState,
-    draft: &BuildingDraft,
+    tab: &BuildingTab,
 ) {
-    let descriptor = &draft.descriptor;
+    let descriptor = &tab.draft.descriptor;
     group(
         parent,
         font,
@@ -36,7 +36,7 @@ fn basics(
         parent,
         font,
         state,
-        descriptor,
+        tab,
         "显示名称",
         BuildingPresetField::Label,
     );
@@ -84,7 +84,7 @@ fn footprint(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
     state: &BuildingPresetEditorState,
-    draft: &BuildingDraft,
+    tab: &BuildingTab,
 ) {
     group(
         parent,
@@ -96,7 +96,7 @@ fn footprint(
         parent,
         font,
         state,
-        &draft.descriptor,
+        tab,
         &[
             ("占地中心 X/m", BuildingPresetField::FootprintCenterX),
             ("占地中心 Z/m", BuildingPresetField::FootprintCenterZ),
@@ -114,7 +114,7 @@ fn footprint(
         parent,
         font,
         state,
-        &draft.descriptor,
+        tab,
         &[
             ("模型地基基准 Y/m", BuildingPresetField::FoundationBaseY),
             ("最大允许坡差/m", BuildingPresetField::FoundationMaxDelta),
@@ -126,7 +126,7 @@ fn entrance(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
     state: &BuildingPresetEditorState,
-    draft: &BuildingDraft,
+    tab: &BuildingTab,
 ) {
     group(
         parent,
@@ -138,7 +138,7 @@ fn entrance(
         parent,
         font,
         state,
-        &draft.descriptor,
+        tab,
         &[
             ("门槛位置 X/m", BuildingPresetField::EntranceX),
             ("门槛位置 Y/m", BuildingPresetField::EntranceY),
@@ -158,7 +158,7 @@ fn entrance(
         parent,
         font,
         state,
-        &draft.descriptor,
+        tab,
         &[
             ("净空中心 X/m", BuildingPresetField::VegetationCenterX),
             ("净空中心 Z/m", BuildingPresetField::VegetationCenterZ),
@@ -172,8 +172,9 @@ fn connections(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
     state: &BuildingPresetEditorState,
-    draft: &BuildingDraft,
+    tab: &BuildingTab,
 ) {
+    let draft = &tab.draft;
     let entries = &draft.descriptor.connections;
     let selected = draft
         .selected_connection
@@ -244,7 +245,7 @@ fn connections(
         parent,
         font,
         state,
-        &draft.descriptor,
+        tab,
         &[
             ("连接点 ID", BuildingPresetField::ConnectionId(selected)),
             ("兼容类型", BuildingPresetField::ConnectionKind(selected)),

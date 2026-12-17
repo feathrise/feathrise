@@ -1,10 +1,10 @@
 //! 工程文件打开桥：消费有工程身份的双击意图，复用中央文本会话。
 
 use bevy::prelude::*;
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     asset_catalog::{document_format, project_files::{EditorProjectFileCatalog, ProjectFileIdentity}},
     resources::SceneEditorState,
-    ui::vegetation_preset_editor::VegetationPresetEditorState,
     workbench::WorkbenchModel,
 };
 use super::{resources::DocumentState, source};
@@ -29,7 +29,7 @@ pub(super) fn open_managed(
     mut requests: MessageReader<crate::ui::file_manager::OpenManagedFile>,
     model: Option<Res<WorkbenchModel>>,
     mut documents: ResMut<DocumentState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut editor: ResMut<SceneEditorState>,
     manager: Option<ResMut<crate::ui::file_manager::FileManagerState>>,
     mut media: Option<ResMut<super::super::AssetPreviewWorkspace>>,
@@ -88,7 +88,7 @@ fn open(
     catalog: Option<Res<EditorProjectFileCatalog>>,
     model: Option<Res<WorkbenchModel>>,
     mut documents: ResMut<DocumentState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut editor: ResMut<SceneEditorState>,
     mut sidebar: Option<ResMut<crate::ui::sidebars::SceneEditorSidebarState>>,
     sources: Query<&bevy::text::EditableText, With<super::components::DocumentSource>>,

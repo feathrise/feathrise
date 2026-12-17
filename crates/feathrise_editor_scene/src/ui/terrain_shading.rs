@@ -20,14 +20,14 @@ use super::scene::FONT_PATH; // 保持工具栏中文字体一致。
 use super::sidebars::{SceneConfigPage, SceneEditorSidebarState, ScenePreviewSource};
 use super::terrain_objects::PanelWorkspaceGate;
 use crate::viewport::shading::ModelSurfaceDisplay;
-use super::{asset_preview::{AssetPreviewState, AssetPreviewWorkspace, types::{AssetPreviewContent, AssetPreviewPhase}},
-    vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
+use super::{asset_preview::{AssetPreviewState, AssetPreviewWorkspace, types::{AssetPreviewContent, AssetPreviewPhase}}};
 
 /// 配置页始终绑定当前中央内容；GLB 正在换载时不能把点击回落到背后的工程场景。
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct PreviewHost<'w> {
     media: Option<Res<'w, AssetPreviewWorkspace>>,
-    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, PresetWorkspaceState>>,
     asset: Option<Res<'w, AssetPreviewState>>,
 }
 
@@ -415,7 +415,7 @@ mod tests {
             .init_resource::<TerrainShadingPreview>()
             .init_resource::<TerrainGridPreview>()
             .init_resource::<feathrise_editor_core::EditorSettings>()
-            .insert_resource({ let mut workspace = VegetationPresetEditorState::default();
+            .insert_resource({ let mut workspace = PresetWorkspaceState::default();
                 workspace.active_tab = PresetWorkspaceTab::AssetPreview; workspace })
             .insert_resource(AssetPreviewWorkspace {
                 expanded: Some(ExpandedAssetPreview { id: 1, path: "model.glb".into(),
@@ -455,7 +455,7 @@ mod tests {
         assert!(!app.world().resource::<feathrise_editor_core::EditorSettings>().scene.show_physics_debug);
 
         // 回到场景后仍使用原实体，恢复其碰撞能力并只修改场景显示。
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Scene;
         app.world_mut().entity_mut(flat).insert((TerrainShadingButton(true), EditorButtonClick::triggered()));
         app.world_mut().entity_mut(triangles).insert(EditorButtonClick::triggered());
         app.world_mut().entity_mut(collision).insert(EditorButtonClick::triggered());

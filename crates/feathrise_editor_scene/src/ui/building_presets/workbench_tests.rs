@@ -7,11 +7,16 @@ use crate::authoring::EditorAuthoringSession;
 use crate::resources::SceneEditorState;
 use crate::ui::asset_preview::AssetPreviewState;
 use crate::ui::text_input::{EditorTextInput, EditorTextInputGuard};
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use bevy::app::{HierarchyPropagatePlugin, PropagateSet};
 use bevy::camera::{ComputedCameraValues, RenderTargetInfo, Viewport};
 use bevy::ecs::system::SystemState;
-use bevy::input::keyboard::KeyboardInput;
+use super::numeric::{self, BuildingNumericField};
+use feathrise_editor_ui::{
+    ActiveNumericInput, EditorUiPlugin, EditorUiSystemSet, NumericInputCommitOutcome,
+    NumericInputCommitSource, NumericInputCommitted, NumericInputEditState, NumericInputScrubConfig,
+    NumericInputValue, NumericValue,
+};
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::text::{EditableText, LineHeight};
@@ -42,26 +47,17 @@ fn building_workbench_gpu_snapshot() {
         let mut state = state(section, 4, true);
         state.tabs[0].draft.descriptor.label = "城镇住宅".into();
         state.tabs[0].draft.descriptor.asset_path = "gltf/城镇/住宅.glb".into();
-        let mut shared = VegetationPresetEditorState::default();
+        let mut shared = PresetWorkspaceState::default();
         shared.active_tab = PresetWorkspaceTab::Building(state.tabs[0].id);
         app.insert_resource(state).insert_resource(shared);
         render(&mut app, root, &font);
         gpu::snapshot(&mut app, &format!("building-{section:?}").to_lowercase());
         if section == BuildingPresetSection::Footprint {
             let world = app.world_mut();
-            for (button, parent, node, size, at) in world.query::<(&BuildingPresetButton, &ChildOf, &Node, &ComputedNode, &UiGlobalTransform)>().iter(world) {
-                if !matches!(button.0, BuildingPresetAction::Focus(_)) { continue; }
-                let parent_node = world.get::<Node>(parent.parent()).unwrap();
-                assert_eq!(parent_node.flex_direction, FlexDirection::Row);
-                assert_eq!(node.height, Val::Px(26.0));
-                for sibling in world.get::<Children>(parent.parent()).unwrap().iter() {
-                    if let Some(text) = world.get::<Text>(sibling) {
-                        let label = world.get::<ComputedNode>(sibling).unwrap();
-                        assert!(label.size().y > 0.0 && label.size().y <= 36.0, "标签应保持一至两行：{}", text.0);
-                        assert!((world.get::<UiGlobalTransform>(sibling).unwrap().translation.y - at.translation.y).abs() <= 1.0);
-                    }
-                }
-                assert!(size.size().y <= 27.0);
+            let mut roots = world.query::<(&BuildingNumericField, &NumericInputScrubConfig, &ComputedNode)>();
+            assert_eq!(roots.iter(world).count(), 6);
+            for (_, _, size) in roots.iter(world) {
+                assert!((size.size().y - 26.0).abs() <= 1.0);
             }
         }
     }
@@ -102,7 +98,7 @@ fn state(
 fn active_draft(world: &World) -> &BuildingDraft {
     world
         .resource::<BuildingPresetEditorState>()
-        .active_draft(world.resource::<VegetationPresetEditorState>().active_tab)
+        .active_draft(world.resource::<PresetWorkspaceState>().active_tab)
         .unwrap()
 }
 
@@ -112,7 +108,7 @@ fn render(app: &mut App, host: Entity, font: &Handle<Font>) {
     let mut command_state = SystemState::<(
         Commands,
         Res<BuildingPresetEditorState>,
-        Res<VegetationPresetEditorState>,
+        Res<PresetWorkspaceState>,
     )>::new(app.world_mut());
     {
         let (mut commands, state, workspace) = command_state.get_mut(app.world_mut()).unwrap();
@@ -139,6 +135,8 @@ fn page(
         AssetPlugin::default(),
         bevy::text::TextPlugin,
         bevy::transform::TransformPlugin,
+        bevy::mesh::MeshPlugin,
+        bevy::camera::visibility::VisibilityPlugin,
     ));
     app.add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(
         PostUpdate,
@@ -202,7 +200,7 @@ fn page(
             ..default()
         })
         .id();
-    let mut workspace = VegetationPresetEditorState::default();
+    let mut workspace = PresetWorkspaceState::default();
     workspace.active_tab = PresetWorkspaceTab::Building(state.tabs[0].id);
     app.insert_resource(state)
         .insert_resource(workspace)
@@ -221,18 +219,23 @@ fn page(
         .init_resource::<AssetPreviewState>()
         .init_resource::<EditorAuthoringSession>()
         .init_resource::<BuildingPlacementControls>()
-        .add_message::<KeyboardInput>();
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .add_plugins(EditorUiPlugin);
     app.add_systems(
         Update,
         (
             interaction::handle_text_input,
+            numeric::read_inputs,
             interaction::handle_buttons,
+            numeric::sync_fields,
             list::sync_building_preset_button_styles,
             interaction::sync_panel_text,
             presentation::sync_document_badge,
             presentation::sync_button_styles,
         )
-            .chain(),
+            .chain()
+        .after(EditorUiSystemSet::NumericInput),
     );
     render(&mut app, host, &font);
     for _ in 0..4 {
@@ -356,7 +359,18 @@ fn four_sections_fit_real_chinese_font_width_scale_and_dpi_without_author_change
                         _ => {}
                     }
                 }
-                assert_eq!(counts, (4, 1, 1, 1));
+                for (binding, computed, transform) in world
+                .query::<(&BuildingNumericField, &ComputedNode, &UiGlobalTransform)>()
+                .iter(world)
+            {
+                assert!(!fields.contains(&binding.field));
+                fields.push(binding.field);
+                assert!((computed.size().y - 26.0 * scale * dpi).abs() <= 1.01);
+                assert!(computed.size().x > 0.0);
+                assert!(transform.translation.x - computed.size().x * 0.5 >= host_center - host_width * 0.5 - 1.01);
+                assert!(transform.translation.x + computed.size().x * 0.5 <= host_center + host_width * 0.5 + 1.01);
+            }
+            assert_eq!(counts, (4, 1, 1, 1));
                 assert_eq!(
                     fields.len(),
                     match section {
@@ -501,8 +515,9 @@ fn connection_count_does_not_multiply_editable_groups_or_mutate_selection_on_ren
                     .iter()
                     .filter(|action| matches!(action, BuildingPresetAction::Focus(_)))
                     .count(),
-                if count == 0 { 0 } else { 5 }
+                if count == 0 { 0 } else { 2 }
             );
+            assert_eq!(world.query::<&BuildingNumericField>().iter(world).count(), if count == 0 { 0 } else { 3 });
             assert_eq!(
                 actions
                     .iter()
@@ -527,6 +542,103 @@ fn connection_count_does_not_multiply_editable_groups_or_mutate_selection_on_ren
     }
 }
 
+fn numeric_root(app: &mut App, field: BuildingPresetField) -> Entity {
+    let world = app.world_mut();
+    world.query::<(Entity, &BuildingNumericField)>().iter(world)
+        .find(|(_, binding)| binding.field == field).unwrap().0
+}
+
+fn mouse_frame(app: &mut App, root: Entity, delta_px: f32) {
+    let width = app.world().get::<ComputedNode>(root).unwrap().size().x;
+    app.world_mut().entity_mut(root).insert((
+        UiInteraction::Hovered,
+        bevy::ui::RelativeCursorPosition {
+            cursor_over: true,
+            normalized: Some(Vec2::new(0.25 + delta_px / width, 0.5)),
+        },
+    ));
+    app.update();
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+}
+
+fn edit_number(app: &mut App, field: BuildingPresetField) -> Entity {
+    app.update();
+    let root = numeric_root(app, field);
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    mouse_frame(app, root, 0.0);
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+    mouse_frame(app, root, 0.0);
+    assert_eq!(app.world().resource::<ActiveNumericInput>().entity, Some(root));
+    root
+}
+
+fn key(app: &mut App, code: KeyCode) {
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(code);
+    app.update();
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.release(code);
+    keys.clear();
+}
+
+#[test]
+fn numeric_keys_only_change_the_control_until_commit_and_escape_restores_the_draft() {
+    let (mut app, _, _) = page(760.0, 1.0, 1.0, state(BuildingPresetSection::Entrance, 1, true));
+    let before = active_draft(app.world()).descriptor.clone();
+    let revision = app.world().resource::<PresetWorkspaceState>().ui_revision;
+    let root = edit_number(&mut app, BuildingPresetField::EntranceYaw);
+    for code in [KeyCode::Minus, KeyCode::Digit9, KeyCode::Digit0] {
+        key(&mut app, code);
+        assert_eq!(app.world().resource::<PresetWorkspaceState>().ui_revision, revision);
+        assert_eq!(active_draft(app.world()).descriptor, before);
+    }
+    assert_eq!(app.world().get::<NumericInputEditState>(root).unwrap().buffer, "-90");
+    key(&mut app, KeyCode::Escape);
+    assert_eq!(app.world().resource::<PresetWorkspaceState>().ui_revision, revision);
+    assert!(app.world().resource::<BuildingPresetEditorState>().exit_blocker().is_none());
+    assert_eq!(active_draft(app.world()).descriptor, before);
+
+    edit_number(&mut app, BuildingPresetField::EntranceYaw);
+    for code in [KeyCode::Minus, KeyCode::Digit9, KeyCode::Digit0, KeyCode::Tab] {
+        key(&mut app, code);
+    }
+    assert_eq!(active_draft(app.world()).descriptor.entrance.outward_yaw_degrees, 270.0);
+    assert_eq!(app.world().resource::<PresetWorkspaceState>().ui_revision, revision + 1);
+    app.update();
+    assert_eq!(app.world().get::<NumericInputValue>(root).unwrap().0, NumericValue::F32(270.0));
+}
+
+#[test]
+fn connection_yaw_rejects_non_quarter_turns_and_scrub_commits_only_to_its_tab() {
+    let (mut app, _, _) = page(760.0, 1.0, 1.0, state(BuildingPresetSection::Connections, 1, true));
+    let root = edit_number(&mut app, BuildingPresetField::ConnectionYaw(0));
+    assert_eq!(app.world().get::<NumericInputScrubConfig>(root).unwrap().drag_step, 90.0);
+    let before = active_draft(app.world()).descriptor.clone();
+    for code in [KeyCode::Digit4, KeyCode::Digit5, KeyCode::Enter] { key(&mut app, code); }
+    assert_eq!(app.world().get::<NumericInputEditState>(root).unwrap().buffer, "45");
+    assert_eq!(active_draft(app.world()).descriptor, before);
+    key(&mut app, KeyCode::Escape);
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    mouse_frame(&mut app, root, 0.0);
+    mouse_frame(&mut app, root, 90.0);
+    assert_eq!(active_draft(app.world()).descriptor, before);
+    assert_eq!(app.world().get::<NumericInputValue>(root).unwrap().0, NumericValue::F32(90.0));
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+    mouse_frame(&mut app, root, 90.0);
+    assert_eq!(active_draft(app.world()).descriptor.connections[0].outward_yaw_degrees, 90.0);
+    let mut second = active_draft(app.world()).clone();
+    second.descriptor.id = "second".into();
+    second.mode = BuildingDraftMode::Create;
+    let id = app.world_mut().resource_mut::<BuildingPresetEditorState>().open_draft(second);
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Building(id);
+    // 模拟旧控件的迟到回执，不能把同索引的连接点写入另一份文档。
+    app.world_mut().write_message(NumericInputCommitted {
+        entity: root, source: NumericInputCommitSource::Scrub, outcome: NumericInputCommitOutcome::Accepted,
+        value: NumericValue::F32(180.0), edited: true, changed: true,
+    });
+    app.update();
+    assert_eq!(active_draft(app.world()).descriptor.connections[0].outward_yaw_degrees, 90.0);
+}
+
 #[test]
 fn section_navigation_keeps_invalid_buffer_and_ime_then_commits_latest_official_name() {
     let (mut app, host, font) = page(
@@ -541,13 +653,10 @@ fn section_navigation_keeps_invalid_buffer_and_ime_then_commits_latest_official_
         BuildingPresetAction::SelectSection(BuildingPresetSection::Footprint),
     );
     render(&mut app, host, &font);
-    press(
-        &mut app,
-        BuildingPresetAction::Focus(BuildingPresetField::FootprintHalfX),
-    );
-    app.world_mut()
-        .resource_mut::<BuildingPresetEditorState>()
-        .input_buffer = "-".into();
+    let root = edit_number(&mut app, BuildingPresetField::FootprintHalfX);
+    key(&mut app, KeyCode::Minus);
+    key(&mut app, KeyCode::Enter);
+    assert!(app.world().get::<NumericInputEditState>(root).unwrap().editing);
     let before = active_draft(app.world()).descriptor.clone();
     press(
         &mut app,
@@ -564,9 +673,9 @@ fn section_navigation_keeps_invalid_buffer_and_ime_then_commits_latest_official_
             .input_buffer,
         "-"
     );
-    app.world_mut()
-        .resource_mut::<BuildingPresetEditorState>()
-        .input_buffer = "2".into();
+    key(&mut app, KeyCode::Digit2);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(active_draft(app.world()).descriptor.footprint.half_extents[0], 2.0);
     press(
         &mut app,
         BuildingPresetAction::SelectSection(BuildingPresetSection::Basics),
@@ -706,7 +815,7 @@ fn each_document_remembers_its_view_without_dirtying_or_serializing_it_and_reset
     let original = active_draft(app.world()).clone();
     let first = app
         .world()
-        .resource::<VegetationPresetEditorState>()
+        .resource::<PresetWorkspaceState>()
         .active_tab;
     let original_id = app.world().resource::<BuildingPresetEditorState>().tabs[0].id;
     let reused = app
@@ -736,7 +845,7 @@ fn each_document_remembers_its_view_without_dirtying_or_serializing_it_and_reset
     stale_action(&mut app, BuildingPresetAction::ActivateTab(original_id));
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         first
     );
@@ -881,7 +990,7 @@ fn header_badges_diagnostics_and_button_styles_keep_busy_and_dirty_close_protect
     );
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Scene
     );

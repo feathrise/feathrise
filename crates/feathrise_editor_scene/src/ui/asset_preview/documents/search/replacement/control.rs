@@ -13,11 +13,11 @@ use super::super::{
     types::DraftStamp,
 };
 use super::{components::*, constants::*, resources::AssetReplaceState, tasks, types::*};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     resources::*,
     ui::{
         sidebars::SceneEditorSidebarState,
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
 };
 use bevy::{
@@ -102,7 +102,7 @@ pub(super) fn input(
     mut state: ResMut<AssetReplaceState>,
     mut documents: ResMut<DocumentState>,
     inputs: Res<DocumentInputs>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut focus: ResMut<InputFocus>,
     fields: Query<(Entity, &EditableText), With<ReplaceField>>,

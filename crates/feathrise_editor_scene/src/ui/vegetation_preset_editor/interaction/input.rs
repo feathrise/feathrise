@@ -1,5 +1,6 @@
 //! 植被表单接收官方文本及公共数值控件的提交，统一更新活动草稿。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use super::super::types::{PresetEditorFieldText, PresetNumericField, PresetReferenceOwner};
 use crate::ui::text_input::EditorTextInputGuard; // 同帧候选事件保护业务快捷键。
 use bevy::input::keyboard::{Key, KeyboardInput}; // 逻辑字符与按键分别处理。
@@ -26,7 +27,8 @@ pub(crate) fn handle_text_input(
     guard: Res<EditorTextInputGuard>,                  // 候选确认不能同时触发提交。
     keys: Option<Res<ButtonInput<KeyCode>>>,           // 最小无窗口测试可以省略物理修饰键资源。
     numeric: (Option<Res<ActiveNumericInput>>, Option<Res<ActiveNumericInputScrub>>),
-    mut state: ResMut<VegetationPresetEditorState>,    // 当前唯一输入焦点和字符缓冲。
+    mut state: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,    // 当前唯一输入焦点和字符缓冲。
     editor: Res<SceneEditorState>,                       // 只有打开F12时允许作者输入。
     mut windows: Query<&mut Window, With<PrimaryWindow>>, // 聚焦收口时释放主窗口IME。
 ) {
@@ -52,7 +54,7 @@ pub(crate) fn handle_text_input(
         || numeric.1.as_ref().is_some_and(|input| input.entity.is_some())
     {
         if !guard.block_shortcuts {
-            if let Err(error) = commit_pending_input(&mut state, &mut windows) {
+            if let Err(error) = commit_pending_input(&mut state, &mut workspace, &mut windows) {
                 state.status = error;
             }
             if focus.get().is_some_and(|entity| texts.contains(entity)) { focus.clear(); }
@@ -71,7 +73,7 @@ pub(crate) fn handle_text_input(
                 return;
             } // 组合中禁止切字段，只查询公共官方状态。
             // 当前字段再次点击保持光标和选区。
-            if let Err(error) = commit_pending_input(&mut state, &mut windows) {
+            if let Err(error) = commit_pending_input(&mut state, &mut workspace, &mut windows) {
                 state.status = error;
                 keyboard_inputs.clear();
                 return;
@@ -84,7 +86,7 @@ pub(crate) fn handle_text_input(
         keyboard_inputs.clear(); // 消费无主键盘消息。
         return; // 没有字段需要修改。
     }; // 本帧字段在进入时冻结。
-    if !editor.open || state.active_draft().is_none() || state.busy() {
+    if !editor.open || state.active_draft(workspace.active_tab).is_none() || state.busy() {
         // 关闭、换页失效或资产任务期间不保留悬挂焦点。
         clear_input(&mut state, &mut windows); // 一并取消未完成的备注粘贴。
         keyboard_inputs.clear(); // 无效批次不能稍后补写。
@@ -119,7 +121,7 @@ pub(crate) fn handle_text_input(
             } // Enter只换行，不保存或失焦。
             Key::Enter | Key::Tab => {
                 // 单行Enter、备注Ctrl+Enter与Tab只提交草稿。
-                match commit_pending_input(&mut state, &mut windows) {
+                match commit_pending_input(&mut state, &mut workspace, &mut windows) {
                     // 保存按钮复用相同收口入口。
                     Ok(()) => {
                         state.status = "字段已提交到当前预设草稿；保存全局预设后写入文件".to_owned()
@@ -148,13 +150,14 @@ pub(in super::super) fn handle_numeric_input(
     guard: Res<EditorTextInputGuard>,
     browser: Option<Res<SceneBrowserState>>,
     mut state: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut editor: ResMut<SceneEditorState>,
 ) {
     if numeric_input_disabled(&state, &editor, &guard, browser.as_deref()) {
         commits.clear();
         return;
     }
-    let Some(tab) = state.active_preset_tab_id() else { commits.clear(); return; };
+    let feathrise_editor_core::PresetWorkspaceTab::Vegetation(tab) = workspace.active_tab else { commits.clear(); return; };
     for commit in commits.read() {
         let Ok((field, config)) = fields.get(commit.entity) else { continue; };
         let owner = parents.iter_ancestors(commit.entity).find_map(|entity| owners.get(entity).ok());
@@ -164,7 +167,7 @@ pub(in super::super) fn handle_numeric_input(
             NumericInputCommitOutcome::Accepted
                 if commit.changed || (commit.source == NumericInputCommitSource::Text && commit.edited) => {
                 let value = format_numeric_value(commit.value, config.0);
-                match commit_draft_value(&mut state, field.0, &value) {
+                match commit_draft_value(&mut state, &mut workspace, field.0, &value) {
                     Ok(()) => "数值已提交到当前预设草稿".to_owned(),
                     Err(error) => error,
                 }
@@ -203,7 +206,8 @@ fn numeric_input_disabled(state: &VegetationPresetEditorState, editor: &SceneEdi
 /// 提交活动字符缓冲；备注允许空串并完整保留换行和空白。
 pub(in super::super) fn commit_pending_input(
     // 多行备注复用保存、切页和普通离焦链。
-    state: &mut VegetationPresetEditorState, // 唯一预设会话。
+    state: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState, // 唯一预设会话。
     windows: &mut Query<&mut Window, With<PrimaryWindow>>, // 提交后归还IME。
 ) -> Result<(), String> {
     // 没有焦点时不修改描述。
@@ -211,18 +215,19 @@ pub(in super::super) fn commit_pending_input(
         return Ok(());
     }; // 无焦点提交为空操作。
     let input = state.input_buffer.clone(); // 只冻结当前字段，不克隆全部配置。
-    commit_draft_value(state, field, &input)?;
+    commit_draft_value(state, workspace, field, &input)?;
     clear_input(state, windows);
     Ok(())
 }
 
 pub(super) fn commit_draft_value(
     state: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     field: PresetField,
     input: &str,
 ) -> Result<(), String> {
     let draft = state
-        .active_draft_mut()
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "活动预设标签已不存在".to_owned())?; // 不猜另一标签。
     let previous_geometry = matches!(field, PresetField::ScaleMin | PresetField::ScaleMax | PresetField::MeshGroundEmbed | PresetField::MeshPart { .. })
         .then(|| field_value(&draft.descriptor, field).ok()).flatten();
@@ -231,7 +236,7 @@ pub(super) fn commit_draft_value(
     if previous_geometry.is_some_and(|before| field_value(&draft.descriptor, field).is_ok_and(|after| before != after)) {
         draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
     }
-    state.touch_ui(); // 采用后刷新草稿脏标记。
+    workspace.touch_ui(); // 采用后刷新草稿脏标记。
     Ok(()) // 此处没有磁盘写入。
 }
 

@@ -231,7 +231,7 @@ mod tests {
             .init_resource::<crate::authoring::WaterBrushStroke>()
             .init_resource::<feathrise_scene_content::SparseHeightLiveOverride>()
             .init_resource::<crate::resources::EditorViewportSelectionState>()
-            .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
+            .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
             .init_resource::<feathrise_scene_content::ActiveDynamicScene>()
             .init_resource::<feathrise_portal::PortalDestination>()
             .add_systems(Update, crate::authoring::poll_authoring_retirement.in_set(crate::SceneEditorSystemSet::Tasks));

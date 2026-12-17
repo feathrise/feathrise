@@ -215,7 +215,7 @@ mod tests {
         }); // 模拟已打开新场景表单。
         app.init_resource::<SceneBrowserState>()
             .init_resource::<feathrise_editor_ui::ActiveNumericInput>()
-            .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>(); // 固定业务绑定资源。
+            .init_resource::<feathrise_editor_core::PresetWorkspaceState>(); // 固定业务绑定资源。
         app.init_resource::<FontCx>()
             .init_resource::<LayoutCx>()
             .init_resource::<bevy::clipboard::Clipboard>(); // 只准备官方编辑后端，不读写剪贴板。

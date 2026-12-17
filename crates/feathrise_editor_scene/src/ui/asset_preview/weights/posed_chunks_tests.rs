@@ -129,8 +129,8 @@ fn wait_for_retirement(world: &mut World, weak: &std::sync::Weak<[VertexWeights]
 
 #[test]
 fn failed_or_rejected_pose_capture_retires_the_last_weights_in_background() {
-    use crate::ui::{asset_preview::{AssetPreviewState, AssetPreviewWorkspace, DocumentState},
-        vegetation_preset_editor::VegetationPresetEditorState};
+    use feathrise_editor_core::PresetWorkspaceState;
+    use crate::ui::{asset_preview::{AssetPreviewState, AssetPreviewWorkspace, DocumentState}};
 
     AsyncComputeTaskPool::get_or_init(Default::default);
     let (mut world, _session, _motion, _binding, mut capture, _) = super::tests::large_capture();
@@ -139,7 +139,7 @@ fn failed_or_rejected_pose_capture_retires_the_last_weights_in_background() {
     world.insert_resource(AssetPreviewState::default());
     world.insert_resource(AssetPreviewWorkspace::default());
     world.insert_resource(DocumentState::default());
-    world.insert_resource(VegetationPresetEditorState::default());
+    world.insert_resource(PresetWorkspaceState::default());
     world.insert_resource(SceneEditorSidebarState::default());
     world.insert_resource(WeightPreview::default());
     world.insert_resource(WeightEditor { capture: Some(super::Sampling::Motion(capture)), ..default() });

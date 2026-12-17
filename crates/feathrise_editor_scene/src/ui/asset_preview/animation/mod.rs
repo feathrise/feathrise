@@ -1,12 +1,12 @@
 //! 原预览宿主向独立动画插件发布工程身份和输入门，原场景资源继续拥有生命周期。
 
 use super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState};
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     SceneEditorSystemSet,
     resources::*,
     ui::{
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
@@ -58,7 +58,7 @@ pub(in crate::ui) struct SceneAnimationOpen;
 struct HostInputs<'w, 's> {
     editor: Res<'w, SceneEditorState>,
     sidebar: Res<'w, SceneEditorSidebarState>,
-    workspace: Res<'w, VegetationPresetEditorState>,
+    workspace: Res<'w, PresetWorkspaceState>,
     documents: Res<'w, DocumentState>,
     workbench: Option<Res<'w, crate::workbench::WorkbenchModel>>,
     shared_commands: Option<Res<'w, Messages<super::documents::RequestDocumentCommand>>>,
@@ -290,7 +290,7 @@ pub(super) fn receive_rig_animation(
     documents: Res<DocumentState>,
     preview: Res<AssetPreviewState>,
     media: Res<AssetPreviewWorkspace>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     mut animation: ResMut<AnimationEditorState>,
     operations: Res<AnimationOperations>,
     files: Option<Res<crate::ui::file_manager::browser::BrowserSessions>>,

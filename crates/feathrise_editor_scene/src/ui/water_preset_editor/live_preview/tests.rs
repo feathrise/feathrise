@@ -56,7 +56,7 @@ fn central_sample_survives_inspector_changes_and_stops_when_folded_or_inactive()
         super::super::workbench_tests::press(&mut app, action);
         assert_eq!(app.world().get::<Node>(mount).unwrap().display == Display::Flex, visible);
     }
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Scene;
     app.update();
     assert_eq!(app.world().get::<Node>(mount).unwrap().display, Display::None);
 }

@@ -523,7 +523,7 @@ fn assert_author_focus_dispatch_after_follow(water_target: bool) {
     let map = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
     app.init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
         .init_resource::<crate::authoring::WaterNetworkEditState>()
-        .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
+        .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
         .insert_resource(crate::resources::SceneEditorViewportState {
             _image: default(), camera: Entity::PLACEHOLDER, center: Vec3::new(100.0, 200.0, 300.0),
             scene_center: Vec3::ZERO, scene_half_extents: Vec3::ONE, extent: 50.0,

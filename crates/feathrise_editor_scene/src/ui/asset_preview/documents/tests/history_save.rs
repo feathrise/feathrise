@@ -163,11 +163,11 @@ fn history_reload_replaces_generation_and_drops_old_journal_only_after_success()
 
 #[test]
 fn close_unmodified_keeps_dirty_tabs_and_history_after_saved_or_undone_files_close() {
-    use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+    use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
     let fixture = Fixture::new();
     fixture.write("原文");
     let mut docs = DocumentState::default();
-    let mut workspace = VegetationPresetEditorState::default();
+    let mut workspace = PresetWorkspaceState::default();
     for (path, dirty) in [
         ("dirty.md", true),
         ("saved.md", false),
@@ -207,11 +207,11 @@ fn close_unmodified_keeps_dirty_tabs_and_history_after_saved_or_undone_files_clo
 
 #[test]
 fn close_unmodified_keeps_saving_draft_until_a_successful_receipt_and_never_cancels_io() {
-    use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
+    use feathrise_editor_core::PresetWorkspaceState;
     let fixture = Fixture::new();
     fixture.write("原文");
     let mut app = app(&fixture);
-    let mut workspace = VegetationPresetEditorState::default();
+    let mut workspace = PresetWorkspaceState::default();
     {
         let mut docs = app.world_mut().resource_mut::<DocumentState>();
         docs.expand("说明.md".into(), &mut workspace).unwrap();

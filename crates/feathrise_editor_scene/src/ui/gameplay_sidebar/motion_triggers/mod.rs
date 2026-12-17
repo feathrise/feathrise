@@ -238,7 +238,7 @@ fn input(
     mut retirement: ResMut<AuthoringRetirement>,
     sidebar: Res<SceneEditorSidebarState>,
     pages: Res<GameplaySidebarState>,
-    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
     gate: GameplaySidebarInputGate,
     mut mode: ResMut<ViewportModeState>,
     mouse: Res<ButtonInput<MouseButton>>,

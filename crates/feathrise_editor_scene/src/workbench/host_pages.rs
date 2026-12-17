@@ -178,7 +178,7 @@ fn sync_settings_state(
 }
 
 fn observe_native_navigation(
-    workspace: Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
+    workspace: Res<feathrise_editor_core::PresetWorkspaceState>,
     editor: Res<crate::resources::SceneEditorState>,
     mut previous: Local<Option<(feathrise_editor_core::PresetWorkspaceTab, bool)>>,
     mut state: ResMut<WorkbenchHostPageState>,

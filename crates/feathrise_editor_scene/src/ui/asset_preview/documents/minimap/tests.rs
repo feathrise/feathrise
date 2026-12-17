@@ -1,5 +1,6 @@
 //! 真实滚动资源、手势所有权与后台换代回归；GPU完整排版由父层长JSON用例覆盖。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use feathrise_editor_ui::UiInteraction;
 use super::super::{components::*, constants::*, resources::*, types::*};
 use super::{
@@ -58,7 +59,7 @@ fn fixture() -> (App, Entity, Entity, Entity) {
             open: true,
             ..default()
         })
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .insert_resource(DocumentState {
             active: Some(doc.path.clone()),
             visible: true,
@@ -71,7 +72,7 @@ fn fixture() -> (App, Entity, Entity, Entity) {
             ..default()
         });
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Document;
     let window = app
         .world_mut()

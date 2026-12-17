@@ -1,11 +1,11 @@
 //! 通用场景领域的真实输入桥；缺页暂停/断笔、换代取消，绝不把旧悬停坐标补成新落点。
 use super::*;
 use bevy::ui::RelativeCursorPosition;
+use feathrise_editor_core::PresetWorkspaceState;
 use feathrise_editor_scene::game_authoring::scene_api::{
     components::SceneEditorViewport,
     ui::{
         scene_context_menu::{SceneContextMenuState, SceneMenuAction},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
     viewport::{
         modes::ViewportModeState,
@@ -136,7 +136,7 @@ pub(super) fn input(world: &mut World) {
             && in_view
             && !world.resource::<EditorAuthoringSession>().saving
             && !world.resource::<NativeTools>().input_pending
-            && world.resource::<VegetationPresetEditorState>().active_tab
+            && world.resource::<PresetWorkspaceState>().active_tab
                 == feathrise_editor_core::PresetWorkspaceTab::Scene
             && !world
                 .get_resource::<ViewportModeState>()

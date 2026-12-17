@@ -526,7 +526,7 @@ fn clipmap_brush_erase_compile_and_closed_editor_publish_same_density() {
         app.init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
             .init_resource::<VegetationBlankLayerAllocation>()
             .init_resource::<crate::ui::sidebars::SceneEditorSidebarState>()
-            .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>(); // 按钮分派拥有完整资源。
+            .init_resource::<feathrise_editor_core::PresetWorkspaceState>(); // 按钮分派拥有完整资源。
         app.world_mut().spawn((
             crate::components::SceneEditorViewport,
             bevy::ui::RelativeCursorPosition {

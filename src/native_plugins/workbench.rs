@@ -7,12 +7,10 @@ use super::{
 };
 use bevy::prelude::*;
 use feathrise_editor_core::{
-    SceneEditorPresetWorkspaceScroll, PresetWorkspaceDynamicRoot, PresetWorkspaceTab,
+    SceneEditorPresetWorkspaceScroll, PresetWorkspaceDynamicRoot, PresetWorkspaceState, PresetWorkspaceTab,
     WorkspaceDomainState,
 };
-use feathrise_editor_scene::game_authoring::scene_api::ui::vegetation_preset_editor::{
-    PresetWorkspaceEditorHost, PresetWorkspaceTabHost, VegetationPresetEditorState,
-};
+use feathrise_editor_scene::game_authoring::scene_api::ui::vegetation_preset_editor::{PresetWorkspaceEditorHost, PresetWorkspaceTabHost};
 use feathrise_editor_ui::{colors as c, context_help, workspace_tabs};
 use feathrise_plugin_api::{CatalogView, FieldGroup, FieldKind, Request, Snapshot};
 
@@ -20,7 +18,7 @@ pub(super) fn append(
     mut commands: Commands,
     assets: Res<AssetServer>,
     state: Res<NativeTools>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     domains: Res<WorkspaceDomainState>,
     tabs: Query<Entity, With<PresetWorkspaceTabHost>>,
     bodies: Query<Entity, With<PresetWorkspaceEditorHost>>,

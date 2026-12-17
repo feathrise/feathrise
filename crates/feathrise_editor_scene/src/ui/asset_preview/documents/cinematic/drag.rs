@@ -128,7 +128,7 @@ pub(super) fn prepare(
     studio: Res<Studio>,
     docs: Res<DocumentState>,
     editor: Res<SceneEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     authoring: Option<Res<EditorAuthoringSession>>,
     mut panels: Query<(&Host, &mut PanelState)>,
     mut source: Local<(Option<Identity>, u64)>,

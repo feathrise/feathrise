@@ -4,6 +4,7 @@
 //! 目录校验的规范预设 ID；目录写入失败时继续使用上一份有效热加载快照。
 
 mod components; // 工作台节点与按钮视觉身份，不改变持久化数据。
+mod numeric; // 仅适配公共数值框与建筑几何校验。
 mod fields; // 建筑语义字段的唯一显示、解析与范围校验。
 mod interaction; // 列表选择、草稿字段、分类和摆放参数输入。
 mod list; // 任意长度三列目录的固定预算创建、重绑和退役。
@@ -33,10 +34,12 @@ pub(crate) fn install(app: &mut App) {
             Update,
             (
                 interaction::handle_text_input, // 键盘先提交当前字段。
+                numeric::read_inputs,
                 interaction::handle_buttons,    // 同帧按钮读取已提交草稿。
             )
                 .chain()
-                .in_set(SceneEditorSystemSet::Input),
+                .after(feathrise_editor_ui::EditorUiSystemSet::NumericInput)
+            .in_set(SceneEditorSystemSet::Input),
         )
         .add_systems(
             Update,
@@ -49,6 +52,7 @@ pub(crate) fn install(app: &mut App) {
                 list::sync_building_preset_button_styles, // 当前选择与悬停独立回显。
                 interaction::sync_panel_text,    // 管理摘要和摆放参数只在值变化时写文字。
                 interaction::sync_sidebar_button_styles, // 固定参数按钮与任意长度目录的样式预算隔离。
+                numeric::sync_fields,
                 presentation::sync_document_badge,
                 presentation::sync_button_styles,
             )

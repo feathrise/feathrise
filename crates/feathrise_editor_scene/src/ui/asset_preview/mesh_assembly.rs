@@ -4,9 +4,10 @@ use super::{
     subassets::{HOT_RELOAD_EVENTS_PER_FRAME, advance_primitive_bounds, asset_ready},
     types::*,
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     components::SceneEditorOwnedEntity,
-    ui::vegetation_preset_editor::{MeshPreview, VegetationPresetEditorState},
+    ui::vegetation_preset_editor::MeshPreview,
 };
 use bevy::{
     asset::{AssetPath, UntypedAssetId, UntypedHandle},
@@ -36,12 +37,13 @@ pub(super) fn invalidate_sources(
     mut meshes: MessageReader<AssetEvent<Mesh>>,
     mut materials: MessageReader<AssetEvent<StandardMaterial>>,
     mut sources: ResMut<Sources>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
+    mut presets: ResMut<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
     editor: Res<crate::resources::SceneEditorState>,
 ) {
     let owner = editor
         .open
-        .then(|| workspace.mesh_preview())
+        .then(|| presets.mesh_preview(workspace.active_tab))
         .flatten()
         .map(|s| (s.key.tab, s.key.revision));
     if sources.owner != owner {
@@ -66,9 +68,9 @@ pub(super) fn invalidate_sources(
     materials.clear();
     if changed {
         sources.failed.clear();
-        workspace.invalidate_mesh_preview();
+        presets.invalidate_mesh_preview(workspace.active_tab);
         // 热更继续持有同一 GLTF 根，避免重新请求标签又触发一轮同源 Modified。
-        sources.owner = workspace.mesh_preview().map(|s| (s.key.tab, s.key.revision));
+        sources.owner = presets.mesh_preview(workspace.active_tab).map(|s| (s.key.tab, s.key.revision));
     }
 }
 
@@ -303,7 +305,8 @@ pub(super) fn advance_preview(
     meshes: Res<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut sources: ResMut<Sources>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
+    presets: Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
     mut state: ResMut<AssetPreviewState>,
     mut active: Local<Option<(Entity, Assembly)>>,
 ) {
@@ -320,7 +323,7 @@ pub(super) fn advance_preview(
         *active = None;
         return;
     };
-    let Some(source) = workspace.mesh_preview().filter(|s| s.key == key) else {
+    let Some(source) = presets.mesh_preview(workspace.active_tab).filter(|s| s.key == key) else {
         return;
     };
     if active.as_ref().is_none_or(|(previous, _)| *previous != root) {
@@ -377,13 +380,14 @@ pub(super) fn install(app: &mut App) {
 /// 只在碰撞分区向资产专层提交轮廓，世界下扎不乘实例缩放，符合近场碰撞的实例根定义。
 fn draw_collision(
     state: Res<AssetPreviewState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
+    presets: Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
     mut gizmos: Gizmos<CollisionGizmos>,
 ) {
     let Some(key) = state.embedded_model.filter(|_| state.render_visible) else {
         return;
     };
-    let Some(source) = workspace.mesh_preview().filter(|s| s.key == key) else {
+    let Some(source) = presets.mesh_preview(workspace.active_tab).filter(|s| s.key == key) else {
         return;
     };
     let scale = |follow: bool| if follow { source.scale } else { 1.0 };

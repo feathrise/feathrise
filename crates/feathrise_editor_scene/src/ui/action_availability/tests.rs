@@ -13,7 +13,7 @@ use crate::ui::actions::{
     handle_editor_action_buttons, handle_editor_shortcuts, sync_editor_action_button_styles,
 };
 use crate::ui::theme as colors;
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use bevy::ecs::system::RunSystemOnce;
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
@@ -87,7 +87,7 @@ pub(in crate::ui) fn app(ready: bool) -> App {
     .init_resource::<WaterBrushStroke>()
     .init_resource::<WaterNetworkEditState>()
     .init_resource::<crate::ui::text_input::EditorTextInputGuard>()
-    .init_resource::<VegetationPresetEditorState>()
+    .init_resource::<PresetWorkspaceState>()
     .init_resource::<crate::ui::surface_preset_editor::SurfacePresetEditorState>()
     .init_resource::<crate::ui::water_preset_editor::WaterPresetEditorState>()
     .init_resource::<crate::ui::building_presets::BuildingPresetEditorState>()
@@ -566,7 +566,7 @@ fn modal_workspace_and_scene_identity_changes_do_not_queue_delayed_commands() {
                 .advance(true, false, false),
             4 => {
                 app.world_mut()
-                    .resource_mut::<VegetationPresetEditorState>()
+                    .resource_mut::<PresetWorkspaceState>()
                     .active_tab = PresetWorkspaceTab::Document
             }
             _ => {
@@ -597,7 +597,7 @@ fn modal_workspace_and_scene_identity_changes_do_not_queue_delayed_commands() {
             .resource_mut::<SceneEditorSettingsState>()
             .open = false;
         app.world_mut()
-            .resource_mut::<VegetationPresetEditorState>()
+            .resource_mut::<PresetWorkspaceState>()
             .active_tab = PresetWorkspaceTab::Scene;
         app.update();
         assert_no_requests(&app); // 被丢弃的Pressed边沿不能在恢复时重放。

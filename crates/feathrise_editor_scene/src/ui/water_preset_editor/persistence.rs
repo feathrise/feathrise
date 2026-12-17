@@ -21,7 +21,7 @@ use crate::authoring::{
     EditorAuthoringSession, commit_owned_files, safe_asset_path, workspace_asset_root,
 };
 use crate::resources::SceneEditorState;
-use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
+use feathrise_editor_core::PresetWorkspaceState;
 
 mod delete_preflight;
 pub(super) use delete_preflight::{WaterDeletePreflight, advance_delete_preflight};
@@ -262,7 +262,7 @@ pub(super) fn poll_catalog_write(
     registry: Option<Res<WaterPresetRegistry>>,
     asset_server: Res<AssetServer>,
     mut editor: ResMut<SceneEditorState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut session: Option<ResMut<EditorAuthoringSession>>,
 ) {
     if let Some(task) = state.write_task.as_mut()

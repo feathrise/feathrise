@@ -2,12 +2,13 @@
 
 use feathrise_editor_ui::UiInteraction;
 use super::{components::*, types::*, workspace::draft_badge};
-use crate::ui::{theme as colors, vegetation_preset_editor::VegetationPresetEditorState};
+use feathrise_editor_core::PresetWorkspaceState;
+use crate::ui::{theme as colors};
 use bevy::prelude::*;
 
 pub(super) fn sync_document_badge(
     state: Res<BuildingPresetEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     mut seen: Local<Option<(Entity, u64, Option<BuildingPresetField>, u8)>>,
     mut badges: Query<(Entity, &mut Text, &mut TextColor), With<BuildingDocumentBadge>>,
 ) {
@@ -43,7 +44,7 @@ pub(super) fn sync_document_badge(
 /// 只在修订/字段拥有者变化时重算选择；普通稳定帧由Changed查询处理悬停。
 pub(super) fn sync_button_styles(
     state: Res<BuildingPresetEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     mut cache: Local<BuildingWorkbenchStyleCache>,
     mut buttons: ParamSet<(
         Query<

@@ -1,5 +1,6 @@
 //! 全局库使用位置列表，定位与勾选各用独立按钮，选中稳定身份后复用更换预设流程。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use bevy::{ecs::system::SystemParam, prelude::*, tasks::{IoTaskPool, Task, futures::check_ready},
@@ -224,11 +225,11 @@ fn file_changed<A: Asset>(events: &mut MessageReader<AssetEvent<A>>) -> bool {
 fn navigate(mut state: ResMut<State>, mut editor: ResMut<SceneEditorState>, session: Res<EditorAuthoringSession>,
     inventory: Res<LayerInventory>, assets: VegetationCatalogAssets, mut reveal: ResMut<TreeReveal>,
     mut sidebar: ResMut<SceneEditorSidebarState>, mut layout: ResMut<SceneEditorLayoutState>,
-    mut workspace: ResMut<VegetationPresetEditorState>, mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut presets: ResMut<VegetationPresetEditorState>, mut workspace: ResMut<PresetWorkspaceState>, mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut pages: Query<(&SceneEditorSidebarPage, &mut ScrollPosition)>) {
     if let Some(selection) = state.pending_batch.take() {
         match VegetationPresetChange::begin_batch(&editor, &session, selection)
-            .and_then(|request| show_scene(&mut workspace, &mut windows).map(|()| request))
+            .and_then(|request| show_scene(&mut presets, &mut workspace, &mut windows).map(|()| request))
         {
             Ok(request) => {
                 editor.vegetation_preset_change = Some(request);
@@ -280,7 +281,7 @@ fn navigate(mut state: ResMut<State>, mut editor: ResMut<SceneEditorState>, sess
         else { editor.status = "该植被图层已变化，请重新查看使用位置".into(); }
         return;
     };
-    if let Err(error) = show_scene(&mut workspace, &mut windows) {
+    if let Err(error) = show_scene(&mut presets, &mut workspace, &mut windows) {
         editor.status = error;
         return;
     }
@@ -292,11 +293,11 @@ fn navigate(mut state: ResMut<State>, mut editor: ResMut<SceneEditorState>, sess
     }); // 原树负责展开、滚动和触发真实行选择，冷画布也沿用同一入口。
 }
 
-fn show_scene(workspace: &mut VegetationPresetEditorState, windows: &mut Query<&mut Window, With<PrimaryWindow>>)
+fn show_scene(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState, windows: &mut Query<&mut Window, With<PrimaryWindow>>)
     -> Result<(), String> {
     if workspace.active_tab == PresetWorkspaceTab::Scene { return Ok(()); }
-    commit_pending_input(workspace, windows)?;
-    activate_tab(workspace, PresetWorkspaceTab::Scene, windows)
+    commit_pending_input(state, workspace, windows)?;
+    activate_tab(Some(state), workspace, PresetWorkspaceTab::Scene, windows)
 }
 
 #[derive(Clone, Component, Default)]

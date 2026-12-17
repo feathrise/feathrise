@@ -145,7 +145,7 @@ fn cancelled_open_retires_only_the_unadopted_session() {
     let current = SceneId::parse("MAP-current-session").unwrap();
     let cancelled = SceneId::parse("MAP-cancelled-session").unwrap();
     let mut app = document_app();
-    app.init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
+    app.init_resource::<feathrise_editor_core::PresetWorkspaceState>();
     let (live, weak) = {
         let mut documents = app.world_mut().resource_mut::<SceneDocuments>();
         documents.upsert(current.clone(), "当前".into(), false);
@@ -385,7 +385,7 @@ fn opening_three_compatibility_documents_keeps_tabs_clean_until_an_actual_edit()
         .map(|id| SceneId::parse(id).unwrap())
         .collect();
     let mut app = document_app();
-    app.init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
+    app.init_resource::<feathrise_editor_core::PresetWorkspaceState>();
     for (index, map) in scenes.iter().enumerate() {
         if index == 0 {
             app.insert_resource(SceneEditorState {
@@ -569,7 +569,7 @@ fn untouched_compatibility_migration_survives_tab_restore_and_close_protects_glo
     let mut app = document_app();
     app.add_plugins(bevy::state::app::StatesPlugin)
         .init_state::<feathrise_scene_core::state::ScenePhase>()
-        .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
+        .init_resource::<feathrise_editor_core::PresetWorkspaceState>();
     app.insert_resource(EditorAuthoringSession {
         draft: Some(draft(&a)),
         revision: 7,
@@ -674,7 +674,7 @@ fn dirty_tab_close_waits_without_repeating_diagnostics_or_changing_the_document(
         let mut app = document_app();
         app.add_plugins(bevy::state::app::StatesPlugin)
             .init_state::<feathrise_scene_core::state::ScenePhase>()
-            .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
+            .init_resource::<feathrise_editor_core::PresetWorkspaceState>();
         let mut source = draft(&map);
         source.placements.placements.push(placement("unsaved", 1.0));
         app.insert_resource(EditorAuthoringSession {
@@ -736,7 +736,7 @@ fn closing_last_clean_scene_returns_to_empty_workspace_and_active_stroke_delays_
     let mut app = document_app();
     app.add_plugins(bevy::state::app::StatesPlugin)
         .init_state::<feathrise_scene_core::state::ScenePhase>()
-        .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
+        .init_resource::<feathrise_editor_core::PresetWorkspaceState>();
     app.insert_resource(EditorAuthoringSession {
         draft: Some(draft(&map)),
         ..default()

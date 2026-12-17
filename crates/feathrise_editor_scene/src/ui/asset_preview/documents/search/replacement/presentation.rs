@@ -5,13 +5,13 @@ use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::metrics as ui_metrics;
 use super::super::resources::AssetSearchState;
 use super::{components::*, constants::*, resources::AssetReplaceState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     components::SceneEditorPresetTabScroll,
     resources::SceneEditorState,
     ui::{
         scene::FONT_PATH,
         theme as colors,
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
 };
 use bevy::{
@@ -150,7 +150,7 @@ pub(super) fn sync(
     state: Res<AssetReplaceState>,
     search: Res<AssetSearchState>,
     editor: Res<SceneEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     files_scroll: Query<&ScrollPosition, With<ReplaceFiles>>,
     diff_scroll: Query<&ScrollPosition, With<ReplaceDiff>>,
     mut nodes: Query<

@@ -13,13 +13,13 @@ use super::{components::*, resources::*, types::*};
 use crate::components::SceneEditorPresetTabScroll;
 use crate::resources::{SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::ui::{scene::FONT_PATH, theme as colors};
 
 #[derive(SystemParam)]
 pub(crate) struct FileMediaReaders<'w> {
     media: Option<ResMut<'w, AssetPreviewWorkspace>>,
-    workspace: Option<ResMut<'w, VegetationPresetEditorState>>,
+    workspace: Option<ResMut<'w, PresetWorkspaceState>>,
     preview: Option<Res<'w, AssetPreviewState>>,
     navigation: Option<Res<'w, AssetPreviewNavigation>>,
     audio: Option<Res<'w, super::AudioPreviewState>>,
@@ -28,6 +28,7 @@ pub(crate) struct FileMediaReaders<'w> {
 
 #[derive(SystemParam)]
 pub(super) struct MediaReturnTabs<'w> {
+    vegetation: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     surface: Option<Res<'w, crate::ui::surface_preset_editor::SurfacePresetEditorState>>,
     water: Option<Res<'w, crate::ui::water_preset_editor::WaterPresetEditorState>>,
     building: Option<Res<'w, crate::ui::building_presets::BuildingPresetEditorState>>,
@@ -35,12 +36,12 @@ pub(super) struct MediaReturnTabs<'w> {
 }
 
 impl MediaReturnTabs<'_> {
-    pub(super) fn resolve(&self, tab: PresetWorkspaceTab, workspace: &VegetationPresetEditorState, document: bool) -> PresetWorkspaceTab {
+    pub(super) fn resolve(&self, tab: PresetWorkspaceTab, document: bool, media: bool) -> PresetWorkspaceTab {
         let open = match tab {
             PresetWorkspaceTab::Scene => true,
-            PresetWorkspaceTab::AssetPreview => false,
+            PresetWorkspaceTab::AssetPreview => media,
             PresetWorkspaceTab::Document => document,
-            PresetWorkspaceTab::Vegetation(id) => workspace.has_tab(id),
+            PresetWorkspaceTab::Vegetation(id) => self.vegetation.as_ref().is_some_and(|state| state.has_tab(id)),
             PresetWorkspaceTab::Surface(id) => self.surface.as_ref().is_some_and(|state| state.has_tab(id)),
             PresetWorkspaceTab::Water(id) => self.water.as_ref().is_some_and(|state| state.has_tab(id)),
             PresetWorkspaceTab::Building(id) => self.building.as_ref().is_some_and(|state| state.has_tab(id)),
@@ -91,7 +92,7 @@ impl FileMediaReaders<'_> {
                     if let Some(workspace) = self.workspace.as_deref_mut()
                         && workspace.active_tab == PresetWorkspaceTab::AssetPreview
                     {
-                        workspace.active_tab = self.return_tabs.resolve(removed.return_tab, workspace, document);
+                        workspace.active_tab = self.return_tabs.resolve(removed.return_tab, document, false);
                         workspace.touch_ui();
                     }
                 }
@@ -196,7 +197,7 @@ pub(super) fn idle_model_tab<'a>(media: &'a AssetPreviewWorkspace, state: &Asset
 pub(super) fn actions(
     mut editor: ResMut<SceneEditorState>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut media: ResMut<AssetPreviewWorkspace>,
     state: Res<AssetPreviewState>,
     navigation: Res<AssetPreviewNavigation>,
@@ -320,7 +321,7 @@ pub(super) fn actions(
                     continue;
                 } // 关闭后台标签不抢走当前作者页或文件选择。
                 workspace.active_tab = return_tabs.resolve(
-                    expanded.return_tab, &workspace, document.as_ref().is_some_and(|state| state.expanded()),
+                    expanded.return_tab, document.as_ref().is_some_and(|state| state.expanded()), false,
                 );
                 workspace.touch_ui();
                 editor.selected_asset = Some(expanded.path);
@@ -345,7 +346,7 @@ pub(super) fn actions(
 
 pub(super) fn expand(
     media: &mut AssetPreviewWorkspace,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     path: &str,
     state: &AssetPreviewState,
     navigation: &AssetPreviewNavigation,
@@ -406,7 +407,7 @@ pub(super) fn expand(
 /// 只保存一份轻量导航快照，后台标签不持有模型树；原加载流程可以继续服务作者预览。
 pub(super) fn sync_activity(
     editor: Res<SceneEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     mut media: ResMut<AssetPreviewWorkspace>,
     state: Res<AssetPreviewState>,
     navigation: Res<AssetPreviewNavigation>,

@@ -15,11 +15,11 @@ use super::{
     resources::*,
     restore::SurfaceChunks,
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     resources::{SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::{
         sidebars::{EditorNavigatorTab, EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{
@@ -45,7 +45,7 @@ const RESTORE_SURFACES_PER_FRAME: usize = 256;
 pub(super) struct Target<'w> {
     pub preview: Res<'w, AssetPreviewState>,
     media: Res<'w, AssetPreviewWorkspace>,
-    workspace: Res<'w, VegetationPresetEditorState>,
+    workspace: Res<'w, PresetWorkspaceState>,
     documents: Res<'w, DocumentState>,
 }
 
@@ -145,7 +145,7 @@ impl Target<'_> {
 pub(super) fn matches_key(
     key: &Key,
     media: &AssetPreviewWorkspace,
-    workspace: &VegetationPresetEditorState,
+    workspace: &PresetWorkspaceState,
     documents: &DocumentState,
 ) -> bool {
     documents.asset_root() == key.root
@@ -1806,7 +1806,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins).add_message::<AssetEvent<Gltf>>()
             .init_resource::<AssetPreviewWorkspace>().init_resource::<AssetPreviewState>()
-            .init_resource::<VegetationPresetEditorState>().init_resource::<DocumentState>()
+            .init_resource::<PresetWorkspaceState>().init_resource::<DocumentState>()
             .init_resource::<SceneEditorState>().init_resource::<SceneEditorSidebarState>()
             .init_resource::<WeightPreview>().init_resource::<WeightEditor>().init_resource::<Assets<Mesh>>()
             .insert_resource(WeightOperations { load_structure: unused_load }).add_systems(Update, poll);
@@ -1931,10 +1931,10 @@ mod tests {
                 scene: default(), valid: true, complete_root: true }), ..default() };
         preview.model.as_mut().unwrap().scene_ready = true;
         let mut media = AssetPreviewWorkspace::default();
-        let mut workspace = VegetationPresetEditorState::default();
+        let mut workspace = PresetWorkspaceState::default();
         preview.selected_tab = Some(1);
         if mounted {
-            workspace.workspace.active_tab = PresetWorkspaceTab::Scene;
+            workspace.active_tab = PresetWorkspaceTab::Scene;
             media.scene_animation = Some(feathrise_editor_animation_model::media::SceneAnimationTarget {
                 id: 1, path: "fixture.glb".into(), scene: feathrise_scene_content::SceneId("scene".into()),
                 asset_root: folder.clone(), instance: "rig".into(), index: 0, root,
@@ -1949,7 +1949,7 @@ mod tests {
                 return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
                 framed: false, target: default(), audio_position: 0.0 });
             media.central_active = true;
-            workspace.workspace.active_tab = PresetWorkspaceTab::AssetPreview;
+            workspace.active_tab = PresetWorkspaceTab::AssetPreview;
             assert!(!state.mounted_tool(&preview));
         }
         let mut documents = DocumentState::default();
@@ -2141,7 +2141,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .add_message::<AssetEvent<Gltf>>()
             .init_resource::<AssetPreviewWorkspace>()
-            .init_resource::<VegetationPresetEditorState>()
+            .init_resource::<PresetWorkspaceState>()
             .init_resource::<DocumentState>()
             .init_resource::<SceneEditorState>()
             .init_resource::<WeightPreview>()

@@ -3,10 +3,10 @@
 use feathrise_editor_ui::UiInteraction;
 use super::*;
 use crate::resources::{EditorTextInputGuard, SceneEditorNumericScrubMouseGuard, SceneEditorState};
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::ui::{
     asset_preview::types::{AssetPreviewContent, AssetPreviewState},
     sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-    vegetation_preset_editor::VegetationPresetEditorState,
 };
 use bevy::{ecs::system::RunSystemOnce, input_focus::InputFocus,
     text::{FontCx, LayoutCx, TextEdit}};
@@ -32,7 +32,7 @@ fn native_app(fixture: &Fixture, document: Document) -> (App, Entity) {
         .init_resource::<InputFocus>().init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<EditorTextInputGuard>().init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<super::super::resources::DocumentInputs>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .insert_resource(SceneEditorState { open: true, selected_asset: Some(path.clone()), ..default() })
         .insert_resource(sidebar)
         .insert_resource(AssetPreviewState { selected_path: Some(path.clone()), content: AssetPreviewContent::Document, ..default() })
@@ -92,7 +92,7 @@ fn queued_file_rename_rejects_native_input_and_clean_tab_saves_at_receipt_destin
     }).unwrap();
     {
         let mut documents = app.world_mut().resource_mut::<DocumentState>();
-        let mut workspace = VegetationPresetEditorState::default();
+        let mut workspace = PresetWorkspaceState::default();
         documents.expand("说明.md".into(), &mut workspace).unwrap();
         documents.file_writes.add(context, id, [FileSources::from(vec![original.clone()])], 0);
     }
@@ -135,7 +135,7 @@ fn repaired_references_refresh_moved_clean_tab_and_preserve_new_draft() {
     let clean_tab = {
         let mut documents = app.world_mut().resource_mut::<DocumentState>();
         documents.documents.push(fixture.document_at(preset));
-        let mut workspace = VegetationPresetEditorState::default();
+        let mut workspace = PresetWorkspaceState::default();
         documents.expand(preset.into(), &mut workspace).unwrap();
         documents.expand(original.into(), &mut workspace).unwrap();
         documents.external.available = true; // 保持窗口焦点，不用失焦边沿触发核对。

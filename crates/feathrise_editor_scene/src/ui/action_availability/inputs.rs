@@ -17,7 +17,7 @@ use crate::types::{EditorAction, EditorTool};
 use crate::ui::asset_preview::weights::{RequestWeightCommand, WeightCommands};
 use crate::ui::asset_preview::documents::{DocumentCommands, RequestDocumentCommand};
 use crate::ui::gltf_browser::EditorGltfBrowserState;
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::viewport::{LayerCandidateState, LayerTarget};
 use feathrise_editor_surface_model::{SurfacePresetEditorState, types::SurfaceDraftMode};
 
@@ -28,7 +28,8 @@ pub(crate) struct EditorActionInputs<'w> {
     global_environment: Option<Res<'w, GlobalEnvironmentAuthoringState>>,
     environment_inputs: crate::authoring::EnvironmentSaveInputs<'w>,
     world: SceneEditorWorldSession<'w>,
-    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    vegetation: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, PresetWorkspaceState>>,
     weights: WeightCommands<'w>,
     documents: DocumentCommands<'w>,
     surface: Option<Res<'w, SurfacePresetEditorState>>,
@@ -126,8 +127,8 @@ impl EditorActionInputs<'_> {
             }
             PresetWorkspaceTab::Water(_) => self.water.as_deref()?.save_status(tab)?,
             PresetWorkspaceTab::Vegetation(_) => (
-                workspace.active_preset_needs_save()?,
-                workspace.busy().then_some("植被预设正在处理资源、保存或等待采用"),
+                self.vegetation.as_ref()?.active_preset_needs_save(tab)?,
+                self.vegetation.as_ref()?.busy().then_some("植被预设正在处理资源、保存或等待采用"),
                 false,
             ),
             _ => return None,

@@ -87,7 +87,7 @@ impl SceneTreeSearchUi {
 struct SearchContext<'w> {
     editor: Res<'w, SceneEditorState>,
     authoring: Res<'w, EditorAuthoringSession>,
-    workspace: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, feathrise_editor_core::PresetWorkspaceState>>,
     media: Option<Res<'w, crate::ui::asset_preview::AssetPreviewWorkspace>>,
     launch: Option<Res<'w, feathrise_editor_core::ProjectLaunchSettings>>,
     settings: Option<Res<'w, crate::resources::SceneEditorSettingsState>>,

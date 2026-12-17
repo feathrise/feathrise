@@ -1,8 +1,9 @@
 //! 碰撞页两种视图共用的引用表，按工作台正文实际视区复用文字行。
 use super::{Panel, TAB, persistence::ReferenceRow, view::text, visible};
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     components::SceneEditorPresetWorkspaceScroll,
-    ui::{continuous_list, vegetation_preset_editor::VegetationPresetEditorState},
+    ui::{continuous_list},
 };
 use bevy::prelude::*;
 use feathrise_editor_ui::{
@@ -135,7 +136,7 @@ fn spawn_slot(
 pub(super) fn present(
     mut commands: Commands,
     panel: Res<Panel>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     server: Res<AssetServer>,
     pages: Query<
         (&ComputedNode, &UiGlobalTransform, &ScrollPosition),

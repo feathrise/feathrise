@@ -7,14 +7,13 @@ use crate::resources::{SceneEditorState, SceneEditorWorldSession};
 use crate::types::EditorAction;
 use crate::ui::asset_preview::weights::WeightCommands;
 use crate::ui::asset_preview::documents::DocumentCommands;
-use crate::ui::vegetation_preset_editor::{
-    PresetEditorAction, PresetEditorButton, PresetWorkspaceTab, VegetationPresetEditorState,
-};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
+use crate::ui::vegetation_preset_editor::{PresetEditorAction, PresetEditorButton};
 
 pub(crate) fn sync_editor_world_controls(
     world: SceneEditorWorldSession,
     editor: Res<SceneEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     weights: WeightCommands,
     documents: DocumentCommands,
     mut previous_ready: Local<Option<(bool, bool, PresetWorkspaceTab, bool)>>,

@@ -2,7 +2,7 @@
 //!
 //! 【功能设计】按钮动作先完成旧输入收口，再以完整目录、标签和场景身份执行单次事务。
 
-use super::numeric_input::{clear_input, label_from_asset_path, touch, unique_id}; // 草稿动作共享唯一输入清理和身份生成规则。
+use super::text_input::{clear_input, label_from_asset_path, touch, unique_id}; // 草稿动作共享唯一输入清理和身份生成规则。
 use super::*; // 复用父模块的建筑草稿、目录、窗口与编辑器协议。
 
 /// 分派一个已经收口旧输入的建筑动作。
@@ -10,7 +10,8 @@ use super::*; // 复用父模块的建筑草稿、目录、窗口与编辑器协
 pub(super) fn dispatch_action(
     action: BuildingPresetAction,
     state: &mut BuildingPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
+    fallback: PresetWorkspaceTab,
     editor: &mut SceneEditorState,
     registry: Option<&BuildingPresetRegistry>,
     preview: &AssetPreviewState,
@@ -26,7 +27,7 @@ pub(super) fn dispatch_action(
         BuildingPresetAction::EditSelected => edit_selected(state, workspace, editor, registry),
         BuildingPresetAction::DeleteSelected => delete_selected(state, editor, registry, session),
         BuildingPresetAction::ActivateTab(id) => activate_tab(state, workspace, id, windows),
-        BuildingPresetAction::CloseTab(id) => close_tab(state, workspace, id, windows),
+        BuildingPresetAction::CloseTab(id) => close_tab(state, workspace, fallback, id, windows),
         BuildingPresetAction::Focus(field) => focus_field(state, workspace, field, windows),
         BuildingPresetAction::SelectSection(section) => select_section(state, workspace, section),
         BuildingPresetAction::SelectConnection(index) => select_connection(state, workspace, index),
@@ -73,7 +74,7 @@ pub(super) fn dispatch_action(
             let PresetWorkspaceTab::Building(id) = workspace.active_tab else {
                 return Err("当前不是建筑预设标签".to_owned());
             };
-            close_tab(state, workspace, id, windows)
+            close_tab(state, workspace, fallback, id, windows)
         }
     }
 }
@@ -103,7 +104,7 @@ fn select_preset(
 /// 从右侧当前 GLB/GLTF 和其精确预览目标建立安全初始草稿。
 fn create_from_selected_asset(
     state: &mut BuildingPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     editor: &SceneEditorState,
     registry: Option<&BuildingPresetRegistry>,
     preview: &AssetPreviewState,
@@ -137,7 +138,7 @@ fn create_from_selected_asset(
 /// 打开所选规范项；同一项已有标签时直接复用。
 fn edit_selected(
     state: &mut BuildingPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     editor: &SceneEditorState,
     registry: Option<&BuildingPresetRegistry>,
 ) -> Result<(), String> {
@@ -204,7 +205,7 @@ fn delete_selected(
 /// 激活一张仍存在的建筑草稿标签。
 fn activate_tab(
     state: &mut BuildingPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     id: u64,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
 ) -> Result<(), String> {
@@ -223,7 +224,8 @@ fn activate_tab(
 /// 关闭建筑标签；脏草稿必须第二次点击同一关闭键。
 fn close_tab(
     state: &mut BuildingPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
+    fallback: PresetWorkspaceTab,
     id: u64,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
 ) -> Result<(), String> {
@@ -254,43 +256,35 @@ fn close_tab(
             .tabs
             .get(index.saturating_sub(1))
             .map(|tab| PresetWorkspaceTab::Building(tab.id))
-            .or_else(|| {
-                workspace
-                    .tabs
-                    .last()
-                    .map(|tab| PresetWorkspaceTab::Vegetation(tab.id))
-            })
-            .unwrap_or(PresetWorkspaceTab::Scene); // 没有草稿时回到永久场景页。
+            .unwrap_or(fallback); // 没有草稿时回到永久场景页。
     }
     state.status = format!("已关闭“{}”建筑预设标签", closed.draft.descriptor.label);
     touch(state, workspace);
     Ok(())
 }
 
-/// 建立一个字段输入会话，名称启用 IME，数值使用 ASCII 缓冲。
+/// 建立文字输入会话，只有建筑名称启用 IME。
 fn focus_field(
     state: &mut BuildingPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     field: BuildingPresetField,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
 ) -> Result<(), String> {
+    if !field.accepts_text() { return Err("数值字段需使用公共数值框".to_owned()); }
     let value = state
         .active_draft(workspace.active_tab)
-        .map(|draft| field_value(&draft.descriptor, field))
+        .map(|draft| text_value(&draft.descriptor, field))
         .ok_or_else(|| "请先打开一个建筑预设标签".to_owned())?;
     state.active_field = Some(field);
     state.input_buffer = value;
     set_ime_enabled(windows, field.accepts_ime());
-    if !field.accepts_text() {
-        touch(state, workspace); // 数值按钮用缓冲加光标显示活动输入。
-    }
     Ok(())
 }
 
 /// 按钮入口已收口旧输入；分区选择只推进UI修订，不修改作者描述。
 fn select_section(
     state: &mut BuildingPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     section: BuildingPresetSection,
 ) -> Result<(), String> {
     let draft = state
@@ -306,7 +300,7 @@ fn select_section(
 /// 连接点保持原数组顺序及稳定ID，选择动作只决定哪一组字段可见。
 fn select_connection(
     state: &mut BuildingPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     index: usize,
 ) -> Result<(), String> {
     let draft = state
@@ -326,7 +320,7 @@ fn select_connection(
 /// 循环建筑浏览类别，不改变任何摆放几何。
 fn cycle_category(
     state: &mut BuildingPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
 ) -> Result<(), String> {
     let draft = state
         .active_draft_mut(workspace.active_tab)
@@ -348,7 +342,7 @@ fn cycle_category(
 /// 循环室内可达声明；实际碰撞和传送仍由对应系统决定。
 fn cycle_interior(
     state: &mut BuildingPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
 ) -> Result<(), String> {
     let draft = state
         .active_draft_mut(workspace.active_tab)
@@ -418,7 +412,7 @@ fn cycle_grid(state: &mut BuildingPresetEditorState, controls: &mut BuildingPlac
 /// 向当前草稿追加一个拥有唯一默认ID的地面连接点。
 fn add_connection_point(
     state: &mut BuildingPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
 ) -> Result<(), String> {
     let draft = state
         .active_draft_mut(workspace.active_tab)
@@ -452,7 +446,7 @@ fn add_connection_point(
 /// 从当前草稿移除一个连接点；正式目录只在随后显式保存时变化。
 fn remove_connection_point(
     state: &mut BuildingPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     index: usize,
 ) -> Result<(), String> {
     let draft = state
@@ -474,7 +468,7 @@ fn remove_connection_point(
 /// 保存当前建筑草稿；目录层会再次执行完整公共校验。
 fn save_draft(
     state: &mut BuildingPresetEditorState,
-    workspace: &VegetationPresetEditorState,
+    workspace: &PresetWorkspaceState,
     registry: Option<&BuildingPresetRegistry>,
 ) -> Result<(), String> {
     let registry = registry.ok_or_else(|| "建筑预设目录尚未加载".to_owned())?;
@@ -492,7 +486,7 @@ fn save_draft(
 /// 恢复当前标签最近一次热采用基线。
 fn reset_draft(
     state: &mut BuildingPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
 ) -> Result<(), String> {
     let draft = state

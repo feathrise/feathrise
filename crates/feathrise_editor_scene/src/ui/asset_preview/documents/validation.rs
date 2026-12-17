@@ -1,7 +1,7 @@
 //! 自有验收工程的普通文本会话探针；读写与历史均复用生产文档工具。
 
 use super::{history::EditContext, resources::DocumentState};
-use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
+use feathrise_editor_core::PresetWorkspaceState;
 use bevy::prelude::*;
 use serde_json::{Value, json};
 
@@ -21,7 +21,7 @@ pub(crate) fn recheck_project_rules(world: &mut World) -> Result<(), String> {
 
 pub(crate) fn open(world: &mut World) -> Result<(), String> {
     world.resource_scope(|world, mut state: Mut<DocumentState>| {
-        let mut workspace = world.resource_mut::<VegetationPresetEditorState>();
+        let mut workspace = world.resource_mut::<PresetWorkspaceState>();
         // 原展开入口预留会话预算；下一次生产sync_selection/drive_tasks读取磁盘。
         state.expand(PATH.into(), &mut workspace)
     })

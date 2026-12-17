@@ -13,9 +13,8 @@ use bevy::{
     ui::{FocusPolicy, InteractionDisabled, RelativeCursorPosition},
 };
 use feathrise_editor_core::{EditorTextInput, PresetNotesScroll, WorkspaceDomainState};
-use feathrise_editor_scene::game_authoring::scene_api::ui::vegetation_preset_editor::{
-    PresetWorkspaceEditorHost, PresetWorkspaceTabHost, VegetationPresetEditorState,
-};
+use feathrise_editor_core::PresetWorkspaceState;
+use feathrise_editor_scene::game_authoring::scene_api::ui::vegetation_preset_editor::{PresetWorkspaceEditorHost, PresetWorkspaceTabHost};
 use feathrise_editor_ui::{
     EditorTextScrollArea, InteractionButton, colors as c,
     localization::{EditorLocale, editor_label},
@@ -222,7 +221,7 @@ type TabView = (Entity, u64, bool, bool, bool, EditorLocale);
 pub(super) fn sync_tab(
     mut commands: Commands,
     state: Res<ProjectSettingsState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     domains: Res<WorkspaceDomainState>,
     server: Res<AssetServer>,
     locale: Option<Res<EditorLocale>>,
@@ -265,7 +264,7 @@ pub(super) fn present(
     mut commands: Commands,
     state: Res<ProjectSettingsState>,
     picker: NonSend<IconPicker>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     images: Res<Assets<Image>>,
     locale: Option<Res<EditorLocale>>,
     mut bodies: Query<&mut Node, (With<SettingsBody>, Without<SettingsIcon>, Without<Action>)>,

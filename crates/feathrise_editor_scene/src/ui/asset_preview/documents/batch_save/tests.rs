@@ -2,8 +2,9 @@
 
 use super::super::{io, resources::DocumentState, session, types::*};
 use super::{control, resources::DocumentBatchSaveState, types::*};
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
-    asset_catalog::document_format, ui::vegetation_preset_editor::VegetationPresetEditorState,
+    asset_catalog::document_format,
 };
 use bevy::prelude::*;
 use std::{
@@ -132,7 +133,7 @@ fn batch_save_all_includes_parked_and_closed_drafts_but_never_clean_files() {
         f.doc("clean.toml", "key=1", "key=1"),
     ];
     let mut app = f.app(docs);
-    let mut workspace = VegetationPresetEditorState::default();
+    let mut workspace = PresetWorkspaceState::default();
     {
         let mut docs = app.world_mut().resource_mut::<DocumentState>();
         docs.expand("a.md".into(), &mut workspace).unwrap();
@@ -452,7 +453,7 @@ fn batch_save_inflight_undone_sessions_are_not_evicted_or_closed_as_unmodified()
         .map(|i| f.doc(&format!("{i}.txt"), "old", "clicked"))
         .collect();
     let mut app = f.app(docs);
-    let mut workspace = VegetationPresetEditorState::default();
+    let mut workspace = PresetWorkspaceState::default();
     for i in 0..8 {
         app.world_mut()
             .resource_mut::<DocumentState>()
@@ -530,7 +531,7 @@ fn install_input(app: &mut App) {
     .init_resource::<EditorTextInputGuard>()
     .init_resource::<crate::ui::external_files::ExternalEditors>()
     .init_resource::<SceneEditorNumericScrubMouseGuard>()
-    .init_resource::<VegetationPresetEditorState>()
+    .init_resource::<PresetWorkspaceState>()
     .init_resource::<ButtonInput<KeyCode>>()
     .add_message::<super::SaveAllDocuments>()
     .add_systems(Update, control::input);

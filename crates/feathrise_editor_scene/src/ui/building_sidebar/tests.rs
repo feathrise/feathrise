@@ -19,11 +19,10 @@ use crate::ui::placement_transform::PlacementTransformInputState;
 use crate::ui::sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState};
 use crate::ui::text_input::EditorTextInputGuard;
 use crate::ui::theme as colors;
-use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::viewport::modes::{ViewportMode, ViewportModeState};
 use bevy::app::{HierarchyPropagatePlugin, PropagateSet};
 use bevy::camera::{ComputedCameraValues, RenderTargetInfo, Viewport};
-use bevy::input::keyboard::KeyboardInput;
 use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
 use bevy::text::{EditableText, LineHeight};
@@ -49,7 +48,7 @@ fn page() -> (App, Entity) {
         .init_resource::<InputFocus>()
         .init_resource::<EditorTextInputGuard>()
         .init_resource::<PlacementTransformInputState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<AssetPreviewState>()
         .init_resource::<EditorAuthoringSession>()
         .insert_resource(SceneEditorViewportState {
@@ -72,7 +71,7 @@ fn page() -> (App, Entity) {
             open: true,
             ..default()
         })
-        .add_message::<KeyboardInput>();
+        .add_plugins(feathrise_editor_ui::EditorUiPlugin);
     let mut sidebar = SceneEditorSidebarState::default();
     sidebar.right = crate::ui::sidebars::EditorRightSidebarTab::Tools;
     sidebar.left = EditorLeftSidebarTab::Building;

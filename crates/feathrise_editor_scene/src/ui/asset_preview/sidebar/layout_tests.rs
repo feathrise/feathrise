@@ -355,7 +355,8 @@ fn selected_glb_item_replaces_file_properties_and_restores_root() {
 }
 
 fn selected_bone_page() -> App {
-    use crate::ui::{asset_preview::DocumentState, gltf_browser::content::decode, vegetation_preset_editor::VegetationPresetEditorState};
+    use feathrise_editor_core::PresetWorkspaceState;
+    use crate::ui::{asset_preview::DocumentState, gltf_browser::content::decode};
     use feathrise_editor_animation_model::{
         data::tests::test_document, media::{AssetPreviewWorkspace, ExpandedAssetPreview},
         preview::{Pose, PreviewRuntime, SourceIdentity}, request::GlbTreeSelection,
@@ -364,7 +365,7 @@ fn selected_bone_page() -> App {
     use feathrise_editor_core::PresetWorkspaceTab;
     use std::sync::{Arc, atomic::AtomicBool};
     let (mut app, _) = page();
-    app.init_resource::<DocumentState>().init_resource::<GlbTreeSelection>().init_resource::<VegetationPresetEditorState>();
+    app.init_resource::<DocumentState>().init_resource::<GlbTreeSelection>().init_resource::<PresetWorkspaceState>();
     let world = app.world_mut();
     let file = world.resource::<SceneEditorState>().selected_asset.clone().unwrap();
     let path = world.resource::<DocumentState>().asset_root().join(&file);
@@ -373,7 +374,7 @@ fn selected_bone_page() -> App {
     let mut tree = world.resource_mut::<GlbTreeSelection>();
     tree.select(path.clone(), index.get(row).unwrap().content_item(), false, false, false);
     tree.properties = index.properties(row);
-    world.resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+    world.resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
     world.insert_resource(AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
         id: 1, path: file, return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
         framed: true, target: default(), audio_position: 0.,

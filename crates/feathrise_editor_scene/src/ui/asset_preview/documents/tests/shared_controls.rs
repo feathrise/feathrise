@@ -3,7 +3,8 @@
 use super::*;
 use super::super::{commands, interaction};
 use crate::{components::SceneEditorActionButton, resources::SceneEditorState, types::EditorAction};
-use crate::ui::{sidebars::SceneEditorSidebarState, vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
+use crate::ui::{sidebars::SceneEditorSidebarState};
 use feathrise_editor_ui::EditorButtonClick;
 
 fn shared_app(fixture: &Fixture) -> (App, Entity) {
@@ -18,7 +19,7 @@ fn shared_app(fixture: &Fixture) -> (App, Entity) {
         docs.current_mut().unwrap().mode = ViewMode::Preview;
         docs.current_mut().unwrap().edit("// feathrise-ui: editable\n// 新内容\n");
     }
-    let mut workspace = VegetationPresetEditorState::default();
+    let mut workspace = PresetWorkspaceState::default();
     workspace.active_tab = PresetWorkspaceTab::Document;
     app.insert_resource(SceneEditorState { open: true, ..default() })
         .insert_resource(workspace)

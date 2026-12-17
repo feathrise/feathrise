@@ -4,11 +4,11 @@ use super::resources::Event;
 use super::{components::*, resources::*, systems};
 use bevy::prelude::*;
 use feathrise_editor_core::{
-    AssetPreviewFocus, EditorTextInputGuard, PresetWorkspaceTab, WorkspaceDomainState,
+    AssetPreviewFocus, EditorTextInputGuard, PresetWorkspaceState, PresetWorkspaceTab, WorkspaceDomainState,
 };
 use feathrise_editor_scene::game_authoring::scene_api::{
     resources::{EditorAssetCatalog, SceneEditorState},
-    ui::{sidebars::*, vegetation_preset_editor::VegetationPresetEditorState},
+    ui::{sidebars::*},
 };
 use feathrise_editor_ui::{
     ActiveNumericInput, ActiveNumericInputScrub, EditorButtonClick, NumericInputCommitted,
@@ -80,7 +80,7 @@ pub(super) fn fixture() -> (
     .init_resource::<SceneEditorSidebarState>()
     .init_resource::<SceneEditorState>()
     .init_resource::<EditorAssetCatalog>()
-    .init_resource::<VegetationPresetEditorState>()
+    .init_resource::<PresetWorkspaceState>()
     .init_resource::<WorkspaceDomainState>()
     .init_resource::<AssetPreviewFocus>()
     .init_resource::<EditorTextInputGuard>()
@@ -93,7 +93,7 @@ pub(super) fn fixture() -> (
     .add_systems(Update, (systems::input, systems::poll).chain());
     app.world_mut().resource_mut::<SceneEditorState>().open = true;
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Document;
     (app, events, jobs)
 }
@@ -250,7 +250,7 @@ fn native_tools_switch_only_the_shared_sidebar_and_preserve_each_draft() {
         );
         assert_eq!(
             app.world()
-                .resource::<VegetationPresetEditorState>()
+                .resource::<PresetWorkspaceState>()
                 .active_tab,
             PresetWorkspaceTab::Document
         );
@@ -317,7 +317,7 @@ fn hidden_tool_click_is_rejected_and_late_reply_cannot_reclaim_sidebar() {
     );
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Document
     );
@@ -346,7 +346,7 @@ fn document_workbench_uses_central_tabs_and_late_create_cannot_steal_navigation(
     click(&mut app, 0, UiAction::OpenTool);
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Domain("fixture.equipment", 0)
     );
@@ -383,7 +383,7 @@ fn document_workbench_uses_central_tabs_and_late_create_cannot_steal_navigation(
     );
     let job = jobs.try_recv().unwrap();
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Scene;
     let mut s = app.world().resource::<NativeTools>().tools[&0]
         .snapshot
@@ -402,14 +402,14 @@ fn document_workbench_uses_central_tabs_and_late_create_cannot_steal_navigation(
     app.update();
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Scene
     );
     click(&mut app, 0, UiAction::Tab(1));
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Domain("fixture.equipment", 1)
     );

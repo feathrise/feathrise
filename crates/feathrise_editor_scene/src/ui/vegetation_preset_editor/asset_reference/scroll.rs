@@ -16,7 +16,8 @@ pub(in super::super) struct PickerScrollCache {
 
 /// 选择区位于正文头部，发起时暂时显示；成功/取消仍在原分区时恢复原位置。
 pub(in super::super) fn sync_picker_scroll(
-    state: Res<VegetationPresetEditorState>, // 不改变预设、输入缓冲或请求阶段。
+    state: Res<VegetationPresetEditorState>,
+    workspace: Res<feathrise_editor_core::PresetWorkspaceState>, // 不改变预设、输入缓冲或请求阶段。
     editor: Res<SceneEditorState>,             // 作者离开F12后不操作隐藏页面。
     mut cache: Local<PickerScrollCache>,     // 同一阶段重复帧保持作者手动滚动。
     mut pages: Query<&mut ScrollPosition, With<PresetWorkspaceEditorPage>>, // 中央唯一编辑正文，不触碰左右栏或场景视口。
@@ -30,7 +31,7 @@ pub(in super::super) fn sync_picker_scroll(
         return;
     }; // 静态UI尚未挂载时不消费交接。
     if let Some(request) = state.asset_reference.as_ref() {
-        if !target_navigation_is_current(&state, &request.target) {
+        if !target_navigation_is_current(&state, workspace.active_tab, &request.target) {
             return;
         } // 旧请求不能把新标签卷回顶部。
         if cache.saved.is_none() {
@@ -50,7 +51,7 @@ pub(in super::super) fn sync_picker_scroll(
             && editor.open
             && !editor.close_requested
             && editor.pending_scene_transition.is_none()
-            && target_navigation_is_current(&state, &target)
+            && target_navigation_is_current(&state, workspace.active_tab, &target)
         {
             scroll.0 = original; // 面板移除时恢复原字段位置；Bevy布局负责窗口改变后的合法范围钳制。
         }

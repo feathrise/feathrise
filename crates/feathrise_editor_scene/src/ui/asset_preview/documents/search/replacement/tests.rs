@@ -13,11 +13,11 @@ use super::super::{
     types::{Draft, DraftStamp},
 };
 use super::{components::*, control, resources::AssetReplaceState, tasks, types::*, worker};
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     resources::*,
     ui::{
         sidebars::{EditorNavigatorTab, SceneEditorSidebarState},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{
@@ -458,7 +458,7 @@ fn app(fixture: &Fixture) -> App {
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<EditorTextInputGuard>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<SceneEditorSidebarState>()
         .insert_resource(SceneEditorState {
             open: true,
@@ -600,8 +600,8 @@ fn cross_replacement_close_and_same_path_document_activation_cancel_without_adop
         state.center_activation = 0;
     }
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
-        .active_tab = crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Document;
+        .resource_mut::<PresetWorkspaceState>()
+        .active_tab = feathrise_editor_core::PresetWorkspaceTab::Document;
     app.world_mut()
         .resource_mut::<DocumentState>()
         .center_activation = 1;

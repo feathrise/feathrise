@@ -203,7 +203,7 @@ pub(super) fn handle_asset_preview_actions(
     mut scene_roots: Query<&mut Visibility, With<AssetPreviewModelRoot>>, // 完整根显隐。
     central: (
         Option<ResMut<super::AssetPreviewWorkspace>>,
-        Option<ResMut<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+        Option<ResMut<feathrise_editor_core::PresetWorkspaceState>>,
     ),
     documents: Option<Res<super::DocumentState>>,
     selection: Option<Res<feathrise_editor_animation_model::request::GlbTreeSelection>>,

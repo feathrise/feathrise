@@ -6,7 +6,6 @@ mod response;
 pub(crate) mod selector;
 mod view;
 
-use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
 use crate::{
     SceneEditorSystemSet,
     authoring::{EditorAuthoringSession, workspace_asset_root},
@@ -17,7 +16,7 @@ use bevy::{
     tasks::{IoTaskPool, Task, block_on, futures_lite::future},
     text::EditableText,
 };
-use feathrise_editor_core::{AssetPreviewFocus, PresetWorkspaceTab, WorkspaceDomainState};
+use feathrise_editor_core::{AssetPreviewFocus, PresetWorkspaceState, PresetWorkspaceTab, WorkspaceDomainState};
 use feathrise_editor_ui::{EditorButtonClick, InteractionButton, colors};
 use feathrise_scene_content::{CollisionCatalog, CollisionLayerId, CollisionResponse};
 pub(crate) use matrix::MatrixHorizontalScroll;
@@ -245,7 +244,7 @@ fn input(
     mut expanded: ResMut<selector::Expanded>,
     catalog: Res<CollisionCatalog>,
     session: Res<EditorAuthoringSession>,
-    mut work: ResMut<VegetationPresetEditorState>,
+    mut work: ResMut<PresetWorkspaceState>,
     mut domains: ResMut<WorkspaceDomainState>,
     mut preview: ResMut<AssetPreviewFocus>,
     mut focus: ResMut<bevy::input_focus::InputFocus>,
@@ -439,7 +438,7 @@ fn poll(
     mut catalog: ResMut<CollisionCatalog>,
     session: Res<EditorAuthoringSession>,
     docs: Res<SceneDocuments>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     mut focus: ResMut<bevy::input_focus::InputFocus>,
 ) {
     let active_scene = session.draft.as_ref().map(|draft| &draft.scene_id);

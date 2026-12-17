@@ -220,9 +220,10 @@ mod tests {
     use feathrise_editor_animation_model::assembly::{ClipFrameField, SceneClipCommand, SceneTimelineHost};
     use feathrise_editor_ui::animation_timeline::panel::{Action, Command, Host, PanelInput, PanelState};
     use feathrise_editor_core::PresetWorkspaceTab;
+    use feathrise_editor_core::PresetWorkspaceState;
     use crate::{
         authoring::{scene_motion::SceneMotionDocument, test_heightfield_draft},
-        ui::{gltf_browser::EditorGltfBrowserState, vegetation_preset_editor::VegetationPresetEditorState},
+        ui::{gltf_browser::EditorGltfBrowserState},
         viewport::{multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
     };
 
@@ -253,7 +254,7 @@ mod tests {
             .insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() })
             .insert_resource(browser)
             .insert_resource(workbench)
-            .init_resource::<VegetationPresetEditorState>()
+            .init_resource::<PresetWorkspaceState>()
             .init_resource::<crate::authoring::mesh_edit::MeshEditState>()
             .init_resource::<PlacementSelectionSet>()
             .init_resource::<PlacementMoveState>()
@@ -480,7 +481,7 @@ mod tests {
     #[test]
     fn switching_work_pages_restores_roots_and_resumes_the_scene_workbench() {
         let (mut app, root, scene, clip) = fixture();
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
         app.world_mut().run_system_once(apply).unwrap();
         let workbench = app.world().resource::<Workbench>();
         assert_eq!(workbench.scene.as_ref(), Some(&scene));
@@ -494,7 +495,7 @@ mod tests {
         assert!(workbench.previews.is_empty() && workbench.pose.is_none());
         assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::ZERO);
 
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Scene;
         app.world_mut().run_system_once(apply).unwrap();
         assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::new(2.0, 4.0, 4.0));
         assert_eq!(app.world().resource::<Workbench>().draft.position, Some([7.0, 8.0, 9.0]));
@@ -520,7 +521,7 @@ mod tests {
     fn invalid_scene_or_clip_identity_closes_hidden_workbench_and_restores_roots() {
         for case in 0..9 {
             let (mut app, root, _, _) = fixture();
-            app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+            app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
             let other = SceneId("OTHER".into());
             match case {
                 0 => app.world_mut().resource_mut::<SceneEditorState>().open = false,

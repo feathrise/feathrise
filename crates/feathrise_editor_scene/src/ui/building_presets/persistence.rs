@@ -20,7 +20,7 @@ use crate::authoring::{
     EditorAuthoringSession, commit_owned_files, safe_asset_path, workspace_asset_root,
 }; // 文件事务沿用场景编辑器经过验证的同卷原子替换。
 use crate::resources::SceneEditorState; // 成功采用后规范化当前选择并回显状态。
-use crate::ui::vegetation_preset_editor::VegetationPresetEditorState; // 中央共享标签修订。
+use feathrise_editor_core::PresetWorkspaceState; // 中央共享标签修订。
 
 /// 一次全局目录修改；后台重新读取磁盘基线后再应用。
 #[derive(Clone, Debug)]
@@ -274,7 +274,7 @@ pub(super) fn poll_catalog_write(
     registry: Option<Res<BuildingPresetRegistry>>, // 新修订来源。
     asset_server: Res<AssetServer>,               // 文件发布后显式请求目录重载。
     mut editor: ResMut<SceneEditorState>,           // 当前选择与底栏状态。
-    mut workspace: ResMut<VegetationPresetEditorState>, // 中央标签重建修订。
+    mut workspace: ResMut<PresetWorkspaceState>, // 中央标签重建修订。
 ) {
     if let Some(task) = state.write_task.as_mut()
         && let Some(result) = check_ready(task)

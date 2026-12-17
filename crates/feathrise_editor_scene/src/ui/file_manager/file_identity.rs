@@ -576,9 +576,9 @@ pub(crate) fn apply_receipt_for_tests(world: &mut World, root: &Path, receipt: s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
     use crate::ui::{
         asset_preview::{AssetPreviewWorkspace, types::ExpandedAssetPreview},
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     };
     use feathrise_editor_project_browser_model::file_operations::{
         ConflictPolicy, FileOperation, FileOperationChange,
@@ -708,7 +708,7 @@ mod tests {
         selected: &str, media: AssetPreviewWorkspace, completed: Vec<Arc<FileOperationReceipt>>,
     ) -> App {
         let (state, reservations) = test_receipt_state(Path::new(ROOT), 1, completed, 0);
-        let mut workspace = VegetationPresetEditorState::default();
+        let mut workspace = PresetWorkspaceState::default();
         workspace.active_tab = PresetWorkspaceTab::AssetPreview;
         let mut app = App::new();
         app.insert_resource(state)
@@ -805,7 +805,7 @@ mod tests {
         let media = world.resource::<AssetPreviewWorkspace>();
         assert!(!media.has_tabs());
         assert!(!media.central_active);
-        assert_eq!(world.resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::Scene);
+        assert_eq!(world.resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::Scene);
     }
 
     #[test]
@@ -827,7 +827,7 @@ mod tests {
         assert_eq!(media.expanded.as_ref().unwrap().id, 3);
         assert_eq!(media.parked[0].id, 2);
         assert!(media.central_active && media.restore_view);
-        assert_eq!(world.resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::AssetPreview);
+        assert_eq!(world.resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::AssetPreview);
         assert!(world.resource::<SceneEditorState>().selected_asset.is_none());
     }
 

@@ -15,12 +15,12 @@ use super::{
     scene::{RigMotionHost, RigOnly, RigToolHost},
     types::*,
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     resources::{EditorAssetCatalog, EditorTextInputGuard, SceneEditorLayoutState, SceneEditorState},
     ui::{file_manager::{FileManagerState, OpenAnimationPicker, ProjectMotionTarget},
         project_browser::ProjectBrowserState, theme as colors,
-        sidebars::{EditorNavigatorTab, EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::VegetationPresetEditorState},
+        sidebars::{EditorNavigatorTab, EditorRightSidebarTab, SceneEditorSidebarState}},
 };
 
 pub(super) fn pick_project_animation(
@@ -30,7 +30,7 @@ pub(super) fn pick_project_animation(
         Option<ResMut<SceneEditorLayoutState>>,
         ResMut<SceneEditorState>,
         ResMut<AssetPreviewWorkspace>,
-        ResMut<VegetationPresetEditorState>,
+        ResMut<PresetWorkspaceState>,
     ))>,
     state: Res<RiggingState>,
     text: Res<EditorTextInputGuard>,
@@ -113,7 +113,7 @@ pub(super) fn actions(
         Option<ResMut<SceneEditorLayoutState>>,
         ResMut<SceneEditorState>,
         ResMut<AssetPreviewWorkspace>,
-        ResMut<VegetationPresetEditorState>,
+        ResMut<PresetWorkspaceState>,
     ))>,
     mut state: ResMut<RiggingState>,
     buttons: Query<(&RigAction, &EditorButtonClick), Changed<EditorButtonClick>>,
@@ -394,7 +394,7 @@ fn inspect(state: &mut RiggingState, source: Candidate<'_>, operations: RiggingO
 /// 生成结果使用独立标签。新标签继承校正时的取景，已打开过的结果保留自己的视角。
 fn open_generated_model(
     media: &mut AssetPreviewWorkspace,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     path: &str,
     preview: &AssetPreviewState,
     navigation: &AssetPreviewNavigation,
@@ -410,7 +410,7 @@ fn open_generated_model(
 pub(super) fn poll(
     mut contexts: ParamSet<(Context, (
         ResMut<AssetPreviewWorkspace>,
-        ResMut<VegetationPresetEditorState>,
+        ResMut<PresetWorkspaceState>,
         ResMut<SceneEditorState>,
         ResMut<SceneEditorSidebarState>,
     ))>,
@@ -755,7 +755,7 @@ fn scene_rigging_keeps_its_receipt_only_on_the_original_mount() {
 #[test]
 fn generated_model_preserves_the_original_tab_and_view() {
     let mut media = AssetPreviewWorkspace::default();
-    let mut workspace = VegetationPresetEditorState::default();
+    let mut workspace = PresetWorkspaceState::default();
     let mut preview = AssetPreviewState::default();
     let mut navigation = AssetPreviewNavigation::default();
     preview.selected_path = Some("source.glb".into());

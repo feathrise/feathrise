@@ -58,7 +58,7 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>, session: Res<EditorAu
         Option<Res<crate::viewport::placement_move::PlacementMoveState>>,
         Option<Res<crate::resources::SceneEditorSettingsState>>,
         Option<Res<crate::viewport::modes::ViewportModeState>>,
-        Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+        Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
     ),
     keys: Option<Res<ButtonInput<KeyCode>>>, mouse: Option<Res<ButtonInput<MouseButton>>>,
     lod: crate::authoring::mesh_lod::MeshLodInputGate,
@@ -79,7 +79,7 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>, session: Res<EditorAu
         && !ownership.4.as_ref().is_some_and(|movement| movement.owns_mouse())
         && !ownership.5.as_ref().is_some_and(|settings| settings.open || settings.owns_mouse_this_frame)
         && !ownership.6.as_ref().is_some_and(|mode| mode.pointer_over_controls)
-        && !ownership.7.as_ref().is_some_and(|workspace| workspace.active_tab != crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene)
+        && !ownership.7.as_ref().is_some_and(|workspace| workspace.active_tab != feathrise_editor_core::PresetWorkspaceTab::Scene)
         && !keys.as_ref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape))
         && !mouse.as_ref().is_some_and(|mouse| mouse.any_pressed([MouseButton::Right, MouseButton::Middle]))
         && windows.iter().all(|window| window.focused);

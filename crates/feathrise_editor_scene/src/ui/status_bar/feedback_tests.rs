@@ -28,6 +28,7 @@ pub(crate) fn asset_app() -> App {
             ..default()
         })
         .init_resource::<EditorStatusBarState>()
+        .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
         .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
     app.world_mut().run_schedule(Startup);
     app

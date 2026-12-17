@@ -1,5 +1,6 @@
 //! 预设管理内嵌面板的增量文字、显隐、焦点和按钮反馈。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, UiInteraction};
 use bevy::prelude::*; // Query、Text与UI颜色组件。
 use feathrise_editor_ui::localization::EditorLocale;
@@ -21,6 +22,7 @@ use crate::resources::SceneEditorState; // 当前目录选择和右侧Asset摘�
 #[allow(clippy::too_many_arguments)] // 每个Query只负责一种固定marker，保持BSN壳无字符串实体查找。
 pub(super) fn sync_panel(
     state: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     editor: Res<SceneEditorState>,
     registry: Option<Res<VegetationPresetRegistry>>,
     locale: Option<Res<EditorLocale>>,
@@ -42,7 +44,7 @@ pub(super) fn sync_panel(
     >,
 ) {
     let locale = locale.as_deref().copied().unwrap_or_default();
-    let summary = panel_summary(&state, &editor, registry.as_deref(), locale);
+    let summary = panel_summary(&state, workspace.active_tab, &editor, registry.as_deref(), locale);
     for mut text in &mut summaries {
         if **text != summary {
             **text = summary.clone();
@@ -61,7 +63,7 @@ pub(super) fn sync_panel(
                 state.input_buffer.clone()
             } else {
                 state
-                    .active_draft()
+                    .active_draft(workspace.active_tab)
                     .and_then(|draft| field_value(&draft.descriptor, marker.0).ok())
                     .unwrap_or_default()
             };
@@ -86,6 +88,7 @@ pub(super) fn sync_panel(
 /// 返回当前草稿或目录选择的紧凑身份摘要。
 fn panel_summary(
     state: &VegetationPresetEditorState,
+    active: feathrise_editor_core::PresetWorkspaceTab,
     editor: &SceneEditorState,
     registry: Option<&VegetationPresetRegistry>,
     locale: EditorLocale,
@@ -95,7 +98,7 @@ fn panel_summary(
         .as_deref()
         .map(|path| shorten(path, 34))
         .unwrap_or_else(|| locale.text("vegetation.selection.no_asset").to_owned());
-    if let Some(draft) = state.active_draft() {
+    if let Some(draft) = state.active_draft(active) {
         let mode = match &draft.mode {
             PresetDraftMode::Create => "vegetation.selection.new",
             PresetDraftMode::Edit { .. } => "label.edit",
@@ -185,6 +188,7 @@ type PresetButtonStyle<'a> = (
 /// 修订/目录选择变化才完整回显；稳定帧只处理Changed交互，不反复解析全部LOD/部件选择按钮。
 pub(super) fn sync_button_styles(
     state: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     editor: Res<SceneEditorState>,
     registry: Option<Res<VegetationPresetRegistry>>,
     mut cache: Local<PresetStyleCache>,
@@ -200,13 +204,13 @@ pub(super) fn sync_button_styles(
         editor.vegetation_selected_preset_id.as_deref()
     };
     let full_sync = !cache.initialized
-        || cache.revision != state.ui_revision
+        || cache.revision != workspace.ui_revision
         || cache.catalog_revision != catalog_revision
         || cache.selected_id.as_deref() != selected_id;
     if !full_sync && buttons.p0().is_empty() {
         return;
     }
-    let active_draft = state.active_draft();
+    let active_draft = state.active_draft(workspace.active_tab);
     let close_confirmation = state
         .tabs
         .iter()
@@ -214,13 +218,13 @@ pub(super) fn sync_button_styles(
         .map(|tab| tab.id);
     if full_sync {
         cache.initialized = true;
-        cache.revision = state.ui_revision;
+        cache.revision = workspace.ui_revision;
         cache.catalog_revision = catalog_revision;
         cache.selected_id = selected_id.map(str::to_owned);
         for (interaction, marker, kind, mut background, mut border) in &mut buttons.p1() {
             let active = action_active(
                 marker.0,
-                state.active_tab,
+                workspace.active_tab,
                 active_draft,
                 close_confirmation,
                 selected_id,
@@ -238,7 +242,7 @@ pub(super) fn sync_button_styles(
         for (interaction, marker, kind, mut background, mut border) in &mut buttons.p0() {
             let active = action_active(
                 marker.0,
-                state.active_tab,
+                workspace.active_tab,
                 active_draft,
                 close_confirmation,
                 selected_id,
@@ -288,6 +292,7 @@ fn apply_button_style(
 /// 正文换代、输入拥有者和忙碌阶段变化时才更新状态；稳定帧不复制预设或路径。
 pub(super) fn sync_document_badge(
     state: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     numeric: Option<Res<ActiveNumericInput>>,
     scrub: Option<Res<ActiveNumericInputScrub>>,
     numeric_fields: Query<(), With<PresetNumericField>>,
@@ -305,11 +310,11 @@ pub(super) fn sync_document_badge(
     let editing = state.active_field.is_some()
         || numeric.and_then(|input| input.entity).into_iter().chain(scrub.and_then(|input| input.entity))
             .any(|entity| numeric_fields.contains(entity));
-    let signature = (entity, state.ui_revision, editing, phase);
+    let signature = (entity, workspace.ui_revision, editing, phase);
     if *seen == Some(signature) {
         return;
     }
-    let Some(draft) = state.active_draft() else {
+    let Some(draft) = state.active_draft(workspace.active_tab) else {
         return;
     };
     *seen = Some(signature);

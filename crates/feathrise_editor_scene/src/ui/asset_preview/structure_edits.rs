@@ -1,13 +1,13 @@
 //! 独立 GLB 复用地图树的网格构建和活动文件的后台草稿、历史与保存。
 
 use super::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, DocumentState, gltf_tree::TreeItemBinding};
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     SceneEditorSystemSet,
     authoring::{EditorAuthoringSession, source_glbs},
     resources::SceneEditorState,
     ui::{
         scene_context_menu::{SceneContextMenuState, SceneMenuAction, SceneMenuDispatch},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::prelude::*;
@@ -130,7 +130,7 @@ fn queue_checked(
 fn edit_file(
     menu: Option<Res<SceneContextMenuState>>,
     documents: Res<DocumentState>,
-    workspaces: Res<VegetationPresetEditorState>,
+    workspaces: Res<PresetWorkspaceState>,
     media: Res<AssetPreviewWorkspace>,
     preview: Res<AssetPreviewState>,
     session: Res<EditorAuthoringSession>,

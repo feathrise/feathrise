@@ -834,6 +834,7 @@ impl Plugin for SceneEditorPlugin {
         ui::status_bar::install(app); // 底栏分区与完整诊断只消费真实回执，展开不改变中央视口尺寸。
         ui::context_help::install(app); // 操作说明只在唯一帮助浮层展开，不挤占作者面板或点透场景。
         ui::sidebars::scene_tree_search::install(app); // 顶部按钮和 Ctrl+F 共用一个查找窗口。
+        ui::workspace_tabs::init(app);
         ui::vegetation_preset_editor::install(app); // 预设全局写入与GLTF检查按编辑器既有Input/Tasks/Presentation阶段接入。
         authoring::boundary::objects::install(app); // 空气墙独立对象管理。
         // 原游戏的角色、装备和技能作者域由游戏应用安装，不混入普通场景作者插件。

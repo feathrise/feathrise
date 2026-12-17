@@ -66,7 +66,7 @@ fn vegetation_batch_preset_change_rejects_partial_edits_and_restores_all_canvase
             last_error: None,
         })
         .init_resource::<EditorAuthoringSession>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<VegetationUsageState>()
         .init_resource::<VegetationPaintState>()
         .init_resource::<VegetationBrushStroke>()

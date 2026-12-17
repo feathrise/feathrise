@@ -1,5 +1,6 @@
 //! 右侧Asset所选GLB/GLTF的异步加载、分帧primitive检查与草稿采用。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use std::collections::{BTreeSet, HashSet, VecDeque}; // 根节点识别、LOD编号与常数工作队列。
 
 use bevy::asset::{AssetId, LoadState}; // 根加载失败诊断与节点稳定访问身份。
@@ -49,6 +50,7 @@ pub(super) fn begin_asset_inspection(
 /// 非阻塞推进根加载和已加载GLTF的有界节点/primitive检查。
 pub(super) fn poll_asset_inspection(
     mut state: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     asset_server: Res<AssetServer>,
     gltfs: Res<Assets<Gltf>>,
     gltf_nodes: Res<Assets<GltfNode>>,
@@ -118,7 +120,7 @@ pub(super) fn poll_asset_inspection(
         mesh_parts: work.mesh_parts,
     };
     if let Err(error) =
-        apply_inspected_asset(&mut state, registry.as_deref(), work.purpose, inspected)
+        apply_inspected_asset(&mut state, &mut workspace, registry.as_deref(), work.purpose, inspected)
     {
         state.status = error;
     }
@@ -309,6 +311,7 @@ fn blade_transform_is_identity(transform: Transform) -> bool {
 /// 把完整受检资产应用到新建草稿或当前编辑草稿。
 fn apply_inspected_asset(
     state: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     registry: Option<&VegetationPresetRegistry>,
     purpose: InspectionPurpose,
     inspected: InspectedAsset,
@@ -325,13 +328,13 @@ fn apply_inspected_asset(
                 new_mesh_preset(&inspected, state.known_presets(registry), timestamp_millis())?
             };
             let label = descriptor.label.clone();
-            state.open_draft(PresetDraft::new(PresetDraftMode::Create, descriptor));
+            state.open_draft(workspace, PresetDraft::new(PresetDraftMode::Create, descriptor));
             state.status = format!("已从真实 GLTF 建立“{label}”中央编辑标签");
         }
         InspectionPurpose::ReplaceLod { tab_id, lod } => {
-            replace_draft_lod_asset(state, tab_id, lod, inspected)?
+            replace_draft_lod_asset(state, workspace, tab_id, lod, inspected)?
         }
-        InspectionPurpose::AppendMesh { tab_id } => append_mesh_lod(state, tab_id, inspected)?,
+        InspectionPurpose::AppendMesh { tab_id } => append_mesh_lod(state, workspace, tab_id, inspected)?,
     }
     Ok(())
 }
@@ -339,6 +342,7 @@ fn apply_inspected_asset(
 /// 用右侧Asset替换当前数据预设LOD；所有运行时字段继续保持可编辑。
 fn replace_draft_lod_asset(
     state: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     tab_id: u64,
     lod_index: usize,
     inspected: InspectedAsset,
@@ -382,13 +386,14 @@ fn replace_draft_lod_asset(
         }
     };
     state.status = status;
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 
 /// 追加任意数量Mesh LOD，直到数据格式的u8档位身份空间实际用完。
 fn append_mesh_lod(
     state: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     tab_id: u64,
     inspected: InspectedAsset,
 ) -> Result<(), String> {
@@ -416,7 +421,7 @@ fn append_mesh_lod(
     draft.selected_lod = lods.len() - 1;
     draft.selected_part = 0;
     state.status = format!("已追加 Mesh LOD {level}；请在中央表单精调距离与部件参数");
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 

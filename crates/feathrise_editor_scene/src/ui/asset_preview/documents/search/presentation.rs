@@ -5,10 +5,10 @@ use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::metrics as ui_metrics;
 use super::{components::*, constants::*, resources::AssetSearchState, types::{ContentIdentity, ResultRow}};
 use super::workspace::{PanelScope, ReferenceWorkspace};
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     resources::EditorAssetCatalog,
     ui::{scene::FONT_PATH, theme as colors},
-    ui::vegetation_preset_editor::VegetationPresetEditorState,
 };
 use bevy::{prelude::*, ui::FocusPolicy};
 
@@ -89,7 +89,7 @@ pub(super) fn sync(
     catalog: Res<EditorAssetCatalog>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     available: Res<crate::ui::external_files::ExternalEditors>,
-    (references, workspace, scope): (Option<Res<ReferenceWorkspace>>, Option<Res<VegetationPresetEditorState>>, PanelScope),
+    (references, workspace, scope): (Option<Res<ReferenceWorkspace>>, Option<Res<PresetWorkspaceState>>, PanelScope),
     scrolls: Query<(Entity, &ScrollPosition), With<SearchResults>>,
     new_bodies: Query<(), Added<SearchBody>>,
     mut nodes: Query<

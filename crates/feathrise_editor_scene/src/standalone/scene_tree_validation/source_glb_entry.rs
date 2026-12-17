@@ -5,13 +5,13 @@ use super::{
     pointer_click, request_screenshot, right_click_tree, row_name, scene_row,
 };
 use crate::standalone::validation_fixture::window_event;
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     authoring::EditorAuthoringSession,
     resources::SceneEditorState,
     ui::{
         asset_preview::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, gltf_tree, rigging_validation},
         scene_context_menu::{SceneMenuAction, visible_action_for_validation},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{
@@ -74,7 +74,7 @@ pub(super) fn advance_dirty(world: &mut World) -> Result<Option<Value>, String> 
             },
             Phase::DirtyBlocked => {
                 if world.resource::<AssetPreviewWorkspace>().active(
-                    world.resource::<VegetationPresetEditorState>().active_tab)
+                    world.resource::<PresetWorkspaceState>().active_tab)
                 {
                     return Err("场景未保存时不应切入独立 GLB 工作台".into());
                 }
@@ -263,7 +263,7 @@ pub(super) fn advance_saved(world: &mut World) -> Result<Option<Value>, String> 
             }
             Phase::ModelTab(3) => Phase::Model(false, 0),
             Phase::ModelTab(frame) => {
-                if world.resource::<VegetationPresetEditorState>().active_tab != PresetWorkspaceTab::Scene
+                if world.resource::<PresetWorkspaceState>().active_tab != PresetWorkspaceTab::Scene
                     || world.resource::<AssetPreviewWorkspace>().central_active
                     || !world.get::<Camera>(world.resource::<crate::resources::SceneEditorViewportState>().camera)
                         .is_some_and(|camera| camera.is_active)
@@ -304,7 +304,7 @@ pub(super) fn advance_saved(world: &mut World) -> Result<Option<Value>, String> 
             Phase::Closed(reopen) => {
                 let media = world.resource::<AssetPreviewWorkspace>();
                 if media.tabs().any(|tab| Some(tab.id) == run.current_tab)
-                    || world.resource::<VegetationPresetEditorState>().active_tab != PresetWorkspaceTab::Scene
+                    || world.resource::<PresetWorkspaceState>().active_tab != PresetWorkspaceTab::Scene
                 { return Ok(None); }
                 if reopen { Phase::Complete } else { Phase::SavedMenu(true, 0) }
             }

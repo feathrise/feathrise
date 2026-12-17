@@ -5,7 +5,7 @@ use super::{resources::SceneDocuments, session::SceneDocumentTransition, types::
 use crate::authoring::{EditorAuthoringSession, GlobalEnvironmentAuthoringState};
 use crate::resources::{SceneBrowserDragState, SceneDeletionTask, SceneEditorState};
 use crate::types::{SceneSwitchConfirmation, SceneSwitchStage};
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use bevy::{
     ecs::system::SystemParam,
     prelude::*,
@@ -52,7 +52,7 @@ impl SceneDocumentPreviewPublish<'_> {
 pub(crate) fn poll_scene_document_history(
     mut documents: ResMut<SceneDocuments>,
     mut publish: SceneDocumentPreviewPublish,
-    mut workspace: Option<ResMut<VegetationPresetEditorState>>,
+    mut workspace: Option<ResMut<PresetWorkspaceState>>,
     mut session: ResMut<EditorAuthoringSession>,
     scenes: Option<Res<feathrise_scene::ResidentScenes>>,
 ) {
@@ -138,7 +138,7 @@ pub(crate) fn handle_scene_document_buttons(
     mut documents: ResMut<SceneDocuments>,
     mut editor: ResMut<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     deletion: Res<SceneDeletionTask>,
     mut drag: ResMut<SceneBrowserDragState>,
     mut focus: Option<ResMut<bevy::input_focus::InputFocus>>,
@@ -194,7 +194,7 @@ pub(crate) fn sync_scene_documents(
     editor: Res<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
     global: Res<GlobalEnvironmentAuthoringState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
 ) {
     if !(editor.is_changed() || session.is_changed() || global.is_changed()) {
         return;
@@ -267,7 +267,7 @@ pub(crate) fn finish_scene_document_close(
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     global: Res<GlobalEnvironmentAuthoringState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut next_scene: ResMut<NextState<feathrise_scene_core::state::ScenePhase>>,
 ) {
     if session.preset_delete_pending() || session.model_vegetation_busy { return; }

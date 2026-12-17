@@ -16,12 +16,12 @@ use super::{
     types::*,
     widgets::{field, row, text_font},
 };
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     resources::SceneEditorState,
     ui::{
         text_input::EditorTextInputGuard,
         theme as colors,
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
 };
 
@@ -76,7 +76,7 @@ pub(super) fn change(
     event: On<ValueChange<f32>>,
     controls: Query<&ColorSlider>,
     mut state: ResMut<WaterPresetEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     editor: Res<SceneEditorState>,
     guard: Res<EditorTextInputGuard>,
     names: Query<(Entity, &EditableText), With<WaterPresetButton>>,
@@ -124,7 +124,7 @@ pub(super) fn change(
 
 pub(super) fn sync(
     state: Res<WaterPresetEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     sample: Res<WaterPresetLivePreview>,
     mut seen: Local<Option<(u64, u64)>>,
     mut picker: PickerUi,

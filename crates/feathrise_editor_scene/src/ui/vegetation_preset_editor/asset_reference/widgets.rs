@@ -44,13 +44,14 @@ pub(in super::super) fn spawn_picker(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
     state: &VegetationPresetEditorState,
+    tab: u64,
     gltfs: &Assets<bevy::gltf::Gltf>, // 仅查本次根，不扫描Assets集合。
     gltf_meshes: &Assets<bevy::gltf::GltfMesh>, // 可见网格显示真实名称与编号。
 ) {
     let Some(request) = state.asset_reference.as_ref() else {
         return;
     }; // 稳定界面没有额外占位。
-    if state.active_preset_tab_id() != Some(request.target.tab_id) {
+    if tab != request.target.tab_id {
         return;
     } // 别的标签不显示旧请求。
     parent

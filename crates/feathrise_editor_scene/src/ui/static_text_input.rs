@@ -105,7 +105,7 @@ pub(crate) fn sync_focus(
     editor: Res<SceneEditorState>,   // 三个静态字段共享编辑器可见边界。
     navigation: PortalSidebarNavigation,
     browser: Res<SceneBrowserState>, // 文件夹模态优先于底层表单。
-    workspace: Res<super::vegetation_preset_editor::VegetationPresetEditorState>, // 传送名称不能抢走中央预设标签的焦点。
+    workspace: Res<feathrise_editor_core::PresetWorkspaceState>, // 传送名称不能抢走中央预设标签的焦点。
     numeric: Res<feathrise_editor_ui::ActiveNumericInput>, // 数字精确输入不能继续编辑隐藏中文框。
     numeric_values: Query<&NumericInputValue>,             // 取消旧精确输入时保留其已生效数值。
     mut numeric_requests: MessageWriter<NumericInputSetValue>, // 通过公共控件入口释放编辑态，不直接改其内部缓冲。
@@ -171,7 +171,7 @@ pub(crate) fn sync_focus(
                 // 普通场景页只允许当前所选传送名称。
                 (portal.is_some()
                     && workspace.active_tab
-                        == super::vegetation_preset_editor::PresetWorkspaceTab::Scene
+                        == feathrise_editor_core::PresetWorkspaceTab::Scene
                     && navigation.visible(&editor)
                     && editor.portal_name_edit.active
                     && editor.portal_name_edit.portal_id == editor.selected_current_portal_id)

@@ -31,6 +31,7 @@ use crate::resources::{
     SceneEditorViewportState,
 };
 use crate::types::EditorTool;
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::ui::{
     building_presets::BuildingPlacementControls,
     courtyard::{CourtyardUiState, CourtyardViewportMode},
@@ -38,7 +39,6 @@ use crate::ui::{
     placement_transform::PlacementTransformInputState,
     scene_motion::Workbench,
     text_input::{EditorTextInput, EditorTextInputGuard},
-    vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
 };
 use bevy::{
     ecs::system::SystemParam, input_focus::InputFocus, prelude::*, ui::RelativeCursorPosition,
@@ -54,7 +54,7 @@ pub(crate) struct MoveInputContext<'w, 's> {
     pub browser: Res<'w, EditorGltfBrowserState>,
     pub candidates: Res<'w, LayerCandidateState>,
     validation: BuildingEditValidation<'w>,
-    workspace: Res<'w, VegetationPresetEditorState>,
+    workspace: Res<'w, PresetWorkspaceState>,
     media: Option<Res<'w, crate::ui::asset_preview::AssetPreviewWorkspace>>,
     pub(super) mode: Res<'w, ViewportModeState>,
     transform: Res<'w, PlacementTransformInputState>,

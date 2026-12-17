@@ -7,7 +7,7 @@ use super::components::MeshPropertySection;
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct PanelWorkspaceGate<'w> {
-    workspace: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, feathrise_editor_core::PresetWorkspaceState>>,
     browser: Option<Res<'w, crate::resources::SceneBrowserState>>,
     settings: Option<Res<'w, crate::resources::SceneEditorSettingsState>>,
     mouse: Option<Res<'w, crate::resources::SceneEditorNumericScrubMouseGuard>>,
@@ -16,7 +16,7 @@ pub(crate) struct PanelWorkspaceGate<'w> {
 impl PanelWorkspaceGate<'_> {
     pub(super) fn visible(&self) -> bool {
         self.workspace.as_ref().is_none_or(|state| {
-            state.active_tab == crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene
+            state.active_tab == feathrise_editor_core::PresetWorkspaceTab::Scene
         }) && self.creation_visible()
     }
     /// 网格工具的创建始终绑定当前主场景，中央文档和预览不改变创建参数或按钮的用途。

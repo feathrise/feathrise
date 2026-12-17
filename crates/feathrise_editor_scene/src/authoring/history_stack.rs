@@ -114,7 +114,8 @@ impl HistoryStack {
         self.coupled.add(entry);
     }
 
-    pub(crate) fn retain(&mut self, keep: impl FnMut(&EditorCommand) -> bool) {
+    /// 作者扩展在后台筛选历史时，同步更新文件关联。
+    pub fn retain(&mut self, keep: impl FnMut(&EditorCommand) -> bool) {
         self.changed();
         let mut keep = keep;
         self.entries.retain(|command| {
@@ -126,7 +127,8 @@ impl HistoryStack {
         });
     }
 
-    pub(crate) fn append(&mut self, other: &mut Self) {
+    /// 合并后台筛选期间新增的操作，同时接管来源文件关联。
+    pub fn append(&mut self, other: &mut Self) {
         self.changed();
         other.changed();
         self.entries.append(&mut other.entries);

@@ -1,14 +1,14 @@
 //! 从编辑器文件页的当前选择绑定水面微法线。
 
 use crate::resources::SceneEditorState;
-use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
+use feathrise_editor_core::PresetWorkspaceState;
 
 use super::types::WaterPresetEditorState;
 
 /// 把作者明确选择的图片绑定到一层微法线，或显式清除该层。
 pub(super) fn set_texture(
     state: &mut WaterPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     editor: &SceneEditorState,
     layer: usize,
     clear: bool,

@@ -19,14 +19,14 @@ fn state_with_blade() -> VegetationPresetEditorState {
         .find(|preset| preset.id == "hn01_ordinary_grass")
         .unwrap();
     let mut state = VegetationPresetEditorState::default();
-    state.open_draft(PresetDraft::new(PresetDraftMode::Create, preset));
+    state.open_draft(&mut Default::default(), PresetDraft::new(PresetDraftMode::Create, preset));
     state
 }
 
 fn assert_saveable(state: &VegetationPresetEditorState) {
     let catalog = VegetationPresetCatalogAsset {
         schema_version: feathrise_scene_content::VEGETATION_PRESET_SCHEMA_VERSION,
-        presets: vec![state.active_draft().unwrap().descriptor.clone()],
+        presets: vec![state.tabs[0].draft.descriptor.clone()],
     };
     ResolvedVegetationPresetCatalog::build(&catalog).expect("结构动作后必须仍可通过正式保存校验");
 }
@@ -35,16 +35,17 @@ fn assert_saveable(state: &VegetationPresetEditorState) {
 fn append_and_duplicate_blade_lods_remain_saveable_through_eight_levels() {
     for duplicate in [false, true] {
         let mut state = state_with_blade();
+        let mut workspace = state.single_tab_workspace();
         for count in 5..=MAX_BLADE_PRESET_LODS {
             if duplicate {
-                state.active_draft_mut().unwrap().selected_lod = 0;
-                duplicate_blade_lod(&mut state).unwrap();
+                state.single_draft_mut().selected_lod = 0;
+                duplicate_blade_lod(&mut state, &mut workspace).unwrap();
             } else {
-                append_blade_lod(&mut state).unwrap();
+                append_blade_lod(&mut state, &mut workspace).unwrap();
             }
             assert_saveable(&state);
             let VegetationPresetRuntime::Blade { lods, view_lod, .. } =
-                &state.active_draft().unwrap().descriptor.runtime
+                &state.tabs[0].draft.descriptor.runtime
             else {
                 unreachable!()
             };
@@ -61,10 +62,10 @@ fn append_and_duplicate_blade_lods_remain_saveable_through_eight_levels() {
                     .all(|pair| pair[1] > pair[0])
             );
         }
-        let before = state.active_draft().unwrap().descriptor.clone();
-        assert!(append_blade_lod(&mut state).is_err());
-        assert!(duplicate_blade_lod(&mut state).is_err());
-        assert_eq!(state.active_draft().unwrap().descriptor, before);
+        let before = state.tabs[0].draft.descriptor.clone();
+        assert!(append_blade_lod(&mut state, &mut workspace).is_err());
+        assert!(duplicate_blade_lod(&mut state, &mut workspace).is_err());
+        assert_eq!(state.tabs[0].draft.descriptor, before);
     }
 }
 
@@ -72,8 +73,9 @@ fn append_and_duplicate_blade_lods_remain_saveable_through_eight_levels() {
 fn removing_any_blade_level_keeps_its_parameters_aligned_and_saveable() {
     for removed_level in 0..4 {
         let mut state = state_with_blade();
+        let mut workspace = state.single_tab_workspace();
         // 数组声明顺序不等于档位身份；反转后仍应按真实 level 删除对应参数。
-        let draft = state.active_draft_mut().unwrap();
+        let draft = state.single_draft_mut();
         let VegetationPresetRuntime::Blade { lods, view_lod, .. } = &mut draft.descriptor.runtime
         else {
             unreachable!()
@@ -89,10 +91,10 @@ fn removing_any_blade_level_keeps_its_parameters_aligned_and_saveable() {
             .iter()
             .position(|lod| lod.level == removed_level as u32)
             .unwrap();
-        remove_blade_lod(&mut state).unwrap();
+        remove_blade_lod(&mut state, &mut workspace).unwrap();
         assert_saveable(&state);
         let VegetationPresetRuntime::Blade { lods, view_lod, .. } =
-            &state.active_draft().unwrap().descriptor.runtime
+            &state.tabs[0].draft.descriptor.runtime
         else {
             unreachable!()
         };
@@ -111,25 +113,26 @@ fn removing_any_blade_level_keeps_its_parameters_aligned_and_saveable() {
             assert!((lod.grid_side - 1) as f32 * lod.spacing * 0.5 >= lod.outer_radius);
         }
         while let VegetationPresetRuntime::Blade { lods, .. } =
-            &state.active_draft().unwrap().descriptor.runtime
+            &state.tabs[0].draft.descriptor.runtime
         {
             if lods.len() == 1 {
                 break;
             }
-            remove_blade_lod(&mut state).unwrap();
+            remove_blade_lod(&mut state, &mut workspace).unwrap();
             assert_saveable(&state);
         }
-        assert!(remove_blade_lod(&mut state).is_err());
+        assert!(remove_blade_lod(&mut state, &mut workspace).is_err());
     }
 }
 
 #[test]
 fn extended_blade_view_fields_read_write_and_reject_missing_levels() {
     let mut state = state_with_blade();
+    let mut workspace = state.single_tab_workspace();
     for _ in 4..8 {
-        append_blade_lod(&mut state).unwrap();
+        append_blade_lod(&mut state, &mut workspace).unwrap();
     }
-    let descriptor = &mut state.active_draft_mut().unwrap().descriptor;
+    let descriptor = &mut state.single_draft_mut().descriptor;
     for (group, component, input) in [
         (BladeViewGroup::PixelThresholds(6), 1, "0.75"),
         (BladeViewGroup::ResidencyRadii, 7, "20000"),
@@ -140,7 +143,7 @@ fn extended_blade_view_fields_read_write_and_reject_missing_levels() {
         assert_eq!(fields::field_value(descriptor, field).unwrap(), input);
     }
     assert_saveable(&state);
-    let descriptor = &mut state.active_draft_mut().unwrap().descriptor;
+    let descriptor = &mut state.single_draft_mut().descriptor;
     let before = descriptor.clone();
     let missing = PresetField::BladeView {
         group: BladeViewGroup::PixelThresholds(7),

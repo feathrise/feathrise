@@ -13,11 +13,11 @@ mod tests;
 pub(crate) mod validation;
 mod view;
 use super::DocumentState;
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     resources::SceneEditorState,
     ui::{
         sidebars::SceneEditorSidebarState,
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
 };
 use bevy::{
@@ -203,7 +203,7 @@ fn current_scene(editor: &SceneEditorState) -> Option<&SceneId> {
 pub(crate) fn open_file(
     path: String,
     docs: &mut DocumentState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     editor: &SceneEditorState,
     sidebar: Option<&mut SceneEditorSidebarState>,
 ) -> Result<(), String> {

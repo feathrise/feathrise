@@ -29,7 +29,7 @@ pub mod authoring {
     pub use crate::authoring::AuthoringRetirement;
     pub use crate::authoring::domain_documents::*;
     pub use crate::authoring::{
-        EditorAuthoringSession, EditorCommand, EditorSceneDraft, workspace_asset_root,
+        EditorAuthoringSession, EditorCommand, EditorSceneDraft, HistoryStack, workspace_asset_root,
     };
     pub mod terrain_ground {
         pub use crate::authoring::terrain_ground::TerrainGroundSnapshot;
@@ -46,9 +46,6 @@ pub mod ui {
     pub mod vegetation_preset_editor {
         pub use crate::ui::vegetation_preset_editor::{
             PresetWorkspaceEditorHost, PresetWorkspaceTabHost,
-        };
-        pub use crate::ui::vegetation_preset_editor::{
-            VegetationPresetEditorState, edit_shared_workspace,
         };
         pub use feathrise_editor_core::{PresetWorkspaceDynamicRoot, PresetWorkspaceTab};
     }

@@ -34,7 +34,7 @@ mod tests {
     use crate::components::{SceneFolderDialogNameText, NewSceneNameText}; // 两种真实静态输入框身份。
     use crate::resources::SceneBrowserState; // 文件夹模态状态。
     use crate::types::{SceneFolderDialogMode, SceneFolderDialogState}; // 明确创建与删除业务模式。
-    use crate::ui::vegetation_preset_editor::VegetationPresetEditorState; // 模拟中央工作区稳定身份。
+    use feathrise_editor_core::PresetWorkspaceState; // 模拟中央工作区稳定身份。
     use bevy::input_focus::FocusCause;
     use bevy::text::EditableText; // 测试正式Unicode控件，不创建手写候选缓冲。 // 用户导航触发业务焦点。
 
@@ -47,7 +47,7 @@ mod tests {
         }); // 测试F12打开时的所有权。
         app.init_resource::<SceneBrowserState>();
         app.init_resource::<crate::resources::EditorStaticTextInputState>(); // 正式静态字段绑定身份。 // 初始没有模态。
-        app.init_resource::<VegetationPresetEditorState>(); // 默认场景中央标签。
+        app.init_resource::<PresetWorkspaceState>(); // 默认场景中央标签。
         app.init_resource::<ActiveNumericInput>(); // 数值输入初始空闲。
         app.add_message::<feathrise_editor_ui::NumericInputSetValue>(); // 静态名称可请求公共控件释放残留数值焦点。
         app.init_resource::<InputFocus>(); // 官方唯一输入焦点。

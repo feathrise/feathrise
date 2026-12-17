@@ -5,7 +5,7 @@ use super::{
     animation::{AnimationPreviewRuntime, WeightBinding},
     types::{AssetPreviewContent, AssetPreviewModelSession, AssetPreviewModelTarget, AssetPreviewPhase},
 };
-use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
+use feathrise_editor_core::PresetWorkspaceState;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_editor_animation_model::{media::AssetPreviewSceneNode, surface::SurfaceIdentity};
 
@@ -33,7 +33,7 @@ pub(crate) struct DisplayedModel<'w> {
     preview: Res<'w, AssetPreviewState>,
     media: Res<'w, AssetPreviewWorkspace>,
     documents: Res<'w, DocumentState>,
-    workspace: Res<'w, VegetationPresetEditorState>,
+    workspace: Res<'w, PresetWorkspaceState>,
     tree: Res<'w, TreeState>,
     selection: Option<Res<'w, feathrise_editor_animation_model::request::GlbTreeSelection>>,
     eyes: Option<Res<'w, super::tree_eyes::AssetTreeEyes>>,

@@ -21,7 +21,7 @@ use crate::types::{EditorLayoutAction, EditorPane, EditorPaneDrag, EditorPaneLay
 use crate::ui::sidebars::{
     EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarTabButton, SceneEditorSidebarTabText,
 };
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 
 /// 正式配置在PreStartup加载；Startup恢复一次，首帧输入不会被默认布局覆盖。
 pub(crate) fn restore_editor_layout_preferences(
@@ -189,7 +189,7 @@ pub(crate) fn sync_editor_layout(
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     ui_scale: Res<UiScale>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     mut state: ResMut<SceneEditorLayoutState>,
     mut panes: Query<
         (&SceneEditorPane, &mut Node),

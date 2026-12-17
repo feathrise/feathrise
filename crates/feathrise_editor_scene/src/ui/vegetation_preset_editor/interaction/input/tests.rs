@@ -14,14 +14,15 @@ fn switching_fields_reads_the_previous_official_value_before_commit() {
         )))
         .unwrap(); // 完整正式预设夹具。
     let mut state = VegetationPresetEditorState::default(); // 单次独立编辑会话。
-    state.open_draft(PresetDraft::new(
+    let mut workspace = PresetWorkspaceState::default();
+    state.open_draft(&mut workspace, PresetDraft::new(
         PresetDraftMode::Create,
         catalog.presets.into_iter().next().unwrap(),
     )); // 进入真实活动标签。
     state.active_field = Some(PresetField::Label); // 原先正在编辑名称。
     state.input_buffer = "上帧旧名称".to_owned(); // 模拟业务镜像还没收到本帧末字。
     let mut app = App::new(); // 仅运行真实业务输入系统。
-    app.insert_resource(state)
+    app.insert_resource(workspace).insert_resource(state)
         .insert_resource(SceneEditorState {
             open: true,
             ..default()
@@ -47,7 +48,7 @@ fn switching_fields_reads_the_previous_official_value_before_commit() {
     app.update(); // 执行正式切字段提交链。
     let state = app.world().resource::<VegetationPresetEditorState>(); // 检查真实业务结果。
     assert_eq!(
-        state.active_draft().unwrap().descriptor.label,
+        state.active_draft(app.world().resource::<PresetWorkspaceState>().active_tab).unwrap().descriptor.label,
         "同帧最后中文"
     ); // 末字不得丢失。
     assert_eq!(state.active_field, Some(PresetField::Notes)); // 仍正常进入新字段。

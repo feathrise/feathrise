@@ -3,6 +3,7 @@
 use super::{ProjectBrowserView, Run, asset_paths, asset_row, capture, click, click_entity, evidence::sha256, gltf_tree, gltf_tree_validation, key, move_cursor, open_directory, project_paths, visible, window_event};
 use super::super::{AssetPreviewNavigation, morph_author::{Action as MorphAction, Axis as MorphAxis},
     types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewNavigationButton, AssetPreviewZoomText}};
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     authoring::mesh_edit::{MeshEditAction, MeshEditState, MeshElementKind},
     components::SceneEditorActionButton,
@@ -13,7 +14,6 @@ use crate::{
         gltf_browser::content::Kind,
         scene_context_menu::{SceneMenuAction, scene_menu_panels_for_validation, visible_action_for_validation},
         sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneConfigAction, SceneEditorSidebarState, SceneEditorSidebarTabButton, SceneTreeOption},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
     viewport::{components::ViewportHost, modes::validation_mesh_button},
 };
@@ -952,7 +952,7 @@ pub(super) fn advance(
 
 pub(super) fn active_file(world: &World, path: &str) -> Option<u64> {
     let media = world.resource::<super::AssetPreviewWorkspace>();
-    let workspace = world.resource::<VegetationPresetEditorState>();
+    let workspace = world.resource::<PresetWorkspaceState>();
     let tab = media.expanded.as_ref()?;
     (media.active(workspace.active_tab) && tab.path == path).then_some(tab.id)
 }

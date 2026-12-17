@@ -42,7 +42,7 @@ const fn left_tab_for_tool(tool: EditorTool) -> EditorLeftSidebarTab {
 pub(crate) fn handle_editor_sidebar_input(
     controls: Query<(&EditorButtonClick, &SceneEditorSidebarTabButton), Changed<EditorButtonClick>>,
     numeric_scrub_mouse: Res<SceneEditorNumericScrubMouseGuard>, // 数值和弦release帧不得补触发页签。
-    mut workspace: Option<ResMut<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    mut workspace: Option<ResMut<feathrise_editor_core::PresetWorkspaceState>>,
     mut editor: ResMut<SceneEditorState>,
     mut state: ResMut<SceneEditorSidebarState>,
 ) {
@@ -65,7 +65,7 @@ pub(crate) fn handle_editor_sidebar_input(
                     editor.tool = EditorTool::Domain(id);
                     if let Some(workspace) = workspace.as_mut() {
                         workspace.active_tab =
-                            crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene;
+                            feathrise_editor_core::PresetWorkspaceTab::Scene;
                         workspace.touch_ui();
                     }
                 }
@@ -130,7 +130,7 @@ pub(crate) fn sync_editor_sidebar_presentation(
     tool_labels: Option<Res<crate::game_authoring::DomainToolLabels>>,
     documents: Option<Res<crate::ui::asset_preview::documents::DocumentState>>,
     editor: Option<Res<SceneEditorState>>,
-    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
     media: Option<Res<crate::ui::asset_preview::AssetPreviewWorkspace>>,
     host_page: Option<Res<crate::workbench::WorkbenchHostPageState>>,
     mut controls: Query<

@@ -49,7 +49,6 @@ pub use types::{AssetBrowserProbe, WorkbenchScene};
 
 use crate::resources::*;
 use crate::ui::sidebars::SceneEditorSidebarState;
-use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
 use bevy::prelude::*;
 
 /// 与文档、权重布局和 EditorUiPlugin 并列安装；轻量工作台复用原静态界面。
@@ -77,8 +76,7 @@ impl Plugin for WorkbenchUiPlugin {
             .init_resource::<SceneEditorNumericScrubMouseGuard>()
             .init_resource::<SceneEditorSidebarState>()
             .init_resource::<SceneEditorSettingsState>()
-            .init_resource::<VegetationPresetEditorState>()
-            .init_resource::<SceneBrowserIndexState>()
+                .init_resource::<SceneBrowserIndexState>()
             .init_resource::<SceneBrowserState>()
             .init_resource::<SceneBrowserDragState>()
             .init_resource::<SceneFolderPersistence>()

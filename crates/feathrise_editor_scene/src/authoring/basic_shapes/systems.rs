@@ -1,6 +1,7 @@
 //! 统一网格入口消费：打开面板不切文档，坐标创建直接采用，点放才切回场景。
 
 use super::{CUBOID_SELECTION, placement::is_cuboid_selection, resources::BasicShapeState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     authoring::{EditorAuthoringSession, edit, is_builtin_mesh},
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorSettingsState, SceneEditorState},
@@ -9,7 +10,6 @@ use crate::{
         gltf_browser::EditorGltfBrowserState,
         sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState},
         terrain_objects::TerrainObjectsEditorState,
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
     viewport::modes::{ViewportMode, ViewportModeState},
 };
@@ -35,7 +35,7 @@ pub(super) fn control_menu(
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
     settings: Option<Res<SceneEditorSettingsState>>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut mode: ResMut<ViewportModeState>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
     meshes: Res<TerrainObjectsEditorState>,

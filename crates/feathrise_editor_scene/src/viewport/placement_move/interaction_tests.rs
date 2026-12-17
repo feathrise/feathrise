@@ -14,11 +14,11 @@ use crate::components::SceneEditorViewport;
 use crate::resources::*;
 use crate::types::EditorView;
 use crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard;
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::ui::{
     building_presets::BuildingPlacementControls, courtyard::CourtyardUiState,
     gltf_browser::EditorGltfBrowserState, placement_transform::PlacementTransformInputState,
     placement_water::PlacementInstanceIndex, text_input::EditorTextInputGuard,
-    vegetation_preset_editor::VegetationPresetEditorState,
 };
 use crate::viewport::{
     LayerCandidateState, LayerTarget, camera_math::orbit_angles_from_view, modes::ViewportModeState,
@@ -207,7 +207,7 @@ fn app_with_record(record: ScenePlacementRecord) -> (App, Entity, Entity) {
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<EditorGltfBrowserState>()
         .init_resource::<LayerCandidateState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<ViewportModeState>()
         .init_resource::<PlacementTransformInputState>()
         .init_resource::<CourtyardUiState>()

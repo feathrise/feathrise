@@ -20,7 +20,7 @@ use crate::authoring::{EditorAuthoringSession, EditorCommand};
 use crate::resources::SceneEditorState;
 use crate::types::EditorTool;
 use crate::ui::actions::set_ime_enabled;
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_buttons(
@@ -30,7 +30,8 @@ pub(super) fn handle_buttons(
     mut input_focus: ResMut<InputFocus>,                   // 切换业务字段时同步官方焦点。
     clock: Res<Time<Real>>,
     mut state: ResMut<WaterPresetEditorState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
+    vegetation: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     mut editor: ResMut<SceneEditorState>,
     registry: Option<Res<WaterPresetRegistry>>,
     mut session: ResMut<EditorAuthoringSession>,
@@ -109,6 +110,7 @@ pub(super) fn handle_buttons(
             action,
             &mut state,
             &mut workspace,
+            crate::ui::vegetation_preset_editor::VegetationPresetEditorState::fallback(vegetation.as_deref()),
             &mut editor,
             registry.as_deref(),
             &mut session,
@@ -130,7 +132,8 @@ pub(super) fn handle_buttons(
 fn dispatch_action(
     action: WaterPresetAction,
     state: &mut WaterPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
+    fallback: PresetWorkspaceTab,
     editor: &mut SceneEditorState,
     registry: Option<&WaterPresetRegistry>,
     session: &mut EditorAuthoringSession,
@@ -145,7 +148,7 @@ fn dispatch_action(
             apply_to_selected_still_water(state, editor, registry, session)
         }
         WaterPresetAction::ActivateTab(id) => activate_tab(state, workspace, id, windows),
-        WaterPresetAction::CloseTab(id) => close_tab(state, workspace, id, windows),
+        WaterPresetAction::CloseTab(id) => close_tab(state, workspace, fallback, id, windows),
         WaterPresetAction::Section(section) => switch_section(state, workspace, section),
         WaterPresetAction::FocusName => focus_name(state, workspace, windows),
         WaterPresetAction::ApplySelectedAsset(layer) => {
@@ -176,7 +179,7 @@ pub(super) fn handle_save(
     fields: Query<(Entity, &EditableText), With<WaterPresetButton>>,
     mut focus: ResMut<InputFocus>,
     mut state: ResMut<WaterPresetEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     mut editor: ResMut<SceneEditorState>,
     registry: Option<Res<WaterPresetRegistry>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
@@ -233,7 +236,7 @@ fn select_preset(
 
 fn create_preset(
     state: &mut WaterPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     registry: Option<&WaterPresetRegistry>,
 ) -> Result<(), String> {
     if state.busy() {
@@ -257,7 +260,7 @@ fn create_preset(
 
 fn edit_selected(
     state: &mut WaterPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     editor: &SceneEditorState,
     registry: Option<&WaterPresetRegistry>,
 ) -> Result<(), String> {
@@ -377,7 +380,7 @@ fn apply_to_selected_still_water(
 
 fn activate_tab(
     state: &mut WaterPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     id: u64,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
 ) -> Result<(), String> {
@@ -395,7 +398,8 @@ fn activate_tab(
 
 fn close_tab(
     state: &mut WaterPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
+    fallback: PresetWorkspaceTab,
     id: u64,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
 ) -> Result<(), String> {
@@ -426,13 +430,7 @@ fn close_tab(
             .tabs
             .get(index.saturating_sub(1))
             .map(|tab| PresetWorkspaceTab::Water(tab.id))
-            .or_else(|| {
-                workspace
-                    .tabs
-                    .last()
-                    .map(|tab| PresetWorkspaceTab::Vegetation(tab.id))
-            })
-            .unwrap_or(PresetWorkspaceTab::Scene);
+            .unwrap_or(fallback);
     }
     state.status = format!("已关闭“{}”水体预设标签", closed.draft.descriptor.label);
     touch(state, workspace);
@@ -442,7 +440,7 @@ fn close_tab(
 /// 按钮入口先验证旧字段；这里只换UI分区，不写目录、不换代独立水面样品。
 fn switch_section(
     state: &mut WaterPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     section: WaterSection,
 ) -> Result<(), String> {
     let PresetWorkspaceTab::Water(id) = workspace.active_tab else {
@@ -462,7 +460,7 @@ fn switch_section(
 
 fn focus_name(
     state: &mut WaterPresetEditorState,
-    workspace: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
 ) -> Result<(), String> {
     let field = WaterPresetField::Label;
@@ -479,7 +477,7 @@ fn focus_name(
 
 fn save_draft(
     state: &mut WaterPresetEditorState,
-    workspace: &VegetationPresetEditorState,
+    workspace: &PresetWorkspaceState,
     registry: Option<&WaterPresetRegistry>,
 ) -> Result<(), String> {
     let registry = registry.ok_or_else(|| "水体预设目录尚未加载".to_owned())?;
@@ -506,7 +504,7 @@ pub(super) fn handle_text_input(
     guard: Res<EditorTextInputGuard>,
     mut input_focus: ResMut<InputFocus>,            // 结束会话时释放官方焦点。
     mut state: ResMut<WaterPresetEditorState>,      // 当前字段缓冲与草稿。
-    mut workspace: ResMut<VegetationPresetEditorState>, // 共享标签身份。
+    mut workspace: ResMut<PresetWorkspaceState>, // 共享标签身份。
     editor: Res<SceneEditorState>,                    // 检查编辑器是否仍开启。
     mut windows: Query<&mut Window, With<PrimaryWindow>>, // 数值仍沿用原 IME 开关。
 ) {
@@ -609,7 +607,7 @@ fn clear_input(
     set_ime_enabled(windows, false);
 }
 
-fn touch(state: &mut WaterPresetEditorState, workspace: &mut VegetationPresetEditorState) {
+fn touch(state: &mut WaterPresetEditorState, workspace: &mut PresetWorkspaceState) {
     state.touch_ui();
     workspace.touch_ui();
 }

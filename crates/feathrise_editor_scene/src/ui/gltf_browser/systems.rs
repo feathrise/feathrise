@@ -227,11 +227,11 @@ pub(crate) fn handle_gltf_browser_input(
     mut multi_selection: Option<ResMut<crate::viewport::multi_select::PlacementSelectionSet>>,
     mut sidebar: Option<ResMut<crate::ui::sidebars::SceneEditorSidebarState>>,
     mut layout: Option<ResMut<crate::resources::SceneEditorLayoutState>>,
-    (workspace, host): (Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    (workspace, host): (Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
         Option<Res<crate::workbench::WorkbenchModel>>),
     mut asset: TreeInput,
 ) {
-    let outside_scene = workspace.as_ref().is_some_and(|state| state.active_tab != crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene);
+    let outside_scene = workspace.as_ref().is_some_and(|state| state.active_tab != feathrise_editor_core::PresetWorkspaceTab::Scene);
     if state.outside_scene_tab != outside_scene {
         state.outside_scene_tab = outside_scene;
         if !outside_scene { present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), default()); }

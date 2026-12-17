@@ -3,10 +3,10 @@
 use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, mounted::FileRow, row_controls::BranchTarget,
     MAX_GLTF_SIGNATURE_PLACEMENTS_PER_FRAME, SceneEditorGltfBrowserRow, content::{BranchEdit, BranchOperation, FoldBaseline},
     entries::request_visible_entries_rebuild};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{SceneEditorSystemSet, authoring::{EditorAuthoringSession, placement_folders::PlacementFolders},
     resources::SceneEditorState, ui::{asset_preview::gltf_tree::TreeInput,
-        scene_layers::LayerTreeFolds,
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}}};
+        scene_layers::LayerTreeFolds}};
 use bevy::prelude::*;
 use std::{collections::BTreeSet, ops::Bound::{Excluded, Unbounded}};
 
@@ -193,7 +193,7 @@ pub(super) fn install(app: &mut App) {
 
 fn advance(
     editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>, mut browser: ResMut<EditorGltfBrowserState>,
-    workspace: Option<Res<VegetationPresetEditorState>>, mut asset: TreeInput,
+    workspace: Option<Res<PresetWorkspaceState>>, mut asset: TreeInput,
     mut layers: Option<ResMut<LayerTreeFolds>>,
     mut requests: MessageReader<BranchCommand>, mut pending: Local<Option<AuthorEdit>>,
 ) {

@@ -7,7 +7,7 @@ use feathrise_editor_ui::{
 use super::{components::*, interaction, presentation, types::*, workspace};
 use crate::resources::SceneEditorState;
 use crate::ui::text_input::EditorTextInputGuard;
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use bevy::app::{HierarchyPropagatePlugin, PropagateSet};
 use bevy::camera::{ComputedCameraValues, RenderTargetInfo, Viewport};
 use bevy::ecs::system::SystemState;
@@ -166,7 +166,7 @@ fn page(width: f32, scale: f32, dpi: f32, state: SurfacePresetEditorState) -> (A
         ));
     }
     command_state.apply(app.world_mut());
-    let mut shared = VegetationPresetEditorState::default();
+    let mut shared = PresetWorkspaceState::default();
     shared.active_tab = PresetWorkspaceTab::Surface(1);
     app.insert_resource(state)
         .insert_resource(shared)
@@ -183,7 +183,7 @@ fn page(width: f32, scale: f32, dpi: f32, state: SurfacePresetEditorState) -> (A
 pub(super) fn interaction_app(state: SurfacePresetEditorState) -> App {
     let mut app = App::new();
     app.add_plugins(feathrise_editor_surface::SurfaceEditorPlugin);
-    let mut shared = VegetationPresetEditorState::default();
+    let mut shared = PresetWorkspaceState::default();
     shared.active_tab = PresetWorkspaceTab::Surface(1);
     app.insert_resource(state)
         .insert_resource(shared)
@@ -503,7 +503,7 @@ fn numeric_blur_keeps_the_pressed_section_alive_until_release() {
         SurfacePresetButton(SurfacePresetAction::Section(SurfaceSection::Material)),
         feathrise_editor_ui::EditorButtonClick::default(),
     )).id();
-    let revision = world.resource::<VegetationPresetEditorState>().ui_revision;
+    let revision = world.resource::<PresetWorkspaceState>().ui_revision;
     world.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     world.write_message(NumericInputCommitted {
         entity: field,
@@ -517,12 +517,12 @@ fn numeric_blur_keeps_the_pressed_section_alive_until_release() {
     let world = app.world_mut();
     assert_eq!(world.resource::<SurfacePresetEditorState>().tabs[0].draft.descriptor.tile_meters, 6.25);
     // 公共点击绑定相同实体的按下和松开，正文换代必须等到松开再发生。
-    assert_eq!(world.resource::<VegetationPresetEditorState>().ui_revision, revision);
+    assert_eq!(world.resource::<PresetWorkspaceState>().ui_revision, revision);
     world.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
     world.entity_mut(section).insert(feathrise_editor_ui::EditorButtonClick::triggered());
     app.update();
     assert_eq!(app.world().resource::<SurfacePresetEditorState>().tabs[0].section, SurfaceSection::Material);
-    assert!(app.world().resource::<VegetationPresetEditorState>().ui_revision > revision);
+    assert!(app.world().resource::<PresetWorkspaceState>().ui_revision > revision);
 }
 
 #[test]
@@ -553,7 +553,7 @@ fn shared_save_targets_the_active_surface_and_waits_for_its_current_numeric_comm
             crate::ui::world_session::sync_editor_world_controls,
         ));
     let world = app.world_mut();
-    world.resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Surface(1);
+    world.resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Surface(1);
     world.resource_mut::<SceneEditorState>().dirty = true;
     let slot = world.spawn(WorkbenchHeaderItem::Save).id();
     let save = world.spawn((SceneEditorActionButton(EditorAction::Save), EditorButtonClick::default(),
@@ -589,7 +589,7 @@ fn shared_save_targets_the_active_surface_and_waits_for_its_current_numeric_comm
         assert!(!app.world().resource::<SceneEditorState>().save_requested);
     }
     let world = app.world_mut();
-    world.resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Surface(other_tab);
+    world.resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Surface(other_tab);
     world.write_message(SaveSurfacePreset(1));
     app.update();
     assert_eq!(app.world().resource::<SurfacePresetEditorState>().status, "平铺尺寸须为大于 0 的有限米数");

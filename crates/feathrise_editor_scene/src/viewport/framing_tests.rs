@@ -47,7 +47,7 @@ fn app() -> App {
     })
     .init_resource::<SceneEditorNumericScrubMouseGuard>()
     .init_resource::<WaterNetworkEditState>()
-    .init_resource::<VegetationPresetEditorState>()
+    .init_resource::<PresetWorkspaceState>()
     .init_resource::<EditorGltfBrowserState>()
     .init_resource::<LayerCandidateState>()
     .init_resource::<SelectedPlacementViewportState>()
@@ -430,7 +430,7 @@ fn blocked_cross_scene_and_other_workspace_requests_are_discarded_without_replay
                 .advance(true, false, false),
             3 => {
                 app.world_mut()
-                    .resource_mut::<VegetationPresetEditorState>()
+                    .resource_mut::<PresetWorkspaceState>()
                     .active_tab = PresetWorkspaceTab::Document
             }
             4 => {
@@ -460,7 +460,7 @@ fn blocked_cross_scene_and_other_workspace_requests_are_discarded_without_replay
             .resource_mut::<SceneEditorState>()
             .new_scene_dialog_open = false;
         app.world_mut()
-            .resource_mut::<VegetationPresetEditorState>()
+            .resource_mut::<PresetWorkspaceState>()
             .active_tab = PresetWorkspaceTab::Scene;
         app.update();
         assert_eq!(

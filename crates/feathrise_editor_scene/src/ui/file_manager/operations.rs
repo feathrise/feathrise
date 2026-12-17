@@ -48,7 +48,7 @@ pub(super) fn control(
     mut surface_pickers: MessageReader<OpenSurfaceTexturePicker>,
     surface: (
         Option<Res<SurfacePresetEditorState>>,
-        Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+        Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
     ),
     mut requests: MessageReader<FileManagerCommand>,
     inputs: Query<&EditableText, With<super::components::FileNameInput>>,

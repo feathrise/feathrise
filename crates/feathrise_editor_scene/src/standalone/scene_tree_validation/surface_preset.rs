@@ -10,10 +10,9 @@ use crate::{
     resources::{SceneEditorState, SceneEditorViewportState},
     standalone::validation_fixture::reveal_property_control,
     types::EditorTool,
-    ui::vegetation_preset_editor::VegetationPresetEditorState,
 };
 use bevy::{prelude::*, tasks::futures::check_ready, ui::InteractionDisabled};
-use feathrise_editor_core::PresetWorkspaceTab;
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_surface_model::{
     SurfacePresetEditorState, components::SurfacePresetButton, types::SurfacePresetAction,
 };
@@ -117,7 +116,7 @@ impl PresetValidation {
                     .map_or_else(|| Stage::Open(self.measure_open.then(Instant::now)), Stage::Click)
             }
             Stage::Open(clicked) => {
-                let PresetWorkspaceTab::Surface(id) = world.resource::<VegetationPresetEditorState>().workspace.active_tab
+                let PresetWorkspaceTab::Surface(id) = world.resource::<PresetWorkspaceState>().active_tab
                 else { return Ok(None); };
                 let tabs = &world.resource::<SurfacePresetEditorState>().tabs;
                 if !matches!(tabs.as_slice(), [tab] if tab.id == id && tab.draft.descriptor.id == PRESET_ID) {
@@ -176,7 +175,7 @@ impl PresetValidation {
             }
             Stage::CloseInitial(id, frame) => {
                 // 宿主通用退出回执需要场景相机恢复。截图已完成，此处只关闭未修改的标签。
-                if world.resource::<VegetationPresetEditorState>().workspace.active_tab == PresetWorkspaceTab::Scene {
+                if world.resource::<PresetWorkspaceState>().active_tab == PresetWorkspaceTab::Scene {
                     Stage::ReturnInitial
                 } else {
                     let Some(button) = preset_button(world, SurfacePresetAction::CloseTab(id)) else { return Ok(None); };
@@ -212,7 +211,7 @@ impl PresetValidation {
     }
 
     pub(super) fn returned(&self, world: &World) -> Result<bool, String> {
-        if world.resource::<VegetationPresetEditorState>().workspace.active_tab != PresetWorkspaceTab::Scene {
+        if world.resource::<PresetWorkspaceState>().active_tab != PresetWorkspaceTab::Scene {
             return Ok(false);
         }
         let Some(view) = SceneView::active(world) else { return Ok(false); };

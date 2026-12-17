@@ -13,7 +13,6 @@ use crate::ui::{
     gltf_browser::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, SceneEditorGltfBrowserRow},
     scene_context_menu::{SceneMenuAction, SceneObjectKey, SceneObjectRow, visible_action_for_validation},
     sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
-    vegetation_preset_editor::VegetationPresetEditorState,
 };
 use bevy::{
     app::AppExit,
@@ -28,7 +27,7 @@ use crate::viewport::{components::{DocumentCanvas, ViewportCanvas, ViewportHost}
 use crate::{components::{SceneEditorActionButton, SceneEditorViewport}, types::EditorAction};
 use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
 use feathrise_editor_ui::animation_timeline::panel as timeline_panel;
-use feathrise_editor_core::PresetWorkspaceTab;
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -1006,7 +1005,7 @@ fn reopen_from_tree(world: &mut World, r: &mut Run, w: Entity, path: &std::path:
             if !details.contains(MENU_FILM_ID) || !details.contains("5.00") || !details.contains("演出菜单验收") {
                 return Ok(false);
             }
-            if world.resource::<VegetationPresetEditorState>().active_tab != PresetWorkspaceTab::Scene {
+            if world.resource::<PresetWorkspaceState>().active_tab != PresetWorkspaceTab::Scene {
                 return Err("单击演出属性意外切换了中央场景标签".into());
             }
             if visible(world, |_: &crate::ui::asset_preview::components::AssetPreviewSidebarFrame| true).is_some() {
@@ -1131,7 +1130,7 @@ struct SceneLayout {
 }
 
 fn scene_layout(world: &mut World) -> Option<SceneLayout> {
-    if world.resource::<VegetationPresetEditorState>().active_tab != PresetWorkspaceTab::Scene {
+    if world.resource::<PresetWorkspaceState>().active_tab != PresetWorkspaceTab::Scene {
         return None;
     }
     Some(SceneLayout {
@@ -1307,7 +1306,7 @@ fn movie_failure(world: &mut World, r: &mut Run, window: Entity) -> Result<bool,
 }
 
 fn current_film_stays_open(world: &World) -> bool {
-    let workspace = world.resource::<VegetationPresetEditorState>();
+    let workspace = world.resource::<PresetWorkspaceState>();
     let docs = world.resource::<DocumentState>();
     workspace.active_tab == PresetWorkspaceTab::Scene
         && in_scene(docs)

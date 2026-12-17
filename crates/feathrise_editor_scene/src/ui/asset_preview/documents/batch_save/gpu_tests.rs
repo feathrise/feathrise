@@ -162,7 +162,7 @@ pub(in super::super) fn gpu_assert_batch_save(
 
     // 修正使用同一官方输入：保存全部工具条必须采用本帧确认后的完整草稿。
     app.world_mut().resource_scope(|world, mut docs: Mut<DocumentState>| {
-        docs.expand("无效配置.json".into(), &mut world.resource_mut::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()).unwrap();
+        docs.expand("无效配置.json".into(), &mut world.resource_mut::<feathrise_editor_core::PresetWorkspaceState>()).unwrap();
         docs.documents.iter_mut().find(|doc| doc.path == "无效配置.json").unwrap().mode = ViewMode::Edit;
     });
     frames(app, 5);
@@ -274,7 +274,7 @@ pub(in super::super) fn gpu_assert_batch_save(
 
 fn open_for_edit(app: &mut App, window: Entity, camera: Entity, path: &str) {
     app.world_mut().resource_scope(|world, mut documents: Mut<DocumentState>| {
-        documents.expand(path.into(), &mut world.resource_mut::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()).unwrap();
+        documents.expand(path.into(), &mut world.resource_mut::<feathrise_editor_core::PresetWorkspaceState>()).unwrap();
     });
     settle(app); // 原异步读取采用后才进入编辑，不直接构造或替换Document内容。
     assert_eq!(app.world().resource::<DocumentState>().current().unwrap().path, path);

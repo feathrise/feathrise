@@ -2,7 +2,7 @@
 
 use super::{components::*, constants::*, io, resources::DocumentState, types::*};
 use crate::asset_catalog::{DocumentFormat, document_format};
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     resources::{SceneEditorLayoutState, SceneEditorState},
     ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
@@ -102,7 +102,7 @@ impl DocumentState {
 
     /// 作者文件按类型进入对应工作区，继续共用磁盘读取、缓存与保存。
     pub(in super::super) fn open_file(
-        &mut self, path: String, workspace: &mut VegetationPresetEditorState,
+        &mut self, path: String, workspace: &mut PresetWorkspaceState,
         editor: &SceneEditorState, sidebar: Option<&mut SceneEditorSidebarState>,
     ) -> Result<(), String> {
         if super::cinematic::is_path(&path) {
@@ -147,7 +147,7 @@ impl DocumentState {
     pub(in super::super) fn expand(
         &mut self,
         path: String,
-        workspace: &mut VegetationPresetEditorState,
+        workspace: &mut PresetWorkspaceState,
     ) -> Result<(), String> {
         if super::cinematic::is_path(&path) {
             return Err("请从场景树或文件窗口打开剧情演出时间轴".into());
@@ -367,7 +367,7 @@ pub(super) fn sync_selection(
     preview: Res<super::super::types::AssetPreviewState>,
     editor: Res<SceneEditorState>,
     sidebar: Res<SceneEditorSidebarState>,
-    workspace: Option<Res<VegetationPresetEditorState>>,
+    workspace: Option<Res<PresetWorkspaceState>>,
     layout: Option<Res<SceneEditorLayoutState>>,
     replacement: Option<Res<super::search::AssetReplaceState>>,
     host_page: Option<Res<crate::workbench::WorkbenchHostPageState>>,

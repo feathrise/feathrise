@@ -7,6 +7,7 @@ use feathrise_editor_project_browser_model::file_operations::{
     FileOperation, FileOperationRequest, FileOperationService, NewFileKind,
 };
 
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     asset_catalog::{EditorAssetCatalog, request_asset_reveal},
     components::{SceneEditorActionButton, SceneEditorAssetRow, SceneEditorOrientationAxisEndpoint},
@@ -39,7 +40,6 @@ use crate::{
             EditorNavigatorTab, EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarState,
             SceneEditorSidebarTabButton,
         },
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
     viewport::{components::{ViewportCamera, ViewportHost}, snapping::{SnapAction, SnapButton}},
 };
@@ -1677,7 +1677,7 @@ pub(super) fn animation_picker_diagnostics(world: &mut World, assets: &Path) -> 
 
 fn active_model_tab(world: &World, path: &str) -> Option<TabWitness> {
     let media = world.get_resource::<AssetPreviewWorkspace>()?;
-    let workspace = world.get_resource::<VegetationPresetEditorState>()?;
+    let workspace = world.get_resource::<PresetWorkspaceState>()?;
     let tab = media.expanded.as_ref()?;
     (media.active(workspace.active_tab) && tab.path == path).then(|| TabWitness {
         active: tab.id,

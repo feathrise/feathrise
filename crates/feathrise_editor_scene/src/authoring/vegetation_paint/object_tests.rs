@@ -512,7 +512,7 @@ fn enable_real_save_shortcut(app: &mut App) {
         .init_resource::<feathrise_editor_ui::ActiveNumericInput>()
         .init_resource::<crate::resources::SceneDeletionTask>()
         .init_resource::<crate::authoring::WaterNetworkEditState>()
-        .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
+        .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
         .init_resource::<crate::ui::surface_preset_editor::SurfacePresetEditorState>()
         .init_resource::<crate::ui::water_preset_editor::WaterPresetEditorState>()
         .init_resource::<crate::ui::building_presets::BuildingPresetEditorState>()

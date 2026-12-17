@@ -7,7 +7,6 @@ use crate::{
     ui::{
         gameplay_sidebar::{GameplaySidebarPage, GameplaySidebarState},
         sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
     viewport::{
         SceneEditorBrushGizmos,
@@ -16,7 +15,7 @@ use crate::{
     },
 };
 use bevy::prelude::*;
-use feathrise_editor_core::PresetWorkspaceTab;
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_scene_content::SceneId;
 
 #[derive(Message)]
@@ -59,7 +58,7 @@ fn start(
     session: Res<EditorAuthoringSession>,
     mut s: ResMut<Studio>,
     mut drawing: ResMut<LocationDrawing>,
-    world_tab: Res<VegetationPresetEditorState>,
+    world_tab: Res<PresetWorkspaceState>,
     mut editor: ResMut<SceneEditorState>,
     mut mode: ResMut<ViewportModeState>,
 ) {
@@ -118,7 +117,7 @@ fn pick(
     mut mode: ResMut<ViewportModeState>,
     sidebar: Res<SceneEditorSidebarState>,
     pages: Res<GameplaySidebarState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     pointer: PlanePointer,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,

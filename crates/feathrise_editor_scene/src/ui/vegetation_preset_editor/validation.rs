@@ -1,5 +1,6 @@
 //! 在本轮夹具窗口用正式预设按钮和数值输入验证逐档预览、保存与重开。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use bevy::{
     app::AppExit,
     input::{ButtonState, keyboard::{Key, KeyboardInput}},
@@ -132,7 +133,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         }
         Opened => {
             let state = world.resource::<VegetationPresetEditorState>();
-            let Some(draft) = state.active_draft() else { return Ok(false); };
+            let Some(draft) = state.active_draft(world.resource::<PresetWorkspaceState>().active_tab) else { return Ok(false); };
             if run.duplicate {
                 let registry = world.resource::<VegetationPresetRegistry>();
                 if draft.descriptor.id == source_id
@@ -208,7 +209,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         }
         CheckCoverage => {
             let state = world.resource::<VegetationPresetEditorState>();
-            let Some(draft) = state.active_draft() else { return Ok(false); };
+            let Some(draft) = state.active_draft(world.resource::<PresetWorkspaceState>().active_tab) else { return Ok(false); };
             if !draft.blade_lod().is_some_and(|(index, lod)| index == 1 && lod.outer_radius == 7.0)
                 || draft.dirty() == run.reopen
             { return Ok(false); }
@@ -246,7 +247,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         }
         CheckWind => {
             let state = world.resource::<VegetationPresetEditorState>();
-            let Some(draft) = state.active_draft() else { return Ok(false); };
+            let Some(draft) = state.active_draft(world.resource::<PresetWorkspaceState>().active_tab) else { return Ok(false); };
             let VegetationPresetRuntime::Blade { motion, .. } = &draft.descriptor.runtime else {
                 return Err("草本预设失去正式运动配置".into());
             };
@@ -272,7 +273,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             let registry = world.resource::<VegetationPresetRegistry>();
             let state = world.resource::<VegetationPresetEditorState>();
             if registry.revision > run.registry_revision && !state.busy()
-                && state.active_draft().is_some_and(|draft| !draft.needs_save() && registry.resolve(&run.target_id) == Some(&draft.descriptor))
+                && state.active_draft(world.resource::<PresetWorkspaceState>().active_tab).is_some_and(|draft| !draft.needs_save() && registry.resolve(&run.target_id) == Some(&draft.descriptor))
             {
                 run.evidence.insert("save_receipt".into(), json!({"status":state.status, "registry_revision":registry.revision}));
                 return Ok(true);

@@ -97,7 +97,7 @@ pub(crate) fn poll_asset_scan(
     mut editor: ResMut<SceneEditorState>,      // 完整定位成功后写 selected_asset 触发现有预览。
     mut sidebar: ResMut<SceneEditorSidebarState>, // 与本帧最终左侧导航核对取消责任。
     mut preview_focus: Option<ResMut<crate::ui::asset_preview::AssetPreviewFocus>>, // 成功定位与点击文件具有相同预览意图。
-    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>, // 只记录当前标签，不读取作者内容。
+    workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>, // 只记录当前标签，不读取作者内容。
     mut visits: Option<ResMut<Messages<crate::ui::asset_shortcuts::AssetVisited>>>,
     mut tree: Option<ResMut<feathrise_editor_animation_model::request::GlbTreeSelection>>,
 ) {
@@ -145,7 +145,7 @@ pub(crate) fn handle_asset_row_clicks(
     mut sidebar: Option<ResMut<SceneEditorSidebarState>>, // 原最小目录夹具可省略；正式UI必须按左侧导航拒绝旧按下。
     layout: Option<Res<SceneEditorLayoutState>>,
     mut preview_focus: Option<ResMut<crate::ui::asset_preview::AssetPreviewFocus>>, // 独立目录测试可不安装预览；正式编辑器始终共享此资源。
-    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>, // 浏览归属于当前标签，保留其未保存草稿。
+    workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>, // 浏览归属于当前标签，保留其未保存草稿。
     time: Option<Res<Time<Real>>>, // 编辑器暂停不影响双击时间窗；无时钟的最小目录测试仍可单击。
     mut opens: Option<ResMut<Messages<OpenAssetPreview>>>,
     mut visits: Option<ResMut<Messages<crate::ui::asset_shortcuts::AssetVisited>>>,

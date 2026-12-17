@@ -1,12 +1,12 @@
 //! GLB 场景树的数据适配。行池、布局及树交互由公共场景树承载。
 
 use super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     SceneEditorSystemSet,
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::{
         sidebars::{EditorNavigatorTab, EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
 };
 use bevy::{
@@ -340,7 +340,7 @@ pub(in crate::ui) fn weight_pick(tree: &data::Index, raw: usize) -> Option<super
 
 pub(super) fn current_source(
     state: &TreeState, documents: &DocumentState, media: &AssetPreviewWorkspace,
-    preview: &AssetPreviewState, workspace: &VegetationPresetEditorState,
+    preview: &AssetPreviewState, workspace: &PresetWorkspaceState,
 ) -> bool {
     let Some((tab, path)) = media.model_tool_target(workspace.active_tab) else { return false; };
     let Some(model) = preview.model.as_ref() else { return false; };
@@ -383,7 +383,7 @@ pub(super) fn weight_row_input(
     documents: Res<DocumentState>,
     media: Res<AssetPreviewWorkspace>,
     preview: Res<AssetPreviewState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
     browser: Option<Res<crate::ui::gltf_browser::EditorGltfBrowserState>>,
     clicks: Query<(&Slot, &EditorButtonClick, Option<&crate::ui::gltf_browser::SceneEditorGltfBrowserRow>),
@@ -467,7 +467,7 @@ pub(super) struct PoseWeightSelection<'w> {
     documents: Option<Res<'w, DocumentState>>,
     media: Option<Res<'w, AssetPreviewWorkspace>>,
     preview: Option<Res<'w, AssetPreviewState>>,
-    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, PresetWorkspaceState>>,
     binding: Option<Res<'w, super::animation::WeightBinding>>,
 }
 
@@ -501,7 +501,7 @@ fn animation_row_input(
     documents: Res<DocumentState>,
     media: Res<AssetPreviewWorkspace>,
     preview: Res<AssetPreviewState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     mut animation: Option<ResMut<super::animation::AnimationEditorState>>,
     browser: Option<Res<crate::ui::gltf_browser::EditorGltfBrowserState>>,
     binding: Option<Res<super::animation::WeightBinding>>,
@@ -538,7 +538,7 @@ fn animation_row_input(
 fn update(
     editor: Res<SceneEditorState>,
     documents: Res<DocumentState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     media: Res<AssetPreviewWorkspace>,
     preview: Res<AssetPreviewState>,
     mut directory: ResMut<crate::ui::gltf_browser::EditorGltfBrowserState>,
@@ -658,7 +658,7 @@ pub(crate) struct TreeView<'w> {
     state: Option<Res<'w, TreeState>>,
     documents: Option<Res<'w, DocumentState>>,
     media: Option<Res<'w, AssetPreviewWorkspace>>,
-    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, PresetWorkspaceState>>,
     preview: Option<Res<'w, AssetPreviewState>>,
     animation: Option<Res<'w, super::animation::AnimationEditorState>>,
     binding: Option<Res<'w, super::animation::WeightBinding>>,
@@ -999,7 +999,7 @@ pub(crate) enum ViewportRows {
 pub(crate) struct TreeInput<'w> {
     state: Option<ResMut<'w, TreeState>>,
     media: Option<Res<'w, AssetPreviewWorkspace>>,
-    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, PresetWorkspaceState>>,
     preview: Option<Res<'w, AssetPreviewState>>,
     documents: Option<Res<'w, DocumentState>>,
     hosted: Option<Res<'w, crate::workbench::WorkbenchModel>>,
@@ -1287,7 +1287,7 @@ pub(crate) fn validation_header(world: &mut World) -> Option<(Entity, bool)> {
     let root = world.query_filtered::<Entity, With<crate::ui::gltf_browser::SceneTreeRootRow>>()
         .single(world).ok()?;
     let active = central_glb(world.get_resource::<AssetPreviewWorkspace>()?,
-        world.get_resource::<VegetationPresetEditorState>()?.active_tab).is_some();
+        world.get_resource::<PresetWorkspaceState>()?.active_tab).is_some();
     Some((root, active))
 }
 
@@ -1621,7 +1621,7 @@ mod selection_tests {
             .init_resource::<SceneEditorState>()
             .init_resource::<SceneEditorSidebarState>()
             .init_resource::<SceneEditorNumericScrubMouseGuard>()
-            .init_resource::<VegetationPresetEditorState>()
+            .init_resource::<PresetWorkspaceState>()
             .init_resource::<EditorAuthoringSession>()
             .insert_resource(browser)
             .init_resource::<GlbTreeSelection>()
@@ -1637,7 +1637,7 @@ mod selection_tests {
             .add_systems(Update, collect_picks.after(weight_row_input).in_set(SceneEditorSystemSet::Input));
         install(&mut app); // 使用正式安装顺序，验证配置页选骨与公共树分派同帧衔接。
         app.world_mut().resource_mut::<SceneEditorState>().open = true;
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
         let mut sidebar = app.world_mut().resource_mut::<SceneEditorSidebarState>();
         sidebar.navigator = EditorNavigatorTab::SceneTree;
         sidebar.scene_tree.compact = false; // 下方会按完整目录的行号依次点击网格、蒙皮和骨骼。

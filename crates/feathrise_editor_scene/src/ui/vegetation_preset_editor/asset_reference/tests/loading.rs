@@ -16,8 +16,7 @@ fn loading_cancels_without_writing_after_navigation_close_or_timeout() {
         let original = app
             .world()
             .resource::<VegetationPresetEditorState>()
-            .active_draft()
-            .unwrap()
+            .tabs[0].draft
             .descriptor
             .clone(); // 完整原值。
         {
@@ -31,7 +30,7 @@ fn loading_cancels_without_writing_after_navigation_close_or_timeout() {
             } // 测试超时，不真的等待一分钟。
             state.asset_reference = Some(pending); // 使用同一请求槽。
             if reason == 1 {
-                state.active_draft_mut().unwrap().section = PresetEditorSection::BladeLod;
+                state.single_draft_mut().section = PresetEditorSection::BladeLod;
             } // 已离开原字段分区。
         }
         if reason == 2 {
@@ -40,7 +39,7 @@ fn loading_cancels_without_writing_after_navigation_close_or_timeout() {
         app.update(); // 三种路径都应在任何落值前短路。
         let state = app.world().resource::<VegetationPresetEditorState>(); // 检查生产采用边界。
         assert!(state.asset_reference.is_none()); // 没有悬挂busy状态。
-        assert_eq!(state.active_draft().unwrap().descriptor, original); // 原引用及其他全部参数保留。
+        assert_eq!(state.tabs[0].draft.descriptor, original); // 原引用及其他全部参数保留。
     }
 }
 
@@ -69,8 +68,7 @@ fn model_hot_reload_invalidates_the_visible_picker_without_writing() {
     let original = app
         .world()
         .resource::<VegetationPresetEditorState>()
-        .active_draft()
-        .unwrap()
+        .tabs[0].draft
         .descriptor
         .clone(); // 所有路径原值。
     {
@@ -87,6 +85,6 @@ fn model_hot_reload_invalidates_the_visible_picker_without_writing() {
     app.update(); // 消息系统应取消旧编号选择。
     let state = app.world().resource::<VegetationPresetEditorState>(); // 原字段不能被热更顺带覆盖。
     assert!(state.asset_reference.is_none()); // 旧按钮票据失去请求。
-    assert_eq!(state.active_draft().unwrap().descriptor, original); // 无草稿副作用。
+    assert_eq!(state.tabs[0].draft.descriptor, original); // 无草稿副作用。
     assert!(state.status.contains("热更新")); // 给出可以重新选择的具体诊断。
 }

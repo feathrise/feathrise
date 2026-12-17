@@ -13,7 +13,7 @@ use super::types::{
 };
 use crate::resources::SceneEditorState;
 use crate::ui::scene::FONT_PATH;
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 
 #[derive(Default)]
 pub(super) struct WaterListCache {
@@ -140,7 +140,7 @@ pub(super) fn sync_panel(
 /// 输入只更新本标签的值、星号与页头。编辑中保留数字控件和样品挂载实体。
 pub(super) fn sync_document_badge(
     state: Res<WaterPresetEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     mut seen: Local<Option<(u64, u64, bool)>>,
     mut badges: Query<(Entity, &mut TextColor), With<WaterDocumentBadge>>,
     names: Query<Entity, With<super::components::WaterDocumentName>>,
@@ -191,7 +191,7 @@ type WaterButtonStyle<'a> = (
 
 pub(super) fn sync_button_styles(
     state: Res<WaterPresetEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     editor: Res<SceneEditorState>,
     registry: Option<Res<WaterPresetRegistry>>,
     mut cache: Local<WaterStyleCache>,
@@ -246,7 +246,7 @@ fn apply_style(
     background: &mut BackgroundColor,
     border: &mut BorderColor,
     state: &WaterPresetEditorState,
-    workspace: &VegetationPresetEditorState,
+    workspace: &PresetWorkspaceState,
     editor: &SceneEditorState,
     registry: Option<&WaterPresetRegistry>,
 ) {

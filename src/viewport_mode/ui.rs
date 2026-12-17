@@ -5,12 +5,12 @@ use feathrise_editor_ui::InteractionButton;
 use super::{RequestViewportMode, ViewportMode, ViewportModeState, components::*};
 use bevy::prelude::*;
 use feathrise_editor_core::ProjectLaunchButton;
+use feathrise_editor_core::PresetWorkspaceState;
 use feathrise_editor_scene::{
     game_authoring::scene_api::{
         resources::SceneEditorState,
         ui::{
             asset_preview::AssetPreviewWorkspace,
-            vegetation_preset_editor::VegetationPresetEditorState,
         },
     },
     standalone::viewport_projection,
@@ -150,7 +150,7 @@ pub(super) fn present(
     state: Res<ViewportModeState>,
     central_view: (
         Option<Res<SceneEditorState>>,
-        Option<Res<VegetationPresetEditorState>>,
+        Option<Res<PresetWorkspaceState>>,
         Option<Res<AssetPreviewWorkspace>>,
         Option<Res<WorkbenchHostPageState>>,
     ),

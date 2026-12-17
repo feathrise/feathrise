@@ -1,4 +1,5 @@
 //! 将植被业务字段与官方输入焦点同步；活动字段保持实体、选区与IME组合态。
+use feathrise_editor_core::PresetWorkspaceState;
 use super::super::fields::field_value; // 强类型草稿读取。
 use super::super::types::{PresetEditorFieldText, PresetField, VegetationPresetEditorState}; // 本域字段身份。
 use crate::resources::SceneEditorState; // F12生命周期。
@@ -36,7 +37,8 @@ pub(in super::super) fn text_bundle(value: &str, field: PresetField) -> impl Bun
 /// 按钮运行后确定焦点；取消时恢复草稿，正常打字不覆盖官方编辑状态。
 pub(in super::super) fn sync_text_focus(
     // 本域不接管其它文本编辑器的焦点。
-    state: Res<VegetationPresetEditorState>, // 按钮完成后的业务字段。
+    state: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>, // 按钮完成后的业务字段。
     editor: Res<SceneEditorState>,             // 关闭状态用于释放焦点。
     browser: Option<Res<crate::resources::SceneBrowserState>>, // 文件夹模态拥有焦点优先权。
     numeric: Option<Res<feathrise_editor_ui::ActiveNumericInput>>, // 数值精确编辑不被底层名称抢焦点。
@@ -66,7 +68,7 @@ pub(in super::super) fn sync_text_focus(
             if focus.get() == Some(entity) {
                 focus.clear();
             } // 不清除其他域焦点。
-            if let Some(draft) = state.active_draft() {
+            if let Some(draft) = state.active_draft(workspace.active_tab) {
                 // 关闭标签后等待实体回收。
                 let value = field_value(&draft.descriptor, marker.0).unwrap_or_default(); // 已提交草稿仍是非活动字段的事实来源。
                 if editable.value().to_string() != value {
@@ -167,10 +169,11 @@ mod tests {
         let descriptor = catalog.presets.into_iter().next().unwrap(); // 只取一个完整合法预设。
         let original = descriptor.label.clone(); // 取消后的期望值。
         let mut state = VegetationPresetEditorState::default(); // 测试独立会话。
-        state.open_draft(PresetDraft::new(PresetDraftMode::Create, descriptor)); // 建立真实活动标签。
+        let mut workspace = feathrise_editor_core::PresetWorkspaceState::default();
+        state.open_draft(&mut workspace, PresetDraft::new(PresetDraftMode::Create, descriptor)); // 建立真实活动标签。
         state.active_field = Some(PresetField::Label); // 模拟已进入名称编辑。
         let mut app = App::new(); // 不启动窗口及渲染。
-        app.insert_resource(state)
+        app.insert_resource(workspace).insert_resource(state)
             .insert_resource(SceneEditorState {
                 open: true,
                 ..default()

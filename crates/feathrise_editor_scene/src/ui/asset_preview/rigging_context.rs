@@ -9,11 +9,11 @@ use super::{
     resources::{RiggingState, Session},
     types::*,
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     resources::*,
     ui::{
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 
@@ -22,7 +22,7 @@ struct ReferenceContext<'w> {
     media: Option<Res<'w, AssetPreviewWorkspace>>,
     preview: Option<Res<'w, AssetPreviewState>>,
     documents: Option<Res<'w, DocumentState>>,
-    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, PresetWorkspaceState>>,
 }
 
 impl ReferenceContext<'_> {
@@ -116,7 +116,7 @@ pub(super) struct Context<'w, 's> {
     pub preview: Res<'w, AssetPreviewState>,
     documents: Res<'w, DocumentState>,
     media: Res<'w, AssetPreviewWorkspace>,
-    workspace: Res<'w, VegetationPresetEditorState>,
+    workspace: Res<'w, PresetWorkspaceState>,
     editor: Res<'w, SceneEditorState>,
     sidebar: Res<'w, SceneEditorSidebarState>,
     gltfs: Option<Res<'w, Assets<Gltf>>>,

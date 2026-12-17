@@ -47,12 +47,12 @@ fn scene_and_glb_share_the_toolbar_but_only_the_active_host_accepts_clicks() {
         AssetPreviewContent, AssetPreviewModelSession, AssetPreviewPhase, ExpandedAssetPreview,
     }};
     use crate::ui::sidebars::EditorRightSidebarTab;
-    use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+    use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
     use super::super::mesh_edit_ui::{self, MeshEditButton};
 
     let mut app = app();
     app.init_resource::<MeshEditState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .add_systems(Update, (mesh_edit_ui::input, mesh_edit_ui::style).chain().after(style));
     use bevy::ecs::system::RunSystemOnce;
     use crate::viewport::{components::{MediaSurface, ViewportWorkspace}, scene::DocumentViewport};
@@ -92,7 +92,7 @@ fn scene_and_glb_share_the_toolbar_but_only_the_active_host_accepts_clicks() {
     assert_eq!(app.world().get::<Node>(root).unwrap().display, Display::Flex);
 
     // 先切换文档会话，旧上下文留在队列里的点击必须失效。
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
     app.world_mut().entity_mut(button).insert(EditorButtonClick::triggered());
     app.update();
     assert!(app.world().resource::<MeshEditState>().request.is_none());
@@ -196,9 +196,9 @@ fn vertical_mode_tools_own_the_only_modes_and_header_reveals_context_controls_ex
     let global = world.query_filtered::<Entity, With<GlobalModeToolbar>>().single(world).unwrap();
     assert_eq!(world.get::<Children>(global).unwrap().len(), 1); // 顶栏仅保留筛选菜单，不再复制五种模式。
     assert!(world.get::<ControlsRoot>(global).is_none()); // 空间笔刷只挂到唯一的视口菜单宿主。
-    app.init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
-    app.world_mut().resource_mut::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>().active_tab =
-        crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Domain("fixture.domain", 1);
+    app.init_resource::<feathrise_editor_core::PresetWorkspaceState>();
+    app.world_mut().resource_mut::<feathrise_editor_core::PresetWorkspaceState>().active_tab =
+        feathrise_editor_core::PresetWorkspaceTab::Domain("fixture.domain", 1);
     press(&mut app, ViewportMode::Move);
     assert_mode(&mut app, ViewportMode::Rotate); // 全局位置不能让预设文档借隐藏场景模式取得操作权。
 }

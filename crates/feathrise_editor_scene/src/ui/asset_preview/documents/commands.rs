@@ -4,7 +4,7 @@ use super::{components::SharedDocumentTarget, resources::DocumentState, types::{
 use super::super::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace};
 use crate::{components::SceneEditorActionButton, types::EditorAction};
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use bevy::{ecs::system::SystemParam, prelude::*};
 use super::animation_controller::Studio;
 use crate::resources::SceneEditorState;
@@ -177,7 +177,7 @@ pub(crate) struct DocumentCommands<'w> {
     documents: Option<Res<'w, DocumentState>>,
     studio: Option<Res<'w, Studio>>,
     layouts: Option<Res<'w, UiLayouts>>,
-    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, PresetWorkspaceState>>,
     text_guard: Option<Res<'w, crate::resources::EditorTextInputGuard>>,
     animation: Option<Res<'w, AnimationEditorState>>,
     media: Option<Res<'w, AssetPreviewWorkspace>>,
@@ -245,7 +245,7 @@ fn receive(
     mut documents: ResMut<DocumentState>,
     studio: Option<Res<Studio>>,
     editor: Res<SceneEditorState>,
-    workspace: Option<Res<VegetationPresetEditorState>>,
+    workspace: Option<Res<PresetWorkspaceState>>,
     media: Option<Res<AssetPreviewWorkspace>>,
     preview: Option<Res<AssetPreviewState>>,
     sidebar: Option<Res<SceneEditorSidebarState>>,
@@ -311,8 +311,8 @@ mod tests {
     #[test]
     fn shared_header_expires_pressed_save_when_the_preset_tab_changes() {
         let mut app = App::new();
-        app.init_resource::<VegetationPresetEditorState>().add_systems(Update, bind);
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Surface(1);
+        app.init_resource::<PresetWorkspaceState>().add_systems(Update, bind);
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Surface(1);
         let save = app.world_mut().spawn((SceneEditorActionButton(EditorAction::Save), EditorButtonClick::default())).id();
         app.update();
 
@@ -327,7 +327,7 @@ mod tests {
             app.world_mut().entity_mut(save).insert(EditorButtonClick::triggered());
             app.update();
             assert!(app.world().get::<EditorButtonClick>(save).unwrap().is_clicked());
-            app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = next;
+            app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = next;
             app.update();
             assert!(!app.world().get::<EditorButtonClick>(save).unwrap().is_clicked());
         }
@@ -368,7 +368,7 @@ mod tests {
                     model: Some(AssetPreviewModelSession::new(7, default())), ..default() })
                 .insert_resource(animation)
                 .add_systems(Update, bind.before(crate::ui::actions::handle_editor_action_buttons));
-            app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+            app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
             install(&mut app);
             let undo = app.world_mut().spawn((SceneEditorActionButton(EditorAction::Undo), EditorButtonClick::default())).id();
             let save = app.world_mut().spawn((SceneEditorActionButton(EditorAction::Save), EditorButtonClick::default())).id();
@@ -451,7 +451,7 @@ mod tests {
     #[test]
     fn central_controller_shortcut_precedes_the_visible_domain_tool() {
         use crate::ui::sidebars::{EditorLeftSidebarTab, EditorRightSidebarTab, SceneEditorSidebarState};
-        use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+        use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
         let fixture = super::super::tests::Fixture::new();
         let path = "按键.animation_controller.json";
         std::fs::write(fixture.root.join(path), "{}").unwrap();
@@ -464,7 +464,7 @@ mod tests {
             central_active: true, visible: true, documents: vec![doc], ..default() })
             .insert_resource(crate::game_authoring::DomainToolLabels([("fixture.tool", "插件工具".into())].into()))
             .init_resource::<SceneEditorSidebarState>();
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Document;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Document;
         {
             let mut sidebar = app.world_mut().resource_mut::<SceneEditorSidebarState>();
             sidebar.left = EditorLeftSidebarTab::Domain("fixture.tool");

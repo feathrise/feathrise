@@ -24,7 +24,7 @@ pub(super) struct PreviewInputContext<'w, 's> {
     sidebar: Res<'w, SceneEditorSidebarState>,
     layout: Option<Res<'w, crate::resources::SceneEditorLayoutState>>,
     central: Option<Res<'w, super::AssetPreviewWorkspace>>,
-    workspace: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, feathrise_editor_core::PresetWorkspaceState>>,
     settings: Option<Res<'w, crate::resources::SceneEditorSettingsState>>,
     numeric: Res<'w, SceneEditorNumericScrubMouseGuard>,
     active_numeric: Res<'w, ActiveNumericInputScrub>,

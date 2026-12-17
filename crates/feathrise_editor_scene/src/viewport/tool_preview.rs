@@ -102,9 +102,9 @@ fn tool_layers_never_reveal_a_rigid_body_hidden_by_the_editor() {
 
 #[test]
 fn switching_documents_clears_scene_tools_before_the_asset_draws() {
+    use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
     use crate::{
         authoring::{EditorAuthoringSession, test_heightfield_draft}, resources::SceneEditorState,
-        ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
         viewport::{SelectedWaterViewportState, components::{DocumentCanvas, ViewportCanvas},
             context::scene_document, draw_selected_water_highlight_frame},
     };
@@ -113,7 +113,7 @@ fn switching_documents_clears_scene_tools_before_the_asset_draws() {
     let mut water = SelectedWaterViewportState::default();
     water.set_still_water_center_for_tests(&session, "lake", Vec3::ZERO);
     app.insert_resource(SceneEditorState { open: true, ..default() }).insert_resource(water)
-        .init_resource::<VegetationPresetEditorState>().init_resource::<AuthorToolFrame>()
+        .init_resource::<PresetWorkspaceState>().init_resource::<AuthorToolFrame>()
         .init_resource::<foreground::Foreground>().add_systems(First, clear)
         .add_systems(Update, draw_selected_water_highlight_frame.run_if(scene_document));
     let canvas = app.world_mut().spawn((DocumentCanvas, ViewportCanvas(ViewportHost::Scene))).id();
@@ -123,7 +123,7 @@ fn switching_documents_clears_scene_tools_before_the_asset_draws() {
         (PresetWorkspaceTab::AssetPreview, ViewportHost::Asset, 0),
         (PresetWorkspaceTab::Scene, ViewportHost::Scene, 1),
     ] {
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = tab;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = tab;
         app.world_mut().entity_mut(canvas).insert(ViewportCanvas(host));
         app.update();
         assert_eq!(app.world().resource::<AuthorToolFrame>().preview.items.len(), count);

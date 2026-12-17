@@ -304,7 +304,7 @@ fn tooltip_gpu_actual_hover_clipping_three_themes_and_scaled_roots() {
     .init_resource::<EditorSettings>()
     .init_resource::<SceneEditorSettingsState>()
     .init_resource::<SceneEditorNumericScrubMouseGuard>()
-    .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
+    .init_resource::<feathrise_editor_core::PresetWorkspaceState>();
     let draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
     let map = draft.scene_id.clone();
     app.insert_resource(State::new(feathrise_scene_core::state::ScenePhase::Active))

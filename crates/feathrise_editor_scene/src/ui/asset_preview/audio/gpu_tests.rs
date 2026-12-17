@@ -1,5 +1,6 @@
 //! 真实GPU和鼠标命中验证音频侧栏/中央迁移；临时静音PCM避免验证时干扰作者，输出设备缺失必须明确失败。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use super::super::{components::*, resources::*, types::*, workspace};
@@ -8,7 +9,7 @@ use crate::{
     components::{SceneEditorAssetRow, SceneEditorPresetTabScroll, SceneEditorRoot},
     resources::*,
     types::EditorAssetEntry,
-    ui::{sidebars::*, vegetation_preset_editor::*},
+    ui::sidebars::*,
 };
 use bevy::{
     asset::AssetPlugin,
@@ -350,7 +351,7 @@ impl Fixture {
         .init_resource::<SceneBrowserState>()
         .init_resource::<SceneDeletionTask>()
         .init_resource::<crate::authoring::TerrainExternalChangeState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<SceneEditorLayoutState>()
         .init_resource::<EditorAssetCatalog>()
         .insert_resource(sidebar_state)

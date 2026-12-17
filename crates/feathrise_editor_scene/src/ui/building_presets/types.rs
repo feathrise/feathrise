@@ -200,8 +200,8 @@ pub(crate) struct BuildingPresetEditorState {
     pub(super) next_tab_id: u64,       // 零号保留给未初始化。
     pub(super) ui_revision: u64,       // 动态中央子树只在显式变化时重建。
     pub(super) delete_confirmation_id: Option<String>, // 两次删除必须指向同一规范项。
-    pub(super) active_field: Option<BuildingPresetField>, // 当前唯一字符输入字段。
-    pub(super) input_buffer: String,   // 已确认文字或 ASCII 数值。
+    pub(super) active_field: Option<BuildingPresetField>, // 当前文本或数值控件，供退出保护和页签徽记使用。
+    pub(super) input_buffer: String,   // 官方文本值或公共数字框上次编辑内容，供拒绝后继续修正。
     pub(super) write_task: Option<Task<Result<BuildingCatalogWriteResult, String>>>, // 单在途 IO。
     pub(super) adoption: Option<BuildingCatalogAdoption>, // 文件成功后继续等待热采用。
     pub(super) status: String,         // 左栏和底栏共享明确反馈。
@@ -253,14 +253,15 @@ impl BuildingPresetEditorState {
     }
 
     /// 返回共享工作区当前活动的建筑草稿。
-    pub(super) fn active_draft(&self, active: PresetWorkspaceTab) -> Option<&BuildingDraft> {
+    pub(super) fn active_tab(&self, active: PresetWorkspaceTab) -> Option<&BuildingTab> {
         let PresetWorkspaceTab::Building(id) = active else {
             return None; // 其他内容域不能借用建筑字段。
         };
-        self.tabs
-            .iter()
-            .find(|tab| tab.id == id)
-            .map(|tab| &tab.draft)
+        self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    pub(super) fn active_draft(&self, active: PresetWorkspaceTab) -> Option<&BuildingDraft> {
+        self.active_tab(active).map(|tab| &tab.draft)
     }
 
     /// 返回共享工作区当前活动建筑草稿的可变引用。

@@ -192,9 +192,7 @@ mod tests {
             WaterPresetEditorState,
         }; // 复用正式会话类型。
         use crate::ui::text_input::EditorTextInputGuard;
-        use crate::ui::vegetation_preset_editor::{
-            PresetWorkspaceTab, VegetationPresetEditorState,
-        }; // 当前共享标签身份。
+        use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState}; // 当前共享标签身份。
         use bevy::input::keyboard::KeyboardInput; // 业务快捷键消息。
         use bevy::input_focus::{FocusCause, InputFocus}; // 官方唯一输入焦点。
         use bevy::prelude::*; // 构造最小业务 App。
@@ -203,7 +201,7 @@ mod tests {
         let id = state.open_draft(WaterDraft::new(WaterDraftMode::Create, descriptor())); // 使用已有有效描述符夹具。
         state.active_field = Some(WaterPresetField::Label); // 模拟名称已经聚焦。
         let revision = state.ui_revision; // 输入变化唤醒局部徽章与数值显示。
-        let mut workspace = VegetationPresetEditorState::default(); // 设置水体为活动正文。
+        let mut workspace = PresetWorkspaceState::default(); // 设置水体为活动正文。
         workspace.active_tab = PresetWorkspaceTab::Water(id); // 使用真实稳定标签 ID。
         let tree_revision = workspace.ui_revision;
         let mut app = App::new(); // 无渲染业务回归。
@@ -231,7 +229,7 @@ mod tests {
         let state = app.world().resource::<WaterPresetEditorState>(); // 检查生产状态。
         assert_eq!(state.input_buffer, "碧波湖水"); // 中文只进入字段缓冲。
         assert!(state.ui_revision > revision);
-        assert_eq!(app.world().resource::<VegetationPresetEditorState>().ui_revision, tree_revision); // 字符更新不重建正文。
+        assert_eq!(app.world().resource::<PresetWorkspaceState>().ui_revision, tree_revision); // 字符更新不重建正文。
         assert_eq!(state.tabs[0].draft.descriptor.label, "湖"); // 显式提交前保持原草稿。
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(entity)); // 输入实体和焦点保持稳定。
         app.world_mut()
@@ -259,6 +257,6 @@ mod tests {
         assert_eq!(state.input_buffer, "最后确认字"); // 最新字必须在失焦返回前读回，而非沿用上一帧缓冲。
         assert_eq!(state.active_field, Some(WaterPresetField::Label)); // 其他输入域的Enter不能提交底层名称。
         assert!(state.ui_revision > revision);
-        assert_eq!(app.world().resource::<VegetationPresetEditorState>().ui_revision, tree_revision); // 字符更新不重建正文。
+        assert_eq!(app.world().resource::<PresetWorkspaceState>().ui_revision, tree_revision); // 字符更新不重建正文。
     } // 水体官方输入回归结束。
 }

@@ -1,11 +1,11 @@
 //! 统一面板请求与真实释放点击的集成回归，覆盖跨中央标签、坐标中心及取消身份。
 
 use super::*;
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     authoring::EditorAuthoringSession,
     resources::SceneEditorState,
-    ui::{sidebars::{EditorLeftSidebarTab, EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}},
+    ui::{sidebars::{EditorLeftSidebarTab, EditorRightSidebarTab, SceneEditorSidebarState}},
 };
 use bevy::{prelude::*, input::{ButtonState, keyboard::{Key, KeyboardInput}, mouse::MouseButtonInput}};
 use feathrise_scene_content::ScenePlacementAssetTarget;
@@ -18,7 +18,7 @@ fn page() -> (App, Entity) {
         state.placement_mode = crate::ui::terrain_objects::CreationPlacementMode::Viewport;
     }
     app.init_resource::<BasicShapeState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<crate::ui::courtyard::CourtyardUiState>()
         .init_asset::<StandardMaterial>()
         .add_systems(Update, systems::control_menu.after(crate::ui::terrain_objects::CreationRequestDispatch).before(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard).in_set(crate::SceneEditorSystemSet::Input))
@@ -92,10 +92,10 @@ fn real_start_button_only_arms_point_placement_after_release_and_the_request_is_
 fn shared_mesh_panel_opens_on_other_tabs_and_coordinate_creation_preserves_the_center() {
     for tab in [PresetWorkspaceTab::Document, PresetWorkspaceTab::AssetPreview] {
         let (mut app, _) = page();
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = tab;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = tab;
         app.world_mut().resource_mut::<BasicShapeState>().request_menu = true;
         app.update();
-        assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, tab);
+        assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, tab);
         let sidebar = app.world().resource::<SceneEditorSidebarState>();
         assert_eq!(sidebar.left, EditorLeftSidebarTab::Meshes);
         assert_eq!(sidebar.right, EditorRightSidebarTab::Tools);
@@ -106,17 +106,17 @@ fn shared_mesh_panel_opens_on_other_tabs_and_coordinate_creation_preserves_the_c
         assert_eq!(record.translation, [7.0, 8.0, 9.0]);
         assert!(matches!(record.asset_target, ScenePlacementAssetTarget::Cuboid { size_mm: [3000, 4000, 5000], collision: false, roughness_milli: 250, .. }));
         assert_eq!(session.undo.len(), 1);
-        assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, tab);
+        assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, tab);
     }
 }
 
 #[test]
 fn point_placement_switches_to_scene_and_esc_cancels_without_history() {
     let (mut app, window) = page();
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Document;
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Document;
     request(&mut app, None);
     app.update();
-    assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::Scene);
+    assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::Scene);
     assert!(is_cuboid_selection(app.world().resource::<SceneEditorState>()));
     app.world_mut().write_message(KeyboardInput { key_code: KeyCode::Escape, logical_key: Key::Escape, state: ButtonState::Pressed, text: None, repeat: false, window });
     app.update();
@@ -137,7 +137,7 @@ fn closing_or_changing_the_creation_scope_cancels_an_armed_cube_without_author_d
             1 => app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1,
             2 => app.world_mut().resource_mut::<crate::ui::terrain_objects::TerrainObjectsEditorState>().creation_source = crate::ui::terrain_objects::CreationSource::Clipmap,
             3 => app.world_mut().resource_mut::<crate::ui::terrain_objects::TerrainObjectsEditorState>().placement_mode = crate::ui::terrain_objects::CreationPlacementMode::Coordinates,
-            _ => app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Document,
+            _ => app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Document,
         }
         app.update();
         assert!(!is_cuboid_selection(app.world().resource::<SceneEditorState>()), "取消场景{case}");

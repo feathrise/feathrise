@@ -2,6 +2,7 @@
 
 use feathrise_editor_ui::UiInteraction;
 use super::{components::*, resources::AudioPreviewState, source::*, types::*, *};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     resources::*,
     ui::{
@@ -12,7 +13,6 @@ use crate::{
             },
         },
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
 };
 use bevy::{
@@ -91,7 +91,7 @@ fn app(fixture: &Fixture, path: &str) -> App {
         .init_resource::<SceneEditorLayoutState>()
         .init_resource::<SceneEditorSettingsState>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<AssetPreviewWorkspace>()
         .init_resource::<AssetPreviewState>()
         .init_resource::<DocumentState>()
@@ -523,7 +523,7 @@ fn audio_session_media_tabs_preserve_independent_positions_and_pause_on_author_p
         .resource_mut::<AssetPreviewWorkspace>()
         .expanded = Some(tab(1, "first.wav"));
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::AssetPreview;
     settle(&mut app);
     app.world_mut()
@@ -566,12 +566,12 @@ fn audio_session_media_tabs_preserve_independent_positions_and_pause_on_author_p
     );
     action(&mut app, AudioAction::Toggle);
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Scene;
     app.update();
     assert!(!app.world().resource::<AudioPreviewState>().playing);
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::AssetPreview;
     app.update();
     assert!(!app.world().resource::<AudioPreviewState>().playing);
@@ -593,7 +593,7 @@ fn renamed_active_audio_loads_from_the_new_file_and_restores_the_unpublished_cur
         .init_resource::<crate::game_authoring::ExternalAssetPreviewRequest>()
         .add_systems(Update, super::super::loading::sync_asset_preview_selection.before(drive::drive));
     app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(tab(1, original));
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
     settle(&mut app);
     assert!(ready(&app));
     {
@@ -634,7 +634,7 @@ fn audio_session_same_path_under_new_asset_root_cannot_inherit_old_tab_position(
         .resource_mut::<AssetPreviewWorkspace>()
         .expanded = Some(tab(1, "sound.wav"));
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::AssetPreview;
     settle(&mut app);
     app.world_mut()
@@ -769,10 +769,7 @@ fn audio_session_slider_volume_is_session_only_and_input_guard_discards_press() 
         editor_before
     );
     assert!(
-        app.world()
-            .resource::<VegetationPresetEditorState>()
-            .tabs
-            .is_empty()
+        app.world().resource::<PresetWorkspaceState>().active_tab == PresetWorkspaceTab::Scene
     );
     assert!(
         !app.world()

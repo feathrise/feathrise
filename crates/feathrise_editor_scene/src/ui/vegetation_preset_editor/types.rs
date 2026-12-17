@@ -3,6 +3,7 @@
 //! 【功能设计】场景视口是永久标签；每个新建或编辑预设拥有独立强类型草稿。
 //! 中央工作区只实例化活动标签、当前 LOD 与当前部件的字段，预设和 LOD 总量不设 UI 硬上限。
 
+use feathrise_editor_core::PresetWorkspaceState;
 mod asset_reference; // 单字段资产赋值的冻结目标、子资产游标与请求状态。
 mod ui;
 
@@ -174,11 +175,10 @@ pub(super) struct CatalogAdoption {
     pub(super) message: String,
 }
 
-/// F12 全局预设管理的唯一会话资源。
+/// 植被预设文档会话。当前活动页只向中央工作区查询，切换到其他工具时保留已打开的草稿。
 #[derive(Resource)]
 pub struct VegetationPresetEditorState {
     pub(crate) tabs: Vec<PresetEditorTabState>,
-    pub workspace: feathrise_editor_core::PresetWorkspaceState, // 原会话持有唯一工作区；其他功能只借用共享契约。
     pub(super) next_tab_id: u64,
     pub(super) delete_confirmation_id: Option<String>,
     pub(super) active_field: Option<PresetField>,
@@ -198,7 +198,6 @@ impl Default for VegetationPresetEditorState {
     fn default() -> Self {
         Self {
             tabs: Vec::new(),
-            workspace: feathrise_editor_core::PresetWorkspaceState::default(),
             next_tab_id: 1,
             delete_confirmation_id: None,
             active_field: None,
@@ -217,6 +216,19 @@ impl Default for VegetationPresetEditorState {
 }
 
 impl VegetationPresetEditorState {
+    #[cfg(test)]
+    pub(super) fn single_draft_mut(&mut self) -> &mut PresetDraft {
+        let [tab] = self.tabs.as_slice() else { panic!("测试夹具应只有一个标签") };
+        self.draft_mut(tab.id).unwrap()
+    }
+
+    /// 单文档夹具用真实标签身份安装独立的中央工作区。
+    #[cfg(test)]
+    pub(super) fn single_tab_workspace(&self) -> PresetWorkspaceState {
+        assert_eq!(self.tabs.len(), 1);
+        PresetWorkspaceState { active_tab: PresetWorkspaceTab::Vegetation(self.tabs[0].id), ..Default::default() }
+    }
+
     /// 已保存试玩只等待实际文件提交/采用，不因草稿脏位、只读模型检查或字段焦点阻止启动。
     pub(crate) fn saved_play_pending(&self) -> bool {
         self.write_task.is_some() || self.adoption.is_some()
@@ -246,8 +258,8 @@ impl VegetationPresetEditorState {
         ))
     }
 
-    pub(super) fn record_save_warning(&self, editor: &mut crate::resources::SceneEditorState) {
-        if let Some(draft) = self.active_draft() {
+    pub(super) fn record_save_warning(&self, active: PresetWorkspaceTab, editor: &mut crate::resources::SceneEditorState) {
+        if let Some(draft) = self.active_draft(active) {
             let target = crate::types::EditorStatusTarget::new(
                 &draft.descriptor.id,
                 &draft.descriptor.label,
@@ -308,34 +320,27 @@ impl VegetationPresetEditorState {
             || self.adoption.is_some()
     }
 
+    /// 关闭最后一份其他预设时沿用原返回规则，只查询仍打开的植被标签，不借用其草稿控制工作区。
+    pub(in crate::ui) fn fallback(state: Option<&Self>) -> PresetWorkspaceTab {
+        state.and_then(|state| state.tabs.last()).map_or(PresetWorkspaceTab::Scene, |tab| PresetWorkspaceTab::Vegetation(tab.id))
+    }
+
     /// 中央文档还原前只检查打开标签，不读取或修改预设内容。
     pub(crate) fn has_tab(&self, id: u64) -> bool {
         self.tabs.iter().any(|tab| tab.id == id)
     }
 
-    /// 返回活动预设标签 ID。
-    pub(super) const fn active_preset_tab_id(&self) -> Option<u64> {
-        match self.workspace.active_tab {
-            PresetWorkspaceTab::Scene | PresetWorkspaceTab::Document | PresetWorkspaceTab::AssetPreview => None,
-            PresetWorkspaceTab::Vegetation(id) => Some(id),
-            PresetWorkspaceTab::Surface(_)
-            | PresetWorkspaceTab::Water(_)
-            | PresetWorkspaceTab::Building(_)
-            | PresetWorkspaceTab::Domain(_, _) => None, // 应用作者域拥有独立会话。
-        }
-    }
-
     /// 返回活动预设草稿。
-    pub(super) fn active_draft(&self) -> Option<&PresetDraft> {
-        let id = self.active_preset_tab_id()?;
+    pub(super) fn active_draft(&self, active: PresetWorkspaceTab) -> Option<&PresetDraft> {
+        let PresetWorkspaceTab::Vegetation(id) = active else { return None; };
         self.tabs
             .iter()
             .find(|tab| tab.id == id)
             .map(|tab| &tab.draft)
     }
 
-    pub(in crate::ui) fn active_preset_needs_save(&self) -> Option<bool> {
-        self.active_draft().map(PresetDraft::needs_save)
+    pub(in crate::ui) fn active_preset_needs_save(&self, active: PresetWorkspaceTab) -> Option<bool> {
+        self.active_draft(active).map(PresetDraft::needs_save)
     }
 
     /// 新建与复制同时避开已保存项和各标签预留的身份，连续打开的草稿可按任意顺序保存。
@@ -346,8 +351,8 @@ impl VegetationPresetEditorState {
     }
 
     /// 返回活动预设草稿的可变引用。
-    pub(super) fn active_draft_mut(&mut self) -> Option<&mut PresetDraft> {
-        let id = self.active_preset_tab_id()?;
+    pub(super) fn active_draft_mut(&mut self, active: PresetWorkspaceTab) -> Option<&mut PresetDraft> {
+        let PresetWorkspaceTab::Vegetation(id) = active else { return None; };
         self.draft_mut(id)
     }
 
@@ -362,7 +367,7 @@ impl VegetationPresetEditorState {
     }
 
     /// 打开一个新草稿；编辑同一稳定预设时直接聚焦已有标签。
-    pub(super) fn open_draft(&mut self, draft: PresetDraft) -> u64 {
+    pub(super) fn open_draft(&mut self, workspace: &mut PresetWorkspaceState, draft: PresetDraft) -> u64 {
         if let PresetDraftMode::Edit { original_id } = &draft.mode
             && let Some(tab_id) = self
                 .tabs
@@ -372,8 +377,8 @@ impl VegetationPresetEditorState {
                 })
                 .map(|tab| tab.id)
         {
-            self.active_tab = PresetWorkspaceTab::Vegetation(tab_id);
-            self.touch_ui();
+            workspace.active_tab = PresetWorkspaceTab::Vegetation(tab_id);
+            workspace.touch_ui();
             return tab_id;
         }
         let id = self.next_tab_id;
@@ -383,22 +388,8 @@ impl VegetationPresetEditorState {
             draft,
             close_confirmation: false,
         });
-        self.active_tab = PresetWorkspaceTab::Vegetation(id);
-        self.touch_ui();
+        workspace.active_tab = PresetWorkspaceTab::Vegetation(id);
+        workspace.touch_ui();
         id
-    }
-}
-
-// 保留旧会话的字段访问路径与 Bevy 变更检测；共享状态仅在此处存一份。
-impl std::ops::Deref for VegetationPresetEditorState {
-    type Target = feathrise_editor_core::PresetWorkspaceState;
-    fn deref(&self) -> &Self::Target {
-        &self.workspace
-    }
-}
-
-impl std::ops::DerefMut for VegetationPresetEditorState {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.workspace
     }
 }

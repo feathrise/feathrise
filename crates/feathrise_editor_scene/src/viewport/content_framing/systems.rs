@@ -1,6 +1,6 @@
 //! 全图取景读取当前驻留内容；有界捕获真实网格包围盒，稀疏地形在单飞后台统计高度。
 use super::{sparse, types::*};
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     authoring::{EditorAuthoringSession, WaterNetworkEditState},
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState},
@@ -49,7 +49,7 @@ fn identity(world: &World) -> Option<Identity> {
             .get_resource::<WaterNetworkEditState>()
             .is_some_and(|g| g.dragging())
         || world
-            .get_resource::<VegetationPresetEditorState>()
+            .get_resource::<PresetWorkspaceState>()
             .is_some_and(|s| s.active_tab != PresetWorkspaceTab::Scene)
         || editor.selected_scene_id.as_ref() != Some(&draft.scene_id)
         || view.framed_scene_id.as_ref() != Some(&draft.scene_id)

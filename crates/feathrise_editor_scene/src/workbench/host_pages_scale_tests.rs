@@ -1,6 +1,7 @@
 //! 无工程工作台复用原设置按钮与原倍率应用系统；同时核对设置值和真正的UiScale，不写任何配置。
 use feathrise_editor_ui::UiInteraction;
 use super::*;
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     components::{SceneEditorSettingsButton, SceneEditorSettingsScaleText},
     resources::{
@@ -8,7 +9,6 @@ use crate::{
         SceneEditorState,
     },
     types::EditorSettingsAction,
-    ui::vegetation_preset_editor::VegetationPresetEditorState,
 };
 use bevy::{input::mouse::MouseWheel, input_focus::InputFocus, window::PrimaryWindow};
 use feathrise_editor_core::{EditorSettings, EditorSettingsPlugin};
@@ -27,7 +27,7 @@ pub(super) fn app(preinstalled: bool) -> (App, Entity) {
         .init_resource::<SceneEditorSettingsState>()
         .init_resource::<SceneEditorLayoutState>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ActiveNumericInput>()
         .init_resource::<ActiveNumericInputScrub>()

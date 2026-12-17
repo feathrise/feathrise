@@ -99,7 +99,7 @@ pub(super) fn update_preview(
     snap: Option<Res<crate::viewport::snapping::MeshSnapCursor>>,
     mode: Option<Res<crate::viewport::modes::ViewportModeState>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
     transform_input: Option<Res<crate::ui::placement_transform::PlacementTransformInputState>>,
     mut ghost: Query<(&mut Transform, &mut Visibility, &MeshMaterial3d<StandardMaterial>, Option<&PlaneGhost>), Or<(With<CuboidGhost>, With<PlaneGhost>)>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -135,7 +135,7 @@ pub(super) fn update_preview(
             || session.saving
             || windows.single().is_ok_and(|window| !window.focused)
             || workspace.as_ref().is_some_and(|workspace| {
-                workspace.active_tab != crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene
+                workspace.active_tab != feathrise_editor_core::PresetWorkspaceTab::Scene
             })
             || mouse.any_pressed([MouseButton::Right, MouseButton::Middle])
             || mode.as_ref().is_some_and(|mode| mode.pointer_over_controls)

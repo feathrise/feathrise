@@ -1,6 +1,7 @@
 //! 把当前模型文档挂到场景中的一个引用，退出时归还原件的显示状态。
 
 use super::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, DocumentState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     authoring::EditorAuthoringSession,
     resources::SceneEditorState,
@@ -8,7 +9,6 @@ use crate::{
         placement_water::PlacementInstanceIndex,
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
         scene_context_menu::{SceneObjectKey, SceneObjectTarget},
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
@@ -103,7 +103,7 @@ impl ModelTools<'_> {
 pub(super) fn maintain(
     mut media: ResMut<AssetPreviewWorkspace>, mut animation: ResMut<AnimationEditorState>,
     mut editor: ResMut<SceneEditorState>, session: Res<EditorAuthoringSession>,
-    workspace: Res<VegetationPresetEditorState>, documents: Res<DocumentState>, roots: Roots, mut tools: ModelTools,
+    workspace: Res<PresetWorkspaceState>, documents: Res<DocumentState>, roots: Roots, mut tools: ModelTools,
 ) {
     let Some(target) = media.scene_animation.as_ref() else { return; };
     let same_document = animation.active.as_ref().is_some_and(|path|

@@ -603,10 +603,10 @@ fn mesh_page_and_scene_share_one_row_pool_and_keep_creation_fields_distinct() {
 
 #[test]
 fn mesh_creation_sources_are_available_without_changing_other_workspaces() {
-    use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+    use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 
     let (mut app, window) = creation_page();
-    app.init_resource::<VegetationPresetEditorState>();
+    app.init_resource::<PresetWorkspaceState>();
     let remove = action(&mut app, Action::Remove);
     let map = app.world().resource::<TerrainObjectsEditorState>().scene_id.clone();
     let revision = app.world().resource::<EditorAuthoringSession>().revision;
@@ -615,8 +615,8 @@ fn mesh_creation_sources_are_available_without_changing_other_workspaces() {
         (PresetWorkspaceTab::AssetPreview, Action::Cuboid, CreationSource::Cuboid),
         (PresetWorkspaceTab::Vegetation(7), Action::Voxel, CreationSource::Voxel),
     ] {
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = tab;
-        let ui_revision = app.world().resource::<VegetationPresetEditorState>().ui_revision;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = tab;
+        let ui_revision = app.world().resource::<PresetWorkspaceState>().ui_revision;
         app.update();
         let source = action(&mut app, source);
         assert!(app.world().get::<ComputedNode>(source).unwrap().size().y > 0.0,
@@ -625,7 +625,7 @@ fn mesh_creation_sources_are_available_without_changing_other_workspaces() {
         assert!(app.world().get::<bevy::ui::InteractionDisabled>(remove).is_some(),
             "中央显示其他工作区时，隐藏的对象操作仍应禁止");
         click(&mut app, window, source, MouseButton::Left);
-        let workspace = app.world().resource::<VegetationPresetEditorState>();
+        let workspace = app.world().resource::<PresetWorkspaceState>();
         assert_eq!(workspace.active_tab, tab);
         assert_eq!(workspace.ui_revision, ui_revision, "选择来源不应重建中央工作区");
         let state = app.world().resource::<TerrainObjectsEditorState>();
@@ -640,12 +640,12 @@ fn mesh_creation_sources_are_available_without_changing_other_workspaces() {
 
 #[test]
 fn mesh_creation_entry_keeps_scene_and_modal_guards_in_other_workspaces() {
-    use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+    use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 
     for blocked in 0..5 {
         let (mut app, window) = creation_page();
-        app.init_resource::<VegetationPresetEditorState>();
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Document;
+        app.init_resource::<PresetWorkspaceState>();
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Document;
         match blocked {
             0 => app.world_mut().resource_mut::<EditorAuthoringSession>().draft = None,
             1 => app.world_mut().resource_mut::<EditorAuthoringSession>().saving = true,
@@ -660,7 +660,7 @@ fn mesh_creation_entry_keeps_scene_and_modal_guards_in_other_workspaces() {
         let plane = action(&mut app, Action::Plane);
         assert!(app.world().get::<bevy::ui::InteractionDisabled>(plane).is_some());
         click(&mut app, window, plane, MouseButton::Left);
-        assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::Document);
+        assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::Document);
         assert_eq!(app.world().resource::<TerrainObjectsEditorState>().creation_source, CreationSource::Clipmap);
     }
 }
@@ -668,9 +668,9 @@ fn mesh_creation_entry_keeps_scene_and_modal_guards_in_other_workspaces() {
 #[test]
 fn real_numeric_creation_edit_does_not_change_the_selected_mesh() {
     let (mut app, window) = creation_page();
-    app.init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
-    app.world_mut().resource_mut::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>().active_tab =
-        crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Document;
+    app.init_resource::<feathrise_editor_core::PresetWorkspaceState>();
+    app.world_mut().resource_mut::<feathrise_editor_core::PresetWorkspaceState>().active_tab =
+        feathrise_editor_core::PresetWorkspaceTab::Document;
     let root = field(&mut app, Field::Creation(0));
     click(&mut app, window, root, MouseButton::Left);
     assert_eq!(
@@ -704,14 +704,14 @@ fn real_numeric_creation_edit_does_not_change_the_selected_mesh() {
         0.0
     );
     assert!(session.undo.is_empty());
-    assert_eq!(app.world().resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>().active_tab,
-        crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Document);
+    assert_eq!(app.world().resource::<feathrise_editor_core::PresetWorkspaceState>().active_tab,
+        feathrise_editor_core::PresetWorkspaceTab::Document);
 }
 
 #[test]
 #[ignore = "独立进程验证真实网格创建，只写隔离作者目录，勿与其他作者测试并发"]
 fn mesh_creation_in_document_adds_all_backends_to_the_current_scene() {
-    use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+    use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 
     // 创建会真实生成源与作者画布；全局覆盖仅用于此独立测试进程，绝不写用户场景。
     struct AssetRootReset;
@@ -733,14 +733,14 @@ fn mesh_creation_in_document_adds_all_backends_to_the_current_scene() {
     for (create, kind) in [(Action::Clipmap, SceneTerrainKind::SparseClipmap),
         (Action::Voxel, SceneTerrainKind::Voxel)] {
         let (mut app, window) = creation_page();
-        app.init_resource::<VegetationPresetEditorState>();
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Document;
+        app.init_resource::<PresetWorkspaceState>();
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Document;
         app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some("fixtures/import.glb".into());
         app.world_mut().resource_mut::<TerrainObjectsEditorState>().creation[0] = 17.0;
         let session = app.world().resource::<EditorAuthoringSession>();
         let map = session.draft.as_ref().unwrap().scene_id.clone();
         let original = session.draft.as_ref().unwrap().manifest.terrains.clone().unwrap();
-        let ui_revision = app.world().resource::<VegetationPresetEditorState>().ui_revision;
+        let ui_revision = app.world().resource::<PresetWorkspaceState>().ui_revision;
         app.update();
         let create = action(&mut app, create);
         assert!(app.world().get::<bevy::ui::InteractionDisabled>(create).is_none());
@@ -769,7 +769,7 @@ fn mesh_creation_in_document_adds_all_backends_to_the_current_scene() {
             .or(added.terrain.height_path.as_deref()).unwrap_or(&added.terrain.glb_path);
         assert!(root.join(source).is_file(), "必须真实生成或导入作者源：{source}");
         assert_eq!(session.undo.len(), 1, "一次添加沿用一条场景历史");
-        let workspace = app.world().resource::<VegetationPresetEditorState>();
+        let workspace = app.world().resource::<PresetWorkspaceState>();
         assert_eq!(workspace.active_tab, PresetWorkspaceTab::Document);
         assert_eq!(workspace.ui_revision, ui_revision, "创建完成也不改动中央文档工作区");
     }
@@ -1914,9 +1914,9 @@ fn mesh_sidebar_gpu_snapshot() {
         .save(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/mesh-sidebar-validation/mesh-lods-compact.png")).unwrap();
 
     // 文档工作区打开网格页即可看到创建来源，记录实际布局而不改变中央标签。
-    use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
-    app.init_resource::<VegetationPresetEditorState>();
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Document;
+    use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
+    app.init_resource::<PresetWorkspaceState>();
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Document;
     app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Tools;
     {
         let world = app.world_mut();
@@ -1986,7 +1986,7 @@ fn editor_workbench_gpu_snapshot() {
     app.add_systems(Update, crate::ui::sidebars::sync_scene_config_presentation);
     crate::ui::theme::install(&mut app);
     app.init_resource::<crate::resources::SceneEditorLayoutState>()
-        .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
+        .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
         .add_systems(Update, crate::ui::sidebars::handle_editor_sidebar_input.in_set(crate::SceneEditorSystemSet::Input))
         .add_systems(Update, (sync_editor_sidebar_presentation, crate::ui::layout::sync_editor_layout).chain()
             .after(crate::SceneEditorSystemSet::Presentation));

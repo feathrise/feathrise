@@ -15,7 +15,7 @@ use super::types::{WaterPresetAction, WaterPresetButton, WaterPresetEditorState,
 use super::components::WaterButtonKind;
 use super::widgets::{action_button, row, text_font};
 use crate::resources::SceneEditorState;
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}; // 共享中央标签身份。
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState}; // 共享中央标签身份。
 
 mod environment;
 mod scene;
@@ -173,7 +173,7 @@ fn preview_image_handles(
 pub(super) fn sync_live_preview_draft(
     editor: Res<SceneEditorState>,
     state: Res<WaterPresetEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     registry: Option<Res<WaterPresetRegistry>>,
     asset_server: Res<AssetServer>,
     mut preview: ResMut<WaterPresetLivePreview>,
@@ -248,7 +248,7 @@ pub(super) fn sync_live_preview_material(
     time: Res<Time<Real>>,
     asset_server: Res<AssetServer>,
     state: Res<WaterPresetEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     preview: Res<WaterPresetLivePreview>,
     mut runtime: ResMut<WaterPresetLivePreviewRuntime>,
     mut materials: ResMut<Assets<DynamicWaterMaterial>>,
@@ -319,7 +319,7 @@ pub(super) fn sync_live_preview_material(
 pub(super) fn sync_live_preview_visibility(
     editor: Res<SceneEditorState>,
     state: Res<WaterPresetEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     runtime: Res<WaterPresetLivePreviewRuntime>,
     mut viewports: Query<(&WaterPresetLivePreviewViewport, &mut Node), Without<SampleControl>>,
     mut buttons: Query<(&WaterPresetButton, &Children, &mut Node, &mut SampleControl)>,

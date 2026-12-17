@@ -13,7 +13,6 @@ use crate::{
     ui::{
         asset_preview::DocumentState,
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{ecs::system::SystemState, gltf::Gltf, prelude::*};
@@ -25,7 +24,7 @@ use feathrise_editor_animation_model::{
     resources::{AnimationEditorState, BindingState, ModelDocumentAction, ModelEditOwner, Session as AnimationSession},
     types::{BindingIdentity, ModelBank, SkeletonMapping},
 };
-use feathrise_editor_core::PresetWorkspaceTab;
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_glb_model::weights::{Operation, WeightDocument, WeightOperations};
 use std::{path::Path, sync::{Arc, atomic::AtomicBool}, time::{Duration, Instant}};
 
@@ -121,8 +120,8 @@ pub(super) fn model_fixture() -> (App, std::path::PathBuf, ModelEditOwner, [Enti
         id: 1, path: "fixture.glb".into(), return_tab: PresetWorkspaceTab::Scene, view: default(),
         image: default(), framed: false, target: default(), audio_position: 0.0,
     }), central_active: true, ..default() };
-    let mut workspace = VegetationPresetEditorState::default();
-    workspace.workspace.active_tab = PresetWorkspaceTab::AssetPreview;
+    let mut workspace = PresetWorkspaceState::default();
+    workspace.active_tab = PresetWorkspaceTab::AssetPreview;
     let mut documents = DocumentState::default();
     documents.set_asset_root_for_tests(folder.clone());
     let mut sidebar = SceneEditorSidebarState::default();
@@ -531,8 +530,8 @@ fn actual_weight_history_survives_delayed_display_undo_redo_and_external_change(
         view: default(), image: default(), framed: false, target: default(),
         audio_position: 0.0,
     }), central_active: true, ..default() };
-    let mut workspace = VegetationPresetEditorState::default();
-    workspace.workspace.active_tab = PresetWorkspaceTab::AssetPreview;
+    let mut workspace = PresetWorkspaceState::default();
+    workspace.active_tab = PresetWorkspaceTab::AssetPreview;
     let mut documents = DocumentState::default();
     documents.set_asset_root_for_tests(folder.clone());
     let mut sidebar = SceneEditorSidebarState::default();

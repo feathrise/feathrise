@@ -36,10 +36,10 @@ fn creation_page(sidebar: &crate::ui::sidebars::SceneEditorSidebarState) -> bool
 pub(super) fn sync_creation(
     editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>, state: Res<SubsceneEditorState>,
     browser: Res<SceneBrowserState>, sidebar: Res<crate::ui::sidebars::SceneEditorSidebarState>,
-    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
     mut slots: Query<(&mut Node, &mut Visibility), With<CreationSlot>>,
 ) {
-    let visible = workspace.is_none_or(|w| w.active_tab == crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene)
+    let visible = workspace.is_none_or(|w| w.active_tab == feathrise_editor_core::PresetWorkspaceTab::Scene)
         && enabled(&editor, &session, &state) && creation_page(&sidebar)
         && creation_source(&editor, &session, &browser).is_some();
     let (display, shown) = if visible { (Display::Flex, Visibility::Inherited) } else { (Display::None, Visibility::Hidden) };

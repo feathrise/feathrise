@@ -76,7 +76,7 @@ pub(super) fn input(
         feathrise_editor_documents_model::cinematic_export::OpenCinematicExport,
     >,
     editor: Res<SceneEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
 ) {
     if !docs.cinematic_in_scene(&editor, workspace.active_tab) { return; }

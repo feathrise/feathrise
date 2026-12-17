@@ -251,8 +251,9 @@ mod tests {
     #[test]
     fn quick_joint_drag_uses_the_press_and_lost_input_restores_the_original_pose() {
         use bevy::{ecs::system::RunSystemOnce, ui::RelativeCursorPosition};
+        use feathrise_editor_core::PresetWorkspaceState;
         use crate::{authoring::test_support::{asset_pointer_canvas, quick_drag},
-            ui::{asset_preview::AssetPreviewWorkspace, vegetation_preset_editor::VegetationPresetEditorState}};
+            ui::{asset_preview::AssetPreviewWorkspace}};
         use feathrise_editor_core::PresetWorkspaceTab;
 
         let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"),
@@ -264,12 +265,12 @@ mod tests {
             let before = tool.point(0).unwrap();
             let mut app = App::new();
             app.init_resource::<SceneEditorState>().init_resource::<SceneEditorSidebarState>()
-                .init_resource::<VegetationPresetEditorState>().init_resource::<DocumentState>()
+                .init_resource::<PresetWorkspaceState>().init_resource::<DocumentState>()
                 .init_resource::<AssetPreviewWorkspace>()
                 .insert_resource(AssetPreviewState { selected_tab: Some(1), selected_path: Some(tool.path.clone()), ..default() })
                 .init_resource::<RiggingState>();
             app.world_mut().resource_mut::<RiggingState>().manual = Some(tool);
-            app.world_mut().resource_mut::<VegetationPresetEditorState>().workspace.active_tab = PresetWorkspaceTab::AssetPreview;
+            app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
             app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Rigging;
             let canvas = asset_pointer_canvas(&mut app, before);
             let end = Vec2::X * 0.08;

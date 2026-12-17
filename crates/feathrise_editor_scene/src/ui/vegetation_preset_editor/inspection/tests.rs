@@ -31,16 +31,17 @@ fn draft_state(mesh: bool) -> VegetationPresetEditorState {
         .find(|preset| matches!(preset.runtime, VegetationPresetRuntime::Mesh { .. }) == mesh)
         .unwrap(); // 选择对应后端基线。
     let mut state = VegetationPresetEditorState::default(); // 独立工作区会话。
-    state.open_draft(PresetDraft::new(PresetDraftMode::Create, preset)); // 和真实新建/编辑相同目标身份。
+    state.open_draft(&mut Default::default(), PresetDraft::new(PresetDraftMode::Create, preset)); // 和真实新建/编辑相同目标身份。
     state
 }
 
 #[test] // 整层导入不能顺带改写作者来源、本档距离或其他LOD。
 fn whole_lod_replacement_preserves_source_and_other_lod_settings() {
     for mesh in [false, true] {
-        let mut state = draft_state(mesh); // Blade与Mesh两种替换入口。
-        let owner = state.active_preset_tab_id().unwrap(); // 冻结唯一目标标签。
-        let mut expected = state.active_draft().unwrap().descriptor.clone(); // 全量参数比较基线。
+        let mut state = draft_state(mesh);
+        let mut workspace = state.single_tab_workspace(); // Blade与Mesh两种替换入口。
+        let owner = state.tabs[0].id; // 冻结唯一目标标签。
+        let mut expected = state.tabs[0].draft.descriptor.clone(); // 全量参数比较基线。
         let mut parts = Vec::new(); // 只有Mesh整层替换会采用此列表。
         let new_mesh = "replacement.glb#Mesh3/Primitive2".to_owned(); // 不再隐式固定Mesh0。
         match &mut expected.runtime {
@@ -60,7 +61,7 @@ fn whole_lod_replacement_preserves_source_and_other_lod_settings() {
             mesh_parts: parts,                         // 完整受检部件。
         };
         apply_inspected_asset(
-            &mut state,
+            &mut state, &mut workspace,
             None,
             InspectionPurpose::ReplaceLod {
                 tab_id: owner,
@@ -69,15 +70,16 @@ fn whole_lod_replacement_preserves_source_and_other_lod_settings() {
             inspected,
         )
         .unwrap(); // 完整生产采用路径。
-        assert_eq!(state.active_draft().unwrap().descriptor, expected); // 只允许上述对应后端的显式变化。
+        assert_eq!(state.tabs[0].draft.descriptor, expected); // 只允许上述对应后端的显式变化。
     }
 }
 
 #[test] // 旧Blade整层入口也不能偷偷选GLB的第一个primitive。
 fn ambiguous_blade_replacement_is_rejected_without_partial_changes() {
-    let mut state = draft_state(false); // 真实Blade预设。
-    let owner = state.active_preset_tab_id().unwrap(); // 原目标会话。
-    let original = state.active_draft().unwrap().descriptor.clone(); // 所有参数原值。
+    let mut state = draft_state(false);
+    let mut workspace = state.single_tab_workspace(); // 真实Blade预设。
+    let owner = state.tabs[0].id; // 原目标会话。
+    let original = state.tabs[0].draft.descriptor.clone(); // 所有参数原值。
     let inspected = InspectedAsset {
         source_path: "multi.glb".to_owned(), // 合法GLB但包含歧义。
         blade_mesh_paths: vec![
@@ -87,6 +89,6 @@ fn ambiguous_blade_replacement_is_rejected_without_partial_changes() {
         blade_error: None,                   // 不能借变换错误掩盖多候选问题。
         mesh_parts: Vec::new(),              // Blade不使用PBR部件列表。
     };
-    assert!(replace_draft_lod_asset(&mut state, owner, 0, inspected).is_err()); // 明确提示走路径旁的子资产选择。
-    assert_eq!(state.active_draft().unwrap().descriptor, original); // 既不改路径也不改作者来源。
+    assert!(replace_draft_lod_asset(&mut state, &mut workspace, owner, 0, inspected).is_err()); // 明确提示走路径旁的子资产选择。
+    assert_eq!(state.tabs[0].draft.descriptor, original); // 既不改路径也不改作者来源。
 }

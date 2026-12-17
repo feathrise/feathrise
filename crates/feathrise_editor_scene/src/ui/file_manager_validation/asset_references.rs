@@ -1,13 +1,14 @@
 //! 从固定文件栏和浮窗打开同一个中央引用标签，核对实际查询、布局和截图。
 
 use super::{FileManagerState, FileRow, FileTaskButton, REFERENCE_PRESET, Run, SOURCE_ASSET, click, evidence, visible};
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     asset_catalog::{EditorAssetCatalog, project_files::EditorProjectFileCatalog},
     components::SceneEditorAssetRow,
     ui::{
         asset_preview::documents::{REFERENCES_TAB, ReferenceTabAction, ReferenceWorkspace},
         project_browser::{ProjectBrowserState, ProjectFileRow},
-        vegetation_preset_editor::{PresetWorkspaceEditorHost, VegetationPresetEditorState},
+        vegetation_preset_editor::PresetWorkspaceEditorHost,
     },
 };
 use bevy::prelude::*;
@@ -68,7 +69,7 @@ pub(super) fn verify(world: &mut World, run: &mut Run, sample: ReferenceSample) 
     if visible(world, |task: &FileTaskButton| Some(task.window) == run.source_window).is_none() {
         return Ok(false);
     }
-    if world.resource::<VegetationPresetEditorState>().active_tab != REFERENCES_TAB
+    if world.resource::<PresetWorkspaceState>().active_tab != REFERENCES_TAB
         || !world.get::<ChildOf>(panel).is_some_and(|parent| world.get::<PresetWorkspaceEditorHost>(parent.parent()).is_some())
         || world.query::<&ReferenceTabAction>().iter(world).filter(|action| **action == ReferenceTabAction::Close).count() != 1
         || visible(world, |_: &SearchBody| true) != Some(panel)

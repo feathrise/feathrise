@@ -2,6 +2,7 @@
 use super::{
     EditorGridGizmos, EditorGridOutlineGizmos, MeshSnapCursor, components::GridView, grid::sync_reference_grid,
 };
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     authoring::{EditorAuthoringSession, placement_batch::PlacementBatchState},
     components::SceneEditorCamera,
@@ -10,7 +11,6 @@ use crate::{
     ui::{
         building_presets::BuildingPlacementControls, gltf_browser::EditorGltfBrowserState,
         placement_transform::PlacementTransformInputState,
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
     viewport::{components::{ViewportCamera, ViewportHost}, multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
 };
@@ -27,7 +27,7 @@ fn grid_resources(app: &mut App) {
         .init_resource::<EditorGltfBrowserState>()
         .init_resource::<PlacementSelectionSet>()
         .init_resource::<PlacementMoveState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<MeshSnapCursor>()
         .init_resource::<PlacementBatchState>()
         .init_resource::<PlacementTransformInputState>()
@@ -96,7 +96,7 @@ fn actual_grid_withdraws_at_every_exit_gate_and_restores_without_touching_game_c
             2 => app.world_mut().resource_mut::<SceneEditorState>().scene_transition_in_progress = true,
             3 => app.world_mut().resource_mut::<SceneEditorViewportState>().framed_scene_id = None,
             4 => app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id = None,
-            5 => app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Document,
+            5 => app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Document,
             6 => draft = app.world_mut().resource_mut::<EditorAuthoringSession>().draft.take(),
             7 => app.world_mut().resource_mut::<SceneEditorViewportState>().center.x = f32::NAN,
             8 => app.world_mut().resource_mut::<SceneEditorViewportState>().extent = f32::INFINITY,
@@ -117,7 +117,7 @@ fn actual_grid_withdraws_at_every_exit_gate_and_restores_without_touching_game_c
             editor.scene_transition_in_progress = false;
             editor.selected_scene_id = map.clone();
         }
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Scene;
         {
             let mut viewport = app.world_mut().resource_mut::<SceneEditorViewportState>();
             viewport.framed_scene_id = map;

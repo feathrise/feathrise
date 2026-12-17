@@ -7,12 +7,12 @@ use crate::{
     ui::{
         asset_preview::{AssetPreviewFocus, AssetPreviewWorkspace, DocumentState, workspace::MediaReturnTabs},
         file_manager::FileManagerState,
-        vegetation_preset_editor::{PresetWorkspaceEditorHost, VegetationPresetEditorState},
+        vegetation_preset_editor::PresetWorkspaceEditorHost,
         workspace_tabs::{spawn_preset_tab, tab_list_node},
     },
 };
 use bevy::{ecs::system::SystemParam, input_focus::InputFocus, prelude::*};
-use feathrise_editor_core::{PresetWorkspaceTab, WorkspaceDomainState};
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab, WorkspaceDomainState};
 use feathrise_editor_documents_model::DocumentScenes;
 use feathrise_editor_documents_model::search::components::ReferencePanel;
 use feathrise_editor_ui::{EditorButtonClick, localization::EditorLocale};
@@ -72,7 +72,7 @@ pub(super) fn input(
     editor: Res<SceneEditorState>,
     documents: Res<DocumentState>,
     media: Option<Res<AssetPreviewWorkspace>>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut domains: ParamSet<(ResMut<WorkspaceDomainState>, MediaReturnTabs)>,
     mut preview: ResMut<AssetPreviewFocus>,
     mut focus: ResMut<InputFocus>,
@@ -94,12 +94,8 @@ pub(super) fn input(
         if workspace.active_tab == TAB {
             workspace.active_tab = if stale {
                 PresetWorkspaceTab::Scene
-            } else if previous == PresetWorkspaceTab::AssetPreview
-                && media.as_ref().is_some_and(|media| media.expanded.is_some())
-            {
-                previous
             } else {
-                domains.p1().resolve(previous, &workspace, documents.expanded.is_some())
+                domains.p1().resolve(previous, documents.expanded.is_some(), media.as_ref().is_some_and(|media| media.expanded.is_some()))
             };
             focus.clear();
         }
@@ -131,7 +127,7 @@ pub(super) fn present(
     mut commands: Commands,
     scenes: Res<DocumentScenes>,
     tab: Res<ReferenceWorkspace>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     locale: Option<Res<EditorLocale>>,
     server: Res<AssetServer>,
     hosts: (Query<Entity, With<SceneEditorPresetTabScroll>>, Query<Entity, With<PresetWorkspaceEditorHost>>),

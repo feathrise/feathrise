@@ -65,7 +65,8 @@ pub(super) fn sync_asset_preview_selection(
         Option<ResMut<super::draft_projection::DraftProjection>>,
     ),
     tool_hosts: Query<&crate::game_authoring::DomainToolPreviewHost>,
-    workspace: Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>, // 活动角色标签与资源预览互斥。
+    workspace: Res<feathrise_editor_core::PresetWorkspaceState>,
+    presets: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>, // 活动角色标签与资源预览互斥。
     mut focus: Option<ResMut<super::AssetPreviewFocus>>, // 同时决定加载来源、画布位置和裁剪范围。
     preview_canvas: (
         Query<(&ComputedNode, &UiGlobalTransform), With<AssetPreviewCanvas>>,
@@ -101,8 +102,8 @@ pub(super) fn sync_asset_preview_selection(
         focus.browsing(workspace.active_tab) // 主动选文件时沿用普通资产加载、导航和右栏可见规则。
     });
     let use_workspace = editor.open && controller.is_none() && !central && !browsing;
-    let primitive = use_workspace.then(|| workspace.blade_preview_reference().and_then(super::primitive_preview_reference)).flatten();
-    let combination = use_workspace.then(|| workspace.mesh_preview()).flatten();
+    let primitive = use_workspace.then(|| presets.as_ref()?.blade_preview_reference(workspace.active_tab).and_then(super::primitive_preview_reference)).flatten();
+    let combination = use_workspace.then(|| presets.as_ref()?.mesh_preview(workspace.active_tab)).flatten();
     let embedded_model = combination.as_ref().map(|source| source.key);
     let embedded_primitive = primitive.map(|(_, id)| id);
     // 预设正文提供固定实体。普通选图仍可浏览目录，显式打开的资产标签使用原中央预览。
@@ -119,7 +120,7 @@ pub(super) fn sync_asset_preview_selection(
         .filter(|(tree, doc)| editor.selected_asset.as_deref().is_some_and(|path| tree.matches_file(doc.asset_root(), path)))
         .map(|(tree, _)| tree);
     // 主场景已在中央视口中显示。文件列表选择会清除树文件身份，同一路径仍可独立小窗预览。
-    let main_scene_file = editor.open && workspace.active_tab == crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene
+    let main_scene_file = editor.open && workspace.active_tab == feathrise_editor_core::PresetWorkspaceTab::Scene
         && tree_file.is_some_and(|tree| tree.item.is_none())
         && browser.as_deref().zip(editor.selected_scene_id.as_ref())
             .is_some_and(|(browser, scene)| browser.is_main_glb_selected(scene));

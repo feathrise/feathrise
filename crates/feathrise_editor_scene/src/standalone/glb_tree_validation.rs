@@ -16,7 +16,6 @@ use crate::{
         },
         scene_context_menu::{SceneMenuAction, visible_action_for_validation},
         scene_motion::validation::{check_object_axes, request_screenshot, screenshot_result, visible_keyed_track},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{app::AppExit, math::DVec2, prelude::*, ui::UiGlobalTransform, window::PrimaryWindow};
@@ -28,7 +27,7 @@ use feathrise_editor_animation_model::{
     request::{GlbNodeTransform, GlbTreeRow, GlbTreeSelection},
     types::{PoseGizmo, PoseTool},
 };
-use feathrise_editor_core::PresetWorkspaceTab;
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_scene_content::SceneId;
 use feathrise_editor_ui::localization::EditorLocale;
 use serde_json::{Value, json};
@@ -229,7 +228,7 @@ fn drive(world: &mut World) {
 fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
     // 只有显式打开文件这一步可以切标签。即使内部动画状态正确，误开模型页也必须失败。
     if !run.direct && !matches!(run.step, Step::OpenScene | Step::SaveScene { .. } | Step::EditSource(_) | Step::OpenFile)
-        && (world.resource::<VegetationPresetEditorState>().active_tab != PresetWorkspaceTab::Scene
+        && (world.resource::<PresetWorkspaceState>().active_tab != PresetWorkspaceTab::Scene
             || world.resource::<AssetPreviewWorkspace>().has_tabs())
     {
         return Err("场景引用动画切换了工作台或新建了文件标签".into());

@@ -8,7 +8,8 @@ use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}; // �
 
 /// 提供输入和后续轮询共用的最小资产资源，不初始化窗口与渲染。
 pub(super) fn app(mesh: bool) -> App {
-    let mut app = App::new(); // 只安装当前功能需要的系统。
+    let mut app = App::new();
+    let presets = state(mesh); // 只安装当前功能需要的系统。
     app.add_plugins((MinimalPlugins, AssetPlugin::default())) // 真实异步句柄管理与任务池。
         .init_asset::<Gltf>()
         .init_asset::<GltfMesh>()
@@ -16,7 +17,8 @@ pub(super) fn app(mesh: bool) -> App {
         .init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
         .init_asset::<Image>() // 最后落值的真实类型容器。
-        .insert_resource(state(mesh)) // 一个实际随包预设草稿。
+        .insert_resource(presets.single_tab_workspace())
+        .insert_resource(presets) // 一个实际随包预设草稿。
         .init_resource::<crate::ui::text_input::EditorTextInputGuard>() // 官方候选门默认允许事务。
         .init_resource::<EditorAssetCatalog>()
         .init_resource::<SceneEditorSidebarState>() // 定位调用不直接开始IO扫描。
@@ -50,8 +52,8 @@ fn locate_preserves_the_edit_buffer_and_entire_draft() {
         state.active_field = Some(mesh_reference_field(false)); // 同行输入框有焦点。
         state.input_buffer = "models/typed.glb#Mesh2/Primitive1".to_owned(); // 尚未按Enter的字符。
         (
-            state.active_preset_tab_id().unwrap(),
-            state.active_draft().unwrap().descriptor.clone(),
+            state.tabs[0].id,
+            state.tabs[0].draft.descriptor.clone(),
         ) // 冻结整份正式草稿比较。
     };
     press(
@@ -60,7 +62,7 @@ fn locate_preserves_the_edit_buffer_and_entire_draft() {
         AssetReferenceAction::Locate(mesh_reference_field(false)),
     ); // 使用生产专用动作。
     let state = app.world().resource::<VegetationPresetEditorState>(); // 定位完成登记后读取会话。
-    assert_eq!(state.active_draft().unwrap().descriptor, original); // 场景和预设都没有因导航变脏。
+    assert_eq!(state.tabs[0].draft.descriptor, original); // 场景和预设都没有因导航变脏。
     assert_eq!(state.input_buffer, "models/typed.glb#Mesh2/Primitive1"); // 原字符缓冲仍可继续编辑。
     assert_eq!(state.active_field, Some(mesh_reference_field(false))); // 不偷走输入焦点。
     assert_eq!(
@@ -87,13 +89,12 @@ fn wrong_type_and_old_page_buttons_cannot_commit_other_inputs() {
                 .resource_mut::<VegetationPresetEditorState>(); // 保持未提交名称输入。
             state.active_field = Some(PresetField::Label); // 不同字段正在输入。
             state.input_buffer = "尚未提交的名字".to_owned(); // 必须在失败后完整保留。
-            state.active_preset_tab_id().unwrap() // 活动页真实ID。
+            state.tabs[0].id // 活动页真实ID。
         };
         let original = app
             .world()
             .resource::<VegetationPresetEditorState>()
-            .active_draft()
-            .unwrap()
+            .tabs[0].draft
             .descriptor
             .clone(); // 完整草稿基线。
         app.world_mut()
@@ -105,7 +106,7 @@ fn wrong_type_and_old_page_buttons_cannot_commit_other_inputs() {
             AssetReferenceAction::UseSelected(mesh_reference_field(false)),
         ); // 不合法类型或迟到旧页动作。
         let state = app.world().resource::<VegetationPresetEditorState>(); // 两条拒绝路径都检查所有副作用。
-        assert_eq!(state.active_draft().unwrap().descriptor, original); // 不能错误提交名称。
+        assert_eq!(state.tabs[0].draft.descriptor, original); // 不能错误提交名称。
         assert_eq!(state.input_buffer, "尚未提交的名字"); // 不能清空其他字段字符。
         assert!(state.asset_reference.is_none()); // 不发起错误请求。
     }
@@ -127,8 +128,8 @@ fn assignment_is_bound_to_the_clicked_field_and_accepts_empty_input() {
         state.active_field = Some(field); // 明确本行焦点。
         state.input_buffer.clear(); // 空缓冲不应阻碍通过浏览器设置资产。
         (
-            state.active_preset_tab_id().unwrap(),
-            state.active_draft().unwrap().descriptor.clone(),
+            state.tabs[0].id,
+            state.tabs[0].draft.descriptor.clone(),
         ) // 保留真实原值。
     };
     app.world_mut()
@@ -137,7 +138,7 @@ fn assignment_is_bound_to_the_clicked_field_and_accepts_empty_input() {
     press(&mut app, id, AssetReferenceAction::UseSelected(field)); // 不执行文本提交。
     let state = app.world().resource::<VegetationPresetEditorState>(); // 加载完成前不落值。
     assert_eq!(state.asset_reference.as_ref().unwrap().target.field, field); // 冻结明确按钮目标。
-    assert_eq!(state.active_draft().unwrap().descriptor, original); // 加载开始不代表设置成功。
+    assert_eq!(state.tabs[0].draft.descriptor, original); // 加载开始不代表设置成功。
     assert!(state.active_field.is_none()); // 请求已经接管本行，IME不继续修改底层缓冲。
 }
 
@@ -153,6 +154,7 @@ fn old_picker_tickets_cannot_cancel_or_choose_a_new_request() {
         part: 0,
         field: MeshPartField::MeshPath,
     }; // 精确单字段。
+    let mut workspace = state.single_tab_workspace();
     let mut pending = request(&state, field); // 已完成候选枚举。
     pending.ticket = 7; // 新的请求票据。
     pending.phase = ReferencePhase::Choosing; // 作者正在明确选择。
@@ -164,7 +166,7 @@ fn old_picker_tickets_cannot_cancel_or_choose_a_new_request() {
     state.asset_reference = Some(pending); // 生产资源唯一槽。
     assert!(
         selection_action(
-            &mut state,
+            &mut state, &mut workspace,
             owner,
             AssetReferenceAction::Cancel { ticket: 6 },
             &server
@@ -173,7 +175,7 @@ fn old_picker_tickets_cannot_cancel_or_choose_a_new_request() {
     ); // 旧票据不能取消新请求。
     assert!(
         selection_action(
-            &mut state,
+            &mut state, &mut workspace,
             owner + 1,
             AssetReferenceAction::Choose {
                 ticket: 7,
@@ -185,7 +187,7 @@ fn old_picker_tickets_cannot_cancel_or_choose_a_new_request() {
     ); // 错误所属页不能采用。
     assert!(
         selection_action(
-            &mut state,
+            &mut state, &mut workspace,
             owner,
             AssetReferenceAction::Choose {
                 ticket: 7,
@@ -197,7 +199,7 @@ fn old_picker_tickets_cannot_cancel_or_choose_a_new_request() {
     ); // 越界项也不猜默认值。
     assert_eq!(state.asset_reference.as_ref().unwrap().ticket, 7); // 拒绝不移除真正的新请求。
     selection_action(
-        &mut state,
+        &mut state, &mut workspace,
         owner,
         AssetReferenceAction::Cancel { ticket: 7 },
         &server,

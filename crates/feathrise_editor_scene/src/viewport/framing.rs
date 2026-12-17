@@ -14,13 +14,13 @@ use crate::authoring::{EditorAuthoringSession, WaterNetworkEditState};
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState};
 use crate::types::{EditorTool, EditorViewportFraming, WaterAuthoringFeatureKind};
 use crate::ui::gltf_browser::EditorGltfBrowserState;
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 
 pub(super) fn framing_available(
     editor: &SceneEditorState,
     guard: &SceneEditorNumericScrubMouseGuard,
     water_edit: &WaterNetworkEditState,
-    workspace: &VegetationPresetEditorState,
+    workspace: &PresetWorkspaceState,
 ) -> bool {
     editor.open && !editor.close_requested && !editor.new_scene_dialog_open
         && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
@@ -34,7 +34,7 @@ pub(crate) fn apply_viewport_framing(
     viewport: Option<ResMut<SceneEditorViewportState>>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
     water_edit: Res<WaterNetworkEditState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     browser: Res<EditorGltfBrowserState>,
     candidates: Res<LayerCandidateState>,
     mut placement: ResMut<SelectedPlacementViewportState>,

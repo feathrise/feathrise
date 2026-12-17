@@ -165,9 +165,9 @@ pub(super) fn drive_jobs(
     rows: Query<(&SceneEditorAssetRow, &ComputedNode, &UiGlobalTransform)>,
     pages: Query<(&SceneEditorSidebarPage, &ComputedNode, &UiGlobalTransform)>,
     shared: Option<Res<super::SharedThumbnailDemand>>,
-    preset: (Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>, Option<ResMut<crate::ui::asset_preview::mesh_assembly::Sources>>),
+    preset: (Option<Res<feathrise_editor_core::PresetWorkspaceState>>, Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>, Option<ResMut<crate::ui::asset_preview::mesh_assembly::Sources>>),
 ) {
-    let (workspace, mut sources) = preset;
+    let (workspace, presets, mut sources) = preset;
     if state.retiring.is_some() {
         return;
     } // 旧场景完整退役前不并发第二个模型。
@@ -185,7 +185,7 @@ pub(super) fn drive_jobs(
         {
             Some("渲染失败 · 可刷新重试".to_owned())
         } else if job.phase == JobPhase::Loading && state.lods.active.is_some() {
-            super::mesh_lods::advance(&mut commands, &mut state, &mut job, workspace.as_deref(), sources.as_deref_mut(), &server, &meshes, &mut materials).err()
+            super::mesh_lods::advance(&mut commands, &mut state, &mut job, workspace.as_deref().zip(presets.as_deref()), sources.as_deref_mut(), &server, &meshes, &mut materials).err()
         } else if job.await_reload {
             None
         } else {
@@ -371,7 +371,7 @@ pub(super) fn drive_jobs(
         .map(|(_, item)| item)
         .or_else(|| shared.as_ref()?.items.iter().find_map(|(path, kind)| queued(path, *kind)))
     };
-    let lod = workspace.as_deref().and_then(|workspace| workspace.mesh_lod_preview(state.lods.next?, None))
+    let lod = presets.as_ref().and_then(|p| p.mesh_lod_preview(workspace.as_ref()?.active_tab, state.lods.next?, None))
         .filter(|source| state.lods.owner == Some((source.key.tab, source.key.revision)));
     let (path, kind, stamp) = if lod.is_some() { (String::new(), SceneAssetKind::Scene, 0) }
         else if let Some(choice) = file_choice() { choice }

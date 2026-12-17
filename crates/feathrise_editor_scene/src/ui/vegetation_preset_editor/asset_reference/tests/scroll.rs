@@ -10,7 +10,7 @@ fn app() -> (App, Entity) {
     let mut editor = SceneEditorState::default(); // 不涉及场景作者修改。
     editor.open = true; // 中央编辑正文当前可见。
     let mut app = App::new(); // 测试不打开窗口。
-    app.insert_resource(state)
+    app.insert_resource(state.single_tab_workspace()).insert_resource(state)
         .insert_resource(editor)
         .add_systems(Update, sync_picker_scroll); // 使用真实Query与Local缓存。
     let page = app
@@ -44,7 +44,8 @@ fn picker_reveals_once_then_restores_the_original_field_position() {
             .world_mut()
             .resource_mut::<VegetationPresetEditorState>(); // 模拟生产已经验证通过后的唯一落值。
         let target = state.asset_reference.as_ref().unwrap().target.clone(); // 原请求身份。
-        apply_value(&mut state, &target, "models/new.glb").unwrap(); // 原值真的发生变化，不能依赖原路径判断UI回位。
+        let mut workspace = state.single_tab_workspace();
+        apply_value(&mut state, &mut workspace, &target, "models/new.glb").unwrap(); // 原值真的发生变化，不能依赖原路径判断UI回位。
         state.asset_reference = None; // 完成后移除选择区。
     }
     app.update(); // 表单与滚动一起恢复。
@@ -59,7 +60,7 @@ fn picker_does_not_restore_old_scroll_after_section_navigation() {
         let mut state = app
             .world_mut()
             .resource_mut::<VegetationPresetEditorState>(); // 模拟用户点击新的分区。
-        state.active_draft_mut().unwrap().section = PresetEditorSection::BladeLod; // 新页不属于原LOD字段。
+        state.single_draft_mut().section = PresetEditorSection::BladeLod; // 新页不属于原LOD字段。
         state.asset_reference = None; // 轮询根据导航变化取消旧请求。
     }
     app.world_mut().get_mut::<ScrollPosition>(page).unwrap().y = 30.0; // 用户新分区的位置。

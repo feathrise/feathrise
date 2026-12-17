@@ -2,12 +2,11 @@
 
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::metrics as ui_metrics;
-use super::super::{components::BuildingButtonKind, fields::field_value, types::*};
+use super::super::{components::BuildingButtonKind, fields::text_value, numeric, types::*};
 use crate::ui::{text_input::EditorTextInput, theme as colors};
 use bevy::prelude::*;
 use bevy::text::{EditableText, EditableTextFilter, LineHeight};
 use bevy::ui::FocusPolicy;
-use feathrise_scene_content::BuildingPresetDescriptor;
 
 const CONTROL_HEIGHT: f32 = ui_metrics::CONTROL_HEIGHT;
 const FIELD_LINE_HEIGHT: f32 = 14.0;
@@ -148,7 +147,7 @@ pub(super) fn group(
         });
 }
 
-fn control_node(text: bool) -> Node {
+fn control_node() -> Node {
     Node {
         width: Val::Px(0.0),
         flex_grow: 1.0,
@@ -161,11 +160,7 @@ fn control_node(text: bool) -> Node {
         border_radius: BorderRadius::all(Val::Px(3.0)),
         padding: UiRect::axes(
             Val::Px(7.0),
-            Val::Px(if text {
-                (CONTROL_HEIGHT - 2.0 - FIELD_LINE_HEIGHT) * 0.5
-            } else {
-                0.0
-            }),
+            Val::Px((CONTROL_HEIGHT - 2.0 - FIELD_LINE_HEIGHT) * 0.5),
         ), // 原Button与EditableText同实体：对称内边距居中官方行框，同时保留整个32px点击区。
         overflow: Overflow::clip(),
         ..default()
@@ -177,30 +172,26 @@ pub(super) fn field(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
     state: &BuildingPresetEditorState,
-    descriptor: &BuildingPresetDescriptor,
+    tab: &BuildingTab,
     label: &str,
     field: BuildingPresetField,
 ) {
+    if !field.accepts_text() {
+        numeric::spawn(parent, font, tab, field, label, CONTROL_HEIGHT);
+        return;
+    }
     let active = state.active_field == Some(field);
     let value = if active {
         state.input_buffer.clone()
     } else {
-        field_value(descriptor, field)
+        text_value(&tab.draft.descriptor, field)
     };
     parent
         .spawn(Node {
-            width: if field.accepts_text() {
-                Val::Percent(100.0)
-            } else {
-                Val::Auto
-            },
+            width: Val::Percent(100.0),
             min_width: Val::Px(0.0),
             max_width: Val::Percent(100.0),
-            flex_basis: if field.accepts_text() {
-                Val::Auto
-            } else {
-                Val::Px(200.0)
-            },
+            flex_basis: Val::Auto,
             flex_grow: 1.0,
             flex_shrink: 1.0,
             flex_direction: FlexDirection::Row,
@@ -216,7 +207,7 @@ pub(super) fn field(
                 InteractionButton,
                 BuildingPresetButton(BuildingPresetAction::Focus(field)),
                 BuildingButtonKind::Field,
-                control_node(field.accepts_text()),
+                control_node(),
                 BackgroundColor(colors::INPUT_BG),
                 BorderColor::all(if active {
                     colors::COPPER_BORDER
@@ -225,37 +216,26 @@ pub(super) fn field(
                 }),
                 FocusPolicy::Block,
             ));
-            if field.accepts_text() {
-                let filter = if field == BuildingPresetField::Label {
-                    EditableTextFilter::new(|character| !character.is_control())
-                } else {
-                    EditableTextFilter::new(|character| {
-                        character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
-                    })
-                };
-                control.insert((
-                    EditorTextInput,
-                    EditableText {
-                        max_characters: Some(128),
-                        allow_newlines: false,
-                        ..EditableText::new(&value)
-                    },
-                    filter,
-                    TextLayout::no_wrap(),
-                    text_font(font, 11.0),
-                    LineHeight::Px(FIELD_LINE_HEIGHT),
-                    TextColor(colors::TEXT_VALUE),
-                )); // 维持原按钮/文本实体身份及中文、ASCII、光标、选区、横滚和IME协议。
+            let filter = if field == BuildingPresetField::Label {
+                EditableTextFilter::new(|character| !character.is_control())
             } else {
-                control.with_child((
-                    Text::new(format!("{value}{}", if active { "|" } else { "" })),
-                    text_font(font, 11.0),
-                    LineHeight::Px(FIELD_LINE_HEIGHT),
-                    TextColor(colors::TEXT_VALUE),
-                    TextLayout::no_wrap(),
-                    FocusPolicy::Pass,
-                )); // 数值仍显示原有界缓冲和光标，由原字段解析器提交。
-            }
+                EditableTextFilter::new(|character| {
+                    character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
+                })
+            };
+            control.insert((
+                EditorTextInput,
+                EditableText {
+                    max_characters: Some(128),
+                    allow_newlines: false,
+                    ..EditableText::new(&value)
+                },
+                filter,
+                TextLayout::no_wrap(),
+                text_font(font, 11.0),
+                LineHeight::Px(FIELD_LINE_HEIGHT),
+                TextColor(colors::TEXT_VALUE),
+            )); // 维持原按钮/文本实体身份及中文、ASCII、光标、选区、横滚和IME协议。
         });
 }
 
@@ -263,10 +243,10 @@ pub(super) fn fields(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
     state: &BuildingPresetEditorState,
-    descriptor: &BuildingPresetDescriptor,
+    tab: &BuildingTab,
     entries: &[(&str, BuildingPresetField)],
 ) {
     for (label, entry) in entries {
-        field(parent, font, state, descriptor, label, *entry);
+        field(parent, font, state, tab, label, *entry);
     }
 }

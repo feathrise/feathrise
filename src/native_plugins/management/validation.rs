@@ -303,10 +303,11 @@ fn native_probe(root: &Path, output: &Path, name: &str, version: Option<&str>) -
 fn native_load_helper() {
     use crate::native_plugins::{resources::NativeTools, systems as native_systems};
     use feathrise_editor_core::{AssetPreviewFocus, WorkspaceDomainState};
+    use feathrise_editor_core::PresetWorkspaceState;
     use feathrise_editor_scene::game_authoring::scene_api::{
         resources::SceneEditorState,
         ui::{
-            sidebars::SceneEditorSidebarState, vegetation_preset_editor::VegetationPresetEditorState,
+            sidebars::SceneEditorSidebarState,
         },
     };
     let root = PathBuf::from(
@@ -328,7 +329,7 @@ fn native_load_helper() {
         .insert_resource(PluginManagerState::with_roots(Some(root.clone()), fixture_roots(&root).global))
         .init_resource::<SceneEditorState>()
         .init_resource::<WorkspaceDomainState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<bevy::clipboard::Clipboard>()
         .init_resource::<SceneEditorSidebarState>()
         .init_resource::<AssetPreviewFocus>()
@@ -410,9 +411,10 @@ fn native_load_helper() {
 pub(crate) fn legacy_coexistence_at(output: PathBuf, source: PathBuf, ids: &[&str], cargo_manifest: &str) {
     use crate::native_plugins::{resources::NativeTools, systems as native_systems};
     use feathrise_editor_core::{AssetPreviewFocus, WorkspaceDomainState};
+    use feathrise_editor_core::PresetWorkspaceState;
     use feathrise_editor_scene::game_authoring::scene_api::{
         resources::SceneEditorState,
-        ui::{sidebars::SceneEditorSidebarState, vegetation_preset_editor::VegetationPresetEditorState},
+        ui::{sidebars::SceneEditorSidebarState},
     };
     assert!(output.is_absolute() && source.is_absolute());
     assert!(!ids.is_empty(), "必须提供实际要验证的插件，不能以空集合报告通过");
@@ -460,7 +462,7 @@ pub(crate) fn legacy_coexistence_at(output: PathBuf, source: PathBuf, ids: &[&st
         .insert_resource(PluginManagerState::with_roots(roots.project, roots.global))
         .init_resource::<SceneEditorState>()
         .init_resource::<WorkspaceDomainState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<bevy::clipboard::Clipboard>()
         .init_resource::<SceneEditorSidebarState>()
         .init_resource::<AssetPreviewFocus>()

@@ -7,13 +7,13 @@ use crate::components::SceneEditorSettingsPanel;
 use crate::resources::{
     SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard, SceneEditorSettingsState, SceneEditorState,
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::ui::{
     sidebars::{
         EditorSidebarTab, SceneEditorSidebarHelpBody, SceneEditorSidebarHelpButton,
         SceneEditorSidebarPage, SceneEditorSidebarState,
     },
     theme as colors,
-    vegetation_preset_editor::VegetationPresetEditorState,
 };
 use bevy::{
     ecs::system::SystemParam,
@@ -41,7 +41,7 @@ impl HelpModalInputs<'_> {
 fn page(
     editor: &SceneEditorState,
     sidebar: &SceneEditorSidebarState,
-    workspace: Option<&VegetationPresetEditorState>,
+    workspace: Option<&PresetWorkspaceState>,
     settings: Option<&SceneEditorSettingsState>,
 ) -> HelpPage {
     HelpPage {
@@ -60,7 +60,7 @@ fn page_matches(
     saved: &HelpPage,
     editor: &SceneEditorState,
     sidebar: &SceneEditorSidebarState,
-    workspace: Option<&VegetationPresetEditorState>,
+    workspace: Option<&PresetWorkspaceState>,
     settings: Option<&SceneEditorSettingsState>,
 ) -> bool {
     saved.navigator == sidebar.navigator
@@ -185,7 +185,7 @@ pub(super) fn track_pointer(
 pub(super) fn handle_input(
     editor: Res<SceneEditorState>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
-    workspace: Option<Res<VegetationPresetEditorState>>,
+    workspace: Option<Res<PresetWorkspaceState>>,
     settings: Option<Res<SceneEditorSettingsState>>,
     mut state: ResMut<EditorContextHelpState>,
     mut guard: ResMut<SceneEditorNumericScrubMouseGuard>,
@@ -351,7 +351,7 @@ pub(super) fn sync_popup(
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     editor: Res<SceneEditorState>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
-    workspace: Option<Res<VegetationPresetEditorState>>,
+    workspace: Option<Res<PresetWorkspaceState>>,
     settings: Option<Res<SceneEditorSettingsState>>,
     mut state: ResMut<EditorContextHelpState>,
     mut bodies: Query<

@@ -1,4 +1,5 @@
 //! 地表作者的薄宿主：原阶段、唯一工作区、消息游标和延迟命令仍由场景调度拥有。
+use feathrise_editor_core::{PresetWorkspaceState, edit_shared_workspace};
 use crate::{
     authoring::{EditorAuthoringSession, SurfaceBrushStroke, SurfaceLayerEditTask, volume_sculpt::VolumeAuthoringState},
     resources::{SceneBrowserState, SceneEditorState},
@@ -8,7 +9,6 @@ use crate::{
         scene_inspector::SelectedSurfacePreset,
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
         terrain_objects::TerrainObjectsEditorState,
-        vegetation_preset_editor::{VegetationPresetEditorState, edit_shared_workspace},
     },
     viewport::LayerCandidateState,
 };
@@ -119,7 +119,8 @@ impl SurfaceEditorHost for Host<'_, '_> {
 pub(super) fn handle_buttons(
     extension: Option<Res<SurfaceEditorExtension>>,
     editor: ResMut<SceneEditorState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
+    vegetation: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     session: ResMut<EditorAuthoringSession>,
     surface_work: (Res<SurfaceBrushStroke>, Res<SurfaceLayerEditTask>),
     terrain_work: (Option<Res<VolumeAuthoringState>>, Option<Res<TerrainObjectsEditorState>>),
@@ -133,12 +134,7 @@ pub(super) fn handle_buttons(
     let Some(extension) = extension else {
         return;
     };
-    let fallback = workspace
-        .tabs
-        .last()
-        .map_or(PresetWorkspaceTab::Scene, |tab| {
-            PresetWorkspaceTab::Vegetation(tab.id)
-        });
+    let fallback = crate::ui::vegetation_preset_editor::VegetationPresetEditorState::fallback(vegetation.as_deref());
     let layer_preset = (|| {
         if workspace.active_tab != PresetWorkspaceTab::Scene
             || property_context.0.as_deref()?.right != EditorRightSidebarTab::Scene
@@ -173,7 +169,7 @@ pub(super) fn handle_text_input(
     extension: Option<Res<SurfaceEditorExtension>>,
     editor: Res<SceneEditorState>,
     browser: Option<Res<SceneBrowserState>>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     params: TextParams,
 ) {
     let Some(extension) = extension else {
@@ -187,7 +183,7 @@ pub(super) fn handle_text_input(
 pub(super) fn poll_catalog_write(
     extension: Option<Res<SurfaceEditorExtension>>,
     editor: ResMut<SceneEditorState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     session: Option<ResMut<EditorAuthoringSession>>,
     documents: Option<Res<SceneDocuments>>,
     params: PersistenceParams,
@@ -219,24 +215,24 @@ pub(super) fn sync_panel(
 pub(super) fn sync_button_styles(
     extension: Option<Res<SurfaceEditorExtension>>,
     editor: Res<SceneEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     params: StylesParams,
 ) {
     if let Some(extension) = extension {
         (extension.styles)(
             editor.surface_selected_preset_id.as_deref(),
-            &workspace.workspace,
+            &workspace,
             params,
         );
     }
 }
 pub(super) fn sync_document_badge(
     extension: Option<Res<SurfaceEditorExtension>>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     params: BadgeParams,
 ) {
     if let Some(extension) = extension {
-        (extension.badge)(&workspace.workspace, params);
+        (extension.badge)(&workspace, params);
     }
 }
 

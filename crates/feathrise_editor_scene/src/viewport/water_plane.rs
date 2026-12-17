@@ -58,7 +58,7 @@ pub(crate) fn sync_water_plane_cursor(
         Option<Res<super::placement_move::PlacementMoveState>>,
         Option<Res<crate::resources::SceneEditorSettingsState>>,
         Option<Res<super::modes::ViewportModeState>>,
-        Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+        Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
         Option<Res<feathrise_editor_ui::ActiveNumericInput>>,
         Option<Res<feathrise_editor_ui::ActiveNumericInputScrub>>,
         Option<Res<crate::ui::text_input::EditorTextInputGuard>>,
@@ -96,7 +96,7 @@ pub(crate) fn sync_water_plane_cursor(
         && !ownership.4.as_ref().is_some_and(|movement| movement.owns_mouse())
         && !ownership.5.as_ref().is_some_and(|settings| settings.open || settings.owns_mouse_this_frame)
         && !ownership.6.as_ref().is_some_and(|mode| mode.pointer_over_controls)
-        && !ownership.7.as_ref().is_some_and(|workspace| workspace.active_tab != crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene)
+        && !ownership.7.as_ref().is_some_and(|workspace| workspace.active_tab != feathrise_editor_core::PresetWorkspaceTab::Scene)
         && !ownership.8.as_ref().is_some_and(|numeric| numeric.entity.is_some())
         && !ownership.9.as_ref().is_some_and(|scrub| scrub.entity.is_some())
         && !ownership.10.as_ref().is_some_and(|text| text.block_shortcuts)

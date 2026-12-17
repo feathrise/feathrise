@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use super::{resources::SourceLocationState, systems};
 use super::super::{components::DocumentSource, resources::DocumentState, types::SourceKey};
-use crate::{resources::SceneEditorState, ui::vegetation_preset_editor::VegetationPresetEditorState, workbench::WorkbenchModel};
+use feathrise_editor_core::PresetWorkspaceState;
+use crate::{resources::SceneEditorState, workbench::WorkbenchModel};
 use bevy::{input_focus::{FocusCause, InputFocus}, prelude::*, text::{EditableText, TextEdit}};
 
 #[test]
@@ -56,7 +57,7 @@ fn receiver() -> (App, OpenProjectSourceLocation) {
     app.insert_resource(catalog).insert_resource(documents)
         .insert_resource(SceneEditorState { open: true, ..default() })
         .insert_resource(WorkbenchModel { context: 0, project_root: Some(root.clone()), asset_root: Some(root.join("assets")), ..default() })
-        .init_resource::<VegetationPresetEditorState>().init_resource::<SourceLocationState>().init_resource::<InputFocus>()
+        .init_resource::<PresetWorkspaceState>().init_resource::<SourceLocationState>().init_resource::<InputFocus>()
         .add_message::<OpenProjectSourceLocation>().add_systems(Update, systems::receive);
     (app, OpenProjectSourceLocation { context: 0, project_root: root, path: "src/author_notes.rs".into(), line: 1, column: 1 })
 }

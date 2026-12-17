@@ -7,7 +7,7 @@ use crate::resources::{
 };
 use crate::ui::sidebars::SceneEditorSidebarState;
 use crate::ui::systems::EDITOR_SCROLL_LINE_HEIGHT;
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use bevy::{
     input::mouse::MouseWheel,
     input_focus::{FocusCause, InputFocus},
@@ -37,16 +37,10 @@ pub(super) fn actions(
     >,
     source: Query<(Entity, &EditableText, Has<DocumentSource>),
         Or<(With<DocumentSource>, With<super::ui_layout::Field>)>>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut layout: Option<ResMut<SceneEditorLayoutState>>,
     mut preview_focus: Option<ResMut<super::super::AssetPreviewFocus>>,
-    return_tabs: (
-        Option<Res<crate::ui::surface_preset_editor::SurfacePresetEditorState>>,
-        Option<Res<crate::ui::water_preset_editor::WaterPresetEditorState>>,
-        Option<Res<crate::ui::building_presets::BuildingPresetEditorState>>,
-        Option<Res<feathrise_editor_core::WorkspaceDomainState>>,
-        Option<Res<super::super::AssetPreviewWorkspace>>,
-    ),
+    destinations: (super::super::workspace::MediaReturnTabs, Option<Res<super::super::AssetPreviewWorkspace>>),
 ) {
     if !editor.open
         || editor.close_requested
@@ -163,32 +157,9 @@ pub(super) fn actions(
                         if !super::source::is_project(&expanded.path) {
                             editor.selected_asset = Some(expanded.path);
                         } // 工程源码标签返回侧栏不能武装资产预览或场景摆放。
-                        let (surface, water, building, domains, media) = &return_tabs;
-                        let still_open = match expanded.return_tab {
-                            PresetWorkspaceTab::Scene => true,
-                            PresetWorkspaceTab::Document => false,
-                            PresetWorkspaceTab::AssetPreview => {
-                                media.as_ref().is_some_and(|media| media.has_tabs())
-                            }
-                            PresetWorkspaceTab::Vegetation(id) => workspace.has_tab(id),
-                            PresetWorkspaceTab::Surface(id) => {
-                                surface.as_ref().is_none_or(|state| state.has_tab(id))
-                            }
-                            PresetWorkspaceTab::Water(id) => {
-                                water.as_ref().is_none_or(|state| state.has_tab(id))
-                            }
-                            PresetWorkspaceTab::Building(id) => {
-                                building.as_ref().is_none_or(|state| state.has_tab(id))
-                            }
-                            PresetWorkspaceTab::Domain(_, _) => domains
-                                .as_ref()
-                                .is_some_and(|state| state.is_open(expanded.return_tab)),
-                        };
-                        workspace.active_tab = if still_open {
-                            expanded.return_tab
-                        } else {
-                            PresetWorkspaceTab::Scene
-                        }; // 期间被关掉的预设不能还原为空白失效页。
+                        workspace.active_tab = destinations.0.resolve(
+                            expanded.return_tab, false, destinations.1.as_ref().is_some_and(|media| media.has_tabs()),
+                        ); // 期间被关掉的预设不能还原为空白失效页。
                         workspace.touch_ui();
                         sidebar.reveal_asset_properties();
                         if let Some(focus) = preview_focus.as_mut() {

@@ -770,7 +770,7 @@ fn markdown_reload_requires_discard_confirmation_and_ime_blocks_save() {
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<bevy::input_focus::InputFocus>()
-        .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
+        .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
         .add_systems(Update, super::interaction::actions);
     let button = app
         .world_mut()
@@ -857,7 +857,7 @@ fn markdown_reload_keeps_old_native_input_unbound_until_real_read_is_adopted() {
         .init_resource::<InputFocus>().init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<EditorTextInputGuard>().init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<super::resources::DocumentInputs>()
-        .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
+        .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
         .insert_resource(SceneEditorState { open: true, selected_asset: Some("说明.md".into()), ..default() })
         .insert_resource(sidebar)
         .insert_resource(DocumentState {
@@ -1163,7 +1163,7 @@ fn gpu_document_sidebar(
     .init_resource::<crate::resources::SceneBrowserIndexState>()
     .init_resource::<crate::resources::EditorTextInputGuard>()
     .init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
-    .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
+    .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
     .init_resource::<feathrise_editor_core::WorkspaceDomainState>() // 纯侧栏夹具也安装文档引用页输入系统。
     .init_resource::<crate::ui::gameplay_sidebar::GameplaySidebarState>() // 演出绑定系统与正式编辑器共享的侧栏状态。
     .init_resource::<crate::resources::SceneEditorLayoutState>()
@@ -1248,19 +1248,16 @@ fn gpu_document_sidebar(
     app.add_systems(PreUpdate, crate::ui::text_input::collect_ime_guard.after(bevy::input::InputSystems))
         .add_systems(Update, crate::ui::text_input::style_fields.in_set(crate::SceneEditorSystemSet::Presentation));
     if central {
-        app.init_resource::<crate::ui::surface_preset_editor::SurfacePresetEditorState>()
-            .init_resource::<crate::ui::water_preset_editor::WaterPresetEditorState>()
-            .init_resource::<crate::ui::building_presets::BuildingPresetEditorState>()
-            .add_systems(
-                Update,
-                crate::ui::world_session::sync_editor_world_controls
-                    .in_set(crate::SceneEditorSystemSet::Presentation),
-            );
-        crate::ui::vegetation_preset_editor::install_workspace_presentation_for_tests(&mut app);
+        app.add_systems(
+            Update,
+            crate::ui::world_session::sync_editor_world_controls
+                .in_set(crate::SceneEditorSystemSet::Presentation),
+        );
+        crate::ui::vegetation_preset_editor::install_workbench_presentation(&mut app);
         app.insert_resource(feathrise_editor_core::WorkspaceDomainState {open_tabs:vec![feathrise_editor_core::PresetWorkspaceTab::Domain("test.author",0)],..default()});
         app.world_mut()
-            .resource_mut::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
-            .active_tab = crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Domain("test.author", 0);
+            .resource_mut::<feathrise_editor_core::PresetWorkspaceState>()
+            .active_tab = feathrise_editor_core::PresetWorkspaceTab::Domain("test.author", 0);
     }
     app.world_mut().resource_mut::<DocumentState>().root = asset_root.clone();
     if screenshot_type == "batch-save" {
@@ -1856,13 +1853,11 @@ fn gpu_document_sidebar(
     }
 
     if central {
-        use crate::ui::vegetation_preset_editor::{
-            PresetWorkspaceTab, VegetationPresetEditorState,
-        };
+        use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
         {
             let mut workspace = app
                 .world_mut()
-                .resource_mut::<VegetationPresetEditorState>();
+                .resource_mut::<PresetWorkspaceState>();
             workspace.active_tab = PresetWorkspaceTab::Scene;
             workspace.touch_ui();
         }
@@ -1935,12 +1930,12 @@ fn gpu_document_sidebar(
         frames(&mut app, 8);
         {
             let mut media = app.world_mut().remove_resource::<super::super::AssetPreviewWorkspace>().unwrap();
-            let mut workspace = app.world_mut().resource_mut::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
+            let mut workspace = app.world_mut().resource_mut::<feathrise_editor_core::PresetWorkspaceState>();
             for path in ["自有槐树公告板.png", "预览模型.glb"] {
                 super::super::workspace::expand(&mut media, &mut workspace, path,
                     &super::super::AssetPreviewState::default(), &super::super::AssetPreviewNavigation::default()).unwrap();
             }
-            workspace.active_tab = crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Document;
+            workspace.active_tab = feathrise_editor_core::PresetWorkspaceTab::Document;
             workspace.touch_ui(); // 和正式打开一致地发布中央标签修订，不直接绕过共享工作区。
             drop(workspace);
             app.insert_resource(media);
@@ -2004,12 +1999,12 @@ fn gpu_document_sidebar(
         assert_eq!(app.world().get::<EditableText>(source).unwrap().value(), "fn main() {\n    println!(\"第二文件\");\n}\n// 第二份草稿\n");
         {
             let mut media = app.world_mut().remove_resource::<super::super::AssetPreviewWorkspace>().unwrap();
-            let mut workspace = app.world_mut().resource_mut::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
+            let mut workspace = app.world_mut().resource_mut::<feathrise_editor_core::PresetWorkspaceState>();
             for path in ["自有槐树公告板.png", "预览模型.glb"] {
                 super::super::workspace::expand(&mut media, &mut workspace, path,
                     &super::super::AssetPreviewState::default(), &super::super::AssetPreviewNavigation::default()).unwrap();
             }
-            workspace.active_tab = crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Document;
+            workspace.active_tab = feathrise_editor_core::PresetWorkspaceTab::Document;
             app.insert_resource(media);
         }
         frames(&mut app, 4);

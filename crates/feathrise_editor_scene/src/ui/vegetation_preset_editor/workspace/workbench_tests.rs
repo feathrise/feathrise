@@ -1,5 +1,6 @@
 //! 植被工作台的真实中文字体布局、当前LOD/部件预算与输入保护回归；不写作者文件或启动GPU。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use feathrise_editor_ui::{NumericInputCommitOutcome, NumericInputCommitSource, NumericInputCommitted, NumericInputConfig, NumericValue, UiInteraction};
 use super::super::{components::*, interaction, presentation, types::*};
 use super::spawn_editor;
@@ -48,10 +49,10 @@ fn vegetation_workbench_gpu_snapshot() {
             let mut draft = PresetDraft::new(PresetDraftMode::Edit { original_id: descriptor.id.clone() }, descriptor);
             draft.section = *section;
             let mut state = VegetationPresetEditorState::default();
-            state.open_draft(draft);
+            state.open_draft(&mut Default::default(), draft);
             let mut system = SystemState::<Commands>::new(app.world_mut());
             let mut commands = system.get_mut(app.world_mut()).unwrap();
-            spawn_editor(&mut commands, root, &font, state.active_draft().unwrap(), &state, &Assets::default(), &Assets::default());
+            spawn_editor(&mut commands, root, &font, &state.tabs[0].draft, state.tabs[0].id, &state, &Assets::default(), &Assets::default());
             system.apply(app.world_mut());
             gpu::snapshot(&mut app, &format!("vegetation-{}-{section:?}", if blade { "blade" } else { "mesh" }).to_lowercase());
         }
@@ -109,7 +110,7 @@ fn state(blade: bool, section: PresetEditorSection, saved: bool) -> VegetationPr
     let mut draft = PresetDraft::new(mode, descriptor);
     draft.section = section;
     let mut state = VegetationPresetEditorState::default();
-    state.open_draft(draft);
+    state.open_draft(&mut Default::default(), draft);
     state.status.clear();
     state
 }
@@ -193,14 +194,15 @@ fn page(width: f32, scale: f32, dpi: f32, state: VegetationPresetEditorState) ->
             &mut commands,
             host,
             &font,
-            state.active_draft().unwrap(),
+            &state.tabs[0].draft,
+            state.tabs[0].id,
             &state,
             &Assets::default(),
             &Assets::default(),
         );
     }
     command_state.apply(app.world_mut());
-    app.insert_resource(state).insert_resource(SceneEditorState {
+    app.insert_resource(state.single_tab_workspace()).insert_resource(state).insert_resource(SceneEditorState {
         open: true,
         ..default()
     });
@@ -298,7 +300,7 @@ fn nine_sections_fit_real_chinese_font_width_scale_and_dpi_without_author_change
                 {
                     let state = state(blade, *section, saved);
                     let before =
-                        serde_json::to_string(&state.active_draft().unwrap().descriptor).unwrap();
+                        serde_json::to_string(&state.tabs[0].draft.descriptor).unwrap();
                     let (mut app, host) = page(width, scale, dpi, state);
                     let world = app.world_mut();
                     let (form, node, computed) = world
@@ -388,9 +390,9 @@ fn nine_sections_fit_real_chinese_font_width_scale_and_dpi_without_author_change
                     let state = world.resource::<VegetationPresetEditorState>();
                     assert_eq!(
                         before,
-                        serde_json::to_string(&state.active_draft().unwrap().descriptor).unwrap()
+                        serde_json::to_string(&state.tabs[0].draft.descriptor).unwrap()
                     );
-                    assert!(!state.active_draft().unwrap().dirty());
+                    assert!(!state.tabs[0].draft.dirty());
                 }
             }
         }
@@ -403,7 +405,7 @@ fn single_line_inputs_center_their_line_instead_of_stretching_to_control_height(
         for empty in [false, true] {
             for (scale, dpi) in [(0.6, 1.0), (1.0, 1.0), (1.5, 1.0), (1.25, 2.0)] {
                 let mut state = state(true, section, true);
-                let draft = state.active_draft_mut().unwrap();
+                let draft = state.single_draft_mut();
                 draft.descriptor.label = if empty { "" } else { "普通草" }.to_owned();
                 if empty {
                     let VegetationPresetRuntime::Blade { lods, .. } = &mut draft.descriptor.runtime
@@ -474,7 +476,7 @@ fn lods_and_mesh_parts_render_only_current_author_fields() {
     for count in 1..=8 {
         for selected in [0, count - 1] {
             let mut state = state(true, PresetEditorSection::BladeLod, true);
-            let draft = state.active_draft_mut().unwrap();
+            let draft = state.single_draft_mut();
             let VegetationPresetRuntime::Blade { lods, .. } = &mut draft.descriptor.runtime else {
                 unreachable!()
             };
@@ -499,7 +501,7 @@ fn lods_and_mesh_parts_render_only_current_author_fields() {
     }
     for selected in 0..3 {
         let mut state = state(false, PresetEditorSection::MeshLod, true);
-        let draft = state.active_draft_mut().unwrap();
+        let draft = state.single_draft_mut();
         let VegetationPresetRuntime::Mesh { lods, .. } = &mut draft.descriptor.runtime else {
             unreachable!()
         };
@@ -529,15 +531,14 @@ fn lods_and_mesh_parts_render_only_current_author_fields() {
             serde_json::to_string(
                 &world
                     .resource::<VegetationPresetEditorState>()
-                    .active_draft()
-                    .unwrap()
+                    .tabs[0].draft
                     .descriptor
             )
             .unwrap()
         );
     }
     let mut state = state(false, PresetEditorSection::MeshPart, true);
-    let draft = state.active_draft_mut().unwrap();
+    let draft = state.single_draft_mut();
     let VegetationPresetRuntime::Mesh { lods, .. } = &mut draft.descriptor.runtime else {
         unreachable!()
     };
@@ -583,7 +584,7 @@ fn blade_model_and_coverage_use_the_same_responsive_parameters() {
     for (width, stacked) in [(880.0, false), (470.0, true)] {
         for mode in [BladeLodPreview::Model, BladeLodPreview::Coverage] {
             let mut state = state(true, PresetEditorSection::BladeLod, true);
-            let draft = state.active_draft_mut().unwrap();
+            let draft = state.single_draft_mut();
             draft.blade_preview = mode;
             if let VegetationPresetRuntime::Blade { lods, .. } = &mut draft.descriptor.runtime {
                 lods[0].mesh_path = "scene/草.glb#Mesh2/Primitive1".into();
@@ -759,9 +760,9 @@ fn shared_save_dispatches_only_to_the_active_vegetation_tab() {
     let mut app = crate::ui::action_availability::test_editor_app(true);
     app.add_message::<SaveVegetationPreset>();
     let mut workspace = state(true, PresetEditorSection::Basics, true);
-    let blade = workspace.active_preset_tab_id().unwrap();
+    let blade = workspace.tabs[0].id;
     let model_draft = state(false, PresetEditorSection::MeshLod, false);
-    let model = workspace.open_draft(model_draft.active_draft().unwrap().clone());
+    let model = workspace.open_draft(&mut app.world_mut().resource_mut::<PresetWorkspaceState>(), model_draft.tabs[0].draft.clone());
     app.insert_resource(workspace);
     app.world_mut().resource_mut::<SceneEditorState>().dirty = true;
 
@@ -778,7 +779,7 @@ fn shared_save_dispatches_only_to_the_active_vegetation_tab() {
     app.update();
     assert_eq!(saved_tabs(&app), [model]); // 新建草稿即使字段还未改动也能保存。
 
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Vegetation(blade);
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Vegetation(blade);
     let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
     keys.press(KeyCode::ControlLeft);
     keys.press(KeyCode::KeyS);
@@ -802,7 +803,7 @@ fn blade_wind_inputs_commit_speed_and_centimeters_to_the_same_preset() {
         .remove_resource::<VegetationPresetEditorState>()
         .unwrap();
     assert!(matches!(
-        &state.active_draft().unwrap().descriptor.runtime,
+        &state.tabs[0].draft.descriptor.runtime,
         VegetationPresetRuntime::Blade {
             motion: BladePresetMotion::Wind { .. },
             ..
@@ -835,7 +836,7 @@ fn blade_wind_inputs_commit_speed_and_centimeters_to_the_same_preset() {
     }
 
     let state = app.world().resource::<VegetationPresetEditorState>();
-    let draft = state.active_draft().unwrap();
+    let draft = &state.tabs[0].draft;
     let VegetationPresetRuntime::Blade { motion, .. } = &draft.descriptor.runtime else {
         unreachable!();
     };
@@ -861,14 +862,14 @@ fn numeric_rejection_keeps_the_draft_and_navigation_flushes_latest_official_name
     let world = app.world_mut();
     let entity = world.query::<(Entity, &PresetNumericField)>().iter(world)
         .find_map(|(entity, field)| (field.0 == PresetField::ResolutionX).then_some(entity)).unwrap();
-    let original = world.resource::<VegetationPresetEditorState>().active_draft().unwrap().descriptor.resolution[0];
+    let original = world.resource::<VegetationPresetEditorState>().tabs[0].draft.descriptor.resolution[0];
     world.write_message(NumericInputCommitted {
         entity, value: NumericValue::U32(original), outcome: NumericInputCommitOutcome::Rejected,
         source: NumericInputCommitSource::Text, changed: false, edited: true,
     });
     app.update();
     let state = app.world().resource::<VegetationPresetEditorState>();
-    assert!(!state.active_draft().unwrap().dirty());
+    assert!(!state.tabs[0].draft.dirty());
     assert!(state.status.contains("数值格式无效"));
     let world = app.world_mut();
     let official = world
@@ -896,8 +897,7 @@ fn numeric_rejection_keeps_the_draft_and_navigation_flushes_latest_official_name
     assert_eq!(
         app.world()
             .resource::<VegetationPresetEditorState>()
-            .active_draft()
-            .unwrap()
+            .tabs[0].draft
             .section,
         PresetEditorSection::Basics
     );
@@ -910,11 +910,11 @@ fn numeric_rejection_keeps_the_draft_and_navigation_flushes_latest_official_name
     );
     let state = app.world().resource::<VegetationPresetEditorState>();
     assert_eq!(
-        state.active_draft().unwrap().section,
+        state.tabs[0].draft.section,
         PresetEditorSection::BladeLod
     );
     assert_eq!(
-        state.active_draft().unwrap().descriptor.label,
+        state.tabs[0].draft.descriptor.label,
         "同帧最新中文名称"
     );
     assert!(state.active_field.is_none());
@@ -942,11 +942,11 @@ fn header_distinguishes_new_saved_dirty_and_busy_and_preserves_close_confirmatio
         let mut state = app
             .world_mut()
             .resource_mut::<VegetationPresetEditorState>();
-        let draft = state.active_draft_mut().unwrap();
+        let draft = state.single_draft_mut();
         draft.mode = PresetDraftMode::Edit {
             original_id: draft.descriptor.id.clone(),
         };
-        state.touch_ui();
+        app.world_mut().resource_mut::<PresetWorkspaceState>().touch_ui();
     }
     app.update();
     assert_eq!(app.world().get::<Text>(badge).unwrap().as_str(), "已保存");
@@ -954,8 +954,8 @@ fn header_distinguishes_new_saved_dirty_and_busy_and_preserves_close_confirmatio
         let mut state = app
             .world_mut()
             .resource_mut::<VegetationPresetEditorState>();
-        state.active_draft_mut().unwrap().descriptor.spacing_meters += 0.1;
-        state.touch_ui();
+        state.single_draft_mut().descriptor.spacing_meters += 0.1;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().touch_ui();
     }
     app.update();
     assert_eq!(

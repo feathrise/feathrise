@@ -7,6 +7,7 @@ mod paging;
 mod row_rebind;
 mod table;
 use super::{click, evidence, fixture_focus, key_state, move_cursor, visible, window_event};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     asset_catalog::{EditorAssetCatalog, project_files::EditorProjectFileCatalog},
     components::{SceneEditorAssetRow, SceneEditorViewport},
@@ -17,7 +18,6 @@ use crate::{
         sidebars::{
             EditorLeftSidebarTab, EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarTabButton,
         },
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
 };
 use bevy::{
@@ -160,7 +160,7 @@ fn observe(world: &World) -> Option<(&str, bool, bool, &str)> {
 
 /// 核对当前中央标签、可见面板实体及真实边界，防止“短暂调过去再调回来”也通过。
 fn central(world: &mut World) -> Option<Value> {
-    let tab = world.resource::<VegetationPresetEditorState>().active_tab;
+    let tab = world.resource::<PresetWorkspaceState>().active_tab;
     let (id, doc, preview) = match tab {
         PresetWorkspaceTab::Scene => (visible(world, |_: &SceneEditorViewport| true)?, None, None),
         PresetWorkspaceTab::Document => {

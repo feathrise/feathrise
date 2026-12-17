@@ -4,6 +4,7 @@ use super::{
     AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, DocumentState,
     gltf_tree::TreeItemBinding, structure_edits,
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     SceneEditorSystemSet,
     authoring::EditorAuthoringSession,
@@ -12,7 +13,6 @@ use crate::{
         placement_transform::numeric_field_style,
         scene::FONT_PATH,
         scene_context_menu::{SceneContextMenuState, SceneMenuAction, SceneMenuDispatch},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{prelude::*, ui::RelativeCursorPosition};
@@ -202,7 +202,7 @@ fn input(
     mut form: Local<Option<Form>>,
     menu: Option<Res<SceneContextMenuState>>,
     documents: Res<DocumentState>,
-    workspaces: Res<VegetationPresetEditorState>,
+    workspaces: Res<PresetWorkspaceState>,
     media: Res<AssetPreviewWorkspace>,
     preview: Res<AssetPreviewState>,
     session: Res<EditorAuthoringSession>,

@@ -184,7 +184,7 @@ pub(crate) fn sync_new_scene_dialog_status(
 mod tests {
     use super::*;
     use crate::resources::{EditorStaticTextInputState, SceneBrowserState};
-    use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
+    use feathrise_editor_core::PresetWorkspaceState;
     use bevy::input_focus::InputFocus;
     use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, NumericInputSetValue};
 
@@ -206,7 +206,7 @@ mod tests {
             ..default()
         })
         .init_resource::<SceneBrowserState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<ActiveNumericInput>()
         .init_resource::<ActiveNumericInputScrub>()
         .init_resource::<InputFocus>()

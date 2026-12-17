@@ -26,7 +26,7 @@ fn setup() -> (
         enabled: true,
     });
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Domain("fixture.equipment", 1);
     app.update();
     (app, events, jobs)
@@ -147,7 +147,7 @@ fn stale_or_unrelated_receipts_do_not_launch() {
             }
             "切出又返回" => app
                 .world_mut()
-                .resource_mut::<VegetationPresetEditorState>()
+                .resource_mut::<PresetWorkspaceState>()
                 .touch_ui(),
             "更新编辑" => {
                 app.world_mut()

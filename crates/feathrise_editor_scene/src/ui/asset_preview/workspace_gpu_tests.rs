@@ -1,5 +1,6 @@
 //! 用真实PNG、KTX2、GLTF与GLB验证中央预览和GPU回读。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use feathrise_editor_ui::UiInteraction;
 use super::{components::*, resources::*, types::*, workspace};
 use crate::resources::*;
@@ -81,7 +82,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     .init_resource::<SceneBrowserState>()
     .init_resource::<SceneDeletionTask>()
     .init_resource::<crate::authoring::TerrainExternalChangeState>()
-    .init_resource::<VegetationPresetEditorState>()
+    .init_resource::<PresetWorkspaceState>()
     .init_resource::<SceneEditorLayoutState>()
     .init_resource::<EditorAssetCatalog>()
     .init_resource::<SceneEditorSidebarState>()
@@ -338,7 +339,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     // 即使场景页的小预览也在看同一个文件，重新点击模型标签仍要取回工作台的视角。
     let tab = app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().id;
     let before = app.world().resource::<AssetPreviewNavigation>().view;
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Scene;
     frames(&mut app, 4);
     wait_ready(&mut app, true);
     assert_eq!(app.world().resource::<AssetPreviewState>().selected_tab, None);
@@ -381,7 +382,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         .view
         .extent = 1.7;
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Scene;
     frames(&mut app, 4);
     assert!(!app.world().get::<Camera>(model_camera).unwrap().is_active); // 后台中央标签停用额外View。

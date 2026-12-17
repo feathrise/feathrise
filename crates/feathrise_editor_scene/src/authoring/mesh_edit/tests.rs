@@ -740,11 +740,11 @@ fn real_asset_menu_owner_blocks_mesh_shortcuts_without_locking_its_closed_state(
 
 #[test]
 fn real_animation_timeline_blocks_mesh_shortcuts_on_first_press_and_release() {
+    use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
     use crate::{
         resources::SceneEditorNumericScrubMouseGuard,
         ui::{
             asset_preview::AnimationEditorState,
-            vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
         },
     };
 
@@ -757,7 +757,7 @@ fn real_animation_timeline_blocks_mesh_shortcuts_on_first_press_and_release() {
             "空闲网格会话已走完真实静默帧，不应伪造公共门来制造交互路径");
         let before = current(&app).clone();
         let lane = crate::ui::asset_preview::animation::tests::install_timeline_input_for_tests(&mut app);
-        assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::Scene,
+        assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::Scene,
             "右侧动画属性与中央场景页可同时可见");
         app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(node).unwrap().cursor_over = false;
 

@@ -7,8 +7,7 @@ use super::{
     ui::{button, caption, row},
 };
 use bevy::{input::mouse::AccumulatedMouseMotion, prelude::*, ui::FocusPolicy};
-use feathrise_editor_core::PresetWorkspaceTab;
-use feathrise_editor_scene::game_authoring::scene_api::ui::vegetation_preset_editor::VegetationPresetEditorState;
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_ui::{ButtonColors, EditorLiteralColor, colors as c};
 use feathrise_plugin_api::{Request, Snapshot, Timeline, TimelineBlock};
 
@@ -85,7 +84,7 @@ pub(super) struct Playback {
 /// 时间轴只是作者游标；10Hz Seek不修改草稿内容身份，因此不会反复重启真实技能预览。
 pub(super) fn tick(
     mut state: ResMut<NativeTools>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     gestures: Res<Gestures>,
     time: Res<Time<Real>>,
     guard: Res<feathrise_editor_core::EditorTextInputGuard>,
@@ -565,7 +564,7 @@ pub(super) fn input(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     motion: Res<AccumulatedMouseMotion>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     guard: Res<feathrise_editor_core::EditorTextInputGuard>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     blocks: Query<(&Block, &UiInteraction, &bevy::ui::RelativeCursorPosition)>,

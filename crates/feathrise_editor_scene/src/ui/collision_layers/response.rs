@@ -1,7 +1,7 @@
 //! 分栏和矩阵共用碰撞响应按钮及同一个浮层。浮层跟随真实按钮，避免撑开表格行。
 use super::{
     Action, CollisionCatalog, CollisionLayerId, CollisionResponse, Layout, Panel, TAB,
-    VegetationPresetEditorState,
+    PresetWorkspaceState,
     selector::{DismissMenu, Expanded, Menu, ToggleMenu},
     styled_button, view, visible,
 };
@@ -107,7 +107,7 @@ pub(super) fn present(
     mut commands: Commands,
     mut expanded: ResMut<Expanded>,
     panel: Res<Panel>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     catalog: Res<CollisionCatalog>,
     server: Res<AssetServer>,
     body: Query<(&ComputedNode, &UiGlobalTransform), With<view::Body>>,

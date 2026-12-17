@@ -18,7 +18,7 @@ fn layout_app(width: u32, scale: f32) -> App {
     .init_resource::<SceneEditorNumericScrubMouseGuard>()
     .init_resource::<ActiveNumericInputScrub>()
     .init_resource::<ButtonInput<MouseButton>>()
-    .init_resource::<VegetationPresetEditorState>()
+    .init_resource::<PresetWorkspaceState>()
     .insert_resource(UiScale(scale))
     .add_systems(
         Update,
@@ -253,7 +253,7 @@ fn editor_layout_sync_queries_are_disjoint_and_skill_hides_only_scene_context() 
         )))
         .add_child(scene_label);
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Domain("test.author", 17);
     app.update();
     assert_eq!(
@@ -274,7 +274,7 @@ fn editor_layout_sync_queries_are_disjoint_and_skill_hides_only_scene_context() 
         app.world().get::<Text>(scene_label).unwrap().as_str(),
         "预览"
     );
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Water(17);
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Water(17);
     app.update();
     assert_eq!(app.world().get::<Node>(context).unwrap().display, Display::Flex);
     assert_eq!(app.world().get::<Text>(scene_label).unwrap().as_str(), "属性");
@@ -303,7 +303,7 @@ fn editor_layout_sync_queries_are_disjoint_and_skill_hides_only_scene_context() 
         .resource_mut::<SceneEditorLayoutState>()
         .toggle(EditorLayoutAction::Focus);
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Scene;
     app.update();
     assert_eq!(
@@ -408,7 +408,7 @@ fn editor_layout_splitter_respects_ui_scale_and_chord_release_gate() {
 fn editor_layout_buttons_acquire_mouse_without_changing_editor_or_workspace() {
     let mut app = layout_app(1400, 1.0);
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Domain("test.author", 17);
     app.world_mut().spawn((
         SceneEditorLayoutButton(EditorLayoutAction::Focus),
@@ -430,7 +430,7 @@ fn editor_layout_buttons_acquire_mouse_without_changing_editor_or_workspace() {
     assert!(!app.world().resource::<SceneEditorState>().close_requested);
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Domain("test.author", 17)
     );
@@ -579,7 +579,7 @@ fn merged_header_keeps_title_commands_modes_and_launch_on_one_line_at_real_scale
     // 复用正式中文字体与Bevy布局夹具；只新增顶栏，不运行创建、保存、切换场景或文件事务。
     let (mut app, window) = crate::ui::terrain_objects::page_tests::page();
     app.init_resource::<SceneEditorLayoutState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .add_systems(Update, sync_editor_layout);
     let font = {
         let world = app.world_mut();

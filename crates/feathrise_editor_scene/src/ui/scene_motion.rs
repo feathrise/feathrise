@@ -11,7 +11,7 @@ mod tree;
 pub mod validation;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
-use feathrise_editor_core::{EditorHostOverlay, PresetWorkspaceTab, animation_timeline::KeyingTracks};
+use feathrise_editor_core::{EditorHostOverlay, PresetWorkspaceState, PresetWorkspaceTab, animation_timeline::KeyingTracks};
 use feathrise_scene_content::{SceneId, SceneMotionMaterialSample, ScenePlacementRecord};
 use std::collections::HashMap;
 use crate::{
@@ -19,7 +19,7 @@ use crate::{
     authoring::{EditorAuthoringSession, EditorSceneDraft, placement_pose::placement_rotation_degrees,
         scene_motion::{SceneMotionPlayback, SceneMotionKey, SceneMotionTrack}},
     resources::SceneEditorState,
-    ui::{gltf_browser::EditorGltfBrowserState, vegetation_preset_editor::VegetationPresetEditorState},
+    ui::{gltf_browser::EditorGltfBrowserState},
     viewport::{multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
 };
 
@@ -390,7 +390,7 @@ impl Workbench {
 
 #[derive(SystemParam)]
 struct Context<'w> {
-    workspace: Res<'w, VegetationPresetEditorState>,
+    workspace: Res<'w, PresetWorkspaceState>,
     browser: Res<'w, EditorGltfBrowserState>,
     mesh_edit: Res<'w, crate::authoring::mesh_edit::MeshEditState>,
     selection: Res<'w, PlacementSelectionSet>,

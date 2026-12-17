@@ -21,6 +21,7 @@ use super::{
     sidebar::{GlbInspectorGroup, GlbInspectorToggle, validation_details_text},
     types::{AssetPreviewAction, AssetPreviewContent, AssetPreviewPhase, AssetPreviewTitleText},
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     asset_catalog::{AssetTypeFilter, EditorAssetCatalog, project_files::EditorProjectFileCatalog},
     components::{SceneEditorActionButton, SceneEditorAssetFolderText, SceneEditorAssetRow, SceneEditorLayoutButton, SceneEditorPane, SceneEditorPaneSplitter, SceneEditorSettingsButton},
@@ -40,7 +41,6 @@ use crate::{
         },
         sidebars::{EditorNavigatorTab, EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
         tooltips::{EditorTooltipTarget, TooltipAction},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
     workbench::{WorkbenchHeader, WorkbenchHeaderItem},
 };
@@ -1236,7 +1236,7 @@ fn click_picker_clip(world: &mut World, run: &mut Run, window: Entity, index: us
 
 fn active_hero(world: &World) -> Option<(u64, usize)> {
     let media = world.get_resource::<AssetPreviewWorkspace>()?;
-    let workspace = world.get_resource::<VegetationPresetEditorState>()?;
+    let workspace = world.get_resource::<PresetWorkspaceState>()?;
     let tab = media.expanded.as_ref()?;
     (media.active(workspace.active_tab) && tab.path == HERO).then(|| (tab.id, media.tabs().count()))
 }

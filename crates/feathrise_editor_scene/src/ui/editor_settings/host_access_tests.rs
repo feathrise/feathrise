@@ -23,7 +23,7 @@ fn app() -> (App, Entity, Entity, Entity) {
         })
         .init_resource::<SceneEditorLayoutState>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
-        .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
+        .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ActiveNumericInput>()
         .init_resource::<ActiveNumericInputScrub>()

@@ -1,12 +1,12 @@
 //! 统一创建面板的真实按钮、动态字段、冻结数值身份和点放取消回归；不生成正式场景资产。
 
 use super::*;
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 
 fn form(source: Action, mode: Action) -> (App, Entity) {
     let (mut app, window) = creation_page();
-    app.init_resource::<VegetationPresetEditorState>();
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Document;
+    app.init_resource::<PresetWorkspaceState>();
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Document;
     let source = action(&mut app, source);
     click(&mut app, window, source, MouseButton::Left);
     let mode = action(&mut app, mode);
@@ -45,13 +45,13 @@ fn unified_creation_real_sources_and_modes_show_only_applicable_fields_without_s
         assert!(displayed(&mut app, field), "适用字段必须显示：{source:?}");
         assert!(!displayed(&mut app, hidden), "无效参数必须隐藏：{source:?}");
         assert!(!displayed(&mut app, Field::Creation(0)));
-        assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::Document);
+        assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::Document);
         unchanged(&app);
     }
     let coordinates = action(&mut app, Action::PlacementCoordinates);
     click(&mut app, window, coordinates, MouseButton::Left);
     assert!(displayed(&mut app, Field::Creation(0)));
-    assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::Document);
+    assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::Document);
     unchanged(&app);
 }
 
@@ -107,7 +107,7 @@ fn real_start_release_arms_terrain_point_placement_while_hovering_controls_then_
         for _ in 0..4 { app.update(); }
         assert!(app.world().resource::<TerrainObjectsEditorState>().point_placement.is_some(),
             "开始后仍悬停面板只阻止新点击，不能撤销已武装的点放");
-        assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::Scene);
+        assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::Scene);
         unchanged(&app);
         if cancel_with_escape { key(&mut app, window, KeyCode::Escape, Key::Escape, None); }
         else {
@@ -131,7 +131,7 @@ fn terrain_point_placement_rejects_changed_author_modal_document_tool_and_window
         match case {
             0 => app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1,
             1 => app.world_mut().resource_mut::<SceneEditorState>().new_scene_dialog_open = true,
-            2 => app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Document,
+            2 => app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Document,
             3 => app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Move,
             4 => app.world_mut().get_mut::<Window>(window).unwrap().focused = false,
             _ => app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id = Some(SceneId::parse("MAP-foreign-create").unwrap()),

@@ -34,7 +34,7 @@ fn fixture() -> App {
     let tab = PresetWorkspaceTab::Domain("fixture.equipment", 1);
     app.world_mut().resource_mut::<SceneEditorSidebarState>().left = EditorLeftSidebarTab::Domain("fixture.equipment");
     app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Tools;
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = tab;
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = tab;
     select(&mut app, 1, 1);
     app
 }
@@ -66,7 +66,7 @@ fn browsing_and_lost_root_restore_cached_prefab_and_playback_after_payload_is_mo
     let first = wait_root(&mut app);
     check_playback(&mut app, first);
     assert!(app.world().resource::<NativeTools>().tools[&0].snapshot.preview.as_ref().unwrap().runtime.as_ref().unwrap().payload.is_null());
-    let tab = app.world().resource::<VegetationPresetEditorState>().active_tab;
+    let tab = app.world().resource::<PresetWorkspaceState>().active_tab;
     app.world_mut().resource_mut::<AssetPreviewFocus>().browse(tab);
     drive(app.world_mut());
     assert!(app.world().resource::<State>().root.is_none());

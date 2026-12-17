@@ -634,7 +634,7 @@ pub(crate) fn handle_brush_numeric_inputs(
 /// 同步快捷键、会话默认值和已加载灵敏度到四个公共数值框。
 pub(crate) fn sync_brush_sliders(
     mut commands: Commands,
-    workspace: Option<Res<super::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
     mut editor: ResMut<SceneEditorState>,
     settings: Res<EditorSettings>,
     active_input: Res<ActiveNumericInput>,

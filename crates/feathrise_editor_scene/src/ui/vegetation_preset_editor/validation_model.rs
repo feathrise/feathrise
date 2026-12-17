@@ -1,4 +1,5 @@
 //! 模型预设窗口按实际渲染的几何、材质和公共面板核对切档、独显及保存。
+use feathrise_editor_core::PresetWorkspaceState;
 use super::*;
 use crate::ui::vegetation_preset_editor::{PresetLodThumbnail, types::MeshLodField};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
@@ -92,7 +93,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             if !ready(world, run, 0, None)? {
                 return Ok(false);
             }
-            let draft = world.resource::<VegetationPresetEditorState>().active_draft().unwrap();
+            let draft = world.resource::<VegetationPresetEditorState>().active_draft(world.resource::<PresetWorkspaceState>().active_tab).unwrap();
             if let VegetationPresetRuntime::Mesh { lods, .. } = &draft.descriptor.runtime
                 && lods[0].end[0] != if run.reopen { 74.0 } else { 75.0 }
             {
@@ -153,7 +154,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 if !solo
                     && !world
                         .resource::<VegetationPresetEditorState>()
-                        .mesh_preview()
+                        .mesh_preview(world.resource::<PresetWorkspaceState>().active_tab)
                         .and_then(|s| s.collision)
                         .is_some_and(|c| !matches!(c, feathrise_scene_content::VegetationPresetCollision::None))
                 {
@@ -188,7 +189,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             }
         }
         Edited => {
-            let Some(draft) = world.resource::<VegetationPresetEditorState>().active_draft() else {
+            let Some(draft) = world.resource::<VegetationPresetEditorState>().active_draft(world.resource::<PresetWorkspaceState>().active_tab) else {
                 return Ok(false);
             };
             if draft.dirty()
@@ -230,7 +231,7 @@ fn ready(world: &mut World, run: &mut Run, lod: usize, part: Option<usize>) -> R
     let root = state.current_model_root().ok_or("组合缺少根节点")?;
     let source = world
         .resource::<VegetationPresetEditorState>()
-        .mesh_preview()
+        .mesh_preview(world.resource::<PresetWorkspaceState>().active_tab)
         .ok_or("没有模型草稿")?;
     let children = world.get::<Children>(root).ok_or("组合没有部件")?;
     if key != source.key || children.len() != source.parts.len() {

@@ -3,7 +3,7 @@ use bevy::{camera::{primitives::Aabb, visibility::{NoFrustumCulling, RenderLayer
 use feathrise_editor_core::{WorkspacePreviewModel, constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER, viewport::ViewportView};
 use feathrise_scene::DynamicWaterMaterial;
 use super::{PREVIEW_LENGTH_METERS, PREVIEW_WIDTH_METERS, WaterPresetLivePreviewRuntime, WaterPresetLivePreviewSurface,
-    VegetationPresetEditorState, WaterPresetEditorState, SceneEditorState};
+    PresetWorkspaceState, WaterPresetEditorState, SceneEditorState};
 use crate::{components::SceneEditorOwnedEntity, ui::asset_preview::EmbeddedPreviewView};
 
 /// 构造固定米制细分水面；顶点色是正式水Shader的波谷与岸带输入契约。
@@ -29,7 +29,7 @@ pub(super) fn build_preview_water_mesh() -> Mesh {
 pub(in crate::ui::water_preset_editor) fn setup_live_preview_scene(
     mut commands: Commands,
     editor: Res<SceneEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     state: Res<WaterPresetEditorState>,
     model: Option<Res<WorkspacePreviewModel>>,
     mut meshes: ResMut<Assets<Mesh>>,

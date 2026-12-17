@@ -16,11 +16,11 @@ use feathrise_editor_animation_model::{
     resources::Session as AnimationSession,
     types::{EmbeddedNodeIndex, EmbeddedPrimitive},
 };
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::ui::{
     asset_preview::{AssetPreviewState, AssetPreviewWorkspace, DocumentState,
         animation::AnimationEditorState, types::{AssetPreviewContent, AssetPreviewPhase}},
     sidebars::SceneEditorSidebarState,
-    vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
 };
 use super::super::resources::Session;
 
@@ -46,8 +46,8 @@ fn preview_test_world() -> (World, Session) {
     let media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: key.tab, path: key.path.clone(),
         return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
         framed: false, target: default(), audio_position: 0.0 }), central_active: true, ..default() };
-    let mut workspace = VegetationPresetEditorState::default();
-    workspace.workspace.active_tab = PresetWorkspaceTab::AssetPreview;
+    let mut workspace = PresetWorkspaceState::default();
+    workspace.active_tab = PresetWorkspaceTab::AssetPreview;
     let mut documents = DocumentState::default();
     documents.set_asset_root_for_tests(key.root.clone());
     world.insert_resource(preview);

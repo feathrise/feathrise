@@ -118,7 +118,7 @@ pub(crate) fn handle_portal_name_editor(
     navigation: PortalSidebarNavigation,
     modal_state: (
         Res<crate::resources::SceneBrowserState>,
-        Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
+        Res<feathrise_editor_core::PresetWorkspaceState>,
     ), // 模态与中央标签独占作者键盘。
     input_focus: Res<bevy::input_focus::InputFocus>, // 官方字段直接点击无需父按钮冒泡。
     name_entities: Query<Entity, With<SceneEditorPortalNameInputText>>, // 精确识别可见输入本体。
@@ -137,7 +137,7 @@ pub(crate) fn handle_portal_name_editor(
     if !navigation.visible(&editor)
         || modal_state.0.dialog.is_some()
         || editor.new_scene_dialog_open
-        || modal_state.1.active_tab != crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene
+        || modal_state.1.active_tab != feathrise_editor_core::PresetWorkspaceTab::Scene
     {
         if editor.portal_name_edit.active {
             close_portal_name_edit(&mut editor, &mut windows); // 关闭F12或切工具时取消未提交名称。

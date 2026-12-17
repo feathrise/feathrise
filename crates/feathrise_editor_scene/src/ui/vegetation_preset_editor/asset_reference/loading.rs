@@ -1,5 +1,6 @@
 //! 引用资产的非阻塞加载、完整候选发布和最终类型验证；失败保持原字段。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use super::super::types::{
     AssetReferenceRequest, ReferenceKind, ReferencePhase, SubAssetChoice,
     VegetationPresetEditorState,
@@ -18,7 +19,8 @@ const EVENT_BUDGET: usize = 128; // 热更消息只允许固定数量检查。
 
 /// 已开始枚举的候选遇到GLTF热更时失效，防止同一路径重新编号后选错Mesh。
 pub(in super::super) fn invalidate_changed_assets(
-    mut state: ResMut<VegetationPresetEditorState>, // 只影响临时选择，不改正式资产。
+    mut state: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>, // 只影响临时选择，不改正式资产。
     mut roots: feathrise_scene_core::residency::ResidentAssetEventReader<Gltf>, // 根换代是整组候选换代。
     mut meshes: MessageReader<AssetEvent<GltfMesh>>, // Mesh局部热更也必须拒绝旧候选。
 ) {
@@ -49,14 +51,15 @@ pub(in super::super) fn invalidate_changed_assets(
     if root_id.is_some() && (overflow || root_changed || mesh_changed) {
         state.asset_reference = None; // POD候选一次释放，不逐个销毁UI或模型。
         state.status = "模型资源已热更新，旧子资产选择已取消；请重新点击使用选中".to_owned(); // 明确要求重新验证。
-        state.touch_ui(); // 隐藏已失效的选择面板。
+        workspace.touch_ui(); // 隐藏已失效的选择面板。
     }
 }
 
 /// 非阻塞推进当前唯一请求；临时结果完整且身份有效时才原子修改字段。
 #[allow(clippy::too_many_arguments)] // 各Assets集合分别验证真实类型，不能用字符串替代。
 pub(in super::super) fn poll_reference(
-    mut state: ResMut<VegetationPresetEditorState>, // 请求和草稿由同一领域拥有。
+    mut state: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>, // 请求和草稿由同一领域拥有。
     mut editor: ResMut<SceneEditorState>,             // 全局底栏也显示验证失败。
     server: Res<AssetServer>,                       // 只登记加载与检查状态，不同步读取文件。
     gltfs: Res<Assets<Gltf>>,                       // 已完整加载的根。
@@ -72,11 +75,11 @@ pub(in super::super) fn poll_reference(
     if !editor.open
         || editor.close_requested
         || editor.pending_scene_transition.is_some()
-        || !target_is_current(&state, &request.target)
+        || !target_is_current(&state, workspace.active_tab, &request.target)
     {
         state.status = "已离开目标标签、分区或LOD，本次资产选择已取消，原值保留".to_owned(); // 迟到结果不转交新焦点。
         editor.status = state.status.clone(); // 联合关闭和导航取消同样有明确回显。
-        state.touch_ui(); // 清除旧面板。
+        workspace.touch_ui(); // 清除旧面板。
         return;
     }
     if !matches!(request.phase, ReferencePhase::Choosing)
@@ -84,7 +87,7 @@ pub(in super::super) fn poll_reference(
     {
         state.status = "资产加载或验证超时，原字段保留；可以重新选择重试".to_owned(); // 错误不会清空路径。
         editor.status = state.status.clone(); // 提供可见错误。
-        state.touch_ui(); // 解除忙碌门。
+        workspace.touch_ui(); // 解除忙碌门。
         return;
     }
     let was_choosing = matches!(request.phase, ReferencePhase::Choosing); // 只在阶段发生实质变化时重建有限UI。
@@ -100,9 +103,9 @@ pub(in super::super) fn poll_reference(
     ); // 本帧工作固定有界。
     match result {
         Ok(Some(path)) => {
-            if let Err(error) = apply_value(&mut state, &request.target, &path) {
+            if let Err(error) = apply_value(&mut state, &mut workspace, &request.target, &path) {
                 state.status = error; // 最后身份复验仍可能拒绝写入。
-                state.touch_ui(); // 关闭失效的候选面板。
+                workspace.touch_ui(); // 关闭失效的候选面板。
             }
             editor.status = state.status.clone(); // 显示实际采用的目标与路径。
         }
@@ -115,14 +118,14 @@ pub(in super::super) fn poll_reference(
                     request.target.description
                 ); // 不猜第一个。
                 editor.status = state.status.clone(); // 左右区域都能知道当前目标。
-                state.touch_ui(); // 候选完整后一次发布选择面板。
+                workspace.touch_ui(); // 候选完整后一次发布选择面板。
             }
             state.asset_reference = Some(request); // 待加载或等待作者选择时保留唯一强句柄。
         }
         Err(error) => {
             state.status = format!("资产引用设置失败：{error}；原字段保留"); // 全部失败发生在落值前。
             editor.status = state.status.clone(); // 底栏明确诊断。
-            state.touch_ui(); // 释放临时忙碌门，允许修复或重试。
+            workspace.touch_ui(); // 释放临时忙碌门，允许修复或重试。
         }
     }
 }

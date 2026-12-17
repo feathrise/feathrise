@@ -3,7 +3,8 @@
 use super::{components::*, resources::DocumentState};
 use crate::components::SceneEditorPresetTabScroll;
 use crate::ui::workspace_tabs::{spawn_preset_tab, tab_list_node};
-use crate::ui::{scene::FONT_PATH, vegetation_preset_editor::VegetationPresetEditorState};
+use feathrise_editor_core::PresetWorkspaceState;
+use crate::ui::{scene::FONT_PATH};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 use feathrise_editor_ui::{localization::EditorLocale, workspace_tabs::WorkspaceTabButton};
@@ -13,7 +14,7 @@ pub(super) fn sync(
     state: Res<DocumentState>,
     locale: Option<Res<EditorLocale>>,
     server: Res<AssetServer>,
-    workspace: Option<Res<VegetationPresetEditorState>>,
+    workspace: Option<Res<PresetWorkspaceState>>,
     replacement: Option<Res<super::search::AssetReplaceState>>,
     mut centers: Query<(Entity, &mut Node), With<DocumentCenterHost>>,
     sidebar: Query<Entity, With<super::super::types::AssetPreviewCanvas>>,
@@ -118,7 +119,7 @@ fn tab_caption(locale: EditorLocale, path: &str, dirty: bool) -> String {
 #[cfg(test)]
 pub(crate) fn install_snapshot_document_tabs(app: &mut App) {
     use super::types::{DiskIdentity, Document, ExpandedDocument, ViewMode};
-    use crate::ui::vegetation_preset_editor::PresetWorkspaceTab;
+    use feathrise_editor_core::PresetWorkspaceTab;
     use std::sync::Arc;
     let mut documents = Vec::new();
     for (path, source, dirty) in [

@@ -18,6 +18,7 @@ use feathrise_scene_content::{
 };
 
 use super::{PresetChangeSelection, Targets, batch_canvas_locked, validate_target};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     authoring::{
         AuthoringRetirement, EditorAuthoringSession, EditorCommand, VegetationBrushStroke,
@@ -34,9 +35,7 @@ use crate::{
             VegetationBlankLayerAllocation,
             operations::{output_uses_preset, replace_preset_outputs},
         },
-        vegetation_preset_editor::{
-            PresetWorkspaceTab, VegetationPresetEditorState, VegetationUsageState,
-        },
+        vegetation_preset_editor::VegetationUsageState,
     },
 };
 
@@ -275,7 +274,7 @@ pub(in crate::ui) fn poll_batch_change(
     mut paint: ResMut<VegetationPaintState>,
     mut retire: ResMut<AuthoringRetirement>,
     registry: Option<Res<VegetationPresetRegistry>>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     sidebar: Res<SceneEditorSidebarState>,
     stroke: Res<VegetationBrushStroke>,
     allocation: Res<VegetationBlankLayerAllocation>,

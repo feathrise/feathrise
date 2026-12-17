@@ -1,5 +1,6 @@
 //! 全局植被预设目录的乐观并发、引用保护与原子写入事务。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use bevy::prelude::*; // AssetServer、Res与ECS资源。
 use bevy::tasks::IoTaskPool; // 跨场景扫描和文件写入绝不占用帧主线程。
 use bevy::tasks::futures::check_ready; // Update只做非阻塞任务探测。
@@ -243,6 +244,7 @@ fn write_catalog_transaction(
 /// 非阻塞采用写入结果，并等待AssetServer注册表推进后才开放下一次写入。
 pub(super) fn poll_catalog_write(
     mut state: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     registry: Option<Res<VegetationPresetRegistry>>,
     asset_server: Res<AssetServer>,
     mut editor: ResMut<SceneEditorState>,
@@ -330,7 +332,7 @@ pub(super) fn poll_catalog_write(
     }
     state.active_field = None;
     state.input_buffer.clear();
-    state.touch_ui();
+    workspace.touch_ui();
     editor.status = adoption.message.clone();
     state.status = adoption.message;
     if let Some(target) = state.save_feedback_target.take() {

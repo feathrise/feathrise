@@ -39,7 +39,7 @@ pub(super) fn state(mesh: bool) -> VegetationPresetEditorState {
         .find(|preset| matches!(preset.runtime, VegetationPresetRuntime::Mesh { .. }) == mesh)
         .unwrap(); // 分别覆盖Blade与Mesh后端。
     let mut state = VegetationPresetEditorState::default(); // 独立会话，不访问运行时注册表。
-    state.open_draft(PresetDraft::new(PresetDraftMode::Create, descriptor)); // 和生产打开标签使用同一身份生成。
+    state.open_draft(&mut Default::default(), PresetDraft::new(PresetDraftMode::Create, descriptor)); // 和生产打开标签使用同一身份生成。
     state
 }
 
@@ -50,7 +50,7 @@ pub(super) fn request(
 ) -> AssetReferenceRequest {
     AssetReferenceRequest {
         ticket: 1, // 固定测试请求身份。
-        target: freeze_target(state, state.active_preset_tab_id().unwrap(), field).unwrap(), // 使用生产目标冻结规则。
+        target: freeze_target(state, state.single_tab_workspace().active_tab, state.tabs[0].id, field).unwrap(), // 使用生产目标冻结规则。
         kind: reference_kind(field).unwrap(), // 由真实字段决定类型。
         source_path: "models/test.glb".to_owned(), // 仅生成路径，不读取这个文件。
         gltf: None,                           // 枚举直接读取下方内存根。
@@ -85,21 +85,22 @@ fn gltf() -> Gltf {
 
 #[test] // 选择只作用于明确字段，保留完整LOD和作者来源。
 fn mesh_reference_changes_only_the_selected_field() {
-    let mut state = state(true); // 包含多LOD与多部件的正式模型预设。
+    let mut state = state(true);
+    let mut workspace = state.single_tab_workspace(); // 包含多LOD与多部件的正式模型预设。
     let field = PresetField::MeshPart {
         lod: 0,
         part: 0,
         field: MeshPartField::MeshPath,
     }; // 单个部件网格。
-    let target = freeze_target(&state, state.active_preset_tab_id().unwrap(), field).unwrap(); // 精确冻结目标。
-    let original = state.active_draft().unwrap().descriptor.clone(); // 只在测试中保存比较快照。
-    apply_value(&mut state, &target, "models/changed.glb#Mesh7/Primitive3").unwrap(); // 生产单字段采用。
+    let target = freeze_target(&state, workspace.active_tab, state.tabs[0].id, field).unwrap(); // 精确冻结目标。
+    let original = state.tabs[0].draft.descriptor.clone(); // 只在测试中保存比较快照。
+    apply_value(&mut state, &mut workspace, &target, "models/changed.glb#Mesh7/Primitive3").unwrap(); // 生产单字段采用。
     let mut expected = original; // 期望只改变一条路径。
     let VegetationPresetRuntime::Mesh { lods, .. } = &mut expected.runtime else {
         panic!()
     }; // 使用真实数据后端。
     lods[0].parts[0].mesh_path = "models/changed.glb#Mesh7/Primitive3".to_owned(); // 唯一被授权修改的值。
-    assert_eq!(state.active_draft().unwrap().descriptor, expected); // 半径、距离、材质、变换、来源及其他LOD均保持原样。
+    assert_eq!(state.tabs[0].draft.descriptor, expected); // 半径、距离、材质、变换、来源及其他LOD均保持原样。
 }
 
 #[test] // 自由备注不是资产，不能被定位或使用选中误解释为路径。
@@ -109,8 +110,8 @@ fn notes_are_not_asset_references() {
     assert!(reference_kind(PresetField::Notes).is_none()); // 备注不会创建同行资产按钮。
     assert!(
         freeze_target(
-            &state,
-            state.active_preset_tab_id().unwrap(),
+            &state, state.single_tab_workspace().active_tab,
+            state.tabs[0].id,
             PresetField::Notes
         )
         .is_err()
@@ -120,36 +121,37 @@ fn notes_are_not_asset_references() {
 
 #[test] // 加载期间切标签、换LOD、改部件或改原值都不能让旧请求串写。
 fn stale_target_rejects_tab_lod_part_and_value_changes() {
-    let mut state = state(true); // 当前第一个模型部件。
+    let mut state = state(true);
+    let mut workspace = state.single_tab_workspace(); // 当前第一个模型部件。
     let field = PresetField::MeshPart {
         lod: 0,
         part: 0,
         field: MeshPartField::MaterialPath,
     }; // 具体材质字段。
-    let target = freeze_target(&state, state.active_preset_tab_id().unwrap(), field).unwrap(); // 原始快照身份。
-    state.active_tab = PresetWorkspaceTab::Scene; // 切换到场景。
-    assert!(!target_is_current(&state, &target)); // 不允许向旧预设写入。
-    state.active_tab = PresetWorkspaceTab::Vegetation(target.tab_id); // 回到原标签。
-    state.active_draft_mut().unwrap().selected_lod = 1; // 切换LOD。
-    assert!(!target_is_current(&state, &target)); // 不能把第0档选择交给第1档。
-    state.active_draft_mut().unwrap().selected_lod = 0; // 重新选原LOD。
+    let target = freeze_target(&state, workspace.active_tab, state.tabs[0].id, field).unwrap(); // 原始快照身份。
+    workspace.active_tab = PresetWorkspaceTab::Scene; // 切换到场景。
+    assert!(!target_is_current(&state, workspace.active_tab, &target)); // 不允许向旧预设写入。
+    workspace.active_tab = PresetWorkspaceTab::Vegetation(target.tab_id); // 回到原标签。
+    state.single_draft_mut().selected_lod = 1; // 切换LOD。
+    assert!(!target_is_current(&state, workspace.active_tab, &target)); // 不能把第0档选择交给第1档。
+    state.single_draft_mut().selected_lod = 0; // 重新选原LOD。
     let VegetationPresetRuntime::Mesh { lods, .. } =
-        &mut state.active_draft_mut().unwrap().descriptor.runtime
+        &mut state.single_draft_mut().descriptor.runtime
     else {
         panic!()
     }; // 改变下标对应的稳定部件身份。
     lods[0].parts[0].part_id += 100; // 模拟外部结构换代。
-    assert!(!target_is_current(&state, &target)); // 同一下标也不能冒充原部件。
-    let target = freeze_target(&state, target.tab_id, field).unwrap(); // 重新冻结新身份。
+    assert!(!target_is_current(&state, workspace.active_tab, &target)); // 同一下标也不能冒充原部件。
+    let target = freeze_target(&state, workspace.active_tab, target.tab_id, field).unwrap(); // 重新冻结新身份。
     let VegetationPresetRuntime::Mesh { lods, .. } =
-        &mut state.active_draft_mut().unwrap().descriptor.runtime
+        &mut state.single_draft_mut().descriptor.runtime
     else {
         panic!()
     }; // 模拟晚到前已有新路径。
     lods[0].parts[0].material_path = "newer.glb#Material2/std".to_owned(); // 后来的作者值优先。
-    assert!(apply_value(&mut state, &target, "old.glb#Material0/std").is_err()); // 迟到结果必须零写入。
+    assert!(apply_value(&mut state, &mut workspace, &target, "old.glb#Material0/std").is_err()); // 迟到结果必须零写入。
     assert_eq!(
-        field_value(&state.active_draft().unwrap().descriptor, field).unwrap(),
+        field_value(&state.tabs[0].draft.descriptor, field).unwrap(),
         "newer.glb#Material2/std"
     ); // 保留后来值。
 }

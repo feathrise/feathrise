@@ -120,7 +120,7 @@ fn sync(
     studio: Res<Studio>,
     documents: Res<DocumentState>,
     editor: Res<SceneEditorState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     session: Option<Res<EditorAuthoringSession>>,
     viewport: Option<Res<SceneEditorViewportState>>,
     cameras: Query<(&Camera, &RenderLayers, &Projection), With<SceneEditorCamera>>,

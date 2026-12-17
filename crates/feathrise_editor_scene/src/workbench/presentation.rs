@@ -41,7 +41,7 @@ pub(super) fn adopt_model(
     mut browser: ResMut<SceneBrowserState>,
     mut roots: Query<&mut Node, With<SceneEditorRoot>>,
     mut statuses: Query<&mut Text, With<SceneEditorStatusText>>,
-    mut workspace: ResMut<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
+    mut workspace: ResMut<feathrise_editor_core::PresetWorkspaceState>,
     mut clicks: Query<
         &mut feathrise_editor_ui::EditorButtonClick,
         Or<(With<SceneEditorSceneRow>, With<SceneEditorAssetRow>)>,

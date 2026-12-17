@@ -3,12 +3,12 @@
 use super::super::{resources::DocumentState, source};
 use super::{components::*, resources::AssetSearchState, types::*, worker};
 use super::workspace::{PanelScope, ReferenceWorkspace};
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     resources::*,
     ui::{
         file_manager::browser::BrowserButton,
         sidebars::{EditorNavigatorTab, SceneEditorSidebarState},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{
@@ -111,7 +111,7 @@ pub(super) fn input(
     mut layout: Option<ResMut<SceneEditorLayoutState>>,
     catalog: Res<EditorAssetCatalog>,
     mut documents: ResMut<DocumentState>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut state: ResMut<AssetSearchState>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut focus: ResMut<InputFocus>,
@@ -474,7 +474,7 @@ pub(super) fn scroll(
     layout: Option<Res<SceneEditorLayoutState>>,
     gate: SearchGate,
     mut state: ResMut<AssetSearchState>,
-    (mut references, workspace, scope): (Option<ResMut<ReferenceWorkspace>>, Option<Res<VegetationPresetEditorState>>, PanelScope),
+    (mut references, workspace, scope): (Option<ResMut<ReferenceWorkspace>>, Option<Res<PresetWorkspaceState>>, PanelScope),
     mut views: Query<
         (Entity, &RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),
         With<SearchResults>,

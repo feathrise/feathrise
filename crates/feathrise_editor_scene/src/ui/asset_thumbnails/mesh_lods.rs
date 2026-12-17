@@ -4,12 +4,13 @@ use super::{
     resources::{ThumbnailJob, ThumbnailState},
     types::{JobPhase, ThumbnailResult},
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::ui::{
     asset_preview::{
         mesh_assembly::{Assembly, Sources},
         types::EmbeddedModelKey,
     },
-    vegetation_preset_editor::{PresetLodThumbnail, PresetWorkspaceEditorPage, VegetationPresetEditorState},
+    vegetation_preset_editor::{PresetLodThumbnail, PresetWorkspaceEditorPage},
 };
 use bevy::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -61,7 +62,8 @@ pub(crate) fn validation_lod_progress(world: &World) -> Result<String, String> {
 
 pub(super) fn sync_cards(
     mut state: ResMut<ThumbnailState>,
-    workspace: Option<Res<VegetationPresetEditorState>>,
+    workspace: Option<Res<PresetWorkspaceState>>,
+    presets: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     editor: Option<Res<crate::resources::SceneEditorState>>,
     page: Query<(&ComputedNode, &UiGlobalTransform), With<PresetWorkspaceEditorPage>>,
     mut cards: Query<(&PresetLodThumbnail, &ComputedNode, &UiGlobalTransform, &mut ImageNode)>,
@@ -69,7 +71,7 @@ pub(super) fn sync_cards(
     let owner = workspace
         .as_deref()
         .filter(|_| editor.as_ref().is_some_and(|e| e.open))
-        .and_then(|w| w.mesh_preview())
+        .and_then(|w| presets.as_ref()?.mesh_preview(w.active_tab))
         .map(|s| (s.key.tab, s.key.revision));
     if state.lods.owner != owner {
         state.lods.owner = owner;
@@ -126,15 +128,15 @@ pub(super) fn advance(
     commands: &mut Commands,
     state: &mut ThumbnailState,
     job: &mut ThumbnailJob,
-    workspace: Option<&VegetationPresetEditorState>,
+    source: Option<(&PresetWorkspaceState, &crate::ui::vegetation_preset_editor::VegetationPresetEditorState)>,
     sources: Option<&mut Sources>,
     server: &AssetServer,
     meshes: &Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Result<(), String> {
     let (key, build) = state.lods.active.as_mut().ok_or("档位缩略图已取消")?;
-    let source = workspace
-        .and_then(|w| w.mesh_lod_preview(key.lod, None))
+    let source = source
+        .and_then(|(w, presets)| presets.mesh_lod_preview(w.active_tab, key.lod, None))
         .filter(|s| s.key == *key)
         .ok_or("档位内容已变化")?;
     let root = job.root.ok_or("缺少缩略图组合根")?;

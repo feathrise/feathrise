@@ -94,7 +94,7 @@ pub(crate) fn mode_tools(host: ViewportHost) -> impl Scene {
 /// 同一工具树只属于活动的三维作者画布；动画姿势和调权各自持有画布时让出操作。
 #[derive(SystemParam)]
 pub(crate) struct WorkbenchHost<'w> {
-    workspace: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, feathrise_editor_core::PresetWorkspaceState>>,
     media: Option<Res<'w, crate::ui::asset_preview::AssetPreviewWorkspace>>,
     preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewState>>,
     sidebar: Option<Res<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
@@ -105,7 +105,7 @@ impl WorkbenchHost<'_> {
     pub(crate) fn active(&self) -> Option<ViewportHost> {
         use crate::ui::asset_preview::types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase};
         use crate::ui::sidebars::EditorRightSidebarTab;
-        use crate::ui::vegetation_preset_editor::PresetWorkspaceTab;
+        use feathrise_editor_core::PresetWorkspaceTab;
 
         // 场景中的源动画也由姿势工具栏接管，普通对象不能同时消费同一次点击。
         if self.media.as_ref().is_some_and(|media| media.scene_animation.as_ref().is_some_and(|target| !target.model_tool)) { return None; }

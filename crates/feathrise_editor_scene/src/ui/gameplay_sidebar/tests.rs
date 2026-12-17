@@ -59,7 +59,7 @@ fn page(shell: bool) -> (App, Entity) {
         .init_resource::<PortalRowEntityRevision>()
         .init_resource::<ViewportModeState>()
         .init_resource::<CourtyardUiState>()
-        .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
+        .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
         .init_resource::<feathrise_editor_core::EditorSettings>()
         .init_asset::<SceneManifestAsset>()
         .init_asset::<ScenePortalsAsset>()

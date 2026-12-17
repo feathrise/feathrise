@@ -13,7 +13,7 @@ use feathrise_scene_content::{
     BuildingPresetDescriptor, BuildingPresetRegistry, MAX_BUILDING_CONNECTION_POINTS,
 }; // 交互只编辑公共强类型目录格式。
 
-use super::fields::{commit_field, field_value}; // 字段解析与范围校验只有一个实现。
+use super::fields::{commit_text, text_value}; // 字段解析与范围校验只有一个实现。
 use super::persistence::{start_delete, start_upsert}; // 目录修改统一走乐观并发与原子发布。
 use super::types::*; // 本域动作、草稿、资源与文字 marker。
 use crate::authoring::EditorAuthoringSession; // 删除时同时保护当前未保存场景引用。
@@ -22,16 +22,14 @@ use crate::types::EditorTool; // “开始摆放”进入专用建筑工具。
 use crate::ui::actions::set_ime_enabled; // 与其余 F12 文本域共用窗口 IME 仲裁。
 use crate::ui::asset_preview::AssetPreviewState; // 保存 Scene0 或当前静态 primitive 精确目标。
 use crate::ui::text_input::EditorTextInputGuard; // 输入法候选确认帧不能顺带执行按钮事务。
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}; // 建筑加入唯一中央工作区。
-
-const MAX_NUMBER_CHARS: usize = 64; // 足够表达 f32，拒绝异常长数字缓冲。
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState}; // 建筑加入唯一中央工作区。
 
 mod draft_actions; // 目录、标签、草稿和摆放控制按钮动作。
-mod numeric_input; // 中文与数值字段输入、提交和共享小型帮助函数。
+mod text_input; // 名称与连接标识输入、提交和共享小型帮助函数。
 
 use draft_actions::dispatch_action; // 按钮入口保持精简，只负责输入门和动作分派。
-use numeric_input::commit_pending_input; // 任一非取消动作先提交当前字段。
-pub(super) use numeric_input::handle_text_input; // 保持建筑插件原有系统注册路径。
+pub(super) use text_input::commit_pending_input; // 任一非取消动作先提交当前字段。
+pub(super) use text_input::handle_text_input; // 保持建筑插件原有系统注册路径。
 
 /// 处理建筑列表、标签、字段和摆放控制按钮。
 #[allow(clippy::too_many_arguments)] // 每个资源分别证明资产、目录、场景和工作区身份仍有效。
@@ -41,7 +39,8 @@ pub(super) fn handle_buttons(
     guard: Res<EditorTextInputGuard>,                      // 输入法组合与确认期间阻止提前保存。
     mut input_focus: ResMut<InputFocus>,                   // 建筑名称或连接技术字段占用官方焦点。
     mut state: ResMut<BuildingPresetEditorState>,          // 草稿、输入与目录任务状态。
-    mut workspace: ResMut<VegetationPresetEditorState>,    // 中央活动标签与显示修订。
+    mut workspace: ResMut<PresetWorkspaceState>,
+    vegetation: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,    // 中央活动标签与显示修订。
     mut editor: ResMut<SceneEditorState>,                    // 当前资产、建筑选择、工具和状态栏。
     registry: Option<Res<BuildingPresetRegistry>>,         // 首载前按钮会给出明确等待反馈。
     preview: Res<AssetPreviewState>,                       // 新建时冻结作者当前选择的模型目标。
@@ -100,7 +99,6 @@ pub(super) fn handle_buttons(
             BuildingPresetAction::Cancel | BuildingPresetAction::CloseTab(_)
         ) && let Err(error) = commit_pending_input(
             &mut state,
-            workspace.active_tab,
             &mut workspace,
             &mut windows,
         ) {
@@ -115,6 +113,7 @@ pub(super) fn handle_buttons(
             action,
             &mut state,
             &mut workspace,
+            crate::ui::vegetation_preset_editor::VegetationPresetEditorState::fallback(vegetation.as_deref()),
             &mut editor,
             registry.as_deref(),
             &preview,

@@ -381,7 +381,7 @@ pub(crate) fn cancel_sketch(
     mut editor: ResMut<SceneEditorState>,
     mut view: BoundaryView,
     mut ground: Option<ResMut<crate::viewport::vegetation_ground::VegetationGroundCursor>>,
-    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
 ) {
     let Some(sketch) = &edit.sketch else {
         return;

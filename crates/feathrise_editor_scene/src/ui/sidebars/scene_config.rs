@@ -46,7 +46,7 @@ pub(crate) struct SceneConfigWaiting;
 
 pub(super) fn current_glb<'a>(
     media: Option<&'a crate::ui::asset_preview::AssetPreviewWorkspace>,
-    workspace: Option<&crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
+    workspace: Option<&feathrise_editor_core::PresetWorkspaceState>,
 ) -> Option<&'a str> {
     crate::ui::asset_preview::gltf_tree::central_glb(media?, workspace?.active_tab)
 }
@@ -60,7 +60,7 @@ pub(crate) fn current_scene_config_id<'a>(editor: &SceneEditorState, authoring: 
 pub(super) fn scene_tree_tools_available(
     editor: &SceneEditorState, authoring: &EditorAuthoringSession,
     media: Option<&crate::ui::asset_preview::AssetPreviewWorkspace>,
-    workspace: Option<&crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
+    workspace: Option<&feathrise_editor_core::PresetWorkspaceState>,
     launch: Option<&feathrise_editor_core::ProjectLaunchSettings>,
 ) -> bool {
     // 单个 GLB 也使用同一棵树；工程 3D 的只读快照不属于作者选择。
@@ -74,7 +74,7 @@ pub(crate) fn handle_scene_config_input(
     authoring: Res<EditorAuthoringSession>,
     gate: crate::ui::terrain_objects::PanelWorkspaceGate,
     media: Option<Res<crate::ui::asset_preview::AssetPreviewWorkspace>>,
-    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
     launch: Option<Res<feathrise_editor_core::ProjectLaunchSettings>>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
     clicks: Query<(&SceneConfigAction, &EditorButtonClick), Changed<EditorButtonClick>>,
@@ -108,7 +108,7 @@ pub(crate) fn sync_scene_config_presentation(
     authoring: Res<EditorAuthoringSession>,
     sidebar: Res<SceneEditorSidebarState>,
     media: Option<Res<crate::ui::asset_preview::AssetPreviewWorkspace>>,
-    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
     launch: Option<Res<feathrise_editor_core::ProjectLaunchSettings>>,
     server: Option<Res<AssetServer>>,
     mut images: Local<Option<[Handle<Image>; 2]>>,

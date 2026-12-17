@@ -7,16 +7,17 @@ use crate::native_plugins::{
     systems as native_systems,
 };
 use feathrise_editor_core::{AssetPreviewFocus, WorkspaceDomainState};
+use feathrise_editor_core::PresetWorkspaceState;
 use feathrise_editor_scene::game_authoring::scene_api::{
     resources::SceneEditorState,
-    ui::{sidebars::SceneEditorSidebarState, vegetation_preset_editor::VegetationPresetEditorState},
+    ui::{sidebars::SceneEditorSidebarState},
 };
 
 pub(super) fn install(app: &mut App) {
     notifications::install(app);
     app.init_resource::<SceneEditorState>()
         .init_resource::<WorkspaceDomainState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<bevy::clipboard::Clipboard>()
         .init_resource::<SceneEditorSidebarState>()
         .init_resource::<AssetPreviewFocus>();

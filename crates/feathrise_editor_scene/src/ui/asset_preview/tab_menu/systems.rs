@@ -13,9 +13,9 @@ use super::{
     messages::{CloseAllAssetTabs, CloseUnmodifiedAssetTabs},
     resources::AssetTabMenuState,
 };
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::ui::{
     asset_context_menu::{AssetContextMenuState, helpers::logical_anchor},
-    vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
 };
 use crate::{components::SceneEditorRoot, resources::*};
 use bevy::{
@@ -277,19 +277,14 @@ pub(super) fn close_all_tabs(
     mut documents: ResMut<DocumentState>,
     animation: Option<Res<super::super::AnimationEditorState>>,
     mut media: ResMut<AssetPreviewWorkspace>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut editor: ResMut<SceneEditorState>,
     mut sidebar: ResMut<crate::ui::sidebars::SceneEditorSidebarState>,
     mut layout: Option<ResMut<SceneEditorLayoutState>>,
     mut preview_focus: Option<ResMut<super::super::AssetPreviewFocus>>,
     mut focus: Option<ResMut<InputFocus>>,
     sources: Query<(), With<DocumentSource>>,
-    authors: (
-        Option<Res<crate::ui::surface_preset_editor::SurfacePresetEditorState>>,
-        Option<Res<crate::ui::water_preset_editor::WaterPresetEditorState>>,
-        Option<Res<crate::ui::building_presets::BuildingPresetEditorState>>,
-        Option<Res<feathrise_editor_core::WorkspaceDomainState>>,
-    ),
+    return_tabs: super::super::workspace::MediaReturnTabs,
 ) {
     let all = requests.read().last().is_some();
     let unmodified = unmodified_requests.read().last().is_some();
@@ -341,23 +336,7 @@ pub(super) fn close_all_tabs(
         _ => None, // 作者页及未保存预设保持原来的独立关闭确认。
     };
     if let Some((path, return_tab)) = active {
-        let (surface, water, building, domains) = authors;
-        let exists = match return_tab {
-            PresetWorkspaceTab::Scene => true,
-            PresetWorkspaceTab::Document | PresetWorkspaceTab::AssetPreview => false,
-            PresetWorkspaceTab::Vegetation(id) => workspace.has_tab(id),
-            PresetWorkspaceTab::Surface(id) => surface.is_some_and(|state| state.has_tab(id)),
-            PresetWorkspaceTab::Water(id) => water.is_some_and(|state| state.has_tab(id)),
-            PresetWorkspaceTab::Building(id) => building.is_some_and(|state| state.has_tab(id)),
-            PresetWorkspaceTab::Domain(_, _) => {
-                domains.is_some_and(|state| state.is_open(return_tab))
-            }
-        };
-        workspace.active_tab = if exists {
-            return_tab
-        } else {
-            PresetWorkspaceTab::Scene
-        };
+        workspace.active_tab = return_tabs.resolve(return_tab, false, false);
         if !super::super::documents::is_project_document(&path) {
             editor.selected_asset = Some(path);
         } // 工程文件关闭只释放标签；保持资产选择与场景拖放原身份。

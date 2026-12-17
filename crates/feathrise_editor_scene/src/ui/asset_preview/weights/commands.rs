@@ -6,12 +6,12 @@ use super::{
     resources::{Commit, Key, Session, WeightEditor},
     systems::{Gate, Target, matches_key, source_conflict},
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     resources::{SceneEditorLayoutState, SceneEditorState},
     types::EditorAction,
     ui::{
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
@@ -89,7 +89,7 @@ pub(crate) struct WeightCommands<'w> {
     sidebar: Option<Res<'w, SceneEditorSidebarState>>,
     layout: Option<Res<'w, SceneEditorLayoutState>>,
     media: Option<Res<'w, AssetPreviewWorkspace>>,
-    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, PresetWorkspaceState>>,
     documents: Option<Res<'w, DocumentState>>,
     preview: Option<Res<'w, AssetPreviewState>>,
     animation: Option<Res<'w, AnimationEditorState>>,

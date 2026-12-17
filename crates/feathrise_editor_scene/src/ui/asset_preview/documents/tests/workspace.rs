@@ -10,7 +10,7 @@ use crate::ui::asset_preview::{
     types::{AssetPreviewContent, AssetPreviewState},
 };
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use bevy::{ecs::system::RunSystemOnce, input_focus::InputFocus};
 
 fn workspace_app(fixture: &Fixture) -> App {
@@ -28,7 +28,7 @@ fn workspace_app(fixture: &Fixture) -> App {
         content: AssetPreviewContent::Document,
         ..default()
     })
-    .init_resource::<VegetationPresetEditorState>()
+    .init_resource::<PresetWorkspaceState>()
     .init_resource::<SceneEditorLayoutState>()
     .init_resource::<EditorTextInputGuard>()
     .init_resource::<SceneEditorNumericScrubMouseGuard>()
@@ -46,7 +46,7 @@ fn close_all_document_tabs_retains_each_dirty_draft_and_never_writes_files() {
     std::fs::write(fixture.root.join("第二.rs"), "fn main() {}\n").unwrap();
     let mut app = workspace_app(&fixture);
     let mut documents = app.world_mut().remove_resource::<DocumentState>().unwrap();
-    let mut workspace = app.world_mut().resource_mut::<VegetationPresetEditorState>();
+    let mut workspace = app.world_mut().resource_mut::<PresetWorkspaceState>();
     documents.expand("说明.md".into(), &mut workspace).unwrap();
     documents.documents[0].edit("# 第一份未保存草稿\n");
     let mut second = fixture.document_at("第二.rs");
@@ -104,7 +104,7 @@ fn asset_document_can_open_from_media_center_and_restore_its_tab() {
             image: default(), framed: false,
         }), central_active: true, ..default()
     });
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
     {
         let mut preview = app.world_mut().resource_mut::<AssetPreviewState>();
         preview.selected_path = Some("gltf/tree.glb".into());
@@ -112,16 +112,16 @@ fn asset_document_can_open_from_media_center_and_restore_its_tab() {
             phase: crate::ui::asset_preview::types::AssetPreviewPhase::Ready };
     }
     press(&mut app, DocumentAction::OpenSelected);
-    assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::Document);
+    assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::Document);
     assert_eq!(app.world().resource::<DocumentState>().expanded.as_ref().unwrap().return_tab, PresetWorkspaceTab::AssetPreview);
     assert_eq!(app.world().resource::<DocumentState>().expanded.as_ref().unwrap().path, "说明.md");
     press(&mut app, DocumentAction::RestoreSidebar);
-    assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::AssetPreview);
+    assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::AssetPreview);
     assert_eq!(app.world().resource::<crate::ui::asset_preview::AssetPreviewWorkspace>().expanded.as_ref().unwrap().path, "gltf/tree.glb");
     press(&mut app, DocumentAction::OpenSelected);
     app.world_mut().remove_resource::<crate::ui::asset_preview::AssetPreviewWorkspace>();
     press(&mut app, DocumentAction::RestoreSidebar);
-    assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::Scene);
+    assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::Scene);
 }
 
 fn sync_selection(app: &mut App) {
@@ -222,7 +222,7 @@ fn asset_document_center_parks_across_tabs_and_only_explicit_open_replaces_path(
         key
     );
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Domain("test.author", 17);
     sync_selection(&mut app);
     assert!(!app.world().resource::<DocumentState>().owns_shortcuts());
@@ -282,7 +282,7 @@ fn asset_document_center_restore_returns_to_prior_tab_without_discard_or_reload(
         ..default()
     });
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Domain("test.author", 17);
     app.world_mut()
         .resource_mut::<DocumentState>()
@@ -314,7 +314,7 @@ fn asset_document_center_restore_returns_to_prior_tab_without_discard_or_reload(
     assert!(state.io.is_none() && state.pending_load.is_none());
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Domain("test.author", 17)
     );
@@ -372,7 +372,7 @@ fn asset_document_center_hidden_page_cannot_save_and_ime_blocks_expand() {
         .block_shortcuts = false;
     press(&mut app, DocumentAction::ToggleExpand);
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Scene;
     sync_selection(&mut app);
     let mut keyboard = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
@@ -432,14 +432,14 @@ fn asset_document_center_restore_falls_back_when_previous_preset_tab_was_closed(
     let mut app = workspace_app(&fixture);
     app.insert_resource(feathrise_editor_core::WorkspaceDomainState {open_tabs:vec![PresetWorkspaceTab::Domain("test.author",0)],..default()});
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Domain("test.author", 0);
     press(&mut app, DocumentAction::ToggleExpand);
     app.world_mut().resource_mut::<feathrise_editor_core::WorkspaceDomainState>().open_tabs.clear();
     press(&mut app, DocumentAction::RestoreSidebar);
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Scene
     );

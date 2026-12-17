@@ -11,7 +11,8 @@ use std::time::{Duration, Instant}; // 轮询限时仅为测试失败快速退�
 
 /// 只安装资产插件，模型不进入RenderApp，也不打开游戏窗口。
 fn app() -> App {
-    let mut app = App::new(); // 独立无GPU应用。
+    let mut app = App::new();
+    let presets = state(true); // 独立无GPU应用。
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin {
@@ -29,7 +30,8 @@ fn app() -> App {
     .init_asset::<Image>() // 场景、网格和图片依赖类型。
     .init_asset::<StandardMaterial>() // 网格用例不需要PBR渲染插件，但最终验证资源必须存在。
     .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>() // GLTF蒙皮类型登记，不实际创建蒙皮。
-    .insert_resource(state(true)) // 一个包含其他LOD、材质和变换的真实Mesh草稿。
+    .insert_resource(presets.single_tab_workspace())
+        .insert_resource(presets) // 一个包含其他LOD、材质和变换的真实Mesh草稿。
     .init_resource::<crate::ui::text_input::EditorTextInputGuard>() // 官方文本候选保护是生产输入系统的资源契约。
     .init_resource::<EditorAssetCatalog>()
     .init_resource::<SceneEditorNumericScrubMouseGuard>() // 输入所有权契约。
@@ -76,8 +78,8 @@ fn real_gltf_waits_for_a_choice_then_applies_the_chosen_mesh_only() {
     let (owner, original) = {
         let state = app.world().resource::<VegetationPresetEditorState>(); // 当前活动Mesh草稿。
         (
-            state.active_preset_tab_id().unwrap(),
-            state.active_draft().unwrap().descriptor.clone(),
+            state.tabs[0].id,
+            state.tabs[0].draft.descriptor.clone(),
         ) // 保存全部字段供精确比较。
     };
     let field = PresetField::MeshPart {
@@ -94,7 +96,7 @@ fn real_gltf_waits_for_a_choice_then_applies_the_chosen_mesh_only() {
     }); // 不是虚构Loaded状态。
     let ticket = {
         let state = app.world().resource::<VegetationPresetEditorState>(); // 全部候选已完整采用到临时面板。
-        assert_eq!(state.active_draft().unwrap().descriptor, original); // 作者选择前原值完全不动。
+        assert_eq!(state.tabs[0].draft.descriptor, original); // 作者选择前原值完全不动。
         let request = state.asset_reference.as_ref().unwrap(); // 两个真实primitive。
         assert_eq!(
             request.choices,
@@ -125,8 +127,7 @@ fn real_gltf_waits_for_a_choice_then_applies_the_chosen_mesh_only() {
     assert_eq!(
         app.world()
             .resource::<VegetationPresetEditorState>()
-            .active_draft()
-            .unwrap()
+            .tabs[0].draft
             .descriptor,
         expected
     ); // 材质、半径、变换、距离、作者来源及其他LOD完整保留。
@@ -138,8 +139,8 @@ fn gltf_actions_cannot_assign_to_notes() {
     let (owner, expected) = {
         let state = app.world().resource::<VegetationPresetEditorState>(); // 当前正式草稿。
         (
-            state.active_preset_tab_id().unwrap(),
-            state.active_draft().unwrap().descriptor.clone(),
+            state.tabs[0].id,
+            state.tabs[0].draft.descriptor.clone(),
         ) // 只允许source字段变化。
     };
     press(
@@ -151,8 +152,7 @@ fn gltf_actions_cannot_assign_to_notes() {
     assert_eq!(
         app.world()
             .resource::<VegetationPresetEditorState>()
-            .active_draft()
-            .unwrap()
+            .tabs[0].draft
             .descriptor,
         expected
     ); // 不覆盖任何运行时字段。
@@ -167,8 +167,8 @@ fn missing_real_gltf_keeps_the_original_field() {
     let (owner, original) = {
         let state = app.world().resource::<VegetationPresetEditorState>(); // 保存输入前完整值。
         (
-            state.active_preset_tab_id().unwrap(),
-            state.active_draft().unwrap().descriptor.clone(),
+            state.tabs[0].id,
+            state.tabs[0].draft.descriptor.clone(),
         ) // 不是仅检查某个字符串。
     };
     press(
@@ -178,6 +178,6 @@ fn missing_real_gltf_keeps_the_original_field() {
     ); // 初步后缀检查通过，真正IO应失败。
     until(&mut app, |state| state.asset_reference.is_none()); // 不依赖超时来掩盖LoadState::Failed。
     let state = app.world().resource::<VegetationPresetEditorState>(); // 最终只显示诊断。
-    assert_eq!(state.active_draft().unwrap().descriptor, original); // 全部参数保留。
+    assert_eq!(state.tabs[0].draft.descriptor, original); // 全部参数保留。
     assert!(state.status.contains("失败")); // 明确告知失败而不是声称已设置。
 }

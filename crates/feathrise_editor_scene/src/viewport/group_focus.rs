@@ -14,6 +14,7 @@ use super::{
     framing::framing_available,
     placement_selection::{PlacementWorldBounds, resolve_active_root, transformed_placement_bounds},
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     authoring::{EditorAuthoringSession, WaterNetworkEditState, placement_deletion::PlacementDeletionIdentity},
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState},
@@ -21,7 +22,6 @@ use crate::{
         gltf_browser::EditorGltfBrowserState,
         placement_water::PlacementInstanceIndex,
         scene_objects::{SceneObjectState, effective_metadata, effective_participation},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 
@@ -168,7 +168,7 @@ pub(crate) fn frame_group_selection(
     viewport: Option<ResMut<SceneEditorViewportState>>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
     water_edit: Res<WaterNetworkEditState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     browser: Res<EditorGltfBrowserState>,
     objects: Option<Res<SceneObjectState>>,
     geometry: GroupGeometry,

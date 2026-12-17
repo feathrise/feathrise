@@ -38,7 +38,7 @@ pub(crate) struct MenuContext<'w, 's> {
     pub session: Res<'w, EditorAuthoringSession>,
     pub(super) presets: Option<Res<'w, feathrise_scene_content::VegetationPresetRegistry>>,
     sidebars: Option<Res<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
-    workspace: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, feathrise_editor_core::PresetWorkspaceState>>,
     settings: Option<Res<'w, crate::resources::SceneEditorSettingsState>>,
     folders: Option<Res<'w, crate::resources::SceneBrowserState>>,
     deletion: Option<Res<'w, crate::resources::SceneDeletionTask>>,
@@ -94,7 +94,7 @@ impl MenuContext<'_, '_> {
 
     pub(crate) fn enabled(&self, editor: &SceneEditorState) -> bool {
         self.base_enabled(editor)
-            && self.workspace.as_ref().is_none_or(|state| state.active_tab == crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene)
+            && self.workspace.as_ref().is_none_or(|state| state.active_tab == feathrise_editor_core::PresetWorkspaceTab::Scene)
     }
 
     pub(crate) fn asset_enabled(&self, editor: &SceneEditorState) -> bool {

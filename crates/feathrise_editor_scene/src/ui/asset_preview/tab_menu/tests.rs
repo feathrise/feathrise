@@ -5,9 +5,9 @@ use super::super::{
     AssetPreviewWorkspace, DocumentState, documents::DocumentTabRoot, types::ExpandedAssetPreview,
 };
 use super::{components::*, resources::AssetTabMenuState, systems};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::ui::{
     numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard,
-    vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
 };
 use crate::{components::SceneEditorRoot, resources::*};
 use bevy::{prelude::*, ui::RelativeCursorPosition, window::PrimaryWindow};
@@ -20,7 +20,7 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let mut workspace = VegetationPresetEditorState::default();
+    let mut workspace = PresetWorkspaceState::default();
     let mut documents = DocumentState::default();
     documents
         .expand("第一.json".into(), &mut workspace)
@@ -215,7 +215,7 @@ fn file_tab_menu_closes_all_document_and_media_tabs_and_releases_only_after_mous
     assert_eq!(
         test.app
             .world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Scene
     );
@@ -260,7 +260,7 @@ fn background_close_all_preserves_active_author_page_selection_and_hidden_inspec
     test.app.init_resource::<SceneEditorLayoutState>();
     test.app
         .world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Domain("test.author", 0);
     test.app
         .world_mut()
@@ -271,7 +271,7 @@ fn background_close_all_preserves_active_author_page_selection_and_hidden_inspec
     assert_eq!(
         test.app
             .world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Domain("test.author", 0)
     );
@@ -602,7 +602,7 @@ fn close_all_files_returns_to_a_still_open_author_tab_and_falls_back_when_it_was
             let mut workspace = test
                 .app
                 .world_mut()
-                .resource_mut::<VegetationPresetEditorState>();
+                .resource_mut::<PresetWorkspaceState>();
             workspace.active_tab = PresetWorkspaceTab::Domain("test.author", 0);
             documents.expand("第二.rs".into(), &mut workspace).unwrap();
         }
@@ -612,7 +612,7 @@ fn close_all_files_returns_to_a_still_open_author_tab_and_falls_back_when_it_was
         assert_eq!(
             test.app
                 .world()
-                .resource::<VegetationPresetEditorState>()
+                .resource::<PresetWorkspaceState>()
                 .active_tab,
             if library_open {
                 PresetWorkspaceTab::Domain("test.author", 0)
@@ -793,7 +793,7 @@ fn external_background_file_tab_menu_freezes_the_clicked_file_and_preserves_acti
         let mut test = fixture();
         test.app.insert_resource(crate::ui::external_files::ExternalEditors::for_tests(&crate::ui::external_files::ExternalEditor::ALL));
         test.app.world_mut().entity_mut(test.tab).insert(ExternalFileTab("第一.json".into()));
-        let active = test.app.world().resource::<VegetationPresetEditorState>().active_tab;
+        let active = test.app.world().resource::<PresetWorkspaceState>().active_tab;
         open(&mut test);
         assert_eq!(test.app.world().resource::<AssetTabMenuState>().path.as_deref(), Some("第一.json"));
         test.app.world_mut().spawn((ExternalFileButton(action), feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed));
@@ -803,7 +803,7 @@ fn external_background_file_tab_menu_freezes_the_clicked_file_and_preserves_acti
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].path, "第一.json");
         assert_eq!(requests[0].action, action);
-        assert_eq!(test.app.world().resource::<VegetationPresetEditorState>().active_tab, active);
+        assert_eq!(test.app.world().resource::<PresetWorkspaceState>().active_tab, active);
         assert!(test.app.world().resource::<DocumentState>().expanded());
     }
 }
@@ -816,7 +816,7 @@ fn copied_file_tab_paths_use_the_clicked_file_and_blank_tab_area_cannot_copy() {
             let mut test = fixture();
             test.app.insert_resource(crate::ui::external_files::ExternalEditors::default());
             if file { test.app.world_mut().entity_mut(test.tab).insert(crate::ui::external_files::ExternalFileTab("第一.json".into())); }
-            let active = test.app.world().resource::<VegetationPresetEditorState>().active_tab;
+            let active = test.app.world().resource::<PresetWorkspaceState>().active_tab;
             let button = test.app.world_mut().spawn((CopyFilePathButton(kind), UiInteraction::None, Node::default(), BackgroundColor::default())).id();
             open(&mut test);
             assert_eq!(test.app.world().get::<Node>(button).unwrap().display, if file { Display::Flex } else { Display::None });
@@ -828,7 +828,7 @@ fn copied_file_tab_paths_use_the_clicked_file_and_blank_tab_area_cannot_copy() {
             let requests: Vec<_> = test.app.world_mut().resource_mut::<Messages<CopyAssetPath>>().drain().collect();
             assert_eq!(requests.len(), usize::from(file));
             if file { assert_eq!(requests[0].path, "第一.json"); assert_eq!(requests[0].kind, kind); }
-            assert_eq!(test.app.world().resource::<VegetationPresetEditorState>().active_tab, active);
+            assert_eq!(test.app.world().resource::<PresetWorkspaceState>().active_tab, active);
             assert!(test.app.world().resource::<DocumentState>().expanded());
             assert!(test.app.world().resource::<Messages<super::super::documents::SaveAllDocuments>>().is_empty());
             assert!(test.app.world().resource::<Messages<crate::ui::external_files::OpenExternalFile>>().is_empty());
@@ -882,7 +882,7 @@ fn twelve_item_tab_menu_stays_inside_scaled_root_at_bottom_right() {
 fn file_tab_save_all_dispatches_once_without_closing_or_switching_tabs() {
     let mut test = fixture();
     let button = test.app.world_mut().spawn((SaveAllDraftsButton, UiInteraction::None, BackgroundColor::default())).id();
-    let active = test.app.world().resource::<VegetationPresetEditorState>().active_tab;
+    let active = test.app.world().resource::<PresetWorkspaceState>().active_tab;
     open(&mut test);
     *test.app.world_mut().get_mut::<UiInteraction>(button).unwrap() = UiInteraction::Pressed;
     test.app.world_mut().entity_mut(button).insert(feathrise_editor_ui::EditorButtonClick::triggered());
@@ -890,7 +890,7 @@ fn file_tab_save_all_dispatches_once_without_closing_or_switching_tabs() {
     step(&mut test.app);
     assert!(test.app.world().resource::<DocumentState>().expanded());
     assert!(test.app.world().resource::<AssetPreviewWorkspace>().has_tabs());
-    assert_eq!(test.app.world().resource::<VegetationPresetEditorState>().active_tab, active);
+    assert_eq!(test.app.world().resource::<PresetWorkspaceState>().active_tab, active);
     assert_eq!(test.app.world().resource::<Messages<super::super::documents::SaveAllDocuments>>().len(), 1);
     assert!(test.app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
 }

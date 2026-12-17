@@ -28,30 +28,21 @@ pub(crate) use workspace::{install_workspace_tab_fixture, set_workspace_tab_fixt
 pub(crate) use types::PresetWorkspaceTabBar;
 #[cfg(test)]
 pub(crate) fn install_sidebar_presentation_for_tests(app: &mut bevy::prelude::App) {
-    app.add_systems(
+    app.init_resource::<VegetationPresetEditorState>().add_systems(
         bevy::prelude::Update,
         presentation::sync_panel.in_set(crate::SceneEditorSystemSet::Presentation),
     ); // 侧栏夹具运行原摘要和诊断同步，不开放私有编辑字段或复制预设状态。
-}
-
-#[cfg(test)]
-pub(crate) fn install_workspace_presentation_for_tests(app: &mut bevy::prelude::App) {
-    // 实际中央文档夹具复用正式页面显隐，私有SystemParam不成为功能域接口。
-    app.add_systems(
-        bevy::prelude::Update,
-        workspace::sync_workspace.in_set(crate::SceneEditorSystemSet::Presentation),
-    );
 }
 
 use bevy::prelude::*; // App、Update与系统注册。
 
 /// 共用原中央标签及文档构造；这里只安装表现所需会话，不启动任何目录读写或作者预览。
 pub(crate) fn install_workbench_presentation(app: &mut App) {
+    super::workspace_tabs::init(app);
     app.init_resource::<VegetationPresetEditorState>()
         .init_resource::<super::surface_preset_editor::SurfacePresetEditorState>()
         .init_resource::<super::water_preset_editor::WaterPresetEditorState>()
         .init_resource::<super::building_presets::BuildingPresetEditorState>()
-        .init_resource::<feathrise_editor_core::WorkspaceDomainState>()
         .add_systems(Update, workspace::sync_workspace.in_set(crate::SceneEditorSystemSet::Presentation));
 }
 
@@ -90,23 +81,24 @@ pub(crate) struct MeshPreview<'a> {
 pub(crate) struct PresetLodThumbnail(pub usize);
 
 impl VegetationPresetEditorState {
-    pub(crate) fn invalidate_mesh_preview(&mut self) {
-        if let Some(draft) = self.active_draft_mut() { draft.mesh_revision = draft.mesh_revision.wrapping_add(1); }
+    pub(crate) fn invalidate_mesh_preview(&mut self, active: PresetWorkspaceTab) {
+        if let Some(draft) = self.active_draft_mut(active) { draft.mesh_revision = draft.mesh_revision.wrapping_add(1); }
     }
 
-    pub(crate) fn mesh_preview(&self) -> Option<MeshPreview<'_>> {
-        let draft = self.active_draft()?;
+    pub(crate) fn mesh_preview(&self, active: PresetWorkspaceTab) -> Option<MeshPreview<'_>> {
+        let draft = self.active_draft(active)?;
         let solo = (draft.section == types::PresetEditorSection::MeshPart && draft.mesh_solo).then_some(draft.selected_part);
-        self.mesh_lod_preview(draft.selected_lod, solo)
+        self.mesh_lod_preview(active, draft.selected_lod, solo)
     }
 
-    pub(crate) fn mesh_lod_preview(&self, index: usize, part: Option<usize>) -> Option<MeshPreview<'_>> {
-        let draft = self.active_draft()?;
+    pub(crate) fn mesh_lod_preview(&self, active: PresetWorkspaceTab, index: usize, part: Option<usize>) -> Option<MeshPreview<'_>> {
+        let draft = self.active_draft(active)?;
         let feathrise_scene_content::VegetationPresetRuntime::Mesh { lods, collision, ground_embed_depth, .. } = &draft.descriptor.runtime else { return None; };
+        let PresetWorkspaceTab::Vegetation(tab) = active else { return None; };
         let parts = &lods.get(index)?.parts;
         let [min, max] = draft.descriptor.scale_range;
         Some(MeshPreview {
-            key: crate::ui::asset_preview::types::EmbeddedModelKey { tab: self.active_preset_tab_id()?, revision: draft.mesh_revision, lod: index, part },
+            key: crate::ui::asset_preview::types::EmbeddedModelKey { tab, revision: draft.mesh_revision, lod: index, part },
             parts: match part { Some(i) => std::slice::from_ref(parts.get(i)?), None => parts },
             scale: min * 0.5 + max * 0.5, embed: *ground_embed_depth,
             collision: (draft.section == types::PresetEditorSection::MeshCollision).then_some(collision),
@@ -115,8 +107,8 @@ impl VegetationPresetEditorState {
     }
 
     /// 只有活动草本标签的模型页可以借用公共资产视口。
-    pub(crate) fn blade_preview_reference(&self) -> Option<&str> {
-        let draft = self.active_draft()?;
+    pub(crate) fn blade_preview_reference(&self, active: PresetWorkspaceTab) -> Option<&str> {
+        let draft = self.active_draft(active)?;
         if draft.section != types::PresetEditorSection::BladeLod
             || draft.blade_preview != BladeLodPreview::Model
         {
@@ -133,7 +125,6 @@ pub(crate) use feathrise_editor_core::PresetWorkspaceRebuildSet;
 pub(crate) fn install(app: &mut App) {
     usage::install(app);
     app.init_resource::<VegetationPresetEditorState>()
-        .init_resource::<feathrise_editor_core::WorkspaceDomainState>()
         .add_message::<SaveVegetationPreset>()
         .add_systems(
             Update,
@@ -180,15 +171,3 @@ pub(crate) fn install(app: &mut App) {
 }
 
 pub(in crate::ui) use usage::State as VegetationUsageState;
-
-// 共享会话保持唯一嵌入状态；只在真实修改后标记Changed，避免稳定帧整树回显。
-pub fn edit_shared_workspace(
-    workspace: &mut ResMut<VegetationPresetEditorState>,
-    edit: impl FnOnce(&mut feathrise_editor_core::PresetWorkspaceState),
-) {
-    let before = (workspace.active_tab, workspace.ui_revision);
-    edit(&mut workspace.bypass_change_detection().workspace);
-    if before != (workspace.active_tab, workspace.ui_revision) {
-        workspace.set_changed();
-    }
-}

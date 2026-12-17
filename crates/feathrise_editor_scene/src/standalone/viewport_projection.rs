@@ -1,9 +1,10 @@
 //! 只读投影原作者视口的几何与遮挡状态；宿主不获取私有草稿、组件或输入门的写权限。
 
 use crate::{viewport::components::{DocumentCanvas, ViewportCanvas, ViewportHost}, resources::*};
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::ui::{
     asset_preview::{AssetPreviewWorkspace, gltf_tree},
-    vegetation_preset_editor::{VegetationPresetEditorState, activate_scene_tab},
+    vegetation_preset_editor::activate_scene_tab,
 };
 use crate::workbench::WorkbenchHostPageState;
 use bevy::prelude::*;
@@ -42,7 +43,7 @@ pub struct ViewportProjectionSet;
 /// 固定的中央 GLB 标签始终使用作者画布，即使地图保留了工程 3D 模式。
 pub fn central_glb_active(
     editor: Option<&SceneEditorState>,
-    workspace: Option<&VegetationPresetEditorState>,
+    workspace: Option<&PresetWorkspaceState>,
     media: Option<&AssetPreviewWorkspace>,
     host_page: Option<&WorkbenchHostPageState>,
 ) -> bool {

@@ -35,7 +35,7 @@ fn document_selection_click_cube_without_follow_selects_the_object_and_outlines_
         .init_resource::<LayerCandidateState>().init_resource::<SelectedPlacementViewportState>()
         .init_resource::<TerrainObjectsEditorState>().init_resource::<AuthorToolFrame>()
         .init_resource::<Assets<Mesh>>().init_resource::<Assets<StandardMaterial>>()
-        .init_resource::<VegetationPresetEditorState>().init_resource::<EditorSettings>()
+        .init_resource::<PresetWorkspaceState>().init_resource::<EditorSettings>()
         .insert_resource(SceneEditorState { open: true, ..default() });
     app.init_resource::<SceneEditorSidebarState>().init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<GlbTreeSelection>().init_resource::<ButtonInput<MouseButton>>();
@@ -81,7 +81,7 @@ fn document_selection_click_cube_without_follow_selects_the_object_and_outlines_
         id: 4, path: path.into(), return_tab: PresetWorkspaceTab::Scene,
         view: default(), image: default(), framed: true, target: default(), audio_position: 0.0,
     }), ..default() });
-    world.resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+    world.resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
     let mut sidebar = world.resource_mut::<SceneEditorSidebarState>();
     sidebar.navigator = EditorNavigatorTab::Assets;
     sidebar.scene_tree.follow_selection = false;
@@ -200,11 +200,11 @@ fn document_selection_click_cube_without_follow_selects_the_object_and_outlines_
     app.world_mut().get_mut::<RelativeCursorPosition>(canvas).unwrap().normalized = Some(Vec2::splat(-0.4));
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     app.update();
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Scene;
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
     app.update();
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().reset_all();
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
     assert_eq!(rows(&app).as_slice(), &[1]);
     app.world_mut().resource_mut::<EditorSettings>().editor_selection_color = EditorSelectionColor::Violet;
     app.world_mut().resource_mut::<TreeState>().selected_row = Some(2);

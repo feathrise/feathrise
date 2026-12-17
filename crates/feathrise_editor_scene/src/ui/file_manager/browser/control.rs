@@ -7,13 +7,13 @@ use super::super::{
     types::{FileAction, FileLocation, TextureTarget},
 };
 use super::{components::*, resources::*, types::*};
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     resources::{EditorAssetCatalog, SceneEditorLayoutState, SceneEditorState},
     ui::{
         asset_preview::{AssetPreviewFocus, AssetSearchState, PickProjectAnimationClip, rigging::RigReferenceInput},
         asset_shortcuts::AssetVisited,
         sidebars::SceneEditorSidebarState,
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{
@@ -493,7 +493,7 @@ pub(super) fn select(
     mut sidebar: ResMut<SceneEditorSidebarState>,
     mut layout: ResMut<SceneEditorLayoutState>,
     mut focus: ResMut<AssetPreviewFocus>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     mut visits: MessageWriter<AssetVisited>,
     mut reference: RigReferenceInput,
     mut tree: Option<ResMut<feathrise_editor_animation_model::request::GlbTreeSelection>>,

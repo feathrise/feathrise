@@ -3,6 +3,7 @@
 //! 【功能设计】结构动作只修改活动标签的强类型草稿，并立即推进 UI 修订；
 //! 保存前仍由公共目录校验执行跨字段原子验证，不在按钮层复制完整规则。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use std::collections::BTreeSet; // 新 LOD 与部件身份从当前草稿的真实占用集合中选择。
 
 use feathrise_scene_content::{
@@ -14,10 +15,10 @@ use feathrise_scene_content::{
 use super::types::VegetationPresetEditorState; // 所有动作只作用于活动标签。
 
 /// Blade 在世界风与水流间切换。
-pub(super) fn toggle_motion(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn toggle_motion(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     ensure_idle(state)?;
     let draft = state
-        .active_draft_mut()
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "请先打开一个预设标签".to_owned())?;
     let VegetationPresetRuntime::Blade { motion, .. } = &mut draft.descriptor.runtime else {
         return Err("Mesh 预设没有 Blade 运动来源".to_owned());
@@ -38,15 +39,15 @@ pub(super) fn toggle_motion(state: &mut VegetationPresetEditorState) -> Result<(
         "水流"
     };
     state.status = format!("运动来源已切换为{label}");
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 
 /// Mesh 在无碰撞、圆柱和长方体间循环。
-pub(super) fn cycle_collision(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn cycle_collision(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     ensure_idle(state)?;
     let draft = state
-        .active_draft_mut()
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "请先打开一个预设标签".to_owned())?;
     let VegetationPresetRuntime::Mesh { collision, .. } = &mut draft.descriptor.runtime else {
         return Err("Blade 预设没有 Mesh 近场碰撞".to_owned());
@@ -70,15 +71,15 @@ pub(super) fn cycle_collision(state: &mut VegetationPresetEditorState) -> Result
         VegetationPresetCollision::Cuboid { .. } => VegetationPresetCollision::None,
     };
     state.status = "碰撞策略已切换；本页可继续精确编辑尺寸与驻留距离".to_owned();
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 
 /// 循环 Blade 第四档世界稳定预算。
-pub(super) fn cycle_ultra_budget(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn cycle_ultra_budget(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     ensure_idle(state)?;
     let draft = state
-        .active_draft_mut()
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "请先打开一个预设标签".to_owned())?;
     let VegetationPresetRuntime::Blade {
         ultra_lod_budget, ..
@@ -93,15 +94,15 @@ pub(super) fn cycle_ultra_budget(state: &mut VegetationPresetEditorState) -> Res
         BladePresetUltraLodBudget::Low => BladePresetUltraLodBudget::High,
     };
     state.status = "已切换 Blade 超远固定预算".to_owned();
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 
 /// 追加一档 Blade LOD，并同步扩展视图阈值与常驻数组。
-pub(super) fn append_blade_lod(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn append_blade_lod(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     ensure_idle(state)?;
     let draft = state
-        .active_draft_mut()
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "请先打开一个预设标签".to_owned())?;
     let VegetationPresetRuntime::Blade { lods, view_lod, .. } = &mut draft.descriptor.runtime
     else {
@@ -140,15 +141,15 @@ pub(super) fn append_blade_lod(state: &mut VegetationPresetEditorState) -> Resul
     grow_blade_view_for_lod(view_lod, lods.len());
     draft.selected_lod = lods.len() - 1;
     state.status = format!("已追加 Blade LOD {level}；请精调窗口与模型路径");
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 
 /// 复制当前 Blade LOD，并为新档选择尚未使用的 level。
-pub(super) fn duplicate_blade_lod(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn duplicate_blade_lod(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     ensure_idle(state)?;
     let draft = state
-        .active_draft_mut()
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "请先打开一个预设标签".to_owned())?;
     let VegetationPresetRuntime::Blade { lods, view_lod, .. } = &mut draft.descriptor.runtime
     else {
@@ -178,15 +179,15 @@ pub(super) fn duplicate_blade_lod(state: &mut VegetationPresetEditorState) -> Re
     grow_blade_view_for_lod(view_lod, lods.len());
     draft.selected_lod = lods.len() - 1;
     state.status = format!("已复制为 Blade LOD {level}；请精调窗口与模型路径");
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 
 /// 删除当前 Blade LOD；至少保留一档，并收缩视图数组。
-pub(super) fn remove_blade_lod(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn remove_blade_lod(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     ensure_idle(state)?;
     let draft = state
-        .active_draft_mut()
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "请先打开一个预设标签".to_owned())?;
     let VegetationPresetRuntime::Blade { lods, view_lod, .. } = &mut draft.descriptor.runtime
     else {
@@ -208,7 +209,7 @@ pub(super) fn remove_blade_lod(state: &mut VegetationPresetEditorState) -> Resul
     shrink_blade_view_for_lod(view_lod, removed.level as usize);
     draft.selected_lod = (removed.level as usize).min(lods.len() - 1);
     state.status = format!("已从草稿删除 Blade LOD {}", removed.level);
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 
@@ -273,10 +274,10 @@ fn align_blade_lod_spacing(lod: &mut BladePresetLod, spacing: f32) {
 }
 
 /// 复制当前 Mesh LOD，并为新档选择尚未使用的 u8 稳定级别。
-pub(super) fn duplicate_mesh_lod(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn duplicate_mesh_lod(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     ensure_idle(state)?;
     let draft = state
-        .active_draft_mut()
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "请先打开一个预设标签".to_owned())?;
     let VegetationPresetRuntime::Mesh { lods, .. } = &mut draft.descriptor.runtime else {
         return Err("当前预设不是数据 Mesh".to_owned());
@@ -299,15 +300,15 @@ pub(super) fn duplicate_mesh_lod(state: &mut VegetationPresetEditorState) -> Res
     draft.selected_part = 0;
     draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
     state.status = format!("已复制为 Mesh LOD {level}；请精调距离与资产路径");
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 
 /// 删除当前 Mesh LOD；至少保留一个可绘制档。
-pub(super) fn remove_mesh_lod(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn remove_mesh_lod(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     ensure_idle(state)?;
     let draft = state
-        .active_draft_mut()
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "请先打开一个预设标签".to_owned())?;
     let VegetationPresetRuntime::Mesh { lods, .. } = &mut draft.descriptor.runtime else {
         return Err("当前预设不是数据 Mesh".to_owned());
@@ -321,15 +322,15 @@ pub(super) fn remove_mesh_lod(state: &mut VegetationPresetEditorState) -> Result
     draft.selected_part = 0;
     draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
     state.status = format!("已从草稿删除 Mesh LOD {}", removed.level);
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 
 /// 复制当前 Mesh 部件并选择同档未占用的 u32 身份。
-pub(super) fn duplicate_mesh_part(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn duplicate_mesh_part(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     ensure_idle(state)?;
     let draft = state
-        .active_draft_mut()
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "请先打开一个预设标签".to_owned())?;
     let VegetationPresetRuntime::Mesh { lods, .. } = &mut draft.descriptor.runtime else {
         return Err("当前预设不是数据 Mesh".to_owned());
@@ -354,15 +355,15 @@ pub(super) fn duplicate_mesh_part(state: &mut VegetationPresetEditorState) -> Re
     draft.selected_part = lod.parts.len() - 1;
     draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
     state.status = "已复制当前 Mesh 部件；可分别修改模型和材质路径".to_owned();
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 
 /// 删除当前 Mesh 部件；每档至少保留一个真实部件。
-pub(super) fn remove_mesh_part(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn remove_mesh_part(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     ensure_idle(state)?;
     let draft = state
-        .active_draft_mut()
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "请先打开一个预设标签".to_owned())?;
     let VegetationPresetRuntime::Mesh { lods, .. } = &mut draft.descriptor.runtime else {
         return Err("当前预设不是数据 Mesh".to_owned());
@@ -378,14 +379,14 @@ pub(super) fn remove_mesh_part(state: &mut VegetationPresetEditorState) -> Resul
     draft.selected_part = index.min(lod.parts.len() - 1);
     draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
     state.status = format!("已从草稿删除部件 {}", removed.part_id);
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 
 /// 循环当前部件的公告板模式；动态公告板会关闭互斥的风材质。
-pub(super) fn cycle_billboard(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn cycle_billboard(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     mutate_current_part(
-        state,
+        state, workspace,
         |part| {
             part.billboard = match part.billboard {
                 VegetationPresetBillboard::Fixed => VegetationPresetBillboard::Cylindrical,
@@ -401,9 +402,9 @@ pub(super) fn cycle_billboard(state: &mut VegetationPresetEditorState) -> Result
 }
 
 /// 循环直接网格、分散薄片和凸包三种运行时取得方式。
-pub(super) fn cycle_mesh_derivation(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn cycle_mesh_derivation(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     mutate_current_part(
-        state,
+        state, workspace,
         |part| {
             part.mesh_derivation = match part.mesh_derivation {
                 MeshPresetMeshDerivation::Direct => {
@@ -422,9 +423,9 @@ pub(super) fn cycle_mesh_derivation(state: &mut VegetationPresetEditorState) -> 
 }
 
 /// 循环继承、不透明、Alpha Mask 与透明混合覆盖。
-pub(super) fn cycle_alpha_mode(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn cycle_alpha_mode(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     mutate_current_part(
-        state,
+        state, workspace,
         |part| {
             part.material_overrides.alpha_mode = match part.material_overrides.alpha_mode {
                 None => Some(MeshPresetAlphaMode::Opaque),
@@ -440,9 +441,9 @@ pub(super) fn cycle_alpha_mode(state: &mut VegetationPresetEditorState) -> Resul
 }
 
 /// 循环继承、强制双面和强制单面。
-pub(super) fn toggle_double_sided(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn toggle_double_sided(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     mutate_current_part(
-        state,
+        state, workspace,
         |part| {
             part.material_overrides.double_sided = match part.material_overrides.double_sided {
                 None => Some(true),
@@ -455,18 +456,18 @@ pub(super) fn toggle_double_sided(state: &mut VegetationPresetEditorState) -> Re
 }
 
 /// 切换当前部件阴影。
-pub(super) fn toggle_shadow(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn toggle_shadow(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     mutate_current_part(
-        state,
+        state, workspace,
         |part| part.casts_shadow = !part.casts_shadow,
         "已切换当前部件投影",
     )
 }
 
 /// 开关当前部件高度权重风；启用时恢复固定几何以保持管线互斥。
-pub(super) fn toggle_wind(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn toggle_wind(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     mutate_current_part(
-        state,
+        state, workspace,
         |part| {
             part.wind = if part.wind.is_some() {
                 None
@@ -486,9 +487,9 @@ pub(super) fn toggle_wind(state: &mut VegetationPresetEditorState) -> Result<(),
 }
 
 /// 在树干与叶簇风角色间切换。
-pub(super) fn cycle_wind_part(state: &mut VegetationPresetEditorState) -> Result<(), String> {
+pub(super) fn cycle_wind_part(state: &mut VegetationPresetEditorState, workspace: &mut PresetWorkspaceState) -> Result<(), String> {
     mutate_current_part(
-        state,
+        state, workspace,
         |part| {
             if let Some(wind) = part.wind.as_mut() {
                 wind.part = match wind.part {
@@ -504,10 +505,11 @@ pub(super) fn cycle_wind_part(state: &mut VegetationPresetEditorState) -> Result
 /// 切换碰撞尺寸是否跟随实例统一缩放。
 pub(super) fn toggle_collision_scale(
     state: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
 ) -> Result<(), String> {
     ensure_idle(state)?;
     let draft = state
-        .active_draft_mut()
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "请先打开一个预设标签".to_owned())?;
     let VegetationPresetRuntime::Mesh { collision, .. } = &mut draft.descriptor.runtime else {
         return Err("当前预设不是数据 Mesh".to_owned());
@@ -526,18 +528,19 @@ pub(super) fn toggle_collision_scale(
         }
     }
     state.status = "已切换碰撞随实例缩放".to_owned();
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 
 fn mutate_current_part(
     state: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     mutate: impl FnOnce(&mut feathrise_scene_content::MeshPresetPart),
     status: &str,
 ) -> Result<(), String> {
     ensure_idle(state)?;
     let draft = state
-        .active_draft_mut()
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "请先打开一个预设标签".to_owned())?;
     let VegetationPresetRuntime::Mesh { lods, .. } = &mut draft.descriptor.runtime else {
         return Err("当前预设不是数据 Mesh".to_owned());
@@ -549,7 +552,7 @@ fn mutate_current_part(
     mutate(part);
     draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
     state.status = status.to_owned();
-    state.touch_ui();
+    workspace.touch_ui();
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 //! 空气墙属性固定在检查器，地表与传送沿用各自已有的单一表单。
 
 use bevy::prelude::*;
-use feathrise_editor_core::PresetWorkspaceTab;
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_ui::EditorButtonClick;
 use feathrise_scene_content::{SceneSurfaceLayer, SurfacePresetRegistry};
 
@@ -11,7 +11,6 @@ use crate::{
     resources::SceneEditorState,
     ui::{
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
     viewport::{LayerCandidateState, LayerTarget},
 };
@@ -91,7 +90,7 @@ pub(crate) fn sync_selected_tool_properties(
     session: Option<Res<EditorAuthoringSession>>,
     selection: Option<Res<LayerCandidateState>>,
     sidebar: Option<Res<SceneEditorSidebarState>>,
-    workspace: Option<Res<VegetationPresetEditorState>>,
+    workspace: Option<Res<PresetWorkspaceState>>,
     registry: Option<Res<SurfacePresetRegistry>>,
     mut hosts: Query<(Entity, &mut Node), (With<SelectedToolPropertiesHost>, Without<SelectedToolProperties>)>,
     mut forms: Query<(Entity, &mut SelectedToolProperties, &ChildOf, &mut Node), Without<SelectedToolPropertiesHost>>,

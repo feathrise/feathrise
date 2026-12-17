@@ -1,5 +1,6 @@
 //! 资产引用按钮分派；定位是纯导航，赋值必须属于按钮实际所在草稿和字段。
 
+use feathrise_editor_core::PresetWorkspaceState;
 use super::super::interaction::{clear_input, commit_pending_input}; // 显式赋值只接管本行输入，其他字段沿用提交规则。
 use super::super::types::{
     AssetReferenceAction, AssetReferenceRequest, PresetEditorAction, PresetEditorButton,
@@ -23,7 +24,8 @@ pub(in super::super) fn handle_reference_buttons(
     buttons: Query<(Entity, &feathrise_editor_ui::EditorButtonClick, &PresetEditorButton), Changed<feathrise_editor_ui::EditorButtonClick>>, // 只消费真实按下边沿。
     parents: Query<&ChildOf>,             // 从按钮向上找到真正拥有者。
     owners: Query<&PresetReferenceOwner>, // 由中央详细页创建时写入标签ID。
-    mut state: ResMut<VegetationPresetEditorState>, // 请求与草稿。
+    mut state: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>, // 请求与草稿。
     mut editor: ResMut<SceneEditorState>,   // 冻结右侧选择并显示状态。
     mut catalog: ResMut<EditorAssetCatalog>, // 异步反向定位。
     mut sidebar: ResMut<SceneEditorSidebarState>, // 自动展示资产浏览器。
@@ -57,7 +59,7 @@ pub(in super::super) fn handle_reference_buttons(
         state.delete_confirmation_id = None; // 路径操作也打断此前的危险删除连续确认。
         let result = match action {
             AssetReferenceAction::Locate(field) => {
-                freeze_target(&state, tab_id, field)
+                freeze_target(&state, workspace.active_tab, tab_id, field)
                     .and_then(|target| {
                         let path = if state.active_field == Some(field) {
                             state.input_buffer.as_str()
@@ -75,16 +77,16 @@ pub(in super::super) fn handle_reference_buttons(
                     if state.busy() {
                         return Err("请先完成或取消当前资产选择/保存，再设置另一条引用".to_owned());
                     } // 保持single-flight。
-                    freeze_target(&state, tab_id, field)?; // 先拒绝旧页面按钮，不能连带提交另一个标签的输入。
+                    freeze_target(&state, workspace.active_tab, tab_id, field)?; // 先拒绝旧页面按钮，不能连带提交另一个标签的输入。
                     if state.active_field == Some(field) {
                         clear_input(&mut state, &mut windows); // 显式选择接管本行未提交字符，允许从空路径直接选资产；正式原值仍保持不变。
                     } else {
-                        commit_pending_input(&mut state, &mut windows)?; // 仅其他字段沿用原有离焦提交语义。
+                        commit_pending_input(&mut state, &mut workspace, &mut windows)?; // 仅其他字段沿用原有离焦提交语义。
                     }
-                    begin_request(&mut state, tab_id, field, kind, path, &server) // 冻结具体标签和原值。
+                    begin_request(&mut state, &mut workspace, tab_id, field, kind, path, &server) // 冻结具体标签和原值。
                 })
             }
-            _ => selection_action(&mut state, tab_id, action, &server), // 票据保护的选择、翻页或取消。
+            _ => selection_action(&mut state, &mut workspace, tab_id, action, &server), // 票据保护的选择、翻页或取消。
         };
         if let Err(error) = result {
             state.status = error;
@@ -129,13 +131,14 @@ pub(super) fn prepare_source(
 /// 登记一个字段请求，尚不写任何草稿值。
 fn begin_request(
     state: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     tab_id: u64,
     field: PresetField,
     kind: ReferenceKind,
     source: String,
     server: &AssetServer,
 ) -> Result<(), String> {
-    let target = freeze_target(state, tab_id, field)?; // 在加载前冻结真正页与字段。
+    let target = freeze_target(state, workspace.active_tab, tab_id, field)?; // 在加载前冻结真正页与字段。
     let ticket = state.next_reference_ticket; // 旧按钮不能匹配后续请求。
     state.next_reference_ticket = ticket.wrapping_add(1).max(1); // 保留零号无效身份。
     state.status = format!(
@@ -155,13 +158,14 @@ fn begin_request(
         page: 0,                            // 首次从第一组实际候选开始。
         started: Instant::now(),            // 真实时间超时。
     });
-    state.touch_ui(); // 立即显示可取消的内嵌状态，不遮挡资产浏览器。
+    workspace.touch_ui(); // 立即显示可取消的内嵌状态，不遮挡资产浏览器。
     Ok(())
 }
 
 /// 旧UI票据或已经改变的目标永远不能采用候选。
 pub(super) fn selection_action(
     state: &mut VegetationPresetEditorState,
+    workspace: &mut PresetWorkspaceState,
     owner: u64,
     action: AssetReferenceAction,
     server: &AssetServer,
@@ -179,14 +183,14 @@ pub(super) fn selection_action(
         .ok_or_else(|| "该资产选择已经结束".to_owned())?; // 没有隐式恢复旧请求。
     if request.ticket != ticket
         || request.target.tab_id != owner
-        || !target_is_current(state, &request.target)
+        || !target_is_current(state, workspace.active_tab, &request.target)
     {
         return Err("子资产选择已过期，请在当前字段重新操作".to_owned()); // 保留后续新请求，不被旧按钮取消。
     }
     if matches!(action, AssetReferenceAction::Cancel { .. }) {
         state.asset_reference = None; // 所有原字段仍未被修改。
         state.status = "已取消资产选择，原引用保持不变".to_owned(); // 明确没有落值。
-        state.touch_ui(); // 移除内嵌面板。
+        workspace.touch_ui(); // 移除内嵌面板。
         return Ok(());
     }
     let request = state.asset_reference.as_mut().unwrap(); // 上方已校验同一请求身份。
@@ -210,6 +214,6 @@ pub(super) fn selection_action(
         } // 只限制页码合法性。
         _ => unreachable!("开始请求和取消已经在上方分派"), // 所有其他动作已排除。
     }
-    state.touch_ui(); // 只重建当前有限候选行。
+    workspace.touch_ui(); // 只重建当前有限候选行。
     Ok(())
 }

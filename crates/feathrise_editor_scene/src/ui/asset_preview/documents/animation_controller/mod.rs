@@ -307,7 +307,7 @@ fn active(documents: &DocumentState) -> Option<Identity> {
 fn open(
     mut requests: MessageReader<OpenAnimationController>,
     mut documents: ResMut<DocumentState>,
-    mut workspace: ResMut<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
+    mut workspace: ResMut<feathrise_editor_core::PresetWorkspaceState>,
     mut editor: ResMut<crate::resources::SceneEditorState>,
 ) {
     let Some(request) = requests.read().last() else { return; };

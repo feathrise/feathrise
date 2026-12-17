@@ -13,7 +13,7 @@ use bevy::{
     tasks::{IoTaskPool, Task, futures::check_ready}, text::{EditableText, TextEdit},
     ui::{InteractionDisabled, RelativeCursorPosition, UiGlobalTransform}, window::{Ime, PrimaryWindow},
 };
-use feathrise_editor_core::PresetWorkspaceTab;
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_animation_model::data::AnimationDocument;
 use feathrise_editor_ui::{EditorUiSystemSet, NumericInputCommitOutcome, NumericInputCommitSource,
     NumericInputCommitted, NumericInputDisabled, NumericInputDisplayText, NumericInputValue, NumericValue, UiInteraction};
@@ -34,7 +34,6 @@ use crate::{
         scene_context_menu::{SceneContextMenuState, SceneMenuAction, visible_action_for_validation, visible_rename_controls_for_validation},
         sidebars::{EditorNavigatorTab, EditorRightSidebarTab, EditorSidebarHelp, EditorSidebarTab,
             SceneEditorSidebarHelpButton, SceneEditorSidebarState, SceneEditorSidebarTabButton},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
     viewport::{modes::{ViewportMode, ViewportModeState, validation_press_mode},
         placement_move::{validation_animation_drag_active, validation_animation_drag_points}},
@@ -941,7 +940,7 @@ fn platform_selected(world: &World) -> bool {
 fn current_scene_timeline(world: &World) -> bool {
     world.resource::<Workbench>().scene.as_ref().is_some_and(|scene| scene.as_str() == SCENE)
         && world.resource::<SceneEditorState>().selected_scene_id.as_ref().is_some_and(|scene| scene.as_str() == SCENE)
-        && world.resource::<VegetationPresetEditorState>().active_tab == PresetWorkspaceTab::Scene
+        && world.resource::<PresetWorkspaceState>().active_tab == PresetWorkspaceTab::Scene
 }
 
 fn timeline_without_placement(world: &World) -> Result<bool, String> {

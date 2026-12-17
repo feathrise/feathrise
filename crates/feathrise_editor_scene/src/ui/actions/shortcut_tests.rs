@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::types::EditorViewportFraming;
-use crate::ui::vegetation_preset_editor::PresetWorkspaceTab;
+use feathrise_editor_core::PresetWorkspaceTab;
 use feathrise_editor_core::EditorKeyBinding;
 
 #[test]
@@ -45,7 +45,7 @@ fn app() -> App {
     .init_resource::<SceneEditorNumericScrubMouseGuard>()
     .init_resource::<SceneDeletionTask>()
     .init_resource::<WaterNetworkEditState>()
-    .init_resource::<VegetationPresetEditorState>()
+    .init_resource::<PresetWorkspaceState>()
     .init_resource::<SurfacePresetEditorState>()
     .init_resource::<WaterPresetEditorState>()
     .init_resource::<super::super::building_presets::BuildingPresetEditorState>()
@@ -92,10 +92,10 @@ fn add_menu_shortcut_uses_the_shared_text_modal_and_drag_ownership_gates() {
 fn add_mesh_shortcut_opens_from_other_central_tabs_without_changing_them() {
     for tab in [PresetWorkspaceTab::Document, PresetWorkspaceTab::AssetPreview] {
         let mut app = app();
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = tab;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = tab;
         press(&mut app, &[KeyCode::ShiftLeft, KeyCode::KeyA]);
         assert!(app.world().resource::<crate::authoring::basic_shapes::BasicShapeState>().request_menu);
-        assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, tab);
+        assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, tab);
     }
 }
 
@@ -193,7 +193,7 @@ fn move_tool_shortcut_respects_text_focus_mouse_drag_and_workspace() {
         match case {
             0 => app.world_mut().resource_mut::<ActiveNumericInput>().entity = Some(Entity::PLACEHOLDER),
             1 => app.world_mut().resource_mut::<super::super::text_input::EditorTextInputGuard>().block_shortcuts = true,
-            2 => app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Document,
+            2 => app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Document,
             3 => app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left),
             _ => app.world_mut().resource_mut::<SceneEditorNumericScrubMouseGuard>().advance(true, false, false),
         }
@@ -302,7 +302,7 @@ fn model_preview(app: &mut App, central: bool) -> (Entity, Entity) {
             view: navigation.view, image: navigation.image,
             framed: true, target: model.target, audio_position: 0.0,
         });
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
     }
     let mut sidebar = SceneEditorSidebarState::default();
     sidebar.right = EditorRightSidebarTab::Assets;
@@ -456,7 +456,7 @@ fn text_numeric_ime_other_tabs_loading_and_mouse_drags_block_navigation() {
             }
             3 => {
                 app.world_mut()
-                    .resource_mut::<VegetationPresetEditorState>()
+                    .resource_mut::<PresetWorkspaceState>()
                     .active_tab = PresetWorkspaceTab::Document
             }
             4 => {
@@ -540,7 +540,7 @@ fn right_plugin_tool_owns_history_even_while_central_scene_stays_visible() {
     }
     press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyS]);
     assert!(!app.world().resource::<SceneEditorState>().save_requested);
-    assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::Scene);
+    assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::Scene);
     app.world_mut().resource_mut::<SceneEditorSidebarState>().right=EditorRightSidebarTab::Scene;
     press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyS]);
     assert!(app.world().resource::<SceneEditorState>().save_requested, "返回属性后场景恢复原快捷键");

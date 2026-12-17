@@ -224,7 +224,7 @@ impl Check {
                 }
             }
             SwitchScene => {
-                if world.resource::<VegetationPresetEditorState>().active_tab != PresetWorkspaceTab::Scene || click_pending(run) {
+                if world.resource::<PresetWorkspaceState>().active_tab != PresetWorkspaceTab::Scene || click_pending(run) {
                     let tab = scene_tab(world);
                     click(world, run, tab)?;
                     return Ok(false);
@@ -247,7 +247,7 @@ impl Check {
                 if self.exercise(world, run, found, false, scene_before, &targets)? { self.step = SwitchAsset; }
             }
             SwitchAsset => {
-                if world.resource::<VegetationPresetEditorState>().active_tab != PresetWorkspaceTab::AssetPreview || click_pending(run) {
+                if world.resource::<PresetWorkspaceState>().active_tab != PresetWorkspaceTab::AssetPreview || click_pending(run) {
                     let tab = asset_tab(world);
                     click(world, run, tab)?;
                     return Ok(false);

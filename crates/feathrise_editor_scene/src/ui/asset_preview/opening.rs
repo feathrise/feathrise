@@ -2,7 +2,8 @@
 
 use super::{messages::OpenAssetPreview, resources::*, types::*, workspace, DocumentState};
 use crate::resources::{EditorTextInputGuard, SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard, SceneEditorState};
-use crate::ui::{sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}, vegetation_preset_editor::VegetationPresetEditorState};
+use feathrise_editor_core::PresetWorkspaceState;
+use crate::ui::{sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}};
 use bevy::{prelude::*, text::EditableText};
 
 #[cfg(test)]
@@ -18,7 +19,7 @@ pub(super) fn open(
     mouse: Res<SceneEditorNumericScrubMouseGuard>,
     mut documents: ResMut<DocumentState>,
     mut media: ResMut<AssetPreviewWorkspace>,
-    mut workspace: ResMut<VegetationPresetEditorState>,
+    mut workspace: ResMut<PresetWorkspaceState>,
     mut animation: Option<ResMut<super::AnimationEditorState>>,
     state: Res<AssetPreviewState>,
     navigation: Res<AssetPreviewNavigation>,

@@ -10,6 +10,7 @@ use feathrise_editor_animation_model::{
 };
 
 use super::{components::{DocumentCanvas, ViewportCamera, ViewportCanvas, ViewportHost}, placement_move::MoveCamera, shading};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     authoring::TerrainExternalChangeState,
     components::SceneEditorOrientationAxisRoot,
@@ -19,7 +20,6 @@ use crate::{
         asset_preview::{AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, DocumentState,
             gltf_tree::{FocusTarget, TreeState}, rigging::RiggingState, types::{AssetPreviewContent, AssetPreviewPhase}},
         sidebars::{EditorLeftSidebarTab, EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
 };
 
@@ -27,7 +27,7 @@ use crate::{
 #[derive(SystemParam)]
 pub(crate) struct ActiveDocument<'w, 's> {
     canvas: Query<'w, 's, &'static ViewportCanvas, With<DocumentCanvas>>,
-    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, PresetWorkspaceState>>,
 }
 
 impl ActiveDocument<'_, '_> {
@@ -151,7 +151,7 @@ pub(crate) struct Views<'w, 's> {
     binding: Option<Res<'w, BindingState>>,
     documents: Option<Res<'w, DocumentState>>,
     settings: Option<ResMut<'w, EditorSettings>>,
-    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    workspace: Option<Res<'w, PresetWorkspaceState>>,
     media: Option<Res<'w, AssetPreviewWorkspace>>,
     dialog: Option<Res<'w, SceneEditorSettingsState>>,
     browser: Option<Res<'w, SceneBrowserState>>,
@@ -160,6 +160,7 @@ pub(crate) struct Views<'w, 's> {
     layout: Option<Res<'w, SceneEditorLayoutState>>,
     sidebar: Option<Res<'w, SceneEditorSidebarState>>,
     external: Option<Res<'w, crate::game_authoring::ExternalAssetPreviewRequest>>,
+    vegetation: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     workspace_model: Option<Res<'w, feathrise_editor_core::WorkspacePreviewModel>>,
     controller: Option<Res<'w, crate::ui::asset_preview::documents::animation_controller::ControllerPreviewRequest>>,
     cinematic: Option<Res<'w, crate::ui::asset_preview::documents::cinematic::Studio>>,
@@ -223,14 +224,14 @@ impl Views<'_, '_> {
                     return false;
                 }
                 if let Some(key) = preview.embedded_model {
-                    return self.workspace.as_ref().and_then(|state| state.mesh_preview()).is_some_and(|source| source.key == key);
+                    return self.vegetation.as_ref().and_then(|state| state.mesh_preview(self.workspace.as_ref()?.active_tab)).is_some_and(|source| source.key == key);
                 }
                 if let Some(root) = preview.embedded_root {
                     return self.workspace_model.as_ref().is_some_and(|source| source.root == root
                         && self.workspace.as_ref().is_some_and(|workspace| source.tab == workspace.active_tab));
                 }
                 if preview.embedded_primitive.is_some() {
-                    return self.workspace.as_ref().and_then(|workspace| workspace.blade_preview_reference())
+                    return self.vegetation.as_ref().and_then(|state| state.blade_preview_reference(self.workspace.as_ref()?.active_tab))
                         .and_then(crate::ui::asset_preview::primitive_preview_reference)
                         .is_some_and(|(path, target)| preview.selected_path.as_deref() == Some(path)
                             && preview.embedded_primitive == Some(target));

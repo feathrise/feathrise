@@ -23,7 +23,7 @@ use crate::ui::sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState};
 use crate::ui::terrain_objects::TerrainObjectsEditorState;
 use crate::ui::text_input::EditorTextInputGuard;
 use crate::ui::theme as colors;
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::viewport::modes::{ViewportMode, ViewportModeState};
 use bevy::app::{AppExit, HierarchyPropagatePlugin, PropagateSet};
 use bevy::camera::{ComputedCameraValues, RenderTargetInfo, Viewport};
@@ -76,7 +76,7 @@ fn page_with_shell(shell: bool) -> (App, Entity) {
         .init_resource::<TerrainExternalChangeState>()
         .init_resource::<WaterBrushStroke>()
         .init_resource::<WaterNetworkEditState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<ViewportModeState>()
         .init_resource::<CourtyardUiState>()
         .init_resource::<feathrise_editor_ui::ActiveNumericInput>()
@@ -633,7 +633,7 @@ fn original_preset_and_explicit_scene_layer_creation_remain_separate() {
     press(&mut app, "新建预设");
     assert!(matches!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Surface(_)
     ));

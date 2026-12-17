@@ -93,7 +93,7 @@ pub(super) fn input(
         &SharedDocumentTarget, Has<bevy::ui::InteractionDisabled>), Changed<feathrise_editor_ui::EditorButtonClick>>,
     inputs: Query<(), Or<(With<EditableText>, With<crate::components::EditorTextInput>)>>,
     ui_layouts: Option<Res<super::super::ui_layout::UiLayouts>>,
-    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
     mut font: ResMut<FontCx>,
     mut layout: ResMut<LayoutCx>,
 ) {
@@ -115,7 +115,7 @@ pub(super) fn input(
     };
     let ui_document = documents.ui_layout_in_center()
         && workspace.as_ref().is_none_or(|workspace| {
-            workspace.active_tab == crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Document
+            workspace.active_tab == feathrise_editor_core::PresetWorkspaceTab::Document
         });
     let source_entity = sources.iter().find_map(|(entity, binding, _)| {
         (documents.editing() && binding.key.as_ref() == Some(&doc.source_key())).then_some(entity)

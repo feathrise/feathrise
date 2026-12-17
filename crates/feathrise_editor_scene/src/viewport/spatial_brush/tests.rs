@@ -3,6 +3,7 @@ use feathrise_editor_ui::UiInteraction;
 use super::{
     components::*, request::build_request, resources::SpatialBrushState, systems, types::*, ui,
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     authoring::{
         EditorAuthoringSession, TerrainExternalChangeState, test_heightfield_draft,
@@ -16,7 +17,7 @@ use crate::{
         gltf_browser::EditorGltfBrowserState,
         numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard,
         placement_transform::PlacementTransformInputState, placement_water::PlacementInstanceIndex,
-        text_input::EditorTextInputGuard, vegetation_preset_editor::VegetationPresetEditorState,
+        text_input::EditorTextInputGuard,
     },
     viewport::{
         LayerCandidateState,
@@ -164,7 +165,7 @@ pub(super) fn app() -> (App, Entity) {
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<EditorGltfBrowserState>()
         .init_resource::<LayerCandidateState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<ViewportModeState>()
         .init_resource::<PlacementTransformInputState>()
         .init_resource::<CourtyardUiState>()

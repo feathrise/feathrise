@@ -4,12 +4,13 @@ use bevy::{ecs::{resource::IsResource, world::EntityRef}, prelude::*, ui::Intera
 use feathrise_editor_ui::UiInteraction;
 
 use super::components::ViewportToolbarShell;
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     components::SceneEditorActionButton,
     types::{EditorAction, EditorView},
     ui::{action_availability::EditorActionInputs, asset_preview::{AssetPreviewState, AssetPreviewWorkspace},
         asset_preview::types::AssetPreviewContent,
-        theme as colors, vegetation_preset_editor::VegetationPresetEditorState},
+        theme as colors},
     viewport::{author_wind_preview_playing, components::{ViewportCamera, ViewportHost}, context::Views},
 };
 
@@ -19,7 +20,7 @@ pub(super) fn sync(
     inputs: EditorActionInputs,
     mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     media: Option<Res<AssetPreviewWorkspace>>,
-    workspace: Option<Res<VegetationPresetEditorState>>,
+    workspace: Option<Res<PresetWorkspaceState>>,
     preview: Option<Res<AssetPreviewState>>,
     embedded_views: Query<(), With<crate::ui::asset_preview::EmbeddedPreviewView>>,
     // 相机整实体读取与 Views 的可变资源及工具栏的可变组件分别通过过滤器互斥。

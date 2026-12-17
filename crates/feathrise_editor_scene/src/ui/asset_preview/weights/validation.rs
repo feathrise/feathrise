@@ -13,6 +13,7 @@ use super::super::{
 use super::{
     panel::{Action, Field}, resources::WeightEditor,
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     asset_catalog::{EditorAssetCatalog, request_asset_reveal},
     components::{SceneEditorActionButton, SceneEditorAssetRow},
@@ -24,7 +25,6 @@ use crate::{
             EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarState,
             SceneEditorSidebarTabButton,
         },
-        vegetation_preset_editor::VegetationPresetEditorState,
         viewport_toolbar::{ViewportToolbarExpandButton, ViewportToolbarScroll},
     },
     viewport::{components::ViewportHost, placement_move::MoveCamera, snapping::{SnapAction, SnapButton}},
@@ -92,7 +92,7 @@ impl WeightEditor {
         let binding = world.resource::<WeightBinding>();
         let preview = world.resource::<AssetPreviewState>();
         let target_matches = self.session.as_ref().is_some_and(|session| {
-            world.get_resource::<AssetPreviewWorkspace>().zip(world.get_resource::<VegetationPresetEditorState>())
+            world.get_resource::<AssetPreviewWorkspace>().zip(world.get_resource::<PresetWorkspaceState>())
                 .zip(world.get_resource::<DocumentState>()).is_some_and(|((media, workspace), documents)|
                     super::systems::matches_key(&session.key, media, workspace, documents))
         });
@@ -1555,7 +1555,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Ok(None);
             }
             let active = world.resource::<AssetPreviewWorkspace>();
-            let workspace = world.resource::<VegetationPresetEditorState>();
+            let workspace = world.resource::<PresetWorkspaceState>();
             if super::super::gltf_tree::central_glb(active, workspace.active_tab) != Some(output) {
                 return Ok(None);
             }

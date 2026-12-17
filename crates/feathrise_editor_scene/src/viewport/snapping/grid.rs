@@ -1,11 +1,11 @@
 //! 发布固定世界原点的无限参考网格；相对吸附与真实落点十字独立使用原手势规则。
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     authoring::EditorAuthoringSession,
     resources::{SceneEditorState, SceneEditorViewportState},
     types::EditorView,
     ui::{
         gltf_browser::EditorGltfBrowserState,
-        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
     viewport::{multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
 };
@@ -100,7 +100,7 @@ pub(crate) fn draw_grid(
     browser: Res<EditorGltfBrowserState>,
     selection: Res<PlacementSelectionSet>,
     state: Res<PlacementMoveState>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     (mut gizmos, mut outline): (
         Gizmos<EditorGridGizmos>,
         Gizmos<EditorGridOutlineGizmos>,

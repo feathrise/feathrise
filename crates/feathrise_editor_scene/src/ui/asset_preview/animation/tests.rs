@@ -4,11 +4,11 @@ use super::super::{
     AssetPreviewWorkspace, DocumentState,
     types::{AssetPreviewContent, AssetPreviewPhase, AssetPreviewState},
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::{
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{input::mouse::MouseWheel, prelude::*};
@@ -30,7 +30,7 @@ pub(super) fn app_context() -> (App, PathBuf, PathBuf) {
     app.add_plugins(MinimalPlugins)
         .init_resource::<DocumentState>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<AssetPreviewWorkspace>()
         .init_resource::<ButtonInput<MouseButton>>()
         .add_message::<MouseWheel>()

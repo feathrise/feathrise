@@ -83,7 +83,7 @@ fn keyboard_app(editor_startup: bool) -> App {
 fn editor_world_startup_allows_keyboard_close_and_reopen_without_auto_reopening() {
     let mut app = keyboard_app(true);
     init_close_resources(&mut app);
-    app.init_resource::<VegetationPresetEditorState>()
+    app.init_resource::<PresetWorkspaceState>()
         .add_systems(
             Update,
             crate::ui::close::finish_scene_editor_close
@@ -96,7 +96,7 @@ fn editor_world_startup_allows_keyboard_close_and_reopen_without_auto_reopening(
     assert!(editor.selected_scene_id.is_none());
     assert!(editor.scene_list_selection_id.is_none());
     assert!(app.world().resource::<EditorInputState>().scene_editor_open);
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Domain("fixture.domain", 0);
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Domain("fixture.domain", 0);
     app.world_mut()
         .resource_mut::<ButtonInput<KeyCode>>()
         .press(KeyCode::F12);
@@ -124,7 +124,7 @@ fn editor_world_startup_allows_keyboard_close_and_reopen_without_auto_reopening(
     assert!(app.world().resource::<SceneEditorState>().open); // 空场景非game_mode也允许再次打开F12。
     assert!(!app.world().resource::<SceneEditorState>().empty_workspace_closed);
     assert!(!app.world().resource::<SceneEditorState>().close_requested);
-    assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::Domain("fixture.domain", 0));
+    assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::Domain("fixture.domain", 0));
 }
 
 #[test]
@@ -575,7 +575,7 @@ fn ready_button_scene(app: &mut App) -> SceneId {
 fn editor_world_controls_hide_only_scene_actions_and_leave_preset_workspaces_usable() {
     let mut app = App::new();
     app.insert_resource(State::new(ScenePhase::Idle))
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<SceneEditorState>()
         .add_systems(Update, sync_editor_world_controls);
     let close_label = app.world_mut().spawn(Text::new("启动")).id();
@@ -643,14 +643,14 @@ fn editor_world_controls_hide_only_scene_actions_and_leave_preset_workspaces_usa
         Display::Flex
     );
     for tab in [PresetWorkspaceTab::Surface(1), PresetWorkspaceTab::Vegetation(1)] {
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = tab;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = tab;
         app.update();
         assert_eq!(app.world().get::<Node>(save).unwrap().display, Display::Flex);
         assert_eq!(app.world().get::<Node>(undo).unwrap().display, Display::None);
         assert_eq!(app.world().get::<Node>(empty).unwrap().display, Display::None);
     }
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Domain("fixture.domain", 0);
     app.update();
     assert_eq!(
@@ -676,7 +676,7 @@ fn editor_world_controls_hide_only_scene_actions_and_leave_preset_workspaces_usa
         Display::None
     );
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Scene;
     app.update();
     assert_eq!(

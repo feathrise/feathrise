@@ -4,7 +4,7 @@ use feathrise_editor_ui::UiInteraction;
 use super::{components::*, interaction, presentation, types::*, workspace};
 use crate::resources::SceneEditorState;
 use crate::ui::text_input::EditorTextInputGuard;
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use bevy::app::{HierarchyPropagatePlugin, PropagateSet};
 use bevy::camera::{ComputedCameraValues, RenderTargetInfo, Viewport};
 use bevy::ecs::system::SystemState;
@@ -162,7 +162,7 @@ fn page(width: f32, scale: f32, dpi: f32, state: WaterPresetEditorState) -> (App
         ));
     }
     command_state.apply(app.world_mut());
-    let mut shared = VegetationPresetEditorState::default();
+    let mut shared = PresetWorkspaceState::default();
     shared.active_tab = PresetWorkspaceTab::Water(1);
     app.insert_resource(state)
         .insert_resource(shared)
@@ -178,7 +178,7 @@ fn page(width: f32, scale: f32, dpi: f32, state: WaterPresetEditorState) -> (App
 
 pub(super) fn interaction_app(state: WaterPresetEditorState) -> App {
     let mut app = App::new();
-    let mut shared = VegetationPresetEditorState::default();
+    let mut shared = PresetWorkspaceState::default();
     shared.active_tab = PresetWorkspaceTab::Water(1);
     app.insert_resource(state)
         .insert_resource(shared)
@@ -389,7 +389,7 @@ fn sections_are_per_document_and_do_not_change_author_data_or_start_scene_work()
     let revision = app.world().resource::<WaterPresetEditorState>().ui_revision;
     let shared_revision = app
         .world()
-        .resource::<VegetationPresetEditorState>()
+        .resource::<PresetWorkspaceState>()
         .ui_revision;
     press(&mut app, WaterPresetAction::Section(WaterSection::Waves));
     assert_eq!(
@@ -398,7 +398,7 @@ fn sections_are_per_document_and_do_not_change_author_data_or_start_scene_work()
     );
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .ui_revision,
         shared_revision
     );
@@ -650,7 +650,7 @@ fn public_shortcut_saves_the_active_water_input_without_requesting_a_scene_save(
     app.insert_resource(water);
     let root = app.world_mut().spawn(super::WaterNumericField { tab: 1, field: WaterPresetField::BaseColor(3) }).id();
     app.world_mut().resource_mut::<feathrise_editor_ui::ActiveNumericInput>().entity = Some(root);
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Water(1);
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Water(1);
     let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
     keys.press(KeyCode::ControlLeft);
     keys.press(KeyCode::KeyS);

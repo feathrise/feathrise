@@ -15,7 +15,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use feathrise_editor_core::{EditorLocalePreference, EditorSettings, WorkspaceDomainState};
-use feathrise_editor_scene::game_authoring::scene_api::ui::vegetation_preset_editor::VegetationPresetEditorState;
+use feathrise_editor_core::PresetWorkspaceState;
 use feathrise_editor_scene::{SceneEditorSidebarState, SceneTreeSettings};
 use feathrise_editor_ui::{EditorButtonClick, InteractionButton};
 use serde_json::{Value, json};
@@ -329,7 +329,7 @@ fn step(world: &mut World, plan: &mut Plan) -> Result<bool, String> {
         Stage::Closed => {
             let state = world.resource::<ProjectSettingsState>();
             if state.open || state.dirty() || world.resource::<WorkspaceDomainState>().is_open(TAB)
-                || world.resource::<VegetationPresetEditorState>().active_tab != state.return_tab
+                || world.resource::<PresetWorkspaceState>().active_tab != state.return_tab
                 || world.query_filtered::<Entity, With<SettingsTab>>().iter(world).next().is_some() {
                 return Err("关闭工程设置后未移除标签或未回到之前的工作台".into());
             }

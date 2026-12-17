@@ -1,10 +1,11 @@
 //! 正式无限网格通道的离屏像素回归；覆盖深度遮挡、细线一致性、工作平面与相机隔离。
 use super::*;
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     authoring::EditorAuthoringSession,
     resources::{SceneEditorState, SceneEditorViewportState},
     ui::{
-        gltf_browser::EditorGltfBrowserState, vegetation_preset_editor::VegetationPresetEditorState,
+        gltf_browser::EditorGltfBrowserState,
     },
     viewport::{components::{ViewportCamera, ViewportHost}, multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
 };
@@ -735,7 +736,7 @@ fn gpu_grid_is_visible_and_close_restores_the_same_resident_scene() {
         .init_resource::<EditorGltfBrowserState>()
         .init_resource::<PlacementSelectionSet>()
         .init_resource::<PlacementMoveState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<MeshSnapCursor>()
         .init_resource::<crate::authoring::placement_batch::PlacementBatchState>()
         .init_resource::<crate::ui::placement_transform::PlacementTransformInputState>()

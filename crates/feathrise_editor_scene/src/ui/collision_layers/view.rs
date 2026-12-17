@@ -340,7 +340,7 @@ fn switch_button(
 
 fn present_tab(
     mut commands: Commands,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     domains: Res<WorkspaceDomainState>,
     server: Res<AssetServer>,
     hosts: Query<Entity, With<PresetWorkspaceTabHost>>,
@@ -392,7 +392,7 @@ fn present(
     mut commands: Commands,
     panel: Res<Panel>,
     catalog: Res<CollisionCatalog>,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     server: Res<AssetServer>,
     mut bodies: Query<(Entity, &mut Node), With<Body>>,
     mut parts: Query<(Entity, &Part, &mut Node), Without<Body>>,

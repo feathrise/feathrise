@@ -41,7 +41,7 @@ pub(crate) fn update_mesh_cursor(
     mode: Option<Res<crate::viewport::modes::ViewportModeState>>,
     ui: (
         Option<Res<crate::resources::SceneEditorSettingsState>>,
-        Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+        Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
     ),
     ownership: (
         Res<crate::resources::SceneEditorNumericScrubMouseGuard>,
@@ -94,7 +94,7 @@ pub(crate) fn update_mesh_cursor(
                 .as_ref()
                 .is_some_and(|state| state.open || state.owns_mouse_this_frame)
             || ui.1.as_ref().is_some_and(|state| {
-                state.active_tab != crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene
+                state.active_tab != feathrise_editor_core::PresetWorkspaceTab::Scene
             })
             || windows.single().is_ok_and(|window| !window.focused)
         {

@@ -19,7 +19,7 @@ fn fixture() -> (App, Entity, Entity, Entity) {
         .init_resource::<SceneEditorState>()
         .init_resource::<SceneEditorSidebarState>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<AssetPreviewWorkspace>()
         .init_resource::<AssetPreviewFocus>()
         .init_resource::<AssetPreviewNavigation>()
@@ -117,7 +117,7 @@ fn scene_and_model_keep_one_document_canvas_toolbar_and_controls_across_switches
         .init_resource::<SceneEditorState>()
         .init_resource::<SceneEditorSidebarState>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<AssetPreviewWorkspace>()
         .init_resource::<AssetPreviewFocus>()
         .init_resource::<AssetPreviewNavigation>()
@@ -258,7 +258,7 @@ fn asset_center_expand_restore_keeps_panel_view_and_file_selection() {
     assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::AssetPreview
     );
@@ -291,7 +291,7 @@ fn asset_center_expand_restore_keeps_panel_view_and_file_selection() {
     assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar);
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Scene
     );
@@ -366,7 +366,7 @@ fn central_glb_viewport_returns_to_scene_and_keeps_the_model_tab() {
     app.update();
     assert!(!is_central_glb(app.world()));
     assert_eq!(
-        app.world().resource::<VegetationPresetEditorState>().active_tab,
+        app.world().resource::<PresetWorkspaceState>().active_tab,
         PresetWorkspaceTab::Scene,
     );
     assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar);
@@ -384,7 +384,7 @@ fn central_glb_viewport_returns_to_scene_and_keeps_the_model_tab() {
 fn asset_center_closed_return_tab_and_hidden_sidebar_fall_back_safely() {
     let (mut app, panel, sidebar, _) = fixture();
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Vegetation(999);
     press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
     app.insert_resource(SceneEditorLayoutState::default());
@@ -394,7 +394,7 @@ fn asset_center_closed_return_tab_and_hidden_sidebar_fall_back_safely() {
     press(&mut app, AssetPreviewWorkspaceAction::RestoreSidebar);
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Scene
     );
@@ -421,7 +421,7 @@ fn asset_center_inactive_tab_close_does_not_steal_author_page_or_selection() {
         .resource_mut::<AssetPreviewNavigation>()
         .image = view;
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Scene;
     app.update();
     assert_eq!(
@@ -440,7 +440,7 @@ fn asset_center_inactive_tab_close_does_not_steal_author_page_or_selection() {
     press(&mut app, AssetPreviewWorkspaceAction::RestoreSidebar);
     assert_eq!(
         app.world()
-            .resource::<VegetationPresetEditorState>()
+            .resource::<PresetWorkspaceState>()
             .active_tab,
         PresetWorkspaceTab::Scene
     );
@@ -506,7 +506,7 @@ fn asset_center_reopening_same_sidebar_file_uses_latest_view() {
     let (mut app, _, _, _) = fixture();
     press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Scene;
     app.update();
     let view = super::super::types::ImagePreviewView {
@@ -546,7 +546,7 @@ fn glb_scene_roundtrip_keeps_the_idle_root_until_the_tab_closes() {
     app.world_mut().run_system_once(restore_navigation).unwrap();
     app.world_mut().resource_mut::<SceneEditorState>().selected_asset = None;
     for return_to_file in [true, false] {
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Scene;
         app.update();
         app.world_mut().run_system_once(sync_asset_preview_selection).unwrap();
         let preview = app.world().resource::<AssetPreviewState>();
@@ -847,7 +847,7 @@ fn asset_center_can_select_a_real_primitive_after_scene0_fails() {
     })
     .init_resource::<SceneEditorSidebarState>()
     .init_resource::<SceneEditorNumericScrubMouseGuard>()
-    .init_resource::<VegetationPresetEditorState>()
+    .init_resource::<PresetWorkspaceState>()
     .init_resource::<AssetPreviewWorkspace>()
     .init_resource::<AssetPreviewFocus>()
     .init_resource::<AssetPreviewNavigation>()
@@ -1054,7 +1054,7 @@ fn asset_multiple_media_tabs_keep_views_and_close_only_the_requested_file() {
         .image
         .zoom = 4.0;
     app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
+        .resource_mut::<PresetWorkspaceState>()
         .active_tab = PresetWorkspaceTab::Document;
     app.world_mut().run_system_once(sync_activity).unwrap();
     press(&mut app, AssetPreviewWorkspaceAction::ActivateTab(first));
@@ -1131,7 +1131,7 @@ fn asset_multiple_media_tabs_have_a_fixed_metadata_budget_and_reuse_at_capacity(
         .world_mut()
         .remove_resource::<AssetPreviewWorkspace>()
         .unwrap();
-    let mut workspace = VegetationPresetEditorState::default();
+    let mut workspace = PresetWorkspaceState::default();
     let state = AssetPreviewState::default();
     let navigation = AssetPreviewNavigation::default();
     for index in 0..MAX_MEDIA_TABS {

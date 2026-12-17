@@ -52,10 +52,10 @@ fn fixture() -> (App, Entity) {
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<crate::resources::SceneEditorSettingsState>()
-        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<PresetWorkspaceState>()
         .init_resource::<feathrise_editor_ui::ActiveNumericInput>()
         .init_resource::<feathrise_editor_ui::ActiveNumericInputScrub>();
-    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+    app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Scene;
     let window = app.world_mut().spawn((Window { focused: true, ..default() }, bevy::window::PrimaryWindow)).id();
     app.world_mut().spawn((SceneEditorViewport, ComputedNode::default(),
         RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) }));
@@ -215,7 +215,7 @@ fn delayed_point_hits_cannot_be_adopted_after_frozen_identity_or_input_context_c
                 editor.terrain_hidden = Arc::new((*editor.terrain_hidden).clone());
             }
             5 => app.world_mut().resource_mut::<crate::resources::SceneEditorSettingsState>().open = true,
-            6 => app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Document,
+            6 => app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Document,
             7 => app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Move,
             8 => app.world_mut().get_mut::<Window>(window).unwrap().focused = false,
             9 => app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Scene,

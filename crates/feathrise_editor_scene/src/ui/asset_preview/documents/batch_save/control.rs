@@ -8,10 +8,10 @@ use super::super::{
     types::IoResult,
 };
 use super::{SaveAllDocuments, components::*, resources::DocumentBatchSaveState, types::*, worker};
+use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     resources::SceneEditorState,
     ui::systems::EDITOR_SCROLL_LINE_HEIGHT,
-    ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
 };
 use bevy::{
     input::mouse::MouseWheel,
@@ -186,7 +186,7 @@ pub(super) fn input(
     editor: Res<SceneEditorState>,
     content: Res<feathrise_editor_documents_model::DocumentContentOperations>,
     gate: SearchGate,
-    workspace: Res<VegetationPresetEditorState>,
+    workspace: Res<PresetWorkspaceState>,
     replacement: Option<Res<super::super::search::AssetReplaceState>>,
     ui_layouts: Option<Res<super::super::ui_layout::UiLayouts>>,
     mut documents: ResMut<DocumentState>,

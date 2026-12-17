@@ -4,29 +4,38 @@ use feathrise_scene_content::{BuildingPresetDescriptor, valid_building_preset_id
 
 use super::types::BuildingPresetField; // 强类型字段避免用字符串路径误写相邻几何参数。
 
-const MAX_LOCAL_DISTANCE: f32 = 100_000.0; // 与公共建筑目录校验的局部距离上限保持一致。
+pub(super) const MAX_LOCAL_DISTANCE: f32 = 100_000.0; // 与公共建筑目录校验的局部距离上限保持一致。
 const MAX_LABEL_CHARS: usize = 128; // 与公共目录文字上限保持一致。
 
 /// 把一个正式字段格式化为当前输入缓冲的初始文本。
-pub(super) fn field_value(
+pub(super) fn text_value(
     descriptor: &BuildingPresetDescriptor,
     field: BuildingPresetField,
 ) -> String {
-    let number = match field {
-        BuildingPresetField::Label => return descriptor.label.clone(), // 中文名称保留原 UTF-8 内容。
+    match field {
+        BuildingPresetField::Label => descriptor.label.clone(), // 中文名称保留原 UTF-8 内容。
         BuildingPresetField::ConnectionId(index) => {
-            return descriptor
+            descriptor
                 .connections
                 .get(index)
                 .map(|connection| connection.id.clone())
-                .unwrap_or_default();
+                .unwrap_or_default()
         }
         BuildingPresetField::ConnectionKind(index) => {
-            return descriptor
+            descriptor
                 .connections
                 .get(index)
                 .map(|connection| connection.kind.clone())
-                .unwrap_or_default();
+                .unwrap_or_default()
+        }
+        _ => unreachable!("数值字段由公共数值框读取"),
+    }
+}
+
+pub(super) fn number(descriptor: &BuildingPresetDescriptor, field: BuildingPresetField) -> f32 {
+    match field {
+        BuildingPresetField::Label | BuildingPresetField::ConnectionId(_) | BuildingPresetField::ConnectionKind(_) => {
+            unreachable!("文本字段由 EditableText 读取")
         }
         BuildingPresetField::ConnectionX(index) => descriptor
             .connections
@@ -56,12 +65,11 @@ pub(super) fn field_value(
         BuildingPresetField::VegetationCenterZ => descriptor.vegetation_clearance.center[1],
         BuildingPresetField::VegetationHalfX => descriptor.vegetation_clearance.half_extents[0],
         BuildingPresetField::VegetationHalfZ => descriptor.vegetation_clearance.half_extents[1],
-    };
-    number.to_string() // Rust 的有限浮点格式可无损回读当前 f32 值。
+    } // Rust 的有限浮点格式可无损回读当前 f32 值。
 }
 
 /// 校验并把一个已确认输入写入当前建筑草稿。
-pub(super) fn commit_field(
+pub(super) fn commit_text(
     descriptor: &mut BuildingPresetDescriptor,
     field: BuildingPresetField,
     value: &str,
@@ -109,10 +117,15 @@ pub(super) fn commit_field(
         connection.kind = kind.to_owned(); // 首期只按完全相同字符串兼容。
         return Ok(());
     }
-    let number = value
-        .trim()
-        .parse::<f32>()
-        .map_err(|error| format!("建筑参数数值格式无效：{error}"))?;
+    Err("建筑数值需通过公共数值框提交".to_owned())
+}
+
+/// 键入与拖动共用几何约束，校验通过后才更新当前标签的草稿。
+pub(super) fn commit_number(
+    descriptor: &mut BuildingPresetDescriptor,
+    field: BuildingPresetField,
+    number: f32,
+) -> Result<(), String> {
     if !number.is_finite() {
         return Err("建筑参数必须是有限数值".to_owned()); // NaN 和无穷不能进入几何索引。
     }
@@ -187,7 +200,7 @@ pub(super) fn commit_field(
         BuildingPresetField::Label
         | BuildingPresetField::ConnectionId(_)
         | BuildingPresetField::ConnectionKind(_) => {
-            unreachable!("文字字段已经在数值解析前处理")
+            unreachable!("文字字段由 EditableText 提交")
         }
         _ => {
             return Err(
@@ -212,8 +225,8 @@ mod tests {
             "gltf/buildings/test.glb".to_owned(), // 合法模型路径。
             ScenePlacementAssetTarget::Scene0,      // 使用完整场景目标。
         );
-        assert!(commit_field(&mut descriptor, BuildingPresetField::FootprintHalfX, "0").is_err()); // 退化占地失败关闭。
-        commit_field(&mut descriptor, BuildingPresetField::EntranceYaw, "-90")
+        assert!(commit_number(&mut descriptor, BuildingPresetField::FootprintHalfX, 0.0).is_err()); // 退化占地失败关闭。
+        commit_number(&mut descriptor, BuildingPresetField::EntranceYaw, -90.0)
             .expect("有限角度应能规范化");
         assert_eq!(descriptor.entrance.outward_yaw_degrees, 270.0); // 保存值保持统一角度区间。
     }
@@ -234,7 +247,7 @@ mod tests {
             },
         ];
         assert!(
-            commit_field(
+            commit_text(
                 &mut descriptor,
                 BuildingPresetField::ConnectionId(1),
                 "connection-1",
@@ -242,7 +255,7 @@ mod tests {
             .is_err()
         ); // 点ID不能在同一预设内重复。
         assert!(
-            commit_field(
+            commit_text(
                 &mut descriptor,
                 BuildingPresetField::ConnectionKind(0),
                 "墙端",
@@ -250,13 +263,9 @@ mod tests {
             .is_err()
         ); // 兼容类型使用跨平台稳定技术字符集。
         assert!(
-            commit_field(&mut descriptor, BuildingPresetField::ConnectionYaw(0), "45",).is_err()
+            commit_number(&mut descriptor, BuildingPresetField::ConnectionYaw(0), 45.0).is_err()
         ); // 首期不接受任意角度连接。
-        commit_field(
-            &mut descriptor,
-            BuildingPresetField::ConnectionYaw(0),
-            "-90",
-        )
+        commit_number(&mut descriptor, BuildingPresetField::ConnectionYaw(0), -90.0)
         .expect("负九十度应规范化");
         assert_eq!(descriptor.connections[0].outward_yaw_degrees, 270.0);
     }

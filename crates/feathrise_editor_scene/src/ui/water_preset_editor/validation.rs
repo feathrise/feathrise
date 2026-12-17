@@ -22,6 +22,7 @@ use super::{
     live_preview::{WaterPresetLivePreviewSurface, WaterPresetLivePreviewViewport},
     types::*,
 };
+use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     components::SceneEditorActionButton,
     resources::SceneEditorState,
@@ -34,7 +35,6 @@ use crate::{
             EditorLeftSidebarTab, EditorRightSidebarTab, EditorSidebarTab,
             SceneEditorSidebarTabButton,
         },
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 
@@ -254,7 +254,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
     else {
         return Ok(false);
     };
-    let active = world.resource::<VegetationPresetEditorState>().active_tab;
+    let active = world.resource::<PresetWorkspaceState>().active_tab;
     let alpha = WaterPresetField::BaseColor(3);
     match run.step {
         Tool => {

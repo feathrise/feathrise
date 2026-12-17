@@ -341,13 +341,13 @@ fn image_reset_restores_zoom_and_pan() {
 fn asset_center_navigation_works_with_hidden_sidebar_and_pinned_source() {
     let mut test = fixture(true);
     let path = test.app.world().resource::<AssetPreviewState>().selected_path.clone().unwrap();
-    test.app.init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
-    test.app.world_mut().resource_mut::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>().active_tab =
-        crate::ui::vegetation_preset_editor::PresetWorkspaceTab::AssetPreview;
+    test.app.init_resource::<feathrise_editor_core::PresetWorkspaceState>();
+    test.app.world_mut().resource_mut::<feathrise_editor_core::PresetWorkspaceState>().active_tab =
+        feathrise_editor_core::PresetWorkspaceTab::AssetPreview;
     test.app.insert_resource(super::super::AssetPreviewWorkspace {
         expanded: Some(super::super::types::ExpandedAssetPreview {
             id: 1,
-            path, return_tab: crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene,
+            path, return_tab: feathrise_editor_core::PresetWorkspaceTab::Scene,
             view: default(), image: default(), framed: true, target: default(), audio_position: 0.0,
         }), ..default()
     });
@@ -364,8 +364,8 @@ fn asset_center_navigation_works_with_hidden_sidebar_and_pinned_source() {
     wheel(&mut test, MouseScrollUnit::Line, 1.0);
     assert_eq!(test.app.world().resource::<AssetPreviewNavigation>().image, view);
     test.app.world_mut().resource_mut::<SceneEditorState>().new_scene_dialog_open = false;
-    test.app.world_mut().resource_mut::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>().active_tab =
-        crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene;
+    test.app.world_mut().resource_mut::<feathrise_editor_core::PresetWorkspaceState>().active_tab =
+        feathrise_editor_core::PresetWorkspaceTab::Scene;
     wheel(&mut test, MouseScrollUnit::Line, 1.0);
     assert_eq!(test.app.world().resource::<AssetPreviewNavigation>().image, view); // 后台中央标签不接收旧矩形上的滚轮。
 }
@@ -374,13 +374,13 @@ fn asset_center_navigation_works_with_hidden_sidebar_and_pinned_source() {
 fn asset_center_model_drag_keeps_scene_camera_unchanged() {
     let mut test = fixture(false);
     let path = test.app.world().resource::<AssetPreviewState>().selected_path.clone().unwrap();
-    test.app.init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
-    test.app.world_mut().resource_mut::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>().active_tab =
-        crate::ui::vegetation_preset_editor::PresetWorkspaceTab::AssetPreview;
+    test.app.init_resource::<feathrise_editor_core::PresetWorkspaceState>();
+    test.app.world_mut().resource_mut::<feathrise_editor_core::PresetWorkspaceState>().active_tab =
+        feathrise_editor_core::PresetWorkspaceTab::AssetPreview;
     test.app.insert_resource(super::super::AssetPreviewWorkspace {
         expanded: Some(super::super::types::ExpandedAssetPreview {
             id: 1,
-            path, return_tab: crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene,
+            path, return_tab: feathrise_editor_core::PresetWorkspaceTab::Scene,
             view: default(), image: default(), framed: true, target: default(), audio_position: 0.0,
         }), ..default()
     });
