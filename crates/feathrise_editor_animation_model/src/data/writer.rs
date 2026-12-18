@@ -10,6 +10,14 @@ use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 #[cfg(test)]
+thread_local! { static ENCODED_GLB_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
+pub(super) fn take_glb_encodes() -> usize {
+    ENCODED_GLB_COUNT.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
 thread_local! { static SOURCE_COPY_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
 thread_local! { static CANCEL_AFTER_COPY: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) }; }
@@ -132,9 +140,7 @@ impl AnimationDocument {
 
     /// 在原缓冲上核验场景的几何来源，动画写入前不改变任何节点或附件。
     pub fn inspect_glb<T>(&self, inspect: impl FnOnce(&Value, &[u8]) -> T) -> T {
-        let binary = self.source.chunks.iter().find(|chunk| chunk.kind == BIN_CHUNK)
-            .map_or(&[][..], |chunk| chunk.bytes.as_ref());
-        inspect(&self.source.json, binary)
+        inspect(&self.source.json, &self.source.binary)
     }
 
     /// 将场景编辑器拥有的片段合进同一主 GLB。采样器和关键帧沿用普通动画编码，其他片段继续引用原缓冲。
@@ -178,9 +184,7 @@ impl AnimationDocument {
             return Err("仅支持保存独立 GLB 文件".into());
         }
         let mut json = self.source.json.clone();
-        let binary = self.source.chunks.iter().find(|chunk| chunk.kind == BIN_CHUNK)
-            .map_or_else(Arc::default, |chunk| chunk.bytes.clone());
-        let mut output = AppendBuffer::new(&json, binary)?;
+        let mut output = AppendBuffer::new(&json, self.source.binary.clone())?;
         let mut entries = Vec::new();
         for (clip, extras) in clips {
             let mut encoded = encode_new_clip(self, &mut json, &mut output.bytes, clip)?;
@@ -325,17 +329,30 @@ impl AnimationDocument {
 
     /// 在后台生成含动画、材质与结构草稿的完整 GLB，供保存和整根预览共同使用。
     pub fn encode(&self) -> Result<Vec<u8>, String> {
+        let snapshot = self.structure_snapshot()?;
+        // 只有从文件直接读取且未改动的快照才能原样返回旧字节。
+        if !self.has_deferred_geometry() && Arc::ptr_eq(&snapshot, &self.source.structure) {
+            return Ok(self.source.bytes.to_vec());
+        }
+        let bytes = snapshot.encode()?;
+        if self.has_deferred_geometry() && self.source.structure.has_scene_marker()? {
+            feathrise_scene_content::verify_scene_author_geometry_preserved(&self.source.bytes, &bytes)?;
+        }
+        Ok(bytes)
+    }
+
+    /// 动画、材质和关节修改合入同一内存版本。连续建模时没有这些覆盖，直接复用已核对的结构。
+    pub fn structure_snapshot(&self) -> Result<Arc<super::GlbStructure>, String> {
         if self.read_only {
             return Err("仅支持保存独立 GLB 文件".into());
         }
+        if self.removed_clips.is_empty() && self.retained_clips.is_empty() && self.clip_durations.is_empty()
+            && self.joint_limits.is_empty() && !self.materials.changed() && self.clips == self.source.original_clips
+        {
+            return Ok(self.source.structure.clone());
+        }
         let mut json = self.source.json.clone();
-        let binary = self
-            .source
-            .chunks
-            .iter()
-            .find(|chunk| chunk.kind == BIN_CHUNK)
-            .map_or_else(Arc::default, |chunk| chunk.bytes.clone());
-        let mut output = AppendBuffer::new(&json, binary)?;
+        let mut output = AppendBuffer::new(&json, self.source.binary.clone())?;
         let mut source_animations = match json.get_mut("animations") {
             Some(Value::Array(animations)) => std::mem::take(animations),
             Some(_) if !self.clips.is_empty() => return Err("动画列表无效".into()),
@@ -455,23 +472,25 @@ impl AnimationDocument {
         {
             return Err("原 GLB 的动画片段仅可通过删除操作移除".into());
         }
-        if !changed {
-            return Ok(self.source.bytes.to_vec());
-        }
+        if !changed { return Ok(self.source.structure.clone()); }
         if animations.is_empty() {
             json.as_object_mut().ok_or("动画 JSON 无效")?.remove("animations");
         } else {
             json["animations"] = Value::Array(animations);
         }
-        let (binary, _) = output.finish(&mut json)?;
-        let encoded = encode_chunks(&self.source.chunks, &json, &binary)?;
-        if !materials_changed {
-            // 动画只追加关键帧数据时复用场景的严格校验，保留原本有效的作者网格配方。
-            if let Some(rebound) = feathrise_scene_content::rebind_scene_animation_geometry_hash(&self.source.bytes, &encoded)? {
-                return Ok(rebound);
+        let mut next = self.source.structure.as_ref().clone();
+        next.adopt_output(json, output)?;
+        // 带场景作者根的 GLB 必须走 SDK 的字节级配方核验，普通 GLB 留在内存中。
+        if !materials_changed && self.source.structure.has_scene_marker()? {
+            // 只能将动画与同一几何快照比较，不能把上一次已验证文件当作本次动作的网格源。
+            let base = if self.has_deferred_geometry() {
+                std::borrow::Cow::Owned(self.source.structure.encode()?)
+            } else { std::borrow::Cow::Borrowed(self.source.bytes.as_ref()) };
+            if let Some(rebound) = feathrise_scene_content::rebind_scene_animation_geometry_hash(&base, &next.encode()?)? {
+                return Ok(self.from_frozen_bytes(rebound)?.source.structure.clone());
             }
         }
-        Ok(encoded)
+        Ok(Arc::new(next))
     }
 }
 
@@ -602,6 +621,8 @@ pub(super) fn encode_chunks(
     json: &Value,
     binary: &[u8],
 ) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    ENCODED_GLB_COUNT.with(|count| count.set(count.get() + 1));
     let mut json_bytes =
         serde_json::to_vec(json).map_err(|error| format!("动画 JSON 编码失败：{error}"))?;
     while json_bytes.len() % 4 != 0 {

@@ -609,13 +609,14 @@ pub(in crate::authoring) fn prepare_main_glb_write(
     verify_placement_glb_hash(expected, &bytes_hash(&previous))?;
     let original = read_scene_placements(previous, relative)?;
     let source = edits.scene_version(relative);
+    let encoded = source.map(|version| version.encoded_bytes()).transpose()?;
+    let base = encoded.as_ref().map_or(previous, |bytes| bytes.as_slice());
     let (staged, desired) = if let Some(source) = source {
         if source.original_hash != expected { return Err("主场景网格来源的磁盘基线已变化".into()); }
-        let staged = read_scene_placements(&source.bytes, relative)?;
+        let staged = read_scene_placements(base, relative)?;
         let merged = super::scene_native_merge::merge(&original, &staged, placements, Some(source))?;
         (staged, std::borrow::Cow::Owned(merged))
     } else { (original, std::borrow::Cow::Borrowed(placements)) };
-    let base = source.map_or(previous, |source| source.bytes.as_slice());
     let patch_placements = staged.placements != desired.placements;
     let placements_changed = patch_placements || source.is_some();
     let folders_changed = super::super::placement_folders::read_glb(base)? != *folders;

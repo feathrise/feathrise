@@ -302,7 +302,7 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
                         return Err("外部 GLB 立方体验收需要偏移且不处于场景中心的引用".into());
                     }
                     let version = draft.source_glb_edits.version(ASSET_PATH).ok_or("新立方体未写入选中的外部 GLB")?;
-                    let glb = bevy::gltf::gltf::Gltf::from_slice(&version.bytes).map_err(|error| error.to_string())?;
+                    let glb = bevy::gltf::gltf::Gltf::from_slice(version.encoded_bytes()?.as_slice()).map_err(|error| error.to_string())?;
                     glb.nodes().any(|node| node.name().is_some_and(|name| name.starts_with("立方体")
                         && node.mesh().and_then(|mesh| mesh.name()).is_some_and(|mesh_name| mesh_name == name))
                         && node.transform().decomposed().0 == [0.0; 3])

@@ -91,7 +91,7 @@ mod tests {
                 .unwrap().unwrap().0;
         }
 
-        let bytes = &edits.version(&relative).unwrap().bytes;
+        let bytes = &edits.version(&relative).unwrap().encoded_bytes().unwrap();
         let standard = bevy::gltf::gltf::Gltf::from_slice(bytes).unwrap();
         let names = ["立方体", "平面"];
         assert_eq!(standard.meshes().count(), names.len(), "两种形状都是标准 GLB 可读取的网格");

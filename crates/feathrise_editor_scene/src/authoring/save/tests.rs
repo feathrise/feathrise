@@ -148,7 +148,6 @@ fn source_glb_edits_stage_both_files_and_reject_externally_changed_input() {
 #[test]
 fn source_glb_node_edit_rejects_stale_disk_and_draft_snapshots() {
     use crate::authoring::source_glbs::{SourceGlbEdits, SourceGlbOperation, SourceGlbSave, SourceGlbTarget, SourceMeshProperties, SourceNodeAddress, edit, read_node};
-    use feathrise_editor_animation_model::data::GlbStructure;
     use feathrise_scene_content::{MeshDisplayLodSettings, MeshLodMode};
     use serde_json::json;
 
@@ -199,7 +198,7 @@ fn source_glb_node_edit_rejects_stale_disk_and_draft_snapshots() {
     let (latest, _) = apply(&with_pose, pose_hash, None, Some(properties)).unwrap().unwrap();
     let version = latest.version("mesh.glb").unwrap();
     assert_eq!(version.original_node_pose(0), Some(original));
-    assert_eq!(GlbStructure::from_bytes(&version.bytes).unwrap().node_transform(0).unwrap(), moved);
+    assert_eq!(version.structure().unwrap().node_transform(0).unwrap(), moved);
 
     // 同一个索引现在属于另一个节点。原草稿的保存冲突门和原地址检查都继续生效。
     let replaced = bytes("Replacement", 3.0);
@@ -308,7 +307,7 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     use crate::authoring::source_glbs::{
         SourceGlbEdits, SourceGlbOperation, SourceGlbSave, SourceGlbTarget,
         SourceNodeAddress, SourcePrimitivePositionEdit, SourcePrimitiveTopologyEdit,
-        append_primitive, edit, freeze_bytes, read_mesh,
+        PreparedSceneMeshEdit, append_primitive, edit, freeze_bytes, read_mesh, read_node,
     };
     use feathrise_editor_animation_model::data::{GlbParent, GlbStructure, VertexSource};
 
@@ -350,13 +349,25 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
             expected_hash: hash, expected_mesh: mesh, edits,
         },
     );
-    let (changed, _) = apply(&empty, original_hash.clone(), changes.clone()).unwrap().unwrap();
+    let (changed, bytes) = apply(&empty, original_hash.clone(), changes.clone()).unwrap().unwrap();
+    let version = changed.version("model.glb").unwrap();
+    assert!(version.has_deferred_geometry() && bytes > 0);
+    let prepared = PreparedSceneMeshEdit {
+        before: empty.clone(), after: changed.clone(), source: target.clone(), bytes,
+    };
+    let (adopted, _) = edit(&tmp.path, &empty, target.clone(), SourceGlbOperation::PreparedMesh(prepared))
+        .unwrap().unwrap();
+    let shared = adopted.version("model.glb").unwrap();
+    assert!(version.same_revision(shared));
+    assert!(Arc::ptr_eq(&version.structure().unwrap(), &shared.structure().unwrap()));
+    assert_eq!(read_node(&tmp.path, &target, &adopted).unwrap().4, version.content_hash);
     assert_eq!(std::fs::read(&path).unwrap(), original, "确认前只修改场景草稿");
     let (_, draft_primitives, draft_hash) = read_mesh(&tmp.path, &target, &changed).unwrap();
     assert_eq!(draft_primitives[0].0, moved);
     assert_eq!(draft_primitives[0].1, *indices);
     assert!(apply(&changed, original_hash, changes.clone()).is_err(), "旧草稿不能覆盖新手势");
-    assert!(apply(&changed, draft_hash, changes).is_err(), "同一哈希也须验证图元快照");
+    assert!(apply(&changed, draft_hash, changes.clone()).is_err(), "同一哈希也须验证图元快照");
+    assert!(version.has_deferred_geometry());
 
     let (_, fresh, hash) = read_mesh(&tmp.path, &target, &changed).unwrap();
     let unchanged = vec![SourcePrimitivePositionEdit {
@@ -364,10 +375,25 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
         expected_indices: fresh[0].1.clone().into(), positions: fresh[0].0.clone().into(),
         local_linear: Mat3::IDENTITY, affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default(),
     }].into();
-    assert!(apply(&changed, hash, unchanged).unwrap().is_none(), "无变化不新增历史");
+    assert!(apply(&changed, hash.clone(), unchanged).unwrap().is_none(), "无变化不新增历史");
+
+    // 连续编辑从内存快照读取，查询当前属性或旧历史都不应请求完整文件。
+    let mut moved_twice = moved.clone();
+    let mut second = changes[0].clone();
+    second.expected_positions = moved.clone().into();
+    for &index in &*second.affected { moved_twice[index as usize] += Vec3::Y * 0.125; }
+    second.positions = moved_twice.clone().into();
+    let (again, _) = apply(&changed, hash, vec![second].into()).unwrap().unwrap();
+    let latest = again.version("model.glb").unwrap();
+    assert!(!latest.same_revision(version) && again.differs_at(&changed, "model.glb"));
+    assert_eq!(read_mesh(&tmp.path, &target, &again).unwrap().1[0].0, moved_twice);
+    assert_eq!(read_mesh(&tmp.path, &target, &changed).unwrap().1[0].0, moved);
+    assert!(version.has_deferred_geometry() && latest.has_deferred_geometry());
 
     // 修权等工具基于同一份几何草稿产生完整文件，不得丢失已确认的网格修改。
     let (frozen, hash) = freeze_bytes(&tmp.path, &changed, "model.glb").unwrap();
+    assert!(!version.has_deferred_geometry() && latest.has_deferred_geometry());
+    assert!(Arc::ptr_eq(&frozen, &version.encoded_bytes().unwrap()));
     let replacement = |bytes, expected_hash| edit(&tmp.path, &changed, target.clone(),
         SourceGlbOperation::ReplaceBytes { expected_hash, bytes });
     assert!(replacement(frozen.clone(), hash.clone()).unwrap().is_none());
@@ -412,7 +438,10 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     assert!(apply_topology(&topology_draft, next_hash, topology).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), original);
 
+    let ready = topology_draft.version("model.glb").unwrap();
+    assert!(ready.has_deferred_geometry());
     let mut batch = SourceGlbSave::prepare(&tmp.path, &topology_draft).unwrap();
+    assert!(!ready.has_deferred_geometry() && latest.has_deferred_geometry());
     std::fs::write(&path, b"external").unwrap();
     let writes = std::mem::take(&mut batch.writes);
     assert!(super::transaction::commit_prepared_writes_checked(writes, |_, path| batch.check_source(path)).is_err());

@@ -467,7 +467,7 @@ impl SourceNodeWorld<'_, '_> {
                         .and_then(|documents| {
                             let mut animation = self.tree.p1();
                             let animation = animation.as_deref_mut().ok_or_else(|| "GLB 文档尚未就绪".to_owned())?;
-                            structure_edits::queue_from_if_changed(animation, binding, session, documents, document, None, move |structure| {
+                            structure_edits::queue_from_if_changed(animation, binding, session, documents, document, move |structure| {
                                 structure_edits::set_node_pose(structure, index, before, after)
                             })
                         });

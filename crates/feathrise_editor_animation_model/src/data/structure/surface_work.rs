@@ -1,4 +1,4 @@
-//! 主场景内联表面与独立 GLB 共用的单对象表面事务。只在有实际修改时采用转换结果。
+//! 主场景与独立 GLB 共用的单对象事务及作者配方摘要。只在有实际修改时采用转换结果。
 
 use super::{AnimationDocument, GlbStructure, list};
 use feathrise_scene_content::{
@@ -8,12 +8,19 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 impl GlbStructure {
+    /// 只有带作者根的场景需要走 SDK 的整份配方核验。
+    pub fn has_scene_marker(&self) -> Result<bool, String> {
+        Ok(self.scene_marker()?.is_some())
+    }
+
     pub(super) fn scene_marker(&self) -> Result<Option<usize>, String> {
         let Some(index) = self.scene_index() else { return Ok(None); };
+        let mut marker = None;
         for root in self.children(super::GlbParent::Scene(index))? {
-            if self.node_extra(root.index, "feathrise_scene_id")?.is_some() { return Ok(Some(root.index)); }
+            if self.node_extra(root.index, "feathrise_scene_id")?.is_some()
+                && marker.replace(root.index).is_some() { return Err("场景 GLB 包含多个作者根".into()); }
         }
-        Ok(None)
+        Ok(marker)
     }
 
     /// 公开 SDK 0.3.0 的 geometry_hash 未导出，rebind_scene_native_geometry_hash 只允许几何变化。
@@ -27,6 +34,39 @@ impl GlbStructure {
         hash.update(binary);
         hash.update(&[0u8; 3][..(4 - binary.len() % 4) % 4]);
         hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn trusted_geometry(&self, marker: usize) -> Result<bool, String> {
+        Ok(self.node_extra(marker, "feathrise_geometry_hash")?
+            == Some(&Value::String(Self::scene_geometry_hash(&self.json, &self.binary))))
+    }
+
+    /// 与 SDK 的原生节点重绑采用同一摘要和单内嵌缓冲约束。外部已改变的配方始终保持失效。
+    /// 调用方还须核验追加范围、共享网格和其他节点，文件交接时由 SDK 复读全部保留配方。
+    pub(super) fn native_scene_hash(&self, next: &Self, node: usize) -> Result<Option<(usize, Value)>, String> {
+        let Some(marker) = self.scene_marker()? else { return Ok(None); };
+        if !self.trusted_geometry(marker)? { return Ok(None); }
+        let target = &self.json["nodes"][node];
+        if target["extras"]["feathrise_builtin"].is_string()
+            && target["extras"]["feathrise_builtin_mesh"] == target["mesh"] {
+            return Err("此节点使用场景作者网格，请保留作者配方进行编辑".into());
+        }
+        let buffers = list(&next.json, "buffers")?;
+        if buffers.len() != 1 || buffers[0].get("uri").is_some()
+            || buffers[0]["byteLength"].as_u64() != Some(next.binary.len().next_multiple_of(4) as u64) {
+            return Err("场景原生网格需要与 BIN 一致的内嵌缓冲".into());
+        }
+        Ok(Some((marker, Value::String(Self::scene_geometry_hash(&next.json, &next.binary)))))
+    }
+
+    /// 【功能设计】先验证原生节点的追加式几何变化，再更新关联配方摘要。
+    /// 连续手势和画布使用同一份结构，无需为核验主场景而往返编码两份文件。
+    pub fn finish_mesh_geometry_change(&self, next: &mut Self, node: usize) -> Result<(), String> {
+        self.verify_mesh_geometry_change(next, node)?;
+        if let Some((marker, hash)) = self.native_scene_hash(next, node)? {
+            next.set_node_extra(marker, "feathrise_geometry_hash", Some(hash))?;
+        }
+        Ok(())
     }
 
     /// 临时准备可编辑的标准网格。打开 UV 工具、选色、检查期间这份副本没有进入草稿。
@@ -49,7 +89,6 @@ impl GlbStructure {
         if !edit(&mut next)? { return Ok(None); }
         let Some(marker) = self.scene_marker()? else { return Ok(Some(next)); };
         let has_recipe = list(&self.json, "nodes")?.iter().any(|n| n["extras"]["feathrise_builtin"].is_string());
-        let trusted = self.node_extra(marker, "feathrise_geometry_hash")? == Some(&Value::String(Self::scene_geometry_hash(&self.json, &self.binary)));
         let mut baseline = self.clone();
         if self.node_extra(node, "feathrise_builtin")?.is_some() && next.node_extra(node, "feathrise_builtin")?.is_none() {
             baseline.set_node_extra(node, "feathrise_builtin", None)?;
@@ -70,7 +109,7 @@ impl GlbStructure {
         }
         self.verify_surface_assets(&next, old_mesh)?;
         // 外部改动已使配方失效时，仍检查写入范围，但不以新摘要认领过期配方。
-        if trusted || !has_recipe {
+        if !has_recipe || self.trusted_geometry(marker)? {
             let hash = Self::scene_geometry_hash(&next.json, &next.binary);
             next.set_node_extra(marker, "feathrise_geometry_hash", Some(Value::String(hash)))?;
         }
@@ -86,7 +125,7 @@ impl AnimationDocument {
         edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
         let Some(next) = self.inspect_structure(|draft| draft.edit_surface_transaction(node, edit))?
             else { return Ok(None); };
-        self.rebase_structure(next.encode()?)
+        self.adopt_structure(next)
     }
 }
 
@@ -111,6 +150,42 @@ mod tests {
         let len = bytes.len() as u32;
         bytes[8..12].copy_from_slice(&len.to_le_bytes());
         (AnimationDocument::from_glb_bytes(std::path::Path::new("scene.glb"), bytes).unwrap(), scene)
+    }
+
+    #[test]
+    fn native_geometry_keeps_other_author_recipes_without_reviving_stale_ones() {
+        use crate::data::PrimitivePositionEdit;
+        use bevy::prelude::Vec3;
+        let (doc, scene) = authored();
+        let mut original = GlbStructure::from_bytes(&doc.encode().unwrap()).unwrap();
+        let move_node = |before: &GlbStructure, node| {
+            let mesh = before.node(node).unwrap().mesh.unwrap();
+            let (positions, indices) = before.primitive_geometry(node, 0).unwrap();
+            let moved: Vec<_> = positions.iter().map(|&p| p + Vec3::X).collect();
+            let mut next = before.clone();
+            assert!(next.replace_mesh_positions(node, mesh, &[PrimitivePositionEdit {
+                primitive: 0, expected_positions: &positions, expected_indices: &indices, positions: &moved,
+            }]).unwrap());
+            next
+        };
+        assert!(original.finish_mesh_geometry_change(&mut move_node(&original, 1), 1).is_err());
+        original.set_node_extra(1, "feathrise_builtin", None).unwrap();
+        original.set_node_extra(1, "feathrise_builtin_mesh", None).unwrap();
+        let mut next = move_node(&original, 1);
+        let mut unrelated = next.clone();
+        unrelated.rename_node(2, "不应采用").unwrap();
+        assert!(original.finish_mesh_geometry_change(&mut unrelated, 1).is_err());
+        original.finish_mesh_geometry_change(&mut next, 1).unwrap();
+        let bytes = next.encode().unwrap();
+        verify_scene_author_geometry_preserved(&original.encode().unwrap(), &bytes).unwrap();
+        assert_eq!(read_scene_placements(&bytes, "scene.glb").unwrap().placements[1], scene.placements[1]);
+        assert!(bytes.ends_with(b"EXT1abcd"));
+
+        let marker = original.scene_marker().unwrap().unwrap();
+        original.set_node_extra(marker, "feathrise_geometry_hash", Some(json!("过期"))).unwrap();
+        let mut stale = move_node(&original, 1);
+        original.finish_mesh_geometry_change(&mut stale, 1).unwrap();
+        assert_eq!(stale.node_extra(marker, "feathrise_geometry_hash").unwrap(), Some(&json!("过期")));
     }
 
     #[test]

@@ -54,18 +54,21 @@ pub struct GlbNodeInfo {
 }
 
 /// 按源文件保留二进制和未知数据块，几何写入为受影响的访问器追加数据。
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct GlbStructure {
-    json: Value,
-    chunks: Vec<Chunk>,
-    binary: Arc<[u8]>,
+    pub(super) json: Value,
+    pub(super) chunks: Vec<Chunk>,
+    pub(super) binary: Arc<[u8]>,
     // 外链缓冲来自文档快照；未提供快照时只允许做不读取对应数据的结构核对。
-    buffers: Vec<Option<Arc<[u8]>>>,
-    external: Arc<[super::external::FrozenExternal]>,
+    pub(super) buffers: Vec<Option<Arc<[u8]>>>,
+    pub(super) external: Arc<[super::external::FrozenExternal]>,
 }
 
 impl AnimationDocument {
     pub fn has_structure_draft(&self) -> bool { self.structure_disk.is_some() }
+
+    /// 草稿是否直接持有未打包的几何快照。保存重读后为 false，撤销或重做跟随目标版本。
+    pub fn has_deferred_geometry(&self) -> bool { self.source.deferred_geometry }
 
     /// 原保存事务实际核验的磁盘基线；交接时共享字节，摘要或比较在后台完成。
     pub fn disk_bytes(&self) -> &Arc<[u8]> {
@@ -77,10 +80,8 @@ impl AnimationDocument {
         &self,
         inspect: impl FnOnce(&GlbStructure) -> Result<T, String>,
     ) -> Result<T, String> {
-        let encoded = self.encode()?;
-        let current = self.from_frozen_bytes(encoded)?;
-        let structure = GlbStructure::from_document(&current)?;
-        inspect(&structure)
+        let snapshot = self.structure_snapshot()?;
+        inspect(&snapshot)
     }
     /// 在后台编辑当前完整草稿。编码前合入未保存的动画和材质，节点和资源身份继续沿用结构操作的下标。
     pub fn edit_structure(&self, edit: impl FnOnce(&mut GlbStructure) -> Result<(), String>) -> Result<Self, String> {
@@ -99,27 +100,43 @@ impl AnimationDocument {
     }
 
     fn edit_structure_checked(&self, mesh_node: Option<usize>, edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
-        let previous = self.encode()?;
-        let current = self.from_frozen_bytes(previous.clone())?;
-        let mut structure = GlbStructure::from_document(&current)?;
+        let previous = self.structure_snapshot()?;
+        let mut structure = previous.as_ref().clone();
         if !edit(&mut structure)? { return Ok(None); }
+        if let Some(node) = mesh_node {
+            // 带场景配方的原生节点也只改结构。内存中先核验追加范围并刷新可信摘要，
+            // 文件交接时再由 SDK 对照最后一次通过校验的完整版本复核所有作者配方。
+            // 只有持有作者几何摘要的场景才能重绑。仅有场景 ID 的普通模型仍允许
+            // 共享蒙皮写时复制和关节重排，局部画面另由提交事务严格核验几何范围。
+            if let Some(marker) = previous.scene_marker()?
+                && previous.node_extra(marker, "feathrise_geometry_hash")?.is_some()
+            {
+                previous.finish_mesh_geometry_change(&mut structure, node)?;
+            }
+            return self.adopt_document(self.from_draft_structure(structure)?);
+        }
         let updated = structure.encode()?;
-        let updated = if let Some(node) = mesh_node {
-            feathrise_scene_content::rebind_scene_native_geometry_hash(&previous, &updated, node)?.unwrap_or(updated)
-        } else { updated };
-        // 已采用的结构快照可能包含合法的表面转换。磁盘只用于保存冲突，后续结构操作校验当前
-        // 受检来源和本次动画编码，不能因源文件仍有旧配方而回退转换，也不能借动画绕过校验。
+        // 已采用的结构快照可能包含合法的表面转换，磁盘只用于保存冲突。
         feathrise_scene_content::verify_scene_author_geometry_preserved(&self.source.bytes, &updated)?;
-        if self.source.bytes.as_ref() != previous.as_slice() {
-            feathrise_scene_content::verify_scene_author_geometry_preserved(&previous, &updated)?;
+        if previous.has_scene_marker()? && !Arc::ptr_eq(&previous, &self.source.structure) {
+            feathrise_scene_content::verify_scene_author_geometry_preserved(&previous.encode()?, &updated)?;
         }
         self.rebase_structure(updated)
     }
 
-    /// 结构事务先编码全部未保存的槽替换。新版本必须从已写出的网格读取槽位，否则下次拖材质
-    /// 时旧草稿会整表覆盖刚编辑的图元、UV 和材质编号。撤销仍持有上一个完整文档。
+    /// 表面转换可合法移除目标节点的内置配方。将验证过的场景作为新基线，供后续原生几何延迟编码。
+    fn adopt_structure(&self, next: GlbStructure) -> Result<Option<Self>, String> {
+        if next.has_scene_marker()? { return self.rebase_structure(next.encode()?); }
+        self.adopt_document(self.from_draft_structure(next)?)
+    }
+
     fn rebase_structure(&self, updated: Vec<u8>) -> Result<Option<Self>, String> {
-        let mut next = self.rebase(self.from_frozen_bytes(updated)?)?;
+        self.adopt_document(self.from_frozen_bytes(updated)?)
+    }
+
+    /// 已合入结构的槽位覆盖必须清空，防止后续拖材质时用旧网格整表覆盖新 UV 和图元。
+    fn adopt_document(&self, document: Self) -> Result<Option<Self>, String> {
+        let mut next = self.rebase(document)?;
         next.materials = Default::default();
         next.follow_structure_disk(self);
         Ok(Some(next))
@@ -128,11 +145,30 @@ impl AnimationDocument {
     /// 历史恢复前后文档时保留现在的磁盘身份，允许在一次成功保存之后继续撤销。
     pub fn follow_structure_disk(&mut self, current: &Self) {
         let disk = current.disk_bytes();
-        self.structure_disk = (!Arc::ptr_eq(&self.source.bytes, disk)).then(|| disk.clone());
+        self.structure_disk = (self.has_deferred_geometry() || !Arc::ptr_eq(&self.source.bytes, disk))
+            .then(|| disk.clone());
     }
 }
 
 impl GlbStructure {
+    /// 目录和工作台直接读取同一作者版本，避免为查看结构而临时生成 GLB。
+    pub fn json(&self) -> &Value { &self.json }
+
+    /// 供后台历史预算估算当前草稿的增量持有量。外链、未知块与磁盘基线均由原版共享。
+    pub fn draft_heap_bytes(&self) -> usize {
+        fn value_bytes(value: &Value) -> usize {
+            let extra = match value {
+                Value::Array(items) => items.iter().map(value_bytes).sum(),
+                Value::Object(items) => items.iter().map(|(key, item)|
+                    size_of::<String>() + key.capacity() + value_bytes(item)).sum(),
+                Value::String(text) => text.capacity(),
+                _ => 0,
+            };
+            size_of::<Value>() + extra
+        }
+        value_bytes(&self.json) + self.binary.len()
+    }
+
     /// 在后台使用本次作者事务已经冻结的原始字节，避免为结构操作解释整份动画曲线。
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         if !bytes.starts_with(b"glTF") {
@@ -181,13 +217,8 @@ impl GlbStructure {
     }
 
     pub(super) fn from_document(document: &AnimationDocument) -> Result<Self, String> {
-        let mut structure = Self::from_bytes(&document.source.bytes)?;
-        if structure.buffers.len() != document.source.buffers.len() {
-            return Err("GLB 缓冲与冻结文档不一致".into());
-        }
-        structure.buffers = document.source.buffers.iter().cloned().map(Some).collect();
-        structure.external = document.source.external.clone();
-        Ok(structure)
+        if document.source.chunks.is_empty() { return Err("仅支持编辑独立 GLB 文件".into()); }
+        Ok(document.source.structure.as_ref().clone())
     }
 
     /// 所有实际几何读取都通过冻结列表，内嵌 BIN 使用当前草稿中的最新版本。
@@ -210,7 +241,7 @@ impl GlbStructure {
         AppendBuffer::new(&self.json, self.binary.clone())
     }
 
-    fn adopt_output(&mut self, mut draft: Value, output: AppendBuffer) -> Result<(), String> {
+    pub(super) fn adopt_output(&mut self, mut draft: Value, output: AppendBuffer) -> Result<(), String> {
         let old_buffers = list(&self.json, "buffers")?.len();
         let (binary, appended) = output.finish(&mut draft)?;
         if let Some(buffer) = appended {

@@ -28,7 +28,7 @@ use bevy::{input::{ButtonState, keyboard::Key}, math::DVec2, prelude::*,
 use feathrise_scene_content::authoring_io::bytes_hash;
 use feathrise_editor_animation_model::{
     data::{ContentItem, ContentKind},
-    media::{AssetPreviewCanvas, AssetPreviewContent, AssetPreviewPhase},
+    media::{AssetPreviewCanvas, AssetPreviewContent, AssetPreviewPhase, ModelGestureStatus},
     request::GlbTreeSelection,
 };
 use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
@@ -90,7 +90,7 @@ enum Phase {
     PickLandmark(u8), Assets(u8), Reference(u8), Bind(u8), Published,
     Brush(WeightAction, u8), Tool, ToolCaptured, PickVertex(u8), Offset(u8), TypeOffset(Entity),
     ConfirmOffset(Entity), ApplyMorph(u8), NodeReady, ToolApplied, ToolRestored, CloseTool(u8), ClosedTool, Reload, Refresh(u64, std::time::Instant),
-    Enter, SelectVertices, Move, Drag, Preview, Confirm, Committed, Undo, Undone, Redo, Redone, Save(u8), Saved,
+    Enter, SelectVertices, Move, Drag, Track(u8), Restart, Preview, Confirm, Committed, Undo, Undone, Redo, Redone, Save(u8), Saved,
     Back(u8), Returned, ReturnCapture,
 }
 
@@ -100,8 +100,9 @@ struct Run {
     entry: Entry,
     diagnostic: std::time::Instant,
     view: Option<SceneView>,
-    before: Vec<[f32; 3]>,
-    after: Vec<[f32; 3]>,
+    versions: Vec<Vec<[f32; 3]>>,
+    version: usize,
+    drag: Option<native_mesh::DragSamples>,
     cursor: usize,
     reapply: bool,
     before_save: Option<(AssetId<bevy::world_serialization::WorldAsset>, u64)>,
@@ -125,6 +126,11 @@ fn waiting(world: &World, run: &Run) {
     let mesh = world.resource::<MeshEditState>();
     let view = world.resource::<SceneEditorViewportState>();
     let editor = world.resource::<SceneEditorState>();
+    let gesture = json!({
+        "visible":preview.displayed_gesture.is_some(),
+        "movement":mesh.validation_motion_status(),
+        "receipt":preview.gesture_receipt.as_ref().map(|r| (r.ticket, format!("{:?}", r.status))),
+    });
     let snapshot = json!({
         "reapply":run.reapply, "motion":animation.weight_motion_active(), "tool":format!("{:?}", run.entry), "phase":format!("{:?}", run.phase),
         "before_save":format!("{:?}", run.before_save), "ready_source":format!("{:?}", world.resource::<EditorGltfBrowserState>().ready_source_revision(chosen_glb::asset_path())),
@@ -132,7 +138,7 @@ fn waiting(world: &World, run: &Run) {
         "scene":format!("{:?}", world.resource::<PresetWorkspaceState>().active_tab),
         "node":world.resource::<EditorGltfBrowserState>().transform_source_node().and_then(|n| n.node_index),
         "base":mesh.native_model_base().map(|base| base.node), "surface":modeling_positions(world).map(|p| p.len()),
-        "gesture":preview.displayed_gesture.is_some(), "rig_landmarks":rig.landmarks,
+        "gesture":gesture, "rig_landmarks":rig.landmarks,
         "handles":mesh_handles(world), "selected_count":mesh.selected_count(),
         "mounted":workspace.scene_tool_active(), "scene_tool_active":preview.scene_tool_active(),
         "left":format!("{:?}", sidebar.navigator), "right":format!("{:?}", sidebar.right),
@@ -162,7 +168,8 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
         let Some(proof) = source_glb_entry::advance_saved(world)? else { return Ok(None); };
         let id = chosen_glb::record(world).ok_or("返回场景时缺少刚保存的摆放")?.id.clone();
         world.insert_resource(Run { phase: Phase::Expand(0), entry: Entry::File,
-            view: None, before: Vec::new(), after: Vec::new(), cursor: 0, reapply: false, before_save: None, diagnostic: std::time::Instant::now(),
+            view: None, versions: Vec::new(), version: 0, drag: None,
+            cursor: 0, reapply: false, before_save: None, diagnostic: std::time::Instant::now(),
             id, mesh: None, corners: Vec::new(), surface_visible: default(), proof, source: String::new(), scene: String::new() });
     }
     world.resource_scope(|world, mut run: Mut<Run>| {
@@ -497,19 +504,28 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
                 Phase::SelectVertices
             }
             Phase::SelectVertices => {
-                if !world.resource::<MeshEditState>().input_ready() { return Ok(None); }
-                if run.entry == Entry::Mesh {
-                    let Some(positions) = modeling_positions(world) else { return Ok(None); };
-                    let path = world.resource::<DocumentState>().asset_root().join(chosen_glb::asset_path());
-                    let Some(session) = world.resource::<AnimationEditorState>().sessions.get(&path) else { return Ok(None); };
-                    if session.dirty() { return Err("场景网格初始状态包含未保存的修改".into()); }
-                    run.cursor = session.cursor;
-                    run.before = positions;
+                let path = world.resource::<DocumentState>().asset_root().join(chosen_glb::asset_path());
+                let Some(session) = world.resource::<AnimationEditorState>().sessions.get(&path) else { return Ok(None); };
+                run.cursor = session.cursor;
+                let Some(positions) = settled_mesh(world, &run, 0)? else { return Ok(None); };
+                if run.entry == Entry::File && run.proof["startup"]["source_glb_entry"]["before"]["positions"] != json!(positions) {
+                    return Err("独立文件与场景实例的初始图元不一致".into());
                 }
+                run.versions.push(positions);
                 key(world, KeyCode::KeyA, Key::Character("a".into()), None)?;
                 Phase::Move
             }
-            Phase::Move => {
+            Phase::Move | Phase::Restart => {
+                // 取消和第一笔确认后均在原工作台直接重启手势，不能借退出重入重建画面。
+                if phase == Phase::Restart {
+                    let Some(current) = settled_mesh(world, &run, run.version)? else { return Ok(None); };
+                    if current != run.versions[run.version] { return Err("连续编辑前可见几何与历史不符".into()); }
+                    let Some((window, center)) = model_canvas(world, run.entry)? else { return Ok(None); };
+                    if !crate::standalone::validation_fixture::canvas_sampled_cursor::<AssetPreviewCanvas>(world, window, center) {
+                        move_cursor(world, window, center);
+                        return Ok(None);
+                    }
+                }
                 if world.resource::<MeshEditState>().selected_count() == 0 { return Ok(None); }
                 key(world, KeyCode::KeyG, Key::Character("g".into()), None)?;
                 Phase::Drag
@@ -517,18 +533,57 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
             Phase::Drag => {
                 if !world.resource::<MeshEditState>().moving() { return Ok(None); }
                 let Some((window, center)) = model_canvas(world, run.entry)? else { return Ok(None); };
-                move_cursor(world, window, center + DVec2::new(35.0, 15.0));
-                Phase::Preview
+                if run.entry == Entry::File && run.drag.is_none() {
+                    run.drag = Some(native_mesh::DragSamples::start::<AssetPreviewCanvas>(world, window, center, &run.versions[0]));
+                    Phase::Track(1)
+                } else {
+                    move_cursor(world, window, center + native_mesh::DRAG_OFFSET);
+                    Phase::Preview
+                }
+            }
+            Phase::Track(frame) => {
+                let Some((window, _)) = model_canvas(world, run.entry)? else { return Ok(None); };
+                let animation = world.resource::<AnimationEditorState>();
+                if animation.current().is_none_or(|session| session.cursor != run.cursor || session.dirty()) {
+                    return Err("独立文件预览提前修改了历史".into());
+                }
+                let current = modeling_positions(world).ok_or("独立文件连续拖动时丢失了可见图元")?;
+                if run.drag.as_mut().unwrap().advance::<AssetPreviewCanvas>(world, window, frame, current)? {
+                    key(world, KeyCode::Escape, Key::Escape, None)?;
+                    Phase::Restart
+                } else { Phase::Track(frame + 1) }
             }
             Phase::Preview => {
-                if world.resource::<AssetPreviewState>().displayed_gesture.is_none() { return Ok(None); }
-                // 验收在 Last 运行，等表面和 PostUpdate 的前景手柄都已提交再截图。
-                if run.entry == Entry::Mesh && (!mesh_handles(world) || modeling_positions(world).is_none_or(|p| p == run.before)) {
-                    return Ok(None);
+                // 和场景视口一样，窗口后端可能覆盖单次移动。只重送未采到的落点，绝不补发手势或确认。
+                if run.entry == Entry::File {
+                    let Some((window, center)) = model_canvas(world, run.entry)? else { return Ok(None); };
+                    let end = center + native_mesh::DRAG_OFFSET;
+                    if !crate::standalone::validation_fixture::canvas_sampled_cursor::<AssetPreviewCanvas>(world, window, end) {
+                        move_cursor(world, window, end);
+                        return Ok(None);
+                    }
                 }
-                let name = if run.entry == Entry::Mesh { "scene-tree-source-glb-mesh.png" } else { "scene-glb-roundtrip-drag.png" };
-                request_screenshot(world, name)?;
-                Phase::Confirm
+                let mesh = world.resource::<MeshEditState>();
+                if !mesh.moving() { return Err("显示预览前网格移动已退出".into()); }
+                let Some(candidate) = mesh.native_surface_candidate() else { return Ok(None); };
+                let preview = world.resource::<AssetPreviewState>();
+                if let Some(ModelGestureStatus::Failed(error)) = preview.gesture_status(&candidate.document,
+                    candidate.node, candidate.entity, candidate.world, candidate.ticket) {
+                    return Err(format!("网格预览失败：{error}"));
+                }
+                if !preview.displayed_gesture_matches(&candidate.document, candidate.node,
+                    candidate.entity, candidate.world, candidate.ticket) { return Ok(None); }
+                // 验收在 Last 运行，等表面和 PostUpdate 的前景手柄都已提交再截图。
+                if modeling_positions(world).is_none_or(|p| p == run.versions[run.version])
+                    || run.entry == Entry::Mesh && !mesh_handles(world) { return Ok(None); }
+                if run.entry == Entry::File && run.version == 0 {
+                    key(world, KeyCode::Enter, Key::Enter, None)?;
+                    Phase::Committed
+                } else {
+                    let name = if run.entry == Entry::Mesh { "scene-tree-source-glb-mesh.png" } else { "scene-glb-roundtrip-drag.png" };
+                    request_screenshot(world, name)?;
+                    Phase::Confirm
+                }
             }
             Phase::Confirm => {
                 if !native_mesh::screenshot_done(world)? { return Ok(None); }
@@ -536,24 +591,15 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
                 Phase::Committed
             }
             Phase::Committed => {
-                let path = world.resource::<DocumentState>().asset_root().join(chosen_glb::asset_path());
-                let animation = world.resource::<AnimationEditorState>();
-                let Some(session) = animation.sessions.get(&path) else { return Ok(None); };
-                if animation.busy() || !session.dirty() || !session.document.has_structure_draft()
-                    || world.resource::<AssetPreviewState>().modeling_base_document(&session.document).is_none()
-                { return Ok(None); }
-                if run.source != digest(world, chosen_glb::asset_path())? {
-                    return Err("模型草稿在点击保存之前改写了源文件".into());
-                }
-                if run.entry == Entry::Mesh {
-                    let Some(positions) = modeling_positions(world) else { return Ok(None); };
-                    if positions == run.before || session.cursor != run.cursor + 1 { return Ok(None); }
-                    run.after = positions;
+                let Some(positions) = settled_mesh(world, &run, run.version + 1)? else { return Ok(None); };
+                if positions == run.versions[run.version] { return Err("网格确认后可见位置未改变".into()); }
+                run.versions.push(positions);
+                run.version += 1;
+                if run.entry == Entry::File && run.version == 1 {
+                    Phase::Restart
+                } else {
                     mesh_shortcut(world, KeyCode::KeyZ, "z", ButtonState::Pressed)?;
                     Phase::Undo
-                } else {
-                    key(world, KeyCode::Tab, Key::Tab, None)?;
-                    Phase::Save(0)
                 }
             }
             Phase::Undo | Phase::Redo => {
@@ -563,26 +609,26 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
                 match (run.entry, undo) {
                     (Entry::Morph | Entry::Weights, true) => Phase::ToolRestored,
                     (Entry::Weights, false) => Phase::ToolApplied,
-                    (_, true) => Phase::Undone,
-                    (_, false) => Phase::Redone,
+                    (_, true) => { run.version -= 1; Phase::Undone }
+                    (_, false) => { run.version += 1; Phase::Redone }
                 }
             }
             Phase::Undone | Phase::Redone => {
-                let undo = phase == Phase::Undone;
-                let path = world.resource::<DocumentState>().asset_root().join(chosen_glb::asset_path());
-                let animation = world.resource::<AnimationEditorState>();
-                let Some(session) = animation.sessions.get(&path) else { return Ok(None); };
-                let expected = if undo { &run.before } else { &run.after };
-                if animation.busy() || session.cursor != run.cursor + usize::from(!undo) || session.dirty() == undo
-                    || !world.resource::<MeshEditState>().input_ready()
-                    || world.resource::<AssetPreviewState>().modeling_base_document(&session.document).is_none()
-                    || modeling_positions(world).as_ref() != Some(expected)
-                { return Ok(None); }
-                if undo {
+                let Some(current) = settled_mesh(world, &run, run.version)? else { return Ok(None); };
+                if current != run.versions[run.version] { return Err("撤销重做后可见几何与提交版本不一致".into()); }
+                if phase == Phase::Undone && run.version > 0 {
+                    mesh_shortcut(world, KeyCode::KeyZ, "z", ButtonState::Pressed)?;
+                    Phase::Undo
+                } else if run.version + 1 < run.versions.len() {
                     mesh_shortcut(world, KeyCode::KeyY, "y", ButtonState::Pressed)?;
                     Phase::Redo
+                } else if run.entry == Entry::File {
+                    let proof = json!({"drag":run.drag.as_ref().unwrap().proof(),"versions":run.versions,
+                        "cancel_restored":true,"undo_redo":true,"deferred_geometry":true});
+                    run.proof["startup"]["source_glb_entry"]["mesh_edit"] = proof;
+                    key(world, KeyCode::Tab, Key::Tab, None)?;
+                    Phase::Save(0)
                 } else {
-                    if run.source != digest(world, chosen_glb::asset_path())? { return Err("撤销重做提前写入源模型".into()); }
                     mesh_shortcut(world, KeyCode::KeyS, "s", ButtonState::Pressed)?;
                     Phase::Save(0)
                 }
@@ -650,9 +696,9 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
                     { return Err("原地编辑触发了主场景保存".into()); }
                     if run.entry == Entry::Mesh {
                         let Some(positions) = native_mesh::instance_positions_at(world, &run.id, chosen_glb::asset_path())
-                            .filter(|positions| *positions == run.after) else { return Ok(None); };
+                            .filter(|positions| *positions == run.versions[run.version]) else { return Ok(None); };
                         run.proof["startup"]["source_glb_entry"]["mesh_edit"] = json!({
-                            "placement":run.id, "before":run.before, "after":positions, "undo_redo":true,
+                            "placement":run.id, "before":run.versions[0], "after":positions, "undo_redo":true,
                             "handles":true, "screenshot":"scene-tree-source-glb-mesh.png",
                         });
                     } else if !chosen_glb::humanoid() && run.source != digest(world, chosen_glb::asset_path())? {
@@ -760,11 +806,37 @@ fn mesh_shortcut(world: &mut World, code: KeyCode, name: &str, state: ButtonStat
 fn modeling_positions(world: &World) -> Option<Vec<[f32; 3]>> {
     let base = world.resource::<MeshEditState>().native_model_base()?;
     let preview = world.resource::<AssetPreviewState>();
+    if source_roundtrip() {
+        if !preview.render_visible || preview.scene_tool_active() || preview.selected_tab != Some(base.tab)
+            || base.node != 0 || base.source != world.resource::<DocumentState>().asset_root().join(chosen_glb::asset_path())
+        { return None; }
+        return native_mesh::visible_positions(world, base.entity);
+    }
     let source = world.resource::<AssetPreviewWorkspace>().scene_animation.as_ref()?;
     if !preview.scene_tool_active() || base.tab != source.id || base.node != 5
         || base.source != source.asset_root.join(&source.path) || !base.world.abs_diff_eq(source.world, 0.001)
     { return None; }
     crate::ui::asset_preview::project_browser_validation::visible_modeling_positions(world, base.entity, 5)
+}
+
+/// 必须等当前文档的实际表面完成交接。逐笔核对历史、延迟编码状态和独立源文件。
+fn settled_mesh(world: &World, run: &Run, version: usize) -> Result<Option<Vec<[f32; 3]>>, String> {
+    let animation = world.resource::<AnimationEditorState>();
+    let mesh = world.resource::<MeshEditState>();
+    let preview = world.resource::<AssetPreviewState>();
+    let Some(base) = mesh.native_model_base() else { return Ok(None); };
+    let Some(session) = animation.sessions.get(&base.source) else { return Ok(None); };
+    if animation.busy() || !mesh.input_ready() || mesh.releasing_mouse() || session.cursor != run.cursor + version
+        || session.dirty() != (version != 0) || !Arc::ptr_eq(&base.document, &session.document)
+        || preview.displayed_gesture.is_some()
+        || !preview.modeling_base_mesh_ready(&base.document, base.node, base.entity, base.world)
+    { return Ok(None); }
+    if version != 0 && !session.document.has_structure_draft() { return Err("网格历史未包含结构草稿".into()); }
+    if run.entry == Entry::File && session.document.has_deferred_geometry() != (version != 0) {
+        return Err(format!("独立模型第 {version} 个网格版本的延迟编码状态不符"));
+    }
+    if run.source != digest(world, chosen_glb::asset_path())? { return Err("网格编辑在点击保存前改写了源文件".into()); }
+    Ok(modeling_positions(world))
 }
 
 pub(super) fn scene_tab(world: &mut World) -> Option<Entity> {

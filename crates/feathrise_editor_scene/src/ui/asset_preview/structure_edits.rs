@@ -33,7 +33,7 @@ pub(crate) fn queue(
     documents: &DocumentState,
     edit: impl FnOnce(&mut GlbStructure) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
-    queue_checked(animation, binding, session, documents, None, None, move |document| {
+    queue_checked(animation, binding, session, documents, None, move |document| {
         edit(document)?;
         Ok(true)
     })
@@ -58,15 +58,13 @@ pub(crate) fn queue_from_if_changed(
     session: &EditorAuthoringSession,
     documents: &DocumentState,
     expected: &Arc<feathrise_editor_animation_model::data::AnimationDocument>,
-    geometry_node: Option<(usize, feathrise_editor_animation_model::resources::MeshGeometryTarget,
-        feathrise_editor_animation_model::host::AnimationProjectIdentity)>,
     edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
 ) -> Result<(), String> {
-    queue_checked(animation, binding, session, documents, Some(expected), geometry_node, edit)
+    queue_checked(animation, binding, session, documents, Some(expected), edit)
 }
 
 /// 场景作者配方与普通 GLB 网格共用文件工作区的冲突门和异步历史。
-pub(crate) fn queue_author_mesh(
+pub(crate) fn queue_prepared_mesh(
     animation: &mut AnimationEditorState,
     binding: &TreeItemBinding,
     session: &EditorAuthoringSession,
@@ -75,16 +73,14 @@ pub(crate) fn queue_author_mesh(
     node: usize,
     target: feathrise_editor_animation_model::resources::MeshGeometryTarget,
     project: &feathrise_editor_animation_model::host::AnimationProjectIdentity,
-    before: &feathrise_scene_content::ScenePlacementRecord,
-    after: &feathrise_scene_content::ScenePlacementRecord,
+    after: Arc<feathrise_editor_animation_model::data::AnimationDocument>,
 ) -> Result<(), String> {
     let source = checked_source(binding, session, documents)?;
     let root = binding.asset_root.clone();
     let path = binding.path.clone();
-    animation.queue_author_mesh_edit(&source, expected, node, target, before.id.clone(), project,
-        before.asset_target.clone(), after.asset_target.clone(), move || {
-            source_glbs::source_path(&root, &path).map(drop)
-        })
+    animation.queue_prepared_mesh_edit(&source, expected, node, target, project, after, move || {
+        source_glbs::source_path(&root, &path).map(drop)
+    })
 }
 
 pub(crate) fn checked_source(binding: &TreeItemBinding, session: &EditorAuthoringSession, documents: &DocumentState)
@@ -106,8 +102,6 @@ fn queue_checked(
     session: &EditorAuthoringSession,
     documents: &DocumentState,
     expected: Option<&Arc<feathrise_editor_animation_model::data::AnimationDocument>>,
-    geometry_node: Option<(usize, feathrise_editor_animation_model::resources::MeshGeometryTarget,
-        feathrise_editor_animation_model::host::AnimationProjectIdentity)>,
     edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
 ) -> Result<(), String> {
     let source = checked_source(binding, session, documents)?;
@@ -118,10 +112,6 @@ fn queue_checked(
         edit(document)
     };
     match expected {
-        Some(expected) if geometry_node.is_some() => {
-            let (node, target, project) = geometry_node.unwrap();
-            animation.queue_mesh_geometry_edit(&source, expected, node, target, &project, edit)
-        },
         Some(expected) => animation.queue_structure_edit_if_changed(&source, expected, edit),
         None => animation.queue_structure_edit(&source, move |document| edit(document).map(drop)),
     }
@@ -146,7 +136,7 @@ fn edit_file(
         // 清理针对当前完整草稿。没有可清理的材质时不改选区、不产生撤销记录。
         animation.document_snapshot().ok_or_else(|| "请等待 GLB 草稿加载完成".to_string())
             .and_then(|before| queue_from_if_changed(&mut animation, binding, &session, &documents, &before,
-                None, |document| Ok(document.clean_unused_materials()? > 0)))
+                |document| Ok(document.clean_unused_materials()? > 0)))
     } else {
         let shape = crate::ui::terrain_objects::tree_shape_target(*action == SceneMenuAction::NewGlbPlane);
         shape.and_then(|shape| queue(&mut animation, binding, &session, &documents, move |document| {

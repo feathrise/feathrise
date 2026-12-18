@@ -264,9 +264,7 @@ pub(super) fn displaced_draft(
             })?;
             super::symmetry::sync_scene(movement, before, draft, affected).map(MeshDraft::Scene)
         }
-        MeshDraft::Native {
-            source, positions, ..
-        } => {
+        MeshDraft::Native { source, change } => {
             let inverse = source.world.inverse();
             if !inverse.is_finite() {
                 return Err("网格节点变换不可逆".into());
@@ -276,10 +274,10 @@ pub(super) fn displaced_draft(
             let mut output = Vec::new();
             let mut transforms = Vec::new();
             for (part, (original, _)) in source.primitives.iter().enumerate() {
-                let mut points = positions
-                    .as_ref()
-                    .map_or(original, |parts| &parts[part])
-                    .clone();
+                let mut points = match change {
+                    Some(super::types::NativeChange::Positions(edits)) => edits[part].positions.to_vec(),
+                    _ => original.clone(),
+                };
                 let mut ids = Vec::new();
                 for (i, point) in points.iter_mut().enumerate() {
                     let vertex = mapping[base + i];

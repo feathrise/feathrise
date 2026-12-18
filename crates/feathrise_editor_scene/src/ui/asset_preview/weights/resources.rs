@@ -542,6 +542,20 @@ pub(crate) struct WeightEditor {
 }
 
 impl WeightEditor {
+    /// 「打开调权」先等待完整蒙皮画面，再切换右栏；此时还没有活动权重会话。
+    pub(in crate::ui::asset_preview) fn opening_for(&self, root: &std::path::Path, path: &str, owner: ModelEditOwner) -> bool {
+        self.opening.as_ref().is_some_and(|(key, pending, _)|
+            key.root == root && key.path == path && key.tab == owner.tab && *pending == owner)
+    }
+
+    /// 仅同版局部网格升级为完整根时转交打开请求，已开始的笔画与提交仍绑定原实例。
+    pub(in crate::ui::asset_preview) fn project_opening(&mut self, root: &std::path::Path, path: &str,
+        owner: ModelEditOwner, next: Entity) {
+        if self.opening_for(root, path, owner) && let Some((_, pending, _)) = &mut self.opening {
+            pending.root = next;
+        }
+    }
+
     /// 保存、撤销可能重建模型根，挂载跟随文档，具体笔画仍由 owner 校验根和代次。
     pub(crate) fn mounted_tool(&self, preview: &super::super::AssetPreviewState) -> bool {
         let matches = |key: &Key| preview.selected_tab == Some(key.tab)
@@ -648,6 +662,21 @@ mod tests {
         fn rest_visible(&self, _: Ray3d, _: Vec3, _: f32) -> bool { false }
         fn prepare(&self, _: EditRequest, _: &AtomicBool) -> Result<Prepared, String> { unreachable!() }
         fn encode_bytes(&self, _: &[Arc<[VertexWeights]>], _: &AtomicBool) -> Result<Arc<Vec<u8>>, String> { unreachable!() }
+    }
+
+    #[test]
+    fn pending_open_moves_to_the_upgraded_root_only_for_the_same_model_owner() {
+        let mut world = World::new();
+        let owner = ModelEditOwner { tab: 1, root: world.spawn_empty().id(), generation: 2 };
+        let next = world.spawn_empty().id();
+        let key = Key { root: "assets".into(), path: "model.glb".into(), tab: owner.tab };
+        let mut editor = WeightEditor { opening: Some((key.clone(), owner, Some(TreePick::Joint(4)))), ..default() };
+        editor.project_opening(&key.root, "other.glb", owner, next);
+        editor.project_opening(&key.root, &key.path, ModelEditOwner { generation: 3, ..owner }, next);
+        assert!(editor.opening_for(&key.root, &key.path, owner));
+        editor.project_opening(&key.root, &key.path, owner, next);
+        assert!(editor.opening_for(&key.root, &key.path, ModelEditOwner { root: next, ..owner }));
+        assert!(matches!(editor.opening, Some((_, _, Some(TreePick::Joint(4))))));
     }
 
     #[test]

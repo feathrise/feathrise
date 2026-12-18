@@ -352,7 +352,7 @@ pub(super) fn make_preview_mesh(record: &ScenePlacementRecord) -> Result<Mesh, S
 
 /// 形成通孔后结果不再是无柄配方。用已核对的实际图元生成同一网格预览所需的局部几何。
 pub(super) fn converted_mesh(draft: &super::types::MeshDraft) -> Result<Mesh, String> {
-    let super::types::MeshDraft::Native { topology: Some(parts), .. } = draft else { return Err("缺少桥接图元".into()); };
+    let super::types::MeshDraft::Native { change: Some(super::types::NativeChange::Topology(parts)), .. } = draft else { return Err("缺少桥接图元".into()); };
     let positions = parts.iter().flat_map(|part| part.indices.iter().map(|&i| part.positions[i as usize].to_array())).collect::<Vec<_>>();
     let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, Default::default());
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);

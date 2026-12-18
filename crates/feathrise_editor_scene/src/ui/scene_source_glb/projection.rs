@@ -16,7 +16,7 @@ use crate::{
     ui::{asset_preview::surface_projection::{GeometrySwap, NodeSurfaceCandidate, NodeSurfaceGroup, NodeSurfaces, group_watch,
         paired_group_owned, paired_visibility_matches,
         candidate_asset::{self, MeshCandidateAsset, PreparedMeshAsset},
-        candidate_lifecycle::{CandidateLifecycle, CandidateProgress, CandidateSlot, PositionFrame},
+        candidate_lifecycle::{CandidateLifecycle, CandidateProgress, CandidateSlot},
         mesh_asset_versions::{self, MeshAssetVersions, MeshGroupVersion, MeshWatchGroup}, mesh_equivalence::{MeshEquivalence, MeshVersions}},
         placement_water::PlacementInstanceIndex},
 };
@@ -203,6 +203,7 @@ struct Job {
     outer_activity_revision: u64,
     gate_ticket: ScenePlacementGateTicket,
     phase: Phase,
+    cancel: Arc<AtomicBool>,
     frozen: Option<FrozenSource>,
     asset: Option<MeshCandidateAsset>,
     draft: Option<DraftNodeAsset>,
@@ -314,13 +315,10 @@ impl DisplayedSource {
         match self { Self::Baseline { hash, .. } => hash, Self::Draft(version) => &version.content_hash }
     }
 
-    fn preview_bytes(&self) -> Result<Vec<u8>, String> {
+    fn structure(&self) -> Result<Arc<feathrise_editor_animation_model::data::GlbStructure>, String> {
         match self {
-            Self::Baseline { bytes, external, .. } => external.preview_bytes(bytes),
-            Self::Draft(version) => {
-                let bytes = version.preview_bytes()?;
-                Ok(Arc::try_unwrap(bytes).unwrap_or_else(|bytes| bytes.as_ref().clone()))
-            }
+            Self::Baseline { bytes, external, .. } => external.open_structure(bytes).map(Arc::new),
+            Self::Draft(version) => version.structure(),
         }
     }
 
@@ -509,14 +507,14 @@ fn can_retry_unpublished(job: &Job) -> bool {
         && !job.candidates.retiring()
 }
 
-fn prepare_sources(entry: &SceneNativeEntry, displayed: Option<DisplayedSource>) -> Task<Result<PreparedSources, String>> {
+fn prepare_sources(entry: &SceneNativeEntry, displayed: Option<DisplayedSource>, cancel: Arc<AtomicBool>) -> Task<Result<PreparedSources, String>> {
     let (edits, path, expected) = (entry.edits.clone(), entry.source.path.clone(), entry.hash.clone());
     let node = entry.node;
     IoTaskPool::get().spawn(async move {
         let root = feathrise_editor_core::workspace_asset_root();
         let (baseline_bytes, baseline_hash, baseline_external) =
             source_glbs::freeze_baseline_async(&root, &edits, &path).await?;
-        // 显示版与目标版共用冻结来源的预览规则，自含草稿沿用原字节，只有需要内联资源时才重编码。
+        // 已显示版本与目标版本分别持有冻结来源，计算时只提取目标节点。
         let baseline = DisplayedSource::Baseline {
             bytes: baseline_bytes.clone(), external: baseline_external.clone(), hash: baseline_hash.clone(),
         };
@@ -534,10 +532,11 @@ fn prepare_sources(entry: &SceneNativeEntry, displayed: Option<DisplayedSource>)
             && (different_baseline || displayed.changed_node(node)? || desired_changed);
         // IO 冻结成功后直接交给计算池。整个准备工作共用一个任务槽，过期时仍等它结束再释放。
         AsyncComputeTaskPool::get().spawn(async move {
-            let baseline = candidate_asset::prepare(displayed.preview_bytes()?, node, false)?;
+            if cancel.load(Ordering::Acquire) { return Err("场景网格投影已取消".into()); }
+            let baseline = candidate_asset::prepare(displayed.structure()?.as_ref(), node, false, &cancel)?;
             if baseline.bounds.is_empty() { return Err("所选源节点没有可编辑图元".into()); }
             let draft = needs_projection.then(|| {
-                candidate_asset::prepare(desired.preview_bytes()?, node, false)
+                candidate_asset::prepare(desired.structure()?.as_ref(), node, false, &cancel)
             }).transpose()?;
             if draft.as_ref().is_some_and(|draft| draft.bounds.len() != baseline.bounds.len()) {
                 return Err("场景草稿图元数量与已认领来源不一致".into());
@@ -1266,13 +1265,10 @@ fn candidate_step(world: &mut World) {
         { return; }
         // 连续平移不为每个落点排一次完整 GLB 读写和加载。复用已核对的图元组，
         // 只给选中实例换私有顶点。确认时即使票据相同也要用完整的源事务替换临时显示。
-        let edits = world.resource::<MeshEditState>().scene_drag_positions();
         if job.candidates.visible().is_some_and(|visible| visible.identity().matches(identity)
-            && (!visible.is_position_preview() || edits.is_some())) { return; }
-        let frame = edits.filter(|edits| Some(edits.len()) == job.primitive_count)
-            .and_then(|edits| PositionFrame::prepare(world, &wrapped.surfaces, edits, NODES_PER_FRAME, BYTES_PER_FRAME));
-        let result = if let (Some(frame), Some(asset)) = (frame, job.asset.as_ref()) {
-            job.candidates.preview_positions(world, &wrapped.surfaces, job.entry.node, identity.clone(), asset, frame)
+            && (!visible.is_position_preview() || world.resource::<MeshEditState>().drag_positions().is_some())) { return; }
+        let result = if let Some(result) = job.candidates.try_preview_positions(world, &wrapped.surfaces, job.entry.node, identity.clone()) {
+            result
         } else {
             if job.candidates.loading().is_none() {
                 let input = input.clone();
@@ -1282,13 +1278,12 @@ fn candidate_step(world: &mut World) {
                     let cancel = Arc::new(AtomicBool::new(false));
                     let task_cancel = cancel.clone();
                     let task = IoTaskPool::get().spawn(async move {
-                        let Some(encoded) = input.encode_cancellable(&root, task_cancel.clone()).await? else { return Ok(None); };
+                        let Some(edit) = input.prepare(&root, task_cancel.clone()).await? else { return Ok(None); };
                         AsyncComputeTaskPool::get().spawn(async move {
                             if task_cancel.load(Ordering::Acquire) { return Err("场景网格候选已取消".into()); }
-                            let bytes = Arc::try_unwrap(encoded.bytes).unwrap_or_else(|bytes| bytes.as_ref().clone());
-                            let prepared = candidate_asset::prepare_cancellable(bytes, input.node, false, &task_cancel)?;
-                            if task_cancel.load(Ordering::Acquire) { return Err("场景网格候选已取消".into()); }
-                            Ok(Some((prepared, Some(encoded.edit))))
+                            let version = edit.after.version(&input.source.path).ok_or("场景候选的来源已变化")?;
+                            let prepared = candidate_asset::prepare(version.structure()?.as_ref(), input.node, false, &task_cancel)?;
+                            Ok(Some((prepared, Some(edit))))
                         }).await
                     });
                     CandidateLifecycle::new_cancellable(identity, task, cancel)
@@ -1391,6 +1386,7 @@ fn owns_direct_surface(world: &World, node: Entity, group: Entity, primitive: En
 
 /// 在变换传播前按预算回滚并回收候选。候选归还后即可恢复原图元，换父完成前保留监听。
 fn retire(world: &mut World, mut job: Job) -> Option<Job> {
+    job.cancel.store(true, Ordering::Release);
     if !retire_candidates(world, &mut job) { return Some(job); }
     restore_one(world, &mut job);
     if job.wrapping.is_some() || !job.wrapped.is_empty() { return Some(job); }
@@ -1614,7 +1610,8 @@ fn new_job(world: &mut World, entry: SceneNativeEntry) -> Option<Job> {
     let asset_group = world.resource_mut::<MeshAssetVersions>().new_group();
     let marker = displayed_marker(world, &entry);
     let source_mesh = marker.as_ref().map(|marker| marker.source_mesh.clone());
-    Some(Job { phase: Phase::Prepare(prepare_sources(&entry, marker.map(|value| value.source))), entry, root_revision,
+    let cancel = Arc::new(AtomicBool::new(false));
+    Some(Job { phase: Phase::Prepare(prepare_sources(&entry, marker.map(|value| value.source), cancel.clone())), cancel, entry, root_revision,
         outer_activity_revision, gate_ticket,
         frozen: None, asset: None, draft: None, watched: LinkedList::new(), displayed_watch: BTreeMap::new(), transfer: None,
         source_mesh, source_check: None, asset_group, asset_barrier: None, primitive_count: None,
@@ -1794,6 +1791,7 @@ fn advance_foreground(world: &mut World, projection: &mut SceneProjection, wante
 fn advance_source_check(world: &mut World, job: &mut Job) -> Result<(), String> {
     let original = job.source_mesh.as_ref().ok_or("场景原始来源网格已失效")?;
     let check = job.source_check.as_mut().ok_or("场景原始来源比较任务已失效")?;
+    if !check.asset.upload_step(world)? { return Ok(()); }
     let (&index, source) = original.meshes.range(check.next..).next().ok_or("场景来源图元缺失")?;
     let source = source.clone();
     let Some((count, baseline)) = check.asset.primitive(world, job.entry.node, index)? else { return Ok(()); };
@@ -1899,17 +1897,16 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
             job.frozen = Some(frozen);
             let count = baseline.bounds.len();
             job.primitive_count = Some(count);
-            let asset = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
-                world.resource::<AssetServer>(), baseline.bytes);
-            job.asset = Some(asset);
+            job.asset = Some(baseline.asset);
             job.draft = draft.map(|draft| DraftNodeAsset {
-                asset: MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
-                    world.resource::<AssetServer>(), draft.bytes), bounds: Arc::new(draft.bounds), checked: 0,
+                asset: draft.asset, bounds: Arc::new(draft.bounds), checked: 0,
             });
             job.phase = Phase::CheckSource;
             world.resource_mut::<AuthoringRetirement>().push(baseline.bounds);
         }
         Phase::CheckSource => {
+            if !job.asset.as_mut().ok_or("缺少原始节点图元")?.upload_step(world)? { return Ok(()); }
+            if let Some(draft) = job.draft.as_mut() && !draft.asset.upload_step(world)? { return Ok(()); }
             let frozen = job.frozen.as_ref().ok_or("场景磁盘基线已失效")?;
             let baseline_changed = source_baseline_changed(job.source_mesh.as_ref(), &frozen.baseline_hash);
             match (baseline_changed, source_proof_current(world, job.source_mesh.as_ref())) {
@@ -1925,8 +1922,9 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
                     let external = frozen.baseline_external.clone();
                     let node = job.entry.node;
                     // 保存后的重验必须读取磁盘原版，不能用旧草稿显示资产冒充来源。
+                    let cancel = job.cancel.clone();
                     job.phase = Phase::PrepareSource(AsyncComputeTaskPool::get().spawn(async move {
-                        candidate_asset::prepare(external.preview_bytes(&bytes)?, node, false)
+                        candidate_asset::prepare(&external.open_structure(&bytes)?, node, false, &cancel)
                     }));
                 }
             }
@@ -1934,8 +1932,7 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
         Phase::PrepareSource(task) => {
             let Some(prepared) = check_ready(task) else { return Ok(()); };
             let prepared = prepared?;
-            let asset = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
-                world.resource::<AssetServer>(), prepared.bytes);
+            let asset = prepared.asset;
             world.resource_mut::<AuthoringRetirement>().push(prepared.bounds);
             job.source_check = Some(SourceCheck { asset, next: 0, version: None, comparison: None });
             job.phase = Phase::CompareSource;
@@ -2188,7 +2185,7 @@ mod tests {
             group
         };
         let first_group = app.world().resource::<MeshAssetVersions>().group_version(asset_group).unwrap();
-        let job = Job { entry: entry.clone(), root_revision, outer_activity_revision,
+        let job = Job { entry: entry.clone(), root_revision, outer_activity_revision, cancel: Arc::default(),
             gate_ticket,
             phase: Phase::Compare(Comparison { pending: LinkedList::new(),
                 current: None, complete: LinkedList::new() }),
@@ -2279,7 +2276,7 @@ mod tests {
             let expected = app.world().resource::<MeshAssetVersions>().group_version(group).unwrap();
             let mut source = SourceMesh::new(&mut app.world_mut().resource_mut::<MeshAssetVersions>(), "baseline".into());
             source.capture(&mut app.world_mut().resource_mut::<MeshAssetVersions>(), 0, original).unwrap();
-            let mut promoted = Job { entry: entry.clone(), root_revision, outer_activity_revision,
+            let mut promoted = Job { entry: entry.clone(), root_revision, outer_activity_revision, cancel: Arc::default(),
                 gate_ticket: app.world().resource::<ScenePlacementGateEpoch>().ticket(),
                 phase: Phase::Compared(LinkedList::new()), frozen: None, asset: None, draft: None,
                 watched: LinkedList::from([original.id(), compared.id()]), displayed_watch: BTreeMap::new(), transfer: None,
@@ -2418,7 +2415,7 @@ mod tests {
             edits: SourceGlbEdits::default(), hash: "version-a".into(), root: entity, node: 0,
             entity, world: Mat4::IDENTITY,
         };
-        Job { entry, root_revision: 1,
+        Job { entry, root_revision: 1, cancel: Arc::default(),
             outer_activity_revision: 0, gate_ticket: ScenePlacementGateEpoch::default().ticket(),
             phase: Phase::Compared(LinkedList::new()), frozen: None, asset: None, draft: None, watched: LinkedList::new(),
             displayed_watch: BTreeMap::new(), transfer: None, source_mesh: None, source_check: None, asset_group, asset_barrier: None, primitive_count: None,

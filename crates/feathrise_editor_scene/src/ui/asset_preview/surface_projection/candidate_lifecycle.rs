@@ -17,7 +17,6 @@ use super::{CandidateSource, CandidateSurface, NodeSurfaceCandidate, NodeSurface
 pub(crate) enum CandidateProgress { Pending, Ready, Unchanged }
 
 mod positions;
-pub(crate) use positions::PositionFrame;
 
 /// 每个图元在真实创建前冻结来源、网格和边界；资产观察一直保留到候选退休。
 pub(super) struct PrimitiveEvidence {
@@ -388,13 +387,13 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
                 self.unchanged = true;
                 return Ok(CandidateProgress::Unchanged);
             };
-            let asset = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
-                world.resource::<AssetServer>(), prepared.bytes);
+            let asset = prepared.asset;
             let surface = CandidateSurface::new(world, entity, prepared.bounds);
             self.body = Some(CandidateBody { surface, asset, metadata });
         }
         if self.unchanged { return Ok(CandidateProgress::Unchanged); }
         let Some(body) = self.body.as_mut() else { return Err("候选生命周期已失效".into()); };
+        if !body.asset.upload_step(world)? { return Ok(CandidateProgress::Pending); }
         body.surface.prepare(world, base, &body.asset, node, entity, expected_morph, budget)?;
         Ok(if body.surface.ready() { CandidateProgress::Ready } else { CandidateProgress::Pending })
     }
@@ -905,7 +904,7 @@ mod tests {
         let bytes = b"candidate asset kept during conflict".to_vec();
         let asset = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
             world.resource::<AssetServer>(), bytes.clone());
-        let path = asset.gltf.path().expect("已登记候选路径").path().to_path_buf();
+        let path = asset.gltf().unwrap().path().expect("已登记候选路径").path().to_path_buf();
         let mut slot = CandidateSlot::<u64, ()> { retiring: Some(CandidateLifecycle::from_visible(
             1, asset, group, node, ())), ..default() };
 
@@ -947,7 +946,7 @@ mod tests {
             Visibility::Inherited, ChildOf(new_owner))).id();
         let asset = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
             world.resource::<AssetServer>(), b"reparented".to_vec());
-        let path = asset.gltf.path().unwrap().path().to_path_buf();
+        let path = asset.gltf().unwrap().path().unwrap().path().to_path_buf();
         let mut slot = CandidateSlot::<u64, ()> { retiring: Some(CandidateLifecycle::from_visible(
             1, asset, group, node, ())), ..default() };
 
@@ -981,7 +980,7 @@ mod tests {
         let child = world.spawn((CandidatePrimitive { group: forced }, ChildOf(forced))).id();
         let asset = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
             world.resource::<AssetServer>(), b"paired candidate".to_vec());
-        let path = asset.gltf.path().unwrap().path().to_path_buf();
+        let path = asset.gltf().unwrap().path().unwrap().path().to_path_buf();
         let mut slot = CandidateSlot::<(), ()> { retiring: Some(CandidateLifecycle::from_visible_pair(
             (), asset, group, Some(forced), node, Visibility::Inherited, ())), ..default() };
         world.entity_mut(group).remove::<VisibilityPair>();
@@ -1016,7 +1015,7 @@ mod tests {
         let group = world.spawn(NodeSurfaceCandidate { node }).id();
         let asset = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
             world.resource::<AssetServer>(), b"still owned externally".to_vec());
-        let path = asset.gltf.path().unwrap().path().to_path_buf();
+        let path = asset.gltf().unwrap().path().unwrap().path().to_path_buf();
         retain_for_group(world, group, asset);
         // 冲突方可以移除候选标记，但实体仍在时来源必须继续存在。
         world.entity_mut(group).remove::<NodeSurfaceCandidate>();
@@ -1051,7 +1050,7 @@ mod tests {
         }
         let last = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
             world.resource::<AssetServer>(), b"last retained asset".to_vec());
-        let path = last.gltf.path().unwrap().path().to_path_buf();
+        let path = last.gltf().unwrap().path().unwrap().path().to_path_buf();
         retain_for_group(world, group, last);
         world.despawn(group);
         app.update();

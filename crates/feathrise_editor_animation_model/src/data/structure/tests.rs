@@ -310,6 +310,72 @@ fn animated_mesh() -> GlbStructure {
 }
 
 #[test]
+fn deferred_mesh_snapshots_preserve_history_animation_and_surfaces_without_packing_glb() {
+    use crate::data::{tests::TemporaryDirectory, writer::take_glb_encodes};
+    use crate::resources::Edit;
+
+    let directory = TemporaryDirectory::new();
+    let path = directory.0.join("mesh.glb");
+    let original = animated_mesh().encode().unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let mut source = AnimationDocument::load(&path).unwrap();
+    source.clips[0].channels[0].keys[1].value[0] = 5.0;
+    let before = Arc::new(source);
+    let move_point = |document: &AnimationDocument, height: f32| {
+        let old = document.structure_snapshot().unwrap();
+        let (positions, indices) = old.primitive_geometry(1, 0).unwrap();
+        let mut moved = positions.clone();
+        moved[0].z = height;
+        let mesh = old.node(1).unwrap().mesh.unwrap();
+        let next = document.edit_mesh_structure_if_changed(1, |draft| {
+            draft.replace_mesh_positions(1, mesh, &[PrimitivePositionEdit {
+                primitive: 0, expected_positions: &positions, expected_indices: &indices, positions: &moved,
+            }])
+        }).unwrap().unwrap();
+        assert!(next.has_structure_draft() && next.has_deferred_geometry());
+        assert!(Arc::ptr_eq(document.disk_bytes(), next.disk_bytes()));
+        let snapshot = next.structure_snapshot().unwrap();
+        old.verify_mesh_geometry_change(&snapshot, 1).unwrap();
+        assert!(Arc::ptr_eq(&snapshot, &next.structure_snapshot().unwrap()));
+        assert_eq!(snapshot.primitive_geometry(1, 0).unwrap().0, moved);
+        assert_eq!(snapshot.primitive_geometry(2, 0).unwrap().0[0], Vec3::ZERO);
+        Arc::new(next)
+    };
+
+    take_glb_encodes();
+    assert!(before.scene_author_mesh_node(1).unwrap().is_none());
+    let first = move_point(&before, 0.25);
+    let second = move_point(&first, 0.5);
+    let history = Edit::MeshGeometry { before: first.clone(), after: second.clone(), node: 1 };
+    let mut current = (*second).clone();
+    history.apply(&mut current, false).unwrap();
+    assert!(current.same_geometry_source(&first));
+    history.apply(&mut current, true).unwrap();
+    assert!(current.same_geometry_source(&second));
+    let current = current.edit_surface_if_changed(1, |draft| {
+        let mesh = draft.node(1)?.mesh.unwrap();
+        draft.edit_mesh_surface(1, mesh, &[(0, 0)], MeshSurfaceEdit::Create {
+            color: [1., 0., 0., 1.], image: None,
+        })
+    }).unwrap().unwrap();
+    assert_eq!(take_glb_encodes(), 0, "手势、结构读取、几何核验、历史和材质不应打包文件");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    let mut saved = current.save_rebased(&path).unwrap();
+    assert_eq!(take_glb_encodes(), 1, "保存时只编码最终版本");
+    assert!(!saved.has_deferred_geometry() && !saved.has_structure_draft());
+    assert_eq!(saved.clips[0].channels[0].keys[1].value[0], 5.);
+    assert_eq!(saved.material_count(), 2);
+    assert_eq!(saved.inspect_structure(|s| s.primitive_geometry(1, 0)).unwrap().0[0].z, 0.5);
+    assert!(saved.disk_bytes().ends_with(&[0xde, 0xad, 0xbe, 0xef]));
+    let baseline = saved.disk_bytes().clone();
+    history.apply(&mut saved, false).unwrap();
+    assert!(Arc::ptr_eq(&baseline, saved.disk_bytes()));
+    assert_eq!(saved.inspect_structure(|s| s.primitive_geometry(1, 0)).unwrap().0[0].z, 0.25);
+    assert_eq!(take_glb_encodes(), 0);
+}
+
+#[test]
 fn transfer_remaps_shared_mesh_material_and_animation_and_keeps_other_indices() {
     let mut source = animated_mesh();
     let mut target = animated_mesh();

@@ -768,11 +768,7 @@ pub(crate) async fn load(
     use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool};
     if let Some(draft) = draft.as_ref().filter(|draft| draft.has_structure_draft()).cloned() {
         return AsyncComputeTaskPool::get().spawn(async move {
-            draft.inspect_glb(|json, _| {
-                active(&cancel)?;
-                let document = Document::deserialize(json).map_err(|error| format!("GLB 结构解析失败：{error}"))?;
-                build_index(document, Some(&draft), &cancel).map(Arc::new)
-            })
+            draft.inspect_glb(|json, _| from_json(json, Some(&draft), &cancel).map(Arc::new))
         }).await;
     }
     let reading = cancel.clone();
@@ -1066,6 +1062,14 @@ pub(crate) fn decode_with_draft(bytes: &[u8], draft: Option<&AnimationDocument>,
     active(cancel)?;
     let document: Document =
         serde_json::from_slice(bytes).map_err(|error| format!("GLB 结构解析失败：{error}"))?;
+    build_index(document, draft, cancel)
+}
+
+/// 网格草稿已经解析了 JSON。借用当前结构反序列化目录，沿用与磁盘相同的索引构建器。
+pub(super) fn from_json(value: &serde_json::Value, draft: Option<&AnimationDocument>, cancel: &AtomicBool)
+    -> Result<Index, String> {
+    active(cancel)?;
+    let document = Document::deserialize(value).map_err(|error| format!("GLB 结构解析失败：{error}"))?;
     build_index(document, draft, cancel)
 }
 

@@ -6,7 +6,7 @@ use super::instance_transition::InstanceTransition;
 #[cfg(test)]
 use super::instance_transition::rebind_morph;
 use feathrise_editor_animation_model::{
-    media::{AssetPreviewContent, AssetPreviewModelBounds, AssetPreviewModelCatalog, AssetPreviewModelTarget,
+    media::{AssetPreviewContent, AssetPreviewModelBounds, AssetPreviewModelTarget,
         AssetPreviewPhase, DisplayedModelDocument},
     resources::MeshGeometryTransition,
     types::EmbeddedNodeIndex,
@@ -17,12 +17,18 @@ use bevy::{asset::AssetEvent, ecs::{change_detection::Ref, entity_disabling::Dis
 use crate::ui::scene_source_glb::{HAS_WORLD_INSTANCE_MAPPING, HierarchyWatch, ModelHierarchyTicket,
     authored_scene_node, begin_model_hierarchy_watch, end_model_hierarchy_watch, mapped_instance_entity};
 
-pub(super) type Prepared = (Vec<u8>, PreparedMeshAsset, Option<PreparedMeshAsset>);
+/// 普通历史只比较目标节点。热重载后的来源重验还要对照完整 Scene0 的实例父链。
+pub(super) enum PreparedBefore {
+    Node(MeshCandidateAsset),
+    Scene(Vec<u8>),
+}
+
+pub(super) type Prepared = (PreparedBefore, PreparedMeshAsset, Option<PreparedMeshAsset>);
 
 pub(super) struct History {
     transition: MeshGeometryTransition,
     node_entity: Entity,
-    task: Option<Task<Result<Prepared, String>>>,
+    task: Option<(Task<Result<Prepared, String>>, Arc<AtomicBool>)>,
     before_asset: Option<MeshCandidateAsset>,
     full: Option<MeshCandidateAsset>,
     static_asset: Option<MeshCandidateAsset>,
@@ -35,6 +41,16 @@ pub(super) struct History {
     old_visible: Option<Visible>,
     old_baseline: Option<Visible>,
     recovery: Option<RecoveryWatch>,
+}
+
+impl History {
+    /// 任一组未上传完整前，禁止绑定实例或把部分结果拿去做版本比较。
+    fn upload_step(&mut self, world: &mut World) -> Result<bool, String> {
+        for asset in [&mut self.before_asset, &mut self.full, &mut self.static_asset].into_iter().flatten() {
+            if !asset.upload_step(world)? { return Ok(false); }
+        }
+        Ok(true)
+    }
 }
 
 /// 失败后继续监听这三个来源句柄，等待其内容换代后再做同一份完整校验。
@@ -715,7 +731,7 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
         surface.history = Some(history);
         return true;
     }
-    // 手势的编码和加载由同一候选持有，先进入有界回收，再开始历史交接。
+    // 手势和历史共用候选槽，先进入有界回收，再开始历史交接。
     if surface.slot.loading().is_some() {
         retire_loading(world, surface);
         surface.history = Some(history);
@@ -761,27 +777,37 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
         let node = history.transition.node;
         let unskinned = base.requires_unskinned && history.was_active;
         history.static_view = unskinned;
-        history.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-            // 【功能设计】事件收口只能证明之后没有变化；先独立冻结旧作者文档才能发现更早的实际网格改写。
-            let before = draft_projection::check_self_contained(before.encode_self_contained_preview()?)?;
-            let bytes = document.encode_self_contained_preview()?;
-            let base = if unskinned { Some(candidate_asset::prepare(bytes.clone(), node, true)?) } else { None };
-            let full = candidate_asset::prepare(bytes, node, false)?;
+        let recover_scene = history.recovery.is_some();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let task_cancel = cancel.clone();
+        let task = AsyncComputeTaskPool::get().spawn(async move {
+            // 事件只能证明之后未改写。独立生成修改前的网格，避免拿当前画面当作自己的校验基线。
+            let before = if recover_scene {
+                PreparedBefore::Scene(draft_projection::check_self_contained(before.encode_self_contained_preview()?)?)
+            } else {
+                let snapshot = before.structure_snapshot()?;
+                PreparedBefore::Node(candidate_asset::prepare(&snapshot, node, false, &task_cancel)?.asset)
+            };
+            let snapshot = document.structure_snapshot()?;
+            let full = candidate_asset::prepare(&snapshot, node, false, &task_cancel)?;
+            let base = unskinned.then(|| candidate_asset::prepare(&snapshot, node, true, &task_cancel)).transpose()?;
             Ok((before, full, base))
-        }));
+        });
+        history.task = Some((task, cancel));
     }
-    if let Some(result) = history.task.as_mut().and_then(check_ready) {
+    if let Some(result) = history.task.as_mut().and_then(|(task, _)| check_ready(task)) {
         history.task = None;
         match result {
             Ok((before, full, base)) if full.bounds.len() == surface.base.as_ref().unwrap().originals.len()
                 && !full.bounds.is_empty() && base.as_ref().is_none_or(|base| base.bounds.len() == full.bounds.len()) => {
                 history.bounds = full.bounds;
-                history.before_asset = Some(MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
-                    world.resource::<AssetServer>(), before));
-                history.full = Some(MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
-                    world.resource::<AssetServer>(), full.bytes));
-                history.static_asset = base.map(|base| MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
-                    world.resource::<AssetServer>(), base.bytes));
+                history.before_asset = Some(match before {
+                    PreparedBefore::Node(asset) => asset,
+                    PreparedBefore::Scene(bytes) => MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
+                        world.resource::<AssetServer>(), bytes),
+                });
+                history.full = Some(full.asset);
+                history.static_asset = base.map(|base| base.asset);
             }
             Ok(prepared) => {
                 surface.retired = Some(Retired { prepared: Some(prepared), ..default() });
@@ -791,6 +817,11 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
         }
     }
     if history.failed || history.full.is_none() { surface.history = Some(history); return true; }
+    match history.upload_step(world) {
+        Ok(true) => {}
+        Ok(false) => { surface.history = Some(history); return true; }
+        Err(error) => { fail(world, surface, &mut history, error); surface.history = Some(history); return true; }
+    }
     if let Some(recovery) = history.recovery.as_mut() {
         let result = recovery.advance_before(world, history.before_asset.as_ref().expect("已加载作者来源"),
             history.transition.node, history.transition.root.expect("已核对模型根"), BUDGET);
@@ -913,13 +944,12 @@ pub(super) fn adopt(world: &mut World, surface: &mut SurfaceProjection) {
     if needs_static && let Some((group, forced_group)) = history.instance.take_group() {
         let asset = history.static_asset.take().expect("基础表面有候选资产");
         let display_visibility = surface.base.as_ref().unwrap().display_visibility();
-        let mut baseline = Visible::from_visible_pair(None, asset, group, forced_group, history.node_entity, display_visibility, ());
+        let mut baseline = Visible::from_visible_pair(None, asset, group, forced_group, history.node_entity, display_visibility, None);
         // 移交完整网格与静态显示网格的监听，退休旧历史不能使当前画面失去保护。
         baseline.attach_proof(history.instance.take_static_proof(), std::mem::take(&mut history.bounds));
         surface.baseline = Some(baseline);
     }
     let asset = history.full.take().unwrap();
-    let gltf = asset.gltf.clone();
     let global = world.get::<GlobalTransform>(history.node_entity).copied();
     let mut preview = world.resource_mut::<AssetPreviewState>();
     let model = preview.model.as_mut().unwrap();
@@ -935,7 +965,8 @@ pub(super) fn adopt(world: &mut World, surface: &mut SurfaceProjection) {
         super::super::model::include_transformed_aabb(&mut min, &mut max, &global, &local_bounds);
         model.scene_bounds = Some(AssetPreviewModelBounds { minimum: min, maximum: max });
     }
-    let old_catalog = std::mem::replace(&mut model.catalog, AssetPreviewModelCatalog::new(gltf.clone()));
+    // 局部替换只更换原图元的 Mesh。完整目录与 Scene0 仍属于同一来源，不能伪造新根的证明。
+    let gltf = model.catalog.gltf.clone();
     model.hot_reload_armed = false;
     let scene_bounds = model.scene_bounds;
     preview.model_bounds = scene_bounds;
@@ -964,7 +995,7 @@ pub(super) fn adopt(world: &mut World, surface: &mut SurfaceProjection) {
         session.mesh_visual_revalidation = None;
         session.mesh_local_recovery = true;
     }
-    surface.retired = Some(Retired { catalog: Some(old_catalog), displayed: old_displayed, ..default() });
+    surface.retired = Some(Retired { displayed: old_displayed, ..default() });
     history.published = true;
     clear_failure(world, surface);
     if let Some(previous) = surface.history_asset.replace(asset) { history.full = Some(previous); }
@@ -975,7 +1006,8 @@ pub(super) fn adopt(world: &mut World, surface: &mut SurfaceProjection) {
 fn cleanup(world: &mut World, surface: &mut SurfaceProjection, history: &mut History) -> bool {
     // 不能覆盖正在分帧回收的候选，否则会丢失仍在使用的资产和实体。
     if surface.retired.is_some() || surface.slot.retiring() { return false; }
-    if let Some(task) = history.task.as_mut() {
+    if let Some((task, cancel)) = history.task.as_mut() {
+        cancel.store(true, Ordering::Release);
         let Some(result) = check_ready(task) else { return false; };
         history.task = None;
         surface.retired = Some(Retired { prepared: result.ok(), ..default() });
@@ -1008,7 +1040,7 @@ fn cleanup(world: &mut World, surface: &mut SurfaceProjection, history: &mut His
         history.instance.hide_candidate(world);
         let (_, forced_group) = history.instance.take_group().expect("已核对历史候选表面");
         let result = surface.slot.retire_owned(Visible::from_visible_pair(None, asset, group, forced_group,
-            history.node_entity, Visibility::Inherited, ()));
+            history.node_entity, Visibility::Inherited, None));
         debug_assert!(result.is_ok(), "已确认退休槽空闲");
         return false;
     }
@@ -1170,7 +1202,7 @@ mod tests {
         world.entity_mut(group).insert(VisibilityPair { forced });
         let mut surface = SurfaceProjection::default();
         surface.baseline = Some(Visible::from_visible_pair(None, MeshCandidateAsset::test_asset(),
-            group, Some(forced), node, Visibility::Inherited, ()));
+            group, Some(forced), node, Visibility::Inherited, None));
         assert!(old_candidates_owned(&world, &surface, node));
 
         world.entity_mut(forced).remove::<Visibility>();
@@ -1241,8 +1273,8 @@ mod tests {
                 cursor: 0, restore: default(), restore_invalid: false, single_visibility: None,
                 forced_group: None, forced_visibility: default(),
                 originals: [(0, primitive)].into_iter().collect(), requires_unskinned: false }),
-            baseline: Some(Visible::from_visible(None, MeshCandidateAsset::test_asset(), baseline, node, ())),
-            slot: PreviewSlot { visible: Some(Visible::from_visible(None, MeshCandidateAsset::test_asset(), candidate, node, ())), ..default() },
+            baseline: Some(Visible::from_visible(None, MeshCandidateAsset::test_asset(), baseline, node, None)),
+            slot: PreviewSlot { visible: Some(Visible::from_visible(None, MeshCandidateAsset::test_asset(), candidate, node, None)), ..default() },
             ..default()
         };
         restore_failed_view(&mut world, &mut surface, true);
@@ -1262,8 +1294,8 @@ mod tests {
         let node = world.spawn_empty().id();
         let retiring_group = world.spawn_empty().id();
         let old_group = world.spawn_empty().id();
-        let retiring = Visible::from_visible(None, MeshCandidateAsset::test_asset(), retiring_group, node, ());
-        let old = Visible::from_visible(None, MeshCandidateAsset::test_asset(), old_group, node, ());
+        let retiring = Visible::from_visible(None, MeshCandidateAsset::test_asset(), retiring_group, node, None);
+        let old = Visible::from_visible(None, MeshCandidateAsset::test_asset(), old_group, node, None);
         let mut surface = SurfaceProjection::default();
         assert!(surface.slot.retire_owned(retiring).is_ok());
         let transition = MeshGeometryTransition { source: path, before: document.clone(), after: document,

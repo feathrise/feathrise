@@ -28,7 +28,7 @@ pub struct AnimationDocument {
     pub(super) source: Arc<Source>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
     pub name: String,
     pub channels: Vec<Channel>,
@@ -91,19 +91,25 @@ pub struct PreviewJoint {
 #[derive(Debug)]
 pub(super) struct Source {
     pub path: PathBuf,
+    /// 最近一次解码的只读基线。未编码的网格版本只从 structure 读取。
     pub bytes: Arc<[u8]>,
-    pub json: Value,
-    pub buffers: Vec<Arc<[u8]>>,
-    /// 外链 buffer 和图片属于同一冻结版本；结构重解析不得重新读取磁盘。
-    pub external: Arc<[super::external::FrozenExternal]>,
+    pub structure: Arc<super::GlbStructure>,
+    pub deferred_geometry: bool,
     // 打开时缺失的外链图片可只读查看，但不能冒充完整事务快照。
     pub external_complete: bool,
-    pub chunks: Vec<Chunk>,
+    #[cfg(test)]
+    pub buffers: Vec<Arc<[u8]>>,
     pub original_clips: Vec<Clip>,
     pub morph_nodes: Vec<Option<super::morph::MorphNode>>,
     pub preview_joints: Arc<[PreviewJoint]>,
     pub rest_parents: Vec<bevy::math::Mat4>,
     pub animation_nodes: Vec<usize>,
+}
+
+/// 动画索引与结构共享同一份 JSON、BIN 和外链。只读访问不能改动已进入历史的快照。
+impl std::ops::Deref for Source {
+    type Target = super::GlbStructure;
+    fn deref(&self) -> &Self::Target { &self.structure }
 }
 
 #[derive(Clone, Debug)]

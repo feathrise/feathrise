@@ -189,14 +189,15 @@ impl MeshEditState {
         super::native_source::scene_surface_candidate(target, self.movement.as_ref()?)
     }
 
-    /// 平移沿用公共手势算好的源角坐标。确认后仍由完整 GLB 候选生成唯一可提交的回执。
-    pub(crate) fn scene_drag_positions(&self) -> Option<&[crate::authoring::source_glbs::SourcePrimitivePositionEdit]> {
+    /// 平移沿用公共手势算好的源角坐标。确认由已显示的正式草稿生成唯一可提交的回执。
+    pub(crate) fn drag_positions(&self) -> Option<&[crate::authoring::source_glbs::SourcePrimitivePositionEdit]> {
         let movement = self.movement.as_ref()?;
         if movement.confirm_pending || movement.topology.is_some() || movement.tool != MeshEditTool::Move {
             return None;
         }
-        let MeshDraft::Native { scene_edits, .. } = &movement.preview else { return None; };
-        scene_edits.as_deref()
+        let MeshDraft::Native { change: Some(super::types::NativeChange::Positions(edits)), .. } =
+            &movement.preview else { return None; };
+        Some(edits)
     }
 
     /// 按键接收、实际启动和当帧来源状态只供真实窗口验收区分等待与取消。
@@ -211,17 +212,23 @@ impl MeshEditState {
         (self.validation_pick_press_serial, self.validation_pick_press_handled, &self.validation_pick_press_context)
     }
 
+    #[cfg(feature = "validation")]
+    pub(crate) fn validation_pick_pending(&self) -> bool {
+        self.waiting_pick.as_ref().is_some_and(|pick| pick.serial == self.validation_pick_press_serial)
+    }
+
     /// 手势诊断只读取已保存的输入和任务状态，不启动工作或修改验收结果。
     #[cfg(feature = "validation")]
     pub(crate) fn validation_motion_status(&self) -> String {
-        let candidate = self.native_scene_surface_candidate().map(|candidate| candidate.ticket);
+        let candidate = self.native_scene_surface_candidate().map(|candidate| candidate.ticket)
+            .or_else(|| self.native_surface_candidate().map(|candidate| candidate.ticket));
         let motion = self.movement.as_ref().map(|movement| {
             let (scene_edits, topology_edits) = match &movement.preview {
-                MeshDraft::Native { scene_edits, scene_topology_edits, .. } =>
-                    (scene_edits.as_ref().map(|edits| edits.len()), scene_topology_edits.as_ref().map(|edits| edits.len())),
-                MeshDraft::Scene(_) => (None, None),
+                MeshDraft::Native { change: Some(super::types::NativeChange::Positions(edits)), .. } => (Some(edits.len()), None),
+                MeshDraft::Native { change: Some(super::types::NativeChange::Topology(edits)), .. } => (None, Some(edits.len())),
+                _ => (None, None),
             };
-            format!("起点 {:?}，末输入 {:?}，有效 {}，手势票据 {}，场景点改动 {:?}，拓扑改动 {:?}",
+            format!("起点 {:?}，末输入 {:?}，有效 {}，手势票据 {}，点改动 {:?}，拓扑改动 {:?}",
                 movement.start_cursor, movement.last_input.map(|(point, control, _)| (point, control)),
                 movement.valid, movement.surface_ticket, scene_edits, topology_edits)
         });

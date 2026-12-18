@@ -116,26 +116,26 @@ fn geometry_mode(old: &Value, new: &Value, old_accessors: usize) -> bool {
 }
 
 /// 作者节点只能沿用原材质；以正式事务精确重放，证明其余结构和所有字节均未被改动。
-fn verified_author_geometry(before_bytes: &[u8], after_bytes: &[u8], node: usize,
-    before: &GlbStructure, after: &GlbStructure) -> Result<bool, String> {
+fn verified_author_geometry(before: &GlbStructure, after: &GlbStructure, node: usize) -> Result<bool, String> {
     // 普通 GLB 不走作者读取器，避免对非作者文件施加额外的场景约束。
     if before.json["nodes"][node]["extras"]["feathrise_builtin"].as_str().is_none() {
         return Ok(false);
     }
-    let Some(old) = feathrise_scene_content::read_scene_author_mesh_node(before_bytes, node)? else { return Ok(false); };
-    let Some(new) = feathrise_scene_content::read_scene_author_mesh_node(after_bytes, node)? else { return Ok(false); };
+    let before_bytes = before.encode()?;
+    let Some(old) = feathrise_scene_content::read_scene_author_mesh_node(&before_bytes, node)? else { return Ok(false); };
+    let Some(new) = feathrise_scene_content::read_scene_author_mesh_node(&after.encode()?, node)? else { return Ok(false); };
     let Some(geometry) = new.asset_target.editable_geometry() else { return Ok(false); };
     if old.id != new.id || old.asset_target.with_editable_geometry(geometry)? != new.asset_target {
         return Ok(false);
     }
     let Some(replayed) = feathrise_scene_content::replace_scene_author_mesh(
-        before_bytes, node, &old.id, &old.asset_target, &new.asset_target)? else { return Ok(false); };
+        &before_bytes, node, &old.id, &old.asset_target, &new.asset_target)? else { return Ok(false); };
     let replayed = GlbStructure::from_bytes(&replayed)?;
     Ok(replayed.json == after.json && replayed.binary == after.binary)
 }
 
-/// 只有正式场景读取器能重算并恢复同一个作者配方时，才允许场景根的 hash 随几何更新。
-fn verified_scene_hash(before: &[u8], after: &[u8], old_nodes: &[Value], new_nodes: &[Value], target: usize)
+/// 只允许受信场景根的摘要字段随几何换代；完整配方核验留在文件交接边界。
+fn verified_scene_hash(before: &GlbStructure, after: &GlbStructure, old_nodes: &[Value], new_nodes: &[Value], target: usize)
     -> Result<Option<usize>, String> {
     let mut changed = old_nodes.iter().zip(new_nodes).enumerate()
         .filter(|(index, (old, new))| *index != target && old != new);
@@ -146,30 +146,26 @@ fn verified_scene_hash(before: &[u8], after: &[u8], old_nodes: &[Value], new_nod
         || old["extras"]["feathrise_geometry_hash"].as_str().is_none()
         || new["extras"]["feathrise_geometry_hash"].as_str().is_none()
     { return Ok(None); }
-    let mut unbound = GlbStructure::from_bytes(after)?;
-    unbound.json["nodes"][marker]["extras"]["feathrise_geometry_hash"] =
-        old["extras"]["feathrise_geometry_hash"].clone();
-    let Some(rebound) = feathrise_scene_content::rebind_scene_native_geometry_hash(before, &unbound.encode()?, target)?
-        else { return Ok(None); };
-    let rebound = GlbStructure::from_bytes(&rebound)?;
-    let actual = GlbStructure::from_bytes(after)?;
-    Ok((rebound.json == actual.json && rebound.binary == actual.binary).then_some(marker))
+    let Some((root, hash)) = before.native_scene_hash(after, target)? else { return Ok(None); };
+    Ok((root == marker && hash == new["extras"]["feathrise_geometry_hash"]).then_some(marker))
 }
 
 impl GlbStructure {
     /// 后台验证追加式变更；未知字段、动画、材质、骨架及其他节点必须逐项保持。
     pub fn verify_mesh_geometry_transition(before: &[u8], after: &[u8], node: usize) -> Result<(), String> {
-        let before_bytes = before;
-        let after_bytes = after;
-        let before = Self::from_bytes(before_bytes)?;
-        let after = Self::from_bytes(after_bytes)?;
+        Self::from_bytes(before)?.verify_mesh_geometry_change(&Self::from_bytes(after)?, node)
+    }
+
+    /// 预览、提交与文件核验共用同一组约束，普通节点直接比对已冻结的结构和缓冲。
+    pub fn verify_mesh_geometry_change(&self, after: &Self, node: usize) -> Result<(), String> {
+        let before = self;
         let reject = || "网格结果包含其他结构变更，无法安全沿用原模型根".to_owned();
         let before_chunks = before.chunks.iter().filter(|chunk| !matches!(chunk.kind, super::super::JSON_CHUNK | super::super::BIN_CHUNK));
         let after_chunks = after.chunks.iter().filter(|chunk| !matches!(chunk.kind, super::super::JSON_CHUNK | super::super::BIN_CHUNK));
         if !before_chunks.map(|chunk| (chunk.kind, &chunk.bytes)).eq(after_chunks.map(|chunk| (chunk.kind, &chunk.bytes))) {
             return Err(reject());
         }
-        if verified_author_geometry(before_bytes, after_bytes, node, &before, &after)? { return Ok(()); }
+        if verified_author_geometry(before, after, node)? { return Ok(()); }
         if !same_except(&before.json, &after.json, &["nodes", "meshes", "accessors", "bufferViews", "buffers"])
             || !after.binary.starts_with(&before.binary)
             || !appended(list(&before.json, "accessors")?, list(&after.json, "accessors")?)
@@ -212,7 +208,7 @@ impl GlbStructure {
         let other_nodes_changed = old_nodes.iter().zip(new_nodes).enumerate()
             .any(|(index, (old, new))| index != node && old != new);
         let marker = if other_nodes_changed {
-            verified_scene_hash(before_bytes, after_bytes, old_nodes, new_nodes, node)?
+            verified_scene_hash(before, after, old_nodes, new_nodes, node)?
         } else { None };
         if old_nodes.iter().zip(new_nodes).enumerate().any(|(index, (old, new))|
             if index == node { !same_except(old, new, &["mesh"]) }
@@ -468,6 +464,13 @@ mod tests {
         }]).unwrap());
         let unbound = original.encode().unwrap();
         let after = feathrise_scene_content::rebind_scene_native_geometry_hash(&before, &unbound, 2).unwrap().unwrap();
+        let previous = GlbStructure::from_bytes(&before).unwrap();
+        crate::data::writer::take_glb_encodes();
+        previous.finish_mesh_geometry_change(&mut original, 2).unwrap();
+        previous.verify_mesh_geometry_change(&original, 2).unwrap();
+        assert_eq!(crate::data::writer::take_glb_encodes(), 0);
+        assert_eq!(original.json, GlbStructure::from_bytes(&after).unwrap().json);
+        feathrise_scene_content::verify_scene_author_geometry_preserved(&before, &original.encode().unwrap()).unwrap();
         GlbStructure::verify_mesh_geometry_transition(&before, &after, 2).unwrap();
 
         for (path, value) in [

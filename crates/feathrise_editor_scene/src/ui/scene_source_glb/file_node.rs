@@ -203,7 +203,7 @@ impl FileContext<'_, '_> {
         }
         let before = target.pose;
         let result = structure_edits::queue_from_if_changed(animation, binding, session, documents,
-            &target.document, None, move |structure| match edit {
+            &target.document, move |structure| match edit {
                 FileEdit::Transform(pose) => structure_edits::set_node_pose(structure, index, before, pose),
                 FileEdit::Rename(name) => structure.rename_node(index, &name).map(|_| true),
                 FileEdit::Bake(pose) => structure.bake_mesh_transform(index, pose),

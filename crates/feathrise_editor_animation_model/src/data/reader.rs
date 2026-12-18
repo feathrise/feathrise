@@ -127,9 +127,6 @@ impl AnimationDocument {
             }
             buffers.push(data);
         }
-        let nodes = read_nodes(&json)?;
-        let morph_nodes = read_morph_nodes(&json);
-        let mut clips = Vec::new();
         let mut warnings = Vec::new();
         let mut missing_external_image = false;
         for image in array(&json, "images") {
@@ -146,7 +143,39 @@ impl AnimationDocument {
                 missing_external_image = true;
             }
         }
-        for (clip_index, animation) in array(&json, "animations").iter().enumerate() {
+        let binary = chunks.iter().find(|chunk| chunk.kind == BIN_CHUNK)
+            .map_or_else(Arc::default, |chunk| chunk.bytes.clone());
+        let structure = super::GlbStructure {
+            json, chunks, binary, buffers: buffers.iter().cloned().map(Some).collect(),
+            external: external.finish(),
+        };
+        Self::from_structure_data(path, bytes.into(), Arc::new(structure), buffers, warnings, missing_external_image, false)
+    }
+
+    /// 普通 GLB 的内存编辑已拥有合法的访问器和冻结资源，直接沿用文件读取时的动画、骨架和槽位核验。
+    pub(super) fn from_draft_structure(&self, structure: super::GlbStructure) -> Result<Self, String> {
+        Self::from_frozen_geometry(&self.source.path, self.source.bytes.clone(), Arc::new(structure))
+    }
+
+    /// 表面工具与独立文档共用已核验的几何结构，原文件只作为保存基线。
+    pub(super) fn from_frozen_geometry(path: &Path, base: Arc<[u8]>, structure: Arc<super::GlbStructure>) -> Result<Self, String> {
+        let buffers = structure.read_buffers()?;
+        for (index, data) in buffers.iter().enumerate() {
+            if index_field(&structure.json["buffers"][index], "byteLength")? > data.len() {
+                return Err(format!("buffer {index} 数据短于声明长度"));
+            }
+        }
+        Self::from_structure_data(path, base, structure, buffers, Vec::new(), false, true)
+    }
+
+    fn from_structure_data(path: &Path, bytes: Arc<[u8]>, structure: Arc<super::GlbStructure>, buffers: Vec<Arc<[u8]>>,
+        mut warnings: Vec<String>, missing_external_image: bool, deferred_geometry: bool) -> Result<Self, String> {
+        let glb = !structure.chunks.is_empty();
+        let json = &structure.json;
+        let nodes = read_nodes(json)?;
+        let morph_nodes = read_morph_nodes(json);
+        let mut clips = Vec::new();
+        for (clip_index, animation) in array(json, "animations").iter().enumerate() {
             let name = animation
                 .get("name")
                 .and_then(Value::as_str)
@@ -155,7 +184,7 @@ impl AnimationDocument {
                 .unwrap_or_else(|| format!("动画 {}", clip_index + 1));
             let mut channels = Vec::new();
             for (channel_index, channel) in array(animation, "channels").iter().enumerate() {
-                match read_channel(&json, &buffers, &nodes, &morph_nodes, animation, channel, channel_index) {
+                match read_channel(json, &buffers, &nodes, &morph_nodes, animation, channel, channel_index) {
                     Ok(channel) => channels.push(channel),
                     Err(error) => warnings.push(format!(
                         "{name} · 通道 {}只读保留：{error}",
@@ -176,16 +205,16 @@ impl AnimationDocument {
                 "此文件不是可写的 GLB，仅支持查看".into(),
             );
         }
-        let preview_joints = read_preview_joints(&json, &nodes);
+        let preview_joints = read_preview_joints(json, &nodes);
         let rest_parents = super::joint_pose::rest_parents(&nodes, &preview_joints);
         let mut animation_nodes = if read_only {
             Vec::new()
         } else if !preview_joints.is_empty() {
             preview_joints.iter().map(|joint| joint.node).collect()
-        } else if array(&json, "scenes").is_empty() {
+        } else if array(json, "scenes").is_empty() {
             (0..nodes.len()).collect() // 无 Scene 的纯动作文件仍可用自身骨架创建片段。
         } else {
-            scene0_node_indices(&json)
+            scene0_node_indices(json)
         };
         animation_nodes.sort_unstable();
         // glTF 动画不能指向使用 matrix 的节点，保留这类节点的原始变换。
@@ -195,7 +224,7 @@ impl AnimationDocument {
             warnings,
             read_only,
             source_identity: Arc::new(()),
-            preserved_channel_counts: array(&json, "animations").iter()
+            preserved_channel_counts: array(json, "animations").iter()
                 .map(|animation| array(animation, "channels").len()).collect(),
             removed_clips: Default::default(),
             retained_clips: Default::default(),
@@ -205,12 +234,12 @@ impl AnimationDocument {
             structure_disk: None,
             source: Arc::new(Source {
                 path: path.to_owned(),
-                bytes: bytes.into(),
-                json,
-                buffers,
-                external: external.finish(),
+                bytes,
+                structure,
+                deferred_geometry,
                 external_complete: !missing_external_image,
-                chunks,
+                #[cfg(test)]
+                buffers,
                 original_clips: clips.clone(),
                 morph_nodes,
                 preview_joints: preview_joints.into(),

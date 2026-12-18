@@ -10,7 +10,7 @@ fn multi_fixture(count: usize) -> (App, MeshCandidateAsset, NodeSurfaces, Entity
 
     let (mut app, asset, mesh) = super::super::test_glb::loaded();
     let world = app.world_mut();
-    let handle = world.resource::<Assets<Gltf>>().get(&asset.gltf).unwrap().meshes[0].clone();
+    let handle = world.resource::<Assets<Gltf>>().get(asset.gltf().unwrap()).unwrap().meshes[0].clone();
     {
         let mut meshes = world.resource_mut::<Assets<GltfMesh>>();
         let mut mesh = meshes.get_mut(&handle).unwrap();

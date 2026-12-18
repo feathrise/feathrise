@@ -113,7 +113,7 @@ impl InputFrameTimer {
     }
 }
 
-/// 完整 GLB 的不可变字节由作者版本共享；读取、摘要和逐顶点比较均在后台执行。
+/// 接收冻结版本，在后台取得验收用 GLB 字节并核对摘要和全部顶点。
 pub(super) struct SourceComparison(Task<Result<ComparedSource, String>>);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -125,9 +125,10 @@ pub(super) struct ComparedSource {
 }
 
 impl SourceComparison {
-    pub(super) fn start(before: Arc<Vec<u8>>, after: Arc<Vec<u8>>, node: usize,
-        expected: Arc<Vec<usize>>) -> Self {
+    pub(super) fn start(snapshot: impl FnOnce() -> Result<(Arc<Vec<u8>>, Arc<Vec<u8>>), String> + Send + 'static,
+        node: usize, expected: Arc<Vec<usize>>) -> Self {
         let task = AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async move {
+            let (before, after) = snapshot()?;
             compare_sources(&before, &after, node, &expected)
         });
         Self(task)
@@ -258,7 +259,7 @@ mod tests {
         let old = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
         let mut new = old;
         new[2][0] = 0.5;
-        let mut job = SourceComparison::start(Arc::new(triangle(old)), Arc::new(triangle(new)),
+        let mut job = SourceComparison::start(move || Ok((Arc::new(triangle(old)), Arc::new(triangle(new)))),
             0, Arc::new(vec![2]));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {

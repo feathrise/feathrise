@@ -138,13 +138,14 @@ fn run_history(external_change: bool, promote: bool, change_while_waiting: bool,
         let joint = app.world_mut().spawn((Transform::IDENTITY, GlobalTransform::IDENTITY, ChildOf(root))).id();
         app.world_mut().entity_mut(primitive).insert(SkinnedMesh { joints: vec![joint], ..default() });
     }
-    let mut model = AssetPreviewModelSession::new(1, asset.gltf.clone());
+    let gltf = asset.gltf().expect("初始目录来自完整夹具").clone();
+    let mut model = AssetPreviewModelSession::new(1, gltf.clone());
     model.scene_ready = true;
     model.scene_nodes.insert(0, AssetPreviewSceneNode { entity: root, local_bounds: None });
     let preview = AssetPreviewState { selected_path: Some("fixture.glb".into()), selected_tab: Some(1), render_visible: true,
         content: AssetPreviewContent::Model { handle: default(), root, phase: AssetPreviewPhase::Ready },
         displayed_document: Some(DisplayedModelDocument { document: before.clone(), root, generation: 1,
-            gltf: asset.gltf.clone(), scene: default(), valid: true, complete_root: true }), model: Some(model), ..default() };
+            gltf: gltf.clone(), scene: default(), valid: true, complete_root: true }), model: Some(model), ..default() };
     let media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 1, path: "fixture.glb".into(),
         return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
         framed: false, target: default(), audio_position: 0.0 }),
@@ -346,10 +347,12 @@ fn run_history(external_change: bool, promote: bool, change_while_waiting: bool,
         assert!(prepare(app.world_mut(), &mut surface));
         adopt(app.world_mut(), &mut surface);
         if recover_undo && !external_change && !candidate_removed {
-            let candidate = surface.history.as_ref().and_then(|history| history.full.as_ref()).map(|asset| asset.gltf.id());
-            if let Some(candidate) = candidate && app.world().resource::<Assets<Gltf>>().contains(candidate) {
-                app.world_mut().resource_mut::<Assets<Gltf>>().remove(candidate);
-                candidate_removed = true; // 真实移除当前候选，不修改来源和已确认作者历史。
+            let candidate = surface.history.as_ref().and_then(|history| history.full.as_ref())
+                .and_then(|asset| asset.primitive(app.world(), 0, 0).unwrap());
+            if let Some((_, mesh)) = candidate {
+                assert_ne!(mesh, source);
+                app.world_mut().resource_mut::<Assets<Mesh>>().remove(mesh.id()).expect("真实移除内存候选");
+                candidate_removed = true;
             }
         }
         if change_while_waiting && !waiting_change_done
@@ -515,8 +518,15 @@ fn run_history(external_change: bool, promote: bool, change_while_waiting: bool,
         }
         if surface.history.as_ref().is_some_and(|history| history.published) {
             assert!(!external_change, "作者 before 早于当前实际网格时不能授信旧候选");
-            assert!(Arc::ptr_eq(&app.world().resource::<AssetPreviewState>()
-                .displayed_document.as_ref().unwrap().document, &after));
+            let preview = app.world().resource::<AssetPreviewState>();
+            let displayed = preview.displayed_document.as_ref().unwrap();
+            assert!(Arc::ptr_eq(&displayed.document, &after));
+            assert_eq!(displayed.gltf, gltf, "局部采用不能替换真实来源目录");
+            assert!(!displayed.complete_root);
+            assert_eq!(preview.model.as_ref().unwrap().catalog.gltf, gltf);
+            assert!(surface.history_asset.as_ref().unwrap().gltf().is_none(), "节点历史应直接采用内存网格");
+            assert!(surface.history.as_ref().unwrap().before_asset.as_ref().unwrap().gltf().is_none(),
+                "普通历史的校验基线也不应重新加载 GLB");
             if static_view {
                 // 历史自己的监听归还后，可见静态组仍独立守护实际新原网格和候选。
                 assert!(surface.history.as_mut().unwrap().instance.retire_assets(app.world_mut(), BUDGET));
@@ -553,18 +563,47 @@ fn run_history(external_change: bool, promote: bool, change_while_waiting: bool,
                 app.insert_resource(surface)
                     .init_resource::<super::super::super::draft_projection::DraftProjection>()
                     .add_systems(Update, (super::super::prepare,
-                        super::super::super::draft_projection::prepare).chain());
+                        super::super::super::draft_projection::prepare).chain())
+                    .add_systems(PostUpdate, super::super::adopt.after(mesh_asset_versions::collect));
+                use super::super::super::draft_projection::DraftProjection;
+                // 退出建模后，撤销和重做仍在同一节点交接，不能因空闲一帧自动编码整根。
+                for (action, cursor) in [(None, 1), (Some(PendingAction::Undo), 0), (Some(PendingAction::Redo), 1)] {
+                    if let Some(action) = action {
+                        app.world_mut().resource_mut::<AnimationEditorState>().pending = Some(action);
+                    }
+                    loop {
+                        app.update();
+                        let editor = app.world().resource::<AnimationEditorState>();
+                        let session = &editor.sessions[&fixture.path];
+                        let preview = app.world().resource::<AssetPreviewState>();
+                        assert_eq!(preview.scene_root(), Some(root));
+                        assert!(!app.world().resource::<DraftProjection>().preparing_document(&session.document));
+                        if session.cursor == cursor && !editor.busy() && editor.mesh_geometry_transition.is_none()
+                            && app.world().resource::<SurfaceProjection>().quiescent() {
+                            let displayed = preview.modeling_base_document(&session.document).expect("网格画面必须与历史同版");
+                            assert!(!displayed.complete_root);
+                            let mesh = &app.world().get::<Mesh3d>(primitive).unwrap().0;
+                            let expected = session.document.inspect_structure(|structure| structure.primitive_geometry(0, 0)).unwrap().0;
+                            assert_eq!(positions(app.world(), mesh), expected.iter().map(|point| point.to_array()).collect::<Vec<_>>());
+                            break;
+                        }
+                        assert!(Instant::now() < deadline, "网格历史未完成：{}，{}", editor.status, preview.status);
+                        std::thread::yield_now();
+                    }
+                }
+                assert_eq!(std::fs::read(&fixture.path).unwrap(), disk_before);
+                app.world_mut().resource_mut::<AnimationHost>().weights_own_viewport = true;
                 loop {
                     app.update();
-                    let projection = app.world().resource::<super::super::super::draft_projection::DraftProjection>();
-                    if projection.preparing_document(&after) {
+                    let editor = app.world().resource::<AnimationEditorState>();
+                    let document = &editor.sessions[&fixture.path].document;
+                    if app.world().resource::<DraftProjection>().preparing_document(document) {
                         let preview = app.world().resource::<AssetPreviewState>();
-                        assert_eq!(preview.scene_root(), Some(root), "新根准备期间保留真实局部草稿画面");
-                        assert!(Arc::ptr_eq(&preview.displayed_document.as_ref().unwrap().document, &after));
-                        assert_eq!(app.world().resource::<AnimationEditorState>().sessions[&fixture.path].cursor, 1);
+                        assert_eq!(preview.scene_root(), Some(root), "等待调权所需的完整根时仍保留局部画面");
+                        assert!(preview.modeling_base_document(document).is_some());
                         return;
                     }
-                    assert!(Instant::now() < deadline, "已确认的网格历史未启动完整草稿根");
+                    assert!(Instant::now() < deadline, "调权请求未启动完整草稿根");
                     std::thread::yield_now();
                 }
             }
@@ -583,7 +622,7 @@ fn settled_source_changed_before_first_watch_cannot_adopt_older_glb_history() {
 }
 
 #[test]
-fn confirmed_mesh_history_prepares_a_complete_draft_root_after_modeling() {
+fn confirmed_mesh_history_keeps_local_undo_redo_until_weights_need_a_complete_root() {
     run_history(false, true, false, false, 0, false);
 }
 
@@ -625,7 +664,7 @@ fn confirmed_geometry_rejects_late_results_for_new_session_or_project() {
 }
 
 #[test]
-fn undo_after_candidate_load_failure_restores_exact_visible_history_target() {
+fn undo_after_candidate_mesh_removal_restores_exact_visible_history_target() {
     run_history(false, false, false, false, 0, true);
 }
 

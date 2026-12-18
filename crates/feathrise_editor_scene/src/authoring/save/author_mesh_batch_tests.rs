@@ -113,6 +113,16 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     let (_, changed, _) = read_mesh(root, &target, &draft.source_glb_edits).unwrap();
     assert_eq!(changed[1].0[0], parts[1].0[0] + Vec3::Y);
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let version = draft.source_glb_edits.scene_version(&relative).unwrap();
+    let shown = GlbStructure::from_bytes(&version.surface_preview_bytes().unwrap()).unwrap();
+    assert_eq!(shown.primitive_geometry(node, 1).unwrap().0, parts[1].0);
+    let current = version.structure().unwrap();
+    let surface = block_on(SurfaceInput::new(&session, 1).unwrap().open(root, target.world, &cancel)).unwrap();
+    assert!(Arc::ptr_eq(&surface.document.structure_snapshot().unwrap(), &current));
+    assert_eq!(current.primitive_geometry(node, 1).unwrap().0, changed[1].0);
+    let draft = session.draft.as_mut().unwrap();
+    assert!(draft.source_glb_edits.scene_version(&relative).unwrap().has_deferred_geometry(),
+        "打开 UV 和检查表面不能导致前序移动被编码");
     draft.motion.create("动作").unwrap();
     draft.placements.placements[0].translation[0] = 1.;
     let mut writes = vec![];
@@ -127,6 +137,7 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     assert_eq!(reopened.placements[1].mesh_lod, new.mesh_lod);
     let actual = GlbStructure::from_bytes(&saved).unwrap();
     assert_eq!(actual.node_extra(1,"vendor").unwrap(), Some(&json!({"keep":true})));
+    assert_eq!(actual.primitive_geometry(node, 1).unwrap().0, changed[1].0);
     assert!(actual.primitive_uv(node, 1).unwrap().is_some());
     assert_eq!(bevy::gltf::gltf::Gltf::from_slice(&saved).unwrap().images().count(), 1);
     assert_eq!(SceneMotionDocument::from_glb(&path, saved, &reopened).unwrap().clip_name(), Some("动作"));
@@ -550,12 +561,10 @@ fn main_native_mesh_edits_join_scene_transaction_and_adopt_copied_mesh_identity(
     let (copied_mesh, staged_primitives, _) = read_mesh(root, &target, &staged).unwrap();
     assert_ne!(copied_mesh, first_mesh); // 同一旧选择可读取已验证的写时复制结果。
     assert_eq!(staged_primitives[0].0, moved);
-    let (staged_bytes, _, staged_external) = bevy::tasks::block_on(
-        crate::authoring::source_glbs::freeze_source_async(root, &staged, &relative)).unwrap();
-    let staged_document = staged_external.open_structure(&staged_bytes).unwrap();
+    let version = staged.scene_version(&relative).unwrap();
+    let staged_document = version.structure().unwrap();
     assert_eq!(target.resolved_mesh(&staged_document, &staged).unwrap(), (1, copied_mesh),
         "权重读取与建模共用同一节点的写时复制映射");
-    let version = staged.scene_version(&relative).unwrap();
     let mut copied_target = target.clone();
     copied_target.node.as_mut().unwrap().mesh = Some(copied_mesh as u32);
     assert!(version.confirms_saved_mesh(&target, &copied_target));
@@ -589,8 +598,10 @@ fn main_native_mesh_edits_join_scene_transaction_and_adopt_copied_mesh_identity(
     let source_batch = SourceGlbSave::prepare(root, &draft.source_glb_edits).unwrap();
     assert!(source_batch.writes.is_empty()); // 主场景不能再产生第二个同路径写项。
     assert_eq!(source_batch.paths, vec![relative.clone()]);
+    assert!(draft.source_glb_edits.scene_version(&relative).unwrap().has_deferred_geometry());
     let mut writes = Vec::new();
     let (changed, new_hash, motion, adopted) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    assert!(!draft.source_glb_edits.scene_version(&relative).unwrap().has_deferred_geometry());
     assert!(changed && new_hash.is_some() && motion.is_some());
     assert_eq!(writes.len(), 1);
     let adopted = adopted.expect("写时复制的 mesh 身份须交还场景草稿");

@@ -358,7 +358,7 @@ fn partitioned_scene_point_transaction_reprojects_or_preserves_disk_and_draft() 
     };
     assert_eq!(file.reopen(), bytes, "场景草稿提交不能提前写盘");
     assert!(draft.version(&relative).is_none());
-    let saved = OwnedFile::create(&next.version(&relative).unwrap().bytes);
+    let saved = OwnedFile::create(&next.version(&relative).unwrap().encoded_bytes().unwrap());
     let actual = evidence(&saved.reopen());
     let mut expected = initial.positions.clone();
     expected[0] += Vec3::Z * 0.25;
@@ -400,7 +400,7 @@ fn partitioned_scene_topology_transaction_preserves_other_faces_or_rejects() {
     };
     assert_eq!(file.reopen(), bytes);
     assert!(draft.version(&relative).is_none());
-    let saved = OwnedFile::create(&next.version(&relative).unwrap().bytes);
+    let saved = OwnedFile::create(&next.version(&relative).unwrap().encoded_bytes().unwrap());
     let actual = evidence(&saved.reopen());
     assert_eq!((actual.positions.clone(), actual.indices.clone()),
         (result.primitives[0].positions.clone(), result.primitives[0].indices.clone()));
@@ -537,7 +537,7 @@ fn shared_scene(topology: bool) {
     };
     assert_eq!(file.reopen(), bytes);
     assert!(draft.version(&relative).is_none());
-    let saved = OwnedFile::create(&next.version(&relative).unwrap().bytes);
+    let saved = OwnedFile::create(&next.version(&relative).unwrap().encoded_bytes().unwrap());
     verify_shared_node_change(&initial, &evidence(&saved.reopen()), &expected);
 }
 

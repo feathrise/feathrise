@@ -89,12 +89,16 @@ impl SurfaceInput {
 
     /// 仅物化目标的未保存几何，保留其他摆放的原始节点图及历史编辑。
     pub async fn open(self, root: &Path, world: Mat4, cancel: &AtomicBool) -> Result<SurfaceDraft, String> {
-        let (base, current_hash, external, original) = freeze_source_with_original(root, &self.before, &self.path).await?;
+        let frozen = freeze_source_with_original(root, &self.before, &self.path).await?;
+        // 原生节点只需核对既有场景身份。内置配方转换才需要把最新几何交给 SDK 合并。
+        let builtin = self.record.asset_target.is_builtin_mesh();
+        let base = if builtin { frozen.encoded_bytes().await? } else { frozen.data.base_bytes().clone() };
+        let FrozenSource { data, content_hash: current_hash, external, original, .. } = frozen;
         check_edit_cancel(Some(cancel))?;
         let mut staged = read_scene_placements(&base, &self.path)?;
         if staged.scene_id != self.object.scene_id { return Err("主场景已变化".into()); }
         let mut bytes = None;
-        if self.record.asset_target.is_builtin_mesh() {
+        if builtin {
             if let Some(target) = staged.placements.iter_mut().find(|r| r.id == self.record.id) {
                 if !target.asset_target.is_builtin_mesh() { return Err("内置网格配方已变化".into()); }
                 target.asset_target = self.record.asset_target.clone();
@@ -104,12 +108,16 @@ impl SurfaceInput {
             bytes = replace_scene_author_placements(&base, &self.path, &staged)?;
         }
         // 已加载的场景目录和摘要绑定同一份来源。仅物化了未保存对象时才重建。
-        let (bytes, directory, hash) = if let Some(bytes) = bytes {
+        let (document, directory, hash) = if let Some(bytes) = bytes {
             let directory = self.motion.refresh_file(&root.join(&self.path), &bytes, &staged)?;
             let hash = source_content_hash(&bytes_hash(&bytes), &external);
-            (bytes, directory, hash)
+            (external.open_document(bytes)?, directory, hash)
         } else {
-            (base.as_ref().clone(), self.motion.clone(), current_hash)
+            let document = match data.as_ref() {
+                SourceData::Geometry { structure, .. } if !builtin => external.open_draft_document(&base, structure.clone())?,
+                _ => external.open_document(Arc::unwrap_or_clone(base))?,
+            };
+            (document, self.motion.clone(), current_hash)
         };
         let address = directory.main_file().and_then(|file| file.scene_node(&self.record.id)).ok_or("找不到网格所属场景节点")?;
         let node = address.index;
@@ -118,8 +126,7 @@ impl SurfaceInput {
         }) };
         let original_hash = self.before.scene(&self.path).ok_or("主场景尚未完成来源核验")?.hash.clone();
         check_edit_cancel(Some(cancel))?;
-        let document = Arc::new(external.open_document(bytes)?);
-        Ok(SurfaceDraft { input: self, source, node, document, hash, original_hash, external, original })
+        Ok(SurfaceDraft { input: self, source, node, document: Arc::new(document), hash, original_hash, external, original })
     }
 }
 
@@ -132,6 +139,10 @@ impl SurfaceDraft {
         let input = &self.input;
         let path = &input.path;
         let bytes = Arc::new(next.encode()?);
+        if self.document.has_deferred_geometry() {
+            // 确认表面事务也是一次文件交接。前序几何未单独编码时，仍须核对上一版完整配方。
+            feathrise_scene_content::verify_scene_author_geometry_preserved(self.document.disk_bytes(), &bytes)?;
+        }
         let staged = read_scene_placements(&bytes, path)?;
         let changed = staged.placements.iter().find(|r| r.id == input.record.id).ok_or("修改后场景对象丢失")?;
         if changed.asset_path != *path || !matches!(changed.asset_target,
@@ -171,7 +182,7 @@ impl SurfaceDraft {
         let version = SourceGlbVersion {
             cleanup: None, material_changes,
             original_hash: self.original_hash.clone(), original: self.original.clone(), external: self.external.clone(),
-            content_hash, bytes: bytes.clone(), file,
+            content_hash, data: SourceData::file(bytes.clone()), file,
             original_node_poses: previous.map(|v| v.original_node_poses.clone()).unwrap_or_default(),
             original_scene_meshes: previous.map(|v| v.original_scene_meshes.clone()).unwrap_or_default(),
             geometry_projection: previous.map(|v| v.geometry_projection.clone()).unwrap_or_default().after_edit(Some(self.node)),

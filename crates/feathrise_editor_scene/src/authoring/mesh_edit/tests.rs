@@ -967,8 +967,7 @@ fn save_cancels_stale_scene_glb_gesture_without_consuming_the_shortcut() {
     let source = Arc::new(NativeSource { node: 0, mesh: 0, world: Mat4::IDENTITY,
         editing: Default::default(),
         origin: origin.clone(), primitives: Arc::new(Vec::new()), morph_offsets: None });
-    let preview = MeshDraft::Native { source: source.clone(), positions: None, transforms: None,
-        scene_edits: None, topology: None, scene_topology_edits: None };
+    let preview = MeshDraft::Native { source: source.clone(), change: None };
     {
         let mut state = app.world_mut().resource_mut::<MeshEditState>();
         let movement = state.movement.as_mut().unwrap();

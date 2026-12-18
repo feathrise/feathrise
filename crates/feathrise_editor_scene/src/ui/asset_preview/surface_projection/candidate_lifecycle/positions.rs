@@ -11,23 +11,26 @@ struct Positions {
     flat: bool,
 }
 
-pub(crate) struct PositionFrame {
+struct PositionFrame {
+    handles: Vec<Handle<Mesh>>,
     bounds: Arc<Vec<Aabb>>,
     primitives: BTreeMap<usize, Positions>,
 }
 
 impl PositionFrame {
     /// 只接管能逐角核实、且在既有图元和字节预算内的静态平移。其他模型继续用完整候选。
-    pub(crate) fn prepare(world: &World, base: &NodeSurfaces, edits: &[SourcePrimitivePositionEdit],
+    fn prepare(world: &World, base: &NodeSurfaces, edits: &[SourcePrimitivePositionEdit],
         budget: usize, mut bytes: usize) -> Option<Self> {
         if edits.is_empty() || edits.len() > budget || !base.accepts_primitive_count(edits.len())
             || base.requires_unskinned { return None; }
         let meshes = world.get_resource::<Assets<Mesh>>()?;
+        let mut handles = vec![Handle::default(); edits.len()];
         let mut bounds = vec![Aabb::default(); edits.len()];
         let mut primitives = BTreeMap::new();
         for (&index, &source) in &base.originals {
             let edit = edits.get(index)?;
-            let mesh = meshes.get(&world.get::<Mesh3d>(source)?.0)?;
+            handles[index] = world.get::<Mesh3d>(source)?.0.clone();
+            let mesh = meshes.get(&handles[index])?;
             if edit.primitive != index || mesh.has_morph_targets() || edit.local_linear != Mat3::IDENTITY
                 || edit.positions.len() != edit.expected_positions.len() { return None; }
             // 首帧会复制材质所需的全部顶点属性。预算按真实数据计算，不按焊接后的点数估计。
@@ -50,7 +53,7 @@ impl PositionFrame {
             bounds[index] = Aabb::from_min_max(lo, hi);
             primitives.insert(index, positions);
         }
-        Some(Self { bounds: Arc::new(bounds), primitives })
+        Some(Self { handles, bounds: Arc::new(bounds), primitives })
     }
 }
 
@@ -78,14 +81,23 @@ impl PrimitiveEvidence {
 }
 
 impl<I: Clone + Send + Sync + 'static, M: Default + Send + Sync + 'static> CandidateSlot<I, M> {
+    /// 场景实例与独立标签共用调度预算。超出预算时继续异步准备，不限制模型大小。
+    pub(crate) fn try_preview_positions(&mut self, world: &mut World, base: &NodeSurfaces, node: usize, identity: I)
+        -> Option<Result<CandidateProgress, String>> {
+        let edits = world.get_resource::<crate::authoring::mesh_edit::MeshEditState>()?.drag_positions()?;
+        let frame = PositionFrame::prepare(world, base, edits, super::super::BUDGET, 256 * 1024)?;
+        Some(self.preview_positions(world, base, node, identity, frame))
+    }
+
     /// 首帧沿用已核验的来源资产。未能一次准备完整组时交给退休槽，松手不能误发布半成品。
-    pub(crate) fn preview_positions(&mut self, world: &mut World, base: &NodeSurfaces, node: usize,
-        identity: I, asset: &MeshCandidateAsset, frame: PositionFrame) -> Result<CandidateProgress, String> {
+    fn preview_positions(&mut self, world: &mut World, base: &NodeSurfaces, node: usize,
+        identity: I, mut frame: PositionFrame) -> Result<CandidateProgress, String> {
         if let Some(active) = self.visible.as_mut().filter(|candidate| candidate.is_position_preview()) {
             active.update_positions(world, base, identity, frame, true)?;
             return Ok(CandidateProgress::Ready);
         }
-        if !self.start_with(|| CandidateLifecycle::from_asset(world, identity.clone(), asset.clone(),
+        let asset = MeshCandidateAsset::from_handles(node, std::mem::take(&mut frame.handles));
+        if !self.start_with(|| CandidateLifecycle::from_asset(world, identity.clone(), asset,
             base.node, frame.bounds.clone(), M::default())) { return Ok(CandidateProgress::Pending); }
         let candidate = self.loading.as_mut().unwrap();
         // 静态图元各消耗一个工作单元，最后一次迭代只检查组是否完整。
@@ -107,7 +119,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
 
     /// 同一独占系统内先核完整组再更新，每个图元只在首次拖动时复制一次 Mesh。
     /// 预览没有作者草稿，不能作为确认回执或写回来源。最终候选仍须走原发布校验。
-    pub(super) fn update_positions(&mut self, world: &mut World, base: &NodeSurfaces,
+    fn update_positions(&mut self, world: &mut World, base: &NodeSurfaces,
         identity: I, frame: PositionFrame, visible: bool) -> Result<(), String> {
         group_watch::flush(world);
         if !self.verified(world, base, visible) { return Err("移动预览的原图元或显示组已变化".into()); }

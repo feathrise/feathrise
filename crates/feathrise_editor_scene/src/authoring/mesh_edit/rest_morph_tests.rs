@@ -84,7 +84,7 @@ fn symmetric_rotation_preserves_the_independent_displaced_seam() {
     assert_eq!(transforms[0].affected, [3]);
     assert_eq!(transforms[0].mirrored, [4]);
     assert_eq!(&positions[0][..3], &primitives[0].0[..3]);
-    let preview = source.preview_mesh(Some(&positions), Some(&transforms)).unwrap();
+    let preview = source.preview_mesh(Some(&source.position_change(positions, transforms).unwrap())).unwrap();
     let ids = preview.source_vertices().unwrap();
     let active = preview.vertices[ids[3]];
     assert!(preview.vertices[ids[4]].abs_diff_eq(Vec3::new(-active.x, active.y, active.z), 1e-6));
@@ -105,7 +105,7 @@ fn world_gestures_transform_base_and_default_offset_once() {
         ElementTransform::Rotate { origin, axis: Vec3::Z, radians: 0.6 },
         ElementTransform::Scale { origin, axes: Vec3::new(1.0, 0.0, 1.0), factor: 1.4 }] {
         let (positions, transforms) = native_positions(&primitives, &mesh, &selected, world, transform, &[]).unwrap();
-        let preview = source.preview_mesh(Some(&positions), Some(&transforms)).unwrap();
+        let preview = source.preview_mesh(Some(&source.position_change(positions.clone(), transforms.clone()).unwrap())).unwrap();
         assert_eq!(transforms[0].affected.len(), 6);
         for index in 0..6 {
             let before = world.transform_point3(primitives[0].0[index] + offsets[index]);

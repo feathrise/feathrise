@@ -8,7 +8,7 @@ use super::{
 use super::native_mesh_dense::{CheckSource, ComparedSource, FrameSample, InputFrameTimer, ReadSource, SourceComparison};
 use crate::{
     authoring::{
-        EditorAuthoringSession, EditorCommand,
+        EditorAuthoringSession, EditorCommand, source_glbs::SourceGlbEdits,
         mesh_edit::{MeshEditState, MeshElementKind, validation_pick::{PickProgress, ValidationPickScan}},
     },
     components::SceneEditorViewport,
@@ -29,8 +29,70 @@ use feathrise_scene::ScenePlacementInstance;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, sync::Arc};
 
-const DRAG_OFFSET: DVec2 = DVec2::new(35.0, 15.0);
+pub(super) const DRAG_OFFSET: DVec2 = DVec2::new(35.0, 15.0);
 const DRAG_SAMPLES: u8 = 24;
+
+/// 场景和独立模型使用相同的逐帧判据。窗口可能合并指针事件，只统计画布实际取样的变化。
+#[derive(Default)]
+pub(super) struct DragSamples {
+    origin: DVec2,
+    last_cursor: Option<Vec2>,
+    last_display: Vec<[f32; 3]>,
+    samples: u8,
+    updates: u8,
+    peak_motion: std::time::Duration,
+    diagnostic: Option<String>,
+}
+
+impl DragSamples {
+    fn cursor<C: Component>(world: &mut World) -> Option<Vec2> {
+        world.query_filtered::<&RelativeCursorPosition, With<C>>().single(world).ok()?.normalized
+    }
+
+    pub(super) fn start<C: Component>(world: &mut World, window: Entity, origin: DVec2, before: &[[f32; 3]]) -> Self {
+        let last_cursor = Self::cursor::<C>(world);
+        move_cursor(world, window, origin + DRAG_OFFSET / f64::from(DRAG_SAMPLES));
+        Self { origin, last_cursor, last_display: before.to_vec(), ..default() }
+    }
+
+    pub(super) fn advance<C: Component>(&mut self, world: &mut World, window: Entity, frame: u8,
+        current: Vec<[f32; 3]>) -> Result<bool, String> {
+        let cursor = Self::cursor::<C>(world);
+        let sampled = cursor.is_some() && cursor != self.last_cursor;
+        let updated = current != self.last_display;
+        let edit = world.resource::<MeshEditState>();
+        self.peak_motion = self.peak_motion.max(edit.validation_motion_time);
+        if !edit.moving() { return Err("连续拖动期间手势中断".into()); }
+        if sampled != updated && self.diagnostic.is_none() {
+            self.diagnostic = Some(format!("第 {frame} 帧，取样 {sampled}，显示变化 {updated}，{}，{}，{}",
+                world.resource::<SceneEditorState>().status, edit.validation_motion_status(),
+                world.resource::<crate::ui::scene_source_glb::SceneProjection>().validation_status(world)));
+        }
+        if sampled {
+            self.samples += 1;
+            self.last_cursor = cursor;
+        }
+        if updated {
+            self.updates += 1;
+            self.last_display = current;
+        }
+        if frame == DRAG_SAMPLES {
+            if self.samples < 2 || self.updates != self.samples {
+                return Err(format!("连续拖动 {:?} 的 {DRAG_SAMPLES} 帧中画布位置变化 {} 次，可见网格更新 {} 次，{}",
+                    edit.kind, self.samples, self.updates, self.diagnostic.as_deref().unwrap_or_default()));
+            }
+            return Ok(true);
+        }
+        let offset = DRAG_OFFSET * (f64::from(frame + 1) / f64::from(DRAG_SAMPLES));
+        move_cursor(world, window, self.origin + offset);
+        Ok(false)
+    }
+
+    pub(super) fn proof(&self) -> Value {
+        json!({"frames":DRAG_SAMPLES,"samples":self.samples,"updates":self.updates,
+            "peak_motion_us":self.peak_motion.as_micros()})
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::standalone::validation_fixture) enum Step {
@@ -91,11 +153,8 @@ struct Witness {
     original: Arc<Vec<u8>>,
     before: Vec<[f32; 3]>,
     stage_before: Vec<[f32; 3]>,
-    last_cursor: Option<Vec2>,
-    drag_samples: [u8; 3],
-    last_display: Vec<[f32; 3]>,
-    drag_updates: [u8; 3],
-    peak_motion: std::time::Duration,
+    drag: [DragSamples; 3],
+    check_deferred: bool,
     after: Vec<[f32; 3]>,
     operations: Vec<Value>,
     diagnostic_wait: Option<std::time::Instant>,
@@ -119,8 +178,8 @@ struct DenseWitness {
     read: Option<ReadSource>,
     file_check: Option<CheckSource>,
     file_verified: bool,
-    before: Option<Arc<Vec<u8>>>,
-    after: Option<Arc<Vec<u8>>>,
+    before: Option<SourceGlbEdits>,
+    after: Option<SourceGlbEdits>,
     comparison: Option<SourceComparison>,
     compared: Option<ComparedSource>,
     timing: InputFrameTimer,
@@ -169,13 +228,12 @@ fn dense_pick_timing(world: &World, witness: &mut Witness) -> Result<(), String>
 }
 
 /// 大文件的撤销重做检查不可在帧内逐字节比较；历史必须回到同一冻结版本。
-fn dense_draft_matches(world: &World, expected: Option<&Arc<Vec<u8>>>, original: &Arc<Vec<u8>>) -> bool {
+fn dense_draft_matches(world: &World, expected: Option<&SourceGlbEdits>) -> bool {
     if !dense_mesh_only() { return true; }
     let Some(expected) = expected else { return false; };
     let Some(draft) = world.resource::<EditorAuthoringSession>().draft.as_ref() else { return false; };
     if draft.scene_id.as_str() != "M1-SAMPLE" { return false; }
-    let actual = draft.source_glb_edits.version(target().1).map_or(original, |version| &version.bytes);
-    Arc::ptr_eq(actual, expected)
+    !draft.source_glb_edits.differs_at(expected, target().1)
 }
 
 pub(super) fn begin() -> Step {
@@ -224,6 +282,11 @@ fn advance_inner(
     step: &mut Step,
     witness: &mut Witness,
 ) -> Result<Option<Value>, String> {
+    // 主场景原生节点和外部 GLB 一样检查延迟编码。大网格摘要与 Blender 交接会主动请求字节。
+    if witness.check_deferred && world.resource::<EditorAuthoringSession>().draft.as_ref()
+        .and_then(|draft| draft.source_glb_edits.version(target().1))
+        .is_some_and(|version| !version.has_deferred_geometry())
+    { return Err(format!("场景引用网格在 {step:?} 期间提前生成了完整 GLB")); }
     if dense_mesh_only() && let Some(milliseconds) = witness.dense.timing.observe(
         world.resource::<bevy::diagnostic::FrameCount>().0, world.resource::<Time<Real>>().delta())? {
         let label = witness.dense.timing_label.take().ok_or("大网格输入帧缺少操作身份")?;
@@ -300,6 +363,7 @@ fn advance_inner(
             }
             witness.before = before;
             witness.cursor = cursor;
+            witness.check_deferred = !dense_mesh_only() && !blender_handoff_only();
             witness.undo_len = world.resource::<EditorAuthoringSession>().undo.len();
             key(world, KeyCode::Tab, Key::Tab, None)?;
             Step::Base
@@ -352,8 +416,12 @@ fn advance_inner(
         Step::Selected => {
             dense_pick_timing(world, witness)?;
             let state = world.resource::<MeshEditState>();
-            if !state.selected_only(element_kind(witness.kind), witness.element) {
-                let (sequence, handled, context) = state.validation_pick_press();
+            let (sequence, handled, context) = state.validation_pick_press();
+            // 同源实例正在登记图元时，实际输入会把点击保留至资产收口。等待原按下的
+            // 处理回执，既不补发点击，也不能拿上次相同的选区冒充本次成功。
+            if sequence != witness.pick_press_sequence && state.validation_pick_pending() { return Ok(None); }
+            if sequence == witness.pick_press_sequence || handled != sequence
+                || !state.selected_only(element_kind(witness.kind), witness.element) {
                 return Err(format!("场景源网格未通过窗口选中单个{:?} {}，当前数量 {}；按下已采样 {}，已执行拾取 {}，{context}；窗口目标 {:?}，状态 {:?}",
                     element_kind(witness.kind), witness.element, state.selected_count(), sequence != witness.pick_press_sequence,
                     sequence != witness.pick_press_sequence && handled == sequence, witness.pick,
@@ -364,9 +432,8 @@ fn advance_inner(
             let Some(before) = instance_positions(world, target().0) else { return Ok(None); };
             witness.stage_before = before;
             if dense_mesh_only() {
-                witness.dense.before = Some(world.resource::<EditorAuthoringSession>().draft.as_ref()
-                    .and_then(|draft| draft.source_glb_edits.version(target().1))
-                    .map_or_else(|| witness.original.clone(), |version| version.bytes.clone()));
+                witness.dense.before = world.resource::<EditorAuthoringSession>().draft.as_ref()
+                    .map(|draft| draft.source_glb_edits.clone());
                 witness.dense.comparison = None;
                 witness.dense.compared = None;
                 witness.dense.after = None;
@@ -450,9 +517,8 @@ fn advance_inner(
             witness.last_motion_diagnostic = state.validation_motion_status();
             dense_timing_begin(world, witness, "move_key")?;
             if (!witness.cancelled || witness.kind != 0) && !dense_mesh_only() && !blender_handoff_only() {
-                witness.last_display.clone_from(&witness.stage_before);
-                witness.last_cursor = canvas(world).and_then(|(_, cursor)| cursor.normalized);
-                move_cursor(world, window, witness.cursor + DRAG_OFFSET / f64::from(DRAG_SAMPLES));
+                witness.drag[witness.kind] = DragSamples::start::<SceneEditorViewport>(world, window,
+                    witness.cursor, &witness.stage_before);
                 Step::Drag(1)
             } else {
                 move_cursor(world, window, witness.cursor + DRAG_OFFSET);
@@ -462,42 +528,14 @@ fn advance_inner(
         Step::Drag(frame) => {
             // 连续移动期间直接读当前可见图元。只在指针停下后刷新一次的实现也能通过单落点测试。
             let current = instance_positions(world, target().0).ok_or("连续拖动时缺少完整的可见网格")?;
-            // 窗口后端可覆盖合成事件或合并采样，分开记录发出的帧数、画布实际取样和可见变化。
-            let cursor = canvas(world).and_then(|(_, cursor)| cursor.normalized);
-            let sampled = cursor.is_some() && cursor != witness.last_cursor;
-            if sampled {
-                witness.drag_samples[witness.kind] += 1;
-                witness.last_cursor = cursor;
-            }
-            let edit = world.resource::<MeshEditState>();
-            witness.peak_motion = witness.peak_motion.max(edit.validation_motion_time);
-            if !edit.moving()
-                || !other_matches(world, &witness.stage_before, witness)
+            if !other_matches(world, &witness.stage_before, witness)
                 || world.resource::<EditorAuthoringSession>().undo.len() != witness.undo_len + witness.kind
             {
-                return Err("连续拖动期间手势中断、同源实例变化或提前写入历史".into());
+                return Err("连续拖动期间同源实例变化或提前写入历史".into());
             }
-            let updated = current != witness.last_display;
-            if sampled != updated && witness.drag_samples[witness.kind] == witness.drag_updates[witness.kind] + u8::from(sampled) {
-                witness.last_motion_diagnostic = format!("第 {frame} 帧，取样 {sampled}，显示变化 {updated}，{}，{}，{}",
-                    world.resource::<SceneEditorState>().status, world.resource::<MeshEditState>().validation_motion_status(),
-                    world.resource::<crate::ui::scene_source_glb::SceneProjection>().validation_status(world));
-            }
-            if updated {
-                witness.drag_updates[witness.kind] += 1;
-                witness.last_display = current;
-            }
-            if frame == DRAG_SAMPLES {
-                let updates = witness.drag_updates[witness.kind];
-                let samples = witness.drag_samples[witness.kind];
-                if samples < 2 || updates != samples {
-                    return Err(format!("连续拖动 {:?} 的 {DRAG_SAMPLES} 帧中画布位置变化 {samples} 次，可见网格更新 {updates} 次，{}",
-                        element_kind(witness.kind), witness.last_motion_diagnostic));
-                }
+            if witness.drag[witness.kind].advance::<SceneEditorViewport>(world, window, frame, current)? {
                 Step::Preview
             } else {
-                let offset = DRAG_OFFSET * (f64::from(frame + 1) / f64::from(DRAG_SAMPLES));
-                move_cursor(world, window, witness.cursor + offset);
                 Step::Drag(frame + 1)
             }
         }
@@ -554,7 +592,7 @@ fn advance_inner(
             if world.resource::<MeshEditState>().moving()
                 || instance_positions(world, target().0)
                     .is_none_or(|positions| positions != witness.stage_before)
-                || !dense_draft_matches(world, witness.dense.before.as_ref(), &witness.original)
+                || !dense_draft_matches(world, witness.dense.before.as_ref())
             {
                 return Ok(None);
             }
@@ -611,10 +649,7 @@ fn advance_inner(
             {
                 return Ok(None);
             }
-            let dense_after = if dense_mesh_only() {
-                Some(session.draft.as_ref().and_then(|draft| draft.source_glb_edits.version(target().1))
-                    .ok_or("大网格确认后缺少真实源草稿")?.bytes.clone())
-            } else { None };
+            let edits = session.draft.as_ref().ok_or("确认后缺少场景草稿")?.source_glb_edits.clone();
             let Some(positions) = instance_positions(world, target().0) else {
                 return Ok(None);
             };
@@ -624,10 +659,16 @@ fn advance_inner(
             if dense_mesh_only() {
                 if witness.dense.compared.is_none() {
                     if witness.dense.comparison.is_none() {
-                        let after = dense_after.ok_or("大网格确认后缺少真实源草稿")?;
                         let before = witness.dense.before.clone().ok_or("大网格操作缺少冻结基线")?;
-                        witness.dense.after = Some(after.clone());
-                        witness.dense.comparison = Some(SourceComparison::start(before, after, 0, witness.affected.clone()));
+                        witness.dense.after = Some(edits.clone());
+                        let original = witness.original.clone();
+                        let path = target().1;
+                        // 大模型专项要对照每笔完整 GLB 的摘要，仅在独立验收任务中取得对应字节。
+                        witness.dense.comparison = Some(SourceComparison::start(move || {
+                            let before = before.version(path).map(|v| v.encoded_bytes()).transpose()?.unwrap_or(original);
+                            let after = edits.version(path).ok_or("大网格确认后缺少真实源草稿")?.encoded_bytes()?;
+                            Ok((before, after))
+                        }, 0, witness.affected.clone()));
                     }
                     let Some(result) = witness.dense.comparison.as_mut().unwrap().poll() else { return Ok(None); };
                     witness.dense.compared = Some(result?);
@@ -723,7 +764,7 @@ fn advance_inner(
                 || instance_positions(world, target().0)
                     .is_none_or(|positions| positions != witness.stage_before)
                 || !other_matches(world, &witness.stage_before, witness)
-                || !dense_draft_matches(world, witness.dense.before.as_ref(), &witness.original)
+                || !dense_draft_matches(world, witness.dense.before.as_ref())
             {
                 return Ok(None);
             }
@@ -739,7 +780,7 @@ fn advance_inner(
                 || instance_positions(world, target().0)
                     .is_none_or(|positions| positions != witness.after)
                 || !other_matches(world, &witness.after, witness)
-                || !dense_draft_matches(world, witness.dense.after.as_ref(), &witness.original)
+                || !dense_draft_matches(world, witness.dense.after.as_ref())
             {
                 return Ok(None);
             }
@@ -796,7 +837,7 @@ fn advance_inner(
             if world.resource::<EditorAuthoringSession>().undo.len() != witness.undo_len + witness.kind
                 || instance_positions(world, target().0).as_ref() != Some(&witness.stage_before)
                 || !other_matches(world, &witness.stage_before, witness)
-                || !dense_draft_matches(world, witness.dense.before.as_ref(), &witness.original)
+                || !dense_draft_matches(world, witness.dense.before.as_ref())
             { return Ok(None); }
             chord(world, window, KeyCode::KeyY, "y", ButtonState::Pressed);
             Step::ReleaseExitRedo
@@ -809,7 +850,7 @@ fn advance_inner(
             if world.resource::<EditorAuthoringSession>().undo.len() != witness.undo_len + witness.kind + 1
                 || instance_positions(world, target().0).as_ref() != Some(&witness.after)
                 || !other_matches(world, &witness.after, witness)
-                || !dense_draft_matches(world, witness.dense.after.as_ref(), &witness.original)
+                || !dense_draft_matches(world, witness.dense.after.as_ref())
             { return Ok(None); }
             Step::RevealOther(0)
         }
@@ -937,14 +978,19 @@ fn advance_inner(
             }) {
                 return Ok(None);
             }
+            let deferred = world.resource::<EditorAuthoringSession>().draft.as_ref()
+                .and_then(|draft| draft.source_glb_edits.version(target().1))
+                .is_some_and(|version| version.has_deferred_geometry());
+            if witness.check_deferred && !deferred { return Err("保存前丢失了场景 GLB 的内存网格草稿".into()); }
             return Ok(Some(json!({"startup":{"native_mesh":{
                 "path":target().1,"selection_counts":witness.counts,"before":witness.before,
                 "after":witness.after,"cancel_restored":true,"undo_redo_restored":true,
                 "exit_preserved":true,"exit_undo_redo_restored":true,"instance_switch_preserved":true,"reentry_preserved":true,
-                "instance_sync_in_edit":true,"source_untouched_before_save":true,
+                "instance_sync_in_edit":true,"source_untouched_before_save":true,"deferred_geometry":deferred,
                 "rendered_instances":instances.len(),"operations":witness.operations,
-                "drag":(!dense_mesh_only()).then(|| json!({"frames":DRAG_SAMPLES,"samples":witness.drag_samples,"updates":witness.drag_updates,
-                    "peak_motion_us":witness.peak_motion.as_micros()})),
+                "drag":(!dense_mesh_only()).then(|| json!({"frames":DRAG_SAMPLES,
+                    "samples":witness.drag.each_ref().map(|s| s.samples),"updates":witness.drag.each_ref().map(|s| s.updates),
+                    "peak_motion_us":witness.drag.iter().map(|s| s.peak_motion.as_micros()).max()})),
                 "dense":dense_mesh_only().then(|| json!({
                     "vertices":world.resource::<DenseSampling>().count,
                     "sample_affected":world.resource::<DenseSampling>().affected,
@@ -1077,8 +1123,6 @@ pub(super) fn instance_positions(world: &mut World, id: &str) -> Option<Vec<[f32
 }
 
 pub(super) fn instance_positions_at(world: &mut World, id: &str, source: &str) -> Option<Vec<[f32; 3]>> {
-    let sampling = world.get_resource::<DenseSampling>()
-        .map(|sampling| (sampling.count, sampling.affected.clone()));
     let root = world
         .query::<(Entity, &ScenePlacementInstance)>()
         .iter(world)
@@ -1097,6 +1141,12 @@ pub(super) fn instance_positions_at(world: &mut World, id: &str, source: &str) -
         world.query::<&Children>().query(world).iter_descendants(root)
             .find(|&entity| world.get::<EmbeddedNodeIndex>(entity).is_some_and(|node| node.0 == 0))?
     };
+    visible_positions(world, node)
+}
+
+/// 从真实可见图元按来源索引读取，禁止用手势数据或控制点代替已提交的 Mesh3d 画面。
+pub(super) fn visible_positions(world: &World, node: Entity) -> Option<Vec<[f32; 3]>> {
+    let sampling = world.get_resource::<DenseSampling>();
     let mut pending = vec![node];
     let mut result = BTreeMap::new();
     while let Some(entity) = pending.pop() {
@@ -1126,9 +1176,9 @@ pub(super) fn instance_positions_at(world: &mut World, id: &str, source: &str) -
                 .and_then(|source| world.get::<EmbeddedPrimitive>(source.original)))
             .map(|marker| marker.index)
             .or_else(|| main_mesh_only().then_some(0))?;
-        let positions = if let Some((count, affected)) = &sampling {
-            let sample = FrameSample::capture(positions, affected).ok()?;
-            if sample.count() != *count { return None; }
+        let positions = if let Some(sampling) = sampling {
+            let sample = FrameSample::capture(positions, &sampling.affected).ok()?;
+            if sample.count() != sampling.count { return None; }
             sample.positions().collect()
         } else { positions.clone() };
         if result.insert(primitive, positions).is_some() {

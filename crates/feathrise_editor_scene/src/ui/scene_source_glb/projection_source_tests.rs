@@ -171,11 +171,11 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     let (positions, indices) = &primitives[0];
     let mut moved = positions.clone();
     moved[0] += Vec3::Z;
-    let changes = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
+    let changes: Arc<[SourcePrimitivePositionEdit]> = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
         expected_indices: indices.clone().into(), positions: moved.into(), local_linear: Mat3::IDENTITY,
         affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default() }].into();
     let (draft, _) = source_glbs::edit(&root, &before, target.clone(), SourceGlbOperation::MeshPositions {
-        expected_hash: hash, expected_mesh: mesh, edits: changes,
+        expected_hash: hash.clone(), expected_mesh: mesh, edits: changes.clone(),
     }).unwrap().unwrap();
     // 确认后画面先到而输入仍是旧版，应等待当前作者版本，而不是撤销已确认画面。
     assert!(!presented_history_rebuild(Some(&draft), &before, &draft));
@@ -240,8 +240,12 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     assert!(pending.edits.verify_current(&with_other).is_ok());
     // 即便路径、摘要和字节内容相同，也不能把另一代来源当成悬挂任务持有的版本。
     let mut replacement = with_other.clone();
-    let version = Arc::make_mut(&mut replacement.0).get_mut(&relative).unwrap();
-    version.bytes = Arc::new((*version.bytes).clone());
+    let (copy, _) = source_glbs::edit(&root, &before, target.clone(), SourceGlbOperation::MeshPositions {
+        expected_hash: hash, expected_mesh: mesh, edits: changes,
+    }).unwrap().unwrap();
+    let mut other = copy.version(&relative).unwrap().clone();
+    other.content_hash.clone_from(&draft.version(&relative).unwrap().content_hash);
+    Arc::make_mut(&mut replacement.0).insert(relative.clone(), other);
     for stale in [replacement, before.clone()] {
         set_edits(app.world_mut(), stale);
         assert!(!broadcast_source_current(app.world(), &app.world().resource::<DisplayedIndex>().groups[&key]));

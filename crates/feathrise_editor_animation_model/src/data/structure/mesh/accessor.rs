@@ -103,7 +103,21 @@ impl GlbStructure {
         self.read_accessor(index, true, Some(cancel))
     }
 
+    /// 显示图元通过 gltf reader 借用冻结缓冲。读取前沿用作者事务的布局、压缩回退和稀疏索引检查，
+    /// 不再额外分配一份完整顶点数组。
+    pub fn validate_vertex_accessor_cancellable(&self, index: usize, cancel: &AtomicBool) -> Result<(), String> {
+        self.read_accessor_into(index, false, Some(cancel), None).map(drop)
+    }
+
     fn read_accessor(&self, index: usize, matrix: bool, cancel: Option<&AtomicBool>) -> Result<AttributeData, String> {
+        let mut bytes = Vec::new();
+        let (component_type, normalized, dimensions, count) =
+            self.read_accessor_into(index, matrix, cancel, Some(&mut bytes))?;
+        Ok(AttributeData { component_type, normalized, dimensions, count, bytes })
+    }
+
+    fn read_accessor_into(&self, index: usize, matrix: bool, cancel: Option<&AtomicBool>,
+        mut output: Option<&mut Vec<u8>>) -> Result<(usize, bool, usize, usize), String> {
         check_cancel(cancel)?;
         let accessor = object_at(&self.json, "accessors", index)?;
         let component_type = index_field(accessor, "componentType")?;
@@ -138,25 +152,21 @@ impl GlbStructure {
         }
         let width = dimensions * component_size;
         let length = count.checked_mul(width).ok_or("顶点属性数量溢出")?;
-        let mut bytes = if let Some(view) = accessor.get("bufferView") {
-            self.accessor_view(
-                index_value(view)?,
-                accessor,
-                count,
-                width,
-                component_size,
-                true,
-                cancel,
-            )?
-        } else {
-            if accessor.get("byteOffset").is_some() {
-                return Err("无缓冲的访问器不能指定偏移".into());
-            }
-            let mut bytes = Vec::new();
+        let base = accessor.get("bufferView").map(|view|
+            self.accessor_view(index_value(view)?, accessor, count, width, component_size, true, cancel)).transpose()?;
+        if base.is_none() && accessor.get("byteOffset").is_some() {
+            return Err("无缓冲的访问器不能指定偏移".into());
+        }
+        if let Some(bytes) = output.as_mut() {
             bytes
                 .try_reserve_exact(length)
                 .map_err(|_| "无法为顶点属性分配缓冲")?;
-            if cancel.is_some() {
+            if let Some((source, stride)) = base {
+                for (element, data) in source.chunks(stride).enumerate() {
+                    if element % 4096 == 0 { check_cancel(cancel)?; }
+                    bytes.extend_from_slice(&data[..width]);
+                }
+            } else if cancel.is_some() {
                 // 没有基础缓冲的稀疏访问器需要先补零；分块填充使取消可及时生效。
                 while bytes.len() < length {
                     check_cancel(cancel)?;
@@ -165,8 +175,7 @@ impl GlbStructure {
             } else {
                 bytes.resize(length, 0);
             }
-            bytes
-        };
+        }
         if let Some(sparse) = accessor.get("sparse") {
             let sparse_count = index_field(sparse, "count")?;
             if sparse_count == 0 || sparse_count > count {
@@ -179,7 +188,7 @@ impl GlbStructure {
                 5125 => 4,
                 _ => return Err("稀疏顶点索引类型无效".into()),
             };
-            let sparse_indices = self.accessor_view(
+            let (sparse_indices, _) = self.accessor_view(
                 index_field(indices, "bufferView")?,
                 indices,
                 sparse_count,
@@ -189,7 +198,7 @@ impl GlbStructure {
                 cancel,
             )?;
             let values = sparse.get("values").ok_or("稀疏顶点缺少值")?;
-            let sparse_values = self.accessor_view(
+            let (sparse_values, _) = self.accessor_view(
                 index_field(values, "bufferView")?,
                 values,
                 sparse_count,
@@ -207,21 +216,18 @@ impl GlbStructure {
                 if vertex >= count || previous.is_some_and(|old| vertex <= old) {
                     return Err("稀疏顶点索引越界或未严格递增".into());
                 }
-                bytes[vertex * width..(vertex + 1) * width]
-                    .copy_from_slice(&sparse_values[slot * width..(slot + 1) * width]);
+                if let Some(bytes) = output.as_mut() {
+                    bytes[vertex * width..(vertex + 1) * width]
+                        .copy_from_slice(&sparse_values[slot * width..(slot + 1) * width]);
+                }
                 previous = Some(vertex);
             }
         }
         check_cancel(cancel)?;
-        Ok(AttributeData {
-            component_type,
-            normalized,
-            dimensions,
-            count,
-            bytes,
-        })
+        Ok((component_type, normalized, dimensions, count))
     }
 
+    /// 共享原始切片只覆盖首元素到末元素。稀疏索引和值禁止交错，可在原缓冲上直接分块。
     fn accessor_view(
         &self,
         index: usize,
@@ -231,7 +237,7 @@ impl GlbStructure {
         alignment: usize,
         strided: bool,
         cancel: Option<&AtomicBool>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<(&[u8], usize), String> {
         let view = object_at(&self.json, "bufferViews", index)?;
         let buffer_index = index_field(view, "buffer")?;
         let buffer = self.buffer(buffer_index)?;
@@ -274,16 +280,6 @@ impl GlbStructure {
         check_cancel(cancel)?;
         super::meshopt::verify_fallback(self, view, &buffer[base..view_end])?;
         check_cancel(cancel)?;
-        let length = count.checked_mul(width).ok_or("顶点属性数量溢出")?;
-        let mut output = Vec::new();
-        output
-            .try_reserve_exact(length)
-            .map_err(|_| "无法为顶点属性分配缓冲")?;
-        for element in 0..count {
-            if element % 4096 == 0 { check_cancel(cancel)?; }
-            let start = base + offset + element * stride;
-            output.extend_from_slice(&buffer[start..start + width]);
-        }
-        Ok(output)
+        Ok((&buffer[first..base + end], stride))
     }
 }

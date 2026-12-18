@@ -1520,6 +1520,16 @@ fn run_scene_tree_glb(
             .map_err(|e| e.to_string())?;
         let after: Vec<[f32; 3]> = serde_json::from_value(entry["after"]["positions"].clone())
             .map_err(|e| e.to_string())?;
+        // 独立 GLB 的两次提交必须依次改变全部源角，最后的画面应与所有实例及落盘文件一致。
+        let edit = &entry["mesh_edit"];
+        let motion = &edit["drag"];
+        let versions: [Vec<[f32; 3]>; 3] = serde_json::from_value(edit["versions"].clone())
+            .map_err(|e| format!("独立文件缺少初始网格与两次确认后的可见位置：{e}"))?;
+        if edit["cancel_restored"] != true || edit["undo_redo"] != true || edit["deferred_geometry"] != true
+            || motion["samples"].as_u64().unwrap_or_default() < 2 || motion["updates"] != motion["samples"]
+            || versions[0] != before || versions[2] != after || versions[1].len() != before.len()
+            || versions.windows(2).any(|pair| pair[0].iter().zip(&pair[1]).any(|(a, b)| a == b))
+        { return Err(format!("独立 GLB 的连续预览、延迟编码或逐笔历史与返回场景的网格不符：{edit}")); }
         if ids.len() != 4 || entry["before"]["ids"] != json!(ids) || entry["after"]["ids"] != json!(ids)
             || before.len() != 8 || after.len() != before.len()
             || before.iter().zip(&after).any(|(a, b)| a == b)

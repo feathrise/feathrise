@@ -67,8 +67,8 @@ fn real_flush_during_missing_proof_keeps_unrelated_changes_and_rejects_source_ch
     let mut base = NodeSurfaces::begin_direct(world, node, source, 0).unwrap();
     while !base.wrap_step(world).unwrap() {}
     let bounds = Arc::new(vec![Aabb::from_min_max(Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0))]);
-    let mut candidate: CandidateLifecycle<Option<(Identity, bool)>, ()> =
-        CandidateLifecycle::from_asset(app.world_mut(), None, asset, node, bounds, ());
+    let mut candidate: super::super::PreviewCandidate =
+        CandidateLifecycle::from_asset(app.world_mut(), None, asset, node, bounds, None);
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         app.update();

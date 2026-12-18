@@ -1,4 +1,4 @@
-//! 共用的节点图元候选资源：冻结字节在后台准备，原材质和实例姿态由调用方保留。
+//! 共用的节点图元候选资源：在后台读取当前结构的目标节点，原材质和实例姿态由调用方保留。
 
 use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}}};
 
@@ -10,45 +10,28 @@ use bevy::{
     world_serialization::WorldAsset,
 };
 
-use super::{draft_projection, primitive_copy};
+use super::primitive_copy;
+
+mod geometry;
 use crate::authoring::AuthoringRetirement;
 use feathrise_editor_animation_model::data::GlbStructure;
 
 static NEXT_CANDIDATE: AtomicU64 = AtomicU64::new(1);
 
-/// 所有遍历顶点和编码都由后台调用；不会修改作者文档或原贴图。
+/// 手势和历史直接从同一份结构生成目标图元，不再把整份模型注册成临时文件。
 pub(crate) struct PreparedMeshAsset {
-    pub bytes: Vec<u8>,
+    pub asset: MeshCandidateAsset,
     pub bounds: Vec<Aabb>,
 }
 
-pub(crate) fn prepare(bytes: Vec<u8>, node: usize, unskinned: bool) -> Result<PreparedMeshAsset, String> {
-    prepare_inner(bytes, node, unskinned, None)
-}
-
-pub(crate) fn prepare_cancellable(bytes: Vec<u8>, node: usize, unskinned: bool,
-    cancel: &AtomicBool) -> Result<PreparedMeshAsset, String> {
-    prepare_inner(bytes, node, unskinned, Some(cancel))
-}
-
-fn prepare_inner(bytes: Vec<u8>, node: usize, unskinned: bool,
-    cancel: Option<&AtomicBool>) -> Result<PreparedMeshAsset, String> {
-    let check = || if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
-        Err("网格候选已取消".to_owned())
-    } else { Ok(()) };
-    check()?;
-    // 仅接受调用方已经按同一快照冻结的资源，不能把遗漏的外链替换成占位图。
-    let bytes = draft_projection::check_self_contained(bytes)?;
-    check()?;
-    let mut glb = GlbStructure::from_bytes(&bytes)?;
-    check()?;
-    if unskinned { glb.prepare_unskinned_preview(node)?; }
-    let bytes = if unskinned { glb.encode()? } else { bytes };
-    check()?;
-    // 包围盒与候选使用同一份结构，包含静置预览对网格的调整，避免再次解析整个 GLB。
-    let bounds = primitive_copy::bounds_from_structure(&glb, node, cancel)?;
-    check()?;
-    Ok(PreparedMeshAsset { bytes, bounds })
+pub(crate) fn prepare(structure: &GlbStructure, node: usize, unskinned: bool, cancel: &AtomicBool)
+    -> Result<PreparedMeshAsset, String> {
+    let meshes = geometry::meshes(structure, node, unskinned, cancel)?;
+    if cancel.load(Ordering::Acquire) { return Err("网格候选已取消".into()); }
+    let bounds = primitive_copy::bounds_from_meshes(&meshes, cancel)?;
+    let handles = Vec::with_capacity(meshes.len());
+    let asset = MeshCandidateAsset::Node(Arc::new(NodeAsset { node, pending: meshes.into_iter(), handles }));
+    Ok(PreparedMeshAsset { asset, bounds })
 }
 
 #[cfg(test)]
@@ -76,7 +59,7 @@ mod tests {
                       json!({"images": [{"uri": "texture.png"}]})] {
             let mut value = json!({"asset": {"version": "2.0"}});
             value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-            let error = prepare(glb(value), 0, false).err().expect("未冻结的外链必须被拒绝");
+            let error = super::super::draft_projection::check_self_contained(glb(value)).err().expect("未冻结的外链必须被拒绝");
             assert!(error.contains("外链资源"), "{error}");
         }
     }
@@ -88,7 +71,7 @@ mod tests {
         let world = app.world();
         let registry = world.resource::<EmbeddedAssetRegistry>();
         let asset = MeshCandidateAsset::register(registry, world.resource::<AssetServer>(), b"shared".to_vec());
-        let path = asset.gltf.path().unwrap().path().to_path_buf();
+        let path = asset.gltf().unwrap().path().unwrap().path().to_path_buf();
         let retained = asset.clone();
 
         // 即使第一份退休结果尚未析构，第二份也必须能识别自己是最后的来源持有者。
@@ -109,7 +92,7 @@ mod tests {
         let registry = world.resource::<EmbeddedAssetRegistry>();
         let asset = MeshCandidateAsset::register(registry, world.resource::<AssetServer>(), b"shared".to_vec());
         let scene = asset.scene(world.resource::<AssetServer>()).unwrap();
-        let source = asset.gltf.path().unwrap();
+        let source = asset.gltf().unwrap().path().unwrap();
         let target = scene.path().unwrap();
         assert_eq!(target.source(), source.source());
         assert_eq!(target.path(), source.path());
@@ -136,9 +119,9 @@ mod tests {
         let asset = MeshCandidateAsset::register(app.world().resource::<EmbeddedAssetRegistry>(),
             app.world().resource::<AssetServer>(), bytes);
         let retained = asset.clone();
-        let gltf_id = asset.gltf.id();
-        let gltf_path = asset.gltf.path().unwrap().clone();
-        let registry_path = asset.path.as_ref().clone();
+        let gltf_id = asset.gltf().unwrap().id();
+        let gltf_path = asset.gltf().unwrap().path().unwrap().clone();
+        let registry_path = asset.path().as_ref().clone();
         let frozen = FrozenSceneCandidate::new(asset, app.world().resource::<AssetServer>()).unwrap();
         let scene_id = frozen.scene().id();
         let scene_path = frozen.scene().path().unwrap().clone();
@@ -213,9 +196,16 @@ mod tests {
 
 /// 同一资源可由多个实例持有；调用方须用草稿、节点和实例票据验证后再采用。
 #[derive(Clone)]
-pub(crate) struct MeshCandidateAsset {
-    pub gltf: Handle<Gltf>,
-    path: Arc<PathBuf>,
+pub(crate) enum MeshCandidateAsset {
+    /// 只有整根恢复才需要真实 GLB、Scene0 与外链。
+    File { gltf: Handle<Gltf>, path: Arc<PathBuf> },
+    Node(Arc<NodeAsset>),
+}
+
+pub(crate) struct NodeAsset {
+    node: usize,
+    pending: std::vec::IntoIter<Mesh>,
+    handles: Vec<Handle<Mesh>>,
 }
 
 /// 一份候选完整场景可能被正式计划和多个实例继续引用，必须同原候选路径一起管理。
@@ -244,19 +234,20 @@ impl FrozenSceneCandidate {
     pub(crate) fn scene(&self) -> &Handle<WorldAsset> { &self.scene }
 
     pub(crate) fn same_source(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.asset.path, &other.asset.path) && self.scene.id() == other.scene.id()
+        Arc::ptr_eq(self.asset.path(), other.asset.path()) && self.scene.id() == other.scene.id()
     }
 
     /// 同一候选重复提交时已有来源持有者保活路径，不需要新增一条等待退休记录。
     pub(crate) fn release_duplicate(self, registry: &EmbeddedAssetRegistry, retirement: &mut AuthoringRetirement) {
-        debug_assert!(Arc::strong_count(&self.asset.path) > 1);
+        debug_assert!(Arc::strong_count(self.asset.path()) > 1);
         retirement.push((self.scene, self.asset.retire(registry)));
     }
 }
 
 impl FrozenSceneCandidate {
     pub(crate) fn retire(self, retirement: &mut AuthoringRetirement) -> RetiredSceneCandidate {
-        let Self { asset: MeshCandidateAsset { gltf, path }, scene } = self;
+        let Self { asset: MeshCandidateAsset::File { gltf, path }, scene } = self
+            else { unreachable!("冻结场景只能从完整来源创建") };
         let result = RetiredSceneCandidate { gltf: gltf.id(), scene: scene.id(), path,
             gltf_path: gltf.path().expect("冻结 GLB 候选必须有来源路径").clone(),
             scene_path: scene.path().expect("冻结场景候选必须有来源路径").clone() };
@@ -283,9 +274,35 @@ impl RetiredSceneCandidate {
 
 impl MeshCandidateAsset {
     #[cfg(test)]
+    fn path(&self) -> &Arc<PathBuf> {
+        let Self::File { path, .. } = self else { panic!("节点没有临时文件") };
+        path
+    }
+
+    pub(crate) fn gltf(&self) -> Option<&Handle<Gltf>> {
+        match self { Self::File { gltf, .. } => Some(gltf), Self::Node(_) => None }
+    }
+
+    pub(super) fn from_handles(node: usize, handles: Vec<Handle<Mesh>>) -> Self {
+        Self::Node(Arc::new(NodeAsset { node, pending: Vec::new().into_iter(), handles }))
+    }
+
+    /// 后台已完成属性构建与容量分配。登记期间不共享半成品，整组就绪后才能交给实例。
+    pub(crate) fn upload_step(&mut self, world: &mut World) -> Result<bool, String> {
+        let Self::Node(node) = self else { return Ok(true); };
+        if node.pending.len() == 0 { return Ok(true); }
+        let node = Arc::get_mut(node).ok_or("未完成的网格候选已被共享")?;
+        let mut assets = world.resource_mut::<Assets<Mesh>>();
+        for mesh in node.pending.by_ref().take(super::BUDGET) {
+            node.handles.push(assets.add(mesh));
+        }
+        Ok(node.pending.len() == 0)
+    }
+
+    #[cfg(test)]
     pub(super) fn test_asset() -> Self {
         // 夹具也须使用合法文件名，退休时 Bevy 的内存目录会检查路径末尾。
-        Self { gltf: Handle::default(), path: Arc::new(PathBuf::from("feathrise/glb-surface/test/model.glb")) }
+        Self::File { gltf: Handle::default(), path: Arc::new(PathBuf::from("feathrise/glb-surface/test/model.glb")) }
     }
 
     pub(crate) fn register(registry: &EmbeddedAssetRegistry, server: &AssetServer, bytes: Vec<u8>) -> Self {
@@ -293,22 +310,32 @@ impl MeshCandidateAsset {
         let path = PathBuf::from(format!("feathrise/glb-surface/{serial}/model.glb"));
         let uri = format!("embedded://feathrise/glb-surface/{serial}/model.glb");
         registry.insert_asset(path.clone(), &path, bytes);
-        Self { gltf: server.load(uri), path: Arc::new(path) }
+        Self::File { gltf: server.load(uri), path: Arc::new(path) }
     }
 
     /// 场景根与网格候选必须读取同一份已冻结来源，不能重新按磁盘路径加载。
     pub(crate) fn scene(&self, server: &AssetServer) -> Result<Handle<WorldAsset>, &'static str> {
-        let source = self.gltf.path().ok_or("网格候选缺少可加载来源")?.without_label().into_owned();
+        let source = self.gltf().ok_or("节点网格不含完整场景")?.path().ok_or("网格候选缺少可加载来源")?.without_label().into_owned();
         Ok(server.load(GltfAssetLabel::Scene(0).from_asset(source)))
     }
 
     /// 根资源就绪前返回 None；不存在的节点或图元返回明确错误。
     pub(crate) fn primitive(&self, world: &World, node: usize, primitive: usize)
         -> Result<Option<(usize, Handle<Mesh>)>, String> {
-        if !super::subassets::asset_ready(world.resource::<AssetServer>(), self.gltf.id().untyped(), "网格候选")? {
+        let gltf = match self {
+            Self::Node(asset) => {
+                if node != asset.node { return Err("候选不属于当前节点".into()); }
+                if asset.pending.len() != 0 { return Ok(None); }
+                let handle = asset.handles.get(primitive).ok_or("候选缺少原图元")?;
+                if !world.resource::<Assets<Mesh>>().contains(handle) { return Err("候选网格已移除".into()); }
+                return Ok(Some((asset.handles.len(), handle.clone())));
+            }
+            Self::File { gltf, .. } => gltf,
+        };
+        if !super::subassets::asset_ready(world.resource::<AssetServer>(), gltf.id().untyped(), "网格候选")? {
             return Ok(None);
         }
-        let node_handle = world.resource::<Assets<Gltf>>().get(&self.gltf)
+        let node_handle = world.resource::<Assets<Gltf>>().get(gltf)
             .and_then(|gltf| gltf.nodes.get(node)).cloned().ok_or("候选缺少原节点")?;
         let mesh_handle = world.resource::<Assets<GltfNode>>().get(&node_handle)
             .and_then(|node| node.mesh.clone()).ok_or("候选节点缺少网格")?;
@@ -322,15 +349,18 @@ impl MeshCandidateAsset {
     /// 注册的原字节和强句柄一起交给后台释放，避免大资源在输入帧同步析构。
     pub(crate) fn retire(self, registry: &EmbeddedAssetRegistry) -> RetiredMeshCandidate {
         // 同一候选可能同时被正式画面和外部接管的临时组持有；最后一位持有者退休时才撤销来源。
-        let data = (Arc::strong_count(&self.path) == 1).then(|| registry.remove_asset(self.path.as_ref())).flatten();
-        let Self { gltf, path } = self;
-        // 小的共享票据立即释放；大资源句柄和已移除字节仍交给后台析构。
-        drop(path);
-        RetiredMeshCandidate { _gltf: gltf, _data: data }
+        match self {
+            Self::Node(asset) => RetiredMeshCandidate { _node: Some(asset), _gltf: None, _data: None },
+            Self::File { gltf, path } => {
+                let data = (Arc::strong_count(&path) == 1).then(|| registry.remove_asset(path.as_ref())).flatten();
+                RetiredMeshCandidate { _node: None, _gltf: Some(gltf), _data: data }
+            }
+        }
     }
 }
 
 pub(crate) struct RetiredMeshCandidate {
-    _gltf: Handle<Gltf>,
+    _node: Option<Arc<NodeAsset>>,
+    _gltf: Option<Handle<Gltf>>,
     _data: Option<Data>,
 }

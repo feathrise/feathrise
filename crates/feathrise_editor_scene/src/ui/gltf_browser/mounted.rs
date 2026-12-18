@@ -52,6 +52,13 @@ impl MountedFile {
         Ok(Self::new(path.to_owned(), index))
     }
 
+    /// 直接读取当前网格结构，以便写时复制后立即暴露新的网格编号。
+    pub(crate) fn from_structure(path: &Path, structure: &feathrise_editor_animation_model::data::GlbStructure, cancel: &AtomicBool)
+        -> Result<Arc<Self>, String> {
+        let index = content::from_json(structure.json(), None, cancel)?;
+        Ok(Self::new(path.to_owned(), Arc::new(index)))
+    }
+
     /// 主场景和 SDK 使用同一个默认场景，外部文件仍由 `from_bytes` 固定加载 Scene0。
     pub(crate) fn from_scene_bytes(path: &Path, bytes: &[u8]) -> Result<Arc<Self>, String> {
         let glb = bevy::gltf::gltf::binary::Glb::from_slice(bytes).map_err(|error| error.to_string())?;

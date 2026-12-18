@@ -178,8 +178,12 @@ impl MaterialDraft {
         self.written = self.current.clone();
     }
 
+    pub(super) fn changed(&self) -> bool {
+        !Arc::ptr_eq(&self.current, &self.written) && self.current != self.written
+    }
+
     pub(super) fn encode(&self, json: &mut Value) -> Result<bool, String> {
-        if Arc::ptr_eq(&self.current, &self.written) || self.current == self.written {
+        if !self.changed() {
             return Ok(false);
         }
         let origin = self.origin.as_ref().ok_or("缺少原材质槽布局")?;

@@ -345,7 +345,6 @@ fn input(
                 &session,
                 &documents,
                 &current.source,
-                None,
                 move |doc| {
                     let parent = doc.ensure_scene_zero()?;
                     doc.append_humanoid(parent, spec)?;

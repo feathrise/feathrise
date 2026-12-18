@@ -190,7 +190,6 @@ struct DraftFixture {
     disk: PathBuf,
     original: Vec<u8>,
     edits: SourceGlbEdits,
-    bytes: Arc<Vec<u8>>,
 }
 
 impl DraftFixture {
@@ -211,7 +210,6 @@ impl DraftFixture {
             disk,
             original,
             edits: SourceGlbEdits::default(),
-            bytes: Arc::default(),
         };
         file.write_all(&fixture.original).unwrap();
         drop(file);
@@ -251,14 +249,14 @@ impl DraftFixture {
         let edited = fixture.edits.version(&name).unwrap();
         assert_eq!(
             edited
-                .open_staged_structure()
+                .structure()
                 .unwrap()
                 .primitive_geometry(0, 0)
                 .unwrap()
                 .0,
             moved
         );
-        fixture.bytes = edited.bytes.clone();
+        assert!(edited.has_deferred_geometry());
         let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
         draft.source_glb_edits = fixture.edits.clone();
         app.insert_resource(EditorAuthoringSession {
@@ -278,7 +276,7 @@ impl DraftFixture {
         let current = current
             .version(self.disk.file_name().unwrap().to_str().unwrap())
             .unwrap();
-        assert!(Arc::ptr_eq(&current.bytes, &self.bytes));
+        assert!(current.same_revision(self.edits.version(self.disk.file_name().unwrap().to_str().unwrap()).unwrap()));
         assert_eq!(fs::read(&self.disk).unwrap(), self.original);
     }
 }

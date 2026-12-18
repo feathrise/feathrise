@@ -222,7 +222,7 @@ pub(super) fn input(
                 let edit = (action != Bind).then(|| tool.command(action, &joints)).transpose()?;
                 let bind = operations.bind_manual;
                 structure_edits::queue_from_if_changed(&mut animation, binding, session.as_deref().ok_or("缺少工程文档")?,
-                    &documents, &doc, None, move |structure| {
+                    &documents, &doc, move |structure| {
                         if let Some(edit) = edit { structure.edit_joint(edit)?; }
                         else { bind(structure)?; }
                         Ok(true)

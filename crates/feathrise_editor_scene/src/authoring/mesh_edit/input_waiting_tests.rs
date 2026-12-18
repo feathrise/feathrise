@@ -25,9 +25,18 @@ fn waiting_app() -> (App, Entity, Entity, Entity) {
     };
     let frame = NativeFrame { origin: origin.clone(), root, node: 0, entity: root, world: Mat4::IDENTITY,
         busy: false, ready: false, base_ready: false, waiting_for_assets: true, base_error: None };
-    app.world_mut().resource_mut::<MeshEditState>().target = Some(EditTarget::Native(NativeTarget {
-        origin, root, node: 0, entity: root, world: Mat4::IDENTITY, source: None,
-        author: Some(record), pending_commit: None, pending_selection: None,
+    // 场景引用 GLB 的等待测试也要有真实源角映射。小网格同帧就能产出位置，
+    // 必须证明后续等待的是显示回执，而非仅因后台任务还没算完。
+    let mut state = app.world_mut().resource_mut::<MeshEditState>();
+    let cube = state.world_mesh.as_ref().unwrap();
+    let indices = (0..cube.faces().len()).flat_map(|face| cube.face_triangles(face).unwrap())
+        .flatten().map(|&index| index as u32).collect();
+    let (native, mesh) = super::super::native_source::NativeSource::from_parts(origin.clone(), 0, Mat4::IDENTITY,
+        (0, vec![(cube.vertices.clone(), indices)], vec![None], Default::default())).unwrap();
+    state.world_mesh = Some(mesh);
+    state.target = Some(EditTarget::Native(NativeTarget {
+        origin, root, node: 0, entity: root, world: Mat4::IDENTITY, source: Some(Arc::new(native)),
+        author: None, pending_commit: None, pending_selection: None,
     }));
     app.insert_resource(TestSceneFrame(frame));
     (app, root, node, window)
@@ -87,7 +96,7 @@ fn failed_scene_projection_keeps_the_cause_and_allows_exit() {
 
 #[test]
 fn native_edge_loop_requests_bridge_two_skin_boundaries_and_reopen_as_quads() {
-    use super::super::native_source::{NativeSource, apply_topology};
+    use super::super::native_source::NativeSource;
     use crate::authoring::source_glbs::read_editable_geometry;
     use feathrise_editor_animation_model::data::{
         GlbStructure, PrimitiveTopologyEdit, VertexSource, tests::skin_partition_fixture,
@@ -127,10 +136,10 @@ fn native_edge_loop_requests_bridge_two_skin_boundaries_and_reopen_as_quads() {
     tests::preview_shape(&mut app, node, ShapeEdit::Bridge);
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().unwrap();
-    let MeshDraft::Native { source, topology: Some(result), scene_topology_edits: Some(_), .. } = &movement.preview
+    let MeshDraft::Native { source, change: Some(super::super::types::NativeChange::Topology(result)) } = &movement.preview
         else { panic!("桥接必须产生完整原生拓扑预览") };
     // 无窗口夹具不伪造显示回执。用与文件提交相同的 GLB 写入器验证候选，重新解码检查连通性。
-    assert!(apply_topology(&mut glb, source.node, source.mesh, &source.primitives, result).unwrap());
+    assert!(crate::authoring::source_glbs::apply_topology(&mut glb, source.node, source.mesh, result).unwrap());
     let saved = glb.encode().unwrap();
     GlbStructure::verify_mesh_geometry_transition(&before, &saved, frame.node).unwrap();
     let (source, closed) = load(&GlbStructure::from_bytes(&saved).unwrap());

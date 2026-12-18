@@ -113,6 +113,14 @@ impl GlbExternalSnapshot {
         AnimationDocument::from_bytes_with_external(&self.path, bytes, Some(&self.entries))
     }
 
+    /// 已验证的场景几何可直接作为 UV、材质等只读入口的文档来源，禁止混用其他版本的外链。
+    pub fn open_draft_document(&self, base: &[u8], structure: Arc<super::GlbStructure>) -> Result<AnimationDocument, String> {
+        if !base.starts_with(b"glTF") || structure.chunks.is_empty() || snapshot_digest(&structure.external) != self.digest {
+            return Err("网格草稿与冻结的 GLB 或外链不一致".into());
+        }
+        AnimationDocument::from_frozen_geometry(&self.path, base.into(), structure)
+    }
+
     /// 结构和网格读取共享同一冻结版本；外链修改不会改变已打开的草稿。
     pub fn open_structure(&self, bytes: &[u8]) -> Result<super::GlbStructure, String> {
         let document = self.open_document(bytes.to_vec())?;
@@ -172,6 +180,18 @@ pub(super) fn image_mime(uri: &str, bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+impl super::GlbStructure {
+    /// 显示副本必须嵌入外链，也必须正规化 Bevy 无法直接解转义的二进制 data URI。
+    pub fn requires_self_contained_preview(&self) -> bool {
+        !self.external.is_empty() || ["buffers", "images"].iter().any(|key| {
+            array(&self.json, key).iter().any(|item| {
+                item.get("uri").and_then(serde_json::Value::as_str)
+                    .is_some_and(|uri| uri.starts_with("data:") && uri.contains('%'))
+            })
+        })
+    }
+}
+
 impl AnimationDocument {
     /// 预览监听只按已冻结的工程文件身份认领外链变更，不在帧内重读或遍历所有 URI。
     pub fn references_external(&self, path: &Path) -> bool {
@@ -182,13 +202,7 @@ impl AnimationDocument {
 
     /// 判断显示副本是否需要改写 URI；可在后台冻结文档时复用，避免每次手势重解析普通 GLB。
     pub fn requires_self_contained_preview(&self) -> bool {
-        // Bevy 会先把整个 URI 解转义为 UTF-8，百分号编码的二进制必须只在显示副本中转为 base64。
-        !self.source.external.is_empty() || ["buffers", "images"].iter().any(|key| {
-            super::reader::array(&self.source.json, key).iter().any(|item| {
-                item.get("uri").and_then(serde_json::Value::as_str)
-                    .is_some_and(|uri| uri.starts_with("data:") && uri.contains('%'))
-            })
-        })
+        self.source.structure.requires_self_contained_preview()
     }
 
     /// 独立 GLB 的未保存草稿也使用打开时冻结的资源，预览不访问已变化的磁盘文件。

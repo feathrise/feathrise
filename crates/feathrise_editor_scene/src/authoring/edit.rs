@@ -68,14 +68,11 @@ impl DirectMeshPreview {
                 return Ok(true);
             };
             let version = version.clone();
-            self.source = Some(AsyncComputeTaskPool::get().spawn(async move {
-                let bytes = version.preview_bytes()?;
-                Ok(std::sync::Arc::try_unwrap(bytes).unwrap_or_else(|bytes| bytes.as_ref().clone()))
-            }));
+            self.source = Some(AsyncComputeTaskPool::get().spawn(async move { version.surface_preview_bytes() }));
         }
         let Some(ready) = self.source.as_mut().and_then(check_ready) else { return Ok(false); };
         let asset = MeshCandidateAsset::register(registry.ok_or("缺少内嵌资源目录")?, server, ready?);
-        record.asset_path = asset.gltf.path().expect("候选已登记").without_label().to_string();
+        record.asset_path = asset.gltf().unwrap().path().expect("候选已登记").without_label().to_string();
         self.builder = SceneDirectMeshBuilder::for_record(record).ok_or("网格图元已失效")?;
         commands.entity(self.owner).insert(DirectSurfaceAsset(Some(asset)));
         self.record = None;

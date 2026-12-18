@@ -329,7 +329,7 @@ fn both_open_commands_reconcile_a_previously_saved_model_tab() {
     let (mut original, _) = fixture.main_scene(vec![crate::viewport::placement_move::interaction_tests::record()]);
     fixture.model("other.glb");
     original.source_glb_edits = fixture.stage(&original.source_glb_edits, "other.glb", "独立草稿");
-    let other = original.source_glb_edits.version("other.glb").unwrap().bytes.clone();
+    let other = original.source_glb_edits.version("other.glb").unwrap().clone();
     let relative = original.placements_path();
     let path = fixture.0.join(&relative);
     let mut model = AnimationDocument::load(&path).unwrap();
@@ -388,7 +388,7 @@ fn both_open_commands_reconcile_a_previously_saved_model_tab() {
         let draft = world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap();
         assert_eq!(draft.motion.foreign_clip_count() + draft.motion.clip_count(), 1);
         assert!(world.resource::<SceneEditorState>().dirty);
-        assert!(Arc::ptr_eq(&draft.source_glb_edits.version("other.glb").unwrap().bytes, &other));
+        assert!(draft.source_glb_edits.version("other.glb").unwrap().same_revision(&other));
         assert!(!world.resource::<systems::BlenderMeshSession>().has_open_session());
     }
 }
@@ -401,7 +401,7 @@ fn saves_only_the_target_source_from_a_parked_document() {
     let before = SourceGlbEdits::default();
     let edited_a = fixture.stage(&before, "a.glb", "模型甲");
     let edited_ab = fixture.stage(&edited_a, "b.glb", "模型乙");
-    let expected = edited_ab.version("a.glb").unwrap().bytes.clone();
+    let expected = edited_ab.version("a.glb").unwrap().encoded_bytes().unwrap();
     let mut draft = test_heightfield_draft(Arc::new(vec![0; 121]));
     draft.source_glb_edits = edited_ab.clone();
     let scene = draft.scene_id.clone();
@@ -430,7 +430,7 @@ fn saves_only_the_target_source_from_a_parked_document() {
         let draft = session.draft.as_mut().unwrap();
         let before = draft.source_glb_edits.clone();
         let after = fixture.stage(&before, "b.glb", "模型乙又一次编辑");
-        let keep = after.version("b.glb").unwrap().bytes.clone();
+        let keep = after.version("b.glb").unwrap().clone();
         draft.source_glb_edits = after.clone();
         session.undo.push(source_command(before, after));
         session.revision += 1;
@@ -446,7 +446,7 @@ fn saves_only_the_target_source_from_a_parked_document() {
     assert!(parked.dirty);
     let edits = &parked.session.draft.as_ref().unwrap().source_glb_edits;
     assert!(edits.version("a.glb").is_none());
-    assert!(Arc::ptr_eq(&edits.version("b.glb").unwrap().bytes, &keep));
+    assert!(edits.version("b.glb").unwrap().same_revision(&keep));
     let [EditorCommand::SourceGlbsChanged { before, after, .. },
         EditorCommand::SourceGlbsChanged { before: second_before, after: second_after, .. }] = parked.session.undo.commands_for_test() else {
         panic!("另一份来源在写盘前后的两次编辑均应保留");
@@ -475,7 +475,7 @@ fn a_written_receipt_keeps_a_newer_draft_of_the_same_file() {
     assert!(error.contains("目标 GLB 草稿已变化"));
     let current = &world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap().source_glb_edits;
     current.verify_current(&replacement).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), *submitted.version("a.glb").unwrap().bytes);
+    assert_eq!(std::fs::read(&path).unwrap(), *submitted.version("a.glb").unwrap().encoded_bytes().unwrap());
 }
 
 #[test]
@@ -556,8 +556,7 @@ fn main_placement_discard_preserves_other_gltf_and_rejects_a_stale_confirmation(
     let official = read_scene_placements(&original, &relative).unwrap();
     assert_eq!(draft.placements.placements[0], original_record);
     assert_eq!(draft.placements.placements, official.placements);
-    assert!(Arc::ptr_eq(&draft.source_glb_edits.version("other.glb").unwrap().bytes,
-        &other.version("other.glb").unwrap().bytes));
+    assert!(!draft.source_glb_edits.differs_at(&other, "other.glb"));
     assert_eq!(session.undo.len(), 1);
     assert!(Arc::ptr_eq(&draft.glb_deletions, &pending_files));
     let remaining = session.placement_deletions.snapshots();

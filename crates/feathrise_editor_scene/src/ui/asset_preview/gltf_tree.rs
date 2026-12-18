@@ -1106,7 +1106,9 @@ impl TreeInput<'_> {
         modifiers: TreeModifiers) -> bool {
         if !self.allowed(editor) || !self.current() { return false; }
         let Some(state) = self.state.as_mut().filter(|s| s.revision == revision) else { return false; };
-        if state.result().and_then(|result| result.as_ref().ok()).and_then(|tree| tree.tree_depth(index)).is_none() { return false; }
+        // 精简显示把图元收在所属节点下。工具仍须选中原图元，树只把高亮投到可见节点。
+        if state.result().and_then(|result| result.as_ref().ok())
+            .and_then(|tree| tree.view_target(index, tree.compact())).is_none() { return false; }
         let modifiers = if sidebar.right == EditorRightSidebarTab::Weights { Default::default() } else { modifiers };
         state.select_rows(index, visible, modifiers);
         self.inspect_row(index, editor, sidebar, false, modifiers);
@@ -1486,6 +1488,47 @@ mod selection_tests {
 
     fn collect_picks(mut reader: MessageReader<super::super::weights::TreePick>, mut picks: ResMut<Picks>) {
         picks.0.extend(reader.read().copied());
+    }
+
+    #[test]
+    fn compact_tree_keeps_the_requested_primitive_and_highlights_its_owner() {
+        use bevy::ecs::system::RunSystemOnce;
+        let path = "models/skin.glb";
+        let documents = DocumentState::default();
+        let directory = EditorGltfBrowserState::default().load_test_file(documents.asset_root(), path, serde_json::json!({
+            "scenes":[{"nodes":[0]}], "nodes":[{"mesh":0}], "meshes":[{"primitives":[{}, {}]}]
+        }));
+        let source = Source::new(documents.asset_root(), path, 7, Some(&directory));
+        let primitive = directory.morph_row(0, Some(1)).unwrap();
+        let owner = directory.node_row(0).unwrap();
+        let mut rows = data::Tree::new(directory, &AtomicBool::new(false)).unwrap();
+        rows.set_compact(true);
+        assert!(rows.tree_depth(primitive).is_none());
+        let mut world = World::new();
+        world.insert_resource(documents);
+        world.insert_resource(TreeState { last_central_glb: Some(4), selected: Some(source.clone()),
+            complete: Some((source, Ok(rows))), revision: 5, ..default() });
+        world.insert_resource(AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
+            id: 4, path: path.into(), return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+            framed: true, target: default(), audio_position: 0.0,
+        }), ..default() });
+        world.insert_resource(AssetPreviewState { selected_path: Some(path.into()), selected_tab: Some(4),
+            model: Some(AssetPreviewModelSession::new(7, Handle::default())), ..default() });
+        world.init_resource::<GlbTreeSelection>();
+        world.init_resource::<PresetWorkspaceState>();
+        world.resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
+        world.run_system_once(move |mut input: TreeInput| {
+            let mut editor = SceneEditorState::default();
+            editor.open = true;
+            let mut sidebar = SceneEditorSidebarState::default();
+            assert!(!input.select_row(4, primitive, 0, &mut editor, &mut sidebar, default()));
+            assert!(input.select_row(5, primitive, 0, &mut editor, &mut sidebar, default()));
+        }).unwrap();
+        assert_eq!(world.resource::<TreeState>().selected_row, Some(primitive));
+        world.run_system_once(move |view: TreeView| {
+            let row = view.row(0).unwrap();
+            assert!(row.selected && row.raw == owner);
+        }).unwrap();
     }
 
     #[test]

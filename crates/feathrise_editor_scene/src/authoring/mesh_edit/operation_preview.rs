@@ -304,9 +304,8 @@ pub(super) fn pointer_preview(
             let Some(result) = result else {
                 return Ok((movement.before.clone(), None));
             };
-            let scene_topology_edits = source.scene_topology_edits(&result.primitives)?;
-            return Ok((MeshDraft::Native { source: source.clone(), positions: None, transforms: None,
-                scene_edits: None, topology: Some(result.primitives), scene_topology_edits },
+            let change = source.topology_change(result.primitives)?;
+            return Ok((MeshDraft::Native { source: source.clone(), change: Some(change) },
                 Some((result.mesh, result.selected))));
         }
         return topology_preview(movement, mesh, kind, cursor, control).map(|draft| (MeshDraft::Scene(draft), None));
@@ -338,10 +337,8 @@ pub(super) fn native_draft(
     // 在计算候选的后台任务中判断空操作，避免为没有变化的草稿增加一笔历史。
     let changed = positions.iter().zip(source.primitives.iter()).any(|(after, (before, _))| after != before)
         || transforms.iter().enumerate().any(|(p, part)| part.edit(p).changes_frames());
-    let scene_edits = if changed { source.scene_edits(&positions, &transforms)? } else { None };
-    Ok(MeshDraft::Native { source: source.clone(), positions: changed.then(|| std::sync::Arc::new(positions)),
-        transforms: changed.then(|| std::sync::Arc::new(transforms)),
-        scene_edits, topology: None, scene_topology_edits: None })
+    let change = changed.then(|| source.position_change(positions, transforms)).transpose()?;
+    Ok(MeshDraft::Native { source: source.clone(), change })
 }
 
 pub(super) fn pointer_transform(

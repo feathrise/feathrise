@@ -208,7 +208,7 @@ fn advance_inner(world: &mut World, step: &mut Step, run: &mut Run) -> Result<Op
                 Some(edit) => {
                     let before = positions(&edit, "before")?;
                     let after = positions(&edit, "after")?;
-                    let digest = draft_digest(world).ok_or("原生建模没有产生未保存源草稿")?;
+                    let digest = draft_digest(world)?.ok_or("原生建模没有产生未保存源草稿")?;
                     if before == after || digest == run.original || file_digest(&run.assets.join(ASSET_PATH))? != run.original {
                         return Err("退出建模时必须保留真实草稿，且磁盘仍为原 GLB".into());
                     }
@@ -263,7 +263,7 @@ fn advance_inner(world: &mut World, step: &mut Step, run: &mut Run) -> Result<Op
         Step::Cancelled => {
             if dialog_button(world, Visit::Cancel).is_some() { return Ok(None); }
             let draft = run.draft.as_ref().ok_or("取消检查缺少原草稿")?;
-            if draft_digest(world).as_deref() != Some(&draft.digest) || history(world) != draft.history
+            if draft_digest(world)?.as_deref() != Some(&draft.digest) || history(world) != draft.history
                 || file_digest(&run.assets.join(ASSET_PATH))? != run.original || active(world)
                 || run.output.join("blender-discard.started").exists()
                 || save_sequence(world) != run.save_sequence
@@ -283,7 +283,7 @@ fn advance_inner(world: &mut World, step: &mut Step, run: &mut Run) -> Result<Op
             if run.checked_start != Some(visit) && run.output.join(format!("{}.started", visit.phase())).exists() {
                 // 保存先落盘；放弃则保留原草稿，直到 Blender 确认已成功导入磁盘版本。
                 let expected_draft = (visit == Visit::Discard).then_some(draft.digest.as_str());
-                if draft_digest(world).as_deref() != expected_draft || world.resource::<EditorAuthoringSession>().saving
+                if draft_digest(world)?.as_deref() != expected_draft || world.resource::<EditorAuthoringSession>().saving
                     || file_digest(&run.assets.join(ASSET_PATH))? != *digest
                 {
                     return Err("Blender 导入前的草稿和磁盘版本不符合所选处理方式".into());
@@ -304,7 +304,7 @@ fn advance_inner(world: &mut World, step: &mut Step, run: &mut Run) -> Result<Op
             {
                 return Err(format!("Blender 没有导入经过所选处理的 GLB：{import}"));
             }
-            if draft_digest(world).is_some() || native_mesh::instance_positions(world, MODEL).as_ref() != Some(expected) {
+            if draft_digest(world)?.is_some() || native_mesh::instance_positions(world, MODEL).as_ref() != Some(expected) {
                 return Ok(None); // 等正式系统领取导入回执、清理已放弃草稿并更新同源画面。
             }
             if visit == Visit::Save {
@@ -429,9 +429,10 @@ fn save_sequence(world: &World) -> u64 {
     world.resource::<EditorAuthoringSession>().successful_save_sequence
 }
 
-fn draft_digest(world: &World) -> Option<String> {
-    let version = world.resource::<EditorAuthoringSession>().draft.as_ref()?.source_glb_edits.version(ASSET_PATH)?;
-    Some(bytes_hash(version.bytes.as_slice()))
+fn draft_digest(world: &World) -> Result<Option<String>, String> {
+    world.resource::<EditorAuthoringSession>().draft.as_ref()
+        .and_then(|draft| draft.source_glb_edits.version(ASSET_PATH))
+        .map(|version| version.encoded_bytes().map(|bytes| bytes_hash(&bytes))).transpose()
 }
 
 fn file_digest(path: &Path) -> Result<String, String> {

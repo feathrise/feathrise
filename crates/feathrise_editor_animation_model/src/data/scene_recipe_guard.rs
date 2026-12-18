@@ -1,18 +1,10 @@
 //! 场景作者配方与标准网格共存时，普通原生网格写入不能让整份配方静默失效。
 
-use super::{AnimationDocument, GlbParent, GlbStructure};
+use super::{AnimationDocument, GlbStructure};
 
 /// 后台读取和几何事务共用。只有场景几何哈希仍有效且实际存在作者配方时才阻止普通写入。
 pub fn verify_scene_mesh_edit(structure: &GlbStructure) -> Result<(), String> {
-    let Some(scene) = structure.scene_index() else { return Ok(()); };
-    let mut marked = false;
-    for root in structure.children(GlbParent::Scene(scene))? {
-        if structure.node_extra(root.index, "feathrise_scene_id")?.is_some() {
-            marked = true;
-            break;
-        }
-    }
-    if !marked { return Ok(()); }
+    if !structure.has_scene_marker()? { return Ok(()); }
 
     // 复用场景正式读回：它同时核验文件几何哈希、节点 mesh 身份和作者配方。
     // 这里若直接改任一图元会使文件级 hash 失效，连未选对象的多边面身份也会丢失。
@@ -27,16 +19,16 @@ pub fn verify_scene_mesh_edit(structure: &GlbStructure) -> Result<(), String> {
 
 /// 尚未保存的动画或材质可能改变 BIN，先核对磁盘基线，不能把暂时失效的配方误认为普通三角。
 pub fn verify_scene_document_mesh_edit_base(document: &AnimationDocument) -> Result<(), String> {
-    verify_scene_mesh_edit(&GlbStructure::from_bytes(document.disk_bytes())?)?;
     if !std::sync::Arc::ptr_eq(document.disk_bytes(), &document.source.bytes) {
-        verify_scene_mesh_edit(&GlbStructure::from_bytes(&document.source.bytes)?)?;
+        verify_scene_mesh_edit(&GlbStructure::from_bytes(document.disk_bytes())?)?;
     }
-    Ok(())
+    verify_scene_mesh_edit(&document.source.structure)
 }
 
 /// 同一场景还可以含普通原生网格，只有目标节点的有效作者配方需要走场景精度。
 pub fn verify_scene_mesh_node_edit(structure: &GlbStructure, node: usize) -> Result<(), String> {
-    if feathrise_scene_content::scene_node_has_valid_author_recipe(&structure.encode()?, node)? {
+    if structure.node_extra(node, "feathrise_builtin")?.is_some() && structure.has_scene_marker()?
+        && feathrise_scene_content::scene_node_has_valid_author_recipe(&structure.encode()?, node)? {
         return Err("此节点使用场景作者网格，请保留作者配方进行编辑".into());
     }
     Ok(())
@@ -44,7 +36,7 @@ pub fn verify_scene_mesh_node_edit(structure: &GlbStructure, node: usize) -> Res
 
 /// 当前受检结构快照先于动画、材质编码。磁盘上的旧作者配方可能已在一次表面事务中合法转换。
 pub fn verify_scene_document_mesh_node_edit_base(document: &AnimationDocument, node: usize) -> Result<(), String> {
-    verify_scene_mesh_node_edit(&GlbStructure::from_bytes(&document.source.bytes)?, node)
+    verify_scene_mesh_node_edit(&document.source.structure, node)
 }
 
 #[cfg(test)]
@@ -140,17 +132,33 @@ mod tests {
         let (positions, indices) = source.primitive_geometry(2, 0).unwrap();
         let moved = positions.iter().map(|point| *point + Vec3::Z).collect::<Vec<_>>();
         let affected = (0..positions.len() as u32).collect::<Vec<_>>();
+        super::super::writer::take_glb_encodes();
         let changed = document.edit_mesh_structure_if_changed(2, |structure| {
             structure.replace_mesh_positions_transformed(2, mesh, &[PrimitivePositionEdit {
                 primitive:0, expected_positions:&positions, expected_indices:&indices, positions:&moved,
             }], &[PrimitivePositionTransform { primitive:0, local_linear:Mat3::IDENTITY, affected:&affected, mirrored: &[], weighted: &[] }])
         }).unwrap().unwrap();
+        assert!(changed.has_deferred_geometry());
+        assert!(changed.scene_author_mesh_node(2).unwrap().is_none());
+        assert_eq!(super::super::writer::take_glb_encodes(), 0, "场景中的普通节点移动和查询不能强制打包 GLB");
         let updated = changed.encode().unwrap();
+        assert_eq!(super::super::writer::take_glb_encodes(), 1);
         let before = feathrise_scene_content::read_scene_placements(&bytes, "scene.glb").unwrap();
         let after = feathrise_scene_content::read_scene_placements(&updated, "scene.glb").unwrap();
         assert_eq!(before.placements[0], after.placements[0]);
         assert_eq!(GlbStructure::from_bytes(&updated).unwrap().primitive_geometry(2, 0).unwrap().0, moved);
         assert!(updated.ends_with(b"\x04\0\0\0EXT1abcd"));
         GlbStructure::verify_mesh_geometry_transition(&bytes, &updated, 2).unwrap();
+
+        // 先移动原生节点再做动画，追加曲线的参照物是移动后的几何而非磁盘源。
+        let mut animated = changed;
+        let mut clip = Clip { name: "移动".into(), source_index: 0, channels: Vec::new() };
+        clip.push_transform_channel(2, "native", "translation", [0.0, 1.0].into_iter().map(|time| Keyframe {
+            time, value: vec![time, 0.0, 0.0], in_tangent: Vec::new(), out_tangent: Vec::new(),
+        }).collect()).unwrap();
+        animated.clips.push(clip);
+        let output = animated.encode().unwrap();
+        assert_eq!(feathrise_scene_content::read_scene_placements(&output, "scene.glb").unwrap().placements[0], before.placements[0]);
+        assert_eq!(GlbStructure::from_bytes(&output).unwrap().primitive_geometry(2, 0).unwrap().0, moved);
     }
 }

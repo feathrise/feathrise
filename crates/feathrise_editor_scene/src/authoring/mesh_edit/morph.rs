@@ -46,7 +46,7 @@ impl MorphSource {
         }
         let (node, primitive) = (self.node, self.primitive.primitive);
         let (primitives, kind, selected) = (source.primitives.clone(), state.kind, state.selected.clone());
-        structure_edits::queue_from_if_changed(animation, binding, session, documents, document, None, move |draft| {
+        structure_edits::queue_from_if_changed(animation, binding, session, documents, document, move |draft| {
             let vertices = primitive_vertices(&mesh, &primitives, primitive, kind, &selected)?;
             draft.append_position_morph(node, primitive, &vertices, offset)?;
             Ok(true)

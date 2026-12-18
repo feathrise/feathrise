@@ -1,6 +1,6 @@
 //! 编辑元素、操作工具、固定选择位集与单次变换的冻结身份。
 
-use super::{mesh_geometry::WorldMesh, native_source::{NativeOrigin, NativeSource}, operation_preview::NativePositionTransform, selection::MeshSelection, topology_ops::{NativePrimitiveTopology, SubdivisionCorner, SubdivisionOptions}};
+use super::{mesh_geometry::WorldMesh, native_source::{NativeOrigin, NativeSource}, selection::MeshSelection, topology_ops::{SubdivisionCorner, SubdivisionOptions}};
 use crate::viewport::{modes::ViewportMode, placement_move::{MoveCamera, MoveHandle}};
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneBoundaryPath, SceneId, ScenePlacementRecord};
@@ -148,6 +148,17 @@ pub(super) enum EditTarget {
 }
 
 impl EditTarget {
+    /// 每个手势都从已采用的同一版本起算，场景记录保留参数化信息。
+    pub fn draft(&self) -> MeshDraft {
+        match self {
+            Self::Scene(target) => MeshDraft::Scene(target.record.clone()),
+            Self::Native(target) => match &target.author {
+                Some(record) => MeshDraft::Scene(record.clone()),
+                None => MeshDraft::Native { source: target.source.clone().expect("活动原生来源已准备"), change: None },
+            },
+        }
+    }
+
     pub fn scene(&self) -> Option<&SceneTarget> {
         match self { Self::Scene(target) => Some(target), Self::Native(_) => None }
     }
@@ -187,11 +198,14 @@ pub(super) struct NativeTarget {
 #[derive(Clone)]
 pub(super) enum MeshDraft {
     Scene(ScenePlacementRecord),
-    Native { source: Arc<NativeSource>, positions: Option<Arc<Vec<Vec<Vec3>>>>,
-        transforms: Option<Arc<Vec<NativePositionTransform>>>,
-        scene_edits: Option<Arc<[crate::authoring::source_glbs::SourcePrimitivePositionEdit]>>,
-        topology: Option<Arc<Vec<NativePrimitiveTopology>>>,
-        scene_topology_edits: Option<Arc<[crate::authoring::source_glbs::SourcePrimitiveTopologyEdit]>> },
+    Native { source: Arc<NativeSource>, change: Option<NativeChange> },
+}
+
+/// 原生编辑只有一份变更。预览、确认和历史共用同一批图元，入口不再各存一份位置和拓扑。
+#[derive(Clone)]
+pub(super) enum NativeChange {
+    Positions(Arc<[crate::authoring::source_glbs::SourcePrimitivePositionEdit]>),
+    Topology(Arc<[crate::authoring::source_glbs::SourcePrimitiveTopologyEdit]>),
 }
 
 impl MeshDraft {

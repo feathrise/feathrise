@@ -238,6 +238,7 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
     let fixture = Fixture::new(false);
     let original_file = std::fs::read(&fixture.path).unwrap();
     let (mut app, mut before, unrelated) = app_with_real_root(&fixture);
+    let unrelated_gltf = unrelated.gltf().expect("对照夹具来自完整 GLB");
     if use_candidate_root {
         // 通过现有文档事务触发完整草稿根，不伪造候选或实例票据。
         let source_root = app.world().resource::<AssetPreviewState>().scene_root().unwrap();
@@ -263,8 +264,8 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
     let initial_cursor = app.world().resource::<AnimationEditorState>().sessions[&fixture.path].cursor;
     let gltf: Handle<Gltf> = app.world().resource::<AssetServer>().load("fixture.glb");
     if late_gltf_write != LateGltfChange::None {
-        let id = if late_gltf_write == LateGltfChange::AfterFlushUnrelated { unrelated.gltf.id() } else { gltf.id() };
-        assert_ne!(unrelated.gltf.id(), gltf.id(), "对照资产必须有独立句柄");
+        let id = if late_gltf_write == LateGltfChange::AfterFlushUnrelated { unrelated_gltf.id() } else { gltf.id() };
+        assert_ne!(unrelated_gltf.id(), gltf.id(), "对照资产必须有独立句柄");
         app.insert_resource(LateGltfWrite { id, written: false, original: None, candidate: None, forced_candidate: None });
         if late_gltf_write == LateGltfChange::BeforeFlush {
             app.add_systems(PostUpdate, write_gltf_after_source_watch
@@ -495,13 +496,13 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
                 let mut other_events = app.world().resource::<Messages<AssetEvent<Gltf>>>().get_cursor();
                 {
                     let mut assets = app.world_mut().resource_mut::<Assets<Gltf>>();
-                    let mut other = assets.get_mut(&unrelated.gltf).expect("无关 GLTF 应仍驻留");
+                    let mut other = assets.get_mut(unrelated_gltf).expect("无关 GLTF 应仍驻留");
                     other.default_scene = if other.default_scene.is_some() { None } else { other.scenes.first().cloned() };
                 }
                 loop {
                     app.update();
                     if other_events.read(app.world().resource::<Messages<AssetEvent<Gltf>>>())
-                        .any(|event| matches!(event, AssetEvent::Modified { id } if *id == unrelated.gltf.id())) { break; }
+                        .any(|event| matches!(event, AssetEvent::Modified { id } if *id == unrelated_gltf.id())) { break; }
                     assert!(Instant::now() < deadline, "未收到无关 GLTF 的真实修改事件");
                     std::thread::yield_now();
                 }

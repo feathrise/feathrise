@@ -14,13 +14,13 @@ use feathrise_editor_animation_model::{
     assembly::AnimationSystems,
     data::AnimationDocument,
     host::AnimationHost,
-    resources::{AnimationEditorState, BindingState},
+    resources::{AnimationEditorState, BindingState, ModelEditOwner},
     types::EmbeddedNodeIndex,
 };
 use std::{path::PathBuf, sync::Arc};
 use feathrise_scene_core::mesh_asset_versions::{self, MeshVersions, WorldAssetVersions};
 
-use super::{model, subassets, types::*};
+use super::{model, subassets, types::*, weights::WeightEditor};
 
 #[derive(Clone)]
 struct Version {
@@ -34,6 +34,10 @@ struct Version {
 }
 
 impl Version {
+    fn owner(&self) -> ModelEditOwner {
+        ModelEditOwner { tab: self.tab, root: self.root, generation: self.generation }
+    }
+
     fn matches(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.document, &other.document) && self.path == other.path
             && self.tab == other.tab && self.root == other.root && self.generation == other.generation
@@ -105,7 +109,7 @@ struct ActiveProjection {
     path: PathBuf,
 }
 
-/// 保存磁盘源的强句柄，即使局部候选先替换模型目录也不能丢失热更事件。
+/// 保存磁盘源的强句柄，局部编辑和完整根换代都不能丢失热更事件。
 struct SourceWatch {
     path: String,
     tab: u64,
@@ -302,7 +306,7 @@ fn mark_model_changed(editor: &mut AnimationEditorState, preview: &mut AssetPrev
 }
 
 fn wanted(preview: &AssetPreviewState, workspace: &AssetPreviewWorkspace,
-    editor: &AnimationEditorState, host: &AnimationHost) -> Option<Version> {
+    editor: &AnimationEditorState, host: &AnimationHost, weights: Option<&WeightEditor>) -> Option<Version> {
     let (tab, path) = workspace.model_document()
         .filter(|(id, path)| preview.selected_tab == Some(*id) && preview.selected_path.as_ref() == Some(*path))?;
     if preview.is_embedded() || preview.external_preview.is_some()
@@ -317,8 +321,16 @@ fn wanted(preview: &AssetPreviewState, workspace: &AssetPreviewWorkspace,
             && !session.mesh_local_recovery)?;
     let (model, root) = preview.modeling_base()?;
     if model.target != AssetPreviewModelTarget::Scene0 { return None; }
-    Some(Version { document: session.document.clone(), path: path.clone(), tab,
-        root, generation: model.generation, scene: scene.clone() })
+    let version = Version { document: session.document.clone(), path: path.clone(), tab,
+        root, generation: model.generation, scene: scene.clone() };
+    // 同版局部画面足以继续建模与对象操作。动画、调权需要用新 Scene0 实例化独立蒙皮容器，
+    // 才在这里升级整根。其它文档、换根、换代和画面失效继续走原来的完整校验。
+    if preview.modeling_base_document(&version.document).is_some_and(|shown| !shown.complete_root)
+        && !editor.preview_requested(preview) && !editor.in_place_rig_preview() && !host.weights_own_viewport
+        && !weights.is_some_and(|weights| weights.opening_for(host.asset_root(), path, version.owner())) {
+        return None;
+    }
+    Some(version)
 }
 
 fn clear_failed(projection: &mut DraftProjection, versions: &mut WorldAssetVersions) -> Option<Version> {
@@ -364,6 +376,7 @@ pub(super) fn prepare(
     editor: Res<AnimationEditorState>,
     host: Res<AnimationHost>,
     mesh: Option<Res<MeshEditState>>,
+    weights: Option<Res<WeightEditor>>,
     surface: Res<super::surface_projection::SurfaceProjection>,
     worlds: Res<Assets<WorldAsset>>,
     world_events: Res<Messages<AssetEvent<WorldAsset>>>,
@@ -386,7 +399,7 @@ pub(super) fn prepare(
     // 临时表面保持原节点和文档根，手势完成前不能采用新的完整根。
     if !surface.quiescent() || editor.mesh_geometry_transition.is_some()
         || mesh.as_deref().and_then(MeshEditState::native_surface_candidate).is_some() { return; }
-    let wanted = wanted(&preview, &workspace, &editor, &host);
+    let wanted = wanted(&preview, &workspace, &editor, &host, weights.as_deref());
     let tick = worlds.last_changed();
     let expired_failure = projection.failed.as_ref().is_some_and(|failed| {
         wanted.as_ref().is_none_or(|wanted| !failed.matches(wanted))
@@ -624,6 +637,7 @@ fn adopt(
     mut editor: ResMut<AnimationEditorState>,
     host: Res<AnimationHost>,
     mut binding: Option<ResMut<BindingState>>,
+    mut weights: Option<ResMut<WeightEditor>>,
     mut visibility: Query<&mut Visibility>,
     surface: Res<super::surface_projection::SurfaceProjection>,
     worlds: Res<Assets<WorldAsset>>,
@@ -635,7 +649,7 @@ fn adopt(
     let Some(candidate) = projection.candidate.as_ref().filter(|candidate| candidate.reveal) else { return; };
     // 手势表面正在使用原节点时，不能让完整文档候选抢先替换该根。
     if projection.retired.is_some() || !surface.quiescent() { return; }
-    if wanted(&preview, &workspace, &editor, &host)
+    if wanted(&preview, &workspace, &editor, &host, weights.as_deref())
         .is_none_or(|version| !candidate.version.matches(&version)) { return; }
     let Some(watch) = projection.world_watch.as_ref() else { return; };
     if !matches!(watch.status(&versions, &worlds, &world_events, worlds.last_changed()), WorldWatchStatus::Current)
@@ -655,6 +669,10 @@ fn adopt(
             if let Ok(mut value) = visibility.get_mut(root) { *value = Visibility::Hidden; }
         }
         binding.active = false;
+    }
+    if let Some(weights) = weights.as_mut()
+        && preview.modeling_base_document(&candidate.version.document).is_some_and(|shown| !shown.complete_root) {
+        weights.project_opening(host.asset_root(), &candidate.version.path, candidate.version.owner(), candidate_root);
     }
     editor.model_binding_revision = editor.model_binding_revision.wrapping_add(1);
     let mut candidate = projection.candidate.take().expect("已校验完整候选");
@@ -713,19 +731,24 @@ mod tests {
             request: PreviewRigAnimation { model_path: "model.glb".into(), animation_path: "motion.glb".into(),
                 clip_index: 0, host_path: "model.glb".into(), host_generation: 1, host_tab: 1,
                 asset_root: default(), recheck_source: false } });
-        let mut preview = AssetPreviewState { selected_path: Some("model.glb".into()), selected_tab: Some(1),
+        let mut model = AssetPreviewModelSession::new(1, default());
+        model.scene_ready = true;
+        model.scene_mesh_count = 1;
+        let mut preview = AssetPreviewState { selected_path: Some("model.glb".into()), selected_tab: Some(1), render_visible: true,
             content: AssetPreviewContent::Model { handle: default(), root, phase: AssetPreviewPhase::Ready },
-            model: Some(AssetPreviewModelSession::new(1, default())), ..default() };
+            displayed_document: Some(DisplayedModelDocument { document: target.clone(), root, generation: 1,
+                gltf: default(), scene: default(), valid: true, complete_root: false }),
+            model: Some(model), ..default() };
         let workspace = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 1, path: "model.glb".into(),
             return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
             framed: false, target: default(), audio_position: 0.0 }), central_active: true, ..default() };
         let host = AnimationHost::default();
-        let version = wanted(&preview, &workspace, &editor, &host).expect("动作播放也需更新模型画布");
+        let version = wanted(&preview, &workspace, &editor, &host, None).expect("动作播放也需更新模型画布");
         assert!(Arc::ptr_eq(&version.document, &target));
         assert!(!Arc::ptr_eq(&version.document, &motion_source));
         editor.failed = Some("model.glb".into());
         mark_model_changed(&mut editor, &mut preview, std::path::Path::new("model.glb"), true);
-        assert!(wanted(&preview, &workspace, &editor, &host).is_none());
+        assert!(wanted(&preview, &workspace, &editor, &host, None).is_none());
         assert!(editor.failed.is_none(), "新文件事件应允许失败后的下一次重验");
         assert!(!editor.sessions[std::path::Path::new("motion.glb")].source_changed);
     }
@@ -765,14 +788,18 @@ mod tests {
     }
 
     #[test]
-    fn partial_mesh_document_prepares_full_root_without_hiding_the_draft() {
+    fn local_projection_is_held_until_a_tool_requires_a_full_root() {
         for complete in [false, true] {
             let (mut app, document) = projection_app(complete);
             let root = app.world().resource::<AssetPreviewState>().scene_root().unwrap();
             app.add_systems(Update, prepare);
             app.update();
             let projection = app.world().resource::<DraftProjection>();
-            assert_eq!(projection.task.is_some(), !complete, "只有完整同版根才免于重建");
+            assert!(!projection.preparing_document(&document), "同版网格可直接用于对象操作");
+            app.world_mut().resource_mut::<AnimationHost>().weights_own_viewport = true;
+            app.update();
+            let projection = app.world().resource::<DraftProjection>();
+            assert_eq!(projection.task.is_some(), !complete, "调权需要完整同版根");
             let preview = app.world().resource::<AssetPreviewState>();
             let shown = preview.displayed_document.as_ref().unwrap();
             assert!(Arc::ptr_eq(&shown.document, &document));
@@ -844,6 +871,7 @@ mod tests {
     fn ready_candidate_app(change_before_ready: bool) -> (App, Arc<AnimationDocument>, Entity, Entity,
         Handle<WorldAsset>, Handle<WorldAsset>, Handle<WorldAsset>) {
         let (mut app, document) = projection_app(false);
+        app.world_mut().resource_mut::<AnimationHost>().weights_own_viewport = true;
         let old_root = app.world().resource::<AssetPreviewState>().scene_root().unwrap();
         let source = match &app.world().resource::<AssetPreviewState>().content {
             AssetPreviewContent::Model { handle, .. } => handle.clone(), _ => unreachable!(),
@@ -861,7 +889,7 @@ mod tests {
                 versions.watch_caught_up(next_scene.id(), tick).unwrap())
         };
         let version = wanted(app.world().resource::<AssetPreviewState>(), app.world().resource::<AssetPreviewWorkspace>(),
-            app.world().resource::<AnimationEditorState>(), app.world().resource::<AnimationHost>()).unwrap();
+            app.world().resource::<AnimationEditorState>(), app.world().resource::<AnimationHost>(), None).unwrap();
         let model = AssetPreviewModelSession::new(version.generation, default());
         let next_root = app.world_mut().spawn((WorldAssetRoot(next_scene.clone()), Visibility::Hidden)).id();
         let content = app.world().resource::<WorldAssetVersions>().content_pair(next_scene.id(), next_scene.id()).unwrap();
@@ -890,6 +918,20 @@ mod tests {
         candidate.reveal = true;
         drop(projection);
         (app, document, old_root, next_root, source, next_scene, replacement)
+    }
+
+    #[test]
+    fn closing_the_requesting_tool_discards_a_ready_upgrade_and_keeps_the_same_instance() {
+        let (mut app, document, root, next, _, _, _) = ready_candidate_app(false);
+        app.world_mut().resource_mut::<AnimationHost>().weights_own_viewport = false;
+        app.add_systems(Update, (prepare, adopt).chain());
+        app.update();
+        let preview = app.world().resource::<AssetPreviewState>();
+        let displayed = preview.modeling_base_document(&document).expect("局部草稿仍可继续建模");
+        assert_eq!(displayed.root, root);
+        assert!(!displayed.complete_root);
+        assert_eq!(app.world().get::<Visibility>(next), Some(&Visibility::Hidden));
+        assert!(!app.world().resource::<DraftProjection>().preparing_document(&document));
     }
 
     #[test]

@@ -6,6 +6,8 @@ use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord, r
 impl AnimationDocument {
     /// 后台读取已受检结构快照。表面转换和撤销都能合法改变网格类型，磁盘身份另由文件事务核对。
     pub fn scene_author_mesh_node(&self, node: usize) -> Result<Option<ScenePlacementRecord>, String> {
+        if !self.source.structure.has_scene_marker()?
+            || self.source.structure.node_extra(node, "feathrise_builtin")?.is_none() { return Ok(None); }
         let source = read_scene_author_mesh_node(&self.source.bytes, node)?;
         let current = read_scene_author_mesh_node(&self.encode()?, node)?;
         match (source, current) {
@@ -20,6 +22,7 @@ impl AnimationDocument {
         &self, node: usize, id: &str, before: &ScenePlacementAssetTarget, after: &ScenePlacementAssetTarget,
     ) -> Result<Option<Self>, String> {
         // 与当前受检的结构快照逐节点核对，先编辑动画不能绕过作者身份。
+        if !self.source.structure.has_scene_marker()? { return Err("来源中的场景作者节点已变化".into()); }
         let source = read_scene_author_mesh_node(&self.source.bytes, node)?
             .ok_or("来源中的场景作者节点已变化")?;
         if source.id != id { return Err("来源中的场景作者节点身份已变化".into()); }

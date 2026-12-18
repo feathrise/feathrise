@@ -14,7 +14,7 @@ use crate::{authoring::{
     placement_deletion::PreparedPlacementDeletions,
     resources::PlacementPreviewHandoffSnapshot,
     save::PlacementSaveCapture,
-    source_glbs::{SourceGlbEdits, SourceGlbSave},
+    source_glbs::{SourceData, SourceGlbEdits, SourceGlbSave},
     water_handoff::WaterFileHandoff,
 }, resources::SceneEditorState, ui::scene_documents::SceneDocuments};
 
@@ -69,7 +69,7 @@ struct Owner {
 struct FileVersion {
     scene: SceneId,
     document: Option<Arc<()>>,
-    bytes: Option<Arc<Vec<u8>>>,
+    data: Option<Arc<SourceData>>,
     // 主文件还承载摆放、文件夹和场景动画，需要防止采用分帧捕获之后的旧版本。
     main: Option<(u64, u64, u64, String)>,
 }
@@ -80,7 +80,7 @@ impl FileVersion {
         let document = world.get_resource::<SceneDocuments>().and_then(|docs| docs.session_identity(&draft.scene_id));
         Self {
             scene: draft.scene_id.clone(), document: document.cloned(),
-            bytes: draft.source_glb_edits.version(path).map(|v| v.bytes.clone()),
+            data: draft.source_glb_edits.version(path).map(|v| v.data.clone()),
             main: main_file.then(|| (session.revision, session.placement_structure_revision,
                 session.placement_derived_pose_revision, draft.placement_glb_hash.clone().unwrap())),
         }
@@ -89,7 +89,7 @@ impl FileVersion {
     fn matches(&self, current: &Self) -> bool {
         self.scene == current.scene && self.main == current.main
             && same_identity(self.document.as_ref(), current.document.as_ref())
-            && same_identity(self.bytes.as_ref(), current.bytes.as_ref())
+            && same_identity(self.data.as_ref(), current.data.as_ref())
     }
 }
 
@@ -571,9 +571,9 @@ fn save_sources(root: &Path, sources: Vec<SourceGlbEdits>) -> Result<String, Str
     let mut batches = sources.iter().map(|source| SourceGlbSave::prepare(root, source))
         .collect::<Result<Vec<_>, _>>()?;
     let relative = batches[0].paths[0].clone();
-    let chosen = &sources[0].version(&relative).expect("已核对目标来源").bytes;
+    let chosen = sources[0].version(&relative).expect("已核对目标来源").encoded_bytes()?;
     for (source, batch) in sources.iter().zip(&batches).skip(1) {
-        let candidate = &source.version(&batch.paths[0]).expect("已核对同源草稿").bytes;
+        let candidate = source.version(&batch.paths[0]).expect("已核对同源草稿").encoded_bytes()?;
         if candidate != chosen { return Err("多个场景对该 GLB 有不同草稿，无法保存到同一个文件".into()); }
     }
     let writes = std::mem::take(&mut batches[0].writes);
@@ -581,7 +581,7 @@ fn save_sources(root: &Path, sources: Vec<SourceGlbEdits>) -> Result<String, Str
         for batch in &batches { batch.check_source(path)?; }
         Ok(())
     }).map_err(|error| error.message().to_owned())?;
-    Ok(bytes_hash(chosen))
+    Ok(bytes_hash(&chosen))
 }
 
 fn retire(world: &mut World, value: impl Send + Sync + 'static) {
