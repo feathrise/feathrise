@@ -214,7 +214,9 @@ impl MeshEditState {
 
     #[cfg(feature = "validation")]
     pub(crate) fn validation_pick_pending(&self) -> bool {
-        self.waiting_pick.as_ref().is_some_and(|pick| pick.serial == self.validation_pick_press_serial)
+        self.waiting_pick.as_ref()
+            .or_else(|| self.movement.as_ref()?.waiting_source.as_ref()?.pick.as_deref())
+            .is_some_and(|pick| pick.serial == self.validation_pick_press_serial)
     }
 
     /// 手势诊断只读取已保存的输入和任务状态，不启动工作或修改验收结果。
@@ -333,7 +335,7 @@ impl MeshEditState {
 
     pub(super) fn selection_origin(&mut self, mesh: &WorldMesh) -> Option<Vec3> {
         if let Some((kind, selection, origin)) = &self.pivot
-            && *kind == self.kind && selection.same_storage(&self.selected)
+            && *kind == self.kind && selection.same_snapshot(&self.selected)
         {
             return *origin;
         }

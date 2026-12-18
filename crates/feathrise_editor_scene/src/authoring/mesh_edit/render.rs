@@ -188,7 +188,7 @@ fn draw_elements(
         // 移动手柄采用已准备候选的中心，避免渲染重新遍历密集选区。
         movement.visual_origin.or(Some(movement.origin))
     } else if let Some((kind, selected, origin)) = &state.pivot
-        && *kind == state.kind && selected.same_storage(&state.selected)
+        && *kind == state.kind && selected.same_snapshot(&state.selected)
     {
         *origin
     } else if vertices.len() <= super::jobs::IMMEDIATE_VERTICES {

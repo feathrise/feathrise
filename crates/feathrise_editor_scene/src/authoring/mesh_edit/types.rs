@@ -219,6 +219,7 @@ pub(crate) use feathrise_editor_animation_model::gizmo::MoveConstraint;
 /// 资源短暂未收口时冻结启动手势所需的选区和网格；不发布任何临时几何。
 #[derive(Clone)]
 pub(super) struct WaitingSourceStart {
+    pub pick: Option<Arc<WaitingSourcePick>>,
     pub kind: MeshElementKind,
     pub tool: ViewportMode,
     pub mesh: Arc<WorldMesh>,

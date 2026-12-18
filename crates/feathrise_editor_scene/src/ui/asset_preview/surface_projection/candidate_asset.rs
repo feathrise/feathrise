@@ -283,7 +283,7 @@ impl MeshCandidateAsset {
         match self { Self::File { gltf, .. } => Some(gltf), Self::Node(_) => None }
     }
 
-    pub(super) fn from_handles(node: usize, handles: Vec<Handle<Mesh>>) -> Self {
+    pub(crate) fn from_handles(node: usize, handles: Vec<Handle<Mesh>>) -> Self {
         Self::Node(Arc::new(NodeAsset { node, pending: Vec::new().into_iter(), handles }))
     }
 

@@ -89,6 +89,16 @@ impl<I: Clone + Send + Sync + 'static, M: Default + Send + Sync + 'static> Candi
         Some(self.preview_positions(world, base, node, identity, frame))
     }
 
+    /// Update 遇到未收口的资产写入时，传播后用已重新核验的同一可见组补上本帧落点。
+    /// 只更新已有私有副本，不新建组，也不授予确认或写回权限。
+    pub(crate) fn catch_up_positions(&mut self, world: &mut World, base: &NodeSurfaces, node: usize,
+        identity: I, current: impl FnOnce(&I) -> bool) -> Option<Result<CandidateProgress, String>> {
+        let shown = self.visible.as_ref()?;
+        if self.loading.is_some() || self.retiring.is_some() || !shown.is_position_preview()
+            || current(shown.identity()) { return None; }
+        self.try_preview_positions(world, base, node, identity)
+    }
+
     /// 首帧沿用已核验的来源资产。未能一次准备完整组时交给退休槽，松手不能误发布半成品。
     fn preview_positions(&mut self, world: &mut World, base: &NodeSurfaces, node: usize,
         identity: I, mut frame: PositionFrame) -> Result<CandidateProgress, String> {

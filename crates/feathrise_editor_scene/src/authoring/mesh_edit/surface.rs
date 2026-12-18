@@ -28,6 +28,13 @@ pub(crate) const SWATCHES: [[u8; 3]; 8] = [
     [49, 148, 123], [68, 125, 199], [113, 75, 144], [39, 48, 64],
 ];
 
+struct TexturePick {
+    ticket: u64,
+    source: Arc<NativeSource>,
+    selected: MeshSelection,
+    path: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct SurfacePanel {
     pub entry: Option<Box<SurfaceEntry>>,
@@ -40,10 +47,19 @@ pub(super) struct SurfacePanel {
     pub open: bool,
     palette: bool,
     material: usize,
-    picker: Option<(u64, Arc<NativeSource>, MeshSelection)>,
+    picker: Option<TexturePick>,
     // 场景静态模型切到同一工作台的完整源文档时，只允许同一文件、同一节点复用选区。
     pub entering: Option<(PathBuf, usize, Arc<WorldMesh>, MeshSelection, Option<super::ModifierAction>)>,
     pub pending_modifier: Option<super::ModifierAction>,
+}
+
+impl SurfacePanel {
+    // 文件面板可在网格输入暂停时返回。先保存匹配的路径，恢复输入后再核对来源、选区并读取图片。
+    pub(super) fn collect_texture(&mut self, picked: &PickedMeshTexture) {
+        if let Some(picker) = self.picker.as_mut().filter(|picker| picker.ticket == picked.ticket) {
+            picker.path = Some(picked.path.clone());
+        }
+    }
 }
 
 // 烘焙也在原结构写入任务内执行，提交前不在主线程生成任何贴图。
@@ -268,7 +284,7 @@ impl MeshEditState {
                 if !files.is_some_and(|files| files.open_texture_picker(TextureTarget::Mesh(ticket), None)) {
                     return Err("图片选择窗口暂时不可用".into());
                 }
-                self.surface.picker = Some((ticket, source, self.selected.clone()));
+                self.surface.picker = Some(TexturePick { ticket, source, selected: self.selected.clone(), path: None });
                 return Ok("选择工程内的 PNG 或 JPEG，将创建带基础色贴图的材质并分配到选面");
             }
             _ => return Err("无效的材质或 UV 选项".into()),
@@ -314,22 +330,17 @@ impl MeshEditState {
         Ok("正在更新所选面的 UV 与材质")
     }
 
-    pub(super) fn receive_texture(&mut self, picked: &PickedMeshTexture) -> Result<(), String> {
-        let Some((ticket, source, selected)) = self.surface.picker.as_ref() else { return Ok(()); };
-        if *ticket != picked.ticket { return Ok(()); }
-        if self.surface_source().is_none_or(|current| !Arc::ptr_eq(source, current)) || !selected.same_snapshot(&self.selected) {
+    pub(super) fn start_picked_texture(&mut self) -> Result<(), String> {
+        let Some(TexturePick { source, selected, path: Some(path), .. }) =
+            self.surface.picker.take_if(|pick| pick.path.is_some()) else { return Ok(()); };
+        if self.surface_source().is_none_or(|current| !Arc::ptr_eq(&source, current)) || !selected.same_snapshot(&self.selected) {
             return Err("模型或选区已变化，请重新选图".into());
         }
-        self.start_texture(picked.path.clone())
-    }
-
-    fn start_texture(&mut self, path: String) -> Result<(), String> {
         if !self.surface_open() || self.moving() || self.selected.is_empty() { return Err("请先选面，再选择贴图".into()); }
         let root = match &self.surface_source().ok_or("贴图目标已失效")?.origin {
             NativeOrigin::Asset { binding, .. } => binding.asset_root.clone(),
             NativeOrigin::Scene { .. } => feathrise_editor_core::workspace_asset_root(),
         };
-        self.surface.picker = None;
         self.jobs.submit_async_cancellable(JobKind::Texture, move |cancel| async move {
             let bytes = IoTaskPool::get().spawn(async move { read_image(root, path) }).await?;
             if cancel.load(Ordering::Acquire) { return Err("选图已取消".into()); }
@@ -364,4 +375,53 @@ fn read_image(root: PathBuf, relative: String) -> Result<Vec<u8>, String> {
     let file = path.canonicalize().map_err(|e| e.to_string())?;
     if !file.starts_with(root) { return Err("贴图路径超出工程资产目录".into()); }
     std::fs::read(file).map_err(|e| format!("读取贴图失败，{e}"))
+}
+
+#[test]
+fn texture_result_waits_for_input_and_rechecks_the_original_face_selection() {
+    use crate::{authoring::source_glbs::read_editable_geometry, viewport::placement_move::interaction_tests::step};
+    use feathrise_editor_animation_model::data::tests::skin_partition_fixture;
+    use super::tests;
+
+    for change_selection in [false, true] {
+        let (mut app, root, node) = tests::app();
+        app.add_message::<PickedMeshTexture>();
+        let window = app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow)).id();
+        tests::enter(&mut app, node);
+        let document = Arc::new(AnimationDocument::from_glb_bytes(
+            std::path::Path::new("fixture/model.glb"), skin_partition_fixture::original()).unwrap());
+        let parts = document.inspect_structure(|glb| read_editable_geometry(glb, 0, &AtomicBool::new(false))).unwrap();
+        let mut model = MeshEditState::default();
+        model.set_model_target_for_test(document, root, 0, root, Mat4::IDENTITY);
+        let Some(EditTarget::Native(target)) = model.target else { unreachable!() };
+        let (source, mesh) = NativeSource::from_parts(target.origin, 0, Mat4::IDENTITY, parts).unwrap();
+        let source = Arc::new(source);
+        let mut state = app.world_mut().resource_mut::<MeshEditState>();
+        let owner = state.world_mesh.clone().unwrap();
+        state.kind = MeshElementKind::Face;
+        state.selected = MeshSelection::single(0);
+        state.surface.open = true;
+        state.surface.entry = Some(Box::new(SurfaceEntry { source: source.clone(), mesh, owner, scene: None }));
+        state.surface.picker = Some(TexturePick { ticket: 4, source, selected: state.selected.clone(), path: None });
+        let before = state.jobs.ticket();
+
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+        for ticket in [4, 5] {
+            app.world_mut().write_message(PickedMeshTexture { ticket, path: format!("{ticket}.png") });
+        }
+        for _ in 0..3 {
+            step(&mut app, node, Vec2::ZERO);
+            app.world_mut().resource_mut::<Messages<PickedMeshTexture>>().update();
+        }
+        let mut state = app.world_mut().resource_mut::<MeshEditState>();
+        assert_eq!(state.jobs.ticket(), before);
+        assert_eq!(state.surface.picker.as_ref().unwrap().path.as_deref(), Some("4.png"));
+        if change_selection { state.selected = MeshSelection::single(1); }
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        step(&mut app, node, Vec2::ZERO);
+        let state = app.world().resource::<MeshEditState>();
+        assert!(state.surface.picker.is_none());
+        assert_eq!(state.jobs.ticket() != before, !change_selection);
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    }
 }

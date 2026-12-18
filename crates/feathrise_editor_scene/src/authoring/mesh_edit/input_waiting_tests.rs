@@ -10,6 +10,7 @@ use super::super::tests;
 
 fn waiting_app() -> (App, Entity, Entity, Entity) {
     let (mut app, root, node) = tests::app();
+    app.add_message::<crate::ui::scene_source_glb::SourceGlbReceipt>();
     let window = app.world_mut().spawn((Window { focused: true, ..default() },
         bevy::window::PrimaryWindow)).id();
     tests::enter(&mut app, node);
@@ -439,6 +440,143 @@ fn real_preupdate_asset_write_must_not_swallow_an_edge_click() {
     fixture::step(&mut app, node, cursor);
     assert!(app.world().resource::<TestSceneFrame>().0.ready, "真实 PostUpdate 冲刷后应恢复就绪");
     assert!(app.world().resource::<MeshEditState>().selected.contains(edge), "同版来源收口后不能吞掉实际边选择");
+}
+
+#[test]
+fn scene_mesh_receipt_survives_focus_loss_without_unlocking_another_commit() {
+    use crate::ui::scene_source_glb::SourceGlbReceipt;
+    let (mut app, _, node, window) = waiting_app();
+    ready(&mut app);
+    let id = SourceGlbReceipt::next_id();
+    if let Some(EditTarget::Native(target)) = app.world_mut().resource_mut::<MeshEditState>().target.as_mut() {
+        target.pending_commit = Some(id);
+        target.pending_selection = Some(SelectionTransfer::Elements(MeshElementKind::Edge, MeshSelection::single(1)));
+    }
+    app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+    app.world_mut().write_message(SourceGlbReceipt { id: SourceGlbReceipt::next_id(), result: Ok(true) });
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert_eq!(app.world().resource::<MeshEditState>().pending_scene_commit(), Some(id));
+    app.world_mut().write_message(SourceGlbReceipt { id, result: Err("来源已替换".into()) });
+    // 跨过 Bevy 消息的保留期，再恢复焦点。不能把拒绝的选区带到下一笔操作。
+    for _ in 0..4 {
+        fixture::step(&mut app, node, Vec2::ZERO);
+        assert!(!app.world().get::<Window>(window).unwrap().focused);
+        app.world_mut().resource_mut::<Messages<SourceGlbReceipt>>().update();
+    }
+    assert!(app.world().resource::<Messages<SourceGlbReceipt>>().is_empty());
+    app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let state = app.world().resource::<MeshEditState>();
+    assert_eq!(state.pending_scene_commit(), None);
+    assert!(matches!(&state.target, Some(EditTarget::Native(t)) if t.pending_selection.is_none()));
+    assert!(app.world().resource::<SceneEditorState>().status.contains("来源已替换"));
+}
+
+fn click(app: &mut App, node: Entity, cursor: Vec2) {
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    fixture::step(app, node, cursor);
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+    fixture::step(app, node, cursor);
+}
+
+#[test]
+fn queued_edge_click_then_transform_uses_the_clicked_edge() {
+    for (key, ready_before_key) in [(KeyCode::KeyG, true), (KeyCode::KeyG, false),
+        (KeyCode::KeyR, false), (KeyCode::KeyS, false)] {
+        let (mut app, _, node, _) = waiting_app();
+        let edges = prepare_edge_pick(&mut app, node, MeshSelection::default());
+        let (edge, cursor) = edges[0];
+        let old = edges[1].0;
+        app.world_mut().resource_mut::<MeshEditState>().selected = MeshSelection::single(old);
+        click(&mut app, node, cursor);
+        assert!(app.world().resource::<MeshEditState>().waiting_pick.is_some());
+        if ready_before_key { ready(&mut app); }
+        // R 从轴心启动会等到第一次离开轴心才确定方向，这里用偏离轴心的实际按键位置。
+        let start = cursor + Vec2::Y * 0.08;
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(key);
+        fixture::step(&mut app, node, start);
+        if !ready_before_key {
+            assert!(app.world().resource::<MeshEditState>().selected.contains(old));
+            ready(&mut app);
+        }
+        fixture::step(&mut app, node, start + Vec2::X * 0.04);
+        let state = app.world().resource::<MeshEditState>();
+        let movement = state.movement.as_ref().unwrap();
+        assert_eq!(movement.selected_elements, MeshSelection::single(edge));
+        let mesh = state.world_mesh.as_ref().unwrap();
+        assert_eq!(movement.selected_vertices, mesh.selected_vertices(state.kind, &movement.selected_elements));
+        assert_eq!(state.selected, movement.selected_elements);
+        assert_eq!(movement.start_cursor, Some(start));
+        assert!(state.waiting_pick.is_none());
+    }
+}
+
+#[test]
+fn same_frame_click_and_g_do_not_treat_the_click_as_confirmation() {
+    let (mut app, _, node, _) = waiting_app();
+    let (edge, cursor) = prepare_edge_pick(&mut app, node, MeshSelection::default())[0];
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyG);
+    click(&mut app, node, cursor);
+    let state = app.world().resource::<MeshEditState>();
+    assert!(state.selected.is_empty());
+    assert!(state.movement.as_ref().unwrap().confirmation.is_none());
+    ready(&mut app);
+    fixture::step(&mut app, node, cursor + Vec2::X * 0.03);
+    let state = app.world().resource::<MeshEditState>();
+    assert_eq!(state.selected, MeshSelection::single(edge));
+    assert!(!state.movement.as_ref().unwrap().confirm_pending);
+}
+
+#[test]
+fn quick_shift_clicks_then_g_keep_both_edges_and_the_confirmed_cursor() {
+    let (mut app, _, node, _) = waiting_app();
+    let edges = prepare_edge_pick(&mut app, node, MeshSelection::default());
+    let [(a, start), (b, end)] = [edges[0], edges[1]];
+    click(&mut app, node, start);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ShiftLeft);
+    click(&mut app, node, end);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ShiftLeft);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyG);
+    fixture::step(&mut app, node, end);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyX);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+    let stop = end + Vec2::X * 0.05;
+    fixture::step(&mut app, node, stop);
+    assert!(app.world().resource::<MeshEditState>().selected.is_empty());
+    ready(&mut app);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let state = app.world().resource::<MeshEditState>();
+    let movement = state.movement.as_ref().unwrap();
+    assert_eq!(state.selected, [a, b].into_iter().collect::<MeshSelection>());
+    assert_eq!(movement.selected_elements, state.selected);
+    assert_eq!(movement.constraint, MoveConstraint::X);
+    assert_eq!(movement.last_input.unwrap().0, stop);
+    assert!(movement.confirm_pending);
+}
+
+#[test]
+fn pending_pick_and_move_never_fall_back_to_the_old_selection() {
+    for cause in ["空白", "取消", "相机变化", "失焦"] {
+        let (mut app, _, node, window) = waiting_app();
+        let edges = prepare_edge_pick(&mut app, node, MeshSelection::default());
+        let old = MeshSelection::single(edges[1].0);
+        app.world_mut().resource_mut::<MeshEditState>().selected = old.clone();
+        let cursor = if cause == "空白" { Vec2::splat(0.48) } else { edges[0].1 };
+        click(&mut app, node, cursor);
+        if cause == "相机变化" { app.world_mut().get_mut::<ComputedNode>(node).unwrap().size.x += 100.0; }
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyG);
+        fixture::step(&mut app, node, cursor);
+        if cause == "取消" { app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape); }
+        if cause == "失焦" { app.world_mut().get_mut::<Window>(window).unwrap().focused = false; }
+        ready(&mut app);
+        fixture::step(&mut app, node, cursor);
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        fixture::step(&mut app, node, cursor + Vec2::X * 0.01);
+        let state = app.world().resource::<MeshEditState>();
+        assert!(state.waiting_pick.is_none() && !state.moving(), "{cause}");
+        assert_eq!(state.selected, if cause == "空白" { MeshSelection::default() } else { old }, "{cause}");
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    }
 }
 
 #[test]

@@ -28,7 +28,7 @@ pub(crate) struct PlacementInstanceIndex {
     source_revisions: HashMap<String, u64>,
     next_source_revision: u64,
     identity_by_root: HashMap<Entity, RootIdentity>, // 反向槽位让同ID根退出时无需遍历集合。
-    outer_activity_revision: u64, // 子场景活动批次和实例组件换代可影响任意同源根。
+    outer_revisions: HashMap<Entity, u64>, // 仅登记尚存的子场景实例与活动批次。
     membership_revision: u64, // 成员、作者快照或World来源变化时撤销已有实例清单。
     next_root_revision: u64,
     root_revisions: HashMap<Entity, u64>, // 未保存草稿只认领选中实例，其他同源根变化不影响它。
@@ -41,20 +41,24 @@ impl PlacementInstanceIndex {
         self.root_revisions.get(&root).copied()
     }
 
-    /// 所有子场景域共享的外层活动凭据；仅观察组件插入、替换和移除。
-    pub(crate) fn outer_activity_revision(&self) -> u64 {
-        self.outer_activity_revision
+    /// 每次网格投影只认领一个根。无关子场景的装卸不能中断它正在显示的拖动。
+    /// 实例与活动批次共用单调序号，任一方更换都会改变较新的序号，缺失即撤销资格。
+    pub(crate) fn outer_activity_revision(&self, world: &World, root: Entity) -> Option<u64> {
+        let Some(owner) = world.get::<SceneInstanceOwner>(root) else { return Some(0); };
+        let instance = world.get::<SubsceneInstance>(owner.0)?;
+        world.get::<SubsceneActive>(instance.batch)?;
+        Some(*self.outer_revisions.get(&owner.0)?.max(self.outer_revisions.get(&instance.batch)?))
     }
 
-    fn record_outer_activity_change(&mut self) {
-        self.outer_activity_revision = self.outer_activity_revision.checked_add(1)
-            .expect("子场景活动凭据已耗尽"); // 不回绕成仍可能持有的旧凭据。
+    fn next_revision(&mut self) -> u64 {
+        self.next_root_revision = self.next_root_revision.checked_add(1).expect("场景实例凭据已耗尽");
+        self.next_root_revision
     }
 
     fn record_root_change(&mut self, root: Entity) {
         let Some(source) = self.identity_by_root.get(&root).map(|identity| identity.source.clone()) else { return; };
-        self.next_root_revision = self.next_root_revision.wrapping_add(1).max(1);
-        self.root_revisions.insert(root, self.next_root_revision);
+        let revision = self.next_revision();
+        self.root_revisions.insert(root, revision);
         self.record_source_change(&source);
     }
 
@@ -205,12 +209,13 @@ pub(crate) fn install_placement_instance_lifecycle(app: &mut App) {
         .add_observer(observe_placement_owner_removed);
 }
 
-fn observe_subscene_inserted<T: Component>(_: On<Insert<T>>, mut index: ResMut<PlacementInstanceIndex>) {
-    index.record_outer_activity_change(); // 另一域的采用、实例换代也可能改变同源组。
+fn observe_subscene_inserted<T: Component>(event: On<Insert<T>>, mut index: ResMut<PlacementInstanceIndex>) {
+    let revision = index.next_revision();
+    index.outer_revisions.insert(event.entity, revision);
 }
 
-fn observe_subscene_removed<T: Component>(_: On<Remove<T>>, mut index: ResMut<PlacementInstanceIndex>) {
-    index.record_outer_activity_change(); // 旧批次实体仍在分帧清理时也要立即撤销信用。
+fn observe_subscene_removed<T: Component>(event: On<Remove<T>>, mut index: ResMut<PlacementInstanceIndex>) {
+    index.outer_revisions.remove(&event.entity);
 }
 
 fn observe_placement_owner_inserted(insert: On<Insert<SceneInstanceOwner>>, mut index: ResMut<PlacementInstanceIndex>) {
@@ -390,45 +395,48 @@ mod tests {
     }
 
     #[test]
-    fn outer_activity_revision_tracks_subscene_insert_replace_remove_and_rebuild() {
+    fn outer_activity_tracks_only_the_owning_instance_and_its_active_batch() {
         let scene = SceneId::parse("MAP-outer-activity").unwrap();
         let mut app = App::new();
         app.init_resource::<PlacementInstanceIndex>();
         install_placement_instance_lifecycle(&mut app);
-        let revision = |app: &App| app.world().resource::<PlacementInstanceIndex>().outer_activity_revision();
-        let before = revision(&app);
-        let batch = app.world_mut().spawn(SubsceneActive).id();
-        let added = revision(&app);
-        assert_ne!(before, added);
-        app.world_mut().entity_mut(batch).insert(SubsceneActive);
-        let replaced = revision(&app);
-        assert_ne!(added, replaced); // 替换也撤销已有活动证明。
-        app.world_mut().entity_mut(batch).remove::<SubsceneActive>();
-        let removed = revision(&app);
-        assert_ne!(replaced, removed);
-        app.world_mut().entity_mut(batch).insert(SubsceneActive);
-        let rebuilt = revision(&app);
-        assert_ne!(removed, rebuilt);
-        assert_ne!(before, rebuilt);
-
+        let world = app.world_mut();
+        let main = world.spawn_empty().id();
+        let batch = world.spawn(SubsceneActive).id();
         let instance = SubsceneInstance {
             path: feathrise_scene_content::SceneInstancePath::root(scene.clone()),
             source_scene_id: scene, generation: 1, batch,
         };
-        let owner = app.world_mut().spawn(instance.clone()).id();
-        let inserted = revision(&app);
-        assert_ne!(rebuilt, inserted);
-        app.world_mut().entity_mut(owner).insert(SubsceneInstance { generation: 2, ..instance.clone() });
-        let replaced = revision(&app);
-        assert_ne!(inserted, replaced);
-        app.world_mut().entity_mut(owner).remove::<SubsceneInstance>();
-        let removed = revision(&app);
-        assert_ne!(replaced, removed);
-        app.world_mut().entity_mut(owner).insert(instance);
-        let rebuilt = revision(&app);
-        assert_ne!(removed, rebuilt);
-        app.world_mut().despawn(owner);
-        assert_ne!(rebuilt, revision(&app));
+        let owner = world.spawn(instance.clone()).id();
+        let root = world.spawn(SceneInstanceOwner(owner)).id();
+        let revision = |world: &World, root| world.resource::<PlacementInstanceIndex>().outer_activity_revision(world, root);
+        let before = revision(world, root).unwrap();
+        let other = world.spawn(SubsceneActive).id();
+        let other_owner = world.spawn(SubsceneInstance { batch: other, ..instance.clone() }).id();
+        world.despawn(other);
+        world.despawn(other_owner);
+        assert_eq!(revision(world, root), Some(before));
+        assert_eq!(revision(world, main), Some(0));
+
+        world.entity_mut(batch).insert(SubsceneActive);
+        let replaced = revision(world, root).unwrap();
+        assert_ne!(replaced, before);
+        world.entity_mut(batch).remove::<SubsceneActive>();
+        assert_eq!(revision(world, root), None);
+        world.entity_mut(batch).insert(SubsceneActive);
+        let rebuilt = revision(world, root).unwrap();
+        assert_ne!(rebuilt, replaced);
+        world.entity_mut(owner).insert(SubsceneInstance { generation: 2, ..instance.clone() });
+        let changed = revision(world, root).unwrap();
+        assert_ne!(changed, rebuilt);
+        world.entity_mut(owner).remove::<SubsceneInstance>();
+        assert_eq!(revision(world, root), None);
+        world.entity_mut(owner).insert(instance);
+        assert_ne!(revision(world, root).unwrap(), changed);
+        world.despawn(owner);
+        assert_eq!(revision(world, root), None);
+        world.despawn(batch);
+        assert!(world.resource::<PlacementInstanceIndex>().outer_revisions.is_empty());
     }
 
     #[test]

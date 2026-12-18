@@ -70,6 +70,57 @@ fn persistent_source_proof_waits_for_backlog_and_rejects_changed_global_barrier(
 }
 
 #[test]
+fn source_recheck_restarts_at_the_first_primitive_and_rejects_changed_geometry() {
+    let (mut app, _, _) = fixture::app();
+    app.init_asset::<Mesh>().init_resource::<MeshAssetVersions>().init_resource::<AuthoringRetirement>()
+        .init_resource::<HierarchyWatch>()
+        .add_systems(PostUpdate, mesh_asset_versions::before_flush.before(AssetEventSystems))
+        .add_systems(PostUpdate, mesh_asset_versions::collect.after(AssetEventSystems));
+    let (first, second, baseline, large) = {
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        let mut wide = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default());
+        wide.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0; 3]; BYTES_PER_FRAME / 12 + 2]);
+        (meshes.add(Cuboid::default()), meshes.add(wide.clone()), meshes.add(Cuboid::default()), meshes.add(wide))
+    };
+    let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
+    let group = versions.new_group();
+    let mut source = SourceMesh::new(&mut versions, "baseline".into());
+    source.capture(&mut versions, 0, &first).unwrap();
+    source.capture(&mut versions, 1, &second).unwrap();
+    let mut job = tests::compared_job(Entity::PLACEHOLDER, group);
+    job.source_mesh = Some(source);
+    job.primitive_count = Some(2);
+    app.update();
+    // 已扫描完实例，但还没有发布。来源再次失效必须回到磁盘核验，不得进入失败或直接显示。
+    for _ in 0..257 { app.world_mut().write_message(AssetEvent::Modified { id: baseline.id() }); }
+    app.update();
+    app.update();
+    advance_job(app.world_mut(), &mut job);
+    assert!(matches!(job.phase, Phase::RetryComparison));
+    advance_job(app.world_mut(), &mut job);
+    assert!(matches!(job.phase, Phase::CheckSource));
+    job.phase = Phase::CompareSource;
+    job.source_check = Some(SourceCheck {
+        asset: MeshCandidateAsset::from_handles(0, vec![baseline, large.clone()]),
+        next: 0, version: None, comparison: None,
+    });
+    for _ in 0..2 { advance_source_check(app.world_mut(), &mut job, 16).unwrap(); }
+    let check = job.source_check.as_ref().unwrap();
+    assert!(check.next == 1 && check.comparison.is_some());
+    // 第二个图元尚未比完时，第一个图元真的被改写。旧进度和临时监听必须一起撤销。
+    app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&first).unwrap()
+        .insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[3.0, 0.0, 0.0]; 24]);
+    app.update();
+    advance_source_check(app.world_mut(), &mut job, 16).unwrap();
+    let check = job.source_check.as_ref().unwrap();
+    assert!(check.next == 0 && check.comparison.is_none());
+    assert!(app.world().resource::<MeshAssetVersions>().pair(second.id(), large.id()).is_none());
+    let error = advance_source_check(app.world_mut(), &mut job, 16).unwrap_err();
+    assert!(error.contains("网格顶点与来源不同"), "{error}");
+    assert!(source_proof_current(app.world(), job.source_mesh.as_ref()).is_err());
+}
+
+#[test]
 fn saved_source_rechecks_full_mesh_and_rejects_a_late_real_change() {
     let (mut app, _, _) = fixture::app();
     app.init_asset::<Mesh>().init_resource::<MeshAssetVersions>()

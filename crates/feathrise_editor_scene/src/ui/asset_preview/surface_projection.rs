@@ -1160,6 +1160,21 @@ pub(super) fn adopt(world: &mut World) {
             }
         }
         if surface.retired.is_some() || surface.slot.retiring() { return; }
+        if surface.slot.loading().is_none() {
+            let Some(candidate) = world.resource::<MeshEditState>().native_surface_candidate() else { return; };
+            let Some(identity) = identify(world, &candidate.document, candidate.node, candidate.entity,
+                candidate.world, candidate.ticket) else { return; };
+            if !identity.same_target(&base_identity) || status_is_final(world, &identity) { return; }
+            let surface = &mut *surface;
+            let base = surface.base.as_ref().expect("已核验当前表面");
+            match surface.slot.catch_up_positions(world, base, identity.node, Some((identity.clone(), false)),
+                |shown| shown.as_ref().is_some_and(|(shown, _)| shown.matches(&identity))) {
+                Some(Ok(CandidateProgress::Ready)) => mark_displayed(world, &identity),
+                Some(Err(error)) => set_status(world, &identity, ModelGestureStatus::Failed(error)),
+                _ => {}
+            }
+            return;
+        }
         let Some(loading) = surface.slot.loading().filter(|loading| loading.ready()) else { return; };
         let Some((identity, baseline)) = loading.identity().clone() else { return; };
         if matches!(loading.watched_assets_ready(world), Ok(false)) { return; }

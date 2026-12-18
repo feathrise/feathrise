@@ -325,6 +325,18 @@ fn direct_identity_matches(scene: &feathrise_scene_content::SceneId,
         && source_node == root
 }
 
+impl WaitingSourcePick {
+    fn apply(&self, state: &mut MeshEditState) {
+        state.selected = self.proposed.clone();
+        state.pivot = None;
+        #[cfg(feature = "validation")]
+        {
+            state.validation_pick_press_handled = self.serial;
+            state.validation_pick_press_context.push_str("；来源收口后已处理等待中的选择");
+        }
+    }
+}
+
 impl NativeFrame {
     fn scene_entry(&self) -> Option<super::native_source::SceneNativeEntry> {
         let NativeOrigin::Scene { object, source, edits, hash } = &self.origin else { return None; };
@@ -357,6 +369,23 @@ impl NativeFrame {
 }
 
 impl NativeContext<'_, '_> {
+    fn collect_results(&mut self, state: &mut MeshEditState) -> Result<(), String> {
+        if let Some(textures) = &mut self.textures {
+            for picked in textures.read() { state.surface.collect_texture(picked); }
+        }
+        // 回执属于已提交的事务。失焦、布局拖动、菜单和保存都可暂停输入，但不能让回执过期。
+        if let Some(id) = state.pending_scene_commit()
+            && let Some(receipts) = self.receipts.as_mut()
+            && let Some(receipt) = receipts.read().find(|receipt| receipt.id == id)
+            && let Some(EditTarget::Native(target)) = state.target.as_mut()
+        {
+            target.pending_commit = None;
+            if !matches!(&receipt.result, Ok(true)) { target.pending_selection = None; }
+            if let Err(error) = &receipt.result { return Err(error.clone()); }
+        }
+        Ok(())
+    }
+
     fn sample(&mut self, editor: &SceneEditorState, editing: bool) -> (bool, Option<NativeFrame>) {
         use crate::ui::asset_preview::{gltf_tree::FocusTarget, types::AssetPreviewModelTarget};
         let (host, selection) = {
@@ -780,6 +809,9 @@ pub(super) fn handle_input(
         )
     };
     let mut state = inputs.p1();
+    if let Err(error) = owners.p1().collect_results(&mut state) {
+        editor.status = format!("未采用元素变换：{error}");
+    }
     // 本网格的调色框只暂停工具。场景中改用其他输入框仍结束编辑，文档和选中对象也须继续有效。
     let context_ready = document_ready && (asset_host || !field_owns_input
         || color_input && state.surface_active() && !state.moving());
@@ -950,7 +982,6 @@ pub(super) fn handle_input(
     if !window_focused || pause_for_layout || input_borrowed || save_pressed || history_pressed {
         state.cancel_uv_drag();
     }
-    if pause_for_layout || (input_borrowed && !state.moving()) { return; }
     if !window_focused {
         state.surface.paint.cancel();
         if state.waiting_pick.take().is_some() {
@@ -973,7 +1004,8 @@ pub(super) fn handle_input(
         }
         return;
     }
-    let modified_for_toggle = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight,
+    if pause_for_layout || (input_borrowed && !state.moving()) { return; }
+    let modified = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight,
         KeyCode::AltLeft, KeyCode::AltRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     let mut resume_scene_entry = false;
     if let Some((entry, _)) = state.scene_entry.as_mut()
@@ -996,7 +1028,7 @@ pub(super) fn handle_input(
             && session.draft.as_ref().is_some_and(|draft| draft.scene_id == entry.object.scene_id)
             && native_frame.is_none_or(|frame| frame.matches_scene_entry(entry));
         let cancel = request == Some(MeshEditAction::Toggle)
-            || keyboard.just_pressed(KeyCode::Tab) && !modified_for_toggle
+            || keyboard.just_pressed(KeyCode::Tab) && !modified
             || keyboard.just_pressed(KeyCode::Escape);
         if !current || cancel {
             state.scene_entry = None;
@@ -1024,7 +1056,7 @@ pub(super) fn handle_input(
         return;
     }
     if state.active() && (request == Some(MeshEditAction::Toggle)
-        || keyboard.just_pressed(KeyCode::Tab) && !modified_for_toggle)
+        || keyboard.just_pressed(KeyCode::Tab) && !modified)
     {
         keyboard.clear_just_pressed(KeyCode::Tab);
         exit(&mut state, &mut world, &session);
@@ -1032,25 +1064,31 @@ pub(super) fn handle_input(
         return;
     }
     if state.active() && !state.moving() && (save_pressed || history_pressed) { return; }
-    let receipt = {
-        let mut native = owners.p1();
-        let pending = match state.target.as_ref() {
-            Some(EditTarget::Native(target)) => target.pending_commit.filter(|id| *id != 0),
-            _ => None,
-        };
-        native.receipts.as_mut().and_then(|receipts| receipts.read()
-            .find(|receipt| Some(receipt.id) == pending).map(|receipt| receipt.result.clone()))
+    let requested_kind = match request {
+        Some(MeshEditAction::Kind(kind)) => Some(kind),
+        _ if !modified && keyboard.just_pressed(KeyCode::Digit1) => Some(MeshElementKind::Vertex),
+        _ if !modified && keyboard.just_pressed(KeyCode::Digit2) => Some(MeshElementKind::Edge),
+        _ if !modified && keyboard.just_pressed(KeyCode::Digit3) => Some(MeshElementKind::Face),
+        _ => None,
     };
-    if let Some(result) = receipt {
-        if let Some(EditTarget::Native(target)) = state.target.as_mut() {
-            target.pending_commit = None;
-            if !matches!(&result, Ok(true)) { target.pending_selection = None; }
+    let select_all = request == Some(MeshEditAction::SelectAll) || !modified && keyboard.just_pressed(KeyCode::KeyA);
+    let tool_change = match request { Some(MeshEditAction::Tool(tool)) => Some(tool), _ => None };
+    let changing_selection = requested_kind.is_some() || select_all || tool_change.is_some();
+    let change_selection = |state: &mut MeshEditState, mesh: &WorldMesh| {
+        if let Some(kind) = requested_kind {
+            state.selected = mesh.convert_selection(state.kind, kind, &state.selected);
+            state.kind = kind;
+            if !state.supports_tool(state.tool) { state.tool = ViewportMode::Move; }
         }
-        if let Err(error) = result { editor.status = format!("未采用元素变换：{error}"); }
-    }
-    let requested_transform = matches!(request, Some(MeshEditAction::Move | MeshEditAction::Rotate | MeshEditAction::Scale))
-        || !modified_for_toggle && [KeyCode::KeyG, KeyCode::KeyR, KeyCode::KeyS]
-            .into_iter().any(|key| keyboard.just_pressed(key));
+        if select_all { state.selected = mesh.all(state.kind); }
+        if let Some(tool) = tool_change.filter(|tool| state.supports_tool(*tool)) { state.tool = tool; }
+    };
+    let requested_transform = [
+        (MeshEditAction::Rotate, KeyCode::KeyR, ViewportMode::Rotate),
+        (MeshEditAction::Move, KeyCode::KeyG, ViewportMode::Move),
+        (MeshEditAction::Scale, KeyCode::KeyS, ViewportMode::Scale),
+    ].into_iter().find_map(|(action, key, mode)|
+        (request == Some(action) || !modified && keyboard.just_pressed(key)).then_some(mode));
     if let Some(pick) = state.waiting_pick.take() {
         let current = native_frame.is_some_and(|frame| frame.matches_scene_entry(&pick.entry))
             && matches!((&state.target, native_frame),
@@ -1060,44 +1098,26 @@ pub(super) fn handle_input(
             && camera == Some(pick.camera);
         let cancel = keyboard.just_pressed(KeyCode::Escape) || request == Some(MeshEditAction::Cancel)
             || mouse.just_pressed(MouseButton::Right) || mouse.just_pressed(MouseButton::Middle);
-        let kind = match request {
-            Some(MeshEditAction::Kind(kind)) => Some(kind),
-            _ if !modified_for_toggle && keyboard.just_pressed(KeyCode::Digit1) => Some(MeshElementKind::Vertex),
-            _ if !modified_for_toggle && keyboard.just_pressed(KeyCode::Digit2) => Some(MeshElementKind::Edge),
-            _ if !modified_for_toggle && keyboard.just_pressed(KeyCode::Digit3) => Some(MeshElementKind::Face),
-            _ => None,
-        };
-        let select_all = request == Some(MeshEditAction::SelectAll)
-            || !modified_for_toggle && keyboard.just_pressed(KeyCode::KeyA);
-        let tool = match request { Some(MeshEditAction::Tool(tool)) => Some(tool), _ => None };
+        if !current && requested_transform.is_some() {
+            // 失效的点击和紧跟它的变换一起作废，不能退回上一组选区。
+            editor.status = "选区或视口已变化，已取消等待中的元素变换".into();
+            return;
+        }
         if current && cancel {
             keyboard.clear_just_pressed(KeyCode::Escape);
             state.release_capture = true;
             editor.status = "已取消等待中的元素选择".into();
             return;
         }
-        if current && (kind.is_some() || select_all || tool.is_some()) {
-            // 新工具/模式是新的明确输入；撤销旧拾取后沿用正常选区转换。
-            if let Some(kind) = kind {
-                state.selected = pick.mesh.convert_selection(state.kind, kind, &state.selected);
-                state.kind = kind;
-                if !state.supports_tool(state.tool) { state.tool = ViewportMode::Move; }
-            }
-            if select_all { state.selected = pick.mesh.all(state.kind); }
-            if let Some(tool) = tool.filter(|tool| state.supports_tool(*tool)) { state.tool = tool; }
+        if current && changing_selection {
+            change_selection(&mut state, &pick.mesh);
             state.release_capture = true;
             editor.status = "已取消等待中的元素选择并切换工具或选区".into();
             return;
         }
-        if current && !requested_transform {
+        if current {
             if native_frame.is_some_and(|frame| frame.ready && frame.base_ready && !frame.busy) {
-                state.selected = pick.proposed;
-                state.pivot = None;
-                #[cfg(feature = "validation")]
-                {
-                    state.validation_pick_press_handled = pick.serial;
-                    state.validation_pick_press_context.push_str("；来源收口后已处理等待中的选择");
-                }
+                pick.apply(&mut state);
             } else if native_frame.is_some_and(|frame| frame.waiting_for_assets && !frame.busy) {
                 state.waiting_pick = Some(pick);
             }
@@ -1146,10 +1166,10 @@ pub(super) fn handle_input(
             && !mouse.any_pressed([MouseButton::Right, MouseButton::Middle]);
         starting_while_waiting = !frame.ready && frame.waiting_for_assets && !frame.busy
             && frame.matches_scene_target(target) && state.world_mesh.is_some()
-            && state.movement.is_none() && !state.boxing() && (requested_transform || requested_pointer)
+            && state.movement.is_none() && !state.boxing() && (requested_transform.is_some() || requested_pointer)
             && !keyboard.just_pressed(KeyCode::Escape) && request != Some(MeshEditAction::Cancel)
             && !mouse.just_pressed(MouseButton::Right) && !mouse.just_pressed(MouseButton::Middle);
-        pointer_while_waiting = starting_while_waiting && requested_pointer && !requested_transform;
+        pointer_while_waiting = starting_while_waiting && requested_pointer;
         let waiting_gesture = frame.waiting_for_assets && (state.movement.is_some() || starting_while_waiting);
         if (!frame.ready || !frame.base_ready) && !waiting_gesture {
             // 进入阶段的后台网格读取不能被就绪门取消；换代后先认领新目标，再等待显示票据。
@@ -1186,14 +1206,6 @@ pub(super) fn handle_input(
         return;
     }
     let camera = camera.expect("已检查相机");
-    let modified = keyboard.any_pressed([
-        KeyCode::ControlLeft,
-        KeyCode::ControlRight,
-        KeyCode::AltLeft,
-        KeyCode::AltRight,
-        KeyCode::SuperLeft,
-        KeyCode::SuperRight,
-    ]);
     let keyboard_toggle = keyboard.just_pressed(KeyCode::Tab) && !modified;
     if request == Some(MeshEditAction::Toggle) || keyboard_toggle || resume_scene_entry {
         keyboard.clear_just_pressed(KeyCode::Tab);
@@ -1346,11 +1358,7 @@ pub(super) fn handle_input(
     if !state.active() {
         return;
     }
-    if let Some(textures) = &mut owners.p1().textures {
-        for picked in textures.read() {
-            if let Err(reason) = state.receive_texture(picked) { editor.status = reason; }
-        }
-    }
+    if let Err(reason) = state.start_picked_texture() { editor.status = reason; }
     let ready = state.jobs.poll();
     if state.world_mesh.is_none() {
         match ready {
@@ -1527,31 +1535,14 @@ pub(super) fn handle_input(
         if let Some(waiting) = movement.waiting_source.take() {
             let same_target = matches!((&state.target, native_frame),
                 (Some(EditTarget::Native(target)), Some(frame)) if frame.matches_scene_target(target));
-            let selection_changed = state.kind != waiting.kind || state.tool != waiting.tool || !state.selected.same_snapshot(&movement.selected_elements)
-                || !Arc::ptr_eq(&mesh, &waiting.mesh);
-            let requested_kind = match request {
-                Some(MeshEditAction::Kind(kind)) => Some(kind),
-                _ if !modified && keyboard.just_pressed(KeyCode::Digit1) => Some(MeshElementKind::Vertex),
-                _ if !modified && keyboard.just_pressed(KeyCode::Digit2) => Some(MeshElementKind::Edge),
-                _ if !modified && keyboard.just_pressed(KeyCode::Digit3) => Some(MeshElementKind::Face),
-                _ => None,
-            };
-            let select_all = request == Some(MeshEditAction::SelectAll)
-                || !modified && keyboard.just_pressed(KeyCode::KeyA);
-            let requested_tool = match request { Some(MeshEditAction::Tool(tool)) => Some(tool), _ => None };
-            if !same_target || selection_changed || requested_kind.is_some() || select_all || requested_tool.is_some() {
+            let original = waiting.pick.as_ref().map_or(&movement.selected_elements, |pick| &pick.original);
+            let selection_changed = state.kind != waiting.kind || state.tool != waiting.tool
+                || !state.selected.same_snapshot(original) || !Arc::ptr_eq(&mesh, &waiting.mesh);
+            if !same_target || selection_changed || changing_selection {
                 world.restore(&mut state, &session);
                 state.jobs.cancel();
                 // 切换是新的用户请求：取消旧意图后仍沿用公共选区转换和工具能力。
-                if same_target {
-                    if let Some(kind) = requested_kind {
-                        state.selected = mesh.convert_selection(state.kind, kind, &state.selected);
-                        state.kind = kind;
-                        if !state.supports_tool(state.tool) { state.tool = ViewportMode::Move; }
-                    }
-                    if select_all { state.selected = mesh.all(state.kind); }
-                    if let Some(tool) = requested_tool.filter(|tool| state.supports_tool(*tool)) { state.tool = tool; }
-                }
+                if same_target { change_selection(&mut state, &mesh); }
                 state.release_capture = true;
                 editor.status = "来源、选区或工具已变化，已取消等待中的元素变换".into();
                 return;
@@ -1580,6 +1571,7 @@ pub(super) fn handle_input(
                 editor.status = "正在等待网格资源校验，再开始元素变换，Esc 取消".into();
                 return;
             }
+            if let Some(pick) = waiting.pick { pick.apply(&mut state); }
         }
         let deferred_confirmation = movement.confirmation.take();
         for (key, constraint) in [
@@ -2338,26 +2330,12 @@ pub(super) fn handle_input(
         state.release_capture = true;
         return;
     }
-    if let Some(MeshEditAction::Tool(tool)) = request {
-        if state.supports_tool(tool) {
-            state.tool = tool;
-            state.release_capture = true; // 工具按钮的释放不能拾取背后的网格元素。
-        }
+    if changing_selection { change_selection(&mut state, &mesh); }
+    if tool_change.is_some() {
+        state.release_capture = true; // 工具按钮的释放不能拾取背后的网格元素。
         return;
     }
-    let requested_kind = match request {
-        Some(MeshEditAction::Kind(kind)) => Some(kind),
-        _ if !modified && keyboard.just_pressed(KeyCode::Digit1) => Some(MeshElementKind::Vertex),
-        _ if !modified && keyboard.just_pressed(KeyCode::Digit2) => Some(MeshElementKind::Edge),
-        _ if !modified && keyboard.just_pressed(KeyCode::Digit3) => Some(MeshElementKind::Face),
-        _ => None,
-    };
     if let Some(kind) = requested_kind {
-        state.selected = mesh.convert_selection(state.kind, kind, &state.selected);
-        state.kind = kind;
-        if !state.supports_tool(state.tool) {
-            state.tool = ViewportMode::Move;
-        }
         let shortcuts = if state.supports_tool(ViewportMode::Scale) {
             "G 移动 · R 旋转 · S 缩放"
         } else {
@@ -2368,12 +2346,7 @@ pub(super) fn handle_input(
     for key in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3] {
         keyboard.clear_just_pressed(key);
     }
-    if request == Some(MeshEditAction::SelectAll)
-        || (!modified && keyboard.just_pressed(KeyCode::KeyA))
-    {
-        state.selected = mesh.all(state.kind);
-        keyboard.clear_just_pressed(KeyCode::KeyA);
-    }
+    if select_all { keyboard.clear_just_pressed(KeyCode::KeyA); }
     let vertices = &mesh.vertices;
     let shift = keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let hit_cursor = if mouse.just_pressed(MouseButton::Left) { press_cursor } else { cursor };
@@ -2399,35 +2372,26 @@ pub(super) fn handle_input(
     {
         state.hover = hit_cursor.and_then(|cursor| mesh.pick(state.kind, camera, cursor));
         if mouse.just_pressed(MouseButton::Left) && !release_was_captured {
+            let hover = state.hover;
             if pointer_while_waiting {
-                // 只冻结预期选区；来源或画面换代时整项撤销，不提前显示未经核验的拾取。
-                let previous = state.waiting_pick.take();
-                let original = previous.as_ref().map_or_else(|| state.selected.clone(), |pick| pick.original.clone());
-                let mut proposed = previous.map_or_else(|| state.selected.clone(), |pick| pick.proposed);
-                if let Some(index) = state.hover {
-                    if shift { proposed.toggle(index); } else { proposed = MeshSelection::single(index); }
-                } else if !shift { proposed = MeshSelection::default(); }
+                // 连续 Shift 点选累积到同一份拟选区，第一笔按下时的选区仍用于检查是否换代。
+                let mut proposed = state.waiting_pick.take().map_or_else(|| state.selected.clone(), |pick| pick.proposed);
+                proposed.pick(hover, shift);
                 state.waiting_pick = Some(WaitingSourcePick {
                     entry: native_frame.and_then(NativeFrame::scene_entry).expect("等待状态已核对场景来源"),
-                    mesh: Arc::clone(&mesh), original, proposed, kind: state.kind, tool: state.tool,
-                    camera,
+                    mesh: Arc::clone(&mesh), original: state.selected.clone(), proposed,
+                    kind: state.kind, tool: state.tool, camera,
                     #[cfg(feature = "validation")]
                     serial: state.validation_pick_press_serial,
                 });
-                state.release_capture = true;
-                editor.status = "正在等待网格资源校验，再应用元素选择".into();
-                return;
-            }
-            #[cfg(feature = "validation")]
-            if validation_pick_press { state.validation_pick_press_handled = state.validation_pick_press_serial; }
-            if let Some(index) = state.hover {
-                if shift {
-                    state.selected.toggle(index);
-                } else {
-                    state.selected = MeshSelection::single(index);
+                if requested_transform.is_none() {
+                    editor.status = "正在等待网格资源校验，再应用元素选择".into();
+                    return;
                 }
-            } else if !shift {
-                state.selected = MeshSelection::default();
+            } else {
+                #[cfg(feature = "validation")]
+                if validation_pick_press { state.validation_pick_press_handled = state.validation_pick_press_serial; }
+                state.selected.pick(hover, shift);
             }
         }
     }
@@ -2437,54 +2401,42 @@ pub(super) fn handle_input(
         state.validation_pick_press_context.push_str(&detail);
     }
     if state.evaluated() {
-        if drag_handle.is_some() || requested_transform { editor.status = "要修改网格，请先编辑基础或应用修改器".into(); }
+        if drag_handle.is_some() || requested_transform.is_some() { editor.status = "要修改网格，请先编辑基础或应用修改器".into(); }
         return;
     }
     if state.tool.transforms_placement() {
         state.selection_origin(&mesh);
     }
-    let requested_tool = if let Some(handle) = drag_handle {
-        Some(handle.mode())
-    } else if request == Some(MeshEditAction::Rotate)
-        || (!modified && keyboard.just_pressed(KeyCode::KeyR))
-    {
-        Some(ViewportMode::Rotate)
-    } else if request == Some(MeshEditAction::Move)
-        || (!modified && keyboard.just_pressed(KeyCode::KeyG))
-    {
-        Some(ViewportMode::Move)
-    } else if request == Some(MeshEditAction::Scale)
-        || (!modified && keyboard.just_pressed(KeyCode::KeyS))
-    {
-        Some(ViewportMode::Scale)
-    } else {
-        None
-    };
+    let requested_tool = drag_handle.map(|handle| handle.mode()).or(requested_transform);
     keyboard.clear_just_pressed(KeyCode::KeyG);
     keyboard.clear_just_pressed(KeyCode::KeyR);
     keyboard.clear_just_pressed(KeyCode::KeyS);
     if let Some(mode) = requested_tool.filter(|mode| state.supports_tool(*mode)) {
+        // 点选后立即 G/R/S 时以本次命中的元素建立手势，校验完成前仍显示上次确认的选区。
+        let selected = state.waiting_pick.as_ref().map_or(&state.selected, |pick| &pick.proposed);
         let tool = match mode {
             ViewportMode::Move => MeshEditTool::Move,
-            ViewportMode::Rotate if state.kind != MeshElementKind::Vertex || state.selected_count() > 1 => MeshEditTool::Rotate,
+            ViewportMode::Rotate if state.kind != MeshElementKind::Vertex || selected.len() > 1 => MeshEditTool::Rotate,
             ViewportMode::Scale => MeshEditTool::Scale,
             _ => return,
         };
-        let mask = mesh.selected_vertices(state.kind, &state.selected);
+        let mask = mesh.selected_vertices(state.kind, selected);
         let Some(origin) = selection_center(&vertices, &mask) else {
             editor.status = "请先选择需要变换的点、边或面".into();
             return;
         };
         let start_cursor = if drag_handle.is_some() { press_cursor } else { cursor.filter(|_| pointer_over_viewport) };
         let before = state.target.as_ref().expect("活动网格来源").draft();
+        let selected_elements = selected.clone();
         let waiting_source = starting_while_waiting.then(|| WaitingSourceStart {
+            pick: state.waiting_pick.take().map(Arc::new),
             kind: state.kind,
             tool: if state.tool.accepts_transform(mode) { state.tool } else { mode },
             mesh: Arc::clone(&mesh),
         });
         let confirmation = if drag_handle.is_some() { quick_release } else {
             (starting_while_waiting && (keyboard.just_pressed(KeyCode::Enter)
-                || request == Some(MeshEditAction::Confirm) || press_cursor.is_some()))
+                || request == Some(MeshEditAction::Confirm)))
                 .then_some(MoveConfirmation { cursor: cursor.filter(|_| pointer_over_viewport), control })
         };
         state.movement = Some(ElementMove {
@@ -2495,7 +2447,7 @@ pub(super) fn handle_input(
                 _ => None,
             },
             selected_vertices: mask,
-            selected_elements: state.selected.clone(),
+            selected_elements,
             symmetry_x: state.symmetry_x,
             proportional: state.proportional,
             origin,

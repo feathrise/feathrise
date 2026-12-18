@@ -77,11 +77,15 @@ impl DragSamples {
             self.last_display = current;
         }
         if frame == DRAG_SAMPLES {
-            if self.samples < 2 || self.updates != self.samples {
+            if self.samples < 2 || self.diagnostic.is_some() {
                 return Err(format!("连续拖动 {:?} 的 {DRAG_SAMPLES} 帧中画布位置变化 {} 次，可见网格更新 {} 次，{}",
                     edit.kind, self.samples, self.updates, self.diagnostic.as_deref().unwrap_or_default()));
             }
             return Ok(true);
+        }
+        // 拖动中途模拟另一处网格的真实加载与回收。公共预览必须在本帧收口后跟上落点。
+        if frame == DRAG_SAMPLES / 2 {
+            drop(world.resource_mut::<Assets<Mesh>>().add(Cuboid::default()));
         }
         let offset = DRAG_OFFSET * (f64::from(frame + 1) / f64::from(DRAG_SAMPLES));
         move_cursor(world, window, self.origin + offset);
@@ -144,6 +148,7 @@ struct Witness {
     pick: DVec2,
     handle_drag: Option<(Entity, DVec2, DVec2)>,
     release_waited: bool,
+    quick_edge_move: bool,
     undo_len: usize,
     counts: [usize; 3],
     kind: usize,
@@ -337,6 +342,7 @@ fn advance_inner(
         return Err(format!("手柄或提交后等待重新编辑 {step:?} 超过 {seconds} 秒，撤销 {}/{}，按下 {:?}：{diagnostic}",
             session.undo.len(), witness.undo_len + witness.kind + 1, world.resource::<MeshEditState>().validation_pick_press()));
     }
+    let check_quick_move = witness.kind == 1 && !dense_mesh_only() && !super::chosen_glb::skinned();
     *step = match *step {
         Step::Enter => {
             let Some((cursor, relative)) = canvas(world) else {
@@ -407,10 +413,22 @@ fn advance_inner(
                     world.resource_mut::<DenseSampling>().affected = vec![affected[0], affected[affected.len() / 2], affected[affected.len() - 1]];
                 }
             }
-            if frame == 1 { witness.pick_press_sequence = world.resource::<MeshEditState>().validation_pick_press().0; }
+            if frame == 1 {
+                witness.pick_press_sequence = world.resource::<MeshEditState>().validation_pick_press().0;
+                if check_quick_move { backlog_mesh_events(world); }
+            }
             if frame >= 2 { dense_pick_timing(world, witness)?; }
             let mut pending = Some((witness.pick, frame));
             pointer_click(world, &mut pending, window, witness.pick, MouseButton::Left);
+            if frame == 2 && check_quick_move {
+                // 松开选边的同一帧按 G，不等校验结束，也不补发按键。
+                let state = world.resource::<MeshEditState>();
+                if !state.validation_pick_pending() {
+                    return Err(format!("快速移动未覆盖等待中的选边，按下记录 {:?}", state.validation_pick_press()));
+                }
+                witness.move_key_sequence = state.validation_move_key().0;
+                key(world, KeyCode::KeyG, Key::Character("g".into()), None)?;
+            }
             pending.map_or(Step::Selected, |(_, next)| Step::Pick(next))
         }
         Step::Selected => {
@@ -427,9 +445,23 @@ fn advance_inner(
                     sequence != witness.pick_press_sequence && handled == sequence, witness.pick,
                     world.resource::<SceneEditorState>().status));
             }
+            if check_quick_move && !witness.quick_edge_move {
+                let (sequence, started, context) = state.validation_move_key();
+                if sequence == witness.move_key_sequence || sequence != started || !state.moving() {
+                    return Err(format!("选边后紧接的 G 未启动变换，{context}"));
+                }
+                witness.quick_edge_move = true;
+                key(world, KeyCode::Escape, Key::Escape, None)?;
+                return Ok(None);
+            }
             witness.counts[witness.kind] = state.selected_count();
             if dense_mesh_only() && !witness.dense.pick_timed { return Err("大网格选择缺少真实拾取帧回执".into()); }
             let Some(before) = instance_positions(world, target().0) else { return Ok(None); };
+            if check_quick_move && (world.resource::<MeshEditState>().moving() || before != witness.after
+                || world.resource::<EditorAuthoringSession>().undo.len() != witness.undo_len + witness.kind)
+            {
+                return Err("取消快速移动后，网格、手势或历史没有恢复".into());
+            }
             witness.stage_before = before;
             if dense_mesh_only() {
                 witness.dense.before = world.resource::<EditorAuthoringSession>().draft.as_ref()
@@ -795,7 +827,8 @@ fn advance_inner(
                 json!({"kind":(["vertex", "edge", "face"][witness.kind]), "element":witness.element,
                     "affected_source_vertices":witness.affected.as_ref(), "before":witness.stage_before,
                     "after":witness.after, "undo_restored":true, "redo_restored":true,
-                    "release_during_recheck":witness.kind == 0 && witness.release_waited})
+                    "release_during_recheck":witness.kind == 0 && witness.release_waited,
+                    "move_after_pending_pick":witness.kind == 1 && witness.quick_edge_move})
             });
             if witness.kind < 2 && !blender_handoff_only() {
                 witness.kind += 1;

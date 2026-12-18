@@ -69,6 +69,15 @@ impl MeshSelection {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    pub(super) fn pick(&mut self, hit: Option<usize>, shift: bool) {
+        match (hit, shift) {
+            (Some(index), true) => self.toggle(index),
+            (Some(index), false) => *self = Self::single(index),
+            (None, false) => *self = Self::default(),
+            (None, true) => {}
+        }
+    }
+
     pub(super) fn single(index: usize) -> Self {
         let mut selection = Self::default();
         selection.insert(index);
@@ -188,10 +197,6 @@ impl MeshSelection {
             }
         }
         if result.len() == self.len() && used == assigned.len() { result } else { Self::default() }
-    }
-
-    pub(super) fn same_storage(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
