@@ -577,10 +577,14 @@ pub(super) fn advance(
             if frame >= 3 {
                 let edit = world.resource::<MeshEditState>();
                 let (preview, valid) = edit.scene_preview_for_validation().ok_or("顶点手柄未进入预览")?;
-                if frame == 3 && valid {
+                // 固定八点按 X 正负成对。首次移动还在原侧，第二次必须恰有一个角点越过对端。
+                let vertices = preview.asset_target.editable_vertices_half_mm().ok_or("预览丢失立方体八点")?;
+                let crossed = vertices.chunks_exact(2).filter(|pair| pair[0][0] > pair[1][0]).count();
+                if !valid || crossed != usize::from(frame == 4) {
+                    return Err(format!("角点穿透预览异常，阶段 {frame}，越过对端 {crossed} 条边，{}", edit.validation_motion_status()));
+                }
+                if frame == 4 {
                     world.insert_resource(GridPreview(preview.clone(), world.resource::<EditorAuthoringSession>().undo.len()));
-                } else if frame != 4 || valid || preview != &world.resource::<GridPreview>().0 {
-                    return Err(format!("没有在无效落点保留上一帧的有效预览，{}", edit.validation_motion_status()));
                 }
             }
             drag(world, pointer, if frame < 3 { frame } else { frame - 1 });
@@ -594,7 +598,7 @@ pub(super) fn advance(
                     if before.id == cube && before.asset_target != after.asset_target && after == preview)
                 || world.resource::<MeshEditState>().moving()
             {
-                return Err(format!("松手未一次提交最后有效的顶点位置，{}", world.resource::<SceneEditorState>().status));
+                return Err(format!("松手未一次提交穿过对端后的顶点位置，{}", world.resource::<SceneEditorState>().status));
             }
             *revision = session.revision;
             request_screenshot(world, "mesh-vertex-released.png")?;

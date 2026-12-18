@@ -793,7 +793,7 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         let released = read_author_screenshot(&output.join("mesh-vertex-released.png"))?;
         let reopened = reopen_tree(&root, target, &work.join("editor-2"), control, Some(mode))?;
         let document = &reopened["current_author_document"];
-        // 对照松手前保留下来的候选，分别检查实际 GLB 和新进程读取的网格。
+        // 对照角点穿过对端后的预览，分别检查实际 GLB 和新进程读取的网格。
         let expected = &proof["scene_tree"]["startup"]["vertex_preview"];
         let id = proof["new_placement_id"].as_str().ok_or("缺少本轮立方体身份")?;
         let scene = fixture::MODEL_SURFACE_SOURCE;
@@ -806,9 +806,10 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
             || !document["placements"].as_array().is_some_and(|rows| rows.iter().any(|row|
                 row["id"] == id && row["asset_target"] == expected["asset_target"]))
         {
-            return Err("保存或重开后立方体没有保留最后一次有效变换".into());
+            return Err("保存或重开后立方体没有保留角点穿透后的落点".into());
         }
-        steps.push(json!({"stage":"retain_last_valid_vertex_on_release","passed":true,"placement_id":id,"screenshot":released}));
+        steps.push(json!({"stage":"retain_crossed_vertex_on_release","passed":true,"placement_id":id,
+            "vertices_half_mm":cube.asset_target.editable_vertices_half_mm(),"screenshot":released}));
         return Ok(());
     }
     if mode == "air-wall" {

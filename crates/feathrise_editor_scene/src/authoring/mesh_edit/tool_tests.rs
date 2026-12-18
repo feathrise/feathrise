@@ -50,7 +50,7 @@ fn z_ring_points(app: &App, origin: Vec3) -> (Vec2, Vec2) {
         .find(|ring| ring.constraint == MoveConstraint::Z)
         .expect("正面视角应提供真实 Z 旋转圆环");
     let logical = camera.size * camera.inverse_scale;
-    // 相邻两段只转5.625度，足以改变顶点又不让原闭壳跨越内部中心。
+    // 相邻两段只转5.625度，足以改变顶点。
     (ring.screen[8] / logical, ring.screen[9] / logical)
 }
 
@@ -457,7 +457,7 @@ fn single_vertex_rotation_keeps_parameter_recipe_revision_and_redo() {
 
 #[test]
 fn invalid_handle_release_keeps_the_last_valid_vertex_preview_once() {
-    // 比例编辑走后台。两条路径都先采用两次移动，再把选点拖到相邻顶点上。
+    // 即时和比例编辑后台路径都先穿过相邻顶点，再回到恰好重合的无效位置。
     for background in [false, true] {
         let (mut app, _, node) = orthographic_app();
         enter(&mut app, node);
@@ -473,11 +473,11 @@ fn invalid_handle_release_keeps_the_last_valid_vertex_preview_once() {
         mouse(&mut app, true);
         fixture::step(&mut app, node, start);
         step_until_ready(&mut app, node, at(-0.25));
-        step_until_ready(&mut app, node, at(-0.75));
+        step_until_ready(&mut app, node, at(-2.5));
         let (preview, valid) = app.world().resource::<MeshEditState>().scene_preview_for_validation().unwrap();
         assert!(valid);
         let last = preview.clone();
-        assert!((world_vertices(&last).unwrap()[7] - pivot + Vec3::X * 0.75).length() < 0.001);
+        assert!((world_vertices(&last).unwrap()[7] - pivot + Vec3::X * 2.5).length() < 0.001);
         assert_eq!(current(&app), &before);
         // 同步路径先停在无效位置，后台路径在松手当帧才收到无效落点。
         if !background { fixture::step(&mut app, node, at(-2.0)); }

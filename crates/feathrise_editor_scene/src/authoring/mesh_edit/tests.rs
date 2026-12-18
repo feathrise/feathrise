@@ -1061,45 +1061,43 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
 }
 
 #[test]
-fn inverted_face_cannot_publish_last_valid_preview_as_the_requested_invalid_result() {
-    let (mut app, _, node) = app();
-    enter(&mut app, node);
-    let before = current(&app).clone();
-    request(&mut app, MeshEditAction::Kind(MeshElementKind::Face));
-    fixture::step(&mut app, node, Vec2::ZERO);
-    app.world_mut().resource_mut::<MeshEditState>().selected = (1 << 1).into();
-    let camera = fixture::camera(&app);
-    let origin = selection_center(
-        &world_vertices(&before).unwrap(),
-        &u128::from(element_vertices(MeshElementKind::Face, 1)).into(),
-    )
-    .unwrap();
-    let start = camera.project(origin).unwrap();
-    request(&mut app, MeshEditAction::Move);
-    fixture::step(&mut app, node, start);
-    let invalid = camera.project(origin - Vec3::X * 4.0).unwrap();
-    fixture::step(&mut app, node, invalid);
-    assert!(
-        !app.world()
-            .resource::<MeshEditState>()
-            .movement
-            .as_ref()
-            .unwrap()
-            .valid
-    );
-    request(&mut app, MeshEditAction::Confirm);
-    fixture::step(&mut app, node, invalid);
-    assert!(app.world().resource::<MeshEditState>().moving());
-    assert_eq!(current(&app), &before);
-    assert!(
-        app.world()
-            .resource::<EditorAuthoringSession>()
-            .undo
-            .is_empty()
-    );
-    request(&mut app, MeshEditAction::Cancel);
-    fixture::step(&mut app, node, invalid);
-    assert!(!app.world().resource::<MeshEditState>().moving());
+fn moving_edges_and_faces_can_continue_past_a_collapsed_position() {
+    for (kind, index) in [(MeshElementKind::Edge, 11), (MeshElementKind::Face, 1)] {
+        let (mut app, _, node) = app();
+        enter(&mut app, node);
+        let before = current(&app).clone();
+        request(&mut app, MeshEditAction::Kind(kind));
+        fixture::step(&mut app, node, Vec2::ZERO);
+        app.world_mut().resource_mut::<MeshEditState>().selected = (1u128 << index).into();
+        let camera = fixture::camera(&app);
+        let selected = u128::from(element_vertices(kind, index)).into();
+        let origin = selection_center(&world_vertices(&before).unwrap(), &selected).unwrap();
+        let at = |distance| camera.project(origin - Vec3::X * distance).unwrap();
+        request(&mut app, MeshEditAction::Move);
+        fixture::step(&mut app, node, at(0.0));
+
+        // 精确落在对边上会压扁三角，确认不能把上一帧当成这个落点提交。
+        fixture::step(&mut app, node, at(1.0));
+        fixture::step(&mut app, node, at(2.0));
+        assert!(!app.world().resource::<MeshEditState>().movement.as_ref().unwrap().valid);
+        request(&mut app, MeshEditAction::Confirm);
+        fixture::step(&mut app, node, at(2.0));
+        assert!(app.world().resource::<MeshEditState>().moving());
+        assert_eq!(current(&app), &before);
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+
+        // 同一手势穿过对面后，允许提交有向体积相消或为负的网格。
+        fixture::step(&mut app, node, at(4.0));
+        let (preview, valid) = app.world().resource::<MeshEditState>().scene_preview_for_validation().unwrap();
+        assert!(valid);
+        let expected = translated_record(&before, &selected, Vec3::NEG_X * 4.0).unwrap();
+        assert_eq!(preview, &expected);
+        request(&mut app, MeshEditAction::Confirm);
+        fixture::step(&mut app, node, at(4.0));
+        assert!(!app.world().resource::<MeshEditState>().moving());
+        assert_eq!(current(&app), &expected);
+        assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
+    }
 }
 
 #[test]

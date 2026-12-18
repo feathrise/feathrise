@@ -250,7 +250,7 @@ pub(super) fn displaced_record_in(
     if vertices == geometry.vertices() {
         return Ok(after);
     }
-    // 含越界、翻转或自交的候选由共享几何构造入口拒绝。
+    // 点、边、面都可以穿过其他表面。量化后越界或三角退化仍由共享几何构造入口拒绝。
     after.asset_target = before.asset_target.with_editable_geometry(geometry.with_vertices(vertices)?)?;
     Ok(after)
 }
