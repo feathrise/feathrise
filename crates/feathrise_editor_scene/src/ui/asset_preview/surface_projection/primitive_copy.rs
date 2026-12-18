@@ -113,7 +113,8 @@ impl PrimitiveCopy {
         let source = world.get_entity(self.source).map_err(|_| "原图元实体已失效")?;
         let material = source.get::<MeshMaterial3d<StandardMaterial>>().ok_or("原图元材质尚未就绪")?.0.clone();
         let transform = *source.get::<Transform>().ok_or("原图元缺少局部姿态")?;
-        let visibility = *source.get::<Visibility>().ok_or("原图元缺少显示状态")?;
+        let visibility = if source.contains::<super::NodeSurfaceGroup>() { Visibility::Inherited }
+            else { *source.get::<Visibility>().ok_or("原图元缺少显示状态")? };
         let layers = source.get::<RenderLayers>().cloned();
         let no_culling = source.contains::<NoFrustumCulling>();
         let dynamic_bounds = source.contains::<DynamicSkinnedMeshBounds>();

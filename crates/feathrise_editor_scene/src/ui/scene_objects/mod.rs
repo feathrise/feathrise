@@ -2,7 +2,6 @@
 
 mod components;
 mod resources;
-mod types;
 mod scene;
 mod metadata;
 mod participation_previews;
@@ -16,7 +15,6 @@ pub(crate) use scene_menu::{
     queue_group_drop, queue_placement_batch, queue_scene_placement_visibility,
 };
 pub(crate) use metadata::{effective_metadata, effective_participation};
-pub(crate) use types::PlacementVisibilityIntent;
 pub(crate) use scene::properties_panel;
 pub(super) use scene::name_row;
 pub(crate) use visibility::{ObjectVisibilityState, placement_base_visibility, restore_placement_base_visibility};

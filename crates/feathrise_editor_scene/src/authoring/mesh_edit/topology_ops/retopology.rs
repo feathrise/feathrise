@@ -11,7 +11,7 @@ use super::{
 };
 use bevy::math::{DVec3, Mat4, Vec3};
 use feathrise_editor_animation_model::data::VertexSource;
-use feathrise_scene_content::ScenePlacementRecord;
+
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -125,29 +125,6 @@ fn rebuild(
     Ok(centers)
 }
 
-pub(super) fn record(
-    record: &ScenePlacementRecord,
-    mut work: MeshWork,
-    action: ShapeEdit,
-    kind: MeshElementKind,
-    selected: &MeshSelection,
-) -> Result<ScenePlacementRecord, String> {
-    if let Some(reason) = action.unavailable(kind, selected.len()) {
-        return Err(reason.into());
-    }
-    let mut region = Region::default();
-    if action == ShapeEdit::Retopologize {
-        chosen(selected, work.faces.len())?;
-        region.faces = selected.clone();
-    } else {
-        for i in chosen(selected, work.edges.len())? {
-            let [a, b] = work.edges[i];
-            region.edges.insert(edge(a, b));
-        }
-    }
-    rebuild(&mut work, region, None)?;
-    work.finish_local(record)
-}
 
 pub(super) fn native(
     primitives: &[(Vec<Vec3>, Vec<u32>)],
@@ -161,7 +138,7 @@ pub(super) fn native(
     if let Some(reason) = action.unavailable(kind, selected.len()) {
         return Err(reason.into());
     }
-    let source = mesh.source_faces().ok_or("重拓扑缺少原生面映射")?;
+    let source = mesh.source_faces();
     let mut regions = (0..primitives.len())
         .map(|_| Region::default())
         .collect::<Vec<_>>();
@@ -217,7 +194,7 @@ pub(super) fn native(
                 .map(|f| f.iter().map(|&v| v as usize).collect())
                 .collect(),
             edges: Vec::new(),
-            quantized: false,
+
         };
         let mut morph = revised.as_mut().and_then(|all| all[p].as_mut());
         let displayed = morph.as_ref().map(|values| {
@@ -251,7 +228,7 @@ pub(super) fn native(
         part.indices = work.faces.into_iter().flatten().map(|i| i as u32).collect();
     }
     let mesh = glb::output_mesh(&output, revised.as_deref(), world)?;
-    if mesh.source_faces().map_or(0, |faces| faces.len()) != expected {
+    if mesh.source_faces().len() != expected {
         return Err("重拓扑产生了退化面，请先清理网格".into());
     }
     Ok(glb::NativeSubdivision {

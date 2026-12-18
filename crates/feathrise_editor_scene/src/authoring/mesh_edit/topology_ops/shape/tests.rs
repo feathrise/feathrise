@@ -17,8 +17,9 @@ fn shape_record(
     record: &ScenePlacementRecord, action: ShapeEdit, kind: MeshElementKind, selected: &MeshSelection,
     distance: f32, world: Option<Mat4>,
 ) -> Result<ScenePlacementRecord, String> {
-    let mesh = crate::authoring::mesh_edit::mesh_geometry::world_mesh_in(record, world).unwrap();
-    super::shape_record(record, &mesh, action, kind, selected, distance, world, &AtomicBool::new(false))
+    super::super::fixtures::run(record, world, kind, selected, |s, m, selected| {
+        shape_native_checked(&s.primitives, m, s.world, action, kind, selected, distance, None, &AtomicBool::new(false)).map(Some)
+    }).map(|out| out.record)
 }
 
 fn geometry(record: &ScenePlacementRecord) -> EditableMeshGeometry {
@@ -94,7 +95,7 @@ fn native_region_skips_shared_diagonal_and_selects_both_caps_after_another_extru
     for (count, triangles) in [(6, 10), (10, 18)] {
         let result = extrude_native(&parts, &mesh, Mat4::IDENTITY, &selected, 0.25, None).unwrap().unwrap();
         assert_eq!(result.mesh.faces().len(), count);
-        assert_eq!(result.mesh.source_faces().unwrap().len(), triangles);
+        assert_eq!(result.mesh.source_faces().len(), triangles);
         mesh = result.mesh;
         let part = &result.primitives[0];
         assert_eq!(part.indices.iter().collect::<HashSet<_>>().len(), part.positions.len(), "旧顶帽不得留下孤点");
@@ -147,7 +148,7 @@ fn bridge_two_open_triangles_joins_only_their_boundaries() {
     let result = shape_native_checked(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge,
         MeshElementKind::Edge, &MeshSelection::all(6), 0.0, None, &AtomicBool::new(false)).unwrap();
     assert_eq!(result.mesh.faces().len(), 5);
-    assert_eq!(result.mesh.source_faces().unwrap().len(), 8);
+    assert_eq!(result.mesh.source_faces().len(), 8);
     assert_eq!(result.mesh.vertices.len(), 6);
     assert_eq!(result.mesh.edges().len(), 9);
     assert!(shape_native_checked(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge,
@@ -180,7 +181,7 @@ fn subdivision_surface_keeps_the_glb_seam_and_smooths_open_boundaries() {
         MeshElementKind::Vertex, &MeshSelection::default(), 0.0, None, &AtomicBool::new(false)).unwrap();
     assert_eq!(result.mesh.vertices.len(), 11);
     assert_eq!(result.mesh.faces().len(), 6);
-    assert_eq!(result.mesh.source_faces().unwrap().len(), 12);
+    assert_eq!(result.mesh.source_faces().len(), 12);
     assert!(result.mesh.faces().iter().all(|f| f.indices().len() == 4));
     assert_eq!(result.primitives[0].positions[0], Vec3::new(0.125, 0.125, 0.0));
     assert_eq!(result.primitives[0].positions[0], result.primitives[1].positions[0]);

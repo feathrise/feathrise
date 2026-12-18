@@ -25,12 +25,12 @@ fn fixture(cubes: usize) -> (MeshWork, Vec<usize>) {
     let edges = unique.into_iter().collect::<Vec<_>>();
     let candidates = edges.iter().enumerate().filter_map(|(index, &[a, b])|
         (a % 8 == 0 && b == a + 1).then_some(index)).collect();
-    (MeshWork { points, faces, edges, quantized: false }, candidates)
+    (MeshWork { points, faces, edges }, candidates)
 }
 
 fn duplicate(source: &MeshWork) -> MeshWork {
     MeshWork { points: source.points.clone(), faces: source.faces.clone(),
-        edges: source.edges.clone(), quantized: source.quantized }
+        edges: source.edges.clone() }
 }
 
 fn signature(work: &MeshWork) -> u64 {

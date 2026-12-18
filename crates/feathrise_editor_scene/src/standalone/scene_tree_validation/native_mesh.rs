@@ -9,7 +9,7 @@ use super::native_mesh_dense::{CheckSource, ComparedSource, FrameSample, InputFr
 use crate::{
     authoring::{
         EditorAuthoringSession, EditorCommand, source_glbs::SourceGlbEdits,
-        mesh_edit::{MeshEditState, MeshElementKind, validation_pick::{PickProgress, ValidationPickScan}},
+        mesh_edit::{MeshEditAction, MeshEditState, MeshElementKind, MeshSurfaceAction, validation_pick::{PickProgress, ValidationPickScan}},
     },
     components::SceneEditorViewport,
     resources::{SceneEditorState, SceneEditorViewportState},
@@ -134,6 +134,12 @@ pub(in crate::standalone::validation_fixture) enum Step {
     OriginalSelected(u8),
     Reenter,
     Reentered,
+    OpenSurface,
+    Unwrap,
+    SurfaceReady,
+    SurfaceCapture,
+    SurfaceUndo,
+    SurfaceRestored,
     Reexit,
     Reexited(u8),
     ReloadStart,
@@ -160,6 +166,7 @@ struct Witness {
     stage_before: Vec<[f32; 3]>,
     drag: [DragSamples; 3],
     check_deferred: bool,
+    before_uv: Option<(SourceGlbEdits, usize)>,
     after: Vec<[f32; 3]>,
     operations: Vec<Value>,
     diagnostic_wait: Option<std::time::Instant>,
@@ -290,7 +297,9 @@ fn advance_inner(
     // 主场景原生节点和外部 GLB 一样检查延迟编码。大网格摘要与 Blender 交接会主动请求字节。
     if witness.check_deferred && world.resource::<EditorAuthoringSession>().draft.as_ref()
         .and_then(|draft| draft.source_glb_edits.version(target().1))
-        .is_some_and(|version| !version.has_deferred_geometry())
+        .is_some_and(|version| !version.has_deferred_geometry()
+            && !(matches!(*step, Step::SurfaceReady | Step::SurfaceCapture | Step::SurfaceUndo | Step::SurfaceRestored)
+                && version.mounted_surface.is_some()))
     { return Err(format!("场景引用网格在 {step:?} 期间提前生成了完整 GLB")); }
     if dense_mesh_only() && let Some(milliseconds) = witness.dense.timing.observe(
         world.resource::<bevy::diagnostic::FrameCount>().0, world.resource::<Time<Real>>().delta())? {
@@ -931,6 +940,63 @@ fn advance_inner(
             let owns_target = state.native_scene_base().is_some_and(|entry| matches!(entry.object.key,
                 crate::ui::scene_context_menu::SceneObjectKey::Placement { id, .. } if id == target().0));
             if !state.input_ready() || !owns_target { return Ok(None); }
+            if std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh") {
+                let session = world.resource::<EditorAuthoringSession>();
+                witness.before_uv = Some((session.draft.as_ref().unwrap().source_glb_edits.clone(), session.undo.len()));
+                world.resource_mut::<MeshEditState>().request = Some(MeshEditAction::Surface(MeshSurfaceAction::Toggle));
+                Step::OpenSurface
+            } else { Step::Reexit }
+        }
+        // 仍在原工作台，几何尚未保存。表面操作必须经过正常命令、实例采用和撤销。
+        Step::OpenSurface => {
+            let state = world.resource::<MeshEditState>();
+            if !state.input_ready() || !state.surface_open() { return Ok(None); }
+            world.resource_mut::<MeshEditState>().request = Some(MeshEditAction::SelectAll);
+            Step::Unwrap
+        }
+        Step::Unwrap => {
+            let state = world.resource::<MeshEditState>();
+            if !state.input_ready() || state.mesh_counts().is_none_or(|counts| counts[2] == 0 || state.selected_count() != counts[2]) { return Ok(None); }
+            world.resource_mut::<MeshEditState>().request = Some(MeshEditAction::Surface(MeshSurfaceAction::Unwrap));
+            Step::SurfaceReady
+        }
+        Step::SurfaceReady => {
+            let state = world.resource::<MeshEditState>();
+            let session = world.resource::<EditorAuthoringSession>();
+            if !state.input_ready() || session.undo.len() != witness.before_uv.as_ref().unwrap().1 + 1 { return Ok(None); }
+            let Some(entry) = state.native_scene_base() else { return Ok(None); };
+            if entry.edits.version(target().1).is_none_or(|v| v.mounted_surface.is_none())
+                || !world.resource::<crate::ui::scene_source_glb::SceneProjection>().ready(&entry) { return Ok(None); }
+            let Some(source) = world.resource::<feathrise_scene_content::SceneSourcePreviews>()
+                .source(&entry.object.scene_id, target().1) else { return Ok(None); };
+            if world.get::<bevy::world_serialization::WorldAssetRoot>(entry.root).is_none_or(|r| r.0.id() != source.id()) {
+                return Ok(None);
+            }
+            request_screenshot(world, "scene-glb-mesh-uv.png")?;
+            Step::SurfaceCapture
+        }
+        Step::SurfaceCapture => {
+            if !screenshot_done(world)? { return Ok(None); }
+            chord(world, window, KeyCode::KeyZ, "z", ButtonState::Pressed);
+            Step::SurfaceUndo
+        }
+        Step::SurfaceUndo => {
+            chord(world, window, KeyCode::KeyZ, "z", ButtonState::Released);
+            Step::SurfaceRestored
+        }
+        Step::SurfaceRestored => {
+            let (edits, undo) = witness.before_uv.as_ref().unwrap();
+            let state = world.resource::<MeshEditState>();
+            let Some(entry) = state.native_scene_base() else { return Ok(None); };
+            if !state.input_ready() || world.resource::<EditorAuthoringSession>().undo.len() != *undo
+                || entry.edits.verify_current(edits).is_err()
+                || world.resource::<feathrise_scene_content::SceneSourcePreviews>().source(&entry.object.scene_id, target().1).is_some()
+                || !world.resource::<crate::ui::scene_source_glb::SceneProjection>().ready(&entry)
+                || instance_positions(world, target().0).as_ref() != Some(&witness.after)
+                || !other_matches(world, &witness.after, witness) { return Ok(None); }
+            if world.resource::<MeshEditState>().surface_open() {
+                world.resource_mut::<MeshEditState>().request = Some(MeshEditAction::Surface(MeshSurfaceAction::Toggle));
+            }
             Step::Reexit
         }
         Step::Reexit => {
@@ -1019,6 +1085,7 @@ fn advance_inner(
                 "path":target().1,"selection_counts":witness.counts,"before":witness.before,
                 "after":witness.after,"cancel_restored":true,"undo_redo_restored":true,
                 "exit_preserved":true,"exit_undo_redo_restored":true,"instance_switch_preserved":true,"reentry_preserved":true,
+                "surface_undo_preserved_geometry":witness.before_uv.is_some(),
                 "instance_sync_in_edit":true,"source_untouched_before_save":true,"deferred_geometry":deferred,
                 "rendered_instances":instances.len(),"operations":witness.operations,
                 "drag":(!dense_mesh_only()).then(|| json!({"frames":DRAG_SAMPLES,

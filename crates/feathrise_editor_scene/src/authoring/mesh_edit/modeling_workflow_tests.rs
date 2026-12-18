@@ -26,11 +26,12 @@ fn menu_selects_ring_and_loop_then_slide_locks_cancels_and_undoes_one_commit() {
     let points = (0..9).map(|i| [(i % 3 - 1) * 2000, (i / 3 - 1) * 2000, 0]).collect();
     let faces = [0, 1, 3, 4].map(|a| MeshFace::new(&[a, a + 1, a + 4, a + 3]).unwrap());
     let grid = EditableMeshGeometry::from_open_surface(points, faces.to_vec()).unwrap();
-    let edge = |a, b| 1u128 << grid.edges().iter().position(|e| e.contains(&a) && e.contains(&b)).unwrap();
+    let (mut app, node, before) = surface(grid.clone());
+    let mesh = app.world().resource::<MeshEditState>().world_mesh.as_ref().unwrap();
+    let edge = |a, b| 1u128 << mesh.edges().iter().position(|e| e.contains(&a) && e.contains(&b)).unwrap();
     let seed = edge(3, 4);
     let ring = edge(0, 1) | seed | edge(6, 7);
     let chain = seed | edge(4, 5);
-    let (mut app, node, before) = surface(grid.clone());
     selection(&mut app, node, MeshElementKind::Edge, seed);
     action(&mut app, node, SelectLoop { ring: true });
     assert_eq!(app.world().resource::<MeshEditState>().selected, ring);

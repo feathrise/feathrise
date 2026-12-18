@@ -99,7 +99,7 @@ fn verify_model(world: &World, path: &Path, model: Option<&model_drafts::Version
 
 impl Pending {
     fn path(&self) -> &Path {
-        self.target.path().expect("只有真实 GLB 需要草稿交接")
+        self.target.path()
     }
 
     fn inspect(&self, world: &World, retry: Option<BlenderChoice>) -> Result<Stage, String> {
@@ -173,10 +173,6 @@ impl Pending {
             return Ok(None);
         }
         let next = match stage {
-            Stage::Start if self.target.path().is_none() => {
-                systems::launch(world, self.target.clone(), Arc::new(()))?;
-                return Ok(None);
-            }
             Stage::Start => self.inspect(world, None)?,
             Stage::Inspect(mut scene, retry) => {
                 let Some(result) = scene.poll(world) else { return Ok(Some(Stage::Inspect(scene, retry))); };

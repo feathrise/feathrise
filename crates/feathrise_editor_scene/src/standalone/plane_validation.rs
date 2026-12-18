@@ -103,7 +103,9 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
         #[cfg(not(feature = "validation"))]
         let projection = String::new();
         #[cfg(feature = "validation")]
-        let projection = format!("{projection}，UV {:?}，展开 {}", edit.validation_uv(), edit.uv_expanded());
+        let projection = format!("{projection}，UV {:?}，展开 {}，数值焦点 {:?}，拖动 {:?}",
+            edit.validation_uv(), edit.uv_expanded(), world.resource::<feathrise_editor_ui::ActiveNumericInput>().entity,
+            world.resource::<feathrise_editor_ui::ActiveNumericInputScrub>().entity);
         return Err(format!("平面 UV 验收超时，阶段 {}，就绪 {}，面板 {}，选中 {}，记录 {:?}，投影 {projection}，{}",
             state.phase, edit.input_ready(), edit.surface_open(), edit.selected_count(), record.asset_target,
             world.resource::<crate::resources::SceneEditorState>().status));
@@ -136,7 +138,9 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
                     state.phase, edit.kind, edit.selected_count(), world.resource::<crate::resources::SceneEditorState>().status));
             }
             let color = edit.surface_color();
-            let field = visible(world, |c: &SurfaceColorChannel| c.0 == 1);
+            // 展开调色板后的布局与数值输入启用分属不同系统，待字段实际可编辑再按下。
+            let field = visible(world, |c: &SurfaceColorChannel| c.0 == 1)
+                .filter(|&entity| world.get::<feathrise_editor_ui::NumericInputDisabled>(entity).is_none());
             let window = world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
             match state.phase {
                 33 if click(world, &mut state.uv_click, window, field) => state.phase = 34,

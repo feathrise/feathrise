@@ -9,8 +9,7 @@ use crate::ui::gltf_browser::EditorGltfBrowserState;
 use bevy::prelude::*;
 use feathrise_scene::ScenePlacementInstance;
 use feathrise_scene_content::ScenePlacementRecord;
-use std::collections::{BTreeSet, HashMap};
-use super::types::PlacementVisibilityIntent;
+use std::collections::BTreeSet;
 use super::{SceneObjectState, effective_metadata};
 
 #[derive(Component)]
@@ -80,7 +79,6 @@ pub(crate) fn restore_placement_base_visibility(world: &mut World, root: Entity,
 pub(crate) struct ObjectVisibilityState {
     animated: Option<Entity>, // 与眼睛和参与开关共用原始显隐记录，临时姿态不改碰撞。
     roots: BTreeSet<Entity>,
-    intents: HashMap<Entity, PlacementVisibilityIntent>, // 与根同生共灭；不逐帧扫描或依赖会回绕的change tick。
     dirty: BTreeSet<Entity>,
     participation_dirty: BTreeSet<Entity>,
     overridden: BTreeSet<Entity>,
@@ -91,14 +89,6 @@ pub(crate) struct ObjectVisibilityState {
 }
 
 impl ObjectVisibilityState {
-    pub(crate) fn visibility_intent(&self, root: Entity) -> Option<PlacementVisibilityIntent> {
-        self.intents.get(&root).cloned()
-    }
-
-    pub(crate) fn visibility_intent_matches(&self, root: Entity, frozen: &PlacementVisibilityIntent) -> bool {
-        self.intents.get(&root).is_some_and(|current| current.same_as(frozen))
-    }
-
     pub(crate) fn restored(&self) -> bool {
         self.overridden.is_empty()
     }
@@ -113,7 +103,6 @@ pub(super) fn register_root(
     mut state: ResMut<ObjectVisibilityState>,
 ) {
     state.roots.insert(event.entity);
-    state.intents.entry(event.entity).or_default(); // 同根正常重施MPI不换票；Remove后重新登记才取得新身份。
     state.dirty.insert(event.entity);
 }
 
@@ -122,7 +111,6 @@ pub(super) fn remove_root(
     mut state: ResMut<ObjectVisibilityState>,
 ) {
     state.roots.remove(&event.entity);
-    state.intents.remove(&event.entity);
     state.dirty.remove(&event.entity);
     state.participation_dirty.remove(&event.entity);
     state.overridden.remove(&event.entity);
@@ -161,7 +149,6 @@ pub(super) fn remember_external_visibility(
     mut state: ResMut<ObjectVisibilityState>,
 ) {
     if let Ok((instance, mut visibility, previous, suppression, deletion)) = roots.get_mut(event.entity) {
-        state.intents.insert(event.entity, PlacementVisibilityIntent::default()); // 同值Insert也是新外部意图，不能靠枚举值猜测归还责任。
         let external = *visibility;
         if let Some(mut previous) = previous {
             previous.original = external;

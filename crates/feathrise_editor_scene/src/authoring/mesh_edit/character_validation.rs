@@ -84,7 +84,7 @@ fn model(document: &mut GlbStructure) -> Result<(), String> {
         let result = match operation {
             Cut(axis, offset) => knife_native(&parts, &work, Mat4::IDENTITY, axis * offset, axis, None),
             Extrude(_, _, distance) | Legs(_, distance) => {
-                let selected: MeshSelection = work.source_faces().ok_or("缺少原生网格")?.iter().enumerate()
+                let selected: MeshSelection = work.source_faces().iter().enumerate()
                     .filter_map(|(i, face)| {
                         let points = face.corners.map(|corner| parts[0].0[corner]);
                         let on_cap = points.iter().all(|p| match operation {

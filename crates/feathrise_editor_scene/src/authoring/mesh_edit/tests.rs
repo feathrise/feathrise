@@ -286,8 +286,9 @@ fn delete_and_fill_share_modal_preview_cancellation_and_history() {
     assert!(open.is_open());
     assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 0);
     assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
-    let edges = open.edge_faces().iter().enumerate()
-        .filter(|(_, faces)| faces.contains(&usize::MAX)).fold(0u128, |mask, (i, _)| mask | 1 << i);
+    let mesh = world_mesh(&opened).unwrap();
+    let edges = (0..mesh.edges().len()).filter(|&i| mesh.edge_faces(i).count() == 1)
+        .fold(0u128, |mask, i| mask | 1 << i);
     app.world_mut().resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Edge, edges);
     preview_shape(&mut app, node, ShapeEdit::Fill);
     assert_eq!(current(&app), &opened);
@@ -830,55 +831,66 @@ fn real_element_click_and_shift_click_select_shared_vertices_without_object_hist
 }
 
 #[test]
-fn ghost_preview_keeps_original_physics_recipe_and_cancel_restores_visibility() {
+fn wall_gesture_reuses_the_boundary_draw_pool_without_touching_placement_or_collision() {
+    use crate::{
+        authoring::{BoundaryEditState, boundary::draw_scene_boundaries},
+        viewport::{LayerCandidateState, LayerTarget, SceneEditorBrushGizmos, selection_outline::WallOutline},
+    };
+    use feathrise_scene_content::{SceneBoundariesAsset, SceneBoundaryPath, SceneBoundaryRole, SCENE_SCHEMA_VERSION};
+
     let (mut app, root, node) = app();
-    enter(&mut app, node);
+    // 无窗口夹具不安装相机插件，补齐正式 VisibilityPlugin 为 Mesh3d 注册的依赖，供墙面池复用和回收实体。
+    app.register_required_components::<Mesh3d, Visibility>()
+        .init_resource::<Assets<bevy::gizmos::GizmoAsset>>()
+        .init_resource::<bevy::gizmos::config::GizmoConfigStore>()
+        .init_gizmo_group::<SceneEditorBrushGizmos>()
+        .init_resource::<BoundaryEditState>()
+        .init_resource::<WallOutline>()
+        .add_systems(Update, draw_scene_boundaries.after(super::MeshEditInput));
     let before = current(&app).clone();
+    let path = SceneBoundaryPath {
+        id: "wall".into(), label: "空气墙".into(), role: SceneBoundaryRole::Internal,
+        enabled: true, visible: true, closed: false, points: vec![[4.0, 5.0], [6.0, 5.0]],
+        bottom_y: 3.0, top_y: 5.0, surface: None,
+    };
+    {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let scene_id = session.draft.as_ref().unwrap().scene_id.clone();
+        session.selected_boundary_path = Some((scene_id.clone(), path.id.clone()));
+        session.draft.as_mut().unwrap().boundaries = Some(SceneBoundariesAsset {
+            schema_version: SCENE_SCHEMA_VERSION, scene_id, paths: vec![path.clone()],
+        });
+        let mut selected = app.world_mut().resource_mut::<LayerCandidateState>();
+        selected.selected = Some(LayerTarget::Boundary(path.id.clone()));
+        selected.selected_author_index = Some(0);
+    }
+    enter(&mut app, node);
     request(&mut app, MeshEditAction::Move);
     fixture::step(&mut app, node, Vec2::ZERO);
     fixture::step(&mut app, node, Vec2::new(0.03, 0.01));
-    let ghost = app.world().resource::<MeshEditState>().ghost.unwrap();
-    assert_eq!(
-        app.world().get::<Visibility>(root),
-        Some(&Visibility::Hidden)
-    );
-    assert_eq!(
-        app.world()
-            .get::<feathrise_scene::ScenePlacementInstance>(root)
-            .unwrap()
-            .asset_target(),
-        before.asset_target
-    );
-    assert!(
-        app.world()
-            .get::<avian3d::prelude::Collider>(ghost)
-            .is_none()
-    );
-    assert!(
-        app.world()
-            .get::<feathrise_scene::ScenePlacementInstance>(ghost)
-            .is_none()
-    );
-    let mesh = app.world().get::<Mesh3d>(ghost).unwrap().0.id();
+    let handle = app.world().resource::<MeshEditState>().wall_preview.as_ref()
+        .unwrap_or_else(|| panic!("未采用墙面候选，{}", app.world().resource::<SceneEditorState>().status)).0.id();
+    let entity = app.world_mut().query::<(Entity, &Mesh3d)>()
+        .iter(app.world()).find(|(_, mesh)| mesh.0.id() == handle).unwrap().0;
+    let material = &app.world().get::<MeshMaterial3d<StandardMaterial>>(entity).unwrap().0;
+    let material = app.world().resource::<Assets<StandardMaterial>>().get(material).unwrap();
+    assert!(material.double_sided && material.alpha_mode == AlphaMode::Blend);
+    assert!(app.world().get::<avian3d::prelude::Collider>(entity).is_none());
+    assert!(app.world().get::<feathrise_scene::ScenePlacementInstance>(entity).is_none());
+    assert_eq!(app.world().get::<Visibility>(root), Some(&Visibility::Inherited));
     fixture::step(&mut app, node, Vec2::new(0.04, 0.02));
-    assert_eq!(app.world().get::<Mesh3d>(ghost).unwrap().0.id(), mesh);
+    assert_eq!(app.world().get::<Visibility>(entity), Some(&Visibility::Inherited));
+    assert_eq!(app.world().get::<Mesh3d>(entity).unwrap().0.id(), handle);
+    assert_eq!(app.world_mut().query::<&Mesh3d>().iter(app.world())
+        .filter(|mesh| mesh.0.id() == handle).count(), 1, "连续移动必须复用同一墙面实体");
     request(&mut app, MeshEditAction::Cancel);
     fixture::step(&mut app, node, Vec2::new(0.04, 0.02));
-    assert_eq!(
-        app.world().get::<Visibility>(root),
-        Some(&Visibility::Inherited)
-    );
-    assert_eq!(
-        app.world().get::<Visibility>(ghost),
-        Some(&Visibility::Hidden)
-    );
+    assert!(app.world().resource::<MeshEditState>().wall_preview.is_none());
+    assert_ne!(app.world().get::<Mesh3d>(entity).unwrap().0.id(), handle);
     assert_eq!(current(&app), &before);
-    assert!(
-        app.world()
-            .resource::<EditorAuthoringSession>()
-            .undo
-            .is_empty()
-    );
+    let session = app.world().resource::<EditorAuthoringSession>();
+    assert_eq!(session.draft.as_ref().unwrap().boundaries.as_ref().unwrap().paths, [path]);
+    assert!(session.undo.is_empty());
 }
 
 #[test]
@@ -969,7 +981,7 @@ fn save_cancels_stale_scene_glb_gesture_without_consuming_the_shortcut() {
     let source = Arc::new(NativeSource { node: 0, mesh: 0, world: Mat4::IDENTITY,
         editing: Default::default(),
         origin: origin.clone(), primitives: Arc::new(Vec::new()), morph_offsets: None });
-    let preview = MeshDraft::Native { source: source.clone(), change: None };
+    let preview = MeshDraft::new(source.clone(), None);
     {
         let mut state = app.world_mut().resource_mut::<MeshEditState>();
         let movement = state.movement.as_mut().unwrap();
@@ -1064,15 +1076,19 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
 
 #[test]
 fn moving_edges_and_faces_can_continue_past_a_collapsed_position() {
-    for (kind, index) in [(MeshElementKind::Edge, 11), (MeshElementKind::Face, 1)] {
+    for kind in [MeshElementKind::Edge, MeshElementKind::Face] {
         let (mut app, _, node) = app();
         enter(&mut app, node);
         let before = current(&app).clone();
         request(&mut app, MeshEditAction::Kind(kind));
         fixture::step(&mut app, node, Vec2::ZERO);
-        app.world_mut().resource_mut::<MeshEditState>().selected = (1u128 << index).into();
+        let mesh = world_mesh(&before).unwrap();
+        let index = if kind == MeshElementKind::Edge {
+            mesh.edges().iter().position(|e| *e == [3, 7]).unwrap()
+        } else { 1 };
+        app.world_mut().resource_mut::<MeshEditState>().selected = MeshSelection::single(index);
         let camera = fixture::camera(&app);
-        let selected = u128::from(element_vertices(kind, index)).into();
+        let selected = mesh.element_mask(kind, index);
         let origin = selection_center(&world_vertices(&before).unwrap(), &selected).unwrap();
         let at = |distance| camera.project(origin - Vec3::X * distance).unwrap();
         request(&mut app, MeshEditAction::Move);

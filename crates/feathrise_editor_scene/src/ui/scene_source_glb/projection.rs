@@ -528,7 +528,7 @@ fn prepare_sources(entry: &SceneNativeEntry, displayed: Option<DisplayedSource>,
             bytes: baseline_bytes.clone(), external: baseline_external.clone(), hash: baseline_hash.clone(),
         };
         let displayed = displayed.or_else(|| {
-            let (bytes, external, hash) = edits.scene_version(&path)?.displayed_surface(node)?;
+            let (bytes, external, hash) = edits.version(&path)?.displayed_surface(node)?;
             Some(DisplayedSource::Baseline { bytes, external, hash })
         }).unwrap_or_else(|| baseline.clone());
         let desired = edits.version(&path).cloned().map(DisplayedSource::Draft).unwrap_or(baseline);
@@ -1286,31 +1286,16 @@ fn candidate_step(world: &mut World) {
         // 只给选中实例换私有顶点。确认时即使票据相同也要用完整的源事务替换临时显示。
         if job.candidates.visible().is_some_and(|visible| visible.identity().matches(identity)
             && (!visible.is_position_preview() || world.resource::<MeshEditState>().drag_positions().is_some())) { return; }
-        let result = if let Some(result) = job.candidates.try_preview_positions(world, &wrapped.surfaces, job.entry.node, identity.clone()) {
-            result
-        } else {
-            if job.candidates.loading().is_none() {
+        let result = job.candidates.drive_gesture(world, &wrapped.surfaces, job.entry.node, identity.clone(),
+            None, NODES_PER_FRAME, |cancel| {
                 let input = input.clone();
                 let root = feathrise_editor_core::workspace_asset_root();
-                let identity = identity.clone();
-                job.candidates.start_with(|| {
-                    let cancel = Arc::new(AtomicBool::new(false));
-                    let task_cancel = cancel.clone();
-                    let task = IoTaskPool::get().spawn(async move {
-                        let Some(edit) = input.prepare(&root, task_cancel.clone()).await? else { return Ok(None); };
-                        AsyncComputeTaskPool::get().spawn(async move {
-                            if task_cancel.load(Ordering::Acquire) { return Err("场景网格候选已取消".into()); }
-                            let version = edit.after.version(&input.source.path).ok_or("场景候选的来源已变化")?;
-                            let prepared = candidate_asset::prepare(version.structure()?.as_ref(), input.node, false, &task_cancel)?;
-                            Ok(Some((prepared, Some(edit))))
-                        }).await
-                    });
-                    CandidateLifecycle::new_cancellable(identity, task, cancel)
-                });
-            }
-            job.candidates.loading_mut().unwrap().advance(world, &wrapped.surfaces,
-                job.entry.node, job.entry.entity, None, NODES_PER_FRAME)
-        };
+                async move {
+                    let Some(edit) = input.prepare(&root, cancel).await? else { return Ok(None); };
+                    let version = edit.after.version(&input.source.path).ok_or("场景候选的来源已变化")?;
+                    Ok(Some((version.mesh_document()?, Some(edit))))
+                }
+            });
         match result {
             Ok(CandidateProgress::Pending | CandidateProgress::Ready) => {}
             Ok(CandidateProgress::Unchanged) => {
@@ -1618,6 +1603,9 @@ fn retry_background(world: &mut World, entry: &SceneNativeEntry) {
 }
 
 fn new_job(world: &mut World, entry: SceneNativeEntry) -> Option<Job> {
+    if !super::source_ownership::matches_surface(world, &entry.object.scene_id, &entry.source.path, &entry.edits, entry.root) {
+        return None;
+    }
     let index = world.get_resource::<PlacementInstanceIndex>()?;
     let root_revision = index.root_revision(entry.root)?;
     let outer_activity_revision = index.outer_activity_revision(world, entry.root)?;

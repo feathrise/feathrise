@@ -1,36 +1,10 @@
 //! 三价凸折边的单段倒角：截短相邻面、修补端面并生成独立倒角面，保持共享边闭壳。
 
 use super::super::{selection::MeshSelection, types::MeshElementKind};
-use super::mesh::{MeshWork, chosen, edge, planar_normal, positive_amount};
-use bevy::{math::DVec3, prelude::Mat4};
-use feathrise_scene_content::ScenePlacementRecord;
+use super::mesh::{MeshWork, chosen, edge, planar_normal};
+use bevy::math::DVec3;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-#[cfg(test)]
-pub(in super::super) fn bevel_record(
-    before: &ScenePlacementRecord,
-    kind: MeshElementKind,
-    selected: &MeshSelection,
-    width_meters: f32,
-) -> Result<ScenePlacementRecord, String> {
-    bevel_record_in(before, kind, selected, width_meters, None)
-}
-
-pub(in super::super) fn bevel_record_in(
-    before: &ScenePlacementRecord, kind: MeshElementKind, selected: &MeshSelection,
-    width_meters: f32, world: Option<Mat4>,
-) -> Result<ScenePlacementRecord, String> {
-    let width = positive_amount(width_meters, "倒角宽度")?;
-    if width == 0.0 {
-        return Ok(before.clone());
-    }
-    if kind != MeshElementKind::Edge {
-        return Err("倒角需要在边模式选择凸折边".into());
-    }
-    let work = MeshWork::from_record_in(before, world)?;
-    let mirrored = world.is_some_and(|transform| transform.determinant() < 0.0);
-    bevel_work(work, kind, selected, width, mirrored)?.finish_in(before, world)
-}
 
 /// 同一个等宽切平面裁剪多边形或三角剖分的闭壳；原面顺序保持不变，新过渡面追加在末尾。
 pub(super) fn bevel_work(

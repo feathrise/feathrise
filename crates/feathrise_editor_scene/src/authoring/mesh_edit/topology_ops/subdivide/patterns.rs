@@ -1,6 +1,6 @@
 //! 按原面的选边排列生成线性子面，所有接缝使用共享边上的同一顶点。
 
-use super::{EdgePoints, MeshWork, SubdivisionCorner, SubdivisionOptions, check_budget, push_face};
+use super::{EdgePoints, MeshWork, SubdivisionCorner, SubdivisionOptions};
 use bevy::math::{DVec2, DVec3};
 
 pub(super) fn quad_grid(
@@ -10,8 +10,7 @@ pub(super) fn quad_grid(
     work: &mut MeshWork,
     faces: &mut Vec<Vec<usize>>,
 ) -> Result<(), String> {
-    let cuts = segments - 1;
-    check_grid_budget(work, faces, cuts * cuts, segments * segments)?;
+
     let [a, b, c, d] = [face[0], face[1], face[2], face[3]];
     let top = edge_points.chain(a, b);
     let bottom = edge_points.chain(d, c);
@@ -35,12 +34,12 @@ pub(super) fn quad_grid(
         for (corner, (column, row)) in [(0, 0), (1, 0), (1, 1), (0, 1)].into_iter().enumerate() {
             let mut child = cell(column, row);
             child.rotate_left(corner);
-            push_face(faces, child, work.quantized)?;
+            faces.push(child);
         }
     } else {
         for row in 0..segments {
             for column in 0..segments {
-                push_face(faces, cell(column, row), work.quantized)?;
+                faces.push(cell(column, row));
             }
         }
     }
@@ -54,7 +53,7 @@ pub(super) fn triangle_grid(
     work: &mut MeshWork,
     faces: &mut Vec<Vec<usize>>,
 ) -> Result<(), String> {
-    check_grid_budget(work, faces, (segments - 1) * (segments - 2) / 2, segments * segments)?;
+
     let [a, b, c] = [face[0], face[1], face[2]];
     let left = edge_points.chain(a, b);
     let right = edge_points.chain(a, c);
@@ -71,23 +70,16 @@ pub(super) fn triangle_grid(
     grid.push(edge_points.chain(b, c));
     for row in 0..segments {
         for column in 0..=row {
-            push_face(faces, vec![grid[row][column], grid[row + 1][column], grid[row + 1][column + 1]], work.quantized)?;
+            faces.push(vec![grid[row][column], grid[row + 1][column], grid[row + 1][column + 1]]);
         }
         for column in 0..row {
-            push_face(faces, vec![grid[row][column], grid[row + 1][column + 1], grid[row][column + 1]], work.quantized)?;
+            faces.push(vec![grid[row][column], grid[row + 1][column + 1], grid[row][column + 1]]);
         }
     }
     Ok(())
 }
 
-fn check_grid_budget(
-    work: &MeshWork,
-    faces: &[Vec<usize>],
-    inner_vertices: usize,
-    child_faces: usize,
-) -> Result<(), String> {
-    check_budget(work.points.len() + inner_vertices, faces.len() + child_faces, work.quantized)
-}
+
 
 /// 角点裁出的各条连线将一个面环分成若干面环，已有多边面只采用内部合法的连线。
 pub(super) fn partial_faces(

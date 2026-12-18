@@ -1,38 +1,7 @@
 //! 单个平面凸面的等宽内插：沿各边真实偏移，创建保留外边界的环带与内面。
 
 use super::super::{selection::MeshSelection, types::MeshElementKind};
-use super::mesh::{EPSILON, MeshWork, chosen, planar_normal, positive_amount};
-use super::subdivide::append_quantized;
-use bevy::prelude::Mat4;
-use feathrise_scene_content::ScenePlacementRecord;
-
-#[cfg(test)]
-pub(in super::super) fn inset_record(
-    before: &ScenePlacementRecord,
-    kind: MeshElementKind,
-    selected: &MeshSelection,
-    width_meters: f32,
-) -> Result<ScenePlacementRecord, String> {
-    inset_record_in(before, kind, selected, width_meters, None)
-}
-
-pub(in super::super) fn inset_record_in(
-    before: &ScenePlacementRecord, kind: MeshElementKind, selected: &MeshSelection,
-    width_meters: f32, world: Option<Mat4>,
-) -> Result<ScenePlacementRecord, String> {
-    let width = positive_amount(width_meters, "内插宽度")?;
-    if width == 0.0 {
-        return Ok(before.clone());
-    }
-    if kind != MeshElementKind::Face {
-        return Err("内插面需要面模式下只选择一个面".into());
-    }
-    let work = MeshWork::from_record_in(before, world)?;
-    match inset_work(work, kind, selected, width)? {
-        Some((work, _)) => work.finish_in(before, world),
-        None => Ok(before.clone()),
-    }
-}
+use super::mesh::{MeshWork, chosen, planar_normal};
 
 /// 共用世界米制等宽内插；原生面片同时返回每个新面的来源面。
 pub(super) fn inset_work(
@@ -48,8 +17,8 @@ pub(super) fn inset_work(
     let index = selected[0];
     let face = work.faces[index].clone();
     let normal = planar_normal(&face, &work.points)?;
-    let angle_tolerance = if work.quantized { EPSILON } else { f64::EPSILON * 16.0 };
-    let distance_tolerance = if work.quantized { EPSILON } else {
+    let angle_tolerance = f64::EPSILON * 16.0;
+    let distance_tolerance = {
         (0..face.len()).map(|i| work.points[face[i]].distance(work.points[face[(i + 1) % face.len()]]))
             .fold(0.0_f64, f64::max) * f64::EPSILON * 16.0
     };
@@ -93,15 +62,7 @@ pub(super) fn inset_work(
         rings.push(vec![face[i], face[next], inner[next], inner[i]]);
     }
     let mut parents = (0..original_faces).collect::<Vec<_>>();
-    if work.quantized {
-        parents.extend(std::iter::repeat_n(index, rings.len()));
-        work.faces.extend(rings);
-    } else {
-        // GLB 图元只存三角；内环按来源面分组，便于在原始三角顺序中插入子面。
-        let mut triangles = Vec::new();
-        for ring in rings { append_quantized(&mut triangles, ring, &work)?; }
-        parents.splice(index + 1..index + 1, std::iter::repeat_n(index, triangles.len()));
-        work.faces.splice(index + 1..index + 1, triangles);
-    }
+    parents.splice(index + 1..index + 1, std::iter::repeat_n(index, rings.len()));
+    work.faces.splice(index + 1..index + 1, rings);
     Ok(Some((work, parents)))
 }

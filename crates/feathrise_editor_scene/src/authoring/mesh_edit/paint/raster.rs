@@ -110,7 +110,7 @@ impl Canvas {
     }
 
     fn triangle(&self, mesh: &WorldMesh, face: usize) -> Triangle {
-        let corners = mesh.source_faces().unwrap()[face].corners;
+        let corners = mesh.source_faces()[face].corners;
         let indices = mesh.native_triangle(face).expect("每个绘制三角都保留其几何来源");
         Triangle {
             points: indices.map(|i| mesh.vertices[i]),
@@ -230,7 +230,7 @@ impl Stroke {
     ) -> Result<[u8; 3], String> {
         let (face, point) =
             hit(mesh, self.camera, self.points[0], Mat4::IDENTITY).ok_or("没有命中模型")?;
-        let primitive = mesh.source_faces().ok_or("缺少源图元")?[face].primitive;
+        let primitive = mesh.source_faces().get(face).ok_or("缺少源图元")?.primitive;
         let canvas = Canvas::open(draft, self, primitive)?;
         let (uv, _) = canvas
             .triangle(mesh, face)
@@ -245,7 +245,7 @@ impl Stroke {
         draft: &mut GlbStructure,
         mesh: &WorldMesh,
     ) -> Result<bool, String> {
-        let faces = mesh.source_faces().ok_or("缺少 GLB 面角")?;
+        let faces = mesh.source_faces();
         let size = self.camera.size * self.camera.inverse_scale;
         let reflection = self
             .mirror

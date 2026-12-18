@@ -304,8 +304,7 @@ fn triangulate_native(face: &[usize], points: &[DVec3]) -> Result<Vec<[usize; 3]
 
 pub(super) fn source_work(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh,
     morph_offsets: Option<&[Option<Vec<Vec3>>]>) -> Result<MeshWork, String> {
-    let source_vertices = mesh.source_vertices().ok_or("当前不是原生网格")?;
-    mesh.source_faces().ok_or("原生网格缺少面来源")?;
+    let source_vertices = mesh.source_vertices();
     if morph_offsets.is_some_and(|offsets| offsets.len() != primitives.len()) {
         return Err("静置形态图元数量已变化".into());
     }
@@ -332,7 +331,7 @@ pub(super) fn source_work(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh
     let points = points.into_iter().collect::<Option<Vec<_>>>().ok_or("工作网格含无来源顶点")?;
     let faces = mesh.faces().iter().map(|face| face.indices().iter().map(|&i| i as usize).collect())
         .collect::<Vec<Vec<_>>>();
-    Ok(MeshWork { points, faces, edges: mesh.edges().to_vec(), quantized: false })
+    Ok(MeshWork { points, faces, edges: mesh.edges().to_vec() })
 }
 
 fn finish_native(
@@ -344,7 +343,7 @@ fn finish_native(
     let mesh = Arc::new(output_mesh(&output, output_offsets.as_deref(), world)?);
     let mut selected_output = MeshSelection::default();
     let mut offset = 0;
-    let mapping = mesh.source_vertices().ok_or("细分结果缺少顶点来源")?;
+    let mapping = mesh.source_vertices();
     for (primitive, vertices) in output.iter().zip(&work_vertex) {
         for (index, &vertex) in vertices.iter().enumerate() {
             if selected_vertices.contains(vertex) { selected_output.insert(mapping[offset + index]); }
@@ -360,8 +359,8 @@ fn topology_from_work(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh,
     work: &MeshWork, parent_faces: &[usize], morph_offsets: Option<&[Option<Vec<Vec3>>]>,
 ) -> Result<(Vec<NativePrimitiveTopology>, Vec<Vec<usize>>, Option<Vec<Option<Vec<Vec3>>>>), String> {
-    let source_vertices = mesh.source_vertices().ok_or("当前不是原生网格")?;
-    let source_faces = mesh.source_faces().ok_or("原生网格缺少面来源")?;
+    let source_vertices = mesh.source_vertices();
+    let source_faces = mesh.source_faces();
     if work.faces.len() != parent_faces.len() { return Err("拓扑结果缺少原面身份".into()); }
 
     // 先以原图元编号生成面，完成后仅回收本次失去引用的角，保留源文件自带的孤点。
@@ -445,7 +444,7 @@ fn topology_from_work(
 /// 一个新角只从实际包围它的原三角插值，不能始终取多边面的第一个三角。
 fn point_source(mesh: &WorldMesh, parent: usize, points: &[DVec3], vertex: usize)
     -> Result<PrimitiveVertexSource, String> {
-    let faces = mesh.source_faces().ok_or("缺少原始三角")?;
+    let faces = mesh.source_faces();
     for t in mesh.face_triangle_range(parent).ok_or("原面已变化")? {
         let source = &faces[t];
         let triangle = mesh.native_triangle(t).ok_or("原三角已变化")?;
@@ -588,7 +587,7 @@ mod tests {
         let edge = mesh.edges().iter().position(|&[a, b]| {
             target.contains(&mesh.vertices[a]) && target.contains(&mesh.vertices[b])
         }).unwrap();
-        let original_faces = mesh.source_faces().unwrap();
+        let original_faces = mesh.source_faces();
         let work = source_work(&primitives, &mesh, None).unwrap();
         let result = super::super::bevel::bevel_work(work, MeshElementKind::Edge,
             &MeshSelection::single(edge), 0.25, false).unwrap();
@@ -620,7 +619,7 @@ mod tests {
             let primitives = (0..6).map(|index| glb.primitive_geometry(0, index).unwrap()).collect::<Vec<_>>();
             let mesh = native_world_mesh(&primitives, world).unwrap();
             // 第一个图元可能保留未引用顶点，应从实际三角角点找到工作网格的边。
-            let (face, source) = mesh.source_faces().unwrap().iter().enumerate()
+            let (face, source) = mesh.source_faces().iter().enumerate()
                 .find(|(_, source)| source.corners.contains(&0) && source.corners.contains(&1)).unwrap();
             let vertices = mesh.faces()[face].indices();
             let endpoints = [0, 1].map(|corner| vertices[source.corners.iter().position(|&value| value == corner).unwrap()] as usize);
@@ -647,7 +646,7 @@ mod tests {
             }
             // 每条几何边必须恰好属于两个方向相反的三角，包含各图元与新面之间的接缝。
             let mut incidence = std::collections::BTreeMap::<[usize; 2], (usize, isize)>::new();
-            for i in 0..result.mesh.source_faces().unwrap().len() {
+            for i in 0..result.mesh.source_faces().len() {
                 let [a, b, c] = result.mesh.native_triangle(i).unwrap();
                 for (from, to) in [(a, b), (b, c), (c, a)] {
                     let entry = incidence.entry([from.min(to), from.max(to)]).or_default();
@@ -677,7 +676,7 @@ mod tests {
         let face = MeshElementKind::Face;
         let verify = |child: &WorldMesh, count| {
             assert_eq!(child.faces().len(), count);
-            assert_eq!(child.source_faces().unwrap().len(), count * 2);
+            assert_eq!(child.source_faces().len(), count * 2);
             assert!(child.faces().iter().all(|face| face.indices().len() == 4));
         };
         verify(&loop_cut_native(&parts, &mesh, world, MeshElementKind::Edge, &selected, 0.5, None).unwrap().unwrap().mesh, 2);
@@ -701,7 +700,7 @@ mod tests {
         let result = subdivide_native(&primitives, &mesh, Mat4::IDENTITY,
             MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
         assert_eq!((result.mesh.vertices.len(), result.mesh.edges().len(), result.mesh.faces().len()), (9, 12, 4));
-        assert_eq!(result.mesh.source_faces().unwrap().len(), 8);
+        assert_eq!(result.mesh.source_faces().len(), 8);
     }
 
     #[test]
@@ -798,7 +797,7 @@ mod tests {
         let mut glb = GlbStructure::from_bytes(&before).unwrap();
         let primitives = vec![glb.primitive_geometry(0, 0).unwrap()];
         let mesh = native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
-        let source = mesh.source_vertices().unwrap();
+        let source = mesh.source_vertices();
         let indices = &primitives[0].1;
         let endpoints = [source[indices[0] as usize], source[indices[2] as usize]];
         let seed = mesh.edges().iter().position(|edge|

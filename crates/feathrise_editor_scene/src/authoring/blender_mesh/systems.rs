@@ -37,13 +37,10 @@ pub(crate) fn supports(draft: &EditorSceneDraft, record: &ScenePlacementRecord) 
     if record.terrain_patch.is_some() || record.building_preset_id.is_some() || !record.water_surfaces.is_empty() {
         return false;
     }
-    // 主场景内嵌网格跟随整份主 GLB 编辑，仍采用 JSON 摆放的旧场景保留单件入口。
-    if record.asset_target.is_builtin() {
-        return draft.placement_glb_hash.is_none();
-    }
+    // 内嵌网格随主 GLB 整体交接。单件入口只接受真实的外链模型。
     record.asset_target.is_scene0()
         && Path::new(&record.asset_path).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
-        && (draft.placement_glb_hash.is_none() || record.asset_path != draft.placements_path())
+        && record.asset_path != draft.placements_path()
 }
 
 #[derive(Default, Resource)]
@@ -180,7 +177,7 @@ fn start(target: &LaunchTarget, executable: Option<&Path>, handoff: Option<Arc<L
             MainSceneProcess::start(&target.root, main.scene.id.as_str(), &main.relative, &target.version, executable, handoff)
                 .map(Phase::Direct)
         }
-        TargetKind::File => MainSceneProcess::start_file(target.path().ok_or("缺少 GLB 路径")?, &target.version, executable, handoff)
+        TargetKind::File => MainSceneProcess::start_file(target.path(), &target.version, executable, handoff)
             .map(Phase::Direct),
     }
 }
@@ -278,7 +275,7 @@ impl Job {
                     TargetKind::Placement(_) => "Blender 启动后，保存即可更新模型".into(),
                     TargetKind::Main => "已启动 Blender。保存主场景并退出 Blender 后，编辑器读取最终版本".into(),
                     TargetKind::File => format!("已启动 Blender 导入 {}；保存 Blend 时自动导出同名 GLB",
-                        self.target.path().expect("文件入口含源路径").display()),
+                        self.target.path().display()),
                 };
                 report(world, &self.target, status);
                 Some(phase)
@@ -462,7 +459,7 @@ mod tests {
         IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
         world.insert_resource(BlenderMeshSession {
             jobs: vec![Job {
-                target: LaunchTarget { project: None, root: "fixture".into(), path: None,
+                target: LaunchTarget { project: None, root: "fixture".into(), path: "fixture/model.glb".into(),
                     version: SourceVersion::Current, kind: TargetKind::File, main: None },
                 lease: Arc::new(()), phase: Some(work(|| Finished::Cleaned)), next_poll: Instant::now(),
                 close_probe: None, preserve_files: false,

@@ -61,12 +61,13 @@ pub(crate) struct NavigationGate<'w, 's> {
 
 impl NavigationGate<'_, '_> {
     pub(crate) fn blocked(&self) -> bool {
-        self.guard.blocked() || self.interrupted()
+        self.blocked_for(false)
     }
 
-    // 正在拖动的画布也会写入公共释放门，不能用自己上帧的捕获取消本帧的拖动。
-    fn interrupted(&self) -> bool {
-        self.capture.active() || self.capture.scene_press() || self.fields.occupied()
+    // 拖动画布和已展开的浮层都会占用公共鼠标门。持有者只响应外部中断，其他入口仍须等待释放。
+    pub(crate) fn blocked_for(&self, owns_pointer: bool) -> bool {
+        (!owns_pointer && self.guard.blocked())
+            || self.capture.active() || self.capture.scene_press() || self.fields.occupied()
             || self.water.as_ref().is_some_and(|state| state.dragging())
             || self.domain.as_ref().is_some_and(|state| state.owns_mouse())
             || self.courtyard.as_ref().is_some_and(|state| {
@@ -159,7 +160,7 @@ pub(crate) fn control_editor_viewport(
         .as_ref()
         .and_then(|preview| preview.model.as_ref())
         .map_or(0, |model| model.generation);
-    if gate.interrupted() || (next.drag.is_none() && gate.guard.blocked())
+    if gate.blocked_for(next.drag.is_some())
         || next.drag.is_some_and(|drag| {
             !views.available(drag.host)
                 || (drag.host == ViewportHost::Asset && generation != drag.generation)

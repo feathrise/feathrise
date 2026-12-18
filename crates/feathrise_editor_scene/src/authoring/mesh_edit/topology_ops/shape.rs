@@ -5,9 +5,12 @@ mod weld;
 
 use super::mesh::{MeshWork, chosen, edge};
 use crate::authoring::mesh_edit::{
-    author_affine::AuthorAffine, mesh_geometry::WorldMesh, quality, selection::MeshSelection, types::{MeshElementKind, ShapeEdit},
+    selection::MeshSelection, types::{MeshElementKind, ShapeEdit},
 };
-use bevy::math::{DVec3, Mat4};
+use bevy::math::DVec3;
+#[cfg(test)]
+use bevy::math::Mat4;
+#[cfg(test)]
 use feathrise_scene_content::ScenePlacementRecord;
 use std::collections::{HashMap, HashSet};
 
@@ -87,57 +90,6 @@ fn face_key(face: &[usize], work: &MeshWork, mirror: bool) -> Vec<[u64; 3]> {
 
 fn reflect(point: DVec3) -> DVec3 { DVec3::new(-point.x, point.y, point.z) }
 
-pub(in super::super) fn shape_record(
-    record: &ScenePlacementRecord, mesh: &WorldMesh, action: ShapeEdit, kind: MeshElementKind,
-    selected: &MeshSelection, distance: f32, world: Option<Mat4>, cancel: &std::sync::atomic::AtomicBool,
-) -> Result<ScenePlacementRecord, String> {
-    let space = AuthorAffine::new(record, world)?;
-    let mut work = MeshWork::from_local_record_in(record, world)?;
-    if action == ShapeEdit::SubdivisionSurface { return super::subdivision_surface::subdivide_record(record, work); }
-    if matches!(action, ShapeEdit::Retopologize | ShapeEdit::RotateEdge) {
-        return super::retopology::record(record, work, action, kind, selected);
-    }
-    if action == ShapeEdit::ShadeSmooth { return Err("内置配方只保存逐三角法线，请在原生 GLB 上使用平滑着色".into()); }
-    if matches!(action, ShapeEdit::FlipNormals | ShapeEdit::RecalculateNormals) {
-        // 配方由面绕序生成法线，共边必须反向。手动翻转整个网格，重算复用网格检查的局部空间判定。
-        let reverse = if action == ShapeEdit::FlipNormals {
-            if kind != MeshElementKind::Face || selected.len() != work.faces.len() || !selected.fits(work.faces.len()) {
-                return Err("内置网格要求相邻面方向一致，请全选后翻转".into());
-            }
-            selected.clone()
-        } else { quality::corrections(mesh, None, None, cancel)? };
-        if reverse.is_empty() { return Ok(record.clone()); }
-        for i in reverse.iter() { work.faces[i][1..].reverse(); }
-        return work.finish_local(record);
-    }
-    let changes = changes(&work, action, kind, selected, distance, |v| space.vector(v))?;
-    if !changes.mirrored.is_empty() {
-        let mut positions: HashMap<_, _> = work.points.iter().enumerate().map(|(i, &p)| (key(p), i)).collect();
-        for id in changes.mirrored {
-            // 负行列式会翻转三角绕序，反向复制并共用中缝，避免模型一侧朝内。
-            let mut face = work.faces[id].clone();
-            face[1..].reverse();
-            for v in &mut face {
-                let p = reflect(work.points[*v]);
-                *v = match positions.entry(key(p)) {
-                    std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                    std::collections::hash_map::Entry::Vacant(entry) => *entry.insert(work.push_point(p)?),
-                };
-            }
-            work.faces.push(face);
-        }
-    }
-    if !changes.removed.is_empty() {
-        let mut i = 0;
-        work.faces.retain(|_| { i += 1; !changes.removed.contains(i - 1) });
-    }
-    if !changes.groups.is_empty() {
-        weld::collapse(&mut work, changes.groups)?;
-    }
-    work.faces.extend(changes.caps);
-    if work.faces.is_empty() { return Err("网格至少保留一个面。如需删除整个网格，请返回对象模式".into()); }
-    work.finish_surface(record)
-}
 
 #[cfg(test)]
 mod tests;

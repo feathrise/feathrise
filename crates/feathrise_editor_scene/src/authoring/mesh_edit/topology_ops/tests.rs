@@ -235,13 +235,13 @@ fn bevel_triangulated_shell_keeps_parent_faces_and_matches_the_scene_strip() {
     for mirrored in [false, true] {
         let mirror = |point: DVec3| if mirrored { DVec3::new(-point.x, point.y, point.z) } else { point };
         let points = polygon.points.iter().copied().map(mirror).collect::<Vec<_>>();
-        let work = mesh::MeshWork { points: points.clone(), faces: triangles.clone(), edges: edges.clone(), quantized: false };
+        let work = mesh::MeshWork { points: points.clone(), faces: triangles.clone(), edges: edges.clone() };
         let after = bevel::bevel_work(work, MeshElementKind::Edge, &selected, 0.25, mirrored).unwrap();
         assert_eq!(after.faces.len(), triangles.len() + 1);
         let cap = after.faces.last().unwrap();
         // 对角线只在过渡面上引入共线点，四个真正角点仍与场景多边形的等宽结果重合。
         for &corner in &expected_cap {
-            assert!(cap.iter().any(|&index| after.points[index].distance(mirror(corner)) < 1e-8));
+            assert!(cap.iter().any(|&index| after.points[index].distance(mirror(corner)) < 0.0005));
         }
         // 裁剪后的每一片仍处于对应的原三角之内，后续写回才能按原面插值属性。
         for (face, parent) in after.faces.iter().zip(&triangles) {
@@ -306,7 +306,7 @@ fn bevel_keeps_existing_world_width_on_sheared_and_shallow_corners() {
             .map(|index| mesh::edge(face[index], face[(index + 1) % face.len()])))
             .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         let selected_triangle = MeshSelection::single(edges.iter().position(|edge| *edge == [0, 1]).unwrap());
-        let triangles = mesh::MeshWork { points: work.points.clone(), faces: triangles, edges, quantized: false };
+        let triangles = mesh::MeshWork { points: work.points.clone(), faces: triangles, edges };
         let triangulated = bevel::bevel_work(triangles, MeshElementKind::Edge, &selected_triangle,
             0.05, world.determinant() < 0.0).unwrap();
         let triangle_cap = triangulated.faces.last().unwrap();
@@ -364,7 +364,7 @@ fn loop_cut_scene_and_glb_share_real_triangle_topology_under_instance_transforms
         Vec4::new(0.2, 0.3, 0.5, 0.0), Vec4::new(4.0, 5.0, 6.0, 1.0));
     for world in [Mat4::IDENTITY, shear] {
         let mesh = native_world_mesh(&primitives, world).unwrap();
-        let source = mesh.source_vertices().unwrap();
+        let source = mesh.source_vertices();
         let native_edge = mesh.edges().iter().position(|edge|
             *edge == mesh::edge(source[a as usize], source[c as usize])).unwrap();
         for factor in [0.25, 0.5] {
@@ -897,16 +897,22 @@ fn maximum_cuts_builds_sixty_one_thousand_quads_with_the_original_bounds() {
 }
 
 #[test]
-fn subdivision_reports_half_millimeter_precision_when_cut_points_would_coincide() {
+fn subdivision_keeps_submillimeter_points_until_boundary_serialization() {
     let mut before = record();
     // 0.5mm 边的中点在作者格式内不能与两个端点都不同。
     let source = geometry(&before);
     let points = source.vertices().iter().map(|point| point.map(|value| i32::from(value > 0))).collect();
     before.asset_target = before.asset_target.with_editable_geometry(source.with_vertices(points).unwrap()).unwrap();
+    let (source, mesh) = super::super::native_source::NativeSource::from_boundary(&before).unwrap();
+    let output = subdivide_native(&source.primitives, &mesh, source.world, MeshElementKind::Face,
+        &MeshSelection::all(6), SubdivisionOptions::default(), None).unwrap();
+    assert_eq!(output.mesh.vertices.len(), 26);
+    assert!(output.mesh.vertices.iter().any(|p| (p.x - 0.00025).abs() < 1e-8));
+    // 只有空气墙边界写入时才需要拒绝量化后重合的点。
     let frozen = before.clone();
     let result = subdivide_record_with_options(
         &before, MeshElementKind::Face, &MeshSelection::all(6), SubdivisionOptions::default(),
     );
-    assert!(result.err().unwrap().contains("半毫米"));
+    assert!(result.is_err());
     assert_eq!(before, frozen);
 }

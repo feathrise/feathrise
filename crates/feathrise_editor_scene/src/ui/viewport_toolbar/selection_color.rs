@@ -133,7 +133,8 @@ fn handle(
     mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
     buttons: Query<(Entity, &PaletteAction, Option<&ViewportHost>, &EditorButtonClick), Changed<EditorButtonClick>>,
 ) {
-    if gate.blocked()
+    // 展开的菜单含全屏浮层。公共门此时拦截的是背后的画布，菜单仍须接收悬停和松开。
+    if gate.blocked_for(palette.anchor.is_some())
         || palette.anchor.is_some_and(|(_, host)| !views.available(host))
     {
         if palette.anchor.is_some() { palette.anchor = None; }

@@ -6,7 +6,7 @@
 mod geometry;
 #[cfg(feature = "validation")]
 pub(crate) mod character_validation;
-mod author_affine; // 作者配方的局部几何按完整可逆世界矩阵参与公共工作台。
+
 mod mesh_geometry; // 有界可变拓扑的选择、拾取和框选；与旧八点夹具保持兼容。
 mod morph; // 形态键沿用原生网格的选区和文件事务。
 mod surface; // 所选三角 UV 与材质使用完整文档事务，允许拆分图元和新增图片。

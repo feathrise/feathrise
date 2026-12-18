@@ -9,6 +9,7 @@ use crate::{
     components::SceneEditorViewport,
     resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     ui::{
+        file_manager_validation::{click, fixture_focus},
         scene_context_menu::{SceneMenuAction, SceneObjectKey, SceneObjectRow, visible_action_for_validation},
         sidebars::{EditorLeftSidebarTab, EditorRightSidebarTab, EditorSidebarTab, SceneConfigEntries, SceneEditorSidebarTabButton},
         tooltips::{EditorTooltipTarget, TooltipAction},
@@ -29,11 +30,11 @@ pub(in crate::standalone::validation_fixture) enum Step {
     ObjectOutline(u8),
     ObjectCaptured,
     ExpandToolbar(u8),
-    OpenPalette(u8),
+    OpenPalette(Option<(Entity, bool)>),
     HoverPalette,
     LeavePalette(u8),
     PaletteCaptured,
-    ChooseColor(u8),
+    ChooseColor(Option<(Entity, bool)>),
     ColorOutline(u8),
     ColorCaptured,
     CollisionRow(u8),
@@ -254,11 +255,15 @@ fn grid_window_focus(world: &mut World, window: Entity, focused: bool) -> Result
 
 fn wall_edge(world: &mut World, edge: usize) -> Result<(usize, Entity, DVec2), String> {
     let surface = wall(world, 1).ok_or("缺少要逐边点选的折墙")?.editable_surface()?;
-    let endpoints = [[1, 3], [3, 5]][edge];
-    let index = surface.geometry.edges().iter()
-        .position(|&pair| pair == endpoints || pair == [endpoints[1], endpoints[0]])
-        .ok_or("折墙顶部缺少预期边")?;
-    let point = surface.world_point(endpoints[0]).lerp(surface.world_point(endpoints[1]), 0.5);
+    // 墙体记录和工作网格独立编号。先由墙体确定要点的顶边，再按两个端点核对实际选区。
+    let [start, end] = [[1, 3], [3, 5]][edge].map(|id| surface.world_point(id));
+    let mesh = world.resource::<MeshEditState>().validation_mesh().ok_or("折墙尚未进入网格编辑")?;
+    let index = mesh.edges().iter().position(|pair| {
+        let [a, b] = pair.map(|id| mesh.vertices()[id]);
+        (a.abs_diff_eq(start, 1e-5) && b.abs_diff_eq(end, 1e-5))
+            || (a.abs_diff_eq(end, 1e-5) && b.abs_diff_eq(start, 1e-5))
+    }).ok_or("工作网格缺少折墙的预期顶边")?;
+    let point = start.lerp(end, 0.5);
     let (window, cursor) = project(world, point)?;
     Ok((index, window, cursor))
 }
@@ -378,7 +383,9 @@ pub(super) fn advance(
             }
         }
         Step::ObjectCaptured if captured(world)? => {
-            if named_button(world, "选中颜色").is_some() { Step::OpenPalette(0) }
+            // 工具栏按实际窗口焦点接收输入，菜单点击也要等可见控件真实悬停、按下。
+            fixture_focus(world);
+            if named_button(world, "选中颜色").is_some() { Step::OpenPalette(None) }
             else { Step::ExpandToolbar(0) }
         }
         Step::ExpandToolbar(frame) => {
@@ -386,11 +393,13 @@ pub(super) fn advance(
                 (name.as_str() == "工具栏换行" && ui_visible(world, entity)).then_some(entity)
             });
             let Some(button) = button else { return Ok(None); };
-            click_control(world, button, frame)?.map_or(Step::OpenPalette(0), Step::ExpandToolbar)
+            click_control(world, button, frame)?.map_or(Step::OpenPalette(None), Step::ExpandToolbar)
         }
-        Step::OpenPalette(frame) => {
-            let Some(button) = named_button(world, "选中颜色") else { return Ok(None); };
-            click_control(world, button, frame)?.map_or(Step::HoverPalette, Step::OpenPalette)
+        Step::OpenPalette(mut pending) => {
+            let (window, ..) = canvas(world)?;
+            let button = named_button(world, "选中颜色");
+            if click(world, &mut pending, window, button) { Step::HoverPalette }
+            else { Step::OpenPalette(pending) }
         }
         Step::HoverPalette => {
             let Some(button) = named_button(world, "青色") else { return Ok(None); };
@@ -399,12 +408,13 @@ pub(super) fn advance(
                 move_cursor(world, window, position);
                 return Ok(None);
             }
-            let (window, center, size) = canvas(world)?;
-            move_cursor(world, window, center + (size * Vec2::new(0.3, 0.28)).as_dvec2());
             Step::LeavePalette(0)
         }
         Step::LeavePalette(frame) => {
             let button = named_button(world, "青色").ok_or("鼠标移出后选择颜色菜单意外关闭")?;
+            // 窗口后端可能在同帧重报上一位置。持续向菜单外发送移动，等按钮确实退出悬停。
+            let (window, center, size) = canvas(world)?;
+            move_cursor(world, window, center + (size * Vec2::new(0.3, 0.28)).as_dvec2());
             if world.get::<UiInteraction>(button) != Some(&UiInteraction::None) { return Ok(None); }
             if frame < 6 { Step::LeavePalette(frame + 1) } else {
                 // 鼠标留在菜单外，截取导致整块工作台被遮挡的实际渲染帧。
@@ -412,12 +422,12 @@ pub(super) fn advance(
                 Step::PaletteCaptured
             }
         }
-        Step::PaletteCaptured if captured(world)? => Step::ChooseColor(0),
-        // 松开后菜单随选择立即关闭，完成阶段交给真实偏好和视口描边校验。
-        Step::ChooseColor(3) => Step::ColorOutline(0),
-        Step::ChooseColor(frame) => {
-            let Some(button) = named_button(world, "青色") else { return Ok(None); };
-            click_control(world, button, frame)?.map_or(Step::ColorOutline(0), Step::ChooseColor)
+        Step::PaletteCaptured if captured(world)? => Step::ChooseColor(None),
+        Step::ChooseColor(mut pending) => {
+            let (window, ..) = canvas(world)?;
+            let button = named_button(world, "青色");
+            if click(world, &mut pending, window, button) { Step::ColorOutline(0) }
+            else { Step::ChooseColor(pending) }
         }
         Step::ColorOutline(frame) if frame < 8 => Step::ColorOutline(frame + 1),
         Step::ColorOutline(_) => {

@@ -21,6 +21,8 @@ pub(super) mod scene_tree;
 mod tests;
 pub use super::author_workflow_validation::AuthorWorkflowProof;
 use super::author_workflow_validation::blender_mesh;
+#[cfg(feature = "validation")]
+pub use blender_mesh::blender_source_fixture;
 pub use scene_tools::{SceneToolProof, PaintSourceProof};
 pub(super) use scene_tools::open_scene_tree;
 pub(crate) use chunk_lod::{reveal_property_control, ui_visible};
@@ -356,6 +358,8 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
         .iter(world)
         .find_map(|(entity, action)| (action.0 == EditorAction::Save).then_some(entity))
         .ok_or("原保存场景按钮尚未生成")?;
+    // Blender 往返在原位保留外链目标，坐标创建入口负责新增用于对照的同伴。
+    let position = if blender_mesh::enabled() { blender_mesh::PEER_POSITION } else { POSITION };
     // 选入与 Blender 交接专项只操作各自的模型，保持其余场景与保存基线干净。
     if !without_cube {
         if plane::enabled() {
@@ -366,7 +370,7 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
             shapes.creation_identity = Some((map.clone(), revision));
             shapes.creation_request = Some(CuboidCreationRequest {
                 layer: Default::default(),
-                target: ScenePlacementAssetTarget::DEFAULT_CUBOID, position: Some(Vec3::from_array(POSITION)),
+                target: ScenePlacementAssetTarget::DEFAULT_CUBOID, position: Some(Vec3::from_array(position)),
             });
         }
     }
@@ -385,7 +389,7 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
         source_project_root: paths.project_root().to_owned(),
         source_asset_root: paths.asset_root().to_owned(),
         new_placement_id: None,
-        translation: POSITION,
+        translation: position,
         original_save_sequence: sequence,
         final_save_sequence_before: sequence,
         successful_save_sequence: sequence,
@@ -634,7 +638,7 @@ fn drive(world: &mut World) {
                     session.draft.as_ref().is_some_and(|draft| draft.placements.placements.len() == fixture.count_before + 1)
                         && session.revision != proof.author_revision_before && editor.dirty
                         && record.asset_target == if plane::enabled() { plane::target() } else { ScenePlacementAssetTarget::DEFAULT_CUBOID }
-                        && record.translation == POSITION
+                        && record.translation == proof.translation
                         && matches!(session.undo.last(), Some(EditorCommand::PlacementAdded(added)) if added.id == record.id)
                 });
                 if let Some(record) = accepted {

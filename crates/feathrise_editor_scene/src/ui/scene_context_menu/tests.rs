@@ -433,13 +433,13 @@ fn choose(fixture: &mut Fixture, action: SceneMenuAction) {
 }
 
 #[test]
-fn blender_menu_opens_external_glb_and_keeps_legacy_builtin_workflow() {
+fn blender_single_placement_menu_only_opens_external_glb() {
     use crate::authoring::blender_mesh::{BlenderMainSceneAction, BlenderMeshAction};
     use feathrise_editor_ui::localization::EditorLocale;
     use feathrise_scene_content::ScenePlacementAssetTarget;
 
     for (asset_path, asset_target, main_glb, allowed) in [
-        ("", ScenePlacementAssetTarget::DEFAULT_CUBOID, false, true),
+        ("", ScenePlacementAssetTarget::DEFAULT_CUBOID, false, false),
         ("", ScenePlacementAssetTarget::DEFAULT_CUBOID, true, false),
         ("gltf/model.glb", ScenePlacementAssetTarget::Scene0, true, true),
         ("gltf/model.gltf", ScenePlacementAssetTarget::Scene0, true, false),

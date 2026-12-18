@@ -36,10 +36,9 @@ fn embedded_preview_new_terrain_credit_gates_height_and_water_until_matching_sna
     assert!(!snapshot_applied(app.world_mut(), 7, 2, 2));
     assert!(snapshot_applied(app.world_mut(), 7, 1, 2));
     let mut state = app.world_mut().remove_resource::<EmbeddedAuthorPreviewState>().unwrap();
-    state.cursor = 1;
+    // 使用真实轮转顺序读取两域，避免跳过已就绪的高度或水面。
     assert!(matches!(super::super::source::capture(app.world(), &mut state, &map),
         Some((super::super::resources::Key::Height(Some(id)), _, _)) if id == object.id));
-    state.cursor = 2;
     assert!(matches!(super::super::source::capture(app.world(), &mut state, &map),
         Some((super::super::resources::Key::Water(Some(id), false), _, _)) if id == object.id));
 }

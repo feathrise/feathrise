@@ -1,4 +1,4 @@
-//! 主场景内联表面适配。只准备当前摆放，首次有效写入时才把配方替换成标准网格。
+//! 场景网格文档。内置参数只在首次有效写入时移除，外链沿用场景联合保存。
 //! 与几何操作共用冻结来源、历史、显示版本及联合保存，不创建独立文件。
 
 use super::*;
@@ -6,8 +6,12 @@ use crate::{
     authoring::{EditorAuthoringSession, scene_motion::SceneMotionDocument},
     ui::{gltf_browser::main_file::MainFile, scene_context_menu::{SceneObjectKey, SceneObjectTarget}},
 };
-use feathrise_editor_animation_model::data::AnimationDocument;
 use feathrise_scene_content::{ScenePlacementRecord, read_scene_placements, replace_scene_author_placements};
+
+pub(crate) struct MountedSurface {
+    pub bytes: Arc<Vec<u8>>,
+    pub hash: String,
+}
 
 pub(crate) struct SurfaceState {
     pub index: usize,
@@ -34,6 +38,7 @@ impl SourceGlbEdits {
 
 pub(crate) struct SurfaceInput {
     before: SourceGlbEdits,
+    target: Option<SourceGlbTarget>,
     path: String,
     motion: SceneMotionDocument,
     record: ScenePlacementRecord,
@@ -75,7 +80,17 @@ impl SurfaceInput {
             key: SceneObjectKey::Placement { index, id: record.id.clone(), mesh: None },
             name: record.editor.name.clone(), hidden: record.editor.hidden, locked: record.editor.locked, copyable: false,
         };
-        Ok(Self { before: draft.source_glb_edits.clone(), path, motion: draft.motion.clone(), record, object, index })
+        Ok(Self { before: draft.source_glb_edits.clone(), target: None, path, motion: draft.motion.clone(), record, object, index })
+    }
+
+    pub fn for_node(session: &EditorAuthoringSession, object: &SceneObjectTarget, source: &SourceGlbTarget)
+        -> Result<Self, String> {
+        let draft = session.draft.as_ref().ok_or("场景已关闭")?;
+        let SceneObjectKey::Placement { index, id, .. } = &object.key else { return Err("未选择场景网格".into()); };
+        let record = draft.placements.placements.get(*index).filter(|record| &record.id == id && record.asset_path == source.path)
+            .ok_or("场景节点所属对象已变化")?;
+        Ok(Self { before: draft.source_glb_edits.clone(), target: Some(source.clone()), path: source.path.clone(),
+            motion: draft.motion.clone(), record: record.clone(), object: object.clone(), index: *index })
     }
 
     pub fn current(&self, session: &EditorAuthoringSession) -> bool {
@@ -89,6 +104,11 @@ impl SurfaceInput {
 
     /// 仅物化目标的未保存几何，保留其他摆放的原始节点图及历史编辑。
     pub async fn open(self, root: &Path, world: Mat4, cancel: &AtomicBool) -> Result<SurfaceDraft, String> {
+        if let Some(source) = self.target.clone() {
+            let (frozen, document, node) = open_mesh_document(root, &source, &self.before, cancel).await?;
+            return Ok(SurfaceDraft { input: self, source, node, document, hash: frozen.content_hash,
+                original_hash: frozen.original_hash, external: frozen.external, original: frozen.original });
+        }
         let frozen = freeze_source_with_original(root, &self.before, &self.path).await?;
         // 原生节点只需核对既有场景身份。内置配方转换才需要把最新几何交给 SDK 合并。
         let builtin = self.record.asset_target.is_builtin_mesh();
@@ -114,7 +134,7 @@ impl SurfaceInput {
             (external.open_document(bytes)?, directory, hash)
         } else {
             let document = match data.as_ref() {
-                SourceData::Geometry { structure, .. } if !builtin => external.open_draft_document(&base, structure.clone())?,
+                SourceData::Geometry { document, .. } if !builtin => document.as_ref().clone(),
                 _ => external.open_document(Arc::unwrap_or_clone(base))?,
             };
             (document, self.motion.clone(), current_hash)
@@ -131,14 +151,45 @@ impl SurfaceInput {
 }
 
 impl SurfaceDraft {
+    #[cfg(test)]
     pub async fn edit(&self, root: &Path, cancel: &AtomicBool,
         edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<SurfaceCommit>, String> {
         check_edit_cancel(Some(cancel))?;
-        let Some(next) = self.document.inspect_structure(|s| s.edit_surface_transaction(self.node, edit))?
+        let Some(next) = self.document.edit_surface_if_changed(self.node, edit)?
             else { return Ok(None); };
+        self.commit_document(root, cancel, &next).await.map(Some)
+    }
+
+    /// 直接采用已通过可见性校验的候选。确认不会再执行一次拓扑操作或重新读取文件。
+    pub(crate) async fn commit_document(&self, root: &Path, cancel: &AtomicBool, next: &AnimationDocument)
+        -> Result<SurfaceCommit, String> {
+        check_edit_cancel(Some(cancel))?;
         let input = &self.input;
         let path = &input.path;
-        let bytes = Arc::new(next.encode()?);
+        let structure = next.structure_snapshot()?;
+        let preview_requires_rewrite = structure.requires_self_contained_preview();
+        let bytes = Arc::new(structure.encode()?);
+        check_edit_cancel(Some(cancel))?;
+        if input.before.scene(path).is_none() {
+            let previous = input.before.version(path);
+            let hash = source_content_hash(&bytes_hash(&bytes), &self.external);
+            let mounted_surface = MountedSurface { bytes: bytes.clone(), hash: hash.clone() };
+            let file = MountedFile::from_structure(&root.join(path), &structure, cancel)?;
+            if file.source_node_mesh(self.node).is_none() { return Err("表面修改后源节点丢失".into()); }
+            let original_scene_meshes = SourceGlbVersion::original_meshes_after(previous, self.source.node.as_ref(), &file);
+            let mut result = input.before.clone();
+            let version = SourceGlbVersion {
+                cleanup: None, material_changes: Default::default(), surface: None, mounted_surface: Some(Arc::new(mounted_surface)),
+                original_hash: self.original_hash.clone(), original: self.original.clone(), external: self.external.clone(),
+                content_hash: hash, data: SourceData::file(bytes.clone()), file, preview_requires_rewrite,
+                original_node_poses: previous.map(|v| v.original_node_poses.clone()).unwrap_or_default(),
+                original_scene_meshes, geometry_projection: Default::default(),
+            };
+            Arc::make_mut(&mut result.0).insert(path.clone(), version);
+            check_edit_cancel(Some(cancel))?;
+            freeze_source_async(root, &result, path).await?;
+            return Ok(SurfaceCommit { before: input.before.clone(), after: result, revision: input.object.revision, bytes: bytes.capacity() });
+        }
         if self.document.has_deferred_geometry() {
             // 确认表面事务也是一次文件交接。前序几何未单独编码时，仍须核对上一版完整配方。
             feathrise_scene_content::verify_scene_author_geometry_preserved(self.document.disk_bytes(), &bytes)?;
@@ -172,7 +223,6 @@ impl SurfaceDraft {
         check_edit_cancel(Some(cancel))?;
         let file = surface.after_file.file.clone();
         // 新图片都内嵌在 BIN，冻结的外链集合不变。
-        let preview_requires_rewrite = self.document.requires_self_contained_preview();
         let mut result = input.before.clone();
         // 该对象的表面修改已采用当前材质号，保存时不再重放之前的清理映射。
         let mut material_changes = previous.map(|v| v.material_changes.clone()).unwrap_or_default();
@@ -180,17 +230,17 @@ impl SurfaceDraft {
             Arc::make_mut(&mut material_changes).remove(&input.record.id);
         }
         let version = SourceGlbVersion {
-            cleanup: None, material_changes,
+            cleanup: None, material_changes, mounted_surface: None,
             original_hash: self.original_hash.clone(), original: self.original.clone(), external: self.external.clone(),
+            original_scene_meshes: SourceGlbVersion::original_meshes_after(previous, self.source.node.as_ref(), &file),
             content_hash, data: SourceData::file(bytes.clone()), file,
             original_node_poses: previous.map(|v| v.original_node_poses.clone()).unwrap_or_default(),
-            original_scene_meshes: previous.map(|v| v.original_scene_meshes.clone()).unwrap_or_default(),
             geometry_projection: previous.map(|v| v.geometry_projection.clone()).unwrap_or_default().after_edit(Some(self.node)),
             preview_requires_rewrite, surface: Some(Arc::new(surface)),
         };
         Arc::make_mut(&mut result.0).insert(path.clone(), version);
         check_edit_cancel(Some(cancel))?;
         freeze_source_async(root, &result, path).await?;
-        Ok(Some(SurfaceCommit { before: input.before.clone(), after: result, revision: input.object.revision, bytes: bytes.capacity() }))
+        Ok(SurfaceCommit { before: input.before.clone(), after: result, revision: input.object.revision, bytes: bytes.capacity() })
     }
 }

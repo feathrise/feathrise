@@ -99,7 +99,7 @@ fn combined_transform_uses_the_object_xy_plane_for_vertices_edges_and_faces() {
 
         let before = current(&app).clone();
         let vertices = world_vertices(&before).unwrap();
-        let mask = MeshSelection::from(element_vertices(kind, index) as u128);
+        let mask = app.world().resource::<MeshEditState>().world_mesh.as_ref().unwrap().element_mask(kind, index);
         let origin = selection_center(&vertices, &mask).unwrap();
         let camera = fixture::camera(&app);
         let length = camera.handle_length(origin).unwrap();
@@ -505,7 +505,7 @@ fn invalid_handle_release_keeps_the_last_valid_vertex_preview_once() {
             let edit = app.world().resource::<MeshEditState>();
             assert!(edit.active(), "历史操作不应退出当前网格");
             assert_eq!(edit.selected, 1 << 7);
-            assert!(edit.world_mesh.as_ref().unwrap().matches_record_in(expected, None));
+            assert_eq!(edit.world_mesh.as_ref().unwrap().vertices, super::super::mesh_geometry::world_mesh(expected).unwrap().vertices);
         }
     }
 }

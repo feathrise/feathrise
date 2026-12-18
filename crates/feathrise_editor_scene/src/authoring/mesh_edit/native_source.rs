@@ -9,8 +9,8 @@ use super::{
 };
 use crate::{
     authoring::{EditorAuthoringSession, source_glbs::{self, PreparedSceneMeshEdit, SourceGlbEdits, SourceGlbOperation, SourceGlbTarget, SourcePrimitivePositionEdit, SourcePrimitiveTopologyEdit}},
-    ui::{asset_preview::gltf_tree::TreeItemBinding,
-        scene_context_menu::SceneObjectTarget},
+    ui::{asset_preview::gltf_tree::TreeItemBinding, gltf_browser::EditorGltfMeshSelection,
+        scene_context_menu::{SceneObjectKey, SceneObjectTarget}},
     viewport::components::ViewportHost,
 };
 use bevy::prelude::*;
@@ -67,36 +67,25 @@ pub(crate) struct NativeSurfaceCandidate {
     convert_recipe: bool,
 }
 
-impl NativeChange {
-    pub(super) fn apply(&self, structure: &mut GlbStructure, node: usize, mesh: usize,
-        cancel: &AtomicBool) -> Result<bool, String> {
-        verify_scene_mesh_node_edit(structure, node)?;
-        source_glbs::verify_native_mesh_partition(structure, node, cancel)?;
-        match self {
-            Self::Positions(edits) => source_glbs::apply_positions(structure, node, mesh, edits, cancel),
-            Self::Topology(edits) => source_glbs::apply_topology(structure, node, mesh, edits),
-        }
-    }
-}
+
 
 impl NativeSurfaceCandidate {
     /// 文档继续引用冻结的外链和二进制块，画面与确认共用这一个版本。
     pub fn prepare(&self, cancel: &AtomicBool) -> Result<Option<Arc<AnimationDocument>>, String> {
-        check_candidate_cancel(Some(cancel))?;
-        let apply = |structure: &mut GlbStructure| self.change.apply(structure, self.node, self.mesh, cancel);
-        let candidate = if self.convert_recipe {
-            self.document.edit_surface_if_changed(self.node, apply)?
-        } else {
-            self.document.edit_mesh_structure_if_changed(self.node, apply)?
-        };
-        check_candidate_cancel(Some(cancel))?;
-        Ok(candidate.map(Arc::new))
+        self.change.edit_document(&self.document, self.node, self.mesh, self.convert_recipe, cancel)
     }
+}
+
+pub(super) fn placement_candidate(document: Arc<AnimationDocument>, root: Entity, movement: &super::types::ElementMove)
+    -> Option<NativeSurfaceCandidate> {
+    let source = &movement.preview.source;
+    Some(NativeSurfaceCandidate { document, node: source.node, entity: root, world: source.world,
+        ticket: movement.surface_ticket, mesh: source.mesh, change: movement.preview.change.clone()?, convert_recipe: true })
 }
 
 fn native_change<'a>(target: &super::types::NativeTarget, movement: &'a super::types::ElementMove)
     -> Option<(usize, &'a NativeChange)> {
-    let MeshDraft::Native { source, change: Some(change) } = &movement.preview else { return None; };
+    let MeshDraft { source, change: Some(change), .. } = &movement.preview else { return None; };
     (source.origin.same_version(&target.origin) && source.node == target.node && source.world == target.world)
         .then_some((source.mesh, change))
 }
@@ -167,6 +156,7 @@ pub(super) fn scene_surface_candidate(target: &super::types::NativeTarget, movem
 /// 同一模型文档可在场景原位或文件标签编辑。冻结视口归属，切换文档时不跨画布绘制旧选区。
 #[derive(Clone)]
 pub(super) enum NativeOrigin {
+    Boundary(Arc<feathrise_scene_content::ScenePlacementRecord>),
     Asset { binding: TreeItemBinding, document: Arc<AnimationDocument>, viewport: ViewportHost },
     Scene { object: SceneObjectTarget, source: SourceGlbTarget, edits: SourceGlbEdits, hash: String },
 }
@@ -174,17 +164,40 @@ pub(super) enum NativeOrigin {
 impl NativeOrigin {
     pub(super) fn file_path(&self) -> std::path::PathBuf {
         match self {
+            Self::Boundary(_) => unreachable!("边界没有 GLB 文件"),
             Self::Asset { binding, .. } => binding.asset_root.join(&binding.path),
             Self::Scene { source, .. } => feathrise_editor_core::workspace_asset_root().join(&source.path),
         }
+    }
+
+    /// 场景树会先刷新复制后的 mesh 编号，视口稍后才拿到新源帧。
+    /// 仅在这个交接窗口沿用选区，接收输入和写回仍需 same_version 的完整核验。
+    pub fn keeps_selection(&self, next: &EditorGltfMeshSelection, current: &SourceGlbEdits, current_hash: Option<&str>) -> bool {
+        let Self::Scene { object, source, edits, hash } = self else { return false; };
+        let SceneObjectKey::Placement { mesh: Some(old), .. } = &object.key else { return false; };
+        if old == next { return true; }
+        let (Some(node), Some(from), Some(to)) = (old.node_index, old.mesh_index, next.mesh_index) else { return false; };
+        if from == to || !old.valid { return false; }
+        let mut expected = old.clone();
+        expected.mesh_index = Some(to);
+        if expected != *next { return false; }
+        let before = edits.version(&source.path);
+        let after = current.version(&source.path);
+        after.is_some_and(|v| v.copied_mesh_from(before, Some(hash), node, from, to))
+            || before.is_some_and(|v| v.copied_mesh_from(after, current_hash, node, to, from))
     }
 
     pub fn same_target(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Asset { binding: a, viewport: va, .. }, Self::Asset { binding: b, viewport: vb, .. }) =>
                 va == vb && a.asset_root == b.asset_root && a.path == b.path && a.tab == b.tab,
-            (Self::Scene { object: a, source: sa, .. }, Self::Scene { object: b, source: sb, .. }) =>
-                a.scene_id == b.scene_id && a.key == b.key && sa.path == sb.path,
+            (Self::Scene { object: a, source: sa, .. }, Self::Scene { object: b, source: sb, edits, hash }) =>
+                a.scene_id == b.scene_id && sa.path == sb.path && (a.key == b.key
+                    || matches!((&a.key, &b.key),
+                        (SceneObjectKey::Placement { index: i, id, .. },
+                         SceneObjectKey::Placement { index: j, id: next, mesh: Some(selection) })
+                        if i == j && id == next && sa.same_confirmed_location(sb)
+                            && self.keeps_selection(selection, edits, Some(hash)))),
             _ => false,
         }
     }
@@ -217,6 +230,14 @@ pub(super) struct NativeSource {
 }
 
 impl NativeSource {
+    pub fn from_boundary(record: &feathrise_scene_content::ScenePlacementRecord)
+        -> Result<(Self, Arc<WorldMesh>), String> {
+        let (parts, editing) = super::mesh_geometry::record_parts(record).ok_or("缺少边界面角")?;
+        let world = Mat4::from_scale_rotation_translation(Vec3::from_array(record.scale),
+            crate::authoring::placement_pose::placement_rotation(record), Vec3::from_array(record.translation));
+        Self::from_parts(NativeOrigin::Boundary(Arc::new(record.clone())), 0, world, (0, parts, vec![None], editing))
+    }
+
     /// 不能只看焊接后的点数。限制本帧实际遍历的源顶点和三角面角，再决定是否走内置网格的小任务预算。
     pub(super) fn small_motion(&self) -> bool {
         use super::jobs::IMMEDIATE_VERTICES;
@@ -226,31 +247,18 @@ impl NativeSource {
             && self.primitives.iter().map(|(_, indices)| indices.len()).sum::<usize>() <= IMMEDIATE_VERTICES
     }
 
-    /// 只在网格后台任务执行，避免完整草稿编码、解码和空间索引进入帧关键路径。
-    pub async fn load(origin: NativeOrigin, node: usize, world: Mat4, cancel: Arc<AtomicBool>)
-        -> Result<(Self, Arc<WorldMesh>), String> {
-        let parts = match &origin {
-            NativeOrigin::Asset { document, .. } => {
-                verify_scene_document_mesh_node_edit_base(document, node)?;
-                document.inspect_structure(|structure| {
+    /// 所有 GLB 文档都在后台读取同一份面角和几何。仅创建参数需要先在隔离副本中展开。
+    pub(super) fn from_document(document: &AnimationDocument, origin: NativeOrigin, node: usize, world: Mat4,
+        cancel: &AtomicBool, convert_recipe: bool) -> Result<(Self, Arc<WorldMesh>), String> {
+        if !convert_recipe {
+            verify_scene_document_mesh_node_edit_base(document, node)?;
+            let parts = document.inspect_structure(|structure| {
                 verify_scene_mesh_node_edit(structure, node)?;
-                source_glbs::read_editable_geometry(structure, node, &cancel)
-                })?
-            },
-            NativeOrigin::Scene { source, edits, hash, .. } => {
-                let (mesh, primitives, offsets, editing, actual_hash) = source_glbs::read_mesh_async(
-                    &feathrise_editor_core::workspace_asset_root(), source, edits, cancel.clone()).await?;
-                if actual_hash != *hash { return Err("源 GLB 在读取网格时发生变化".into()); }
-                (mesh, primitives, offsets, editing)
-            }
-        };
-        if cancel.load(Ordering::Acquire) { return Err("网格读取已取消".into()); }
-        Self::from_parts(origin, node, world, parts)
-    }
-
-    /// 创建参数只在这里展开一次。原文档保留到首次产生真实变更，选区直接建立在最终的面角映射上。
-    pub(super) fn from_recipe(document: &AnimationDocument, origin: NativeOrigin, node: usize, world: Mat4,
-        cancel: &AtomicBool) -> Result<(Self, Arc<WorldMesh>), String> {
+                source_glbs::read_editable_geometry(structure, node, cancel)
+            })?;
+            check_candidate_cancel(Some(cancel))?;
+            return Self::from_parts(origin, node, world, parts);
+        }
         let parts = document.inspect_structure(|structure| {
             let mut prepared = structure.clone();
             prepared.prepare_surface(node)?;
@@ -436,7 +444,7 @@ mod tests {
     #[test]
     fn scene_gesture_embeds_the_frozen_external_geometry_and_image() {
         use crate::{authoring::source_glbs::SourceNodeAddress,
-            ui::{asset_preview::surface_projection::candidate_asset, scene_context_menu::SceneObjectKey}};
+            ui::asset_preview::surface_projection::candidate_asset};
 
         struct Fixture(std::path::PathBuf);
         impl Drop for Fixture {
@@ -456,8 +464,8 @@ mod tests {
         std::fs::write(fixture.0.join("geometry.bin"), &geometry).unwrap();
         std::fs::write(fixture.0.join("texture.png"), image).unwrap();
         let value = serde_json::json!({
-            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
-            "nodes": [{"name": "Mesh", "mesh": 0}],
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}],
+            "nodes": [{"name": "Mesh", "mesh": 0}, {"name": "Sibling", "mesh": 0}],
             "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
             "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
             "textures": [{"source": 0}], "images": [{"uri": "texture.png"}],
@@ -507,6 +515,30 @@ mod tests {
         let glb = version.structure().unwrap();
         candidate_asset::prepare(&glb, 0, false, &AtomicBool::new(false)).unwrap();
         assert_eq!(glb.primitive_geometry(0, 0).unwrap().0, moved);
+        // 同一共享网格只分叉被移动的节点。目录先更新，树选区、重做和撤销均沿用原会话。
+        let copied = glb.node(0).unwrap().mesh.unwrap();
+        assert_ne!(copied, mesh);
+        assert_eq!(glb.node(1).unwrap().mesh, Some(mesh));
+        assert_eq!(glb.primitive_geometry(1, 0).unwrap().0, *positions);
+        assert_eq!(source_glbs::read_mesh(&fixture.0, &candidate.source, &edit.after).unwrap().0, copied);
+        let origin = |mesh: usize, edits: SourceGlbEdits, hash: String| {
+            let mut source = candidate.source.clone();
+            let mut object = candidate.object.clone();
+            let index = Some(mesh as u32);
+            source.node.as_mut().unwrap().mesh = index;
+            object.key = SceneObjectKey::Placement { index: 0, id: "mesh".into(), mesh: Some(EditorGltfMeshSelection {
+                placement_id: "mesh".into(), node_path: vec!["Mesh".into()], mesh_name: String::new(),
+                mesh_index: index, node_index: Some(0), valid: true, orphaned_water_binding: false, empty_source_folder: false,
+            }) };
+            NativeOrigin::Scene { object, source, edits, hash }
+        };
+        let before = origin(mesh, candidate.edits.clone(), candidate.hash.clone());
+        let after = origin(copied, edit.after.clone(), version.content_hash.clone());
+        assert!(before.same_target(&after) && after.same_target(&before));
+        assert!(!before.same_version(&after), "保留会话不能复用旧写回票据");
+        assert!(!before.same_target(&origin(copied + 1, edit.after.clone(), version.content_hash.clone())));
+        let external = origin(mesh, SourceGlbEdits::default(), "external-change".into());
+        assert!(!after.same_target(&external) && !external.same_target(&after));
         assert!(version.has_deferred_geometry());
         // 只有显式导出自包含文件时才打包冻结的外链。
         let bytes = version.preview_bytes().unwrap();

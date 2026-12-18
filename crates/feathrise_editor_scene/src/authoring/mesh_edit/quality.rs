@@ -71,12 +71,11 @@ struct Geometry {
 impl Geometry {
     fn local(mesh: &WorldMesh, parts: Option<&[Primitive]>, offsets: Option<&[Option<Vec<Vec3>>]>,
         cancel: &AtomicBool) -> Result<Self, String> {
-        if let Some(recipe) = mesh.recipe_points() {
-            let points = recipe.iter().map(|v| DVec3::from_array(v.map(f64::from))).collect();
-            return Ok(Self { points, ids: (0..recipe.len()).collect() });
-        }
-        let parts = parts.ok_or("缺少原生网格来源")?;
-        let mapping = mesh.source_vertices().ok_or("原生顶点身份已失效")?;
+        let Some(parts) = parts else {
+            let points = mesh.vertices.iter().map(|v| v.as_dvec3()).collect();
+            return Ok(Self { points, ids: (0..mesh.vertices.len()).collect() });
+        };
+        let mapping = mesh.source_vertices();
         let mut points = vec![DVec3::ZERO; mesh.vertices.len()];
         let mut ids = vec![0; mesh.vertices.len()];
         let mut grouped = HashMap::new();
@@ -104,7 +103,8 @@ pub(super) fn check(mesh: &WorldMesh, source: Option<&NativeSource>, cancel: &At
     let parts = source.map(|s| s.primitives.as_slice());
     let offsets = source.and_then(|s| s.morph_offsets.as_deref()).map(Vec::as_slice);
     let geometry = Geometry::local(mesh, parts, offsets, cancel)?;
-    if let (Some(source), Some(mapping)) = (source, mesh.source_vertices()) {
+    if let Some(source) = source {
+        let mapping = mesh.source_vertices();
         let mut bases = Vec::with_capacity(source.primitives.len());
         let mut base = 0;
         let mut used = vec![false; mesh.vertices.len()];

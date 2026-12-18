@@ -71,7 +71,13 @@ pub(crate) fn draw_scene_boundaries(
         cache.invalidate();
         return; // 专用静态场景没有数据驱动边界。
     };
-    let selected = confirmed_path(&editor, &session, &candidates).map(|(index, _)| index);
+    let selected_path = confirmed_path(&editor, &session, &candidates);
+    let selected = selected_path.map(|(index, _)| index);
+    // 手势中的选中墙优先占用绘制池，后台裁剪还在计算时也保持连续。正常墙面随后跳过同一位置。
+    let editing = selected_path.filter(|(_, path)| path.visible).and_then(|(index, path)| {
+        let (mesh, pose) = mesh_edit.as_ref()?.wall_surface(&draft.scene_id, index, &path.id, session.revision)?;
+        faces.moving_surface(mesh.clone(), *pose).map(|_| index)
+    });
     let preferred = selected.or(candidates.hover_author_index.filter(|&i| document.paths.get(i).is_some_and(|p|
         matches!(&candidates.hover, Some(LayerTarget::Boundary(id)) if *id == p.id))));
     let center = viewport
@@ -89,16 +95,13 @@ pub(crate) fn draw_scene_boundaries(
     );
 
     for (&path_index, segments) in cache.paths() {
-        if !show_all_walls && selected != Some(path_index) { continue; }
+        if editing == Some(path_index) || (!show_all_walls && selected != Some(path_index)) { continue; }
         let Some(path) = document.paths.get(path_index).filter(|path| path.visible) else {
             continue;
         };
 
         let outlined = selected == Some(path_index);
         let pose = movement.as_ref().and_then(|movement| movement.boundary_preview(path_index, path, session.boundary_revision));
-        if mesh_edit.as_ref().is_some_and(|mesh| mesh.shows_wall_mesh(path_index, &path.id, session.revision)) {
-            continue; // 普通网格工具已经显示当前手势的候选墙面。
-        }
         if let Some(surface) = &path.surface {
             let transform = pose.map_or_else(|| surface.transform(), |pose| pose.surface_transform(surface));
             let face = faces.surface(&surface.geometry, transform);

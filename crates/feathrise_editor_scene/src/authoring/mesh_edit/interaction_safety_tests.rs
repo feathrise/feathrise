@@ -361,10 +361,7 @@ fn toolbar_subdivide_previews_immediately_and_confirms_without_entering_viewport
             .undo
             .is_empty()
     );
-    assert_eq!(
-        *app.world().get::<Visibility>(state.ghost.unwrap()).unwrap(),
-        Visibility::Inherited
-    );
+    assert_eq!(movement.visual_mesh.as_ref().unwrap().faces().len(), 24);
     request(&mut app, MeshEditAction::Confirm);
     fixture::step(&mut app, node, Vec2::ZERO);
     assert_eq!(current(&app), &candidate);
@@ -502,7 +499,7 @@ fn extrusion_new_element_selection_move_and_box_continue_one_authoring_session()
     fixture::step(&mut app, node, end);
     let edges = &app.world().resource::<MeshEditState>().selected;
     assert_eq!(edges.len(), 4);
-    assert!(edges.iter().any(|index| index >= 12), "新增顶帽边必须在动态真实边表中可选");
+    assert!(edges.iter().all(|i| mesh.edges()[i].iter().all(|&v| v >= 8)), "新增顶帽边必须在真实边表中可选");
     assert_eq!(
         mesh.selected_vertices(MeshElementKind::Edge, edges),
         cap_mask

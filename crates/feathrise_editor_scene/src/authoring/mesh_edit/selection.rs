@@ -34,7 +34,7 @@ impl SelectionTransfer {
     }
 }
 
-fn ordered_edge([a, b]: [usize; 2]) -> [usize; 2] { [a.min(b), a.max(b)] }
+
 
 impl MeshSelection {
     /// 等待票据只需判断共享选区是否换代，不在交互帧逐位比较大选区。
@@ -132,19 +132,13 @@ impl MeshSelection {
         self.0.last().is_none_or(|word| self.0.len() * 64 - word.leading_zeros() as usize <= count)
     }
 
-    /// 配方翻面保留点号和面号，边按新绕序重新枚举，用无向端点识别同一条边。
-    pub(super) fn after_reorientation(self, kind: MeshElementKind, old: &WorldMesh, new: &WorldMesh) -> Self {
-        if kind != MeshElementKind::Edge || self.is_empty() { return self; }
-        let edges: HashSet<_> = self.iter().map(|i| ordered_edge(old.edges()[i])).collect();
-        new.edges().iter().enumerate().filter_map(|(i, &pair)| edges.contains(&ordered_edge(pair)).then_some(i)).collect()
-    }
 
     /// 撤销或重做仅修改编辑分组时，按原始三角来源恢复选面。共边合并可重排工作三角，不能按行号重用。
     pub(super) fn after_reload(self, kind: MeshElementKind, old: &WorldMesh, new: &WorldMesh) -> Self {
         if self.is_empty() || old.source_vertices() != new.source_vertices() { return Self::default(); }
         if old.edges() == new.edges() && old.faces() == new.faces() { return self; }
         if kind != MeshElementKind::Face { return Self::default(); }
-        let (Some(before), Some(after)) = (old.source_faces(), new.source_faces()) else { return Self::default(); };
+        let (before, after) = (old.source_faces(), new.source_faces());
         if before.len() != after.len() { return Self::default(); }
         let mut sources = HashMap::with_capacity(before.len());
         for (triangle, source) in before.iter().enumerate() {

@@ -1,7 +1,7 @@
 //! 沿模型局部 X=0 同步选区。只匹配本次手势开始时已存在的对称点，不吸附附近的无关几何。
 
 use super::{geometry::{WorldMesh, point_key}, native_source::NativeSource, operation_preview::NativePositionTransform,
-    selection::MeshSelection, types::{ElementMove, MeshDraft, MeshElementKind}};
+    selection::MeshSelection, types::{ElementMove, MeshElementKind}};
 use bevy::math::Vec3;
 use std::collections::{HashMap, HashSet};
 
@@ -17,20 +17,14 @@ fn native_pair(source: &NativeSource, p: usize, i: usize) -> [Vec3; 2] {
 pub(super) fn extrusion_selection(movement: &ElementMove, mesh: &WorldMesh) -> Result<MeshSelection, String> {
     let mut faces = movement.selected_elements.clone();
     if !movement.symmetry_x { return Ok(faces); }
-    let positions = match &movement.before {
-        MeshDraft::Scene(record) => record.asset_target.editable_geometry().ok_or("作者网格已变化")?
-            .vertices().iter().map(|p| [Vec3::from_array(p.map(|x| x as f32)); 2]).collect::<Vec<_>>(),
-        MeshDraft::Native { source, .. } => {
-            let mut positions = vec![[Vec3::ZERO; 2]; mesh.vertices.len()];
-            let mut ids = mesh.source_vertices().ok_or("图元来源已变化")?.iter();
-            for (p, (points, _)) in source.primitives.iter().enumerate() {
-                for i in 0..points.len() {
-                    positions[*ids.next().ok_or("图元来源已变化")?] = native_pair(source, p, i);
-                }
-            }
-            positions
+    let source = &movement.before.source;
+    let mut positions = vec![[Vec3::ZERO; 2]; mesh.vertices.len()];
+    let mut ids = mesh.source_vertices().iter();
+    for (p, (points, _)) in source.primitives.iter().enumerate() {
+        for i in 0..points.len() {
+            positions[*ids.next().ok_or("图元来源已变化")?] = native_pair(source, p, i);
         }
-    };
+    }
     // 对侧三角化可能选择另一条对角线，因此按完整面区的顶点集合查找。
     let selected = mesh.selected_vertices(MeshElementKind::Face, &faces);
     let reflected = selected.iter().map(|v| positions[v].map(|p| point_key(mirror(p)))).collect::<HashSet<_>>();
@@ -40,21 +34,6 @@ pub(super) fn extrusion_selection(movement: &ElementMove, mesh: &WorldMesh) -> R
     Ok(faces)
 }
 
-pub(super) fn sync_scene(original: &[[i32; 3]], vertices: &mut [[i32; 3]], affected: &MeshSelection, active: &MeshSelection) {
-    let reflect = |[x,y,z]: [i32; 3]| [-x,y,z];
-    let mut targets = HashMap::new();
-    for i in affected.iter() {
-        let p = original[i];
-        if p[0] == 0 { vertices[i][0] = 0; }
-        else { targets.insert(reflect(p), (reflect(vertices[i]), active.contains(i))); }
-    }
-    for (i, p) in original.iter().enumerate() {
-        if let Some(&(point, other_active)) = targets.get(p)
-            && takes_mirror(affected.contains(i), active.contains(i), other_active, p[0] < 0) {
-            vertices[i] = point;
-        }
-    }
-}
 
 /// 主动选区优先于对侧衰减带。同级两侧同时命中时保持原来的 +X 主动侧规则。
 fn takes_mirror(affected: bool, active: bool, other_active: bool, negative: bool) -> bool {

@@ -1,6 +1,6 @@
 //! 场景与 GLB 共用的环切传播；按实际三角面或四边面选择出边并保留原面来源。
 
-use super::{mesh::{MeshWork, chosen, edge}, subdivide::append_quantized};
+use super::{mesh::{MeshWork, chosen, edge}, subdivide::append_face};
 use crate::authoring::mesh_edit::{selection::MeshSelection, types::MeshElementKind};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -89,8 +89,8 @@ pub(super) fn loop_cut_work(
             let mut right = vec![*b];
             right.extend(face[second + 1..].iter().chain(&face[..=*first]).copied());
             right.push(*a);
-            append_quantized(&mut result, left, &work)?;
-            append_quantized(&mut result, right, &work)?;
+            append_face(&mut result, left, &work)?;
+            append_face(&mut result, right, &work)?;
         }
         parents.extend(std::iter::repeat_n(parent, result.len() - start));
     }
@@ -109,7 +109,7 @@ mod tests {
                 DVec3::new(0.0, 1.0, 0.0), DVec3::new(1.0, 1.0, 0.0),
                 DVec3::new(0.0, 2.0, 0.0), DVec3::new(1.0, 2.0, 0.0)],
             faces: vec![vec![0, 1, 2], vec![2, 1, 3], vec![2, 3, 4], vec![4, 3, 5]],
-            edges: vec![[0, 1]], quantized: false,
+            edges: vec![[0, 1]],
         }
     }
 
@@ -139,7 +139,7 @@ mod tests {
     fn open_quad_strip_finishes_at_both_boundaries() {
         let work = MeshWork {
             points: vec![DVec3::ZERO, DVec3::X, DVec3::new(1.0, 1.0, 0.0), DVec3::Y],
-            faces: vec![vec![0, 1, 2, 3]], edges: vec![[0, 1]], quantized: false,
+            faces: vec![vec![0, 1, 2, 3]], edges: vec![[0, 1]],
         };
         let (work, parents, selected) = loop_cut_work(work, MeshElementKind::Edge,
             &MeshSelection::single(0), 0.25).unwrap().unwrap();
@@ -156,7 +156,7 @@ mod tests {
             points: vec![DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::new(1.0, 1.0, 0.0),
                 DVec3::new(0.0, 2.0, 0.0), DVec3::new(1.0, 2.0, 0.0), DVec3::new(0.5, 3.0, 0.0)],
             faces: vec![vec![0, 1, 2], vec![2, 1, 3], vec![2, 3, 5, 4], vec![4, 5, 6]],
-            edges: vec![[0, 1]], quantized: false,
+            edges: vec![[0, 1]],
         };
         let (work, parents, selected) = loop_cut_work(work, MeshElementKind::Edge,
             &MeshSelection::single(0), 0.25).unwrap().unwrap();

@@ -75,7 +75,7 @@ impl Request {
             let selected = pick::select(&layout, mesh, projection, &self, pick, cancel)?;
             if pick.mode == UvMode::Edge { self.edges = selected; } else { self.selected = selected; }
         }
-        let faces = mesh.source_faces().ok_or("所选节点没有原始三角")?;
+        let faces = mesh.source_faces();
         let report = self.checking.then(|| existing.unwrap_or_else(||
             Arc::new(Report::analyze(faces, &source.primitives, &layout.uv).editing_faces(mesh))));
         let image = draw::draw(&layout, mesh, projection, &self, report.as_deref(), cancel)?;

@@ -1,7 +1,7 @@
 //! 雕刻只改变已有点的位置。投影、遮挡、选区和几何计算运行在公共手势的后台任务中。
 
 use super::{
-    geometry::{WorldMesh, constraint_point, displaced_record_in},
+    geometry::{WorldMesh, constraint_point},
     operation_preview::{NativePositionTransform, native_draft},
     selection::MeshSelection,
     types::*,
@@ -252,47 +252,42 @@ pub(super) fn displaced_draft(
     if delta.len() != mesh.vertices.len() || !affected.fits(delta.len()) {
         return Err("位移与当前网格的顶点不匹配".into());
     }
-    match &movement.preview {
-        MeshDraft::Scene(before) => displaced_record_in(before, affected, None,
-            movement.symmetry_x.then_some(&movement.selected_vertices), |i| delta[i].as_dvec3()).map(MeshDraft::Scene),
-        MeshDraft::Native { source, change } => {
-            let inverse = source.world.inverse();
-            if !inverse.is_finite() {
-                return Err("网格节点变换不可逆".into());
-            }
-            let mapping = mesh.source_vertices().ok_or("网格缺少原生点映射")?;
-            let mut base = 0;
-            let mut output = Vec::new();
-            let mut transforms = Vec::new();
-            for (part, (original, _)) in source.primitives.iter().enumerate() {
-                let mut points = match change {
-                    Some(super::types::NativeChange::Positions(edits)) => edits[part].positions.to_vec(),
-                    _ => original.clone(),
-                };
-                let mut ids = Vec::new();
-                for (i, point) in points.iter_mut().enumerate() {
-                    let vertex = mapping[base + i];
-                    if affected.contains(vertex) {
-                        *point += inverse.transform_vector3(delta[vertex]);
-                        if !point.is_finite() {
-                            return Err("网格位移超出坐标范围".into());
-                        }
-                        ids.push(i as u32);
-                    }
-                }
-                base += points.len();
-                output.push(points);
-                // 局部平移不改变形态差分与切线空间。UV 接缝两边共享位移，仍保留各自属性角。
-                transforms.push(NativePositionTransform {
-                    local_linear: Mat3::IDENTITY,
-                    affected: ids,
-                    mirrored: Vec::new(),
-                    weighted: Vec::new(),
-                });
-            }
-            native_draft(source, output, transforms, movement.symmetry_x)
-        }
+    let MeshDraft { source, change, .. } = &movement.preview;
+    let inverse = source.world.inverse();
+    if !inverse.is_finite() {
+        return Err("网格节点变换不可逆".into());
     }
+    let mapping = mesh.source_vertices();
+    let mut base = 0;
+    let mut output = Vec::new();
+    let mut transforms = Vec::new();
+    for (part, (original, _)) in source.primitives.iter().enumerate() {
+        let mut points = match change {
+            Some(super::types::NativeChange::Positions(edits)) => edits[part].positions.to_vec(),
+            _ => original.clone(),
+        };
+        let mut ids = Vec::new();
+        for (i, point) in points.iter_mut().enumerate() {
+            let vertex = mapping[base + i];
+            if affected.contains(vertex) {
+                *point += inverse.transform_vector3(delta[vertex]);
+                if !point.is_finite() {
+                    return Err("网格位移超出坐标范围".into());
+                }
+                ids.push(i as u32);
+            }
+        }
+        base += points.len();
+        output.push(points);
+        // 局部平移不改变形态差分与切线空间。UV 接缝两边共享位移，仍保留各自属性角。
+        transforms.push(NativePositionTransform {
+            local_linear: Mat3::IDENTITY,
+            affected: ids,
+            mirrored: Vec::new(),
+            weighted: Vec::new(),
+        });
+    }
+    native_draft(source, output, transforms, movement.symmetry_x)
 }
 
 #[cfg(test)]

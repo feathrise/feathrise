@@ -25,7 +25,7 @@ pub(in super::super::super) fn shape_native_checked(
     if action == ShapeEdit::ShadeSmooth {
         // 只指明跨 UV/材质缝的几何点，不把顶点合并成同一个属性角。显示和保存均按此映射重建方向。
         let mut output = native::original_topology(primitives);
-        let ids = mesh.source_vertices().ok_or("平滑着色缺少顶点映射")?;
+        let ids = mesh.source_vertices();
         for (vertex, &point) in output.iter_mut().flat_map(|p| p.vertices.iter_mut()).zip(ids) {
             let VertexSource::Original(index) = vertex else { unreachable!() };
             *vertex = VertexSource::Smooth { source: *index, point };
@@ -36,7 +36,7 @@ pub(in super::super::super) fn shape_native_checked(
     }
     let transform = DMat4::from_cols_array(&world.to_cols_array().map(f64::from));
     let changes = changes(&work, action, kind, selected, distance, |v| transform.transform_vector3(v))?;
-    let faces = mesh.source_faces().ok_or("原生网格缺少面来源")?;
+    let faces = mesh.source_faces();
     let mut output = native::original_topology(primitives);
     mesh.write_face_groups(&mut output)?;
     let mut offsets = morph_offsets.map(<[Option<Vec<Vec3>>]>::to_vec);
@@ -86,7 +86,7 @@ pub(in super::super::super) fn shape_native_checked(
         }
     }
     if !changes.removed.is_empty() || action == ShapeEdit::Delete || !changes.groups.is_empty() {
-        let mapping = mesh.source_vertices().ok_or("工作网格缺少原生点身份")?;
+        let mapping = mesh.source_vertices();
         let mut removed = vec![MeshSelection::default(); primitives.len()];
         for id in changes.removed.iter() {
             for face in mesh.face_sources(id).ok_or("删除面已失效")? { removed[face.primitive].insert(face.triangle); }
@@ -229,8 +229,8 @@ fn orient(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4, m
     // 原始三角仍按旧序存放，因此按源角恢复点、边；编辑面序号始终不变。
     let selected = match kind {
         MeshElementKind::Vertex if !reverse.is_empty() && !selected.is_empty() => {
-            let before = mesh.source_vertices().ok_or("缺少原生顶点来源")?;
-            let next = after.source_vertices().ok_or("缺少原生顶点来源")?;
+            let before = mesh.source_vertices();
+            let next = after.source_vertices();
             before.iter().zip(next).filter_map(|(&old,&new)| selected.contains(old).then_some(new)).collect()
         }
         MeshElementKind::Edge if !reverse.is_empty() && !selected.is_empty() => {

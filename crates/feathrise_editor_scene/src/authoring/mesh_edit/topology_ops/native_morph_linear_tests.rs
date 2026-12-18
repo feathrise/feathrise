@@ -14,7 +14,7 @@ fn run(operation: usize, primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh,
             knife_native(primitives, mesh, world, origin, normal, offsets).unwrap().unwrap()
         }
         1 => {
-            let source = mesh.source_vertices().unwrap();
+            let source = mesh.source_vertices();
             let indices = &primitives[0].1;
             let endpoints = [source[indices[0] as usize], source[indices[2] as usize]];
             let edge = mesh.edges().iter().position(|edge|
@@ -47,8 +47,8 @@ fn linear_operations_match_displayed_geometry_and_round_trip_nonzero_morph() {
         let output = &result.primitives[0];
         assert_eq!(output.indices, reference.primitives[0].indices);
         assert_eq!(output.positions.len(), reference.primitives[0].positions.len());
-        let mapping = result.mesh.source_vertices().unwrap();
-        let reference_mapping = reference.mesh.source_vertices().unwrap();
+        let mapping = result.mesh.source_vertices();
+        let reference_mapping = reference.mesh.source_vertices();
         assert!(output.positions.len() > primitives[0].0.len(), "拓扑操作必须实际生成顶点");
         if operation == 0 {
             let cut_vertices = (primitives[0].0.len()..output.positions.len()).filter(|&index| {

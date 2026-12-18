@@ -1,9 +1,9 @@
 //! 三角面转四边面。场景和原生 GLB 按同一编辑面邻接关系配对，写回保留原始三角的共边作为内部对角线。
 
-use super::{mesh::MeshWork, native::{NativeSubdivision, original_topology}, subdivide::SubdivisionResult};
+use super::native::{NativeSubdivision, original_topology};
 use super::super::{mesh_geometry::WorldMesh, selection::MeshSelection, types::JoinCounts};
 use bevy::prelude::*;
-use feathrise_scene_content::ScenePlacementRecord;
+
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 /// 两个面号始终从小到大；先遇到的面成为新四边面，另一面被跳过。
@@ -79,15 +79,6 @@ impl JoinPlan {
         Ok(Self { pairs, selected: result, counts })
     }
 
-    pub fn record(self, record: &ScenePlacementRecord, world: Option<Mat4>) -> Result<SubdivisionResult, String> {
-        let mut work = MeshWork::from_local_record_in(record, world)?;
-        for (a, b, boundary) in self.pairs {
-            work.faces[a] = boundary.to_vec();
-            work.faces[b].clear();
-        }
-        work.faces.retain(|face| !face.is_empty());
-        Ok(SubdivisionResult { record: work.finish_local(record)?, selected: self.selected })
-    }
 
     pub fn native(self, mesh: &WorldMesh, primitives: &[(Vec<Vec3>, Vec<u32>)]) -> Result<NativeSubdivision, String> {
         // 只改编辑拓扑，不重排三角索引，不重算原生顶点属性、法线或形态。

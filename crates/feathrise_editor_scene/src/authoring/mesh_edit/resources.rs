@@ -34,8 +34,7 @@ impl ValidationMesh {
         (0..self.0.faces().len()).flat_map(|i| self.0.face_triangles(i).unwrap()).copied().collect()
     }
     pub(crate) fn triangles(&self) -> usize {
-        self.0.source_faces().map_or_else(|| (0..self.0.faces().len())
-            .map(|i| self.0.face_triangles(i).unwrap().len()).sum(), <[_]>::len)
+        self.0.source_faces().len()
     }
 }
 
@@ -50,10 +49,6 @@ impl PartialEq for ValidationMesh {
 
 #[derive(Resource, Default)]
 pub(crate) struct MeshEditState {
-    pub(crate) embedded_revision: u64,
-    pub(crate) embedded_preview: Option<feathrise_scene_content::embedded_author_preview::MeshPreview>,
-    pub(crate) embedded_scene: Option<feathrise_scene_content::SceneId>,
-    pub(crate) embedded_committed: bool,
     pub(crate) request: Option<MeshEditAction>,
     pub(super) scene_entry: Option<(super::native_source::SceneNativeEntry, ViewportMode)>,
     pub(crate) kind: MeshElementKind,
@@ -67,6 +62,8 @@ pub(crate) struct MeshEditState {
     pub(super) selected: MeshSelection,
     pub(super) surface: super::surface::SurfacePanel,
     /// 冻结的主场景文档属于编辑会话，关闭材质面板不能丢失建模来源。
+    /// 仅记录活动摆放的实例地址。文档和候选生命周期与文件工作台共用。
+    pub(super) placement_root: Option<Entity>,
     pub(super) scene_document: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>>,
     pub(super) inspection: Option<super::modeling::Inspection>,
     pub(super) world_mesh: Option<Arc<WorldMesh>>,
@@ -78,10 +75,7 @@ pub(crate) struct MeshEditState {
     pub(super) waiting_pick: Option<WaitingSourcePick>,
     pub(super) box_selection: Option<BoxSelection>,
     pub(super) release_capture: bool,
-    pub(super) ghost: Option<Entity>,
-    pub(super) ghost_mesh: Option<Handle<Mesh>>,
-    pub(super) ghost_material: Option<Handle<StandardMaterial>>,
-    pub(super) hidden_roots: Vec<HiddenRoot>,
+    pub(super) wall_preview: Option<(Handle<Mesh>, Transform)>,
     // 验收只记录真实输入的接收和手势启动，不改变建模输入或来源票据。
     #[cfg(feature = "validation")]
     pub(super) validation_move_key_serial: u64,
@@ -182,7 +176,7 @@ impl MeshEditState {
         Some(match self.target.as_ref()? {
             EditTarget::Native(target) => match &target.origin {
                 super::native_source::NativeOrigin::Asset { viewport, .. } => *viewport,
-                super::native_source::NativeOrigin::Scene { .. } => ViewportHost::Scene,
+                super::native_source::NativeOrigin::Scene { .. } | super::native_source::NativeOrigin::Boundary(_) => ViewportHost::Scene,
             },
             _ => ViewportHost::Scene,
         })
@@ -214,6 +208,21 @@ impl MeshEditState {
         match self.target.as_ref()? { EditTarget::Native(target) => Some(target.entity), _ => None }
     }
 
+    pub(crate) fn placement_surface_root(&self) -> Option<Entity> {
+        self.target.as_ref()?.scene()?.source.as_ref()?;
+        self.scene_document.as_ref()?;
+        self.placement_root
+    }
+
+    pub(crate) fn projection_base(&self) -> Option<NativeModelBase> {
+        if let Some(root) = self.placement_surface_root() {
+            let scene = self.scene_document.as_ref()?;
+            return Some(NativeModelBase { document: scene.document.clone(), source: scene.source.path.clone().into(),
+                tab: 0, node: scene.node, entity: root, world: scene.source.world });
+        }
+        self.native_model_base()
+    }
+
     pub(crate) fn native_model_base(&self) -> Option<NativeModelBase> {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         let super::native_source::NativeOrigin::Asset { binding, document, .. } = &target.origin else { return None; };
@@ -223,8 +232,18 @@ impl MeshEditState {
 
     /// 临时表面只属于当前手势，不是已提交的 GLB 草稿。
     pub(crate) fn native_surface_candidate(&self) -> Option<super::native_source::NativeSurfaceCandidate> {
+        self.surface_candidate_for(self.movement.as_ref()?)
+    }
+
+    pub(super) fn surface_candidate_for(&self, movement: &ElementMove) -> Option<super::native_source::NativeSurfaceCandidate> {
+        if let Some(root) = self.placement_surface_root() {
+            let scene = self.scene_document.as_ref()?;
+            let target = self.target.as_ref()?.scene()?;
+            if !Arc::ptr_eq(target.source.as_ref()?, &movement.preview.source) { return None; }
+            return super::native_source::placement_candidate(scene.document.clone(), root, movement);
+        }
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
-        super::native_source::surface_candidate(target, self.movement.as_ref()?)
+        super::native_source::surface_candidate(target, movement)
     }
 
     /// 场景候选只影响当前实例；确认后的画面由场景草稿版本驱动。
@@ -239,7 +258,7 @@ impl MeshEditState {
         if movement.confirm_pending || movement.topology.is_some() || movement.tool != MeshEditTool::Move {
             return None;
         }
-        let MeshDraft::Native { change: Some(super::types::NativeChange::Positions(edits)), .. } =
+        let MeshDraft { change: Some(super::types::NativeChange::Positions(edits)), .. } =
             &movement.preview else { return None; };
         Some(edits)
     }
@@ -270,8 +289,8 @@ impl MeshEditState {
             .or_else(|| self.native_surface_candidate().map(|candidate| candidate.ticket));
         let motion = self.movement.as_ref().map(|movement| {
             let (scene_edits, topology_edits) = match &movement.preview {
-                MeshDraft::Native { change: Some(super::types::NativeChange::Positions(edits)), .. } => (Some(edits.len()), None),
-                MeshDraft::Native { change: Some(super::types::NativeChange::Topology(edits)), .. } => (None, Some(edits.len())),
+                MeshDraft { change: Some(super::types::NativeChange::Positions(edits)), .. } => (Some(edits.len()), None),
+                MeshDraft { change: Some(super::types::NativeChange::Topology(edits)), .. } => (None, Some(edits.len())),
                 _ => (None, None),
             };
             format!("起点 {:?}，末输入 {:?}，有效 {}，手势票据 {}，点改动 {:?}，拓扑改动 {:?}",
@@ -312,11 +331,16 @@ impl MeshEditState {
         }
     }
 
-    pub(crate) fn shows_wall_mesh(&self, index: usize, id: &str, revision: u64) -> bool {
-        self.target.as_ref().and_then(EditTarget::scene).is_some_and(|target| target.index == index
-            && target.author_revision == revision && target.boundary.is_some() && target.record.id == id)
-            && self.ghost.is_some()
-            && self.movement.as_ref().is_some_and(|movement| movement.visual_mesh.is_some())
+    /// 按场景、稳定墙 ID 和修订匹配。只展示本次手势已经采用的完整候选。
+    pub(crate) fn wall_surface(&self, scene: &feathrise_scene_content::SceneId, index: usize,
+        id: &str, revision: u64) -> Option<&(Handle<Mesh>, Transform)> {
+        let target = self.target.as_ref()?.scene()?;
+        if &target.scene_id != scene || target.index != index || target.record.id != id
+            || target.author_revision != revision || target.boundary.is_none() {
+            return None;
+        }
+        self.movement.as_ref()?.visual_mesh.as_ref()?;
+        self.wall_preview.as_ref()
     }
 
     pub(crate) fn owns_mouse(&self) -> bool {

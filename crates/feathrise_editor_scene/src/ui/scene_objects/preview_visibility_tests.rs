@@ -79,28 +79,6 @@ fn set_deleted(app: &mut App, deleted: bool) {
     }).unwrap(); // 通过真实文档票据取得删除mask，夹具不构造私有生命周期证据。
 }
 
-#[test]
-fn visibility_intent_tracks_same_value_insert_and_reclaims_removed_root_identity() {
-    let (mut app, root, _) = fixture(false, false);
-    let initial = app.world().resource::<visibility::ObjectVisibilityState>().visibility_intent(root).unwrap();
-    let instance = app.world().get::<ScenePlacementInstance>(root).unwrap().clone();
-    app.world_mut().entity_mut(root).insert(instance.clone());
-    assert!(app.world().resource::<visibility::ObjectVisibilityState>().visibility_intent_matches(root, &initial),
-        "正常重施完整MPI不能撤销显隐票据");
-    app.world_mut().entity_mut(root).insert(Visibility::Hidden);
-    let hidden = app.world().resource::<visibility::ObjectVisibilityState>().visibility_intent(root).unwrap();
-    app.world_mut().entity_mut(root).insert(Visibility::Hidden);
-    assert!(!app.world().resource::<visibility::ObjectVisibilityState>().visibility_intent_matches(root, &hidden),
-        "相同Hidden也必须记录新的外部意图");
-    app.world_mut().entity_mut(root).remove::<ScenePlacementInstance>();
-    assert!(app.world().resource::<visibility::ObjectVisibilityState>().visibility_intent(root).is_none());
-    app.world_mut().entity_mut(root).insert(instance);
-    assert!(!app.world().resource::<visibility::ObjectVisibilityState>().visibility_intent_matches(root, &initial),
-        "同Entity重新登记不能复用已撤销的旧票据");
-    app.world_mut().despawn(root);
-    assert!(app.world().resource::<visibility::ObjectVisibilityState>().visibility_intent(root).is_none());
-}
-
 fn set_row_hidden(app: &mut App, hidden: bool) {
     let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
     Arc::make_mut(&mut session.draft.as_mut().unwrap().placements.placements[0].editor).hidden = hidden;

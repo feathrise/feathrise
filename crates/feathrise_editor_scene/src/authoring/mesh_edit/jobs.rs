@@ -1,6 +1,6 @@
 //! 网格编辑后台只保留一项在途工作和最新请求。取消后旧任务结清前仍占用席位。
 
-use super::{geometry::{WorldMesh, world_mesh}, native_source::NativeSource, selection::MeshSelection, types::MeshDraft};
+use super::{geometry::WorldMesh, native_source::NativeSource, selection::MeshSelection, types::MeshDraft};
 use crate::viewport::placement_move::MoveCamera;
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task, TaskPool, futures::check_ready}};
 use feathrise_scene_content::ScenePlacementRecord;
@@ -20,7 +20,7 @@ pub(super) enum JobKind {
 }
 
 pub(super) enum Prepared {
-    SurfaceLoaded(Arc<crate::authoring::source_glbs::surface::SurfaceDraft>, Option<super::MeshEditAction>),
+
     Checked(super::modeling::Inspection),
     LoopSelection(Arc<WorldMesh>, MeshSelection),
     SurfaceChanged(Option<Box<crate::authoring::source_glbs::surface::SurfaceCommit>>, super::selection::SelectionTransfer),
@@ -29,7 +29,7 @@ pub(super) enum Prepared {
     Texture(Arc<[u8]>),
     NativeSource { source: Arc<NativeSource>, mesh: Arc<WorldMesh>, selected: MeshSelection,
         scene: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>>, convert_recipe: bool },
-    AuthorSource { record: ScenePlacementRecord, mesh: Arc<WorldMesh>, selected: MeshSelection },
+    AuthorSource { record: ScenePlacementRecord, source: Arc<NativeSource>, mesh: Arc<WorldMesh>, selected: MeshSelection },
     Topology {
         join: Option<super::types::JoinCounts>,
         draft: MeshDraft,
@@ -149,9 +149,6 @@ impl MeshEditJobs {
     }
 }
 
-pub(super) fn prepare_world_mesh(record: &ScenePlacementRecord) -> Result<Arc<WorldMesh>, String> {
-    world_mesh(record).map(Arc::new).ok_or_else(|| "数量、拓扑或实例变换无效".into())
-}
 
 #[cfg(test)]
 mod tests {

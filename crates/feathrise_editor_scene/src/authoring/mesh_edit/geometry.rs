@@ -1,16 +1,16 @@
-//! 网格世界位移的半毫米逆算与共享投影工具；保留旧八点测试夹具的固定拓扑辅助函数。
+//! 点边面交互使用的世界空间投影工具。
 
 pub(super) use super::mesh_geometry::*;
-pub(super) use super::transform_math::{
-    rotated_record_in, rotation_delta, scaled_record_in,
-};
+pub(super) use super::transform_math::rotation_delta;
 #[cfg(test)]
 use super::types::MeshElementKind;
 use super::types::MoveConstraint;
 use super::selection::MeshSelection;
+#[cfg(test)]
 use crate::authoring::placement_pose::placement_rotation;
 use crate::viewport::placement_move::MoveCamera;
 use bevy::prelude::*;
+#[cfg(test)]
 use feathrise_scene_content::ScenePlacementRecord;
 #[cfg(test)]
 use feathrise_scene_content::{EDITABLE_CUBOID_EDGES, EDITABLE_CUBOID_FACES};
@@ -27,6 +27,7 @@ pub(super) fn world_vertices(record: &ScenePlacementRecord) -> Option<Vec<Vec3>>
     )
 }
 
+#[cfg(test)]
 pub(super) fn world_vertex(record: &ScenePlacementRecord, point: [i32; 3]) -> Vec3 {
     let local = Vec3::from_array(point.map(|value| value as f32 * 0.0005));
     Vec3::from_array(record.translation)
@@ -209,51 +210,6 @@ pub(super) fn translated_record(
     selected: &MeshSelection,
     world_delta: Vec3,
 ) -> Result<ScenePlacementRecord, String> {
-    translated_record_in(before, selected, world_delta, None, &[], None)
-}
-
-pub(super) fn translated_record_in(
-    before: &ScenePlacementRecord, selected: &MeshSelection, world_delta: Vec3, world: Option<Mat4>,
-    weights: &[f32], mirror: Option<&MeshSelection>,
-) -> Result<ScenePlacementRecord, String> {
-    if !world_delta.is_finite() {
-        return Err("移动结果不是有限坐标".into());
-    }
-    displaced_record_in(before, selected, world, mirror,
-        |index| world_delta.as_dvec3() * f64::from(super::proportional::factor(weights, index)))
-}
-
-pub(super) fn displaced_record_in(
-    before: &ScenePlacementRecord, selected: &MeshSelection, world: Option<Mat4>, mirror: Option<&MeshSelection>,
-    displacement: impl Fn(usize) -> bevy::math::DVec3,
-) -> Result<ScenePlacementRecord, String> {
-    let space = super::author_affine::AuthorAffine::new(before, world)?;
-    edit_record_vertices(before, selected, mirror, |index, point| point + space.local_vector(displacement(index)))
-}
-
-/// 位移、旋转、缩放、滑移和笔刷都先生成完整坐标，再校验一次。对称两侧可互换位置，
-/// 只算完一侧时的重合不代表最终网格退化。
-pub(super) fn edit_record_vertices(
-    before: &ScenePlacementRecord, affected: &MeshSelection, mirror: Option<&MeshSelection>,
-    transform: impl Fn(usize, bevy::math::DVec3) -> bevy::math::DVec3,
-) -> Result<ScenePlacementRecord, String> {
-    let geometry = before.asset_target.editable_geometry().ok_or("当前对象不支持点边面编辑")?;
-    let mut vertices = geometry.vertices().to_vec();
-    for i in affected.iter() {
-        let vertex = vertices.get_mut(i).ok_or("顶点选择已经超出当前拓扑")?;
-        let local = transform(i, bevy::math::DVec3::from_array(vertex.map(f64::from))).round();
-        if !local.is_finite() || local.abs().max_element() > f64::from(i32::MAX) {
-            return Err("顶点坐标超过可保存范围".into());
-        }
-        *vertex = local.to_array().map(|v| v as i32);
-    }
-    if let Some(active) = mirror {
-        super::symmetry::sync_scene(geometry.vertices(), &mut vertices, affected, active);
-    }
-    // 零位移不把参数化立方体无意义地转换为编辑网格，也不产生撤销或脏标记。
-    let mut after = before.clone();
-    if vertices != geometry.vertices() {
-        after.asset_target = before.asset_target.with_editable_geometry(geometry.with_vertices(vertices)?)?;
-    }
-    Ok(after)
+    super::transform_math::transform_record(before, selected, None,
+        super::operation_preview::ElementTransform::Move(world_delta))
 }

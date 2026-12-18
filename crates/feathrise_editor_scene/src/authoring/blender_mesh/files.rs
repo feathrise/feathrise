@@ -6,9 +6,8 @@ use feathrise_editor_assets::{
 };
 use feathrise_editor_project_browser_model::file_operations::FileEntryStamp;
 use feathrise_scene_content::{
-    ScenePlacementRecord, ScenePlacementsAsset,
+    ScenePlacementRecord,
     authoring_io::{bytes_hash, file_hash, safe_content_path},
-    write_scene_placements_glb,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -173,10 +172,9 @@ impl BlenderProcess {
         safe_content_path(&root, &folder)?;
 
         let directory = create_session_directory()?;
-        let launch = input_glb(&root, &directory, record).and_then(|input| {
-            // 外链引用须将同一版本交给真实导入器；内置种子的私有输入不会换代。
-            let expected = if record.asset_target.is_builtin() { None } else { Some(source_version.digest(&input)?) };
-            launch_bridge(&executable, &directory, &input, &[], expected.as_deref(), handoff)
+        let launch = input_glb(&root, record).and_then(|input| {
+            let expected = source_version.digest(&input)?;
+            launch_bridge(&executable, &directory, &input, &[], Some(&expected), handoff)
         });
         match launch {
             Ok(bridge) => Ok(Self { bridge, root, folder, revision: 0, digest: String::new() }),
@@ -471,25 +469,11 @@ fn prepare_bridge(directory: &Path) -> Result<(PathBuf, PathBuf), String> {
     Ok((script, exporter))
 }
 
-fn input_glb(root: &Path, directory: &Path, record: &ScenePlacementRecord) -> Result<PathBuf, String> {
-    if record.asset_target.is_builtin() {
-        // 现有场景 GLB 写入器烘焙作者网格和材质。实例摆放由当前场景保留。
-        let local = ScenePlacementRecord {
-            translation: [0.0; 3],
-            yaw_degrees: 0.0,
-            scale: [1.0; 3],
-            ..record.clone()
-        };
-        let scene = ScenePlacementsAsset { placements: vec![local], ..Default::default() };
-        let bytes = write_scene_placements_glb(&scene, "input.glb", None)?;
-        let input = directory.join("input.glb");
-        fs::write(&input, bytes).map_err(|error| error.to_string())?;
-        return Ok(input);
-    }
+fn input_glb(root: &Path, record: &ScenePlacementRecord) -> Result<PathBuf, String> {
     if !record.asset_target.is_scene0()
         || !Path::new(&record.asset_path).extension().is_some_and(|value| value.eq_ignore_ascii_case("glb"))
     {
-        return Err("在 Blender 编辑需要内置网格或完整 GLB 模型".into());
+        return Err("单件编辑需要引用完整 GLB 模型".into());
     }
     let path = safe_content_path(root, &record.asset_path)?;
     open_glb(&path, GLB_FORMAT_MAX_BYTES)?;
@@ -585,6 +569,7 @@ fn cleanup_directory(directory: &Path) {
 #[cfg(test)]
 mod file_tests {
     use super::*;
+    use feathrise_scene_content::{ScenePlacementsAsset, write_scene_placements_glb};
     use feathrise_editor_project_browser_model::file_operations::FileEntryStamp;
 
     // 后台 Blender 打开 SDK 真实主场景，修改其中一个立方体。两端都读回，不能仅检查 Python 自己生成的摘要。

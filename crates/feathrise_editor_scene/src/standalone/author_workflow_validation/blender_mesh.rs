@@ -3,7 +3,6 @@
 use crate::{
     authoring::{
         EditorAuthoringSession, EditorCommand, mesh_collision_enabled,
-        basic_shapes::{BasicShapeState, CuboidCreationRequest},
         blender_mesh::BlenderMeshSession,
     },
     components::{EditorPlacedAsset, SceneEditorActionButton},
@@ -35,14 +34,41 @@ use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord};
 use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}, time::{Duration, Instant}};
 
-const PEER_POSITION: [f32; 3] = [0., 1., 0.];
+// 同伴放到镜头左侧，避免它与场景中心样例重叠并遮住游戏视野。
+pub(in crate::standalone) const PEER_POSITION: [f32; 3] = [-4., 1., 0.];
+const SOURCE_PATH: &str = "scenes/M1-SAMPLE/models/roundtrip-source.glb";
+const CUBE_PROFILE: [[f32; 2]; 4] = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]];
+
+/// 与 GLB 工作台的新建立方体使用同一个生成器。源文件只含一个带四边面拓扑的标准网格。
+#[cfg(feature = "validation")]
+pub fn blender_source_fixture() -> Result<(ScenePlacementRecord, Vec<u8>), String> {
+    use bevy::gltf::gltf::binary::{Glb, Header};
+    use feathrise_editor_animation_model::data::GlbStructure;
+
+    let empty = Glb {
+        header: Header { magic: *b"glTF", version: 2, length: 0 },
+        json: std::borrow::Cow::Borrowed(br#"{"asset":{"version":"2.0"}}"#),
+        bin: None,
+    };
+    let mut model = GlbStructure::from_bytes(&empty.to_vec().map_err(|e| e.to_string())?)?;
+    let parent = model.ensure_scene_zero()?;
+    crate::authoring::source_glbs::append_primitive(
+        &mut model, parent, ScenePlacementAssetTarget::DEFAULT_CUBOID, Vec3::ZERO,
+    )?;
+    let record = serde_json::from_value(json!({
+        "id":"blender-roundtrip-source", "asset_path":SOURCE_PATH,
+        "asset_target":{"kind":"scene0","collision":true},
+        "translation":[4.,1.,0.], "yaw_degrees":0., "scale":[1.,1.,1.]
+    })).map_err(|e| e.to_string())?;
+    Ok((record, model.encode()?))
+}
+
 // 已包含 Blender 节点的 X 放大、Y 压薄和镜像，取其非对称截面辨别负缩放与正缩放。
 const STEP_PROFILE: [[f32; 2]; 6] = [[-2., 0.03125], [2., 0.03125], [2., -0.03125],
     [0., -0.03125], [0., 0.], [-2., 0.]];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
-    CreatePeer,
     OpenBlender,
     WaitForGeometry,
     WaitForExit,
@@ -53,6 +79,7 @@ enum Step {
     Capture,
     WaitForCapture,
     ReopenBlender,
+    WaitForReopen,
     ReadEvidence,
 }
 
@@ -62,7 +89,8 @@ struct Fixture {
     stage: Step,
     output: PathBuf,
     original: ScenePlacementRecord,
-    peer: Option<ScenePlacementRecord>,
+    source_index: usize,
+    peer: ScenePlacementRecord,
     history_before: usize,
     blender_record: Option<ScenePlacementRecord>,
     pulse: Option<Entity>,
@@ -77,7 +105,7 @@ pub(in crate::standalone) fn enabled() -> bool {
     std::env::var("FEATHRISE_BLENDER_MESH_VALIDATION").as_deref() == Ok("1")
 }
 
-pub(in crate::standalone) fn begin(world: &mut World, original: ScenePlacementRecord) -> Result<(), String> {
+pub(in crate::standalone) fn begin(world: &mut World, peer: ScenePlacementRecord) -> Result<(), String> {
     let output = PathBuf::from(std::env::var_os("NEW_EDITOR_NATIVE_SMOKE_DIR").ok_or("Blender 验收缺少自有目录")?);
     let work = output.parent().ok_or("Blender 验收缺少独占工作目录")?;
     let owner: Value = serde_json::from_slice(&fs::read(work.join(".feathrise-native-validation-owner.json"))
@@ -89,28 +117,29 @@ pub(in crate::standalone) fn begin(world: &mut World, original: ScenePlacementRe
         || owner["work_root"] != json!(work) || paths.project_root() != work.join("独立工程 A") {
         return Err("Blender 验收只允许本轮独占创建的工程 A".into());
     }
-    if draft.scene_id.as_str() != "M1-SAMPLE" || draft.placement_glb_hash.is_some() {
-        return Err(format!("单件 Blender 验收需要示例场景的旧式 JSON 摆放：{}", draft.placements_path()));
+    if draft.scene_id.as_str() != "M1-SAMPLE" || draft.placement_glb_hash.is_none() {
+        return Err(format!("单件 Blender 验收需要示例场景的主 GLB：{}", draft.placements_path()));
     }
-    if original.asset_target != ScenePlacementAssetTarget::DEFAULT_CUBOID {
-        return Err("Blender 验收缺少原坐标创建的立方体".into());
+    // 方块在大批量探针后，紧随其后的是作者入口刚创建的同伴。记住两者的位置，逐帧核对完整身份。
+    let records = &draft.placements.placements;
+    let source_index = records.len().checked_sub(2).ok_or("缺少 Blender 验收方块")?;
+    let original = records[source_index].clone();
+    if original.asset_path != SOURCE_PATH || !original.asset_target.is_scene0()
+        || mesh_collision_enabled(&original.asset_target) != Some(true)
+        || records.last() != Some(&peer) || peer.asset_target != ScenePlacementAssetTarget::DEFAULT_CUBOID
+        || peer.translation != PEER_POSITION
+    {
+        return Err("缺少开启碰撞的外链立方体或原坐标创建的同伴".into());
     }
-    let identity = (draft.scene_id.clone(), session.revision);
-    let mut shapes = world.resource_mut::<BasicShapeState>();
-    if shapes.creation_request.is_some() { return Err("原网格创建槽已占用".into()); }
-    shapes.creation_identity = Some(identity);
-    shapes.creation_request = Some(CuboidCreationRequest {
-        layer: Default::default(),
-        target: ScenePlacementAssetTarget::DEFAULT_CUBOID,
-        position: Some(Vec3::from_array(PEER_POSITION)),
-    });
+    let history_before = session.undo.len();
     world.insert_resource(Fixture {
         started: Instant::now(),
-        stage: Step::CreatePeer,
+        stage: Step::OpenBlender,
         output,
         original,
-        peer: None,
-        history_before: 0,
+        source_index,
+        peer,
+        history_before,
         blender_record: None,
         pulse: None,
         ui_pulse: None,
@@ -137,25 +166,14 @@ fn drive(world: &mut World, fixture: &mut Fixture) -> Result<Option<Value>, Stri
     }
     let session = world.resource::<EditorAuthoringSession>();
     let draft = session.draft.as_ref().ok_or("验收草稿已失效")?;
-    let current = draft.placements.placements.iter().find(|record| record.id == fixture.original.id)
+    let records = &draft.placements.placements;
+    let current = records.get(fixture.source_index).filter(|record| record.id == fixture.original.id)
         .cloned().ok_or("选中对象已从草稿消失")?;
-    if let Some(peer) = &fixture.peer
-        && !draft.placements.placements.iter().any(|record| record == peer)
-    {
-        return Err("同源立方体的完整记录被修改".into());
+    if records.last() != Some(&fixture.peer) {
+        return Err("同伴立方体的完整记录被修改".into());
     }
     let guard = world.resource::<SceneEditorNumericScrubMouseGuard>().blocked();
     match fixture.stage {
-        Step::CreatePeer => {
-            let Some(EditorCommand::PlacementAdded(peer)) = session.undo.last().filter(|command| {
-                matches!(command, EditorCommand::PlacementAdded(record)
-                    if record.id != fixture.original.id && record.translation == PEER_POSITION
-                    && record.asset_target == fixture.original.asset_target)
-            }) else { return Ok(None); };
-            fixture.peer = Some(peer.clone());
-            fixture.history_before = session.undo.len();
-            fixture.stage = Step::OpenBlender;
-        }
         Step::OpenBlender => {
             if !open_scene_tree(world)? { return Ok(None); }
             if placement_row_in_view(world, &current.id) && queue_blender_action_for_validation(world, &current.id)? {
@@ -170,7 +188,7 @@ fn drive(world: &mut World, fixture: &mut Fixture) -> Result<Option<Value>, Stri
             {
                 return Err("Blender GLB 应通过一条完整作者撤销记录进入脏草稿".into());
             }
-            if !step_shown(world, session, &current) { return Ok(None); }
+            if !model_shown(world, session, &current) { return Ok(None); }
             fixture.blender_record = Some(current);
             // 只等真实摆放采用后，通知 Blender 保存第二次。退出时原会话仍读取最终回执。
             fs::File::create_new(fixture.output.join("blender-source.accepted")).map_err(|error| error.to_string())?;
@@ -186,14 +204,13 @@ fn drive(world: &mut World, fixture: &mut Fixture) -> Result<Option<Value>, Stri
             }
         }
         Step::Undo if current == fixture.original && !guard => {
-            if !builtin_shown(world, session, &current) { return Ok(None); }
+            if !model_shown(world, session, &current) { return Ok(None); }
             fixture.pulse = Some(press_history(world, EditorAction::Redo));
             fixture.stage = Step::Redo;
         }
         Step::Redo if fixture.blender_record.as_ref() == Some(&current) && !guard => {
-            let peer = fixture.peer.as_ref().unwrap();
-            if !step_shown(world, session, &current) || !builtin_shown(world, session, peer) { return Ok(None); }
-            frame_pair(world, &current, peer);
+            if !model_shown(world, session, &current) || !builtin_shown(world, session, &fixture.peer) { return Ok(None); }
+            frame_pair(world, &current, &fixture.peer);
             fixture.stage = Step::SwitchCollisionOff;
         }
         Step::SwitchCollisionOff if !guard => {
@@ -236,8 +253,12 @@ fn drive(world: &mut World, fixture: &mut Fixture) -> Result<Option<Value>, Stri
         }
         Step::ReopenBlender => {
             if placement_row_in_view(world, &current.id) && queue_blender_action_for_validation(world, &current.id)? {
-                fixture.stage = Step::ReadEvidence;
+                fixture.stage = Step::WaitForReopen;
             }
+        }
+        // 树菜单先排队，实际会话在后续帧启动。启动前的空闲不能当成第二次退出。
+        Step::WaitForReopen if world.resource::<BlenderMeshSession>().has_open_session() => {
+            fixture.stage = Step::ReadEvidence;
         }
         Step::ReadEvidence => {
             if fixture.blender_record.as_ref() != Some(&current) || session.undo.len() != fixture.history_before + 3 {
@@ -373,7 +394,8 @@ fn builtin_shown(world: &World, session: &EditorAuthoringSession, record: &Scene
         world.get::<WorldAssetRoot>(root).is_none() && feathrise_scene::builtin_placement_visual_ready(world, root))
 }
 
-fn step_shown(world: &World, session: &EditorAuthoringSession, record: &ScenePlacementRecord) -> bool {
+fn model_shown(world: &World, session: &EditorAuthoringSession, record: &ScenePlacementRecord) -> bool {
+    let cube = record.asset_path == SOURCE_PATH;
     let Some(&root) = session.placement_previews.get(&record.id) else { return false; };
     let Some(instance) = world.get::<ScenePlacementInstance>(root) else { return false; };
     if !instance.is_active() || instance.asset_path() != record.asset_path || !instance.asset_target().is_scene0()
@@ -395,7 +417,7 @@ fn step_shown(world: &World, session: &EditorAuthoringSession, record: &ScenePla
         let Some(transform) = world.get::<GlobalTransform>(entity) else { return false; };
         let material = world.get::<MeshMaterial3d<StandardMaterial>>(entity)
             .and_then(|handle| world.resource::<Assets<StandardMaterial>>().get(handle.id()));
-        if !material.is_some_and(|mat| {
+        if !cube && !material.is_some_and(|mat| {
             let color = mat.base_color.to_linear();
             (color.red - 0.8).abs() < 0.001 && (color.green - 0.05).abs() < 0.001 && (color.blue - 0.125).abs() < 0.001
         }) { return false; }
@@ -403,7 +425,9 @@ fn step_shown(world: &World, session: &EditorAuthoringSession, record: &ScenePla
         let local = to_model * transform.affine();
         points.extend(positions.iter().map(|point| local.transform_point3(Vec3::from_array(*point))));
     }
-    let expected: Vec<_> = STEP_PROFILE.iter().flat_map(|&[x, y]| [-1.5, 1.5].map(|z| Vec3::new(x, y, z))).collect();
+    // 撤销须恢复原外链立方体的八个角，重做须再次显示镜像台阶。
+    let (profile, depth): (&[[f32; 2]], f32) = if cube { (&CUBE_PROFILE, 1.) } else { (&STEP_PROFILE, 1.5) };
+    let expected: Vec<_> = profile.iter().flat_map(|&[x, y]| [-depth, depth].map(|z| Vec3::new(x, y, z))).collect();
     let covered = |targets: &[Vec3], samples: &[Vec3]| targets.iter().all(|point|
         samples.iter().any(|sample| point.abs_diff_eq(*sample, 0.001)));
     covered(&expected, &points) && covered(&points, &expected)

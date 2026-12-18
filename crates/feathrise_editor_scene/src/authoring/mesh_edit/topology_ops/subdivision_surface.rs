@@ -3,7 +3,7 @@ use super::{mesh::{MeshWork, edge}, native::{self, NativeSubdivision}};
 use crate::authoring::mesh_edit::{geometry::WorldMesh, selection::MeshSelection};
 use bevy::math::{DVec3, Mat4, Vec3};
 use feathrise_editor_animation_model::data::VertexSource;
-use feathrise_scene_content::{MAX_EDITABLE_MESH_FACES, MAX_EDITABLE_MESH_VERTICES, ScenePlacementRecord};
+
 use std::{collections::{BTreeMap, HashMap}, sync::Arc};
 
 type Stencil = Vec<(usize, f64)>;
@@ -16,9 +16,7 @@ struct Refinement {
 fn refine(work: &MeshWork) -> Result<Refinement, String> {
     let (nv, nf) = (work.points.len(), work.faces.len());
     let count = work.faces.iter().map(Vec::len).sum::<usize>();
-    if work.quantized && (nv + nf + work.edges.len() > MAX_EDITABLE_MESH_VERTICES || count > MAX_EDITABLE_MESH_FACES) {
-        return Err("细分曲面结果超过场景作者网格的构造预算".into());
-    }
+
     let mut edges = HashMap::new();
     let mut neighbors = vec![Vec::new(); nv];
     let mut incident = vec![Vec::new(); nv];
@@ -82,19 +80,12 @@ fn refine(work: &MeshWork) -> Result<Refinement, String> {
     Ok(Refinement { weights, quads })
 }
 
-pub(super) fn subdivide_record(record: &ScenePlacementRecord, mut work: MeshWork) -> Result<ScenePlacementRecord, String> {
-    let result = refine(&work)?;
-    work.points = result.weights.iter().map(|stencil| stencil.iter()
-        .map(|&(i,w)| work.points[i] * w).sum::<DVec3>()).collect();
-    work.faces = result.quads.into_iter().map(|q| q.to_vec()).collect();
-    work.finish_local(record)
-}
 
 /// 几何、蒙皮及形态按相邻几何点插值。UV 和方向在原三角的角表内插值，保留硬边与接缝。
 pub(super) fn subdivide_native(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
     work: &MeshWork, offsets: Option<&[Option<Vec<Vec3>>]>) -> Result<NativeSubdivision, String> {
     let result = refine(work)?;
-    let mapping = mesh.source_vertices().ok_or("网格缺少原生顶点映射")?;
+    let mapping = mesh.source_vertices();
     let mut sources = vec![None; work.points.len()];
     let mut base = 0;
     let mut ids = Vec::new();

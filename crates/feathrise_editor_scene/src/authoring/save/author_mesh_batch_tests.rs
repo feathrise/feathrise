@@ -144,6 +144,108 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
 }
 
 #[test]
+fn external_mesh_geometry_and_uv_share_draft_history_and_save() {
+    use crate::{
+        authoring::{EditorAuthoringSession, EditorCommand, drive_undo_redo_to_completion, source_glbs::{
+            PreparedSceneMeshEdit, SourceGlbOperation, SourceGlbSave, SourcePrimitivePositionEdit,
+            edit, read_mesh, surface::SurfaceInput,
+        }},
+        resources::SceneEditorState,
+        ui::{gltf_browser::EditorGltfMeshSelection, scene_context_menu::{SceneObjectKey, SceneObjectTarget},
+            scene_source_glb::resolve_source_target},
+        viewport::placement_move::interaction_tests::{app, batch_undo_resources},
+    };
+    use bevy::{math::{Mat3, Vec2}, tasks::block_on};
+    use feathrise_editor_animation_model::data::{GlbStructure, MeshSurfaceEdit};
+    use std::sync::atomic::AtomicBool;
+
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let root = &temporary.path;
+    let (mut app, _, _) = app();
+    batch_undo_resources(&mut app);
+    let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+    let draft = session.draft.as_ref().unwrap();
+    let record = &draft.placements.placements[0];
+    let selection = EditorGltfMeshSelection {
+        placement_id: record.id.clone(), node_path: vec!["ProjectAssetNode".into()], mesh_name: "ProjectAssetQuad".into(),
+        mesh_index: Some(0), node_index: Some(0), valid: true, orphaned_water_binding: false, empty_source_folder: false,
+    };
+    let object = SceneObjectTarget { scene_id: draft.scene_id.clone(), revision: session.revision,
+        key: SceneObjectKey::Placement { index: 0, id: record.id.clone(), mesh: Some(selection) },
+        name: "ProjectAssetNode".into(), hidden: false, locked: false, copyable: false };
+    let target = resolve_source_target(&object, draft, false).unwrap();
+    let path = root.join(&target.path);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/scene");
+    let original = std::fs::read(fixture.join("probe.glb")).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    std::fs::copy(fixture.join("albedo.png"), path.with_file_name("albedo.png")).unwrap();
+
+    let before = &draft.source_glb_edits;
+    let (expected_mesh, parts, expected_hash) = read_mesh(root, &target, before).unwrap();
+    let (positions, indices) = &parts[0];
+    let mut moved = positions.clone();
+    moved[0].z += 0.125;
+    let edits = vec![SourcePrimitivePositionEdit {
+        primitive: 0, expected_positions: positions.clone().into(), expected_indices: indices.clone().into(),
+        positions: moved.clone().into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(),
+        mirrored: Default::default(), weighted: Default::default(),
+    }].into();
+    let (geometry, _) = edit(root, before, target.clone(), SourceGlbOperation::MeshPositions {
+        expected_mesh, expected_hash, edits,
+    }).unwrap().unwrap();
+    session.draft.as_mut().unwrap().source_glb_edits = geometry.clone();
+
+    // 切到 UV 必须沿用刚确认的文档，不能提前编码，也不能从磁盘重新取未移动的点。
+    let cancel = AtomicBool::new(false);
+    let input = SurfaceInput::for_node(&session, &object, &target).unwrap();
+    let surface = block_on(input.open(root, target.world, &cancel)).unwrap();
+    let version = geometry.version(&target.path).unwrap();
+    assert!(Arc::ptr_eq(&surface.document, &version.mesh_document().unwrap()));
+    assert!(version.has_deferred_geometry());
+    let uv = version.structure().unwrap().primitive_uv(0, 0).unwrap().unwrap();
+    let offset = Vec2::new(0.25, -0.125);
+    let shifted = uv.iter().map(|p| *p + offset).collect::<Vec<_>>();
+    let change = block_on(surface.edit(root, &cancel, |doc| doc.edit_mesh_surface(
+        surface.node, expected_mesh, &[(0, 0), (0, 1)], MeshSurfaceEdit::Transform { offset, angle: 0., scale: 1. },
+    ))).unwrap().unwrap();
+    let prepared = PreparedSceneMeshEdit { source: target.clone(), before: change.before, after: change.after, bytes: change.bytes };
+    let (after, bytes) = edit(root, &geometry, target.clone(), SourceGlbOperation::PreparedMesh(prepared)).unwrap().unwrap();
+    let preview = GlbStructure::from_bytes(&after.version(&target.path).unwrap().surface_preview_bytes().unwrap()).unwrap();
+    assert_eq!(preview.primitive_geometry(0, 0).unwrap().0, moved);
+    assert_eq!(preview.primitive_uv(0, 0).unwrap().unwrap(), shifted);
+    session.draft.as_mut().unwrap().source_glb_edits = after.clone();
+    session.push_bounded_history_retiring(EditorCommand::SourceGlbsChanged {
+        before: geometry, after, bytes, coupled: None,
+    }, &mut Vec::new());
+    drop(session);
+
+    // 撤销本次 UV 只回到改形后的快照，重做仍能从网格入口取得几何和面角属性。
+    for undoing in [true, false] {
+        let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+        editor.undo_requested = undoing;
+        editor.redo_requested = !undoing;
+        drop(editor);
+        drive_undo_redo_to_completion(&mut app);
+        let session = app.world().resource::<EditorAuthoringSession>();
+        let current = &session.draft.as_ref().unwrap().source_glb_edits;
+        assert_eq!(read_mesh(root, &target, current).unwrap().1[0].0, moved);
+        let doc = current.version(&target.path).unwrap().structure().unwrap();
+        assert_eq!(&doc.primitive_uv(0, 0).unwrap().unwrap(), if undoing { &uv } else { &shifted });
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    let current = &app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().source_glb_edits;
+    let mut batch = SourceGlbSave::prepare(root, current).unwrap();
+    assert_eq!(batch.writes.len(), 1);
+    commit_prepared_writes_checked(std::mem::take(&mut batch.writes), |_, path| batch.check_source(path))
+        .unwrap_or_else(|e| panic!("{}", e.message()));
+    let saved = GlbStructure::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved.primitive_geometry(0, 0).unwrap().0, moved);
+    assert_eq!(saved.primitive_uv(0, 0).unwrap().unwrap(), shifted);
+}
+
+#[test]
 fn blender_locked_main_glb_allows_a_scene_transaction_to_save_an_independent_model() {
     use crate::authoring::source_glbs::{SourceGlbOperation, SourceGlbSave, SourceGlbTarget, edit};
     use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};

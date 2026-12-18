@@ -1,6 +1,6 @@
-//! 主帧只读一个现成小网格或共享根；瓦片差分、定义克隆及编码都留在后台。
+//! 主帧只采集已发布的局部来源，瓦片差分、定义克隆及编码都留在后台。
 use super::resources::*;
-use crate::authoring::{EditorAuthoringSession, mesh_edit::MeshEditState};
+use crate::authoring::EditorAuthoringSession;
 use bevy::prelude::*;
 use feathrise_scene_content::{
     SceneId, SparseHeightLiveOverride, SparseHeightLiveSnapshot, TerrainId,
@@ -69,32 +69,15 @@ pub(super) fn capture(
     state: &mut EmbeddedAuthorPreviewState,
     map: &SceneId,
 ) -> Option<(Key, Version, Frozen)> {
-    // 六个固定来源轮转，连续笔划不能阻塞整体变换的可靠结束边沿。
-    for _ in 0..8 {
+    // 从高度到外部姿态依次轮转，连续笔画不能阻塞整体变换的结束回执。
+    const SOURCE_COUNT: u8 = 7;
+    for _ in 0..SOURCE_COUNT {
+        state.cursor = state.cursor % SOURCE_COUNT + 1;
         let cursor = state.cursor;
-        state.cursor = (cursor + 1) % 8;
         let item = match cursor {
             6 | 7 => world.get_resource::<EmbeddedExternalAuthorVisuals>().and_then(|source|if cursor==6 {source.content.as_ref()} else {source.pose.as_ref()}).filter(|source|&source.scene_id==map).map(|source| (
                 Key::Extension(cursor),Version {revision:source.revision,present:true},
                 Frozen::Value(AuthorPreview::Extension {scene_id:map.clone(),revision:source.revision,domain:source.domain.clone(),payload:source.bytes.clone()}))),
-            0 => world
-                .get_resource::<MeshEditState>()
-                .filter(|source| source.embedded_scene.as_ref() == Some(map))
-                .map(|source| {
-                    (
-                        Key::Mesh,
-                        Version {
-                            revision: source.embedded_revision,
-                            present: source.embedded_preview.is_some(),
-                        },
-                        Frozen::Value(AuthorPreview::Mesh {
-                            scene_id: map.clone(),
-                            revision: source.embedded_revision,
-                            value: source.embedded_preview.clone(),
-                            committed: source.embedded_committed,
-                        }),
-                    )
-                }),
             1 => terrain(world, map, state).and_then(|id| {
                 let source = world.get_resource::<SparseHeightLiveOverride>()?;
                 let present = source.scene_id() == Some(map);

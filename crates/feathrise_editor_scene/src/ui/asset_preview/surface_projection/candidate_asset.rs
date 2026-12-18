@@ -223,8 +223,6 @@ pub(crate) struct RetiredSceneCandidate {
     path: Arc<PathBuf>,
 }
 
-// 目前仅生命周期测试在此构造并重复发布冻结来源，正式关闭流程仍须回收已持有的候选。
-#[cfg(test)]
 impl FrozenSceneCandidate {
     pub(crate) fn new(asset: MeshCandidateAsset, server: &AssetServer) -> Result<Self, &'static str> {
         let scene = asset.scene(server)?; // 来源表、正式计划和实例始终从同一候选加载 Scene0。
@@ -273,7 +271,6 @@ impl RetiredSceneCandidate {
 }
 
 impl MeshCandidateAsset {
-    #[cfg(test)]
     fn path(&self) -> &Arc<PathBuf> {
         let Self::File { path, .. } = self else { panic!("节点没有临时文件") };
         path

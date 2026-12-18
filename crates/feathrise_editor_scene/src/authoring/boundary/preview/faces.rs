@@ -117,6 +117,13 @@ impl Faces<'_, '_> {
         self.draw(self.pool.rectangle.clone(), transform)
     }
 
+    pub(super) fn moving_surface(&mut self, mesh: Handle<Mesh>, transform: Transform) -> Option<Entity> {
+        let entity = self.draw(mesh, transform)?;
+        // 拖动时复用句柄并替换顶点，不能用句柄相等推断旧包围盒仍有效。
+        self.commands.entity(entity).remove::<bevy::camera::primitives::Aabb>();
+        Some(entity)
+    }
+
     fn draw(&mut self, mesh: Handle<Mesh>, transform: Transform) -> Option<Entity> {
         if self.pool.material == Handle::default() {
             // 已放置墙统一使用中性半透明表面，选择描边独立于材质。

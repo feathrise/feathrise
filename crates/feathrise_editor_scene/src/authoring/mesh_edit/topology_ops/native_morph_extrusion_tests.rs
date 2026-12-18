@@ -46,8 +46,8 @@ fn extrusion_uses_default_morph_normal_and_round_trips_skin_and_targets() {
     let reference = extrude_native(&displayed, &reference_mesh, world, &MeshSelection::single(0), 0.25, None).unwrap().unwrap();
     let output = &result.primitives[0];
     assert_eq!(output.indices, reference.primitives[0].indices);
-    let mapping = result.mesh.source_vertices().unwrap();
-    let reference_mapping = reference.mesh.source_vertices().unwrap();
+    let mapping = result.mesh.source_vertices();
+    let reference_mapping = reference.mesh.source_vertices();
     for index in 0..output.positions.len() {
         assert!(result.mesh.vertices[mapping[index]].abs_diff_eq(
             reference.mesh.vertices[reference_mapping[index]], 2e-5),

@@ -12,7 +12,7 @@ use crate::{
         asset_preview::{AnimationEditorState, DocumentState, structure_edits},
         file_manager::{FileManagerState, PickedMeshTexture, TextureTarget},
     },
-    viewport::components::ViewportHost,
+
 };
 use bevy::{prelude::*, tasks::IoTaskPool};
 use feathrise_editor_animation_model::data::{AnimationDocument, MeshSurfaceEdit};
@@ -46,9 +46,7 @@ pub(super) struct SurfacePanel {
     palette: bool,
     material: usize,
     picker: Option<TexturePick>,
-    // 场景静态模型切到同一工作台的完整源文档时，只允许同一文件、同一节点复用选区。
-    pub entering: Option<(PathBuf, usize, Arc<WorldMesh>, MeshSelection, Option<super::ModifierAction>)>,
-    pub pending_modifier: Option<super::ModifierAction>,
+
 }
 
 impl SurfacePanel {
@@ -78,7 +76,7 @@ impl MeshEditState {
 
     pub(super) fn surface_source(&self) -> Option<&Arc<NativeSource>> {
         let target = match self.target.as_ref()? {
-            EditTarget::Scene(target) => return target.source.as_ref(),
+            EditTarget::Scene(target) => return target.source.as_ref().filter(|s| !matches!(s.origin, NativeOrigin::Boundary(_))),
             EditTarget::Native(target) => target,
         };
         target.source.as_ref().filter(|source| target.pending_commit.is_none()
@@ -104,6 +102,7 @@ impl MeshEditState {
 
     pub(crate) fn surface_path(&self) -> Option<&str> {
         match &self.surface_source()?.origin {
+            NativeOrigin::Boundary(_) => None,
             NativeOrigin::Scene { source, .. } => Some(&source.path),
             NativeOrigin::Asset { binding, .. } => Some(&binding.path),
         }
@@ -136,6 +135,7 @@ impl MeshEditState {
         if action == MeshSurfaceAction::Toggle {
             if let Some(EditTarget::Scene(target)) = &self.target { return target.boundary.is_none(); }
             return self.surface_source().is_some_and(|source| match &source.origin {
+                NativeOrigin::Boundary(_) => false,
                 NativeOrigin::Asset { .. } => true,
                 NativeOrigin::Scene { object, .. } => matches!(&object.key,
                     crate::ui::scene_context_menu::SceneObjectKey::Placement { mesh: None, .. }) || object.allows(crate::ui::scene_context_menu::SceneMenuAction::EditSourceGlb),
@@ -334,6 +334,7 @@ impl MeshEditState {
         if !self.surface_open() || self.moving() || self.selected.is_empty() { return Err("请先选面，再选择贴图".into()); }
         let root = match &self.surface_source().ok_or("贴图目标已失效")?.origin {
             NativeOrigin::Asset { binding, .. } => binding.asset_root.clone(),
+            NativeOrigin::Boundary(_) => return Err("边界没有贴图".into()),
             NativeOrigin::Scene { .. } => feathrise_editor_core::workspace_asset_root(),
         };
         self.jobs.submit_async_cancellable(JobKind::Texture, move |cancel| async move {
@@ -348,17 +349,7 @@ impl MeshEditState {
         Ok(())
     }
 
-    pub(super) fn begin_surface_entry(&mut self, origin: &NativeOrigin, node: usize) -> Option<Arc<WorldMesh>> {
-        let (file, expected, previous, selected, modifier) = self.surface.entering.take()?;
-        if !matches!(origin, NativeOrigin::Asset { viewport: ViewportHost::Scene, .. }) || origin.file_path() != file || node != expected {
-            return None;
-        }
-        self.surface.open = modifier.is_none();
-        self.surface.pending_modifier = modifier;
-        self.kind = MeshElementKind::Face;
-        self.selected = selected;
-        Some(previous)
-    }
+
 }
 
 fn read_image(root: PathBuf, relative: String) -> Result<Vec<u8>, String> {

@@ -158,6 +158,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let export_lifecycle = std::env::var_os("FEATHRISE_NATIVE_EXPORT").as_deref() == Some(std::ffi::OsStr::new("1"));
     let blender_mesh = std::env::var("FEATHRISE_BLENDER_MESH_VALIDATION").as_deref() == Ok("1");
     let plane_surface = std::env::var("FEATHRISE_PLANE_VALIDATION").as_deref() == Ok("surface");
+    // 两个网格专项保留场景保存、F12 和重开。地形、河流、建筑及动画由完整作者验收独立操作。
+    let mesh_roundtrip = blender_mesh || plane_surface;
     let water_preset = std::env::var(feathrise_editor_scene::standalone::WATER_PRESET_VALIDATION).as_deref() == Ok("1");
     let grass_preset = std::env::var(grass_preset::SCENARIO).as_deref() == Ok("1");
     let model_preset = std::env::var(grass_preset::MESH_SCENARIO).as_deref() == Ok("1");
@@ -228,7 +230,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                     .env("NEW_EDITOR_NATIVE_SMOKE_CLOSE", "1")
                     .env("NEW_EDITOR_NATIVE_SMOKE_SCENE_TOOLS", "1")
                     .env("NEW_EDITOR_GAME_SMOKE_DIR", work.join("game-f12"));
-                if !plane_surface { command.env("NEW_EDITOR_NATIVE_SMOKE_AUTHOR_TOOLS", "1"); }
+                if !mesh_roundtrip { command.env("NEW_EDITOR_NATIVE_SMOKE_AUTHOR_TOOLS", "1"); }
             }
             let (project, observed) = run_author_window(&command, &control, root, &output)?;
             if index == 0 {
@@ -311,7 +313,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                 verify_placement(&game, proof)?;
                 verify_game_presets(&game, presets)?;
                 verify_scene_tools(root, &game, &proof["scene_tools"])?;
-                if !plane_surface { author_tools::verify(root, &game, &proof["author_tools"])?; }
+                if !mesh_roundtrip { author_tools::verify(root, &game, &proof["author_tools"])?; }
                 model_surfaces::verify_initial(root,&output,&game,&proof["model_surfaces"])?;
                 geometry::verify_saved(root,&output,&game,&proof["geometry_unification"])?;
                 saved_edit = Some(proof.clone());
@@ -340,14 +342,14 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                     false,
                 )?;
             }
-            if index != 0 && !plane_surface {
+            if index != 0 && !mesh_roundtrip {
                 author_tools::verify_reopen(root, &observed["current_author_document"],
                     &saved_edit.as_ref().ok_or("缺少A保存证据")?["author_tools"], index == 2)?;
             }
             steps.push(json!({"stage":if index == 2 { "saved_scene_reopened_in_original_editor" } else { "original_editor_world" },"index":index,"passed":true,"report":observed}));
         }
         // 往返专项已核对原场景保存、F12 和新进程重开。常驻视口及额外发行分支由原整套验收负责。
-        if blender_mesh || plane_surface { return Ok(()); }
+        if mesh_roundtrip { return Ok(()); }
         // 独立cargo run从工程cwd启动相同正式game；不设置EDITOR_SAVED_PLAY，避免仅验证开发专用入口。
         let other = project::open(&roots[1])?;
         let mut command = Command::new(
@@ -440,18 +442,21 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         else { "dual_world_modes_neutral_scene_and_ordinary_authoring" };
     let mut not_verified = vec!["same-window project-manager UI flow", "physical keyboard and system folder dialog",
         "game-private RPG author extensions", "every original professional author tool"];
+    if mesh_roundtrip {
+        not_verified.push("terrain, river, building and animation author workflow");
+    }
     if shared_timeline {
         not_verified.extend(["role animation authoring and reopen", "independent game runtime"]);
     }
     fs::write(&report, serde_json::to_vec_pretty(&json!({
         "schema":4,"scope":scope,"passed":passed,
-        "resident_mode_comparison_included":!water_preset && !layer_preset && !model_preset && !grass_preset && !animation_workspaces && !animation_edit && !scene_tree_startup && !blender_mesh && !plane_surface && !export_lifecycle,
+        "resident_mode_comparison_included":!water_preset && !layer_preset && !model_preset && !grass_preset && !animation_workspaces && !animation_edit && !scene_tree_startup && !mesh_roundtrip && !export_lifecycle,
         "excluded_scope":if water_preset || layer_preset || model_preset || grass_preset || glb_tree_pose || scene_clip || wall_line || motion_triggers { "independent game, packaged export, physical input" }
             else if shared_timeline { "role animation authoring, independent game, packaged export, physical keyboard and mouse, private RPG project" }
             else if animation_workspaces { "packaged export, physical keyboard and mouse, private RPG project" }
             else if scene_tree_startup { "saved play, independent game and export" }
             else if animation_edit { "saved play, independent game, project reopening and export" }
-            else if blender_mesh || plane_surface { "independent cargo runs, resident viewport comparison, export and gameplay" }
+            else if mesh_roundtrip { "independent cargo runs, resident viewport comparison, export and gameplay" }
             else { "player initialization, movement, inventory, skills and combat" },
         "elapsed_seconds":started.elapsed().as_secs_f64(),"work_directory":work,
         // 移动程序验收必须记录实际绑定的资源根，不能只凭窗口成功推定使用了安装资源。
@@ -2087,13 +2092,13 @@ fn verify_blender_mesh(observed: &Value, proof: &Value) -> Result<(), String> {
         .canonicalize().map_err(|error| error.to_string())?;
     let relative = roundtrip["placements_path"].as_str().ok_or("缺少 Blender 正式摆放路径")?;
     let path = assets.join(relative).canonicalize().map_err(|error| error.to_string())?;
-    if !path.starts_with(&assets)
-        || path.file_name().and_then(|name| name.to_str()) != Some(feathrise_scene_content::SCENE_PLACEMENTS_FILE_NAME)
-    {
-        return Err("单件 Blender 验收只读取自有场景的旧式 JSON 摆放".into());
+    if !path.starts_with(&assets) || relative != fixture::MODEL_SURFACE_SOURCE {
+        return Err("单件 Blender 验收只读取本轮示例场景的主 GLB".into());
     }
     let saved = feathrise_scene_content::read_scene_placements(&fs::read(path).map_err(|error| error.to_string())?, relative)?;
-    if saved.placements.len() <= 8_192 || roundtrip["saved_collision"]["additional_collision_hits"] != 130
+    if saved.placements.iter().filter(|record| record.id.starts_with("blender-count-probe-")).count() != 8_193
+        || roundtrip["peer_record"]["id"] != proof["new_placement_id"]
+        || roundtrip["saved_collision"]["additional_collision_hits"] != 130
         || (observed["entry"] != "production-SceneRuntimePlugin"
             && (observed["placement_instances"].as_array().map(Vec::len) != Some(saved.placements.len())
                 || observed["current_author_document"]["blender_mesh_collision"]["additional_collision_hits"] != 130))
@@ -2122,6 +2127,14 @@ fn verify_blender_mesh(observed: &Value, proof: &Value) -> Result<(), String> {
             return Err(format!("相同场景的正式运行实例未加载对象 {key}"));
         }
         if key == "saved_record" {
+            if observed["entry"] == "production-SceneRuntimePlugin"
+                && !observed["blender_mesh_colors"].as_array().is_some_and(|colors| colors.iter().any(|color| {
+                    color.as_array().is_some_and(|rgb| rgb.len() == 3 && rgb.iter().zip([0.8, 0.05, 0.125])
+                        .all(|(value, expected)| value.as_f64().is_some_and(|c| (c - expected).abs() < 0.001)))
+                }))
+            {
+                return Err(format!("F12 游戏的台阶材质颜色不符：{}", observed["blender_mesh_colors"]));
+            }
             if saved.placements.iter().position(|record| record.id == expected.id).is_none_or(|index| index < 8_192) {
                 return Err("Blender 目标未覆盖旧场景树索引上限以后的摆放".into());
             }
@@ -2140,6 +2153,11 @@ fn verify_blender_mesh(observed: &Value, proof: &Value) -> Result<(), String> {
             let models = assets.join(relative).parent().ok_or("缺少场景自有目录")?.join("models");
             if !expected.asset_target.is_scene0() || model.parent() != Some(models.as_path()) {
                 return Err("保存的 Blender GLB 不在场景自有 models 目录".into());
+            }
+            // 回填只替换目标摆放的模型引用。原始方块仍在原路径，撤销不能依赖 Blender 临时目录。
+            let source = fs::read(models.join("roundtrip-source.glb")).map_err(|error| error.to_string())?;
+            if roundtrip["blender"]["first"]["source_sha256"] != feathrise_scene_content::authoring_io::bytes_hash(&source) {
+                return Err("外链立方体原件被 Blender 回填覆盖".into());
             }
             let bytes = fs::read(model).map_err(|error| error.to_string())?;
             if !bytes.starts_with(b"glTF") || roundtrip["blender"]["first"]["glb_sha256"]

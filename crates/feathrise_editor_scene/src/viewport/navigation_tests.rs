@@ -539,6 +539,25 @@ fn wheel_after_large_scene_framing_can_zoom_beyond_the_whole_map_and_back() {
 }
 
 #[test]
+fn floating_menu_blocks_new_navigation_but_keeps_its_own_click_until_external_interruption() {
+    use crate::viewport::navigation::NavigationGate;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = fixture(EditorView::Perspective);
+    let world = app.world_mut();
+    let gates = |gate: NavigationGate| (gate.blocked(), gate.blocked_for(true));
+    world.resource_mut::<SceneEditorNumericScrubMouseGuard>().floating_panel_hovered = true;
+    assert_eq!(world.run_system_once(gates).unwrap(), (true, false));
+    // 在浮层内按下，松开时公共鼠标门仍有效，选色菜单必须能完成自己的这次选择。
+    let mut guard = world.resource_mut::<SceneEditorNumericScrubMouseGuard>();
+    guard.advance(true, true, false);
+    guard.advance(false, false, true);
+    assert_eq!(world.run_system_once(gates).unwrap(), (true, false));
+    world.resource_mut::<EditorAuthoringSession>().saving = true;
+    assert_eq!(world.run_system_once(gates).unwrap(), (true, true));
+}
+
+#[test]
 fn blocked_navigation_consumes_motion_without_replaying_it_afterwards() {
     for reason in 0..4 {
         let mut app = fixture(EditorView::Top);

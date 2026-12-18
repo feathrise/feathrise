@@ -1,37 +1,25 @@
-//! 当前网格的世界坐标缓存与选择。遮挡沿用作者几何共享的局部三角加速索引。
+//! 所有编辑入口共用浮点顶点、图元角、多边面和同一份拾取索引。
 
 mod spatial;
 mod polygons;
 pub(super) mod uv; // UV 诊断复用同一包围盒索引，面号与三维工作网格严格一致。
 
 use self::spatial::{Bounds, ScreenIndex};
-use super::{author_affine::AuthorAffine, selection::MeshSelection, types::MeshElementKind};
+use super::{selection::MeshSelection, types::MeshElementKind};
+#[cfg(any(test, feature = "validation"))]
 use crate::authoring::placement_pose::placement_rotation;
 use crate::viewport::placement_move::MoveCamera;
 use bevy::{math::DVec3, prelude::*};
 use feathrise_editor_animation_model::data::MeshEditingData;
-use feathrise_scene_content::{EditableMeshGeometry, MeshFace, ScenePlacementAssetTarget, ScenePlacementRecord};
+use feathrise_scene_content::{MeshFace, ScenePlacementRecord};
+#[cfg(test)]
+use feathrise_scene_content::ScenePlacementAssetTarget;
 use std::{collections::HashMap, sync::Arc};
 
 pub(super) struct WorldMesh {
     pub vertices: Vec<Vec3>,
-    topology: Topology,
+    topology: NativeTopology,
     screen: [Option<ScreenIndex>; 3],
-}
-
-enum Topology {
-    Scene(SceneTopology),
-    Native(NativeTopology),
-}
-
-struct SceneTopology {
-    source: ScenePlacementAssetTarget,
-    geometry: EditableMeshGeometry,
-    translation: Vec3,
-    rotation: Quat,
-    scale: Vec3,
-    space: AuthorAffine,
-    world_override: Option<Mat4>,
 }
 
 /// 一项几何点可以对应多个图元角；源角身份独立保留，不能仅凭相同坐标焊接。
@@ -57,21 +45,6 @@ pub(super) struct NativeFaceSource {
     pub corners: [usize; 3],
 }
 
-impl Topology {
-    fn edges(&self) -> &[[usize; 2]] {
-        match self { Self::Scene(scene) => scene.geometry.edges(), Self::Native(native) => &native.edges }
-    }
-    fn faces(&self) -> &[MeshFace] {
-        match self { Self::Scene(scene) => scene.geometry.faces(), Self::Native(native) => &native.faces }
-    }
-    fn face_triangles(&self, face: usize) -> Option<&[[usize; 3]]> {
-        match self {
-            Self::Scene(scene) => scene.geometry.face_triangles(face),
-            Self::Native(native) => native.triangles.get(native.range(face)?),
-        }
-    }
-}
-
 fn point_ray_depth(point: DVec3, ray: Ray3d) -> (f64, f64) {
     let direction = ray.direction.as_dvec3();
     let distance = (point - ray.origin.as_dvec3()).dot(direction) / direction.length_squared();
@@ -80,28 +53,73 @@ fn point_ray_depth(point: DVec3, ray: Ray3d) -> (f64, f64) {
     (distance, epsilon)
 }
 
+#[cfg(any(test, feature = "validation"))]
 pub(super) fn world_mesh(record: &ScenePlacementRecord) -> Option<WorldMesh> {
     world_mesh_in(record, None)
 }
 
-/// 源文件节点采用冻结的完整世界矩阵；场景摆放沿用自身精度与坐标表示。
+/// 验收夹具可覆盖摆放矩阵，拓扑沿用公共浮点网格构建器。
+#[cfg(any(test, feature = "validation"))]
 pub(super) fn world_mesh_in(record: &ScenePlacementRecord, world_override: Option<Mat4>) -> Option<WorldMesh> {
-    let geometry = record.asset_target.editable_geometry()?;
-    let translation = Vec3::from_array(record.translation);
-    let scale = Vec3::from_array(record.scale);
-    let rotation = placement_rotation(record);
-    let space = AuthorAffine::new(record, world_override).ok()?;
-    let vertices: Vec<_> = geometry.vertices().iter().map(|point| {
-        let local = Vec3::from_array(point.map(|value| value as f32 * 0.0005));
-        world_override.map_or_else(|| translation + rotation * (local * scale), |world| world.transform_point3(local))
-    }).collect();
-    if vertices.iter().any(|point| !point.is_finite()) {
-        return None;
-    }
+    let world = world_override.unwrap_or_else(|| Mat4::from_scale_rotation_translation(
+        Vec3::from_array(record.scale), placement_rotation(record), Vec3::from_array(record.translation)));
+    let (parts, editing) = record_parts(record)?;
+    native_edit_mesh(&parts, None, world, editing).ok()
+}
 
-    Some(WorldMesh::new(vertices, Topology::Scene(SceneTopology {
-        source: record.asset_target.clone(), geometry, translation, rotation, scale, space, world_override,
-    })))
+/// 空气墙从领域记录导入一次。每个面角保留原三角编号，与 GLB 使用相同的工作拓扑。
+pub(super) fn record_parts(record: &ScenePlacementRecord) -> Option<(Vec<(Vec<Vec3>, Vec<u32>)>, Arc<MeshEditingData>)> {
+    let geometry = record.asset_target.editable_geometry()?;
+    let positions = geometry.vertices().iter().map(|point| Vec3::from_array(point.map(|v| v as f32 * 0.0005))).collect();
+    let mut indices = Vec::new();
+    let mut editing = MeshEditingData::default();
+    for (i, face) in geometry.faces().iter().enumerate() {
+        let start = indices.len();
+        for triangle in geometry.face_triangles(i)? {
+            indices.extend(triangle.map(|v| v as u32));
+        }
+        if face.indices().len() > 3 {
+            let boundary = face.indices().iter().map(|v| indices[start..].iter().position(|id| id == v)
+                .map(|i| start+i)).collect::<Option<_>>()?;
+            editing.faces.push(feathrise_editor_animation_model::data::EditFace {
+                primitive: 0, triangles: (start/3..indices.len()/3).collect(), boundary,
+            });
+        }
+    }
+    Some((vec![(positions, indices)], Arc::new(editing)))
+}
+
+/// 只在边界文档的输出端量化。面角、选区及所有工具始终使用同一浮点工作网格。
+pub(super) fn boundary_record(before: &ScenePlacementRecord, draft: &super::types::MeshDraft, mesh: &WorldMesh)
+    -> Result<ScenePlacementRecord, String> {
+    use super::types::NativeChange;
+    let Some(change) = &draft.change else { return Ok(before.clone()); };
+    let quantize = |p: Vec3| (p * 2000.).to_array().map(|v| v.round() as i32);
+    let geometry = before.asset_target.editable_geometry().ok_or("缺少边界几何")?;
+    let next = match change {
+        NativeChange::Positions(parts) => {
+            let vertices = parts[0].positions.iter().copied().map(quantize).collect::<Vec<_>>();
+            if vertices == geometry.vertices() { return Ok(before.clone()); }
+            geometry.with_vertices(vertices)?
+        }
+        NativeChange::Topology(parts) => {
+            let mut vertices = vec![[0; 3]; mesh.vertices.len()];
+            for (&id, &point) in mesh.topology.source_vertices.iter().zip(parts.iter().flat_map(|part| part.positions.iter())) {
+                vertices[id] = quantize(point);
+            }
+            let faces = mesh.faces().to_vec();
+            use feathrise_scene_content::EditableMeshGeometry;
+            if mesh.edges().len()*2 == faces.iter().map(|f| f.indices().len()).sum::<usize>() {
+                EditableMeshGeometry::from_owned_parts(vertices, faces)?
+            } else {
+                EditableMeshGeometry::from_open_surface(vertices, faces)?
+            }
+        }
+    };
+    if next == geometry { return Ok(before.clone()); }
+    let mut record = before.clone();
+    record.asset_target = before.asset_target.with_editable_geometry(next)?;
+    Ok(record)
 }
 
 /// 原生图元只适配数据和空间变换；拾取、选区及工具始终走场景的同一套工作台。
@@ -243,22 +261,22 @@ fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
         }
     }
     if !editing.faces.is_empty() { native = native.grouped(editing)?; }
-    Ok(WorldMesh::new(vertices, Topology::Native(native)))
+    Ok(WorldMesh::new(vertices, native))
 }
 
 impl WorldMesh {
     /// 图元拼接后的每个源顶点所对应的工作台几何点，源属性仍逐角保存。
-    pub fn source_vertices(&self) -> Option<&[usize]> {
-        match &self.topology { Topology::Native(native) => Some(&native.source_vertices), Topology::Scene(_) => None }
+    pub fn source_vertices(&self) -> &[usize] {
+        &self.topology.source_vertices
     }
 
-    pub fn source_faces(&self) -> Option<&[NativeFaceSource]> {
-        match &self.topology { Topology::Native(native) => Some(&native.source_faces), Topology::Scene(_) => None }
+    pub fn source_faces(&self) -> &[NativeFaceSource] {
+        &self.topology.source_faces
     }
 
-    fn new(vertices: Vec<Vec3>, topology: Topology) -> Self {
-        let edges = topology.edges();
-        let faces = topology.faces();
+    fn new(vertices: Vec<Vec3>, topology: NativeTopology) -> Self {
+        let edges = &topology.edges;
+        let faces = &topology.faces;
         // 候选索引随冻结的几何构建一次，所有来源复用实际视口的点选和框选。
         let screen = [
             ScreenIndex::new(vertices.len(), |i| Bounds::point(vertices[i])),
@@ -276,42 +294,21 @@ impl WorldMesh {
         Self { vertices, topology, screen }
     }
 
-    pub fn matches_record_in(&self, record: &ScenePlacementRecord, world: Option<Mat4>) -> bool {
-        let Topology::Scene(SceneTopology { source, geometry, translation, rotation, scale, world_override, .. }) = &self.topology else {
-            return false;
-        };
-        *world_override == world && translation.to_array() == record.translation
-            && *rotation == placement_rotation(record)
-            && scale.to_array() == record.scale
-            && match &record.asset_target {
-                ScenePlacementAssetTarget::EditableMesh { geometry: authored, .. } => geometry.same_storage(authored),
-                authored => source == authored,
-            }
-    }
-
     pub fn edges(&self) -> &[[usize; 2]] {
-        self.topology.edges()
+        &self.topology.edges
     }
 
     pub fn faces(&self) -> &[MeshFace] {
-        self.topology.faces()
+        &self.topology.faces
     }
 
     /// 滑移、质量检查按实际渲染三角形验证，尤其要保留非平面四边面的原始对角线。
     pub fn face_triangles(&self, face: usize) -> Option<&[[usize; 3]]> {
-        self.topology.face_triangles(face)
-    }
-
-    /// 朝向以局部坐标为准，实例负缩放不属于源网格翻面。
-    pub fn recipe_points(&self) -> Option<&[[i32; 3]]> {
-        match &self.topology { Topology::Scene(s) => Some(s.geometry.vertices()), Topology::Native(_) => None }
+        self.topology.triangles.get(self.topology.range(face)?)
     }
 
     pub fn edge_faces(&self, edge: usize) -> impl Iterator<Item = usize> {
-        let faces: &[usize] = match &self.topology {
-            Topology::Scene(scene) => scene.geometry.edge_faces().get(edge).map_or(&[], |faces| faces.as_slice()),
-            Topology::Native(native) => native.edge_faces.get(edge).map_or(&[], Vec::as_slice),
-        };
+        let faces = self.topology.edge_faces.get(edge).map_or(&[][..], Vec::as_slice);
         faces.iter().copied().filter(|&face| face != usize::MAX)
     }
     pub fn count(&self, kind: MeshElementKind) -> usize {
@@ -370,44 +367,35 @@ impl WorldMesh {
         }
     }
     fn nearest_triangle_within(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<(usize, f64)> {
-        match &self.topology {
-            Topology::Scene(SceneTopology { geometry, space, .. }) => {
-                // 射线逆变换后方向保留尺度，交距参数继续以世界米计，非均匀缩放也可比较遮挡。
-                let origin = space.local_point(origin);
-                let direction = space.local_vector(direction);
-                geometry.nearest_triangle(origin, direction, max_distance)
+        let native = &self.topology;
+        let mut nearest: Option<(usize, f64)> = None;
+        let mut triangle = |face: usize| {
+            let [a, b, c] = native.triangles[face].map(|vertex| self.vertices[vertex].as_dvec3());
+            let ab = b - a;
+            let ac = c - a;
+            let cross = direction.cross(ac);
+            let determinant = ab.dot(cross);
+            if determinant == 0.0 { return; }
+            let offset = origin - a;
+            let u = offset.dot(cross) / determinant;
+            let normal = offset.cross(ab);
+            let v = direction.dot(normal) / determinant;
+            let distance = ac.dot(normal) / determinant;
+            if u >= -1e-12 && v >= -1e-12 && u + v <= 1.0 + 1e-12
+                && distance >= 0.0 && distance <= max_distance
+                && nearest.is_none_or(|(best_face, best)| (distance, face) < (best, best_face)) {
+                nearest = Some((face, distance));
             }
-            Topology::Native(native) => {
-                let mut nearest: Option<(usize, f64)> = None;
-                let mut triangle = |face: usize| {
-                    let [a, b, c] = native.triangles[face].map(|vertex| self.vertices[vertex].as_dvec3());
-                    let ab = b - a;
-                    let ac = c - a;
-                    let cross = direction.cross(ac);
-                    let determinant = ab.dot(cross);
-                    if determinant == 0.0 { return; }
-                    let offset = origin - a;
-                    let u = offset.dot(cross) / determinant;
-                    let normal = offset.cross(ab);
-                    let v = direction.dot(normal) / determinant;
-                    let distance = ac.dot(normal) / determinant;
-                    if u >= -1e-12 && v >= -1e-12 && u + v <= 1.0 + 1e-12
-                        && distance >= 0.0 && distance <= max_distance
-                        && nearest.is_none_or(|(best_face, best)| (distance, face) < (best, best_face)) {
-                        nearest = Some((face, distance));
-                    }
-                };
-                let mut test = |face: usize| {
-                    for t in native.face_offsets[face]..native.face_offsets[face+1] { triangle(t); }
-                };
-                if let Some(index) = &self.screen[2] {
-                    index.visit_ray(origin, direction, max_distance, &mut test);
-                } else {
-                    (0..native.faces.len()).for_each(test);
-                }
-                nearest
-            }
+        };
+        let mut test = |face: usize| {
+            for t in native.face_offsets[face]..native.face_offsets[face+1] { triangle(t); }
+        };
+        if let Some(index) = &self.screen[2] {
+            index.visit_ray(origin, direction, max_distance, &mut test);
+        } else {
+            (0..native.faces.len()).for_each(test);
         }
+        nearest
     }
     fn nearest_face_within(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<(usize, f64)> {
         let (triangle, distance) = self.nearest_triangle_within(origin, direction, max_distance)?;
@@ -452,7 +440,7 @@ impl WorldMesh {
         camera: MoveCamera,
     ) -> Option<Vec3> {
         if kind == MeshElementKind::Face {
-            self.topology.face_triangles(index)?
+            self.face_triangles(index)?
                 .iter()
                 .map(|&[a, b, c]| (self.vertices[a] + self.vertices[b] + self.vertices[c]) / 3.0)
                 .find(|&point| {
@@ -554,13 +542,7 @@ impl WorldMesh {
         let t = f64::from(t);
         let along = t * a.w / ((1.0 - t) * b.w + t * a.w);
         let t = first + (last - first) * along;
-        let point = match &self.topology {
-            Topology::Scene(SceneTopology { geometry, space, .. }) => {
-                let [start, end] = indices.map(|i| DVec3::from_array(geometry.vertices()[i].map(f64::from)));
-                space.point(start.lerp(end, t))
-            }
-            Topology::Native(_) => self.vertices[indices[0]].as_dvec3().lerp(self.vertices[indices[1]].as_dvec3(), t),
-        };
+        let point = self.vertices[indices[0]].as_dvec3().lerp(self.vertices[indices[1]].as_dvec3(), t);
         Some((point, cursor))
     }
     /// 框内点、边中点或可见面标记才被纳入；与绘制共用真实面片代表点。
@@ -647,8 +629,7 @@ mod native_tests {
         let (face, distance) = mesh.nearest_face(ray).unwrap();
         assert_eq!(face, 0);
         assert!((distance - 0.01).abs() < 0.0001);
-        assert!(mesh.matches_record_in(&record, Some(world)));
-        assert!(!mesh.matches_record_in(&record, None));
+        assert_ne!(mesh.vertices, world_mesh(&record).unwrap().vertices);
     }
 
     #[test]
@@ -659,7 +640,7 @@ mod native_tests {
             (vec![p(1.0, -1.0), p(1.0, 1.0), p(-1.0, 1.0)], vec![0, 1, 2]),
         ];
         let mesh = native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
-        let source = mesh.source_vertices().unwrap();
+        let source = mesh.source_vertices();
         assert_eq!(mesh.vertices.len(), 4);
         assert_eq!(source.len(), 6);
         assert_eq!(source[1], source[3]);
@@ -681,7 +662,7 @@ mod native_tests {
             (vec![a, c, b], vec![0, 1, 2]),
             (vec![a, -b, -c], vec![0, 1, 2]),
         ], Mat4::IDENTITY).unwrap();
-        let source = mesh.source_vertices().unwrap();
+        let source = mesh.source_vertices();
         assert_eq!(mesh.vertices.len(), 9);
         assert_ne!(source[0], source[3]);
         assert_ne!(source[0], source[6]);

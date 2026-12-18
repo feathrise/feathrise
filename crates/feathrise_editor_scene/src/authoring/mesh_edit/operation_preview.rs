@@ -5,7 +5,7 @@ use crate::viewport::placement_move::{MoveAxis, MoveSample, handle_point, scale_
 use bevy::{math::{DQuat, DVec3}, prelude::*};
 use feathrise_editor_animation_model::gizmo::{drag_delta, scale::{self, ScaleGesture}, TransformDelta};
 
-/// 指针与手柄先求世界空间变换，再由场景或原生网格各自回写，保证两种入口手感一致。
+/// 指针与手柄先求世界空间变换，再按源面角映射回写局部坐标。
 #[derive(Clone, Copy)]
 pub(super) enum ElementTransform {
     Move(Vec3),
@@ -40,7 +40,7 @@ pub(super) fn native_positions(
     transform: ElementTransform,
     weights: &[f32],
 ) -> Result<(Vec<Vec<Vec3>>, Vec<NativePositionTransform>), String> {
-    let source = mesh.source_vertices().ok_or("当前工作网格不是原生图元")?;
+    let source = mesh.source_vertices();
     let count = primitives.iter().try_fold(0_usize, |count, (points, _)| count.checked_add(points.len()))
         .ok_or("原生顶点数量超出范围")?;
     if source.len() != count { return Err("原生图元与工作网格的来源不一致".into()); }
@@ -142,52 +142,6 @@ fn loop_factor(movement: &ElementMove, cursor: Vec2) -> f32 {
     (0.5 + pixels.x / 200.0).clamp(0.05, 0.95)
 }
 
-/// 配方与原生图元都交回候选工作网格和该网格上的选区。空操作沿用原选区。
-fn scene_topology_preview(
-    movement: &ElementMove, mesh: &WorldMesh, kind: MeshElementKind, cursor: Vec2,
-    control: bool, cancel: &std::sync::atomic::AtomicBool,
-) -> Result<PointerPreview, String> {
-    let operation = movement.topology.ok_or("当前不是拓扑操作")?;
-    let before = movement.before.scene()?;
-    let mut selected = movement.selected_elements.clone();
-    let record = match operation {
-        TopologyOperation::Shape(edit) => {
-            let distance = if edit == ShapeEdit::MergeByDistance { merge_distance(movement, cursor, control)? } else { 0.0 };
-            topology_ops::shape_record(before, mesh, edit, kind, &selected, distance, None, cancel)?
-        }
-        TopologyOperation::Extrude { normal } => {
-            let distance = extrusion_distance(movement, cursor, control, normal)?;
-            selected = super::symmetry::extrusion_selection(movement, mesh)?;
-            topology_ops::extrude_record(before, &selected, distance, None)?
-        }
-        TopologyOperation::Inset => topology_ops::inset_record_in(before, kind, &selected,
-            topology_width(movement, mesh, cursor, control)?, None)?,
-        TopologyOperation::Bevel => topology_ops::bevel_record_in(before, kind, &selected,
-            topology_width(movement, mesh, cursor, control)?, None)?,
-        TopologyOperation::LoopCut => {
-            let (record, points) = topology_ops::loop_cut_record_in(before, kind, &selected, loop_factor(movement, cursor), None)?;
-            selected = points;
-            record
-        }
-        TopologyOperation::Knife => {
-            let (a, normal) = knife_plane(movement, cursor)?;
-            topology_ops::knife_record_in(before, a, normal, None)?
-        }
-        _ => unreachable!("只有指针拓扑操作在此生成场景配方"),
-    };
-    if &record == before { return Ok((movement.before.clone(), None)); }
-    let result = super::jobs::prepare_world_mesh(&record)?;
-    let selected = match operation {
-        TopologyOperation::LoopCut => result.convert_selection(MeshElementKind::Vertex, kind, &selected),
-        TopologyOperation::Knife | TopologyOperation::Bevel => result.all(MeshElementKind::Face),
-        TopologyOperation::Shape(ShapeEdit::SubdivisionSurface) => result.all(kind),
-        TopologyOperation::Shape(ShapeEdit::FlipNormals | ShapeEdit::RecalculateNormals) =>
-            selected.after_reorientation(kind, mesh, &result),
-        TopologyOperation::Shape(_) => MeshSelection::default(),
-        _ => selected, // 内插的内面、挤出区域（含对称侧）都保留原面号。
-    };
-    Ok((MeshDraft::Scene(record), Some((result, selected))))
-}
 
 /// 场景与原生面共用同一个屏幕手势、世界距离和吸附规则。
 fn extrusion_distance(movement: &ElementMove, cursor: Vec2, control: bool, normal: Vec3) -> Result<f32, String> {
@@ -238,9 +192,7 @@ fn topology_width(movement: &ElementMove, mesh: &WorldMesh, cursor: Vec2, contro
         .iter()
         .map(|&[a, b]| mesh.vertices[a].distance(mesh.vertices[b]))
         .fold(f32::INFINITY, f32::min);
-    // 场景存档按半毫米量化；GLB 允许更小尺寸，默认宽度不能强行抬到一毫米。
     let base = (edge * 0.12).min(1.0);
-    let base = if matches!(movement.before, MeshDraft::Scene(_)) { base.max(0.001) } else { base };
     let mut width = base + pixels.x / 80.0 * handle;
     if movement.snapping.active(control) {
         let step = movement.snapping.translation_meters;
@@ -279,56 +231,44 @@ pub(super) fn pointer_preview(
         if let TopologyOperation::Sculpt(brush) = operation {
             return super::sculpt::preview(movement, mesh, kind, brush, cursor).map(|draft| (draft, None));
         }
-        if let MeshDraft::Native { source, .. } = &movement.before {
-            let morph_offsets = source.morph_offsets.as_deref().map(Vec::as_slice);
-            let result = match operation {
-                TopologyOperation::Shape(edit) => {
-                    let distance = if edit == ShapeEdit::MergeByDistance { merge_distance(movement, cursor, control)? } else { 0.0 };
-                    let mut result = topology_ops::shape_native_checked(&source.primitives, mesh, source.world, edit, kind,
-                        &movement.selected_elements, distance, morph_offsets, cancel)?;
-                    if edit == ShapeEdit::SubdivisionSurface { result.selected = result.mesh.all(kind); }
-                    Some(result)
-                }
-                TopologyOperation::Extrude { normal } => topology_ops::extrude_native(
-                    &source.primitives, mesh, source.world, &super::symmetry::extrusion_selection(movement, mesh)?,
-                    extrusion_distance(movement, cursor, control, normal)?,
-                    morph_offsets)?,
-                TopologyOperation::Knife => {
-                    let (origin, normal) = knife_plane(movement, cursor)?;
-                    topology_ops::knife_native(&source.primitives, mesh, source.world, origin, normal, morph_offsets)?
-                }
-                TopologyOperation::Inset => topology_ops::inset_native(&source.primitives, mesh, source.world,
-                    kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?, morph_offsets)?,
-                TopologyOperation::Bevel => topology_ops::bevel_native(&source.primitives, mesh, source.world,
-                    kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?, morph_offsets)?,
-                TopologyOperation::LoopCut => topology_ops::loop_cut_native(&source.primitives, mesh, source.world, kind,
-                    &movement.selected_elements, loop_factor(movement, cursor), morph_offsets)?,
-                _ => return Err("当前 GLB 拓扑操作尚未接入".into()),
-            };
-            let Some(result) = result else {
-                return Ok((movement.before.clone(), None));
-            };
-            let change = source.topology_change(result.primitives)?;
-            return Ok((MeshDraft::Native { source: source.clone(), change: Some(change) },
-                Some((result.mesh, result.selected))));
-        }
-        return scene_topology_preview(movement, mesh, kind, cursor, control, cancel);
+        let source = &movement.before.source;
+        let morph_offsets = source.morph_offsets.as_deref().map(Vec::as_slice);
+        let result = match operation {
+            TopologyOperation::Shape(edit) => {
+                let distance = if edit == ShapeEdit::MergeByDistance { merge_distance(movement, cursor, control)? } else { 0.0 };
+                let mut result = topology_ops::shape_native_checked(&source.primitives, mesh, source.world, edit, kind,
+                    &movement.selected_elements, distance, morph_offsets, cancel)?;
+                if edit == ShapeEdit::SubdivisionSurface { result.selected = result.mesh.all(kind); }
+                Some(result)
+            }
+            TopologyOperation::Extrude { normal } => topology_ops::extrude_native(
+                &source.primitives, mesh, source.world, &super::symmetry::extrusion_selection(movement, mesh)?,
+                extrusion_distance(movement, cursor, control, normal)?,
+                morph_offsets)?,
+            TopologyOperation::Knife => {
+                let (origin, normal) = knife_plane(movement, cursor)?;
+                topology_ops::knife_native(&source.primitives, mesh, source.world, origin, normal, morph_offsets)?
+            }
+            TopologyOperation::Inset => topology_ops::inset_native(&source.primitives, mesh, source.world,
+                kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?, morph_offsets)?,
+            TopologyOperation::Bevel => topology_ops::bevel_native(&source.primitives, mesh, source.world,
+                kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?, morph_offsets)?,
+            TopologyOperation::LoopCut => topology_ops::loop_cut_native(&source.primitives, mesh, source.world, kind,
+                &movement.selected_elements, loop_factor(movement, cursor), morph_offsets)?,
+            _ => return Err("当前 GLB 拓扑操作尚未接入".into()),
+        };
+        let Some(result) = result else {
+            return Ok((movement.before.clone(), None));
+        };
+        let change = source.topology_change(result.primitives)?;
+        return Ok((MeshDraft::new(source.clone(), Some(change)), Some((result.mesh, result.selected))));
     }
     let (mask, weights) = movement.proportional.influence(mesh, &movement.selected_vertices)?;
     let selected = &mask;
-    let mirror = movement.symmetry_x.then_some(&movement.selected_vertices);
     let transform = pointer_transform(movement, cursor, control)?;
-    match &movement.before {
-        MeshDraft::Scene(before) => match transform {
-            ElementTransform::Move(delta) => translated_record_in(before, selected, delta, None, &weights, mirror),
-            ElementTransform::Rotate { origin, axis, radians } => rotated_record_in(before, selected, origin, axis, radians, None, &weights, mirror),
-            ElementTransform::Scale { origin, axes, factor } => scaled_record_in(before, selected, origin, axes, factor, None, &weights, mirror),
-        }.map(|draft| (MeshDraft::Scene(draft), None)),
-        MeshDraft::Native { source, .. } => {
-            let (positions, transforms) = source.transform(mesh, selected, transform, &weights)?;
-            native_draft(source, positions, transforms, movement.symmetry_x).map(|draft| (draft, None))
-        }
-    }
+    let source = &movement.before.source;
+    let (positions, transforms) = source.transform(mesh, selected, transform, &weights)?;
+    native_draft(source, positions, transforms, movement.symmetry_x).map(|draft| (draft, None))
 }
 
 pub(super) fn native_draft(
@@ -342,7 +282,7 @@ pub(super) fn native_draft(
     let changed = positions.iter().zip(source.primitives.iter()).any(|(after, (before, _))| after != before)
         || transforms.iter().enumerate().any(|(p, part)| part.edit(p).changes_frames());
     let change = changed.then(|| source.position_change(positions, transforms)).transpose()?;
-    Ok(MeshDraft::Native { source: source.clone(), change })
+    Ok(MeshDraft::new(source.clone(), change))
 }
 
 pub(super) fn pointer_transform(
@@ -411,8 +351,8 @@ mod native_tests {
             Vec3::new(2.0, 3.0, 1.0), Quat::from_rotation_z(0.4), Vec3::new(5.0, 6.0, 7.0),
         );
         let mesh = native_world_mesh(&primitives, world).unwrap();
-        let vertex = mesh.source_vertices().unwrap()[1];
-        assert_eq!(vertex, mesh.source_vertices().unwrap()[3]);
+        let vertex = mesh.source_vertices()[1];
+        assert_eq!(vertex, mesh.source_vertices()[3]);
         let selected = MeshSelection::single(vertex);
         let delta = Vec3::new(0.25, -0.125, 0.5);
         let result = native_positions(&primitives, &mesh, &selected, world, ElementTransform::Move(delta), &[]).unwrap();

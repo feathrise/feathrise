@@ -2,13 +2,13 @@
 
 use std::{collections::{BTreeMap, VecDeque, btree_map::IntoValues}, ops::Bound::{Excluded, Unbounded}, sync::Arc};
 
-use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*};
+use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*, world_serialization::{WorldAsset, WorldAssetRoot}};
 use feathrise_scene_content::{SceneId, SceneSourcePreviews};
 
 use crate::{
-    authoring::AuthoringRetirement,
-    resources::SceneEditorState,
-    ui::{asset_preview::surface_projection::candidate_asset::{FrozenSceneCandidate, RetiredSceneCandidate},
+    authoring::{AuthoringRetirement, EditorAuthoringSession, source_glbs::{SourceGlbEdits, surface::MountedSurface}},
+    components::EditorPlacedAsset, resources::SceneEditorState, ui::placement_water::PlacementInstanceIndex,
+    ui::{asset_preview::surface_projection::candidate_asset::{FrozenSceneCandidate, MeshCandidateAsset, RetiredSceneCandidate},
         scene_documents::SceneDocuments},
 };
 
@@ -18,11 +18,13 @@ struct DocumentSources {
     session: Arc<()>,
     revision: u64,
     sources: BTreeMap<String, FrozenSceneCandidate>,
+    surfaces: BTreeMap<String, Arc<MountedSurface>>,
 }
 
 /// 每个场景只拥有自己的路径；关闭后的资源只持有可回收游标和资产身份。
 #[derive(Resource, Default)]
 pub(super) struct SceneFrozenSources {
+    rebind: BTreeMap<(SceneId, String), (Option<u64>, usize)>,
     active: BTreeMap<SceneId, DocumentSources>,
     closing: BTreeMap<SceneId, u64>,
     closing_cursor: Option<SceneId>,
@@ -33,10 +35,157 @@ pub(super) struct SceneFrozenSources {
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<SceneSourcePreviews>().init_resource::<SceneFrozenSources>()
-        .add_systems(Update, retire_sources.in_set(crate::SceneEditorSystemSet::Tasks));
+        .add_observer(bind_new_root)
+        .add_systems(Update, (sync_surfaces, rebind_editor_roots, retire_sources).chain().in_set(crate::SceneEditorSystemSet::Tasks));
 }
 
-#[cfg(test)]
+/// 正式根通过 SDK 的整批候选更新碰撞。未保存的 Scene0 没有这层批次，
+/// 只重绑作者预览实体，保留它第一次挂接的磁盘句柄供撤销和保存交接。
+#[derive(Component)]
+struct DiskScene(Handle<WorldAsset>);
+
+fn source_changed(world: &mut World, scene: &SceneId, path: &str) {
+    if let Some(mut messages) = world.get_resource_mut::<Messages<feathrise_scene::ScenePlacementRebuildRequest>>() {
+        messages.write(feathrise_scene::ScenePlacementRebuildRequest { scene_id: scene.clone() });
+    }
+    world.resource_mut::<SceneFrozenSources>().rebind.insert((scene.clone(), path.to_owned()), (None, 0));
+}
+
+fn bind_editor_root(world: &mut World, root: Entity) {
+    if world.get::<EditorPlacedAsset>(root).is_none() { return; }
+    let Some(placement) = world.get::<feathrise_scene::ScenePlacementInstance>(root) else { return; };
+    let Some(bound) = world.get::<WorldAssetRoot>(root) else { return; };
+    let source = world.get_resource::<SceneSourcePreviews>()
+        .and_then(|p| p.source(placement.scene_id(), placement.asset_path())).cloned();
+    if let Some(source) = source {
+        if bound.0.id() == source.id() { return; }
+        if world.get::<DiskScene>(root).is_none() {
+            let disk = bound.0.clone();
+            world.entity_mut(root).insert(DiskScene(disk));
+        }
+        world.entity_mut(root).insert(WorldAssetRoot(source));
+    } else if let Some(disk) = world.entity_mut(root).take::<DiskScene>() {
+        world.entity_mut(root).insert(WorldAssetRoot(disk.0));
+    }
+}
+
+fn bind_new_root(event: On<Add<WorldAssetRoot>>, authors: Query<(), With<EditorPlacedAsset>>, mut commands: Commands) {
+    let root = event.entity;
+    if authors.contains(root) {
+        commands.queue(move |world: &mut World| bind_editor_root(world, root));
+    }
+}
+
+fn rebind_editor_roots(world: &mut World) {
+    let Some(((scene, path), (revision, mut cursor))) = world.resource_mut::<SceneFrozenSources>().rebind.pop_first() else { return; };
+    let Some(index) = world.get_resource::<PlacementInstanceIndex>() else { return; };
+    // 根删除时索引会交换末项。跨帧有成员变化就重头核对，自己的重绑采用更新后的版本。
+    if revision != index.source_revision(&path) { cursor = 0; }
+    for _ in 0..RETIRE_PER_FRAME {
+        let Some(&root) = world.resource::<PlacementInstanceIndex>().roots_for_source(&path).get(cursor) else { return; };
+        cursor += 1;
+        if world.get::<feathrise_scene::ScenePlacementInstance>(root).is_some_and(|p| p.scene_id() == &scene) {
+            bind_editor_root(world, root);
+        }
+    }
+    let revision = world.resource::<PlacementInstanceIndex>().source_revision(&path);
+    world.resource_mut::<SceneFrozenSources>().rebind.insert((scene, path), (revision, cursor));
+}
+
+/// 仅当材质、UV 或贴图事务更换了完整表面时通知 SDK 重新采用 Scene0。
+/// 普通移动继续在相同版本上使用局部投影。每帧有界检查路径，最多一个后台资源任务。
+#[derive(Default)]
+struct SurfaceSync {
+    input: Option<(Arc<()>, SourceGlbEdits)>,
+    cursor: Option<String>,
+    complete: bool,
+    task: Option<bevy::tasks::Task<Result<Vec<u8>, String>>>,
+    pending: Option<(Arc<()>, String, Arc<MountedSurface>)>,
+}
+
+fn sync_surfaces(world: &mut World, mut sync: Local<SurfaceSync>) {
+    use bevy::tasks::{AsyncComputeTaskPool, futures::check_ready};
+    let input = world.get_resource::<EditorAuthoringSession>().and_then(|s| s.draft.as_ref()).and_then(|draft| {
+        let session = world.get_resource::<SceneDocuments>()?.session_identity(&draft.scene_id)?.clone();
+        Some((draft, session))
+    });
+    let Some((draft, session)) = input else {
+        if let Some(input) = sync.input.take() {
+            let pending = (input, sync.pending.take(), sync.task.take());
+            world.resource_mut::<AuthoringRetirement>().push(pending);
+        }
+        return;
+    };
+    let scene = draft.scene_id.clone();
+    let edits = draft.source_glb_edits.clone();
+    if sync.input.as_ref().is_none_or(|(id, old)| !Arc::ptr_eq(id, &session) || !Arc::ptr_eq(&old.0, &edits.0)) {
+        if let Some(old) = sync.input.replace((session.clone(), edits.clone())) {
+            world.resource_mut::<AuthoringRetirement>().push(old);
+        }
+        sync.cursor = None;
+        sync.complete = false;
+    }
+    if let Some(task) = sync.task.as_mut() {
+        let Some(result) = check_ready(task) else { return; };
+        sync.task = None;
+        let (id, path, expected) = sync.pending.take().unwrap();
+        if !Arc::ptr_eq(&session, &id) || edits.version(&path).and_then(|v| v.mounted_surface.as_ref())
+            .is_none_or(|s| !Arc::ptr_eq(s, &expected)) {
+            world.resource_mut::<AuthoringRetirement>().push((result, expected));
+            return;
+        }
+        let loaded = result.and_then(|bytes| {
+            let server = world.resource::<AssetServer>();
+            let asset = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(), server, bytes);
+            let candidate = FrozenSceneCandidate::new(asset, server)?;
+            if let Err((failed, error)) = publish(world, &scene, &session, path.clone(), candidate) {
+                let retired = failed.retire(&mut world.resource_mut::<AuthoringRetirement>());
+                let mut state = world.resource_mut::<SceneFrozenSources>();
+                *state.pending.entry(scene.clone()).or_default() += 1;
+                state.retired.push_back((Arc::new(scene.clone()), retired));
+                return Err(error.into());
+            }
+            let old = world.resource_mut::<SceneFrozenSources>().active.get_mut(&scene).unwrap()
+                .surfaces.insert(path, expected);
+            if let Some(old) = old { world.resource_mut::<AuthoringRetirement>().push(old); }
+            Ok(())
+        });
+        if let Err(error) = loaded { world.resource_mut::<SceneEditorState>().status = format!("网格表面显示失败，{error}"); }
+    }
+    if sync.complete { return; }
+    for _ in 0..RETIRE_PER_FRAME {
+        let bound = sync.cursor.as_ref().map_or(Unbounded, Excluded);
+        let owned = world.resource::<SceneFrozenSources>().active.get(&scene);
+        let next = edits.0.range::<String, _>((bound, Unbounded)).next().map(|(path, _)| path);
+        let old = owned.and_then(|o| o.surfaces.range::<String, _>((bound, Unbounded)).next()).map(|(path, _)| path);
+        let Some(path) = next.into_iter().chain(old).min().cloned() else { sync.complete = true; break; };
+        sync.cursor = Some(path.clone());
+        let current = owned.and_then(|v| v.surfaces.get(&path));
+        if let Some(version) = edits.version(&path) && let Some(surface) = &version.mounted_surface {
+            if current.is_some_and(|s| Arc::ptr_eq(s, surface)) { continue; }
+            let version = version.clone();
+            sync.pending = Some((session, path, surface.clone()));
+            sync.task = Some(AsyncComputeTaskPool::get().spawn(async move { version.surface_preview_bytes() }));
+            break;
+        } else if current.is_some() && let Err(error) = clear_path(world, &scene, Some(&session), &path) {
+            world.resource_mut::<SceneEditorState>().status = error;
+        }
+    }
+}
+
+pub(super) fn matches_surface(world: &World, scene: &SceneId, path: &str, edits: &SourceGlbEdits, root: Entity) -> bool {
+    let expected = edits.version(path).and_then(|v| v.mounted_surface.as_ref());
+    let current = world.get_resource::<SceneFrozenSources>().and_then(|s| s.active.get(scene)).and_then(|d| d.surfaces.get(path));
+    match (expected, current) {
+        (Some(a), Some(b)) if Arc::ptr_eq(a, b) => world.get_resource::<SceneSourcePreviews>()
+            .and_then(|p| p.source(scene, path)).is_some_and(|asset| world.get::<bevy::world_serialization::WorldAssetRoot>(root)
+                .is_some_and(|r| r.0.id() == asset.id())),
+        (None, None) => world.get::<DiskScene>(root).is_none() && world.get::<WorldAssetRoot>(root)
+            .and_then(|r| r.0.path()).is_none_or(|p| !p.path().starts_with("feathrise/glb-surface")),
+        _ => false,
+    }
+}
+
 /// 调用者先完成来源、实例、画面和草稿的同版证明；本层负责文档和来源表的唯一所有权。
 pub(super) fn publish(world: &mut World, scene: &SceneId, session: &Arc<()>, path: String,
     candidate: FrozenSceneCandidate) -> Result<(), (FrozenSceneCandidate, &'static str)> {
@@ -77,16 +226,17 @@ pub(super) fn publish(world: &mut World, scene: &SceneId, session: &Arc<()>, pat
     };
     let revision = world.resource::<SceneSourcePreviews>().revision(scene);
     let owned = state.active.entry(scene.clone()).or_insert_with(|| DocumentSources {
-        session: session.clone(), revision, sources: BTreeMap::new(),
+        session: session.clone(), revision, sources: BTreeMap::new(), surfaces: BTreeMap::new(),
     });
     owned.revision = revision;
-    if let Some(old) = owned.sources.insert(path, candidate) {
+    if let Some(old) = owned.sources.insert(path.clone(), candidate) {
         *state.pending.entry(scene.clone()).or_default() += 1;
         state.retired.push_back((Arc::new(scene.clone()), old.retire(&mut world.resource_mut::<AuthoringRetirement>())));
     }
     if let Some(previous) = previous { world.resource_mut::<AuthoringRetirement>().push(previous); }
     state.closing.remove(scene);
     world.insert_resource(state);
+    source_changed(world, scene, &path);
     Ok(())
 }
 
@@ -110,12 +260,14 @@ pub(crate) fn clear_path(world: &mut World, scene: &SceneId, session: Option<&Ar
         let owned = state.active.get_mut(scene).expect("已核对场景预览所有权");
         owned.revision = revision;
         let candidate = owned.sources.remove(path).expect("已核对目标冻结来源");
+        if let Some(surface) = owned.surfaces.remove(path) { world.resource_mut::<AuthoringRetirement>().push(surface); }
         let mut retirement = world.get_resource_or_init::<AuthoringRetirement>();
         let candidate = candidate.retire(&mut retirement);
         retirement.push(handle);
         *state.pending.entry(scene.clone()).or_default() += 1;
         state.retired.push_back((Arc::new(scene.clone()), candidate));
     });
+    source_changed(world, scene, path);
     Ok(())
 }
 
@@ -132,6 +284,7 @@ pub(in crate::ui) fn close(world: &mut World, scene: SceneId, session: Arc<()>) 
             world.resource_mut::<AuthoringRetirement>().push(handles); // 整表移动，不在关闭帧析构来源集合。
             state.closing.insert(scene.clone(), world.resource::<SceneSourcePreviews>().revision(&scene));
         }
+        world.resource_mut::<AuthoringRetirement>().push(source.surfaces);
         let count = source.sources.len();
         if count != 0 {
             let pending = state.pending.entry(scene.clone()).or_default();
@@ -195,7 +348,7 @@ pub(super) fn retire_sources(
 mod tests {
     use super::*;
     use bevy::{asset::{AssetApp, AssetPlugin}, ecs::system::RunSystemOnce,
-        gltf::GltfPlugin, world_serialization::WorldAsset};
+        gltf::GltfPlugin};
     use crate::ui::asset_preview::surface_projection::candidate_asset::MeshCandidateAsset;
     use std::time::{Duration, Instant};
 
@@ -250,6 +403,46 @@ mod tests {
             documents.session_identity(&scene).unwrap().clone()
         };
         (app, scene, old_session)
+    }
+
+    #[test]
+    fn mounted_scene_rebinds_existing_and_new_editor_roots_and_restores_disk_on_undo() {
+        use crate::ui::placement_water::{observe_placement_world_inserted, register_placement_instance_root};
+        let (mut app, scene, session) = open_document();
+        app.init_resource::<PlacementInstanceIndex>()
+            .add_message::<feathrise_scene::ScenePlacementRebuildRequest>()
+            .add_observer(register_placement_instance_root)
+            .add_observer(observe_placement_world_inserted);
+        let path = "models/a.glb";
+        let spawn = |world: &mut World, id: &str| {
+            let record = feathrise_scene_content::ScenePlacementRecord {
+                id: id.into(), asset_path: path.into(), asset_target: Default::default(),
+                editor: default(), building_preset_id: None, courtyard: None, terrain_patch: None, terrain_binding: None,
+                height_mode: feathrise_scene_content::ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.,
+                translation: [0.; 3], yaw_degrees: 0., scale: [1.; 3], water_surfaces: Vec::new(),
+                collision_layer: default(), mesh_lod: None,
+            };
+            world.spawn((EditorPlacedAsset, feathrise_scene::ScenePlacementInstance::new(&scene, &record),
+                WorldAssetRoot(Handle::default()))).id()
+        };
+        let first = spawn(app.world_mut(), "before");
+        let frozen = candidate(&app);
+        let id = frozen.scene().id();
+        assert!(publish(app.world_mut(), &scene, &session, path.into(), frozen).is_ok());
+        rebind_editor_roots(app.world_mut());
+        let second = spawn(app.world_mut(), "after");
+        app.world_mut().flush();
+        for root in [first, second] {
+            assert_eq!(app.world().get::<WorldAssetRoot>(root).unwrap().0.id(), id);
+        }
+        clear_path(app.world_mut(), &scene, Some(&session), path).unwrap();
+        assert!(!matches_surface(app.world(), &scene, path, &SourceGlbEdits::default(), first));
+        rebind_editor_roots(app.world_mut());
+        for root in [first, second] {
+            assert_eq!(app.world().get::<WorldAssetRoot>(root).unwrap().0, Handle::default());
+            assert!(matches_surface(app.world(), &scene, path, &SourceGlbEdits::default(), root));
+        }
+        assert_eq!(app.world().resource::<Messages<feathrise_scene::ScenePlacementRebuildRequest>>().len(), 2);
     }
 
     #[test]

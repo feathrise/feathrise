@@ -20,7 +20,7 @@ fn humanoid_reopens_in_the_common_modeler_without_open_edges_or_overlapping_uvs(
         assert_eq!(mesh.faces().len(), parts[0].1.len() / 3);
         assert!((0..mesh.edges().len()).all(|i| mesh.edge_faces(i).count() == 2));
         let uv = [saved.primitive_uv(node, 0).unwrap()];
-        let report = Report::analyze(mesh.source_faces().unwrap(), &parts, &uv);
+        let report = Report::analyze(mesh.source_faces(), &parts, &uv);
         assert!(report.missing.is_empty() && report.collapsed.is_empty() && report.overlap.is_empty());
     }
 }

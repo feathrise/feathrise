@@ -136,7 +136,7 @@ fn native_edge_loop_requests_bridge_two_skin_boundaries_and_reopen_as_quads() {
     tests::preview_shape(&mut app, node, ShapeEdit::Bridge);
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().unwrap();
-    let MeshDraft::Native { source, change: Some(super::super::types::NativeChange::Topology(result)) } = &movement.preview
+    let MeshDraft { source, change: Some(super::super::types::NativeChange::Topology(result)), .. } = &movement.preview
         else { panic!("桥接必须产生完整原生拓扑预览") };
     // 无窗口夹具不伪造显示回执。用与文件提交相同的 GLB 写入器验证候选，重新解码检查连通性。
     assert!(crate::authoring::source_glbs::apply_topology(&mut glb, source.node, source.mesh, result).unwrap());
@@ -146,7 +146,7 @@ fn native_edge_loop_requests_bridge_two_skin_boundaries_and_reopen_as_quads() {
     assert!(!source.editing.stale);
     assert_eq!((closed.vertices.len(), closed.edges().len(), closed.faces().len()), (6, 9, 5));
     assert_eq!(closed.faces().iter().filter(|f| f.indices().len() == 4).count(), 3);
-    assert_eq!(closed.source_faces().unwrap().len(), 8);
+    assert_eq!(closed.source_faces().len(), 8);
     assert!((0..9).all(|e| closed.edge_faces(e).count() == 2));
     let parsed = bevy::gltf::gltf::Gltf::from_slice(&saved).unwrap();
     let actor = parsed.nodes().nth(frame.node).unwrap();

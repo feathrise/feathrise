@@ -1,8 +1,7 @@
 //! 从有向边界提取闭环。填面与桥接沿既有边的反向缝合，保留每个边界点。
 
 use super::{MeshElementKind, MeshSelection, MeshWork, edge};
-use crate::authoring::mesh_edit::topology_ops::mesh::triangulate;
-use feathrise_scene_content::MAX_EDITABLE_MESH_FACE_VERTICES;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(super) fn patch(work: &MeshWork, kind: MeshElementKind, selected: &MeshSelection, bridge: bool)
@@ -39,16 +38,7 @@ pub(super) fn patch(work: &MeshWork, kind: MeshElementKind, selected: &MeshSelec
         rings.push(ring);
     }
     if !bridge {
-        let mut caps = Vec::new();
-        for ring in rings {
-            if ring.len() <= MAX_EDITABLE_MESH_FACE_VERTICES || !work.quantized {
-                caps.push(ring);
-            } else {
-                // 大边环沿真实边界耳切，不能截断到作者面可存储的角数。
-                caps.extend(triangulate(&ring, &work.points)?.into_iter().map(|triangle| triangle.to_vec()));
-            }
-        }
-        return Ok(caps);
+        return Ok(rings);
     }
     let [a, b] = &mut rings[..] else { return Err("桥接需要两个独立的完整开口边环".into()); };
     // 从 A 的起点寻找另一圈最近的接缝。两圈反向遍历，按环上进度交错推进，

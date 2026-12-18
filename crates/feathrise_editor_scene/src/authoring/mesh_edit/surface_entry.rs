@@ -3,7 +3,6 @@
 use super::*;
 use super::super::selection::{AssignedFaces, SelectionTransfer};
 use crate::authoring::source_glbs::{self, surface::{SurfaceDraft, SurfaceInput}};
-use crate::ui::scene_context_menu::SceneObjectKey;
 use feathrise_editor_animation_model::data::GlbStructure;
 
 impl MeshEditState {
@@ -24,46 +23,17 @@ impl MeshEditState {
             let scene = Arc::new(input.open(&root, world, &cancel).await?);
             let origin = NativeOrigin::Scene { object: scene.input.object.clone(), source: scene.source.clone(),
                 edits: scene.input.edits().clone(), hash: scene.hash.clone() };
-            let (source, mesh) = NativeSource::from_recipe(&scene.document, origin, scene.node, world, &cancel)?;
+            let (source, mesh) = NativeSource::from_document(&scene.document, origin, scene.node, world, &cancel, true)?;
             let selected = previous.map_or_else(MeshSelection::default, |transfer| transfer.restore(&mesh));
             Ok(Prepared::NativeSource { source: Arc::new(source), mesh, selected, scene: Some(scene), convert_recipe: true })
         });
         Ok(())
     }
 
-    /// 已是原生的主场景节点仅在需要材质资源时补读文档，始终沿用建模的几何和选区。
-    pub(in crate::authoring::mesh_edit) fn start_surface_entry(&mut self, session: &EditorAuthoringSession,
-        resume: Option<super::super::MeshEditAction>) -> Result<bool, String> {
-        if self.inline_surface() { return Ok(false); }
-        let Some(source) = self.surface_source() else { return Ok(false); };
-        let NativeOrigin::Scene { object, source: target, .. } = &source.origin else { return Ok(false); };
-        if session.draft.as_ref().is_none_or(|d| d.placements_path() != target.path) { return Ok(false); }
-        let SceneObjectKey::Placement { index, .. } = &object.key else { return Ok(false); };
-        let input = SurfaceInput::new(session, *index)?;
-        let root = feathrise_editor_core::workspace_asset_root();
-        let world = source.world;
-        self.jobs.submit_async_cancellable(JobKind::Texture, move |cancel| async move {
-            let draft = input.open(&root, world, &cancel).await?;
-            Ok(Prepared::SurfaceLoaded(Arc::new(draft), resume))
-        });
-        Ok(true)
-    }
-
-    pub(in crate::authoring::mesh_edit) fn accept_surface_entry(&mut self, session: &EditorAuthoringSession,
-        draft: Arc<SurfaceDraft>) -> Result<(), String> {
-        let source = self.surface_source().ok_or("网格尚未就绪")?;
-        if !draft.input.current(session) || source.node != draft.node || source.world != draft.source.world
-            || !matches!(&source.origin, NativeOrigin::Scene { hash, .. } if hash == &draft.hash) {
-            return Err("场景或工作网格已变化".into());
-        }
-        self.scene_document = Some(draft);
-        Ok(())
-    }
-
     /// 首次改形和表面操作都在隔离副本里完成。空操作、取消或版本变化时不发布参数转换。
     pub(in crate::authoring::mesh_edit) fn queue_scene_edit(&mut self, session: &EditorAuthoringSession,
         documents: &DocumentState, transfer: SelectionTransfer,
-        edit: impl FnOnce(&mut GlbStructure, &AtomicBool) -> Result<bool, String> + Send + Sync + 'static)
+        edit: impl FnOnce(&SurfaceDraft, &AtomicBool) -> Result<Option<Arc<AnimationDocument>>, String> + Send + Sync + 'static)
         -> Result<(), String> {
         let scene = self.scene_document.clone().ok_or("场景网格尚未就绪")?;
         let root = documents.asset_root().to_owned();
@@ -72,7 +42,10 @@ impl MeshEditState {
         }
         if let Some(reason) = documents.file_writes.write_blocker(&root.join(&scene.source.path)) { return Err(reason.into()); }
         self.jobs.submit_async_cancellable(JobKind::Texture, move |cancel| async move {
-            let change = scene.edit(&root, &cancel, |draft| edit(draft, &cancel)).await?;
+            let change = match edit(&scene, &cancel)? {
+                Some(next) => Some(scene.commit_document(&root, &cancel, &next).await?),
+                None => None,
+            };
             Ok(Prepared::SurfaceChanged(change.map(Box::new), transfer))
         });
         Ok(())
@@ -92,7 +65,8 @@ impl MeshEditState {
             SelectionTransfer::Reload(mesh, self.kind, self.selected.clone())
         };
         if self.inline_surface() {
-            self.queue_scene_edit(session, documents, transfer, move |draft, cancel| edit(draft, cancel, &assigned))?;
+            self.queue_scene_edit(session, documents, transfer, move |scene, cancel|
+                scene.document.edit_surface_if_changed(scene.node, |draft| edit(draft, cancel, &assigned)).map(|v| v.map(Arc::new)))?;
         } else {
             let NativeOrigin::Asset { binding, document, .. } = &source.origin else { return Err("来源已变化".into()); };
             let file = structure_edits::checked_source(binding, session, documents)?;

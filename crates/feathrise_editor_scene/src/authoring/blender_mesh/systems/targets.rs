@@ -22,7 +22,7 @@ pub(in crate::authoring::blender_mesh) enum SavedSource {
 pub(in crate::authoring::blender_mesh) struct LaunchTarget {
     pub(super) project: Option<u64>,
     pub(super) root: PathBuf,
-    pub(super) path: Option<PathBuf>,
+    pub(super) path: PathBuf,
     pub(super) version: SourceVersion,
     pub(super) kind: TargetKind,
     pub(super) main: Option<MainSource>,
@@ -88,7 +88,7 @@ impl SceneOrigin {
 }
 
 impl LaunchTarget {
-    pub(in crate::authoring::blender_mesh) fn path(&self) -> Option<&Path> { self.path.as_deref() }
+    pub(in crate::authoring::blender_mesh) fn path(&self) -> &Path { &self.path }
 
     pub(in crate::authoring::blender_mesh) fn root(&self) -> &Path { &self.root }
 
@@ -184,7 +184,7 @@ pub(in crate::authoring::blender_mesh) fn collect_scene_requests(
             let Some(hash) = draft.placement_glb_hash.clone() else { return; };
             let relative = draft.placements_path();
             submit(world, LaunchTarget {
-                project, path: Some(root.join(&relative)), root, version: SourceVersion::Hash(hash.clone()),
+                project, path: root.join(&relative), root, version: SourceVersion::Hash(hash.clone()),
                 kind: TargetKind::Main, main: Some(MainSource { scene, relative, expected: hash }),
             });
         });
@@ -196,7 +196,7 @@ pub(in crate::authoring::blender_mesh) fn collect_scene_requests(
             let Ok((draft, true)) = scene.current(world) else { return; };
             let Some(index) = selected_index(world, &action.placement_id) else { return; };
             let Some(basis) = find_placement(draft, index, &action.placement_id).cloned() else { return; };
-            let path = (!basis.asset_target.is_builtin()).then(|| root.join(&basis.asset_path));
+            let path = root.join(&basis.asset_path);
             submit(world, LaunchTarget {
                 project, root, path, version: SourceVersion::Current,
                 kind: TargetKind::Placement(Placement { scene, action, index, basis }), main: None,
@@ -230,7 +230,7 @@ fn collect_file(world: &mut World, path: PathBuf, stamp: FileEntryStamp) {
         let scene = SceneOrigin::capture(world, &id)?;
         Some(MainSource { scene, relative, expected })
     });
-    submit(world, LaunchTarget { project, root, path: Some(path), version: SourceVersion::Stamp(stamp), kind: TargetKind::File, main });
+    submit(world, LaunchTarget { project, root, path, version: SourceVersion::Stamp(stamp), kind: TargetKind::File, main });
 }
 
 fn submit(world: &mut World, target: LaunchTarget) {
@@ -300,7 +300,7 @@ mod tests {
         world.insert_resource(browser);
         world.insert_resource(SceneEditorState { open: true, ..default() });
         let target = LaunchTarget {
-            project: None, root: "fixture".into(), path: None, version: SourceVersion::Current, main: None,
+            project: None, root: "fixture".into(), path: "fixture/model.glb".into(), version: SourceVersion::Current, main: None,
             kind: TargetKind::Placement(Placement {
                 scene: SceneOrigin::capture(&world, &scene).unwrap(),
                 action: BlenderMeshAction { scene_id: scene.clone(), placement_id: basis.id.clone() }, index: 0, basis,

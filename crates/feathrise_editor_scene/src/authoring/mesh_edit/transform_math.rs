@@ -1,12 +1,11 @@
 //! 点边面选择集的移动、旋转、缩放手柄与世界变换逆算；显示与拾取共用选点坐标。
 
-use super::{selection::MeshSelection, types::MoveConstraint};
-use super::author_affine::AuthorAffine;
+use super::types::MoveConstraint;
+#[cfg(test)]
+use super::{selection::MeshSelection, operation_preview::ElementTransform};
 use crate::viewport::placement_move::MoveCamera;
-use bevy::{
-    math::{DQuat, DVec3},
-    prelude::*,
-};
+use bevy::prelude::*;
+#[cfg(test)]
 use feathrise_scene_content::ScenePlacementRecord;
 
 use feathrise_editor_animation_model::gizmo;
@@ -63,6 +62,17 @@ pub(crate) fn rotation_delta(
 
 /// 选择点先在世界空间围绕共同枢轴转动，再逆实例yaw与非均匀scale写回本地共享点。
 #[cfg(test)]
+pub(super) fn transform_record(before: &ScenePlacementRecord, selected: &MeshSelection, world: Option<Mat4>,
+    transform: ElementTransform) -> Result<ScenePlacementRecord, String> {
+    use super::{native_source::NativeSource, operation_preview::native_draft, mesh_geometry::boundary_record};
+    let (mut source, mesh) = NativeSource::from_boundary(before)?;
+    if let Some(world) = world { source.world = world; }
+    let (points, transforms) = source.transform(&mesh, selected, transform, &[])?;
+    let draft = native_draft(&std::sync::Arc::new(source), points, transforms, false)?;
+    boundary_record(before, &draft, &mesh)
+}
+
+#[cfg(test)]
 pub(super) fn rotated_record(
     before: &ScenePlacementRecord,
     selected: &MeshSelection,
@@ -70,28 +80,9 @@ pub(super) fn rotated_record(
     axis: Vec3,
     radians: f32,
 ) -> Result<ScenePlacementRecord, String> {
-    rotated_record_in(before, selected, pivot, axis, radians, None, &[], None)
+    transform_record(before, selected, None, ElementTransform::Rotate { origin: pivot, axis, radians })
 }
 
-pub(super) fn rotated_record_in(
-    before: &ScenePlacementRecord, selected: &MeshSelection, pivot: Vec3, axis: Vec3,
-    radians: f32, world: Option<Mat4>, weights: &[f32], mirror: Option<&MeshSelection>,
-) -> Result<ScenePlacementRecord, String> {
-    if !pivot.is_finite() || !axis.is_finite() || !radians.is_finite() {
-        return Err("旋转参数不是有限数值".into());
-    }
-    let axis = axis.try_normalize().ok_or("旋转轴无效")?;
-    if selected.is_empty() || radians.abs() <= 1e-7 {
-        return Ok(before.clone());
-    }
-    let rotation = DQuat::from_axis_angle(axis.as_dvec3(), f64::from(radians));
-    edit_transformed_vertices(before, selected, pivot, world, weights, mirror, |delta, weight| {
-        if weight == 1.0 { rotation * delta }
-        else { DQuat::from_axis_angle(axis.as_dvec3(), f64::from(radians) * weight) * delta }
-    })
-}
-
-/// 世界坐标围绕选区中心缩放，再逆实例非均匀变换；只改变共享点。
 #[cfg(test)]
 pub(super) fn scaled_record(
     before: &ScenePlacementRecord,
@@ -100,51 +91,7 @@ pub(super) fn scaled_record(
     axes: Vec3,
     factor: f32,
 ) -> Result<ScenePlacementRecord, String> {
-    scaled_record_in(before, selected, pivot, axes, factor, None, &[], None)
-}
-
-pub(super) fn scaled_record_in(
-    before: &ScenePlacementRecord, selected: &MeshSelection, pivot: Vec3, axes: Vec3,
-    factor: f32, world: Option<Mat4>, weights: &[f32], mirror: Option<&MeshSelection>,
-) -> Result<ScenePlacementRecord, String> {
-    if !factor.is_finite() || factor <= 0.0 || !pivot.is_finite() {
-        return Err("缩放倍率必须是有限正数".into());
-    }
-    if selected.is_empty() || (factor - 1.0).abs() < 1e-7 {
-        return Ok(before.clone());
-    }
-    let change = axes.as_dvec3() * f64::from(factor - 1.0);
-    edit_transformed_vertices(before, selected, pivot, world, weights, mirror,
-        |delta, weight| delta * (DVec3::ONE + change * weight))
-}
-
-fn edit_transformed_vertices(
-    before: &ScenePlacementRecord,
-    selected: &MeshSelection,
-    pivot: Vec3,
-    world: Option<Mat4>,
-    weights: &[f32],
-    mirror: Option<&MeshSelection>,
-    transform: impl Fn(DVec3, f64) -> DVec3,
-) -> Result<ScenePlacementRecord, String> {
-    let space = AuthorAffine::new(before, world)?;
-    if selected.len() == 1 && let Some(index) = selected.iter().next() {
-        let geometry = before.asset_target.editable_geometry().ok_or("当前对象不支持元素变换")?;
-        // 单点绕屏幕上显示的自身枢轴是空操作，低倍率实例不能将 f32 舍入放大到本地顶点。
-        let local = *geometry.vertices().get(index).ok_or("顶点选择已经超出当前拓扑")?;
-        let displayed = world.map_or_else(|| super::geometry::world_vertex(before, local), |world| {
-            world.transform_point3(Vec3::from_array(local.map(|value| value as f32 * 0.0005)))
-        });
-        if displayed.distance_squared(pivot) <= 1e-12 {
-            return Ok(before.clone());
-        }
-    }
-    let pivot = pivot.as_dvec3();
-    super::geometry::edit_record_vertices(before, selected, mirror, |index, point| {
-        let delta = space.point(point) - pivot;
-        let weight = f64::from(super::proportional::factor(weights, index));
-        space.local_point(pivot + transform(delta, weight))
-    })
+    transform_record(before, selected, None, ElementTransform::Scale { origin: pivot, axes, factor })
 }
 
 #[cfg(test)]
@@ -199,9 +146,9 @@ mod tests {
         let selected = MeshSelection::all(mesh.vertices.len());
         let pivot = selection_center(&mesh.vertices, &selected).unwrap();
         let rotation = Quat::from_rotation_y(0.12);
-        let rotated = rotated_record_in(&before, &selected, pivot, Vec3::Y, 0.12, Some(world), &[], None).unwrap();
+        let rotated = transform_record(&before, &selected, Some(world), ElementTransform::Rotate { origin: pivot, axis: Vec3::Y, radians: 0.12 }).unwrap();
         let rotated_mesh = super::super::mesh_geometry::world_mesh_in(&rotated, Some(world)).unwrap();
-        let scaled = scaled_record_in(&before, &selected, pivot, Vec3::X, 1.05, Some(world), &[], None).unwrap();
+        let scaled = transform_record(&before, &selected, Some(world), ElementTransform::Scale { origin: pivot, axes: Vec3::X, factor: 1.05 }).unwrap();
         let scaled_mesh = super::super::mesh_geometry::world_mesh_in(&scaled, Some(world)).unwrap();
         for ((&original, &actual_rotation), &actual_scale) in mesh.vertices.iter()
             .zip(&rotated_mesh.vertices).zip(&scaled_mesh.vertices) {
@@ -328,7 +275,11 @@ mod tests {
     fn single_point_scale_noop_still_rejects_invalid_instance_transform() {
         let before = record();
         let pivot = world_vertices(&before).unwrap()[7];
-        for value in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        // 镜像实例合法，只有不可逆或非有限矩阵应被拒绝。
+        let mut mirrored = before.clone();
+        mirrored.scale[0] = -1.0;
+        assert!(scaled_record(&mirrored, &MeshSelection::single(7), pivot, Vec3::ONE, 2.0).is_ok());
+        for value in [0.0, f32::NAN, f32::INFINITY] {
             let mut invalid = before.clone();
             invalid.scale[0] = value;
             assert!(scaled_record(&invalid, &MeshSelection::single(7), pivot, Vec3::ONE, 2.0).is_err());

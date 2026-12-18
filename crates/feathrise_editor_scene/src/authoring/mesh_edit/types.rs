@@ -151,13 +151,10 @@ impl EditTarget {
     /// 参数只用于生成初始几何。进入建模后，三种入口冻结完全相同的浮点图元和面角。
     pub fn draft(&self) -> MeshDraft {
         let source = match self {
-            Self::Scene(target) => match &target.source {
-                Some(source) => source,
-                None => return MeshDraft::Scene(target.record.clone()),
-            },
-            Self::Native(target) => target.source.as_ref().expect("活动网格已就绪"),
+            Self::Scene(target) => &target.source,
+            Self::Native(target) => &target.source,
         };
-        MeshDraft::Native { source: source.clone(), change: None }
+        MeshDraft::new(source.as_ref().expect("活动网格已就绪").clone(), None)
     }
 
     pub fn scene(&self) -> Option<&SceneTarget> {
@@ -196,23 +193,26 @@ pub(super) struct NativeTarget {
     pub pending_selection: Option<super::selection::SelectionTransfer>,
 }
 
-/// 普通网格只使用 Native。空气墙的领域记录有独立的持久化契约。
+/// 全部手势只维护一种图元变更。空气墙确认时需要把浮点结果交给边界文档。
 #[derive(Clone)]
-pub(super) enum MeshDraft {
-    Scene(ScenePlacementRecord),
-    Native { source: Arc<NativeSource>, change: Option<NativeChange> },
+pub(super) struct MeshDraft {
+    pub source: Arc<NativeSource>,
+    pub change: Option<NativeChange>,
+    pub boundary: Option<Arc<NativeSource>>,
 }
 
-/// 原生编辑只有一份变更。预览、确认和历史共用同一批图元，入口不再各存一份位置和拓扑。
-#[derive(Clone)]
-pub(super) enum NativeChange {
-    Positions(Arc<[crate::authoring::source_glbs::SourcePrimitivePositionEdit]>),
-    Topology(Arc<[crate::authoring::source_glbs::SourcePrimitiveTopologyEdit]>),
-}
+pub(super) use crate::authoring::source_glbs::NativeChange;
 
 impl MeshDraft {
+    pub fn new(source: Arc<NativeSource>, change: Option<NativeChange>) -> Self {
+        Self { source, change, boundary: None }
+    }
+
     pub fn scene(&self) -> Result<&ScenePlacementRecord, String> {
-        match self { Self::Scene(record) => Ok(record), Self::Native { .. } => Err("当前不是场景网格".into()) }
+        match &self.boundary.as_ref().unwrap_or(&self.source).origin {
+            NativeOrigin::Boundary(record) => Ok(record),
+            _ => Err("当前不是边界网格".into()),
+        }
     }
 }
 
@@ -443,12 +443,4 @@ pub(super) struct BoxSelection {
     pub add: bool,
     pub subtract: bool,
     pub camera: MoveCamera, // 同时冻结画布尺寸和 DPI，侧栏布局可先于渲染相机改变。
-}
-
-/// 只缓存当前实例少量活动根；取消只恢复仍归同一记录所有的根，不扫描场景。
-#[derive(Clone, Debug)]
-pub(super) struct HiddenRoot {
-    pub entity: Entity,
-    pub visibility: Visibility,
-    pub visibility_intent: Option<crate::ui::scene_objects::PlacementVisibilityIntent>, // 无资源旧夹具与生产根的显隐意图明确分开。
 }

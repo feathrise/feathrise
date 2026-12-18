@@ -33,7 +33,7 @@ impl Layout {
             max = max.max(point.as_dvec2());
         }
         let fitted = Projection { center: (max + min) * 0.5, scale: 0.94 / (max - min).max_element() };
-        let faces = mesh.source_faces().ok_or("所选节点没有原始三角")?;
+        let faces = mesh.source_faces();
         // 工作三角按编辑面分组，GLB 保持原图元顺序，不能直接套用组中的三角序号。
         let mut islands = vec![NONE; faces.len()];
         let mut count = 0;

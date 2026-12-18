@@ -113,10 +113,11 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
                 "translation":translation, "yaw_degrees":0.0, "scale":[1.0,1.0,1.0]
             })).map_err(|e| e.to_string())?);
         }
-        // 旧式单件立方体回填专项沿用模板的 JSON 摆放。主 GLB 内嵌网格改由整文件入口交接。
-        let path = staging.join(SAMPLE_FOLDER).join(feathrise_scene_content::SCENE_PLACEMENTS_FILE_NAME);
-        let bytes = serde_json::to_vec(&placements).map_err(|error| error.to_string())?;
-        fs::write(path, bytes).map_err(|error| error.to_string())?;
+        // 与正式工程一样，主 GLB 引用独立模型。将目标放到探针之后，覆盖大列表尾部的树行。
+        let (cube, bytes) = feathrise_editor_scene::standalone::validation_fixture::blender_source_fixture()?;
+        write_new(&staging.join(&cube.asset_path), &bytes)?;
+        placements.placements.push(cube);
+        write_sample_scene_glb(&staging, &placements, None)?;
     }
     write_new(
         &root.join(".native-fixture-provenance.json"),
@@ -617,7 +618,7 @@ fn write_scene_tree_water(assets: &Path) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// 两项实窗验收共用真实写入器。只切换本轮暂存目录的示例图，保持其他模板场景的各自来源。
+/// 实窗验收共用真实写入器。只切换本轮暂存目录的示例图，保持其他模板场景的各自来源。
 pub(super) fn write_sample_scene_glb(assets: &Path, placements: &feathrise_scene_content::ScenePlacementsAsset, source: Option<&[u8]>) -> Result<(), String> {
     use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, read_scene_placements, write_scene_placements_glb};
 

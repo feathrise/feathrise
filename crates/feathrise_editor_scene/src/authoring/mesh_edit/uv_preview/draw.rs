@@ -20,7 +20,7 @@ pub(super) fn draw(layout: &Layout, mesh: &WorldMesh, camera: Projection, input:
                 else { [41, 49, 61] });
         }
     }
-    let faces = mesh.source_faces().ok_or("缺少原生面角")?;
+    let faces = mesh.source_faces();
     let triangle = |i: usize| {
         let mut points = layout.triangle(&faces[i], camera)?;
         if input.offset != Vec2::ZERO && input.selected.contains(mesh.triangle_face(i)?) {

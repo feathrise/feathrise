@@ -66,7 +66,7 @@ fn raw_degenerate_loose_nonmanifold_duplicate_and_bad_normals_are_locatable() {
     assert!(report.count(Issue::NonManifold) > 0);
     assert_eq!(report.count(Issue::Degenerate), 1);
     assert_eq!(report.count(Issue::Loose), 1);
-    let map = mesh.source_vertices().unwrap();
+    let map = mesh.source_vertices();
     assert!(report.selection(Issue::Degenerate).1.contains(map[3]));
     assert!(report.selection(Issue::Loose).1.contains(map[4]));
     assert!(report.selection(Issue::Normals).1.contains(map[1]));

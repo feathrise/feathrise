@@ -168,7 +168,7 @@ fn explicit_rejection(error: &str) {
 
 fn point_candidate(primitives: &[Primitive]) -> (Vec<Vec<Vec3>>, Vec<NativePositionTransform>) {
     let mesh = native_world_mesh_morphed(primitives, None, Mat4::IDENTITY).unwrap();
-    let vertex = mesh.source_vertices().unwrap()[0];
+    let vertex = mesh.source_vertices()[0];
     native_positions(primitives, &mesh, &MeshSelection::single(vertex), Mat4::IDENTITY,
         ElementTransform::Move(Vec3::Z * 0.25), &[]).unwrap()
 }

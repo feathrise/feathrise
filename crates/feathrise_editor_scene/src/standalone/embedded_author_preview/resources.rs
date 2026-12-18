@@ -21,7 +21,6 @@ pub(super) enum Key {
     Extension(u8),
     SubscenePose,
     TerrainPose,
-    Mesh,
     Height(Option<TerrainId>),
     Water(Option<TerrainId>, bool),
 }

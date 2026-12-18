@@ -16,7 +16,7 @@ struct ReverseVertices {
 
 impl ReverseVertices {
     fn build(mesh: &WorldMesh, kind: MeshElementKind) -> Result<Self, String> {
-        let source = mesh.source_vertices().ok_or("验收目标不是原生 GLB 网格")?;
+        let source = mesh.source_vertices();
         let slots = mesh.vertices.len().checked_add(1).ok_or("验收顶点数量溢出")?;
         let mut offsets = Vec::new();
         offsets.try_reserve_exact(slots).map_err(|error| error.to_string())?;
@@ -91,7 +91,7 @@ impl ValidationPickScan {
             return None;
         }
         let mesh = Arc::clone(state.world_mesh.as_ref()?);
-        let source_len = mesh.source_vertices()?.len();
+        let source_len = mesh.source_vertices().len();
         if range.as_ref().is_some_and(|range| range.is_empty() || range.end > source_len) { return None; }
         let frozen = Arc::clone(&mesh);
         let kind = state.kind;
@@ -202,7 +202,7 @@ mod tests {
             Vec3::Y, Vec3::splat(3.0)];
         let mesh = native_world_mesh(&[(points, vec![0, 1, 2, 3, 4, 5])], Mat4::IDENTITY).unwrap();
         let reverse = ReverseVertices::build(&mesh, MeshElementKind::Vertex).unwrap();
-        let source = mesh.source_vertices().unwrap();
+        let source = mesh.source_vertices();
         assert_eq!(source[1], source[3]);
         assert_eq!(source[2], source[5]);
         assert_eq!(reverse.sources(source[1]), Some(&[1, 3][..]));
@@ -230,7 +230,7 @@ mod tests {
                     assert_eq!(mesh.pick(state.kind, camera, cursor), Some(index));
                     let pixel = center + cursor * size;
                     assert!(pixel.distance(pixel.round()) < 0.0001);
-                    let expected: Vec<_> = mesh.source_vertices().unwrap().iter().enumerate()
+                    let expected: Vec<_> = mesh.source_vertices().iter().enumerate()
                         .filter_map(|(source, &vertex)| (vertex == index).then_some(source)).collect();
                     assert_eq!(affected, expected);
                     break;

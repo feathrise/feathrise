@@ -83,7 +83,7 @@ fn subdivision_uses_default_morph_for_working_geometry_and_preserves_base_on_reo
     let new_offsets = reopened.primitive_default_morph_offsets(0, new_mesh, 0, &AtomicBool::new(false))
         .unwrap().unwrap();
     let original_offsets = offsets[0].as_ref().unwrap();
-    let mapping = result.mesh.source_vertices().unwrap();
+    let mapping = result.mesh.source_vertices();
     for (index, source) in output.vertices.iter().enumerate() {
         let weights = match source {
             VertexSource::Original(vertex) => vec![(*vertex, 1.0)],
@@ -108,7 +108,7 @@ fn subdivision_keeps_a_seam_split_by_nonuniform_default_morph() {
     let offsets = vec![Some(vec![Vec3::new(0.2, 0.0, 0.0), Vec3::new(0.0, 0.3, 0.0),
         Vec3::new(-0.1, 0.0, 0.0), Vec3::ZERO, Vec3::ZERO, Vec3::ZERO])];
     let mesh = crate::authoring::mesh_edit::geometry::native_world_mesh_morphed(&primitives, Some(&offsets), Mat4::IDENTITY).unwrap();
-    let original = mesh.source_vertices().unwrap();
+    let original = mesh.source_vertices();
     assert_ne!(original[0], original[4]);
     assert_ne!(original[1], original[3]);
     let result = subdivide_native(&primitives, &mesh, Mat4::IDENTITY, MeshElementKind::Face,
@@ -116,7 +116,7 @@ fn subdivision_keeps_a_seam_split_by_nonuniform_default_morph() {
     let output = &result.primitives[0];
     assert_eq!(&output.positions[..6], &primitives[0].0);
     assert_eq!(&output.indices[output.indices.len() - 3..], &[3, 4, 5], "未选中的另一侧不能被改写");
-    let mapping = result.mesh.source_vertices().unwrap();
+    let mapping = result.mesh.source_vertices();
     assert_ne!(mapping[0], mapping[4]);
     assert_ne!(mapping[1], mapping[3]);
     let mut generated = 0;

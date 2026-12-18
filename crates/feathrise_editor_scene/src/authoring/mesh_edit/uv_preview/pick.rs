@@ -42,7 +42,7 @@ pub(super) fn select(layout: &Layout, mesh: &WorldMesh, camera: Projection, inpu
     let mut nearest = input.radius * input.radius;
     let mut nearest_edge = None;
     let mut hits = MeshSelection::default();
-    for (i, source) in mesh.source_faces().ok_or("没有工作三角")?.iter().enumerate() {
+    for (i, source) in mesh.source_faces().iter().enumerate() {
         check_cancel(cancel)?;
         let Some(points) = layout.triangle(source, camera) else { continue; };
         if pick.mode == UvMode::Edge {

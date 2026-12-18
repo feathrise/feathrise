@@ -39,8 +39,7 @@ impl CachedGltfMesh {
 }
 
 impl MountedFile {
-    /// 草稿目录已在后台索引全部源节点；保存交接只读取该节点的冻结网格编号。
-    #[cfg(test)]
+    /// 复制与保存交接仅查后台目录中已核实的源节点，不在交互帧重读文件。
     pub(crate) fn source_node_mesh(&self, node: usize) -> Option<usize> {
         self.index.node_info(node)?.mesh
     }

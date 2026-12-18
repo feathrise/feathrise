@@ -59,8 +59,8 @@ fn bevel_uses_morphed_world_geometry_and_round_trips_each_material_and_target() 
         .unwrap().unwrap();
     let reference = bevel_native(&displayed, &reference_mesh, world, MeshElementKind::Edge, &selected, 0.1, None)
         .unwrap().unwrap();
-    let mapping = actual.mesh.source_vertices().unwrap();
-    let reference_mapping = reference.mesh.source_vertices().unwrap();
+    let mapping = actual.mesh.source_vertices();
+    let reference_mapping = reference.mesh.source_vertices();
     let mut offset = 0;
     for (part, (actual_part, reference_part)) in actual.primitives.iter().zip(reference.primitives.iter()).enumerate() {
         assert_eq!(actual_part.indices, reference_part.indices, "图元 {part} 的倒角拓扑不一致");

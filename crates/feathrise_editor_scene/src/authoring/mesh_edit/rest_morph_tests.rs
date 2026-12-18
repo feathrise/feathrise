@@ -36,9 +36,9 @@ fn default_morph_positions_drive_vertices_edges_faces_and_handle_origin() {
     let (primitives, offsets) = geometry();
     let base = native_world_mesh_morphed(&primitives, None, Mat4::IDENTITY).unwrap();
     let mesh = native_world_mesh_morphed(&primitives, Some(&offsets), Mat4::IDENTITY).unwrap();
-    let source = mesh.source_vertices().unwrap();
+    let source = mesh.source_vertices();
     let offsets = offsets[0].as_ref().unwrap();
-    assert_eq!(base.source_vertices().unwrap()[0], base.source_vertices().unwrap()[4]);
+    assert_eq!(base.source_vertices()[0], base.source_vertices()[4]);
     assert_ne!(source[0], source[4], "形态使接缝分离后不能继续合并两个工作点");
     for index in 0..6 {
         assert_eq!(mesh.vertices[source[index]], primitives[0].0[index] + offsets[index]);
@@ -77,7 +77,7 @@ fn symmetric_rotation_preserves_the_independent_displaced_seam() {
     values[4] = -values[3];
     let mesh = native_world_mesh_morphed(&primitives, Some(&offsets), Mat4::IDENTITY).unwrap();
     let source = fixture(Mat4::IDENTITY, &primitives, &offsets);
-    let selected = MeshSelection::single(mesh.source_vertices().unwrap()[3]);
+    let selected = MeshSelection::single(mesh.source_vertices()[3]);
     let rotation = ElementTransform::Rotate { origin: Vec3::ZERO, axis: Vec3::Z, radians: 0.5 };
     let (mut positions, mut transforms) = source.transform(&mesh, &selected, rotation, &[]).unwrap();
     super::symmetry::sync_native(&source, &mut positions, &mut transforms).unwrap();
@@ -85,7 +85,7 @@ fn symmetric_rotation_preserves_the_independent_displaced_seam() {
     assert_eq!(transforms[0].mirrored, [4]);
     assert_eq!(&positions[0][..3], &primitives[0].0[..3]);
     let preview = source.preview_mesh(Some(&source.position_change(positions, transforms).unwrap())).unwrap();
-    let ids = preview.source_vertices().unwrap();
+    let ids = preview.source_vertices();
     let active = preview.vertices[ids[3]];
     assert!(preview.vertices[ids[4]].abs_diff_eq(Vec3::new(-active.x, active.y, active.z), 1e-6));
 }
@@ -118,7 +118,7 @@ fn world_gestures_transform_base_and_default_offset_once() {
             };
             let after = world.transform_point3(positions[0][index] + transforms[0].local_linear * offsets[index]);
             assert!(after.abs_diff_eq(expected, 2e-5), "源角 {index}: {after:?} != {expected:?}");
-            let preview_point = preview.vertices[preview.source_vertices().unwrap()[index]];
+            let preview_point = preview.vertices[preview.source_vertices()[index]];
             assert!(preview_point.abs_diff_eq(expected, 2e-5), "交互预览必须跟随同一候选画面");
         }
     }
@@ -128,7 +128,7 @@ fn world_gestures_transform_base_and_default_offset_once() {
 fn selecting_one_displaced_corner_does_not_move_the_other_seam_side() {
     let (primitives, offsets) = geometry();
     let mesh = native_world_mesh_morphed(&primitives, Some(&offsets), Mat4::IDENTITY).unwrap();
-    let selected = MeshSelection::single(mesh.source_vertices().unwrap()[0]);
+    let selected = MeshSelection::single(mesh.source_vertices()[0]);
     let (positions, transforms) = native_positions(&primitives, &mesh, &selected, Mat4::IDENTITY,
         ElementTransform::Move(Vec3::new(0.25, 0.5, 0.0)), &[]).unwrap();
     assert_eq!(transforms[0].affected, [0]);

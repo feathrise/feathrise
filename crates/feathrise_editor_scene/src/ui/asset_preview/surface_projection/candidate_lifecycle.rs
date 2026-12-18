@@ -18,6 +18,34 @@ pub(crate) enum CandidateProgress { Pending, Ready, Unchanged }
 
 mod positions;
 
+impl<I: Clone + Send + Sync + 'static, M: Default + Send + Sync + 'static> CandidateSlot<I, M> {
+    /// 手势只占用一个候选槽。移动先尝试更新私有顶点，确认和拓扑操作必须等待完整文档及全部图元。
+    /// 来源只准备文档和历史凭据，不参与几何上传、显示、取消和退休。
+    pub(crate) fn drive_gesture<F>(&mut self, world: &mut World, base: &NodeSurfaces, node: usize, identity: I,
+        morph: Option<&[f32]>, budget: usize, prepare: impl FnOnce(Arc<AtomicBool>) -> F)
+        -> Result<CandidateProgress, String>
+    where F: Future<Output = Result<Option<(Arc<feathrise_editor_animation_model::data::AnimationDocument>, M)>, String>>
+        + Send + 'static {
+        if self.retiring() { return Ok(CandidateProgress::Pending); }
+        if self.loading.is_none() {
+            if let Some(result) = self.try_preview_positions(world, base, node, identity.clone()) { return result; }
+            let cancel = Arc::new(AtomicBool::new(false));
+            let task_cancel = cancel.clone();
+            let unskinned = base.requires_unskinned;
+            let input = prepare(task_cancel.clone());
+            let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                let Some((document, metadata)) = input.await? else { return Ok(None); };
+                if task_cancel.load(Ordering::Acquire) { return Err("网格候选已取消".into()); }
+                let structure = document.structure_snapshot()?;
+                let prepared = super::candidate_asset::prepare(&structure, node, unskinned, &task_cancel)?;
+                Ok(Some((prepared, metadata)))
+            });
+            self.loading = Some(CandidateLifecycle::new_cancellable(identity, task, cancel));
+        }
+        self.loading.as_mut().unwrap().advance(world, base, node, base.node, morph, budget)
+    }
+}
+
 /// 每个图元在真实创建前冻结来源、网格和边界；资产观察一直保留到候选退休。
 pub(super) struct PrimitiveEvidence {
     pub source: Entity,
@@ -340,9 +368,9 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
         {
             return None;
         }
-        let originals = world.get::<Children>(source_group)?;
         let candidates = world.get::<Children>(candidate_group)?;
-        if originals.len() != 1 || originals[0] != evidence.source
+        if !base.in_place() && world.get::<Children>(source_group).is_none_or(|originals|
+                originals.len() != 1 || originals[0] != evidence.source)
             || candidates.len() != 1 || candidates[0] != child
             || [base.group, base.forced_group.as_ref().map_or(base.group, |group| group.entity)]
                 .into_iter().any(|group| group != source_group && world.get::<Children>(group).is_some_and(|children| !children.is_empty()))
@@ -353,7 +381,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
             || world.get::<CandidateSource>(child).is_none_or(|marker| marker.group != candidate_group || marker.original != evidence.source)
             || world.get::<ChildOf>(child).map(ChildOf::parent) != Some(candidate_group)
             || world.get::<Children>(child).is_some_and(|children| !children.is_empty())
-            || world.get::<ChildOf>(evidence.source).map(ChildOf::parent) != Some(source_group)
+            || !base.in_place() && world.get::<ChildOf>(evidence.source).map(ChildOf::parent) != Some(source_group)
         { return None; }
         let source = world.get_entity(evidence.source).ok()?;
         let candidate = world.get_entity(child).ok()?;
@@ -365,7 +393,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
             || candidate.get::<Aabb>() != Some(&evidence.bounds)
             || candidate_material.0 != source_material.0
             || source.get::<Transform>().is_none() || candidate.get::<Transform>() != source.get::<Transform>()
-            || source.get::<Visibility>().is_none() || candidate.get::<Visibility>() != source.get::<Visibility>()
+            || source.get::<Visibility>().is_none() || candidate.get::<Visibility>() != if base.in_place() { Some(&Visibility::Inherited) } else { source.get::<Visibility>() }
             || candidate.get::<RenderLayers>() != source.get::<RenderLayers>()
             || source.contains::<SkinnedMesh>() || candidate.contains::<SkinnedMesh>()
             || source.contains::<MeshMorphWeights>() || candidate.contains::<MeshMorphWeights>()

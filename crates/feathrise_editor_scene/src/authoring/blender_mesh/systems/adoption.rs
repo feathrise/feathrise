@@ -118,7 +118,7 @@ impl Reload {
     pub(super) fn start(world: &World, target: &LaunchTarget) -> Result<Option<Self>, String> {
         target.current(world)?;
         // 文件窗口和工程根可能使用不同的 Windows 路径前缀，沿用文件回执的同源比较。
-        let Some(relative) = target.path().and_then(|absolute| receipt_relative_path(target.root(), absolute)) else { return Ok(None); };
+        let Some(relative) = receipt_relative_path(target.root(), target.path()) else { return Ok(None); };
         let server = world.resource::<AssetServer>();
         // 原文件路径可能含有井号，PathBuf 不会把它当成 glTF 子资产标签。
         let relative = std::path::PathBuf::from(relative);
@@ -157,7 +157,7 @@ mod tests {
         let target = LaunchTarget {
             project: None,
             root: r"\\?\C:\fixture\Assets".into(),
-            path: Some(r"C:\fixture\assets\Models\Tree #1.glb".into()),
+            path: r"C:\fixture\assets\Models\Tree #1.glb".into(),
             version: default(),
             kind: TargetKind::File,
             main: None,

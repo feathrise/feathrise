@@ -2,11 +2,11 @@
 
 use super::{mesh::{MeshWork, chosen, edge}, native::{self, NativePrimitiveTopology, NativeSubdivision}};
 use crate::authoring::mesh_edit::{
-    author_affine::AuthorAffine, geometry::{NativeFaceSource, WorldMesh}, selection::MeshSelection,
+    geometry::{NativeFaceSource, WorldMesh}, selection::MeshSelection,
 };
 use bevy::{math::{DMat4, DVec3}, prelude::*};
 use feathrise_editor_animation_model::data::{ExtrusionSide, VertexSource};
-use feathrise_scene_content::ScenePlacementRecord;
+
 use std::{collections::HashMap, sync::Arc};
 
 /// 初始法线和实际挤出采用同一精确面角及世界线性变换，不使用显示坐标的差值猜测。
@@ -85,36 +85,6 @@ fn regions(work: &MeshWork, selected: &MeshSelection, distance: f32,
     Ok(result)
 }
 
-pub(in super::super) fn extrude_record(before: &ScenePlacementRecord, selected: &MeshSelection,
-    distance: f32, world: Option<Mat4>) -> Result<ScenePlacementRecord, String> {
-    if distance == 0.0 { return Ok(before.clone()); }
-    let space = AuthorAffine::new(before, world)?;
-    let mut work = MeshWork::from_local_record_in(before, world)?;
-    let regions = regions(&work, selected, distance, |v| space.vector(v))?;
-    for region in regions {
-        let delta = space.local_vector(region.delta);
-        if delta.round() == DVec3::ZERO { return Ok(before.clone()); }
-        let mut moved = HashMap::new();
-        for &id in &region.faces {
-            for i in 0..work.faces[id].len() {
-                let v = work.faces[id][i];
-                if let std::collections::hash_map::Entry::Vacant(entry) = moved.entry(v) {
-                    entry.insert(work.push_point(work.points[v] + delta)?);
-                }
-            }
-        }
-        for (id, i) in region.boundary {
-            let face = &work.faces[id];
-            let (a, b) = (face[i], face[(i + 1) % face.len()]);
-            work.faces.push(vec![a, b, moved[&b], moved[&a]]);
-        }
-        // 顶帽保留面号，确认后继续 E 时仍命中原区域。
-        for id in region.faces {
-            for v in &mut work.faces[id] { *v = moved[v]; }
-        }
-    }
-    work.finish_local(before)
-}
 
 pub(in super::super) fn extrude_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4, selected: &MeshSelection, distance: f32,

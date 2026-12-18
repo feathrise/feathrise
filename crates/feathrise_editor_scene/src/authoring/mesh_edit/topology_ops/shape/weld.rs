@@ -1,6 +1,6 @@
 //! 按世界米制搜索相邻顶点，跨网格桶的距离链也归入同一焊接组。
 
-use super::{DVec3, HashMap, HashSet, MeshWork, key};
+use super::{DVec3, HashMap, key};
 
 pub(super) fn nearby(ids: &[usize], points: &[DVec3], distance: f32, world_vector: impl Fn(DVec3) -> DVec3)
     -> Result<Vec<Vec<usize>>, String> {
@@ -46,25 +46,4 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
         i = parent[i];
     }
     i
-}
-
-pub(super) fn collapse(work: &mut MeshWork, groups: Vec<Vec<usize>>) -> Result<(), String> {
-    let mut remap: Vec<_> = (0..work.points.len()).collect();
-    for group in groups {
-        let first = group[0];
-        let center = group.iter().map(|&v| work.points[v]).sum::<DVec3>() / group.len() as f64;
-        work.points[first] = center;
-        for v in group { remap[v] = first; }
-    }
-    // 只有收缩成点或线的面应被移除。非相邻角合并后会产生自接触，多边面不能表达这种结果。
-    for face in &mut work.faces {
-        for v in face.iter_mut() { *v = remap[*v]; }
-        face.dedup();
-        if face.len() > 1 && face.first() == face.last() { face.pop(); }
-        if face.iter().collect::<HashSet<_>>().len() != face.len() {
-            return Err("合并会使面自接触，请先切分或减少选择".into());
-        }
-    }
-    work.faces.retain(|face| face.len() >= 3);
-    Ok(())
 }

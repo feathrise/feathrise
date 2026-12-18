@@ -76,7 +76,7 @@ pub(super) fn primitive_vertices(mesh: &WorldMesh, primitives: &[(Vec<Vec3>, Vec
     // 共享点、边可以对应多个源角，限于选中的图元。其他图元由 GLB 写入器补零。
     let count = primitives.get(primitive).ok_or("所选图元已变化")?.0.len();
     let start: usize = primitives[..primitive].iter().map(|(positions, _)| positions.len()).sum();
-    let indices = mesh.source_vertices().and_then(|all| all.get(start..start + count)).ok_or("图元顶点映射已失效")?;
+    let indices = mesh.source_vertices().get(start..start + count).ok_or("图元顶点映射已失效")?;
     let vertices = mesh.selected_vertices(kind, selected);
     let mut covered = MeshSelection::default();
     let mut result = Vec::new();
@@ -102,7 +102,7 @@ mod tests {
             (vec![Vec3::X, Vec3::X + Vec3::Y, Vec3::Y], vec![0, 1, 2]),
         ];
         let mesh = native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
-        let vertices = mesh.source_vertices().unwrap();
+        let vertices = mesh.source_vertices();
         let shared = mesh.edges().iter().position(|edge|
             edge.contains(&vertices[1]) && edge.contains(&vertices[2])).unwrap();
         let pick = |kind, index| primitive_vertices(&mesh, &primitives, 1, kind, &MeshSelection::single(index));
@@ -120,7 +120,7 @@ mod tests {
             vec![0, 1, 2, 3, 4, 5])];
         let mesh = native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
         assert_eq!(primitive_vertices(&mesh, &primitives, 0, MeshElementKind::Face, &MeshSelection::single(0)).unwrap(), [0, 1, 2]);
-        let selected = MeshSelection::single(mesh.source_vertices().unwrap()[1]);
+        let selected = MeshSelection::single(mesh.source_vertices()[1]);
         assert_eq!(primitive_vertices(&mesh, &primitives, 0, MeshElementKind::Vertex, &selected).unwrap(), [1, 3]);
     }
 }

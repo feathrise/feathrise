@@ -88,9 +88,9 @@ fn marked_and_native_text_focus_cancel_unconfirmed_mesh_preview_without_publishi
         fixture::step(&mut app, node, Vec2::ZERO);
         fixture::step(&mut app, node, Vec2::new(0.03, 0.01));
         let state = app.world().resource::<MeshEditState>();
-        let ghost = state.ghost.unwrap();
+        assert!(state.movement.as_ref().unwrap().visual_mesh.is_some());
         assert_ne!(state.movement.as_ref().unwrap().preview.scene().unwrap(), &before);
-        assert_eq!(app.world().get::<Visibility>(root), Some(&Visibility::Hidden));
+        assert_eq!(app.world().get::<Visibility>(root), Some(&Visibility::Inherited));
 
         focus_field(&mut app, native_only);
         press(&mut app, KeyCode::Enter);
@@ -99,7 +99,7 @@ fn marked_and_native_text_focus_cancel_unconfirmed_mesh_preview_without_publishi
             "文本框的Enter只能归还文字域，不能采用旧几何预览，native_only={native_only}");
         assert_eq!(current(&app), &before);
         assert_eq!(app.world().get::<Visibility>(root), Some(&Visibility::Inherited));
-        assert_eq!(app.world().get::<Visibility>(ghost), Some(&Visibility::Hidden));
+        assert!(app.world().resource::<MeshEditState>().movement.is_none());
         assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
         assert!(!app.world().resource::<SceneEditorState>().dirty);
     }
