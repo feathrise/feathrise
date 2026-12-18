@@ -240,7 +240,6 @@ impl GlbStructure {
     ) -> Result<(&[u8], usize), String> {
         let view = object_at(&self.json, "bufferViews", index)?;
         let buffer_index = index_field(view, "buffer")?;
-        let buffer = self.buffer(buffer_index)?;
         let base = view
             .get("byteOffset")
             .map(index_value)
@@ -273,13 +272,14 @@ impl GlbStructure {
         let end = offset.checked_add(span).ok_or("顶点属性偏移溢出")?;
         let view_end = base.checked_add(view_len).ok_or("顶点属性缓冲偏移溢出")?;
         let declared = index_field(object_at(&self.json, "buffers", buffer_index)?, "byteLength")?;
-        if end > view_len || view_end > declared || view_end > buffer.len() {
+        let buffer = self.buffer_range(buffer_index, base..view_end)?;
+        if end > view_len || view_end > declared {
             return Err("顶点属性超出缓冲边界".into());
         }
         // meshopt 的原生解码是单次 FFI，无法中途取消；前后都检查以拒收过期结果。
         check_cancel(cancel)?;
-        super::meshopt::verify_fallback(self, view, &buffer[base..view_end])?;
+        super::meshopt::verify_fallback(self, view, buffer)?;
         check_cancel(cancel)?;
-        Ok((&buffer[first..base + end], stride))
+        Ok((&buffer[offset..end], stride))
     }
 }

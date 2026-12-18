@@ -135,7 +135,7 @@ impl SceneMotionDocument {
             .collect();
         let material_targets = placements.placements.iter().filter(|record| record.asset_target.is_builtin_mesh())
             .map(|record| record.id.as_str()).collect();
-        let nodes = glb.inspect_glb(|json, _| placement_nodes(json, &ids));
+        let nodes = placement_nodes(glb.source_structure().json(), &ids);
         let file = MainFile::new(file, &nodes);
         let mut clips = Vec::new();
         let mut original = BTreeMap::new();
@@ -199,15 +199,13 @@ impl SceneMotionDocument {
             }
             item.source_id = Some(id.clone());
             item.tracks = Arc::new(read_tracks(&glb, Some(clip), &nodes, timing, materials, &ids, &material_targets));
-            let binding = glb.inspect_glb(|json, _| {
-                EditableClip::read(json, index, |node| nodes.get(&node).map(String::as_str))
-            });
+            let binding = EditableClip::read(glb.source_structure().json(), index, |node| nodes.get(&node).map(String::as_str));
             if original.insert(id, binding).is_some() {
                 return Err("主场景 GLB 的动画片段 ID 重复".into());
             }
             clips.push(item);
         }
-        let empty = glb.inspect_glb(|json, _| load_drafts(json, placements.scene_id.as_str()));
+        let empty = load_drafts(glb.source_structure().json(), placements.scene_id.as_str());
         for (index, empty) in empty.into_iter().enumerate() {
             let id = empty
                 .id
@@ -616,21 +614,16 @@ impl SceneMotionDocument {
             .iter()
             .map(|record| record.id.as_str())
             .collect();
-        let nodes = glb.inspect_glb(|json, _| placement_nodes(json, &ids));
+        let nodes = placement_nodes(glb.source_structure().json(), &ids);
         let target_nodes: BTreeMap<_, _> = nodes
             .iter()
             .map(|(&node, id)| (id.as_str(), node))
             .collect();
         let scene_id = placements.scene_id.as_str();
-        let marker = glb
-            .inspect_glb(|json, _| scene_marker(json, scene_id))
-            .ok_or("场景 GLB 根身份已变化")?;
-        let retain_geometry = glb.inspect_glb(|json, bin| {
-            json["nodes"][marker]["extras"]["feathrise_geometry_hash"]
-                .as_str()
-                .is_some_and(|hash| feathrise_editor_animation_model::data::GlbStructure::scene_geometry_hash(json, bin) == hash)
-        });
-        let bindings = glb.inspect_glb(|json, _| self.bindings(json, &nodes, placements_changed));
+        let structure = glb.source_structure();
+        let marker = scene_marker(structure.json(), scene_id).ok_or("场景 GLB 根身份已变化")?;
+        let retain_geometry = structure.trusted_geometry(marker)?;
+        let bindings = self.bindings(structure.json(), &nodes, placements_changed);
         let original_slots: BTreeMap<_, _> =
             bindings.iter().map(|(&id, &index)| (index, id)).collect();
 

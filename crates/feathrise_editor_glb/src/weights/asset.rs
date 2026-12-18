@@ -311,12 +311,9 @@ pub(super) fn decode_scene(
     cancel: &AtomicBool,
 ) -> Result<Arc<Document>, String> {
     active(cancel)?;
-    let source = structure.encode()?;
-    let gltf = gltf::Gltf::from_slice(&source).map_err(|error| error.to_string())?;
-    let doc = &gltf.document;
-    // 按 glTF buffer 下标读取冻结数据，内嵌、data URI 和外链均使用同一版本。
-    let buffers = structure.read_buffers()?;
-    let scene = scene_nodes(doc, scene_index, cancel)?;
+    // 调权和建模预览直接读取同一版冻结目录及几何块。
+    let (doc, buffers) = structure.geometry_document()?;
+    let scene = scene_nodes(&doc, scene_index, cancel)?;
     let authored = structure.authoring_view(cancel)?;
     let author_parts = authored.parts();
     let original_meshes = (!author_parts.nodes.is_empty()).then(|| doc.meshes().collect::<Vec<_>>());

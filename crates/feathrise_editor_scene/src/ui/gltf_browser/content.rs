@@ -768,7 +768,7 @@ pub(crate) async fn load(
     use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool};
     if let Some(draft) = draft.as_ref().filter(|draft| draft.has_structure_draft()).cloned() {
         return AsyncComputeTaskPool::get().spawn(async move {
-            draft.inspect_glb(|json, _| from_json(json, Some(&draft), &cancel).map(Arc::new))
+            from_json(draft.source_structure().json(), Some(&draft), &cancel).map(Arc::new)
         }).await;
     }
     let reading = cancel.clone();

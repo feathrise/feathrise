@@ -20,7 +20,7 @@ pub(super) fn take_glb_encodes() -> usize {
 #[cfg(test)]
 thread_local! { static SOURCE_COPY_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
-thread_local! { static CANCEL_AFTER_COPY: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) }; }
+thread_local! { static CANCEL_ON_GEOMETRY_WRITE: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) }; }
 
 #[cfg(test)]
 pub(super) fn take_source_copy_bytes() -> usize {
@@ -28,8 +28,15 @@ pub(super) fn take_source_copy_bytes() -> usize {
 }
 
 #[cfg(test)]
-pub(super) fn cancel_after_source_copy(cancel: Arc<AtomicBool>) {
-    CANCEL_AFTER_COPY.with(|slot| *slot.borrow_mut() = Some(cancel));
+pub(super) fn cancel_during_geometry_write() {
+    CANCEL_ON_GEOMETRY_WRITE.with(|slot| {
+        if let Some(cancel) = slot.borrow_mut().take() { cancel.store(true, Ordering::Release); }
+    });
+}
+
+#[cfg(test)]
+pub(super) fn cancel_on_geometry_write(cancel: Arc<AtomicBool>) {
+    CANCEL_ON_GEOMETRY_WRITE.with(|slot| *slot.borrow_mut() = Some(cancel));
 }
 
 /// 首 buffer 有 URI 时，新增数据写入独立 data URI；旧缓冲及所有旧索引保持不变。
@@ -41,17 +48,8 @@ pub(super) struct AppendBuffer {
 }
 
 impl AppendBuffer {
-    pub fn new(json: &Value, original: Arc<[u8]>) -> Result<Self, String> {
-        Self::new_inner(json, original, None)
-    }
-
-    /// 大文件的候选事务按块复制，取消后不继续占用后台单飞席位。
-    pub fn new_cancellable(json: &Value, original: Arc<[u8]>, cancel: &AtomicBool) -> Result<Self, String> {
-        Self::new_inner(json, original, Some(cancel))
-    }
-
-    fn new_inner(json: &Value, original: Arc<[u8]>, cancel: Option<&AtomicBool>) -> Result<Self, String> {
-        check_cancel(cancel)?;
+    /// 网格手势只编码本次改变的属性，首缓冲带 URI 时仍保留原文件全部块。
+    pub fn attributes(json: &Value, original: Arc<[u8]>) -> Result<Self, String> {
         let buffers = match json.get("buffers") {
             Some(value) => value.as_array().ok_or("GLB buffers 不是数组")?.as_slice(),
             None => &[],
@@ -61,22 +59,24 @@ impl AppendBuffer {
             None => 0,
         };
         let separate = buffers.first().is_some_and(|buffer| buffer.get("uri").is_some());
-        let mut bytes = Vec::new();
-        if !separate {
-            bytes.try_reserve_exact(original.len()).map_err(|_| "无法分配 GLB 事务缓冲")?;
-            for block in original.chunks(1024 * 1024) {
+        Ok(Self { bytes: Vec::new(), original, first_view, separate })
+    }
+
+    /// 需要连续缓冲的后台事务都从同一版冻结前缀和几何块出发，分块响应取消。
+    pub fn from_structure(source: &super::GlbStructure, json: &Value, cancel: Option<&AtomicBool>) -> Result<Self, String> {
+        check_cancel(cancel)?;
+        let mut output = Self::attributes(json, source.binary.clone())?;
+        if !output.separate {
+            output.bytes.try_reserve_exact(source.binary_len()).map_err(|_| "无法分配 GLB 事务缓冲")?;
+            for block in source.binary_parts().flat_map(|part| part.chunks(1024 * 1024)) {
                 check_cancel(cancel)?;
-                bytes.extend_from_slice(block);
+                output.bytes.extend_from_slice(block);
                 #[cfg(test)]
                 SOURCE_COPY_BYTES.with(|bytes| bytes.set(bytes.get().saturating_add(block.len())));
-                #[cfg(test)]
-                CANCEL_AFTER_COPY.with(|slot| {
-                    if let Some(cancel) = slot.borrow_mut().take() { cancel.store(true, Ordering::Release); }
-                });
             }
             check_cancel(cancel)?;
         }
-        Ok(Self { bytes, original, first_view, separate })
+        Ok(output)
     }
 
     pub fn finish(self, json: &mut Value) -> Result<(Arc<[u8]>, Option<Arc<[u8]>>), String> {
@@ -138,9 +138,9 @@ impl AnimationDocument {
         array(&self.source.json, "animations").get(clip)?.get("extras")?.get(key)
     }
 
-    /// 在原缓冲上核验场景的几何来源，动画写入前不改变任何节点或附件。
-    pub fn inspect_glb<T>(&self, inspect: impl FnOnce(&Value, &[u8]) -> T) -> T {
-        inspect(&self.source.json, &self.source.binary)
+    /// 只读当前已采用的网格和目录，不合入尚未编码的动作，也不拼接所有顶点和图片。
+    pub fn source_structure(&self) -> &super::GlbStructure {
+        &self.source.structure
     }
 
     /// 将场景编辑器拥有的片段合进同一主 GLB。采样器和关键帧沿用普通动画编码，其他片段继续引用原缓冲。
@@ -184,7 +184,7 @@ impl AnimationDocument {
             return Err("仅支持保存独立 GLB 文件".into());
         }
         let mut json = self.source.json.clone();
-        let mut output = AppendBuffer::new(&json, self.source.binary.clone())?;
+        let mut output = self.source.append_output()?;
         let mut entries = Vec::new();
         for (clip, extras) in clips {
             let mut encoded = encode_new_clip(self, &mut json, &mut output.bytes, clip)?;
@@ -352,7 +352,7 @@ impl AnimationDocument {
             return Ok(self.source.structure.clone());
         }
         let mut json = self.source.json.clone();
-        let mut output = AppendBuffer::new(&json, self.source.binary.clone())?;
+        let mut output = self.source.append_output()?;
         let mut source_animations = match json.get_mut("animations") {
             Some(Value::Array(animations)) => std::mem::take(animations),
             Some(_) if !self.clips.is_empty() => return Err("动画列表无效".into()),
@@ -621,6 +621,13 @@ pub(super) fn encode_chunks(
     json: &Value,
     binary: &[u8],
 ) -> Result<Vec<u8>, String> {
+    encode_parts(chunks, json, std::iter::once(binary))
+}
+
+/// 保存时直接把冻结前缀和各个几何块写入同一 BIN，避免先分配一份临时的整模缓冲。
+pub(super) fn encode_parts<'a>(
+    chunks: &[Chunk], json: &Value, parts: impl Iterator<Item = &'a [u8]> + Clone,
+) -> Result<Vec<u8>, String> {
     #[cfg(test)]
     ENCODED_GLB_COUNT.with(|count| count.set(count.get() + 1));
     let mut json_bytes =
@@ -632,17 +639,18 @@ pub(super) fn encode_chunks(
     output.extend_from_slice(b"glTF");
     output.extend_from_slice(&2u32.to_le_bytes());
     output.extend_from_slice(&0u32.to_le_bytes());
-    let needs_bin_chunk = !binary.is_empty() && !chunks.iter().any(|chunk| chunk.kind == BIN_CHUNK);
+    let needs_bin_chunk = parts.clone().any(|part| !part.is_empty())
+        && !chunks.iter().any(|chunk| chunk.kind == BIN_CHUNK);
     for chunk in chunks {
-        let bytes = match chunk.kind {
-            JSON_CHUNK => json_bytes.as_slice(),
-            BIN_CHUNK => binary,
-            _ => &chunk.bytes,
-        };
-        write_chunk(&mut output, chunk.kind, bytes)?;
+        if chunk.kind == BIN_CHUNK {
+            write_chunk(&mut output, BIN_CHUNK, parts.clone())?;
+            continue;
+        }
+        let bytes = if chunk.kind == JSON_CHUNK { json_bytes.as_slice() } else { &chunk.bytes };
+        write_chunk(&mut output, chunk.kind, std::iter::once(bytes))?;
         if needs_bin_chunk && chunk.kind == JSON_CHUNK {
             // 只有骨架的 GLB 可在创建首个动作时添加紧随 JSON 的 BIN。
-            write_chunk(&mut output, BIN_CHUNK, binary)?;
+            write_chunk(&mut output, BIN_CHUNK, parts.clone())?;
         }
     }
     let length = u32::try_from(output.len()).map_err(|_| "GLB 文件超过 4 GiB")?;
@@ -650,16 +658,19 @@ pub(super) fn encode_chunks(
     Ok(output)
 }
 
-fn write_chunk(output: &mut Vec<u8>, kind: u32, bytes: &[u8]) -> Result<(), String> {
-    let padded_length = bytes
-        .len()
+fn write_chunk<'a>(output: &mut Vec<u8>, kind: u32,
+    bytes: impl Iterator<Item = &'a [u8]> + Clone) -> Result<(), String> {
+    let length = bytes.clone().try_fold(0usize, |size, part| size.checked_add(part.len()))
+        .ok_or("GLB 数据块超过 4 GiB")?;
+    let padded_length = length
         .checked_add(3)
         .map(|length| length / 4 * 4)
         .and_then(|length| u32::try_from(length).ok())
         .ok_or("GLB 数据块超过 4 GiB")?;
+    output.try_reserve_exact(padded_length as usize + 8).map_err(|_| "无法分配 GLB 输出缓冲")?;
     output.extend_from_slice(&padded_length.to_le_bytes());
     output.extend_from_slice(&kind.to_le_bytes());
-    output.extend_from_slice(bytes);
+    for part in bytes { output.extend_from_slice(part); }
     while output.len() % 4 != 0 {
         output.push(0);
     }

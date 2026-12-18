@@ -149,9 +149,8 @@ impl GlbStructure {
     }
 
     fn require_unused_slot(&self, skin: usize, slot: usize) -> Result<(), String> {
-        use bevy::gltf::gltf::{Gltf, Semantic};
-        let model = Gltf::from_slice(&self.encode()?).map_err(|e| e.to_string())?;
-        let buffers = self.read_buffers()?;
+        use bevy::gltf::gltf::Semantic;
+        let (model, buffers) = self.geometry_document()?;
         for node in model.nodes().filter(|n| n.skin().is_some_and(|s| s.index() == skin)) {
             let mesh = node.mesh().ok_or("蒙皮缺少网格")?;
             for part in mesh.primitives() {
@@ -228,7 +227,8 @@ impl GlbStructure {
         if !self.partitioned_skin_sources()?.is_empty() {
             return Err("该模型包含分片蒙皮，不能仅修改局部骨架".into());
         }
-        let buffers = self.read_buffers()?;
+        // 位置草稿不会改动逆绑定矩阵。
+        let buffers = self.base_buffers()?;
         let mut json = self.json.clone();
         let mut output = self.append_output()?;
         let mut changed = false;

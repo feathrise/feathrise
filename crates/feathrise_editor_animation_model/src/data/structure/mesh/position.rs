@@ -45,7 +45,7 @@ impl<'a> PrimitivePositionTransform<'a> {
     }
 }
 
-/// 一个后台事务的共享追加缓冲；无实际变化时不会复制源 BIN。
+/// 同一笔手势的作者网格和物理分片共享临时属性缓冲，不复制源 BIN。
 pub(super) struct PositionOutput {
     pub(super) draft: serde_json::Value,
     pub(super) output: AppendBuffer,
@@ -112,7 +112,8 @@ impl GlbStructure {
         let shared = self.mesh_is_shared(mesh_index)?;
         super::accessor::check_cancel(cancel)?;
         publish_node_mesh(&mut output.draft, node, mesh_index, mesh, shared)?;
-        self.adopt_output(output.draft, output.output)?;
+        let published = index_field(&output.draft["nodes"][node], "mesh")?;
+        self.adopt_positions(output.draft, output.output, node, &[published], cancel)?;
         Ok(true)
     }
 
@@ -220,10 +221,8 @@ impl GlbStructure {
         }
         let mut mesh = original_mesh.clone();
         if output.is_none() {
-            let buffer = match cancel {
-                Some(cancel) => AppendBuffer::new_cancellable(&self.json, self.binary.clone(), cancel)?,
-                None => self.append_output()?,
-            };
+            // 作者网格和所有分片都只编码本次属性。在整组核对后才分配最终偏移。
+            let buffer = AppendBuffer::attributes(&self.json, self.binary.clone())?;
             *output = Some(PositionOutput { draft: self.json.clone(), output: buffer });
         }
         let staged = output.as_mut().expect("已初始化追加缓冲");
@@ -375,7 +374,7 @@ impl GlbStructure {
         Ok(Some(mesh))
     }
 
-    fn read_frames(
+    pub(super) fn read_frames(
         &self,
         attributes: &serde_json::Value,
         name: &str,

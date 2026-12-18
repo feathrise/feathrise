@@ -346,6 +346,11 @@ fn deferred_mesh_snapshots_preserve_history_animation_and_surfaces_without_packi
     assert!(before.scene_author_mesh_node(1).unwrap().is_none());
     let first = move_point(&before, 0.25);
     let second = move_point(&first, 0.5);
+    let first_mesh = first.source_structure();
+    let second_mesh = second.source_structure();
+    assert!(Arc::ptr_eq(&first_mesh.binary, &second_mesh.binary));
+    assert_eq!(first_mesh.binary_len(), second_mesh.binary_len());
+    assert_eq!(first_mesh.json["bufferViews"], second_mesh.json["bufferViews"]);
     let history = Edit::MeshGeometry { before: first.clone(), after: second.clone(), node: 1 };
     let mut current = (*second).clone();
     history.apply(&mut current, false).unwrap();

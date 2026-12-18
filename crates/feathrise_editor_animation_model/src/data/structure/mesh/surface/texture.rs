@@ -114,7 +114,7 @@ impl GlbStructure {
         for key in ["textures", "accessors", "samplers"] {
             if !prefix(key)? { return Err(format!("表面操作改写了已有的 {key}")); }
         }
-        let appended = next.binary.starts_with(&self.binary) && prefix("bufferViews")? && prefix("images")?;
+        let appended = self.binary_preserved_by(next) && prefix("bufferViews")? && prefix("images")?;
         if appended && prefix("materials")? { return Ok(()); }
         if self.mesh_is_shared(mesh)? { return Err("共享网格的表面资源必须写时复制".into()); }
         let parts = list(object_at(&self.json, "meshes", mesh)?, "primitives")?;
@@ -152,8 +152,8 @@ impl GlbStructure {
             };
             let mut expected = view.clone();
             if let Some(offset) = updated.get("byteOffset") { expected["byteOffset"] = offset.clone(); }
-            let old_bytes = self.binary.get(range(view)?).ok_or("原缓冲视图越界")?;
-            let new_bytes = next.binary.get(range(updated)?).ok_or("新缓冲视图越界")?;
+            let old_bytes = self.buffer_range(0, range(view)?)?;
+            let new_bytes = next.buffer_range(0, range(updated)?)?;
             if owned_images.values().any(|&id| id == i) {
                 expected["byteLength"] = updated["byteLength"].clone();
             } else if old_bytes != new_bytes { return Err("表面操作改变了无关缓冲内容".into()); }
@@ -236,10 +236,7 @@ impl GlbStructure {
             let end = offset
                 .checked_add(index_field(view, "byteLength")?)
                 .ok_or("图片长度溢出")?;
-            self.buffer(index_field(view, "buffer")?)?
-                .get(offset..end)
-                .ok_or("图片缓冲越界")?
-                .to_vec()
+            self.buffer_range(index_field(view, "buffer")?, offset..end)?.to_vec()
         };
         Ok((Some(bytes), color, wrap))
     }

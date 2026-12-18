@@ -16,8 +16,7 @@ pub(super) fn meshes(structure: &GlbStructure, node: usize, unskinned: bool, can
     let json = structure.json();
     let index = structure.node(node)?.mesh.ok_or("候选节点没有网格")?;
     let source = &json["meshes"][index];
-    let buffers = structure.read_buffers()?;
-    let document = geometry_document(json, source, &buffers)?;
+    let (document, buffers) = geometry_document(structure, source)?;
     let mesh = document.meshes().next().ok_or("候选节点缺少网格")?;
     // 与 Bevy 一致，共享网格只要有一个蒙皮使用者就保留关节属性。基础姿态仅影响当前候选。
     let skinned = !unskinned && json["nodes"].as_array().is_some_and(|nodes| nodes.iter()
@@ -39,27 +38,20 @@ pub(super) fn meshes(structure: &GlbStructure, node: usize, unskinned: bool, can
 
 /// 仅读取图元和访问器目录，不遍历作者拓扑 extras、动画、贴图或复制 data URI。
 /// 缓冲使用当前版本的实际长度，原索引不变，所有顶点数据由下方 reader 直接借用。
-fn geometry_document(json: &Value, mesh: &Value, buffers: &[Arc<[u8]>]) -> Result<gltf::Document, String> {
+fn geometry_document(structure: &GlbStructure, mesh: &Value) -> Result<(gltf::Document, Vec<Arc<[u8]>>), String> {
+    let json = structure.json();
     let invalid = |error| format!("候选网格元数据无效：{error}");
     let mut primitives = Vec::<gltf::json::mesh::Primitive>::deserialize(&mesh["primitives"]).map_err(invalid)?;
     if primitives.is_empty() { return Err("候选网格没有图元".into()); }
-    let accessors = Vec::deserialize(&json["accessors"]).map_err(invalid)?;
     for primitive in &mut primitives {
-        // gltf 1.4 的 POSITION 范围校验会直接按下标访问，须先排除越界。
-        if primitive.attributes.values().any(|index| index.value() >= accessors.len()) {
-            return Err("候选图元引用了不存在的访问器".into());
-        }
         primitive.material = None; // 材质由当前显示实体持有，只有生成切线时才读原法线贴图标记。
     }
-    let root = gltf::json::Root {
-        accessors, buffer_views: Vec::deserialize(&json["bufferViews"]).map_err(invalid)?,
-        buffers: buffers.iter().map(|data| gltf::json::Buffer {
-            byte_length: data.len().into(), uri: None, extensions: None, name: None, extras: None,
-        }).collect(),
+    structure.geometry_reader(gltf::json::Root {
+        accessors: Vec::deserialize(&json["accessors"]).map_err(invalid)?,
+        buffer_views: Vec::deserialize(&json["bufferViews"]).map_err(invalid)?,
         meshes: vec![gltf::json::Mesh { primitives, extensions: None, name: None, extras: None, weights: None }],
         ..Default::default()
-    };
-    gltf::Document::from_json(root).map_err(|error| format!("候选图元引用无效：{error}"))
+    })
 }
 
 fn build(primitive: &gltf::Primitive, buffers: &[Arc<[u8]>], skinned: bool, normal_map: bool,

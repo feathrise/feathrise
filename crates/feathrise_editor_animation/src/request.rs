@@ -339,9 +339,10 @@ fn source_node_current(document: &AnimationDocument, target: Option<&SourceAnima
         if &node.name != name { return false; }
         parent = node.parent;
     }
-    parent.is_none() && target.mesh_index.is_none_or(|mesh| document.inspect_glb(|json, _| {
-        json["nodes"].get(target.index).and_then(|node| node["mesh"].as_u64()) == Some(u64::from(mesh))
-    }))
+    parent.is_none() && target.mesh_index.is_none_or(|mesh| {
+        document.source_structure().json()["nodes"].get(target.index)
+            .and_then(|node| node["mesh"].as_u64()) == Some(u64::from(mesh))
+    })
 }
 
 #[cfg(feature = "validation")]

@@ -51,6 +51,7 @@ impl GlbStructure {
         };
         staged.draft["extensions"][metadata::EXTENSION]["nodes"][entry_index]["mesh"] = json!(next_mesh);
 
+        let mut changed_meshes = vec![next_mesh];
         let transforms = transforms.iter().map(|transform| (transform.primitive, transform)).collect::<BTreeMap<_, _>>();
         let mut inputs = BTreeMap::new();
         for edit in edits {
@@ -104,12 +105,13 @@ impl GlbStructure {
             let draft = &mut output.as_mut().expect("作者几何已准备追加缓冲").draft;
             publish_node_mesh(draft, part.node, part.mesh, mesh, shared)?;
             let physical = index_field(object_at(draft, "nodes", part.node)?, "mesh")?;
+            changed_meshes.push(physical);
             draft["extensions"][metadata::EXTENSION]["nodes"][entry_index]["parts"][ordinal]["mesh"] = json!(physical);
         }
         active(cancel)?;
         let output = output.expect("作者几何已准备追加缓冲");
         let mut staged = self.clone();
-        staged.adopt_output(output.draft, output.output)?;
+        staged.adopt_positions(output.draft, output.output, node, &changed_meshes, Some(cancel))?;
         let entry = metadata::entries(&staged.json)?.get(entry_index).ok_or("作者分片来源已丢失")?.clone();
         let fingerprint = metadata::fingerprint(&staged, &entry, cancel)?;
         staged.json["extensions"][metadata::EXTENSION]["nodes"][entry_index]["fingerprint"] = json!(fingerprint);
@@ -132,7 +134,7 @@ impl GlbStructure {
 mod tests {
     use super::*;
     use crate::data::{GlbSkinPart, GlbSkinPartition, GlbWideWeights, tests::skin_partition_fixture,
-        writer::{append_accessor, cancel_after_source_copy, take_source_copy_bytes}};
+        writer::{append_accessor, cancel_on_geometry_write, take_source_copy_bytes}};
     use bevy::prelude::{Mat3, Vec3};
     use std::sync::atomic::AtomicBool;
 
@@ -179,11 +181,9 @@ mod tests {
         let nodes = original.parts().nodes[&0].parts.iter().map(|part| part.node).collect::<Vec<_>>();
         let positions = original.primitive_geometry(0, 0).unwrap().0;
         drop(original);
-        let source_bytes = structure.binary.len();
         take_source_copy_bytes();
         assert!(translate_first(&mut structure, &cancel).unwrap());
-        assert_eq!(take_source_copy_bytes(), source_bytes,
-            "作者和所有物理片必须共用一次源 BIN 复制，不能逐片或两次复制");
+        assert_eq!(take_source_copy_bytes(), 0, "作者和所有物理片必须共享未改动的源 BIN");
         let reopened = GlbStructure::from_bytes(&structure.encode().unwrap()).unwrap();
         assert_eq!(reopened.primitive_geometry(shared, 0).unwrap(), shared_before);
         let view = reopened.authoring_view(&cancel).unwrap();
@@ -203,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_author_edits_keep_mesh_and_part_nodes_and_report_append_growth() {
+    fn repeated_author_edits_share_mesh_part_nodes_and_attribute_slots() {
         let mut structure = with_shared_author_mesh();
         let cancel = AtomicBool::new(false);
         let mut records = Vec::new();
@@ -212,13 +212,12 @@ mod tests {
             let view = structure.authoring_view(&cancel).unwrap();
             let group = &view.parts().nodes[&0];
             records.push((group.mesh, group.parts.iter().map(|part| (part.node, part.mesh)).collect::<Vec<_>>(),
-                structure.encode().unwrap().len()));
+                structure.binary_len(), list(&structure.json, "accessors").unwrap().len()));
         }
         assert!(records.windows(2).all(|pair| pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1),
             "已隔离的作者 mesh 和绘制片必须复用身份");
-        assert!(records.windows(2).all(|pair| pair[0].2 < pair[1].2),
-            "当前公共追加式写入保留旧 accessor；应如实记录后续压实需求");
-        println!("连续位置事务 (作者 mesh, 物理片, GLB 字节): {records:?}");
+        assert!(records.windows(2).all(|pair| pair[0].2 == pair[1].2 && pair[0].3 == pair[1].3),
+            "同一作者和分片的连续移动应复用草稿属性");
         let reopened = GlbStructure::from_bytes(&structure.encode().unwrap()).unwrap();
         assert_eq!(reopened.authoring_view(&cancel).unwrap().primitive_geometry(0, 0).unwrap().0[0].z, 0.75);
     }
@@ -233,11 +232,11 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_during_the_real_source_copy_discards_the_entire_candidate() {
+    fn cancelling_during_geometry_write_discards_the_entire_candidate() {
         let mut structure = with_shared_author_mesh();
         let before = structure.encode().unwrap();
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
-        cancel_after_source_copy(cancel.clone());
+        cancel_on_geometry_write(cancel.clone());
         let error = translate_first(&mut structure, &cancel).unwrap_err();
         assert!(error.contains("取消"));
         assert!(cancel.load(std::sync::atomic::Ordering::Acquire));

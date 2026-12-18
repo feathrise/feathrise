@@ -116,8 +116,7 @@ fn ambiguous_joint_paths_reject_entire_import_and_source_snapshots_survive_edits
     let source = Arc::new(
         AnimationDocument::from_glb_bytes(Path::new("source.glb"), ACTION.to_vec()).unwrap(),
     );
-    let mut target_bytes = serde_json::Value::Null;
-    target.inspect_glb(|json, _| target_bytes = json.clone());
+    let mut target_bytes = target.source_structure().json().clone();
     let raw = bevy::gltf::gltf::binary::Glb::from_slice(MODEL).unwrap();
     let animated = source.clips[0].channels[0].node_name.clone();
     let at = target

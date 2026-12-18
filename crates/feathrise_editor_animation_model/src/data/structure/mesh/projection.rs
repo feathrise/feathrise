@@ -131,7 +131,7 @@ fn verified_author_geometry(before: &GlbStructure, after: &GlbStructure, node: u
     let Some(replayed) = feathrise_scene_content::replace_scene_author_mesh(
         &before_bytes, node, &old.id, &old.asset_target, &new.asset_target)? else { return Ok(false); };
     let replayed = GlbStructure::from_bytes(&replayed)?;
-    Ok(replayed.json == after.json && replayed.binary == after.binary)
+    Ok(replayed.json == after.json && replayed.binary.as_ref() == after.complete_binary().as_ref())
 }
 
 /// 只允许受信场景根的摘要字段随几何换代；完整配方核验留在文件交接边界。
@@ -167,8 +167,7 @@ impl GlbStructure {
         }
         if verified_author_geometry(before, after, node)? { return Ok(()); }
         if !same_except(&before.json, &after.json, &["nodes", "meshes", "accessors", "bufferViews", "buffers"])
-            || !after.binary.starts_with(&before.binary)
-            || !appended(list(&before.json, "accessors")?, list(&after.json, "accessors")?)
+            || !before.geometry_preserved_by(after, node)?
             || !appended(list(&before.json, "bufferViews")?, list(&after.json, "bufferViews")?)
         { return Err(reject()); }
         let old_buffers = list(&before.json, "buffers")?;
@@ -182,7 +181,7 @@ impl GlbStructure {
             let buffer = &new_buffers[old_buffers.len()];
             if buffer.as_object().is_none_or(|object| object.len() != 2)
                 || !buffer["uri"].as_str().is_some_and(|uri| uri.starts_with("data:application/octet-stream;base64,"))
-                || index_field(buffer, "byteLength")? != after.buffer(old_buffers.len())?.len()
+                || index_field(buffer, "byteLength")? != after.buffer_len(old_buffers.len())?
             { return Err(reject()); }
             old_buffers.len()
         } else {
@@ -193,12 +192,12 @@ impl GlbStructure {
             0
         };
         let first_view = list(&before.json, "bufferViews")?.len();
-        let minimum_offset = if separate { 0 } else { before.binary.len() };
+        let minimum_offset = if separate { 0 } else { before.binary_len() };
         for view in &list(&after.json, "bufferViews")?[first_view..] {
             let offset = view.get("byteOffset").map(super::index_value).transpose()?.unwrap_or(0);
             let end = offset.checked_add(index_field(view, "byteLength")?).ok_or_else(reject)?;
             if index_field(view, "buffer")? != output || offset < minimum_offset
-                || end > after.buffer(output)?.len()
+                || end > after.buffer_len(output)?
             { return Err(reject()); }
         }
 
@@ -310,7 +309,7 @@ mod tests {
                 "materials": [{"doubleSided": true}], "animations": [{"name": "保留"}],
                 "buffers": [{"byteLength": 36}], "bufferViews": [{"buffer": 0, "byteLength": 36}],
                 "accessors": [{"bufferView": 0, "type": "VEC3", "componentType": 5126, "count": 3}] }),
-            chunks: vec![Chunk { kind: JSON_CHUNK, bytes: Arc::default() }], binary: bytes.into(), buffers: Vec::new(), external: Arc::default(),
+            chunks: vec![Chunk { kind: JSON_CHUNK, bytes: Arc::default() }], binary: bytes.into(), geometry: Vec::new(), buffers: Vec::new(), external: Arc::default(),
         };
         let before = source.encode().unwrap();
         let mut changed = GlbStructure::from_bytes(&before).unwrap();

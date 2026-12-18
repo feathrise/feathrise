@@ -55,15 +55,14 @@ pub(super) fn verify_fallback(glb: &GlbStructure, view: &Value, fallback: &[u8])
         return Err("meshopt 压缩模式、滤波或步长无效".into());
     }
     let buffer_index = index_field(extension, "buffer")?;
-    let buffer = glb.buffer(buffer_index)?;
     let offset = extension.get("byteOffset").map(index_value).transpose()?.unwrap_or(0);
     let length = index_field(extension, "byteLength")?;
     let end = offset.checked_add(length).ok_or("meshopt 压缩数据偏移溢出")?;
     let declared = index_field(object_at(&glb.json, "buffers", buffer_index)?, "byteLength")?;
-    if length == 0 || end > declared || end > buffer.len() {
+    if length == 0 || end > declared {
         return Err("meshopt 压缩数据超出缓冲边界".into());
     }
-    let compressed = &buffer[offset..end];
+    let compressed = glb.buffer_range(buffer_index, offset..end)?;
     let words = fallback.len().checked_add(7).ok_or("meshopt 回退长度溢出")? / 8;
     let mut decoded = Vec::<u64>::new();
     decoded.try_reserve_exact(words).map_err(|_| "无法为 meshopt 回退校验分配缓冲")?;

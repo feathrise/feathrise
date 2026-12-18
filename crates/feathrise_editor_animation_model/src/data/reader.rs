@@ -145,10 +145,8 @@ impl AnimationDocument {
         }
         let binary = chunks.iter().find(|chunk| chunk.kind == BIN_CHUNK)
             .map_or_else(Arc::default, |chunk| chunk.bytes.clone());
-        let structure = super::GlbStructure {
-            json, chunks, binary, buffers: buffers.iter().cloned().map(Some).collect(),
-            external: external.finish(),
-        };
+        let structure = super::GlbStructure::from_parts(json, chunks, binary,
+            buffers.iter().cloned().map(Some).collect(), external.finish());
         Self::from_structure_data(path, bytes.into(), Arc::new(structure), buffers, warnings, missing_external_image, false)
     }
 
@@ -159,9 +157,10 @@ impl AnimationDocument {
 
     /// 表面工具与独立文档共用已核验的几何结构，原文件只作为保存基线。
     pub(super) fn from_frozen_geometry(path: &Path, base: Arc<[u8]>, structure: Arc<super::GlbStructure>) -> Result<Self, String> {
-        let buffers = structure.read_buffers()?;
-        for (index, data) in buffers.iter().enumerate() {
-            if index_field(&structure.json["buffers"][index], "byteLength")? > data.len() {
+        // 网格事务只能新增顶点属性，原有动画采样器仍引用冻结基线。不能为重读动作拼接整份 BIN。
+        let buffers = structure.base_buffers()?;
+        for index in 0..buffers.len() {
+            if index_field(&structure.json["buffers"][index], "byteLength")? > structure.buffer_len(index)? {
                 return Err(format!("buffer {index} 数据短于声明长度"));
             }
         }

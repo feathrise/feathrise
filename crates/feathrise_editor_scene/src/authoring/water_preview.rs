@@ -108,7 +108,7 @@ pub(crate) fn poll_water_preview_rebuild(
     if preview.replacement_source.as_ref().is_some_and(|source| Some(source) != current_source.as_ref()) {
         // 切到根水、Clipmap或另一GLB时立即归还旧来源；Ready映射不能继续携带旧GLB替代物。
         restore_hidden_runtime(&mut commands, &mut preview);
-        remove_preview_assets(&mut commands, &mut meshes, &mut materials, &mut preview);
+        remove_preview_assets(&mut commands, &mut preview);
         preview.applied_scene_id = None;
     }
     if let Some(source) = preview.replacement_source.clone() {
@@ -409,7 +409,7 @@ pub(crate) fn poll_water_preview_rebuild(
             hide_replaced_surface(&mut commands, &mut preview, &source, target, surface);
         }
     }
-    remove_preview_assets(&mut commands, &mut meshes, &mut materials, &mut preview);
+    remove_preview_assets(&mut commands, &mut preview);
     preview.spawns = new_spawns;
     preview.replacement_source = Some(source);
     preview.replacement_target = target;
@@ -475,7 +475,7 @@ pub(crate) fn clear_water_previews(
         &mut uploads,
         &mut preview,
     );
-    remove_preview_assets(&mut commands, &mut meshes, &mut materials, &mut preview);
+    remove_preview_assets(&mut commands, &mut preview);
     restore_hidden_runtime(&mut commands, &mut preview);
     preview.retarget(None, 0, 0); // 离图只清身份与可见资产，在途CPU任务仍占槽并由轮询按身份丢弃。
     clipmap_draft.clear(); // 离开玩法场景立即撤销作者快照，禁止下一场景短暂读取旧R8。

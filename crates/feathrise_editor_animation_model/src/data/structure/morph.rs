@@ -192,7 +192,7 @@ impl GlbStructure {
             _ => return Err("形态键轨道的插值类型无效".into()),
         };
         let (times, original) =
-            read_morph_samples(&self.json, &self.read_buffers()?, sampler)?;
+            read_morph_samples(&self.json, &self.base_buffers()?, sampler)?;
         let vectors = times
             .len()
             .checked_mul(vectors_per_key)

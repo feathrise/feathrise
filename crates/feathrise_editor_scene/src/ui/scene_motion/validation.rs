@@ -1069,16 +1069,15 @@ pub fn inspect_saved_glb(path: &Path, id: &str) -> Result<Value, String> {
     let primary_id = saved.clip_extra(clip.source_index, "feathrise_clip_id")
         .and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or("主场景 GLB 缺少电梯片段 ID")?;
     // 未插帧片段保存在场景根元数据，文件里仍只有含通道的标准 GLB 动画。
-    let secondary_id = saved.inspect_glb(|json, _| {
-        json["nodes"].as_array()?.iter().filter(|node| node["extras"]["feathrise_scene_id"].as_str() == Some(SCENE))
+    let secondary_id = saved.source_structure().json()["nodes"].as_array().ok_or("主场景缺少节点")?
+        .iter().filter(|node| node["extras"]["feathrise_scene_id"].as_str() == Some(SCENE))
             .find_map(|node| {
                 let entry = &node["extras"][SCENE_ANIMATION_DRAFT_EXTRA];
                 if entry["name"].as_str() != Some(SECOND_CLIP_NAME)
                     || entry["duration_seconds"].as_f64() != Some(f64::from(SECOND_DURATION))
                 { return None; }
                 entry["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
-            })
-    }).filter(|id| id != primary_id).ok_or("主场景 GLB 缺少门闩片段的独立 ID 或时长")?;
+            }).filter(|id| id != primary_id).ok_or("主场景 GLB 缺少门闩片段的独立 ID 或时长")?;
     let auto_play = saved.clip_extra(clip.source_index, "feathrise_autoplay").and_then(Value::as_bool);
     if auto_play != Some(true) { return Err("主场景 GLB 未保存自动播放设置".into()); }
     let channel = |property| clip.channels.iter().find(|channel| channel.path == property

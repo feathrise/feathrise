@@ -146,6 +146,7 @@ impl GlbStructure {
             json,
             chunks: Vec::new(),
             binary: binary.into(),
+            geometry: Vec::new(),
             buffers: vec![None],
             external: Arc::default(),
         };
@@ -185,8 +186,8 @@ impl GlbStructure {
             }
             metadata.restore_node(&mut draft, partition.node, partition.mesh, partition.skin)?;
         }
-        let tail = metadata.reclaim(&mut draft, self.binary.len(), cancel)?;
-        let mut output = AppendBuffer::new_cancellable(&draft, self.binary.clone(), cancel)?;
+        let tail = metadata.reclaim(&mut draft, self.binary_len(), cancel)?;
+        let mut output = AppendBuffer::from_structure(self, &draft, Some(cancel))?;
         output.bytes.truncate(tail);
         for partition in partitions {
             active(cancel)?;

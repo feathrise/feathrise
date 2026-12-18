@@ -76,8 +76,8 @@ impl GlbStructure {
         // 只有原摘要仍可信时才能更新配方。不能用清理操作重新认领外部改过的网格。
         if let Some(marker) = self.scene_marker()? {
             let key = "feathrise_geometry_hash";
-            if self.node_extra(marker, key)? == Some(&Value::String(Self::scene_geometry_hash(&self.json, &self.binary))) {
-                let hash = Self::scene_geometry_hash(&next.json, &next.binary);
+            if self.trusted_geometry(marker)? {
+                let hash = next.geometry_hash();
                 next.set_node_extra(marker, key, Some(Value::String(hash)))?;
             }
             feathrise_scene_content::verify_scene_author_geometry_preserved(&self.encode()?, &next.encode()?)?;

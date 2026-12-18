@@ -11,6 +11,7 @@ use std::{collections::HashSet, sync::Arc};
 
 #[cfg(test)]
 mod tests;
+mod geometry_buffer;
 mod mesh;
 mod surface_work;
 mod extensions;
@@ -53,12 +54,13 @@ pub struct GlbNodeInfo {
     pub folder: bool,
 }
 
-/// 按源文件保留二进制和未知数据块，几何写入为受影响的访问器追加数据。
+/// JSON 始终记录标准 GLB 的绝对偏移。草稿只持有新增的几何块，不复制原始 BIN。
 #[derive(Clone, Debug)]
 pub struct GlbStructure {
     pub(super) json: Value,
     pub(super) chunks: Vec<Chunk>,
     pub(super) binary: Arc<[u8]>,
+    geometry: Vec<geometry_buffer::GeometryBlock>,
     // 外链缓冲来自文档快照；未提供快照时只允许做不读取对应数据的结构核对。
     pub(super) buffers: Vec<Option<Arc<[u8]>>>,
     pub(super) external: Arc<[super::external::FrozenExternal]>,
@@ -166,7 +168,7 @@ impl GlbStructure {
             };
             size_of::<Value>() + extra
         }
-        value_bytes(&self.json) + self.binary.len()
+        value_bytes(&self.json) + self.geometry_heap_bytes()
     }
 
     /// 在后台使用本次作者事务已经冻结的原始字节，避免为结构操作解释整份动画曲线。
@@ -207,13 +209,12 @@ impl GlbStructure {
             index_field(buffer, "byteLength")?;
             buffers.push(data);
         }
-        Ok(Self {
-            json,
-            chunks,
-            binary,
-            buffers,
-            external: Arc::default(),
-        })
+        Ok(Self::from_parts(json, chunks, binary, buffers, Arc::default()))
+    }
+
+    pub(super) fn from_parts(json: Value, chunks: Vec<Chunk>, binary: Arc<[u8]>,
+        buffers: Vec<Option<Arc<[u8]>>>, external: Arc<[super::external::FrozenExternal]>) -> Self {
+        Self { json, chunks, binary, geometry: Vec::new(), buffers, external }
     }
 
     pub(super) fn from_document(document: &AnimationDocument) -> Result<Self, String> {
@@ -221,24 +222,27 @@ impl GlbStructure {
         Ok(document.source.structure.as_ref().clone())
     }
 
-    /// 所有实际几何读取都通过冻结列表，内嵌 BIN 使用当前草稿中的最新版本。
-    fn buffer(&self, index: usize) -> Result<&[u8], String> {
+    /// 只返回冻结的基础缓冲。草稿里的几何须按 buffer_range 读取，才能命中新属性。
+    fn base_buffer(&self, index: usize) -> Result<&Arc<[u8]>, String> {
         let definition = object_at(&self.json, "buffers", index)?;
         if index == 0 && definition.get("uri").is_none() { return Ok(&self.binary); }
-        self.buffers.get(index).and_then(Option::as_deref).ok_or_else(|| "GLB 外链缓冲尚未冻结".into())
+        self.buffers.get(index).and_then(Option::as_ref).ok_or_else(|| "GLB 外链缓冲尚未冻结".into())
     }
 
-    /// 后台读取共享冻结版本，避免权重等调用方重新访问已变化的外链。
+    /// 原始缓冲只供未改动的动画和按块读取的几何使用。外链永远使用冻结版本。
+    pub(super) fn base_buffers(&self) -> Result<Vec<Arc<[u8]>>, String> {
+        (0..list(&self.json, "buffers")?.len()).map(|index| self.base_buffer(index).cloned()).collect()
+    }
+
+    /// 需要连续地址的调用方（例如跨文件迁移）在后台获取当前完整版本。
     pub fn read_buffers(&self) -> Result<Vec<Arc<[u8]>>, String> {
-        (0..list(&self.json, "buffers")?.len()).map(|index| {
-            let definition = object_at(&self.json, "buffers", index)?;
-            if index == 0 && definition.get("uri").is_none() { return Ok(self.binary.clone()); }
-            self.buffers.get(index).and_then(Clone::clone).ok_or("GLB 外链缓冲尚未冻结".into())
-        }).collect()
+        let mut buffers = self.base_buffers()?;
+        if !self.geometry.is_empty() { buffers[0] = self.complete_binary(); }
+        Ok(buffers)
     }
 
-    fn append_output(&self) -> Result<AppendBuffer, String> {
-        AppendBuffer::new(&self.json, self.binary.clone())
+    pub(super) fn append_output(&self) -> Result<AppendBuffer, String> {
+        AppendBuffer::from_structure(self, &self.json, None)
     }
 
     pub(super) fn adopt_output(&mut self, mut draft: Value, output: AppendBuffer) -> Result<(), String> {
@@ -251,11 +255,12 @@ impl GlbStructure {
         }
         self.json = draft;
         self.binary = binary;
+        self.geometry.clear();
         Ok(())
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        encode_chunks(&self.chunks, &self.json, &self.binary)
+        super::writer::encode_parts(&self.chunks, &self.json, self.binary_parts())
     }
 
     /// 仅在后台的临时文档去掉关节属性。共享网格必须保留给仍在使用蒙皮的节点。

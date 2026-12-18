@@ -27,7 +27,7 @@ use super::{
     invert, list, object_at, preserved_local, publish_node_mesh, push, write_trs,
 };
 use crate::data::{
-    reader::{float_array, read_accessor},
+    reader::float_array,
     writer::append_accessor,
 };
 use bevy::{math::DVec3, prelude::{Mat4, Transform, Vec3, Vec4}};
@@ -221,7 +221,7 @@ impl GlbStructure {
                 if name != "POSITION" && !linear_changed {
                     continue;
                 }
-                let Some(accessor) = primitive["attributes"].get_mut(name) else {
+                let Some(accessor) = primitive["attributes"].get(name) else {
                     continue;
                 };
                 let source = index_value(accessor)?;
@@ -231,13 +231,12 @@ impl GlbStructure {
                 } else {
                     let info = object_at(&self.json, "accessors", source)?;
                     self.buffer_view(info)?;
-                    let mut values = read_accessor(
-                        &self.json,
-                        &self.read_buffers()?,
-                        source,
-                        dimensions,
-                    )
-                    .map_err(|error| format!("无法读取网格 {name}：{error}"))?;
+                    if info.get("sparse").is_some() || info["componentType"].as_u64() != Some(5126) {
+                        return Err(format!("应用变换需要非稀疏的 FLOAT 属性 {name}"));
+                    }
+                    // 与网格手势按同一属性视图读取，避免逐图元、逐属性拼接整份草稿。
+                    let mut values = self.read_frames(&primitive["attributes"], name, vertex_count, dimensions, None)?
+                        .ok_or("缺少待变换的顶点属性")?;
                     let (mut min, mut max) =
                         (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
                     for vertex in values.chunks_exact_mut(dimensions) {
@@ -272,7 +271,7 @@ impl GlbStructure {
                     remapped.insert(key, replacement);
                     replacement
                 };
-                *accessor = json!(replacement);
+                primitive["attributes"][name] = json!(replacement);
             }
             if mirrored && let mode @ 4..=6 = primitive["mode"].as_u64().unwrap_or(4) {
                 // 镜像消去节点行列式的负号，同时翻转绕序和切线手性以保留剔除与法线贴图。

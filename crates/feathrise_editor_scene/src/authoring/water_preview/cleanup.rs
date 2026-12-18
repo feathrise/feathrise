@@ -5,12 +5,8 @@ use feathrise_scene::{DynamicWaterMaterial, WaterGpuUploadQueue};
 
 use super::super::resources::WaterPreviewState;
 
-pub(super) fn remove_preview_assets(
-    commands: &mut Commands,
-    _meshes: &mut Assets<Mesh>,
-    _materials: &mut Assets<DynamicWaterMaterial>,
-    preview: &mut WaterPreviewState,
-) {
+/// 只交还预览持有的句柄。实际释放由公共水面退役队列执行。
+pub(super) fn remove_preview_assets(commands: &mut Commands, preview: &mut WaterPreviewState) {
     preview.replacement_source = None;
     preview.replacement_target = None;
     for spawn in preview.spawns.drain(..) {
@@ -20,9 +16,10 @@ pub(super) fn remove_preview_assets(
 
 pub(super) fn discard_pending_preview(
     commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<DynamicWaterMaterial>,
-    uploads: &mut WaterGpuUploadQueue,
+    // 没有登记水面或上传票据时，清理不能把空批次标记为全局资产写入。
+    meshes: &mut ResMut<Assets<Mesh>>,
+    materials: &mut ResMut<Assets<DynamicWaterMaterial>>,
+    uploads: &mut ResMut<WaterGpuUploadQueue>,
     preview: &mut WaterPreviewState,
 ) {
     let Some(mut pending) = preview.pending.take() else {

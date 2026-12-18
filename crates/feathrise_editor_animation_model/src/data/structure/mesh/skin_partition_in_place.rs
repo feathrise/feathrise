@@ -1,7 +1,7 @@
 //! 分片拓扑不变时更新权重与局部关节表，保留外部引用的标准 GLB 资源下标。
 
 use super::{
-    GlbAuthorSkinParts, GlbSkinPart, GlbSkinParts, GlbSkinPartition, GlbStructure, GlbWideWeights, active,
+    AppendBuffer, GlbAuthorSkinParts, GlbSkinPart, GlbSkinParts, GlbSkinPartition, GlbStructure, GlbWideWeights, active,
     binding, fields::{self, mapped}, index_field, index_value, list, metadata, object_at,
     topology::SourceTopology, write_partition_skin, write_partition_weights,
 };
@@ -55,12 +55,7 @@ pub(super) fn try_replace(
         }
     }
     let mut claims = Claims::default();
-    let mut binary = Vec::new();
-    binary.try_reserve_exact(source.binary.len()).map_err(|_| "无法分配原位权重事务缓冲")?;
-    for block in source.binary.chunks(1024 * 1024) {
-        active(cancel)?;
-        binary.extend_from_slice(block);
-    }
+    let mut binary = AppendBuffer::from_structure(source, &source.json, Some(cancel))?.bytes;
     for partition in requested {
         if !stage_partition(source, entries[&partition.node], &authored.nodes[&partition.node],
             partition, &mut binary, &mut claims, cancel)?
@@ -82,6 +77,7 @@ pub(super) fn try_replace(
         }
     }
     staged.binary = binary.into();
+    staged.geometry.clear();
     for (skin, joints) in &claims.skin_joints {
         staged.json["skins"][*skin]["joints"] = joints.clone();
     }

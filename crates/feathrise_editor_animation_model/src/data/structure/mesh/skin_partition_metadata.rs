@@ -602,7 +602,6 @@ pub(super) fn pointer_node(channel: &Value) -> Option<(usize, &str)> {
 fn view_bytes(structure: &GlbStructure, index: usize) -> Result<&[u8], String> {
     let view = object_at(&structure.json, "bufferViews", index)?;
     let buffer_index = index_field(view, "buffer")?;
-    let buffer = structure.buffer(buffer_index)?;
     let start = view
         .get("byteOffset")
         .map(index_value)
@@ -613,9 +612,7 @@ fn view_bytes(structure: &GlbStructure, index: usize) -> Result<&[u8], String> {
         .ok_or("源缓冲视图长度溢出")?;
     let declared = index_field(object_at(&structure.json, "buffers", buffer_index)?, "byteLength")?;
     if end > declared { return Err("源缓冲视图超出 GLB 声明长度".into()); }
-    buffer
-        .get(start..end)
-        .ok_or_else(|| "源缓冲视图超出冻结数据".into())
+    structure.buffer_range(buffer_index, start..end)
 }
 
 fn hash_value(hash: &mut Sha256, value: &Value) -> Result<(), String> {

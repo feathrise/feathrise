@@ -84,6 +84,33 @@ fn glb_fixture() -> (App, SceneId) {
 }
 
 #[test]
+fn empty_water_preview_adoption_and_cleanup_do_not_dirty_assets() {
+    use bevy::ecs::{change_detection::DetectChanges, system::RunSystemOnce};
+
+    for stale in [false, true] {
+        let (mut app, map) = glb_fixture();
+        app.init_resource::<DynamicClipmapWaterDraft>();
+        if stale {
+            app.world_mut().resource_mut::<EditorAuthoringSession>().water_revision += 1;
+        }
+        let versions = |app: &App| (
+            app.world().get_resource_ref::<Assets<Mesh>>().unwrap().last_changed(),
+            app.world().get_resource_ref::<Assets<DynamicWaterMaterial>>().unwrap().last_changed(),
+            app.world().get_resource_ref::<WaterGpuUploadQueue>().unwrap().last_changed(),
+        );
+        let before = versions(&app);
+        app.world_mut().increment_change_tick();
+        app.update();
+        let preview = app.world().resource::<WaterPreviewState>();
+        assert!(preview.pending.is_none());
+        assert_eq!(preview.ready_for(&map, 8, 0), !stale);
+        assert_eq!(versions(&app), before, "空水面采用或淘汰不应触发资产重验");
+        app.world_mut().run_system_once(clear_water_previews).unwrap();
+        assert_eq!(versions(&app), before, "无候选的离图清理也不能标记全局写入");
+    }
+}
+
+#[test]
 fn empty_glb_preview_replaces_legacy_root_and_its_later_formal_hot_reload() {
     let (mut app, map) = glb_fixture();
     let root = app.world_mut().spawn((surface(&map, PaintedWaterPurpose::Runtime), Visibility::Inherited)).id();

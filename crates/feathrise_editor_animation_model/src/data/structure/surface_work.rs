@@ -27,18 +27,28 @@ impl GlbStructure {
     /// 场景动画和表面共用此处的摘要协议。
     /// 按同一场景格式对各字段和实际写出的 BIN（含零填充）流式摘要，随后由 SDK 重新核对所有保留配方。
     pub fn scene_geometry_hash(json: &Value, binary: &[u8]) -> String {
+        Self::hash_parts(json, std::iter::once(binary))
+    }
+
+    pub(super) fn geometry_hash(&self) -> String {
+        Self::hash_parts(&self.json, self.binary_parts())
+    }
+
+    fn hash_parts<'a>(json: &Value, parts: impl Iterator<Item = &'a [u8]>) -> String {
         let mut hash = Sha256::new();
         for key in ["buffers", "bufferViews", "accessors", "meshes", "materials", "textures", "images"] {
             hash.update(json[key].to_string());
         }
-        hash.update(binary);
-        hash.update(&[0u8; 3][..(4 - binary.len() % 4) % 4]);
+        let mut len = 0;
+        for part in parts { hash.update(part); len += part.len(); }
+        hash.update(&[0u8; 3][..(4 - len % 4) % 4]);
         hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
-    fn trusted_geometry(&self, marker: usize) -> Result<bool, String> {
-        Ok(self.node_extra(marker, "feathrise_geometry_hash")?
-            == Some(&Value::String(Self::scene_geometry_hash(&self.json, &self.binary))))
+    /// 目录、动作和模型事务均对同一份冻结几何核验场景根摘要。
+    pub fn trusted_geometry(&self, marker: usize) -> Result<bool, String> {
+        Ok(self.node_extra(marker, "feathrise_geometry_hash")?.and_then(Value::as_str)
+            .is_some_and(|expected| expected == self.geometry_hash()))
     }
 
     /// 与 SDK 的原生节点重绑采用同一摘要和单内嵌缓冲约束。外部已改变的配方始终保持失效。
@@ -53,10 +63,10 @@ impl GlbStructure {
         }
         let buffers = list(&next.json, "buffers")?;
         if buffers.len() != 1 || buffers[0].get("uri").is_some()
-            || buffers[0]["byteLength"].as_u64() != Some(next.binary.len().next_multiple_of(4) as u64) {
+            || buffers[0]["byteLength"].as_u64() != Some(next.binary_len().next_multiple_of(4) as u64) {
             return Err("场景原生网格需要与 BIN 一致的内嵌缓冲".into());
         }
-        Ok(Some((marker, Value::String(Self::scene_geometry_hash(&next.json, &next.binary)))))
+        Ok(Some((marker, Value::String(next.geometry_hash()))))
     }
 
     /// 【功能设计】先验证原生节点的追加式几何变化，再更新关联配方摘要。
@@ -110,7 +120,7 @@ impl GlbStructure {
         self.verify_surface_assets(&next, old_mesh)?;
         // 外部改动已使配方失效时，仍检查写入范围，但不以新摘要认领过期配方。
         if !has_recipe || self.trusted_geometry(marker)? {
-            let hash = Self::scene_geometry_hash(&next.json, &next.binary);
+            let hash = next.geometry_hash();
             next.set_node_extra(marker, "feathrise_geometry_hash", Some(Value::String(hash)))?;
         }
         verify_scene_author_geometry_preserved(&baseline.encode()?, &next.encode()?)?;

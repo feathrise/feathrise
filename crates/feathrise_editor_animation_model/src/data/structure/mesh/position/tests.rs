@@ -137,6 +137,121 @@ pub(in crate::data::structure::mesh) fn fixture() -> GlbStructure {
     structure(&json, &binary)
 }
 
+/// 两个图元共用位置，但三角形索引不同。每轮从自己的快照冻结手势输入。
+fn move_parts(before: &GlbStructure, parts: &[usize]) -> GlbStructure {
+    let mesh = before.node(0).unwrap().mesh.unwrap();
+    let inputs = parts.iter().map(|&primitive| {
+        let (positions, indices) = before.primitive_geometry(0, primitive).unwrap();
+        let moved = positions.iter().map(|p| *p + Vec3::Z).collect::<Vec<_>>();
+        (primitive, positions, indices, moved)
+    }).collect::<Vec<_>>();
+    let edits = inputs.iter().map(|(primitive, positions, indices, moved)| PrimitivePositionEdit {
+        primitive: *primitive, expected_positions: positions, expected_indices: indices, positions: moved,
+    }).collect::<Vec<_>>();
+    let mut next = before.clone();
+    assert!(next.replace_mesh_positions(0, mesh, &edits).unwrap());
+    before.verify_mesh_geometry_change(&next, 0).unwrap();
+    next
+}
+
+#[test]
+fn moving_one_of_two_shared_parts_forks_once_and_preserves_history() {
+    let original = fixture();
+    let shared = move_parts(&original, &[0, 1]);
+    let split = move_parts(&shared, &[1]);
+    let next = move_parts(&split, &[1]);
+    let reopened = GlbStructure::from_bytes(&next.encode().unwrap()).unwrap();
+    let initial = list(&original.json, "accessors").unwrap().len();
+    for (draft, added, z) in [(&shared, 1, 1.), (&split, 2, 2.), (&next, 2, 3.), (&reopened, 2, 3.)] {
+        assert_eq!(list(&draft.json, "accessors").unwrap().len(), initial + added);
+        assert_eq!(draft.primitive_geometry(0, 0).unwrap().0[0].z, 1.);
+        assert_eq!(draft.primitive_geometry(0, 1).unwrap().0[0].z, z);
+        assert_eq!(draft.primitive_geometry(1, 1).unwrap().0[0].z, 0.);
+    }
+    // 重开后没有私有槽凭据，下一笔只能追加，不能覆盖磁盘来源。
+    let resumed = move_parts(&reopened, &[1]);
+    assert_eq!(list(&resumed.json, "accessors").unwrap().len(), initial + 3);
+    assert!(resumed.read_buffers().unwrap()[0].starts_with(&reopened.binary));
+}
+
+#[test]
+fn geometry_reader_shares_live_buffers_with_skin_and_mesh_tools_without_encoding() {
+    use crate::data::writer::{take_glb_encodes, take_source_copy_bytes};
+
+    let source = fixture();
+    let changed = move_parts(&source, &[0]);
+    take_glb_encodes();
+    take_source_copy_bytes();
+    let (document, buffers) = changed.geometry_document().unwrap();
+    assert_eq!(take_glb_encodes(), 0);
+    assert_eq!(take_source_copy_bytes(), 0);
+    assert!(Arc::ptr_eq(&source.binary, &buffers[0]));
+    let node = document.nodes().next().unwrap();
+    assert_eq!(node.skin().unwrap().joints().next().unwrap().index(), 2);
+    for primitive in node.mesh().unwrap().primitives() {
+        let reader = primitive.reader(|buffer| Some(buffers[buffer.index()].as_ref()));
+        let positions = reader.read_positions().unwrap().map(Vec3::from_array).collect::<Vec<_>>();
+        assert_eq!(positions, changed.primitive_geometry(0, primitive.index()).unwrap().0);
+        assert_eq!(reader.read_joints(0).unwrap().into_u16().count(), 4);
+        assert_eq!(reader.read_morph_targets().count(), 1);
+    }
+}
+
+#[test]
+fn uri_backed_positions_preserve_unreferenced_bin_and_frozen_source() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut original = fixture();
+    let uri = format!("data:application/octet-stream;base64,{}", STANDARD.encode(&original.binary));
+    original.json["buffers"][0]["uri"] = json!(uri);
+    let source = structure(&original.json, &[1, 2, 3, 4]);
+    let changed = move_parts(&source, &[0]);
+    let reopened = GlbStructure::from_bytes(&changed.encode().unwrap()).unwrap();
+    assert_eq!(source.binary, reopened.binary);
+    assert_eq!(source.json["buffers"][0], reopened.json["buffers"][0]);
+    assert_eq!(reopened.primitive_geometry(0, 0).unwrap().0[0].z, 1.);
+    assert_eq!(reopened.primitive_geometry(0, 1).unwrap().0[0].z, 0.);
+}
+
+#[test]
+fn repeated_moves_share_the_frozen_bin_and_keep_only_live_position_data() {
+    use crate::data::writer::{take_glb_encodes, take_source_copy_bytes};
+
+    // 大块无关的嵌入数据模拟贴图。两图元及另一节点原先共享同一份顶点。
+    let mut source = fixture();
+    let mut binary = source.binary.to_vec();
+    binary.resize(4 * 1024 * 1024, 0x5a);
+    source.json["buffers"][0]["byteLength"] = json!(binary.len());
+    let original = structure(&source.json, &binary);
+    let initial = list(&original.json, "accessors").unwrap().len();
+    let (start, _) = original.primitive_geometry(0, 0).unwrap();
+    let mut history = vec![original.clone()];
+    take_source_copy_bytes();
+    take_glb_encodes();
+    for _ in 0..16 {
+        history.push(move_parts(history.last().unwrap(), &[0]));
+    }
+    assert_eq!(take_glb_encodes(), 0);
+    let copied = take_source_copy_bytes();
+    let first = history[1].encode().unwrap();
+    let saved = history.last().unwrap().encode().unwrap();
+    let reopened = GlbStructure::from_bytes(&saved).unwrap();
+    let added = list(&reopened.json, "accessors").unwrap().len() - initial;
+    println!("16 次移动复制源 BIN {copied} 字节，新增访问器 {added} 个，首次/最终 GLB {} / {} 字节",
+        first.len(), saved.len());
+    assert_eq!(history.last().unwrap().read_buffers().unwrap()[0], reopened.binary);
+    for (step, draft) in history.iter().enumerate() {
+        assert!(Arc::ptr_eq(&draft.binary, &original.binary));
+        assert_eq!(draft.primitive_geometry(0, 0).unwrap().0[0].z, step as f32);
+        assert_eq!(draft.primitive_geometry(0, 1).unwrap().0, start);
+        assert_eq!(draft.primitive_geometry(1, 0).unwrap().0, start);
+    }
+    assert_eq!(reopened.primitive_geometry(0, 0).unwrap().0[0].z, 16.);
+    assert!(reopened.binary.starts_with(&binary));
+    assert_eq!(copied, 0);
+    assert_eq!(added, 1);
+    assert_eq!(reopened.binary.len(), binary.len() + start.len() * 12);
+}
+
 #[test]
 fn position_transaction_preserves_shared_mesh_and_authored_attributes() {
     let mut glb = fixture();
