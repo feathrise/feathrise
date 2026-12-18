@@ -70,12 +70,12 @@ pub(super) fn rotated_record(
     axis: Vec3,
     radians: f32,
 ) -> Result<ScenePlacementRecord, String> {
-    rotated_record_in(before, selected, pivot, axis, radians, None, &[])
+    rotated_record_in(before, selected, pivot, axis, radians, None, &[], None)
 }
 
 pub(super) fn rotated_record_in(
     before: &ScenePlacementRecord, selected: &MeshSelection, pivot: Vec3, axis: Vec3,
-    radians: f32, world: Option<Mat4>, weights: &[f32],
+    radians: f32, world: Option<Mat4>, weights: &[f32], mirror: Option<&MeshSelection>,
 ) -> Result<ScenePlacementRecord, String> {
     if !pivot.is_finite() || !axis.is_finite() || !radians.is_finite() {
         return Err("旋转参数不是有限数值".into());
@@ -85,7 +85,7 @@ pub(super) fn rotated_record_in(
         return Ok(before.clone());
     }
     let rotation = DQuat::from_axis_angle(axis.as_dvec3(), f64::from(radians));
-    edit_transformed_vertices(before, selected, pivot, world, weights, |delta, weight| {
+    edit_transformed_vertices(before, selected, pivot, world, weights, mirror, |delta, weight| {
         if weight == 1.0 { rotation * delta }
         else { DQuat::from_axis_angle(axis.as_dvec3(), f64::from(radians) * weight) * delta }
     })
@@ -100,12 +100,12 @@ pub(super) fn scaled_record(
     axes: Vec3,
     factor: f32,
 ) -> Result<ScenePlacementRecord, String> {
-    scaled_record_in(before, selected, pivot, axes, factor, None, &[])
+    scaled_record_in(before, selected, pivot, axes, factor, None, &[], None)
 }
 
 pub(super) fn scaled_record_in(
     before: &ScenePlacementRecord, selected: &MeshSelection, pivot: Vec3, axes: Vec3,
-    factor: f32, world: Option<Mat4>, weights: &[f32],
+    factor: f32, world: Option<Mat4>, weights: &[f32], mirror: Option<&MeshSelection>,
 ) -> Result<ScenePlacementRecord, String> {
     if !factor.is_finite() || factor <= 0.0 || !pivot.is_finite() {
         return Err("缩放倍率必须是有限正数".into());
@@ -114,7 +114,7 @@ pub(super) fn scaled_record_in(
         return Ok(before.clone());
     }
     let change = axes.as_dvec3() * f64::from(factor - 1.0);
-    edit_transformed_vertices(before, selected, pivot, world, weights,
+    edit_transformed_vertices(before, selected, pivot, world, weights, mirror,
         |delta, weight| delta * (DVec3::ONE + change * weight))
 }
 
@@ -124,14 +124,14 @@ fn edit_transformed_vertices(
     pivot: Vec3,
     world: Option<Mat4>,
     weights: &[f32],
+    mirror: Option<&MeshSelection>,
     transform: impl Fn(DVec3, f64) -> DVec3,
 ) -> Result<ScenePlacementRecord, String> {
-    let geometry = before.asset_target.editable_geometry().ok_or("当前对象不支持元素变换")?;
     let space = AuthorAffine::new(before, world)?;
-    let original = geometry.vertices();
     if selected.len() == 1 && let Some(index) = selected.iter().next() {
+        let geometry = before.asset_target.editable_geometry().ok_or("当前对象不支持元素变换")?;
         // 单点绕屏幕上显示的自身枢轴是空操作，低倍率实例不能将 f32 舍入放大到本地顶点。
-        let local = *original.get(index).ok_or("顶点选择已经超出当前拓扑")?;
+        let local = *geometry.vertices().get(index).ok_or("顶点选择已经超出当前拓扑")?;
         let displayed = world.map_or_else(|| super::geometry::world_vertex(before, local), |world| {
             world.transform_point3(Vec3::from_array(local.map(|value| value as f32 * 0.0005)))
         });
@@ -140,26 +140,11 @@ fn edit_transformed_vertices(
         }
     }
     let pivot = pivot.as_dvec3();
-    let mut vertices = original.to_vec();
-    for index in selected.iter() {
-        let point = vertices.get_mut(index).ok_or("顶点选择已经超出当前拓扑")?;
-        let position = space.point(DVec3::from_array(point.map(f64::from)));
-        let transformed = pivot + transform(position - pivot, f64::from(super::proportional::factor(weights, index)));
-        let local = space.local_point(transformed);
-        for axis in 0..3 {
-            let value = local[axis].round();
-            if !value.is_finite() || value < i32::MIN as f64 || value > i32::MAX as f64 {
-                return Err("变换后的顶点超过可保存范围".into());
-            }
-            point[axis] = value as i32;
-        }
-    }
-    if vertices == original {
-        return Ok(before.clone());
-    }
-    let mut after = before.clone();
-    after.asset_target = before.asset_target.with_editable_geometry(geometry.with_vertices(vertices)?)?;
-    Ok(after)
+    super::geometry::edit_record_vertices(before, selected, mirror, |index, point| {
+        let delta = space.point(point) - pivot;
+        let weight = f64::from(super::proportional::factor(weights, index));
+        space.local_point(pivot + transform(delta, weight))
+    })
 }
 
 #[cfg(test)]
@@ -214,9 +199,9 @@ mod tests {
         let selected = MeshSelection::all(mesh.vertices.len());
         let pivot = selection_center(&mesh.vertices, &selected).unwrap();
         let rotation = Quat::from_rotation_y(0.12);
-        let rotated = rotated_record_in(&before, &selected, pivot, Vec3::Y, 0.12, Some(world), &[]).unwrap();
+        let rotated = rotated_record_in(&before, &selected, pivot, Vec3::Y, 0.12, Some(world), &[], None).unwrap();
         let rotated_mesh = super::super::mesh_geometry::world_mesh_in(&rotated, Some(world)).unwrap();
-        let scaled = scaled_record_in(&before, &selected, pivot, Vec3::X, 1.05, Some(world), &[]).unwrap();
+        let scaled = scaled_record_in(&before, &selected, pivot, Vec3::X, 1.05, Some(world), &[], None).unwrap();
         let scaled_mesh = super::super::mesh_geometry::world_mesh_in(&scaled, Some(world)).unwrap();
         for ((&original, &actual_rotation), &actual_scale) in mesh.vertices.iter()
             .zip(&rotated_mesh.vertices).zip(&scaled_mesh.vertices) {

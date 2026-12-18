@@ -5,7 +5,7 @@ mod weld;
 
 use super::mesh::{MeshWork, chosen, edge};
 use crate::authoring::mesh_edit::{
-    author_affine::AuthorAffine, selection::MeshSelection, types::{MeshElementKind, ShapeEdit},
+    author_affine::AuthorAffine, mesh_geometry::WorldMesh, quality, selection::MeshSelection, types::{MeshElementKind, ShapeEdit},
 };
 use bevy::math::{DVec3, Mat4};
 use feathrise_scene_content::ScenePlacementRecord;
@@ -88,8 +88,8 @@ fn face_key(face: &[usize], work: &MeshWork, mirror: bool) -> Vec<[u64; 3]> {
 fn reflect(point: DVec3) -> DVec3 { DVec3::new(-point.x, point.y, point.z) }
 
 pub(in super::super) fn shape_record(
-    record: &ScenePlacementRecord, action: ShapeEdit, kind: MeshElementKind, selected: &MeshSelection,
-    distance: f32, world: Option<Mat4>,
+    record: &ScenePlacementRecord, mesh: &WorldMesh, action: ShapeEdit, kind: MeshElementKind,
+    selected: &MeshSelection, distance: f32, world: Option<Mat4>, cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<ScenePlacementRecord, String> {
     let space = AuthorAffine::new(record, world)?;
     let mut work = MeshWork::from_local_record_in(record, world)?;
@@ -98,15 +98,16 @@ pub(in super::super) fn shape_record(
         return super::retopology::record(record, work, action, kind, selected);
     }
     if action == ShapeEdit::ShadeSmooth { return Err("内置配方只保存逐三角法线，请在原生 GLB 上使用平滑着色".into()); }
-    if action == ShapeEdit::RecalculateNormals { return Err("内置配方按面生成法线，写入时已检查绕序".into()); }
-    if action == ShapeEdit::FlipNormals {
-        if !record.asset_target.editable_geometry().is_some_and(|geometry| geometry.is_open()) {
-            return Err("内置闭壳配方必须保持朝外，不能反转".into());
-        }
-        if kind != MeshElementKind::Face || selected.len() != work.faces.len() || !selected.fits(work.faces.len()) {
-            return Err("开口配方要求相邻面方向一致，请全选后翻转".into());
-        }
-        for face in &mut work.faces { face[1..].reverse(); }
+    if matches!(action, ShapeEdit::FlipNormals | ShapeEdit::RecalculateNormals) {
+        // 配方由面绕序生成法线，共边必须反向。手动翻转整个网格，重算复用网格检查的局部空间判定。
+        let reverse = if action == ShapeEdit::FlipNormals {
+            if kind != MeshElementKind::Face || selected.len() != work.faces.len() || !selected.fits(work.faces.len()) {
+                return Err("内置网格要求相邻面方向一致，请全选后翻转".into());
+            }
+            selected.clone()
+        } else { quality::corrections(mesh, None, None, cancel)? };
+        if reverse.is_empty() { return Ok(record.clone()); }
+        for i in reverse.iter() { work.faces[i][1..].reverse(); }
         return work.finish_local(record);
     }
     let changes = changes(&work, action, kind, selected, distance, |v| space.vector(v))?;

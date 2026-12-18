@@ -84,26 +84,21 @@ pub(super) fn preserves_orientation(before: [Vec3; 3], after: [Vec3; 3]) -> bool
     normal(before).dot(normal(after)) > 0.0
 }
 
-/// 贴缝、几何点编号或三角朝向变化会让滑移或下一笔段沿错误的表面传播。原生格式允许退化三角，
-/// 因此还需在候选入队显示前检查工作网格，场景配方则由 SDK 的完整几何校验负责。
-pub(super) fn validate_native(before: &WorldMesh, after: &WorldMesh) -> Result<(), String> {
-    if before.source_vertices() != after.source_vertices()
-        || before.faces().len() != after.faces().len()
-    {
+/// 雕刻的下一笔段、滑移的导向边都依赖当前表面。对称和配方量化后再按实际三角检查，
+/// 只约束这两种沿表面操作，不限制普通点边面变换穿过其他面。
+pub(super) fn validate_displacement(before: &WorldMesh, after: &WorldMesh) -> Result<(), String> {
+    if before.source_vertices() != after.source_vertices() || before.faces().len() != after.faces().len() {
         return Err("位移使面退化或接缝发生变化，请减小位移".into());
     }
-    // 一张编辑面的首三个边界点可能共线。逐个核对原渲染三角，以免漏掉对角线另一侧的翻转。
-    let triangles = before.source_faces().ok_or("原生网格缺少实际三角")?;
-    if after.source_faces().is_none_or(|t| t.len() != triangles.len()) {
-        return Err("位移改变了工作面，请减小位移".into());
-    }
-    for i in 0..triangles.len() {
-        let triangle = before.native_triangle(i).ok_or("原生网格缺少实际三角")?;
-        if after.native_triangle(i) != Some(triangle) || before.triangle_face(i) != after.triangle_face(i) {
+    for face in 0..before.faces().len() {
+        let triangles = before.face_triangles(face).ok_or("工作网格缺少实际三角")?;
+        if after.face_triangles(face) != Some(triangles) {
             return Err("位移改变了工作面，请减小位移".into());
         }
-        if !preserves_orientation(triangle.map(|v| before.vertices[v]), triangle.map(|v| after.vertices[v])) {
-            return Err("三角面翻转或退化，请减小位移".into());
+        for triangle in triangles {
+            if !preserves_orientation(triangle.map(|v| before.vertices[v]), triangle.map(|v| after.vertices[v])) {
+                return Err("三角面翻转或退化，请减小位移".into());
+            }
         }
     }
     Ok(())
@@ -258,12 +253,8 @@ pub(super) fn displaced_draft(
         return Err("位移与当前网格的顶点不匹配".into());
     }
     match &movement.preview {
-        MeshDraft::Scene(before) => {
-            let draft = displaced_record_in(before, affected, movement.author_world, |i| {
-                delta[i].as_dvec3()
-            })?;
-            super::symmetry::sync_scene(movement, before, draft, affected).map(MeshDraft::Scene)
-        }
+        MeshDraft::Scene(before) => displaced_record_in(before, affected, None,
+            movement.symmetry_x.then_some(&movement.selected_vertices), |i| delta[i].as_dvec3()).map(MeshDraft::Scene),
         MeshDraft::Native { source, change } => {
             let inverse = source.world.inverse();
             if !inverse.is_finite() {
@@ -327,8 +318,8 @@ mod tests {
         let quad = |last| native_world_mesh(&[(vec![Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, last],
             vec![0,1,2,0,2,3])], Mat4::IDENTITY).unwrap().join_native_faces(&[(0, 1, [0,1,2,3])]).unwrap();
         let original = quad(Vec3::Y);
-        assert!(validate_native(&original, &quad(Vec3::Y + Vec3::Z * 0.1)).is_ok());
-        assert!(validate_native(&original, &quad(Vec3::X * 0.5)).is_err());
+        assert!(validate_displacement(&original, &quad(Vec3::Y + Vec3::Z * 0.1)).is_ok());
+        assert!(validate_displacement(&original, &quad(Vec3::X * 0.5)).is_err());
     }
 
     #[test]
@@ -341,8 +332,8 @@ mod tests {
             .unwrap()
         };
         let original = mesh(Vec3::Y);
-        assert!(validate_native(&original, &mesh(Vec3::Y + Vec3::Z * 0.1)).is_ok());
-        assert!(validate_native(&original, &mesh(-Vec3::Y)).is_err());
-        assert!(validate_native(&original, &mesh(Vec3::X)).is_err());
+        assert!(validate_displacement(&original, &mesh(Vec3::Y + Vec3::Z * 0.1)).is_ok());
+        assert!(validate_displacement(&original, &mesh(-Vec3::Y)).is_err());
+        assert!(validate_displacement(&original, &mesh(Vec3::X)).is_err());
     }
 }

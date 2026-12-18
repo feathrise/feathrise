@@ -115,25 +115,6 @@ fn geometry_mode(old: &Value, new: &Value, old_accessors: usize) -> bool {
         && appended_accessor(new.get("attributes").and_then(|attributes| attributes.get("POSITION")))
 }
 
-/// 作者节点只能沿用原材质；以正式事务精确重放，证明其余结构和所有字节均未被改动。
-fn verified_author_geometry(before: &GlbStructure, after: &GlbStructure, node: usize) -> Result<bool, String> {
-    // 普通 GLB 不走作者读取器，避免对非作者文件施加额外的场景约束。
-    if before.json["nodes"][node]["extras"]["feathrise_builtin"].as_str().is_none() {
-        return Ok(false);
-    }
-    let before_bytes = before.encode()?;
-    let Some(old) = feathrise_scene_content::read_scene_author_mesh_node(&before_bytes, node)? else { return Ok(false); };
-    let Some(new) = feathrise_scene_content::read_scene_author_mesh_node(&after.encode()?, node)? else { return Ok(false); };
-    let Some(geometry) = new.asset_target.editable_geometry() else { return Ok(false); };
-    if old.id != new.id || old.asset_target.with_editable_geometry(geometry)? != new.asset_target {
-        return Ok(false);
-    }
-    let Some(replayed) = feathrise_scene_content::replace_scene_author_mesh(
-        &before_bytes, node, &old.id, &old.asset_target, &new.asset_target)? else { return Ok(false); };
-    let replayed = GlbStructure::from_bytes(&replayed)?;
-    Ok(replayed.json == after.json && replayed.binary.as_ref() == after.complete_binary().as_ref())
-}
-
 /// 只允许受信场景根的摘要字段随几何换代；完整配方核验留在文件交接边界。
 fn verified_scene_hash(before: &GlbStructure, after: &GlbStructure, old_nodes: &[Value], new_nodes: &[Value], target: usize)
     -> Result<Option<usize>, String> {
@@ -158,14 +139,19 @@ impl GlbStructure {
 
     /// 预览、提交与文件核验共用同一组约束，普通节点直接比对已冻结的结构和缓冲。
     pub fn verify_mesh_geometry_change(&self, after: &Self, node: usize) -> Result<(), String> {
-        let before = self;
+        // 首次建模合法移除创建参数，其他字段与普通 GLB 一样严格验证。
+        let converted = self.conversion_baseline(after, node)?;
+        let before = converted.as_ref().unwrap_or(self);
         let reject = || "网格结果包含其他结构变更，无法安全沿用原模型根".to_owned();
         let before_chunks = before.chunks.iter().filter(|chunk| !matches!(chunk.kind, super::super::JSON_CHUNK | super::super::BIN_CHUNK));
         let after_chunks = after.chunks.iter().filter(|chunk| !matches!(chunk.kind, super::super::JSON_CHUNK | super::super::BIN_CHUNK));
         if !before_chunks.map(|chunk| (chunk.kind, &chunk.bytes)).eq(after_chunks.map(|chunk| (chunk.kind, &chunk.bytes))) {
             return Err(reject());
         }
-        if verified_author_geometry(before, after, node)? { return Ok(()); }
+        if converted.is_some() && before.native_scene_hash(after, node)?.is_none_or(|(marker, hash)|
+            after.json["nodes"][marker]["extras"]["feathrise_geometry_hash"] != hash) {
+            return Err(reject());
+        }
         if !same_except(&before.json, &after.json, &["nodes", "meshes", "accessors", "bufferViews", "buffers"])
             || !before.geometry_preserved_by(after, node)?
             || !appended(list(&before.json, "bufferViews")?, list(&after.json, "bufferViews")?)
@@ -512,11 +498,14 @@ mod tests {
         creation.apply(&mut document, true).unwrap();
         document.clips[0].name = "未保存动作".into();
         let before = document.encode().unwrap();
-        let original = &scene.placements[0].asset_target;
-        let geometry = original.editable_geometry().unwrap();
-        let points = geometry.vertices().iter().map(|point| [point[0] + 100, point[1], point[2]]).collect();
-        let target = original.with_editable_geometry(geometry.with_vertices(points).unwrap()).unwrap();
-        let after = document.edit_author_mesh_if_changed(1, "a", original, &target).unwrap().unwrap().encode().unwrap();
+        let after = document.edit_surface_if_changed(1, |draft| {
+            let mesh = draft.node(1)?.mesh.unwrap();
+            let (positions, indices) = draft.primitive_geometry(1, 0)?;
+            let moved: Vec<_> = positions.iter().map(|&p| p + Vec3::X * 0.000125).collect();
+            draft.replace_mesh_positions(1, mesh, &[crate::data::PrimitivePositionEdit {
+                primitive: 0, expected_positions: &positions, expected_indices: &indices, positions: &moved,
+            }])
+        }).unwrap().unwrap().encode().unwrap();
         GlbStructure::verify_mesh_geometry_transition(&before, &after, 1).unwrap();
 
         for (path, value) in [
@@ -537,13 +526,8 @@ mod tests {
         Arc::make_mut(&mut chunk.bytes)[0] ^= 1;
         assert!(GlbStructure::verify_mesh_geometry_transition(&before, &altered.encode().unwrap(), 1).is_err());
 
-        let mut recolored = target.clone();
-        match &mut recolored {
-            feathrise_scene_content::ScenePlacementAssetTarget::EditableCuboid { color_srgb, .. } => *color_srgb = [1, 2, 3],
-            _ => panic!("夹具应保留立方体拓扑"),
-        }
-        let recolored = feathrise_scene_content::replace_scene_author_mesh(&before, 1, "a", original, &recolored).unwrap().unwrap();
-        // 节点级表面沿用原材质，不能把材质变更误认成纯几何。
-        assert!(GlbStructure::verify_mesh_geometry_transition(&before, &recolored, 1).is_err());
+        let mut forged = GlbStructure::from_bytes(&after).unwrap();
+        forged.json["nodes"][1]["extras"]["feathrise_id"] = json!("other");
+        assert!(GlbStructure::verify_mesh_geometry_transition(&before, &forged.encode().unwrap(), 1).is_err());
     }
 }

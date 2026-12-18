@@ -15,6 +15,39 @@ pub(crate) struct NativeModelBase {
     pub world: Mat4,
 }
 
+/// 验收持有真实工作网格，不能再从摆放配方反推已采用的几何。
+#[cfg(any(test, feature = "validation"))]
+#[derive(Clone)]
+pub(crate) struct ValidationMesh(Arc<WorldMesh>);
+
+#[cfg(any(test, feature = "validation"))]
+impl ValidationMesh {
+    pub(crate) fn counts(&self) -> [usize; 3] {
+        [self.0.vertices.len(), self.0.edges().len(), self.0.faces().len()]
+    }
+    pub(crate) fn initial(record: &feathrise_scene_content::ScenePlacementRecord) -> Option<Self> {
+        super::mesh_geometry::world_mesh(record).map(Arc::new).map(Self)
+    }
+    pub(crate) fn vertices(&self) -> &[Vec3] { &self.0.vertices }
+    pub(crate) fn edges(&self) -> &[[usize; 2]] { self.0.edges() }
+    pub(crate) fn triangle_indices(&self) -> Vec<[usize; 3]> {
+        (0..self.0.faces().len()).flat_map(|i| self.0.face_triangles(i).unwrap()).copied().collect()
+    }
+    pub(crate) fn triangles(&self) -> usize {
+        self.0.source_faces().map_or_else(|| (0..self.0.faces().len())
+            .map(|i| self.0.face_triangles(i).unwrap().len()).sum(), <[_]>::len)
+    }
+}
+
+#[cfg(any(test, feature = "validation"))]
+impl PartialEq for ValidationMesh {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0.vertices == other.0.vertices
+            && self.0.edges() == other.0.edges() && self.0.faces() == other.0.faces()
+            && (0..self.0.faces().len()).all(|i| self.0.face_triangles(i) == other.0.face_triangles(i))
+    }
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct MeshEditState {
     pub(crate) embedded_revision: u64,
@@ -33,6 +66,8 @@ pub(crate) struct MeshEditState {
     pub(super) target: Option<EditTarget>,
     pub(super) selected: MeshSelection,
     pub(super) surface: super::surface::SurfacePanel,
+    /// 冻结的主场景文档属于编辑会话，关闭材质面板不能丢失建模来源。
+    pub(super) scene_document: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>>,
     pub(super) inspection: Option<super::modeling::Inspection>,
     pub(super) world_mesh: Option<Arc<WorldMesh>>,
     pub(super) jobs: MeshEditJobs,
@@ -77,7 +112,7 @@ impl MeshEditState {
         };
         self.target = Some(EditTarget::Native(NativeTarget {
             origin: super::native_source::NativeOrigin::Asset { binding, document, viewport: ViewportHost::Asset },
-            root, node, entity, world, source: None, author: None,
+            root, node, entity, world, source: None, convert_recipe: false,
             pending_commit: None, pending_selection: None,
         }));
     }
@@ -97,7 +132,14 @@ impl MeshEditState {
         }
     }
 
-    /// 只有当前场景中正在编辑的摆放或源节点可接管检查器。独立模型和空气墙各有自己的属性页。
+    /// 同一源文件可在场景和独立标签同时可见。只有当前标签、文件和节点都相符才展示网格选区。
+    pub(crate) fn edits_file_node(&self, tab: u64, node: usize, path: &str) -> bool {
+        let Some(EditTarget::Native(target)) = self.target.as_ref() else { return false; };
+        target.node == node && matches!(&target.origin,
+            super::native_source::NativeOrigin::Asset { binding, .. } if binding.tab == tab && binding.path == path)
+    }
+
+    /// 场景检查器只认领当前摆放或源节点，空气墙有独立的属性页。
     pub(crate) fn edits_placement(&self, scene: &feathrise_scene_content::SceneId, id: &str, node: Option<usize>) -> bool {
         match self.target.as_ref() {
             Some(EditTarget::Scene(target)) => target.boundary.is_none() && &target.scene_id == scene && target.record.id == id,
@@ -110,8 +152,7 @@ impl MeshEditState {
     }
 
     pub(crate) fn native_mesh_parts(&self) -> Option<(usize, usize)> {
-        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
-        let source = target.source.as_deref()?;
+        let source = self.surface_source()?;
         Some((source.mesh, source.primitives.len()))
     }
 
@@ -158,8 +199,11 @@ impl MeshEditState {
     }
     #[cfg(any(test, feature = "validation"))]
     pub(crate) fn mesh_counts(&self) -> Option<[usize; 3]> {
-        let mesh = self.world_mesh.as_ref()?;
-        Some([mesh.vertices.len(), mesh.edges().len(), mesh.faces().len()])
+        Some(self.validation_mesh()?.counts())
+    }
+    #[cfg(any(test, feature = "validation"))]
+    pub(crate) fn validation_mesh(&self) -> Option<ValidationMesh> {
+        self.world_mesh.clone().map(ValidationMesh)
     }
     #[cfg(feature = "validation")]
     pub(crate) fn vertex_position(&self, index: usize) -> Option<Vec3> {
@@ -242,6 +286,11 @@ impl MeshEditState {
     }
 
     #[cfg(feature = "validation")]
+    pub(crate) fn local_positions(&self) -> Option<Vec<[f32; 3]>> {
+        Some(self.surface_source()?.primitives.iter().flat_map(|(points, _)| points.iter().map(|v| v.to_array())).collect())
+    }
+
+    #[cfg(feature = "validation")]
     pub(crate) fn selected_only(&self, kind: MeshElementKind, index: usize) -> bool {
         self.kind == kind && self.selected.len() == 1 && self.selected.contains(index)
     }
@@ -310,8 +359,9 @@ impl MeshEditState {
     }
     /// 工具栏、检查器、状态栏都读当前元素选集，避免某一处沿用对象数量。
     pub(crate) fn selection_caption(&self, locale: feathrise_editor_ui::localization::EditorLocale) -> String {
+        let (kind, selection) = self.display_selection();
         let mut caption = locale.format("mesh.edit.selection", &[
-            ("count", self.selected_count().to_string()), ("kind", locale.editor_label(self.kind.label()).into()),
+            ("count", selection.len().to_string()), ("kind", locale.editor_label(kind.label()).into()),
         ]);
         if self.symmetry_x {
             caption.push_str(" · ");
@@ -328,9 +378,17 @@ impl MeshEditState {
         caption
     }
 
+    pub(super) fn display_selection(&self) -> (MeshElementKind, &MeshSelection) {
+        self.movement.as_ref().and_then(|m| m.result_selection.as_ref())
+            .map_or((self.kind, &self.selected), |(kind, selection)| (*kind, selection))
+    }
+
+    pub(crate) fn display_kind(&self) -> MeshElementKind {
+        self.display_selection().0
+    }
+
     pub(crate) fn selected_count(&self) -> usize {
-        self.movement.as_ref().and_then(|movement| movement.result_selection.as_ref())
-            .unwrap_or(&self.selected).len()
+        self.display_selection().1.len()
     }
 
     pub(super) fn selection_origin(&mut self, mesh: &WorldMesh) -> Option<Vec3> {
@@ -361,19 +419,17 @@ impl MeshEditState {
     }
 
     // 验收对照画面保留的候选与最新鼠标位置，落点越界时两者可以不同。
-    #[cfg(any(test, feature = "validation"))]
+    #[cfg(test)]
     pub(crate) fn scene_preview_for_validation(&self) -> Option<(&feathrise_scene_content::ScenePlacementRecord, bool)> {
         let movement = self.movement.as_ref()?;
         Some((movement.preview.scene().ok()?, movement.valid))
     }
 
     #[cfg(any(test, feature = "validation"))]
-    pub(crate) fn subdivision_preview_for_validation(
-        &self,
-    ) -> Option<(SubdivisionOptions, &feathrise_scene_content::ScenePlacementRecord, bool)> {
+    pub(crate) fn subdivision_preview_for_validation(&self) -> Option<(SubdivisionOptions, ValidationMesh, bool)> {
         let options = self.subdivision_options()?;
-        let (record, valid) = self.scene_preview_for_validation()?;
-        Some((options, record, valid))
+        let movement = self.movement.as_ref()?;
+        Some((options, ValidationMesh(movement.visual_mesh.clone()?), movement.valid))
     }
 
     #[cfg(any(test, feature = "validation"))]
@@ -407,15 +463,28 @@ impl MeshEditState {
             author_revision: 0,
             structure_revision: 0,
             record,
-            boundary: None,
+            boundary: None, source: None,
         }));
         self.selected = self.kind.all();
     }
 }
 
 #[cfg(test)]
-mod mouse_guard_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn inspector_matches_the_editing_file_tab_and_node_together() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_rig.glb");
+        let document = Arc::new(feathrise_editor_animation_model::data::AnimationDocument::load(&path).unwrap());
+        let mut state = MeshEditState::default();
+        state.set_model_target_for_test(document, Entity::PLACEHOLDER, 0, Entity::PLACEHOLDER, Mat4::IDENTITY);
+        assert!(state.edits_file_node(1, 0, "skinned_rig.glb"));
+        assert!(!state.edits_file_node(2, 0, "skinned_rig.glb"));
+        assert!(!state.edits_file_node(1, 1, "skinned_rig.glb"));
+        assert!(!state.edits_file_node(1, 0, "other.glb"));
+    }
 
     #[test]
     fn non_entry_jobs_keep_the_existing_mouse_guard() {

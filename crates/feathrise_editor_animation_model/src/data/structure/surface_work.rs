@@ -85,9 +85,25 @@ impl GlbStructure {
         let Some(record) = read_scene_author_mesh_node(&self.encode()?, node)? else { return Ok(()); };
         let geometry = record.asset_target.editable_geometry().ok_or("场景内置网格无效")?;
         self.set_author_topology(node, &geometry)?;
+        self.clear_creation_parameters(node)
+    }
+
+    /// 只移除目标的创建参数。节点身份、材质和其他对象仍由原生事务逐项核验。
+    fn clear_creation_parameters(&mut self, node: usize) -> Result<(), String> {
         self.set_node_extra(node, "feathrise_builtin", None)?;
-        self.set_node_extra(node, "feathrise_builtin_mesh", None)?;
-        Ok(())
+        self.set_node_extra(node, "feathrise_builtin_mesh", None)
+    }
+
+    pub(super) fn conversion_baseline(&self, next: &Self, node: usize) -> Result<Option<Self>, String> {
+        if self.node_extra(node, "feathrise_builtin")?.is_none() || next.node_extra(node, "feathrise_builtin")?.is_some() {
+            return Ok(None);
+        }
+        if read_scene_author_mesh_node(&self.encode()?, node)?.is_none() {
+            return Err("创建参数已失效，不能确认网格转换".into());
+        }
+        let mut baseline = self.clone();
+        baseline.clear_creation_parameters(node)?;
+        Ok(Some(baseline))
     }
 
     /// 仅对已核对过的 GLB 表面操作开放材质、图元和图片的增量变化。
@@ -99,11 +115,8 @@ impl GlbStructure {
         if !edit(&mut next)? { return Ok(None); }
         let Some(marker) = self.scene_marker()? else { return Ok(Some(next)); };
         let has_recipe = list(&self.json, "nodes")?.iter().any(|n| n["extras"]["feathrise_builtin"].is_string());
-        let mut baseline = self.clone();
-        if self.node_extra(node, "feathrise_builtin")?.is_some() && next.node_extra(node, "feathrise_builtin")?.is_none() {
-            baseline.set_node_extra(node, "feathrise_builtin", None)?;
-            baseline.set_node_extra(node, "feathrise_builtin_mesh", None)?;
-        }
+        let converted = self.conversion_baseline(&next, node)?;
+        let baseline = converted.as_ref().unwrap_or(self);
         let mut nodes = baseline.json["nodes"].clone();
         let old_mesh = self.node(node)?.mesh.ok_or("当前节点没有网格")?;
         let mesh = next.node(node)?.mesh.ok_or("候选缺少目标网格")?;

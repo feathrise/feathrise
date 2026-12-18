@@ -1,7 +1,7 @@
 //! 验收正式细分工具的实时参数、超限保护及单次确认，不接管建模数据或预览实体。
 
 use crate::{
-    authoring::{EditorAuthoringSession, mesh_edit::{MeshEditAction, MeshEditState}},
+    authoring::{EditorAuthoringSession, mesh_edit::{MeshEditAction, MeshEditState, ValidationMesh}},
     components::SceneEditorActionButton,
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorViewportState},
     types::EditorAction,
@@ -41,9 +41,9 @@ enum Phase {
 pub(super) struct SubdivisionFixture {
     phase: Phase,
     source: Option<(ScenePlacementRecord, u64, usize, usize)>,
-    one_cut: Option<ScenePlacementRecord>,
-    two_cuts: Option<ScenePlacementRecord>,
-    three_cuts: Option<ScenePlacementRecord>,
+    one_cut: Option<ValidationMesh>,
+    two_cuts: Option<ValidationMesh>,
+    three_cuts: Option<ValidationMesh>,
     original_shading: Option<u8>,
     verified_object: bool,
     original_view: Option<(Vec3, f32, f32, f32)>,
@@ -88,8 +88,7 @@ impl SubdivisionFixture {
             return Err("细分参数预览改写了作者记录、修订或历史".into());
         }
         let edit = world.resource::<MeshEditState>();
-        let preview = edit.subdivision_preview_for_validation()
-            .map(|(options, record, valid)| (options, record.clone(), valid));
+        let preview = edit.subdivision_preview_for_validation();
         match self.phase {
             Open if edit.selected_count() == 6 => {
                 if click(world, None, pulse) {
@@ -103,7 +102,7 @@ impl SubdivisionFixture {
             }
             OneCut => {
                 if let Some((options, candidate, true)) = preview {
-                    if options.cuts != 1 || mesh_counts(&candidate)? != [26, 48, 24] || !adopted_preview(edit, &candidate) {
+                    if options.cuts != 1 || candidate.counts() != [26, 48, 24] {
                         return Err("完整立方体的默认一刀没有生成已发布的 26 点／24 面网格".into());
                     }
                     if self.verified_object {
@@ -123,7 +122,7 @@ impl SubdivisionFixture {
                 if let Some((options, candidate, valid)) = preview
                     && options.cuts == 2
                 {
-                    if !valid || mesh_counts(&candidate)? != [56, 108, 54] || !adopted_preview(edit, &candidate) {
+                    if !valid || candidate.counts() != [56, 108, 54] {
                         return Err("两刀没有从冻结来源重新生成已发布的 56 点／54 面网格".into());
                     }
                     if validation_mesh_button(world, Some(MeshEditAction::SubdivisionCutsDelta(1))).is_some_and(|entity| {
@@ -156,7 +155,7 @@ impl SubdivisionFixture {
                 if let Some((options, candidate, true)) = preview
                     && options.cuts == 3
                 {
-                    if mesh_counts(&candidate)? != [98, 192, 96] || !adopted_preview(edit, &candidate) {
+                    if candidate.counts() != [98, 192, 96] {
                         return Err("三切未发布完整 98 点／96 面网格".into());
                     }
                     if click(world, Some(MeshEditAction::SubdivisionCutsDelta(-1)), pulse) {
@@ -169,7 +168,7 @@ impl SubdivisionFixture {
                 if let Some((options, candidate, true)) = preview
                     && options.cuts == 2
                 {
-                    if self.two_cuts.as_ref() != Some(&candidate) || !adopted_preview(edit, &candidate) {
+                    if self.two_cuts.as_ref() != Some(&candidate) {
                         return Err("调回两切后候选没有精确回到原值".into());
                     }
                     if click(world, Some(MeshEditAction::SubdivisionCutsDelta(1)), pulse) {
@@ -181,7 +180,7 @@ impl SubdivisionFixture {
                 if let Some((options, candidate, true)) = preview
                     && options.cuts == 3
                 {
-                    if self.three_cuts.as_ref() != Some(&candidate) || !adopted_preview(edit, &candidate) {
+                    if self.three_cuts.as_ref() != Some(&candidate) {
                         return Err("恢复三切没有从冻结源产生精确同一结果".into());
                     }
                     if click(world, Some(MeshEditAction::Confirm), pulse) {
@@ -190,7 +189,8 @@ impl SubdivisionFixture {
                 }
             }
             AdoptDense if !edit.moving() => {
-                if self.three_cuts.as_ref() != Some(current) || undo != source_undo + 1 || redo != 0 || revision == *source_revision {
+                if (edit.active() && !edit.input_ready()) || current == source { return Ok(None); }
+                if (edit.active() && self.three_cuts != edit.validation_mesh()) || undo != source_undo + 1 || redo != 0 || revision == *source_revision {
                     return Err("三切确认未一次性写入完整网格和一条历史".into());
                 }
                 if !edit.owns_mouse() {
@@ -200,7 +200,7 @@ impl SubdivisionFixture {
                 }
             }
             ObjectMode if !edit.owns_mouse() => {
-                if !displayed_object(world, current) {
+                if !displayed_object(world, current, 192) {
                     return Ok(None);
                 }
                 let camera = world.resource::<SceneEditorViewportState>().camera;
@@ -219,7 +219,7 @@ impl SubdivisionFixture {
                 if let Some(result) = result {
                     world.remove_resource::<Capture>();
                     result?;
-                    if world.resource::<MeshEditState>().active() || !displayed_object(world, current) {
+                    if world.resource::<MeshEditState>().active() || !displayed_object(world, current, 192) {
                         return Err("对象截图期间实际网格不可见".into());
                     }
                     if let Some(shading) = self.original_shading.take() {
@@ -236,14 +236,20 @@ impl SubdivisionFixture {
                 self.phase = Reenter;
             }
             Reenter => {
-                if edit.active() {
-                    self.phase = Open;
+                if edit.input_ready() {
+                    if edit.kind != crate::authoring::mesh_edit::MeshElementKind::Face {
+                        click(world, Some(MeshEditAction::Kind(crate::authoring::mesh_edit::MeshElementKind::Face)), pulse);
+                    } else {
+                        world.resource_mut::<MeshEditState>().request = Some(MeshEditAction::SelectAll);
+                        self.phase = Open;
+                    }
                 } else if !edit.owns_mouse() && !world.resource::<SceneEditorNumericScrubMouseGuard>().blocked() {
                     click(world, Some(MeshEditAction::Toggle), pulse);
                 }
             }
             Adopt if !edit.moving() => {
-                if self.one_cut.as_ref() != Some(current) || undo != source_undo + 1 || redo != 0 || revision == *source_revision {
+                if !edit.input_ready() || current == source { return Ok(None); }
+                if self.one_cut != edit.validation_mesh() || undo != source_undo + 1 || redo != 0 || revision == *source_revision {
                     return Err("细分确认没有一次性采用真实候选并只新增一条撤销".into());
                 }
                 let (center, extent, yaw, pitch) = self.original_view.ok_or("没有冻结原相机位置")?;
@@ -267,12 +273,6 @@ fn mesh_counts(record: &ScenePlacementRecord) -> Result<[usize; 3], String> {
     Ok([mesh.vertices().len(), mesh.edges().len(), mesh.faces().len()])
 }
 
-fn adopted_preview(edit: &MeshEditState, candidate: &ScenePlacementRecord) -> bool {
-    edit.embedded_preview.as_ref().is_some_and(|applied| {
-        applied.placement_id == candidate.id && applied.target == candidate.asset_target
-    }) // 发布态只由原预览绘制入口采用后产生，可以证明看到的是正式候选。
-}
-
 fn click(world: &mut World, action: Option<MeshEditAction>, pulse: &mut Option<Entity>) -> bool {
     let Some(entity) = validation_mesh_button(world, action).filter(|&entity| super::ui_visible(world, entity)) else {
         return false;
@@ -291,19 +291,25 @@ fn undo_button(world: &mut World, pulse: &mut Option<Entity>) -> bool {
     true
 }
 
-fn displayed_object(world: &mut World, record: &ScenePlacementRecord) -> bool {
+/// 参数网格与原生图元的挂载层级不同。按同一摆放根、可见性和真实索引数确认模型已采用。
+pub(super) fn displayed_object(world: &mut World, record: &ScenePlacementRecord, triangles: usize) -> bool {
     use bevy::camera::primitives::Aabb;
-    let count = record.asset_target.editable_geometry().map_or(0, |geometry| geometry.triangles().len() * 3);
     let root = world.query::<(Entity, &feathrise_scene::ScenePlacementInstance)>().iter(world)
         .find_map(|(root, instance)| (instance.is_active() && instance.id() == record.id
-            && instance.asset_target() == record.asset_target
-            && feathrise_scene::builtin_placement_visual_ready(world, root)).then_some(root));
-    root.and_then(|root| world.get::<Children>(root)).is_some_and(|children| {
-        let meshes = world.resource::<Assets<Mesh>>();
-        children.iter().any(|entity| world.get::<InheritedVisibility>(entity).is_some_and(|value| value.get())
+            && instance.asset_target() == record.asset_target).then_some(root));
+    let Some(root) = root else { return false; };
+    let mut pending = vec![root];
+    let meshes = world.resource::<Assets<Mesh>>();
+    while let Some(entity) = pending.pop() {
+        if world.get::<InheritedVisibility>(entity).is_some_and(|value| value.get())
             && world.get::<Aabb>(entity).is_some() && world.get::<Mesh3d>(entity)
-                .and_then(|mesh| meshes.get(&mesh.0)).is_some_and(|mesh| mesh.count_vertices() == count))
-    })
+                .and_then(|mesh| meshes.get(&mesh.0)).is_some_and(|mesh|
+                    mesh.indices().map_or_else(|| mesh.count_vertices(), |indices| indices.len()) == triangles * 3) {
+            return true;
+        }
+        if let Some(children) = world.get::<Children>(entity) { pending.extend(children.iter()); }
+    }
+    false
 }
 
 fn capture(world: &mut World, name: &'static str) -> Result<(), String> {

@@ -127,6 +127,26 @@ pub(crate) fn refresh_gltf_browser_cache(
     }
 
     let previous = state.picked_file.as_ref().map(|row| row.file.clone());
+    // 先用旧目录确认选中的是对象本身。首次建模及其撤销会切换虚拟创建行与真实节点，
+    // 旧行号不能继承，仍选中同一摆放。只读子行和其他对象继续按原目录规则重新核验。
+    let source_edits = session.draft.as_ref().map(|draft| &draft.source_glb_edits);
+    let source_changed = source_edits.map_or(!state.source_glb_edits.0.is_empty(), |edits|
+        state.source_glb_edits.verify_current(edits).is_err());
+    if source_changed && previous.is_some() && let Some(draft) = &session.draft
+        && state.observation.draft_scene_id.as_deref() == Some(draft.scene_id.as_str())
+        && let Some(id) = state.transform_placement_id()
+        && [
+            draft.source_glb_edits.surface_change_since(&state.source_glb_edits),
+            state.source_glb_edits.surface_change_since(&draft.source_glb_edits),
+        ].into_iter().flatten().any(|change| {
+            change.before.id == id && change.after.id == id
+                && change.before.asset_target.is_builtin_mesh() && !change.after.asset_target.is_builtin_mesh()
+                && draft.placements.placements.get(change.index).is_some_and(|r| r == &change.before || r == &change.after)
+        })
+    {
+        let id = id.to_owned();
+        state.select_primitive_placement_from_viewport(id);
+    }
     let invalidated = collect_invalidated_paths(&mut scene_events, &mut state);
     let mut entries_changed = invalidate_cached_paths(&mut state, invalidated);
     if let Some(sidebar) = sidebar && state.compact_tree != sidebar.scene_tree.compact {
@@ -142,9 +162,8 @@ pub(crate) fn refresh_gltf_browser_cache(
         }
         entries_changed = true; // 仅更新主 GLB 内容的保存不会改变摆放签名。
     }
-    let source_edits = session.draft.as_ref().map(|draft| &draft.source_glb_edits);
     let mut released_source_pick = false;
-    if source_edits.map_or(!state.source_glb_edits.0.is_empty(), |edits| state.source_glb_edits.verify_current(edits).is_err()) {
+    if source_changed {
         let previous = std::mem::replace(&mut state.source_glb_edits, source_edits.cloned().unwrap_or_default());
         released_source_pick = state.picked_file.as_ref().is_some_and(|row| row.instance.as_ref()
             .and_then(|id| state.placement_asset_paths.get(id)).and_then(|path| previous.version(path))

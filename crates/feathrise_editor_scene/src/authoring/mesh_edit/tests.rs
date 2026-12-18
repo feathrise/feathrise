@@ -307,13 +307,14 @@ fn blender_handoff_waits_for_the_active_builtin_mesh_gesture_and_leaves_other_gl
     use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, reserve_blender};
     let (mut app, _, node) = app();
     let root = feathrise_editor_core::workspace_asset_root();
+    enter(&mut app, node);
     let main = {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         let draft = session.draft.as_mut().unwrap();
+        // 锁测试只需要主文件的归属，不从磁盘读取虚构的夹具文件。
         draft.placement_glb_hash = Some("fixture".into());
         root.join(draft.placements_path())
     };
-    enter(&mut app, node);
     press(&mut app, KeyCode::KeyG);
     fixture::step(&mut app, node, Vec2::ZERO);
     let _other = reserve_blender(app.world_mut(), &root.join("models/other.glb")).unwrap();
@@ -914,7 +915,8 @@ fn configured_save_discards_only_unconfirmed_preview_and_uses_existing_save_requ
             press(&mut app, KeyCode::KeyK);
             fixture::step(&mut app, node, Vec2::new(0.04, 0.01));
         }
-        assert!(!app.world().resource::<MeshEditState>().active());
+        let state = app.world().resource::<MeshEditState>();
+        assert!(state.active() && !state.moving() && !state.selected.is_empty());
         assert!(app.world().resource::<SceneEditorState>().save_requested);
         assert_eq!(current(&app), &before);
         assert!(
@@ -974,7 +976,7 @@ fn save_cancels_stale_scene_glb_gesture_without_consuming_the_shortcut() {
         movement.before = preview.clone();
         movement.preview = preview;
         state.target = Some(EditTarget::Native(NativeTarget { origin, root, node: 0, entity: root,
-            world: Mat4::IDENTITY, source: Some(source), author: None, pending_commit: None, pending_selection: None }));
+            world: Mat4::IDENTITY, source: Some(source), convert_recipe: false, pending_commit: None, pending_selection: None }));
     }
     let before = current(&app).clone();
     press(&mut app, KeyCode::ControlLeft);

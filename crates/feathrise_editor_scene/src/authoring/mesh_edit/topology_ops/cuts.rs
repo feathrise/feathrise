@@ -15,18 +15,19 @@ pub(in super::super) fn loop_cut_record(
     selected: &MeshSelection,
     factor: f32,
 ) -> Result<ScenePlacementRecord, String> {
-    loop_cut_record_in(before, kind, selected, factor, None)
+    Ok(loop_cut_record_in(before, kind, selected, factor, None)?.0)
 }
 
 pub(in super::super) fn loop_cut_record_in(
     before: &ScenePlacementRecord, kind: MeshElementKind, selected: &MeshSelection,
     factor: f32, world: Option<Mat4>,
-) -> Result<ScenePlacementRecord, String> {
+) -> Result<(ScenePlacementRecord, MeshSelection), String> {
     // 线性插值与实例仿射变换可交换；本地计算避免世界坐标再量化改变原切点。
     let work = MeshWork::from_local_record_in(before, world)?;
     match super::loop_cut::loop_cut_work(work, kind, selected, factor)? {
-        Some((work, _, _)) => work.finish_local(before),
-        None => Ok(before.clone()),
+        // 环切只新增点，原点全部保留，量化后仍可按共享算法给出的切点号选取新边。
+        Some((work, _, points)) => Ok((work.finish_local(before)?, points)),
+        None => Ok((before.clone(), MeshSelection::default())),
     }
 }
 

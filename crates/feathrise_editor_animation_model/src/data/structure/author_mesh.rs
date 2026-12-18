@@ -1,7 +1,7 @@
 //! 文件工作区中对场景作者节点的受检网格事务。
 
 use super::AnimationDocument;
-use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord, read_scene_author_mesh_node, replace_scene_author_mesh};
+use feathrise_scene_content::{ScenePlacementRecord, read_scene_author_mesh_node};
 
 impl AnimationDocument {
     /// 后台读取已受检结构快照。表面转换和撤销都能合法改变网格类型，磁盘身份另由文件事务核对。
@@ -15,27 +15,6 @@ impl AnimationDocument {
             (None, None) => Ok(None),
             _ => Err("场景作者节点的来源和草稿身份不一致".into()),
         }
-    }
-
-    /// 合并未保存的动画草稿后，仅以正式作者补丁更换目标网格，并保留原磁盘基线。
-    pub fn edit_author_mesh_if_changed(
-        &self, node: usize, id: &str, before: &ScenePlacementAssetTarget, after: &ScenePlacementAssetTarget,
-    ) -> Result<Option<Self>, String> {
-        // 与当前受检的结构快照逐节点核对，先编辑动画不能绕过作者身份。
-        if !self.source.structure.has_scene_marker()? { return Err("来源中的场景作者节点已变化".into()); }
-        let source = read_scene_author_mesh_node(&self.source.bytes, node)?
-            .ok_or("来源中的场景作者节点已变化")?;
-        if source.id != id { return Err("来源中的场景作者节点身份已变化".into()); }
-        let previous = self.encode()?;
-        let current = read_scene_author_mesh_node(&previous, node)?
-            .ok_or("场景作者网格草稿已变化")?;
-        if current.id != id || &current.asset_target != before {
-            return Err("场景作者网格来源已变化，请重新进入编辑".into());
-        }
-        let Some(updated) = replace_scene_author_mesh(&previous, node, id, before, after)? else {
-            return Ok(None);
-        };
-        self.rebase_structure(updated)
     }
 }
 
@@ -68,20 +47,26 @@ mod tests {
         creation.apply(&mut document, true).unwrap();
         document.clips[0].name = "未保存动作".into();
         let expected = &scene.placements[0].asset_target;
-        let geometry = expected.editable_geometry().unwrap();
-        let vertices = geometry.vertices().iter().map(|point| [point[0] + 200, point[1], point[2]]).collect();
-        let changed = expected.with_editable_geometry(geometry.with_vertices(vertices).unwrap()).unwrap();
-        let next = document.edit_author_mesh_if_changed(1, "a", expected, &changed).unwrap().unwrap();
+        assert!(document.edit_surface_if_changed(1, |_| Ok(false)).unwrap().is_none());
+        assert!(document.scene_author_mesh_node(1).unwrap().is_some());
+        let next = document.edit_surface_if_changed(1, |draft| {
+            let mesh = draft.node(1)?.mesh.unwrap();
+            let (positions, indices) = draft.primitive_geometry(1, 0)?;
+            let moved: Vec<_> = positions.iter().map(|&p| p + bevy::math::Vec3::X * 0.000125).collect();
+            draft.replace_mesh_positions(1, mesh, &[crate::data::PrimitivePositionEdit {
+                primitive: 0, expected_positions: &positions, expected_indices: &indices, positions: &moved,
+            }])
+        }).unwrap().unwrap();
         assert_eq!(next.clips[0].name, "未保存动作");
         assert_eq!(next.disk_bytes().as_ref(), bytes);
         assert!(Arc::ptr_eq(&next.source_identity, &document.source_identity));
         let encoded = next.encode().unwrap();
         assert!(encoded.ends_with(b"EXT1abcd"));
-        assert_eq!(read_scene_author_mesh_node(&encoded, 1).unwrap().unwrap().asset_target, changed);
+        assert!(read_scene_author_mesh_node(&encoded, 1).unwrap().is_none());
         assert_eq!(read_scene_author_mesh_node(&encoded, 2).unwrap().unwrap().asset_target, *expected);
-        assert!(next.edit_author_mesh_if_changed(1, "a", &changed, &changed).unwrap().is_none());
-        assert!(next.edit_author_mesh_if_changed(1, "a", expected, &changed).is_err());
-        assert!(document.edit_author_mesh_if_changed(1, "b", expected, &changed).is_err());
-        assert!(document.edit_author_mesh_if_changed(2, "a", expected, &changed).is_err());
+        let positions = |doc: &AnimationDocument| doc.inspect_structure(|draft| draft.primitive_geometry(1, 0)).unwrap().0;
+        for (a,b) in positions(&document).iter().zip(positions(&next)) {
+            assert_eq!(a.x + 0.000125, b.x);
+        }
     }
 }

@@ -289,8 +289,10 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
     if mesh_drag_only() {
         let draft = world.resource::<EditorAuthoringSession>().draft.as_ref()?;
         let cube = draft.placements.placements.iter().find(|record|
-            record.translation == super::POSITION && record.asset_target.editable_geometry().is_some())?;
-        return Some(json!({"cube":cube.id}));
+            record.translation == super::POSITION && record.asset_path == draft.placements_path()
+                && !record.asset_target.is_builtin_mesh())?;
+        let node = draft.motion.main_file()?.scene_node(&cube.id)?;
+        return Some(json!({"cube":cube.id, "node":node.index}));
     }
     if air_wall_only() { return Some(json!({"air_walls": air_wall::walls(world)?})); }
     if environment::enabled() {

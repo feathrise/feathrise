@@ -382,7 +382,7 @@ fn action_available(state: &MeshEditState, action: MeshEditAction) -> bool {
         MeshEditAction::Sculpt(_) => state.sculpt.active.is_some(),
         MeshEditAction::Extrude => state.kind == MeshElementKind::Face && state.selected_count() > 0,
         MeshEditAction::Inset => state.kind == MeshElementKind::Face && state.selected_count() == 1,
-        MeshEditAction::Shape(ShapeEdit::ShadeSmooth | ShapeEdit::RecalculateNormals) => state.native_mesh_parts().is_some(),
+        MeshEditAction::Shape(ShapeEdit::ShadeSmooth) => state.native_mesh_parts().is_some(),
         MeshEditAction::Shape(edit) => edit.unavailable(state.kind, state.selected_count()).is_none(),
         MeshEditAction::ToggleLinearFalloff | MeshEditAction::ProportionalRadius(_) => state.proportional.enabled,
         MeshEditAction::Bevel => state.kind == MeshElementKind::Edge && state.selected_count() > 0,
@@ -595,7 +595,7 @@ pub(super) fn style(
         let display = if hidden { Display::None } else { Display::Flex };
         if node.display != display { node.display = display; }
         let selected = state.as_ref().is_some_and(|state| active && match button.0 {
-            MeshEditAction::Kind(kind) => state.kind == kind,
+            MeshEditAction::Kind(kind) => state.display_kind() == kind,
             MeshEditAction::ToggleSymmetry => state.symmetry_x,
             MeshEditAction::Modifier(ModifierAction::Mirror) => state.modifiers().is_some_and(|m| m.mirror_x),
             MeshEditAction::Modifier(ModifierAction::ToggleBase) => state.modifiers().is_some_and(|m| m.show_base),

@@ -501,7 +501,9 @@ pub fn placement_structure_differs(
 ) -> bool {
     before.id != after.id
         || before.asset_path != after.asset_path
+        // 内置配方的尺寸、点面和材质变化不增删实例。撤销与首次提交都只刷新对象内容。
         || before.asset_target != after.asset_target
+            && !(super::is_builtin_mesh(&before.asset_target) && super::is_builtin_mesh(&after.asset_target))
         || before.building_preset_id != after.building_preset_id // 建筑语义变化要求右侧树及派生空间索引换代。
         || before.courtyard != after.courtyard // 院落归属变化要求成员选择与结构身份换代。
         || before.water_surfaces.len() != after.water_surfaces.len()

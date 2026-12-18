@@ -580,6 +580,9 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
                     key(world, KeyCode::Enter, Key::Enter, None)?;
                     Phase::Committed
                 } else {
+                    if run.entry == Entry::File && (!super::visible_text(world, "网格编辑") || !super::visible_text(world, "点模式")) {
+                        return Err("独立 GLB 拖动时右栏未显示网格编辑与点模式".into());
+                    }
                     let name = if run.entry == Entry::Mesh { "scene-tree-source-glb-mesh.png" } else { "scene-glb-roundtrip-drag.png" };
                     request_screenshot(world, name)?;
                     Phase::Confirm

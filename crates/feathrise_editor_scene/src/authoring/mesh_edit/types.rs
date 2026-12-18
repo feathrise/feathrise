@@ -148,15 +148,16 @@ pub(super) enum EditTarget {
 }
 
 impl EditTarget {
-    /// 每个手势都从已采用的同一版本起算，场景记录保留参数化信息。
+    /// 参数只用于生成初始几何。进入建模后，三种入口冻结完全相同的浮点图元和面角。
     pub fn draft(&self) -> MeshDraft {
-        match self {
-            Self::Scene(target) => MeshDraft::Scene(target.record.clone()),
-            Self::Native(target) => match &target.author {
-                Some(record) => MeshDraft::Scene(record.clone()),
-                None => MeshDraft::Native { source: target.source.clone().expect("活动原生来源已准备"), change: None },
+        let source = match self {
+            Self::Scene(target) => match &target.source {
+                Some(source) => source,
+                None => return MeshDraft::Scene(target.record.clone()),
             },
-        }
+            Self::Native(target) => target.source.as_ref().expect("活动网格已就绪"),
+        };
+        MeshDraft::Native { source: source.clone(), change: None }
     }
 
     pub fn scene(&self) -> Option<&SceneTarget> {
@@ -167,7 +168,7 @@ impl EditTarget {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) struct SceneTarget {
     pub scene_id: SceneId,
     pub index: usize,
@@ -175,6 +176,7 @@ pub(super) struct SceneTarget {
     pub structure_revision: u64,
     pub record: ScenePlacementRecord,
     pub boundary: Option<Arc<SceneBoundaryPath>>,
+    pub source: Option<Arc<NativeSource>>,
 }
 
 #[derive(Clone)]
@@ -186,15 +188,15 @@ pub(super) struct NativeTarget {
     pub entity: Entity,
     pub world: Mat4,
     pub source: Option<Arc<NativeSource>>,
-    /// 场景作者配方仍使用同一多边面工作网格，原生文件只负责其读取和提交。
-    pub author: Option<ScenePlacementRecord>,
+    /// 仅在首次有效提交时从原节点移除创建参数。
+    pub convert_recipe: bool,
     /// 0 表示文件工作区任务，非零值对应场景源事务回执。
     pub pending_commit: Option<u64>,
     /// 新拓扑的选区必须等待对应草稿与画布真正采用后才能发布。
     pub pending_selection: Option<super::selection::SelectionTransfer>,
 }
 
-/// 手势携带完整来源草稿，场景记录与 GLB 浮点图元各保留自己的真实表示。
+/// 普通网格只使用 Native。空气墙的领域记录有独立的持久化契约。
 #[derive(Clone)]
 pub(super) enum MeshDraft {
     Scene(ScenePlacementRecord),
@@ -248,7 +250,6 @@ pub(super) struct MoveConfirmation {
 pub(super) struct ElementMove {
     pub before: MeshDraft,
     pub preview: MeshDraft,
-    pub author_world: Option<Mat4>, // 文件中的作者配方保持局部记录，画面姿态由冻结矩阵提供。
     pub selected_vertices: MeshSelection,
     pub selected_elements: MeshSelection,
     pub symmetry_x: bool,
@@ -268,7 +269,7 @@ pub(super) struct ElementMove {
     pub snapping: feathrise_editor_core::EditorSnapSettings,
     pub visual_mesh: Option<Arc<WorldMesh>>,
     pub visual_origin: Option<Vec3>,
-    pub result_selection: Option<MeshSelection>,
+    pub result_selection: Option<(MeshElementKind, MeshSelection)>,
     /// 仅在后台候选被采用时更新，旧画面可稳定显示到下一份候选完成。
     pub surface_ticket: u64,
     pub last_input: Option<(Vec2, bool, MoveConstraint)>,

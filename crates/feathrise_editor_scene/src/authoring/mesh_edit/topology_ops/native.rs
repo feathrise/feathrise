@@ -64,7 +64,7 @@ impl NativePrimitiveTopology {
     /// 删除和挤出后只回收本次失去引用的角；原始文件自带的孤点保留其原生属性。
     /// 新面身份指向候选角表，必须同步重排，原角属性来源则继续指向输入图元。
     pub(super) fn compact(&mut self, original: &(Vec<Vec3>, Vec<u32>), mut offsets: Option<&mut Vec<Vec3>>,
-        drop_loose: impl Fn(usize) -> bool) {
+        mut work_vertices: Option<&mut Vec<usize>>, drop_loose: impl Fn(usize) -> bool) {
         let mut used = vec![false; self.positions.len()];
         for (i, slot) in used[..original.0.len()].iter_mut().enumerate() { *slot = !drop_loose(i); }
         for &i in &original.1 { used[i as usize] = false; }
@@ -77,11 +77,13 @@ impl NativePrimitiveTopology {
             remap[i] = next as u32;
             self.vertices.swap(next, i);
             self.positions.swap(next, i);
+            if let Some(ids) = work_vertices.as_mut() { ids.swap(next, i); }
             if let Some(values) = offsets.as_mut() { values.swap(next, i); }
             next += 1;
         }
         self.vertices.truncate(next);
         self.positions.truncate(next);
+        if let Some(ids) = work_vertices { ids.truncate(next); }
         if let Some(values) = offsets { values.truncate(next); }
         for index in &mut self.indices { *index = remap[*index as usize]; }
         for vertex in &mut self.vertices {
@@ -362,7 +364,7 @@ fn topology_from_work(
     let source_faces = mesh.source_faces().ok_or("原生网格缺少面来源")?;
     if work.faces.len() != parent_faces.len() { return Err("拓扑结果缺少原面身份".into()); }
 
-    // 保留所有原顶点（包括未被面引用的顶点），以免删除其附属属性与形态数据。
+    // 先以原图元编号生成面，完成后仅回收本次失去引用的角，保留源文件自带的孤点。
     let mut output = primitives.iter().map(|(positions, _)| NativePrimitiveTopology {
         faces: Vec::new(),
         vertices: (0..positions.len()).map(VertexSource::Original).collect(),
@@ -433,6 +435,9 @@ fn topology_from_work(
         for t in cursors[p]..indices.len()/3 {
             if !used[p][t] { output[p].indices.extend_from_slice(&indices[t*3..t*3+3]); }
         }
+        // 多边面重建会让原对角线的重复面角失去引用。同步压实选区与形态来源，避免生成孤点。
+        output[p].compact(&primitives[p], output_offsets.as_mut().and_then(|v| v[p].as_mut()),
+            Some(&mut work_vertex[p]), |_| false);
     }
     Ok((output, work_vertex, output_offsets))
 }
@@ -680,6 +685,23 @@ mod tests {
         verify(&subdivide_native(&parts, &mesh, world, face, &selected, SubdivisionOptions::default(), None).unwrap().mesh, 4);
         verify(&inset_native(&parts, &mesh, world, face, &selected, 0.1, None).unwrap().unwrap().mesh, 5);
         verify(&super::super::extrusion::extrude_native(&parts, &mesh, world, &selected, 0.2, None).unwrap().unwrap().mesh, 5);
+    }
+
+    #[test]
+    fn subdividing_a_quad_with_split_diagonal_corners_leaves_no_new_loose_vertices() {
+        // GLB 可以为每个三角单独存角。细分后只有原本就孤立的点可以继续独立存在。
+        let quad = vec![Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::ZERO, Vec3::X + Vec3::Y, Vec3::Y];
+        let primitives = vec![(quad, vec![0, 1, 2, 3, 4, 5])];
+        let mut source = original_topology(&primitives);
+        source[0].faces.push(feathrise_editor_animation_model::data::EditFace {
+            primitive: 0, boundary: vec![0, 1, 2, 5], triangles: vec![0, 1],
+        });
+        let mesh = output_mesh(&source, None, Mat4::IDENTITY).unwrap();
+        assert_eq!(mesh.vertices.len(), 4);
+        let result = subdivide_native(&primitives, &mesh, Mat4::IDENTITY,
+            MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
+        assert_eq!((result.mesh.vertices.len(), result.mesh.edges().len(), result.mesh.faces().len()), (9, 12, 4));
+        assert_eq!(result.mesh.source_faces().unwrap().len(), 8);
     }
 
     #[test]

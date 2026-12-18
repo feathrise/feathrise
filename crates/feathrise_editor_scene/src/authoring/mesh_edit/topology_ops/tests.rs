@@ -368,13 +368,24 @@ fn loop_cut_scene_and_glb_share_real_triangle_topology_under_instance_transforms
         let native_edge = mesh.edges().iter().position(|edge|
             *edge == mesh::edge(source[a as usize], source[c as usize])).unwrap();
         for factor in [0.25, 0.5] {
-            let scene = loop_cut_record_in(&before, MeshElementKind::Edge,
+            let (scene, points) = loop_cut_record_in(&before, MeshElementKind::Edge,
                 &MeshSelection::from(scene_edge), factor, Some(world)).unwrap();
             let native = loop_cut_native(&primitives, &mesh, world, MeshElementKind::Edge,
                 &MeshSelection::single(native_edge), factor, None).unwrap().unwrap();
             let output = &native.primitives[0];
             let half_mm = |point: Vec3| point.to_array().map(|value| (value * 2000.0).round() as i32);
             let scene_geometry = geometry(&scene);
+            let scene_mesh = crate::authoring::mesh_edit::mesh_geometry::world_mesh_in(&scene, Some(world)).unwrap();
+            let ring = scene_mesh.convert_selection(MeshElementKind::Vertex, MeshElementKind::Edge, &points);
+            let segments = |m: &crate::authoring::mesh_edit::mesh_geometry::WorldMesh, selection: &MeshSelection| {
+                selection.iter().map(|i| {
+                    let mut ends = m.edges()[i].map(|v| half_mm(m.vertices[v]));
+                    ends.sort_unstable();
+                    ends
+                }).collect::<BTreeSet<_>>()
+            };
+            assert_eq!(ring.len(), 2);
+            assert_eq!(segments(&scene_mesh, &ring), segments(&native.mesh, &native.selected));
             let scene_points = scene_geometry.vertices().iter().copied().collect::<BTreeSet<_>>();
             let native_points = output.positions.iter().copied().map(half_mm).collect::<BTreeSet<_>>();
             assert_eq!(scene_points, native_points);

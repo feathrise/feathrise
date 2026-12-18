@@ -131,6 +131,7 @@ pub(crate) fn apply_undo_redo(
         Option<ResMut<crate::ui::scene_objects::SceneObjectState>>,
         Option<ResMut<crate::ui::gltf_browser::EditorGltfBrowserState>>,
         Option<Res<crate::ui::scene_motion::Workbench>>,
+        Option<ResMut<crate::authoring::mesh_edit::MeshEditState>>,
         Option<Res<FileWriteReservations>>), // 外部作者整笔和图层样本事务完成前保持原历史顺序。
     mut commands: Commands,
     asset_server: Res<AssetServer>,
@@ -147,7 +148,7 @@ pub(crate) fn apply_undo_redo(
     placement_roots: Query<(Entity, &ScenePlacementInstance)>, // 共享活动门决定唯一可写正式批次，不能依赖分帧清理标记。
     handoff: Res<WaterFileHandoff>, // 保存候选在途时只拒绝网格水PlacementChanged。
 ) {
-    let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects, mut browser, scene_motion, files) = domain_state;
+    let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects, mut browser, scene_motion, mesh_edit, files) = domain_state;
     // 拖键松手后的异步事务先入历史，紧跟的撤销才能正确作用在本次手势。
     if scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
     if scene_objects.as_ref().is_some_and(|state| state.managing()) { return; } // 读取完整元数据前保留原历史意图。
@@ -1305,13 +1306,13 @@ pub(crate) fn apply_undo_redo(
         _ => false,
     };
     if undoing {
-        session.redo.push(entry);
+        session.redo.push(entry.clone());
         editor.status = "已撤销上一项作者操作".to_owned();
     } else {
         if command_uses_bounded_water_history(&entry) {
-            session.push_redone_bounded_water_history(entry);
+            session.push_redone_bounded_water_history(entry.clone());
         } else {
-            session.undo.push(entry);
+            session.undo.push(entry.clone());
         }
         editor.status = "已重做作者操作".to_owned();
     }
@@ -1322,6 +1323,13 @@ pub(crate) fn apply_undo_redo(
         editor.dirty = global_environment.dirty || session.has_scene_changes(); // 顶部脏状态汇总两份独立作者文件。
     } else if placement_structure_changed {
         session.mark_placement_structure_changed(&mut editor); // 命令已经完整采用后才发布新结构代次。
+        if let EditorCommand::SourceGlbsChanged { before, after, .. } = command
+            && let Some(change) = after.surface_change_since(before)
+            && let Some(mut edit) = mesh_edit
+        {
+            let (previous, current) = if undoing { (&change.after, &change.before) } else { (&change.before, &change.after) };
+            edit.reload_scene_history(&session, change.index, previous, current);
+        }
     } else if let Some((placement_structure_changed, terrain_changed)) = building_terrain_changed {
         session.mark_building_terrain_changed(
             &mut editor,
@@ -1386,6 +1394,12 @@ pub(crate) fn apply_undo_redo(
         session.mark_boundaries_changed(&mut editor); // 松手或按钮完成后只重建一次完整静态碰撞。
     } else {
         session.mark_changed(&mut editor);
+        if let EditorCommand::PlacementChanged { record_index, before, after } = command
+            && let Some(mut edit) = mesh_edit
+        {
+            let (previous, current) = if undoing { (after, before) } else { (before, after) };
+            edit.reload_scene_history(&session, *record_index, previous, current);
+        }
     }
     if let Some(updates) = courtyard_world_updates {
         crate::authoring::courtyards::queue_visual_sync(

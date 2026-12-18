@@ -1,6 +1,6 @@
 //! 网格编辑后台只保留一项在途工作和最新请求。取消后旧任务结清前仍占用席位。
 
-use super::{geometry::{WorldMesh, world_mesh, world_mesh_in}, native_source::NativeSource, selection::MeshSelection, types::MeshDraft};
+use super::{geometry::{WorldMesh, world_mesh}, native_source::NativeSource, selection::MeshSelection, types::MeshDraft};
 use crate::viewport::placement_move::MoveCamera;
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task, TaskPool, futures::check_ready}};
 use feathrise_scene_content::ScenePlacementRecord;
@@ -20,15 +20,15 @@ pub(super) enum JobKind {
 }
 
 pub(super) enum Prepared {
-    SurfaceLoaded(Box<super::surface::SurfaceEntry>, Option<super::MeshEditAction>),
+    SurfaceLoaded(Arc<crate::authoring::source_glbs::surface::SurfaceDraft>, Option<super::MeshEditAction>),
     Checked(super::modeling::Inspection),
     LoopSelection(Arc<WorldMesh>, MeshSelection),
     SurfaceChanged(Option<Box<crate::authoring::source_glbs::surface::SurfaceCommit>>, super::selection::SelectionTransfer),
     PaintSample(Arc<NativeSource>, [u8; 3]),
     MaterialNodes(Arc<NativeSource>, super::material_nodes::NodePanel),
     Texture(Arc<[u8]>),
-    Source { record: ScenePlacementRecord, mesh: Arc<WorldMesh> },
-    NativeSource { source: Arc<NativeSource>, mesh: Arc<WorldMesh>, selected: MeshSelection },
+    NativeSource { source: Arc<NativeSource>, mesh: Arc<WorldMesh>, selected: MeshSelection,
+        scene: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>>, convert_recipe: bool },
     AuthorSource { record: ScenePlacementRecord, mesh: Arc<WorldMesh>, selected: MeshSelection },
     Topology {
         join: Option<super::types::JoinCounts>,
@@ -151,10 +151,6 @@ impl MeshEditJobs {
 
 pub(super) fn prepare_world_mesh(record: &ScenePlacementRecord) -> Result<Arc<WorldMesh>, String> {
     world_mesh(record).map(Arc::new).ok_or_else(|| "数量、拓扑或实例变换无效".into())
-}
-
-pub(super) fn prepare_world_mesh_in(record: &ScenePlacementRecord, world: Option<Mat4>) -> Result<Arc<WorldMesh>, String> {
-    world_mesh_in(record, world).map(Arc::new).ok_or_else(|| "数量、拓扑或实例变换无效".into())
 }
 
 #[cfg(test)]

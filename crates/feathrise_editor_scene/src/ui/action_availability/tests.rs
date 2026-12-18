@@ -691,6 +691,30 @@ fn mesh_edit_keeps_confirmed_save_available_and_disables_object_commands_in_plac
 }
 
 #[test]
+fn mesh_reload_blocks_repeated_history_from_both_toolbar_and_keyboard() {
+    use crate::authoring::mesh_edit::MeshEditState;
+    for (action, shortcut) in [(EditorAction::Undo, EditorShortcutAction::Undo), (EditorAction::Redo, EditorShortcutAction::Redo)] {
+        let mut app = app(true);
+        app.init_resource::<MeshEditState>();
+        let button = button(&mut app, action);
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        session.undo.push(history());
+        session.redo.push(history());
+        app.world_mut().resource_mut::<EditorSettings>().editor_keybindings
+            .assign(shortcut, Some(EditorKeyBinding::plain(KeyCode::KeyK))).unwrap();
+        app.world_mut().resource_mut::<MeshEditState>().activate_for_test();
+        app.update();
+        assert_style(&mut app, button, None);
+        // 上一笔已采用但选区尚在重读时，旧按钮和快捷键不能再让历史栈前进一步。
+        app.world_mut().resource_mut::<MeshEditState>().start_entry_job_for_test();
+        click(&mut app, button);
+        press(&mut app, &[KeyCode::KeyK]);
+        assert_no_requests(&app);
+        assert_style(&mut app, button, Some("请先结束当前弹窗或编辑操作"));
+    }
+}
+
+#[test]
 fn central_ui_document_commands_use_document_save_point_and_history_without_a_scene() {
     let mut state = EditorActionAvailability {
         other_workspace: true,

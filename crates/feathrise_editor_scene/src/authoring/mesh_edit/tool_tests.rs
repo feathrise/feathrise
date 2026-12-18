@@ -493,14 +493,20 @@ fn invalid_handle_release_keeps_the_last_valid_vertex_preview_once() {
             if old == &before && after == &last));
 
         fixture::step(&mut app, node, Vec2::ZERO);
-        run_mesh_action(&mut app, node, MeshEditAction::Toggle);
         super::workflows::install_history(&mut app);
-        app.world_mut().resource_mut::<SceneEditorState>().undo_requested = true;
-        crate::authoring::drive_undo_redo_to_completion(&mut app);
-        assert_eq!(current(&app), &before);
-        app.world_mut().resource_mut::<SceneEditorState>().redo_requested = true;
-        crate::authoring::drive_undo_redo_to_completion(&mut app);
-        assert_eq!(current(&app), &last);
+        // 不离开编辑模式就撤销和重做，应能沿用原选点继续拖动。
+        for (undo, expected) in [(true, &before), (false, &last)] {
+            let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+            editor.undo_requested = undo;
+            editor.redo_requested = !undo;
+            crate::authoring::drive_undo_redo_to_completion(&mut app);
+            step_until_ready(&mut app, node, Vec2::ZERO);
+            assert_eq!(current(&app), expected);
+            let edit = app.world().resource::<MeshEditState>();
+            assert!(edit.active(), "历史操作不应退出当前网格");
+            assert_eq!(edit.selected, 1 << 7);
+            assert!(edit.world_mesh.as_ref().unwrap().matches_record_in(expected, None));
+        }
     }
 }
 

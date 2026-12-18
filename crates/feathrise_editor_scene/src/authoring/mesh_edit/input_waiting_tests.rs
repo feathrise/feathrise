@@ -37,7 +37,7 @@ fn waiting_app() -> (App, Entity, Entity, Entity) {
     state.world_mesh = Some(mesh);
     state.target = Some(EditTarget::Native(NativeTarget {
         origin, root, node: 0, entity: root, world: Mat4::IDENTITY, source: Some(Arc::new(native)),
-        author: None, pending_commit: None, pending_selection: None,
+        convert_recipe: false, pending_commit: None, pending_selection: None,
     }));
     app.insert_resource(TestSceneFrame(frame));
     (app, root, node, window)
@@ -126,7 +126,6 @@ fn native_edge_loop_requests_bridge_two_skin_boundaries_and_reopen_as_quads() {
         // 夹具只提供已读回的来源。扩选、桥接及候选生成走真实输入与有界任务。
         let mut state = app.world_mut().resource_mut::<MeshEditState>();
         let Some(EditTarget::Native(target)) = state.target.as_mut() else { unreachable!() };
-        target.author = None;
         target.source = Some(Arc::new(native));
         state.kind = MeshElementKind::Edge;
         state.selected = (0..2).map(|face| (0..6).find(|&e| mesh.edge_faces(e).next() == Some(face)).unwrap()).collect();

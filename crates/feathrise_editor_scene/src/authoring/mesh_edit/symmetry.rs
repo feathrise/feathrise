@@ -3,7 +3,6 @@
 use super::{geometry::{WorldMesh, point_key}, native_source::NativeSource, operation_preview::NativePositionTransform,
     selection::MeshSelection, types::{ElementMove, MeshDraft, MeshElementKind}};
 use bevy::math::Vec3;
-use feathrise_scene_content::ScenePlacementRecord;
 use std::collections::{HashMap, HashSet};
 
 fn mirror(v: Vec3) -> Vec3 { Vec3::new(-v.x, v.y, v.z) }
@@ -41,28 +40,20 @@ pub(super) fn extrusion_selection(movement: &ElementMove, mesh: &WorldMesh) -> R
     Ok(faces)
 }
 
-pub(super) fn sync_scene(movement: &ElementMove, before: &ScenePlacementRecord, mut after: ScenePlacementRecord,
-    affected: &MeshSelection)
-    -> Result<ScenePlacementRecord, String> {
-    if !movement.symmetry_x { return Ok(after); }
-    let original = before.asset_target.editable_geometry().ok_or("作者网格已变化")?;
-    let mut vertices = after.asset_target.editable_geometry().ok_or("候选网格已变化")?.vertices().to_vec();
+pub(super) fn sync_scene(original: &[[i32; 3]], vertices: &mut [[i32; 3]], affected: &MeshSelection, active: &MeshSelection) {
     let reflect = |[x,y,z]: [i32; 3]| [-x,y,z];
     let mut targets = HashMap::new();
     for i in affected.iter() {
-        let p = original.vertices()[i];
+        let p = original[i];
         if p[0] == 0 { vertices[i][0] = 0; }
-        else { targets.insert(reflect(p), (reflect(vertices[i]), movement.selected_vertices.contains(i))); }
+        else { targets.insert(reflect(p), (reflect(vertices[i]), active.contains(i))); }
     }
-    for (i, p) in original.vertices().iter().enumerate() {
-        if let Some(&(point, active)) = targets.get(p) && takes_mirror(affected.contains(i),
-            movement.selected_vertices.contains(i), active, p[0] < 0) {
+    for (i, p) in original.iter().enumerate() {
+        if let Some(&(point, other_active)) = targets.get(p)
+            && takes_mirror(affected.contains(i), active.contains(i), other_active, p[0] < 0) {
             vertices[i] = point;
         }
     }
-    if vertices == original.vertices() { return Ok(before.clone()); }
-    after.asset_target = before.asset_target.with_editable_geometry(original.with_vertices(vertices)?)?;
-    Ok(after)
 }
 
 /// 主动选区优先于对侧衰减带。同级两侧同时命中时保持原来的 +X 主动侧规则。

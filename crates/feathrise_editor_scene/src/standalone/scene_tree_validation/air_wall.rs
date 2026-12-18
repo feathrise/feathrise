@@ -53,6 +53,10 @@ pub(in crate::standalone::validation_fixture) enum Step {
     GridDrag(u8),
     GridReleased,
     GridReleasedCapture,
+    GridHistory(EditorAction),
+    GridHistoryClick(EditorAction, Entity, u8),
+    GridHistoryApplied(EditorAction),
+    GridRedoneCapture,
     Module(u8),
     Tool(u8),
     Create(u8),
@@ -129,7 +133,12 @@ struct DeleteProof {
 struct WallPointer((Entity, DVec2, DVec2));
 
 #[derive(Resource)]
-struct GridPreview(feathrise_scene_content::ScenePlacementRecord, usize);
+struct GridPreview {
+    before: Vec<[f32; 3]>,
+    positions: Vec<[f32; 3]>,
+    undo_len: usize,
+    vertex: usize,
+}
 
 pub(super) fn walls(world: &World) -> Option<Value> {
     let paths = &world
@@ -485,7 +494,10 @@ pub(super) fn advance(
         }
         Step::GridPoint(frame) => {
             let edit = world.resource::<MeshEditState>();
-            if !edit.active() { return Ok(None); }
+            if !edit.input_ready() { return Ok(None); }
+            if edit.mesh_counts() != Some([8, 12, 6]) || edit.native_mesh_parts().is_none() {
+                return Err("内置立方体没有按八点、十二边、六个四边面进入浮点网格".into());
+            }
             if frame == 0 && (edit.selected_count() != 0 || edit.kind != crate::authoring::mesh_edit::MeshElementKind::Vertex) {
                 return Err("首次进入普通网格编辑应处在空选的点模式".into());
             }
@@ -576,15 +588,21 @@ pub(super) fn advance(
             }
             if frame >= 3 {
                 let edit = world.resource::<MeshEditState>();
-                let (preview, valid) = edit.scene_preview_for_validation().ok_or("顶点手柄未进入预览")?;
-                // 固定八点按 X 正负成对。首次移动还在原侧，第二次必须恰有一个角点越过对端。
-                let vertices = preview.asset_target.editable_vertices_half_mm().ok_or("预览丢失立方体八点")?;
-                let crossed = vertices.chunks_exact(2).filter(|pair| pair[0][0] > pair[1][0]).count();
-                if !valid || crossed != usize::from(frame == 4) {
-                    return Err(format!("角点穿透预览异常，阶段 {frame}，越过对端 {crossed} 条边，{}", edit.validation_motion_status()));
+                let before = edit.local_positions().ok_or("未读取创建时的浮点图元")?;
+                let Some(parts) = edit.drag_positions() else { return Ok(None); };
+                let positions: Vec<_> = parts.iter().flat_map(|part| part.positions.iter().map(|p| p.to_array())).collect();
+                // 同一控制点可以有多个法线和 UV 角。所有拆角必须一起越过正对的顶点。
+                let changes: Vec<_> = before.iter().zip(&positions).filter(|(a,b)| a != b).collect();
+                if changes.is_empty() || before.len() != positions.len() || changes.iter().any(|(a,b)|
+                    a != &changes[0].0 || b != &changes[0].1 || (a[0] * b[0] < -a[0].powi(2)) != (frame == 4)) {
+                    return Err(format!("角点穿透预览异常，阶段 {frame}，{changes:?}，{}", edit.validation_motion_status()));
                 }
                 if frame == 4 {
-                    world.insert_resource(GridPreview(preview.clone(), world.resource::<EditorAuthoringSession>().undo.len()));
+                    let vertex = (0..8).find(|&i| edit.selected_only(MeshElementKind::Vertex, i))
+                        .ok_or("松手前未保留唯一选点")?;
+                    world.insert_resource(GridPreview {
+                        before, positions, undo_len: world.resource::<EditorAuthoringSession>().undo.len(), vertex,
+                    });
                 }
             }
             drag(world, pointer, if frame < 3 { frame } else { frame - 1 });
@@ -592,11 +610,15 @@ pub(super) fn advance(
         }
         Step::GridReleased => {
             let session = world.resource::<EditorAuthoringSession>();
-            let preview = &world.resource::<GridPreview>().0;
-            if session.revision != *revision + 1 || session.undo.len() != world.resource::<GridPreview>().1 + 1
-                || !matches!(session.undo.last(), Some(EditorCommand::PlacementChanged { before, after, .. })
-                    if before.id == cube && before.asset_target != after.asset_target && after == preview)
-                || world.resource::<MeshEditState>().moving()
+            let preview = world.resource::<GridPreview>();
+            let edit = world.resource::<MeshEditState>();
+            if edit.active() && !edit.input_ready() { return Ok(None); }
+            if session.revision != *revision + 1 || session.undo.len() != preview.undo_len + 1
+                || !matches!(session.undo.last(), Some(EditorCommand::SourceGlbsChanged { before, after, .. })
+                    if after.surface_change_since(before).is_some_and(|d| d.before.id == cube
+                        && d.before.asset_target.is_builtin_mesh() && !d.after.asset_target.is_builtin_mesh()))
+                || edit.local_positions().as_ref() != Some(&preview.positions)
+                || !edit.selected_only(MeshElementKind::Vertex, preview.vertex)
             {
                 return Err(format!("松手未一次提交穿过对端后的顶点位置，{}", world.resource::<SceneEditorState>().status));
             }
@@ -604,9 +626,45 @@ pub(super) fn advance(
             request_screenshot(world, "mesh-vertex-released.png")?;
             Step::GridReleasedCapture
         }
-        Step::GridReleasedCapture if captured(world)? => {
+        Step::GridReleasedCapture if captured(world)? => Step::GridHistory(EditorAction::Undo),
+        Step::GridHistory(action) => {
+            let Some(button) = crate::standalone::scene_format_validation::action_button(world, action)
+                else { return Ok(None); };
+            // 重做后栈会立即变空，释放后的收尾帧仍应使用按下时的控件。
+            Step::GridHistoryClick(action, button, 0)
+        }
+        Step::GridHistoryClick(action, button, frame) => click_control(world, button, frame)?
+            .map_or(Step::GridHistoryApplied(action), |next| Step::GridHistoryClick(action, button, next)),
+        Step::GridHistoryApplied(action) => {
+            // 不退出点模式，核对顶栏命令实际采用的记录、工作网格和同一选点。
+            let session = world.resource::<EditorAuthoringSession>();
+            let edit = world.resource::<MeshEditState>();
+            if session.revision == *revision || edit.active() && !edit.input_ready() { return Ok(None); }
+            let preview = world.resource::<GridPreview>();
+            let undo = action == EditorAction::Undo;
+            let stack = if undo { &session.redo } else { &session.undo };
+            let Some(EditorCommand::SourceGlbsChanged { before, after, .. }) = stack.last()
+                else { return Err(format!("{action:?} 后缺少顶点移动历史")); };
+            let change = after.surface_change_since(before).ok_or("缺少首笔网格转换")?;
+            let expected = if undo { &change.before } else { &change.after };
+            if session.revision != *revision + 1 || session.undo.len() != preview.undo_len + usize::from(!undo)
+                || expected.id != cube || expected.asset_target.is_builtin_mesh() != undo
+                || session.draft.as_ref().and_then(|draft| draft.placements.placements.get(change.index)) != Some(expected)
+                || edit.local_positions().as_ref() != Some(if undo { &preview.before } else { &preview.positions })
+                || edit.mesh_counts() != Some([8,12,6]) || !edit.selected_only(MeshElementKind::Vertex, preview.vertex)
+            {
+                return Err(format!("{action:?} 后未保留同一网格和选点，{}", world.resource::<SceneEditorState>().status));
+            }
+            *revision = session.revision;
+            if undo { Step::GridHistory(EditorAction::Redo) } else {
+                request_screenshot(world, "mesh-vertex-redone.png")?;
+                Step::GridRedoneCapture
+            }
+        }
+        Step::GridRedoneCapture if captured(world)? => {
             super::key(world, KeyCode::Tab, Key::Tab, None)?;
-            return Ok(Some(serde_json::json!({"vertex_preview": world.resource::<GridPreview>().0})));
+            let preview = world.resource::<GridPreview>();
+            return Ok(Some(serde_json::json!({"vertex_preview": preview.positions, "history_vertex": preview.vertex})));
         }
         Step::Module(frame) => {
             let Some(button) = tab(world, EditorSidebarTab::Left(EditorLeftSidebarTab::Gameplay)) else {

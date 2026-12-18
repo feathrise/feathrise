@@ -62,33 +62,32 @@ pub(crate) struct NativeSurfaceCandidate {
     pub entity: Entity,
     pub world: Mat4,
     pub ticket: u64,
-    edit: NativeSurfaceEdit,
+    mesh: usize,
+    change: NativeChange,
+    convert_recipe: bool,
 }
 
-enum NativeSurfaceEdit {
-    Native { mesh: usize, change: NativeChange, convert: bool },
-    Author { before: feathrise_scene_content::ScenePlacementRecord, after: feathrise_scene_content::ScenePlacementRecord },
+impl NativeChange {
+    pub(super) fn apply(&self, structure: &mut GlbStructure, node: usize, mesh: usize,
+        cancel: &AtomicBool) -> Result<bool, String> {
+        verify_scene_mesh_node_edit(structure, node)?;
+        source_glbs::verify_native_mesh_partition(structure, node, cancel)?;
+        match self {
+            Self::Positions(edits) => source_glbs::apply_positions(structure, node, mesh, edits, cancel),
+            Self::Topology(edits) => source_glbs::apply_topology(structure, node, mesh, edits),
+        }
+    }
 }
 
 impl NativeSurfaceCandidate {
     /// 文档继续引用冻结的外链和二进制块，画面与确认共用这一个版本。
     pub fn prepare(&self, cancel: &AtomicBool) -> Result<Option<Arc<AnimationDocument>>, String> {
         check_candidate_cancel(Some(cancel))?;
-        let candidate = match &self.edit {
-            NativeSurfaceEdit::Native { mesh, change, convert } => {
-                let apply = |structure: &mut GlbStructure| {
-                    verify_scene_mesh_node_edit(structure, self.node)?;
-                    source_glbs::verify_native_mesh_partition(structure, self.node, cancel)?;
-                    match change {
-                        NativeChange::Positions(edits) => source_glbs::apply_positions(structure, self.node, *mesh, edits, cancel),
-                        NativeChange::Topology(edits) => source_glbs::apply_topology(structure, self.node, *mesh, edits),
-                    }
-                };
-                if *convert { self.document.edit_surface_if_changed(self.node, apply)? }
-                else { self.document.edit_mesh_structure_if_changed(self.node, apply)? }
-            }
-            NativeSurfaceEdit::Author { before, after } => self.document.edit_author_mesh_if_changed(
-                self.node, &before.id, &before.asset_target, &after.asset_target)?,
+        let apply = |structure: &mut GlbStructure| self.change.apply(structure, self.node, self.mesh, cancel);
+        let candidate = if self.convert_recipe {
+            self.document.edit_surface_if_changed(self.node, apply)?
+        } else {
+            self.document.edit_mesh_structure_if_changed(self.node, apply)?
         };
         check_candidate_cancel(Some(cancel))?;
         Ok(candidate.map(Arc::new))
@@ -104,22 +103,9 @@ fn native_change<'a>(target: &super::types::NativeTarget, movement: &'a super::t
 
 pub(super) fn surface_candidate(target: &super::types::NativeTarget, movement: &super::types::ElementMove) -> Option<NativeSurfaceCandidate> {
     let NativeOrigin::Asset { document, .. } = &target.origin else { return None; };
-    let edit = match (&movement.before, &movement.preview) {
-        (MeshDraft::Scene(before), MeshDraft::Scene(after)) if target.author.as_ref() == Some(before) =>
-            NativeSurfaceEdit::Author { before: before.clone(), after: after.clone() },
-        (_, MeshDraft::Native { .. }) => {
-            let (mesh, change) = native_change(target, movement)?;
-            let convert = matches!(&movement.before, MeshDraft::Scene(_));
-            if let MeshDraft::Scene(before) = &movement.before
-                && (target.author.as_ref() != Some(before) || !matches!(change, NativeChange::Topology(_))) {
-                return None;
-            }
-            NativeSurfaceEdit::Native { mesh, change: change.clone(), convert }
-        }
-        _ => return None,
-    };
+    let (mesh, change) = native_change(target, movement)?;
     Some(NativeSurfaceCandidate { document: document.clone(), node: target.node, entity: target.entity,
-        world: target.world, ticket: movement.surface_ticket, edit })
+        world: target.world, ticket: movement.surface_ticket, mesh, change: change.clone(), convert_recipe: target.convert_recipe })
 }
 
 /// 场景实例的临时候选仍使用源草稿事务；root 和票据只认领本次手势，不代表已保存版本。
@@ -259,6 +245,18 @@ impl NativeSource {
             }
         };
         if cancel.load(Ordering::Acquire) { return Err("网格读取已取消".into()); }
+        Self::from_parts(origin, node, world, parts)
+    }
+
+    /// 创建参数只在这里展开一次。原文档保留到首次产生真实变更，选区直接建立在最终的面角映射上。
+    pub(super) fn from_recipe(document: &AnimationDocument, origin: NativeOrigin, node: usize, world: Mat4,
+        cancel: &AtomicBool) -> Result<(Self, Arc<WorldMesh>), String> {
+        let parts = document.inspect_structure(|structure| {
+            let mut prepared = structure.clone();
+            prepared.prepare_surface(node)?;
+            source_glbs::read_editable_geometry(&prepared, node, cancel)
+        })?;
+        check_candidate_cancel(Some(cancel))?;
         Self::from_parts(origin, node, world, parts)
     }
 

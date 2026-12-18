@@ -1,5 +1,5 @@
 //! 自有工程的真实编辑器验收：原建模输入细分、撤销重做、分块显示与GPU截图，随后交回原保存链。
-use crate::{authoring::{EditorAuthoringSession, mesh_edit::{MeshEditState, MeshEditAction, MeshElementKind}},
+use crate::{authoring::{EditorAuthoringSession, mesh_edit::{MeshEditState, MeshEditAction, MeshElementKind, ValidationMesh}},
     components::SceneEditorActionButton, resources::{SceneEditorState, SceneEditorViewportState}, types::EditorAction};
 use bevy::{prelude::*, render::view::screenshot::{Screenshot, ScreenshotCaptured}, tasks::{IoTaskPool, Task, futures::check_ready}};
 use feathrise_scene_content::ScenePlacementRecord;
@@ -22,6 +22,8 @@ pub(super) struct ChunkFixture {
     phase: u8,
     before: Option<ScenePlacementRecord>,
     after: Option<ScenePlacementRecord>,
+    first_mesh: Option<ValidationMesh>,
+    second_mesh: Option<ValidationMesh>,
     started: Instant,
     pulse: Option<Entity>,
     ui_pulse: Option<Entity>,
@@ -43,7 +45,7 @@ pub(super) fn begin(world: &mut World, id: &str) -> Result<bool, String> {
     }
     let view = world.resource::<SceneEditorViewportState>();
     let original_view = (view.center, view.extent, view.yaw, view.pitch, world.resource::<SceneEditorState>().orthographic);
-    world.insert_resource(ChunkFixture { id: id.into(), phase: 0, before: None, after: None,
+    world.insert_resource(ChunkFixture { id: id.into(), phase: 0, before: None, after: None, first_mesh: None, second_mesh: None,
         started: Instant::now(), pulse: None, ui_pulse: None, ticks: 0, original_view,
         style: (std::env::var("FEATHRISE_VIEWPORT_STYLE_VALIDATION").as_deref() == Ok("1")).then(Default::default),
         subdivision: (std::env::var("FEATHRISE_SUBDIVIDE_VALIDATION").as_deref() == Ok("1")).then(Default::default),
@@ -163,7 +165,6 @@ pub(super) fn advance(world: &mut World) -> Option<Result<serde_json::Value, Str
                 world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked()));
         }
         let current = record(world, &state.id)?;
-        let geometry = current.asset_target.editable_geometry().ok_or("验收对象丢失作者网格")?;
         let state = &mut *state;
         if state.phase == 2 && let Some(fixture) = state.model_preview.as_mut() {
             if let Some(evidence) = fixture.advance(world, &current, &mut state.ui_pulse)? {
@@ -186,6 +187,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<serde_json::Value, Str
                 return Ok(false);
             }
             if state.phase == 9 && !world.resource::<MeshEditState>().owns_mouse() {
+                style.subdivided = state.second_mesh.clone();
                 let Some(evidence) = style.after_subdivision(world, &current, &mut state.ui_pulse)? else {
                     return Ok(false);
                 };
@@ -196,8 +198,8 @@ pub(super) fn advance(world: &mut World) -> Option<Result<serde_json::Value, Str
         }
         let edit = world.resource::<MeshEditState>();
         match state.phase {
-            0 if edit.active() => { action(world, MeshEditAction::Kind(MeshElementKind::Face)); state.phase = 1; }
-            0 => {
+            0 if edit.input_ready() => { action(world, MeshEditAction::Kind(MeshElementKind::Face)); state.phase = 1; }
+            0 if !edit.active() => {
                 // 创建帧仍由原按钮持有输入，且场景树索引尚在后台换代；等真实身份采用再发送编辑输入。
                 let revision = world.resource::<EditorAuthoringSession>().placement_structure_revision;
                 let mut browser = world.resource_mut::<crate::ui::gltf_browser::EditorGltfBrowserState>();
@@ -208,8 +210,9 @@ pub(super) fn advance(world: &mut World) -> Option<Result<serde_json::Value, Str
             }
             1 => { action(world, MeshEditAction::SelectAll); state.phase = 2; }
             2 => { action(world, MeshEditAction::Subdivide); state.phase = 3; }
-            3 if edit.moving() => { action(world, MeshEditAction::Confirm); state.phase = 4; }
-            4 if geometry.vertex_count() == 26 && geometry.face_count() == 24 => {
+            3 if edit.subdivision_preview_for_validation().is_some_and(|(_, _, valid)| valid) => { action(world, MeshEditAction::Confirm); state.phase = 4; }
+            4 if edit.input_ready() && edit.mesh_counts() == Some([26, 48, 24]) => {
+                state.first_mesh = edit.validation_mesh();
                 state.before = Some(current);
                 // 只细分同一原始面上的四个子面，保留可重复对照的局部 LOD 夹具。
                 world.resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Face, 0xf);
@@ -221,27 +224,27 @@ pub(super) fn advance(world: &mut World) -> Option<Result<serde_json::Value, Str
             5 if edit.subdivision_preview_for_validation().is_some_and(|(_, _, valid)| valid) => {
                 action(world, MeshEditAction::Confirm); state.phase = 6;
             }
-            6 if geometry.vertex_count() > 26 && geometry.triangles().len() > 64 => {
-                geometry.validate()?;
-                state.proof["author_vertices"] = geometry.vertex_count().into();
-                state.proof["author_triangles"] = geometry.triangles().len().into();
+            6 if edit.input_ready() && edit.validation_mesh().is_some_and(|g| g.counts()[0] > 26 && g.triangles() > 64) => {
+                let geometry = edit.validation_mesh().unwrap();
+                state.proof["author_vertices"] = geometry.counts()[0].into();
+                state.proof["author_triangles"] = geometry.triangles().into();
+                state.second_mesh = Some(geometry);
                 state.after = Some(current);
                 state.pulse = Some(world.spawn((SceneEditorActionButton(EditorAction::Undo), feathrise_editor_ui::EditorButtonClick::triggered())).id());
                 state.phase = 7;
             }
-            7 if state.before.as_ref() == Some(&current) => {
+            7 if edit.input_ready() && edit.validation_mesh() == state.first_mesh && state.before.as_ref() == Some(&current) => {
                 state.proof["undo_exact"] = true.into();
                 state.phase = 70;
             }
-            70 if !edit.owns_mouse()
+            70 if edit.input_ready() && !edit.releasing_mouse()
                 && !world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked() => {
-                // 原Undo会退出旧修订的点边面会话；等其释放输入后再点Redo，不能把一次被门吞掉的点击当回执。
+                // 仅摆放记录相同不能证明撤销成功，必须等上一份浮点几何重新加载。
                 state.pulse = Some(world.spawn((SceneEditorActionButton(EditorAction::Redo), feathrise_editor_ui::EditorButtonClick::triggered())).id());
                 state.phase = 8;
             }
-            8 if state.after.as_ref() == Some(&current) => {
+            8 if edit.input_ready() && edit.validation_mesh() == state.second_mesh && state.after.as_ref() == Some(&current) => {
                 state.proof["redo_exact"] = true.into();
-                // Undo/Redo更换作者修订时原输入系统可能已自动退回对象模式，不能反向重新进入编辑。
                 if edit.active() { action(world, MeshEditAction::Toggle); }
                 state.phase = 9;
             }

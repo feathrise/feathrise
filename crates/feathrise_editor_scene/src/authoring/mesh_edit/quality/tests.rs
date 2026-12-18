@@ -34,7 +34,7 @@ fn reversed_closed_shell_and_single_flipped_face_are_repaired_in_local_space() {
         assert_eq!(report.count(Issue::Boundary), 0);
         assert_eq!(report.count(Issue::Winding), if reversed == 1 { 4 } else { 0 });
         assert_eq!(report.count(Issue::Inward), if reversed == 4 { 4 } else { 0 });
-        assert_eq!(corrections(&mesh, &src.primitives, None, &cancel).unwrap(), MeshSelection::all(reversed));
+        assert_eq!(corrections(&mesh, Some(&src.primitives), None, &cancel).unwrap(), MeshSelection::all(reversed));
         let selected = MeshSelection::single(0);
         let output = shape_native_checked(&src.primitives, &mesh, src.world, ShapeEdit::RecalculateNormals,
             MeshElementKind::Face, &selected, 0., None, &cancel).unwrap();

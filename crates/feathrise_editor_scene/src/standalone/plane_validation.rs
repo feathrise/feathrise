@@ -44,6 +44,7 @@ struct PlaneFixture {
     #[cfg(feature = "validation")]
     uv_step: Option<(u8, u64, usize, usize, usize, usize)>,
     paint_revision: u64,
+    uv_revision: u64,
 }
 #[derive(Resource)]
 struct Capture(Task<Result<(), String>>);
@@ -63,7 +64,7 @@ pub(super) fn begin(world: &mut World, before: ScenePlacementRecord) {
         uv_click: None,
         #[cfg(feature = "validation")]
         uv_step: None,
-        paint_revision: 0,
+        paint_revision: 0, uv_revision: 0,
     });
 }
 
@@ -91,7 +92,7 @@ fn proof(world: &World, state: &PlaneFixture, record: &ScenePlacementRecord) -> 
         "screenshot":"plane-created-subdivided.png","edit_screenshot":"plane-subdivided-edit.png","os_input_verified":false})
 }
 
-/// 首笔 UV 前后的两份真实记录分别作为撤销、重做的判据，跨越作者配方和原生图元两种身份。
+/// 首笔细分已转换为原生图元。UV 撤销与重做还须核对真正采用的草稿版本。
 fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacementRecord) -> Result<Option<serde_json::Value>, String> {
     use MeshSurfaceAction as Op;
     let edit = world.resource::<MeshEditState>();
@@ -152,8 +153,11 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
                 _ => {}
             }
         }
-        38 if ready && !edit.surface_selected(Op::Palette) => { surface(world, Op::Unwrap); state.phase = 16; }
-        16 if ready && !record.asset_target.is_builtin_mesh() => {
+        38 if ready && !edit.surface_selected(Op::Palette) => {
+            state.uv_revision = world.resource::<EditorAuthoringSession>().revision;
+            surface(world, Op::Unwrap); state.phase = 16;
+        }
+        16 if ready && !record.asset_target.is_builtin_mesh() && world.resource::<EditorAuthoringSession>().revision == state.uv_revision + 1 => {
             let mut expected = state.after.clone().unwrap();
             expected.asset_path = record.asset_path.clone();
             expected.asset_target = record.asset_target.clone();
@@ -162,12 +166,13 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
             state.pulse = Some(world.spawn((SceneEditorActionButton(EditorAction::Undo), feathrise_editor_ui::EditorButtonClick::triggered())).id());
             state.phase = 17;
         }
-        17 if state.after.as_ref() == Some(&record) && !edit.owns_mouse()
+        17 if state.after.as_ref() == Some(&record) && ready && !edit.releasing_mouse()
+            && world.resource::<EditorAuthoringSession>().revision == state.uv_revision + 2
             && !world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked() => {
             state.pulse = Some(world.spawn((SceneEditorActionButton(EditorAction::Redo), feathrise_editor_ui::EditorButtonClick::triggered())).id());
             state.phase = 18;
         }
-        18 if state.converted.as_ref() == Some(&record) => state.phase = 20,
+        18 if state.converted.as_ref() == Some(&record) && ready && world.resource::<EditorAuthoringSession>().revision == state.uv_revision + 3 => state.phase = 20,
         #[cfg(feature = "validation")]
         21 if ready && edit.selected_count() == 4 => { state.phase = 40; state.ticks = 0; }
         #[cfg(feature = "validation")]
@@ -323,7 +328,8 @@ fn modeling_tools(world: &mut World, state: &mut PlaneFixture, record: &ScenePla
     let window = world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
     let edit = world.resource::<MeshEditState>();
     if state.phase == 83 {
-        if state.after.as_ref() == Some(record) && !edit.owns_mouse() { state.phase = 11; }
+        if state.after.as_ref() == Some(record) && edit.input_ready() && edit.modifiers().is_none()
+            && edit.mesh_counts() == Some([9, 12, 4]) { state.phase = 11; }
         return Ok(());
     }
     if !edit.input_ready() || edit.releasing_mouse() { return Ok(()); }
@@ -449,25 +455,32 @@ pub(super) fn advance(world: &mut World) -> Option<Result<serde_json::Value, Str
             .cloned().ok_or("平面验收对象已经失效")?;
         // 细分画面已通过并完成截图后，表面阶段同时覆盖内置配方和转换后的原生图元。
         if state.surface_proof.is_some() && state.phase != 10 { return surface_edit(world, &mut state, current); }
-        let geometry = current.asset_target.editable_geometry().ok_or("平面缺少作者网格")?;
-        if !geometry.is_open() { return Err("平面编辑意外改变了开口身份".into()); }
         let edit = world.resource::<MeshEditState>();
         if state.started.elapsed().as_secs() > 90 {
-            return Err(format!("平面验收超时：phase={}，edit={}，moving={}，selected={}，vertices={}，faces={}，guard={}，{}",
-                state.phase, edit.active(), edit.moving(), edit.selected_count(), geometry.vertex_count(), geometry.face_count(),
+            return Err(format!("平面验收超时：phase={}，edit={}，moving={}，selected={}，mesh={:?}，guard={}，{}",
+                state.phase, edit.active(), edit.moving(), edit.selected_count(), edit.mesh_counts(),
                 world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked(),
                 world.resource::<crate::resources::SceneEditorState>().status));
         }
         match state.phase {
-            0 if edit.active() => { state.phase = 1; }
-            0 => enter(world, &current),
+            0 if edit.input_ready() => {
+                if edit.mesh_counts() != Some([4, 4, 1]) || !current.asset_target.is_builtin_mesh() {
+                    return Err("首次选面前应保留参数平面和一个四边面".into());
+                }
+                state.phase = 1;
+            }
+            0 if !edit.active() => enter(world, &current),
             1 if edit.active() => { action(world, MeshEditAction::Kind(MeshElementKind::Face)); state.phase = 2; }
             2 => { action(world, MeshEditAction::SelectAll); state.phase = 3; }
             3 if edit.selected_count() == 1 => { action(world, MeshEditAction::Subdivide); state.phase = 4; }
-            4 if edit.subdivision_preview_for_validation().is_some_and(|(_, record, valid)| valid && record.asset_target.editable_geometry().is_some_and(|g| g.face_count() == 4)) => {
+            4 => {
+                let Some((_, mesh, true)) = edit.subdivision_preview_for_validation() else { return Ok(None); };
+                if mesh.counts() != [9, 12, 4] || mesh.triangles() != 8 {
+                    return Err(format!("平面细分候选异常，点边面 {:?}，三角形 {}", mesh.counts(), mesh.triangles()));
+                }
                 action(world, MeshEditAction::Confirm); state.phase = 5;
             }
-            5 if (geometry.vertex_count(), geometry.face_count()) == (9, 4) => {
+            5 if edit.input_ready() && edit.mesh_counts() == Some([9, 12, 4]) && !current.asset_target.is_builtin_mesh() => {
                 state.after = Some(current);
                 state.ticks = 0;
                 state.phase = 50;
@@ -488,21 +501,18 @@ pub(super) fn advance(world: &mut World) -> Option<Result<serde_json::Value, Str
                 state.phase = 6;
             }
             6 if current == state.before => { state.phase = 60; }
-            60 if !edit.owns_mouse()
+            60 if edit.input_ready() && edit.mesh_counts() == Some([4,4,1]) && !edit.releasing_mouse()
                 && !world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked() => {
-                // Undo会使旧修订的建模会话退出；等释放门收口后再发Redo。
                 state.pulse = Some(world.spawn((SceneEditorActionButton(EditorAction::Redo), feathrise_editor_ui::EditorButtonClick::triggered())).id());
                 state.phase = 7;
             }
-            7 if state.after.as_ref() == Some(&current) => {
+            7 if state.after.as_ref() == Some(&current) && edit.input_ready() && edit.mesh_counts() == Some([9,12,4]) => {
                 if edit.active() { action(world, MeshEditAction::Toggle); }
                 state.ticks = 0;
                 state.phase = 8;
             }
             8 if !edit.owns_mouse()
                 && !world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked() => {
-                let root = session.placement_previews.get(&current.id).copied().ok_or("平面没有真实作者根")?;
-                if !feathrise_scene::builtin_placement_visual_ready(world, root) { return Ok(None); }
                 // 重新展示原创建面板，截图同时记录平面入口和已细分的真实对象。
                 world.resource_mut::<crate::ui::sidebars::SceneEditorSidebarState>().right = crate::ui::sidebars::EditorRightSidebarTab::Tools;
                 state.ticks += 1;

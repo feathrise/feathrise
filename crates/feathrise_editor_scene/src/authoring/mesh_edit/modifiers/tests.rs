@@ -1,6 +1,6 @@
 //! 用真实场景 GLB 验证修改器逐级求值、控制网格往返和开口桥接的首次转换。
 use super::{apply_topology, evaluate, native_edit_mesh, shape_native_checked, source_glbs};
-use crate::authoring::mesh_edit::{MeshElementKind, ShapeEdit, mesh_geometry::world_mesh, selection::recipe_selection};
+use crate::authoring::mesh_edit::{MeshElementKind, ShapeEdit};
 use bevy::math::Mat4;
 use feathrise_editor_animation_model::data::{GlbStructure, MeshModifierEdit, MeshModifiers};
 use feathrise_scene_content::{EditableMeshGeometry, MeshFace, ScenePlacementAssetTarget, ScenePlacementRecord,
@@ -86,15 +86,14 @@ fn bridge_open_recipe_matches_edges_across_split_corners_before_commit() {
             faces.push(MeshFace::new(&[a,b,b+4,a+4]).unwrap());
         }
     }
-    let (before, record) = fixture(EditableMeshGeometry::from_open_surface(points, faces).unwrap());
-    let recipe = world_mesh(&record).unwrap();
+    let (before, _) = fixture(EditableMeshGeometry::from_open_surface(points, faces).unwrap());
     let kind = MeshElementKind::Edge;
-    let selection = (0..recipe.edges().len()).filter(|&i| recipe.edge_faces(i).count()==1).collect();
     let cancel = AtomicBool::new(false);
     let after = before.edit_surface_transaction(1, |glb| {
         let (id, parts, _, data) = source_glbs::read_editable_geometry(glb, 1, &cancel)?;
         let mesh = native_edit_mesh(&parts, None, Mat4::IDENTITY, data)?;
-        let selected = recipe_selection(&recipe, &mesh, &parts, kind, &selection, &cancel)?;
+        let selected: super::super::selection::MeshSelection = (0..mesh.edges().len())
+            .filter(|&i| mesh.edge_faces(i).count() == 1).collect();
         assert_eq!(selected.len(), 8);
         let output = shape_native_checked(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge, kind, &selected, 0., None, &cancel)?;
         apply_topology(glb, 1, id, &parts, &output.primitives)

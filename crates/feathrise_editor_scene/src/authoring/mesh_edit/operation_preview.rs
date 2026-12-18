@@ -4,7 +4,6 @@ use super::{geometry::*, selection::MeshSelection, topology_ops, types::*};
 use crate::viewport::placement_move::{MoveAxis, MoveSample, handle_point, scale_drag_factor};
 use bevy::{math::{DQuat, DVec3}, prelude::*};
 use feathrise_editor_animation_model::gizmo::{drag_delta, scale::{self, ScaleGesture}, TransformDelta};
-use feathrise_scene_content::ScenePlacementRecord;
 
 /// 指针与手柄先求世界空间变换，再由场景或原生网格各自回写，保证两种入口手感一致。
 #[derive(Clone, Copy)]
@@ -136,49 +135,58 @@ pub(super) fn operation_label(movement: &ElementMove) -> &'static str {
         .map_or_else(|| movement.tool.label(), TopologyOperation::label)
 }
 
-pub(super) fn topology_preview(
-    movement: &ElementMove,
-    mesh: &WorldMesh,
-    kind: MeshElementKind,
-    cursor: Vec2,
-    control: bool,
-) -> Result<ScenePlacementRecord, String> {
+type PointerPreview = (MeshDraft, Option<(std::sync::Arc<WorldMesh>, MeshSelection)>);
+
+fn loop_factor(movement: &ElementMove, cursor: Vec2) -> f32 {
+    let pixels = (cursor - movement.start_cursor.unwrap_or(cursor)) * movement.camera.size * movement.camera.inverse_scale;
+    (0.5 + pixels.x / 200.0).clamp(0.05, 0.95)
+}
+
+/// 配方与原生图元都交回候选工作网格和该网格上的选区。空操作沿用原选区。
+fn scene_topology_preview(
+    movement: &ElementMove, mesh: &WorldMesh, kind: MeshElementKind, cursor: Vec2,
+    control: bool, cancel: &std::sync::atomic::AtomicBool,
+) -> Result<PointerPreview, String> {
     let operation = movement.topology.ok_or("当前不是拓扑操作")?;
     let before = movement.before.scene()?;
-    if let TopologyOperation::Shape(edit) = operation {
-        let distance = if edit == ShapeEdit::MergeByDistance { merge_distance(movement, cursor, control)? } else { 0.0 };
-        return topology_ops::shape_record(before, edit, kind, &movement.selected_elements, distance, movement.author_world);
-    }
-    let start = movement.start_cursor.unwrap_or(cursor);
-    let pixels = (cursor - start) * movement.camera.size * movement.camera.inverse_scale;
-    match operation {
-        TopologyOperation::Shape(_) | TopologyOperation::Sculpt(_) | TopologyOperation::Slide => unreachable!("固定命令和笔刷已在前面处理"),
+    let mut selected = movement.selected_elements.clone();
+    let record = match operation {
+        TopologyOperation::Shape(edit) => {
+            let distance = if edit == ShapeEdit::MergeByDistance { merge_distance(movement, cursor, control)? } else { 0.0 };
+            topology_ops::shape_record(before, mesh, edit, kind, &selected, distance, None, cancel)?
+        }
         TopologyOperation::Extrude { normal } => {
             let distance = extrusion_distance(movement, cursor, control, normal)?;
-            let faces = super::symmetry::extrusion_selection(movement, mesh)?;
-            topology_ops::extrude_record(before, &faces, distance, movement.author_world)
+            selected = super::symmetry::extrusion_selection(movement, mesh)?;
+            topology_ops::extrude_record(before, &selected, distance, None)?
         }
-        TopologyOperation::Inset => {
-            topology_ops::inset_record_in(before, kind, &movement.selected_elements,
-                topology_width(movement, mesh, cursor, control)?, movement.author_world)
+        TopologyOperation::Inset => topology_ops::inset_record_in(before, kind, &selected,
+            topology_width(movement, mesh, cursor, control)?, None)?,
+        TopologyOperation::Bevel => topology_ops::bevel_record_in(before, kind, &selected,
+            topology_width(movement, mesh, cursor, control)?, None)?,
+        TopologyOperation::LoopCut => {
+            let (record, points) = topology_ops::loop_cut_record_in(before, kind, &selected, loop_factor(movement, cursor), None)?;
+            selected = points;
+            record
         }
-        TopologyOperation::Bevel => {
-            topology_ops::bevel_record_in(before, kind, &movement.selected_elements,
-                topology_width(movement, mesh, cursor, control)?, movement.author_world)
-        }
-        TopologyOperation::LoopCut => topology_ops::loop_cut_record_in(
-            before,
-            kind,
-            &movement.selected_elements,
-            (0.5 + pixels.x / 200.0).clamp(0.05, 0.95),
-            movement.author_world,
-        ),
         TopologyOperation::Knife => {
             let (a, normal) = knife_plane(movement, cursor)?;
-            topology_ops::knife_record_in(before, a, normal, movement.author_world)
+            topology_ops::knife_record_in(before, a, normal, None)?
         }
-        TopologyOperation::Subdivide(_) | TopologyOperation::JoinTriangles(_) => unreachable!("由拓扑参数面板刷新"),
-    }
+        _ => unreachable!("只有指针拓扑操作在此生成场景配方"),
+    };
+    if &record == before { return Ok((movement.before.clone(), None)); }
+    let result = super::jobs::prepare_world_mesh(&record)?;
+    let selected = match operation {
+        TopologyOperation::LoopCut => result.convert_selection(MeshElementKind::Vertex, kind, &selected),
+        TopologyOperation::Knife | TopologyOperation::Bevel => result.all(MeshElementKind::Face),
+        TopologyOperation::Shape(ShapeEdit::SubdivisionSurface) => result.all(kind),
+        TopologyOperation::Shape(ShapeEdit::FlipNormals | ShapeEdit::RecalculateNormals) =>
+            selected.after_reorientation(kind, mesh, &result),
+        TopologyOperation::Shape(_) => MeshSelection::default(),
+        _ => selected, // 内插的内面、挤出区域（含对称侧）都保留原面号。
+    };
+    Ok((MeshDraft::Scene(record), Some((result, selected))))
 }
 
 /// 场景与原生面共用同一个屏幕手势、世界距离和吸附规则。
@@ -261,7 +269,7 @@ pub(super) fn pointer_preview(
     cursor: Vec2,
     control: bool,
     cancel: &std::sync::atomic::AtomicBool,
-) -> Result<(MeshDraft, Option<(std::sync::Arc<WorldMesh>, MeshSelection)>), String> {
+) -> Result<PointerPreview, String> {
     if let Some(operation) = movement.topology {
         if let TopologyOperation::Slide = operation {
             let factor = slide_factor(movement, cursor, control);
@@ -293,12 +301,8 @@ pub(super) fn pointer_preview(
                     kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?, morph_offsets)?,
                 TopologyOperation::Bevel => topology_ops::bevel_native(&source.primitives, mesh, source.world,
                     kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?, morph_offsets)?,
-                TopologyOperation::LoopCut => {
-                    let start = movement.start_cursor.unwrap_or(cursor);
-                    let pixels = (cursor - start) * movement.camera.size * movement.camera.inverse_scale;
-                    topology_ops::loop_cut_native(&source.primitives, mesh, source.world, kind,
-                        &movement.selected_elements, (0.5 + pixels.x / 200.0).clamp(0.05, 0.95), morph_offsets)?
-                }
+                TopologyOperation::LoopCut => topology_ops::loop_cut_native(&source.primitives, mesh, source.world, kind,
+                    &movement.selected_elements, loop_factor(movement, cursor), morph_offsets)?,
                 _ => return Err("当前 GLB 拓扑操作尚未接入".into()),
             };
             let Some(result) = result else {
@@ -308,18 +312,18 @@ pub(super) fn pointer_preview(
             return Ok((MeshDraft::Native { source: source.clone(), change: Some(change) },
                 Some((result.mesh, result.selected))));
         }
-        return topology_preview(movement, mesh, kind, cursor, control).map(|draft| (MeshDraft::Scene(draft), None));
+        return scene_topology_preview(movement, mesh, kind, cursor, control, cancel);
     }
     let (mask, weights) = movement.proportional.influence(mesh, &movement.selected_vertices)?;
     let selected = &mask;
+    let mirror = movement.symmetry_x.then_some(&movement.selected_vertices);
     let transform = pointer_transform(movement, cursor, control)?;
     match &movement.before {
         MeshDraft::Scene(before) => match transform {
-            ElementTransform::Move(delta) => translated_record_in(before, selected, delta, movement.author_world, &weights),
-            ElementTransform::Rotate { origin, axis, radians } => rotated_record_in(before, selected, origin, axis, radians, movement.author_world, &weights),
-            ElementTransform::Scale { origin, axes, factor } => scaled_record_in(before, selected, origin, axes, factor, movement.author_world, &weights),
-        }.and_then(|draft| super::symmetry::sync_scene(movement, before, draft, selected))
-            .map(|draft| (MeshDraft::Scene(draft), None)),
+            ElementTransform::Move(delta) => translated_record_in(before, selected, delta, None, &weights, mirror),
+            ElementTransform::Rotate { origin, axis, radians } => rotated_record_in(before, selected, origin, axis, radians, None, &weights, mirror),
+            ElementTransform::Scale { origin, axes, factor } => scaled_record_in(before, selected, origin, axes, factor, None, &weights, mirror),
+        }.map(|draft| (MeshDraft::Scene(draft), None)),
         MeshDraft::Native { source, .. } => {
             let (positions, transforms) = source.transform(mesh, selected, transform, &weights)?;
             native_draft(source, positions, transforms, movement.symmetry_x).map(|draft| (draft, None))

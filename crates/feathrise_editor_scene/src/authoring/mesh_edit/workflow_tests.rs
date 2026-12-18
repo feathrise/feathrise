@@ -53,6 +53,19 @@ fn selected_quad_retopology_preserves_the_boundary_and_commits_once() {
 }
 
 #[test]
+fn surface_tools_check_the_final_triangles_without_blocking_free_movement() {
+    let (app, _, _) = ortho_app();
+    let before = current(&app);
+    let original = world_mesh(before).unwrap();
+    // 同一顶点在普通变换中可以穿过对端，依赖当前表面方向的雕刻和滑移不能沿翻转的面继续。
+    for (distance, valid) in [(-0.25, true), (-2.5, false)] {
+        let record = translated_record(before, &MeshSelection::single(7), Vec3::X * distance).unwrap();
+        let result = world_mesh(&record).unwrap();
+        assert_eq!(super::super::sculpt::validate_displacement(&original, &result).is_ok(), valid);
+    }
+}
+
+#[test]
 fn sculpt_drag_uses_visible_mask_cancels_and_commits_once_on_release() {
     use std::time::{Instant, Duration};
     let (mut app, _, node) = ortho_app();
@@ -227,11 +240,81 @@ fn e_extrusion_preview_isolated_then_commits_serializes_and_real_undo_restores_o
     assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
     request(&mut app,MeshEditAction::Confirm); fixture::step(&mut app,node,end); assert_one_commit(&app,&before,&candidate);
     let decoded: ScenePlacementRecord = serde_json::from_str(&serde_json::to_string(current(&app)).unwrap()).unwrap(); assert_eq!(decoded,candidate);
-    request(&mut app,MeshEditAction::Toggle); fixture::step(&mut app,node,end); install_history(&mut app);
+    install_history(&mut app);
     app.world_mut().resource_mut::<SceneEditorState>().undo_requested = true;
     app.world_mut().run_system_once(crate::authoring::apply_undo_redo).unwrap();
+    step_until_ready(&mut app, node, end);
+    let edit = app.world().resource::<MeshEditState>();
+    assert!(edit.input_ready());
+    assert_eq!(edit.kind, MeshElementKind::Face);
+    assert!(edit.selected.is_empty(), "拓扑已变时不能套用挤出后的顶面编号");
+    assert_eq!(edit.mesh_counts(), Some([8, 12, 6]));
     assert_eq!(current(&app),&before); assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
     assert_eq!(app.world().resource::<EditorAuthoringSession>().redo.len(),1);
+}
+
+#[test]
+fn knife_missing_the_cube_preserves_the_seed_edge_and_history() {
+    let (mut app, _, node) = ortho_app();
+    enter(&mut app, node);
+    selection(&mut app, node, MeshElementKind::Edge, 1);
+    let before = current(&app).clone();
+    let camera = fixture::camera(&app);
+    let outside = Vec3::from_array(before.translation) + Vec3::X * 1.5;
+    request(&mut app, MeshEditAction::Knife);
+    fixture::step(&mut app, node, camera.project(outside - Vec3::Y).unwrap());
+    let end = camera.project(outside + Vec3::Y).unwrap();
+    fixture::step(&mut app, node, end);
+    assert_eq!(preview(&app), before);
+    request(&mut app, MeshEditAction::Confirm);
+    fixture::step(&mut app, node, end);
+    let state = app.world().resource::<MeshEditState>();
+    assert!(!state.moving());
+    assert_eq!((state.kind, &state.selected), (MeshElementKind::Edge, &MeshSelection::single(0)));
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+}
+
+#[test]
+fn repairing_an_inside_out_recipe_in_edge_mode_keeps_the_same_endpoints() {
+    let (mut app, _, node) = ortho_app();
+    enter(&mut app, node);
+    selection(&mut app, node, MeshElementKind::Face, (1 << 6) - 1);
+    preview_shape(&mut app, node, ShapeEdit::FlipNormals);
+    run_mesh_action(&mut app, node, MeshEditAction::Confirm);
+    selection(&mut app, node, MeshElementKind::Edge, 1);
+    let edge = |app: &App| {
+        let state = app.world().resource::<MeshEditState>();
+        assert_eq!(state.selected_count(), 1);
+        let mut pair = state.world_mesh.as_ref().unwrap().edges()[state.selected.iter().next().unwrap()];
+        pair.sort_unstable();
+        pair
+    };
+    let before = edge(&app);
+    preview_shape(&mut app, node, ShapeEdit::RecalculateNormals);
+    run_mesh_action(&mut app, node, MeshEditAction::Confirm);
+    assert_eq!(edge(&app), before);
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 2);
+}
+
+#[test]
+fn mirrored_faces_can_exchange_positions_in_one_move() {
+    let (mut app, _, node) = ortho_app();
+    enter(&mut app, node);
+    selection(&mut app, node, MeshElementKind::Face, 1 << 1);
+    run_mesh_action(&mut app, node, MeshEditAction::ToggleSymmetry);
+    let before = current(&app).clone();
+    let center = Vec3::from_array(before.translation);
+    let camera = fixture::camera(&app);
+    request(&mut app, MeshEditAction::Move);
+    fixture::step(&mut app, node, camera.project(center + Vec3::X).unwrap());
+    let end = camera.project(center - Vec3::X).unwrap();
+    step_until_ready(&mut app, node, end);
+    let candidate = preview(&app);
+    let expected = before.asset_target.editable_vertices_half_mm().unwrap().map(|[x, y, z]| [-x, y, z]);
+    assert_eq!(candidate.asset_target.editable_vertices_half_mm(), Some(expected));
+    request(&mut app, MeshEditAction::Confirm);
+    fixture::step(&mut app, node, end);
+    assert_one_commit(&app, &before, &candidate);
 }
 
 #[test]
@@ -250,7 +333,16 @@ fn each_modeling_action_uses_real_preview_confirm_and_one_history() {
         request(&mut app,action); fixture::step(&mut app,node,start); fixture::step(&mut app,node,end);
         let candidate = preview(&app); assert_ne!(candidate,before,"{action:?}必须生成实际拓扑");
         assert_eq!(current(&app),&before); assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+        let state = app.world().resource::<MeshEditState>();
+        let (result_kind, selected) = state.display_selection();
+        let selected = selected.clone();
+        assert_eq!(state.selected_count(), selected.len(), "{action:?} 选区数量应与视口一致");
+        let expected_kind = if matches!(action, MeshEditAction::Bevel | MeshEditAction::Knife) { MeshElementKind::Face } else { kind };
+        assert_eq!(state.display_kind(), expected_kind);
+        if action == MeshEditAction::Inset { assert_eq!(selected, mask); }
         candidate.asset_target.validate().unwrap(); request(&mut app,MeshEditAction::Confirm); fixture::step(&mut app,node,end);
         assert_one_commit(&app,&before,&candidate);
+        let state = app.world().resource::<MeshEditState>();
+        assert_eq!((state.kind, &state.selected), (result_kind, &selected), "{action:?} 确认应采用预览高亮的元素");
     }
 }

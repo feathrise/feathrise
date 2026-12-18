@@ -1,7 +1,7 @@
 //! 元素线框和可见点标记，沿用编辑器的 Gizmo 层、屏幕前景与正式相机投影。
 
 use super::{
-    geometry::{WorldMesh, selection_center},
+    geometry::selection_center,
     resources::MeshEditState,
     selection::MeshSelection,
     types::MeshElementKind,
@@ -23,25 +23,6 @@ pub(super) fn install(app: &mut App) {
     app.add_systems(PostUpdate, draw_elements
         .after(VisibilitySystems::VisibilityPropagate)
         .before(tool_preview::configure_host));
-}
-
-/// 拓扑预览使用候选编号，细分可直接显示按当前点／边／面模式映射后的新选择。
-pub(super) fn display_selection(
-    state: &MeshEditState,
-    mesh: &WorldMesh,
-) -> (MeshElementKind, MeshSelection, Option<usize>) {
-    if let Some(movement) = &state.movement {
-        if let Some(selected) = &movement.result_selection {
-            let kind = if matches!(movement.topology, Some(super::types::TopologyOperation::Knife)) {
-                MeshElementKind::Face
-            } else { state.kind };
-            return (kind, selected.clone(), None);
-        }
-        if movement.topology.is_some() && movement.visual_mesh.is_some() {
-            return (MeshElementKind::Face, mesh.all(MeshElementKind::Face), None);
-        }
-    }
-    (state.kind, state.selected.clone(), state.hover)
 }
 
 fn draw_elements(
@@ -123,12 +104,13 @@ fn draw_elements(
     let dim = Color::srgb(0.20, 0.24, 0.29);
     let selected = Color::from(selection_color(settings.as_deref()));
     let hovered = Color::srgb(1.0, 0.81, 0.36);
-    let (kind, selected_elements, element_hover) = display_selection(&state, mesh);
+    let (kind, selected_elements) = state.display_selection();
+    let element_hover = if state.moving() { None } else { state.hover };
     // 大网格保留精确拾取，CPU 标记按固定预算绘制，完整网格边仍由线框着色负责。
     let morph_offset = morph.as_deref().and_then(|tool| tool.world_offset(&state));
     let edge_hover = element_hover.filter(|_| kind == MeshElementKind::Edge);
     let edges = mesh.edges();
-    for index in overlay_indices(edges.len(), 1024, edge_hover, &selected_elements, kind == MeshElementKind::Edge) {
+    for index in overlay_indices(edges.len(), 1024, edge_hover, selected_elements, kind == MeshElementKind::Edge) {
         let [a, b] = edges[index];
         if !mesh.visible(camera, (vertices[a] + vertices[b]) * 0.5) {
             continue;
@@ -156,7 +138,7 @@ fn draw_elements(
     }
     if kind == MeshElementKind::Vertex {
         let mut canvas = foreground.canvas(camera.size * camera.inverse_scale);
-        for index in overlay_indices(vertices.len(), 512, element_hover, &selected_elements, true) {
+        for index in overlay_indices(vertices.len(), 512, element_hover, selected_elements, true) {
             let point = vertices[index];
             if !mesh.visible(camera, point) {
                 continue;

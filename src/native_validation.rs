@@ -791,6 +791,8 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     let proof = &observed["author_save"];
     if mode == "mesh-drag" {
         let released = read_author_screenshot(&output.join("mesh-vertex-released.png"))?;
+        let redone = read_author_screenshot(&output.join("mesh-vertex-redone.png"))?;
+        let vertex = proof["scene_tree"]["startup"]["history_vertex"].as_u64().ok_or("缺少撤销重做后的选点")?;
         let reopened = reopen_tree(&root, target, &work.join("editor-2"), control, Some(mode))?;
         let document = &reopened["current_author_document"];
         // 对照角点穿过对端后的预览，分别检查实际 GLB 和新进程读取的网格。
@@ -800,16 +802,24 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         let saved = fs::read(project.context.asset_roots[0].join(scene)).map_err(|e| e.to_string())?;
         let placements = feathrise_scene_content::read_scene_placements(&saved, scene)?;
         let cube = placements.placements.iter().find(|record| record.id == id).ok_or("保存后缺少立方体")?;
+        let node = document["reopened_source_node"]["node"].as_u64().ok_or("重开后没有绑定原生网格节点")? as usize;
+        let gltf = bevy::gltf::gltf::Gltf::from_slice(&saved).map_err(|e| e.to_string())?;
+        let mesh = gltf.nodes().nth(node).and_then(|node| node.mesh()).ok_or("原节点没有落盘网格")?;
+        let mut positions = Vec::new();
+        for primitive in mesh.primitives() {
+            positions.extend(primitive.reader(|_| gltf.blob.as_deref()).read_positions().ok_or("立方体没有顶点")?);
+        }
         if reopened["author_save_requested"] != false || document["scene_id"] != "M1-SAMPLE"
-            || document["reopened_source_node"]["cube"] != id
-            || expected["id"] != id || json!(cube.asset_target) != expected["asset_target"]
+            || document["reopened_source_node"]["cube"] != id || cube.asset_path != scene
+            || cube.asset_target.is_builtin_mesh() || json!(positions) != *expected
             || !document["placements"].as_array().is_some_and(|rows| rows.iter().any(|row|
-                row["id"] == id && row["asset_target"] == expected["asset_target"]))
+                row["id"] == id && row["asset_target"] == json!(cube.asset_target)))
         {
             return Err("保存或重开后立方体没有保留角点穿透后的落点".into());
         }
         steps.push(json!({"stage":"retain_crossed_vertex_on_release","passed":true,"placement_id":id,
-            "vertices_half_mm":cube.asset_target.editable_vertices_half_mm(),"screenshot":released}));
+            "positions":positions,"screenshot":released}));
+        steps.push(json!({"stage":"keep_vertex_selected_on_undo_redo","passed":true,"vertex":vertex,"screenshot":redone}));
         return Ok(());
     }
     if mode == "air-wall" {
@@ -1990,8 +2000,16 @@ fn verify_placement(observed: &Value, proof: &Value) -> Result<(), String> {
                 || !rgba.pixels().any(|p| p.0 == [68, 125, 199, 255]) {
                 return Err("保存后的基础色贴图缺少原红色或蓝色笔触".into());
             }
-        } else if !expected.asset_target.editable_geometry().is_some_and(|g| g.is_open() && (g.vertex_count(), g.face_count()) == (9, 4)) {
-            return Err("原保存没有保留平面的作者配方".into());
+        } else {
+            let feathrise_scene_content::ScenePlacementAssetTarget::Primitive { mesh, .. } = expected.asset_target
+                else { return Err("细分平面没有转换为内嵌图元".into()); };
+            let glb = bevy::gltf::gltf::binary::Glb::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let json: Value = serde_json::from_slice(&glb.json).map_err(|e| e.to_string())?;
+            let topology = &json["meshes"][mesh as usize]["extras"]["feathriseTopology"];
+            if !topology["faces"].as_array().is_some_and(|f| f.len() == 4 && f.iter().all(|face|
+                face["boundary"].as_array().is_some_and(|r| r.len() == 4))) {
+                return Err("原保存没有保留平面的四个四边面".into());
+            }
         }
         if saved.placements.iter().find(|record| record.id == expected.id) != Some(&expected) {
             return Err("原保存未保留完整细分平面".into());

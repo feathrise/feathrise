@@ -87,11 +87,15 @@ pub(crate) fn sync_scene_inspector(
     let assets = inspector.1.as_deref().is_some_and(|state| state.right == crate::ui::sidebars::EditorRightSidebarTab::Assets);
     let file = inspector.0.as_deref().and_then(|inspector| inspector.file_node());
     let file_node = file.map(|(tab, index, _, animation)| (tab, index, animation));
-    let editing_state = mesh_edit.as_deref().filter(|_| file.is_none()).filter(|state| draft.zip(record).is_some_and(|(draft, record)| {
-        let node = browser.transform_source_node().filter(|_| source_node).and_then(|mesh| mesh.node_index);
-        state.edits_placement(&draft.scene_id, &record.id, node)
-    }));
-    let editing = editing_state.map(|state| (state.kind, state.selected_count()));
+    let editing_state = mesh_edit.as_deref().filter(|state| match file {
+        Some((Some(tab), index, path, _)) => state.edits_file_node(tab, index, path),
+        Some((None, ..)) => false, // 骨骼姿态检查器不接管同编号的网格。
+        None => draft.zip(record).is_some_and(|(draft, record)| {
+            let node = browser.transform_source_node().filter(|_| source_node).and_then(|mesh| mesh.node_index);
+            state.edits_placement(&draft.scene_id, &record.id, node)
+        }),
+    });
+    let editing = editing_state.map(|state| (state.display_kind(), state.selected_count()));
     let native_mesh = editing_state.and_then(|state| state.native_mesh_parts());
     let file_item = browser.selected_file_item();
     let draft_scene_id = session.draft.as_ref().map(|draft| &draft.scene_id);

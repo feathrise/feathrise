@@ -166,7 +166,7 @@ pub(in super::super) fn extrude_native(
         }
     }
     for (p, part) in result.iter_mut().enumerate() {
-        part.compact(&primitives[p], offsets.as_mut().and_then(|values| values[p].as_mut()), |_| false);
+        part.compact(&primitives[p], offsets.as_mut().and_then(|values| values[p].as_mut()), None, |_| false);
     }
     // 每个图元在自己的索引尾部追加侧壁，后续图元的顶帽序号因此需要平移。
     let mut preceding = 0;

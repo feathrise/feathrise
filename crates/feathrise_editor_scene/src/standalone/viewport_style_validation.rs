@@ -20,11 +20,12 @@ use bevy::{
     tasks::{IoTaskPool, Task, futures::check_ready},
 };
 use feathrise_scene::{
-    DynamicSceneTerrainPrimitive, ScenePlacementInstance, ScenePlacementPrimitiveVisual, SubsceneActive,
+    DynamicSceneTerrainPrimitive, SubsceneActive,
     SubsceneInstance,
     author_view::{GridView, ShadingView},
 };
-use feathrise_scene_content::{EditableMeshGeometry, ScenePlacementRecord, TerrainId};
+use feathrise_scene_content::{ScenePlacementRecord, TerrainId};
+use crate::authoring::mesh_edit::ValidationMesh;
 use feathrise_scene_core::residency::{SceneInstanceDetached, SceneInstanceOwner};
 use std::path::PathBuf;
 
@@ -55,6 +56,7 @@ enum Phase {
 
 #[derive(Default)]
 pub(super) struct StyleFixture {
+    pub(super) subdivided: Option<ValidationMesh>,
     phase: Phase,
     stable_frames: u8,
     capture_pending: bool,
@@ -340,18 +342,9 @@ impl StyleFixture {
         }
         let image = viewport._image.clone();
         let target_size = viewport.render_size;
-        let geometry = record.asset_target.editable_geometry().ok_or("截图对象必须拥有完整作者几何")?;
-        let triangles = geometry.triangles();
-        // 保证采用的是当前记录的实物网格，不能把重做后尚未换代的旧帧作为截图。
-        let source_pose = world.query_filtered::<(&Mesh3d, &GlobalTransform, &InheritedVisibility, &ChildOf), With<ScenePlacementPrimitiveVisual>>()
-            .iter(world).find_map(|(mesh, pose, visible, parent)| {
-                (visible.get() && world.get::<ScenePlacementInstance>(parent.parent()).is_some_and(|root| {
-                    root.id() == record.id && root.is_active()
-                }) && world.resource::<Assets<Mesh>>().get(&mesh.0).is_some_and(|mesh| {
-                    !wire || mesh.count_vertices() == triangles.len() * 3
-                })).then_some(*pose)
-            });
-        let Some(source_pose) = source_pose else {
+        let geometry = self.subdivided.clone().or_else(|| ValidationMesh::initial(record))
+            .ok_or("缺少当前截图对应的真实工作网格")?;
+        if !super::subdivision::displayed_object(world, record, geometry.triangles()) {
             self.stable_frames = 0;
             return Ok(false);
         };
@@ -364,12 +357,11 @@ impl StyleFixture {
         let camera = world.get::<Camera>(camera).ok_or("原作者相机已退出")?;
         let logical_size = camera.logical_viewport_size().ok_or("原作者相机没有视口尺寸")?;
         let points = geometry.vertices().iter().map(|point| {
-            let point = Vec3::from_array(point.map(|axis| axis as f32 * 0.0005));
-            camera.world_to_viewport(camera_pose, source_pose.transform_point(point))
+            camera.world_to_viewport(camera_pose, *point)
                 .map(|point| point * target_size.as_vec2() / logical_size)
                 .map_err(|error| format!("截图对象未完整取景：{error:?}"))
         }).collect::<Result<Vec<_>, _>>()?;
-        let probes = CaptureProbes::new(&geometry, &points, &triangles, wire);
+        let probes = CaptureProbes::new(&geometry, &points, &geometry.triangle_indices(), wire);
         let work_background = self.phase != Phase::SolidWithBackground;
         let baseline_orange = self.proof.get("viewport-solid-scene-background")
             .and_then(|proof| proof["orange_pixels"].as_u64()).unwrap_or(0) as usize;
@@ -414,13 +406,13 @@ struct CaptureProbes {
 }
 
 impl CaptureProbes {
-    fn new(geometry: &EditableMeshGeometry, points: &[Vec2], triangles: &[[usize; 3]], wire: bool) -> Self {
+    fn new(geometry: &ValidationMesh, points: &[Vec2], triangles: &[[usize; 3]], wire: bool) -> Self {
         let edges = geometry.edges();
         let bounds = points.iter().skip(1).fold(Rect::from_corners(points[0], points[0]),
             |bounds, point| Rect { min: bounds.min.min(*point), max: bounds.max.max(*point) });
         let mut probes = Self {
             bounds, edges: Vec::new(), diagonals: Vec::new(),
-            counts: [points.len(), edges.len(), geometry.faces().len(), triangles.len()],
+            counts: [points.len(), edges.len(), geometry.counts()[2], triangles.len()],
         };
         if !wire {
             return probes;

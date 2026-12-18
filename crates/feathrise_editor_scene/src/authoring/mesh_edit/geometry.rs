@@ -209,48 +209,51 @@ pub(super) fn translated_record(
     selected: &MeshSelection,
     world_delta: Vec3,
 ) -> Result<ScenePlacementRecord, String> {
-    translated_record_in(before, selected, world_delta, None, &[])
+    translated_record_in(before, selected, world_delta, None, &[], None)
 }
 
 pub(super) fn translated_record_in(
     before: &ScenePlacementRecord, selected: &MeshSelection, world_delta: Vec3, world: Option<Mat4>,
-    weights: &[f32],
+    weights: &[f32], mirror: Option<&MeshSelection>,
 ) -> Result<ScenePlacementRecord, String> {
     if !world_delta.is_finite() {
         return Err("移动结果不是有限坐标".into());
     }
-    displaced_record_in(before, selected, world,
+    displaced_record_in(before, selected, world, mirror,
         |index| world_delta.as_dvec3() * f64::from(super::proportional::factor(weights, index)))
 }
 
-/// 位移和笔刷共用半毫米量化、坐标检查和格式校验，局部坐标只在最后舍入一次。
 pub(super) fn displaced_record_in(
-    before: &ScenePlacementRecord, selected: &MeshSelection, world: Option<Mat4>,
+    before: &ScenePlacementRecord, selected: &MeshSelection, world: Option<Mat4>, mirror: Option<&MeshSelection>,
     displacement: impl Fn(usize) -> bevy::math::DVec3,
 ) -> Result<ScenePlacementRecord, String> {
-    let mut after = before.clone();
-    let geometry = before
-        .asset_target
-        .editable_geometry()
-        .ok_or("当前对象不支持点边面编辑")?;
     let space = super::author_affine::AuthorAffine::new(before, world)?;
+    edit_record_vertices(before, selected, mirror, |index, point| point + space.local_vector(displacement(index)))
+}
+
+/// 位移、旋转、缩放、滑移和笔刷都先生成完整坐标，再校验一次。对称两侧可互换位置，
+/// 只算完一侧时的重合不代表最终网格退化。
+pub(super) fn edit_record_vertices(
+    before: &ScenePlacementRecord, affected: &MeshSelection, mirror: Option<&MeshSelection>,
+    transform: impl Fn(usize, bevy::math::DVec3) -> bevy::math::DVec3,
+) -> Result<ScenePlacementRecord, String> {
+    let geometry = before.asset_target.editable_geometry().ok_or("当前对象不支持点边面编辑")?;
     let mut vertices = geometry.vertices().to_vec();
-    for index in selected.iter() {
-        let local = space.local_vector(displacement(index));
-        let vertex = vertices.get_mut(index).ok_or("顶点选择已经超出当前拓扑")?;
-        for axis in 0..3 {
-            let value = vertex[axis] as f64 + local[axis];
-            if !value.is_finite() || value < i32::MIN as f64 || value > i32::MAX as f64 {
-                return Err("顶点坐标超过可保存范围".into());
-            }
-            vertex[axis] = value.round() as i32;
+    for i in affected.iter() {
+        let vertex = vertices.get_mut(i).ok_or("顶点选择已经超出当前拓扑")?;
+        let local = transform(i, bevy::math::DVec3::from_array(vertex.map(f64::from))).round();
+        if !local.is_finite() || local.abs().max_element() > f64::from(i32::MAX) {
+            return Err("顶点坐标超过可保存范围".into());
         }
+        *vertex = local.to_array().map(|v| v as i32);
+    }
+    if let Some(active) = mirror {
+        super::symmetry::sync_scene(geometry.vertices(), &mut vertices, affected, active);
     }
     // 零位移不把参数化立方体无意义地转换为编辑网格，也不产生撤销或脏标记。
-    if vertices == geometry.vertices() {
-        return Ok(after);
+    let mut after = before.clone();
+    if vertices != geometry.vertices() {
+        after.asset_target = before.asset_target.with_editable_geometry(geometry.with_vertices(vertices)?)?;
     }
-    // 点、边、面都可以穿过其他表面。量化后越界或三角退化仍由共享几何构造入口拒绝。
-    after.asset_target = before.asset_target.with_editable_geometry(geometry.with_vertices(vertices)?)?;
     Ok(after)
 }

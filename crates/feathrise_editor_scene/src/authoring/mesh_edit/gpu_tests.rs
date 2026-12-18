@@ -325,7 +325,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
         author_revision: 0,
         structure_revision: 0,
         record,
-        boundary: None,
+        boundary: None, source: None,
     }));
     // 离屏夹具没有独立编辑器的资源绑定；控件展开后使用同一份 SDK 内嵌中文字体。
     app.update();

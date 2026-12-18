@@ -20,7 +20,6 @@ use std::{path::PathBuf, sync::{Arc, Weak, atomic::{AtomicBool, AtomicU64, Order
 
 #[path = "surface_entry.rs"]
 mod entry;
-pub(super) use entry::SurfaceEntry;
 
 /// 快捷色仅提供常用的 sRGB 初值。材质、画笔和颜色节点共同使用当前的实际 RGB。
 pub(crate) const SWATCHES: [[u8; 3]; 8] = [
@@ -37,7 +36,6 @@ struct TexturePick {
 
 #[derive(Default)]
 pub(super) struct SurfacePanel {
-    pub entry: Option<Box<SurfaceEntry>>,
     pub inspection: super::uv_preview::Inspection,
     pub view: super::uv_preview::UvViewport,
     pub canvas: super::uv_input::Canvas,
@@ -75,21 +73,20 @@ impl MeshEditState {
     }
 
     pub(super) fn surface_mesh(&self) -> Option<&Arc<WorldMesh>> {
-        if let Some(entry) = &self.surface.entry { return Some(&entry.mesh); }
         self.world_mesh.as_ref()
     }
 
     pub(super) fn surface_source(&self) -> Option<&Arc<NativeSource>> {
-        if let Some(entry) = &self.surface.entry {
-            return self.world_mesh.as_ref().filter(|mesh| Arc::ptr_eq(mesh, &entry.owner)).map(|_| &entry.source);
-        }
-        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
+        let target = match self.target.as_ref()? {
+            EditTarget::Scene(target) => return target.source.as_ref(),
+            EditTarget::Native(target) => target,
+        };
         target.source.as_ref().filter(|source| target.pending_commit.is_none()
             && source.node == target.node && source.origin.same_version(&target.origin))
     }
 
     pub(super) fn surface_document(&self) -> Option<&Arc<AnimationDocument>> {
-        if let Some(scene) = self.surface.entry.as_ref().and_then(|entry| entry.scene.as_ref()) {
+        if let Some(scene) = self.scene_document.as_ref() {
             return self.surface_source().map(|_| &scene.document);
         }
         let NativeOrigin::Asset { document, .. } = &self.surface_source()?.origin else { return None; };
@@ -138,7 +135,6 @@ impl MeshEditState {
         }
         if action == MeshSurfaceAction::Toggle {
             if let Some(EditTarget::Scene(target)) = &self.target { return target.boundary.is_none(); }
-            if matches!(&self.target, Some(EditTarget::Native(target)) if target.author.is_some()) { return true; }
             return self.surface_source().is_some_and(|source| match &source.origin {
                 NativeOrigin::Asset { .. } => true,
                 NativeOrigin::Scene { object, .. } => matches!(&object.key,
@@ -228,7 +224,6 @@ impl MeshEditState {
                     self.surface.open = false;
                 }
                 self.surface.open = !self.surface.open;
-                if !self.surface.open { self.surface.entry = None; }
                 self.surface.picker = None;
                 return Ok(if self.surface.open { "选面或按 A 全选，UV 和材质操作只应用到选面" } else { "已收起 UV 与材质" });
             }
@@ -397,11 +392,11 @@ fn texture_result_waits_for_input_and_rechecks_the_original_face_selection() {
         let (source, mesh) = NativeSource::from_parts(target.origin, 0, Mat4::IDENTITY, parts).unwrap();
         let source = Arc::new(source);
         let mut state = app.world_mut().resource_mut::<MeshEditState>();
-        let owner = state.world_mesh.clone().unwrap();
+        state.world_mesh = Some(mesh);
         state.kind = MeshElementKind::Face;
         state.selected = MeshSelection::single(0);
         state.surface.open = true;
-        state.surface.entry = Some(Box::new(SurfaceEntry { source: source.clone(), mesh, owner, scene: None }));
+        state.target.as_mut().unwrap().scene_mut().unwrap().source = Some(source.clone());
         state.surface.picker = Some(TexturePick { ticket: 4, source, selected: state.selected.clone(), path: None });
         let before = state.jobs.ticket();
 

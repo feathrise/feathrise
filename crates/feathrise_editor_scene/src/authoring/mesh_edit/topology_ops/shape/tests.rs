@@ -13,6 +13,14 @@ fn cube() -> ScenePlacementRecord {
     })).unwrap()
 }
 
+fn shape_record(
+    record: &ScenePlacementRecord, action: ShapeEdit, kind: MeshElementKind, selected: &MeshSelection,
+    distance: f32, world: Option<Mat4>,
+) -> Result<ScenePlacementRecord, String> {
+    let mesh = crate::authoring::mesh_edit::mesh_geometry::world_mesh_in(record, world).unwrap();
+    super::shape_record(record, &mesh, action, kind, selected, distance, world, &AtomicBool::new(false))
+}
+
 fn geometry(record: &ScenePlacementRecord) -> EditableMeshGeometry {
     record.asset_target.editable_geometry().unwrap()
 }
@@ -41,16 +49,20 @@ fn delete_opens_the_shell_and_fill_restores_a_checked_closed_mesh() {
 }
 
 #[test]
-fn normal_tools_preserve_the_compulsory_orientation_of_author_recipes() {
+fn normal_tools_repair_an_inside_out_cube_without_changing_points_or_diagonals() {
     use crate::authoring::mesh_edit::{mesh_geometry::world_mesh, quality::{check, Issue}};
     let original = cube();
     let all = MeshSelection::all(6);
     let face = MeshElementKind::Face;
     let report = check(&world_mesh(&original).unwrap(), None, &AtomicBool::new(false)).unwrap();
     assert!(Issue::ALL.into_iter().all(|issue| report.count(issue) == 0));
-    for action in [ShapeEdit::RecalculateNormals, ShapeEdit::FlipNormals] {
-        assert!(shape_record(&original, action, face, &all, 0., None).is_err());
-    }
+    let flipped = shape_record(&original, ShapeEdit::FlipNormals, face, &all, 0., None).unwrap();
+    let report = check(&world_mesh(&flipped).unwrap(), None, &AtomicBool::new(false)).unwrap();
+    assert_eq!(report.count(Issue::Inward), 6);
+    let repaired = shape_record(&flipped, ShapeEdit::RecalculateNormals, face, &all, 0., None).unwrap();
+    assert_eq!(geometry(&repaired), geometry(&original));
+    assert_eq!(geometry(&repaired).triangles(), geometry(&original).triangles());
+    assert_eq!(shape_record(&original, ShapeEdit::RecalculateNormals, face, &all, 0., None).unwrap(), original);
     let first = MeshSelection::single(0);
     let open = shape_record(&original, ShapeEdit::Delete, face, &first, 0., None).unwrap();
     assert!(shape_record(&open, ShapeEdit::FlipNormals, face, &first, 0., None).is_err());

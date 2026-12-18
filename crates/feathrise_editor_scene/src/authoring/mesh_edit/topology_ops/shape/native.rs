@@ -153,7 +153,7 @@ pub(in super::super::super) fn shape_native_checked(
             }
             part.remap_faces(&triangles);
             if part.indices.is_empty() { return Err("这会清空一个材质图元，请保留至少一个面".into()); }
-            part.compact(&primitives[p], values, |i| remap[i] != i as u32
+            part.compact(&primitives[p], values, None, |i| remap[i] != i as u32
                 || action == ShapeEdit::Delete && kind == MeshElementKind::Vertex && selected.contains(ids[i]));
         }
     }
@@ -172,7 +172,7 @@ fn orient(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4, m
             return Err("请选择要翻转的面".into());
         }
         selected.clone()
-    } else { crate::authoring::mesh_edit::quality::corrections(mesh, primitives, morph_offsets, cancel)? };
+    } else { crate::authoring::mesh_edit::quality::corrections(mesh, Some(primitives), morph_offsets, cancel)? };
     let mut output = native::original_topology(primitives);
     mesh.write_face_groups(&mut output)?;
     let mut changed = vec![MeshSelection::default(); output.len()];

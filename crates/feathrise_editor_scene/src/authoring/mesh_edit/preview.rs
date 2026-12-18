@@ -189,8 +189,9 @@ impl EditWorld<'_, '_> {
             }
             state.hidden_roots = hidden_roots;
         }
-        if boundary {
-            return Ok(()); // 嵌入作者快照继续由正式空气墙文档同步。
+        if boundary || target.source.is_some() {
+            // 空气墙由边界文档同步。原生网格只交接 GLB 草稿，不能再把旧的创建参数发布为预览。
+            return Ok(());
         }
         let projected = feathrise_scene_content::embedded_author_preview::MeshPreview {
             placement_id: id.clone(), target: record.asset_target.clone(),
@@ -335,10 +336,10 @@ impl EditWorld<'_, '_> {
             before: before.clone(),
             after: after.clone(),
         });
-        if before.asset_path == after.asset_path {
-            session.mark_changed(editor);
-        } else {
+        if crate::authoring::placement_structure_differs(before, after) {
             session.mark_placement_structure_changed(editor);
+        } else {
+            session.mark_changed(editor);
         }
         Ok(())
     }
@@ -352,8 +353,17 @@ pub(super) fn make_preview_mesh(record: &ScenePlacementRecord) -> Result<Mesh, S
 
 /// 形成通孔后结果不再是无柄配方。用已核对的实际图元生成同一网格预览所需的局部几何。
 pub(super) fn converted_mesh(draft: &super::types::MeshDraft) -> Result<Mesh, String> {
-    let super::types::MeshDraft::Native { change: Some(super::types::NativeChange::Topology(parts)), .. } = draft else { return Err("缺少桥接图元".into()); };
-    let positions = parts.iter().flat_map(|part| part.indices.iter().map(|&i| part.positions[i as usize].to_array())).collect::<Vec<_>>();
+    use super::types::{MeshDraft, NativeChange};
+    let MeshDraft::Native { source, change } = draft else { return Err("缺少浮点网格".into()); };
+    // 直接使用即将写入的局部位置和三角形。预览不经世界坐标反变换或半毫米取整。
+    let positions: Vec<[f32; 3]> = match change {
+        Some(NativeChange::Topology(parts)) => parts.iter().flat_map(|part|
+            part.indices.iter().map(|&i| part.positions[i as usize].to_array())).collect(),
+        Some(NativeChange::Positions(parts)) => parts.iter().flat_map(|part|
+            part.expected_indices.iter().map(|&i| part.positions[i as usize].to_array())).collect(),
+        None => source.primitives.iter().flat_map(|(points, indices)|
+            indices.iter().map(|&i| points[i as usize].to_array())).collect(),
+    };
     let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, Default::default());
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.compute_flat_normals();

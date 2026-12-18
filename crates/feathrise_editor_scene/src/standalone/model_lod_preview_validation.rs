@@ -61,7 +61,7 @@ impl PreviewFixture {
         use Phase::*;
         let edit = world.resource::<MeshEditState>();
         let session = world.resource::<EditorAuthoringSession>();
-        let triangles = current.asset_target.editable_geometry().map_or(0, |mesh| mesh.triangles().len());
+        let triangles = edit.validation_mesh().map_or(0, |mesh| mesh.triangles());
         let camera = world.resource::<SceneEditorViewportState>().camera;
         let sample = world.resource::<MeshLodInspection>().sample;
         let request = world.resource::<MeshLodInspection>().request;
@@ -84,14 +84,13 @@ impl PreviewFixture {
             WaitDense => {
                 if let Some((options, candidate, true)) = edit.subdivision_preview_for_validation()
                     && options.cuts == 100
-                    && candidate.asset_target.editable_geometry().is_some_and(|mesh| mesh.triangles().len() == DENSE_TRIANGLES)
-                    && edit.embedded_preview.as_ref().is_some_and(|value| value.target == candidate.asset_target)
+                    && candidate.triangles() == DENSE_TRIANGLES
                 {
                     action(world, MeshEditAction::Confirm);
                     self.phase = LeaveEdit;
                 }
             }
-            LeaveEdit if triangles == DENSE_TRIANGLES && !edit.moving() => {
+            LeaveEdit if !current.asset_target.is_builtin_mesh() && (!edit.active() || triangles == DENSE_TRIANGLES && edit.input_ready()) => {
                 if session.undo.len() != self.history + 1 { return Err("100切未以单条原建模历史采用".into()); }
                 if edit.owns_mouse() {
                     if !edit.releasing_mouse() && !mouse_blocked(world) { action(world, MeshEditAction::Toggle); }
@@ -179,7 +178,7 @@ impl PreviewFixture {
             Undo if self.source.as_ref() == Some(current) => {
                 self.phase = Reenter;
             }
-            Reenter if edit.active() => {
+            Reenter if edit.input_ready() => {
                 action(world, MeshEditAction::Kind(crate::authoring::mesh_edit::MeshElementKind::Face));
                 self.proof["complete"] = true.into();
                 return Ok(Some(self.proof.clone()));

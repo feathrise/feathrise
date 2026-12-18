@@ -292,7 +292,7 @@ fn face_markers_and_small_box_selection_share_real_visible_surface_points() {
 }
 
 #[test]
-fn topology_preview_draws_candidate_contour_without_reinterpreting_old_edge_indices() {
+fn loop_cut_previews_and_commits_only_the_new_ring_without_reusing_the_seed_index() {
     let (mut app, _, node) = ortho_app();
     enter(&mut app, node);
     request(&mut app, MeshEditAction::Kind(MeshElementKind::Edge));
@@ -306,10 +306,11 @@ fn topology_preview_draws_candidate_contour_without_reinterpreting_old_edge_indi
     assert!(movement.valid);
     let mesh = world_mesh(&movement.preview.scene().unwrap()).unwrap();
     assert_eq!(mesh.faces().len(), 10);
-    assert_eq!(
-        super::super::render::display_selection(state, &mesh),
-        (MeshElementKind::Face, ((1 << 10) - 1).into(), None)
-    );
+    let ring: MeshSelection = mesh.edges().iter().enumerate()
+        .filter_map(|(i, &[a, b])| (a >= 8 && b >= 8).then_some(i)).collect();
+    assert_eq!(ring.len(), 4);
+    assert_eq!(state.display_selection(), (MeshElementKind::Edge, &ring));
+    assert_eq!(state.selected_count(), ring.len());
     assert_eq!(
         (state.kind, state.selected.clone()),
         (MeshElementKind::Edge, 1.into()),
@@ -321,6 +322,10 @@ fn topology_preview_draws_candidate_contour_without_reinterpreting_old_edge_indi
             .undo
             .is_empty()
     );
+    run_mesh_action(&mut app, node, MeshEditAction::Confirm);
+    let state = app.world().resource::<MeshEditState>();
+    assert_eq!((state.kind, &state.selected), (MeshElementKind::Edge, &ring));
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
 }
 
 #[test]

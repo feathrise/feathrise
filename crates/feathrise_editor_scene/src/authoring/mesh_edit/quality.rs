@@ -138,8 +138,8 @@ pub(super) fn check(mesh: &WorldMesh, source: Option<&NativeSource>, cancel: &At
 }
 
 /// 与检查共享有向邻接、组件判定和闭壳体积。只给出需逆序的编辑面，保存仍走原拓扑事务。
-pub(super) fn corrections(mesh: &WorldMesh, primitives: &[Primitive], offsets: Option<&[Option<Vec<Vec3>>]>,
+pub(super) fn corrections(mesh: &WorldMesh, primitives: Option<&[Primitive]>, offsets: Option<&[Option<Vec<Vec3>>]>,
     cancel: &AtomicBool) -> Result<MeshSelection, String> {
-    let geometry = Geometry::local(mesh, Some(primitives), offsets, cancel)?;
+    let geometry = Geometry::local(mesh, primitives, offsets, cancel)?;
     orientation::solve(mesh, &geometry, None, cancel)
 }
