@@ -236,10 +236,14 @@ impl NativeOrigin {
     }
 
     pub fn same_version(&self, other: &Self) -> bool {
-        self.same_target(other) && match (self, other) {
-            (Self::Asset { document: a, .. }, Self::Asset { document: b, .. }) => Arc::ptr_eq(a, b),
-            (Self::Scene { source: sa, edits: a, hash: ah, .. }, Self::Scene { source: sb, edits: b, hash: bh, .. }) =>
-                sa.same_address(sb) && ah == bh && a.verify_current(b).is_ok(),
+        match (self, other) {
+            (Self::Asset { document: a, .. }, Self::Asset { document: b, .. }) =>
+                self.same_target(other) && Arc::ptr_eq(a, b),
+            // 画面与写回都按完整场景对象核对。只有场景修订号变化时也要更新输入目标，
+            // 否则投影仍在准备旧版本，而输入一直等待新版本。
+            (Self::Scene { object: oa, source: sa, edits: a, hash: ah },
+                Self::Scene { object: ob, source: sb, edits: b, hash: bh }) =>
+                oa == ob && sa.same_address(sb) && ah == bh && a.verify_current(b).is_ok(),
             _ => false,
         }
     }
@@ -259,6 +263,15 @@ pub(super) struct NativeSource {
 }
 
 impl NativeSource {
+    /// 不能只看焊接后的点数。限制本帧实际遍历的源顶点和三角面角，再决定是否走内置网格的小任务预算。
+    pub(super) fn small_scene_motion(&self) -> bool {
+        use super::jobs::IMMEDIATE_VERTICES;
+        matches!(self.origin, NativeOrigin::Scene { .. }) && self.morph_offsets.is_none()
+            && self.primitives.len() <= IMMEDIATE_VERTICES
+            && self.primitives.iter().map(|(points, _)| points.len()).sum::<usize>() <= IMMEDIATE_VERTICES
+            && self.primitives.iter().map(|(_, indices)| indices.len()).sum::<usize>() <= IMMEDIATE_VERTICES
+    }
+
     /// 只在网格后台任务执行，避免完整草稿编码、解码和空间索引进入帧关键路径。
     pub async fn load(origin: NativeOrigin, node: usize, world: Mat4, cancel: Arc<AtomicBool>)
         -> Result<(Self, Arc<WorldMesh>), String> {

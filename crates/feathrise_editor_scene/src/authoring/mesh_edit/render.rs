@@ -113,10 +113,8 @@ fn draw_elements(
     }
     if let Some(candidate) = state.native_scene_surface_candidate() {
         // 场景内使用同一手势回执，避免点线面领先于仍在准备的实际表面。
-        let displayed = scene_projection.as_deref().and_then(|projection|
-            projection.gesture_status(&candidate.entry(), candidate.ticket)).is_some_and(|status|
-                matches!(status, feathrise_editor_animation_model::media::ModelGestureStatus::Visible
-                    | feathrise_editor_animation_model::media::ModelGestureStatus::Unchanged));
+        let displayed = scene_projection.as_deref().is_some_and(|projection|
+            projection.gesture_displayed(&candidate.entry(), candidate.ticket));
         if !displayed { return; }
     }
     // 点、边、面和手柄读取同一帧视图。宿主只决定渲染层，不改变线宽、颜色或深度偏移。

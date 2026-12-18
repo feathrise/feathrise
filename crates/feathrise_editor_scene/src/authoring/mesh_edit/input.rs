@@ -291,6 +291,11 @@ pub(super) struct NativeContext<'w, 's> {
     receipts: Option<MessageReader<'w, 's, crate::ui::scene_source_glb::SourceGlbReceipt>>,
 }
 
+const WAIT_CANVAS: &str = "正在等待 GLB 画布与草稿同步";
+const WAIT_BASE: &str = "正在准备 GLB 基础网格显示";
+const WAIT_NODE: &str = "正在等待选中节点与 GLB 草稿同步";
+const EDIT_HINT: &str = "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象";
+
 #[derive(Clone)]
 struct NativeFrame {
     origin: NativeOrigin,
@@ -1149,20 +1154,20 @@ pub(super) fn handle_input(
             && !mouse.just_pressed(MouseButton::Right) && !mouse.just_pressed(MouseButton::Middle);
         pointer_while_waiting = starting_while_waiting && requested_pointer && !requested_transform;
         let waiting_gesture = frame.waiting_for_assets && (state.movement.is_some() || starting_while_waiting);
-        if !frame.ready && !waiting_gesture {
-            if state.movement.is_some() { cancel_move(&mut state, &mut world, &session); }
-            if let Some(selection) = state.box_selection.take() { state.selected = selection.before; }
-            if state.jobs.waiting() == Some(JobKind::BoxSelection) { state.jobs.cancel(); }
-            editor.status = "正在等待 GLB 画布与草稿同步".into();
-            return;
-        }
-        if !frame.base_ready && !waiting_gesture {
+        if (!frame.ready || !frame.base_ready) && !waiting_gesture {
             // 进入阶段的后台网格读取不能被就绪门取消；换代后先认领新目标，再等待显示票据。
             if state.movement.is_some() { cancel_move(&mut state, &mut world, &session); }
             if let Some(selection) = state.box_selection.take() { state.selected = selection.before; }
             if state.jobs.waiting() == Some(JobKind::BoxSelection) { state.jobs.cancel(); }
-            editor.status = frame.base_error.clone().unwrap_or_else(|| "正在准备 GLB 基础网格显示".into());
+            // 场景画布和基础网格共用一份凭据，失败时应先说明原因，不能一直显示等待。
+            editor.status = frame.base_error.clone().unwrap_or_else(||
+                if frame.ready { WAIT_BASE } else { WAIT_CANVAS }.into());
             return;
+        }
+        if frame.ready && frame.base_ready && state.world_mesh.is_some()
+            && matches!(editor.status.as_str(), WAIT_CANVAS | WAIT_BASE | WAIT_NODE)
+        {
+            editor.status = EDIT_HINT.into();
         }
         if target.pending_commit.is_some() {
             if let Some(EditTarget::Native(target)) = state.target.as_mut() {
@@ -1180,7 +1185,7 @@ pub(super) fn handle_input(
             editor.status = "已返回对象模式，保留已确认的表面编辑".into();
             return;
         }
-        editor.status = "正在等待选中节点与 GLB 草稿同步".into();
+        editor.status = WAIT_NODE.into();
         return;
     }
     let camera = camera.expect("已检查相机");
@@ -1335,7 +1340,7 @@ pub(super) fn handle_input(
             }
         }); // MoveInputContext 只读同一模式资源，延迟原子切换避免系统参数读写冲突。
         editor.status = if state.world_mesh.is_some() {
-            "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象"
+            EDIT_HINT
         } else {
             "正在准备网格选区，Tab 返回对象模式"
         }.into();
@@ -1356,7 +1361,7 @@ pub(super) fn handle_input(
                 // JobKind::Enter 由会话票据筛选，函数开头已复核场景、对象及作者修订。
                 state.target.as_mut().and_then(EditTarget::scene_mut).expect("活动场景来源").record = record;
                 state.world_mesh = Some(mesh);
-                editor.status = "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象".into();
+                editor.status = EDIT_HINT.into();
             }
             Some((JobKind::Enter, Ok(loaded @ (Prepared::NativeSource { .. } | Prepared::AuthorSource { .. })))) => {
                 let Some(EditTarget::Native(target)) = state.target.as_mut() else { return; };
@@ -1382,7 +1387,7 @@ pub(super) fn handle_input(
                 editor.status = if state.stale_modifiers() { "修改器配方与几何不符，已保留当前网格，可用「保留结果」清除失效配方" }
                     else if state.evaluated() { "当前显示修改器结果，点「编辑基础」继续改形" }
                     else if stale_topology { "部分多边面或 UV 接缝与模型不符，已忽略失效记录" }
-                    else { "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象" }.into();
+                    else { EDIT_HINT }.into();
             }
             Some((JobKind::Enter, Err(error))) => {
                 exit(&mut state, &mut world, &session);
@@ -1753,7 +1758,9 @@ pub(super) fn handle_input(
                     }).flatten();
                     Ok(Prepared::Motion { draft, mesh, visual, origin, selected })
                 };
-                if file_source || sculpting || sliding || matches!(movement.topology, Some(TopologyOperation::Shape(_))) || movement.symmetry_x
+                let immediate_move = movement.topology.is_none() && movement.tool == MeshEditTool::Move
+                    && matches!(&movement.before, MeshDraft::Native { source, .. } if source.small_scene_motion());
+                if (file_source && !immediate_move) || sculpting || sliding || matches!(movement.topology, Some(TopologyOperation::Shape(_))) || movement.symmetry_x
                     || movement.proportional.enabled
                     || matches!(movement.topology, Some(TopologyOperation::Extrude { .. })) && movement.selected_elements.len() > 1
                     || mesh.vertices.len() > IMMEDIATE_VERTICES
@@ -1762,8 +1769,16 @@ pub(super) fn handle_input(
                     movement.valid = false;
                     state.jobs.submit_async_cancellable(JobKind::Motion, move |cancel| async move { work(&cancel) });
                     editor.status = format!("正在计算{}预览", super::operation_preview::operation_label(&movement));
-                } else if let Err(error) = apply_preview(work(&AtomicBool::new(false)), &mut movement, &mut state, &mut world, &session) {
-                    editor.status = format!("{}预览无效：{error}", super::operation_preview::operation_label(&movement));
+                } else {
+                    // 同步落点也要换票，否则下一帧可能复用上一位置的表面回执。
+                    if file_source { state.jobs.cancel(); }
+                    #[cfg(feature = "validation")]
+                    let started = std::time::Instant::now();
+                    if let Err(error) = apply_preview(work(&AtomicBool::new(false)), &mut movement, &mut state, &mut world, &session) {
+                        editor.status = format!("{}预览无效：{error}", super::operation_preview::operation_label(&movement));
+                    }
+                    #[cfg(feature = "validation")]
+                    { state.validation_motion_time = started.elapsed(); }
                 }
             }
         }

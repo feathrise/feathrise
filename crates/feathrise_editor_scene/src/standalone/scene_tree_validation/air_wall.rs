@@ -147,7 +147,7 @@ fn tab(world: &mut World, tab: EditorSidebarTab) -> Option<Entity> {
         .find_map(|(entity, button)| (button.0 == tab && ui_visible(world, entity)).then_some(entity))
 }
 
-fn mode_button(world: &mut World, mode: ViewportMode) -> Option<Entity> {
+pub(super) fn mode_button(world: &mut World, mode: ViewportMode) -> Option<Entity> {
     world.query::<(Entity, &EditorTooltipTarget)>().iter(world)
         .find_map(|(entity, tip)| (matches!(tip.0, TooltipAction::ViewportMode(value) if value == mode)
             && ui_visible(world, entity)).then_some(entity))
@@ -180,7 +180,7 @@ fn x_axis_drag(world: &mut World, origin: Vec3) -> Option<(Entity, DVec2, DVec2)
     axis_drag(world, origin, MoveAxis::X, 2.0)
 }
 
-fn axis_drag(
+pub(super) fn axis_drag(
     world: &mut World, origin: Vec3, axis: MoveAxis, distance: f32,
 ) -> Option<(Entity, DVec2, DVec2)> {
     let canvas = world.query_filtered::<Entity, With<SceneEditorViewport>>().single(world).ok()?;
@@ -201,7 +201,7 @@ fn axis_drag(
         .then_some((window, pixel(from), pixel(to)))
 }
 
-fn drag(world: &mut World, (window, from, to): (Entity, DVec2, DVec2), frame: u8) {
+pub(super) fn drag(world: &mut World, (window, from, to): (Entity, DVec2, DVec2), frame: u8) {
     move_cursor(world, window, if frame < 2 { from } else { to });
     match frame {
         1 => super::mouse(world, window, bevy::input::ButtonState::Pressed),
@@ -558,8 +558,22 @@ pub(super) fn advance(
             // 把最近的角点拖向中心，再越过相邻顶点。保留松手前的真实预览供重开核对。
             let origin = closest_grid_vertex(world, cube).ok_or("缺少拖动前的角点")?;
             let toward_center = object_position(world, cube).ok_or("缺少立方体中心")?.x - origin.x;
-            let distance = toward_center * if frame < 3 { 0.75 } else { 2.5 };
-            let pointer = axis_drag(world, origin, MoveAxis::X, distance).ok_or("无法投影顶点的移动手柄")?;
+            let point = |world: &mut World, factor| axis_drag(world, origin, MoveAxis::X, toward_center * factor)
+                .ok_or("无法投影顶点的移动手柄");
+            let pointer = point(world, if frame < 3 { 0.75 } else { 2.5 })?;
+            // 窗口可能合并相邻的移动事件。只重送未被画布采到的位置，不能重复按下或提前松手。
+            let expected = match frame {
+                1 => Some(pointer.1),
+                3 => Some(point(world, 0.75)?.2),
+                4 => Some(pointer.2),
+                _ => None,
+            };
+            if let Some(position) = expected
+                && !crate::standalone::validation_fixture::canvas_sampled_cursor::<SceneEditorViewport>(world, pointer.0, position)
+            {
+                move_cursor(world, pointer.0, position);
+                return Ok(None);
+            }
             if frame >= 3 {
                 let edit = world.resource::<MeshEditState>();
                 let (preview, valid) = edit.scene_preview_for_validation().ok_or("顶点手柄未进入预览")?;

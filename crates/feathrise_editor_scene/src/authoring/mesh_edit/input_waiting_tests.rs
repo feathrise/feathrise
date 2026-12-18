@@ -51,6 +51,41 @@ fn ready(app: &mut App) {
 }
 
 #[test]
+fn scene_revision_refreshes_the_requested_projection_even_when_the_glb_is_unchanged() {
+    let (mut app, _, node, _) = waiting_app();
+    let expected = {
+        let mut frame = app.world_mut().resource_mut::<TestSceneFrame>();
+        let NativeOrigin::Scene { object, .. } = &mut frame.0.origin else { unreachable!() };
+        object.revision += 1;
+        frame.0.waiting_for_assets = false;
+        frame.0.clone()
+    };
+    let previous = app.world().resource::<MeshEditState>().native_scene_base().unwrap();
+    assert!(!expected.matches_scene_entry(&previous));
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let state = app.world().resource::<MeshEditState>();
+    let requested = state.native_scene_base().unwrap();
+    assert!(expected.matches_scene_entry(&requested), "输入等待的版本必须和投影准备的版本一致");
+    assert!(matches!(state.jobs.waiting(), Some(JobKind::Enter)));
+    assert!(state.movement.is_none());
+}
+
+#[test]
+fn failed_scene_projection_keeps_the_cause_and_allows_exit() {
+    let (mut app, _, node, _) = waiting_app();
+    let mut frame = app.world_mut().resource_mut::<TestSceneFrame>();
+    frame.0.waiting_for_assets = false;
+    frame.0.base_error = Some("显示网格与源文件不一致".into());
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<SceneEditorState>().status.contains("显示网格与源文件不一致"));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::Tab);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Tab);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(!app.world().resource::<MeshEditState>().active());
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+}
+
+#[test]
 fn native_edge_loop_requests_bridge_two_skin_boundaries_and_reopen_as_quads() {
     use super::super::native_source::{NativeSource, apply_topology};
     use crate::authoring::source_glbs::read_editable_geometry;

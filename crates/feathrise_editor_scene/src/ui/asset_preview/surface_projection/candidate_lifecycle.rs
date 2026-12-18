@@ -16,6 +16,9 @@ use super::{CandidateSource, CandidateSurface, NodeSurfaceCandidate, NodeSurface
 
 pub(crate) enum CandidateProgress { Pending, Ready, Unchanged }
 
+mod positions;
+pub(crate) use positions::PositionFrame;
+
 /// 每个图元在真实创建前冻结来源、网格和边界；资产观察一直保留到候选退休。
 pub(super) struct PrimitiveEvidence {
     pub source: Entity,
@@ -23,6 +26,8 @@ pub(super) struct PrimitiveEvidence {
     pub child: Option<Entity>,
     pub index: usize,
     pub mesh: Handle<Mesh>,
+    // 临时坐标只写入私有副本。冻结网格及其资产版本始终保留，用于核对来源和回收。
+    preview: Option<Handle<Mesh>>,
     pub bounds: Aabb,
     pub versions: MeshVersions,
 }
@@ -55,7 +60,7 @@ impl SurfaceProof {
             tracker.watch_caught_up(mesh.id(), tick).expect("独占收口后候选网格可登记");
         }
         let versions = tracker.pair(source_mesh.id(), mesh.id()).expect("刚登记的网格必须有版本");
-        self.items.insert(index, PrimitiveEvidence { source, source_mesh, child: None, index, mesh, bounds, versions });
+        self.items.insert(index, PrimitiveEvidence { source, source_mesh, child: None, index, mesh, preview: None, bounds, versions });
         Ok(true)
     }
 
@@ -265,7 +270,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
         let Some(single) = surface.proof.items.values().next() else { return Ok(true); };
         if world.get::<Mesh3d>(single.source).is_none_or(|mesh| mesh.0.id() != single.source_mesh.id())
             || single.child.is_some_and(|child| world.get::<Mesh3d>(child)
-                .is_none_or(|mesh| mesh.0.id() != single.mesh.id())) {
+                .is_none_or(|mesh| mesh.0 != *single.displayed_mesh())) {
             return Err("原图元或候选网格句柄已变化".into());
         }
         let Some(meshes) = world.get_resource_ref::<Assets<Mesh>>() else { return Ok(false); };
@@ -298,7 +303,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
 
     pub(crate) fn geometry(&self, index: usize) -> Option<(Handle<Mesh>, Aabb)> {
         let item = self.body.as_ref()?.surface.proof.items.get(&index)?;
-        Some((item.mesh.clone(), item.bounds))
+        item.preview.is_none().then(|| (item.mesh.clone(), item.bounds))
     }
 
     /// 静态单图元核对候选与已验证来源；实例和作者快照仍由调用方在同一独占操作中证明。
@@ -356,7 +361,8 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
         let source_material = source.get::<MeshMaterial3d<StandardMaterial>>()?;
         let candidate_material = candidate.get::<MeshMaterial3d<StandardMaterial>>()?;
         if source.get::<Mesh3d>().is_none_or(|mesh| mesh.0 != evidence.source_mesh)
-            || candidate.get::<Mesh3d>().is_none_or(|mesh| mesh.0 != evidence.mesh)
+            || candidate.get::<Mesh3d>().is_none_or(|mesh| mesh.0 != *evidence.displayed_mesh())
+            || meshes.get(evidence.displayed_mesh()).is_none()
             || candidate.get::<Aabb>() != Some(&evidence.bounds)
             || candidate_material.0 != source_material.0
             || source.get::<Transform>().is_none() || candidate.get::<Transform>() != source.get::<Transform>()
@@ -696,7 +702,7 @@ mod tests {
         assert_eq!(world.get::<ChildOf>(source).unwrap().parent(), base.group);
     }
 
-    fn single_fixture() -> (App, NodeSurfaces, CandidateLifecycle<(), ()>, Entity, Entity) {
+    pub(super) fn single_fixture() -> (App, NodeSurfaces, CandidateLifecycle<(), ()>, Entity, Entity) {
         let mut app = App::new();
         app.init_resource::<Assets<Mesh>>().init_resource::<MeshAssetVersions>()
             .add_message::<AssetEvent<Mesh>>()
@@ -721,7 +727,7 @@ mod tests {
             ChildOf(surface.group))).id();
         surface.prepared = true;
         surface.proof.items.insert(0, PrimitiveEvidence {
-            source, source_mesh: mesh.clone(), child: Some(child), index: 0, mesh, bounds, versions,
+            source, source_mesh: mesh.clone(), child: Some(child), index: 0, mesh, preview: None, bounds, versions,
         });
         let candidate = CandidateLifecycle { identity: (), task: None, cancel: None,
             body: Some(CandidateBody { surface, asset: MeshCandidateAsset::test_asset(), metadata: () }),

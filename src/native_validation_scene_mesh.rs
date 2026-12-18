@@ -209,10 +209,12 @@ pub(super) fn verify(
     }
 
     // 逐种复核真实选区对应的源顶点和连续历史，不能仅凭模式切换或整件移动判通过。
-    let operations = mesh["operations"].as_array().filter(|items| items.len() == 3)
+    let kinds: &[&str] = if mode == "mesh" { &["vertex", "vertex", "edge", "face"] }
+        else { &["vertex", "edge", "face"] };
+    let operations = mesh["operations"].as_array().filter(|items| items.len() == kinds.len())
         .ok_or("场景源 GLB 缺少点、边、面的独立操作回执")?;
     let mut previous = before.clone();
-    for (operation, kind) in operations.iter().zip(["vertex", "edge", "face"]) {
+    for (index, (operation, &kind)) in operations.iter().zip(kinds).enumerate() {
         let stage_before: Vec<[f32; 3]> = serde_json::from_value(operation["before"].clone())
             .map_err(|error| error.to_string())?;
         let stage_after: Vec<[f32; 3]> = serde_json::from_value(operation["after"].clone())
@@ -221,8 +223,13 @@ pub(super) fn verify(
             .map_err(|error| error.to_string())?;
         let changed: Vec<_> = stage_before.iter().zip(&stage_after).enumerate()
             .filter_map(|(index, (old, new))| (old != new).then_some(index)).collect();
-        if operation["kind"] != kind || operation["element"].as_u64().is_none()
-            || operation["undo_restored"] != true || operation["redo_restored"] != true
+        let verified = if mode == "mesh" && index == 0 {
+            operation["mouse_release"] == true && operation["element"] != operations[1]["element"]
+        } else {
+            operation["undo_restored"] == true && operation["redo_restored"] == true
+                && (mode != "mesh" || index != 1 || operation["release_during_recheck"] == true)
+        };
+        if operation["kind"] != kind || operation["element"].as_u64().is_none() || !verified
             || stage_before != previous || stage_after.len() != stage_before.len()
             || expected.is_empty() || expected.len() >= stage_before.len() || changed != expected
         {
@@ -231,7 +238,7 @@ pub(super) fn verify(
         previous = stage_after;
     }
     if previous != after { return Err("最终保存候选不匹配点、边、面的连续编辑结果".into()); }
-    if mode == "mesh" {
+    if mode == "mesh" && std::env::var_os("FEATHRISE_SCENE_MESH_SOURCE").is_none() {
         let touched = |operation: &Value| -> Vec<usize> {
             operation["affected_source_vertices"].as_array().into_iter().flatten()
                 .filter_map(|value| value.as_u64().and_then(|index| usize::try_from(index).ok())).collect()
@@ -338,7 +345,9 @@ pub(super) fn verify_geometry(
     let new_node = new.nodes().nth(node_index).ok_or("保存后缺少源网格节点")?;
     let old_primitives: Vec<_> = old_node.mesh().ok_or("夹具缺少源网格")?.primitives().collect();
     let new_primitives: Vec<_> = new_node.mesh().ok_or("保存后缺少源网格")?.primitives().collect();
-    let count = if matches!(mode, "mesh" | "glb-roundtrip") { 2 } else { 1 };
+    let count = if mode == "mesh" && std::env::var_os("FEATHRISE_SCENE_MESH_SOURCE").is_some() {
+        old_primitives.len()
+    } else if matches!(mode, "mesh" | "glb-roundtrip") { 2 } else { 1 };
     if old_primitives.len() != count || new_primitives.len() != count
         || (count == 2 && old_primitives[0].material().index() == old_primitives[1].material().index())
     { return Err("场景建模图元数量或多材质夹具不符".into()); }

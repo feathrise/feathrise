@@ -55,6 +55,8 @@ pub(crate) struct MeshEditState {
     #[cfg(feature = "validation")]
     pub(super) validation_move_key_context: String,
     #[cfg(feature = "validation")]
+    pub(crate) validation_motion_time: std::time::Duration,
+    #[cfg(feature = "validation")]
     pub(super) validation_pick_press_serial: u64,
     #[cfg(feature = "validation")]
     pub(super) validation_pick_press_handled: u64,
@@ -160,6 +162,10 @@ impl MeshEditState {
         Some([mesh.vertices.len(), mesh.edges().len(), mesh.faces().len()])
     }
     #[cfg(feature = "validation")]
+    pub(crate) fn vertex_position(&self, index: usize) -> Option<Vec3> {
+        self.world_mesh.as_ref()?.vertices.get(index).copied()
+    }
+    #[cfg(feature = "validation")]
     pub(crate) fn native_node(&self) -> Option<Entity> {
         match self.target.as_ref()? { EditTarget::Native(target) => Some(target.entity), _ => None }
     }
@@ -181,6 +187,16 @@ impl MeshEditState {
     pub(crate) fn native_scene_surface_candidate(&self) -> Option<super::native_source::SceneNativeSurfaceCandidate> {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         super::native_source::scene_surface_candidate(target, self.movement.as_ref()?)
+    }
+
+    /// 平移沿用公共手势算好的源角坐标。确认后仍由完整 GLB 候选生成唯一可提交的回执。
+    pub(crate) fn scene_drag_positions(&self) -> Option<&[crate::authoring::source_glbs::SourcePrimitivePositionEdit]> {
+        let movement = self.movement.as_ref()?;
+        if movement.confirm_pending || movement.topology.is_some() || movement.tool != MeshEditTool::Move {
+            return None;
+        }
+        let MeshDraft::Native { scene_edits, .. } = &movement.preview else { return None; };
+        scene_edits.as_deref()
     }
 
     /// 按键接收、实际启动和当帧来源状态只供真实窗口验收区分等待与取消。

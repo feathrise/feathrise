@@ -1,0 +1,200 @@
+//! 仅移动顶点时复用候选图元组。源网格、方向属性、材质和历史都不参与临时写入。
+
+use super::{CandidateLifecycle, CandidateProgress, CandidateSlot, MeshCandidateAsset, NodeSurfaces, PrimitiveEvidence};
+use super::super::group_watch;
+use crate::authoring::source_glbs::SourcePrimitivePositionEdit;
+use bevy::{camera::primitives::Aabb, mesh::VertexAttributeValues, prelude::*};
+use std::{collections::BTreeMap, sync::Arc};
+
+struct Positions {
+    values: Vec<[f32; 3]>,
+    flat: bool,
+}
+
+pub(crate) struct PositionFrame {
+    bounds: Arc<Vec<Aabb>>,
+    primitives: BTreeMap<usize, Positions>,
+}
+
+impl PositionFrame {
+    /// 只接管能逐角核实、且在既有图元和字节预算内的静态平移。其他模型继续用完整候选。
+    pub(crate) fn prepare(world: &World, base: &NodeSurfaces, edits: &[SourcePrimitivePositionEdit],
+        budget: usize, mut bytes: usize) -> Option<Self> {
+        if edits.is_empty() || edits.len() > budget || !base.accepts_primitive_count(edits.len())
+            || base.requires_unskinned { return None; }
+        let meshes = world.get_resource::<Assets<Mesh>>()?;
+        let mut bounds = vec![Aabb::default(); edits.len()];
+        let mut primitives = BTreeMap::new();
+        for (&index, &source) in &base.originals {
+            let edit = edits.get(index)?;
+            let mesh = meshes.get(&world.get::<Mesh3d>(source)?.0)?;
+            if edit.primitive != index || mesh.has_morph_targets() || edit.local_linear != Mat3::IDENTITY
+                || edit.positions.len() != edit.expected_positions.len() { return None; }
+            // 首帧会复制材质所需的全部顶点属性。预算按真实数据计算，不按焊接后的点数估计。
+            for (_, values) in mesh.try_attributes().ok()? {
+                bytes = bytes.checked_sub(values.get_bytes().len())?;
+            }
+            let indices = mesh.try_indices_option().ok()?;
+            if let Some(indices) = indices {
+                bytes = bytes.checked_sub(indices.len().checked_mul(4)?)?;
+            }
+            let VertexAttributeValues::Float32x3(original) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)? else { return None; };
+            let positions = Positions::from_edit(original, indices.is_none(), edit)?;
+            let first = Vec3::from_array(*positions.values.first()?);
+            let (mut lo, mut hi) = (first, first);
+            for &p in &positions.values {
+                let p = Vec3::from_array(p);
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+            bounds[index] = Aabb::from_min_max(lo, hi);
+            primitives.insert(index, positions);
+        }
+        Some(Self { bounds: Arc::new(bounds), primitives })
+    }
+}
+
+impl Positions {
+    fn from_edit(original: &[[f32; 3]], non_indexed: bool, edit: &SourcePrimitivePositionEdit) -> Option<Self> {
+        // 缺少法线的 GLB 会被加载器沿索引展开为逐三角形的顶点。必须核对旧坐标再沿同一映射写入。
+        let flat = original.len() != edit.positions.len();
+        if flat && (!non_indexed || original.len() != edit.expected_indices.len() || !original.len().is_multiple_of(3)) {
+            return None;
+        }
+        let mut values = Vec::with_capacity(original.len());
+        for (i, old) in original.iter().enumerate() {
+            let corner = if flat { edit.expected_indices[i] as usize } else { i };
+            if *old != edit.expected_positions.get(corner)?.to_array() { return None; }
+            values.push(edit.positions[corner].to_array());
+        }
+        Some(Self { values, flat })
+    }
+}
+
+impl PrimitiveEvidence {
+    pub(super) fn displayed_mesh(&self) -> &Handle<Mesh> {
+        self.preview.as_ref().unwrap_or(&self.mesh)
+    }
+}
+
+impl<I: Clone + Send + Sync + 'static, M: Default + Send + Sync + 'static> CandidateSlot<I, M> {
+    /// 首帧沿用已核验的来源资产。未能一次准备完整组时交给退休槽，松手不能误发布半成品。
+    pub(crate) fn preview_positions(&mut self, world: &mut World, base: &NodeSurfaces, node: usize,
+        identity: I, asset: &MeshCandidateAsset, frame: PositionFrame) -> Result<CandidateProgress, String> {
+        if let Some(active) = self.visible.as_mut().filter(|candidate| candidate.is_position_preview()) {
+            active.update_positions(world, base, identity, frame, true)?;
+            return Ok(CandidateProgress::Ready);
+        }
+        if !self.start_with(|| CandidateLifecycle::from_asset(world, identity.clone(), asset.clone(),
+            base.node, frame.bounds.clone(), M::default())) { return Ok(CandidateProgress::Pending); }
+        let candidate = self.loading.as_mut().unwrap();
+        // 静态图元各消耗一个工作单元，最后一次迭代只检查组是否完整。
+        let progress = candidate.advance(world, base, node, base.node, None, frame.primitives.len() + 1)?;
+        if matches!(progress, CandidateProgress::Ready) {
+            candidate.update_positions(world, base, identity, frame, false)?;
+        } else {
+            self.retire_loading();
+        }
+        Ok(progress)
+    }
+}
+
+impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M> {
+    pub(crate) fn is_position_preview(&self) -> bool {
+        self.body.as_ref().and_then(|body| body.surface.proof.items.values().next())
+            .is_some_and(|item| item.preview.is_some())
+    }
+
+    /// 同一独占系统内先核完整组再更新，每个图元只在首次拖动时复制一次 Mesh。
+    /// 预览没有作者草稿，不能作为确认回执或写回来源。最终候选仍须走原发布校验。
+    pub(super) fn update_positions(&mut self, world: &mut World, base: &NodeSurfaces,
+        identity: I, frame: PositionFrame, visible: bool) -> Result<(), String> {
+        group_watch::flush(world);
+        if !self.verified(world, base, visible) { return Err("移动预览的原图元或显示组已变化".into()); }
+        let surface = &mut self.body.as_mut().unwrap().surface;
+        let items = &mut surface.proof.items;
+        let meshes = world.resource::<Assets<Mesh>>();
+        if items.len() != frame.primitives.len() || items.iter().any(|(index, item)| {
+            !frame.primitives.contains_key(index) || meshes.get(&item.source_mesh).is_none()
+                || meshes.get(item.displayed_mesh()).is_none()
+                || item.child.is_none_or(|child| world.get::<Aabb>(child) != Some(&item.bounds)
+                    || world.get::<Mesh3d>(child).is_none_or(|mesh| mesh.0 != *item.displayed_mesh()))
+        }) { return Err("移动预览的图元已被接管".into()); }
+
+        for (index, positions) in frame.primitives {
+            let item = items.get_mut(&index).unwrap();
+            let child = item.child.unwrap();
+            let mut meshes = world.resource_mut::<Assets<Mesh>>();
+            let handle = item.preview.get_or_insert_with(|| {
+                let copy = meshes.get(&item.source_mesh).unwrap().clone();
+                meshes.add(copy)
+            });
+            {
+                let mut mesh = meshes.get_mut(handle.id()).unwrap();
+                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.values);
+                mesh.final_aabb = None;
+                if positions.flat { mesh.compute_flat_normals(); }
+            }
+            item.bounds = frame.bounds[index];
+            world.get_mut::<Mesh3d>(child).unwrap().0 = handle.clone();
+            *world.get_mut::<Aabb>(child).unwrap() = item.bounds;
+            group_watch::accept_write(world, child);
+        }
+        surface.bounds = frame.bounds;
+        self.identity = identity;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn translate_first(points: Vec<Vec3>, indices: Vec<u32>) -> SourcePrimitivePositionEdit {
+        let mut moved = points.clone();
+        moved[0] += Vec3::X;
+        SourcePrimitivePositionEdit {
+            primitive: 0, expected_positions: points.into(), expected_indices: indices.into(),
+            positions: moved.into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(),
+            mirrored: Default::default(), weighted: Default::default(),
+        }
+    }
+
+    #[test]
+    fn expanded_corners_follow_the_same_source_vertex_and_reject_stale_positions() {
+        let edit = translate_first(vec![Vec3::ZERO, Vec3::X, Vec3::ONE, Vec3::Y], vec![0,1,2,0,2,3]);
+        let mut old: Vec<_> = edit.expected_indices.iter().map(|&i| edit.expected_positions[i as usize].to_array()).collect();
+        let positions = Positions::from_edit(&old, true, &edit).unwrap();
+        assert!(positions.flat);
+        assert_eq!(positions.values[0], Vec3::X.to_array());
+        assert_eq!(positions.values[3], positions.values[0]);
+        assert!(Positions::from_edit(&old, false, &edit).is_none());
+        old[3] = Vec3::Z.to_array();
+        assert!(Positions::from_edit(&old, true, &edit).is_none());
+    }
+
+    #[test]
+    fn drag_mesh_is_private_bounded_and_not_authoritative_geometry() {
+        let (mut app, base, mut candidate, source, child) = super::super::tests::single_fixture();
+        let world = app.world_mut();
+        let original = world.get::<Mesh3d>(source).unwrap().0.clone();
+        let mesh = world.resource::<Assets<Mesh>>().get(&original).unwrap();
+        let VertexAttributeValues::Float32x3(points) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap() else { panic!() };
+        let edit = translate_first(points.iter().copied().map(Vec3::from_array).collect(),
+            mesh.indices().unwrap().iter().map(|i| i as u32).collect());
+        let edits = std::slice::from_ref(&edit);
+        assert!(PositionFrame::prepare(world, &base, edits, 1, 1).is_none());
+        let frame = PositionFrame::prepare(world, &base, edits, 1, 256 * 1024).unwrap();
+        candidate.update_positions(world, &base, (), frame, false).unwrap();
+        let preview = world.get::<Mesh3d>(child).unwrap().0.clone();
+        assert_ne!(preview, original);
+        assert_eq!(world.get::<Mesh3d>(source).unwrap().0, original);
+        assert!(candidate.is_position_preview() && candidate.geometry(0).is_none());
+        let meshes = world.resource::<Assets<Mesh>>();
+        for (handle, expected) in [(&original, &edit.expected_positions), (&preview, &edit.positions)] {
+            let mesh = meshes.get(handle).unwrap();
+            let VertexAttributeValues::Float32x3(points) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap() else { panic!() };
+            assert!(points.iter().copied().map(Vec3::from_array).eq(expected.iter().copied()));
+        }
+    }
+}

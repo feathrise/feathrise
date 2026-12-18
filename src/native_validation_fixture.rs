@@ -446,7 +446,7 @@ fn write_scene_tree_vegetation(assets: &Path) -> Result<Vec<Value>, String> {
 
     let wind_zone = super::scene_tree_validation_mode().as_deref() == Some(super::SCENE_TREE_WIND_ZONE);
     // 公开编辑器仍可独立跑场景树烟雾。显式提供样本根才复制项目的真实草叶和灌木。
-    let (mut catalog, sources) = if let Some(root) = std::env::var_os("FEATHRISE_WIND_ZONE_FIXTURE_ASSETS").filter(|_| wind_zone) {
+    let (mut catalog, mut sources) = if let Some(root) = std::env::var_os("FEATHRISE_WIND_ZONE_FIXTURE_ASSETS").filter(|_| wind_zone) {
         copy_wind_zone_vegetation(assets, Path::new(&root))?
     } else {
         let mut catalog: VegetationPresetCatalogAsset = serde_json::from_str(include_str!(
@@ -458,6 +458,11 @@ fn write_scene_tree_vegetation(assets: &Path) -> Result<Vec<Value>, String> {
         (catalog, Vec::new())
     };
     let real_vegetation = !sources.is_empty();
+    // 叶片加载会给无 UV 的图元补根尖坐标。网格专项独立使用叶片样本，不能污染待比较的源模型。
+    let probe = if matches!(super::scene_tree_validation_mode().as_deref(), Some("mesh" | "mesh-dense")) {
+        sources.extend(copy_model_vegetation_probe(assets)?);
+        format!("{MODEL_VEGETATION_FOLDER}/vegetation-probe.glb")
+    } else { "scene/probe.glb".into() };
     let folder = feathrise_project::seed::SAMPLE_TERRAIN_FOLDER;
     let document = assets.join(folder).join(SCENE_VEGETATION_FILE_NAME);
     let mut vegetation: SceneVegetationAsset = serde_json::from_slice(&read_small(&document)?)
@@ -465,7 +470,7 @@ fn write_scene_tree_vegetation(assets: &Path) -> Result<Vec<Value>, String> {
     let authoring = vegetation.authoring.as_mut().ok_or("场景树夹具缺少私有植被作者画布")?;
     for preset in &mut catalog.presets {
         if wind_zone { preset.resolution = [128, 128]; }
-        if !real_vegetation { preset.author_asset_path = "scene/probe.glb".into(); }
+        if !real_vegetation { preset.author_asset_path.clone_from(&probe); }
         let mesh_path = format!("{}#Mesh0/Primitive0", preset.author_asset_path);
         let (id, label) = match &mut preset.runtime {
             VegetationPresetRuntime::Blade { lods, base_color_texture_path, view_lod, .. } => {
@@ -691,27 +696,31 @@ fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, Str
 
     let mut sources = Vec::new();
     for name in ["probe.glb", "albedo.png"] {
-        let dense_source = (name == "probe.glb" && super::scene_tree_validation_mode().as_deref() == Some("mesh-dense"))
-            .then(|| std::env::var_os(super::SCENE_MESH_DENSE_SOURCE)).flatten();
-        let dense_path = dense_source.map(PathBuf::from).map(|path| path.canonicalize()
-            .map_err(|error| format!("无法读取大网格验收源文件：{error}"))).transpose()?;
-        if name == "probe.glb" && super::scene_tree_validation_mode().as_deref() == Some("mesh-dense")
-            && dense_path.is_none() {
+        let mode = super::scene_tree_validation_mode();
+        let source = match (name, mode.as_deref()) {
+            ("probe.glb", Some("mesh-dense")) => std::env::var_os(super::SCENE_MESH_DENSE_SOURCE),
+            ("probe.glb", Some("mesh")) => std::env::var_os("FEATHRISE_SCENE_MESH_SOURCE"),
+            _ => None,
+        };
+        let source = source.map(PathBuf::from).map(|path| path.canonicalize()
+            .map_err(|error| format!("无法读取网格验收源文件：{error}"))).transpose()?;
+        if name == "probe.glb" && mode.as_deref() == Some("mesh-dense") && source.is_none() {
             return Err("大网格验收需要显式指定只读 GLB 来源".into());
         }
-        let relative = dense_path.as_ref().map_or_else(|| format!("tests/fixtures/scene/{name}"),
+        let relative = source.as_ref().map_or_else(|| format!("tests/fixtures/scene/{name}"),
             |path| path.to_string_lossy().into_owned());
-        let embedded = dense_path.is_none();
+        let embedded = source.is_none();
         let bytes = scene_fixture(name)?;
-        let bytes = if let Some(path) = dense_path {
+        let bytes = if let Some(path) = source {
             // 只读取用户指定的来源；write_new 仅写本轮独占暂存目录。
             let bytes = fs::read(path).map_err(|error| error.to_string())?;
             let gltf = bevy::gltf::gltf::Gltf::from_slice(&bytes).map_err(|error| error.to_string())?;
-            let node = gltf.nodes().next().and_then(|node| node.mesh()).ok_or("大网格来源的节点 0 缺少网格")?;
-            if node.primitives().count() != 1 || gltf.blob.is_none()
+            let node = gltf.nodes().next().and_then(|node| node.mesh()).ok_or("验收来源的节点 0 缺少网格")?;
+            let multi = mode.as_deref() == Some("mesh");
+            if (node.primitives().count() > 1) != multi || gltf.blob.is_none()
                 || gltf.buffers().any(|buffer| matches!(buffer.source(), bevy::gltf::gltf::buffer::Source::Uri(_)))
                 || gltf.images().any(|image| matches!(image.source(), bevy::gltf::gltf::image::Source::Uri { .. })) {
-                return Err("大网格验收要求节点 0 为单图元，且资源完整内嵌在 GLB 中".into());
+                return Err("验收要求 mesh 为多图元、mesh-dense 为单图元，资源完整内嵌在 GLB 中".into());
             }
             Cow::Owned(bytes)
         } else if source_coordinates && name == "probe.glb" {

@@ -138,16 +138,13 @@ impl ValidationPickScan {
             let pixel = (viewport_center + projected * viewport_size).round();
             let screen = (pixel - viewport_center) / viewport_size;
             let Some(actual) = self.mesh.pick(self.kind, camera, screen) else { continue; };
-            if self.unsampled && (actual % stride == 0 || self.selection.contains(actual)) { continue; }
+            if (self.unsampled && actual % stride == 0)
+                || (self.unsampled || self.kind == MeshElementKind::Vertex) && self.selection.contains(actual) { continue; }
             let vertices: Vec<usize> = match self.kind {
                 MeshElementKind::Vertex => vec![actual],
                 MeshElementKind::Edge => self.mesh.edges()[actual].to_vec(),
-                MeshElementKind::Face => {
-                    let face = self.mesh.faces()[actual].indices();
-                    // 原生 GLB 工作面只由三角生成；不在验收帧复制任意长度的作者多边形。
-                    if face.len() != 3 { return Err("原生验收目标不是三角面".into()); }
-                    face.iter().map(|&index| index as usize).collect()
-                }
+                // 验收按实际工作面追踪所有源角，含跨图元分配过材质的四边面。
+                MeshElementKind::Face => self.mesh.faces()[actual].indices().iter().map(|&index| index as usize).collect(),
             };
             let mut total = 0_usize;
             let mut valid = true;

@@ -16,7 +16,7 @@ use crate::{
     ui::{asset_preview::surface_projection::{GeometrySwap, NodeSurfaceCandidate, NodeSurfaceGroup, NodeSurfaces, group_watch,
         paired_group_owned, paired_visibility_matches,
         candidate_asset::{self, MeshCandidateAsset, PreparedMeshAsset},
-        candidate_lifecycle::{CandidateLifecycle, CandidateProgress, CandidateSlot},
+        candidate_lifecycle::{CandidateLifecycle, CandidateProgress, CandidateSlot, PositionFrame},
         mesh_asset_versions::{self, MeshAssetVersions, MeshGroupVersion, MeshWatchGroup}, mesh_equivalence::{MeshEquivalence, MeshVersions}},
         placement_water::PlacementInstanceIndex},
 };
@@ -32,6 +32,8 @@ const BYTES_PER_FRAME: usize = 256 * 1024;
 pub(crate) struct SceneProjection {
     job: Option<Job>,
     retiring: Option<Job>,
+    // 已核实的画面因资产事件换代时，跨回收和重建保留同一目标的输入，不能作为显示凭据。
+    rechecking: Option<SceneNativeEntry>,
     background_job: Option<Job>,
     background_retiring: Option<Job>,
 }
@@ -152,6 +154,7 @@ impl SceneProjection {
     /// 资源事件尚未收口时保留当前手势，但不能把等待态当成可发布票据。
     pub(crate) fn waiting_for_assets(&self, entry: &SceneNativeEntry) -> bool {
         self.job.as_ref().is_some_and(|job| job.base_waiting && same_entry(&job.entry, entry))
+            || self.rechecking.as_ref().is_some_and(|previous| same_entry(previous, entry))
     }
 
     /// 失败只属于原请求；切换实例或草稿后不得显示过期错误。
@@ -176,6 +179,13 @@ impl SceneProjection {
             return Some(ModelGestureStatus::Unchanged);
         }
         None
+    }
+
+    /// 点线面跟随同票据的实际显示。临时位置可以绘制，但不能授予写回草稿的回执。
+    pub(crate) fn gesture_displayed(&self, entry: &SceneNativeEntry, ticket: u64) -> bool {
+        self.job.as_ref().and_then(|job| job.candidates.visible()).is_some_and(|visible|
+            visible.is_position_preview() && visible.identity().ticket == ticket && same_entry(&visible.identity().entry, entry))
+            || matches!(self.gesture_status(entry, ticket), Some(ModelGestureStatus::Visible | ModelGestureStatus::Unchanged))
     }
 
     /// 只交付本帧已核对的可见候选；显示和历史将持有同一个不可变作者版本。
@@ -456,11 +466,10 @@ fn presented_history_rebuild(presented: Option<&source_glbs::SourceGlbEdits>,
 
 /// 资产事件必须已经收口，且最早核验后的所有已登记图元都没有再发生变化。
 fn asset_proof_current(world: &World, job: &Job) -> Result<bool, String> {
-    if !source_proof_current(world, job.source_mesh.as_ref())? { return Ok(false); }
-    let Some(expected) = job.asset_barrier else { return Ok(true); };
-    let Some(meshes) = world.get_resource_ref::<Assets<Mesh>>() else { return Ok(false); };
+    let source_ready = source_proof_current(world, job.source_mesh.as_ref())?;
+    let Some(expected) = job.asset_barrier else { return Ok(source_ready); };
+    // 积压会立即撤销旧版本，不能等全部事件消费完才发现同帧 LOD 已重新写入图元。
     let versions = world.resource::<MeshAssetVersions>();
-    if !versions.caught_up(meshes.last_changed()) { return Ok(false); }
     let current = versions.group_version(job.asset_group).ok_or("场景网格监听组已失效")?;
     if current != expected {
         let error = "已核验的场景网格在准备期间发生变化";
@@ -469,7 +478,8 @@ fn asset_proof_current(world: &World, job: &Job) -> Result<bool, String> {
             versions.validation_barrier_history());
         return Err(error.into());
     }
-    Ok(true)
+    Ok(source_ready && world.get_resource_ref::<Assets<Mesh>>()
+        .is_some_and(|meshes| versions.caught_up(meshes.last_changed())))
 }
 
 /// 即使暂时没有比较任务，已显示标记仍持有来源监听；异步事件未收口只能等待。
@@ -489,15 +499,6 @@ fn source_proof_current(world: &World, source: Option<&SourceMesh>) -> Result<bo
 /// 文件或外链冻结摘要换代时，即使 Bevy 尚未发 Mesh 事件也必须重比真实来源。
 fn source_baseline_changed(source: Option<&SourceMesh>, baseline_hash: &str) -> bool {
     source.is_some_and(|source| source.baseline_hash != baseline_hash)
-}
-
-/// 只等待真实存在的资产资源和仍未被事件撤销的比较代次。
-fn asset_proof_waiting(world: &World, job: &Job) -> bool {
-    if job.asset_barrier.is_none() && job.source_mesh.is_none() { return false; }
-    let Some(meshes) = world.get_resource_ref::<Assets<Mesh>>() else { return false; };
-    let versions = world.resource::<MeshAssetVersions>();
-    job.asset_barrier.is_none_or(|expected| versions.group_version(job.asset_group) == Some(expected))
-        && !versions.caught_up(meshes.last_changed())
 }
 
 /// 仅尚未接管画面的准备阶段可以丢弃旧证明，已发布草稿必须保留原失败保护。
@@ -572,6 +573,7 @@ pub(super) fn install(app: &mut App) {
         .add_systems(PostUpdate, wrap_step.before(TransformSystems::Propagate))
         // 姿态传播后核对并翻转完整表面，让同帧可见性传播看到两个组的最终状态。
         .add_systems(PostUpdate, adopt_candidate.after(TransformSystems::Propagate)
+            .after(mesh_asset_versions::collect)
             .before(VisibilitySystems::VisibilityPropagate))
         // 比较在资产事件及姿态传播后进行；画面分组在下一帧传播前再次核对版本。
         // 不约束可见性传播：UI 布局和资产事件收口之间已有反向依赖。
@@ -1005,16 +1007,17 @@ fn verify_visible(world: &mut World) {
         let Some(job) = projection.job.as_mut() else { return; };
         if job.primitive_count.is_some_and(|count| count > 1) { group_watch::flush(world); }
         job.visible_proof = None;
-        let source_current = job.presented.as_ref().is_some_and(|edits| edits.verify_current(&job.entry.edits).is_ok())
-            && selected_surface_identity(world, job).is_some();
-        let asset_status = asset_proof_current(world, job);
-        job.base_proof = source_current && matches!(&asset_status, Ok(true));
-        // PreUpdate 的异步加载可以早于 PostUpdate 的 AssetEvent 收口；只等待尚未证明失效的来源。
-        job.base_waiting = source_current && matches!(&asset_status, Ok(false)) && asset_proof_waiting(world, job);
-        let Some(wrapped) = selected_surface(world, job) else { return; };
+        let presented = job.presented.as_ref().is_some_and(|edits| edits.verify_current(&job.entry.edits).is_ok())
+            && !matches!(job.phase, Phase::Failed(_));
+        let assets_ready = matches!(asset_proof_current(world, job), Ok(true));
+        job.base_proof = presented && assets_ready && selected_surface_identity(world, job).is_some();
+        // 仅保留同一目标上的输入。活动门或资产批次变化后，新的显示凭据仍须重新核对。
+        job.base_waiting = presented && !job.base_proof && (!assets_ready || !roots_current(world, job));
+        if !job.base_proof { return; }
         let Some(identity) = requested.as_ref().filter(|identity| same_entry(&job.entry, &identity.entry)) else { return; };
+        let wrapped = job.wrapped.front().expect("显示凭据已验证所选实例");
         let Some(visible) = job.candidates.visible().filter(|candidate| candidate.identity().matches(identity)) else { return; };
-        if visible.verified(world, &wrapped.surfaces, true) {
+        if !visible.is_position_preview() && visible.verified(world, &wrapped.surfaces, true) {
             job.visible_proof = Some(identity.clone());
         }
     });
@@ -1261,29 +1264,39 @@ fn candidate_step(world: &mut World) {
         if !wrapped.proof.instance.root.matches(world, &job.entry.source.path)
             || !node.matches_pose(world, job.entry.node) || !primitive.matches_wrapped(world, &wrapped.surfaces)
         { return; }
-        if job.candidates.loading().is_none() {
-            if job.candidates.visible().is_some_and(|candidate| candidate.identity().matches(identity)) { return; }
-            let input = input.clone();
-            let root = feathrise_editor_core::workspace_asset_root();
-            let identity = identity.clone();
-            job.candidates.start_with(|| {
-                let cancel = Arc::new(AtomicBool::new(false));
-                let task_cancel = cancel.clone();
-                let task = IoTaskPool::get().spawn(async move {
-                    let Some(encoded) = input.encode_cancellable(&root, task_cancel.clone()).await? else { return Ok(None); };
-                    AsyncComputeTaskPool::get().spawn(async move {
-                        if task_cancel.load(Ordering::Acquire) { return Err("场景网格候选已取消".into()); }
-                        let bytes = Arc::try_unwrap(encoded.bytes).unwrap_or_else(|bytes| bytes.as_ref().clone());
-                        let prepared = candidate_asset::prepare_cancellable(bytes, input.node, false, &task_cancel)?;
-                        if task_cancel.load(Ordering::Acquire) { return Err("场景网格候选已取消".into()); }
-                        Ok(Some((prepared, Some(encoded.edit))))
-                    }).await
+        // 连续平移不为每个落点排一次完整 GLB 读写和加载。复用已核对的图元组，
+        // 只给选中实例换私有顶点。确认时即使票据相同也要用完整的源事务替换临时显示。
+        let edits = world.resource::<MeshEditState>().scene_drag_positions();
+        if job.candidates.visible().is_some_and(|visible| visible.identity().matches(identity)
+            && (!visible.is_position_preview() || edits.is_some())) { return; }
+        let frame = edits.filter(|edits| Some(edits.len()) == job.primitive_count)
+            .and_then(|edits| PositionFrame::prepare(world, &wrapped.surfaces, edits, NODES_PER_FRAME, BYTES_PER_FRAME));
+        let result = if let (Some(frame), Some(asset)) = (frame, job.asset.as_ref()) {
+            job.candidates.preview_positions(world, &wrapped.surfaces, job.entry.node, identity.clone(), asset, frame)
+        } else {
+            if job.candidates.loading().is_none() {
+                let input = input.clone();
+                let root = feathrise_editor_core::workspace_asset_root();
+                let identity = identity.clone();
+                job.candidates.start_with(|| {
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let task_cancel = cancel.clone();
+                    let task = IoTaskPool::get().spawn(async move {
+                        let Some(encoded) = input.encode_cancellable(&root, task_cancel.clone()).await? else { return Ok(None); };
+                        AsyncComputeTaskPool::get().spawn(async move {
+                            if task_cancel.load(Ordering::Acquire) { return Err("场景网格候选已取消".into()); }
+                            let bytes = Arc::try_unwrap(encoded.bytes).unwrap_or_else(|bytes| bytes.as_ref().clone());
+                            let prepared = candidate_asset::prepare_cancellable(bytes, input.node, false, &task_cancel)?;
+                            if task_cancel.load(Ordering::Acquire) { return Err("场景网格候选已取消".into()); }
+                            Ok(Some((prepared, Some(encoded.edit))))
+                        }).await
+                    });
+                    CandidateLifecycle::new_cancellable(identity, task, cancel)
                 });
-                CandidateLifecycle::new_cancellable(identity, task, cancel)
-            });
-        }
-        let result = job.candidates.loading_mut().unwrap().advance(world, &wrapped.surfaces,
-            job.entry.node, job.entry.entity, None, NODES_PER_FRAME);
+            }
+            job.candidates.loading_mut().unwrap().advance(world, &wrapped.surfaces,
+                job.entry.node, job.entry.entity, None, NODES_PER_FRAME)
+        };
         match result {
             Ok(CandidateProgress::Pending | CandidateProgress::Ready) => {}
             Ok(CandidateProgress::Unchanged) => {
@@ -1495,7 +1508,8 @@ fn wrap_active(world: &mut World, job: &mut Job, current: bool) {
     let result = match asset_proof_current(world, job) {
         Ok(true) => wrap_one(world, job).and_then(|()| prepare_draft(world, job)),
         Ok(false) => return,
-        // 该系统早于资产事件后的 advance；让未接管画面的任务在后续阶段完整重验。
+        // 资产事件收口后的 advance 统一决定已显示任务的重新校验，避免先报错并丢弃手势。
+        Err(_) if job.presented.is_some() => return,
         Err(_) if can_retry_unpublished(job) && source_proof_current(world, job.source_mesh.as_ref()).is_ok() => return,
         Err(error) => Err(error),
     };
@@ -1619,7 +1633,7 @@ fn fail_job(world: &mut World, job: &mut Job, error: String) {
 
 fn advance_job(world: &mut World, job: &mut Job) {
     if world.resource::<HierarchyWatch>().invalidated() && !matches!(job.phase, Phase::Failed(_)) {
-        fail_job(world, job, "场景实例祖先在准备期间换绑".into());
+        fail_job(world, job, "场景实例层级或图元在准备期间发生变化".into());
     }
     if matches!(job.phase, Phase::Failed(_)) { return; }
     if job.wrapped.front().is_some_and(|wrapped| !wrapped.surfaces.intact(world)) {
@@ -1726,37 +1740,54 @@ fn advance(world: &mut World) {
             }
         }
         world.resource_mut::<HierarchyWatch>().activate_background(false);
+        advance_foreground(world, projection, wanted);
+    });
+}
 
-        if projection.retiring.is_some() { return; }
-        if let (Some(job), Some(entry)) = (projection.job.as_mut(), wanted.as_ref())
-            && !same_entry(&job.entry, entry) && same_location(&job.entry, entry)
-            && job.presented.as_ref().is_some_and(|edits| edits.verify_current(&entry.edits).is_ok())
-        {
-            // 已确认草稿继续使用同一实际表面，避免退出时闪回磁盘版本。
-            let previous = std::mem::replace(&mut job.entry, entry.clone());
-            job.base_proof = false;
-            world.resource_mut::<AuthoringRetirement>().push(previous);
-        }
-        let stale = projection.job.as_ref().is_some_and(|job| {
-            let history = !matches!(job.phase, Phase::Failed(_)) && world.get_resource::<crate::authoring::EditorAuthoringSession>()
-                .and_then(|session| session.draft.as_ref()).is_some_and(|draft|
-                    draft.scene_id == job.entry.object.scene_id
-                        && presented_history_rebuild(job.presented.as_ref(), &job.entry.edits, &draft.source_glb_edits));
-            wanted.as_ref().is_none_or(|entry| !same_entry(&job.entry, entry)) || !roots_current(world, job) || history
-        });
-        if stale {
-            if projection.job.as_ref().is_some_and(|job|
-                retain_visible_for_commit(world, job) && selected_surface(world, job).is_some()) { return; }
+/// 前台持有用户的手势。切换目标时丢弃输入，仅校验失效时跨表面交接保留输入。
+fn advance_foreground(world: &mut World, projection: &mut SceneProjection, wanted: Option<SceneNativeEntry>) {
+    if projection.rechecking.as_ref().is_some_and(|previous|
+        wanted.as_ref().is_none_or(|entry| !same_entry(previous, entry))) {
+        projection.rechecking = None;
+    }
+    if projection.retiring.is_some() { return; }
+    if let (Some(job), Some(entry)) = (projection.job.as_mut(), wanted.as_ref())
+        && !same_entry(&job.entry, entry) && same_location(&job.entry, entry)
+        && job.presented.as_ref().is_some_and(|edits| edits.verify_current(&entry.edits).is_ok())
+    {
+        // 已确认草稿继续使用同一实际表面，避免退出时闪回磁盘版本。
+        let previous = std::mem::replace(&mut job.entry, entry.clone());
+        job.base_proof = false;
+        world.resource_mut::<AuthoringRetirement>().push(previous);
+    }
+    if let Some(job) = projection.job.as_ref() {
+        let failed = matches!(job.phase, Phase::Failed(_));
+        let history = !failed && world.get_resource::<crate::authoring::EditorAuthoringSession>()
+            .and_then(|session| session.draft.as_ref()).is_some_and(|draft|
+                draft.scene_id == job.entry.object.scene_id
+                    && presented_history_rebuild(job.presented.as_ref(), &job.entry.edits, &draft.source_glb_edits));
+        let same_target = !history && wanted.as_ref().is_some_and(|entry| same_entry(&job.entry, entry));
+        let published = job.presented.is_some() && !failed;
+        if !same_target || !roots_current(world, job) || published && asset_proof_current(world, job).is_err() {
+            if retain_visible_for_commit(world, job) && selected_surface(world, job).is_some() { return; }
+            // 活动门换代也可能来自其他实例。仅在对象、实际节点、变换和草稿都未变时
+            // 保留手势，按已显示标记重比来源和草稿。新任务的真实校验失败仍会报告。
+            if same_target && published { projection.rechecking = Some(job.entry.clone()); }
             projection.retiring = projection.job.take();
             return;
         }
-        if projection.job.is_none() && let Some(entry) = wanted {
-            let background_owns = projection.background_retiring.as_ref().is_some_and(|job| same_instance(&entry, &job.entry))
-                || projection.background_job.as_ref().is_some_and(|job| same_instance(&entry, &job.entry));
-            if !background_owns { projection.job = new_job(world, entry); }
+    }
+    if projection.job.is_none() && let Some(entry) = wanted {
+        let background_owns = projection.background_retiring.as_ref().is_some_and(|job| same_instance(&entry, &job.entry))
+            || projection.background_job.as_ref().is_some_and(|job| same_instance(&entry, &job.entry));
+        if !background_owns { projection.job = new_job(world, entry); }
+    }
+    if let Some(job) = projection.job.as_mut() {
+        advance_job(world, job);
+        if job.presented.is_some() || matches!(job.phase, Phase::Failed(_)) {
+            projection.rechecking = None;
         }
-        if let Some(job) = projection.job.as_mut() { advance_job(world, job); }
-    });
+    }
 }
 
 /// 重新认领失效的磁盘来源，按预算逐片比较真实 Mesh 与重新加载的完整磁盘基线。
@@ -2087,8 +2118,7 @@ mod tests {
 
     fn scheduled_asset_wait_probe(world: &mut World) {
         let Some(job) = world.get_resource::<ScheduledRetry>() else { return; };
-        let waiting = asset_proof_waiting(world, &job.job)
-            && matches!(asset_proof_current(world, &job.job), Ok(false));
+        let waiting = matches!(asset_proof_current(world, &job.job), Ok(false));
         if let Some(mut write) = world.get_resource_mut::<ScheduledAssetWrite>() {
             write.observed_wait = waiting;
         }
@@ -2178,7 +2208,6 @@ mod tests {
         assert!(!scheduled.observed_stale);
         let mut job = scheduled.job;
         assert!(matches!(asset_proof_current(app.world(), &job), Ok(true)));
-        assert!(!asset_proof_waiting(app.world(), &job));
         {
             let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
             let mut source = SourceMesh::new(&mut versions, "baseline".into());
@@ -2429,6 +2458,33 @@ mod tests {
         assert!(world.resource::<MeshAssetVersions>().group_version(asset_group).is_none());
         assert!(world.get_entity(group).is_err());
         assert_eq!(world.get::<Children>(node).unwrap().len(), NODES_PER_FRAME);
+    }
+
+    #[test]
+    fn rechecking_keeps_only_the_same_input_without_authorizing_a_commit() {
+        let mut world = World::new();
+        let mut job = compared_job(world.spawn_empty().id(), MeshAssetVersions::default().new_group());
+        let entry = job.entry.clone();
+        job.presented = Some(entry.edits.clone());
+        job.base_proof = true;
+        let mut projection = SceneProjection { job: Some(job), ..default() };
+        // 旧根凭据不再可用，但同一实例仍在请求编辑。走真实交接逻辑撤回显示授权。
+        advance_foreground(&mut world, &mut projection, Some(entry.clone()));
+        assert!(projection.job.is_none() && projection.retiring.is_some());
+        assert!(projection.waiting_for_assets(&entry));
+        assert!(!projection.ready(&entry));
+        assert!(projection.gesture_status(&entry, 1).is_none());
+        let mut other = entry.clone();
+        other.object.revision += 1;
+        assert!(!projection.waiting_for_assets(&other));
+        other = entry.clone();
+        other.root = Entity::from_raw_u32(2).unwrap();
+        assert!(!projection.waiting_for_assets(&other));
+        other = entry.clone();
+        other.hash = "changed".into();
+        assert!(!projection.waiting_for_assets(&other));
+        advance_foreground(&mut world, &mut projection, Some(other));
+        assert!(!projection.waiting_for_assets(&entry));
     }
 
     #[test]

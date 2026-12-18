@@ -14,7 +14,7 @@ use crate::{
     components::SceneEditorViewport,
     resources::{SceneEditorState, SceneEditorViewportState},
     standalone::validation_fixture::{canvas_sampled_cursor, key_state},
-    viewport::placement_move::{MoveCamera, MoveInputContext},
+    viewport::{modes::ViewportMode, placement_move::{MoveAxis, MoveCamera, MoveInputContext}},
 };
 use bevy::{
     ecs::system::RunSystemOnce,
@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, sync::Arc};
 
 const DRAG_OFFSET: DVec2 = DVec2::new(35.0, 15.0);
+const DRAG_SAMPLES: u8 = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::standalone::validation_fixture) enum Step {
@@ -40,10 +41,14 @@ pub(in crate::standalone::validation_fixture) enum Step {
     ElementsCapture,
     Start,
     Move,
+    Drag(u8),
     Preview,
     PreviewCapture,
     Cancel,
+    MoveTool(u8),
+    Handle(u8),
     Committed,
+    Recheck(bool),
     ReleaseUndo,
     Undone,
     ReleaseRedo,
@@ -75,6 +80,8 @@ pub(in crate::standalone::validation_fixture) enum Step {
 struct Witness {
     cursor: DVec2,
     pick: DVec2,
+    handle_drag: Option<(Entity, DVec2, DVec2)>,
+    release_waited: bool,
     undo_len: usize,
     counts: [usize; 3],
     kind: usize,
@@ -84,6 +91,11 @@ struct Witness {
     original: Arc<Vec<u8>>,
     before: Vec<[f32; 3]>,
     stage_before: Vec<[f32; 3]>,
+    last_cursor: Option<Vec2>,
+    drag_samples: [u8; 3],
+    last_display: Vec<[f32; 3]>,
+    drag_updates: [u8; 3],
+    peak_motion: std::time::Duration,
     after: Vec<[f32; 3]>,
     operations: Vec<Value>,
     diagnostic_wait: Option<std::time::Instant>,
@@ -230,6 +242,38 @@ fn advance_inner(
         // 树滚动、点击和切换后的等待都逐帧核对，不能容许中间一帧闪回磁盘版本。
         return Err("切换实例期间，已确认网格或其他实例的原始网格发生变化".into());
     }
+    if witness.handle_drag.is_some() && witness.kind == 0 {
+        let state = world.resource::<MeshEditState>();
+        let projection = world.resource::<crate::ui::scene_source_glb::SceneProjection>();
+        if let Some(entry) = state.native_scene_base() {
+            if let Some(error) = projection.error(&entry) {
+                return Err(format!("场景源手柄 {step:?} 重新核对失败：{error}"));
+            }
+            if !witness.operations.is_empty() && state.moving() && projection.waiting_for_assets(&entry) {
+                witness.release_waited = true;
+            }
+        }
+        if matches!(*step, Step::Committed) && !state.moving() && state.pending_scene_commit().is_none()
+            && world.resource::<EditorAuthoringSession>().undo.len() == witness.undo_len
+        {
+            let diagnostic = motion_diagnostic(world, window, witness);
+            return Err(format!("手柄松手后操作消失，未提交到草稿，按下 {:?}；{diagnostic}",
+                world.resource::<MeshEditState>().validation_pick_press()));
+        }
+        if matches!(*step, Step::Handle(2 | 3)) || matches!(*step, Step::Committed) && state.moving() {
+            witness.last_motion_diagnostic = format!("{step:?}，{}，{}",
+                world.resource::<SceneEditorState>().status, state.validation_motion_status());
+        }
+    }
+    if matches!(*step, Step::Committed | Step::MoveTool(_) | Step::Handle(_) | Step::Recheck(_)
+        | Step::Undone | Step::Redone | Step::Switch)
+        && let Some(seconds) = diagnostic_timeout(witness)
+    {
+        let diagnostic = motion_diagnostic(world, window, witness);
+        let session = world.resource::<EditorAuthoringSession>();
+        return Err(format!("手柄或提交后等待重新编辑 {step:?} 超过 {seconds} 秒，撤销 {}/{}，按下 {:?}：{diagnostic}",
+            session.undo.len(), witness.undo_len + witness.kind + 1, world.resource::<MeshEditState>().validation_pick_press()));
+    }
     *step = match *step {
         Step::Enter => {
             let Some((cursor, relative)) = canvas(world) else {
@@ -329,7 +373,9 @@ fn advance_inner(
                 witness.dense.file_check = None;
                 witness.dense.file_verified = false;
             }
-            if witness.kind == 2 {
+            if witness.kind == 0 && witness.cancelled {
+                Step::MoveTool(0)
+            } else if witness.kind == 2 {
                 let file = crate::ui::gltf_browser::asset_file_name(target().1);
                 for label in ["面模式", "已选 1 面", "挤出 E", &format!("源文件 {file}"),
                     &format!("正在编辑 {file}，修改影响该源节点的全部引用。")] {
@@ -403,8 +449,57 @@ fn advance_inner(
             }
             witness.last_motion_diagnostic = state.validation_motion_status();
             dense_timing_begin(world, witness, "move_key")?;
-            move_cursor(world, window, witness.cursor + DRAG_OFFSET);
-            Step::Preview
+            if (!witness.cancelled || witness.kind != 0) && !dense_mesh_only() && !blender_handoff_only() {
+                witness.last_display.clone_from(&witness.stage_before);
+                witness.last_cursor = canvas(world).and_then(|(_, cursor)| cursor.normalized);
+                move_cursor(world, window, witness.cursor + DRAG_OFFSET / f64::from(DRAG_SAMPLES));
+                Step::Drag(1)
+            } else {
+                move_cursor(world, window, witness.cursor + DRAG_OFFSET);
+                Step::Preview
+            }
+        }
+        Step::Drag(frame) => {
+            // 连续移动期间直接读当前可见图元。只在指针停下后刷新一次的实现也能通过单落点测试。
+            let current = instance_positions(world, target().0).ok_or("连续拖动时缺少完整的可见网格")?;
+            // 窗口后端可覆盖合成事件或合并采样，分开记录发出的帧数、画布实际取样和可见变化。
+            let cursor = canvas(world).and_then(|(_, cursor)| cursor.normalized);
+            let sampled = cursor.is_some() && cursor != witness.last_cursor;
+            if sampled {
+                witness.drag_samples[witness.kind] += 1;
+                witness.last_cursor = cursor;
+            }
+            let edit = world.resource::<MeshEditState>();
+            witness.peak_motion = witness.peak_motion.max(edit.validation_motion_time);
+            if !edit.moving()
+                || !other_matches(world, &witness.stage_before, witness)
+                || world.resource::<EditorAuthoringSession>().undo.len() != witness.undo_len + witness.kind
+            {
+                return Err("连续拖动期间手势中断、同源实例变化或提前写入历史".into());
+            }
+            let updated = current != witness.last_display;
+            if sampled != updated && witness.drag_samples[witness.kind] == witness.drag_updates[witness.kind] + u8::from(sampled) {
+                witness.last_motion_diagnostic = format!("第 {frame} 帧，取样 {sampled}，显示变化 {updated}，{}，{}，{}",
+                    world.resource::<SceneEditorState>().status, world.resource::<MeshEditState>().validation_motion_status(),
+                    world.resource::<crate::ui::scene_source_glb::SceneProjection>().validation_status(world));
+            }
+            if updated {
+                witness.drag_updates[witness.kind] += 1;
+                witness.last_display = current;
+            }
+            if frame == DRAG_SAMPLES {
+                let updates = witness.drag_updates[witness.kind];
+                let samples = witness.drag_samples[witness.kind];
+                if samples < 2 || updates != samples {
+                    return Err(format!("连续拖动 {:?} 的 {DRAG_SAMPLES} 帧中画布位置变化 {samples} 次，可见网格更新 {updates} 次，{}",
+                        element_kind(witness.kind), witness.last_motion_diagnostic));
+                }
+                Step::Preview
+            } else {
+                let offset = DRAG_OFFSET * (f64::from(frame + 1) / f64::from(DRAG_SAMPLES));
+                move_cursor(world, window, witness.cursor + offset);
+                Step::Drag(frame + 1)
+            }
         }
         Step::Preview => {
             let state = world.resource::<MeshEditState>();
@@ -467,8 +562,43 @@ fn advance_inner(
                 return Err("取消场景源网格预览不应增加历史".into());
             }
             witness.cancelled = true;
-            move_cursor(world, window, witness.cursor);
-            Step::Start
+            if !single_primitive_fixture() {
+                Step::MoveTool(0)
+            } else {
+                move_cursor(world, window, witness.cursor);
+                Step::Start
+            }
+        }
+        Step::MoveTool(frame) => {
+            if frame == 0 && world.resource::<MeshEditState>().tool == ViewportMode::Move {
+                Step::Handle(0)
+            } else {
+                let Some(button) = super::air_wall::mode_button(world, ViewportMode::Move) else { return Ok(None); };
+                click_control(world, button, frame)?.map_or(Step::Handle(0), Step::MoveTool)
+            }
+        }
+        Step::Handle(frame) => {
+            // 只在按下前投影一次，移动后顶点和手柄会随鼠标改变位置。
+            if frame == 0 {
+                let state = world.resource::<MeshEditState>();
+                let origin = state.vertex_position(witness.element).ok_or("手柄拖动时丢失场景编辑顶点")?;
+                witness.handle_drag = [MoveAxis::X, MoveAxis::Y, MoveAxis::Z].into_iter()
+                    .find_map(|axis| super::air_wall::axis_drag(world, origin, axis, 0.25));
+            }
+            let pointer = witness.handle_drag.ok_or("无法投影场景源顶点的移动手柄")?;
+            if frame == 1 || frame == 3 {
+                let cursor = if frame == 1 { pointer.1 } else { pointer.2 };
+                if !canvas_sampled_cursor::<SceneEditorViewport>(world, window, cursor) {
+                    move_cursor(world, window, cursor);
+                    return Ok(None);
+                }
+            }
+            if frame == 2 && !witness.operations.is_empty() {
+                // 第二次按下后打断资产校验。即使松手早于重验完成，也必须处理这次落点。
+                backlog_mesh_events(world);
+            }
+            super::air_wall::drag(world, pointer, frame);
+            if frame == 3 { Step::Committed } else { Step::Handle(frame + 1) }
         }
         Step::Committed => {
             let session = world.resource::<EditorAuthoringSession>();
@@ -513,12 +643,35 @@ fn advance_inner(
             }
             let state = world.resource::<MeshEditState>();
             if !state.active() { return Err("确认后意外退出了场景网格编辑".into()); }
-            if !state.input_ready() || state.moving() { return Ok(None); }
+            let session = world.resource::<EditorAuthoringSession>();
+            if !state.input_ready() || state.pending_scene_commit().is_some()
+                || !state.native_scene_base().is_some_and(|entry| entry.object.revision == session.revision
+                    && session.draft.as_ref().is_some_and(|draft| draft.source_glb_edits.verify_current(&entry.edits).is_ok())
+                    && world.resource::<crate::ui::scene_source_glb::SceneProjection>().ready(&entry))
+            {
+                return Ok(None);
+            }
             if !state.selected_only(element_kind(witness.kind), witness.element) {
                 return Err("同源实例同步期间丢失了当前元素选区".into());
             }
+            if !single_primitive_fixture() && witness.operations.is_empty() {
+                // 第一笔后直接改另一个点，不能先撤销重建实例，否则会掩盖连续编辑时的交接失效。
+                witness.operations.push(json!({"kind":"vertex","element":witness.element,
+                    "affected_source_vertices":witness.affected.as_ref(),"before":witness.stage_before,
+                    "after":positions,"mouse_release":true}));
+                witness.undo_len += 1;
+                witness.diagnostic_wait = None;
+                witness.after = positions;
+                backlog_mesh_events(world);
+                *step = Step::Recheck(false);
+                return Ok(None);
+            }
+            if witness.kind == 0 && !single_primitive_fixture() && !witness.release_waited {
+                return Err("未观察到第二笔手柄移动跨越资产校验".into());
+            }
             // 不退出编辑模式便等待另一引用显示草稿；主场景见证节点仍须保持原样。
             if !other_matches(world, &positions, witness) { return Ok(None); }
+            witness.diagnostic_wait = None;
             witness.after = positions;
             let path = feathrise_editor_core::editor_project_paths()
                 .ok_or("缺少夹具资产根")?
@@ -539,12 +692,34 @@ fn advance_inner(
             chord(world, window, KeyCode::KeyZ, "z", ButtonState::Pressed);
             Step::ReleaseUndo
         }
+        Step::Recheck(interrupted) => {
+            if instance_positions(world, target().0).as_ref() != Some(&witness.after)
+                || world.resource::<EditorAuthoringSession>().undo.len() != witness.undo_len
+            {
+                return Err("松手后重新核对网格期间丢失了已提交画面或更改了历史".into());
+            }
+            let state = world.resource::<MeshEditState>();
+            let entry = state.native_scene_base().ok_or("松手后退出了网格编辑")?;
+            if !world.resource::<crate::ui::scene_source_glb::SceneProjection>().ready(&entry) {
+                Step::Recheck(true)
+            } else if !interrupted || !state.input_ready() {
+                return Ok(None);
+            } else {
+                if !state.selected_only(MeshElementKind::Vertex, witness.element) {
+                    return Err("重新核对显示网格时丢失了松手前的选点".into());
+                }
+                witness.diagnostic_wait = None;
+                Step::Pick(0)
+            }
+        }
         Step::ReleaseUndo => {
             chord(world, window, KeyCode::KeyZ, "z", ButtonState::Released);
             Step::Undone
         }
         Step::Undone => {
-            if world.resource::<EditorAuthoringSession>().undo.len() != witness.undo_len + witness.kind
+            // 画面可能先于工作网格恢复。等待 Enter 任务完成，再发重做键，避免命中编辑器的输入占用门。
+            if !world.resource::<MeshEditState>().input_ready()
+                || world.resource::<EditorAuthoringSession>().undo.len() != witness.undo_len + witness.kind
                 || instance_positions(world, target().0)
                     .is_none_or(|positions| positions != witness.stage_before)
                 || !other_matches(world, &witness.stage_before, witness)
@@ -568,6 +743,7 @@ fn advance_inner(
             {
                 return Ok(None);
             }
+            witness.diagnostic_wait = None;
             witness.operations.push(if dense_mesh_only() {
                 let compared = witness.dense.compared.as_ref().ok_or("大网格操作缺少完整源对照")?;
                 json!({"kind":(["vertex", "edge", "face"][witness.kind]), "element":witness.element,
@@ -577,7 +753,8 @@ fn advance_inner(
             } else {
                 json!({"kind":(["vertex", "edge", "face"][witness.kind]), "element":witness.element,
                     "affected_source_vertices":witness.affected.as_ref(), "before":witness.stage_before,
-                    "after":witness.after, "undo_restored":true, "redo_restored":true})
+                    "after":witness.after, "undo_restored":true, "redo_restored":true,
+                    "release_during_recheck":witness.kind == 0 && witness.release_waited})
             });
             if witness.kind < 2 && !blender_handoff_only() {
                 witness.kind += 1;
@@ -766,6 +943,8 @@ fn advance_inner(
                 "exit_preserved":true,"exit_undo_redo_restored":true,"instance_switch_preserved":true,"reentry_preserved":true,
                 "instance_sync_in_edit":true,"source_untouched_before_save":true,
                 "rendered_instances":instances.len(),"operations":witness.operations,
+                "drag":(!dense_mesh_only()).then(|| json!({"frames":DRAG_SAMPLES,"samples":witness.drag_samples,"updates":witness.drag_updates,
+                    "peak_motion_us":witness.peak_motion.as_micros()})),
                 "dense":dense_mesh_only().then(|| json!({
                     "vertices":world.resource::<DenseSampling>().count,
                     "sample_affected":world.resource::<DenseSampling>().affected,
@@ -780,6 +959,7 @@ fn advance_inner(
             let state = world.resource::<MeshEditState>();
             if !state.input_ready() { return Ok(None); }
             if state.kind == element_kind(witness.kind) {
+                witness.diagnostic_wait = None;
                 Step::Pick(0)
             } else {
                 let (code, character) = if witness.kind == 1 { (KeyCode::Digit2, "2") } else { (KeyCode::Digit3, "3") };
@@ -791,10 +971,19 @@ fn advance_inner(
     Ok(None)
 }
 
+/// 超出 MeshAssetVersions 每帧 256 条的收口预算。只动无关资源，由真实系统判定是否失效。
+fn backlog_mesh_events(world: &mut World) {
+    let unrelated = world.resource_mut::<Assets<Mesh>>().add(Cuboid::default());
+    for _ in 0..257 { world.write_message(AssetEvent::Modified { id: unrelated.id() }); }
+}
+
 /// 同源引用必须跟随草稿，不同源节点即使最初共享 Mesh 也不得被一起改写。
 fn other_matches(world: &mut World, positions: &[[f32; 3]], witness: &Witness) -> bool {
     let expected = if main_mesh_only() { witness.before.as_slice() } else { positions };
+    // 两个同源摆放都要跟上撤销和重做，避免下一次测量恰好还在异步载入另一份网格。
     instance_positions(world, other_instance()).as_deref() == Some(expected)
+        && (main_mesh_only() || dense_mesh_only() || blender_handoff_only()
+            || instance_positions(world, "scene-tree-group-1").as_deref() == Some(expected))
 }
 
 fn pick_target(world: &mut World, witness: &mut Witness) -> Result<Option<(usize, DVec2, Vec<usize>)>, String> {
@@ -806,7 +995,7 @@ fn pick_target(world: &mut World, witness: &mut Witness) -> Result<Option<(usize
     let state = world.resource::<MeshEditState>();
     if witness.pick_scan.is_none() {
         // 第二图元独有点仍由公共拾取器验证；大索引及受影响源角都在后台生成。
-        let range = (!single_primitive_fixture() && witness.kind == 0).then_some(4..8);
+        let range = (!single_primitive_fixture() && !super::multi_mesh_source() && witness.kind == 0).then_some(4..8);
         let unsampled = dense_mesh_only() && witness.kind < 2;
         witness.pick_scan = Some(ValidationPickScan::new(state, camera, center, size, range, unsampled)
             .ok_or("场景源网格缺少可验收的原生拓扑")?);
@@ -874,12 +1063,13 @@ fn motion_diagnostic(world: &mut World, window: Entity, witness: &Witness) -> St
     let projection = world.get_resource::<crate::ui::scene_source_glb::SceneProjection>()
         .map_or_else(|| "无场景投影".into(), |projection| projection.validation_status(world));
     let window_state = world.get::<Window>(window).map(|window| (window.physical_cursor_position(), window.focused));
-    let moved_cursor = witness.cursor + DRAG_OFFSET;
+    let (start, moved_cursor) = witness.handle_drag.filter(|_| witness.kind == 0)
+        .map_or((witness.cursor, witness.cursor + DRAG_OFFSET), |(_, start, end)| (start, end));
     let sampled = canvas_sampled_cursor::<SceneEditorViewport>(world, window, moved_cursor);
     let canvas = canvas(world);
     let over_ui = world.run_system_once(|input: MoveInputContext| input.pointer_over_ui()).ok();
     format!("状态 {status:?}，编辑 {active}，输入就绪 {ready}，手势 {moving}，起点 {:?}，目标 {moved_cursor:?}，窗口(光标,焦点) {window_state:?}，画布 {canvas:?}，落点已取样 {sampled}，界面遮挡 {over_ui:?}；上一帧 [{}]；当前 [{current}]；{projection}",
-        witness.cursor, witness.last_motion_diagnostic)
+        start, witness.last_motion_diagnostic)
 }
 
 pub(super) fn instance_positions(world: &mut World, id: &str) -> Option<Vec<[f32; 3]>> {
@@ -945,8 +1135,10 @@ pub(super) fn instance_positions_at(world: &mut World, id: &str, source: &str) -
             return None;
         }
     }
-    let expected = if single_primitive_fixture() { 1 } else { 2 };
-    (result.keys().copied().eq(0..expected))
+    // 外部多图元夹具的完整图元数及每个源顶点由宿主读原始 GLB 独立核对。
+    let complete = if super::multi_mesh_source() { result.len() >= 2 }
+        else { result.len() == if single_primitive_fixture() { 1 } else { 2 } };
+    (complete && result.keys().copied().eq(0..result.len()))
         .then(|| result.into_values().flatten().collect())
 }
 

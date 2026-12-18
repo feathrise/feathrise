@@ -225,8 +225,13 @@ fn dense_mesh_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh-dense")
 }
 
+fn multi_mesh_source() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh")
+        && std::env::var_os("FEATHRISE_SCENE_MESH_SOURCE").is_some()
+}
+
 fn matches_native_mesh(mesh: &crate::ui::gltf_browser::EditorGltfMeshSelection) -> bool {
-    if dense_mesh_only() { mesh.node_index == Some(0) && mesh.mesh_index.is_some() }
+    if dense_mesh_only() || multi_mesh_source() { mesh.node_index == Some(0) && mesh.mesh_index.is_some() }
     // 入口夹具各有一个带网格的对象。未命名网格仍可按节点和网格编号定位。
     else if choose_glb_only() { mesh.node_index.is_some() && mesh.mesh_index.is_some() }
     else { mesh.mesh_name == MESH }
