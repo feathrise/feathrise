@@ -6,7 +6,7 @@ use feathrise_scene::{DynamicSceneRuntimePhase, DynamicSceneRuntimeStatus, Terra
 use feathrise_environment::vegetation::blade::{GpuBladeDensityMap, GpuBladeGpuReadbackStats, GpuBladeReadbackConfig, GpuBladeRenderStats};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-mod volume; // 原生体素按自己的完整三维采用代和目标草窗回读，不能借二维或模型草的总数。
+mod volume; // 原生体素按自己的完整三维采用代和目标草窗回读，不能借二维地形草的总数。
 
 /// 只读诊断请求另有票据；同源对象的另一实例、旧密度或旧几何窗口不能给本次截图信用。
 #[derive(Clone, Debug, PartialEq)]

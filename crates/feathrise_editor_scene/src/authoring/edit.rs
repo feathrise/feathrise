@@ -16,8 +16,8 @@ use feathrise_portal::{
 };
 use feathrise_editor_core::FONT_PATH as PORTAL_LABEL_FONT_PATH; // 作者预览选择编辑器自己的字库，不依赖原游戏字体策略。
 use feathrise_scene::{
-    ClipmapGroundHit, DynamicClipmapGroundSurface, DynamicWaterMeshOverrides, ScenePlacementInstance,
-    SceneDirectMeshAdvance, SceneDirectMeshBuilder, ScenePlacementWaterEvidence,
+    ClipmapGroundHit, DynamicClipmapGroundSurface, ScenePlacementInstance,
+    SceneDirectMeshAdvance, SceneDirectMeshBuilder,
 }; // 预览与正式根共用水体接管、完整摆放身份及非空保存证据。 // 未保存预览直接复用正式十四米顶部渐隐直光幕规格。
 
 use super::resources::{EditorAuthoringSession, EditorCommand, EditorPreviewAssets};
@@ -375,7 +375,6 @@ pub(crate) fn spawn_placement_preview(
     scene_id: &SceneId,
     record: &ScenePlacementRecord,
 ) -> Entity {
-    let has_water_surfaces = !record.water_surfaces.is_empty(); // marker与覆盖数组必须来自同一作者记录。
     let mut root_commands = commands.spawn_empty();
     if matches!(record.asset_target, ScenePlacementAssetTarget::Primitive { .. } | ScenePlacementAssetTarget::Mesh { .. }) {
         // 身份注册会立即触发遮蔽认领，必须先安装就绪门，不能让尚未加载的网格隐藏正式画面。
@@ -423,16 +422,9 @@ pub(crate) fn spawn_placement_preview(
             }
         }
         _ => {
-            root_commands.insert((
-                DynamicWaterMeshOverrides::new(record.water_surfaces.clone()), // WorldReady按当前草稿节点引用安装唯一动态水材质。
-                WorldAssetRoot(
-                    asset_server
-                        .load(GltfAssetLabel::Scene(0).from_asset(record.asset_path.clone())),
-                ),
+            root_commands.insert(WorldAssetRoot(
+                asset_server.load(GltfAssetLabel::Scene(0).from_asset(record.asset_path.clone())),
             ));
-            if has_water_surfaces {
-                root_commands.insert(ScenePlacementWaterEvidence); // 保存等待Query只枚举全图最多256项非空水体预览。
-            }
         }
     }
     root
@@ -529,7 +521,7 @@ pub(super) fn create_builtin_at(
         id: id.clone(), asset_path: String::new(), asset_target: target,
         building_preset_id: None, courtyard: None, translation: position.to_array(),
         height_mode: ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.0,
-        yaw_degrees: 0.0, scale: [1.0; 3], water_surfaces: Vec::new(),
+        yaw_degrees: 0.0, scale: [1.0; 3],
     };
     // 聚光灯与矩形面光源创建后先照向下方，再用公共旋转手柄瞄准。
     if super::local_lights::parameters(&record.asset_target)
@@ -870,7 +862,6 @@ pub(crate) fn place_from_viewport(
                 terrain_offset: 0.0, // 新落点默认原点贴地。
                 yaw_degrees: 0.0, // 初始不旋转，随后可在属性栏编辑。
                 scale: Vec3::ONE.to_array(), // 初始单位三轴缩放。
-                water_surfaces: Vec::new(), // Blender 网格只有经过右栏显式赋水后才接入动态水材质。
             };
             if let ScenePlacementAssetTarget::Cuboid { size_mm, .. } = record.asset_target {
                 let half_height = size_mm[1] as f32 * 0.0005;

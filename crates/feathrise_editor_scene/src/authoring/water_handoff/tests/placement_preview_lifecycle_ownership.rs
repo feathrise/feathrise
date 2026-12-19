@@ -6,7 +6,7 @@ use bevy::ecs::system::RunSystemOnce;
 use feathrise_editor_ui::{NumericInputCommitOutcome, NumericInputCommitSource, NumericInputCommitted, NumericValue};
 
 use crate::ui::placement_transform::handle_placement_transform_numeric_input;
-use crate::ui::placement_water::PlacementInstanceIndex;
+use crate::ui::placement_instances::PlacementInstanceIndex;
 
 fn take_saved_batch(app: &mut App) -> (SceneId, Vec<PlacementPreviewHandoffSnapshot>) {
     let map = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
@@ -68,24 +68,6 @@ fn parent_only_preview_change_revokes_old_cleanup_and_preserves_new_parent_tree(
     assert_eq!(app.world().get::<ChildOf>(root).map(ChildOf::parent), Some(parent));
     clean_current_saved_version(&mut app, root, child);
     assert!(app.world().get_entity(parent).is_ok(), "新保存只能回收预览子树，不能吞掉当前所属父");
-}
-
-#[test]
-fn water_numeric_component_version_alone_revokes_old_preview_cleanup() {
-    let (mut app, _, root, child, record) = fixture(ScenePlacementRuntimePhase::Building);
-    let (map, saved) = take_saved_batch(&mut app);
-    let instance_version = app.world().get::<ScenePlacementInstance>(root).unwrap().authoring_version();
-    let old_water_version = app.world().get::<DynamicWaterMeshOverrides>(root).unwrap().authoring_version();
-    let mut water = record.water_surfaces.clone();
-    water[0].flow_speed = 7.0;
-    app.world_mut().entity_mut(root).insert(DynamicWaterMeshOverrides::new(water.clone()));
-    assert_ne!(app.world().get::<DynamicWaterMeshOverrides>(root).unwrap().authoring_version(), old_water_version);
-    cleanup_saved_batch(&mut app, &map, saved);
-    assert_retained(&app, root, child, &record.id);
-    assert_eq!(app.world().get::<DynamicWaterMeshOverrides>(root).unwrap().surfaces(), water);
-    assert_eq!(app.world().get::<ScenePlacementInstance>(root).unwrap().authoring_version(), instance_version,
-        "整组件水数值替换不改实例身份，水自己的所有权票据仍应阻止旧批回收");
-    clean_current_saved_version(&mut app, root, child);
 }
 
 #[test]

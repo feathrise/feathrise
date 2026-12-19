@@ -1,6 +1,6 @@
 //! 场景树按工程摆放关系组合 GLB。每个文件的资源顺序、节点层级和身份均取自公共内容目录。
 //!
-//! 本模块只建立可供后续作者动作使用的稳定网格选择，不直接修改水域或摆放数据。
+//! 本模块只建立可供后续作者动作使用的稳定网格选择，不直接修改摆放数据。
 
 mod cache; // 展开需求驱动的Scene0强句柄、有界轮询和热更缓存。
 mod cinematic_files;
@@ -45,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque}; // 路径缓存�
 use bevy::asset::AssetId; // 热更事件按类型化Scene0资产ID直接定位当前强句柄路径。
 use bevy::prelude::*; // Component、Handle、Resource与WorldAsset。
 use bevy::world_serialization::WorldAsset; // 每个唯一GLB路径强持有Scene0句柄。
-use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementWaterKind, ScenePlacementWaterSurface}; // 浏览签名缓存文件内目标及失效绑定诊断所需的小型稳定身份。
+use feathrise_scene_content::ScenePlacementAssetTarget;
 
 use entries::BrowserEntriesBuild; // 资源只持有可中断的分帧行构建状态。
 use retirement::BrowserRetirement; // 关闭和换代只转移所有权，深容器由后续Update逐项释放。
@@ -73,13 +73,9 @@ pub(super) const MAX_GLTF_ASSET_DEMAND_PATHS_PER_FRAME: usize = 32;
 pub(super) const MAX_GLTF_ASSET_POLLS_PER_FRAME: usize = 8;
 /// 每帧最多复制的摆放结构记录数；剩余记录留给下一帧。
 pub(super) const MAX_GLTF_SIGNATURE_PLACEMENTS_PER_FRAME: usize = 256;
-/// 每帧最多复制的作者水绑定数；记录预算不能隐藏单条记录内最多64项深路径。
-pub(super) const MAX_GLTF_SIGNATURE_WATER_BINDINGS_PER_FRAME: usize = 64;
-/// 每帧签名构建最多复制的水绑定路径段；最深合法路径会自然独占较大份额。
-pub(super) const MAX_GLTF_SIGNATURE_PATH_SEGMENTS_PER_FRAME: usize = 512;
-/// 每帧签名构建最多复制的字符串字节近似量，覆盖实例ID、资产路径和水绑定身份。
+/// 每帧签名构建最多复制的字符串字节近似量，覆盖实例 ID、目录和资产路径。
 pub(super) const MAX_GLTF_SIGNATURE_STRING_BYTES_PER_FRAME: usize = 128 * 1024;
-/// 每帧场景树构建最多执行的根/网格/绑定步骤数，未输出匹配绑定也计入预算。
+/// 每帧场景树构建最多执行的根和网格步骤数。
 pub(super) const MAX_GLTF_ENTRY_OPERATIONS_PER_FRAME: usize = 512;
 /// 每帧场景树草稿最多新增的拥有型行数，限制节点路径和网格名字符串复制峰值。
 pub(super) const MAX_GLTF_ENTRY_ROWS_PER_FRAME: usize = 256;
@@ -88,7 +84,7 @@ pub(super) const MAX_GLTF_ENTRY_PATH_SEGMENTS_PER_FRAME: usize = 512;
 /// 每帧可见行物化最多复制的字符串字节近似预算；UTF-8名称仍受公共字符硬门保护。
 pub(super) const MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME: usize = 128 * 1024;
 
-/// 后续“把网格指定为水面”动作所需的完整稳定引用。
+/// 场景树、视口和源文件操作共用的网格选择。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EditorGltfMeshSelection {
     /// 当前场景摆放记录的稳定实例ID。
@@ -103,17 +99,14 @@ pub(crate) struct EditorGltfMeshSelection {
     pub(crate) node_index: Option<usize>,
     /// false表示只能在浏览器中诊断，任何后续作者动作都必须拒绝采用。
     pub(crate) valid: bool,
-    /// true表示该项来自作者数据但已无法在当前Ready GLB中匹配，只允许执行清除动作。
-    pub(crate) orphaned_water_binding: bool,
     /// 源 GLB 中已确认无子节点的作者文件夹，可从所属场景移除。
     pub(crate) empty_source_folder: bool,
 }
 
 impl EditorGltfMeshSelection {
-    /// 源父节点有节点索引，且不产生任何 Mesh 标签或水绑定目标。
+    /// 源父节点有节点索引，且不产生 Mesh 标签。
     pub(crate) fn is_source_folder(&self) -> bool {
         self.node_index.is_some() && self.mesh_index.is_none() && self.mesh_name.is_empty()
-            && !self.orphaned_water_binding
     }
 }
 
@@ -139,8 +132,6 @@ pub(crate) enum EditorGltfBrowserEntryKind {
         /// 从完整投影的源文件确定图标，GLB 根和网格子行各有自己的身份。
         glb: bool,
     },
-    /// 作者数据仍有水体语义、但当前Ready GLB已删除或改名的稳定网格身份。
-    MissingWaterBinding,
 }
 
 /// 已发布文件夹中各开关打开的成员数，含折叠的后代。
@@ -175,31 +166,7 @@ impl EditorGltfBrowserEntry {
     }
 }
 
-/// 一项整网格水绑定在场景树诊断中所需的有界稳定快照。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PlacementWaterBindingSignature {
-    /// Blender对象节点的完整显式名称路径。
-    pub(super) node_path: Vec<String>,
-    /// Blender Mesh datablock的显式名称。
-    pub(super) mesh_name: String,
-    /// 当前作者文件保存的非权威诊断索引。
-    pub(super) mesh_index: u32,
-    /// 列表直接回显原绑定类别，避免失效后只能打开JSON辨认。
-    pub(super) kind: ScenePlacementWaterKind,
-}
-
-impl From<&ScenePlacementWaterSurface> for PlacementWaterBindingSignature {
-    fn from(surface: &ScenePlacementWaterSurface) -> Self {
-        Self {
-            node_path: surface.node_path.clone(), // 失效行必须保留原完整稳定路径供作者核对。
-            mesh_name: surface.mesh_name.clone(), // 清除动作按原网格名定位所属记录项。
-            mesh_index: surface.mesh_index,       // 索引只随诊断行携带，不参与最终身份比较。
-            kind: surface.kind,                   // 当前水体类别用于失效行短标签。
-        }
-    }
-}
-
-/// 草稿摆放签名保存会改变浏览树身份或失效绑定行的字段。
+/// 草稿摆放签名只保存影响浏览树身份和展示的字段。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PlacementSignature {
     pub(super) editor: std::sync::Arc<feathrise_scene_content::ScenePlacementEditorMetadata>,
@@ -209,8 +176,6 @@ pub(super) struct PlacementSignature {
     pub(super) asset_path: String,
     /// 文件内目标决定根是否可展开，以及根行显示Scene0还是精确primitive。
     pub(super) asset_target: ScenePlacementAssetTarget,
-    /// 当前摆放记录内全部合法整网格水绑定，单实例受公共64项上限约束。
-    pub(super) water_bindings: Vec<PlacementWaterBindingSignature>,
 }
 
 impl PlacementSignature {
@@ -234,7 +199,7 @@ pub(super) struct BrowserSessionObservation {
     pub(super) draft_scene_id: Option<String>,
     /// 原始摆放记录数；新增或删除无需扫描即可先识别。
     pub(super) source_placement_count: usize,
-    /// 作者会话在载入、摆放增删、资产或水绑定结构变化后显式推进的确定性代次。
+    /// 载入、增删摆放、调整源资产结构时推进对应代次。
     pub(super) placement_structure_revision: u64,
 }
 
@@ -467,7 +432,7 @@ impl EditorGltfBrowserState {
         self.picked_file = None;
         self.selected_group = None;
         self.selected_placement_id = Some(placement_id); // 属性区仍以完整ScenePlacementRecord作为操作目标。
-        self.selection = None; // 直接primitive没有Blender对象路径，不能冒充整网格水或Scene0高亮身份。
+        self.selection = None; // 直接图元只选择所属实例。
         valid // 调用方据此显示可编辑或重复ID失败诊断。
     }
 
@@ -479,13 +444,12 @@ impl EditorGltfBrowserState {
         selection.valid &= !self
             .duplicate_placement_ids
             .contains(&selection.placement_id); // 重复摆放ID即使世界恰好命中一根也不能授权后续作者动作。
-        // 真实视口命中已排除孤儿绑定，场景标签还原时保留其原有的解除水绑定权限。
         self.selected_main_row = None;
         self.picked_file = None;
         self.selected_group = None;
         let valid = selection.valid; // 移入资源前冻结调用方需要的授权结论。
         self.selected_placement_id = Some(selection.placement_id.clone()); // 收起时仍可从完整摆放根接续操作。
-        self.selection = Some(selection); // 精确网格继续驱动淡青覆盖与整网格水属性。
+        self.selection = Some(selection); // 按实际命中网格显示选区。
         valid
     }
 

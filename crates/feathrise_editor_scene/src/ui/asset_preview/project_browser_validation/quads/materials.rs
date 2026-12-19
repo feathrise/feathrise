@@ -51,7 +51,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, phase: P
     let Some(session) = animation.sessions.get(&source) else { return Ok(None); };
     let doc = &session.document;
     let mesh_ready = edit.input_ready() && !edit.releasing_mouse() && !animation.busy()
-        && modeling_document_ready(world.resource::<AssetPreviewState>(), doc);
+        && modeling_document_ready(world, doc);
     let next = match phase {
         ReleaseBase => {
             shortcut(world, window, KeyCode::KeyY, ButtonState::Released);

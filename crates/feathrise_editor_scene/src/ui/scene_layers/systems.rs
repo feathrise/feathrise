@@ -325,7 +325,7 @@ pub(super) fn sync_vegetation_toggles(
                 let SceneObjectKey::Vegetation { index, id, output: false, .. } = &target.key else { return None };
                 let authoring = assets.row_definition(draft, &target.key)?.authoring.as_ref()?;
                 let layer = authoring.layers.get(*index).filter(|layer| layer.id == *id)?;
-                (layer.enabled, !target.hidden, layer.locked, !session.model_vegetation_busy && !session.vegetation_cross_busy)
+                (layer.enabled, !target.hidden, layer.locked, !session.vegetation_cross_busy)
             };
             // 分类覆盖改变有效图标和悬停说明，保留各成员自己的设置。
             let (effective, inherited, available) = match toggle {

@@ -1,15 +1,11 @@
 //! 显式Scene0网格与直接primitive摆放在中央视口中的稳定命中和选择发布。
 //!
-//! 【功能设计】Scene0继续恢复Blender节点路径与网格名，支持精确高亮、定位和整网格水；
-//! 直接primitive没有这套层级，只通过专用可视标记恢复所属placement根，让整条记录可变换、
-//! 复制和删除，同时不伪造节点路径、不触发Scene0加载，也不开放只属于完整场景的水绑定。
+//! 【功能设计】Scene0通过Blender节点路径与网格名精确高亮、定位。
+//! 直接primitive通过可视标记恢复所属placement根，支持整条记录的变换、复制和删除。
 
 use bevy::gltf::GltfMeshName; // Scene0网格最终身份使用Blender导出的Mesh datablock名称。
 use bevy::prelude::*; // Entity、Query、层级组件和资产句柄。
-use feathrise_scene_content::{
-    MAX_SCENE_PLACEMENT_WATER_NAME_CHARS, MAX_SCENE_PLACEMENT_WATER_NODE_PATH_CHARS,
-    MAX_SCENE_PLACEMENT_WATER_NODE_PATH_DEPTH, SceneId, ScenePlacementAssetTarget,
-}; // Scene0引用服从正式持久身份硬门，primitive只读取冻结数字目标。
+use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget};
 use feathrise_scene::{ScenePlacementInstance, ScenePlacementPrimitiveVisual}; // 活动根与直接子资产可视标记共同恢复稳定记录。
 
 use crate::resources::{EditorViewportSelectionState, SceneEditorState}; // 选择摆放时撤销植被单选并发布底栏状态。
@@ -68,24 +64,17 @@ pub(super) fn append_placement_candidate(
     hits.insert(id.clone(), hit); // 场景树同步和悬停共享同次命中的精确身份。
 }
 
-/// 沿最多正式路径深度加两个loader壳层寻找当前场景活动摆放根。
+/// 只沿命中实体的父链寻找当前场景活动摆放根。
 pub(super) fn active_placement_root(
     entity: Entity, // 射线候选primitive或其后代。
     scene_id: &SceneId, // 当前草稿场景身份。
     parents: &Query<&ChildOf>,
     roots: &Query<&ScenePlacementInstance>,
 ) -> Option<Entity> {
-    let mut current = entity; // primitive本身通常不是根，但先允许受检直接根夹具。
-    for _ in 0..=MAX_SCENE_PLACEMENT_WATER_NODE_PATH_DEPTH.saturating_add(2) {
-        if roots
-            .get(current)
+    std::iter::once(entity).chain(parents.iter_ancestors(entity)).find(|&current| {
+        roots.get(current)
             .is_ok_and(|instance| instance.is_active() && instance.scene_id() == scene_id)
-        {
-            return Some(current); // 候选、退役或跨场景同名根均不能提供选择信用。
-        }
-        current = parents.get(current).ok()?.parent(); // 父链中断即不是可选择placement后代。
-    }
-    None // 异常深层级不会让单次点击无界遍历。
+    })
 }
 
 /// 真实 GLB 图元即使没设置名称也能命中。没有来源标记的辅助网格仍不能进入候选。
@@ -128,55 +117,22 @@ fn scene_mesh_selection_from_hit(
     let mut current = primitive_parent.parent(); // primitive父级是携带显式Name的Blender对象节点。
     let node_index = named_nodes.get(current).ok().and_then(|(_, _, index)| index).map(|index| index.0);
     let mut reversed = Vec::new(); // 父链先得到对象到场景根的逆序路径。
-    let mut path_chars = 0usize; // 完整路径总字符数服从正式作者硬门。
-    let mut path_names_valid = true; // 任何缺名、超长或断链都只保留无效诊断选择。
-    let mut reached_scene_root = false; // loader场景壳本身不能进入Blender对象路径。
-    for _ in 0..=MAX_SCENE_PLACEMENT_WATER_NODE_PATH_DEPTH {
-        if current == root {
-            reached_scene_root = true; // 防御直接挂根结构；空路径随后仍被稳定引用规则拒绝。
-            break;
-        }
+    let mut path_names_valid = true;
+    while current != root {
         let Ok((name, parent, _)) = named_nodes.get(current) else {
             path_names_valid = false; // 缺少显式Name的节点不能成为可持久引用。
             break;
         };
         let parent_entity = parent.parent(); // 每次父链推进只消费一个有界节点。
         if parent_entity == root {
-            reached_scene_root = true; // 当前节点是Bevy Scene0壳，不把其生成名写入作者路径。
+            // Bevy Scene0 壳的生成名不进入作者路径。
             break;
         }
-        let segment_chars = name
-            .as_str()
-            .chars()
-            .take(MAX_SCENE_PLACEMENT_WATER_NAME_CHARS + 1)
-            .count(); // 异常长名称最多检查硬门加一。
-        if segment_chars > MAX_SCENE_PLACEMENT_WATER_NAME_CHARS
-            || reversed.len() >= MAX_SCENE_PLACEMENT_WATER_NODE_PATH_DEPTH
-        {
-            path_names_valid = false; // 不复制超长段或超深路径。
-            break;
-        }
-        path_chars = path_chars.saturating_add(segment_chars); // 多段合计同样受硬门保护。
-        if path_chars > MAX_SCENE_PLACEMENT_WATER_NODE_PATH_CHARS {
-            path_names_valid = false; // 已有有界前缀只供诊断，不授权作者动作。
-            break;
-        }
-        reversed.push(name.as_str().to_owned()); // 每段已通过Unicode字符上限后才拥有字符串。
+        reversed.push(name.as_str().to_owned());
         current = parent_entity; // 下一次继续向Scene0壳恢复。
     }
     reversed.reverse(); // 与浏览器Scene0 DFS发布的根到对象顺序一致。
-    path_names_valid &= reached_scene_root; // 深度耗尽但未到根时明确无效。
-    let mesh_name = mesh_name.map_or("", |name| name.0.as_str());
-    let mesh_name_chars = mesh_name
-        .chars()
-        .take(MAX_SCENE_PLACEMENT_WATER_NAME_CHARS + 1)
-        .count(); // GltfMeshName本身同样不能无界复制。
-    let mesh_name = if mesh_name_chars <= MAX_SCENE_PLACEMENT_WATER_NAME_CHARS {
-        mesh_name.to_owned() // 合法显式名称进入稳定选择。
-    } else {
-        path_names_valid = false; // 超长网格名只保留空诊断值。
-        String::new()
-    };
+    let mesh_name = mesh_name.map_or_else(String::new, |name| name.0.to_string());
     let mesh_index = asset_server
         .get_path(original.map_or(&mesh.0, |source| &source.mesh).id())
         .and_then(|path| path.label().and_then(mesh_index_from_primitive_label)); // 只解析Bevy正式MeshN/PrimitiveM标签。
@@ -184,12 +140,12 @@ fn scene_mesh_selection_from_hit(
     let placement_id = roots.get(root).ok()?.id().to_owned(); // 活动根私有稳定ID是整实例选择权威。
     Some(EditorGltfMeshSelection {
         placement_id,                  // 资产属性始终作用于整条ScenePlacementRecord。
-        node_path: reversed,           // 精确覆盖和整网格水使用完整Blender对象路径。
+        node_path: reversed, // 精确覆盖使用完整Blender对象路径。
         mesh_name,                     // 同对象多primitive共享该稳定Mesh名。
         mesh_index,                    // 仅供当前导出诊断，不参与最终运行时匹配。
         node_index,                    // 与场景树一致，源动画指向此父节点而不是 primitive 句柄。
         valid,                         // 无效引用仍允许选中整实例并显示明确诊断。
-        orphaned_water_binding: false, empty_source_folder: false, // 世界真实命中绝不是旧作者孤儿项。
+        empty_source_folder: false,
     })
 }
 
@@ -242,7 +198,7 @@ pub(super) fn select_placement_hit(
             placement_id,
             target,
         } => {
-            let valid = browser.select_primitive_placement_from_viewport(placement_id.clone()); // 同帧发布整条记录并清除旧网格水选择。
+            let valid = browser.select_primitive_placement_from_viewport(placement_id.clone()); // 同帧发布整条记录并清除旧部件选择。
             editor.status = if valid {
                 format!(
                     "已从视口选中子资产：{} / {}；可变换、复制或删除",
@@ -262,7 +218,7 @@ pub(super) fn select_placement_hit(
                 editor.status = format!(
                     "已从视口选中摆放“{}”，但命中网格缺少可持久稳定身份",
                     selection.placement_id,
-                ); // 整实例属性仍可用，精确覆盖和网格水失败关闭。
+        ); // 整实例属性仍可用，精确覆盖失败关闭。
                 return;
             }
             editor.status = format!(
@@ -293,7 +249,7 @@ mod tests {
                 mesh_index: Some(0),              // 测试不依赖运行时资产加载。
                 node_index: None,
                 valid: true,                      // 明确合法稳定引用。
-                orphaned_water_binding: false, empty_source_folder: false,    // 真实命中不是失效绑定。
+            empty_source_folder: false,
             })
         };
         let mut candidates = Vec::new(); // 与生产点击收集使用相同容器。
@@ -340,7 +296,7 @@ mod tests {
                 }, // 不具备Scene0稳定节点。
             },
         );
-        assert!(state.placement_mesh_selection("part").is_none()); // 子资产不得伪造精确网格水身份。
+        assert!(state.placement_mesh_selection("part").is_none()); // 子资产不得伪造部件身份。
     }
 
     #[test]
@@ -358,7 +314,7 @@ mod tests {
             asset_target: ScenePlacementAssetTarget::Primitive {
                 mesh: 6,           // 与截图中的独立Mesh目标一致。
                 primitive: 0,      // 当前GLB每个Mesh只有第零primitive。
-                material: Some(2), // 原材质身份由记录冻结，但选择不冒充水绑定。
+                material: Some(2),
                 collision: false,
             },
             building_preset_id: None, // 直接 primitive 选择夹具是普通资产。
@@ -368,7 +324,6 @@ mod tests {
             terrain_offset: 0.0,      // 固定高度忽略离地偏移。
             yaw_degrees: 0.0,         // 本测试不检查旋转。
             scale: [1.0, 1.0, 1.0],   // 使用单位缩放。
-            water_surfaces: Vec::new(), // primitive依法不携带Scene0整网格水绑定。
         };
         let root = app
             .world_mut()

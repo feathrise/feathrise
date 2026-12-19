@@ -7,7 +7,7 @@ use bevy::prelude::*; // SceneId、Resource和Task。
 use bevy::tasks::Task; // 同一场景最多一个在途完整编译任务。
 use feathrise_scene_content::{SceneId, TerrainId}; // 同场景不同网格仍是不同作者画布。
 
-/// 模型根槽只编译稀疏表面；二维密度编译只能属于旧主画布或已载入的独立地形。
+/// 密度编译属于主地形画布或已载入的独立地形。
 /// 来源捕获、停放和预览等待共用此口径，避免等待根槽永远不会产生的二维回执。
 pub(crate) fn density_canvas_is_active(draft: &crate::authoring::EditorSceneDraft) -> bool {
     draft.manifest.terrains.is_none() || draft.terrain_documents.active.is_some()

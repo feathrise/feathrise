@@ -310,7 +310,7 @@ fn placement_edit_freeze_only_tracks_the_matching_inflight_candidate() {
         preview_cleanup: None,
     };
 
-    assert!(handoff.placement_handoff_in_flight_for(&scene_id)); // 保存候选未采用时禁止后续网格水写入。
+    assert!(handoff.placement_handoff_in_flight_for(&scene_id)); // 交接持续到正式候选完成采用。
     assert!(!handoff.placement_handoff_in_flight_for(&other)); // 另一张草稿不被错误冻结。
 
     handoff.mark_placement_unresolved(scene_id.clone(), "模拟候选失败".to_owned());

@@ -215,10 +215,9 @@ impl TerrainGroundSnapshot {
     pub fn object_surface(&self, id: &TerrainId) -> Option<feathrise_scene::paint_surface::PaintSurfaceSnapshot> {
         let surface = &self.surfaces[*self.by_id.get(id)?];
         Some(feathrise_scene::paint_surface::PaintSurfaceSnapshot {
-            target: feathrise_scene_content::SurfaceTarget::Terrain { terrain_id: id.clone() },
             instance_path: feathrise_scene_content::SceneInstancePath::root(self.scene_id.clone()).terrain(id.clone()),
             geometry_revision: surface.geometry_revision,
-            geometry: feathrise_scene::paint_surface::PaintSurfaceGeometry::Terrain(surface.query.clone()),
+            geometry: surface.query.clone(),
         })
     }
     /// 由完整查询快照缓存的世界包围换回源坐标；固定八角，不在显示帧扫描高度或网格。

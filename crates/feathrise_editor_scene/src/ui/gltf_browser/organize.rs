@@ -645,7 +645,7 @@ mod tests {
             mesh_index: Some(0),
             node_index: Some(1),
             valid: true,
-            orphaned_water_binding: false, empty_source_folder: false,
+            empty_source_folder: false,
         };
         let mesh = source(Some(mesh));
         let session = EditorAuthoringSession::default();
@@ -666,7 +666,6 @@ mod tests {
         draft.scene_id = mesh.scene_id.clone();
         let mut record = crate::viewport::placement_move::interaction_tests::record();
         record.asset_path = "models/空模型.glb".into();
-        record.water_surfaces.clear();
         let target = object(SceneObjectKey::Placement { index: 0, id: record.id.clone(), mesh: None });
         draft.placements.placements.push(record);
         let session = EditorAuthoringSession { draft: Some(draft), ..default() };

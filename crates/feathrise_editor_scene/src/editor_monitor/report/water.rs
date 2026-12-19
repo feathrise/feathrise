@@ -1,4 +1,4 @@
-//! F4静水、河流、瀑布与GLB整网格水体的作者数据和预览状态报告。
+//! F4 静水、河流与瀑布的作者数据和预览状态报告。
 
 use feathrise_scene_content::{SceneStillWaterKind, SceneWaterEndpoint}; // 水域枚举转换为开发者可读中文语义。
 
@@ -163,40 +163,6 @@ pub(super) fn build_waterfall_report(
     append_water_preview_status(&mut lines, draft, session, preview);
     lines.push(
         "统计口径：只读取端点引用和控制点Vec长度，不遍历点坐标或重新生成水幕Mesh。".to_owned(),
-    );
-    lines.join("\n")
-}
-
-/// 报告Blender场景实例上的整网格水绑定缓存。
-pub(super) fn build_mesh_water_report(
-    editor: &SceneEditorState,          // 当前F12与dirty状态。
-    session: &EditorAuthoringSession, // 当前作者草稿及摆放结构修订。
-) -> String {
-    let Some(draft) = session.draft.as_ref() else {
-        return no_draft_report("网格水体");
-    };
-    let mut lines = page_header("网格水体", editor, session, draft);
-    lines.push(format!(
-        "摆放结构修订：{}  |  场景摆放 {} 项",
-        session.placement_structure_revision,
-        format_count(draft.placements.placements.len() as u64)
-    ));
-    lines.push(format!(
-        "整网格水绑定：{} 项  |  绑定数量不设作者总门",
-        format_count(draft.placement_water_surface_count as u64)
-    )); // 该总量在加载和编辑动作中增量维护，F4无需扫描最多8192个placement。
-    lines.push(format!(
-        "摆放预览根：{}  |  撤销 {} / 重做 {}",
-        format_count(session.placement_previews.len() as u64),
-        format_count(session.undo.len() as u64),
-        format_count(session.redo.len() as u64)
-    ));
-    if draft.placement_water_surface_count == 0 {
-        lines.push("当前场景没有水平水、斜坡水或瀑布类型的GLB网格绑定。".to_owned());
-    }
-    lines.push(
-        "统计口径：绑定总数来自草稿维护缓存；F4稳定刷新不遍历完整placements、Scene0或World。"
-            .to_owned(),
     );
     lines.join("\n")
 }

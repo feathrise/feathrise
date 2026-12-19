@@ -21,7 +21,7 @@ use crate::authoring::{
 }; // 完整记录变化进入统一历史，并共享跟随型资产的内存高度语义。
 use crate::resources::SceneEditorState; // F12生命周期、dirty和用户可见状态。
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 当前完整实例选择与结构索引。
-use crate::ui::placement_water::PlacementInstanceIndex; // 连续拖动不扫描最多8192个根。
+use crate::ui::placement_instances::PlacementInstanceIndex; // 连续拖动不扫描最多8192个根。
 use crate::ui::scene_motion::{SceneAnimationFramePose, Workbench};
 
 type PlacementRoots<'w, 's> = Query<'w, 's, (Entity, &'static ScenePlacementInstance)>; // 根索引只返回每ID少量代次。
@@ -335,7 +335,7 @@ fn apply_exact_value(
         record_index: target.record_index, // 冻结O(1)记录槽。
         before,                            // 输入前完整快照。
         after: after.clone(),              // 输入后完整受检快照。
-    }); // 纯变换不会计入网格水预算，但共享同一分支管理入口。
+    });
     session.mark_changed(editor); // placements文档进入统一保存门。
     Ok(Some(after)) // 状态栏使用最终规范化值回显。
 }
@@ -533,7 +533,7 @@ pub(crate) fn handle_placement_transform_numeric_input(
     for event in changed.read() {
         if state.rejected_scrub == Some(event.entity) { continue; } // 只拒绝已经取消的这笔根，不影响其他独立字段。
         let Ok((_, field)) = inputs.get(event.entity) else {
-            continue; // 水位、笔刷和网格水Changed由各自系统处理。
+            continue; // 水位和笔刷由各自系统处理。
         };
         let Some(value) = event.value.as_f32() else {
             editor.status = "资产变换拖动产生了非浮点值".to_owned();

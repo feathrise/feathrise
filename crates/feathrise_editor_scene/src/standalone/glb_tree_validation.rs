@@ -837,7 +837,7 @@ fn click_button(world: &mut World, run: &mut Run, button: Option<Entity>) -> boo
 /// 保存后的热重载可以更换实体，按夹具摆放身份查找实际活动的根，不能让原根消失冒充恢复。
 fn placement_origin(world: &World, id: &str) -> Option<Vec3> {
     let scene = world.resource::<SceneEditorState>().selected_scene_id.as_ref()?;
-    let roots = world.resource::<crate::ui::placement_water::PlacementInstanceIndex>().roots_for(scene, id);
+    let roots = world.resource::<crate::ui::placement_instances::PlacementInstanceIndex>().roots_for(scene, id);
     let root = roots.iter().copied().find(|&root|
         world.get::<feathrise_scene::ScenePlacementInstance>(root).is_some_and(|p| p.is_active())
             && world.get::<Visibility>(root).is_some_and(|v| *v != Visibility::Hidden))?;

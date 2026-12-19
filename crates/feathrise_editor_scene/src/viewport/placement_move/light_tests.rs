@@ -11,7 +11,6 @@ fn spot(inner: f32) -> Shape { Shape::Spot([inner.to_radians(), 35f32.to_radians
 fn fixture(shape: Shape) -> (App, Entity, Entity) {
     let mut lamp = record();
     lamp.asset_path.clear();
-    lamp.water_surfaces.clear();
     lamp.asset_target = local_lights::target(Parameters { color: [0.2, 0.6, 1.0], intensity: 670.0, range: Some(7.0), shape }).unwrap();
     let (mut app, root, node) = app_with_record(lamp.clone());
     app.world_mut().run_system_once(move |mut commands: Commands| {

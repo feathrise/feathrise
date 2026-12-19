@@ -1091,7 +1091,6 @@ fn saved_authoring_replaces_the_stale_loaded_asset_before_a_scene_switch() {
         .world_mut()
         .resource_mut::<Assets<SceneVegetationAsset>>()
         .add(SceneVegetationAsset {
-            model_surfaces: Vec::new().into(),
             schema_version: SCENE_SCHEMA_VERSION, // 旧缓存仍是同版本合法文件。
             scene_id: scene_id.clone(),             // 旧缓存属于当前场景。
             layers: Vec::new(),                 // 本测试只比较作者结构发布。
@@ -1116,7 +1115,6 @@ fn saved_authoring_replaces_the_stale_loaded_asset_before_a_scene_switch() {
         last_error: None, // 目录当前有效。
     };
     let saved = SceneVegetationAsset {
-        model_surfaces: Vec::new().into(),
         schema_version: SCENE_SCHEMA_VERSION, // 保存快照仍使用当前格式。
         scene_id: scene_id.clone(),             // 保存结果身份与目录目标一致。
         layers: Vec::new(),                 // 本测试只锁定作者结构缓存回归。
@@ -1461,7 +1459,6 @@ fn clipmap_unregistered_vegetation_preserves_formal_r8_and_migrates_authoring() 
         }))
         .unwrap(); // 使用公共格式反序列化。
     let vegetation = SceneVegetationAsset {
-        model_surfaces: Vec::new().into(),
         schema_version: SCENE_SCHEMA_VERSION,
         scene_id: draft.scene_id.clone(),
         layers: vec![layer],

@@ -67,7 +67,7 @@ fn subdivision_uses_default_morph_for_working_geometry_and_preserves_base_on_reo
         Quat::from_rotation_z(0.4), Vec3::new(3.0, -2.0, 0.5));
     let mesh = crate::authoring::mesh_edit::geometry::native_world_mesh_morphed(&primitives, Some(&offsets), world).unwrap();
     let result = subdivide_native(&primitives, &mesh, world, MeshElementKind::Face,
-        &MeshSelection::single(0), SubdivisionOptions::default(), Some(&offsets)).unwrap();
+        &MeshSelection::single(0), SubdivisionOptions::default(), Some(&offsets), &Default::default()).unwrap();
     let output = &result.primitives[0];
     assert!(output.positions.len() > primitives[0].0.len());
     let edit = PrimitiveTopologyEdit { primitive: 0, expected_positions: &primitives[0].0,
@@ -112,7 +112,7 @@ fn subdivision_keeps_a_seam_split_by_nonuniform_default_morph() {
     assert_ne!(original[0], original[4]);
     assert_ne!(original[1], original[3]);
     let result = subdivide_native(&primitives, &mesh, Mat4::IDENTITY, MeshElementKind::Face,
-        &MeshSelection::single(0), SubdivisionOptions::default(), Some(&offsets)).unwrap();
+        &MeshSelection::single(0), SubdivisionOptions::default(), Some(&offsets), &Default::default()).unwrap();
     let output = &result.primitives[0];
     assert_eq!(&output.positions[..6], &primitives[0].0);
     assert_eq!(&output.indices[output.indices.len() - 3..], &[3, 4, 5], "未选中的另一侧不能被改写");
@@ -141,7 +141,7 @@ fn subdivision_rejects_wrong_morph_lengths_without_changing_sources() {
     let before = primitives.clone();
     for offsets in [vec![], vec![Some(vec![Vec3::ZERO; 2])]] {
         assert!(subdivide_native(&primitives, &mesh, Mat4::IDENTITY, MeshElementKind::Face,
-            &MeshSelection::single(0), SubdivisionOptions::default(), Some(&offsets)).is_err());
+            &MeshSelection::single(0), SubdivisionOptions::default(), Some(&offsets), &Default::default()).is_err());
         assert_eq!(primitives, before);
     }
 }

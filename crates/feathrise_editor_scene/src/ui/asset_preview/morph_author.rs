@@ -39,6 +39,14 @@ pub(crate) struct Tool {
 }
 
 impl Tool {
+    /// 行修订跟随目录刷新，偏移只跟着同一模型、节点和图元。换目标后废弃旧表单的点击。
+    fn bind(&mut self, source: Option<MorphSource>) -> bool {
+        let changed = self.source != source;
+        if changed { self.edit = None; }
+        self.source = source;
+        changed
+    }
+
     #[cfg(feature = "validation")]
     pub(crate) fn editing_source(&self) -> Option<&MorphSource> {
         self.edit.as_ref().and(self.source.as_ref())
@@ -217,9 +225,7 @@ pub(super) fn input(
             None
         }
     };
-    if source != tool.source {
-        tool.source = source;
-        tool.edit = None;
+    if tool.bind(source) {
         for (_, mut click) in &mut actions {
             click.invalidate();
         }
@@ -235,7 +241,7 @@ pub(super) fn input(
         }
     }
 
-    if requested == Some(SourceTool::Mesh) && !mesh_edit.active() && mesh_edit.request.is_none() {
+    if requested == Some(SourceTool::Mesh) && !mesh_edit.active() && !mesh_edit.entering() && mesh_edit.request.is_none() {
         mesh_edit.request = Some(MeshEditAction::Toggle);
     }
     let mut animation = context.p1();
@@ -243,7 +249,7 @@ pub(super) fn input(
     for action in actions.iter().filter_map(|(action, click)| click.is_clicked().then_some(*action)).chain(start) {
         match action {
             Action::Start if tool.source.is_some() && !mesh_edit.moving() && mesh_edit.request.is_none() => {
-                let entered_mesh = !mesh_edit.active();
+                let entered_mesh = !mesh_edit.active() && !mesh_edit.entering();
                 if entered_mesh {
                     mesh_edit.request = Some(MeshEditAction::Toggle);
                 }
@@ -341,5 +347,45 @@ fn present(
         let (fill, stroke) = property_button_visual(*interaction, false);
         background.set_if_neq(fill);
         border.set_if_neq(stroke);
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::asset_preview::gltf_tree::TreeItemBinding;
+    use feathrise_editor_animation_model::media::AssetPreviewPrimitiveId;
+
+    #[test]
+    fn tree_row_revision_keeps_the_pending_offset_only_for_the_original_primitive() {
+        let mut source = MorphSource {
+            file: TreeItemBinding { asset_root: "assets".into(), path: "cube.glb".into(),
+                tab: 1, generation: 2, revision: 3 },
+            node: 1, primitive: AssetPreviewPrimitiveId { mesh: 0, primitive: 1 },
+        };
+        let mut tool = Tool::default();
+        assert!(tool.bind(Some(source.clone())));
+        tool.edit = Some(Edit { entered_mesh: true, offset: Vec3::X });
+        source.file.revision += 1;
+        assert!(!tool.bind(Some(source.clone())));
+        assert_eq!(tool.edit.as_ref().unwrap().offset, Vec3::X);
+        assert_eq!(tool.source.as_ref().unwrap().file.revision, source.file.revision);
+        for change in 0..7 {
+            tool.bind(Some(source.clone()));
+            tool.edit = Some(Edit { entered_mesh: false, offset: Vec3::Y });
+            let mut other = source.clone();
+            match change {
+                0 => other.file.tab += 1,
+                1 => other.file.generation += 1,
+                2 => other.node += 1,
+                3 => other.primitive.primitive += 1,
+                4 => other.file.asset_root.push("other"),
+                5 => other.file.path = "other.glb".into(),
+                _ => other.primitive.mesh += 1,
+            }
+            assert!(tool.bind(Some(other)));
+            assert!(tool.edit.is_none());
+        }
     }
 }

@@ -22,12 +22,6 @@ pub(super) struct VegetationMutationOutcome {
     pub(super) status: String,          // 只有真正采用或明确无操作后才返回。
 }
 
-/// 描述与R8只冻结浅快照；模型样本可在后台补全后由同一采用入口提交。
-pub(super) struct PreparedVegetationMutation {
-    pub(super) change: Option<VegetationAuthoringChange>,
-    pub(super) outcome: VegetationMutationOutcome,
-}
-
 /// 只认已经采用的当前网格画布；空作者列表合法，尚未读取的文件不能用默认值替代。
 pub(crate) fn vegetation_canvas_unavailable(
     editor: &SceneEditorState,
@@ -107,23 +101,7 @@ fn apply_vegetation_authoring_action_inner(
     preset_registry: Option<&VegetationPresetRegistry>,
     canvas: Option<NewLayerCanvas>,
 ) -> Result<VegetationMutationOutcome, String> {
-    let prepared = prepare_vegetation_authoring_action(
-        action, editor, session, preset_registry, canvas,
-    )?;
-    if prepared.change.as_ref().is_some_and(|change| change.model_vegetation.is_some()) {
-        return Err("模型植被图层复制和删除必须经过后台完整样本事务".into());
-    }
-    adopt_vegetation_authoring_action(prepared, editor, session)
-}
-
-pub(super) fn prepare_vegetation_authoring_action(
-    action: EditorAction,
-    editor: &SceneEditorState,
-    session: &EditorAuthoringSession,
-    preset_registry: Option<&VegetationPresetRegistry>,
-    canvas: Option<NewLayerCanvas>,
-) -> Result<PreparedVegetationMutation, String> {
-    if session.saving || session.vegetation_cross_busy || session.model_vegetation_busy {
+    if session.saving || session.vegetation_cross_busy {
         return Err("保存期间不能修改植被作者图层".to_owned());
     }
     let replacement = if action == EditorAction::VegetationConfirmPresetChange {
@@ -138,7 +116,7 @@ pub(super) fn prepare_vegetation_authoring_action(
     } else {
         None
     };
-    let (folder, before_outputs, before, before_densities, before_models) = {
+    let (folder, before_outputs, before, before_densities) = {
         let draft = session
             .draft
             .as_ref()
@@ -159,7 +137,6 @@ pub(super) fn prepare_vegetation_authoring_action(
             vegetation.layers.clone(),                 // 首次使用新预设时与作者结构同次扩展。
             authoring.clone(),                         // 小型JSON描述完整复制便于失败不污染草稿。
             draft.vegetation_author_densities.clone(), // 只复制Arc句柄，不复制R8整图。
-            vegetation.model_surfaces.clone(),
         )
     };
     let mut after_outputs = before_outputs.clone(); // 失败前只修改局部副本，正式输出不会半插入。
@@ -206,39 +183,14 @@ pub(super) fn prepare_vegetation_authoring_action(
             &mut after_densities,
         )?
     };
-    if !mutation.changed {
-        return Ok(PreparedVegetationMutation {
-            change: None,
-            outcome: VegetationMutationOutcome {
-                selected: mutation.selected,
-                status: mutation.status,
-            },
-        }); // 边界按钮不制造空撤销命令或无意义后台编译。
-    }
-    after.validate(&after_outputs)?; // 组引用、正式输出、路径和数值一次完整复核。
-    validate_density_table(&after, &after_densities)?; // 描述与像素表必须同次完整存在。
-    let model_vegetation = (!before_models.is_empty() && matches!(action,
-        EditorAction::VegetationDuplicateLayer | EditorAction::VegetationDeleteSelected))
-        .then(|| Box::new(crate::authoring::ModelVegetationTransfer {
-            before: before_models.clone(), after: before_models,
-        })); // 启动帧只冻结Arc；全部锚点遍历与新样本生成必须留给后台槽。
-    Ok(PreparedVegetationMutation {
-        change: Some(VegetationAuthoringChange {
-            model_vegetation,
-            model_heap_bytes: 0,
-            before_outputs, after_outputs, before, after, before_densities, after_densities,
-        }),
-        outcome: VegetationMutationOutcome { selected: mutation.selected, status: mutation.status },
-    })
-}
-
-pub(super) fn adopt_vegetation_authoring_action(
-    prepared: PreparedVegetationMutation,
-    editor: &mut SceneEditorState,
-    session: &mut EditorAuthoringSession,
-) -> Result<VegetationMutationOutcome, String> {
-    let PreparedVegetationMutation { change, outcome } = prepared;
-    let Some(change) = change else { return Ok(outcome); };
+    let outcome = VegetationMutationOutcome { selected: mutation.selected, status: mutation.status };
+    if !mutation.changed { return Ok(outcome); } // 边界按钮不制造空历史。
+    after.validate(&after_outputs)?;
+    validate_density_table(&after, &after_densities)?;
+    // R8 画布已由后台完整准备。描述与密度表一起校验并一次安装，中间没有可换代的等待状态。
+    let change = VegetationAuthoringChange {
+        before_outputs, after_outputs, before, after, before_densities, after_densities,
+    };
     let draft = session
         .draft
         .as_mut()
@@ -247,26 +199,13 @@ pub(super) fn adopt_vegetation_authoring_action(
         .vegetation
         .as_mut()
         .ok_or_else(|| "植被作者数据在图层操作期间失效".to_owned())?;
-    if vegetation.layers != change.before_outputs || vegetation.authoring.as_ref() != Some(&change.before)
-        || change.model_vegetation.as_ref().is_some_and(|models|
-            !Arc::ptr_eq(&vegetation.model_surfaces, &models.before)) {
-        return Err("植被图层后台事务的描述或模型目标已换代，未采用迟到结果".into());
-    }
-    vegetation.layers = change.after_outputs.clone(); // 正式输出、R8和模型样本只在完整成功后一起采用。
+    vegetation.layers = change.after_outputs.clone();
     vegetation.authoring = Some(change.after.clone());
-    if let Some(models) = &change.model_vegetation {
-        vegetation.model_surfaces = models.after.clone();
-    }
     draft.vegetation_author_densities = change.after_densities.clone();
     if draft.terrain_documents.active.is_none() {
         crate::authoring::terrain_documents::root_vegetation::mark_registration(draft);
     }
-    let command = EditorCommand::VegetationAuthoringChanged(Box::new(change));
-    if crate::authoring::command_uses_bounded_water_history(&command) {
-        session.push_bounded_water_history(command);
-    } else {
-        session.undo.push(command);
-    }
+    session.undo.push(EditorCommand::VegetationAuthoringChanged(Box::new(change)));
     session.redo.clear(); // 新分支使旧重做历史失效。
     session.mark_vegetation_authoring_changed(editor); // single-flight后台重新编译全部正式输出。
     editor.selected_vegetation_layer = outcome.selected.unwrap_or(0);
@@ -340,7 +279,7 @@ pub(super) fn output_uses_preset(output: &SceneVegetationLayer, preset: &Vegetat
     output.runtime_profile.as_ref().is_some_and(|profile| *profile == preset.id || preset.aliases.contains(profile))
 }
 
-/// 单层和批量均只重写正式输出引用。作者ID、R8、模型锚点和分组仍由原图层持有。
+/// 单层和批量均只重写正式输出引用。作者ID、R8和分组仍由原图层持有。
 pub(super) fn replace_preset_outputs(
     preset: &VegetationPresetDescriptor,
     folder: &str,

@@ -465,7 +465,7 @@ fn prepare_group_transform(
     })
 }
 
-/// 取消捕获、失效结果和采用后旧记录都在原单槽回收，禁止在帧内集中析构整批水绑定字符串。
+/// 取消捕获、失效结果和采用后旧记录都在原单槽回收，避免帧内集中析构。
 fn recycle_owned<T: Send + 'static>(state: &mut PlacementMoveState, owned: T) {
     debug_assert!(state.group_task.is_none());
     state.group_task = Some(AsyncComputeTaskPool::get().spawn(async move {

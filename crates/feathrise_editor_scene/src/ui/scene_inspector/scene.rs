@@ -97,7 +97,7 @@ pub(in crate::ui) fn scene_inspector_feedback() -> impl Scene {
     }
 }
 
-/// 文件和场景使用同一组源节点控件；仅在当前场景显示摆放、落点和水体操作。
+/// 文件和场景共用源节点控件，摆放与落点操作只在当前场景显示。
 pub(in crate::ui) fn scene_inspector_properties(material_slots: impl Scene) -> impl Scene {
     bsn! {
         SceneInspectorProperties
@@ -115,11 +115,7 @@ pub(in crate::ui) fn scene_inspector_properties(material_slots: impl Scene) -> i
             ~{InspectorSection::PlacementControls}
             Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0,
                 flex_direction: FlexDirection::Column, row_gap: px(4) }
-            Children [
-                @crate::ui::placement_transform::placement_transform_panel(material_slots)--
-                ~{InspectorSection::SceneOnly} ~{crate::ui::placement_transform::property_column()}
-                    Children [@crate::ui::placement_water::placement_water_properties_panel()]
-            ]
+            Children [@crate::ui::placement_transform::placement_transform_panel(material_slots)]
         ]
     }
 }

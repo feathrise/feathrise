@@ -17,7 +17,6 @@ use super::surface_layer_edit::PendingSurfaceBrushSample; // 引入地表作者�
 use super::vegetation_compile::{CompiledDensityImage, CompiledDensityStats}; // 最终密度、统计与冲突覆盖同修订原子采用。
 
 mod previews; // 各类有界后台预览、地形文件交接和GPU采用状态。
-mod save_evidence; // 保存前整网格水证据登记、冻结候选与有界轮询资源独立维护。
 mod identity; // 新对象身份独立于可重置的场景修订和显示序号，重开不复用持久ID。
 
 pub(crate) use previews::{
@@ -28,13 +27,6 @@ pub(crate) use previews::{
 }; // 保持`authoring::resources::*`既有路径和可见性不变。
 #[cfg(test)]
 pub(crate) use previews::{TerrainPreviewBuild, TerrainPreviewIdentity};
-pub(crate) use save_evidence::{
-    PlacementWaterCachedReadiness, PlacementWaterCandidateObservation,
-    PlacementWaterEvidenceCandidate, PlacementWaterEvidenceRegistry, PlacementWaterRecordEvidence,
-    PlacementWaterRetiredEvidenceGeneration, PlacementWaterSavePreflightCache,
-    PlacementWaterStatusEvent,
-}; // 保存功能域继续通过集中资源入口取得类型，主文件保持低于500行。
-
 /// 保存事务返回场景身份、作者修订和结构化结果；失败可要求主线程重载已回滚正式路径。
 type DraftSaveTaskResult = (
     u64,
@@ -75,8 +67,6 @@ pub struct EditorSceneDraft {
     pub(crate) glb_deletions: super::source_glbs::deletion::GlbDeletions,
     /// 存在摘要时，摆放直接写回场景 GLB；摘要来自实际打开的字节。
     pub(crate) placement_glb_hash: Option<String>,
-    /// 当前摆放文档的整网格水绑定总数；加载任务计算，赋水/撤销按单记录差值维护。
-    pub placement_water_surface_count: usize,
     pub portals: ScenePortalsAsset,
     pub domain: Option<super::domain_documents::SceneDomainDocument>, // 普通场景不定义外部作者正文。
     pub preserved_asset_paths: Arc<[String]>, // 未安装适配时仍保护原目录登记的文件。
@@ -164,7 +154,6 @@ impl EditorSceneDraft {
 #[derive(Resource, Default)]
 pub struct EditorAuthoringSession {
     pub(crate) source_glb_busy: bool, // 后台还未完整采用的跨源编辑不能被保存和撤销越过。
-    pub model_vegetation_busy: bool, // 模型单飞采样与整笔排空期间，保存和来源切换必须等待完整采用。
     pub vegetation_cross_busy: bool, // 冻结笔划及完整发布期间，姿态等作者事务不得插入历史顺序。
     /// 玩法选择记忆只绑定场景和稳定路径ID；不保存、不进入撤销、不随控制点松手清空。
     pub selected_boundary_path: Option<(SceneId, String)>,
@@ -175,7 +164,7 @@ pub struct EditorAuthoringSession {
     pub successful_save_sequence: u64,
     /// 打开旧图时的兼容补齐修订，可随无编辑的自动来源采用延续；作者编辑或开始保存后失效。
     pub loaded_migration_revision: Option<u64>,
-    /// 只在摆放增删、来源或整网格水绑定身份/类别变化及草稿换代时递增。
+    /// 只在摆放增删、来源变化及草稿换代时递增。
     /// GLB浏览器依赖此确定性身份跳过流速、高度、变换等非树结构修改，禁止用内存地址猜测换代。
     pub placement_structure_revision: u64,
     /// 仅贴地等派生任务实际采用姿态时递增；使旧世界锚点和异步事务失效，不记作者历史或脏位。
@@ -496,7 +485,7 @@ impl EditorAuthoringSession {
         self.mark_changed(editor);
     }
 
-    /// 完成一次会改变GLB实例树或水绑定诊断行的作者动作，并进入统一保存门。
+    /// 完成一次会改变GLB实例树的作者动作，并进入统一保存门。
     pub fn mark_placement_structure_changed(
         &mut self,
         editor: &mut crate::resources::SceneEditorState,
@@ -742,27 +731,26 @@ pub struct PlacementPreviewHandoffSnapshot {
     instance_version: Option<feathrise_scene::AuthoringVersion>,
     transform: Option<Transform>,
     parent: Option<Entity>,
-    water_version: Option<feathrise_scene::AuthoringVersion>,
     pub cleanup_owned: bool, // 只有核验成功并撤销作者资格的根才可以进入后续DFS。
 }
 
 impl PlacementPreviewHandoffSnapshot {
     pub fn from_components(scene_id: &SceneId, id: &str, root: Entity,
         instance: Option<&feathrise_scene::ScenePlacementInstance>, transform: Option<&Transform>,
-        parent: Option<&ChildOf>, water: Option<&feathrise_scene::DynamicWaterMeshOverrides>) -> Option<Self> {
+        parent: Option<&ChildOf>) -> Option<Self> {
         if instance.is_some_and(|instance| instance.scene_id() != scene_id || instance.id() != id) {
             return None; // 陈旧session地址不能认领另一场景或同批相邻记录，即使它们共享相同gate。
         }
         Some(Self { id: id.to_owned(), root, instance_version: instance.map(feathrise_scene::ScenePlacementInstance::authoring_version),
             transform: transform.copied(), parent: parent.map(ChildOf::parent),
-            water_version: water.map(feathrise_scene::DynamicWaterMeshOverrides::authoring_version), cleanup_owned: false })
+            cleanup_owned: false })
     }
 
-    /// 真实世界捕获与保存Query共用同一轻量证据；不复制水数组、作者记录或后代树。
+    /// 真实世界捕获与保存Query共用同一轻量证据；不复制作者记录或后代树。
     #[cfg(test)]
     pub fn capture(world: &World, scene_id: &SceneId, id: &str, root: Entity) -> Option<Self> {
         world.get::<crate::components::EditorPlacedAsset>(root)?;
-        Self::from_components(scene_id, id, root, world.get(root), world.get(root), world.get(root), world.get(root))
+        Self::from_components(scene_id, id, root, world.get(root), world.get(root), world.get(root))
     }
 
     pub fn matches_world(&self, world: &World, scene_id: &SceneId) -> bool {
@@ -773,9 +761,7 @@ impl PlacementPreviewHandoffSnapshot {
                 .map(feathrise_scene::ScenePlacementInstance::authoring_version)
             && self.transform.as_ref() == world.get::<Transform>(self.root)
             && self.parent == world.get::<ChildOf>(self.root).map(ChildOf::parent)
-            && self.water_version == world.get::<feathrise_scene::DynamicWaterMeshOverrides>(self.root)
-                .map(feathrise_scene::DynamicWaterMeshOverrides::authoring_version)
-    } // 局部Transform覆盖尚未提交的手柄预览，父身份覆盖整组临时重挂，水票据覆盖失败后的原位修复。
+    } // 局部Transform覆盖尚未提交的手柄预览，父身份覆盖整组临时重挂。
 }
 
 /// IO启动时冻结的正式摆放交接基线；只有实际发布当前玩法场景时才消费。
@@ -801,8 +787,6 @@ pub struct DraftSaveTask {
     pub water_handoff_snapshot: Option<WaterSaveHandoffSnapshot>,
     /// 保存IO启动前冻结的正式摆放修订；内容无变化时完成路径会直接丢弃它。
     pub placement_handoff_snapshot: Option<PlacementSaveHandoffSnapshot>,
-    /// 保存前Scene0水体证明的分帧作者索引；只在修订变化时重新扫描完整摆放数组。
-    pub placement_water_preflight: PlacementWaterSavePreflightCache,
     /// 联合事务启动时冻结的全局配置与修订；成功后才清除全局脏状态。
     pub global_environment_snapshot: Option<(u64, WorldEnvironmentAsset)>,
 }

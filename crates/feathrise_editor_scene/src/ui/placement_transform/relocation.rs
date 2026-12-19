@@ -16,7 +16,7 @@ use crate::components::SceneEditorViewport; // 中央视口稳定命中marker。
 use crate::resources::{SceneCursorHit, SceneEditorState}; // 当前真实地形光标、dirty和状态栏。
 use crate::ui::building_presets::BuildingPlacementControls; // 建筑已有实例继续使用当前世界网格吸附。
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 当前完整实例选择。
-use crate::ui::placement_water::PlacementInstanceIndex; // 稳定ID只命中少量活动、候选和预览根。
+use crate::ui::placement_instances::PlacementInstanceIndex; // 稳定ID只命中少量活动、候选和预览根。
 use crate::viewport::VegetationGroundCursor; // 历史类型名保留，当前资源承载全部Clipmap作者地表点击。
 
 /// 把与首次摆放完全相同的真实地形命中写入现有摆放记录。
@@ -335,7 +335,7 @@ pub(crate) fn apply_selected_placement_relocation(
         record_index: target.record_index, // O(1)恢复同一记录槽。
         before,                            // 单击前完整记录。
         after: after.clone(),              // 单击后完整受检记录。
-    }); // 纯变换不会被误计为网格水命令，但仍复用统一分支处理。
+    });
     session.mark_changed(&mut editor); // placements JSON进入保存门但不重建GLB浏览结构。
     editor.status = format!(
         "资产 {} 已吸附地面 {:.3}, {:.3}, {:.3}",
@@ -368,7 +368,7 @@ mod tests {
         target.transform.translation = [-14.0, 8.0, 24.0];
         draft.manifest.terrains = Some(std::sync::Arc::from([source.clone(), target.clone()]));
         draft.manifest.terrain = feathrise_scene_content::SceneTerrainDescriptor::empty();
-        let mut before = fixed_record(); before.water_surfaces.clear();
+        let mut before = fixed_record();
         before.terrain_patch = Some(feathrise_scene_content::ScenePlacementTerrainPatch {
             terrain_id: Some(source.id.clone()), ..Default::default()
         });
@@ -429,7 +429,6 @@ mod tests {
             terrain_offset: 4.5,                    // 非零起点能证明按钮真正完成贴地。
             yaw_degrees: 37.0,                      // 吸附不得改变旋转。
             scale: [2.0, 3.0, 4.0],                 // 吸附不得改变三轴缩放。
-            water_surfaces: Vec::new(),             // 吸附不触及整网格水语义。
         } // 完成跟随型测试记录。
     }
 
@@ -450,7 +449,6 @@ mod tests {
             terrain_offset: 0.0,                // 固定高度按正式协议不携带偏移。
             yaw_degrees: 145.0,                 // 吸附不得改变旋转。
             scale: [0.5, 1.5, 2.5],             // 吸附不得改变三轴缩放。
-            water_surfaces: Vec::new(),         // 吸附不触及整网格水语义。
         } // 完成固定高度测试记录。
     }
 

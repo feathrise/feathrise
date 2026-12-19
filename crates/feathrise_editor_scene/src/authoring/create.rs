@@ -72,7 +72,6 @@ fn default_new_scene_vegetation(
     _folder_relative: &str, // 保留纯构造器接口，实际路径由首次使用的预设生成。
 ) -> SceneVegetationAsset {
     SceneVegetationAsset {
-        model_surfaces: Vec::new().into(),
         schema_version: SCENE_SCHEMA_VERSION, // 使用当前数据驱动场景格式。
         scene_id: scene_id.clone(),             // 资产身份必须与私有目录一致。
         layers: Vec::new(), // 未使用的第 1、100 或 1000 个目录预设都不占场景引用与磁盘文件。

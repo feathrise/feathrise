@@ -76,9 +76,7 @@ impl NativeFrame {
 impl FileSelection {
     /// 首次拿到文档就冻结这一版。目录折叠只改变行修订，不应让原请求转到别的节点或草稿。
     pub(super) fn keep_current(&mut self, next: &Self) -> bool {
-        let (a, b) = (&self.binding, &next.binding);
-        if self.node != next.node || a.asset_root != b.asset_root || a.path != b.path
-            || a.tab != b.tab || a.generation != b.generation { return false; }
+        if self.node != next.node || !self.binding.same_model(&next.binding) { return false; }
         if let Some(previous) = &self.document {
             return next.document.as_ref().is_some_and(|current| Arc::ptr_eq(previous, current));
         }
@@ -92,6 +90,8 @@ impl FileSelection {
 pub(in crate::authoring::mesh_edit) struct SessionFrame {
     pub(super) asset_host: bool,
     pub(super) file: Option<FileSelection>,
+    pub(super) scene_choice: Option<entry::SceneChoice>,
+    pub(super) entry_error: Option<String>,
     pub(super) asset_target_current: bool,
     pub(super) native: Option<NativeFrame>,
     pub(super) placement_root: Option<Entity>,
@@ -116,7 +116,7 @@ pub(in crate::authoring::mesh_edit) struct SessionView<'w, 's> {
     globals: Query<'w, 's, &'static GlobalTransform>,
     scene: SourceNodeLookup<'w, 's>,
     selected: Option<Res<'w, crate::SelectedPlacementViewportState>>,
-    root_index: Option<Res<'w, crate::ui::placement_water::PlacementInstanceIndex>>,
+    root_index: Option<Res<'w, crate::ui::placement_instances::PlacementInstanceIndex>>,
     roots: Query<'w, 's, (Entity, &'static feathrise_scene::ScenePlacementInstance)>,
     direct: Query<'w, 's, (&'static ChildOf, &'static Mesh3d), With<feathrise_scene::ScenePlacementPrimitiveVisual>>,
     surface_groups: Query<'w, 's, (&'static crate::ui::asset_preview::surface_projection::NodeSurfaceGroup, Option<&'static ChildOf>)>,
@@ -149,17 +149,34 @@ impl SessionView<'_, '_> {
             result.native = (|| {
                 let animation = self.animation.as_deref()?;
                 let source = binding.asset_root.join(&binding.path);
+                let preview = self.preview.as_ref().filter(|preview| preview.selected_tab == Some(binding.tab))?;
+                use crate::ui::asset_preview::types::{AssetPreviewContent, AssetPreviewPhase};
+                if animation.failed.as_ref() == Some(&source) {
+                    result.entry_error = Some(animation.status.clone());
+                    return None;
+                }
+                if matches!(&preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Failed, .. }) {
+                    result.entry_error = Some(preview.status.clone());
+                    return None;
+                }
                 if animation.active.as_deref() != Some(source.as_path()) { return None; }
                 let session = animation.sessions.get(&source)?;
                 let document = session.document.clone();
                 file.document = Some(document.clone());
-                let preview = self.preview.as_ref().filter(|preview| preview.selected_tab == Some(binding.tab))?;
+                if session.source_changed { result.entry_error = Some("源文件已在外部更改，请重新加载后再编辑".into()); }
                 let (model, root) = preview.modeling_base()?;
                 if model.target != AssetPreviewModelTarget::Scene0 { return None; }
-                let entity = model.scene_nodes.get(&node)?.entity;
-                let world = self.globals.get(entity).ok()?.to_matrix();
-                if !world.is_finite() || !world.inverse().is_finite() { return None; }
                 let canvas = preview.modeling_base_document(&document).is_some();
+                let Some(scene_node) = model.scene_nodes.get(&node) else {
+                    if canvas { result.entry_error = Some("选中节点不在当前模型场景中".into()); }
+                    return None;
+                };
+                let entity = scene_node.entity;
+                let world = self.globals.get(entity).ok()?.to_matrix();
+                if !world.is_finite() || !world.inverse().is_finite() {
+                    result.entry_error = Some("网格变换不可逆，请检查缩放".into());
+                    return None;
+                }
                 let projection = if session.source_changed {
                     Projection::Failed("源文件已在外部更改，请重新加载后再编辑".into())
                 } else {
@@ -231,7 +248,7 @@ impl SessionView<'_, '_> {
 
 pub(in crate::authoring::mesh_edit) fn sample(mut native: SessionView,
     context: MoveInputContext, editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>,
-    state: Res<MeshEditState>, viewport: Option<Res<SceneEditorViewportState>>) -> SessionFrame {
+    state: Res<MeshEditState>, viewport: Option<Res<SceneEditorViewportState>>, keys: Res<ButtonInput<KeyCode>>) -> SessionFrame {
     if let Some(file) = native.file_frame(&editor, &state) { return file; }
     if let Some(target) = state.target.as_ref().and_then(EditTarget::scene) {
         if target.boundary.is_some() { return SessionFrame::default(); }
@@ -254,38 +271,15 @@ pub(in crate::authoring::mesh_edit) fn sample(mut native: SessionView,
     let placement = viewport.as_deref().and_then(|view|
         selected_record(&editor, &session, &context.browser, &context.candidates, view));
     let frame = native.scene_frame(&context.browser, &editor, &session, viewport.as_deref(), placement);
-    SessionFrame { native: frame, ..default() }
-}
-
-impl SessionFrame {
-    pub(super) fn deferred_source(&self) -> Option<EntrySource> {
-        if let Some(file) = &self.file { return Some(EntrySource::File(file.clone())); }
-        self.native.as_ref()?.scene_entry().map(EntrySource::Scene)
-    }
-
-    pub(super) fn matches_entry(&self, entry: &mut EntrySource,
-        selected: Option<&crate::ui::gltf_browser::EditorGltfMeshSelection>, placement: Option<&str>,
-        editor: &SceneEditorState, session: &EditorAuthoringSession) -> bool {
-        let entry = match entry {
-            EntrySource::Scene(entry) => entry,
-            EntrySource::File(last) => return self.file.as_ref().is_some_and(|now| last.keep_current(now)),
-        };
-        let selected = match &entry.object.key {
-            crate::ui::scene_context_menu::SceneObjectKey::Placement { mesh: Some(mesh), .. } => selected == Some(mesh),
-            crate::ui::scene_context_menu::SceneObjectKey::Placement { id, mesh: None, .. } => placement == Some(id.as_str()),
-            _ => false,
-        };
-        if self.asset_host || !selected || !entry.object.current(editor, session)
-            || session.draft.as_ref().is_none_or(|draft| draft.source_glb_edits.verify_current(&entry.edits).is_err()) {
-            return false;
+    let mut result = SessionFrame { native: frame, ..default() };
+    if !state.active() && (state.entering() || state.request == Some(MeshEditAction::Toggle) || keys.just_pressed(KeyCode::Tab)) {
+        match entry::scene_choice(&context, &editor, &session, &native.scene, native.selected.as_deref()) {
+            Some(Ok(choice)) => result.scene_choice = Some(choice),
+            Some(Err(error)) => result.entry_error = Some(error),
+            None => {}
         }
-        if let Some(frame) = &self.native {
-            if !frame.matches_scene_entry_source(entry) { return false; }
-            // 同一实例归还动画姿态时仅更新世界矩阵，不允许换对象、换源或换草稿。
-            entry.world = frame.world;
-        }
-        true
     }
+    result
 }
 
 impl MeshEditState {
@@ -340,7 +334,7 @@ impl MeshEditState {
                 _ => &scene.as_ref().ok_or("场景网格文档已失效")?.document,
             };
             let (source, mesh) = NativeSource::from_document(document, origin.clone(), node, world, &cancel)?;
-            Ok(Prepared::native_source(source, mesh, scene, previous))
+            Prepared::native_source(source, mesh, scene, previous, &cancel)
         });
         Ok(())
     }
@@ -351,17 +345,19 @@ impl MeshEditState {
         let path = target.boundary.clone().ok_or("空气墙路径已变化")?;
         let mut record = target.record.clone();
         let count = path.surface.as_ref().map_or(path.points.len() * 2, |s| s.geometry.vertex_count());
-        let work = move || {
+        let work = move |cancel: &AtomicBool| {
+            if cancel.load(Ordering::Acquire) { return Err("空气墙网格准备已取消".into()); }
             if path.surface.is_none() {
                 record = crate::authoring::boundary::mesh_record(&path, Some(path.editable_surface()?));
             }
             record.asset_target.validate().map_err(|error| error.to_string())?;
+            if cancel.load(Ordering::Acquire) { return Err("空气墙网格准备已取消".into()); }
             let (source, mesh) = NativeSource::from_boundary(&record)?;
             Ok(Prepared::AuthorSource { record, source: Arc::new(source), mesh, selected: MeshSelection::default() })
         };
         if count > IMMEDIATE_VERTICES {
             self.jobs.submit(JobKind::Enter, work);
-        } else if let Prepared::AuthorSource { record, source, mesh, .. } = work()? {
+        } else if let Prepared::AuthorSource { record, source, mesh, .. } = work(&AtomicBool::new(false))? {
             target.record = record;
             target.source = Some(source);
             self.world_mesh = Some(mesh);

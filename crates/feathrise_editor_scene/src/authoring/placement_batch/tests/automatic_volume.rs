@@ -5,7 +5,7 @@ use crate::{
     authoring::{EditorAuthoringSession, courtyards::{CourtyardAuthoringState, sync_visuals}},
     components::EditorPlacedAsset,
     resources::{SceneEditorState, SceneEditorViewportState},
-    ui::{gltf_browser::EditorGltfBrowserState, placement_water::{
+    ui::{gltf_browser::EditorGltfBrowserState, placement_instances::{
         register_placement_instance_root, unregister_placement_instance_root,
     }},
     viewport::{
@@ -15,7 +15,6 @@ use crate::{
     },
 };
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
-use std::sync::Arc;
 use feathrise_scene_content::{ScenePlacementRecord, ScenePlacementTerrainPatch, SceneTerrainCutout, SceneTerrainKind};
 use feathrise_scene::{ScenePlacementInstance, StreamedVolumeResident, TerrainVolumeAuthorPreviewRoot};
 
@@ -39,7 +38,6 @@ fn volume_app(streamed: bool) -> (App, Entity, Entity, Entity, Entity, ScenePlac
         volume.translation = [6.5, 4.0, 5.0];
         volume.yaw_degrees = 0.0;
         volume.scale = [1.0; 3];
-        volume.water_surfaces.clear();
         volume.terrain_patch = Some(ScenePlacementTerrainPatch {
             sculpted_volume: true,
             streamed_volume: streamed,
@@ -132,7 +130,7 @@ fn automatic_volume_rectangle_delete_keeps_author_record_and_resident_subtree() 
         assert_eq!(session.placement_previews.get(&volume.id), Some(&volume_root));
         assert!(app.world().get_entity(ordinary_root).is_err());
         assert!(app.world().get::<ScenePlacementInstance>(volume_root).unwrap().matches_record(
-            &session.draft.as_ref().unwrap().scene_id, &volume, &[]));
+            &session.draft.as_ref().unwrap().scene_id, &volume));
         assert_eq!(app.world().get::<Visibility>(volume_root), Some(&Visibility::Inherited));
         assert_eq!(app.world().get::<ChildOf>(child).map(ChildOf::parent), Some(volume_root));
         assert_eq!(app.world().get::<StreamedVolumeResident>(volume_root).is_some(), streamed);
@@ -145,7 +143,7 @@ fn automatic_volume_delete_worker_rejects_a_complete_mixed_capture_atomically() 
         let (app, _, _, _, _, _) = volume_app(streamed);
         let session = app.world().resource::<EditorAuthoringSession>();
         let draft = session.draft.as_ref().unwrap();
-        let capture = Capture { model_vegetation: Arc::default(),
+        let capture = Capture {
             identity: BatchIdentity::from_session(session, None).unwrap(), action: PlacementBatchAction::Delete,
             records: draft.placements.placements.iter().cloned().enumerate().collect(),
             members: std::sync::Arc::new(draft.placements.placements.iter().enumerate().map(|(index, record)|

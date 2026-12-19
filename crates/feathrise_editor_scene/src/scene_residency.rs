@@ -41,7 +41,6 @@ pub(crate) fn install(app: &mut App) {
         .init_resident_resource::<BoundaryLiveOverrideState>()
         .init_resident_resource::<PortalPreviewHandoff>()
         .init_resident_resource::<WaterFileHandoff>()
-        .init_resident_resource::<PlacementWaterEvidenceRegistry>()
         .init_resident_resource::<SurfaceSelectionOverlay>()
         .init_resident_resource::<SurfaceStrokeTrail>()
         .init_resident_resource::<SelectedWaterViewportState>()
@@ -50,9 +49,7 @@ pub(crate) fn install(app: &mut App) {
         .init_resident_resource::<VegetationGroundCursor>()
         .init_resident_resource::<EditorBladeViewHandoff>()
         .init_resident_resource::<crate::ui::gltf_browser::EditorGltfBrowserState>()
-        .init_resident_resource::<crate::ui::placement_water::PlacementInstanceIndex>()
-        .init_resident_resource::<crate::ui::placement_water::PlacementWaterRuntimeSelectionCache>()
-        .init_resident_resource::<crate::ui::placement_water::PlacementWaterSelectionCache>();
+        .init_resident_resource::<crate::ui::placement_instances::PlacementInstanceIndex>();
     // 只登记真正属于场景的根；公共UI、资产缩略图及独立预设预览保持原生命周期。
     feathrise_scene::register_resident_scene_root::<crate::components::SceneEditorCamera>(app);
     feathrise_scene::register_resident_scene_root::<crate::components::EditorPlacedAsset>(app);

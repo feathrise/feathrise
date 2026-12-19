@@ -71,7 +71,7 @@ pub(super) fn plan_saved_placements_publish(
     }
 }
 
-/// 把已经完整落盘的显式摆放快照发布到目录现有强句柄，使网格赋水与实例变换走正式隐藏候选重建。
+/// 把已经完整落盘的显式摆放快照发布到目录现有强句柄，让实例变换走正式隐藏候选重建。
 pub(super) fn publish_saved_placements_asset(
     registry: Option<&SceneContentRegistry>, // 目录提供当前场景唯一正式摆放句柄。
     scene_id: &SceneId,                        // 只允许更新本次保存成功的场景。
@@ -322,7 +322,6 @@ mod tests {
                 terrain_offset: 0.0,
                 yaw_degrees: 0.0,
                 scale: [1.0, 1.0, 1.0],
-                water_surfaces: Vec::new(),
             }],
         };
         let mut primitive = scene0.clone();

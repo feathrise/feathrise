@@ -11,7 +11,7 @@ fn run(operation: usize, primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh,
             // 夹具首面 x 恒为 -1，沿变化的 y 切割才能产生真实交点。
             let origin = world.transform_point3(Vec3::new(0.0, 0.2, 0.0));
             let normal = Mat3::from_mat4(world).inverse().transpose() * Vec3::Y;
-            knife_native(primitives, mesh, world, origin, normal, offsets).unwrap().unwrap()
+            knife_native(primitives, mesh, world, origin, normal, offsets, &Default::default()).unwrap().unwrap()
         }
         1 => {
             let source = mesh.source_vertices();
@@ -20,10 +20,10 @@ fn run(operation: usize, primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh,
             let edge = mesh.edges().iter().position(|edge|
                 edge.contains(&endpoints[0]) && edge.contains(&endpoints[1])).unwrap();
             loop_cut_native(primitives, mesh, world, MeshElementKind::Edge,
-                &MeshSelection::single(edge), 0.5, offsets).unwrap().unwrap()
+                &MeshSelection::single(edge), 0.5, offsets, &Default::default()).unwrap().unwrap()
         }
         2 => inset_native(primitives, mesh, world, MeshElementKind::Face,
-            &MeshSelection::single(0), 0.05, offsets).unwrap().unwrap(),
+            &MeshSelection::single(0), 0.05, offsets, &Default::default()).unwrap().unwrap(),
         _ => unreachable!(),
     }
 }

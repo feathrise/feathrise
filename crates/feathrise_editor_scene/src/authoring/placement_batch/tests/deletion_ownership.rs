@@ -5,8 +5,8 @@ use feathrise_scene_content::ScenePlacementRecord;
 use feathrise_scene::ScenePlacementInstance;
 
 fn observe_roots(app: &mut App) {
-    app.add_observer(crate::ui::placement_water::register_placement_instance_root)
-        .add_observer(crate::ui::placement_water::unregister_placement_instance_root);
+    app.add_observer(crate::ui::placement_instances::register_placement_instance_root)
+        .add_observer(crate::ui::placement_instances::unregister_placement_instance_root);
 }
 
 fn late_formal(app: &mut App, map: &SceneId, record: &ScenePlacementRecord) -> Entity {
@@ -14,32 +14,6 @@ fn late_formal(app: &mut App, map: &SceneId, record: &ScenePlacementRecord) -> E
         Transform::from_xyz(25.0, 26.0, 27.0), Visibility::Inherited)).id();
     app.world_mut().flush();
     root
-}
-
-#[test]
-fn failed_batch_delete_does_not_publish_deletion_for_any_late_formal_root() {
-    let (mut app, node) = app(2);
-    observe_roots(&mut app);
-    let (map, before, revisions) = {
-        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
-        let revisions = (session.revision, session.placement_structure_revision);
-        let draft = session.draft.as_mut().unwrap();
-        // 实际记录携带两个水绑定，但缓存不足；让完整后台快照通过后在主线程采用门拒绝。
-        draft.placement_water_surface_count = 0;
-        (draft.scene_id.clone(), draft.placements.placements.clone(), revisions)
-    };
-    key(&mut app, node, KeyCode::Delete, Vec2::ZERO);
-    until(&mut app, node, Vec2::ZERO, |state| !state.busy());
-    let session = app.world().resource::<EditorAuthoringSession>();
-    assert_eq!(session.draft.as_ref().unwrap().placements.placements, before);
-    assert_eq!((session.revision, session.placement_structure_revision), revisions);
-    assert!(session.undo.is_empty() && session.redo.is_empty());
-    assert!(app.world().resource::<SceneEditorState>().status.contains("整批删除未应用"));
-    for record in &before {
-        let root = late_formal(&mut app, &map, record);
-        assert_eq!(app.world().get::<Visibility>(root), Some(&Visibility::Inherited),
-            "删除失败不能发布任何成员的删除责任");
-    }
 }
 
 #[test]

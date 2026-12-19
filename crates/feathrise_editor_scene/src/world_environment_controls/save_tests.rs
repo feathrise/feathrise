@@ -19,7 +19,7 @@ use crate::{
         LibrarySkyInputState, handle_celestial_numeric_inputs, handle_environment_numeric_inputs,
         handle_library_sky_inputs, setup_celestial_numeric_inputs, setup_environment_numeric_inputs,
         sync_celestial_controls, sync_environment_numeric_inputs,
-        DraftSaveTask, PlacementTerrainFollowState, PlacementWaterEvidenceRegistry,
+        DraftSaveTask, PlacementTerrainFollowState,
         PortalPreviewHandoff, SparseTerrainAuthoringState, TerrainBrushStroke, TerrainExternalChangeState,
         VegetationCompileState, WaterBrushStroke,
         WaterFileHandoff, WaterPreviewState, poll_draft_save, poll_global_environment_save,
@@ -27,7 +27,7 @@ use crate::{
         start_sparse_terrain_save,
     },
     resources::SceneDeletionTask,
-    ui::{environment::EnvironmentPage, placement_water::PlacementInstanceIndex, sidebars::EditorRightSidebarTab},
+    ui::{environment::EnvironmentPage, placement_instances::PlacementInstanceIndex, sidebars::EditorRightSidebarTab},
 };
 
 const CHILD_ROOT: &str = "FEATHRISE_ENVIRONMENT_SAVE_REGRESSION_ROOT";
@@ -130,7 +130,6 @@ fn editor(root: &Path, local: bool) -> (App, Entity, PathBuf) {
         .init_resource::<PlacementInstanceIndex>()
         .init_resource::<PlacementTerrainFollowState>()
         .init_resource::<SparseTerrainAuthoringState>()
-        .init_resource::<PlacementWaterEvidenceRegistry>()
         .init_resource::<WaterFileHandoff>()
         .init_resource::<PortalPreviewHandoff>()
         .init_resource::<TerrainExternalChangeState>()

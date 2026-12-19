@@ -305,7 +305,7 @@ fn asset_focus_uses_complete_cached_bounds_and_formal_selection_during_hover() {
 
 #[test]
 fn group_focus_waits_for_complete_visible_bounds_and_cancels_after_camera_navigation() {
-    use crate::ui::placement_water::{PlacementInstanceIndex, register_placement_instance_root};
+    use crate::ui::placement_instances::{PlacementInstanceIndex, register_placement_instance_root};
     use crate::viewport::group_focus::{GroupFocusState, frame_group_selection};
     use feathrise_scene::ScenePlacementInstance;
     use feathrise_scene_content::ScenePlacementAssetTarget;

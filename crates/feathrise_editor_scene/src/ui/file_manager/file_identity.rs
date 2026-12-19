@@ -412,8 +412,8 @@ pub(super) fn scene_write_matches(root: &Path, draft: &EditorSceneDraft, dirty: 
     if scene_draft_matches(root, draft, &|path| sources.overlaps(path)) { return true; }
     if !dirty { return false; }
     let folder = root.join(&draft.folder);
-    // 体积生成器、模型植被分块和独立地形保存器各自拥有生产路径，限制在这些输出目录。
-    if ["volume_sculpt", "vegetation/models"].into_iter().any(|subdir| sources.overlaps_tree(&folder.join(subdir)))
+    // 体积生成器和独立地形保存器各自拥有生产路径，限制在这些输出目录。
+    if sources.overlaps_tree(&folder.join("volume_sculpt"))
         || sources.overlaps_tree(&root.join("scenes").join(draft.scene_id.as_str()).join("terrains")) {
         return true;
     }
@@ -846,7 +846,7 @@ mod tests {
         assert!(overlaps(folder.clone()));
         assert!(overlaps(root.join(draft.placements_path())));
         assert!(overlaps(root.join(boundary)));
-        assert!(overlaps(folder.join("vegetation/models/sample.json")));
+        assert!(overlaps(folder.join("volume_sculpt/sample.json")));
         assert!(!overlaps(folder.join("notes.txt")));
         assert!(!overlaps(root.join("unrelated/scene.glb")));
     }

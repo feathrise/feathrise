@@ -105,7 +105,7 @@ fn spawn_editor_scene_monitor_panel_with_font(commands: &mut Commands, font: Han
                     FocusPolicy::Pass,
                 ))
                 .with_children(|tabs| {
-                    for page in EditorSceneMonitorPage::SUBTABS {
+                    for &page in EditorSceneMonitorPage::SUBTABS {
                         let belongs_to_default_group =
                             page.group() == EditorSceneMonitorGroup::Overview;
                         let selected = page == EditorSceneMonitorPage::Overview;

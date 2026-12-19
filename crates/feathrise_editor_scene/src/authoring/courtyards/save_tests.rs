@@ -5,7 +5,7 @@ use crate::authoring::{
     placement_grounding::PlacementTerrainFollowState,
     resources::{
         DraftSaveTask, GlobalEnvironmentAuthoringState, GlobalEnvironmentSaveTask,
-        PlacementWaterEvidenceRegistry, TerrainLiveApplyState, TerrainPreviewState,
+        TerrainLiveApplyState, TerrainPreviewState,
         WaterBrushStroke, WaterPreviewState,
     },
     sparse_terrain::SparseTerrainAuthoringState,
@@ -38,7 +38,6 @@ fn member(id: &str, x: f32) -> ScenePlacementRecord {
         terrain_offset: 0.0,
         building_preset_id: None,
         courtyard: None,
-        water_surfaces: Vec::new(),
         terrain_binding: None,
         terrain_patch: None,
         collision_layer: Default::default(), mesh_lod: None,
@@ -108,7 +107,6 @@ fn app() -> (App, CourtyardPresetDescriptor) {
         .init_resource::<PlacementTerrainFollowState>()
         .init_resource::<WaterFileHandoff>()
         .init_resource::<WaterBrushStroke>()
-        .init_resource::<PlacementWaterEvidenceRegistry>()
         .add_systems(
             Update,
             (super::super::catalog::poll_catalog_save, start_draft_save).chain(),

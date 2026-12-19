@@ -202,7 +202,6 @@ pub(crate) fn prepare_sources(
     let (index_texture, weight_texture) =
         super::super::ktx2::encode_surface_maps(&indices, &weights, surface.resolution, 0)?;
     let vegetation = SceneVegetationAsset {
-        model_surfaces: Vec::new().into(),
         schema_version: SCENE_SCHEMA_VERSION,
         scene_id: map.clone(),
         layers: Vec::new(),

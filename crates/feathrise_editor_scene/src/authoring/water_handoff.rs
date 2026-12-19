@@ -131,8 +131,7 @@ impl WaterFileHandoff {
 
     /// 当前场景的正式placement候选是否仍在原子交接。
     ///
-    /// 【内部协调】F12只用该门短暂冻结网格水作者值，避免保存后的
-    /// 未保存覆盖污染隐藏候选；未解决失败不算在途，作者必须能继续修复。
+    /// 仍在接管的场景暂缓外部编辑，已失败的场景允许修复和重试。
     pub(crate) fn placement_handoff_in_flight_for(&self, scene_id: &SceneId) -> bool {
         self.placement
             .as_ref()

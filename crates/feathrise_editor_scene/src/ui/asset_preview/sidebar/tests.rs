@@ -80,7 +80,7 @@ fn source_collision_lod_fold_is_local_to_the_selected_node() {
         browser.selected_placement_id = Some("tree".into());
         browser.selection = Some(EditorGltfMeshSelection {
             placement_id: "tree".into(), node_path: vec!["trunk".into()], mesh_name: "wood".into(),
-            mesh_index: Some(0), node_index: Some(2), valid: true, orphaned_water_binding: false, empty_source_folder: false,
+            mesh_index: Some(0), node_index: Some(2), valid: true, empty_source_folder: false,
         });
     }
     let toggle = world.spawn((GlbInspectorToggle::CollisionLod, Node::default(), EditorButtonClick::default())).id();

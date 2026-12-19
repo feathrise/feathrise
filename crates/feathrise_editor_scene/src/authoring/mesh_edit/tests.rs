@@ -16,7 +16,6 @@ use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord};
 pub(super) fn record() -> ScenePlacementRecord {
     let mut record = fixture::record();
     record.asset_path.clear();
-    record.water_surfaces.clear();
     record.asset_target = ScenePlacementAssetTarget::DEFAULT_CUBOID;
     record.yaw_degrees = 0.0;
     record.scale = [1.0; 3];
@@ -364,10 +363,10 @@ fn shared_vertex_masks_and_kind_conversion_preserve_real_topology() {
     enter_empty(&mut app, node);
     let mesh = mesh(&app);
     let face = MeshSelection::single(1);
-    let points = mesh.convert_selection(MeshElementKind::Face, MeshElementKind::Vertex, &face);
+    let points = mesh.convert_selection(MeshElementKind::Face, MeshElementKind::Vertex, &face, &Default::default()).unwrap();
     assert_eq!(points.len(), 4);
-    assert_eq!(mesh.convert_selection(MeshElementKind::Vertex, MeshElementKind::Face, &points), face);
-    let edges = mesh.convert_selection(MeshElementKind::Vertex, MeshElementKind::Edge, &points);
+    assert_eq!(mesh.convert_selection(MeshElementKind::Vertex, MeshElementKind::Face, &points, &Default::default()).unwrap(), face);
+    let edges = mesh.convert_selection(MeshElementKind::Vertex, MeshElementKind::Edge, &points, &Default::default()).unwrap();
     let mut pair = MeshSelection::default();
     let first = edges.iter().next().unwrap();
     pair.insert(first);

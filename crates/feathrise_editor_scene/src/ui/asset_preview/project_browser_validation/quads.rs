@@ -3,6 +3,7 @@
 use super::*;
 use super::super::{AnimationEditorState, AssetPreviewContent, AssetPreviewPhase, AssetPreviewState,
     AssetPreviewWorkspace, AssetPreviewWorkspaceAction};
+use crate::ui::asset_preview::surface_projection::Gesture;
 use crate::viewport::modes::JoinAngleTrack;
 use bevy::input::mouse::{MouseButtonInput, MouseMotion};
 use feathrise_editor_animation_model::{data::{ContentKind, GlbStructure}, request::GlbTreeSelection};
@@ -58,7 +59,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
     let session = animation.sessions.get(&source);
     let ready = |counts: [usize; 3], offset| edit.input_ready() && !edit.releasing_mouse()
         && edit.mesh_counts() == Some(counts) && !animation.busy()
-        && session.is_some_and(|s| s.cursor == run.author.mesh_cursor + offset && modeling_document_ready(preview, &s.document));
+        && session.is_some_and(|s| s.cursor == run.author.mesh_cursor + offset && modeling_document_ready(world, &s.document));
     let next = match step {
         Model(tool) => return tools::advance(world, run, window, tool).map(|next| next.map(Stage::Quads)),
         Materials(phase) => return materials::advance(world, run, window, phase).map(|next| next.map(Stage::Quads)),
@@ -190,9 +191,8 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             let Some(p) = edit.quad_preview() else { return Ok(None); };
             if p.counts.is_none_or(|c| c.triangles != 12 || c.quads != 6) || p.degrees != 15 { return Ok(None); }
             if session.is_some_and(|s| s.cursor != run.author.mesh_cursor) { return Err("预览写入了历史".into()); }
-            let Some(candidate) = edit.native_surface_candidate() else { return Ok(None); };
-            if !preview.displayed_gesture_matches(&candidate.document, candidate.node, candidate.entity,
-                candidate.world, candidate.ticket) { return Ok(None); }
+            if !matches!(edit.gesture(world.get_resource(), world.get_resource()),
+                Some(Gesture::Visible(_))) { return Ok(None); }
             if repeat {
                 key(world, window, KeyCode::Enter, Key::Enter, None);
                 Applied

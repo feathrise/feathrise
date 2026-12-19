@@ -1,9 +1,6 @@
-use feathrise_scene_content::MAX_SCENE_PLACEMENT_WATER_SURFACES_PER_PLACEMENT;
 use std::collections::BTreeSet;
 
-use feathrise_scene_content::{
-    ScenePlacementAssetTarget, ScenePlacementRecord, ScenePlacementWaterKind, ScenePlacementWaterSurface,
-};
+use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord};
 
 use super::*;
 use crate::ui::gltf_browser::retirement::{BrowserRetiredGeneration, BrowserRetirement};
@@ -24,22 +21,6 @@ fn placement(id: impl Into<String>, asset_path: impl Into<String>) -> ScenePlace
         terrain_offset: 0.0, // 固定高度不携带离地偏移。
         yaw_degrees: 0.0,
         scale: [1.0; 3],
-        water_surfaces: Vec::new(),
-    }
-}
-
-fn water_surface(
-    index: u32,
-    node_path: Vec<String>,
-    mesh_name: String,
-) -> ScenePlacementWaterSurface {
-    ScenePlacementWaterSurface {
-        mesh_index: index,
-        node_path,
-        mesh_name,
-        kind: ScenePlacementWaterKind::Sloped,
-        flow_speed: 1.0,
-        height_offset: 0.0,
     }
 }
 
@@ -116,6 +97,20 @@ fn duplicate_id_removes_expansion_and_all_provisional_asset_demand() {
 }
 
 #[test]
+fn collapsed_duplicate_preserves_the_other_expanded_instance_of_the_same_asset() {
+    let shared = "gltf/shared.glb";
+    let records = [placement("expanded", shared), placement("duplicate", shared), placement("duplicate", shared)];
+    let mut build = BrowserSignatureBuild::new(BrowserSessionObservation {
+        source_placement_count: records.len(), ..Default::default()
+    });
+    let expanded = BTreeSet::from(["expanded".to_owned()]);
+    assert!(advance_signature_build(&mut build, &records, &expanded, None));
+    assert_eq!(build.expanded_live, expanded);
+    assert_eq!(build.asset_demand_counts.get(shared), Some(&1));
+    assert!(build.wanted_asset_paths.contains(shared));
+}
+
+#[test]
 fn primitive_target_never_restores_scene_expansion_or_asset_demand() {
     let mut primitive = placement("leaf", "gltf/plant.glb");
     primitive.asset_target = ScenePlacementAssetTarget::Primitive {
@@ -171,120 +166,17 @@ fn records_after_the_old_limit_also_invalidate_duplicate_ids() {
 }
 
 #[test]
-fn one_record_water_bindings_obey_path_segment_budget() {
-    let mut record = placement("deep-water", "gltf/deep-water.glb");
-    record.water_surfaces = (0..MAX_SCENE_PLACEMENT_WATER_SURFACES_PER_PLACEMENT)
-        .map(|index| {
-            water_surface(
-                index as u32,
-                (0..64).map(|segment| format!("节点{segment}")).collect(),
-                format!("水面{index}"),
-            )
-        })
-        .collect();
-    assert!(record.validate_water_surfaces().is_ok()); // 回归样本本身位于公共正式作者硬门内。
-    let placements = vec![record];
+fn signature_string_budget_yields_between_records() {
+    let records = [placement("first", "a".repeat(MAX_GLTF_SIGNATURE_STRING_BYTES_PER_FRAME)),
+        placement("second", "gltf/model.glb")];
     let mut build = BrowserSignatureBuild::new(BrowserSessionObservation {
-        scene_objects_revision: Default::default(),
-        draft_available: true,
-        draft_scene_id: Some("MAP-deep-water".to_owned()),
-        source_placement_count: 1,
-        placement_structure_revision: 1,
+        source_placement_count: records.len(), ..Default::default()
     });
-
-    assert!(!advance_signature_build(
-        &mut build,
-        &placements,
-        &BTreeSet::new(),
-        None,
-    ));
-    assert_eq!(build.next_placement, 0); // 单条记录尚未完整，不能提前进入活动签名前缀。
-    assert_eq!(
-        build
-            .pending_signature
-            .as_ref()
-            .expect("深绑定记录应保留跨帧草稿")
-            .water_bindings
-            .len(),
-        MAX_GLTF_SIGNATURE_PATH_SEGMENTS_PER_FRAME / 64,
-    ); // 64层路径每帧只复制固定512段。
-
-    let mut frames = 1usize;
-    while !advance_signature_build(&mut build, &placements, &BTreeSet::new(), None) {
-        frames += 1;
-    }
-    assert!(frames > 1);
-    assert_eq!(build.signature[0].water_bindings.len(), 64);
-}
-
-#[test]
-fn one_record_water_bindings_obey_string_byte_budget() {
-    let mut record = placement("long-water", "gltf/long-water.glb");
-    let long_segment = "水".repeat(256); // 16段合计4096个Unicode字符，精确位于公共合法上限。
-    record.water_surfaces = (0..MAX_SCENE_PLACEMENT_WATER_SURFACES_PER_PLACEMENT)
-        .map(|index| {
-            water_surface(
-                index as u32,
-                vec![long_segment.clone(); 16],
-                format!("{}{:02}", "网".repeat(254), index), // 256字符内保持每项稳定身份唯一。
-            )
-        })
-        .collect();
-    assert!(record.validate_water_surfaces().is_ok()); // 字符、路径深度和唯一性都属于正式合法输入。
-    let placements = vec![record];
-    let mut build = BrowserSignatureBuild::new(BrowserSessionObservation {
-        scene_objects_revision: Default::default(),
-        draft_available: true,
-        draft_scene_id: Some("MAP-long-water".to_owned()),
-        source_placement_count: 1,
-        placement_structure_revision: 1,
-    });
-
-    assert!(!advance_signature_build(
-        &mut build,
-        &placements,
-        &BTreeSet::new(),
-        None,
-    ));
-    let copied = build
-        .pending_signature
-        .as_ref()
-        .expect("长字符串记录应保留跨帧草稿")
-        .water_bindings
-        .len();
-    assert!(copied > 0); // 新鲜帧能推进合法单项，不会永久饿死。
-    assert!(copied < MAX_SCENE_PLACEMENT_WATER_SURFACES_PER_PLACEMENT); // 128KiB额度阻止一帧复制全部深字符串。
-}
-
-#[test]
-fn cancelled_partial_water_signature_retires_over_multiple_frames() {
-    let bindings = (0..MAX_SCENE_PLACEMENT_WATER_SURFACES_PER_PLACEMENT)
-        .map(|index| {
-            PlacementWaterBindingSignature::from(&water_surface(
-                index as u32,
-                (0..64).map(|segment| format!("节点{segment}")).collect(),
-                format!("水面{index}"),
-            ))
-        })
-        .collect();
-    let mut build = BrowserSignatureBuild::new(BrowserSessionObservation::default());
-    build.pending_signature = Some(PlacementSignature {
-        editor: Default::default(),
-        placement_id: "partial".to_owned(),
-        asset_path: "gltf/partial.glb".to_owned(),
-        asset_target: Default::default(), // 深绑定退役夹具仍代表Scene0。
-        water_bindings: bindings,
-    }); // 模拟结构热更恰好发生在单记录绑定复制途中。
-    let mut generation = BrowserRetiredGeneration::default();
-    generation.signature_build(Some(build));
-    let mut retirement = BrowserRetirement::default();
-    retirement.enqueue_normal_reserved(generation);
-
-    retirement.advance_frame();
-    assert!(!retirement.is_empty()); // 64项深路径受共享512段退役预算约束，取消帧不能整批Drop。
-    while !retirement.is_empty() {
-        retirement.advance_frame();
-    }
+    let expanded = BTreeSet::new();
+    assert!(!advance_signature_build(&mut build, &records, &expanded, None));
+    assert_eq!(build.next_placement, 1);
+    assert!(advance_signature_build(&mut build, &records, &expanded, None));
+    assert_eq!(build.signature.len(), records.len());
 }
 
 #[test]

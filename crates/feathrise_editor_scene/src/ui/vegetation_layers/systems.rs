@@ -22,7 +22,7 @@ use crate::ui::sidebars::{EditorLeftSidebarTab, EditorRightSidebarTab, EditorSid
 use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
 
 use super::allocation::{
-    VegetationBlankLayerAllocation, request_vegetation_blank_layer_allocation, request_model_layer,
+    VegetationBlankLayerAllocation, request_vegetation_blank_layer_allocation,
 }; // 新建层先在唯一后台槽完成整张空白R8。
 use super::operations::{apply_vegetation_authoring_action, is_vegetation_authoring_action}; // 其余结构按钮共享一次受检原子采用。
 use super::{PresetChangeWork, VegetationPresetChange};
@@ -387,7 +387,7 @@ pub(crate) fn handle_vegetation_authoring_buttons(
             if !editor.open || editor.scene_transition_in_progress || editor.new_scene_dialog_open {
                 continue;
             }
-            if session.saving || session.vegetation_cross_busy || session.model_vegetation_busy {
+            if session.saving || session.vegetation_cross_busy {
                 editor.status = "请等当前植被笔划或保存完成后再更换预设".into();
                 continue;
             }
@@ -412,7 +412,7 @@ pub(crate) fn handle_vegetation_authoring_buttons(
             continue;
         }
         if changing_preset && editor.vegetation_preset_change.as_ref().is_some_and(VegetationPresetChange::is_batch) {
-            if session.saving || session.vegetation_cross_busy || session.model_vegetation_busy {
+            if session.saving || session.vegetation_cross_busy {
                 editor.status = "请等当前植被笔划或保存完成后再更换预设".into();
             } else if let Some(batch) = batch.as_deref_mut()
                 && let Err(error) = batch.start(&mut editor, &session, preset_registry.as_deref())
@@ -431,11 +431,6 @@ pub(crate) fn handle_vegetation_authoring_buttons(
                 editor.status = error;
             }
             continue; // 描述、正式输出和撤销命令只在后台完整结果采用时一起出现。
-        }
-        match request_model_layer(button.0, &mut editor, &session, &mut blank_allocation) {
-            Ok(true) => continue,
-            Err(error) => { editor.status = error; continue; }
-            Ok(false) => {}
         }
         match apply_vegetation_authoring_action(
             button.0,

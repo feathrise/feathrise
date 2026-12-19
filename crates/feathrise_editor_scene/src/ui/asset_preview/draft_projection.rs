@@ -130,8 +130,6 @@ struct RetiredProjection {
     document: Option<DisplayedModelDocument>,
     modeling_surface: Option<DisplayedModelingBase>,
     modeling_failure: Option<FailedModelingBase>,
-    gesture: Option<DisplayedModelGesture>,
-    receipt: Option<ModelGestureReceipt>,
     scans: Vec<AssetPreviewBoundsScan>,
     version: Option<Version>,
 }
@@ -139,7 +137,7 @@ struct RetiredProjection {
 impl RetiredProjection {
     fn release(self) {
         drop((self.data, self.bytes, self.candidate, self.model, self.content,
-            self.document, self.modeling_surface, self.modeling_failure, self.gesture, self.receipt, self.scans, self.version));
+            self.document, self.modeling_surface, self.modeling_failure, self.scans, self.version));
     }
 }
 
@@ -183,16 +181,13 @@ impl DraftProjection {
     pub(super) fn retire_preview(&mut self, preview: &mut AssetPreviewState) {
         preview.modeling_surface_active = false;
         if preview.model.is_none() && preview.bounds_scan.is_none() && preview.displayed_document.is_none()
-            && preview.modeling_surface.is_none() && preview.modeling_surface_failure.is_none()
-            && preview.displayed_gesture.is_none() && preview.gesture_receipt.is_none() { return; }
+            && preview.modeling_surface.is_none() && preview.modeling_surface_failure.is_none() { return; }
         debug_assert!(self.retired.is_none());
         self.retired = Some(RetiredProjection {
             model: preview.model.take(),
             document: preview.displayed_document.take(),
             modeling_surface: preview.modeling_surface.take(),
             modeling_failure: preview.modeling_surface_failure.take(),
-            gesture: preview.displayed_gesture.take(),
-            receipt: preview.gesture_receipt.take(),
             scans: preview.bounds_scan.take().into_iter().collect(),
             content: Some(std::mem::take(&mut preview.content)),
             ..default()

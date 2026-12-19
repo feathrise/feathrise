@@ -12,7 +12,7 @@ use crate::{
         mesh_collision_enabled,
     },
     resources::SceneEditorState,
-    ui::placement_water::PlacementInstanceIndex,
+    ui::placement_instances::PlacementInstanceIndex,
 };
 
 pub(super) fn field_value(
@@ -85,13 +85,12 @@ pub(super) fn set_field_value(
     before != record.asset_target
 }
 
-/// 地形、建筑和水面保留各自的正式碰撞语义。
+/// 地形和建筑保留各自的正式碰撞语义。
 pub(in crate::ui) fn collision_state(record: &ScenePlacementRecord) -> Option<bool> {
     if !record.asset_target.is_builtin()
         && (!record.asset_target.is_scene0()
             || record.terrain_patch.is_some()
             || record.building_preset_id.is_some()
-            || !record.water_surfaces.is_empty()
             || !std::path::Path::new(&record.asset_path)
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("glb")))

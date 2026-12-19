@@ -17,9 +17,7 @@ fn patch_app() -> (App, Entity, Entity, Entity) {
         source.transform = TerrainObjectTransform { translation: [10.0, 3.0, 7.0],
             yaw_degrees: 90.0, scale: [2.0, 3.0, 4.0], ..default() };
         draft.manifest.terrains = Some(Arc::from([source.clone()]));
-        draft.placement_water_surface_count = 0;
         let record = &mut draft.placements.placements[0];
-        record.water_surfaces.clear();
         record.terrain_patch = Some(ScenePlacementTerrainPatch { terrain_id: Some(source.id.clone()), ..default() });
         (draft.scene_id.clone(), source, record.clone())
     };
@@ -146,8 +144,6 @@ fn patch_group_recovers_stale_preview_mapping() {
                     draft.manifest.terrains = Some(Arc::from([source.clone()]));
                     let patch = &mut draft.placements.placements[stale_index];
                     patch.terrain_patch = Some(ScenePlacementTerrainPatch { terrain_id: Some(source.id.clone()), ..default() });
-                    patch.water_surfaces.clear();
-                    draft.placement_water_surface_count = 1;
                     (draft.scene_id.clone(), source, draft.placements.placements.clone())
                 };
                 let source_parent = feathrise_scene::runtime_test_support::install_active_terrain_instances(
@@ -166,27 +162,15 @@ fn patch_group_recovers_stale_preview_mapping() {
                     app.world_mut().despawn(roots[stale_index]);
                     None
                 }; // 保留原会话地址，模拟源退役删除或外部接管后尚未更新的作者映射。
-                app.add_observer(crate::ui::placement_water::register_placement_instance_root)
-                    .add_observer(crate::ui::placement_water::unregister_placement_instance_root)
-                    .add_observer(crate::ui::placement_water::observe_placement_water_status_inserted);
+                app.add_observer(crate::ui::placement_instances::register_placement_instance_root)
+                    .add_observer(crate::ui::placement_instances::unregister_placement_instance_root);
                 let formal = has_formal_root.then(|| app.world_mut().spawn((original, Visibility::Inherited,
                     ChildOf(source_parent), ScenePlacementInstance::new(&map, &before[stale_index]))).id());
                 let start = multi_select::group_point(&app, MoveAxis::X, 0.0);
                 app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
                 // 正式根归可退役批次；沿原准备预算补独立作者预览，允许其延迟命令下一帧进入查询。
-                let mut status_notified = false;
                 for _ in 0..8 {
                     step(&mut app, node, start);
-                    if !has_formal_root && !foreign_owner && !cancel && !status_notified
-                        && let Some(pending) = app.world().resource::<PlacementMoveState>().group.as_ref()
-                            .and_then(|drag| drag.pending_preview) {
-                        let membership = app.world().resource::<PlacementInstanceIndex>().membership_revision();
-                        let status = app.world().resource::<PlacementInstanceIndex>().status_revision(&map, &before[stale_index].id);
-                        app.world_mut().entity_mut(pending).insert(feathrise_scene::DynamicWaterMeshOverrideStatus::Ready);
-                        assert_eq!(app.world().resource::<PlacementInstanceIndex>().membership_revision(), membership);
-                        assert!(app.world().resource::<PlacementInstanceIndex>().status_revision(&map, &before[stale_index].id) > status);
-                        status_notified = true; // 单纯就绪通知不代表根集合换代，不能取消本次自补预览。
-                    }
                     if app.world().resource::<PlacementMoveState>().group.as_ref()
                         .is_some_and(|drag| drag.phase == GroupPhase::Dragging) { break; }
                 }
@@ -194,7 +178,6 @@ fn patch_group_recovers_stale_preview_mapping() {
                     .filter(|drag| drag.phase == GroupPhase::Dragging)
                     .unwrap_or_else(|| panic!("旧地址必须恢复整组准备：foreign={foreign_owner}, formal={has_formal_root}, {}",
                         app.world().resource::<SceneEditorState>().status));
-                if !has_formal_root && !foreign_owner && !cancel { assert!(status_notified); }
                 let recovered = drag.roots.iter().find(|root| root.id == before[stale_index].id).unwrap().entity;
                 let helpers = drag.pivots.iter().map(|pivot| pivot.cleanup).collect::<Vec<_>>();
                 assert_ne!(recovered, roots[stale_index]);
@@ -238,7 +221,7 @@ fn patch_group_recovers_stale_preview_mapping() {
                     assert_eq!(app.world().get::<ChildOf>(formal).map(ChildOf::parent), Some(source_parent));
                     assert_eq!(app.world().get::<Visibility>(formal), Some(&Visibility::Hidden));
                     assert!(app.world().get::<ScenePlacementInstance>(formal).unwrap()
-                        .matches_record(&map, &before[stale_index], &before[stale_index].water_surfaces));
+                        .matches_record(&map, &before[stale_index]));
                 }
                 assert_eq!(app.world().get::<ChildOf>(roots[kept_index]).unwrap().parent(), ordinary_parent);
                 for helper in helpers { assert!(app.world().get_entity(helper).is_err()); }
@@ -261,8 +244,8 @@ fn patch_group_preview_recovery_rejects_unrelated_root_membership_changes() {
     for remove in [false, true] {
         let (mut app, roots, node, ordinary_parent) = multi_select::group_app();
         app.init_asset::<bevy::world_serialization::WorldAsset>()
-            .add_observer(crate::ui::placement_water::register_placement_instance_root)
-            .add_observer(crate::ui::placement_water::unregister_placement_instance_root);
+            .add_observer(crate::ui::placement_instances::register_placement_instance_root)
+            .add_observer(crate::ui::placement_instances::unregister_placement_instance_root);
         let (map, source, before) = {
             let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
             let draft = session.draft.as_mut().unwrap();
@@ -273,8 +256,6 @@ fn patch_group_preview_recovery_rejects_unrelated_root_membership_changes() {
             draft.manifest.terrains = Some(Arc::from([source.clone()]));
             let patch = &mut draft.placements.placements[1];
             patch.terrain_patch = Some(ScenePlacementTerrainPatch { terrain_id: Some(source.id.clone()), ..default() });
-            patch.water_surfaces.clear();
-            draft.placement_water_surface_count = 1;
             (draft.scene_id.clone(), source, draft.placements.placements.clone())
         };
         let source_parent = feathrise_scene::runtime_test_support::install_active_terrain_instances(

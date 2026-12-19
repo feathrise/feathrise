@@ -339,7 +339,6 @@ fn rotation_scale_live_preview_preserves_other_fields_and_commits_once() {
                     assert_eq!(after.translation, before.translation);
                     assert_eq!(after.height_mode, before.height_mode);
                     assert_eq!(after.terrain_offset, before.terrain_offset);
-                    assert_eq!(after.water_surfaces, before.water_surfaces);
                     let session = app.world().resource::<EditorAuthoringSession>();
                     assert_eq!(session.revision, 8);
                     assert_eq!(session.undo.len(), 1);
@@ -538,7 +537,7 @@ fn rotation_scale_building_rotation_waits_for_real_validation_and_restores_on_fa
         }
         let before = draft_record(&app).clone();
         if formal_root {
-            app.add_observer(crate::ui::placement_water::register_placement_instance_root);
+            app.add_observer(crate::ui::placement_instances::register_placement_instance_root);
             let map = {
                 let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
                 session.placement_previews.clear();
@@ -604,7 +603,6 @@ fn rotation_scale_building_rotation_waits_for_real_validation_and_restores_on_fa
                 after.translation,
                 [before.translation[0], 2.0, before.translation[2]]
             );
-            assert_eq!(after.water_surfaces, before.water_surfaces);
             assert_eq!(session.terrain_revision, 2); // 旋转不隐式联合整平。
             assert_eq!(session.undo.len(), 1);
             assert!(

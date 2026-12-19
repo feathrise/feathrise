@@ -7,7 +7,6 @@ use crate::ui::{
 };
 use bevy::ecs::system::RunSystemOnce;
 use feathrise_scene_content::{
-    ModelSurfaceAnchor, ModelSurfaceVegetation, ModelSurfaceVegetationSample,
     ResolvedVegetationPresetCatalog, SCENE_VEGETATION_FILE_NAME, SceneVegetationAsset,
     VegetationPresetCatalogAsset,
 };
@@ -156,16 +155,6 @@ fn vegetation_batch_preset_change_rejects_partial_edits_and_restores_all_canvase
         panic!("应使用共同的跨画布历史");
     };
     let draft = session.draft.as_mut().unwrap();
-    let anchors = draft
-        .terrain_documents
-        .root_vegetation
-        .as_ref()
-        .unwrap()
-        .vegetation
-        .as_ref()
-        .unwrap()
-        .model_surfaces
-        .clone();
     let active_pixels = draft.vegetation_author_densities[LAYER].clone();
     let cold_pixels =
         draft.terrain_documents.values[&cold].vegetation_author_densities[LAYER].clone();
@@ -183,7 +172,6 @@ fn vegetation_batch_preset_change_rejects_partial_edits_and_restores_all_canvase
             .vegetation
             .as_ref()
             .unwrap();
-        assert!(Arc::ptr_eq(&anchors, &root.model_surfaces));
         assert!(Arc::ptr_eq(
             &active_pixels,
             &draft.vegetation_author_densities[LAYER]
@@ -234,19 +222,8 @@ fn seed(
     objects.push(private);
     draft.manifest.terrains = Some(objects.into());
     let mut disk = draft.vegetation.clone().unwrap();
-    let mut model_root = disk.clone();
-    let mut surface = ModelSurfaceVegetation::empty("bridge", [1; 32], 0.25);
-    surface.samples.push(ModelSurfaceVegetationSample {
-        anchor: ModelSurfaceAnchor {
-            primitive: 0,
-            triangle: 1,
-            barycentric: [0.2, 0.3],
-        },
-        layers: vec![(LAYER.into(), 64)],
-    });
-    model_root.model_surfaces = vec![Arc::new(surface)].into();
     draft.terrain_documents.root_vegetation = Some(Arc::new(TerrainCanvas {
-        vegetation: Some(model_root),
+        vegetation: Some(disk.clone()),
         ..default()
     }));
     fs::create_dir_all(root.join(&folder).join("vegetation")).unwrap();

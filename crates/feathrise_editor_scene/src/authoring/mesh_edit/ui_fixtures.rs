@@ -31,7 +31,7 @@ impl MeshEditState {
 
     pub(crate) fn start_entry_job_for_test(&mut self) {
         // 实际任务已登记并等待主线程收取，不伪造鼠标手势或释放边沿。
-        self.jobs.submit(JobKind::Enter, || Err("测试任务结束".into()));
+        self.jobs.submit(JobKind::Enter, |_| Err("测试任务结束".into()));
     }
 
     pub(crate) fn activate_for_test(&mut self) {

@@ -219,7 +219,7 @@ pub(crate) fn cleanup_placement_handoff_previews(world: &mut World) {
     } else {
         // 世界清理已完成，但完整ID、弱票和预览数组仍按规模析构；O(1)移交共享后台回收器。
         world.get_resource_or_init::<crate::authoring::AuthoringRetirement>().push(cleanup);
-    } // 完整收口帧保持None，随后保存/关闭可继续，下一Input帧网格水正常解冻。
+    } // 完整收口帧保持None，随后保存/关闭可继续。
 }
 
 #[cfg(test)]

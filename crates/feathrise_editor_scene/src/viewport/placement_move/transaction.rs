@@ -7,7 +7,7 @@ use crate::authoring::{
 use crate::authoring::{placement_record_bounds, placement_pose::{placement_rotation, world_to_source}};
 use crate::resources::SceneEditorState;
 use crate::ui::{
-    placement_transform::sync_placement_record_world_with_terrain, placement_water::PlacementInstanceIndex,
+    placement_transform::sync_placement_record_world_with_terrain, placement_instances::PlacementInstanceIndex,
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_scene_content::ScenePlacementRecord;

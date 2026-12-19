@@ -44,7 +44,6 @@ pub(crate) fn input(
     if !request.target.current(&editor, &session)
         || !request.target.allows(request.action)
         || state.busy()
-        || session.model_vegetation_busy
         || !context.tree_batch_available(&editor)
         || movement.owns_mouse()
         || selection.owns_mouse()
@@ -88,7 +87,6 @@ pub(crate) fn input(
     };
     state.ticket = state.ticket.wrapping_add(1);
     state.capture = Some(Capture {
-        model_vegetation: crate::authoring::model_vegetation::root_targets(draft),
         identity: BatchIdentity::from_session(&session, content(&env, &session)).unwrap(),
         action,
         records: Vec::with_capacity(1),
@@ -192,9 +190,7 @@ mod tests {
                     record.asset_target = feathrise_scene_content::ScenePlacementAssetTarget::Cuboid {
                         size_mm: [1000; 3], color_srgb: [160; 3], roughness_milli: 600, collision: false,
                     };
-                    record.water_surfaces.clear();
                 }
-                draft.placement_water_surface_count = 1 + record.water_surfaces.len();
                 draft.placements.placements.push(record.clone());
                 SceneObjectTarget {
                     scene_id: draft.scene_id.clone(),
@@ -267,24 +263,12 @@ mod tests {
                     .as_ref()
                     .unwrap();
                 assert_eq!(clipboard.records.len(), 1);
-                assert_eq!(clipboard.records[0].id, "right-clicked");
-                assert_eq!(
-                    clipboard.records[0].water_surfaces,
-                    records[1].water_surfaces
-                );
+                assert_eq!(clipboard.records[0], records[1]);
                 assert_eq!(records.len(), 2);
                 assert!(session.undo.is_empty());
             } else {
                 assert_eq!(records.len(), 1);
                 assert_eq!(session.undo.len(), 1);
-                assert_eq!(
-                    session
-                        .draft
-                        .as_ref()
-                        .unwrap()
-                        .placement_water_surface_count,
-                    1
-                );
             }
         }
     }

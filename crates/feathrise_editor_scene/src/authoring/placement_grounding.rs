@@ -18,7 +18,7 @@ use super::{EditorAuthoringSession, EditorSceneDraft, TerrainBrushStroke, WaterB
 use super::placement_pose::placement_rotation;
 use crate::resources::SceneEditorState; // F12生命周期决定是否继续作者重贴地。
 use crate::ui::placement_transform::sync_placement_record_world; // 已解析记录复用单根预览同步链路。
-use crate::ui::placement_water::PlacementInstanceIndex; // 稳定ID避免扫描完整世界实体集合。
+use crate::ui::placement_instances::PlacementInstanceIndex; // 稳定ID避免扫描完整世界实体集合。
 mod object_follow; // 多地形真实三角批次移出主线程，采用仍沿用同一记录与保存门。
 
 /// 每帧最多检查并采用的摆放记录数；与正式摆放规划预算保持一致。
@@ -660,7 +660,6 @@ mod tests {
             terrain_offset: 0.0,                  // 固定模式没有有效偏移。
             yaw_degrees: 0.0,                     // 姿态与本测试无关。
             scale: [1.0, 1.0, 1.0],               // 单位缩放保持记录合法。
-            water_surfaces: Vec::new(),           // 高度语义不修改网格水。
         }
     }
 

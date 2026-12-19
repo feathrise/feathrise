@@ -1,28 +1,7 @@
 //! GLB浏览器的作者结构观察与展开资产需求纯计算。
 
-#[cfg(test)]
-use feathrise_scene_content::{ScenePlacementRecord}; // 纯签名等价测试仍复用公共绑定上限。
-
 use super::BrowserSessionObservation; // 生产观察只读取O(1)作者结构元数据。
-#[cfg(test)]
-use super::{PlacementSignature, PlacementWaterBindingSignature}; // 测试完整快照不参与生产帧路径。
 use crate::authoring::EditorAuthoringSession; // 作者会话提供独立且确定性的摆放结构代次。
-
-/// 测试用完整结构提取；生产签名构建会按单项路径/字符串预算渐进复制水绑定。
-#[cfg(test)]
-pub(super) fn placement_structure_signature(record: &ScenePlacementRecord) -> PlacementSignature {
-    PlacementSignature {
-        editor: record.editor.clone(),
-        placement_id: record.id.clone(), // 稳定实例ID决定根行和展开偏好。
-        asset_path: record.asset_path.clone(), // 只有来源路径变化才改变Scene0需求。
-        asset_target: record.asset_target.clone(), // Scene0与直接primitive必须形成不同浏览结构。
-        water_bindings: record
-            .water_surfaces
-            .iter()
-            .map(PlacementWaterBindingSignature::from)
-            .collect(), // 流速与高度不进入绑定签名，连续拖动不会重建全部摆放表。
-    }
-}
 
 /// 以O(1)草稿元数据和作者显式结构代次构造当前观察。
 pub(super) fn observe_browser_session(

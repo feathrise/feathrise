@@ -6,7 +6,7 @@ use super::*;
 use bevy::ecs::system::RunSystemOnce;
 use crate::authoring::{PlacementTerrainFollowState, TerrainBrushStroke, WaterBrushStroke};
 use crate::ui::gltf_browser::EditorGltfMeshSelection;
-use crate::ui::placement_water::{PlacementInstanceIndex, register_placement_instance_root, unregister_placement_instance_root};
+use crate::ui::placement_instances::{PlacementInstanceIndex, register_placement_instance_root, unregister_placement_instance_root};
 use crate::viewport::content_selection::{layer_apply::apply_layer_candidate, layer_query::poll_layer_candidates,
     layer_ui::{CandidateAction, layer_candidate_interactions},
     placement::{PlacementViewportHit, append_placement_candidate}};
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 fn precise(id: &str) -> EditorGltfMeshSelection {
     EditorGltfMeshSelection { placement_id: id.into(), node_path: vec!["模型".into(), "叶片".into()],
-        mesh_name: "叶片网格".into(), mesh_index: Some(1), node_index: None, valid: true, orphaned_water_binding: false, empty_source_folder: false }
+        mesh_name: "叶片网格".into(), mesh_index: Some(1), node_index: None, valid: true, empty_source_folder: false }
 }
 
 /// 冻结本次输入的稳定网格命中；任务结果由真实poll计算，不能手填已完成的Task。
@@ -108,7 +108,6 @@ fn fixture_with_canvas(with_canvas: bool) -> (App, Vec<Entity>, EditorGltfMeshSe
         record.translation = [4.0 + index as f32 * 2.0, 9.0, 5.0];
         record.height_mode = ScenePlacementHeightMode::FollowTerrain;
         record.terrain_offset = 1.0 + index as f32;
-        record.water_surfaces.clear();
         records.push(record);
     }
     let map = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();

@@ -37,7 +37,7 @@ fn numeric_input_slot(field: PlacementTransformField) -> impl Scene {
         Node {
             width: percent(100), // 每个字段独占一行，坐标不会被低分辨率挤压。
             min_width: px(0),
-            height: px(NUMERIC_FIELD_HEIGHT), // 固定命中高度与同页网格水属性一致。
+            height: px(NUMERIC_FIELD_HEIGHT),
             flex_shrink: 0.0, // 右栏整体滚动，字段自身不能被压扁。
         }
     }

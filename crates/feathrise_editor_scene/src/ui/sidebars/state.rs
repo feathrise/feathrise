@@ -109,7 +109,6 @@ pub enum EditorSidebarHelp {
     #[default]
     Vegetation, // 植被组规则、覆盖预览和笔刷手势说明。
     Water,          // 静水笔刷或连续水网的上下文说明。
-    PlacementWater, // Blender整网格水数值与UV约定说明。
     Assets,         // GLB、植被和KTX2资产用途说明。
     SceneBrowser,     // 当前/所选场景的完整身份及目录操作说明。
     Inspector,      // 对象来源与完整ID，常规属性保持直接可见。
@@ -119,21 +118,6 @@ pub enum EditorSidebarHelp {
 }
 
 impl EditorSidebarHelp {
-    /// 把固定帮助类别映射到资源中的常数槽位。
-    const fn index(self) -> usize {
-        match self {
-            Self::Vegetation => 0,     // 植被帮助使用第一个独立布尔槽。
-            Self::Water => 1,          // 水域帮助使用第二个独立布尔槽。
-            Self::PlacementWater => 2, // 网格水帮助使用第三个独立布尔槽。
-            Self::Assets => 3,         // 资产格式帮助使用第四个独立布尔槽。
-            Self::SceneBrowser => 4,
-            Self::Inspector => 5,
-            Self::MeshLods => 6,
-            Self::Placement => 7,
-            Self::Terrain => 8,
-        }
-    }
-
     /// 完整说明显示在根浮层标题，正文中的入口统一只用问号。
     pub fn title(self) -> &'static str {
         match self {
@@ -200,7 +184,7 @@ pub struct SceneEditorSidebarState {
     pub observed_tool: EditorTool,    // 仅工具真正变化时执行一次自动定位。
     /// 新建/编辑场景弹框打开前的左栏页；关闭弹框时恢复，避免模态期间误切到地形。
     pub tab_before_new_scene_dialog: Option<EditorLeftSidebarTab>,
-    expanded_help: [bool; 9], // 兼容旧帮助请求；同时只允许一个根帮助浮层。
+    expanded_help: Option<EditorSidebarHelp>, // 同时只显示一个根帮助浮层。
 }
 
 impl Default for SceneEditorSidebarState {
@@ -218,7 +202,7 @@ impl Default for SceneEditorSidebarState {
             scene_config_page: SceneConfigPage::Preview,
             observed_tool: EditorTool::Inspect,  // 默认查看工具不把首次左页自动改成地形。
             tab_before_new_scene_dialog: None,     // 无弹框时不保留恢复目标。
-            expanded_help: [false; 9],           // 默认正文完全隐藏，问号不占正文高度。
+            expanded_help: None,
         }
     }
 }
@@ -326,27 +310,20 @@ impl SceneEditorSidebarState {
     }
 
     /// 返回一类操作说明当前是否展开。
-    pub const fn help_expanded(&self, help: EditorSidebarHelp) -> bool {
-        self.expanded_help[help.index()] // 固定槽无哈希和动态分配。
+    pub fn help_expanded(&self, help: EditorSidebarHelp) -> bool {
+        self.expanded_help == Some(help)
     }
 
-    /// 旧工厂只发布帮助来源；唯一根浮层接管原正文，不再就地展开。
     pub fn toggle_help(&mut self, help: EditorSidebarHelp) {
-        let index = help.index(); // 一次取得固定槽位避免重复匹配。
-        let next = !self.expanded_help[index];
-        self.expanded_help = [false; 9];
-        self.expanded_help[index] = next;
+        self.expanded_help = (!self.help_expanded(help)).then_some(help);
     }
 
     pub fn active_help(&self) -> Option<EditorSidebarHelp> {
-        [EditorSidebarHelp::Vegetation, EditorSidebarHelp::Water, EditorSidebarHelp::PlacementWater,
-            EditorSidebarHelp::Assets, EditorSidebarHelp::SceneBrowser, EditorSidebarHelp::Inspector,
-            EditorSidebarHelp::MeshLods, EditorSidebarHelp::Placement, EditorSidebarHelp::Terrain]
-            .into_iter().find(|help| self.help_expanded(*help))
+        self.expanded_help
     }
 
     pub fn close_help(&mut self) {
-        if self.expanded_help.iter().any(|expanded| *expanded) { self.expanded_help = [false; 9]; }
+        self.expanded_help = None;
     }
 
     /// 打开新建/资料弹框时冻结当前左栏页，关闭时原样恢复。
@@ -411,10 +388,6 @@ pub struct SceneEditorVegetationListActions;
 /// 当前存在有效作者层时显示复制、排序、规则和数值属性。
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct SceneEditorVegetationSelectionProperties;
-
-/// 场景树存在网格或失效绑定选择时才显示完整网格水属性。
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct SceneEditorPlacementSelectionProperties;
 
 /// 资产页纯分页行只在当前目录确有多页时显示。
 #[derive(Component, Clone, Copy, Debug, Default)]

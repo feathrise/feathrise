@@ -1,10 +1,10 @@
 //! 单级 Catmull–Clark 曲面。共用的几何权重与原图元的面角插值分离，保证 UV 缝不拉开网格。
 use super::{mesh::{MeshWork, edge}, native::{self, NativeSubdivision}};
-use crate::authoring::mesh_edit::{geometry::WorldMesh, selection::MeshSelection};
+use crate::authoring::mesh_edit::{geometry::WorldMesh, jobs::check_cancel, selection::MeshSelection};
 use bevy::math::{DVec3, Mat4, Vec3};
 use feathrise_editor_animation_model::data::VertexSource;
 
-use std::{collections::{BTreeMap, HashMap}, sync::Arc};
+use std::{collections::{BTreeMap, HashMap}, sync::{Arc, atomic::AtomicBool}};
 
 type Stencil = Vec<(usize, f64)>;
 
@@ -13,7 +13,7 @@ struct Refinement {
     quads: Vec<[usize; 4]>,
 }
 
-fn refine(work: &MeshWork) -> Result<Refinement, String> {
+fn refine(work: &MeshWork, cancel: &AtomicBool) -> Result<Refinement, String> {
     let (nv, nf) = (work.points.len(), work.faces.len());
     let count = work.faces.iter().map(Vec::len).sum::<usize>();
 
@@ -23,12 +23,14 @@ fn refine(work: &MeshWork) -> Result<Refinement, String> {
     let mut boundary = vec![Vec::new(); nv];
     let mut adjacent = vec![Vec::new(); work.edges.len()];
     for (i, &[a, b]) in work.edges.iter().enumerate() {
+        check_cancel(cancel)?;
         edges.insert(edge(a,b), i);
         neighbors[a].push(b);
         neighbors[b].push(a);
     }
     let mut weights = vec![Vec::new(); nv];
     for (id, face) in work.faces.iter().enumerate() {
+        check_cancel(cancel)?;
         weights.push(face.iter().map(|&v| (v, 1.0 / face.len() as f64)).collect());
         for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
             let i = edges[&edge(a,b)];
@@ -41,6 +43,7 @@ fn refine(work: &MeshWork) -> Result<Refinement, String> {
         }
     }
     for (&[a, b], faces) in work.edges.iter().zip(adjacent) {
+        check_cancel(cancel)?;
         if faces.len() == 1 {
             boundary[a].push(b);
             boundary[b].push(a);
@@ -54,6 +57,7 @@ fn refine(work: &MeshWork) -> Result<Refinement, String> {
         }
     }
     for v in 0..nv {
+        check_cancel(cancel)?;
         weights[v] = match boundary[v].as_slice() {
             [a, b] => vec![(v, 0.75), (*a, 0.125), (*b, 0.125)],
             [] if neighbors[v].is_empty() => vec![(v, 1.0)], // 保留原生图元已有的孤立角。
@@ -72,6 +76,7 @@ fn refine(work: &MeshWork) -> Result<Refinement, String> {
     }
     let mut quads = Vec::with_capacity(count);
     for (id, face) in work.faces.iter().enumerate() {
+        check_cancel(cancel)?;
         for (i, &v) in face.iter().enumerate() {
             let mid = |j| nv + nf + edges[&edge(v, face[j])];
             quads.push([v, mid((i+1) % face.len()), nv + id, mid((i+face.len()-1) % face.len())]);
@@ -83,13 +88,14 @@ fn refine(work: &MeshWork) -> Result<Refinement, String> {
 
 /// 几何、蒙皮及形态按相邻几何点插值。UV 和方向在原三角的角表内插值，保留硬边与接缝。
 pub(super) fn subdivide_native(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
-    work: &MeshWork, offsets: Option<&[Option<Vec<Vec3>>]>) -> Result<NativeSubdivision, String> {
-    let result = refine(work)?;
+    work: &MeshWork, offsets: Option<&[Option<Vec<Vec3>>]>, cancel: &AtomicBool) -> Result<NativeSubdivision, String> {
+    let result = refine(work, cancel)?;
     let mapping = mesh.source_vertices();
     let mut sources = vec![None; work.points.len()];
     let mut base = 0;
     let mut ids = Vec::new();
     for (p, (points, _)) in primitives.iter().enumerate() {
+        check_cancel(cancel)?;
         let part = &mapping[base..base + points.len()];
         for (i, &v) in part.iter().enumerate() { sources[v].get_or_insert((p, i)); }
         ids.push(part.to_vec());
@@ -97,6 +103,7 @@ pub(super) fn subdivide_native(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &Worl
     }
     let mut smooth = Vec::with_capacity(result.weights.len());
     for stencil in &result.weights {
+        check_cancel(cancel)?;
         let mut position = DVec3::ZERO;
         let mut offset = DVec3::ZERO;
         let mut values = Vec::with_capacity(stencil.len());
@@ -113,6 +120,7 @@ pub(super) fn subdivide_native(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &Worl
     let mut source = primitives.iter().map(|(_,indices)| vec![None;indices.len()/3]).collect::<Vec<_>>();
     let mut start = 0;
     for (id, ring) in work.faces.iter().enumerate() {
+        check_cancel(cancel)?;
         let faces = mesh.face_sources(id).ok_or("网格缺少原生面映射")?;
         for face in faces { source[face.primitive][face.triangle] = Some((id, start, false)); }
         source[faces[0].primitive][faces[0].triangle] = Some((id, start, true));
@@ -122,6 +130,7 @@ pub(super) fn subdivide_native(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &Worl
         let mut cache = HashMap::new();
         part.indices.clear();
         for (triangle, indices) in primitives[p].1.chunks_exact(3).enumerate() {
+            check_cancel(cancel)?;
             let Some((id, start, first)) = source[p][triangle] else { part.indices.extend_from_slice(indices); continue; };
             if !first { continue; }
             let n = work.faces[id].len();
@@ -150,6 +159,7 @@ pub(super) fn subdivide_native(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &Worl
         }
         let mut deltas = Vec::new();
         for (i, &v) in ids[p].iter().enumerate() {
+            check_cancel(cancel)?;
             let (position, offset, weights): &(Vec3, Vec3, Arc<[(usize, usize, f64)]>) = &smooth[v];
             part.positions[i] = *position;
             if revised.is_some() { deltas.push(*offset); }
@@ -162,7 +172,7 @@ pub(super) fn subdivide_native(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &Worl
         if let Some(revised) = revised.as_mut() { revised[p] = Some(deltas); }
     }
     let expected = result.quads.len();
-    let result = native::output_mesh(&output, revised.as_deref(), world)?;
+    let result = native::output_mesh(&output, revised.as_deref(), world, cancel)?;
     if result.faces().len() != expected { return Err("曲面产生退化子面，请先清理网格".into()); }
     Ok(NativeSubdivision { primitives: Arc::new(output), mesh: Arc::new(result), selected: MeshSelection::default() })
 }

@@ -10,20 +10,19 @@ use super::deletion_preparation::PreparedHistory;
 
 pub(super) struct WallHistory {
     records: Vec<ScenePlacementRecord>,
-    water_count: usize,
     visuals: PendingVisualSync,
 }
 
 impl WallHistory {
     /// 已核对尾段与不可变命令相同，只捕获前缀。全表查重、重做拷贝和世界队列都在同一 worker。
-    pub(super) fn prepare(mut records: Vec<ScenePlacementRecord>, water_count: usize, change: Arc<CourtyardBatchChange>,
+    pub(super) fn prepare(mut records: Vec<ScenePlacementRecord>, change: Arc<CourtyardBatchChange>,
         source: PlacementDeletionSource, scene: SceneId, bounds: Rect, structure: u64, undoing: bool,
     ) -> Result<PreparedHistory, String> {
         let base = change.wall_base.ok_or("围墙历史缺少原摆放长度")?;
         if base != records.len() {
             return Err("围墙追加时的摆放尾段已经变化".into());
         }
-        let water_count = validated_append(&records, &change.added, water_count, undoing, &scene, bounds, None)?;
+        validated_append(&records, &change.added, &scene, bounds, None)?;
         if !undoing {
             records.try_reserve_exact(change.added.len()).map_err(|_| "无法分配重做后的围墙摆放记录")?;
             records.extend_from_slice(&change.added);
@@ -33,13 +32,12 @@ impl WallHistory {
         let ids = change.added.iter().map(|record| record.id.as_str());
         let deletions = if undoing { source.prepare(ids, std::iter::empty()) }
             else { source.prepare(std::iter::empty(), ids) };
-        Ok(PreparedHistory { deletions, wall: Some(Self { records, water_count, visuals }) })
+        Ok(PreparedHistory { deletions, wall: Some(Self { records, visuals }) })
     }
 
     /// 修订发布前交换完整数组及视觉队列，旧数组交给原单飞槽退役。
     pub(super) fn apply(self, draft: &mut EditorSceneDraft, state: &mut CourtyardAuthoringState) -> Vec<ScenePlacementRecord> {
         state.adopt_visuals(self.visuals);
-        draft.placement_water_surface_count = self.water_count;
         std::mem::replace(&mut draft.placements.placements, self.records)
     }
 }

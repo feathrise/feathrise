@@ -44,7 +44,7 @@ pub(super) fn native_positions(
     let count = primitives.iter().try_fold(0_usize, |count, (points, _)| count.checked_add(points.len()))
         .ok_or("原生顶点数量超出范围")?;
     if source.len() != count { return Err("原生图元与工作网格的来源不一致".into()); }
-    if selected.iter().any(|index| index >= mesh.vertices.len()) { return Err("顶点选择已经超出当前拓扑".into()); }
+    if !selected.fits(mesh.vertices.len()) { return Err("顶点选择已经超出当前拓扑".into()); }
     if !world.is_finite() { return Err("网格节点的世界变换无效".into()); }
     let inverse = world.inverse();
     if !inverse.is_finite() { return Err("网格节点变换不可逆".into()); }
@@ -244,17 +244,17 @@ pub(super) fn pointer_preview(
             TopologyOperation::Extrude { normal } => topology_ops::extrude_native(
                 &source.primitives, mesh, source.world, &super::symmetry::extrusion_selection(movement, mesh)?,
                 extrusion_distance(movement, cursor, control, normal)?,
-                morph_offsets)?,
+                morph_offsets, cancel)?,
             TopologyOperation::Knife => {
                 let (origin, normal) = knife_plane(movement, cursor)?;
-                topology_ops::knife_native(&source.primitives, mesh, source.world, origin, normal, morph_offsets)?
+                topology_ops::knife_native(&source.primitives, mesh, source.world, origin, normal, morph_offsets, cancel)?
             }
             TopologyOperation::Inset => topology_ops::inset_native(&source.primitives, mesh, source.world,
-                kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?, morph_offsets)?,
+                kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?, morph_offsets, cancel)?,
             TopologyOperation::Bevel => topology_ops::bevel_native(&source.primitives, mesh, source.world,
-                kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?, morph_offsets)?,
+                kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?, morph_offsets, cancel)?,
             TopologyOperation::LoopCut => topology_ops::loop_cut_native(&source.primitives, mesh, source.world, kind,
-                &movement.selected_elements, loop_factor(movement, cursor), morph_offsets)?,
+                &movement.selected_elements, loop_factor(movement, cursor), morph_offsets, cancel)?,
             _ => return Err("当前 GLB 拓扑操作尚未接入".into()),
         };
         let Some(result) = result else {
@@ -263,7 +263,7 @@ pub(super) fn pointer_preview(
         let change = source.topology_change(result.primitives)?;
         return Ok((MeshDraft::new(source.clone(), Some(change)), Some((result.mesh, result.selected))));
     }
-    let (mask, weights) = movement.proportional.influence(mesh, &movement.selected_vertices)?;
+    let (mask, weights) = movement.proportional.influence(mesh, &movement.selected_vertices, cancel)?;
     let selected = &mask;
     let transform = pointer_transform(movement, cursor, control)?;
     let source = &movement.before.source;

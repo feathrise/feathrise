@@ -47,7 +47,6 @@ pub(super) fn fixture() -> (
         terrain_offset: 0.,
         yaw_degrees: 0.,
         scale: [1.; 3],
-        water_surfaces: Vec::new(),
     };
     let mut live = SparseHeightLiveOverride::default();
     live.retarget(Some(scene_id.clone()), 0);

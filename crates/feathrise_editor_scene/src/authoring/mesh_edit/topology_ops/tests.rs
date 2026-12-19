@@ -371,13 +371,13 @@ fn loop_cut_scene_and_glb_share_real_triangle_topology_under_instance_transforms
             let (scene, points) = loop_cut_record_in(&before, MeshElementKind::Edge,
                 &MeshSelection::from(scene_edge), factor, Some(world)).unwrap();
             let native = loop_cut_native(&primitives, &mesh, world, MeshElementKind::Edge,
-                &MeshSelection::single(native_edge), factor, None).unwrap().unwrap();
+                &MeshSelection::single(native_edge), factor, None, &Default::default()).unwrap().unwrap();
             let output = &native.primitives[0];
             let half_mm = |point: Vec3| point.to_array().map(|value| (value * 2000.0).round() as i32);
             let scene_geometry = geometry(&scene);
             let (parts, editing) = record_parts(&scene).unwrap();
             let scene_mesh = native_edit_mesh(&parts, None, world, editing).unwrap();
-            let ring = scene_mesh.convert_selection(MeshElementKind::Vertex, MeshElementKind::Edge, &points);
+            let ring = scene_mesh.convert_selection(MeshElementKind::Vertex, MeshElementKind::Edge, &points, &Default::default()).unwrap();
             let segments = |m: &crate::authoring::mesh_edit::mesh_geometry::WorldMesh, selection: &MeshSelection| {
                 selection.iter().map(|i| {
                     let mut ends = m.edges()[i].map(|v| half_mm(m.vertices[v]));
@@ -906,7 +906,7 @@ fn subdivision_keeps_submillimeter_points_until_boundary_serialization() {
     before.asset_target = before.asset_target.with_editable_geometry(source.with_vertices(points).unwrap()).unwrap();
     let (source, mesh) = super::super::native_source::NativeSource::from_boundary(&before).unwrap();
     let output = subdivide_native(&source.primitives, &mesh, source.world, MeshElementKind::Face,
-        &MeshSelection::all(6), SubdivisionOptions::default(), None).unwrap();
+        &MeshSelection::all(6), SubdivisionOptions::default(), None, &Default::default()).unwrap();
     assert_eq!(output.mesh.vertices.len(), 26);
     assert!(output.mesh.vertices.iter().any(|p| (p.x - 0.00025).abs() < 1e-8));
     // 只有空气墙边界写入时才需要拒绝量化后重合的点。

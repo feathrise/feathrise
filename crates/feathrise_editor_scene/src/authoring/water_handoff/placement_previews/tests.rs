@@ -120,7 +120,7 @@ fn sixty_five_previews_keep_the_scene_frozen_until_the_third_bounded_frame() {
         app.world()
             .resource::<WaterFileHandoff>()
             .placement_handoff_in_flight_for(&scene_id)
-    ); // 第二帧仍有后批根时，网格水作者输入必须继续冻结。
+    ); // 第二帧仍有后批根时，摆放交接必须继续等待。
     assert!(app.world().get_entity(old_same_id).is_err());
     assert_eq!(
         other_entities

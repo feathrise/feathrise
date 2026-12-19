@@ -188,10 +188,9 @@ impl HistoryDeletionPreparation {
                 let change = change.clone();
                 let scene = draft.scene_id.clone();
                 let structure = session.placement_structure_revision;
-                let water = draft.placement_water_surface_count;
                 self.job = Some(PreparationJob { identity: Some(capture.identity), cancelled: false,
                     task: AsyncComputeTaskPool::get().spawn(async move {
-                        JobOutput::Prepared(WallHistory::prepare(capture.records, water, change, source, scene,
+                        JobOutput::Prepared(WallHistory::prepare(capture.records, change, source, scene,
                             bounds, structure, undoing))
                     }),
                 });

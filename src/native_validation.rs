@@ -11,8 +11,6 @@ pub(crate) mod animation_workspaces;
 mod boundary;
 #[path = "native_validation_fixture.rs"]
 mod fixture;
-#[path = "native_validation_model_surfaces.rs"]
-mod model_surfaces;
 #[path = "native_validation_geometry.rs"]
 mod geometry;
 #[cfg(windows)]
@@ -95,7 +93,7 @@ pub(crate) fn prepare_cinematic_workspace_fixture(root: &Path, label: &str) -> R
     let assets = root.join("assets");
     let mut placements = fixture::read_sample_placements(&assets)?;
     let (bytes, clip) = feathrise_editor_scene::standalone::seed_cinematic_animation(
-        &mut placements, fixture::MODEL_SURFACE_SOURCE,
+        &mut placements, fixture::SAMPLE_SCENE_GLB,
     )?;
     fixture::write_sample_scene_glb(&assets, &placements, Some(&bytes))?;
     Ok(clip)
@@ -320,7 +318,6 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                 verify_game_presets(&game, presets)?;
                 verify_scene_tools(root, &game, &proof["scene_tools"])?;
                 if !mesh_roundtrip { author_tools::verify(root, &game, &proof["author_tools"])?; }
-                model_surfaces::verify_initial(root,&output,&game,&proof["model_surfaces"])?;
                 geometry::verify_saved(root,&output,&game,&proof["geometry_unification"])?;
                 saved_edit = Some(proof.clone());
                 steps.push(
@@ -332,7 +329,6 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                     return Err("重开原场景没有采用退出时保存的环境参数".into());
                 }
                 verify_placement(&observed, saved_edit.as_ref().ok_or("缺少A保存证据")?)?;
-                model_surfaces::verify_reopen(root,&observed["current_author_document"],true)?;
                 geometry::verify_reopen(root,&observed["current_author_document"],&saved_edit.as_ref().ok_or("缺少A保存证据")?["geometry_unification"],true)?;
                 verify_preset_reopen(
                     &observed["preset_authoring"],
@@ -340,7 +336,6 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                     true,
                 )?;
             } else {
-                model_surfaces::verify_reopen(root,&observed["current_author_document"],false)?;
                 geometry::verify_reopen(root,&observed["current_author_document"],&saved_edit.as_ref().ok_or("缺少A保存证据")?["geometry_unification"],false)?;
                 verify_preset_reopen(
                     &observed["preset_authoring"],
@@ -405,7 +400,6 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         verify_placement(&ordinary, proof)?;
         verify_scene_tools(&roots[0], &ordinary, &proof["scene_tools"])?;
         author_tools::verify(&roots[0], &ordinary, &proof["author_tools"])?;
-        model_surfaces::verify_initial(&roots[0], &work.join("editor-1"), &ordinary, &proof["model_surfaces"])?;
         steps.push(json!({"stage":"edited_author_content_in_ordinary_cargo_run","passed":true,"report":ordinary}));
         // 发布后连续链选择保存后F12与同工程导出；额外常驻/原生交接仍由原无开关专项独立证明。
         if export_lifecycle {
@@ -785,7 +779,7 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     let loose_source = (mode == "loose").then(|| fs::read(root.join("assets/scene/probe.glb")))
         .transpose().map_err(|error| error.to_string())?;
     let original_mesh = if is_scene_tree_mesh_mode(mode) {
-        let relative = if mode == "main-mesh" { fixture::MODEL_SURFACE_SOURCE } else { "scene/probe.glb" };
+        let relative = if mode == "main-mesh" { fixture::SAMPLE_SCENE_GLB } else { "scene/probe.glb" };
         Some(fs::read(root.join("assets").join(relative)).map_err(|error| error.to_string())?)
     } else { None };
     let output = work.join("editor-1");
@@ -809,7 +803,7 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         // 对照角点穿过对端后的预览，分别检查实际 GLB 和新进程读取的网格。
         let expected = &proof["scene_tree"]["startup"]["vertex_preview"];
         let id = proof["new_placement_id"].as_str().ok_or("缺少本轮立方体身份")?;
-        let scene = fixture::MODEL_SURFACE_SOURCE;
+        let scene = fixture::SAMPLE_SCENE_GLB;
         let saved = fs::read(project.context.asset_roots[0].join(scene)).map_err(|e| e.to_string())?;
         let placements = feathrise_scene_content::read_scene_placements(&saved, scene)?;
         let cube = placements.placements.iter().find(|record| record.id == id).ok_or("保存后缺少立方体")?;
@@ -977,7 +971,7 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
             "profile_id":id,"profile_name":name,"screenshot":screenshot,"report":reopened}));
         return Ok(());
     }
-    let placement_path = fixture::MODEL_SURFACE_SOURCE; // 场景树种子和保存均使用 M1-SAMPLE 私有 scene.glb。
+    let placement_path = fixture::SAMPLE_SCENE_GLB; // 场景树种子和保存均使用 M1-SAMPLE 私有 scene.glb。
     let glb_path = project.context.asset_roots[0].join(placement_path);
     let saved = fs::read(&glb_path).map_err(|error| error.to_string())?;
     let folder_glb = bevy::gltf::gltf::Glb::from_slice(&saved).map_err(|error| error.to_string())?;
@@ -1281,7 +1275,7 @@ fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &Buil
     const BATCH_MEMBERS: [&str; 2] = ["scene-tree-group-0", "scene-tree-group-2"];
     const BATCH_GROUP: &str = "定位父文件夹";
     let assets = root.join("assets");
-    let relative = fixture::MODEL_SURFACE_SOURCE;
+    let relative = fixture::SAMPLE_SCENE_GLB;
     let scene = assets.join(relative);
     let source = assets.join("scene/probe.glb");
     let original = fs::read(&source).map_err(|error| error.to_string())?;
@@ -1405,11 +1399,11 @@ fn run_scene_tree_glb(
             )))
             .map_err(|error| error.to_string())?;
     }
-    let scene_path = asset_root.join(fixture::MODEL_SURFACE_SOURCE);
+    let scene_path = asset_root.join(fixture::SAMPLE_SCENE_GLB);
     let source_before = fs::read(&source_path).map_err(|error| error.to_string())?;
     let before = feathrise_scene_content::read_scene_placements(
         &fs::read(&scene_path).map_err(|error| error.to_string())?,
-        fixture::MODEL_SURFACE_SOURCE,
+        fixture::SAMPLE_SCENE_GLB,
     )?;
     // 夹具已有同源摆放，必须通过新增稳定 ID 区分这次选择和原场景里的引用。
     let existing: Vec<_> = before.placements.iter().filter(|record| record.asset_path == source).collect();
@@ -1515,7 +1509,7 @@ fn run_scene_tree_glb(
 
     // 编辑器已退出，宿主独立读取正式 scene.glb 和源 GLB，不能用窗口草稿冒充落盘。
     let saved_bytes = fs::read(&scene_path).map_err(|error| error.to_string())?;
-    let saved = feathrise_scene_content::read_scene_placements(&saved_bytes, fixture::MODEL_SURFACE_SOURCE)?;
+    let saved = feathrise_scene_content::read_scene_placements(&saved_bytes, fixture::SAMPLE_SCENE_GLB)?;
     let added = saved.placements.iter().find(|record| record.id == id).ok_or("新增 GLB 未写入场景")?;
     let glb = bevy::gltf::gltf::Glb::from_slice(&saved_bytes).map_err(|error| error.to_string())?;
     let document: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
@@ -2098,7 +2092,7 @@ fn verify_blender_mesh(observed: &Value, proof: &Value) -> Result<(), String> {
         .canonicalize().map_err(|error| error.to_string())?;
     let relative = roundtrip["placements_path"].as_str().ok_or("缺少 Blender 正式摆放路径")?;
     let path = assets.join(relative).canonicalize().map_err(|error| error.to_string())?;
-    if !path.starts_with(&assets) || relative != fixture::MODEL_SURFACE_SOURCE {
+    if !path.starts_with(&assets) || relative != fixture::SAMPLE_SCENE_GLB {
         return Err("单件 Blender 验收只读取本轮示例场景的主 GLB".into());
     }
     let saved = feathrise_scene_content::read_scene_placements(&fs::read(path).map_err(|error| error.to_string())?, relative)?;

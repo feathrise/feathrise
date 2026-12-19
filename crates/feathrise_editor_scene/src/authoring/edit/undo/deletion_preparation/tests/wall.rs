@@ -9,14 +9,12 @@ fn wall_app(base: usize, count: usize) -> (App, Vec<ScenePlacementRecord>) {
     let records: Vec<_> = (0..base + count).map(|index| {
         let mut item = record();
         item.id = format!("wall-history-{index}");
-        if index != 0 { item.water_surfaces.clear(); }
         item
     }).collect();
     let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
     let change = CourtyardBatchChange::for_wall(records[base..].to_vec(), base).unwrap();
     let draft = session.draft.as_mut().unwrap();
     draft.placements.placements = records.clone();
-    draft.placement_water_surface_count = 1;
     session.undo = vec![EditorCommand::CourtyardBatch(change.into())].into();
     drop(session);
     (app, records)
@@ -39,7 +37,6 @@ fn large_wall_undo_redo_preserves_one_command_prefix_order_and_visual_budget() {
     let session = app.world().resource::<EditorAuthoringSession>();
     let draft = session.draft.as_ref().unwrap();
     assert_eq!(draft.placements.placements, records[..base]);
-    assert_eq!(draft.placement_water_surface_count, 1);
     assert_eq!(session.placement_structure_revision, structure.wrapping_add(1));
     assert_eq!((session.undo.len(), session.redo.len(), session.placement_deletions.len()), (0, 1, count));
     for _ in 0..count.div_ceil(16) {
@@ -51,7 +48,6 @@ fn large_wall_undo_redo_preserves_one_command_prefix_order_and_visual_budget() {
     drive_undo_redo_to_completion(&mut app);
     let session = app.world().resource::<EditorAuthoringSession>();
     assert_eq!(session.draft.as_ref().unwrap().placements.placements, records);
-    assert_eq!(session.draft.as_ref().unwrap().placement_water_surface_count, 1);
     assert_eq!(session.placement_structure_revision, structure.wrapping_add(2));
     assert_eq!((session.undo.len(), session.redo.len(), session.placement_deletions.len()), (1, 0, 0));
     assert!(app.world().resource::<CourtyardAuthoringState>().visual_sync_pending());
@@ -97,7 +93,7 @@ fn wall_ready_result_refuses_changed_document_before_the_atomic_swap() {
         state.ready.is_some()
     });
     // 模拟一笔独立票据/容器换代之外的写入，仍须核对分帧冻结的摆放来源。
-    app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().placement_water_surface_count += 1;
+    app.world_mut().resource_mut::<EditorAuthoringSession>().placement_structure_revision += 1;
     assert!(matches!(advance(&mut app, &mut state), Preparation::Unneeded));
     let session = app.world().resource::<EditorAuthoringSession>();
     assert_eq!(session.draft.as_ref().unwrap().placements.placements, expected);

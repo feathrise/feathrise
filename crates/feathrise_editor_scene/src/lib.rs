@@ -74,18 +74,11 @@ use ui::placement_transform::{
     handle_placement_transform_actions, handle_placement_transform_numeric_input,
     setup_placement_transform_numeric_inputs, sync_placement_transform_panel,
 }; // 完整资产变换、复制、删除与视口落点共用正式placements草稿和历史。
-use ui::placement_water::{
-    PlacementInstanceIndex, PlacementWaterNumericInputState, PlacementWaterRuntimeSelectionCache,
-    PlacementWaterSelectionCache, apply_placement_water_numeric_scrub,
-    handle_placement_water_actions, handle_placement_water_numeric_input, install_placement_instance_lifecycle,
-    observe_placement_asset_inserted, observe_placement_water_status_inserted, observe_placement_water_status_removed,
+use ui::placement_instances::{
+    PlacementInstanceIndex, install_placement_instance_lifecycle, observe_placement_asset_inserted,
     observe_placement_world_inserted, observe_placement_world_ready, observe_placement_world_removed,
-    refresh_placement_water_runtime_selection_cache, refresh_placement_water_selection_cache,
-    register_placement_instance_root, setup_placement_water_numeric_inputs,
-    sync_placement_water_button_styles, sync_placement_water_numeric_inputs,
-    sync_placement_water_runtime_status, sync_placement_water_text,
-    unregister_placement_instance_root,
-}; // Blender整网格赋水进入统一草稿、撤销与实时正式材质覆盖。
+    register_placement_instance_root, unregister_placement_instance_root,
+};
 use ui::portal_list::*; // 当前场景源点与场景树目标落点完整双列表的输入和Presentation。
 use ui::rows::*; // 固定场景/资产行池。
 use ui::scene::spawn_scene_editor_scene; // BSN全屏静态场景。
@@ -237,12 +230,8 @@ impl Plugin for SceneEditorPlugin {
             .init_resource::<EditorGltfBrowserState>() // 强持有唯一Scene0并公开稳定网格选择。
             .init_resource::<PlacementTransformInputState>() // 七字段事务与一次视口移动模式共享稳定作者身份。
             .init_resource::<ApplyTransformState>()
-            .init_resource::<PlacementWaterSelectionCache>() // 属性文字、按钮和NumericInput共享变化帧派生绑定。
-            .init_resource::<PlacementWaterNumericInputState>() // 两个字段共享唯一字符绑定和左拖作者事务。
-            .init_resource::<PlacementWaterRuntimeSelectionCache>() // Pending/Ready/Failed只定向聚合当前选择。
             .init_resource::<DraftLoadTask>()
             .init_resource::<DraftSaveTask>()
-            .init_resource::<PlacementWaterEvidenceRegistry>() // marker和状态生命周期增量索引替代保存等待帧全量Query。
             .init_resource::<WaterFileHandoff>() // 保存后强持有本次脏R8，并等待完整动态水新代次再允许关闭。
             .init_resource::<PortalPreviewHandoff>() // 正式传送图严格新Ready前持续保留刚保存的可见预览。
             .init_resource::<ScenePortalRuntimeStatus>() // 独立编辑器测试未安装scene插件时仍提供安全Waiting证据。
@@ -287,8 +276,6 @@ impl Plugin for SceneEditorPlugin {
             .init_resource::<LiveBladeDensityState>()
             .init_resource::<LiveClipmapWaterState>() // 单后台任务、每帧一张R8后原子发布静水草稿。
             .init_resource::<EditorBladeViewHandoff>()
-            .add_observer(register_placement_water_evidence_root) // 活动、候选和作者预览根新增时O(1)登记。
-            .add_observer(unregister_placement_water_evidence_root) // marker删除或实体despawn立即撤销旧Ready聚合。
             .add_observer(register_placement_instance_root) // 正式、候选和预览根Add时建立作者写入索引。
             .add_observer(observe_placement_asset_inserted) // 根组件原位换源时撤销旧文件的实例清单。
             .add_observer(observe_placement_world_inserted) // 同实体加载其他 World 时撤销旧图元来源。
@@ -298,11 +285,6 @@ impl Plugin for SceneEditorPlugin {
             .add_observer(observe_apply_transform_visual)
             .add_observer(unregister_placement_instance_root) // Remove或despawn立即撤销旧实体信用。
             .add_observer(authoring::placement_batch::retire_empty_paste_group) // 原子显示的粘贴父级在失去最后一个孩子时回收。
-            .add_observer(observe_placement_water_status_inserted) // 状态插入/替换只推进所属placement票据。
-            .add_observer(observe_placement_water_status_removed) // 状态移除立即撤销旧回显信用。
-            .add_observer(observe_added_placement_water_status) // 首次Pending/Ready/Failed只唤醒对应实体。
-            .add_observer(observe_replaced_placement_water_status) // 运行时状态替换进入固定容量事件环。
-            .add_observer(observe_removed_placement_water_status) // 状态移除不能遗留旧Ready信用。
             .configure_sets(
                 Update,
                 (
@@ -457,14 +439,11 @@ impl Plugin for SceneEditorPlugin {
                         )
                             .chain(), // 分组保持作者域严格顺序，同时避开超长系统元组实现上限。
                         (
-                            handle_placement_water_numeric_input, // 左键单击精确输入与右拖灵敏度先按旧Scene0选择收口。
-                            apply_placement_water_numeric_scrub, // 左拖实时值在松开时只写一条有界PlacementChanged。
                             handle_asset_row_clicks,
                             handle_gltf_browser_input, // 场景树直接选中，不切换视口工具。
                             handle_placement_transform_actions, // 使用本帧最终完整实例选择执行移动、复制或删除。
                             ui::placement_transform::animation_controller::edit,
                             handle_apply_transform, // 在数值输入和场景树切换收口后冻结唯一完整记录。
-                            handle_placement_water_actions, // 使用本帧最终场景树选择修改完整摆放记录。
                             handoff_gpu_blade_view,
                         )
                             .chain(),
@@ -631,7 +610,6 @@ impl Plugin for SceneEditorPlugin {
                         .chain(),
                     (
                         (
-                            setup_placement_water_numeric_inputs, // 属性区两个固定槽位只挂载一次公共NumericInput根。
                             setup_placement_transform_numeric_inputs, // 完整实例七字段各挂载一个公共专业输入根。
                             start_vegetation_compile,
                             sync_live_blade_density,
@@ -679,9 +657,6 @@ impl Plugin for SceneEditorPlugin {
                                     sync_environment_numeric_inputs, // 四项天空作者值同步对应公共输入根。
                                     sync_library_sky_inputs,
                                     sync_vegetation_numeric_inputs, // 切层、规则、锁定、撤销和倍率变化同步五项参数。
-                                    refresh_placement_water_selection_cache, // 选择或作者修订变化时只定位一次当前水绑定。
-                                    refresh_placement_water_runtime_selection_cache, // 生命周期票据变化时只聚合当前选择的少量根。
-                                    sync_placement_water_numeric_inputs, // 选择、撤销和设置换代后同步值、禁用态与独立倍率。
                                     sync_placement_transform_panel, // 完整实例选择、撤销和设置换代后同步七字段与动作。
                                     sync_brush_sliders,
                                     sync_delete_scene_dialog,
@@ -691,7 +666,6 @@ impl Plugin for SceneEditorPlugin {
                                 )
                                     .chain(),
                                 (
-                                    sync_placement_water_runtime_status, // 先把真实Ready/Failed回执写入底栏，再统一刷新壳文本。
                                     sync_editor_sidebar_presentation, // 八页实体原位切换并回显活动页签与折叠说明。
                                     sync_editor_sidebar_context, // 水域、植被和网格属性只显示当前选择真正适用的分组。
                                     sync_portal_selection_panel, // 仅传送工具激活时让双列表参与玩法页布局。
@@ -720,7 +694,6 @@ impl Plugin for SceneEditorPlugin {
                                     ).chain(),
                                     sync_scene_config_presentation, // 场景配置入口常驻，属性跟随当前场景草稿。
                                     (
-                                        sync_placement_water_text, // 网格选择、撤销或草稿换代后回显实际水体语义。
                                         ui::scene_inspector::sync_scene_inspector, // 概览和反馈只读取同帧最终选择与真实状态。
                                     )
                                         .chain(),
@@ -756,8 +729,6 @@ impl Plugin for SceneEditorPlugin {
                     sync_terrain_shading_button_styles, // 场景页地形模式独立高亮，不影响其他作者按钮。
                     sync_terrain_grid_button_style, // 显示网格使用同一铜金交互态并允许与任一着色模式同时选中。
                     sync_brush_slider_interaction_styles, // 紧凑数值拖动区只在交互变化时强化暗墨铜边。
-                    sync_placement_water_button_styles
-                        .after(refresh_placement_water_selection_cache), // 当前水体类别读取同帧完成的共享派生值。
                     sync_current_portal_row_interactions, // 当前源点行提供即时按下与悬停反馈。
                     sync_target_portal_row_interactions,  // 目标落点行保持独立选择反馈。
                 )
@@ -850,7 +821,6 @@ impl Plugin for SceneEditorPlugin {
         authoring::terrain_editing::install(app);
         authoring::terrain_documents::install(app);
         authoring::vegetation_paint_scope::install(app);
-        authoring::model_vegetation::install(app);
         ui::vegetation_paint::install(app);
         authoring::mesh_lod::install(app);
         viewport::subscenes::install(app);

@@ -263,7 +263,7 @@ mod tests {
             indices.extend([a, b, c, a, c, d].map(|v| v as u32));
         }
         native_world_mesh(&[(points, indices)], Mat4::from_scale(Vec3::new(-2., 3., 4.)))
-            .unwrap().join_native_faces(&pairs).unwrap()
+            .unwrap().join_native_faces(&pairs, &Default::default()).unwrap()
     }
 
     #[test]

@@ -5,7 +5,7 @@ mod polygons;
 pub(super) mod uv; // UV 诊断复用同一包围盒索引，面号与三维工作网格严格一致。
 
 use self::spatial::{Bounds, ScreenIndex};
-use super::{selection::MeshSelection, types::MeshElementKind};
+use super::{jobs::check_cancel, selection::MeshSelection, types::MeshElementKind};
 #[cfg(any(test, feature = "validation"))]
 pub(super) use fixtures::world_mesh;
 #[cfg(test)]
@@ -16,7 +16,7 @@ use feathrise_editor_animation_model::data::MeshEditingData;
 use feathrise_scene_content::{MeshFace, ScenePlacementRecord};
 #[cfg(test)]
 use feathrise_scene_content::ScenePlacementAssetTarget;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 pub(super) struct WorldMesh {
     pub vertices: Vec<Vec3>,
@@ -143,10 +143,17 @@ pub(super) fn boundary_record(before: &ScenePlacementRecord, draft: &super::type
 /// 静置形态只改变显示与拾取坐标；源角仍按基础 POSITION 路由回原图元。
 pub(super) fn native_edit_mesh(primitives: &[(Vec<Vec3>, Vec<u32>)],
     offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4, editing: Arc<MeshEditingData>) -> Result<WorldMesh, String> {
+    native_edit_mesh_checked(primitives, offsets, world, editing, &AtomicBool::new(false))
+}
+
+pub(super) fn native_edit_mesh_checked(primitives: &[(Vec<Vec3>, Vec<u32>)],
+    offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4, editing: Arc<MeshEditingData>, cancel: &AtomicBool)
+    -> Result<WorldMesh, String> {
+    check_cancel(cancel)?;
     if offsets.is_some() {
-        build_native_world_mesh(primitives, offsets, world, editing, |base, displayed| (point_key(base), point_key(displayed)))
+        build_native_world_mesh(primitives, offsets, world, editing, cancel, |base, displayed| (point_key(base), point_key(displayed)))
     } else {
-        build_native_world_mesh(primitives, None, world, editing, |base, _| point_key(base))
+        build_native_world_mesh(primitives, None, world, editing, cancel, |base, _| point_key(base))
     }
 }
 
@@ -156,7 +163,7 @@ pub(super) fn point_key(point: Vec3) -> [u32; 3] {
 
 fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
     primitives: &[(Vec<Vec3>, Vec<u32>)], offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4,
-    editing: Arc<MeshEditingData>, key: impl Fn(Vec3, Vec3) -> K,
+    editing: Arc<MeshEditingData>, cancel: &AtomicBool, key: impl Fn(Vec3, Vec3) -> K,
 ) -> Result<WorldMesh, String> {
     if !world.is_finite() { return Err("网格节点的世界变换无效".into()); }
     if offsets.is_some_and(|offsets| offsets.len() != primitives.len()) {
@@ -166,6 +173,7 @@ fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
     let mut displayed_points = offsets.map(|_| Vec::new());
     let mut source_triangles = Vec::new();
     for (primitive, (positions, indices)) in primitives.iter().enumerate() {
+        check_cancel(cancel)?;
         let base = source_points.len();
         let end = base.checked_add(positions.len()).ok_or("网格顶点数量超出可编辑范围")?;
         if end > u32::MAX as usize || !indices.len().is_multiple_of(3) {
@@ -179,12 +187,14 @@ fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
                 return Err("静置形态的顶点数量不一致".into());
             }
             for (index, &point) in positions.iter().enumerate() {
+                check_cancel(cancel)?;
                 let point = point + offsets.map_or(Vec3::ZERO, |offsets| offsets[index]);
                 if !point.is_finite() { return Err("静置形态包含无效坐标".into()); }
                 displayed.push(point);
             }
         }
         for (triangle_index, triangle) in indices.chunks_exact(3).enumerate() {
+            check_cancel(cancel)?;
             if triangle.iter().any(|&index| index as usize >= positions.len()) {
                 return Err("原生网格三角索引超出图元顶点范围".into());
             }
@@ -202,6 +212,7 @@ fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
     type CornerEdge = (usize, usize, usize, bool);
     let mut coincident = HashMap::<[K; 2], Vec<CornerEdge>>::new();
     for (face, (triangle, _)) in source_triangles.iter().enumerate() {
+        check_cancel(cancel)?;
         for [a, b] in [[triangle[0], triangle[1]], [triangle[1], triangle[2]], [triangle[2], triangle[0]]] {
             let key_at = |index| key(source_points[index], displayed_points.as_ref()
                 .map_or(source_points[index], |points| points[index]));
@@ -214,6 +225,7 @@ fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
     }
     let mut shared_faces = HashMap::<[usize; 2], usize>::new();
     for edges in coincident.values() {
+        check_cancel(cancel)?;
         if let [(a, _, _, da), (b, _, _, db)] = edges.as_slice() {
             if a != b && da != db {
                 *shared_faces.entry([(*a).min(*b), (*a).max(*b)]).or_default() += 1;
@@ -229,6 +241,7 @@ fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
         vertex
     }
     for edges in coincident.values() {
+        check_cancel(cancel)?;
         if let [(a, a0, a1, da), (b, b0, b1, db)] = edges.as_slice() {
             if a == b || da == db || shared_faces[&[(*a).min(*b), (*a).max(*b)]] != 1 { continue; }
             for (left, right) in [(*a0, *b1), (*a1, *b0)] {
@@ -242,6 +255,7 @@ fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
     let mut root_to_vertex = HashMap::<usize, usize>::new();
     let mut source_vertices = Vec::with_capacity(source_points.len());
     for (source_index, &point) in source_points.iter().enumerate() {
+        check_cancel(cancel)?;
         let representative = root(&mut parents, source_index);
         let vertex = *root_to_vertex.entry(representative).or_insert_with(|| {
             let index = vertices.len();
@@ -255,6 +269,7 @@ fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
     let mut native = NativeTopology::empty(source_vertices, editing.clone());
     let mut edges = HashMap::new();
     for (source, origin) in source_triangles {
+        check_cancel(cancel)?;
         let triangle = source.map(|vertex| native.source_vertices[vertex]);
         if triangle[0] == triangle[1] || triangle[1] == triangle[2] || triangle[2] == triangle[0] { continue; }
         if editing.faces.is_empty() {
@@ -265,8 +280,8 @@ fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
             native.source_faces.push(origin);
         }
     }
-    if !editing.faces.is_empty() { native = native.grouped(editing)?; }
-    Ok(WorldMesh::new(vertices, native))
+    if !editing.faces.is_empty() { native = native.grouped(editing, cancel)?; }
+    WorldMesh::new(vertices, native, cancel)
 }
 
 impl WorldMesh {
@@ -279,24 +294,24 @@ impl WorldMesh {
         &self.topology.source_faces
     }
 
-    fn new(vertices: Vec<Vec3>, topology: NativeTopology) -> Self {
+    fn new(vertices: Vec<Vec3>, topology: NativeTopology, cancel: &AtomicBool) -> Result<Self, String> {
         let edges = &topology.edges;
         let faces = &topology.faces;
         // 候选索引随冻结的几何构建一次，所有来源复用实际视口的点选和框选。
         let screen = [
-            ScreenIndex::new(vertices.len(), |i| Bounds::point(vertices[i])),
-            ScreenIndex::new(edges.len(), |i| {
+            ScreenIndex::new(vertices.len(), cancel, |i| Bounds::point(vertices[i]))?,
+            ScreenIndex::new(edges.len(), cancel, |i| {
                 let [a, b] = edges[i];
                 Bounds::point(vertices[a]).include(vertices[b])
-            }),
-            ScreenIndex::new(faces.len(), |i| {
+            })?,
+            ScreenIndex::new(faces.len(), cancel, |i| {
                 let face = faces[i].indices();
                 face.iter().fold(Bounds::point(vertices[face[0] as usize]), |bounds, &v| {
                     bounds.include(vertices[v as usize])
                 })
-            }),
+            })?,
         ];
-        Self { vertices, topology, screen }
+        Ok(Self { vertices, topology, screen })
     }
 
     pub fn edges(&self) -> &[[usize; 2]] {
@@ -335,38 +350,39 @@ impl WorldMesh {
         }
     }
     pub fn selected_vertices(&self, kind: MeshElementKind, selected: &MeshSelection) -> MeshSelection {
-        if selected.is_empty() { return selected.clone(); }
+        self.selected_vertices_checked(kind, selected, &AtomicBool::new(false)).expect("即时顶点映射没有取消来源")
+    }
+
+    pub(super) fn selected_vertices_checked(&self, kind: MeshElementKind, selected: &MeshSelection, cancel: &AtomicBool)
+        -> Result<MeshSelection, String> {
+        check_cancel(cancel)?;
         let count = self.count(kind);
-        if kind == MeshElementKind::Vertex {
-            // 共享快照只核验最高选中位，不为复用点选区逐一数点。
-            if selected.fits(count) { return selected.clone(); }
-            return selected.iter().take_while(|&i| i < count).collect();
+        if selected.is_empty() || kind == MeshElementKind::Vertex && selected.fits(count) {
+            return Ok(selected.clone());
         }
         let mut vertices = MeshSelection::default();
         for index in selected.iter().take_while(|&i| i < count) {
+            check_cancel(cancel)?;
             self.for_each_element_vertex(kind, index, |vertex| vertices.insert(vertex));
         }
-        vertices
+        Ok(vertices)
     }
-    pub fn convert_selection(
-        &self,
-        old: MeshElementKind,
-        new: MeshElementKind,
-        selected: &MeshSelection,
-    ) -> MeshSelection {
+
+    pub(super) fn convert_selection(&self, old: MeshElementKind, new: MeshElementKind,
+        selected: &MeshSelection, cancel: &AtomicBool) -> Result<MeshSelection, String> {
+        check_cancel(cancel)?;
         // 重按当前模式必须保留原元素。把两条对边还原为四个顶点再投影，会意外加入另一对边。
-        if old == new || selected.is_empty() { return selected.clone(); }
-        let vertices = self.selected_vertices(old, selected);
-        if vertices.is_empty() { return vertices; }
-        match new {
-            MeshElementKind::Vertex => vertices,
-            MeshElementKind::Edge => self.edges().iter().enumerate().filter_map(|(index, &[a, b])| {
-                (vertices.contains(a) && vertices.contains(b)).then_some(index)
-            }).collect(),
-            MeshElementKind::Face => self.faces().iter().enumerate().filter_map(|(index, face)| {
-                face.indices().iter().all(|&v| vertices.contains(v as usize)).then_some(index)
-            }).collect(),
+        if old == new || selected.is_empty() { return Ok(selected.clone()); }
+        let vertices = self.selected_vertices_checked(old, selected, cancel)?;
+        if new == MeshElementKind::Vertex || vertices.is_empty() { return Ok(vertices); }
+        let mut result = MeshSelection::default();
+        for index in 0..self.count(new) {
+            check_cancel(cancel)?;
+            let mut complete = true;
+            self.for_each_element_vertex(new, index, |v| complete &= vertices.contains(v));
+            if complete { result.insert(index); }
         }
+        Ok(result)
     }
     fn nearest_triangle_within(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<(usize, f64)> {
         let native = &self.topology;
@@ -554,14 +570,15 @@ impl WorldMesh {
         camera: MoveCamera,
         start: Vec2,
         end: Vec2,
-    ) -> MeshSelection {
-        if !start.is_finite() || !end.is_finite() {
-            return MeshSelection::default();
-        }
+        cancel: &AtomicBool,
+    ) -> Result<MeshSelection, String> {
+        check_cancel(cancel)?;
+        if !start.is_finite() || !end.is_finite() { return Ok(MeshSelection::default()); }
         let min = start.min(end);
         let max = start.max(end);
         let mut selection = MeshSelection::default();
-        self.visit_candidates(kind, camera, min, max, |index| {
+        self.visit_while(kind, camera, min, max, |index| {
+            if cancel.load(Ordering::Relaxed) { return false; }
             // 点/边先筛投影框再查遮挡；大网格的小框不为框外元素发射射线。
             let in_box = |screen: Vec2| screen.cmpge(min).all() && screen.cmple(max).all();
             let match_selection = if kind == MeshElementKind::Face {
@@ -576,8 +593,10 @@ impl WorldMesh {
             if match_selection {
                 selection.insert(index);
             }
+            true
         });
-        selection
+        check_cancel(cancel)?;
+        Ok(selection)
     }
     pub(super) fn visit_candidates(
         &self,
@@ -585,8 +604,14 @@ impl WorldMesh {
         camera: MoveCamera,
         min: Vec2,
         max: Vec2,
-        callback: impl FnMut(usize),
+        mut callback: impl FnMut(usize),
     ) {
+        self.visit_while(kind, camera, min, max, |index| { callback(index); true });
+    }
+
+    /// 框选取消时同时停止叶内测试和整棵树的遍历。
+    fn visit_while(&self, kind: MeshElementKind, camera: MoveCamera, min: Vec2, max: Vec2,
+        callback: impl FnMut(usize) -> bool) {
         let index = match kind {
             MeshElementKind::Vertex => 0,
             MeshElementKind::Edge => 1,
@@ -595,7 +620,7 @@ impl WorldMesh {
         if let Some(tree) = &self.screen[index] {
             tree.visit(camera, min, max, callback);
         } else {
-            (0..self.count(kind)).for_each(callback);
+            (0..self.count(kind)).all(callback);
         }
     }
 }

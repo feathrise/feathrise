@@ -18,11 +18,9 @@ fn fixture() -> (App, Vec<ScenePlacementRecord>) {
     let originals: Vec<_> = (0..PREFIX).map(|i| {
         let mut item = record();
         item.id = format!("existing-{i}");
-        if i > 0 { item.water_surfaces.clear(); }
         item
     }).collect();
     draft.placements.placements = originals.clone();
-    draft.placement_water_surface_count = 1;
     let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
     editor.tool = EditorTool::WallLine;
     editor.selected_scene_id = Some(draft.scene_id.clone());
@@ -91,7 +89,6 @@ fn initial_large_wall_publishes_one_complete_array_and_retires_previous_allocati
     let [EditorCommand::CourtyardBatch(change)] = session.undo.commands_for_test() else { panic!("整墙必须只占一笔历史"); };
     assert_eq!(draft.placements.placements[PREFIX..], change.added);
     assert_eq!(change.wall_base, Some(PREFIX));
-    assert_eq!(draft.placement_water_surface_count, 1);
     let state = app.world().resource::<CourtyardAuthoringState>();
     assert!(state.visual_sync_pending() && state.operation_pending());
     assert!(request(&mut app).is_err(), "旧数组和本次可视结果均保留原单飞背压");

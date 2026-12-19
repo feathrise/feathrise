@@ -2,7 +2,7 @@
 
 use super::{
     MeshEditState, MeshElementKind, mesh_geometry::WorldMesh, native_source::NativeOrigin,
-    selection::MeshSelection, types::EditTarget,
+    selection::MeshSelection, types::{EditTarget, EntrySource},
 };
 use crate::{
     authoring::EditorAuthoringSession,
@@ -11,18 +11,28 @@ use crate::{
 use bevy::prelude::*;
 use feathrise_editor_animation_model::media::AssetPreviewPrimitiveId;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub(crate) struct MorphSource {
     pub file: TreeItemBinding,
     pub node: usize,
     pub primitive: AssetPreviewPrimitiveId,
 }
 
+impl PartialEq for MorphSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.file.same_model(&other.file) && self.node == other.node && self.primitive == other.primitive
+    }
+}
+
 impl MorphSource {
+    /// 形态键可以在相机或模型加载完成前请求进入。同一节点的等待状态也持有表单。
     pub fn matches(&self, state: &MeshEditState) -> bool {
+        if let Some((EntrySource::File(file), _)) = &state.pending_entry {
+            return self.file.same_model(&file.binding) && self.node == file.node;
+        }
         matches!(state.target.as_ref(), Some(EditTarget::Native(target))
             if target.node == self.node && matches!(&target.origin,
-                NativeOrigin::Asset { binding, .. } if binding == &self.file))
+                NativeOrigin::Asset { binding, .. } if binding.same_model(&self.file)))
     }
 
     pub fn has_selection(&self, state: &MeshEditState) -> bool {

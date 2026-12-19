@@ -91,7 +91,7 @@ pub(super) fn synchronize_signature_build(
     }
 
     let mut retired = BrowserRetiredGeneration::default();
-    retired.signatures(std::mem::take(&mut state.signature)); // 活动签名逐记录、逐水绑定释放。
+    retired.signatures(std::mem::take(&mut state.signature));
     retired.string_set(std::mem::take(&mut state.duplicate_placement_ids));
     retired.string_set(std::mem::take(&mut state.placement_group_names));
     retired.string_string_map(std::mem::take(&mut state.placement_asset_paths));

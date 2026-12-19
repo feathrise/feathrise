@@ -97,7 +97,7 @@ mod tests {
                 ] {
                     let (points, frames) = source.transform(&mesh, &selected, transform, &[]).unwrap();
                     let change = source.position_change(points, frames).unwrap();
-                    let preview = source.preview_mesh(Some(&change)).unwrap();
+                    let preview = source.preview_mesh(Some(&change), &Default::default()).unwrap();
                     let edited = change.edit_document(&document, 1, source.mesh, &cancel).unwrap().unwrap();
                     let (_, result) = NativeSource::from_document(&edited, source.origin.clone(), 1, world, &cancel).unwrap();
                     assert_eq!(result.vertices, preview.vertices);

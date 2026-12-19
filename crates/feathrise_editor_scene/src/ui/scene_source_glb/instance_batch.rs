@@ -6,7 +6,7 @@ use feathrise_scene::{AuthoringVersion, ScenePlacementInstance};
 use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget};
 use crate::{authoring::{EditorAuthoringSession, mesh_edit::SceneNativeEntry,
         source_glbs::{SourceGlbEdits, SourceGlbGeometryProjection, SourceNodeAddress}},
-    ui::{gltf_browser::main_file::{MainFile, MainSceneNode}, placement_water::PlacementInstanceIndex}};
+    ui::{gltf_browser::main_file::{MainFile, MainSceneNode}, placement_instances::PlacementInstanceIndex}};
 use super::instance_scan::{CapturedNode, InstanceNodeScan};
 
 struct CurrentRoot {
@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn selected_instance_scan_ignores_other_same_source_roots() {
-        use crate::ui::placement_water::{register_placement_instance_root, unregister_placement_instance_root};
+        use crate::ui::placement_instances::{register_placement_instance_root, unregister_placement_instance_root};
         use feathrise_scene_content::{ScenePlacementHeightMode, ScenePlacementRecord};
 
         let scene = SceneId::parse("MAP-selected-source").unwrap();
@@ -222,7 +222,7 @@ mod tests {
             editor: Default::default(), terrain_patch: None, id: id.to_owned(),
             asset_path: "gltf/shared.glb".to_owned(), asset_target, building_preset_id: None,
             courtyard: None, translation: [0.0; 3], height_mode: ScenePlacementHeightMode::FixedHeight,
-            terrain_offset: 0.0, yaw_degrees: 0.0, scale: [1.0; 3], water_surfaces: Vec::new(),
+            terrain_offset: 0.0, yaw_degrees: 0.0, scale: [1.0; 3],
         };
         let mut app = App::new();
         app.init_resource::<PlacementInstanceIndex>()

@@ -84,7 +84,6 @@ fn fixture() -> (crate::authoring::EditorSceneDraft, Transaction) {
                 Arc::new(TerrainCanvas {
                     identity: Some(identity),
                     vegetation: Some(SceneVegetationAsset {
-                        model_surfaces: Vec::new().into(),
                         scene_id: draft.scene_id.clone(),
                         schema_version: SCENE_SCHEMA_VERSION,
                         authoring: Some(
@@ -725,7 +724,7 @@ fn install_history(app: &mut App) {
     .init_resource::<crate::authoring::surface_layer_edit::SurfaceLayerEditTask>()
     .init_resource::<SurfaceBrushStroke>()
     .init_resource::<WaterBrushStroke>()
-    .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>()
+    .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>()
     .init_resource::<WaterFileHandoff>()
     .add_systems(
         Update,

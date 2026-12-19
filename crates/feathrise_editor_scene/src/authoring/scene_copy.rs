@@ -126,13 +126,11 @@ pub(crate) fn copy_scene(
         for root in paths.roots() {
             owned.create(&asset_root.join(&root.target))?;
         }
-        let mut documents = content::Documents::new(&paths, source, &target, roles.as_deref());
+        let documents = content::Documents::new(&paths, source, &target, roles.as_deref());
         for file in entries.iter().filter(|entry| entry.directory) {
             file.create_directory(&asset_root)?;
         }
-        // 按作者文档找出模型植被块。先重绑属主及内容地址，再复制引用这些块的文档。
-        let model_blocks = documents.copy_model_blocks(&entries, cancelled)?;
-        for (_, file) in entries.iter().enumerate().filter(|(index, entry)| !entry.directory && !model_blocks.contains(index)) {
+    for file in entries.iter().filter(|entry| !entry.directory) {
             check_cancelled(cancelled)?;
             documents.copy_file(file, cancelled)?;
         }

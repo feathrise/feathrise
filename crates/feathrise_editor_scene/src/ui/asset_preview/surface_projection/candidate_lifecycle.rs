@@ -17,7 +17,8 @@ use super::{CandidateSource, CandidateSurface, NodeSurfaceCandidate, NodeSurface
 pub(crate) enum CandidateProgress { Pending, Ready, Unchanged }
 
 mod gesture;
-pub(crate) use gesture::{GestureUpdate, confirmed_status};
+pub(crate) use gesture::Gesture;
+use gesture::Receipt;
 mod positions;
 
 impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateSlot<I, M> {
@@ -113,10 +114,11 @@ pub(crate) struct CandidateSlot<I, M> {
     pub(super) loading: Option<CandidateLifecycle<I, M>>,
     pub(super) visible: Option<CandidateLifecycle<I, M>>,
     pub(super) retiring: Option<CandidateLifecycle<I, M>>,
+    receipt: Option<Receipt<I>>,
 }
 
 impl<I, M> Default for CandidateSlot<I, M> {
-    fn default() -> Self { Self { loading: None, visible: None, retiring: None } }
+    fn default() -> Self { Self { loading: None, visible: None, retiring: None, receipt: None } }
 }
 
 impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateSlot<I, M> {
@@ -124,7 +126,10 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateSlot<I, M> {
     pub(crate) fn loading_mut(&mut self) -> Option<&mut CandidateLifecycle<I, M>> { self.loading.as_mut() }
     pub(crate) fn visible(&self) -> Option<&CandidateLifecycle<I, M>> { self.visible.as_ref() }
     pub(crate) fn retiring(&self) -> bool { self.retiring.is_some() }
-    pub(crate) fn take_visible(&mut self) -> Option<CandidateLifecycle<I, M>> { self.visible.take() }
+    pub(crate) fn take_visible(&mut self) -> Option<CandidateLifecycle<I, M>> {
+        self.invalidate_gesture();
+        self.visible.take()
+    }
 
     /// 旧候选即使还在等待退休槽，也要立即通知后台停止准备。
     pub(crate) fn cancel_loading(&self) {
@@ -146,7 +151,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateSlot<I, M> {
 
     pub(crate) fn retire_visible(&mut self) -> bool {
         if self.retiring.is_some() { return false; }
-        self.retiring = self.visible.take();
+        self.retiring = self.take_visible();
         true
     }
 
@@ -186,13 +191,14 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateSlot<I, M> {
             || !paired_visibility_matches(world, previous, showing)
         { return Err("原画面已变化或被接管".into()); }
         self.loading.as_mut().ok_or("候选表面尚未准备")?.reveal(world, previous)?;
-        self.retiring = self.visible.take();
+        self.retiring = self.take_visible();
         self.visible = self.loading.take();
         Ok(())
     }
 
     /// 取消时恢复原表面；调用方先证明该表面仍归属于原实例。
     pub(crate) fn restore(&mut self, world: &mut World, fallback: Entity) -> Result<(), String> {
+        self.invalidate_gesture();
         let Some(visible) = self.visible.as_ref() else { return Ok(()); };
         let body = visible.body.as_ref().ok_or("已显示候选已失效")?;
         if world.get_entity(body.surface.node).is_err() { return Ok(()); }
@@ -594,7 +600,7 @@ mod tests {
         let loading = CandidateLifecycle::new_cancellable((), task, cancel.clone());
         let retiring = CandidateLifecycle { identity: (), task: None, cancel: None, body: None,
             unchanged: false, retiring_parent_cursor: None, retiring_error: None };
-        let mut slot = CandidateSlot { loading: Some(loading), retiring: Some(retiring), visible: None };
+        let mut slot = CandidateSlot { loading: Some(loading), retiring: Some(retiring), ..default() };
         let mut world = World::new();
         assert!(!slot.sync_gesture(&mut world, None, false, Entity::PLACEHOLDER).unwrap());
         assert!(slot.loading().is_some(), "旧退休槽仍应持有自己的资源");
@@ -731,7 +737,8 @@ mod tests {
         assert_eq!(world.get::<ChildOf>(source).unwrap().parent(), base.group);
     }
 
-    pub(super) fn single_fixture<I>(identity: I) -> (App, NodeSurfaces, CandidateLifecycle<I, ()>, Entity, Entity) {
+    pub(super) fn single_fixture<I>(identity: I) -> (App, NodeSurfaces,
+        CandidateLifecycle<I, Option<Arc<feathrise_editor_animation_model::data::AnimationDocument>>>, Entity, Entity) {
         let mut app = App::new();
         // 让真实 AssetEventSystems 位于两个收口系统之间。缺少它时任何 Mesh 写入都会使全部凭据失效。
         app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<Mesh>();
@@ -758,7 +765,7 @@ mod tests {
             source, source_mesh: mesh.clone(), child: Some(child), index: 0, mesh, preview: None, bounds, versions,
         });
         let candidate = CandidateLifecycle { identity, task: None, cancel: None,
-            body: Some(CandidateBody { surface, asset: MeshCandidateAsset::test_asset(), metadata: () }),
+            body: Some(CandidateBody { surface, asset: MeshCandidateAsset::test_asset(), metadata: None }),
             unchanged: false, retiring_parent_cursor: None, retiring_error: None };
         (app, base, candidate, source, child)
     }
@@ -841,7 +848,8 @@ mod tests {
         let world = app.world_mut();
         world.increment_change_tick();
         let unrelated = world.resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
-        assert!(matches!(slot.adopt_gesture(world, &base, base.group, 0, &()).unwrap(), GestureUpdate::Pending));
+        slot.adopt_gesture(world, &base, base.group, 0, &()).unwrap();
+        assert!(matches!(slot.gesture(|_| true), Gesture::Pending));
         assert!(slot.loading().is_some() && !slot.retiring());
         assert_eq!(world.get::<Visibility>(base.group), Some(&Visibility::Inherited));
         assert_eq!(world.get::<Visibility>(group), Some(&Visibility::Hidden));
@@ -851,7 +859,8 @@ mod tests {
         assert!(slot.loading().unwrap().readiness(world, &base, false).unwrap());
         // 旧文件入口只处理 Ok(false)，单图元的 Err 曾在这里被放行。
         world.entity_mut(child).insert(Mesh3d(unrelated));
-        assert!(matches!(slot.adopt_gesture(world, &base, base.group, 0, &()).unwrap(), GestureUpdate::Failed(_)));
+        slot.adopt_gesture(world, &base, base.group, 0, &()).unwrap();
+        assert!(matches!(slot.gesture(|_| true), Gesture::Failed(_)));
         assert!(slot.retiring() && slot.visible().is_none());
         assert_eq!(world.get::<Visibility>(base.group), Some(&Visibility::Inherited));
         assert_eq!(world.get::<Visibility>(group), Some(&Visibility::Hidden));
@@ -859,23 +868,32 @@ mod tests {
 
     #[test]
     fn shared_gesture_proof_expires_and_commit_holds_the_last_valid_picture_until_release() {
-        let (mut app, base, candidate, _, child) = single_fixture(3_u64);
+        let (mut app, base, mut candidate, _, child) = single_fixture(3_u64);
+        let document = super::super::tests::document();
+        candidate.body.as_mut().unwrap().metadata = Some(document.clone());
         let group = candidate.group().unwrap();
         let mut slot = CandidateSlot { loading: Some(candidate), ..default() };
         let world = app.world_mut();
-        assert!(matches!(slot.adopt_gesture(world, &base, base.group, 0, &3).unwrap(), GestureUpdate::Visible));
-        assert!(matches!(slot.gesture_proof(world, &base, &4).unwrap(), GestureUpdate::Pending));
+        slot.adopt_gesture(world, &base, base.group, 0, &3).unwrap();
+        let current = |ticket: &u64| *ticket == 3;
+        assert!(matches!(slot.gesture(current), Gesture::Visible(after) if Arc::ptr_eq(&after, &document)));
+        assert!(matches!(slot.gesture(|ticket| *ticket == 4), Gesture::Pending));
+        slot.verify_gesture(world, None).unwrap();
+        assert!(matches!(slot.gesture(current), Gesture::Pending), "来源凭据暂缺时只能保留画面");
         assert!(!slot.sync_gesture(world, None, true, base.group).unwrap());
         assert_eq!(world.get::<Visibility>(group), Some(&Visibility::Inherited));
         assert_eq!(world.get::<Visibility>(base.group), Some(&Visibility::Hidden));
         world.increment_change_tick();
         let _unrelated = world.resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
-        assert!(matches!(slot.gesture_proof(world, &base, &3).unwrap(), GestureUpdate::Pending));
+        slot.verify_gesture(world, Some((&base, &3))).unwrap();
+        assert!(matches!(slot.gesture(current), Gesture::Pending));
         app.update();
         let world = app.world_mut();
-        assert!(matches!(slot.gesture_proof(world, &base, &3).unwrap(), GestureUpdate::Visible));
+        slot.verify_gesture(world, Some((&base, &3))).unwrap();
+        assert!(matches!(slot.gesture(current), Gesture::Visible(after) if Arc::ptr_eq(&after, &document)));
         world.entity_mut(child).insert(Transform::from_xyz(2.0, 0.0, 0.0));
-        assert!(slot.gesture_proof(world, &base, &3).is_err());
+        assert!(slot.verify_gesture(world, Some((&base, &3))).is_err());
+        assert!(matches!(slot.gesture(current), Gesture::Pending));
         assert!(!slot.sync_gesture(world, None, false, base.group).unwrap());
         assert!(slot.retiring() && slot.visible().is_none());
         assert_eq!(world.get::<Visibility>(group), Some(&Visibility::Hidden));
@@ -894,13 +912,17 @@ mod tests {
         assert!(slot.sync_gesture(world, Some(&2), false, base.group).unwrap());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            match slot.prepare_gesture(world, &base, base.group, 0, 2, None, 1, |_| async { Ok(None) }) {
-                GestureUpdate::Pending => std::thread::yield_now(),
-                GestureUpdate::Unchanged => break,
+            slot.prepare_gesture(world, &base, base.group, 0, 2, None, 1, |_| async { Ok(None) });
+            match slot.gesture(|ticket| *ticket == 2) {
+                Gesture::Pending => std::thread::yield_now(),
+                Gesture::Unchanged => break,
                 _ => panic!("无变化手势不能产生可见草稿或失败回执"),
             }
             assert!(std::time::Instant::now() < deadline);
         }
+        assert!(matches!(slot.gesture(|ticket| *ticket == 1), Gesture::Pending));
+        slot.sync_gesture(world, Some(&3), false, base.group).unwrap();
+        assert!(matches!(slot.gesture(|ticket| *ticket == 2), Gesture::Pending));
         assert!(slot.visible().is_none() && slot.loading().is_none() && slot.retiring());
         assert_eq!(world.get::<Visibility>(group), Some(&Visibility::Hidden));
         assert_eq!(world.get::<Visibility>(base.group), Some(&Visibility::Inherited));
@@ -918,7 +940,7 @@ mod tests {
         let mut slot = CandidateSlot { loading: Some(CandidateLifecycle::from_visible(2_u64,
             MeshCandidateAsset::test_asset(), next, node, "next")),
             visible: Some(CandidateLifecycle::from_visible(1_u64,
-                MeshCandidateAsset::test_asset(), old, node, "old")), retiring: None };
+                MeshCandidateAsset::test_asset(), old, node, "old")), ..default() };
         assert_eq!(world.get::<Visibility>(old), Some(&Visibility::Inherited));
         assert_eq!(world.get::<Visibility>(next), Some(&Visibility::Hidden));
         slot.publish(&mut world, original).unwrap();
@@ -959,7 +981,7 @@ mod tests {
             let mut slot = CandidateSlot { loading: Some(CandidateLifecycle::from_visible(2_u64,
                 MeshCandidateAsset::test_asset(), next, node, ())),
                 visible: Some(CandidateLifecycle::from_visible(1_u64,
-                    MeshCandidateAsset::test_asset(), old, node, ())), retiring: None };
+                    MeshCandidateAsset::test_asset(), old, node, ())), ..default() };
             match change {
                 0 => { world.entity_mut(old).insert(ChildOf(other)); }
                 1 => { world.entity_mut(old).insert(NodeSurfaceCandidate { node: other }); }

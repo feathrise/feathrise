@@ -94,9 +94,6 @@ pub(super) fn request_save_selection(
                 if record.courtyard.is_some() {
                     return Err(format!("资产{id}已属于院落；请先选择未编组的房屋与装饰")); // 不暗中拆散旧院落。
                 }
-                if !record.water_surfaces.is_empty() {
-                    return Err(format!("资产{id}带有整网格水语义，暂不能作为院落成员")); // 克隆前拒绝大水体节点列表。
-                }
                 if let Some(building_id) = record.building_preset_id.as_deref() {
                     let building_registry = building_registry.as_deref().ok_or_else(|| {
                         format!("保存建筑成员需先加载{BUILDING_PRESET_CATALOG_ASSET_PATH}")

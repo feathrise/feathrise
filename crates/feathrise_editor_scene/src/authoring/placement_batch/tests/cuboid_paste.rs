@@ -11,7 +11,6 @@ fn cubes() -> (App, Entity) {
     {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         let draft = session.draft.as_mut().unwrap();
-        draft.placement_water_surface_count = 0;
         for (index, record) in draft.placements.placements.iter_mut().enumerate() {
             record.asset_path.clear();
             record.asset_target = ScenePlacementAssetTarget::Cuboid {
@@ -20,7 +19,6 @@ fn cubes() -> (App, Entity) {
                 roughness_milli: 700,
                 collision: true,
             };
-            record.water_surfaces.clear();
             record.translation = [4.0 + index as f32 * 2.0, 5.0 + index as f32 * 3.0, 5.0];
             record.scale[1] = if index == 0 { 1.5 } else { 2.0 };
             record.height_mode = ScenePlacementHeightMode::FollowTerrain;

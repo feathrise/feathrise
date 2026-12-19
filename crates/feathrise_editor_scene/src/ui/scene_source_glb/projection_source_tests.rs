@@ -353,7 +353,7 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     // 首根无 WorldInstance 不能挡住后面的有效根。批次在根就绪后才激活时，
     // 目录和 WorldInstance 均未改变，只有活动门换代，已耗尽的组仍须重新发现同伴。
     app.init_resource::<ScenePlacementGateEpoch>()
-        .add_observer(crate::ui::placement_water::register_placement_instance_root);
+        .add_observer(crate::ui::placement_instances::register_placement_instance_root);
     let unavailable = app.world_mut().spawn_empty().id();
     for (i, root) in [unavailable, roots[0], roots[1]].into_iter().enumerate() {
         let mut record = fixture::record();

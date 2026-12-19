@@ -690,7 +690,7 @@ pub(super) fn advance(
             let animation = world.resource::<super::AnimationEditorState>();
             let session = animation.sessions.get(&run.assets.join(PATH));
             let preview = world.resource::<super::AssetPreviewState>();
-            let ready = session.is_some_and(|session| modeling_document_ready(preview, &session.document));
+            let ready = session.is_some_and(|session| modeling_document_ready(world, &session.document));
             // 验收失败时保留每个恢复条件的状态，区分真实画面、历史和版本凭据。
             run.steps.insert("standalone_glb_mesh_cancel_diagnostic".into(), json!({
                 "moving": moving, "visible_mesh_present": positions.is_some(),
@@ -698,7 +698,8 @@ pub(super) fn advance(
                 "history_cursor": session.map(|session| session.cursor), "expected_cursor": run.author.mesh_cursor,
                 "animation_busy": animation.busy(), "modeling_document_ready": ready,
                 "modeling_surface_active": preview.modeling_surface_active,
-                "gesture_present": preview.displayed_gesture.is_some(), "status": preview.status,
+                "gesture_present": world.resource::<super::super::surface_projection::SurfaceProjection>().showing_gesture(),
+                "status": preview.status,
             }));
             if moving || positions.as_ref() != Some(&run.author.mesh_before) || animation.busy()
                 || session.is_none_or(|session| session.cursor != run.author.mesh_cursor) || !ready { return Ok(None); }
@@ -727,7 +728,7 @@ pub(super) fn advance(
             let animation = world.resource::<super::AnimationEditorState>();
             let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
             if animation.busy() || session.cursor != run.author.mesh_cursor + 1
-                || !modeling_document_ready(world.resource::<super::AssetPreviewState>(), &session.document) {
+                || !modeling_document_ready(world, &session.document) {
                 return Ok(None);
             }
             let Some(positions) = reopened_positions(world) else { return Ok(None); };
@@ -747,7 +748,7 @@ pub(super) fn advance(
             let animation = world.resource::<super::AnimationEditorState>();
             let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
             if animation.busy() || session.cursor != run.author.mesh_cursor
-                || !modeling_document_ready(world.resource::<super::AssetPreviewState>(), &session.document)
+                || !modeling_document_ready(world, &session.document)
             { return Ok(None); }
             if reopened_positions(world).is_none_or(|positions| positions != run.author.mesh_before) { return Ok(None); }
             key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
@@ -763,7 +764,7 @@ pub(super) fn advance(
             let animation = world.resource::<super::AnimationEditorState>();
             let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
             if animation.busy() || session.cursor != run.author.mesh_cursor + 1
-                || !modeling_document_ready(world.resource::<super::AssetPreviewState>(), &session.document)
+                || !modeling_document_ready(world, &session.document)
             { return Ok(None); }
             if reopened_positions(world).is_none_or(|positions| positions != run.author.mesh_after) { return Ok(None); }
             let state = world.resource::<MeshEditState>();
@@ -808,7 +809,7 @@ pub(super) fn advance(
             let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
             if animation.busy() || session.cursor != run.author.mesh_cursor + 1
                 || world.resource::<MeshEditState>().moving()
-                || !modeling_document_ready(world.resource::<super::AssetPreviewState>(), &session.document)
+                || !modeling_document_ready(world, &session.document)
                 || reopened_positions(world).is_none_or(|positions| positions != run.author.mesh_after)
             { return Ok(None); }
             Stage::MeshTopologyMore { second: true }
@@ -818,7 +819,7 @@ pub(super) fn advance(
             let animation = world.resource::<super::AnimationEditorState>();
             let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
             let preview = world.resource::<super::AssetPreviewState>();
-            let ready = modeling_document_ready(preview, &session.document);
+            let ready = modeling_document_ready(world, &session.document);
             // 记录确认后的真实显示和历史，超时不能把事务失败误报成界面加载缓慢。
             run.steps.insert("standalone_glb_topology_commit_diagnostic".into(), json!({
                 "history_cursor": session.cursor, "expected_cursor": run.author.mesh_cursor + 2,
@@ -845,7 +846,7 @@ pub(super) fn advance(
             let animation = world.resource::<super::AnimationEditorState>();
             let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
             if animation.busy() || session.cursor != run.author.mesh_cursor + 1
-                || !modeling_document_ready(world.resource::<super::AssetPreviewState>(), &session.document)
+                || !modeling_document_ready(world, &session.document)
                 || reopened_positions(world).is_none_or(|positions| positions != run.author.mesh_after)
             { return Ok(None); }
             key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
@@ -861,7 +862,7 @@ pub(super) fn advance(
             let animation = world.resource::<super::AnimationEditorState>();
             let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
             if animation.busy() || session.cursor != run.author.mesh_cursor + 2
-                || !modeling_document_ready(world.resource::<super::AssetPreviewState>(), &session.document)
+                || !modeling_document_ready(world, &session.document)
                 || reopened_positions(world).is_none_or(|positions| positions != run.author.mesh_topology)
             { return Ok(None); }
             run.steps.insert("standalone_glb_mesh_subdivision".into(), json!({
@@ -958,9 +959,10 @@ pub(super) fn active_file(world: &World, path: &str) -> Option<u64> {
 }
 
 /// 建模期间基础表面本就接管显示；验收必须检查相同文档且手势已经退场。
-pub(super) fn modeling_document_ready(preview: &super::AssetPreviewState,
+pub(super) fn modeling_document_ready(world: &World,
     document: &std::sync::Arc<feathrise_editor_animation_model::data::AnimationDocument>) -> bool {
-    preview.displayed_gesture.is_none() && preview.modeling_base_document(document).is_some()
+    !world.resource::<super::super::surface_projection::SurfaceProjection>().showing_gesture()
+        && world.resource::<super::AssetPreviewState>().modeling_base_document(document).is_some()
 }
 
 fn panel_pixels(world: &World, entity: Entity) -> Option<[[f32; 2]; 2]> {

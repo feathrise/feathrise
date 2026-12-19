@@ -66,7 +66,7 @@ fn overlaps(faces: &[(usize, Triangle)]) -> MeshSelection {
         let [a, b, c] = faces[i].1.map(|p| p.as_vec2().extend(0.));
         Bounds::point(a).include(b).include(c)
     };
-    let index = ScreenIndex::new(faces.len(), bounds);
+    let index = ScreenIndex::new(faces.len(), &Default::default(), bounds).expect("UV 索引没有取消来源");
     let mut found = MeshSelection::default();
     for (i, &(face, triangle)) in faces.iter().enumerate() {
         if found.contains(face) {

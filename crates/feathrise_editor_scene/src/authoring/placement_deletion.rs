@@ -7,7 +7,7 @@ use feathrise_scene_content::SceneId;
 use feathrise_scene::ScenePlacementInstance;
 
 use super::EditorAuthoringSession;
-use crate::{components::EditorPlacedAsset, ui::placement_water::PlacementInstanceIndex};
+use crate::{components::EditorPlacedAsset, ui::placement_instances::PlacementInstanceIndex};
 
 mod components;
 mod preparation;

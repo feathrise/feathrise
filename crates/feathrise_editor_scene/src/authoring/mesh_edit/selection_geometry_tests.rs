@@ -1,6 +1,7 @@
 //! 模式键、全选与直接启动变换共用生产选区及其网格快照。
 
 use super::*;
+use super::super::geometry::selection_center;
 use crate::authoring::mesh_edit::mesh_geometry::native_edit_mesh;
 use std::time::{Duration, Instant};
 
@@ -40,7 +41,7 @@ fn repeated_edge_mode_keeps_only_the_two_opposite_edges_and_their_cached_pivot()
     assert_eq!(state.cached_origin(&mesh), Some(Vec3::new(0.5, 0.5, 0.0)));
     let vertices = state.pivot.as_ref().unwrap().vertices.clone();
     state.change_selection(&mesh, MeshElementKind::Edge, false);
-    assert!(mesh.convert_selection(state.kind, state.kind, &opposite).same_snapshot(&opposite));
+    assert!(mesh.convert_selection(state.kind, state.kind, &opposite, &Default::default()).unwrap().same_snapshot(&opposite));
     assert!(state.selected.same_snapshot(&opposite));
     assert!(state.pivot.as_ref().unwrap().vertices.same_snapshot(&vertices));
     assert!(state.jobs.waiting().is_none());
@@ -63,6 +64,17 @@ fn empty_and_sparse_picks_are_local_even_on_large_meshes() {
     assert_eq!(high.iter().collect::<Vec<_>>(), [usize::MAX - 1]);
     assert!(high.fits(usize::MAX));
     assert!(!high.fits(usize::MAX - 1));
+}
+
+#[test]
+fn cancelled_selection_never_publishes_partial_vertices_or_pivots() {
+    let mesh = separated_triangles(IMMEDIATE_VERTICES + 1);
+    let cancel = AtomicBool::new(true);
+    let all = mesh.all(MeshElementKind::Face);
+    assert!(MeshSelection::all_checked(mesh.count(MeshElementKind::Face), &cancel).is_err());
+    assert!(mesh.convert_selection(MeshElementKind::Face, MeshElementKind::Edge, &all, &cancel).is_err());
+    assert!(SelectionGeometry::build(&mesh, MeshElementKind::Face, all, false, &cancel).is_err());
+    assert!(selection_center_checked(&mesh.vertices, &MeshSelection::single(0), &cancel).is_err());
 }
 
 #[test]

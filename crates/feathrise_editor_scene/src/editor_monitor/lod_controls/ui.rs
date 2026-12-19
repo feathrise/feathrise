@@ -296,6 +296,6 @@ mod tests {
                 world.get::<Node>(root).map(|node| node.display),
                 Some(expected)
             ); // 锁定页面与布局显隐。
-        } // 完成十七页遍历。
+        } // 完成所有页遍历。
     } // 完成F4逐档控件覆盖回归。
 } // 结束F4逐档UI测试。

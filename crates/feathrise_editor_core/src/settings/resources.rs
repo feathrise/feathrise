@@ -13,8 +13,6 @@ pub struct SceneEditorScrubSensitivities {
     pub brush_strength: f32,                  // 笔刷强度的线性拖动倍率。
     pub terrain_speed: f32,                   // 雕刻速度的相对指数拖动倍率。
     pub water_level: f32,                     // 静止水位的米制线性拖动倍率。
-    pub mesh_water_flow_speed: f32,           // Blender整网格水体流速的线性拖动倍率。
-    pub mesh_water_height_offset: f32,        // Blender整网格水体世界高度偏移的米制拖动倍率。
     pub placement_translation: f32,           // 显式资产三轴世界平移共用的米制拖动倍率。
     pub placement_rotation: f32,              // 显式资产Y轴旋转角的拖动倍率。
     pub placement_scale: f32,                 // 显式资产三轴缩放共用的拖动倍率。
@@ -49,8 +47,6 @@ pub enum SceneEditorScrubField {
     BrushStrength,                // 笔刷强度。
     TerrainSpeed,                 // 地形雕刻速度。
     WaterLevel,                   // 静止水位。
-    MeshWaterFlowSpeed,           // 整网格水体流速。
-    MeshWaterHeightOffset,        // 整网格水体世界高度偏移。
     PlacementTranslation,         // 显式资产世界平移。
     PlacementRotation,            // 显式资产Y轴旋转。
     PlacementScale,               // 显式资产三轴缩放。
@@ -78,15 +74,13 @@ pub enum SceneEditorScrubField {
 
 impl SceneEditorScrubField {
     // 集中维护字段全集，方便默认值和往返测试覆盖新增变体。
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 28] = [
         // 声明顺序与编辑器功能分组一致。
         Self::BrushSpacing,
         Self::BrushRadius,                  // 笔刷大小键。
         Self::BrushStrength,                // 笔刷强度键。
         Self::TerrainSpeed,                 // 地形速度键。
         Self::WaterLevel,                   // 静止水位键。
-        Self::MeshWaterFlowSpeed,           // 整网格水体流速键。
-        Self::MeshWaterHeightOffset,        // 整网格水体高度键。
         Self::PlacementTranslation,         // 显式资产平移键。
         Self::PlacementRotation,            // 显式资产旋转键。
         Self::PlacementScale,               // 显式资产缩放键。
@@ -124,8 +118,6 @@ impl SceneEditorScrubSensitivities {
             SceneEditorScrubField::BrushStrength => self.brush_strength, // 读取笔刷强度倍率。
             SceneEditorScrubField::TerrainSpeed => self.terrain_speed, // 读取地形速度倍率。
             SceneEditorScrubField::WaterLevel => self.water_level,   // 读取静止水位倍率。
-            SceneEditorScrubField::MeshWaterFlowSpeed => self.mesh_water_flow_speed, // 读取整网格水体流速倍率。
-            SceneEditorScrubField::MeshWaterHeightOffset => self.mesh_water_height_offset, // 读取整网格水体高度倍率。
             SceneEditorScrubField::PlacementTranslation => self.placement_translation, // 读取显式资产平移倍率。
             SceneEditorScrubField::PlacementRotation => self.placement_rotation, // 读取显式资产旋转倍率。
             SceneEditorScrubField::PlacementScale => self.placement_scale, // 读取显式资产缩放倍率。
@@ -165,10 +157,6 @@ impl SceneEditorScrubSensitivities {
             SceneEditorScrubField::BrushStrength => self.brush_strength = sensitivity, // 写入笔刷强度倍率。
             SceneEditorScrubField::TerrainSpeed => self.terrain_speed = sensitivity, // 写入地形速度倍率。
             SceneEditorScrubField::WaterLevel => self.water_level = sensitivity, // 写入静止水位倍率。
-            SceneEditorScrubField::MeshWaterFlowSpeed => self.mesh_water_flow_speed = sensitivity, // 写入整网格水体流速倍率。
-            SceneEditorScrubField::MeshWaterHeightOffset => {
-                self.mesh_water_height_offset = sensitivity
-            } // 写入整网格水体高度倍率。
             SceneEditorScrubField::PlacementTranslation => self.placement_translation = sensitivity, // 写入显式资产平移倍率。
             SceneEditorScrubField::PlacementRotation => self.placement_rotation = sensitivity, // 写入显式资产旋转倍率。
             SceneEditorScrubField::PlacementScale => self.placement_scale = sensitivity, // 写入显式资产缩放倍率。
@@ -220,8 +208,6 @@ impl Default for SceneEditorScrubSensitivities {
             brush_strength: 1.0,                  // 一倍使用每像素一个百分点的标准手感。
             terrain_speed: 1.0,                   // 一倍使用雕刻速度字段声明的标准指数手感。
             water_level: 1.0,                     // 一倍使用每像素零点一米的标准手感。
-            mesh_water_flow_speed: 1.0,           // 一倍使用整网格水体流速的标准线性手感。
-            mesh_water_height_offset: 1.0,        // 一倍使用整网格水体高度的标准米制手感。
             placement_translation: 1.0,           // 一倍使用显式资产世界平移的标准米制手感。
             placement_rotation: 1.0,              // 一倍使用显式资产Y轴角度的标准手感。
             placement_scale: 1.0,                 // 一倍使用显式资产三轴缩放的标准手感。

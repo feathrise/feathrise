@@ -15,8 +15,6 @@ fn identity_app(legacy_patch: bool) -> (App, Entity, Entity) {
             draft.manifest.terrains = None;
             draft.manifest.terrain.kind = SceneTerrainKind::SparseClipmap;
             draft.placements.placements[0].terrain_patch = Some(ScenePlacementTerrainPatch::default());
-            draft.placements.placements[0].water_surfaces.clear();
-            draft.placement_water_surface_count = 0;
         }
         (draft.scene_id.clone(), draft.placements.placements[0].clone(), draft.manifest.world_bounds().unwrap())
     };
@@ -141,8 +139,8 @@ fn single_runtime_candidate_progress_keeps_one_drag_and_one_history() {
 fn single_runtime_adoption_cancels_instead_of_retargeting_new_formal_root() {
     for legacy_patch in [false, true] {
         let (mut app, old, node) = identity_app(legacy_patch);
-        app.add_observer(crate::ui::placement_water::register_placement_instance_root)
-            .add_observer(crate::ui::placement_water::unregister_placement_instance_root);
+        app.add_observer(crate::ui::placement_instances::register_placement_instance_root)
+            .add_observer(crate::ui::placement_instances::unregister_placement_instance_root);
         let before = draft_record(&app).clone();
         let map = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
         let original = *app.world().get::<Transform>(old).unwrap();
@@ -181,7 +179,7 @@ fn single_runtime_adoption_cancels_instead_of_retargeting_new_formal_root() {
         assert_eq!(app.world().get::<ChildOf>(formal).unwrap().parent(), formal_parent);
         let formal_instance = app.world().get::<ScenePlacementInstance>(formal).unwrap();
         assert_eq!(formal_instance.authoring_version(), formal_version);
-        assert!(formal_instance.matches_record(&map, &before, &before.water_surfaces));
+        assert!(formal_instance.matches_record(&map, &before));
         assert_eq!(app.world().get::<Transform>(old), Some(&old_pose));
         if legacy_patch {
             assert_eq!(app.world().get::<Visibility>(formal), Some(&Visibility::Inherited));
@@ -202,7 +200,7 @@ fn single_runtime_adoption_cancels_instead_of_retargeting_new_formal_root() {
             assert_eq!(app.world().get::<ChildOf>(preview).map(ChildOf::parent), preview_parent);
             let instance = app.world().get::<ScenePlacementInstance>(preview).unwrap();
             assert!(instance.is_active());
-            assert!(instance.matches_record(&map, &before, &before.water_surfaces));
+            assert!(instance.matches_record(&map, &before));
             assert_ne!(instance.authoring_version(), formal_version);
             assert_ne!(instance.authoring_version(), preview_version,
                 "取消后根应证明恢复的权威记录，不能沿用拖动候选身份");

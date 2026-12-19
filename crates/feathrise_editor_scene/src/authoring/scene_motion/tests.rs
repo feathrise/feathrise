@@ -231,8 +231,7 @@ fn region_survives_empty_and_keyed_clip_saves_and_stays_on_its_original_clip() {
 
 fn scene() -> (ScenePlacementsAsset, Vec<u8>) {
     let mut draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
-    let mut record = crate::viewport::placement_move::interaction_tests::record();
-    record.water_surfaces.clear();
+    let record = crate::viewport::placement_move::interaction_tests::record();
     draft.placements.placements.push(record);
     let bytes = write_scene_placements_glb(&draft.placements, PATH, None).unwrap();
     (draft.placements, bytes)

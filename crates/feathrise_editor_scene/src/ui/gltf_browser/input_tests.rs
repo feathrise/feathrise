@@ -12,7 +12,7 @@ fn mesh(id: &str) -> EditorGltfMeshSelection {
         mesh_index: Some(0),
         node_index: None,
         valid: true,
-        orphaned_water_binding: false, empty_source_folder: false,
+        empty_source_folder: false,
     }
 }
 
@@ -30,7 +30,7 @@ fn placement_arrows_and_icons_expand_while_names_select() {
         id: id.into(), asset_path: "gltf/scene-tree-input-fixture.glb".into(), asset_target: default(),
         collision_layer: Default::default(), mesh_lod: None, terrain_binding: None, building_preset_id: None, courtyard: None, terrain_patch: None,
         translation: [0.0; 3], height_mode: ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.0,
-        yaw_degrees: 0.0, scale: [1.0; 3], water_surfaces: Vec::new(),
+        yaw_degrees: 0.0, scale: [1.0; 3],
     };
     let [first_clip, second_clip] = {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
@@ -241,8 +241,8 @@ fn scene_tree_click_switches_root_and_mesh_rows_without_changing_the_viewport_to
             expandable: false,
             glb: true,
         }),
-        (ViewportMode::Rotate, EditorGltfBrowserEntryKind::FileContent(row)),
-        (ViewportMode::Scale, EditorGltfBrowserEntryKind::MissingWaterBinding),
+        (ViewportMode::Rotate, EditorGltfBrowserEntryKind::FileContent(row.clone())),
+        (ViewportMode::Scale, EditorGltfBrowserEntryKind::FileContent(row)),
     ] {
         let mut editor = SceneEditorState { open: true, ..default() };
         let mut tools = ViewportModeState::default();
@@ -411,7 +411,7 @@ fn scene_file_click_shows_author_fields_only_for_placement_and_bound_source_node
         assert_eq!(inspection.item, file.index.get(raw).unwrap().content_item());
         assert_eq!((&properties.name, properties.kind, properties.section, &properties.fields, properties.local, properties.action),
             (&expected.name, expected.kind, expected.section, &expected.fields, expected.local, expected.action));
-        // 属性、视口工具和已聚焦的数值框复核同一作者对象，文件内容仍保留自己的所有者与水面绑定。
+        // 属性、视口工具和已聚焦的数值框复核同一作者对象。
         let editor = world.resource::<SceneEditorState>();
         let session = world.resource::<EditorAuthoringSession>();
         let placement_editable = instance.is_none() && kind == Kind::Node && index == 0;
@@ -535,7 +535,6 @@ fn static_patch_selection_scene_tree_click_publishes_world_anchor_and_rejects_di
             let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
             let draft = session.draft.as_mut().unwrap();
             let record = &mut draft.placements.placements[0];
-            record.water_surfaces.clear();
             record.terrain_patch = Some(ScenePlacementTerrainPatch { terrain_id: Some(source.id.clone()), ..default() });
             let world = source.transform.as_transform().transform_point(Vec3::from_array(record.translation));
             let id = record.id.clone();

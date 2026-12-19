@@ -17,7 +17,7 @@ use crate::{
         building_presets::BuildingPlacementControls, courtyard::CourtyardUiState,
         gltf_browser::EditorGltfBrowserState,
         numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard,
-        placement_transform::PlacementTransformInputState, placement_water::PlacementInstanceIndex,
+        placement_transform::PlacementTransformInputState, placement_instances::PlacementInstanceIndex,
         text_input::EditorTextInputGuard,
     },
     viewport::{

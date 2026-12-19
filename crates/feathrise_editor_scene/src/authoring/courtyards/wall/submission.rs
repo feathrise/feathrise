@@ -63,20 +63,19 @@ impl WallSubmission {
         let mut records = std::mem::take(&mut self.prefix);
         if records.len() != self.source.len { return Err("围墙的原摆放快照尚未完整".into()); }
         let bounds = self.source.bounds.ok_or("铺设围墙时场景世界范围无效")?;
-        let water_count = validated_append(&records, &added, self.source.water_count, false, &id.scene_id, bounds, None)?;
+        validated_append(&records, &added, &id.scene_id, bounds, None)?;
         let history = Arc::new(CourtyardBatchChange::for_wall(added, self.source.len)?);
         records.try_reserve_exact(history.added.len()).map_err(|_| "无法分配围墙摆放记录")?;
         records.extend_from_slice(&history.added);
         let updates = history.added.iter().cloned().enumerate().map(|(i, record)| (self.source.len + i, record, true));
         let visuals = PendingVisualSync::prepare(id.scene_id.clone(), id.structure_revision.wrapping_add(1), updates);
-        self.ready = Some(WallAddition { records, water_count, history, visuals });
+        self.ready = Some(WallAddition { records, history, visuals });
         Ok(())
     }
 }
 
 pub(in crate::authoring::courtyards) struct WallAddition {
     records: Vec<ScenePlacementRecord>,
-    water_count: usize,
     history: Arc<CourtyardBatchChange>,
     visuals: PendingVisualSync,
 }
@@ -87,7 +86,6 @@ impl WallAddition {
         state: &mut CourtyardAuthoringState) -> Vec<ScenePlacementRecord> {
         let draft = session.draft.as_mut().expect("已核对当前场景");
         let previous = std::mem::replace(&mut draft.placements.placements, self.records);
-        draft.placement_water_surface_count = self.water_count;
         session.push_bounded_water_history(EditorCommand::CourtyardBatch(self.history));
         session.mark_placement_structure_changed(editor);
         state.adopt_visuals(self.visuals);

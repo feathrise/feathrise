@@ -633,7 +633,7 @@ fn root_and_parked_terrain_preserve_independent_masks_and_complete_surface_pairs
 }
 
 #[cfg(test)]
-mod model_vegetation_tests {
+mod terrain_vegetation_tests {
     use super::*;
     use crate::authoring::terrain_documents::{TerrainCanvas, TerrainDocumentIdentity};
 
@@ -647,61 +647,7 @@ mod model_vegetation_tests {
             "authoring": {"groups":[{"id":"base", "label":"地被", "mode":"additive", "output_merge":"maximum"}],
                 "layers":[{"id":"author-grass", "label":"作者草", "group_id":"base", "output_layer_id":"grass",
                     "density_source_path":"scenes/EDGE-TEST/author-grass.r8", "resolution":[2,2]}]},
-            "model_surfaces":[{"target":{"kind":"model", "object_id":"plane"},
-                "topology":[3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3],
-                "spacing_meters":0.25, "samples":[{"anchor":{"primitive":0,"triangle":0,"barycentric":[0.2,0.3]},
-                    "layers":[["author-grass",193]]}]}]
         })).unwrap()
-    }
-
-    #[test]
-    fn model_root_snapshot_preserves_samples_and_author_rules_without_planar_density() {
-        for parked in [false, true] {
-            let mut app = app();
-            let expected = document();
-            {
-                let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
-                let draft = session.draft.as_mut().unwrap();
-                let mut private = draft.manifest.terrain_objects_for_edit()[0].clone();
-                private.id = TerrainId::parse("model-preview-private").unwrap();
-                let folder = private.private_folder(&draft.scene_id);
-                private.terrain.glb_path = format!("{folder}/terrain.glb");
-                draft.manifest.terrain = SceneTerrainDescriptor::empty();
-                draft.manifest.terrains = Some(Vec::new().into());
-                if parked {
-                    // 选择私有地形后根模型文档停放，不能借用 active 画布的二维编译资格。
-                    draft.manifest.terrains = Some(vec![private.clone()].into());
-                    draft.terrain_documents.active = Some(TerrainDocumentIdentity {
-                        manifest: private.source_manifest(&draft.manifest),
-                        definition: Arc::new(private), folder,
-                    });
-                    let mut root = TerrainCanvas::default();
-                    root.vegetation = Some(expected.clone());
-                    draft.terrain_documents.root_vegetation = Some(Arc::new(root));
-                } else {
-                    draft.vegetation = Some(expected.clone());
-                }
-                assert!(draft.vegetation_densities.is_empty());
-            }
-            app.world_mut().resource_mut::<EmbeddedSnapshotState>().enabled = true;
-            settle(&mut app);
-            let state = app.world().resource::<EmbeddedSnapshotState>();
-            assert!(state.error.is_none(), "parked={parked}: {:?}", state.error);
-            let snapshot: SceneSnapshot = serde_json::from_slice(&state.ready.as_ref().unwrap().bytes).unwrap();
-            let actual = snapshot.vegetation.as_ref().unwrap();
-            assert_eq!(actual.layers, expected.layers);
-            assert_eq!(actual.authoring, expected.authoring);
-            assert_eq!(actual.model_surfaces, expected.model_surfaces);
-            let encoded: SceneVegetationAsset = serde_json::from_slice(
-                &snapshot.asset_overrides["scenes/EDGE-TEST/vegetation.scene_vegetation.json"]).unwrap();
-            assert_eq!(encoded.model_surfaces, expected.model_surfaces);
-            // 正式运行端使用同一编译器消费解码后的样本，验证作者层仍能解析到正式输出。
-            let compiler = SurfaceVegetationCompiler::new(&encoded).unwrap();
-            assert_eq!(compiler.resolve(&encoded.model_surfaces[0].samples[0].layers, [0.4, 0.6]), vec![(0, 193)]);
-            assert!(!snapshot.asset_overrides.contains_key(&expected.layers[0].density_source_path));
-            assert!(!snapshot.asset_overrides.contains_key(&expected.layers[0].density_texture_path));
-            assert_eq!(app.world().resource::<EditorAuthoringSession>().successful_save_sequence, 0);
-        }
     }
 
     #[test]
@@ -711,8 +657,7 @@ mod model_vegetation_tests {
             {
                 let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
                 let draft = session.draft.as_mut().unwrap();
-                let mut vegetation = document();
-                vegetation.model_surfaces = Vec::new().into();
+            let vegetation = document();
                 if parked {
                     let mut private = draft.manifest.terrain_objects_for_edit()[0].clone();
                     private.id = TerrainId::parse("planar-preview-private").unwrap();

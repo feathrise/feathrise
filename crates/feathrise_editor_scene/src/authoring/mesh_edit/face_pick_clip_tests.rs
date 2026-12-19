@@ -184,6 +184,8 @@ fn large_grid_keeps_exact_author_points_edges_and_faces_pickable() {
     assert!(point_index > 128 && edge_index > 128 && face_index > 128);
     for orthographic in [false, true] {
         let camera = front_camera(orthographic, 1.0);
+        assert!(mesh.in_box(MeshElementKind::Face, camera, -Vec2::ONE, Vec2::ONE,
+            &std::sync::atomic::AtomicBool::new(true)).is_err());
         for (kind, index, point) in [
             (MeshElementKind::Vertex, point_index, mesh.vertices[point_index]),
             (MeshElementKind::Edge, edge_index, mid),
@@ -194,7 +196,7 @@ fn large_grid_keeps_exact_author_points_edges_and_faces_pickable() {
             let representative = mesh.visible_representative(kind, index, camera).unwrap();
             let cursor = camera.project(representative).unwrap();
             let half_box = Vec2::splat(0.0005);
-            assert_eq!(mesh.in_box(kind, camera, cursor - half_box, cursor + half_box),
+            assert_eq!(mesh.in_box(kind, camera, cursor - half_box, cursor + half_box, &Default::default()).unwrap(),
                 MeshSelection::single(index), "{kind:?}");
         }
         assert!(!mesh.visible(camera, Vec3::new(0.0, 0.0, -1.0)));

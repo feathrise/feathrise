@@ -348,7 +348,7 @@ fn right_press_on_source_folder_then_move_to_whole_instance_keeps_the_pressed_ro
     if let SceneObjectKey::Placement { id, mesh, .. } = &mut object.key {
         *mesh = Some(crate::ui::gltf_browser::EditorGltfMeshSelection { placement_id: id.clone(), node_index: Some(0),
             node_path: vec!["验收源节点".into()], mesh_name: String::new(), mesh_index: None, valid: false,
-            orphaned_water_binding: false, empty_source_folder: true });
+            empty_source_folder: true });
     }
     let folder = app.world_mut().spawn((layout(start), SceneObjectRow(Some(object.clone())), UiInteraction::None)).id();
     let overlay = app.world_mut().spawn(layout(start)).id();
@@ -457,7 +457,6 @@ fn blender_single_placement_menu_only_opens_external_glb() {
             let record = &mut draft.placements.placements[0];
             record.asset_path = asset_path.into();
             record.asset_target = asset_target;
-            record.water_surfaces.clear(); // 通用移动夹具带水绑定，本用例验证普通模型的 Blender 入口。
         }
         open(&mut test);
         let world = test.app.world_mut();
@@ -1085,8 +1084,10 @@ fn scene_menu_types_offer_supported_actions_and_focus_the_clicked_target() {
         let world = test.app.world_mut();
         let actions: Vec<_> = world.query::<(&MenuButton, &Node)>().iter(world)
             .filter_map(|(button, node)| (node.display == Display::Flex).then_some(button.0)).collect();
-        assert_eq!(actions.len(), [13, 5, 4, 4][kind]);
+        assert_eq!(actions.len(), [14, 5, 4, 4][kind], "{actions:?}");
         if kind == 0 {
+            assert!(actions.contains(&SceneMenuAction::EditInBlender));
+            assert!(!actions.contains(&SceneMenuAction::FillVegetation));
             assert!(actions.contains(&SceneMenuAction::EditSourceGlb));
             assert!(actions.contains(&SceneMenuAction::RigOrWeights));
             assert!(!actions.contains(&SceneMenuAction::NewSourceMorph));

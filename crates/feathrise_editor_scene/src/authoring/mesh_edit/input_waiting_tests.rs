@@ -12,9 +12,11 @@ struct ProjectionStep {
     last: Option<Projection>,
     changed_source: bool,
     replaced_root: bool,
+    hide_instance: bool,
 }
 
 fn sequence(In(mut frame): In<SessionFrame>, mut step: ResMut<ProjectionStep>) -> SessionFrame {
+    if step.hide_instance { frame.native = None; }
     if let Some(native) = &mut frame.native {
         if let Some(pause) = &step.pause { native.projection = pause.clone(); }
         if step.changed_source && let NativeOrigin::Scene { hash, .. } = &mut native.origin {
@@ -113,6 +115,45 @@ fn ready(app: &mut App) {
 }
 
 #[test]
+fn unready_scene_instance_keeps_tab_until_projection_ready_or_failed() {
+    for fail in [false, true] {
+        let (mut app, _, node, _) = waiting_app();
+        tests::run_mesh_action(&mut app, node, MeshEditAction::Toggle);
+        fixture::step(&mut app, node, Vec2::ZERO);
+        app.world_mut().resource_mut::<ProjectionStep>().hide_instance = true;
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(KeyCode::Tab);
+        keys.press(KeyCode::Tab);
+        fixture::step(&mut app, node, Vec2::ZERO);
+        let state = app.world().resource::<MeshEditState>();
+        assert!(matches!(&state.pending_entry, Some((EntrySource::Choice { .. }, _))),
+            "显示实体尚未就绪时须记住场景选区，{}", app.world().resource::<SceneEditorState>().status);
+
+        app.world_mut().resource_mut::<ProjectionStep>().hide_instance = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.world().resource::<MeshEditState>().pending_scene_entry().is_none() {
+            fixture::step(&mut app, node, Vec2::ZERO);
+            assert!(app.world().resource::<MeshEditState>().entering() && Instant::now() < deadline,
+                "没有从作者选区取得真实实例，{}", app.world().resource::<SceneEditorState>().status);
+        }
+        app.world_mut().resource_mut::<ProjectionStep>().pause = fail.then(|| Projection::Failed("图元加载失败".into()));
+        loop {
+            fixture::step(&mut app, node, Vec2::ZERO);
+            if !app.world().resource::<MeshEditState>().entering() { break; }
+            assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+        }
+        if fail {
+            assert!(!app.world().resource::<MeshEditState>().active());
+            assert!(app.world().resource::<SceneEditorState>().status.contains("图元加载失败"));
+        } else {
+            tests::step_until_ready(&mut app, node, Vec2::ZERO);
+            assert!(app.world().resource::<MeshEditState>().input_ready());
+        }
+        assert_no_extra_history(&app);
+    }
+}
+
+#[test]
 fn scene_revision_refreshes_the_requested_projection_even_when_the_glb_is_unchanged() {
     let (mut app, _, node, _) = waiting_app();
     let previous = app.world().resource::<MeshEditState>().native_scene_base().unwrap();
@@ -168,7 +209,7 @@ fn native_edge_loop_requests_bridge_two_skin_boundaries_and_reopen_as_quads() {
     let world = target.world;
     let load = |doc: &GlbStructure| {
         let data = read_editable_geometry(doc, actor_node, &AtomicBool::new(false)).unwrap();
-        NativeSource::from_parts(origin.clone(), actor_node, world, data).unwrap()
+        NativeSource::from_parts(origin.clone(), actor_node, world, data, &Default::default()).unwrap()
     };
     let (native, mesh) = load(&GlbStructure::from_bytes(&before).unwrap());
     assert_eq!((mesh.faces().len(), mesh.edges().len()), (2, 6));
@@ -717,4 +758,58 @@ fn waiting_handle_release_resumes_with_its_original_cursor() {
     assert_eq!(movement.start_cursor, Some(cursor));
     assert_eq!(movement.last_input.map(|input| input.0), Some(released));
     assert!(movement.confirm_pending, "释放应等待对应预览，不能采用更晚鼠标位置");
+}
+
+#[test]
+fn released_handle_defers_exit_close_and_save_until_its_exact_edit_arrives() {
+    for (same_frame, key) in [true, false].into_iter().flat_map(|same| [KeyCode::Tab, KeyCode::F12, KeyCode::KeyS].map(|key| (same, key))) {
+        let (mut app, _, node, _) = waiting_app();
+        let cursor = prepare_handle(&mut app, node);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        fixture::step(&mut app, node, cursor);
+        let released = cursor + Vec2::splat(0.017);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        if !same_frame { fixture::step(&mut app, node, released); }
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(KeyCode::Tab); // 进入夹具时按下的 Tab 仍处于按住状态，退出需要新的按下边沿。
+        if key == KeyCode::KeyS { keys.press(KeyCode::ControlLeft); }
+        keys.press(key);
+        fixture::step(&mut app, node, released);
+        let state = app.world().resource::<MeshEditState>();
+        assert!(state.confirming() && !state.committing(), "{key:?}");
+        let editor = app.world().resource::<SceneEditorState>();
+        assert!(!editor.save_requested && !editor.close_requested);
+        assert_no_extra_history(&app);
+
+        // 真正收口后等历史采用。保存请求发出后测试环境没有落盘系统，不能再等重新载入。
+        ready(&mut app);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.world().resource::<MeshEditState>().confirming() {
+            assert!(Instant::now() < deadline, "{key:?} {}", app.world().resource::<SceneEditorState>().status);
+            fixture::step(&mut app, node, cursor);
+            std::thread::yield_now();
+        }
+        let editor = app.world().resource::<SceneEditorState>();
+        assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 2, "{key:?} {}", editor.status);
+        assert_eq!(editor.save_requested, key == KeyCode::KeyS);
+        assert_eq!(editor.close_requested, key == KeyCode::F12);
+        assert_eq!(app.world().resource::<MeshEditState>().active(), key == KeyCode::KeyS, "{key:?} 同帧={same_frame} {}", editor.status);
+    }
+}
+
+#[test]
+fn escape_during_delayed_confirmation_drops_the_deferred_save() {
+    let (mut app, _, node, _) = waiting_app();
+    start(&mut app, node, Vec2::ZERO);
+    for key in [KeyCode::Enter, KeyCode::KeyS, KeyCode::Escape] {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        if key == KeyCode::KeyS { keys.press(KeyCode::ControlLeft); }
+        keys.press(key);
+        fixture::step(&mut app, node, Vec2::splat(0.02));
+    }
+    ready(&mut app);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert_no_extra_history(&app);
+    assert!(app.world().resource::<MeshEditState>().after_confirmation.is_none());
+    assert!(!app.world().resource::<SceneEditorState>().save_requested);
 }

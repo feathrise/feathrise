@@ -10,7 +10,7 @@ use feathrise_scene::ScenePlacementInstance;
 use self::components::PlacementPreviewSuppression;
 use super::EditorAuthoringSession;
 use crate::components::EditorPlacedAsset;
-use crate::ui::placement_water::PlacementInstanceIndex;
+use crate::ui::placement_instances::PlacementInstanceIndex;
 
 /// Add和替换均在命令实际执行时重验会话，不能捕获尚未落地或已被替换的地址作为拥有权。
 pub(crate) fn claim_preview(
@@ -55,7 +55,7 @@ pub(crate) fn reconcile_builtin_visual(
 
 fn identity_roots(world: &World, map: &SceneId, id: &str) -> Vec<Entity> {
     world.get_resource::<PlacementInstanceIndex>().map_or_else(Vec::new, |index| index.roots_for(map, id).to_vec())
-} // 只复制同一稳定ID的少量并存代次，不扫描场景或复制作者水数组。
+} // 只复制同一稳定ID的少量并存代次，不扫描场景。
 
 fn claim_current_preview(world: &mut World, map: &SceneId, id: &str, owner: Entity) {
     if current_preview(world, map, id) != Some(owner) { return; }

@@ -16,11 +16,11 @@ pub(in super::super::super) fn shape_native_checked(
         return orient(primitives, mesh, world, action == ShapeEdit::FlipNormals, kind, selected, morph_offsets, cancel);
     }
     if matches!(action, ShapeEdit::Retopologize | ShapeEdit::RotateEdge) {
-        return super::super::retopology::native(primitives, mesh, world, action, kind, selected, morph_offsets);
+        return super::super::retopology::native(primitives, mesh, world, action, kind, selected, morph_offsets, cancel);
     }
-    let work = native::source_work(primitives, mesh, morph_offsets)?;
+    let work = native::source_work(primitives, mesh, morph_offsets, cancel)?;
     if action == ShapeEdit::SubdivisionSurface {
-        return super::super::subdivision_surface::subdivide_native(primitives, mesh, world, &work, morph_offsets);
+        return super::super::subdivision_surface::subdivide_native(primitives, mesh, world, &work, morph_offsets, cancel);
     }
     if action == ShapeEdit::ShadeSmooth {
         // 只指明跨 UV/材质缝的几何点，不把顶点合并成同一个属性角。显示和保存均按此映射重建方向。
@@ -31,7 +31,7 @@ pub(in super::super::super) fn shape_native_checked(
             *vertex = VertexSource::Smooth { source: *index, point };
         }
         mesh.write_face_groups(&mut output)?;
-        let mesh = Arc::new(native::output_mesh(&output, morph_offsets, world)?);
+        let mesh = Arc::new(native::output_mesh(&output, morph_offsets, world, cancel)?);
         return Ok(NativeSubdivision { primitives: Arc::new(output), mesh, selected: selected.clone() });
     }
     let transform = DMat4::from_cols_array(&world.to_cols_array().map(f64::from));
@@ -157,7 +157,7 @@ pub(in super::super::super) fn shape_native_checked(
                 || action == ShapeEdit::Delete && kind == MeshElementKind::Vertex && selected.contains(ids[i]));
         }
     }
-    let mesh = Arc::new(native::output_mesh(&output, offsets.as_deref(), world)?);
+    let mesh = Arc::new(native::output_mesh(&output, offsets.as_deref(), world, cancel)?);
     if mesh.faces().is_empty() { return Err("操作后没有可编辑的三角面".into()); }
     Ok(NativeSubdivision { primitives: Arc::new(output), mesh, selected: MeshSelection::default() })
 }
@@ -224,7 +224,7 @@ fn orient(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4, m
             for corner in &mut face.boundary { *corner = *corner / 3 * 3 + [0, 2, 1][*corner % 3]; }
         }
     }
-    let after = Arc::new(native::output_mesh(&output, offsets.as_deref(), world)?);
+    let after = Arc::new(native::output_mesh(&output, offsets.as_deref(), world, cancel)?);
     // 改正同向边后，原先拆开的属性角可能重新焊成同一工作点，边编号也会变化。
     // 原始三角仍按旧序存放，因此按源角恢复点、边；编辑面序号始终不变。
     let selected = match kind {

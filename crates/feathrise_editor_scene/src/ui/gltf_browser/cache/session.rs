@@ -67,11 +67,7 @@ pub(super) fn reload_file_selection(state: &mut EditorGltfBrowserState, released
         state.selection = row.mesh_selection(row.instance.as_ref().is_some_and(|id| state.duplicate_placement_ids.contains(id)));
     } else {
         state.selected_placement_id = None;
-        state.selection = state.selection.take().and_then(|mesh| {
-            let placement = state.signature.get(*state.placement_record_indices.get(&mesh.placement_id)?)?;
-            if !placement.owns_water_binding(&mesh) { return None; }
-            super::super::helpers::revalidate_selection(state, mesh, &state.duplicate_placement_ids)
-        });
+        state.selection = None; // 缓存中的行已消失，不再沿用该行的网格身份。
     }
     // 打开预览会把磁盘目录换成动画草稿。仅续接 reloaded 已核对文件、编号和原名的选中片段，
     // 更新磁盘/草稿编号的解释，保留原场景版本和实例约束，供属性按钮核对和关闭后重开。

@@ -1,6 +1,6 @@
 //! GLB浏览器旧代清理共享的元素、路径段和字符串三维帧预算。
 
-use super::super::{EditorGltfBrowserEntry, EditorGltfBrowserEntryKind}; // 行和网格使用相同深路径成本模型。
+use super::super::{EditorGltfBrowserEntry, EditorGltfBrowserEntryKind, PlacementSignature};
 
 /// 每帧最多释放的逻辑元素数；容器壳在清空后才O(1)析构。
 const MAX_RETIREMENT_ELEMENTS_PER_FRAME: usize = 128;
@@ -62,18 +62,16 @@ impl BrowserRetirementBudget {
         self.try_charge(1, 0, value.len()) // String释放是O(1)，但大量allocator调用仍受元素预算。
     }
 
-    /// 一条节点路径和网格名按段数及全部字符串字节计费。
-    pub(in crate::ui::gltf_browser) fn try_charge_mesh_identity(
-        &mut self,
-        path: &[String],
-        mesh: &str,
-    ) -> bool {
-        let path_bytes = path.iter().map(String::len).sum::<usize>(); // 正式路径至多64段/4096字符。
-        self.try_charge(
-            1,                                     // 整个稳定身份是一个逻辑元素。
-            path.len(),                            // 每段拥有独立String分配。
-            path_bytes.saturating_add(mesh.len()), // 网格名与路径共同进入字符预算。
-        )
+    /// 在途和已发布的签名按同一预算逐条释放，不在取消帧一次析构整棵树。
+    pub(in crate::ui::gltf_browser) fn release_signature(
+        &mut self, values: &mut Vec<PlacementSignature>,
+    ) -> BrowserRetirementStep {
+        let Some(last) = values.last() else { return BrowserRetirementStep::Complete; };
+        if !self.try_charge(1, 0, last.placement_id.len().saturating_add(last.asset_path.len())) {
+            return BrowserRetirementStep::Blocked;
+        }
+        values.pop();
+        BrowserRetirementStep::Progressed
     }
 
     /// 一条公开行同时计入显示文本、类型ID和可选稳定选择中的全部拥有字符串。
@@ -85,7 +83,7 @@ impl BrowserRetirementBudget {
             EditorGltfBrowserEntryKind::Group { name, .. } => name.len(),
             EditorGltfBrowserEntryKind::FileContent(file) => file.instance.as_ref().map_or(0, String::len)
                 + file.builtin.as_ref().map_or(0, |(id, _)| id.len()),
-            EditorGltfBrowserEntryKind::MissingWaterBinding | EditorGltfBrowserEntryKind::Cinematic(_) => 0,
+            EditorGltfBrowserEntryKind::Cinematic(_) => 0,
         });
         if let Some(selection) = &entry.selection {
             bytes = bytes

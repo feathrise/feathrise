@@ -1,7 +1,7 @@
 //! 选区、受影响顶点与世界支点来自同一工作网格快照。拾取、手柄及建模操作只消费完整结果。
 
 use super::{
-    geometry::selection_center,
+    geometry::selection_center_checked,
     jobs::{IMMEDIATE_VERTICES, JobKind, Prepared},
     mesh_geometry::WorldMesh,
     resources::MeshEditState,
@@ -10,7 +10,7 @@ use super::{
 };
 use crate::viewport::{modes::ViewportMode, placement_move::MoveCamera};
 use bevy::prelude::*;
-use std::sync::{Arc, Weak, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Weak, atomic::AtomicBool};
 
 #[cfg(test)]
 #[path = "selection_geometry_tests.rs"]
@@ -70,11 +70,14 @@ impl SelectionGeometry {
         std::ptr::eq(self.mesh.as_ptr(), mesh) && self.kind == kind && self.elements.same_snapshot(selected)
     }
 
-    fn build(mesh: &Arc<WorldMesh>, kind: MeshElementKind, elements: MeshSelection, uv_edges: bool) -> Self {
+    fn build(mesh: &Arc<WorldMesh>, kind: MeshElementKind, elements: MeshSelection, uv_edges: bool,
+        cancel: &AtomicBool) -> Result<Self, String> {
         // 标缝只改 UV 视图的几何边集，不能替换三维选面，也无需计算变换支点。
-        let vertices = if uv_edges { MeshSelection::default() } else { mesh.selected_vertices(kind, &elements) };
-        let origin = selection_center(&mesh.vertices, &vertices);
-        Self { mesh: Arc::downgrade(mesh), kind, elements, vertices, origin, uv_edges }
+        let vertices = if uv_edges { MeshSelection::default() } else {
+            mesh.selected_vertices_checked(kind, &elements, cancel)?
+        };
+        let origin = selection_center_checked(&mesh.vertices, &vertices, cancel)?;
+        Ok(Self { mesh: Arc::downgrade(mesh), kind, elements, vertices, origin, uv_edges })
     }
 }
 
@@ -87,7 +90,8 @@ impl MeshEditState {
         if self.selected.is_empty() { return None; }
         if !self.pivot.as_ref().is_some_and(|cache| cache.matches(mesh, self.kind, &self.selected))
             && mesh.local_selection(self.kind, self.selected.iter()) {
-            self.pivot = Some(SelectionGeometry::build(mesh, self.kind, self.selected.clone(), false));
+            self.pivot = Some(SelectionGeometry::build(mesh, self.kind, self.selected.clone(), false,
+                &AtomicBool::new(false)).expect("同步选区没有取消来源"));
         }
         self.cached_origin(mesh)
     }
@@ -130,13 +134,10 @@ impl MeshEditState {
         let uv_edges = all && kind == MeshElementKind::Edge && self.uv_expanded();
         let before = if uv_edges { self.surface.view.edges.clone() } else { selected.clone() };
         let work = move |cancel: &AtomicBool| {
-            let check = || if cancel.load(Ordering::Acquire) { Err("选区已过期".to_owned()) } else { Ok(()) };
-            check()?;
-            let elements = if all { mesh.all(kind) } else { mesh.convert_selection(old, kind, &selected) };
-            check()?;
-            let geometry = SelectionGeometry::build(&mesh, kind, elements, uv_edges);
-            check()?;
-            Ok(geometry)
+            let elements = if all { MeshSelection::all_checked(mesh.count(kind), cancel)? } else {
+                mesh.convert_selection(old, kind, &selected, cancel)?
+            };
+            SelectionGeometry::build(&mesh, kind, elements, uv_edges, cancel)
         };
         if local {
             let geometry = work(&AtomicBool::new(false)).expect("同步选区没有取消来源");
@@ -144,9 +145,7 @@ impl MeshEditState {
             return true;
         }
         self.pending_selection = Some(PendingSelection { before, kind: old, action: None, transform: None });
-        self.jobs.submit_async_cancellable(JobKind::SelectionGeometry, move |cancel| async move {
-            work(&cancel).map(Prepared::SelectionGeometry)
-        });
+        self.jobs.submit(JobKind::SelectionGeometry, move |cancel| work(cancel).map(Prepared::SelectionGeometry));
         false
     }
 

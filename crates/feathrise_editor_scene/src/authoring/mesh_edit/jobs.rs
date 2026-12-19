@@ -9,6 +9,9 @@ use std::{future::Future, pin::Pin, sync::{Arc, atomic::{AtomicBool, Ordering}}}
 /// 原有 64 点路径经过定向测量，沿用该同步小预算；作者网格的容量由几何数据契约决定。
 pub(super) const IMMEDIATE_VERTICES: usize = 64;
 
+/// 取消只中断计算，结果能否采用仍由任务票据和文档版本决定。
+pub(super) use crate::authoring::source_glbs::check_edit_cancel as check_cancel;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum JobKind {
     Enter,
@@ -65,13 +68,13 @@ impl Prepared {
     /// 选区映射和模式一起随已核验的后台结果交接，不在编辑帧扫描几何。
     pub(super) fn native_source(source: NativeSource, mesh: Arc<WorldMesh>,
         scene: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>>,
-        previous: Option<super::selection::SelectionTransfer>) -> Self {
+        previous: Option<super::selection::SelectionTransfer>, cancel: &AtomicBool) -> Result<Self, String> {
         let kind = match &previous {
             Some(super::selection::SelectionTransfer::Elements(kind, _)) => Some(*kind),
             _ => None,
         };
-        let selected = previous.map_or_else(MeshSelection::default, |transfer| transfer.restore(&mesh));
-        Self::NativeSource { source: Arc::new(source), mesh, selected, kind, scene }
+        let selected = previous.map(|transfer| transfer.restore(&mesh, cancel)).transpose()?.unwrap_or_default();
+        Ok(Self::NativeSource { source: Arc::new(source), mesh, selected, kind, scene })
     }
 }
 
@@ -118,18 +121,9 @@ impl MeshEditJobs {
     pub(super) fn submit(
         &mut self,
         kind: JobKind,
-        work: impl FnOnce() -> Result<Prepared, String> + Send + Sync + 'static,
+        work: impl FnOnce(&AtomicBool) -> Result<Prepared, String> + Send + Sync + 'static,
     ) {
-        self.submit_async(kind, move || async move { work() });
-    }
-
-    /// 异步来源可在同一个单飞席位内等待 IO，不占用计算 worker。
-    pub(super) fn submit_async<F>(
-        &mut self,
-        kind: JobKind,
-        work: impl FnOnce() -> F + Send + Sync + 'static,
-    ) where F: Future<Output = Result<Prepared, String>> + Send + 'static {
-        self.submit_async_cancellable(kind, move |_| work());
+        self.submit_async_cancellable(kind, move |cancel| async move { work(&cancel) });
     }
 
     /// 旧任务仍占用单飞席位直至结清；支持取消的来源读取可提前停止大形态解码。
@@ -141,7 +135,10 @@ impl MeshEditJobs {
         self.ticket = self.ticket.wrapping_add(1);
         if let Some(cancel) = &self.running_cancel { cancel.store(true, Ordering::Release); }
         self.waiting = Some(kind);
-        self.next = Some((self.ticket, kind, Box::new(move |cancel| Box::pin(work(cancel)))));
+        self.next = Some((self.ticket, kind, Box::new(move |cancel| Box::pin(async move {
+            check_cancel(&cancel)?;
+            work(cancel).await
+        }))));
         self.start();
     }
 
@@ -182,22 +179,33 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn replacing_entry_cancels_old_reader_before_starting_latest_request() {
+    fn replacing_work_stops_the_old_task_before_starting_the_latest_request() {
+        for kind in [JobKind::Enter, JobKind::Subdivide, JobKind::BoxSelection, JobKind::SelectionGeometry] {
+            assert_replaced(kind);
+        }
+    }
+
+    fn assert_replaced(kind: JobKind) {
         let started = Arc::new(AtomicBool::new(false));
         let observed = Arc::new(AtomicBool::new(false));
         let mut jobs = MeshEditJobs::default();
         let (task_started, task_observed) = (started.clone(), observed.clone());
-        jobs.submit_async_cancellable(JobKind::Enter, move |cancel| async move {
+        let work = move |cancel: &AtomicBool| {
             task_started.store(true, Ordering::Release);
             let deadline = Instant::now() + Duration::from_secs(5);
             while !cancel.load(Ordering::Acquire) && Instant::now() < deadline { std::thread::yield_now(); }
             task_observed.store(cancel.load(Ordering::Acquire), Ordering::Release);
             Err("旧来源".into())
-        });
+        };
+        if kind == JobKind::Enter {
+            jobs.submit_async_cancellable(kind, move |cancel| async move { work(&cancel) });
+        } else {
+            jobs.submit(kind, work);
+        }
         let deadline = Instant::now() + Duration::from_secs(10);
         while !started.load(Ordering::Acquire) && Instant::now() < deadline { std::thread::yield_now(); }
         assert!(started.load(Ordering::Acquire));
-        jobs.submit(JobKind::Motion, || Err("最新请求".into()));
+        jobs.submit(JobKind::Motion, |_| Err("最新请求".into()));
         let result = loop {
             if let Some(result) = jobs.poll() { break result; }
             assert!(Instant::now() < deadline, "最新请求等待旧任务和退休超时");

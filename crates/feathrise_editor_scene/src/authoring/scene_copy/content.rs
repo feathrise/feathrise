@@ -1,7 +1,6 @@
 //! 复制时只重绑场景自己拥有的内容，按结构更新标识及路径。
 
 use super::{
-    check_cancelled,
     filesystem::{self, CopyEntry}, glb, read_file,
     safe_asset_path,
 };
@@ -10,15 +9,13 @@ use feathrise_editor_assets::json_fields::{
 };
 use feathrise_scene_content::{
     SceneCatalogEntry, SceneId, SceneManifestAsset, ScenePlacementsAsset, ScenePortalsAsset,
-    SceneVegetationAsset, authoring_io::bytes_hash,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::Path,
     sync::atomic::AtomicBool,
 };
 
@@ -135,19 +132,11 @@ pub(super) fn require_private_file(paths: &CopyPaths, relative: &str) -> Result<
     Ok(())
 }
 
-fn is_standard_model_block(source: &SceneCatalogEntry, path: &str) -> bool {
-    let prefix = format!("{}/vegetation/models/", source.folder.trim_end_matches('/'));
-    path.strip_prefix(&prefix).and_then(|name| name.strip_suffix(".json"))
-        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
 pub(super) struct Documents<'a> {
     pub(super) paths: &'a CopyPaths<'a>,
     pub(super) source: &'a SceneCatalogEntry,
     pub(super) target: &'a SceneCatalogEntry,
     roles: Option<&'a str>,
-    model_blocks: BTreeMap<PathBuf, String>,
-    copied_block_targets: BTreeSet<String>,
 }
 
 impl<'a> Documents<'a> {
@@ -157,64 +146,7 @@ impl<'a> Documents<'a> {
         target: &'a SceneCatalogEntry,
         roles: Option<&'a str>,
     ) -> Self {
-        Self { paths, source, target, roles, model_blocks: BTreeMap::new(), copied_block_targets: BTreeSet::new() }
-    }
-
-    pub(super) fn copy_model_blocks(&mut self, entries: &[CopyEntry], cancelled: &AtomicBool) -> Result<BTreeSet<usize>, String> {
-        let mut declared = BTreeMap::<String, BTreeSet<PathBuf>>::new();
-        let vegetation_path = self.source.vegetation_path.as_deref();
-        for entry in entries.iter().filter(|entry| !entry.directory
-            && (entry.source.ends_with(".scene_vegetation.json")
-                || vegetation_path.is_some_and(|path| same_path(path, &entry.source)))) {
-            check_cancelled(cancelled)?;
-            let (document, _) = self.read_json(&entry.source)?;
-            if document.get("model_surfaces").is_none() { continue; }
-            let vegetation: SceneVegetationAsset = serde_json::from_value(document)
-                .map_err(|error| format!("读取模型植被索引 {} 失败：{error}", entry.source))?;
-            for path in vegetation.model_surfaces.iter().flat_map(|surface| surface.sample_blocks.iter()) {
-                require_private_file(self.paths, path)?;
-                declared.entry(path.to_lowercase()).or_default()
-                    .insert(canonical_source_path(self.paths.assets, path)?);
-            }
-        }
-        let mut copied = BTreeSet::new();
-        for (index, entry) in entries.iter().enumerate().filter(|(_, entry)| !entry.directory) {
-            check_cancelled(cancelled)?;
-            let expected = (!declared.is_empty()).then(|| declared.get_mut(&entry.source.to_lowercase())).flatten();
-            let content_addressed = is_standard_model_block(self.source, &entry.source);
-            if expected.is_none() && !content_addressed { continue; }
-            let canonical = canonical_source_path(self.paths.assets, &entry.source)?;
-            // Windows 大小写只用于查找候选。通过磁盘身份确认具体块，兼容自定义文件名及别名。
-            let registered = expected.is_some_and(|identities| identities.remove(&canonical));
-            if registered || content_addressed {
-                self.copy_model_block(entry, canonical, content_addressed)?;
-                copied.insert(index);
-            }
-        }
-        if let Some(path) = declared.values().find_map(|identities| identities.first()) {
-            return Err(format!("模型植被索引引用未纳入副本的源块：{}", path.display()));
-        }
-        Ok(copied)
-    }
-
-    fn copy_model_block(&mut self, entry: &CopyEntry, canonical: PathBuf, content_addressed: bool) -> Result<(), String> {
-        let (mut document, _) = self.read_json(&entry.source)?;
-        self.set_owner(&mut document, "scene_id")?;
-        let bytes = serde_json::to_vec(&document).map_err(|error| error.to_string())?;
-        let destination = if content_addressed {
-            let (parent, _) = entry.target.rsplit_once('/').ok_or("模型植被块没有父目录")?;
-            format!("{parent}/{}.json", bytes_hash(&bytes))
-        } else {
-            entry.target.clone()
-        };
-        if self.copied_block_targets.insert(destination.clone()) {
-            let path = self.paths.assets.join(&destination);
-            let mut output = filesystem::open_output(&path)?;
-            write_bytes(&path, &mut output, &bytes)?;
-            sync_file(&path, &output)?;
-        }
-        self.model_blocks.insert(canonical, destination);
-        Ok(())
+        Self { paths, source, target, roles }
     }
 
     pub(super) fn copy_file(&self, entry: &CopyEntry, cancelled: &AtomicBool) -> Result<(), String> {
@@ -351,25 +283,12 @@ impl<'a> Documents<'a> {
                     pointer.truncate(depth);
                 }
             }
-            Value::String(value) if kind.asset_field(field, pointer).is_some() || matches!(field, "asset_roots" | "sample_blocks") => {
-                let (path, label) = asset_path_label(value);
-                let model_block = (field == "sample_blocks").then(|| {
-                    safe_asset_path(self.paths.assets, path).ok()?.canonicalize().ok()
-                }).flatten().and_then(|absolute| self.model_blocks.get(&absolute));
-                if let Some(model_block) = model_block {
-                    *value = format!("{model_block}{label}");
-                } else if let Some(rebased) = self.paths.rebase(value) {
-                    *value = rebased;
-                }
+            Value::String(value) if kind.asset_field(field, pointer).is_some() || field == "asset_roots" => {
+                if let Some(rebased) = self.paths.rebase(value) { *value = rebased; }
             }
             _ => {}
         }
     }
-}
-
-fn canonical_source_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
-    safe_asset_path(root, relative)?.canonicalize()
-        .map_err(|error| format!("复核模型植被块 {relative} 失败：{error}"))
 }
 
 fn write_bytes(path: &Path, output: &mut File, bytes: &[u8]) -> Result<(), String> {

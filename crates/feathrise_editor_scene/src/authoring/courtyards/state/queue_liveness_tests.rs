@@ -15,7 +15,6 @@ fn fixture() -> (App, Entity, Entity, ScenePlacementRecord, ScenePlacementRecord
     let mut plain = crate::viewport::placement_move::interaction_tests::record();
     plain.id = "queue-ordinary-member".into();
     plain.translation = [6.0, 2.0, 5.0];
-    plain.water_surfaces.clear();
     let mut patch = plain.clone();
     patch.id = "queue-patch-member".into();
     patch.translation = [4.0, 3.0, 5.0];
@@ -23,15 +22,14 @@ fn fixture() -> (App, Entity, Entity, ScenePlacementRecord, ScenePlacementRecord
         terrain_id: Some(source.id.clone()), ..default()
     });
     draft.placements.placements = vec![patch.clone(), plain.clone()];
-    draft.placement_water_surface_count = 0;
     let map = draft.scene_id.clone();
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<WorldAsset>()
         .init_resource::<PlacementInstanceIndex>()
         .init_resource::<CourtyardAuthoringState>()
-        .add_observer(crate::ui::placement_water::register_placement_instance_root)
-        .add_observer(crate::ui::placement_water::unregister_placement_instance_root)
+        .add_observer(crate::ui::placement_instances::register_placement_instance_root)
+        .add_observer(crate::ui::placement_instances::unregister_placement_instance_root)
         .insert_resource(EditorAuthoringSession {
             draft: Some(draft), revision: 7, placement_structure_revision: 3, ..default()
         });
@@ -127,19 +125,17 @@ fn ordinary_queue_fixture(count: usize) -> (App, Vec<Entity>, Vec<ScenePlacement
         let mut record = crate::viewport::placement_move::interaction_tests::record();
         record.id = format!("queue-ordinary-{index}");
         record.translation = [1.0 + index as f32 * 0.1, 2.0, 5.0];
-        record.water_surfaces.clear();
         record
     }).collect();
     draft.placements.placements = records.clone();
-    draft.placement_water_surface_count = 0;
     let map = draft.scene_id.clone();
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<WorldAsset>()
         .init_resource::<PlacementInstanceIndex>()
         .init_resource::<CourtyardAuthoringState>()
-        .add_observer(crate::ui::placement_water::register_placement_instance_root)
-        .add_observer(crate::ui::placement_water::unregister_placement_instance_root)
+        .add_observer(crate::ui::placement_instances::register_placement_instance_root)
+        .add_observer(crate::ui::placement_instances::unregister_placement_instance_root)
         .insert_resource(EditorAuthoringSession {
             draft: Some(draft), revision: 7, placement_structure_revision: 3, ..default()
         });
@@ -243,7 +239,7 @@ fn terrain_patch_visual_queue_discards_previous_scene_without_writing_roots() {
         assert_eq!(app.world().get::<Transform>(*root), Some(transform));
         assert_eq!(app.world().get::<Visibility>(*root), Some(&Visibility::Inherited));
         let instance = app.world().get::<ScenePlacementInstance>(*root).unwrap();
-        assert!(instance.matches_record(&old_scene, record, &record.water_surfaces));
+        assert!(instance.matches_record(&old_scene, record));
         assert!(instance.is_active());
     }
     assert_eq!(app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap()

@@ -289,17 +289,10 @@ pub(super) fn advance(world: &mut World) {
                 Phase::CreatePreset => {
                     let registry = world.get_resource::<VegetationPresetRegistry>().ok_or("原植被目录未安装")?;
                     if registry.revision == 0 { return Ok(()); }
-                    if !registry.presets().is_empty() {
-                        let registered_mesh = super::model_surfaces::scene_tools_mesh(world)
-                            .or_else(|| super::geometry_unification::scene_tools_mesh(world))
-                            .map(|preset| (preset.id.clone(), preset.author_asset_path.clone()));
-                        if let Some((preset, source)) = registered_mesh {
-                            // 模型专项的原两项，或完整几何专项核验的原两项加本轮新增Blade，才属于这一自有夹具。
-                            state.proof.vegetation_preset_source = source;
-                            state.proof.vegetation_preset_id = Some(preset);
-                            state.advance(Phase::SelectTerrain); return Ok(());
-                        }
-                        return Err("场景工具夹具只允许空白模板植被库，拒绝覆盖既有作者预设".into());
+                    let blades = super::geometry_unification::fixture_blades(world);
+                    if registry.presets().len() != blades.len()
+                        || blades.iter().any(|blade| registry.resolve(&blade.id) != Some(blade)) {
+                        return Err("场景工具夹具发现非本轮创建的预设，拒绝覆盖".into());
                     }
                     world.resource_mut::<SceneEditorState>().selected_asset = Some("scene/probe.glb".into());
                     state.pulse = Some(pulse_preset(world, PresetEditorAction::CreateMesh)); state.advance(Phase::WaitPreset);
@@ -315,9 +308,13 @@ pub(super) fn advance(world: &mut World) {
                 Phase::WaitPresetSave => {
                     let registry = world.resource::<VegetationPresetRegistry>();
                     let editor = world.resource::<VegetationPresetEditorState>();
-                    if registry.presets().len() == 1 && !editor.saved_play_pending() && editor.exit_blocker().is_none() {
-                        let preset = &registry.presets()[0];
-                        if preset.author_asset_path != "scene/probe.glb" { return Err("原植被预设来源不属于本工程选中GLB".into()); }
+                    let blades = super::geometry_unification::fixture_blades(world);
+                    if registry.presets().len() == blades.len() + 1 && !editor.saved_play_pending() && editor.exit_blocker().is_none() {
+                        let preset = registry.presets().iter().find(|preset| preset.kind() == feathrise_scene_content::SceneVegetationKind::Mesh)
+                            .ok_or("新预设不是地形网格植被")?;
+                        if preset.author_asset_path != "scene/probe.glb" || blades.iter().any(|blade| registry.resolve(&blade.id) != Some(blade)) {
+                            return Err("原植被预设来源或草叶目录已变化".into());
+                        }
                         state.proof.vegetation_preset_id = Some(preset.id.clone()); state.advance(Phase::ClosePreset);
                     }
                 }
@@ -346,9 +343,7 @@ pub(super) fn advance(world: &mut World) {
                     let terrain_selected = world.resource::<crate::viewport::LayerCandidateState>().selected.as_ref()
                         .is_some_and(|target| matches!(target, crate::viewport::LayerTarget::TerrainObject(id)
                             if Some(id.as_str()) == state.terrain.as_ref().map(|terrain|terrain.as_str())));
-                    let model_selected = world.get_resource::<crate::ui::gltf_browser::EditorGltfBrowserState>()
-                        .is_some_and(|browser| crate::authoring::model_vegetation::model_selected(session, browser));
-                    if terrain_selected && !model_selected && terrain_documents::canvas_writable(session, editor) && session.draft.as_ref()
+                    if terrain_selected && terrain_documents::canvas_writable(session, editor) && session.draft.as_ref()
                         .and_then(|draft| draft.terrain_documents.active.as_ref()).is_some_and(|active| Some(&active.definition.id) == state.terrain.as_ref()) {
                         state.advance(Phase::CreateVegetation);
                     }

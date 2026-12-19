@@ -17,7 +17,7 @@ use crate::authoring::{
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 数值手势占用、工具与状态栏。
 use crate::types::EditorTool; // 吸附模式切到Inspect避免同时触发笔刷或新资产放置。
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 完整实例选择和结构O(1)索引。
-use crate::ui::placement_water::PlacementInstanceIndex; // 稳定ID只命中少量活动、候选和预览根。
+use crate::ui::placement_instances::PlacementInstanceIndex; // 稳定ID只命中少量活动、候选和预览根。
 
 /// 把一条已经写入草稿的完整记录定向应用到独立作者预览，正式批次只承担显隐遮蔽。
 ///

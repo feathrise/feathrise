@@ -45,10 +45,8 @@ pub(super) struct GeometryFixture {
     pub layer_preset_tab: Option<u64>,
     pub layer_preset_source: Option<String>,
     pub layer_preset_revision: u64,
-    pub layer_preset_ids: BTreeSet<String>,
-    /// 后续场景工具只允许原目录与本轮真实保存的新Blade，不把同来源的任意预设当作夹具所有。
-    pub layer_preset_before: Vec<VegetationPresetDescriptor>,
-    pub layer_preset_adopted: Option<VegetationPresetDescriptor>,
+    /// 只记录经本次原保存与热采用确认的地形草叶预设，供场景工具识别同一工程夹具。
+    pub blades: Vec<VegetationPresetDescriptor>,
     pub pulse: Option<Entity>,
     pub mouse_owned: bool,
     pub hit: Option<Vec3>,
@@ -67,8 +65,7 @@ impl Default for GeometryFixture {
             task: None, hover_query: None, hover_query_captured: false,
             capture_revision: 0, save_before: 0, capture: Default::default(), stable_frames: 0, before: None, after: None,
             undo_before: 0, undo_verified: false, author_count: 0,
-            layer_preset_tab: None, layer_preset_source: None, layer_preset_revision: 0, layer_preset_ids: Default::default(),
-            layer_preset_before: Vec::new(), layer_preset_adopted: None,
+            layer_preset_tab: None, layer_preset_source: None, layer_preset_revision: 0, blades: Vec::new(),
             pulse: None, mouse_owned: false, hit: None,
             started: Instant::now(), phase_started: Instant::now(), view: None,
             proof: GeometryUnificationProof::default(),

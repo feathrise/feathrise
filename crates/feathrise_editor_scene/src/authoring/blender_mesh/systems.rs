@@ -34,7 +34,7 @@ pub(crate) struct BlenderMainSceneAction {
 }
 
 pub(crate) fn supports(draft: &EditorSceneDraft, record: &ScenePlacementRecord) -> bool {
-    if record.terrain_patch.is_some() || record.building_preset_id.is_some() || !record.water_surfaces.is_empty() {
+    if record.terrain_patch.is_some() || record.building_preset_id.is_some() {
         return false;
     }
     // 内嵌网格随主 GLB 整体交接。单件入口只接受真实的外链模型。

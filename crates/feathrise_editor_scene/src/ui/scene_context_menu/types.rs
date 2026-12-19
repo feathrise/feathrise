@@ -517,7 +517,7 @@ impl SceneObjectTarget {
             return match &self.key {
                 SceneObjectKey::Placement { mesh: None, .. } => action == SceneMenuAction::RigOrWeights,
                 SceneObjectKey::Placement { mesh: Some(mesh), .. } =>
-                    !mesh.orphaned_water_binding && mesh.node_index.is_some() && mesh.mesh_index.is_some(),
+                    mesh.node_index.is_some() && mesh.mesh_index.is_some(),
                 SceneObjectKey::SourceGlbData { file, .. } => file.source_mesh()
                     .is_some_and(|mesh| mesh.node_index.is_some() && mesh.mesh_index.is_some()),
                 _ => false,
@@ -555,7 +555,7 @@ impl SceneObjectTarget {
         }
         if action == SceneMenuAction::RenameSourceNode {
             return matches!(&self.key, SceneObjectKey::Placement { mesh: Some(mesh), .. }
-                if mesh.node_index.is_some() && !mesh.orphaned_water_binding);
+                if mesh.node_index.is_some());
         }
         if action == SceneMenuAction::NewSourceFolder {
             return matches!(&self.key, SceneObjectKey::Placement { mesh, .. }
@@ -585,7 +585,7 @@ impl SceneObjectTarget {
         }
         if action.is_source_glb_open() {
             return matches!(&self.key, SceneObjectKey::Placement { mesh, .. }
-                if mesh.as_ref().is_none_or(|m| !m.orphaned_water_binding && can_open(m.node_index, m.mesh_index, m.valid)))
+                if mesh.as_ref().is_none_or(|m| can_open(m.node_index, m.mesh_index, m.valid)))
                 || (action == SceneMenuAction::EditSourceGlbAnimation
                     && matches!(self.key, SceneObjectKey::SourceGlbAnimation { .. }));
         }

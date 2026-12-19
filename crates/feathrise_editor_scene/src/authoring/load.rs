@@ -93,7 +93,7 @@ pub(crate) fn start_draft_load(
     documents: Option<Res<crate::ui::scene_documents::SceneDocuments>>,
 ) {
     let (folder_persistence, domain_adapter, file_writes) = auxiliary;
-    if session.preset_delete_pending() || session.model_vegetation_busy { return; } // 作者整笔结束后再改变文档来源。
+    if session.preset_delete_pending() { return; } // 作者整笔结束后再改变文档来源。
     for event in boundary_events.read() {
         if boundary_capture.source.is_some_and(|id| matches!(event,
             AssetEvent::Modified { id: changed } | AssetEvent::Removed { id: changed } if *changed == id)) {
@@ -303,7 +303,6 @@ pub(crate) fn start_draft_load(
         placement_glb_hash: None,
         source_glb_edits: Default::default(),
         glb_deletions: Default::default(),
-        placement_water_surface_count: 0, // 完整文档计数移到下方IO任务，主线程不额外扫描8192项。
         portals: portals.clone(),
         domain: None,
         preserved_asset_paths: entry.characters_path.iter().cloned().collect::<Vec<_>>().into(),
@@ -452,12 +451,6 @@ pub(crate) fn start_draft_load(
                 super::water_load::load_unregistered_clipmap_water(&root, &mut draft)?; // 打开只建立内存草稿；首次显式保存才联合登记目录。
             }
             super::water_load::load_sources(&root, &mut draft)?; // 根水和旧私有水复用完整原子R8载入，不依赖地面。
-            draft.placement_water_surface_count = draft
-                .placements
-                .placements
-                .iter()
-                .map(|record| record.water_surfaces.len())
-                .sum(); // 后台加载顺带建立O(1)全图预算缓存，拖动与按钮帧不再重扫完整文档。
             Ok(draft)
         }
         .await;
@@ -486,7 +479,7 @@ pub(crate) fn poll_draft_load(
     mut documents: crate::ui::scene_documents::SceneDocumentLoad,
 ) {
     let (mut authoring_retirement, mut history_cleanup) = cleanup;
-    if session.preset_delete_pending() || session.model_vegetation_busy { return; } // 保留在途完成值，整笔收口后再按原票据采用。
+    if session.preset_delete_pending() { return; } // 保留在途完成值，整笔收口后再按原票据采用。
     if let Some(task) = history_cleanup.as_mut() && let Some((mut undo, mut redo)) = check_ready(task) {
         *history_cleanup = None;
         undo.append(&mut session.undo); redo.append(&mut session.redo);
@@ -723,11 +716,11 @@ pub(crate) fn poll_draft_load(
             {
                 // 稀疏高度不是只读Blender地形。
                 format!(
-                    "场景{scene_id}作者数据已就绪；Clipmap地形、地表、植被、水域、摆放、建筑院落、传送点和空气墙可编辑；整网格水在场景树的网格属性中设置"
+                    "场景{scene_id}作者数据已就绪；Clipmap地形、地表、植被、水域、摆放、建筑院落、传送点和空气墙可编辑"
                 ) // 明确本次能力边界。
             } else {
                 format!(
-                    "场景{scene_id}作者数据已就绪；静态模型可通过表面绘制植被；高度地形使用Clipmap，体素地形使用密度源"
+                    "场景{scene_id}作者数据已就绪；植被绘制支持高度地形和体素地形"
                 )
             };
             crate::ui::scene_documents::restore_document(

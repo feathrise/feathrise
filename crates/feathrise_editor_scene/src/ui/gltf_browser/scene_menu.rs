@@ -1,4 +1,4 @@
-//! 已呈现树行冻结完整实例、精确网格或组，失效诊断行不冒充对象。
+//! 已呈现树行冻结完整实例、精确网格或组。
 
 use super::*;
 use crate::{
@@ -124,7 +124,7 @@ pub(crate) fn bind_scene_menu_rows(
                     let mesh = entry
                         .selection
                         .as_ref()
-                        .filter(|mesh| (mesh.valid || mesh.node_index.is_some()) && !mesh.orphaned_water_binding)?;
+                        .filter(|mesh| mesh.valid || mesh.node_index.is_some())?;
                     (mesh.placement_id.as_str(), Some(mesh), file.author_node().is_none().then_some(file))
                 }
                 _ => return None,

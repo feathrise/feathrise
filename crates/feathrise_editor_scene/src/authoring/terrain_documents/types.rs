@@ -21,7 +21,7 @@ pub(crate) struct TerrainDocumentStore {
     pub active: Option<TerrainDocumentIdentity>,
     /// 根静水独立于网格；切换私有画布时仅停放水文档及其像素、路径和保存责任。
     pub root_water: Option<RootWaterCanvas>,
-    /// 模型植被属于场景根；切换地形时只浅共享停放，不能把它移交给TerrainId。
+    /// 根植被图层和私有地形独立保存，切换地形只停放共享快照。
     pub root_vegetation: Option<Arc<TerrainCanvas>>,
     /// 空场景打开只冻结磁盘基线；真正编辑后才转为登记责任，避免无操作即产生未保存提示。
     pub root_vegetation_unregistered_hash: Option<String>,

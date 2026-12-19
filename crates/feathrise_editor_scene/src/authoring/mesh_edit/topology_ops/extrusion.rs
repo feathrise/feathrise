@@ -2,12 +2,12 @@
 
 use super::{mesh::{MeshWork, chosen, edge}, native::{self, NativePrimitiveTopology, NativeSubdivision}};
 use crate::authoring::mesh_edit::{
-    geometry::{NativeFaceSource, WorldMesh}, selection::MeshSelection,
+    geometry::{NativeFaceSource, WorldMesh}, jobs::check_cancel, selection::MeshSelection,
 };
 use bevy::{math::{DMat4, DVec3}, prelude::*};
 use feathrise_editor_animation_model::data::{ExtrusionSide, VertexSource};
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::{Arc, atomic::AtomicBool}};
 
 /// 初始法线和实际挤出采用同一精确面角及世界线性变换，不使用显示坐标的差值猜测。
 pub(in super::super) fn extrusion_normal_native(
@@ -40,12 +40,13 @@ struct Region {
 }
 
 fn regions(work: &MeshWork, selected: &MeshSelection, distance: f32,
-    world_vector: impl Fn(DVec3) -> DVec3) -> Result<Vec<Region>, String> {
+    world_vector: impl Fn(DVec3) -> DVec3, cancel: &AtomicBool) -> Result<Vec<Region>, String> {
     let faces = chosen(selected, work.faces.len())?;
     if faces.is_empty() || !distance.is_finite() { return Err("请选择需要挤出的面并输入有效距离".into()); }
     let mut owners = HashMap::new();
     let mut links = HashMap::new();
     for &id in &faces {
+        check_cancel(cancel)?;
         let face = &work.faces[id];
         for (i, &a) in face.iter().enumerate() {
             let b = face[(i + 1) % face.len()];
@@ -66,6 +67,7 @@ fn regions(work: &MeshWork, selected: &MeshSelection, distance: f32,
         let mut area = DVec3::ZERO;
         let mut cursor = 0;
         while cursor < region.faces.len() {
+            check_cancel(cancel)?;
             let id = region.faces[cursor];
             cursor += 1;
             let face = &work.faces[id];
@@ -88,12 +90,12 @@ fn regions(work: &MeshWork, selected: &MeshSelection, distance: f32,
 
 pub(in super::super) fn extrude_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4, selected: &MeshSelection, distance: f32,
-    morph_offsets: Option<&[Option<Vec<Vec3>>]>,
+    morph_offsets: Option<&[Option<Vec<Vec3>>]>, cancel: &AtomicBool,
 ) -> Result<Option<NativeSubdivision>, String> {
     if distance == 0.0 { return Ok(None); }
     let transform = checked_transform(world)?;
-    let work = native::source_work(primitives, mesh, morph_offsets)?;
-    let regions = regions(&work, selected, distance, |v| transform.transform_vector3(v))?;
+    let work = native::source_work(primitives, mesh, morph_offsets, cancel)?;
+    let regions = regions(&work, selected, distance, |v| transform.transform_vector3(v), cancel)?;
     let mut result = native::original_topology(primitives);
     mesh.write_face_groups(&mut result)?;
     let mut offsets = morph_offsets.map(<[Option<Vec<Vec3>>]>::to_vec);
@@ -105,6 +107,7 @@ pub(in super::super) fn extrude_native(
         let mut caps = HashMap::new();
         for &NativeFaceSource { primitive, corners, triangle } in region.faces.into_iter()
             .flat_map(|id| mesh.face_sources(id).into_iter().flatten()) {
+            check_cancel(cancel)?;
             let output = &mut result[primitive];
             if output.indices.get(triangle * 3..triangle * 3 + 3) != Some(&corners.map(|v| v as u32)[..]) {
                 return Err("所选原图元三角已变化".into());
@@ -122,6 +125,7 @@ pub(in super::super) fn extrude_native(
             }
         }
         for (id, i) in region.boundary {
+            check_cancel(cancel)?;
             let (primitive, a, b) = mesh.face_edge_source(id,i).ok_or("挤出边界已失效")?;
             let output = &mut result[primitive];
             let start = u32::try_from(output.positions.len()).map_err(|_| "顶点索引超出 GLB 范围")?;
@@ -136,13 +140,14 @@ pub(in super::super) fn extrude_native(
         }
     }
     for (p, part) in result.iter_mut().enumerate() {
+        check_cancel(cancel)?;
         part.compact(&primitives[p], offsets.as_mut().and_then(|values| values[p].as_mut()), None, |_| false);
     }
     // 每个图元在自己的索引尾部追加侧壁，后续图元的顶帽序号因此需要平移。
     let mut preceding = 0;
     for count in &mut added { preceding += *count; *count = preceding - *count; }
     let selected = selected.iter().map(|id| id + added[mesh.face_sources(id).unwrap()[0].primitive]).collect();
-    let candidate = Arc::new(native::output_mesh(&result, offsets.as_deref(), world)?);
+    let candidate = Arc::new(native::output_mesh(&result, offsets.as_deref(), world, cancel)?);
     if candidate.faces().len() != mesh.faces().len() + preceding { return Err("挤出会产生退化面，请调整距离或选择".into()); }
     Ok(Some(NativeSubdivision { primitives: Arc::new(result), mesh: candidate, selected }))
 }
@@ -189,7 +194,7 @@ mod tests {
             Vec4::new(0.2, 0.3, 0.5, 0.0), Vec4::new(4.0, 5.0, 6.0, 1.0));
         let mesh = native_world_mesh(&primitives, world).unwrap();
         let normal = extrusion_normal_native(&primitives, &mesh, world, 0, None).unwrap();
-        let result = extrude_native(&primitives, &mesh, world, &MeshSelection::single(0), 0.25, None).unwrap().unwrap();
+        let result = extrude_native(&primitives, &mesh, world, &MeshSelection::single(0), 0.25, None, &Default::default()).unwrap().unwrap();
         let changed = &result.primitives[0];
         assert_eq!((changed.positions.len(), changed.indices.len()), (15, 21));
         assert_eq!(&changed.indices[..3], &[0, 1, 2]);
@@ -219,10 +224,10 @@ mod tests {
     fn extrusion_changes_only_selected_occurrence_of_duplicate_triangle() {
         let primitive = (vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 2, 0, 1, 2]);
         let mesh = native_world_mesh(std::slice::from_ref(&primitive), Mat4::IDENTITY).unwrap();
-        let result = extrude_native(std::slice::from_ref(&primitive), &mesh, Mat4::IDENTITY, &MeshSelection::single(1), 0.5, None)
+        let result = extrude_native(std::slice::from_ref(&primitive), &mesh, Mat4::IDENTITY, &MeshSelection::single(1), 0.5, None, &Default::default())
             .unwrap().unwrap();
         assert_eq!(&result.primitives[0].indices[..6], &[0, 1, 2, 3, 4, 5]);
         assert_eq!(result.selected, MeshSelection::single(1));
-        assert!(extrude_native(&[primitive], &mesh, Mat4::IDENTITY, &MeshSelection::single(1), 0.0, None).unwrap().is_none());
+        assert!(extrude_native(&[primitive], &mesh, Mat4::IDENTITY, &MeshSelection::single(1), 0.0, None, &Default::default()).unwrap().is_none());
     }
 }

@@ -321,7 +321,7 @@ fn resolve_group_pixel(
     world_min: [f32; 2],
     world_max: [f32; 2],
 ) {
-    // 二维画布与静态模型样本共用正式组解析，覆盖/共享不能在两种表面逐渐分叉。
+    // 组内覆盖与共享按 SDK 的正式密度规则解析。
     let parameters: Vec<_> = layers.iter().map(|l| feathrise_scene_content::VegetationGroupLayer {
         priority:l.priority, weight:l.weight,
     }).collect();

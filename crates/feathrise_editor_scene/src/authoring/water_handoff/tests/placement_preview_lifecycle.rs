@@ -1,11 +1,11 @@
 use bevy::asset::{AssetEvent, AssetLoadFailedEvent, AssetPlugin};
 use bevy::prelude::*;
 use feathrise_scene_content::{
-    ActiveDynamicScene, SceneId, SceneManifestAsset, ScenePlacementRecord, ScenePlacementWaterKind,
-    ScenePlacementWaterSurface, SceneWaterAsset, SceneWaterMaskAsset,
+    ActiveDynamicScene, SceneId, SceneManifestAsset, ScenePlacementRecord,
+    SceneWaterAsset, SceneWaterMaskAsset,
 };
 use feathrise_scene::{
-    DynamicWaterMeshOverrideStatus, DynamicWaterMeshOverrides, DynamicWaterStatus,
+    DynamicWaterStatus,
     ScenePlacementInstance, ScenePlacementRuntimePhase, ScenePlacementRuntimeStatus,
     TerrainWaterRebuildRequest,
 };
@@ -37,14 +37,6 @@ fn failed_candidate_keeps_retry_preview_and_late_ready_only_cleans_saved_entity(
         .add_message::<AssetLoadFailedEvent<SceneWaterAsset>>()
         .add_message::<AssetEvent<SceneWaterMaskAsset>>()
         .add_message::<AssetLoadFailedEvent<SceneWaterMaskAsset>>();
-    let surface = ScenePlacementWaterSurface {
-        mesh_index: 0,
-        node_path: vec!["河面对象".to_owned()],
-        mesh_name: "河面网格".to_owned(),
-        kind: ScenePlacementWaterKind::Sloped,
-        flow_speed: 2.0,
-        height_offset: 0.0,
-    };
     let record = ScenePlacementRecord {
         collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: None,
@@ -52,7 +44,7 @@ fn failed_candidate_keeps_retry_preview_and_late_ready_only_cleans_saved_entity(
         terrain_patch: None,
         id: "river-mesh".to_owned(),
         asset_path: "gltf/river.glb".to_owned(),
-        asset_target: Default::default(), // 整网格水预览明确使用完整Scene0。
+        asset_target: Default::default(), // 摆放预览使用完整Scene0。
         building_preset_id: None,         // 水交接夹具保持普通显式摆放。
         courtyard: None,                  // 独立摆放记录不属于任何院落副本。
         translation: [0.0; 3],
@@ -60,7 +52,6 @@ fn failed_candidate_keeps_retry_preview_and_late_ready_only_cleans_saved_entity(
         terrain_offset: 0.0, // 固定高度不携带离地偏移。
         yaw_degrees: 0.0,
         scale: [1.0; 3],
-        water_surfaces: vec![surface.clone()],
     };
     let mut draft =
         crate::authoring::terrain::tests::test_heightfield_draft(std::sync::Arc::new(vec![0; 121]));
@@ -72,8 +63,6 @@ fn failed_candidate_keeps_retry_preview_and_late_ready_only_cleans_saved_entity(
         .spawn((
             EditorPlacedAsset,
             ScenePlacementInstance::new(&scene_id, &record),
-            DynamicWaterMeshOverrides::new(vec![surface]),
-            DynamicWaterMeshOverrideStatus::Ready,
         ))
         .id(); // 保存前已通过真实Scene0验证的预览必须跨失败继续存在。
     let mut session = EditorAuthoringSession {
@@ -146,20 +135,7 @@ fn failed_candidate_keeps_retry_preview_and_late_ready_only_cleans_saved_entity(
         .get::<ScenePlacementInstance>(preview)
         .expect("保留根携带稳定ID")
         .clone();
-    let overrides = app
-        .world()
-        .get::<DynamicWaterMeshOverrides>(preview)
-        .expect("保留根携带当前水覆盖")
-        .clone();
-    let ready = DynamicWaterMeshOverrideStatus::Ready;
-    assert_eq!(
-        crate::authoring::save::placement_water_save_readiness(
-            &document.scene_id,
-            &document.placements,
-            std::iter::once((&instance, &overrides, Some(&ready), false)),
-        ),
-        crate::authoring::save::PlacementWaterSaveReadiness::Ready,
-    ); // 原Ready预览天然恢复重试预检，不再落入“没有可验证Scene0根”的死路。
+    assert!(instance.matches_record(&document.scene_id, &document.placements[0]));
 
     let later_preview = app.world_mut().spawn(EditorPlacedAsset).id();
     app.world_mut()

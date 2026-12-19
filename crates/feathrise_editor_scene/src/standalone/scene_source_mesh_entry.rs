@@ -11,6 +11,7 @@ use crate::{
     types::EditorAction,
     resources::{SceneEditorState, SceneEditorViewportState},
     ui::{
+        asset_preview::surface_projection::{Gesture, SurfaceProjection},
         asset_preview::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, DocumentState,
             gltf_tree, morph_author::{Action as MorphAction, Tool as MorphTool},
             project_browser_validation::{asset_row, offset_x_field, project_row},
@@ -28,7 +29,7 @@ use bevy::{input::{ButtonState, keyboard::Key}, math::DVec2, prelude::*,
 use feathrise_scene_content::authoring_io::bytes_hash;
 use feathrise_editor_animation_model::{
     data::{ContentItem, ContentKind},
-    media::{AssetPreviewCanvas, AssetPreviewContent, AssetPreviewPhase, ModelGestureStatus},
+    media::{AssetPreviewCanvas, AssetPreviewContent, AssetPreviewPhase},
     request::GlbTreeSelection,
 };
 use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
@@ -126,10 +127,11 @@ fn waiting(world: &World, run: &Run) {
     let mesh = world.resource::<MeshEditState>();
     let view = world.resource::<SceneEditorViewportState>();
     let editor = world.resource::<SceneEditorState>();
+    let receipt = mesh.gesture(world.get_resource(), world.get_resource());
     let gesture = json!({
-        "visible":preview.displayed_gesture.is_some(),
+        "visible": receipt.as_ref().is_some_and(Gesture::displayed),
         "movement":mesh.validation_motion_status(),
-        "receipt":preview.gesture_receipt.as_ref().map(|r| (r.ticket, format!("{:?}", r.status))),
+        "confirmed":matches!(receipt, Some(Gesture::Visible(_))),
     });
     let snapshot = json!({
         "reapply":run.reapply, "motion":animation.weight_motion_active(), "tool":format!("{:?}", run.entry), "phase":format!("{:?}", run.phase),
@@ -565,14 +567,11 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
                 }
                 let mesh = world.resource::<MeshEditState>();
                 if !mesh.moving() { return Err("显示预览前网格移动已退出".into()); }
-                let Some(candidate) = mesh.native_surface_candidate() else { return Ok(None); };
-                let preview = world.resource::<AssetPreviewState>();
-                if let Some(ModelGestureStatus::Failed(error)) = preview.gesture_status(&candidate.document,
-                    candidate.node, candidate.entity, candidate.world, candidate.ticket) {
-                    return Err(format!("网格预览失败：{error}"));
+                match mesh.gesture(world.get_resource(), world.get_resource()) {
+                    Some(Gesture::Failed(error)) => return Err(format!("网格预览失败：{error}")),
+                    Some(Gesture::Displayed | Gesture::Visible(_)) => {}
+                    _ => return Ok(None),
                 }
-                if !preview.displayed_gesture_matches(&candidate.document, candidate.node,
-                    candidate.entity, candidate.world, candidate.ticket) { return Ok(None); }
                 // 验收在 Last 运行，等表面和 PostUpdate 的前景手柄都已提交再截图。
                 if modeling_positions(world).is_none_or(|p| p == run.versions[run.version])
                     || run.entry == Entry::Mesh && !mesh_handles(world) { return Ok(None); }
@@ -831,7 +830,7 @@ fn settled_mesh(world: &World, run: &Run, version: usize) -> Result<Option<Vec<[
     let Some(session) = animation.sessions.get(&base.source) else { return Ok(None); };
     if animation.busy() || !mesh.input_ready() || mesh.releasing_mouse() || session.cursor != run.cursor + version
         || session.dirty() != (version != 0) || !Arc::ptr_eq(&base.document, &session.document)
-        || preview.displayed_gesture.is_some()
+        || world.resource::<SurfaceProjection>().showing_gesture()
         || !preview.modeling_base_mesh_ready(&base.document, base.node, base.entity, base.world)
     { return Ok(None); }
     if version != 0 && !session.document.has_structure_draft() { return Err("网格历史未包含结构草稿".into()); }

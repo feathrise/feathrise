@@ -310,7 +310,6 @@ fn create_member(
     map: &SceneId,
 ) -> Result<String, String> {
     let vegetation = canvas.vegetation.get_or_insert_with(|| SceneVegetationAsset {
-        model_surfaces: Vec::new().into(),
         schema_version: SCENE_SCHEMA_VERSION,
         scene_id: map.clone(),
         layers: Vec::new(),
@@ -411,7 +410,6 @@ pub(super) fn prepare_images(
         .id
         .clone();
     let definition = canvas.vegetation.clone().unwrap_or(SceneVegetationAsset {
-        model_surfaces: Vec::new().into(),
         scene_id: map,
         schema_version: SCENE_SCHEMA_VERSION,
         ..Default::default()

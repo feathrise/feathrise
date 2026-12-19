@@ -153,7 +153,7 @@ pub(crate) fn activate_listed_water_feature(
     Ok(())
 }
 
-/// 返回三类作者对象合计数量；Blender整网格水继续由右栏Outliner独立管理。
+/// 统计静水、河流、瀑布三类作者对象。
 pub(super) fn water_feature_count(water: &SceneWaterAsset) -> usize {
     water
         .layers
@@ -429,7 +429,7 @@ mod tests {
     #[test]
     fn flattened_water_features_keep_still_river_waterfall_order() {
         let water = sample_water(); // 三类各一项应形成连续三行。
-        assert_eq!(water_feature_count(&water), 3); // 总数不包含右栏Blender整网格水。
+        assert_eq!(water_feature_count(&water), 3);
         assert_eq!(
             water_feature_at(&water, 0).map(|value| value.0),
             Some(WaterAuthoringFeatureKind::StillWater)

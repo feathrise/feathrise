@@ -3,7 +3,7 @@ use super::{view::Subtitle, *};
 use crate::{
     authoring::EditorAuthoringSession, resources::SceneEditorViewportState,
     ui::{
-        gltf_browser::EditorGltfBrowserState, placement_water::PlacementInstanceIndex,
+        gltf_browser::EditorGltfBrowserState, placement_instances::PlacementInstanceIndex,
         scene_motion::preview::Roots,
     },
 };

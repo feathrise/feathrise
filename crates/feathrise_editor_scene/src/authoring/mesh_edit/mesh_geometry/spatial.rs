@@ -2,6 +2,7 @@
 
 use crate::viewport::placement_move::MoveCamera;
 use bevy::{math::DVec3, prelude::*};
+use super::{AtomicBool, check_cancel};
 
 #[derive(Clone, Copy)]
 pub(super) struct Bounds {
@@ -90,18 +91,22 @@ pub(super) struct ScreenIndex {
 }
 
 impl ScreenIndex {
-    pub(super) fn new(count: usize, bounds: impl Fn(usize) -> Bounds) -> Option<Self> {
-        // 少量几何直接遍历成本更低；较大对象只在冻结世界几何时构造一次树。
-        if count <= 64 {
-            return None;
+    pub(super) fn new(count: usize, cancel: &AtomicBool, bounds: impl Fn(usize) -> Bounds) -> Result<Option<Self>, String> {
+        // 少量几何直接遍历成本更低。细分会放大几何量，换代后无需继续构建旧索引。
+        check_cancel(cancel)?;
+        if count <= 64 { return Ok(None); }
+        let mut elements = Vec::with_capacity(count);
+        for index in 0..count {
+            check_cancel(cancel)?;
+            elements.push(Element { bounds: bounds(index), index });
         }
-        let mut elements: Vec<_> = (0..count).map(|index| Element { bounds: bounds(index), index }).collect();
         let mut nodes = Vec::new();
-        Self::build(&mut nodes, &mut elements, 0);
-        Some(Self { order: elements.into_iter().map(|item| item.index).collect(), nodes })
+        Self::build(&mut nodes, &mut elements, 0, cancel)?;
+        Ok(Some(Self { order: elements.into_iter().map(|item| item.index).collect(), nodes }))
     }
 
-    fn build(nodes: &mut Vec<Node>, items: &mut [Element], start: usize) -> usize {
+    fn build(nodes: &mut Vec<Node>, items: &mut [Element], start: usize, cancel: &AtomicBool) -> Result<usize, String> {
+        check_cancel(cancel)?;
         let bounds = items.iter().fold(items[0].bounds, |bounds, item| {
             bounds.include(item.bounds.min).include(item.bounds.max)
         });
@@ -116,15 +121,15 @@ impl ScreenIndex {
                 center(a).total_cmp(&center(b)).then_with(|| a.index.cmp(&b.index))
             });
             let (a, b) = items.split_at_mut(middle);
-            let left = Self::build(nodes, a, start);
-            let right = Self::build(nodes, b, start + middle);
+            let left = Self::build(nodes, a, start, cancel)?;
+            let right = Self::build(nodes, b, start + middle, cancel)?;
             nodes[root].kind = NodeKind::Branch([left, right]);
         }
-        root
+        Ok(root)
     }
 
-    pub(super) fn visit(&self, camera: MoveCamera, min: Vec2, max: Vec2, mut found: impl FnMut(usize)) {
-        self.find(0, &|b| b.intersects(camera, min, max), &mut |i| { found(i); false });
+    pub(super) fn visit(&self, camera: MoveCamera, min: Vec2, max: Vec2, mut found: impl FnMut(usize) -> bool) {
+        self.find(0, &|b| b.intersects(camera, min, max), &mut |i| !found(i));
     }
 
     /// 同一冻结包围盒同时服务屏幕候选和三角遮挡，不为 GLB 再维护一棵索引。

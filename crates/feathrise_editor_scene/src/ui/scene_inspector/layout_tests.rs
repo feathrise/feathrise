@@ -59,7 +59,6 @@ fn inspector_tree_and_properties_have_independent_scroll_hosts() {
         "位置",
         "旋转 Y",
         "缩放",
-        "网格水体（实验）",
     ] {
         assert_eq!(
             world
@@ -113,7 +112,7 @@ fn inspector_reflow_keeps_numeric_entities_specs_values_and_active_buffer() {
     let fields = world.query_filtered::<(Entity, &NumericInputConfig, &NumericInputValue), With<NumericInputRoot>>()
         .iter(world).map(|(entity, config, value)| (entity, *config, *value)).collect::<Vec<_>>();
     // 摆放与源节点轮换绑定同一套九轴，不保留另一组隐藏控件。
-    assert_eq!(fields.len(), 27);
+    assert_eq!(fields.len(), 25); // 网格不再提供水流速和水面高度偏移。
     assert_eq!(world.query::<&PlacementTransformField>().iter(world).filter(|field| field.is_axis()).count(), 9);
     let active = world
         .query::<(Entity, &PlacementTransformField)>()

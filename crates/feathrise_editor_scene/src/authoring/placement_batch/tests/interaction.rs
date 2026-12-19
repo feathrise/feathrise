@@ -73,11 +73,6 @@ fn app(count: usize) -> (App, Entity) {
                 .placements
                 .push(record);
         }
-        session
-            .draft
-            .as_mut()
-            .unwrap()
-            .placement_water_surface_count = count;
     }
     app.world_mut()
         .resource_scope(|world, mut selection: Mut<PlacementSelectionSet>| {
@@ -206,21 +201,12 @@ fn cross_scene_preview_preserves_full_records_then_commits_and_undoes_once() {
         .clone();
     assert_eq!(pasted.len(), 2);
     assert_eq!(session.undo.len(), 1);
-    assert_eq!(
-        session
-            .draft
-            .as_ref()
-            .unwrap()
-            .placement_water_surface_count,
-        2
-    );
     for i in 0..2 {
         assert_ne!(pasted[i].id, source[i].id);
         assert_eq!(pasted[i].asset_path, source[i].asset_path);
         assert_eq!(pasted[i].asset_target, source[i].asset_target);
         assert_eq!(pasted[i].scale, source[i].scale);
         assert_eq!(pasted[i].yaw_degrees, source[i].yaw_degrees);
-        assert_eq!(pasted[i].water_surfaces, source[i].water_surfaces);
         let root = session.placement_previews[&pasted[i].id];
         assert!(
             app.world()
@@ -364,7 +350,7 @@ fn paste_escape_cleans_ghosts_in_budget_and_keeps_clipboard() {
 }
 
 #[test]
-fn batch_delete_is_one_history_and_restores_every_field_with_water_count() {
+fn batch_delete_is_one_history_and_restores_every_field() {
     let (mut app, node) = app(3);
     let before = app
         .world()
@@ -402,14 +388,6 @@ fn batch_delete_is_one_history_and_restores_every_field_with_water_count() {
     assert_eq!(
         session.draft.as_ref().unwrap().placements.placements,
         before
-    );
-    assert_eq!(
-        session
-            .draft
-            .as_ref()
-            .unwrap()
-            .placement_water_surface_count,
-        3
     );
 }
 

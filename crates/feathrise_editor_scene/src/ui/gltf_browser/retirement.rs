@@ -10,7 +10,7 @@ use bevy::asset::AssetId; // Scene0反向索引使用类型化资产ID。
 use bevy::world_serialization::WorldAsset; // 退役强句柄缓存的资产类型。
 
 use super::entries::BrowserEntriesBuild; // 未发布行草稿拥有深选择路径。
-use super::signature::BrowserSignatureBuild; // 摆放签名草稿拥有完整水绑定身份。
+use super::signature::BrowserSignatureBuild;
 use super::{
     BrowserAssetDemandTransition, BrowserLoadingTicket, CachedGltfAsset,
     EditorGltfBrowserEntry, EditorGltfMeshSelection, PlacementSignature,
@@ -23,46 +23,6 @@ mod session; // F12关闭把活动资源字段一次移动成一代退役工作�
 pub(super) use budget::{BrowserRetirementBudget, BrowserRetirementStep}; // 各草稿类型复用同一退役计费边界。
 pub(super) use queue::BrowserRetirement; // Editor资源只暴露队列壳，不接触工作项细节。
 pub(super) use session::take_browser_session_generation; // 会话编排保持简短且不接触容器细节。
-
-/// 签名Vec需要先逐条释放单记录内最多64项水绑定，不能直接pop整条深记录。
-struct RetiredSignatures {
-    remaining: Vec<PlacementSignature>, // 尚未进入细粒度释放的记录后缀。
-    current: Option<PlacementSignature>, // 当前记录逐水绑定清空后才释放ID和资产路径。
-}
-
-impl RetiredSignatures {
-    fn new(remaining: Vec<PlacementSignature>) -> Self {
-        Self {
-            remaining,     // Vec所有权O(1)转移，不复制8192项。
-            current: None, // 第一帧再按预算取出末项。
-        }
-    }
-
-    fn advance(&mut self, budget: &mut BrowserRetirementBudget) -> BrowserRetirementStep {
-        if self.current.is_none() {
-            self.current = self.remaining.pop(); // 移动一个记录本身不析构任何深字段。
-        }
-        let Some(current) = self.current.as_mut() else {
-            return BrowserRetirementStep::Complete; // Vec已经空且没有当前记录。
-        };
-        if let Some(binding) = current.water_bindings.last() {
-            if !budget.try_charge_mesh_identity(&binding.node_path, &binding.mesh_name) {
-                return BrowserRetirementStep::Blocked; // 一条合法绑定完整留到下一帧。
-            }
-            current.water_bindings.pop(); // 仅释放一条有公共路径硬门的水绑定。
-            return BrowserRetirementStep::Progressed;
-        }
-        let shell_bytes = current
-            .placement_id
-            .len()
-            .saturating_add(current.asset_path.len()); // 记录壳只剩两个拥有字符串。
-        if !budget.try_charge(1, 0, shell_bytes) {
-            return BrowserRetirementStep::Blocked;
-        }
-        self.current = None; // 水绑定Vec已空，释放记录壳为O(1)。
-        BrowserRetirementStep::Progressed
-    }
-}
 
 /// BTreeMap缓存先逐网格清空一个资产，再释放该路径和强句柄。
 struct RetiredAssets {
@@ -105,7 +65,7 @@ impl RetiredAssets {
 /// 一个退役工作项只拥有一种容器，清空前始终保留原完整所有权。
 enum BrowserRetiredWork {
     Entries(Vec<EditorGltfBrowserEntry>), // 已发布行或未发布草稿行中的深选择路径。
-    Signatures(RetiredSignatures),        // 活动签名按记录/绑定两层释放。
+    Signatures(Vec<PlacementSignature>),
     SignatureBuild(BrowserSignatureBuild), // 取消的结构草稿自行按内部游标释放。
     EntriesBuild(BrowserEntriesBuild),    // 取消或迟到的可见行草稿。
     Assets(RetiredAssets),                // 全缓存关闭按资产/网格两层释放。
@@ -136,7 +96,7 @@ impl BrowserRetiredWork {
     fn advance(&mut self, budget: &mut BrowserRetirementBudget) -> BrowserRetirementStep {
         match self {
             Self::Entries(entries) => budget.release_entry(entries),
-            Self::Signatures(signatures) => signatures.advance(budget),
+            Self::Signatures(signatures) => budget.release_signature(signatures),
             Self::SignatureBuild(build) => build.retirement_step(budget),
             Self::EntriesBuild(build) => build.retirement_step(budget),
             Self::Assets(assets) => assets.advance(budget),
@@ -272,10 +232,7 @@ impl BrowserRetiredGeneration {
 
     pub(super) fn signatures(&mut self, values: Vec<PlacementSignature>) {
         let nonempty = !values.is_empty();
-        self.push(
-            BrowserRetiredWork::Signatures(RetiredSignatures::new(values)),
-            nonempty,
-        );
+        self.push(BrowserRetiredWork::Signatures(values), nonempty);
     }
 
     pub(super) fn signature_build(&mut self, value: Option<BrowserSignatureBuild>) {

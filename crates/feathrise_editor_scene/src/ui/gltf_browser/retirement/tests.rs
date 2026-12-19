@@ -11,7 +11,6 @@ fn signature(index: usize) -> PlacementSignature {
         placement_id: format!("placement-{index}"), // 每项拥有独立稳定实例ID。
         asset_path: format!("gltf/model-{index}.glb"), // 每项拥有独立资产路径。
         asset_target: Default::default(),           // 退役成本夹具保留Scene0固定大小目标。
-        water_bindings: Vec::new(),                 // 本测试锁定8192记录壳，而非公共256水绑定门。
     }
 }
 
@@ -69,7 +68,7 @@ fn normal_generation_backpressure_never_accumulates_new_generations() {
 fn one_oversized_retired_row_can_exclusively_finish_on_a_fresh_frame() {
     let mut generation = BrowserRetiredGeneration::default();
     generation.entries(vec![EditorGltfBrowserEntry {
-        kind: super::super::EditorGltfBrowserEntryKind::MissingWaterBinding, // 合法单项仍按一行计费。
+        kind: super::super::EditorGltfBrowserEntryKind::Cinematic(0),
         display_name: "水".repeat(20_000),                    // UTF-8字节超过32KiB退役近似预算。
         depth: 1,                                             // 视觉深度不增加退役成本。
         selection: None,                                      // 单独用显示字符串复现超预算情形。

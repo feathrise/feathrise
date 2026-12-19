@@ -109,7 +109,7 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
                 // 公开源码自带双图元和跨文件材质。末档取一个部件，与近档的两个部件区分。
                 fixture::write_material_slots(&assets)?;
                 preset.author_asset_path = "scene/material-slots.glb".into();
-                preset.label = "模型植被验收".into();
+                preset.label = "地形网格植被验收".into();
                 for (i,lod) in lods.iter_mut().enumerate() {
                     if i == 3 { lod.parts.truncate(1); }
                     for (j,part) in lod.parts.iter_mut().enumerate() {

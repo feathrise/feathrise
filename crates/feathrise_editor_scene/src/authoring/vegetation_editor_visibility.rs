@@ -80,7 +80,7 @@ fn source<'a>(draft: &'a EditorSceneDraft, terrain: Option<&TerrainId>) -> Optio
     let active = draft.terrain_documents.active.as_ref().map(|canvas| &canvas.definition.id);
     if active == terrain {
         if !super::vegetation_compile::density_canvas_is_active(draft) || draft.terrain_documents.loading {
-            return None; // 模型根由现有模型植被发布器处理，等待切换时不借用旧二维槽。
+            return None; // 地形切换期间不借用旧画布。
         }
         let manifest = draft.terrain_manifest();
         Some(Source {

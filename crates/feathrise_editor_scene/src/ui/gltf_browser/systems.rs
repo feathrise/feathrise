@@ -423,7 +423,7 @@ pub(crate) fn handle_gltf_browser_input(
             }
             state.selected_placement_id = Some(placement_id.clone()); // 根行同时成为五类完整资产操作目标。
             candidates.clear_for_scene_tree(); // 即使重复点同一实例，也取消旧候选悬停及迟到查询。
-            state.selection = None; // 根选择不冒充具体Blender网格，网格水属性随之收起。
+            state.selection = None; // 根选择不冒充具体 Blender 网格。
             let target = state.placement_record_indices.get(&placement_id)
                 .and_then(|index| state.signature.get(*index))
                 .map(|signature| &signature.asset_target);
@@ -434,15 +434,6 @@ pub(crate) fn handle_gltf_browser_input(
             } else {
                 format!("已选场景对象 · {placement_id}")
             };
-        }
-        EditorGltfBrowserEntryKind::MissingWaterBinding => {
-            candidates.clear_for_scene_tree(); // 同一个网格再次点击也应切回精确网格查看。
-            let selection = entry.selection; // 共用聚焦入口只接手已确认的双击，普通树行点击只选择。
-            state.selected_placement_id = selection
-                .as_ref()
-                .map(|selection| selection.placement_id.clone()); // 任一网格行同样选中其所属完整实例。
-            selected_viewport.clear_click_sequence();
-            state.selection = selection; // 无效引用也保留，由valid明确要求后续动作拒绝。
         }
     }
 }
@@ -639,8 +630,6 @@ pub(crate) fn sync_gltf_browser_rows(
                 EditorGltfBrowserEntryKind::Cinematic(index) => selected_file.is_some_and(|path|
                     state.cinematic_file(*index).is_some_and(|file| file.asset_path == path)),
                 EditorGltfBrowserEntryKind::Placement { placement_id, .. } => placement_selected(placement_id),
-                EditorGltfBrowserEntryKind::MissingWaterBinding =>
-                    selection_matches(state.selection.as_ref(), entry.selection.as_ref()),
                 EditorGltfBrowserEntryKind::FileContent(file) => if let Some((instance, index, picks)) = &weight_selection {
                     file.instance.as_deref() == Some(*instance) && std::ptr::eq(*index, file.file.index.as_ref())
                         && crate::ui::asset_preview::gltf_tree::weight_pick(index, file.raw)
@@ -668,7 +657,6 @@ pub(crate) fn sync_gltf_browser_rows(
                 EditorGltfBrowserEntryKind::Cinematic(_) => ("", colors::TEXT_ACCENT, "icons/editor/tree_camera.png"),
                 EditorGltfBrowserEntryKind::Placement { glb, .. } => ("", colors::TEXT_ACCENT,
                     if *glb { asset_icons::GLB } else { asset_icons::MESH }),
-                EditorGltfBrowserEntryKind::MissingWaterBinding => ("×", colors::DANGER_TEXT, "icons/editor/tool_missing_assets.png"),
                 EditorGltfBrowserEntryKind::FileContent(file) => ("", source_row.unwrap().kind.color(),
                     file.file.index.row_icon(source_row.unwrap(), file.collapsed == Some(false))),
             };
@@ -744,9 +732,7 @@ pub(crate) fn sync_gltf_browser_rows(
                 })
         },
         |selection| {
-            if selection.orphaned_water_binding {
-                " · 失效水绑定（可点“取消水体”清除）".to_owned() // 删除或改名目标不能继续改参数，但必须可恢复作者数据。
-            } else if selection.valid {
+            if selection.valid {
                 format!(
                     " · 已选 {} / {}",
                     selection.placement_id, selection.mesh_name

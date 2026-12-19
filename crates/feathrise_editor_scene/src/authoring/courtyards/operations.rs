@@ -373,12 +373,6 @@ fn selected_group(
         {
             return Err("院落成员的整体枢轴不一致，请先修复场景数据".to_owned());
         }
-        if !record.water_surfaces.is_empty() {
-            return Err(format!(
-                "院落成员{}带有整网格水语义，暂不支持整体操作",
-                record.id
-            )); // 克隆前拒绝大节点列表。
-        }
         source.push((index, record.clone()));
     }
     Ok(source)
@@ -466,12 +460,6 @@ fn submit_operation(
         candidates.len(),
     );
     for mut record in candidates {
-        if !record.water_surfaces.is_empty() {
-            return Err(format!(
-                "院落成员{}带有整网格水语义，暂不支持整组操作",
-                record.id
-            )); // 水绑定须走独立证据与预算链。
-        }
         let preset = match record.building_preset_id.as_deref() {
             Some(id) => {
                 let preset = building_registry

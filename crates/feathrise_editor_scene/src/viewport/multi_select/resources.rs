@@ -219,7 +219,7 @@ impl PlacementSelectionSet {
         self.click_member(member, additive, session, objects, true)
     }
 
-    /// 只增减完整普通实例；复制的是有上限的短 ID，不复制作者记录、水绑定或场景。
+    /// 只复制普通实例 ID，避免复制作者记录或场景。
     fn click_member(
         &mut self,
         member: SelectedMember,

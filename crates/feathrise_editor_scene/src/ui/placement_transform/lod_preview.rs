@@ -7,7 +7,7 @@ use feathrise_scene_content::SceneId;
 
 use super::{PlacementTransformAction as Action, PlacementTransformInputState, PlacementTransformTarget, selected_target};
 use crate::{authoring::{EditorAuthoringSession, mesh_edit::MeshEditState}, resources::SceneEditorState,
-    types::EditorTool, ui::{gltf_browser::EditorGltfBrowserState, placement_water::PlacementInstanceIndex}};
+    types::EditorTool, ui::{gltf_browser::EditorGltfBrowserState, placement_instances::PlacementInstanceIndex}};
 
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct LodPreviewSummary;

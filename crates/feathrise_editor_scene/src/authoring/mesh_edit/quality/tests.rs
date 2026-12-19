@@ -16,7 +16,7 @@ fn source(part: Primitive, editing: MeshEditingData) -> (NativeSource, Arc<World
         source: SourceGlbTarget { path: "gltf/check.glb".into(), node: None, world },
         edits: SourceGlbEdits::default(), hash: "frozen".into(),
     };
-    NativeSource::from_parts(origin, 0, world, (0, vec![part], vec![None], Arc::new(editing))).unwrap()
+    NativeSource::from_parts(origin, 0, world, (0, vec![part], vec![None], Arc::new(editing)), &Default::default()).unwrap()
 }
 
 #[test]

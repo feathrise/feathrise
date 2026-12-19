@@ -157,7 +157,7 @@ pub(super) fn sync_asset_preview_selection(
         && media.as_deref().and_then(|media| super::workspace::idle_model_tab(media, &state)).is_some()
         && matches!(state.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
         && state.model.as_ref().is_some_and(|model| model.target == AssetPreviewModelTarget::Scene0)
-        && !state.modeling_surface_active && state.displayed_gesture.is_none()
+        && !state.modeling_surface_active
         && state.displayed_document.as_ref().is_none_or(|shown| shown.valid && shown.complete_root);
     let tool_layer = in_scene.filter(|target| target.model_tool).map(|target| target.layer);
     let hide_sidebar_tools = idle || main_scene_file || compact_glb || embedded || in_scene.is_some() && tool_layer.is_none();

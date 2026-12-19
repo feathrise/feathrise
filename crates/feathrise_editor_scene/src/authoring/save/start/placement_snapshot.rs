@@ -3,10 +3,11 @@
 use std::ops::Bound::{Excluded, Unbounded};
 
 use bevy::prelude::*;
-use feathrise_scene::{DynamicWaterMeshOverrides, ScenePlacementInstance};
+use feathrise_scene::ScenePlacementInstance;
 use feathrise_scene_content::{SceneId, ScenePlacementRecord, ScenePlacementsAsset};
 
-use super::placement_water::PLACEMENT_WATER_RECORD_SCAN_BUDGET_PER_FRAME as RECORD_BUDGET;
+// 沿用摆放保存每帧的记录与实例合计额度，快照和退休共享同一预算。
+pub(super) const RECORD_BUDGET: usize = 256;
 use crate::authoring::{AuthoringRetirement, EditorAuthoringSession, resources::PlacementPreviewHandoffSnapshot};
 use crate::components::EditorPlacedAsset;
 
@@ -14,7 +15,6 @@ pub(super) type PlacementPreviewRoots<'w, 's> = Query<'w, 's, (
     Option<&'static ScenePlacementInstance>,
     Option<&'static Transform>,
     Option<&'static ChildOf>,
-    Option<&'static DynamicWaterMeshOverrides>,
 ), With<EditorPlacedAsset>>;
 
 #[derive(Default)]
@@ -50,8 +50,8 @@ impl PlacementSaveCapture {
 
     pub(super) fn step(&mut self, session: &EditorAuthoringSession, roots: &PlacementPreviewRoots<'_, '_>) -> bool {
         self.step_with(session, |scene, id, root| {
-            let (instance, transform, parent, water) = roots.get(root).ok()?;
-            PlacementPreviewHandoffSnapshot::from_components(scene, id, root, instance, transform, parent, water)
+            let (instance, transform, parent) = roots.get(root).ok()?;
+            PlacementPreviewHandoffSnapshot::from_components(scene, id, root, instance, transform, parent)
         })
     }
 
@@ -72,7 +72,7 @@ impl PlacementSaveCapture {
         self.records.extend(source[start..start + copied].iter().cloned());
         if self.records.len() < source.len() { return false; }
 
-        // 预览按稳定ID从上次位置继续，每项保留实体版本、姿态、父子和水版号的原有交接证据。
+        // 预览按稳定ID从上次位置继续，每项保留实体版本、姿态、父子关系的原有交接证据。
         let bound = self.preview_after.as_deref().map_or(Unbounded, Excluded);
         let mut previews = session.placement_previews.range::<str, _>((bound, Unbounded));
         let mut last = None;

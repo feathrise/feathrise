@@ -682,7 +682,6 @@ mod tests {
             terrain_offset: 0.0,        // 固定模式没有有效离地偏移。
             yaw_degrees: 45.0,          // 旋转独立于位置和缩放。
             scale: [4.0, 5.0, 6.0],     // 三轴使用不同值防止串槽。
-            water_surfaces: Vec::new(), // 变换操作不得触及水绑定。
         }
     }
 
@@ -690,10 +689,8 @@ mod tests {
     fn transform_fields_write_only_their_owned_scalar() {
         for (index, field) in PlacementTransformField::ALL.into_iter().enumerate() {
             let mut value = record(); // 每个字段都从同一完整基线开始。
-            let before_water = value.water_surfaces.clone(); // 明确锁定非变换数据不受影响。
             assert!(field.set_value(&mut value, 10.0 + index as f32));
             assert_eq!(field.value(&value), 10.0 + index as f32); // 当前字段采用新值。
-            assert_eq!(value.water_surfaces, before_water); // Blender水体语义保持不变。
         }
     }
 }

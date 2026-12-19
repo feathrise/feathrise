@@ -951,6 +951,7 @@ pub(super) fn adopt(world: &mut World, surface: &mut SurfaceProjection) {
     }
     let asset = history.full.take().unwrap();
     let global = world.get::<GlobalTransform>(history.node_entity).copied();
+    surface.slot.clear_gesture(world);
     let mut preview = world.resource_mut::<AssetPreviewState>();
     let model = preview.model.as_mut().unwrap();
     let (local_min, local_max) = history.instance.bounds();
@@ -978,7 +979,6 @@ pub(super) fn adopt(world: &mut World, surface: &mut SurfaceProjection) {
         document: history.transition.after.clone(), root: history.transition.root.unwrap(),
         generation: history.transition.generation.unwrap(), gltf, scene, valid: true, complete_root: false,
     });
-    preview.displayed_gesture = None;
     if let Some(identity) = surface.identity.as_mut() {
         identity.document = history.transition.after.clone();
         if active { preview.modeling_surface = Some(DisplayedModelingBase { document: identity.document.clone(),
@@ -1259,8 +1259,8 @@ mod tests {
         let mut world = World::new();
         let node = world.spawn_empty().id();
         let original_group = world.spawn((NodeSurfaceGroup { node }, Transform::IDENTITY, Visibility::Hidden, ChildOf(node))).id();
-        let baseline = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Hidden, ChildOf(node))).id();
-        let candidate = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Inherited, ChildOf(node))).id();
+        let baseline = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Inherited, ChildOf(node))).id();
+        let candidate = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Hidden, ChildOf(node))).id();
         let meshes = Assets::<Mesh>::default();
         let external = meshes.reserve_handle();
         let primitive = world.spawn((Mesh3d(external.clone()), ChildOf(original_group))).id();
@@ -1274,9 +1274,10 @@ mod tests {
                 forced_group: None, forced_visibility: default(),
                 originals: [(0, primitive)].into_iter().collect(), requires_unskinned: false }),
             baseline: Some(Visible::from_visible(None, MeshCandidateAsset::test_asset(), baseline, node, None)),
-            slot: PreviewSlot { visible: Some(Visible::from_visible(None, MeshCandidateAsset::test_asset(), candidate, node, None)), ..default() },
             ..default()
         };
+        surface.slot.start_with(|| Visible::from_visible(None, MeshCandidateAsset::test_asset(), candidate, node, None));
+        surface.slot.publish(&mut world, baseline).unwrap();
         restore_failed_view(&mut world, &mut surface, true);
         assert_eq!(world.get::<Mesh3d>(primitive).unwrap().0, external);
         assert_eq!(world.get::<Visibility>(original_group), Some(&Visibility::Inherited));

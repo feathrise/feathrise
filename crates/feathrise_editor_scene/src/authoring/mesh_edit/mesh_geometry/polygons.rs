@@ -1,5 +1,5 @@
 //! 编辑面仅定义边界与组成三角。显示、绘制和几何写回始终引用原图元角。
-use super::{NativeFaceSource, NativeTopology, WorldMesh};
+use super::{AtomicBool, NativeFaceSource, NativeTopology, WorldMesh, check_cancel};
 use super::super::topology_ops::NativePrimitiveTopology;
 use feathrise_editor_animation_model::data::{EditFace, MeshEditingData};
 use feathrise_scene_content::MeshFace;
@@ -39,12 +39,16 @@ impl NativeTopology {
         Ok(())
     }
 
-    pub(super) fn grouped(&self, editing: Arc<MeshEditingData>) -> Result<Self, String> {
-        let index = self.source_faces.iter().enumerate()
-            .map(|(i, s)| ((s.primitive, s.triangle), i)).collect::<HashMap<_, _>>();
+    pub(super) fn grouped(&self, editing: Arc<MeshEditingData>, cancel: &AtomicBool) -> Result<Self, String> {
+        let mut index = HashMap::with_capacity(self.source_faces.len());
+        for (i, source) in self.source_faces.iter().enumerate() {
+            check_cancel(cancel)?;
+            index.insert((source.primitive, source.triangle), i);
+        }
         let mut assigned = vec![None; self.triangles.len()];
         let mut groups = Vec::with_capacity(editing.faces.len());
         for face in &editing.faces {
+            check_cancel(cancel)?;
             let triangles = face.triangles.iter().map(|t|
                 index.get(&(face.primitive, *t)).copied().ok_or("编辑面引用了退化三角"))
                 .collect::<Result<Vec<_>,_>>()?;
@@ -63,6 +67,7 @@ impl NativeTopology {
         let mut result = Self::empty(self.source_vertices.clone(), editing);
         let mut edges = HashMap::new();
         for (i, group) in assigned.into_iter().enumerate() {
+            check_cancel(cancel)?;
             let item = |i: usize| (self.triangles[i], self.source_faces[i]);
             match group {
                 Some(id) => if let Some((ring, triangles)) = groups[id].take() {
@@ -150,16 +155,17 @@ impl WorldMesh {
         matched == 2
     }
 
-    pub fn join_native_faces(&self, pairs: &[(usize,usize,[usize;4])]) -> Result<Self, String> {
+    pub fn join_native_faces(&self, pairs: &[(usize,usize,[usize;4])], cancel: &AtomicBool) -> Result<Self, String> {
         let t = &self.topology;
         let mut faces = t.editing.faces.clone();
         for &(a,b,ring) in pairs {
+            check_cancel(cancel)?;
             if !self.can_join_edge(a,b) { return Err("不能合并属性缝两侧的三角".into()); }
             faces.push(t.encode(&ring, &[t.face_offsets[a], t.face_offsets[b]])?);
         }
         let editing = Arc::new(MeshEditingData { faces, seams: t.editing.seams.clone(),
             corner_classes: t.editing.corner_classes.clone(), ..Default::default() });
-        Ok(Self::new(self.vertices.clone(), t.grouped(editing)?))
+        Self::new(self.vertices.clone(), t.grouped(editing, cancel)?, cancel)
     }
 
     pub fn write_face_groups(&self, output: &mut [NativePrimitiveTopology]) -> Result<(),String> {

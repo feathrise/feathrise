@@ -17,7 +17,7 @@ pub(super) fn run(record: &ScenePlacementRecord, world: Option<Mat4>, kind: Mesh
     let (mut source, mut mesh) = NativeSource::from_boundary(record)?;
     if let Some(world) = world {
         source.world = world;
-        mesh = Arc::new(source.preview_mesh(None)?);
+        mesh = Arc::new(source.preview_mesh(None, &Default::default())?);
     }
     let mut ids = selected.clone();
     if kind == MeshElementKind::Edge {
@@ -42,7 +42,7 @@ impl mesh::MeshWork {
     }
     pub(super) fn from_record_in(record: &ScenePlacementRecord, world: Option<Mat4>) -> Result<Self, String> {
         let (source, mesh) = NativeSource::from_boundary(record)?;
-        let mut work = native::source_work(&source.primitives, &mesh, None)?;
+        let mut work = native::source_work(&source.primitives, &mesh, None, &Default::default())?;
         for p in &mut work.points { *p = world.unwrap_or(source.world).as_dmat4().transform_point3(*p); }
         work.edges = record.asset_target.editable_geometry().unwrap().edges().to_vec();
         Ok(work)
@@ -53,7 +53,7 @@ pub(in super::super) fn subdivide_record_with_options(record: &ScenePlacementRec
     selected: &MeshSelection, options: SubdivisionOptions) -> Result<ResultMesh, String> {
     run(record, None, kind, selected, |s, m, ids| {
         if ids.is_empty() { return Ok(None); }
-        subdivide_native(&s.primitives, m, s.world, kind, ids, options, None).map(Some)
+        subdivide_native(&s.primitives, m, s.world, kind, ids, options, None, &Default::default()).map(Some)
     })
 }
 
@@ -65,7 +65,7 @@ pub(super) fn subdivide_record(record: &ScenePlacementRecord, kind: MeshElementK
 pub(super) fn loop_cut_record_in(record: &ScenePlacementRecord, kind: MeshElementKind,
     selected: &MeshSelection, amount: f32, world: Option<Mat4>) -> Result<(ScenePlacementRecord, MeshSelection), String> {
     let output = run(record, world, kind, selected, |s, m, ids| {
-        let Some(mut result) = loop_cut_native(&s.primitives, m, s.world, kind, ids, amount, None)? else { return Ok(None); };
+        let Some(mut result) = loop_cut_native(&s.primitives, m, s.world, kind, ids, amount, None, &Default::default())? else { return Ok(None); };
         result.selected = result.mesh.selected_vertices(kind, &result.selected);
         Ok(Some(result))
     })?;
@@ -75,28 +75,28 @@ pub(super) fn loop_cut_record_in(record: &ScenePlacementRecord, kind: MeshElemen
 pub(super) fn inset_record(record: &ScenePlacementRecord, kind: MeshElementKind,
     selected: &MeshSelection, amount: f32) -> Result<ScenePlacementRecord, String> {
     run(record, None, kind, selected, |s, m, ids|
-        inset_native(&s.primitives, m, s.world, kind, ids, amount, None)).map(|out| out.record)
+        inset_native(&s.primitives, m, s.world, kind, ids, amount, None, &Default::default())).map(|out| out.record)
 }
 
 pub(super) fn bevel_record(record: &ScenePlacementRecord, kind: MeshElementKind,
     selected: &MeshSelection, amount: f32) -> Result<ScenePlacementRecord, String> {
     run(record, None, kind, selected, |s, m, ids|
-        bevel_native(&s.primitives, m, s.world, kind, ids, amount, None)).map(|out| out.record)
+        bevel_native(&s.primitives, m, s.world, kind, ids, amount, None, &Default::default())).map(|out| out.record)
 }
 
 pub(super) fn loop_cut_record(record: &ScenePlacementRecord, kind: MeshElementKind,
     selected: &MeshSelection, amount: f32) -> Result<ScenePlacementRecord, String> {
     run(record, None, kind, selected, |s, m, ids|
-        loop_cut_native(&s.primitives, m, s.world, kind, ids, amount, None)).map(|out| out.record)
+        loop_cut_native(&s.primitives, m, s.world, kind, ids, amount, None, &Default::default())).map(|out| out.record)
 }
 
 pub(super) fn extrude_record(record: &ScenePlacementRecord, selected: &MeshSelection, amount: f32, world: Option<Mat4>)
     -> Result<ScenePlacementRecord, String> {
     run(record, world, MeshElementKind::Face, selected, |s, m, ids|
-        extrude_native(&s.primitives, m, s.world, ids, amount, None)).map(|out| out.record)
+        extrude_native(&s.primitives, m, s.world, ids, amount, None, &Default::default())).map(|out| out.record)
 }
 
 pub(super) fn knife_record(record: &ScenePlacementRecord, point: Vec3, normal: Vec3) -> Result<ScenePlacementRecord, String> {
     run(record, None, MeshElementKind::Face, &MeshSelection::default(), |s, m, _|
-        knife_native(&s.primitives, m, s.world, point, normal, None)).map(|out| out.record)
+        knife_native(&s.primitives, m, s.world, point, normal, None, &Default::default())).map(|out| out.record)
 }

@@ -30,8 +30,8 @@ pub(crate) fn scope_history(session: &mut EditorAuthoringSession) {
         let command = &session.undo[index];
         if matches!(command, EditorCommand::TerrainCanvas { .. } | EditorCommand::RootWater(_)) { continue; }
         if id.is_none() && (draft.manifest.terrains.is_some() || draft.manifest.terrain.is_empty())
-            && (command.is_water_canvas() || matches!(command, EditorCommand::VegetationAuthoringChanged(_) | EditorCommand::ModelVegetationChanged { .. })) {
-            if matches!(command, EditorCommand::VegetationAuthoringChanged(_) | EditorCommand::ModelVegetationChanged { .. }) {
+            && (command.is_water_canvas() || matches!(command, EditorCommand::VegetationAuthoringChanged(_))) {
+            if matches!(command, EditorCommand::VegetationAuthoringChanged(_)) {
                 super::root_vegetation::mark_registration(draft);
             }
             draft.terrain_documents.active_dirty = true; // 根水参数/结构历史在停放后仍有独立JSON保存责任。

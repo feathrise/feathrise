@@ -199,15 +199,8 @@ pub(in crate::ui) fn input(
         (action, before != session.revision)
     };
     if changed_canvas { authoring.p1().0.retarget_terrain_canvas(); }
-    let (mut session, _, _, mut allocation) = authoring.p2();
+    let (mut session, _, _, _) = authoring.p2();
     editor.selected_vegetation_layer = *index;
-    if let Some(allocation) = allocation.as_deref_mut() {
-        match super::allocation::request_model_layer(action, &mut editor, &session, allocation) {
-            Ok(true) => return,
-            Err(error) => { editor.status = error; return; }
-            Ok(false) => {}
-        }
-    }
     match super::operations::apply_vegetation_authoring_action(
         action,
         &mut editor,

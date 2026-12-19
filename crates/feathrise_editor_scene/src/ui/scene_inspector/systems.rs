@@ -149,7 +149,7 @@ pub(crate) fn sync_scene_inspector(
         mesh: browser.selection.clone(),
         record_index,
         relocation_armed,
-    }); // 只在真实身份/状态边沿拥有短快照，不复制摆放记录、水绑定或场景树。
+    }); // 只在真实身份/状态边沿拥有短快照，不复制摆放记录或场景树。
     for (kind, mut node) in &mut sections {
         let visible = match kind {
             InspectorSection::Overview => !assets || file.is_some(),
@@ -255,10 +255,8 @@ pub(crate) fn sync_scene_inspector(
             }
             let hint = if session.saving {
                 "场景保存中，暂不能修改所选对象。"
-            } else if mesh.is_some_and(|selection| selection.orphaned_water_binding) {
-                "网格水绑定已失效；可在下方“网格水体（实验）”中取消绑定，不会删除整个实例。"
             } else if mesh.is_some_and(|selection| !selection.valid) {
-                "网格名称不稳定，不能赋水；请在Blender中显式命名对象与网格。"
+                "网格名称不稳定，请在 Blender 中显式命名对象与网格。"
             } else if transform.relocation_armed() {
                 "等待中央视口单击落点；吸附地面沿用真实地形命中规则。"
             } else if record.building_preset_id.is_some() {

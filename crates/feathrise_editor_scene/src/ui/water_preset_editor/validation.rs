@@ -64,6 +64,8 @@ enum Step {
     FailureImage,
 }
 
+type WaterProbes = Vec<[u8; 3]>;
+
 struct Run {
     step: Step,
     started: Instant,
@@ -78,8 +80,8 @@ struct Run {
     green: f32,
     viewport: [u32; 4],
     capturing: bool,
-    readback: Option<bevy::tasks::Task<Result<Vec<[u8; 3]>, String>>>,
-    baseline: Vec<[u8; 3]>,
+    readback: Option<bevy::tasks::Task<Result<Option<WaterProbes>, String>>>,
+    baseline: WaterProbes,
     changed_probes: usize,
     error: String,
 }
@@ -185,26 +187,33 @@ fn sample(world: &mut World) -> Option<(Entity, Srgba, f32)> {
     ))
 }
 
+fn water_visible(pixels: &[[u8; 3]], background_green: u8) -> bool {
+    // 夹具的中央采样区由水面覆盖。多数点应比背景亮并偏绿，且水纹明暗差应超过 8 位抖动。
+    let green = pixels.iter().map(|p| p[1]);
+    let contrast = green.clone().max().unwrap_or(0) - green.min().unwrap_or(0);
+    contrast > 3 && pixels.iter().filter(|p| p[1] > background_green.max(p[0]).saturating_add(3)).count() > pixels.len() / 2
+}
+
+#[test]
+fn grid_and_axis_contrast_cannot_stand_in_for_a_water_frame() {
+    // 取自同一实窗重开时的背景、灰绿网格、红轴以及草稿水面。
+    assert!(!water_visible(&[[43, 48, 46], [43, 48, 46], [51, 58, 56], [147, 55, 53]], 48));
+    assert!(water_visible(&[[136, 171, 115], [131, 169, 109], [124, 175, 126]], 48));
+}
+
 /// CPU 材质已采用时，离屏相机仍可能显示清屏色。只接收窗口中实际绘出水纹的一帧。
 fn water_frame(
     world: &mut World,
     run: &mut Run,
     filename: &str,
-) -> Result<Option<Vec<[u8; 3]>>, String> {
+) -> Result<Option<WaterProbes>, String> {
     let path = run.output.join(filename);
     if let Some(task) = run.readback.as_mut() {
         let Some(result) = bevy::tasks::futures::check_ready(task) else {
             return Ok(None);
         };
         run.readback = None;
-        let pixels = result?;
-        let green = pixels.iter().map(|p| p[1]);
-        let contrast = green.clone().max().unwrap_or(0) - green.min().unwrap_or(0);
-        // 8 位画面允许量化与抖动误差。纯色清屏和占位纹理将继续取下一帧。
-        return Ok(
-            (contrast > 3 && pixels.iter().any(|p| p[1] > p[0].saturating_add(3)))
-                .then_some(pixels),
-        );
+        return result;
     }
     if run.capturing {
         let Some(result) = screenshot_result(world) else {
@@ -229,7 +238,9 @@ fn water_frame(
                     pixels.push([color[0], color[1], color[2]]);
                 }
             }
-            Ok(pixels)
+            // 相机先画出灰绿网格和坐标轴。用同帧画布左上角作背景，避免把网格线的反差当成水纹。
+            let background = image.get_pixel(left + (right - left) / 64, top + (bottom - top) / 16);
+            Ok(water_visible(&pixels, background[1]).then_some(pixels))
         }));
     } else if let Some(view) = shared_surface(world) {
         let center = world.get::<UiGlobalTransform>(view).unwrap().translation;

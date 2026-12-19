@@ -227,11 +227,9 @@ fn native_surface_fields_reopen_without_a_clipmap_and_preserve_the_previous_sour
     let input = NativeFieldInput {
         stroke: 1,
         query: feathrise_scene::paint_surface::PaintSurfaceSnapshot {
-            target: SurfaceTarget::Terrain { terrain_id: object.id.clone() },
             instance_path: SceneInstancePath::root(owner.clone()).terrain(object.id.clone()),
             geometry_revision: [1; 32],
-            geometry: feathrise_scene::paint_surface::PaintSurfaceGeometry::Terrain(
-                feathrise_scene::TerrainObjectRaySnapshot::Mesh(collider, frame)),
+            geometry: feathrise_scene::TerrainObjectRaySnapshot::Mesh(collider, frame),
         },
         ray: (point + Vec3::Y * 10., Vec3::NEG_Y),
         brush: VolumeFieldBrush {

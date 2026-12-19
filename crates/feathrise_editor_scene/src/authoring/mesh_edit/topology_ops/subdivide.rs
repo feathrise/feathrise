@@ -1,10 +1,10 @@
 //! 线性细分先在原拓扑上标记选边，再生成共用边点、自有面片与结果选区。
 
-use super::super::{selection::MeshSelection, types::MeshElementKind};
-use super::mesh::{MeshWork, chosen, edge, planar_convex, triangulate};
+use super::super::{jobs::check_cancel, selection::MeshSelection, types::MeshElementKind};
+use super::mesh::{MeshWork, edge, planar_convex, triangulate};
 use bevy::math::DVec3;
 use feathrise_scene_content::MAX_EDITABLE_MESH_FACE_VERTICES;
-use std::collections::{BTreeSet, HashMap};
+use std::{collections::{BTreeSet, HashMap}, sync::atomic::AtomicBool};
 
 mod patterns;
 
@@ -47,11 +47,13 @@ pub(super) fn subdivide_work(
     kind: MeshElementKind,
     selected: &MeshSelection,
     options: SubdivisionOptions,
+    cancel: &AtomicBool,
 ) -> Result<Subdivided, String> {
+    check_cancel(cancel)?;
     if !(1..=MAX_SUBDIVISION_CUTS).contains(&options.cuts) {
         return Err(format!("细分切割次数必须为1～{MAX_SUBDIVISION_CUTS}"));
     }
-    let (edges, selected_vertices) = selected_edges(&work, kind, selected)?;
+    let (edges, selected_vertices) = selected_edges(&work, kind, selected, cancel)?;
     if edges.is_empty() {
         return Err("细分需要完整选边，或选择需要细分的面".into());
     }
@@ -63,12 +65,14 @@ pub(super) fn subdivide_work(
     // 只有原边参与拓扑模式判定；新建对角线不反向扩张相邻面选区。
     let mut edge_points = EdgePoints(HashMap::with_capacity(edges.len()));
     for &[a, b] in &edges {
+        check_cancel(cancel)?;
         edge_points.add(&mut work, a, b, segments)?;
     }
     let old_faces = std::mem::take(&mut work.faces);
     let mut faces = Vec::with_capacity(old_faces.len());
     let mut parent_faces = Vec::new();
     for (parent, face) in old_faces.into_iter().enumerate() {
+        check_cancel(cancel)?;
         let start = faces.len();
         subdivide_face(face, &mut edge_points, segments, options, &mut work, &mut faces)?;
         parent_faces.extend(std::iter::repeat_n(parent, faces.len() - start));
@@ -126,17 +130,24 @@ fn selected_edges(
     work: &MeshWork,
     kind: MeshElementKind,
     selected: &MeshSelection,
+    cancel: &AtomicBool,
 ) -> Result<(BTreeSet<[usize; 2]>, MeshSelection), String> {
+    let count = match kind {
+        MeshElementKind::Face => work.faces.len(),
+        MeshElementKind::Edge => work.edges.len(),
+        MeshElementKind::Vertex => work.points.len(),
+    };
+    if !selected.fits(count) { return Err("元素选择已经超出当前拓扑，请重新选择".into()); }
     let mut edges = BTreeSet::new();
     let mut vertices = MeshSelection::default();
     match kind {
         MeshElementKind::Face => {
-            let indices = chosen(selected, work.faces.len())?;
-            if indices.len() == work.faces.len() {
-                edges.extend(work.edges.iter().copied());
-                return Ok((edges, MeshSelection::all(work.points.len())));
+            if selected.len() == count {
+                for &edge in &work.edges { check_cancel(cancel)?; edges.insert(edge); }
+                return Ok((edges, MeshSelection::all_checked(work.points.len(), cancel)?));
             }
-            for index in indices {
+            for index in selected.iter() {
+                check_cancel(cancel)?;
                 let face = &work.faces[index];
                 for (side, &vertex) in face.iter().enumerate() {
                     vertices.insert(vertex);
@@ -145,7 +156,8 @@ fn selected_edges(
             }
         }
         MeshElementKind::Edge => {
-            for index in chosen(selected, work.edges.len())? {
+            for index in selected.iter() {
+                check_cancel(cancel)?;
                 let [a, b] = work.edges[index];
                 vertices.insert(a);
                 vertices.insert(b);
@@ -153,8 +165,11 @@ fn selected_edges(
             }
         }
         MeshElementKind::Vertex => {
-            vertices = chosen(selected, work.points.len())?.into_iter().collect();
-            edges.extend(work.edges.iter().copied().filter(|&[a, b]| vertices.contains(a) && vertices.contains(b)));
+            vertices = selected.clone();
+            for &[a, b] in &work.edges {
+                check_cancel(cancel)?;
+                if vertices.contains(a) && vertices.contains(b) { edges.insert([a, b]); }
+            }
         }
     }
     Ok((edges, vertices))

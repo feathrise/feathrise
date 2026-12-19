@@ -22,7 +22,6 @@ fn record(id: &str, xz: f32, preset: Option<&BuildingPresetDescriptor>) -> Scene
         terrain_offset: if preset.is_some() { 0. } else { 2.5 },
         yaw_degrees: 90.,
         scale: [1.; 3],
-        water_surfaces: Vec::new(),
     }
 }
 

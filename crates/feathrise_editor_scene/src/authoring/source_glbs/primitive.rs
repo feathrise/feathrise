@@ -32,7 +32,7 @@ pub(crate) fn add(
         id: name, asset_path: String::new(), asset_target: shape, editor: Default::default(),
         collision_layer: Default::default(), mesh_lod: None, terrain_binding: None, terrain_patch: None, building_preset_id: None, courtyard: None,
         translation: local.to_array(), height_mode: Default::default(), terrain_offset: 0.0,
-        yaw_degrees: 0.0, scale: [1.0; 3], water_surfaces: Vec::new(),
+        yaw_degrees: 0.0, scale: [1.0; 3],
     }])?;
     let mut seed = GlbStructure::from_bytes(&bytes)?;
     let (node, mesh) = seed

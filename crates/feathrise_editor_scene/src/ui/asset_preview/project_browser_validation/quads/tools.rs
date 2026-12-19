@@ -38,10 +38,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: To
     let source = run.assets.join(QUADS);
     let edit = world.resource::<MeshEditState>();
     let animation = world.resource::<AnimationEditorState>();
-    let preview = world.resource::<AssetPreviewState>();
     let session = animation.sessions.get(&source);
     if step != Preview && (!edit.input_ready() || edit.releasing_mouse() || animation.busy()
-        || session.is_none_or(|s| !modeling_document_ready(preview, &s.document))) { return Ok(None); }
+        || session.is_none_or(|s| !modeling_document_ready(world, &s.document))) { return Ok(None); }
     let next = match step {
         MoreCheck | Repaired => {
             if step == Repaired && session.is_none_or(|s| s.cursor != run.author.mesh_cursor + 1) { return Ok(None); }
@@ -85,9 +84,8 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: To
             Repair
         }
         Preview => {
-            let Some(candidate) = edit.native_surface_candidate() else { return Ok(None); };
-            if !preview.displayed_gesture_matches(&candidate.document, candidate.node, candidate.entity,
-                candidate.world, candidate.ticket) { return Ok(None); }
+            if !matches!(edit.gesture(world.get_resource(), world.get_resource()),
+                Some(Gesture::Visible(_))) { return Ok(None); }
             key(world, window, KeyCode::Enter, Key::Enter, None);
             Repaired
         }

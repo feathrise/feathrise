@@ -73,7 +73,6 @@ pub(crate) fn fixture() -> App {
         .create_scene_layer(&folder);
     output.resolution = [3; 2];
     let mut vegetation = SceneVegetationAsset {
-        model_surfaces: Vec::new().into(),
         schema_version: SCENE_SCHEMA_VERSION,
         scene_id: draft.scene_id.clone(),
         layers: vec![output],
@@ -538,7 +537,7 @@ fn undo_grass_once(app: &mut App, before: &[u8], painted: &[u8]) {
         .init_resource::<crate::authoring::surface_layer_edit::SurfaceLayerEditTask>()
         .init_resource::<SurfaceBrushStroke>()
         .init_resource::<WaterBrushStroke>()
-        .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>()
+        .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>()
         .init_resource::<WaterFileHandoff>();
     {
         let mut editor = app.world_mut().resource_mut::<SceneEditorState>();

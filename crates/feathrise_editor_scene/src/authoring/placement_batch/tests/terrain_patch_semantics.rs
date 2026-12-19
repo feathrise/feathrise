@@ -45,7 +45,7 @@ fn capture(records: &[ScenePlacementRecord], objects: &[SceneTerrainObject]) -> 
             id: item.id.clone(), index, position: Vec3::from_array(item.translation),
         }
     }).collect();
-    let output = worker::capture(Capture { model_vegetation: Arc::default(),
+    let output = worker::capture(Capture {
         identity: BatchIdentity { scene_id: map(), author: 0, structure: 0, terrain: 0, content: None, placement_derived_pose_revision: 0,
             document: crate::authoring::placement_deletion::PlacementDeletionIntents::default().identity() },
         action: PlacementBatchAction::Copy,
@@ -63,7 +63,7 @@ fn capture(records: &[ScenePlacementRecord], objects: &[SceneTerrainObject]) -> 
 fn paste(clipboard: &Arc<ClipboardData>, target: SceneTerrainObject, legacy: bool,
     delta: Vec3, existing: PatchBudget) -> Result<PreparedPaste, String> {
     let ghosts = worker::ghost_records(clipboard, "patch-semantics-copy")?;
-    match worker::run_paste(PasteWork { model_vegetation: None,
+    match worker::run_paste(PasteWork {
         source: ghosts, delta, records: Vec::new(), validator: None,
         presets: Arc::new(vec![None; clipboard.records.len()]), sampler: None, work_plane: false,
         patch: Some(PatchPasteContext {
@@ -222,7 +222,7 @@ fn static_patch_mixed_with_building_keeps_source_bounds_and_original_order_durin
         app.world().resource::<BuildingAuthoringState>(), None,
     ).unwrap();
     let expected_ids = ghosts.iter().map(|record| record.id.clone()).collect::<Vec<_>>();
-    let BatchOutput::Paste(result) = worker::run_paste(PasteWork { model_vegetation: None,
+    let BatchOutput::Paste(result) = worker::run_paste(PasteWork {
         source: ghosts, delta: Vec3::ZERO, records: Vec::new(), validator: Some(validator),
         presets: Arc::new(vec![None, Some(preset), None]), sampler: Some(sampler), work_plane: false,
         patch: Some(PatchPasteContext {

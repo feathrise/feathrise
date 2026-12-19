@@ -1,7 +1,7 @@
 use feathrise_scene_content::ScenePlacementAssetTarget;
 
 use super::*;
-use crate::ui::gltf_browser::{CachedGltfAsset, PlacementSignature};
+use crate::ui::gltf_browser::{CachedGltfAsset, EditorGltfMeshSelection, PlacementSignature};
 
 fn placement_signature(index: usize) -> PlacementSignature {
     PlacementSignature {
@@ -9,7 +9,6 @@ fn placement_signature(index: usize) -> PlacementSignature {
         placement_id: format!("instance-{index}"),
         asset_path: format!("gltf/{index}.glb"),
         asset_target: Default::default(), // 展开预算夹具全部使用历史Scene0。
-        water_bindings: Vec::new(),
     }
 }
 
@@ -393,7 +392,9 @@ fn rect_light_keeps_its_node_and_toggles_across_save() {
 
 fn mesh_entry(index: usize) -> EditorGltfBrowserEntry {
     EditorGltfBrowserEntry {
-        kind: EditorGltfBrowserEntryKind::MissingWaterBinding, // 旧绑定行携带完整稳定路径。
+        kind: EditorGltfBrowserEntryKind::Placement {
+            placement_id: format!("placement-{index}"), collapsed: false, expandable: false, glb: true,
+        },
         display_name: format!("旧河流网格-{index}"), // 每行独立拥有显示字符串。
         depth: 5,                               // 视觉缩进不影响退役路径深度。
         selection: Some(EditorGltfMeshSelection {
@@ -403,7 +404,7 @@ fn mesh_entry(index: usize) -> EditorGltfBrowserEntry {
             mesh_index: Some(index as u32),                                    // 非权威诊断索引。
             node_index: None,
             valid: true,                   // 模拟当前Ready选择。
-            orphaned_water_binding: false, empty_source_folder: false, // 真实网格行而非失效绑定。
+            empty_source_folder: false,
         }),
     }
 }
@@ -526,7 +527,6 @@ fn primitive_placement_is_a_labeled_non_expandable_root() {
                 material: Some(2),
                 collision: false,
             },
-            water_bindings: Vec::new(),
         }],
         source_placement_count: 1,
         ..Default::default()
@@ -644,7 +644,6 @@ fn one_large_ready_asset_obeys_the_per_update_row_budget() {
             placement_id: "large-instance".to_owned(),
             asset_path: asset_path.clone(),
             asset_target: Default::default(), // 大网格缓存测试需要可展开Scene0。
-            water_bindings: Vec::new(),
         }],
         source_placement_count: 1,
         ..Default::default()
@@ -694,7 +693,6 @@ fn ready_state_with_mesh_paths(paths: Vec<Vec<String>>) -> EditorGltfBrowserStat
             placement_id: "budget-instance".to_owned(), // 唯一稳定实例ID。
             asset_path: asset_path.clone(),             // 命中下方Ready缓存。
             asset_target: Default::default(),           // 路径预算测试需要展开Scene0。
-            water_bindings: Vec::new(),                 // 只验证真实网格行物化预算。
         }],
         source_placement_count: 1, // 状态摘要显示一个实例。
         ..Default::default()

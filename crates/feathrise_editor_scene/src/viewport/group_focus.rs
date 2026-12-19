@@ -20,7 +20,7 @@ use crate::{
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState},
     ui::{
         gltf_browser::EditorGltfBrowserState,
-        placement_water::PlacementInstanceIndex,
+        placement_instances::PlacementInstanceIndex,
         scene_objects::{SceneObjectState, effective_metadata, effective_participation},
     },
 };

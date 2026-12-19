@@ -108,31 +108,26 @@ fn selected_clip_follows_the_validated_draft_row_but_not_a_replacement() {
 }
 
 #[test]
-fn losing_a_file_row_revokes_transforms_and_keeps_only_existing_water_bindings() {
-    use super::super::{PlacementSignature, PlacementWaterBindingSignature, content::Kind, mounted::FileRow};
+fn losing_a_file_row_revokes_transforms_and_selection() {
+    use super::super::{PlacementSignature, content::Kind, mounted::FileRow};
     let path = "gltf/river.glb";
     let id = "外部实例";
     let old = CachedGltfAsset::test_file(path, serde_json::json!({
         "scenes":[{"nodes":[0]}], "nodes":[{"name":"河道","mesh":0}], "meshes":[{"name":"水面","primitives":[{}]}]
     })).file.unwrap();
-    for water in [false, true] {
-        let mut state = EditorGltfBrowserState::default();
-        let raw = (0..old.index.len()).find(|&raw| matches!(old.index.get(raw).unwrap().kind, Kind::Mesh(_))).unwrap();
-        let old_row = FileRow::at(&old, Some(id.into()), raw, &state);
-        state.select_file_row(&old_row, old_row.mesh_selection(false));
-        let mesh = state.selection.as_ref().unwrap();
-        let binding = PlacementWaterBindingSignature { node_path: mesh.node_path.clone(), mesh_name: mesh.mesh_name.clone(),
-            mesh_index: mesh.mesh_index.unwrap(), kind: feathrise_scene_content::ScenePlacementWaterKind::Sloped };
-        state.placement_asset_paths.insert(id.into(), path.into());
-        state.placement_record_indices.insert(id.into(), 0);
-        state.signature.push(PlacementSignature { placement_id: id.into(), asset_path: path.into(), editor: Default::default(),
-            asset_target: Default::default(), water_bindings: if water { vec![binding] } else { Vec::new() } });
-        state.assets.insert(path.into(), CachedGltfAsset::test_file(path, serde_json::json!({})));
-        assert!(session::reload_file_selection(&mut state, false));
-        assert!(state.picked_file.is_none() && state.selected_placement_id.is_none());
-        assert_eq!(state.selection.as_ref().map(|mesh| mesh.orphaned_water_binding), water.then_some(true));
-        assert!(state.transform_placement_id().is_none() && state.transform_source_node().is_none());
-    }
+    let mut state = EditorGltfBrowserState::default();
+    let raw = (0..old.index.len()).find(|&raw| matches!(old.index.get(raw).unwrap().kind, Kind::Mesh(_))).unwrap();
+    let old_row = FileRow::at(&old, Some(id.into()), raw, &state);
+    state.select_file_row(&old_row, old_row.mesh_selection(false));
+    assert!(state.selection.is_some());
+    state.placement_asset_paths.insert(id.into(), path.into());
+    state.placement_record_indices.insert(id.into(), 0);
+    state.signature.push(PlacementSignature { placement_id: id.into(), asset_path: path.into(), editor: Default::default(),
+        asset_target: Default::default() });
+    state.assets.insert(path.into(), CachedGltfAsset::test_file(path, serde_json::json!({})));
+    assert!(session::reload_file_selection(&mut state, false));
+    assert!(state.picked_file.is_none() && state.selected_placement_id.is_none() && state.selection.is_none());
+    assert!(state.transform_placement_id().is_none() && state.transform_source_node().is_none());
 }
 
 #[test]

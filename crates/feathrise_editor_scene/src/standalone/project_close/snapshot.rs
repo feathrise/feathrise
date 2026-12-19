@@ -112,7 +112,7 @@ fn scene_pending(world: &World, snapshot: &mut ProjectCloseSnapshot) {
             || state.scene_transition_in_progress
             || state.pending_scene_transition.is_some()
     }) || any::<authoring::EditorAuthoringSession>(world, |state| state.saving || state.source_glb_busy)
-        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.committing())
+        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.confirming())
         || any::<authoring::DraftSaveTask>(world, |state| state.task.is_some())
         || any::<authoring::GlobalEnvironmentSaveTask>(world, |state| state.task.is_some())
         || any::<resources::SceneCreationTask>(world, resources::SceneCreationTask::busy)
@@ -185,7 +185,7 @@ fn input_blocker(world: &World, snapshot: &mut ProjectCloseSnapshot) {
         || any::<authoring::WaterBrushStroke>(world, |stroke| stroke.active)
         || any::<authoring::WaterNetworkEditState>(world, |state| state.dragging())
         || any::<viewport::placement_move::PlacementMoveState>(world, |state| state.exit_pending())
-        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.moving() && !state.committing())
+        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.moving() && !state.confirming())
         || any::<viewport::subscenes::SubsceneTransformState>(world, |state| state.owns_mouse())
         || any::<authoring::BoundaryThicknessInputState>(world, |state| state.busy())
         || any::<feathrise_editor_ui::ActiveNumericInput>(world, |state| state.entity.is_some())

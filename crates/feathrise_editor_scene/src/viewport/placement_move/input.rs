@@ -233,12 +233,19 @@ pub(crate) fn selected_record<'a>(
     candidates: &LayerCandidateState,
     viewport: &SceneEditorViewportState,
 ) -> Option<(usize, &'a ScenePlacementRecord)> {
+    if viewport.framed_scene_id != editor.selected_scene_id { return None; }
+    selected_placement(editor, session, browser, candidates)
+}
+
+/// 相机尚未取景时可以冻结作者选区，实际操作仍通过 selected_record 检查相机归属。
+pub(crate) fn selected_placement<'a>(
+    editor: &SceneEditorState,
+    session: &'a EditorAuthoringSession,
+    browser: &EditorGltfBrowserState,
+    candidates: &LayerCandidateState,
+) -> Option<(usize, &'a ScenePlacementRecord)> {
     let draft = session.draft.as_ref()?;
-    if editor.selected_scene_id.as_ref() != Some(&draft.scene_id)
-        || viewport.framed_scene_id.as_ref() != Some(&draft.scene_id)
-    {
-        return None;
-    }
+    if editor.selected_scene_id.as_ref() != Some(&draft.scene_id) { return None; }
     let id = browser.transform_placement_id()?;
     if candidates.selected.as_ref().is_some_and(
         |selected| !matches!(selected, LayerTarget::Placement(selected) if selected == id),

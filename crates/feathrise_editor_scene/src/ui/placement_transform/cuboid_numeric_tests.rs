@@ -24,11 +24,9 @@ fn app(field: PlacementTransformField) -> (App, Entity, Entity) {
     let (map, record) = {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         let draft = session.draft.as_mut().unwrap();
-        draft.placement_water_surface_count = 0;
         let record = &mut draft.placements.placements[0];
         record.asset_path.clear();
         record.asset_target = ScenePlacementAssetTarget::DEFAULT_CUBOID;
-        record.water_surfaces.clear();
         (draft.scene_id.clone(), record.clone())
     };
     app.world_mut()

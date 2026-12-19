@@ -5,7 +5,7 @@ use crate::{
         EditorSceneDraft, attach_patch_preview, placement_preview_ownership, spawn_placement_preview,
     },
     components::EditorPlacedAsset,
-    ui::placement_water::PlacementInstanceIndex,
+    ui::placement_instances::PlacementInstanceIndex,
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_scene::{ScenePlacementInstance, TerrainObjectQueries};

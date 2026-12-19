@@ -22,7 +22,7 @@ fn mounted_reveal_keeps_instance_folds_and_viewport_mesh_identity() {
         browser.placement_asset_paths.insert(id.into(), path.into());
         browser.signature.push(PlacementSignature {
             placement_id: id.into(), asset_path: path.into(), asset_target: Default::default(),
-            editor: Default::default(), water_bindings: Vec::new(),
+            editor: Default::default(),
         });
         let row = FileRow::at(&file, Some(id.into()), joint_mesh, &browser);
         assert!(browser.set_file_branch(&row, object, true));

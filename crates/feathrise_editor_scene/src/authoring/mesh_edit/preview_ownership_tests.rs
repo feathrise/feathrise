@@ -198,9 +198,9 @@ fn formal_only_commit_then_restore_keeps_the_old_root_hidden_by_the_new_author_p
     assert_root_untouched(&app, formal, &original, Visibility::Hidden);
     assert_eq!(app.world().get::<PlacementPreviewSuppression>(formal).unwrap().owner, preview);
     assert!(app.world().get::<ScenePlacementInstance>(formal).unwrap()
-        .matches_record(&map, &before, &before.water_surfaces));
+        .matches_record(&map, &before));
     assert!(app.world().get::<ScenePlacementInstance>(preview).unwrap()
-        .matches_record(&map, &after, &after.water_surfaces));
+        .matches_record(&map, &after));
     assert_eq!(app.world().get::<Visibility>(preview), Some(&Visibility::Inherited));
     assert!(!app.world().resource::<MeshEditState>().moving());
     let session = app.world().resource::<EditorAuthoringSession>();

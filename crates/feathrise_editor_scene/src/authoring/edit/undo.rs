@@ -4,7 +4,7 @@ use std::sync::Arc; // R8与GLB地形作者源撤销时按需取得唯一可变�
 use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
 
 use bevy::prelude::*; // ECS资源、资产句柄与预览实体命令。
-use feathrise_scene::{DynamicWaterMeshOverrides, ScenePlacementInstance, ScenePlacementWaterEvidence}; // 摆放水体撤销同步活动根覆盖与非空保存证据，候选与退役根保留原快照。
+use feathrise_scene::ScenePlacementInstance;
 
 use super::{attach_patch_preview, patch_preview_parent, placement_record_bounds,
     refresh_owned_portal_preview, spawn_placement_preview, spawn_portal_preview}; // 重做放置与名称撤销复用正式预览构造路径。
@@ -27,11 +27,11 @@ use crate::authoring::water_paint::{
     start_terrain_materialization_if_shared, // 长期整笔快照共享时旧高度差分也需要后台独占写侧。
 }; // 大R8撤销首次写侧继续复用笔刷的single-flight后台物化门。
 use crate::authoring::{
-    BuildingPlacementChange, WaterFileHandoff, command_uses_bounded_water_history,
-    placement_structure_differs, placement_water_differs, }; // 摆放结构使用独立修订；大水域命令重做回undo时仍服从同一内存硬门。
+    BuildingPlacementChange, command_uses_bounded_water_history,
+    placement_structure_differs, }; // 摆放结构使用独立修订；大水域命令重做回undo时仍服从同一内存硬门。
 use crate::resources::SceneEditorState; // 撤销请求、选择钳制与用户可见状态。
 use crate::ui::placement_transform::sync_placement_record_world_impl; // 历史恢复与普通编辑共用地形父归属的预检和采用。
-use crate::ui::placement_water::PlacementInstanceIndex; // 网格水撤销按稳定ID命中少量并存根。 // 地表差分撤销同样禁止在Input帧复制整图。
+use crate::ui::placement_instances::PlacementInstanceIndex;
 
 mod courtyard; // 院落整批命令在修改任何成员前完成共同身份与容量预检。
 mod deletion_preparation; // 整组增删ID按固定预算捕获，完整删除表由唯一后台槽准备。
@@ -146,14 +146,13 @@ pub(crate) fn apply_undo_redo(
     stroke: Res<WaterBrushStroke>,
     root_index: Res<PlacementInstanceIndex>, // 撤销/重做不能扫描最多8192个placement根。
     placement_roots: Query<(Entity, &ScenePlacementInstance)>, // 共享活动门决定唯一可写正式批次，不能依赖分帧清理标记。
-    handoff: Res<WaterFileHandoff>, // 保存候选在途时只拒绝网格水PlacementChanged。
 ) {
     let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects, mut browser, scene_motion, mesh_edit, documents, files) = domain_state;
     // 拖键松手后的异步事务先入历史，紧跟的撤销才能正确作用在本次手势。
     if scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
     if scene_objects.as_ref().is_some_and(|state| state.managing()) { return; } // 读取完整元数据前保留原历史意图。
     if vegetation_layers.as_ref().is_some_and(|state| state.busy()) { return; }
-    if session.model_vegetation_busy || session.source_glb_busy { return; } // 后台笔划和源文件修改先完整入栈。
+    if session.source_glb_busy { return; } // 源文件修改先完整入栈。
     if session.preset_delete_pending() {
         editor.undo_requested = false;
         editor.redo_requested = false;
@@ -315,21 +314,6 @@ pub(crate) fn apply_undo_redo(
         } else { editor.status = "此历史所属作者功能尚未安装，原记录已保留".into(); }
         return; // 不弹栈，具体引用保护成功后才由领域实现采用。
     }
-    let placement_water_frozen = matches!(candidate, EditorCommand::PlacementChanged { before, after, .. } if placement_water_differs(before, after))
-        && session
-            .draft
-            .as_ref()
-            .is_some_and(|draft| handoff.placement_handoff_in_flight_for(&draft.scene_id));
-    if placement_water_frozen {
-        if undoing {
-            editor.undo_requested = false;
-        } else {
-            editor.redo_requested = false;
-        }
-        editor.status = "已保存的正式摆放正在原子交接；完成前仅暂停网格水撤销/重做".to_owned();
-        return; // 不弹栈也不保留请求，避免交接期间的其他作者操作改变之后要撤销的栈顶。
-    }
-
     // 【帧关键路径】预览任务可短暂持有GLB网格，结构命令可长期持有R8 Arc快照。
     // 请求在资源重新唯一前保持为true，既不弹栈也不在Input帧触发Arc::make_mut整图复制。
     let waits_for_heights = matches!(candidate, EditorCommand::TerrainChanged(_))
@@ -400,7 +384,6 @@ pub(crate) fn apply_undo_redo(
     };
     let entry = command;
     let command = entry.unscoped();
-    let mut placement_override_update = None; // 只有PlacementChanged需要在命令采用后重施当前Scene0材质。
     let mut refresh_surface = false;
     let mut placement_world_update = None; // 变换撤销及已有记录删除/恢复在借用结束后定向同步可见根。
     let mut courtyard_world_updates = None; // 整组成员先原子采用作者数组，修订发布后再排队同步画面。
@@ -448,19 +431,15 @@ pub(crate) fn apply_undo_redo(
                 EditorCommand::PlacementAdded(record) => {
                     placement_record_frame(draft, record)?;
                     if undoing {
-                        let removed_surface_count = draft
+                        draft
                             .placements
                             .placements
                             .last()
                             .filter(|value| value.id == record.id)
-                            .map(|value| value.water_surfaces.len())
                             .ok_or_else(|| {
                                 "新增摆放已不在数组末尾，拒绝撤销到错误实例".to_owned()
                             })?;
                         draft.placements.placements.pop(); // 新增命令始终追加，LIFO撤销据此保持O(1)。
-                        draft.placement_water_surface_count = draft
-                            .placement_water_surface_count
-                            .saturating_sub(removed_surface_count); // 结构撤销按被删记录差值维护O(1)全图水绑定预算缓存。
                         let preview_scene = draft.scene_id.clone();
                         // 陈旧所有权地址仍需撤销，但只回收身份仍属于当前场景和记录的作者根。
                         if let Some(entity) = session.placement_previews.remove(&record.id)
@@ -474,9 +453,6 @@ pub(crate) fn apply_undo_redo(
                         record.validated_transform(&draft.scene_id, bounds)?;
                         patch_preview_parent(draft, &terrain_queries, record)?;
                         draft.placements.placements.push(record.clone());
-                        draft.placement_water_surface_count = draft
-                            .placement_water_surface_count
-                            .saturating_add(record.water_surfaces.len()); // 重做未来也兼容含赋水快照的新增命令。
                         let entity = spawn_placement_preview(
                             &mut commands,
                             &asset_server,
@@ -492,7 +468,7 @@ pub(crate) fn apply_undo_redo(
                     record,
                     had_author_preview,
                 } => {
-                    placement_record_frame(draft, record)?; // 有无作者预览都不能在来源无效时先删除记录或水绑定计数。
+                    placement_record_frame(draft, record)?; // 有无作者预览都不能在来源无效时先删除记录。
                     if undoing {
                         let bounds = placement_record_bounds(draft, record)?;
                         record.validated_transform(&draft.scene_id, bounds)?;
@@ -507,9 +483,6 @@ pub(crate) fn apply_undo_redo(
                             return Err("被删资产原下标或稳定ID已失效，拒绝错误恢复".to_owned());
                         }
                         draft.placements.placements.insert(*index, record.clone()); // 恢复原顺序，场景树和后续记录下标稳定。
-                        draft.placement_water_surface_count = draft
-                            .placement_water_surface_count
-                            .saturating_add(record.water_surfaces.len()); // 恢复含水资产同步维护O(1)全图预算缓存。
                         if *had_author_preview {
                             let entity = spawn_placement_preview(
                                 &mut commands,
@@ -536,9 +509,6 @@ pub(crate) fn apply_undo_redo(
                             record.validated_transform(&draft.scene_id, bounds)?;
                         } // 保留原正式根格式门并前移到写入前，隐藏不再修改正式姿态或重新挂父。
                         draft.placements.placements.remove(*index); // 预检完成后精确移除冻结数组项。
-                        draft.placement_water_surface_count = draft
-                            .placement_water_surface_count
-                            .saturating_sub(record.water_surfaces.len()); // 重做删除同步维护全图水绑定缓存。
                         let preview_scene = draft.scene_id.clone();
                         // 重做删除也可能遇到旧预览地址；不能连同别的场景或稳定ID拥有的根一起删除。
                         if let Some(entity) = session.placement_previews.remove(&record.id)
@@ -611,20 +581,8 @@ pub(crate) fn apply_undo_redo(
                         .get_mut(*record_index)
                         .filter(|record| record.id == desired.id)
                         .ok_or_else(|| "摆放数组下标或稳定ID已失效，拒绝串写".to_owned())?;
-                    let previous_surface_count = record.water_surfaces.len();
                     *record = desired.clone(); // 作者JSON和稍后的当前世界覆盖来自同一个完整快照。
-                    draft.placement_water_surface_count = draft
-                        .placement_water_surface_count
-                        .saturating_sub(previous_surface_count)
-                        .saturating_add(desired.water_surfaces.len()); // 类别/数值不改计数，赋水增删只应用单记录差值。
                     placement_world_update = Some((desired.clone(), bounds, true, true)); // 水体和纯变换撤销都恢复完整可见Transform。
-                    if placement_water_differs(before, after) {
-                        placement_override_update = Some((
-                            draft.scene_id.clone(),
-                            desired.id.clone(),
-                            desired.water_surfaces.clone(),
-                        )); // 只有真实水体变化才重施覆盖和触发动态水验证。
-                    }
                 }
                 EditorCommand::BuildingTerrainChanged(change) => {
                     let terrain_len = if change.heights.is_empty() {
@@ -724,9 +682,6 @@ pub(crate) fn apply_undo_redo(
                         } => {
                             if undoing {
                                 draft.placements.placements.pop(); // 预检已证明冻结记录位于尾部。
-                                draft.placement_water_surface_count = draft
-                                    .placement_water_surface_count
-                                    .saturating_sub(record.water_surfaces.len());
                                 let preview_scene = draft.scene_id.clone();
                                 // 联合建筑历史遵守同一所有权门，作者记录删除不授予外部实体回收权。
                                 if let Some(entity) = session.placement_previews.remove(&record.id)
@@ -737,9 +692,6 @@ pub(crate) fn apply_undo_redo(
                                 }
                             } else {
                                 draft.placements.placements.push(record.clone());
-                                draft.placement_water_surface_count = draft
-                                    .placement_water_surface_count
-                                    .saturating_add(record.water_surfaces.len());
                                 let entity = spawn_placement_preview(
                                     &mut commands,
                                     &asset_server,
@@ -756,25 +708,13 @@ pub(crate) fn apply_undo_redo(
                         } => {
                             let desired = if undoing { before } else { after };
                             let current = &mut draft.placements.placements[*record_index];
-                            let previous_surface_count = current.water_surfaces.len();
                             *current = desired.clone(); // 地形已完整写入后，建筑侧不会再遇到可失败分支。
-                            draft.placement_water_surface_count = draft
-                                .placement_water_surface_count
-                                .saturating_sub(previous_surface_count)
-                                .saturating_add(desired.water_surfaces.len());
                             let bounds = draft
                                 .manifest
                                 .world_bounds()
                                 .expect("上方已预检联合建筑世界范围");
                             placement_world_update =
                                 Some((desired.clone(), bounds, true, true));
-                            if placement_water_differs(before, after) {
-                                placement_override_update = Some((
-                                    draft.scene_id.clone(),
-                                    desired.id.clone(),
-                                    desired.water_surfaces.clone(),
-                                ));
-                            }
                         }
                     }
                 }
@@ -782,10 +722,6 @@ pub(crate) fn apply_undo_redo(
                     if let Some(wall) = prepared_wall.take() {
                         deletion_preparation.retire(wall.apply(draft, &mut courtyard_state));
                         return Ok(());
-                    }
-                    if let Some(transfer) = &change.model_vegetation {
-                        crate::authoring::model_vegetation::validate_transfer(draft,
-                            if undoing { &transfer.after } else { &transfer.before })?;
                     }
                     let bounds = draft
                         .manifest
@@ -809,7 +745,6 @@ pub(crate) fn apply_undo_redo(
                     }
                     let updates = courtyard::apply_courtyard_batch_records_by_source(
                         &mut draft.placements.placements, // 预检通过后才一次修改全部成员。
-                        &mut draft.placement_water_surface_count, // 水绑定缓存与成员数组同事务更新。
                         change, // 命令持有完整前后成员快照。
                         undoing, // 撤销移除尾段，重做按原顺序恢复。
                         &draft.scene_id, // 任何成员都不能落在另一个场景的范围上。
@@ -817,10 +752,6 @@ pub(crate) fn apply_undo_redo(
                         draft.manifest.terrains.as_deref(),
                     )?;
                     courtyard_world_updates = Some(updates); // 离开草稿可变借用后按固定预算同步ECS根。
-                    if let Some(transfer) = &change.model_vegetation {
-                        crate::authoring::model_vegetation::transfer(draft,
-                            if undoing { transfer.before.clone() } else { transfer.after.clone() })?;
-                    }
                     if let Some(deletion) = &change.glb_delete {
                         let pending = std::sync::Arc::make_mut(&mut draft.glb_deletions);
                         if undoing { pending.remove(&deletion.placement_id); }
@@ -963,25 +894,11 @@ pub(crate) fn apply_undo_redo(
                 EditorCommand::VegetationPaintChanged(change) => {
                     crate::authoring::vegetation_paint_scope::apply_history(draft,change,undoing)?;
                 }
-                EditorCommand::ModelVegetationChanged { .. } => {
-                    crate::authoring::model_vegetation::apply_history(draft, &command, undoing)?;
-                }
                 EditorCommand::VegetationAuthoringChanged(change) => {
                     let vegetation = draft
                         .vegetation
                         .as_mut()
                         .ok_or_else(|| "当前草稿的植被作者结构已经失效".to_owned())?;
-                    if let Some(models) = &change.model_vegetation {
-                        let (expected, desired) = if undoing {
-                            (&models.after, &models.before)
-                        } else {
-                            (&models.before, &models.after)
-                        };
-                        if !Arc::ptr_eq(&vegetation.model_surfaces, expected) {
-                            return Err("模型植被图层历史的目标表已失效，结构和样本均未修改".into());
-                        }
-                        vegetation.model_surfaces = desired.clone(); // O(1)恢复整表，不在输入帧重建样本。
-                    }
                     vegetation.layers = if undoing {
                         change.before_outputs.clone() // 首次预设输出与作者画布共同撤销。
                     } else {
@@ -1193,38 +1110,6 @@ pub(crate) fn apply_undo_redo(
     {
         editor.status = format!("作者历史已采用，但资产画面同步失败：{error}"); // 草稿仍是权威，保存/热接管可最终修复画面。
     }
-    if let Some((scene_id, placement_id, surfaces)) = placement_override_update {
-        let write_override = |commands: &mut Commands, entity: Entity| {
-            let mut root_commands = commands.entity(entity); // 覆盖数组与非空marker在同一延迟命令批次变化。
-            root_commands.insert(DynamicWaterMeshOverrides::new(surfaces.clone())); // 每个已采用匹配根取得独立小型作者值。
-            if surfaces.is_empty() {
-                root_commands.remove::<ScenePlacementWaterEvidence>(); // 撤销到空覆盖后普通根退出保存等待查询。
-            } else {
-                root_commands.insert(ScenePlacementWaterEvidence); // 重做到非空覆盖后根重新进入最多256项证据集合。
-            }
-        };
-        let wrote_preview = session
-            .placement_previews
-            .get(&placement_id)
-            .copied()
-            .is_some_and(|entity| {
-                if placement_roots.get(entity).is_ok_and(|(_, instance)| {
-                    instance.scene_id() == &scene_id
-                        && instance.is_active()
-                        && instance.id() == placement_id
-                }) {
-                    write_override(&mut commands, entity); // 精确预览引用必须仍属于当前场景、同ID活动根。
-                    true
-                } else {
-                    false // 陈旧预览引用继续回退到已经采用的正式根。
-                }
-            });
-        if !wrote_preview {
-            root_index.for_each_active_root(&scene_id, &placement_id, &placement_roots, |entity| {
-                write_override(&mut commands, entity)
-            }); // 候选与退役旧根不接收未保存撤销值，也不枚举整个场景。
-        }
-    }
     if let Some(record) = portal_preview_update {
         refresh_owned_portal_preview(
             &mut commands,   // 旧预览与新文字请求同批替换。
@@ -1252,10 +1137,6 @@ pub(crate) fn apply_undo_redo(
         EditorCommand::VegetationChanged { layer_id, .. } => Some(layer_id.clone()),
         _ => None,
     };
-    let model_vegetation_changed = matches!(&command, EditorCommand::ModelVegetationChanged { .. });
-    if matches!(&command, EditorCommand::CourtyardBatch(change) if change.model_vegetation.is_some()) {
-        session.vegetation_revision = session.vegetation_revision.wrapping_add(1);
-    }
     let vegetation_authoring_changed = matches!(&command, EditorCommand::VegetationAuthoringChanged(_));
     let mut scene_vegetation_compiled = None;
     if let EditorCommand::VegetationPaintChanged(change) = &command && !change.canvases.is_empty() {
@@ -1347,8 +1228,6 @@ pub(crate) fn apply_undo_redo(
         session.mark_surface_changed(&mut editor);
     } else if let Some(layer_id) = vegetation_layer {
         session.mark_vegetation_changed(&mut editor, &layer_id);
-    } else if model_vegetation_changed {
-        crate::authoring::model_vegetation::mark_changed(&mut session, &mut editor);
     } else if vegetation_authoring_changed {
         session.mark_vegetation_authoring_changed(&mut editor); // 撤销/重做同样走single-flight编译与保存链路。
     } else if let Some(compiled) = scene_vegetation_compiled {

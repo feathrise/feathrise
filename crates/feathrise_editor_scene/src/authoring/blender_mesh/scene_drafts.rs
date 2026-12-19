@@ -291,7 +291,7 @@ impl Inspection {
             if !capture.placement.step_with(session, |scene, id, root| {
                 world.get::<crate::components::EditorPlacedAsset>(root)?;
                 PlacementPreviewHandoffSnapshot::from_components(
-                    scene, id, root, world.get(root), world.get(root), world.get(root), world.get(root),
+                    scene, id, root, world.get(root), world.get(root), world.get(root),
                 )
             }) {
                 return None;

@@ -99,7 +99,6 @@ fn page(shell: bool) -> (App, Entity, Entity) {
         .vegetation_author_densities
         .insert(author.id.clone(), Arc::new(vec![0; 4]));
     draft.vegetation = Some(SceneVegetationAsset {
-        model_surfaces: Vec::new().into(),
         schema_version: feathrise_scene_content::SCENE_SCHEMA_VERSION,
         scene_id: draft.scene_id.clone(),
         layers: vec![output],
@@ -494,7 +493,7 @@ fn explicit_empty_vegetation_file_first_layer_uses_background_compile_and_full_u
         .init_resource::<SurfaceLayerEditTask>()
         .init_resource::<SurfaceBrushStroke>()
         .init_resource::<WaterBrushStroke>()
-        .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>()
+        .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>()
         .init_resource::<WaterFileHandoff>();
     app.world_mut().resource_mut::<SceneEditorState>().undo_requested = true;
     app.world_mut().run_system_once(apply_undo_redo).unwrap();

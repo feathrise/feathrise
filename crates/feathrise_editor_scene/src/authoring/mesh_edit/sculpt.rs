@@ -311,7 +311,7 @@ mod tests {
     #[test]
     fn sculpt_checks_the_second_triangle_of_a_quad() {
         let quad = |last| native_world_mesh(&[(vec![Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, last],
-            vec![0,1,2,0,2,3])], Mat4::IDENTITY).unwrap().join_native_faces(&[(0, 1, [0,1,2,3])]).unwrap();
+            vec![0,1,2,0,2,3])], Mat4::IDENTITY).unwrap().join_native_faces(&[(0, 1, [0,1,2,3])], &Default::default()).unwrap();
         let original = quad(Vec3::Y);
         assert!(validate_displacement(&original, &quad(Vec3::Y + Vec3::Z * 0.1)).is_ok());
         assert!(validate_displacement(&original, &quad(Vec3::X * 0.5)).is_err());

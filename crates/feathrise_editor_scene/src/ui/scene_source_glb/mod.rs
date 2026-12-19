@@ -41,7 +41,7 @@ pub(crate) use projection::{begin_model_hierarchy_watch, end_model_hierarchy_wat
     begin_weight_hierarchy_watch, end_weight_hierarchy_watch};
 #[cfg(test)]
 pub(crate) use projection::install_hierarchy_watch;
-pub(crate) use pose::{Inspector as SourceNodeInspector, selected as selected_source_object};
+pub(crate) use pose::{Inspector as SourceNodeInspector, SourcePublication, selected as selected_source_object, source_publication};
 pub(super) use pose::{AdoptNodeSnapshot, node_properties, node_scale_scrub, selected_record};
 #[cfg(feature = "validation")]
 pub(crate) use pose::{file_axes_for_validation, object_sections_for_validation, source_position_field_for_validation};
@@ -238,9 +238,6 @@ pub(crate) fn resolve_source_target(
     if !record.asset_target.is_scene0() {
         return Err("此节点不属于可直接编辑的源 GLB".into());
     }
-    if hierarchy_changed && !record.water_surfaces.is_empty() {
-        return Err("当前实例包含按节点路径引用的水域，请先解除相关网格水绑定".into());
-    }
     let node = mesh
         .as_ref()
         .map(|mesh| {
@@ -301,7 +298,7 @@ mod receipt_tests {
         })).unwrap());
         let mesh = EditorGltfMeshSelection { placement_id: "actor".into(), node_path: vec!["FixtureMesh".into()],
             mesh_name: "FixtureMesh".into(), mesh_index: Some(0), node_index: Some(65), valid: true,
-            orphaned_water_binding: false, empty_source_folder: false };
+            empty_source_folder: false };
         let object = SceneObjectTarget { scene_id: scene.clone(), revision: 7,
             key: SceneObjectKey::Placement { index: 0, id: "actor".into(), mesh: Some(mesh) },
             name: "FixtureMesh".into(), hidden: false, locked: false, copyable: false };

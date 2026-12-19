@@ -73,9 +73,7 @@ fn legacy_static_patch_ctrl_copy_paste_preserves_world_pose_and_ctrl_history_wit
         source.terrain.height_path = Some(format!("{}/height_tiles.scene_height_manifest.json", source.private_folder(&draft.scene_id)));
         draft.manifest.terrains = Some(Arc::from([source.clone()]));
         draft.manifest.terrain = SceneTerrainDescriptor::empty();
-        draft.placement_water_surface_count = 0;
         let record = &mut draft.placements.placements[0];
-        record.water_surfaces.clear();
         record.yaw_degrees = 90.0;
         record.height_mode = ScenePlacementHeightMode::FixedHeight;
         record.terrain_offset = 0.0;

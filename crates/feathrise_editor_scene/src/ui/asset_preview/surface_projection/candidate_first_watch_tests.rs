@@ -142,8 +142,10 @@ fn real_candidate_accepts_file_morph_default_and_rejects_changed_pose() {
     assert!(matches!(app.world().get::<MeshMorphWeights>(child), Some(MeshMorphWeights::Reference(owner)) if *owner == node));
     assert_eq!(app.world().get::<MorphWeights>(node).unwrap().weights(), &[0.5]);
     let mut slot = CandidateSlot { loading: Some(candidate), ..default() };
-    assert!(matches!(slot.adopt_gesture(app.world_mut(), &base, base.group, 0, &()).unwrap(), GestureUpdate::Visible));
-    assert!(matches!(slot.gesture_proof(app.world(), &base, &()).unwrap(), GestureUpdate::Visible));
+    slot.adopt_gesture(app.world_mut(), &base, base.group, 0, &()).unwrap();
+    assert!(matches!(slot.receipt, Some(Receipt::Verified)));
+    slot.verify_gesture(app.world(), Some((&base, &()))).unwrap();
+    assert!(matches!(slot.receipt, Some(Receipt::Verified)));
     slot.withdraw(app.world_mut(), base.group).unwrap();
     while !slot.retire_step(app.world_mut(), 128).unwrap() {}
 

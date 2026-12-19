@@ -163,7 +163,6 @@ fn add_clipmap(app: &mut App, with_house: bool) {
             terrain_offset: 0.,
             yaw_degrees: 0.,
             scale: [1.; 3],
-            water_surfaces: Vec::new(),
         });
     }
 }

@@ -240,7 +240,7 @@ pub(super) fn install_history(app: &mut App) {
         .init_resource::<GlobalEnvironmentAuthoringState>().init_resource::<WaterMaskMaterializeTask>()
         .init_resource::<crate::authoring::surface_layer_edit::SurfaceLayerEditTask>()
         .init_resource::<SurfaceBrushStroke>().init_resource::<WaterBrushStroke>()
-        .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>().init_resource::<WaterFileHandoff>();
+        .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>().init_resource::<WaterFileHandoff>();
 }
 
 #[test]

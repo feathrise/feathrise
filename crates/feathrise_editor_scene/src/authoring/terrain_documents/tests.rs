@@ -61,7 +61,6 @@ fn vegetation_fixture(
     use feathrise_scene_content::*;
     let folder = draft.terrain_folder();
     SceneVegetationAsset {
-        model_surfaces: Vec::new().into(),
         schema_version: SCENE_SCHEMA_VERSION,
         scene_id: draft.scene_id.clone(),
         layers: vec![SceneVegetationLayer {
@@ -690,65 +689,6 @@ fn browsing_terrain_canvas_keeps_load_migration_out_of_project_close_prompt() {
     assert_eq!(project_close_snapshot(app.world()).unsaved.len(), 1, "真实作者修订需要关闭确认");
 }
 
-#[test]
-fn dirty_model_root_focus_does_not_wait_for_2d_compile_and_keeps_its_transaction_and_save_responsibility() {
-    use bevy::{ecs::system::RunSystemOnce, prelude::*};
-    use crate::authoring::vegetation_compile::{VegetationCompileState, start_vegetation_compile, poll_vegetation_compile};
-    let mut app = explicit_primary_focus_fixture(true);
-    let root_pixels = Arc::new(vec![77; 16]);
-    let mut model = feathrise_scene_content::ModelSurfaceVegetation::empty("root-model", [3; 32], 0.25);
-    model.samples.push(feathrise_scene_content::ModelSurfaceVegetationSample {
-        anchor: feathrise_scene_content::ModelSurfaceAnchor { primitive: 0, triangle: 1, barycentric: [0.2, 0.3] },
-        layers: vec![("author".into(), 144)],
-    });
-    let root_model = Arc::new(model);
-    {
-        let mut session = app.world_mut().resource_mut::<crate::authoring::EditorAuthoringSession>();
-        let draft = session.draft.as_mut().unwrap();
-        let mut vegetation = vegetation_fixture(draft);
-        vegetation.model_surfaces = vec![root_model.clone()].into();
-        draft.vegetation = Some(vegetation);
-        draft.vegetation_author_densities.insert("author".into(), root_pixels.clone());
-        draft.vegetation_densities.insert("grass".into(), Arc::new(vec![19; 16]));
-        draft.vegetation_dirty_layers.insert("grass".into());
-        draft.vegetation_author_dirty_layers.insert("author".into());
-        draft.vegetation_registration_source_hash = Some("missing".into());
-        draft.terrain_documents.root_vegetation_dirty = true;
-        draft.terrain_documents.active_dirty = true;
-        session.vegetation_revision = 1;
-        session.model_vegetation_busy = true;
-    }
-    // 根模型只编译稀疏表面，但整笔计算仍必须完整收口后才能停放，不能借载体判断绕过事务门。
-    app.world_mut().run_system_once(super::systems::focus).unwrap();
-    assert!(app.world().resource::<TerrainDocumentTask>().pending.is_none());
-    app.world_mut().resource_mut::<crate::authoring::EditorAuthoringSession>().model_vegetation_busy = false;
-    app.init_resource::<VegetationCompileState>().add_systems(Update,
-        (start_vegetation_compile, poll_vegetation_compile).chain().before(super::systems::focus));
-    app.update();
-    assert!(app.world().resource::<VegetationCompileState>().task.is_none(), "模型根槽不会产生二维编译回执");
-    assert!(app.world().resource::<TerrainDocumentTask>().pending.is_some(), "事务已收口即可受理原画布载入");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        app.update();
-        if app.world().resource::<crate::authoring::EditorAuthoringSession>().draft.as_ref().unwrap()
-            .terrain_documents.active.is_some() { break; }
-        assert!(std::time::Instant::now() < deadline, "首个私有画布不能等待不存在的根二维编译");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    let session = app.world().resource::<crate::authoring::EditorAuthoringSession>();
-    let draft = session.draft.as_ref().unwrap();
-    let root = root_vegetation::source(draft).unwrap();
-    assert!(Arc::ptr_eq(&root.vegetation.unwrap().model_surfaces[0], &root_model));
-    assert!(Arc::ptr_eq(&root.author_densities["author"], &root_pixels));
-    assert_eq!(root.densities["grass"].as_slice(), &[19; 16]);
-    assert!(root.author_dirty_layers.contains("author") && root.dirty_layers.contains("grass"));
-    assert_eq!(root.registration_source_hash.map(String::as_str), Some("missing"));
-    assert!(draft.terrain_documents.root_vegetation.as_ref().unwrap().dirty());
-    assert_eq!(draft.vegetation_author_densities["author"].as_slice(), &[173; 16]);
-    assert_eq!(draft.vegetation.as_ref().unwrap().model_surfaces.len(), 0);
-    assert!(draft.stored_terrain_changes());
-}
-
 /// 新建静水通过真实画布load/采用系统续接；缓存只替代磁盘夹具，不直接伪造完成回执。
 fn auto_water_canvas_fixture(cached: bool) -> (bevy::prelude::App, Arc<TerrainCanvas>) {
     use bevy::prelude::*;
@@ -1182,7 +1122,7 @@ fn bounded_water_prefix_trim_then_other_canvas_undo_redo_keeps_original_object_v
         .init_resource::<crate::authoring::surface_layer_edit::SurfaceLayerEditTask>()
         .init_resource::<SurfaceBrushStroke>()
         .init_resource::<WaterBrushStroke>()
-        .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>()
+        .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>()
         .init_resource::<WaterFileHandoff>();
     app.world_mut().run_system_once(apply_undo_redo).unwrap();
     assert_eq!(

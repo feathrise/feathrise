@@ -6,7 +6,7 @@ use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget, ScenePlacement
 use crate::{
     authoring::{EditorAuthoringSession, placement_pose::placement_rotation, scene_motion::{SceneMotionCollider, SceneMotionTrack}},
     components::SceneEditorCamera, resources::SceneEditorState,
-    ui::placement_water::PlacementInstanceIndex,
+    ui::placement_instances::PlacementInstanceIndex,
     viewport::SelectedPlacementViewportState,
 };
 use super::{Context, SceneAnimationFramePose, Target, Workbench};
@@ -230,8 +230,7 @@ mod tests {
     fn fixture() -> (App, Entity, SceneId, String) {
         const PATH: &str = "scenes/TEST/scene.glb";
         let mut draft = test_heightfield_draft(vec![0; 121].into());
-        let mut record = crate::viewport::placement_move::interaction_tests::record();
-        record.water_surfaces.clear();
+        let record = crate::viewport::placement_move::interaction_tests::record();
         draft.placements.placements.push(record.clone());
         let bytes = feathrise_scene_content::write_scene_placements_glb(&draft.placements, PATH, None).unwrap();
         draft.motion = SceneMotionDocument::from_glb(Path::new(PATH), bytes, &draft.placements).unwrap();
@@ -279,7 +278,7 @@ mod tests {
         app.world_mut().resource_mut::<EditorGltfBrowserState>().selection = Some(EditorGltfMeshSelection {
             placement_id: "move-test".into(), node_path: vec!["Body".into()], mesh_name: "Body".into(),
             mesh_index: Some(0), node_index: Some(1), valid: true,
-            orphaned_water_binding: false, empty_source_folder: false,
+            empty_source_folder: false,
         });
         app.world_mut().run_system_once(apply).unwrap();
         let workbench = app.world().resource::<Workbench>();

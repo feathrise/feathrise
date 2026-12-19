@@ -16,8 +16,6 @@ pub(super) fn scene_editor_scrub_sensitivities_for_save(
         brush_strength: source.brush_strength, // 保存笔刷强度倍率。
         terrain_speed: source.terrain_speed, // 保存地形雕刻速度倍率。
         water_level: source.water_level,     // 保存静止水位倍率。
-        mesh_water_flow_speed: source.mesh_water_flow_speed, // 保存整网格水体流速倍率。
-        mesh_water_height_offset: source.mesh_water_height_offset, // 保存整网格水体世界高度倍率。
         placement_translation: source.placement_translation, // 保存显式资产世界平移倍率。
         placement_rotation: source.placement_rotation, // 保存显式资产Y轴旋转倍率。
         placement_scale: source.placement_scale, // 保存显式资产三轴缩放倍率。
@@ -57,8 +55,6 @@ pub(super) fn scene_editor_scrub_sensitivities_from_data(
         brush_strength: source.brush_strength, // 恢复笔刷强度倍率。
         terrain_speed: source.terrain_speed, // 恢复地形雕刻速度倍率。
         water_level: source.water_level,     // 恢复静止水位倍率。
-        mesh_water_flow_speed: source.mesh_water_flow_speed, // 恢复整网格水体流速倍率。
-        mesh_water_height_offset: source.mesh_water_height_offset, // 恢复整网格水体世界高度倍率。
         placement_translation: source.placement_translation, // 恢复显式资产世界平移倍率。
         placement_rotation: source.placement_rotation, // 恢复显式资产Y轴旋转倍率。
         placement_scale: source.placement_scale, // 恢复显式资产三轴缩放倍率。

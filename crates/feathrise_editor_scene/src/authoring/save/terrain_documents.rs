@@ -63,7 +63,6 @@ impl TerrainCanvas {
                 placements: Vec::new(),
             },
             object_folders: Default::default(),
-            placement_water_surface_count: 0,
             portals: ScenePortalsAsset {
                 schema_version: SCENE_SCHEMA_VERSION,
                 scene_id: map.clone(),

@@ -97,7 +97,6 @@ fn current_failure(
         (!session.saving, "场景已开始保存"),
         (!writes_placements || !env.file_writes.as_ref().is_some_and(|files| files.blocks_scene_placements(session)),
             crate::ui::file_manager::BLENDER_FILE_BLOCKER),
-        (!session.model_vegetation_busy, "模型植被作者任务正在处理"),
         (editor.selected_scene_id.as_ref() == Some(&identity.scene_id)
             && session.draft.as_ref().is_some_and(|draft| draft.scene_id == identity.scene_id), "作者场景已变化"),
         (session.revision == identity.author, "作者修订已变化"),
@@ -389,7 +388,6 @@ pub(crate) fn handle_placement_batch(
         || selection.owns_mouse()
         || guard.blocked()
         || session.saving
-        || session.model_vegetation_busy
         || visuals.operation_pending()
         || visuals.visual_sync_pending()
     {
@@ -476,7 +474,6 @@ pub(crate) fn handle_placement_batch(
     };
     state.ticket = state.ticket.wrapping_add(1);
     state.capture = Some(Capture {
-        model_vegetation: crate::authoring::model_vegetation::root_targets(draft),
         identity: BatchIdentity::from_session(&session, content(&env, &session)).unwrap(),
         action,
         records: Vec::with_capacity(members.len()),
@@ -556,30 +553,11 @@ fn accept_output(
                 );
                 return;
             }
-            let removed_water = history
-                .removed
-                .iter()
-                .map(|(_, record)| record.water_surfaces.len())
-                .sum::<usize>();
-            let Some(next_water) = draft
-                .placement_water_surface_count
-                .checked_sub(removed_water)
-            else {
-                editor.status = "网格水计数尚未一致，整批删除未应用".into();
-                retire(
-                    state,
-                    BatchIdentity::from_session(session, content(env, session)).unwrap(),
-                    (history, updates, prepared),
-                );
-                return;
-            };
-            // worker已经对完整目标表校验容量；matches保证这份容量证明仍属于当前源。
             let draft = session.draft.as_mut().unwrap();
             let mut retired = Vec::with_capacity(history.removed.len());
             for (index, _) in &history.removed {
                 retired.push(draft.placements.placements.swap_remove(*index));
             }
-            draft.placement_water_surface_count = next_water;
             let deletes_source = if let Some(deletion) = &history.glb_delete {
                 std::sync::Arc::make_mut(&mut draft.glb_deletions).insert(deletion.placement_id.clone(), deletion.clone());
                 true

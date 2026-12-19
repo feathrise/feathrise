@@ -26,12 +26,11 @@ fn assert_history_delete_preview_ownership(operation: usize) {
     for owner in ["owned", "dead", "other-id", "other-map"] {
         let (mut app, _, _) = app();
         batch_undo_resources(&mut app);
-        app.add_observer(crate::ui::placement_water::register_placement_instance_root)
-            .add_observer(crate::ui::placement_water::unregister_placement_instance_root);
-        let water = record(); // 同图无关记录及非零水绑定计数不得随目标回收而改变。
-        let mut target = water.clone();
+        app.add_observer(crate::ui::placement_instances::register_placement_instance_root)
+            .add_observer(crate::ui::placement_instances::unregister_placement_instance_root);
+        let ordinary = record(); // 回收目标不应影响同场景的其他摆放。
+        let mut target = ordinary.clone();
         target.id = "history-delete-preview-owner".into();
-        target.water_surfaces.clear();
         let map = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
         if operation != 2 {
             let mut object = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap()
@@ -77,8 +76,7 @@ fn assert_history_delete_preview_ownership(operation: usize) {
         let revisions = {
             let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
             let draft = session.draft.as_mut().unwrap();
-            draft.placements.placements = vec![water.clone(), target.clone()];
-            draft.placement_water_surface_count = water.water_surfaces.len();
+            draft.placements.placements = vec![ordinary.clone(), target.clone()];
             session.placement_previews.clear();
             session.placement_previews.insert(target.id.clone(), preview);
             session.undo.clear(); session.redo.clear();
@@ -93,8 +91,7 @@ fn assert_history_delete_preview_ownership(operation: usize) {
         let label = format!("operation={operation}, owner={owner}");
         let session = app.world().resource::<EditorAuthoringSession>();
         let draft = session.draft.as_ref().unwrap();
-        assert_eq!(draft.placements.placements, vec![water.clone()], "{label}");
-        assert_eq!(draft.placement_water_surface_count, water.water_surfaces.len(), "{label}");
+        assert_eq!(draft.placements.placements, vec![ordinary.clone()], "{label}");
         assert_eq!((session.revision, session.placement_structure_revision, session.terrain_revision),
             (revisions.0.wrapping_add(1), revisions.1.wrapping_add(1), revisions.2), "{label}");
         assert!(!session.placement_previews.contains_key(&target.id), "{label}");
@@ -129,7 +126,6 @@ fn terrain_patch_preview_parent_waits_for_the_complete_author_source_frame() {
 
     let (mut app, _, _) = app();
     let mut patch = record();
-    patch.water_surfaces.clear();
     patch.terrain_patch = Some(ScenePlacementTerrainPatch {
         terrain_id: Some(TerrainId::parse("parent-frame-gate").unwrap()), ..default()
     });
@@ -185,10 +181,9 @@ fn terrain_patch_redo_delete_rejects_invalid_source_without_mutating_author_or_h
     for invalid_source in ["missing", "disabled", "not-clipmap"] {
         let (mut app, _, _) = app();
         batch_undo_resources(&mut app);
-        let water = record(); // 有效普通网格水保留非零计数，失败不能污染同图其他对象。
-        let mut patch = water.clone();
+        let ordinary = record(); // 失败时保留同场景的其他摆放。
+        let mut patch = ordinary.clone();
         patch.id = "terrain-patch-redo-delete".into();
-        patch.water_surfaces.clear();
         let terrain = feathrise_scene_content::TerrainId::parse("patch-redo-parent").unwrap();
         patch.terrain_patch = Some(feathrise_scene_content::ScenePlacementTerrainPatch {
             terrain_id: Some(terrain.clone()), ..default()
@@ -208,7 +203,7 @@ fn terrain_patch_redo_delete_rejects_invalid_source_without_mutating_author_or_h
         let preview = app.world_mut().spawn((
             ScenePlacementInstance::new(&map, &patch), Transform::IDENTITY, Visibility::Inherited,
         )).id();
-        let expected_records = vec![patch.clone(), water.clone()];
+        let expected_records = vec![patch.clone(), ordinary.clone()];
         let expected_revision;
         let expected_structure;
         {
@@ -220,7 +215,6 @@ fn terrain_patch_redo_delete_rejects_invalid_source_without_mutating_author_or_h
                 Arc::from([object])
             });
             draft.placements.placements = expected_records.clone();
-            draft.placement_water_surface_count = water.water_surfaces.len();
             session.placement_previews.insert(patch.id.clone(), preview);
             session.undo.clear();
             session.redo = vec![EditorCommand::PlacementRemoved {
@@ -234,7 +228,6 @@ fn terrain_patch_redo_delete_rejects_invalid_source_without_mutating_author_or_h
         let session = app.world().resource::<EditorAuthoringSession>();
         let draft = session.draft.as_ref().unwrap();
         assert_eq!(draft.placements.placements, expected_records, "{invalid_source}");
-        assert_eq!(draft.placement_water_surface_count, water.water_surfaces.len(), "{invalid_source}");
         assert_eq!((session.revision, session.placement_structure_revision),
             (expected_revision, expected_structure), "{invalid_source}");
         assert!(session.undo.is_empty(), "{invalid_source}");
@@ -262,7 +255,6 @@ fn terrain_patch_legacy_bounds_validate_source_without_restricting_regular_recor
     let world_bounds = draft.manifest.world_bounds().unwrap();
     let mut patch = record();
     assert_eq!(super::super::placement_record_bounds(draft, &patch).unwrap(), world_bounds);
-    patch.water_surfaces.clear();
     patch.terrain_patch = Some(ScenePlacementTerrainPatch::default());
     assert!(super::super::placement_record_bounds(draft, &patch).is_err());
     draft.manifest.terrain.kind = SceneTerrainKind::SparseClipmap;
@@ -283,10 +275,9 @@ fn terrain_patch_legacy_history_deletions_reject_invalid_source_before_any_mutat
         for operation in 0..5 {
             let (mut app, _, _) = app();
             batch_undo_resources(&mut app);
-            let water = record();
-            let mut patch = water.clone();
+            let ordinary = record();
+            let mut patch = ordinary.clone();
             patch.id = "legacy-history-patch".into();
-            patch.water_surfaces.clear();
             patch.terrain_patch = Some(ScenePlacementTerrainPatch {
                 terrain_id: Some(if invalid_source == "missing-id" {
                     TerrainId::parse("missing-legacy-source").unwrap()
@@ -294,8 +285,8 @@ fn terrain_patch_legacy_history_deletions_reject_invalid_source_before_any_mutat
                 ..default()
             });
             let expected_records = if operation == 3 {
-                vec![patch.clone(), water.clone()] // 批量删除先预检普通尾项，再遇到无效补丁。
-            } else { vec![water.clone(), patch.clone()] };
+                vec![patch.clone(), ordinary.clone()] // 批量删除先预检普通尾项，再遇到无效补丁。
+            } else { vec![ordinary.clone(), patch.clone()] };
             let command = match operation {
                 0 | 1 => EditorCommand::PlacementRemoved {
                     index: 1, record: patch.clone(), had_author_preview: operation == 1,
@@ -322,7 +313,6 @@ fn terrain_patch_legacy_history_deletions_reject_invalid_source_before_any_mutat
                     SceneTerrainKind::Gltf
                 } else { SceneTerrainKind::SparseClipmap };
                 draft.placements.placements = expected_records.clone();
-                draft.placement_water_surface_count = water.water_surfaces.len();
                 session.placement_previews.insert(patch.id.clone(), preview);
                 session.undo.clear();
                 session.redo.clear();
@@ -339,7 +329,6 @@ fn terrain_patch_legacy_history_deletions_reject_invalid_source_before_any_mutat
             let draft = session.draft.as_ref().unwrap();
             let label = format!("{invalid_source}, operation={operation}");
             assert_eq!(draft.placements.placements, expected_records, "{label}");
-            assert_eq!(draft.placement_water_surface_count, water.water_surfaces.len(), "{label}");
             assert_eq!((session.revision, session.placement_structure_revision, session.terrain_revision), expected_revisions, "{label}");
             let history = if undoing { &session.undo } else { &session.redo };
             assert_eq!(history.len(), 1, "{label}");
@@ -350,7 +339,7 @@ fn terrain_patch_legacy_history_deletions_reject_invalid_source_before_any_mutat
                     assert_eq!((*index, record, *had_author_preview), (1, &patch, operation == 1), "{label}");
                 }
                 EditorCommand::CourtyardBatch(change) if operation == 3 => {
-                    assert_eq!(change.removed, vec![(1, water.clone()), (0, patch.clone())], "{label}");
+                    assert_eq!(change.removed, vec![(1, ordinary.clone()), (0, patch.clone())], "{label}");
                     assert_eq!(change.original_len, Some(2), "{label}");
                 }
                 EditorCommand::CourtyardBatch(change) => assert_eq!(change.added, expected_records, "{label}"),

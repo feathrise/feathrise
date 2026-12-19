@@ -264,7 +264,7 @@ fn create_model(point: Vec3, path: String, target: feathrise_scene_content::Scen
         id: id.clone(), asset_path: path, asset_target: target, editor: Default::default(), collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: None, terrain_patch: None, building_preset_id: None, courtyard: None,
         translation: point.to_array(), height_mode: ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.0,
-        yaw_degrees: yaw.rem_euclid(360.0), scale: [1.0; 3], water_surfaces: Vec::new(),
+        yaw_degrees: yaw.rem_euclid(360.0), scale: [1.0; 3],
     };
     let entity = crate::authoring::spawn_placement_preview(&mut models.commands, &models.assets, &map, &record);
     session.draft.as_mut().unwrap().placements.placements.push(record.clone());

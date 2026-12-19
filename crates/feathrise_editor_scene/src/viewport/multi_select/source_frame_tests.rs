@@ -26,12 +26,10 @@ fn patch_app() -> (App, Entity, Vec3) {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         let draft = session.draft.as_mut().unwrap();
         let record = &mut draft.placements.placements[0];
-        record.water_surfaces.clear();
         record.terrain_patch = Some(ScenePlacementTerrainPatch { terrain_id: Some(source.id.clone()), ..default() });
         assert!(record.terrain_binding.is_none()); // 不能靠普通内容绑定掩盖三维地形的专属父空间。
         let world = source.transform.as_transform().transform_point(Vec3::from_array(record.translation));
         draft.manifest.terrains = Some(vec![source].into());
-        draft.placement_water_surface_count = 0;
         world
     };
     app.init_resource::<PlacementSelectionSet>();

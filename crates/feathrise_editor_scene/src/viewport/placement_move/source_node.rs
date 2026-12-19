@@ -118,6 +118,12 @@ pub(crate) struct SourceNodeLookup<'w, 's> {
 }
 
 impl SourceNodeLookup<'_, '_> {
+    pub(crate) fn read_failure(&self, target: &SceneObjectTarget,
+        publication: Option<crate::ui::scene_source_glb::SourcePublication>) -> Option<&str> {
+        self.inspector.as_ref()?.read_failure(target, publication)
+    }
+
+
     pub(crate) fn current(
         &self, browser: &EditorGltfBrowserState, editor: &SceneEditorState,
         session: &EditorAuthoringSession, viewport: &SceneEditorViewportState,
@@ -562,7 +568,7 @@ mod tests {
                         mesh_index: Some(0),
                         node_index: Some(7),
                         valid: true,
-                        orphaned_water_binding: false, empty_source_folder: false,
+                        empty_source_folder: false,
                     }),
                 },
                 name: "子网格".into(),

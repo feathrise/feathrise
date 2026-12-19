@@ -40,7 +40,6 @@ mod tests {
                     placement_id: format!("id-{index}"),
                     asset_path: "gltf/Tree.glb".into(),
                     asset_target: Default::default(),
-                    water_bindings: Vec::new(),
                 })
                 .collect(),
             ..Default::default()

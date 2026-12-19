@@ -4,13 +4,10 @@ use bevy::gltf::GltfMeshName; // 稳定网格身份必须匹配Blender Mesh data
 use bevy::prelude::*; // Children、Name、Entity、Query与Resource。
 use feathrise_editor_animation_model::types::{EmbeddedNodeIndex, EmbeddedPrimitive};
 use bevy::world_serialization::{WorldAssetRoot, WorldInstance, WorldInstanceSpawner}; // 当前完整World票据和Ready门。
-use feathrise_scene_content::{
-    MAX_SCENE_PLACEMENT_WATER_NAME_CHARS, MAX_SCENE_PLACEMENT_WATER_NODE_PATH_CHARS,
-}; // 场景树与整网格水共用正式节点名称硬边界。
 use feathrise_scene::ScenePlacementInstance; // 当前活动摆放根的稳定场景与记录身份。
 
 use super::super::{
-    LOOKUP_OPERATIONS_PER_FRAME, MAX_LOOKUP_PATH_DEPTH,
+    LOOKUP_OPERATIONS_PER_FRAME,
     MAX_SELECTED_PRIMITIVES, PendingPlacementCandidatePath, PlacementHierarchyFrame,
     PlacementMeshLookup, PlacementMeshResolution, SelectedPlacementMeshIdentity,
     SelectedPlacementViewportState, selected_placement_mesh_info,
@@ -21,7 +18,7 @@ use crate::authoring::EditorAuthoringSession; // 当前草稿和未保存精确�
 use crate::resources::SceneEditorState; // 关闭F12时撤销解析与定位请求。
 use crate::types::EditorTool; // 只在选择模式应用候选悬停。
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 读取右栏公开稳定网格选择。
-use crate::ui::placement_water::PlacementInstanceIndex;
+use crate::ui::placement_instances::PlacementInstanceIndex;
 use crate::viewport::content_selection::LayerCandidateState; // 高亮解析消费统一候选的只读身份。 // 正式根按场景和稳定ID O(1)定位小集合。
 
 /// 优先采用当前作者会话的未保存精确预览；否则只接受唯一活动正式根。
@@ -92,6 +89,17 @@ fn matches_primitive(
         .and_then(|node| nodes.get(node).ok()?.2).is_some_and(|source| source.0 == index))
 }
 
+impl PlacementMeshLookup {
+    /// 高亮缓存有预算，网格编辑没有图元数门槛。超预算后继续分帧核实完整实例和节点唯一性。
+    fn record_match(&mut self, entity: Entity) {
+        if self.matches.len() < MAX_SELECTED_PRIMITIVES {
+            self.matches.push(entity);
+        } else {
+            self.presentation_overflow = true;
+        }
+    }
+}
+
 /// 每帧共享固定层级操作预算推进当前World实例的DFS或候选父链路径。
 fn advance_lookup(
     lookup: &mut PlacementMeshLookup,
@@ -107,8 +115,7 @@ fn advance_lookup(
         budget -= 1; // 路径一段、DFS一个子节点或一个完成帧弹出都计一次操作。
         if let Some(mut pending) = lookup.pending_path.take() {
             if pending.current == lookup.root {
-                pending.reversed.reverse(); // 转成与GLB浏览器一致的Scene0根后正序路径。
-                if pending.reversed == lookup.identity.node_path {
+                if pending.remaining == 0 {
                     if lookup
                         .matched_object_node
                         .is_some_and(|entity| entity != pending.object_node)
@@ -119,11 +126,7 @@ fn advance_lookup(
                         )); // 重名对象路径歧义时不能任选一项。
                     }
                     lookup.matched_object_node = Some(pending.object_node); // 同对象的多材质primitive共同高亮。
-                    if lookup.matches.len() >= MAX_SELECTED_PRIMITIVES {
-                        lookup.presentation_overflow = true; // 继续扫描以核对节点唯一性，不能发布不完整高亮。
-                    } else {
-                        lookup.matches.push(pending.entity); // 只写私有游标，DFS完成后原子发布。
-                    }
+                    lookup.record_match(pending.entity);
                 }
                 continue; // 同名但路径不同的候选按稳定身份忽略。
             }
@@ -136,22 +139,12 @@ fn advance_lookup(
                 lookup.pending_path = Some(pending);
                 continue;
             }
-            if pending.reversed.len() >= MAX_LOOKUP_PATH_DEPTH {
-                return Err("实例层级超过场景网格节点路径上限".to_owned());
+            // 直接对照选中路径，无需为每个同名图元复制父链，也不限制作者层级深度。
+            let Some(index) = pending.remaining.checked_sub(1) else { continue };
+            if name.as_str() != lookup.identity.node_path[index] {
+                continue;
             }
-            let segment_chars = name
-                .as_str()
-                .chars()
-                .take(MAX_SCENE_PLACEMENT_WATER_NAME_CHARS + 1)
-                .count(); // 长名称最多检查硬门加一，不无界扫描异常字符串。
-            if segment_chars > MAX_SCENE_PLACEMENT_WATER_NAME_CHARS {
-                return Err(format!("网格节点{:?}名称超过字符上限", pending.current));
-            }
-            pending.path_chars = pending.path_chars.saturating_add(segment_chars);
-            if pending.path_chars > MAX_SCENE_PLACEMENT_WATER_NODE_PATH_CHARS {
-                return Err("网格节点路径超过总字符上限".to_owned());
-            }
-            pending.reversed.push(name.as_str().to_owned()); // 每次只复制一个有界名称段。
+            pending.remaining = index;
             pending.current = parent_entity;
             lookup.pending_path = Some(pending); // 下一预算操作继续向World根恢复路径。
             continue;
@@ -189,10 +182,7 @@ fn advance_lookup(
             continue; // 非primitive节点只参与层级DFS。
         };
         if lookup.identity.whole_instance {
-            if lookup.matches.len() >= MAX_SELECTED_PRIMITIVES {
-                return Err(format!("实例网格超过高亮上限{}", MAX_SELECTED_PRIMITIVES)); // 不发布部分实例覆盖。
-            }
-            lookup.matches.push(entity); // 各名称与独立Primitive统一入私有结果。
+            lookup.record_match(entity);
             continue; // 整实例无需恢复对象路径。
         }
         if !matches_primitive(&lookup.identity, primitive, nodes, groups) {
@@ -204,8 +194,7 @@ fn advance_lookup(
             entity,               // 完整路径匹配后才进入私有命中桶。
             object_node,          // 同一对象的多材质primitive允许共同采用。
             current: object_node, // 下一预算操作读取第一段对象路径。
-            reversed: Vec::new(), // 深度和字符数都由硬门约束。
-            path_chars: 0,        // 当前候选尚未复制任何名称。
+            remaining: lookup.identity.node_path.len(),
         });
     }
     Ok(false) // 本帧预算耗尽，保留轻量游标供下一帧继续。
@@ -214,13 +203,13 @@ fn advance_lookup(
 /// 完整扫描后分别发布精确节点身份和受预算约束的旧版视觉覆盖。
 fn adopt_lookup(state: &mut SelectedPlacementViewportState, lookup: PlacementMeshLookup) {
     state.exact_object_node = lookup.matched_object_node;
-    state.exact_node_witness = lookup.matched_object_node.and_then(|_| lookup.matches.first().copied());
+    state.exact_node_witness = lookup.matches.first().copied();
     state.lookup = None;
     state.frame = None;
     if lookup.presentation_overflow {
         state.source_entities.clear(); // 不把截断的图元列表冒充完整视觉覆盖。
         state.resolution = PlacementMeshResolution::Failed(format!(
-            "网格{}的primitive数超过上限{}", lookup.identity.mesh_name, MAX_SELECTED_PRIMITIVES
+            "图元超过高亮缓存上限{}，未显示轮廓", MAX_SELECTED_PRIMITIVES
         ));
     } else {
         state.source_entities = lookup.matches;
@@ -258,12 +247,12 @@ pub(crate) fn resolve_selected_placement_mesh(
         reset_if_changed(&mut state, None, PlacementMeshResolution::WaitingForRoot);
         return;
     };
-    if !info.valid || info.orphaned {
+    if !info.valid {
         reset_if_changed(
             &mut state,
             Some(info.identity),
             PlacementMeshResolution::Invalid,
-        ); // 无效或失效绑定只显示诊断，不解析或伪造世界目标。
+        ); // 无效选择只显示诊断，不伪造世界目标。
         return;
     }
     if state.resolved_identity.as_ref() != Some(&info.identity) {
@@ -432,7 +421,13 @@ mod tests {
             .spawn(WorldAssetRoot(Handle::<WorldAsset>::default()))
             .id();
         let scene = world.spawn((Name::new("Scene"), ChildOf(root))).id(); // 顶层Scene名称不属于作者node_path。
-        let target_group = world.spawn((Name::new("tree"), ChildOf(scene))).id();
+        // 嵌套源文件名称和层级均由资产决定。分帧核对每段，不得因长路径拒绝实际对象。
+        let mut node_path = vec!["branch".repeat(50); LOOKUP_OPERATIONS_PER_FRAME / 3];
+        let parent = node_path.iter().fold(scene, |parent, name| {
+            world.spawn((Name::new(name.clone()), ChildOf(parent))).id()
+        });
+        node_path.extend(["tree".to_owned(), "leaves".to_owned()]);
+        let target_group = world.spawn((Name::new("tree"), ChildOf(parent))).id();
         let target_object = world
             .spawn((Name::new("leaves"), ChildOf(target_group)))
             .id();
@@ -476,7 +471,7 @@ mod tests {
         let identity = SelectedPlacementMeshIdentity {
             scene_id: SceneId::parse("MAP-placement-lookup").expect("测试场景ID合法"),
             placement_id: "tree-placement".to_owned(),
-            node_path: vec!["tree".to_owned(), "leaves".to_owned()],
+            node_path,
             mesh_name: "leaf_mesh".to_owned(),
             whole_instance: false, // 原精确路径回归。
             unnamed_mesh: None,
@@ -493,18 +488,11 @@ mod tests {
         let (children, world_roots, primitives, nodes, groups, surface_candidates) = query_state
             .get(&world)
             .expect("四组只读测试查询应能同时借用World");
-        let complete = advance_lookup(
-            &mut lookup,
-            &children,
-            &world_roots,
-            &primitives,
-            &nodes,
-            &groups,
-            &surface_candidates,
-        )
-        .expect("合法小型层级应完成解析");
-
-        assert!(complete); // 小型测试树应在单帧256步预算内完成。
+        let advance = |lookup: &mut PlacementMeshLookup| {
+            advance_lookup(lookup, &children, &world_roots, &primitives, &nodes, &groups, &surface_candidates).unwrap()
+        };
+        assert!(!advance(&mut lookup), "深层级不能突破单帧预算");
+        assert!((0..4).any(|_| advance(&mut lookup)), "跨帧继续核对完整父链");
         assert_eq!(lookup.matches.len(), 2); // 同一对象的两个primitive必须原子共同发布。
         assert!(lookup.matches.contains(&first));
         assert!(lookup.matches.contains(&second));
@@ -515,13 +503,13 @@ mod tests {
         identity.mesh_name.clear();
         identity.node_path = vec!["FixtureSurface".into()];
         let mut lookup = PlacementMeshLookup::new(identity, root, Some(instance_id), false);
-        assert!(advance_lookup(&mut lookup, &children, &world_roots, &primitives, &nodes, &groups, &surface_candidates).unwrap());
+        assert!((0..4).any(|_| advance(&mut lookup)));
         assert_eq!(lookup.matches, [anonymous[0]]); // 同路径同空名，只高亮当前节点下的真实原图元。
         let scene = lookup.identity.scene_id.clone();
         let mut selection = crate::ui::gltf_browser::EditorGltfMeshSelection {
             placement_id: lookup.identity.placement_id.clone(), node_path: lookup.identity.node_path.clone(),
             mesh_name: String::new(), node_index: Some(5), mesh_index: Some(0),
-            valid: false, orphaned_water_binding: false, empty_source_folder: false,
+            valid: false, empty_source_folder: false,
         };
         let mut state = SelectedPlacementViewportState {
             resolved_identity: Some(lookup.identity.clone()), root_entity: Some(root), ..default()
@@ -532,9 +520,6 @@ mod tests {
         assert!(state.exact_primitive(&scene, &selection).is_none());
         selection.mesh_index = Some(0);
         selection.node_index = Some(6);
-        assert!(state.exact_primitive(&scene, &selection).is_none());
-        selection.node_index = Some(5);
-        selection.orphaned_water_binding = true;
         assert!(state.exact_primitive(&scene, &selection).is_none());
     }
     #[test] // 整实例跨网格名、支持无GLTF名字的直接Primitive。
@@ -630,7 +615,7 @@ mod tests {
         let selection = crate::ui::gltf_browser::EditorGltfMeshSelection {
             placement_id: identity.placement_id.clone(), node_path: identity.node_path.clone(),
             mesh_name: identity.mesh_name.clone(), mesh_index: Some(0), node_index: Some(1),
-            valid: true, orphaned_water_binding: false, empty_source_folder: false,
+            valid: true, empty_source_folder: false,
         };
         let mut state = SelectedPlacementViewportState {
             resolved_identity: Some(identity.clone()), root_entity: Some(root),
@@ -666,6 +651,39 @@ mod tests {
         assert!(state.exact_node(&identity.scene_id, &other_selection).is_none());
         state.reset_resolution(Some(identity.clone()), PlacementMeshResolution::WaitingForWorld);
         assert!(state.exact_node(&identity.scene_id, &selection).is_none()); // World换代立即撤销旧票据。
+    }
+
+    #[test]
+    fn direct_mesh_entry_keeps_a_witness_after_the_highlight_budget_is_exhausted() {
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        let meshes: Vec<_> = (0..129).map(|_| world.spawn((Mesh3d::default(), ChildOf(root))).id()).collect();
+        let scene = SceneId::parse("MAP-many-primitives").unwrap();
+        let identity = SelectedPlacementMeshIdentity {
+            scene_id: scene.clone(), placement_id: "direct".into(), node_path: vec![],
+            mesh_name: String::new(), whole_instance: true, unnamed_mesh: None,
+        };
+        let mut lookup = PlacementMeshLookup::new(identity.clone(), root, None, false);
+        let mut queries: SystemState<(
+            Query<&Children>, Query<(), With<WorldAssetRoot>>, SourcePrimitives, SourceNodes,
+            Query<(&NodeSurfaceGroup, Option<&ChildOf>)>, Query<(&NodeSurfaceCandidate, Option<&ChildOf>)>,
+        )> = SystemState::new(&mut world);
+        let (children, roots, primitives, nodes, groups, candidates) = queries.get(&world).unwrap();
+        let mut state = SelectedPlacementViewportState {
+            resolved_identity: Some(identity), root_entity: Some(root),
+            resolution: PlacementMeshResolution::Resolving, ..default()
+        };
+        assert!(!advance_lookup(&mut lookup, &children, &roots, &primitives, &nodes, &groups, &candidates).unwrap());
+        assert!(state.direct_mesh_witness(&scene, "direct").is_none());
+        assert!(advance_lookup(&mut lookup, &children, &roots, &primitives, &nodes, &groups, &candidates).unwrap());
+        adopt_lookup(&mut state, lookup);
+        assert!(state.source_entities.is_empty(), "不得发布不完整的高亮列表");
+        assert_eq!(state.direct_mesh_witness(&scene, "direct"), Some((root, meshes[0])));
+        assert!(state.exact_direct_primitive(&scene, "direct").is_none());
+        assert!(state.mesh_entry_error(&scene, "direct", None).is_none());
+        state.reset_resolution(state.resolved_identity.clone(), PlacementMeshResolution::Failed("根冲突".into()));
+        assert_eq!(state.mesh_entry_error(&scene, "direct", None), Some("根冲突"));
+        assert_eq!(state.mesh_entry_error(&scene, "other", None), None);
     }
 
     #[test]

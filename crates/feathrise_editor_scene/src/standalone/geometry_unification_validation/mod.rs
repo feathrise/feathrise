@@ -55,7 +55,16 @@ pub(super) fn result(world: &World) -> Option<GeometryUnificationProof> {
     (state.phase != Phase::Idle).then(|| state.proof.clone())
 }
 
-pub(super) fn scene_tools_mesh(world: &World) -> Option<&feathrise_scene_content::VegetationPresetDescriptor> { layer::scene_tools_mesh(world) }
+/// 仅允许几何专项实际创建的地形草叶预设与后续场景工具共用夹具。
+pub(super) fn fixture_blades(world: &World) -> &[feathrise_scene_content::VegetationPresetDescriptor] {
+    let Some(state) = world.get_resource::<GeometryFixture>() else { return &[]; };
+    let scene = world.resource::<EditorAuthoringSession>().draft.as_ref().map(|draft| &draft.scene_id);
+    if state.phase == Phase::Complete && state.proof.complete && state.scene.as_ref() == scene {
+        &state.blades
+    } else {
+        &[]
+    }
+}
 
 fn object(world: &World, id: &TerrainId) -> Option<SceneTerrainObject> {
     let draft = world.resource::<EditorAuthoringSession>().draft.as_ref()?;
@@ -119,12 +128,12 @@ fn wait_diagnostic(world: &mut World, state: &GeometryFixture) -> String {
     let session = world.resource::<EditorAuthoringSession>();
     let Some(draft) = session.draft.as_ref() else { return "draft=None".into(); };
     let scene = draft.scene_id.clone(); let id = state.target().cloned();
-    let identity = format!("target={id:?},active={:?},loading={},objects_busy={},canvas_busy={canvas_busy},ground_revision={:?}/{},ground_target={},vegetation_revision={}/{},author_dirty={},model_busy={},sparse_dirty={},history={}/{}",
+    let identity = format!("target={id:?},active={:?},loading={},objects_busy={},canvas_busy={canvas_busy},ground_revision={:?}/{},ground_target={},vegetation_revision={}/{},author_dirty={},sparse_dirty={},history={}/{}",
         draft.terrain_documents.active.as_ref().map(|active| &active.definition.id), draft.terrain_documents.loading,
         !idle(world), draft.terrain_ground.as_ref().map(|ground| ground.revision), session.terrain_revision,
         draft.terrain_ground.as_ref().is_some_and(|ground| id.as_ref().is_some_and(|id| ground.object_surface(id).is_some())),
         session.vegetation_compiled_revision, session.vegetation_revision, !draft.vegetation_author_dirty_layers.is_empty(),
-        session.model_vegetation_busy, session.sparse_terrain_dirty, draft.terrain_documents.scoped_through, session.undo.len());
+        session.sparse_terrain_dirty, draft.terrain_documents.scoped_through, session.undo.len());
     let collision = id.is_some_and(|id| world.run_system_once(move |queries: feathrise_scene::TerrainObjectQueries|
         queries.collision_is_ready(&scene, &id)).unwrap_or(false));
     format!("{identity},collision_ready={collision}")

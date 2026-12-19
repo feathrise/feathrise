@@ -19,7 +19,7 @@ impl BuiltinPart {
     }
 }
 
-/// 同一路径的多个摆放共享文件和源节点地址。后者用于旧水绑定、源节点变换和拖放事务。
+/// 同一路径的多个摆放共享文件和源节点地址，用于节点变换和拖放事务。
 pub(crate) struct MountedFile {
     pub(super) path: PathBuf,
     pub(super) index: Arc<Index>,
@@ -33,7 +33,7 @@ impl CachedGltfMesh {
         EditorGltfMeshSelection {
             placement_id: id.to_owned(), node_path: self.node_path.clone(), mesh_name: self.mesh_name.clone(),
             mesh_index: self.mesh_index, node_index: self.node_index, valid: self.valid && !duplicate,
-            orphaned_water_binding: false, empty_source_folder: self.empty_source_folder,
+            empty_source_folder: self.empty_source_folder,
         }
     }
 }
@@ -68,7 +68,7 @@ impl MountedFile {
 
     pub(super) fn new(path: PathBuf, index: Arc<Index>) -> Arc<Self> {
         let mut file = Self { path, index, meshes: Vec::new(), by_node: HashMap::new(), by_path: HashMap::new() };
-        // 摆放运行时只实例化 Scene0。其他场景和未挂接资源仍可浏览，不能冒充这个实例的水面或源网格。
+        // 摆放运行时只实例化 Scene0。其他场景和未挂接资源仍可浏览，不能冒充这个实例的源网格。
         for raw in file.index.scene_zero() {
             let Some(row) = file.index.get(raw) else { continue };
             let (node, mesh, mesh_name) = match row.kind {
@@ -109,7 +109,7 @@ impl MountedFile {
         Arc::new(file)
     }
 
-    /// 主场景按摆放 ID 和共享目录寻址；外部实例与水绑定才需要逐网格的名称路径缓存。
+/// 主场景按摆放 ID 和共享目录寻址。外部实例使用名称路径缓存。
     pub(super) fn scene(path: PathBuf, index: Arc<Index>) -> Arc<Self> {
         Arc::new(Self { path, index, meshes: Vec::new(), by_node: HashMap::new(), by_path: HashMap::new() })
     }
@@ -334,7 +334,7 @@ impl FileRow {
         matches!(row.kind, Kind::Primitive { .. }).then_some(row.index)
     }
 
-    /// 骨骼可能根本没有网格。保留文件行身份，不能把它注册为可改写的场景摆放或水面。
+    /// 骨骼可能根本没有网格。保留文件行身份，不能把它注册为可改写的场景摆放。
     pub(in crate::ui) fn source_joint(&self) -> Option<usize> {
         let row = self.file.index.get(self.raw)?;
         (self.instance.is_some() && row.kind == Kind::Joint && self.file.index.is_scene_zero_row(self.raw))
@@ -384,7 +384,7 @@ impl super::EditorGltfBrowserState {
     /// 无名网格只在当前实例和目录内有效。高亮、取景和编辑都核对同一对编号，不授权持久名称绑定。
     pub(crate) fn unnamed_mesh(&self, mesh: &EditorGltfMeshSelection) -> Option<(usize, u32)> {
         let address = (mesh.node_index?, mesh.mesh_index?);
-        if mesh.valid || mesh.orphaned_water_binding
+        if mesh.valid
             || !mesh.mesh_name.trim().is_empty() || self.duplicate_placement_ids.contains(&mesh.placement_id)
             || self.picked_file.as_ref().is_some_and(|row| row.instance.as_ref() != Some(&mesh.placement_id) || !row.current(self))
         { return None; }
@@ -415,21 +415,20 @@ impl super::EditorGltfBrowserState {
         self.picked_file = Some(row.clone());
     }
 
-    /// 文件后代保留所属摆放和网格供水绑定、属性及高亮使用。只有选中摆放本身才能改变其坐标。
+    /// 文件后代保留所属摆放和网格供属性及高亮使用。只有选中摆放本身才能改变其坐标。
     pub(crate) fn transform_placement_id(&self) -> Option<&str> {
         let id = self.selected_placement_id.as_deref()?;
         if let Some(row) = &self.picked_file {
             return (row.main_placement_id(self) == Some(id)).then_some(id);
         }
-        (self.transform_source_node().is_none() && !self.selection.as_ref().is_some_and(|mesh| mesh.orphaned_water_binding))
-            .then_some(id)
+        self.transform_source_node().is_none().then_some(id)
     }
 
     /// 视口直接命中沿用精确源节点。显式文件行还须是当前实例的 Node，网格、图元、骨骼仅共享绑定。
     pub(crate) fn transform_source_node(&self) -> Option<&EditorGltfMeshSelection> {
         let mesh = self.selection.as_ref()?;
         let node = mesh.node_index?;
-        if mesh.orphaned_water_binding || self.selected_placement_id.as_ref() != Some(&mesh.placement_id) { return None; }
+        if self.selected_placement_id.as_ref() != Some(&mesh.placement_id) { return None; }
         if let Some(file) = &self.picked_file {
             if file.instance.as_ref() != Some(&mesh.placement_id) || !file.current(self)
                 || file.author_node() != Some(node) { return None; }

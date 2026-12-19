@@ -130,6 +130,13 @@ pub(crate) use feathrise_editor_animation_model::gizmo::MeshEditTool;
 
 /// 只保留用户明确选择的来源。场景需要实例身份，文件加载中可能尚未生成显示实体。
 pub(super) enum EntrySource {
+    // 实例未生成时先冻结作者选择。发现实体后立即升级到完整场景身份。
+    Choice {
+        scene: SceneId, revision: u64, structure: u64,
+        key: crate::ui::scene_context_menu::SceneObjectKey,
+        publication: Option<crate::ui::scene_source_glb::SourcePublication>,
+        edits: crate::authoring::source_glbs::SourceGlbEdits,
+    },
     Scene(super::native_source::SceneNativeEntry),
     File(FileSelection),
 }

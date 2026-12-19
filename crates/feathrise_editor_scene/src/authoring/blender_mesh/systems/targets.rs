@@ -285,7 +285,7 @@ mod tests {
         let mut draft = test_heightfield_draft(Arc::new(vec![0; 121]));
         let scene = draft.scene_id.clone();
         let basis = ScenePlacementRecord {
-            asset_target: ScenePlacementAssetTarget::Scene0, asset_path: "model.glb".into(), water_surfaces: Vec::new(),
+            asset_target: ScenePlacementAssetTarget::Scene0, asset_path: "model.glb".into(),
             ..crate::viewport::placement_move::interaction_tests::record()
         };
         draft.placements.placements = vec![basis.clone()];

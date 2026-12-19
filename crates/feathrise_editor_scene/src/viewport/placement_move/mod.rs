@@ -23,7 +23,7 @@ mod types; // 轴/平面手柄及冻结拖动身份。
 
 pub(crate) use input::{handle_placement_move, pick_placement_handle};
 pub(crate) use input::MoveInputContext; // 框选复用同一套模态、文字焦点与鼠标导航门。
-pub(crate) use input::selected_record; // 剪贴板单选沿用同一场景、候选层与稳定下标核对。
+pub(crate) use input::{selected_placement, selected_record}; // 剪贴板单选沿用同一场景、候选层与稳定下标核对。
 pub(crate) use math::{MoveCamera, handle_point, handle_translation, handle_translation_mode}; // 框选和地形手柄使用同一真实相机与吸附相位，避免第二套数学。
 pub(crate) use math::{MoveSample, plane_corners};
 

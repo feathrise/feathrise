@@ -47,6 +47,14 @@ impl PartialEq for ValidationMesh {
     }
 }
 
+/// 后续操作只属于这次确认。等待选区、落点或可见凭据时不能把它们发给上一版文档。
+#[derive(Default)]
+pub(super) struct AfterConfirmation {
+    pub save: bool,
+    pub leave: bool,
+    pub close: bool,
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct MeshEditState {
     pub(crate) request: Option<MeshEditAction>,
@@ -68,7 +76,7 @@ pub(crate) struct MeshEditState {
     pub(super) inspection: Option<super::modeling::Inspection>,
     pub(super) world_mesh: Option<Arc<WorldMesh>>,
     pub(super) jobs: MeshEditJobs,
-    pub(super) save_file_after_commit: bool,
+    pub(super) after_confirmation: Option<AfterConfirmation>,
     pub(super) pivot: Option<super::selection_geometry::SelectionGeometry>,
     pub(super) pending_selection: Option<super::selection_geometry::PendingSelection>,
     pub(super) hover: Option<usize>,
@@ -100,7 +108,7 @@ impl MeshEditState {
     pub(crate) fn pending_scene_entry(&self) -> Option<&super::native_source::SceneNativeEntry> {
         match &self.pending_entry.as_ref()?.0 {
             EntrySource::Scene(entry) => Some(entry),
-            EntrySource::File(_) => None,
+            _ => None,
         }
     }
 
@@ -143,7 +151,15 @@ impl MeshEditState {
         super::native_source::SceneNativeEntry::from_target(target)
     }
 
-    /// 确认一直受保护到原历史接管。此后重建画布和选区无需阻塞保存、关闭或切换场景。
+    /// 松手可能早于选区、计算和显示回执。外部命令在整个确认期间等待，
+    /// 只有已经进入历史事务时才由提交轮询接管，之前仍需推进原手势。
+    pub(crate) fn confirming(&self) -> bool {
+        self.committing()
+            || self.movement.as_ref().is_some_and(|m| m.confirm_pending || m.confirmation.is_some())
+            || self.pending_selection.as_ref().and_then(|p| p.transform).is_some_and(|t| t.confirmation.is_some())
+    }
+
+    /// 历史已经接管后，重建画布和选区不阻塞关闭、切换或保存。
     pub(crate) fn committing(&self) -> bool {
         self.jobs.waiting() == Some(JobKind::Commit) || matches!(&self.target,
             Some(EditTarget::Native(target)) if matches!(target.pending_commit.as_ref().map(|pending| &pending.receipt),
@@ -151,12 +167,12 @@ impl MeshEditState {
     }
 
     pub(crate) fn committing_scene(&self) -> bool {
-        self.scene_document.is_some() && self.committing()
+        self.scene_document.is_some() && self.confirming()
     }
 
     /// 文件文档还在计算第一笔候选时，工作区的保存游标可能仍显示为干净。
     pub(crate) fn committing_file(&self, root: &std::path::Path, path: &str) -> bool {
-        self.committing() && matches!(&self.target, Some(EditTarget::Native(target))
+        self.confirming() && matches!(&self.target, Some(EditTarget::Native(target))
             if matches!(&target.origin, super::native_source::NativeOrigin::Asset { binding, .. }
                 if binding.asset_root == root && binding.path == path))
     }
@@ -466,7 +482,7 @@ mod tests {
         for kind in [JobKind::Motion, JobKind::Subdivide, JobKind::BoxSelection] {
             let mut state = MeshEditState::default();
             state.activate_for_test();
-            state.jobs.submit(kind, || Err("测试任务结束".into()));
+            state.jobs.submit(kind, |_| Err("测试任务结束".into()));
             assert!(state.guards_other_mouse(), "交互任务完成前不能放行其他鼠标入口");
         }
     }

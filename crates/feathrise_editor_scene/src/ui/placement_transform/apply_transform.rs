@@ -111,7 +111,6 @@ impl ApplyGuards<'_> {
             || editor.new_scene_dialog_open
             || session.saving
             || self.files.as_ref().is_some_and(|files| files.blocks_scene_placements(session))
-            || session.model_vegetation_busy
             || session.vegetation_cross_busy
             || self.batch.busy()
             || self.transforms.transaction_active()

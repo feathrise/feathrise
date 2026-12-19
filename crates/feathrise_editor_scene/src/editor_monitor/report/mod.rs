@@ -4,7 +4,7 @@ mod common; // 场景身份、计数格式与植被R8统计口径只维护一份
 mod scene_content; // 总览、地形和地表读取作者草稿中的常数大小元数据。
 mod scene; // 摆放、传送、边界和环境读取已加载作者文档。
 mod vegetation; // 六种正式植被输出共享密度、候选和预览报告。
-mod water; // 静水、河流、瀑布及GLB网格水读取水域缓存。
+mod water; // 静水、河流、瀑布读取水域缓存。
 
 use feathrise_fps_display::LodControlPresetBindings;
 use feathrise_atmosphere::{WeatherDebugOverride, WeatherState}; // 环境页只在可见刷新点读取现成天气小资源。
@@ -13,7 +13,7 @@ use crate::authoring::{EditorAuthoringSession, GlobalEnvironmentAuthoringState, 
 use crate::monitor_resources::EditorSceneMonitorPage; // 当前叶子页决定唯一报告分支。
 use crate::resources::SceneEditorState; // F12显隐、dirty与当前笔刷参数用于解释作者状态。
 
-/// 只构建当前可见页报告，避免每次刷新为全部十七页分配字符串。
+/// 只构建当前可见页报告，避免每次刷新为全部页面分配字符串。
 pub(super) fn build_editor_scene_report(
     page: EditorSceneMonitorPage,                  // 当前互斥F4叶子页。
     bindings: Option<&LodControlPresetBindings>,
@@ -46,7 +46,6 @@ pub(super) fn build_editor_scene_report(
         EditorSceneMonitorPage::Waterfalls => {
             water::build_waterfall_report(editor, session, water_preview)
         }
-        EditorSceneMonitorPage::MeshWater => water::build_mesh_water_report(editor, session),
         EditorSceneMonitorPage::Placements => scene::build_placements_report(editor, session),
         EditorSceneMonitorPage::Portals => scene::build_portals_report(editor, session),
         EditorSceneMonitorPage::Boundaries => scene::build_boundaries_report(editor, session),
@@ -72,7 +71,7 @@ mod tests {
         for content in feathrise_fps_display::LodControlContent::ALL {
             project_bindings.bind(content, format!("test_{content:?}"));
         }
-        // 普通工程与显式分类工程各走完整十七分支；不因隐藏分类页而缩小分派覆盖。
+        // 普通工程与显式分类工程各走全部分支；不因隐藏分类页而缩小分派覆盖。
         for bindings in [None, Some(&project_bindings)] {
             for page in EditorSceneMonitorPage::ALL {
                 let report = build_editor_scene_report(

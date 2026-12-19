@@ -104,12 +104,11 @@ pub(super) fn adopt_main(
         retire(world, (file, history, deletions));
         return Err(error);
     }
-    let MainSceneGlb { placements, digest, motion, folders, bytes, publish_placements, water_surface_count, .. } = file;
+    let MainSceneGlb { placements, digest, motion, folders, bytes, publish_placements, .. } = file;
     let mut old_main = None;
     update_slot(world, slot, history, |session| {
         let draft = session.draft.as_mut().expect("已核对原场景文档");
         draft.placement_glb_hash = Some(digest);
-        draft.placement_water_surface_count = water_surface_count;
         old_main = Some((
             std::mem::replace(&mut draft.placements, placements),
             std::mem::replace(&mut draft.object_folders, folders),

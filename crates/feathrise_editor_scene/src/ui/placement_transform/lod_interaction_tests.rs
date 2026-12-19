@@ -64,7 +64,7 @@ fn mesh_lod_buttons_keep_channels_independent_and_update_preview_for_builtin_and
 #[test]
 fn mesh_lod_building_properties_update_the_existing_root_without_creating_a_second_preview() {
     let (mut app, input, root) = app(PlacementTransformField::LodScreenError);
-    app.add_observer(crate::ui::placement_water::register_placement_instance_root);
+    app.add_observer(crate::ui::placement_instances::register_placement_instance_root);
     let (map, before) = {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         session.placement_previews.clear(); // 建筑复用已登记活动根，而非普通网格的独立作者预览。

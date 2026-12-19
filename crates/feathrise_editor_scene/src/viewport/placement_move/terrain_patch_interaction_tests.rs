@@ -36,8 +36,6 @@ fn transformed_group(frame: TerrainObjectTransform) -> (App, [Entity; 2], Entity
         draft.manifest.terrains = Some(vec![terrain.clone()].into());
         let first = &mut draft.placements.placements[0];
         first.terrain_patch = Some(ScenePlacementTerrainPatch { terrain_id: Some(terrain.id), ..default() });
-        first.water_surfaces.clear();
-        draft.placement_water_surface_count = 1;
         draft.placements.placements.clone()
     };
     app.world_mut().entity_mut(roots[0]).insert((ChildOf(parent), local(&items[0]),
@@ -82,8 +80,6 @@ fn single_patch(frame: TerrainObjectTransform, min: f32, cutout: bool) -> (App, 
             cutout: cutout.then_some(feathrise_scene_content::SceneTerrainCutout { min: [-1.0; 2], max: [1.0; 2] }), ..default() });
         item.translation = [min + 5.0, 4.0, min + 5.0];
         if cutout { item.yaw_degrees = 90.0; }
-        item.water_surfaces.clear();
-        draft.placement_water_surface_count = 0;
     }
     let item = draft_record(&app).clone();
     // 作者预览映射必须指向身份完整的根，否则同步入口会按陈旧地址安全重建，不能继续断言旧实体。
@@ -209,7 +205,7 @@ fn patch_single_world_move_preserves_source_local_record_and_parent_for_saved_an
         let (mut app, root, node, parent) = single_patch(frame, 0.0, false);
         let before = draft_record(&app).clone();
         if formal {
-            app.add_observer(crate::ui::placement_water::register_placement_instance_root);
+            app.add_observer(crate::ui::placement_instances::register_placement_instance_root);
             let map = {
                 let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
                 session.placement_previews.clear(); session.draft.as_ref().unwrap().scene_id.clone()
@@ -381,8 +377,8 @@ fn patch_group_saved_patch_staging_parent_is_restored_after_commit_and_escape() 
         let before = before_records[0].clone();
         let revision = app.world().resource::<EditorAuthoringSession>().revision;
         let staging = app.world_mut().spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(parents[0]))).id();
-        app.add_observer(crate::ui::placement_water::register_placement_instance_root)
-            .add_observer(crate::ui::placement_water::unregister_placement_instance_root);
+        app.add_observer(crate::ui::placement_instances::register_placement_instance_root)
+            .add_observer(crate::ui::placement_instances::unregister_placement_instance_root);
         let map = {
             let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
             session.placement_previews.remove(&before.id); session.draft.as_ref().unwrap().scene_id.clone()
@@ -430,7 +426,7 @@ fn patch_group_saved_patch_staging_parent_is_restored_after_commit_and_escape() 
         assert_eq!(app.world().get::<ChildOf>(roots[0]).unwrap().parent(), staging);
         assert_world(&app, roots[0], matrices[0]);
         assert!(app.world().get::<feathrise_scene::ScenePlacementInstance>(roots[0]).unwrap()
-            .matches_record(&map, &before, &before.water_surfaces));
+            .matches_record(&map, &before));
         assert_eq!(app.world().get::<Visibility>(roots[0]), Some(&Visibility::Hidden));
         assert_eq!(app.world().get::<ChildOf>(staging).unwrap().parent(), parents[0]);
         assert_eq!(app.world().get::<Transform>(staging), Some(&Transform::IDENTITY));
@@ -455,7 +451,7 @@ fn patch_group_saved_patch_staging_parent_is_restored_after_commit_and_escape() 
         }
         for (root, record) in previews.into_iter().zip(after) {
             assert!(app.world().get::<feathrise_scene::ScenePlacementInstance>(root).unwrap()
-                .matches_record(&map, record, &record.water_surfaces));
+                .matches_record(&map, record));
         }
         assert_helpers_cleaned(&app, &helpers);
     }

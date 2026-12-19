@@ -81,7 +81,7 @@ fn model(document: &mut GlbStructure) -> Result<(), String> {
         let parts = [document.primitive_geometry(id, 0)?];
         let work = native_edit_mesh(&parts, None, Mat4::IDENTITY, Default::default())?;
         let result = match operation {
-            Cut(axis, offset) => knife_native(&parts, &work, Mat4::IDENTITY, axis * offset, axis, None),
+            Cut(axis, offset) => knife_native(&parts, &work, Mat4::IDENTITY, axis * offset, axis, None, &Default::default()),
             Extrude(_, _, distance) | Legs(_, distance) => {
                 let selected: MeshSelection = work.source_faces().iter().enumerate()
                     .filter_map(|(i, face)| {
@@ -96,7 +96,7 @@ fn model(document: &mut GlbStructure) -> Result<(), String> {
                         (on_cap && (!matches!(operation, Legs(..)) || points.iter().all(|p| p.x.signum() == points[0].x.signum()))).then_some(i)
                     }).collect();
                 if selected.len() < 2 { return Err(format!("第 {step} 步未选中完整截面")); }
-                extrude_native(&parts, &work, Mat4::IDENTITY, &selected, distance, None)
+                extrude_native(&parts, &work, Mat4::IDENTITY, &selected, distance, None, &Default::default())
             }
         }.map_err(|e| format!("第 {step} 步建模失败，{e}"))?.ok_or("拓扑操作无变化")?;
         let part = &result.primitives[0];

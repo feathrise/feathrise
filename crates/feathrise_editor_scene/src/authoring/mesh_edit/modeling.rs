@@ -29,8 +29,8 @@ impl MeshEditState {
             return "已关闭网格检查";
         }
         let source = self.surface_source().cloned();
-        self.jobs.submit_async_cancellable(JobKind::Analyze, move |cancel| async move {
-            let report = quality::check(&mesh, source.as_deref(), &cancel)?;
+        self.jobs.submit(JobKind::Analyze, move |cancel| {
+            let report = quality::check(&mesh, source.as_deref(), cancel)?;
             Ok(Prepared::Checked(Inspection { owner: Arc::downgrade(&mesh), report }))
         });
         "正在检查拓扑和法线"
@@ -38,8 +38,8 @@ impl MeshEditState {
 
     pub(super) fn select_loop(&mut self, mesh: Arc<WorldMesh>, seeds: MeshSelection, ring: bool) -> &'static str {
         if self.kind != MeshElementKind::Edge || seeds.is_empty() { return "请先选择一条或多条边"; }
-        self.jobs.submit_async_cancellable(JobKind::Analyze, move |cancel| async move {
-            let result = loops::select(&mesh, &seeds, ring, &cancel)?;
+        self.jobs.submit(JobKind::Analyze, move |cancel| {
+            let result = loops::select(&mesh, &seeds, ring, cancel)?;
             Ok(Prepared::LoopSelection(mesh, result))
         });
         "正在沿网格扩选"

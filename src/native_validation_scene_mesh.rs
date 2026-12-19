@@ -84,7 +84,7 @@ pub(super) fn verify_blender_handoff(
     }
     let relative = export["asset_path"].as_str().ok_or("Blender 更新缺少已采用的模型路径")?;
     let model = fs::read(safe_content_path(&assets, relative)?).map_err(|error| error.to_string())?;
-    let scene_path = super::fixture::MODEL_SURFACE_SOURCE;
+    let scene_path = super::fixture::SAMPLE_SCENE_GLB;
     let scene = fs::read(assets.join(scene_path)).map_err(|error| error.to_string())?;
     let placements = read_scene_placements(&scene, scene_path)?;
     if export["glb_sha256"] != digest(&model)
@@ -123,7 +123,7 @@ pub(super) fn verify_blender_handoff(
 /// 另一个进程回读场景的完整摆放，避免把重复取样或同路径的直接图元算成百件实例。
 fn verify_stress(root: &Path, relative: &str, stress: &Value) -> Result<(), String> {
     let count = super::STRESS_INSTANCES;
-    let scene = super::fixture::MODEL_SURFACE_SOURCE;
+    let scene = super::fixture::SAMPLE_SCENE_GLB;
     let bytes = fs::read(root.join("assets").join(scene)).map_err(|error| error.to_string())?;
     let placements = feathrise_scene_content::read_scene_placements(&bytes, scene)?;
     let ids: std::collections::HashSet<_> = placements.placements.iter()
@@ -165,7 +165,7 @@ pub(super) fn verify(
     mode: &str,
 ) -> Result<(), String> {
     let main = mode == "main-mesh";
-    let relative = if main { super::fixture::MODEL_SURFACE_SOURCE } else { "scene/probe.glb" };
+    let relative = if main { super::fixture::SAMPLE_SCENE_GLB } else { "scene/probe.glb" };
     let stress = super::scene_mesh_stress(mode);
     let expected_instances = if stress { super::STRESS_INSTANCES } else if main { 1 } else { 3 };
     let proof = &observed["author_save"];

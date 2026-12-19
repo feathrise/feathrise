@@ -2,7 +2,7 @@
 
 use super::*;
 use bevy::ecs::system::RunSystemOnce;
-use crate::ui::placement_water::{register_placement_instance_root, unregister_placement_instance_root};
+use crate::ui::placement_instances::{register_placement_instance_root, unregister_placement_instance_root};
 
 fn fixture() -> (App, SceneId) {
     let draft = super::super::test_heightfield_draft(Arc::new(vec![0; 121]));
@@ -28,7 +28,7 @@ fn record() -> feathrise_scene_content::ScenePlacementRecord {
         id: "deleted".into(), asset_path: "gltf/test.glb".into(), asset_target: default(),
         building_preset_id: None, courtyard: None, translation: [0.; 3],
         height_mode: feathrise_scene_content::ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.,
-        yaw_degrees: 0., scale: [1.; 3], water_surfaces: Vec::new(), collision_layer: Default::default(), mesh_lod: None,
+        yaw_degrees: 0., scale: [1.; 3], collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: None, editor: default(), terrain_patch: None,
     }
 }

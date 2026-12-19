@@ -30,9 +30,8 @@ pub(super) fn encode(mut capture: Capture) -> Result<Vec<u8>, String> {
     if container && let Some(path) = root_water_path {
         encode_water(&capture.root_water, path, &mut files)?;
     }
-    if let Some((definition, _)) = &capture.root_vegetation {
-        // 容器根的正式层与作者图只描述模型稀疏样本的规则，不产生二维编译密度。
-        // 完整文档保留已载入的样本；地形画布仍由 encode_canvas 严格编码成套 R8/KTX2。
+    if let Some(definition) = &capture.root_vegetation {
+        // 容器只登记根图层，独立地形的密度与作者图由 encode_canvas 一并编码。
         json(&mut files, &format!("{}/{}", capture.entry.folder, SCENE_VEGETATION_FILE_NAME), definition)?;
     }
 
@@ -109,7 +108,7 @@ pub(super) fn encode(mut capture: Capture) -> Result<Vec<u8>, String> {
         portals: capture.portals,
         boundaries: capture.boundaries,
         surface: (!container).then_some(capture.active.surface).flatten(),
-        vegetation: if container { capture.root_vegetation.map(|(definition, _)| definition) } else { capture.active.vegetation },
+        vegetation: if container { capture.root_vegetation } else { capture.active.vegetation },
         water: capture.root_water.document,
         terrain_id: None,
         vegetation_densities: BTreeMap::new(),

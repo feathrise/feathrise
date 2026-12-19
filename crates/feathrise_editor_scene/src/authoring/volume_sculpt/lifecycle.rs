@@ -5,7 +5,7 @@ use crate::{
     components::EditorPlacedAsset,
     resources::SceneEditorState,
     ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations},
-    ui::placement_water::PlacementInstanceIndex,
+    ui::placement_instances::PlacementInstanceIndex,
 };
 use bevy::{
     prelude::*,
@@ -442,7 +442,7 @@ pub(super) fn history(
         index.for_each_active_root(&draft.scene_id, &change.after.record.id, &roots, |root| {
             if roots
                 .get(root)
-                .is_ok_and(|(_, r)| r.matches_record(&draft.scene_id, &change.after.record, &[]))
+                .is_ok_and(|(_, r)| r.matches_record(&draft.scene_id, &change.after.record))
             {
                 candidates.push(root);
             }

@@ -99,7 +99,7 @@ fn mesh_quick_drag_keeps_both_box_corners() {
         assert!(!state.boxing());
         assert!(state.selected_count() > 1);
         assert_eq!(state.selected, super::mesh(&app).in_box(
-            MeshElementKind::Vertex, fixture::camera(&app), start, end));
+            MeshElementKind::Vertex, fixture::camera(&app), start, end, &Default::default()).unwrap());
     }
 }
 
@@ -202,8 +202,9 @@ fn boxing_confirm_uses_last_rectangle_and_without_rectangle_exits_without_change
                     MeshElementKind::Vertex,
                     fixture::camera(&app),
                     Vec2::splat(-0.3),
-                    Vec2::splat(0.3)
-                )
+                    Vec2::splat(0.3),
+                    &Default::default(),
+                ).unwrap()
             );
             assert!(state.selected_count() > 1);
         } else {
@@ -284,7 +285,8 @@ fn face_markers_and_small_box_selection_share_real_visible_surface_points() {
                 camera,
                 screen - Vec2::splat(0.0001),
                 screen + Vec2::splat(0.0001),
-            );
+                &Default::default(),
+            ).unwrap();
             assert!(chosen.contains(face), "围住实际标记的小框必须选中同一面");
         }
         assert!(visible > 0);

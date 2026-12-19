@@ -50,12 +50,6 @@ pub(super) fn preset_from_placements(
     if records.is_empty() {
         return Err("请先选择至少一个已摆放资产".to_owned()); // 空模板没有可见用途。
     }
-    if records
-        .iter()
-        .any(|record| !record.water_surfaces.is_empty())
-    {
-        return Err("院落组合暂不接受带整网格水语义的资产".to_owned()); // 水体另有独立引用和保存预算。
-    }
     let shared = records.first().and_then(|record| record.courtyard.as_ref()); // 现有同组可复用原锚点。
     let same_group = shared.is_some_and(|first| {
         records.iter().all(|record| {
@@ -150,7 +144,6 @@ pub(super) fn instantiate_preset(
                 terrain_offset: member.terrain_offset, // 跟随型成员在新地形重新采样。
                 yaw_degrees: (member.local_yaw_degrees + yaw_degrees).rem_euclid(360.0), // 预设局部角度加整体角度。
                 scale: member.scale,        // 与模板可见模型保持一致。
-                water_surfaces: Vec::new(), // 院落模板当前不承载整网格水绑定。
             }
         })
         .collect()) // 只有全部成员完成后才交给后台校验和作者事务。
@@ -211,7 +204,6 @@ mod tests {
             terrain_offset: 0.0,
             yaw_degrees: 0.0,
             scale: [1.0; 3],
-            water_surfaces: Vec::new(),
         }
     }
 

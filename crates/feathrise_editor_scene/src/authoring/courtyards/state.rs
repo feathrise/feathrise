@@ -10,7 +10,7 @@ use feathrise_scene_content::{SceneId, ScenePlacementRecord}; // 索引仅保存
 use crate::authoring::EditorAuthoringSession; // 草稿结构修订是索引唯一有效性依据。
 use crate::ui::courtyard::CourtyardViewportMode; // 取消视口模式后旧落点不得迟到采用。
 use crate::ui::placement_transform::sync_placement_record_world_with_terrain; // 定向活动根或补具有真实地形父级的作者预览。
-use crate::ui::placement_water::PlacementInstanceIndex; // 稳定 ID 只查对应正式根。
+use crate::ui::placement_instances::PlacementInstanceIndex; // 稳定 ID 只查对应正式根。
 use feathrise_scene::ScenePlacementInstance; // ECS 根重建后仍核对当前活动身份。
 
 const INDEX_BUDGET_PER_FRAME: usize = 128; // 单帧只读取固定数量摆放，避免大图全表扫描。

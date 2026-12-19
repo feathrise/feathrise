@@ -23,7 +23,6 @@ pub(super) fn snapshot(
         terrain_documents: source.terrain_documents.clone(),
         placements, // 转移分帧复制的摆放，启动IO时不克隆场景记录。
         object_folders: source.object_folders.clone(),
-        placement_water_surface_count: source.placement_water_surface_count.clone(), // 保留该领域既有快照与共享语义。
         portals: source.portals.clone(), // 保留该领域既有快照与共享语义。
         domain: source.domain.clone(), // 外部不可变版本浅共享。
         motion: source.motion.clone(),

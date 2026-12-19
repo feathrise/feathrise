@@ -331,7 +331,6 @@ fn apply_created_building(
         terrain_offset: 0.0,
         yaw_degrees: request.yaw_degrees,
         scale: request.scale,
-        water_surfaces: Vec::new(),
     };
     let record_index = session
         .draft
@@ -490,10 +489,6 @@ fn apply_duplicated_building(
         .draft
         .as_ref()
         .ok_or_else(|| "场景作者草稿已经失效".to_owned())?;
-    let next_surface_count = draft
-        .placement_water_surface_count
-        .checked_add(source.water_surfaces.len())
-        .ok_or_else(|| "整网格水绑定计数溢出".to_owned())?;
     let scene_id = draft.scene_id.clone();
     let record_index = draft.placements.placements.len(); // 新副本只能追加到当前冻结尾槽。
     let mut duplicate = source;
@@ -512,7 +507,6 @@ fn apply_duplicated_building(
         .draft
         .as_mut()
         .expect("上方已在联合采用前确认场景作者草稿存在");
-    draft.placement_water_surface_count = next_surface_count;
     draft.placements.placements.push(duplicate.clone());
     session
         .placement_previews
@@ -610,7 +604,7 @@ fn rollback_terrain_leveling(
     }
 }
 
-/// 将命令加入统一线性历史；含网格水记录时继续服从既有内存硬门。
+/// 将命令加入统一线性历史；沿用撤销内存预算。
 fn push_history(session: &mut EditorAuthoringSession, command: EditorCommand) {
     if command_uses_bounded_water_history(&command) {
         let history = &mut *session;
@@ -753,7 +747,6 @@ mod tests {
                 terrain_offset: 0.,
                 yaw_degrees: 0.,
                 scale: [1.; 3],
-                water_surfaces: Vec::new(),
             };
             draft.placements.placements.push(source.clone());
             let scene_id = draft.scene_id.clone();

@@ -5,7 +5,7 @@ use feathrise_scene::ScenePlacementInstance;
 use feathrise_scene_content::{MeshLodMode, MeshLodPolicy, ScenePlacementRecord};
 use super::{PlacementTransformAction as Action, PlacementTransformField as Field, PlacementTransformTarget};
 use crate::{authoring::{EditorAuthoringSession, EditorCommand}, resources::SceneEditorState,
-    ui::placement_water::PlacementInstanceIndex};
+    ui::placement_instances::PlacementInstanceIndex};
 
 pub(super) fn is_action(action: Action) -> bool {
     matches!(action, Action::DisplayLodInherit | Action::DisplayLodOriginal | Action::DisplayLodCustom

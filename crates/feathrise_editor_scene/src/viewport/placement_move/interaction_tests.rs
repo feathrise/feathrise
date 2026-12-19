@@ -18,16 +18,14 @@ use feathrise_editor_core::PresetWorkspaceState;
 use crate::ui::{
     building_presets::BuildingPlacementControls, courtyard::CourtyardUiState,
     gltf_browser::EditorGltfBrowserState, placement_transform::PlacementTransformInputState,
-    placement_water::PlacementInstanceIndex, text_input::EditorTextInputGuard,
+    placement_instances::PlacementInstanceIndex, text_input::EditorTextInputGuard,
 };
 use crate::viewport::{
     LayerCandidateState, LayerTarget, camera_math::orbit_angles_from_view, modes::ViewportModeState,
 };
 use bevy::{asset::AssetPlugin, prelude::*, ui::RelativeCursorPosition};
 use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub};
-use feathrise_scene_content::{
-    ScenePlacementHeightMode, ScenePlacementRecord, ScenePlacementWaterKind, ScenePlacementWaterSurface,
-};
+use feathrise_scene_content::{ScenePlacementHeightMode, ScenePlacementRecord};
 use std::sync::Arc;
 
 #[test]
@@ -158,14 +156,6 @@ pub(crate) fn record() -> ScenePlacementRecord {
         terrain_offset: 0.0,
         yaw_degrees: 37.0,
         scale: [1.1, 1.2, 1.3],
-        water_surfaces: vec![ScenePlacementWaterSurface {
-            mesh_index: 0,
-            node_path: vec!["水面".into()],
-            mesh_name: "water".into(),
-            kind: ScenePlacementWaterKind::Sloped,
-            flow_speed: 1.0,
-            height_offset: 0.0,
-        }],
     }
 }
 
@@ -184,7 +174,6 @@ pub(crate) fn app() -> (App, Entity, Entity) {
 fn app_with_record(record: ScenePlacementRecord) -> (App, Entity, Entity) {
     let mut draft = test_clipmap_draft(Arc::new(vec![2; 121]), 2);
     draft.placements.placements.push(record.clone());
-    draft.placement_water_surface_count = record.water_surfaces.len();
     let map = draft.scene_id.clone();
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
@@ -394,7 +383,6 @@ fn local_light_without_geometry_moves_using_the_viewport_handle_and_commits_one_
     if !crate::authoring::local_lights::AVAILABLE { return; }
     let mut lamp = record();
     lamp.asset_path.clear();
-    lamp.water_surfaces.clear();
     lamp.asset_target = local_lights::new(Shape::DEFAULT_SPOT).unwrap();
     let (mut app, root, viewport) = app_with_record(lamp.clone());
     let target = lamp.asset_target.clone();
@@ -414,7 +402,7 @@ fn local_light_without_geometry_moves_using_the_viewport_handle_and_commits_one_
 }
 
 pub(crate) fn register_formal_root(app: &mut App, root: Entity, record: &ScenePlacementRecord) {
-    app.add_observer(crate::ui::placement_water::register_placement_instance_root);
+    app.add_observer(crate::ui::placement_instances::register_placement_instance_root);
     let map = {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         session.placement_previews.clear();
@@ -483,7 +471,6 @@ fn drag_previews_only_root_and_release_commits_one_complete_undo() {
     step(&mut app, node, cursor);
     let after = draft_record(&app);
     assert!((after.translation[0] - 6.37).abs() < 0.002);
-    assert_eq!(after.water_surfaces, before.water_surfaces);
     assert_eq!(after.scale, before.scale);
     assert_eq!(after.yaw_degrees, before.yaw_degrees);
     let session = app.world().resource::<EditorAuthoringSession>();
@@ -811,7 +798,6 @@ fn building_preview_waits_without_snapback_and_real_validation_accepts_or_restor
                 5.0
             };
             assert_eq!(after.translation, [7.0, 2.0, expected_z]); // 原五点地基才是最终Y权威。
-            assert_eq!(after.water_surfaces, before.water_surfaces);
             assert_eq!(session.revision, 8);
             assert_eq!(session.undo.len(), 1);
             assert!(

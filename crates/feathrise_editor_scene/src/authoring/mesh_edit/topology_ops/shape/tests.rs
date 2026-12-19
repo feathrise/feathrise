@@ -93,7 +93,7 @@ fn native_region_skips_shared_diagonal_and_selects_both_caps_after_another_extru
     let mut selected = MeshSelection::all(2);
     let mut mesh = std::sync::Arc::new(native_world_mesh(&parts, Mat4::IDENTITY).unwrap());
     for (count, triangles) in [(6, 10), (10, 18)] {
-        let result = extrude_native(&parts, &mesh, Mat4::IDENTITY, &selected, 0.25, None).unwrap().unwrap();
+        let result = extrude_native(&parts, &mesh, Mat4::IDENTITY, &selected, 0.25, None, &Default::default()).unwrap().unwrap();
         assert_eq!(result.mesh.faces().len(), count);
         assert_eq!(result.mesh.source_faces().len(), triangles);
         mesh = result.mesh;

@@ -56,9 +56,8 @@ pub(super) fn build_overview_report(
         .as_ref()
         .map_or(0, |asset| asset.paths.len()); // 边界路径总量有固定十六条预算。
     lines.push(format!(
-        "场景与交互：摆放 {}  |  网格水绑定 {}  |  传送点 {}  |  区域边界 {} 条",
+        "场景与交互：摆放 {}  |  传送点 {}  |  区域边界 {} 条",
         format_count(draft.placements.placements.len() as u64),
-        format_count(draft.placement_water_surface_count as u64),
         format_count(draft.portals.portals.len() as u64),
         format_count(boundary_paths as u64)
     )); // 所有数量都直接来自已加载作者文档或维护好的常数缓存。

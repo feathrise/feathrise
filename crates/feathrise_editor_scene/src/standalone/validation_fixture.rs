@@ -5,8 +5,6 @@ use feathrise_editor_ui::UiInteraction;
 mod scene_tools;
 #[path = "geometry_unification_validation/mod.rs"]
 mod geometry_unification;
-#[path = "validation_fixture_model_surfaces/mod.rs"]
-mod model_surfaces;
 #[path = "chunk_lod_validation.rs"]
 mod chunk_lod;
 #[path = "scene_tree_validation/wind_zone_timing.rs"]
@@ -247,7 +245,6 @@ pub struct SavedEditProof {
     pub complete: bool,
     pub error: Option<String>,
     pub scene_tools: Option<SceneToolProof>,
-    pub model_surfaces: Option<serde_json::Value>,
     pub geometry_unification: Option<GeometryUnificationProof>,
     pub author_tools: Option<AuthorWorkflowProof>,
     pub chunk_lod: Option<serde_json::Value>,
@@ -265,7 +262,6 @@ enum Phase {
     Plane,
     BlenderMesh,
     ChunkLod,
-    ModelSurfaces,
     GeometryUnification,
     SceneTools,
     AuthorTools,
@@ -304,7 +300,6 @@ pub fn install(app: &mut App) -> bool {
     if !app.world().contains_resource::<Fixture>() {
         scene_tools::install(app);
         geometry_unification::install(app);
-        model_surfaces::install(app);
         super::author_workflow_validation::install(app);
         app.insert_resource(FixtureInstalled).insert_resource(Fixture {
             phase: Phase::Idle,
@@ -400,7 +395,6 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
         complete: false,
         error: None,
         scene_tools: None,
-        model_surfaces: None,
         geometry_unification: None,
         author_tools: None,
         chunk_lod: None,
@@ -670,11 +664,7 @@ fn drive(world: &mut World) {
                         Ok(false) => {}
                         Err(error) => { fail(&mut fixture, error); return; }
                     }
-                    match model_surfaces::begin(world) {
-                        Ok(true) => fixture.phase = Phase::ModelSurfaces,
-                        Ok(false) => begin_geometry_unification(world, &mut fixture),
-                        Err(error) => fail(&mut fixture, error),
-                    }
+                    begin_geometry_unification(world, &mut fixture);
                 } else if !plane::enabled() && world.resource::<BasicShapeState>().creation_request.is_none() {
                     fail(&mut fixture, format!("原坐标创建未受理：{}", editor.status));
                 }
@@ -733,28 +723,12 @@ fn drive(world: &mut World) {
                     }
                 }
             }
-            Phase::ModelSurfaces => {
-                if let Some(result) = model_surfaces::advance(world) {
-                    match result {
-                        Ok(proof) => {
-                            fixture.proof.as_mut().unwrap().model_surfaces = Some(proof);
-                            world.resource_mut::<crate::ui::gltf_browser::EditorGltfBrowserState>().clear_viewport_selection();
-                            begin_geometry_unification(world, &mut fixture);
-                        }
-                        Err(error) => fail(&mut fixture, error),
-                    }
-                }
-            }
             Phase::ChunkLod => {
                 if let Some(result) = chunk_lod::advance(world) {
                     match result {
                         Ok(proof) => {
                             fixture.proof.as_mut().unwrap().chunk_lod = Some(proof);
-                            match model_surfaces::begin(world) {
-                                Ok(true) => fixture.phase = Phase::ModelSurfaces,
-                                Ok(false) => begin_geometry_unification(world, &mut fixture),
-                                Err(error) => fail(&mut fixture, error),
-                            }
+                            begin_geometry_unification(world, &mut fixture);
                         }
                         Err(error) => fail(&mut fixture, error),
                     }

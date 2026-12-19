@@ -1,10 +1,10 @@
-//! placement实例根的生命周期索引；网格水连续编辑不得按ID扫描整个场景。
+//! 场景摆放实例的生命周期索引，按对象、来源和活动批次复核同一显示根。
 
 use std::collections::HashMap; // 稳定placement ID直接命中同时存在的活动、候选与退役小集合。
 
 use bevy::{prelude::*, world_serialization::{WorldAssetRoot, WorldInstanceReady}}; // 场景实例来源与加载代次共同撤销旧票据。
 use feathrise_scene_content::SceneId; // 同名placement不能跨场景提供作者写入目标。
-use feathrise_scene::{DynamicWaterMeshOverrideStatus, ScenePlacementInstance, SubsceneActive, SubsceneInstance}; // 外层活动批次和实例身份与根共同决定可编辑性。
+use feathrise_scene::{ScenePlacementInstance, SubsceneActive, SubsceneInstance}; // 外层活动批次和实例身份与根共同决定可编辑性。
 use feathrise_scene_core::residency::SceneInstanceOwner; // placement根的来源域变化只撤销所属来源。
 
 #[derive(Debug)]
@@ -32,8 +32,6 @@ pub(crate) struct PlacementInstanceIndex {
     membership_revision: u64, // 成员、作者快照或World来源变化时撤销已有实例清单。
     next_root_revision: u64,
     root_revisions: HashMap<Entity, u64>, // 未保存草稿只认领选中实例，其他同源根变化不影响它。
-    next_status_revision: u64, // 全局单调票据为每个场景内placement发布状态边沿。
-    status_revisions: HashMap<SceneId, HashMap<String, u64>>, // 嵌套表允许稳定帧按`&SceneId + &str`零分配查询。
 }
 
 impl PlacementInstanceIndex {
@@ -84,22 +82,6 @@ impl PlacementInstanceIndex {
         self.membership_revision // Presentation只比较标量，稳定帧不会枚举根。
     }
 
-    pub(crate) fn status_revision(&self, scene_id: &SceneId, placement_id: &str) -> u64 {
-        self.status_revisions
-            .get(scene_id)
-            .and_then(|placements| placements.get(placement_id))
-            .copied()
-            .unwrap_or_default() // 当前身份尚无运行时回执时保持零。
-    }
-
-    fn record_status_change(&mut self, scene_id: &SceneId, placement_id: &str) {
-        self.next_status_revision = self.next_status_revision.wrapping_add(1).max(1);
-        self.status_revisions
-            .entry(scene_id.clone())
-            .or_default()
-            .insert(placement_id.to_owned(), self.next_status_revision); // 同ID跨场景拥有独立回执票据，切换场景不会被另一场景唤醒。
-    }
-
     fn register_identity_root(&mut self, root: Entity, scene: &SceneId, placement: &str, source: &str) {
         let roots = self.roots_by_scene.entry(scene.clone()).or_default()
             .entry(placement.to_owned()).or_default();
@@ -148,7 +130,7 @@ impl PlacementInstanceIndex {
     fn remove_identity_root(&mut self, root: Entity, identity: RootIdentity) {
         self.remove_source_root(root, &identity.source, identity.source_slot);
         let mut moved = None;
-        let (last_root, empty_scene) = self.roots_by_scene.get_mut(&identity.scene).map(|placements| {
+        let empty_scene = self.roots_by_scene.get_mut(&identity.scene).is_some_and(|placements| {
             let last = placements.get_mut(&identity.placement).is_some_and(|roots| {
                 debug_assert_eq!(roots.get(identity.slot), Some(&root));
                 roots.swap_remove(identity.slot);
@@ -156,21 +138,12 @@ impl PlacementInstanceIndex {
                 roots.is_empty()
             });
             if last { placements.remove(&identity.placement); }
-            (last, placements.is_empty())
-        }).unwrap_or((false, false));
+            placements.is_empty()
+        });
         if let Some(moved) = moved && let Some(location) = self.identity_by_root.get_mut(&moved) {
             location.slot = identity.slot; // 交换后维护反向槽位，不扫描同ID根。
         }
         if empty_scene { self.roots_by_scene.remove(&identity.scene); }
-        if last_root {
-            let empty = self.status_revisions.get_mut(&identity.scene).is_some_and(|statuses| {
-                statuses.remove(&identity.placement);
-                statuses.is_empty()
-            });
-            if empty { self.status_revisions.remove(&identity.scene); }
-        } else {
-            self.record_status_change(&identity.scene, &identity.placement);
-        }
     }
 
     /// 对当前场景和稳定ID的全部活动根执行小集合回调，不枚举其他placement。
@@ -186,7 +159,7 @@ impl PlacementInstanceIndex {
             .get(scene_id)
             .and_then(|placements| placements.get(placement_id))
         else {
-            return; // 当前Scene0根尚未生成时保持草稿，运行时状态会继续显示Pending。
+            return; // 当前场景实例尚未生成。
         };
         for &entity in candidates {
             if roots.get(entity).is_ok_and(|(_, instance)| {
@@ -244,14 +217,13 @@ pub(crate) fn register_placement_instance_root(
         return; // 防御同帧异常移除；没有完整组件就不建立无身份索引。
     };
     if index.identity_by_root.contains_key(&add.entity) {
-        return; // 防御重复Add，不推进虚假的成员或状态修订。
+        return; // 防御重复Add，不推进虚假的成员修订。
     }
     let scene_id = instance.scene_id();
     let placement_id = instance.id();
     index.register_identity_root(add.entity, scene_id, placement_id, instance.asset_path());
     index.record_root_change(add.entity);
     index.membership_revision = index.membership_revision.wrapping_add(1); // 新活动候选可能改变当前选择汇总。
-    index.record_status_change(scene_id, placement_id); // 即使状态组件稍后Add，根成员变化也先撤销旧显示信用。
     crate::authoring::placement_preview_ownership::reconcile_added_root(&mut commands, add.entity);
 }
 
@@ -265,7 +237,7 @@ pub(crate) fn unregister_placement_instance_root(
         return; // 未完成Add登记的异常实体没有可撤销信用。
     };
     index.remove_identity_root(remove.entity, identity);
-    index.membership_revision = index.membership_revision.wrapping_add(1); // 当前选择即使失去最后一根也会刷新为Pending。
+    index.membership_revision = index.membership_revision.wrapping_add(1);
 }
 
 /// 同一实体上的组件替换也可能换源或作者版本；旧清单不能继续认领该实例。
@@ -284,7 +256,6 @@ pub(crate) fn observe_placement_asset_inserted(
             index.remove_identity_root(insert.entity, old);
         }
         index.register_identity_root(insert.entity, scene_id, placement_id, instance.asset_path());
-        index.record_status_change(scene_id, placement_id);
     } else {
         index.change_root_source(insert.entity, instance.asset_path());
     }
@@ -325,33 +296,6 @@ pub(crate) fn observe_placement_world_ready(
     }
 }
 
-/// Pending/Ready/Failed首次插入或替换后，只推进所属场景与placement的状态票据。
-pub(crate) fn observe_placement_water_status_inserted(
-    insert: On<Insert<DynamicWaterMeshOverrideStatus>>,
-    roots: Query<&ScenePlacementInstance>,
-    mut index: ResMut<PlacementInstanceIndex>,
-) {
-    let identity = roots
-        .get(insert.entity)
-        .map(|instance| (instance.scene_id().clone(), instance.id().to_owned()))
-        .ok()
-        .or_else(|| index.identity_by_root.get(&insert.entity).map(|identity| (identity.scene.clone(), identity.placement.clone())));
-    if let Some((scene_id, placement_id)) = identity {
-        index.record_status_change(&scene_id, &placement_id); // observer只做小字符串身份和HashMap更新。
-    }
-}
-
-/// 状态显式移除或根销毁时撤销当前选择的旧Ready/Failed显示信用。
-pub(crate) fn observe_placement_water_status_removed(
-    remove: On<Remove<DynamicWaterMeshOverrideStatus>>,
-    mut index: ResMut<PlacementInstanceIndex>,
-) {
-    let identity = index.identity_by_root.get(&remove.entity).map(|identity| (identity.scene.clone(), identity.placement.clone())); // 显式移除状态时根索引仍存在；despawn若已先移除根身份，则成员修订已经完成全部撤销。
-    if let Some((scene_id, placement_id)) = identity {
-        index.record_status_change(&scene_id, &placement_id); // 存活根失去状态时立即撤销旧Ready/Failed显示信用。
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,7 +309,7 @@ mod tests {
             editor: Default::default(),
             terrain_patch: None,
             id: id.to_owned(),
-            asset_path: "gltf/water.glb".to_owned(),
+            asset_path: "gltf/model.glb".to_owned(),
             asset_target: Default::default(), // 根索引测试沿用完整Scene0。
             building_preset_id: None,         // 根索引夹具是普通摆放。
             courtyard: None,                  // 独立摆放记录不属于任何院落副本。
@@ -374,7 +318,6 @@ mod tests {
             terrain_offset: 0.0, // 固定高度不携带离地偏移。
             yaw_degrees: 0.0,
             scale: [1.0; 3],
-            water_surfaces: Vec::new(),
         }
     }
 
@@ -391,7 +334,7 @@ mod tests {
         mut matches: ResMut<TestMatches>,
     ) {
         matches.0.clear();
-        index.for_each_active_root(&target.0, "water", &roots, |entity| matches.0.push(entity));
+        index.for_each_active_root(&target.0, "model", &roots, |entity| matches.0.push(entity));
     }
 
     #[test]
@@ -495,50 +438,21 @@ mod tests {
             .init_resource::<TestMatches>()
             .add_observer(register_placement_instance_root)
             .add_observer(unregister_placement_instance_root)
-            .add_observer(observe_placement_water_status_inserted)
-            .add_observer(observe_placement_water_status_removed)
             .add_systems(Update, collect_active_roots);
         let expected = app
             .world_mut()
-            .spawn(ScenePlacementInstance::new(&map, &record("water")))
+            .spawn(ScenePlacementInstance::new(&map, &record("model")))
             .id();
         let other = app
             .world_mut()
-            .spawn(ScenePlacementInstance::new(&other_scene, &record("water")))
+            .spawn(ScenePlacementInstance::new(&other_scene, &record("model")))
             .id();
         app.update();
         assert_eq!(app.world().resource::<TestMatches>().0, vec![expected]); // 跨场景同名根不能取得写入资格。
-        let first_revision = app
-            .world()
-            .resource::<PlacementInstanceIndex>()
-            .status_revision(&map, "water");
-        app.world_mut()
-            .entity_mut(expected)
-            .insert(DynamicWaterMeshOverrideStatus::Pending);
-        let pending_revision = app
-            .world()
-            .resource::<PlacementInstanceIndex>()
-            .status_revision(&map, "water");
-        assert!(pending_revision > first_revision); // 首次状态插入只推进所属场景与placement票据。
-        app.world_mut()
-            .entity_mut(expected)
-            .insert(DynamicWaterMeshOverrideStatus::Ready);
-        assert!(
-            app.world()
-                .resource::<PlacementInstanceIndex>()
-                .status_revision(&map, "water")
-                > pending_revision
-        ); // 替换状态通过Insert生命周期事件唤醒，不依赖Changed全表查询。
-
         app.world_mut().despawn(expected);
         app.update();
         assert!(app.world().resource::<TestMatches>().0.is_empty()); // despawn必须立即撤销旧索引信用。
-        assert_eq!(
-            app.world()
-                .resource::<PlacementInstanceIndex>()
-                .status_revision(&map, "water"),
-            0,
-        ); // 另一场景同名根仍存活时，旧图最后一根退出也必须完整清除状态墓碑。
+        assert!(app.world().resource::<PlacementInstanceIndex>().roots_for(&map, "model").is_empty());
         assert!(app.world().get_entity(other).is_ok()); // 测试中的另一场景根仍保留。
     }
 
@@ -629,39 +543,39 @@ mod tests {
             .add_observer(observe_placement_asset_inserted)
             .add_observer(observe_placement_world_inserted)
             .add_observer(unregister_placement_instance_root);
-        let a = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("water"))).id();
-        let b = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("water"))).id();
-        let c = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("water"))).id();
+        let a = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("model"))).id();
+        let b = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("model"))).id();
+        let c = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("model"))).id();
         let mut other_record = record("other");
         other_record.asset_path = "gltf/other.glb".into();
         let other = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &other_record)).id();
         let remote = app.world_mut().spawn(ScenePlacementInstance::new(&other_scene, &record("remote"))).id();
-        assert_eq!(app.world().resource::<PlacementInstanceIndex>().roots_for(&scene, "water"), &[a, b, c]);
-        let source_revision = app.world().resource::<PlacementInstanceIndex>().source_revision("gltf/water.glb").unwrap();
-        assert_eq!(app.world().resource::<PlacementInstanceIndex>().roots_for_source("gltf/water.glb"), &[a, b, c, remote]);
+        assert_eq!(app.world().resource::<PlacementInstanceIndex>().roots_for(&scene, "model"), &[a, b, c]);
+        let source_revision = app.world().resource::<PlacementInstanceIndex>().source_revision("gltf/model.glb").unwrap();
+        assert_eq!(app.world().resource::<PlacementInstanceIndex>().roots_for_source("gltf/model.glb"), &[a, b, c, remote]);
 
         // 同实体换源保留原身份槽位；中间根退出后需修复被交换根的槽位。
-        other_record.id = "water".into();
+        other_record.id = "model".into();
         app.world_mut().entity_mut(b).insert(ScenePlacementInstance::new(&scene, &other_record));
         let index = app.world().resource::<PlacementInstanceIndex>();
-        assert_eq!(index.roots_for(&scene, "water"), &[a, b, c]);
+        assert_eq!(index.roots_for(&scene, "model"), &[a, b, c]);
         assert_eq!(index.roots_for(&scene, "other"), &[other]);
         assert_eq!(index.roots_for(&other_scene, "remote"), &[remote]);
-        assert_ne!(index.source_revision("gltf/water.glb"), Some(source_revision));
+        assert_ne!(index.source_revision("gltf/model.glb"), Some(source_revision));
         assert_eq!(index.roots_for_source("gltf/other.glb"), &[other, b]);
-        assert!(!index.roots_for_source("gltf/water.glb").contains(&b));
+        assert!(!index.roots_for_source("gltf/model.glb").contains(&b));
 
         app.world_mut().despawn(a);
         app.world_mut().despawn(c); // 连续删除交换后的根，也覆盖按 placement ID 的反向槽位。
         let index = app.world().resource::<PlacementInstanceIndex>();
-        assert_eq!(index.roots_for(&scene, "water"), &[b]);
-        assert_eq!(index.roots_for_source("gltf/water.glb"), &[remote]);
+        assert_eq!(index.roots_for(&scene, "model"), &[b]);
+        assert_eq!(index.roots_for_source("gltf/model.glb"), &[remote]);
 
         app.world_mut().entity_mut(b).insert(ScenePlacementInstance::new(&other_scene, &record("replacement")));
         let index = app.world().resource::<PlacementInstanceIndex>();
         assert_eq!(index.roots_for(&scene, "other"), &[other]);
         assert_eq!(index.roots_for(&other_scene, "remote"), &[remote]);
-        assert!(index.roots_for(&scene, "water").is_empty());
+        assert!(index.roots_for(&scene, "model").is_empty());
         assert_eq!(index.roots_for(&other_scene, "replacement"), &[b]);
     }
 
@@ -676,11 +590,11 @@ mod tests {
             .add_observer(observe_placement_world_removed)
             .add_observer(observe_placement_world_ready)
             .add_observer(unregister_placement_instance_root);
-        let root = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("water"))).id();
+        let root = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("model"))).id();
         let mut revision = app.world().resource::<PlacementInstanceIndex>().root_revision(root).unwrap();
 
         // 同路径新作者快照、World 插入、换代、完成和移除都撤销该根的凭据。
-        app.world_mut().entity_mut(root).insert(ScenePlacementInstance::new(&scene, &record("water")));
+        app.world_mut().entity_mut(root).insert(ScenePlacementInstance::new(&scene, &record("model")));
         let next = app.world().resource::<PlacementInstanceIndex>().root_revision(root).unwrap();
         assert_ne!(next, revision);
         revision = next;
@@ -701,9 +615,9 @@ mod tests {
 
         app.world_mut().despawn(root);
         assert_eq!(app.world().resource::<PlacementInstanceIndex>().root_revision(root), None);
-        let replacement = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("water"))).id();
+        let replacement = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("model"))).id();
         let index = app.world().resource::<PlacementInstanceIndex>();
         assert_ne!(index.root_revision(replacement), Some(last));
-        assert_eq!(index.roots_for(&scene, "water"), &[replacement]);
+        assert_eq!(index.roots_for(&scene, "model"), &[replacement]);
     }
 }

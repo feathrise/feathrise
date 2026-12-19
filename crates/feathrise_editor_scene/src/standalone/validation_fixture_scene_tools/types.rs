@@ -17,7 +17,7 @@ pub struct PaintSourceProof {
     pub end_world: [f32; 3],
 }
 
-/// 模型植被不是Blade草形美术验收；这里只证明同一原R8作者笔刷、后台编译与保存链路。
+/// 地形网格植被验收；这里只证明同一原R8作者笔刷、后台编译与保存链路。
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct SceneToolProof {
     pub scope: String,

@@ -104,7 +104,7 @@ pub(super) fn open(
             return;
         }
         // 后台修改可能尚未入栈和标脏，必须先等准备中的作者事务完成。
-        if session.source_glb_busy || session.model_vegetation_busy || session.vegetation_cross_busy
+        if session.source_glb_busy || session.vegetation_cross_busy
             || session.preset_delete_pending() || transition.busy()
         {
             editor.status = "场景操作正在完成，请稍后再编辑源 GLB".into();
@@ -286,7 +286,7 @@ mod tests {
         app.insert_resource(SceneEditorState { open: true, selected_scene_id: Some(target.scene_id.clone()), ..default() })
             .insert_resource(session)
             .init_resource::<SceneContextMenuState>()
-            .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>()
+            .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>()
             .init_resource::<TreeReveal>()
             .init_resource::<DraftSaveTask>()
             .init_resource::<GlobalEnvironmentSaveTask>()
@@ -311,7 +311,7 @@ mod tests {
         *mesh = Some(crate::ui::gltf_browser::EditorGltfMeshSelection {
             placement_id: id.clone(), node_path: vec!["FixtureSurface".into()], mesh_name: String::new(),
             mesh_index: Some(0), node_index: Some(5), valid: false,
-            orphaned_water_binding: false, empty_source_folder: false,
+            empty_source_folder: false,
         });
     }
 
@@ -387,9 +387,6 @@ mod tests {
         assert!(target.allows(SceneMenuAction::EditSourceGlb));
         assert!(!target.allows(SceneMenuAction::EditSourceGlbAnimation));
         assert!(!target.allows(SceneMenuAction::NewSourceGlbAnimation));
-        let SceneObjectKey::Placement { mesh: Some(mesh), .. } = &mut target.key else { unreachable!() };
-        mesh.orphaned_water_binding = true;
-        assert!(!target.allows(SceneMenuAction::EditSourceGlb));
     }
 
     #[test]
@@ -423,11 +420,10 @@ mod tests {
         assert!(app.world().resource::<SceneEditorState>().status.contains("正在保存"));
         app.world_mut().resource_mut::<GlobalEnvironmentSaveTask>().task = None;
         app.world_mut().resource_mut::<SceneEditorState>().dirty = false;
-        for operation in ["source", "vegetation", "cross"] {
+        for operation in ["source", "cross"] {
             {
                 let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
                 session.source_glb_busy = operation == "source";
-                session.model_vegetation_busy = operation == "vegetation";
                 session.vegetation_cross_busy = operation == "cross";
             }
             app.update();

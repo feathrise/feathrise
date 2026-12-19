@@ -7,16 +7,14 @@ use crate::authoring::scene_motion::{
 use bevy::{gltf::gltf::binary::Glb, math::Vec3};
 use feathrise_scene_content::{
     SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneCatalogAsset, SceneCatalogEntry, SceneId,
-    ModelSurfaceAnchor, ModelSurfaceVegetation, ModelSurfaceVegetationSample, ScenePlacementsAsset,
-    SceneVegetationAsset, SparseHeightManifest, SparseHeightSpec, load_model_vegetation_blocks,
-    prepare_model_vegetation_blocks, read_scene_placements, sparse_height_manifest_asset_path,
+    ScenePlacementsAsset, SparseHeightManifest, SparseHeightSpec, read_scene_placements, sparse_height_manifest_asset_path,
     write_scene_placements_glb,
 };
 use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::atomic::{AtomicBool, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -146,7 +144,6 @@ fn full_scene_copy_keeps_motion_binary_and_reuses_only_project_assets() {
     let mut door = crate::viewport::placement_move::interaction_tests::record();
     door.id = "door".into();
     door.asset_path = shared.into();
-    door.water_surfaces.clear();
     let mut mechanism = door.clone();
     mechanism.id = "mechanism".into();
     mechanism.asset_path.clone_from(&private);
@@ -325,46 +322,6 @@ fn cancellation_and_malformed_input_leave_no_registered_or_private_output() {
 }
 
 #[test]
-fn model_vegetation_blocks_keep_their_samples_and_acquire_a_new_owner() {
-    let fixture = Fixture::new(false, false);
-    let source = &fixture.source;
-    let mut surface = ModelSurfaceVegetation::empty("floor", [3; 32], 0.25);
-    surface.samples.push(ModelSurfaceVegetationSample {
-        anchor: ModelSurfaceAnchor { primitive: 0, triangle: 1, barycentric: [0.2, 0.3] },
-        layers: vec![("grass".into(), 200)],
-    });
-    let original = SceneVegetationAsset {
-        scene_id: source.id.clone(), model_surfaces: vec![Arc::new(surface)].into(),
-        ..Default::default()
-    };
-    let (metadata, blocks) = prepare_model_vegetation_blocks(&source.folder, &original).unwrap();
-    fixture.write_json(&format!("{}/vegetation.scene_vegetation.json", source.folder), &metadata);
-    for (path, bytes) in &blocks { fixture.write(path, bytes); }
-    let target = fixture.copy("植被副本");
-    let path = format!("{}/vegetation.scene_vegetation.json", target.folder);
-    let mut copied: SceneVegetationAsset = serde_json::from_value(fixture.read_json(&path)).unwrap();
-    let new_block = &copied.model_surfaces[0].sample_blocks[0];
-    assert_ne!(new_block.rsplit('/').next(), blocks[0].0.rsplit('/').next());
-    assert_eq!(fixture.read_json(new_block)["scene_id"], json!(target.scene_id));
-    load_model_vegetation_blocks(&fixture.root, &target.folder, &mut copied).unwrap();
-    assert_eq!(copied.model_surfaces, original.model_surfaces);
-    assert_eq!(fs::read(fixture.root.join(&blocks[0].0)).unwrap(), blocks[0].1);
-
-    let mut legacy_metadata = metadata;
-    let custom_name = "vegetation/custom/旧采样.json";
-    let custom_path = format!("{}/{custom_name}", source.folder);
-    fixture.write(&custom_path, &blocks[0].1);
-    Arc::make_mut(&mut Arc::make_mut(&mut legacy_metadata.model_surfaces)[0]).sample_blocks[0] = custom_path;
-    fixture.write_json(&format!("{}/vegetation.scene_vegetation.json", source.folder), &legacy_metadata);
-    let legacy_target = fixture.copy("自定义采样副本");
-    let legacy_path = format!("{}/vegetation.scene_vegetation.json", legacy_target.folder);
-    let mut legacy_copy: SceneVegetationAsset = serde_json::from_value(fixture.read_json(&legacy_path)).unwrap();
-    assert_eq!(legacy_copy.model_surfaces[0].sample_blocks[0], format!("{}/{custom_name}", legacy_target.folder));
-    load_model_vegetation_blocks(&fixture.root, &legacy_target.folder, &mut legacy_copy).unwrap();
-    assert_eq!(legacy_copy.model_surfaces, original.model_surfaces);
-}
-
-#[test]
 fn directory_claimed_by_another_writer_is_left_intact() {
     let fixture = Fixture::new(false, false);
     fixture.write("scenes/已被占用/保留.txt", b"preexisting");
@@ -413,7 +370,6 @@ fn copy_reopens_private_animation_controller_dependencies_in_both_placement_form
             let mut record = crate::viewport::placement_move::interaction_tests::record();
             record.id = id.into();
             record.asset_path = rig.into();
-            record.water_surfaces.clear();
             assert!(record.asset_target.set_animation_controller(Some(controller.into())));
             record
         };

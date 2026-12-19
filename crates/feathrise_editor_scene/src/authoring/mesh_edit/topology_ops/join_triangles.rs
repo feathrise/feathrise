@@ -59,6 +59,7 @@ impl JoinPlan {
         let mut removed = MeshSelection::default();
         let mut pairs = Vec::new();
         for (_, (a, b, boundary)) in candidates {
+            super::super::jobs::check_cancel(cancel)?;
             if used.contains(a) || used.contains(b) { continue; }
             used.insert(a);
             used.insert(b);
@@ -71,6 +72,7 @@ impl JoinPlan {
         let mut skipped = 0;
         let mut triangles = 0;
         for i in selected.iter() {
+            super::super::jobs::check_cancel(cancel)?;
             let face = mesh.faces().get(i).ok_or("选面已变化，请重新选择")?;
             triangles += usize::from(face.indices().len() == 3);
             if removed.contains(i) { skipped += 1; } else { result.insert(i - skipped); }
@@ -80,9 +82,9 @@ impl JoinPlan {
     }
 
 
-    pub fn native(self, mesh: &WorldMesh, primitives: &[(Vec<Vec3>, Vec<u32>)]) -> Result<NativeSubdivision, String> {
+    pub fn native(self, mesh: &WorldMesh, primitives: &[(Vec<Vec3>, Vec<u32>)], cancel: &AtomicBool) -> Result<NativeSubdivision, String> {
         // 只改编辑拓扑，不重排三角索引，不重算原生顶点属性、法线或形态。
-        let mesh = Arc::new(mesh.join_native_faces(&self.pairs)?);
+        let mesh = Arc::new(mesh.join_native_faces(&self.pairs, cancel)?);
         let mut output = original_topology(primitives);
         mesh.write_face_groups(&mut output)?;
         Ok(NativeSubdivision { primitives: Arc::new(output), mesh, selected: self.selected })
@@ -106,7 +108,7 @@ mod tests {
         let all = plan(&mesh, 0);
         assert_eq!(all.counts, JoinCounts { triangles: 4, quads: 2 });
         assert_eq!(all.pairs.iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(), [(0, 1), (2, 3)]);
-        let out = all.native(&mesh, &parts).unwrap();
+        let out = all.native(&mesh, &parts, &Default::default()).unwrap();
         assert_eq!(out.primitives[0].indices, parts[0].1);
         assert_eq!(out.primitives[0].positions, parts[0].0);
         assert_eq!(out.mesh.faces().len(), 2);
@@ -116,15 +118,15 @@ mod tests {
         assert_eq!([indices[0], indices[2]], [2,1]);
         let partial = JoinPlan::build(&mesh, &MeshSelection::all(3), 15, &AtomicBool::new(false)).unwrap();
         assert_eq!(partial.counts, JoinCounts { triangles: 3, quads: 1 });
-        let partial = partial.native(&mesh, &parts).unwrap();
+        let partial = partial.native(&mesh, &parts, &Default::default()).unwrap();
         assert_eq!(partial.selected.iter().collect::<Vec<_>>(), [0,1]);
         let face = crate::authoring::mesh_edit::MeshElementKind::Face;
-        let original = partial.selected.clone().after_reload(face, &partial.mesh, &mesh);
+        let original = partial.selected.clone().after_reload(face, &partial.mesh, &mesh, &Default::default()).unwrap();
         assert_eq!(original, MeshSelection::all(3));
-        assert_eq!(original.after_reload(face, &mesh, &partial.mesh), partial.selected);
+        assert_eq!(original.after_reload(face, &mesh, &partial.mesh, &Default::default()).unwrap(), partial.selected);
         let rest = plan(&partial.mesh, 15);
         assert_eq!(rest.counts, JoinCounts { triangles: 2, quads: 1 });
-        let rest = rest.native(&partial.mesh, &parts).unwrap();
+        let rest = rest.native(&partial.mesh, &parts, &Default::default()).unwrap();
         assert_eq!(rest.primitives[0].faces.len(), 2);
         assert_eq!(rest.selected.iter().collect::<Vec<_>>(), [0,1]);
         assert!(JoinPlan::build(&mesh, &MeshSelection::all(4), 15, &AtomicBool::new(true)).is_err());

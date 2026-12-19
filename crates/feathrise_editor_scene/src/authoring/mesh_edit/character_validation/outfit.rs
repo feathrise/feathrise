@@ -70,7 +70,7 @@ pub(crate) fn author(path: &Path) -> Result<AnimationDocument, String> {
         let world = native_edit_mesh(&parts, None, Mat4::IDENTITY, editing)?;
         let plan = JoinPlan::build(&world, &MeshSelection::all(world.faces().len()), 15, &cancel)?;
         let quads = plan.counts.quads;
-        let joined = plan.native(&world, &parts)?;
+        let joined = plan.native(&world, &parts, &Default::default())?;
         if quads == 0 || joined.primitives[0].indices != parts[0].1
             || !doc.set_edit_faces(id, &joined.primitives[0].faces)? {
             return Err("合并编辑面未保留原有三角化".into());

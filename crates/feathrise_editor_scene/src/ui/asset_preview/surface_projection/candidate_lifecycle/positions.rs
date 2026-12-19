@@ -212,9 +212,11 @@ mod tests {
         let mut slot = CandidateSlot { loading: Some(candidate), ..default() };
         app.update();
         let world = app.world_mut();
-        use super::super::GestureUpdate;
-        assert!(matches!(slot.adopt_gesture(world, &base, base.group, 0, &()).unwrap(), GestureUpdate::Displayed));
-        assert!(matches!(slot.gesture_proof(world, &base, &()).unwrap(), GestureUpdate::Displayed),
+        use super::super::Gesture;
+        slot.adopt_gesture(world, &base, base.group, 0, &()).unwrap();
+        assert!(matches!(slot.gesture(|_| true), Gesture::Displayed));
+        slot.verify_gesture(world, Some((&base, &()))).unwrap();
+        assert!(matches!(slot.gesture(|_| true), Gesture::Displayed),
             "临时位置能显示但不能成为确认回执");
     }
 }

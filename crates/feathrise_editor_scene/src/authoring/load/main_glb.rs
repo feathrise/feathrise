@@ -18,7 +18,6 @@ pub(in crate::authoring) struct MainSceneGlb {
     pub external: GlbExternalSnapshot,
     pub bytes: Arc<Vec<u8>>,
     pub publish_placements: Option<ScenePlacementsAsset>,
-    pub water_surface_count: usize,
     pub placement_basis: crate::authoring::source_glbs::MainPlacementBasis,
 }
 
@@ -26,14 +25,12 @@ impl MainSceneGlb {
     /// 仅定向采用需要第二份摆放快照。正式句柄和作者草稿在同一帧各移动一份完整值。
     pub async fn prepare_adoption(&mut self) {
         let placements = std::mem::take(&mut self.placements);
-        let (placements, published, count) = AsyncComputeTaskPool::get().spawn(async move {
-            let count = placements.placements.iter().map(|record| record.water_surfaces.len()).sum();
+        let (placements, published) = AsyncComputeTaskPool::get().spawn(async move {
             let published = placements.clone();
-            (placements, published, count)
+            (placements, published)
         }).await;
         self.placements = placements;
         self.publish_placements = Some(published);
-        self.water_surface_count = count;
     }
 }
 
@@ -61,5 +58,5 @@ pub(in crate::authoring) async fn read_main_scene_glb(path: PathBuf, relative: S
     }
     external.check_disk()?;
     Ok(MainSceneGlb { placements, digest, motion, folders, external, bytes,
-        publish_placements: None, water_surface_count: 0, placement_basis })
+        publish_placements: None, placement_basis })
 }

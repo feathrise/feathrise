@@ -65,7 +65,6 @@ pub(crate) enum EditorSceneMonitorPage {
     StillWater,
     Rivers,
     Waterfalls,
-    MeshWater,
     Placements,
     Portals,
     Boundaries,
@@ -104,7 +103,7 @@ impl EditorSceneMonitorPage {
         }
     }
 
-    pub(crate) const ALL: [Self; 17] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Overview,
         Self::Terrain,
         Self::Surface,
@@ -117,32 +116,14 @@ impl EditorSceneMonitorPage {
         Self::StillWater,
         Self::Rivers,
         Self::Waterfalls,
-        Self::MeshWater,
         Self::Placements,
         Self::Portals,
         Self::Boundaries,
         Self::Environment,
     ];
 
-    /// 总览没有重复的二级按钮，其余十六页按所属数据域在同一固定按钮池中切换。
-    pub(crate) const SUBTABS: [Self; 16] = [
-        Self::Terrain,
-        Self::Surface,
-        Self::OrdinaryGrass,
-        Self::Wheat,
-        Self::MixedGrain,
-        Self::Trees,
-        Self::Shrubs,
-        Self::Rocks,
-        Self::StillWater,
-        Self::Rivers,
-        Self::Waterfalls,
-        Self::MeshWater,
-        Self::Placements,
-        Self::Portals,
-        Self::Boundaries,
-        Self::Environment,
-    ];
+    /// 第一个总览页没有二级按钮，其余页面直接复用同一份顺序。
+    pub(crate) const SUBTABS: &[Self] = Self::ALL.split_at(1).1;
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
@@ -158,7 +139,6 @@ impl EditorSceneMonitorPage {
             Self::StillWater => "静水",
             Self::Rivers => "河流",
             Self::Waterfalls => "瀑布",
-            Self::MeshWater => "网格水体",
             Self::Placements => "场景摆放",
             Self::Portals => "传送点",
             Self::Boundaries => "区域边界",
@@ -176,7 +156,7 @@ impl EditorSceneMonitorPage {
             | Self::Trees
             | Self::Shrubs
             | Self::Rocks => EditorSceneMonitorGroup::Vegetation,
-            Self::StillWater | Self::Rivers | Self::Waterfalls | Self::MeshWater => {
+            Self::StillWater | Self::Rivers | Self::Waterfalls => {
                 EditorSceneMonitorGroup::Water
             }
             Self::Placements | Self::Portals | Self::Boundaries | Self::Environment => {
@@ -241,7 +221,7 @@ mod tests {
         for group in EditorSceneMonitorGroup::ALL {
             assert_eq!(group.default_page().group(), group);
         }
-        assert_eq!(EditorSceneMonitorPage::SUBTABS.len(), 16);
+        assert!(!EditorSceneMonitorPage::SUBTABS.contains(&EditorSceneMonitorPage::Overview));
         assert!(
             EditorSceneMonitorGroup::ALL
                 .iter()

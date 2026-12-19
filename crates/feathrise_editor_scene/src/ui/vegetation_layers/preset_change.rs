@@ -131,7 +131,7 @@ fn validate_target(
     Ok(())
 }
 
-/// 旧场景根画布沿用主地形锁定，新场景的模型根画布独立于私有网格。
+/// 根画布沿用主地形锁定，独立地形按各自 ID 核对。
 pub(in crate::ui) fn batch_canvas_locked(editor: &SceneEditorState, draft: &EditorSceneDraft, terrain: Option<&TerrainId>) -> bool {
     match terrain {
         Some(id) => editor.terrain_locked.contains(id),

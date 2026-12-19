@@ -17,7 +17,7 @@ use crate::components::SceneEditorRightPanelScroll;
 use crate::resources::SceneEditorState;
 use crate::ui::gltf_browser::*;
 use crate::ui::placement_transform::*;
-use crate::ui::placement_water::*;
+use crate::ui::placement_instances::PlacementInstanceIndex;
 
 #[derive(Resource)]
 struct TestFont(Handle<Font>);
@@ -38,7 +38,6 @@ fn placement(index: usize) -> ScenePlacementRecord {
         terrain_offset: 0.0,
         yaw_degrees: 45.0,
         scale: [1.0; 3],
-        water_surfaces: vec![],
     }
 }
 
@@ -72,8 +71,6 @@ fn page_with_placements(placements: Vec<ScenePlacementRecord>) -> (App, Entity) 
         .init_resource::<crate::viewport::content_selection::LayerCandidateState>()
         .init_resource::<crate::game_authoring::scene_interaction::SceneInteractionState>()
         .init_resource::<EditorGltfBrowserState>()
-        .init_resource::<PlacementWaterSelectionCache>()
-        .init_resource::<PlacementWaterRuntimeSelectionCache>()
         .init_resource::<PlacementInstanceIndex>()
         .init_resource::<feathrise_scene::ScenePlacementRuntimeStatus>()
         .init_asset::<Image>() // 对齐真实编辑器的图像资产注册，场景配置箭头沿用原树图标。
@@ -100,15 +97,11 @@ fn page_with_placements(placements: Vec<ScenePlacementRecord>) -> (App, Entity) 
         (
             spawn_gltf_browser_rows,
             setup_placement_transform_numeric_inputs,
-            setup_placement_water_numeric_inputs,
             refresh_gltf_browser_cache,
-            refresh_placement_water_selection_cache,
-            refresh_placement_water_runtime_selection_cache,
             sync_placement_transform_panel,
             crate::ui::sidebars::sync_editor_sidebar_context,
             crate::ui::sidebars::sync_scene_config_presentation,
             sync_gltf_browser_rows,
-            sync_placement_water_text,
             sync_scene_inspector,
             crate::ui::sidebars::sync_editor_sidebar_presentation,
         )
@@ -208,7 +201,7 @@ fn select(app: &mut App, mesh: bool) {
         mesh_index: Some(0),
         node_index: None,
         valid: true,
-        orphaned_water_binding: false, empty_source_folder: false,
+        empty_source_folder: false,
     });
     settle(app);
 }
@@ -368,20 +361,6 @@ fn inspector_overview_separates_identity_and_keeps_original_mesh_diagnostics() {
         .valid = false;
     app.update();
     assert!(text(&mut app, SceneInspectorField::Hint).contains("名称不稳定"));
-    app.world_mut()
-        .resource_mut::<EditorGltfBrowserState>()
-        .selection
-        .as_mut()
-        .unwrap()
-        .orphaned_water_binding = true;
-    app.update();
-    assert!(text(&mut app, SceneInspectorField::Hint).contains("不会删除整个实例"));
-    let world = app.world_mut();
-    let water = world
-        .query_filtered::<&Text, With<SceneEditorPlacementWaterText>>()
-        .single(world)
-        .unwrap();
-    assert!(water.as_str().contains("失效水绑定")); // 保留原恢复入口和诊断，不将失效改写成成功。
     assert_eq!(author(&app), before);
 }
 

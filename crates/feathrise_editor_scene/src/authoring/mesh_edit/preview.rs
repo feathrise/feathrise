@@ -4,7 +4,7 @@ use super::{resources::MeshEditState, types::SceneTarget};
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand},
     resources::SceneEditorState,
-    ui::{placement_transform::sync_placement_record_world, placement_water::PlacementInstanceIndex},
+    ui::{placement_transform::sync_placement_record_world, placement_instances::PlacementInstanceIndex},
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_scene_content::ScenePlacementRecord;

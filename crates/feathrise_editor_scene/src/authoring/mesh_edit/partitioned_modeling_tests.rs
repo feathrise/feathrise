@@ -305,7 +305,7 @@ fn partitioned_standalone_topology_preserves_other_faces_and_animation_or_reject
     };
     let world_mesh = native_world_mesh_morphed(&primitives, None, Mat4::IDENTITY).unwrap();
     let result = subdivide_native(&primitives, &world_mesh, Mat4::IDENTITY, MeshElementKind::Face,
-        &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
+        &MeshSelection::single(0), SubdivisionOptions::default(), None, &Default::default()).unwrap();
     let change = topology_change(&primitives, result.primitives.to_vec()).unwrap();
     let changed = match change.edit_document(&document, 0, mesh, &AtomicBool::new(false)) {
         Ok(Some(changed)) => changed,
@@ -379,7 +379,7 @@ fn partitioned_scene_topology_transaction_preserves_other_faces_or_rejects() {
     };
     let world_mesh = native_world_mesh_morphed(&primitives, None, Mat4::IDENTITY).unwrap();
     let result = subdivide_native(&primitives, &world_mesh, Mat4::IDENTITY, MeshElementKind::Face,
-        &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
+        &MeshSelection::single(0), SubdivisionOptions::default(), None, &Default::default()).unwrap();
     let change = topology_change(&primitives, result.primitives.to_vec()).unwrap();
     let scene = open_node_fixture(&root, &draft, &target).unwrap();
     let cancel = AtomicBool::new(false);
@@ -408,7 +408,7 @@ fn shared_edit(primitives: &[Primitive], topology: bool) -> (NativeChange, Primi
     if topology {
         let mesh = native_world_mesh_morphed(primitives, None, Mat4::IDENTITY).unwrap();
         let result = subdivide_native(primitives, &mesh, Mat4::IDENTITY, MeshElementKind::Face,
-            &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
+            &MeshSelection::single(0), SubdivisionOptions::default(), None, &Default::default()).unwrap();
         let expected = (result.primitives[0].positions.clone(), result.primitives[0].indices.clone());
         (topology_change(primitives, Arc::unwrap_or_clone(result.primitives)).unwrap(), expected)
     } else {

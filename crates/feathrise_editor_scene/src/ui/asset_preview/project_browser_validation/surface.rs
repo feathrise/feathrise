@@ -1,6 +1,6 @@
 //! 独立 GLB 的真实表面编辑入口。还原选区 UV 后再执行原本的细分存盘断言。
 
-use super::{*, super::{AnimationEditorState, AssetPreviewState, FileAction, FileManagerButton,
+use super::{*, super::{AnimationEditorState, FileAction, FileManagerButton,
     FileManagerState, picker_row}};
 use crate::authoring::mesh_edit::{MeshSurfaceAction, MeshUvPreview, NodeAction, NodeKind};
 use crate::authoring::mesh_edit::{PaintAction, UvCheck, SWATCHES};
@@ -43,7 +43,7 @@ pub(super) fn ready(world: &World, run: &Run, offset: usize) -> bool {
     !animation.busy() && world.resource::<MeshEditState>().input_ready()
         && animation.sessions.get(&run.assets.join(PATH)).is_some_and(|session| {
             session.cursor == run.author.mesh_cursor + 2 + offset
-                && modeling_document_ready(world.resource::<AssetPreviewState>(), &session.document)
+                && modeling_document_ready(world, &session.document)
         })
 }
 

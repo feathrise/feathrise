@@ -9,13 +9,13 @@ use super::{
     subdivide::{Subdivided, SubdivisionOptions, subdivide_work},
 };
 use crate::authoring::mesh_edit::{
-    geometry::{WorldMesh, native_edit_mesh}, selection::MeshSelection, types::MeshElementKind,
+    geometry::{WorldMesh, native_edit_mesh_checked}, jobs::check_cancel, selection::MeshSelection, types::MeshElementKind,
 };
 #[cfg(test)]
 use crate::authoring::mesh_edit::geometry::{native_world_mesh, native_world_mesh_morphed};
 use bevy::{math::{DMat4, DVec3}, prelude::*};
 use feathrise_editor_animation_model::data::{BevelCorner, PrimitiveVertexSource, VertexSource};
-use std::{collections::{HashMap, HashSet}, sync::Arc};
+use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::AtomicBool}};
 
 #[derive(Clone)]
 pub(in super::super) struct NativePrimitiveTopology {
@@ -110,31 +110,42 @@ pub(super) fn original_topology(primitives: &[(Vec<Vec3>, Vec<u32>)]) -> Vec<Nat
     }).collect()
 }
 
-pub(super) fn output_mesh(output: &[NativePrimitiveTopology], offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4)
-    -> Result<WorldMesh, String> {
-    let parts = output.iter().map(|part| (part.positions.clone(), part.indices.clone())).collect::<Vec<_>>();
-    let faces = output.iter().flat_map(|p| p.faces.iter().cloned()).collect();
-    native_edit_mesh(&parts, offsets, world, Arc::new(
-        feathrise_editor_animation_model::data::MeshEditingData { faces, ..Default::default() }))
+pub(super) fn output_mesh(output: &[NativePrimitiveTopology], offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4,
+    cancel: &AtomicBool) -> Result<WorldMesh, String> {
+    let mut parts = Vec::with_capacity(output.len());
+    let mut faces = Vec::new();
+    for part in output {
+        check_cancel(cancel)?;
+        parts.push((part.positions.clone(), part.indices.clone()));
+        for face in &part.faces {
+            check_cancel(cancel)?;
+            faces.push(face.clone());
+        }
+    }
+    native_edit_mesh_checked(&parts, offsets, world, Arc::new(
+        feathrise_editor_animation_model::data::MeshEditingData { faces, ..Default::default() }), cancel)
 }
 
 /// 细分始终在线性局部坐标中执行；一个生成角只从其所属原图元三角插值。
 pub(in super::super) fn subdivide_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
     kind: MeshElementKind, selected: &MeshSelection, options: SubdivisionOptions,
-    morph_offsets: Option<&[Option<Vec<Vec3>>]>,
+    morph_offsets: Option<&[Option<Vec<Vec3>>]>, cancel: &AtomicBool,
 ) -> Result<NativeSubdivision, String> {
-    let work = source_work(primitives, mesh, morph_offsets)?;
+    let work = source_work(primitives, mesh, morph_offsets, cancel)?;
     let Subdivided { work, parent_faces, mut selected_vertices, original_vertices } =
-        subdivide_work(work, kind, selected, options)?;
-    for vertex in original_vertices..work.points.len() { selected_vertices.insert(vertex); }
-    finish_native(primitives, mesh, world, work, parent_faces, selected_vertices, kind, morph_offsets)
+        subdivide_work(work, kind, selected, options, cancel)?;
+    for vertex in original_vertices..work.points.len() {
+        check_cancel(cancel)?;
+        selected_vertices.insert(vertex);
+    }
+    finish_native(primitives, mesh, world, work, parent_faces, selected_vertices, kind, morph_offsets, cancel)
 }
 
 /// 切割平面先由世界空间转到来源局部空间；几何及每个原面角继续复用细分的写回适配。
 pub(in super::super) fn knife_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
-    origin_world: Vec3, normal_world: Vec3, morph_offsets: Option<&[Option<Vec<Vec3>>]>,
+    origin_world: Vec3, normal_world: Vec3, morph_offsets: Option<&[Option<Vec<Vec3>>]>, cancel: &AtomicBool,
 ) -> Result<Option<NativeSubdivision>, String> {
     if !world.is_finite() || !origin_world.is_finite() || !normal_world.is_finite() {
         return Err("切割平面或节点变换无效".into());
@@ -144,11 +155,11 @@ pub(in super::super) fn knife_native(
     let origin = inverse.transform_point3(origin_world).as_dvec3();
     let normal = (Mat3::from_mat4(world).transpose() * normal_world).try_normalize()
         .ok_or("切割平面或节点变换无效")?.as_dvec3();
-    let Some((work, parent_faces)) = knife_work(source_work(primitives, mesh, morph_offsets)?, origin, normal)? else {
+    let Some((work, parent_faces)) = knife_work(source_work(primitives, mesh, morph_offsets, cancel)?, origin, normal)? else {
         return Ok(None);
     };
     let mut result = finish_native(primitives, mesh, world, work, parent_faces,
-        MeshSelection::default(), MeshElementKind::Face, morph_offsets)?;
+        MeshSelection::default(), MeshElementKind::Face, morph_offsets, cancel)?;
     result.selected = result.mesh.all(MeshElementKind::Face);
     Ok(Some(result))
 }
@@ -156,31 +167,31 @@ pub(in super::super) fn knife_native(
 /// 原生环切复用公共拓扑传播，结果按原三角映射图元属性和选区。
 pub(in super::super) fn loop_cut_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
-    kind: MeshElementKind, selected: &MeshSelection, factor: f32, morph_offsets: Option<&[Option<Vec<Vec3>>]>,
+    kind: MeshElementKind, selected: &MeshSelection, factor: f32, morph_offsets: Option<&[Option<Vec<Vec3>>]>, cancel: &AtomicBool,
 ) -> Result<Option<NativeSubdivision>, String> {
-    let Some((work, parents, selected)) = loop_cut_work(source_work(primitives, mesh, morph_offsets)?, kind, selected, factor)? else {
+    let Some((work, parents, selected)) = loop_cut_work(source_work(primitives, mesh, morph_offsets, cancel)?, kind, selected, factor)? else {
         return Ok(None);
     };
-    finish_native(primitives, mesh, world, work, parents, selected, kind, morph_offsets).map(Some)
+    finish_native(primitives, mesh, world, work, parents, selected, kind, morph_offsets, cancel).map(Some)
 }
 
 /// 内插宽度与场景一样按世界米制计算，结果转回原生局部浮点和逐角属性来源。
 pub(in super::super) fn inset_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
-    kind: MeshElementKind, selected: &MeshSelection, width: f32, morph_offsets: Option<&[Option<Vec<Vec3>>]>,
+    kind: MeshElementKind, selected: &MeshSelection, width: f32, morph_offsets: Option<&[Option<Vec<Vec3>>]>, cancel: &AtomicBool,
 ) -> Result<Option<NativeSubdivision>, String> {
     if !world.is_finite() { return Err("网格节点变换无效".into()); }
     let transform = DMat4::from_cols_array(&world.to_cols_array().map(f64::from));
     let inverse = transform.inverse();
     if !inverse.is_finite() { return Err("网格节点变换不可逆".into()); }
-    let mut work = source_work(primitives, mesh, morph_offsets)?;
+    let mut work = source_work(primitives, mesh, morph_offsets, cancel)?;
     for point in &mut work.points { *point = transform.transform_point3(*point); }
     let Some((mut work, parent_faces)) = inset_work(work, kind, selected, f64::from(width))? else {
         return Ok(None);
     };
     for point in &mut work.points { *point = inverse.transform_point3(*point); }
     let mut result = finish_native(primitives, mesh, world, work, parent_faces,
-        MeshSelection::default(), MeshElementKind::Face, morph_offsets)?;
+        MeshSelection::default(), MeshElementKind::Face, morph_offsets, cancel)?;
     result.selected = selected.clone();
     Ok(Some(result))
 }
@@ -189,14 +200,14 @@ pub(in super::super) fn inset_native(
 pub(in super::super) fn bevel_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
     kind: MeshElementKind, selected: &MeshSelection, width: f32,
-    morph_offsets: Option<&[Option<Vec<Vec3>>]>,
+    morph_offsets: Option<&[Option<Vec<Vec3>>]>, cancel: &AtomicBool,
 ) -> Result<Option<NativeSubdivision>, String> {
     let width = positive_amount(width, "倒角宽度")?;
     if width == 0.0 { return Ok(None); }
     let transform = DMat4::from_cols_array(&world.to_cols_array().map(f64::from));
     let inverse = transform.inverse();
     if !transform.is_finite() || !inverse.is_finite() { return Err("网格节点世界变换无效或不可逆".into()); }
-    let mut work = source_work(primitives, mesh, morph_offsets)?;
+    let mut work = source_work(primitives, mesh, morph_offsets, cancel)?;
     let original_count = work.faces.len();
     // 平移不影响倒角的世界宽度；使用线性部分避免远离原点时丢失小模型精度。
     for point in &mut work.points { *point = transform.transform_vector3(*point); }
@@ -213,9 +224,9 @@ pub(in super::super) fn bevel_native(
         }
     }
     let parents = (0..original_count).collect::<Vec<_>>();
-    let (mut output, _, mut output_offsets) = topology_from_work(primitives, mesh, &work, &parents, morph_offsets)?;
+    let (mut output, _, mut output_offsets) = topology_from_work(primitives, mesh, &work, &parents, morph_offsets, cancel)?;
     append_caps(&mut output, &mut output_offsets, caps, &work, &boundary, primitives, morph_offsets)?;
-    let mesh = Arc::new(output_mesh(&output, output_offsets.as_deref(), world)?);
+    let mesh = Arc::new(output_mesh(&output, output_offsets.as_deref(), world, cancel)?);
     let selected = mesh.all(MeshElementKind::Face);
     Ok(Some(NativeSubdivision { primitives: Arc::new(output), mesh, selected }))
 }
@@ -303,7 +314,8 @@ fn triangulate_native(face: &[usize], points: &[DVec3]) -> Result<Vec<[usize; 3]
 }
 
 pub(super) fn source_work(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh,
-    morph_offsets: Option<&[Option<Vec<Vec3>>]>) -> Result<MeshWork, String> {
+    morph_offsets: Option<&[Option<Vec<Vec3>>]>, cancel: &AtomicBool) -> Result<MeshWork, String> {
+    check_cancel(cancel)?;
     let source_vertices = mesh.source_vertices();
     if morph_offsets.is_some_and(|offsets| offsets.len() != primitives.len()) {
         return Err("静置形态图元数量已变化".into());
@@ -316,6 +328,7 @@ pub(super) fn source_work(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh
             return Err("静置形态顶点数量已变化".into());
         }
         for (index, position) in positions.iter().enumerate() {
+            check_cancel(cancel)?;
             let vertex = *source_vertices.get(offset + index).ok_or("原顶点身份已变化")?;
             let slot = points.get_mut(vertex).ok_or("工作顶点身份已变化")?;
             // 【需求设计】拓扑计算采用与画面/拾取相同的静置坐标，写回仍由原角来源恢复基础 POSITION。
@@ -329,28 +342,32 @@ pub(super) fn source_work(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh
     }
     if offset != source_vertices.len() { return Err("原图元顶点数量已变化".into()); }
     let points = points.into_iter().collect::<Option<Vec<_>>>().ok_or("工作网格含无来源顶点")?;
-    let faces = mesh.faces().iter().map(|face| face.indices().iter().map(|&i| i as usize).collect())
-        .collect::<Vec<Vec<_>>>();
+    let mut faces = Vec::with_capacity(mesh.faces().len());
+    for face in mesh.faces() {
+        check_cancel(cancel)?;
+        faces.push(face.indices().iter().map(|&i| i as usize).collect());
+    }
     Ok(MeshWork { points, faces, edges: mesh.edges().to_vec() })
 }
 
 fn finish_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
     work: MeshWork, parent_faces: Vec<usize>, selected_vertices: MeshSelection, kind: MeshElementKind,
-    morph_offsets: Option<&[Option<Vec<Vec3>>]>,
+    morph_offsets: Option<&[Option<Vec<Vec3>>]>, cancel: &AtomicBool,
 ) -> Result<NativeSubdivision, String> {
-    let (output, work_vertex, output_offsets) = topology_from_work(primitives, mesh, &work, &parent_faces, morph_offsets)?;
-    let mesh = Arc::new(output_mesh(&output, output_offsets.as_deref(), world)?);
+    let (output, work_vertex, output_offsets) = topology_from_work(primitives, mesh, &work, &parent_faces, morph_offsets, cancel)?;
+    let mesh = Arc::new(output_mesh(&output, output_offsets.as_deref(), world, cancel)?);
     let mut selected_output = MeshSelection::default();
     let mut offset = 0;
     let mapping = mesh.source_vertices();
     for (primitive, vertices) in output.iter().zip(&work_vertex) {
         for (index, &vertex) in vertices.iter().enumerate() {
+            check_cancel(cancel)?;
             if selected_vertices.contains(vertex) { selected_output.insert(mapping[offset + index]); }
         }
         offset += primitive.positions.len();
     }
-    let selected = mesh.convert_selection(MeshElementKind::Vertex, kind, &selected_output);
+    let selected = mesh.convert_selection(MeshElementKind::Vertex, kind, &selected_output, cancel)?;
     Ok(NativeSubdivision { primitives: Arc::new(output), mesh, selected })
 }
 
@@ -358,6 +375,7 @@ fn finish_native(
 fn topology_from_work(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh,
     work: &MeshWork, parent_faces: &[usize], morph_offsets: Option<&[Option<Vec<Vec3>>]>,
+    cancel: &AtomicBool,
 ) -> Result<(Vec<NativePrimitiveTopology>, Vec<Vec<usize>>, Option<Vec<Option<Vec<Vec3>>>>), String> {
     let source_vertices = mesh.source_vertices();
     let source_faces = mesh.source_faces();
@@ -379,9 +397,13 @@ fn topology_from_work(
     let mut cached = vec![HashMap::<(usize, Vec<usize>), u32>::new(); primitives.len()];
     let mut cursors = vec![0; primitives.len()];
     let mut used = primitives.iter().map(|(_, ids)| vec![false; ids.len()/3]).collect::<Vec<_>>();
-    for source in source_faces { used[source.primitive][source.triangle] = true; }
+    for source in source_faces {
+        check_cancel(cancel)?;
+        used[source.primitive][source.triangle] = true;
+    }
     let mut previous_parent = None;
     for (face, &parent) in work.faces.iter().zip(parent_faces) {
+        check_cancel(cancel)?;
         let sources = mesh.face_sources(parent).ok_or("原面身份已变化")?;
         let p = sources[0].primitive;
         if previous_parent != Some(parent) {
@@ -432,6 +454,7 @@ fn topology_from_work(
     }
     for (p, (_, indices)) in primitives.iter().enumerate() {
         for t in cursors[p]..indices.len()/3 {
+            check_cancel(cancel)?;
             if !used[p][t] { output[p].indices.extend_from_slice(&indices[t*3..t*3+3]); }
         }
         // 多边面重建会让原对角线的重复面角失去引用。同步压实选区与形态来源，避免生成孤点。
@@ -588,7 +611,7 @@ mod tests {
             target.contains(&mesh.vertices[a]) && target.contains(&mesh.vertices[b])
         }).unwrap();
         let original_faces = mesh.source_faces();
-        let work = source_work(&primitives, &mesh, None).unwrap();
+        let work = source_work(&primitives, &mesh, None, &Default::default()).unwrap();
         let result = super::super::bevel::bevel_work(work, MeshElementKind::Edge,
             &MeshSelection::single(edge), 0.25, false).unwrap();
         let mut affected = std::collections::BTreeSet::new();
@@ -625,7 +648,7 @@ mod tests {
             let endpoints = [0, 1].map(|corner| vertices[source.corners.iter().position(|&value| value == corner).unwrap()] as usize);
             let edge = mesh.edges().iter().position(|pair| pair.contains(&endpoints[0]) && pair.contains(&endpoints[1])).unwrap();
             let result = bevel_native(&primitives, &mesh, world, MeshElementKind::Edge,
-                &MeshSelection::single(edge), width, None).unwrap().unwrap();
+                &MeshSelection::single(edge), width, None, &Default::default()).unwrap().unwrap();
             let edits = primitives.iter().zip(result.primitives.iter()).enumerate()
                 .map(|(primitive, ((before, indices), after))| PrimitiveTopologyEdit {
                     primitive, expected_positions: before, expected_indices: indices,
@@ -665,7 +688,7 @@ mod tests {
         let world = Mat4::IDENTITY;
         let raw = native_world_mesh(&parts, world).unwrap();
         assert_eq!((raw.edges().len(), raw.faces().len()), (5, 2));
-        let mesh = raw.join_native_faces(&[(0, 1, [0,1,2,3])]).unwrap();
+        let mesh = raw.join_native_faces(&[(0, 1, [0,1,2,3])], &Default::default()).unwrap();
         assert_eq!((mesh.edges().len(), mesh.faces().len()), (4, 1));
         for (i, x) in [0.75, 0.25].into_iter().enumerate() {
             let ray = Ray3d::new(Vec3::new(x, 0.5, 1.), Dir3::NEG_Z);
@@ -679,11 +702,11 @@ mod tests {
             assert_eq!(child.source_faces().len(), count * 2);
             assert!(child.faces().iter().all(|face| face.indices().len() == 4));
         };
-        verify(&loop_cut_native(&parts, &mesh, world, MeshElementKind::Edge, &selected, 0.5, None).unwrap().unwrap().mesh, 2);
-        verify(&knife_native(&parts, &mesh, world, Vec3::X * 0.5, Vec3::X, None).unwrap().unwrap().mesh, 2);
-        verify(&subdivide_native(&parts, &mesh, world, face, &selected, SubdivisionOptions::default(), None).unwrap().mesh, 4);
-        verify(&inset_native(&parts, &mesh, world, face, &selected, 0.1, None).unwrap().unwrap().mesh, 5);
-        verify(&super::super::extrusion::extrude_native(&parts, &mesh, world, &selected, 0.2, None).unwrap().unwrap().mesh, 5);
+        verify(&loop_cut_native(&parts, &mesh, world, MeshElementKind::Edge, &selected, 0.5, None, &Default::default()).unwrap().unwrap().mesh, 2);
+        verify(&knife_native(&parts, &mesh, world, Vec3::X * 0.5, Vec3::X, None, &Default::default()).unwrap().unwrap().mesh, 2);
+        verify(&subdivide_native(&parts, &mesh, world, face, &selected, SubdivisionOptions::default(), None, &Default::default()).unwrap().mesh, 4);
+        verify(&inset_native(&parts, &mesh, world, face, &selected, 0.1, None, &Default::default()).unwrap().unwrap().mesh, 5);
+        verify(&super::super::extrusion::extrude_native(&parts, &mesh, world, &selected, 0.2, None, &Default::default()).unwrap().unwrap().mesh, 5);
     }
 
     #[test]
@@ -695,10 +718,14 @@ mod tests {
         source[0].faces.push(feathrise_editor_animation_model::data::EditFace {
             primitive: 0, boundary: vec![0, 1, 2, 5], triangles: vec![0, 1],
         });
-        let mesh = output_mesh(&source, None, Mat4::IDENTITY).unwrap();
+        let mesh = output_mesh(&source, None, Mat4::IDENTITY, &Default::default()).unwrap();
         assert_eq!(mesh.vertices.len(), 4);
+        let cancel = AtomicBool::new(true);
+        let cancelled = subdivide_native(&primitives, &mesh, Mat4::IDENTITY, MeshElementKind::Face,
+            &MeshSelection::single(0), SubdivisionOptions::default(), None, &cancel);
+        assert!(cancelled.err().unwrap().contains("取消"));
         let result = subdivide_native(&primitives, &mesh, Mat4::IDENTITY,
-            MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
+            MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default(), None, &Default::default()).unwrap();
         assert_eq!((result.mesh.vertices.len(), result.mesh.edges().len(), result.mesh.faces().len()), (9, 12, 4));
         assert_eq!(result.mesh.source_faces().len(), 8);
     }
@@ -712,7 +739,7 @@ mod tests {
         ];
         let mesh = native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
         let result = subdivide_native(&primitives, &mesh, Mat4::IDENTITY,
-            MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
+            MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default(), None, &Default::default()).unwrap();
         for primitive in result.primitives.iter() {
             assert_eq!(&primitive.vertices[..3], &[VertexSource::Original(0), VertexSource::Original(1), VertexSource::Original(2)]);
             let midpoint = primitive.positions.iter().position(|point| *point == Vec3::X * scale * 0.5).unwrap();
@@ -747,7 +774,7 @@ mod tests {
         let mesh = native_world_mesh(&primitives, world).unwrap();
         let origin = world.transform_point3(Vec3::X * scale * 0.5);
         let normal = Mat3::from_mat4(world).inverse().transpose() * Vec3::X;
-        let result = knife_native(&primitives, &mesh, world, origin, normal, None).unwrap().unwrap();
+        let result = knife_native(&primitives, &mesh, world, origin, normal, None, &Default::default()).unwrap().unwrap();
         for primitive in result.primitives.iter() {
             assert_eq!(primitive.indices.len(), 9);
             let midpoint = primitive.positions.iter().position(|point|
@@ -759,7 +786,7 @@ mod tests {
             assert!(sources.iter().all(|(_, weight)| (*weight - 0.5).abs() < 1e-6));
         }
         assert_eq!(result.selected.len(), result.mesh.count(MeshElementKind::Face));
-        assert!(knife_native(&primitives, &mesh, world, world.transform_point3(Vec3::X * scale * 2.0), normal, None)
+        assert!(knife_native(&primitives, &mesh, world, world.transform_point3(Vec3::X * scale * 2.0), normal, None, &Default::default())
             .unwrap().is_none());
     }
 
@@ -775,7 +802,7 @@ mod tests {
             pair.contains(&Vec3::ZERO) && pair.contains(&Vec3::X)
         }).unwrap();
         let result = loop_cut_native(&primitives, &mesh, Mat4::IDENTITY,
-            MeshElementKind::Edge, &MeshSelection::single(seed), 0.5, None).unwrap().unwrap();
+            MeshElementKind::Edge, &MeshSelection::single(seed), 0.5, None, &Default::default()).unwrap().unwrap();
         for primitive in result.primitives.iter() {
             assert_eq!(primitive.indices.len(), 9);
             let midpoint = primitive.positions.iter().position(|point| *point == Vec3::X * 0.5).unwrap();
@@ -803,7 +830,7 @@ mod tests {
         let seed = mesh.edges().iter().position(|edge|
             edge.contains(&endpoints[0]) && edge.contains(&endpoints[1])).unwrap();
         let result = loop_cut_native(&primitives, &mesh, Mat4::IDENTITY,
-            MeshElementKind::Edge, &MeshSelection::single(seed), 0.5, None).unwrap().unwrap();
+            MeshElementKind::Edge, &MeshSelection::single(seed), 0.5, None, &Default::default()).unwrap().unwrap();
         let output = &result.primitives[0];
         let edits = [PrimitiveTopologyEdit { primitive: 0, expected_positions: &primitives[0].0,
             expected_indices: &primitives[0].1, vertices: &output.vertices,
@@ -846,7 +873,7 @@ mod tests {
         let mesh = native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
         assert_eq!(mesh.count(MeshElementKind::Face), 1);
         let result = subdivide_native(&primitives, &mesh, Mat4::IDENTITY,
-            MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
+            MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default(), None, &Default::default()).unwrap();
         let output = &result.primitives[0];
         assert_eq!(&output.indices[..3], &[0, 0, 1]);
         assert_eq!(&output.indices[output.indices.len() - 3..], &[1, 3, 2]);
@@ -867,7 +894,7 @@ mod tests {
         let mesh = native_world_mesh(&primitives, world).unwrap();
         let width = 0.000_001;
         let result = inset_native(&primitives, &mesh, world, MeshElementKind::Face,
-            &MeshSelection::single(0), width, None).unwrap().unwrap();
+            &MeshSelection::single(0), width, None, &Default::default()).unwrap().unwrap();
         assert_eq!(result.primitives[0].indices.len(), 21);
         assert_eq!(result.primitives[1].indices, [0, 1, 2]);
         let corner = result.primitives[0].positions[3];
@@ -878,6 +905,6 @@ mod tests {
             if sources.len() == 3 && (sources.iter().map(|(_, weight)| weight).sum::<f64>() - 1.0).abs() < 1e-12));
         assert_eq!(result.selected, MeshSelection::single(0));
         assert!(inset_native(&primitives, &mesh, world, MeshElementKind::Face,
-            &MeshSelection::single(0), 0.0, None).unwrap().is_none());
+            &MeshSelection::single(0), 0.0, None, &Default::default()).unwrap().is_none());
     }
 }

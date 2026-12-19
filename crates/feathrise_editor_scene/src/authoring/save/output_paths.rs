@@ -143,9 +143,6 @@ pub(super) fn collect_reserved_asset_paths(
                 reserve(&layer.density_source_path)?;
             }
         }
-        for surface in vegetation.model_surfaces.iter() {
-            for block in &surface.sample_blocks { reserve(block)?; }
-        }
     }
     for placement in &draft.placements.placements {
         if !placement.asset_target.is_builtin() {

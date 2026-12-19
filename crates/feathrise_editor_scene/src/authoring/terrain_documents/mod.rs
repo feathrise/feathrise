@@ -7,7 +7,7 @@ mod systems;
 mod transitions;
 mod types;
 pub(crate) mod root_water;
-pub(crate) mod root_vegetation; // 场景模型种植面不借用地形ID，根画布独立停放和保存。
+pub(crate) mod root_vegetation; // 地形切换时独立停放场景根图层，避免混入当前地形的私有画布。
 pub(crate) use transitions::ensure_primary_canvas;
 pub(crate) use transitions::restore_legacy;
 mod paint_space;

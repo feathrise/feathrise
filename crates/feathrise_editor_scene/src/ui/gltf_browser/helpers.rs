@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet; // 网格去重与重复摆放ID诊断使用确定性集合。
 
-use feathrise_scene_content::{ScenePlacementWaterKind, is_generated_gltf_node_name}; // UI与公共保存校验复用唯一loader生成名规则。
+use feathrise_scene_content::is_generated_gltf_node_name;
 
 use super::{EditorGltfBrowserState, EditorGltfMeshSelection}; // 浏览器状态和稳定选择集中定义在模块入口。
 
@@ -50,15 +50,6 @@ pub(crate) fn asset_file_name(asset_path: &str) -> &str {
         .unwrap_or(asset_path) // 非法空尾路径仍保留完整文字供诊断。
 }
 
-/// 失效绑定行使用与属性面板一致的紧凑水体类别标签。
-pub(super) fn water_kind_label(kind: ScenePlacementWaterKind) -> &'static str {
-    match kind {
-        ScenePlacementWaterKind::Horizontal => "水平水", // Blender水平面保留普通动态水样式。
-        ScenePlacementWaterKind::Sloped => "斜坡水",     // 连续降坡网格保留逐顶点高程。
-        ScenePlacementWaterKind::Waterfall => "瀑布",    // 陡峭水幕使用瀑布样式分支。
-    }
-}
-
 /// 判断两个选择是否指向同一稳定引用，不比较随热更变化的valid位。
 fn same_selection_identity(
     left: &EditorGltfMeshSelection,
@@ -67,12 +58,6 @@ fn same_selection_identity(
     left.placement_id == right.placement_id
         && left.node_path == right.node_path
         && left.mesh_name == right.mesh_name // mesh_index只是当前导出的诊断值，Blender重导出后变化也应继承选中态。
-}
-
-impl super::PlacementSignature {
-    pub(super) fn owns_water_binding(&self, selection: &EditorGltfMeshSelection) -> bool {
-        self.water_bindings.iter().any(|binding| binding.node_path == selection.node_path && binding.mesh_name == selection.mesh_name)
-    }
 }
 
 /// 在缓存或草稿改变后重新校验现有选择，不借助当前折叠可见行。
@@ -109,18 +94,11 @@ pub(super) fn revalidate_selection(
         selection.node_index = mesh.node_index;
         selection.empty_source_folder = mesh.empty_source_folder;
         selection.valid = mesh.valid && !duplicate_ids.contains(&selection.placement_id);
-        selection.orphaned_water_binding = false; // 当前Ready GLB重新命中后不再显示失效绑定诊断。
     } else if cached.is_some_and(|cached| cached.file.is_some()) {
-        selection.empty_source_folder = false;
-        if !placement.owns_water_binding(&selection) {
-            return None; // 普通网格从Ready GLB消失且没有作者绑定时清除旧选择，避免悬空操作。
-        }
-        selection.valid = false; // 失效绑定不得继续改类别或参数。
-        selection.orphaned_water_binding = true; // 明确允许属性区只执行“取消水体”。
+        return None; // 新版目录中已找不到原节点，清除悬空选择。
     } else {
         selection.empty_source_folder = false;
         selection.valid = false; // 加载或失败期间保留原选择，等待下一完整Scene0重新确认。
-        selection.orphaned_water_binding = false; // 资产尚未Ready不能提前宣判目标已经消失。
     }
     Some(selection) // 资源加载或失败期间保留诊断选择，但后续动作必须拒绝。
 }
@@ -137,4 +115,4 @@ pub(super) fn selection_matches(
 }
 
 #[cfg(test)]
-mod tests; // 纯helper与失效绑定回归拆出，保持生产组合逻辑低于模块行数上限。
+mod tests;

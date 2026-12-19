@@ -55,9 +55,9 @@ fn bevel_uses_morphed_world_geometry_and_round_trips_each_material_and_target() 
     let edge = mesh.edges().iter().position(|&[a, b]| endpoints.contains(&mesh.vertices[a])
         && endpoints.contains(&mesh.vertices[b])).unwrap();
     let selected = MeshSelection::single(edge);
-    let actual = bevel_native(&primitives, &mesh, world, MeshElementKind::Edge, &selected, 0.1, Some(&offsets))
+    let actual = bevel_native(&primitives, &mesh, world, MeshElementKind::Edge, &selected, 0.1, Some(&offsets), &Default::default())
         .unwrap().unwrap();
-    let reference = bevel_native(&displayed, &reference_mesh, world, MeshElementKind::Edge, &selected, 0.1, None)
+    let reference = bevel_native(&displayed, &reference_mesh, world, MeshElementKind::Edge, &selected, 0.1, None, &Default::default())
         .unwrap().unwrap();
     let mapping = actual.mesh.source_vertices();
     let reference_mapping = reference.mesh.source_vertices();
@@ -123,7 +123,7 @@ fn bevel_rejects_mismatched_morph_identity_without_changing_sources() {
     let before = primitives.clone();
     for offsets in [vec![], vec![Some(vec![Vec3::ZERO; 2])]] {
         assert!(bevel_native(&primitives, &mesh, Mat4::IDENTITY, MeshElementKind::Edge,
-            &MeshSelection::single(0), 0.1, Some(&offsets)).is_err());
+            &MeshSelection::single(0), 0.1, Some(&offsets), &Default::default()).is_err());
         assert_eq!(primitives, before, "身份失效时不能改写作者网格");
     }
 }

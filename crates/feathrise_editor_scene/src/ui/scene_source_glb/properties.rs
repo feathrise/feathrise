@@ -526,7 +526,7 @@ mod tests {
                 mesh_index: Some(0),
                 node_index: Some(7),
                 valid: true,
-                orphaned_water_binding: false, empty_source_folder: false,
+                empty_source_folder: false,
             };
             let target = SceneObjectTarget {
                 scene_id: draft.scene_id.clone(),

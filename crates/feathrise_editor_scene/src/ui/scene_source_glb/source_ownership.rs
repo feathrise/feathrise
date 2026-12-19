@@ -7,7 +7,7 @@ use feathrise_scene_content::{SceneId, SceneSourcePreviews};
 
 use crate::{
     authoring::{AuthoringRetirement, EditorAuthoringSession, source_glbs::{SourceGlbEdits, surface::MountedSurface}},
-    components::EditorPlacedAsset, resources::SceneEditorState, ui::placement_water::PlacementInstanceIndex,
+    components::EditorPlacedAsset, resources::SceneEditorState, ui::placement_instances::PlacementInstanceIndex,
     ui::{asset_preview::surface_projection::candidate_asset::{FrozenSceneCandidate, MeshCandidateAsset, RetiredSceneCandidate},
         scene_documents::SceneDocuments},
 };
@@ -407,7 +407,7 @@ mod tests {
 
     #[test]
     fn mounted_scene_rebinds_existing_and_new_editor_roots_and_restores_disk_on_undo() {
-        use crate::ui::placement_water::{observe_placement_world_inserted, register_placement_instance_root};
+        use crate::ui::placement_instances::{observe_placement_world_inserted, register_placement_instance_root};
         let (mut app, scene, session) = open_document();
         app.init_resource::<PlacementInstanceIndex>()
             .add_message::<feathrise_scene::ScenePlacementRebuildRequest>()
@@ -419,7 +419,7 @@ mod tests {
                 id: id.into(), asset_path: path.into(), asset_target: Default::default(),
                 editor: default(), building_preset_id: None, courtyard: None, terrain_patch: None, terrain_binding: None,
                 height_mode: feathrise_scene_content::ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.,
-                translation: [0.; 3], yaw_degrees: 0., scale: [1.; 3], water_surfaces: Vec::new(),
+                translation: [0.; 3], yaw_degrees: 0., scale: [1.; 3],
                 collision_layer: default(), mesh_lod: None,
             };
             world.spawn((EditorPlacedAsset, feathrise_scene::ScenePlacementInstance::new(&scene, &record),

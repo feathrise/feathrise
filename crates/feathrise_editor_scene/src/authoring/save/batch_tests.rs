@@ -2,9 +2,9 @@
 
 use bevy::math::{Rect, Vec2}; // 摆放公共变换校验需要明确测试场景XZ范围。
 use feathrise_scene_content::{
-    MAX_SCENE_PLACEMENT_WATER_SURFACES_PER_SCENE, SCENE_BOUNDARIES_FILE_NAME,
+    SCENE_BOUNDARIES_FILE_NAME,
     SCENE_CATALOG_ASSET_PATH, SCENE_PLACEMENTS_FILE_NAME, SceneBoundariesAsset, SceneCatalogAsset,
-    ScenePlacementRecord, ScenePlacementWaterKind, ScenePlacementWaterSurface, SceneSurfaceLayer,
+    ScenePlacementRecord, SceneSurfaceLayer,
 }; // 使用正式摆放、水体与地表格式验证保存前失败门和语义写入决定。
 use sha2::{Digest, Sha256}; // 摆放 GLB 并发保存回归核对真实源摘要。
 
@@ -96,7 +96,6 @@ fn blank_scene_save_and_reopen_never_writes_a_terrain_or_implicit_canvas() {
     draft.manifest.terrains = Some(Arc::from([]));
     draft.terrain_mesh = None; draft.heights = None; draft.surface = None;
     draft.vegetation = Some(feathrise_scene_content::SceneVegetationAsset {
-        model_surfaces: Vec::new().into(),
         schema_version: SCENE_SCHEMA_VERSION,
         scene_id: draft.scene_id.clone(),
         layers: Vec::new(),
@@ -487,14 +486,6 @@ fn placement_document(scene_id: &SceneId) -> ScenePlacementsAsset {
             terrain_offset: 0.0,    // 固定高度不携带离地偏移。
             yaw_degrees: 0.0,       // 使用有限默认旋转。
             scale: [1.0, 1.0, 1.0], // 使用非退化默认缩放。
-            water_surfaces: vec![ScenePlacementWaterSurface {
-                mesh_index: 0,                           // 索引只作正式诊断字段。
-                node_path: vec!["水面对象".to_owned()],  // 稳定节点路径必须非空。
-                mesh_name: "水面网格".to_owned(),        // 稳定网格名称必须非空。
-                kind: ScenePlacementWaterKind::Horizontal, // 使用无需额外斜面输入的合法语义。
-                flow_speed: 1.0,                         // 使用有限流速。
-                height_offset: 0.0,                      // 使用有限世界Y偏移。
-            }],
         }],
     }
 }
@@ -514,18 +505,6 @@ fn surface_document(scene_id: &SceneId) -> SceneSurfaceAsset {
             preset_id: "soil".to_owned(), // PBR参数改由全局可编辑预设稳定引用。
         }],
     }
-}
-
-#[test]
-fn placement_water_is_validated_before_save_staging() {
-    let scene_id = SceneId::parse("MAP-water-preflight").expect("测试场景ID合法");
-    let bounds = Rect::from_corners(Vec2::splat(-100.0), Vec2::splat(100.0)); // 测试记录原点位于合法范围内。
-    let valid = placement_document(&scene_id); // 完整稳定身份记录应通过保存前门。
-    assert!(validate_placements(&valid, &scene_id, bounds).is_ok()); // 完整节点路径与有限参数允许进入事务。
-
-    let mut invalid = valid.clone(); // 只破坏节点路径以隔离失败原因。
-    invalid.placements[0].water_surfaces[0].node_path.clear(); // 只有易漂移索引的旧试验绑定必须失败关闭。
-    assert!(validate_placements(&invalid, &scene_id, bounds).is_err()); // 错误发生在任何文件stage之前。
 }
 
 #[test]
@@ -556,7 +535,6 @@ fn placement_cutout_total_is_checked_before_save_staging_for_legacy_and_object_s
     object.world_max = [64.0; 2];
     let mut document = placement_document(&scene_id);
     let mut prototype = document.placements.remove(0);
-    prototype.water_surfaces.clear();
     prototype.terrain_patch = Some(feathrise_scene_content::ScenePlacementTerrainPatch {
         terrain_id: Some(object.id.clone()),
         sculpted_volume: true,
@@ -580,32 +558,6 @@ fn placement_cutout_total_is_checked_before_save_staging_for_legacy_and_object_s
             .expect_err("根数仅2项时，全图第33个洞口也必须在stage之前拒绝");
         assert!(error.contains("洞口超过32项"), "{error}");
     }
-}
-
-#[test]
-fn placement_water_global_budget_does_not_limit_save_staging() {
-    let scene_id = SceneId::parse("MAP-water-global-budget").expect("测试场景ID合法"); // 保存文档与当前场景使用同一正式身份。
-    let bounds = Rect::from_corners(Vec2::splat(-100.0), Vec2::splat(100.0)); // 所有原型记录共享合法原点。
-    let prototype = placement_document(&scene_id)
-        .placements
-        .into_iter()
-        .next()
-        .expect("测试原型包含一项整网格水体"); // 复用已通过单项格式校验的合法记录。
-    let placements = (0..=MAX_SCENE_PLACEMENT_WATER_SURFACES_PER_SCENE)
-        .map(|index| {
-            let mut placement = prototype.clone(); // 每项保持一个合法水体绑定，只改变placement稳定ID。
-            placement.id = format!("placement-water-{index}"); // 唯一ID确保失败只来自全图第257项预算。
-            placement // 返回当前合法记录供文档收集。
-        })
-        .collect(); // 闭区间构造上限加一项，且没有文件或资产访问。
-    let document = ScenePlacementsAsset {
-        schema_version: SCENE_SCHEMA_VERSION, // 使用当前正式格式版本绕过无关版本失败。
-        scene_id: scene_id.clone(),             // 使用当前场景身份绕过无关错图失败。
-        placements,                         // 第257个非空绑定必须命中文档级公共门。
-    }; // 完成只超全图整网格水体预算的保存快照。
-
-    validate_placements(&document, &scene_id, bounds).expect("全图第257项水绑定必须能保存");
-
 }
 
 #[test]
@@ -720,7 +672,7 @@ fn nested_scene_references_save_and_reopen_without_writing_source_files() {
 }
 
 #[test]
-fn clipmap_mesh_water_saves_and_reopens_without_a_terrain_glb_and_rolls_back_as_one_batch() {
+fn clipmap_placement_saves_and_reopens_without_a_terrain_glb_and_rolls_back_as_one_batch() {
     let temporary = super::super::tests::SaveTransactionTestDirectory::new();
     let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
     draft.manifest.terrain.kind = SceneTerrainKind::SparseClipmap;
@@ -732,7 +684,7 @@ fn clipmap_mesh_water_saves_and_reopens_without_a_terrain_glb_and_rolls_back_as_
     draft.heights = None;
     draft.surface = None;
     draft.vegetation = None;
-    draft.water = None; // 整网格赋水属于摆放文档，无需建立静水域或整图地形输入。
+    draft.water = None; // 仅验证摆放文档的保存，无需建立静水域或整图地形输入。
     draft.placements = placement_document(&draft.scene_id);
     let folder = temporary.path.join(&draft.folder);
     std::fs::create_dir_all(&folder).unwrap();
@@ -751,7 +703,7 @@ fn clipmap_mesh_water_saves_and_reopens_without_a_terrain_glb_and_rolls_back_as_
         let result = commit_prepared_writes_checked(prepared.writes, |_, path| {
             guard.check(path)?;
             if fail && path == placement_path {
-                return Err("测试注入Clipmap整网格水摆放发布失败".into());
+                return Err("测试注入Clipmap摆放发布失败".into());
             }
             Ok(())
         });
@@ -760,7 +712,7 @@ fn clipmap_mesh_water_saves_and_reopens_without_a_terrain_glb_and_rolls_back_as_
             assert_eq!(std::fs::read(&placement_path).unwrap(), original_placements);
             assert_eq!(std::fs::read(&manifest_path).unwrap(), original_manifest);
         } else {
-            result.unwrap_or_else(|failure| panic!("整网格水保存重试失败：{}", failure.message()));
+            result.unwrap_or_else(|failure| panic!("摆放保存重试失败：{}", failure.message()));
         }
     }
     let saved: ScenePlacementsAsset =
@@ -770,9 +722,5 @@ fn clipmap_mesh_water_saves_and_reopens_without_a_terrain_glb_and_rolls_back_as_
     assert_eq!(manifest.terrain.kind, SceneTerrainKind::SparseClipmap);
     assert!(manifest.terrain.glb_path.is_empty());
     assert!(placement_documents_equal(&saved, &draft.placements));
-    assert_eq!(
-        saved.placements[0].water_surfaces,
-        draft.placements.placements[0].water_surfaces
-    );
     assert!(!folder.join("terrain.glb").exists()); // 保存网格语义不能暗中物化稀疏地形的完整GLB。
 }

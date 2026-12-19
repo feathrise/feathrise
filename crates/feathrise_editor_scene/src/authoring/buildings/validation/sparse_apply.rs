@@ -39,7 +39,6 @@ pub(super) fn apply(
                     terrain_offset: 0.,
                     yaw_degrees: 0.,
                     scale: [1.; 3],
-                    water_surfaces: Vec::new(),
                 },
             };
             record.id = next_author_id(session, "building");
@@ -213,22 +212,6 @@ pub(in crate::authoring) fn apply_transaction(
     if let Some(desired) = &desired {
         desired.validated_transform(&scene_id, bounds)?;
     }
-    let next_water_count = draft
-        .placement_water_surface_count
-        .checked_sub(
-            previous
-                .as_ref()
-                .map_or(0, |record| record.water_surfaces.len()),
-        )
-        .and_then(|count| {
-            count.checked_add(
-                desired
-                    .as_ref()
-                    .map_or(0, |record| record.water_surfaces.len()),
-            )
-        })
-        .ok_or("联合建筑水绑定计数超出预算")?;
-    // 私有候选已在后台验证全部页与格点。实时发布仅剩场景/修订门，提前证明后不再失败。
     if live.scene_id() != Some(&scene_id) || live.revision() > session.terrain_revision {
         return Err("稀疏联合事务实时高度来源已换代".into());
     }
@@ -245,7 +228,6 @@ pub(in crate::authoring) fn apply_transaction(
         } else {
             draft.placements.placements[index] = desired.as_ref().unwrap().clone();
         }
-        draft.placement_water_surface_count = next_water_count;
     }
     if !structure_changed
         && let Some(desired) = &desired
@@ -255,9 +237,6 @@ pub(in crate::authoring) fn apply_transaction(
     {
         let draft = session.draft.as_mut().unwrap();
         let restored = previous.as_ref().unwrap().clone();
-        draft.placement_water_surface_count = draft.placement_water_surface_count
-            - desired.water_surfaces.len()
-            + restored.water_surfaces.len();
         draft.placements.placements[index] = restored;
         sparse.rollback_building_edit(adopted.rollback)?;
         return Err(error);

@@ -23,8 +23,7 @@ pub(super) fn build_placements_report(
         format_count(session.placement_previews.len() as u64)
     ));
     lines.push(format!(
-        "网格水绑定：{}  |  撤销 {} / 重做 {}",
-        format_count(draft.placement_water_surface_count as u64),
+        "撤销 {} / 重做 {}",
         format_count(session.undo.len() as u64),
         format_count(session.redo.len() as u64)
     ));
@@ -33,13 +32,12 @@ pub(super) fn build_placements_report(
     }
     for placement in draft.placements.placements.iter().take(8) {
         lines.push(format!(
-            "{}：{}  |  位置 ({:.1}, {:.1}, {:.1})  |  网格水 {}",
+            "{}：{}  |  位置 ({:.1}, {:.1}, {:.1})",
             placement.id,
             placement.asset_path,
             placement.translation[0],
             placement.translation[1],
-            placement.translation[2],
-            placement.water_surfaces.len()
+            placement.translation[2]
         )); // 只查看固定前八条，场景摆放越多也不会扩大每次刷新工作量。
     }
     if draft.placements.placements.len() > 8 {

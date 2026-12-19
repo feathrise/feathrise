@@ -2,6 +2,7 @@
 
 use super::super::{
     geometry::WorldMesh,
+    jobs::check_cancel,
     selection::MeshSelection,
     types::{MeshElementKind, ShapeEdit},
 };
@@ -14,7 +15,7 @@ use feathrise_editor_animation_model::data::VertexSource;
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 #[derive(Default)]
@@ -45,12 +46,14 @@ fn rebuild(
     work: &mut MeshWork,
     region: Region,
     mut displayed: Option<Vec<DVec3>>,
+    cancel: &AtomicBool,
 ) -> Result<Vec<[usize; 3]>, String> {
     let automatic = !region.faces.is_empty();
     let mut centers = Vec::new();
     let mut adjacent = HashMap::<[usize; 2], Vec<(usize, [usize; 3])>>::new();
     let mut occupied = HashSet::new();
     for (id, face) in std::mem::take(&mut work.faces).into_iter().enumerate() {
+        check_cancel(cancel)?;
         for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
             let key = edge(a, b);
             occupied.insert(key);
@@ -92,6 +95,7 @@ fn rebuild(
     }
     let mut changed = HashSet::new();
     for (key, pair) in adjacent {
+        check_cancel(cancel)?;
         // 接缝仅阻止换向。沿缝的细分三角仍须全部生成，不能在表面留下孔洞。
         if region.seams.contains(&key) { continue; }
         let &[(left, [a, b, c]), (right, [v, u, d])] = pair.as_slice() else {
@@ -134,7 +138,9 @@ pub(super) fn native(
     kind: MeshElementKind,
     selected: &MeshSelection,
     offsets: Option<&[Option<Vec<Vec3>>]>,
+    cancel: &AtomicBool,
 ) -> Result<glb::NativeSubdivision, String> {
+    check_cancel(cancel)?;
     if let Some(reason) = action.unavailable(kind, selected.len()) {
         return Err(reason.into());
     }
@@ -144,11 +150,13 @@ pub(super) fn native(
         .collect::<Vec<_>>();
     // 标记接缝尚未展开时属性角仍共用，自动换边和手动翻边都需保护这条边。
     for &(part, corner) in mesh.seam_corners() {
+        check_cancel(cancel)?;
         let indices = &primitives[part].1;
         let next = corner / 3 * 3 + (corner + 1) % 3;
         regions[part].seams.insert(edge(indices[corner] as usize, indices[next] as usize));
     }
     for id in chosen(selected, mesh.count(kind))? {
+        check_cancel(cancel)?;
         if action == ShapeEdit::Retopologize {
             for face in mesh.face_sources(id).ok_or("重拓扑面已失效")? {
                 regions[face.primitive].faces.insert(face.triangle);
@@ -181,6 +189,7 @@ pub(super) fn native(
     let mut revised = offsets.map(<[Option<Vec<Vec3>>]>::to_vec);
     let mut expected = source.len();
     for (p, region) in regions.into_iter().enumerate() {
+        check_cancel(cancel)?;
         if region.faces.is_empty() && region.edges.is_empty() {
             continue;
         }
@@ -209,9 +218,10 @@ pub(super) fn native(
             if region.faces.contains(t) { next += 3; None } else { next += 1; Some(next-1) }
         }).collect::<Vec<_>>();
         part.remap_faces(&remap);
-        let centers = rebuild(&mut work, region, displayed)?;
+        let centers = rebuild(&mut work, region, displayed, cancel)?;
         expected += centers.len() * 2;
         for tri @ [a, b, c] in centers {
+            check_cancel(cancel)?;
             let index = part.positions.len();
             u32::try_from(index).map_err(|_| "重拓扑结果超出 GLB 索引范围")?;
             part.positions.push(work.points[index].as_vec3());
@@ -227,7 +237,7 @@ pub(super) fn native(
         }
         part.indices = work.faces.into_iter().flatten().map(|i| i as u32).collect();
     }
-    let mesh = glb::output_mesh(&output, revised.as_deref(), world)?;
+    let mesh = glb::output_mesh(&output, revised.as_deref(), world, cancel)?;
     if mesh.source_faces().len() != expected {
         return Err("重拓扑产生了退化面，请先清理网格".into());
     }
@@ -263,9 +273,9 @@ mod tests {
         assert!(!mesh.can_join_edge(0, 1));
         assert!(!mesh.can_join_edge(1, 0));
         assert!(native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::RotateEdge, MeshElementKind::Edge,
-            &MeshSelection::single(edge), None).is_err());
+            &MeshSelection::single(edge), None, &Default::default()).is_err());
         let result = native(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Retopologize,
-            MeshElementKind::Face, &MeshSelection::all(2), None).unwrap();
+            MeshElementKind::Face, &MeshSelection::all(2), None, &Default::default()).unwrap();
         assert_eq!(result.primitives[0].indices.len(), 6 * 3);
         assert!(result.mesh.edges().contains(&[1, 2]));
     }
@@ -297,6 +307,7 @@ mod tests {
                 MeshElementKind::Edge,
                 &MeshSelection::single(diagonal),
                 None,
+                &Default::default(),
             )
         };
         let result = flip(part.clone()).unwrap();
@@ -327,6 +338,7 @@ mod tests {
                 MeshElementKind::Face,
                 &MeshSelection::all(2),
                 Some(&offsets),
+                &Default::default(),
             )
             .unwrap();
             let after = &result.primitives[0];

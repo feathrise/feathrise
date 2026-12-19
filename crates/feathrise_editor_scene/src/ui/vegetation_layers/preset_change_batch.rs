@@ -255,7 +255,7 @@ fn prepare(
             after.nonzero = compiled.nonzero_output_ids;
             after.stats = compiled.output_stats;
             after.conflicts = compiled.conflicts;
-        } // 新场景的根植被只持有模型表面锚点，沿用根预览与保存，无需生成地形R8。
+        }
         change.canvases.insert(terrain.clone(), (before, after));
     }
     Ok(Prepared {
@@ -304,7 +304,6 @@ pub(in crate::ui) fn poll_batch_change(
         && session.terrain_revision == pending.terrain_revision
         && !session.saving
         && !session.vegetation_cross_busy
-        && !session.model_vegetation_busy
         && !stroke.active
         && !allocation.busy()
         && session.draft.as_ref().is_some_and(|draft| {

@@ -5,12 +5,32 @@ use super::session::NativeFrame;
 use super::super::{jobs::DocumentCommit, native_source::scene_surface_candidate};
 use crate::ui::{asset_preview::structure_edits, scene_source_glb::{SourceGlbReceipt, SourceGlbRequest}};
 use crate::types::EditorAction;
+use crate::ui::{asset_preview::surface_projection::{Gesture, SurfaceProjection}, scene_source_glb::SceneProjection};
 use feathrise_editor_animation_model::{
     data::AnimationDocument,
     resources::{MeshCommitKind, MeshGeometryTarget, PendingAction},
 };
 
 impl MeshEditState {
+    /// 渲染和确认读取同一份手势回执，只有已显示且仍属于本次手势的文档能提交。
+    pub(crate) fn gesture(&self, file: Option<&SurfaceProjection>, scene: Option<&SceneProjection>) -> Option<Gesture> {
+        self.gesture_for(self.movement.as_ref()?, file, scene)
+    }
+
+    pub(super) fn gesture_for(&self, movement: &ElementMove,
+        file: Option<&SurfaceProjection>, scene: Option<&SceneProjection>) -> Option<Gesture> {
+        if let Some(candidate) = self.surface_candidate_for(movement) {
+            let owner = match self.target.as_ref()? {
+                EditTarget::Scene(_) => None,
+                EditTarget::Native(target) => Some(target.geometry_owner()?),
+            };
+            return Some(file.map_or(Gesture::Pending, |view| view.gesture(&candidate, owner.as_ref())));
+        }
+        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
+        let candidate = scene_surface_candidate(target, movement, self.scene_document.as_deref()?)?;
+        Some(scene.map_or(Gesture::Pending, |view| view.gesture(&candidate.entry, candidate.input.ticket)))
+    }
+
     /// 保存意图属于原文档，只有本笔实际入栈的结果能替代它。重开同路径不继承保存。
     fn commit_document_matches(&self, document: &Arc<AnimationDocument>) -> bool {
         let Some(EditTarget::Native(target)) = &self.target else { return false; };
@@ -24,9 +44,16 @@ impl MeshEditState {
 
     /// 首笔修改确认时历史仍可能是干净的。只延后本文件的保存，不能让撤销抢先回退上一笔。
     pub(crate) fn defer_file_command(&mut self, document: &Arc<AnimationDocument>, action: EditorAction) -> bool {
-        if !self.committing() || !self.commit_document_matches(document) { return false; }
-        self.save_file_after_commit |= action == EditorAction::Save;
+        if !self.confirming() || !self.commit_document_matches(document) { return false; }
+        self.after_confirmation.get_or_insert_default().save |= action == EditorAction::Save;
         true
+    }
+}
+
+impl NativeTarget {
+    fn geometry_owner(&self) -> Option<MeshGeometryTarget> {
+        let NativeOrigin::Asset { binding, .. } = &self.origin else { return None; };
+        Some(MeshGeometryTarget { tab: binding.tab, entity: self.entity, root: self.root, generation: binding.generation })
     }
 }
 
@@ -45,28 +72,13 @@ impl PendingCommit {
 impl NativeContext<'_, '_> {
     /// 先处理已确认的修改，再决定是否退出工具。不能靠当前视口、焦点或鼠标捕获来推进历史。
     pub(super) fn advance_commit(&mut self, state: &mut MeshEditState, world: &mut EditWorld,
-        session: &mut EditorAuthoringSession, editor: &mut SceneEditorState, leave: bool) {
+        session: &mut EditorAuthoringSession, editor: &mut SceneEditorState) {
         match self.poll_commit(state, world, session, editor) {
-            Ok(None) => {
-                if leave { state.request = Some(MeshEditAction::Toggle); }
-                return;
-            }
+            Ok(None) => return,
             Ok(Some(message)) => {
                 if let Some(editing) = &mut self.editing { editing.finish_mesh_commit(None); }
                 editor.status = message.into();
-                if state.save_file_after_commit {
-                    // 由原文件的标准保存工作流核验外部变化。切换工作台后不向别的文件转发保存。
-                    if let Some(animation) = self.animation.as_deref_mut()
-                        && animation.current().is_some_and(|session|
-                            !session.source_changed && state.commit_document_matches(&session.document))
-                        && animation.pending.is_none() && animation.pending_model.is_none()
-                    {
-                        animation.pending = Some(PendingAction::Save);
-                    } else {
-                        editor.status = "原 GLB 修改已保留，文件或工作台状态已变化，未执行保存".into();
-                    }
-                }
-                if leave || editor.close_requested { exit(state, world); }
+                self.finish_confirmation(state, world, editor);
             }
             Err(reason) => {
                 if let Some(editing) = &mut self.editing { editing.finish_mesh_commit(Some(&reason)); }
@@ -76,7 +88,29 @@ impl NativeContext<'_, '_> {
                 crate::ui::scene_source_glb::preserve_confirmed_failure(editor, &reason);
             }
         }
-        state.save_file_after_commit = false;
+        state.after_confirmation = default();
+    }
+
+    /// 无变化、边界直接采用、文件或场景历史异步采用，都只在成功后交还原命令一次。
+    pub(super) fn finish_confirmation(&mut self, state: &mut MeshEditState, world: &mut EditWorld,
+        editor: &mut SceneEditorState) {
+        let next = state.after_confirmation.take().unwrap_or_default();
+        if next.save && state.scene_document.is_none() && matches!(state.target, Some(EditTarget::Native(_))) {
+            // 由原文件的标准保存工作流核验外部变化。切换工作台后不向别的文件转发保存。
+            if let Some(animation) = self.animation.as_deref_mut()
+                && animation.current().is_some_and(|session|
+                    !session.source_changed && state.commit_document_matches(&session.document))
+                && animation.pending.is_none() && animation.pending_model.is_none()
+            {
+                animation.pending = Some(PendingAction::Save);
+            } else {
+                editor.status = "原 GLB 修改已保留，文件或工作台状态已变化，未执行保存".into();
+            }
+        } else if next.save {
+            editor.save_requested = true;
+        }
+        if next.close && !editor.close_requested { editor.toggle_close_request(); }
+        if next.leave || editor.close_requested { exit(state, world); }
     }
 
     fn poll_commit(&mut self, state: &mut MeshEditState, world: &mut EditWorld,
@@ -141,8 +175,7 @@ impl NativeContext<'_, '_> {
             DocumentCommit::File { after, kind } => {
                 let Some(EditTarget::Native(target)) = &mut state.target else { return Err("文件网格来源已变化".into()); };
                 let NativeOrigin::Asset { binding, document, .. } = &target.origin else { return Err("文件来源已变化".into()); };
-                let owner = MeshGeometryTarget {
-                    tab: binding.tab, entity: target.entity, root: target.root, generation: binding.generation };
+                let owner = target.geometry_owner().ok_or("文件来源已变化")?;
                 let project = self.animation_host.as_deref().and_then(|host| host.project_identity.as_ref())
                     .filter(|project| project.asset_root.as_path() == documents.asset_root())
                     .ok_or("工程身份尚未就绪，未提交网格")?;
@@ -178,7 +211,7 @@ impl NativeContext<'_, '_> {
 
     pub(super) fn confirm_movement(&mut self, state: &mut MeshEditState, world: &mut EditWorld,
         session: &mut EditorAuthoringSession, editor: &mut SceneEditorState,
-        movement: &mut ElementMove, mesh: &Arc<WorldMesh>) -> Result<bool, String> {
+        movement: &mut ElementMove, mesh: &Arc<WorldMesh>, after: Option<Arc<AnimationDocument>>) -> Result<bool, String> {
         if movement.preview.change.is_none() { return Ok(false); }
         // 空气墙保存在边界文档，不经过 GLB 的实例换代。
         if let Some(EditTarget::Scene(target)) = &mut state.target && state.scene_document.is_none() {
@@ -204,24 +237,7 @@ impl NativeContext<'_, '_> {
         let transfer = movement.result_selection.take()
             .map(|(kind, selected)| SelectionTransfer::Elements(kind, selected))
             .unwrap_or_else(|| SelectionTransfer::Reload(mesh.clone(), state.kind, state.selected.clone()));
-        let after = match state.target.as_ref().ok_or("网格来源已变化")? {
-            EditTarget::Scene(_) => state.surface_candidate_for(movement).and_then(|candidate|
-                self.file_projection.as_deref()?.prepared_placement(&candidate.document, candidate.node,
-                    candidate.entity, candidate.world, candidate.ticket)),
-            EditTarget::Native(target) => match &target.origin {
-                NativeOrigin::Boundary(_) => unreachable!("边界由场景事务确认"),
-                NativeOrigin::Asset { binding, document, .. } => {
-                    let owner = MeshGeometryTarget {
-                        tab: binding.tab, entity: target.entity, root: target.root, generation: binding.generation };
-                    self.file_projection.as_deref().and_then(|projection| projection.prepared_gesture(
-                        document, target.node, target.entity, target.world, movement.surface_ticket, &owner))
-                }
-                NativeOrigin::Scene { .. } => state.scene_document.as_deref()
-                    .and_then(|scene| scene_surface_candidate(target, movement, scene))
-                    .and_then(|candidate| self.scene_projection.as_deref()?
-                        .prepared_gesture(&candidate.entry, candidate.input.ticket)),
-            },
-        }.ok_or("当前显示的网格候选已失效")?;
+        let after = after.ok_or("当前显示的网格候选已失效")?;
         let documents = self.documents.as_deref().ok_or("文件工作区不可用")?;
         state.queue_document_edit(session, documents, MeshCommitKind::Geometry, transfer, move |_, _, _| Ok(Some(after)))?;
         Ok(true)

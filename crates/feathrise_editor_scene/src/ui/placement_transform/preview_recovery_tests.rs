@@ -28,9 +28,7 @@ fn terrain_patch_preview_recovers_retired_address_without_overwriting_another_ow
                 yaw_degrees: 23.0, pitch_degrees: 15.0, roll_degrees: -8.0,
                 scale: [2.0, 3.0, 5.0] };
             draft.manifest.terrains = Some(Arc::from([source.clone()]));
-            draft.placement_water_surface_count = 0;
             let record = &mut draft.placements.placements[0];
-            record.water_surfaces.clear();
             record.terrain_patch = Some(ScenePlacementTerrainPatch { terrain_id: Some(source.id.clone()), ..default() });
             let mut candidate = record.clone();
             candidate.translation[1] += 1.0;
@@ -84,8 +82,8 @@ fn terrain_patch_preview_recovers_retired_address_without_overwriting_another_ow
 /// 夹具同时提供真实作者选择和活动根索引；旧预览地址不应获得销毁实体的信用。
 fn deletion_fixture(terrain_patch: bool) -> (App, Entity, ScenePlacementRecord, feathrise_scene_content::SceneId) {
     let (mut app, root, _) = crate::viewport::placement_move::interaction_tests::app();
-    app.add_observer(crate::ui::placement_water::register_placement_instance_root)
-        .add_observer(crate::ui::placement_water::unregister_placement_instance_root)
+    app.add_observer(crate::ui::placement_instances::register_placement_instance_root)
+        .add_observer(crate::ui::placement_instances::unregister_placement_instance_root)
         .init_resource::<PlacementBatchState>()
         .init_resource::<crate::viewport::multi_select::PlacementSelectionSet>()
         .init_resource::<CourtyardAuthoringState>()
@@ -104,9 +102,7 @@ fn deletion_fixture(terrain_patch: bool) -> (App, Entity, ScenePlacementRecord, 
         if let Some(source) = &source {
             draft.manifest.terrains = Some(Arc::from([source.clone()]));
         }
-        draft.placement_water_surface_count = 0;
         let record = &mut draft.placements.placements[0];
-        record.water_surfaces.clear();
         record.terrain_patch = source.as_ref().map(|source| ScenePlacementTerrainPatch {
             terrain_id: Some(source.id.clone()), ..default()
         });

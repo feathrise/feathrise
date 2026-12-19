@@ -228,7 +228,6 @@ fn save_app() -> App {
         .init_resource::<crate::authoring::TerrainBrushStroke>()
         .init_resource::<WaterFileHandoff>()
         .init_resource::<WaterBrushStroke>()
-        .init_resource::<PlacementWaterEvidenceRegistry>()
         .add_systems(Update, (crate::authoring::reconcile_following_placements, start_draft_save).chain());
     app
 }

@@ -215,7 +215,7 @@ pub(super) fn refresh_editor_scene_monitor(
         environment_library.as_deref(),
         &weather_state,
         &weather_override,
-    ); // 只构建当前页字符串，十七页不会在同一刷新点全部分配。
+    ); // 只构建当前页字符串，避免为未显示页分配。
     for (page, mut text) in &mut texts {
         if page.page == active_page && text.as_str() != report {
             **text = report;
@@ -239,7 +239,7 @@ mod tests {
         let mut bindings = LodControlPresetBindings::default();
         bindings.bind(LodControlContent::Wheat, "project_meadow");
         world.insert_resource(bindings);
-        for page in EditorSceneMonitorPage::SUBTABS {
+        for &page in EditorSceneMonitorPage::SUBTABS {
             world.spawn((SceneEditorMonitorTabButton { page }, InteractionButton, UiInteraction::None,
                 BackgroundColor::default(), BorderColor::default(), Node::default()));
             world.spawn((super::super::ui::MonitorTabLabel(page), Text::new("旧标签")));

@@ -1,4 +1,4 @@
-//! 场景模型植被的根画布；复用已有图层与历史，独立于当前地形的二维密度。
+//! 切换地形时停放场景根植被图层及其登记责任。
 use super::TerrainCanvas;
 use crate::authoring::EditorSceneDraft;
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
@@ -34,7 +34,6 @@ impl<'a> VegetationSource<'a> {
         self.structural_dirty || self.registration_source_hash.is_some()
             || !self.dirty_layers.is_empty() || !self.author_dirty_layers.is_empty()
             || self.vegetation.is_some_and(|vegetation| !vegetation.layers.is_empty()
-                || !vegetation.model_surfaces.is_empty()
                 || vegetation.authoring.as_ref().is_some_and(|authoring| !authoring.layers.is_empty()))
     }
 }
@@ -88,28 +87,25 @@ pub(crate) fn mark_registration(draft: &mut EditorSceneDraft) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use feathrise_scene_content::{ModelSurfaceVegetation, SceneVegetationAsset};
+    use feathrise_scene_content::SceneVegetationAsset;
 
     #[test]
-    fn parked_model_root_keeps_its_source_and_registration_separate_from_private_canvas() {
+    fn parked_root_keeps_its_source_and_registration_separate_from_private_canvas() {
         let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0;121]));
         draft.manifest.terrains = Some(Arc::default());
         draft.terrain_documents.root_vegetation_unregistered_hash = Some("missing".into());
-        let root = SceneVegetationAsset { scene_id:draft.scene_id.clone(),
-            model_surfaces:vec![Arc::new(ModelSurfaceVegetation::empty("root-model",[1;32],0.25))].into(), ..Default::default() };
-        draft.vegetation = Some(root);
+        draft.vegetation = Some(SceneVegetationAsset { scene_id: draft.scene_id.clone(), ..Default::default() });
         assert!(source(&draft).unwrap().registration_source_hash.is_none(), "只打开空图不承担登记责任");
         mark_registration(&mut draft);
         let mut previous = TerrainCanvas::snapshot(&draft);
         park(&mut draft, &mut previous);
-        draft.vegetation = Some(SceneVegetationAsset { scene_id:draft.scene_id.clone(),
-            model_surfaces:vec![Arc::new(ModelSurfaceVegetation::empty("private-model",[2;32],0.25))].into(), ..Default::default() });
+        draft.vegetation = None;
         let parked = source(&draft).unwrap();
         assert_eq!(parked.registration_source_hash.map(String::as_str),Some("missing"));
-        assert_eq!(parked.vegetation.unwrap().model_surfaces[0].topology,[1;32]);
+        assert_eq!(parked.vegetation.unwrap().scene_id, draft.scene_id);
         assert!(draft.stored_terrain_changes());
         restore(&mut draft);
-        assert_eq!(draft.vegetation.as_ref().unwrap().model_surfaces[0].topology,[1;32]);
+        assert_eq!(draft.vegetation.as_ref().unwrap().scene_id, draft.scene_id);
         assert_eq!(draft.vegetation_registration_source_hash.as_deref(),Some("missing"));
     }
 }

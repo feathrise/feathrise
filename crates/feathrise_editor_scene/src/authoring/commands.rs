@@ -29,7 +29,7 @@ pub enum EditorCommand {
         before: Arc<[feathrise_scene_content::SceneInstancePlacement]>,
         after: Arc<[feathrise_scene_content::SceneInstancePlacement]>,
     },
-    /// 只持有有界管理元数据的Arc前后值，批量修改不复制Mesh或整网格水体。
+    /// 只持有有界管理元数据的Arc前后值，批量修改不复制Mesh。
     SceneObjectsChanged(Box<SceneObjectBatchChange>),
     /// 空文件夹仍拥有独立历史，不借助虚拟摆放记录。
     PlacementFolderAdded(String),
@@ -59,10 +59,10 @@ pub enum EditorCommand {
         record: ScenePlacementRecord, // 完整记录供撤销原样插回并重建未保存预览。
         had_author_preview: bool,   // 未保存新增项被删除时需要由撤销重新生成WorldAsset根。
     },
-    /// 一个已摆放GLB实例的整网格水体语义按完整前后记录原子撤销。
+    /// 单个摆放的属性按完整前后记录原子撤销。
     PlacementChanged {
         record_index: usize, // 命令创建时冻结的数组下标；撤销/重做O(1)直达后仍复核稳定ID。
-        before: ScenePlacementRecord, // 操作前的变换、资产路径与全部网格水体覆盖。
+        before: ScenePlacementRecord, // 操作前的变换与资产路径。
         after: ScenePlacementRecord, // 操作后已经通过公共格式校验的完整记录。
     },
     SceneMotionChanged {
@@ -141,15 +141,6 @@ pub enum EditorCommand {
         layer_id: String,         // 实际被笔刷修改的作者层ID。
         changes: Vec<ByteChange>, // 当前作者R8局部差分。
     },
-    /// 模型一整笔只交换稀疏样本Arc；下标和稳定ID共同防止误写同源的另一份实例。
-    ModelVegetationChanged {
-        index: usize,
-        object_id: String,
-        layer_id: String,
-        before: Arc<Vec<Arc<feathrise_scene_content::ModelSurfaceVegetation>>>,
-        after: Arc<Vec<Arc<feathrise_scene_content::ModelSurfaceVegetation>>>,
-        heap_bytes: usize, // 后台采样预计算前后快照费用，撤销输入帧不遍历样本。
-    },
     VegetationAuthoringChanged(Box<VegetationAuthoringChange>), // 图层增删、分组和参数的浅快照。
     /// 跨网格一笔及绘制组元数据是场景级历史，不能包装成当前TerrainCanvas。
     VegetationPaintChanged(Box<super::vegetation_paint_scope::VegetationPaintChange>),
@@ -210,7 +201,7 @@ impl EditorCommand {
             Self::BuildingTerrainChanged(change) => !change.heights.is_empty(),
             Self::BuildingSparseTerrainChanged(change) => !change.heights.is_empty(),
             Self::VolumeSculptChanged(_) => true,
-            Self::CourtyardBatch(change) => change.model_vegetation.is_some() || change.glb_delete.is_some(),
+            Self::CourtyardBatch(change) => change.glb_delete.is_some(),
             _ => false,
         }
     }
@@ -352,7 +343,6 @@ pub struct BuildingSparseTerrainChange {
 /// 一次院落作者操作中追加的成员和原位修改的成员。
 #[derive(Clone)]
 pub struct CourtyardBatchChange {
-    pub(crate) model_vegetation: Option<Box<ModelVegetationTransfer>>, // 复制模型与根稀疏密度由同一后台事务及历史共同采用。
     pub(crate) glb_delete: Option<super::source_glbs::deletion::GlbDeletion>,
     pub added: Vec<ScenePlacementRecord>, // 落印或整组复制始终向placements末尾追加。
     pub changed: Vec<(usize, ScenePlacementRecord, ScenePlacementRecord)>, // 组建和整体移动保留原数组下标、前后完整值。
@@ -381,9 +371,9 @@ impl CourtyardBatchChange {
     fn for_placements(added: Vec<ScenePlacementRecord>, changed: Vec<(usize, ScenePlacementRecord, ScenePlacementRecord)>) -> Result<Self, String> {
         if added.is_empty() && changed.is_empty() { return Err("没有可记录的摆放".into()); }
         if changed.iter().any(|(_, before, after)| {
-            before.id != after.id || placement_water_differs(before, after)
+            before.id != after.id
         }) {
-            return Err("院落整批操作不能更换已有成员 ID 或网格水体语义".to_owned()); // 组合操作只更改成员变换与归属，水编辑仍走单体证据链。
+            return Err("院落整批操作不能更换已有成员 ID ".to_owned());
         }
         let mut heap_bytes = added
             .capacity()
@@ -394,7 +384,7 @@ impl CourtyardBatchChange {
                 ScenePlacementRecord,
             )>())); // Vec本身预留的完整记录槽也计入历史占用。
         for record in &added {
-            heap_bytes = heap_bytes.saturating_add(placement_record_heap_bytes(record)); // 新成员持有模型、院落和可选水绑定字符串。
+            heap_bytes = heap_bytes.saturating_add(placement_record_heap_bytes(record)); // 新成员持有模型与院落字符串。
         }
         for (_, before, after) in &changed {
             heap_bytes = heap_bytes
@@ -402,7 +392,6 @@ impl CourtyardBatchChange {
                 .saturating_add(placement_record_heap_bytes(after)); // 前后两份记录都属于同一可撤销事务。
         }
         Ok(Self {
-            model_vegetation: None,
             glb_delete: None,
             added,
             changed,
@@ -439,7 +428,7 @@ impl CourtyardBatchChange {
         }
         let heap_bytes = removed.capacity() * std::mem::size_of::<(usize, ScenePlacementRecord)>()
             + removed.iter().map(|(_, record)| placement_record_heap_bytes(record)).sum::<usize>();
-        Ok(Self { model_vegetation: None, glb_delete: None, added: Vec::new(), changed: Vec::new(), removed,
+        Ok(Self { glb_delete: None, added: Vec::new(), changed: Vec::new(), removed,
             original_len: Some(original_len), wall_base: None, heap_bytes })
     }
 
@@ -447,17 +436,6 @@ impl CourtyardBatchChange {
         self.heap_bytes = self.heap_bytes.saturating_add(deletion.heap_bytes());
         self.glb_delete = Some(deletion);
     }
-
-    pub(crate) fn with_model_vegetation(&mut self, change: ModelVegetationTransfer, bytes: usize) {
-        self.heap_bytes = self.heap_bytes.saturating_add(bytes);
-        self.model_vegetation = Some(Box::new(change));
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct ModelVegetationTransfer {
-    pub before: Arc<Vec<Arc<feathrise_scene_content::ModelSurfaceVegetation>>>,
-    pub after: Arc<Vec<Arc<feathrise_scene_content::ModelSurfaceVegetation>>>,
 }
 
 impl EditorCommand {
@@ -494,7 +472,7 @@ impl EditorCommand {
     }
 }
 
-/// 两份完整摆放记录是否会改变GLB实例树或整网格水绑定诊断行。
+/// 两份完整摆放记录是否会改变GLB实例树。
 pub fn placement_structure_differs(
     before: &ScenePlacementRecord,
     after: &ScenePlacementRecord,
@@ -506,32 +484,11 @@ pub fn placement_structure_differs(
             && !(super::is_builtin_mesh(&before.asset_target) && super::is_builtin_mesh(&after.asset_target))
         || before.building_preset_id != after.building_preset_id // 建筑语义变化要求右侧树及派生空间索引换代。
         || before.courtyard != after.courtyard // 院落归属变化要求成员选择与结构身份换代。
-        || before.water_surfaces.len() != after.water_surfaces.len()
-        || before
-            .water_surfaces
-            .iter()
-            .zip(&after.water_surfaces)
-            .any(|(before, after)| {
-                before.node_path != after.node_path
-                    || before.mesh_name != after.mesh_name
-                    || before.mesh_index != after.mesh_index
-                    || before.kind != after.kind
-            }) // 流速、水面高度、摆放变换及地形跟随模式不会改变浏览树，故意不进入结构修订。
-}
-
-/// 两份完整摆放记录是否真实改变了整网格水体数据。
-pub fn placement_water_differs(
-    before: &ScenePlacementRecord, // 操作前完整记录。
-    after: &ScenePlacementRecord,  // 操作后完整记录。
-) -> bool {
-    before.water_surfaces != after.water_surfaces // 平移、旋转、缩放和高度模式不应冻结网格水交接或占用水历史预算。
 }
 
 /// 植被作者图层结构及R8 Arc表的一次可撤销前后值。
 #[derive(Clone)]
 pub struct VegetationAuthoringChange {
-    pub(crate) model_vegetation: Option<Box<ModelVegetationTransfer>>, // 删层与复制层的模型样本和R8结构共同撤销。
-    pub(crate) model_heap_bytes: usize, // 后台预计算样本快照费用，历史裁剪不扫描锚点。
     pub before_outputs: Vec<SceneVegetationLayer>, // 首次使用预设前的场景正式输出集合。
     pub after_outputs: Vec<SceneVegetationLayer>,  // 首次使用预设后或普通操作的不变输出集合。
     pub before: SceneVegetationAuthoring,          // 操作前组、层顺序和参数。
@@ -585,7 +542,7 @@ const MAX_RETAINED_WATER_COMMANDS: usize = 256; // 小型水位/参数命令也�
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct WaterHistoryUsage {
-    commands: usize,    // 所有会改变水表现的作者命令总数，包括整网格赋水。
+    commands: usize,    // 所有会改变水表现的作者命令总数。
     samples: usize,     // WaterStroke两类局部差分样本数。
     mask_bytes: usize,  // WaterLayersChanged中按Arc指针去重后的Vec容量。
     asset_bytes: usize, // 完整SceneWaterAsset及其字符串/Vec堆容量估算。
@@ -641,7 +598,7 @@ fn water_asset_heap_bytes(asset: &SceneWaterAsset) -> usize {
 
 /// 估算摆放记录所持有的几何版本和节点身份。只读容量，不遍历网格的顶点与面。
 pub fn placement_record_heap_bytes(record: &ScenePlacementRecord) -> usize {
-    let mut bytes = record.editor.name.capacity() + record.editor.group.capacity() + record
+    let bytes = record.editor.name.capacity() + record.editor.group.capacity() + record
         .id
         .capacity()
         .saturating_add(record.asset_path.capacity())
@@ -657,19 +614,7 @@ pub fn placement_record_heap_bytes(record: &ScenePlacementRecord) -> usize {
                 .capacity()
                 .saturating_add(courtyard.preset_id.capacity())
                 .saturating_add(courtyard.member_id.capacity())
-        })) // 院落副本、预设和成员身份都由完整撤销快照持有。
-        .saturating_add(
-            record.water_surfaces.capacity()
-                * std::mem::size_of::<feathrise_scene_content::ScenePlacementWaterSurface>(),
-        );
-    for surface in &record.water_surfaces {
-        bytes = bytes
-            .saturating_add(surface.mesh_name.capacity())
-            .saturating_add(surface.node_path.capacity() * std::mem::size_of::<String>());
-        for segment in &surface.node_path {
-            bytes = bytes.saturating_add(segment.capacity());
-        }
-    }
+        })); // 院落副本、预设和成员身份都由完整撤销快照持有。
     bytes.saturating_add(authored_mesh_bytes(record))
 }
 
@@ -682,12 +627,12 @@ fn authored_mesh_bytes(record: &ScenePlacementRecord) -> usize {
 }
 
 fn has_owned_placement_snapshot(record: &ScenePlacementRecord) -> bool {
-    !record.water_surfaces.is_empty() || authored_mesh_bytes(record) != 0
+    authored_mesh_bytes(record) != 0
 }
 
 fn has_placement_snapshot_change(before: &ScenePlacementRecord, after: &ScenePlacementRecord) -> bool {
     use feathrise_scene_content::ScenePlacementAssetTarget::EditableMesh;
-    placement_water_differs(before, after) || match (&before.asset_target, &after.asset_target) {
+    match (&before.asset_target, &after.asset_target) {
         (EditableMesh { geometry: a, .. }, EditableMesh { geometry: b, .. }) => !a.same_storage(b),
         (EditableMesh { .. }, _) | (_, EditableMesh { .. }) => true,
         _ => false,
@@ -708,7 +653,6 @@ fn boundary_mesh_changes<'a>(
 pub fn command_uses_bounded_water_history(command: &EditorCommand) -> bool {
     match command.unscoped() {
         EditorCommand::BoundaryPathChanged { before, after, .. } => boundary_mesh_changes(before, after).next().is_some(),
-        EditorCommand::VegetationAuthoringChanged(change) => change.model_vegetation.is_some(),
         EditorCommand::ClipmapStitchesChanged {..}=>true,
         EditorCommand::PlacementAdded(record) | EditorCommand::PlacementRemoved { record, .. } => {
             has_owned_placement_snapshot(record)
@@ -717,15 +661,14 @@ pub fn command_uses_bounded_water_history(command: &EditorCommand) -> bool {
             has_placement_snapshot_change(before, after) // 纯摆放变换共享原拓扑。
         }
         EditorCommand::BuildingTerrainChanged(change) => match &change.placement {
-            BuildingPlacementChange::Added { record, .. } => !record.water_surfaces.is_empty(),
+            BuildingPlacementChange::Added { record, .. } => has_owned_placement_snapshot(record),
             BuildingPlacementChange::Changed { before, after, .. } => {
-                placement_water_differs(before, after)
+                has_placement_snapshot_change(before, after)
             }
-        }, // 联合命令的建筑记录仍服从同一整网格水历史预算。
+        }, // 联合命令也按持有的网格数据计费。
         EditorCommand::CourtyardBatch(_) | EditorCommand::BuildingSparseTerrainChanged(_) | EditorCommand::SceneObjectsChanged(_)
         | EditorCommand::SourceGlbsChanged { .. } => true, // 大型源版本复用统一历史内存预算。
         EditorCommand::VegetationPaintChanged(_) // 多网格完整R8共享同一有界历史预算。
-        | EditorCommand::ModelVegetationChanged { .. } // 稀疏模型样本同样不能无限保留整笔快照。
         | EditorCommand::PuddlesChanged { .. } // 独立积水快照共用历史内存预算，不复用作者数据。
         | EditorCommand::WaterStroke { .. }
         | EditorCommand::WaterStrokeSnapshot(_)
@@ -750,12 +693,6 @@ fn water_history_usage<'a>(commands: impl IntoIterator<Item = &'a EditorCommand>
                 for geometry in boundary_mesh_changes(before, after) {
                     usage.asset_bytes = usage.asset_bytes.saturating_add(geometry.allocation_bytes());
                 }
-            }
-            EditorCommand::VegetationAuthoringChanged(change) => {
-                usage.asset_bytes = usage.asset_bytes.saturating_add(change.model_heap_bytes);
-            }
-            EditorCommand::ModelVegetationChanged { heap_bytes, .. } => {
-                usage.asset_bytes = usage.asset_bytes.saturating_add(*heap_bytes);
             }
             EditorCommand::ClipmapStitchesChanged {heap_bytes,..}=>{usage.asset_bytes=usage.asset_bytes.saturating_add(*heap_bytes);}
             EditorCommand::VegetationPaintChanged(change) => {
@@ -818,14 +755,14 @@ fn water_history_usage<'a>(commands: impl IntoIterator<Item = &'a EditorCommand>
             }
             EditorCommand::BuildingTerrainChanged(change) => match &change.placement {
                 BuildingPlacementChange::Added { record, .. }
-                    if !record.water_surfaces.is_empty() =>
+                    if has_owned_placement_snapshot(record) =>
                 {
                     usage.asset_bytes = usage
                         .asset_bytes
                         .saturating_add(placement_record_heap_bytes(record));
                 }
                 BuildingPlacementChange::Changed { before, after, .. }
-                    if placement_water_differs(before, after) =>
+                    if has_placement_snapshot_change(before, after) =>
                 {
                     usage.asset_bytes = usage
                         .asset_bytes
@@ -1149,53 +1086,13 @@ mod tests {
     }
 
     #[test]
-    fn placement_water_changes_share_the_bounded_water_history() {
-        let mut before = ScenePlacementRecord {
-            collision_layer: Default::default(), mesh_lod: None,
-            terrain_binding: None,
-            editor: Default::default(),
-            terrain_patch: None,
-            id: "river-placement".to_owned(),
-            asset_path: "gltf/river.glb".to_owned(),
-            asset_target: Default::default(), // 水绑定只适用于完整Scene0。
-            building_preset_id: None,         // 普通含水夹具不声明建筑身份。
-            courtyard: None,                  // 独立摆放记录不属于任何院落副本。
-            translation: [0.0, 0.0, 0.0],
-            height_mode: feathrise_scene_content::ScenePlacementHeightMode::FixedHeight, // 水历史测试不引入地形派生变化。
-            terrain_offset: 0.0, // 固定高度不携带离地偏移。
-            yaw_degrees: 0.0,
-            scale: [1.0, 1.0, 1.0],
-            water_surfaces: Vec::new(),
-        };
-        let mut after = before.clone();
-        after
-            .water_surfaces
-            .push(feathrise_scene_content::ScenePlacementWaterSurface {
-                mesh_index: 0,
-                node_path: vec!["河面对象".to_owned()],
-                mesh_name: "河面网格".to_owned(),
-                kind: feathrise_scene_content::ScenePlacementWaterKind::Horizontal,
-                flow_speed: 2.0,
-                height_offset: 0.0,
-            });
-        before.id.shrink_to_fit(); // 让测试不依赖String额外预留容量。
-        let usage = water_history_usage(&[EditorCommand::PlacementChanged {
-            record_index: 0,
-            before,
-            after,
-        }]);
-        assert_eq!(usage.commands, 1);
-        assert!(usage.asset_bytes > 0); // 路径、网格名和水体数组都必须进入统一字节预算。
-    }
-
-    #[test]
     fn pure_placement_transform_does_not_consume_water_history_budget() {
         let before = ScenePlacementRecord {
             collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: Default::default(),
             terrain_patch: None,
-            id: "ordinary-placement".to_owned(), // 普通资产没有任何整网格水绑定。
+            id: "ordinary-placement".to_owned(), // 普通资产没有独立几何快照。
             asset_path: "gltf/house.glb".to_owned(), // 来源路径仍属于完整撤销快照。
             asset_target: Default::default(),    // 纯变换历史使用完整Scene0基线。
             building_preset_id: None,            // 普通房屋路径不自动推断为建筑预设。
@@ -1205,7 +1102,6 @@ mod tests {
             terrain_offset: 0.0,        // 固定高度不携带离地偏移。
             yaw_degrees: 0.0,           // 起点没有旋转。
             scale: [1.0, 1.0, 1.0],     // 起点使用单位缩放。
-            water_surfaces: Vec::new(), // 关键前提：纯显式场景资产。
         };
         let mut after = before.clone(); // 只改变位置，其他记录内容保持一致。
         after.translation = [2.0, 3.0, 4.0]; // 平移仍应进入普通小型作者历史。
@@ -1220,48 +1116,6 @@ mod tests {
             water_history_usage(&[command]),
             WaterHistoryUsage::default()
         ); // 四项水预算都必须保持零。
-    }
-
-    #[test]
-    fn placement_structure_commands_with_water_use_the_same_budget() {
-        let mut record = ScenePlacementRecord {
-            collision_layer: Default::default(), mesh_lod: None,
-            terrain_binding: None,
-            editor: Default::default(),
-            terrain_patch: None,
-            id: "water-placement-copy".to_owned(), // 模拟复制或删除的完整稳定资产。
-            asset_path: "gltf/river.glb".to_owned(), // 来源路径由结构历史持有。
-            asset_target: Default::default(),      // 含水复制只能使用Scene0层级。
-            building_preset_id: None,              // 含水结构夹具仍是普通显式摆放。
-            courtyard: None,                       // 独立摆放记录不属于任何院落副本。
-            translation: [0.0, 0.0, 0.0],          // 合法默认位置。
-            height_mode: feathrise_scene_content::ScenePlacementHeightMode::FixedHeight, // 结构预算测试不依赖R16。
-            terrain_offset: 0.0,        // 固定高度不携带离地偏移。
-            yaw_degrees: 0.0,           // 合法默认角度。
-            scale: [1.0, 1.0, 1.0],     // 合法默认缩放。
-            water_surfaces: Vec::new(), // 下方加入一项正式水语义。
-        };
-        record
-            .water_surfaces
-            .push(feathrise_scene_content::ScenePlacementWaterSurface {
-                mesh_index: 0,                                            // 只作诊断的导出索引。
-                node_path: vec!["河面对象".to_owned()],                   // 稳定Blender节点路径。
-                mesh_name: "河面网格".to_owned(),                         // 稳定网格名称。
-                kind: feathrise_scene_content::ScenePlacementWaterKind::Horizontal, // 合法水平水语义。
-                flow_speed: 2.0,                                          // 有限流速。
-                height_offset: 0.0,                                       // 无额外世界Y偏移。
-            });
-        let usage = water_history_usage(&[
-            EditorCommand::PlacementAdded(record.clone()), // 复制完整含水记录。
-            EditorCommand::PlacementRemoved {
-                index: 0,                  // 删除前原数组位置。
-                record,                    // 删除同样持有完整含水记录。
-                had_author_preview: false, // 预览来源不改变内存分类。
-            },
-        ]);
-
-        assert_eq!(usage.commands, 2); // 复制和删除都必须进入统一水命令计数。
-        assert!(usage.asset_bytes > 0); // 两份完整节点路径快照必须被字节门覆盖。
     }
 
     #[test]

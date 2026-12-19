@@ -438,7 +438,7 @@ impl Context<'_> {
 
     fn can_target(record: &ScenePlacementRecord) -> bool {
         record.editor.selectable() && record.terrain_patch.is_none() && record.courtyard.is_none()
-            && record.building_preset_id.is_none() && record.water_surfaces.is_empty()
+            && record.building_preset_id.is_none()
     }
 
     fn placement<'a>(&self, session: &'a EditorAuthoringSession, id: &str) -> Option<&'a ScenePlacementRecord> {

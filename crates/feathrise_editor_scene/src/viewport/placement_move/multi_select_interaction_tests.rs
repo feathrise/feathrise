@@ -85,11 +85,6 @@ pub(super) fn group_app() -> (App, [Entity; 2], Entity, Entity) {
             .placements
             .placements
             .push(second.clone());
-        session
-            .draft
-            .as_mut()
-            .unwrap()
-            .placement_water_surface_count = 2;
     }
     app.world_mut()
         .resource_mut::<EditorGltfBrowserState>()
@@ -292,7 +287,6 @@ fn multi_group_previews_world_positions_and_commits_one_reversible_complete_hist
         .placements
         .clone();
     for i in 0..2 {
-        assert_eq!(after[i].water_surfaces, before[i].water_surfaces);
         assert_eq!(after[i].yaw_degrees, before[i].yaw_degrees);
         assert_eq!(after[i].scale, before[i].scale);
         assert_eq!(
@@ -328,7 +322,6 @@ fn multi_group_previews_world_positions_and_commits_one_reversible_complete_hist
             draft.placements.placements,
             if undo { before.clone() } else { after.clone() }
         );
-        assert_eq!(draft.placement_water_surface_count, 2);
         assert_eq!(session.undo.len(), usize::from(!undo));
         assert_eq!(session.redo.len(), usize::from(undo));
         app.world_mut()
@@ -551,7 +544,7 @@ fn multi_group_cleanup_never_cascade_deletes_root_whose_owner_was_revoked() {
 #[test]
 fn multi_mixed_preview_parents_preserve_batch_visibility_and_author_root_when_formal_batch_retires()
 {
-    use crate::ui::placement_water::{
+    use crate::ui::placement_instances::{
         register_placement_instance_root, unregister_placement_instance_root,
     };
     let (mut app, roots, node, parent) = group_app();
@@ -921,7 +914,6 @@ fn multi_rotation_and_scale_preview_actual_roots_and_commit_one_undo() {
             for i in 0..2 {
                 assert!(Vec3::from_array(after[i].scale).distance(Vec3::from_array(before[i].scale) * factor) < 0.002);
                 assert!((after[i].yaw_degrees - (before[i].yaw_degrees + angle)).abs() < 0.002);
-                assert_eq!(after[i].water_surfaces, before[i].water_surfaces);
                 assert_eq!(app.world().get::<ChildOf>(roots[i]).unwrap().parent(), parent);
             }
             undo_resources(&mut app);
@@ -982,7 +974,6 @@ fn multi_assets_from_three_paste_containers_share_one_preview_pivot() {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         session.placement_previews.insert(third.id.clone(), third_root);
         session.draft.as_mut().unwrap().placements.placements.push(third);
-        session.draft.as_mut().unwrap().placement_water_surface_count = 3;
     }
     let roots = [original_roots[0], original_roots[1], third_root];
     for (i, root) in roots.into_iter().enumerate() {

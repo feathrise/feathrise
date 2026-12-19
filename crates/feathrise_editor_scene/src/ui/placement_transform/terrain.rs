@@ -6,7 +6,7 @@ use super::{
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand},
     resources::SceneEditorState,
-    ui::placement_water::PlacementInstanceIndex,
+    ui::placement_instances::PlacementInstanceIndex,
 };
 use bevy::prelude::*;
 use feathrise_scene_content::{
@@ -84,10 +84,9 @@ pub(super) fn configure(
             if after.terrain_patch.take().is_none() {
                 if after.building_preset_id.is_some()
                     || after.courtyard.is_some()
-                    || !after.water_surfaces.is_empty()
                 {
                     return Err(
-                        "建筑、院落及网格水不能同时作为三维地形，请使用独立 GLB 实例".into(),
+                        "建筑、院落不能同时作为三维地形，请使用独立 GLB 实例".into(),
                     );
                 }
                 after.terrain_patch = Some(ScenePlacementTerrainPatch::default());

@@ -209,7 +209,6 @@ fn changed_water_level_save_reports_the_exact_wait_and_resumes_only_after_curren
         .init_resource::<crate::PlacementInstanceIndex>()
         .init_resource::<super::super::TerrainBrushStroke>()
         .init_resource::<super::super::water_handoff::WaterFileHandoff>()
-        .init_resource::<PlacementWaterEvidenceRegistry>()
         .add_systems(Update, (
             super::super::reconcile_following_placements,
             super::super::start_draft_save,

@@ -143,7 +143,7 @@ impl MeshEditState {
                 if self.selected.is_empty() {
                     return Err("请先在 UV 与材质选面，可按 A 全选".into());
                 }
-                self.jobs.submit(JobKind::Texture, || {
+                self.jobs.submit(JobKind::Texture, |_| {
                     Ok(Prepared::Texture(raster::blank()?.into()))
                 });
                 Ok("正在为选面生成白色 512 × 512 基础色贴图")
@@ -251,7 +251,7 @@ impl MeshEditState {
         let mesh = self.surface_mesh().cloned().ok_or("当前工作网格已失效")?;
         if sampling {
             let document = self.surface_document().cloned().ok_or("当前工作文档已失效")?;
-            self.jobs.submit(JobKind::Texture, move || {
+            self.jobs.submit(JobKind::Texture, move |_| {
                 let rgb = document.inspect_structure(|draft| stroke.sample(draft, &mesh))?;
                 Ok(Prepared::PaintSample(source, rgb))
             });

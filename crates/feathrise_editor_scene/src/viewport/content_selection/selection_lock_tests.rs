@@ -86,7 +86,7 @@ fn multi_shift_candidate_add_remove_empty_and_transform_lock_share_formal_select
         let record = ScenePlacementRecord { collision_layer: Default::default(), mesh_lod: None, terrain_binding: None, editor: Default::default(), id: id.into(), asset_path: "gltf/test.glb".into(), asset_target: default(),
             building_preset_id: None, courtyard: None, terrain_patch: None, translation: [5.0 + index as f32, 2.0, 5.0],
             height_mode: ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.0, yaw_degrees: 0.0,
-            scale: [1.0; 3], water_surfaces: vec![] };
+            scale: [1.0; 3], };
         app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().placements.placements.push(record);
         app.world_mut().resource_mut::<EditorGltfBrowserState>().select_indexed_test_placement(id, index, 0);
     }
@@ -143,7 +143,6 @@ fn static_patch_selection_candidate_uses_world_anchor_and_rejects_missing_source
         };
         let mut record = crate::viewport::placement_move::interaction_tests::record();
         record.id = "asset-a".into();
-        record.water_surfaces.clear();
         record.terrain_patch = Some(ScenePlacementTerrainPatch { terrain_id: Some(source.id.clone()), ..default() });
         let world = source.transform.as_transform().transform_point(Vec3::from_array(record.translation));
         {
@@ -187,7 +186,7 @@ fn static_patch_selection_additive_candidate_does_not_republish_stale_source_anc
     };
     let old_world = {
         let mut record = crate::viewport::placement_move::interaction_tests::record();
-        record.id = "asset-a".into(); record.water_surfaces.clear();
+        record.id = "asset-a".into();
         record.terrain_patch = Some(ScenePlacementTerrainPatch { terrain_id: Some(source.id.clone()), ..default() });
         let old_world = source.transform.as_transform().transform_point(Vec3::from_array(record.translation));
         let mut regular = record.clone(); regular.id = "asset-b".into(); regular.terrain_patch = None;

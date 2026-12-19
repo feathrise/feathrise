@@ -71,7 +71,6 @@ fn fixture(enabled: bool) -> (App, Entity, TerrainId) {
         let mut other = draft.placements.placements[0].clone();
         other.id = "same-pose-other".into();
         draft.placements.placements.push(other); // 已存在的另一记录位置相同，目标身份不能只靠origin区分。
-        draft.placement_water_surface_count = 2;
     }
     app.world_mut().resource_mut::<SceneEditorState>().tool = crate::types::EditorTool::Inspect;
     app.world_mut().resource_mut::<SceneEditorState>().placement_transform_enabled = false;
@@ -147,9 +146,8 @@ fn terrain_patch_relocation_uses_real_click_in_source_space_without_ordinary_bin
             vec![[0, 2, 1], [0, 3, 2]],
         );
         draft.terrain_ground = Some(TerrainGroundSnapshot::test_mesh(draft.scene_id.clone(), terrain.clone(), frame, collider));
-        draft.placement_water_surface_count = 1;
         let record = &mut draft.placements.placements[0];
-        record.translation = [2.0, 3.0, 2.0]; record.water_surfaces.clear();
+        record.translation = [2.0, 3.0, 2.0];
         record.terrain_binding = None;
         record.terrain_patch = Some(feathrise_scene_content::ScenePlacementTerrainPatch { terrain_id: Some(terrain.clone()), ..Default::default() });
         (draft.scene_id.clone(), object, record.clone())
@@ -221,9 +219,8 @@ fn terrain_patch_relocation_rejects_retired_source_after_real_click_freezes() {
             );
             let ground = TerrainGroundSnapshot::test_meshes(draft.scene_id.clone(), &objects, collider);
             draft.terrain_ground = Some(ground.clone());
-            draft.placement_water_surface_count = 1;
             let record = &mut draft.placements.placements[0];
-            record.translation = [2.0, 3.0, 2.0]; record.water_surfaces.clear();
+            record.translation = [2.0, 3.0, 2.0];
             record.terrain_binding = None;
             record.terrain_patch = Some(feathrise_scene_content::ScenePlacementTerrainPatch { terrain_id: Some(source_id.clone()), ..Default::default() });
             (draft.scene_id.clone(), objects, record.clone(), ground)
@@ -273,7 +270,7 @@ fn terrain_patch_relocation_rejects_retired_source_after_real_click_freezes() {
         assert_eq!(app.world().get::<GlobalTransform>(root).unwrap().to_matrix(), world_pose);
         assert_eq!(app.world().get::<Visibility>(root), Some(&visibility));
         assert_eq!(app.world().get::<feathrise_scene::TerrainVolumeAuthorPreviewRoot>(root).unwrap().0, path);
-        assert!(app.world().get::<ScenePlacementInstance>(root).unwrap().matches_record(&map, &before, &before.water_surfaces));
+        assert!(app.world().get::<ScenePlacementInstance>(root).unwrap().matches_record(&map, &before));
         let editor = app.world().resource::<SceneEditorState>();
         assert_eq!(editor.dirty, dirty);
         assert!(Arc::ptr_eq(&editor.terrain_hidden, &hidden));
@@ -305,7 +302,6 @@ fn object_relocation_uses_real_async_click_once_with_snap_enabled_or_disabled() 
         assert_eq!(after.terrain_binding.as_ref().unwrap().terrain_id, terrain);
         assert_eq!(after.yaw_degrees, before.yaw_degrees);
         assert_eq!(after.scale, before.scale);
-        assert_eq!(after.water_surfaces, before.water_surfaces);
         assert_eq!(session.undo.len(), 1);
         assert_eq!(session.revision, 8);
         assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::from_array(after.translation));

@@ -54,7 +54,6 @@ fn stale_building_is_rejected_before_installing_any_page() {
         terrain_offset: 0.,
         yaw_degrees: 0.,
         scale: [1.; 3],
-        water_surfaces: Vec::new(),
     };
     let change = BuildingPlacementChange::Added {
         record_index: 9,

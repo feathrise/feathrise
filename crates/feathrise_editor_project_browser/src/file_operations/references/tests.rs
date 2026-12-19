@@ -9,7 +9,7 @@ mod structured_targets;
 
 fn make_scene(asset_path: &str, scene_id: &str) -> Vec<u8> {
     let node = json!({"name":"实例", "extras":{"feathrise_id":"i",
-        "feathrise_placement": json!({"asset_path":asset_path,"water_surfaces":[{"node_path":[asset_path]}]}).to_string()}});
+        "feathrise_placement": json!({"asset_path":asset_path,"editor":{"label":asset_path}}).to_string()}});
     let mut text = serde_json::to_vec(&json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],"materials":[{}],
         "nodes":[{"name":"Feathrise","extras":{"feathrise_scene_id":scene_id,"feathrise_scene_version":2}},node]})).unwrap();
     text.resize(text.len().next_multiple_of(4), b' ');
@@ -120,7 +120,7 @@ fn reference_move_previews_and_repairs_two_scenes_and_a_preset_without_touching_
     let outer: serde_json::Value = serde_json::from_slice(&raw).unwrap();
     let fields: serde_json::Value = serde_json::from_str(outer["nodes"][1]["extras"]["feathrise_placement"].as_str().unwrap()).unwrap();
     assert_eq!(fields["asset_path"], "models/门楼.glb");
-    assert_eq!(fields["water_surfaces"][0]["node_path"][0], "models/门.glb");
+    assert_eq!(fields["editor"]["label"], "models/门.glb");
     assert_eq!(fs::read_to_string(f.path("assets/scenes/b/placements.scene_placements.json")).unwrap(), r#"{"placements":[{"asset_path":"models/门楼.glb"}]}"#);
     assert_eq!(fs::read_to_string(f.path("assets/config/example.building_presets.json")).unwrap(),
         "\u{feff}{ \"asset_path\" : \"models/门楼.glb#Scene0\", \"label\": \"models/门.glb\" }\r\n");

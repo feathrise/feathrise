@@ -27,7 +27,6 @@ pub(in crate::authoring::mesh_edit) fn base_app(record: ScenePlacementRecord) ->
         let draft = session.draft.as_mut().unwrap();
         draft.placements.placements[0] = record.clone();
         draft.placements.schema_version = SCENE_SCHEMA_VERSION;
-        draft.placement_water_surface_count = 0;
         draft.placement_glb_hash = Some(String::new());
         let relative = draft.placements_path();
         let path = project.path.join(&relative);
@@ -42,8 +41,8 @@ pub(in crate::authoring::mesh_edit) fn base_app(record: ScenePlacementRecord) ->
         draft.scene_id.clone()
     };
     surface_projection::test_glb::install_model_assets(&mut app, true);
-    app.add_observer(crate::ui::placement_water::register_placement_instance_root)
-        .add_observer(crate::ui::placement_water::unregister_placement_instance_root)
+    app.add_observer(crate::ui::placement_instances::register_placement_instance_root)
+        .add_observer(crate::ui::placement_instances::unregister_placement_instance_root)
         .insert_non_send(project)
         .insert_resource(documents)
         .init_resource::<AssetPreviewState>()

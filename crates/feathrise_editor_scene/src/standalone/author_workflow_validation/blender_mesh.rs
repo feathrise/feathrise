@@ -367,7 +367,7 @@ pub(in crate::standalone) fn saved_collision(world: &mut World, record: &ScenePl
     let expected_hits = additional_colliders.len();
     let mut instances = world.query_filtered::<(&ScenePlacementInstance, &GlobalTransform), Without<EditorPlacedAsset>>();
     let pose = instances.iter(world).find_map(|(instance, pose)| {
-        (instance.is_active() && instance.matches_record(&scene, record, &[])).then_some(*pose)
+        (instance.is_active() && instance.matches_record(&scene, record)).then_some(*pose)
     })?;
     // 从薄台阶的两端下方探测镜像后的两个不同底面。射程不可能接触地面，也能排除包围盒和旧立方体。
     let (distances, hits) = world.run_system_once(move |physics: SpatialQuery, ground: feathrise_grounding::GroundSurfaceFilter| {

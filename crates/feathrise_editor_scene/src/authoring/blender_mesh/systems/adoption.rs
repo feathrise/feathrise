@@ -87,7 +87,7 @@ impl Author<'_, '_> {
             self.mesh_edit.active() || self.numeric_mouse.blocked()
         };
         self.editor.scene_transition_in_progress || self.editor.pending_scene_transition.is_some() || self.editor.save_requested
-            || self.session.saving || self.session.model_vegetation_busy || self.session.vegetation_cross_busy
+            || self.session.saving || self.session.vegetation_cross_busy
             || self.objects.as_ref().is_some_and(|objects| objects.busy()) || self.batch.busy() || self.moving.exit_pending() || input_busy
     }
 }

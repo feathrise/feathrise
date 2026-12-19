@@ -7,7 +7,7 @@ use super::{
 use crate::viewport::placement_move::MoveCamera;
 use bevy::prelude::*;
 use feathrise_editor_ui::CanvasPointer;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 
 impl MeshEditState {
     pub(super) fn begin_box(&mut self, camera: MoveCamera) {
@@ -60,25 +60,21 @@ impl MeshEditState {
             return Some(if confirm { "框选已结束，保留原选择" } else { "框选在视口外释放，保留原选择" }.into());
         };
         let source = Arc::clone(self.world_mesh.as_ref().expect("框选开始前已准备网格"));
-        let background = source.vertices.len() > IMMEDIATE_VERTICES;
         let kind = self.kind;
-        let work = move || {
-            let selected = source.in_box(kind, camera, start, end);
+        let background = source.count(kind) > IMMEDIATE_VERTICES;
+        let work = move |cancel: &AtomicBool| {
+            let selected = source.in_box(kind, camera, start, end, cancel)?;
+            if !selection.subtract && !selection.add { return Ok(selected); }
             let mut result = selection.before;
-            if selection.subtract {
-                result.subtract(&selected);
-            } else if selection.add {
-                result.union_with(&selected);
-            } else {
-                return selected;
-            }
-            result
+            result.combine(&selected, selection.subtract, cancel)?;
+            Ok(result)
         };
         if background {
-            self.jobs.submit(JobKind::BoxSelection, move || Ok(Prepared::Selection { selected: work(), camera }));
+            self.jobs.submit(JobKind::BoxSelection, move |cancel| work(cancel).map(|selected|
+                Prepared::Selection { selected, camera }));
             Some("正在计算框选，Esc 取消".into())
         } else {
-            self.selected = work();
+            self.selected = work(&AtomicBool::new(false)).expect("同步框选不接受取消");
             Some(format!("框选完成，已选 {} {}", self.selected_count(), self.kind.label()))
         }
     }

@@ -17,9 +17,8 @@ const EMPTY_BACKUP: &str = ".native-fixture-original-empty-assets";
 const MAX_EMPTY_ENTRIES: usize = 64;
 const MAX_SMALL_BYTES: u64 = 128 * 1024;
 const SAMPLE_FOLDER: &str = "scenes/M1-SAMPLE";
-pub(super) const MODEL_SURFACE_SOURCE: &str = "scenes/M1-SAMPLE/scene.glb";
-pub(super) const MODEL_SURFACE_ID: &str = "model-surface-fixture";
-const MODEL_VEGETATION_FOLDER: &str = "scene/vegetation-probe";
+pub(super) const SAMPLE_SCENE_GLB: &str = "scenes/M1-SAMPLE/scene.glb";
+const BLADE_PROBE_FOLDER: &str = "scene/vegetation-probe";
 pub(super) const SCENE_TREE_WATER_IDS: [&str; 2] = ["scene-tree-water-target", "scene-tree-water-neighbor"];
 
 /// 调用方必须先create_dir独占工作根并create_new写入父级owner，再新建空工程；不得用于已有作者工程。
@@ -88,9 +87,6 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
             }
             _ => {}
         }
-    } else if std::env::var("FEATHRISE_MODEL_SURFACE_VALIDATION").as_deref() == Ok("1") {
-        sources.extend(copy_model_vegetation_probe(&staging)?);
-        write_model_surface_fixture(&staging)?;
     } else if label == "独立工程 A" && std::env::var("FEATHRISE_SCENE_TREE_VALIDATION").as_deref() == Ok("1") {
         write_scene_tree_group(&staging, false)?;
     } else if label == "独立工程 A" && std::env::var("FEATHRISE_PLANE_VALIDATION").as_deref() == Ok("surface") {
@@ -152,9 +148,9 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
 fn write_main_mesh_fixture(assets: &Path) -> Result<(), String> {
     use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord, read_scene_placements, write_scene_placements_glb};
 
-    let path = assets.join(MODEL_SURFACE_SOURCE);
+    let path = assets.join(SAMPLE_SCENE_GLB);
     let original = read_small(&path)?;
-    let mut placements = read_scene_placements(&original, MODEL_SURFACE_SOURCE)?;
+    let mut placements = read_scene_placements(&original, SAMPLE_SCENE_GLB)?;
     let record: ScenePlacementRecord = serde_json::from_value(json!({
         "id":"scene-tree-main-native-mesh",
         "asset_target":{"kind":"cuboid","size_mm":[2000,2000,2000],
@@ -167,7 +163,7 @@ fn write_main_mesh_fixture(assets: &Path) -> Result<(), String> {
     witness.translation = [13.0, 2.0, 7.0];
     std::sync::Arc::make_mut(&mut witness.editor).name = "共享网格未编辑对象".into();
     placements.placements.extend([record, witness]); // 两个对象先共享几何，核验编辑不会污染作者配方。
-    let encoded = write_scene_placements_glb(&placements, MODEL_SURFACE_SOURCE, Some(&original))?;
+    let encoded = write_scene_placements_glb(&placements, SAMPLE_SCENE_GLB, Some(&original))?;
     let mut glb = bevy::gltf::gltf::Glb::from_slice(&encoded).map_err(|error| error.to_string())?;
     let mut document: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
     let nodes = document["nodes"].as_array_mut().ok_or("夹具缺少主场景节点")?;
@@ -186,9 +182,9 @@ fn write_main_mesh_fixture(assets: &Path) -> Result<(), String> {
     document["scene"] = json!(1);
     glb.json = std::borrow::Cow::Owned(serde_json::to_vec(&document).map_err(|error| error.to_string())?);
     let bytes = glb.to_vec().map_err(|error| error.to_string())?;
-    let loaded = read_scene_placements(&bytes, MODEL_SURFACE_SOURCE)?;
+    let loaded = read_scene_placements(&bytes, SAMPLE_SCENE_GLB)?;
     if ["scene-tree-main-native-mesh", "scene-tree-main-mesh-witness"].into_iter().any(|id|
-        !loaded.placements.iter().any(|record| record.id == id && record.asset_path == MODEL_SURFACE_SOURCE
+        !loaded.placements.iter().any(|record| record.id == id && record.asset_path == SAMPLE_SCENE_GLB
             && matches!(record.asset_target, ScenePlacementAssetTarget::Primitive { primitive: 0, .. })))
     { return Err("主场景原生网格夹具身份无效".into()); }
     fs::write(path, bytes).map_err(|error| error.to_string())
@@ -283,67 +279,6 @@ pub(super) fn write_material_slots(assets: &Path) -> Result<(), String> {
     write_new(&assets.join("scene/material-slots.glb"), &glb.to_vec().map_err(|e| e.to_string())?)
 }
 
-/// 两层相距15厘米且互不连接。模型直接嵌入场景私有 GLB，保存仍走原摆放事务。
-fn write_model_surface_fixture(assets: &Path) -> Result<(), String> {
-    use feathrise_scene_content::{
-        SCENE_SCHEMA_VERSION, ScenePlacementAssetTarget, read_scene_placements,
-    };
-    const RELATIVE: &str = MODEL_SURFACE_SOURCE;
-    const MODEL: &str = MODEL_SURFACE_ID;
-    let positions: [[f32;3];8] = [[-2.,0.,-2.],[2.,0.,-2.],[2.,0.,2.],[-2.,0.,2.],
-        [-2.,0.15,-2.],[2.,0.15,-2.],[2.,0.15,2.],[-2.,0.15,2.]];
-    let indices = [0_u32,2,1,0,3,2,4,6,5,4,7,6];
-    let mut binary = Vec::new();
-    for value in positions.iter().flatten() { binary.extend_from_slice(&value.to_le_bytes()); }
-    for _ in 0..8 { for value in [0_f32,1.,0.] { binary.extend_from_slice(&value.to_le_bytes()); } }
-    for value in indices { binary.extend_from_slice(&value.to_le_bytes()); }
-    let document = json!({
-        "asset":{"version":"2.0","generator":"Feathrise owned model surface validation"},
-        "scene":0,"scenes":[{"nodes":[0,1]}],
-        "nodes":[{"name":"Feathrise","extras":{"feathrise_scene_id":"M1-SAMPLE","feathrise_scene_version":SCENE_SCHEMA_VERSION}},
-            {"name":"双层种植平面","mesh":0,"translation":[12.,1.,12.],
-                "extras":{"feathrise_id":MODEL,"feathrise_collision":false}}],
-        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"indices":2,"material":0}]}],
-        "materials":[{"doubleSided":true,"pbrMetallicRoughness":{"baseColorFactor":[0.42,0.40,0.30,1.],"metallicFactor":0.,"roughnessFactor":0.9}}],
-        "buffers":[{"byteLength":binary.len()}],
-        "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":96,"target":34962},
-            {"buffer":0,"byteOffset":96,"byteLength":96,"target":34962},
-            {"buffer":0,"byteOffset":192,"byteLength":48,"target":34963}],
-        "accessors":[{"bufferView":0,"componentType":5126,"count":8,"type":"VEC3","min":[-2.,0.,-2.],"max":[2.,0.15,2.]},
-            {"bufferView":1,"componentType":5126,"count":8,"type":"VEC3"},
-            {"bufferView":2,"componentType":5125,"count":12,"type":"SCALAR"}]
-    });
-    let mut json = serde_json::to_vec(&document).map_err(|error| error.to_string())?;
-    while json.len() % 4 != 0 { json.push(b' '); }
-    let mut glb = b"glTF".to_vec();
-    glb.extend_from_slice(&2_u32.to_le_bytes());
-    glb.extend_from_slice(&((28 + json.len() + binary.len()) as u32).to_le_bytes());
-    glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
-    glb.extend_from_slice(b"JSON"); glb.extend_from_slice(&json);
-    glb.extend_from_slice(&(binary.len() as u32).to_le_bytes());
-    glb.extend_from_slice(b"BIN\0"); glb.extend_from_slice(&binary);
-    // 原写入器合并模板摆放，保留共享资产引用以及桥的网格索引和原始 BIN。
-    let mut placements = read_sample_placements(assets)?;
-    let bridge = read_scene_placements(&glb, RELATIVE)?;
-    if placements.scene_id != bridge.scene_id || placements.placements.iter().any(|record| record.id == MODEL)
-        || !matches!(bridge.placements.as_slice(), [record] if record.id == MODEL && record.asset_path == RELATIVE
-            && matches!(record.asset_target, ScenePlacementAssetTarget::Primitive { mesh: 0, primitive: 0, collision: false, .. }))
-    {
-        return Err("模型验收夹具缺少唯一无碰撞私有 GLB 网格".into());
-    }
-    placements.placements.extend(bridge.placements);
-    write_sample_scene_glb(assets, &placements, Some(&glb))?;
-    // 正常主视图仍由工程控制器创建，只调整本轮自有场景的观察起点。
-    // F12 与独立运行截图必须直接看到桥面的种植结果，不能只拍到原点处的另一块探针模型。
-    let manifest_path = assets.join(SAMPLE_FOLDER).join(feathrise_scene_content::SCENE_MANIFEST_FILE_NAME);
-    let mut manifest: Value = serde_json::from_slice(&read_small(&manifest_path)?)
-        .map_err(|error| error.to_string())?;
-    manifest["default_spawn"] = json!([12., 2., 16.]);
-    fs::write(manifest_path, serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())?;
-    Ok(())
-}
-
 pub(super) fn read_sample_placements(assets: &Path) -> Result<feathrise_scene_content::ScenePlacementsAsset, String> {
     let file = assets.join(SAMPLE_FOLDER).join(feathrise_scene_content::SCENE_PLACEMENTS_FILE_NAME);
     serde_json::from_slice(&read_small(&file)?).map_err(|error| error.to_string())
@@ -410,7 +345,7 @@ fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(),
     write_sample_scene_glb(assets, &placements, None)?;
     if source_coordinates {
         // 在本轮夹具预置一个空文件夹，整夹归类和落盘随后由原窗口完成。
-        let path = assets.join(MODEL_SURFACE_SOURCE);
+        let path = assets.join(SAMPLE_SCENE_GLB);
         let bytes = read_small(&path)?;
         let mut glb = bevy::gltf::gltf::Glb::from_slice(&bytes).map_err(|error| error.to_string())?;
         let mut document: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
@@ -461,8 +396,8 @@ fn write_scene_tree_vegetation(assets: &Path) -> Result<Vec<Value>, String> {
     let real_vegetation = !sources.is_empty();
     // 叶片加载会给无 UV 的图元补根尖坐标。网格专项独立使用叶片样本，不能污染待比较的源模型。
     let probe = if matches!(super::scene_tree_validation_mode().as_deref(), Some("mesh" | "mesh-dense" | "mesh-recipe")) {
-        sources.extend(copy_model_vegetation_probe(assets)?);
-        format!("{MODEL_VEGETATION_FOLDER}/vegetation-probe.glb")
+        sources.extend(copy_blade_probe(assets)?);
+        format!("{BLADE_PROBE_FOLDER}/vegetation-probe.glb")
     } else { "scene/probe.glb".into() };
     let folder = feathrise_project::seed::SAMPLE_TERRAIN_FOLDER;
     let document = assets.join(folder).join(SCENE_VEGETATION_FILE_NAME);
@@ -622,7 +557,7 @@ fn write_scene_tree_water(assets: &Path) -> Result<(), String> {
 pub(super) fn write_sample_scene_glb(assets: &Path, placements: &feathrise_scene_content::ScenePlacementsAsset, source: Option<&[u8]>) -> Result<(), String> {
     use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, read_scene_placements, write_scene_placements_glb};
 
-    let path = MODEL_SURFACE_SOURCE;
+    let path = SAMPLE_SCENE_GLB;
     let bytes = write_scene_placements_glb(placements, path, source)?;
     if read_scene_placements(&bytes, path)?.placements != placements.placements {
         return Err("夹具私有 GLB 未完整保留原模板摆放".into());
@@ -636,34 +571,6 @@ pub(super) fn write_sample_scene_glb(assets: &Path, placements: &feathrise_scene
     row.placements_glb = true;
     fs::write(catalog_path, serde_json::to_vec_pretty(&catalog).map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())
-}
-
-/// 验收读回私有 GLB 和原局部网格，确认保存后的模型锚点仍落在桥面。
-pub(super) fn verify_private_model_surface(
-    assets: &Path,
-    density: &feathrise_scene_content::ModelSurfaceVegetation,
-) -> Result<feathrise_scene_content::ScenePlacementRecord, String> {
-    use feathrise_scene_content::{ScenePlacementAssetTarget, SurfaceTarget, read_scene_placements};
-    let placements = read_scene_placements(
-        &read_small(&assets.join(MODEL_SURFACE_SOURCE))?, MODEL_SURFACE_SOURCE,
-    )?;
-    let record = placements.placements.into_iter().find(|record| record.id == MODEL_SURFACE_ID)
-        .ok_or("保存后的私有 GLB 缺少原模型稳定 ID")?;
-    if placements.scene_id.as_str() != "M1-SAMPLE" || record.asset_path != MODEL_SURFACE_SOURCE
-        || !matches!(record.asset_target, ScenePlacementAssetTarget::Primitive {
-            mesh: 0, primitive: 0, collision: false, ..
-        }) || !matches!(&density.target, SurfaceTarget::Model { object_id } if object_id == &record.id)
-    {
-        return Err("保存后的种植目标没有绑定原私有 GLB 网格".into());
-    }
-    let geometry = feathrise_scene::paint_surface::load_model_surface(assets, &record)?;
-    if geometry.topology() != density.topology || density.samples.is_empty()
-        || density.samples.iter().any(|sample| geometry.resolve(sample.anchor, bevy::math::Mat4::IDENTITY)
-            .is_none_or(|hit| (hit.local_position.y - 0.15).abs() > 0.001))
-    {
-        return Err("保存后的私有 GLB 网格与原桥面作者锚点不匹配".into());
-    }
-    Ok(record)
 }
 
 fn owned_project_root(root: &Path) -> Result<PathBuf, String> {
@@ -790,17 +697,17 @@ fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, Str
     Ok(sources)
 }
 
-/// 模型种植原型与后续GLB/贴图热更新专项分目录，保持原GLB相邻贴图引用且互不污染。
-fn copy_model_vegetation_probe(assets: &Path) -> Result<Vec<Value>, String> {
+/// 地形草叶原型与后续GLB/贴图热更新专项分目录，保持原GLB相邻贴图引用且互不污染。
+fn copy_blade_probe(assets: &Path) -> Result<Vec<Value>, String> {
     let mut sources = Vec::new();
     for (source, name) in [("probe.glb", "vegetation-probe.glb"), ("albedo.png", "albedo.png")] {
         let bytes = scene_fixture(source)?;
-        let destination = format!("{MODEL_VEGETATION_FOLDER}/{name}");
+        let destination = format!("{BLADE_PROBE_FOLDER}/{name}");
         write_new(&assets.join(&destination), bytes)?;
         let sha256: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
         sources.push(json!({"source":format!("tests/fixtures/scene/{source}"),"embedded":true,
             "destination":destination,"bytes":bytes.len(),"sha256":sha256,
-            "purpose":"isolated-model-surface-vegetation-runtime"}));
+            "purpose":"isolated-blade-probe"}));
     }
     Ok(sources)
 }
@@ -1021,17 +928,17 @@ mod tests {
     }
 
     #[test]
-    fn model_vegetation_source_and_adjacent_texture_survive_other_probe_hot_reload() {
+    fn blade_source_and_adjacent_texture_survive_other_probe_hot_reload() {
         let directory = OwnedDirectory::new();
         copy_probe(&directory.0, false).unwrap();
-        let sources = copy_model_vegetation_probe(&directory.0).unwrap();
-        // 重现另一专项替换同名GLB与贴图；种植预设必须仍看到完整原型和原相邻贴图。
+        let sources = copy_blade_probe(&directory.0).unwrap();
+        // 重现另一专项替换同名GLB与贴图；草叶预设必须仍看到完整原型和原相邻贴图。
         fs::write(directory.0.join("scene/probe.glb"), b"other-model-hot-reload").unwrap();
         fs::write(directory.0.join("scene/albedo.png"), b"other-texture-hot-reload").unwrap();
         for (index, source, destination) in [
             (0, "probe.glb", "vegetation-probe.glb"), (1, "albedo.png", "albedo.png"),
         ] {
-            let relative = format!("{MODEL_VEGETATION_FOLDER}/{destination}");
+            let relative = format!("{BLADE_PROBE_FOLDER}/{destination}");
             let bytes = fs::read(directory.0.join(&relative)).unwrap();
             assert_eq!(bytes, scene_fixture(source).unwrap());
             let digest: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();

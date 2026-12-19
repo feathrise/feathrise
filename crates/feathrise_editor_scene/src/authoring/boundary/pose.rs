@@ -134,7 +134,6 @@ pub(crate) fn mesh_record(path: &SceneBoundaryPath, surface: Option<SceneBoundar
         terrain_patch: None,
         building_preset_id: None,
         courtyard: None,
-        water_surfaces: Vec::new(),
     }
 }
 

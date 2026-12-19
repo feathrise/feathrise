@@ -38,7 +38,6 @@ const FOCUS_PADDING_SCALE: f32 = 1.25; // 三维物体定位后四周保留空�
 const FOCUS_PADDING_METERS: f32 = 2.0; // 小道具也至少保留两米观察边距。
 pub(super) const LOOKUP_OPERATIONS_PER_FRAME: usize = 256; // DFS节点或父链路径段都占一次固定操作。
 pub(super) const MAX_SELECTED_PRIMITIVES: usize = 64; // 单次精确覆盖限制材质primitive数量，超额不发布半套高亮。
-pub(super) const MAX_LOOKUP_PATH_DEPTH: usize = 64; // 与可持久网格水节点路径深度硬门一致。
 
 /// 场景、摆放实例与Blender网格稳定路径共同构成点击、解析和定位身份。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,7 +69,6 @@ impl SelectedPlacementMeshIdentity {
 pub(super) struct SelectedPlacementMeshInfo {
     pub(super) identity: SelectedPlacementMeshIdentity, // 世界根、primitive和双击共用稳定身份。
     pub(super) valid: bool,                             // false时只显示诊断，不解析或伪造覆盖。
-    pub(super) orphaned: bool,                          // 已删除或改名的水绑定只能清除作者记录。
 }
 
 /// 当前网格解析在用户可见层面的有限阶段。
@@ -82,7 +80,7 @@ pub(super) enum PlacementMeshResolution {
     Resolving,       // 按固定预算遍历当前实例层级。
     Ready,           // 全部匹配primitive已经原子发布到缓存。
     Missing,         // 当前完整实例中没有稳定身份对应的primitive。
-    Invalid,         // Outliner明确判定歧义、缺名或失效绑定。
+    Invalid,         // Outliner明确判定歧义或缺名。
     Failed(String),  // 超预算或损坏层级不发布部分高亮。
 }
 
@@ -99,8 +97,7 @@ pub(super) struct PendingPlacementCandidatePath {
     pub(super) entity: Entity,        // 最终可能成为精确覆盖源的primitive。
     pub(super) object_node: Entity,   // 同一对象的多primitive允许共同命中。
     pub(super) current: Entity,       // 下一次读取Name与ChildOf的对象祖先。
-    pub(super) reversed: Vec<String>, // 每帧最多复制一个受深度硬门约束的路径段。
-    pub(super) path_chars: usize,     // 同一候选累计字符数受正式作者路径硬门约束。
+    pub(super) remaining: usize,      // 从末段向上逐段核对，下一步只需保留未匹配的前缀长度。
 }
 
 /// 一次当前World实例内的有界网格身份解析。
@@ -200,9 +197,28 @@ impl SelectedPlacementViewportState {
     pub(crate) fn direct_mesh_witness(&self, scene: &SceneId, id: &str) -> Option<(Entity, Entity)> {
         let identity = self.resolved_identity.as_ref()?;
         if self.previewing || !identity.whole_instance || &identity.scene_id != scene
-            || identity.placement_id != id || self.resolution != PlacementMeshResolution::Ready
+            || identity.placement_id != id { return None; }
+        let witness = match self.resolution {
+            PlacementMeshResolution::Ready => *self.source_entities.first()?,
+            PlacementMeshResolution::Failed(_) => self.exact_node_witness?,
+            _ => return None,
+        };
+        Some((self.root_entity?, witness))
+    }
+
+    /// 只有本次目标的最终解析失败才结束等待。临时悬停及仅超出高亮缓存预算不影响建模。
+    pub(crate) fn mesh_entry_error(&self, scene: &SceneId, id: &str, mesh: Option<&EditorGltfMeshSelection>) -> Option<&str> {
+        let current = self.resolved_identity.as_ref()?;
+        if self.previewing || self.exact_node_witness.is_some() || &current.scene_id != scene || current.placement_id != id
+            || current.whole_instance != mesh.is_none() || mesh.is_some_and(|selected|
+                current.node_path != selected.node_path || current.mesh_name != selected.mesh_name
+                || current.unnamed_mesh.is_some_and(|address| selected.node_index.zip(selected.mesh_index) != Some(address)))
         { return None; }
-        Some((self.root_entity?, *self.source_entities.first()?))
+        match &self.resolution {
+            PlacementMeshResolution::Failed(reason) => Some(reason),
+            PlacementMeshResolution::Missing => Some("当前实例缺少选中的网格图元"),
+            _ => None,
+        }
     }
 
     /// 完整解析的直接图元属于唯一活动摆放根；调用方还须核对实体标记及来源版本。
@@ -214,7 +230,7 @@ impl SelectedPlacementViewportState {
     pub(crate) fn exact_primitive(&self, scene: &SceneId, selection: &EditorGltfMeshSelection) -> Option<Entity> {
         let identity = self.resolved_identity.as_ref()?;
         if self.previewing
-            || identity.whole_instance || &identity.scene_id != scene || selection.orphaned_water_binding
+            || identity.whole_instance || &identity.scene_id != scene
             || match identity.unnamed_mesh {
                 Some(address) => selection.node_index.zip(selection.mesh_index) != Some(address),
                 None => !selection.valid,
@@ -252,7 +268,7 @@ impl SelectedPlacementViewportState {
     pub(crate) fn request_selected_focus(&mut self, editor: &SceneEditorState, browser: &EditorGltfBrowserState,
         session: &EditorAuthoringSession, candidates: &LayerCandidateState) -> bool {
         let Some(info) = selected_placement_mesh_info(editor, browser, session, candidates, true) else { return false; };
-        if !info.valid || info.orphaned { return false; }
+        if !info.valid { return false; }
         self.focus_request = Some(info.identity);
         true
     }
@@ -333,7 +349,6 @@ pub(super) fn selected_placement_mesh_info(
                 mesh_name: String::new(),     // 不限制部件名称。
             },
             valid: true,     // 后续活动根继续验证。
-            orphaned: false, // 不冒充失效水绑定。
         });
     }
     let selection = if ignore_hover { browser.selection.as_ref() }
@@ -345,7 +360,6 @@ pub(super) fn selected_placement_mesh_info(
     Some(SelectedPlacementMeshInfo {
         identity: SelectedPlacementMeshIdentity::from_selection(&draft.scene_id, selection, unnamed_mesh),
         valid: selection.valid || unnamed_mesh.is_some(),
-        orphaned: selection.orphaned_water_binding, // 失效水绑定只能由属性区清除。
     })
 }
 
@@ -475,7 +489,7 @@ mod tests {
             mesh_index: Some(0),                   // 诊断索引不参与身份比较。
             node_index: None,
             valid: true,                           // 测试目标允许世界解析。
-            orphaned_water_binding: false, empty_source_folder: false,         // 不是失效作者绑定。
+            empty_source_folder: false,
         }
     }
 

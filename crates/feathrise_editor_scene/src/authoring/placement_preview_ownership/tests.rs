@@ -9,7 +9,7 @@ use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord, S
 use crate::authoring::resources::PlacementPreviewHandoffSnapshot;
 use crate::authoring::water_handoff::schedule_placement_preview_cleanup;
 use crate::authoring::{WaterFileHandoff, cleanup_placement_handoff_previews, spawn_placement_preview};
-use crate::ui::placement_water::{register_placement_instance_root, unregister_placement_instance_root};
+use crate::ui::placement_instances::{register_placement_instance_root, unregister_placement_instance_root};
 
 fn record() -> ScenePlacementRecord {
     ScenePlacementRecord {
@@ -27,7 +27,6 @@ fn record() -> ScenePlacementRecord {
         terrain_offset: 0.0,
         yaw_degrees: 0.0,
         scale: [1.0; 3],
-        water_surfaces: Vec::new(),
     }
 }
 
@@ -42,7 +41,6 @@ fn fixture_with_visibility(record: &ScenePlacementRecord, propagate_visibility: 
     draft.manifest.id = map.clone();
     draft.placements.scene_id = map.clone();
     draft.placements.placements = vec![record.clone()];
-    draft.placement_water_surface_count = record.water_surfaces.len();
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
     if propagate_visibility {

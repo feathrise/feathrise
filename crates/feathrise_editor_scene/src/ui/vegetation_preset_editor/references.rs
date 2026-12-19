@@ -109,7 +109,7 @@ pub(super) struct DraftCapture {
 }
 
 impl DraftCapture {
-    /// 分帧借用实际画布，快照中没有 R8、模型表面或完整场景。调用者冻结作者修订。
+    /// 分帧借用实际画布，快照中没有 R8或完整场景。调用者冻结作者修订。
     pub(super) fn advance(&mut self, session: &EditorAuthoringSession, documents: Option<&SceneDocuments>,
         names: &BTreeSet<String>, mut budget: usize) -> bool {
         while budget > 0 {

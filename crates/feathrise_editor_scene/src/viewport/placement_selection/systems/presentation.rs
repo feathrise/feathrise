@@ -98,8 +98,6 @@ pub(crate) fn sync_selected_placement_viewport(
 
     let status = if !info.valid {
         label("引用无效，无法高亮", "Invalid reference, cannot highlight")
-    } else if info.orphaned {
-        label("源网格已删除，仅可清除旧绑定", "Source mesh removed, clear the old binding")
     } else {
         match &selection.resolution {
             PlacementMeshResolution::WaitingForRoot => label("等待当前活动实例", "Waiting for active instance"),

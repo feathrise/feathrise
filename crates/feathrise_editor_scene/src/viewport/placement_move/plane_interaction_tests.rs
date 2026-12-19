@@ -121,7 +121,6 @@ fn plane_drag_previews_both_axes_and_releases_one_complete_history_entry() {
                 let after = draft_record(&app);
                 assert!(Vec3::from_array(after.translation).distance(expected) < 0.002);
                 assert_eq!(after.terrain_offset, before.terrain_offset);
-                assert_eq!(after.water_surfaces, before.water_surfaces);
                 assert_eq!(after.scale, before.scale);
                 assert_eq!(after.yaw_degrees, before.yaw_degrees);
                 let session = app.world().resource::<EditorAuthoringSession>();
@@ -206,7 +205,6 @@ fn plane_motion_samples_new_xz_on_a_slope_and_preserves_terrain_offset() {
     before.terrain_offset = 2.0;
     before.translation[1] = 17.0;
     draft.placements.placements.push(before.clone());
-    draft.placement_water_surface_count = 1;
     app.world_mut()
         .resource_mut::<EditorAuthoringSession>()
         .draft = Some(draft);

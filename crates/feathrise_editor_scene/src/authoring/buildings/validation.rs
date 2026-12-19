@@ -24,7 +24,7 @@ use crate::ui::building_presets::{BuildingPlacementControls, BuildingPresetEdito
 use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 已有建筑采用前复核完整实例仍被选中。
 use crate::ui::placement_transform::{PlacementTransformInputState, sync_placement_record_world}; // 已武装移动操作独占下一次左键；成功变换复用统一根同步。
-use crate::ui::placement_water::PlacementInstanceIndex; // 稳定ID只定向少量活动根。
+use crate::ui::placement_instances::PlacementInstanceIndex; // 稳定ID只定向少量活动根。
 
 const FOUNDATION_HEIGHT_EPSILON: f32 = 0.005; // JSON毫米级输入允许五毫米浮点与量化采样误差。
 const QUARTER_TURN_EPSILON: f32 = 0.001; // 首期建筑朝向只接受九十度整数档。

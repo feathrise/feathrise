@@ -64,7 +64,6 @@ pub fn test_heightfield_draft(heights: Arc<Vec<u16>>) -> EditorSceneDraft {
             scene_id: scene_id.clone(),
             ..Default::default()
         },
-        placement_water_surface_count: 0,
         portals: ScenePortalsAsset {
             scene_id,
             ..Default::default()

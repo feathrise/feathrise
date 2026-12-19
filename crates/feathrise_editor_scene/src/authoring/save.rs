@@ -14,7 +14,7 @@ use feathrise_scene_content::{
 use feathrise_scene::{
     DynamicWaterRebuildRequest, DynamicWaterStatus,
     ScenePlacementRebuildRequest, ScenePlacementRuntimeStatus,
-}; // 保存地形、水域与摆放只接受公开正式运行时完成证据。
+};
 
 use super::resources::{
     DraftSaveTask, EditorAuthoringSession, GlobalEnvironmentAuthoringState,
@@ -77,14 +77,8 @@ use publish::{
     publish_saved_manifest_asset, publish_saved_vegetation_asset, publish_saved_water_asset,
 }; // 场景清单、植被与混合水网共享唯一正式句柄发布策略。
 use rollback::select_rollback_water_inputs; // 以IO启动快照筛选manifest/water/R8及兼容高度源恢复身份。
-#[cfg(test)]
-pub(crate) use start::{PlacementWaterSaveReadiness, placement_water_save_readiness};
 pub(super) use start::PlacementSaveCapture;
-pub(crate) use start::{
-    observe_added_placement_water_status, observe_removed_placement_water_status,
-    observe_replaced_placement_water_status, register_placement_water_evidence_root,
-    start_draft_save, unregister_placement_water_evidence_root,
-}; // 保存入口与证据生命周期observer从同一功能域导出，稳定帧不靠全量Query维护缓存。
+pub(crate) use start::start_draft_save;
 use surface_publish::SavedSurfacePublish; // 地表发布输入在清脏前冻结，与Clipmap作者源共用本批保存证据。
 #[cfg(test)]
 use transaction::{PreparedWrite, commit_with_replace_hook}; // 纯文件故障注入验证无缺席原子替换与整批回滚。
@@ -117,7 +111,7 @@ pub(crate) fn poll_draft_save(
     mut editor: ResMut<SceneEditorState>,
     mut environment_publish: SaveEnvironmentPublish, // 联合事务成功后才发布全局值，并显式重载稳定正式资产路径。
     registry: Option<Res<SceneContentRegistry>>, // 已登记句柄允许保存结果在主线程立即替换摆放、植被和水域缓存。
-    mut placements: ResMut<Assets<ScenePlacementsAsset>>, // 网格赋水保存后立即触发正式显式实例候选重建。
+    mut placements: ResMut<Assets<ScenePlacementsAsset>>, // 保存后发布最新的摆放资产。
     mut portal_publish: PortalSavePublish, // 传送资产、正式修订和预览门合并后保持Bevy参数预算。
     mut surfaces: ResMut<Assets<SceneSurfaceAsset>>, // 地表定义真实变化时只替换目录持有的唯一正式句柄。
     mut vegetations: ResMut<Assets<SceneVegetationAsset>>, // 切换场景前同步作者结构并产生唯一Modified事件。

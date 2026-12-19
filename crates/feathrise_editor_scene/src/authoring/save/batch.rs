@@ -30,7 +30,7 @@ use super::write_helpers::{
 }; // R16编码、自定义water JSON与目录新快照。
 use feathrise_scene_content::SceneTerrainKind; // Clipmap三维补片和地表写入共用地形类型约束。
 
-/// 在任何stage或正式文件替换前完整验证摆放文档与整网格水体引用。
+/// 在任何stage或正式文件替换前完整验证摆放文档及院落引用。
 #[cfg(test)]
 fn validate_placements(
     document: &ScenePlacementsAsset, // 即将进入事务stage的完整摆放文档。
@@ -45,12 +45,9 @@ pub(in crate::authoring) fn validate_placements_by_source(document: &ScenePlacem
         return Err(format!("场景{scene_id}摆放文档的版本或场景身份不一致")); // 错图或旧格式不能进入同一场景的原子保存批次。
     }
     document
-        .validate_water_surfaces()
-        .map_err(|error| format!("场景{scene_id}的整网格水体文档无效：{error}"))?; // 单项格式与全图256绑定预算在任何文件stage前复用公共纯校验。
-    document
         .validate_courtyards()
         .map_err(|error| format!("场景{scene_id}的院落成员文档无效：{error}"))?; // 同一副本的预设、锚点与成员身份必须在任何保存stage前一致。
-    let mut placement_ids = BTreeSet::new(); // 水体覆盖内嵌于实例，先保证实例身份本身唯一。
+    let mut placement_ids = BTreeSet::new(); // 确保同一场景的摆放实例身份唯一。
     let mut terrain_patches = 0;
     let mut terrain_holes = 0;
     for placement in &document.placements {
@@ -74,7 +71,7 @@ pub(in crate::authoring) fn validate_placements_by_source(document: &ScenePlacem
             return Err("场景三维地形实例超过32项预算".into());
         }
     }
-    Ok(()) // 文档与全部内嵌水体覆盖都可安全序列化和正式采用。
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -708,7 +705,7 @@ fn surface_write_changes(
     (definition_changed, weights_dirty) // 高度保存不会再借定义JSON或权重KTX2制造伪热更新。
 }
 
-/// 模型样本分块和原有二维R8进入同一保存事务，引用文档最后提交，失败仍完整回滚。
+/// 地形密度、作者 R8 与植被图层描述进入同一保存事务。
 fn prepare_vegetation_writes<'a>(
     root: &Path,
     folder: &str,
@@ -727,19 +724,11 @@ fn prepare_vegetation_writes<'a>(
         }
     }
     prepare_vegetation_layer_writes(root, source, vegetation, writes)?;
-    let (metadata, blocks) = feathrise_scene_content::prepare_model_vegetation_blocks(folder, vegetation)?;
-    for (path, bytes) in blocks {
-        writes.push(PreparedWrite::new(super::super::files::safe_scene_private_asset_path(root, folder, &path)?, bytes));
-    }
     let path = root.join(folder).join(SCENE_VEGETATION_FILE_NAME);
-    let bytes = super::transaction::encode_json_bytes(&path, &metadata)?;
+    let bytes = super::transaction::encode_json_bytes(&path, vegetation)?;
     writes.push(PreparedWrite::new(path, bytes));
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "model_vegetation_tests.rs"]
-mod model_vegetation_tests;
 
 fn prepare_vegetation_layer_writes<'a>(
     root: &std::path::Path,

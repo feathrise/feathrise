@@ -66,7 +66,7 @@ pub(super) struct Capture {
     pub boundaries: Option<SceneBoundariesAsset>,
     pub active: CanvasCapture,
     pub root_water: WaterCapture,
-    pub root_vegetation: Option<(SceneVegetationAsset, BTreeMap<String, Arc<Vec<u8>>>)>,
+    pub root_vegetation: Option<SceneVegetationAsset>,
     pub stored: Vec<Arc<TerrainCanvas>>,
     pub heights: Vec<(Option<TerrainId>, SparseHeightLiveSnapshot)>,
     pub global: Option<WorldEnvironmentAsset>,
@@ -157,8 +157,7 @@ impl Capture {
             boundaries_done: false,
             active: CanvasCapture::new(draft),
             root_water: WaterCapture::new(root.water),
-            root_vegetation: container.then(|| root_vegetation.and_then(|source|
-                source.vegetation.map(|definition| (definition.clone(), source.densities.clone())))).flatten(),
+            root_vegetation: root_vegetation.filter(|_| container).and_then(|source| source.vegetation.cloned()),
             stored: Vec::new(),
             stored_cursor: None,
             stored_done: false,
@@ -183,7 +182,6 @@ impl Capture {
             &draft.manifest.asset_roots,
             RECORDS_PER_FRAME,
         );
-        // 整网格水体覆盖没有数量上限；记录头与覆盖分别限额，不能整条 clone 可变长记录。
         let placements_done = append_placements(
             &mut self.placements.placements,
             &draft.placements.placements,
@@ -292,58 +290,16 @@ fn append_placements(
     target: &mut Vec<ScenePlacementRecord>,
     source: &[ScenePlacementRecord],
 ) -> Result<bool, String> {
-    let mut index = target.len();
-    if target
-        .last()
-        .is_some_and(|last| last.water_surfaces.len() < source[index - 1].water_surfaces.len())
-    {
-        index -= 1;
+    let end = (target.len() + RECORDS_PER_FRAME).min(source.len());
+    let batch = &source[target.len()..end];
+    // 复制本帧记录前校验地形洞口，避免将格式越界的草稿带入快照。
+    if let Some(record) = batch.iter().find(|record| {
+        record.terrain_patch.as_ref().is_some_and(|patch| patch.cutouts.len() > MAX_TERRAIN_CUTOUTS)
+    }) {
+        return Err(format!("摆放 {} 的地形洞口超过正式格式预算", record.id));
     }
-    let mut surface_budget = 16;
-    for _ in 0..RECORDS_PER_FRAME {
-        let Some(record) = source.get(index) else {
-            return Ok(true);
-        };
-        if index == target.len() {
-            // 洞口格式仍有32个的真实固定上限，损坏草稿在复制前失败关闭。
-            if record
-                .terrain_patch
-                .as_ref()
-                .is_some_and(|patch| patch.cutouts.len() > MAX_TERRAIN_CUTOUTS)
-            {
-                return Err(format!("摆放 {} 的地形洞口超过正式格式预算", record.id));
-            }
-            target.push(ScenePlacementRecord {
-                collision_layer: record.collision_layer, mesh_lod: record.mesh_lod,
-                terrain_binding: record.terrain_binding.clone(),
-                editor: record.editor.clone(),
-                terrain_patch: record.terrain_patch.clone(),
-                id: record.id.clone(),
-                asset_path: record.asset_path.clone(),
-                asset_target: record.asset_target.clone(),
-                building_preset_id: record.building_preset_id.clone(),
-                courtyard: record.courtyard.clone(),
-                translation: record.translation,
-                height_mode: record.height_mode,
-                terrain_offset: record.terrain_offset,
-                yaw_degrees: record.yaw_degrees,
-                scale: record.scale,
-                water_surfaces: Vec::new(),
-            });
-        }
-        let output = &mut target[index].water_surfaces;
-        let before = output.len();
-        append(output, &record.water_surfaces, surface_budget);
-        surface_budget -= output.len() - before;
-        if output.len() != record.water_surfaces.len() {
-            return Ok(false);
-        }
-        index += 1;
-        if surface_budget == 0 {
-            break;
-        }
-    }
-    Ok(index == source.len())
+    target.extend_from_slice(batch);
+    Ok(end == source.len())
 }
 
 fn manifest_without_roots(source: &SceneManifestAsset) -> SceneManifestAsset {
@@ -387,11 +343,10 @@ impl CanvasCapture {
                 .vegetation
                 .as_ref()
                 .map(|vegetation| SceneVegetationAsset {
-                    model_surfaces: vegetation.model_surfaces.clone(),
                     schema_version: vegetation.schema_version,
                     scene_id: vegetation.scene_id.clone(),
                     layers: Vec::new(),
-                    authoring: if vegetation.model_surfaces.is_empty() { None } else { vegetation.authoring.clone() },
+                    authoring: None,
                 }),
             densities: BTreeMap::new(),
             water: WaterCapture::new(draft.water.as_ref()),
@@ -435,7 +390,7 @@ impl CanvasCapture {
             indices: canvas.surface_indices.clone(),
             puddles: canvas.puddle_mask.clone(),
             vegetation: canvas.vegetation.clone().map(|mut vegetation| {
-                if vegetation.model_surfaces.is_empty() { vegetation.authoring = None; }
+                vegetation.authoring = None;
                 vegetation
             }),
             densities: canvas.vegetation_densities.clone(),
@@ -560,30 +515,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_placement_with_many_mesh_water_bindings_cannot_bypass_the_frame_budget() {
-        let mut record: ScenePlacementRecord = serde_json::from_value(serde_json::json!({
-            "id": "many-water-meshes", "asset_path": "scenes/example.glb",
+    fn placement_records_are_copied_in_frame_sized_batches() {
+        let record: ScenePlacementRecord = serde_json::from_value(serde_json::json!({
+            "id": "sample", "asset_path": "scenes/example.glb",
             "translation": [0.0, 0.0, 0.0], "yaw_degrees": 0.0, "scale": [1.0, 1.0, 1.0]
         }))
         .unwrap();
-        record.water_surfaces = (0..517)
-            .map(|index| ScenePlacementWaterSurface {
-                mesh_index: index,
-                node_path: vec![format!("node-{index}")],
-                mesh_name: format!("mesh-{index}"),
-                kind: ScenePlacementWaterKind::Horizontal,
-                flow_speed: 1.0,
-                height_offset: 0.0,
-            })
-            .collect();
-        let source = [record];
+        let source = vec![record; RECORDS_PER_FRAME + 1];
         let mut output = Vec::new();
         assert!(!append_placements(&mut output, &source).unwrap());
-        assert_eq!(output[0].water_surfaces.len(), 16);
-        for _ in 0..31 {
-            assert!(!append_placements(&mut output, &source).unwrap());
-        }
-        assert_eq!(output[0].water_surfaces.len(), 512);
+        assert_eq!(output.len(), RECORDS_PER_FRAME);
         assert!(append_placements(&mut output, &source).unwrap());
         assert_eq!(output, source);
     }

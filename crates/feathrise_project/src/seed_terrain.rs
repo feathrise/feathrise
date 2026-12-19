@@ -46,7 +46,6 @@ pub(super) fn create(root: &Path) -> Result<SceneTerrainObject, String> {
         root,
         &format!("{folder}/{SCENE_VEGETATION_FILE_NAME}"),
         &SceneVegetationAsset {
-            model_surfaces: Vec::new().into(),
             schema_version: SCENE_SCHEMA_VERSION,
             scene_id: map.clone(),
             layers: vec![],

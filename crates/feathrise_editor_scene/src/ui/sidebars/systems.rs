@@ -7,7 +7,6 @@ use crate::ui::theme as colors; // 活动页签与悬停沿用统一铜金反馈
 use crate::authoring::EditorAuthoringSession; // 上下文显隐读取当前草稿中真实对象数量。
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 页签不得穿透数值拖动，工具变化来自独立编辑器状态。
 use crate::types::EditorTool; // 固定工具到左页的产品映射。
-use crate::ui::gltf_browser::EditorGltfBrowserState; // 任意有效或失效网格选择都应保留属性清除入口。
 
 use super::*; // 页签、帮助和上下文marker均由侧栏模块私有共享。
 
@@ -292,14 +291,12 @@ pub(crate) struct SidebarContext {
     water_network_selected: bool,
     vegetation_count: usize,
     vegetation_selected: bool,
-    placement_selected: bool,
 }
 
 /// 从作者草稿和会话选择计算上下文，不读取或写入磁盘。
 fn sidebar_context(
     editor: &SceneEditorState,
     session: &EditorAuthoringSession,
-    browser: &EditorGltfBrowserState,
 ) -> SidebarContext {
     let water = session
         .draft
@@ -318,7 +315,6 @@ fn sidebar_context(
         editor,
         [still_count, river_count, waterfall_count],
         vegetation_count,
-        browser.selection.as_ref().is_some_and(|mesh| !mesh.is_source_folder()),
     )
 }
 
@@ -327,7 +323,6 @@ fn sidebar_context_from_counts(
     editor: &SceneEditorState,
     water_counts: [usize; 3], // 依次为静水、河流和瀑布数量。
     vegetation_count: usize,  // 当前作者层真实数量。
-    placement_selected: bool, // 有效或失效场景树网格选择都为true。
 ) -> SidebarContext {
     let [still_count, river_count, waterfall_count] = water_counts;
     SidebarContext {
@@ -341,16 +336,14 @@ fn sidebar_context_from_counts(
         vegetation_count,
         vegetation_selected: vegetation_count > 0
             && editor.selected_vegetation_layer < vegetation_count,
-        placement_selected, // 失效引用也保留清除与诊断入口。
     }
 }
 
-/// 使水域、植被和场景网格属性严格跟随当前真实选择。
+/// 使水域和植被属性严格跟随当前真实选择。
 pub(crate) fn sync_editor_sidebar_context(
     selection: Option<Res<crate::viewport::LayerCandidateState>>,
     editor: Res<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
-    browser: Res<EditorGltfBrowserState>,
     mut previous: Local<Option<SidebarContext>>, // 视口光标高频变化不应重复写静态上下文Node。
     mut contexts: ParamSet<(
         Query<&mut Node, With<SceneEditorWaterListActions>>,
@@ -359,17 +352,16 @@ pub(crate) fn sync_editor_sidebar_context(
         Query<&mut Node, With<SceneEditorWaterSelectionDetails>>,
         Query<&mut Node, With<SceneEditorVegetationListActions>>,
         Query<&mut Node, With<SceneEditorVegetationSelectionProperties>>,
-        Query<&mut Node, With<SceneEditorPlacementSelectionProperties>>,
     )>, // ParamSet明确这些静态容器即使误挂多个marker也按顺序独占Node写访问。
 ) {
-    let mut context = sidebar_context(&editor, &session, &browser);
+    let mut context = sidebar_context(&editor, &session);
     // 选择模式下工具已恢复 Inspect，属性类别仍来自正式水域身份。
     if let Some(crate::viewport::LayerTarget::Water(kind, _)) = selection.as_ref().and_then(|state| state.selected.as_ref()) {
         context.still_water_selected = *kind == crate::types::WaterAuthoringFeatureKind::StillWater;
         context.water_network_selected = !context.still_water_selected;
     }
     if *previous == Some(context) {
-        return; // 只有对象数量、选择类别或场景树选择真正变化时更新七个容器。
+        return; // 仅在对象数量或选择类别变化时更新容器。
     }
     *previous = Some(context); // 首帧None确保BSN默认Display得到一次正式收口。
     for mut node in &mut contexts.p0() {
@@ -389,9 +381,6 @@ pub(crate) fn sync_editor_sidebar_context(
     }
     for mut node in &mut contexts.p5() {
         node.display = display_if(context.vegetation_selected); // 无有效选择不显示专业属性。
-    }
-    for mut node in &mut contexts.p6() {
-        node.display = display_if(context.placement_selected); // 没有网格选择时整个属性区收起。
     }
 }
 
@@ -536,23 +525,22 @@ mod tests {
     #[test]
     fn context_distinguishes_zero_still_river_waterfall_and_selection_validity() {
         let mut editor = SceneEditorState::default();
-        let empty = sidebar_context_from_counts(&editor, [0, 0, 0], 0, false);
+        let empty = sidebar_context_from_counts(&editor, [0, 0, 0], 0);
         assert_eq!(empty.water_count, 0);
         assert!(!empty.still_water_selected && !empty.water_network_selected);
-        assert!(!empty.vegetation_selected && !empty.placement_selected);
+        assert!(!empty.vegetation_selected);
 
         editor.tool = EditorTool::Water;
-        assert!(sidebar_context_from_counts(&editor, [1, 1, 1], 1, true).still_water_selected);
+        assert!(sidebar_context_from_counts(&editor, [1, 1, 1], 1).still_water_selected);
         editor.tool = EditorTool::RiverSpline;
-        assert!(sidebar_context_from_counts(&editor, [1, 1, 1], 1, true).water_network_selected);
+        assert!(sidebar_context_from_counts(&editor, [1, 1, 1], 1).water_network_selected);
         editor.tool = EditorTool::Waterfall;
-        let waterfall = sidebar_context_from_counts(&editor, [1, 1, 1], 1, true);
+        let waterfall = sidebar_context_from_counts(&editor, [1, 1, 1], 1);
         assert!(waterfall.water_network_selected);
         assert!(waterfall.vegetation_selected); // 有效第零层允许显示植被选择属性。
-        assert!(waterfall.placement_selected); // 失效绑定也由调用方以已有选择传入true。
 
         editor.selected_waterfall = 1;
-        assert!(!sidebar_context_from_counts(&editor, [1, 1, 1], 0, false).water_network_selected); // 越界索引不伪造瀑布属性上下文。
+        assert!(!sidebar_context_from_counts(&editor, [1, 1, 1], 0).water_network_selected); // 越界索引不伪造瀑布属性上下文。
     }
 
     #[test]

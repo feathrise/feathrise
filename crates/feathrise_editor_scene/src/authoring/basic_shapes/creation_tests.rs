@@ -57,9 +57,9 @@ fn author_identity_reopened_legacy_cuboid_keeps_original_through_create_undo_red
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().reset_all();
     app.world_mut().resource_mut::<SceneEditorState>().tool = crate::types::EditorTool::Inspect;
     crate::viewport::placement_move::interaction_tests::batch_undo_resources(&mut app);
-    app.init_resource::<crate::ui::placement_water::PlacementInstanceIndex>()
-        .add_observer(crate::ui::placement_water::register_placement_instance_root)
-        .add_observer(crate::ui::placement_water::unregister_placement_instance_root);
+    app.init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>()
+        .add_observer(crate::ui::placement_instances::register_placement_instance_root)
+        .add_observer(crate::ui::placement_instances::unregister_placement_instance_root);
     let original: ScenePlacementRecord = serde_json::from_value(serde_json::json!({
         "id": "placement-2-1", "asset_path": "", "translation": [4.0, 1.0, 0.0],
         "asset_target": ScenePlacementAssetTarget::DEFAULT_CUBOID,
@@ -313,7 +313,7 @@ fn relocation_app() -> (App, Entity) {
         .resource_mut::<ButtonInput<MouseButton>>()
         .reset_all();
     app.init_resource::<crate::ui::building_presets::BuildingPlacementControls>()
-        .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>()
+        .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>()
         .init_resource::<crate::viewport::VegetationGroundCursor>()
         .add_message::<crate::authoring::buildings::BuildingEditRequest>()
         .insert_resource(crate::resources::SceneEditorViewportState {

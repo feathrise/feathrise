@@ -6,7 +6,7 @@ use crate::{
     authoring::EditorAuthoringSession,
     resources::SceneEditorState,
     ui::{
-        placement_water::PlacementInstanceIndex,
+        placement_instances::PlacementInstanceIndex,
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
         scene_context_menu::{SceneObjectKey, SceneObjectTarget},
     },

@@ -344,16 +344,6 @@ pub struct DisplayedModelDocument {
     pub complete_root: bool,
 }
 
-/// 临时表面复用原节点与姿态，不将手势候选冒认为已提交的文档版本。
-#[derive(Debug)]
-pub struct DisplayedModelGesture {
-    pub document: Arc<super::data::AnimationDocument>,
-    pub node: usize,
-    pub entity: Entity,
-    pub world: Mat4,
-    pub ticket: u64,
-}
-
 /// 只证明建模基础几何可用于拾取；临时静态显示不认领完整蒙皮文档。
 #[derive(Debug)]
 pub struct DisplayedModelingBase {
@@ -371,19 +361,6 @@ pub struct FailedModelingBase {
     pub entity: Entity,
     pub world: Mat4,
     pub error: String,
-}
-
-#[derive(Debug)]
-pub enum ModelGestureStatus { Pending, Visible, Unchanged, Failed(String) }
-
-#[derive(Debug)]
-pub struct ModelGestureReceipt {
-    pub document: Arc<super::data::AnimationDocument>,
-    pub node: usize,
-    pub entity: Entity,
-    pub world: Mat4,
-    pub ticket: u64,
-    pub status: ModelGestureStatus,
 }
 
 /// GLB/GLTF文件会话把目录、目标和互斥预览实体绑定到同一代身份。
@@ -527,8 +504,6 @@ pub struct AssetPreviewState {
     pub modeling_surface_active: bool, // 基础姿态切换和准备期间不能认领完整蒙皮画面。
     pub modeling_surface: Option<DisplayedModelingBase>, // 基础图元与冻结节点、姿态完全一致后才允许建模拾取。
     pub modeling_surface_failure: Option<FailedModelingBase>,
-    pub displayed_gesture: Option<DisplayedModelGesture>, // 同一节点的临时表面已可见，冻结文档仍是手势基准。
-    pub gesture_receipt: Option<ModelGestureReceipt>, // 待显示、无变化或失败都与明确手势票据绑定。
     pub next_model_generation: u64,              // 文件选择与热更新共用的迟到结果身份。
     pub camera: Option<Entity>,                  // 固定离屏相机，从不接管主相机。
     pub light: Option<Entity>,                   // 固定预览灯光，与相机共享专层。
@@ -576,19 +551,6 @@ impl AssetPreviewState {
         self.modeling_surface_result(document, node, entity, world)?.err()
     }
 
-    pub fn gesture_status(&self, document: &Arc<super::data::AnimationDocument>, node: usize,
-        entity: Entity, world: Mat4, ticket: u64) -> Option<&ModelGestureStatus> {
-        let receipt = self.gesture_receipt.as_ref()?;
-        (Arc::ptr_eq(&receipt.document, document) && receipt.node == node && receipt.entity == entity
-            && receipt.world == world && receipt.ticket == ticket).then_some(&receipt.status)
-    }
-
-    pub fn displayed_gesture_matches(&self, document: &Arc<super::data::AnimationDocument>, node: usize,
-        entity: Entity, world: Mat4, ticket: u64) -> bool {
-        self.displayed_gesture.as_ref().is_some_and(|gesture| Arc::ptr_eq(&gesture.document, document)
-            && gesture.node == node && gesture.entity == entity && gesture.world == world && gesture.ticket == ticket)
-    }
-
     pub fn scene_tool_active(&self) -> bool {
         self.scene_tool_layer.is_some() && self.scene_animation_tab.is_some() && self.scene_animation_tab == self.selected_tab
     }
@@ -602,7 +564,7 @@ impl AssetPreviewState {
     pub fn displayed_model_document(&self, document: &Arc<super::data::AnimationDocument>) -> Option<&DisplayedModelDocument> {
         let displayed = self.displayed_document.as_ref()?;
         let model = self.model.as_ref()?;
-        (self.displayed_gesture.is_none() && !self.modeling_surface_active
+        (!self.modeling_surface_active
             && displayed.valid && displayed.complete_root && Arc::ptr_eq(&displayed.document, document)
             && self.scene_root() == Some(displayed.root)
             && model.generation == displayed.generation

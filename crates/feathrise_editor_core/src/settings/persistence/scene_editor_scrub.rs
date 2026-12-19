@@ -18,10 +18,6 @@ pub struct SceneEditorScrubSensitivitySettings {
     #[serde(default = "default_scene_editor_scrub_sensitivity")]
     pub water_level: f32, // 静止水位的米制线性拖动倍率。
     #[serde(default = "default_scene_editor_scrub_sensitivity")]
-    pub mesh_water_flow_speed: f32, // Blender整网格水体流速的线性拖动倍率。
-    #[serde(default = "default_scene_editor_scrub_sensitivity")]
-    pub mesh_water_height_offset: f32, // Blender整网格水体世界高度偏移的米制拖动倍率。
-    #[serde(default = "default_scene_editor_scrub_sensitivity")]
     pub placement_translation: f32, // 显式资产三轴世界平移共用的米制拖动倍率。
     #[serde(default = "default_scene_editor_scrub_sensitivity")]
     pub placement_rotation: f32, // 显式资产Y轴旋转角的拖动倍率。
@@ -95,8 +91,6 @@ impl Default for SceneEditorScrubSensitivitySettings {
             brush_strength: default_scene_editor_scrub_sensitivity(), // 默认每像素使用标准百分比增量。
             terrain_speed: default_scene_editor_scrub_sensitivity(), // 默认保留字段声明的标准指数手感。
             water_level: default_scene_editor_scrub_sensitivity(),   // 默认每像素调整标准米制增量。
-            mesh_water_flow_speed: default_scene_editor_scrub_sensitivity(), // 默认使用流速字段的标准线性增量。
-            mesh_water_height_offset: default_scene_editor_scrub_sensitivity(), // 默认使用世界高度字段的标准米制增量。
             placement_translation: default_scene_editor_scrub_sensitivity(), // 默认使用显式资产世界平移的标准米制增量。
             placement_rotation: default_scene_editor_scrub_sensitivity(), // 默认使用显式资产Y轴角度的标准增量。
             placement_scale: default_scene_editor_scrub_sensitivity(), // 默认使用显式资产三轴缩放的标准增量。
@@ -141,10 +135,6 @@ struct SceneEditorScrubSensitivitySettingsSerde {
     terrain_speed: f32, // 旧配置缺少时补一倍雕刻速度手感。
     #[serde(default = "default_scene_editor_scrub_sensitivity")]
     water_level: f32, // 旧配置缺少时补一倍静止水位手感。
-    #[serde(default = "default_scene_editor_scrub_sensitivity")]
-    mesh_water_flow_speed: f32, // 旧配置缺少时补一倍整网格水流速手感。
-    #[serde(default = "default_scene_editor_scrub_sensitivity")]
-    mesh_water_height_offset: f32, // 旧配置缺少时补一倍整网格水高度手感。
     #[serde(default = "default_scene_editor_scrub_sensitivity")]
     placement_translation: f32, // 旧配置缺少时补一倍显式资产平移手感。
     #[serde(default = "default_scene_editor_scrub_sensitivity")]
@@ -204,8 +194,6 @@ impl From<SceneEditorScrubSensitivitySettingsSerde> for SceneEditorScrubSensitiv
             brush_strength: source.brush_strength, // 复制笔刷强度倍率。
             terrain_speed: source.terrain_speed, // 复制雕刻速度倍率。
             water_level: source.water_level,   // 复制静止水位倍率。
-            mesh_water_flow_speed: source.mesh_water_flow_speed, // 复制整网格水流速倍率。
-            mesh_water_height_offset: source.mesh_water_height_offset, // 复制整网格水高度倍率。
             placement_translation: source.placement_translation, // 复制显式资产平移倍率。
             placement_rotation: source.placement_rotation, // 复制显式资产旋转倍率。
             placement_scale: source.placement_scale, // 复制显式资产缩放倍率。

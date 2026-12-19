@@ -82,6 +82,12 @@ pub(crate) struct TreeItemBinding {
 }
 
 impl TreeItemBinding {
+    /// 折叠目录只换行修订。持续的建模、形态键操作绑定实际文件实例，行命令仍核对完整修订。
+    pub(crate) fn same_model(&self, other: &Self) -> bool {
+        self.asset_root == other.asset_root && self.path == other.path
+            && self.tab == other.tab && self.generation == other.generation
+    }
+
     pub(crate) fn matches(
         &self, asset_root: &Path, media: &AssetPreviewWorkspace, tab: PresetWorkspaceTab, preview: &AssetPreviewState,
     ) -> bool {

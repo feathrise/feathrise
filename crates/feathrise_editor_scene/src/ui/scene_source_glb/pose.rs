@@ -109,7 +109,7 @@ pub(in crate::ui) struct AdoptNodeSnapshot;
 type NodeRead = (Transform, Mat4, SourceMeshProperties, Option<feathrise_editor_animation_model::data::MeshGeometry>, String);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SourcePublication {
+pub(crate) enum SourcePublication {
     Draft,
     Scene(AssetId<WorldAsset>, u64),
 }
@@ -192,6 +192,12 @@ impl Inspector {
 
     pub(super) fn identity(&self) -> Option<(&SceneObjectTarget, &str)> {
         Some((self.displayed.as_ref()?, self.content_hash.as_deref()?))
+    }
+
+    /// 只把本次请求、同一源版本的读取失败交给等待中的建模工具。
+    pub(crate) fn read_failure(&self, target: &SceneObjectTarget, publication: Option<SourcePublication>) -> Option<&str> {
+        if self.displayed.as_ref() != Some(target) || self.requested_publication != publication { return None; }
+        self.read_error.as_deref()
     }
 
     /// 视口只借用已从源文件或当前草稿读到的节点局部姿势。
@@ -493,7 +499,7 @@ pub(crate) fn selected(browser: &EditorGltfBrowserState, editor: &SceneEditorSta
     })
 }
 
-pub(super) fn source_publication(
+pub(crate) fn source_publication(
     object: &SceneObjectTarget,
     browser: &EditorGltfBrowserState,
     session: &EditorAuthoringSession,

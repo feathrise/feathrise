@@ -2,15 +2,14 @@
 
 mod status; // 稳定态摘要与深行构建游标分离，避免主实现越过模块拆分阈值。
 
-use std::collections::BTreeMap; // 单实例最多64项水绑定先渐进建立稳定身份索引。
 use crate::ui::asset_icons;
 use super::{main_file::{MainRows, MainStep}, mounted::{FileRow, MountedFile}};
 
-use super::helpers::{asset_file_name, revalidate_selection, water_kind_label}; // 行文字和选择校验复用稳定身份规则。
+use super::helpers::{asset_file_name, revalidate_selection};
 use super::retirement::{BrowserRetiredGeneration, BrowserRetirementBudget, BrowserRetirementStep}; // 发布旧树和取消草稿都进入同一有界退役队列。
 use super::{
     CachedGltfAssetPhase, EditorGltfBrowserEntry, EditorGltfBrowserEntryKind,
-    EditorGltfBrowserState, EditorGltfMeshSelection,
+    EditorGltfBrowserState,
     MAX_GLTF_ENTRY_OPERATIONS_PER_FRAME, MAX_GLTF_ENTRY_PATH_SEGMENTS_PER_FRAME,
     MAX_GLTF_ENTRY_ROWS_PER_FRAME, MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME,
 }; // 所有硬预算和公开行类型集中在模块入口。
@@ -50,14 +49,10 @@ enum BrowserEntryBuildStage {
     /// 发布实例根并决定是否读取Ready网格。
     #[default]
     Placement,
-    /// 把当前实例最多64项作者水绑定按稳定身份渐进建立索引。
-    WaterBindingIndex(usize),
     /// GLB 目录按源文件的层级遍历，每个引用有自己的折叠状态。
     FileContent(usize),
     MainPlacement,
     DraftBuiltin(usize),
-    /// 真实网格已从索引移除命中项，逐条发布剩余失效绑定。
-    MissingWaterBinding,
 }
 
 /// 尚未发布的完整场景树草稿；每帧只推进固定操作和行数。
@@ -74,15 +69,12 @@ pub(super) struct BrowserEntriesBuild {
     signature_revision: u64,
     /// 当前正在处理的摆放签名索引。
     placement_index: usize,
-    /// 当前实例内部的根、网格或绑定阶段。
+    /// 当前实例内部的根或网格阶段。
     stage: BrowserEntryBuildStage,
     /// 完成前不暴露给固定UI行池的拥有型结果。
     entries: Vec<EditorGltfBrowserEntry>,
     created_index: Option<usize>,
     main_glb_entry_count: usize,
-    /// 当前实例尚未被真实网格命中的水绑定；真实网格阶段只做O(log 64)查找。
-    unmatched_water_bindings:
-        BTreeMap<(Vec<String>, String), (u32, feathrise_scene_content::ScenePlacementWaterKind)>,
 }
 
 impl BrowserEntriesBuild {
@@ -102,7 +94,6 @@ impl BrowserEntriesBuild {
             entries: Vec::with_capacity(state.signature.len()),
             created_index: None,
             main_glb_entry_count: 0,
-            unmatched_water_bindings: BTreeMap::new(), // 每个实例重新渐进填入最多64项绑定。
         }
     }
 
@@ -120,13 +111,6 @@ impl BrowserEntriesBuild {
         budget: &mut BrowserRetirementBudget,
     ) -> BrowserRetirementStep {
         if !self.entries.is_empty() { return budget.release_entry(&mut self.entries); }
-        if let Some(((path, mesh_name), _)) = self.unmatched_water_bindings.first_key_value() {
-            if !budget.try_charge_mesh_identity(path, mesh_name) {
-                return BrowserRetirementStep::Blocked;
-            }
-            self.unmatched_water_bindings.pop_first(); // 单个稳定身份受公共路径硬门约束。
-            return BrowserRetirementStep::Progressed;
-        }
         if !budget.try_charge(1, 0, 1024) { return BrowserRetirementStep::Blocked; }
         if !self.projection.retire_one() {
             return BrowserRetirementStep::Progressed;
@@ -144,14 +128,10 @@ pub(super) fn request_visible_entries_rebuild(state: &mut EditorGltfBrowserState
     state.status = "场景树：正在分帧构建，可见行完成后一次更新".to_owned(); // 旧活动行保持完整但输入系统会暂时拒绝点击。
 }
 
-/// 完成当前实例并清理只属于它的网格身份集合。
+/// 完成当前实例并切换到下一个根。
 fn advance_to_next_placement(build: &mut BrowserEntriesBuild) {
     build.placement_index = build.placement_index.saturating_add(1); // 精确推进一个活动签名索引。
     build.stage = BrowserEntryBuildStage::Placement; // 下一实例重新从根行开始。
-    debug_assert!(
-        build.unmatched_water_bindings.is_empty(),
-        "进入下一实例前必须已经逐项消费当前水绑定索引"
-    ); // 禁止用clear把最多64条深路径集中析构。
 }
 
 /// 可见行除了操作和行数，还必须显式限制深路径遍历及字符串复制量。
@@ -260,7 +240,7 @@ fn publish_completed_entries(
     state.retirement.enqueue_normal_reserved(retired); // release构建同样无条件转移旧树。
     let old_selection = state.selection.take(); // 避免同时借用状态和选择字段。
     state.selection = old_selection.and_then(|selection| {
-        revalidate_selection(state, selection, &state.duplicate_placement_ids) // 热更、释放和绑定结构换代后重新确认。
+        revalidate_selection(state, selection, &state.duplicate_placement_ids) // 热更、释放和源结构换代后重新确认。
     });
     state.status = idle_status(state); // 原子发布后恢复常规资产摘要。
     Ok(()) // 新树已完整发布且旧树进入有界退役。
@@ -282,11 +262,11 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
             return false;
         }
         let mut retired = BrowserRetiredGeneration::default();
-        retired.entries_build(Some(build)); // 过期深行和水绑定索引逐项释放。
+        retired.entries_build(Some(build)); // 过期深行和索引逐项释放。
         state.retirement.enqueue_normal_reserved(retired); // 不在debug_assert内隐藏所有权转移。
         build = BrowserEntriesBuild::new(state); // 签名已经原子换代，旧草稿不读取新索引。
     }
-    let mut operations = 0usize; // 根、网格和绑定检查全部计入固定预算。
+    let mut operations = 0usize; // 根和网格检查均计入固定预算。
     if build.revision != state.entries_revision {
         if !state.retirement.can_enqueue_normal() { state.entries_build = Some(build); return false; }
         let mut retired = BrowserRetiredGeneration::default();
@@ -459,37 +439,13 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
                 } else if file.is_none() {
                     advance_to_next_placement(&mut build);
                 } else {
-                    build.stage = BrowserEntryBuildStage::WaterBindingIndex(0);
-                }
-            }
-            BrowserEntryBuildStage::WaterBindingIndex(binding_index) => {
-                operations += 1; // 索引检查即使到达末尾也占一个固定操作。
-                let Some(binding) = placement.water_bindings.get(binding_index) else {
                     build.stage = BrowserEntryBuildStage::FileContent(0);
-                    continue;
-                };
-                if file.is_some_and(|source| source.find_mesh(&binding.node_path, &binding.mesh_name).is_some()) {
-                    // 文件夹折叠仅影响可见行，不能把其内部仍存在的水绑定误判为失效。
-                    build.stage = BrowserEntryBuildStage::WaterBindingIndex(binding_index + 1);
-                    continue;
                 }
-                let binding_bytes =
-                    path_string_bytes(&binding.node_path).saturating_add(binding.mesh_name.len()); // 索引键拥有路径和网格名副本。
-                if !copy_budget.try_charge(binding.node_path.len(), binding_bytes) {
-                    break; // 当前绑定保持未复制，下一Update从同一下标继续。
-                }
-                build.unmatched_water_bindings.insert(
-                    (binding.node_path.clone(), binding.mesh_name.clone()), // 稳定身份只复制一次进入有界索引。
-                    (binding.mesh_index, binding.kind), // 诊断索引和类别为Copy小值。
-                );
-                build.stage = BrowserEntryBuildStage::WaterBindingIndex(
-                    binding_index.saturating_add(1), // 精确推进一个作者绑定。
-                );
             }
             BrowserEntryBuildStage::FileContent(raw) => {
                 operations += 1;
                 let Some(file) = file.filter(|file| raw < file.index.len()) else {
-                    build.stage = BrowserEntryBuildStage::MissingWaterBinding;
+                    advance_to_next_placement(&mut build);
                     continue;
                 };
                 let depth = match file.index.scene_row(raw, state.compact_tree) {
@@ -534,54 +490,6 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
                 else { build.stage = BrowserEntryBuildStage::DraftBuiltin(next); }
                 operations += 1;
                 rows += 1;
-            }
-            BrowserEntryBuildStage::MissingWaterBinding => {
-                operations += 1; // 取下一失效绑定或确认索引为空均占一个固定操作。
-                let Some(((node_path, mesh_name), _)) =
-                    build.unmatched_water_bindings.first_key_value()
-                else {
-                    advance_to_next_placement(&mut build); // 当前实例全部绑定已经检查。
-                    continue;
-                };
-                let path_bytes = path_string_bytes(node_path); // 正式作者绑定总长受4096字符硬门。
-                let row_segments = node_path.len().saturating_mul(3); // 旧键释放、选择clone与join各遍历一份。
-                let row_bytes = path_bytes
-                    .saturating_mul(4) // 旧键、选择、join及display的保守总量。
-                    .saturating_add(mesh_name.len().saturating_mul(3))
-                    .saturating_add(placement.placement_id.len())
-                    .saturating_add(128); // 失效前缀、类别和分隔符固定余量。
-                if !copy_budget.try_charge(row_segments, row_bytes) {
-                    break; // 当前BTree首项保持完整，下一Update继续。
-                }
-                rows += 1; // 只有真实失效绑定才复制一条诊断行。
-                let ((node_path, mesh_name), (mesh_index, kind)) = build
-                    .unmatched_water_bindings
-                    .pop_first()
-                    .expect("上方已确认首个失效绑定存在"); // 移出后本实例索引单调收敛。
-                let path = if node_path.is_empty() {
-                    "[缺少节点路径]".to_owned() // 非法旧数据仍能定位并清除。
-                } else {
-                    node_path.join("/") // 使用作者保存的原路径核对Blender重命名。
-                };
-                build.entries.push(EditorGltfBrowserEntry {
-                    kind: EditorGltfBrowserEntryKind::MissingWaterBinding, // 专用危险行不是当前真实网格。
-                    display_name: format!(
-                        "[失效水绑定] {path} · {} · {}",
-                        mesh_name,              // 原Mesh datablock名。
-                        water_kind_label(kind), // 原绑定类别。
-                    ),
-                    depth: group_depth + 1, // 失效绑定无现存节点，直接显示在所属 GLB 下。
-                    selection: Some(EditorGltfMeshSelection {
-                        placement_id: placement.placement_id.clone(), // 清除动作定位所属实例。
-                        node_path, // 原路径所有权直接移入选择，不额外复制第三份Vec。
-                        mesh_name, // 原网格名所有权直接移入选择。
-                        mesh_index: Some(mesh_index), // 旧索引只作诊断。
-                        node_index: None,
-                        valid: false, // 任何赋水或数值动作必须拒绝。
-                        orphaned_water_binding: true, // 属性区只开放取消水体。
-                        empty_source_folder: false,
-                    }),
-                });
             }
         }
     }

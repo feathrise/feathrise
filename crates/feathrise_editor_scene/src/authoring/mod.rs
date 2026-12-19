@@ -88,7 +88,6 @@ mod vegetation_editor_visibility;
 pub(crate) use vegetation_layers::hide_layers_in_preview;
 mod vegetation_load; // 正式输出与独立作者R8在IO任务中按兼容规则完整装载。
 mod vegetation_paint; // 独立作者R8笔刷、写时复制和撤销差分收口。
-pub(crate) mod model_vegetation; // 静态模型稀疏表面笔刷复用根图层及统一历史。
 pub(crate) mod vegetation_paint_scope; // 场景级绘制组与跨网格整笔事务。
 pub(crate) use surface_layer_edit::surface_layer_weights;
 pub(crate) mod water_canvas; // 静水独立源范围、姿态与写保护，不要求地形网格或高度页。
@@ -119,11 +118,8 @@ pub use commands::{
     BuildingPlacementChange, BuildingTerrainChange, CourtyardBatchChange, EditorCommand,
     SceneObjectChange, SceneObjectBatchChange,
     HeightChange, VegetationAuthoringChange, WaterLayersChange, command_uses_bounded_water_history,
-    placement_structure_differs, placement_water_differs,
+    placement_structure_differs,
 };
-pub(crate) use commands::ModelVegetationTransfer;
-#[cfg(test)]
-pub(crate) use commands::push_bounded_water_history; // 纯记录回归复用正式历史裁剪；生产统一走会话入口。
 pub(crate) use create::{poll_scene_creation, request_scene_creation};
 pub(crate) use delete::{scene_deletion_request, poll_scene_deletion};
 pub(crate) use density_overlay::{
@@ -173,7 +169,7 @@ pub use resources::{EditorAuthoringSession, EditorSceneDraft};
 pub(crate) use resources::{
     BoundaryEditState, BoundaryLiveOverrideState, DraftLoadTask, DraftSaveTask,
     EditorPreviewAssets, GlobalEnvironmentAuthoringState,
-    GlobalEnvironmentSaveTask, PlacementWaterEvidenceRegistry, SurfaceBrushStroke,
+    GlobalEnvironmentSaveTask, SurfaceBrushStroke,
     SurfacePreviewState, TerrainBrushStroke, TerrainLiveApplyState, TerrainPreviewState,
     VegetationBrushStroke, VegetationPreviewState, WaterBrushStroke, WaterLevelScrubState,
     WaterMaskMaterializeTask, WaterNetworkEditState, WaterPreviewState,
@@ -181,11 +177,10 @@ pub(crate) use resources::{
 pub(crate) use save::transaction::commit_owned_files; // 全局目录和数组必须作为一批stage并可逆发布。
 pub(crate) use save::find_blender_executable; // 建模和本地 Blender 绑骨共享个人偏好及程序发现顺序。
 pub(crate) use save::{
-    EnvironmentSaveInputs, PortalPreviewHandoff, cleanup_saved_portal_previews, observe_added_placement_water_status,
-    observe_removed_placement_water_status, observe_replaced_placement_water_status,
-    poll_draft_save, poll_global_environment_save, register_placement_water_evidence_root,
-    start_draft_save, start_global_environment_save, unregister_placement_water_evidence_root,
-}; // 插件同时安装保存系统和其事件驱动证据索引生命周期。
+    EnvironmentSaveInputs, PortalPreviewHandoff, cleanup_saved_portal_previews,
+    poll_draft_save, poll_global_environment_save,
+    start_draft_save, start_global_environment_save,
+}; // 统一注册场景与全局环境保存。
 pub(crate) use sparse_terrain::{
     SparseTerrainAuthoringState, apply_sparse_terrain_brush, apply_sparse_terrain_undo_redo,
     poll_sparse_building_history, poll_sparse_terrain_task, prefetch_sparse_terrain_cursor,

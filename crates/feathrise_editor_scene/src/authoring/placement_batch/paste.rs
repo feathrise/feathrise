@@ -19,8 +19,7 @@ use crate::{
     },
 };
 use bevy::prelude::*;
-use feathrise_scene_content::MAX_SCENE_PLACEMENT_WATER_SURFACES_PER_SCENE;
-use feathrise_scene::{ClipmapGroundHit, ScenePlacementInstance, ScenePlacementWaterEvidence};
+use feathrise_scene::{ClipmapGroundHit, ScenePlacementInstance};
 use std::sync::Arc;
 
 pub(super) fn begin(
@@ -33,18 +32,6 @@ pub(super) fn begin(
     let Some(identity) = BatchIdentity::from_session(session, content(env, session)) else {
         return;
     };
-    let draft = session.draft.as_ref().unwrap();
-    if draft.placement_water_surface_count
-        + source
-            .records
-            .iter()
-            .map(|record| record.water_surfaces.len())
-            .sum::<usize>()
-        > MAX_SCENE_PLACEMENT_WATER_SURFACES_PER_SCENE
-    {
-        editor.status = "目标场景的网格水绑定容量不足，粘贴未开始".into();
-        return;
-    }
     state.ticket = state.ticket.wrapping_add(1);
     let prefix = format!(
         "paste-{:x}-{}",
@@ -185,7 +172,7 @@ pub(super) fn advance(
         env.commands
             .entity(root)
             .insert((PasteGhost, ChildOf(frame.unwrap_or(paste.parent))))
-            .remove::<(ScenePlacementInstance, ScenePlacementWaterEvidence)>(); // 不计入活动实例或保存证据。
+            .remove::<ScenePlacementInstance>(); // 不计入活动实例或保存证据。
         if ghost.asset_target.is_builtin() {
             env.commands.entity(root).remove::<avian3d::prelude::RigidBody>()
                 .insert(ChildOf(paste.parent)); // 移除刚体后重绑父级，确保Avian将盒碰撞重新归属公共禁用刚体。
@@ -289,7 +276,7 @@ pub(super) fn advance(
                     start_job(state, paste.identity.clone(), async move {
                         worker::run_paste(work, base_len)
                     });
-                    editor.status = "正在校验整组落点、地基及网格水配置…".into();
+                    editor.status = "正在校验整组落点、地基及对象身份…".into();
                 }
                 Err(error) => {
                     paste.clicked = None;
@@ -460,12 +447,6 @@ fn make_work(
         })
     };
     Ok(PasteWork {
-        model_vegetation: (!paste.source.model_vegetation.is_empty()).then(|| ModelVegetationPaste {
-            source: paste.source.clone(),
-            before: crate::authoring::model_vegetation::root_targets(draft),
-            authoring: crate::authoring::terrain_documents::root_vegetation::source(draft)
-                .and_then(|source| source.vegetation.and_then(|vegetation| vegetation.authoring.clone())),
-        }),
         source: paste.records.clone(),
         delta: point - paste.source.origin,
         records: Vec::new(),
@@ -522,11 +503,6 @@ fn adopt_preview(
                 Visibility::Inherited,
                 ScenePlacementInstance::new(&paste.identity.scene_id, record),
             ));
-        if !record.water_surfaces.is_empty() {
-            env.commands
-                .entity(paste.roots[index])
-                .insert(ScenePlacementWaterEvidence);
-        }
     }
     paste.applying = end;
     if end < prepared.apply.len() {
@@ -534,24 +510,6 @@ fn adopt_preview(
         return;
     }
     let prepared = paste.prepared.take().unwrap();
-    if let Some(transfer) = &prepared.history.model_vegetation
-        && let Err(error) = crate::authoring::model_vegetation::validate_transfer(session.draft.as_ref().unwrap(), &transfer.before) {
-        editor.status = error;
-        state.cleaning.push(paste.parent); state.cleaning.append(&mut paste.roots);
-        retire(state, paste.identity.clone(), prepared);
-        return;
-    }
-    let draft = session.draft.as_mut().unwrap();
-    let invalid = draft.placement_water_surface_count + prepared.water_count
-        > MAX_SCENE_PLACEMENT_WATER_SURFACES_PER_SCENE;
-    if invalid {
-        editor.status = "目标场景的网格水绑定容量不足，整批粘贴未应用".into();
-        state.cleaning.push(paste.parent);
-        state.cleaning.append(&mut paste.roots);
-        state.cleaning.extend(paste.frames.iter().flatten().copied());
-        retire(state, paste.identity.clone(), prepared);
-        return;
-    }
     for (root, record) in paste.roots.iter().zip(&prepared.apply).filter(|(_, record)| record.terrain_patch.is_some()) {
         // 所有模型都已在隐藏容器内就绪；此帧才交给真实地形父，保留源局部TRS和保存联合接管身份。
         env.commands.entity(*root).insert(ChildOf(paste.parent));
@@ -584,15 +542,8 @@ fn adopt_preview(
         .placement_previews
         .insert(paste.parent_key.clone(), paste.parent);
     let draft = session.draft.as_mut().unwrap();
-    draft.placement_water_surface_count += prepared.water_count;
     draft.placements.placements.extend(prepared.apply);
-    let vegetation_changed = prepared.history.model_vegetation.is_some();
-    if let Some(transfer) = &prepared.history.model_vegetation {
-        crate::authoring::model_vegetation::transfer(draft, transfer.after.clone())
-            .expect("后台与采用前已确认同一个完整根植被来源");
-    }
     session.push_bounded_water_history(EditorCommand::CourtyardBatch(std::sync::Arc::new(prepared.history)));
-    if vegetation_changed { session.vegetation_revision = session.vegetation_revision.wrapping_add(1); }
     session.mark_placement_structure_changed(editor);
     selection.publish(prepared.members, session);
     state.selection_request = Some(first_id);

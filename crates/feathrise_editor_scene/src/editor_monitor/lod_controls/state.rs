@@ -17,7 +17,7 @@ pub(super) const fn content_for_editor_page(
         EditorSceneMonitorPage::Shrubs => Some(LodControlContent::Shrubs), // Mesh灌木四档。
         EditorSceneMonitorPage::Rocks => Some(LodControlContent::Rocks), // Mesh岩石四档。
         _ => None, // 地形、水体、摆放和环境没有统一四档LOD，必须隐藏控件。
-    } // 完成十七页穷尽映射。
+    } // 完成各页穷尽映射。
 } // 返回可选共享内容身份。
 
 #[cfg(test)] // 纯映射回归不启动窗口或渲染器。
@@ -29,7 +29,7 @@ mod tests {
         let mappings = EditorSceneMonitorPage::ALL
             .into_iter()
             .filter_map(|page| content_for_editor_page(page).map(|content| (page, content)))
-            .collect::<Vec<_>>(); // 收集固定十七页中的全部受控页面。
+            .collect::<Vec<_>>(); // 收集全部受控页面。
         assert_eq!(mappings.len(), 6); // 不给没有LOD契约的其他对象显示无效按钮。
         assert_eq!(
             mappings,

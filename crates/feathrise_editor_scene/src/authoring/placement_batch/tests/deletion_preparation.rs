@@ -13,9 +13,7 @@ fn prepared_app(count: usize) -> (App, Entity) {
         let draft = session.draft.as_mut().unwrap();
         for (index, record) in draft.placements.placements.iter_mut().enumerate() {
             record.translation = [1.0 + index as f32 / 512.0, 3.0, 2.0];
-            record.water_surfaces.clear();
         }
-        draft.placement_water_surface_count = 0;
         draft.placements.placements.iter().enumerate().map(|(index, record)| SelectedMember {
             id: record.id.clone(), index, position: record.translation.into(),
         }).collect()
@@ -81,7 +79,7 @@ fn held_job(app: &mut App, prepare_before_gate: bool) -> (WorkerGate, Arc<Atomic
     let selection = app.world().resource::<PlacementSelectionSet>();
     let draft = session.draft.as_ref().unwrap();
     let identity = BatchIdentity::from_session(session, None).unwrap();
-    let capture = Capture { model_vegetation: Arc::default(),
+    let capture = Capture {
         identity: identity.clone(), action: PlacementBatchAction::Delete,
         records: draft.placements.placements.iter().cloned().enumerate().collect(),
         members: selection.members.clone(), bounds: draft.manifest.world_bounds().unwrap(),

@@ -1,7 +1,7 @@
 //! 建筑稀疏联合历史：后台保留原作者源，完整页候选与建筑一起原子恢复。
 use super::*;
 use crate::authoring::sparse_terrain::types::SparseBuildingHistoryRequest;
-use crate::ui::placement_water::PlacementInstanceIndex;
+use crate::ui::placement_instances::PlacementInstanceIndex;
 use feathrise_scene::ScenePlacementInstance;
 
 pub(super) fn start(

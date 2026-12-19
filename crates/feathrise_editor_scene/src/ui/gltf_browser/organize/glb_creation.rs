@@ -257,7 +257,7 @@ fn adopt(
         }.into(),
         collision_layer: Default::default(), mesh_lod: None, terrain_binding: None, terrain_patch: None, building_preset_id: None, courtyard: None,
         translation: [0.0; 3], height_mode: ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.0,
-        yaw_degrees: 0.0, scale: [1.0; 3], water_surfaces: Vec::new(),
+        yaw_degrees: 0.0, scale: [1.0; 3],
     };
     // 新文件发布或已有文件加载完成后，沿用普通摆放的预览、保存和撤销。
     let preview = spawn_placement_preview(commands, assets, &placement.destination.scene, &record);

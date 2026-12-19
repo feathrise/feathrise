@@ -244,7 +244,6 @@ impl Plan {
                     height_mode: ScenePlacementHeightMode::FixedHeight,
                     terrain_offset: 0.0,
                     courtyard: None,
-                    water_surfaces: Vec::new(),
                     editor: default(),
                     collision_layer: Default::default(), mesh_lod: None,
                     terrain_binding: None,

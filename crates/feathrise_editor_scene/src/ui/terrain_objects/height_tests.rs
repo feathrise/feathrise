@@ -11,7 +11,7 @@ fn history(app: &mut App, undoing: bool) {
         .init_resource::<authoring::SurfaceLayerEditTask>()
         .init_resource::<authoring::SurfaceBrushStroke>()
         .init_resource::<authoring::WaterBrushStroke>()
-        .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>()
+        .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>()
         .init_resource::<authoring::WaterFileHandoff>();
     if !app.world().contains_resource::<authoring::EditorPreviewAssets>() {
         app.insert_resource(authoring::EditorPreviewAssets {

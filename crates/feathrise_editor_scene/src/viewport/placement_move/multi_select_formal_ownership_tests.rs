@@ -20,8 +20,8 @@ impl FormalGroupFixture {
     fn new() -> Self {
         let (mut app, formal, node, parent) = group_app();
         app.init_asset::<WorldAsset>()
-            .add_observer(crate::ui::placement_water::register_placement_instance_root)
-            .add_observer(crate::ui::placement_water::unregister_placement_instance_root);
+            .add_observer(crate::ui::placement_instances::register_placement_instance_root)
+            .add_observer(crate::ui::placement_instances::unregister_placement_instance_root);
         let (map, records) = {
             let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
             session.placement_previews.clear(); // 已保存的旧预览已清理，场景现在只有归正式候选拥有的两个根。
@@ -121,7 +121,6 @@ fn multi_formal_only_commit_survives_old_batch_retirement_with_one_complete_hist
         assert!((record.translation[0] - before.translation[0] - 1.25).abs() < 0.002);
         assert_eq!(record.scale, before.scale);
         assert_eq!(record.yaw_degrees, before.yaw_degrees);
-        assert_eq!(record.water_surfaces, before.water_surfaces);
     }
     // 提交之后的正式采用只携带旧保存值；旧容器可以回收自己的整树，不能回收作者预览。
     fixture.app.world_mut().despawn(fixture.parent);
@@ -139,7 +138,7 @@ fn multi_formal_only_commit_survives_old_batch_retirement_with_one_complete_hist
     for (index, root) in previews.iter().enumerate() {
         assert!(fixture.app.world().get_entity(*root).is_ok(), "未保存多选编辑不能随旧正式根退役消失");
         assert!(fixture.app.world().get::<ScenePlacementInstance>(*root).unwrap()
-            .matches_record(&map, &after[index], &after[index].water_surfaces),
+            .matches_record(&map, &after[index]),
             "归还临时父级时必须同步完整作者记录证据，后续保存才能冻结这次新变换");
         assert_eq!(fixture.app.world().get::<Visibility>(*root), Some(&Visibility::Inherited));
         assert!(fixture.app.world().get::<ChildOf>(*root).is_none(), "普通作者预览不能依附旧正式容器");

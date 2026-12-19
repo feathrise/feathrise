@@ -33,7 +33,7 @@ fn undo_app(session: EditorAuthoringSession, private: &feathrise_scene_content::
         .init_resource::<crate::authoring::surface_layer_edit::SurfaceLayerEditTask>()
         .init_resource::<SurfaceBrushStroke>()
         .init_resource::<WaterBrushStroke>()
-        .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>()
+        .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>()
         .init_resource::<WaterFileHandoff>();
     app
 }

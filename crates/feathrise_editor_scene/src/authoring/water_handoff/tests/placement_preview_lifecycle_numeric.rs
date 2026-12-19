@@ -13,7 +13,7 @@ use crate::ui::gltf_browser::EditorGltfBrowserState;
 use crate::ui::placement_transform::{
     PlacementTransformField, PlacementTransformInputState, handle_placement_transform_numeric_input,
 };
-use crate::ui::placement_water::{
+use crate::ui::placement_instances::{
     PlacementInstanceIndex, register_placement_instance_root, unregister_placement_instance_root,
 };
 
@@ -34,19 +34,10 @@ pub(super) fn fixture(phase: ScenePlacementRuntimePhase) -> (App, Entity, Entity
         terrain_offset: 0.0,
         yaw_degrees: 0.0,
         scale: [1.0; 3],
-        water_surfaces: vec![ScenePlacementWaterSurface {
-            mesh_index: 0,
-            node_path: vec!["河面".into()],
-            mesh_name: "河面".into(),
-            kind: ScenePlacementWaterKind::Sloped,
-            flow_speed: 2.0,
-            height_offset: 0.0,
-        }],
     };
     let mut draft = crate::authoring::test_heightfield_draft(std::sync::Arc::new(vec![0; 121]));
     draft.scene_id = map.clone();
     draft.placements.scene_id = map.clone();
-    draft.placement_water_surface_count = 1;
     draft.placements.placements.push(record.clone());
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
@@ -86,8 +77,6 @@ pub(super) fn fixture(phase: ScenePlacementRuntimePhase) -> (App, Entity, Entity
         Transform::IDENTITY,
         Visibility::Inherited,
         WorldAssetRoot(Handle::default()),
-        DynamicWaterMeshOverrides::new(record.water_surfaces.clone()),
-        DynamicWaterMeshOverrideStatus::Ready,
     )).id(); // 不运行World资产加载器，默认句柄只证明旧清理不能注销仍属于新版本的热更入口。
     let child = app.world_mut().spawn((ChildOf(root), Visibility::Inherited)).id();
     let input = app.world_mut().spawn(PlacementTransformField::TranslationY).id();
@@ -145,9 +134,8 @@ fn commit_new_version(app: &mut App, input: Entity, root: Entity, before: &Scene
         "真实数值同步必须原地更新同一预览，不能靠更换Entity绕开旧批所有权");
     let map = &session.draft.as_ref().unwrap().scene_id;
     let instance = app.world().get::<ScenePlacementInstance>(root).unwrap();
-    let water = app.world().get::<DynamicWaterMeshOverrides>(root).unwrap().surfaces();
-    assert!(instance.matches_record(map, &after, water));
-    assert!(!instance.matches_record(map, before, water)); // 实例PartialEq只比较ID，不能证明新旧完整作者快照。
+    assert!(instance.matches_record(map, &after));
+    assert!(!instance.matches_record(map, before)); // 实例PartialEq只比较ID，不能证明新旧完整作者快照。
     assert_eq!(app.world().get::<Transform>(root), Some(&Transform::from_xyz(0.0, 6.0, 0.0)));
     assert!(app.world().resource::<SceneEditorState>().dirty);
     after
@@ -214,7 +202,7 @@ fn pending_save_ready_keeps_same_entity_after_real_numeric_commit_and_new_save_c
     app.update();
     let map = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
     assert!(app.world().resource::<WaterFileHandoff>().placement_handoff_in_flight_for(&map));
-    // 普通对象变换未被网格水交接门冻结；候选仍Building时也必须接受并保留新的数值事务。
+    // 候选仍Building时也必须接受并保留新的数值事务。
     let after = commit_new_version(&mut app, input, root, &before);
     adopt_old_saved_version(&mut app);
     assert_new_version_survives(&app, root, child, &after);
@@ -260,14 +248,14 @@ fn assert_formal_numeric_created_preview(app: &App, formal: Entity, before: &Sce
     assert_eq!(app.world().get::<Transform>(formal), Some(&Transform::IDENTITY),
         "旧保存候选仍拥有正式批次；后续数值不能原地改写稍后会被退役的正式根");
     assert!(app.world().get::<ScenePlacementInstance>(formal).unwrap()
-        .matches_record(map, before, &before.water_surfaces),
+        .matches_record(map, before),
         "正式根的作者记录证据必须保留旧版本，内置参数也不能原地覆写");
     let preview = *session.placement_previews.get(&before.id)
         .expect("真实数值输入须取得独立作者预览，旧保存采用后才能继续显示新版本");
     assert_ne!(preview, formal);
     assert!(app.world().get::<EditorPlacedAsset>(preview).is_some());
     assert!(app.world().get::<ScenePlacementInstance>(preview).unwrap()
-        .matches_record(map, after, &after.water_surfaces));
+        .matches_record(map, after));
     assert_eq!(app.world().get::<Transform>(preview), Some(&Transform::from_translation(Vec3::from_array(after.translation))
         .with_rotation(Quat::from_rotation_y(after.yaw_degrees.to_radians()))
         .with_scale(Vec3::from_array(after.scale))));
@@ -297,17 +285,15 @@ fn formal_builtin_size_numeric_commit_creates_independent_preview_without_mutati
     app.init_asset::<Mesh>().init_asset::<StandardMaterial>();
     before.asset_path.clear();
     before.asset_target = feathrise_scene_content::ScenePlacementAssetTarget::DEFAULT_CUBOID;
-    before.water_surfaces.clear();
     let map = {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         let draft = session.draft.as_mut().unwrap();
-        draft.placement_water_surface_count = 0;
         draft.placements.placements[0] = before.clone();
         draft.scene_id.clone()
     };
     app.world_mut().entity_mut(formal)
         .remove::<WorldAssetRoot>()
-        .insert((ScenePlacementInstance::new(&map, &before), DynamicWaterMeshOverrides::new(Vec::new())));
+        .insert(ScenePlacementInstance::new(&map, &before));
     let target = before.asset_target.clone();
     app.world_mut().run_system_once(move |mut commands: Commands| {
         assert!(feathrise_scene::spawn_builtin_placement_visual(&mut commands, formal, target.clone()));

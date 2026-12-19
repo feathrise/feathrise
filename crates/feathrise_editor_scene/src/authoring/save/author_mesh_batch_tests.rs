@@ -171,7 +171,7 @@ fn external_mesh_geometry_and_uv_share_draft_history_and_save() {
     let record = &draft.placements.placements[0];
     let selection = EditorGltfMeshSelection {
         placement_id: record.id.clone(), node_path: vec!["ProjectAssetNode".into()], mesh_name: "ProjectAssetQuad".into(),
-        mesh_index: Some(0), node_index: Some(0), valid: true, orphaned_water_binding: false, empty_source_folder: false,
+        mesh_index: Some(0), node_index: Some(0), valid: true, empty_source_folder: false,
     };
     let object = SceneObjectTarget { scene_id: draft.scene_id.clone(), revision: session.revision,
         key: SceneObjectKey::Placement { index: 0, id: record.id.clone(), mesh: Some(selection) },

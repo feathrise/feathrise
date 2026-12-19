@@ -238,7 +238,6 @@ mod tests {
             terrain_offset: 0.0,
             yaw_degrees: 0.0,
             scale: [1.0; 3],
-            water_surfaces: Vec::new(),
         }; // 普通资产仍占扫描预算，但无需构造建筑预设。
         draft.placements.placements = (0..257)
             .map(|index| ScenePlacementRecord {

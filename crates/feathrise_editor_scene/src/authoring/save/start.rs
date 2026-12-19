@@ -3,26 +3,21 @@
 mod boundary_snapshot;
 mod deletion_snapshot; // 删除ID与弱票数组由单飞CPU任务完整捕获，启动帧只共享O(1)源。
 mod placement_snapshot; // 正式摆放与预览交接身份共用分帧预算。
-mod placement_water; // 整网格水记录分帧索引、根所有权筛选与完整Scene0证明保持独立纯职责。 // 空气墙点数组分帧捕获，避免保存启动帧全图复制。
 mod water_snapshot; // 多个水画布的路径身份按8画布/64层预算冻结，不把整图元数据遍历放进启动帧。
 
-use bevy::asset::AssetEvent; // 相关Scene0资产变化按固定消息预算唤醒冻结候选。
-use bevy::ecs::message::{MessageCursor, Messages}; // 独立显式游标检测双缓冲淘汰，MessageReader无法报告丢失量。
 use bevy::ecs::system::SystemParam; // 保存入口的多项只读正式证据收拢后保持在Bevy系统参数上限内。
 use bevy::prelude::*; // 保存系统资源与后台任务句柄。
 use bevy::tasks::IoTaskPool; // 完整作者快照只在有界IO任务中落盘。
-use bevy::world_serialization::WorldAsset; // 保存门拥有独立WorldAsset消息读者，不读取或复制World内容。
 use feathrise_scene_content::{
     ActiveDynamicScene, BuildingPresetRegistry, SCENE_MANIFEST_FILE_NAME, SceneTerrainKind,
 }; // 当前玩法场景身份、建筑目录、摆放作者快照与动态高度场水预览契约。
 use feathrise_scene::{
-    DynamicWaterMeshOverrideStatus, DynamicWaterMeshOverrides, DynamicWaterStatus,
-    ScenePlacementInstance, ScenePlacementRuntimeStatus, ScenePlacementWaterEvidence,
-}; // 保存前只接受Scene0真实验证Ready的网格水，并冻结正式运行时代次。
+    DynamicWaterStatus, ScenePlacementRuntimeStatus,
+};
 
 use super::super::resources::{
     DraftSaveTask, EditorAuthoringSession, GlobalEnvironmentAuthoringState,
-    GlobalEnvironmentSaveTask, PlacementSaveHandoffSnapshot, PlacementWaterEvidenceRegistry,
+    GlobalEnvironmentSaveTask, PlacementSaveHandoffSnapshot,
     WaterBrushStroke, WaterPreviewState,
     WaterSaveHandoffSnapshot,
 }; // 保存single-flight、作者修订、活动水笔划与联合水预览证据。
@@ -32,28 +27,8 @@ use super::super::vegetation_compile::VegetationCompileState; // 保存只能克
 use super::super::water_handoff::WaterFileHandoff; // 旧水文件交接完成前不能被第二次保存覆盖。
 use super::super::{PlacementGroundingReadiness, PlacementTerrainFollowState}; // 摆放快照必须等待当前地形修订的分帧重贴地完成。
 use super::super::{SurfaceBrushStroke, SurfaceLayerEditTask}; // 地表删除和共享写侧待补段必须先形成完整作者版本。
-use crate::components::EditorPlacedAsset; // 未保存预览必须由当前session精确实体映射认领。
 use crate::resources::{SceneDeletionTask, SceneEditorState};
 pub(in crate::authoring) use placement_snapshot::PlacementSaveCapture;
-pub(crate) use placement_water::PlacementWaterSaveReadiness; // 保存入口与测试共用最终Ready/Waiting/Failed枚举。
-#[cfg(test)]
-pub(crate) use placement_water::placement_water_save_readiness; // 纯根聚合oracle只在回归测试中保留公开路径。
-#[cfg(test)]
-use placement_water::{
-    PLACEMENT_WATER_RECORD_SCAN_BUDGET_PER_FRAME, PlacementWaterRootScope,
-    placement_water_root_scope,
-};
-use placement_water::{
-    advance_placement_water_evidence_cache, advance_placement_water_record_cache,
-    consume_relevant_world_asset_events, placement_water_cached_readiness,
-};
-pub(crate) use placement_water::{
-    observe_added_placement_water_status, observe_removed_placement_water_status,
-    observe_replaced_placement_water_status, register_placement_water_evidence_root,
-    unregister_placement_water_evidence_root,
-}; // 插件注册生命周期observer，稳定帧不执行全量Changed或marker Query。 // 保存系统只编排两级有界游标与缓存完成值。 // 删除互斥、保存请求与关闭状态。 // 子模块回归直接验证固定预算。
-
-/// 保存启动时读取的当前玩法场景及正式完成证据。
 #[derive(SystemParam)]
 pub(crate) struct SaveRuntimeReadiness<'w, 's> {
     mesh: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>, // 首次转换也要等历史接管后才能冻结场景。
@@ -107,42 +82,19 @@ pub(crate) fn start_draft_save(
     mut readiness: SaveRuntimeReadiness, // 收拢只读正式证据及分帧捕获，避免越过Bevy顶层SystemParam数量上限。
     water_handoff: Res<WaterFileHandoff>, // 连续保存必须串行保留上一事务的R8/兼容高度源/目录失败恢复责任。
     water_stroke: Res<WaterBrushStroke>,  // pending快速单击必须先补画收口，保存请求保持到下一帧。
-    asset_server: Res<AssetServer>, // 只读预览根已申请Scene0句柄的完整加载状态，不发起任何新IO。
-    scene_events: Res<Messages<AssetEvent<WorldAsset>>>, // 只读标准双缓冲资产消息集合。
-    mut scene_event_cursor: Local<MessageCursor<AssetEvent<WorldAsset>>>, // 跨帧固定预算游标保留积压起点并检测消息丢失。
-    placement_water_registry: Res<PlacementWaterEvidenceRegistry>, // observer增量表替代每帧Query枚举。
-    placement_water_roots: Query<
-        (
-            &ScenePlacementInstance,      // 冻结SceneId、资产路径、原始变换及三态批次所有权。
-            &DynamicWaterMeshOverrides, // 当前可热改水数组补齐完整记录证明。
-            Option<&DynamicWaterMeshOverrideStatus>, // Pending、Ready或具体Failed运行时回执。
-            &WorldAssetRoot,            // 只读Scene0及依赖加载失败，不发起新IO。
-            Option<&EditorPlacedAsset>, // 精确区分作者预览与正式/候选根。
-        ),
-        With<ScenePlacementWaterEvidence>,
-    >, // 只按observer登记的水根Entity直接get。
 ) {
     readiness.deletion_capture.poll(&session, editor.save_requested, readiness.authoring_retirement.as_deref_mut());
     readiness.placement_capture.poll(&session, editor.save_requested, readiness.authoring_retirement.as_deref_mut());
     if readiness.mesh.as_ref().is_some_and(|state| state.committing_scene())
         || readiness.scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
-    if session.preset_delete_pending() || session.model_vegetation_busy || session.source_glb_busy { return; } // 后台整笔采用前不冻结半份内容。
-    if readiness.vegetation_layers.as_ref().is_some_and(|state| state.busy()) { return; } // 作者层结构与模型样本共同采用后再响应保存意图。
+    if session.preset_delete_pending() || session.source_glb_busy { return; } // 后台整笔采用前不冻结半份内容。
+    if readiness.vegetation_layers.as_ref().is_some_and(|state| state.busy()) { return; } // 作者层结构完整采用后再响应保存意图。
     // 最先轮询：请求撤销、切换场景或其他领域仍在等待时，也不能遗弃持有旧源的后台任务。
     if readiness.terrain_objects.as_ref().is_some_and(|state| state.busy()) { return; } // 对象完整采用前不冻结过期集合。
     if readiness.vegetation_cross.as_ref().is_some_and(|state| state.busy()) {return;} // 本笔与全部成员图片收口前保留保存意图。
     if editor.vegetation_preset_change.as_ref().is_some_and(|request| request.is_applying()) {
         return; // 已确认的批量更换完成后，再由公共保存冻结全部作者画布。
     }
-    let requires_water_evidence = session.draft.as_ref()
-        .is_some_and(|draft| draft.placement_water_surface_count != 0);
-    let scene_event_progress = consume_relevant_world_asset_events(
-        &scene_events,
-        &mut scene_event_cursor,
-        &mut save.placement_water_preflight,
-        placement_water_registry.status_revision, // 之后同根状态序号必须严格越过此资产事件基线才能恢复Ready信用。
-        editor.save_requested && requires_water_evidence,
-    ); // 即使没有保存请求也推进独立消息游标，未来请求不会重放历史GLB事件。
     if readiness
         .folder_persistence
         .as_deref()
@@ -245,17 +197,6 @@ pub(crate) fn start_draft_save(
         editor.status = "当前地表作者操作正在后台完成；收口后会自动继续保存".to_owned(); // 当前完整地表继续可见，保存请求稍后自动继续。
         return; // 不消费save_requested，也不冻结旧草稿或启动IO。
     } // 地表后台作者事务保存门结束。
-    let scene_events_caught_up = match (requires_water_evidence, scene_event_progress) {
-        (false, _) => true, // 普通模型的保存不依赖网格水状态事件。
-        (true, Ok(caught_up)) => caught_up, // 没有消息淘汰时继续使用固定预算追平结果。
-        (true, Err(missed)) => {
-            editor.save_requested = false; // 事件身份已经不可恢复，本次保存必须零IO失败关闭。
-            editor.cancel_close_with_error(format!(
-                "场景保存已停止：Scene0资产事件读者因积压丢失{missed}条消息，无法证明整网格水属于最新GLB；请重新保存"
-            ));
-            return; // 显式游标已经追到当前尾部，下一次人工保存会从完整新状态重新预检。
-        }
-    };
     if deletion.busy() {
         editor.save_requested = false; // 已确认删除期间不保留可迟到的写盘意图。
         editor.status = "场景回收事务完成前不能保存".to_owned();
@@ -274,10 +215,6 @@ pub(crate) fn start_draft_save(
         editor.status =
             "上一笔保存或回滚仍在等待正式水域/摆放完整交接；完成后会自动继续本次保存".to_owned();
         return; // 保留save_requested；未解决态只允许同图完整保存接管，其他门必须先收敛。
-    }
-    if !scene_events_caught_up {
-        editor.status = "正在分帧追平Scene0资产变化，完成后继续整网格水保存验证".to_owned();
-        return; // 未读事件可能属于当前候选，追平前不能用旧Ready信用启动任何IO。
     }
     if readiness
         .courtyard_state
@@ -327,56 +264,6 @@ pub(crate) fn start_draft_save(
                     "场景保存已停止：跟随型资产重贴地失败：{detail}；请修正高度模式或地形后重试"
                 ));
                 return; // 首个文件stage前失败，磁盘与上一正式摆放保持不变。
-            }
-        }
-        let scan = match advance_placement_water_record_cache(
-            &mut save.placement_water_preflight,
-            session.revision,
-            session.placement_structure_revision,
-            &draft.placements,
-        ) {
-            Ok(scan) => scan, // 当前帧最多读取固定256条placement记录。
-            Err(detail) => {
-                editor.save_requested = false; // 公共绑定预算确定失败后停止稳定帧自动重试。
-                editor.cancel_close_with_error(format!("场景保存已停止：{detail}"));
-                return; // 非空记录索引完成前不查询世界、不启动任何IO。
-            }
-        };
-        if !scan.complete {
-            editor.status = format!(
-                "正在分帧检查整网格水体作者记录：{}/{}（本帧{}项）",
-                scan.scanned, scan.total, scan.processed,
-            );
-            return; // 保留save_requested；下一帧从固定游标继续，不重复扫描已完成前缀。
-        }
-        let evidence = advance_placement_water_evidence_cache(
-            &mut save.placement_water_preflight,
-            &placement_water_registry,
-            &readiness.placements,
-            &draft.scene_id,
-            &placement_water_roots,
-            &asset_server,
-            &session.placement_previews,
-        ); // 首次只读取64个登记实体；稳定Waiting只轮询至多32个冻结候选。
-        if evidence.collecting {
-            editor.status = format!(
-                "正在分帧收集整网格水体Scene0证据：{}/{}（本帧{}根）",
-                evidence.roots_scanned, evidence.roots_total, evidence.roots_processed,
-            );
-            return; // 完整成员表枚举前不把尚未读到的后段唯一Ready根误判为缺失。
-        }
-        match placement_water_cached_readiness(&save.placement_water_preflight) {
-            PlacementWaterSaveReadiness::Ready => {}
-            PlacementWaterSaveReadiness::Waiting(detail) => {
-                editor.status = format!("正在等待整网格水体保存前验证：{detail}");
-                return; // 保留save_requested，运行时有界队列Ready后下一帧自动继续保存。
-            }
-            PlacementWaterSaveReadiness::Failed(detail) => {
-                editor.save_requested = false; // 确定失败不在稳定帧重复覆盖同一可见诊断。
-                editor.cancel_close_with_error(format!(
-                    "场景保存已停止：{detail}；请修正Blender节点、UV、材质或水体绑定后重试"
-                ));
-                return; // 任何文件stage前失败，旧正式摆放与磁盘保持完整不变。
             }
         }
     }
@@ -569,7 +456,7 @@ pub(crate) fn start_draft_save(
             && water_handoff.placement_retry_required_for(&draft.scene_id), // 只有当前玩法场景允许原样重建正式候选。
         editor_previews,
         deleted, // 移动后台完成且scope/独立删除修订仍匹配的弱票；完成帧不得直接清空当前删除表。
-    }); // 即使没有水域文件，整网格水和普通摆放仍共享精确预览生命周期。
+    }); // 摆放预览始终按本次快照精确认领。
     let revision = session.revision;
     save.ticket = save.ticket.wrapping_add(1);
     let ticket = save.ticket;
@@ -599,6 +486,6 @@ pub(crate) fn start_draft_save(
 }
 
 #[cfg(test)]
-mod tests; // 大规模记录缓存与根身份回归独立文件，保持保存系统入口短小。
+mod tests; // 大批摆放快照与保存失败回归独立文件，保持保存系统入口短小。
 #[cfg(test)]
 mod vegetation_tests; // 空容器与真实网格分别验证植被编译保存门，避免永久等待不存在的任务。

@@ -305,7 +305,6 @@ fn batch_fixture() -> (App, Entity) {
     record.asset_target = feathrise_scene_content::ScenePlacementAssetTarget::Cuboid {
         size_mm: [2000; 3], color_srgb: [160; 3], roughness_milli: 700, collision: true,
     };
-    record.water_surfaces.clear();
     let member = SelectedMember { id: record.id.clone(), index: 0, position: Vec3::from_array(record.translation) };
     app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap()
         .placements.placements.push(record);

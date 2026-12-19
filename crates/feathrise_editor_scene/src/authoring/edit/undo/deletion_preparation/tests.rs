@@ -15,14 +15,12 @@ fn history_app(count: usize) -> App {
         let mut member = record();
         member.id = format!("history-preparation-{index:03}");
         member.translation = [1.0 + index as f32 / 512.0, 3.0, 2.0];
-        member.water_surfaces.clear();
         member
     }).collect();
     let command = CourtyardBatchChange::new(records.clone(), Vec::new()).unwrap();
     let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
     let draft = session.draft.as_mut().unwrap();
     draft.placements.placements = records;
-    draft.placement_water_surface_count = 0;
     session.undo = vec![EditorCommand::CourtyardBatch(std::sync::Arc::new(command))].into();
     session.redo.clear();
     drop(session);

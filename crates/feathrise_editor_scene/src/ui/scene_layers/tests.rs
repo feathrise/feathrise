@@ -148,7 +148,7 @@ pub(crate) fn load_author_layers_fixture(app: &mut App) {
     let map = draft.scene_id.clone();
     draft.manifest.display_name = "中性作者树夹具".into();
     draft.manifest.terrains = Some(draft.manifest.terrain_objects_for_edit());
-    // 三张私有静水画布属于同一主网格；明确绑定来源，不能把网格水误算成场景根水。
+    // 三张私有静水画布属于同一地形网格，不能误计入场景根水域。
     let primary = draft.manifest.terrains.as_ref().unwrap()[0].clone();
     draft.terrain_documents.active = Some(crate::authoring::terrain_documents::TerrainDocumentIdentity {
         manifest: primary.source_manifest(&draft.manifest),
@@ -195,7 +195,6 @@ pub(crate) fn load_author_layers_fixture(app: &mut App) {
         }).collect(),
     };
     draft.vegetation = Some(SceneVegetationAsset {
-        model_surfaces: Vec::new().into(),
         schema_version: SCENE_SCHEMA_VERSION, scene_id: map.clone(), layers,
         authoring: Some(authoring),
     });

@@ -6,7 +6,7 @@ use crate::{
         placement_deletion::{self, PlacementDeletionSuppression},
         placement_preview_ownership::components::PlacementPreviewSuppression},
     resources::SceneEditorState,
-    ui::{gltf_browser::EditorGltfBrowserState, placement_water::{
+    ui::{gltf_browser::EditorGltfBrowserState, placement_instances::{
         PlacementInstanceIndex, register_placement_instance_root, unregister_placement_instance_root,
     }},
 };

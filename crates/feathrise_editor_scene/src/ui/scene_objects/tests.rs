@@ -115,7 +115,7 @@ fn finish(app: &mut App) {
 fn participation_recovers_missing_preview_but_reuses_the_existing_formal_root() {
     use crate::authoring::placement_participation;
     use crate::components::EditorPlacedAsset;
-    use crate::ui::placement_water::{
+    use crate::ui::placement_instances::{
         PlacementInstanceIndex, register_placement_instance_root, unregister_placement_instance_root,
     };
     use feathrise_scene::ScenePlacementInstance;
@@ -289,7 +289,7 @@ fn folder_rename_preserves_members_and_empty_folders_in_one_history() {
 fn folder_rename_history_keeps_selection_and_expansion_with_the_branch() {
     let mut app = app(130, "旧文件夹");
     app.add_plugins(AssetPlugin::default())
-        .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>();
+        .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>();
     crate::viewport::placement_move::interaction_tests::batch_undo_resources(&mut app);
     {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
@@ -421,7 +421,7 @@ fn stale_capture_and_corrupt_history_never_apply_a_prefix() {
 fn group_history_validates_in_batches_and_publishes_before_record_writeback() {
     let mut app = app(300, "整组");
     app.add_plugins(AssetPlugin::default())
-        .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>();
+        .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>();
     crate::viewport::placement_move::interaction_tests::batch_undo_resources(&mut app);
     app.world_mut().resource_mut::<EditorGltfBrowserState>().selected_group = Some("整组".into());
     press(&mut app, ObjectAction::ToggleLocked);
@@ -552,11 +552,9 @@ fn static_patch_selection_group_uses_world_origin_and_skips_missing_source() {
     let world = {
         let draft = session.draft.as_mut().unwrap();
         let record = &mut draft.placements.placements[0];
-        record.water_surfaces.clear();
         record.terrain_patch = Some(ScenePlacementTerrainPatch { terrain_id: Some(source.id.clone()), ..default() });
         let world = source.transform.as_transform().transform_point(Vec3::from_array(record.translation));
         let invalid = &mut draft.placements.placements[1];
-        invalid.water_surfaces.clear();
         invalid.terrain_patch = Some(ScenePlacementTerrainPatch { terrain_id: Some(TerrainId::parse("missing-source").unwrap()), ..default() });
         draft.manifest.terrains = Some(vec![source].into());
         world
@@ -807,12 +805,12 @@ fn following_group_app(count: usize, group: &str) -> (App, Vec<Entity>) {
     let mut app = app(count, group);
     app.add_plugins(bevy::asset::AssetPlugin::default())
         .init_asset::<bevy::world_serialization::WorldAsset>()
-        .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>()
+        .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>()
         .init_resource::<crate::authoring::TerrainBrushStroke>()
         .init_resource::<crate::authoring::WaterBrushStroke>()
         .init_resource::<crate::authoring::PlacementTerrainFollowState>()
-        .add_observer(crate::ui::placement_water::register_placement_instance_root)
-        .add_observer(crate::ui::placement_water::unregister_placement_instance_root);
+        .add_observer(crate::ui::placement_instances::register_placement_instance_root)
+        .add_observer(crate::ui::placement_instances::unregister_placement_instance_root);
     let (map, records) = {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         let terrain = crate::authoring::test_support::test_clipmap_draft(Arc::new(vec![2;121]), session.terrain_revision);
@@ -823,7 +821,6 @@ fn following_group_app(count: usize, group: &str) -> (App, Vec<Entity>) {
         for (index, record) in session.draft.as_mut().unwrap().placements.placements.iter_mut().enumerate() {
             record.height_mode = ScenePlacementHeightMode::FollowTerrain;
             record.terrain_offset = 1.0 + index as f32 * 0.001;
-            record.water_surfaces.clear();
         }
         let draft = session.draft.as_ref().unwrap();
         (draft.scene_id.clone(), draft.placements.placements.clone())

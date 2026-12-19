@@ -4,7 +4,7 @@ use super::*;
 use bevy::ecs::system::RunSystemOnce;
 use crate::authoring::EditorAuthoringSession;
 use crate::resources::SceneEditorState;
-use crate::ui::placement_water::{register_placement_instance_root, unregister_placement_instance_root};
+use crate::ui::placement_instances::{register_placement_instance_root, unregister_placement_instance_root};
 use feathrise_editor_ui::{NumericInputChanged, NumericInputCommitted, NumericInputCommitOutcome,
     NumericInputCommitSource, NumericInputScrubSensitivityChanged, NumericInputScrubSensitivityCommitted,
     NumericInputSetValue, NumericValue};
@@ -61,10 +61,9 @@ fn fixture(field: PlacementTransformField, transform: TerrainObjectTransform, in
         draft.manifest.world_min = [-20.0; 2]; draft.manifest.world_max = [20.0; 2];
         draft.manifest.terrains = Some(Arc::from([source.clone()]));
         draft.manifest.terrain = SceneTerrainDescriptor::empty();
-        draft.placement_water_surface_count = 0;
         let record = &mut draft.placements.placements[0];
         record.translation = [150.0, 3.0, 150.0]; record.yaw_degrees = 0.0; record.scale = [1.0; 3];
-        record.water_surfaces.clear(); record.terrain_binding = None;
+        record.terrain_binding = None;
         record.terrain_patch = Some(ScenePlacementTerrainPatch { terrain_id: Some(source.id.clone()),
             cutout: Some(SceneTerrainCutout { min: [-2.0; 2], max: [2.0; 2] }), ..Default::default() });
         (draft.scene_id.clone(), source, record.clone())

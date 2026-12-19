@@ -30,7 +30,7 @@ pub(super) struct Version {
     pub layout: u64,
     pub source: u64,
 }
-pub(super) type CanvasKey = (Option<TerrainId>, bool); // bool区分模型根与旧二维根，两者都没有TerrainId。
+pub(super) type CanvasKey = Option<TerrainId>;
 pub(super) type Versions = Vec<(CanvasKey, Version)>;
 pub(super) type Completion = (Source, Versions, Result<Arc<EmbeddedVegetationPreview>, String>);
 

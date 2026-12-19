@@ -113,7 +113,7 @@ fn multi_selection_refresh_keeps_same_single_instance_precise_mesh_selection() {
         mesh_index: Some(1),
         node_index: None,
         valid: true,
-        orphaned_water_binding: false, empty_source_folder: false,
+        empty_source_folder: false,
     };
     app.world_mut().resource_mut::<EditorGltfBrowserState>().selection = Some(precise.clone());
     app.world_mut().resource_scope(|world, mut selection: Mut<PlacementSelectionSet>| {
@@ -152,7 +152,6 @@ fn derived_follow_app(count: usize) -> (App, Vec<Entity>, Entity, Entity) {
     for (index, record) in records.iter_mut().enumerate() {
         record.height_mode = ScenePlacementHeightMode::FollowTerrain;
         record.terrain_offset = 1.0 + index as f32 * 0.25;
-        record.water_surfaces.clear();
     }
     let mut roots = existing.to_vec();
     for (index, record) in records.iter().enumerate() {
@@ -170,7 +169,6 @@ fn derived_follow_app(count: usize) -> (App, Vec<Entity>, Entity, Entity) {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         let draft = session.draft.as_mut().unwrap();
         draft.placements.placements = records.clone();
-        draft.placement_water_surface_count = 0;
         for (record, root) in records.iter().zip(&roots) {
             session.placement_previews.insert(record.id.clone(), *root);
         }

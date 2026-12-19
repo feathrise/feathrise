@@ -1,7 +1,7 @@
 //! 原生网格的数据适配：后台冻结完整草稿，确认时采用已显示的内存版本。
 
 use super::{
-    geometry::{WorldMesh, native_edit_mesh},
+    geometry::{WorldMesh, native_edit_mesh_checked},
     operation_preview::{ElementTransform, NativePositionTransform, native_positions},
     selection::MeshSelection,
     topology_ops::NativePrimitiveTopology,
@@ -145,8 +145,8 @@ impl NativeOrigin {
         let SceneObjectKey::Placement { mesh: Some(old), .. } = &object.key else { return false; };
         if old == next { return true; }
         let (Some(node), Some(from), Some(to)) = (old.node_index, old.mesh_index, next.mesh_index) else { return false; };
-        // 无名网格也能沿已核验的本地写时复制记录迁移选区。过期名称和失效水绑定不能借此恢复。
-        if from == to || old.orphaned_water_binding || (!old.valid && !old.mesh_name.trim().is_empty()) { return false; }
+        // 无名网格也能沿已核验的本地写时复制记录迁移选区。过期名称不能借此恢复。
+        if from == to || (!old.valid && !old.mesh_name.trim().is_empty()) { return false; }
         let mut expected = old.clone();
         expected.mesh_index = Some(to);
         if expected != *next { return false; }
@@ -173,8 +173,8 @@ impl NativeOrigin {
 
     pub fn same_version(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Asset { binding: left, document: a, .. }, Self::Asset { binding: right, document: b, .. }) =>
-                self.same_target(other) && left.generation == right.generation && Arc::ptr_eq(a, b),
+            (Self::Asset { binding: left, document: a, viewport: va }, Self::Asset { binding: right, document: b, viewport: vb }) =>
+                va == vb && left.same_model(right) && Arc::ptr_eq(a, b),
             // 画面与写回都按完整场景对象核对。只有场景修订号变化时也要更新输入目标，
             // 否则投影仍在准备旧版本，而输入一直等待新版本。
             (Self::Scene { object: oa, source: sa, edits: a, hash: ah },
@@ -204,7 +204,7 @@ impl NativeSource {
         let (parts, editing) = super::mesh_geometry::record_parts(record).ok_or("缺少边界面角")?;
         let world = Mat4::from_scale_rotation_translation(Vec3::from_array(record.scale),
             crate::authoring::placement_pose::placement_rotation(record), Vec3::from_array(record.translation));
-        Self::from_parts(NativeOrigin::Boundary(Arc::new(record.clone())), 0, world, (0, parts, vec![None], editing))
+        Self::from_parts(NativeOrigin::Boundary(Arc::new(record.clone())), 0, world, (0, parts, vec![None], editing), &Default::default())
     }
 
     /// 不能只看焊接后的点数。限制本帧实际遍历的源顶点和三角面角，再决定是否走内置网格的小任务预算。
@@ -222,25 +222,26 @@ impl NativeSource {
         let parts = document.inspect_editable_mesh(node, |structure|
             source_glbs::read_editable_geometry(structure, node, cancel))?;
         source_glbs::check_edit_cancel(cancel)?;
-        Self::from_parts(origin, node, world, parts)
+        Self::from_parts(origin, node, world, parts, cancel)
     }
 
     /// 场景临时表面和原生文件使用同一角映射与空间索引。
     pub fn from_parts(origin: NativeOrigin, node: usize, world: Mat4,
         (mesh, primitives, offsets, editing): (usize, Vec<Primitive>, Vec<Option<Vec<Vec3>>>,
-            Arc<feathrise_editor_animation_model::data::MeshEditingData>)) -> Result<(Self, Arc<WorldMesh>), String> {
+            Arc<feathrise_editor_animation_model::data::MeshEditingData>), cancel: &AtomicBool) -> Result<(Self, Arc<WorldMesh>), String> {
         let morph_offsets = offsets.iter().any(Option::is_some).then(|| Arc::new(offsets));
         let offsets = morph_offsets.as_deref().map(Vec::as_slice);
         let mut editing = editing;
-        let world_mesh = Arc::new(match native_edit_mesh(&primitives, offsets, world, editing.clone()) {
+        let world_mesh = Arc::new(match native_edit_mesh_checked(&primitives, offsets, world, editing.clone(), cancel) {
             // 外部工具也可能只改了静置形态或将三角折成零面积。仅在读取时退回实际三角。
             Err(_) if !editing.faces.is_empty() => {
+                source_glbs::check_edit_cancel(cancel)?;
                 editing = Arc::new(feathrise_editor_animation_model::data::MeshEditingData {
                     faces: Vec::new(), stale: true, seams: editing.seams.clone(),
                     corner_classes: editing.corner_classes.clone(), bad_normals: editing.bad_normals.clone(),
                     modifiers: editing.modifiers, modifiers_stale: editing.modifiers_stale,
                 });
-                native_edit_mesh(&primitives, offsets, world, editing.clone())?
+                native_edit_mesh_checked(&primitives, offsets, world, editing.clone(), cancel)?
             }
             result => result?,
         });
@@ -248,9 +249,9 @@ impl NativeSource {
     }
 
     /// 手势预览沿用当前源角映射，线性变换同时作用于静置形态位移。
-    pub fn preview_mesh(&self, change: Option<&NativeChange>) -> Result<WorldMesh, String> {
+    pub fn preview_mesh(&self, change: Option<&NativeChange>, cancel: &AtomicBool) -> Result<WorldMesh, String> {
         let Some(NativeChange::Positions(edits)) = change else {
-            return native_edit_mesh(&self.primitives, self.morph_offsets.as_deref().map(Vec::as_slice), self.world, self.editing.clone());
+            return native_edit_mesh_checked(&self.primitives, self.morph_offsets.as_deref().map(Vec::as_slice), self.world, self.editing.clone(), cancel);
         };
         let primitives = edits.iter().map(|edit| (edit.positions.to_vec(), edit.expected_indices.to_vec())).collect::<Vec<_>>();
         let revised = if let Some(offsets) = &self.morph_offsets
@@ -260,6 +261,7 @@ impl NativeSource {
                 if let Some(offsets) = offsets {
                     for (linear, vertices) in edit.transform().groups() {
                         for &index in vertices {
+                            source_glbs::check_edit_cancel(cancel)?;
                             let offset = offsets.get_mut(index as usize).ok_or("形态顶点索引已变化")?;
                             *offset = linear * *offset;
                         }
@@ -269,7 +271,7 @@ impl NativeSource {
             Some(next)
         } else { None };
         let offsets = revised.as_deref().or_else(|| self.morph_offsets.as_deref().map(Vec::as_slice));
-        native_edit_mesh(&primitives, offsets, self.world, self.editing.clone())
+        native_edit_mesh_checked(&primitives, offsets, self.world, self.editing.clone(), cancel)
     }
 
     pub fn position_change(&self, positions: Vec<Vec<Vec3>>, transforms: Vec<NativePositionTransform>) -> Result<NativeChange, String> {
@@ -369,12 +371,12 @@ mod tests {
         let (mesh, primitives, _) = source_glbs::read_native_mesh_geometry(&source, 0, &cancel).unwrap();
         let read = |glb: &GlbStructure| {
             let data = glb.mesh_editing_data(mesh, &primitives, &cancel).unwrap();
-            native_edit_mesh(&primitives, None, Mat4::IDENTITY, Arc::new(data)).unwrap()
+            native_edit_mesh_checked(&primitives, None, Mat4::IDENTITY, Arc::new(data), &cancel).unwrap()
         };
         let world = read(&source);
         assert_eq!(world.faces().len(), 2);
         let joined = JoinPlan::build(&world, &MeshSelection::all(2), 15, &cancel).unwrap()
-            .native(&world, &primitives).unwrap();
+            .native(&world, &primitives, &cancel).unwrap();
         let change = |next: &mut GlbStructure| apply_topology(next, 0, mesh, &primitives, &joined.primitives);
         let mut after = document.edit_mesh_structure_if_changed(0, change).unwrap().expect("面分组改变必须写入历史");
         let saved = after.encode().unwrap();
@@ -485,7 +487,7 @@ mod tests {
             source.node.as_mut().unwrap().mesh = index;
             object.key = SceneObjectKey::Placement { index: 0, id: "mesh".into(), mesh: Some(EditorGltfMeshSelection {
                 placement_id: "mesh".into(), node_path: vec!["Mesh".into()], mesh_name: String::new(),
-                mesh_index: index, node_index: Some(0), valid: true, orphaned_water_binding: false, empty_source_folder: false,
+                mesh_index: index, node_index: Some(0), valid: true, empty_source_folder: false,
             }) };
             NativeOrigin::Scene { object, source, edits, hash }
         };

@@ -29,7 +29,7 @@ fn draw_elements(
     editor: Res<SceneEditorState>,
     settings: Option<Res<EditorSettings>>,
     pointer: ViewportPointer,
-    preview: Option<Res<crate::ui::asset_preview::AssetPreviewState>>,
+    file_projection: Option<Res<crate::ui::asset_preview::surface_projection::SurfaceProjection>>,
     morph: Option<Res<crate::ui::asset_preview::morph_author::Tool>>,
     scene_projection: Option<Res<crate::ui::scene_source_glb::SceneProjection>>,
     mut gizmos: Gizmos<AuthorToolGizmos>,
@@ -73,22 +73,9 @@ fn draw_elements(
         return;
     };
     let vertices = &mesh.vertices;
-    if let Some(candidate) = state.native_surface_candidate() {
-        // 已算出的点线面不能先于对应表面显示，避免快速拖动期间标记落在旧几何上。
-        let shown = preview.as_deref().is_some_and(|preview|
-            preview.displayed_gesture_matches(&candidate.document, candidate.node,
-                candidate.entity, candidate.world, candidate.ticket));
-        let unchanged = preview.as_deref().and_then(|preview| preview.gesture_status(&candidate.document,
-            candidate.node, candidate.entity, candidate.world, candidate.ticket)).is_some_and(|status|
-                matches!(status, feathrise_editor_animation_model::media::ModelGestureStatus::Unchanged));
-        if !shown && !unchanged { return; }
-    }
-    if let Some(candidate) = state.native_scene_surface_candidate() {
-        // 场景内使用同一手势回执，避免点线面领先于仍在准备的实际表面。
-        let displayed = scene_projection.as_deref().is_some_and(|projection|
-            projection.gesture_displayed(&candidate.entry, candidate.input.ticket));
-        if !displayed { return; }
-    }
+    // 点线面不能早于同一手势的表面，临时位置允许显示但不能提交。
+    if state.gesture(file_projection.as_deref(), scene_projection.as_deref())
+        .is_some_and(|gesture| !gesture.displayed()) { return; }
     // 点、边、面和手柄读取同一帧视图。宿主只决定渲染层，不改变线宽、颜色或深度偏移。
     let Some(frame) = pointer.current_frame(host) else { return; };
     let (camera, cursor, depth_bias) = (frame.camera, frame.cursor, gizmos.config.depth_bias);

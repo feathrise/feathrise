@@ -53,12 +53,11 @@ fn assert_queued_delete_after_source_change(operation: usize, with_formal: bool,
     for owner in ["dead", "other-id", "other-map", "owned"] {
         let (mut app, _, _) = app();
         batch_undo_resources(&mut app);
-        app.add_observer(crate::ui::placement_water::register_placement_instance_root)
-            .add_observer(crate::ui::placement_water::unregister_placement_instance_root);
+        app.add_observer(crate::ui::placement_instances::register_placement_instance_root)
+            .add_observer(crate::ui::placement_instances::unregister_placement_instance_root);
         let water = record();
         let mut target = water.clone();
         target.id = "courtyard-queued-delete-target".into();
-        target.water_surfaces.clear();
         let (map, source) = {
             let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
             let draft = session.draft.as_mut().unwrap();
@@ -95,7 +94,6 @@ fn assert_queued_delete_after_source_change(operation: usize, with_formal: bool,
             let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
             let draft = session.draft.as_mut().unwrap();
             draft.placements.placements = vec![water.clone(), target.clone()];
-            draft.placement_water_surface_count = water.water_surfaces.len();
             session.placement_previews.clear();
             session.placement_previews.insert(target.id.clone(), preview);
             session.undo.clear(); session.redo.clear();
@@ -134,7 +132,6 @@ fn assert_queued_delete_after_source_change(operation: usize, with_formal: bool,
         app.world_mut().run_system_once(sync_visuals).unwrap();
         let session = app.world().resource::<EditorAuthoringSession>();
         assert_eq!(session.draft.as_ref().unwrap().placements.placements, vec![water.clone()], "{label}");
-        assert_eq!(session.draft.as_ref().unwrap().placement_water_surface_count, water.water_surfaces.len(), "{label}");
         assert_eq!((session.revision, session.placement_structure_revision),
             (revisions.0.wrapping_add(1), revisions.1.wrapping_add(1)), "视觉消费不得再采用一次作者历史：{label}");
         assert_eq!(session.terrain_revision, terrain_revision, "隐藏消费不能改写来源修订：{label}");
