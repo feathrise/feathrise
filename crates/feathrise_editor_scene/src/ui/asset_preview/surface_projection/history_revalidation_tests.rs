@@ -167,7 +167,7 @@ fn write_gltf_after_source_watch(mut assets: ResMut<Assets<Gltf>>, mut write: Re
 fn app_with_real_root(fixture: &Fixture) -> (App, Arc<AnimationDocument>, MeshCandidateAsset) {
     let (mut app, unrelated, _) = super::super::test_glb::loaded_world_at(&fixture.folder);
     feathrise_editor_animation::test_support::install_document_drive(&mut app);
-    crate::ui::scene_source_glb::install_hierarchy_watch_for_tests(app.world_mut());
+    crate::ui::scene_source_glb::install_hierarchy_watch(app.world_mut());
     app.init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<AssetPreviewNavigation>()
         .init_resource::<RevalidationTrace>()
@@ -319,7 +319,8 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
     let after = crate::ui::asset_preview::structure_edits::translated_candidate(&before);
     let owner = MeshGeometryTarget { tab: 1, entity: node, root, generation };
     app.world_mut().resource_mut::<AnimationEditorState>()
-        .queue_prepared_mesh_edit(&fixture.path, &before, 0, Some((owner, &project)), after, move || {
+        .queue_prepared_mesh_edit(&fixture.path, &before, 0,
+            feathrise_editor_animation_model::resources::MeshCommitKind::Geometry, owner, &project, after, move || {
             started.send(()).unwrap();
             wait_resume.recv().unwrap();
             Ok(())

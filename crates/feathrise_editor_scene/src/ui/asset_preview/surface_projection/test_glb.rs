@@ -25,19 +25,16 @@ pub(super) fn loaded_world_at(root: &std::path::Path) -> (App, MeshCandidateAsse
     loaded_impl(Some(root), true)
 }
 
-fn loaded_impl(root: Option<&std::path::Path>, world_instance: bool) -> (App, MeshCandidateAsset, Handle<Mesh>) {
-    let mut app = App::new();
-    let asset_plugin = root.map_or_else(AssetPlugin::default, |path| AssetPlugin {
-        file_path: path.to_string_lossy().into_owned(), ..default()
-    });
-    app.add_plugins((MinimalPlugins, asset_plugin, MeshPlugin, GltfPlugin::default()));
+/// 文档交互和表面生命周期测试共用真实的 glTF 加载、依赖解析和资产事件。
+pub(crate) fn install_model_assets(app: &mut App, world_instance: bool) {
+    app.add_plugins((MeshPlugin, GltfPlugin::default()));
     if world_instance {
         // 与真实编辑器一致地注册 Mesh3d 的显示组件和可见性调度。
         app.add_plugins((bevy::world_serialization::WorldSerializationPlugin, bevy::transform::TransformPlugin,
             bevy::camera::visibility::VisibilityPlugin));
-        feathrise_scene_content::gltf_source::install_gltf_source_identity(&mut app);
-        mesh_asset_versions::install_world_assets(&mut app);
-        mesh_asset_versions::install_gltf_assets(&mut app);
+        feathrise_scene_content::gltf_source::install_gltf_source_identity(app);
+        mesh_asset_versions::install_world_assets(app);
+        mesh_asset_versions::install_gltf_assets(app);
     } else { app.init_asset::<WorldAsset>(); }
     app.init_asset::<Image>().init_asset::<StandardMaterial>()
         .init_asset::<AnimationClip>().init_asset::<SkinnedMeshInverseBindposes>()
@@ -45,9 +42,16 @@ fn loaded_impl(root: Option<&std::path::Path>, world_instance: bool) -> (App, Me
         .init_asset::<bevy::light::atmosphere::ScatteringMedium>()
         .init_resource::<AuthoringRetirement>()
         .add_plugins(bevy::pbr::PbrPlugin { add_default_deferred_lighting_plugin: false, ..default() });
-    mesh_asset_versions::install(&mut app);
-    // 纯 ECS 测试没有 GPU；内容比较仍使用显式的设备属性容量，不放宽正式运行校验。
-    app.insert_resource(super::instance_transition::TestVertexAttributeLimit(16));
+    mesh_asset_versions::install(app);
+}
+
+fn loaded_impl(root: Option<&std::path::Path>, world_instance: bool) -> (App, MeshCandidateAsset, Handle<Mesh>) {
+    let mut app = App::new();
+    let asset_plugin = root.map_or_else(AssetPlugin::default, |path| AssetPlugin {
+        file_path: path.to_string_lossy().into_owned(), ..default()
+    });
+    app.add_plugins((MinimalPlugins, asset_plugin));
+    install_model_assets(&mut app, world_instance);
     app.finish();
     app.cleanup();
     let asset = MeshCandidateAsset::register(app.world().resource::<EmbeddedAssetRegistry>(),

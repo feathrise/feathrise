@@ -40,7 +40,7 @@ pub(crate) use instance_scan::{HAS_WORLD_INSTANCE_MAPPING, authored_scene_node, 
 pub(crate) use projection::{begin_model_hierarchy_watch, end_model_hierarchy_watch,
     begin_weight_hierarchy_watch, end_weight_hierarchy_watch};
 #[cfg(test)]
-pub(crate) use projection::install_hierarchy_watch_for_tests;
+pub(crate) use projection::install_hierarchy_watch;
 pub(crate) use pose::{Inspector as SourceNodeInspector, selected as selected_source_object};
 pub(super) use pose::{AdoptNodeSnapshot, node_properties, node_scale_scrub, selected_record};
 #[cfg(feature = "validation")]
@@ -115,7 +115,14 @@ struct Pending {
 }
 
 #[derive(Resource, Default)]
-struct Editing(Option<Pending>, Option<String>);
+pub(crate) struct Editing(Option<Pending>, Option<String>);
+
+impl Editing {
+    /// 场景源、首次内置转换和独立文件共享工程关闭失败回执。下次成功提交或宿主确认后清除。
+    pub(crate) fn finish_mesh_commit(&mut self, error: Option<&str>) {
+        self.1 = error.map(str::to_owned);
+    }
+}
 
 pub(crate) fn preparing_file_write(world: &World, path: &Path) -> bool {
     use feathrise_editor_project_browser_model::file_operations::path_key;
@@ -132,13 +139,19 @@ pub(crate) fn take_confirmed_failure(world: &mut World) -> Option<String> {
 }
 
 pub(crate) fn install(app: &mut App) {
-    app.init_resource::<Editing>()
-        .add_message::<SourceGlbRequest>()
-        .add_message::<SourceGlbReceipt>()
-        .add_systems(Update, advance.in_set(SceneEditorSystemSet::Tasks));
+    install_mesh_edit(app);
     source_ownership::install(app);
     pose::install(app);
     actions::install(app);
+}
+
+/// 网格工作台共用场景历史、回执与投影。场景菜单和姿态入口独立安装。
+pub(crate) fn install_mesh_edit(app: &mut App) {
+    app.init_resource::<Editing>()
+        .init_resource::<crate::authoring::AuthoringRetirement>()
+        .add_message::<SourceGlbRequest>()
+        .add_message::<SourceGlbReceipt>()
+        .add_systems(Update, advance.in_set(SceneEditorSystemSet::Tasks));
     projection::install(app);
 }
 
@@ -150,17 +163,17 @@ fn receipt_target_current(guard: &ReceiptGuard, editor: &SceneEditorState, sessi
         && resolve_source_target(&guard.target, draft, false).is_ok_and(|current| current.same_confirmed_address(&guard.source))
 }
 
-fn preserve_confirmed_failure(editor: &mut SceneEditorState, reason: &str) {
-    if editor.close_requested { editor.cancel_close_request("已取消关闭，源 GLB 修改未完成"); }
+pub(crate) fn preserve_confirmed_failure(editor: &mut SceneEditorState, reason: &str) {
+    if editor.close_requested { editor.cancel_close_request("网格修改未完成，已取消关闭"); }
     if editor.pending_scene_transition.is_some() { editor.cancel_pending_scene_transition(); }
-    editor.status = format!("源 GLB 修改未完成：{reason}；当前场景保持打开");
+    editor.status = format!("未采用网格修改：{reason}");
 }
 
 /// 已确认手势即使在入队前被拒绝，也必须取消原关闭意图并保留工程级失败。
 fn reject_receipt(guard: ReceiptGuard, reason: &str, receipts: &mut MessageWriter<SourceGlbReceipt>,
     editing: &mut Editing, editor: &mut SceneEditorState) {
     receipts.write(SourceGlbReceipt { id: guard.id, result: Err(reason.into()) });
-    editing.1 = Some(reason.into());
+    editing.finish_mesh_commit(Some(reason));
     preserve_confirmed_failure(editor, reason);
 }
 
@@ -270,8 +283,9 @@ mod receipt_tests {
 
     fn mesh_request(target: SceneObjectTarget, receipt: u64) -> SourceGlbRequest {
         let before = SourceGlbEdits::default();
+        let revision = target.revision;
         SourceGlbRequest::MeshPrepared { target, receipt, edit: PreparedSceneMeshEdit {
-            after: before.clone(), before, source: SourceGlbTarget {
+            revision, after: before.clone(), before, source: SourceGlbTarget {
                 path: "test.glb".into(), node: None, world: Mat4::IDENTITY,
             }, bytes: 0,
         }}
@@ -365,6 +379,7 @@ fn advance(
     mut receipts: MessageWriter<SourceGlbReceipt>,
     mut retirement: ResMut<crate::authoring::AuthoringRetirement>,
     writes: Option<Res<FileWriteReservations>>,
+    documents: Option<Res<crate::ui::asset_preview::DocumentState>>,
 ) {
     let mut request = None;
     let mut rejected_confirmed = false;
@@ -563,7 +578,8 @@ fn advance(
     };
     let before = draft.source_glb_edits.clone();
     let original = before.clone();
-    let root = feathrise_editor_core::workspace_asset_root();
+    let root = documents.as_ref().map(|documents| documents.asset_root().to_path_buf())
+        .unwrap_or_else(feathrise_editor_core::workspace_asset_root);
     let paths = [Some(root.join(&source.path)), match &operation {
         SourceGlbOperation::Move(destination) => Some(root.join(&destination.path)),
         _ => None,

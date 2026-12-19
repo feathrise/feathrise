@@ -1,6 +1,6 @@
 use super::*;
 use bevy::{asset::{AssetApp, AssetEventSystems}, world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldSerializationPlugin}};
-use crate::{authoring::{EditorAuthoringSession, source_glbs::{self, NativeChange, SourceGlbOperation, SourceGlbTarget,
+use crate::{authoring::{EditorAuthoringSession, source_glbs::{self, NativeChange, surface::{MeshCommitKind, open_node_fixture}, SourceGlbTarget,
     SourceNodeAddress, SourcePrimitivePositionEdit}},
     ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget},
     viewport::placement_move::interaction_tests as fixture};
@@ -15,7 +15,7 @@ fn ready_primitives_share_frame_bytes_and_stop_at_the_first_pending_proof() {
     // 每份位置数据占整帧 3/4。第二份只能比较前 1/4，第三项不能提前开始。
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; BYTES_PER_FRAME / 16]);
-    let mut proofs = [(); 3].map(|_| MeshEquivalence::begin(&mesh, &mesh, pair, 16).unwrap());
+    let mut proofs = [(); 3].map(|_| MeshEquivalence::begin(&mesh, &mesh, pair).unwrap());
     let mut seen = Vec::new();
     compare_ready_primitives(proofs.len(), |bytes| {
         seen.push(*bytes);
@@ -104,18 +104,18 @@ fn source_recheck_restarts_at_the_first_primitive_and_rejects_changed_geometry()
         asset: MeshCandidateAsset::from_handles(0, vec![baseline, large.clone()]),
         next: 0, version: None, comparison: None,
     });
-    for _ in 0..2 { advance_source_check(app.world_mut(), &mut job, 16).unwrap(); }
+    for _ in 0..2 { advance_source_check(app.world_mut(), &mut job).unwrap(); }
     let check = job.source_check.as_ref().unwrap();
     assert!(check.next == 1 && check.comparison.is_some());
     // 第二个图元尚未比完时，第一个图元真的被改写。旧进度和临时监听必须一起撤销。
     app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&first).unwrap()
         .insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[3.0, 0.0, 0.0]; 24]);
     app.update();
-    advance_source_check(app.world_mut(), &mut job, 16).unwrap();
+    advance_source_check(app.world_mut(), &mut job).unwrap();
     let check = job.source_check.as_ref().unwrap();
     assert!(check.next == 0 && check.comparison.is_none());
     assert!(app.world().resource::<MeshAssetVersions>().pair(second.id(), large.id()).is_none());
-    let error = advance_source_check(app.world_mut(), &mut job, 16).unwrap_err();
+    let error = advance_source_check(app.world_mut(), &mut job).unwrap_err();
     assert!(error.contains("网格顶点与来源不同"), "{error}");
     assert!(source_proof_current(app.world(), job.source_mesh.as_ref()).is_err());
 }
@@ -151,7 +151,7 @@ fn saved_source_rechecks_full_mesh_and_rejects_a_late_real_change() {
         let versions = app.world().resource::<MeshAssetVersions>().pair(source.id(), baseline.id()).unwrap();
         let meshes = app.world().resource::<Assets<Mesh>>();
         SourceComparison { mesh: baseline.clone(), expected: versions,
-            proof: MeshEquivalence::begin(meshes.get(&source).unwrap(), meshes.get(&baseline).unwrap(), versions, 16).unwrap() }
+            proof: MeshEquivalence::begin(meshes.get(&source).unwrap(), meshes.get(&baseline).unwrap(), versions).unwrap() }
     };
     let mut different = comparison(&app);
     loop {
@@ -218,16 +218,21 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
         node: Some(SourceNodeAddress { scene: 0, index: 2, path: document.node_path_in_scene(0, 2).unwrap().into(),
             mesh: Some(mesh_index as u32) }) };
     let before = source_glbs::SourceGlbEdits::default();
-    let (mesh, primitives, hash) = source_glbs::read_mesh(&root, &target, &before).unwrap();
+    let (mesh, primitives, _) = source_glbs::read_mesh(&root, &target, &before).unwrap();
     let (positions, indices) = &primitives[0];
     let mut moved = positions.clone();
     moved[0] += Vec3::Z;
     let changes: Arc<[SourcePrimitivePositionEdit]> = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
         expected_indices: indices.clone().into(), positions: moved.into(), local_linear: Mat3::IDENTITY,
         affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default() }].into();
-    let (draft, _) = source_glbs::edit(&root, &before, target.clone(), SourceGlbOperation::Mesh {
-        expected_hash: hash.clone(), expected_mesh: mesh, change: NativeChange::Positions(changes.clone()),
-    }).unwrap().unwrap();
+    let scene = open_node_fixture(&root, &before, &target).unwrap();
+    let cancel = AtomicBool::new(false);
+    let change = NativeChange::Positions(changes);
+    let prepare = || {
+        let next = change.edit_document(&scene.document, scene.node, mesh, &cancel).unwrap().unwrap();
+        bevy::tasks::block_on(scene.commit_document(&root, &cancel, next, MeshCommitKind::Geometry)).unwrap().after
+    };
+    let draft = prepare();
     // 确认后画面先到而输入仍是旧版，应等待当前作者版本，而不是撤销已确认画面。
     assert!(!presented_history_rebuild(Some(&draft), &before, &draft));
     assert!(!presented_history_rebuild(Some(&draft), &draft, &draft));
@@ -247,12 +252,13 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     app.finish();
     app.cleanup();
     let source = app.world_mut().resource_mut::<Assets<Mesh>>().add(Cuboid::default());
+    let previous = app.world_mut().resource_mut::<Assets<Mesh>>().add(Cuboid::default());
     let mut inner = World::new();
     inner.spawn_empty();
     let scene_asset = app.world_mut().resource_mut::<Assets<WorldAsset>>().add(WorldAsset::new(inner));
     let roots = [app.world_mut().spawn(WorldAssetRoot(scene_asset.clone())).id(),
         app.world_mut().spawn(WorldAssetRoot(scene_asset.clone())).id()];
-    app.world_mut().resource_mut::<MeshAssetVersions>().watch(source.id());
+    for mesh in [&previous, &source] { app.world_mut().resource_mut::<MeshAssetVersions>().watch(mesh.id()); }
     app.update();
     let nodes = roots.map(|root| app.world().get::<Children>(root).unwrap()[0]);
     let instances = roots.map(|root| **app.world().get::<WorldInstance>(root).unwrap());
@@ -260,6 +266,7 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     let scene_id = session.draft.as_ref().unwrap().scene_id.clone();
     let revision = session.revision;
     for (index, (&root, &node)) in roots.iter().zip(nodes.iter()).enumerate() {
+        let source = if index == 0 { &previous } else { &source };
         let primitive = app.world_mut().spawn((Mesh3d(source.clone()), ChildOf(node))).id();
         let entry = SceneNativeEntry { object: SceneObjectTarget { scene_id: scene_id.clone(), revision,
             key: SceneObjectKey::Placement { index, id: format!("same-source-{index}"), mesh: None },
@@ -268,16 +275,25 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
             root, node: 2, entity: node, world: Mat4::IDENTITY };
         let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
         let mut source_mesh = SourceMesh::new(&mut versions, "baseline".into());
-        source_mesh.capture(&mut versions, 0, &source).unwrap();
-        if index == 0 { versions.unwatch(source.id()); }
+        source_mesh.capture(&mut versions, 0, source).unwrap();
+        versions.unwatch(source.id());
         app.world_mut().entity_mut(node).insert(SceneDisplayedMesh { entry, primitive, mesh: source.clone(),
             source_mesh,
             source: DisplayedSource::Draft(draft.version(&relative).unwrap().clone()),
             baseline_hash: "baseline".into(), saved: 0, primitives: 1 });
     }
-    assert_eq!(app.world().resource::<DisplayedIndex>().groups[&(relative.clone(), 2)].owners.len(), 2);
-    // 修改另一份文件时，A 的发现游标和正在准备的实例仍能沿用已冻结的 A。
     let key = (relative.clone(), 2);
+    // 撤销 UV 时，旧批次可能尚未卸下。旧来源失效不得让新发布节点丢失广播资格。
+    app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&previous).unwrap()
+        .insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[3.0, 0.0, 0.0]; 24]);
+    app.update();
+    let old = app.world().get::<SceneDisplayedMesh>(nodes[0]).unwrap();
+    assert!(source_proof_current(app.world(), Some(&old.source_mesh)).is_err());
+    let group = &app.world().resource::<DisplayedIndex>().groups[&key];
+    assert_eq!(group.owners.len(), 2);
+    assert_eq!(group.entry.entity, nodes[1]);
+    assert!(broadcast_source_current(app.world(), group));
+    // 修改另一份文件时，A 的发现游标和正在准备的实例仍能沿用已冻结的 A。
     let mut pending = app.world().resource::<DisplayedIndex>().groups[&key].entry.clone();
     let mut with_other = draft.clone();
     Arc::make_mut(&mut with_other.0).insert("other.glb".into(), draft.version(&relative).unwrap().clone());
@@ -289,21 +305,21 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     assert!(broadcast_source_current(app.world(), &app.world().resource::<DisplayedIndex>().groups[&key]));
     assert!(refresh_display_entry(app.world_mut(), &mut pending));
     assert!(pending.edits.verify_current(&with_other).is_ok());
+    assert!(current_entry_session(app.world(), &pending).is_some());
     // 即便路径、摘要和字节内容相同，也不能把另一代来源当成悬挂任务持有的版本。
     let mut replacement = with_other.clone();
-    let (copy, _) = source_glbs::edit(&root, &before, target.clone(), SourceGlbOperation::Mesh {
-        expected_hash: hash, expected_mesh: mesh, change: NativeChange::Positions(changes),
-    }).unwrap().unwrap();
+    let copy = prepare();
     let mut other = copy.version(&relative).unwrap().clone();
     other.content_hash.clone_from(&draft.version(&relative).unwrap().content_hash);
     Arc::make_mut(&mut replacement.0).insert(relative.clone(), other);
     for stale in [replacement, before.clone()] {
         set_edits(app.world_mut(), stale);
         assert!(!broadcast_source_current(app.world(), &app.world().resource::<DisplayedIndex>().groups[&key]));
+        assert!(current_entry_session(app.world(), &pending).is_none());
         assert!(!refresh_display_entry(app.world_mut(), &mut pending));
     }
     // 最后一根刚被领取就撤销，不能因为发现任务失效跳过这个摆放。
-    install_hierarchy_watch_for_tests(app.world_mut());
+    install_hierarchy_watch(app.world_mut());
     acquire_primitive_watch(app.world_mut());
     {
         let mut index = app.world_mut().resource_mut::<DisplayedIndex>();
@@ -334,6 +350,31 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
         .source_glb_edits.verify_current(&draft).is_ok());
     assert_eq!(std::fs::read(&path).unwrap(), original);
     assert!(app.world().resource::<MeshAssetVersions>().pair(source.id(), source.id()).is_none());
+    // 首根无 WorldInstance 不能挡住后面的有效根。批次在根就绪后才激活时，
+    // 目录和 WorldInstance 均未改变，只有活动门换代，已耗尽的组仍须重新发现同伴。
+    app.init_resource::<ScenePlacementGateEpoch>()
+        .add_observer(crate::ui::placement_water::register_placement_instance_root);
+    let unavailable = app.world_mut().spawn_empty().id();
+    for (i, root) in [unavailable, roots[0], roots[1]].into_iter().enumerate() {
+        let mut record = fixture::record();
+        record.asset_path.clone_from(&relative);
+        record.id = format!("reload-{i}");
+        app.world_mut().entity_mut(root).insert(feathrise_scene::ScenePlacementInstance::new(&scene_id, &record));
+    }
+    let next_root = |world: &mut World| {
+        let scan = world.resource_scope(|world, mut index: Mut<DisplayedIndex>| begin_broadcast(world, &mut index))?;
+        let root = scan.root;
+        retire_discovery(world, scan);
+        Some(root)
+    };
+    let directory = app.world().resource::<PlacementInstanceIndex>().source_revision(&relative).unwrap();
+    assert_eq!(next_root(app.world_mut()), Some(roots[0]));
+    assert_eq!(next_root(app.world_mut()), Some(roots[1]));
+    assert_eq!(next_root(app.world_mut()), None);
+    app.insert_resource(ScenePlacementGateEpoch::default());
+    assert_eq!(app.world().resource::<PlacementInstanceIndex>().source_revision(&relative), Some(directory));
+    assert_eq!(next_root(app.world_mut()), Some(roots[0]));
+    assert_eq!(app.world().resource::<PrimitiveWatchOwners>().users, 0);
     // 整树已换代，首个新标记还未建立时撤销到基线，再重做仍能重新发现同源摆放。
     app.world_mut().resource_mut::<EditorAuthoringSession>().redo.push(
         crate::authoring::EditorCommand::SourceGlbsChanged {

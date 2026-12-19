@@ -371,6 +371,7 @@ enum PrimitiveMarker {
 }
 
 /// 这里只冻结实例映射；来源版本、材质、骨架及显示权仍由采用者另行核验。
+#[derive(Clone)]
 pub(super) struct CapturedPrimitive {
     pub entity: Entity,
     pub index: usize,
@@ -443,6 +444,19 @@ impl CapturedPrimitive {
 
     pub fn matches(&self, world: &World, node: Entity) -> bool {
         self.matches_parent(world, node, true, None)
+    }
+
+    /// 加载材质时 Bevy 可能重新标记原 Mesh3d，包围盒也可能晚于图元生成。
+    /// 仅允许重新扫描，绝不凭更新后的时间戳直接发布旧比较结果。
+    pub fn can_recapture(&self, world: &World, node: Entity) -> bool {
+        let Ok(entity) = world.get_entity(self.entity) else { return false; };
+        let Some(mesh) = entity.get_ref::<Mesh3d>() else { return false; };
+        let Some(material) = entity.get_ref::<MeshMaterial3d<StandardMaterial>>() else { return false; };
+        let mut refreshed = self.clone();
+        refreshed.mesh_tick = mesh.last_changed();
+        refreshed.material_tick = material.last_changed();
+        if refreshed.bounds.is_none() { refreshed.bounds = entity.get::<Aabb>().copied(); }
+        refreshed.matches(world, node)
     }
 
     pub fn matches_wrapped(&self, world: &World, surfaces: &NodeSurfaces) -> bool {
@@ -787,10 +801,13 @@ mod tests {
         let visual = captured.primitives.get(&0).unwrap();
         assert!(visual.matches(&world, node));
 
-        // 候选准备后发生的合法可视变化必须撤销旧认领，不能继续显示旧材质或位置。
+        // 仍是原句柄时可以重验整批。实际变换改变后必须拒绝重认领。
         world.increment_change_tick();
-        world.entity_mut(primitive).insert(Transform::from_xyz(1.0, 0.0, 0.0));
+        world.get_mut::<Mesh3d>(primitive).unwrap().set_changed();
         assert!(!visual.matches(&world, node));
+        assert!(visual.can_recapture(&world, node));
+        world.entity_mut(primitive).insert(Transform::from_xyz(1.0, 0.0, 0.0));
+        assert!(!visual.can_recapture(&world, node));
         world.entity_mut(node).insert(GlobalTransform::from(Transform::from_translation(Vec3::X)));
         assert!(!captured.matches_pose(&world, 7));
     }

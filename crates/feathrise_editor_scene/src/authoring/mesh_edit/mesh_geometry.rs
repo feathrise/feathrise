@@ -7,7 +7,9 @@ pub(super) mod uv; // UV 诊断复用同一包围盒索引，面号与三维工�
 use self::spatial::{Bounds, ScreenIndex};
 use super::{selection::MeshSelection, types::MeshElementKind};
 #[cfg(any(test, feature = "validation"))]
-use crate::authoring::placement_pose::placement_rotation;
+pub(super) use fixtures::world_mesh;
+#[cfg(test)]
+pub(super) use fixtures::{native_world_mesh, native_world_mesh_morphed};
 use crate::viewport::placement_move::MoveCamera;
 use bevy::{math::DVec3, prelude::*};
 use feathrise_editor_animation_model::data::MeshEditingData;
@@ -53,18 +55,32 @@ fn point_ray_depth(point: DVec3, ray: Ray3d) -> (f64, f64) {
     (distance, epsilon)
 }
 
+/// 几何测试及验收起始数据。这里只组装输入，不为夹具另建拓扑、选择或拾取算法。
 #[cfg(any(test, feature = "validation"))]
-pub(super) fn world_mesh(record: &ScenePlacementRecord) -> Option<WorldMesh> {
-    world_mesh_in(record, None)
-}
+mod fixtures {
+    use super::{Mat4, ScenePlacementRecord, Vec3, WorldMesh, native_edit_mesh, record_parts};
+    use crate::authoring::placement_pose::placement_rotation;
 
-/// 验收夹具可覆盖摆放矩阵，拓扑沿用公共浮点网格构建器。
-#[cfg(any(test, feature = "validation"))]
-pub(super) fn world_mesh_in(record: &ScenePlacementRecord, world_override: Option<Mat4>) -> Option<WorldMesh> {
-    let world = world_override.unwrap_or_else(|| Mat4::from_scale_rotation_translation(
-        Vec3::from_array(record.scale), placement_rotation(record), Vec3::from_array(record.translation)));
-    let (parts, editing) = record_parts(record)?;
-    native_edit_mesh(&parts, None, world, editing).ok()
+    pub(in crate::authoring::mesh_edit) fn world_mesh(record: &ScenePlacementRecord) -> Option<WorldMesh> {
+        let world = Mat4::from_scale_rotation_translation(
+            Vec3::from_array(record.scale), placement_rotation(record), Vec3::from_array(record.translation));
+        let (parts, editing) = record_parts(record)?;
+        native_edit_mesh(&parts, None, world, editing).ok()
+    }
+
+    #[cfg(test)]
+    pub(in crate::authoring::mesh_edit) fn native_world_mesh(
+        parts: &[(Vec<Vec3>, Vec<u32>)], world: Mat4,
+    ) -> Result<WorldMesh, String> {
+        native_edit_mesh(parts, None, world, Default::default())
+    }
+
+    #[cfg(test)]
+    pub(in crate::authoring::mesh_edit) fn native_world_mesh_morphed(
+        parts: &[(Vec<Vec3>, Vec<u32>)], offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4,
+    ) -> Result<WorldMesh, String> {
+        native_edit_mesh(parts, offsets, world, Default::default())
+    }
 }
 
 /// 空气墙从领域记录导入一次。每个面角保留原三角编号，与 GLB 使用相同的工作拓扑。
@@ -124,17 +140,6 @@ pub(super) fn boundary_record(before: &ScenePlacementRecord, draft: &super::type
 
 /// 原生图元只适配数据和空间变换；拾取、选区及工具始终走场景的同一套工作台。
 /// 调用者需在后台冻结图元，且按 source_vertices 映射将编辑顶点路由回原图元。
-#[cfg(any(test, feature = "validation"))]
-pub(super) fn native_world_mesh(primitives: &[(Vec<Vec3>, Vec<u32>)], world: Mat4) -> Result<WorldMesh, String> {
-    native_edit_mesh(primitives, None, world, Default::default())
-}
-
-#[cfg(test)]
-pub(super) fn native_world_mesh_morphed(primitives: &[(Vec<Vec3>, Vec<u32>)],
-    offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4) -> Result<WorldMesh, String> {
-    native_edit_mesh(primitives, offsets, world, Default::default())
-}
-
 /// 静置形态只改变显示与拾取坐标；源角仍按基础 POSITION 路由回原图元。
 pub(super) fn native_edit_mesh(primitives: &[(Vec<Vec3>, Vec<u32>)],
     offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4, editing: Arc<MeshEditingData>) -> Result<WorldMesh, String> {
@@ -321,12 +326,7 @@ impl WorldMesh {
     pub fn all(&self, kind: MeshElementKind) -> MeshSelection {
         MeshSelection::all(self.count(kind))
     }
-    #[cfg(test)]
-    pub fn element_mask(&self, kind: MeshElementKind, index: usize) -> MeshSelection {
-        let mut selection = MeshSelection::default();
-        self.for_each_element_vertex(kind, index, |vertex| selection.insert(vertex));
-        selection
-    }
+
     fn for_each_element_vertex(&self, kind: MeshElementKind, index: usize, f: impl FnMut(usize)) {
         match kind {
             MeshElementKind::Vertex => std::iter::once(index).for_each(f),
@@ -335,12 +335,11 @@ impl WorldMesh {
         }
     }
     pub fn selected_vertices(&self, kind: MeshElementKind, selected: &MeshSelection) -> MeshSelection {
+        if selected.is_empty() { return selected.clone(); }
         let count = self.count(kind);
         if kind == MeshElementKind::Vertex {
-            // 生产选择始终来自当前拓扑；仍丢弃来自旧夹具或失效状态的越界 ID。
-            if selected.iter().all(|i| i < count) {
-                return selected.clone();
-            }
+            // 共享快照只核验最高选中位，不为复用点选区逐一数点。
+            if selected.fits(count) { return selected.clone(); }
             return selected.iter().take_while(|&i| i < count).collect();
         }
         let mut vertices = MeshSelection::default();
@@ -355,7 +354,10 @@ impl WorldMesh {
         new: MeshElementKind,
         selected: &MeshSelection,
     ) -> MeshSelection {
+        // 重按当前模式必须保留原元素。把两条对边还原为四个顶点再投影，会意外加入另一对边。
+        if old == new || selected.is_empty() { return selected.clone(); }
         let vertices = self.selected_vertices(old, selected);
+        if vertices.is_empty() { return vertices; }
         match new {
             MeshElementKind::Vertex => vertices,
             MeshElementKind::Edge => self.edges().iter().enumerate().filter_map(|(index, &[a, b])| {
@@ -613,7 +615,8 @@ mod native_tests {
         ) * Mat4::from_scale_rotation_translation(
             Vec3::new(1.0, 0.6, 1.7), Quat::from_rotation_z(0.71), Vec3::new(0.5, 1.0, -0.8),
         );
-        let mesh = world_mesh_in(&record, Some(world)).unwrap();
+        let (parts, editing) = record_parts(&record).unwrap();
+        let mesh = native_edit_mesh(&parts, None, world, editing).unwrap();
         let geometry = record.asset_target.editable_geometry().unwrap();
         for (point, &local) in mesh.vertices.iter().zip(geometry.vertices()) {
             let expected = world.transform_point3(Vec3::from_array(local.map(|v| v as f32 * 0.0005)));

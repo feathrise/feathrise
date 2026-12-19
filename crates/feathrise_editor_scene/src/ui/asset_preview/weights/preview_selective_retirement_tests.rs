@@ -3,13 +3,13 @@
 use super::*;
 use crate::ui::scene_source_glb::{
     HierarchyWatch, begin_weight_hierarchy_watch, end_weight_hierarchy_watch,
-    install_hierarchy_watch_for_tests,
+    install_hierarchy_watch,
 };
 
 #[test]
 fn preview_retirement_restores_unaffected_parts_after_another_branch_is_reparented() {
     let (mut world, session) = preview_test_world();
-    install_hierarchy_watch_for_tests(&mut world);
+    install_hierarchy_watch(&mut world);
     let root = session.owner.root;
     let moved = world.spawn((EmbeddedNodeIndex(0), ChildOf(root))).id();
     let stable = world.spawn((EmbeddedNodeIndex(1), ChildOf(root))).id();
@@ -151,7 +151,7 @@ fn deferred_retirement_revalidates_after_an_unrelated_ancestor_changes() {
     use bevy::ecs::system::{IntoSystem, System};
 
     let (mut world, session) = preview_test_world();
-    install_hierarchy_watch_for_tests(&mut world);
+    install_hierarchy_watch(&mut world);
     let root = session.owner.root;
     let stable = world.spawn(ChildOf(root)).id();
     let moved = world.spawn(ChildOf(root)).id();
@@ -251,7 +251,7 @@ fn rejected_preview_batch_stops_later_queued_batches() {
 
     for same_batch in [true, false] {
         let mut world = World::new();
-        install_hierarchy_watch_for_tests(&mut world);
+        install_hierarchy_watch(&mut world);
         let root = world.spawn_empty().id();
         let meshes = Assets::<Mesh>::default();
         let original = meshes.reserve_handle();
@@ -351,7 +351,7 @@ fn rejected_preview_batch_stops_later_queued_batches() {
 #[test]
 fn retirement_stops_material_write_when_mesh_observer_reparents_ancestor() {
     let (mut world, session) = preview_test_world();
-    install_hierarchy_watch_for_tests(&mut world);
+    install_hierarchy_watch(&mut world);
     let root = session.owner.root;
     let node = world.spawn(ChildOf(root)).id();
     let other = world.spawn_empty().id();
@@ -432,7 +432,7 @@ fn synchronous_mesh_callback_stops_the_current_material_and_later_part() {
     use bevy::ecs::world::CommandQueue;
 
     let mut world = World::new();
-    install_hierarchy_watch_for_tests(&mut world);
+    install_hierarchy_watch(&mut world);
     let root = world.spawn_empty().id();
     let first_parent = world.spawn(ChildOf(root)).id();
     let second_parent = world.spawn(ChildOf(root)).id();
@@ -536,7 +536,7 @@ fn synchronous_mesh_callback_stops_the_current_material_and_later_part() {
 #[test]
 fn ancestor_change_during_a_long_path_restarts_the_retirement_proof() {
     let (mut world, session) = preview_test_world();
-    install_hierarchy_watch_for_tests(&mut world);
+    install_hierarchy_watch(&mut world);
     let root = session.owner.root;
     let other = world.spawn_empty().id();
     let unrelated = world.spawn(ChildOf(root)).id();

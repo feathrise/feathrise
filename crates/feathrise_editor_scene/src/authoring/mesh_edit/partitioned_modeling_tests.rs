@@ -1,7 +1,7 @@
 //! 真实分片作者网格的共同读取、点位和拓扑事务：拒绝时不写入，接受时必须保留整组。
 
 use super::*;
-use crate::authoring::source_glbs::{NativeChange, SourceGlbOperation, SourceNodeAddress};
+use crate::authoring::source_glbs::{SourceNodeAddress, surface::{MeshCommitKind, open_node_fixture}};
 use crate::authoring::mesh_edit::{topology_ops::{SubdivisionOptions, subdivide_native}, types::MeshElementKind};
 use bevy::gltf::gltf;
 use feathrise_editor_animation_model::data::{GlbSkinPart, GlbSkinPartition, GlbSkinRemap, GlbWeightUpdate, GlbWideWeights,
@@ -243,24 +243,20 @@ fn partitioned_modeling_preserves_standard_fallback_and_honors_cancel() {
 #[test]
 fn partitioned_direct_standalone_commits_recheck_the_frozen_source() {
     let bytes = animated_shared_partition();
-    let mut structure = GlbStructure::from_bytes(&bytes).unwrap();
-    let view = structure.authoring_view(&AtomicBool::new(false)).unwrap();
+    let structure = GlbStructure::from_bytes(&bytes).unwrap();
+    let document = AnimationDocument::from_glb_bytes(Path::new("partitioned.glb"), bytes.clone()).unwrap();
+    let cancel = AtomicBool::new(false);
+    let view = structure.authoring_view(&cancel).unwrap();
     let generated = *view.parts().generated_nodes.first().unwrap();
-    drop(view);
     for node in [0, generated] {
         // 绕过进入读取，模拟旧票据在作者关联已经建立后才到达。
         let mesh = structure.node(node).unwrap().mesh.unwrap();
         let primitives = vec![structure.primitive_geometry(node, 0).unwrap()];
-        let (positions, transforms) = point_candidate(&primitives);
-        let error = apply_positions(&mut structure, node, mesh, &primitives, &positions, &transforms).unwrap_err();
-        explicit_rejection(&error);
-        assert_eq!(structure.encode().unwrap(), bytes);
-        let work = native_world_mesh_morphed(&primitives, None, Mat4::IDENTITY).unwrap();
-        let result = subdivide_native(&primitives, &work, Mat4::IDENTITY, MeshElementKind::Face,
-            &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
-        let error = apply_topology(&mut structure, node, mesh, &primitives, &result.primitives).unwrap_err();
-        explicit_rejection(&error);
-        assert_eq!(structure.encode().unwrap(), bytes);
+        for topology in [false, true] {
+            let (change, _) = shared_edit(&primitives, topology);
+            explicit_rejection(&change.edit_document(&document, node, mesh, &cancel).err().unwrap());
+            assert_eq!(document.encode().unwrap(), bytes);
+        }
     }
 }
 
@@ -276,8 +272,8 @@ fn partitioned_standalone_point_edit_reprojects_every_piece_or_preserves_the_sou
         Err(error) => { explicit_rejection(&error); assert_eq!(disk.reopen(), bytes); return; }
     };
     let (positions, transforms) = point_candidate(&primitives);
-    let changed = match document.edit_mesh_structure_if_changed(0, |next|
-        apply_positions(next, 0, mesh, &primitives, &positions, &transforms)) {
+    let change = position_change(&primitives, positions, transforms).unwrap();
+    let changed = match change.edit_document(&document, 0, mesh, &AtomicBool::new(false)) {
         Ok(Some(changed)) => changed,
         Ok(None) => panic!("真实顶点位移不能被当成空操作"),
         Err(error) => { explicit_rejection(&error); assert_eq!(document.encode().unwrap(), bytes);
@@ -310,8 +306,8 @@ fn partitioned_standalone_topology_preserves_other_faces_and_animation_or_reject
     let world_mesh = native_world_mesh_morphed(&primitives, None, Mat4::IDENTITY).unwrap();
     let result = subdivide_native(&primitives, &world_mesh, Mat4::IDENTITY, MeshElementKind::Face,
         &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
-    let changed = match document.edit_mesh_structure_if_changed(0, |next|
-        apply_topology(next, 0, mesh, &primitives, &result.primitives)) {
+    let change = topology_change(&primitives, result.primitives.to_vec()).unwrap();
+    let changed = match change.edit_document(&document, 0, mesh, &AtomicBool::new(false)) {
         Ok(Some(changed)) => changed,
         Ok(None) => panic!("真实细分不能被当成空操作"),
         Err(error) => { explicit_rejection(&error); assert_eq!(document.encode().unwrap(), bytes);
@@ -339,19 +335,17 @@ fn partitioned_scene_point_transaction_reprojects_or_preserves_disk_and_draft() 
     let file = OwnedFile::create(&bytes);
     let (root, relative, target) = scene_target(&file, &source, 0);
     let draft = SourceGlbEdits::default();
-    let (mesh, primitives, hash) = match source_glbs::read_mesh(&root, &target, &draft) {
+    let (mesh, primitives, _) = match source_glbs::read_mesh(&root, &target, &draft) {
         Ok(source) => source,
         Err(error) => { explicit_rejection(&error); assert_eq!(file.reopen(), bytes);
             assert!(draft.version(&relative).is_none()); return; }
     };
     let (positions, transforms) = point_candidate(&primitives);
-    let edits = primitives.iter().zip(&positions).zip(&transforms).enumerate().map(|(primitive, (((old, indices), next), transform))|
-        SourcePrimitivePositionEdit { primitive, expected_positions: old.clone().into(), expected_indices: indices.clone().into(),
-            positions: next.clone().into(), local_linear: transform.local_linear, affected: transform.affected.clone().into(), mirrored: transform.mirrored.clone().into(), weighted: transform.weighted.clone().into() })
-        .collect::<Vec<_>>().into();
-    let next = match source_glbs::edit(&root, &draft, target, SourceGlbOperation::Mesh {
-        expected_hash: hash, expected_mesh: mesh, change: NativeChange::Positions(edits) }) {
-        Ok(Some((next, _))) => next,
+    let change = position_change(&primitives, positions, transforms).unwrap();
+    let scene = open_node_fixture(&root, &draft, &target).unwrap();
+    let cancel = AtomicBool::new(false);
+    let next = match change.edit_document(&scene.document, scene.node, mesh, &cancel) {
+        Ok(Some(next)) => bevy::tasks::block_on(scene.commit_document(&root, &cancel, next, MeshCommitKind::Geometry)).unwrap().after,
         Ok(None) => panic!("真实场景顶点位移不能被当成空操作"),
         Err(error) => { explicit_rejection(&error); assert_eq!(file.reopen(), bytes);
             assert!(draft.version(&relative).is_none()); return; }
@@ -378,7 +372,7 @@ fn partitioned_scene_topology_transaction_preserves_other_faces_or_rejects() {
     let file = OwnedFile::create(&bytes);
     let (root, relative, target) = scene_target(&file, &source, 0);
     let draft = SourceGlbEdits::default();
-    let (mesh, primitives, hash) = match source_glbs::read_mesh(&root, &target, &draft) {
+    let (mesh, primitives, _) = match source_glbs::read_mesh(&root, &target, &draft) {
         Ok(source) => source,
         Err(error) => { explicit_rejection(&error); assert_eq!(file.reopen(), bytes);
             assert!(draft.version(&relative).is_none()); return; }
@@ -386,14 +380,11 @@ fn partitioned_scene_topology_transaction_preserves_other_faces_or_rejects() {
     let world_mesh = native_world_mesh_morphed(&primitives, None, Mat4::IDENTITY).unwrap();
     let result = subdivide_native(&primitives, &world_mesh, Mat4::IDENTITY, MeshElementKind::Face,
         &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
-    let edits = primitives.iter().zip(result.primitives.iter()).enumerate().map(|(primitive, ((before, indices), output))|
-        SourcePrimitiveTopologyEdit { primitive, expected_positions: before.clone().into(), expected_indices: indices.clone().into(),
-            faces: Default::default(),
-            vertices: output.vertices.clone().into(), positions: output.positions.clone().into(),
-            indices: output.indices.clone().into() }).collect::<Vec<_>>().into();
-    let next = match source_glbs::edit(&root, &draft, target, SourceGlbOperation::Mesh {
-        expected_hash: hash, expected_mesh: mesh, change: NativeChange::Topology(edits) }) {
-        Ok(Some((next, _))) => next,
+    let change = topology_change(&primitives, result.primitives.to_vec()).unwrap();
+    let scene = open_node_fixture(&root, &draft, &target).unwrap();
+    let cancel = AtomicBool::new(false);
+    let next = match change.edit_document(&scene.document, scene.node, mesh, &cancel) {
+        Ok(Some(next)) => bevy::tasks::block_on(scene.commit_document(&root, &cancel, next, MeshCommitKind::Geometry)).unwrap().after,
         Ok(None) => panic!("真实场景细分不能被当成空操作"),
         Err(error) => { explicit_rejection(&error); assert_eq!(file.reopen(), bytes);
             assert!(draft.version(&relative).is_none()); return; }
@@ -413,22 +404,17 @@ fn partitioned_scene_topology_transaction_preserves_other_faces_or_rejects() {
     assert_eq!(actual.animation, initial.animation);
 }
 
-enum SharedEdit {
-    Positions(Vec<Vec<Vec3>>, Vec<NativePositionTransform>),
-    Topology(Arc<Vec<NativePrimitiveTopology>>),
-}
-
-fn shared_edit(primitives: &[Primitive], topology: bool) -> (SharedEdit, Primitive) {
+fn shared_edit(primitives: &[Primitive], topology: bool) -> (NativeChange, Primitive) {
     if topology {
         let mesh = native_world_mesh_morphed(primitives, None, Mat4::IDENTITY).unwrap();
         let result = subdivide_native(primitives, &mesh, Mat4::IDENTITY, MeshElementKind::Face,
             &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
         let expected = (result.primitives[0].positions.clone(), result.primitives[0].indices.clone());
-        (SharedEdit::Topology(result.primitives), expected)
+        (topology_change(primitives, Arc::unwrap_or_clone(result.primitives)).unwrap(), expected)
     } else {
         let (positions, transforms) = point_candidate(primitives);
         let expected = (positions[0].clone(), primitives[0].1.clone());
-        (SharedEdit::Positions(positions, transforms), expected)
+        (position_change(primitives, positions, transforms).unwrap(), expected)
     }
 }
 
@@ -441,26 +427,6 @@ fn verify_shared_node_change(initial: &Evidence, after: &Evidence, expected: &Pr
     assert_eq!(after.animation, initial.animation);
 }
 
-fn scene_operation(mesh: usize, primitives: &[Primitive], hash: &str, edit: &SharedEdit) -> SourceGlbOperation {
-    match edit {
-        SharedEdit::Positions(positions, transforms) => {
-            let edits = primitives.iter().zip(positions).zip(transforms).enumerate().map(|(primitive, (((old, indices), next), transform))|
-                SourcePrimitivePositionEdit { primitive, expected_positions: old.clone().into(), expected_indices: indices.clone().into(),
-                    positions: next.clone().into(), local_linear: transform.local_linear, affected: transform.affected.clone().into(), mirrored: transform.mirrored.clone().into(), weighted: transform.weighted.clone().into() })
-                .collect::<Vec<_>>().into();
-            SourceGlbOperation::Mesh { expected_hash: hash.into(), expected_mesh: mesh, change: NativeChange::Positions(edits) }
-        }
-        SharedEdit::Topology(output) => {
-            let edits = primitives.iter().zip(output.iter()).enumerate().map(|(primitive, ((before, indices), output))|
-                SourcePrimitiveTopologyEdit { primitive, expected_positions: before.clone().into(), expected_indices: indices.clone().into(),
-                    faces: Default::default(),
-                    vertices: output.vertices.clone().into(), positions: output.positions.clone().into(),
-                    indices: output.indices.clone().into() }).collect::<Vec<_>>().into();
-            SourceGlbOperation::Mesh { expected_hash: hash.into(), expected_mesh: mesh, change: NativeChange::Topology(edits) }
-        }
-    }
-}
-
 #[test]
 fn partitioned_direct_scene_commits_recheck_the_frozen_source() {
     let bytes = animated_shared_partition();
@@ -469,17 +435,16 @@ fn partitioned_direct_scene_commits_recheck_the_frozen_source() {
     let generated = *view.parts().generated_nodes.first().unwrap();
     drop(view);
     let file = OwnedFile::create(&bytes);
-    let (root, relative, shared) = scene_target(&file, &structure, 5);
+    let (root, relative, _) = scene_target(&file, &structure, 5);
     let draft = SourceGlbEdits::default();
-    let (_, _, hash) = source_glbs::read_mesh(&root, &shared, &draft).unwrap();
     for node in [0, generated] {
         let (_, _, target) = scene_target(&file, &structure, node);
         let mesh = structure.node(node).unwrap().mesh.unwrap();
         let primitives = vec![structure.primitive_geometry(node, 0).unwrap()];
+        let scene = open_node_fixture(&root, &draft, &target).unwrap();
         for topology in [false, true] {
             let (edit, _) = shared_edit(&primitives, topology);
-            let operation = scene_operation(mesh, &primitives, &hash, &edit);
-            let error = source_glbs::edit(&root, &draft, target.clone(), operation).err()
+            let error = edit.edit_document(&scene.document, node, mesh, &AtomicBool::new(false)).err()
                 .expect("绕过进入读取的过期分片候选必须被提交门拒绝");
             explicit_rejection(&error);
             assert_eq!(file.reopen(), bytes);
@@ -500,10 +465,7 @@ fn shared_standalone(topology: bool) {
     };
     assert_eq!(primitives, vec![initial.shared.clone()], "普通节点须读取完整的共享网格");
     let (edit, expected) = shared_edit(&primitives, topology);
-    let changed = match document.edit_mesh_structure_if_changed(5, |next| match &edit {
-        SharedEdit::Positions(positions, transforms) => apply_positions(next, 5, mesh, &primitives, positions, transforms),
-        SharedEdit::Topology(output) => apply_topology(next, 5, mesh, &primitives, output),
-    }) {
+    let changed = match edit.edit_document(&document, 5, mesh, &AtomicBool::new(false)) {
         Ok(Some(changed)) => changed,
         Ok(None) => panic!("普通共享节点的真实编辑不能被当成空操作"),
         Err(error) => { explicit_rejection(&error); assert_eq!(document.encode().unwrap(), bytes);
@@ -521,16 +483,17 @@ fn shared_scene(topology: bool) {
     let file = OwnedFile::create(&bytes);
     let (root, relative, target) = scene_target(&file, &source, 5);
     let draft = SourceGlbEdits::default();
-    let (mesh, primitives, hash) = match source_glbs::read_mesh(&root, &target, &draft) {
+    let (mesh, primitives, _) = match source_glbs::read_mesh(&root, &target, &draft) {
         Ok(source) => source,
         Err(error) => { explicit_rejection(&error); assert_eq!(file.reopen(), bytes);
             assert!(draft.version(&relative).is_none()); return; }
     };
     assert_eq!(primitives, vec![initial.shared.clone()]);
     let (edit, expected) = shared_edit(&primitives, topology);
-    let operation = scene_operation(mesh, &primitives, &hash, &edit);
-    let next = match source_glbs::edit(&root, &draft, target, operation) {
-        Ok(Some((next, _))) => next,
+    let scene = open_node_fixture(&root, &draft, &target).unwrap();
+    let cancel = AtomicBool::new(false);
+    let next = match edit.edit_document(&scene.document, scene.node, mesh, &cancel) {
+        Ok(Some(next)) => bevy::tasks::block_on(scene.commit_document(&root, &cancel, next, MeshCommitKind::Geometry)).unwrap().after,
         Ok(None) => panic!("场景共享节点的真实编辑不能被当成空操作"),
         Err(error) => { explicit_rejection(&error); assert_eq!(file.reopen(), bytes);
             assert!(draft.version(&relative).is_none()); return; }

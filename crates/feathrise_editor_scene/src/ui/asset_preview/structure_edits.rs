@@ -85,14 +85,15 @@ pub(crate) fn queue_prepared_mesh(
     documents: &DocumentState,
     expected: &Arc<feathrise_editor_animation_model::data::AnimationDocument>,
     node: usize,
-    projection: Option<(feathrise_editor_animation_model::resources::MeshGeometryTarget,
-        &feathrise_editor_animation_model::host::AnimationProjectIdentity)>,
+    kind: feathrise_editor_animation_model::resources::MeshCommitKind,
+    target: feathrise_editor_animation_model::resources::MeshGeometryTarget,
+    project: &feathrise_editor_animation_model::host::AnimationProjectIdentity,
     after: Arc<feathrise_editor_animation_model::data::AnimationDocument>,
 ) -> Result<(), String> {
     let source = checked_source(binding, session, documents)?;
     let root = binding.asset_root.clone();
     let path = binding.path.clone();
-    animation.queue_prepared_mesh_edit(&source, expected, node, projection, after, move || {
+    animation.queue_prepared_mesh_edit(&source, expected, node, kind, target, project, after, move || {
         source_glbs::source_path(&root, &path).map(drop)
     })
 }

@@ -713,13 +713,13 @@ mod tests {
     #[test]
     fn bone_pick_rejects_reparented_ancestor_even_after_a_new_watch_is_ready() {
         use crate::ui::scene_source_glb::{begin_weight_hierarchy_watch, end_weight_hierarchy_watch,
-            install_hierarchy_watch_for_tests, HierarchyWatch};
+            install_hierarchy_watch, HierarchyWatch};
 
         let (mut world, session, motion, binding, _, mesh) = super::super::posed::tests::large_capture();
         let root = session.owner.root;
         let node = world.spawn(ChildOf(root)).id();
         world.entity_mut(mesh).insert(ChildOf(node));
-        install_hierarchy_watch_for_tests(&mut world);
+        install_hierarchy_watch(&mut world);
         let ticket = begin_weight_hierarchy_watch(&mut world).unwrap();
         {
             let mut watch = world.resource_mut::<HierarchyWatch>();

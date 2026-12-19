@@ -330,7 +330,7 @@ fn advance_inner(
                 witness.release_waited = true;
             }
         }
-        if matches!(*step, Step::Committed) && !state.moving() && state.pending_scene_commit().is_none()
+        if matches!(*step, Step::Committed) && !state.moving() && !state.committing()
             && world.resource::<EditorAuthoringSession>().undo.len() == witness.undo_len
         {
             let diagnostic = motion_diagnostic(world, window, witness);
@@ -398,7 +398,7 @@ fn advance_inner(
                             .map_or_else(|| "无场景投影".into(), |projection| projection.validation_status(world));
                         return Err(format!("场景网格基础诊断等待 {seconds} 秒：编辑 {}，输入就绪 {}，手势 {}，待进入 {}，等待确认 {}；{projection}",
                             state.active(), state.input_ready(), state.moving(), state.pending_scene_entry().is_some(),
-                            state.pending_scene_commit().is_some()));
+                            state.committing()));
                     }
                 }
                 return Ok(None);
@@ -531,7 +531,7 @@ fn advance_inner(
                 return Err("开始移动前，场景 GLB 的真实实例或来源已变化".into());
             }
             // 工作网格存在并不代表来源、草稿与实际画面的交接票据已就绪。
-            let ready = state.input_ready() && state.pending_scene_commit().is_none()
+            let ready = state.input_ready()
                 && current_draft && !session.source_glb_busy && !session.saving
                 && world.get_resource::<crate::ui::scene_source_glb::SceneProjection>()
                     .is_some_and(|projection| projection.ready(&entry));
@@ -729,7 +729,7 @@ fn advance_inner(
             let state = world.resource::<MeshEditState>();
             if !state.active() { return Err("确认后意外退出了场景网格编辑".into()); }
             let session = world.resource::<EditorAuthoringSession>();
-            if !state.input_ready() || state.pending_scene_commit().is_some()
+            if !state.input_ready()
                 || !state.native_scene_base().is_some_and(|entry| entry.object.revision == session.revision
                     && session.draft.as_ref().is_some_and(|draft| draft.source_glb_edits.verify_current(&entry.edits).is_ok())
                     && world.resource::<crate::ui::scene_source_glb::SceneProjection>().ready(&entry))
@@ -985,18 +985,33 @@ fn advance_inner(
         }
         Step::SurfaceUndo => {
             chord(world, window, KeyCode::KeyZ, "z", ButtonState::Released);
+            witness.diagnostic_wait = None;
             Step::SurfaceRestored
         }
         Step::SurfaceRestored => {
+            let timeout = diagnostic_timeout(witness);
             let (edits, undo) = witness.before_uv.as_ref().unwrap();
             let state = world.resource::<MeshEditState>();
-            let Some(entry) = state.native_scene_base() else { return Ok(None); };
-            if !state.input_ready() || world.resource::<EditorAuthoringSession>().undo.len() != *undo
-                || entry.edits.verify_current(edits).is_err()
-                || world.resource::<feathrise_scene_content::SceneSourcePreviews>().source(&entry.object.scene_id, target().1).is_some()
-                || !world.resource::<crate::ui::scene_source_glb::SceneProjection>().ready(&entry)
-                || instance_positions(world, target().0).as_ref() != Some(&witness.after)
-                || !other_matches(world, &witness.after, witness) { return Ok(None); }
+            let history = world.resource::<EditorAuthoringSession>().undo.len();
+            let waiting = if let Some(entry) = state.native_scene_base() {
+                if !state.input_ready() { Some("等待编辑输入") }
+                else if history != *undo { Some("撤销栈与展开前不同") }
+                else if entry.edits.verify_current(edits).is_err() { Some("场景文档版本与展开前不同") }
+                else if world.resource::<feathrise_scene_content::SceneSourcePreviews>().source(&entry.object.scene_id, target().1).is_some() {
+                    Some("临时表面仍被实例引用")
+                } else if !world.resource::<crate::ui::scene_source_glb::SceneProjection>().ready(&entry) { Some("投影未就绪") }
+                else if instance_positions(world, target().0).as_ref() != Some(&witness.after) { Some("当前实例几何未恢复") }
+                else if !other_matches(world, &witness.after, witness) { Some("同源实例几何未恢复") }
+                else { None }
+            } else { Some("节点尚未恢复") };
+            if let Some(reason) = waiting {
+                if let Some(seconds) = timeout {
+                    let projection = world.resource::<crate::ui::scene_source_glb::SceneProjection>().validation_status(world);
+                    return Err(format!("撤销 UV 后等待 {seconds} 秒，{reason}，历史 {history}/{undo}，{}，{projection}",
+                        world.resource::<SceneEditorState>().status));
+                }
+                return Ok(None);
+            }
             if world.resource::<MeshEditState>().surface_open() {
                 world.resource_mut::<MeshEditState>().request = Some(MeshEditAction::Surface(MeshSurfaceAction::Toggle));
             }

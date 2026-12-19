@@ -11,7 +11,7 @@ use feathrise_scene_content::{
 }; // 最小目录仍使用正式公共资产类型，避免伪造另一套句柄结构。
 
 use super::*;
-use crate::authoring::source_glbs::NativeChange;
+use crate::authoring::source_glbs::{NativeChange, surface::{MeshCommitKind, open_node_fixture}};
 use crate::authoring::files::asset_path_collision_key; // 跨域输出碰撞测试复用正式词法路径身份。
 
 #[path = "rollback_placement_retry_tests.rs"]
@@ -210,12 +210,12 @@ fn source_glb_node_edit_rejects_stale_disk_and_draft_snapshots() {
     assert_eq!(std::fs::read(&path).unwrap(), replaced);
 }
 
-pub(super) struct SaveTransactionTestDirectory {
-    pub(super) path: PathBuf, // 保存批次测试共用隔离根；Drop只回收自己创建的直接子目录。
+pub(in crate::authoring) struct SaveTransactionTestDirectory {
+    pub(in crate::authoring) path: PathBuf, // 保存批次测试共用隔离根；Drop只回收自己创建的直接子目录。
 }
 
 impl SaveTransactionTestDirectory {
-    pub(super) fn new() -> Self {
+    pub(in crate::authoring) fn new() -> Self {
         let serial = SAVE_TRANSACTION_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
             "bevy-learn5-map-save-transaction-{}-{serial}",
@@ -308,7 +308,7 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     use crate::authoring::source_glbs::{
         SourceGlbEdits, SourceGlbOperation, SourceGlbSave, SourceGlbTarget,
         SourceNodeAddress, SourcePrimitivePositionEdit, SourcePrimitiveTopologyEdit,
-        PreparedSceneMeshEdit, append_primitive, edit, freeze_bytes, read_mesh, read_node,
+        append_primitive, edit, freeze_bytes, read_mesh, read_node,
     };
     use feathrise_editor_animation_model::data::{GlbParent, GlbStructure, VertexSource};
 
@@ -334,7 +334,7 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     let original = document.encode().unwrap();
     std::fs::write(&path, &original).unwrap();
     let empty = SourceGlbEdits::default();
-    let (mesh, primitives, original_hash) = read_mesh(&tmp.path, &target, &empty).unwrap();
+    let (mesh, primitives, _) = read_mesh(&tmp.path, &target, &empty).unwrap();
     let (positions, indices) = &primitives[0];
     let mut moved = positions.clone();
     // 与工作台拖动一个几何点一致，法线或 UV 拆出的每个属性角都要移动，避免撕开四边面。
@@ -345,38 +345,37 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
         expected_indices: indices.clone().into(), positions: moved.clone().into(),
         local_linear: Mat3::IDENTITY, affected: affected.into(), mirrored: Default::default(), weighted: Default::default(),
     }].into();
-    let apply = |draft: &SourceGlbEdits, hash: String, edits| edit(
-        &tmp.path, draft, target.clone(), SourceGlbOperation::Mesh {
-            expected_hash: hash, expected_mesh: mesh, change: NativeChange::Positions(edits),
-        },
-    );
-    let (changed, bytes) = apply(&empty, original_hash.clone(), changes.clone()).unwrap().unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let scene = open_node_fixture(&tmp.path, &empty, &target).unwrap();
+    let candidate = NativeChange::Positions(changes.clone()).edit_document(&scene.document, scene.node, mesh, &cancel).unwrap().unwrap();
+    let prepared = bevy::tasks::block_on(scene.commit_document(&tmp.path, &cancel, candidate.clone(), MeshCommitKind::Geometry)).unwrap();
+    let changed = prepared.after.clone();
     let version = changed.version("model.glb").unwrap();
-    assert!(version.has_deferred_geometry() && bytes > 0);
-    let prepared = PreparedSceneMeshEdit {
-        before: empty.clone(), after: changed.clone(), source: target.clone(), bytes,
-    };
-    let (adopted, _) = edit(&tmp.path, &empty, target.clone(), SourceGlbOperation::PreparedMesh(prepared))
+    assert!(Arc::ptr_eq(&candidate, &version.mesh_document()));
+    assert!(version.has_deferred_geometry() && prepared.bytes > 0);
+    let (adopted, _) = edit(&tmp.path, &empty, target.clone(), SourceGlbOperation::PreparedMesh(prepared.clone()))
         .unwrap().unwrap();
     let shared = adopted.version("model.glb").unwrap();
     assert!(version.same_revision(shared));
     assert!(Arc::ptr_eq(&version.structure().unwrap(), &shared.structure().unwrap()));
     assert_eq!(read_node(&tmp.path, &target, &adopted).unwrap().4, version.content_hash);
     assert_eq!(std::fs::read(&path).unwrap(), original, "确认前只修改场景草稿");
-    let (_, draft_primitives, draft_hash) = read_mesh(&tmp.path, &target, &changed).unwrap();
+    let (_, draft_primitives, _) = read_mesh(&tmp.path, &target, &changed).unwrap();
     assert_eq!(draft_primitives[0].0, moved);
     assert_eq!(draft_primitives[0].1, *indices);
-    assert!(apply(&changed, original_hash, changes.clone()).is_err(), "旧草稿不能覆盖新手势");
-    assert!(apply(&changed, draft_hash, changes.clone()).is_err(), "同一哈希也须验证图元快照");
+    assert!(edit(&tmp.path, &changed, target.clone(), SourceGlbOperation::PreparedMesh(prepared)).is_err(),
+        "旧草稿不能覆盖新手势");
+    let scene = open_node_fixture(&tmp.path, &changed, &target).unwrap();
+    let position = |edits| NativeChange::Positions(edits).edit_document(&scene.document, scene.node, mesh, &cancel);
+    assert!(position(changes.clone()).is_err(), "同一文档也须验证图元快照");
     assert!(version.has_deferred_geometry());
-
-    let (_, fresh, hash) = read_mesh(&tmp.path, &target, &changed).unwrap();
+    let fresh = &draft_primitives;
     let unchanged = vec![SourcePrimitivePositionEdit {
         primitive: 0, expected_positions: fresh[0].0.clone().into(),
         expected_indices: fresh[0].1.clone().into(), positions: fresh[0].0.clone().into(),
         local_linear: Mat3::IDENTITY, affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default(),
     }].into();
-    assert!(apply(&changed, hash.clone(), unchanged).unwrap().is_none(), "无变化不新增历史");
+    assert!(position(unchanged).unwrap().is_none(), "无变化不新增历史");
 
     // 连续编辑从内存快照读取，查询当前属性或旧历史都不应请求完整文件。
     let mut moved_twice = moved.clone();
@@ -384,32 +383,34 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     second.expected_positions = moved.clone().into();
     for &index in &*second.affected { moved_twice[index as usize] += Vec3::Y * 0.125; }
     second.positions = moved_twice.clone().into();
-    let (again, _) = apply(&changed, hash, vec![second].into()).unwrap().unwrap();
+    let second = position(vec![second].into()).unwrap().unwrap();
+    let again = bevy::tasks::block_on(scene.commit_document(&tmp.path, &cancel, second, MeshCommitKind::Geometry)).unwrap().after;
     let latest = again.version("model.glb").unwrap();
     assert!(!latest.same_revision(version) && again.differs_at(&changed, "model.glb"));
     assert_eq!(read_mesh(&tmp.path, &target, &again).unwrap().1[0].0, moved_twice);
     assert_eq!(read_mesh(&tmp.path, &target, &changed).unwrap().1[0].0, moved);
     assert!(version.has_deferred_geometry() && latest.has_deferred_geometry());
 
-    // 修权等工具基于同一份几何草稿产生完整文件，不得丢失已确认的网格修改。
+    // 后续源节点属性编辑基于同一份几何草稿产生完整文件，不得丢失已确认的网格修改。
     let (frozen, hash) = freeze_bytes(&tmp.path, &changed, "model.glb").unwrap();
     assert!(!version.has_deferred_geometry() && latest.has_deferred_geometry());
     assert!(Arc::ptr_eq(&frozen, &version.encoded_bytes().unwrap()));
-    let replacement = |bytes, expected_hash| edit(&tmp.path, &changed, target.clone(),
-        SourceGlbOperation::ReplaceBytes { expected_hash, bytes });
-    assert!(replacement(frozen.clone(), hash.clone()).unwrap().is_none());
-    let mut other_edit = GlbStructure::from_bytes(&frozen).unwrap();
-    let metadata = other_edit.mesh_editing_data(mesh, &draft_primitives, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let structure = GlbStructure::from_bytes(&frozen).unwrap();
+    let metadata = structure.mesh_editing_data(mesh, &draft_primitives, &cancel).unwrap();
     assert!(!metadata.stale && !metadata.faces.is_empty(), "几何手势必须同步更新有效面分组");
-    other_edit.rename_mesh(mesh, "后续源编辑").unwrap();
-    let bytes = Arc::new(other_edit.encode().unwrap());
-    assert!(replacement(bytes.clone(), "过期版本".into()).is_err());
-    let (combined, _) = replacement(bytes, hash).unwrap().unwrap();
+    let update = |pose, expected_hash| edit(&tmp.path, &changed, target.clone(),
+        SourceGlbOperation::NodeEdit { expected_hash, pose: Some(pose), properties: None });
+    let mut pose = structure.node_transform(node.index).unwrap();
+    assert!(update(pose, hash.clone()).unwrap().is_none());
+    pose.translation.x += 0.5;
+    assert!(update(pose, "过期版本".into()).is_err());
+    let (combined, _) = update(pose, hash).unwrap().unwrap();
+    assert_eq!(read_node(&tmp.path, &target, &combined).unwrap().0, pose);
     assert_eq!(read_mesh(&tmp.path, &target, &combined).unwrap().1[0].0, moved);
     assert_eq!(std::fs::read(&path).unwrap(), original);
 
     // 细分沿用同一源草稿，保留先前位置修改并拒绝旧版本或旧拓扑。
-    let (combined_mesh, primitives, topology_hash) = read_mesh(&tmp.path, &target, &combined).unwrap();
+    let (combined_mesh, primitives, _) = read_mesh(&tmp.path, &target, &combined).unwrap();
     let (old_positions, old_indices) = &primitives[0];
     let [a, b, c] = [old_indices[0], old_indices[1], old_indices[2]];
     let mut vertices: Vec<_> = (0..old_positions.len()).map(VertexSource::Original).collect();
@@ -428,15 +429,14 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
         positions: topology_positions.clone().into(),
         indices: topology_indices.clone().into(),
     }].into();
-    let apply_topology = |draft: &SourceGlbEdits, expected_hash, edits| edit(
-        &tmp.path, draft, target.clone(), SourceGlbOperation::Mesh {
-            expected_hash, expected_mesh: combined_mesh, change: NativeChange::Topology(edits),
-        },
-    );
-    let (topology_draft, _) = apply_topology(&combined, topology_hash.clone(), topology.clone()).unwrap().unwrap();
-    assert!(apply_topology(&topology_draft, topology_hash, topology.clone()).is_err());
-    let (_, _, next_hash) = read_mesh(&tmp.path, &target, &topology_draft).unwrap();
-    assert!(apply_topology(&topology_draft, next_hash, topology).is_err());
+    let scene = open_node_fixture(&tmp.path, &combined, &target).unwrap();
+    let change = NativeChange::Topology(topology);
+    let next = change.edit_document(&scene.document, scene.node, combined_mesh, &cancel).unwrap().unwrap();
+    let prepared = bevy::tasks::block_on(scene.commit_document(&tmp.path, &cancel, next, MeshCommitKind::Geometry)).unwrap();
+    let topology_draft = prepared.after.clone();
+    assert!(edit(&tmp.path, &topology_draft, target.clone(), SourceGlbOperation::PreparedMesh(prepared)).is_err());
+    let scene = open_node_fixture(&tmp.path, &topology_draft, &target).unwrap();
+    assert!(change.edit_document(&scene.document, scene.node, combined_mesh, &cancel).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), original);
 
     let ready = topology_draft.version("model.glb").unwrap();
@@ -489,21 +489,23 @@ fn source_glb_mesh_transaction_preserves_valid_scene_author_recipes() {
     };
     let empty = SourceGlbEdits::default();
     assert!(read_node(&tmp.path, &target, &empty).is_ok(), "属性读取不应被写入保护误拦截");
-    let (mesh, parts, hash) = read_mesh(&tmp.path, &target, &empty).unwrap();
-    let modify = |draft, expected_hash, parts: &[(Vec<Vec3>, Vec<u32>)], delta| {
+    let (mesh, parts, _) = read_mesh(&tmp.path, &target, &empty).unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let modify = |draft, mesh, parts: &[(Vec<Vec3>, Vec<u32>)], delta| {
+        let scene = open_node_fixture(&tmp.path, draft, &target).unwrap();
         let (positions, indices) = &parts[0];
-        let change = move_test_corner(positions, indices, Vec3::X * delta);
-        edit(&tmp.path, draft, target.clone(), SourceGlbOperation::Mesh {
-            expected_hash, expected_mesh: mesh, change: NativeChange::Positions(vec![change].into()),
-        })
+        let change = NativeChange::Positions(vec![move_test_corner(positions, indices, Vec3::X * delta)].into());
+        let next = change.edit_document(&scene.document, scene.node, mesh, &cancel).unwrap()?;
+        Some(bevy::tasks::block_on(scene.commit_document(&tmp.path, &cancel, next, MeshCommitKind::Geometry)).unwrap())
     };
     // 读取、空操作、迟到的请求都不应消耗参数，后续增量编辑必须使用转换后的版本。
-    assert!(modify(&empty, hash.clone(), &parts, 0.0).unwrap().is_none());
-    let (first, _) = modify(&empty, hash.clone(), &parts, 0.000125).unwrap().unwrap();
-    assert!(modify(&first, hash, &parts, 0.5).is_err());
-    let (_, after, hash) = read_mesh(&tmp.path, &target, &first).unwrap();
+    assert!(modify(&empty, mesh, &parts, 0.0).is_none());
+    let prepared = modify(&empty, mesh, &parts, 0.000125).unwrap();
+    let first = prepared.after.clone();
+    assert!(edit(&tmp.path, &first, target.clone(), SourceGlbOperation::PreparedMesh(prepared)).is_err());
+    let (copied, after, _) = read_mesh(&tmp.path, &target, &first).unwrap();
     assert_eq!(after[0].0[0].x, parts[0].0[0].x + 0.000125);
-    let (second, _) = modify(&first, hash, &after, 0.25).unwrap().unwrap();
+    let second = modify(&first, copied, &after, 0.25).unwrap().after;
     assert_eq!(read_mesh(&tmp.path, &target, &empty).unwrap().1, parts);
     assert_eq!(read_mesh(&tmp.path, &target, &first).unwrap().1, after);
     assert_eq!(std::fs::read(tmp.path.join("model.glb")).unwrap(), bytes);

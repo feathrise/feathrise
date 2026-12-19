@@ -343,7 +343,7 @@ fn loop_cut_propagates_through_all_four_quads_and_slides_consistently() {
 
 #[test]
 fn loop_cut_scene_and_glb_share_real_triangle_topology_under_instance_transforms() {
-    use super::super::geometry::native_world_mesh;
+    use super::super::mesh_geometry::{native_edit_mesh, native_world_mesh, record_parts};
     use feathrise_scene_content::MeshFace;
 
     let mut before = record();
@@ -375,7 +375,8 @@ fn loop_cut_scene_and_glb_share_real_triangle_topology_under_instance_transforms
             let output = &native.primitives[0];
             let half_mm = |point: Vec3| point.to_array().map(|value| (value * 2000.0).round() as i32);
             let scene_geometry = geometry(&scene);
-            let scene_mesh = crate::authoring::mesh_edit::mesh_geometry::world_mesh_in(&scene, Some(world)).unwrap();
+            let (parts, editing) = record_parts(&scene).unwrap();
+            let scene_mesh = native_edit_mesh(&parts, None, world, editing).unwrap();
             let ring = scene_mesh.convert_selection(MeshElementKind::Vertex, MeshElementKind::Edge, &points);
             let segments = |m: &crate::authoring::mesh_edit::mesh_geometry::WorldMesh, selection: &MeshSelection| {
                 selection.iter().map(|i| {

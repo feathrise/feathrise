@@ -102,7 +102,7 @@ fn collect_scenes(world: &World, snapshot: &mut ProjectCloseSnapshot, items: &mu
 
 fn scene_pending(world: &World, snapshot: &mut ProjectCloseSnapshot) {
     if let Some(reason) = ui::scene_source_glb::confirmed_failure(world) {
-        snapshot.blocked(format!("已确认的源 GLB 修改失败：{reason}"));
+        snapshot.blocked(format!("已确认的网格或源 GLB 修改失败，{reason}"));
     }
     if ui::file_manager::FileManagerState::work_pending(world) {
         snapshot.pending("文件整理任务仍在处理中，正在保留工程并等待文件回执");
@@ -112,7 +112,7 @@ fn scene_pending(world: &World, snapshot: &mut ProjectCloseSnapshot) {
             || state.scene_transition_in_progress
             || state.pending_scene_transition.is_some()
     }) || any::<authoring::EditorAuthoringSession>(world, |state| state.saving || state.source_glb_busy)
-        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.pending_scene_commit().is_some())
+        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.committing())
         || any::<authoring::DraftSaveTask>(world, |state| state.task.is_some())
         || any::<authoring::GlobalEnvironmentSaveTask>(world, |state| state.task.is_some())
         || any::<resources::SceneCreationTask>(world, resources::SceneCreationTask::busy)
@@ -185,7 +185,7 @@ fn input_blocker(world: &World, snapshot: &mut ProjectCloseSnapshot) {
         || any::<authoring::WaterBrushStroke>(world, |stroke| stroke.active)
         || any::<authoring::WaterNetworkEditState>(world, |state| state.dragging())
         || any::<viewport::placement_move::PlacementMoveState>(world, |state| state.exit_pending())
-        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.moving())
+        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.moving() && !state.committing())
         || any::<viewport::subscenes::SubsceneTransformState>(world, |state| state.owns_mouse())
         || any::<authoring::BoundaryThicknessInputState>(world, |state| state.busy())
         || any::<feathrise_editor_ui::ActiveNumericInput>(world, |state| state.entity.is_some())

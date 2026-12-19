@@ -98,7 +98,7 @@ fn mesh_quick_drag_keeps_both_box_corners() {
         let state = app.world().resource::<MeshEditState>();
         assert!(!state.boxing());
         assert!(state.selected_count() > 1);
-        assert_eq!(state.selected, world_mesh(current(&app)).unwrap().in_box(
+        assert_eq!(state.selected, super::mesh(&app).in_box(
             MeshElementKind::Vertex, fixture::camera(&app), start, end));
     }
 }
@@ -195,7 +195,7 @@ fn boxing_confirm_uses_last_rectangle_and_without_rectangle_exits_without_change
         assert!(!state.boxing(), "确认入口必须结束当前框选");
         assert!(state.releasing_mouse());
         if has_rectangle {
-            let mesh = world_mesh(&before).unwrap();
+            let mesh = super::mesh(&app);
             assert_eq!(
                 state.selected,
                 mesh.in_box(
@@ -292,22 +292,107 @@ fn face_markers_and_small_box_selection_share_real_visible_surface_points() {
 }
 
 #[test]
+fn pressing_the_active_mode_key_or_toolbar_button_keeps_only_two_opposite_edges() {
+    let (mut app, _, node) = ortho_app();
+    enter_empty(&mut app, node);
+    run_mesh_action(&mut app, node, MeshEditAction::Kind(MeshElementKind::Edge));
+    let mesh = super::mesh(&app);
+    let face = mesh.faces()[0].indices();
+    let edge = |i: usize| mesh.edges().iter().position(|ends|
+        ends.contains(&(face[i] as usize)) && ends.contains(&(face[i + 1] as usize))).unwrap();
+    let opposite: MeshSelection = [edge(0), edge(2)].into_iter().collect();
+    app.world_mut().resource_mut::<MeshEditState>().selected = opposite.clone();
+    press(&mut app, KeyCode::Digit2);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().selected.same_snapshot(&opposite));
+    run_mesh_action(&mut app, node, MeshEditAction::Kind(MeshElementKind::Edge));
+    assert!(app.world().resource::<MeshEditState>().selected.same_snapshot(&opposite));
+}
+
+fn large_sheet() -> ScenePlacementRecord {
+    let mut before = record();
+    let count = super::super::jobs::IMMEDIATE_VERTICES as u32 + 1;
+    let points = (0..=count).flat_map(|i| {
+        let x = i as i32 * 10;
+        [[x, 0, 0], [x, 100, 0]]
+    }).collect();
+    let faces = (0..count).map(|i| {
+        let a = i * 2;
+        MeshFace::new(&[a, a + 2, a + 3, a + 1]).unwrap()
+    }).collect();
+    before.asset_target = ScenePlacementAssetTarget::EditableMesh {
+        geometry: EditableMeshGeometry::from_open_surface(points, faces).unwrap(),
+        color_srgb: [160; 3], roughness_milli: 700, collision: false,
+    };
+    before
+}
+
+#[test]
+fn uv_select_all_uses_the_common_queue_without_replacing_the_three_dimensional_face_selection() {
+    let (mut app, _, node) = app_with_record(large_sheet());
+    enter_empty(&mut app, node);
+    for command in [
+        MeshSurfaceAction::Toggle, MeshSurfaceAction::Uv(UvAction::Expand),
+        MeshSurfaceAction::Uv(UvAction::Mode(UvMode::Edge)),
+    ] {
+        run_mesh_action(&mut app, node, MeshEditAction::Surface(command));
+    }
+    let mesh = super::mesh(&app);
+    let face = MeshSelection::single(0);
+    app.world_mut().resource_mut::<MeshEditState>().selected = face.clone();
+    press(&mut app, KeyCode::KeyA);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().pending_selection.is_some());
+    press(&mut app, KeyCode::KeyG);
+    step_until_ready(&mut app, node, Vec2::ZERO);
+    let state = app.world().resource::<MeshEditState>();
+    assert_eq!(state.surface.view.edges, mesh.all(MeshElementKind::Edge));
+    assert_eq!(state.surface.view.mode, UvMode::Move);
+    assert!(state.selected.same_snapshot(&face));
+    assert!(state.movement.is_none());
+}
+
+#[test]
+fn select_all_followed_by_move_uses_the_new_pivot_and_original_pointer() {
+    let (mut app, _, node) = app_with_record(large_sheet());
+    enter_empty(&mut app, node);
+    run_mesh_action(&mut app, node, MeshEditAction::Kind(MeshElementKind::Face));
+    let mesh = super::mesh(&app);
+    app.world_mut().resource_mut::<MeshEditState>().selected = MeshSelection::single(0);
+    press(&mut app, KeyCode::KeyA);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().pending_selection.is_some());
+    let start = Vec2::new(-0.125, 0.125);
+    press(&mut app, KeyCode::KeyG);
+    fixture::step(&mut app, node, start);
+    step_until_ready(&mut app, node, Vec2::new(0.1, 0.1));
+    let state = app.world().resource::<MeshEditState>();
+    let movement = state.movement.as_ref().unwrap();
+    assert_eq!(movement.start_cursor, Some(start));
+    assert_eq!(movement.selected_elements, mesh.all(MeshElementKind::Face));
+    assert_eq!(movement.selected_vertices, mesh.all(MeshElementKind::Vertex));
+    assert_eq!(Some(movement.origin), selection_center(&mesh.vertices, &movement.selected_vertices));
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+}
+
+#[test]
 fn loop_cut_previews_and_commits_only_the_new_ring_without_reusing_the_seed_index() {
     let (mut app, _, node) = ortho_app();
     enter(&mut app, node);
     request(&mut app, MeshEditAction::Kind(MeshElementKind::Edge));
     fixture::step(&mut app, node, Vec2::ZERO);
-    app.world_mut().resource_mut::<MeshEditState>().selected = (1).into();
+    let original = super::mesh(&app);
+    app.world_mut().resource_mut::<MeshEditState>().selected = MeshSelection::single(0);
     request(&mut app, MeshEditAction::LoopCut);
     fixture::step(&mut app, node, Vec2::ZERO);
-    fixture::step(&mut app, node, Vec2::ZERO);
+    step_until_ready(&mut app, node, Vec2::ZERO);
     let state = app.world().resource::<MeshEditState>();
-    let movement = state.movement.as_ref().unwrap();
-    assert!(movement.valid);
-    let mesh = world_mesh(&movement.preview.scene().unwrap()).unwrap();
+    assert!(state.movement.as_ref().unwrap().valid);
+    let mesh = preview_mesh(&app);
     assert_eq!(mesh.faces().len(), 10);
     let ring: MeshSelection = mesh.edges().iter().enumerate()
-        .filter_map(|(i, &[a, b])| (a >= 8 && b >= 8).then_some(i)).collect();
+        .filter(|(_, edge)| edge.iter().all(|&v| !original.vertices.contains(&mesh.vertices[v])))
+        .map(|(index, _)| index).collect();
     assert_eq!(ring.len(), 4);
     assert_eq!(state.display_selection(), (MeshElementKind::Edge, &ring));
     assert_eq!(state.selected_count(), ring.len());
@@ -341,44 +426,22 @@ fn toolbar_subdivide_previews_immediately_and_confirms_without_entering_viewport
         .unwrap()
         .cursor_over = false;
     request(&mut app, MeshEditAction::Subdivide);
-    fixture::step(&mut app, node, Vec2::ZERO);
+    step_until_ready(&mut app, node, Vec2::ZERO);
     let state = app.world().resource::<MeshEditState>();
-    let movement = state.movement.as_ref().unwrap();
-    assert!(movement.valid, "无参数细分在按钮请求当帧就应有可确认候选");
-    let candidate = movement.preview.scene().unwrap().clone();
-    assert_eq!(
-        candidate
-            .asset_target
-            .editable_geometry()
-            .unwrap()
-            .face_count(),
-        24
-    );
+    assert!(state.movement.as_ref().unwrap().valid, "无参数细分无需进入视口就应生成可确认候选");
+    let candidate = preview_mesh(&app);
+    assert_eq!(candidate.faces().len(), 24);
     assert_eq!(current(&app), &before);
-    assert!(
-        app.world()
-            .resource::<EditorAuthoringSession>()
-            .undo
-            .is_empty()
-    );
-    assert_eq!(movement.visual_mesh.as_ref().unwrap().faces().len(), 24);
-    request(&mut app, MeshEditAction::Confirm);
-    fixture::step(&mut app, node, Vec2::ZERO);
-    assert_eq!(current(&app), &candidate);
-    assert!(!app.world().resource::<MeshEditState>().moving());
-    let session = app.world().resource::<EditorAuthoringSession>();
-    assert_eq!(session.undo.len(), 1);
-    assert!(
-        matches!(&session.undo[0], EditorCommand::PlacementChanged {before: old, after: new, ..} if old == &before && new == &candidate)
-    );
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    run_mesh_action(&mut app, node, MeshEditAction::Confirm);
+    assert_committed(&app, &before, &candidate);
 }
 
 #[test]
 fn repaired_neighbor_keeps_the_new_edge_point_pickable_and_movable_along_its_edge() {
     let (mut app, _, node) = ortho_app();
     enter(&mut app, node);
-    let before = current(&app).clone();
-    let mesh = world_mesh(&before).unwrap();
+    let mesh = super::mesh(&app);
     let camera = fixture::camera(&app);
     let (edge_index, start, end) = mesh.edges().iter().enumerate().find_map(|(index, &[a, b])| {
         let [start, end] = [mesh.vertices[a], mesh.vertices[b]];
@@ -388,24 +451,25 @@ fn repaired_neighbor_keeps_the_new_edge_point_pickable_and_movable_along_its_edg
     let cursor = camera.project(start.lerp(end, 0.5)).unwrap();
     request(&mut app, MeshEditAction::Kind(MeshElementKind::Edge));
     fixture::step(&mut app, node, cursor);
-    app.world_mut().resource_mut::<MeshEditState>().selected = (1 << edge_index).into();
+    app.world_mut().resource_mut::<MeshEditState>().selected = MeshSelection::single(edge_index);
     request(&mut app, MeshEditAction::Subdivide);
-    fixture::step(&mut app, node, cursor);
+    step_until_ready(&mut app, node, cursor);
     request(&mut app, MeshEditAction::Confirm);
-    fixture::step(&mut app, node, cursor);
-    let cut_mesh = world_mesh(current(&app)).unwrap();
+    step_until_ready(&mut app, node, cursor);
+    let cut_mesh = super::mesh(&app);
+    let midpoint = cut_mesh.vertices.iter().position(|v| v.distance(start.lerp(end, 0.5)) < 1e-5).unwrap();
     let state = app.world().resource::<MeshEditState>();
     assert_eq!(cut_mesh.faces().len(), 6);
     assert_eq!(state.kind, MeshElementKind::Edge);
     assert_eq!(state.selected.len(), 2);
-    assert!(cut_mesh.edges().iter().enumerate().filter(|(index, _)| state.selected.contains(*index))
-        .all(|(_, edge)| edge.contains(&8)), "确认后保留边模式，并选中经过新中点的两段");
+    assert!(state.selected.iter().all(|i| cut_mesh.edges()[i].contains(&midpoint)),
+        "确认后保留边模式，并选中经过新中点的两段");
 
     request(&mut app, MeshEditAction::Kind(MeshElementKind::Vertex));
     fixture::step(&mut app, node, cursor);
     mouse(&mut app, true);
     fixture::step(&mut app, node, cursor);
-    assert_eq!(app.world().resource::<MeshEditState>().selected, 1 << 8,
+    assert_eq!(app.world().resource::<MeshEditState>().selected, MeshSelection::single(midpoint),
         "真实视口拾取需要选中新增共享点，而非原来被拆成两段的边");
     mouse(&mut app, false);
     fixture::step(&mut app, node, cursor);
@@ -417,21 +481,20 @@ fn repaired_neighbor_keeps_the_new_edge_point_pickable_and_movable_along_its_edg
     press(&mut app, KeyCode::KeyG);
     fixture::step(&mut app, node, cursor);
     press(&mut app, key);
-    fixture::step(&mut app, node, target_cursor);
+    step_until_ready(&mut app, node, target_cursor);
     let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
     assert!(movement.valid, "沿边移动新增点必须仍得到有效闭壳");
     request(&mut app, MeshEditAction::Confirm);
-    fixture::step(&mut app, node, target_cursor);
-    let mesh = world_mesh(current(&app)).unwrap();
+    step_until_ready(&mut app, node, target_cursor);
+    let mesh = super::mesh(&app);
     assert_eq!((mesh.vertices.len(), mesh.edges().len(), mesh.faces().len()), (9, 13, 6));
-    assert!(mesh.vertices[8].distance(target) < 0.001);
+    assert!(mesh.vertices[midpoint].distance(target) < 0.001);
     assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 2);
 }
 
 #[test]
 fn extrusion_new_element_selection_move_and_box_continue_one_authoring_session() {
-    let (mut app, root, node) = ortho_app();
-    let mut before = current(&app).clone();
+    let mut before = record();
     let metadata = std::sync::Arc::make_mut(&mut before.editor);
     metadata.name = "连续建模灰模".into();
     metadata.group = "建筑草模".into();
@@ -441,74 +504,62 @@ fn extrusion_new_element_selection_move_and_box_continue_one_authoring_session()
         roughness_milli: 421,
         collision: false,
     };
-    let map = {
-        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
-        let draft = session.draft.as_mut().unwrap();
-        draft.placements.placements[0] = before.clone();
-        draft.scene_id.clone()
-    };
-    app.world_mut()
-        .entity_mut(root)
-        .insert(feathrise_scene::ScenePlacementInstance::new(&map, &before));
+    let (mut app, root, node) = app_with_record(before.clone());
+    app.world_mut().resource_mut::<SceneEditorState>().orthographic = true;
     let revision = app.world().resource::<EditorAuthoringSession>().revision;
     enter(&mut app, node);
     request(&mut app, MeshEditAction::Kind(MeshElementKind::Face));
     fixture::step(&mut app, node, Vec2::ZERO);
-    app.world_mut().resource_mut::<MeshEditState>().selected = (1 << 1).into();
+    let initial = super::mesh(&app);
     let camera = fixture::camera(&app);
-    let mesh = world_mesh(&before).unwrap();
-    let cap_center =
-        selection_center(&mesh.vertices, &mesh.element_mask(MeshElementKind::Face, 1)).unwrap();
+    let right = initial.faces().iter().enumerate().max_by(|(a, _), (b, _)|
+        initial.center(MeshElementKind::Face, *a).x.total_cmp(&initial.center(MeshElementKind::Face, *b).x)
+    ).unwrap().0;
+    app.world_mut().resource_mut::<MeshEditState>().selected = MeshSelection::single(right);
+    let cap_center = initial.center(MeshElementKind::Face, right);
     let start = camera.project(cap_center).unwrap();
     let end = camera.project(cap_center + Vec3::X * 0.4).unwrap();
     press(&mut app, KeyCode::KeyE);
     fixture::step(&mut app, node, start);
-    fixture::step(&mut app, node, end);
+    step_until_ready(&mut app, node, end);
     assert_eq!(current(&app), &before);
-    let extruded = app
-        .world()
-        .resource::<MeshEditState>()
-        .movement
-        .as_ref()
-        .unwrap()
-        .preview.scene().unwrap()
-        .clone();
+    let candidate = preview_mesh(&app);
     request(&mut app, MeshEditAction::Confirm);
-    fixture::step(&mut app, node, end);
-    assert_eq!(current(&app), &extruded);
-    assert_eq!(
-        app.world().resource::<EditorAuthoringSession>().undo.len(),
-        1
-    );
-    let mesh = world_mesh(&extruded).unwrap();
+    step_until_ready(&mut app, node, end);
+    assert_committed(&app, &before, &candidate);
+    let extruded = current(&app).clone();
+    let mesh = super::mesh(&app);
+    let cap = app.world().resource::<MeshEditState>().selected.clone();
+    assert_eq!(cap.len(), 1);
     assert_eq!(
         (mesh.vertices.len(), mesh.edges().len(), mesh.faces().len()),
         (12, 20, 10)
     );
 
-    // 正式元素类型请求在新增拓扑上换算选择，不依赖旧8点/12边/6面编号。
+    // 顶帽依据实际编辑面和面角恢复。图元重排后不能假定面序或新增点编号。
     request(&mut app, MeshEditAction::Kind(MeshElementKind::Vertex));
-    fixture::step(&mut app, node, end);
-    let cap_mask = mesh.element_mask(MeshElementKind::Face, 1);
-    assert_eq!(cap_mask, 0b1111 << 8);
+    step_until_ready(&mut app, node, end);
+    let cap_mask = mesh.selected_vertices(MeshElementKind::Face, &cap);
+    assert_eq!(cap_mask.len(), 4);
+    assert!(cap_mask.iter().all(|v| mesh.vertices[v].x > cap_center.x));
     assert_eq!(
         app.world().resource::<MeshEditState>().selected,
         cap_mask
     );
     request(&mut app, MeshEditAction::Kind(MeshElementKind::Edge));
-    fixture::step(&mut app, node, end);
+    step_until_ready(&mut app, node, end);
     let edges = &app.world().resource::<MeshEditState>().selected;
     assert_eq!(edges.len(), 4);
-    assert!(edges.iter().all(|i| mesh.edges()[i].iter().all(|&v| v >= 8)), "新增顶帽边必须在真实边表中可选");
+    assert!(edges.iter().all(|i| mesh.edges()[i].iter().all(|&v| cap_mask.contains(v))));
     assert_eq!(
         mesh.selected_vertices(MeshElementKind::Edge, edges),
         cap_mask
     );
     request(&mut app, MeshEditAction::Kind(MeshElementKind::Face));
-    fixture::step(&mut app, node, end);
-    assert_eq!(app.world().resource::<MeshEditState>().selected, 1 << 1);
+    step_until_ready(&mut app, node, end);
+    assert_eq!(app.world().resource::<MeshEditState>().selected, cap);
     request(&mut app, MeshEditAction::Kind(MeshElementKind::Vertex));
-    fixture::step(&mut app, node, end);
+    step_until_ready(&mut app, node, end);
 
     let origin = selection_center(&mesh.vertices, &cap_mask).unwrap();
     let start = camera.project(origin).unwrap();
@@ -516,22 +567,15 @@ fn extrusion_new_element_selection_move_and_box_continue_one_authoring_session()
     press(&mut app, KeyCode::KeyG);
     fixture::step(&mut app, node, start);
     press(&mut app, KeyCode::KeyX);
-    fixture::step(&mut app, node, end);
-    let movement = app
-        .world()
-        .resource::<MeshEditState>()
-        .movement
-        .as_ref()
-        .unwrap();
-    assert!(movement.valid);
-    let moved = movement.preview.scene().unwrap().clone();
+    step_until_ready(&mut app, node, end);
+    assert!(app.world().resource::<MeshEditState>().movement.as_ref().unwrap().valid);
+    let candidate = preview_mesh(&app);
     assert_eq!(current(&app), &extruded);
     assert_eq!(
         app.world().resource::<EditorAuthoringSession>().undo.len(),
         1
     );
-    let new_points = world_vertices(&moved).unwrap();
-    for (index, point) in new_points.iter().enumerate() {
+    for (index, point) in candidate.vertices.iter().enumerate() {
         let expected = mesh.vertices[index]
             + if cap_mask.contains(index) {
                 Vec3::X * 0.25
@@ -541,10 +585,11 @@ fn extrusion_new_element_selection_move_and_box_continue_one_authoring_session()
         assert!(point.distance(expected) < 0.001);
     }
     request(&mut app, MeshEditAction::Confirm);
-    fixture::step(&mut app, node, end);
-    assert_eq!(current(&app), &moved);
-
-    let mesh = world_mesh(&moved).unwrap();
+    step_until_ready(&mut app, node, end);
+    let moved = current(&app).clone();
+    let mesh = super::mesh(&app);
+    assert_eq!(mesh.vertices, candidate.vertices);
+    assert_eq!(mesh.faces(), candidate.faces());
     let projected = mesh
         .vertices
         .iter()
@@ -566,50 +611,44 @@ fn extrusion_new_element_selection_move_and_box_continue_one_authoring_session()
     fixture::step(&mut app, node, start);
     fixture::step(&mut app, node, end);
     mouse(&mut app, false);
-    fixture::step(&mut app, node, end);
-    let expected = mesh
-        .vertices
-        .iter()
-        .enumerate()
-        .filter(|(_, point)| mesh.visible(camera, **point))
-        .fold(0u128, |mask, (index, _)| mask | (1 << index));
+    step_until_ready(&mut app, node, end);
+    let expected: MeshSelection = mesh.vertices.iter().enumerate()
+        .filter_map(|(index, &point)| mesh.visible(camera, point).then_some(index)).collect();
     let state = app.world().resource::<MeshEditState>();
     assert!(state.active() && !state.moving());
     assert_eq!(state.selected, expected);
-    assert_ne!(expected >> 8, 0, "连续框选必须包含新建并可见的共享点");
+    assert!(expected.iter().any(|v| cap_mask.contains(v)), "连续框选必须包含新建并可见的共享点");
     assert_eq!(current(&app), &moved);
     let session = app.world().resource::<EditorAuthoringSession>();
     assert_eq!(session.revision, revision + 2);
     assert_eq!(session.undo.len(), 2, "只有挤出和移动各贡献一条完整历史");
-    for (command, old, new) in [
-        (&session.undo[0], &before, &extruded),
-        (&session.undo[1], &extruded, &moved),
-    ] {
-        assert!(
-            matches!(command, EditorCommand::PlacementChanged { before, after, .. } if before == old && after == new)
-        );
-        let mut original_metadata = new.clone();
-        original_metadata.asset_target = old.asset_target.clone();
-        assert_eq!(&original_metadata, old);
-    }
-    assert!(matches!(
-        moved.asset_target,
-        ScenePlacementAssetTarget::EditableMesh {
-            color_srgb: [23, 47, 89],
-            roughness_milli: 421,
-            collision: false,
-            ..
-        }
-    ));
+    let EditorCommand::SourceGlbsChanged { after: first, .. } = &session.undo[0] else {
+        panic!("挤出应写入主场景 GLB");
+    };
+    let EditorCommand::SourceGlbsChanged { before: previous, after, .. } = &session.undo[1] else {
+        panic!("移动应写入同一主场景 GLB");
+    };
+    // 首笔修改已由 assert_committed 校验摆放转换。后续点移动只换几何版本，不应再次转换摆放或替换材质。
+    assert!(previous.same_working_copy(first));
+    assert!(!after.same_working_copy(previous));
+    assert!(after.same_working_copy(&session.draft.as_ref().unwrap().source_glb_edits));
+    assert!(after.surface_change_since(previous).is_none());
+    assert_eq!(moved, extruded);
+    assert_eq!((&moved.id, &moved.editor), (&before.id, &before.editor));
+    assert!(!moved.asset_target.is_builtin_mesh());
+    assert!(!moved.asset_target.has_gltf_collision());
     let decoded: ScenePlacementRecord =
         serde_json::from_str(&serde_json::to_string(&moved).unwrap()).unwrap();
     assert_eq!(decoded, moved);
     decoded.asset_target.validate().unwrap();
-    assert_eq!(
-        app.world()
-            .get::<feathrise_scene::ScenePlacementInstance>(root)
-            .unwrap()
-            .asset_target(),
-        moved.asset_target
-    );
+    // 首次写入文档后，正式根保留原始配方。后续手势必须指向当前作者预览拥有的实例。
+    let EditTarget::Native(active) = state.target.as_ref().unwrap() else {
+        panic!("保存到主场景文档后应继续以图元编辑");
+    };
+    assert_ne!(active.root, root);
+    assert_eq!(session.placement_previews.get(&moved.id), Some(&active.root));
+    let instance = app.world().get::<feathrise_scene::ScenePlacementInstance>(active.root).unwrap();
+    assert!(instance.is_active());
+    assert_eq!(instance.id(), moved.id);
+    assert_eq!(instance.asset_target(), moved.asset_target);
 }

@@ -1,7 +1,7 @@
 //! 主场景网格、摆放、动画和文件夹共用实际保存批次的回归。
 
 use std::borrow::Cow;
-use crate::authoring::source_glbs::NativeChange;
+use crate::authoring::source_glbs::{NativeChange, surface::{MeshCommitKind, open_node_fixture}};
 
 use bevy::gltf::gltf::binary::Glb;
 use feathrise_scene_content::{
@@ -59,13 +59,14 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     let source = block_on(SurfaceInput::new(&session, 1).unwrap().open(root, Mat4::IDENTITY, &cancel)).unwrap();
     let node = source.node;
     assert!(source.input.current(&session));
-    assert!(block_on(source.edit(root, &cancel, |_| Ok(false))).unwrap().is_none());
+    assert!(source.document.edit_surface_if_changed(node, |_| Ok(false)).unwrap().is_none());
     assert_eq!(session.draft.as_ref().unwrap().placements.placements[1], new);
 
-    let change = block_on(source.edit(root, &cancel, |doc| {
+    let candidate = source.document.edit_surface_if_changed(node, |doc| {
         let mesh = doc.node(node)?.mesh.unwrap();
         doc.edit_mesh_surface(node, mesh, &(0..12).map(|i| (0, i)).collect::<Vec<_>>(), MeshSurfaceEdit::Unwrap)
-    })).unwrap().unwrap();
+    }).unwrap().unwrap();
+    let change = block_on(source.commit_document(root, &cancel, Arc::new(candidate), MeshCommitKind::Surface)).unwrap();
     let delta = change.after.surface_change_since(&change.before).unwrap();
     assert_eq!(delta.before, new);
     assert!(matches!(delta.after.asset_target, ScenePlacementAssetTarget::Primitive { collision:true, .. }));
@@ -81,12 +82,13 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     let source = block_on(SurfaceInput::new(&session, 1).unwrap().open(root, target.world, &cancel)).unwrap();
     let mut image = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgba8(2, 2).write_to(&mut image, image::ImageFormat::Png).unwrap();
-    let change = block_on(source.edit(root, &cancel, |doc| {
+    let candidate = source.document.edit_surface_if_changed(node, |doc| {
         let mesh = doc.node(node)?.mesh.unwrap();
         doc.edit_mesh_surface(node, mesh, &[(0, 0), (0, 1)], MeshSurfaceEdit::Create {
             color: [1.; 4], image: Some(image.into_inner().into())
         })
-    })).unwrap().unwrap();
+    }).unwrap().unwrap();
+    let change = block_on(source.commit_document(root, &cancel, Arc::new(candidate), MeshCommitKind::Surface)).unwrap();
     let delta = change.after.surface_change_since(&change.before).unwrap();
     assert!(matches!(delta.after.asset_target, ScenePlacementAssetTarget::Mesh { collision:true, .. }));
     let draft = session.draft.as_mut().unwrap();
@@ -95,9 +97,9 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     draft.source_glb_edits = change.after;
     let (_, target, _) = crate::authoring::mesh_edit::main_scene_source(&session, 1).unwrap();
     let draft = session.draft.as_mut().unwrap();
-    use crate::authoring::source_glbs::{SourcePrimitivePositionEdit, SourceGlbOperation, edit, read_mesh};
+    use crate::authoring::source_glbs::{SourcePrimitivePositionEdit, read_mesh};
     use bevy::math::{Mat3, Vec3};
-    let (expected_mesh, parts, expected_hash) = read_mesh(root, &target, &draft.source_glb_edits).unwrap();
+    let (expected_mesh, parts, _) = read_mesh(root, &target, &draft.source_glb_edits).unwrap();
     assert_eq!(parts.len(), 2);
     assert_eq!(parts[1].1.len(), 6);
     // 转为多图元后，继续使用原生建模事务，验证同一节点可再次修改形状。
@@ -106,9 +108,9 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
         positions: positions.iter().map(|p| *p + Vec3::Y).collect::<Vec<_>>().into(), local_linear: Mat3::IDENTITY,
         affected: (0..positions.len() as u32).collect::<Vec<_>>().into(), mirrored: Default::default(), weighted: Default::default(),
     }).collect::<Vec<_>>();
-    let (moved, _) = edit(root, &draft.source_glb_edits, target.clone(), SourceGlbOperation::Mesh {
-        expected_mesh, expected_hash, change: NativeChange::Positions(changes.into()),
-    }).unwrap().unwrap();
+    let scene = open_node_fixture(root, &draft.source_glb_edits, &target).unwrap();
+    let candidate = NativeChange::Positions(changes.into()).edit_document(&scene.document, scene.node, expected_mesh, &cancel).unwrap().unwrap();
+    let moved = block_on(scene.commit_document(root, &cancel, candidate, MeshCommitKind::Geometry)).unwrap().after;
     assert!(moved.surface_change_since(&draft.source_glb_edits).is_none());
     draft.source_glb_edits = moved;
     let (_, changed, _) = read_mesh(root, &target, &draft.source_glb_edits).unwrap();
@@ -148,7 +150,7 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
 fn external_mesh_geometry_and_uv_share_draft_history_and_save() {
     use crate::{
         authoring::{EditorAuthoringSession, EditorCommand, drive_undo_redo_to_completion, source_glbs::{
-            PreparedSceneMeshEdit, SourceGlbOperation, SourceGlbSave, SourcePrimitivePositionEdit,
+            SourceGlbOperation, SourceGlbSave, SourcePrimitivePositionEdit,
             edit, read_mesh, surface::SurfaceInput,
         }},
         resources::SceneEditorState,
@@ -183,7 +185,7 @@ fn external_mesh_geometry_and_uv_share_draft_history_and_save() {
     std::fs::copy(fixture.join("albedo.png"), path.with_file_name("albedo.png")).unwrap();
 
     let before = &draft.source_glb_edits;
-    let (expected_mesh, parts, expected_hash) = read_mesh(root, &target, before).unwrap();
+    let (expected_mesh, parts, _) = read_mesh(root, &target, before).unwrap();
     let (positions, indices) = &parts[0];
     let mut moved = positions.clone();
     moved[0].z += 0.125;
@@ -192,13 +194,14 @@ fn external_mesh_geometry_and_uv_share_draft_history_and_save() {
         positions: moved.clone().into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(),
         mirrored: Default::default(), weighted: Default::default(),
     }].into();
-    let (geometry, _) = edit(root, before, target.clone(), SourceGlbOperation::Mesh {
-        expected_mesh, expected_hash, change: NativeChange::Positions(edits),
-    }).unwrap().unwrap();
+    let cancel = AtomicBool::new(false);
+    let input = SurfaceInput::for_node(&session, &object, &target).unwrap();
+    let scene = block_on(input.open(root, target.world, &cancel)).unwrap();
+    let candidate = NativeChange::Positions(edits).edit_document(&scene.document, scene.node, expected_mesh, &cancel).unwrap().unwrap();
+    let geometry = block_on(scene.commit_document(root, &cancel, candidate, MeshCommitKind::Geometry)).unwrap().after;
     session.draft.as_mut().unwrap().source_glb_edits = geometry.clone();
 
     // 切到 UV 必须沿用刚确认的文档，不能提前编码，也不能从磁盘重新取未移动的点。
-    let cancel = AtomicBool::new(false);
     let input = SurfaceInput::for_node(&session, &object, &target).unwrap();
     let surface = block_on(input.open(root, target.world, &cancel)).unwrap();
     let version = geometry.version(&target.path).unwrap();
@@ -207,10 +210,10 @@ fn external_mesh_geometry_and_uv_share_draft_history_and_save() {
     let uv = version.structure().unwrap().primitive_uv(0, 0).unwrap().unwrap();
     let offset = Vec2::new(0.25, -0.125);
     let shifted = uv.iter().map(|p| *p + offset).collect::<Vec<_>>();
-    let change = block_on(surface.edit(root, &cancel, |doc| doc.edit_mesh_surface(
+    let candidate = surface.document.edit_surface_if_changed(surface.node, |doc| doc.edit_mesh_surface(
         surface.node, expected_mesh, &[(0, 0), (0, 1)], MeshSurfaceEdit::Transform { offset, angle: 0., scale: 1. },
-    ))).unwrap().unwrap();
-    let prepared = PreparedSceneMeshEdit { source: target.clone(), before: change.before, after: change.after, bytes: change.bytes };
+    )).unwrap().unwrap();
+    let prepared = block_on(surface.commit_document(root, &cancel, Arc::new(candidate), MeshCommitKind::Surface)).unwrap();
     // 直接发布文档仍须阻止过期外链，检查候选和重新打开面板都不能触发整份编码。
     let image = path.with_file_name("albedo.png");
     std::fs::write(&image, b"unrelated replacement").unwrap();
@@ -620,8 +623,8 @@ fn material_cleanup_remaps_native_scene_slots_and_preserves_pending_placement_ed
 #[test]
 fn main_native_mesh_edits_join_scene_transaction_and_adopt_copied_mesh_identity() {
     use crate::authoring::source_glbs::{
-        SourceGlbEdits, SourceGlbOperation, SourceGlbSave, SourceGlbTarget, SourceNodeAddress,
-        SourcePrimitivePositionEdit, edit, read_mesh, source_path,
+        SourceGlbEdits, SourceGlbSave, SourceGlbTarget, SourceNodeAddress,
+        SourcePrimitivePositionEdit, read_mesh, source_path,
     };
     use bevy::prelude::{Mat3, Mat4, Vec3};
     use feathrise_editor_animation_model::data::GlbStructure;
@@ -669,37 +672,29 @@ fn main_native_mesh_edits_join_scene_transaction_and_adopt_copied_mesh_identity(
     let mut wrong_scene = target.clone();
     wrong_scene.node.as_mut().unwrap().scene = 0;
     assert!(read_mesh(root, &wrong_scene, &draft.source_glb_edits).is_err());
-    let (first_mesh, primitives, content_hash) = read_mesh(root, &target, &draft.source_glb_edits).unwrap();
+    let (first_mesh, primitives, _) = read_mesh(root, &target, &draft.source_glb_edits).unwrap();
     let (positions, indices) = &primitives[0];
     let mut moved = positions.clone();
     moved[0] += Vec3::X;
     let edits = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
         expected_indices: indices.clone().into(), positions: moved.clone().into(), local_linear: Mat3::IDENTITY,
         affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default() }].into();
-    let (staged, _) = edit(root, &draft.source_glb_edits, target.clone(), SourceGlbOperation::Mesh {
-        expected_hash: content_hash, expected_mesh: first_mesh, change: NativeChange::Positions(edits),
-    }).unwrap().unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let scene = open_node_fixture(root, &draft.source_glb_edits, &target).unwrap();
+    let candidate = NativeChange::Positions(edits).edit_document(&scene.document, scene.node, first_mesh, &cancel).unwrap().unwrap();
+    let staged = bevy::tasks::block_on(scene.commit_document(root, &cancel, candidate, MeshCommitKind::Geometry)).unwrap().after;
     let (copied_mesh, staged_primitives, _) = read_mesh(root, &target, &staged).unwrap();
     assert_ne!(copied_mesh, first_mesh); // 同一旧选择可读取已验证的写时复制结果。
     assert_eq!(staged_primitives[0].0, moved);
     let version = staged.scene_version(&relative).unwrap();
-    let staged_document = version.structure().unwrap();
-    assert_eq!(target.resolved_mesh(&staged_document, &staged).unwrap(), (1, copied_mesh),
-        "权重读取与建模共用同一节点的写时复制映射");
+    assert!(version.copied_mesh_from(None, Some(&hash), 1, first_mesh as u32, copied_mesh as u32));
+    assert!(!version.copied_mesh_from(None, Some(&hash), 1, first_mesh as u32, first_mesh as u32),
+        "不能认领未进入该草稿的网格");
     let mut copied_target = target.clone();
     copied_target.node.as_mut().unwrap().mesh = Some(copied_mesh as u32);
-    assert!(version.confirms_saved_mesh(&target, &copied_target));
-    let mut wrong_target = copied_target.clone();
-    wrong_target.node.as_mut().unwrap().scene = 0;
-    assert!(!version.confirms_saved_mesh(&target, &wrong_target), "不能跨场景认领复制后的网格");
-    wrong_target = copied_target.clone();
-    wrong_target.node.as_mut().unwrap().mesh = Some(first_mesh as u32);
-    assert!(!version.confirms_saved_mesh(&target, &wrong_target), "不能认领未进入该草稿的网格");
-    wrong_target = copied_target.clone();
-    wrong_target.world = Mat4::from_translation(Vec3::X);
-    assert!(!version.confirms_saved_mesh(&target, &wrong_target), "不能跨摆放姿态认领网格");
-    assert!(wrong_scene.resolved_mesh(&staged_document, &staged).is_err(),
-        "相同节点编号不得跨场景认领网格");
+    assert_eq!(read_mesh(root, &copied_target, &staged).unwrap().0, copied_mesh,
+        "新旧目录的选择应读到同一份写时复制结果");
+    assert!(read_mesh(root, &wrong_scene, &staged).is_err(), "相同节点编号不得跨场景认领网格");
     draft.source_glb_edits = staged;
     draft.placements.placements[0].translation = [3.0, 0.0, 0.0];
     Arc::make_mut(&mut draft.placements.placements[0].editor).group = "建模".into();

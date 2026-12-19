@@ -56,6 +56,7 @@ pub(crate) use placement_water::{
 /// 保存启动时读取的当前玩法场景及正式完成证据。
 #[derive(SystemParam)]
 pub(crate) struct SaveRuntimeReadiness<'w, 's> {
+    mesh: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>, // 首次转换也要等历史接管后才能冻结场景。
     scene_motion: Option<Res<'w, crate::ui::scene_motion::Workbench>>, // 等待已释放的关键帧拖动整笔采用后再冻结保存快照。
     placement_previews: placement_snapshot::PlacementPreviewRoots<'w, 's>,
     vegetation_cross: Option<Res<'w, crate::authoring::vegetation_paint_scope::VegetationPaintState>>,
@@ -123,7 +124,8 @@ pub(crate) fn start_draft_save(
 ) {
     readiness.deletion_capture.poll(&session, editor.save_requested, readiness.authoring_retirement.as_deref_mut());
     readiness.placement_capture.poll(&session, editor.save_requested, readiness.authoring_retirement.as_deref_mut());
-    if readiness.scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
+    if readiness.mesh.as_ref().is_some_and(|state| state.committing_scene())
+        || readiness.scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
     if session.preset_delete_pending() || session.model_vegetation_busy || session.source_glb_busy { return; } // 后台整笔采用前不冻结半份内容。
     if readiness.vegetation_layers.as_ref().is_some_and(|state| state.busy()) { return; } // 作者层结构与模型样本共同采用后再响应保存意图。
     // 最先轮询：请求撤销、切换场景或其他领域仍在等待时，也不能遗弃持有旧源的后台任务。

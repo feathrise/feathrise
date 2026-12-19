@@ -1,46 +1,101 @@
 //! 资源事件尚未收口时，公共网格输入保留真实手势起点和确认，不放宽来源校验。
 
 use super::*;
-use crate::{
-    authoring::source_glbs::SourceGlbTarget,
-    ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget},
-    viewport::placement_move::interaction_tests as fixture,
-};
 use super::super::tests;
+use crate::viewport::placement_move::interaction_tests as fixture;
+use std::time::{Duration, Instant};
+
+/// 只在生产采样之后延迟输入或注入失败。就绪、来源、实例和文档全部来自实际系统。
+#[derive(Resource, Default)]
+struct ProjectionStep {
+    pause: Option<Projection>,
+    last: Option<Projection>,
+    changed_source: bool,
+    replaced_root: bool,
+}
+
+fn sequence(In(mut frame): In<SessionFrame>, mut step: ResMut<ProjectionStep>) -> SessionFrame {
+    if let Some(native) = &mut frame.native {
+        if let Some(pause) = &step.pause { native.projection = pause.clone(); }
+        if step.changed_source && let NativeOrigin::Scene { hash, .. } = &mut native.origin {
+            *hash = "changed".into();
+        }
+        if step.replaced_root { native.root = Entity::PLACEHOLDER; }
+    }
+    step.last = frame.native.as_ref().map(|native| native.projection.clone());
+    frame
+}
+
+#[test]
+fn pending_scene_assets_preserve_confirmation_until_escape_focus_or_source_change() {
+    for cancel in 0..3 {
+        let (mut app, _, node, window) = waiting_app();
+        let record = tests::current(&app).clone();
+        ready(&mut app);
+        app.world_mut().resource_mut::<MeshEditState>().request = Some(MeshEditAction::Move);
+        fixture::step(&mut app, node, Vec2::ZERO);
+        assert!(app.world().resource::<MeshEditState>().movement.is_some());
+        app.world_mut().resource_mut::<ProjectionStep>().pause = Some(Projection::Assets);
+        app.world_mut().resource_mut::<MeshEditState>().request = Some(MeshEditAction::Confirm);
+        let confirmed = Vec2::new(0.04, 0.01);
+        fixture::step(&mut app, node, confirmed);
+        let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
+        assert!(movement.confirm_pending, "收口前的确认必须排队");
+        assert_eq!(movement.last_input.map(|input| input.0), Some(confirmed));
+        assert_no_extra_history(&app);
+
+        fixture::step(&mut app, node, Vec2::new(0.08, 0.03));
+        let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
+        assert_eq!(movement.last_input.map(|input| input.0), Some(confirmed), "确认后不能采用更晚的落点");
+        match cancel {
+            0 => app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape),
+            1 => app.world_mut().resource_mut::<ProjectionStep>().pause = Some(Projection::Canvas),
+            _ => app.world_mut().get_mut::<Window>(window).unwrap().focused = false,
+        }
+        fixture::step(&mut app, node, confirmed);
+        assert!(!app.world().resource::<MeshEditState>().moving());
+        assert_no_extra_history(&app);
+        assert_eq!(tests::current(&app), &record);
+    }
+}
 
 fn waiting_app() -> (App, Entity, Entity, Entity) {
-    let (mut app, root, node) = tests::app();
-    app.add_message::<crate::ui::scene_source_glb::SourceGlbReceipt>();
+    let (mut app, _, node) = tests::base_app(tests::record());
+    app.init_resource::<ProjectionStep>().add_systems(Update, sample.pipe(sequence).pipe(handle_input)
+        .in_set(super::super::MeshEditInput).before(crate::viewport::placement_move::handle_placement_move));
     let window = app.world_mut().spawn((Window { focused: true, ..default() },
         bevy::window::PrimaryWindow)).id();
     tests::enter(&mut app, node);
-    let record = tests::current(&app).clone();
+    // 通过首次分配材质获取真正的主场景节点和角点映射，禁止用另一份三角网覆盖来源。
+    for action in [
+        MeshEditAction::Surface(MeshSurfaceAction::Toggle),
+        MeshEditAction::SelectAll,
+        MeshEditAction::Surface(MeshSurfaceAction::NewMaterial),
+    ] {
+        tests::run_mesh_action(&mut app, node, action);
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !matches!(app.world().resource::<ProjectionStep>().last, Some(Projection::Ready)) {
+        assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+        fixture::step(&mut app, node, Vec2::ZERO);
+        std::thread::yield_now();
+    }
+    let entry = app.world().resource::<MeshEditState>().native_scene_base()
+        .unwrap_or_else(|| panic!("首次材质修改未完成：{}", app.world().resource::<SceneEditorState>().status));
+    for action in [MeshEditAction::Surface(MeshSurfaceAction::Toggle),
+        MeshEditAction::Kind(MeshElementKind::Vertex), MeshEditAction::SelectAll] {
+        tests::run_mesh_action(&mut app, node, action);
+    }
+    assert_no_extra_history(&app);
+    app.world_mut().resource_mut::<ProjectionStep>().pause = Some(Projection::Assets);
+    (app, entry.root, node, window)
+}
+
+fn assert_no_extra_history(app: &App) {
     let session = app.world().resource::<EditorAuthoringSession>();
-    let draft = session.draft.as_ref().unwrap();
-    let origin = NativeOrigin::Scene {
-        object: SceneObjectTarget { scene_id: draft.scene_id.clone(), revision: session.revision,
-            key: SceneObjectKey::Placement { index: 0, id: record.id.clone(), mesh: None },
-            name: "来源".into(), hidden: false, locked: false, copyable: true },
-        source: SourceGlbTarget { path: "gltf/source.glb".into(), node: None, world: Mat4::IDENTITY },
-        edits: draft.source_glb_edits.clone(), hash: "frozen".into(),
-    };
-    let frame = NativeFrame { origin: origin.clone(), root, node: 0, entity: root, world: Mat4::IDENTITY,
-        busy: false, ready: false, base_ready: false, waiting_for_assets: true, base_error: None };
-    // 场景引用 GLB 的等待测试也要有真实源角映射。小网格同帧就能产出位置，
-    // 必须证明后续等待的是显示回执，而非仅因后台任务还没算完。
-    let mut state = app.world_mut().resource_mut::<MeshEditState>();
-    let cube = state.world_mesh.as_ref().unwrap();
-    let indices = (0..cube.faces().len()).flat_map(|face| cube.face_triangles(face).unwrap())
-        .flatten().map(|&index| index as u32).collect();
-    let (native, mesh) = super::super::native_source::NativeSource::from_parts(origin.clone(), 0, Mat4::IDENTITY,
-        (0, vec![(cube.vertices.clone(), indices)], vec![None], Default::default())).unwrap();
-    state.world_mesh = Some(mesh);
-    state.target = Some(EditTarget::Native(NativeTarget {
-        origin, root, node: 0, entity: root, world: Mat4::IDENTITY, source: Some(Arc::new(native)),
-        pending_commit: None,
-    }));
-    app.insert_resource(TestSceneFrame(frame));
-    (app, root, node, window)
+    assert_eq!(session.undo.len(), 1, "等待和取消不能在首次材质分配之外新增历史");
+    assert!(matches!(&session.undo[0], crate::authoring::EditorCommand::SourceGlbsChanged { after, .. }
+        if session.draft.as_ref().unwrap().source_glb_edits.same_working_copy(after)));
 }
 
 fn start(app: &mut App, node: Entity, point: Vec2) {
@@ -54,28 +109,20 @@ fn start(app: &mut App, node: Entity, point: Vec2) {
 }
 
 fn ready(app: &mut App) {
-    let mut frame = app.world_mut().resource_mut::<TestSceneFrame>();
-    frame.0.ready = true;
-    frame.0.base_ready = true;
-    frame.0.waiting_for_assets = false;
+    app.world_mut().resource_mut::<ProjectionStep>().pause = None;
 }
 
 #[test]
 fn scene_revision_refreshes_the_requested_projection_even_when_the_glb_is_unchanged() {
     let (mut app, _, node, _) = waiting_app();
-    let expected = {
-        let mut frame = app.world_mut().resource_mut::<TestSceneFrame>();
-        let NativeOrigin::Scene { object, .. } = &mut frame.0.origin else { unreachable!() };
-        object.revision += 1;
-        frame.0.waiting_for_assets = false;
-        frame.0.clone()
-    };
     let previous = app.world().resource::<MeshEditState>().native_scene_base().unwrap();
-    assert!(!expected.matches_scene_entry(&previous));
+    app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1;
+    app.world_mut().resource_mut::<ProjectionStep>().pause = Some(Projection::Canvas);
     fixture::step(&mut app, node, Vec2::ZERO);
     let state = app.world().resource::<MeshEditState>();
     let requested = state.native_scene_base().unwrap();
-    assert!(expected.matches_scene_entry(&requested), "输入等待的版本必须和投影准备的版本一致");
+    assert_eq!(requested.object.revision, previous.object.revision + 1);
+    assert_eq!(requested.hash, previous.hash);
     assert!(matches!(state.jobs.waiting(), Some(JobKind::Enter)));
     assert!(state.movement.is_none());
 }
@@ -83,16 +130,14 @@ fn scene_revision_refreshes_the_requested_projection_even_when_the_glb_is_unchan
 #[test]
 fn failed_scene_projection_keeps_the_cause_and_allows_exit() {
     let (mut app, _, node, _) = waiting_app();
-    let mut frame = app.world_mut().resource_mut::<TestSceneFrame>();
-    frame.0.waiting_for_assets = false;
-    frame.0.base_error = Some("显示网格与源文件不一致".into());
+    app.world_mut().resource_mut::<ProjectionStep>().pause = Some(Projection::Failed("显示网格与源文件不一致".into()));
     fixture::step(&mut app, node, Vec2::ZERO);
     assert!(app.world().resource::<SceneEditorState>().status.contains("显示网格与源文件不一致"));
     app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::Tab);
     app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Tab);
     fixture::step(&mut app, node, Vec2::ZERO);
     assert!(!app.world().resource::<MeshEditState>().active());
-    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    assert_no_extra_history(&app);
 }
 
 #[test]
@@ -115,10 +160,15 @@ fn native_edge_loop_requests_bridge_two_skin_boundaries_and_reopen_as_quads() {
     let before = glb.encode().unwrap();
     let (mut app, _, node, _) = waiting_app();
     ready(&mut app);
-    let frame = app.world().resource::<TestSceneFrame>().0.clone();
+    let state = app.world().resource::<MeshEditState>();
+    let Some(EditTarget::Native(target)) = &state.target else { unreachable!() };
+    let origin = target.origin.clone();
+    // 蒙皮夹具的节点号属于自己的 GLB，主场景里的摆放节点只提供本次输入的世界变换。
+    let actor_node = 0;
+    let world = target.world;
     let load = |doc: &GlbStructure| {
-        let data = read_editable_geometry(doc, frame.node, &AtomicBool::new(false)).unwrap();
-        NativeSource::from_parts(frame.origin.clone(), frame.node, frame.world, data).unwrap()
+        let data = read_editable_geometry(doc, actor_node, &AtomicBool::new(false)).unwrap();
+        NativeSource::from_parts(origin.clone(), actor_node, world, data).unwrap()
     };
     let (native, mesh) = load(&GlbStructure::from_bytes(&before).unwrap());
     assert_eq!((mesh.faces().len(), mesh.edges().len()), (2, 6));
@@ -141,7 +191,7 @@ fn native_edge_loop_requests_bridge_two_skin_boundaries_and_reopen_as_quads() {
     // 无窗口夹具不伪造显示回执。用与文件提交相同的 GLB 写入器验证候选，重新解码检查连通性。
     assert!(crate::authoring::source_glbs::apply_topology(&mut glb, source.node, source.mesh, result).unwrap());
     let saved = glb.encode().unwrap();
-    GlbStructure::verify_mesh_geometry_transition(&before, &saved, frame.node).unwrap();
+    GlbStructure::verify_mesh_geometry_transition(&before, &saved, actor_node).unwrap();
     let (source, closed) = load(&GlbStructure::from_bytes(&saved).unwrap());
     assert!(!source.editing.stale);
     assert_eq!((closed.vertices.len(), closed.edges().len(), closed.faces().len()), (6, 9, 5));
@@ -149,7 +199,7 @@ fn native_edge_loop_requests_bridge_two_skin_boundaries_and_reopen_as_quads() {
     assert_eq!(closed.source_faces().len(), 8);
     assert!((0..9).all(|e| closed.edge_faces(e).count() == 2));
     let parsed = bevy::gltf::gltf::Gltf::from_slice(&saved).unwrap();
-    let actor = parsed.nodes().nth(frame.node).unwrap();
+    let actor = parsed.nodes().nth(actor_node).unwrap();
     assert_eq!(actor.skin().unwrap().joints().count(), 2);
     let primitive = actor.mesh().unwrap().primitives().next().unwrap();
     let reader = primitive.reader(|_| parsed.blob.as_deref());
@@ -159,44 +209,38 @@ fn native_edge_loop_requests_bridge_two_skin_boundaries_and_reopen_as_quads() {
 
     tests::run_mesh_action(&mut app, node, MeshEditAction::Cancel);
     assert_eq!(app.world().resource::<MeshEditState>().selected, MeshSelection::all(6));
-    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    assert_no_extra_history(&app);
 }
 
 #[test]
 fn pending_entry_rechecks_the_same_instance_after_its_pose_is_restored() {
-    use crate::ui::asset_preview::{AssetPreviewState, morph_author::{Tool, install_base_mesh_sync_for_test}};
+    use crate::ui::asset_preview::morph_author::install_base_mesh_sync;
     use feathrise_editor_animation_model::{host::AnimationHost, resources::AnimationEditorState};
 
-    let (mut app, root, node) = tests::app();
-    app.init_resource::<AssetPreviewState>().init_resource::<Tool>()
-        .init_resource::<AnimationHost>().init_resource::<AnimationEditorState>();
-    install_base_mesh_sync_for_test(&mut app);
-    let record = tests::current(&app).clone();
-    let session = app.world().resource::<EditorAuthoringSession>();
-    let draft = session.draft.as_ref().unwrap();
-    let origin = NativeOrigin::Scene {
-        object: SceneObjectTarget { scene_id: draft.scene_id.clone(), revision: session.revision,
-            key: SceneObjectKey::Placement { index: 0, id: record.id, mesh: None },
-            name: "来源".into(), hidden: false, locked: false, copyable: true },
-        source: SourceGlbTarget { path: "gltf/source.glb".into(), node: None, world: Mat4::IDENTITY },
-        edits: draft.source_glb_edits.clone(), hash: "frozen".into(),
-    };
-    let frame = NativeFrame { origin, root, node: 0, entity: root, world: Mat4::IDENTITY,
-        busy: false, ready: false, base_ready: false, waiting_for_assets: true, base_error: None };
-    let mut entry = frame.scene_entry().unwrap();
+    let (mut app, _, node, _) = waiting_app();
+    app.init_resource::<AnimationHost>().init_resource::<AnimationEditorState>();
+    install_base_mesh_sync(&mut app);
+    let mut entry = app.world().resource::<MeshEditState>().native_scene_base().unwrap();
+    let restored = entry.world;
+    tests::run_mesh_action(&mut app, node, MeshEditAction::Toggle);
     entry.world = Mat4::from_translation(Vec3::X);
-    app.world_mut().resource_mut::<MeshEditState>().scene_entry = Some((entry, ViewportMode::Select));
+    app.world_mut().resource_mut::<MeshEditState>().pending_entry = Some((EntrySource::Scene(entry), ViewportMode::Select));
     app.world_mut().resource_mut::<AnimationEditorState>().playing = true;
-    app.insert_resource(TestSceneFrame(frame));
 
-    fixture::step(&mut app, node, Vec2::ZERO);
-    let pending = app.world().resource::<MeshEditState>().pending_scene_entry().unwrap();
-    assert_eq!(pending.world, Mat4::IDENTITY, "仅重取该实例已归还的姿态");
+    // 退出后会撤回原投影，实例可能隔几帧才重新解析。等待的每一帧都必须留住原请求。
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        fixture::step(&mut app, node, Vec2::ZERO);
+        let pending = app.world().resource::<MeshEditState>().pending_scene_entry().unwrap();
+        if pending.world == restored { break; }
+        assert!(Instant::now() < deadline, "未取回同一实例的实际姿态，{:?}，{}",
+            app.world().resource::<ProjectionStep>().last, app.world().resource::<SceneEditorState>().status);
+    }
     assert!(!app.world().resource::<MeshEditState>().active(), "投影尚未准备好时不能进入");
     assert!(app.world().resource::<AnimationHost>().geometry_owns_viewport);
     assert!(!app.world().resource::<AnimationEditorState>().playing);
 
-    app.world_mut().resource_mut::<TestSceneFrame>().0.root = Entity::PLACEHOLDER;
+    app.world_mut().resource_mut::<ProjectionStep>().replaced_root = true;
     fixture::step(&mut app, node, Vec2::ZERO);
     assert!(app.world().resource::<MeshEditState>().pending_scene_entry().is_none(),
         "换了实例不能沿用先前的进入意图");
@@ -207,13 +251,12 @@ fn pending_entry_rechecks_the_same_instance_after_its_pose_is_restored() {
 #[test]
 fn native_modeling_keeps_default_morph_and_does_not_modify_playback_bank() {
     use bevy::mesh::morph::MorphWeights;
-    use crate::ui::asset_preview::{AssetPreviewState, morph_author::{Tool, install_base_mesh_sync_for_test}};
+    use crate::ui::asset_preview::morph_author::install_base_mesh_sync;
     use feathrise_editor_animation_model::{host::AnimationHost, resources::AnimationEditorState};
 
     let (mut app, root, node, _) = waiting_app();
-    app.init_resource::<AssetPreviewState>().init_resource::<Tool>()
-        .init_resource::<AnimationHost>().init_resource::<AnimationEditorState>();
-    install_base_mesh_sync_for_test(&mut app);
+    app.init_resource::<AnimationHost>().init_resource::<AnimationEditorState>();
+    install_base_mesh_sync(&mut app);
     app.world_mut().entity_mut(root).insert(MorphWeights::new(vec![0.5], None).unwrap());
     let bank = app.world_mut().spawn(MorphWeights::new(vec![0.9], None).unwrap()).id();
     app.world_mut().resource_mut::<AnimationEditorState>().playing = true;
@@ -262,12 +305,11 @@ fn real_mesh_gesture_keeps_mouse_guard_until_its_release_edge() {
 fn changing_source_cancels_the_pending_entry_without_publishing_it() {
     let (mut app, _, node, _) = waiting_app();
     let before = tests::current(&app).clone();
-    let ticket = {
-        let mut state = app.world_mut().resource_mut::<MeshEditState>();
-        state.start_entry_job_for_test();
+    let ticket = app.world_mut().resource_scope(|world, mut state: Mut<MeshEditState>| {
+        state.load_document(world.resource::<EditorAuthoringSession>(),
+            Some(world.resource::<crate::ui::asset_preview::DocumentState>()), None).unwrap();
         state.jobs.ticket()
-    };
-    app.world_mut().remove_resource::<TestSceneFrame>();
+    });
     app.world_mut().resource_mut::<crate::ui::gltf_browser::EditorGltfBrowserState>()
         .select_indexed_test_placement("another-source", 0, 4);
     fixture::step(&mut app, node, Vec2::ZERO);
@@ -277,7 +319,7 @@ fn changing_source_cancels_the_pending_entry_without_publishing_it() {
     assert_ne!(state.jobs.ticket(), ticket, "迟到结果不能采用旧票据");
     assert!(state.releasing_mouse(), "退出仍须保留释放边沿");
     assert_eq!(tests::current(&app), &before);
-    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    assert_no_extra_history(&app);
 }
 
 fn pickable_edges(app: &App) -> Vec<(usize, Vec2)> {
@@ -318,7 +360,7 @@ fn waiting_start_keeps_origin_constraint_and_confirmed_cursor() {
     let queued = movement.confirmation.unwrap();
     assert_eq!(queued.cursor, Some(confirmed));
     assert_eq!(movement.constraint, MoveConstraint::X);
-    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    assert_no_extra_history(&app);
 
     ready(&mut app);
     fixture::step(&mut app, node, Vec2::new(0.3, 0.3));
@@ -327,7 +369,7 @@ fn waiting_start_keeps_origin_constraint_and_confirmed_cursor() {
     assert_eq!(movement.start_cursor, Some(initial));
     assert_eq!(movement.last_input.map(|input| input.0), Some(confirmed));
     assert!(movement.confirm_pending, "确认应等待对应的真实候选，不能直接提交旧网格");
-    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    assert_no_extra_history(&app);
 }
 
 #[test]
@@ -339,11 +381,9 @@ fn waiting_start_cancels_on_escape_focus_source_selection_or_camera_change() {
         match cause {
             0 => app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape),
             1 => app.world_mut().get_mut::<Window>(window).unwrap().focused = false,
-            2 => if let NativeOrigin::Scene { hash, .. } = &mut app.world_mut().resource_mut::<TestSceneFrame>().0.origin {
-                *hash = "changed".into();
-            },
+            2 => app.world_mut().resource_mut::<ProjectionStep>().changed_source = true,
             3 => app.world_mut().resource_mut::<MeshEditState>().selected = MeshSelection::single(0),
-            4 => app.world_mut().resource_mut::<TestSceneFrame>().0.waiting_for_assets = false,
+            4 => app.world_mut().resource_mut::<ProjectionStep>().pause = Some(Projection::Canvas),
             5 => app.world_mut().get_mut::<ComputedNode>(node).unwrap().size += Vec2::X * 100.0,
             6 => app.world_mut().resource_mut::<MeshEditState>().request = Some(MeshEditAction::Tool(ViewportMode::Rotate)),
             _ => app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Digit2),
@@ -354,7 +394,7 @@ fn waiting_start_cancels_on_escape_focus_source_selection_or_camera_change() {
         if cause == 6 { assert_eq!(state.tool, ViewportMode::Rotate, "不能吞掉新工具请求"); }
         if cause == 7 { assert_eq!(state.kind, MeshElementKind::Edge, "不能吞掉新选择模式"); }
         assert_eq!(tests::current(&app), &before);
-        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+        assert_no_extra_history(&app);
     }
 }
 
@@ -368,34 +408,16 @@ fn write_mesh_before_input(mut meshes: ResMut<Assets<Mesh>>, mut write: ResMut<R
     }
 }
 
-fn sample_real_asset_barrier(
-    meshes: Res<Assets<Mesh>>,
-    versions: Res<crate::ui::asset_preview::surface_projection::mesh_asset_versions::MeshAssetVersions>,
-    mut frame: ResMut<TestSceneFrame>,
-) {
-    use bevy::ecs::change_detection::DetectChanges;
-    let settled = versions.caught_up(meshes.last_changed());
-    frame.0.ready = settled;
-    frame.0.base_ready = settled;
-    frame.0.waiting_for_assets = !settled;
-}
-
 #[test]
 fn real_preupdate_asset_write_keeps_g_until_postupdate_flush() {
-    use bevy::asset::AssetEventSystems;
-    use crate::ui::asset_preview::surface_projection::mesh_asset_versions::{self, MeshAssetVersions};
-
     let (mut app, _, node, _) = waiting_app();
+    ready(&mut app);
     let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
-    app.init_resource::<MeshAssetVersions>()
-        .insert_resource(RealWrite { mesh: mesh.clone(), enabled: false })
-        .add_systems(PreUpdate, write_mesh_before_input)
-        .add_systems(Update, sample_real_asset_barrier.before(super::super::MeshEditInput))
-        .add_systems(PostUpdate, mesh_asset_versions::before_flush.before(AssetEventSystems))
-        .add_systems(PostUpdate, mesh_asset_versions::collect.after(AssetEventSystems));
+    app.insert_resource(RealWrite { mesh, enabled: false })
+        .add_systems(PreUpdate, write_mesh_before_input);
     // 模拟另一同源实例加载导致的全局资源写入，不把这份无关 Mesh 认成当前来源。
     fixture::step(&mut app, node, Vec2::ZERO); // 真实 AssetEventSystems 先收口初始 Added。
-    assert!(app.world().resource::<TestSceneFrame>().0.ready == false);
+    assert_eq!(app.world().resource::<ProjectionStep>().last, Some(Projection::Assets));
     app.world_mut().resource_mut::<RealWrite>().enabled = true;
     start(&mut app, node, Vec2::new(-0.05, 0.0));
     assert!(app.world().resource::<MeshEditState>().movement.as_ref().unwrap().waiting_source.is_some());
@@ -408,19 +430,13 @@ fn real_preupdate_asset_write_keeps_g_until_postupdate_flush() {
 
 #[test]
 fn real_preupdate_asset_write_must_not_swallow_an_edge_click() {
-    use bevy::asset::AssetEventSystems;
-    use crate::ui::asset_preview::surface_projection::mesh_asset_versions::{self, MeshAssetVersions};
-
     let (mut app, _, node, _) = waiting_app();
+    ready(&mut app);
     let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
-    app.init_resource::<MeshAssetVersions>()
-        .insert_resource(RealWrite { mesh, enabled: false })
-        .add_systems(PreUpdate, write_mesh_before_input)
-        .add_systems(Update, sample_real_asset_barrier.before(super::super::MeshEditInput))
-        .add_systems(PostUpdate, mesh_asset_versions::before_flush.before(AssetEventSystems))
-        .add_systems(PostUpdate, mesh_asset_versions::collect.after(AssetEventSystems));
+    app.insert_resource(RealWrite { mesh, enabled: false })
+        .add_systems(PreUpdate, write_mesh_before_input);
     for _ in 0..3 { fixture::step(&mut app, node, Vec2::ZERO); }
-    assert!(app.world().resource::<TestSceneFrame>().0.ready, "初始真实资源事件应已收口");
+    assert_eq!(app.world().resource::<ProjectionStep>().last, Some(Projection::Ready));
     let (edge, cursor) = prepare_edge_pick(&mut app, node, MeshSelection::default())[0];
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     fixture::step(&mut app, node, cursor);
@@ -433,11 +449,11 @@ fn real_preupdate_asset_write_must_not_swallow_an_edge_click() {
     app.world_mut().resource_mut::<RealWrite>().enabled = true;
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     fixture::step(&mut app, node, cursor);
-    assert!(app.world().resource::<TestSceneFrame>().0.waiting_for_assets);
+    assert_eq!(app.world().resource::<ProjectionStep>().last, Some(Projection::Assets));
     assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 0, "未核对来源前不能提前改变选区");
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
     fixture::step(&mut app, node, cursor);
-    assert!(app.world().resource::<TestSceneFrame>().0.ready, "真实 PostUpdate 冲刷后应恢复就绪");
+    assert_eq!(app.world().resource::<ProjectionStep>().last, Some(Projection::Ready));
     assert!(app.world().resource::<MeshEditState>().selected.contains(edge), "同版来源收口后不能吞掉实际边选择");
 }
 
@@ -456,7 +472,7 @@ fn scene_mesh_receipt_survives_focus_loss_without_unlocking_another_commit() {
     app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
     app.world_mut().write_message(SourceGlbReceipt { id: SourceGlbReceipt::next_id(), result: Ok(true) });
     fixture::step(&mut app, node, Vec2::ZERO);
-    assert_eq!(app.world().resource::<MeshEditState>().pending_scene_commit(), Some(id));
+    assert!(app.world().resource::<MeshEditState>().committing(), "其他操作的回执不能结束本笔确认");
     assert!(!app.world().resource::<MeshEditState>().input_ready(), "在途事务仍持有旧网格，不能提前接收下一笔输入");
     app.world_mut().write_message(SourceGlbReceipt { id, result: Err("来源已替换".into()) });
     // 跨过 Bevy 消息的保留期，再恢复焦点。不能把拒绝的选区带到下一笔操作。
@@ -469,7 +485,7 @@ fn scene_mesh_receipt_survives_focus_loss_without_unlocking_another_commit() {
     app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
     fixture::step(&mut app, node, Vec2::ZERO);
     let state = app.world().resource::<MeshEditState>();
-    assert_eq!(state.pending_scene_commit(), None);
+    assert!(!state.committing());
     assert!(matches!(&state.target, Some(EditTarget::Native(t)) if t.pending_commit.is_none()));
     assert!(app.world().resource::<SceneEditorState>().status.contains("来源已替换"));
 }
@@ -605,7 +621,7 @@ fn pending_pick_and_move_never_fall_back_to_the_old_selection() {
         let state = app.world().resource::<MeshEditState>();
         assert!(state.waiting_pick.is_none() && !state.moving(), "{cause}");
         assert_eq!(state.selected, if cause == "空白" { MeshSelection::default() } else { old }, "{cause}");
-        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+        assert_no_extra_history(&app);
     }
 }
 
@@ -628,9 +644,7 @@ fn waiting_edge_pick_keeps_shift_and_rejects_obsolete_input() {
             0 => ready(&mut app),
             1 => app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape),
             2 => app.world_mut().get_mut::<Window>(window).unwrap().focused = false,
-            3 => if let NativeOrigin::Scene { hash, .. } = &mut app.world_mut().resource_mut::<TestSceneFrame>().0.origin {
-                *hash = "changed".into();
-            },
+            3 => app.world_mut().resource_mut::<ProjectionStep>().changed_source = true,
             4 => app.world_mut().get_mut::<ComputedNode>(node).unwrap().size += Vec2::X * 100.0,
             _ => app.world_mut().resource_mut::<MeshEditState>().request = Some(MeshEditAction::Tool(ViewportMode::Rotate)),
         }
@@ -684,7 +698,7 @@ fn waiting_handle_release_and_escape_do_not_publish_a_transform() {
     fixture::step(&mut app, node, released);
     assert!(app.world().resource::<MeshEditState>().movement.is_none());
     assert_eq!(tests::current(&app), &before);
-    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    assert_no_extra_history(&app);
 }
 
 #[test]

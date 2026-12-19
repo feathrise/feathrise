@@ -16,7 +16,7 @@ mod render_lease_probe;
 #[cfg(test)]
 mod native_vertex_attribute_slots_probe;
 #[cfg(test)]
-mod test_glb;
+pub(crate) mod test_glb;
 pub(crate) mod candidate_lifecycle;
 pub(crate) mod instance_transition;
 pub(crate) mod candidate_asset;
@@ -740,7 +740,7 @@ impl SurfaceProjection {
     }
 }
 
-pub(super) fn install(app: &mut App) {
+pub(crate) fn install(app: &mut App) {
     mesh_asset_versions::install(app); // 场景直接图元与独立预览消费同一份事件收口凭据。
     mesh_asset_versions::install_gltf_assets(app); // 同一帧的源文件通知也须在画面采用前收口。
     app.add_message::<SurfaceChange>()
@@ -1052,7 +1052,7 @@ pub(super) fn prepare(world: &mut World) {
         }
 
         let mesh = world.get_resource::<MeshEditState>();
-        let confirming = mesh.is_some_and(MeshEditState::confirming_placement);
+        let confirming = mesh.is_some_and(MeshEditState::committing);
         let request = mesh.and_then(MeshEditState::projection_base);
         let candidate = mesh.and_then(MeshEditState::native_surface_candidate);
         let base_wanted = request.as_ref().and_then(|base| identify(world,
@@ -1170,9 +1170,7 @@ pub(super) fn prepare(world: &mut World) {
         let base = surface.base.as_ref().expect("已核实的网格来源");
         let fallback = surface.baseline.as_ref().and_then(Visible::group).unwrap_or(base.group);
         let update = surface.slot.prepare_gesture(world, base, fallback, node, Some((identity.clone(), false)),
-            identity.document.morph_weights(node), BUDGET, |cancel| async move {
-                Ok(candidate.prepare(&cancel)?.map(|document| (document.clone(), Some(document))))
-            });
+            identity.document.morph_weights(node), BUDGET, |cancel| candidate.prepare(cancel));
         record_gesture(world, &identity, update);
     });
 }
@@ -1208,10 +1206,9 @@ pub(super) fn adopt(world: &mut World) {
             base_failure(world, &mut surface, "形态姿态与文件静置权重不一致，请重新进入网格编辑".into());
             return;
         }
-        let already_ready = surface.base.as_ref().is_some_and(|base| base.in_place())
-            || world.get_resource::<AssetPreviewState>().is_some_and(|preview|
-            preview.modeling_base_mesh_ready(&base_identity.document, base_identity.node,
-                base_identity.entity, base_identity.world));
+        let already_ready = world.get_resource::<AssetPreviewState>().is_some_and(|preview|
+            matches!(preview.modeling_surface_result(&base_identity.document, base_identity.node,
+                base_identity.entity, base_identity.world), Some(Ok(()))));
         if !already_ready && !surface.base.as_ref().unwrap().requires_unskinned {
             if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
                 preview.modeling_surface = Some(DisplayedModelingBase { document: base_identity.document.clone(),

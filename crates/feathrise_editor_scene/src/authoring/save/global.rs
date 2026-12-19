@@ -25,9 +25,11 @@ pub(crate) fn start_global_environment_save(
     sparse_terrain: Option<Res<crate::authoring::SparseTerrainAuthoringState>>,
     environment: super::EnvironmentSaveInputs,
     scene_motion: Option<Res<crate::ui::scene_motion::Workbench>>,
+    mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
 ) {
-    // 首次插键尚在后台时场景可能仍是干净的，保留保存意图直到联合草稿可冻结。
-    if scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
+    // 首次插键或网格修改尚在后台时场景可能仍是干净的，保留保存意图直到联合草稿可冻结。
+    if mesh.as_ref().is_some_and(|state| state.committing_scene())
+        || scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
     if editor.save_requested && environment.dragging() {
         editor.status = "环境滑块尚未松手；松手后自动继续保存".into();
         return; // 保留请求，不能冻结尚未正式提交的全局参数。

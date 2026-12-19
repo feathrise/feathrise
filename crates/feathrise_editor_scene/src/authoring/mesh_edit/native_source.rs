@@ -5,17 +5,17 @@ use super::{
     operation_preview::{ElementTransform, NativePositionTransform, native_positions},
     selection::MeshSelection,
     topology_ops::NativePrimitiveTopology,
-    types::{MeshDraft, NativeChange},
+    types::NativeChange,
 };
 use crate::{
-    authoring::{EditorAuthoringSession, source_glbs::{self, PreparedSceneMeshEdit, SourceGlbEdits, SourceGlbOperation, SourceGlbTarget, SourcePrimitivePositionEdit, SourcePrimitiveTopologyEdit}},
+    authoring::{EditorAuthoringSession, source_glbs::{self, surface::SurfaceDraft, SourceGlbEdits, SourceGlbTarget, SourcePrimitivePositionEdit, SourcePrimitiveTopologyEdit}},
     ui::{asset_preview::gltf_tree::TreeItemBinding, gltf_browser::EditorGltfMeshSelection,
         scene_context_menu::{SceneObjectKey, SceneObjectTarget}},
     viewport::components::ViewportHost,
 };
 use bevy::prelude::*;
 use feathrise_editor_animation_model::data::{AnimationDocument, GlbStructure, verify_scene_mesh_node_edit};
-use std::{path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}}};
+use std::sync::{Arc, atomic::AtomicBool};
 
 type Primitive = (Vec<Vec3>, Vec<u32>);
 
@@ -55,7 +55,19 @@ pub(crate) struct SceneNativeEntry {
     pub world: Mat4,
 }
 
-/// 一次已采用手势的临时显示身份；正式草稿在后台计算一次，显示成功后才能进入历史。
+impl SceneNativeEntry {
+    pub(super) fn from_target(target: &super::types::NativeTarget) -> Option<Self> {
+        let NativeOrigin::Scene { object, source, edits, hash } = &target.origin else { return None; };
+        // 真实实例换代间隙不认领尚未挂接的表面。
+        if target.root == Entity::PLACEHOLDER && target.entity == Entity::PLACEHOLDER { return None; }
+        Some(Self { object: object.clone(), source: source.clone(), edits: edits.clone(), hash: hash.clone(),
+            root: target.root, node: target.node, entity: target.entity, world: target.world })
+    }
+}
+
+/// 【功能设计】手势只从冻结文档计算一次。文件与场景共用同一显示输入，
+/// 候选可见后才允许把原 Arc 交给对应的历史事务。取消或换代不会留下版本。
+#[derive(Clone)]
 pub(crate) struct NativeSurfaceCandidate {
     pub document: Arc<AnimationDocument>,
     pub node: usize,
@@ -67,9 +79,10 @@ pub(crate) struct NativeSurfaceCandidate {
 }
 
 impl NativeSurfaceCandidate {
-    /// 文档继续引用冻结的外链和二进制块，画面与确认共用这一个版本。
-    pub fn prepare(&self, cancel: &AtomicBool) -> Result<Option<Arc<AnimationDocument>>, String> {
-        self.change.edit_document(&self.document, self.node, self.mesh, cancel)
+    pub(crate) async fn prepare(self, cancel: Arc<AtomicBool>)
+        -> Result<Option<(Arc<AnimationDocument>, Option<Arc<AnimationDocument>>)>, String> {
+        Ok(self.change.edit_document(&self.document, self.node, self.mesh, &cancel)?
+            .map(|document| (document.clone(), Some(document))))
     }
 }
 
@@ -80,69 +93,32 @@ pub(super) fn placement_candidate(document: Arc<AnimationDocument>, root: Entity
         ticket: movement.surface_ticket, mesh: source.mesh, change: movement.preview.change.clone()? })
 }
 
-fn native_change<'a>(target: &super::types::NativeTarget, movement: &'a super::types::ElementMove)
-    -> Option<(usize, &'a NativeChange)> {
-    let MeshDraft { source, change: Some(change), .. } = &movement.preview else { return None; };
-    (source.origin.same_version(&target.origin) && source.node == target.node && source.world == target.world)
-        .then_some((source.mesh, change))
+fn native_candidate(document: Arc<AnimationDocument>, target: &super::types::NativeTarget,
+    movement: &super::types::ElementMove) -> Option<NativeSurfaceCandidate> {
+    let source = &movement.preview.source;
+    if !source.origin.same_version(&target.origin) || source.node != target.node || source.world != target.world {
+        return None;
+    }
+    placement_candidate(document, target.entity, movement)
 }
 
 pub(super) fn surface_candidate(target: &super::types::NativeTarget, movement: &super::types::ElementMove) -> Option<NativeSurfaceCandidate> {
     let NativeOrigin::Asset { document, .. } = &target.origin else { return None; };
-    let (mesh, change) = native_change(target, movement)?;
-    Some(NativeSurfaceCandidate { document: document.clone(), node: target.node, entity: target.entity,
-        world: target.world, ticket: movement.surface_ticket, mesh, change: change.clone() })
+    native_candidate(document.clone(), target, movement)
 }
 
-/// 场景实例的临时候选仍使用源草稿事务；root 和票据只认领本次手势，不代表已保存版本。
-#[derive(Clone)]
 pub(crate) struct SceneNativeSurfaceCandidate {
-    pub object: SceneObjectTarget,
-    pub source: SourceGlbTarget,
-    pub edits: SourceGlbEdits,
-    pub hash: String,
-    pub root: Entity,
-    pub node: usize,
-    pub entity: Entity,
-    pub world: Mat4,
-    pub ticket: u64,
-    mesh: usize,
-    edit: NativeChange,
+    pub entry: SceneNativeEntry,
+    pub input: NativeSurfaceCandidate,
 }
 
-impl SceneNativeSurfaceCandidate {
-    /// 手势和基础画面使用同一来源身份，避免确认时只按节点或票据匹配。
-    pub(crate) fn entry(&self) -> SceneNativeEntry {
-        SceneNativeEntry { object: self.object.clone(), source: self.source.clone(), edits: self.edits.clone(),
-            hash: self.hash.clone(), root: self.root, node: self.node, entity: self.entity, world: self.world }
-    }
-
-    /// 在后台生成唯一候选；确认时复核并采用这份相同的草稿和历史。
-    pub(crate) async fn prepare(&self, root: &Path, cancel: Arc<AtomicBool>)
-        -> Result<Option<PreparedSceneMeshEdit>, String> {
-        check_candidate_cancel(Some(&cancel))?;
-        let operation = SourceGlbOperation::Mesh {
-            expected_hash: self.hash.clone(), expected_mesh: self.mesh, change: self.edit.clone(),
-        };
-        let result = source_glbs::edit_async_cancellable(root, &self.edits, self.source.clone(), operation, cancel.clone()).await?;
-        check_candidate_cancel(Some(&cancel))?;
-        Ok(result.map(|(after, bytes)| PreparedSceneMeshEdit {
-            before: self.edits.clone(), after, source: self.source.clone(), bytes,
-        }))
-    }
-}
-
-fn check_candidate_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
-    if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) { Err("网格候选已取消".into()) }
-    else { Ok(()) }
-}
-
-pub(super) fn scene_surface_candidate(target: &super::types::NativeTarget, movement: &super::types::ElementMove) -> Option<SceneNativeSurfaceCandidate> {
-    let NativeOrigin::Scene { object, source: target_source, edits, hash } = &target.origin else { return None; };
-    let (mesh, edit) = native_change(target, movement)?;
-    Some(SceneNativeSurfaceCandidate { object: object.clone(), source: target_source.clone(), edits: edits.clone(),
-        hash: hash.clone(), root: target.root, node: target.node, entity: target.entity, world: target.world,
-        ticket: movement.surface_ticket, mesh, edit: edit.clone() })
+pub(super) fn scene_surface_candidate(target: &super::types::NativeTarget, movement: &super::types::ElementMove,
+    scene: &SurfaceDraft) -> Option<SceneNativeSurfaceCandidate> {
+    let entry = SceneNativeEntry::from_target(target)?;
+    if scene.node != entry.node || scene.hash != entry.hash || !scene.source.same_confirmed_address(&entry.source)
+        || !scene.input.edits().same_working_copy(&entry.edits) { return None; }
+    let input = native_candidate(scene.document.clone(), target, movement)?;
+    Some(SceneNativeSurfaceCandidate { entry, input })
 }
 
 /// 同一模型文档可在场景原位或文件标签编辑。冻结视口归属，切换文档时不跨画布绘制旧选区。
@@ -197,8 +173,8 @@ impl NativeOrigin {
 
     pub fn same_version(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Asset { document: a, .. }, Self::Asset { document: b, .. }) =>
-                self.same_target(other) && Arc::ptr_eq(a, b),
+            (Self::Asset { binding: left, document: a, .. }, Self::Asset { binding: right, document: b, .. }) =>
+                self.same_target(other) && left.generation == right.generation && Arc::ptr_eq(a, b),
             // 画面与写回都按完整场景对象核对。只有场景修订号变化时也要更新输入目标，
             // 否则投影仍在准备旧版本，而输入一直等待新版本。
             (Self::Scene { object: oa, source: sa, edits: a, hash: ah },
@@ -245,7 +221,7 @@ impl NativeSource {
         cancel: &AtomicBool) -> Result<(Self, Arc<WorldMesh>), String> {
         let parts = document.inspect_editable_mesh(node, |structure|
             source_glbs::read_editable_geometry(structure, node, cancel))?;
-        check_candidate_cancel(Some(cancel))?;
+        source_glbs::check_edit_cancel(cancel)?;
         Self::from_parts(origin, node, world, parts)
     }
 
@@ -336,16 +312,6 @@ fn topology_change(primitives: &[Primitive], output: Vec<NativePrimitiveTopology
     ).collect()))
 }
 
-#[cfg(test)]
-fn apply_positions(structure: &mut GlbStructure, node: usize, mesh: usize, primitives: &[Primitive],
-    positions: &[Vec<Vec3>], transforms: &[NativePositionTransform]) -> Result<bool, String> {
-    let cancel = AtomicBool::new(false);
-    verify_scene_mesh_node_edit(structure, node)?;
-    source_glbs::verify_native_mesh_partition(structure, node, &cancel)?;
-    let NativeChange::Positions(edits) = position_change(primitives, positions.to_vec(), transforms.to_vec())? else { unreachable!() };
-    source_glbs::apply_positions(structure, node, mesh, &edits, &cancel)
-}
-
 pub(super) fn apply_topology(structure: &mut GlbStructure, node: usize, mesh: usize, primitives: &[Primitive],
     output: &[NativePrimitiveTopology]) -> Result<bool, String> {
     verify_scene_mesh_node_edit(structure, node)?;
@@ -388,6 +354,7 @@ mod partitioned_modeling_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use feathrise_editor_animation_model::data::VertexSource;
 
     #[test]
@@ -424,8 +391,9 @@ mod tests {
 
     #[test]
     fn scene_gesture_embeds_the_frozen_external_geometry_and_image() {
-        use crate::{authoring::source_glbs::SourceNodeAddress,
+        use crate::{authoring::source_glbs::{SourceNodeAddress, SourceGlbOperation, surface::{MeshCommitKind, open_node_fixture}},
             ui::asset_preview::surface_projection::candidate_asset};
+        use bevy::tasks::block_on;
 
         struct Fixture(std::path::PathBuf);
         impl Drop for Fixture {
@@ -472,39 +440,47 @@ mod tests {
         let (positions, indices) = &primitives[0];
         let mut moved = positions.clone();
         moved[0] += Vec3::Z;
-        let entity = Entity::from_raw_u32(1).unwrap();
-        let candidate = SceneNativeSurfaceCandidate {
-            object: SceneObjectTarget { scene_id: feathrise_scene_content::SceneId::parse("MAP-gesture").unwrap(),
-                revision: 1, key: SceneObjectKey::Placement { index: 0, id: "mesh".into(), mesh: None },
-                name: "网格".into(), hidden: false, locked: false, copyable: true },
-            source, edits: draft, hash, root: entity, node: 0, entity, world: Mat4::IDENTITY,
-            ticket: 1, mesh, edit: NativeChange::Positions(vec![SourcePrimitivePositionEdit {
+        let scene = open_node_fixture(&fixture.0, &draft, &source).unwrap();
+        let candidate = NativeSurfaceCandidate {
+            document: scene.document.clone(), node: scene.node, entity: Entity::from_raw_u32(1).unwrap(),
+            world: Mat4::IDENTITY, ticket: 1, mesh, change: NativeChange::Positions(vec![SourcePrimitivePositionEdit {
                 primitive: 0, expected_positions: positions.clone().into(), expected_indices: indices.clone().into(),
                 positions: moved.clone().into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default(),
             }].into()),
         };
-        let cancelled = Arc::new(AtomicBool::new(true));
-        let error = match bevy::tasks::block_on(candidate.prepare(&fixture.0, cancelled)) {
-            Err(error) => error,
-            Ok(_) => panic!("已取消候选不能生成场景草稿"),
-        };
-        assert!(error.contains("取消"));
-        assert_eq!(std::fs::read(fixture.0.join("model.glb")).unwrap(), original);
-        let edit = bevy::tasks::block_on(candidate.prepare(&fixture.0,
-            Arc::new(AtomicBool::new(false)))).unwrap().unwrap();
+        assert!(block_on(candidate.clone().prepare(Arc::new(AtomicBool::new(true)))).err().unwrap().contains("取消"));
+
+        // 打开后外部资源换代。预览只使用本次会话冻结的几何和贴图，确认却必须拒绝旧版本。
+        let cancel = AtomicBool::new(false);
+        std::fs::write(fixture.0.join("model.glb"), b"external change").unwrap();
+        std::fs::write(fixture.0.join("geometry.bin"), b"changed geometry").unwrap();
+        std::fs::write(fixture.0.join("texture.png"), b"changed texture").unwrap();
+        let (preview, metadata) = block_on(candidate.prepare(Arc::new(AtomicBool::new(false)))).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&preview, &metadata.unwrap()));
+        let geometry_snapshot = preview.structure_snapshot().unwrap();
+        candidate_asset::prepare(&geometry_snapshot, 0, false, &cancel).unwrap();
+        assert_eq!(geometry_snapshot.primitive_geometry(0, 0).unwrap().0, moved);
+        let confirm = || block_on(scene.commit_document(&fixture.0, &cancel, preview.clone(), MeshCommitKind::Geometry));
+        assert!(confirm().err().unwrap().contains("外部修改"));
+        std::fs::write(fixture.0.join("model.glb"), &original).unwrap();
+        assert!(confirm().err().unwrap().contains("外部资源"));
+        std::fs::write(fixture.0.join("geometry.bin"), &geometry).unwrap();
+        assert!(confirm().err().unwrap().contains("外部资源"));
+        assert!(draft.version("model.glb").is_none());
+        std::fs::write(fixture.0.join("texture.png"), image).unwrap();
+        let edit = confirm().unwrap();
         let version = edit.after.version("model.glb").unwrap();
         let glb = version.structure().unwrap();
-        candidate_asset::prepare(&glb, 0, false, &AtomicBool::new(false)).unwrap();
-        assert_eq!(glb.primitive_geometry(0, 0).unwrap().0, moved);
+        assert!(Arc::ptr_eq(&preview, &version.mesh_document()) && Arc::ptr_eq(&geometry_snapshot, &glb));
         // 同一共享网格只分叉被移动的节点。目录先更新，树选区、重做和撤销均沿用原会话。
         let copied = glb.node(0).unwrap().mesh.unwrap();
         assert_ne!(copied, mesh);
         assert_eq!(glb.node(1).unwrap().mesh, Some(mesh));
         assert_eq!(glb.primitive_geometry(1, 0).unwrap().0, *positions);
-        assert_eq!(source_glbs::read_mesh(&fixture.0, &candidate.source, &edit.after).unwrap().0, copied);
+        assert_eq!(source_glbs::read_mesh(&fixture.0, &source, &edit.after).unwrap().0, copied);
         let origin = |mesh: usize, edits: SourceGlbEdits, hash: String| {
-            let mut source = candidate.source.clone();
-            let mut object = candidate.object.clone();
+            let mut source = source.clone();
+            let mut object = scene.input.object.clone();
             let index = Some(mesh as u32);
             source.node.as_mut().unwrap().mesh = index;
             object.key = SceneObjectKey::Placement { index: 0, id: "mesh".into(), mesh: Some(EditorGltfMeshSelection {
@@ -513,9 +489,17 @@ mod tests {
             }) };
             NativeOrigin::Scene { object, source, edits, hash }
         };
-        let before = origin(mesh, candidate.edits.clone(), candidate.hash.clone());
+        let before = origin(mesh, draft.clone(), hash);
         let after = origin(copied, edit.after.clone(), version.content_hash.clone());
         assert!(before.same_target(&after) && after.same_target(&before));
+        let mut wrong = after.clone();
+        let NativeOrigin::Scene { source: address, .. } = &mut wrong else { unreachable!() };
+        address.node.as_mut().unwrap().scene = 1;
+        assert!(!before.same_target(&wrong), "不能跨场景认领复制后的网格");
+        let mut wrong = after.clone();
+        let NativeOrigin::Scene { source: address, .. } = &mut wrong else { unreachable!() };
+        address.world = Mat4::from_translation(Vec3::X);
+        assert!(!before.same_target(&wrong), "不能跨摆放姿态认领网格");
         assert!(!before.same_version(&after), "保留会话不能复用旧写回票据");
         assert!(!before.same_target(&origin(copied + 1, edit.after.clone(), version.content_hash.clone())));
         let external = origin(mesh, SourceGlbEdits::default(), "external-change".into());
@@ -528,18 +512,10 @@ mod tests {
             bevy::gltf::gltf::image::Source::Uri { uri: "data:image/png;base64,iVBORw0KGgpvcmlnaW5hbCB0ZXh0dXJl", .. })));
         assert_eq!(std::fs::read(fixture.0.join("model.glb")).unwrap(), original);
         assert_eq!(std::fs::read(fixture.0.join("texture.png")).unwrap(), image);
-        let (committed, _) = source_glbs::edit(&fixture.0, &candidate.edits, candidate.source.clone(),
+        let (committed, _) = source_glbs::edit(&fixture.0, &draft, source.clone(),
             SourceGlbOperation::PreparedMesh(edit.clone())).unwrap().unwrap();
         assert!(committed.verify_current(&edit.after).is_ok(),
             "正式事务必须采用显示候选已经生成的同一作者版本");
-
-        // 同一场景草稿先冻结外链后，磁盘改写不能混入下一次手势候选。
-        let (_, _, external) = source_glbs::freeze_source(&fixture.0, &candidate.edits, "model.glb").unwrap();
-        let file_hash = feathrise_scene_content::authoring_io::bytes_hash(&original);
-        let mut frozen = candidate.clone();
-        frozen.edits = SourceGlbEdits::for_scene("model.glb".into(), file_hash, external);
-        std::fs::write(fixture.0.join("texture.png"), b"changed texture").unwrap();
-        assert!(bevy::tasks::block_on(frozen.prepare(&fixture.0, Arc::new(AtomicBool::new(false)))).is_err());
     }
 
     #[test]

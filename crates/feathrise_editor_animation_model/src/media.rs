@@ -552,19 +552,28 @@ impl AssetPreviewState {
             && model.scene_ready && (self.render_visible || self.scene_tool_active()) && ready).then_some(displayed)
     }
 
+    /// 基础表面的成功和失败都绑定到同一个实例。内嵌模型没有独立标签，
+    /// 文件画布换代时也要先读失败原因，不能因显示票据已撤销而一直等待。
+    pub fn modeling_surface_result(&self, document: &Arc<super::data::AnimationDocument>,
+        node: usize, entity: Entity, world: Mat4) -> Option<Result<(), &str>> {
+        if let Some(failure) = &self.modeling_surface_failure
+            && Arc::ptr_eq(&failure.document, document) && failure.node == node
+            && failure.entity == entity && failure.world == world {
+            return Some(Err(&failure.error));
+        }
+        self.modeling_surface.as_ref().filter(|base| Arc::ptr_eq(&base.document, document)
+            && base.node == node && base.entity == entity && base.world == world).map(|_| Ok(()))
+    }
+
     pub fn modeling_base_mesh_ready(&self, document: &Arc<super::data::AnimationDocument>,
         node: usize, entity: Entity, world: Mat4) -> bool {
-        self.modeling_surface.as_ref().is_some_and(|base| Arc::ptr_eq(&base.document, document)
-            && base.node == node && base.entity == entity && base.world == world
-            && self.modeling_base_document(document).is_some())
+        self.modeling_base_document(document).is_some()
+            && matches!(self.modeling_surface_result(document, node, entity, world), Some(Ok(())))
     }
 
     pub fn modeling_base_mesh_error(&self, document: &Arc<super::data::AnimationDocument>,
         node: usize, entity: Entity, world: Mat4) -> Option<&str> {
-        let failure = self.modeling_surface_failure.as_ref()?;
-        (Arc::ptr_eq(&failure.document, document) && failure.node == node && failure.entity == entity
-            && failure.world == world && self.modeling_base_document(document).is_some())
-            .then_some(failure.error.as_str())
+        self.modeling_surface_result(document, node, entity, world)?.err()
     }
 
     pub fn gesture_status(&self, document: &Arc<super::data::AnimationDocument>, node: usize,

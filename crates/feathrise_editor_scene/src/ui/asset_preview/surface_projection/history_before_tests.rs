@@ -98,9 +98,18 @@ fn translated_disk(bytes: &[u8]) -> Vec<u8> {
     result
 }
 
-fn run_history(external_change: bool, promote: bool, change_while_waiting: bool, static_view: bool, delayed: u8, recover_undo: bool) {
-    let fixture = Fixture::new(static_view);
-    let disk_before = std::fs::read(&fixture.path).unwrap();
+/// 材质与几何都由正式文件会话接收。这里只需要目标图元，无须 Bevy 整棵场景的实例映射。
+struct HistoryScene {
+    app: App,
+    before: Arc<AnimationDocument>,
+    root: Entity,
+    primitive: Entity,
+    source: Handle<Mesh>,
+    gltf: Handle<Gltf>,
+    _assets: (MeshCandidateAsset, MeshCandidateAsset, Handle<Mesh>),
+}
+
+fn history_scene(fixture: &Fixture, static_view: bool) -> HistoryScene {
     let (mut app, _initial_asset, _initial_mesh) = super::super::test_glb::loaded_at(Some(&fixture.folder));
     // 实例与作者文档都来自同一份无蒙皮 GLB；蒙皮姿态的完整证明另有专门门禁。
     let asset = MeshCandidateAsset::register(app.world().resource::<EmbeddedAssetRegistry>(),
@@ -118,17 +127,6 @@ fn run_history(external_change: bool, promote: bool, change_while_waiting: bool,
 
     let session = Session::new(AnimationDocument::load(&fixture.path).unwrap());
     let before = session.document.clone();
-    let (author_positions, author_indices) = before.inspect_structure(|structure| structure.primitive_geometry(0, 0)).unwrap();
-    let original_positions = positions(app.world(), &source);
-    assert_eq!(original_positions, author_positions.iter().map(|point| point.to_array()).collect::<Vec<_>>(),
-        "真实加载图元必须先与冻结作者文档同版");
-    let meshes = app.world().resource::<Assets<Mesh>>();
-    let loaded_indices = match meshes.get(&source).unwrap().try_indices_option().unwrap().unwrap() {
-        Indices::U16(values) => values.iter().map(|&value| u32::from(value)).collect::<Vec<_>>(),
-        Indices::U32(values) => values.clone(),
-    };
-    assert_eq!(loaded_indices, author_indices, "真实加载图元的索引也必须与冻结作者文档一致");
-
     let root = app.world_mut().spawn((Transform::IDENTITY, GlobalTransform::IDENTITY,
         Visibility::Inherited)).id();
     let primitive = app.world_mut().spawn((Mesh3d(source.clone()), MeshMaterial3d::<StandardMaterial>::default(),
@@ -158,6 +156,23 @@ fn run_history(external_change: bool, promote: bool, change_while_waiting: bool,
         selected_asset: Some("fixture.glb".into()), sidebar_assets_visible: true,
         tab: PresetWorkspaceTab::AssetPreview, ..default() })
         .insert_resource(preview).insert_resource(media).insert_resource(animation);
+    HistoryScene { app, before, root, primitive, source, gltf, _assets: (asset, _initial_asset, _initial_mesh) }
+}
+
+fn run_history(external_change: bool, promote: bool, change_while_waiting: bool, static_view: bool, delayed: u8, recover_undo: bool) {
+    let fixture = Fixture::new(static_view);
+    let disk_before = std::fs::read(&fixture.path).unwrap();
+    let HistoryScene { mut app, before, root, primitive, source, gltf, _assets } = history_scene(&fixture, static_view);
+    let (author_positions, author_indices) = before.inspect_structure(|structure| structure.primitive_geometry(0, 0)).unwrap();
+    let original_positions = positions(app.world(), &source);
+    assert_eq!(original_positions, author_positions.iter().map(|point| point.to_array()).collect::<Vec<_>>(),
+        "真实加载图元必须先与冻结作者文档同版");
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    let loaded_indices = match meshes.get(&source).unwrap().try_indices_option().unwrap().unwrap() {
+        Indices::U16(values) => values.iter().map(|&value| u32::from(value)).collect::<Vec<_>>(),
+        Indices::U32(values) => values.clone(),
+    };
+    assert_eq!(loaded_indices, author_indices, "真实加载图元的索引也必须与冻结作者文档一致");
 
     if delayed == 5 {
         // 先完成原文件真实加载并建立生产监听，确保后续事件发生在工作槽占用期间。
@@ -181,7 +196,8 @@ fn run_history(external_change: bool, promote: bool, change_while_waiting: bool,
     let after = crate::ui::asset_preview::structure_edits::translated_candidate(&before);
     let owner = feathrise_editor_animation_model::resources::MeshGeometryTarget { tab: 1, entity: root, root, generation: 1 };
     app.world_mut().resource_mut::<AnimationEditorState>()
-        .queue_prepared_mesh_edit(&fixture.path, &before, 0, Some((owner, &project)), after, move || {
+        .queue_prepared_mesh_edit(&fixture.path, &before, 0,
+            feathrise_editor_animation_model::resources::MeshCommitKind::Geometry, owner, &project, after, move || {
             if delayed != 0 { started.send(()).unwrap(); wait_resume.recv().unwrap(); }
             Ok(())
         }).unwrap();
@@ -610,6 +626,34 @@ fn run_history(external_change: bool, promote: bool, change_while_waiting: bool,
             app.world().resource::<AssetPreviewState>().status);
         std::thread::yield_now();
     }
+}
+
+#[test]
+fn confirmed_surface_is_recorded_when_the_file_canvas_closes() {
+    use feathrise_editor_animation_model::{data::MeshSurfaceEdit, resources::{MeshCommitKind, MeshGeometryTarget}};
+    let fixture = Fixture::new(false);
+    let HistoryScene { mut app, before, root, _assets, .. } = history_scene(&fixture, false);
+    let owner = MeshGeometryTarget { tab: 1, entity: root, root, generation: 1 };
+    let project = app.world().resource::<AnimationHost>().project_identity.clone().unwrap();
+    let after = Arc::new(before.edit_surface_if_changed(0, |draft| draft.edit_mesh_surface(0, 0,
+        &[(0, 0)], MeshSurfaceEdit::Create { color: [1., 0., 0., 1.], image: None })).unwrap().unwrap());
+    app.world_mut().resource_mut::<AnimationEditorState>().queue_prepared_mesh_edit(
+        &fixture.path, &before, 0, MeshCommitKind::Surface, owner, &project, after.clone(), || Ok(())).unwrap();
+    // 执行真正的文档驱动时旧画布已不存在，不得把关闭误认为用户取消修改。
+    app.world_mut().resource_mut::<AnimationHost>().closing = true;
+    app.world_mut().resource_mut::<AssetPreviewState>().selected_path = None;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.world().resource::<AnimationEditorState>().busy() {
+        assert!(Instant::now() < deadline, "材质修改未完成");
+        app.update();
+        std::thread::yield_now();
+    }
+    let editor = app.world().resource::<AnimationEditorState>();
+    let session = &editor.sessions[&fixture.path];
+    assert!(session.adopted_mesh_edit(&after), "{}", editor.status);
+    assert_eq!(session.document.material_count(), before.material_count() + 1);
+    assert!(matches!(session.history.as_slice(), [Edit::Structure { .. }]));
+    assert!(editor.mesh_geometry_transition.is_none(), "材质修改应发布整份文档");
 }
 
 #[test]

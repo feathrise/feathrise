@@ -82,6 +82,10 @@ pub enum MeshGeometryWorkTarget {
     },
 }
 
+/// 只有纯几何能沿用已显示的图元组。两类操作都绑定原工程与同一作者会话。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeshCommitKind { Geometry, Surface }
+
 #[derive(Clone, Copy)]
 pub struct MeshGeometryTarget {
     pub tab: u64,
@@ -1467,7 +1471,7 @@ impl AnimationEditorState {
     /// 确认采用画布已验证的同一候选。路径、会话、保存基线与原文档身份均不得跨版本套用。
     pub fn queue_prepared_mesh_edit(
         &mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize,
-        projection: Option<(MeshGeometryTarget, &super::host::AnimationProjectIdentity)>,
+        kind: MeshCommitKind, target: MeshGeometryTarget, project: &super::host::AnimationProjectIdentity,
         after: Arc<AnimationDocument>,
         check_source: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
@@ -1479,20 +1483,16 @@ impl AnimationEditorState {
             check_source()?;
             Ok(Some(after))
         };
-        let Some((target, project)) = projection else {
-            // UV、材质和修改器可改变图元数量，走完整文档刷新，不能复用旧图元投影。
-            return self.queue_document_edit_checked(source, Some(expected), None, None, StructureOrigin::General, None, apply);
-        };
         if self.mesh_geometry_transition.is_some() {
             return Err("正在更新上一次网格操作的画面，请稍候".into());
         }
-        if self.model_generation.as_ref().is_none_or(|(path, generation)| path != source || *generation != target.generation) {
-            return Err("模型实例尚未与网格目标同步，请稍候".into());
+        // 已显示候选可以在切走标签后进入原会话的历史。代次变化仍不得向新实例发布。
+        if !source.starts_with(&project.asset_root) || source != expected.source_path() {
+            return Err("网格目标不属于当前工程或文档".into());
         }
-        if !source.starts_with(&project.asset_root) { return Err("网格目标不属于当前工程".into()); }
         let session = self.sessions.get(source).ok_or("GLB 文档尚未加载")?;
         let (session_identity, cursor) = (session.identity.clone(), session.cursor);
-        self.queue_document_edit_checked(source, Some(expected), None, Some(node), StructureOrigin::General, None, apply)?;
+        self.queue_document_edit_checked(source, Some(expected), None, Some((node, kind)), StructureOrigin::General, None, apply)?;
         self.mesh_geometry_work = Some(MeshGeometryWork { source: source.to_owned(), before: expected.clone(),
             node, target: MeshGeometryWorkTarget::Surface { displayed_before: expected.clone(), target,
                 session: session_identity, project: project.clone(), cursor } });
@@ -1563,7 +1563,7 @@ impl AnimationEditorState {
         source: &Path,
         expected: Option<&Arc<AnimationDocument>>,
         owner: Option<ModelEditOwner>,
-        geometry_node: Option<usize>,
+        mesh: Option<(usize, MeshCommitKind)>,
         origin: StructureOrigin,
         pose: Option<super::preview::WeightPoseTicket>,
         edit: impl FnOnce(&AnimationDocument) -> Result<Option<Arc<AnimationDocument>>, String> + Send + 'static,
@@ -1572,9 +1572,9 @@ impl AnimationEditorState {
         let current_source = if let Some(owner) = owner {
             self.active.as_deref() == Some(source)
                 && self.model_generation.as_ref().is_some_and(|(path, generation)| path == source && *generation == owner.generation)
-        } else if geometry_node.is_some() {
-            // 网格属于当前模型；外部动作预览可能同时把 author_path 指向另一文件。
-            self.active.as_deref() == Some(source)
+        } else if mesh.is_some() {
+            // 唯一入口已冻结文档与目标。即使作者切到另一标签，仍需核对下方实际会话的 Arc。
+            expected.is_some_and(|document| document.source_path() == source)
         } else {
             self.author_path() == Some(source)
         };
@@ -1590,6 +1590,7 @@ impl AnimationEditorState {
         }
         let before = session.document.clone();
         let generation = self.model_generation.as_ref().filter(|(path, _)| path == source).map(|(_, id)| *id);
+        let geometry_node = mesh.and_then(|(node, kind)| (kind == MeshCommitKind::Geometry).then_some(node));
         self.playing = false;
         self.work = Some(Work {
             path: source.to_owned(), generation, saving: false,

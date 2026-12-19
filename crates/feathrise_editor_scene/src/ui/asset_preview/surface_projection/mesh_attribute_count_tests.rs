@@ -14,7 +14,7 @@ fn stored_attributes_beyond_shader_input_limit_are_compared_without_rejection() 
         source.insert_attribute(attribute, VertexAttributeValues::Float32(vec![index as f32; 3]));
     }
     let same = source.clone();
-    let mut proof = MeshEquivalence::begin_content(&source, &same, version, 16)
+    let mut proof = MeshEquivalence::begin_content(&source, &same, version)
         .expect("未被 shader 使用的额外属性不能按设备输入槽数拒绝");
     let mut steps = 0;
     while !proof.advance(&source, &same, version, 32).unwrap() { steps += 1; }
@@ -23,7 +23,7 @@ fn stored_attributes_beyond_shader_input_limit_are_compared_without_rejection() 
     let mut changed = same;
     let last = MeshVertexAttribute::new("unused_custom", 10_019, VertexFormat::Float32);
     changed.insert_attribute(last, VertexAttributeValues::Float32(vec![1.0, 2.0, 3.0]));
-    let mut proof = MeshEquivalence::begin_content(&source, &changed, version, 16).unwrap();
+    let mut proof = MeshEquivalence::begin_content(&source, &changed, version).unwrap();
     loop { match proof.advance(&source, &changed, version, 32) {
         Ok(false) => {}, Ok(true) => panic!("最后一个未使用属性变化不能被忽略"), Err(_) => break,
     }}

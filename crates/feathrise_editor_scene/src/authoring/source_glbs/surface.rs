@@ -2,6 +2,7 @@
 //! 与几何操作共用冻结来源、历史、显示版本及联合保存，不创建独立文件。
 
 use super::*;
+pub(crate) use feathrise_editor_animation_model::resources::MeshCommitKind;
 use crate::{
     authoring::{EditorAuthoringSession, scene_motion::SceneMotionDocument},
     ui::{gltf_browser::main_file::MainFile, scene_context_menu::{SceneObjectKey, SceneObjectTarget}},
@@ -54,13 +55,6 @@ pub(crate) struct SurfaceDraft {
     frozen: FrozenSource,
 }
 
-pub(crate) struct SurfaceCommit {
-    pub before: SourceGlbEdits,
-    pub after: SourceGlbEdits,
-    pub revision: u64,
-    pub bytes: usize,
-}
-
 impl SurfaceInput {
     pub fn new(session: &EditorAuthoringSession, index: usize) -> Result<Self, String> {
         let draft = session.draft.as_ref().ok_or("场景已关闭")?;
@@ -110,7 +104,7 @@ impl SurfaceInput {
         let builtin = self.record.asset_target.is_builtin_mesh();
         self.before.scene(&self.path).ok_or("主场景尚未完成来源核验")?;
         let base = if builtin { frozen.encoded_bytes().await? } else { frozen.original.bytes.clone() };
-        check_edit_cancel(Some(cancel))?;
+        check_edit_cancel(cancel)?;
         let mut staged = read_scene_placements(&base, &self.path)?;
         if staged.scene_id != self.object.scene_id { return Err("主场景已变化".into()); }
         let mut bytes = None;
@@ -136,7 +130,7 @@ impl SurfaceInput {
         let source = SourceGlbTarget { path: self.path.clone(), world, node: Some(SourceNodeAddress {
             scene: address.scene, index: node, path: address.path.clone(), mesh: address.mesh,
         }) };
-        check_edit_cancel(Some(cancel))?;
+        check_edit_cancel(cancel)?;
         Ok(SurfaceDraft { input: self, source, node, document, hash, frozen })
     }
 
@@ -172,46 +166,31 @@ impl SurfaceInput {
 }
 
 impl SurfaceDraft {
-    #[cfg(test)]
-    pub async fn edit(&self, root: &Path, cancel: &AtomicBool,
-        edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<SurfaceCommit>, String> {
-        check_edit_cancel(Some(cancel))?;
-        let Some(next) = self.document.edit_surface_if_changed(self.node, edit)?
-            else { return Ok(None); };
-        self.commit_document(root, cancel, Arc::new(next)).await.map(Some)
-    }
-
-    /// 直接采用已通过可见性校验的候选。确认不会再执行一次拓扑操作或重新读取文件。
-    pub(crate) async fn commit_document(&self, root: &Path, cancel: &AtomicBool, next: Arc<AnimationDocument>)
-        -> Result<SurfaceCommit, String> {
+    /// 【功能设计】手势和表面共用唯一的文档发布事务。只接收冻结会话生成的候选，
+    /// 确认前复核原文件和外链，不重复计算手势。首次转换还须同步主场景的摆放与目录。
+    pub(crate) async fn commit_document(&self, root: &Path, cancel: &AtomicBool,
+        document: Arc<AnimationDocument>, kind: MeshCommitKind) -> Result<PreparedSceneMeshEdit, String> {
+        check_edit_cancel(cancel)?;
+        if !Arc::ptr_eq(document.disk_bytes(), self.document.disk_bytes()) {
+            return Err("网格候选来自其他文档，请重新操作".into());
+        }
         let input = &self.input;
         let before = &input.before;
-        let baseline = match self.frozen.data.as_ref().and_then(|v| v.baseline.clone()) {
-            Some(baseline) => baseline,
-            None => self.document.structure_snapshot()?,
-        };
-        let (after, bytes) = self.frozen.with_mesh_document(root, before, &self.source, self.node,
-            next, baseline, Some(input), cancel)?;
-        after.verify_mesh_version(root, &input.path).await?;
-        check_edit_cancel(Some(cancel))?;
-        Ok(SurfaceCommit { before: before.clone(), after, revision: input.object.revision, bytes })
-    }
-}
-
-impl FrozenSource {
-    /// 【功能设计】所有场景网格操作都直接采用已确认的文档和同一版本票据。
-    /// 只有表面操作需要重新装载完整图元，后续几何从这次装载的版本继续增量显示。
-    pub(super) fn with_mesh_document(&self, root: &Path, before: &SourceGlbEdits, source: &SourceGlbTarget,
-        node: usize, document: Arc<AnimationDocument>, baseline: Arc<GlbStructure>,
-        surface_edit: Option<&SurfaceInput>, cancel: &AtomicBool) -> Result<(SourceGlbEdits, usize), String> {
-        check_edit_cancel(Some(cancel))?;
+        let frozen = &self.frozen;
+        let source = &self.source;
         let path = &source.path;
+        let node = self.node;
         let previous = before.version(path);
         let structure = document.structure_snapshot()?;
-        let baseline = if document.has_deferred_geometry() { baseline } else {
+        let baseline = if document.has_deferred_geometry() {
+            match previous.and_then(|v| v.data.baseline.clone()) {
+                Some(baseline) => baseline,
+                None => self.document.structure_snapshot()?,
+            }
+        } else {
             // 参数转换已核验目标节点和其他配方。此前若有尚未交接的几何，先独立复核它，
             // 再以转换后的可信结构作为后续手势基线，不能让原有配方覆盖已确认的修改。
-            if self.data.as_ref().is_some_and(|v| v.document.has_deferred_geometry()) { self.file_bytes()?; }
+            if frozen.data.as_ref().is_some_and(|v| v.document.has_deferred_geometry()) { frozen.file_bytes()?; }
             structure.clone()
         };
         let data = Arc::new(SourceData { document, baseline: Some(baseline), encoded: OnceLock::new() });
@@ -223,10 +202,10 @@ impl FrozenSource {
         let mut geometry_projection = previous.map(|v| v.geometry_projection.clone()).unwrap_or_default().after_edit(Some(node));
         let mut bytes = structure.draft_heap_bytes();
         let mut file = None;
-        if let Some(input) = surface_edit {
+        if kind == MeshCommitKind::Surface || input.record.asset_target.is_builtin_mesh() {
             let displayed = MountedSurface { data: data.clone(), hash: content_hash.clone() };
             if before.scene(path).is_some() {
-                let encoded = data.encoded_bytes(&self.external)?;
+                let encoded = data.encoded_bytes(&frozen.external)?;
                 bytes = bytes.saturating_add(encoded.capacity());
                 let state = input.scene_surface(root, node, displayed, &encoded)?;
                 file = Some(state.after_file.file.clone());
@@ -245,16 +224,37 @@ impl FrozenSource {
             None => MountedFile::from_structure(&root.join(path), &structure, cancel)?,
         };
         if file.source_node_mesh(node).is_none() { return Err("修改后源网格节点丢失".into()); }
-        check_edit_cancel(Some(cancel))?;
+        check_edit_cancel(cancel)?;
         let version = SourceGlbVersion {
             cleanup: None, material_changes, surface, mounted_surface, geometry_projection,
-            original_hash: self.original_hash.clone(), original: self.original.clone(), external: self.external.clone(),
+            original_hash: frozen.original_hash.clone(), original: frozen.original.clone(), external: frozen.external.clone(),
             original_scene_meshes: SourceGlbVersion::original_meshes_after(previous, source.node.as_ref(), &file),
             original_node_poses: previous.map(|v| v.original_node_poses.clone()).unwrap_or_default(),
             content_hash, data, file, preview_requires_rewrite: structure.requires_self_contained_preview(),
         };
         let mut after = before.clone();
         Arc::make_mut(&mut after.0).insert(path.clone(), version);
-        Ok((after, bytes))
+        after.verify_mesh_version(root, path).await?;
+        check_edit_cancel(cancel)?;
+        Ok(PreparedSceneMeshEdit { source: source.clone(), before: before.clone(), after,
+            revision: input.object.revision, bytes })
     }
+}
+
+/// 仅构造没有 UI 会话的节点夹具。读取、生成候选和确认均走实际编辑路径。
+#[cfg(test)]
+pub(crate) fn open_node_fixture(root: &Path, before: &SourceGlbEdits, source: &SourceGlbTarget)
+    -> Result<SurfaceDraft, String> {
+    let object = SceneObjectTarget {
+        scene_id: feathrise_scene_content::SceneId::parse("MAP-gesture").unwrap(), revision: 1,
+        key: SceneObjectKey::Placement { index: 0, id: "mesh".into(), mesh: None },
+        name: "网格".into(), hidden: false, locked: false, copyable: true,
+    };
+    let record = serde_json::from_value(serde_json::json!({
+        "id": "mesh", "asset_path": source.path, "translation": [0., 0., 0.],
+        "yaw_degrees": 0., "scale": [1., 1., 1.]
+    })).unwrap();
+    let input = SurfaceInput { before: before.clone(), target: Some(source.clone()), path: source.path.clone(),
+        motion: Default::default(), record, object, index: 0 };
+    bevy::tasks::block_on(input.open(root, source.world, &AtomicBool::new(false)))
 }

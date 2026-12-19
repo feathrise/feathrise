@@ -22,7 +22,7 @@ enum Phase { Attributes, Indices, Morph, Names(usize), SkinBounds, SkinJoints, D
 
 impl MeshEquivalence {
     /// 静态场景实例还需要排除当前未验证的动态绑定。
-    pub(crate) fn begin(a: &Mesh, b: &Mesh, versions: MeshVersions, max_vertex_attributes: usize) -> Result<Self, String> {
+    pub(crate) fn begin(a: &Mesh, b: &Mesh, versions: MeshVersions) -> Result<Self, String> {
         // 场景实例的画面证明还要求关节、逆绑定与当前姿态；完整内容比较不代替该门禁。
         for mesh in [a, b] {
             if mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
@@ -36,11 +36,11 @@ impl MeshEquivalence {
                 Err(_) => return Err("网格形态数据无法读取".into()),
             }
         }
-        Self::begin_content(a, b, versions, max_vertex_attributes)
+        Self::begin_content(a, b, versions)
     }
 
     /// 完整网格内容同版不等于实例姿态同版；调用方仍须核对实际骨架及可见表面归属。
-    pub(crate) fn begin_content(a: &Mesh, b: &Mesh, versions: MeshVersions, max_vertex_attributes: usize) -> Result<Self, String> {
+    pub(crate) fn begin_content(a: &Mesh, b: &Mesh, versions: MeshVersions) -> Result<Self, String> {
         let left = a.try_attributes().map_err(|_| "显示网格无法读取顶点属性")?;
         let right = b.try_attributes().map_err(|_| "来源网格无法读取顶点属性")?;
         let (attributes, upper) = left.size_hint();
@@ -48,11 +48,7 @@ impl MeshEquivalence {
         if upper != Some(attributes) || other_upper != Some(other) || attributes != other {
             return Err("显示网格的属性数量与来源不同".into());
         }
-        // PBR 位置输入需要一个可用槽。其余存储属性是否进入 shader 由渲染管线选择，
-        // 不能用输入槽数截断或拒绝来源比较，未绑定的自定义属性仍须逐字节核对。
-        if max_vertex_attributes == 0 && a.contains_attribute(Mesh::ATTRIBUTE_POSITION) {
-            return Err("当前图形设备没有可用的顶点位置输入槽".into());
-        }
+        // 比较的是 CPU 网格的完整存储。渲染管线自行分配着色器输入槽，未绑定的属性也必须核对。
         // 布局包含属性 ID、类型和压缩标记；同字节但压缩方式不同仍会产生不同画面。
         let mut layouts = MeshVertexBufferLayouts::default();
         if a.get_mesh_vertex_buffer_layout(&mut layouts) != b.get_mesh_vertex_buffer_layout(&mut layouts)
@@ -240,7 +236,7 @@ mod tests {
         let a = mesh(1000);
         let b = mesh(1000);
         let version = MeshVersions { original: 7, candidate: 2, barrier: 0 };
-        let mut proof = MeshEquivalence::begin(&a, &b, version, 16).unwrap();
+        let mut proof = MeshEquivalence::begin(&a, &b, version).unwrap();
         let mut steps = 0;
         while !proof.advance(&a, &b, version, 96).unwrap() { steps += 1; }
         assert!(steps > 100); // 千顶点不得在一次比较中同步遍历。
@@ -251,11 +247,11 @@ mod tests {
         let a = mesh(100);
         let mut b = mesh(100);
         let version = MeshVersions { original: 2, candidate: 3, barrier: 0 };
-        let mut proof = MeshEquivalence::begin(&a, &b, version, 16).unwrap();
+        let mut proof = MeshEquivalence::begin(&a, &b, version).unwrap();
         assert!(!proof.advance(&a, &b, version, 16).unwrap());
         assert!(proof.advance(&a, &b, MeshVersions { candidate: 4, ..version }, 16).is_err());
         b.insert_indices(Indices::U32((0..100).map(|i| if i == 99 { 0 } else { i }).collect()));
-        let mut proof = MeshEquivalence::begin(&a, &b, version, 16).unwrap();
+        let mut proof = MeshEquivalence::begin(&a, &b, version).unwrap();
         loop { match proof.advance(&a, &b, version, 16) { Ok(false) => {}, Ok(true) => panic!("不同索引不能认领"), Err(_) => break } }
     }
 
@@ -274,7 +270,7 @@ mod tests {
             aabb_index_to_joint_index: (0..300).map(JointIndex).collect(),
         }));
         let equal = source.clone();
-        let mut proof = MeshEquivalence::begin_content(&source, &equal, version, 16).unwrap();
+        let mut proof = MeshEquivalence::begin_content(&source, &equal, version).unwrap();
         let mut steps = 0;
         while !proof.advance(&source, &equal, version, 32).unwrap() { steps += 1; }
         assert!(steps > 900, "形态、名称和蒙皮边界不得在一帧整体遍历");
@@ -299,22 +295,20 @@ mod tests {
                     changed.set_skinned_mesh_bounds(Some(bounds));
                 }
             }
-            let mut proof = MeshEquivalence::begin_content(&source, &changed, version, 16).unwrap();
+            let mut proof = MeshEquivalence::begin_content(&source, &changed, version).unwrap();
             loop { match proof.advance(&source, &changed, version, 128) {
                 Ok(false) => {}, Ok(true) => panic!("完整来源比较漏掉变化 {field}"), Err(_) => break,
             }}
         }
         // 完整内容证明不能自动放开场景蒙皮实例的姿态门禁。
-        assert!(MeshEquivalence::begin(&source, &equal, version, 16).is_err());
+        assert!(MeshEquivalence::begin(&source, &equal, version).is_err());
     }
 
     #[test]
-    fn bone_attributes_and_device_layout_limit_are_not_silently_accepted() {
-        let a = mesh(3);
+    fn static_source_comparison_rejects_bone_attributes() {
         let version = MeshVersions { original: 1, candidate: 1, barrier: 0 };
-        assert!(MeshEquivalence::begin(&a, &a, version, 0).is_err());
         let mut b = mesh(3);
         b.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, bevy::mesh::VertexAttributeValues::Uint16x4(vec![[0u16; 4]; 3]));
-        assert!(MeshEquivalence::begin(&b, &b, version, 16).is_err());
+        assert!(MeshEquivalence::begin(&b, &b, version).is_err());
     }
 }

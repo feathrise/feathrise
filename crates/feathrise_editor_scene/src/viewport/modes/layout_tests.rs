@@ -367,6 +367,6 @@ fn mesh_single_face_and_advanced_actions_wrap_within_the_same_toolbar() {
             labels.push(world.get::<Text>(text).unwrap().as_str().to_owned());
         }
         assert_eq!(labels, ["内插面", "切割", "细分", "X 对称", "比例编辑", "雕刻", "网格检查",
-            "细分曲面", "翻转法线", "重拓扑", "镜像复制 X", "删除所选"]);
+            "细分曲面", "重算法线", "翻转法线", "重拓扑", "镜像复制 X", "删除所选"]);
     }
 }

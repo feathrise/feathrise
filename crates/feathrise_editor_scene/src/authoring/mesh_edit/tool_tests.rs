@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::authoring::mesh_edit::selection::MeshSelection;
-use crate::authoring::mesh_edit::transform_math::{move_arrows, rotation_rings};
+use feathrise_editor_animation_model::gizmo::{move_arrows, rotation_rings};
 use crate::viewport::{modes::ViewportMode, placement_move::{MoveAxis, MoveHandle}};
 use bevy::ui::RelativeCursorPosition;
 
@@ -29,9 +29,27 @@ fn mouse(app: &mut App, pressed: bool) {
     }
 }
 
+// 顶点编号由 GLB 的面角排列决定。拖动测试选中同一几何位置的右上前角。
+pub(super) fn select_corner(app: &mut App) -> usize {
+    let points = &mesh(app).vertices;
+    let max = points.iter().copied().reduce(Vec3::max).unwrap();
+    let corner = points.iter().position(|point| *point == max).unwrap();
+    app.world_mut().resource_mut::<MeshEditState>().selected = MeshSelection::single(corner);
+    corner
+}
+
+fn select_top(app: &mut App) -> MeshSelection {
+    let center = current(app).translation[1];
+    let mask: MeshSelection = mesh(app).vertices.iter().enumerate()
+        .filter_map(|(i,p)| (p.y > center).then_some(i)).collect();
+    assert_eq!(mask.len(), 4);
+    app.world_mut().resource_mut::<MeshEditState>().selected = mask.clone();
+    mask
+}
+
 fn x_handle(app: &App, origin: Vec3) -> (Vec2, Vec3) {
     let camera = fixture::camera(app);
-    let arrow = move_arrows(camera, origin)
+    let arrow = move_arrows(*camera, origin)
         .into_iter()
         .flatten()
         .find(|arrow| arrow.constraint == MoveConstraint::X)
@@ -44,7 +62,7 @@ fn x_handle(app: &App, origin: Vec3) -> (Vec2, Vec3) {
 
 fn z_ring_points(app: &App, origin: Vec3) -> (Vec2, Vec2) {
     let camera = fixture::camera(app);
-    let ring = rotation_rings(camera, origin)
+    let ring = rotation_rings(*camera, origin)
         .into_iter()
         .flatten()
         .find(|ring| ring.constraint == MoveConstraint::Z)
@@ -98,9 +116,9 @@ fn combined_transform_uses_the_object_xy_plane_for_vertices_edges_and_faces() {
         choose_tool(&mut app, node, ViewportMode::Transform);
 
         let before = current(&app).clone();
-        let vertices = world_vertices(&before).unwrap();
-        let mask = app.world().resource::<MeshEditState>().world_mesh.as_ref().unwrap().element_mask(kind, index);
-        let origin = selection_center(&vertices, &mask).unwrap();
+        let vertices = &mesh(&app).vertices;
+        let mask = mesh(&app).selected_vertices(kind, &MeshSelection::single(index));
+        let origin = selection_center(vertices, &mask).unwrap();
         let camera = fixture::camera(&app);
         let length = camera.handle_length(origin).unwrap();
         let grab = origin + Vec3::new(0.36, 0.36, 0.0) * length;
@@ -113,12 +131,13 @@ fn combined_transform_uses_the_object_xy_plane_for_vertices_edges_and_faces() {
 
         mouse(&mut app, true);
         fixture::step(&mut app, node, start);
-        fixture::step(&mut app, node, end);
+        step_until_ready(&mut app, node, end);
         assert_eq!(current(&app), &before);
+        let preview = preview_mesh(&app);
         mouse(&mut app, false);
-        fixture::step(&mut app, node, end);
-        let moved = world_vertices(current(&app)).unwrap();
-        for (i, (old, new)) in vertices.iter().zip(&moved).enumerate() {
+        step_until_ready(&mut app, node, end);
+        assert_committed(&app, &before, &preview);
+        for (i, (old, new)) in vertices.iter().zip(&mesh(&app).vertices).enumerate() {
             let expected = *old + if mask.contains(i) { delta } else { Vec3::ZERO };
             assert!(new.abs_diff_eq(expected, 0.001), "{kind:?} {i} {new:?} != {expected:?}");
         }
@@ -177,31 +196,33 @@ fn mesh_handle_quick_drag_applies_the_release_on_the_selected_vertex() {
     let (mut app, _, node) = orthographic_app();
     pointer_canvas(&mut app, node);
     enter(&mut app, node);
-    app.world_mut().resource_mut::<MeshEditState>().selected = (1 << 7).into();
+    let corner = select_corner(&mut app);
     choose_tool(&mut app, node, ViewportMode::Move);
     let before = current(&app).clone();
-    let points = world_vertices(&before).unwrap();
-    let (start, start_world) = x_handle(&app, points[7]);
+    let points = &mesh(&app).vertices;
+    let (start, start_world) = x_handle(&app, points[corner]);
     let end = fixture::camera(&app).project(start_world + Vec3::X * 0.125).unwrap();
     quick_drag(&mut app, start, end);
     fixture::step(&mut app, node, end);
-    fixture::step(&mut app, node, Vec2::ZERO);
-    let moved = world_vertices(current(&app)).unwrap();
-    assert!((moved[7] - points[7] - Vec3::X * 0.125).length() < 0.001);
-    assert_eq!(moved[..7], points[..7]);
-    assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
-    assert!(!app.world().resource::<MeshEditState>().moving());
+    // 同帧按下、释放后，下一帧才计算冻结的松手位置，后续光标不能替换它。
+    step_until_ready(&mut app, node, Vec2::ZERO);
+    let moved = mesh(&app);
+    for (i, point) in points.iter().enumerate() {
+        let delta = if i == corner { Vec3::X * 0.125 } else { Vec3::ZERO };
+        assert!(moved.vertices[i].abs_diff_eq(*point + delta, 0.001));
+    }
+    assert_committed(&app, &before, &moved);
 }
 
 #[test]
 fn move_tool_drags_only_selected_vertex_and_release_commits_one_complete_history() {
     let (mut app, _, node) = orthographic_app();
     enter(&mut app, node);
-    app.world_mut().resource_mut::<MeshEditState>().selected = (1 << 7).into();
+    let corner = select_corner(&mut app);
     choose_tool(&mut app, node, ViewportMode::Move);
     let before = current(&app).clone();
-    let points = world_vertices(&before).unwrap();
-    let (start, start_world) = x_handle(&app, points[7]);
+    let points = &mesh(&app).vertices;
+    let (start, start_world) = x_handle(&app, points[corner]);
     fixture::step(&mut app, node, start);
     assert_eq!(
         app.world().resource::<MeshEditState>().handle_hover,
@@ -218,13 +239,13 @@ fn move_tool_drags_only_selected_vertex_and_release_commits_one_complete_history
             .unwrap();
         assert!(movement.dragging);
         assert_eq!(movement.tool, MeshEditTool::Move);
-        assert_eq!(movement.selected_vertices, 1 << 7);
+        assert_eq!(movement.selected_vertices, MeshSelection::single(corner));
         assert_eq!(movement.constraint, MoveConstraint::X);
     }
     let end = fixture::camera(&app)
         .project(start_world + Vec3::X * 0.125)
         .unwrap();
-    fixture::step(&mut app, node, end);
+    step_until_ready(&mut app, node, end);
     assert_eq!(current(&app), &before);
     assert!(
         app.world()
@@ -232,47 +253,25 @@ fn move_tool_drags_only_selected_vertex_and_release_commits_one_complete_history
             .undo
             .is_empty()
     );
-    let preview = app
-        .world()
-        .resource::<MeshEditState>()
-        .movement
-        .as_ref()
-        .unwrap()
-        .preview.scene().unwrap()
-        .clone();
-    let moved = world_vertices(&preview).unwrap();
-    assert!((moved[7] - points[7] - Vec3::X * 0.125).length() < 0.001);
-    for index in 0..7 {
-        assert_eq!(moved[index], points[index]);
+    let preview = preview_mesh(&app);
+    assert!((preview.vertices[corner] - points[corner] - Vec3::X * 0.125).length() < 0.001);
+    for (index, point) in points.iter().enumerate() {
+        if index != corner { assert_eq!(preview.vertices[index], *point); }
     }
     mouse(&mut app, false);
-    fixture::step(&mut app, node, end);
-    assert!(!app.world().resource::<MeshEditState>().moving());
-    assert_eq!(
-        app.world().resource::<MeshEditState>().kind,
-        MeshElementKind::Vertex
-    );
-    assert_eq!(current(&app), &preview);
-    assert_eq!(current(&app).translation, before.translation);
-    assert_eq!(current(&app).yaw_degrees, before.yaw_degrees);
-    assert_eq!(current(&app).scale, before.scale);
-    let session = app.world().resource::<EditorAuthoringSession>();
-    assert_eq!(session.undo.len(), 1);
-    assert!(
-        matches!(&session.undo[0], EditorCommand::PlacementChanged {before:old,after:new,..}
-        if old == &before && new == &preview)
-    );
+    step_until_ready(&mut app, node, end);
+    assert_eq!(app.world().resource::<MeshEditState>().kind, MeshElementKind::Vertex);
+    assert_committed(&app, &before, &preview);
 }
 
 #[test]
 fn modal_r_rotates_four_top_vertices_about_mean_and_cancel_discards_later_preview() {
     let (mut app, _, node) = orthographic_app();
     enter(&mut app, node);
-    let mask = 0b11001100;
-    app.world_mut().resource_mut::<MeshEditState>().selected = (mask as u128).into();
+    let points = &mesh(&app).vertices;
+    let mask = select_top(&mut app);
     let before = current(&app).clone();
-    let points = world_vertices(&before).unwrap();
-    let pivot = selection_center(&points, &(mask as u128).into()).unwrap();
+    let pivot = selection_center(points, &mask).unwrap();
     let (start, end) = z_ring_points(&app, pivot);
     press(&mut app, KeyCode::KeyR);
     fixture::step(&mut app, node, start);
@@ -289,35 +288,20 @@ fn modal_r_rotates_four_top_vertices_about_mean_and_cancel_discards_later_previe
             .dragging
     );
     press(&mut app, KeyCode::KeyZ);
-    fixture::step(&mut app, node, end);
-    let preview = app
-        .world()
-        .resource::<MeshEditState>()
-        .movement
-        .as_ref()
-        .unwrap()
-        .preview.scene().unwrap()
-        .clone();
-    let rotated = world_vertices(&preview).unwrap();
-    assert_ne!(preview.asset_target, before.asset_target);
-    assert!((selection_center(&rotated, &(mask as u128).into()).unwrap() - pivot).length() < 0.001);
-    for index in [0, 1, 4, 5] {
-        assert_eq!(rotated[index], points[index]);
+    step_until_ready(&mut app, node, end);
+    let preview = preview_mesh(&app);
+    let rotated = &preview.vertices;
+    assert!((selection_center(rotated, &mask).unwrap() - pivot).length() < 0.001);
+    for (i, point) in points.iter().enumerate() {
+        if mask.contains(i) { assert!(rotated[i].distance(*point) > 0.01); }
+        else { assert_eq!(rotated[i], *point); }
     }
-    assert!((rotated[7] - points[7]).length() > 0.01);
     assert_eq!(current(&app), &before);
     press(&mut app, KeyCode::Enter);
-    fixture::step(&mut app, node, end);
-    assert_eq!(current(&app), &preview);
-    assert_eq!(current(&app).translation, before.translation);
-    assert_eq!(current(&app).yaw_degrees, before.yaw_degrees);
-    assert_eq!(current(&app).scale, before.scale);
-    assert_eq!(
-        app.world().resource::<EditorAuthoringSession>().undo.len(),
-        1
-    );
+    step_until_ready(&mut app, node, end);
+    assert_committed(&app, &before, &preview);
 
-    let pivot = selection_center(&world_vertices(current(&app)).unwrap(), &(mask as u128).into()).unwrap();
+    let pivot = selection_center(&mesh(&app).vertices, &mask).unwrap();
     let (start, end) = z_ring_points(&app, pivot);
     app.world_mut()
         .resource_mut::<ButtonInput<KeyCode>>()
@@ -325,35 +309,22 @@ fn modal_r_rotates_four_top_vertices_about_mean_and_cancel_discards_later_previe
     request(&mut app, MeshEditAction::Rotate);
     fixture::step(&mut app, node, start);
     press(&mut app, KeyCode::KeyZ);
-    fixture::step(&mut app, node, end);
-    assert_ne!(
-        app.world()
-            .resource::<MeshEditState>()
-            .movement
-            .as_ref()
-            .unwrap()
-            .preview.scene().unwrap().clone(),
-        preview
-    );
+    step_until_ready(&mut app, node, end);
+    assert_ne!(preview_mesh(&app).vertices, preview.vertices);
     request(&mut app, MeshEditAction::Cancel);
-    fixture::step(&mut app, node, end);
+    step_until_ready(&mut app, node, end);
     assert!(!app.world().resource::<MeshEditState>().moving());
-    assert_eq!(current(&app), &preview);
-    assert_eq!(
-        app.world().resource::<EditorAuthoringSession>().undo.len(),
-        1
-    );
+    assert_committed(&app, &before, &preview);
 }
 
 #[test]
 fn modal_r_from_selection_center_waits_for_valid_pointer_then_commits_one_rotation() {
     let (mut app, _, node) = orthographic_app();
     enter(&mut app, node);
-    let mask = 0b11001100;
-    app.world_mut().resource_mut::<MeshEditState>().selected = (mask as u128).into();
+    let points = &mesh(&app).vertices;
+    let mask = select_top(&mut app);
     let before = current(&app).clone();
-    let points = world_vertices(&before).unwrap();
-    let pivot = selection_center(&points, &(mask as u128).into()).unwrap();
+    let pivot = selection_center(points, &mask).unwrap();
     let center = fixture::camera(&app).project(pivot).unwrap();
     let (start, end) = z_ring_points(&app, pivot);
     press(&mut app, KeyCode::KeyR);
@@ -371,7 +342,7 @@ fn modal_r_from_selection_center_waits_for_valid_pointer_then_commits_one_rotati
         assert!(movement.start_cursor.is_none());
     }
     press(&mut app, KeyCode::KeyZ);
-    fixture::step(&mut app, node, start);
+    step_until_ready(&mut app, node, start);
     {
         let movement = app
             .world()
@@ -381,22 +352,15 @@ fn modal_r_from_selection_center_waits_for_valid_pointer_then_commits_one_rotati
             .unwrap();
         assert!(movement.valid);
         assert_eq!(movement.start_cursor, Some(start));
-        assert_eq!(movement.preview.scene().unwrap(), &before); // 第一个有效方向只建立基准，模型不能跳转。
+        assert_eq!(preview_mesh(&app).vertices, *points); // 第一个有效方向只建立基准，模型不能跳转。
     }
-    fixture::step(&mut app, node, end);
-    let preview = app
-        .world()
-        .resource::<MeshEditState>()
-        .movement
-        .as_ref()
-        .unwrap()
-        .preview.scene().unwrap()
-        .clone();
-    let rotated = world_vertices(&preview).unwrap();
-    assert_ne!(preview.asset_target, before.asset_target);
-    assert!((selection_center(&rotated, &(mask as u128).into()).unwrap() - pivot).length() < 0.001);
-    for index in [0, 1, 4, 5] {
-        assert_eq!(rotated[index], points[index]);
+    step_until_ready(&mut app, node, end);
+    let preview = preview_mesh(&app);
+    let rotated = &preview.vertices;
+    assert!((selection_center(rotated, &mask).unwrap() - pivot).length() < 0.001);
+    for (i, point) in points.iter().enumerate() {
+        if mask.contains(i) { assert!(rotated[i].distance(*point) > 0.01); }
+        else { assert_eq!(rotated[i], *point); }
     }
     assert_eq!(current(&app), &before);
     assert!(
@@ -406,36 +370,23 @@ fn modal_r_from_selection_center_waits_for_valid_pointer_then_commits_one_rotati
             .is_empty()
     );
     press(&mut app, KeyCode::Enter);
-    fixture::step(&mut app, node, end);
+    step_until_ready(&mut app, node, end);
     let state = app.world().resource::<MeshEditState>();
     assert!(!state.moving());
     assert_eq!(state.kind, MeshElementKind::Vertex);
-    assert_eq!(state.selected, mask as u128);
-    assert_eq!(current(&app), &preview);
-    let session = app.world().resource::<EditorAuthoringSession>();
-    assert_eq!(session.undo.len(), 1);
-    assert!(
-        matches!(&session.undo[0], EditorCommand::PlacementChanged { before: old, after: new, .. }
-            if old == &before && new == &preview)
-    );
+    assert_eq!(state.selected, mask);
+    assert_committed(&app, &before, &preview);
 }
 
 #[test]
 fn single_vertex_rotation_keeps_parameter_recipe_revision_and_redo() {
     let (mut app, _, node) = orthographic_app();
     enter(&mut app, node);
-    app.world_mut().resource_mut::<MeshEditState>().selected = (1 << 7).into();
+    let corner = select_corner(&mut app);
     let before = current(&app).clone();
     let revision = app.world().resource::<EditorAuthoringSession>().revision;
-    app.world_mut()
-        .resource_mut::<EditorAuthoringSession>()
-        .redo
-        .push(EditorCommand::PlacementChanged {
-            record_index: 0,
-            before: before.clone(),
-            after: before.clone(),
-        });
-    let pivot = world_vertices(&before).unwrap()[7];
+    super::workflows::seed_redo(&mut app);
+    let pivot = mesh(&app).vertices[corner];
     let (start, end) = z_ring_points(&app, pivot);
     request(&mut app, MeshEditAction::Rotate);
     fixture::step(&mut app, node, start);
@@ -461,12 +412,12 @@ fn invalid_handle_release_keeps_the_last_valid_vertex_preview_once() {
     for background in [false, true] {
         let (mut app, _, node) = orthographic_app();
         enter(&mut app, node);
-        let mut edit = app.world_mut().resource_mut::<MeshEditState>();
-        edit.selected = (1 << 7).into();
-        edit.proportional.enabled = background;
+        let original = mesh(&app);
+        let corner = select_corner(&mut app);
+        app.world_mut().resource_mut::<MeshEditState>().proportional.enabled = background;
         choose_tool(&mut app, node, ViewportMode::Move);
         let before = current(&app).clone();
-        let pivot = world_vertices(&before).unwrap()[7];
+        let pivot = original.vertices[corner];
         let (start, handle) = x_handle(&app, pivot);
         let camera = fixture::camera(&app);
         let at = |x: f32| camera.project(handle + Vec3::X * x).unwrap();
@@ -474,10 +425,9 @@ fn invalid_handle_release_keeps_the_last_valid_vertex_preview_once() {
         fixture::step(&mut app, node, start);
         step_until_ready(&mut app, node, at(-0.25));
         step_until_ready(&mut app, node, at(-2.5));
-        let (preview, valid) = app.world().resource::<MeshEditState>().scene_preview_for_validation().unwrap();
-        assert!(valid);
-        let last = preview.clone();
-        assert!((world_vertices(&last).unwrap()[7] - pivot + Vec3::X * 2.5).length() < 0.001);
+        let last = preview_mesh(&app);
+        assert!(app.world().resource::<MeshEditState>().movement.as_ref().unwrap().valid);
+        assert!((last.vertices[corner] - pivot + Vec3::X * 2.5).length() < 0.001);
         assert_eq!(current(&app), &before);
         // 同步路径先停在无效位置，后台路径在松手当帧才收到无效落点。
         if !background { fixture::step(&mut app, node, at(-2.0)); }
@@ -485,17 +435,14 @@ fn invalid_handle_release_keeps_the_last_valid_vertex_preview_once() {
         step_until_ready(&mut app, node, at(-2.0));
         let edit = app.world().resource::<MeshEditState>();
         assert!(!edit.moving());
-        assert_eq!(edit.selected, 1 << 7);
-        assert_eq!(current(&app), &last);
-        let session = app.world().resource::<EditorAuthoringSession>();
-        assert_eq!(session.undo.len(), 1);
-        assert!(matches!(&session.undo[0], EditorCommand::PlacementChanged { before: old, after, .. }
-            if old == &before && after == &last));
+        assert_eq!(edit.selected, MeshSelection::single(corner));
+        assert_committed(&app, &before, &last);
+        let committed = current(&app).clone();
 
         fixture::step(&mut app, node, Vec2::ZERO);
         super::workflows::install_history(&mut app);
         // 不离开编辑模式就撤销和重做，应能沿用原选点继续拖动。
-        for (undo, expected) in [(true, &before), (false, &last)] {
+        for (undo, expected, geometry) in [(true, &before, &original), (false, &committed, &last)] {
             let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
             editor.undo_requested = undo;
             editor.redo_requested = !undo;
@@ -504,8 +451,8 @@ fn invalid_handle_release_keeps_the_last_valid_vertex_preview_once() {
             assert_eq!(current(&app), expected);
             let edit = app.world().resource::<MeshEditState>();
             assert!(edit.active(), "历史操作不应退出当前网格");
-            assert_eq!(edit.selected, 1 << 7);
-            assert_eq!(edit.world_mesh.as_ref().unwrap().vertices, super::super::mesh_geometry::world_mesh(expected).unwrap().vertices);
+            assert_eq!(edit.selected, MeshSelection::single(corner));
+            assert_eq!(mesh(&app).vertices, geometry.vertices);
         }
     }
 }
@@ -515,17 +462,17 @@ fn invalid_first_sample_or_outside_handle_release_keeps_original_without_history
     for outside in [false, true] {
         let (mut app, root, node) = orthographic_app();
         enter(&mut app, node);
-        app.world_mut().resource_mut::<MeshEditState>().selected = (1 << 7).into();
+        let corner = select_corner(&mut app);
         choose_tool(&mut app, node, ViewportMode::Move);
         let before = current(&app).clone();
-        let pivot = world_vertices(&before).unwrap()[7];
+        let pivot = mesh(&app).vertices[corner];
         let (start, start_world) = x_handle(&app, pivot);
         mouse(&mut app, true);
         fixture::step(&mut app, node, start);
         let end = fixture::camera(&app)
             .project(start_world + Vec3::X * if outside { 0.125 } else { -2.0 })
             .unwrap();
-        fixture::step(&mut app, node, end);
+        step_until_ready(&mut app, node, end);
         assert_eq!(
             app.world()
                 .resource::<MeshEditState>()
@@ -543,7 +490,7 @@ fn invalid_first_sample_or_outside_handle_release_keeps_original_without_history
                 .cursor_over = false;
         }
         mouse(&mut app, false);
-        fixture::step(
+        step_until_ready(
             &mut app,
             node,
             if outside { Vec2::splat(0.75) } else { end },

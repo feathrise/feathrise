@@ -157,10 +157,10 @@ pub(crate) fn finish_scene_editor_close(
     if !editor.open || !editor.close_requested {
         return; // 没有关闭请求时稳定帧不读取草稿细节。
     }
-    if session.source_glb_busy || close_gate.mesh.as_ref().is_some_and(|mesh| mesh.pending_scene_commit().is_some())
+    if session.source_glb_busy || close_gate.mesh.as_ref().is_some_and(|mesh| mesh.committing())
         || close_gate.animation.as_ref().is_some_and(|animation|
             animation.mesh_geometry_work.is_some() && animation.work.is_some()) {
-        editor.status = "正在完成已确认的源 GLB 修改；完成后继续关闭".into();
+        editor.status = "正在完成已确认的网格或源 GLB 修改，完成后继续关闭".into();
         return; // 先让原事务进入场景草稿，再按既有关闭流程处理未保存内容。
     }
     if session.model_vegetation_busy {

@@ -199,7 +199,7 @@ mod tests {
         assert!(!rest.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT));
         let current = meshes(&draft, 0, false, &cancel).unwrap().pop().unwrap();
         let version = MeshVersions { original: 1, candidate: 1, barrier: 0 };
-        let mut proof = MeshEquivalence::begin_content(loaded, &current, version, 16).unwrap();
+        let mut proof = MeshEquivalence::begin_content(loaded, &current, version).unwrap();
         assert!(proof.advance(loaded, &current, version, usize::MAX).unwrap());
         assert!(meshes(&draft, 0, false, &AtomicBool::new(true)).is_err());
     }

@@ -612,7 +612,7 @@ fn drive(world: &mut World) {
                 let mesh = world.get_resource::<crate::authoring::mesh_edit::MeshEditState>();
                 let mesh = mesh.map_or_else(|| "无网格状态".into(), |mesh| format!(
                     "编辑 {}，输入就绪 {}，手势 {}，等待确认 {}；{}", mesh.active(), mesh.input_ready(), mesh.moving(),
-                    mesh.pending_scene_commit().is_some(), mesh.validation_motion_status()));
+                    mesh.committing(), mesh.validation_motion_status()));
                 let projection = world.get_resource::<crate::ui::scene_source_glb::SceneProjection>()
                     .map_or_else(|| "无场景投影".into(), |projection| projection.validation_status(world));
                 format!("；网格状态：{mesh}；场景投影：{projection}")

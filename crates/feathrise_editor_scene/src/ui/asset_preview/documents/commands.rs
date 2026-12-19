@@ -307,6 +307,7 @@ pub(super) fn receive(
     sidebar: Option<Res<SceneEditorSidebarState>>,
     host: Option<Res<AnimationHost>>,
     mut animation: Option<ResMut<AnimationEditorState>>,
+    mut mesh: Option<ResMut<crate::authoring::mesh_edit::MeshEditState>>,
     mut native: NativeText,
     guard: Option<Res<crate::resources::EditorTextInputGuard>>,
     replacement: Option<Res<super::search::AssetReplaceState>>,
@@ -330,6 +331,8 @@ pub(super) fn receive(
                     && animation.source_revision() == *source_revision
                     && status.reason(request.action).is_none()
                 {
+                    if mesh.as_deref_mut().is_some_and(|state|
+                        state.defer_file_command(&session.document, request.action)) { continue; }
                     // 原动画撤销先还原临时姿势；此时不能移动已提交动作的历史游标。
                     if request.action == EditorAction::Undo && animation.revert_temporary_pose() { continue; }
                     animation.pending = match request.action {

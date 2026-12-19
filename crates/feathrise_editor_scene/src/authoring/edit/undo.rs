@@ -132,7 +132,7 @@ pub(crate) fn apply_undo_redo(
         Option<ResMut<crate::ui::gltf_browser::EditorGltfBrowserState>>,
         Option<Res<crate::ui::scene_motion::Workbench>>,
         Option<ResMut<crate::authoring::mesh_edit::MeshEditState>>,
-        Option<Res<FileWriteReservations>>), // 外部作者整笔和图层样本事务完成前保持原历史顺序。
+        Option<Res<crate::ui::asset_preview::DocumentState>>, Option<Res<FileWriteReservations>>), // 外部作者整笔和图层样本事务完成前保持原历史顺序。
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     preview_assets: Res<EditorPreviewAssets>,
@@ -148,7 +148,7 @@ pub(crate) fn apply_undo_redo(
     placement_roots: Query<(Entity, &ScenePlacementInstance)>, // 共享活动门决定唯一可写正式批次，不能依赖分帧清理标记。
     handoff: Res<WaterFileHandoff>, // 保存候选在途时只拒绝网格水PlacementChanged。
 ) {
-    let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects, mut browser, scene_motion, mesh_edit, files) = domain_state;
+    let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects, mut browser, scene_motion, mesh_edit, documents, files) = domain_state;
     // 拖键松手后的异步事务先入历史，紧跟的撤销才能正确作用在本次手势。
     if scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
     if scene_objects.as_ref().is_some_and(|state| state.managing()) { return; } // 读取完整元数据前保留原历史意图。
@@ -1328,7 +1328,7 @@ pub(crate) fn apply_undo_redo(
             && let Some(mut edit) = mesh_edit
         {
             let (previous, current) = if undoing { (&change.after, &change.before) } else { (&change.before, &change.after) };
-            edit.reload_scene_history(&session, change.index, previous, current);
+            edit.reload_scene_history(&session, documents.as_deref(), change.index, previous, current);
         }
     } else if let Some((placement_structure_changed, terrain_changed)) = building_terrain_changed {
         session.mark_building_terrain_changed(
@@ -1398,7 +1398,7 @@ pub(crate) fn apply_undo_redo(
             && let Some(mut edit) = mesh_edit
         {
             let (previous, current) = if undoing { (after, before) } else { (before, after) };
-            edit.reload_scene_history(&session, *record_index, previous, current);
+            edit.reload_scene_history(&session, documents.as_deref(), *record_index, previous, current);
         }
     }
     if let Some(updates) = courtyard_world_updates {

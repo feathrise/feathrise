@@ -1,7 +1,6 @@
 //! 元素线框和可见点标记，沿用编辑器的 Gizmo 层、屏幕前景与正式相机投影。
 
 use super::{
-    geometry::selection_center,
     resources::MeshEditState,
     selection::MeshSelection,
     types::MeshElementKind,
@@ -70,14 +69,6 @@ fn draw_elements(
         .as_ref()
         .and_then(|movement| movement.visual_mesh.as_deref())
         .or(state.world_mesh.as_deref());
-    #[cfg(test)]
-    let fixture_mesh = mesh.is_none().then(|| {
-        let record = state.movement.as_ref().and_then(|movement| movement.preview.scene().ok())
-            .or_else(|| state.target.as_ref().and_then(|target| target.scene()).map(|target| &target.record))?;
-        super::geometry::world_mesh(record)
-    }).flatten(); // 旧 GPU 夹具直接挂记录，生产走冻结快照。
-    #[cfg(test)]
-    let mesh = mesh.or(fixture_mesh.as_ref());
     let Some(mesh) = mesh else {
         return;
     };
@@ -95,7 +86,7 @@ fn draw_elements(
     if let Some(candidate) = state.native_scene_surface_candidate() {
         // 场景内使用同一手势回执，避免点线面领先于仍在准备的实际表面。
         let displayed = scene_projection.as_deref().is_some_and(|projection|
-            projection.gesture_displayed(&candidate.entry(), candidate.ticket));
+            projection.gesture_displayed(&candidate.entry, candidate.input.ticket));
         if !displayed { return; }
     }
     // 点、边、面和手柄读取同一帧视图。宿主只决定渲染层，不改变线宽、颜色或深度偏移。
@@ -169,14 +160,8 @@ fn draw_elements(
     let origin = if let Some(movement) = &state.movement {
         // 移动手柄采用已准备候选的中心，避免渲染重新遍历密集选区。
         movement.visual_origin.or(Some(movement.origin))
-    } else if let Some((kind, selected, origin)) = &state.pivot
-        && *kind == state.kind && selected.same_snapshot(&state.selected)
-    {
-        *origin
-    } else if vertices.len() <= super::jobs::IMMEDIATE_VERTICES {
-        selection_center(vertices, &mesh.selected_vertices(state.kind, &state.selected))
     } else {
-        None
+        state.cached_origin(mesh)
     };
     if let Some(origin) = origin {
         let active = state.movement.as_ref().and_then(|movement| movement.active_handle());

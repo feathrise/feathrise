@@ -324,18 +324,18 @@ impl MeshEditState {
         Ok("正在更新所选面的 UV 与材质")
     }
 
-    pub(super) fn start_picked_texture(&mut self) -> Result<(), String> {
+    pub(super) fn start_picked_texture(&mut self, documents: Option<&DocumentState>) -> Result<(), String> {
         let Some(TexturePick { source, selected, path: Some(path), .. }) =
             self.surface.picker.take_if(|pick| pick.path.is_some()) else { return Ok(()); };
         if self.surface_source().is_none_or(|current| !Arc::ptr_eq(&source, current)) || !selected.same_snapshot(&self.selected) {
             return Err("模型或选区已变化，请重新选图".into());
         }
         if !self.surface_open() || self.moving() || self.selected.is_empty() { return Err("请先选面，再选择贴图".into()); }
-        let root = match &self.surface_source().ok_or("贴图目标已失效")?.origin {
-            NativeOrigin::Asset { binding, .. } => binding.asset_root.clone(),
-            NativeOrigin::Boundary(_) => return Err("边界没有贴图".into()),
-            NativeOrigin::Scene { .. } => feathrise_editor_core::workspace_asset_root(),
-        };
+        let root = documents.ok_or("贴图所属工程已关闭")?.asset_root().to_path_buf();
+        let model = self.surface_path().ok_or("贴图目标已失效")?;
+        if self.surface_document().is_none_or(|doc| doc.source_path() != root.join(model)) {
+            return Err("模型所属工程已变化，请重新选图".into());
+        }
         self.jobs.submit_async_cancellable(JobKind::Texture, move |cancel| async move {
             let bytes = IoTaskPool::get().spawn(async move { read_image(root, path) }).await?;
             if cancel.load(Ordering::Acquire) { return Err("选图已取消".into()); }
@@ -364,29 +364,18 @@ fn read_image(root: PathBuf, relative: String) -> Result<Vec<u8>, String> {
 
 #[test]
 fn texture_result_waits_for_input_and_rechecks_the_original_face_selection() {
-    use crate::{authoring::source_glbs::read_editable_geometry, viewport::placement_move::interaction_tests::step};
-    use feathrise_editor_animation_model::data::tests::skin_partition_fixture;
+    use crate::viewport::placement_move::interaction_tests::step;
     use super::tests;
 
     for change_selection in [false, true] {
-        let (mut app, root, node) = tests::app();
+        let (mut app, _, node) = tests::app();
         app.add_message::<PickedMeshTexture>();
         let window = app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow)).id();
         tests::enter(&mut app, node);
-        let document = Arc::new(AnimationDocument::from_glb_bytes(
-            std::path::Path::new("fixture/model.glb"), skin_partition_fixture::original()).unwrap());
-        let parts = document.inspect_structure(|glb| read_editable_geometry(glb, 0, &AtomicBool::new(false))).unwrap();
-        let mut model = MeshEditState::default();
-        model.set_model_target_for_test(document, root, 0, root, Mat4::IDENTITY);
-        let Some(EditTarget::Native(target)) = model.target else { unreachable!() };
-        let (source, mesh) = NativeSource::from_parts(target.origin, 0, Mat4::IDENTITY, parts).unwrap();
-        let source = Arc::new(source);
         let mut state = app.world_mut().resource_mut::<MeshEditState>();
-        state.world_mesh = Some(mesh);
-        state.kind = MeshElementKind::Face;
-        state.selected = MeshSelection::single(0);
+        let source = state.target.as_ref().unwrap().scene().unwrap().source.clone().unwrap();
+        state.set_elements(MeshElementKind::Face, MeshSelection::single(0));
         state.surface.open = true;
-        state.target.as_mut().unwrap().scene_mut().unwrap().source = Some(source.clone());
         state.surface.picker = Some(TexturePick { ticket: 4, source, selected: state.selected.clone(), path: None });
         let before = state.jobs.ticket();
 

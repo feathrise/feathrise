@@ -18,6 +18,7 @@ pub(in crate::ui) struct EditorActionAvailability {
     pub(in crate::ui) blocked: bool,
     pub(super) environment_save_only: bool,
     pub(in crate::ui) mesh_editing: bool,
+    pub(super) scene_mesh_committing: bool,
     pub(in crate::ui) other_workspace: bool,
     pub(super) weights: Option<WeightCommandStatus>,
     pub(super) document: Option<UiDocumentCommandStatus>,
@@ -134,6 +135,8 @@ impl EditorActionAvailability {
                 Some("当前场景正在保存")
             }
             EditorAction::Save if !self.needs_save() => Some("当前场景没有未保存变更"),
+            // 网格候选离开计算任务后，源事务到本帧 Tasks 阶段才接管。此时不能先弹出旧历史。
+            EditorAction::Undo | EditorAction::Redo if self.scene_mesh_committing => Some("正在确认场景网格修改"),
             EditorAction::Undo if self.undo_empty => Some("当前场景没有可撤销操作"),
             EditorAction::Redo if self.redo_empty => Some("当前场景没有可重做操作"),
             EditorAction::ViewPerspective

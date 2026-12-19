@@ -5,14 +5,10 @@ use super::{GeometrySwap, NodeSurfaceCandidate, NodeSurfaceGroup, NodeSurfaces, 
     candidate_asset::MeshCandidateAsset, mesh_asset_versions::{MeshAssetVersions, MeshGroupVersion, MeshWatchGroup},
     mesh_equivalence::{MeshEquivalence, MeshVersions}};
 use bevy::{asset::AssetId, camera::primitives::Aabb, ecs::change_detection::{DetectChanges, Tick},
-    mesh::morph::{MAX_MORPH_WEIGHTS, MorphWeights}, prelude::*, render::renderer::RenderDevice};
+    mesh::morph::{MAX_MORPH_WEIGHTS, MorphWeights}, prelude::*};
 use std::collections::LinkedList;
 
 pub(super) const COMPARISON_BYTES_PER_FRAME: usize = 256 * 1024;
-
-#[cfg(test)]
-#[derive(Resource)]
-pub(super) struct TestVertexAttributeLimit(pub usize);
 
 struct SourceComparison {
     source: Entity,
@@ -206,7 +202,6 @@ impl InstanceTransition {
                         if static_count != count { return Err("基础姿态候选图元数量不一致".into()); }
                         mesh
                     } else { full_mesh.clone() };
-                    let Some(max_attributes) = max_vertex_attributes(world) else { return Ok(()); };
                     let mesh = world.entity(source).get_ref::<Mesh3d>().ok_or("原图元缺少网格")?;
                     let (old, source_tick) = (mesh.0.clone(), mesh.last_changed());
                     if !self.watch_primitive(world, old.id(), full_mesh.id(), display_mesh.id(), Some(baseline.id()))? { return Ok(()); }
@@ -215,7 +210,7 @@ impl InstanceTransition {
                     let proof = {
                         let meshes = world.resource::<Assets<Mesh>>();
                         MeshEquivalence::begin_content(meshes.get(&old).ok_or("原图元网格已失效")?,
-                            meshes.get(&baseline).ok_or("原文档网格尚未加载")?, versions, max_attributes)
+                            meshes.get(&baseline).ok_or("原文档网格尚未加载")?, versions)
                     };
                     let proof = match proof {
                         Ok(proof) => proof,
@@ -351,15 +346,6 @@ impl InstanceTransition {
         set_paired_visibility(world, group, if static_view { self.display_visibility } else { Visibility::Hidden });
         Ok(())
     }
-}
-
-fn max_vertex_attributes(world: &World) -> Option<usize> {
-    let device = world.get_resource::<RenderDevice>().map(|device| device.limits().max_vertex_attributes as usize);
-    // 无 GPU 的 ECS 事务回归显式注入相同种类的设备上限；正式运行只读取实际设备。
-    #[cfg(test)]
-    { device.or_else(|| world.get_resource::<TestVertexAttributeLimit>().map(|limit| limit.0)) }
-    #[cfg(not(test))]
-    { device }
 }
 
 /// 保留当前动态权重，只更新形态键查名所需的首图元身份。

@@ -764,3 +764,5 @@ pub(crate) fn poll_draft_save(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::SaveTransactionTestDirectory;

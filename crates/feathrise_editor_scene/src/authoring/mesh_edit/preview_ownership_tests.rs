@@ -1,9 +1,6 @@
 //! 手势不接管场景根显隐。只有正式作者版本和删除事务能够遮蔽旧实例。
 
 use super::*;
-use crate::ui::placement_water::{
-    register_placement_instance_root, unregister_placement_instance_root,
-};
 use feathrise_scene_content::SceneId;
 use feathrise_scene::ScenePlacementInstance;
 
@@ -66,7 +63,7 @@ fn begin_preview(app: &mut App, node: Entity) {
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().expect("实际Move输入必须持有元素手势");
     assert!(movement.valid);
-    assert_ne!(movement.preview.scene().unwrap(), movement.before.scene().unwrap());
+    assert!(movement.preview.change.is_some());
     assert!(movement.visual_mesh.is_some());
     assert!(state.wall_preview.is_none(), "普通网格不能走空气墙的临时显示");
 }
@@ -184,28 +181,20 @@ fn formal_only_commit_then_restore_keeps_the_old_root_hidden_by_the_new_author_p
         session.placement_previews.clear(); // 首次编辑只有正式根，必须在确认帧补生独立作者预览。
         (session.draft.as_ref().unwrap().scene_id.clone(), session.revision)
     };
-    app.add_observer(register_placement_instance_root)
-        .add_observer(unregister_placement_instance_root);
     app.world_mut().entity_mut(formal).remove::<ScenePlacementInstance>();
     app.world_mut().entity_mut(formal).insert(ScenePlacementInstance::new(&map, &before));
     let original = attach_hierarchy(&mut app, formal);
     begin_preview(&mut app, node);
-    let after = app
-        .world()
-        .resource::<MeshEditState>()
-        .movement
-        .as_ref()
-        .unwrap()
-        .preview
-        .scene().unwrap().clone();
+    let expected = preview_mesh(&app);
     assert_root_untouched(&app, formal, &original, Visibility::Inherited);
 
-    // 正式Enter输入在同一次handle_input内先commit，再restore；新root和claim此时都仍在Commands队列。
+    // 画面核验和文档提交后才可接管正式根。
     press(&mut app, KeyCode::Enter);
-    fixture::step(&mut app, node, Vec2::new(0.03, 0.01));
+    step_until_ready(&mut app, node, Vec2::new(0.03, 0.01));
+    assert_committed(&app, &before, &expected);
     let preview = app.world().resource::<EditorAuthoringSession>().placement_previews[&before.id];
     assert_ne!(preview, formal, "新作者记录不能继续归旧正式树拥有");
-    assert_eq!(current(&app), &after);
+    let after = current(&app).clone();
     assert_root_untouched(&app, formal, &original, Visibility::Hidden);
     assert_eq!(app.world().get::<PlacementPreviewSuppression>(formal).unwrap().owner, preview);
     assert!(app.world().get::<ScenePlacementInstance>(formal).unwrap()
@@ -217,8 +206,7 @@ fn formal_only_commit_then_restore_keeps_the_old_root_hidden_by_the_new_author_p
     let session = app.world().resource::<EditorAuthoringSession>();
     assert_eq!(session.revision, revision + 1);
     assert_eq!(session.undo.len(), 1);
-    assert!(matches!(&session.undo[0], EditorCommand::PlacementChanged { before: old, after: new, .. }
-        if old == &before && new == &after));
+    assert!(matches!(&session.undo[0], EditorCommand::SourceGlbsChanged { .. }));
     assert!(app.world().resource::<SceneEditorState>().dirty);
 
     fixture::step(&mut app, node, Vec2::new(0.03, 0.01));
@@ -258,29 +246,20 @@ fn external_hide_survives_real_commit_claim_and_cold_withdraw() {
     let before = current(&app).clone();
     let map = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
     app.world_mut().resource_mut::<EditorAuthoringSession>().placement_previews.clear();
-    app.add_observer(register_placement_instance_root)
-        .add_observer(unregister_placement_instance_root);
     app.world_mut().entity_mut(formal).remove::<ScenePlacementInstance>();
     app.world_mut().entity_mut(formal).insert(ScenePlacementInstance::new(&map, &before));
     let original = attach_hierarchy(&mut app, formal);
     begin_preview(&mut app, node);
-    let after = app
-        .world()
-        .resource::<MeshEditState>()
-        .movement
-        .as_ref()
-        .unwrap()
-        .preview
-        .scene().unwrap().clone();
+    let expected = preview_mesh(&app);
     app.world_mut().entity_mut(formal).insert(Visibility::Hidden);
 
     press(&mut app, KeyCode::Enter);
-    fixture::step(&mut app, node, Vec2::new(0.03, 0.01));
+    step_until_ready(&mut app, node, Vec2::new(0.03, 0.01));
+    assert_committed(&app, &before, &expected);
     let preview = app.world().resource::<EditorAuthoringSession>().placement_previews[&before.id];
     assert_ne!(preview, formal);
     assert_root_untouched(&app, formal, &original, Visibility::Hidden);
     assert_eq!(app.world().get::<PlacementPreviewSuppression>(formal).unwrap().original_visibility, Visibility::Hidden);
-    assert_eq!(current(&app), &after);
     app.world_mut().run_system_once(move |mut commands: Commands| {
         crate::authoring::placement_preview_ownership::withdraw_cold_preview(&mut commands, preview);
         commands.entity(preview).despawn();
@@ -298,8 +277,6 @@ fn delete_during_mesh_preview(external_hidden: bool) {
     let before = current(&app).clone();
     let map = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
     app.world_mut().resource_mut::<EditorAuthoringSession>().placement_previews.clear();
-    app.add_observer(register_placement_instance_root)
-        .add_observer(unregister_placement_instance_root);
     app.world_mut().entity_mut(formal).remove::<ScenePlacementInstance>();
     app.world_mut().entity_mut(formal).insert(ScenePlacementInstance::new(&map, &before));
     let original = attach_hierarchy(&mut app, formal);

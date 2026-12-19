@@ -107,8 +107,8 @@ pub(super) fn panel() -> impl Scene {
 }
 
 pub(super) fn install(app: &mut App) {
-    app.init_resource::<Tool>()
-        .add_systems(
+    install_base_mesh_sync(app);
+    app.add_systems(
             Update,
             input
                 // 按已显示的树选区接收点击，切换标签和数字提交先完成。进出工作台与 Tab 共用请求。
@@ -120,13 +120,13 @@ pub(super) fn install(app: &mut App) {
         .add_systems(
             Update,
             (mount_offsets, present).in_set(SceneEditorSystemSet::Presentation),
-        )
-        .add_systems(Update, sync_base_mesh.after(MeshEditInput).in_set(SceneEditorSystemSet::Input));
+        );
 }
 
-#[cfg(test)]
-pub(crate) fn install_base_mesh_sync_for_test(app: &mut App) {
-    app.add_systems(Update, sync_base_mesh.after(MeshEditInput));
+/// 等待进入与正式建模共用静置姿态。独立文件的相机和模型实体可以晚于树选区就绪。
+pub(crate) fn install_base_mesh_sync(app: &mut App) {
+    app.init_resource::<Tool>()
+        .add_systems(Update, sync_base_mesh.after(MeshEditInput).in_set(SceneEditorSystemSet::Input));
 }
 
 fn sync_base_mesh(
@@ -146,7 +146,7 @@ fn sync_base_mesh(
     }
     // 场景和 GLB 共用静置画面及动画占用门，保留文件的默认形态权重。
     let owns_viewport = mesh_edit.as_deref().is_some_and(|state|
-        state.active() || state.pending_scene_entry().is_some())
+        state.active() || state.entering())
         || surface.as_deref().is_some_and(|surface| surface.held_modeling_node().is_some())
         // 手动骨架的点位和逆绑定都针对静置姿态，不能叠加在暂停的动画帧上。
         || sidebar.is_some_and(|bar| bar.right == EditorRightSidebarTab::Rigging)

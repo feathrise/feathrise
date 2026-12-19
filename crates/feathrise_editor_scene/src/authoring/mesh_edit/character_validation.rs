@@ -1,7 +1,6 @@
 //! 角色验收的建模步骤。以工作台坐标选面，逐笔调用生产切割、区域挤出、缩放、UV 和材质写入。
 //! 所有操作在验收后台执行，只接受文件服务刚创建的空 GLB，不导入现成模型或骨架。
 use super::{
-    geometry::native_world_mesh,
     selection::MeshSelection,
     topology_ops::{extrude_native, knife_native},
     mesh_geometry::{WorldMesh, native_edit_mesh},
@@ -80,7 +79,7 @@ fn model(document: &mut GlbStructure) -> Result<(), String> {
         Extrude(1, 1.795, 0.025),
     ].into_iter().enumerate() {
         let parts = [document.primitive_geometry(id, 0)?];
-        let work = native_world_mesh(&parts, Mat4::IDENTITY)?;
+        let work = native_edit_mesh(&parts, None, Mat4::IDENTITY, Default::default())?;
         let result = match operation {
             Cut(axis, offset) => knife_native(&parts, &work, Mat4::IDENTITY, axis * offset, axis, None),
             Extrude(_, _, distance) | Legs(_, distance) => {

@@ -1,13 +1,13 @@
 //! 单个作者网格的动态点、边、面编辑；密集候选在后台准备，确认时采用完整记录。
 //!
 //! 【需求设计】Tab切对象/编辑模式，1/2/3选择元素；原竖栏承接G/R/S与XYZ约束，B框选及拓扑操作共用会话。
-//! 所有建模手势独立预览，确认后才采用完整记录与一条撤销；旧八点来源仍兼容坐标编辑。
+//! 所有建模手势独立预览，经画面和文档身份核验，确认后只增加一条撤销。
 
 mod geometry;
 #[cfg(feature = "validation")]
 pub(crate) mod character_validation;
 
-mod mesh_geometry; // 有界可变拓扑的选择、拾取和框选；与旧八点夹具保持兼容。
+mod mesh_geometry; // 所有入口共用工作网格的拓扑、拾取和框选。
 mod morph; // 形态键沿用原生网格的选区和文件事务。
 mod surface; // 所选三角 UV 与材质使用完整文档事务，允许拆分图元和新增图片。
 mod material_nodes;
@@ -22,6 +22,7 @@ mod preview;
 mod render;
 mod resources;
 mod selection;
+mod selection_geometry;
 mod box_selection;
 mod loops;
 mod quality;
@@ -62,7 +63,7 @@ pub(crate) struct MeshEditInput;
 
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<MeshEditState>()
-        .add_systems(Update, input::handle_input
+        .add_systems(Update, input::sample.pipe(input::handle_input)
             .in_set(MeshEditInput)
             .in_set(crate::SceneEditorSystemSet::Input)
             .after(feathrise_editor_ui::EditorUiSystemSet::NumericInput)
@@ -72,6 +73,8 @@ pub(crate) fn install(app: &mut App) {
     app.add_systems(PostUpdate, uv_preview::sync);
 }
 
+#[cfg(test)]
+mod ui_fixtures;
 #[cfg(test)]
 mod gpu_tests;
 #[cfg(test)]

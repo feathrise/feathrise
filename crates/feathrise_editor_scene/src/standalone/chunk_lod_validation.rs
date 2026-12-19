@@ -215,7 +215,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<serde_json::Value, Str
                 state.first_mesh = edit.validation_mesh();
                 state.before = Some(current);
                 // 只细分同一原始面上的四个子面，保留可重复对照的局部 LOD 夹具。
-                world.resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Face, 0xf);
+                world.resource_mut::<MeshEditState>().set_elements(MeshElementKind::Face, (0..4).collect());
                 action(world, MeshEditAction::Subdivide); state.phase = 5;
             }
             5 if world.resource::<SceneEditorState>().status.starts_with("细分预览无效") => {

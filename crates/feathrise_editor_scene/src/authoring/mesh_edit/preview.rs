@@ -29,9 +29,7 @@ impl EditWorld<'_, '_> {
         mesh: Mesh,
     ) -> Result<(), String> {
         let target = state.target.as_ref().and_then(|target| target.scene()).ok_or("场景编辑目标失效")?;
-        if target.boundary.is_none() {
-            return Ok(()); // 无 GLB 的纯 ECS 夹具只验证手势与事务，不生成替代实体。
-        }
+        if target.boundary.is_none() { return Err("只有空气墙使用边界预览".into()); }
         let bounds = session.draft.as_ref().and_then(|draft| draft.manifest.world_bounds())
             .ok_or("场景世界范围无效")?;
         let transform = record.validated_transform(&target.scene_id, bounds)?;
@@ -61,17 +59,6 @@ impl EditWorld<'_, '_> {
             return Err("作者修订已经变化".into());
         }
         if before == after { return Ok(false); }
-        #[cfg(test)]
-        if target.boundary.is_none() {
-            // 无文件夹具保留事务与历史校验，实际场景的普通网格只通过文档提交。
-            if session.placement_structure_revision != target.structure_revision
-                || session.draft.as_ref().filter(|draft| draft.scene_id == target.scene_id)
-                    .and_then(|draft| draft.placements.placements.get(target.index)) != Some(before) {
-                return Err("对象已经由其他操作修改".into());
-            }
-            self.commit_record(target.index, before, after, session, editor)?;
-            return Ok(true);
-        }
         let path = target.boundary.as_ref().ok_or("普通网格缺少编辑文档")?;
         crate::authoring::boundary::commit_mesh_record(session, editor, target.index, path, after)?;
         Ok(true)
@@ -79,7 +66,7 @@ impl EditWorld<'_, '_> {
 
     /// 表面草稿、目录、摆放及其可见版本组成一次提交。空操作和失败都不转换对象。
     pub(super) fn commit_surface(&mut self, session: &mut EditorAuthoringSession, editor: &mut SceneEditorState,
-        change: crate::authoring::source_glbs::surface::SurfaceCommit) -> Result<usize, String> {
+        change: crate::authoring::source_glbs::PreparedSceneMeshEdit) -> Result<usize, String> {
         let delta = change.after.surface_change_since(&change.before).ok_or("缺少场景表面改动")?;
         let draft = session.draft.as_ref().ok_or("原场景已关闭")?;
         if session.saving || session.revision != change.revision

@@ -1,7 +1,7 @@
 //! 使用正式PBR网格、元素Gizmo和中文视口工具栏验收点边面编辑，不启动原生窗口或读写作者场景。
 
 use feathrise_editor_ui::InteractionButton;
-use super::{geometry::world_vertices, resources::MeshEditState, types::*};
+use super::{mesh_geometry::{native_edit_mesh, record_parts}, resources::MeshEditState, selection::MeshSelection, types::*};
 use crate::{
     components::{SceneEditorRoot, SceneEditorViewport},
     resources::{SceneEditorState, SceneEditorViewportState},
@@ -274,7 +274,12 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
         "translation":[0,1,0], "yaw_degrees":0, "scale":[1,1,1],
     }))
     .unwrap();
-    let vertices = world_vertices(&record).unwrap();
+    // 和实际编辑一样，在建立会话时冻结有效几何。投影只读工作网格，不能从摆放记录临时重算。
+    let (parts, editing) = record_parts(&record).unwrap();
+    let work = std::sync::Arc::new(native_edit_mesh(&parts, None, Mat4::from_translation(Vec3::Y), editing).unwrap());
+    let vertices = &work.vertices;
+    let edge = work.edges().iter().position(|&pair| matches!(pair, [6, 7] | [7, 6])).unwrap();
+    let face = work.faces().iter().position(|face| [4, 5, 6, 7].iter().all(|i| face.indices().contains(i))).unwrap();
     let mesh = app
         .world_mut()
         .resource_mut::<Assets<Mesh>>()
@@ -319,6 +324,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
         },
         Transform::from_xyz(4.0, 8.0, 5.0).looking_at(Vec3::Y, Vec3::Y),
     ));
+    app.world_mut().resource_mut::<MeshEditState>().world_mesh = Some(work.clone());
     app.world_mut().resource_mut::<MeshEditState>().target = Some(EditTarget::Scene(SceneTarget {
         scene_id: map,
         index: 0,
@@ -347,13 +353,13 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
         ),
         (
             MeshElementKind::Edge,
-            3,
+            edge,
             "mesh-edit-edge.png",
             (vertices[6] + vertices[7]) * 0.5,
         ),
         (
             MeshElementKind::Face,
-            5,
+            face,
             "mesh-edit-face.png",
             (vertices[4] + vertices[5] + vertices[7]) / 3.0,
         ),
@@ -361,7 +367,8 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
         {
             let mut state = app.world_mut().resource_mut::<MeshEditState>();
             state.kind = kind;
-            state.selected = (1 << element).into();
+            state.selected = MeshSelection::single(element);
+            state.selection_origin(&work).unwrap();
             state.hover = None;
         }
         frames(&mut app, 5);
@@ -413,19 +420,15 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
     use crate::viewport::placement_move::{MoveAxis, MoveHandle};
     for (tool, kind, element, handle, name) in [
         (ViewportMode::Transform, MeshElementKind::Vertex, 7, MoveHandle::Axis(MoveAxis::X), "mesh-edit-tool-move.png"),
-        (ViewportMode::Scale, MeshElementKind::Face, 5, MoveHandle::AxisScale(MoveAxis::X), "mesh-edit-tool-scale.png"),
+        (ViewportMode::Scale, MeshElementKind::Face, face, MoveHandle::AxisScale(MoveAxis::X), "mesh-edit-tool-scale.png"),
     ] {
         let point = {
-            let mesh = {
-                let mut state = app.world_mut().resource_mut::<MeshEditState>();
-                state.kind = kind;
-                state.selected = super::selection::MeshSelection::single(element);
-                state.tool = tool;
-                state.handle_hover = Some(handle);
-                super::geometry::world_mesh(&state.target.as_ref().unwrap().scene().unwrap().record).unwrap()
-            };
-            let state = app.world().resource::<MeshEditState>();
-            super::geometry::selection_center(&vertices, &mesh.selected_vertices(kind, &state.selected)).unwrap()
+            let mut state = app.world_mut().resource_mut::<MeshEditState>();
+            state.kind = kind;
+            state.selected = MeshSelection::single(element);
+            state.tool = tool;
+            state.handle_hover = Some(handle);
+            state.selection_origin(&work).unwrap()
         };
         frames(&mut app, 5);
         let camera = MoveCamera::new(
@@ -434,7 +437,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
             1.0,
         ).unwrap();
         let sample = if tool == ViewportMode::Transform {
-            let arrow = super::transform_math::move_arrows(camera, point)[0].take().unwrap();
+            let arrow = feathrise_editor_animation_model::gizmo::move_arrows(*camera, point)[0].take().unwrap();
             arrow.world[0].lerp(arrow.world[1], 0.65)
         } else {
             let scale = feathrise_editor_animation_model::gizmo::scale::ScaleGizmo::new(

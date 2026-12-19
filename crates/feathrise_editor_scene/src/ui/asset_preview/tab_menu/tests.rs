@@ -767,7 +767,8 @@ fn close_unmodified_preserves_confirmed_geometry_while_work_is_in_flight() {
     let project = feathrise_editor_animation_model::host::AnimationProjectIdentity { asset_root: root, context: Some(1) };
     let after = super::super::structure_edits::translated_candidate(&document);
     let owner = MeshGeometryTarget { tab: 1, entity: node, root: node, generation: 1 };
-    animation.queue_prepared_mesh_edit(&source, &document, 0, Some((owner, &project)), after, move || {
+    animation.queue_prepared_mesh_edit(&source, &document, 0,
+        feathrise_editor_animation_model::resources::MeshCommitKind::Geometry, owner, &project, after, move || {
         started.send(()).unwrap();
         let _ = wait_resume.recv_timeout(Duration::from_secs(5));
         Ok(())

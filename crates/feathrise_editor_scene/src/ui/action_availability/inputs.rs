@@ -73,6 +73,7 @@ impl EditorActionInputs<'_> {
             document: self.documents.status(),
             preset: self.preset_save_status(),
             mesh_editing: self.mesh_edit.as_ref().is_some_and(|state| state.active()),
+            scene_mesh_committing: self.mesh_edit.as_ref().is_some_and(|state| state.committing_scene()),
             current_scene: self.world.ready() && draft.is_some(),
             // 和场景保存入口读取同一组脏位。摆放和名称等普通编辑只推进编辑器脏位。
             scene_dirty: environment_dragging || editor.dirty || self.session.has_scene_data_changes()

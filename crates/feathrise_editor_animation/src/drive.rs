@@ -191,24 +191,29 @@ pub(super) fn drive(
             TaskResult::Edit { action, .. } => state.sessions.get(&work.path).and_then(|session| session.mesh_geometry_node(action)),
             _ => None,
         };
-        let geometry_action = geometry_node.is_some() || matches!(&completed, TaskResult::Edit { .. })
+        let mesh_action = geometry_node.is_some() || matches!(&completed, TaskResult::Edit { .. })
             && geometry_work.as_ref().is_some_and(|origin| origin.source == work.path);
         let current_generation = state
             .model_generation
             .as_ref()
             .filter(|(path, _)| path == &work.path)
             .map(|(_, generation)| *generation);
-        let stale_source = if geometry_action {
+        let stale_source = if mesh_action {
             geometry_work.as_ref().is_some_and(|origin| match &origin.target {
                 MeshGeometryWorkTarget::Surface { target, .. } => current_generation
                     .is_some_and(|generation| generation != target.generation),
                 MeshGeometryWorkTarget::ConflictedHistory { .. } => false,
             })
         } else { state.active.as_ref() == Some(&work.path) && current_generation != work.generation };
-        let confirmed_geometry = geometry_action && geometry_work.as_ref().is_some_and(|origin|
-            origin.source == work.path && geometry_node == Some(origin.node) && work.path.starts_with(documents.asset_root())
+        // UV、材质及修改器采用整份结构，不能触发单节点几何投影。切换标签、关闭面板或
+        // 请求关闭工程只改变显示归属，不撤销已确认操作。真实外部冲突仍拒绝表面结果。
+        let surface_edit = matches!(&completed, TaskResult::Edit {
+            action: PendingAction::Edit(Edit::Structure { .. }), .. });
+        let confirmed_mesh = mesh_action && geometry_work.as_ref().is_some_and(|origin|
+            origin.source == work.path && work.path.starts_with(documents.asset_root())
                 && state.sessions.get(&work.path).is_some_and(|session|
-                    Arc::ptr_eq(&session.document, &origin.before) && match &origin.target {
+                    (geometry_node == Some(origin.node) || surface_edit && !stale_source && !session.source_changed)
+                        && Arc::ptr_eq(&session.document, &origin.before) && match &origin.target {
                         // 作者历史依赖原工程和会话，不借文件或画面仍处于原代来证明归属。
                         MeshGeometryWorkTarget::Surface { session: identity, project, cursor, .. } =>
                             documents.project_identity.as_ref() == Some(project)
@@ -218,8 +223,8 @@ pub(super) fn drive(
                             _ => false,
                         },
                     }));
-        let is_current = if geometry_action {
-            confirmed_geometry && geometry_work.as_ref().is_some_and(|origin| match &origin.target {
+        let is_current = if mesh_action {
+            confirmed_mesh && geometry_work.as_ref().is_some_and(|origin| match &origin.target {
                 MeshGeometryWorkTarget::Surface { target, .. } =>
                     model_target.is_some_and(|(tab, path)| tab == target.tab && documents.asset_root().join(path) == work.path)
                         && preview.selected_path.as_ref().is_none_or(|path| documents.asset_root().join(path) == work.path)
@@ -249,13 +254,13 @@ pub(super) fn drive(
         let completed =
             if reserved_read || (stale_source && matches!(&completed, TaskResult::Unchanged | TaskResult::DirtySourceChanged | TaskResult::Load(_)))
                 || (batch && (!composition_current || !is_current || stale_source))
-                || (model_owner.is_some() && !confirmed_geometry && (!model_current || !pose_current || stale_source || replaced_document))
+                || (model_owner.is_some() && !confirmed_mesh && (!model_current || !pose_current || stale_source || replaced_document))
                 // 同文件材质撤销编辑的是已冻结的作者草稿。子资产在原路径换代不能吞掉用户刚确认的历史动作。
-                || (asset_edit && !confirmed_geometry && if model_owner.is_some() { !model_current } else {
+                || (asset_edit && !confirmed_mesh && if model_owner.is_some() { !model_current } else {
                     !is_current || !host.open || host.closing || host.switching_scene || host.weights_own_viewport
                         || model_target.is_none_or(|(_, path)| documents.asset_root().join(path) != work.path)
                 })
-                || (structure && (stale_source && !confirmed_geometry || replaced_document || geometry_action && !confirmed_geometry)) {
+                || (structure && (stale_source && !confirmed_mesh || replaced_document || mesh_action && !confirmed_mesh)) {
                 if stale_source && let Some(session) = state.sessions.get_mut(&work.path) {
                     session.source_changed = true;
                     session.external_change_confirmed = false;
@@ -393,7 +398,7 @@ pub(super) fn drive(
                         let mut geometry_transition = None;
                         let retired = if let Some(session) = state.sessions.get_mut(&work.path) {
                             let mut revalidation = None;
-                            if confirmed_geometry && (session.source_changed || stale_source) {
+                            if confirmed_mesh && (session.source_changed || stale_source) {
                                 // 文件通知只撤销画面凭据；真实网格是否冲突仍需独立比较。
                                 if stale_source { session.source_changed = true; session.external_change_confirmed = false; }
                                 if !session.mesh_visual_conflict && session.mesh_visual_revalidation.is_none()
@@ -566,13 +571,13 @@ pub(super) fn drive(
                                 state.model_binding_revision = state.model_binding_revision.wrapping_add(1);
                             }
                             state.status = if state.sessions.get(&work.path).is_some_and(|session| session.source_changed)
-                                && geometry_action {
+                                && mesh_action {
                                 "作者历史已更新；源文件已变化，草稿与外部文件均已保留"
                             } else if state.sessions.get(&work.path).is_some_and(|session| session.mesh_visual_conflict)
-                                && geometry_action {
+                                && mesh_action {
                                 "作者历史已更新；外部网格变化仍需处理，当前画面未覆盖"
                             } else if state.sessions.get(&work.path).is_some_and(|session| session.mesh_visual_revalidation.is_some())
-                                && geometry_action {
+                                && mesh_action {
                                 "作者历史已更新；正在重新核对文件和网格来源"
                             } else if structure {
                                 "GLB 结构草稿已更新，保存后刷新模型预览"
@@ -657,7 +662,7 @@ pub(super) fn drive(
                 },
             }
         }
-        if (is_current || confirmed_geometry) && changes_view {
+        if (is_current || confirmed_mesh) && changes_view {
             state.changed();
         }
     }

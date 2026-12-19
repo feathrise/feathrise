@@ -207,7 +207,8 @@ impl InstanceBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authoring::source_glbs::{self, NativeChange, SourceGlbOperation, SourceGlbTarget, SourcePrimitivePositionEdit};
+    use crate::authoring::source_glbs::{self, NativeChange, SourceGlbOperation, SourceGlbTarget,
+        SourcePrimitivePositionEdit, surface::{MeshCommitKind, open_node_fixture}};
     use crate::ui::gltf_browser::mounted::MountedFile;
 
     #[test]
@@ -288,16 +289,17 @@ mod tests {
         let content_hash = baseline.scene_content_hash("scene.glb").unwrap();
         let target = SourceGlbTarget { path: "scene.glb".into(), world: Mat4::IDENTITY,
             node: Some(SourceNodeAddress { scene: 0, index: 0, path: vec!["Mesh".into()].into(), mesh: Some(0) }) };
-        let (mesh, primitives, hash) = source_glbs::read_mesh(&fixture.0, &target, &baseline).unwrap();
+        let (mesh, primitives, _) = source_glbs::read_mesh(&fixture.0, &target, &baseline).unwrap();
         let (positions, indices) = &primitives[0];
         let mut moved = positions.clone();
         moved[0] += Vec3::Z;
         let edits = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
             expected_indices: indices.clone().into(), positions: moved.into(), local_linear: Mat3::IDENTITY,
             affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default() }].into();
-        let (geometry, _) = source_glbs::edit(&fixture.0, &baseline, target.clone(), SourceGlbOperation::Mesh {
-            expected_hash: hash, expected_mesh: mesh, change: NativeChange::Positions(edits),
-        }).unwrap().unwrap();
+        let scene = open_node_fixture(&fixture.0, &baseline, &target).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let next = NativeChange::Positions(edits).edit_document(&scene.document, scene.node, mesh, &cancel).unwrap().unwrap();
+        let geometry = bevy::tasks::block_on(scene.commit_document(&fixture.0, &cancel, next, MeshCommitKind::Geometry)).unwrap().after;
 
         assert!(compatible_draft(&baseline, "scene.glb", &file_hash, &content_hash));
         assert!(compatible_draft(&geometry, "scene.glb", &file_hash, &content_hash));

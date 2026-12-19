@@ -17,6 +17,7 @@ pub(super) enum JobKind {
     Subdivide,
     Motion,
     BoxSelection,
+    SelectionGeometry,
     Analyze,
 }
 
@@ -24,10 +25,9 @@ pub(super) enum JobKind {
 pub(super) enum DocumentCommit {
     File {
         after: Arc<feathrise_editor_animation_model::data::AnimationDocument>,
-        projection: Option<feathrise_editor_animation_model::resources::MeshGeometryTarget>,
+        kind: feathrise_editor_animation_model::resources::MeshCommitKind,
     },
-    Main(Box<crate::authoring::source_glbs::surface::SurfaceCommit>),
-    Source(Box<crate::authoring::source_glbs::PreparedSceneMeshEdit>),
+    Scene(Box<crate::authoring::source_glbs::PreparedSceneMeshEdit>),
 }
 
 pub(super) enum Prepared {
@@ -54,6 +54,7 @@ pub(super) enum Prepared {
         origin: Option<Vec3>,
         selected: Option<MeshSelection>,
     },
+    SelectionGeometry(super::selection_geometry::SelectionGeometry),
     Selection {
         selected: MeshSelection,
         camera: MoveCamera,
@@ -97,6 +98,7 @@ impl MeshEditJobs {
             JobKind::Enter => "进入", JobKind::Subdivide => "细分",
             JobKind::Commit => "确认网格修改", JobKind::Texture => "准备材质和贴图",
             JobKind::Motion => "手势", JobKind::BoxSelection => "框选", JobKind::Analyze => "网格分析",
+            JobKind::SelectionGeometry => "选区与支点",
         });
         format!("票据 {}，等待 {:?}，排队 {}，运行 {}，退休 {}", self.ticket, waiting,
             self.next.is_some(), self.running.is_some(), self.retiring.is_some())

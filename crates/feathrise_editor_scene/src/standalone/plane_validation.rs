@@ -131,7 +131,7 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
         15 if ready && edit.surface_color() == [182, 66, 56] => { surface(world, Op::Palette); state.phase = 33; }
         #[cfg(feature = "validation")]
         33..=37 => {
-            use crate::ui::file_manager_validation::{click, visible};
+            use crate::ui::file_manager_validation::{pointer_click, visible};
             use crate::viewport::modes::SurfaceColorChannel;
             if !edit.surface_active() || edit.selected_count() != 4 {
                 return Err(format!("场景 RGB 输入阶段 {} 丢失面板或选面，模式 {:?}，选中 {}，{}",
@@ -143,7 +143,15 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
                 .filter(|&entity| world.get::<feathrise_editor_ui::NumericInputDisabled>(entity).is_none());
             let window = world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
             match state.phase {
-                33 if click(world, &mut state.uv_click, window, field) => state.phase = 34,
+                33 => {
+                    // 调色板展开时滚动条会移动字段。按下后固定物理坐标，避免把点击变成数值拖动。
+                    let cursor = state.brush.map(|(position, _)| position)
+                        .or_else(|| hovered_center(world, window, field?));
+                    if let Some(cursor) = cursor
+                        && pointer_click(world, &mut state.brush, window, cursor, MouseButton::Left) {
+                        state.phase = 34;
+                    }
+                }
                 34 if crate::standalone::validation_fixture::type_numeric(world, field, "72")? => state.phase = 35,
                 35 if color == [182, 72, 56] => { capture(world, "plane-rgb.png")?; state.phase = 36; }
                 36 => {
@@ -383,19 +391,24 @@ fn modeling_tools(world: &mut World, state: &mut PlaneFixture, record: &ScenePla
     };
     mesh_click(world, state, window, command)
 }
+#[cfg(feature = "validation")]
+fn hovered_center(world: &mut World, window: Entity, target: Entity) -> Option<bevy::math::DVec2> {
+    if world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked() { return None; }
+    let position = world.get::<UiGlobalTransform>(target)?.translation.as_dvec2();
+    if world.get::<feathrise_editor_ui::UiInteraction>(target) != Some(&feathrise_editor_ui::UiInteraction::Hovered) {
+        crate::ui::file_manager_validation::move_cursor(world, window, position);
+        return None;
+    }
+    Some(position)
+}
+
 
 #[cfg(feature = "validation")]
 fn mesh_click(world: &mut World, state: &mut PlaneFixture, window: Entity, command: Option<MeshEditAction>) -> Result<(), String> {
-    use crate::ui::file_manager_validation::{click, move_cursor};
+    use crate::ui::file_manager_validation::click;
     let revision = world.resource::<EditorAuthoringSession>().revision;
     let Some(target) = crate::viewport::modes::validation_mesh_button(world, command) else { return Ok(()); };
-    if state.uv_click.is_none() {
-        if world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked() { return Ok(()); }
-        if world.get::<feathrise_editor_ui::UiInteraction>(target) != Some(&feathrise_editor_ui::UiInteraction::Hovered) {
-            move_cursor(world, window, world.get::<UiGlobalTransform>(target).unwrap().translation.as_dvec2());
-            return Ok(());
-        }
-    }
+    if state.uv_click.is_none() && hovered_center(world, window, target).is_none() { return Ok(()); }
     if click(world, &mut state.uv_click, window, Some(target)) {
         state.phase += 1;
         state.paint_revision = revision;

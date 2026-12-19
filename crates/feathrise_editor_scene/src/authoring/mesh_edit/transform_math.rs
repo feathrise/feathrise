@@ -1,54 +1,9 @@
 //! 点边面选择集的移动、旋转、缩放手柄与世界变换逆算；显示与拾取共用选点坐标。
 
 use super::types::MoveConstraint;
-#[cfg(test)]
-use super::{selection::MeshSelection, operation_preview::ElementTransform};
 use crate::viewport::placement_move::MoveCamera;
 use bevy::prelude::*;
-#[cfg(test)]
-use feathrise_scene_content::ScenePlacementRecord;
-
 use feathrise_editor_animation_model::gizmo;
-#[cfg(test)]
-use feathrise_editor_animation_model::gizmo::{RotationRing, MoveArrow, ScaleHandle};
-
-#[cfg(test)]
-pub(super) fn scale_handles(camera: MoveCamera, origin: Vec3) -> [Option<ScaleHandle>; 3] {
-    gizmo::scale_handles(*camera, origin)
-}
-
-#[cfg(test)]
-pub(super) fn scale_factor(
-    camera: MoveCamera,
-    start: Vec2,
-    current: Vec2,
-    origin: Vec3,
-    constraint: MoveConstraint,
-    snapping: feathrise_editor_core::EditorSnapSettings,
-    control: bool,
-) -> Result<f32, String> {
-    gizmo::scale_factor(*camera, start, current, origin, constraint, snapping, control)
-}
-
-#[cfg(test)]
-pub(crate) fn move_arrows(camera: MoveCamera, origin: Vec3) -> [Option<MoveArrow>; 3] {
-    gizmo::move_arrows(*camera, origin)
-}
-
-#[cfg(test)]
-pub(crate) fn rotation_rings(camera: MoveCamera, origin: Vec3) -> [Option<RotationRing>; 4] {
-    gizmo::rotation_rings(*camera, origin)
-}
-
-#[cfg(test)]
-fn pick_transform_handle(
-    tool: super::types::MeshEditTool,
-    camera: MoveCamera,
-    origin: Vec3,
-    cursor: Vec2,
-) -> Option<MoveConstraint> {
-    gizmo::pick_transform_handle(tool, *camera, origin, cursor)
-}
 
 pub(crate) fn rotation_delta(
     camera: MoveCamera,
@@ -60,49 +15,34 @@ pub(crate) fn rotation_delta(
     gizmo::rotation_delta(*camera, start, current, origin, constraint)
 }
 
-/// 选择点先在世界空间围绕共同枢轴转动，再逆实例yaw与非均匀scale写回本地共享点。
-#[cfg(test)]
-pub(super) fn transform_record(before: &ScenePlacementRecord, selected: &MeshSelection, world: Option<Mat4>,
-    transform: ElementTransform) -> Result<ScenePlacementRecord, String> {
-    use super::{native_source::NativeSource, operation_preview::native_draft, mesh_geometry::boundary_record};
-    let (mut source, mesh) = NativeSource::from_boundary(before)?;
-    if let Some(world) = world { source.world = world; }
-    let (points, transforms) = source.transform(&mesh, selected, transform, &[])?;
-    let draft = native_draft(&std::sync::Arc::new(source), points, transforms, false)?;
-    boundary_record(before, &draft, &mesh)
-}
-
-#[cfg(test)]
-pub(super) fn rotated_record(
-    before: &ScenePlacementRecord,
-    selected: &MeshSelection,
-    pivot: Vec3,
-    axis: Vec3,
-    radians: f32,
-) -> Result<ScenePlacementRecord, String> {
-    transform_record(before, selected, None, ElementTransform::Rotate { origin: pivot, axis, radians })
-}
-
-#[cfg(test)]
-pub(super) fn scaled_record(
-    before: &ScenePlacementRecord,
-    selected: &MeshSelection,
-    pivot: Vec3,
-    axes: Vec3,
-    factor: f32,
-) -> Result<ScenePlacementRecord, String> {
-    transform_record(before, selected, None, ElementTransform::Scale { origin: pivot, axes, factor })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authoring::mesh_edit::types::MeshEditTool;
     use crate::{
-        authoring::mesh_edit::geometry::{selection_center, world_vertices},
+        authoring::mesh_edit::{
+            geometry::{WorldMesh, selection_center}, native_source::{NativeOrigin, NativeSource},
+            operation_preview::{ElementTransform, native_positions}, selection::MeshSelection,
+            types::{MeshEditTool, MeshElementKind},
+        },
         resources::{SceneEditorState, SceneEditorViewportState},
+        ui::asset_preview::gltf_tree::TreeItemBinding, viewport::components::ViewportHost,
     };
-    use feathrise_scene_content::ScenePlacementAssetTarget;
+    use feathrise_editor_animation_model::data::AnimationDocument;
+    use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord, write_scene_placements_glb};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    /// 只生成实际源文档。变换、预览和确认走正式入口。
+    fn cube(record: &ScenePlacementRecord, world: Mat4) -> (Arc<AnimationDocument>, NativeSource, Arc<WorldMesh>) {
+        let mut scene = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121])).placements;
+        scene.schema_version = feathrise_scene_content::SCENE_SCHEMA_VERSION;
+        scene.placements = vec![record.clone()];
+        let bytes = write_scene_placements_glb(&scene, "scene.glb", None).unwrap();
+        let document = Arc::new(AnimationDocument::from_glb_bytes(std::path::Path::new("scene.glb"), bytes).unwrap());
+        let binding = TreeItemBinding { asset_root: default(), path: "scene.glb".into(), tab: 1, revision: 1, generation: 1 };
+        let origin = NativeOrigin::Asset { binding, document: document.clone(), viewport: ViewportHost::Asset };
+        let (source, mesh) = NativeSource::from_document(&document, origin, 1, world, &AtomicBool::new(false)).unwrap();
+        (document, source, mesh)
+    }
 
     fn record() -> ScenePlacementRecord {
         serde_json::from_value(serde_json::json!({
@@ -142,102 +82,67 @@ mod tests {
         ) * Mat4::from_scale_rotation_translation(
             Vec3::new(1.0, 0.6, 1.7), Quat::from_rotation_z(0.71), Vec3::new(0.5, 1.0, -0.8),
         );
-        let mesh = super::super::mesh_geometry::world_mesh_in(&before, Some(world)).unwrap();
-        let selected = MeshSelection::all(mesh.vertices.len());
-        let pivot = selection_center(&mesh.vertices, &selected).unwrap();
-        let rotation = Quat::from_rotation_y(0.12);
-        let rotated = transform_record(&before, &selected, Some(world), ElementTransform::Rotate { origin: pivot, axis: Vec3::Y, radians: 0.12 }).unwrap();
-        let rotated_mesh = super::super::mesh_geometry::world_mesh_in(&rotated, Some(world)).unwrap();
-        let scaled = transform_record(&before, &selected, Some(world), ElementTransform::Scale { origin: pivot, axes: Vec3::X, factor: 1.05 }).unwrap();
-        let scaled_mesh = super::super::mesh_geometry::world_mesh_in(&scaled, Some(world)).unwrap();
-        for ((&original, &actual_rotation), &actual_scale) in mesh.vertices.iter()
-            .zip(&rotated_mesh.vertices).zip(&scaled_mesh.vertices) {
-            let expected_rotation = pivot + rotation * (original - pivot);
-            let expected_scale = pivot + (original - pivot) * Vec3::new(1.05, 1.0, 1.0);
-            // 作者配方使用半毫米整数；世界误差按该实例的最大缩放容许舍入。
-            assert!(actual_rotation.distance(expected_rotation) < 0.003);
-            assert!(actual_scale.distance(expected_scale) < 0.003);
-        }
-        assert_eq!(rotated.translation, before.translation);
-        assert_eq!(scaled.scale, before.scale);
-    }
-
-    #[test]
-    fn group_rotation_preserves_unselected_shared_points_and_inverse_root_transform() {
-        let before = record();
-        let mask = MeshSelection::from(0b1100_1100u128); // 同一上表面的四个共享点，而非各面复制的显示顶点。
-        let points = world_vertices(&before).unwrap();
-        let pivot = selection_center(&points, &mask).unwrap();
-        let angle = 0.12;
-        let after = rotated_record(&before, &mask, pivot, Vec3::Y, angle).unwrap();
-        let result = world_vertices(&after).unwrap();
-        let old_local = before.asset_target.editable_vertices_half_mm().unwrap();
-        let new_local = after.asset_target.editable_vertices_half_mm().unwrap();
-        for index in 0..8 {
-            if !mask.contains(index) {
-                assert_eq!(old_local[index], new_local[index]);
-            } else {
-                let expected = pivot + Quat::from_rotation_y(angle) * (points[index] - pivot);
-                assert!(
-                    result[index].distance(expected) < 0.0015,
-                    "非均匀缩放的逆算必须保持世界旋转"
-                );
+        let instance = Mat4::from_scale_rotation_translation(Vec3::from_array(before.scale),
+            crate::authoring::placement_pose::placement_rotation(&before), Vec3::from_array(before.translation));
+        let cancel = AtomicBool::new(false);
+        for world in [world, instance] {
+            let (document, source, mesh) = cube(&before, world);
+            let face = mesh.selected_vertices(MeshElementKind::Face, &MeshSelection::single(1));
+            assert_eq!(face.len(), 4);
+            for selected in [mesh.all(MeshElementKind::Vertex), face] {
+                let origin = selection_center(&mesh.vertices, &selected).unwrap();
+                for transform in [
+                    ElementTransform::Rotate { origin, axis: Vec3::Y, radians: 0.12 },
+                    ElementTransform::Scale { origin, axes: Vec3::X, factor: 1.15 },
+                ] {
+                    let (points, frames) = source.transform(&mesh, &selected, transform, &[]).unwrap();
+                    let change = source.position_change(points, frames).unwrap();
+                    let preview = source.preview_mesh(Some(&change)).unwrap();
+                    let edited = change.edit_document(&document, 1, source.mesh, &cancel).unwrap().unwrap();
+                    let (_, result) = NativeSource::from_document(&edited, source.origin.clone(), 1, world, &cancel).unwrap();
+                    assert_eq!(result.vertices, preview.vertices);
+                    assert_eq!(result.vertices.len(), mesh.vertices.len());
+                    for (index, (&point, &actual)) in mesh.vertices.iter().zip(&result.vertices).enumerate() {
+                        if !selected.contains(index) {
+                            assert_eq!(actual, point);
+                            continue;
+                        }
+                        let expected = match transform {
+                            ElementTransform::Rotate { radians, .. } => Quat::from_rotation_y(radians) * (point - origin),
+                            ElementTransform::Scale { factor, .. } => (point - origin) * Vec3::new(factor, 1., 1.),
+                            _ => unreachable!(),
+                        };
+                        assert!(actual.distance(origin + expected) < 1e-5);
+                    }
+                    let saved = edited.encode().unwrap();
+                    let file = feathrise_scene_content::read_scene_placements(&saved, "scene.glb").unwrap();
+                    let after = &file.placements[0];
+                    assert_eq!((&after.id, &after.editor), (&before.id, &before.editor));
+                    assert_eq!((after.translation, after.scale), (before.translation, before.scale));
+                    assert!((after.yaw_degrees - before.yaw_degrees).abs() < 1e-4);
+                    assert!(!after.asset_target.is_builtin_mesh());
+                }
             }
         }
-        assert_eq!(after.translation, before.translation);
-        assert_eq!(after.yaw_degrees, before.yaw_degrees);
-        assert_eq!(after.scale, before.scale);
-        assert_eq!(after.editor, before.editor);
-        assert_eq!(after.id, before.id);
-        let mut restored_source = after.clone();
-        restored_source.asset_target = before.asset_target.clone();
-        assert_eq!(
-            restored_source, before,
-            "点组旋转只能替换几何来源，不能改写实例姿态或其他作者元数据"
-        );
-        assert!(after.asset_target.validate().is_ok());
     }
 
     #[test]
-    fn world_axis_scale_preserves_root_and_unselected_points_under_nonuniform_instance() {
-        let before = record();
-        let points = world_vertices(&before).unwrap();
-        let mask = MeshSelection::from(0b1100_1100u128);
-        let pivot = selection_center(&points, &mask).unwrap();
-        let after = scaled_record(&before, &mask, pivot, Vec3::X, 1.15).unwrap();
-        let result = world_vertices(&after).unwrap();
-        let old = before.asset_target.editable_geometry().unwrap();
-        let new = after.asset_target.editable_geometry().unwrap();
-        for index in 0..points.len() {
-            if !mask.contains(index) {
-                assert_eq!(old.vertices()[index], new.vertices()[index]);
-            } else {
-                let expected = pivot + (points[index] - pivot) * Vec3::new(1.15, 1.0, 1.0);
-                assert!(result[index].distance(expected) < 0.0015);
-            }
+    fn identity_transform_preserves_recipe_and_invalid_transforms_are_rejected() {
+        let (document, source, mesh) = cube(&record(), Mat4::IDENTITY);
+        let selected = mesh.all(MeshElementKind::Vertex);
+        let origin = mesh.vertices[0];
+        let scale = |factor| ElementTransform::Scale { origin, axes: Vec3::ONE, factor };
+        for transform in [scale(1.0), ElementTransform::Rotate { origin, axis: Vec3::Z, radians: 0.0 }] {
+            let (points, frames) = source.transform(&mesh, &selected, transform, &[]).unwrap();
+            let change = source.position_change(points, frames).unwrap();
+            assert!(change.edit_document(&document, 1, source.mesh, &AtomicBool::new(false)).unwrap().is_none());
+            assert!(document.scene_author_mesh_node(1).unwrap().is_some());
         }
-        // 世界单轴缩放必须逆算到共享点，实例的姿态与作者元数据仍是原记录。
-        let mut restored = after.clone();
-        restored.asset_target = before.asset_target.clone();
-        assert_eq!(restored, before);
-        after.asset_target.validate().unwrap();
-    }
-
-    #[test]
-    fn scale_noop_preserves_recipe_and_rejects_zero_negative_or_nonfinite_factors() {
-        let before = record();
-        let point = world_vertices(&before).unwrap()[7];
-        assert_eq!(
-            scaled_record(&before, &MeshSelection::single(7), point, Vec3::ONE, 2.0).unwrap(),
-            before
-        );
-        assert_eq!(
-            scaled_record(&before, &MeshSelection::all(8), point, Vec3::X, 1.0).unwrap(),
-            before
-        );
         for factor in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            assert!(scaled_record(&before, &MeshSelection::all(8), point, Vec3::ONE, factor).is_err());
+            assert!(source.transform(&mesh, &selected, scale(factor), &[]).is_err());
         }
+        let invalid = ElementTransform::Rotate { origin, axis: Vec3::ZERO, radians: 1.2 };
+        assert!(source.transform(&mesh, &selected, invalid, &[]).is_err());
     }
 
     #[test]
@@ -254,18 +159,20 @@ mod tests {
             &feathrise_scene_content::SceneId::parse("MAP-single-point-scale").unwrap(),
             Rect::from_corners(Vec2::splat(-10.0), Vec2::splat(10.0)),
         ).unwrap();
-        let points = world_vertices(&before).unwrap();
-        for index in 0..points.len() {
+        let world = Mat4::from_scale_rotation_translation(Vec3::from_array(before.scale),
+            Quat::IDENTITY, Vec3::from_array(before.translation));
+        let (_, source, mesh) = cube(&before, world);
+        for index in 0..mesh.vertices.len() {
             let mask = MeshSelection::single(index);
-            // 真实会话从显示/拾取共用的f32世界点求枢轴；不能用另一条f64路径把同一点误判成偏心缩放。
-            let pivot = selection_center(&points, &mask).unwrap();
-            for constraint in [MoveConstraint::View, MoveConstraint::X, MoveConstraint::Y, MoveConstraint::Z] {
-                for factor in [0.5, 2.0] {
-                    assert_eq!(
-                        scaled_record(&before, &mask, pivot, constraint.axis().unwrap_or(Vec3::ONE), factor).unwrap(),
-                        before,
-                        "单点{index}绕自身中心按{constraint:?}缩放{factor}倍必须保留完整参数配方",
-                    );
+            // 真实会话从拾取共用的 f32 世界点求支点，不能把同一点误判成偏心缩放。
+            let origin = selection_center(&mesh.vertices, &mask).unwrap();
+            let rotation = ElementTransform::Rotate { origin, axis: Vec3::Y, radians: 1.2 };
+            let scales = [Vec3::ONE, Vec3::X, Vec3::Y, Vec3::Z].into_iter().flat_map(|axes|
+                [0.5, 2.0].map(|factor| ElementTransform::Scale { origin, axes, factor }));
+            for transform in scales.chain([rotation]) {
+                let (points, _) = source.transform(&mesh, &mask, transform, &[]).unwrap();
+                for (changed, (original, _)) in points.iter().zip(source.primitives.iter()) {
+                    assert_eq!(changed, original, "单点绕自身变换不应产生位置偏移");
                 }
             }
         }
@@ -273,42 +180,35 @@ mod tests {
 
     #[test]
     fn single_point_scale_noop_still_rejects_invalid_instance_transform() {
-        let before = record();
-        let pivot = world_vertices(&before).unwrap()[7];
-        // 镜像实例合法，只有不可逆或非有限矩阵应被拒绝。
-        let mut mirrored = before.clone();
-        mirrored.scale[0] = -1.0;
-        assert!(scaled_record(&mirrored, &MeshSelection::single(7), pivot, Vec3::ONE, 2.0).is_ok());
+        let (_, source, mesh) = cube(&record(), Mat4::IDENTITY);
+        let selected = MeshSelection::single(0);
+        let scale = ElementTransform::Scale { origin: mesh.vertices[0], axes: Vec3::ONE, factor: 2.0 };
+        let apply = |world| native_positions(&source.primitives, &mesh, &selected, world, scale, &[]);
+        assert!(apply(Mat4::from_scale(Vec3::new(-1., 1., 1.))).is_ok());
         for value in [0.0, f32::NAN, f32::INFINITY] {
-            let mut invalid = before.clone();
-            invalid.scale[0] = value;
-            assert!(scaled_record(&invalid, &MeshSelection::single(7), pivot, Vec3::ONE, 2.0).is_err());
+            assert!(apply(Mat4::from_scale(Vec3::new(value, 1., 1.))).is_err());
         }
-        let mut invalid = before.clone();
-        invalid.yaw_degrees = f32::NAN;
-        assert!(scaled_record(&invalid, &MeshSelection::single(7), pivot, Vec3::ONE, 2.0).is_err());
-        let mut invalid = before;
-        invalid.translation[0] = f32::INFINITY;
-        assert!(scaled_record(&invalid, &MeshSelection::single(7), pivot, Vec3::ONE, 2.0).is_err());
+        assert!(apply(Mat4::from_rotation_y(f32::NAN)).is_err());
+        assert!(apply(Mat4::from_translation(Vec3::splat(f32::INFINITY))).is_err());
     }
 
     #[test]
     fn scale_handle_pick_and_snapping_use_same_logical_axis() {
         let camera = camera();
-        let handles = scale_handles(camera, Vec3::ZERO);
+        let handles = gizmo::scale_handles(*camera, Vec3::ZERO);
         assert!(handles[2].is_none());
         let handle = handles[0].as_ref().unwrap();
         let tip = handle.screen_tip / (camera.size * camera.inverse_scale);
         assert_eq!(
-            pick_transform_handle(MeshEditTool::Scale, camera, Vec3::ZERO, tip),
+            gizmo::pick_transform_handle(MeshEditTool::Scale, *camera, Vec3::ZERO, tip),
             Some(MoveConstraint::X)
         );
         let settings = feathrise_editor_core::EditorSnapSettings {
             scale_factor: 0.25,
             ..default()
         };
-        let factor = scale_factor(
-            camera,
+        let factor = gizmo::scale_factor(
+            *camera,
             Vec2::ZERO,
             Vec2::new(0.21, 0.13),
             Vec3::ZERO,
@@ -319,8 +219,8 @@ mod tests {
         .unwrap();
         assert!((factor * 4.0 - (factor * 4.0).round()).abs() < 1e-5);
         assert!(
-            scale_factor(
-                camera,
+            gizmo::scale_factor(
+                *camera,
                 Vec2::ZERO,
                 Vec2::X,
                 Vec3::ZERO,
@@ -333,29 +233,14 @@ mod tests {
     }
 
     #[test]
-    fn single_point_self_rotation_and_zero_angle_preserve_parameter_recipe() {
-        let before = record();
-        let point = world_vertices(&before).unwrap()[7];
-        assert_eq!(
-            rotated_record(&before, &MeshSelection::single(7), point, Vec3::Y, 1.2).unwrap(),
-            before
-        );
-        assert_eq!(
-            rotated_record(&before, &MeshSelection::all(8), Vec3::ZERO, Vec3::Z, 0.0).unwrap(),
-            before
-        );
-        assert!(rotated_record(&before, &MeshSelection::all(2), point, Vec3::ZERO, 1.2).is_err());
-    }
-
-    #[test]
     fn rotation_direction_and_pick_share_the_drawn_ring_including_edge_on_axes() {
         let camera = camera();
-        let rings = rotation_rings(camera, Vec3::ZERO);
+        let rings = gizmo::rotation_rings(*camera, Vec3::ZERO);
         assert!(rings.iter().all(Option::is_some), "侧视旋转环必须保留");
         let ring = rings[2].as_ref().unwrap();
         let cursor = ring.screen[9] / (camera.size * camera.inverse_scale);
         assert_eq!(
-            pick_transform_handle(MeshEditTool::Rotate, camera, Vec3::ZERO, cursor),
+            gizmo::pick_transform_handle(MeshEditTool::Rotate, *camera, Vec3::ZERO, cursor),
             Some(MoveConstraint::Z)
         );
         let start = camera.project(Vec3::X).unwrap();
@@ -401,13 +286,13 @@ mod tests {
                         inverse_scale,
                     )
                     .unwrap();
-                    let rings = rotation_rings(camera, Vec3::ZERO);
+                    let rings = gizmo::rotation_rings(*camera, Vec3::ZERO);
                     let ring = rings[1].as_ref().expect("绿色Y环不能消失");
                     assert!(ring.edge_on);
                     let logical = camera.size * camera.inverse_scale;
                     let start = ring.screen[10] / logical;
                     assert_eq!(
-                        pick_transform_handle(MeshEditTool::Rotate, camera, Vec3::ZERO, start),
+                        gizmo::pick_transform_handle(MeshEditTool::Rotate, *camera, Vec3::ZERO, start),
                         Some(MoveConstraint::Y)
                     );
                     let drag = Vec2::new(36., 0.) / logical;
@@ -448,20 +333,20 @@ mod tests {
     fn move_handle_pick_matches_arrows_and_center_view_square() {
         let camera = camera();
         assert_eq!(
-            pick_transform_handle(MeshEditTool::Move, camera, Vec3::ZERO, Vec2::ZERO),
+            gizmo::pick_transform_handle(MeshEditTool::Move, *camera, Vec3::ZERO, Vec2::ZERO),
             Some(MoveConstraint::View)
         );
-        let arrows = move_arrows(camera, Vec3::ZERO);
+        let arrows = gizmo::move_arrows(*camera, Vec3::ZERO);
         assert!(arrows[2].is_none());
         let arrow = arrows[0].as_ref().unwrap();
         let cursor =
             arrow.screen[0].lerp(arrow.screen[1], 0.6) / (camera.size * camera.inverse_scale);
         assert_eq!(
-            pick_transform_handle(MeshEditTool::Move, camera, Vec3::ZERO, cursor),
+            gizmo::pick_transform_handle(MeshEditTool::Move, *camera, Vec3::ZERO, cursor),
             Some(MoveConstraint::X)
         );
         assert_eq!(
-            pick_transform_handle(MeshEditTool::Select, camera, Vec3::ZERO, cursor),
+            gizmo::pick_transform_handle(MeshEditTool::Select, *camera, Vec3::ZERO, cursor),
             None
         );
     }

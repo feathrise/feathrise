@@ -95,10 +95,9 @@ impl MeshEditState {
             self.surface.view.cancel_pick();
             self.cancel_uv_drag();
             let kind = if self.surface.view.mode == UvMode::Edge { MeshElementKind::Edge } else { MeshElementKind::Face };
-            if let Some(mesh) = self.surface_mesh() {
-                let all = mesh.all(kind);
-                if kind == MeshElementKind::Edge { self.surface.view.edges = all; }
-                else { self.selected = all; self.pivot = None; }
+            if let Some(mesh) = self.surface_mesh().cloned() {
+                self.change_selection(&mesh, kind, true);
+                if self.pending_selection.is_some() { *status = "正在计算 UV 选区，Esc 取消".into(); }
             }
             return true;
         }

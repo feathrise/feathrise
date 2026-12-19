@@ -715,6 +715,24 @@ fn mesh_reload_blocks_repeated_history_from_both_toolbar_and_keyboard() {
 }
 
 #[test]
+fn scene_mesh_receipt_only_blocks_history_of_its_scene() {
+    let mut state = EditorActionAvailability {
+        mesh_editing: true, scene_mesh_committing: true, current_scene: true, scene_dirty: true, ..default()
+    };
+    for action in [EditorAction::Undo, EditorAction::Redo] {
+        assert_eq!(state.reason(action), Some("正在确认场景网格修改"));
+    }
+    assert_eq!(state.reason(EditorAction::Save), None);
+    assert_eq!(state.reason(EditorAction::Close), None);
+    state.document = Some(crate::ui::asset_preview::documents::UiDocumentCommandStatus {
+        dirty: true, undo: true, redo: true, saving: false, blocked: None,
+    });
+    for action in [EditorAction::Undo, EditorAction::Redo] {
+        assert_eq!(state.reason(action), None, "切换到其他文档后使用该文档的历史");
+    }
+}
+
+#[test]
 fn central_ui_document_commands_use_document_save_point_and_history_without_a_scene() {
     let mut state = EditorActionAvailability {
         other_workspace: true,

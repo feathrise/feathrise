@@ -13,7 +13,7 @@ use crate::{
 use bevy::prelude::*;
 use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord};
 
-fn record() -> ScenePlacementRecord {
+pub(super) fn record() -> ScenePlacementRecord {
     let mut record = fixture::record();
     record.asset_path.clear();
     record.water_surfaces.clear();
@@ -23,39 +23,10 @@ fn record() -> ScenePlacementRecord {
     record
 }
 
-pub(super) fn app() -> (App, Entity, Entity) {
-    let (mut app, root, node) = fixture::app();
-    fixture::install_gizmo_camera(&mut app);
-    let record = record();
-    {
-        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
-        session.draft.as_mut().unwrap().placements.placements[0] = record.clone();
-    }
-    app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Select;
-    app.world_mut()
-        .resource_mut::<SceneEditorState>()
-        .placement_transform_enabled = false;
-    let map = app
-        .world()
-        .resource::<EditorAuthoringSession>()
-        .draft
-        .as_ref()
-        .unwrap()
-        .scene_id
-        .clone();
-    app.world_mut()
-        .entity_mut(root)
-        .insert(feathrise_scene::ScenePlacementInstance::new(&map, &record));
-    app.init_asset::<Mesh>()
-        .init_asset::<StandardMaterial>()
-        .init_resource::<feathrise_editor_core::EditorSettings>()
-        .init_resource::<MeshEditState>()
-        .add_systems(
-            Update,
-            handle_input.in_set(super::MeshEditInput).before(crate::viewport::placement_move::handle_placement_move),
-        );
-    (app, root, node)
-}
+#[path = "document_fixture.rs"]
+mod document_fixture;
+pub(super) use document_fixture::{app, app_with_record, base_app, mesh, preview_mesh, assert_committed, step_until_ready};
+use std::sync::Arc;
 
 pub(super) fn current(app: &App) -> &ScenePlacementRecord {
     &app.world()
@@ -77,14 +48,14 @@ fn request(app: &mut App, action: MeshEditAction) {
     app.world_mut().resource_mut::<MeshEditState>().request = Some(action);
 }
 
-fn enter_empty(app: &mut App, node: Entity) {
+pub(super) fn enter_empty(app: &mut App, node: Entity) {
     press(app, KeyCode::Tab);
-    fixture::step(app, node, Vec2::ZERO);
+    step_until_ready(app, node, Vec2::ZERO);
     let state = app.world().resource::<MeshEditState>();
-    assert!(state.active());
+    assert!(state.active(), "进入网格编辑失败，{}", app.world().resource::<SceneEditorState>().status);
     assert_eq!(state.kind, MeshElementKind::Vertex);
     assert_eq!(state.selected_count(), 0);
-    fixture::step(app, node, Vec2::ZERO); // Tab 的静默帧归还旧点击释放。
+    fixture::step(app, node, Vec2::ZERO); // 归还进入时的点击，等待正式投影。
 }
 
 pub(super) fn enter(app: &mut App, node: Entity) {
@@ -169,10 +140,11 @@ fn subdivision_surface_previews_whole_mesh_and_commits_once_without_a_selection(
     let before = current(&app).clone();
     preview_shape(&mut app, node, ShapeEdit::SubdivisionSurface);
     assert_eq!(current(&app), &before);
+    let expected = preview_mesh(&app);
     request(&mut app, MeshEditAction::Confirm);
-    fixture::step(&mut app, node, Vec2::ZERO);
-    let after = current(&app).asset_target.editable_geometry().unwrap();
-    assert_eq!((after.vertex_count(), after.face_count()), (26, 24));
+    step_until_ready(&mut app, node, Vec2::ZERO);
+    assert_committed(&app, &before, &expected);
+    assert_eq!((expected.vertices.len(), expected.faces().len()), (26, 24));
     assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 26);
     assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
 }
@@ -181,17 +153,6 @@ fn subdivision_surface_previews_whole_mesh_and_commits_once_without_a_selection(
 pub(super) fn run_mesh_action(app: &mut App, node: Entity, command: MeshEditAction) {
     request(app, command);
     step_until_ready(app, node, Vec2::ZERO);
-}
-
-fn step_until_ready(app: &mut App, node: Entity, cursor: Vec2) {
-    use std::time::{Duration, Instant};
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        fixture::step(app, node, cursor);
-        if app.world().resource::<MeshEditState>().jobs.waiting().is_none() { return; }
-        assert!(Instant::now() < deadline, "网格计算超时，{}", app.world().resource::<SceneEditorState>().status);
-        std::thread::yield_now();
-    }
 }
 
 pub(super) fn preview_shape(app: &mut App, node: Entity, edit: ShapeEdit) {
@@ -210,8 +171,7 @@ pub(super) fn preview_shape(app: &mut App, node: Entity, edit: ShapeEdit) {
 fn join_triangles_preview_recomputes_from_the_original_and_commits_once() {
     use feathrise_scene_content::{EditableMeshGeometry, MeshFace};
     use std::time::{Duration, Instant};
-    let (mut app, root, node) = app();
-    let mut before = current(&app).clone();
+    let mut before = record();
     before.asset_target = ScenePlacementAssetTarget::EditableMesh {
         geometry: EditableMeshGeometry::from_open_surface(
             vec![[0,0,0], [2000,0,0], [0,2000,0], [2000,2000,1000]],
@@ -219,15 +179,17 @@ fn join_triangles_preview_recomputes_from_the_original_and_commits_once() {
         ).unwrap(),
         color_srgb: [160;3], roughness_milli: 700, collision: true,
     };
-    let scene_id = {
-        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
-        let draft = session.draft.as_mut().unwrap();
-        draft.placements.placements[0] = before.clone();
-        draft.scene_id.clone()
-    };
-    app.world_mut().entity_mut(root).insert(feathrise_scene::ScenePlacementInstance::new(&scene_id, &before));
+    let (mut app, _, node) = app_with_record(before.clone());
+    app.add_plugins(bevy::ui_widgets::SliderPlugin);
     enter_empty(&mut app, node);
-    app.world_mut().resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Face, 3);
+    run_mesh_action(&mut app, node, MeshEditAction::Kind(MeshElementKind::Face));
+    run_mesh_action(&mut app, node, MeshEditAction::SelectAll);
+    // 配方生成平面法线，折角处天然是硬边。先经真实平滑着色消除属性分界，只留下角度条件。
+    assert!(!mesh(&app).can_join_edge(0, 1));
+    preview_shape(&mut app, node, ShapeEdit::ShadeSmooth);
+    run_mesh_action(&mut app, node, MeshEditAction::Confirm);
+    assert!(mesh(&app).can_join_edge(0, 1), "{}", app.world().resource::<SceneEditorState>().status);
+    let before = current(&app).clone();
     let preview = |app: &mut App, action, degrees, quads| {
         request(app, action);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -244,7 +206,7 @@ fn join_triangles_preview_recomputes_from_the_original_and_commits_once() {
             std::thread::yield_now();
         }
         assert_eq!(current(app), &before);
-        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+        assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
     };
     preview(&mut app, MeshEditAction::JoinTriangles, 15, 0);
     assert_eq!(crate::viewport::modes::quick_angle_drag(&mut app), Some(MeshEditAction::JoinAngle(90)));
@@ -255,15 +217,14 @@ fn join_triangles_preview_recomputes_from_the_original_and_commits_once() {
     assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 2);
     preview(&mut app, MeshEditAction::JoinTriangles, 15, 0);
     preview(&mut app, MeshEditAction::JoinAngle(45), 45, 1);
+    let expected = preview_mesh(&app);
     request(&mut app, MeshEditAction::Confirm);
-    fixture::step(&mut app, node, Vec2::ZERO);
-    let after = current(&app).asset_target.editable_geometry().unwrap();
-    assert_eq!((after.vertex_count(), after.face_count()), (4, 1));
+    step_until_ready(&mut app, node, Vec2::ZERO);
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 2);
+    assert_eq!(current(&app), &before);
+    assert_eq!(mesh(&app).faces(), expected.faces());
+    assert_eq!((expected.vertices.len(), expected.faces().len()), (4, 1));
     assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 1);
-    let history = &app.world().resource::<EditorAuthoringSession>().undo;
-    assert_eq!(history.len(), 1);
-    assert!(matches!(&history[0], EditorCommand::PlacementChanged { before: old, after, .. }
-        if old == &before && after == current(&app)));
 }
 
 #[test]
@@ -280,27 +241,25 @@ fn delete_and_fill_share_modal_preview_cancellation_and_history() {
     assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
     preview_shape(&mut app, node, ShapeEdit::Delete);
     request(&mut app, MeshEditAction::Confirm);
-    fixture::step(&mut app, node, Vec2::ZERO);
+    step_until_ready(&mut app, node, Vec2::ZERO);
     let opened = current(&app).clone();
-    let open = opened.asset_target.editable_geometry().unwrap();
-    assert!(open.is_open());
     assert_eq!(app.world().resource::<MeshEditState>().selected_count(), 0);
     assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
-    let mesh = world_mesh(&opened).unwrap();
+    let mesh = mesh(&app);
+    assert_eq!(mesh.faces().len(), 5);
     let edges = (0..mesh.edges().len()).filter(|&i| mesh.edge_faces(i).count() == 1)
         .fold(0u128, |mask, i| mask | 1 << i);
     app.world_mut().resource_mut::<MeshEditState>().select_for_test(MeshElementKind::Edge, edges);
     preview_shape(&mut app, node, ShapeEdit::Fill);
     assert_eq!(current(&app), &opened);
     request(&mut app, MeshEditAction::Confirm);
-    fixture::step(&mut app, node, Vec2::ZERO);
-    let closed = current(&app).asset_target.editable_geometry().unwrap();
-    assert!(!closed.is_open());
-    assert_eq!(closed.face_count(), 6);
+    step_until_ready(&mut app, node, Vec2::ZERO);
+    let closed = document_fixture::mesh(&app);
+    assert_eq!(closed.faces().len(), 6, "{}", app.world().resource::<SceneEditorState>().status);
+    assert!((0..closed.edges().len()).all(|i| closed.edge_faces(i).count() == 2));
     let history = &app.world().resource::<EditorAuthoringSession>().undo;
     assert_eq!(history.len(), 2);
-    assert!(matches!(&history[1], EditorCommand::PlacementChanged { before, after, .. }
-        if before == &opened && after == current(&app)));
+    assert!(matches!(&history[1], EditorCommand::SourceGlbsChanged { .. }));
 }
 
 #[test]
@@ -309,13 +268,7 @@ fn blender_handoff_waits_for_the_active_builtin_mesh_gesture_and_leaves_other_gl
     let (mut app, _, node) = app();
     let root = feathrise_editor_core::workspace_asset_root();
     enter(&mut app, node);
-    let main = {
-        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
-        let draft = session.draft.as_mut().unwrap();
-        // 锁测试只需要主文件的归属，不从磁盘读取虚构的夹具文件。
-        draft.placement_glb_hash = Some("fixture".into());
-        root.join(draft.placements_path())
-    };
+    let main = root.join(app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().placements_path());
     press(&mut app, KeyCode::KeyG);
     fixture::step(&mut app, node, Vec2::ZERO);
     let _other = reserve_blender(app.world_mut(), &root.join("models/other.glb")).unwrap();
@@ -339,15 +292,12 @@ fn blender_handoff_waits_for_the_active_builtin_mesh_gesture_and_leaves_other_gl
 
 #[test]
 fn entering_scene_mesh_edit_stops_animation_in_the_same_frame() {
-    use crate::ui::asset_preview::{AssetPreviewState, morph_author::{Tool, install_base_mesh_sync_for_test}};
+    use crate::ui::asset_preview::morph_author::install_base_mesh_sync;
     use feathrise_editor_animation_model::{host::AnimationHost, resources::AnimationEditorState};
 
     let (mut app, _, node) = app();
-    app.init_resource::<AssetPreviewState>()
-        .init_resource::<Tool>()
-        .init_resource::<AnimationHost>()
-        .init_resource::<AnimationEditorState>();
-    install_base_mesh_sync_for_test(&mut app);
+    app.init_resource::<AnimationHost>().init_resource::<AnimationEditorState>();
+    install_base_mesh_sync(&mut app);
     app.world_mut().resource_mut::<AnimationEditorState>().playing = true;
 
     press(&mut app, KeyCode::Tab);
@@ -385,7 +335,7 @@ fn pending_scene_entry_preserves_initial_tool_until_switch_or_escape() {
         }
     };
     app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Move;
-    app.world_mut().resource_mut::<MeshEditState>().scene_entry = Some((entry.clone(), ViewportMode::Move));
+    app.world_mut().resource_mut::<MeshEditState>().pending_entry = Some((EntrySource::Scene(entry.clone()), ViewportMode::Move));
     fixture::step(&mut app, node, Vec2::ZERO);
     assert!(app.world().resource::<MeshEditState>().pending_scene_entry().is_some());
     assert_eq!(app.world().resource::<ViewportModeState>().mode, ViewportMode::Move);
@@ -395,29 +345,39 @@ fn pending_scene_entry_preserves_initial_tool_until_switch_or_escape() {
     assert!(app.world().resource::<MeshEditState>().pending_scene_entry().is_none());
 
     app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Move;
-    app.world_mut().resource_mut::<MeshEditState>().scene_entry = Some((entry, ViewportMode::Move));
+    app.world_mut().resource_mut::<MeshEditState>().pending_entry = Some((EntrySource::Scene(entry.clone()), ViewportMode::Move));
     press(&mut app, KeyCode::Escape);
     fixture::step(&mut app, node, Vec2::ZERO);
     assert!(app.world().resource::<MeshEditState>().pending_scene_entry().is_none());
     assert_eq!(app.world().resource::<ViewportModeState>().mode, ViewportMode::Move);
+
+    // 场景暂时没有可见节点也要核对作者修订，不能在旧请求上等待到另一版对象。
+    app.world_mut().resource_mut::<MeshEditState>().pending_entry = Some((EntrySource::Scene(entry), ViewportMode::Move));
+    app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1;
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(!app.world().resource::<MeshEditState>().entering());
 }
 
 #[test]
 fn shared_vertex_masks_and_kind_conversion_preserve_real_topology() {
-    assert_eq!(selected_vertices(MeshElementKind::Edge, 1), 0b00000011); // 第一条 X 向棱共用两个逻辑顶点。
-    let face = element_vertices(MeshElementKind::Face, 1);
-    assert_eq!(face.count_ones(), 4);
-    let vertex_selection =
-        selection_for_kind(MeshElementKind::Face, MeshElementKind::Vertex, 1 << 1);
-    assert_eq!(vertex_selection as u64, face);
-    assert_eq!(
-        selection_for_kind(
-            MeshElementKind::Vertex,
-            MeshElementKind::Face,
-            vertex_selection
-        ),
-        1 << 1
-    );
+    let (mut app, _, node) = app();
+    enter_empty(&mut app, node);
+    let mesh = mesh(&app);
+    let face = MeshSelection::single(1);
+    let points = mesh.convert_selection(MeshElementKind::Face, MeshElementKind::Vertex, &face);
+    assert_eq!(points.len(), 4);
+    assert_eq!(mesh.convert_selection(MeshElementKind::Vertex, MeshElementKind::Face, &points), face);
+    let edges = mesh.convert_selection(MeshElementKind::Vertex, MeshElementKind::Edge, &points);
+    let mut pair = MeshSelection::default();
+    let first = edges.iter().next().unwrap();
+    pair.insert(first);
+    pair.insert(edges.iter().find(|&i| mesh.edges()[i].iter().all(|v| !mesh.edges()[first].contains(v))).unwrap());
+    let mut state = app.world_mut().resource_mut::<MeshEditState>();
+    state.kind = MeshElementKind::Edge;
+    state.selected = pair.clone();
+    press(&mut app, KeyCode::Digit2);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().selected.same_snapshot(&pair));
 }
 
 #[test]
@@ -425,45 +385,40 @@ fn world_delta_uses_inverse_root_transform_and_zero_delta_keeps_parametric_form(
     let mut before = record();
     before.yaw_degrees = 90.0;
     before.scale = [2.0, 3.0, 4.0];
-    assert_eq!(
-        translated_record(&before, &0xff.into(), Vec3::ZERO).unwrap(),
-        before
-    );
-    let vertices = world_vertices(&before).unwrap();
-    let after = translated_record(&before, &(1 << 7).into(), Vec3::new(0.25, 0.5, -0.75)).unwrap();
-    let moved = world_vertices(&after).unwrap();
-    assert!((moved[7] - vertices[7] - Vec3::new(0.25, 0.5, -0.75)).length() < 0.002);
-    for i in 0..7 {
-        assert_eq!(moved[i], vertices[i]);
-    }
-    assert_eq!(after.translation, before.translation);
-    assert_eq!(after.scale, before.scale);
-    assert_eq!(after.yaw_degrees, before.yaw_degrees);
+    use super::operation_preview::ElementTransform;
+    let (mut app, _, node) = app_with_record(before.clone());
+    enter_empty(&mut app, node);
+    let mesh = mesh(&app);
+    let state = app.world().resource::<MeshEditState>();
+    let source = state.target.as_ref().unwrap().draft().source;
+    let move_by = |delta| {
+        let (points, transforms) = source.transform(&mesh, &MeshSelection::single(7),
+            ElementTransform::Move(delta), &[]).unwrap();
+        source.position_change(points, transforms).unwrap().edit_document(
+            &state.scene_document.as_ref().unwrap().document, source.node, source.mesh,
+            &std::sync::atomic::AtomicBool::new(false)).unwrap()
+    };
+    assert!(move_by(Vec3::ZERO).is_none());
+    let delta = Vec3::new(0.25, 0.5, -0.75);
+    let after = move_by(delta).unwrap();
+    let (_, moved) = super::native_source::NativeSource::from_document(&after, source.origin.clone(),
+        source.node, source.world, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    assert!((moved.vertices[7] - mesh.vertices[7] - delta).length() < 0.00001);
+    assert_eq!(&moved.vertices[..7], &mesh.vertices[..7]);
+    assert_eq!(current(&app), &before);
 }
 
 #[test]
 fn back_vertices_and_edges_are_occluded_by_nearest_real_face() {
-    let (app, _, _) = app();
+    let (mut app, _, node) = app();
+    enter_empty(&mut app, node);
     let camera = fixture::camera(&app);
-    let vertices = world_vertices(&record()).unwrap();
-    let center = Vec3::from_array(record().translation);
-    let ray = camera.ray(camera.project(center).unwrap()).unwrap();
-    let (face, distance) = nearest_face(ray, &vertices).unwrap();
+    let mesh = mesh(&app);
+    let center = camera.project(Vec3::from_array(record().translation)).unwrap();
+    let (face, distance) = mesh.nearest_face(camera.ray(center).unwrap()).unwrap();
     assert!(distance > 0.0);
-    assert!(face == 4 || face == 5);
-    let visible = (0..8)
-        .filter(|&i| visible_point(camera, vertices[i], &vertices))
-        .count();
-    assert_eq!(visible, 4);
-    assert_eq!(
-        pick_element(
-            MeshElementKind::Face,
-            camera,
-            camera.project(center).unwrap(),
-            &vertices
-        ),
-        Some(face)
-    );
+    assert_eq!(mesh.vertices.iter().filter(|&&p| mesh.visible(camera, p)).count(), 4);
+    assert_eq!(mesh.pick(MeshElementKind::Face, camera, center), Some(face));
 }
 
 #[test]
@@ -486,23 +441,11 @@ fn true_input_preview_keeps_draft_and_commit_writes_one_complete_history() {
             .undo
             .is_empty()
     );
-    let candidate = app
-        .world()
-        .resource::<MeshEditState>()
-        .movement
-        .as_ref()
-        .unwrap()
-        .preview.scene().unwrap()
-        .clone();
-    assert_ne!(candidate.asset_target, before.asset_target);
+    let candidate = preview_mesh(&app);
+    assert_ne!(candidate.vertices, mesh(&app).vertices);
     press(&mut app, KeyCode::Enter);
-    fixture::step(&mut app, node, Vec2::new(0.025, 0.0));
-    assert_eq!(current(&app), &candidate);
-    let session = app.world().resource::<EditorAuthoringSession>();
-    assert_eq!(session.undo.len(), 1);
-    assert!(
-        matches!(&session.undo[0],EditorCommand::PlacementChanged{before:old,after:new,..} if old==&before && new==&candidate)
-    );
+    step_until_ready(&mut app, node, Vec2::new(0.025, 0.0));
+    assert_committed(&app, &before, &candidate);
     assert!(app.world().resource::<SceneEditorState>().dirty);
     fixture::step(&mut app, node, Vec2::new(0.025, 0.0));
     assert_eq!(
@@ -598,7 +541,7 @@ fn alt_tab_cancels_mesh_gestures_and_keeps_edit_selection() {
         let state = app.world().resource::<MeshEditState>();
         assert!(state.moving());
         if let Some(movement) = &state.movement {
-            assert_ne!(movement.preview.scene().unwrap().asset_target, before.asset_target);
+            assert!(movement.preview.change.is_some());
         }
 
         // 失焦会释放 Bevy 缓存的按键，失焦同帧的确认和鼠标松手仍不能采用手势。
@@ -756,13 +699,13 @@ fn real_animation_timeline_blocks_mesh_shortcuts_on_first_press_and_release() {
 
     for already_editing in [false, true] {
         let (mut app, _, node) = app();
+        let lane = crate::ui::asset_preview::animation::tests::install_timeline_input_for_tests(&mut app);
         if already_editing {
             enter(&mut app, node);
         }
         assert!(!app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked(),
             "空闲网格会话已走完真实静默帧，不应伪造公共门来制造交互路径");
         let before = current(&app).clone();
-        let lane = crate::ui::asset_preview::animation::tests::install_timeline_input_for_tests(&mut app);
         assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::Scene,
             "右侧动画属性与中央场景页可同时可见");
         app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(node).unwrap().cursor_over = false;
@@ -801,9 +744,10 @@ fn real_element_click_and_shift_click_select_shared_vertices_without_object_hist
     let (mut app, _, node) = app();
     enter_empty(&mut app, node);
     let camera = fixture::camera(&app);
-    let vertices = world_vertices(current(&app)).unwrap();
-    let visible = (0..8)
-        .filter(|&i| visible_point(camera, vertices[i], &vertices))
+    let mesh = mesh(&app);
+    let vertices = &mesh.vertices;
+    let visible = (0..vertices.len())
+        .filter(|&i| mesh.visible(camera, vertices[i]))
         .collect::<Vec<_>>();
     assert!(visible.len() >= 2);
     for (ordinal, &index) in visible.iter().take(2).enumerate() {
@@ -839,9 +783,7 @@ fn wall_gesture_reuses_the_boundary_draw_pool_without_touching_placement_or_coll
     use feathrise_scene_content::{SceneBoundariesAsset, SceneBoundaryPath, SceneBoundaryRole, SCENE_SCHEMA_VERSION};
 
     let (mut app, root, node) = app();
-    // 无窗口夹具不安装相机插件，补齐正式 VisibilityPlugin 为 Mesh3d 注册的依赖，供墙面池复用和回收实体。
-    app.register_required_components::<Mesh3d, Visibility>()
-        .init_resource::<Assets<bevy::gizmos::GizmoAsset>>()
+    app.init_resource::<Assets<bevy::gizmos::GizmoAsset>>()
         .init_resource::<bevy::gizmos::config::GizmoConfigStore>()
         .init_gizmo_group::<SceneEditorBrushGizmos>()
         .init_resource::<BoundaryEditState>()
@@ -1022,79 +964,51 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
             .is_none()
     );
     fixture::step(&mut app, node, Vec2::new(-0.3, -0.3));
-    assert_eq!(
-        app.world()
-            .resource::<MeshEditState>()
-            .movement
-            .as_ref()
-            .unwrap()
-            .preview.scene().unwrap().clone(),
-        before
-    );
+    assert!(app.world().resource::<MeshEditState>().movement.as_ref().unwrap().preview.change.is_none());
     app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(toolbar).unwrap().cursor_over = false;
     app.world_mut().resource_mut::<ViewportModeState>().pointer_over_controls = true;
     fixture::step(&mut app, node, Vec2::ZERO);
-    assert_eq!(
-        app.world()
-            .resource::<MeshEditState>()
-            .movement
-            .as_ref()
-            .unwrap()
-            .preview.scene().unwrap().clone(),
-        before
-    );
+    assert!(app.world().resource::<MeshEditState>().movement.as_ref().unwrap().preview.change.is_none());
     fixture::step(&mut app, node, Vec2::new(0.03, 0.01));
-    let preview = app
-        .world()
-        .resource::<MeshEditState>()
-        .movement
-        .as_ref()
-        .unwrap()
-        .preview.scene().unwrap()
-        .clone();
-    assert_ne!(preview, before);
+    let preview = preview_mesh(&app);
+    assert_ne!(preview.vertices, mesh(&app).vertices);
     app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(toolbar).unwrap().cursor_over = true;
     app.world_mut().resource_mut::<ViewportModeState>().pointer_over_controls = false;
     fixture::step(&mut app, node, Vec2::new(-0.4, -0.4));
-    assert_eq!(
-        app.world()
-            .resource::<MeshEditState>()
-            .movement
-            .as_ref()
-            .unwrap()
-            .preview.scene().unwrap().clone(),
-        preview
-    );
+    assert_eq!(preview_mesh(&app).vertices, preview.vertices);
     request(&mut app, MeshEditAction::Confirm);
-    fixture::step(&mut app, node, Vec2::new(-0.4, -0.4));
-    assert_eq!(current(&app), &preview);
-    assert_eq!(
-        app.world().resource::<EditorAuthoringSession>().undo.len(),
-        1
-    );
+    step_until_ready(&mut app, node, Vec2::new(-0.4, -0.4));
+    assert_committed(&app, &before, &preview);
 }
 
 #[test]
 fn moving_edges_and_faces_can_continue_past_a_collapsed_position() {
     for kind in [MeshElementKind::Edge, MeshElementKind::Face] {
         let (mut app, _, node) = app();
+        app.world_mut().resource_mut::<SceneEditorState>().orthographic = true;
         enter(&mut app, node);
         let before = current(&app).clone();
         request(&mut app, MeshEditAction::Kind(kind));
         fixture::step(&mut app, node, Vec2::ZERO);
-        let mesh = world_mesh(&before).unwrap();
-        let index = if kind == MeshElementKind::Edge {
-            mesh.edges().iter().position(|e| *e == [3, 7]).unwrap()
-        } else { 1 };
+        let mesh = mesh(&app);
+        // 原生图元按面角出现顺序编号。选择右上棱或右侧面，避免依赖创建参数的八点顺序。
+        let center = Vec3::from_array(before.translation);
+        let index = (0..mesh.count(kind)).find(|&index| {
+            let points = mesh.selected_vertices(kind, &MeshSelection::single(index));
+            points.iter().all(|p| mesh.vertices[p].x > center.x &&
+                (kind == MeshElementKind::Face || mesh.vertices[p].y > center.y))
+        }).unwrap();
         app.world_mut().resource_mut::<MeshEditState>().selected = MeshSelection::single(index);
         let camera = fixture::camera(&app);
-        let selected = mesh.element_mask(kind, index);
-        let origin = selection_center(&world_vertices(&before).unwrap(), &selected).unwrap();
+        let selected = mesh.selected_vertices(kind, &MeshSelection::single(index));
+        let origin = selection_center(&mesh.vertices, &selected).unwrap();
         let at = |distance| camera.project(origin - Vec3::X * distance).unwrap();
         request(&mut app, MeshEditAction::Move);
         fixture::step(&mut app, node, at(0.0));
 
-        // 精确落在对边上会压扁三角，确认不能把上一帧当成这个落点提交。
+        // 原生浮点网格不量化坐标。用真实轴约束和临时吸附确保恰好落在对边上。
+        press(&mut app, KeyCode::KeyX);
+        press(&mut app, KeyCode::ControlLeft);
         fixture::step(&mut app, node, at(1.0));
         fixture::step(&mut app, node, at(2.0));
         assert!(!app.world().resource::<MeshEditState>().movement.as_ref().unwrap().valid);
@@ -1106,15 +1020,13 @@ fn moving_edges_and_faces_can_continue_past_a_collapsed_position() {
 
         // 同一手势穿过对面后，允许提交有向体积相消或为负的网格。
         fixture::step(&mut app, node, at(4.0));
-        let (preview, valid) = app.world().resource::<MeshEditState>().scene_preview_for_validation().unwrap();
-        assert!(valid);
-        let expected = translated_record(&before, &selected, Vec3::NEG_X * 4.0).unwrap();
-        assert_eq!(preview, &expected);
+        let expected = preview_mesh(&app);
+        for index in selected.iter() {
+            assert!((expected.vertices[index] - mesh.vertices[index] + Vec3::X * 4.).length() < 0.001);
+        }
         request(&mut app, MeshEditAction::Confirm);
-        fixture::step(&mut app, node, at(4.0));
-        assert!(!app.world().resource::<MeshEditState>().moving());
-        assert_eq!(current(&app), &expected);
-        assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
+        step_until_ready(&mut app, node, at(4.0));
+        assert_committed(&app, &before, &expected);
     }
 }
 

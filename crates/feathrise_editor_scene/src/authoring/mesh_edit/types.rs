@@ -1,4 +1,4 @@
-//! 编辑元素、操作工具、固定选择位集与单次变换的冻结身份。
+//! 编辑元素、操作工具、动态选区与单次变换的冻结身份。
 
 use super::{mesh_geometry::WorldMesh, native_source::{NativeOrigin, NativeSource}, selection::MeshSelection, topology_ops::{SubdivisionCorner, SubdivisionOptions}};
 use crate::viewport::{modes::ViewportMode, placement_move::{MoveCamera, MoveHandle}};
@@ -21,18 +21,6 @@ impl MeshElementKind {
             Self::Edge => "边",
             Self::Face => "面",
         }
-    }
-    #[cfg(test)]
-    pub(super) fn count(self) -> usize {
-        match self {
-            Self::Vertex => 8,
-            Self::Edge => 12,
-            Self::Face => 6,
-        }
-    }
-    #[cfg(test)]
-    pub(super) fn all(self) -> MeshSelection {
-        MeshSelection::all(self.count())
     }
 }
 
@@ -140,6 +128,19 @@ pub(crate) enum PaintAction {
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MeshEditTool;
 
+/// 只保留用户明确选择的来源。场景需要实例身份，文件加载中可能尚未生成显示实体。
+pub(super) enum EntrySource {
+    Scene(super::native_source::SceneNativeEntry),
+    File(FileSelection),
+}
+
+#[derive(Clone)]
+pub(super) struct FileSelection {
+    pub binding: crate::ui::asset_preview::gltf_tree::TreeItemBinding,
+    pub node: usize,
+    pub document: Option<Arc<feathrise_editor_animation_model::data::AnimationDocument>>,
+}
+
 /// 一个状态机持有不同来源的冻结身份，读取及提交由各自作者事务处理。
 #[derive(Clone)]
 pub(super) enum EditTarget {
@@ -199,6 +200,8 @@ pub(super) struct PendingCommit {
 pub(super) enum CommitReceipt {
     /// 主场景就地提交，外链网格还需要等到对应的请求回执。
     Scene { request: Option<u64>, expected: crate::authoring::source_glbs::SourceGlbEdits },
+    /// 文件任务完成后保留实际采用的工作文档，避免把迟到的选区套到下一笔修改上。
+    PendingFile(Arc<feathrise_editor_animation_model::data::AnimationDocument>),
     File(Arc<feathrise_editor_animation_model::data::AnimationDocument>),
 }
 
@@ -238,7 +241,6 @@ pub(super) struct WaitingSourceStart {
 
 /// 资源事件收口前只冻结选择意图；完整来源复验后才公布结果。
 pub(super) struct WaitingSourcePick {
-    pub entry: super::native_source::SceneNativeEntry,
     pub mesh: Arc<WorldMesh>,
     pub original: MeshSelection,
     pub proposed: MeshSelection,

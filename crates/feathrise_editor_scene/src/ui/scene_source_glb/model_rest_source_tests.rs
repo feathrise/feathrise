@@ -5,7 +5,7 @@ use super::*;
 use crate::authoring::{
     EditorAuthoringSession,
     source_glbs::{
-        self, SourceGlbEdits, NativeChange, SourceGlbOperation, SourceGlbTarget, SourceNodeAddress,
+        self, SourceGlbEdits, NativeChange, SourceGlbTarget, SourceNodeAddress, surface::{MeshCommitKind, open_node_fixture},
         SourcePrimitivePositionEdit,
     },
 };
@@ -224,28 +224,23 @@ impl DraftFixture {
                 path: structure.node_path_in_scene(0, 0).unwrap().into(),
             }),
         };
-        let (mesh, primitives, hash) =
+        let (mesh, primitives, _) =
             source_glbs::read_mesh(&folder, &target, &fixture.edits).unwrap();
         let (positions, indices) = &primitives[0];
         let mut moved = positions.clone();
         moved[0] += Vec3::X * 0.125;
-        let edits = SourceGlbOperation::Mesh {
-            expected_hash: hash,
-            expected_mesh: mesh,
-            change: NativeChange::Positions(vec![SourcePrimitivePositionEdit {
-                primitive: 0,
-                expected_positions: positions.clone().into(),
-                expected_indices: indices.clone().into(),
-                positions: moved.clone().into(),
-                local_linear: Mat3::IDENTITY,
-                affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default(),
-            }]
-            .into()),
-        };
-        fixture.edits = source_glbs::edit(&folder, &fixture.edits, target, edits)
-            .unwrap()
-            .unwrap()
-            .0;
+        let change = NativeChange::Positions(vec![SourcePrimitivePositionEdit {
+            primitive: 0,
+            expected_positions: positions.clone().into(),
+            expected_indices: indices.clone().into(),
+            positions: moved.clone().into(),
+            local_linear: Mat3::IDENTITY,
+            affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default(),
+        }].into());
+        let scene = open_node_fixture(&folder, &fixture.edits, &target).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let next = change.edit_document(&scene.document, scene.node, mesh, &cancel).unwrap().unwrap();
+        fixture.edits = bevy::tasks::block_on(scene.commit_document(&folder, &cancel, next, MeshCommitKind::Geometry)).unwrap().after;
         let edited = fixture.edits.version(&name).unwrap();
         assert_eq!(
             edited

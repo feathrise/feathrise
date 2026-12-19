@@ -21,8 +21,8 @@ pub(in crate::viewport::modes) fn install(app: &mut App) {
 pub(crate) fn quick_angle_drag(app: &mut App) -> Option<MeshEditAction> {
     use bevy::{camera::NormalizedRenderTarget, picking::{backend::HitData,
         events::{Pointer, PointerDrag, PointerDragStart, PointerPress}, hover::PointerCaptureMap,
-        pointer::{Location, PointerButton, PointerId}}, ui_widgets::SliderPlugin};
-    app.add_plugins(SliderPlugin).init_resource::<PointerCaptureMap>().init_resource::<UiScale>();
+        pointer::{Location, PointerButton, PointerId}}};
+    app.init_resource::<PointerCaptureMap>().init_resource::<UiScale>();
     install(app);
     let world = app.world_mut();
     let entity = world.spawn((AngleTrack, Node::default(), InheritedVisibility::VISIBLE,

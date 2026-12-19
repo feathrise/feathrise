@@ -276,6 +276,7 @@ pub(super) fn close_all_tabs(
     mut unmodified_requests: MessageReader<CloseUnmodifiedAssetTabs>,
     mut documents: ResMut<DocumentState>,
     animation: Option<Res<super::super::AnimationEditorState>>,
+    mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     mut media: ResMut<AssetPreviewWorkspace>,
     mut workspace: ResMut<PresetWorkspaceState>,
     mut editor: ResMut<SceneEditorState>,
@@ -306,6 +307,7 @@ pub(super) fn close_all_tabs(
                 .as_ref()
                 .is_some_and(|state| state.has_unsaved_draft(documents.asset_root(), path)
                     || state.has_pending_geometry(documents.asset_root(), path))
+                || mesh.as_ref().is_some_and(|state| state.committing_file(documents.asset_root(), path))
         })
     };
     if !all && previous_document_count == documents.tab_count() && !had_media {

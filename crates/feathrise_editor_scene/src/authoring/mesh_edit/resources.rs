@@ -50,7 +50,7 @@ impl PartialEq for ValidationMesh {
 #[derive(Resource, Default)]
 pub(crate) struct MeshEditState {
     pub(crate) request: Option<MeshEditAction>,
-    pub(super) scene_entry: Option<(super::native_source::SceneNativeEntry, ViewportMode)>,
+    pub(super) pending_entry: Option<(EntrySource, ViewportMode)>,
     pub(crate) kind: MeshElementKind,
     pub(crate) symmetry_x: bool,
     pub(crate) proportional: Proportional,
@@ -68,7 +68,9 @@ pub(crate) struct MeshEditState {
     pub(super) inspection: Option<super::modeling::Inspection>,
     pub(super) world_mesh: Option<Arc<WorldMesh>>,
     pub(super) jobs: MeshEditJobs,
-    pub(super) pivot: Option<(MeshElementKind, MeshSelection, Option<Vec3>)>,
+    pub(super) save_file_after_commit: bool,
+    pub(super) pivot: Option<super::selection_geometry::SelectionGeometry>,
+    pub(super) pending_selection: Option<super::selection_geometry::PendingSelection>,
     pub(super) hover: Option<usize>,
     pub(super) handle_hover: Option<MoveHandle>,
     pub(super) movement: Option<ElementMove>,
@@ -94,25 +96,12 @@ pub(crate) struct MeshEditState {
 }
 
 impl MeshEditState {
-    /// 候选调度测试使用同一真实目标状态，而不伪造已显示凭据。
-    #[cfg(test)]
-    pub(crate) fn set_model_target_for_test(&mut self,
-        document: Arc<feathrise_editor_animation_model::data::AnimationDocument>,
-        root: Entity, node: usize, entity: Entity, world: Mat4) {
-        let path = document.source_path();
-        let binding = crate::ui::asset_preview::gltf_tree::TreeItemBinding {
-            asset_root: path.parent().unwrap().to_path_buf(), path: path.file_name().unwrap().to_string_lossy().into_owned(),
-            tab: 1, revision: 1, generation: 1,
-        };
-        self.target = Some(EditTarget::Native(NativeTarget {
-            origin: super::native_source::NativeOrigin::Asset { binding, document, viewport: ViewportHost::Asset },
-            root, node, entity, world, source: None, pending_commit: None,
-        }));
-    }
-
     /// 待进入意图不会隐式启动编辑；投影只为这次明确请求准备同源基础画面。
     pub(crate) fn pending_scene_entry(&self) -> Option<&super::native_source::SceneNativeEntry> {
-        self.scene_entry.as_ref().map(|(entry, _)| entry)
+        match &self.pending_entry.as_ref()?.0 {
+            EntrySource::Scene(entry) => Some(entry),
+            EntrySource::File(_) => None,
+        }
     }
 
     /// 工具栏只读已进入编辑的场景来源，避免为文件名复制草稿和实例票据。
@@ -151,21 +140,29 @@ impl MeshEditState {
 
     pub(crate) fn native_scene_base(&self) -> Option<super::native_source::SceneNativeEntry> {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
-        let super::native_source::NativeOrigin::Scene { object, source, edits, hash } = &target.origin else { return None; };
-        // 表面修改替换真实实例期间，不能给尚未认领的根派发投影。
-        if target.root == Entity::PLACEHOLDER && target.entity == Entity::PLACEHOLDER { return None; }
-        Some(super::native_source::SceneNativeEntry { object: object.clone(), source: source.clone(),
-            edits: edits.clone(), hash: hash.clone(), root: target.root, node: target.node,
-            entity: target.entity, world: target.world })
+        super::native_source::SceneNativeEntry::from_target(target)
     }
 
-    /// 外链网格的历史由场景事务异步接管，等待回执期间保留手势画面。
-    pub(crate) fn pending_scene_commit(&self) -> Option<u64> {
-        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
-        match &target.pending_commit.as_ref()?.receipt {
-            CommitReceipt::Scene { request, .. } => *request,
-            CommitReceipt::File(_) => None,
-        }
+    /// 确认一直受保护到原历史接管。此后重建画布和选区无需阻塞保存、关闭或切换场景。
+    pub(crate) fn committing(&self) -> bool {
+        self.jobs.waiting() == Some(JobKind::Commit) || matches!(&self.target,
+            Some(EditTarget::Native(target)) if matches!(target.pending_commit.as_ref().map(|pending| &pending.receipt),
+                Some(CommitReceipt::Scene { request: Some(_), .. } | CommitReceipt::PendingFile(_))))
+    }
+
+    pub(crate) fn committing_scene(&self) -> bool {
+        self.scene_document.is_some() && self.committing()
+    }
+
+    /// 文件文档还在计算第一笔候选时，工作区的保存游标可能仍显示为干净。
+    pub(crate) fn committing_file(&self, root: &std::path::Path, path: &str) -> bool {
+        self.committing() && matches!(&self.target, Some(EditTarget::Native(target))
+            if matches!(&target.origin, super::native_source::NativeOrigin::Asset { binding, .. }
+                if binding.asset_root == root && binding.path == path))
+    }
+
+    pub(crate) fn entering(&self) -> bool {
+        self.pending_entry.is_some()
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -251,7 +248,7 @@ impl MeshEditState {
     /// 场景候选只影响当前实例；确认后的画面由场景草稿版本驱动。
     pub(crate) fn native_scene_surface_candidate(&self) -> Option<super::native_source::SceneNativeSurfaceCandidate> {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
-        super::native_source::scene_surface_candidate(target, self.movement.as_ref()?)
+        super::native_source::scene_surface_candidate(target, self.movement.as_ref()?, self.scene_document.as_deref()?)
     }
 
     /// 平移沿用公共手势算好的源角坐标。确认由已显示的正式草稿生成唯一可提交的回执。
@@ -287,7 +284,7 @@ impl MeshEditState {
     /// 手势诊断只读取已保存的输入和任务状态，不启动工作或修改验收结果。
     #[cfg(feature = "validation")]
     pub(crate) fn validation_motion_status(&self) -> String {
-        let candidate = self.native_scene_surface_candidate().map(|candidate| candidate.ticket)
+        let candidate = self.native_scene_surface_candidate().map(|candidate| candidate.input.ticket)
             .or_else(|| self.native_surface_candidate().map(|candidate| candidate.ticket));
         let motion = self.movement.as_ref().map(|movement| {
             let (scene_edits, topology_edits) = match &movement.preview {
@@ -417,18 +414,6 @@ impl MeshEditState {
         self.display_selection().1.len()
     }
 
-    pub(super) fn selection_origin(&mut self, mesh: &WorldMesh) -> Option<Vec3> {
-        if let Some((kind, selection, origin)) = &self.pivot
-            && *kind == self.kind && selection.same_snapshot(&self.selected)
-        {
-            return *origin;
-        }
-        let origin = super::geometry::selection_center(
-            &mesh.vertices, &mesh.selected_vertices(self.kind, &self.selected),
-        );
-        self.pivot = Some((self.kind, self.selected.clone(), origin));
-        origin
-    }
 
     pub(crate) fn quad_preview(&self) -> Option<QuadPreview> {
         match self.movement.as_ref()?.topology? {
@@ -444,13 +429,6 @@ impl MeshEditState {
         }
     }
 
-    // 验收对照画面保留的候选与最新鼠标位置，落点越界时两者可以不同。
-    #[cfg(test)]
-    pub(crate) fn scene_preview_for_validation(&self) -> Option<(&feathrise_scene_content::ScenePlacementRecord, bool)> {
-        let movement = self.movement.as_ref()?;
-        Some((movement.preview.scene().ok()?, movement.valid))
-    }
-
     #[cfg(any(test, feature = "validation"))]
     pub(crate) fn subdivision_preview_for_validation(&self) -> Option<(SubdivisionOptions, ValidationMesh, bool)> {
         let options = self.subdivision_options()?;
@@ -458,40 +436,11 @@ impl MeshEditState {
         Some((options, ValidationMesh(movement.visual_mesh.clone()?), movement.valid))
     }
 
-    #[cfg(any(test, feature = "validation"))]
-    pub(crate) fn select_for_test(&mut self, kind: MeshElementKind, selected: u128) {
+    /// 选区与模式需要成对切换，不能复用前一个选区的支点。
+    pub(crate) fn set_elements(&mut self, kind: MeshElementKind, selected: MeshSelection) {
         self.kind = kind;
-        self.selected = selected.into();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn wait_for_scene_entry_for_test(&mut self, entry: super::native_source::SceneNativeEntry) {
-        self.scene_entry = Some((entry, ViewportMode::Select));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn start_entry_job_for_test(&mut self) {
-        // 实际任务已登记并等待主线程收取，不伪造鼠标手势或释放边沿。
-        self.jobs.submit(super::jobs::JobKind::Enter, || Err("测试任务结束".into()));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn activate_for_test(&mut self) {
-        let record = serde_json::from_value(serde_json::json!({
-            "id":"mesh-edit-ui-test","asset_path":"",
-            "asset_target":feathrise_scene_content::ScenePlacementAssetTarget::DEFAULT_CUBOID,
-            "translation":[0,0,0],"yaw_degrees":0,"scale":[1,1,1]
-        }))
-        .expect("UI 夹具使用合法内置记录");
-        self.target = Some(EditTarget::Scene(SceneTarget {
-            scene_id: feathrise_scene_content::SceneId::parse("MAP-mesh-edit-ui-test").unwrap(),
-            index: 0,
-            author_revision: 0,
-            structure_revision: 0,
-            record,
-            boundary: None, source: None,
-        }));
-        self.selected = self.kind.all();
+        self.selected = selected;
+        self.pivot = None;
     }
 }
 
