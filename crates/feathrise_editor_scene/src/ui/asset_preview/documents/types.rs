@@ -6,6 +6,7 @@ use std::{path::PathBuf, sync::Arc};
 /// 公共保存与历史按钮读取原文档状态，不建立第二份草稿或命令队列。
 #[derive(Clone, Copy)]
 pub(crate) struct UiDocumentCommandStatus {
+    pub mesh_confirming: bool,
     pub dirty: bool,
     pub undo: bool,
     pub redo: bool,
@@ -18,7 +19,7 @@ impl UiDocumentCommandStatus {
         use crate::types::EditorAction;
         self.blocked.or(match action {
             EditorAction::Save if self.saving => Some("文件任务进行中，请完成后再保存"),
-            EditorAction::Save if !self.dirty => Some("文档没有未保存改动"),
+            EditorAction::Save if !self.dirty && !self.mesh_confirming => Some("文档没有未保存改动"),
             EditorAction::Undo if !self.undo => Some("文档没有可撤销操作"),
             EditorAction::Redo if !self.redo => Some("文档没有可重做操作"),
             _ => None,

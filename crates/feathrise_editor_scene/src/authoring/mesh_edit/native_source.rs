@@ -86,25 +86,14 @@ impl NativeSurfaceCandidate {
     }
 }
 
-pub(super) fn placement_candidate(document: Arc<AnimationDocument>, root: Entity, movement: &super::types::ElementMove)
-    -> Option<NativeSurfaceCandidate> {
-    let source = &movement.preview.source;
-    Some(NativeSurfaceCandidate { document, node: source.node, entity: root, world: source.world,
-        ticket: movement.surface_ticket, mesh: source.mesh, change: movement.preview.change.clone()? })
-}
-
-fn native_candidate(document: Arc<AnimationDocument>, target: &super::types::NativeTarget,
+pub(super) fn native_candidate(document: Arc<AnimationDocument>, target: &super::types::NativeTarget,
     movement: &super::types::ElementMove) -> Option<NativeSurfaceCandidate> {
     let source = &movement.preview.source;
     if !source.origin.same_version(&target.origin) || source.node != target.node || source.world != target.world {
         return None;
     }
-    placement_candidate(document, target.entity, movement)
-}
-
-pub(super) fn surface_candidate(target: &super::types::NativeTarget, movement: &super::types::ElementMove) -> Option<NativeSurfaceCandidate> {
-    let NativeOrigin::Asset { document, .. } = &target.origin else { return None; };
-    native_candidate(document.clone(), target, movement)
+    Some(NativeSurfaceCandidate { document, node: source.node, entity: target.entity, world: source.world,
+        ticket: movement.surface_ticket, mesh: source.mesh, change: movement.preview.change.clone()? })
 }
 
 pub(crate) struct SceneNativeSurfaceCandidate {
@@ -114,6 +103,7 @@ pub(crate) struct SceneNativeSurfaceCandidate {
 
 pub(super) fn scene_surface_candidate(target: &super::types::NativeTarget, movement: &super::types::ElementMove,
     scene: &SurfaceDraft) -> Option<SceneNativeSurfaceCandidate> {
+    if scene.input.builtin().is_some() { return None; }
     let entry = SceneNativeEntry::from_target(target)?;
     if scene.node != entry.node || scene.hash != entry.hash || !scene.source.same_confirmed_address(&entry.source)
         || !scene.input.edits().same_working_copy(&entry.edits) { return None; }

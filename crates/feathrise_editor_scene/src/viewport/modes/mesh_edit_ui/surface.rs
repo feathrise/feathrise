@@ -214,8 +214,12 @@ fn controls(root: &mut ChildSpawnerCommands, font: &Handle<Font>) {
             for (label, action, width) in [
                 ("画笔", Brush, 58.), ("橡皮擦", Erase, 58.), ("填充", Fill, 58.), ("吸色", Sample, 58.),
                 ("笔径 −", Radius(-1), 58.), ("笔径 +", Radius(1), 58.), ("X 镜像", Mirror, 110.),
-                ("空白贴图", Blank, 110.), ("保存贴图", Save, 110.),
+                ("空白贴图", Blank, 110.),
             ] { add(tools, label, Action::Paint(action), width); }
+            // 贴图随所属文档保存，和顶栏共享按下时的文档绑定、确认排队和禁用条件。
+            let panel = tools.target_entity();
+            tools.commands().spawn_scene(crate::ui::scene::editor_button("保存贴图", crate::types::EditorAction::Save, 110.))
+                .insert(ChildOf(panel));
             tools.spawn((MeshEditInfo::PaintStatus, Text::default(), Pickable::IGNORE,
                 TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
                 TextColor(colors::TEXT_PRIMARY), Node { width: percent(100), ..default() }));

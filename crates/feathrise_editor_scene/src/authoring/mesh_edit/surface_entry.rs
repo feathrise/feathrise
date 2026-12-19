@@ -5,10 +5,6 @@ use super::super::{jobs::DocumentCommit, selection::{AssignedFaces, SelectionTra
 use feathrise_editor_animation_model::{data::GlbStructure, resources::MeshCommitKind};
 
 impl MeshEditState {
-    pub(in crate::authoring::mesh_edit) fn inline_surface(&self) -> bool {
-        self.scene_document.is_some()
-    }
-
     /// 所有权交给各自历史之前，共用有界任务和取消票据。空操作不会发布配方转换或选区。
     pub(in crate::authoring::mesh_edit) fn queue_document_edit(&mut self, session: &EditorAuthoringSession,
         documents: &DocumentState, kind: MeshCommitKind, transfer: SelectionTransfer,

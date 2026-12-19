@@ -93,6 +93,11 @@ impl SurfaceInput {
 
     pub fn edits(&self) -> &SourceGlbEdits { &self.before }
 
+    /// 首次转换前，场景中的直接图元仍由原配方生成。编辑身份来自展开后的文档。
+    pub fn builtin(&self) -> Option<(usize, &ScenePlacementRecord)> {
+        self.record.asset_target.is_builtin_mesh().then_some((self.index, &self.record))
+    }
+
     /// 仅物化目标的未保存几何，保留其他摆放的原始节点图及历史编辑。
     pub async fn open(self, root: &Path, world: Mat4, cancel: &AtomicBool) -> Result<SurfaceDraft, String> {
         if let Some(source) = self.target.clone() {

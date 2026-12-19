@@ -81,6 +81,10 @@ impl MeshEditExternalOwners<'_, '_> {
 #[derive(SystemParam)]
 pub(super) struct NativeContext<'w, 's> {
     pointer: ViewportPointer<'w, 's>,
+    media: Option<Res<'w, crate::ui::asset_preview::AssetPreviewWorkspace>>,
+    workspace: Option<Res<'w, feathrise_editor_core::PresetWorkspaceState>>,
+    preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewState>>,
+    sidebar: Option<Res<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
     animation: Option<ResMut<'w, crate::ui::asset_preview::AnimationEditorState>>,
     documents: Option<Res<'w, crate::ui::asset_preview::DocumentState>>,
     animation_host: Option<Res<'w, feathrise_editor_animation_model::host::AnimationHost>>,
@@ -96,7 +100,7 @@ pub(super) struct NativeContext<'w, 's> {
 
 const WAIT_CANVAS: &str = "正在等待 GLB 画布与草稿同步";
 const WAIT_ENTRY: &str = "正在准备网格，Tab 或 Esc 取消";
-const WAIT_NODE: &str = "正在等待选中节点与 GLB 草稿同步";
+const WAIT_NODE: &str = "正在等待选中节点与 GLB 草稿同步，Esc 取消等待";
 const EDIT_HINT: &str = "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象";
 
 impl WaitingSourcePick {
@@ -111,20 +115,29 @@ impl WaitingSourcePick {
     }
 }
 
+fn scene_target(session: &EditorAuthoringSession, index: usize, record: feathrise_scene_content::ScenePlacementRecord,
+    binding: SceneBinding) -> EditTarget {
+    EditTarget::Scene(SceneTarget {
+        scene_id: session.draft.as_ref().expect("选择来自当前草稿").scene_id.clone(),
+        index, author_revision: session.revision, structure_revision: session.placement_structure_revision,
+        record, binding, source: None,
+    })
+}
+
 fn target_is_current(
     target: &SceneTarget,
     editor: &SceneEditorState,
     session: &EditorAuthoringSession,
-    selected: Option<&(usize, feathrise_scene_content::ScenePlacementRecord)>,
+    selected: Option<(usize, &feathrise_scene_content::ScenePlacementRecord)>,
     wall: Option<(usize, &feathrise_scene_content::SceneBoundaryPath)>,
 ) -> bool {
     session.revision == target.author_revision
         && session.placement_structure_revision == target.structure_revision
         && editor.tool == EditorTool::Inspect
-        && if target.boundary.is_some() {
+        && if target.boundary().is_some() {
             wall.is_some_and(|(index, current)| index == target.index && current.id == target.record.id)
         } else {
-            selected.is_some_and(|(index, current)| *index == target.index && current == &target.record)
+            selected == Some((target.index, &target.record))
         }
         && session
             .draft
@@ -165,6 +178,28 @@ fn cancel_move(state: &mut MeshEditState, world: &mut EditWorld) {
 
 impl MeshEditState {
 
+    /// 已提交的事务在入口优先收回执，读取文档也有自己的票据。其余输入都属于原显示实例。
+    fn cancel_instance_input(&mut self, world: &mut EditWorld) {
+        if let Some(selection) = self.box_selection.take() { self.selected = selection.before; }
+        if self.jobs.waiting() != Some(JobKind::Enter) && (self.movement.is_some() || self.jobs.waiting().is_some()) {
+            cancel_move(self, world);
+        }
+        self.pending_selection = None;
+        self.waiting_pick = None;
+        self.sculpt_pending = None;
+        self.cancel_uv_drag();
+        self.surface.view.cancel_pick();
+        self.surface.paint.cancel();
+    }
+
+    fn reload(&mut self, session: &EditorAuthoringSession, context: &mut NativeContext,
+        editor: &mut SceneEditorState, world: &mut EditWorld, previous: Option<SelectionTransfer>) {
+        match self.load_document(session, context.documents.as_deref(), previous) {
+            Ok(()) => editor.status = "正在同步 GLB 草稿和网格选择".into(),
+            Err(reason) => { exit(self, world); editor.status = reason; }
+        }
+    }
+
     /// 首次提交和重做都等待真实节点认领，不能拿转换前的实体或画面继续编辑。
     fn bind_main_scene(&mut self, session: &EditorAuthoringSession, index: usize,
         selection: Option<SelectionTransfer>) -> bool {
@@ -186,7 +221,7 @@ impl MeshEditState {
 
     /// 跨过首次修改的撤销边界时，编辑模式和选择属于同一对象，底层来源在配方与场景节点间切换。
     pub(in crate::authoring) fn reload_scene_history(
-        &mut self, session: &EditorAuthoringSession, documents: Option<&crate::ui::asset_preview::DocumentState>,
+        &mut self, session: &EditorAuthoringSession,
         index: usize, previous: &feathrise_scene_content::ScenePlacementRecord, current: &feathrise_scene_content::ScenePlacementRecord,
     ) {
         let Some(draft) = &session.draft else { return; };
@@ -198,7 +233,9 @@ impl MeshEditState {
             Some(EditTarget::Scene(target)) if target.index == index && target.record == *previous => target.author_revision,
             Some(EditTarget::Native(target)) => {
                 let NativeOrigin::Scene { object, source, .. } = &target.origin else { return; };
-                if source.path != previous.asset_path || source.path != draft.placements_path()
+                let recipe = self.scene_document.as_ref().and_then(|scene| scene.input.builtin());
+                if recipe.map_or(source.path != previous.asset_path, |old| old != (index, previous))
+                    || source.path != draft.placements_path()
                     || !matches!(&object.key, crate::ui::scene_context_menu::SceneObjectKey::Placement { index: i, .. } if *i == index)
                 { return; }
                 object.revision
@@ -218,13 +255,7 @@ impl MeshEditState {
             self.bind_main_scene(session, index, previous);
             return;
         }
-        self.target = Some(EditTarget::Scene(SceneTarget {
-            scene_id: draft.scene_id.clone(), index, record: current.clone(), boundary: None, source: None,
-            author_revision: session.revision, structure_revision: session.placement_structure_revision,
-        }));
-        if let Err(reason) = self.load_document(session, documents, previous) {
-            self.jobs.submit(JobKind::Enter, move |_| Err(reason));
-        }
+        self.target = Some(scene_target(session, index, current.clone(), SceneBinding::Waiting(previous)));
     }
 }
 
@@ -323,42 +354,24 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         window_focused,
         pointer_over_ui,
         snapping,
-        selected,
         wall,
         scene_selection,
         scene_placement,
         indexing_placement,
-        save_pressed,
         save_key,
-        history_pressed,
+        history_keys,
     ) = {
         let context = inputs.p0();
-        let placement = viewport
-            .as_deref()
-            .and_then(|viewport| {
-                selected_record(
-                    &editor,
-                    &session,
-                    &context.browser,
-                    &context.candidates,
-                    viewport,
-                )
-            });
         let wall = crate::authoring::boundary::confirmed_path(&editor, &session, &context.candidates)
             .filter(|(_, wall)| wall.visible && (wall.surface.is_some() || wall.points.len() >= 2)
                 && viewport.as_ref().is_some_and(|view| view.framed_scene_id == editor.selected_scene_id));
-        let selected = placement.filter(|(_, record)| is_builtin_mesh(&record.asset_target))
-            .map(|(index, record)| (index, record.clone()));
         let scene_selection = context.browser.selection.clone();
         let scene_placement = context.browser.transform_placement_id().map(str::to_owned);
         let indexing_placement = !context.browser.placement_index_ready(session.placement_structure_revision);
         use feathrise_editor_core::EditorShortcutAction::{Redo, Save, Undo};
         let defaults = feathrise_editor_core::EditorKeyBindings::default();
         let bindings = context.preferences.as_ref().map_or(&defaults, |settings| &settings.editor_keybindings);
-        let pressed = |action| bindings.pressed(action, &keyboard, key_events.as_deref());
-        let save_pressed = pressed(Save);
-        let save_key = bindings.get(Save).map(|binding| binding.key);
-        let history_pressed = pressed(Undo) || pressed(Redo);
+        let pressed = |action| bindings.pressed_key(action, &keyboard, key_events.as_deref());
         let ready = if asset_host { context.asset_document_ready(&editor) } else { context.scene_document_ready(&editor) };
         let color_input = owners.p0().owns_color_input(context.numeric_field());
         (
@@ -369,18 +382,15 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
             context.window_focused(),
             context.pointer_over_ui(),
             context.snap_settings(),
-            selected,
             wall,
             scene_selection,
             scene_placement,
             indexing_placement,
-            save_pressed,
-            save_key,
-            history_pressed,
+            pressed(Save),
+            [pressed(Undo), pressed(Redo)],
         )
     };
     let mut state = inputs.p1();
-    state.placement_root = frame.placement_root;
     if let Some(textures) = owners.p1().textures.as_mut() {
         for picked in textures.read() { state.surface.collect_texture(picked); }
     }
@@ -431,7 +441,8 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
     let close_key = window_focused && state.active() && keyboard.just_pressed(KeyCode::F12);
     if close_key { keyboard.clear_just_pressed(KeyCode::F12); }
     // 松手即冻结后续命令。提交前继续推进原来的选区、落点和显示回执，不能跳进历史轮询。
-    let mut save_pressed = save_pressed;
+    let mut save_pressed = save_key.is_some();
+    let history_pressed = history_keys.iter().any(Option::is_some);
     if protected {
         let tab = window_focused && keyboard.just_pressed(KeyCode::Tab)
             && !keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft,
@@ -442,13 +453,27 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         if close_key && (context_ready || editor.close_requested) {
             next.close = !next.close;
         }
-        if window_focused && save_pressed && context_ready {
-            next.save = true;
-            if let Some(key) = save_key { keyboard.clear_just_pressed(key); }
-            save_pressed = false;
+        let owns_scene = state.owns_scene_command(editor);
+        if !owns_scene && state.command_scene().is_some() && !state.committing() {
+            // 还在等待显示的手势没有发出事务。真正切换场景后，它也无权取消新场景的关闭或保存。
+            state.after_confirmation = None;
+            exit(&mut state, &mut world);
+            return;
         }
-        if !asset_host && editor.save_requested {
-            next.save = true;
+        // 回执可能在本次输入中结束确认。先消费本帧旧历史快捷键，避免稍后的公共分派撤掉刚入栈的一笔。
+        if window_focused && (save_pressed || history_pressed) && context_ready && !field_owns_input
+            && if asset_host { owners.p1().file_command_status(&state).is_some_and(|status| status.blocked.is_none()) }
+                else { owns_scene }
+        {
+            for key in history_keys.into_iter().flatten() { keyboard.clear_just_pressed(key); }
+            if let Some(key) = save_key {
+                state.defer_save();
+                keyboard.clear_just_pressed(key);
+                save_pressed = false;
+            }
+        }
+        if owns_scene && editor.save_requested {
+            state.defer_save();
             editor.save_requested = false;
         }
         if state.committing() {
@@ -467,9 +492,11 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
     }
     let main_scene_locked = writes.as_deref().zip(session.draft.as_ref()).is_some_and(|(writes, draft)|
         writes.blocks_main_scene(draft));
+    let selected = frame.builtin_index.and_then(|index|
+        Some((index, session.draft.as_ref()?.placements.placements.get(index)?)));
     let active_blocker = state.target.as_ref().and_then(|target| match target {
         EditTarget::Native(target) => native_write_blocker(writes.as_deref(), &target.origin),
-        EditTarget::Scene(target) => (main_scene_locked && target.boundary.is_none()).then_some(BLENDER_FILE_BLOCKER),
+        EditTarget::Scene(target) => (main_scene_locked && target.boundary().is_none()).then_some(BLENDER_FILE_BLOCKER),
     }).or_else(|| {
         let entry = state.pending_scene_entry()?;
         writes.as_deref()?.write_blocker(&feathrise_editor_core::workspace_asset_root().join(&entry.source.path))
@@ -481,40 +508,26 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         editor.status = reason.into();
         return;
     }
-    if window_focused && asset_host && state.movement.is_some() && save_pressed && context_ready {
-        cancel_move(&mut state, &mut world);
-        editor.status = "已取消未确认的元素变换，继续保存此前确认的 GLB 修改".into();
-        return; // 保存键留给文件工作区，不将临时候选写入草稿。
-    }
-    if window_focused
-        && state.movement.is_some()
-        && save_pressed
-        && context_ready
-        && !session.saving
-        && !editor.save_requested
-        && batch.as_ref().is_none_or(|batch| !batch.busy())
-        && !asset_host
-        && state.target.as_ref().is_some_and(|target| match target {
-            EditTarget::Scene(target) => target_is_current(target, &editor, &session, selected.as_ref(), wall),
+    // 未确认预览先撤销，随后只保存原文档已有的修改。交回公共保存入口后鼠标释放门不能再吞掉这次按键。
+    if !protected && window_focused && !field_owns_input && state.movement.is_some() && let Some(key) = save_key {
+        let current = context_ready && state.target.as_ref().is_some_and(|target| match target {
+            EditTarget::Scene(target) => !asset_host && target_is_current(target, editor, &session, selected, wall),
             EditTarget::Native(target) => native_frame.is_some_and(|frame| frame.matches_target(target)),
-        })
-    {
-        cancel_move(&mut state, &mut world);
-        editor.save_requested = true;
-        if let Some(key) = save_key {
+        });
+        if current && (asset_host || !session.saving && !editor.save_requested && batch.as_ref().is_none_or(|batch| !batch.busy())) {
+            cancel_move(&mut state, &mut world);
             keyboard.clear_just_pressed(key);
+            editor.status = "已取消未确认的元素变换，正在保存此前确认的修改".into();
+            state.defer_save();
+            owners.p1().finish_confirmation(&mut state, &mut world, editor);
+            return;
         }
-        editor.status = "已取消未确认的元素变换，正在保存此前确认的场景修改".into();
-        return; // 复用已有保存请求，不把临时幽灵写入磁盘；释放帧的鼠标门不能吞掉已配置的保存键。
-    }
-    if window_focused && !asset_host && state.movement.is_some() && save_pressed
-        && matches!(state.target.as_ref(), Some(EditTarget::Native(target))
-            if matches!(&target.origin, NativeOrigin::Scene { .. }))
-    {
-        // 来源失效或保存暂不可用时也先撤掉候选；按键交回原保存系统处理。
-        exit(&mut state, &mut world);
-        editor.status = "已取消未确认的元素变换".into();
-        return;
+        if matches!(&state.target, Some(EditTarget::Native(_))) {
+            // 来源失效时也要撤掉候选，按键由当前工作区判定。
+            exit(&mut state, &mut world);
+            editor.status = "已取消未确认的元素变换".into();
+            return;
+        }
     }
     if !state.active() && guard.blocked() {
         return; // 数字捕获在松键帧已清空，公共门仍持有该次释放；只拦新会话，不能用自身预览的门取消自己。
@@ -560,6 +573,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         },
         _ => false,
     };
+    let builtin = state.scene_document.as_ref().and_then(|scene| scene.input.builtin());
     // 收放右栏或拖动分隔条只暂时占用鼠标。保留空闲网格的选区，仍核对文档、目标和模式。
     let pause_for_layout = layout_owns_mouse && !state.moving() && !state.surface.paint.drawing();
     // 保存冻结的是已确认草稿，保存期间不接受新手势，也不因磁盘基线换代丢掉选区。
@@ -571,7 +585,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
     // 原对象仍选中，结构索引在转换和撤销后异步换代。只等待相同修订的同一对象，期间不接收手势。
     if indexing_placement && !asset_host && context_ready && mode.mode == ViewportMode::Select
         && let Some(EditTarget::Scene(target)) = &state.target
-        && target.boundary.is_none() && target.author_revision == session.revision
+        && target.boundary().is_none() && target.author_revision == session.revision
         && target.structure_revision == session.placement_structure_revision
         && scene_placement.as_ref() == Some(&target.record.id)
         && session.draft.as_ref().is_some_and(|d| d.scene_id == target.scene_id
@@ -581,8 +595,14 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         && ((!available && !pause_for_layout)
             || mode.mode != ViewportMode::Select
             || !state.target.as_ref().is_some_and(|target| match target {
-                EditTarget::Scene(target) => !asset_host && target_is_current(target, &editor, &session, selected.as_ref(), wall),
-                EditTarget::Native(target) => if asset_host { frame.asset_target_current } else {
+                EditTarget::Scene(target) => !asset_host && target_is_current(target, editor, &session, selected, wall),
+                EditTarget::Native(target) => if asset_host { frame.asset_target_current }
+                else if let Some((index, record)) = builtin {
+                    // 关闭和切场景期间菜单已停用，已冻结的手势仍按原场景和作者版本推进。
+                    editor.tool == EditorTool::Inspect && selected == Some((index, record))
+                        && matches!(&target.origin, NativeOrigin::Scene { object, .. }
+                            if object.current_document(editor, &session))
+                } else {
                     native_frame.is_some_and(|frame| frame.node == target.node && target.origin.same_target(&frame.origin))
                         // 撤销首次表面修改后已是内置对象，同名选择不能再替代原生来源票据。
                         || native_frame.is_none() && selected.is_none() && scene_selection_current(target)
@@ -593,15 +613,34 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         editor.status = "点边面编辑已结束；未确认的元素变换已取消".into();
         return;
     }
-    // 只打开了配方而尚未改形时，保存其他内容也会重建主文件基线。旧文档不能承接下一笔修改。
-    if matches!(state.target, Some(EditTarget::Scene(_)))
-        && state.scene_document.as_ref().is_some_and(|doc| !doc.input.current(&session)) {
-        let previous = state.world_mesh.take().map(|mesh| SelectionTransfer::Reload(mesh, state.kind, state.selected.clone()));
-        state.scene_document = None;
-        if let Err(reason) = state.load_document(&session, owners.p1().documents.as_deref(), previous) {
-            exit(&mut state, &mut world);
-            editor.status = reason;
+    if let Some(EditTarget::Native(target)) = &state.target {
+        let changed = native_frame.is_some_and(|now|
+            !now.matches_target(target) && (!asset_host || now.projection != Projection::Canvas));
+        let stale = builtin.is_some() && state.scene_document.as_ref().is_some_and(|doc| !doc.input.current(&session));
+        if changed || stale {
+            let next = builtin.map(|(index, record)| (index, record.clone()));
+            let pending = target.pending_commit.as_ref().filter(|commit| native_frame.is_some_and(|now| commit.matches_frame(now)))
+                .map(|commit| commit.selection.clone());
+            state.cancel_instance_input(&mut world);
+            let previous = pending.or(state.world_mesh.take().map(|mesh|
+                SelectionTransfer::Reload(mesh, state.kind, state.selected.clone())));
+            state.scene_document = None;
+            if let Some((index, record)) = next {
+                state.target = Some(scene_target(&session, index, record, SceneBinding::Waiting(previous)));
+            } else {
+                state.target = Some(native_frame.expect("已核对新实例").target());
+                state.reload(&session, &mut owners.p1(), editor, &mut world, previous);
+                return;
+            }
         }
+    }
+    // 撤销与换根只迁移已确认的选区。待真实根和姿态就绪再读配方，不能用局部坐标猜测世界矩阵。
+    if let Some(EditTarget::Scene(target)) = state.target.as_mut()
+        && let SceneBinding::Waiting(selection) = &mut target.binding
+        && let Some(instance) = frame.builtin {
+        let previous = selection.take();
+        target.binding = SceneBinding::Reading(instance);
+        state.reload(&session, &mut owners.p1(), editor, &mut world, previous);
         return;
     }
     // 树菜单可直接操作当前网格。与相机导航一样只暂借输入，外部文件菜单和真正的目标失效仍由上面处理。
@@ -664,6 +703,14 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         return;
     }
     if !state.moving() && (save_pressed || history_pressed) { return; }
+    let waiting_for_instance = native_frame.is_none() && !state.editing_wall() && frame.builtin.is_none();
+    if (state.jobs.waiting() == Some(JobKind::Enter) || waiting_for_instance)
+        && (keyboard.just_pressed(KeyCode::Escape) || request == Some(MeshEditAction::Cancel)) {
+        keyboard.clear_just_pressed(KeyCode::Escape);
+        exit(&mut state, &mut world);
+        editor.status = "已取消等待，返回对象模式".into();
+        return;
+    }
     let intent = if protected { active::Intent::default() } else { active::Intent::read(request, &keyboard, modified) };
     let changing_selection = intent.changes(&state);
     let requested_transform = intent.requested_transform;
@@ -704,33 +751,6 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
     }
     let mut starting_while_waiting = false;
     let mut pointer_while_waiting = false;
-    if let (Some(EditTarget::Native(target)), Some(frame)) = (&state.target, native_frame) {
-        // 先交接新版本，未完成画面核验前不接受旧网格的输入。
-        if !frame.matches_target(target) && (!asset_host || frame.projection != Projection::Canvas) {
-            let pending = target.pending_commit.as_ref().filter(|commit| commit.matches_frame(frame))
-                .map(|commit| commit.selection.clone());
-            if state.moving() { cancel_move(&mut state, &mut world); }
-            state.cancel_uv_drag();
-            state.scene_document = None;
-            let previous = pending.or(state.world_mesh.take().map(|mesh|
-                SelectionTransfer::Reload(mesh, state.kind, state.selected.clone())));
-            let target = match state.target.as_mut() {
-                Some(EditTarget::Native(target)) => target,
-                _ => unreachable!(),
-            };
-            target.origin = frame.origin.clone();
-            target.root = frame.root;
-            target.entity = frame.entity;
-            target.world = frame.world;
-            target.pending_commit = None;
-            target.source = None;
-            match state.load_document(&session, owners.p1().documents.as_deref(), previous) {
-                Ok(()) => editor.status = "正在同步 GLB 草稿和网格选择".into(),
-                Err(reason) => { exit(&mut state, &mut world); editor.status = reason; }
-            }
-            return;
-        }
-    }
     if let Some(frame) = native_frame.filter(|_| state.active()) {
         // 同版来源仅等待事件冲刷时保留真实按键和指针起点；确认前不发布未核验的结果。
         let requested_pointer = request.is_none() && press_cursor.is_some() && !release_was_captured
@@ -767,9 +787,8 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
             editor.status = EDIT_HINT.into();
         }
     }
-    if native_frame.is_none() && (matches!(state.target, Some(EditTarget::Native(_)))
-        || state.scene_document.is_some() && matches!(state.target, Some(EditTarget::Scene(_)))) {
-        if state.moving() && state.jobs.waiting() != Some(JobKind::Enter) { cancel_move(&mut state, &mut world); }
+    if waiting_for_instance {
+        state.cancel_instance_input(&mut world);
         editor.status = WAIT_NODE.into();
         return;
     }
@@ -780,7 +799,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
     }
     let ready = state.jobs.poll();
     let Some(mesh) = state.world_mesh.clone() else {
-        active::accept_entry(&mut state, &session, editor, &mut world, ready);
+        active::accept_entry(&mut state, &session, editor, &mut world, frame.builtin, ready);
         return;
     };
     active::Interaction {

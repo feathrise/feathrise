@@ -145,7 +145,7 @@ fn assert_toolbar(app: &mut App, kind: MeshElementKind) {
     assert!(selection_caption, "正式工具栏必须回显实际元素选择计数");
     let mut expected = vec!["返回对象 Tab", "点 1", "边 2", "面 3", "全选 A", "框选 B"];
     if kind == MeshElementKind::Face { expected.push("挤出 E"); }
-    expected.push("更多");
+    expected.extend(["UV 与材质", "更多"]);
     assert_eq!(labels, expected);
 }
 
@@ -331,7 +331,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
         author_revision: 0,
         structure_revision: 0,
         record,
-        boundary: None, source: None,
+        binding: SceneBinding::Waiting(None), source: None,
     }));
     // 离屏夹具没有独立编辑器的资源绑定；控件展开后使用同一份 SDK 内嵌中文字体。
     app.update();

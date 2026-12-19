@@ -13,7 +13,7 @@ pub(super) use checks::Inspection;
 pub(super) use view::UvViewport;
 
 use self::{layout::Layout, view::{Pick, Projection}};
-use super::{MeshEditState, material_nodes::Graph, mesh_geometry::{NativeFaceSource, WorldMesh, uv::Report},
+use super::{MeshEditState, jobs::check_cancel, material_nodes::Graph, mesh_geometry::{NativeFaceSource, WorldMesh, uv::Report},
     native_source::NativeSource, selection::MeshSelection, types::UvMode};
 use bevy::{math::DVec2, prelude::*, tasks::{AsyncComputeTaskPool, Task, futures::check_ready}, window::PrimaryWindow};
 use feathrise_editor_animation_model::data::AnimationDocument;
@@ -38,9 +38,13 @@ struct Request {
 }
 
 impl Request {
+    fn same_content(&self, other: &Self) -> bool {
+        self.checking == other.checking && self.graph.ptr_eq(&other.graph)
+    }
+
     fn same_context(&self, other: &Self) -> bool {
-        self.graph.ptr_eq(&other.graph) && self.selected.same_snapshot(&other.selected)
-            && self.edges.same_snapshot(&other.edges) && self.checking == other.checking
+        self.same_content(other) && self.selected.same_snapshot(&other.selected)
+            && self.edges.same_snapshot(&other.edges)
             && self.size == other.size && self.radius == other.radius && self.mode == other.mode
             && self.pick == other.pick
     }
@@ -63,8 +67,9 @@ impl Request {
         layout: Option<Arc<Layout>>, existing: Option<Arc<Report>>, cancel: &AtomicBool)
         -> Result<Frame, String> {
         check_cancel(cancel)?;
-        if let Some(graph) = self.graph.upgrade() {
-            return Ok(Frame { image: graph.preview(), layout: None, report: None, rendered: self });
+        if !self.graph.ptr_eq(&Weak::new()) {
+            let graph = self.graph.upgrade().ok_or("材质节点已切换")?;
+            return Ok(Frame { image: graph.preview(cancel)?, layout: None, report: None, rendered: self });
         }
         let layout = match layout {
             Some(data) => data,
@@ -75,16 +80,14 @@ impl Request {
             let selected = pick::select(&layout, mesh, projection, &self, pick, cancel)?;
             if pick.mode == UvMode::Edge { self.edges = selected; } else { self.selected = selected; }
         }
-        let faces = mesh.source_faces();
-        let report = self.checking.then(|| existing.unwrap_or_else(||
-            Arc::new(Report::analyze(faces, &source.primitives, &layout.uv).editing_faces(mesh))));
+        let report = match (self.checking, existing) {
+            (false, _) => None,
+            (true, Some(report)) => Some(report),
+            (true, None) => Some(Arc::new(Report::analyze(mesh, &source.primitives, &layout.uv, cancel)?)),
+        };
         let image = draw::draw(&layout, mesh, projection, &self, report.as_deref(), cancel)?;
         Ok(Frame { image, layout: Some(layout), report, rendered: self })
     }
-}
-
-fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
-    if cancel.load(Ordering::Relaxed) { Err("UV 视口已切换".into()) } else { Ok(()) }
 }
 
 struct Frame {
@@ -107,19 +110,28 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    /// 先撤销发布资格，原任务直到真正返回才让出后台槽。切换检查或节点不改变几何选区。
+    fn cancel_render(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        self.request = None;
+        self.image = default();
+    }
+
     fn bind(&mut self, view: &mut UvViewport, source: Weak<NativeSource>, mesh: Weak<WorldMesh>) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel_render();
         self.source = source;
         self.mesh = mesh;
         self.layout = None;
-        self.image = default();
-        self.request = None;
         self.waiting_pick = None;
         view.invalidate();
     }
 
-    /// 前一帧绘制还占用后台槽时，从首次排队起就绑定原选区。期间 A 全选等操作优先。
-    fn retain_pick(&mut self, input: &Request) -> bool {
+    /// 切换检查或节点时取消旧图。选区变化仅撤回不再匹配的拾取，保留在途检查。
+    fn prepare_input(&mut self, input: &Request) -> bool {
+        if self.request.as_ref().is_some_and(|r| !r.same_content(input)) {
+            self.cancel_render();
+        }
+        // 前一帧绘制还占用后台槽时，从首次排队起就绑定原选区。期间 A 全选等操作优先。
         let waiting = self.waiting_pick.take();
         if input.pick.is_none() { return true; }
         if waiting.is_some_and(|old| old.pick == input.pick && !old.same(input)) { return false; }
@@ -173,7 +185,8 @@ pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<A
     window: Query<&Window, With<PrimaryWindow>>, mut cache: Local<Cache>)
 {
     let Some(images) = images.as_deref_mut() else { return; };
-    let current = state.surface_source().filter(|_| state.surface_open() && !state.paint_open() && !state.moving())
+    // 后台全选和手势只占用输入，来源仍是同一份工作网格。重新绑定会清掉待核对的 UV 边集。
+    let current = state.surface_source().filter(|_| state.surface_open() && !state.paint_open())
         .cloned().zip(state.surface_mesh().cloned()).zip(state.surface_document().cloned());
     let (source, mesh) = current.as_ref().map(|((s, m), _)| (Arc::downgrade(s), Arc::downgrade(m))).unwrap_or_default();
     if !cache.source.ptr_eq(&source) || !cache.mesh.ptr_eq(&mesh) {
@@ -183,7 +196,7 @@ pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<A
     if done.is_some() { cache.pending = None; }
     if let Some(((source, mesh), document)) = current {
         let graph = state.nodes_open().then(|| Arc::downgrade(&state.surface.nodes.graph)).unwrap_or_default();
-        if state.surface.view.pending.is_some_and(|p| p.mode != state.surface.view.mode || state.nodes_open()) {
+        if state.surface.view.pending.is_some_and(|p| p.mode != state.surface.view.mode || state.nodes_open() || state.moving()) {
             state.surface.view.cancel_pick();
         }
         // 最大边长由真实可见画布与窗口共同约束，隐藏的小窗不参与大视口分辨率计算。
@@ -196,7 +209,7 @@ pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<A
         let mut input = Request { selected: state.selected.clone(), edges: view.edges.clone(), mode: view.mode,
             camera: view.camera, offset: view.offset, marquee: view.marquee, pick: view.pending,
             size, radius: 6. / f64::from((pixels * dpi).max(1.)), checking: state.checking_uv(), graph };
-        if !cache.retain_pick(&input) {
+        if !cache.prepare_input(&input) {
             state.surface.view.cancel_pick();
             input.pick = None;
         }
@@ -207,9 +220,6 @@ pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<A
             input.pick = state.surface.view.pending;
         }
         if cache.pending.is_none() && cache.request.as_ref().is_none_or(|r| !r.same(&input)) {
-            if cache.request.as_ref().is_some_and(|r| r.checking != input.checking || !r.graph.ptr_eq(&input.graph)) {
-                cache.image = default();
-            }
             cache.request = Some(input.clone());
             let layout = cache.layout.clone();
             let existing = state.uv_result().and_then(|report| report.as_ref().ok()).cloned();

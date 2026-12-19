@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
 // 面部 UV 沿中线分成两岛。用镜像画笔跨图元的真实投影落笔，避免直接向贴图写固定坐标。
-fn portrait(doc: &mut GlbStructure, id: usize, mesh: usize, picked: &WorldMesh) -> Result<(), String> {
+fn portrait(doc: &mut GlbStructure, id: usize, mesh: usize, picked: &WorldMesh, cancel: &AtomicBool) -> Result<(), String> {
     let ink = [36, 26, 32];
     let strokes: &[(&[(f32, f32)], [u8; 3], f32)] = &[
         (&[(0.015, 1.696), (0.035, 1.703), (0.050, 1.701)], ink, 5.5),
@@ -18,7 +18,7 @@ fn portrait(doc: &mut GlbStructure, id: usize, mesh: usize, picked: &WorldMesh) 
     ];
     for &(points, color, radius) in strokes {
         let stroke = brush(id, mesh, Vec3::new(0., 1.675, 0.45), points, color, radius)?;
-        if !stroke.apply(doc, picked)? || stroke.sample(doc, picked)? != color {
+        if !stroke.apply(doc, picked, cancel)? || stroke.sample(doc, picked, cancel)? != color {
             return Err(format!("角色面部绘制未生效，起笔位置 {:?}", points[0]));
         }
     }
@@ -95,17 +95,17 @@ pub(crate) fn author(path: &Path) -> Result<AnimationDocument, String> {
             (Sash, solid([0.42, 0.026, 0.025, 1.])),
             (Boots, solid([0.05, 0.025, 0.018, 1.])),
             (Trim, solid([0.9, 0.44, 0.065, 1.])),
-            (Pants, Graph::trousers()?.bake()?),
+            (Pants, Graph::trousers()?.bake(&cancel)?),
         ] {
             let faces = select(doc, id, area)?;
             doc.edit_mesh_surface(id, mesh, &faces, material)?;
         }
         let seam = [(0.098, 1.51), (0., 1.34), (0., 1.115), (0.126, 1.115)];
         let (stroke, picked) = shirt(doc, id, mesh, seam)?;
-        if !stroke.apply(doc, &picked)? || stroke.sample(doc, &picked)? != THREAD {
+        if !stroke.apply(doc, &picked, &cancel)? || stroke.sample(doc, &picked, &cancel)? != THREAD {
             return Err("上衣的镜像金线未写入命中的实际三角面".into());
         }
-        portrait(doc, id, mesh, &picked)?;
+        portrait(doc, id, mesh, &picked, &cancel)?;
         if count_quads(&picked) != quads { return Err("改形或更换材质丢失了四边面".into()); }
         Ok(())
     })?;

@@ -609,8 +609,8 @@ impl WorldMesh {
         self.visit_while(kind, camera, min, max, |index| { callback(index); true });
     }
 
-    /// 框选取消时同时停止叶内测试和整棵树的遍历。
-    fn visit_while(&self, kind: MeshElementKind, camera: MoveCamera, min: Vec2, max: Vec2,
+    /// 框选或绘制取消时同时停止叶内测试和整棵树的遍历。
+    pub(super) fn visit_while(&self, kind: MeshElementKind, camera: MoveCamera, min: Vec2, max: Vec2,
         callback: impl FnMut(usize) -> bool) {
         let index = match kind {
             MeshElementKind::Vertex => 0,

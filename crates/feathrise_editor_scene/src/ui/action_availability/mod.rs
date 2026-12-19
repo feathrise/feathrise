@@ -11,4 +11,6 @@ pub(in crate::ui) use types::EditorActionAvailability;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(in crate::ui) use tests::{app as test_editor_app, install_test_commands};
+pub(in crate::ui) use tests::app as test_editor_app;
+#[cfg(test)]
+pub(crate) use tests::install_test_commands;

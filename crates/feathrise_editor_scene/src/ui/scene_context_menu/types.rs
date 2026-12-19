@@ -326,11 +326,15 @@ impl SceneObjectTarget {
         editor: &SceneEditorState,
         session: &EditorAuthoringSession,
     ) -> bool {
+        !editor.close_requested && editor.pending_scene_transition.is_none()
+            && self.current_document(editor, session)
+    }
+
+    /// 关闭和切换请求先停用菜单。已经确认的手势仍须在原文档上核验，直到真正开始切换。
+    pub(crate) fn current_document(&self, editor: &SceneEditorState, session: &EditorAuthoringSession) -> bool {
         let Some(draft) = session.draft.as_ref().filter(|draft| {
             editor.open
-                && !editor.close_requested
                 && !editor.scene_transition_in_progress
-                && editor.pending_scene_transition.is_none()
                 && !session.saving
                 && editor.selected_scene_id.as_ref() == Some(&self.scene_id)
                 && draft.scene_id == self.scene_id

@@ -1,14 +1,15 @@
 //! GLB 资源筛选摘要：流式跳过节点和几何，只保留实际需要的类型及动画名称。
 
+use crate::files::CancelRead;
 use serde::{
     Deserialize, Deserializer,
     de::{IgnoredAny, SeqAccess, Visitor},
 };
 use std::{
     fmt,
-    io::{self, BufReader, Read},
+    io::{BufReader, Read},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::AtomicBool,
 };
 
 pub struct GlbSummary {
@@ -39,23 +40,6 @@ pub fn read_summary(path: &Path, cancelled: Option<&AtomicBool>) -> Result<GlbSu
             .map(|clip| clip.name.unwrap_or_default())
             .collect(),
     })
-}
-
-struct CancelRead<'a, R> {
-    inner: R,
-    cancelled: Option<&'a AtomicBool>,
-}
-
-impl<R: Read> Read for CancelRead<'_, R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if self
-            .cancelled
-            .is_some_and(|cancelled| cancelled.load(Ordering::Relaxed))
-        {
-            return Err(io::Error::other("目录扫描已取消"));
-        }
-        self.inner.read(buffer)
-    }
 }
 
 #[derive(Default, Deserialize)]
@@ -161,7 +145,8 @@ mod tests {
     use serde_json::json;
     use std::{
         fs::{self, OpenOptions},
-        io::Write,
+        io::{self, Write},
+        sync::atomic::Ordering,
         path::PathBuf,
         time::{SystemTime, UNIX_EPOCH},
     };

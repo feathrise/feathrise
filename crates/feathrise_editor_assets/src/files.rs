@@ -1,9 +1,9 @@
-//! 作者文件安全写入辅助函数。
+//! 作者文件受检读取与安全写入辅助函数。
 
 use std::collections::BTreeSet;
-use std::io::Write; // 临时文件完整写入和落盘。
+use std::io::{self, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf}; // 资产根约束与同目录原子替换。
-use std::sync::atomic::{AtomicU64, Ordering}; // 同进程临时文件名不会碰撞。
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use feathrise_scene_content::{
     SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, SceneCatalogEntry, SceneManifestAsset,
@@ -11,6 +11,29 @@ use feathrise_scene_content::{
 };
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0); // 只用于临时文件唯一后缀。
+
+/// GLB 目录、贴图文件和内存解码共用。放在 BufReader 内侧，按读取批次响应取消。
+pub struct CancelRead<'a, R> {
+    pub inner: R,
+    pub cancelled: Option<&'a AtomicBool>,
+}
+
+impl<R: Read> Read for CancelRead<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(io::Error::other("资源读取已取消"));
+        }
+        // read_to_end 会按剩余容量扩大请求。沿用目录读取的块大小，文件总长度不受限制。
+        let count = buffer.len().min(64 * 1024);
+        self.inner.read(&mut buffer[..count])
+    }
+}
+
+impl<R: Seek> Seek for CancelRead<'_, R> {
+    fn seek(&mut self, position: io::SeekFrom) -> io::Result<u64> {
+        self.inner.seek(position)
+    }
+}
 
 /// glTF URI 使用百分号编码。缩略图依赖与组合导出共享同一解码，磁盘边界由调用方核对。
 pub fn decode_gltf_uri(uri: &str) -> Result<String, String> {

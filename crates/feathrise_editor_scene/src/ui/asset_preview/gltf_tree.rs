@@ -715,6 +715,23 @@ impl TreeView<'_> {
         tree_input_allowed(editor, self.hosted.as_deref()) && current_source(state, documents, media, preview, workspace)
     }
 
+    /// 关闭时树会先卸下选区。只允许已发起的网格手势复核同一标签、模型代次和节点，不能借此开始新操作。
+    pub(crate) fn viewport_node(&self, editor: &SceneEditorState, frozen: Option<(&TreeItemBinding, usize)>)
+        -> Option<(TreeItemBinding, usize)> {
+        if editor.close_requested || editor.pending_scene_transition.is_some() {
+            let (binding, node) = frozen?;
+            return (editor.open && !editor.scene_transition_in_progress
+                && binding.matches(self.documents.as_ref()?.asset_root(), self.media.as_deref()?,
+                    self.workspace.as_ref()?.active_tab, self.preview.as_deref()?)
+                && self.state()?.keeps_mesh_focus(binding, node)).then(|| (binding.clone(), node));
+        }
+        if !self.menu_active(editor) { return None; }
+        let binding = self.freeze_file()?;
+        let FocusTarget::Node(node) = self.state()?.focus_target(
+            &binding.asset_root, &binding.path, binding.generation, binding.tab)? else { return None; };
+        Some((binding, node))
+    }
+
     /// 目录换代期间树会暂时无结果；同一标签保留编辑会话，真实换文件或选中其他节点则退出。
     pub(crate) fn owns_mesh_node(&self, editor: &SceneEditorState, binding: &TreeItemBinding, node: usize) -> bool {
         let same_file = self.owns_source_tab(&binding.asset_root, &binding.path, binding.tab)
@@ -1496,8 +1513,7 @@ mod selection_tests {
         picks.0.extend(reader.read().copied());
     }
 
-    #[test]
-    fn compact_tree_keeps_the_requested_primitive_and_highlights_its_owner() {
+    fn selected_primitive() -> (World, usize) {
         use bevy::ecs::system::RunSystemOnce;
         let path = "models/skin.glb";
         let documents = DocumentState::default();
@@ -1531,10 +1547,46 @@ mod selection_tests {
             assert!(input.select_row(5, primitive, 0, &mut editor, &mut sidebar, default()));
         }).unwrap();
         assert_eq!(world.resource::<TreeState>().selected_row, Some(primitive));
+        (world, owner)
+    }
+
+    #[test]
+    fn compact_tree_keeps_the_requested_primitive_and_highlights_its_owner() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut world, owner) = selected_primitive();
         world.run_system_once(move |view: TreeView| {
             let row = view.row(0).unwrap();
             assert!(row.selected && row.raw == owner);
         }).unwrap();
+    }
+
+    #[test]
+    fn mesh_close_rechecks_frozen_file_after_the_tree_releases_its_selection() {
+        use bevy::ecs::system::{RunSystemOnce, SystemState};
+        let (mut world, _) = selected_primitive();
+        let mut view = SystemState::<TreeView>::new(&mut world);
+        let mut editor = SceneEditorState::default();
+        editor.open = true;
+        let (binding, node) = view.get(&world).unwrap().viewport_node(&editor, None).unwrap();
+        let frozen = Some((&binding, node));
+        editor.pending_scene_transition = Some(feathrise_scene_content::SceneId::parse("NEXT").unwrap());
+        let tree = view.get(&world).unwrap();
+        assert!(!tree.menu_active(&editor) && tree.viewport_node(&editor, None).is_none());
+        assert_eq!(tree.viewport_node(&editor, frozen).unwrap().1, node);
+        assert!(tree.viewport_node(&editor, Some((&binding, node + 1))).is_none());
+
+        editor.pending_scene_transition = None;
+        editor.close_requested = true;
+        world.insert_resource(editor);
+        world.init_resource::<EditorGltfBrowserState>();
+        world.init_resource::<SceneEditorSidebarState>();
+        world.run_system_once(update).unwrap();
+        let tree = view.get(&world).unwrap();
+        let editor = world.resource::<SceneEditorState>();
+        assert!(tree.freeze_file().is_none() && tree.viewport_node(editor, None).is_none());
+        assert_eq!(tree.viewport_node(editor, frozen).unwrap().1, node);
+        world.resource_mut::<AssetPreviewState>().model.as_mut().unwrap().generation += 1;
+        assert!(view.get(&world).unwrap().viewport_node(world.resource::<SceneEditorState>(), frozen).is_none());
     }
 
     #[test]

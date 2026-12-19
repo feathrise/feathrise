@@ -1,6 +1,6 @@
 //! 小窗和写入使用相同的线性空间求值器。只为连接的 PBR 通道分配像素，整图仅在后台生成。
 
-use super::{Graph, NodeKind};
+use super::{AtomicBool, Graph, NodeKind, check_cancel};
 use bevy::{
     asset::RenderAssetUsages,
     prelude::*,
@@ -16,10 +16,10 @@ struct Pixels {
 }
 
 impl Graph {
-    pub(in super::super) fn preview(&self) -> Image {
+    pub(in super::super) fn preview(&self, cancel: &AtomicBool) -> Result<Image, String> {
         const SIDE: u32 = 144;
-        let pixels = self.render(SIDE, true);
-        Image::new(
+        let pixels = self.render(SIDE, true, cancel)?;
+        Ok(Image::new(
             Extent3d {
                 width: SIDE,
                 height: SIDE,
@@ -29,20 +29,22 @@ impl Graph {
             pixels.base,
             TextureFormat::Rgba8UnormSrgb,
             RenderAssetUsages::default(),
-        )
+        ))
     }
 
-    pub(in super::super) fn bake(&self) -> Result<MeshSurfaceEdit, String> {
+    pub(in super::super) fn bake(&self, cancel: &AtomicBool) -> Result<MeshSurfaceEdit, String> {
         // 作者配方是分辨率无关的；当前工作台生成 512 方图，GLB 里的旧图片不参与缩放。
         const SIDE: u32 = 512;
         let png = |bytes: Vec<u8>| -> Result<Vec<u8>, String> {
+            check_cancel(cancel)?;
             let mut out = Vec::new();
             PngEncoder::new(&mut out)
                 .write_image(&bytes, SIDE, SIDE, image::ExtendedColorType::Rgba8)
                 .map_err(|e| format!("无法编码节点贴图，{e}"))?;
+            check_cancel(cancel)?;
             Ok(out)
         };
-        let pixels = self.render(SIDE, false);
+        let pixels = self.render(SIDE, false, cancel)?;
         Ok(MeshSurfaceEdit::Nodes {
             recipe: serde_json::to_value(self).map_err(|e| e.to_string())?,
             base: png(pixels.base)?,
@@ -51,7 +53,8 @@ impl Graph {
         })
     }
 
-    fn render(&self, side: u32, preview: bool) -> Pixels {
+    fn render(&self, side: u32, preview: bool, cancel: &AtomicBool) -> Result<Pixels, String> {
+        check_cancel(cancel)?;
         let [rough, metal, glow] = self.maps;
         let allocate = || Vec::with_capacity((side * side * 4) as usize);
         let mut pixels = Pixels {
@@ -70,6 +73,7 @@ impl Graph {
         let mut values = vec![Vec3::ZERO; used.len()];
         let mut steps = Vec::new();
         for (i, node) in self.nodes.iter().enumerate().rev() {
+            check_cancel(cancel)?;
             if !used[i] {
                 continue;
             }
@@ -86,9 +90,12 @@ impl Graph {
         }
         steps.reverse();
         for y in 0..side {
+            check_cancel(cancel)?;
             for x in 0..side {
                 let uv = (Vec2::new(x as f32, y as f32) + Vec2::splat(0.5)) / side as f32;
-                for &(i, node) in &steps {
+                // 单像素也可能依赖长节点链，按与网格属性读取相同的步长检查取消。
+                for (step, &(i, node)) in steps.iter().enumerate() {
+                    if step % 4096 == 0 { check_cancel(cancel)?; }
                     let [a, b] = node.inputs.map(|id| values[id]);
                     let amount = node.amount as f32;
                     let pos = uv * amount;
@@ -123,7 +130,8 @@ impl Graph {
                 }
             }
         }
-        pixels
+        check_cancel(cancel)?;
+        Ok(pixels)
     }
 }
 

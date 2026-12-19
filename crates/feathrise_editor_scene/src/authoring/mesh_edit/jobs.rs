@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn replacing_work_stops_the_old_task_before_starting_the_latest_request() {
-        for kind in [JobKind::Enter, JobKind::Subdivide, JobKind::BoxSelection, JobKind::SelectionGeometry] {
+        for kind in [JobKind::Enter, JobKind::Subdivide, JobKind::BoxSelection, JobKind::SelectionGeometry, JobKind::Texture] {
             assert_replaced(kind);
         }
     }

@@ -20,7 +20,7 @@ fn humanoid_reopens_in_the_common_modeler_without_open_edges_or_overlapping_uvs(
         assert_eq!(mesh.faces().len(), parts[0].1.len() / 3);
         assert!((0..mesh.edges().len()).all(|i| mesh.edge_faces(i).count() == 2));
         let uv = [saved.primitive_uv(node, 0).unwrap()];
-        let report = Report::analyze(mesh.source_faces(), &parts, &uv);
+        let report = Report::analyze(&mesh, &parts, &uv, &AtomicBool::new(false)).unwrap();
         assert!(report.missing.is_empty() && report.collapsed.is_empty() && report.overlap.is_empty());
     }
 }
@@ -59,14 +59,8 @@ fn uv_check_stretch_measures_direction_not_uniform_scale_or_density() {
 
 #[test]
 fn uv_check_distinguishes_missing_collapsed_and_rotated_corner_indices() {
-    let primitives = vec![(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 2]); 5];
-    let faces: Vec<_> = [2, 0, 4, 1, 3]
-        .map(|primitive| NativeFaceSource {
-            primitive,
-            triangle: 0,
-            corners: [1, 2, 0],
-        })
-        .to_vec();
+    let primitives = vec![(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![1, 2, 0]); 5];
+    let mesh = super::super::native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
     let uv = [
         Some(vec![Vec2::ZERO, Vec2::X, Vec2::Y]),
         Some(vec![Vec2::X, Vec2::ZERO, Vec2::Y]),
@@ -74,11 +68,12 @@ fn uv_check_distinguishes_missing_collapsed_and_rotated_corner_indices() {
         Some(vec![Vec2::ZERO; 3]),
         Some(vec![Vec2::splat(2.), Vec2::new(6., 2.), Vec2::new(2., 3.)]),
     ];
-    let report = Report::analyze(&faces, &primitives, &uv);
-    assert_eq!(report.missing, MeshSelection::single(0));
-    assert_eq!(report.collapsed, MeshSelection::single(4));
-    assert_eq!(report.overlap.iter().collect::<Vec<_>>(), [1, 3]);
-    assert!(report.stretch.contains(2));
+    assert!(Report::analyze(&mesh, &primitives, &uv, &AtomicBool::new(true)).is_err());
+    let report = Report::analyze(&mesh, &primitives, &uv, &AtomicBool::new(false)).unwrap();
+    assert_eq!(report.missing, MeshSelection::single(2));
+    assert_eq!(report.collapsed, MeshSelection::single(3));
+    assert_eq!(report.overlap.iter().collect::<Vec<_>>(), [0, 1]);
+    assert!(report.stretch.contains(4));
     assert!((report.peak - 4.).abs() < 1e-8);
 }
 
@@ -87,10 +82,12 @@ fn uv_check_shared_spatial_index_retains_every_copy_but_not_its_neighbors() {
     let mut faces: Vec<_> = (0..120)
         .map(|i| (i, UNIT.map(|p| p + DVec2::X * i as f64)))
         .collect();
-    assert!(overlaps(&faces).is_empty());
+    let cancel = AtomicBool::new(false);
+    assert!(overlaps(&faces, &cancel).unwrap().is_empty());
     let copy = faces[64].1;
     faces.extend((120..240).map(|i| (i, copy)));
-    let result = overlaps(&faces);
+    assert!(overlaps(&faces, &AtomicBool::new(true)).is_err());
+    let result = overlaps(&faces, &cancel).unwrap();
     assert_eq!(result.len(), 121);
     assert!(result.contains(64) && (120..240).all(|i| result.contains(i)));
 }

@@ -34,6 +34,14 @@ impl MeshEditState {
         self.jobs.submit(JobKind::Enter, |_| Err("测试任务结束".into()));
     }
 
+    pub(crate) fn start_mounted_commit_for_test(&mut self) {
+        let Some(EditTarget::Native(target)) = &mut self.target else { unreachable!() };
+        let super::native_source::NativeOrigin::Asset { viewport, .. } = &mut target.origin else { unreachable!() };
+        *viewport = ViewportHost::Scene;
+        // 只延迟确认任务的收取，挂载是否保留完全由真实工作台判断。
+        self.jobs.submit(JobKind::Commit, |_| Err("测试任务结束".into()));
+    }
+
     pub(crate) fn activate_for_test(&mut self) {
         let record = serde_json::from_value(serde_json::json!({
             "id":"mesh-edit-ui-test","asset_path":"",
@@ -48,7 +56,7 @@ impl MeshEditState {
             author_revision: 0,
             structure_revision: 0,
             record,
-            boundary: None, source: None,
+            binding: SceneBinding::Waiting(None), source: None,
         }));
         self.change_selection(&mesh, self.kind, true);
         self.world_mesh = Some(mesh);

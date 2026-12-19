@@ -6,7 +6,7 @@ use feathrise_scene_content::{SceneBoundaryPath, ScenePlacementAssetTarget, Scen
 
 pub(super) struct Selection<'a> {
     pub frame: &'a SessionFrame,
-    pub selected: Option<(usize, ScenePlacementRecord)>,
+    pub selected: Option<(usize, &'a ScenePlacementRecord)>,
     pub wall: Option<(usize, &'a SceneBoundaryPath)>,
     pub available: bool,
     pub mode: ViewportMode,
@@ -57,8 +57,7 @@ pub(super) fn scene_choice(context: &MoveInputContext, editor: &SceneEditorState
         if !(is_builtin_mesh(&record.asset_target)
             || record.asset_path == draft.placements_path() && matches!(record.asset_target,
                 ScenePlacementAssetTarget::Primitive { .. } | ScenePlacementAssetTarget::Mesh { .. })) { return None; }
-        if !is_builtin_mesh(&record.asset_target)
-            && let Some(error) = selected.and_then(|selected| selected.mesh_entry_error(&draft.scene_id, &record.id, None)) {
+        if let Some(error) = selected.and_then(|selected| selected.mesh_entry_error(&draft.scene_id, &record.id, None)) {
             return Some(Err(error.into()));
         }
         SceneObjectKey::Placement { index, id: record.id.clone(), mesh: None }
@@ -76,7 +75,8 @@ impl SessionFrame {
         let choice = self.scene_choice.as_ref()?;
         Some(EntrySource::Choice {
             scene: draft.scene_id.clone(), revision: session.revision, structure: session.placement_structure_revision,
-            key: choice.key.clone(), publication: choice.publication, edits: draft.source_glb_edits.clone(),
+            key: choice.key.clone(), root: self.builtin.map(|instance| instance.root),
+            publication: choice.publication, edits: draft.source_glb_edits.clone(),
         })
     }
 
@@ -84,7 +84,11 @@ impl SessionFrame {
         let key = self.scene_choice.as_ref().map(|choice| &choice.key);
         match entry {
             EntrySource::File(last) => self.file.as_ref().is_some_and(|now| last.keep_current(now)),
-            EntrySource::Choice { scene, revision, structure, key: expected, publication, edits } => {
+            EntrySource::Choice { scene, revision, structure, key: expected, root, publication, edits } => {
+                // 相机和模型可以按任意顺序就绪，已经见过的实例不能在等待中换成另一个。
+                if let Some(instance) = self.builtin && *root.get_or_insert(instance.root) != instance.root {
+                    return false;
+                }
                 // 目录可能晚于树选区就绪。一旦认领真实来源版本，后续热更新不能替原请求进入。
                 let next = self.scene_choice.as_ref().and_then(|choice| choice.publication);
                 if publication.is_none() { *publication = next; }
@@ -123,7 +127,8 @@ impl MeshEditState {
             editor.status = format!("无法进入网格编辑：{reason}");
             return;
         }
-        if !input.available || needs_native && native.is_none_or(|frame| !frame.ready() || pending.is_some() && frame.busy) {
+        if !input.available || input.selected.is_some() && frame.builtin.is_none()
+            || needs_native && native.is_none_or(|frame| !frame.ready() || pending.is_some() && frame.busy) {
             // 等待时发现真实根或恢复静置姿态后，立即锁定本次实例。暂缺画面时不可退回宽松身份。
             if pending.is_none() || native.is_some() {
                 pending = frame.freeze_entry(session).map(|entry| (entry, input.mode));
@@ -146,8 +151,7 @@ impl MeshEditState {
                 animation.stop_rig_preview();
                 animation.playing = false;
             }
-            EditTarget::Native(NativeTarget { origin: frame.origin.clone(), root: frame.root, node: frame.node,
-                entity: frame.entity, world: frame.world, source: None, pending_commit: None })
+            frame.target()
         } else if let Some(target) = dynamic {
             if target.hidden || target.locked || !target.current(editor, session) {
                 editor.status = "GLB 目标已变化、隐藏或锁定".into();
@@ -156,9 +160,9 @@ impl MeshEditState {
             }
             return;
         } else {
-            let (index, record, boundary) = if let Some((index, path)) = input.wall {
+            let (index, record, binding) = if let Some((index, path)) = input.wall {
                 let record = crate::authoring::boundary::mesh_record(path, path.surface.clone());
-                (index, record, Some(Arc::new(path.clone())))
+                (index, record, SceneBinding::Boundary(Arc::new(path.clone())))
             } else {
                 let (index, record) = input.selected.expect("已核对场景选择");
                 if input.main_scene_locked {
@@ -169,13 +173,9 @@ impl MeshEditState {
                     editor.status = "该对象使用独立的作者工具".into();
                     return;
                 }
-                (index, record, None)
+                (index, record.clone(), SceneBinding::Reading(frame.builtin.expect("已核对内置网格实例")))
             };
-            EditTarget::Scene(SceneTarget {
-                scene_id: session.draft.as_ref().expect("选择来自当前草稿").scene_id.clone(),
-                index, author_revision: session.revision, structure_revision: session.placement_structure_revision,
-                record, source: None, boundary,
-            })
+            scene_target(session, index, record, binding)
         };
         self.begin(target, owner, session, editor, world);
     }
@@ -202,6 +202,29 @@ mod tests {
             assert!(!state.entering());
             assert_eq!(state.active(), !change);
             assert_eq!(state.input_ready(), !change);
+        }
+    }
+
+    #[test]
+    fn builtin_entry_waits_for_the_real_instance_and_escape_cancels_it() {
+        for cancel in [false, true] {
+            let (mut app, root, node) = mesh::app();
+            let instance = app.world_mut().entity_mut(root).take::<feathrise_scene::ScenePlacementInstance>().unwrap();
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Tab);
+            fixture::step(&mut app, node, Vec2::ZERO);
+            let state = app.world().resource::<MeshEditState>();
+            assert!(state.entering() && !state.active() && state.jobs.waiting().is_none());
+            if cancel {
+                app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+                fixture::step(&mut app, node, Vec2::ZERO);
+                assert!(!app.world().resource::<MeshEditState>().entering());
+            }
+            app.world_mut().entity_mut(root).insert(instance);
+            mesh::step_until_ready(&mut app, node, Vec2::ZERO);
+            let state = app.world().resource::<MeshEditState>();
+            assert!(!state.entering());
+            assert_eq!(state.placement_surface_root(), (!cancel).then_some(root));
+            assert_eq!(state.active(), !cancel);
         }
     }
 

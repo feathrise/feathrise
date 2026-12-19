@@ -4,7 +4,7 @@ use super::*;
 use super::session::NativeFrame;
 use super::super::{jobs::DocumentCommit, native_source::scene_surface_candidate};
 use crate::ui::{asset_preview::structure_edits, scene_source_glb::{SourceGlbReceipt, SourceGlbRequest}};
-use crate::types::EditorAction;
+use crate::ui::asset_preview::{AssetPreviewState, AssetPreviewWorkspace, DocumentState};
 use crate::ui::{asset_preview::surface_projection::{Gesture, SurfaceProjection}, scene_source_glb::SceneProjection};
 use feathrise_editor_animation_model::{
     data::AnimationDocument,
@@ -19,34 +19,40 @@ impl MeshEditState {
 
     pub(super) fn gesture_for(&self, movement: &ElementMove,
         file: Option<&SurfaceProjection>, scene: Option<&SceneProjection>) -> Option<Gesture> {
+        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         if let Some(candidate) = self.surface_candidate_for(movement) {
-            let owner = match self.target.as_ref()? {
-                EditTarget::Scene(_) => None,
-                EditTarget::Native(target) => Some(target.geometry_owner()?),
-            };
+            // 配方展开也复用此投影槽，只有文件工作台需要独立标签的几何所有者。
+            let owner = target.geometry_owner();
             return Some(file.map_or(Gesture::Pending, |view| view.gesture(&candidate, owner.as_ref())));
         }
-        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         let candidate = scene_surface_candidate(target, movement, self.scene_document.as_deref()?)?;
         Some(scene.map_or(Gesture::Pending, |view| view.gesture(&candidate.entry, candidate.input.ticket)))
     }
 
     /// 保存意图属于原文档，只有本笔实际入栈的结果能替代它。重开同路径不继承保存。
-    fn commit_document_matches(&self, document: &Arc<AnimationDocument>) -> bool {
+    pub(crate) fn owns_file_command(&self, documents: &DocumentState, media: &AssetPreviewWorkspace,
+        tab: feathrise_editor_core::PresetWorkspaceTab, preview: &AssetPreviewState,
+        session: &feathrise_editor_animation_model::resources::Session) -> bool {
         let Some(EditTarget::Native(target)) = &self.target else { return false; };
-        let NativeOrigin::Asset { document: original, .. } = &target.origin else { return false; };
+        let NativeOrigin::Asset { binding, document, .. } = &target.origin else { return false; };
+        if !binding.matches(documents.asset_root(), media, tab, preview) { return false; }
         let expected = match target.pending_commit.as_ref().map(|pending| &pending.receipt) {
             Some(CommitReceipt::File(adopted)) => adopted,
-            _ => original,
+            // 历史已落在新游标、网格输入尚未收取回执的间隙也属于本次确认。
+            Some(CommitReceipt::PendingFile(after)) if session.adopted_mesh_edit(after) => return true,
+            _ => document,
         };
-        Arc::ptr_eq(expected, document)
+        Arc::ptr_eq(expected, &session.document)
     }
 
-    /// 首笔修改确认时历史仍可能是干净的。只延后本文件的保存，不能让撤销抢先回退上一笔。
-    pub(crate) fn defer_file_command(&mut self, document: &Arc<AnimationDocument>, action: EditorAction) -> bool {
-        if !self.confirming() || !self.commit_document_matches(document) { return false; }
-        self.after_confirmation.get_or_insert_default().save |= action == EditorAction::Save;
-        true
+    /// 顶栏和快捷键都只登记本次确认的一次保存，后续重复请求合并，失败统一丢弃。
+    pub(crate) fn defer_save(&mut self) {
+        self.after_confirmation.get_or_insert_default().save = true;
+    }
+
+    pub(crate) fn awaiting_file_history(&self) -> bool {
+        matches!(&self.target, Some(EditTarget::Native(target)) if matches!(
+            target.pending_commit.as_ref().map(|pending| &pending.receipt), Some(CommitReceipt::PendingFile(_))))
     }
 }
 
@@ -70,6 +76,15 @@ impl PendingCommit {
 }
 
 impl NativeContext<'_, '_> {
+    pub(super) fn file_command_status(&self, state: &MeshEditState)
+        -> Option<crate::ui::asset_preview::documents::UiDocumentCommandStatus> {
+        let glb = crate::ui::asset_preview::documents::glb_status(
+            self.documents.as_deref()?, self.media.as_deref()?, self.workspace.as_ref()?.active_tab,
+            self.preview.as_deref()?, self.animation.as_deref()?, self.sidebar.as_deref(),
+            self.animation_host.as_deref(), Some(state))?;
+        glb.mesh_owned.then_some(glb.status)
+    }
+
     /// 先处理已确认的修改，再决定是否退出工具。不能靠当前视口、焦点或鼠标捕获来推进历史。
     pub(super) fn advance_commit(&mut self, state: &mut MeshEditState, world: &mut EditWorld,
         session: &mut EditorAuthoringSession, editor: &mut SceneEditorState) {
@@ -81,11 +96,13 @@ impl NativeContext<'_, '_> {
                 self.finish_confirmation(state, world, editor);
             }
             Err(reason) => {
-                if let Some(editing) = &mut self.editing { editing.finish_mesh_commit(Some(&reason)); }
                 if let Some(EditTarget::Native(target)) = &mut state.target { target.pending_commit = None; }
                 world.restore(state);
-                if state.scene_document.is_some() { editor.save_requested = false; }
-                crate::ui::scene_source_glb::preserve_confirmed_failure(editor, &reason);
+                // 原场景的保存已在输入阶段收进本次确认，失败时随队列丢弃。迟到失败不能取消新场景的操作。
+                if state.file_binding().is_some() || state.owns_scene_command(editor) {
+                    if let Some(editing) = &mut self.editing { editing.finish_mesh_commit(Some(&reason)); }
+                    crate::ui::scene_source_glb::preserve_confirmed_failure(editor, &reason);
+                }
             }
         }
         state.after_confirmation = default();
@@ -95,18 +112,19 @@ impl NativeContext<'_, '_> {
     pub(super) fn finish_confirmation(&mut self, state: &mut MeshEditState, world: &mut EditWorld,
         editor: &mut SceneEditorState) {
         let next = state.after_confirmation.take().unwrap_or_default();
-        if next.save && state.scene_document.is_none() && matches!(state.target, Some(EditTarget::Native(_))) {
+        if next.save && state.file_binding().is_some() {
             // 由原文件的标准保存工作流核验外部变化。切换工作台后不向别的文件转发保存。
-            if let Some(animation) = self.animation.as_deref_mut()
-                && animation.current().is_some_and(|session|
-                    !session.source_changed && state.commit_document_matches(&session.document))
-                && animation.pending.is_none() && animation.pending_model.is_none()
-            {
-                animation.pending = Some(PendingAction::Save);
-            } else {
-                editor.status = "原 GLB 修改已保留，文件或工作台状态已变化，未执行保存".into();
+            match self.file_command_status(state) {
+                Some(status) => {
+                    if let Some(reason) = status.reason(crate::types::EditorAction::Save) {
+                        editor.status = reason.into();
+                    } else if status.dirty && let Some(animation) = self.animation.as_deref_mut() {
+                        animation.pending = Some(PendingAction::Save);
+                    }
+                }
+                None => editor.status = "原 GLB 修改已保留，文件或工作台状态已变化，未执行保存".into(),
             }
-        } else if next.save {
+        } else if next.save && state.owns_scene_command(editor) {
             editor.save_requested = true;
         }
         if next.close && !editor.close_requested { editor.toggle_close_request(); }
@@ -117,7 +135,7 @@ impl NativeContext<'_, '_> {
         session: &mut EditorAuthoringSession, editor: &mut SceneEditorState) -> Result<Option<&'static str>, String> {
         if state.jobs.waiting() == Some(JobKind::Commit) {
             // 切换标签可能触发另一文档读取，上一任务归还文件工作槽后再移交同一份候选。
-            if state.scene_document.is_none() && self.animation.as_deref()
+            if state.file_binding().is_some() && self.animation.as_deref()
                 .is_some_and(|animation| animation.busy() || animation.mesh_geometry_transition.is_some())
             { return Ok(None); }
             let Some((_, result)) = state.jobs.poll() else { return Ok(None); };
@@ -143,7 +161,8 @@ impl NativeContext<'_, '_> {
                 }
                 CommitReceipt::PendingFile(after) => {
                     let animation = self.animation.as_deref().ok_or("GLB 文件工作区不可用")?;
-                    if animation.mesh_geometry_work.as_ref().is_some_and(|work| work.source == after.source_path()) {
+                    // 历史采用后原工作槽还会异步释放旧文档。等它归还再把保存交给同一槽。
+                    if animation.work.as_ref().is_some_and(|work| work.path == after.source_path()) {
                         return Ok(None);
                     }
                     let adopted = animation.sessions.get(after.source_path()).filter(|s| s.adopted_mesh_edit(after))
@@ -214,14 +233,14 @@ impl NativeContext<'_, '_> {
         movement: &mut ElementMove, mesh: &Arc<WorldMesh>, after: Option<Arc<AnimationDocument>>) -> Result<bool, String> {
         if movement.preview.change.is_none() { return Ok(false); }
         // 空气墙保存在边界文档，不经过 GLB 的实例换代。
-        if let Some(EditTarget::Scene(target)) = &mut state.target && state.scene_document.is_none() {
+        if let Some(EditTarget::Scene(target)) = &mut state.target && target.boundary().is_some() {
             let record = movement.preview.scene()?;
             if !world.commit(target, record, session, editor)? { return Ok(false); }
             target.record = record.clone();
             target.source = movement.preview.boundary.take();
-            if target.boundary.is_some() {
-                target.boundary = session.draft.as_ref().and_then(|draft| draft.boundaries.as_ref())
-                    .and_then(|doc| doc.paths.get(target.index)).cloned().map(Arc::new);
+            if let Some(path) = session.draft.as_ref().and_then(|draft| draft.boundaries.as_ref())
+                .and_then(|doc| doc.paths.get(target.index)) {
+                target.binding = SceneBinding::Boundary(Arc::new(path.clone()));
             }
             target.author_revision = session.revision;
             if let Some((kind, selected)) = movement.result_selection.take() {
@@ -249,6 +268,7 @@ mod tests {
     use super::*;
     use crate::{
         authoring::{EditorCommand, mesh_edit::tests as mesh},
+        ui::asset_preview::AnimationEditorState,
         viewport::placement_move::interaction_tests as fixture,
     };
     use std::time::{Duration, Instant};
@@ -296,6 +316,198 @@ mod tests {
         assert!(!app.world().resource::<MeshEditState>().committing_scene());
     }
 
+    fn start_first_change(app: &mut App, node: Entity, action: MeshEditAction) {
+        if action == MeshEditAction::Move {
+            confirm_translation(app, node);
+        } else {
+            for action in [MeshEditAction::Surface(MeshSurfaceAction::Toggle), MeshEditAction::SelectAll, action] {
+                app.world_mut().resource_mut::<MeshEditState>().request = Some(action);
+                fixture::step(app, node, Vec2::ZERO);
+            }
+        }
+        assert!(app.world().resource::<MeshEditState>().committing_scene(),
+            "{}", app.world().resource::<SceneEditorState>().status);
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    }
+
+    fn wait_for_confirmation(app: &mut App, node: Entity) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.world().resource::<MeshEditState>().confirming() {
+            assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+            fixture::step(app, node, Vec2::ZERO);
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn failed_confirmation_does_not_cancel_the_next_scenes_save_or_close() {
+        let (mut app, _, node) = mesh::app();
+        mesh::enter(&mut app, node);
+        start_first_change(&mut app, node, MeshEditAction::Move);
+        app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1;
+        let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+        editor.selected_scene_id = Some(feathrise_scene_content::SceneId::parse("OTHER").unwrap());
+        editor.toggle_close_request();
+        editor.save_requested = true;
+        wait_for_confirmation(&mut app, node);
+        let editor = app.world().resource::<SceneEditorState>();
+        assert!(editor.save_requested && editor.close_requested, "{}", editor.status);
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    }
+
+    #[test]
+    fn first_geometry_and_material_save_wait_for_conversion_from_button_or_shortcut() {
+        use bevy::ecs::system::RunSystemOnce;
+        use crate::{components::SceneEditorActionButton, types::EditorAction,
+            ui::actions::{handle_editor_action_buttons, sync_editor_action_button_styles}};
+        use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
+        for action in [MeshEditAction::Move, MeshEditAction::Surface(MeshSurfaceAction::NewMaterial)] {
+            for button in [false, true] {
+                let (mut app, _, node) = mesh::app();
+                mesh::enter(&mut app, node);
+                start_first_change(&mut app, node, action);
+                if button {
+                    // 首笔尚无脏位，按生产顺序核对按钮样式和分派，不能先把保存传给旧版场景。
+                    crate::ui::action_availability::install_test_commands(&mut app);
+                    let world = app.world_mut();
+                    let scene_id = world.resource::<SceneEditorState>().selected_scene_id.clone();
+                    world.insert_resource(State::new(feathrise_scene_core::state::ScenePhase::Active));
+                    world.insert_resource(feathrise_scene_content::ActiveDynamicScene { scene_id });
+                    let save = world.spawn((SceneEditorActionButton(EditorAction::Save), UiInteraction::Pressed,
+                        BackgroundColor::default(), EditorButtonClick::triggered(), bevy::ui::InteractionDisabled)).id();
+                    world.run_system_once(sync_editor_action_button_styles).unwrap();
+                    assert!(world.get::<bevy::ui::InteractionDisabled>(save).is_none());
+                    world.run_system_once(handle_editor_action_buttons).unwrap();
+                    world.entity_mut(save).insert(EditorButtonClick::default());
+                    assert!(world.resource::<MeshEditState>().after_confirmation.as_ref().is_some_and(|next| next.save));
+                    assert!(!world.resource::<SceneEditorState>().save_requested);
+                } else {
+                    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                    keys.reset_all();
+                    keys.press(KeyCode::ControlLeft);
+                    keys.press(KeyCode::KeyS);
+                }
+                wait_for_confirmation(&mut app, node);
+                let editor = app.world().resource::<SceneEditorState>();
+                assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1, "{}", editor.status);
+                assert!(editor.save_requested, "首笔已入历史，但保存未发出。{}", editor.status);
+                assert!(app.world().resource::<MeshEditState>().after_confirmation.is_none());
+            }
+        }
+    }
+
+    fn file_commands_app() -> (App, Entity, Arc<AnimationDocument>) {
+        use feathrise_editor_animation_model::{
+            data::{GlbStructure, tests::skin_partition_fixture},
+            host::{AnimationHost, AnimationProjectIdentity},
+            media::{AssetPreviewContent, AssetPreviewModelSession, AssetPreviewPhase, ExpandedAssetPreview},
+            resources::Session,
+        };
+        use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
+
+        let (mut app, root, node) = mesh::app();
+        crate::ui::action_availability::install_test_commands(&mut app);
+        let world = app.world_mut();
+        let path = "fixture.glb";
+        let fixture = world.resource::<DocumentState>().asset_root().join(path);
+        let mut glb = GlbStructure::from_bytes(&skin_partition_fixture::original()).unwrap();
+        glb.prepare_unskinned_preview(0).unwrap();
+        std::fs::write(&fixture, glb.encode().unwrap()).unwrap();
+        let session = Session::new(AnimationDocument::load(&fixture).unwrap());
+        // 加载器会规范化路径，工作台和树绑定必须用同一个实际工程根。
+        let source = session.document.source_path().to_owned();
+        let directory = source.parent().unwrap().to_owned();
+        assert!(!session.dirty());
+        let before = session.document.clone();
+        world.resource_mut::<MeshEditState>().set_model_target_for_test(before.clone(), root, 0, node, Mat4::IDENTITY);
+        let mut animation = AnimationEditorState::default();
+        animation.active = Some(source.clone());
+        animation.model_generation = Some((source.clone(), 1));
+        animation.sessions.insert(source, session);
+        world.insert_resource(animation);
+        world.resource_mut::<DocumentState>().set_asset_root_for_tests(directory.clone());
+        world.insert_resource(AnimationHost { asset_root: directory.clone(), open: true, geometry_owns_viewport: true,
+            project_identity: Some(AnimationProjectIdentity { asset_root: directory, context: Some(1) }),
+            tab: PresetWorkspaceTab::AssetPreview, ..default() });
+        world.resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
+        world.insert_resource(AssetPreviewWorkspace { central_active: true, expanded: Some(ExpandedAssetPreview {
+            id: 1, path: path.into(), return_tab: PresetWorkspaceTab::Scene, view: default(),
+            image: default(), framed: false, target: default(), audio_position: 0.,
+        }), ..default() });
+        let mut preview = world.resource_mut::<AssetPreviewState>();
+        preview.selected_path = Some(path.into());
+        preview.selected_tab = Some(1);
+        preview.content = AssetPreviewContent::Model { handle: default(), root, phase: AssetPreviewPhase::Ready };
+        preview.model = Some(AssetPreviewModelSession::new(1, default()));
+        (app, node, before)
+    }
+
+    fn request_file_save(world: &mut World) {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyS);
+        world.run_system_once(crate::ui::actions::handle_editor_shortcuts).unwrap();
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        assert!(world.resource::<AnimationEditorState>().pending.is_none());
+        assert!(!world.resource::<SceneEditorState>().save_requested);
+    }
+
+    #[test]
+    fn pending_file_save_belongs_to_the_original_clean_tab_and_document() {
+        let (mut app, node, _) = file_commands_app();
+        let world = app.world_mut();
+        world.resource_mut::<MeshEditState>().jobs.submit(JobKind::Commit, |_| Ok(Prepared::Commit(None)));
+        for tab in [2, 1] {
+            world.resource_mut::<AssetPreviewWorkspace>().expanded.as_mut().unwrap().id = tab;
+            world.resource_mut::<AssetPreviewState>().selected_tab = Some(tab);
+            request_file_save(world);
+            let mesh = world.resource::<MeshEditState>();
+            assert_eq!(mesh.after_confirmation.as_ref().is_some_and(|next| next.save), tab == 1);
+        }
+        // 候选无实际变化时，确认结束也不能写入干净的 GLB。
+        wait_for_confirmation(&mut app, node);
+        assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
+        assert!(app.world().resource::<MeshEditState>().after_confirmation.is_none());
+        assert!(!app.world().resource::<SceneEditorState>().save_requested);
+    }
+
+    #[test]
+    fn file_save_during_history_adoption_persists_the_confirmed_material() {
+        use feathrise_editor_animation_model::data::MeshSurfaceEdit;
+        let (mut app, node, before) = file_commands_app();
+        let original = before.clone();
+        app.world_mut().resource_mut::<MeshEditState>().jobs.submit(JobKind::Commit, move |_| {
+            let after = original.edit_surface_if_changed(0, |draft| draft.edit_mesh_surface(0, 0, &[(0, 0)],
+                MeshSurfaceEdit::Create { color: [1., 0., 0., 1.], image: None }))?.unwrap();
+            Ok(Prepared::Commit(Some((DocumentCommit::File { after: Arc::new(after), kind: MeshCommitKind::Surface },
+                SelectionTransfer::Elements(MeshElementKind::Face, default())))))
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // 先让网格候选交到真实文件槽。在文件驱动采用它之前按保存，不能提前写入原文档。
+        while !app.world().resource::<MeshEditState>().awaiting_file_history() {
+            assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+            fixture::step(&mut app, node, Vec2::ZERO);
+            std::thread::yield_now();
+        }
+        assert!(app.world().resource::<AnimationEditorState>().busy());
+        request_file_save(app.world_mut());
+        assert!(app.world().resource::<MeshEditState>().after_confirmation.as_ref().unwrap().save);
+        feathrise_editor_animation::test_support::install_document_drive(&mut app);
+        while app.world().resource::<MeshEditState>().confirming() || app.world().resource::<AnimationEditorState>().busy() {
+            assert!(Instant::now() < deadline, "{}", app.world().resource::<AnimationEditorState>().status);
+            fixture::step(&mut app, node, Vec2::ZERO);
+            std::thread::yield_now();
+        }
+        let editor = app.world().resource::<AnimationEditorState>();
+        let session = editor.current().unwrap();
+        assert_eq!(session.cursor, 1, "{}", editor.status);
+        assert!(!session.dirty() && session.adopted_disk_save().is_some(), "{}", editor.status);
+        let saved = AnimationDocument::load(before.source_path()).unwrap();
+        assert_eq!(saved.material_count(), before.material_count() + 1);
+    }
+
     #[test]
     fn first_commit_survives_immediate_tab_and_close_but_rejects_a_stale_revision() {
         use MeshSurfaceAction::NewMaterial;
@@ -309,17 +521,7 @@ mod tests {
             let (mut app, _, node) = mesh::app();
             mesh::enter(&mut app, node);
             let before = mesh::current(&app).clone();
-            if action == MeshEditAction::Move {
-                confirm_translation(&mut app, node);
-            } else {
-                for action in [MeshEditAction::Surface(MeshSurfaceAction::Toggle), MeshEditAction::SelectAll, action] {
-                    app.world_mut().resource_mut::<MeshEditState>().request = Some(action);
-                    fixture::step(&mut app, node, Vec2::ZERO);
-                }
-            }
-            assert!(app.world().resource::<MeshEditState>().committing_scene(),
-                "{}", app.world().resource::<SceneEditorState>().status);
-            assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+            start_first_change(&mut app, node, action);
             if conflict {
                 app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1;
             }

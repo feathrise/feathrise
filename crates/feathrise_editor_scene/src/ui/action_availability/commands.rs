@@ -26,8 +26,9 @@ pub(in crate::ui) enum CommandOrigin<'a> {
 }
 
 #[derive(SystemParam)]
-pub(crate) struct EditorCommands<'w> {
-    pub(in crate::ui) inputs: EditorActionInputs<'w>,
+pub(crate) struct EditorCommands<'w, 's> {
+    // 先核对本帧目标和资格，再向同一个网格会话登记命令，避免延后一帧误认新手势。
+    pub(in crate::ui) inputs: ParamSet<'w, 's, (EditorActionInputs<'w>, Option<ResMut<'w, crate::authoring::mesh_edit::MeshEditState>>)>,
     documents: Option<ResMut<'w, Messages<RequestDocumentCommand>>>,
     weights: Option<ResMut<'w, Messages<RequestWeightCommand>>>,
     water: Option<ResMut<'w, Messages<SaveWaterPreset>>>,
@@ -35,7 +36,15 @@ pub(crate) struct EditorCommands<'w> {
     vegetation: Option<ResMut<'w, Messages<SaveVegetationPreset>>>,
 }
 
-impl EditorCommands<'_> {
+impl EditorCommands<'_, '_> {
+    pub(in crate::ui) fn mesh_active(&mut self) -> bool {
+        self.inputs.p0().documents.mesh_edit.as_ref().is_some_and(|state| state.active())
+    }
+
+    pub(in crate::ui) fn mesh_captured(&mut self) -> bool {
+        self.inputs.p0().documents.mesh_edit.as_ref().is_some_and(|state| state.moving() || state.confirming())
+    }
+
     pub(in crate::ui) fn dispatch(
         &mut self,
         editor: &mut ResMut<SceneEditorState>,
@@ -43,13 +52,14 @@ impl EditorCommands<'_> {
         origin: CommandOrigin,
     ) {
         // 按下与释放之间由绑定系统取消旧手势。同帧先切页、后消费时再次核对。
-        let docs = &self.inputs.documents;
+        let inputs = self.inputs.p0();
+        let docs = &inputs.documents;
         if let CommandOrigin::Button(Some(bound)) = origin
-            && docs.changed_binding(bound, Some(&self.inputs.session), &self.inputs.weights).is_some()
+            && docs.changed_binding(bound, Some(&inputs.session), &inputs.weights).is_some()
         {
             return;
         }
-        let availability = self.inputs.snapshot(editor, None);
+        let availability = inputs.snapshot(editor, None);
         if availability.reason(action).is_some() {
             return;
         }
@@ -59,7 +69,7 @@ impl EditorCommands<'_> {
             CommandOrigin::AnimationTimeline if !docs.has_glb_target() => return,
             CommandOrigin::SceneTimeline(scene, revision)
                 if editor.selected_scene_id.as_ref() != Some(scene)
-                    || revision != self.inputs.session.revision
+                    || revision != inputs.session.revision
                     || availability.other_workspace || availability.uses_document_context(action)
                     || availability.uses_weight_context(action) => return,
             _ => {}
@@ -71,6 +81,11 @@ impl EditorCommands<'_> {
                 PresetWorkspaceTab::Vegetation(id) => send(&mut self.vegetation, SaveVegetationPreset(id)),
                 _ => (),
             }
+        } else if availability.confirming_mesh() {
+            if matches!(origin, CommandOrigin::Shortcut { local_owner: true }) && !availability.uses_document_context(action) { return; }
+            if action == EditorAction::Save && let Some(mut mesh) = self.inputs.p1() {
+                mesh.defer_save();
+            }
         } else if availability.uses_document_context(action) {
             if let Some(request) = docs.request(action) {
                 send(&mut self.documents, request);
@@ -78,7 +93,7 @@ impl EditorCommands<'_> {
         } else if matches!(origin, CommandOrigin::Shortcut { local_owner: true }) {
             return; // 侧栏文本和原生插件可独占快捷键，顶栏仍按中央工作区分派。
         } else if availability.uses_weight_context(action) {
-            if let Some(request) = self.inputs.weights.request(action) {
+            if let Some(request) = inputs.weights.request(action) {
                 send(&mut self.weights, request);
             }
         } else {

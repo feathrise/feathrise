@@ -74,7 +74,7 @@ pub(in crate::ui) fn app(ready: bool) -> App {
 }
 
 /// 文档与作者域测试共用生产按钮、快捷键和样式系统，允许仅安装文档而不载入场景。
-pub(in crate::ui) fn install_test_commands(app: &mut App) {
+pub(crate) fn install_test_commands(app: &mut App) {
     app.init_resource::<EditorAuthoringSession>()
     .init_resource::<ButtonInput<KeyCode>>()
     .init_resource::<ButtonInput<MouseButton>>()
@@ -720,16 +720,30 @@ fn scene_mesh_receipt_only_blocks_history_of_its_scene() {
         mesh_editing: true, scene_mesh_committing: true, current_scene: true, scene_dirty: true, ..default()
     };
     for action in [EditorAction::Undo, EditorAction::Redo] {
-        assert_eq!(state.reason(action), Some("正在确认场景网格修改"));
+        assert_eq!(state.reason(action), Some("正在确认网格修改"));
     }
     assert_eq!(state.reason(EditorAction::Save), None);
     assert_eq!(state.reason(EditorAction::Close), None);
     state.document = Some(crate::ui::asset_preview::documents::UiDocumentCommandStatus {
+        mesh_confirming: false,
         dirty: true, undo: true, redo: true, saving: false, blocked: None,
     });
     for action in [EditorAction::Undo, EditorAction::Redo] {
         assert_eq!(state.reason(action), None, "切换到其他文档后使用该文档的历史");
     }
+    state.other_workspace = true;
+    state.scene_mesh_committing = false;
+    state.mesh_busy = true;
+    let document = state.document.as_mut().unwrap();
+    document.mesh_confirming = true;
+    document.dirty = false;
+    assert!(state.needs_save());
+    assert_eq!(state.reason(EditorAction::Save), None, "首次 GLB 确认时可预约保存");
+    for action in [EditorAction::Undo, EditorAction::Redo] {
+        assert_eq!(state.reason(action), Some("正在确认网格修改"));
+    }
+    state.blocked = true;
+    assert!(state.reason(EditorAction::Save).is_some(), "确认期不能绕过其他输入阻塞");
 }
 
 #[test]
@@ -737,6 +751,7 @@ fn central_ui_document_commands_use_document_save_point_and_history_without_a_sc
     let mut state = EditorActionAvailability {
         other_workspace: true,
         document: Some(crate::ui::asset_preview::documents::UiDocumentCommandStatus {
+            mesh_confirming: false,
             dirty: true, undo: true, redo: false, saving: false, blocked: None,
         }),
         ..default()

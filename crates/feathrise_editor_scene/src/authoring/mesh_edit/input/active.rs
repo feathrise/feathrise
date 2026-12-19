@@ -68,7 +68,7 @@ impl Intent {
 }
 
 pub(super) fn accept_entry(state: &mut MeshEditState, session: &EditorAuthoringSession,
-    editor: &mut SceneEditorState, world: &mut EditWorld, ready: Ready) {
+    editor: &mut SceneEditorState, world: &mut EditWorld, instance: Option<DirectInstance>, ready: Ready) {
     match ready {
         Some((JobKind::Enter, Ok(Prepared::AuthorSource { record, source, mesh, selected })))
             if matches!(state.target, Some(EditTarget::Scene(_))) => {
@@ -82,13 +82,19 @@ pub(super) fn accept_entry(state: &mut MeshEditState, session: &EditorAuthoringS
         }
         Some((JobKind::Enter, Ok(Prepared::NativeSource { source, mesh, selected, scene, kind }))) => {
             let stale_topology = source.editing.stale;
+            // 内置配方在后台展开后才有真实节点地址。从这里起，所有普通网格都用同一个实例和版本校验。
+            if let Some(EditTarget::Scene(SceneTarget { binding: SceneBinding::Reading(expected), .. })) = &state.target
+                && let Some(instance) = instance.filter(|now| now == expected)
+                && scene.as_ref().is_some_and(|d| d.input.builtin().is_some())
+            {
+                state.target = Some(EditTarget::Native(NativeTarget {
+                    origin: source.origin.clone(), node: source.node, root: instance.root, entity: instance.root,
+                    world: instance.world, source: None, pending_commit: None,
+                }));
+            }
             match state.target.as_mut() {
-                Some(EditTarget::Scene(target)) if scene.as_ref().is_some_and(|d| d.input.current(session)) => {
-                    target.source = Some(source);
-                    state.scene_document = scene;
-                }
                 Some(EditTarget::Native(target)) if scene.as_ref().is_none_or(|s| s.input.current(session))
-                    && source.origin.same_version(&target.origin) && source.world == target.world => {
+                    && source.node == target.node && source.origin.same_version(&target.origin) && source.world == target.world => {
                     target.source = Some(source);
                     state.scene_document = scene;
                 }
@@ -217,8 +223,8 @@ impl Interaction<'_, '_, '_> {
                     }
                     if let Prepared::PaintSample(source, color) = prepared { return state.accept_sample(&source, color); }
                     let Prepared::Texture(bytes) = prepared else { return Err("贴图任务已失效".into()); };
-                    state.surface_action(MeshSurfaceAction::Texture, Some(bytes), self.session, native.documents.as_deref(),
-                        native.animation.as_deref_mut(), None).map(String::from)
+                    state.surface_action(MeshSurfaceAction::Texture, Some(bytes), self.session, native.documents.as_deref(), None)
+                        .map(String::from)
                 }).unwrap_or_else(|reason| reason);
             }
             return;

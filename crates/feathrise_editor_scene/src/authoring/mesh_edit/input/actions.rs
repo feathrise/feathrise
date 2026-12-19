@@ -32,16 +32,10 @@ impl Interaction<'_, '_, '_> {
             return;
         }
         if let Some(action @ (MeshEditAction::Surface(_) | MeshEditAction::Modifier(_))) = request {
-
-            if action == MeshEditAction::Surface(MeshSurfaceAction::Paint(super::super::PaintAction::Save)) && state.inline_surface() {
-                editor.save_requested = true;
-                editor.status = "正在保存场景及贴图".into();
-                return;
-            }
             editor.status = match action {
                 MeshEditAction::Modifier(edit) => state.modifier_action(edit, session, native.documents.as_deref()),
                 MeshEditAction::Surface(edit) => state.surface_action(edit, None, session, native.documents.as_deref(),
-                    native.animation.as_deref_mut(), native.files.as_deref_mut()).map(String::from),
+                    native.files.as_deref_mut()).map(String::from),
                 _ => unreachable!(),
             }.unwrap_or_else(|reason| reason);
             state.release_capture = true;

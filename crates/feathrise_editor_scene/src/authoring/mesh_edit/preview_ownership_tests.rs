@@ -119,6 +119,44 @@ fn cancel_preserves_reassigned_root(stale: StaleAddress) {
 }
 
 #[test]
+fn builtin_instance_or_pose_change_cannot_inherit_a_gesture_or_its_save() {
+    for replace in [true, false] {
+        let (mut app, root, node) = app();
+        let before = current(&app).clone();
+        let revision = app.world().resource::<EditorAuthoringSession>().revision;
+        begin_preview(&mut app, node);
+        let state = app.world().resource::<MeshEditState>();
+        assert_eq!(state.native_surface_candidate().unwrap().entity, root);
+        let selected = state.selected_count();
+        let mut pose = *app.world().get::<Transform>(root).unwrap();
+        let next = if replace {
+            // 同一个作者对象和同一份配方，只有显示实例换代。通过正式观察器解除并重新登记。
+            let instance = app.world_mut().entity_mut(root).take::<ScenePlacementInstance>().unwrap();
+            let new_root = app.world_mut().spawn((instance, pose, GlobalTransform::from(pose), Visibility::Inherited)).id();
+            document_fixture::attach_visual(&mut app, new_root, &before);
+            new_root
+        } else {
+            pose.translation.x += 0.1;
+            app.world_mut().entity_mut(root).insert((pose, GlobalTransform::from(pose)));
+            root
+        };
+        request(&mut app, MeshEditAction::Confirm);
+        press(&mut app, KeyCode::ControlLeft);
+        press(&mut app, KeyCode::KeyS);
+        fixture::step(&mut app, node, Vec2::new(0.03, 0.01));
+        let state = app.world().resource::<MeshEditState>();
+        assert!(state.movement.is_none() && state.native_surface_candidate().is_none());
+        assert!(state.after_confirmation.is_none());
+        step_until_ready(&mut app, node, Vec2::ZERO);
+        let state = app.world().resource::<MeshEditState>();
+        assert_eq!(state.placement_surface_root(), Some(next));
+        assert_eq!(state.selected_count(), selected);
+        assert!(!app.world().resource::<SceneEditorState>().save_requested);
+        assert_no_author_change(&app, &before, revision);
+    }
+}
+
+#[test]
 fn cancel_does_not_restore_a_root_reassigned_to_another_scene_with_the_same_id() {
     cancel_preserves_reassigned_root(StaleAddress::OtherScene);
 }

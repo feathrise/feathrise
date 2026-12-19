@@ -137,10 +137,11 @@ fn model(document: &mut GlbStructure) -> Result<(), String> {
         color: [0.94, 0.52, 0.29, 1.], image: None,
     })?;
     let pants = faces(document, &|_| true)?;
-    document.edit_mesh_surface(id, mesh, &pants, super::material_nodes::Graph::trousers()?.bake()?)?;
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    document.edit_mesh_surface(id, mesh, &pants, super::material_nodes::Graph::trousers()?.bake(&cancel)?)?;
     // 在衣襟上画一对金线。按建模视口投射真实三维笔触，校验分材质后仍使用原始面角。
     let (stroke, picked) = shirt(document, id, mesh, BLOCK_SEAM)?;
-    if !stroke.apply(document, &picked)? || stroke.sample(document, &picked)? != THREAD {
+    if !stroke.apply(document, &picked, &cancel)? || stroke.sample(document, &picked, &cancel)? != THREAD {
         return Err("角色衣襟未写入画笔颜色".into());
     }
     Ok(())

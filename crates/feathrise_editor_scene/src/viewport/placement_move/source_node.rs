@@ -128,19 +128,17 @@ impl SourceNodeLookup<'_, '_> {
         &self, browser: &EditorGltfBrowserState, editor: &SceneEditorState,
         session: &EditorAuthoringSession, viewport: &SceneEditorViewportState,
     ) -> Option<SourceNodeSnapshot<'_>> {
-        current_node(self.inspector.as_deref()?, self.selected.as_deref()?, &self.parents, &self.groups, &self.globals,
-            &self.nodes, browser, editor, session, viewport)
+        let pose = self.inspector.as_ref()?.mesh_pose(browser, editor, session)?;
+        current_node(pose, self.selected.as_deref()?, &self.parents, &self.groups, &self.globals, &self.nodes, session, viewport)
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn current_node<'a>(
-    inspector: &'a SourceNodeInspector, selected: &SelectedPlacementViewportState,
+    (target, source_pose, source_hash): (&'a SceneObjectTarget, Transform, &'a str), selected: &SelectedPlacementViewportState,
     parents: &Query<&ChildOf>, groups: &Query<(&NodeSurfaceGroup, Option<&ChildOf>)>, globals: &Query<&GlobalTransform>,
-    nodes: &Query<(&EmbeddedNodeIndex, &Transform)>, browser: &EditorGltfBrowserState,
-    editor: &SceneEditorState, session: &EditorAuthoringSession, viewport: &SceneEditorViewportState,
+    nodes: &Query<(&EmbeddedNodeIndex, &Transform)>, session: &EditorAuthoringSession, viewport: &SceneEditorViewportState,
 ) -> Option<SourceNodeSnapshot<'a>> {
-    let (target, source_pose, source_hash) = inspector.selected_pose(browser, editor, session)?;
     if viewport.framed_scene_id.as_ref() != Some(&target.scene_id) { return None; }
     let SceneObjectKey::Placement { index, mesh: Some(mesh), .. } = &target.key else { return None; };
     let draft = session.draft.as_ref()?;
@@ -275,8 +273,9 @@ impl SourceNodeWorld<'_, '_> {
         session: &EditorAuthoringSession,
         viewport: &SceneEditorViewportState,
     ) -> Option<NodeSnapshot> {
-        let snapshot = current_node(self.inspector.as_deref()?, self.selected.as_deref()?, &self.parents, &self.groups,
-            &self.globals, &self.nodes.as_readonly(), browser, editor, session, viewport)?;
+        let pose = self.inspector.as_ref()?.selected_pose(browser, editor, session)?;
+        let snapshot = current_node(pose, self.selected.as_deref()?, &self.parents, &self.groups,
+            &self.globals, &self.nodes.as_readonly(), session, viewport)?;
         Some(NodeSnapshot {
             source: NodeSource::Scene { target: snapshot.target.clone(), hash: snapshot.source_hash.to_owned() },
             identity: NodeIdentity { entity: snapshot.entity, parent: snapshot.parent,
@@ -289,14 +288,7 @@ impl SourceNodeWorld<'_, '_> {
     fn asset_node(&mut self, editor: &SceneEditorState) -> Option<NodeSnapshot> {
         if self.sidebar.as_ref().is_some_and(|sidebar| matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging))
         { return None; }
-        let (binding, index) = {
-            let tree = self.tree.p0();
-            if !tree.menu_active(editor) { return None; }
-            let binding = tree.freeze_file()?;
-            let FocusTarget::Node(index) = tree.state()?.focus_target(
-                &binding.asset_root, &binding.path, binding.generation, binding.tab)? else { return None; };
-            (binding, index)
-        };
+        let (binding, index) = self.tree.p0().viewport_node(editor, None)?;
         let preview = self.preview.as_deref()?;
         let (model, root) = preview.modeling_base()?;
         let entity = model.scene_nodes.get(&index)?.entity;

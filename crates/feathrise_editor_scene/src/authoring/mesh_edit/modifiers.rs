@@ -3,7 +3,7 @@
 mod tests;
 
 use super::{MeshEditState, MeshElementKind, ModifierAction, ShapeEdit, mesh_geometry::native_edit_mesh,
-    native_source::apply_topology, topology_ops::shape_native_checked, types::EditTarget};
+    native_source::apply_topology, topology_ops::shape_native_checked};
 use crate::{authoring::{EditorAuthoringSession, source_glbs}, ui::asset_preview::DocumentState};
 use bevy::math::Mat4;
 use feathrise_editor_animation_model::data::{GlbStructure, MeshModifierEdit, MeshModifiers};
@@ -24,7 +24,7 @@ impl MeshEditState {
 
     pub(crate) fn modifier_available(&self, action: ModifierAction) -> bool {
         if self.stale_modifiers() { return action == ModifierAction::Apply; }
-        if matches!(self.target.as_ref(), None | Some(EditTarget::Scene(super::types::SceneTarget { boundary: Some(_), .. }))) {
+        if self.target.as_ref().is_none_or(|target| target.scene().is_some_and(|scene| scene.boundary().is_some())) {
             return false;
         }
         let current = self.modifiers();

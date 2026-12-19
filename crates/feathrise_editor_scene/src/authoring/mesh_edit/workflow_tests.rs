@@ -265,9 +265,15 @@ fn e_extrusion_preview_isolated_then_commits_serializes_and_real_undo_restores_o
     install_history(&mut app);
     app.world_mut().resource_mut::<SceneEditorState>().undo_requested = true;
     crate::authoring::drive_undo_redo_to_completion(&mut app);
+    // 此处只撤销了作者记录，尚未运行下一帧的实例解析，禁止用记录中的局部姿态派发读取。
+    let edit = app.world().resource::<MeshEditState>();
+    assert!(matches!(&edit.target, Some(EditTarget::Scene(SceneTarget { binding: SceneBinding::Waiting(_), .. }))));
+    assert!(edit.world_mesh.is_none() && edit.jobs.waiting().is_none());
     step_until_ready(&mut app, node, end);
     let edit = app.world().resource::<MeshEditState>();
     assert!(edit.input_ready());
+    let root = edit.placement_surface_root().unwrap();
+    assert_eq!(edit.projection_base().unwrap().world, app.world().get::<GlobalTransform>(root).unwrap().to_matrix());
     assert_eq!(edit.kind, MeshElementKind::Face);
     assert!(edit.selected.is_empty(), "拓扑已变时不能套用挤出后的顶面编号");
     assert_eq!(edit.mesh_counts(), Some([8, 12, 6]));

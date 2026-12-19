@@ -17,7 +17,7 @@ use crate::{
     types::EditorAction,
     viewport::{modes::{ViewportMode, ViewportModeState}, placement_move::{MoveAxis, MoveCamera, MoveHandle}},
 };
-use bevy::{input::keyboard::Key, math::DVec2, prelude::*, window::WindowFocused};
+use bevy::{input::{ButtonState, keyboard::Key}, math::DVec2, prelude::*, window::WindowFocused};
 use feathrise_editor_core::{EditorSelectionColor, EditorSettings};
 use feathrise_editor_ui::UiInteraction;
 use feathrise_scene::author_view::SelectionOutline;
@@ -52,12 +52,13 @@ pub(in crate::standalone::validation_fixture) enum Step {
     GridCapture,
     GridMove(u8),
     GridDrag(u8),
+    GridSaveKey(Entity, ButtonState),
     GridReleased,
     GridReleasedCapture,
     GridHistory(EditorAction),
     GridHistoryClick(EditorAction, Entity, u8),
     GridHistoryApplied(EditorAction),
-    GridRedoneCapture,
+    GridDoneCapture,
     Module(u8),
     Tool(u8),
     Create(u8),
@@ -139,6 +140,7 @@ struct GridPreview {
     positions: Vec<[f32; 3]>,
     undo_len: usize,
     vertex: usize,
+    shortcut_sequence: Option<u64>,
 }
 
 pub(super) fn walls(world: &World) -> Option<Value> {
@@ -610,31 +612,51 @@ pub(super) fn advance(
                 if frame == 4 {
                     let vertex = (0..8).find(|&i| edit.selected_only(MeshElementKind::Vertex, i))
                         .ok_or("松手前未保留唯一选点")?;
+                    let session = world.resource::<EditorAuthoringSession>();
                     world.insert_resource(GridPreview {
-                        before, positions, undo_len: world.resource::<EditorAuthoringSession>().undo.len(), vertex,
+                        before, positions, undo_len: session.undo.len(), vertex,
+                        shortcut_sequence: super::mesh_drag_save().then_some(session.successful_save_sequence),
                     });
                 }
             }
             drag(world, pointer, if frame < 3 { frame } else { frame - 1 });
-            if frame == 4 { Step::GridReleased } else { Step::GridDrag(frame + 1) }
+            if frame < 4 { Step::GridDrag(frame + 1) }
+            else if super::mesh_drag_save() { Step::GridSaveKey(pointer.0, ButtonState::Pressed) }
+            else { Step::GridReleased }
+        }
+        Step::GridSaveKey(window, state) => {
+            // 在松手被处理后的首帧按键，不能等入栈后再按，也不能让 Ctrl 改变松手时的吸附。
+            if state == ButtonState::Pressed {
+                let session = world.resource::<EditorAuthoringSession>();
+                if !world.resource::<MeshEditState>().confirming() || session.revision != *revision
+                    || session.saving || world.resource::<SceneEditorState>().save_requested
+                {
+                    return Err("Ctrl+S 未落在首次松手与网格入栈之间，或场景已有保存请求".into());
+                }
+            }
+            super::native_mesh::chord(world, window, KeyCode::KeyS, "s", state);
+            if state == ButtonState::Pressed { Step::GridSaveKey(window, ButtonState::Released) }
+            else { Step::GridReleased }
         }
         Step::GridReleased => {
             let session = world.resource::<EditorAuthoringSession>();
             let preview = world.resource::<GridPreview>();
             let edit = world.resource::<MeshEditState>();
-            if edit.active() && !edit.input_ready() { return Ok(None); }
-            if session.revision != *revision + 1 || session.undo.len() != preview.undo_len + 1
+            // 保存成功会清空历史，快捷键专项由公共保存回执、落盘与重开核对这次唯一修订。
+            let shortcut = preview.shortcut_sequence.is_some();
+            if edit.confirming() || !shortcut && edit.active() && !edit.input_ready() { return Ok(None); }
+            if session.revision != *revision + 1 || !shortcut && (session.undo.len() != preview.undo_len + 1
                 || !matches!(session.undo.last(), Some(EditorCommand::SourceGlbsChanged { before, after, .. })
                     if after.surface_change_since(before).is_some_and(|d| d.before.id == cube
                         && d.before.asset_target.is_builtin_mesh() && !d.after.asset_target.is_builtin_mesh()))
                 || edit.local_positions().as_ref() != Some(&preview.positions)
-                || !edit.selected_only(MeshElementKind::Vertex, preview.vertex)
+                || !edit.selected_only(MeshElementKind::Vertex, preview.vertex))
             {
                 return Err(format!("松手未一次提交穿过对端后的顶点位置，{}", world.resource::<SceneEditorState>().status));
             }
             *revision = session.revision;
             request_screenshot(world, "mesh-vertex-released.png")?;
-            Step::GridReleasedCapture
+            if shortcut { Step::GridDoneCapture } else { Step::GridReleasedCapture }
         }
         Step::GridReleasedCapture if captured(world)? => Step::GridHistory(EditorAction::Undo),
         Step::GridHistory(action) => {
@@ -668,13 +690,14 @@ pub(super) fn advance(
             *revision = session.revision;
             if undo { Step::GridHistory(EditorAction::Redo) } else {
                 request_screenshot(world, "mesh-vertex-redone.png")?;
-                Step::GridRedoneCapture
+                Step::GridDoneCapture
             }
         }
-        Step::GridRedoneCapture if captured(world)? => {
-            super::key(world, KeyCode::Tab, Key::Tab, None)?;
+        Step::GridDoneCapture if captured(world)? => {
+            if !super::mesh_drag_save() { super::key(world, KeyCode::Tab, Key::Tab, None)?; }
             let preview = world.resource::<GridPreview>();
-            return Ok(Some(serde_json::json!({"vertex_preview": preview.positions, "history_vertex": preview.vertex})));
+            return Ok(Some(serde_json::json!({"vertex_preview": preview.positions, "history_vertex": preview.vertex,
+                "shortcut_sequence": preview.shortcut_sequence})));
         }
         Step::Module(frame) => {
             let Some(button) = tab(world, EditorSidebarTab::Left(EditorLeftSidebarTab::Gameplay)) else {

@@ -315,6 +315,11 @@ pub fn install(app: &mut App) -> bool {
     true
 }
 
+fn primary_focus(world: &mut World) -> Option<bool> {
+    world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
+        .single(world).ok().map(|window| window.focused)
+}
+
 /// 在原场景 3D 画布就绪后请求一次保存验收；默认新增底面贴地的 2 米立方体。
 pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), String> {
     if !world.contains_resource::<Fixture>() {
@@ -334,6 +339,11 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
     #[cfg(feature = "validation")]
     if scene_tree::enabled() {
         scene_tree::preflight(paths.project_root(), &map)?;
+        // 后台启动的夹具可能没有焦点。只在首次派发前补发窗口事件，后续失焦测试仍走原输入门。
+        if primary_focus(world) == Some(false) {
+            eprintln!("场景树验收开始时主窗口未聚焦，正在投递夹具焦点事件");
+            crate::ui::file_manager_validation::fixture_focus(world);
+        }
     }
     #[cfg(feature = "validation")]
     let choose_glb = scene_tree::enabled() && scene_tree::choose_glb_only();
@@ -666,7 +676,9 @@ fn drive(world: &mut World) {
                     }
                     begin_geometry_unification(world, &mut fixture);
                 } else if !plane::enabled() && world.resource::<BasicShapeState>().creation_request.is_none() {
-                    fail(&mut fixture, format!("原坐标创建未受理：{}", editor.status));
+                    let detail = format!("{}，修订 {} → {}，阻止拾取 {}，保存中 {}",
+                        editor.status, proof.author_revision_before, session.revision, editor.suppress_world_pick_this_frame, session.saving);
+                    fail(&mut fixture, format!("原坐标创建未受理：{detail}，主窗口焦点 {:?}", primary_focus(world)));
                 }
             }
             #[cfg(feature = "validation")]
@@ -691,6 +703,9 @@ fn drive(world: &mut World) {
                             proof.new_placement_id = Some(record.id.clone());
                             proof.translation = record.translation;
                             fixture.phase = Phase::SaveButton;
+                        } else if scene_tree::mesh_drag_save() {
+                            // 只等松手后的快捷键回执。若请求丢失，禁止通过末尾保存按钮补写。
+                            fixture.phase = Phase::Saving;
                         } else if scene_tree::air_wall_only() || scene_tree::mesh_drag_only() || scene_tree::native_mesh_only() || scene_tree::blender_handoff_only() || scene_tree::materials_only() {
                             fixture.phase = Phase::SaveButton;
                         } else {

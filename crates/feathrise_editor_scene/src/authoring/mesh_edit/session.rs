@@ -50,6 +50,11 @@ impl NativeFrame {
     pub(super) fn ready(&self) -> bool { self.projection == Projection::Ready }
     pub(super) fn waiting(&self) -> bool { self.projection == Projection::Assets }
 
+    pub(super) fn target(&self) -> EditTarget {
+        EditTarget::Native(NativeTarget { origin: self.origin.clone(), root: self.root, node: self.node,
+            entity: self.entity, world: self.world, source: None, pending_commit: None })
+    }
+
     pub(super) fn matches_target(&self, target: &NativeTarget) -> bool {
         target.origin.same_version(&self.origin) && target.root == self.root && target.node == self.node
             && target.entity == self.entity && target.world == self.world
@@ -94,7 +99,9 @@ pub(in crate::authoring::mesh_edit) struct SessionFrame {
     pub(super) entry_error: Option<String>,
     pub(super) asset_target_current: bool,
     pub(super) native: Option<NativeFrame>,
-    pub(super) placement_root: Option<Entity>,
+    /// 选择和实例分别就绪。输入阶段按本次采样的索引借用记录，不重复查询目录。
+    pub(super) builtin_index: Option<usize>,
+    pub(super) builtin: Option<DirectInstance>,
 }
 
 pub(super) fn direct_identity_matches(scene: &feathrise_scene_content::SceneId,
@@ -124,23 +131,17 @@ pub(in crate::authoring::mesh_edit) struct SessionView<'w, 's> {
 
 impl SessionView<'_, '_> {
     fn file_frame(&mut self, editor: &SceneEditorState, state: &MeshEditState) -> Option<SessionFrame> {
-        use crate::ui::asset_preview::{gltf_tree::FocusTarget, types::AssetPreviewModelTarget};
+        use crate::ui::asset_preview::types::AssetPreviewModelTarget;
         let mut result = SessionFrame { asset_host: true, ..default() };
         let selected = {
             let tree = &self.tree;
             tree.model_path()?;
-            if let Some(EditTarget::Native(target)) = state.target.as_ref()
+            let frozen = if let Some(EditTarget::Native(target)) = state.target.as_ref()
                 && let NativeOrigin::Asset { binding, .. } = &target.origin {
                 result.asset_target_current = tree.owns_mesh_node(editor, binding, target.node);
-            }
-            (|| {
-                if !tree.menu_active(editor) { return None; }
-                let binding = tree.freeze_file()?;
-                let FocusTarget::Node(node) = tree.state()?.focus_target(
-                    &binding.asset_root, &binding.path, binding.generation, binding.tab,
-                )? else { return None; };
-                Some(FileSelection { binding, node, document: None })
-            })()
+                state.moving().then_some((binding, target.node))
+            } else { None };
+            tree.viewport_node(editor, frozen).map(|(binding, node)| FileSelection { binding, node, document: None })
         };
         // 树已有明确选中节点时就能记下意图，画布中的模型实体可以稍后才诞生。
         if let Some(mut file) = selected {
@@ -191,6 +192,28 @@ impl SessionView<'_, '_> {
         Some(result)
     }
 
+    /// 内置网格和已写入主场景的网格共用同一份活动根、图元归属与实际姿态核验。
+    fn direct_instance(&self, record: &feathrise_scene_content::ScenePlacementRecord,
+        session: &EditorAuthoringSession) -> Option<DirectInstance> {
+        let scene = &session.draft.as_ref()?.scene_id;
+        let selected = self.selected.as_ref()?;
+        let (root, primitive) = match record.asset_target {
+            feathrise_scene_content::ScenePlacementAssetTarget::Primitive { .. } =>
+                selected.exact_direct_primitive(scene, &record.id)?,
+            _ => selected.direct_mesh_witness(scene, &record.id)?,
+        };
+        let (active, _) = crate::viewport::resolve_active_root(scene, &record.id, session,
+            self.root_index.as_deref()?, &self.roots).ok()??;
+        let (_, instance) = self.roots.get(root).ok()?;
+        let (parent, _) = self.direct.get(primitive).ok()?;
+        let node = crate::viewport::primitive_source_node(parent.parent(), &self.surface_groups)?;
+        if active != root || !direct_identity_matches(scene, record, root, instance, node) {
+            return None;
+        }
+        let world = self.globals.get(root).ok()?.to_matrix();
+        (world.is_finite() && world.inverse().is_finite()).then_some(DirectInstance { root, world })
+    }
+
     fn scene_frame(&self, browser: &crate::ui::gltf_browser::EditorGltfBrowserState,
         editor: &SceneEditorState, session: &EditorAuthoringSession,
         viewport: Option<&SceneEditorViewportState>,
@@ -205,26 +228,10 @@ impl SessionView<'_, '_> {
         } else {
             // 主场景直接图元没有 Scene0 子节点：沿用选中实例的分帧解析和唯一活动根。
             let (index, record) = placement?;
-            if record.asset_path != draft.placements_path() { return None; }
-            let selected = self.selected.as_ref()?;
-            let (root, primitive) = match &record.asset_target {
-                feathrise_scene_content::ScenePlacementAssetTarget::Primitive { .. } =>
-                    selected.exact_direct_primitive(&draft.scene_id, &record.id)?,
-                // 多图元只借一个见证确认活动根，投影必须再分帧认领完整图元及来源。
-                feathrise_scene_content::ScenePlacementAssetTarget::Mesh { .. } =>
-                    selected.direct_mesh_witness(&draft.scene_id, &record.id)?,
-                _ => return None,
-            };
-            let (active, _) = crate::viewport::resolve_active_root(&draft.scene_id, &record.id, session,
-                self.root_index.as_deref()?, &self.roots).ok()??;
-            let (_, instance) = self.roots.get(root).ok()?;
-            let (parent, _) = self.direct.get(primitive).ok()?;
-            let node = crate::viewport::primitive_source_node(parent.parent(), &self.surface_groups)?;
-            if active != root || !direct_identity_matches(&draft.scene_id, record, root, instance, node) {
-                return None;
-            }
-            let world = self.globals.get(root).ok()?.to_matrix();
-            if !world.is_finite() || !world.inverse().is_finite() { return None; }
+            if record.asset_path != draft.placements_path() || !matches!(record.asset_target,
+                feathrise_scene_content::ScenePlacementAssetTarget::Primitive { .. }
+                | feathrise_scene_content::ScenePlacementAssetTarget::Mesh { .. }) { return None; }
+            let DirectInstance { root, world } = self.direct_instance(record, session)?;
             let (object, source, hash) = main_scene_source(session, index)?;
             let node = source.node.as_ref()?.index;
             (object, source, hash, root, node, root, world)
@@ -250,28 +257,28 @@ pub(in crate::authoring::mesh_edit) fn sample(mut native: SessionView,
     context: MoveInputContext, editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>,
     state: Res<MeshEditState>, viewport: Option<Res<SceneEditorViewportState>>, keys: Res<ButtonInput<KeyCode>>) -> SessionFrame {
     if let Some(file) = native.file_frame(&editor, &state) { return file; }
-    if let Some(target) = state.target.as_ref().and_then(EditTarget::scene) {
-        if target.boundary.is_some() { return SessionFrame::default(); }
-        let placement_root = native.root_index.as_deref().and_then(|index| {
-            let (root, _) = crate::viewport::resolve_active_root(&target.scene_id, &target.record.id, &session,
-                index, &native.roots).ok()??;
-            let (_, instance) = native.roots.get(root).ok()?;
-            (instance.asset_target() == target.record.asset_target).then_some(root)
-        });
-        let frame = placement_root.and_then(|root| {
-            let scene = state.scene_document.as_ref()?;
-            let source = target.source.as_ref()?;
-            let projection = Projection::surface(native.preview.as_deref(), &scene.document,
-                source.node, root, source.world, true, true);
-            Some(NativeFrame { origin: source.origin.clone(), root, node: source.node, entity: root,
-                world: source.world, busy: session.source_glb_busy, projection })
-        });
-        return SessionFrame { placement_root, native: frame, ..default() };
+    if state.editing_wall() {
+        return SessionFrame::default();
     }
     let placement = viewport.as_deref().and_then(|view|
         selected_record(&editor, &session, &context.browser, &context.candidates, view));
-    let frame = native.scene_frame(&context.browser, &editor, &session, viewport.as_deref(), placement);
-    let mut result = SessionFrame { native: frame, ..default() };
+    let mut result = SessionFrame::default();
+    if let Some((index, record)) = placement.filter(|(_, record)| is_builtin_mesh(&record.asset_target)) {
+        result.builtin_index = Some(index);
+        // 只采样当前画面。已冻结的实例必须留到输入阶段与新帧比较，禁止移动中的手势跨根。
+        result.builtin = native.direct_instance(record, &session);
+        result.native = result.builtin.and_then(|DirectInstance { root, world }| {
+            let scene = state.scene_document.as_ref()?;
+            let (_, original) = scene.input.builtin()?;
+            if original != record || !scene.input.current(&session) { return None; }
+            let projection = Projection::surface(native.preview.as_deref(), &scene.document,
+                scene.node, root, world, true, true);
+            Some(NativeFrame { origin: scene.origin(), root, node: scene.node, entity: root,
+                world, busy: session.source_glb_busy, projection })
+        });
+    } else {
+        result.native = native.scene_frame(&context.browser, &editor, &session, viewport.as_deref(), placement);
+    }
     if !state.active() && (state.entering() || state.request == Some(MeshEditAction::Toggle) || keys.just_pressed(KeyCode::Tab)) {
         match entry::scene_choice(&context, &editor, &session, &native.scene, native.selected.as_deref()) {
             Some(Ok(choice)) => result.scene_choice = Some(choice),
@@ -282,15 +289,16 @@ pub(in crate::authoring::mesh_edit) fn sample(mut native: SessionView,
     result
 }
 
+impl crate::authoring::source_glbs::surface::SurfaceDraft {
+    fn origin(&self) -> NativeOrigin {
+        NativeOrigin::Scene { object: self.input.object.clone(), source: self.source.clone(),
+            edits: self.input.edits().clone(), hash: self.hash.clone() }
+    }
+}
+
 impl MeshEditState {
     pub(super) fn matches_frame(&self, frame: &NativeFrame) -> bool {
-        match &self.target {
-            Some(EditTarget::Native(target)) => frame.matches_target(target),
-            Some(EditTarget::Scene(target)) => self.placement_root == Some(frame.entity)
-                && target.source.as_ref().is_some_and(|source| source.node == frame.node
-                    && source.world == frame.world && source.origin.same_version(&frame.origin)),
-            None => false,
-        }
+        matches!(&self.target, Some(EditTarget::Native(target)) if frame.matches_target(target))
     }
 
     /// 任何入口第一次打开、历史换代和确认后重载都通过同一任务读取文档及还原选区。
@@ -302,10 +310,8 @@ impl MeshEditState {
         }
         let (world, input) = match self.target.as_ref().ok_or("未选择网格")? {
             EditTarget::Scene(target) => {
-                let record = &target.record;
-                let world = Mat4::from_scale_rotation_translation(Vec3::from_array(record.scale),
-                    record.rotation(), Vec3::from_array(record.translation));
-                (world, Input::Scene(SurfaceInput::new(session, target.index)?, None))
+                let SceneBinding::Reading(instance) = target.binding else { return Err("网格显示实例尚未就绪".into()); };
+                (instance.world, Input::Scene(SurfaceInput::new(session, target.index)?, None))
             }
             EditTarget::Native(target) => (target.world, match &target.origin {
                 NativeOrigin::Scene { object, source, hash, .. } => Input::Scene(
@@ -323,9 +329,7 @@ impl MeshEditState {
                     if expected.is_some_and(|(node, hash)| node != scene.node || hash != scene.hash) {
                         return Err("读取网格时来源已变化".into());
                     }
-                    let origin = NativeOrigin::Scene { object: scene.input.object.clone(), source: scene.source.clone(),
-                        edits: scene.input.edits().clone(), hash: scene.hash.clone() };
-                    (origin, scene.node, Some(scene))
+                    (scene.origin(), scene.node, Some(scene))
                 }
                 Input::File(origin, node) => (origin, node, None),
             };
@@ -342,7 +346,7 @@ impl MeshEditState {
     /// 边界路径只有场景作者记录；普通模型无论是否带创建参数都必须读取实际文档。
     pub(super) fn load_boundary(&mut self) -> Result<(), String> {
         let target = self.target.as_mut().and_then(EditTarget::scene_mut).ok_or("边界目标已变化")?;
-        let path = target.boundary.clone().ok_or("空气墙路径已变化")?;
+        let path = target.boundary().cloned().ok_or("空气墙路径已变化")?;
         let mut record = target.record.clone();
         let count = path.surface.as_ref().map_or(path.points.len() * 2, |s| s.geometry.vertex_count());
         let work = move |cancel: &AtomicBool| {
@@ -372,8 +376,7 @@ impl MeshEditState {
         self.selected = MeshSelection::default();
         self.kind = MeshElementKind::Vertex;
         if !self.supports_tool(self.tool) { self.tool = ViewportMode::Move; }
-        let wall = self.target.as_ref().and_then(EditTarget::scene).is_some_and(|target| target.boundary.is_some());
-        let result = if wall { self.load_boundary() } else { self.load_document(session, owner.documents.as_deref(), None) };
+        let result = if self.editing_wall() { self.load_boundary() } else { self.load_document(session, owner.documents.as_deref(), None) };
         if let Err(error) = result {
             exit(self, world);
             editor.status = format!("无法进入网格编辑：{error}");

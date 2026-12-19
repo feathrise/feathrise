@@ -46,6 +46,7 @@ fn texture_paint_reloads_mirrored_shirt_undo_and_erase() -> Result<(), String> {
         )
     };
     let initial = allocations();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
     let before = Arc::new(AnimationDocument::load(&path)?);
     let (stroke, mesh) = before.inspect_structure(|draft| {
         let node = before
@@ -58,14 +59,14 @@ fn texture_paint_reloads_mirrored_shirt_undo_and_erase() -> Result<(), String> {
         // 从对侧读取，防止只有原笔触生效。抹去一侧后另一侧不变。
         let clicked = stroke.points[0];
         stroke.points = vec![Vec2::new(-clicked.x, clicked.y)];
-        assert_eq!(stroke.sample(draft, &mesh)?, THREAD);
+        assert_eq!(stroke.sample(draft, &mesh, &cancel)?, THREAD);
         stroke.mirror = None;
         stroke.mode = PaintAction::Erase;
         Ok((stroke, mesh))
     })?;
     let erased = Arc::new(before.edit_structure(|draft| {
-        assert!(stroke.apply(draft, &mesh)?);
-        assert_eq!(stroke.sample(draft, &mesh)?, [0; 3]);
+        assert!(stroke.apply(draft, &mesh, &cancel)?);
+        assert_eq!(stroke.sample(draft, &mesh, &cancel)?, [0; 3]);
         Ok(())
     })?);
     let mut restored = erased.save_rebased(&path)?;
@@ -76,7 +77,7 @@ fn texture_paint_reloads_mirrored_shirt_undo_and_erase() -> Result<(), String> {
     };
     edit.apply(&mut restored, false)?;
     assert_eq!(
-        restored.inspect_structure(|d| stroke.sample(d, &mesh))?,
+        restored.inspect_structure(|d| stroke.sample(d, &mesh, &cancel))?,
         THREAD
     );
     edit.apply(&mut restored, true)?;
@@ -86,8 +87,8 @@ fn texture_paint_reloads_mirrored_shirt_undo_and_erase() -> Result<(), String> {
         ..stroke
     };
     let filled_doc = restored.edit_structure(|draft| {
-        assert!(filled.apply(draft, &mesh)?);
-        assert!(!filled.apply(draft, &mesh)?, "重复填充不能增加无效历史");
+        assert!(filled.apply(draft, &mesh, &cancel)?);
+        assert!(!filled.apply(draft, &mesh, &cancel)?, "重复填充不能增加无效历史");
         Ok(())
     })?;
     filled_doc.save_rebased(&path)?;
@@ -96,7 +97,7 @@ fn texture_paint_reloads_mirrored_shirt_undo_and_erase() -> Result<(), String> {
     verify(&path, false)?;
     let saved = AnimationDocument::load(&path)?;
     assert_eq!(
-        saved.inspect_structure(|d| filled.sample(d, &mesh))?,
+        saved.inspect_structure(|d| filled.sample(d, &mesh, &cancel))?,
         filled.color
     );
     Ok(())

@@ -4,11 +4,11 @@ pub(super) mod raster;
 use super::{MeshEditState, PaintAction, SWATCHES};
 use super::{
     jobs::{JobKind, Prepared},
-    native_source::{NativeOrigin, NativeSource},
+    native_source::NativeSource,
 };
 use crate::{
     authoring::EditorAuthoringSession,
-    ui::asset_preview::{AnimationEditorState, DocumentState},
+    ui::asset_preview::DocumentState,
     viewport::placement_move::MoveCamera,
 };
 use bevy::prelude::*;
@@ -104,7 +104,6 @@ impl MeshEditState {
     pub(super) fn paint_action(
         &mut self,
         action: PaintAction,
-        animation: Option<&mut AnimationEditorState>,
     ) -> Result<&'static str, String> {
         use PaintAction::*;
         let panel = &mut self.surface.paint;
@@ -121,30 +120,12 @@ impl MeshEditState {
             return Err("请先打开纹理绘制".into());
         }
         match action {
-            Save => {
-                let source = self.surface_source().ok_or("模型尚未就绪")?;
-                let NativeOrigin::Asset { document, .. } = &source.origin else {
-                    return Err("请先打开源 GLB".into());
-                };
-                let editor = animation.ok_or("文档不可用")?;
-                if editor.busy()
-                    || editor.pending.is_some()
-                    || editor
-                        .document_snapshot()
-                        .is_none_or(|doc| !Arc::ptr_eq(document, &doc))
-                {
-                    return Err("请等待当前 GLB 工作区完成更新".into());
-                }
-                editor.pending =
-                    Some(feathrise_editor_animation_model::resources::PendingAction::Save);
-                Ok("正在将基础色贴图和当前模型修改一并保存到 GLB")
-            }
             Blank => {
                 if self.selected.is_empty() {
                     return Err("请先在 UV 与材质选面，可按 A 全选".into());
                 }
-                self.jobs.submit(JobKind::Texture, |_| {
-                    Ok(Prepared::Texture(raster::blank()?.into()))
+                self.jobs.submit(JobKind::Texture, |cancel| {
+                    Ok(Prepared::Texture(raster::blank(cancel)?.into()))
                 });
                 Ok("正在为选面生成白色 512 × 512 基础色贴图")
             }
@@ -251,13 +232,13 @@ impl MeshEditState {
         let mesh = self.surface_mesh().cloned().ok_or("当前工作网格已失效")?;
         if sampling {
             let document = self.surface_document().cloned().ok_or("当前工作文档已失效")?;
-            self.jobs.submit(JobKind::Texture, move |_| {
-                let rgb = document.inspect_structure(|draft| stroke.sample(draft, &mesh))?;
+            self.jobs.submit(JobKind::Texture, move |cancel| {
+                let rgb = document.inspect_structure(|draft| stroke.sample(draft, &mesh, cancel))?;
                 Ok(Prepared::PaintSample(source, rgb))
             });
             return Ok(Some("正在读取基础色"));
         }
-        self.queue_surface_edit(session, documents, move |draft, _, _| stroke.apply(draft, &mesh))?;
+        self.queue_surface_edit(session, documents, move |draft, cancel, _| stroke.apply(draft, &mesh, cancel))?;
         Ok(Some("正在更新基础色贴图"))
     }
 }

@@ -52,7 +52,7 @@ pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag")
+        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save")
             || is_scene_tree_mesh_mode(mode) || is_scene_tree_glb_mode(mode))
 }
 
@@ -78,7 +78,7 @@ pub(crate) fn expects_saved_scene_reopened() -> bool {
         return std::env::var("NEW_EDITOR_NATIVE_SMOKE_SAVE").as_deref() != Ok("1");
     }
     scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || is_scene_tree_mesh_mode(&mode)
-        || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag"))
+        || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -794,14 +794,19 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         return scene_mesh::verify(&root, work, target, control, steps, &observed, &original, mode);
     }
     let proof = &observed["author_save"];
-    if mode == "mesh-drag" {
+    if matches!(mode, "mesh-drag" | "mesh-drag-save") {
         let released = read_author_screenshot(&output.join("mesh-vertex-released.png"))?;
-        let redone = read_author_screenshot(&output.join("mesh-vertex-redone.png"))?;
-        let vertex = proof["scene_tree"]["startup"]["history_vertex"].as_u64().ok_or("缺少撤销重做后的选点")?;
+        let startup = &proof["scene_tree"]["startup"];
+        let vertex = startup["history_vertex"].as_u64().ok_or("缺少立方体拖动选点")?;
+        if mode == "mesh-drag-save" && (startup["shortcut_sequence"] != proof["original_save_sequence"]
+            || startup["shortcut_sequence"].as_u64().and_then(|n| n.checked_add(1)) != proof["successful_save_sequence"].as_u64())
+        {
+            return Err("首次松手后 Ctrl+S 必须独立产生且只产生一次成功回执".into());
+        }
         let reopened = reopen_tree(&root, target, &work.join("editor-2"), control, Some(mode))?;
         let document = &reopened["current_author_document"];
         // 对照角点穿过对端后的预览，分别检查实际 GLB 和新进程读取的网格。
-        let expected = &proof["scene_tree"]["startup"]["vertex_preview"];
+        let expected = &startup["vertex_preview"];
         let id = proof["new_placement_id"].as_str().ok_or("缺少本轮立方体身份")?;
         let scene = fixture::SAMPLE_SCENE_GLB;
         let saved = fs::read(project.context.asset_roots[0].join(scene)).map_err(|e| e.to_string())?;
@@ -824,7 +829,13 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         }
         steps.push(json!({"stage":"retain_crossed_vertex_on_release","passed":true,"placement_id":id,
             "positions":positions,"screenshot":released}));
-        steps.push(json!({"stage":"keep_vertex_selected_on_undo_redo","passed":true,"vertex":vertex,"screenshot":redone}));
+        if mode == "mesh-drag-save" {
+            steps.push(json!({"stage":"save_first_drag_during_confirmation","passed":true,"vertex":vertex,
+                "before":startup["shortcut_sequence"],"after":proof["successful_save_sequence"]}));
+        } else {
+            let redone = read_author_screenshot(&output.join("mesh-vertex-redone.png"))?;
+            steps.push(json!({"stage":"keep_vertex_selected_on_undo_redo","passed":true,"vertex":vertex,"screenshot":redone}));
+        }
         return Ok(());
     }
     if mode == "air-wall" {

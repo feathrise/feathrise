@@ -9,7 +9,7 @@ use super::{
 use crate::{
     authoring::EditorAuthoringSession,
     ui::{
-        asset_preview::{AnimationEditorState, DocumentState, structure_edits},
+        asset_preview::{DocumentState, structure_edits},
         file_manager::{FileManagerState, PickedMeshTexture, TextureTarget},
     },
 
@@ -74,10 +74,7 @@ impl MeshEditState {
     }
 
     pub(super) fn surface_source(&self) -> Option<&Arc<NativeSource>> {
-        let target = match self.target.as_ref()? {
-            EditTarget::Scene(target) => return target.source.as_ref().filter(|s| !matches!(s.origin, NativeOrigin::Boundary(_))),
-            EditTarget::Native(target) => target,
-        };
+        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         target.source.as_ref().filter(|source| target.pending_commit.is_none()
             && source.node == target.node && source.origin.same_version(&target.origin))
     }
@@ -132,7 +129,7 @@ impl MeshEditState {
             _ => {}
         }
         if action == MeshSurfaceAction::Toggle {
-            if let Some(EditTarget::Scene(target)) = &self.target { return target.boundary.is_none(); }
+            if let Some(EditTarget::Scene(target)) = &self.target { return target.boundary().is_none(); }
             return self.surface_source().is_some_and(|source| match &source.origin {
                 NativeOrigin::Boundary(_) => false,
                 NativeOrigin::Asset { .. } => true,
@@ -167,7 +164,7 @@ impl MeshEditState {
 
     /// 完整根的材质、图元数量和内嵌资源可能变化，沿用文档结构事务及整根草稿重载。
     pub(super) fn surface_action(&mut self, action: MeshSurfaceAction, image: Option<Arc<[u8]>>,
-        session: &EditorAuthoringSession, documents: Option<&DocumentState>, animation: Option<&mut AnimationEditorState>,
+        session: &EditorAuthoringSession, documents: Option<&DocumentState>,
         files: Option<&mut FileManagerState>) -> Result<&'static str, String>
     {
         use MeshSurfaceAction::*;
@@ -206,7 +203,7 @@ impl MeshEditState {
                 return Ok("已缩放 UV 视图");
             }
             Check(command) => return self.check_uv(command),
-            Paint(command) => return self.paint_action(command, animation),
+            Paint(command) => return self.paint_action(command),
             Nodes(command) if command != NodeAction::Apply => {
                 self.surface.picker = None;
                 let slot = self.surface.material.min(count.saturating_sub(1));
@@ -304,7 +301,7 @@ impl MeshEditState {
                     MeshSurfaceEdit::Seams { edges: corners, marked }
                 }
                 SurfaceChange::Direct(edit) => edit,
-                SurfaceChange::Bake(graph) => graph.bake()?,
+                SurfaceChange::Bake(graph) => graph.bake(cancel)?,
             };
             if !matches!(edit, MeshSurfaceEdit::Seams { .. }) {
                 for face in selected.iter() {
@@ -337,12 +334,13 @@ impl MeshEditState {
             return Err("模型所属工程已变化，请重新选图".into());
         }
         self.jobs.submit_async_cancellable(JobKind::Texture, move |cancel| async move {
-            let bytes = IoTaskPool::get().spawn(async move { read_image(root, path) }).await?;
-            if cancel.load(Ordering::Acquire) { return Err("选图已取消".into()); }
+            let io_cancel = cancel.clone();
+            let bytes = IoTaskPool::get().spawn(async move { read_image(root, path, &io_cancel) }).await?;
+            super::jobs::check_cancel(&cancel)?;
             // 解码由计算池执行，防止损坏图片进入 GLB。正式视口仍由现有加载器从原始压缩字节构建。
             let format = image::guess_format(&bytes).map_err(|e| format!("无法识别贴图，{e}"))?;
             if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) { return Err("仅支持 PNG 和 JPEG".into()); }
-            image::load_from_memory_with_format(&bytes, format).map_err(|e| format!("无法读取贴图，{e}"))?;
+            super::paint::raster::decode(&bytes, format, &cancel)?;
             Ok(Prepared::Texture(bytes.into()))
         });
         Ok(())
@@ -351,15 +349,18 @@ impl MeshEditState {
 
 }
 
-fn read_image(root: PathBuf, relative: String) -> Result<Vec<u8>, String> {
+fn read_image(root: PathBuf, relative: String, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    super::jobs::check_cancel(cancel)?;
     if !feathrise_editor_surface_model::types::is_surface_texture_path(std::path::Path::new(&relative)) {
         return Err("请选择工程内的 PNG 或 JPEG 文件".into());
     }
-    let path = feathrise_editor_assets::files::safe_asset_path(&root, &relative)?;
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let file = path.canonicalize().map_err(|e| e.to_string())?;
-    if !file.starts_with(root) { return Err("贴图路径超出工程资产目录".into()); }
-    std::fs::read(file).map_err(|e| format!("读取贴图失败，{e}"))
+    let file = crate::ui::gltf_browser::content::open_asset(&root, &relative)?;
+    let mut reader = feathrise_editor_assets::files::CancelRead { inner: file, cancelled: Some(cancel) };
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).map_err(|e| format!("读取贴图失败，{e}"))?;
+    Ok(bytes)
 }
 
 #[test]
@@ -373,7 +374,7 @@ fn texture_result_waits_for_input_and_rechecks_the_original_face_selection() {
         let window = app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow)).id();
         tests::enter(&mut app, node);
         let mut state = app.world_mut().resource_mut::<MeshEditState>();
-        let source = state.target.as_ref().unwrap().scene().unwrap().source.clone().unwrap();
+        let source = state.surface_source().unwrap().clone();
         state.set_elements(MeshElementKind::Face, MeshSelection::single(0));
         state.surface.open = true;
         state.surface.picker = Some(TexturePick { ticket: 4, source, selected: state.selected.clone(), path: None });

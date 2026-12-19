@@ -202,7 +202,11 @@ fn wind_zone_only() -> bool {
 }
 
 pub(super) fn mesh_drag_only() -> bool {
-    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh-drag")
+    matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("mesh-drag" | "mesh-drag-save"))
+}
+
+pub(super) fn mesh_drag_save() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh-drag-save")
 }
 
 pub(super) fn air_wall_only() -> bool {

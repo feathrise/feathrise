@@ -101,11 +101,34 @@ fn older_ticket_and_changed_three_dimensional_selection_reject_pick() {
     state.selected = MeshSelection::single(1);
     let changed = Request { selected: state.selected.clone(), ..newer.clone() };
     cache.waiting_pick = Some(newer.clone());
-    assert!(!cache.retain_pick(&changed));
+    assert!(!cache.prepare_input(&changed));
     cache.adopt(&mut state, &mut images, &changed, frame());
     assert!(!state.surface.view.picking());
     assert_eq!(state.selected, MeshSelection::single(1));
     assert_eq!(cache.image, Handle::default());
+}
+
+#[test]
+fn changing_check_or_graph_retires_the_old_render_even_if_the_view_switches_back() {
+    let (_, layout, input) = fixture();
+    let checking = Request { checking: true, ..input.clone() };
+    let graph = Arc::<Graph>::default();
+    let next = Arc::<Graph>::default();
+    let nodes = Request { graph: Arc::downgrade(&graph), ..input.clone() };
+    let changed = Request { graph: Arc::downgrade(&next), ..input.clone() };
+    for (before, after) in [(checking, input), (nodes, changed)] {
+        let mut cache = Cache { request: Some(before.clone()), ..default() };
+        cache.prepare_input(&Request { selected: MeshSelection::single(0), ..before.clone() });
+        assert!(!cache.cancel.load(Ordering::Acquire));
+        cache.prepare_input(&after);
+        assert!(cache.cancel.load(Ordering::Acquire));
+        let mut state = MeshEditState::default();
+        state.surface.view.bind(layout.fitted, layout.count);
+        cache.prepare_input(&before);
+        cache.adopt(&mut state, &mut Assets::<Image>::default(), &before, Err("已取消的旧任务".into()));
+        assert!(state.surface.view.ready());
+        assert!(state.surface.inspection.published.is_none());
+    }
 }
 
 #[test]

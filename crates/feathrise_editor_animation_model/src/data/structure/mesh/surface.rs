@@ -203,10 +203,16 @@ impl GlbStructure {
 
     /// UV 小窗读取已冻结文档，不在输入帧解析访问器。返回顺序与原图元的顶点序号一致。
     pub fn primitive_uv(&self, node: usize, primitive: usize) -> Result<Option<Vec<Vec2>>, String> {
+        self.primitive_uv_cancellable(node, primitive, &AtomicBool::new(false))
+    }
+
+    /// 吸色与画笔沿用 UV 视口的分段访问器读取，切换模型时不再解码剩余面角。
+    pub fn primitive_uv_cancellable(&self, node: usize, primitive: usize, cancel: &AtomicBool) -> Result<Option<Vec<Vec2>>, String> {
+        check_cancel(Some(cancel))?;
         let mesh = self.node(node)?.mesh.ok_or("所选节点没有网格")?;
         let primitive = object_at(object_at(&self.json, "meshes", mesh)?, "primitives", primitive)?;
         let position = index_field(&primitive["attributes"], "POSITION")?;
-        self.read_uv(primitive, index_field(object_at(&self.json, "accessors", position)?, "count")?, &AtomicBool::new(false))
+        self.read_uv(primitive, index_field(object_at(&self.json, "accessors", position)?, "count")?, cancel)
     }
 
     fn write_uv(&self, draft: &mut Value, binary: &mut Vec<u8>, primitive: &mut Value, index: usize,

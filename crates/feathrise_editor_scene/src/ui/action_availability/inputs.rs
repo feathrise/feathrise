@@ -40,7 +40,6 @@ pub(crate) struct EditorActionInputs<'w> {
     guard: Option<Res<'w, SceneEditorNumericScrubMouseGuard>>,
     water_edit: Option<Res<'w, WaterNetworkEditState>>,
     terrain_objects: Option<Res<'w, crate::ui::terrain_objects::TerrainObjectsEditorState>>,
-    mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
     embedded_input: Option<Res<'w, EmbeddedAuthorInput>>,
 }
 
@@ -57,13 +56,14 @@ impl EditorActionInputs<'_> {
             .filter(|draft| editor.selected_scene_id.as_ref() == Some(&draft.scene_id));
         let environment_dragging = self.environment_inputs.dragging();
         let mouse_captured = self.guard.as_ref().is_some_and(|guard| guard.blocked());
+        let mesh = self.documents.mesh_edit.as_deref();
+        let mesh_captured = mouse_captured && mesh.is_some_and(|state| state.guards_other_mouse());
         EditorActionAvailability {
             environment_save_only: mouse_captured && environment_dragging,
             blocked: self.modals.blocks_background(editor)
                 || self.documents.modal_open()
-                || self.mesh_edit.as_ref().is_some_and(|state| state.moving())
                 || self.terrain_objects.as_ref().is_some_and(|state| state.busy())
-                || (mouse_captured && !environment_dragging)
+                || (mouse_captured && !environment_dragging && !mesh_captured)
                 || self.water_edit.as_ref().is_some_and(|edit| edit.dragging()),
             other_workspace: self
                 .workspace
@@ -72,8 +72,9 @@ impl EditorActionInputs<'_> {
             weights: self.weights.status(),
             document: self.documents.status(),
             preset: self.preset_save_status(),
-            mesh_editing: self.mesh_edit.as_ref().is_some_and(|state| state.active()),
-            scene_mesh_committing: self.mesh_edit.as_ref().is_some_and(|state| state.committing_scene()),
+            mesh_editing: mesh.is_some_and(|state| state.active()),
+            mesh_busy: mesh_captured || mesh.is_some_and(|state| state.moving()),
+            scene_mesh_committing: mesh.is_some_and(|state| state.confirming() && state.owns_scene_command(editor)),
             current_scene: self.world.ready() && draft.is_some(),
             // 和场景保存入口读取同一组脏位。摆放和名称等普通编辑只推进编辑器脏位。
             scene_dirty: environment_dragging || editor.dirty || self.session.has_scene_data_changes()

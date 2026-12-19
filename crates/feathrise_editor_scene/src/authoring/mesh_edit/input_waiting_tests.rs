@@ -61,13 +61,18 @@ fn pending_scene_assets_preserve_confirmation_until_escape_focus_or_source_chang
     }
 }
 
-fn waiting_app() -> (App, Entity, Entity, Entity) {
-    let (mut app, _, node) = tests::base_app(tests::record());
+fn builtin_app() -> (App, Entity, Entity, Entity) {
+    let (mut app, root, node) = tests::base_app(tests::record());
     app.init_resource::<ProjectionStep>().add_systems(Update, sample.pipe(sequence).pipe(handle_input)
         .in_set(super::super::MeshEditInput).before(crate::viewport::placement_move::handle_placement_move));
     let window = app.world_mut().spawn((Window { focused: true, ..default() },
         bevy::window::PrimaryWindow)).id();
     tests::enter(&mut app, node);
+    (app, root, node, window)
+}
+
+fn waiting_app() -> (App, Entity, Entity, Entity) {
+    let (mut app, _, node, window) = builtin_app();
     // 通过首次分配材质获取真正的主场景节点和角点映射，禁止用另一份三角网覆盖来源。
     for action in [
         MeshEditAction::Surface(MeshSurfaceAction::Toggle),
@@ -112,6 +117,70 @@ fn start(app: &mut App, node: Entity, point: Vec2) {
 
 fn ready(app: &mut App) {
     app.world_mut().resource_mut::<ProjectionStep>().pause = None;
+}
+
+#[test]
+fn close_and_switch_during_a_frozen_transform_wait_for_the_original_mesh() {
+    for builtin in [true, false] {
+        for close in [true, false] {
+            let (mut app, _, node, _) = if builtin { builtin_app() } else { waiting_app() };
+            let history = app.world().resource::<EditorAuthoringSession>().undo.len();
+            app.world_mut().resource_mut::<ProjectionStep>().pause = Some(Projection::Assets);
+            start(&mut app, node, Vec2::ZERO);
+            let cursor = Vec2::new(0.03, 0.01);
+            app.world_mut().resource_mut::<MeshEditState>().request = Some(MeshEditAction::Confirm);
+            fixture::step(&mut app, node, cursor);
+            let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+            if close {
+                editor.request_close();
+            } else {
+                editor.queue_scene_transition(feathrise_scene_content::SceneId::parse("MAP-next").unwrap(), "等待切换");
+            }
+            fixture::step(&mut app, node, cursor);
+            assert!(app.world().resource::<MeshEditState>().confirming());
+            ready(&mut app);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.world().resource::<MeshEditState>().confirming() {
+                assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+                fixture::step(&mut app, node, cursor);
+                std::thread::yield_now();
+            }
+            let editor = app.world().resource::<SceneEditorState>();
+            assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), history + 1, "{}", editor.status);
+            assert_eq!(editor.close_requested, close);
+            assert_eq!(editor.pending_scene_transition.is_some(), !close);
+        }
+    }
+}
+
+#[test]
+fn a_frozen_gesture_cannot_cancel_commands_in_another_scene() {
+    let (mut app, _, node, _) = waiting_app();
+    start(&mut app, node, Vec2::ZERO);
+    app.world_mut().resource_mut::<MeshEditState>().request = Some(MeshEditAction::Confirm);
+    fixture::step(&mut app, node, Vec2::splat(0.02));
+    assert!(app.world().resource::<MeshEditState>().confirming());
+    let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+    editor.selected_scene_id = Some(feathrise_scene_content::SceneId::parse("OTHER").unwrap());
+    editor.request_close();
+    editor.save_requested = true;
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let editor = app.world().resource::<SceneEditorState>();
+    assert!(editor.close_requested && editor.save_requested);
+    assert!(!app.world().resource::<MeshEditState>().active());
+    assert_no_extra_history(&app);
+}
+
+#[test]
+fn escape_leaves_an_edit_when_its_visible_instance_is_missing() {
+    let (mut app, root, node, _) = builtin_app();
+    app.world_mut().entity_mut(root).remove::<feathrise_scene::ScenePlacementInstance>();
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().active());
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(!app.world().resource::<MeshEditState>().active());
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
 }
 
 #[test]

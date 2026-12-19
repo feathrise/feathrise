@@ -70,8 +70,6 @@ pub(crate) struct MeshEditState {
     pub(super) selected: MeshSelection,
     pub(super) surface: super::surface::SurfacePanel,
     /// 冻结的主场景文档属于编辑会话，关闭材质面板不能丢失建模来源。
-    /// 仅记录活动摆放的实例地址。文档和候选生命周期与文件工作台共用。
-    pub(super) placement_root: Option<Entity>,
     pub(super) scene_document: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>>,
     pub(super) inspection: Option<super::modeling::Inspection>,
     pub(super) world_mesh: Option<Arc<WorldMesh>>,
@@ -114,6 +112,7 @@ impl MeshEditState {
 
     /// 工具栏只读已进入编辑的场景来源，避免为文件名复制草稿和实例票据。
     pub(crate) fn native_scene_path(&self) -> Option<&str> {
+        if self.placement_surface_root().is_some() { return None; }
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         match &target.origin {
             super::native_source::NativeOrigin::Scene { source, .. } => Some(&source.path),
@@ -132,7 +131,7 @@ impl MeshEditState {
     /// 场景检查器只认领当前摆放或源节点，空气墙有独立的属性页。
     pub(crate) fn edits_placement(&self, scene: &feathrise_scene_content::SceneId, id: &str, node: Option<usize>) -> bool {
         match self.target.as_ref() {
-            Some(EditTarget::Scene(target)) => target.boundary.is_none() && &target.scene_id == scene && target.record.id == id,
+            Some(EditTarget::Scene(target)) => target.boundary().is_none() && &target.scene_id == scene && target.record.id == id,
             Some(EditTarget::Native(target)) => matches!(&target.origin,
                 super::native_source::NativeOrigin::Scene { object, .. } if &object.scene_id == scene &&
                     matches!(&object.key, crate::ui::scene_context_menu::SceneObjectKey::Placement { id: owner, mesh, .. }
@@ -147,6 +146,7 @@ impl MeshEditState {
     }
 
     pub(crate) fn native_scene_base(&self) -> Option<super::native_source::SceneNativeEntry> {
+        if self.placement_surface_root().is_some() { return None; }
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         super::native_source::SceneNativeEntry::from_target(target)
     }
@@ -166,15 +166,35 @@ impl MeshEditState {
                 Some(CommitReceipt::Scene { request: Some(_), .. } | CommitReceipt::PendingFile(_))))
     }
 
+    /// 首次转换或重读时工作网格会短暂离线，保存与历史始终跟随原作者文档。
+    pub(super) fn command_scene(&self) -> Option<&feathrise_scene_content::SceneId> {
+        match self.target.as_ref()? {
+            EditTarget::Scene(target) => Some(&target.scene_id),
+            EditTarget::Native(target) => match &target.origin {
+                super::native_source::NativeOrigin::Scene { object, .. } => Some(&object.scene_id),
+                _ => None,
+            },
+        }
+    }
+
+    pub(crate) fn owns_scene_command(&self, editor: &crate::resources::SceneEditorState) -> bool {
+        self.command_scene().is_some_and(|scene| editor.selected_scene_id.as_ref() == Some(scene))
+    }
+
     pub(crate) fn committing_scene(&self) -> bool {
-        self.scene_document.is_some() && self.confirming()
+        self.confirming() && self.command_scene().is_some()
+    }
+
+    pub(super) fn file_binding(&self) -> Option<&crate::ui::asset_preview::gltf_tree::TreeItemBinding> {
+        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
+        let super::native_source::NativeOrigin::Asset { binding, .. } = &target.origin else { return None; };
+        Some(binding)
     }
 
     /// 文件文档还在计算第一笔候选时，工作区的保存游标可能仍显示为干净。
     pub(crate) fn committing_file(&self, root: &std::path::Path, path: &str) -> bool {
-        self.confirming() && matches!(&self.target, Some(EditTarget::Native(target))
-            if matches!(&target.origin, super::native_source::NativeOrigin::Asset { binding, .. }
-                if binding.asset_root == root && binding.path == path))
+        self.confirming() && self.file_binding().is_some_and(|binding|
+            binding.asset_root == root && binding.path == path)
     }
 
     pub(crate) fn entering(&self) -> bool {
@@ -224,9 +244,9 @@ impl MeshEditState {
     }
 
     pub(crate) fn placement_surface_root(&self) -> Option<Entity> {
-        self.target.as_ref()?.scene()?.source.as_ref()?;
-        self.scene_document.as_ref()?;
-        self.placement_root
+        self.scene_document.as_ref()?.input.builtin()?;
+        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
+        Some(target.root)
     }
 
     pub(crate) fn projection_base(&self) -> Option<NativeModelBase> {
@@ -251,14 +271,13 @@ impl MeshEditState {
     }
 
     pub(super) fn surface_candidate_for(&self, movement: &ElementMove) -> Option<super::native_source::NativeSurfaceCandidate> {
-        if let Some(root) = self.placement_surface_root() {
-            let scene = self.scene_document.as_ref()?;
-            let target = self.target.as_ref()?.scene()?;
-            if !Arc::ptr_eq(target.source.as_ref()?, &movement.preview.source) { return None; }
-            return super::native_source::placement_candidate(scene.document.clone(), root, movement);
-        }
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
-        super::native_source::surface_candidate(target, movement)
+        let document = match &target.origin {
+            super::native_source::NativeOrigin::Asset { document, .. } => document,
+            _ if self.placement_surface_root().is_some() => &self.scene_document.as_ref()?.document,
+            _ => return None,
+        };
+        super::native_source::native_candidate(document.clone(), target, movement)
     }
 
     /// 场景候选只影响当前实例；确认后的画面由场景草稿版本驱动。
@@ -314,9 +333,8 @@ impl MeshEditState {
         });
         format!("手势 {:?}，候选请求 {:?}，后台 [{}]", motion, candidate, self.jobs.validation_status())
     }
-    #[cfg(feature = "validation")]
     pub(crate) fn editing_wall(&self) -> bool {
-        self.target.as_ref().and_then(EditTarget::scene).is_some_and(|target| target.boundary.is_some())
+        self.target.as_ref().and_then(EditTarget::scene).is_some_and(|target| target.boundary().is_some())
     }
 
     #[cfg(feature = "validation")]
@@ -351,7 +369,7 @@ impl MeshEditState {
         id: &str, revision: u64) -> Option<&(Handle<Mesh>, Transform)> {
         let target = self.target.as_ref()?.scene()?;
         if &target.scene_id != scene || target.index != index || target.record.id != id
-            || target.author_revision != revision || target.boundary.is_none() {
+            || target.author_revision != revision || target.boundary().is_none() {
             return None;
         }
         self.movement.as_ref()?.visual_mesh.as_ref()?;
@@ -383,7 +401,7 @@ impl MeshEditState {
         match target {
             EditTarget::Native(target) => Some(target.origin.file_path()),
             EditTarget::Scene(target) => {
-                let draft = draft.filter(|draft| target.boundary.is_none() && target.scene_id == draft.scene_id
+                let draft = draft.filter(|draft| target.boundary().is_none() && target.scene_id == draft.scene_id
                     && draft.placement_glb_hash.is_some())?;
                 Some(feathrise_editor_core::workspace_asset_root().join(draft.placements_path()))
             }

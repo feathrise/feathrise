@@ -29,7 +29,7 @@ impl EditWorld<'_, '_> {
         mesh: Mesh,
     ) -> Result<(), String> {
         let target = state.target.as_ref().and_then(|target| target.scene()).ok_or("场景编辑目标失效")?;
-        if target.boundary.is_none() { return Err("只有空气墙使用边界预览".into()); }
+        if target.boundary().is_none() { return Err("只有空气墙使用边界预览".into()); }
         let bounds = session.draft.as_ref().and_then(|draft| draft.manifest.world_bounds())
             .ok_or("场景世界范围无效")?;
         let transform = record.validated_transform(&target.scene_id, bounds)?;
@@ -59,7 +59,7 @@ impl EditWorld<'_, '_> {
             return Err("作者修订已经变化".into());
         }
         if before == after { return Ok(false); }
-        let path = target.boundary.as_ref().ok_or("普通网格缺少编辑文档")?;
+        let path = target.boundary().ok_or("普通网格缺少编辑文档")?;
         crate::authoring::boundary::commit_mesh_record(session, editor, target.index, path, after)?;
         Ok(true)
     }

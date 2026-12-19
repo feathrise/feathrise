@@ -28,6 +28,7 @@ impl Layout {
         let mut min = DVec2::ZERO;
         let mut max = DVec2::ONE;
         for point in uv.iter().flatten().flatten() {
+            check_cancel(cancel)?;
             if !point.is_finite() { return Err("UV 坐标无效".into()); }
             min = min.min(point.as_dvec2());
             max = max.max(point.as_dvec2());
@@ -37,11 +38,15 @@ impl Layout {
         // 工作三角按编辑面分组，GLB 保持原图元顺序，不能直接套用组中的三角序号。
         let mut islands = vec![NONE; faces.len()];
         let mut count = 0;
-        let ids: HashMap<_, _> = faces.iter().enumerate().map(|(i, f)| ((f.primitive, f.triangle), i)).collect();
-        for group in groups {
+        let mut ids = HashMap::with_capacity(faces.len());
+        for (i, face) in faces.iter().enumerate() {
             check_cancel(cancel)?;
+            ids.insert((face.primitive, face.triangle), i);
+        }
+        for group in groups {
             let mut visible = false;
             for key in group {
+                check_cancel(cancel)?;
                 if let Some(&i) = ids.get(&key) {
                     islands[i] = count;
                     visible = true;

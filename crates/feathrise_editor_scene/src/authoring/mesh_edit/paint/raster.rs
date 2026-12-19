@@ -1,12 +1,13 @@
 //! 画笔固定为屏幕逻辑像素。射线和可见性由工作台的世界网格判定，UV 取未焊接的原图元面角。
-use super::super::{MeshElementKind, PaintAction, mesh_geometry::WorldMesh};
+use super::super::{MeshElementKind, PaintAction, jobs::check_cancel, mesh_geometry::WorldMesh};
 use crate::viewport::placement_move::MoveCamera;
 use bevy::prelude::*;
 use feathrise_editor_animation_model::data::GlbStructure;
 use image::{Rgba, RgbaImage};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
-    io::Cursor,
+    io::{BufReader, Cursor},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 pub(in crate::authoring::mesh_edit) struct Stroke {
@@ -24,15 +25,30 @@ fn white() -> RgbaImage {
     RgbaImage::from_pixel(512, 512, Rgba([255; 4]))
 }
 
-pub(super) fn blank() -> Result<Vec<u8>, String> {
-    encode(&white())
+pub(super) fn blank(cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    encode(&white(), cancel)
 }
 
-fn encode(image: &RgbaImage) -> Result<Vec<u8>, String> {
+/// 选图验证和吸色共用读取边界。解码器取得整段压缩数据后可能不再读流，
+/// 等它返回再核对一次，取消的结果不能触发后续颜色转换或文档修改。
+pub(in crate::authoring::mesh_edit) fn decode(bytes: &[u8], format: image::ImageFormat,
+    cancel: &AtomicBool) -> Result<image::DynamicImage, String> {
+    let input = feathrise_editor_assets::files::CancelRead {
+        inner: Cursor::new(bytes),
+        cancelled: Some(cancel),
+    };
+    let image = image::load(BufReader::new(input), format).map_err(|e| format!("无法读取贴图，{e}"))?;
+    check_cancel(cancel)?;
+    Ok(image)
+}
+
+fn encode(image: &RgbaImage, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    check_cancel(cancel)?;
     let mut png = Cursor::new(Vec::new());
     image
         .write_to(&mut png, image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
+    check_cancel(cancel)?;
     Ok(png.into_inner())
 }
 
@@ -71,25 +87,27 @@ impl Triangle {
 }
 
 impl Canvas {
-    fn open(draft: &GlbStructure, stroke: &Stroke, primitive: usize) -> Result<Self, String> {
-        let uv = draft
-            .primitive_uv(stroke.node, primitive)?
+    fn open(draft: &GlbStructure, stroke: &Stroke, primitive: usize, cancel: &AtomicBool) -> Result<Self, String> {
+        let mut uv = draft
+            .primitive_uv_cancellable(stroke.node, primitive, cancel)?
             .ok_or("命中面没有 UV0，请先展开 UV")?;
+        check_cancel(cancel)?;
         let (bytes, factor, wrap) =
             draft.base_paint_source(stroke.node, stroke.expected, primitive)?;
         let mut image = if let Some(bytes) = bytes {
-            image::load_from_memory(&bytes)
-                .map_err(|e| format!("无法读取基础色贴图，{e}"))?
-                .into_rgba8()
+            let format = image::guess_format(&bytes).map_err(|e| format!("无法识别基础色贴图，{e}"))?;
+            decode(&bytes, format, cancel)?.into_rgba8()
         } else {
             white()
         };
+        check_cancel(cancel)?;
         if image.width() == 0 || image.height() == 0 {
             return Err("基础色贴图为空".into());
         }
         if factor != [1.; 4] {
             // glTF 基础色因子为线性值，基础色图的 RGB 则以 sRGB 存储。保留未绘制像素的显示颜色。
-            for Rgba([r, g, b, a]) in image.pixels_mut() {
+            for (i, Rgba([r, g, b, a])) in image.pixels_mut().enumerate() {
+                if i % 4096 == 0 { check_cancel(cancel)?; }
                 let old = Color::srgba_u8(*r, *g, *b, *a).to_linear();
                 let linear = LinearRgba::new(
                     old.red * factor[0],
@@ -101,9 +119,13 @@ impl Canvas {
             }
         }
         let size = Vec2::new(image.width() as f32, image.height() as f32);
+        for (i, point) in uv.iter_mut().enumerate() {
+            if i % 4096 == 0 { check_cancel(cancel)?; }
+            *point *= size;
+        }
         Ok(Self {
             image,
-            uv: uv.into_iter().map(|p| p * size).collect(),
+            uv,
             wrap,
             changed: false,
         })
@@ -145,16 +167,17 @@ impl Canvas {
         }
     }
 
-    fn fill(&mut self, uv: Vec2, color: Rgba<u8>) {
+    fn fill(&mut self, uv: Vec2, color: Rgba<u8>, cancel: &AtomicBool) -> Result<(), String> {
         let seed = self.address(uv);
         let before = self.image[seed];
         if before == color {
-            return;
+            return Ok(());
         }
         self.changed = true;
         self.image[seed] = color;
         let mut pending = vec![seed];
         while let Some((x, y)) = pending.pop() {
+            check_cancel(cancel)?;
             for (nx, ny) in [
                 (x.wrapping_sub(1), y),
                 (x + 1, y),
@@ -170,6 +193,7 @@ impl Canvas {
                 }
             }
         }
+        Ok(())
     }
 
     /// 从目标像素中心反算原三角重心。相邻 UV 岛即使贴得很近也不能被一个圆斑误涂。
@@ -179,6 +203,7 @@ impl Canvas {
         center: Vec3,
         radius: f32,
         color: Rgba<u8>,
+        cancel: &AtomicBool,
         visible: impl Fn(Vec3) -> bool,
     ) {
         let Some((pixel, reach)) = triangle.projection(center, radius) else {
@@ -197,6 +222,7 @@ impl Canvas {
         let max = (pixel + extent).min(a.max(b).max(c)).ceil().as_ivec2();
         let [origin, right, end] = triangle.points;
         for y in min.y..max.y {
+            if cancel.load(Ordering::Relaxed) { return; }
             for x in min.x..max.x {
                 let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
                 let w = inverse * (p - a);
@@ -227,11 +253,13 @@ impl Stroke {
         &self,
         draft: &GlbStructure,
         mesh: &WorldMesh,
+        cancel: &AtomicBool,
     ) -> Result<[u8; 3], String> {
+        check_cancel(cancel)?;
         let (face, point) =
             hit(mesh, self.camera, self.points[0], Mat4::IDENTITY).ok_or("没有命中模型")?;
         let primitive = mesh.source_faces().get(face).ok_or("缺少源图元")?.primitive;
-        let canvas = Canvas::open(draft, self, primitive)?;
+        let canvas = Canvas::open(draft, self, primitive, cancel)?;
         let (uv, _) = canvas
             .triangle(mesh, face)
             .projection(point, 0.)
@@ -244,6 +272,7 @@ impl Stroke {
         &self,
         draft: &mut GlbStructure,
         mesh: &WorldMesh,
+        cancel: &AtomicBool,
     ) -> Result<bool, String> {
         let faces = mesh.source_faces();
         let size = self.camera.size * self.camera.inverse_scale;
@@ -259,12 +288,13 @@ impl Stroke {
         let mut canvases = BTreeMap::new();
         let mut dab = |cursor| -> Result<(), String> {
             for mirror in std::iter::once(Mat4::IDENTITY).chain(reflection) {
+                check_cancel(cancel)?;
                 let Some((face, point)) = hit(mesh, self.camera, cursor, mirror) else {
                     continue;
                 };
                 let part = faces[face].primitive;
                 let canvas = match canvases.entry(part) {
-                    Entry::Vacant(slot) => slot.insert(Canvas::open(draft, self, part)?),
+                    Entry::Vacant(slot) => slot.insert(Canvas::open(draft, self, part, cancel)?),
                     Entry::Occupied(slot) => slot.into_mut(),
                 };
                 let (uv, _) = canvas
@@ -272,7 +302,7 @@ impl Stroke {
                     .projection(point, 0.)
                     .ok_or("命中面无法投影")?;
                 if self.mode == PaintAction::Fill {
-                    canvas.fill(uv, color);
+                    canvas.fill(uv, color, cancel)?;
                     continue;
                 }
                 // 低分辨率图集上，命中点附近可能没有任何像素中心，先保证目标像素被绘制。
@@ -285,17 +315,18 @@ impl Stroke {
                     continue;
                 };
                 let extent = Vec2::splat(self.radius) / size;
-                mesh.visit_candidates(
+                mesh.visit_while(
                     MeshElementKind::Face,
                     self.camera,
                     center - extent,
                     center + extent,
                     |polygon| {
                         // 屏幕索引以编辑面为单位。逐个检查组成三角，防止跨越内部对角线时笔触断裂。
-                        let Some(range) = mesh.face_triangle_range(polygon) else { return; };
+                        let Some(range) = mesh.face_triangle_range(polygon) else { return true; };
                         for candidate in range {
+                            if cancel.load(Ordering::Relaxed) { return false; }
                             if faces[candidate].primitive != part { continue; }
-                            canvas.stamp(canvas.triangle(mesh, candidate), point, radius, color, |world| {
+                            canvas.stamp(canvas.triangle(mesh, candidate), point, radius, color, cancel, |world| {
                                 if mirror == Mat4::IDENTITY {
                                     return mesh.visible(self.camera, world);
                                 }
@@ -305,8 +336,10 @@ impl Stroke {
                                     .is_some_and(|(i, _)| i == candidate)
                             });
                         }
+                        true
                     },
                 );
+                check_cancel(cancel)?;
             }
             Ok(())
         };
@@ -328,11 +361,19 @@ impl Stroke {
         let mut parts = Vec::new();
         for (primitive, canvas) in canvases {
             if canvas.changed {
-                parts.push((primitive, encode(&canvas.image)?, erase));
+                parts.push((primitive, encode(&canvas.image, cancel)?, erase));
             }
         }
+        check_cancel(cancel)?;
         draft.paint_base_textures(self.node, self.expected, parts)
     }
+}
+
+#[test]
+fn cancelled_image_decode_does_not_return_pixels() {
+    let bytes = blank(&AtomicBool::new(false)).unwrap();
+    let cancel = AtomicBool::new(true);
+    assert!(decode(&bytes, image::ImageFormat::Png, &cancel).is_err());
 }
 
 #[test]
@@ -340,7 +381,7 @@ fn scene_surface_brush_reuses_owned_png_across_both_triangles_of_a_quad() -> Res
     use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset, read_scene_placements, write_scene_placements_glb};
     use feathrise_editor_animation_model::data::MeshSurfaceEdit;
     use serde_json::json;
-    use std::sync::atomic::AtomicBool;
+    let cancel = AtomicBool::new(false);
     let boxes = ["box", "neighbor"].into_iter().map(|id| json!({
         "id": id, "asset_target": {"kind":"cuboid", "size_mm":[1000,1000,1000],
             "color_srgb":[128,128,128], "roughness_milli":500, "collision":true},
@@ -354,7 +395,7 @@ fn scene_surface_brush_reuses_owned_png_across_both_triangles_of_a_quad() -> Res
         draft.edit_mesh_surface(1, draft.node(1)?.mesh.unwrap(),
             &(0..12).map(|i| (0, i)).collect::<Vec<_>>(), MeshSurfaceEdit::Unwrap)
     })?.unwrap();
-    let (expected, parts, _, editing) = crate::authoring::source_glbs::read_editable_geometry(&scene, 1, &AtomicBool::new(false))?;
+    let (expected, parts, _, editing) = crate::authoring::source_glbs::read_editable_geometry(&scene, 1, &cancel)?;
     let mesh = super::super::mesh_geometry::native_edit_mesh(&parts, None, Mat4::IDENTITY, editing)?;
     assert_eq!(mesh.faces().len(), 6);
     let camera = MoveCamera::from_projection(&Projection::Perspective(PerspectiveProjection::default()),
@@ -374,7 +415,8 @@ fn scene_surface_brush_reuses_owned_png_across_both_triangles_of_a_quad() -> Res
     for (point, color) in points.into_iter().zip([[224, 32, 24], [12, 96, 205]]) {
         let stroke = Stroke { camera, points: vec![point], color, mode: PaintAction::Brush, radius: 5.,
             node: 1, expected, mirror: None };
-        let changed = scene.edit_surface_transaction(1, |draft| stroke.apply(draft, &mesh))?.unwrap();
+        assert!(stroke.sample(&scene, &mesh, &AtomicBool::new(true)).is_err());
+        let changed = scene.edit_surface_transaction(1, |draft| stroke.apply(draft, &mesh, &cancel))?.unwrap();
         let bytes = changed.encode()?;
         let glb = bevy::gltf::gltf::Gltf::from_slice(&bytes).unwrap();
         let count = (glb.images().len(), glb.textures().len(), glb.materials().len(), glb.views().len());
@@ -383,7 +425,7 @@ fn scene_surface_brush_reuses_owned_png_across_both_triangles_of_a_quad() -> Res
         assert_eq!(read_scene_placements(&bytes, "scene.glb")?.placements[1], original.placements[1]);
         scene = GlbStructure::from_bytes(&bytes)?;
         strokes.push(stroke);
-        for actual in &strokes { assert_eq!(actual.sample(&scene, &mesh)?, actual.color); }
+        for actual in &strokes { assert_eq!(actual.sample(&scene, &mesh, &cancel)?, actual.color); }
     }
     Ok(())
 }

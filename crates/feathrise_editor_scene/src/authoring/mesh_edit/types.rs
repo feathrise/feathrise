@@ -123,7 +123,6 @@ pub(crate) enum PaintAction {
     Radius(i8),
     Mirror,
     Blank,
-    Save,
 }
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MeshEditTool;
@@ -134,6 +133,7 @@ pub(super) enum EntrySource {
     Choice {
         scene: SceneId, revision: u64, structure: u64,
         key: crate::ui::scene_context_menu::SceneObjectKey,
+        root: Option<Entity>,
         publication: Option<crate::ui::scene_source_glb::SourcePublication>,
         edits: crate::authoring::source_glbs::SourceGlbEdits,
     },
@@ -173,6 +173,21 @@ impl EditTarget {
     }
 }
 
+/// 直接摆放没有独立的 glTF 子实体，根本身就是节点。姿态取自本帧的实际显示实例。
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct DirectInstance {
+    pub root: Entity,
+    pub world: Mat4,
+}
+
+/// 空气墙直接编辑作者记录。撤销回配方时先保留选区，看到真实实例后才按世界姿态读取。
+#[derive(Clone)]
+pub(super) enum SceneBinding {
+    Boundary(Arc<SceneBoundaryPath>),
+    Waiting(Option<super::selection::SelectionTransfer>),
+    Reading(DirectInstance),
+}
+
 #[derive(Clone)]
 pub(super) struct SceneTarget {
     pub scene_id: SceneId,
@@ -180,8 +195,14 @@ pub(super) struct SceneTarget {
     pub author_revision: u64,
     pub structure_revision: u64,
     pub record: ScenePlacementRecord,
-    pub boundary: Option<Arc<SceneBoundaryPath>>,
+    pub binding: SceneBinding,
     pub source: Option<Arc<NativeSource>>,
+}
+
+impl SceneTarget {
+    pub fn boundary(&self) -> Option<&Arc<SceneBoundaryPath>> {
+        match &self.binding { SceneBinding::Boundary(path) => Some(path), _ => None }
+    }
 }
 
 #[derive(Clone)]

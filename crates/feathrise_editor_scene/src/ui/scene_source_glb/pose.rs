@@ -207,7 +207,18 @@ impl Inspector {
         editor: &SceneEditorState,
         session: &EditorAuthoringSession,
     ) -> Option<(&SceneObjectTarget, Transform, &str)> {
-        let target = self.editable_target(browser, editor, session)?;
+        self.node_pose(browser, session).filter(|(target, ..)| target.current(editor, session))
+    }
+
+    /// 关闭与切换期间只读取当前网格的姿势，不给对象手柄或属性写入权。
+    pub(crate) fn mesh_pose(&self, browser: &EditorGltfBrowserState, editor: &SceneEditorState,
+        session: &EditorAuthoringSession) -> Option<(&SceneObjectTarget, Transform, &str)> {
+        self.node_pose(browser, session).filter(|(target, ..)| target.current_document(editor, session))
+    }
+
+    fn node_pose(&self, browser: &EditorGltfBrowserState, session: &EditorAuthoringSession)
+        -> Option<(&SceneObjectTarget, Transform, &str)> {
+        let target = self.node_target(browser, session)?;
         is_mesh(target).then_some((target, self.pose?, self.content_hash.as_deref()?))
     }
 
@@ -225,6 +236,10 @@ impl Inspector {
         editor: &SceneEditorState,
         session: &EditorAuthoringSession,
     ) -> Option<&SceneObjectTarget> {
+        self.node_target(browser, session).filter(|target| target.current(editor, session))
+    }
+
+    fn node_target(&self, browser: &EditorGltfBrowserState, session: &EditorAuthoringSession) -> Option<&SceneObjectTarget> {
         let object = self.displayed.as_ref()?;
         let SceneObjectKey::Placement {
             mesh: Some(mesh), ..
@@ -235,7 +250,6 @@ impl Inspector {
         (self.visible && !self.scene_pose
             && !object.hidden
             && !object.locked
-            && object.current(editor, session)
             && self.requested_publication.is_some()
             && source_publication(object, browser, session) == self.requested_publication
             && browser.transform_source_node() == Some(mesh))
@@ -254,6 +268,39 @@ impl Inspector {
 
 pub(super) fn is_mesh(target: &SceneObjectTarget) -> bool {
     matches!(&target.key, SceneObjectKey::Placement { mesh: Some(mesh), .. } if !mesh.is_source_folder())
+}
+
+#[test]
+fn mesh_close_keeps_the_original_source_pose_readable_without_allowing_writes() {
+    let (mut app, _, _) = crate::viewport::placement_move::interaction_tests::app();
+    let world = app.world_mut();
+    let record = crate::viewport::placement_move::interaction_tests::record();
+    let mut browser = world.resource_mut::<EditorGltfBrowserState>();
+    browser.selection = Some(crate::ui::gltf_browser::EditorGltfMeshSelection {
+        placement_id: record.id, node_path: vec!["网格".into()], mesh_name: "mesh".into(),
+        mesh_index: Some(0), node_index: Some(7), valid: true, empty_source_folder: false,
+    });
+    browser.set_test_source_revision(record.asset_path.clone(), 1);
+    let browser = world.resource::<EditorGltfBrowserState>();
+    let session = world.resource::<EditorAuthoringSession>();
+    let editor = world.resource::<SceneEditorState>();
+    let target = selected(browser, editor, session).unwrap();
+    let inspector = Inspector::test_snapshot(target, Transform::IDENTITY, default(), "original", browser, session);
+    assert!(inspector.selected_pose(browser, editor, session).is_some());
+    for close in [true, false] {
+        let mut editor = world.resource_mut::<SceneEditorState>();
+        editor.close_requested = close;
+        editor.pending_scene_transition = (!close).then(|| feathrise_scene_content::SceneId::parse("NEXT").unwrap());
+        let editor = world.resource::<SceneEditorState>();
+        let browser = world.resource::<EditorGltfBrowserState>();
+        let session = world.resource::<EditorAuthoringSession>();
+        assert!(inspector.editable_target(browser, editor, session).is_none());
+        assert!(inspector.selected_pose(browser, editor, session).is_none());
+        assert_eq!(inspector.mesh_pose(browser, editor, session).unwrap().2, "original");
+    }
+    world.resource_mut::<EditorGltfBrowserState>().set_test_source_revision(record.asset_path, 2);
+    assert!(inspector.mesh_pose(world.resource::<EditorGltfBrowserState>(), world.resource::<SceneEditorState>(),
+        world.resource::<EditorAuthoringSession>()).is_none());
 }
 
 pub(super) fn install(app: &mut App) {
@@ -309,6 +356,7 @@ fn preview(
     state: Res<Inspector>,
     selection: Res<crate::SelectedPlacementViewportState>,
     movement: Option<Res<crate::viewport::placement_move::PlacementMoveState>>,
+    mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     parents: Query<&ChildOf>,
     groups: Query<(&crate::ui::asset_preview::surface_projection::NodeSurfaceGroup, Option<&ChildOf>)>,
     mut nodes: Query<(
@@ -319,21 +367,17 @@ fn preview(
 ) {
     let wanted = (|| {
         if state.scene_pose { return None; }
-        let object = state
-            .displayed
-            .as_ref()
-            .filter(|object| object.current(&editor, &session))?;
-        let SceneObjectKey::Placement {
-            index,
-            mesh: Some(mesh),
-            ..
-        } = &object.key
-        else {
+        let object = state.displayed.as_ref()?;
+        let SceneObjectKey::Placement { index, id, mesh: Some(mesh) } = &object.key else { return None; };
+        let node_index = mesh.node_index?;
+        // 只保留本笔确认所见的源姿势，过早恢复会使同一个节点的世界变换失效。
+        if !object.current(&editor, &session) && !(mesh_edit.as_ref().is_some_and(|edit|
+            edit.confirming() && edit.edits_placement(&object.scene_id, id, Some(node_index)))
+            && object.current_document(&editor, &session)) {
             return None;
-        };
+        }
         let draft = session.draft.as_ref()?;
         let record = draft.placements.placements.get(*index)?;
-        let node_index = mesh.node_index?;
         // 碰撞、LOD 和其它节点的草稿不会获得当前节点的变换预览权。
         let original = draft.source_glb_edits
             .version(&record.asset_path)?

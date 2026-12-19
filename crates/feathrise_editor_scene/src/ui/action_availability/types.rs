@@ -18,6 +18,7 @@ pub(in crate::ui) struct EditorActionAvailability {
     pub(in crate::ui) blocked: bool,
     pub(super) environment_save_only: bool,
     pub(in crate::ui) mesh_editing: bool,
+    pub(super) mesh_busy: bool,
     pub(super) scene_mesh_committing: bool,
     pub(in crate::ui) other_workspace: bool,
     pub(super) weights: Option<WeightCommandStatus>,
@@ -41,7 +42,14 @@ impl EditorAction {
 }
 
 impl EditorActionAvailability {
+    /// 只有正在确认的同一文档可以预约保存。切换标签后不能把旧手势的命令交给新标签。
+    pub(super) fn confirming_mesh(&self) -> bool {
+        if let Some(document) = self.document { return document.mesh_confirming; }
+        self.current_scene && !self.other_workspace && self.weights.is_none() && self.scene_mesh_committing
+    }
+
     pub(in crate::ui) fn needs_save(&self) -> bool {
+        if self.confirming_mesh() { return true; }
         if let Some(preset) = &self.preset { return preset.dirty; }
         if let Some(document) = self.document { return document.dirty; }
         self.weights.map_or(
@@ -101,7 +109,8 @@ impl EditorActionAvailability {
         if self.deletion_busy && !self.other_workspace {
             return Some("场景回收事务尚未完成");
         }
-        if self.blocked || (self.environment_save_only && (action != EditorAction::Save
+        if self.blocked || self.mesh_busy && !(self.confirming_mesh() && action.is_document_command())
+            || (self.environment_save_only && (action != EditorAction::Save
             || self.other_workspace || self.preset.is_some() || self.document.is_some() || self.weights.is_some())) {
             return Some("请先结束当前弹窗或编辑操作");
         }
@@ -113,6 +122,10 @@ impl EditorActionAvailability {
         if let Some(preset) = &self.preset && action == EditorAction::Save {
             // 显式保存也可重建同路径地表源图，或初始化旧植被预设的备注。
             return preset.busy_reason;
+        }
+        // 直到对应的历史回执到达，含首次转换前的干净游标也可预约保存，撤销重做均不能抢跑。
+        if self.confirming_mesh() && matches!(action, EditorAction::Undo | EditorAction::Redo) {
+            return Some("正在确认网格修改");
         }
         if let Some(document) = self.document
             && self.uses_document_context(action)
@@ -135,8 +148,6 @@ impl EditorActionAvailability {
                 Some("当前场景正在保存")
             }
             EditorAction::Save if !self.needs_save() => Some("当前场景没有未保存变更"),
-            // 网格候选离开计算任务后，源事务到本帧 Tasks 阶段才接管。此时不能先弹出旧历史。
-            EditorAction::Undo | EditorAction::Redo if self.scene_mesh_committing => Some("正在确认场景网格修改"),
             EditorAction::Undo if self.undo_empty => Some("当前场景没有可撤销操作"),
             EditorAction::Redo if self.redo_empty => Some("当前场景没有可重做操作"),
             EditorAction::ViewPerspective

@@ -27,7 +27,7 @@ use crate::viewport::set_editor_view; // 快捷方向与投影解耦，共用视
 
 /// 通用按钮分派器的输入法门；新场景创建不再等待地表预设目录。
 #[derive(SystemParam)]
-pub(crate) struct EditorButtonInputGuard<'w> {
+pub(crate) struct EditorButtonInputGuard<'w, 's> {
     input_guard: Res<'w, crate::ui::text_input::EditorTextInputGuard>, // 候选确认帧禁止按钮提交名称。
     load: Res<'w, DraftLoadTask>, // 在途草稿不得落后于资料编辑结果。
     registry: Option<Res<'w, SceneContentRegistry>>, // 正式场景目录稳定身份。
@@ -35,11 +35,10 @@ pub(crate) struct EditorButtonInputGuard<'w> {
     folder_persistence: ResMut<'w, SceneFolderPersistence>, // 编辑与归类共享唯一写入互斥。
     viewport: Option<ResMut<'w, SceneEditorViewportState>>, // 只对准当前相机；空世界尚无RTT时不创建新视图。
     documents: Option<Res<'w, crate::ui::scene_documents::SceneDocuments>>,
-    commands: EditorCommands<'w>,
+    commands: EditorCommands<'w, 's>,
     sidebar: Option<Res<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
     layout: Option<Res<'w, crate::resources::SceneEditorLayoutState>>,
     project_browser: Option<Res<'w, crate::ui::project_browser::ProjectBrowserState>>,
-    mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
     standalone_play: crate::standalone::StandalonePlayRequest<'w>, // 与F12共用独立模式试玩入口，一体模式保持原关闭门。
 }
 
@@ -85,7 +84,7 @@ pub(crate) fn handle_editor_action_buttons(
     mut new_scene_focus: NewSceneNameFocus,      // 组合官方焦点与静态名称实体，保持按钮系统参数上限。
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
 ) {
-    if !editor.open || numeric_scrub_mouse.blocked() && !input_guard.mesh_edit.as_ref().is_some_and(|state| state.moving()) {
+    if !editor.open || numeric_scrub_mouse.blocked() && !input_guard.commands.mesh_captured() {
         return; // 关闭和拖动帧仍推进Changed tick，隐藏控件的按下不能在重新打开后延迟执行。
     }
     for (interaction, button, disabled, binding, viewport_host, target) in &buttons {
@@ -98,7 +97,7 @@ pub(crate) fn handle_editor_action_buttons(
         if binding.is_some_and(|binding| !binding.matches(scene_browser.selected_item.as_ref())) {
             continue; // 目录菜单只接受已过静默门并冻结原选择的唯一按下，不能让旧新建按钮改用新目录。
         }
-        if input_guard.mesh_edit.as_ref().is_some_and(|state| state.active())
+        if input_guard.commands.mesh_active()
             && !matches!(button.0, EditorAction::Close | EditorAction::Save | EditorAction::Undo | EditorAction::Redo
                 | EditorAction::ViewPerspective | EditorAction::ViewTop | EditorAction::ViewFront | EditorAction::ViewSide | EditorAction::ToggleOrthographic) {
             editor.status = "请先按 Tab 返回对象模式，再执行场景或对象操作".into();
@@ -117,7 +116,7 @@ pub(crate) fn handle_editor_action_buttons(
             continue;
         }
         if EditorActionAvailability::supports(button.0)
-            && input_guard.commands.inputs.snapshot(&editor, input_guard.viewport.as_deref())
+            && input_guard.commands.inputs.p0().snapshot(&editor, input_guard.viewport.as_deref())
                 .reason(button.0).is_some()
         {
             continue;

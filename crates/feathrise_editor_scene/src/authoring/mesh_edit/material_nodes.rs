@@ -7,12 +7,12 @@ mod tests;
 
 use super::{
     MeshEditState, SWATCHES,
-    jobs::{JobKind, Prepared},
+    jobs::{JobKind, Prepared, check_cancel},
     native_source::NativeSource,
 };
 use feathrise_editor_ui::localization::EditorLocale;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) enum NodeKind {
@@ -54,7 +54,7 @@ pub(crate) enum NodeAction {
     Tint,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 struct Layer {
     kind: NodeKind,
     color: [u8; 3],
@@ -79,7 +79,7 @@ impl Layer {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct Graph {
     version: u8,
     nodes: Vec<Layer>,
@@ -138,36 +138,40 @@ impl Graph {
     }
 
     /// extras 是用户提供的文件内容，先逐端口验证，再允许显示或参加烘焙。
-    fn read(value: &serde_json::Value) -> Result<Self, String> {
-        let graph = Self::deserialize(value).map_err(|_| "节点材质格式错误")?;
-        if graph.version != 1
-            || graph.base >= graph.nodes.len()
-            || graph
-                .maps
-                .iter()
-                .flatten()
-                .any(|&slot| slot >= graph.nodes.len())
+    fn read(value: &serde_json::Value, cancel: &AtomicBool) -> Result<Self, String> {
+        check_cancel(cancel)?;
+        // 直接借用冻结 JSON，逐个反序列化并核对连接，取消时不必等完整节点表复制完。
+        let invalid = |_| "节点材质格式错误";
+        let layers = value["nodes"].as_array().ok_or("节点材质格式错误")?;
+        let version = u8::deserialize(&value["version"]).map_err(invalid)?;
+        let base = usize::deserialize(&value["base"]).map_err(invalid)?;
+        let maps = <[Option<usize>; 3]>::deserialize(&value["maps"]).map_err(invalid)?;
+        if version != 1 || base >= layers.len() || maps.iter().flatten().any(|&slot| slot >= layers.len())
         {
             return Err("节点版本或输出连接无效".into());
         }
-        for (i, node) in graph.nodes.iter().enumerate() {
-            if node.kind == NodeKind::Color {
-                continue;
-            }
-            if node.inputs.iter().any(|&input| input >= i)
-                || if node.kind.blend() {
-                    node.amount > 100
-                } else {
-                    node.amount == 0
-                }
+        let mut nodes = Vec::with_capacity(layers.len());
+        for (i, layer) in layers.iter().enumerate() {
+            check_cancel(cancel)?;
+            let node = Layer::deserialize(layer).map_err(invalid)?;
+            if node.kind != NodeKind::Color
+                && (node.inputs.iter().any(|&input| input >= i)
+                    || if node.kind.blend() { node.amount > 100 } else { node.amount == 0 })
             {
                 return Err("节点输入形成环路或参数无效".into());
             }
+            nodes.push(node);
         }
-        Ok(graph)
+        Ok(Self { version, base, maps, nodes })
     }
 
     fn edit(&mut self, focus: usize, action: NodeAction, color: [u8; 3]) -> Result<usize, String> {
+        self.edit_cancellable(focus, action, color, &AtomicBool::new(false))
+    }
+
+    fn edit_cancellable(&mut self, focus: usize, action: NodeAction, color: [u8; 3],
+        cancel: &AtomicBool) -> Result<usize, String> {
+        check_cancel(cancel)?;
         use NodeAction::*;
         let node = &mut self.nodes[focus];
         match action {
@@ -187,12 +191,11 @@ impl Graph {
                 if self.nodes.len() == 1 {
                     return Err("材质必须保留一个基础色节点".into());
                 }
-                if self
-                    .nodes
-                    .iter()
-                    .any(|n| n.kind != NodeKind::Color && n.inputs.contains(&focus))
-                {
-                    return Err("先把下游节点的 A、B 输入改接到其他节点".into());
+                for n in &self.nodes {
+                    check_cancel(cancel)?;
+                    if n.kind != NodeKind::Color && n.inputs.contains(&focus) {
+                        return Err("先把下游节点的 A、B 输入改接到其他节点".into());
+                    }
                 }
                 self.nodes.remove(focus);
                 let shift = |slot: &mut usize| {
@@ -201,6 +204,7 @@ impl Graph {
                     }
                 };
                 for layer in &mut self.nodes {
+                    check_cancel(cancel)?;
                     for input in &mut layer.inputs {
                         shift(input);
                     }
@@ -344,15 +348,15 @@ impl MeshEditState {
         }
         let mut draft = panel.clone();
         let document = self.surface_document().cloned().ok_or("材质来源已更换")?;
-        self.jobs.submit(JobKind::Texture, move |_| {
+        self.jobs.submit(JobKind::Texture, move |cancel| {
             if action == Load {
                 let data = document
                     .material_nodes(slot)
                     .ok_or("当前材质没有可读取的节点")?;
-                draft.graph = Arc::new(Graph::read(data)?);
+                draft.graph = Arc::new(Graph::read(data, cancel)?);
                 draft.focus = draft.graph.base;
             } else {
-                draft.focus = Arc::make_mut(&mut draft.graph).edit(draft.focus, action, color)?;
+                draft.focus = Arc::make_mut(&mut draft.graph).edit_cancellable(draft.focus, action, color, cancel)?;
             }
             Ok(Prepared::MaterialNodes(source, draft))
         });

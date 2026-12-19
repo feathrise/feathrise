@@ -11,6 +11,7 @@ use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use bevy::{ecs::system::SystemParam, prelude::*};
 use super::animation_controller::Studio;
 use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState, ui::asset_preview::weights::WeightCommands};
+use crate::authoring::mesh_edit::MeshEditState;
 use feathrise_editor_ui::{EditorButtonClick, workspace_tabs::WorkspaceTabButton};
 use feathrise_editor_documents_model::history::components::HistoryAction;
 use feathrise_editor_animation_model::{
@@ -41,6 +42,7 @@ impl DocumentState {
         if !self.ui_layout_in_center() { return None; }
         let doc = self.current().unwrap();
         Some(super::types::UiDocumentCommandStatus {
+            mesh_confirming: false,
             dirty: doc.dirty(),
             undo: doc.history.can_undo(),
             redo: doc.history.can_redo(),
@@ -129,6 +131,7 @@ fn status(documents: &DocumentState, studio: Option<&Studio>) -> Option<super::t
             .then_some("当前文档操作尚未完成")
     };
     Some(super::types::UiDocumentCommandStatus {
+        mesh_confirming: false,
         saving,
         blocked,
         dirty: doc.dirty(),
@@ -148,10 +151,19 @@ enum CommandTarget {
     Glb { tab: Option<u64>, source_revision: u64, cursor: usize, document: Weak<AnimationDocument> },
 }
 
-fn glb_status<'a>(
+/// 顶栏和网格手势结束时都按同一工作台、文件版本与历史游标判断保存资格。
+pub(crate) struct GlbCommand<'a> {
+    tab: Option<u64>,
+    session: &'a Session,
+    pub(crate) mesh_owned: bool,
+    pub(crate) status: UiDocumentCommandStatus,
+}
+
+pub(crate) fn glb_status<'a>(
     documents: &DocumentState, media: &AssetPreviewWorkspace, tab: PresetWorkspaceTab, preview: &AssetPreviewState,
     animation: &'a AnimationEditorState, sidebar: Option<&SceneEditorSidebarState>, host: Option<&AnimationHost>,
-) -> Option<(Option<u64>, &'a Session, UiDocumentCommandStatus)> {
+    mesh: Option<&MeshEditState>,
+) -> Option<GlbCommand<'a>> {
     if sidebar.is_some_and(|sidebar| sidebar.right == EditorRightSidebarTab::Weights) { return None; }
     let animation_target = media.animation_target(tab);
     let source = animation.author_path()?;
@@ -181,22 +193,29 @@ fn glb_status<'a>(
         (pending_save || file_edit(&PendingAction::Save), file_edit(&PendingAction::Undo), file_edit(&PendingAction::Redo))
     } else { (pending_save, false, false) };
     let file_blocker = documents.file_writes.write_blocker(source);
-    // 原位工具命令只属于当前模型。首次编辑尚未入栈时也要阻止快捷键穿透到场景。
-    if !author && !(geometry && media.scene_tool_active()) && !(dirty || undo || redo) && file_blocker.is_none() { return None; }
-    let busy = animation.busy() || file_blocker.is_some();
+    // 独立模型首笔修改前历史为空，仍应让顶栏绑定原标签，避免点击落到场景。
+    let editing = mesh.filter(|state| geometry && state.owns_file_command(documents, media, tab, preview, session));
+    if !author && editing.is_none() && !(geometry && media.scene_tool_active()) && !(dirty || undo || redo) && file_blocker.is_none() { return None; }
+    // 当前确认正在用文件槽入栈或释放旧文档时仍可预约保存。其他文件、写盘和已排队的命令保持互斥。
+    let confirming_work = editing.is_some_and(MeshEditState::awaiting_file_history)
+        && animation.pending.is_none() && animation.pending_model.is_none()
+        && animation.work.as_ref().is_some_and(|work| !work.saving && work.path == source);
+    let busy = animation.busy() && !confirming_work || file_blocker.is_some();
     let blocked = if let Some(reason) = file_blocker { Some(reason) }
         else if busy { Some("GLB 文件操作尚未完成") }
         else if animation.owns_mouse() { Some("请先结束当前动画操作") }
         else if !author && pose { Some("请先插入或还原当前临时姿势") }
-        else if !author && session.source_changed { Some("GLB 源文件已变化，请先处理磁盘更新") }
+        else if (!author || editing.is_some()) && session.source_changed { Some("GLB 源文件已变化，请先处理磁盘更新") }
         else { None };
-    Some((animation_target.map(|(id, _)| id), session,
-        UiDocumentCommandStatus { dirty, undo, redo, saving: busy, blocked }))
+    Some(GlbCommand { tab: animation_target.map(|(id, _)| id), session, mesh_owned: editing.is_some(),
+        status: UiDocumentCommandStatus { dirty, undo, redo, saving: busy, blocked,
+            mesh_confirming: editing.is_some_and(MeshEditState::confirming) } })
 }
 
 /// 全局控件只读当前作者会话，未安装文档插件的场景仍使用原场景命令。
 #[derive(SystemParam)]
 pub(crate) struct DocumentCommands<'w> {
+    pub(in crate::ui) mesh_edit: Option<Res<'w, MeshEditState>>,
     documents: Option<Res<'w, DocumentState>>,
     studio: Option<Res<'w, Studio>>,
     layouts: Option<Res<'w, UiLayouts>>,
@@ -223,8 +242,8 @@ impl DocumentCommands<'_> {
         } else if let Some(documents) = self.text_document() {
             if previous.matches_text(documents) { return None; }
             target.text = documents.text_target();
-        } else if let Some((tab, model, _)) = self.glb() {
-            target.glb = Some((tab, self.animation.as_ref()?.source_revision(), model.cursor));
+        } else if let Some(glb) = self.glb() {
+            target.glb = Some((glb.tab, self.animation.as_ref()?.source_revision(), glb.session.cursor));
         } else if let Some(binding) = weights.binding() {
             target.weights = Some(binding);
         } else if tab == Some(PresetWorkspaceTab::Scene) && let Some(session) = session
@@ -258,13 +277,13 @@ impl DocumentCommands<'_> {
         let documents = self.documents.as_deref()?;
         let mut status = if self.cinematic_active() {
             status(documents, self.studio.as_deref()).unwrap_or(UiDocumentCommandStatus {
-                dirty: false, undo: false, redo: false, saving: false, blocked: Some("剧情演出尚未载入"),
+                dirty: false, undo: false, redo: false, saving: false, mesh_confirming: false, blocked: Some("剧情演出尚未载入"),
             })
         } else if self.workspace.as_ref().is_none_or(|workspace| workspace.active_tab == PresetWorkspaceTab::Document) {
             status(documents, self.studio.as_deref())
                 .or_else(|| documents.ui_layout_command_status(self.layouts.as_deref()))?
         } else {
-            self.glb()?.2
+            self.glb()?.status
         };
         if self.text_guard.as_ref().is_some_and(|guard| guard.block_shortcuts) {
             status.blocked = Some("请先确认中文输入或等待粘贴完成");
@@ -282,7 +301,7 @@ impl DocumentCommands<'_> {
         if let Some(documents) = self.text_document() {
             return Some(RequestDocumentCommand { action, target: CommandTarget::Text(documents.text_target()?) });
         }
-        if let Some((tab, session, _)) = self.glb() {
+        if let Some(GlbCommand { tab, session, .. }) = self.glb() {
             return Some(RequestDocumentCommand { action,
                 target: CommandTarget::Glb { tab, source_revision: self.animation.as_ref()?.source_revision(),
                     cursor: session.cursor, document: Arc::downgrade(&session.document) } });
@@ -290,9 +309,10 @@ impl DocumentCommands<'_> {
         None
     }
 
-    fn glb(&self) -> Option<(Option<u64>, &Session, UiDocumentCommandStatus)> {
+    fn glb(&self) -> Option<GlbCommand<'_>> {
         glb_status(self.documents.as_deref()?, self.media.as_deref()?, self.workspace.as_ref()?.active_tab,
-            self.preview.as_deref()?, self.animation.as_deref()?, self.sidebar.as_deref(), self.host.as_deref())
+            self.preview.as_deref()?, self.animation.as_deref()?, self.sidebar.as_deref(), self.host.as_deref(),
+            self.mesh_edit.as_deref())
     }
 }
 
@@ -307,7 +327,7 @@ pub(super) fn receive(
     sidebar: Option<Res<SceneEditorSidebarState>>,
     host: Option<Res<AnimationHost>>,
     mut animation: Option<ResMut<AnimationEditorState>>,
-    mut mesh: Option<ResMut<crate::authoring::mesh_edit::MeshEditState>>,
+    mesh: Option<Res<MeshEditState>>,
     mut native: NativeText,
     guard: Option<Res<crate::resources::EditorTextInputGuard>>,
     replacement: Option<Res<super::search::AssetReplaceState>>,
@@ -325,14 +345,13 @@ pub(super) fn receive(
             CommandTarget::Glb { tab, source_revision, cursor, document } => {
                 if let (Some(media), Some(workspace), Some(preview), Some(animation)) =
                     (media.as_deref(), workspace.as_deref(), preview.as_deref(), animation.as_deref_mut())
-                    && let Some((active_tab, session, status)) = glb_status(
-                        &documents, media, workspace.active_tab, preview, animation, sidebar.as_deref(), host.as_deref())
+                    && let Some(GlbCommand { tab: active_tab, session, status, .. }) = glb_status(
+                        &documents, media, workspace.active_tab, preview, animation, sidebar.as_deref(), host.as_deref(), mesh.as_deref())
+                    && !status.mesh_confirming
                     && active_tab == *tab && session.cursor == *cursor && Arc::as_ptr(&session.document) == document.as_ptr()
                     && animation.source_revision() == *source_revision
                     && status.reason(request.action).is_none()
                 {
-                    if mesh.as_deref_mut().is_some_and(|state|
-                        state.defer_file_command(&session.document, request.action)) { continue; }
                     // 原动画撤销先还原临时姿势；此时不能移动已提交动作的历史游标。
                     if request.action == EditorAction::Undo && animation.revert_temporary_pose() { continue; }
                     animation.pending = match request.action {

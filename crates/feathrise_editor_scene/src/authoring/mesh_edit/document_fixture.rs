@@ -55,11 +55,7 @@ pub(in crate::authoring::mesh_edit) fn base_app(record: ScenePlacementRecord) ->
     app.world_mut().entity_mut(root).remove::<feathrise_scene::ScenePlacementInstance>();
     app.world_mut().entity_mut(root).insert((feathrise_scene::ScenePlacementInstance::new(&map, &record),
         pose, GlobalTransform::from(pose)));
-    let geometry = record.asset_target.editable_geometry().unwrap();
-    let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(feathrise_scene::editable_mesh_mesh(geometry));
-    let material = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
-    app.world_mut().spawn((ChildOf(root), feathrise_scene::ScenePlacementPrimitiveVisual,
-        Mesh3d(handle), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Inherited));
+    attach_visual(&mut app, root, &record);
     surface_projection::install(&mut app);
     // 场景初次采用会主动清除上一份选择。等真实目录建立索引后，再模拟视口选择。
     use bevy::ecs::system::RunSystemOnce;
@@ -84,6 +80,14 @@ pub(in crate::authoring::mesh_edit) fn base_app(record: ScenePlacementRecord) ->
         .add_systems(Update, (crate::ui::gltf_browser::refresh_gltf_browser_cache,
             crate::viewport::resolve_selected_placement_mesh).chain().before(super::super::MeshEditInput));
     (app, root, node)
+}
+
+pub(super) fn attach_visual(app: &mut App, root: Entity, record: &ScenePlacementRecord) {
+    let geometry = record.asset_target.editable_geometry().unwrap();
+    let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(feathrise_scene::editable_mesh_mesh(geometry));
+    let material = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+    app.world_mut().spawn((ChildOf(root), feathrise_scene::ScenePlacementPrimitiveVisual,
+        Mesh3d(handle), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Inherited));
 }
 
 pub(in crate::authoring::mesh_edit) fn mesh(app: &App) -> Arc<WorldMesh> {

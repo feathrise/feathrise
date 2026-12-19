@@ -1,7 +1,7 @@
 //! UV0 诊断按原始三角面角读取，不从焊接后的三维位置推断 UV 接缝。
 //! 结果保留工作面号，可直接交给已有选区、三维高亮和自动展开。
 use super::{
-    NativeFaceSource,
+    AtomicBool, Ordering, WorldMesh, check_cancel,
     spatial::{Bounds, ScreenIndex},
 };
 use crate::authoring::mesh_edit::selection::MeshSelection;
@@ -22,22 +22,18 @@ pub(in crate::authoring::mesh_edit) struct Report {
 type Triangle = [DVec2; 3];
 
 impl Report {
-    /// 诊断仍按三角逐像素计算，统计与三维定位按编辑面去重。
-    pub fn editing_faces(mut self, mesh: &super::WorldMesh) -> Self {
-        for selection in [&mut self.overlap, &mut self.stretch, &mut self.missing, &mut self.collapsed] {
-            *selection = selection.iter().filter_map(|triangle| mesh.triangle_face(triangle)).collect();
-        }
-        self
-    }
-
+    /// 逐三角计算，直接记入所属编辑面。选面和统计共用结果，不再遍历四组选区重映射。
     pub fn analyze(
-        faces: &[NativeFaceSource],
+        mesh: &WorldMesh,
         primitives: &[(Vec<Vec3>, Vec<u32>)],
         uv: &[Option<Vec<Vec2>>],
-    ) -> Self {
+        cancel: &AtomicBool,
+    ) -> Result<Self, String> {
         let mut result = Self::default();
         let mut covered = Vec::new();
-        for (face, source) in faces.iter().enumerate() {
+        for (i, source) in mesh.source_faces().iter().enumerate() {
+            check_cancel(cancel)?;
+            let face = mesh.triangle_face(i).ok_or("缺少编辑面")?;
             let Some(map) = &uv[source.primitive] else {
                 result.missing.insert(face);
                 continue;
@@ -55,34 +51,37 @@ impl Report {
             }
             covered.push((face, triangle));
         }
-        result.overlap = overlaps(&covered);
-        result
+        result.overlap = overlaps(&covered, cancel)?;
+        Ok(result)
     }
 }
 
 /// 跨过接缝或材质也检查 UV 本身的几何重叠。面积为零的图形已在入树之前排除。
-fn overlaps(faces: &[(usize, Triangle)]) -> MeshSelection {
+fn overlaps(faces: &[(usize, Triangle)], cancel: &AtomicBool) -> Result<MeshSelection, String> {
     let bounds = |i: usize| {
         let [a, b, c] = faces[i].1.map(|p| p.as_vec2().extend(0.));
         Bounds::point(a).include(b).include(c)
     };
-    let index = ScreenIndex::new(faces.len(), &Default::default(), bounds).expect("UV 索引没有取消来源");
+    let index = ScreenIndex::new(faces.len(), cancel, bounds)?;
     let mut found = MeshSelection::default();
     for (i, &(face, triangle)) in faces.iter().enumerate() {
+        check_cancel(cancel)?;
         if found.contains(face) {
             continue;
         }
-        let test = |j: usize| i != j && positive_intersection(triangle, faces[j].1);
+        // 长条三角可能命中大量包围盒。取消时提前结束本次搜索，核对标记后才可记入报告。
+        let test = |j: usize| cancel.load(Ordering::Relaxed) || i != j && positive_intersection(triangle, faces[j].1);
         let other = match &index {
             Some(index) => index.first_xy(bounds(i), test),
             None => (0..faces.len()).find(|&j| test(j)),
         };
+        check_cancel(cancel)?;
         if let Some(other) = other {
             found.insert(face);
             found.insert(faces[other].0);
         }
     }
-    found
+    Ok(found)
 }
 
 /// 凸三角形的分离轴判定。任一边的开内侧没有对方的顶点，就至多共边或共点。

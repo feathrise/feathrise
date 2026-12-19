@@ -332,10 +332,9 @@ pub(crate) struct EditorShortcutInputContext<'w, 's> {
     settings: ResMut<'w, EditorSettings>,
     mouse: Option<Res<'w, ButtonInput<MouseButton>>>,
     mode: Option<ResMut<'w, crate::viewport::modes::ViewportModeState>>,
-    commands: EditorCommands<'w>,
+    commands: EditorCommands<'w, 's>,
     viewport: Option<Res<'w, SceneEditorViewportState>>,
     shapes: Option<ResMut<'w, crate::authoring::basic_shapes::BasicShapeState>>,
-    mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
 }
 
 /// 场景与资产可以同屏；优先命中鼠标所在画布，未悬停时使用当前中央页。
@@ -420,13 +419,13 @@ pub(crate) fn handle_editor_shortcuts(
                 let Some(host) = viewport_input.target(workspace.active_tab) else { continue; };
                 if host == ViewportHost::Scene {
                     let Some(command) = EditorActionAvailability::shortcut_action(action) else { continue; };
-                    if input.commands.inputs.snapshot(&editor, input.viewport.as_deref()).reason(command).is_some() { continue; }
+                    if input.commands.inputs.p0().snapshot(&editor, input.viewport.as_deref()).reason(command).is_some() { continue; }
                 }
                 viewport_request = Some((host, action == EditorShortcutAction::FocusSelected));
                 continue; // 公共视口统一执行；不可用的资产不会退回修改场景。
             }
             // 元素快捷键由网格编辑域消费，已确认几何仍可通过上面的公共命令保存或撤销。
-            if input.mesh_edit.as_ref().is_some_and(|state| state.active()) { continue; }
+            if input.commands.mesh_active() { continue; }
             if action != EditorShortcutAction::AddObjectMenu
                 && documents.as_ref().is_some_and(|state| state.owns_shortcuts()) {
                 continue; // 文档仍优先消费自己的快捷键。

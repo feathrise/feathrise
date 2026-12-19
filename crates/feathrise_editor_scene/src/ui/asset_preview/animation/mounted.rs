@@ -108,9 +108,17 @@ pub(super) fn maintain(
     let Some(target) = media.scene_animation.as_ref() else { return; };
     let same_document = animation.active.as_ref().is_some_and(|path|
         path.strip_prefix(&target.asset_root).is_ok_and(|relative| relative == std::path::Path::new(&target.path)));
-    let current = workspace.active_tab == PresetWorkspaceTab::Scene && editor.open && !editor.close_requested
-        && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
+    // 这里早于网格输入执行。松手后若提前卸载，原画布将无法再核对落点和接收文件回执。
+    let leaving = editor.close_requested || editor.pending_scene_transition.is_some();
+    let confirming = || {
+        let (Some(mesh), Some(preview), Some(author)) = (tools.mesh.as_deref(), tools.preview.as_deref(), animation.current())
+            else { return false; };
+        mesh.confirming() && mesh.viewport_host() == Some(crate::viewport::components::ViewportHost::Scene)
+            && mesh.owns_file_command(&documents, &media, workspace.active_tab, preview, author)
+    };
+    let current = workspace.active_tab == PresetWorkspaceTab::Scene && editor.open && !editor.scene_transition_in_progress
         && editor.selected_scene_id.as_ref() == Some(&target.scene) && documents.asset_root() == target.asset_root
+        && (!leaving || target.model_tool && same_document && confirming())
         && roots.still_present(&session, target)
         && if target.model_tool {
             // 形态键提交和退出网格都可能先归还输入。让当前文档收到异步回执，再交还场景快捷键。
@@ -123,7 +131,8 @@ pub(super) fn maintain(
                 || animation.timeline_shown() && same_document
         };
     let Some((root, world)) = current.then(|| roots.placement(&session, &target.scene, &target.instance,
-        &target.path, Some(target.root))).flatten() else {
+        &target.path, Some(target.root))).flatten()
+        .filter(|(root, world)| !leaving || *root == target.root && *world == target.world) else {
         if target.model_tool && workspace.active_tab == PresetWorkspaceTab::Scene {
             if let Some(sidebar) = tools.sidebar.as_mut().filter(|sidebar| sidebar.right == EditorRightSidebarTab::Assets) {
                 sidebar.reveal_scene_properties();
@@ -141,6 +150,59 @@ pub(super) fn maintain(
         animation.model_binding_revision = animation.model_binding_revision.wrapping_add(1);
         animation.changed();
     }
+}
+
+#[test]
+fn mesh_close_waits_only_for_the_original_mounted_document() {
+    use crate::authoring::mesh_edit::MeshEditState;
+    use bevy::ecs::system::RunSystemOnce;
+    use feathrise_editor_animation_model::{data::AnimationDocument, media::AssetPreviewModelSession, resources::Session};
+
+    let path = "skinned_rig.glb";
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../feathrise_editor_animation/tests/fixtures/animation_preview").join(path);
+    let session = Session::new(AnimationDocument::load(&fixture).unwrap());
+    let source = session.document.source_path().to_owned();
+    let directory = source.parent().unwrap().to_owned();
+    let (mut app, root, node) = crate::viewport::placement_move::interaction_tests::app();
+    let world = app.world_mut();
+    let mut author = world.resource_mut::<EditorAuthoringSession>();
+    let draft = author.draft.as_mut().unwrap();
+    let record = &mut draft.placements.placements[0];
+    record.asset_path = path.into();
+    let mount = SceneAnimationTarget { id: 1, path: path.into(), scene: draft.scene_id.clone(),
+        asset_root: directory.clone(), instance: record.id.clone(), index: 0, root, world: Mat4::IDENTITY,
+        layer: 0, model_tool: true };
+    let instance = ScenePlacementInstance::new(&draft.scene_id, record);
+    world.entity_mut(root).insert((instance, GlobalTransform::IDENTITY));
+    world.init_resource::<DocumentState>();
+    world.resource_mut::<DocumentState>().set_asset_root_for_tests(directory);
+    world.resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Scene;
+    world.insert_resource(AssetPreviewWorkspace { scene_animation: Some(mount), ..default() });
+    world.insert_resource(AssetPreviewState { selected_tab: Some(1), selected_path: Some(path.into()),
+        scene_animation_tab: Some(1), scene_tool_layer: Some(0),
+        model: Some(AssetPreviewModelSession::new(1, default())), ..default() });
+    let mut mesh = MeshEditState::default();
+    mesh.set_model_target_for_test(session.document.clone(), root, 0, node, Mat4::IDENTITY);
+    mesh.start_mounted_commit_for_test();
+    world.insert_resource(mesh);
+    let mut animation = AnimationEditorState::default();
+    animation.active = Some(source.clone());
+    animation.sessions.insert(source, session);
+    world.insert_resource(animation);
+    world.resource_mut::<SceneEditorState>().request_close();
+    world.run_system_once(maintain).unwrap();
+    assert!(world.resource::<AssetPreviewWorkspace>().scene_tool_active());
+    let mut editor = world.resource_mut::<SceneEditorState>();
+    editor.cancel_close_request("改为切换场景");
+    editor.queue_scene_transition(SceneId::parse("NEXT").unwrap(), "等待切换");
+    world.run_system_once(maintain).unwrap();
+    assert!(world.resource::<AssetPreviewWorkspace>().scene_tool_active());
+    let mut animation = world.resource_mut::<AnimationEditorState>();
+    let session = animation.current_mut().unwrap();
+    session.document = std::sync::Arc::new((*session.document).clone());
+    world.run_system_once(maintain).unwrap();
+    assert!(!world.resource::<AssetPreviewWorkspace>().scene_tool_active(), "同路径的新会话不能继承确认");
 }
 
 /// 仅替换工具或动画已经接管显示的原件。其余同源实例、绑定等待与退役空档仍显示原件。

@@ -330,8 +330,16 @@ fn large_sheet() -> ScenePlacementRecord {
 }
 
 #[test]
-fn uv_select_all_uses_the_common_queue_without_replacing_the_three_dimensional_face_selection() {
-    let (mut app, _, node) = app_with_record(large_sheet());
+fn uv_select_all_preserves_the_view_and_face_selection_for_immediate_and_queued_edges() {
+    check_uv_edges(record(), false);
+    check_uv_edges(large_sheet(), true);
+}
+
+fn check_uv_edges(record: ScenePlacementRecord, queued: bool) {
+    use std::time::{Duration, Instant};
+    let (mut app, _, node) = app_with_record(record);
+    // 正式 UV 同步每帧都会核对来源，覆盖从发起全选到后台采用之间的画面和边集。
+    app.init_resource::<Assets<Image>>().add_systems(PostUpdate, super::super::uv_preview::sync);
     enter_empty(&mut app, node);
     for command in [
         MeshSurfaceAction::Toggle, MeshSurfaceAction::Uv(UvAction::Expand),
@@ -339,15 +347,26 @@ fn uv_select_all_uses_the_common_queue_without_replacing_the_three_dimensional_f
     ] {
         run_mesh_action(&mut app, node, MeshEditAction::Surface(command));
     }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.world().resource::<MeshEditState>().surface.view.ready() {
+        assert!(Instant::now() < deadline, "UV 预览未就绪");
+        fixture::step(&mut app, node, Vec2::ZERO);
+        std::thread::yield_now();
+    }
     let mesh = super::mesh(&app);
     let face = MeshSelection::single(0);
     app.world_mut().resource_mut::<MeshEditState>().selected = face.clone();
     press(&mut app, KeyCode::KeyA);
     fixture::step(&mut app, node, Vec2::ZERO);
-    assert!(app.world().resource::<MeshEditState>().pending_selection.is_some());
+    let state = app.world().resource::<MeshEditState>();
+    assert_eq!(state.pending_selection.is_some(), queued);
+    assert!(state.surface.view.ready());
     press(&mut app, KeyCode::KeyG);
     step_until_ready(&mut app, node, Vec2::ZERO);
     let state = app.world().resource::<MeshEditState>();
+    // 连续四边面每增加一个面就多三条边，独立核对数量，不能让两个空选区相等也算通过。
+    let expected_edges = if queued { 3 * mesh.faces().len() + 1 } else { 12 };
+    assert_eq!(state.surface.view.edges.len(), expected_edges);
     assert_eq!(state.surface.view.edges, mesh.all(MeshElementKind::Edge));
     assert_eq!(state.surface.view.mode, UvMode::Move);
     assert!(state.selected.same_snapshot(&face));
