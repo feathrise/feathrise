@@ -63,6 +63,20 @@ pub(crate) fn queue_from_if_changed(
     queue_checked(animation, binding, session, documents, Some(expected), edit)
 }
 
+/// 历史交接及关闭保护测试使用同一份真实候选，延迟只加在正式提交的来源复核处。
+#[cfg(test)]
+pub(super) fn translated_candidate(document: &feathrise_editor_animation_model::data::AnimationDocument)
+    -> Arc<feathrise_editor_animation_model::data::AnimationDocument> {
+    use feathrise_editor_animation_model::data::PrimitivePositionEdit;
+    Arc::new(document.edit_mesh_structure_if_changed(0, |structure| {
+        let mesh = structure.node(0)?.mesh.ok_or("夹具节点缺少网格")?;
+        let (old, indices) = structure.primitive_geometry(0, 0)?;
+        let moved = old.iter().map(|point| *point + Vec3::Y).collect::<Vec<_>>();
+        structure.replace_mesh_positions(0, mesh, &[PrimitivePositionEdit { primitive: 0,
+            expected_positions: &old, expected_indices: &indices, positions: &moved }])
+    }).unwrap().expect("平移应生成几何候选"))
+}
+
 /// 场景作者配方与普通 GLB 网格共用文件工作区的冲突门和异步历史。
 pub(crate) fn queue_prepared_mesh(
     animation: &mut AnimationEditorState,
@@ -71,14 +85,14 @@ pub(crate) fn queue_prepared_mesh(
     documents: &DocumentState,
     expected: &Arc<feathrise_editor_animation_model::data::AnimationDocument>,
     node: usize,
-    target: feathrise_editor_animation_model::resources::MeshGeometryTarget,
-    project: &feathrise_editor_animation_model::host::AnimationProjectIdentity,
+    projection: Option<(feathrise_editor_animation_model::resources::MeshGeometryTarget,
+        &feathrise_editor_animation_model::host::AnimationProjectIdentity)>,
     after: Arc<feathrise_editor_animation_model::data::AnimationDocument>,
 ) -> Result<(), String> {
     let source = checked_source(binding, session, documents)?;
     let root = binding.asset_root.clone();
     let path = binding.path.clone();
-    animation.queue_prepared_mesh_edit(&source, expected, node, target, project, after, move || {
+    animation.queue_prepared_mesh_edit(&source, expected, node, projection, after, move || {
         source_glbs::source_path(&root, &path).map(drop)
     })
 }

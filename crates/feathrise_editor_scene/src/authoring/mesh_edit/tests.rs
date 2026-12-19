@@ -988,7 +988,7 @@ fn save_cancels_stale_scene_glb_gesture_without_consuming_the_shortcut() {
         movement.before = preview.clone();
         movement.preview = preview;
         state.target = Some(EditTarget::Native(NativeTarget { origin, root, node: 0, entity: root,
-            world: Mat4::IDENTITY, source: Some(source), convert_recipe: false, pending_commit: None, pending_selection: None }));
+            world: Mat4::IDENTITY, source: Some(source), pending_commit: None }));
     }
     let before = current(&app).clone();
     press(&mut app, KeyCode::ControlLeft);

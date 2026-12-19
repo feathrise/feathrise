@@ -214,7 +214,7 @@ fn follow_only() -> bool {
 }
 
 pub(super) fn native_mesh_only() -> bool {
-    matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("mesh" | "mesh-single" | "main-mesh" | "mesh-dense"))
+    matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("mesh" | "mesh-single" | "mesh-recipe" | "main-mesh" | "mesh-dense"))
 }
 
 pub(super) fn blender_handoff_only() -> bool {
@@ -230,7 +230,15 @@ fn multi_mesh_source() -> bool {
         && std::env::var_os("FEATHRISE_SCENE_MESH_SOURCE").is_some()
 }
 
+fn recipe_mesh_only() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh-recipe")
+}
+
+// SDK 生成的场景 GLB 在第一个对象前有一个场景标记节点。
+fn probe_mesh_node() -> usize { usize::from(recipe_mesh_only()) }
+
 fn matches_native_mesh(mesh: &crate::ui::gltf_browser::EditorGltfMeshSelection) -> bool {
+    if recipe_mesh_only() { return mesh.node_index == Some(1) && mesh.mesh_index.is_some(); }
     if dense_mesh_only() || multi_mesh_source() { mesh.node_index == Some(0) && mesh.mesh_index.is_some() }
     // 入口夹具各有一个带网格的对象。未命名网格仍可按节点和网格编号定位。
     else if choose_glb_only() { mesh.node_index.is_some() && mesh.mesh_index.is_some() }
@@ -573,7 +581,9 @@ pub(super) fn advance(
             }
             let browser = world.resource::<EditorGltfBrowserState>();
             if selected == Some(MODEL) && let Some(mesh) = &browser.selection
-                && mesh.valid && mesh.placement_id == MODEL && matches_native_mesh(mesh)
+                && mesh.placement_id == MODEL && matches_native_mesh(mesh)
+                // SDK 创建的网格可以无名，建模入口按已装载的节点核验，不要求可持久化的名称绑定。
+                && (mesh.valid || native_mesh_only() && browser.unnamed_mesh(mesh).is_some())
             {
                 *step = if native_mesh_only() {
                     Step::NativeMesh(native_mesh::begin())

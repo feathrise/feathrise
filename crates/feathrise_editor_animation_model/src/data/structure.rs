@@ -98,6 +98,11 @@ impl AnimationDocument {
 
     /// 原生网格和场景作者配方共存时，只在节点级追加事务验证通过后刷新作者校验。
     pub fn edit_mesh_structure_if_changed(&self, node: usize, edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
+        // 创建参数属于当前文档，调用者不能根据入口或过期的面板状态选择写入方式。
+        // 仅首次有效改形进入受检转换，随后直接编辑已转换的结构快照。
+        if self.scene_author_mesh_node(node)?.is_some() {
+            return self.edit_surface_if_changed(node, edit);
+        }
         self.edit_structure_checked(Some(node), edit)
     }
 

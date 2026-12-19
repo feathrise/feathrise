@@ -54,7 +54,12 @@ pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender") || is_scene_tree_glb_mode(mode))
+        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag")
+            || is_scene_tree_mesh_mode(mode) || is_scene_tree_glb_mode(mode))
+}
+
+fn is_scene_tree_mesh_mode(mode: &str) -> bool {
+    matches!(mode, "mesh" | "mesh-single" | "mesh-recipe" | "main-mesh" | "mesh-dense" | "mesh-blender")
 }
 
 fn is_scene_tree_glb_mode(mode: &str) -> bool {
@@ -74,7 +79,8 @@ pub(crate) fn expects_saved_scene_reopened() -> bool {
         // 重开时等待物理世界就绪，再核对内嵌网格的实际射线命中。
         return std::env::var("NEW_EDITOR_NATIVE_SMOKE_SAVE").as_deref() != Ok("1");
     }
-    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender"))
+    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || is_scene_tree_mesh_mode(&mode)
+        || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -778,7 +784,7 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     }
     let loose_source = (mode == "loose").then(|| fs::read(root.join("assets/scene/probe.glb")))
         .transpose().map_err(|error| error.to_string())?;
-    let original_mesh = if matches!(mode, "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender") {
+    let original_mesh = if is_scene_tree_mesh_mode(mode) {
         let relative = if mode == "main-mesh" { fixture::MODEL_SURFACE_SOURCE } else { "scene/probe.glb" };
         Some(fs::read(root.join("assets").join(relative)).map_err(|error| error.to_string())?)
     } else { None };
@@ -1641,7 +1647,7 @@ fn save_scene_tree(root: &Path, target: &Path, output: &Path, control: &BuildCon
     }
     let reload = std::env::var(SCENE_MESH_RELOAD_VALIDATION).ok();
     configure_scene_mesh_reload(&mut command, mode, reload.as_deref());
-    if matches!(mode, "mesh" | "mesh-single" | "main-mesh" | "mesh-dense" | "mesh-blender")
+    if is_scene_tree_mesh_mode(mode)
         && let Ok(seconds) = std::env::var("FEATHRISE_SCENE_MESH_DIAGNOSTIC_SECONDS") {
         command.env("FEATHRISE_SCENE_MESH_DIAGNOSTIC_SECONDS", seconds);
     }

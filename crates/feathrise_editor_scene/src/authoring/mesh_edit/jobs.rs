@@ -12,6 +12,7 @@ pub(super) const IMMEDIATE_VERTICES: usize = 64;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum JobKind {
     Enter,
+    Commit,
     Texture,
     Subdivide,
     Motion,
@@ -19,16 +20,25 @@ pub(super) enum JobKind {
     Analyze,
 }
 
-pub(super) enum Prepared {
+/// 后台已完成的同一笔修改，仅历史所属者和实例投影策略不同。
+pub(super) enum DocumentCommit {
+    File {
+        after: Arc<feathrise_editor_animation_model::data::AnimationDocument>,
+        projection: Option<feathrise_editor_animation_model::resources::MeshGeometryTarget>,
+    },
+    Main(Box<crate::authoring::source_glbs::surface::SurfaceCommit>),
+    Source(Box<crate::authoring::source_glbs::PreparedSceneMeshEdit>),
+}
 
+pub(super) enum Prepared {
     Checked(super::modeling::Inspection),
     LoopSelection(Arc<WorldMesh>, MeshSelection),
-    SurfaceChanged(Option<Box<crate::authoring::source_glbs::surface::SurfaceCommit>>, super::selection::SelectionTransfer),
+    Commit(Option<(DocumentCommit, super::selection::SelectionTransfer)>),
     PaintSample(Arc<NativeSource>, [u8; 3]),
     MaterialNodes(Arc<NativeSource>, super::material_nodes::NodePanel),
     Texture(Arc<[u8]>),
     NativeSource { source: Arc<NativeSource>, mesh: Arc<WorldMesh>, selected: MeshSelection,
-        scene: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>>, convert_recipe: bool },
+        kind: Option<super::types::MeshElementKind>, scene: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>> },
     AuthorSource { record: ScenePlacementRecord, source: Arc<NativeSource>, mesh: Arc<WorldMesh>, selected: MeshSelection },
     Topology {
         join: Option<super::types::JoinCounts>,
@@ -48,6 +58,20 @@ pub(super) enum Prepared {
         selected: MeshSelection,
         camera: MoveCamera,
     },
+}
+
+impl Prepared {
+    /// 选区映射和模式一起随已核验的后台结果交接，不在编辑帧扫描几何。
+    pub(super) fn native_source(source: NativeSource, mesh: Arc<WorldMesh>,
+        scene: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>>,
+        previous: Option<super::selection::SelectionTransfer>) -> Self {
+        let kind = match &previous {
+            Some(super::selection::SelectionTransfer::Elements(kind, _)) => Some(*kind),
+            _ => None,
+        };
+        let selected = previous.map_or_else(MeshSelection::default, |transfer| transfer.restore(&mesh));
+        Self::NativeSource { source: Arc::new(source), mesh, selected, kind, scene }
+    }
 }
 
 type Work = Box<dyn FnOnce(Arc<AtomicBool>) -> Pin<Box<dyn Future<Output = Result<Prepared, String>> + Send>> + Send + Sync>;
@@ -71,7 +95,7 @@ impl MeshEditJobs {
     pub(super) fn validation_status(&self) -> String {
         let waiting = self.waiting.map(|kind| match kind {
             JobKind::Enter => "进入", JobKind::Subdivide => "细分",
-            JobKind::Texture => "准备材质和贴图",
+            JobKind::Commit => "确认网格修改", JobKind::Texture => "准备材质和贴图",
             JobKind::Motion => "手势", JobKind::BoxSelection => "框选", JobKind::Analyze => "网格分析",
         });
         format!("票据 {}，等待 {:?}，排队 {}，运行 {}，退休 {}", self.ticket, waiting,

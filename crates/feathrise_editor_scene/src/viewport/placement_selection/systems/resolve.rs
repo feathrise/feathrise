@@ -88,7 +88,7 @@ fn matches_primitive(
 ) -> bool {
     if identity.whole_instance { return true; }
     if name.map_or("", |name| name.0.as_str()) != identity.mesh_name { return false; }
-    identity.visual_node.is_none_or(|index| embedded && primitive_source_node(parent.parent(), groups)
+    identity.unnamed_mesh.is_none_or(|(index, _)| embedded && primitive_source_node(parent.parent(), groups)
         .and_then(|node| nodes.get(node).ok()?.2).is_some_and(|source| source.0 == index))
 }
 
@@ -479,7 +479,7 @@ mod tests {
             node_path: vec!["tree".to_owned(), "leaves".to_owned()],
             mesh_name: "leaf_mesh".to_owned(),
             whole_instance: false, // 原精确路径回归。
-            visual_node: None,
+            unnamed_mesh: None,
         };
         let mut lookup = PlacementMeshLookup::new(identity, root, Some(instance_id), false);
         let mut query_state: SystemState<(
@@ -511,12 +511,31 @@ mod tests {
         assert!(!lookup.matches.contains(&same_mesh_wrong_path)); // 完整路径隔离同名Mesh。
 
         let mut identity = lookup.identity;
-        identity.visual_node = Some(5);
+        identity.unnamed_mesh = Some((5, 0));
         identity.mesh_name.clear();
         identity.node_path = vec!["FixtureSurface".into()];
         let mut lookup = PlacementMeshLookup::new(identity, root, Some(instance_id), false);
         assert!(advance_lookup(&mut lookup, &children, &world_roots, &primitives, &nodes, &groups, &surface_candidates).unwrap());
         assert_eq!(lookup.matches, [anonymous[0]]); // 同路径同空名，只高亮当前节点下的真实原图元。
+        let scene = lookup.identity.scene_id.clone();
+        let mut selection = crate::ui::gltf_browser::EditorGltfMeshSelection {
+            placement_id: lookup.identity.placement_id.clone(), node_path: lookup.identity.node_path.clone(),
+            mesh_name: String::new(), node_index: Some(5), mesh_index: Some(0),
+            valid: false, orphaned_water_binding: false, empty_source_folder: false,
+        };
+        let mut state = SelectedPlacementViewportState {
+            resolved_identity: Some(lookup.identity.clone()), root_entity: Some(root), ..default()
+        };
+        adopt_lookup(&mut state, lookup);
+        assert_eq!(state.exact_primitive(&scene, &selection), Some(anonymous[0]));
+        selection.mesh_index = Some(1);
+        assert!(state.exact_primitive(&scene, &selection).is_none());
+        selection.mesh_index = Some(0);
+        selection.node_index = Some(6);
+        assert!(state.exact_primitive(&scene, &selection).is_none());
+        selection.node_index = Some(5);
+        selection.orphaned_water_binding = true;
+        assert!(state.exact_primitive(&scene, &selection).is_none());
     }
     #[test] // 整实例跨网格名、支持无GLTF名字的直接Primitive。
     fn whole_instance_lookup_collects_all_meshes_with_bounded_resume() {
@@ -546,7 +565,7 @@ mod tests {
             node_path: Vec::new(),                                // 不伪造对象路径。
             mesh_name: String::new(),                             // 不按命中网格限制。
             whole_instance: true,                                 // 整实例语义。
-            visual_node: None,
+            unnamed_mesh: None,
         };
         let mut lookup = PlacementMeshLookup::new(identity, root, None, false); // 无World票据也能有界解析。
         let mut query_state: SystemState<(
@@ -605,7 +624,7 @@ mod tests {
             scene_id: SceneId::parse("MAP-many-primitives").unwrap(),
             placement_id: "model".into(), node_path: vec!["Object".into()],
             mesh_name: "mesh".into(), whole_instance: false,
-            visual_node: None,
+            unnamed_mesh: None,
         };
         let mut lookup = PlacementMeshLookup::new(identity.clone(), root, None, false);
         let selection = crate::ui::gltf_browser::EditorGltfMeshSelection {
@@ -664,7 +683,7 @@ mod tests {
             scene_id: SceneId::parse("MAP-ambiguous-primitives").unwrap(),
             placement_id: "model".into(), node_path: vec!["Object".into()],
             mesh_name: "mesh".into(), whole_instance: false,
-            visual_node: None,
+            unnamed_mesh: None,
         };
         let mut lookup = PlacementMeshLookup::new(identity, root, None, false);
         let mut queries: SystemState<(

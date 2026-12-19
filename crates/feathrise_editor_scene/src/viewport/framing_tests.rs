@@ -195,7 +195,7 @@ fn whole_scene_cancels_a_waiting_old_object_focus() {
         scene_id,
         placement_id: "旧对象".into(),
         whole_instance: true,
-        visual_node: None,
+        unnamed_mesh: None,
         node_path: vec![],
         mesh_name: String::new(),
     });
@@ -259,7 +259,7 @@ fn asset_focus_uses_complete_cached_bounds_and_formal_selection_during_hover() {
                 scene_id: scene_id.clone(),
                 placement_id: "树".into(),
                 whole_instance: true,
-                visual_node: None,
+                unnamed_mesh: None,
                 node_path: vec![],
                 mesh_name: String::new(),
             });

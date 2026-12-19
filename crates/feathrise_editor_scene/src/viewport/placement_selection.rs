@@ -46,16 +46,16 @@ pub(super) struct SelectedPlacementMeshIdentity {
     pub(super) scene_id: SceneId,        // 切换场景后同名实例不得继承旧双击或实体缓存。
     pub(super) placement_id: String, // 当前placements记录的稳定实例ID。
     pub(super) whole_instance: bool, // 摆放根和临时预览使用整件范围，确认的源网格按节点解析。
-    pub(super) visual_node: Option<usize>, // 无网格名时，只可按本次加载的源节点高亮和取景。
+    pub(super) unnamed_mesh: Option<(usize, u32)>, // 无名网格须同时核对本次挂载的节点号和网格号。
     pub(super) node_path: Vec<String>, // Scene0根之后的显式Blender对象路径。
     pub(super) mesh_name: String,    // GltfMeshName与路径共同消除共享网格歧义。
 }
 
 impl SelectedPlacementMeshIdentity {
     /// 从当前草稿与Outliner选择冻结一份稳定世界解析身份。
-    fn from_selection(scene_id: &SceneId, selection: &EditorGltfMeshSelection, visual_node: Option<usize>) -> Self {
+    fn from_selection(scene_id: &SceneId, selection: &EditorGltfMeshSelection, unnamed_mesh: Option<(usize, u32)>) -> Self {
         Self {
-            visual_node,
+            unnamed_mesh,
             whole_instance: false,                        // 场景树明确选择只覆盖该网格。
             scene_id: scene_id.clone(),                       // SceneId参与跨场景失败关闭。
             placement_id: selection.placement_id.clone(), // 行池换页后仍保留完整实例身份。
@@ -214,7 +214,11 @@ impl SelectedPlacementViewportState {
     pub(crate) fn exact_primitive(&self, scene: &SceneId, selection: &EditorGltfMeshSelection) -> Option<Entity> {
         let identity = self.resolved_identity.as_ref()?;
         if self.previewing
-            || identity.whole_instance || identity.visual_node.is_some() || &identity.scene_id != scene
+            || identity.whole_instance || &identity.scene_id != scene || selection.orphaned_water_binding
+            || match identity.unnamed_mesh {
+                Some(address) => selection.node_index.zip(selection.mesh_index) != Some(address),
+                None => !selection.valid,
+            }
             || identity.placement_id != selection.placement_id
             || identity.node_path != selection.node_path || identity.mesh_name != selection.mesh_name
         {
@@ -310,7 +314,8 @@ pub(super) fn selected_placement_mesh_info(
         }
     } else { displayed_whole_placement(editor.tool, browser, candidates) };
     if let Some(id) = whole
-        && (previewing || !browser.transform_source_node().is_some_and(|mesh| mesh.valid && mesh.placement_id == id))
+        && (previewing || !browser.transform_source_node().is_some_and(|mesh|
+            mesh.placement_id == id && (mesh.valid || browser.unnamed_mesh(mesh).is_some())))
     {
         // 无网格的内置对象使用视口辅助线，跳过网格描边和来源查找。
         if browser.placement_record_index(id, session.placement_structure_revision)
@@ -323,7 +328,7 @@ pub(super) fn selected_placement_mesh_info(
                 scene_id: draft.scene_id.clone(), // 不跨场景复用实例。
                 placement_id: id.to_owned(),  // 冻结唯一活动实例ID。
                 whole_instance: true,         // 与精确网格缓存隔离。
-                visual_node: None,
+                unnamed_mesh: None,
                 node_path: Vec::new(),        // 整实例不伪造路径。
                 mesh_name: String::new(),     // 不限制部件名称。
             },
@@ -336,10 +341,10 @@ pub(super) fn selected_placement_mesh_info(
     if selection.is_source_folder() {
         return None; // 文件夹仅作为源层级的父节点，没有独立的网格高亮或取景目标。
     }
-    let visual_node = browser.visual_node(selection);
+    let unnamed_mesh = browser.unnamed_mesh(selection);
     Some(SelectedPlacementMeshInfo {
-        identity: SelectedPlacementMeshIdentity::from_selection(&draft.scene_id, selection, visual_node),
-        valid: selection.valid || visual_node.is_some(),
+        identity: SelectedPlacementMeshIdentity::from_selection(&draft.scene_id, selection, unnamed_mesh),
+        valid: selection.valid || unnamed_mesh.is_some(),
         orphaned: selection.orphaned_water_binding, // 失效水绑定只能由属性区清除。
     })
 }
@@ -439,7 +444,7 @@ mod tests {
         let other = world.spawn_empty().id();
         let identity = SelectedPlacementMeshIdentity {
             scene_id: scene.clone(), placement_id: "main".into(), whole_instance: true,
-            visual_node: None,
+            unnamed_mesh: None,
             node_path: vec![], mesh_name: String::new(),
         };
         let mut state = SelectedPlacementViewportState {

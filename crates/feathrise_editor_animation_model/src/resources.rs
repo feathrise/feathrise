@@ -396,6 +396,14 @@ pub struct Session {
 }
 
 impl Session {
+    /// 任务发布时文档内容由工作区接管，历史保留候选原 Arc。仅此回执可以迁移该笔操作的选区。
+    pub fn adopted_mesh_edit(&self, candidate: &Arc<AnimationDocument>) -> bool {
+        self.document.same_geometry_source(candidate)
+            && self.cursor.checked_sub(1).and_then(|i| self.history.get(i)).is_some_and(|edit|
+                matches!(edit, Edit::MeshGeometry { after, .. } | Edit::Structure { after, .. }
+                    if Arc::ptr_eq(after, candidate)))
+    }
+
     fn action_edit<'a>(&'a self, action: &'a PendingAction) -> Option<&'a Edit> {
         match action {
             PendingAction::Edit(edit) => Some(edit),
@@ -1456,44 +1464,25 @@ impl AnimationEditorState {
         self.queue_structure_edit_checked(source, Some(expected), None, edit)
     }
 
-    /// 材质允许新增图元，走整根重载，不能冒充仅更新顶点的原位投影。
-    pub fn queue_surface_edit(&mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize,
-        edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static) -> Result<(), String> {
-        self.queue_document_edit_checked(source, Some(expected), None, None, StructureOrigin::General, None,
-            move |before| Ok(before.edit_surface_if_changed(node, edit)?.map(Arc::new)))
-    }
-
-    /// 明确记录并验证单节点几何事务，供完整模型保持原实体时换代表面。
-    pub fn queue_mesh_geometry_edit(
-        &mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize, target: MeshGeometryTarget,
-        project: &super::host::AnimationProjectIdentity,
-        edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
-    ) -> Result<(), String> {
-        self.queue_mesh_edit_checked(source, expected, node, target, project,
-            move |before| Ok(before.edit_mesh_structure_if_changed(node, edit)?.map(Arc::new)))
-    }
-
     /// 确认采用画布已验证的同一候选。路径、会话、保存基线与原文档身份均不得跨版本套用。
     pub fn queue_prepared_mesh_edit(
-        &mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize, target: MeshGeometryTarget,
-        project: &super::host::AnimationProjectIdentity, after: Arc<AnimationDocument>,
+        &mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize,
+        projection: Option<(MeshGeometryTarget, &super::host::AnimationProjectIdentity)>,
+        after: Arc<AnimationDocument>,
         check_source: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
         if after.read_only || !after.has_structure_draft() || after.source_path() != expected.source_path()
             || !Arc::ptr_eq(&expected.source_identity, &after.source_identity)
             || !Arc::ptr_eq(expected.disk_bytes(), after.disk_bytes())
         { return Err("网格预览不属于当前文档或保存基线，请重新开始编辑".into()); }
-        self.queue_mesh_edit_checked(source, expected, node, target, project, move |_| {
+        let apply = move |_: &AnimationDocument| {
             check_source()?;
             Ok(Some(after))
-        })
-    }
-
-    fn queue_mesh_edit_checked(
-        &mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize, target: MeshGeometryTarget,
-        project: &super::host::AnimationProjectIdentity,
-        edit: impl FnOnce(&AnimationDocument) -> Result<Option<Arc<AnimationDocument>>, String> + Send + 'static,
-    ) -> Result<(), String> {
+        };
+        let Some((target, project)) = projection else {
+            // UV、材质和修改器可改变图元数量，走完整文档刷新，不能复用旧图元投影。
+            return self.queue_document_edit_checked(source, Some(expected), None, None, StructureOrigin::General, None, apply);
+        };
         if self.mesh_geometry_transition.is_some() {
             return Err("正在更新上一次网格操作的画面，请稍候".into());
         }
@@ -1503,7 +1492,7 @@ impl AnimationEditorState {
         if !source.starts_with(&project.asset_root) { return Err("网格目标不属于当前工程".into()); }
         let session = self.sessions.get(source).ok_or("GLB 文档尚未加载")?;
         let (session_identity, cursor) = (session.identity.clone(), session.cursor);
-        self.queue_document_edit_checked(source, Some(expected), None, Some(node), StructureOrigin::General, None, edit)?;
+        self.queue_document_edit_checked(source, Some(expected), None, Some(node), StructureOrigin::General, None, apply)?;
         self.mesh_geometry_work = Some(MeshGeometryWork { source: source.to_owned(), before: expected.clone(),
             node, target: MeshGeometryWorkTarget::Surface { displayed_before: expected.clone(), target,
                 session: session_identity, project: project.clone(), cursor } });
@@ -1883,6 +1872,28 @@ impl BindingState {
 mod session_cache_tests {
     use super::*;
     use crate::data::tests::test_document;
+
+    #[test]
+    fn mesh_receipt_requires_the_exact_candidate_at_the_current_history_cursor() {
+        let mut session = Session::new(test_document());
+        let geometry = Arc::new((*session.document).clone());
+        let surface = Arc::new((*geometry).clone());
+        session.history.push(Edit::MeshGeometry {
+            before: session.document.clone(), after: geometry.clone(), node: 0,
+        });
+        session.history.push(Edit::Structure {
+            before: geometry.clone(), after: surface.clone(), origin: StructureOrigin::General,
+        });
+        assert!(!session.adopted_mesh_edit(&geometry));
+        session.cursor = 1;
+        assert!(session.adopted_mesh_edit(&geometry));
+        assert!(!session.adopted_mesh_edit(&surface));
+        session.cursor = 2;
+        assert!(session.adopted_mesh_edit(&surface));
+        assert!(!session.adopted_mesh_edit(&geometry));
+        session.document = Arc::new(test_document());
+        assert!(!session.adopted_mesh_edit(&surface), "历史游标相同也不能把选区带给重打开的文档");
+    }
 
     #[test]
     fn dirty_revision_rechecks_the_same_cursor_and_ignores_playback() {

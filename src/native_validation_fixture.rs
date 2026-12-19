@@ -460,7 +460,7 @@ fn write_scene_tree_vegetation(assets: &Path) -> Result<Vec<Value>, String> {
     };
     let real_vegetation = !sources.is_empty();
     // 叶片加载会给无 UV 的图元补根尖坐标。网格专项独立使用叶片样本，不能污染待比较的源模型。
-    let probe = if matches!(super::scene_tree_validation_mode().as_deref(), Some("mesh" | "mesh-dense")) {
+    let probe = if matches!(super::scene_tree_validation_mode().as_deref(), Some("mesh" | "mesh-dense" | "mesh-recipe")) {
         sources.extend(copy_model_vegetation_probe(assets)?);
         format!("{MODEL_VEGETATION_FOLDER}/vegetation-probe.glb")
     } else { "scene/probe.glb".into() };
@@ -712,7 +712,16 @@ fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, Str
             |path| path.to_string_lossy().into_owned());
         let embedded = source.is_none();
         let bytes = scene_fixture(name)?;
-        let bytes = if let Some(path) = source {
+        let bytes = if name == "probe.glb" && mode.as_deref() == Some("mesh-recipe") {
+            // 直接用 SDK 生成参数网格。保留 0 号场景标记和 1 号对象，检验普通引用入口能展开真实四边面。
+            let scene = serde_json::from_value(json!({
+                "schema_version":feathrise_scene_content::SCENE_SCHEMA_VERSION, "scene_id":"SCENE-mesh-recipe",
+                "placements":[{"id":"recipe-cube", "asset_target":{"kind":"cuboid","size_mm":[2000,2000,2000],
+                    "color_srgb":[100,145,205],"roughness_milli":500,"collision":true},
+                    "translation":[0.0,3.5,0.0],"yaw_degrees":0.0,"scale":[1.0,1.0,1.0]}]
+            })).map_err(|error| error.to_string())?;
+            Cow::Owned(feathrise_scene_content::write_scene_placements_glb(&scene, "scene/probe.glb", None)?)
+        } else if let Some(path) = source {
             // 只读取用户指定的来源；write_new 仅写本轮独占暂存目录。
             let bytes = fs::read(path).map_err(|error| error.to_string())?;
             let gltf = bevy::gltf::gltf::Gltf::from_slice(&bytes).map_err(|error| error.to_string())?;
@@ -775,7 +784,8 @@ fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, Str
         };
         write_new(&assets.join("scene").join(name), &bytes)?;
         let sha256: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-        sources.push(json!({"source":relative,"embedded":embedded,"destination":format!("scene/{name}"),"bytes":bytes.len(),"sha256":sha256}));
+        let origin = if name == "probe.glb" && mode.as_deref() == Some("mesh-recipe") { "SDK:recipe-cube" } else { &relative };
+        sources.push(json!({"source":origin,"embedded":embedded,"destination":format!("scene/{name}"),"bytes":bytes.len(),"sha256":sha256}));
     }
     Ok(sources)
 }

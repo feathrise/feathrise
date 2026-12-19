@@ -16,7 +16,7 @@ use crate::{
 };
 use bevy::{prelude::*, tasks::IoTaskPool};
 use feathrise_editor_animation_model::data::{AnimationDocument, MeshSurfaceEdit};
-use std::{path::PathBuf, sync::{Arc, Weak, atomic::{AtomicBool, AtomicU64, Ordering}}};
+use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}}};
 
 #[path = "surface_entry.rs"]
 mod entry;
@@ -39,7 +39,6 @@ pub(super) struct SurfacePanel {
     pub inspection: super::uv_preview::Inspection,
     pub view: super::uv_preview::UvViewport,
     pub canvas: super::uv_input::Canvas,
-    pub file_cancel: Weak<AtomicBool>,
     pub nodes: NodePanel,
     pub paint: super::paint::PaintPanel,
     pub open: bool,
@@ -287,7 +286,7 @@ impl MeshEditState {
         let mesh = self.surface_mesh().cloned().ok_or("网格选区尚未就绪")?;
         let (node, expected_mesh) = (source.node, source.mesh);
         let selected = self.selected.clone();
-        self.queue_surface_edit(&source, session, documents, animation, move |draft, cancel, assigned| {
+        self.queue_surface_edit(session, documents, move |draft, cancel, assigned| {
             let mut chosen = Vec::new();
             let edit = match operation {
                 SurfaceChange::Seams { marked, edges } => {

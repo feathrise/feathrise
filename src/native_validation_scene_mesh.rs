@@ -325,6 +325,18 @@ pub(super) fn verify_geometry(
         old_json["nodes"].as_array().and_then(|nodes| nodes.iter().position(|node|
             node["extras"]["feathrise_id"] == "scene-tree-main-native-mesh"))
             .ok_or("主场景缺少原生网格节点")?
+    } else if mode == "mesh-recipe" {
+        let path = "scene/probe.glb";
+        let old = feathrise_scene_content::read_scene_placements(original, path)?;
+        let new = feathrise_scene_content::read_scene_placements(saved, path)?;
+        if old.placements.len() != 1 || new.placements.len() != 1
+            || !old.placements[0].asset_target.is_builtin_mesh() || new.placements[0].asset_target.is_builtin_mesh()
+            || new.placements[0].id != old.placements[0].id
+            || new_json["nodes"][1]["extras"].get("feathrise_builtin").is_some()
+            || new_json["nodes"][1]["extras"].get("feathrise_builtin_mesh").is_some() {
+            return Err("引用 GLB 转换后创建参数或对象身份不符".into());
+        }
+        1
     } else if mode == "skinned-glb" { 5 } else { 0 };
     if main {
         let witness = old_json["nodes"].as_array().and_then(|nodes| nodes.iter().position(|node|

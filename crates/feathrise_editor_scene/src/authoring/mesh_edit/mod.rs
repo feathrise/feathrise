@@ -43,7 +43,7 @@ pub(crate) use resources::MeshEditState;
 #[cfg(any(test, feature = "validation"))]
 pub(crate) use resources::ValidationMesh;
 pub(crate) use morph::MorphSource;
-pub(crate) use native_source::SceneNativeEntry;
+pub(crate) use native_source::{NativeSurfaceCandidate, SceneNativeEntry};
 #[cfg(test)]
 pub(in crate::authoring) use native_source::main_scene_source;
 pub(in crate::authoring) use preview::EditWorld;

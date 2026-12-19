@@ -104,7 +104,7 @@ fn multi_candidate_gesture_rechecks_both_groups_and_releases_aliases() {
         let result = slot.publish(world, base.group);
         if change == 3 {
             result.unwrap();
-            assert!(slot.visible().unwrap().verified(world, &base, true));
+            assert!(slot.visible().unwrap().readiness(world, &base, true).unwrap());
             slot.restore(world, base.group).unwrap();
             assert!(slot.retire_visible());
         } else {
@@ -137,7 +137,7 @@ fn retained_static_group_keeps_watches_after_history_retires() {
     let mut retained = CandidateLifecycle::from_visible_pair((), asset, group, forced, node, base.display_visibility(), ());
     retained.attach_proof(t.take_static_proof(), bounds);
     while !t.retire_assets(world, 1) {}
-    assert!(retained.verified(world, &base, true));
+    assert!(retained.readiness(world, &base, true).unwrap());
     let mesh = world.get::<Mesh3d>(base.originals[&1]).unwrap().0.clone();
     world.increment_change_tick();
     world.resource_mut::<Assets<Mesh>>().get_mut(&mesh).unwrap()

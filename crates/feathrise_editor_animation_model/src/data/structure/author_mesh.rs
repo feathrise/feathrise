@@ -1,20 +1,32 @@
-//! 文件工作区中对场景作者节点的受检网格事务。
+//! 场景、引用和独立文件共用的作者节点识别与只读展开。
 
-use super::AnimationDocument;
+use super::{AnimationDocument, GlbStructure};
 use feathrise_scene_content::{ScenePlacementRecord, read_scene_author_mesh_node};
 
 impl AnimationDocument {
     /// 后台读取已受检结构快照。表面转换和撤销都能合法改变网格类型，磁盘身份另由文件事务核对。
     pub fn scene_author_mesh_node(&self, node: usize) -> Result<Option<ScenePlacementRecord>, String> {
-        if !self.source.structure.has_scene_marker()?
-            || self.source.structure.node_extra(node, "feathrise_builtin")?.is_none() { return Ok(None); }
+        if self.source.structure.node_extra(node, "feathrise_builtin")?.is_none()
+            || !self.source.structure.has_scene_marker()? { return Ok(None); }
         let source = read_scene_author_mesh_node(&self.source.bytes, node)?;
+        if !self.has_deferred_geometry() && std::sync::Arc::ptr_eq(&self.structure_snapshot()?, &self.source.structure) {
+            return Ok(source);
+        }
         let current = read_scene_author_mesh_node(&self.encode()?, node)?;
         match (source, current) {
             (Some(source), Some(current)) if source.id == current.id => Ok(Some(current)),
             (None, None) => Ok(None),
             _ => Err("场景作者节点的来源和草稿身份不一致".into()),
         }
+    }
+
+    /// 选点、UV 和手势从相同的面角映射开始。只读打开不改变创建参数或历史。
+    pub fn inspect_editable_mesh<T>(&self, node: usize, inspect: impl FnOnce(&GlbStructure) -> Result<T, String>)
+        -> Result<T, String> {
+        let Some(record) = self.scene_author_mesh_node(node)? else { return self.inspect_structure(inspect); };
+        let mut prepared = self.structure_snapshot()?.as_ref().clone();
+        prepared.expand_author_mesh(node, &record)?;
+        inspect(&prepared)
     }
 }
 
@@ -49,7 +61,7 @@ mod tests {
         let expected = &scene.placements[0].asset_target;
         assert!(document.edit_surface_if_changed(1, |_| Ok(false)).unwrap().is_none());
         assert!(document.scene_author_mesh_node(1).unwrap().is_some());
-        let next = document.edit_surface_if_changed(1, |draft| {
+        let next = document.edit_mesh_structure_if_changed(1, |draft| {
             let mesh = draft.node(1)?.mesh.unwrap();
             let (positions, indices) = draft.primitive_geometry(1, 0)?;
             let moved: Vec<_> = positions.iter().map(|&p| p + bevy::math::Vec3::X * 0.000125).collect();

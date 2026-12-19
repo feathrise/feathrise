@@ -1,6 +1,6 @@
 use super::*;
 use bevy::{asset::{AssetApp, AssetEventSystems}, world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldSerializationPlugin}};
-use crate::{authoring::{EditorAuthoringSession, source_glbs::{self, SourceGlbOperation, SourceGlbTarget,
+use crate::{authoring::{EditorAuthoringSession, source_glbs::{self, NativeChange, SourceGlbOperation, SourceGlbTarget,
     SourceNodeAddress, SourcePrimitivePositionEdit}},
     ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget},
     viewport::placement_move::interaction_tests as fixture};
@@ -225,8 +225,8 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     let changes: Arc<[SourcePrimitivePositionEdit]> = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
         expected_indices: indices.clone().into(), positions: moved.into(), local_linear: Mat3::IDENTITY,
         affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default() }].into();
-    let (draft, _) = source_glbs::edit(&root, &before, target.clone(), SourceGlbOperation::MeshPositions {
-        expected_hash: hash.clone(), expected_mesh: mesh, edits: changes.clone(),
+    let (draft, _) = source_glbs::edit(&root, &before, target.clone(), SourceGlbOperation::Mesh {
+        expected_hash: hash.clone(), expected_mesh: mesh, change: NativeChange::Positions(changes.clone()),
     }).unwrap().unwrap();
     // 确认后画面先到而输入仍是旧版，应等待当前作者版本，而不是撤销已确认画面。
     assert!(!presented_history_rebuild(Some(&draft), &before, &draft));
@@ -291,8 +291,8 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     assert!(pending.edits.verify_current(&with_other).is_ok());
     // 即便路径、摘要和字节内容相同，也不能把另一代来源当成悬挂任务持有的版本。
     let mut replacement = with_other.clone();
-    let (copy, _) = source_glbs::edit(&root, &before, target.clone(), SourceGlbOperation::MeshPositions {
-        expected_hash: hash, expected_mesh: mesh, edits: changes,
+    let (copy, _) = source_glbs::edit(&root, &before, target.clone(), SourceGlbOperation::Mesh {
+        expected_hash: hash, expected_mesh: mesh, change: NativeChange::Positions(changes),
     }).unwrap().unwrap();
     let mut other = copy.version(&relative).unwrap().clone();
     other.content_hash.clone_from(&draft.version(&relative).unwrap().content_hash);

@@ -861,21 +861,11 @@ fn external_snapshot_ticket_covers_path_and_content_and_reuses_frozen_bytes() {
     assert!(frozen.check_disk().is_err());
     let changed = super::GlbExternalSnapshot::capture(&first_path, &bytes).unwrap();
     assert_ne!(frozen.version_digest(), changed.version_digest());
-    let geometry = before.structure_snapshot().unwrap();
+    // 表面与几何沿用文档自带的外链。即使磁盘已换代，旧版本也不会重新捕获外部缓冲。
     super::writer::take_glb_encodes();
-    let inspected = frozen.open_draft_document(&bytes, geometry.clone()).unwrap();
-    assert!(Arc::ptr_eq(&inspected.structure_snapshot().unwrap(), &geometry));
+    let inspected = before.from_draft_structure(before.source_structure().clone()).unwrap();
+    assert!(Arc::ptr_eq(&inspected.source.buffers[0], &before.source.buffers[0]));
     assert_eq!(inspected.clips, before.clips);
-    assert!(relocated.open_draft_document(&bytes, geometry.clone()).is_err());
-    assert!(changed.open_draft_document(&bytes, geometry).is_err());
-    assert_eq!(super::writer::take_glb_encodes(), 0);
-    let geometry = before.structure_snapshot().unwrap();
-    super::writer::take_glb_encodes();
-    let inspected = frozen.open_draft_document(&bytes, geometry.clone()).unwrap();
-    assert!(Arc::ptr_eq(&inspected.structure_snapshot().unwrap(), &geometry));
-    assert_eq!(inspected.clips, before.clips);
-    assert!(relocated.open_draft_document(&bytes, geometry.clone()).is_err());
-    assert!(changed.open_draft_document(&bytes, geometry).is_err());
     assert_eq!(super::writer::take_glb_encodes(), 0);
 
     let (json, binary) = fixture_parts();

@@ -82,29 +82,20 @@ impl PrimitiveEvidence {
 
 impl<I: Clone + Send + Sync + 'static, M: Default + Send + Sync + 'static> CandidateSlot<I, M> {
     /// 场景实例与独立标签共用调度预算。超出预算时继续异步准备，不限制模型大小。
-    pub(crate) fn try_preview_positions(&mut self, world: &mut World, base: &NodeSurfaces, node: usize, identity: I)
+    pub(super) fn try_preview_positions(&mut self, world: &mut World, base: &NodeSurfaces, node: usize, identity: I)
         -> Option<Result<CandidateProgress, String>> {
         let edits = world.get_resource::<crate::authoring::mesh_edit::MeshEditState>()?.drag_positions()?;
         let frame = PositionFrame::prepare(world, base, edits, super::super::BUDGET, 256 * 1024)?;
         Some(self.preview_positions(world, base, node, identity, frame))
     }
 
-    /// Update 遇到未收口的资产写入时，传播后用已重新核验的同一可见组补上本帧落点。
-    /// 只更新已有私有副本，不新建组，也不授予确认或写回权限。
-    pub(crate) fn catch_up_positions(&mut self, world: &mut World, base: &NodeSurfaces, node: usize,
-        identity: I, current: impl FnOnce(&I) -> bool) -> Option<Result<CandidateProgress, String>> {
-        let shown = self.visible.as_ref()?;
-        if self.loading.is_some() || self.retiring.is_some() || !shown.is_position_preview()
-            || current(shown.identity()) { return None; }
-        self.try_preview_positions(world, base, node, identity)
-    }
 
     /// 首帧沿用已核验的来源资产。未能一次准备完整组时交给退休槽，松手不能误发布半成品。
     fn preview_positions(&mut self, world: &mut World, base: &NodeSurfaces, node: usize,
         identity: I, mut frame: PositionFrame) -> Result<CandidateProgress, String> {
         if let Some(active) = self.visible.as_mut().filter(|candidate| candidate.is_position_preview()) {
-            active.update_positions(world, base, identity, frame, true)?;
-            return Ok(CandidateProgress::Ready);
+            let updated = active.update_positions(world, base, identity, frame, true)?;
+            return Ok(if updated { CandidateProgress::Ready } else { CandidateProgress::Pending });
         }
         let asset = MeshCandidateAsset::from_handles(node, std::mem::take(&mut frame.handles));
         if !self.start_with(|| CandidateLifecycle::from_asset(world, identity.clone(), asset,
@@ -112,12 +103,12 @@ impl<I: Clone + Send + Sync + 'static, M: Default + Send + Sync + 'static> Candi
         let candidate = self.loading.as_mut().unwrap();
         // 静态图元各消耗一个工作单元，最后一次迭代只检查组是否完整。
         let progress = candidate.advance(world, base, node, base.node, None, frame.primitives.len() + 1)?;
-        if matches!(progress, CandidateProgress::Ready) {
-            candidate.update_positions(world, base, identity, frame, false)?;
-        } else {
-            self.retire_loading();
+        if matches!(progress, CandidateProgress::Ready)
+            && candidate.update_positions(world, base, identity, frame, false)? {
+            return Ok(CandidateProgress::Ready);
         }
-        Ok(progress)
+        self.retire_loading();
+        Ok(CandidateProgress::Pending)
     }
 }
 
@@ -130,9 +121,9 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
     /// 同一独占系统内先核完整组再更新，每个图元只在首次拖动时复制一次 Mesh。
     /// 预览没有作者草稿，不能作为确认回执或写回来源。最终候选仍须走原发布校验。
     fn update_positions(&mut self, world: &mut World, base: &NodeSurfaces,
-        identity: I, frame: PositionFrame, visible: bool) -> Result<(), String> {
+        identity: I, frame: PositionFrame, visible: bool) -> Result<bool, String> {
         group_watch::flush(world);
-        if !self.verified(world, base, visible) { return Err("移动预览的原图元或显示组已变化".into()); }
+        if !self.readiness(world, base, visible)? { return Ok(false); }
         let surface = &mut self.body.as_mut().unwrap().surface;
         let items = &mut surface.proof.items;
         let meshes = world.resource::<Assets<Mesh>>();
@@ -164,7 +155,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
         }
         surface.bounds = frame.bounds;
         self.identity = identity;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -197,7 +188,7 @@ mod tests {
 
     #[test]
     fn drag_mesh_is_private_bounded_and_not_authoritative_geometry() {
-        let (mut app, base, mut candidate, source, child) = super::super::tests::single_fixture();
+        let (mut app, base, mut candidate, source, child) = super::super::tests::single_fixture(());
         let world = app.world_mut();
         let original = world.get::<Mesh3d>(source).unwrap().0.clone();
         let mesh = world.resource::<Assets<Mesh>>().get(&original).unwrap();
@@ -207,7 +198,7 @@ mod tests {
         let edits = std::slice::from_ref(&edit);
         assert!(PositionFrame::prepare(world, &base, edits, 1, 1).is_none());
         let frame = PositionFrame::prepare(world, &base, edits, 1, 256 * 1024).unwrap();
-        candidate.update_positions(world, &base, (), frame, false).unwrap();
+        assert!(candidate.update_positions(world, &base, (), frame, false).unwrap());
         let preview = world.get::<Mesh3d>(child).unwrap().0.clone();
         assert_ne!(preview, original);
         assert_eq!(world.get::<Mesh3d>(source).unwrap().0, original);
@@ -218,5 +209,12 @@ mod tests {
             let VertexAttributeValues::Float32x3(points) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap() else { panic!() };
             assert!(points.iter().copied().map(Vec3::from_array).eq(expected.iter().copied()));
         }
+        let mut slot = CandidateSlot { loading: Some(candidate), ..default() };
+        app.update();
+        let world = app.world_mut();
+        use super::super::GestureUpdate;
+        assert!(matches!(slot.adopt_gesture(world, &base, base.group, 0, &()).unwrap(), GestureUpdate::Displayed));
+        assert!(matches!(slot.gesture_proof(world, &base, &()).unwrap(), GestureUpdate::Displayed),
+            "临时位置能显示但不能成为确认回执");
     }
 }

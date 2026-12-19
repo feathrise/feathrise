@@ -754,9 +754,8 @@ fn close_unmodified_preserves_confirmed_geometry_while_work_is_in_flight() {
     let mut test = fixture();
     let root = test.app.world().resource::<DocumentState>().asset_root().to_owned();
     let source = root.join("第一.glb");
-    let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_rig.glb");
-    let session = Session::new(AnimationDocument::load(&fixture_path).unwrap());
+    let bytes = feathrise_editor_animation_model::data::tests::skin_partition_fixture::original();
+    let session = Session::new(AnimationDocument::from_glb_bytes(&source, bytes).unwrap());
     let document = session.document.clone();
     let node = test.app.world_mut().spawn_empty().id();
     let mut animation = AnimationEditorState { active: Some(source.clone()),
@@ -766,12 +765,13 @@ fn close_unmodified_preserves_confirmed_geometry_while_work_is_in_flight() {
     let (resume, wait_resume) = std::sync::mpsc::sync_channel(1);
     bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
     let project = feathrise_editor_animation_model::host::AnimationProjectIdentity { asset_root: root, context: Some(1) };
-    animation.queue_mesh_geometry_edit(&source, &document, 0,
-        MeshGeometryTarget { tab: 1, entity: node, root: node, generation: 1 }, &project, move |_| {
-            started.send(()).unwrap();
-            let _ = wait_resume.recv_timeout(Duration::from_secs(5));
-            Ok(false)
-        }).unwrap();
+    let after = super::super::structure_edits::translated_candidate(&document);
+    let owner = MeshGeometryTarget { tab: 1, entity: node, root: node, generation: 1 };
+    animation.queue_prepared_mesh_edit(&source, &document, 0, Some((owner, &project)), after, move || {
+        started.send(()).unwrap();
+        let _ = wait_resume.recv_timeout(Duration::from_secs(5));
+        Ok(())
+    }).unwrap();
     wait_started.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!animation.sessions[&source].dirty(), "不能借关闭保护提前修改保存游标");
     test.app.insert_resource(animation);

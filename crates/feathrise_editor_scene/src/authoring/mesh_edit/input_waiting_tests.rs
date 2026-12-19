@@ -37,7 +37,7 @@ fn waiting_app() -> (App, Entity, Entity, Entity) {
     state.world_mesh = Some(mesh);
     state.target = Some(EditTarget::Native(NativeTarget {
         origin, root, node: 0, entity: root, world: Mat4::IDENTITY, source: Some(Arc::new(native)),
-        convert_recipe: false, pending_commit: None, pending_selection: None,
+        pending_commit: None,
     }));
     app.insert_resource(TestSceneFrame(frame));
     (app, root, node, window)
@@ -448,13 +448,16 @@ fn scene_mesh_receipt_survives_focus_loss_without_unlocking_another_commit() {
     ready(&mut app);
     let id = SourceGlbReceipt::next_id();
     if let Some(EditTarget::Native(target)) = app.world_mut().resource_mut::<MeshEditState>().target.as_mut() {
-        target.pending_commit = Some(id);
-        target.pending_selection = Some(SelectionTransfer::Elements(MeshElementKind::Edge, MeshSelection::single(1)));
+        target.pending_commit = Some(PendingCommit {
+            receipt: CommitReceipt::Scene { request: Some(id), expected: Default::default() },
+            selection: SelectionTransfer::Elements(MeshElementKind::Edge, MeshSelection::single(1)),
+        });
     }
     app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
     app.world_mut().write_message(SourceGlbReceipt { id: SourceGlbReceipt::next_id(), result: Ok(true) });
     fixture::step(&mut app, node, Vec2::ZERO);
     assert_eq!(app.world().resource::<MeshEditState>().pending_scene_commit(), Some(id));
+    assert!(!app.world().resource::<MeshEditState>().input_ready(), "在途事务仍持有旧网格，不能提前接收下一笔输入");
     app.world_mut().write_message(SourceGlbReceipt { id, result: Err("来源已替换".into()) });
     // 跨过 Bevy 消息的保留期，再恢复焦点。不能把拒绝的选区带到下一笔操作。
     for _ in 0..4 {
@@ -467,8 +470,36 @@ fn scene_mesh_receipt_survives_focus_loss_without_unlocking_another_commit() {
     fixture::step(&mut app, node, Vec2::ZERO);
     let state = app.world().resource::<MeshEditState>();
     assert_eq!(state.pending_scene_commit(), None);
-    assert!(matches!(&state.target, Some(EditTarget::Native(t)) if t.pending_selection.is_none()));
+    assert!(matches!(&state.target, Some(EditTarget::Native(t)) if t.pending_commit.is_none()));
     assert!(app.world().resource::<SceneEditorState>().status.contains("来源已替换"));
+}
+
+#[test]
+fn scene_noop_and_stale_success_discard_the_entire_transfer() {
+    use crate::ui::scene_source_glb::SourceGlbReceipt;
+    let (mut app, _, node, _) = waiting_app();
+    ready(&mut app);
+    let kind = app.world().resource::<MeshEditState>().kind;
+    let selected = app.world().resource::<MeshEditState>().selected.clone();
+    for changed in [false, true] {
+        let id = SourceGlbReceipt::next_id();
+        let mut state = app.world_mut().resource_mut::<MeshEditState>();
+        let Some(EditTarget::Native(target)) = state.target.as_mut() else { unreachable!() };
+        let NativeOrigin::Scene { edits, .. } = &target.origin else { unreachable!() };
+        // 成功回执抵达时已不是这笔提交的草稿；空操作即使仍在同一版也不能迁移选区。
+        let expected = if changed { Default::default() } else { edits.clone() };
+        target.pending_commit = Some(PendingCommit {
+            receipt: CommitReceipt::Scene { request: Some(id), expected },
+            selection: SelectionTransfer::Elements(MeshElementKind::Edge, MeshSelection::single(1)),
+        });
+        app.world_mut().write_message(SourceGlbReceipt { id, result: Ok(changed) });
+        fixture::step(&mut app, node, Vec2::ZERO);
+        let state = app.world().resource::<MeshEditState>();
+        assert!(matches!(&state.target, Some(EditTarget::Native(t)) if t.pending_commit.is_none()));
+        assert_eq!(state.kind, kind);
+        assert_eq!(state.selected, selected);
+        assert!(state.jobs.waiting().is_none());
+    }
 }
 
 fn click(app: &mut App, node: Entity, cursor: Vec2) {

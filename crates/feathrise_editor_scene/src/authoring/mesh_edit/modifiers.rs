@@ -4,7 +4,7 @@ mod tests;
 
 use super::{MeshEditState, MeshElementKind, ModifierAction, ShapeEdit, mesh_geometry::native_edit_mesh,
     native_source::apply_topology, topology_ops::shape_native_checked, types::EditTarget};
-use crate::{authoring::{EditorAuthoringSession, source_glbs}, ui::asset_preview::{AnimationEditorState, DocumentState}};
+use crate::{authoring::{EditorAuthoringSession, source_glbs}, ui::asset_preview::DocumentState};
 use bevy::math::Mat4;
 use feathrise_editor_animation_model::data::{GlbStructure, MeshModifierEdit, MeshModifiers};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,7 +36,7 @@ impl MeshEditState {
     }
 
     pub(super) fn modifier_action(&mut self, action: ModifierAction, session: &EditorAuthoringSession,
-        documents: Option<&DocumentState>, animation: Option<&mut AnimationEditorState>) -> Result<String, String> {
+        documents: Option<&DocumentState>) -> Result<String, String> {
         if !self.modifier_available(action) { return Err("当前网格没有可操作的修改器".into()); }
         let source = self.surface_source().cloned().ok_or("修改器来源尚未就绪")?;
         let mut options = self.modifiers().unwrap_or_default();
@@ -55,7 +55,7 @@ impl MeshEditState {
         };
         let (node, world) = (source.node, source.world);
         self.surface.open = false;
-        self.queue_surface_edit(&source, session, documents, animation, move |draft, cancel, _| {
+        self.queue_surface_edit(session, documents, move |draft, cancel, _| {
             // 内置配方转换及共享网格写时复制可能已分配新的 mesh，身份以本次事务绑定的节点为准。
             let index = draft.node(node)?.mesh.ok_or("修改器目标缺少网格")?;
             draft.edit_mesh_modifiers_cancellable(node, index, edit, cancel, |next, mesh, settings|

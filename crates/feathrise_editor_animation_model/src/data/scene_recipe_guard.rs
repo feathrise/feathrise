@@ -25,18 +25,13 @@ pub fn verify_scene_document_mesh_edit_base(document: &AnimationDocument) -> Res
     verify_scene_mesh_edit(&document.source.structure)
 }
 
-/// 同一场景还可以含普通原生网格，只有目标节点的有效作者配方需要走场景精度。
+/// 对直接操作结构的调用者，禁止跳过文档的创建参数转换和校验。
 pub fn verify_scene_mesh_node_edit(structure: &GlbStructure, node: usize) -> Result<(), String> {
     if structure.node_extra(node, "feathrise_builtin")?.is_some() && structure.has_scene_marker()?
         && feathrise_scene_content::scene_node_has_valid_author_recipe(&structure.encode()?, node)? {
         return Err("此节点使用场景作者网格，请保留作者配方进行编辑".into());
     }
     Ok(())
-}
-
-/// 当前受检结构快照先于动画、材质编码。磁盘上的旧作者配方可能已在一次表面事务中合法转换。
-pub fn verify_scene_document_mesh_node_edit_base(document: &AnimationDocument, node: usize) -> Result<(), String> {
-    verify_scene_mesh_node_edit(&document.source.structure, node)
 }
 
 #[cfg(test)]
@@ -126,8 +121,8 @@ mod tests {
         let length = bytes.len() as u32;
         bytes[8..12].copy_from_slice(&length.to_le_bytes());
         let document = AnimationDocument::from_glb_bytes(std::path::Path::new("scene.glb"), bytes.clone()).unwrap();
-        verify_scene_document_mesh_node_edit_base(&document, 2).unwrap();
-        assert!(verify_scene_document_mesh_node_edit_base(&document, 1).is_err());
+        assert!(document.scene_author_mesh_node(2).unwrap().is_none());
+        assert!(document.scene_author_mesh_node(1).unwrap().is_some());
         let mesh = source.node(2).unwrap().mesh.unwrap();
         let (positions, indices) = source.primitive_geometry(2, 0).unwrap();
         let moved = positions.iter().map(|point| *point + Vec3::Z).collect::<Vec<_>>();

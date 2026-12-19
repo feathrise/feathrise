@@ -33,6 +33,9 @@ use super::native_source::direct_scene_content_hash;
 #[path = "input_waiting_tests.rs"]
 mod waiting_tests;
 
+#[path = "commit.rs"]
+mod commit;
+
 #[cfg(test)]
 mod native_save_tests {
     use super::*;
@@ -125,7 +128,7 @@ mod native_save_tests {
         };
         let entity = Entity::from_raw_u32(1).unwrap();
         let target = NativeTarget { origin: origin.clone(), root: entity, node: 2, entity, world: Mat4::IDENTITY,
-            source: None, convert_recipe: false, pending_commit: None, pending_selection: None };
+            source: None, pending_commit: None };
         let mut frame = NativeFrame { origin, root: entity, node: 2, entity, world: Mat4::IDENTITY,
             busy: false, ready: true, base_ready: true, waiting_for_assets: false, base_error: None };
         assert!(frame.matches_scene_target(&target));
@@ -159,7 +162,7 @@ mod native_save_tests {
         };
         let entity = Entity::from_raw_u32(1).unwrap();
         let target = NativeTarget { origin: origin.clone(), root: entity, node: 2, entity, world: Mat4::IDENTITY,
-            source: None, convert_recipe: false, pending_commit: None, pending_selection: None };
+            source: None, pending_commit: None };
         let mut frame = NativeFrame { origin, root: entity, node: 2, entity, world: Mat4::IDENTITY,
             busy: false, ready: true, base_ready: true, waiting_for_assets: false, base_error: None };
         let entry = frame.scene_entry().unwrap();
@@ -201,14 +204,14 @@ mod native_save_tests {
         let frame = NativeFrame { origin: target.origin, root: target.root, node: 1, entity: target.entity,
             world: Mat4::IDENTITY, busy: false, ready: true, base_ready: true, waiting_for_assets: false, base_error: None };
         let cancel = Arc::new(AtomicBool::new(false));
-        let Prepared::NativeSource { source, mesh, convert_recipe: true, .. } =
+        let Prepared::NativeSource { source, mesh, .. } =
             bevy::tasks::block_on(native_entry(frame, None, None, cancel.clone())).unwrap() else { panic!("应展开为原生工作网格") };
         assert_eq!((mesh.vertices.len(), mesh.edges().len(), mesh.faces().len()), (8,12,6));
         assert_eq!(mesh.source_faces().len(), 12);
         let edit = |delta| {
             let (points, transforms) = source.transform(&mesh, &MeshSelection::single(0), ElementTransform::Move(delta), &[]).unwrap();
             let change = source.position_change(points, transforms).unwrap();
-            change.edit_document(&document, 1, source.mesh, true, &cancel).unwrap()
+            change.edit_document(&document, 1, source.mesh, &cancel).unwrap()
         };
         assert!(edit(Vec3::ZERO).is_none());
         assert!(document.scene_author_mesh_node(1).unwrap().is_some());
@@ -252,7 +255,7 @@ mod native_save_tests {
                 busy: false, ready: false, base_ready: false, waiting_for_assets: true, base_error: None };
             app.world_mut().resource_mut::<MeshEditState>().target = Some(EditTarget::Native(NativeTarget {
                 origin, root, node: 0, entity: root, world: Mat4::IDENTITY, source: None,
-                convert_recipe: false, pending_commit: None, pending_selection: None,
+                pending_commit: None,
             }));
             app.insert_resource(TestSceneFrame(frame));
             app.world_mut().resource_mut::<MeshEditState>().request = Some(MeshEditAction::Confirm);
@@ -411,23 +414,6 @@ impl NativeFrame {
 }
 
 impl NativeContext<'_, '_> {
-    fn collect_results(&mut self, state: &mut MeshEditState) -> Result<(), String> {
-        if let Some(textures) = &mut self.textures {
-            for picked in textures.read() { state.surface.collect_texture(picked); }
-        }
-        // 回执属于已提交的事务。失焦、布局拖动、菜单和保存都可暂停输入，但不能让回执过期。
-        if let Some(id) = state.pending_scene_commit()
-            && let Some(receipts) = self.receipts.as_mut()
-            && let Some(receipt) = receipts.read().find(|receipt| receipt.id == id)
-            && let Some(EditTarget::Native(target)) = state.target.as_mut()
-        {
-            target.pending_commit = None;
-            if !matches!(&receipt.result, Ok(true)) { target.pending_selection = None; }
-            if let Err(error) = &receipt.result { return Err(error.clone()); }
-        }
-        Ok(())
-    }
-
     fn sample(&mut self, editor: &SceneEditorState, editing: bool) -> (bool, Option<NativeFrame>) {
         use crate::ui::asset_preview::{gltf_tree::FocusTarget, types::AssetPreviewModelTarget};
         let (host, selection) = {
@@ -607,7 +593,7 @@ fn apply_preview(
         Prepared::Motion { draft, mesh, visual, origin, selected } => (draft, mesh, visual, selected, origin),
         Prepared::NativeSource { .. } | Prepared::AuthorSource { .. }
             | Prepared::Selection { .. } | Prepared::Texture(_) | Prepared::PaintSample(..)
-            | Prepared::Checked(_) | Prepared::LoopSelection(..) | Prepared::SurfaceChanged(..) | Prepared::MaterialNodes(..) => unreachable!("只有网格候选进入预览"),
+            | Prepared::Checked(_) | Prepared::LoopSelection(..) | Prepared::Commit(..) | Prepared::MaterialNodes(..) => unreachable!("只有网格候选进入预览"),
     };
     if let Some(visual) = visual {
         let record = draft.scene()?;
@@ -708,19 +694,21 @@ fn author_entry(record: feathrise_scene_content::ScenePlacementRecord,
 impl MeshEditState {
     /// 首次改形已从手势交给后台事务。采用文档前不能让实时表面退回参数形状。
     pub(crate) fn confirming_placement(&self) -> bool {
-        self.placement_surface_root().is_some() && self.jobs.waiting() == Some(JobKind::Texture)
+        self.placement_surface_root().is_some() && self.jobs.waiting() == Some(JobKind::Commit)
     }
 
     /// 首次提交和重做都等待真实节点认领，不能拿转换前的实体或画面继续编辑。
     fn bind_main_scene(&mut self, session: &EditorAuthoringSession, index: usize,
-        pending_selection: Option<SelectionTransfer>) -> bool {
+        selection: Option<SelectionTransfer>) -> bool {
         let Some((object, source, hash)) = main_scene_source(session, index) else { return false; };
         let Some(node) = source.node.as_ref().map(|node| node.index) else { return false; };
         let edits = session.draft.as_ref().expect("已采用场景网格").source_glb_edits.clone();
+        let pending_commit = selection.map(|selection| PendingCommit {
+            receipt: CommitReceipt::Scene { request: None, expected: edits.clone() }, selection,
+        });
         self.target = Some(EditTarget::Native(NativeTarget {
             world: source.world, node, origin: NativeOrigin::Scene { object, source, edits, hash },
-            root: Entity::PLACEHOLDER, entity: Entity::PLACEHOLDER, source: None, convert_recipe: false,
-            pending_commit: None, pending_selection,
+            root: Entity::PLACEHOLDER, entity: Entity::PLACEHOLDER, source: None, pending_commit,
         }));
         self.scene_document = None;
         self.world_mesh = None;
@@ -734,13 +722,13 @@ impl MeshEditState {
         previous: &feathrise_scene_content::ScenePlacementRecord, current: &feathrise_scene_content::ScenePlacementRecord,
     ) {
         let Some(draft) = &session.draft else { return; };
-        if self.moving() || self.surface.paint.drawing() || self.surface.file_cancel.upgrade().is_some()
+        if self.moving() || self.surface.paint.drawing()
             || previous.id != current.id || draft.placements.placements.get(index) != Some(current)
             || current.terrain_patch.is_some() || current.building_preset_id.is_some()
             || !self.edits_placement(&draft.scene_id, &current.id, None) { return; }
         let revision = match self.target.as_ref() {
             Some(EditTarget::Scene(target)) if target.index == index && target.record == *previous => target.author_revision,
-            Some(EditTarget::Native(target)) if target.pending_commit.is_none() => {
+            Some(EditTarget::Native(target)) if self.pending_scene_commit().is_none() => {
                 let NativeOrigin::Scene { object, source, .. } = &target.origin else { return; };
                 if source.path != previous.asset_path || source.path != draft.placements_path()
                     || !matches!(&object.key, crate::ui::scene_context_menu::SceneObjectKey::Placement { index: i, .. } if *i == index)
@@ -808,11 +796,9 @@ async fn native_entry(frame: NativeFrame, previous: Option<SelectionTransfer>,
         NativeOrigin::Asset { document, .. } => document,
         _ => &scene.as_ref().ok_or("场景网格文档已失效")?.document,
     };
-    let convert_recipe = document.scene_author_mesh_node(frame.node)?.is_some();
     let (source, mesh) = super::native_source::NativeSource::from_document(
-        document, frame.origin.clone(), frame.node, frame.world, &cancel, convert_recipe)?;
-    let selected = previous.map_or_else(MeshSelection::default, |transfer| transfer.restore(&mesh));
-    Ok(Prepared::NativeSource { selected, source: Arc::new(source), mesh, scene, convert_recipe })
+        document, frame.origin.clone(), frame.node, frame.world, &cancel)?;
+    Ok(Prepared::native_source(source, mesh, scene, previous))
 }
 
 fn subdivision_status(options: SubdivisionOptions) -> String {
@@ -1296,21 +1282,16 @@ pub(super) fn handle_input(
     }
     let mut starting_while_waiting = false;
     let mut pointer_while_waiting = false;
+    if let (Some(EditTarget::Native(target)), Some(frame)) = (&mut state.target, native_frame)
+        && owners.p1().awaiting_commit(target, frame)
+    { return; }
     if let (Some(EditTarget::Native(target)), Some(frame)) = (&state.target, native_frame) {
-        if target.pending_commit.is_some_and(|id| id != 0) || target.pending_commit == Some(0) && frame.busy {
-            if keyboard.just_pressed(KeyCode::Escape) && let Some(cancel) = state.surface.file_cancel.upgrade() {
-                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                keyboard.clear_just_pressed(KeyCode::Escape);
-                editor.status = "正在取消表面编辑".into();
-            }
-            return; // 等待与本次事务匹配的真实回执，不能使用旧来源继续编辑。
-        }
         let changed = !target.origin.same_version(&frame.origin)
             || target.root != frame.root || target.entity != frame.entity || target.world != frame.world;
         // 场景投影以目标草稿驱动画面准备：先更新该身份，仍由 ready 阻止用户操作。
         // 文件标签继续等待画布就绪，避免用旧节点身份进入新文档。
         if changed && (frame.ready || matches!(&frame.origin, NativeOrigin::Scene { .. })) {
-            let pending = target.pending_selection.clone();
+            let pending = target.pending_commit.as_ref().map(|commit| commit.selection.clone());
             if state.moving() { cancel_move(&mut state, &mut world); }
             state.cancel_uv_drag();
             state.scene_document = None;
@@ -1326,7 +1307,6 @@ pub(super) fn handle_input(
             target.world = frame.world;
             target.pending_commit = None;
             target.source = None;
-            target.convert_recipe = false;
             let frame = frame.clone();
             state.start_native_entry(&session, frame, previous);
             editor.status = "正在同步 GLB 草稿和网格选择".into();
@@ -1357,16 +1337,12 @@ pub(super) fn handle_input(
         {
             editor.status = EDIT_HINT.into();
         }
-        if target.pending_commit.is_some() {
-            if let Some(EditTarget::Native(target)) = state.target.as_mut() {
-                target.pending_commit = None;
-                target.pending_selection = None;
-            }
-            // 队列未产生新草稿说明已拒绝，原工作网格和原选区保持不变。
-        }
     }
     if matches!(state.target, Some(EditTarget::Native(_))) && native_frame.is_none() {
-        if state.moving() && state.jobs.waiting() != Some(JobKind::Enter) { cancel_move(&mut state, &mut world); }
+        // 节点目录暂时缺失只暂停后台读写，不能把已确认的候选当成未完成的手势取消。
+        if state.moving() && !matches!(state.jobs.waiting(), Some(JobKind::Enter | JobKind::Commit)) {
+            cancel_move(&mut state, &mut world);
+        }
         if request == Some(MeshEditAction::Toggle) || keyboard.just_pressed(KeyCode::Tab) {
             keyboard.clear_just_pressed(KeyCode::Tab);
             exit(&mut state, &mut world);
@@ -1426,7 +1402,7 @@ pub(super) fn handle_input(
             state.scene_entry = None;
             state.target = Some(EditTarget::Native(NativeTarget {
                 origin: frame.origin.clone(), root: frame.root, node: frame.node, entity: frame.entity,
-                world: frame.world, source: None, convert_recipe: false, pending_commit: None, pending_selection: None,
+                world: frame.world, source: None, pending_commit: None,
             }));
             state.selected = MeshSelection::default();
             state.kind = MeshElementKind::Vertex;
@@ -1548,7 +1524,7 @@ pub(super) fn handle_input(
                 state.world_mesh = Some(mesh);
                 editor.status = EDIT_HINT.into();
             }
-            Some((JobKind::Enter, Ok(Prepared::NativeSource { source, mesh, selected, scene, convert_recipe }))) => {
+            Some((JobKind::Enter, Ok(Prepared::NativeSource { source, mesh, selected, scene, kind }))) => {
                 let stale_topology = source.editing.stale;
                 match state.target.as_mut() {
                     Some(EditTarget::Scene(target)) if scene.as_ref().is_some_and(|d| d.input.current(&session)) => {
@@ -1558,10 +1534,6 @@ pub(super) fn handle_input(
                     Some(EditTarget::Native(target)) if scene.as_ref().is_none_or(|s| s.input.current(&session))
                         && source.origin.same_version(&target.origin) && source.world == target.world => {
                         target.source = Some(source);
-                        target.convert_recipe = convert_recipe;
-                        if let Some(SelectionTransfer::Elements(kind, _)) = target.pending_selection.take() {
-                            state.kind = kind;
-                        }
                         state.scene_document = scene;
                     }
                     _ => {
@@ -1570,6 +1542,7 @@ pub(super) fn handle_input(
                         return;
                     }
                 }
+                if let Some(kind) = kind { state.kind = kind; }
                 state.selected = selected;
                 state.world_mesh = Some(mesh);
                 state.pivot = None;
@@ -1601,7 +1574,8 @@ pub(super) fn handle_input(
         }
         return;
     }
-    if state.jobs.waiting() == Some(JobKind::Texture) || matches!(ready, Some((JobKind::Texture, _))) {
+    if matches!(state.jobs.waiting(), Some(JobKind::Commit | JobKind::Texture))
+        || matches!(ready, Some((JobKind::Commit | JobKind::Texture, _))) {
         if escape {
             state.jobs.cancel();
             keyboard.clear_just_pressed(KeyCode::Escape);
@@ -1611,32 +1585,10 @@ pub(super) fn handle_input(
             world.restore(&mut state);
             let mut native = owners.p1();
             editor.status = result.and_then(|prepared| {
-
-                if let Prepared::SurfaceChanged(change, transfer) = prepared {
-                    let Some(change) = change else { return Ok("网格未变化".into()); };
-                    if let Some(scene) = state.scene_document.as_ref()
-                        && let Some(EditTarget::Native(target)) = state.target.as_ref()
-                        && let NativeOrigin::Scene { object, source, .. } = &target.origin
-                        && session.draft.as_ref().is_some_and(|d| d.placements_path() != source.path) {
-                        if !scene.input.current(&session) { return Err("场景或工作网格已变化".into()); }
-                        let edit = crate::authoring::source_glbs::PreparedSceneMeshEdit {
-                            source: source.clone(), before: change.before, after: change.after, bytes: change.bytes,
-                        };
-                        let requests = native.requests.as_deref_mut().ok_or("场景源 GLB 事务不可用")?;
-                        let receipt = crate::ui::scene_source_glb::SourceGlbReceipt::next_id();
-                        requests.write(crate::ui::scene_source_glb::SourceGlbRequest::MeshPrepared { target: object.clone(), edit, receipt });
-                        if let Some(EditTarget::Native(target)) = state.target.as_mut() {
-                            target.pending_commit = Some(receipt);
-                            target.pending_selection = Some(transfer);
-                        }
-                        return Ok("正在更新场景网格表面".into());
-                    }
-                    let index = world.commit_surface(&mut session, &mut editor, *change)?;
-                    if !state.bind_main_scene(&session, index, Some(transfer)) {
-                        exit(&mut state, &mut world);
-                        return Ok("网格已更新，等待场景预览".into());
-                    }
-                    return Ok("已更新场景表面，正在同步网格".into());
+                if let Prepared::Commit(change) = prepared {
+                    let Some((commit, transfer)) = change else { return Ok("网格未变化".into()); };
+                    native.publish_commit(&mut state, &mut world, &mut session, &mut editor, commit, transfer)?;
+                    return Ok("已提交网格修改，正在同步画面".into());
                 }
                 if let Prepared::MaterialNodes(source, draft) = prepared {
                     if !state.nodes_open() || state.surface_source().is_none_or(|s| !Arc::ptr_eq(s, &source)) {
@@ -1975,17 +1927,8 @@ pub(super) fn handle_input(
             };
             // 两种来源只负责取得各自的显示票据，确认、无变化和失败共用同一条交互流程。
             let status = if let Some(candidate) = state.surface_candidate_for(&movement) {
-                let native = owners.p1();
-                let status = native.preview.as_deref().and_then(|preview| preview.gesture_status(
-                    &candidate.document, candidate.node, candidate.entity, candidate.world, candidate.ticket));
-                Some(match status {
-                    Some(ModelGestureStatus::Visible) if native.preview.as_deref().is_some_and(|preview|
-                        preview.displayed_gesture_matches(&candidate.document, candidate.node,
-                            candidate.entity, candidate.world, candidate.ticket)) => Some(ModelGestureStatus::Visible),
-                    Some(ModelGestureStatus::Unchanged) => Some(ModelGestureStatus::Unchanged),
-                    Some(ModelGestureStatus::Failed(error)) => Some(ModelGestureStatus::Failed(error.clone())),
-                    _ => None,
-                })
+                Some(owners.p1().preview.as_deref().and_then(|preview|
+                    crate::ui::asset_preview::surface_projection::confirmed_gesture(preview, &candidate)))
             } else if let Some(candidate) = native_target.and_then(|target|
                 super::native_source::scene_surface_candidate(target, &movement)) {
                 Some(owners.p1().scene_projection.as_deref().and_then(|projection|
@@ -2014,101 +1957,15 @@ pub(super) fn handle_input(
                     }
                 }
             }
-            if matches!(state.target, Some(EditTarget::Scene(_))) && state.scene_document.is_some()
-                && movement.preview.change.is_some() {
-                // 预览一直保留到首笔事务完成。确认前不移除参数，也不发布半成品或第二条历史。
-                let transfer = movement.result_selection.take()
-                    .map(|(kind, selected)| SelectionTransfer::Elements(kind, selected))
-                    .unwrap_or_else(|| SelectionTransfer::Reload(mesh.clone(), state.kind, state.selected.clone()));
-                let native = owners.p1();
-                let after = state.surface_candidate_for(&movement).and_then(|candidate| {
-                    native.file_projection.as_deref()?.prepared_placement(&candidate.document, candidate.node,
-                        candidate.entity, candidate.world, candidate.ticket)
-                });
-                let queued = after.ok_or_else(|| "当前显示的网格候选已失效".to_owned())
-                    .and_then(|after| state.queue_scene_edit(&session,
-                        native.documents.as_deref().ok_or("文件工作区不可用")?, transfer, move |_, _| Ok(Some(after))));
-                if queued.is_err() { world.restore(&mut state); }
-                editor.status = queued.map_or_else(|reason| reason, |_| "正在确认网格修改".into());
-                state.release_capture = true;
-                return;
-            }
-            let result = match (state.target.as_ref(), &movement.preview) {
-                (_, MeshDraft { change: None, .. }) => Ok((false, None)),
-                (Some(EditTarget::Scene(target)), draft) =>
-                    draft.scene().and_then(|record| world.commit(target, record, &mut session, &mut editor))
-                        .map(|changed| (changed, None)),
-                (Some(EditTarget::Native(target)), _) => {
-                    let mut native = owners.p1();
-                    match &target.origin {
-                        NativeOrigin::Boundary(_) => unreachable!("边界由场景事务确认"),
-                        NativeOrigin::Asset { binding, document, .. } => (|| {
-                            let documents = native.documents.as_deref().ok_or("文件工作区不可用，未提交网格")?;
-                            let project = native.animation_host.as_deref().and_then(|host| host.project_identity.as_ref())
-                                .filter(|project| project.asset_root.as_path() == documents.asset_root())
-                                .ok_or("工程身份尚未就绪，未提交网格")?;
-                            let owner = feathrise_editor_animation_model::resources::MeshGeometryTarget {
-                                tab: binding.tab, entity: target.entity, root: target.root, generation: binding.generation };
-                            let after = native.file_projection.as_deref()
-                                .and_then(|projection| projection.prepared_gesture(document, target.node, target.entity,
-                                    target.world, movement.surface_ticket, &owner))
-                                .ok_or("当前显示的网格候选已失效")?;
-                            let mut tree = native.tree.p1();
-                            let animation = tree.as_deref_mut().ok_or("GLB 文件工作区不可用")?;
-                            crate::ui::asset_preview::structure_edits::queue_prepared_mesh(
-                                animation, binding, &session, documents, document, target.node, owner, project, after)?;
-                            Ok((true, Some(0)))
-                        })(),
-                        NativeOrigin::Scene { object, edits, .. } => {
-                            if session.source_glb_busy
-                                || session.draft.as_ref().is_none_or(|draft| draft.source_glb_edits.verify_current(edits).is_err())
-                            {
-                                Err("场景源 GLB 草稿已变化，请等待同步".into())
-                            } else if let Some(edit) = super::native_source::scene_surface_candidate(target, &movement)
-                                .and_then(|candidate| native.scene_projection.as_deref().and_then(|projection|
-                                    projection.prepared_gesture(&candidate.entry(), candidate.ticket)))
-                            {
-                                if let Some(requests) = native.requests.as_deref_mut() {
-                                    let receipt = crate::ui::scene_source_glb::SourceGlbReceipt::next_id();
-                                    requests.write(crate::ui::scene_source_glb::SourceGlbRequest::MeshPrepared {
-                                        target: object.clone(), edit, receipt,
-                                    });
-                                    Ok((true, Some(receipt)))
-                                } else { Err("场景源 GLB 事务不可用".into()) }
-                            } else { Err("当前显示的场景网格候选已失效".into()) }
-                        }
-                    }
-                }
-                _ => Err("网格来源与候选不一致".into()),
-            };
+            let result = owners.p1().confirm_movement(&mut state, &mut world, &mut session,
+                &mut editor, &mut movement, &mesh);
+            world.restore(&mut state);
+            state.release_capture = true;
             match result {
-                Ok((changed, pending_commit)) => {
-                    world.restore(&mut state);
-                    if let Some(EditTarget::Native(target)) = state.target.as_mut() {
-                        // 异步事务发布后用新草稿重建空间索引；失败时保留原工作网格。
-                        target.pending_commit = pending_commit;
-                        target.pending_selection = movement.result_selection.take().filter(|_| changed)
-                            .map(|(kind, selected)| SelectionTransfer::Elements(kind, selected));
-                    } else if changed && let Some(EditTarget::Scene(target)) = state.target.as_mut() {
-                        target.record = movement.preview.scene().expect("场景候选").clone();
-                        target.source = movement.preview.boundary.take();
-                        if target.boundary.is_some() {
-                            target.boundary = session.draft.as_ref()
-                                .and_then(|draft| draft.boundaries.as_ref())
-                                .and_then(|doc| doc.paths.get(target.index)).cloned().map(Arc::new);
-                        }
-                        target.author_revision = session.revision;
-                        if let Some((kind, selected)) = movement.result_selection.take() {
-                            state.kind = kind;
-                            state.selected = selected;
-                        }
-                        if let Some(mesh) = movement.visual_mesh.take() {
-                            state.world_mesh = Some(mesh);
-                            state.pivot = None;
-                        }
-                    }
-                    state.release_capture = true;
-                    editor.status = if changed && keep_preview {
+                Ok(changed) => {
+                    editor.status = if state.jobs.waiting() == Some(JobKind::Commit) {
+                        "正在确认网格修改".into()
+                    } else if changed && keep_preview {
                         "松手位置无效，保留最后一次有效变换".into()
                     } else if changed && matches!(state.target, Some(EditTarget::Native(_))) {
                         "正在提交 GLB 网格修改".into()
@@ -2123,11 +1980,7 @@ pub(super) fn handle_input(
                         "元素位置未改变".into()
                     };
                 }
-                Err(error) => {
-                    world.restore(&mut state);
-                    state.release_capture = true;
-                    editor.status = format!("未采用元素变换：{error}");
-                }
+                Err(error) => editor.status = format!("未采用元素变换：{error}"),
             }
         } else {
             if sculpting && movement.valid {
@@ -2189,8 +2042,7 @@ pub(super) fn handle_input(
             return;
         }
         editor.status = match action {
-            MeshEditAction::Modifier(edit) => state.modifier_action(edit, &session, native.documents.as_deref(),
-                native.tree.p1().as_deref_mut()),
+            MeshEditAction::Modifier(edit) => state.modifier_action(edit, &session, native.documents.as_deref()),
             MeshEditAction::Surface(edit) => state.surface_action(edit, None, &session, native.documents.as_deref(),
                 native.tree.p1().as_deref_mut(), native.files.as_deref_mut()).map(String::from),
             _ => unreachable!(),
@@ -2231,9 +2083,9 @@ pub(super) fn handle_input(
     if state.paint_open() && (state.surface.paint.drawing()
         || pointer_over_viewport && press_cursor.is_some() && !release_was_captured)
     {
-        let mut native = owners.p1();
+        let native = owners.p1();
         let result = state.paint_pointer(mouse, press_cursor, cursor.filter(|_| pointer_over_viewport), camera,
-            &session, native.documents.as_deref(), native.tree.p1().as_deref_mut());
+            &session, native.documents.as_deref());
         match result {
             Ok(Some(message)) => editor.status = message.into(),
             Err(error) => editor.status = error,

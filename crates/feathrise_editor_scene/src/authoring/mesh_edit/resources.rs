@@ -106,8 +106,7 @@ impl MeshEditState {
         };
         self.target = Some(EditTarget::Native(NativeTarget {
             origin: super::native_source::NativeOrigin::Asset { binding, document, viewport: ViewportHost::Asset },
-            root, node, entity, world, source: None, convert_recipe: false,
-            pending_commit: None, pending_selection: None,
+            root, node, entity, world, source: None, pending_commit: None,
         }));
     }
 
@@ -160,11 +159,13 @@ impl MeshEditState {
             entity: target.entity, world: target.world })
     }
 
-    /// 场景确认仍在等待回执时保留手势画面；文件任务的占位标记不能当作场景票据。
+    /// 外链网格的历史由场景事务异步接管，等待回执期间保留手势画面。
     pub(crate) fn pending_scene_commit(&self) -> Option<u64> {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
-        if !matches!(&target.origin, super::native_source::NativeOrigin::Scene { .. }) { return None; }
-        target.pending_commit.filter(|id| *id != 0)
+        match &target.pending_commit.as_ref()?.receipt {
+            CommitReceipt::Scene { request, .. } => *request,
+            CommitReceipt::File(_) => None,
+        }
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -190,6 +191,7 @@ impl MeshEditState {
     #[cfg(any(test, feature = "validation"))]
     pub(crate) fn input_ready(&self) -> bool {
         self.active() && self.world_mesh.is_some() && !self.moving()
+            && !matches!(&self.target, Some(EditTarget::Native(target)) if target.pending_commit.is_some())
     }
     #[cfg(any(test, feature = "validation"))]
     pub(crate) fn mesh_counts(&self) -> Option<[usize; 3]> {
@@ -361,7 +363,7 @@ impl MeshEditState {
     pub(crate) fn changing_file(&self, draft: Option<&crate::authoring::EditorSceneDraft>) -> Option<std::path::PathBuf> {
         let target = self.target.as_ref()?;
         if self.movement.is_none() && !self.surface.paint.drawing()
-            && !matches!(self.jobs.waiting(), Some(JobKind::Subdivide | JobKind::Motion | JobKind::Texture))
+            && !matches!(self.jobs.waiting(), Some(JobKind::Subdivide | JobKind::Motion | JobKind::Commit | JobKind::Texture))
             && !matches!(target, EditTarget::Native(target) if target.pending_commit.is_some()) {
             return None;
         }

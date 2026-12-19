@@ -152,11 +152,6 @@ impl AnimationDocument {
 
     /// 普通 GLB 的内存编辑已拥有合法的访问器和冻结资源，直接沿用文件读取时的动画、骨架和槽位核验。
     pub(super) fn from_draft_structure(&self, structure: super::GlbStructure) -> Result<Self, String> {
-        Self::from_frozen_geometry(&self.source.path, self.source.bytes.clone(), Arc::new(structure))
-    }
-
-    /// 表面工具与独立文档共用已核验的几何结构，原文件只作为保存基线。
-    pub(super) fn from_frozen_geometry(path: &Path, base: Arc<[u8]>, structure: Arc<super::GlbStructure>) -> Result<Self, String> {
         // 网格事务只能新增顶点属性，原有动画采样器仍引用冻结基线。不能为重读动作拼接整份 BIN。
         let buffers = structure.base_buffers()?;
         for index in 0..buffers.len() {
@@ -164,7 +159,7 @@ impl AnimationDocument {
                 return Err(format!("buffer {index} 数据短于声明长度"));
             }
         }
-        Self::from_structure_data(path, base, structure, buffers, Vec::new(), false, true)
+        Self::from_structure_data(&self.source.path, self.source.bytes.clone(), Arc::new(structure), buffers, Vec::new(), false, true)
     }
 
     fn from_structure_data(path: &Path, bytes: Arc<[u8]>, structure: Arc<super::GlbStructure>, buffers: Vec<Arc<[u8]>>,

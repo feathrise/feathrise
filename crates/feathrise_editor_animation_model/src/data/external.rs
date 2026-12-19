@@ -113,14 +113,6 @@ impl GlbExternalSnapshot {
         AnimationDocument::from_bytes_with_external(&self.path, bytes, Some(&self.entries))
     }
 
-    /// 已验证的场景几何可直接作为 UV、材质等只读入口的文档来源，禁止混用其他版本的外链。
-    pub fn open_draft_document(&self, base: &[u8], structure: Arc<super::GlbStructure>) -> Result<AnimationDocument, String> {
-        if !base.starts_with(b"glTF") || structure.chunks.is_empty() || snapshot_digest(&structure.external) != self.digest {
-            return Err("网格草稿与冻结的 GLB 或外链不一致".into());
-        }
-        AnimationDocument::from_frozen_geometry(&self.path, base.into(), structure)
-    }
-
     /// 结构和网格读取共享同一冻结版本；外链修改不会改变已打开的草稿。
     pub fn open_structure(&self, bytes: &[u8]) -> Result<super::GlbStructure, String> {
         let document = self.open_document(bytes.to_vec())?;

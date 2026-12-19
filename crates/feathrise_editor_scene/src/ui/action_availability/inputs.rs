@@ -146,7 +146,7 @@ impl EditorActionInputs<'_> {
                         .as_ref()
                         .map_or(browser.selected_placement_id.is_some(), |selection| {
                             // 与视口取景共用文件节点身份。没有网格名也能聚焦，水体写入仍须完整绑定。
-                            !selection.orphaned_water_binding && (selection.valid || browser.visual_node(selection).is_some())
+                            !selection.orphaned_water_binding && (selection.valid || browser.unnamed_mesh(selection).is_some())
                         })
                 })
             }

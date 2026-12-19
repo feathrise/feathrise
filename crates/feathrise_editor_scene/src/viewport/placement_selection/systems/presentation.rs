@@ -238,7 +238,7 @@ mod tests {
         app.insert_resource(SelectedPlacementViewportState {
             resolved_identity: Some(SelectedPlacementMeshIdentity {
                 scene_id: draft.scene_id.clone(), placement_id: "角色".into(), whole_instance: true,
-                visual_node: None,
+                unnamed_mesh: None,
                 node_path: Vec::new(), mesh_name: String::new(),
             }),
             resolution: PlacementMeshResolution::Ready,

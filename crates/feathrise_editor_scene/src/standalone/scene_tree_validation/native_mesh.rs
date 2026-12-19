@@ -268,7 +268,7 @@ fn other_instance() -> &'static str {
 /// 单图元引用先验证实例交接；原双材质专项仍独立覆盖跨图元建模。
 fn single_primitive_fixture() -> bool {
     super::chosen_glb::skinned() || main_mesh_only() || dense_mesh_only() || blender_handoff_only()
-        || std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh-single")
+        || matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("mesh-single" | "mesh-recipe"))
 }
 
 fn reload_fixture() -> bool {
@@ -404,6 +404,9 @@ fn advance_inner(
                 return Ok(None);
             }
             witness.diagnostic_wait = None;
+            if super::recipe_mesh_only() && state.mesh_counts() != Some([8, 12, 6]) {
+                return Err(format!("引用的参数立方体未按六个四边面打开，实际为 {:?}", state.mesh_counts()));
+            }
             Step::Pick(0)
         }
         Step::Pick(frame) => {
@@ -1239,7 +1242,7 @@ pub(super) fn instance_positions_at(world: &mut World, id: &str, source: &str) -
         root // Blender 重新导出后节点顺序可变。此夹具仍须只有一个可见图元。
     } else {
         world.query::<&Children>().query(world).iter_descendants(root)
-            .find(|&entity| world.get::<EmbeddedNodeIndex>(entity).is_some_and(|node| node.0 == 0))?
+            .find(|&entity| world.get::<EmbeddedNodeIndex>(entity).is_some_and(|node| node.0 == super::probe_mesh_node()))?
     };
     visible_positions(world, node)
 }
@@ -1323,7 +1326,7 @@ fn reload_missing_surface(world: &mut World, id: &str) -> (&'static str, String)
     };
     let node = if main_mesh_only() { Some(root) } else {
         world.query::<&Children>().query(world).iter_descendants(root)
-            .find(|&entity| world.get::<EmbeddedNodeIndex>(entity).is_some_and(|node| node.0 == 0))
+            .find(|&entity| world.get::<EmbeddedNodeIndex>(entity).is_some_and(|node| node.0 == super::probe_mesh_node()))
     };
     let Some(node) = node else {
         return ("缺源节点", format!("实例 {id}：活动根 {root:?}"));
@@ -1361,7 +1364,7 @@ fn instance_nodes(world: &mut World) -> Option<Vec<Entity>> {
             (instance.scene_id().as_str() == "M1-SAMPLE" && instance.id() == id
                 && instance.asset_path() == target().1 && instance.is_active()).then_some(root))?;
         world.query::<&Children>().query(world).iter_descendants(root)
-            .find(|&entity| world.get::<EmbeddedNodeIndex>(entity).is_some_and(|node| node.0 == 0))
+            .find(|&entity| world.get::<EmbeddedNodeIndex>(entity).is_some_and(|node| node.0 == super::probe_mesh_node()))
     }).collect()
 }
 

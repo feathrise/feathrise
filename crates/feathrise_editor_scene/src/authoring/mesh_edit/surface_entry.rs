@@ -1,8 +1,8 @@
 //! 场景内嵌网格和资产标签的来源适配。选面、面板和所有表面操作都复用同一套工具。
 
 use super::*;
-use super::super::selection::{AssignedFaces, SelectionTransfer};
-use crate::authoring::source_glbs::{self, surface::{SurfaceDraft, SurfaceInput}};
+use super::super::{jobs::DocumentCommit, selection::{AssignedFaces, SelectionTransfer}};
+use crate::authoring::source_glbs::{PreparedSceneMeshEdit, surface::SurfaceInput};
 use feathrise_editor_animation_model::data::GlbStructure;
 
 impl MeshEditState {
@@ -23,37 +23,56 @@ impl MeshEditState {
             let scene = Arc::new(input.open(&root, world, &cancel).await?);
             let origin = NativeOrigin::Scene { object: scene.input.object.clone(), source: scene.source.clone(),
                 edits: scene.input.edits().clone(), hash: scene.hash.clone() };
-            let (source, mesh) = NativeSource::from_document(&scene.document, origin, scene.node, world, &cancel, true)?;
-            let selected = previous.map_or_else(MeshSelection::default, |transfer| transfer.restore(&mesh));
-            Ok(Prepared::NativeSource { source: Arc::new(source), mesh, selected, scene: Some(scene), convert_recipe: true })
+            let (source, mesh) = NativeSource::from_document(&scene.document, origin, scene.node, world, &cancel)?;
+            Ok(Prepared::native_source(source, mesh, Some(scene), previous))
         });
         Ok(())
     }
 
-    /// 首次改形和表面操作都在隔离副本里完成。空操作、取消或版本变化时不发布参数转换。
-    pub(in crate::authoring::mesh_edit) fn queue_scene_edit(&mut self, session: &EditorAuthoringSession,
+    /// 所有权交给各自历史之前，共用有界任务和取消票据。空操作不会发布配方转换或选区。
+    pub(in crate::authoring::mesh_edit) fn queue_document_edit(&mut self, session: &EditorAuthoringSession,
         documents: &DocumentState, transfer: SelectionTransfer,
-        edit: impl FnOnce(&SurfaceDraft, &AtomicBool) -> Result<Option<Arc<AnimationDocument>>, String> + Send + Sync + 'static)
+        edit: impl FnOnce(&AnimationDocument, usize, &AtomicBool) -> Result<Option<Arc<AnimationDocument>>, String> + Send + Sync + 'static)
         -> Result<(), String> {
-        let scene = self.scene_document.clone().ok_or("场景网格尚未就绪")?;
+        let source = self.surface_source().ok_or("网格来源已变化")?;
+        let node = source.node;
+        let document = self.surface_document().cloned().ok_or("网格文档尚未就绪")?;
+        let scene = self.scene_document.clone();
         let root = documents.asset_root().to_owned();
-        if !scene.input.current(session) || root != feathrise_editor_core::workspace_asset_root() {
-            return Err("网格所属场景已变化".into());
-        }
-        if let Some(reason) = documents.file_writes.write_blocker(&root.join(&scene.source.path)) { return Err(reason.into()); }
-        self.jobs.submit_async_cancellable(JobKind::Texture, move |cancel| async move {
-            let change = match edit(&scene, &cancel)? {
-                Some(next) => Some(scene.commit_document(&root, &cancel, &next).await?),
-                None => None,
+        let main = if let Some(scene) = &scene {
+            if !scene.input.current(session) || root != feathrise_editor_core::workspace_asset_root() {
+                return Err("网格所属场景已变化".into());
+            }
+            if let Some(reason) = documents.file_writes.write_blocker(&root.join(&scene.source.path)) { return Err(reason.into()); }
+            session.draft.as_ref().is_some_and(|draft| draft.placements_path() == scene.source.path)
+        } else {
+            let NativeOrigin::Asset { binding, .. } = &source.origin else { return Err("网格来源已变化".into()); };
+            structure_edits::checked_source(binding, session, documents)?;
+            false
+        };
+        self.jobs.submit_async_cancellable(JobKind::Commit, move |cancel| async move {
+            let Some(next) = edit(&document, node, &cancel)? else { return Ok(Prepared::Commit(None)); };
+            if cancel.load(Ordering::Acquire) { return Err("已取消网格修改".into()); }
+            let commit = if let Some(scene) = scene {
+                let change = scene.commit_document(&root, &cancel, next).await?;
+                if main {
+                    DocumentCommit::Main(Box::new(change))
+                } else {
+                    DocumentCommit::Source(Box::new(PreparedSceneMeshEdit {
+                        source: scene.source.clone(), before: change.before, after: change.after, bytes: change.bytes,
+                    }))
+                }
+            } else {
+                DocumentCommit::File { after: next, projection: None }
             };
-            Ok(Prepared::SurfaceChanged(change.map(Box::new), transfer))
+            Ok(Prepared::Commit(Some((commit, transfer))))
         });
         Ok(())
     }
 
-    /// 修改器、UV、贴图、分配和节点烘焙共用完整文档事务。来源只决定提交到哪个文档的历史。
-    pub(in crate::authoring::mesh_edit) fn queue_surface_edit(&mut self, source: &Arc<NativeSource>, session: &EditorAuthoringSession,
-        documents: Option<&DocumentState>, animation: Option<&mut AnimationEditorState>,
+    /// 修改器、UV、贴图、分配和节点烘焙都生成整份文档候选。
+    pub(in crate::authoring::mesh_edit) fn queue_surface_edit(&mut self, session: &EditorAuthoringSession,
+        documents: Option<&DocumentState>,
         edit: impl FnOnce(&mut GlbStructure, &AtomicBool, &AssignedFaces) -> Result<bool, String> + Send + Sync + 'static) -> Result<(), String> {
         let documents = documents.ok_or("工程文件尚未就绪")?;
         let mesh = self.surface_mesh().cloned().ok_or("网格选区尚未就绪")?;
@@ -64,27 +83,7 @@ impl MeshEditState {
         } else {
             SelectionTransfer::Reload(mesh, self.kind, self.selected.clone())
         };
-        if self.inline_surface() {
-            self.queue_scene_edit(session, documents, transfer, move |scene, cancel|
-                scene.document.edit_surface_if_changed(scene.node, |draft| edit(draft, cancel, &assigned)).map(|v| v.map(Arc::new)))?;
-        } else {
-            let NativeOrigin::Asset { binding, document, .. } = &source.origin else { return Err("来源已变化".into()); };
-            let file = structure_edits::checked_source(binding, session, documents)?;
-            let root = binding.asset_root.clone();
-            let path = binding.path.clone();
-            let cancel = Arc::new(AtomicBool::new(false));
-            self.surface.file_cancel = Arc::downgrade(&cancel);
-            animation.ok_or("GLB 文件工作区不可用")?.queue_surface_edit(&file, document, source.node, move |draft| {
-                source_glbs::source_path(&root, &path)?;
-                let changed = edit(draft, &cancel, &assigned)?;
-                if cancel.load(Ordering::Relaxed) { return Err("已取消表面编辑".into()); }
-                Ok(changed)
-            })?;
-            if let Some(EditTarget::Native(target)) = &mut self.target {
-                target.pending_commit = Some(0);
-                target.pending_selection = Some(transfer);
-            }
-        }
-        Ok(())
+        self.queue_document_edit(session, documents, transfer, move |document, node, cancel|
+            document.edit_surface_if_changed(node, |draft| edit(draft, cancel, &assigned)).map(|v| v.map(Arc::new)))
     }
 }

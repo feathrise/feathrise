@@ -61,7 +61,7 @@ fn nodes(world: &mut World, ids: &[String]) -> Option<Vec<Entity>> {
         .map(|(root, p)| (p.id().to_owned(), root)).collect();
     let mut children = world.query::<&Children>();
     ids.iter().map(|id| children.query(world).iter_descendants(*roots.get(id)?)
-        .find(|&node| world.get::<EmbeddedNodeIndex>(node).is_some_and(|index| index.0 == 0))).collect()
+        .find(|&node| world.get::<EmbeddedNodeIndex>(node).is_some_and(|index| index.0 == super::probe_mesh_node()))).collect()
 }
 
 pub(super) fn matches_all(world: &mut World, ids: &[String], expected: &[[f32; 3]]) -> bool {

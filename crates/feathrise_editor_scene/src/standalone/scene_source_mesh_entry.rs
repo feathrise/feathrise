@@ -217,7 +217,7 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
                 // 文件保存先于树和属性刷新。只在新版本的同一对象可操作时继续发鼠标或键盘事件。
                 let browser = world.resource::<EditorGltfBrowserState>();
                 if browser.transform_source_node().filter(|mesh| mesh.placement_id == run.id)
-                    .and_then(|mesh| browser.visual_node(mesh)) != Some(5)
+                    .and_then(|mesh| browser.unnamed_mesh(mesh)).map(|(node, _)| node) != Some(5)
                     || file_axes_for_validation(world, "FixtureSurface", None).is_none()
                 { return Ok(None); }
                 if run.entry == Entry::Mesh { Phase::Enter } else { Phase::Menu(0) }

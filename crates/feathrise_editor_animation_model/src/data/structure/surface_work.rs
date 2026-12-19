@@ -83,6 +83,11 @@ impl GlbStructure {
     pub fn prepare_surface(&mut self, node: usize) -> Result<(), String> {
         if self.node_extra(node, "feathrise_builtin")?.is_none() { return Ok(()); }
         let Some(record) = read_scene_author_mesh_node(&self.encode()?, node)? else { return Ok(()); };
+        self.expand_author_mesh(node, &record)
+    }
+
+    pub(super) fn expand_author_mesh(&mut self, node: usize, record: &feathrise_scene_content::ScenePlacementRecord)
+        -> Result<(), String> {
         let geometry = record.asset_target.editable_geometry().ok_or("场景内置网格无效")?;
         self.set_author_topology(node, &geometry)?;
         self.clear_creation_parameters(node)
@@ -155,7 +160,7 @@ impl AnimationDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::{MeshSurfaceEdit, verify_scene_document_mesh_node_edit_base};
+    use crate::data::MeshSurfaceEdit;
     use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset, read_scene_placements, write_scene_placements_glb};
 
     fn authored() -> (AnimationDocument, ScenePlacementsAsset) {
@@ -282,8 +287,7 @@ mod tests {
         assert!(apply(MeshSurfaceEdit::Assign(0)).unwrap().is_none());
         assert!(document.scene_author_mesh_node(1).unwrap().is_some());
         let after = apply(MeshSurfaceEdit::Create { color: [1., 0., 0., 1.], image: None }).unwrap().unwrap();
-        verify_scene_document_mesh_node_edit_base(&after, 1).unwrap();
-        assert!(verify_scene_document_mesh_node_edit_base(&after, 2).is_err());
+        assert!(after.scene_author_mesh_node(2).unwrap().is_some());
         assert!(after.scene_author_mesh_node(1).unwrap().is_none());
         let bytes = after.encode().unwrap();
         assert!(bytes.ends_with(b"EXT1abcd"));

@@ -185,12 +185,21 @@ pub(super) struct NativeTarget {
     pub entity: Entity,
     pub world: Mat4,
     pub source: Option<Arc<NativeSource>>,
-    /// 仅在首次有效提交时从原节点移除创建参数。
-    pub convert_recipe: bool,
-    /// 0 表示文件工作区任务，非零值对应场景源事务回执。
-    pub pending_commit: Option<u64>,
-    /// 新拓扑的选区必须等待对应草稿与画布真正采用后才能发布。
-    pub pending_selection: Option<super::selection::SelectionTransfer>,
+    pub pending_commit: Option<PendingCommit>,
+}
+
+/// 选区和此次提交一起生效。只有历史确实采用该候选，才能向下一版网格迁移。
+#[derive(Clone)]
+pub(super) struct PendingCommit {
+    pub receipt: CommitReceipt,
+    pub selection: super::selection::SelectionTransfer,
+}
+
+#[derive(Clone)]
+pub(super) enum CommitReceipt {
+    /// 主场景就地提交，外链网格还需要等到对应的请求回执。
+    Scene { request: Option<u64>, expected: crate::authoring::source_glbs::SourceGlbEdits },
+    File(Arc<feathrise_editor_animation_model::data::AnimationDocument>),
 }
 
 /// 全部手势只维护一种图元变更。空气墙确认时需要把浮点结果交给边界文档。

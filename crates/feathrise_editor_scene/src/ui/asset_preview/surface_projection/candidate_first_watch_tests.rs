@@ -31,7 +31,7 @@ fn real_glb_candidate_waits_for_idle_flush_and_cancel_releases_it() {
         assert!(Instant::now() < deadline, "收口后真实候选仍未准备完成");
         std::thread::yield_now();
     }
-    assert!(candidate.single_primitive(app.world(), &base).is_some(), "必须取得正式单图元画面证明");
+    assert!(candidate.readiness(app.world(), &base, false).unwrap(), "必须取得正式单图元画面证明");
     assert!(candidate.retire_step(app.world_mut(), 128).unwrap());
     assert!(app.world().resource::<MeshAssetVersions>().pair(mesh.id(), mesh.id()).is_none(),
         "原网格与候选别名的两次监听必须全部归还");
@@ -141,7 +141,11 @@ fn real_candidate_accepts_file_morph_default_and_rejects_changed_pose() {
     let child = app.world().get::<Children>(group).unwrap()[0];
     assert!(matches!(app.world().get::<MeshMorphWeights>(child), Some(MeshMorphWeights::Reference(owner)) if *owner == node));
     assert_eq!(app.world().get::<MorphWeights>(node).unwrap().weights(), &[0.5]);
-    while !candidate.retire_step(app.world_mut(), 128).unwrap() {}
+    let mut slot = CandidateSlot { loading: Some(candidate), ..default() };
+    assert!(matches!(slot.adopt_gesture(app.world_mut(), &base, base.group, 0, &()).unwrap(), GestureUpdate::Visible));
+    assert!(matches!(slot.gesture_proof(app.world(), &base, &()).unwrap(), GestureUpdate::Visible));
+    slot.withdraw(app.world_mut(), base.group).unwrap();
+    while !slot.retire_step(app.world_mut(), 128).unwrap() {}
 
     app.world_mut().get_mut::<MorphWeights>(node).unwrap().weights_mut()[0] = 0.9;
     let mut stale = CandidateLifecycle::from_asset(app.world_mut(), (), asset, node, bounds, ());

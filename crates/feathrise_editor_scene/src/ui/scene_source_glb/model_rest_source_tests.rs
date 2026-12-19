@@ -5,7 +5,7 @@ use super::*;
 use crate::authoring::{
     EditorAuthoringSession,
     source_glbs::{
-        self, SourceGlbEdits, SourceGlbOperation, SourceGlbTarget, SourceNodeAddress,
+        self, SourceGlbEdits, NativeChange, SourceGlbOperation, SourceGlbTarget, SourceNodeAddress,
         SourcePrimitivePositionEdit,
     },
 };
@@ -229,10 +229,10 @@ impl DraftFixture {
         let (positions, indices) = &primitives[0];
         let mut moved = positions.clone();
         moved[0] += Vec3::X * 0.125;
-        let edits = SourceGlbOperation::MeshPositions {
+        let edits = SourceGlbOperation::Mesh {
             expected_hash: hash,
             expected_mesh: mesh,
-            edits: vec![SourcePrimitivePositionEdit {
+            change: NativeChange::Positions(vec![SourcePrimitivePositionEdit {
                 primitive: 0,
                 expected_positions: positions.clone().into(),
                 expected_indices: indices.clone().into(),
@@ -240,7 +240,7 @@ impl DraftFixture {
                 local_linear: Mat3::IDENTITY,
                 affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default(),
             }]
-            .into(),
+            .into()),
         };
         fixture.edits = source_glbs::edit(&folder, &fixture.edits, target, edits)
             .unwrap()

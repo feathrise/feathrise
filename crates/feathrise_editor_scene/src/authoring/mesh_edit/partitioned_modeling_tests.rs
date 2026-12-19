@@ -1,7 +1,7 @@
 //! 真实分片作者网格的共同读取、点位和拓扑事务：拒绝时不写入，接受时必须保留整组。
 
 use super::*;
-use crate::authoring::source_glbs::{SourceGlbOperation, SourceNodeAddress};
+use crate::authoring::source_glbs::{NativeChange, SourceGlbOperation, SourceNodeAddress};
 use crate::authoring::mesh_edit::{topology_ops::{SubdivisionOptions, subdivide_native}, types::MeshElementKind};
 use bevy::gltf::gltf;
 use feathrise_editor_animation_model::data::{GlbSkinPart, GlbSkinPartition, GlbSkinRemap, GlbWeightUpdate, GlbWideWeights,
@@ -349,8 +349,8 @@ fn partitioned_scene_point_transaction_reprojects_or_preserves_disk_and_draft() 
         SourcePrimitivePositionEdit { primitive, expected_positions: old.clone().into(), expected_indices: indices.clone().into(),
             positions: next.clone().into(), local_linear: transform.local_linear, affected: transform.affected.clone().into(), mirrored: transform.mirrored.clone().into(), weighted: transform.weighted.clone().into() })
         .collect::<Vec<_>>().into();
-    let next = match source_glbs::edit(&root, &draft, target, SourceGlbOperation::MeshPositions {
-        expected_hash: hash, expected_mesh: mesh, edits }) {
+    let next = match source_glbs::edit(&root, &draft, target, SourceGlbOperation::Mesh {
+        expected_hash: hash, expected_mesh: mesh, change: NativeChange::Positions(edits) }) {
         Ok(Some((next, _))) => next,
         Ok(None) => panic!("真实场景顶点位移不能被当成空操作"),
         Err(error) => { explicit_rejection(&error); assert_eq!(file.reopen(), bytes);
@@ -391,8 +391,8 @@ fn partitioned_scene_topology_transaction_preserves_other_faces_or_rejects() {
             faces: Default::default(),
             vertices: output.vertices.clone().into(), positions: output.positions.clone().into(),
             indices: output.indices.clone().into() }).collect::<Vec<_>>().into();
-    let next = match source_glbs::edit(&root, &draft, target, SourceGlbOperation::MeshTopology {
-        expected_hash: hash, expected_mesh: mesh, edits }) {
+    let next = match source_glbs::edit(&root, &draft, target, SourceGlbOperation::Mesh {
+        expected_hash: hash, expected_mesh: mesh, change: NativeChange::Topology(edits) }) {
         Ok(Some((next, _))) => next,
         Ok(None) => panic!("真实场景细分不能被当成空操作"),
         Err(error) => { explicit_rejection(&error); assert_eq!(file.reopen(), bytes);
@@ -448,7 +448,7 @@ fn scene_operation(mesh: usize, primitives: &[Primitive], hash: &str, edit: &Sha
                 SourcePrimitivePositionEdit { primitive, expected_positions: old.clone().into(), expected_indices: indices.clone().into(),
                     positions: next.clone().into(), local_linear: transform.local_linear, affected: transform.affected.clone().into(), mirrored: transform.mirrored.clone().into(), weighted: transform.weighted.clone().into() })
                 .collect::<Vec<_>>().into();
-            SourceGlbOperation::MeshPositions { expected_hash: hash.into(), expected_mesh: mesh, edits }
+            SourceGlbOperation::Mesh { expected_hash: hash.into(), expected_mesh: mesh, change: NativeChange::Positions(edits) }
         }
         SharedEdit::Topology(output) => {
             let edits = primitives.iter().zip(output.iter()).enumerate().map(|(primitive, ((before, indices), output))|
@@ -456,7 +456,7 @@ fn scene_operation(mesh: usize, primitives: &[Primitive], hash: &str, edit: &Sha
                     faces: Default::default(),
                     vertices: output.vertices.clone().into(), positions: output.positions.clone().into(),
                     indices: output.indices.clone().into() }).collect::<Vec<_>>().into();
-            SourceGlbOperation::MeshTopology { expected_hash: hash.into(), expected_mesh: mesh, edits }
+            SourceGlbOperation::Mesh { expected_hash: hash.into(), expected_mesh: mesh, change: NativeChange::Topology(edits) }
         }
     }
 }

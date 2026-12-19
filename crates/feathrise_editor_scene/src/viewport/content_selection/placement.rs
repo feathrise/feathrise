@@ -258,7 +258,7 @@ pub(super) fn select_placement_hit(
             let Some(selection) = browser.selection.as_ref() else {
                 return; // 上方方法保证存在，防御后续重构中的提前清理。
             };
-            if !valid && browser.visual_node(selection).is_none() {
+            if !valid && browser.unnamed_mesh(selection).is_none() {
                 editor.status = format!(
                     "已从视口选中摆放“{}”，但命中网格缺少可持久稳定身份",
                     selection.placement_id,

@@ -5,7 +5,6 @@ use super::before_tests::{Fixture, positions};
 use bevy::{camera::visibility::VisibilitySystems, ecs::change_detection::DetectChanges};
 use feathrise_editor_animation_model::{
     assembly::AnimationSystems,
-    data::PrimitivePositionEdit,
     host::{AnimationHost, AnimationProjectIdentity, SceneEditorNumericScrubMouseGuard},
     media::{AssetPreviewModelRoot, AssetPreviewModelSession, AssetPreviewNavigation,
         AssetPreviewWorkspace, ExpandedAssetPreview},
@@ -317,15 +316,13 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
     let project = app.world().resource::<AnimationHost>().project_identity.clone().unwrap();
     let (started, wait_started) = std::sync::mpsc::sync_channel(1);
     let (resume, wait_resume) = std::sync::mpsc::sync_channel(1);
-    app.world_mut().resource_mut::<AnimationEditorState>().queue_mesh_geometry_edit(&fixture.path, &before, 0,
-        MeshGeometryTarget { tab: 1, entity: node, root, generation }, &project, move |structure| {
+    let after = crate::ui::asset_preview::structure_edits::translated_candidate(&before);
+    let owner = MeshGeometryTarget { tab: 1, entity: node, root, generation };
+    app.world_mut().resource_mut::<AnimationEditorState>()
+        .queue_prepared_mesh_edit(&fixture.path, &before, 0, Some((owner, &project)), after, move || {
             started.send(()).unwrap();
             wait_resume.recv().unwrap();
-            let mesh = structure.node(0)?.mesh.ok_or("夹具节点缺少网格")?;
-            let (old, indices) = structure.primitive_geometry(0, 0)?;
-            let moved = old.iter().map(|point| *point + Vec3::Y).collect::<Vec<_>>();
-            structure.replace_mesh_positions(0, mesh, &[PrimitivePositionEdit { primitive: 0,
-                expected_positions: &old, expected_indices: &indices, positions: &moved }])
+            Ok(())
         }).unwrap();
     wait_started.recv_timeout(Duration::from_secs(5)).expect("几何后台任务未启动");
     std::fs::write(&fixture.path, &original_file).unwrap();

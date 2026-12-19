@@ -49,7 +49,8 @@ use feathrise_editor_animation_model::surface::SurfaceChange;
 pub(crate) use primitive_copy::PrimitiveCopy;
 pub(crate) use geometry_swap::GeometrySwap;
 use candidate_asset::{MeshCandidateAsset, RetiredMeshCandidate};
-use candidate_lifecycle::{CandidateLifecycle, CandidateProgress, CandidateSlot, SurfaceProof};
+use candidate_lifecycle::{CandidateLifecycle, CandidateProgress, CandidateSlot, GestureUpdate, SurfaceProof};
+pub(crate) use candidate_lifecycle::confirmed_status;
 
 const BUDGET: usize = 128;
 
@@ -66,10 +67,13 @@ struct Identity {
     generation: u64,
 }
 
-impl Identity {
-    fn matches(&self, other: &Self) -> bool {
+impl PartialEq for Identity {
+    fn eq(&self, other: &Self) -> bool {
         self.same_target(other) && self.ticket == other.ticket
     }
+}
+
+impl Identity {
     fn same_target(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.document, &other.document) && self.node == other.node
             && self.entity == other.entity && self.world == other.world && self.root == other.root
@@ -742,6 +746,8 @@ pub(super) fn install(app: &mut App) {
     app.add_message::<SurfaceChange>()
         .init_resource::<SurfaceProjection>()
         .add_systems(Update, candidate_lifecycle::release_retained_assets)
+        .add_systems(Update, verify_visible.before(crate::authoring::mesh_edit::MeshEditInput)
+            .in_set(crate::SceneEditorSystemSet::Input))
         .add_systems(Update, prepare
             .after(crate::authoring::mesh_edit::MeshEditInput)
             .after(feathrise_editor_animation_model::assembly::AnimationSystems::Drive)
@@ -794,11 +800,49 @@ fn set_status(world: &mut World, identity: &Identity, status: ModelGestureStatus
     }
 }
 
+/// 独立模型与场景内置网格的回执必须和当前实际显示的手势一致。
+pub(crate) fn confirmed_gesture(preview: &AssetPreviewState, candidate: &crate::authoring::mesh_edit::NativeSurfaceCandidate)
+    -> Option<ModelGestureStatus> {
+    let status = preview.gesture_status(&candidate.document, candidate.node, candidate.entity, candidate.world, candidate.ticket)?;
+    confirmed_status(status, preview.displayed_gesture_matches(&candidate.document, candidate.node,
+        candidate.entity, candidate.world, candidate.ticket))
+}
+
 fn mark_displayed(world: &mut World, identity: &Identity) {
     if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
         preview.displayed_gesture = Some(DisplayedModelGesture { document: identity.document.clone(),
             node: identity.node, entity: identity.entity, world: identity.world, ticket: identity.ticket });
     }
+}
+
+fn record_gesture(world: &mut World, identity: &Identity, update: GestureUpdate) {
+    match &update {
+        GestureUpdate::Displayed | GestureUpdate::Visible => mark_displayed(world, identity),
+        GestureUpdate::Unchanged => {
+            if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() { preview.displayed_gesture = None; }
+        }
+        _ => {}
+    }
+    if let Some(status) = update.into_receipt() { set_status(world, identity, status); }
+}
+
+/// 输入不能沿用上一帧的可见回执。暂缺来源或资产事件只撤回确认资格，保留原画面等候复核。
+fn verify_visible(world: &mut World) {
+    let Some(candidate) = world.get_resource::<MeshEditState>().and_then(MeshEditState::native_surface_candidate) else { return; };
+    if !world.get_resource::<AssetPreviewState>().is_some_and(|preview| matches!(preview.gesture_status(
+        &candidate.document, candidate.node, candidate.entity, candidate.world, candidate.ticket),
+        Some(ModelGestureStatus::Visible))) { return; }
+    let identity = identify(world, &candidate.document, candidate.node, candidate.entity, candidate.world, candidate.ticket);
+    group_watch::flush(world);
+    let surface = world.resource::<SurfaceProjection>();
+    let verified = surface.base.as_ref().zip(identity.as_ref()).is_some_and(|(base, identity)| {
+        !surface.baseline_failed && surface.identity.as_ref().is_some_and(|current| current.same_target(identity))
+            && world.get::<GlobalTransform>(identity.entity).is_some_and(|pose| pose.to_matrix() == identity.world)
+            && default_morph_matches(identity.document.morph_weights(identity.node), world.get::<MorphWeights>(identity.entity))
+            && matches!(surface.slot.gesture_proof(world, base, &Some((identity.clone(), false))), Ok(GestureUpdate::Visible))
+    });
+    if !verified && let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>()
+        && let Some(receipt) = &mut preview.gesture_receipt { receipt.status = ModelGestureStatus::Pending; }
 }
 
 fn status_is_final(world: &World, identity: &Identity) -> bool {
@@ -1058,22 +1102,23 @@ pub(super) fn prepare(world: &mut World) {
         }
         if surface.retired.is_some() { return; }
 
-        if surface.slot.loading().is_some_and(|loading| {
-            let Some((identity, baseline)) = loading.identity().as_ref() else { return true; };
-            if *baseline {
-                base_wanted.as_ref().is_none_or(|wanted| !identity.same_target(wanted))
-            } else {
-                wanted.as_ref().is_none_or(|wanted| !identity.matches(wanted))
+        // 静置蒙皮基准属于文件会话；普通手势和场景实例共用同一套失效与撤回逻辑。
+        let preparing_baseline = surface.slot.loading().and_then(|candidate| candidate.identity().as_ref())
+            .is_some_and(|(_, baseline)| *baseline);
+        if !preparing_baseline && let Some(base) = surface.base.as_ref() {
+            let fallback = surface.baseline.as_ref().and_then(Visible::group).unwrap_or(base.group);
+            let requested = wanted.clone().map(|identity| Some((identity, false)));
+            let was_visible = surface.slot.visible().is_some();
+            match surface.slot.sync_gesture(world, requested.as_ref(), same_target && confirming, fallback) {
+                Ok(false) if was_visible || surface.slot.retiring() => {
+                    if surface.slot.visible().is_none() && let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
+                        preview.displayed_gesture = None;
+                    }
+                    return;
+                }
+                Ok(_) => {}
+                Err(error) => { show_original(world, &mut surface); base_failure(world, &mut surface, error); return; }
             }
-        }) {
-            if !retire_loading(world, &mut surface) { return; }
-            return;
-        }
-        if wanted.is_none() && surface.slot.visible().is_some() {
-            if same_target && confirming { return; }
-            show_rest(world, &mut surface);
-            if !retire_visible(world, &mut surface) { return; }
-            return;
         }
 
         let Some(base_identity) = base_wanted else { return; };
@@ -1093,45 +1138,22 @@ pub(super) fn prepare(world: &mut World) {
                 Err(error) => { show_original(world, &mut surface); base_failure(world, &mut surface, error); return; }
             }
         }
-        if surface.slot.loading().is_some() {
-            let (identity, baseline) = surface.slot.loading().unwrap().identity().clone().expect("文件候选带身份");
-            let result = {
-                let surface = &mut *surface;
-                let base = surface.base.as_ref().expect("文件候选已有原表面");
-                surface.slot.loading_mut().unwrap().advance(world, base, identity.node, identity.entity,
-                    identity.document.morph_weights(identity.node), BUDGET)
-            };
-            match result {
-                Ok(CandidateProgress::Pending | CandidateProgress::Ready) => {}
-                Ok(CandidateProgress::Unchanged) if !baseline => {
-                    show_rest(world, &mut surface);
-                    set_status(world, &identity, ModelGestureStatus::Unchanged);
-                    retire_loading(world, &mut surface);
-                }
-                Ok(CandidateProgress::Unchanged) => {
-                    base_failure(world, &mut surface, "基础网格没有编码结果".into());
-                    retire_loading(world, &mut surface);
-                }
-                Err(error) => {
-                    if baseline { base_failure(world, &mut surface, error); }
-                    else { set_status(world, &identity, ModelGestureStatus::Failed(error)); }
-                    retire_loading(world, &mut surface);
-                }
-            }
-            return;
-        }
-        if surface.retired.is_some() || surface.slot.retiring() { return; }
         if surface.base.as_ref().is_some_and(|base| base.requires_unskinned) && surface.baseline.is_none() {
-            let document = base_identity.document.clone();
+            let surface = &mut *surface;
+            let base = surface.base.as_ref().expect("文件基准已有原表面");
             let node = base_identity.node;
-            let cancel = Arc::new(AtomicBool::new(false));
-            let task_cancel = cancel.clone();
-            let task = AsyncComputeTaskPool::get().spawn(async move {
-                if task_cancel.load(Ordering::Acquire) { return Err("网格候选已取消".into()); }
-                let structure = document.structure_snapshot()?;
-                candidate_asset::prepare(&structure, node, true, &task_cancel).map(|prepared| Some((prepared, None)))
-            });
-            surface.slot.loading = Some(PreviewCandidate::new_cancellable(Some((base_identity, true)), task, cancel));
+            let document = base_identity.document.clone();
+            let error = match surface.slot.prepare_document(world, base, node, Some((base_identity, true)),
+                document.morph_weights(node), BUDGET, |_| {
+                    let document = document.clone();
+                    async move { Ok(Some((document, None))) }
+                }) {
+                Ok(CandidateProgress::Pending | CandidateProgress::Ready) => return,
+                Ok(CandidateProgress::Unchanged) => "基础网格没有编码结果".into(),
+                Err(error) => error,
+            };
+            base_failure(world, surface, error);
+            retire_loading(world, surface);
             return;
         }
         let ready = surface.base.as_ref().is_some_and(|base| base.in_place())
@@ -1146,23 +1168,12 @@ pub(super) fn prepare(world: &mut World) {
         let node = identity.node;
         let surface = &mut *surface;
         let base = surface.base.as_ref().expect("已核实的网格来源");
-        let result = surface.slot.drive_gesture(world, base, node, Some((identity.clone(), false)),
+        let fallback = surface.baseline.as_ref().and_then(Visible::group).unwrap_or(base.group);
+        let update = surface.slot.prepare_gesture(world, base, fallback, node, Some((identity.clone(), false)),
             identity.document.morph_weights(node), BUDGET, |cancel| async move {
                 Ok(candidate.prepare(&cancel)?.map(|document| (document.clone(), Some(document))))
             });
-        match result {
-            Ok(CandidateProgress::Ready) if surface.slot.loading().is_none() => mark_displayed(world, &identity),
-            Ok(CandidateProgress::Unchanged) => {
-                show_rest(world, surface);
-                set_status(world, &identity, ModelGestureStatus::Unchanged);
-                surface.slot.retire_loading();
-            }
-            Ok(_) => {}
-            Err(error) => {
-                surface.slot.retire_loading();
-                set_status(world, &identity, ModelGestureStatus::Failed(error));
-            }
-        }
+        record_gesture(world, &identity, update);
     });
 }
 
@@ -1209,58 +1220,35 @@ pub(super) fn adopt(world: &mut World) {
             }
         }
         if surface.retired.is_some() || surface.slot.retiring() { return; }
-        if surface.slot.loading().is_none() {
-            let Some(candidate) = world.resource::<MeshEditState>().native_surface_candidate() else { return; };
-            let Some(identity) = identify(world, &candidate.document, candidate.node, candidate.entity,
-                candidate.world, candidate.ticket) else { return; };
-            if !identity.same_target(&base_identity) || status_is_final(world, &identity) { return; }
-            let surface = &mut *surface;
-            let base = surface.base.as_ref().expect("已核验当前表面");
-            match surface.slot.catch_up_positions(world, base, identity.node, Some((identity.clone(), false)),
-                |shown| shown.as_ref().is_some_and(|(shown, _)| shown.matches(&identity))) {
-                Some(Ok(CandidateProgress::Ready)) => mark_displayed(world, &identity),
-                Some(Err(error)) => set_status(world, &identity, ModelGestureStatus::Failed(error)),
-                _ => {}
-            }
-            return;
-        }
-        let Some(loading) = surface.slot.loading().filter(|loading| loading.ready()) else { return; };
-        let Some((identity, baseline)) = loading.identity().clone() else { return; };
-        if matches!(loading.watched_assets_ready(world), Ok(false)) { return; }
-        if baseline {
+        let surface = &mut *surface;
+        let base = surface.base.as_ref().expect("已核验当前表面");
+        if let Some((identity, true)) = surface.slot.loading().and_then(|loading| loading.identity().clone()) {
             if !identity.same_target(&base_identity) { return; }
-        } else {
-            let candidate = world.get_resource::<MeshEditState>().and_then(MeshEditState::native_surface_candidate);
-            if candidate.as_ref().and_then(|candidate| identify(world, &candidate.document,
-                candidate.node, candidate.entity, candidate.world, candidate.ticket))
-                .is_none_or(|current| !current.matches(&identity)) { return; }
-        }
-        let old_group = if baseline {
-            surface.base.as_ref().map(|base| base.group)
-        } else {
-            surface.slot.visible().and_then(Visible::group)
-                .or_else(|| surface.baseline.as_ref().and_then(Visible::group))
-                .or_else(|| surface.base.as_ref().map(|base| base.group))
-        };
-        let Some(old_group) = old_group else { return; };
-        if let Err(error) = surface.slot.publish(world, old_group) {
-            if baseline { base_failure(world, &mut surface, error); }
-            else { set_status(world, &identity, ModelGestureStatus::Failed(error)); }
-            retire_loading(world, &mut surface);
-            return;
-        }
-        if baseline {
+            match surface.slot.try_publish(world, base, base.group) {
+                Ok(false) => return,
+                Err(error) => {
+                    base_failure(world, surface, error);
+                    retire_loading(world, surface);
+                    return;
+                }
+                Ok(true) => {}
+            }
             surface.baseline = surface.slot.take_visible();
             if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
                 preview.modeling_surface = Some(DisplayedModelingBase { document: identity.document.clone(),
                     node: identity.node, entity: identity.entity, world: identity.world });
                 preview.modeling_surface_failure = None;
             }
-        } else {
-            mark_displayed(world, &identity);
-            if surface.slot.visible().is_some_and(|visible| !visible.is_position_preview()) {
-                set_status(world, &identity, ModelGestureStatus::Visible);
-            }
+            return;
+        }
+        let Some(candidate) = world.resource::<MeshEditState>().native_surface_candidate() else { return; };
+        let Some(identity) = identify(world, &candidate.document, candidate.node, candidate.entity,
+            candidate.world, candidate.ticket) else { return; };
+        if !identity.same_target(&base_identity) || status_is_final(world, &identity) { return; }
+        let fallback = surface.baseline.as_ref().and_then(Visible::group).unwrap_or(base.group);
+        match surface.slot.adopt_gesture(world, base, fallback, identity.node, &Some((identity.clone(), false))) {
+            Ok(update) => record_gesture(world, &identity, update),
+            Err(error) => { show_original(world, surface); base_failure(world, surface, error); }
         }
     });
 }
@@ -1770,7 +1758,7 @@ mod tests {
         let first = Identity { document: document.clone(), node: 0, entity: node, world: Mat4::IDENTITY, ticket: 10, root, generation: 1, tab: 1 };
         let next = Identity { ticket: 11, ..first.clone() };
         assert!(first.same_target(&next));
-        assert!(!first.matches(&next));
+        assert!(first != next);
         let other = Identity { document: Arc::new((*document).clone()), ..next.clone() };
         assert!(!first.same_target(&other));
 

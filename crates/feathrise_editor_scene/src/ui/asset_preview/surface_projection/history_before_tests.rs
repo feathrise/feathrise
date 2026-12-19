@@ -178,15 +178,12 @@ fn run_history(external_change: bool, promote: bool, change_while_waiting: bool,
     let (started, wait_started) = std::sync::mpsc::sync_channel(1);
     let (resume, wait_resume) = std::sync::mpsc::sync_channel(1);
     let project = app.world().resource::<AnimationHost>().project_identity.clone().unwrap();
+    let after = crate::ui::asset_preview::structure_edits::translated_candidate(&before);
+    let owner = feathrise_editor_animation_model::resources::MeshGeometryTarget { tab: 1, entity: root, root, generation: 1 };
     app.world_mut().resource_mut::<AnimationEditorState>()
-        .queue_mesh_geometry_edit(&fixture.path, &before, 0,
-            feathrise_editor_animation_model::resources::MeshGeometryTarget { tab: 1, entity: root, root, generation: 1 }, &project, move |structure| {
+        .queue_prepared_mesh_edit(&fixture.path, &before, 0, Some((owner, &project)), after, move || {
             if delayed != 0 { started.send(()).unwrap(); wait_resume.recv().unwrap(); }
-            let (old, indices) = structure.primitive_geometry(0, 0)?;
-            let next = old.iter().map(|point| *point + Vec3::Y).collect::<Vec<_>>();
-            let mesh = structure.node(0)?.mesh.ok_or("夹具节点缺少网格")?;
-            structure.replace_mesh_positions(0, mesh, &[PrimitivePositionEdit { primitive: 0,
-                expected_positions: &old, expected_indices: &indices, positions: &next }])
+            Ok(())
         }).unwrap();
     let mut changed_disk = None;
     if delayed != 0 {

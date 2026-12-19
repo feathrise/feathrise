@@ -11,6 +11,7 @@ use feathrise_scene_content::{
 }; // 最小目录仍使用正式公共资产类型，避免伪造另一套句柄结构。
 
 use super::*;
+use crate::authoring::source_glbs::NativeChange;
 use crate::authoring::files::asset_path_collision_key; // 跨域输出碰撞测试复用正式词法路径身份。
 
 #[path = "rollback_placement_retry_tests.rs"]
@@ -345,8 +346,8 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
         local_linear: Mat3::IDENTITY, affected: affected.into(), mirrored: Default::default(), weighted: Default::default(),
     }].into();
     let apply = |draft: &SourceGlbEdits, hash: String, edits| edit(
-        &tmp.path, draft, target.clone(), SourceGlbOperation::MeshPositions {
-            expected_hash: hash, expected_mesh: mesh, edits,
+        &tmp.path, draft, target.clone(), SourceGlbOperation::Mesh {
+            expected_hash: hash, expected_mesh: mesh, change: NativeChange::Positions(edits),
         },
     );
     let (changed, bytes) = apply(&empty, original_hash.clone(), changes.clone()).unwrap().unwrap();
@@ -428,8 +429,8 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
         indices: topology_indices.clone().into(),
     }].into();
     let apply_topology = |draft: &SourceGlbEdits, expected_hash, edits| edit(
-        &tmp.path, draft, target.clone(), SourceGlbOperation::MeshTopology {
-            expected_hash, expected_mesh: combined_mesh, edits,
+        &tmp.path, draft, target.clone(), SourceGlbOperation::Mesh {
+            expected_hash, expected_mesh: combined_mesh, change: NativeChange::Topology(edits),
         },
     );
     let (topology_draft, _) = apply_topology(&combined, topology_hash.clone(), topology.clone()).unwrap().unwrap();
@@ -459,18 +460,22 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
 #[test]
 fn source_glb_mesh_transaction_preserves_valid_scene_author_recipes() {
     use crate::authoring::source_glbs::{
-        SourceGlbEdits, SourceGlbOperation, SourceGlbTarget, SourceNodeAddress,
-        SourcePrimitivePositionEdit, edit, read_mesh, read_node,
+        SourceGlbEdits, SourceGlbOperation, SourceGlbSave, SourceGlbTarget, SourceNodeAddress,
+        edit, move_test_corner, read_mesh, read_node,
     };
     use feathrise_editor_animation_model::data::{GlbParent, GlbStructure};
 
     let tmp = SaveTransactionTestDirectory::new();
-    let scene: ScenePlacementsAsset = serde_json::from_value(serde_json::json!({
+    let mut scene: ScenePlacementsAsset = serde_json::from_value(serde_json::json!({
         "schema_version": feathrise_scene_content::SCENE_SCHEMA_VERSION, "scene_id": "SCENE-guard",
         "placements": [{"id":"box", "asset_target":{"kind":"cuboid", "size_mm":[1000,1000,1000],
             "color_srgb":[128,128,128], "roughness_milli":500, "collision":true},
             "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1]}]
     })).unwrap();
+    let mut sibling = scene.placements[0].clone();
+    sibling.id = "untouched".into();
+    sibling.translation[0] = 3.0;
+    scene.placements.push(sibling.clone());
     let bytes = feathrise_scene_content::write_scene_placements_glb(&scene, "model.glb", None).unwrap();
     std::fs::write(tmp.path.join("model.glb"), &bytes).unwrap();
     let document = GlbStructure::from_bytes(&bytes).unwrap();
@@ -484,22 +489,41 @@ fn source_glb_mesh_transaction_preserves_valid_scene_author_recipes() {
     };
     let empty = SourceGlbEdits::default();
     assert!(read_node(&tmp.path, &target, &empty).is_ok(), "属性读取不应被写入保护误拦截");
-    assert!(read_mesh(&tmp.path, &target, &empty).err().unwrap().contains("作者网格"));
-
-    // 即使调用方绕过读取入口，写入事务也不能让未选对象的作者配方失效。
-    let (positions, indices) = document.primitive_geometry(node.index, 0).unwrap();
-    let mut changed = positions.clone();
-    changed[0] += Vec3::X;
-    let operation = SourceGlbOperation::MeshPositions {
-        expected_hash: feathrise_scene_content::authoring_io::bytes_hash(&bytes),
-        expected_mesh: node.mesh.unwrap(),
-        edits: vec![SourcePrimitivePositionEdit { primitive: 0,
-            expected_positions: positions.into(), expected_indices: indices.into(),
-            positions: changed.into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default(),
-        }].into(),
+    let (mesh, parts, hash) = read_mesh(&tmp.path, &target, &empty).unwrap();
+    let modify = |draft, expected_hash, parts: &[(Vec<Vec3>, Vec<u32>)], delta| {
+        let (positions, indices) = &parts[0];
+        let change = move_test_corner(positions, indices, Vec3::X * delta);
+        edit(&tmp.path, draft, target.clone(), SourceGlbOperation::Mesh {
+            expected_hash, expected_mesh: mesh, change: NativeChange::Positions(vec![change].into()),
+        })
     };
-    assert!(edit(&tmp.path, &empty, target, operation).err().unwrap().contains("作者网格"));
+    // 读取、空操作、迟到的请求都不应消耗参数，后续增量编辑必须使用转换后的版本。
+    assert!(modify(&empty, hash.clone(), &parts, 0.0).unwrap().is_none());
+    let (first, _) = modify(&empty, hash.clone(), &parts, 0.000125).unwrap().unwrap();
+    assert!(modify(&first, hash, &parts, 0.5).is_err());
+    let (_, after, hash) = read_mesh(&tmp.path, &target, &first).unwrap();
+    assert_eq!(after[0].0[0].x, parts[0].0[0].x + 0.000125);
+    let (second, _) = modify(&first, hash, &after, 0.25).unwrap().unwrap();
+    assert_eq!(read_mesh(&tmp.path, &target, &empty).unwrap().1, parts);
+    assert_eq!(read_mesh(&tmp.path, &target, &first).unwrap().1, after);
     assert_eq!(std::fs::read(tmp.path.join("model.glb")).unwrap(), bytes);
+
+    let mut batch = SourceGlbSave::prepare(&tmp.path, &second).unwrap();
+    super::transaction::commit_prepared_writes_checked(std::mem::take(&mut batch.writes), |_, path| batch.check_source(path))
+        .unwrap_or_else(|error| panic!("{}", error.message()));
+    let saved = std::fs::read(tmp.path.join("model.glb")).unwrap();
+    let actual = feathrise_scene_content::read_scene_placements(&saved, "model.glb").unwrap();
+    assert_eq!(actual.placements[0].id, "box");
+    assert!(!actual.placements[0].asset_target.is_builtin_mesh());
+    assert_eq!(actual.placements[1], sibling);
+    // 两个立方体原先共用网格。写时复制后，重开应按同一节点获取新网格号，拒绝旧地址。
+    let saved_mesh = GlbStructure::from_bytes(&saved).unwrap().node(node.index).unwrap().mesh.unwrap();
+    assert_ne!(Some(saved_mesh), node.mesh);
+    assert!(read_mesh(&tmp.path, &target, &empty).is_err());
+    let mut updated = target;
+    updated.node.as_mut().unwrap().mesh = Some(saved_mesh as u32);
+    let reopened = read_mesh(&tmp.path, &updated, &empty).unwrap().1;
+    assert_eq!(reopened[0].0[0].x, after[0].0[0].x + 0.25);
 }
 
 fn collect_transaction_artifacts(root: &Path, found: &mut Vec<PathBuf>) {

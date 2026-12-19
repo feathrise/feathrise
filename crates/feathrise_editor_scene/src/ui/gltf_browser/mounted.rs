@@ -381,16 +381,16 @@ impl super::EditorGltfBrowserState {
         Some(properties)
     }
 
-    /// 未命名网格仍可在当前实例中高亮。只认已采用目录的节点和网格，不授权持久引用或写回。
-    pub(crate) fn visual_node(&self, mesh: &EditorGltfMeshSelection) -> Option<usize> {
-        if mesh.valid || mesh.orphaned_water_binding || mesh.mesh_index.is_none()
+    /// 无名网格只在当前实例和目录内有效。高亮、取景和编辑都核对同一对编号，不授权持久名称绑定。
+    pub(crate) fn unnamed_mesh(&self, mesh: &EditorGltfMeshSelection) -> Option<(usize, u32)> {
+        let address = (mesh.node_index?, mesh.mesh_index?);
+        if mesh.valid || mesh.orphaned_water_binding
             || !mesh.mesh_name.trim().is_empty() || self.duplicate_placement_ids.contains(&mesh.placement_id)
             || self.picked_file.as_ref().is_some_and(|row| row.instance.as_ref() != Some(&mesh.placement_id) || !row.current(self))
         { return None; }
-        let node = mesh.node_index?;
-        let current = self.mounted_file(self.placement_asset_paths.get(&mesh.placement_id)?)?.node_binding(node)?;
+        let current = self.mounted_file(self.placement_asset_paths.get(&mesh.placement_id)?)?.node_binding(address.0)?;
         (current.mesh_index == mesh.mesh_index && current.mesh_name == mesh.mesh_name
-            && current.node_path == mesh.node_path).then_some(node)
+            && current.node_path == mesh.node_path).then_some(address)
     }
 
     pub(in crate::ui) fn is_current_file_item(&self, path: &Path, item: Option<feathrise_editor_animation_model::data::ContentItem>) -> bool {

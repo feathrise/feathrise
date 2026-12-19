@@ -201,7 +201,6 @@ impl MeshEditState {
         camera: MoveCamera,
         session: &EditorAuthoringSession,
         documents: Option<&DocumentState>,
-        animation: Option<&mut AnimationEditorState>,
     ) -> Result<Option<&'static str>, String> {
         let source = self.surface_source().cloned().ok_or("请等待模型加载完成")?;
         let panel = &mut self.surface.paint;
@@ -258,7 +257,7 @@ impl MeshEditState {
             });
             return Ok(Some("正在读取基础色"));
         }
-        self.queue_surface_edit(&source, session, documents, animation, move |draft, _, _| stroke.apply(draft, &mesh))?;
+        self.queue_surface_edit(session, documents, move |draft, _, _| stroke.apply(draft, &mesh))?;
         Ok(Some("正在更新基础色贴图"))
     }
 }
