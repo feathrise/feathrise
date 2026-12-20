@@ -147,6 +147,7 @@ struct GridPreview {
     handle_before: Vec3,
     handle_handoff: Option<Vec3>,
     handle_frames: usize,
+    drawn_axes: u8,
     shortcut_sequence: Option<u64>,
 }
 
@@ -157,11 +158,13 @@ fn take_wire_frame(world: &mut World) -> VertexWireSample {
 }
 
 /// 帧号 0 为松手前的最后一次预览。只认网格本次提交的移动手柄及其后真实追加的前景几何。
-fn vertex_handles(world: &World, wire: &VertexWireSample, frame: usize) -> Result<Vec3, String> {
+fn vertex_handles(world: &World, wire: &VertexWireSample, frame: usize) -> Result<(Vec3, u8), String> {
     use crate::viewport::{placement_move::transform_axis_color, tool_preview::{AuthorToolFrame, foreground::Foreground}};
     use feathrise_author_tools::{AuthorTool, TransformPreview};
     let tools = world.resource::<AuthorToolFrame>();
-    let item = wire.move_item.and_then(|index| tools.preview.items.get(index));
+    let (index, drawn) = world.resource::<Foreground>().move_sample
+        .ok_or_else(|| format!("拖动第 {frame} 帧缺少顶点手柄的前景绘制记录"))?;
+    let item = tools.preview.items.get(index);
     let Some(AuthorTool::Transform(TransformPreview::Move {
         spatial: false, axes: 0b111, origin, axis_colors, active_axes, color_active, ..
     })) = item else {
@@ -173,13 +176,13 @@ fn vertex_handles(world: &World, wire: &VertexWireSample, frame: usize) -> Resul
         let tint = if active { *color_active } else { axis_colors[axis.index()] };
         tint == transform_axis_color(axis, active).to_linear().to_f32_array()
     });
-    if !colors_match || tools.error.is_some() || world.resource::<Foreground>().vertex_count() <= wire.before_arrows
+    if !colors_match || tools.error.is_some() || drawn != 0b111
         || wire.endpoint.is_none_or(|point| !point.abs_diff_eq(origin, 0.001))
     {
-        return Err(format!("拖动第 {frame} 帧三色轴或前景异常，顶点 {:?}，手柄 {origin:?}，轴色匹配 {colors_match}",
+        return Err(format!("拖动第 {frame} 帧实际绘制轴 {drawn:03b}，顶点 {:?}，手柄 {origin:?}，轴色匹配 {colors_match}",
             wire.endpoint));
     }
-    Ok(origin)
+    Ok((origin, drawn))
 }
 
 pub(super) fn walls(world: &World) -> Option<Value> {
@@ -422,8 +425,9 @@ pub(super) fn advance(
                 preview.wire_frames + 1, preview.vertex, preview.wire_target, endpoint, edit.active(),
                 edit.validation_motion_status(), world.resource::<SceneEditorState>().status));
         }
-        let origin = vertex_handles(world, &wire, preview.wire_frames + 1)?;
+        let (origin, drawn) = vertex_handles(world, &wire, preview.wire_frames + 1)?;
         let mut preview = world.resource_mut::<GridPreview>();
+        preview.drawn_axes &= drawn;
         if wire.work_mesh && ready { preview.handle_handoff = Some(origin); }
         preview.handle_frames += 1;
         preview.wire_frames += 1;
@@ -681,12 +685,12 @@ pub(super) fn advance(
                     if vertex != wire.vertex || (wire_target.x - origin.x) * toward_center <= 2.0 * toward_center.powi(2) {
                         return Err(format!("松手前顶点 {vertex} 的线框尚未穿过对端，{origin:?} → {wire_target:?}"));
                     }
-                    let handle_before = vertex_handles(world, &wire, 0)?;
+                    let (handle_before, drawn_axes) = vertex_handles(world, &wire, 0)?;
                     let session = world.resource::<EditorAuthoringSession>();
                     world.insert_resource(GridPreview {
                         before, positions, undo_len: session.undo.len(), vertex,
                         wire_target, wire_frames: 0, wire_confirming: 0, wire_lines: 0,
-                        handle_before, handle_handoff: None, handle_frames: 1,
+                        handle_before, handle_handoff: None, handle_frames: 1, drawn_axes,
                         shortcut_sequence: super::mesh_drag_save().then_some(session.successful_save_sequence),
                     });
                 } else {
@@ -777,6 +781,7 @@ pub(super) fn advance(
                 "wire_target": preview.wire_target.to_array(), "wire_frames": preview.wire_frames,
                 "wire_confirming": preview.wire_confirming, "wire_lines": preview.wire_lines,
                 "handle_before": preview.handle_before.to_array(), "handle_frames": preview.handle_frames,
+                "drawn_axes": preview.drawn_axes,
                 "handle_handoff": preview.handle_handoff.map(|origin| origin.to_array()),
                 "shortcut_sequence": preview.shortcut_sequence})));
         }

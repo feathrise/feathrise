@@ -176,10 +176,16 @@ impl SceneProjection {
             || self.rechecking.as_ref().is_some_and(|previous| previous.same_entry(entry))
     }
 
-    /// 失败只属于原请求；切换实例或草稿后不得显示过期错误。
+    /// 先检查状态，正常绘制不必为复核失败再复制一份场景来源。
+    pub(crate) fn failure(&self) -> Option<(&SceneNativeEntry, &str)> {
+        let job = self.job.as_ref()?;
+        let Phase::Failed(error) = &job.phase else { return None; };
+        Some((&job.entry, error))
+    }
+
     pub(crate) fn error(&self, entry: &SceneNativeEntry) -> Option<&str> {
-        let job = self.job.as_ref().filter(|job| job.entry.same_entry(entry))?;
-        match &job.phase { Phase::Failed(error) => Some(error), _ => None }
+        let (failed, error) = self.failure()?;
+        failed.same_entry(entry).then_some(error)
     }
 
     /// 先匹配实例，再向同一候选槽领取可见文档或无变化、失败回执。

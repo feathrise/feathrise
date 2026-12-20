@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::authoring::source_glbs::surface::SurfaceInput;
-use crate::ui::asset_preview::{AssetPreviewState, DocumentState};
+use crate::ui::asset_preview::DocumentState;
 use super::super::native_source::{NativeSource, SceneNativeEntry};
 
 #[derive(Clone)]
@@ -71,10 +71,32 @@ pub(in crate::authoring::mesh_edit) struct SessionFrame {
     pub(super) scene_choice: Option<entry::SceneChoice>,
     pub(super) entry_error: Option<String>,
     pub(super) asset_target_current: bool,
+    pub(super) file_adopted: bool,
     pub(super) native: Option<NativeFrame>,
     /// 选择和实例分别就绪。输入阶段按本次采样的索引借用记录，不重复查询目录。
     pub(super) builtin_index: Option<usize>,
     pub(super) builtin: Option<DirectInstance>,
+}
+
+impl SessionFrame {
+    /// 事务回执可以脱离当前视口推进，选区和手柄不能。同一笔历史接手允许重建实例，
+    /// 但必须仍是原文档、选中节点与姿态。普通资源重验只暂停写入，不撤掉可见画面。
+    pub(super) fn allows_overlay(&self, state: &MeshEditState, editor: &SceneEditorState,
+        waiting_on_scene: bool) -> bool {
+        let Some(EditTarget::Native(target)) = &state.target else { return true; };
+        let owner = if self.asset_host { self.asset_target_current } else { state.owns_scene_command(editor) };
+        if !owner || self.entry_error.is_some() { return false; }
+        let Some(frame) = self.native.as_ref() else {
+            return state.confirmed_overlay.is_some() && (self.asset_host || waiting_on_scene);
+        };
+        if matches!(frame.projection, Projection::Failed(_)) { return false; }
+        if frame.matches_target(target) {
+            return frame.projection != Projection::Canvas || state.confirmed_overlay.is_some();
+        }
+        state.confirmed_overlay.is_some() && frame.world == target.world && frame.node == target.node
+            && target.origin.same_target(&frame.origin)
+            && (self.file_adopted || target.pending_commit.as_ref().is_some_and(|commit| commit.matches_frame(frame)))
+    }
 }
 
 pub(super) fn direct_identity_matches(scene: &feathrise_scene_content::SceneId,
@@ -91,7 +113,6 @@ pub(in crate::authoring::mesh_edit) struct SessionView<'w, 's> {
     pointer: ViewportPointer<'w, 's>,
     tree: crate::ui::asset_preview::gltf_tree::TreeView<'w>,
     animation: Option<Res<'w, crate::ui::asset_preview::AnimationEditorState>>,
-    preview: Option<Res<'w, AssetPreviewState>>,
     display: MeshDisplay<'w>,
     globals: Query<'w, 's, &'static GlobalTransform>,
     scene: SourceNodeLookup<'w, 's>,
@@ -123,7 +144,7 @@ impl SessionView<'_, '_> {
             result.native = (|| {
                 let animation = self.animation.as_deref()?;
                 let source = binding.asset_root.join(&binding.path);
-                let preview = self.preview.as_ref().filter(|preview| preview.selected_tab == Some(binding.tab))?;
+                let preview = self.display.preview().filter(|preview| preview.selected_tab == Some(binding.tab))?;
                 use crate::ui::asset_preview::types::{AssetPreviewContent, AssetPreviewPhase};
                 if animation.failed.as_ref() == Some(&source) {
                     result.entry_error = Some(animation.status.clone());
@@ -135,6 +156,7 @@ impl SessionView<'_, '_> {
                 }
                 if animation.active.as_deref() != Some(source.as_path()) { return None; }
                 let session = animation.sessions.get(&source)?;
+                result.file_adopted = state.awaiting_file_history() && state.owns_file_document(session);
                 let document = session.document.clone();
                 file.document = Some(document.clone());
                 if session.source_changed { result.entry_error = Some("源文件已在外部更改，请重新加载后再编辑".into()); }
@@ -241,7 +263,7 @@ pub(in crate::authoring::mesh_edit) fn sample(mut native: SessionView,
             let scene = state.scene_document.as_ref()?;
             let (_, original) = scene.input.builtin()?;
             if original != record || !scene.input.current(&session) { return None; }
-            let projection = Projection::surface(native.preview.as_deref(), &scene.document,
+            let projection = Projection::surface(native.display.preview(), &scene.document,
                 scene.node, root, world, true, true);
             Some(NativeFrame { origin: scene.origin(), root, node: scene.node, entity: root,
                 world, busy: session.source_glb_busy, projection })
@@ -347,9 +369,7 @@ impl MeshEditState {
         editor: &mut SceneEditorState, world: &mut EditWorld) {
         self.pending_entry = None;
         self.target = Some(target);
-        self.selected = MeshSelection::default();
-        self.kind = MeshElementKind::Vertex;
-        if !self.supports_tool(self.tool) { self.tool = ViewportMode::Move; }
+        self.set_elements(MeshElementKind::Vertex, MeshSelection::default());
         let result = if self.editing_wall() { self.load_boundary() } else { self.load_document(session, owner.documents.as_deref(), None) };
         if let Err(error) = result {
             exit(self, world);

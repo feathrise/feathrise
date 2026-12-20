@@ -157,6 +157,7 @@ pub(super) struct Runtime {
     pub waiting_mode: Option<(u64, Mode)>,
     pub waiting_revision: u64,
     pub pending_play: bool,
+    pub mesh_failure_revision: u64,
     pub play_wait: Option<PlayWait>,
     pub pending_edit: bool,
     pub close_return_requested: bool,

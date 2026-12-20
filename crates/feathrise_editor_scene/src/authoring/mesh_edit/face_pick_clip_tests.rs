@@ -334,7 +334,7 @@ fn heavy_hover_caches_misses_but_click_and_camera_changes_keep_their_own_identit
 
 #[test]
 fn shared_vertices_do_not_hide_triangle_work_from_click_or_box_budget() {
-    use super::super::{jobs::{IMMEDIATE_VERTICES, JobKind, Prepared}, mesh_geometry::TRIANGLE_TESTS};
+    use super::super::{jobs::{IMMEDIATE_VERTICES, JobKind}, mesh_geometry::TRIANGLE_TESTS};
     use std::time::{Duration, Instant};
     let camera = front_camera(true, 1.);
     let mut world = World::new();
@@ -358,13 +358,14 @@ fn shared_vertices_do_not_hide_triangle_work_from_click_or_box_budget() {
         state.begin_box(camera);
         assert!(state.update_box(camera, &pointer, &mut ButtonInput::default(), Some(MeshEditAction::Confirm),
             Some(-Vec2::splat(0.4)), Some(Vec2::splat(0.4))).is_some());
-        assert!(state.jobs.waiting() == Some(JobKind::BoxSelection));
+        assert!(state.jobs.waiting() == Some(JobKind::SelectionGeometry));
         assert_eq!(TRIANGLE_TESTS.get(), 0, "输入阶段不能同步遍历重复三角");
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some((_, result)) = state.jobs.poll() {
-                let Prepared::Selection { selected, .. } = result.unwrap() else { panic!("未返回框选结果") };
-                assert_eq!(selected, MeshSelection::all(3));
+                assert!(state.finish_selection(&mesh, result, false).unwrap().is_some());
+                assert_eq!(state.selected, MeshSelection::all(3));
+                assert!(state.cached_origin(&mesh).is_some());
                 break;
             }
             assert!(Instant::now() < deadline);

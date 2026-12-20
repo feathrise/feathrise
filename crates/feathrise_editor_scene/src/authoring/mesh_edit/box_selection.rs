@@ -1,13 +1,13 @@
 //! 框选只改变当前选区。冻结起点和加减选模式，取消、视图变化或画布外释放均保留原选区。
 use super::{
-    jobs::{JobKind, Prepared},
     resources::MeshEditState,
+    selection_geometry::{SelectionGeometry, SelectionInput},
     types::{BoxSelection, MeshEditAction},
 };
 use crate::viewport::placement_move::MoveCamera;
 use bevy::prelude::*;
 use feathrise_editor_ui::CanvasPointer;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::Arc;
 
 impl MeshEditState {
     pub(super) fn begin_box(&mut self, camera: MoveCamera) {
@@ -61,21 +61,18 @@ impl MeshEditState {
         };
         let source = Arc::clone(self.world_mesh.as_ref().expect("框选开始前已准备网格"));
         let kind = self.kind;
-        let background = !source.immediate_pick(kind);
-        let work = move |cancel: &AtomicBool| {
-            let selected = source.in_box(kind, camera, start, end, cancel)?;
-            if !selection.subtract && !selection.add { return Ok(selected); }
-            let mut result = selection.before;
-            result.combine(&selected, selection.subtract, cancel)?;
-            Ok(result)
-        };
-        if background {
-            self.jobs.submit(JobKind::BoxSelection, move |cancel| work(cancel).map(|selected|
-                Prepared::Selection { selected, camera }));
-            Some("正在计算框选，Esc 取消".into())
-        } else {
-            self.selected = work(&AtomicBool::new(false)).expect("同步框选不接受取消");
-            Some(format!("框选完成，已选 {} {}", self.selected_count(), self.kind.label()))
-        }
+        // 拾取与支点分别按射线候选和实际边界角预算，阈值只影响调度。
+        let local = source.immediate_pick(kind) && source.local_selection(kind, 0..source.count(kind));
+        let ready = self.resolve_selection(selection.before.clone(), SelectionInput::Box(camera), local, move |cancel| {
+            let hits = source.in_box(kind, camera, start, end, cancel)?;
+            let selected = if selection.subtract || selection.add {
+                let mut result = selection.before;
+                result.combine(&hits, selection.subtract, cancel)?;
+                result
+            } else { hits };
+            SelectionGeometry::build(&source, kind, selected, false, cancel)
+        });
+        Some(if ready { format!("框选完成，已选 {} {}", self.selected_count(), self.kind.label()) }
+            else { "正在计算框选，Esc 取消".into() })
     }
 }

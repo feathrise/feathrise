@@ -339,6 +339,71 @@ fn scene_revision_refreshes_the_requested_projection_even_when_the_glb_is_unchan
 }
 
 #[test]
+fn projection_blocks_only_the_obsolete_overlay_and_recovers_the_selection() {
+    for builtin in [true, false] {
+        let (mut app, _, node, _) = if builtin { builtin_app() } else { waiting_app() };
+        let original = app.world().resource::<MeshEditState>();
+        let mesh = original.world_mesh.clone().unwrap();
+        let selected = original.selected.clone();
+        assert!(!selected.is_empty());
+        for (projection, visible) in [
+            (Some(Projection::Assets), true),
+            (Some(Projection::Failed("原件已变化".into())), false),
+            (Some(Projection::Canvas), false),
+            (None, true),
+        ] {
+            app.world_mut().resource_mut::<ProjectionStep>().pause = projection.clone();
+            fixture::step(&mut app, node, Vec2::ZERO);
+            let state = app.world().resource::<MeshEditState>();
+            assert_eq!(state.display_mesh().is_some(), visible, "内置 {builtin} 投影 {projection:?}");
+            assert!(state.selected.same_snapshot(&selected));
+            assert!(Arc::ptr_eq(state.world_mesh.as_ref().unwrap(), &mesh));
+        }
+    }
+}
+
+#[test]
+fn scene_overlay_stays_on_the_second_move_but_not_another_scene() {
+    for switch in [false, true] {
+        let (mut app, _, node, _) = waiting_app();
+        ready(&mut app);
+        tests::run_mesh_action(&mut app, node, MeshEditAction::Move);
+        let cursor = Vec2::new(0.04, 0.02);
+        tests::step_until_ready(&mut app, node, cursor);
+        let state = app.world().resource::<MeshEditState>();
+        let landing = state.display_origin(state.display_mesh().unwrap()).unwrap();
+        app.world_mut().resource_mut::<MeshEditState>().request = Some(MeshEditAction::Confirm);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut handed_off = false;
+        loop {
+            fixture::step(&mut app, node, cursor);
+            let state = app.world().resource::<MeshEditState>();
+            let status = &app.world().resource::<SceneEditorState>().status;
+            if switch && handed_off {
+                assert!(state.display_mesh().is_none(), "待确认的网格不属于新场景");
+                break;
+            }
+            let mesh = state.display_mesh().unwrap_or_else(|| panic!("第二笔交接时丢失画面，{status}"));
+            assert!(state.display_origin(mesh).is_some_and(|p| p.abs_diff_eq(landing, 0.001)), "{status}");
+            if state.input_ready() {
+                assert!(handed_off && state.confirmed_overlay.is_none());
+                assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 2);
+                break;
+            }
+            assert!(Instant::now() < deadline, "{status}");
+            if state.confirmed_overlay.is_some() {
+                handed_off = true;
+                if switch {
+                    app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id =
+                        Some(feathrise_scene_content::SceneId::parse("OTHER").unwrap());
+                }
+            }
+            std::thread::yield_now();
+        }
+    }
+}
+
+#[test]
 fn failed_scene_projection_keeps_the_cause_and_allows_exit() {
     let (mut app, _, node, _) = waiting_app();
     app.world_mut().resource_mut::<ProjectionStep>().pause = Some(Projection::Failed("显示网格与源文件不一致".into()));

@@ -21,7 +21,6 @@ pub(super) enum JobKind {
     SurfaceDraft, // 只改面板草稿或吸色，与同步路径一样不占原文件写入权。
     Subdivide,
     Motion,
-    BoxSelection,
     Hover,
     Markers,
     SelectionGeometry,
@@ -41,7 +40,6 @@ pub(super) enum Prepared {
     Checked(super::modeling::Inspection),
     Hover(Option<usize>),
     Markers(super::render::Markers),
-    LoopSelection(Arc<WorldMesh>, MeshSelection),
     Commit(Option<(DocumentCommit, super::selection::SelectionTransfer)>),
     PaintSample(Arc<NativeSource>, [u8; 3]),
     MaterialNodes(Arc<NativeSource>, super::material_nodes::NodePanel),
@@ -64,10 +62,6 @@ pub(super) enum Prepared {
         selected: Option<MeshSelection>,
     },
     SelectionGeometry(SelectionGeometry),
-    Selection {
-        selected: MeshSelection,
-        camera: MoveCamera,
-    },
 }
 
 impl Prepared {
@@ -122,7 +116,7 @@ impl MeshEditJobs {
             JobKind::Enter => "进入", JobKind::Subdivide => "细分",
             JobKind::Commit => "确认网格修改", JobKind::Texture => "准备贴图",
             JobKind::SurfaceDraft => "更新面板草稿",
-            JobKind::Motion => "手势", JobKind::BoxSelection => "框选", JobKind::Analyze => "网格分析",
+            JobKind::Motion => "手势", JobKind::Analyze => "网格分析",
             JobKind::SelectionGeometry => "选区与支点", JobKind::Hover => "元素悬停", JobKind::Markers => "可见标记",
         });
         format!("票据 {}，等待 {:?}，排队 {}，运行 {}，退休 {}", self.ticket, waiting,
@@ -254,7 +248,7 @@ mod tests {
 
     #[test]
     fn replacing_work_stops_the_old_task_before_starting_the_latest_request() {
-        for kind in [JobKind::Enter, JobKind::Subdivide, JobKind::BoxSelection, JobKind::SelectionGeometry, JobKind::Texture] {
+        for kind in [JobKind::Enter, JobKind::Subdivide, JobKind::SelectionGeometry, JobKind::Texture] {
             assert_replaced(kind);
         }
     }

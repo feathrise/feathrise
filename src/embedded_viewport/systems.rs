@@ -44,6 +44,16 @@ impl LegacyAuthorView for AuthorViewState {
     }
 }
 
+/// 先收口上一帧的预览意图，再接收新请求。工程关闭读走失败原因也不能让旧预览继续。
+fn cancel_failed_preview(runtime: &mut Runtime, revision: u64) -> bool {
+    let previous = std::mem::replace(&mut runtime.mesh_failure_revision, revision);
+    if previous == revision || !(runtime.pending_play || runtime.restart_requested) { return false; }
+    runtime.pending_play = false;
+    runtime.restart_requested = false;
+    runtime.play_wait = None;
+    true
+}
+
 pub(super) fn drive(world: &mut World, mut requests: Local<MessageCursor<RunSavedProject>>) {
     let selected = world.resource::<ViewportModeState>().selected;
     let selection_revision = world.resource::<ViewportModeState>().revision;
@@ -69,6 +79,9 @@ pub(super) fn drive(world: &mut World, mut requests: Local<MessageCursor<RunSave
         .expect("常驻状态已安装");
     world.resource_mut::<EmbeddedSnapshotState>().enabled = selected == ViewportMode::EmbeddedWorld;
 
+    if cancel_failed_preview(&mut runtime, feathrise_editor_scene::standalone::mesh_failure_revision(world)) {
+        feedback(world, "等待预览期间网格确认失败，已取消本次预览");
+    }
     poll(world, &mut runtime, &mut status);
     super::hotpatch::advance(world, &mut runtime, &mut status, selected, profile);
     let configuration_changed = runtime.attempted_profile.is_some_and(|attempted| attempted != profile)
@@ -1133,6 +1146,21 @@ mod compilation_tests;
 mod tests {
     use super::*;
     use feathrise_editor_protocol::Envelope;
+
+    #[test]
+    fn mesh_failure_cancels_only_the_preview_already_waiting() {
+        let mut runtime = Runtime::default();
+        assert!(!cancel_failed_preview(&mut runtime, 1));
+        runtime.pending_play = true;
+        assert!(!cancel_failed_preview(&mut runtime, 1));
+        assert!(runtime.pending_play);
+        assert!(cancel_failed_preview(&mut runtime, 2));
+        assert!(!runtime.pending_play);
+        runtime.restart_requested = true;
+        assert!(!cancel_failed_preview(&mut runtime, 2));
+        assert!(cancel_failed_preview(&mut runtime, 3));
+        assert!(!runtime.restart_requested);
+    }
 
     #[test]
     fn rejected_return_for_close_stops_owned_session_before_showing_author_prompt() {

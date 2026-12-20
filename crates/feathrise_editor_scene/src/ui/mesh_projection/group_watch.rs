@@ -1,6 +1,7 @@
 //! 图元登记属于本次包装的父组。结构变化即时撤销，空闲分批巡检，发布和确认前核对本次涉及的整组。
 
-use super::{CandidateSource, VisibilityPair, primitive_copy::CandidatePrimitive};
+use super::{CandidateSource, VisibilityPair, mesh_asset_versions::{MeshAssetVersions, MeshGroupVersion, MeshWatchGroup},
+    primitive_copy::CandidatePrimitive};
 use bevy::{
     camera::{primitives::Aabb, visibility::{DynamicSkinnedMeshBounds, NoFrustumCulling, RenderLayers}},
     ecs::{change_detection::{DetectChanges, Tick}, entity_disabling::Disabled, query::Allow},
@@ -9,7 +10,7 @@ use bevy::{
 };
 use feathrise_editor_animation_model::types::EmbeddedPrimitive;
 use feathrise_scene::ScenePlacementPrimitiveVisual;
-use std::{collections::BTreeMap, sync::atomic::{AtomicBool, AtomicU64, Ordering}};
+use std::{collections::{BTreeMap, LinkedList}, sync::atomic::{AtomicBool, AtomicU64, Ordering}};
 
 #[derive(Component)]
 struct Group {
@@ -18,6 +19,8 @@ struct Group {
     checked: AtomicU64,
     polled_frame: AtomicU64,
     next: AtomicU64,
+    // 文件原件的网格引用和成员记录同寿命。候选与场景由各自的来源证明持有资产代次。
+    meshes: Option<(MeshWatchGroup, MeshGroupVersion)>,
     // 强制可见和继承可见的图元按实际父级分组。登记不挂在子实体上，换父也不会带走旧监听。
     members: BTreeMap<Entity, Member>,
 }
@@ -59,16 +62,40 @@ fn inserted(event: On<Insert<(Bindings, Disabled)>>,
     invalidate(event.entity, &parents, &groups);
 }
 
-/// 连同外部直接销毁父组的情形一起处理。主线程只移交整份索引。
+/// 外部接管或直接销毁整组时，只转移已有的索引。每个成员交还一次引用，包括共用同一句柄的图元。
+#[derive(Resource, Default)]
+struct RetiringSources(LinkedList<(MeshWatchGroup, BTreeMap<Entity, Member>)>);
+
+pub(super) fn install(app: &mut App) {
+    if !app.world().contains_resource::<RetiringSources>() {
+        app.init_resource::<RetiringSources>().add_systems(Update, retire_sources);
+    }
+}
+
 fn removed_group(event: On<Remove<Group>>, mut groups: Query<&mut Group, Allow<Disabled>>,
-    retirement: Option<ResMut<crate::authoring::AuthoringRetirement>>) {
-    if let Some(mut retirement) = retirement && let Ok(mut group) = groups.get_mut(event.entity) {
+    sources: Option<ResMut<RetiringSources>>, retirement: Option<ResMut<crate::authoring::AuthoringRetirement>>) {
+    let Ok(mut group) = groups.get_mut(event.entity) else { return; };
+    if let Some((id, _)) = group.meshes.take() {
+        sources.expect("文件来源登记时已安装退休队列").0.push_back((id, std::mem::take(&mut group.members)));
+    } else if let Some(mut retirement) = retirement {
         retirement.push(std::mem::take(&mut group.members));
     }
 }
 
+fn retire_sources(mut sources: ResMut<RetiringSources>, mut versions: ResMut<MeshAssetVersions>) {
+    if sources.0.is_empty() { return; }
+    for _ in 0..super::BUDGET {
+        let Some((id, members)) = sources.0.front_mut() else { break; };
+        if let Some((_, member)) = members.pop_first() { versions.unwatch_group(*id, member.mesh); }
+        if members.is_empty() {
+            versions.retire_group(*id);
+            sources.0.pop_front();
+        }
+    }
+}
+
 /// 由原有包装、候选准备的逐批预算驱动，首次登记时才安装生命周期观察器。
-pub(super) fn track(world: &mut World, owner: Entity, entity: Entity) {
+pub(super) fn track(world: &mut World, owner: Entity, entity: Entity, mesh_tick: Option<Tick>) {
     if !world.contains_resource::<Pass>() {
         world.add_observer(removed);
         world.add_observer(inserted);
@@ -78,16 +105,24 @@ pub(super) fn track(world: &mut World, owner: Entity, entity: Entity) {
     let Some(parent) = world.get::<ChildOf>(entity).map(ChildOf::parent) else { return; };
     if parent != owner && world.get::<VisibilityPair>(owner).is_none_or(|pair| pair.forced != parent) { return; }
     let Some(mesh) = world.get::<Mesh3d>(entity).map(|mesh| mesh.0.id()) else { return; };
+    let current = world.get::<Group>(parent);
+    if current.is_some_and(|group| group.owner != owner || group.members.contains_key(&entity)) { return; }
+    let mut meshes = current.and_then(|group| group.meshes);
+    if let Some(tick) = mesh_tick {
+        let mut versions = world.resource_mut::<MeshAssetVersions>();
+        let id = meshes.map_or_else(|| versions.new_group(), |(id, _)| id);
+        let version = versions.watch_group_caught_up(id, &[mesh], tick).expect("同一包装批次已核对资产收口");
+        meshes.get_or_insert((id, version));
+    }
     let bounds = world.get::<Aabb>(entity).copied();
     let disabled = world.get::<Disabled>(entity).is_some();
     let since = world.increment_change_tick();
     let mut parent = world.entity_mut(parent);
     let mut entry = parent.entry::<Group>().or_insert_with(|| Group {
-        owner, invalid: AtomicBool::new(false), checked: AtomicU64::new(0),
+        owner, meshes, invalid: AtomicBool::new(false), checked: AtomicU64::new(0),
         polled_frame: AtomicU64::new(0), next: AtomicU64::new(Entity::PLACEHOLDER.to_bits()), members: BTreeMap::new(),
     });
     let mut group = entry.get_mut();
-    if group.owner != owner { return; }
     if disabled { group.invalid.store(true, Ordering::Relaxed); }
     group.members.insert(entity, Member { since, mesh, bounds });
 }
@@ -108,9 +143,29 @@ pub(super) fn accept_write(world: &mut World, entity: Entity) {
     let Some(mesh) = world.get::<Mesh3d>(entity).map(|mesh| mesh.0.id()) else { return; };
     let bounds = world.get::<Aabb>(entity).copied();
     let since = world.increment_change_tick();
-    if let Some(member) = world.get_mut::<Group>(parent).unwrap().members.get_mut(&entity) {
-        *member = Member { since, mesh, bounds };
+    let mut group = world.get_mut::<Group>(parent).unwrap();
+    let Some(member) = group.members.get_mut(&entity) else { return; };
+    let old = member.mesh;
+    *member = Member { since, mesh, bounds };
+    if let Some((id, _)) = group.meshes && old != mesh {
+        // 隐藏写回和回滚都走这里。只移动本图元的引用，不刷新整组代次掩盖其他图元的外部改写。
+        let mut versions = world.resource_mut::<MeshAssetVersions>();
+        versions.watch_group(id, mesh);
+        versions.unwatch_group(id, old);
     }
+}
+
+/// 组件绑定和 Mesh 资产内容分别取证。分组版本只需读取一或两个父组，不遍历原始图元。
+pub(super) fn source_assets_ready(world: &World, owner: Entity) -> Result<bool, String> {
+    let forced = world.get::<VisibilityPair>(owner).map(|pair| pair.forced);
+    for parent in [Some(owner), forced].into_iter().flatten() {
+        if world.get::<Children>(parent).is_none_or(|children| children.is_empty()) { continue; }
+        let (id, expected) = world.get::<Group>(parent).and_then(|group| group.meshes).ok_or("原图元组缺少资产监听")?;
+        let versions = world.resource::<MeshAssetVersions>();
+        if !versions.caught_up(world.resource_ref::<Assets<Mesh>>().last_changed()) { return Ok(false); }
+        if versions.group_version(id) != Some(expected) { return Err("原图元的网格资产已变化".into()); }
+    }
+    Ok(true)
 }
 
 /// 不对所有已登记实体执行 Changed 查询。后续实际要读取的组各自在本阶段首次取证。
@@ -213,7 +268,7 @@ mod tests {
             let target = world.spawn_empty().id();
             if takeover {
                 world.entity_mut(child).insert(ChildOf(target));
-                track(&mut world, target, child);
+                track(&mut world, target, child, None);
                 flush(&mut world);
                 assert!(!current(&world, source.group, 2, Check::Authorize));
             }

@@ -63,6 +63,7 @@ pub(crate) fn install_model_assets(app: &mut App, world_instance: bool) {
         .init_resource::<AuthoringRetirement>()
         .add_plugins(bevy::pbr::PbrPlugin { add_default_deferred_lighting_plugin: false, ..default() });
     mesh_asset_versions::install(app);
+    super::group_watch::install(app);
 }
 
 fn loaded_impl(root: Option<&std::path::Path>, world_instance: bool) -> (App, MeshCandidateAsset, Handle<Mesh>) {

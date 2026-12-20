@@ -40,10 +40,7 @@ impl Interaction<'_, '_, '_> {
             editor.status = match action {
                 MeshEditAction::Inspect => state.inspect(self.mesh).into(),
                 MeshEditAction::SelectIssue(issue) => state.locate_issue(issue).unwrap_or_else(|e| e),
-                MeshEditAction::SelectLoop { ring } => {
-                    let seeds = state.selected.clone();
-                    state.select_loop(self.mesh, seeds, ring).into()
-                }
+                MeshEditAction::SelectLoop { ring } => state.select_loop(self.mesh, ring).into(),
                 _ => unreachable!(),
             };
             return;

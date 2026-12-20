@@ -2,7 +2,7 @@
 use super::{
     MeshEditAction, MeshEditState, MeshElementKind, MeshIssue, ShapeEdit,
     jobs::{JobKind, Prepared}, loops, mesh_geometry::WorldMesh, operation_preview, quality,
-    selection::MeshSelection, types::{ElementMove, TopologyOperation},
+    selection_geometry::{SelectionGeometry, SelectionInput}, types::{ElementMove, TopologyOperation},
 };
 use bevy::math::Vec2;
 use std::sync::{Arc, Weak};
@@ -36,11 +36,12 @@ impl MeshEditState {
         "正在检查拓扑和法线"
     }
 
-    pub(super) fn select_loop(&mut self, mesh: Arc<WorldMesh>, seeds: MeshSelection, ring: bool) -> &'static str {
-        if self.kind != MeshElementKind::Edge || seeds.is_empty() { return "请先选择一条或多条边"; }
-        self.jobs.submit(JobKind::Analyze, move |cancel| {
-            let result = loops::select(&mesh, &seeds, ring, cancel)?;
-            Ok(Prepared::LoopSelection(mesh, result))
+    pub(super) fn select_loop(&mut self, mesh: Arc<WorldMesh>, ring: bool) -> &'static str {
+        if self.kind != MeshElementKind::Edge || self.selected.is_empty() { return "请先选择一条或多条边"; }
+        let seeds = self.selected.clone();
+        self.resolve_selection(seeds.clone(), SelectionInput::Elements(MeshElementKind::Edge), false, move |cancel| {
+            let selected = loops::select(&mesh, &seeds, ring, cancel)?;
+            SelectionGeometry::build(&mesh, MeshElementKind::Edge, selected, false, cancel)
         });
         "正在沿网格扩选"
     }
@@ -48,11 +49,6 @@ impl MeshEditState {
     pub(super) fn accept_analysis(&mut self, result: Prepared) -> Result<String, String> {
         let mesh = self.world_mesh.as_ref().ok_or("网格已退出")?;
         match result {
-            Prepared::LoopSelection(owner, selected) if Arc::ptr_eq(mesh, &owner) && self.kind == MeshElementKind::Edge => {
-                self.selected = selected;
-                self.pivot = None;
-                Ok(format!("已选 {} 条边", self.selected.len()))
-            }
             Prepared::Checked(result) if result.owner.ptr_eq(&Arc::downgrade(mesh)) => {
                 self.inspection = Some(result);
                 let categories = MeshIssue::ALL.into_iter().filter(|&i| self.issue_count(i) > 0).count();
@@ -67,12 +63,14 @@ impl MeshEditState {
         let report = self.inspection().ok_or("网格已改变，请重新检查")?;
         let (kind, selection) = report.selection(issue);
         if selection.is_empty() { return Err("当前没有可定位的元素".into()); }
-        self.selected = selection.clone();
-        self.kind = kind;
-        self.pivot = None;
-        self.hover = None;
-        self.handle_hover = None;
-        Ok(format!("{} · 已选 {} {}", issue.label(), self.selected.len(), kind.label()))
+        let mesh = self.world_mesh.as_ref().expect("检查报告已核对网格").clone();
+        let local = mesh.local_selection(kind, selection.iter());
+        let selected = selection.clone();
+        let ready = self.resolve_selection(self.selected.clone(), SelectionInput::Elements(kind), local, move |cancel| {
+            SelectionGeometry::build(&mesh, kind, selected, false, cancel)
+        });
+        Ok(if ready { format!("{} · 已选 {} {}", issue.label(), self.selected.len(), kind.label()) }
+            else { format!("正在定位{}，Esc 取消", issue.label()) })
     }
 
     /// 按钮与当前指针预览使用相同的实际参数，单位转换只发生在显示和微调时。

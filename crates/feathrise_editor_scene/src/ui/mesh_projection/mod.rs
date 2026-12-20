@@ -41,6 +41,7 @@ impl Plugin for MeshProjection {
         instance_scan::install_hierarchy_watch(app.world_mut());
         mesh_asset_versions::install(app);
         mesh_asset_versions::install_gltf_assets(app);
+        group_watch::install(app);
         app.add_message::<SurfaceChange>()
             .add_systems(Update, candidate_lifecycle::release_retained_assets);
     }
@@ -51,6 +52,8 @@ pub(crate) struct NodeSurfaces {
     pub(super) node: Entity,
     // 主场景直接图元没有 EmbeddedPrimitive；来源适配器须先证明其真实实体与图元索引。
     direct: Option<(Entity, usize)>,
+    // 普通文件没有外层场景实例的来源监听，由原组在包装时持有实际网格版本。
+    watch_meshes: bool,
     builtin: Option<builtin_source::BuiltinSource>,
     pub(crate) group: Entity,
     group_index: usize,
@@ -182,6 +185,13 @@ impl NodeSurfaces {
             && group_watch::current(world, self.group, self.originals.len(), check)
     }
 
+    /// 静态文件未必有候选，原件的组件与资产仍在同一个授权点核实。
+    pub(super) fn source_ready(&self, world: &World, check: group_watch::Check) -> Result<bool, String> {
+        if self.wrapping() || self.in_place() { return Ok(true); }
+        if !self.intact(world, check) { return Err("原图元组已被其他操作修改".into()); }
+        if self.watch_meshes { group_watch::source_assets_ready(world, self.group) } else { Ok(true) }
+    }
+
     pub(crate) fn swap(&self) -> GeometrySwap {
         GeometrySwap::for_node_pair(self.group, self.paired_original(),
             self.node, self.originals.len())
@@ -247,6 +257,12 @@ impl NodeSurfaces {
         Self::begin_with(world, node, None)
     }
 
+    pub(super) fn begin_file(world: &mut World, node: Entity) -> Option<Self> {
+        let mut base = Self::begin(world, node)?;
+        base.watch_meshes = true;
+        Some(base)
+    }
+
     /// 直接图元与 GLB 节点共用同一套分组和恢复；调用者负责核验来源及实例代次。
     pub(crate) fn begin_direct(world: &mut World, node: Entity, primitive: Entity, index: usize) -> Option<Self> {
         if world.get::<ChildOf>(primitive).map(ChildOf::parent) != Some(node)
@@ -263,7 +279,7 @@ impl NodeSurfaces {
     }
 
     fn new(node: Entity, group: Entity, cursor: usize, direct: Option<(Entity, usize)>) -> Self {
-        Self { node, direct, builtin: None, group, group_index: cursor, group_search: 0, cursor,
+        Self { node, direct, watch_meshes: false, builtin: None, group, group_index: cursor, group_search: 0, cursor,
             restore: LinkedList::new(), restore_invalid: false, single_visibility: None,
             forced_group: None, forced_visibility: BTreeMap::new(),
             originals: BTreeMap::new(), requires_unskinned: false }
@@ -308,6 +324,12 @@ impl NodeSurfaces {
         mut guarded: impl FnMut(&mut World, Entity, &mut dyn FnMut(&mut World) -> Result<(), String>) -> Result<(), String>) -> Result<bool, String> {
         if !self.owns_group(world) { return Err("原表面组已被其他操作接管".into()); }
         if self.in_place() { return Ok(true); }
+        // 首次登记前必须等本批原图元的 Added 事件收口，不把正常加载误判为正在编辑的原件被改写。
+        let mesh_tick = if self.watch_meshes && self.cursor != 0 {
+            let tick = world.resource_ref::<Assets<Mesh>>().last_changed();
+            if !world.resource::<mesh_asset_versions::MeshAssetVersions>().caught_up(tick) { return Ok(false); }
+            Some(tick)
+        } else { None };
         let children = world.get::<Children>(self.group);
         let forced_children = self.forced_group.as_ref().and_then(|group| world.get::<Children>(group.entity));
         let expected = self.restore.back().map(|entry| entry.2);
@@ -419,11 +441,8 @@ impl NodeSurfaces {
                 return Err(error);
             }
             if !started { return Err("单图元写权未执行包装".into()); }
-            // 第二个图元出现时开始组监听。单图元继续直接核对，宽节点不重复扫描前面的图元。
-            if self.originals.len() == 2 {
-                group_watch::track(world, self.group, self.restore.front().unwrap().2);
-            }
-            if self.originals.len() >= 2 { group_watch::track(world, self.group, child); }
+            // 单图元与多图元按同一批次登记。直挂单图元须先接管强制可见性，另由实例适配核对。
+            if self.direct.is_none() { group_watch::track(world, self.group, child, mesh_tick); }
         }
         let wrapped = self.wrapped()?;
         if wrapped { self.claim_single_visibility(world)?; }

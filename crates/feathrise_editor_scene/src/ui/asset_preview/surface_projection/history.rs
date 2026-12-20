@@ -745,7 +745,7 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
         return true;
     }
     if surface.base.is_none() {
-        surface.base = NodeSurfaces::begin(world, history.node_entity);
+        surface.base = NodeSurfaces::begin_file(world, history.node_entity);
         if surface.base.is_none() { fail(world, surface, &mut history, "原节点已失效".into()); }
         surface.history = Some(history);
         return true;

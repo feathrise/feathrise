@@ -196,9 +196,12 @@ fn verify_visible(world: &mut World) {
     // 手势尚无候选时，输入也不能沿用上一帧的原件证明。
     if world.resource::<SurfaceProjection>().base.is_some() { group_watch::flush(world); }
     let current = world.resource::<SurfaceProjection>();
+    let check = if world.get_resource::<MeshEditState>().is_some_and(MeshEditState::changing_document) {
+        group_watch::Check::Authorize
+    } else { group_watch::Check::Poll };
+    // 笔触和 UV 松手没有几何手势候选，也必须等基础画面的资产事件收口。
     if current.base.as_ref().is_some_and(|base| base.builtin_ready(world) == Some(false))
-        || current.history.is_none() && world.get_resource::<MeshEditState>().is_some_and(MeshEditState::changing_document)
-            && visible_assets(world, current, group_watch::Check::Authorize).is_err() {
+        || current.history.is_none() && !matches!(visible_assets(world, current, check), Ok(true)) {
         world.resource_mut::<SurfaceProjection>().slot.invalidate_gesture();
         if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() { preview.modeling_surface = None; }
         return;
@@ -292,11 +295,10 @@ fn retire_owned_visible(_world: &mut World, surface: &mut SurfaceProjection, vis
 }
 
 fn visible_assets(world: &World, surface: &SurfaceProjection, check: group_watch::Check) -> Result<bool, String> {
-    // 普通静态文件显示原图元，不一定有静置蒙皮基准或手势候选。多图元组仍需独立核对。
-    if surface.base.as_ref().is_some_and(|base| !base.wrapping() && base.originals.len() > 1 && !base.intact(world, check)) {
-        return Err("原图元组已被其他操作修改".into());
-    }
-    let mut ready = true;
+    let mut ready = match &surface.base {
+        Some(base) => base.source_ready(world, check)?,
+        None => true,
+    };
     for candidate in [surface.baseline.as_ref(), surface.slot.visible()].into_iter().flatten() {
         ready &= candidate.watched_assets_ready(world, check)?;
     }
@@ -306,7 +308,13 @@ fn visible_assets(world: &World, surface: &SurfaceProjection, check: group_watch
 /// 可见资产未收口时保留原画面；确认真实变更后才归还原图元并逐步退休旧候选。
 fn displayed_assets_ready(world: &mut World, surface: &mut SurfaceProjection, check: group_watch::Check) -> bool {
     let error = match visible_assets(world, surface, check) {
-        Ok(ready) => return ready,
+        Ok(true) => return true,
+        Ok(false) => {
+            // 保留现有可见组。等待期间只落回 Projection::Assets，不能继续沿用旧输入凭据。
+            surface.slot.invalidate_gesture();
+            if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() { preview.modeling_surface = None; }
+            return false;
+        }
         Err(error) => error,
     };
     let source = surface.identity.as_ref().and_then(|identity| {
@@ -489,7 +497,9 @@ pub(super) fn prepare(world: &mut World) {
         }
         if surface.identity.is_none() {
             surface.identity = Some(base_identity.clone());
-            surface.base = NodeSurfaces::begin(world, base_identity.entity);
+            surface.base = if world.resource::<MeshEditState>().placement_surface_root().is_some() {
+                NodeSurfaces::begin(world, base_identity.entity)
+            } else { NodeSurfaces::begin_file(world, base_identity.entity) };
             if surface.base.is_none() { base_failure(world, &mut surface, "原节点已失效".into()); return; }
         }
         if surface.baseline_failed { return; }
@@ -579,7 +589,8 @@ pub(super) fn adopt(world: &mut World) {
         let already_ready = world.get_resource::<AssetPreviewState>().is_some_and(|preview|
             matches!(preview.modeling_surface_result(&base_identity.document, base_identity.node,
                 base_identity.entity, base_identity.world), Some(Ok(()))));
-        if !already_ready && !surface.base.as_ref().unwrap().requires_unskinned {
+        // 已显示的静置蒙皮组在暂等后也要恢复授权，不能要求再创建一份候选。
+        if !already_ready && (surface.baseline.is_some() || !surface.base.as_ref().unwrap().requires_unskinned) {
             if !displayed_assets_ready(world, &mut surface, group_watch::Check::Authorize) { return; }
             if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
                 preview.modeling_surface = Some(DisplayedModelingBase { document: base_identity.document.clone(),
@@ -896,19 +907,29 @@ mod tests {
 
     #[test]
     fn static_file_with_no_candidate_still_checks_source_before_authorizing() {
-        let mut world = World::new();
-        let node = world.spawn_empty().id();
-        for index in 0..2 {
-            world.spawn((Mesh3d::default(), EmbeddedPrimitive { index, material: None, inverted: false }, ChildOf(node)));
+        for count in [1, 2] {
+            for material in [false, true] {
+                let mut world = World::new();
+                let node = world.spawn_empty().id();
+                for index in 0..count {
+                    world.spawn((Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(),
+                        EmbeddedPrimitive { index, material: None, inverted: false }, ChildOf(node)));
+                }
+                let mut base = NodeSurfaces::begin(&mut world, node).unwrap();
+                assert!(base.wrap_step(&mut world).unwrap());
+                let primitive = base.originals[&(count - 1)];
+                let mut surface = SurfaceProjection { base: Some(base), ..default() };
+                assert!(displayed_assets_ready(&mut world, &mut surface, group_watch::Check::Poll));
+                if material {
+                    world.get_mut::<MeshMaterial3d<StandardMaterial>>(primitive).unwrap().0 =
+                        Assets::<StandardMaterial>::default().reserve_handle();
+                } else {
+                    world.get_mut::<Mesh3d>(primitive).unwrap().0 = Assets::<Mesh>::default().reserve_handle();
+                }
+                assert!(!displayed_assets_ready(&mut world, &mut surface, group_watch::Check::Authorize));
+                assert!(surface.baseline_failed);
+            }
         }
-        let mut base = NodeSurfaces::begin(&mut world, node).unwrap();
-        assert!(base.wrap_step(&mut world).unwrap());
-        let primitive = base.originals[&1];
-        let mut surface = SurfaceProjection { base: Some(base), ..default() };
-        assert!(displayed_assets_ready(&mut world, &mut surface, group_watch::Check::Poll));
-        world.get_mut::<Mesh3d>(primitive).unwrap().0 = Assets::<Mesh>::default().reserve_handle();
-        assert!(!displayed_assets_ready(&mut world, &mut surface, group_watch::Check::Authorize));
-        assert!(surface.baseline_failed);
     }
 
     #[test]

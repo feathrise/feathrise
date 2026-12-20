@@ -1,6 +1,46 @@
 //! 独立模式标记及固定一笔待试玩请求；不拥有任何作者源或历史。
 
 use bevy::{ecs::system::SystemParam, prelude::*};
+use super::saved_play::PlaySaveInputs;
+use feathrise_scene_content::SceneId;
+use std::sync::Arc;
+use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState, ui::scene_documents::SceneDocuments};
+
+/// 场景保存序号由各标签独立维护，切回停放文档或重开同名场景都不能替原请求签收。
+#[derive(Clone)]
+pub(super) struct SceneSaveWait {
+    scene: Option<SceneId>,
+    owner: Option<Arc<()>>,
+    before: u64,
+}
+
+impl SceneSaveWait {
+    pub(super) fn capture(session: &EditorAuthoringSession, tabs: Option<&SceneDocuments>) -> Self {
+        let scene = session.draft.as_ref().map(|draft| draft.scene_id.clone());
+        let owner = scene.as_ref().and_then(|id| tabs?.session_identity(id)).cloned();
+        Self { scene, owner, before: session.successful_save_sequence }
+    }
+
+    pub(super) fn current(&self, editor: &SceneEditorState, session: &EditorAuthoringSession,
+        tabs: Option<&SceneDocuments>) -> bool {
+        if self.scene.as_ref() != session.draft.as_ref().map(|draft| &draft.scene_id) { return false; }
+        let Some(scene) = self.scene.as_ref() else { return true; }; // 允许空工作台保存全局配置。
+        editor.selected_scene_id.as_ref() == Some(scene) && match (&self.owner, tabs.and_then(|tabs| tabs.session_identity(scene))) {
+            (Some(expected), Some(actual)) => Arc::ptr_eq(expected, actual),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// 并行保存时另一文档仍在写入。期间新提交的场景保存要等它自己的成功回执。
+    pub(super) fn track_pending(&mut self, session: &EditorAuthoringSession) {
+        self.before = session.successful_save_sequence;
+    }
+
+    pub(super) fn succeeded(&self, session: &EditorAuthoringSession) -> bool {
+        session.successful_save_sequence != self.before
+    }
+}
 
 pub(super) const SAVED_PLAY_WAIT_CANCELLED: &str = "已取消本次启动，作者现场保留";
 
@@ -8,8 +48,9 @@ pub(super) const SAVED_PLAY_WAIT_CANCELLED: &str = "已取消本次启动，作�
 pub struct StandaloneEditorMode {
     pub(super) pending: bool,
     pub(super) pending_revision: u64,
-    pub(super) waiting_save_sequence: Option<u64>,
+    pub(super) waiting_scene_save: Option<SceneSaveWait>,
     pub(super) waiting_file_save: Option<feathrise_editor_animation_model::resources::DocumentSaveWait>,
+    pub(super) waiting_preview_failure_revision: Option<u64>,
     pub(super) external_play_active: bool,
     pub(super) embedded_playing: bool,
 }
@@ -22,8 +63,9 @@ impl StandaloneEditorMode {
 
     pub(super) fn cancel_waiting(&mut self) {
         self.pending = false;
-        self.waiting_save_sequence = None;
+        self.waiting_scene_save = None;
         self.waiting_file_save = None;
+        self.waiting_preview_failure_revision = None;
     }
 
     /// 宿主只发布唯一工作槽是否占用，不把进程句柄或作者文档带进共享编辑器。
@@ -61,8 +103,7 @@ impl EmbeddedAuthorInput {
 pub struct StandalonePlayRequest<'w> {
     mode: Option<ResMut<'w, StandaloneEditorMode>>,
     launch: Option<Res<'w, feathrise_editor_core::ProjectLaunchSettings>>,
-    session: Option<Res<'w, crate::authoring::EditorAuthoringSession>>,
-    animation: Option<Res<'w, crate::ui::asset_preview::AnimationEditorState>>,
+    saves: PlaySaveInputs<'w>,
 }
 
 impl StandalonePlayRequest<'_> {
@@ -123,7 +164,7 @@ impl StandalonePlayRequest<'_> {
         let preview = self.launch.as_ref().is_some_and(|settings| settings.preview);
         // 本帧的 Tasks 可能正好收完失败回执。按键或按钮受理时先记原写入身份，不能到发布时才猜。
         if mode.pending && !mode.external_play_active
-            && mode.wait_for_save(editor, self.session.as_deref(), self.animation.as_deref(), None, preview)
+            && mode.wait_for_save(editor, &self.saves, None, preview)
         {
             return true;
         }

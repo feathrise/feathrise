@@ -39,8 +39,8 @@ fn apply_preview(
         }
         Prepared::Motion { draft, mesh, visual, origin, selected } => (draft, mesh, visual, selected, origin),
         Prepared::NativeSource { .. } | Prepared::AuthorSource { .. }
-            | Prepared::Selection { .. } | Prepared::SelectionGeometry(_) | Prepared::Texture(_) | Prepared::PaintSample(..)
-            | Prepared::Hover(_) | Prepared::Markers(_) | Prepared::Checked(_) | Prepared::LoopSelection(..) | Prepared::Commit(..) | Prepared::MaterialNodes(..) => unreachable!("只有网格候选进入预览"),
+            | Prepared::SelectionGeometry(_) | Prepared::Texture(_) | Prepared::PaintSample(..)
+            | Prepared::Hover(_) | Prepared::Markers(_) | Prepared::Checked(_) | Prepared::Commit(..) | Prepared::MaterialNodes(..) => unreachable!("只有网格候选进入预览"),
     };
     if let Some(visual) = visual {
         if let Err(error) = draft.scene().and_then(|record| world.show_prepared(state, session, record, visual)) {

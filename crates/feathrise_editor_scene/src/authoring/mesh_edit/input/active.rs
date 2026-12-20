@@ -147,9 +147,10 @@ impl Interaction<'_, '_, '_> {
             // 普通点选替换旧请求。Shift 依赖前一笔的结果，后续变换必须等所有点击都已应用。
             let mut new_pick = press_cursor.filter(|_| !release_was_captured
                 && state.pending_selection.as_ref().is_none_or(|pending| pending.transform.is_none()));
-            if let Some(cursor) = new_pick && keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
-                && let Some(pending) = state.pending_selection.as_mut().filter(|pending| pending.pick.is_some()) {
-                pending.clicks.push(cursor, true);
+            let tool = state.tool;
+            if let Some(cursor) = new_pick && !state.uv_expanded()
+                && keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
+                && state.pending_selection.as_mut().is_some_and(|pending| pending.extend_pick(camera, tool, cursor)) {
                 new_pick = None;
             }
             let cancel = escape || mouse.any_just_pressed([MouseButton::Middle, MouseButton::Right]);
@@ -166,7 +167,7 @@ impl Interaction<'_, '_, '_> {
                 // 展开的 UV 画布也会发起全选。等待时按 G 仍然切到 UV 移动，不启动三维变换。
                 let uv = state.uv_expanded();
                 let Some(pending) = state.pending_selection.as_mut() else { state.jobs.cancel(); return; };
-                if pending.pick.is_some_and(|(view, tool)| view != camera || tool != state.tool) {
+                if !pending.matches_view(camera, state.tool) {
                     state.cancel_selection();
                     editor.status = "视口或工具已变化，已取消等待中的拾取".into();
                     return;
@@ -229,23 +230,6 @@ impl Interaction<'_, '_, '_> {
                     state.surface_action(MeshSurfaceAction::Texture, Some(bytes), self.session, native.documents.as_deref(), None)
                         .map(String::from)
                 }).unwrap_or_else(|reason| reason);
-            }
-            return;
-        }
-        if matches!(state.jobs.waiting(), Some(JobKind::BoxSelection))
-            || matches!(ready, Some((JobKind::BoxSelection, _)))
-        {
-            if escape {
-                state.jobs.cancel();
-                keyboard.clear_just_pressed(KeyCode::Escape);
-                editor.status = "已取消框选，保留原选择".into();
-            } else if let Some((_, Ok(Prepared::Selection { selected, camera: frozen_camera }))) = ready {
-                if camera == frozen_camera {
-                    state.selected = selected;
-                    editor.status = format!("框选完成，已选 {} {}", state.selected_count(), state.kind.label());
-                } else {
-                    editor.status = "视口已变化，已保留原选择".into();
-                }
             }
             return;
         }

@@ -37,7 +37,7 @@ pub(crate) fn code_apply_blocker(world: &World) -> Option<String> {
     if let Some(reason) = feathrise_editor_scene::standalone::saved_play_blocker(world) {
         return Some(reason);
     }
-    let snapshot = feathrise_editor_scene::standalone::project_close_snapshot(world);
+    let snapshot = feathrise_editor_scene::standalone::project_document_snapshot(world);
     snapshot.blocked.or(snapshot.pending)
 }
 

@@ -34,8 +34,6 @@ pub(crate) struct VertexWireSample {
     pub vertex: usize,
     pub endpoint: Option<Vec3>,
     pub lines: usize,
-    pub move_item: Option<usize>,
-    pub before_arrows: usize,
     pub work_mesh: bool,
 }
 
@@ -56,6 +54,8 @@ fn draw_elements(
         return markers.pause();
     }
     let Some(host) = state.viewport_host().filter(|host| pointer.document_host() == Some(*host))
+        else { return markers.pause(); };
+    let Some(mesh) = state.display_mesh().filter(|_| !display.rejects_overlay(&state))
         else { return markers.pause(); };
     if let Some(radius) = state.sculpt.active.map(|_| state.sculpt.radius).or_else(|| state.paint_radius()) {
         // 绘制和雕刻共用当前宿主的逻辑像素。候选还在后台计算时也要跟手显示笔径。
@@ -80,7 +80,6 @@ fn draw_elements(
         }
         return markers.pause();
     }
-    let Some(mesh) = state.display_mesh() else { return markers.pause(); };
     let vertices = &mesh.vertices;
     // 点线面不能早于同一手势的表面，临时位置允许显示但不能提交。
     if state.gesture(display.read()).is_some_and(|gesture| !gesture.displayed()) { return markers.pause(); }
@@ -142,8 +141,7 @@ fn draw_elements(
         #[cfg(feature = "validation")]
         if let Some(sample) = wire.as_deref_mut() && tools.error.is_none() && tools.preview.items.len() > first {
             // 前景箭头由公共工具系统稍后绘制。记下网格独有的提交位置，防止误认对象或姿态手柄。
-            sample.move_item = Some(first);
-            sample.before_arrows = foreground.vertex_count();
+            foreground.move_sample = Some((first, 0));
             sample.work_mesh = state.world_mesh.as_ref().is_some_and(|current| Arc::ptr_eq(current, mesh));
         }
     }

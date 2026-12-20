@@ -73,6 +73,8 @@ pub(crate) struct MeshEditState {
     pub(super) scene_document: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>>,
     pub(super) inspection: Option<super::modeling::Inspection>,
     pub(super) world_mesh: Option<Arc<WorldMesh>>,
+    /// 每次采样都重算。保留选区供重验和迁移，不给失效画面绘制旧坐标。
+    pub(super) overlay_blocked: bool,
     pub(super) confirmed_overlay: Option<ConfirmedOverlay>,
     /// 新实例就绪前保留最后一份可核对的网格与选择。连续换根或撤销重做不会取走这份快照。
     pub(super) reload_selection: Option<super::selection::SelectionTransfer>,
@@ -444,6 +446,7 @@ impl MeshEditState {
 
     /// 视口与历史交接期间，旧工作网格仍用于选区迁移，不能再用它画线框和顶点。
     pub(super) fn display_mesh(&self) -> Option<&Arc<WorldMesh>> {
+        if self.overlay_blocked { return None; }
         self.movement.as_ref().and_then(|m| m.visual_mesh.as_ref())
             .or_else(|| self.confirmed_overlay.as_ref().map(|overlay| &overlay.mesh))
             .or(self.world_mesh.as_ref())
@@ -494,7 +497,7 @@ impl MeshEditState {
 
     /// 选区与模式需要成对切换，不能复用前一个选区的支点。
     pub(crate) fn set_elements(&mut self, kind: MeshElementKind, selected: MeshSelection) {
-        self.kind = kind;
+        self.set_selection_kind(kind);
         self.selected = selected;
         self.pivot = None;
     }
@@ -519,7 +522,7 @@ mod tests {
 
     #[test]
     fn non_entry_jobs_keep_the_existing_mouse_guard() {
-        for kind in [JobKind::Motion, JobKind::Subdivide, JobKind::BoxSelection] {
+        for kind in [JobKind::Motion, JobKind::Subdivide, JobKind::SelectionGeometry] {
             let mut state = MeshEditState::default();
             state.activate_for_test();
             state.jobs.submit(kind, |_| Err("测试任务结束".into()));

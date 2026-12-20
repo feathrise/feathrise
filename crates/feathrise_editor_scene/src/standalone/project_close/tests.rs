@@ -240,8 +240,29 @@ fn no_scene_success_sequence_is_a_failure_even_if_task_slot_is_empty() {
     let mut world = World::new();
     world.init_resource::<SceneEditorState>();
     world.init_resource::<EditorAuthoringSession>();
-    let result = scenes::poll(&world, None, Some(0));
+    let wait = crate::standalone::resources::SceneSaveWait::capture(world.resource(), None);
+    let result = scenes::poll(&world, None, Some(&wait));
     assert!(result.unwrap_err().contains("没有成功回执"));
+}
+
+#[test]
+fn save_all_rejects_a_reopened_scene_even_when_name_and_dirty_flag_match() {
+    use crate::ui::scene_documents::SceneDocuments;
+    let mut world = World::new();
+    let draft = crate::authoring::test_heightfield_draft(std::sync::Arc::new(vec![0; 121]));
+    let id = draft.scene_id.clone();
+    world.insert_resource(SceneEditorState { open: true, dirty: true, selected_scene_id: Some(id.clone()), ..default() });
+    world.insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() });
+    world.init_resource::<SceneDocuments>();
+    world.resource_mut::<SceneDocuments>().upsert(id.clone(), "原场景".into(), true);
+    let SaveStage::Submitted { scene: Some(wait) } = scenes::begin(&mut world, Some(&id)).unwrap() else {
+        panic!("原场景未发起保存");
+    };
+    assert!(!scenes::poll(&world, Some(&id), Some(&wait)).unwrap());
+    let mut tabs = world.resource_mut::<SceneDocuments>();
+    tabs.end_session(&id).unwrap();
+    tabs.upsert(id.clone(), "原场景".into(), true);
+    assert!(scenes::poll(&world, Some(&id), Some(&wait)).unwrap_err().contains("会话已变化"));
 }
 
 #[test]

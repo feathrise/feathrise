@@ -100,20 +100,22 @@ impl NativeContext<'_, '_> {
         match self.poll_commit(state, world, session, editor) {
             Ok(None) => return,
             Ok(Some(message)) => {
-                if let Some(editing) = &mut self.editing { editing.finish_mesh_commit(None); }
                 editor.status = message.into();
                 self.finish_confirmation(state, world, editor);
             }
             Err(reason) => {
+                // 场景事务的拒收在发回执时已经登记，宿主可能已读走。再次轮询不能让同一次失败复活。
+                let mut reported = false;
                 if let Some(EditTarget::Native(target)) = &mut state.target
                     && let Some(pending) = target.pending_commit.take() {
+                    reported = matches!(&pending.receipt, CommitReceipt::Scene { request: Some(_), .. });
                     world.retire(pending);
                 }
                 world.restore(state);
                 // 原场景的保存已在输入阶段收进本次确认，失败时随队列丢弃。迟到失败不能取消新场景的操作。
                 if state.file_binding().is_some() || state.owns_scene_command(editor) {
                     if let Some(tabs) = self.scene_tabs.as_mut() { tabs.cancel_mesh_tab(); }
-                    if let Some(editing) = &mut self.editing { editing.finish_mesh_commit(Some(&reason)); }
+                    if !reported && let Some(editing) = &mut self.editing { editing.record_mesh_failure(&reason); }
                     crate::ui::scene_source_glb::preserve_confirmed_failure(editor, &reason);
                 }
             }
@@ -525,6 +527,54 @@ mod tests {
         assert!(saved_play_blocker(world).is_some());
     }
 
+    fn request_standalone_play(world: &mut World) {
+        use bevy::ecs::system::RunSystemOnce;
+        world.run_system_once(|mut request: crate::standalone::StandalonePlayRequest, mut editor: ResMut<SceneEditorState>| {
+            assert!(request.request(&mut editor));
+        }).unwrap();
+    }
+
+    #[test]
+    fn mesh_failure_cancels_pending_preview_without_blocking_retry_or_consuming_close() {
+        use bevy::ecs::system::RunSystemOnce;
+        use crate::standalone::{embedded_play_blocker, project_close_snapshot, take_scene_source_close_failure};
+        use crate::ui::scene_source_glb::confirmed_failure;
+
+        let (mut app, _, node) = mesh::app();
+        install_standalone(&mut app, true);
+        mesh::enter(&mut app, node);
+        start_first_change(&mut app, node, MeshEditAction::Move);
+        request_standalone_play(app.world_mut());
+        app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1;
+        wait_for_confirmation(&mut app, node);
+        let reason = confirmed_failure(app.world()).expect("真实旧修订应拒收").to_owned();
+        app.world_mut().run_system_once(publish_saved_play).unwrap();
+        assert!(app.world().resource::<Messages<RunSavedProject>>().is_empty());
+        assert!(app.world().resource::<StandaloneEditorMode>().pending_launch_revision().is_none());
+
+        fixture::step(&mut app, node, Vec2::ZERO);
+        if app.world().resource::<MeshEditState>().active() {
+            mesh::run_mesh_action(&mut app, node, MeshEditAction::Toggle);
+        }
+        assert!(!app.world().resource::<MeshEditState>().active());
+        for _ in 0..2 {
+            assert!(!embedded_play_blocker(app.world()).is_some_and(|message| message.contains(&reason)));
+        }
+        request_standalone_play(app.world_mut());
+        app.world_mut().run_system_once(publish_saved_play).unwrap();
+        assert_eq!(app.world().resource::<Messages<RunSavedProject>>().len(), 1);
+
+        // 再发一笔真实成功的表面修改，也不能替之前等待的工程关闭签收失败。
+        fixture::step(&mut app, node, Vec2::ZERO); // 归还退出网格时捕获的释放帧，再按 Tab。
+        mesh::enter(&mut app, node);
+        start_first_change(&mut app, node, MeshEditAction::Surface(MeshSurfaceAction::NewMaterial));
+        wait_for_confirmation(&mut app, node);
+        assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
+        assert!(project_close_snapshot(app.world()).blocked.is_some_and(|message| message.contains(&reason)));
+        assert_eq!(take_scene_source_close_failure(app.world_mut()), Some(reason));
+        assert!(take_scene_source_close_failure(app.world_mut()).is_none());
+    }
+
     #[test]
     fn launch_waits_across_deferred_scene_save_and_cancels_on_rejected_confirmation() {
         use bevy::ecs::system::RunSystemOnce;
@@ -614,9 +664,12 @@ mod tests {
             world.run_system_once(finish_scene_document_close).unwrap();
             assert!(world.resource::<SceneDocuments>().contains(&map));
             assert!(world.resource::<SceneEditorState>().scene_switch_confirmation.is_none());
+            let failures = crate::standalone::mesh_failure_revision(world);
             if stale { world.resource_mut::<EditorAuthoringSession>().revision += 1; }
             wait_for_confirmation(&mut app, node);
             let world = app.world_mut();
+            assert_eq!(crate::standalone::mesh_failure_revision(world), failures + u64::from(stale),
+                "发送和接收同一失败回执只能记一次");
             world.run_system_once(finish_scene_document_close).unwrap();
             if stale {
                 // 拒收只撤掉这次点击；旧错误仍可提示，但不能吞掉再次点击。
@@ -712,8 +765,7 @@ mod tests {
         assert!(!app.world().resource::<SceneEditorState>().save_requested);
     }
 
-    fn deferred_file_play(conflict: bool, during_write: bool) -> (App, Entity) {
-        use bevy::ecs::system::RunSystemOnce;
+    fn queue_file_material_save() -> (App, Entity, Arc<AnimationDocument>) {
         use feathrise_editor_animation_model::data::MeshSurfaceEdit;
         let (mut app, node, before) = file_commands_app();
         let original = before.clone();
@@ -733,6 +785,28 @@ mod tests {
         assert!(app.world().resource::<AnimationEditorState>().busy());
         assert!(app.world().resource::<SceneEditorState>().status.contains("正在提交"));
         request_file_save(app.world_mut());
+        (app, node, before)
+    }
+
+    fn install_file_drive(app: &mut App) {
+        feathrise_editor_animation::test_support::install_document_drive(app);
+        // 生产驱动属于 Tasks，实际按钮和鼠标收口均在它之前，宿主发布在它之后。
+        app.configure_sets(Update, feathrise_editor_animation_model::assembly::AnimationSystems::Drive
+            .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard));
+    }
+
+    fn wait_for_file_drive(app: &mut App, node: Entity, waiting: impl Fn(&World) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while waiting(app.world()) {
+            assert!(Instant::now() < deadline, "{}", app.world().resource::<AnimationEditorState>().status);
+            fixture::step(app, node, Vec2::ZERO);
+            std::thread::yield_now();
+        }
+    }
+
+    fn deferred_file_play(conflict: bool, during_write: bool) -> (App, Entity) {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut app, node, before) = queue_file_material_save();
         if during_write {
             install_standalone(&mut app, false);
             app.add_systems(Update, crate::ui::systems::toggle_scene_editor
@@ -744,19 +818,12 @@ mod tests {
         }
         // 确认和保存分属不同任务。原文件在预约后被外部替换时，不能把旧盘或已失败的保存交给试玩。
         if conflict { std::fs::write(before.source_path(), b"external replacement").unwrap(); }
-        feathrise_editor_animation::test_support::install_document_drive(&mut app);
-        // 生产驱动属于 Tasks，实际按钮和鼠标收口均在它之前，宿主发布在它之后。
-        app.configure_sets(Update, feathrise_editor_animation_model::assembly::AnimationSystems::Drive
-            .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard));
+        install_file_drive(&mut app);
         let mut accepted = true;
         if during_write {
             use crate::resources::SceneEditorNumericScrubMouseGuard;
             // 交接之后到达的点击仍须遵守上一帧的静默门，不能穿透或伪造启动成功。
-            while app.world().resource::<AnimationEditorState>().saving_source().is_none() {
-                assert!(Instant::now() < deadline, "{}", app.world().resource::<AnimationEditorState>().status);
-                fixture::step(&mut app, node, Vec2::ZERO);
-                std::thread::yield_now();
-            }
+            wait_for_file_drive(&mut app, node, |world| world.resource::<AnimationEditorState>().saving_source().is_none());
             let world = app.world_mut();
             let mesh = world.resource::<MeshEditState>();
             let blocked = world.resource::<SceneEditorNumericScrubMouseGuard>().blocked() && !mesh.moving() && !mesh.confirming();
@@ -779,11 +846,8 @@ mod tests {
             assert!(world.resource::<Messages<RunSavedProject>>().is_empty());
             if accepted && world.resource::<AnimationEditorState>().saved_play_pending() { assert_play_waits_for_save(world); }
         }
-        while app.world().resource::<MeshEditState>().confirming() || app.world().resource::<AnimationEditorState>().busy() {
-            assert!(Instant::now() < deadline, "{}", app.world().resource::<AnimationEditorState>().status);
-            fixture::step(&mut app, node, Vec2::ZERO);
-            std::thread::yield_now();
-        }
+        wait_for_file_drive(&mut app, node, |world| world.resource::<MeshEditState>().confirming()
+            || world.resource::<AnimationEditorState>().busy());
         let editor = app.world().resource::<AnimationEditorState>();
         let session = editor.current().unwrap();
         assert_eq!(session.cursor, 1, "{}", editor.status);
@@ -843,9 +907,7 @@ mod tests {
         let (mut app, node) = if previous { deferred_file_play(false, false) } else {
             let (mut app, node, _) = file_commands_app();
             install_standalone(&mut app, false);
-            feathrise_editor_animation::test_support::install_document_drive(&mut app);
-            app.configure_sets(Update, feathrise_editor_animation_model::assembly::AnimationSystems::Drive
-                .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard));
+            install_file_drive(&mut app);
             (app, node)
         };
         let world = app.world_mut();
@@ -868,9 +930,7 @@ mod tests {
             });
             id
         };
-        world.run_system_once(|mut request: crate::standalone::StandalonePlayRequest, mut editor: ResMut<SceneEditorState>| {
-            assert!(request.request(&mut editor));
-        }).unwrap();
+        request_standalone_play(world);
         world.run_system_once(publish_saved_play).unwrap();
         let launched = world.resource_mut::<Messages<RunSavedProject>>().drain().count();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -885,6 +945,52 @@ mod tests {
         assert!(!state.selection_written);
         app.world_mut().run_system_once(publish_saved_play).unwrap();
         launched + app.world().resource::<Messages<RunSavedProject>>().len()
+    }
+
+    #[test]
+    fn parallel_file_save_cannot_authorize_launch_for_a_replaced_scene_session() {
+        use bevy::ecs::system::RunSystemOnce;
+        use crate::ui::scene_documents::SceneDocuments;
+        use feathrise_scene_content::SceneId;
+
+        for (preview, reopen) in [(false, false), (true, true)] {
+            let (mut app, node, before) = queue_file_material_save();
+            install_standalone(&mut app, preview);
+            install_file_drive(&mut app);
+            wait_for_file_drive(&mut app, node, |world| world.resource::<AnimationEditorState>().saving_source().is_none());
+            let world = app.world_mut();
+            let original = world.resource::<SceneEditorState>().selected_scene_id.clone().unwrap();
+            world.init_resource::<SceneDocuments>();
+            world.resource_mut::<SceneDocuments>().upsert(original.clone(), "原场景".into(), true);
+            // 原标签此前已有保存，新会话从零开始。本次请求期间不注入任何成功回执。
+            world.resource_mut::<EditorAuthoringSession>().successful_save_sequence = 7;
+            world.resource_mut::<SceneEditorState>().save_requested = true;
+            request_standalone_play(world);
+            assert_play_waits_for_save(world);
+
+            // 场景保存未成功，独立 GLB 还在写入。切换和同名重开均不能凭另一会话的序号放行。
+            let next = if reopen { original.clone() } else { SceneId::parse("another-scene").unwrap() };
+            let mut tabs = world.resource_mut::<SceneDocuments>();
+            if reopen { tabs.end_session(&original).unwrap(); }
+            tabs.upsert(next.clone(), "新会话".into(), false);
+            let mut editor = world.resource_mut::<SceneEditorState>();
+            editor.selected_scene_id = Some(next.clone());
+            editor.save_requested = false;
+            let mut draft = world.resource_mut::<EditorAuthoringSession>().draft.take().unwrap();
+            draft.scene_id = next.clone();
+            draft.manifest.id = next;
+            world.insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() });
+            if !reopen {
+                world.run_system_once(publish_saved_play).unwrap();
+                assert!(world.resource::<StandaloneEditorMode>().pending_launch_revision().is_none());
+            }
+            wait_for_file_drive(&mut app, node, |world| world.resource::<AnimationEditorState>().busy());
+            let saved = AnimationDocument::load(before.source_path()).unwrap();
+            assert_eq!(saved.material_count(), before.material_count() + 1);
+            app.world_mut().run_system_once(publish_saved_play).unwrap();
+            assert!(app.world().resource::<StandaloneEditorMode>().pending_launch_revision().is_none());
+            assert!(app.world().resource::<Messages<RunSavedProject>>().is_empty());
+        }
     }
 
     #[test]

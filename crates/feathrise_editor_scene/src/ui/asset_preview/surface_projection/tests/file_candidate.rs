@@ -113,3 +113,60 @@ fn real_flush_during_missing_proof_keeps_unrelated_changes_and_rejects_source_ch
     }
     assert!(app.world().resource::<MeshAssetVersions>().pair(source_mesh.id(), loaded.id()).is_none());
 }
+
+/// 真实 Assets 和事件屏障，多个图元故意共用同一网格，检查每份引用都能归还。
+fn static_group(app: &mut App, count: usize) -> (SurfaceProjection, Handle<Mesh>) {
+    let world = app.world_mut();
+    let handle = world.resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+    let node = world.spawn_empty().id();
+    for index in 0..count {
+        let visibility = if count == 2 && index == 1 { Visibility::Visible } else { Visibility::Inherited };
+        world.spawn((Mesh3d(handle.clone()), MeshMaterial3d::<StandardMaterial>::default(),
+            EmbeddedPrimitive { index, material: None, inverted: false }, ChildOf(node), visibility));
+    }
+    let mut base = NodeSurfaces::begin_file(world, node).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !base.wrap_step(app.world_mut()).unwrap() {
+        assert!(Instant::now() < deadline, "文件原件的资产事件未收口");
+        app.update();
+    }
+    let mut surface = SurfaceProjection { base: Some(base), ..default() };
+    assert!(displayed_assets_ready(app.world_mut(), &mut surface, group_watch::Check::Authorize));
+    (surface, handle)
+}
+
+#[test]
+fn static_file_rejects_same_handle_mesh_writes_and_unwatches_shared_sources() {
+    let (mut app, _asset, _mesh) = test_glb::loaded();
+    for count in [1, 2] {
+        let (mut surface, handle) = static_group(&mut app, count);
+        {
+            let mut assets = app.world_mut().resource_mut::<Assets<Mesh>>();
+            let mut mesh = assets.get_mut(&handle).unwrap();
+            let bevy::mesh::VertexAttributeValues::Float32x3(points) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION).unwrap()
+                else { panic!("立方体必须包含位置数据"); };
+            points[0][0] += 0.2;
+        }
+        assert!(!displayed_assets_ready(app.world_mut(), &mut surface, group_watch::Check::Authorize));
+        assert!(!surface.baseline_failed, "事件未收口时只等待");
+        app.update();
+        assert!(!displayed_assets_ready(app.world_mut(), &mut surface, group_watch::Check::Authorize));
+        assert!(surface.baseline_failed, "真实改写应拒绝原有凭据");
+        assert!(surface.base.as_mut().unwrap().unwrap_step(app.world_mut()));
+        app.update();
+        assert!(app.world().resource::<MeshAssetVersions>().pair(handle.id(), handle.id()).is_none());
+    }
+}
+
+#[test]
+fn externally_destroyed_file_group_retires_its_watches_in_batches() {
+    let (mut app, _asset, _mesh) = test_glb::loaded();
+    let (surface, handle) = static_group(&mut app, BUDGET + 1);
+    let group = surface.base.as_ref().unwrap().group;
+    app.world_mut().entity_mut(group).insert(bevy::ecs::entity_disabling::Disabled);
+    app.world_mut().despawn(group);
+    app.update();
+    assert!(app.world().resource::<MeshAssetVersions>().pair(handle.id(), handle.id()).is_some());
+    app.update();
+    assert!(app.world().resource::<MeshAssetVersions>().pair(handle.id(), handle.id()).is_none());
+}

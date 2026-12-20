@@ -437,7 +437,21 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
             indexing_placement,
         )
     };
+    let scene_selection_current = |target: &NativeTarget| match &target.origin {
+        NativeOrigin::Scene { object, .. } => match &object.key {
+            crate::ui::scene_context_menu::SceneObjectKey::Placement { mesh: Some(_), .. } =>
+                scene_selection.as_ref().zip(session.draft.as_ref()).is_some_and(|(selection, draft)|
+                    object.scene_id == draft.scene_id && target.origin.keeps_selection(selection, &draft.source_glb_edits, None)),
+            crate::ui::scene_context_menu::SceneObjectKey::Placement { id, mesh: None, .. } =>
+                scene_placement.as_ref() == Some(id),
+            _ => false,
+        },
+        _ => false,
+    };
     let mut state = inputs.p1();
+    let waiting_on_scene = native_frame.is_none() && matches!(&state.target,
+        Some(EditTarget::Native(target)) if scene_selection_current(target));
+    state.overlay_blocked = !frame.allows_overlay(&state, editor, waiting_on_scene);
     if let Some(textures) = owners.p1().textures.as_mut() {
         for picked in textures.read() { state.surface.collect_texture(picked); }
     }
@@ -553,6 +567,10 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         }
         if state.committing() {
             owners.p1().advance_commit(&mut state, &mut world, &mut session, editor);
+            // 场景源可能先于输入接管新版本。收到本笔回执的同一帧即可继续绘制原落点。
+            if state.overlay_blocked && state.confirmed_overlay.is_some() {
+                state.overlay_blocked = !frame.allows_overlay(&state, editor, waiting_on_scene);
+            }
             return;
         }
         request = request.filter(|r| matches!(r, MeshEditAction::Cancel | MeshEditAction::Confirm));
@@ -638,17 +656,6 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
             "焦点 {window_focused}，上下文 {context_ready}，可用 {available}，画布 {pointer_over_viewport}，界面遮挡 {pointer_over_ui}，光标 {cursor:?}，释放占用 {release_was_captured}，类型 {:?}，选区 {}，来源帧(投影,忙) {frame:?}，目标同版 {same_target:?}",
             state.kind, state.selected_count());
     }
-    let scene_selection_current = |target: &NativeTarget| match &target.origin {
-        NativeOrigin::Scene { object, .. } => match &object.key {
-            crate::ui::scene_context_menu::SceneObjectKey::Placement { mesh: Some(_), .. } =>
-                scene_selection.as_ref().zip(session.draft.as_ref()).is_some_and(|(selection, draft)|
-                    object.scene_id == draft.scene_id && target.origin.keeps_selection(selection, &draft.source_glb_edits, None)),
-            crate::ui::scene_context_menu::SceneObjectKey::Placement { id, mesh: None, .. } =>
-                scene_placement.as_ref() == Some(id),
-            _ => false,
-        },
-        _ => false,
-    };
     let builtin = state.scene_document.as_ref().and_then(|scene| scene.input.builtin());
     // 收放右栏或拖动分隔条只暂时占用鼠标。保留空闲网格的选区，仍核对文档、目标和模式。
     let pause_for_layout = layout_owns_mouse && !state.moving() && !state.surface.paint.drawing();
@@ -692,7 +699,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
                 } else {
                     native_frame.is_some_and(|frame| frame.node == target.node && target.origin.same_target(&frame.origin))
                         // 撤销首次表面修改后已是内置对象，同名选择不能再替代原生来源票据。
-                        || native_frame.is_none() && selected.is_none() && scene_selection_current(target)
+                        || selected.is_none() && waiting_on_scene
                 },
             }))
     {
@@ -751,11 +758,8 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
             state.cancel_selection();
             state.release_capture = true;
             editor.status = "窗口失焦，已取消等待中的选区操作".into();
-        } else if state.boxing() || state.jobs.waiting() == Some(JobKind::BoxSelection) {
-            if let Some(selection) = state.box_selection.take() {
-                state.selected = selection.before;
-            }
-            state.jobs.cancel();
+        } else if let Some(selection) = state.box_selection.take() {
+            state.selected = selection.before;
             state.release_capture = true;
             editor.status = "已取消框选，保留原选择".into();
         }
@@ -847,8 +851,8 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
             // 进入阶段的后台网格读取不能被就绪门取消；换代后先认领新目标，再等待显示票据。
             if state.movement.is_some() { cancel_move(&mut state, &mut world); }
             if let Some(selection) = state.box_selection.take() { state.selected = selection.before; }
-            if state.jobs.waiting() == Some(JobKind::BoxSelection) { state.jobs.cancel(); }
-            if matches!(frame.projection, Projection::Failed(_)) || keyboard.just_pressed(KeyCode::Escape)
+            if state.pending_selection.as_ref().is_some_and(|pending| pending.boxed())
+                || matches!(frame.projection, Projection::Failed(_)) || keyboard.just_pressed(KeyCode::Escape)
                 || mouse.any_just_pressed([MouseButton::Middle, MouseButton::Right]) || request == Some(MeshEditAction::Cancel) {
                 state.cancel_selection();
             }

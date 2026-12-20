@@ -807,11 +807,12 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         steps.push(json!({"stage":"keep_vertex_wire_on_release","passed":true,"vertex":vertex,
             "target":startup["wire_target"],"frames":frames,"confirming_frames":confirming,"lines":lines}));
         let handles = startup["handle_frames"].as_u64().ok_or("缺少逐帧变换轴记录")?;
-        if handles != frames + 1 || !startup["handle_before"].is_array() || !startup["handle_handoff"].is_array() {
+        let drawn = startup["drawn_axes"].as_u64().ok_or("缺少实际绘制的移动轴记录")?;
+        if drawn != 0b111 || handles != frames + 1 || !startup["handle_before"].is_array() || !startup["handle_handoff"].is_array() {
             return Err("三色变换轴未覆盖松手前预览、确认和正式网格接手".into());
         }
         steps.push(json!({"stage":"keep_vertex_axes_on_release","passed":true,"vertex":vertex,
-            "frames_including_preview":handles,"preview":startup["handle_before"],"handoff":startup["handle_handoff"]}));
+            "frames_including_preview":handles,"drawn_axes":drawn,"preview":startup["handle_before"],"handoff":startup["handle_handoff"]}));
         if mode == "mesh-drag-save" && (startup["shortcut_sequence"] != proof["original_save_sequence"]
             || startup["shortcut_sequence"].as_u64().and_then(|n| n.checked_add(1)) != proof["successful_save_sequence"].as_u64())
         {

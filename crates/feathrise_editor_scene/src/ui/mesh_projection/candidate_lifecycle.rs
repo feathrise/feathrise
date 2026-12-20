@@ -786,7 +786,7 @@ mod tests {
             Transform::IDENTITY, Visibility::Inherited, bounds,
             CandidatePrimitive { group: surface.group }, CandidateSource { group: surface.group, original: source },
             ChildOf(surface.group))).id();
-        super::super::group_watch::track(world, surface.group, child);
+        super::super::group_watch::track(world, surface.group, child, None);
         surface.prepared = true;
         surface.proof.items.insert(0, PrimitiveEvidence {
             source, source_mesh: mesh.clone(), child: Some(child), index: 0, mesh, preview: None, bounds, versions,

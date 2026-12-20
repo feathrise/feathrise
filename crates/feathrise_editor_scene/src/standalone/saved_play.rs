@@ -1,14 +1,38 @@
 //! 保存后试玩的只读提交门；只检查原文件写入/发布槽，不因未保存草稿或只读检查阻止试玩。
 
 use crate::{authoring, resources, ui};
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_editor_animation_model::resources::AnimationEditorState;
+use super::resources::SceneSaveWait;
+
+#[derive(SystemParam)]
+pub(crate) struct PlaySaveInputs<'w> {
+    session: Option<Res<'w, authoring::EditorAuthoringSession>>,
+    tabs: Option<Res<'w, ui::scene_documents::SceneDocuments>>,
+    pub(super) animation: Option<Res<'w, AnimationEditorState>>,
+    editing: Option<Res<'w, ui::scene_source_glb::Editing>>,
+}
+
+/// 工程 3D 接手启动请求后还会等待画面同步。宿主仅观察等待期间新增的失败，不消费关闭回执。
+pub fn mesh_failure_revision(world: &World) -> u64 {
+    world.get_resource::<ui::scene_source_glb::Editing>().map_or(0, |edit| edit.failure_revision())
+}
 
 impl super::StandaloneEditorMode {
     /// 输入和发布共用同一笔等待。网格入栈前只持有预约，入栈后交给原文档，未请求保存的草稿不会写盘。
     pub(super) fn wait_for_save(&mut self, editor: &mut resources::SceneEditorState,
-        session: Option<&authoring::EditorAuthoringSession>, animation: Option<&AnimationEditorState>,
+        inputs: &PlaySaveInputs,
         mesh: Option<&authoring::mesh_edit::MeshEditState>, preview: bool) -> bool {
+        if preview && !self.embedded_playing() {
+            let revision = inputs.editing.as_ref().map_or(0, |edit| edit.failure_revision());
+            if *self.waiting_preview_failure_revision.get_or_insert(revision) != revision {
+                self.cancel_waiting();
+                editor.status = "等待预览期间网格确认失败，已取消本次预览".into();
+                return true;
+            }
+        }
+        let session = inputs.session.as_deref();
+        let animation = inputs.animation.as_deref();
         let deferred = mesh.filter(|mesh| mesh.save_deferred());
         let file = deferred.and_then(|mesh| mesh.deferred_file_save());
         let waiting_file = file.or_else(|| animation.and_then(AnimationEditorState::requested_save_source));
@@ -20,8 +44,23 @@ impl super::StandaloneEditorMode {
         }
         let waiting_scene = editor.save_requested || session.is_some_and(|session| session.saving)
             || deferred.is_some() && file.is_none();
+        let tabs = inputs.tabs.as_deref();
         if waiting_scene && let Some(session) = session {
-            self.waiting_save_sequence.get_or_insert(session.successful_save_sequence);
+            self.waiting_scene_save.get_or_insert_with(|| SceneSaveWait::capture(session, tabs));
+        }
+        if let Some(wait) = self.waiting_scene_save.as_mut() {
+            let Some(session) = session.filter(|session| wait.current(editor, session, tabs)) else {
+                self.cancel_waiting();
+                editor.status = "原场景保存会话已变化，本次运行已取消".into();
+                return true;
+            };
+            if waiting_scene {
+                wait.track_pending(session);
+            } else if !wait.succeeded(session) {
+                self.cancel_waiting();
+                editor.status = "保存尚未成功，本次运行已取消；作者草稿及历史保留，请确认保存结果".into();
+                return true;
+            }
         }
         if !waiting_scene && waiting_file.is_none() { return false; }
         editor.status = if preview {

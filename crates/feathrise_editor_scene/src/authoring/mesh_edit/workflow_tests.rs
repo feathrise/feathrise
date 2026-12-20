@@ -37,6 +37,41 @@ fn outer_face(app: &App, axis: Vec3) -> usize {
 }
 
 #[test]
+fn new_edit_replaces_redo_before_and_after_scene_conversion() {
+    for steps in [1, 2] {
+        let (mut app, _, node) = app();
+        enter(&mut app, node);
+        let translate = |app: &mut App, offset| {
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+            run_mesh_action(app, node, MeshEditAction::SelectAll);
+            let end = Vec2::new(offset, 0.);
+            for (key, cursor) in [(KeyCode::KeyG, Vec2::ZERO), (KeyCode::KeyX, end), (KeyCode::Enter, end)] {
+                press(app, key);
+                fixture::step(app, node, cursor);
+            }
+            step_until_ready(app, node, end);
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        };
+        for n in 1..=steps {
+            translate(&mut app, 0.025 * n as f32);
+            assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), n);
+        }
+        // 一笔退回内置配方，两笔则仍是原生场景节点。之后的空移动必须保留真正的重做记录。
+        install_history(&mut app);
+        app.world_mut().resource_mut::<SceneEditorState>().undo_requested = true;
+        crate::authoring::drive_undo_redo_to_completion(&mut app);
+        step_until_ready(&mut app, node, Vec2::ZERO);
+        assert_eq!(app.world().resource::<EditorAuthoringSession>().redo.len(), 1);
+        translate(&mut app, 0.);
+        assert_eq!(app.world().resource::<EditorAuthoringSession>().redo.len(), 1, "空操作不能截断历史");
+        translate(&mut app, -0.04);
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert_eq!(session.undo.len(), steps, "{}", app.world().resource::<SceneEditorState>().status);
+        assert!(session.redo.is_empty(), "第 {steps} 笔采用了新分支，旧重做不能再覆盖它");
+    }
+}
+
+#[test]
 fn selected_quad_retopology_preserves_the_boundary_and_commits_once() {
     let (mut app, _, node) = ortho_app();
     enter(&mut app, node);

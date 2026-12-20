@@ -99,6 +99,7 @@ struct ReceiptGuard {
 struct Pending {
     scene: SceneId,
     revision: u64,
+    failure_revision: u64,
     before: SourceGlbEdits,
     task: Task<Prepared>,
     cleaning_materials: bool,
@@ -108,13 +109,23 @@ struct Pending {
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct Editing(Option<Pending>, Option<String>);
+pub(crate) struct Editing(Option<Pending>, MeshFailures);
+
+#[derive(Default)]
+struct MeshFailures {
+    revision: u64,
+    close: Option<String>,
+}
 
 impl Editing {
-    /// 场景源、首次内置转换和独立文件共享工程关闭失败回执。下次成功提交或宿主确认后清除。
-    pub(crate) fn finish_mesh_commit(&mut self, error: Option<&str>) {
-        self.1 = error.map(str::to_owned);
+    /// 工程关闭由宿主逐次确认。另一份文件成功、普通源请求和预览检查都不能替它签收。
+    pub(crate) fn record_mesh_failure(&mut self, reason: &str) {
+        self.1.revision = self.1.revision.wrapping_add(1);
+        self.1.close = Some(reason.to_owned());
     }
+
+    /// 预览只关心受理后发生的新失败。关闭确认取走说明也不改变这个序号。
+    pub(crate) fn failure_revision(&self) -> u64 { self.1.revision }
 }
 
 pub(crate) fn preparing_file_write(world: &World, path: &Path) -> bool {
@@ -124,11 +135,11 @@ pub(crate) fn preparing_file_write(world: &World, path: &Path) -> bool {
 }
 
 pub(crate) fn confirmed_failure(world: &World) -> Option<&str> {
-    world.get_resource::<Editing>()?.1.as_deref()
+    world.get_resource::<Editing>()?.1.close.as_deref()
 }
 
 pub(crate) fn take_confirmed_failure(world: &mut World) -> Option<String> {
-    world.get_resource_mut::<Editing>()?.1.take()
+    world.get_resource_mut::<Editing>()?.1.close.take()
 }
 
 pub(crate) fn install(app: &mut App) {
@@ -172,7 +183,7 @@ fn reject_receipt(guard: ReceiptGuard, reason: &str, receipts: &mut MessageWrite
     receipts.write(SourceGlbReceipt { id: guard.id, result: Err(reason.into()) });
     // 原请求仍需销账，迟到的拒收不接管新场景的关闭、切换和错误提示。
     if editor.selected_scene_id.as_ref().is_some_and(|scene| scene != &guard.target.scene_id) { return; }
-    editing.finish_mesh_commit(Some(reason));
+    editing.record_mesh_failure(reason);
     preserve_confirmed_failure(editor, reason);
 }
 
@@ -334,8 +345,8 @@ mod receipt_tests {
             let _ = wait.recv();
             Err("另一笔源事务失败".to_owned())
         });
-        app.insert_resource(Editing(Some(Pending { scene, revision: 0, before: SourceGlbEdits::default(), paths: default(), coupled: None,
-            task, cleaning_materials: false, receipt: None }), None));
+        app.insert_resource(Editing(Some(Pending { scene, revision: 0, failure_revision: 0, before: SourceGlbEdits::default(), paths: default(), coupled: None,
+            task, cleaning_materials: false, receipt: None }), default()));
         app.world_mut().resource_mut::<EditorAuthoringSession>().source_glb_busy = true;
         {
             let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
@@ -387,9 +398,9 @@ mod receipt_tests {
             .init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
             .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
             .init_resource::<crate::authoring::AuthoringRetirement>()
-            .insert_resource(Editing(Some(Pending { scene: scene.clone(), revision: 0,
+            .insert_resource(Editing(Some(Pending { scene: scene.clone(), revision: 0, failure_revision: 0,
                 before: draft.source_glb_edits.clone(), paths: default(), coupled: None,
-                task, cleaning_materials: false, receipt: None }), None))
+                task, cleaning_materials: false, receipt: None }), default()))
             .insert_resource(EditorAuthoringSession { draft: Some(draft), source_glb_busy: true, ..default() })
             .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(scene.clone()), ..default() })
             .add_message::<SourceGlbRequest>().add_message::<SourceGlbReceipt>()
@@ -425,11 +436,9 @@ fn advance(
     mut scene_tabs: Option<ResMut<crate::ui::scene_documents::SceneDocuments>>,
 ) {
     let mut request = None;
-    let mut rejected_confirmed = false;
     for next in requests.read().cloned() {
         if let Some(guard) = request.replace(next).as_ref().and_then(SourceGlbRequest::receipt) {
             reject_receipt(guard, "已有更新的源 GLB 请求", &mut receipts, &mut editing, &mut editor);
-            rejected_confirmed = true;
         }
     }
     if editing.0.is_some() {
@@ -491,9 +500,9 @@ fn advance(
                         bytes,
                         coupled,
                     };
-                    let mut retired = Vec::new();
-                    session.push_bounded_history_retiring(command, &mut retired);
-                    retirement.push(retired);
+                    // 仅成功采用的修改终止旧重做分支。空操作和拒收都保留原游标。
+                    let retired = session.push_history_branch(command);
+                    if !retired.is_empty() { retirement.push(retired); }
                     session.mark_changed(&mut editor);
                     editor.status = status.unwrap_or_else(|| "源 GLB 草稿已修改，保存场景将写回源文件".into());
                     if let Some(guard) = pending.receipt {
@@ -513,7 +522,8 @@ fn advance(
                 }
             }
         }
-        if let Some(reason) = editing.1.as_deref() && editor.selected_scene_id.as_ref() == Some(&pending.scene) {
+        if pending.failure_revision != editing.failure_revision() && let Some(reason) = editing.1.close.as_deref()
+            && editor.selected_scene_id.as_ref() == Some(&pending.scene) {
             // 在途旧事务只恢复新手势的失败提示，不得重复取消用户刚重新发起的请求。
             editor.status = format!("未采用网格修改：{reason}");
         }
@@ -526,7 +536,6 @@ fn advance(
         reject_receipt(receipt.expect("已核对回执"), "场景或源 GLB 目标已变化", &mut receipts, &mut editing, &mut editor);
         return;
     }
-    if request.is_some() && !rejected_confirmed { editing.1 = None; } // 新手势不能抹掉同帧另一笔确认失败。
     let menu_request = menu
         .as_ref()
         .and_then(|menu| menu.ready.as_ref())
@@ -652,6 +661,7 @@ fn advance(
     editing.0 = Some(Pending {
         scene: draft.scene_id.clone(),
         revision: session.revision,
+        failure_revision: editing.failure_revision(),
         before,
         task,
         cleaning_materials,

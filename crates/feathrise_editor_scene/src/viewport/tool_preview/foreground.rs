@@ -21,21 +21,32 @@ use feathrise_author_tools::TransformPreview;
 
 #[derive(Clone, Default, Resource, ExtractResource)]
 #[extract_app(RenderApp)]
-pub(crate) struct Foreground(Vec<[f32; 13]>, Option<ViewportHost>);
+pub(crate) struct Foreground {
+    vertices: Vec<[f32; 13]>,
+    host: Option<ViewportHost>,
+    /// 实窗验收只跟踪指定工具条目的箭头。切帧或清空前景时证据一同失效。
+    #[cfg(feature = "validation")]
+    pub(crate) move_sample: Option<(usize, u8)>,
+}
 
 impl Foreground {
-    pub(crate) fn vertex_count(&self) -> usize { self.0.len() }
+    pub(crate) fn vertex_count(&self) -> usize { self.vertices.len() }
 
-    pub(crate) fn clear(&mut self) { self.0.clear(); self.1 = None; }
+    pub(crate) fn clear(&mut self) {
+        self.vertices.clear();
+        self.host = None;
+        #[cfg(feature = "validation")]
+        { self.move_sample = None; }
+    }
 
     /// 本帧的画布坐标只属于一个宿主，不能叠到同时存在的另一个视口。
-    pub(crate) fn set_host(&mut self, host: ViewportHost) { self.1 = Some(host); }
+    pub(crate) fn set_host(&mut self, host: ViewportHost) { self.host = Some(host); }
 
-    pub(crate) fn canvas(&mut self, size: Vec2) -> Canvas<'_> { Canvas { vertices: &mut self.0, size } }
+    pub(crate) fn canvas(&mut self, size: Vec2) -> Canvas<'_> { Canvas { vertices: &mut self.vertices, size } }
 
     #[cfg(test)]
     pub(crate) fn contains_viewport_guide(&self) -> bool {
-        self.0.iter().any(|vertex| vertex[0].abs() > 1. || vertex[1].abs() > 1.)
+        self.vertices.iter().any(|vertex| vertex[0].abs() > 1. || vertex[1].abs() > 1.)
     }
 }
 
@@ -161,7 +172,7 @@ pub(super) fn draw_scale_center(foreground: &mut Foreground, camera: MoveCamera,
         Vec3::from_array(up) * half_size, |a, b| canvas.world_line(camera, a, b, 2., tint));
 }
 
-pub(super) fn draw_move(foreground: &mut Foreground, camera: MoveCamera, handle: &TransformPreview) {
+pub(super) fn draw_move(foreground: &mut Foreground, camera: MoveCamera, handle: &TransformPreview, _item: usize) {
     let TransformPreview::Move {
         origin, length, axes, active_axes, plane, plane_active, plane_cross,
         plane_color, color_active, axis_colors, anchor, marker_radius, ..
@@ -169,6 +180,8 @@ pub(super) fn draw_move(foreground: &mut Foreground, camera: MoveCamera, handle:
     let origin = Vec3::from_array(origin);
     let mut canvas = foreground.canvas(camera.size * camera.inverse_scale);
     let active = Color::from(LinearRgba::from_f32_array(color_active));
+    #[cfg(feature = "validation")]
+    let mut drawn = 0;
     for axis in MoveAxis::ALL {
         let bit = 1 << axis.index();
         if axes & bit == 0 { continue; }
@@ -176,8 +189,13 @@ pub(super) fn draw_move(foreground: &mut Foreground, camera: MoveCamera, handle:
         let [start, tip, left, right] = arrow.screen;
         let tint = if active_axes & bit != 0 { active } else { LinearRgba::from_f32_array(axis_colors[axis.index()]).into() };
         // 对象、网格与动画共用实心箭头，工程 3D 仍通过同一语义包读取姿态。
+        #[cfg(feature = "validation")]
+        let first = canvas.vertices.len();
         canvas.line(start, (left + right) * 0.5, 2., tint);
         canvas.triangle([tip, left, right], tint);
+        // 轴杆的两个三角形和箭头的一个三角形必须同时生成。端视退化、平面和辅助线均不计入。
+        #[cfg(feature = "validation")]
+        if canvas.vertices.len() == first + 9 { drawn |= bit; }
     }
     if plane && let Some(corners) = camera.project_quad(plane_corners(origin, length)) {
         let tint = if plane_active { active } else { LinearRgba::from_f32_array(plane_color).into() };
@@ -195,6 +213,8 @@ pub(super) fn draw_move(foreground: &mut Foreground, camera: MoveCamera, handle:
         };
         for i in 0..16 { canvas.world_line(camera, circle(i), circle(i + 1), 2., active); }
     }
+    #[cfg(feature = "validation")]
+    if let Some((item, axes)) = &mut foreground.move_sample && *item == _item { *axes = drawn; }
 }
 
 pub(super) fn install(app: &mut App) {
@@ -284,7 +304,7 @@ fn prepare(frame: Res<Foreground>, mut buffer: ResMut<ForegroundBuffer>, device:
     if !frame.is_changed() { return; }
     buffer.0.clear();
     // 只上传本帧前景投影。没有地形、对象遍历或临时网格资产。
-    for vertex in &frame.0 { buffer.0.push(*vertex); }
+    for vertex in &frame.vertices { buffer.0.push(*vertex); }
     buffer.0.write_buffer(&device, &queue);
 }
 
@@ -300,7 +320,7 @@ fn draw(
 ) {
     if buffer.0.len() == 0 { return; }
     let (target, depth, owner) = view.into_inner();
-    if owner.map_or(ViewportHost::Scene, |owner| owner.0) != frame.1.unwrap_or(ViewportHost::Scene) { return; }
+    if owner.map_or(ViewportHost::Scene, |owner| owner.0) != frame.host.unwrap_or(ViewportHost::Scene) { return; }
     let multisampled = depth.texture().sample_count() > 1;
     let key = (target.main_texture_format(), multisampled);
     let pipeline_id = variants.specialize(&cache, &pipeline, key);

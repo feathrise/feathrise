@@ -101,9 +101,6 @@ fn collect_scenes(world: &World, snapshot: &mut ProjectCloseSnapshot, items: &mu
 }
 
 fn scene_pending(world: &World, snapshot: &mut ProjectCloseSnapshot) {
-    if let Some(reason) = ui::scene_source_glb::confirmed_failure(world) {
-        snapshot.blocked(format!("已确认的网格或源 GLB 修改失败，{reason}"));
-    }
     if ui::file_manager::FileManagerState::work_pending(world) {
         snapshot.pending("文件整理任务仍在处理中，正在保留工程并等待文件回执");
     }

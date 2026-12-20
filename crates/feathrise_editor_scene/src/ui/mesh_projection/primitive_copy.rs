@@ -153,7 +153,7 @@ impl PrimitiveCopy {
             || entity.get::<Aabb>() != Some(&self.bounds)
         { return Err("候选图元在创建回调中已被修改".into()); }
         let entity = entity.id();
-        super::group_watch::track(world, group, entity);
+        super::group_watch::track(world, group, entity, None);
         if let Some(mut changes) = world.get_resource_mut::<Messages<SurfaceChange>>() {
             changes.write(SurfaceChange::Candidate(entity));
         }

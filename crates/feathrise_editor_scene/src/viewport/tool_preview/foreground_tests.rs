@@ -33,7 +33,7 @@ impl Foreground {
     /// 按实际提交的三角形采样，允许交互夹具检验特定前景笔画是否出现。
     pub(crate) fn covers_white_at(&self, canvas_size: Vec2, point: Vec2) -> bool {
         let point = point / canvas_size * Vec2::new(2., -2.);
-        self.0.chunks_exact(3).any(|triangle| {
+        self.vertices.chunks_exact(3).any(|triangle| {
             if triangle[0][5] <= 0. || triangle[0][2..5].iter().any(|&channel| channel < 0.75) {
                 return false;
             }
@@ -76,16 +76,42 @@ fn sampled_colors<const N: usize>(
 }
 
 #[test]
+#[cfg(feature = "validation")]
+fn arrow_sample_counts_only_the_requested_items_complete_axes() {
+    let camera = |pose: Transform| MoveCamera::from_projection(&Projection::default(),
+        &GlobalTransform::from(pose), SIZE, 1.).unwrap();
+    let diagonal = camera(Transform::from_xyz(3., 4., 5.).looking_at(Vec3::ZERO, Vec3::Y));
+    let top = camera(Transform::from_xyz(0., 5., 0.).looking_at(Vec3::ZERO, Vec3::Z));
+    let handle = TransformPreview::Move {
+        spatial: false, origin: [0.; 3], length: 1.0, axes: 0b111, active_axes: 0,
+        plane: true, plane_active: false, plane_cross: true, plane_color: [1.; 4],
+        color_active: [1.; 4], axis_colors: [[1.; 4]; 3], anchor: None, marker_radius: None,
+    };
+    let mut frame = Foreground::default();
+    frame.move_sample = Some((1, 0));
+    draw_move(&mut frame, top, &handle, 1);
+    assert!(frame.vertex_count() > 3 * 9, "平面和辅助线足以让前景总量误报三轴");
+    assert_eq!(frame.move_sample, Some((1, 0b101)), "俯视时 Y 轴投影退化");
+    draw_move(&mut frame, diagonal, &handle, 2);
+    assert_eq!(frame.move_sample, Some((1, 0b101)), "另一个工具不能替当前条目补齐 Y 轴");
+    frame.clear();
+    assert_eq!(frame.move_sample, None);
+    frame.move_sample = Some((0, 0));
+    draw_move(&mut frame, diagonal, &handle, 0);
+    assert_eq!(frame.move_sample, Some((0, 0b111)));
+}
+
+#[test]
 fn constraint_guide_crosses_both_viewport_edges() {
     let pose = Transform::from_xyz(0., 2., 5.).looking_at(Vec3::ZERO, Vec3::Y);
     let camera = MoveCamera::from_projection(&Projection::default(), &GlobalTransform::from(pose), SIZE, 1.).unwrap();
     let mut frame = Foreground::default();
     // 约束起点偏向一边，短箭头仍应生成贯穿视口两端的 2px 直线。
     frame.canvas(SIZE).guide(camera, Vec3::X, Vec3::X, 0.5, Color::WHITE);
-    assert_eq!(frame.0.len(), 6);
-    assert!(frame.0.iter().any(|vertex| vertex[0] < -1.));
-    assert!(frame.0.iter().any(|vertex| vertex[0] > 1.));
-    assert!(frame.0.iter().all(|vertex| (vertex[1].abs() * SIZE.y * 0.5 - 1.).abs() < 0.001));
+    assert_eq!(frame.vertex_count(), 6);
+    assert!(frame.vertices.iter().any(|vertex| vertex[0] < -1.));
+    assert!(frame.vertices.iter().any(|vertex| vertex[0] > 1.));
+    assert!(frame.vertices.iter().all(|vertex| (vertex[1].abs() * SIZE.y * 0.5 - 1.).abs() < 0.001));
 }
 
 #[test]
@@ -263,7 +289,7 @@ fn gpu_move_foreground_fills_handles_over_opaque_mesh() {
         plane: true, plane_active: false, plane_cross: false, plane_color: [0., 1., 0., 1.],
         color_active: [1., 0., 0., 0.75], axis_colors: [[0., 0., 1., 1.]; 3],
         anchor: None, marker_radius: None,
-    });
+    }, 0);
     // 红色代表悬停高亮，半透明平面为绿色。保留部分底色才算实际混合。
     let blended = |pixel: [u8; 3], previous: [u8; 3], main: usize| {
         pixel[main] > previous[main].saturating_add(24)

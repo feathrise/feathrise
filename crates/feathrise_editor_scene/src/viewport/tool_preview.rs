@@ -183,14 +183,14 @@ fn draw(
     let camera = pointer.document_host().filter(|_| frame.transforms > 0)
         .and_then(|host| pointer.current_frame(host)).map(|view| view.camera);
     use feathrise_scene::author_view::tools::{draw_brush, draw_selection, draw_transform};
-    for item in &frame.preview.items {
+    for (index, item) in frame.preview.items.iter().enumerate() {
         match item {
             AuthorTool::Brush(brush) if brush.spatial => draw_brush(&mut spatial, brush),
             AuthorTool::Brush(brush) => draw_brush(&mut gizmos, brush),
             AuthorTool::Selection(selection) => draw_selection(&mut gizmos, selection),
             AuthorTool::Transform(handle @ TransformPreview::Move { spatial: true, .. }) => draw_transform(&mut spatial, handle),
             AuthorTool::Transform(handle @ TransformPreview::Move { .. }) => match camera {
-                Some(camera) => foreground::draw_move(&mut foreground, camera, handle),
+                Some(camera) => foreground::draw_move(&mut foreground, camera, handle, index),
                 None => draw_transform(&mut transforms, handle),
             },
             AuthorTool::Transform(handle @ TransformPreview::Scale { cube: false, .. }) if let Some(camera) = camera => {

@@ -42,6 +42,15 @@ impl Plugin for ProjectSavePlugin {
 const ANIMATION_INVENTORY_PENDING: &str = "正在核对全部动画草稿";
 
 pub fn project_close_snapshot(world: &World) -> ProjectCloseSnapshot {
+    let mut snapshot = project_document_snapshot(world);
+    // 这份回执只撤销工程关闭授权。保存全部、应用代码和重新发起的预览仍按当前文档检查。
+    if let Some(reason) = ui::scene_source_glb::confirmed_failure(world) {
+        snapshot.blocked = Some(format!("已确认的网格或源 GLB 修改失败，{reason}"));
+    }
+    snapshot
+}
+
+pub fn project_document_snapshot(world: &World) -> ProjectCloseSnapshot {
     let (mut snapshot, _) = snapshot::collect(world);
     if snapshot.animation_inventory_pending {
         snapshot.pending(ANIMATION_INVENTORY_PENDING);
@@ -226,7 +235,7 @@ fn advance(world: &mut World, state: &mut ProjectSaveState) {
                 }),
                 _ => Err("场景恢复队列身份不匹配，作者草稿保留".into()),
             },
-            SaveStage::Submitted { scene_sequence } => poll(world, &active.item.target, scene_sequence),
+            SaveStage::Submitted { ref scene } => poll(world, &active.item.target, scene.as_ref()),
         };
         match result {
             Ok(false) => {
@@ -285,7 +294,7 @@ fn advance(world: &mut World, state: &mut ProjectSaveState) {
         return;
     }
     // 队列已结束还要重查全部原所有者：新脏内容、部分失败或未覆盖owner绝不冒充成功。
-    let snapshot = project_close_snapshot(world);
+    let snapshot = project_document_snapshot(world);
     if let Some(reason) = snapshot.blocked {
         state.progress = ProjectSaveProgress::Failed { detail: reason };
     } else if let Some(reason) = snapshot.pending {
@@ -318,13 +327,13 @@ fn start(world: &mut World, item: &SaveItem) -> Result<SaveStage, String> {
         SaveTarget::Building(id) => ui::building_presets::project_close::request(world, *id)?,
         target => presets::request(world, target)?,
     }
-    Ok(SaveStage::Submitted { scene_sequence: None })
+    Ok(SaveStage::Submitted { scene: None })
 }
 
-fn poll(world: &World, target: &SaveTarget, before: Option<u64>) -> Result<bool, String> {
+fn poll(world: &World, target: &SaveTarget, wait: Option<&super::resources::SceneSaveWait>) -> Result<bool, String> {
     match target {
-        SaveTarget::Scene(map) => scenes::poll(world, Some(map), before),
-        SaveTarget::GlobalEnvironment => scenes::poll(world, None, before),
+        SaveTarget::Scene(map) => scenes::poll(world, Some(map), wait),
+        SaveTarget::GlobalEnvironment => scenes::poll(world, None, wait),
         SaveTarget::Documents => ui::asset_preview::documents::project_close::poll(world),
         SaveTarget::Animation(path) => {
             ui::asset_preview::animation::project_close::poll(world, path)

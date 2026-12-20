@@ -828,3 +828,52 @@ fn disabled_original_after_reveal_releases_history_and_retires_only_the_candidat
     assert_eq!(world.get::<Mesh3d>(primitive).unwrap().0, source);
     assert!(world.resource::<mesh_asset_versions::MeshAssetVersions>().pair(source.id(), source.id()).is_none());
 }
+
+#[test]
+fn skinned_file_waits_for_mesh_events_without_a_geometry_gesture_and_reauthorizes_the_same_group() {
+    use bevy::ecs::system::RunSystemOnce;
+    use crate::ui::mesh_display::{MeshDisplay, Projection};
+
+    let fixture = Fixture::new(true);
+    let HistoryScene { mut app, before, root, source, _assets, .. } = history_scene(&fixture, true);
+    let mut edit = MeshEditState::default();
+    edit.set_model_target_for_test(before.clone(), root, 0, root, Mat4::IDENTITY);
+    app.insert_resource(edit).init_resource::<SurfaceProjection>()
+        .add_systems(Update, super::super::prepare)
+        .add_systems(PostUpdate, super::super::adopt.after(mesh_asset_versions::collect));
+    let projection = |world: &World| {
+        let preview = world.resource::<AssetPreviewState>();
+        Projection::surface(Some(preview), &before, 0, root, Mat4::IDENTITY,
+            preview.modeling_base_document(&before).is_some(), true)
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while projection(app.world()) != Projection::Ready {
+        app.update();
+        assert!(Instant::now() < deadline, "静置基准未就绪 {}", app.world().resource::<AssetPreviewState>().status);
+        std::thread::yield_now();
+    }
+    let baseline = |world: &World| world.resource::<SurfaceProjection>().baseline.as_ref().and_then(Visible::group);
+    let group = baseline(app.world()).unwrap();
+    let rejects = |display: MeshDisplay, state: Res<MeshEditState>| display.rejects_overlay(&state);
+    // UV 和笔触松手均不创建几何候选。真实写入先于输入，事件在 PostUpdate 才收口。
+    assert!(app.world().resource::<MeshEditState>().native_surface_candidate().is_none());
+    let _other = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+    super::super::verify_visible(app.world_mut());
+    assert_eq!(projection(app.world()), Projection::Assets);
+    assert_eq!(app.world().get::<Visibility>(group), Some(&Visibility::Inherited));
+    assert!(!app.world_mut().run_system_once(rejects).unwrap());
+    app.update();
+    assert_eq!(projection(app.world()), Projection::Ready);
+    assert_eq!(baseline(app.world()), Some(group));
+
+    let mut actual = positions(app.world(), &source);
+    actual[0][0] += 0.25;
+    app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&source).unwrap()
+        .insert_attribute(Mesh::ATTRIBUTE_POSITION, actual);
+    super::super::verify_visible(app.world_mut());
+    assert_eq!(projection(app.world()), Projection::Assets);
+    app.update();
+    assert!(matches!(projection(app.world()), Projection::Failed(_)));
+    assert_eq!(app.world().get::<Visibility>(group), Some(&Visibility::Hidden));
+    assert!(app.world_mut().run_system_once(rejects).unwrap(), "本帧采用失败后绘制必须立即停止");
+}

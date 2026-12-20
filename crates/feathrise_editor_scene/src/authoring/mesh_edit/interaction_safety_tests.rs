@@ -402,10 +402,31 @@ fn shift_click_during_a_dense_pick_keeps_both_points_before_move() {
     assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
 }
 
-#[test]
-fn repeated_shift_clicks_and_move_match_sequential_picks_in_a_busy_slot() {
+/// 占用现有悬停工作槽，只延迟真实选区计算，不代替计算或输入回执。
+fn hold_hover_slot(app: &mut App, hold: Arc<std::sync::atomic::AtomicBool>) {
     use super::super::jobs::{JobKind, Prepared};
     use std::{sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
+    let started = Arc::new(AtomicBool::new(false));
+    let running = started.clone();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut state = app.world_mut().resource_mut::<MeshEditState>();
+    state.jobs.submit(JobKind::Hover, move |_| {
+        running.store(true, Ordering::Release);
+        while hold.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(Prepared::Hover(None))
+    });
+    while !started.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline);
+        let _ = state.jobs.poll();
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn repeated_shift_clicks_and_move_match_sequential_picks_in_a_busy_slot() {
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     for (busy, repeat) in [(false, false), (true, false), (false, true), (true, true)] {
         let (mut app, _, node) = app_with_record(large_sheet());
@@ -422,24 +443,7 @@ fn repeated_shift_clicks_and_move_match_sequential_picks_in_a_busy_slot() {
 
         // 只占用原悬停槽，三个点击、Shift 和 G 都走真实输入系统。快组每次等待完整选区。
         let hold = Arc::new(AtomicBool::new(busy));
-        if busy {
-            let started = Arc::new(AtomicBool::new(false));
-            let (running, block) = (started.clone(), hold.clone());
-            let deadline = Instant::now() + Duration::from_secs(6);
-            let mut state = app.world_mut().resource_mut::<MeshEditState>();
-            state.jobs.submit(JobKind::Hover, move |_| {
-                running.store(true, Ordering::Release);
-                while block.load(Ordering::Acquire) && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                Ok(Prepared::Hover(None))
-            });
-            while !started.load(Ordering::Acquire) {
-                assert!(Instant::now() < deadline);
-                let _ = state.jobs.poll();
-                std::thread::yield_now();
-            }
-        }
+        if busy { hold_hover_slot(&mut app, hold.clone()); }
         for (i, cursor) in cursors.into_iter().enumerate() {
             if i == 1 { press(&mut app, KeyCode::ShiftLeft); }
             for down in [true, false] {
@@ -462,6 +466,231 @@ fn repeated_shift_clicks_and_move_match_sequential_picks_in_a_busy_slot() {
         let expected = if repeat { vec![0] } else { vec![0, second, third] };
         assert_eq!(movement.selected_elements, expected.into_iter().collect::<MeshSelection>(), "等待 {busy}，重复 {repeat}");
         assert_eq!(movement.start_cursor, Some(cursors[2]));
+    }
+}
+
+fn release_box(big: bool, kind: MeshElementKind, hold: Option<Arc<std::sync::atomic::AtomicBool>>) -> (App, Entity, MeshSelection) {
+    let (mut app, _, node) = if big { app_with_record(large_sheet()) } else { app() };
+    enter_empty(&mut app, node);
+    run_mesh_action(&mut app, node, MeshEditAction::Kind(kind));
+    run_mesh_action(&mut app, node, MeshEditAction::Tool(ViewportMode::Move));
+    let extent = Vec2::splat(0.42);
+    press(&mut app, KeyCode::KeyB);
+    fixture::step(&mut app, node, -extent);
+    mouse(&mut app, true);
+    fixture::step(&mut app, node, -extent);
+    fixture::step(&mut app, node, extent);
+    if let Some(hold) = hold { hold_hover_slot(&mut app, hold); }
+    mouse(&mut app, false);
+    fixture::step(&mut app, node, extent);
+    let state = app.world().resource::<MeshEditState>();
+    assert!(!state.boxing());
+    assert_eq!(state.pending_selection.is_some(), big);
+    let mesh = super::mesh(&app);
+    let expected = mesh.in_box(kind, fixture::camera(&app), -extent, extent, &Default::default()).unwrap();
+    assert!(expected.len() > 1);
+    if !big {
+        assert_eq!(state.selected, expected);
+        let mask = mesh.selected_vertices(kind, &expected);
+        assert_eq!(state.display_origin(&mesh), selection_center(&mesh.vertices, &mask), "松手帧应同时发布选区和手柄");
+    }
+    (app, node, expected)
+}
+
+fn start_loop_selection(ring: bool, hold: Option<Arc<std::sync::atomic::AtomicBool>>) -> (App, Entity, MeshSelection) {
+    let (mut app, _, node) = if ring { app() } else { app_with_record(large_sheet()) };
+    enter_empty(&mut app, node);
+    run_mesh_action(&mut app, node, MeshEditAction::Kind(MeshElementKind::Edge));
+    let mesh = super::mesh(&app);
+    let edge = if ring { 0 } else { (0..mesh.edges().len()).find(|&i| mesh.edge_faces(i).count() == 1).unwrap() };
+    let seeds = MeshSelection::single(edge);
+    let expected = super::super::loops::select(&mesh, &seeds, ring, &Default::default()).unwrap();
+    assert!(expected.len() > 1);
+    app.world_mut().resource_mut::<MeshEditState>().selected = seeds;
+    if let Some(hold) = hold { hold_hover_slot(&mut app, hold); }
+    request(&mut app, MeshEditAction::SelectLoop { ring });
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().pending_selection.is_some());
+    (app, node, expected)
+}
+
+fn assert_next_transform((mut app, node, expected): (App, Entity, MeshSelection), key: KeyCode, tool: MeshEditTool) {
+    use std::time::{Duration, Instant};
+    let start = Vec2::new(-0.125, 0.125);
+    let mesh = super::mesh(&app);
+    press(&mut app, key);
+    fixture::step(&mut app, node, start);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // 只等选区交接，不能额外垫一帧，让普通拾取修复本该在发布时就绪的支点。
+    while app.world().resource::<MeshEditState>().selected != expected {
+        assert!(app.world().resource::<MeshEditState>().pending_selection.is_some());
+        assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+        fixture::step(&mut app, node, Vec2::splat(0.1));
+        std::thread::yield_now();
+    }
+    let state = app.world().resource::<MeshEditState>();
+    let movement = state.movement.as_ref().expect("后续变换必须在选区发布时启动");
+    let vertices = mesh.selected_vertices(state.kind, &expected);
+    assert_eq!(movement.tool, tool);
+    assert_eq!(movement.start_cursor, Some(start));
+    assert_eq!(movement.selected_elements, expected);
+    assert_eq!(movement.selected_vertices, vertices);
+    assert_eq!(Some(movement.origin), selection_center(&mesh.vertices, &vertices));
+    assert_eq!(state.cached_origin(&mesh), Some(movement.origin));
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+}
+
+#[test]
+fn box_and_loop_publish_the_pivot_before_the_next_transform() {
+    for (key, tool) in [(KeyCode::KeyG, MeshEditTool::Move), (KeyCode::KeyR, MeshEditTool::Rotate),
+        (KeyCode::KeyS, MeshEditTool::Scale)] {
+        for big in [false, true] {
+            let kind = if key == KeyCode::KeyS { MeshElementKind::Edge } else { MeshElementKind::Vertex };
+            assert_next_transform(release_box(big, kind, None), key, tool);
+        }
+        for ring in [false, true] {
+            assert_next_transform(start_loop_selection(ring, None), key, tool);
+        }
+    }
+}
+
+#[test]
+fn shift_after_box_or_loop_extends_the_new_selection_before_move() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for boxed in [false, true] {
+        let hold = Arc::new(AtomicBool::new(true));
+        let (mut app, node, mut expected) = if boxed {
+            release_box(true, MeshElementKind::Edge, Some(hold.clone()))
+        } else {
+            start_loop_selection(true, Some(hold.clone()))
+        };
+        let mesh = super::mesh(&app);
+        let camera = fixture::camera(&app);
+        let (cursor, hit) = mesh.edges().iter().find_map(|&[a, b]| {
+            let cursor = camera.project((mesh.vertices[a] + mesh.vertices[b]) * 0.5)?;
+            let hit = mesh.pick(MeshElementKind::Edge, camera, cursor)?;
+            Some((cursor, hit))
+        }).unwrap();
+        // 松手捕获结束后，真实 Shift 点击要接在前一个未完成的结果上。
+        fixture::step(&mut app, node, cursor);
+        press(&mut app, KeyCode::ShiftLeft);
+        for down in [true, false] {
+            mouse(&mut app, down);
+            fixture::step(&mut app, node, cursor);
+        }
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ShiftLeft);
+        press(&mut app, KeyCode::KeyG);
+        fixture::step(&mut app, node, cursor);
+        hold.store(false, Ordering::Release);
+        step_until_ready(&mut app, node, cursor);
+        expected.pick(Some(hit), true);
+        let state = app.world().resource::<MeshEditState>();
+        let movement = state.movement.as_ref().expect("Shift 后应启动移动");
+        assert_eq!(movement.selected_elements, expected, "框选 {boxed}");
+        assert_eq!(movement.selected_vertices, mesh.selected_vertices(MeshElementKind::Edge, &expected));
+    }
+}
+
+#[test]
+fn cancelled_or_reframed_selection_never_moves_the_previous_elements() {
+    for camera_change in [false, true] {
+        let (mut app, node, _) = release_box(true, MeshElementKind::Vertex, None);
+        let original = app.world().resource::<MeshEditState>().selected.clone();
+        if camera_change {
+            let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+            editor.orthographic = !editor.orthographic;
+            press(&mut app, KeyCode::KeyG);
+        } else {
+            press(&mut app, KeyCode::Escape);
+        }
+        step_until_ready(&mut app, node, Vec2::splat(0.1));
+        let state = app.world().resource::<MeshEditState>();
+        assert!(state.selected.same_snapshot(&original));
+        assert!(state.pending_selection.is_none() && state.movement.is_none());
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    }
+}
+
+#[test]
+fn queued_loop_keeps_axis_and_confirmation_or_cancels_the_whole_command() {
+    use std::{sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
+    for finish in [Some(KeyCode::Escape), None, Some(KeyCode::Enter)] {
+        let hold = Arc::new(AtomicBool::new(true));
+        let (mut app, node, expected) = start_loop_selection(true, Some(hold.clone()));
+        let before = super::mesh(&app);
+        let seeds = app.world().resource::<MeshEditState>().selected.clone();
+        let end = Vec2::new(0.025, 0.);
+        for key in [KeyCode::KeyG, KeyCode::KeyX] {
+            press(&mut app, key);
+            fixture::step(&mut app, node, Vec2::ZERO);
+        }
+        let state = app.world().resource::<MeshEditState>();
+        let pending = state.pending_selection.as_ref().unwrap().transform.unwrap();
+        assert_eq!(pending.constraint, MoveConstraint::X);
+        if let Some(key) = finish { press(&mut app, key); } else {
+            let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+            editor.orthographic = !editor.orthographic;
+        }
+        fixture::step(&mut app, node, end);
+        hold.store(false, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            fixture::step(&mut app, node, Vec2::splat(-0.1));
+            if app.world().resource::<MeshEditState>().input_ready() { break; }
+            assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+            std::thread::yield_now();
+        }
+        let state = app.world().resource::<MeshEditState>();
+        let history = app.world().resource::<EditorAuthoringSession>().undo.len();
+        if finish == Some(KeyCode::Enter) {
+            assert_eq!(history, 1);
+            assert_eq!(state.selected, expected);
+            let delta = super::mesh(&app).vertices[0] - before.vertices[0];
+            assert!(delta.x.abs() > 0.001 && delta.y.abs() < 0.001 && delta.z.abs() < 0.001);
+        } else {
+            assert_eq!(history, 0);
+            assert!(state.selected.same_snapshot(&seeds));
+        }
+    }
+}
+
+#[test]
+fn locating_vertex_issues_from_face_scale_restores_the_move_tool_and_pivot() {
+    use super::super::MeshIssue;
+    use feathrise_editor_animation_model::data::MeshEditingData;
+    for big in [false, true] {
+        let (mut app, _, node) = if big { app_with_record(large_sheet()) } else { app() };
+        enter_empty(&mut app, node);
+        run_mesh_action(&mut app, node, MeshEditAction::Kind(MeshElementKind::Face));
+        run_mesh_action(&mut app, node, MeshEditAction::Tool(ViewportMode::Scale));
+        // 夹具只标记来源法线缺失，检查、选择映射和工具切换全部经过生产入口。
+        {
+            let mut state = app.world_mut().resource_mut::<MeshEditState>();
+            let Some(EditTarget::Native(target)) = state.target.as_mut() else { panic!("应已加载内置网格"); };
+            let source = Arc::make_mut(target.source.as_mut().unwrap());
+            let bad_normals = (0..source.primitives[0].0.len()).map(|i| (0, i)).collect();
+            source.editing = Arc::new(MeshEditingData { bad_normals, ..default() });
+        }
+        run_mesh_action(&mut app, node, MeshEditAction::Inspect);
+        let state = app.world().resource::<MeshEditState>();
+        assert_eq!(state.tool, ViewportMode::Scale);
+        let count = state.issue_count(MeshIssue::Normals);
+        assert!(count > 0);
+        request(&mut app, MeshEditAction::SelectIssue(MeshIssue::Normals));
+        fixture::step(&mut app, node, Vec2::ZERO);
+        let state = app.world().resource::<MeshEditState>();
+        assert_eq!(state.pending_selection.is_some(), big);
+        if big {
+            assert_eq!((state.kind, state.tool), (MeshElementKind::Face, ViewportMode::Scale));
+            step_until_ready(&mut app, node, Vec2::ZERO);
+        }
+        let state = app.world().resource::<MeshEditState>();
+        assert_eq!(state.kind, MeshElementKind::Vertex);
+        assert_eq!(state.tool, ViewportMode::Move);
+        assert_eq!(state.selected_count(), count);
+        assert!(state.transform_handles().shows(ViewportMode::Move));
+        assert!(state.display_origin(&super::mesh(&app)).is_some());
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
     }
 }
 

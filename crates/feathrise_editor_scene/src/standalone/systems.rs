@@ -1,15 +1,14 @@
 //! 原保存任务收口后才发试玩消息，失败保留编辑器；不把作者World切成游戏World。
 
 use super::{RunSavedProject, SavedPlayFeedback, StandaloneEditorMode};
-use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState};
+use crate::resources::SceneEditorState;
 use bevy::prelude::*;
 
 pub(crate) fn publish_saved_play(
     mut mode: ResMut<StandaloneEditorMode>,
     mut editor: ResMut<SceneEditorState>,
-    session: Res<EditorAuthoringSession>,
+    saves: super::saved_play::PlaySaveInputs,
     mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
-    animation: Option<Res<crate::ui::asset_preview::AnimationEditorState>>,
     launch: Option<Res<feathrise_editor_core::ProjectLaunchSettings>>,
     mut play: MessageWriter<RunSavedProject>,
 ) {
@@ -27,7 +26,7 @@ pub(crate) fn publish_saved_play(
         });
         return;
     }
-    if mode.wait_for_save(&mut editor, Some(&session), animation.as_deref(), mesh.as_deref(),
+    if mode.wait_for_save(&mut editor, &saves, mesh.as_deref(),
         launch.as_ref().is_some_and(|settings| settings.preview)) {
         return;
     }
@@ -35,15 +34,10 @@ pub(crate) fn publish_saved_play(
         editor.status = "请等待场景切换完成，再运行已保存工程".into();
         return;
     }
-    mode.pending = false;
-    let file_failed = mode.waiting_file_save.take()
-        .is_some_and(|wait| animation.as_ref().is_none_or(|state| !wait.adopted(state)));
-    if mode
-        .waiting_save_sequence
-        .take()
-        .is_some_and(|before| before == session.successful_save_sequence)
-        || file_failed
-    {
+    let file_failed = mode.waiting_file_save.as_ref()
+        .is_some_and(|wait| saves.animation.as_ref().is_none_or(|state| !wait.adopted(state)));
+    mode.cancel_waiting();
+    if file_failed {
         editor.status = "保存尚未成功，本次运行已取消；作者草稿及历史保留，请确认保存结果".into();
         return;
     }

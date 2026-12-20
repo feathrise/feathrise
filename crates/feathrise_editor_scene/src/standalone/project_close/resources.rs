@@ -81,8 +81,8 @@ pub(super) struct ActiveSave {
     pub catalog_before: Option<String>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum SaveStage {
     SelectingScene,
-    Submitted { scene_sequence: Option<u64> },
+    Submitted { scene: Option<super::super::resources::SceneSaveWait> },
 }

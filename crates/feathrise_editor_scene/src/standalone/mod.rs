@@ -76,11 +76,11 @@ pub use crate::ui::asset_preview::documents::source_location_validation::{
 pub use project_close::{
     ProjectAuthorAdapter, ProjectAuthorAdapters, ProjectAuthorDocument, ProjectAuthorSnapshot,
     ProjectCloseSaveAdapters, ProjectCloseSnapshot, ProjectSavePlugin, ProjectSaveProgress, ProjectUnsavedDocuments, cancel_project_save,
-    cancel_project_close_exports, embedded_play_blocker, prepare_project_close_exports, project_close_snapshot,
+    cancel_project_close_exports, embedded_play_blocker, prepare_project_close_exports, project_close_snapshot, project_document_snapshot,
     project_save_progress, request_save_all, take_scene_source_close_failure,
 };
 pub use resources::{EmbeddedAuthorInput, StandaloneEditorMode, StandalonePlayRequest};
-pub use saved_play::{cancel_waiting_saved_play, current_saved_play_request, saved_play_blocker};
+pub use saved_play::{cancel_waiting_saved_play, current_saved_play_request, mesh_failure_revision, saved_play_blocker};
 
 use bevy::prelude::*;
 

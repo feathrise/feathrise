@@ -1,6 +1,7 @@
 //! 场景批量保存依次恢复原文档，再消费原save_requested和真实成功序号/文件交接门。
 
 use super::resources::SaveStage;
+use super::super::resources::SceneSaveWait;
 use crate::{authoring, resources, ui};
 use bevy::prelude::*;
 use feathrise_scene_content::SceneId;
@@ -35,15 +36,13 @@ pub(super) fn begin(world: &mut World, map: Option<&SceneId>) -> Result<SaveStag
         global_dirty
     };
     if !needs_save {
-        return Ok(SaveStage::Submitted { scene_sequence: None });
+        return Ok(SaveStage::Submitted { scene: None });
     }
-    let before = session.successful_save_sequence;
+    let wait = SceneSaveWait::capture(session, world.get_resource());
     world
         .resource_mut::<resources::SceneEditorState>()
         .save_requested = true;
-    Ok(SaveStage::Submitted {
-        scene_sequence: Some(before),
-    })
+    Ok(SaveStage::Submitted { scene: Some(wait) })
 }
 
 pub(super) fn selected(world: &World, map: &SceneId) -> Result<bool, String> {
@@ -77,7 +76,7 @@ pub(super) fn selected(world: &World, map: &SceneId) -> Result<bool, String> {
 pub(super) fn poll(
     world: &World,
     map: Option<&SceneId>,
-    before: Option<u64>,
+    wait: Option<&SceneSaveWait>,
 ) -> Result<bool, String> {
     let editor = world
         .get_resource::<resources::SceneEditorState>()
@@ -85,6 +84,9 @@ pub(super) fn poll(
     let session = world
         .get_resource::<authoring::EditorAuthoringSession>()
         .ok_or("作者会话已变化")?;
+    if wait.is_some_and(|wait| !wait.current(editor, session, world.get_resource())) {
+        return Err("原场景保存会话已变化，修改保留".into());
+    }
     if editor.save_requested || session.saving {
         return Ok(false);
     }
@@ -93,7 +95,7 @@ pub(super) fn poll(
             return Ok(false);
         }
     }
-    if before.is_some_and(|before| session.successful_save_sequence == before) {
+    if wait.is_some_and(|wait| !wait.succeeded(session)) {
         return Err(format!(
             "原场景保存没有成功回执，修改保留：{}",
             editor.status

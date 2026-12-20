@@ -88,9 +88,11 @@ impl EditWorld<'_, '_> {
         draft.placements.placements[index] = delta.after.clone();
         draft.motion.set_main_file(Some(delta.after_file.clone()));
         draft.source_glb_edits = change.after.clone();
-        session.push_bounded_water_history(EditorCommand::SourceGlbsChanged {
+        // 首笔转换和后续源编辑都从当前游标分叉。旧分支可能持有整份 GLB，随裁剪历史后台释放。
+        let retired = session.push_history_branch(EditorCommand::SourceGlbsChanged {
             before: change.before, after: change.after, bytes: change.bytes, coupled: None,
         });
+        if !retired.is_empty() { self.retire(retired); }
         session.mark_placement_structure_changed(editor);
         Ok(index)
     }
