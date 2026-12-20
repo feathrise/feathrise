@@ -1,7 +1,6 @@
 //! 场景来源适配：按预算捕获实例中的真实节点与图元，不建立另一套显示组。
 
 use std::collections::{BTreeMap, BTreeSet, LinkedList};
-use std::ops::{Deref, DerefMut};
 use bevy::{asset::LoadContext, camera::{primitives::Aabb, visibility::{DynamicSkinnedMeshBounds, NoFrustumCulling, RenderLayers}},
     ecs::{change_detection::{DetectChanges, Tick}, component::ComponentId},
     ecs::storage::SparseSetIndex,
@@ -12,9 +11,10 @@ use bevy::ecs::entity_disabling::Disabled;
 use feathrise_editor_animation_model::types::{EmbeddedNodeIndex, EmbeddedPrimitive};
 use feathrise_scene::ScenePlacementPrimitiveVisual;
 use feathrise_scene_content::SceneMeshMaterials;
-use crate::ui::asset_preview::surface_projection::NodeSurfaces;
+use crate::ui::mesh_projection::NodeSurfaces;
 
 use super::components::SceneMember;
+use crate::authoring::AuthoringRetirement;
 
 /// 标准 Bevy 只公开实例成员迭代器。在加载线程登记源实体，实例化时由 WorldAsset 的真实映射填写目标。
 struct RecordSceneMembers;
@@ -75,12 +75,15 @@ impl SceneInstance {
     }
 }
 
-/// 场景前台、同源后台和权重预览各持有自己的来源票据；写权不能替其他槽豁免。
+/// 场景任务创建时确定监听归属。扫描、换代和退役都随同一任务传递，重入事件不能切换写权。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum SceneWatch { Foreground, Background }
+
+/// 场景前台、同源后台、权重预览和独立历史各持有自己的来源票据；写权不能替其他槽豁免。
 #[derive(Resource, Default)]
 pub(crate) struct HierarchyWatch {
     foreground: WatchState,
     background: WatchState,
-    background_active: bool,
     weight: Option<(WeightHierarchyTicket, WatchState)>,
     next_weight_ticket: u64,
     model_history: Option<(ModelHierarchyTicket, WatchState)>,
@@ -117,9 +120,15 @@ struct OwnedPrimitiveWrite {
 }
 
 impl HierarchyWatch {
-    pub fn activate_background(&mut self, active: bool) { self.background_active = active; }
+    pub(in crate::ui) fn scene(&self, slot: SceneWatch) -> &WatchState {
+        match slot { SceneWatch::Foreground => &self.foreground, SceneWatch::Background => &self.background }
+    }
 
-    pub(super) fn begin_weight(&mut self) -> Option<WeightHierarchyTicket> {
+    pub(in crate::ui) fn scene_mut(&mut self, slot: SceneWatch) -> &mut WatchState {
+        match slot { SceneWatch::Foreground => &mut self.foreground, SceneWatch::Background => &mut self.background }
+    }
+
+    fn begin_weight(&mut self) -> Option<WeightHierarchyTicket> {
         if self.weight.is_some() { return None; }
         self.next_weight_ticket = self.next_weight_ticket.wrapping_add(1).max(1);
         let ticket = WeightHierarchyTicket(self.next_weight_ticket);
@@ -127,7 +136,7 @@ impl HierarchyWatch {
         Some(ticket)
     }
 
-    pub(super) fn begin_model_history(&mut self) -> Option<ModelHierarchyTicket> {
+    fn begin_model_history(&mut self) -> Option<ModelHierarchyTicket> {
         if self.model_history.is_some() { return None; }
         self.next_model_history_ticket = self.next_model_history_ticket.wrapping_add(1).max(1);
         let ticket = ModelHierarchyTicket(self.next_model_history_ticket);
@@ -147,7 +156,7 @@ impl HierarchyWatch {
         self.model_history.as_ref().is_some_and(|(current, state)| *current == ticket && !state.invalidated)
     }
 
-    pub(super) fn take_model_history(&mut self, ticket: ModelHierarchyTicket) -> Option<WatchState> {
+    fn take_model_history(&mut self, ticket: ModelHierarchyTicket) -> Option<WatchState> {
         (self.model_history.as_ref()?.0 == ticket).then(|| self.model_history.take().unwrap().1)
     }
 
@@ -196,21 +205,8 @@ impl HierarchyWatch {
             && !state.changed.contains(&entity))
     }
 
-    pub(super) fn take_weight(&mut self, ticket: WeightHierarchyTicket) -> Option<WatchState> {
+    fn take_weight(&mut self, ticket: WeightHierarchyTicket) -> Option<WatchState> {
         (self.weight.as_ref()?.0 == ticket).then(|| self.weight.take().unwrap().1)
-    }
-}
-
-impl Deref for HierarchyWatch {
-    type Target = WatchState;
-    fn deref(&self) -> &WatchState {
-        if self.background_active { &self.background } else { &self.foreground }
-    }
-}
-
-impl DerefMut for HierarchyWatch {
-    fn deref_mut(&mut self) -> &mut WatchState {
-        if self.background_active { &mut self.background } else { &mut self.foreground }
     }
 }
 
@@ -268,7 +264,7 @@ impl WatchState {
     pub fn retire(&mut self) -> Self { std::mem::take(self) }
 }
 
-pub(super) fn observe_parent_insert(event: On<Insert<ChildOf>>,
+fn observe_parent_insert(event: On<Insert<ChildOf>>,
     parents: Query<&ChildOf, bevy::ecs::query::Allow<Disabled>>, mut watch: ResMut<HierarchyWatch>) {
     let watch = &mut *watch;
     for slot in [&mut watch.foreground, &mut watch.background] {
@@ -288,7 +284,7 @@ pub(super) fn observe_parent_insert(event: On<Insert<ChildOf>>,
 }
 
 /// 替换 ChildOf 只保证触发 Discard 和 Insert；旧父必须在值被覆盖前读取。
-pub(super) fn observe_weight_parent_discard(event: On<Discard<ChildOf>>,
+fn observe_weight_parent_discard(event: On<Discard<ChildOf>>,
     parents: Query<&ChildOf, bevy::ecs::query::Allow<Disabled>>, mut watch: ResMut<HierarchyWatch>) {
     if let Some((_, slot)) = &mut watch.model_history && slot.ancestors.contains_key(&event.entity) {
         slot.invalidate();
@@ -301,7 +297,7 @@ pub(super) fn observe_weight_parent_discard(event: On<Discard<ChildOf>>,
     }
 }
 
-pub(super) fn observe_parent_remove(event: On<Remove<ChildOf>>, mut watch: ResMut<HierarchyWatch>) {
+fn observe_parent_remove(event: On<Remove<ChildOf>>, mut watch: ResMut<HierarchyWatch>) {
     let watch = &mut *watch;
     for slot in [&mut watch.foreground, &mut watch.background] {
         slot.parent_event(event.entity, event.trigger().components, false);
@@ -353,7 +349,7 @@ fn observe_disabled_remove(event: On<Remove<Disabled>>, mut watch: ResMut<Hierar
 }
 
 /// 独占 World 期间界定本次换代写权；调用者仍须在写前后完整复核单图元与资产。
-pub(super) fn with_owned_primitive_write<T>(world: &mut World, entity: Entity,
+pub(in crate::ui) fn with_owned_primitive_write<T>(world: &mut World, slot: SceneWatch, entity: Entity,
     write: impl FnOnce(&mut World) -> Result<T, String>) -> Result<T, String> {
     use bevy::camera::primitives::Aabb;
     let mesh = world.register_component::<Mesh3d>();
@@ -361,22 +357,22 @@ pub(super) fn with_owned_primitive_write<T>(world: &mut World, entity: Entity,
     let culling = world.register_component::<NoFrustumCulling>();
     let allowed = OwnedPrimitiveWrite { entity,
         insert: [Some(mesh), Some(bounds), Some(culling)], remove: [Some(bounds), Some(culling)] };
-    with_owned_write(world, allowed, false, write)
+    with_owned_write(world, slot, allowed, false, write)
 }
 
 /// 单图元包装和恢复只允许一次换父；恢复阶段即使已有旧冲突也不能忽略新的重入。
-pub(super) fn with_owned_primitive_reparent<T>(world: &mut World, entity: Entity, restoring: bool,
+pub(in crate::ui) fn with_owned_primitive_reparent<T>(world: &mut World, slot: SceneWatch, entity: Entity, restoring: bool,
     write: impl FnOnce(&mut World) -> Result<T, String>) -> Result<T, String> {
     let parent = world.register_component::<ChildOf>();
     let allowed = OwnedPrimitiveWrite { entity,
         insert: [Some(parent), None, None], remove: [Some(parent), None] };
-    with_owned_write(world, allowed, restoring, write)
+    with_owned_write(world, slot, allowed, restoring, write)
 }
 
-fn with_owned_write<T>(world: &mut World, allowed: OwnedPrimitiveWrite, restoring: bool,
+fn with_owned_write<T>(world: &mut World, slot: SceneWatch, allowed: OwnedPrimitiveWrite, restoring: bool,
     write: impl FnOnce(&mut World) -> Result<T, String>) -> Result<T, String> {
     let before = {
-        let mut watch = world.resource_mut::<HierarchyWatch>();
+        let watch = world.resource_mut::<HierarchyWatch>().into_inner().scene_mut(slot);
         if watch.invalidated && !restoring || watch.owned_write.is_some() || !watch.primitives.contains(&allowed.entity) {
             return Err("场景图元写入凭据已失效".into());
         }
@@ -385,16 +381,78 @@ fn with_owned_write<T>(world: &mut World, allowed: OwnedPrimitiveWrite, restorin
         before
     };
     let result = write(world);
-    let mut watch = world.resource_mut::<HierarchyWatch>();
+    let watch = world.resource_mut::<HierarchyWatch>().into_inner().scene_mut(slot);
     watch.owned_write = None;
     if watch.invalidations != before { return Err("场景图元在换代期间被其他操作修改".into()); }
     result
 }
 
 /// 只在场景交接期间安装观察器，普通加载和运行时不承担逐组件监听。
-pub(super) fn install_primitive_watch(world: &mut World) -> [Entity; 4] {
+fn install_primitive_watch(world: &mut World) -> [Entity; 4] {
     [world.add_observer(observe_primitive_insert).id(), world.add_observer(observe_primitive_remove).id(),
         world.add_observer(observe_disabled_insert).id(), world.add_observer(observe_disabled_remove).id()]
+}
+
+/// 前台和后台共用一组生命周期观察器，最后一个槽释放后才卸载。
+#[derive(Resource, Default)]
+pub(in crate::ui) struct PrimitiveWatchOwners {
+    pub(in crate::ui) users: usize,
+    pub(in crate::ui) observers: Option<[Entity; 4]>,
+}
+
+/// 场景与权重预览使用同一份监听资源和父链观察器。
+pub(crate) fn install_hierarchy_watch(world: &mut World) {
+    world.init_resource::<AuthoringRetirement>();
+    world.init_resource::<HierarchyWatch>();
+    world.init_resource::<PrimitiveWatchOwners>();
+    world.add_observer(observe_parent_insert);
+    world.add_observer(observe_parent_remove);
+    world.add_observer(observe_weight_parent_discard);
+}
+
+pub(in crate::ui) fn acquire_primitive_watch(world: &mut World) {
+    world.resource_scope(|world, mut owners: Mut<PrimitiveWatchOwners>| {
+        if owners.users == 0 { owners.observers = Some(install_primitive_watch(world)); }
+        owners.users += 1;
+    });
+}
+
+pub(in crate::ui) fn release_primitive_watch(world: &mut World) {
+    world.resource_scope(|world, mut owners: Mut<PrimitiveWatchOwners>| {
+        owners.users = owners.users.saturating_sub(1);
+        if owners.users == 0 && let Some(observers) = owners.observers.take() {
+            for entity in observers { world.despawn(entity); }
+        }
+    });
+}
+
+/// 权重预览与场景工作槽共用观察器；旧根仍在恢复时不能让新一代抢占其父链票据。
+pub(crate) fn begin_weight_hierarchy_watch(world: &mut World) -> Option<WeightHierarchyTicket> {
+    let ticket = world.resource_mut::<HierarchyWatch>().begin_weight()?;
+    acquire_primitive_watch(world);
+    Some(ticket)
+}
+
+/// 恢复完成后才释放观察器，变长祖先索引交既有后台退休队列，迟到票据不能关闭新一代。
+pub(crate) fn end_weight_hierarchy_watch(world: &mut World, ticket: WeightHierarchyTicket) -> bool {
+    let Some(watch) = world.resource_mut::<HierarchyWatch>().take_weight(ticket) else { return false; };
+    release_primitive_watch(world);
+    world.resource_mut::<AuthoringRetirement>().push(watch);
+    true
+}
+
+/// 历史重验只登记原节点父链；观察器与场景、权重共用并按引用次数释放。
+pub(crate) fn begin_model_hierarchy_watch(world: &mut World) -> Option<ModelHierarchyTicket> {
+    let ticket = world.get_resource_mut::<HierarchyWatch>()?.begin_model_history()?;
+    acquire_primitive_watch(world);
+    Some(ticket)
+}
+
+pub(crate) fn end_model_hierarchy_watch(world: &mut World, ticket: ModelHierarchyTicket) -> bool {
+    let Some(watch) = world.resource_mut::<HierarchyWatch>().take_model_history(ticket) else { return false; };
+    release_primitive_watch(world);
+    world.resource_mut::<AuthoringRetirement>().push(watch);
+    true
 }
 
 #[derive(Clone, Copy)]
@@ -414,7 +472,7 @@ enum PrimitiveMarker {
 
 /// 这里只冻结实例映射；来源版本、材质、骨架及显示权仍由采用者另行核验。
 #[derive(Clone)]
-pub(super) struct CapturedPrimitive {
+pub(in crate::ui) struct CapturedPrimitive {
     pub entity: Entity,
     pub index: usize,
     pub material_index: Option<usize>,
@@ -438,7 +496,7 @@ pub(super) struct CapturedPrimitive {
     no_receive_tick: Option<Tick>,
 }
 
-pub(super) struct CapturedNode {
+pub(in crate::ui) struct CapturedNode {
     pub root: Entity,
     pub entity: Entity,
     pub world: Mat4,
@@ -558,7 +616,8 @@ struct Frame {
 }
 
 /// 图元是源节点的直接子级；深层节点使用可暂停的栈，每次只检查有限实体。
-pub(super) struct InstanceNodeScan {
+pub(in crate::ui) struct InstanceNodeScan {
+    pub watch: SceneWatch,
     root: Entity,
     target: usize,
     expected_primitives: usize,
@@ -570,34 +629,34 @@ pub(super) struct InstanceNodeScan {
 }
 
 impl InstanceNodeScan {
-    pub fn new(root: Entity, target: usize, expected_primitives: usize) -> Self {
-        Self::new_with(root, target, expected_primitives, NodeKind::Embedded)
+    pub fn new(watch: SceneWatch, root: Entity, target: usize, expected_primitives: usize) -> Self {
+        Self::new_with(watch, root, target, expected_primitives, NodeKind::Embedded)
     }
 
     /// 直接图元的源节点与索引由主场景的不可变索引提供；扫描仍复用同一有界遍历。
-    pub fn new_direct(root: Entity, target: usize, primitive: usize, expected_primitives: usize) -> Self {
-        Self::new_with(root, target, expected_primitives, NodeKind::Direct { node: target, primitive })
+    pub fn new_direct(watch: SceneWatch, root: Entity, target: usize, primitive: usize, expected_primitives: usize) -> Self {
+        Self::new_with(watch, root, target, expected_primitives, NodeKind::Direct { node: target, primitive })
     }
 
     /// 主场景的完整 Mesh 直接挂在摆放根下，图元索引和材质均来自正式实例标记。
-    pub fn new_direct_mesh(root: Entity, target: usize, expected_primitives: usize,
+    pub fn new_direct_mesh(watch: SceneWatch, root: Entity, target: usize, expected_primitives: usize,
         materials: SceneMeshMaterials) -> Self {
-        let mut scan = Self::new_with(root, target, expected_primitives, NodeKind::DirectMesh { node: target });
+        let mut scan = Self::new_with(watch, root, target, expected_primitives, NodeKind::DirectMesh { node: target });
         scan.direct_materials = Some(materials);
         scan
     }
 
-    fn new_with(root: Entity, target: usize, expected_primitives: usize, kind: NodeKind) -> Self {
+    fn new_with(watch: SceneWatch, root: Entity, target: usize, expected_primitives: usize, kind: NodeKind) -> Self {
         let mut stack = LinkedList::new();
         stack.push_back(Frame { entity: root, visited: false, next_child: 0, children_tick: None,
             may_be_ancestor: true });
-        Self { root, target, expected_primitives, kind, direct_materials: None, stack, node: None, primitives: BTreeMap::new() }
+        Self { watch, root, target, expected_primitives, kind, direct_materials: None, stack, node: None, primitives: BTreeMap::new() }
     }
 
     /// 返回 None 表示等待下一帧；在途层级改变或身份不完整时不发布捕获。
     pub fn advance(&mut self, world: &mut World, budget: usize) -> Result<Option<CapturedNode>, String> {
         for _ in 0..budget {
-            if world.resource::<HierarchyWatch>().invalidated() { return Err("场景实例祖先在扫描后换绑".into()); }
+            if world.resource::<HierarchyWatch>().scene(self.watch).invalidated() { return Err("场景实例祖先在扫描后换绑".into()); }
             let Some(frame) = self.stack.back_mut() else {
                 let (entity, transform, children_tick) = self.node.ok_or("实例缺少选中的源节点")?;
                 let expected = match self.kind {
@@ -614,13 +673,13 @@ impl InstanceNodeScan {
                 if !captured.matches(world, self.target) { return Err("源节点在扫描后发生变化".into()); }
                 return Ok(Some(captured));
             };
-            if !frame.visited { world.resource_mut::<HierarchyWatch>().watch(frame.entity); }
+            if !frame.visited { world.resource_mut::<HierarchyWatch>().scene_mut(self.watch).watch(frame.entity); }
             let entity = world.get_entity(frame.entity).map_err(|_| "实例层级在扫描时已失效")?;
             if !frame.visited {
                 if entity.contains::<Disabled>() {
                     let disabled = frame.entity;
                     self.stack.pop_back();
-                    world.resource_mut::<HierarchyWatch>().unwatch(disabled);
+                    world.resource_mut::<HierarchyWatch>().scene_mut(self.watch).unwatch(disabled);
                     continue; // 只跳过已停用的子树；其他同源兄弟不应使当前实例失败。
                 }
                 frame.visited = true;
@@ -660,7 +719,7 @@ impl InstanceNodeScan {
                             || inverted)
                     { return Err("主场景图元材质或方向与来源不一致".into()); }
                     if entity.contains::<SkinnedMesh>() || entity.contains::<MeshMorphWeights>() {
-                        return Err(crate::ui::asset_preview::surface_projection::mesh_equivalence::DYNAMIC_MESH_GUIDANCE.into());
+                        return Err(crate::ui::mesh_projection::mesh_equivalence::DYNAMIC_MESH_GUIDANCE.into());
                     }
                     let mesh = entity.get_ref::<Mesh3d>().ok_or("实例图元缺少网格")?;
                     let material = entity.get_ref::<MeshMaterial3d<StandardMaterial>>().ok_or("实例图元缺少材质")?;
@@ -680,7 +739,7 @@ impl InstanceNodeScan {
                         dynamic_bounds_tick: entity.get_ref::<DynamicSkinnedMeshBounds>().map(|value| value.last_changed()),
                         no_shadow_tick: entity.get_ref::<bevy::light::NotShadowCaster>().map(|value| value.last_changed()),
                         no_receive_tick: entity.get_ref::<bevy::light::NotShadowReceiver>().map(|value| value.last_changed()) });
-                    let mut watch = world.resource_mut::<HierarchyWatch>();
+                    let watch = world.resource_mut::<HierarchyWatch>().into_inner().scene_mut(self.watch);
                     watch.watch_primitive(frame.entity);
                     // 所有已认领图元都要持续监视换父；公共表面自己的换父有单图元写权。
                     watch.primitive_parents.insert(frame.entity);
@@ -699,7 +758,7 @@ impl InstanceNodeScan {
             } else {
                 let frame = self.stack.pop_back().expect("当前扫描帧仍在栈中");
                 if self.node.is_none() || !frame.may_be_ancestor {
-                    world.resource_mut::<HierarchyWatch>().unwatch(frame.entity);
+                    world.resource_mut::<HierarchyWatch>().scene_mut(self.watch).unwatch(frame.entity);
                 }
             }
         }
@@ -731,20 +790,16 @@ mod tests {
         let other = world.spawn_empty().id();
         {
             let mut watch = world.resource_mut::<HierarchyWatch>();
-            watch.watch(root_a);
-            watch.activate_background(true);
-            watch.watch(root_b);
-            watch.activate_background(false);
+            watch.scene_mut(SceneWatch::Foreground).watch(root_a);
+            watch.scene_mut(SceneWatch::Background).watch(root_b);
         }
         world.entity_mut(root_b).insert(ChildOf(other));
         let mut watch = world.resource_mut::<HierarchyWatch>();
-        assert!(!watch.invalidated(), "后台实例换父不能取消前台编辑");
-        watch.activate_background(true);
-        assert!(watch.invalidated(), "后台实例的变更必须撤销自己的扫描凭据");
-        let retired = watch.retire();
+        assert!(!watch.scene(SceneWatch::Foreground).invalidated(), "后台实例换父不能取消前台编辑");
+        assert!(watch.scene(SceneWatch::Background).invalidated(), "后台实例的变更必须撤销自己的扫描凭据");
+        let retired = watch.scene_mut(SceneWatch::Background).retire();
         assert!(retired.invalidated);
-        watch.activate_background(false);
-        assert!(!watch.invalidated());
+        assert!(watch.scene(SceneWatch::Foreground).ancestors.contains_key(&root_a));
     }
 
     #[test]
@@ -763,22 +818,23 @@ mod tests {
             roots.push(root);
             primitives.push(primitive);
         }
-        for (background, root) in [(false, roots[0]), (true, roots[1])] {
-            world.resource_mut::<HierarchyWatch>().activate_background(background);
-            let mut scan = InstanceNodeScan::new(root, 5, 1);
-            while scan.advance(&mut world, 16).unwrap().is_none() {}
+        let mut foreground = InstanceNodeScan::new(SceneWatch::Foreground, roots[0], 5, 1);
+        let mut background = InstanceNodeScan::new(SceneWatch::Background, roots[1], 5, 1);
+        // 每次只推进一个节点，前后台交错执行也只能登记到创建时的监听槽。
+        loop {
+            let a = foreground.advance(&mut world, 1).unwrap();
+            let b = background.advance(&mut world, 1).unwrap();
+            assert_eq!(a.is_some(), b.is_some());
+            if a.is_some() { break; }
         }
-        world.resource_mut::<HierarchyWatch>().activate_background(false);
         // 与驻留系统一致：先原位隐藏，再插入 Disabled；只撤销对应实例的证明。
         *world.get_mut::<Visibility>(primitives[0]).unwrap() = Visibility::Hidden;
         world.entity_mut(primitives[0]).insert(Disabled);
-        let mut watch = world.resource_mut::<HierarchyWatch>();
-        assert!(watch.invalidated());
-        watch.activate_background(true);
-        assert!(!watch.invalidated());
-        drop(watch);
+        let watch = world.resource::<HierarchyWatch>();
+        assert!(watch.scene(SceneWatch::Foreground).invalidated());
+        assert!(!watch.scene(SceneWatch::Background).invalidated());
         world.entity_mut(primitives[1]).insert(Disabled);
-        assert!(world.resource::<HierarchyWatch>().invalidated());
+        assert!(world.resource::<HierarchyWatch>().scene(SceneWatch::Background).invalidated());
     }
 
     #[test]
@@ -789,10 +845,10 @@ mod tests {
         let node = world.spawn((EmbeddedNodeIndex(7), GlobalTransform::IDENTITY, ChildOf(root))).id();
         world.spawn((EmbeddedPrimitive { index: 0, material: None, inverted: false },
             Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(node)));
-        let mut scan = InstanceNodeScan::new(root, 7, 1);
+        let mut scan = InstanceNodeScan::new(SceneWatch::Foreground, root, 7, 1);
         let captured = loop { if let Some(result) = scan.advance(&mut world, 4).unwrap() { break result; } };
         assert_eq!(captured.entity, node);
-        assert!(!world.resource::<HierarchyWatch>().invalidated());
+        assert!(!world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
     }
 
     #[test]
@@ -803,7 +859,7 @@ mod tests {
         let node = world.spawn((EmbeddedNodeIndex(9), GlobalTransform::IDENTITY, ChildOf(root))).id();
         let primitive = world.spawn((EmbeddedPrimitive { index: 0, material: Some(1), inverted: false },
             Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(node))).id();
-        let mut scan = InstanceNodeScan::new(root, 9, 1);
+        let mut scan = InstanceNodeScan::new(SceneWatch::Foreground, root, 9, 1);
         let mut steps = 0;
         let result = loop { steps += 1; if let Some(result) = scan.advance(&mut world, 10).unwrap() { break result; } };
         assert!(steps > 60);
@@ -820,9 +876,9 @@ mod tests {
             world.spawn((EmbeddedPrimitive { index: 0, material: None, inverted: false },
                 Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(node)));
         }
-        let mut scan = InstanceNodeScan::new(root, 1, 2);
+        let mut scan = InstanceNodeScan::new(SceneWatch::Foreground, root, 1, 2);
         assert!(scan.advance(&mut world, 100).is_err());
-        let mut scan = InstanceNodeScan::new(root, 1, 2);
+        let mut scan = InstanceNodeScan::new(SceneWatch::Foreground, root, 1, 2);
         assert!(scan.advance(&mut world, 1).unwrap().is_none());
         world.increment_change_tick();
         world.spawn(ChildOf(root));
@@ -837,7 +893,7 @@ mod tests {
         let primitive = world.spawn((EmbeddedPrimitive { index: 0, material: Some(2), inverted: false },
             Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), Transform::IDENTITY,
             Visibility::Inherited, ChildOf(node))).id();
-        let mut scan = InstanceNodeScan::new(root, 7, 1);
+        let mut scan = InstanceNodeScan::new(SceneWatch::Foreground, root, 7, 1);
         let captured = loop { if let Some(result) = scan.advance(&mut world, 10).unwrap() { break result; } };
         assert!(captured.matches(&world, 7));
         let visual = captured.primitives.get(&0).unwrap();
@@ -856,72 +912,72 @@ mod tests {
 
     #[test]
     fn shared_surface_preserves_source_primitive_identity_and_restores_it() {
-        use crate::ui::asset_preview::surface_projection::NodeSurfaces;
+        use crate::ui::mesh_projection::NodeSurfaces;
         let mut world = watched_world();
         let root = world.spawn_empty().id();
         let node = world.spawn((EmbeddedNodeIndex(3), GlobalTransform::IDENTITY, ChildOf(root))).id();
         let primitive = world.spawn((EmbeddedPrimitive { index: 0, material: None, inverted: false },
             Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(node))).id();
-        let mut scan = InstanceNodeScan::new(root, 3, 1);
+        let mut scan = InstanceNodeScan::new(SceneWatch::Foreground, root, 3, 1);
         let captured = loop { if let Some(result) = scan.advance(&mut world, 10).unwrap() { break result; } };
         let visual = captured.primitives.get(&0).unwrap();
         let mut surfaces = NodeSurfaces::begin(&mut world, node).unwrap();
         while !surfaces.wrap_step_with(&mut world, |world, child, wrap|
-            with_owned_primitive_reparent(world, child, false, wrap)).unwrap() {}
-        assert!(!world.resource::<HierarchyWatch>().invalidated(), "公共表面移动图元不应撤销节点祖先身份");
+            with_owned_primitive_reparent(world, SceneWatch::Foreground, child, false, wrap)).unwrap() {}
+        assert!(!world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated(), "公共表面移动图元不应撤销节点祖先身份");
         assert_eq!(surfaces.originals.get(&0), Some(&primitive));
         assert!(visual.matches_wrapped(&world, &surfaces));
         assert!(!visual.matches(&world, node));
         while !surfaces.unwrap_step_with(&mut world, |world, child, parent|
-            with_owned_primitive_reparent(world, child, true, |world| {
+            with_owned_primitive_reparent(world, SceneWatch::Foreground, child, true, |world| {
                 world.entity_mut(child).insert(ChildOf(parent));
                 Ok(())
             })) {}
-        assert!(!world.resource::<HierarchyWatch>().invalidated());
+        assert!(!world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
         assert!(surfaces.restore_valid());
         assert_eq!(world.get::<ChildOf>(primitive).unwrap().parent(), node);
     }
 
     #[test]
     fn wrapped_primitive_reparented_by_another_system_revokes_the_batch() {
-        use crate::ui::asset_preview::surface_projection::NodeSurfaces;
+        use crate::ui::mesh_projection::NodeSurfaces;
         let mut world = watched_world();
         let root = world.spawn_empty().id();
         let other = world.spawn_empty().id();
         let node = world.spawn((EmbeddedNodeIndex(3), GlobalTransform::IDENTITY, ChildOf(root))).id();
         let primitive = world.spawn((EmbeddedPrimitive { index: 0, material: None, inverted: false },
             Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(node))).id();
-        let mut scan = InstanceNodeScan::new(root, 3, 1);
+        let mut scan = InstanceNodeScan::new(SceneWatch::Foreground, root, 3, 1);
         while scan.advance(&mut world, 10).unwrap().is_none() {}
         let mut surfaces = NodeSurfaces::begin(&mut world, node).unwrap();
         while !surfaces.wrap_step_with(&mut world, |world, child, wrap|
-            with_owned_primitive_reparent(world, child, false, wrap)).unwrap() {}
-        assert!(!world.resource::<HierarchyWatch>().invalidated());
+            with_owned_primitive_reparent(world, SceneWatch::Foreground, child, false, wrap)).unwrap() {}
+        assert!(!world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
 
         // 已完成核验的图元即使世界姿态不变，外部换父也必须撤销整批凭据。
         world.entity_mut(primitive).insert(ChildOf(other));
-        assert!(world.resource::<HierarchyWatch>().invalidated());
+        assert!(world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
     }
 
     #[test]
     fn direct_surface_reparent_is_owned_but_external_reparent_revokes_capture() {
-        use crate::ui::asset_preview::surface_projection::NodeSurfaces;
+        use crate::ui::mesh_projection::NodeSurfaces;
         let mut world = watched_world();
         let node = world.spawn(GlobalTransform::IDENTITY).id();
         let other = world.spawn_empty().id();
         let primitive = world.spawn((ScenePlacementPrimitiveVisual, Mesh3d::default(),
             MeshMaterial3d::<StandardMaterial>::default(), ChildOf(node))).id();
-        let mut scan = InstanceNodeScan::new_direct(node, 0, 0, 1);
+        let mut scan = InstanceNodeScan::new_direct(SceneWatch::Foreground, node, 0, 0, 1);
         while scan.advance(&mut world, 16).unwrap().is_none() {}
         let mut surfaces = NodeSurfaces::begin_direct(&mut world, node, primitive, 0).unwrap();
-        while !with_owned_primitive_reparent(&mut world, primitive, false,
+        while !with_owned_primitive_reparent(&mut world, SceneWatch::Foreground, primitive, false,
             |world| surfaces.wrap_step(world)).unwrap() {}
-        assert!(!world.resource::<HierarchyWatch>().invalidated());
-        while !with_owned_primitive_reparent(&mut world, primitive, true,
+        assert!(!world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
+        while !with_owned_primitive_reparent(&mut world, SceneWatch::Foreground, primitive, true,
             |world| Ok(surfaces.unwrap_step(world))).unwrap() {}
-        assert!(!world.resource::<HierarchyWatch>().invalidated());
+        assert!(!world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
         world.entity_mut(primitive).insert(ChildOf(other));
-        assert!(world.resource::<HierarchyWatch>().invalidated());
+        assert!(world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
     }
 
     #[test]
@@ -931,14 +987,14 @@ mod tests {
         let primitive = world.spawn((ScenePlacementPrimitiveVisual, Mesh3d::default(),
             MeshMaterial3d::<StandardMaterial>::default(), Transform::IDENTITY,
             Visibility::Inherited, ChildOf(node))).id();
-        let mut scan = InstanceNodeScan::new_direct(node, 0, 0, 1);
+        let mut scan = InstanceNodeScan::new_direct(SceneWatch::Foreground, node, 0, 0, 1);
         let captured = loop { if let Some(result) = scan.advance(&mut world, 16).unwrap() { break result; } };
         let visual = captured.primitives.get(&0).unwrap();
         assert!(visual.matches(&world, node));
 
         // 组件内原位赋值不触发生命周期事件，同一个 tick 也不能靠变更代次区分。
         world.entity_mut(primitive).get_mut::<Transform>().unwrap().translation = Vec3::X;
-        assert!(!world.resource::<HierarchyWatch>().invalidated());
+        assert!(!world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
         assert!(!visual.matches(&world, node));
     }
 
@@ -949,12 +1005,12 @@ mod tests {
         let primitive = world.spawn((ScenePlacementPrimitiveVisual, Mesh3d::default(),
             MeshMaterial3d::<StandardMaterial>::default(), Transform::IDENTITY,
             Visibility::Visible, ChildOf(node))).id();
-        let mut scan = InstanceNodeScan::new_direct(node, 0, 0, 1);
+        let mut scan = InstanceNodeScan::new_direct(SceneWatch::Foreground, node, 0, 0, 1);
         let captured = loop { if let Some(result) = scan.advance(&mut world, 16).unwrap() { break result; } };
         let visual = captured.primitives.get(&0).unwrap();
         let mut surfaces = NodeSurfaces::begin_direct(&mut world, node, primitive, 0).unwrap();
         while !surfaces.wrap_step_with(&mut world, |world, child, wrap|
-            with_owned_primitive_reparent(world, child, false, wrap)).unwrap() {}
+            with_owned_primitive_reparent(world, SceneWatch::Foreground, child, false, wrap)).unwrap() {}
         assert_eq!(surfaces.display_visibility(), Visibility::Visible);
         assert!(visual.matches_wrapped(&world, &surfaces));
 
@@ -973,15 +1029,15 @@ mod tests {
         let node = world.spawn((EmbeddedNodeIndex(5), GlobalTransform::IDENTITY, ChildOf(folder))).id();
         world.spawn((EmbeddedPrimitive { index: 0, material: None, inverted: false },
             Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(node)));
-        let mut scan = InstanceNodeScan::new(root, 5, 1);
+        let mut scan = InstanceNodeScan::new(SceneWatch::Foreground, root, 5, 1);
         let captured = loop { if let Some(result) = scan.advance(&mut world, 2).unwrap() { break result; } };
 
         // 不相关的兄弟完成扫描后不再监听，避免其他对象操作打断本实例。
         world.entity_mut(sibling).insert(ChildOf(other_root));
-        assert!(!world.resource::<HierarchyWatch>().invalidated());
+        assert!(!world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
         world.entity_mut(folder).insert(ChildOf(other_root));
         assert!(captured.matches_pose(&world, 5), "世界姿态未变，原姿态检查无法发现换父级");
-        assert!(world.resource::<HierarchyWatch>().invalidated());
+        assert!(world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
     }
 
     #[test]
@@ -993,7 +1049,7 @@ mod tests {
         let node = world.spawn((EmbeddedNodeIndex(5), GlobalTransform::IDENTITY, ChildOf(folder))).id();
         world.spawn((EmbeddedPrimitive { index: 0, material: None, inverted: false },
             Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(node)));
-        let mut scan = InstanceNodeScan::new(root, 5, 1);
+        let mut scan = InstanceNodeScan::new(SceneWatch::Foreground, root, 5, 1);
         assert!(scan.advance(&mut world, 3).unwrap().is_none());
         world.entity_mut(folder).insert(ChildOf(other_root));
         assert!(scan.advance(&mut world, 1).is_err());
@@ -1007,16 +1063,16 @@ mod tests {
         let node = world.spawn((EmbeddedNodeIndex(5), GlobalTransform::IDENTITY, ChildOf(folder))).id();
         world.spawn((EmbeddedPrimitive { index: 0, material: None, inverted: false },
             Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(node)));
-        let mut scan = InstanceNodeScan::new(root, 5, 1);
+        let mut scan = InstanceNodeScan::new(SceneWatch::Foreground, root, 5, 1);
         while scan.advance(&mut world, 4).unwrap().is_none() {}
         world.entity_mut(folder).remove::<ChildOf>();
-        assert!(world.resource::<HierarchyWatch>().invalidated());
+        assert!(world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
 
-        let retired = world.resource_mut::<HierarchyWatch>().retire();
+        let retired = world.resource_mut::<HierarchyWatch>().scene_mut(SceneWatch::Foreground).retire();
         assert!(retired.invalidated && retired.ancestors.contains_key(&folder));
-        assert!(world.resource::<HierarchyWatch>().ancestors.is_empty());
+        assert!(world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).ancestors.is_empty());
         world.entity_mut(folder).insert(ChildOf(root));
-        assert!(!world.resource::<HierarchyWatch>().invalidated());
+        assert!(!world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
     }
 
     #[test]
@@ -1031,9 +1087,9 @@ mod tests {
             world.spawn((EmbeddedPrimitive { index: 0, material: None, inverted: false },
                 Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(node)));
         }
-        let mut first = InstanceNodeScan::new(root_a, 5, 1);
+        let mut first = InstanceNodeScan::new(SceneWatch::Foreground, root_a, 5, 1);
         while first.advance(&mut world, 4).unwrap().is_none() {}
-        let mut second = InstanceNodeScan::new(root_b, 5, 1);
+        let mut second = InstanceNodeScan::new(SceneWatch::Foreground, root_b, 5, 1);
         assert!(second.advance(&mut world, 1).unwrap().is_none());
         world.entity_mut(folder).insert(ChildOf(other));
         assert!(second.advance(&mut world, 1).is_err());
@@ -1052,16 +1108,16 @@ mod tests {
         world.spawn((EmbeddedPrimitive { index: 0, material: None, inverted: false },
             Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(next_node)));
         let unrelated = world.spawn(Mesh3d::default()).id();
-        let mut first = InstanceNodeScan::new(first_root, 5, 1);
+        let mut first = InstanceNodeScan::new(SceneWatch::Foreground, first_root, 5, 1);
         while first.advance(&mut world, 4).unwrap().is_none() {}
-        let mut next = InstanceNodeScan::new(next_root, 5, 1);
+        let mut next = InstanceNodeScan::new(SceneWatch::Foreground, next_root, 5, 1);
         assert!(next.advance(&mut world, 1).unwrap().is_none());
 
         world.entity_mut(unrelated).insert(Mesh3d::default());
-        assert!(!world.resource::<HierarchyWatch>().invalidated());
+        assert!(!world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
         // 即使替换发生在同一 change tick，生命周期事件也不能让旧网格继续冒充已验证结果。
         world.entity_mut(first_primitive).insert(Mesh3d::default());
-        assert!(world.resource::<HierarchyWatch>().invalidated());
+        assert!(world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
         assert!(next.advance(&mut world, 1).is_err());
     }
 
@@ -1071,18 +1127,39 @@ mod tests {
         world.add_observer(observe_primitive_insert);
         world.add_observer(observe_primitive_remove);
         let primitive = world.spawn(Mesh3d::default()).id();
-        world.resource_mut::<HierarchyWatch>().watch_primitive(primitive);
+        world.resource_mut::<HierarchyWatch>().scene_mut(SceneWatch::Foreground).watch_primitive(primitive);
 
-        with_owned_primitive_write(&mut world, primitive, |world| {
+        with_owned_primitive_write(&mut world, SceneWatch::Foreground, primitive, |world| {
             world.entity_mut(primitive).insert(Mesh3d::default());
             world.entity_mut(primitive).insert(bevy::camera::primitives::Aabb::from_min_max(Vec3::ZERO, Vec3::ONE));
             Ok(())
         }).unwrap();
-        assert!(!world.resource::<HierarchyWatch>().invalidated());
+        assert!(!world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
 
         // 写权结束后，即使是完全相同的组件替换也不能沿用旧证明。
         world.entity_mut(primitive).insert(Mesh3d::default());
-        assert!(world.resource::<HierarchyWatch>().invalidated());
+        assert!(world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
+    }
+
+    #[test]
+    fn controlled_writes_exempt_only_the_requesting_scene_watch() {
+        use SceneWatch::{Background, Foreground};
+        for (owner, other) in [(Foreground, Background), (Background, Foreground)] {
+            let mut world = watched_world();
+            world.add_observer(observe_primitive_insert);
+            let primitive = world.spawn(Mesh3d::default()).id();
+            for slot in [owner, other] {
+                world.resource_mut::<HierarchyWatch>().scene_mut(slot).watch_primitive(primitive);
+            }
+            with_owned_primitive_write(&mut world, owner, primitive, |world| {
+                world.entity_mut(primitive).insert(Mesh3d::default());
+                Ok(())
+            }).unwrap();
+            let watch = world.resource::<HierarchyWatch>();
+            assert!(!watch.scene(owner).invalidated());
+            assert!(watch.scene(other).invalidated(), "第三方写入必须撤销本槽的旧证明");
+            assert!(watch.scene(owner).owned_write.is_none());
+        }
     }
 
     #[test]
@@ -1101,19 +1178,19 @@ mod tests {
         world.init_resource::<Replaced>();
         world.add_observer(observe_primitive_insert);
         world.add_observer(replace_once);
-        world.resource_mut::<HierarchyWatch>().watch_primitive(primitive);
+        world.resource_mut::<HierarchyWatch>().scene_mut(SceneWatch::Foreground).watch_primitive(primitive);
 
-        let result = with_owned_primitive_write(&mut world, primitive, |world| {
+        let result = with_owned_primitive_write(&mut world, SceneWatch::Foreground, primitive, |world| {
             world.entity_mut(primitive).insert(Mesh3d::default());
             Ok(())
         });
         assert!(result.is_err());
-        assert!(world.resource::<HierarchyWatch>().invalidated());
+        assert!(world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
     }
 
     #[test]
     fn public_single_geometry_swap_does_not_invalidate_its_own_capture() {
-        use crate::ui::asset_preview::surface_projection::GeometrySwap;
+        use crate::ui::mesh_projection::GeometrySwap;
         use bevy::camera::primitives::Aabb;
 
         let mut world = watched_world();
@@ -1126,14 +1203,14 @@ mod tests {
         let old_bounds = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
         let new_bounds = Aabb::from_min_max(-Vec3::ONE, Vec3::ONE);
         let primitive = world.spawn((Mesh3d(previous), old_bounds, ChildOf(group))).id();
-        world.resource_mut::<HierarchyWatch>().watch_primitive(primitive);
+        world.resource_mut::<HierarchyWatch>().scene_mut(SceneWatch::Foreground).watch_primitive(primitive);
         let mut transition = GeometrySwap::new(group, 1);
         transition.record(&world, primitive, next.clone(), new_bounds).unwrap();
 
-        assert!(with_owned_primitive_write(&mut world, primitive, |world|
+        assert!(with_owned_primitive_write(&mut world, SceneWatch::Foreground, primitive, |world|
             transition.apply(world, 1)).unwrap());
         transition.verify(&world, true).unwrap();
-        assert!(!world.resource::<HierarchyWatch>().invalidated());
+        assert!(!world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
         assert_eq!(world.get::<Mesh3d>(primitive).unwrap().0, next);
         assert_eq!(*world.get::<Aabb>(primitive).unwrap(), new_bounds);
     }
@@ -1146,14 +1223,14 @@ mod tests {
         let node = world.spawn((EmbeddedNodeIndex(1), GlobalTransform::IDENTITY, ChildOf(root))).id();
         let primitive = world.spawn((EmbeddedPrimitive { index: 0, material: None, inverted: false },
             Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(node))).id();
-        let mut scan = InstanceNodeScan::new(root, 1, 1);
+        let mut scan = InstanceNodeScan::new(SceneWatch::Foreground, root, 1, 1);
         while scan.advance(&mut world, 4).unwrap().is_none() {}
 
         world.entity_mut(primitive).insert(SkinnedMesh::default());
-        assert!(world.resource::<HierarchyWatch>().invalidated());
-        let retired = world.resource_mut::<HierarchyWatch>().retire();
+        assert!(world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
+        let retired = world.resource_mut::<HierarchyWatch>().scene_mut(SceneWatch::Foreground).retire();
         assert!(retired.primitives.contains(&primitive));
-        assert!(world.resource::<HierarchyWatch>().primitives.is_empty());
+        assert!(world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).primitives.is_empty());
     }
 
     #[test]
@@ -1163,7 +1240,7 @@ mod tests {
         for _ in 0..150 { world.spawn(ChildOf(root)); }
         let primitive = world.spawn((ScenePlacementPrimitiveVisual, Mesh3d::default(),
             MeshMaterial3d::<StandardMaterial>::default(), ChildOf(root))).id();
-        let mut scan = InstanceNodeScan::new_direct(root, 8, 3, 4);
+        let mut scan = InstanceNodeScan::new_direct(SceneWatch::Foreground, root, 8, 3, 4);
         let mut steps = 0;
         let captured = loop {
             steps += 1;
@@ -1191,7 +1268,7 @@ mod tests {
                 EmbeddedPrimitive { index, material, inverted: false },
                 Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(root))).id());
         }
-        let mut scan = InstanceNodeScan::new_direct_mesh(root, 4, 3, materials);
+        let mut scan = InstanceNodeScan::new_direct_mesh(SceneWatch::Foreground, root, 4, 3, materials);
         let mut steps = 0;
         let captured = loop {
             steps += 1;
@@ -1218,7 +1295,7 @@ mod tests {
                 EmbeddedPrimitive { index: 0, material: Some(7), inverted: false },
                 Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(root)));
             if missing { visual.remove::<EmbeddedPrimitive>(); }
-            let mut scan = InstanceNodeScan::new_direct_mesh(root, 4, 1, SceneMeshMaterials::from(vec![Some(2)]));
+            let mut scan = InstanceNodeScan::new_direct_mesh(SceneWatch::Foreground, root, 4, 1, SceneMeshMaterials::from(vec![Some(2)]));
             assert!(scan.advance(&mut world, 20).is_err());
         }
     }
@@ -1231,10 +1308,10 @@ mod tests {
             world.spawn((ScenePlacementPrimitiveVisual, Mesh3d::default(),
                 MeshMaterial3d::<StandardMaterial>::default(), ChildOf(root)));
         }
-        let mut duplicate = InstanceNodeScan::new_direct(root, 1, 0, 1);
+        let mut duplicate = InstanceNodeScan::new_direct(SceneWatch::Foreground, root, 1, 0, 1);
         assert!(duplicate.advance(&mut world, 100).is_err());
         let other = world.spawn(GlobalTransform::IDENTITY).id();
-        let mut invalid = InstanceNodeScan::new_direct(other, 1, 2, 2);
+        let mut invalid = InstanceNodeScan::new_direct(SceneWatch::Foreground, other, 1, 2, 2);
         assert!(invalid.advance(&mut world, 100).is_err());
     }
 }

@@ -185,7 +185,7 @@ fn input_blocker(world: &World, snapshot: &mut ProjectCloseSnapshot) {
         || any::<authoring::WaterBrushStroke>(world, |stroke| stroke.active)
         || any::<authoring::WaterNetworkEditState>(world, |state| state.dragging())
         || any::<viewport::placement_move::PlacementMoveState>(world, |state| state.exit_pending())
-        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.moving() && !state.confirming())
+        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.gesture_in_progress())
         || any::<viewport::subscenes::SubsceneTransformState>(world, |state| state.owns_mouse())
         || any::<authoring::BoundaryThicknessInputState>(world, |state| state.busy())
         || any::<feathrise_editor_ui::ActiveNumericInput>(world, |state| state.entity.is_some())

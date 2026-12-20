@@ -426,7 +426,7 @@ fn initial_modified_events_are_drained_before_hot_reload_is_armed() {
 #[test]
 fn reloaded_gltf_without_scene0_cannot_reuse_the_still_live_world() {
     use bevy::world_serialization::WorldAssetRoot;
-    let (mut app, asset, _) = super::super::surface_projection::test_glb::loaded();
+    let (mut app, asset, _) = crate::ui::mesh_projection::test_glb::loaded();
     let gltf = asset.gltf().unwrap().clone();
     let original = asset.scene(app.world()).unwrap().unwrap();
     let root = app.world_mut().spawn((AssetPreviewModelRoot, Visibility::Hidden)).id();

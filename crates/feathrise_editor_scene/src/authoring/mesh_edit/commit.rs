@@ -4,38 +4,33 @@ use super::*;
 use super::session::NativeFrame;
 use super::super::{jobs::DocumentCommit, native_source::scene_surface_candidate};
 use crate::ui::{asset_preview::structure_edits, scene_source_glb::{SourceGlbReceipt, SourceGlbRequest}};
-use crate::ui::asset_preview::{AssetPreviewState, AssetPreviewWorkspace, DocumentState};
-use crate::ui::{asset_preview::surface_projection::{Gesture, SurfaceProjection}, scene_source_glb::SceneProjection};
+use crate::ui::asset_preview::documents::RequestDocumentCommand;
+use crate::ui::{mesh_display::MeshDisplayRef, mesh_projection::Gesture};
 use feathrise_editor_animation_model::{
     data::AnimationDocument,
-    resources::{MeshCommitKind, MeshGeometryTarget, PendingAction},
+    resources::{MeshCommitKind, MeshGeometryTarget},
 };
 
 impl MeshEditState {
     /// 渲染和确认读取同一份手势回执，只有已显示且仍属于本次手势的文档能提交。
-    pub(crate) fn gesture(&self, file: Option<&SurfaceProjection>, scene: Option<&SceneProjection>) -> Option<Gesture> {
-        self.gesture_for(self.movement.as_ref()?, file, scene)
+    pub(crate) fn gesture(&self, display: MeshDisplayRef) -> Option<Gesture> {
+        self.gesture_for(self.movement.as_ref()?, display)
     }
 
-    pub(super) fn gesture_for(&self, movement: &ElementMove,
-        file: Option<&SurfaceProjection>, scene: Option<&SceneProjection>) -> Option<Gesture> {
+    pub(super) fn gesture_for(&self, movement: &ElementMove, display: MeshDisplayRef) -> Option<Gesture> {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         if let Some(candidate) = self.surface_candidate_for(movement) {
             // 配方展开也复用此投影槽，只有文件工作台需要独立标签的几何所有者。
-            let owner = target.geometry_owner();
-            return Some(file.map_or(Gesture::Pending, |view| view.gesture(&candidate, owner.as_ref())));
+            return Some(display.surface(&candidate, target.geometry_owner().as_ref()));
         }
         let candidate = scene_surface_candidate(target, movement, self.scene_document.as_deref()?)?;
-        Some(scene.map_or(Gesture::Pending, |view| view.gesture(&candidate.entry, candidate.input.ticket)))
+        Some(display.scene(&candidate.entry, candidate.input.ticket))
     }
 
     /// 保存意图属于原文档，只有本笔实际入栈的结果能替代它。重开同路径不继承保存。
-    pub(crate) fn owns_file_command(&self, documents: &DocumentState, media: &AssetPreviewWorkspace,
-        tab: feathrise_editor_core::PresetWorkspaceTab, preview: &AssetPreviewState,
-        session: &feathrise_editor_animation_model::resources::Session) -> bool {
+    pub(crate) fn owns_file_document(&self, session: &feathrise_editor_animation_model::resources::Session) -> bool {
         let Some(EditTarget::Native(target)) = &self.target else { return false; };
-        let NativeOrigin::Asset { binding, document, .. } = &target.origin else { return false; };
-        if !binding.matches(documents.asset_root(), media, tab, preview) { return false; }
+        let NativeOrigin::Asset { document, .. } = &target.origin else { return false; };
         let expected = match target.pending_commit.as_ref().map(|pending| &pending.receipt) {
             Some(CommitReceipt::File(adopted)) => adopted,
             // 历史已落在新游标、网格输入尚未收取回执的间隙也属于本次确认。
@@ -87,15 +82,6 @@ impl PendingCommit {
 }
 
 impl NativeContext<'_, '_> {
-    pub(super) fn file_command_status(&self, state: &MeshEditState)
-        -> Option<crate::ui::asset_preview::documents::UiDocumentCommandStatus> {
-        let glb = crate::ui::asset_preview::documents::glb_status(
-            self.documents.as_deref()?, self.media.as_deref()?, self.workspace.as_ref()?.active_tab,
-            self.preview.as_deref()?, self.animation.as_deref()?, self.sidebar.as_deref(),
-            self.animation_host.as_deref(), Some(state))?;
-        glb.mesh_owned.then_some(glb.status)
-    }
-
     /// 先处理已确认的修改，再决定是否退出工具。不能靠当前视口、焦点或鼠标捕获来推进历史。
     pub(super) fn advance_commit(&mut self, state: &mut MeshEditState, world: &mut EditWorld,
         session: &mut EditorAuthoringSession, editor: &mut SceneEditorState) {
@@ -120,6 +106,10 @@ impl NativeContext<'_, '_> {
                 }
             }
         }
+        // 拒收或空操作立即恢复原件。成功时显示持续到同一历史回执的网格接手。
+        if !matches!(&state.target, Some(EditTarget::Native(target)) if target.pending_commit.is_some()) {
+            state.retire_overlay(world);
+        }
         state.after_confirmation = default();
     }
 
@@ -127,17 +117,13 @@ impl NativeContext<'_, '_> {
     pub(super) fn finish_confirmation(&mut self, state: &mut MeshEditState, world: &mut EditWorld,
         editor: &mut SceneEditorState) {
         let next = state.after_confirmation.take().unwrap_or_default();
-        if next.save && state.file_binding().is_some() {
-            // 由原文件的标准保存工作流核验外部变化。切换工作台后不向别的文件转发保存。
-            match self.file_command_status(state) {
-                Some(status) => {
-                    if let Some(reason) = status.reason(crate::types::EditorAction::Save) {
-                        editor.status = reason.into();
-                    } else if status.dirty && let Some(animation) = self.animation.as_deref_mut() {
-                        animation.pending = Some(PendingAction::Save);
-                    }
-                }
-                None => editor.status = "原 GLB 修改已保留，文件或工作台状态已变化，未执行保存".into(),
+        if next.save && let Some(binding) = state.file_binding() {
+            // 在退出网格前冻结已采用的文档。由原文档接收方复核标签和文件状态，统一执行命令。
+            if let (Some(commands), Some(animation)) = (&mut self.commands, self.animation.as_deref())
+                && let Some(session) = animation.current().filter(|session| state.owns_file_document(session)) {
+                commands.write(RequestDocumentCommand::after_mesh(binding, animation.source_revision(), session));
+            } else {
+                editor.status = "原 GLB 修改已保留，文件会话已变化，未执行保存".into();
             }
         } else if next.save && state.owns_scene_command(editor) {
             editor.save_requested = true;
@@ -270,12 +256,17 @@ impl NativeContext<'_, '_> {
             }
             return Ok(true);
         }
-        let transfer = movement.result_selection.take()
+        let transfer = movement.result_selection.clone()
             .map(|(kind, selected)| SelectionTransfer::Elements(kind, selected))
             .unwrap_or_else(|| SelectionTransfer::Reload(mesh.clone(), state.kind, state.selected.clone()));
         let after = after.ok_or("当前显示的网格候选已失效")?;
         let documents = self.documents.as_deref().ok_or("文件工作区不可用")?;
         state.queue_document_edit(session, documents, MeshCommitKind::Geometry, transfer, move |_, _, _| Ok(Some(after)))?;
+        // 候选已经显示，松手会释放整个拖动事务。沿用相同 Arc，让标记缓存也沿用这次落点。
+        state.confirmed_overlay = movement.visual_mesh.take().map(|mesh| ConfirmedOverlay {
+            mesh, selection: movement.result_selection.take(),
+            origin: movement.topology.is_none().then_some(movement.visual_origin.unwrap_or(movement.origin)),
+        });
         Ok(true)
     }
 }
@@ -286,7 +277,7 @@ mod tests {
     use crate::{
         authoring::{EditorCommand, mesh_edit::tests as mesh},
         standalone::{RunSavedProject, StandaloneEditorMode, publish_saved_play, saved_play_blocker},
-        ui::asset_preview::AnimationEditorState,
+        ui::asset_preview::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, DocumentState},
         viewport::placement_move::interaction_tests as fixture,
     };
     use std::time::{Duration, Instant};
@@ -618,6 +609,7 @@ mod tests {
 
         let (mut app, root, node) = mesh::app();
         crate::ui::action_availability::install_test_commands(&mut app);
+        crate::ui::asset_preview::documents::install_document_commands(&mut app);
         let world = app.world_mut();
         let path = "fixture.glb";
         let fixture = world.resource::<DocumentState>().asset_root().join(path);
@@ -684,7 +676,7 @@ mod tests {
         assert!(!app.world().resource::<SceneEditorState>().save_requested);
     }
 
-    fn deferred_file_play(conflict: bool, during_write: bool) {
+    fn deferred_file_play(conflict: bool, during_write: bool) -> (App, Entity) {
         use bevy::ecs::system::RunSystemOnce;
         use feathrise_editor_animation_model::data::MeshSurfaceEdit;
         let (mut app, node, before) = file_commands_app();
@@ -724,7 +716,7 @@ mod tests {
         if during_write {
             use crate::resources::SceneEditorNumericScrubMouseGuard;
             // 交接之后到达的点击仍须遵守上一帧的静默门，不能穿透或伪造启动成功。
-            while !app.world().resource::<AnimationEditorState>().work.as_ref().is_some_and(|work| work.saving) {
+            while app.world().resource::<AnimationEditorState>().saving_source().is_none() {
                 assert!(Instant::now() < deadline, "{}", app.world().resource::<AnimationEditorState>().status);
                 fixture::step(&mut app, node, Vec2::ZERO);
                 std::thread::yield_now();
@@ -770,22 +762,109 @@ mod tests {
         app.world_mut().run_system_once(publish_saved_play).unwrap();
         assert!(app.world().resource::<StandaloneEditorMode>().pending_launch_revision().is_none());
         assert_eq!(app.world().resource::<Messages<RunSavedProject>>().len(), usize::from(accepted && !conflict));
+        (app, node)
+    }
+
+    #[test]
+    fn selection_export_without_a_source_save_does_not_await_source_receipt() {
+        use bevy::ecs::system::RunSystemOnce;
+        use feathrise_editor_animation_model::resources::{TaskResult, Work};
+        let (mut app, _, before) = file_commands_app();
+        install_standalone(&mut app, false);
+        let world = app.world_mut();
+        {
+            let mut state = world.resource_mut::<AnimationEditorState>();
+            assert!(state.current().unwrap().adopted_disk_save().is_none());
+            assert!(state.pending_saved_document.is_none());
+            let path = before.source_path().to_owned();
+            state.composition_output = Some(path.with_file_name("selected.glb"));
+            state.composition_ticket = Some(Arc::new(()));
+            state.work = Some(Work {
+                path, generation: Some(1),
+                task: bevy::tasks::IoTaskPool::get().spawn(std::future::pending::<TaskResult>()),
+            });
+        }
+        world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F12);
+        world.run_system_once(crate::ui::systems::toggle_scene_editor).unwrap();
+        assert!(world.resource::<StandaloneEditorMode>().pending_launch_revision().is_some());
+        world.run_system_once(publish_saved_play).unwrap();
+        let messages = world.resource::<Messages<RunSavedProject>>().len();
+        let still_waiting = world.resource::<StandaloneEditorMode>().pending_launch_revision().is_some();
+        assert_eq!((messages, still_waiting), (1, false), "另存所选不能等待原件回执，{}",
+            world.resource::<SceneEditorState>().status);
+    }
+
+    #[test]
+    fn same_selection_export_failure_is_independent_of_a_past_original_save() {
+        let results = [false, true].map(failed_export_launch_count);
+        assert_eq!(results, [1, 1], "同样的另存失败，无旧回执和已有原件保存回执分别发出 {results:?} 条启动消息");
+    }
+
+    fn failed_export_launch_count(previous: bool) -> usize {
+        use bevy::ecs::system::RunSystemOnce;
+        use feathrise_editor_animation_model::resources::{TaskResult, Work};
+        // 两组都无待写原件。仅第二组预先完成一次真实网格材质编辑和落盘，随后注入相同的另存失败。
+        let (mut app, node) = if previous { deferred_file_play(false, false) } else {
+            let (mut app, node, _) = file_commands_app();
+            install_standalone(&mut app, false);
+            feathrise_editor_animation::test_support::install_document_drive(&mut app);
+            app.configure_sets(Update, feathrise_editor_animation_model::assembly::AnimationSystems::Drive
+                .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard));
+            (app, node)
+        };
+        let world = app.world_mut();
+        world.resource_mut::<Messages<RunSavedProject>>().clear();
+        let request_id = {
+            let mut state = world.resource_mut::<AnimationEditorState>();
+            let path = state.source().unwrap().to_owned();
+            let source = state.current().unwrap();
+            assert!(!source.dirty());
+            let id = state.save_request_id;
+            assert_eq!(source.adopted_disk_save().map(|s| s.0), previous.then_some(id));
+            state.composition_output = Some(path.with_file_name("selection.glb"));
+            state.composition_ticket = Some(Arc::new(()));
+            state.selection_written = false;
+            state.work = Some(Work {
+                path, generation: Some(1),
+                task: bevy::tasks::IoTaskPool::get().spawn(async {
+                    TaskResult::Exported(Err("另存目标写入失败".into()))
+                }),
+            });
+            id
+        };
+        world.run_system_once(|mut request: crate::standalone::StandalonePlayRequest, mut editor: ResMut<SceneEditorState>| {
+            assert!(request.request(&mut editor));
+        }).unwrap();
+        world.run_system_once(publish_saved_play).unwrap();
+        let launched = world.resource_mut::<Messages<RunSavedProject>>().drain().count();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.world().resource::<AnimationEditorState>().composition_output.is_some() {
+            assert!(Instant::now() < deadline);
+            fixture::step(&mut app, node, Vec2::ZERO);
+            std::thread::yield_now();
+        }
+        let state = app.world().resource::<AnimationEditorState>();
+        assert_eq!(state.status, "另存目标写入失败");
+        assert_eq!(state.save_request_id, request_id);
+        assert!(!state.selection_written);
+        app.world_mut().run_system_once(publish_saved_play).unwrap();
+        launched + app.world().resource::<Messages<RunSavedProject>>().len()
     }
 
     #[test]
     fn file_save_during_history_adoption_persists_the_confirmed_material() {
-        deferred_file_play(false, false);
+        let _ = deferred_file_play(false, false);
     }
 
     #[test]
     fn launch_waits_for_the_original_glb_when_save_already_handed_off() {
-        deferred_file_play(false, true);
-        deferred_file_play(true, true);
+        let _ = deferred_file_play(false, true);
+        let _ = deferred_file_play(true, true);
     }
 
     #[test]
     fn failed_file_save_during_history_adoption_cancels_launch() {
-        deferred_file_play(true, false);
+        let _ = deferred_file_play(true, false);
     }
 
     #[test]
@@ -794,6 +873,7 @@ mod tests {
         let material = MeshEditAction::Surface(NewMaterial);
         for (action, key, conflict) in [
             (MeshEditAction::Move, KeyCode::Tab, false),
+            (MeshEditAction::Move, KeyCode::Tab, true),
             (material, KeyCode::Tab, false),
             (material, KeyCode::F12, false),
             (material, KeyCode::F12, true),
@@ -813,6 +893,7 @@ mod tests {
             let session = app.world().resource::<EditorAuthoringSession>();
             let editor = app.world().resource::<SceneEditorState>();
             if conflict {
+                assert!(app.world().resource::<MeshEditState>().confirmed_overlay.is_none(), "拒收不能保留候选线框");
                 assert_eq!(mesh::current(&app), &before);
                 assert!(session.undo.is_empty() && !editor.close_requested);
                 assert!(editor.status.contains("未采用网格修改"), "{}", editor.status);

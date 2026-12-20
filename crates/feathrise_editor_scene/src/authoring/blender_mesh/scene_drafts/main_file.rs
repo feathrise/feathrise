@@ -250,7 +250,7 @@ fn update_slot(
         session.revision = session.revision.wrapping_add(1);
         session.loaded_migration_revision = migration.then_some(session.revision);
         let draft = session.draft.as_ref().unwrap();
-        let dirty = session.has_scene_data_changes() || !draft.source_glb_edits.0.is_empty()
+        let dirty = session.has_scene_data_changes() || !draft.source_glb_edits.is_empty()
             || !draft.glb_deletions.is_empty() || history.local_edits;
         (dirty, (previous, undo, redo, history.undo_removed))
     };

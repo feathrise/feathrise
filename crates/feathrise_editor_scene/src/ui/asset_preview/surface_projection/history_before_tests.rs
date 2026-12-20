@@ -609,12 +609,14 @@ fn run_history(external_change: bool, promote: bool, change_while_waiting: bool,
             if static_view {
                 // 历史自己的监听归还后，可见静态组仍独立守护实际新原网格和候选。
                 assert!(surface.history.as_mut().unwrap().instance.retire_assets(app.world_mut(), BUDGET));
-                assert!(surface.baseline.as_ref().unwrap().watched_assets_ready(app.world()).unwrap());
+                assert!(surface.baseline.as_ref().unwrap().watched_assets_ready(app.world(),
+                    super::super::group_watch::Check::Authorize).unwrap());
                 let current = app.world().get::<Mesh3d>(primitive).unwrap().0.clone();
                 app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&current).unwrap()
                     .insert_attribute(Mesh::ATTRIBUTE_POSITION, actual.clone());
                 app.update();
-                assert!(surface.baseline.as_ref().unwrap().watched_assets_ready(app.world()).is_err(),
+                assert!(surface.baseline.as_ref().unwrap().watched_assets_ready(app.world(),
+                    super::super::group_watch::Check::Authorize).is_err(),
                     "历史监听已退休后，原网格真实 Modified 仍须撤销可见候选证明");
                 return;
             }

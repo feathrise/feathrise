@@ -79,19 +79,24 @@ pub(super) fn select(layout: &Layout, mesh: &WorldMesh, camera: Projection, inpu
         let mut incomplete = MeshSelection::default();
         if pick.extend {
             for (i, &island) in layout.islands.iter().enumerate() {
+                check_cancel(cancel)?;
                 if hits.contains(island) && mesh.triangle_face(i).is_some_and(|face| !initial.contains(face)) {
                     incomplete.insert(island);
                 }
             }
         }
         for (i, &island) in layout.islands.iter().enumerate() {
+            check_cancel(cancel)?;
             if !hits.contains(island) { continue; }
             let face = mesh.triangle_face(i).ok_or("缺少编辑面")?;
             if !pick.extend || incomplete.contains(island) { result.insert(face); }
             else { result.remove(face); }
         }
     } else if pick.extend {
-        for id in hits.iter() { result.toggle(id); }
+        for id in hits.iter() {
+            check_cancel(cancel)?;
+            result.toggle(id);
+        }
     } else { result = hits; }
     Ok(result)
 }

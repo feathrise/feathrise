@@ -62,10 +62,16 @@ impl MeshEditState {
 
     pub(crate) fn uv_dragging(&self) -> bool { self.surface.canvas.drag.is_some() }
 
+    /// 框选和中键平移仅改变画布，拖动已选面才可能在松手时写回 UV。
+    pub(super) fn uv_writing(&self) -> bool {
+        self.surface.view.mode == UvMode::Move && !self.selected.is_empty()
+            && self.surface.canvas.drag.as_ref().is_some_and(|drag| !drag.pan)
+    }
+
     pub(super) fn releasing_uv_move(&self, pointer: &Pointer, input: &feathrise_editor_ui::CanvasPointer) -> bool {
         if self.surface.view.mode != UvMode::Move || self.selected.is_empty() || !self.surface_open()
             || self.paint_open() || self.nodes_open() { return false; }
-        if let Some(drag) = &self.surface.canvas.drag { return !drag.pan; }
+        if self.uv_dragging() { return self.uv_writing(); }
         // 按下和松开在同一帧时还没有拖动状态。只有原始按下命中本画布才提前保护确认。
         let owner = if self.uv_expanded() { self.viewport_host() } else { None };
         input.buttons.just_pressed(MouseButton::Left) && input.primary_active()
@@ -104,15 +110,23 @@ impl MeshEditState {
             }
             return true;
         }
-        if request.is_some() {
+        let move_key = expanded && !modified && keyboard.just_pressed(KeyCode::KeyG);
+        if move_key { keyboard.clear_just_pressed(KeyCode::KeyG); }
+        let move_action = MeshSurfaceAction::Uv(UvAction::Mode(UvMode::Move));
+        // 快捷键和按钮都等最后一笔选区确认。若 G 与松手同帧，先保留这次松手。
+        let move_on_release = move_key && mouse.just_released(MouseButton::Left) && self.uv_dragging();
+        if move_key && !move_on_release { *request = Some(MeshEditAction::Surface(move_action)); }
+        if let Some(action) = *request {
             self.cancel_uv_drag();
-            return expanded && !matches!(request, Some(MeshEditAction::Surface(_)));
-        }
-        if expanded && !modified && keyboard.just_pressed(KeyCode::KeyG) {
-            self.cancel_uv_drag();
-            self.surface.view.cancel_pick();
-            self.surface.view.mode = UvMode::Move;
-            keyboard.clear_just_pressed(KeyCode::KeyG);
+            if self.surface.view.picking() && let MeshEditAction::Surface(edit) = action
+                && matches!(edit, MeshSurfaceAction::Uv(UvAction::Mode(UvMode::Move) | UvAction::Mark(_)
+                    | UvAction::UnwrapSeams | UvAction::Pack) | MeshSurfaceAction::Unwrap
+                    | MeshSurfaceAction::Translate(..) | MeshSurfaceAction::Rotate(_) | MeshSurfaceAction::Scale(_)
+                    | MeshSurfaceAction::NewMaterial | MeshSurfaceAction::Assign | MeshSurfaceAction::Texture) {
+                self.surface.view.after_pick = Some(edit);
+                return true;
+            }
+            return expanded && !matches!(action, MeshEditAction::Surface(_));
         }
         let owner = if expanded { self.viewport_host() } else { None };
         // 控件和画布共享一次 UI 拾取。仅在画布获得按下时开始手势，移出画布后由原实例完成释放。
@@ -137,7 +151,9 @@ impl MeshEditState {
             input.start_on(Some(entity), kind, fallback).map(|p| p + center)
         } else { None };
         if self.surface.canvas.drag.is_none() && !hovered && start.is_none() { return expanded; }
-        if !self.surface.view.ready() || self.surface.view.picking() { return true; }
+        if !self.surface.view.ready() || self.surface.view.picking() && self.surface.view.mode == UvMode::Move {
+            return true;
+        }
         let source = Arc::downgrade(self.surface_source().expect("surface_open"));
         let canvas = &mut self.surface.canvas;
         let view = &mut self.surface.view;
@@ -185,6 +201,7 @@ impl MeshEditState {
             return false;
         }
         view.pick(drag.start, if moved { position } else { drag.start }, drag.extend);
+        if move_on_release { view.after_pick = Some(move_action); }
         true
     }
 }

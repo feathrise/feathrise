@@ -222,8 +222,8 @@ impl Canvas {
         let max = (pixel + extent).min(a.max(b).max(c)).ceil().as_ivec2();
         let [origin, right, end] = triangle.points;
         for y in min.y..max.y {
-            if cancel.load(Ordering::Relaxed) { return; }
             for x in min.x..max.x {
+                if cancel.load(Ordering::Relaxed) { return; }
                 let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
                 let w = inverse * (p - a);
                 if w.min_element() < 0. || w.x + w.y > 1. {
@@ -238,16 +238,6 @@ impl Canvas {
     }
 }
 
-fn hit(mesh: &WorldMesh, camera: MoveCamera, cursor: Vec2, mirror: Mat4) -> Option<(usize, Vec3)> {
-    let ray = camera.ray(cursor)?;
-    let ray = Ray3d::new(
-        mirror.transform_point3(ray.origin),
-        Dir3::new(mirror.transform_vector3(*ray.direction)).ok()?,
-    );
-    let (face, distance) = mesh.nearest_triangle(ray)?;
-    Some((face, ray.get_point(distance)))
-}
-
 impl Stroke {
     pub(in crate::authoring::mesh_edit) fn sample(
         &self,
@@ -256,8 +246,10 @@ impl Stroke {
         cancel: &AtomicBool,
     ) -> Result<[u8; 3], String> {
         check_cancel(cancel)?;
-        let (face, point) =
-            hit(mesh, self.camera, self.points[0], Mat4::IDENTITY).ok_or("没有命中模型")?;
+        let hit = mesh.surface_hit(self.camera, self.points[0], Mat4::IDENTITY, Some(cancel));
+        check_cancel(cancel)?;
+        let hit = hit.ok_or("没有命中模型")?;
+        let (face, point) = (hit.triangle, hit.point());
         let primitive = mesh.source_faces().get(face).ok_or("缺少源图元")?.primitive;
         let canvas = Canvas::open(draft, self, primitive, cancel)?;
         let (uv, _) = canvas
@@ -289,9 +281,11 @@ impl Stroke {
         let mut dab = |cursor| -> Result<(), String> {
             for mirror in std::iter::once(Mat4::IDENTITY).chain(reflection) {
                 check_cancel(cancel)?;
-                let Some((face, point)) = hit(mesh, self.camera, cursor, mirror) else {
+                let Some(hit) = mesh.surface_hit(self.camera, cursor, mirror, Some(cancel)) else {
+                    check_cancel(cancel)?;
                     continue;
                 };
+                let (face, point) = (hit.triangle, hit.point());
                 let part = faces[face].primitive;
                 let canvas = match canvases.entry(part) {
                     Entry::Vacant(slot) => slot.insert(Canvas::open(draft, self, part, cancel)?),
@@ -328,12 +322,12 @@ impl Stroke {
                             if faces[candidate].primitive != part { continue; }
                             canvas.stamp(canvas.triangle(mesh, candidate), point, radius, color, cancel, |world| {
                                 if mirror == Mat4::IDENTITY {
-                                    return mesh.visible(self.camera, world);
+                                    return mesh.visible_checked(self.camera, world, Some(cancel));
                                 }
                                 self.camera
                                     .project(mirror.transform_point3(world))
-                                    .and_then(|cursor| hit(mesh, self.camera, cursor, mirror))
-                                    .is_some_and(|(i, _)| i == candidate)
+                                    .and_then(|cursor| mesh.surface_hit(self.camera, cursor, mirror, Some(cancel)))
+                                    .is_some_and(|hit| hit.triangle == candidate)
                             });
                         }
                         true
@@ -376,12 +370,12 @@ fn cancelled_image_decode_does_not_return_pixels() {
     assert!(decode(&bytes, image::ImageFormat::Png, &cancel).is_err());
 }
 
-#[test]
-fn scene_surface_brush_reuses_owned_png_across_both_triangles_of_a_quad() -> Result<(), String> {
-    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset, read_scene_placements, write_scene_placements_glb};
+#[cfg(test)]
+pub(in crate::authoring::mesh_edit) fn unwrapped_boxes()
+    -> Result<(GlbStructure, feathrise_scene_content::ScenePlacementsAsset), String> {
+    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset, write_scene_placements_glb};
     use feathrise_editor_animation_model::data::MeshSurfaceEdit;
     use serde_json::json;
-    let cancel = AtomicBool::new(false);
     let boxes = ["box", "neighbor"].into_iter().map(|id| json!({
         "id": id, "asset_target": {"kind":"cuboid", "size_mm":[1000,1000,1000],
             "color_srgb":[128,128,128], "roughness_milli":500, "collision":true},
@@ -391,10 +385,18 @@ fn scene_surface_brush_reuses_owned_png_across_both_triangles_of_a_quad() -> Res
         "schema_version":SCENE_SCHEMA_VERSION, "scene_id":"SCENE-brush", "placements":boxes
     })).unwrap();
     let scene = GlbStructure::from_bytes(&write_scene_placements_glb(&original, "scene.glb", None)?)?;
-    let mut scene = scene.edit_surface_transaction(1, |draft| {
+    let scene = scene.edit_surface_transaction(1, |draft| {
         draft.edit_mesh_surface(1, draft.node(1)?.mesh.unwrap(),
             &(0..12).map(|i| (0, i)).collect::<Vec<_>>(), MeshSurfaceEdit::Unwrap)
     })?.unwrap();
+    Ok((scene, original))
+}
+
+#[test]
+fn scene_surface_brush_reuses_owned_png_across_both_triangles_of_a_quad() -> Result<(), String> {
+    use feathrise_scene_content::read_scene_placements;
+    let cancel = AtomicBool::new(false);
+    let (mut scene, original) = unwrapped_boxes()?;
     let (expected, parts, _, editing) = crate::authoring::source_glbs::read_editable_geometry(&scene, 1, &cancel)?;
     let mesh = super::super::mesh_geometry::native_edit_mesh(&parts, None, Mat4::IDENTITY, editing)?;
     assert_eq!(mesh.faces().len(), 6);
@@ -405,7 +407,7 @@ fn scene_surface_brush_reuses_owned_png_across_both_triangles_of_a_quad() -> Res
         let [a, b, c] = mesh.native_triangle(i).unwrap().map(|j| mesh.vertices[j]);
         if [a, b, c].iter().all(|v| v.z > 0.) {
             let point = camera.project((a + b + c) / 3.).unwrap();
-            assert_eq!(hit(&mesh, camera, point, Mat4::IDENTITY).unwrap().0, i);
+            assert_eq!(mesh.surface_hit(camera, point, Mat4::IDENTITY, Some(&cancel)).unwrap().triangle, i);
             points.push(point);
         }
     }

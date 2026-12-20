@@ -463,7 +463,7 @@ mod tests {
                 cursor: 0,
             },
         });
-        animation.work = Some(feathrise_editor_animation_model::resources::Work { path, generation: Some(1), saving: false,
+        animation.work = Some(feathrise_editor_animation_model::resources::Work { path, generation: Some(1),
             task: bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new)
                 .spawn(async { feathrise_editor_animation_model::resources::TaskResult::Released }) });
         app.insert_resource(animation);

@@ -82,7 +82,7 @@ impl Author<'_, '_> {
     fn busy(&self, closing: bool) -> bool {
         // 关闭层占用公共鼠标门。只等待实际手势，避免已完成的出件与工程关闭互等。
         let input_busy = if closing {
-            self.mesh_edit.moving() || self.numeric_input.as_ref().is_some_and(|input| input.entity.is_some())
+            self.mesh_edit.changing_document() || self.numeric_input.as_ref().is_some_and(|input| input.entity.is_some())
         } else {
             self.mesh_edit.active() || self.numeric_mouse.blocked()
         };

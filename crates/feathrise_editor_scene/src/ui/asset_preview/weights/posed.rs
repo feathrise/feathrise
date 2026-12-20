@@ -191,7 +191,7 @@ pub(super) struct Readback<'w, 's> {
     optimization: Option<Res<'w, StaticTransformOptimizations>>,
     inverse_binds: Option<Res<'w, Assets<SkinnedMeshInverseBindposes>>>,
     eyes: Option<Res<'w, AssetTreeEyes>>,
-    hierarchy: Option<Res<'w, crate::ui::scene_source_glb::HierarchyWatch>>,
+    hierarchy: Option<Res<'w, crate::ui::mesh_projection::instance_scan::HierarchyWatch>>,
 }
 
 impl Readback<'_, '_> {

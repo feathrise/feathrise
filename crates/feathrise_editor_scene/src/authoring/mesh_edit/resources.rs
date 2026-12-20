@@ -73,6 +73,7 @@ pub(crate) struct MeshEditState {
     pub(super) scene_document: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>>,
     pub(super) inspection: Option<super::modeling::Inspection>,
     pub(super) world_mesh: Option<Arc<WorldMesh>>,
+    pub(super) confirmed_overlay: Option<ConfirmedOverlay>,
     /// 新实例就绪前保留最后一份可核对的网格与选择。连续换根或撤销重做不会取走这份快照。
     pub(super) reload_selection: Option<super::selection::SelectionTransfer>,
     pub(super) jobs: MeshEditJobs,
@@ -169,7 +170,7 @@ impl MeshEditState {
     }
 
     /// 首次转换或重读时工作网格会短暂离线，保存与历史始终跟随原作者文档。
-    pub(super) fn command_scene(&self) -> Option<&feathrise_scene_content::SceneId> {
+    pub(crate) fn command_scene(&self) -> Option<&feathrise_scene_content::SceneId> {
         match self.target.as_ref()? {
             EditTarget::Scene(target) => Some(&target.scene_id),
             EditTarget::Native(target) => match &target.origin {
@@ -187,7 +188,7 @@ impl MeshEditState {
         self.confirming() && self.command_scene().is_some()
     }
 
-    pub(super) fn file_binding(&self) -> Option<&crate::ui::asset_preview::gltf_tree::TreeItemBinding> {
+    pub(crate) fn file_binding(&self) -> Option<&crate::ui::asset_preview::gltf_tree::TreeItemBinding> {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         let super::native_source::NativeOrigin::Asset { binding, .. } = &target.origin else { return None; };
         Some(binding)
@@ -288,17 +289,6 @@ impl MeshEditState {
         super::native_source::scene_surface_candidate(target, self.movement.as_ref()?, self.scene_document.as_deref()?)
     }
 
-    /// 平移沿用公共手势算好的源角坐标。确认由已显示的正式草稿生成唯一可提交的回执。
-    pub(crate) fn drag_positions(&self) -> Option<&[crate::authoring::source_glbs::SourcePrimitivePositionEdit]> {
-        let movement = self.movement.as_ref()?;
-        if movement.confirm_pending || movement.topology.is_some() || movement.tool != MeshEditTool::Move {
-            return None;
-        }
-        let MeshDraft { change: Some(super::types::NativeChange::Positions(edits)), .. } =
-            &movement.preview else { return None; };
-        Some(edits)
-    }
-
     /// 按键接收、实际启动和当帧来源状态只供真实窗口验收区分等待与取消。
     #[cfg(feature = "validation")]
     pub(crate) fn validation_move_key(&self) -> (u64, u64, &str) {
@@ -397,14 +387,24 @@ impl MeshEditState {
         self.movement.is_some() || self.boxing() || self.jobs.waiting().is_some()
     }
 
+    /// 工作网格重读、框选、吸色和节点面板草稿都不会写入原件。
+    /// 只保护可能写回文档的操作，不因选区大小或后台调度改变归属。
+    pub(crate) fn changing_document(&self) -> bool {
+        self.confirming() || self.movement.is_some()
+            || self.pending_selection.as_ref().is_some_and(|pending| pending.transform.is_some())
+            || self.surface.paint.writing() || self.uv_writing()
+            || self.jobs.waiting() == Some(JobKind::Texture)
+    }
+
+    /// 确认后应等历史回执，不能再要求作者松开已经释放的按键。
+    pub(crate) fn gesture_in_progress(&self) -> bool {
+        self.changing_document() && !self.confirming()
+    }
+
     /// 建模手势及等待提交的候选仍占原文件；内置形状存在主 GLB，空气墙保存在自己的文档。
     pub(crate) fn changing_file(&self, draft: Option<&crate::authoring::EditorSceneDraft>) -> Option<std::path::PathBuf> {
         let target = self.target.as_ref()?;
-        if self.movement.is_none() && !self.surface.paint.drawing()
-            && !matches!(self.jobs.waiting(), Some(JobKind::Subdivide | JobKind::Motion | JobKind::Commit | JobKind::Texture))
-            && !matches!(target, EditTarget::Native(target) if target.pending_commit.is_some()) {
-            return None;
-        }
+        if !self.changing_document() { return None; }
         match target {
             EditTarget::Native(target) => Some(target.origin.file_path()),
             EditTarget::Scene(target) => {
@@ -442,8 +442,16 @@ impl MeshEditState {
         caption
     }
 
+    /// 视口与历史交接期间，旧工作网格仍用于选区迁移，不能再用它画线框和顶点。
+    pub(super) fn display_mesh(&self) -> Option<&Arc<WorldMesh>> {
+        self.movement.as_ref().and_then(|m| m.visual_mesh.as_ref())
+            .or_else(|| self.confirmed_overlay.as_ref().map(|overlay| &overlay.mesh))
+            .or(self.world_mesh.as_ref())
+    }
+
     pub(super) fn display_selection(&self) -> (MeshElementKind, &MeshSelection) {
         self.movement.as_ref().and_then(|m| m.result_selection.as_ref())
+            .or_else(|| self.confirmed_overlay.as_ref()?.selection.as_ref())
             .map_or((self.kind, &self.selected), |(kind, selection)| (*kind, selection))
     }
 

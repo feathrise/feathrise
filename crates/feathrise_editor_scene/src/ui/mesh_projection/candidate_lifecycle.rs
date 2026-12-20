@@ -9,6 +9,7 @@ use bevy::{asset::io::embedded::EmbeddedAssetRegistry,
     prelude::*, tasks::{Task, futures::check_ready}};
 
 use crate::authoring::AuthoringRetirement;
+use super::group_watch::Check;
 use super::{CandidateSource, CandidateSurface, NodeSurfaceCandidate, NodeSurfaceGroup, NodeSurfaces, VisibilityPair,
     paired_group_owned, paired_visibility_matches, set_paired_visibility,
     candidate_asset::{MeshCandidateAsset, PreparedMeshAsset}, mesh_asset_versions::{MeshAssetVersions, MeshGroupVersion, MeshWatchGroup},
@@ -23,7 +24,7 @@ mod positions;
 
 impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateSlot<I, M> {
     /// 手势文档和静置蒙皮基准共用一个后台席位、取消凭据及上传预算。
-    pub(super) fn prepare_document<F>(&mut self, world: &mut World, base: &NodeSurfaces, node: usize, identity: I,
+    pub(in crate::ui) fn prepare_document<F>(&mut self, world: &mut World, base: &NodeSurfaces, node: usize, identity: I,
         morph: Option<&[f32]>, budget: usize, prepare: impl FnOnce(Arc<AtomicBool>) -> F)
         -> Result<CandidateProgress, String>
     where F: Future<Output = Result<Option<(Arc<feathrise_editor_animation_model::data::AnimationDocument>, M)>, String>>
@@ -48,7 +49,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateSlot<I, M> {
 }
 
 /// 每个图元在真实创建前冻结来源、网格和边界；资产观察一直保留到候选退休。
-pub(super) struct PrimitiveEvidence {
+pub(in crate::ui) struct PrimitiveEvidence {
     pub source: Entity,
     pub source_mesh: Handle<Mesh>,
     pub child: Option<Entity>,
@@ -62,7 +63,7 @@ pub(super) struct PrimitiveEvidence {
 
 /// 手势、草稿与静态历史候选共同持有同一份来源及显示证明。
 #[derive(Default)]
-pub(super) struct SurfaceProof {
+pub(in crate::ui) struct SurfaceProof {
     pub items: BTreeMap<usize, PrimitiveEvidence>,
     group: Option<(MeshWatchGroup, MeshGroupVersion, Entity)>,
     positions: Option<positions::PositionWatch>,
@@ -130,6 +131,8 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateSlot<I, M> {
     pub(crate) fn loading(&self) -> Option<&CandidateLifecycle<I, M>> { self.loading.as_ref() }
     pub(crate) fn loading_mut(&mut self) -> Option<&mut CandidateLifecycle<I, M>> { self.loading.as_mut() }
     pub(crate) fn visible(&self) -> Option<&CandidateLifecycle<I, M>> { self.visible.as_ref() }
+    #[cfg(test)]
+    pub(in crate::ui) fn retiring_group(&self) -> Option<Entity> { self.retiring.as_ref().and_then(CandidateLifecycle::group) }
     pub(crate) fn retiring(&self) -> bool { self.retiring.is_some() }
     pub(crate) fn take_visible(&mut self) -> Option<CandidateLifecycle<I, M>> {
         self.invalidate_gesture();
@@ -298,7 +301,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
     pub(crate) fn metadata(&self) -> Option<&M> { self.body.as_ref().map(|body| &body.metadata) }
     pub(crate) fn ready(&self) -> bool { self.body.as_ref().is_some_and(|body| body.surface.ready()) }
 
-    pub(super) fn attach_proof(&mut self, proof: SurfaceProof, bounds: Vec<Aabb>) {
+    pub(in crate::ui) fn attach_proof(&mut self, proof: SurfaceProof, bounds: Vec<Aabb>) {
         let surface = &mut self.body.as_mut().expect("已显示候选必须持有表面").surface;
         surface.bounds = Arc::new(bounds);
         surface.cursor = proof.items.len();
@@ -306,7 +309,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
     }
 
     /// 画布暂缺完整证明时仍检查已登记资产；未收口仅等待，真实变更才撤销旧画面。
-    pub(super) fn watched_assets_ready(&self, world: &World) -> Result<bool, String> {
+    pub(in crate::ui) fn watched_assets_ready(&self, world: &World, check: Check) -> Result<bool, String> {
         let Some(body) = &self.body else { return Ok(true); };
         let surface = &body.surface;
         if surface.proof.items.is_empty() { return Ok(true); }
@@ -316,8 +319,8 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
         if let Some(watch) = &surface.proof.positions { watch.verify(world, versions)?; }
         if let Some((group, expected, source)) = surface.proof.group {
             if versions.group_version(group) != Some(expected)
-                || !super::group_watch::current(world, source, surface.bounds.len())
-                || !super::group_watch::current(world, surface.group, surface.cursor) {
+                || !super::group_watch::current(world, source, surface.bounds.len(), check)
+                || !super::group_watch::current(world, surface.group, surface.cursor, check) {
                 return Err("候选图元组或网格资产在准备期间改变".into());
             }
             return Ok(true);
@@ -340,19 +343,24 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
 
     /// 缺少本帧资产事件只暂停，句柄、版本或归属变化才宣告失效。两种结果都不能授权发布或确认。
     pub(crate) fn readiness(&self, world: &World, base: &NodeSurfaces, visible: bool) -> Result<bool, String> {
-        if !self.ready() || !self.watched_assets_ready(world)? { return Ok(false); }
+        self.check_readiness(world, base, visible, Check::Authorize)
+    }
+
+    pub(crate) fn check_readiness(&self, world: &World, base: &NodeSurfaces, visible: bool, check: Check)
+        -> Result<bool, String> {
+        if !self.ready() || !self.watched_assets_ready(world, check)? { return Ok(false); }
         let valid = if base.originals.len() == 1 {
             self.single_primitive_with_visibility(world, base,
                 if visible { base.display_visibility() } else { Visibility::Hidden }).is_some()
         } else {
             let surface = &self.body.as_ref().expect("候选表面已完整准备").surface;
             surface.node == base.node && super::candidate_current(world, surface.group, surface.forced_group, base.node,
-                if visible { base.display_visibility() } else { Visibility::Hidden }, base.originals.len())
+                if visible { base.display_visibility() } else { Visibility::Hidden }, base.originals.len(), check)
                 && surface.proof.items.len() == base.originals.len()
                 && surface.proof.group.is_some_and(|(_, _, source)| source == base.group)
                 && surface.display_visibility == base.display_visibility()
                 && (!visible || paired_visibility_matches(world, base.group, Visibility::Hidden))
-                && base.intact(world)
+                && base.intact(world, check)
         };
         if !valid { return Err("候选图元或来源已被其他操作修改".into()); }
         Ok(true)
@@ -373,7 +381,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
         let source_group = base.primitive_group(world, evidence.source)?;
         let candidate_group = if source_group == base.group { surface.group } else { surface.forced_group? };
         if surface.node != base.node || !super::candidate_current(world, surface.group, surface.forced_group,
-            base.node, candidate_visibility, 1)
+            base.node, candidate_visibility, 1, Check::Authorize)
             || !base.owns_group(world) || world.get::<Transform>(base.group) != Some(&Transform::IDENTITY)
             || world.get::<Visibility>(base.group).is_none_or(|visibility|
                 !paired_visibility_matches(world, base.group, *visibility)
@@ -453,9 +461,10 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
         let body = self.body.as_ref().ok_or("候选表面尚未就绪")?;
         let group = body.surface.group;
         super::group_watch::flush(world);
-        if !self.watched_assets_ready(world)? { return Err("候选网格尚未完成事件收口".into()); }
+        if !self.watched_assets_ready(world, Check::Authorize)? { return Err("候选网格尚未完成事件收口".into()); }
         if !body.surface.ready() || group == previous || !body.surface.owns_group(world)
-            || !body.surface.proof.items.is_empty() && !super::group_watch::current(world, group, body.surface.proof.items.len())
+            || !body.surface.proof.items.is_empty() && !super::group_watch::current(world, group,
+                body.surface.proof.items.len(), Check::Authorize)
             || !paired_visibility_matches(world, group, Visibility::Hidden)
             || !paired_group_owned(world, previous) || world.get::<Visibility>(previous).is_none()
         { return Err("候选表面或原画面已变化".into()); }
@@ -473,6 +482,7 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
             world.resource_mut::<AuthoringRetirement>().push(result);
         }
         let Some(body) = self.body.as_mut() else { return Ok(true); };
+        super::group_watch::release(world, body.surface.group, body.surface.forced_group);
         if !body.surface.proof.retire(world, budget) { return Ok(false); }
         if let Some(forced) = body.surface.forced_group {
             if !body.surface.owns_group(world) {
@@ -531,11 +541,12 @@ fn retain_for_group(world: &mut World, group: Entity, asset: MeshCandidateAsset)
 /// 只轮询发生冲突的组，避免外部删除标记或观察者后遗留资产；每帧按既有预算推进。
 pub(super) fn release_retained_assets(registry: Res<EmbeddedAssetRegistry>,
     mut retained: Option<ResMut<RetainedGroupAssets>>, mut retirement: ResMut<AuthoringRetirement>,
-    entities: Query<()>) {
+    entities: Query<(), bevy::ecs::query::Allow<bevy::ecs::entity_disabling::Disabled>>) {
     let Some(retained) = retained.as_mut() else { return; };
     for _ in 0..retained.pending.len().min(super::BUDGET) {
         let (group, asset) = retained.pending.pop_front().expect("已核对待检查资产数");
-        if entities.get(group).is_ok() {
+        // 驻留停用只暂停显示。由外部接管的组仍使用这些句柄，销毁后才能释放。
+        if entities.contains(group) {
             retained.pending.push_back((group, asset));
         } else {
             retirement.push(asset.retire(&registry));
@@ -866,7 +877,7 @@ mod tests {
         let world = app.world_mut();
         world.increment_change_tick();
         let unrelated = world.resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
-        slot.adopt_gesture(world, &base, base.group, 0, &()).unwrap();
+        slot.adopt_gesture(world, &base, base.group, 0, &(), None).unwrap();
         assert!(matches!(slot.gesture(|_| true), Gesture::Pending));
         assert!(slot.loading().is_some() && !slot.retiring());
         assert_eq!(world.get::<Visibility>(base.group), Some(&Visibility::Inherited));
@@ -877,7 +888,7 @@ mod tests {
         assert!(slot.loading().unwrap().readiness(world, &base, false).unwrap());
         // 旧文件入口只处理 Ok(false)，单图元的 Err 曾在这里被放行。
         world.entity_mut(child).insert(Mesh3d(unrelated));
-        slot.adopt_gesture(world, &base, base.group, 0, &()).unwrap();
+        slot.adopt_gesture(world, &base, base.group, 0, &(), None).unwrap();
         assert!(matches!(slot.gesture(|_| true), Gesture::Failed(_)));
         assert!(slot.retiring() && slot.visible().is_none());
         assert_eq!(world.get::<Visibility>(base.group), Some(&Visibility::Inherited));
@@ -887,12 +898,12 @@ mod tests {
     #[test]
     fn shared_gesture_proof_expires_and_commit_holds_the_last_valid_picture_until_release() {
         let (mut app, base, mut candidate, _, child) = single_fixture(3_u64);
-        let document = super::super::tests::document();
+        let document = super::super::test_glb::document();
         candidate.body.as_mut().unwrap().metadata = Some(document.clone());
         let group = candidate.group().unwrap();
         let mut slot = CandidateSlot { loading: Some(candidate), ..default() };
         let world = app.world_mut();
-        slot.adopt_gesture(world, &base, base.group, 0, &3).unwrap();
+        slot.adopt_gesture(world, &base, base.group, 0, &3, None).unwrap();
         let current = |ticket: &u64| *ticket == 3;
         assert!(matches!(slot.gesture(current), Gesture::Visible(after) if Arc::ptr_eq(&after, &document)));
         assert!(matches!(slot.gesture(|ticket| *ticket == 4), Gesture::Pending));
@@ -930,7 +941,7 @@ mod tests {
         assert!(slot.sync_gesture(world, Some(&2), false, base.group).unwrap());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            slot.prepare_gesture(world, &base, base.group, 0, 2, None, 1, |_| async { Ok(None) });
+            slot.prepare_gesture(world, &base, base.group, 0, 2, None, None, 1, |_| async { Ok(None) });
             match slot.gesture(|ticket| *ticket == 2) {
                 Gesture::Pending => std::thread::yield_now(),
                 Gesture::Unchanged => break,
@@ -1098,6 +1109,12 @@ mod tests {
         assert!(!slot.retiring());
         assert_eq!(world.get::<Visibility>(group), Some(&Visibility::Inherited));
         assert_eq!(world.get::<ChildOf>(group).unwrap().parent(), new_owner);
+        // 被接管的实体暂时停用仍应保有内嵌来源。
+        world.entity_mut(group).insert(bevy::ecs::entity_disabling::Disabled);
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.get::<ChildOf>(group).unwrap().parent(), new_owner);
+        assert_eq!(world.resource::<RetainedGroupAssets>().pending.len(), 1);
         let registry = world.resource::<EmbeddedAssetRegistry>();
         let retained = registry.remove_asset(&path).expect("外部持有时不能撤销来源");
         registry.insert_asset(path.clone(), &path, retained.value().to_vec());

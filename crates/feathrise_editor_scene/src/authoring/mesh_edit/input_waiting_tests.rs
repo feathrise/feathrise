@@ -314,10 +314,18 @@ fn unready_scene_instance_keeps_tab_until_projection_ready_or_failed() {
     }
 }
 
+fn host_observation(app: &mut App) -> (Option<String>, Option<&'static str>) {
+    use crate::standalone::{embedded_snapshot, project_close_snapshot};
+    app.init_resource::<embedded_snapshot::EmbeddedSnapshotState>();
+    app.world_mut().resource_mut::<embedded_snapshot::EmbeddedSnapshotState>().enabled = true;
+    (project_close_snapshot(app.world()).blocked, embedded_snapshot::waiting_reason(app.world()))
+}
+
 #[test]
 fn scene_revision_refreshes_the_requested_projection_even_when_the_glb_is_unchanged() {
     let (mut app, _, node, _) = waiting_app();
     let previous = app.world().resource::<MeshEditState>().native_scene_base().unwrap();
+    assert_eq!(host_observation(&mut app), (None, None));
     app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1;
     app.world_mut().resource_mut::<ProjectionStep>().pause = Some(Projection::Canvas);
     fixture::step(&mut app, node, Vec2::ZERO);
@@ -325,8 +333,9 @@ fn scene_revision_refreshes_the_requested_projection_even_when_the_glb_is_unchan
     let requested = state.native_scene_base().unwrap();
     assert_eq!(requested.object.revision, previous.object.revision + 1);
     assert_eq!(requested.hash, previous.hash);
-    assert!(matches!(state.jobs.waiting(), Some(JobKind::Enter)));
-    assert!(state.movement.is_none());
+    assert!(state.reloading() && !state.confirming() && state.movement.is_none());
+    assert_no_extra_history(&app);
+    assert_eq!(host_observation(&mut app), (None, None), "工作网格重读不能阻挡关闭或工程预览");
 }
 
 #[test]

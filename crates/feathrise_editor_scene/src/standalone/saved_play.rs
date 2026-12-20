@@ -2,7 +2,7 @@
 
 use crate::{authoring, resources, ui};
 use bevy::prelude::*;
-use feathrise_editor_animation_model::resources::{AnimationDocumentVersion, AnimationEditorState};
+use feathrise_editor_animation_model::resources::AnimationEditorState;
 
 impl super::StandaloneEditorMode {
     /// 输入和发布共用同一笔等待。网格入栈前只持有预约，入栈后交给原文档，未请求保存的草稿不会写盘。
@@ -11,49 +11,25 @@ impl super::StandaloneEditorMode {
         mesh: Option<&authoring::mesh_edit::MeshEditState>, preview: bool) -> bool {
         let deferred = mesh.filter(|mesh| mesh.save_deferred());
         let file = deferred.and_then(|mesh| mesh.deferred_file_save());
-        let waiting_file = file.is_some() || animation.is_some_and(AnimationEditorState::saved_play_pending);
-        if waiting_file && self.waiting_file_save.is_none() {
-            self.waiting_file_save = animation.and_then(|state| super::resources::WaitingFileSave::capture(state, file));
-            if self.waiting_file_save.is_none() {
-                self.cancel_waiting();
-                editor.status = "原 GLB 保存会话已变化，本次运行已取消".into();
-                return true;
-            }
+        let waiting_file = file.or_else(|| animation.and_then(AnimationEditorState::requested_save_source));
+        if let Some(source) = waiting_file
+            && !animation.is_some_and(|state| state.track_document_save(&mut self.waiting_file_save, source)) {
+            self.cancel_waiting();
+            editor.status = "原 GLB 保存会话已变化，本次运行已取消".into();
+            return true;
         }
         let waiting_scene = editor.save_requested || session.is_some_and(|session| session.saving)
             || deferred.is_some() && file.is_none();
         if waiting_scene && let Some(session) = session {
             self.waiting_save_sequence.get_or_insert(session.successful_save_sequence);
         }
-        if !waiting_scene && !waiting_file { return false; }
+        if !waiting_scene && waiting_file.is_none() { return false; }
         editor.status = if preview {
             "正在等待显式保存完成，完成后预览当前工程；再次点击“预览”取消等待".into()
         } else {
             "正在等待保存完成，随后启动工程".into()
         };
         true
-    }
-}
-
-impl super::resources::WaitingFileSave {
-    pub(super) fn capture(state: &AnimationEditorState, deferred: Option<&std::path::Path>) -> Option<Self> {
-        // 本帧网格确认也可能刚把保存交给文件驱动。已开始的写入对照当前请求，尚在排队的必须收到新序号。
-        let writing = state.work.as_ref().filter(|work| work.saving);
-        let source = deferred.or_else(|| writing.map(|work| work.path.as_path()))
-            .or_else(|| state.pending_model.as_ref().map(|request| request.source.as_path()))
-            .or_else(|| state.source())?;
-        Some(Self {
-            source: source.to_owned(),
-            version: AnimationDocumentVersion::capture(state.sessions.get(source)?),
-            previous: writing.is_none().then_some(state.save_request_id),
-        })
-    }
-
-    pub(super) fn adopted(&self, state: &AnimationEditorState) -> bool {
-        self.previous != Some(state.save_request_id) && state.sessions.get(&self.source).is_some_and(|session| {
-            self.version.same_session(session) && !session.source_changed
-                && session.adopted_disk_save().is_some_and(|(id, _)| id == state.save_request_id)
-        })
     }
 }
 

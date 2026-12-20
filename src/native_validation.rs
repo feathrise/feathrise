@@ -798,6 +798,14 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         let released = read_author_screenshot(&output.join("mesh-vertex-released.png"))?;
         let startup = &proof["scene_tree"]["startup"];
         let vertex = startup["history_vertex"].as_u64().ok_or("缺少立方体拖动选点")?;
+        let frames = startup["wire_frames"].as_u64().ok_or("缺少松手后的逐帧线框记录")?;
+        let confirming = startup["wire_confirming"].as_u64().ok_or("缺少确认期间的线框记录")?;
+        let lines = startup["wire_lines"].as_u64().ok_or("缺少实际提交的线段记录")?;
+        if confirming == 0 || confirming > frames || lines < frames {
+            return Err(format!("顶点 {vertex} 松手后仅采到 {frames} 帧、{confirming} 帧确认、{lines} 条相邻边"));
+        }
+        steps.push(json!({"stage":"keep_vertex_wire_on_release","passed":true,"vertex":vertex,
+            "target":startup["wire_target"],"frames":frames,"confirming_frames":confirming,"lines":lines}));
         if mode == "mesh-drag-save" && (startup["shortcut_sequence"] != proof["original_save_sequence"]
             || startup["shortcut_sequence"].as_u64().and_then(|n| n.checked_add(1)) != proof["successful_save_sequence"].as_u64())
         {

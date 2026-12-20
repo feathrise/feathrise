@@ -10,7 +10,7 @@ impl crate::authoring::source_glbs::SourceGlbEdits {
         &self, placements: &mut ScenePlacementsAsset,
         mut insert: impl FnMut(&str, std::sync::Arc<Vec<u8>>) -> Result<(), String>,
     ) -> Result<(), String> {
-        for (path, version) in self.0.iter() {
+        for (path, version) in self.versions() {
             let bytes = version.preview_bytes().map_err(|error| format!("工程 3D 无法编码 {path}：{error}"))?;
             if self.scene_version(path).is_some() {
                 let original = version.original_placements(path)?;

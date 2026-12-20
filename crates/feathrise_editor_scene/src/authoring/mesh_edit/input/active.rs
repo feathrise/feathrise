@@ -145,16 +145,16 @@ impl Interaction<'_, '_, '_> {
         ].into_iter().find_map(|(enabled, key, action)| (enabled && keyboard.just_pressed(key)).then_some(action));
         let viewport_cursor = cursor.filter(|_| pointer_over_viewport);
         if state.jobs.waiting() == Some(JobKind::SelectionGeometry) || matches!(ready, Some((JobKind::SelectionGeometry, _))) {
-            // 在等待期间换模式、换工具或重新点选，都以最后一次请求为准，旧任务结清前仍占原席位。
-            let mut new_pick = press_cursor.is_some() && !release_was_captured
-                && state.pending_selection.as_ref().is_none_or(|pending| pending.transform.is_none());
-            if new_pick && keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
+            // 普通点选替换旧请求。Shift 依赖前一笔的结果，后续变换必须等所有点击都已应用。
+            let mut new_pick = press_cursor.filter(|_| !release_was_captured
+                && state.pending_selection.as_ref().is_none_or(|pending| pending.transform.is_none()));
+            if let Some(cursor) = new_pick && keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
                 && let Some(pending) = state.pending_selection.as_mut().filter(|pending| pending.pick.is_some()) {
-                pending.next_shift = press_cursor;
-                new_pick = false;
+                pending.clicks.push(cursor, true);
+                new_pick = None;
             }
             let cancel = escape || mouse.any_just_pressed([MouseButton::Middle, MouseButton::Right]);
-            if cancel || intent.changes(state) || new_pick {
+            if cancel || intent.changes(state) || new_pick.is_some() {
                 state.cancel_selection();
                 ready = None;
                 if cancel {
@@ -193,14 +193,8 @@ impl Interaction<'_, '_, '_> {
                 }
                 let Some((_, result)) = ready.take() else { return; };
                 match state.finish_selection(&self.mesh, result, self.starting_while_waiting) {
-                    Ok(done) => {
-                        if let Some(cursor) = done.next_shift {
-                            state.select_at(&self.mesh, camera, cursor, true);
-                            let pending = state.pending_selection.as_mut().expect("已派发追加拾取");
-                            pending.action = done.action;
-                            pending.transform = done.transform;
-                            return;
-                        }
+                    Ok(None) => return,
+                    Ok(Some(done)) => {
                         *request = done.action;
                         intent.resumed_transform = done.transform;
                         intent.requested_transform = intent.resumed_transform.map(|start| start.mode);
@@ -218,7 +212,8 @@ impl Interaction<'_, '_, '_> {
             }
             return;
         }
-        if state.jobs.waiting() == Some(JobKind::Texture) || matches!(ready, Some((JobKind::Texture, _))) {
+        if matches!(state.jobs.waiting(), Some(JobKind::Texture | JobKind::SurfaceDraft))
+            || matches!(ready, Some((JobKind::Texture | JobKind::SurfaceDraft, _))) {
             if let Some((_, result)) = ready {
                 self.world.restore(state);
 

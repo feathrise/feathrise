@@ -11,7 +11,7 @@ use crate::{
     types::EditorAction,
     resources::{SceneEditorState, SceneEditorViewportState},
     ui::{
-        asset_preview::surface_projection::{Gesture, SurfaceProjection},
+        mesh_display::MeshDisplayRef, mesh_projection::Gesture,
         asset_preview::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, DocumentState,
             gltf_tree, morph_author::{Action as MorphAction, Tool as MorphTool},
             project_browser_validation::{asset_row, offset_x_field, project_row},
@@ -127,7 +127,7 @@ fn waiting(world: &World, run: &Run) {
     let mesh = world.resource::<MeshEditState>();
     let view = world.resource::<SceneEditorViewportState>();
     let editor = world.resource::<SceneEditorState>();
-    let receipt = mesh.gesture(world.get_resource(), world.get_resource());
+    let receipt = mesh.gesture(MeshDisplayRef::from_world(world));
     let gesture = json!({
         "visible": receipt.as_ref().is_some_and(Gesture::displayed),
         "movement":mesh.validation_motion_status(),
@@ -567,7 +567,7 @@ pub(in crate::standalone::validation_fixture) fn advance_saved_source_glb(world:
                 }
                 let mesh = world.resource::<MeshEditState>();
                 if !mesh.moving() { return Err("显示预览前网格移动已退出".into()); }
-                match mesh.gesture(world.get_resource(), world.get_resource()) {
+                match mesh.gesture(MeshDisplayRef::from_world(world)) {
                     Some(Gesture::Failed(error)) => return Err(format!("网格预览失败：{error}")),
                     Some(Gesture::Displayed | Gesture::Visible(_)) => {}
                     _ => return Ok(None),
@@ -830,7 +830,7 @@ fn settled_mesh(world: &World, run: &Run, version: usize) -> Result<Option<Vec<[
     let Some(session) = animation.sessions.get(&base.source) else { return Ok(None); };
     if animation.busy() || !mesh.input_ready() || mesh.releasing_mouse() || session.cursor != run.cursor + version
         || session.dirty() != (version != 0) || !Arc::ptr_eq(&base.document, &session.document)
-        || world.resource::<SurfaceProjection>().showing_gesture()
+        || !MeshDisplayRef::from_world(world).surface_gesture_cleared()
         || !preview.modeling_base_mesh_ready(&base.document, base.node, base.entity, base.world)
     { return Ok(None); }
     if version != 0 && !session.document.has_structure_draft() { return Err("网格历史未包含结构草稿".into()); }

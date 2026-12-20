@@ -358,7 +358,7 @@ fn preview(
     movement: Option<Res<crate::viewport::placement_move::PlacementMoveState>>,
     mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     parents: Query<&ChildOf>,
-    groups: Query<(&crate::ui::asset_preview::surface_projection::NodeSurfaceGroup, Option<&ChildOf>)>,
+    groups: Query<(&crate::ui::mesh_projection::NodeSurfaceGroup, Option<&ChildOf>)>,
     mut nodes: Query<(
         &feathrise_editor_animation_model::types::EmbeddedNodeIndex,
         &mut Transform,

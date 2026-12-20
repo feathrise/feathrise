@@ -17,7 +17,7 @@ use crate::authoring::{EditorAuthoringSession, is_builtin_mesh}; // 当前草稿
 use crate::resources::SceneEditorState; // 关闭F12时选择表现必须完整隐藏。
 use crate::types::EditorTool; // 编辑模式继续使用场景树正式网格选择。
 use crate::ui::gltf_browser::{EditorGltfBrowserState, EditorGltfMeshSelection}; // Outliner公开完整稳定网格选择。
-use crate::ui::asset_preview::surface_projection::NodeSurfaceGroup;
+use crate::ui::mesh_projection::NodeSurfaceGroup;
 
 mod systems; // 活动根选择、固定预算层级解析、覆盖实体同步与相机定位。
 

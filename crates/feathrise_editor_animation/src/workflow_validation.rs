@@ -515,7 +515,7 @@ pub fn diagnostic_value(world: &mut World) -> Value {
         "pose_tool":format!("{:?}", animation.pose_tool),
         "status":animation.status,"clip":session.map(|session|session.clip),"channel":session.and_then(|session|session.channel),
         "key":session.and_then(|session|session.key),"position":session.map(|session|session.position),"cursor":session.map(|session|session.cursor),
-        "pending":animation.pending.is_some(),"work":animation.work.as_ref().map(|work|json!({"path":work.path,"saving":work.saving})),
+        "pending":animation.pending.is_some(),"work":animation.work.as_ref().map(|work|json!({"path":work.path,"saving":animation.saving_source().is_some()})),
         "mouse_owned":animation.owns_mouse(),"numeric_mouse_blocked":world.get_resource::<SceneEditorNumericScrubMouseGuard>().is_some_and(|guard|guard.blocked()),
         "active_numeric":world.get_resource::<feathrise_editor_ui::ActiveNumericInput>().and_then(|state|state.entity).map(|entity|format!("{entity:?}")),
         "active_scrub":world.get_resource::<feathrise_editor_ui::ActiveNumericInputScrub>().and_then(|state|state.entity).map(|entity|format!("{entity:?}")),

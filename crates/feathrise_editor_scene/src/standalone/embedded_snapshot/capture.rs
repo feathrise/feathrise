@@ -2,7 +2,7 @@
 
 use crate::authoring::{
     EditorAuthoringSession, EditorSceneDraft, GlobalEnvironmentAuthoringState,
-    source_glbs::{SourceGlbEdits, SourceGlbVersion},
+    source_glbs::{SourceGlbEdits, SourceGlbIdentity},
     terrain_documents::TerrainCanvas,
 };
 use bevy::prelude::*;
@@ -10,27 +10,19 @@ use feathrise_scene_content::*;
 use std::{
     collections::BTreeMap,
     ops::Bound::{Excluded, Unbounded},
-    sync::{Arc, Weak},
+    sync::Arc,
 };
 
 const RECORDS_PER_FRAME: usize = 64;
 const CANVASES_PER_FRAME: usize = 4;
 const HEIGHT_SOURCES_PER_FRAME: usize = 16;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct SourceIdentity {
     pub scene_id: SceneId,
     pub active: Option<TerrainId>,
     revisions: [u64; 15],
-    // 保存回基线或重开同名场景可换掉来源集合。只比较原集合身份，不逐帧扫描或持有全部历史。
-    glbs: Weak<BTreeMap<String, SourceGlbVersion>>,
-}
-
-impl PartialEq for SourceIdentity {
-    fn eq(&self, other: &Self) -> bool {
-        self.scene_id == other.scene_id && self.active == other.active
-            && self.revisions == other.revisions && Weak::ptr_eq(&self.glbs, &other.glbs)
-    }
+    glbs: SourceGlbIdentity,
 }
 
 pub(super) fn source_identity(world: &World) -> Option<SourceIdentity> {
@@ -38,7 +30,7 @@ pub(super) fn source_identity(world: &World) -> Option<SourceIdentity> {
     let draft = session.draft.as_ref()?;
     Some(SourceIdentity {
         scene_id: draft.scene_id.clone(),
-        glbs: Arc::downgrade(&draft.source_glb_edits.0),
+        glbs: draft.source_glb_edits.identity(),
         active: draft
             .terrain_documents
             .active

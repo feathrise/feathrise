@@ -27,18 +27,27 @@ pub(super) fn install(app: &mut App) {
         .before(tool_preview::configure_host));
 }
 
+/// 仅由实窗拖动夹具挂载。只记所选顶点实际提交的线段，验收端逐帧取走，不能复用上帧结果。
+#[cfg(feature = "validation")]
+#[derive(Resource, Default)]
+pub(crate) struct VertexWireSample {
+    pub vertex: usize,
+    pub endpoint: Option<Vec3>,
+    pub lines: usize,
+}
+
 fn draw_elements(
     state: Res<MeshEditState>,
     editor: Res<SceneEditorState>,
     settings: Option<Res<EditorSettings>>,
     pointer: ViewportPointer,
-    file_projection: Option<Res<crate::ui::asset_preview::surface_projection::SurfaceProjection>>,
+    display: crate::ui::mesh_display::MeshDisplay,
     morph: Option<Res<crate::ui::asset_preview::morph_author::Tool>>,
-    scene_projection: Option<Res<crate::ui::scene_source_glb::SceneProjection>>,
     mut gizmos: Gizmos<AuthorToolGizmos>,
     mut tools: ResMut<AuthorToolFrame>,
     mut foreground: ResMut<Foreground>,
     mut markers: Local<MarkerCache>,
+    #[cfg(feature = "validation")] mut wire: Option<ResMut<VertexWireSample>>,
 ) {
     if !editor.open || editor.close_requested || editor.scene_transition_in_progress {
         return markers.pause();
@@ -68,13 +77,10 @@ fn draw_elements(
         }
         return markers.pause();
     }
-    let mesh = state.movement.as_ref().and_then(|movement| movement.visual_mesh.as_ref())
-        .or(state.world_mesh.as_ref());
-    let Some(mesh) = mesh else { return markers.pause(); };
+    let Some(mesh) = state.display_mesh() else { return markers.pause(); };
     let vertices = &mesh.vertices;
     // 点线面不能早于同一手势的表面，临时位置允许显示但不能提交。
-    if state.gesture(file_projection.as_deref(), scene_projection.as_deref())
-        .is_some_and(|gesture| !gesture.displayed()) { return markers.pause(); }
+    if state.gesture(display.read()).is_some_and(|gesture| !gesture.displayed()) { return markers.pause(); }
     // 点、边、面和手柄读取同一帧视图。宿主只决定渲染层，不改变线宽、颜色或深度偏移。
     let Some(frame) = pointer.current_frame(host) else { return markers.pause(); };
     let (camera, cursor, depth_bias) = (frame.camera, frame.cursor, gizmos.config.depth_bias);
@@ -96,6 +102,11 @@ fn draw_elements(
             gizmos.line(vertices[a] + delta, vertices[b] + delta, Color::WHITE);
         }
         gizmos.line(vertices[a], vertices[b], color);
+        #[cfg(feature = "validation")]
+        if let Some(sample) = wire.as_deref_mut() && [a, b].contains(&sample.vertex) {
+            sample.endpoint = Some(vertices[sample.vertex]);
+            sample.lines += 1;
+        }
     }
     if kind == MeshElementKind::Vertex {
         let mut canvas = foreground.canvas(camera.size * camera.inverse_scale);
@@ -127,6 +138,8 @@ fn draw_elements(
     let origin = if let Some(movement) = &state.movement {
         // 移动手柄采用已准备候选的中心，避免渲染重新遍历密集选区。
         movement.visual_origin.or(Some(movement.origin))
+    } else if let Some(overlay) = &state.confirmed_overlay {
+        overlay.origin
     } else {
         state.cached_origin(mesh)
     };

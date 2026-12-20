@@ -777,8 +777,31 @@ pub struct Work {
     pub path: PathBuf,
     /// 同路径热更新也会换代；旧校验/读取不得清掉请求启动后的新变更标记。
     pub generation: Option<u64>,
-    pub saving: bool, // 只读试玩门必须区分GLB写入与同槽的读取/编辑任务，不猜诊断文案。
     pub task: Task<TaskResult>,
+}
+
+/// 预约保存时只有会话身份。原件开始写入后绑定唯一请求，另存所选不产生原件回执。
+pub struct DocumentSaveWait {
+    source: PathBuf,
+    version: AnimationDocumentVersion,
+    request: SaveRequest,
+}
+
+enum SaveRequest {
+    Queued { previous: u64 },
+    Writing { id: u64 },
+}
+
+impl DocumentSaveWait {
+    pub fn adopted(&self, state: &AnimationEditorState) -> bool {
+        let Some(session) = state.sessions.get(&self.source) else { return false; };
+        let Some((receipt, _)) = session.adopted_disk_save() else { return false; };
+        self.version.same_session(session) && !session.source_changed && match self.request {
+            // 若保存已在两次轮询之间完成，必须取得预约之后的新回执。
+            SaveRequest::Queued { previous } => receipt != previous && receipt == state.save_request_id,
+            SaveRequest::Writing { id } => receipt == id,
+        }
+    }
 }
 
 /// 单份待释放所有权；不在采用帧析构旧曲线、旧历史或迟到读取的大文件二进制。
@@ -1182,11 +1205,37 @@ impl AnimationEditorState {
                 && self.source().is_some_and(matches)
     }
 
-    /// 动画源GLB写入仍占原工作槽；未保存姿态、读取和CPU编辑不阻止按磁盘版本试玩。
+    /// 只有 begin_document_save 冻结了原件版本。另存所选共用任务槽，写的是独立输出文件。
+    pub fn saving_source(&self) -> Option<&Path> {
+        self.pending_saved_document.as_ref()?;
+        Some(&self.work.as_ref()?.path)
+    }
+
+    pub fn requested_save_source(&self) -> Option<&Path> {
+        self.saving_source()
+            .or_else(|| self.pending_model.as_ref().filter(|r| r.action == ModelDocumentAction::Save)
+                .map(|request| request.source.as_path()))
+            .or_else(|| matches!(self.pending, Some(PendingAction::Save)).then(|| self.source()).flatten())
+    }
+
+    /// 从网格预约、文档队列到正式写入只能跟随同一会话，重开同名文件不能接管旧请求。
+    pub fn track_document_save(&self, wait: &mut Option<DocumentSaveWait>, source: &Path) -> bool {
+        let Some(session) = self.sessions.get(source) else { return false; };
+        let wait = wait.get_or_insert_with(|| DocumentSaveWait {
+            source: source.to_owned(), version: AnimationDocumentVersion::capture(session),
+            request: SaveRequest::Queued { previous: self.save_request_id },
+        });
+        if wait.source != source || !wait.version.same_session(session) { return false; }
+        let writing = self.saving_source() == Some(source);
+        if let SaveRequest::Writing { id } = wait.request {
+            return writing && id == self.save_request_id;
+        }
+        if writing { wait.request = SaveRequest::Writing { id: self.save_request_id }; }
+        true
+    }
+
     pub fn saved_play_pending(&self) -> bool {
-        matches!(self.pending, Some(PendingAction::Save))
-            || self.pending_model.as_ref().is_some_and(|request| request.action == ModelDocumentAction::Save)
-            || self.work.as_ref().is_some_and(|work| work.saving)
+        self.requested_save_source().is_some()
     }
 
     /// 动画源会话可在切换资产后继续留存；只读全部会话与原任务槽。
@@ -1593,7 +1642,7 @@ impl AnimationEditorState {
         let geometry_node = mesh.and_then(|(node, kind)| (kind == MeshCommitKind::Geometry).then_some(node));
         self.playing = false;
         self.work = Some(Work {
-            path: source.to_owned(), generation, saving: false,
+            path: source.to_owned(), generation,
             task: bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
                 let expected = before.clone();
                 let candidate = edit(&before);

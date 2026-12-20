@@ -126,13 +126,13 @@ fn stroke(
     }
     // 抓取固定按下时的命中面，允许拖到模型轮廓以外。其他笔刷用最新表面作为方向和深度参考。
     let pick = |point| {
-        let ray = camera.ray(point)?;
-        let (face, depth) = mesh.nearest_face(ray)?;
-        Some((face, ray.get_point(depth), *ray.direction))
+        let hit = mesh.surface_hit(camera, point, Mat4::IDENTITY, Some(cancel))?;
+        Some((mesh.triangle_face(hit.triangle)?, hit.point(), *hit.ray.direction))
     };
     let grab = tip == SculptTip::Grab;
     let Some((face, hit, view)) = pick(if grab { start } else { cursor }).or_else(|| pick(start))
     else {
+        check_cancel(cancel)?;
         return Ok((MeshSelection::default(), Vec::new()));
     };
     let points = &mesh.vertices;

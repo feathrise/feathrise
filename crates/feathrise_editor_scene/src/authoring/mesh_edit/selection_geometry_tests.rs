@@ -20,7 +20,7 @@ fn complete(state: &mut MeshEditState, mesh: &Arc<WorldMesh>) -> Result<PendingS
     loop {
         if let Some((kind, result)) = state.jobs.poll() {
             assert!(kind == JobKind::SelectionGeometry);
-            return state.finish_selection(mesh, result, false);
+            if let Some(done) = state.finish_selection(mesh, result, false)? { return Ok(done); }
         }
         assert!(Instant::now() < deadline);
         std::thread::yield_now();

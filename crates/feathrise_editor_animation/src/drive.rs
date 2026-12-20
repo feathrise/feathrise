@@ -729,7 +729,6 @@ pub(super) fn drive(
             state.work = Some(Work {
                 path,
                 generation,
-                saving: false,
                 task: IoTaskPool::get().spawn(async move {
                     TaskResult::Load(load_project_animation(&root, &source))
                 }),
@@ -784,7 +783,6 @@ fn release_retired(state: &mut AnimationEditorState, retired: Retired) {
     state.work = Some(Work {
         path,
         generation,
-        saving: false,
         task: AsyncComputeTaskPool::get().spawn(async move {
             retired.release();
             TaskResult::Released
@@ -804,7 +802,7 @@ fn launch_reload(state: &mut AnimationEditorState, path: std::path::PathBuf, ass
         else { "正在后台核对模型文件" }.to_owned();
     let source = path.clone();
     let root = asset_root.to_owned();
-    state.work = Some(Work { path, generation, saving: false,
+    state.work = Some(Work { path, generation,
         task: IoTaskPool::get().spawn(async move {
             match snapshot.disk_unchanged(&source) {
                 Ok(true) => TaskResult::Unchanged,
@@ -868,7 +866,6 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
         state.work = Some(Work {
             path,
             generation,
-            saving: false,
             task: AsyncComputeTaskPool::get().spawn(async move {
                 if let super::editing::Command::Copy {
                     clip,
@@ -995,7 +992,6 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
         state.work = Some(Work {
             path,
             generation,
-            saving: false,
             task: AsyncComputeTaskPool::get().spawn(async move {
                 let expected = snapshot.clone();
                 let mut action = action;
@@ -1057,7 +1053,7 @@ pub(super) fn launch_save(state: &mut AnimationEditorState, path: &std::path::Pa
     state.status = if snapshot.has_material_draft() || snapshot.has_structure_draft() { "正在校验磁盘版本并保存 GLB" }
         else { "正在后台校验磁盘版本并保存动画" }.to_owned();
     state.work = Some(Work {
-        path, generation, saving: true,
+        path, generation,
         task: IoTaskPool::get().spawn(async move {
             let (result, published) = snapshot.save_rebased_with_publication(&source);
             TaskResult::Save { result, published, origin }
@@ -1090,7 +1086,7 @@ mod geometry_origin_tests {
         };
         state.sessions.insert(path.clone(), replacement);
         state.work = Some(Work {
-            path: path.clone(), generation: None, saving: false,
+            path: path.clone(), generation: None,
             task: AsyncComputeTaskPool::get().spawn(async {
                 TaskResult::Load(Ok(Session::new(test_document())))
             }),

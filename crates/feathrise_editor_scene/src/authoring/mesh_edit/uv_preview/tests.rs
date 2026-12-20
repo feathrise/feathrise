@@ -28,7 +28,7 @@ fn pick_uses_source_corners_skips_diagonal_and_toggles_whole_islands() {
         view.mode = mode;
         view.bind(layout.fitted, layout.count);
         view.pick(layout.fitted.project(a).as_vec2(), layout.fitted.project(b).as_vec2(), extend);
-        pick::select(&layout, &mesh, layout.fitted, input, view.pending.unwrap(), &AtomicBool::new(false)).unwrap()
+        pick::select(&layout, &mesh, layout.fitted, input, view.pending().unwrap(), &AtomicBool::new(false)).unwrap()
     };
     let center = Vec2::new(0.3, 0.5);
     assert!(select(&input, UvMode::Edge, center, center, false).is_empty());
@@ -87,13 +87,13 @@ fn older_ticket_and_changed_three_dimensional_selection_reject_pick() {
     let mut state = MeshEditState::default();
     state.surface.view.bind(layout.fitted, layout.count);
     state.surface.view.pick(Vec2::X, Vec2::X, false);
-    input.pick = state.surface.view.pending;
+    input.pick = state.surface.view.pending();
     let mut cache = Cache { request: Some(input.clone()), ..default() };
     let mut images = Assets::<Image>::default();
     let frame = || Ok(Frame { image: Image::default(), report: None, layout: None,
         rendered: Request { selected: MeshSelection::single(0), pick: None, ..input.clone() } });
     state.surface.view.pick(Vec2::X, Vec2::X, false);
-    let newer = Request { pick: state.surface.view.pending, ..input.clone() };
+    let newer = Request { pick: state.surface.view.pending(), ..input.clone() };
     cache.adopt(&mut state, &mut images, &newer, frame());
     assert!(state.surface.view.picking());
     assert!(state.selected.is_empty());

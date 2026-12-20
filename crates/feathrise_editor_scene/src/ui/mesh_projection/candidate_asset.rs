@@ -38,31 +38,8 @@ pub(crate) fn prepare(structure: &GlbStructure, node: usize, unskinned: bool, ca
 mod tests {
     use super::*;
     use bevy::asset::{AssetApp, AssetPlugin};
-    use serde_json::{Value, json};
-
-    fn glb(value: Value) -> Vec<u8> {
-        let mut json = serde_json::to_vec(&value).unwrap();
-        json.resize(json.len().next_multiple_of(4), b' ');
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"glTF");
-        bytes.extend_from_slice(&2_u32.to_le_bytes());
-        bytes.extend_from_slice(&(20_u32 + json.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(b"JSON");
-        bytes.extend_from_slice(&json);
-        bytes
-    }
-
-    #[test]
-    fn candidate_rejects_unfrozen_external_buffer_or_image() {
-        for extra in [json!({"buffers": [{"uri": "geometry.bin", "byteLength": 4}]}),
-                      json!({"images": [{"uri": "texture.png"}]})] {
-            let mut value = json!({"asset": {"version": "2.0"}});
-            value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-            let error = super::super::draft_projection::check_self_contained(glb(value)).err().expect("未冻结的外链必须被拒绝");
-            assert!(error.contains("外链资源"), "{error}");
-        }
-    }
+    use super::super::test_glb::glb;
+    use serde_json::json;
 
     #[test]
     fn shared_candidate_source_lives_until_the_last_holder_retires() {
@@ -96,34 +73,6 @@ mod tests {
         assert_eq!(target.path(), source.path());
         assert_eq!(target.label(), Some("Scene0"));
         drop(asset.retire(registry));
-    }
-
-    #[test]
-    fn missing_scene0_reports_failure_without_requesting_a_second_load() {
-        use crate::ui::asset_preview::{loading, types::*};
-        use std::time::{Duration, Instant};
-        let (mut app, _, _) = super::super::test_glb::loaded();
-        let asset = MeshCandidateAsset::register(app.world().resource::<EmbeddedAssetRegistry>(),
-            app.world().resource::<AssetServer>(), glb(json!({"asset":{"version":"2.0"}})));
-        let root = app.world_mut().spawn((AssetPreviewModelRoot, Visibility::Hidden)).id();
-        app.insert_resource(AssetPreviewState {
-            content: AssetPreviewContent::Model { handle: default(), root, phase: AssetPreviewPhase::Loading },
-            model: Some(AssetPreviewModelSession::new(1, asset.gltf().unwrap().clone())), ..default()
-        }).add_systems(Update, loading::poll_asset_preview_loading);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            app.update();
-            let preview = app.world().resource::<AssetPreviewState>();
-            if matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Failed, .. }) {
-                assert!(preview.status.contains("没有 Scene0"), "{}", preview.status);
-                assert!(app.world().get::<bevy::world_serialization::WorldAssetRoot>(root).is_none());
-                assert!(asset.scene(app.world()).unwrap_err().contains("没有 Scene0"));
-                break;
-            }
-            assert!(Instant::now() < deadline, "无 Scene0 的真实 GLTF 未报告失败");
-            std::thread::yield_now();
-        }
-        drop(asset.retire(app.world().resource::<EmbeddedAssetRegistry>()));
     }
 
     #[test]
@@ -322,7 +271,7 @@ impl MeshCandidateAsset {
     }
 
     #[cfg(test)]
-    pub(super) fn test_asset() -> Self {
+    pub(in crate::ui) fn test_asset() -> Self {
         // 夹具也须使用合法文件名，退休时 Bevy 的内存目录会检查路径末尾。
         Self::File { gltf: Handle::default(), path: Arc::new(PathBuf::from("feathrise/glb-surface/test/model.glb")) }
     }
@@ -333,6 +282,12 @@ impl MeshCandidateAsset {
         let uri = format!("embedded://feathrise/glb-surface/{serial}/model.glb");
         registry.insert_asset(path.clone(), &path, bytes);
         Self::File { gltf: server.load(uri), path: Arc::new(path) }
+    }
+
+    /// 直接图元不要求 Scene0。根和依赖就绪前按标签加载会让 Bevy 重新读取整个 GLTF。
+    pub(crate) fn file_ready(&self, server: &AssetServer) -> Result<bool, String> {
+        let gltf = self.gltf().ok_or("节点网格没有 GLTF 来源")?;
+        super::subassets::asset_ready(server, gltf.id().untyped(), "网格候选")
     }
 
     /// 场景根与网格候选必须读取同一份已冻结来源，不能重新按磁盘路径加载。
@@ -354,7 +309,7 @@ impl MeshCandidateAsset {
             }
             Self::File { gltf, .. } => gltf,
         };
-        if !super::subassets::asset_ready(world.resource::<AssetServer>(), gltf.id().untyped(), "网格候选")? {
+        if !self.file_ready(world.resource::<AssetServer>())? {
             return Ok(None);
         }
         let node_handle = world.resource::<Assets<Gltf>>().get(gltf)

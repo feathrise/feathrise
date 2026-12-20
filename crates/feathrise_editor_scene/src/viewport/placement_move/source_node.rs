@@ -20,7 +20,7 @@ use crate::{
     },
     viewport::modes::ViewportMode,
 };
-use crate::ui::asset_preview::surface_projection::NodeSurfaceGroup;
+use crate::ui::mesh_projection::NodeSurfaceGroup;
 use crate::viewport::placement_selection::primitive_source_node;
 use bevy::{asset::AssetEvent, ecs::{change_detection::DetectChanges, message::Messages, system::SystemParam},
     prelude::*, world_serialization::WorldAsset};

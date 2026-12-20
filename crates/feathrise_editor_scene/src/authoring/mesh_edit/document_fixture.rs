@@ -40,7 +40,7 @@ pub(in crate::authoring::mesh_edit) fn base_app(record: ScenePlacementRecord) ->
         draft.motion = SceneMotionDocument::from_glb(&path, bytes, &draft.placements).unwrap();
         draft.scene_id.clone()
     };
-    surface_projection::test_glb::install_model_assets(&mut app, true);
+    crate::ui::mesh_projection::test_glb::install_model_assets(&mut app, true);
     app.add_observer(crate::ui::placement_instances::register_placement_instance_root)
         .add_observer(crate::ui::placement_instances::unregister_placement_instance_root)
         .insert_non_send(project)

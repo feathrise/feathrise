@@ -226,7 +226,24 @@ impl MainPlacementBasis {
 }
 
 #[derive(Clone, Default)]
-pub struct SourceGlbEdits(pub(crate) Arc<BTreeMap<String, SourceGlbVersion>>, Option<Arc<SceneSource>>);
+pub struct SourceGlbEdits(Arc<BTreeMap<String, SourceGlbVersion>>, Option<Arc<SceneSource>>);
+
+/// 快照既要识别草稿替换也要识别保存后的基线换代，但不能为验身长期占用来源数据。
+#[derive(Clone, Debug)]
+pub(crate) struct SourceGlbIdentity {
+    versions: std::sync::Weak<BTreeMap<String, SourceGlbVersion>>,
+    baseline: Option<std::sync::Weak<SceneSource>>,
+}
+
+impl PartialEq for SourceGlbIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.versions.ptr_eq(&other.versions) && match (&self.baseline, &other.baseline) {
+            (Some(a), Some(b)) => a.ptr_eq(b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
 
 /// 【功能设计】手势显示和作者历史共用同一份不可变结果；确认前仍须重新核对磁盘及外链。
 #[derive(Clone)]
@@ -302,6 +319,27 @@ impl SourceGlbEdits {
         Ok(())
     }
 
+    pub(crate) fn identity(&self) -> SourceGlbIdentity {
+        SourceGlbIdentity { versions: Arc::downgrade(&self.0), baseline: self.1.as_ref().map(Arc::downgrade) }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool { self.0.is_empty() }
+
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &String> { self.0.keys() }
+
+    pub(super) fn versions(&self) -> impl Iterator<Item = (&String, &SourceGlbVersion)> { self.0.iter() }
+
+    #[cfg(test)]
+    pub(crate) fn stage_for_test(&mut self, path: String, version: SourceGlbVersion) {
+        Arc::make_mut(&mut self.0).insert(path, version);
+    }
+
+    /// 场景预览分帧同步时按路径续查，不能每帧从第一项重新遍历。
+    pub(crate) fn next_path(&self, after: Option<&String>) -> Option<&String> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        self.0.range::<String, _>((after.map_or(Unbounded, Excluded), Unbounded)).next().map(|(path, _)| path)
+    }
+
     pub(crate) fn verify_current(&self, other: &Self) -> Result<(), String> {
         if Arc::ptr_eq(&self.0, &other.0) {
             return Ok(());
@@ -322,11 +360,7 @@ impl SourceGlbEdits {
     }
 
     pub(super) fn same_working_copy(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) && match (&self.1, &other.1) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        }
+        self.identity() == other.identity()
     }
 
     /// 外部编辑交接只处理目标；其他来源继续共享原作者版本及历史。

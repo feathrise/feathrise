@@ -28,3 +28,30 @@ fn stored_attributes_beyond_shader_input_limit_are_compared_without_rejection() 
         Ok(false) => {}, Ok(true) => panic!("最后一个未使用属性变化不能被忽略"), Err(_) => break,
     }}
 }
+
+#[test]
+fn empty_attributes_consume_budget_and_missing_attributes_fail() {
+    let version = MeshVersions { original: 1, candidate: 2, barrier: 0 };
+    let mut source = Mesh::new(PrimitiveTopology::PointList, RenderAssetUsages::default());
+    let attribute = |i| MeshVertexAttribute::new("empty", 10_000_u64 + i, VertexFormat::Float32);
+    for i in 0_u64..12 { source.insert_attribute(attribute(i), Vec::<f32>::new()); }
+    let mut copy = source.clone();
+    let mut proof = MeshEquivalence::begin_content(&source, &copy, version).unwrap();
+    assert!(!proof.advance(&source, &copy, version, 6).unwrap());
+    assert!(proof.advance(&source, &copy, version, 32).unwrap());
+    copy.remove_attribute(attribute(11_u64));
+    assert!(MeshEquivalence::begin_content(&source, &copy, version).is_err());
+}
+
+#[test]
+fn identical_attribute_bytes_with_different_compression_are_rejected() {
+    let version = MeshVersions { original: 1, candidate: 2, barrier: 0 };
+    let mut compressed = Mesh::new(PrimitiveTopology::PointList, RenderAssetUsages::default());
+    compressed.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0., 0., 0.], [1., 1., 1.]]);
+    compressed.compress_positions().unwrap();
+    let (descriptor, values) = compressed.try_attributes().unwrap().next().unwrap();
+    let mut ordinary = Mesh::new(PrimitiveTopology::PointList, RenderAssetUsages::default());
+    ordinary.insert_attribute(*descriptor, values.clone());
+    assert_eq!(values.get_bytes(), ordinary.try_attributes().unwrap().next().unwrap().1.get_bytes());
+    assert!(MeshEquivalence::begin_content(&compressed, &ordinary, version).is_err());
+}

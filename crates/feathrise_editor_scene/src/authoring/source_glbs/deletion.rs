@@ -84,7 +84,7 @@ pub(crate) fn preflight<'a>(root: &Path, draft: &'a EditorSceneDraft) -> Result<
     };
     verify_records(&draft.scene_id, &draft.placements.placements)?;
     verify_path(&draft.scene_id, &draft.placements_path())?;
-    for (path, _) in draft.source_glb_edits.0.iter() {
+    for path in draft.source_glb_edits.paths() {
         verify_path(&draft.scene_id, path)?;
     }
     verify_path(&draft.scene_id, &draft.manifest.terrain.glb_path)?;

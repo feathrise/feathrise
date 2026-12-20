@@ -348,7 +348,7 @@ impl MeshEditState {
         }
         let mut draft = panel.clone();
         let document = self.surface_document().cloned().ok_or("材质来源已更换")?;
-        self.jobs.submit(JobKind::Texture, move |cancel| {
+        self.jobs.submit(JobKind::SurfaceDraft, move |cancel| {
             if action == Load {
                 let data = document
                     .material_nodes(slot)

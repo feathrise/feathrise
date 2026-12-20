@@ -105,7 +105,7 @@ fn history_writes_locked_glb(files: &FileWriteReservations, draft: &crate::autho
             if files.blender_paths().next().is_none() { return false; }
             let root = feathrise_editor_core::workspace_asset_root();
             // 一笔历史可跨两份 GLB。只核对发生变化的源，同版草稿不影响其他文件撤销。
-            before.0.keys().chain(after.0.keys()).any(|path|
+            before.paths().chain(after.paths()).any(|path|
                 before.differs_at(after, path) && files.blocks_blender(&root.join(path)))
         }
         // 红色删除同时修改摆放并计划删除外部源。重做要重新取得源权限，撤销只撤回删除意图。

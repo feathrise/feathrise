@@ -1,7 +1,7 @@
 //! 冻结和推进同一笔变换。计算、显示与文档确认分阶段推进，等待期间不再改写落点。
 use super::*;
 use super::active::{Interaction, Intent, Ready};
-use crate::ui::asset_preview::surface_projection::Gesture;
+use crate::ui::mesh_projection::Gesture;
 
 impl ElementMove {
     /// 网格、变更和结果选区常由同一候选独占，换代时一起移出输入帧。
@@ -397,7 +397,7 @@ impl Interaction<'_, '_, '_> {
                 state.movement = Some(movement);
                 return;
             }
-            let after = match state.gesture_for(&movement, native.file_projection.as_deref(), native.scene_projection.as_deref()) {
+            let after = match state.gesture_for(&movement, native.display.read()) {
                 Some(Gesture::Visible(document)) => Some(document),
                 Some(Gesture::Unchanged) => {
                     movement.replace_preview(world, movement.before.clone(), None);

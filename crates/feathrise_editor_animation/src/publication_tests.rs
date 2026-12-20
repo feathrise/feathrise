@@ -139,7 +139,7 @@ fn failed_save_after_publication_keeps_draft_and_failure_receipt() {
     };
     let origin = project.origin(&path).unwrap();
     app.world_mut().resource_mut::<AnimationEditorState>().work = Some(Work {
-        path: path.clone(), generation: None, saving: true,
+        path: path.clone(), generation: None,
         task: IoTaskPool::get().spawn(async move {
             TaskResult::Save { result: Err("写后复验失败".into()), published: true, origin: Some(origin) }
         }),
@@ -164,7 +164,7 @@ fn stale_project_save_cannot_adopt_same_path_session() {
     let origin = old.origin(&path).unwrap();
     let saved = (*before).clone();
     app.world_mut().resource_mut::<AnimationEditorState>().work = Some(Work {
-        path: path.clone(), generation: None, saving: true,
+        path: path.clone(), generation: None,
         task: IoTaskPool::get().spawn(async move {
             TaskResult::Save { result: Ok(saved), published: true, origin: Some(origin) }
         }),

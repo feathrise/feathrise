@@ -5,36 +5,6 @@ use crate::authoring::source_glbs::surface::SurfaceInput;
 use crate::ui::asset_preview::{AssetPreviewState, DocumentState};
 use super::super::native_source::{NativeSource, SceneNativeEntry};
 
-/// 只有同一版本短暂等待资产时才接收点选与变换起点。等待新文档或失败时不复用旧画面。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Projection {
-    Ready,
-    Assets,
-    Canvas,
-    Failed(String),
-}
-
-impl Projection {
-    pub(super) fn message(&self) -> &str {
-        match self {
-            Self::Failed(error) => error,
-            Self::Assets | Self::Canvas => WAIT_CANVAS,
-            Self::Ready => EDIT_HINT,
-        }
-    }
-
-    fn surface(preview: Option<&AssetPreviewState>, document: &Arc<feathrise_editor_animation_model::data::AnimationDocument>,
-        node: usize, entity: Entity, world: Mat4, canvas: bool, editing: bool) -> Self {
-        let surface = preview.and_then(|p| p.modeling_surface_result(document, node, entity, world));
-        match surface {
-            Some(Err(error)) if editing => Self::Failed(error.to_owned()),
-            _ if !canvas => Self::Canvas,
-            None if editing => Self::Assets,
-            _ => Self::Ready,
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(in crate::authoring::mesh_edit) struct NativeFrame {
     pub(super) origin: NativeOrigin,
@@ -50,6 +20,14 @@ impl NativeFrame {
     pub(super) fn ready(&self) -> bool { self.projection == Projection::Ready }
     pub(super) fn waiting(&self) -> bool { self.projection == Projection::Assets }
 
+    pub(super) fn projection_message(&self) -> &str {
+        match &self.projection {
+            Projection::Failed(error) => error,
+            Projection::Assets | Projection::Canvas => WAIT_CANVAS,
+            Projection::Ready => EDIT_HINT,
+        }
+    }
+
     pub(super) fn target(&self, pending_commit: Option<PendingCommit>) -> EditTarget {
         EditTarget::Native(NativeTarget { origin: self.origin.clone(), root: self.root, node: self.node,
             entity: self.entity, world: self.world, source: None, pending_commit })
@@ -61,18 +39,12 @@ impl NativeFrame {
     }
 
     pub(super) fn scene_entry(&self) -> Option<SceneNativeEntry> {
-        let NativeOrigin::Scene { object, source, edits, hash } = &self.origin else { return None; };
-        Some(SceneNativeEntry {
-            object: object.clone(), source: source.clone(), edits: edits.clone(), hash: hash.clone(),
-            root: self.root, node: self.node, entity: self.entity, world: self.world,
-        })
+        SceneNativeEntry::bind(&self.origin, self.root, self.node, self.entity, self.world)
     }
 
     /// 等待动画归还时只刷新同一实例的显示姿态；文件、草稿及节点地址仍必须完全一致。
     pub(super) fn matches_scene_entry_source(&self, entry: &SceneNativeEntry) -> bool {
-        let NativeOrigin::Scene { object, source, edits, hash } = &self.origin else { return false; };
-        object == &entry.object && source.same_address(&entry.source)
-            && edits.verify_current(&entry.edits).is_ok() && hash == &entry.hash
+        self.origin.scene_version() == Some(entry.version())
             && self.root == entry.root && self.node == entry.node
             && self.entity == entry.entity
     }
@@ -120,14 +92,14 @@ pub(in crate::authoring::mesh_edit) struct SessionView<'w, 's> {
     tree: crate::ui::asset_preview::gltf_tree::TreeView<'w>,
     animation: Option<Res<'w, crate::ui::asset_preview::AnimationEditorState>>,
     preview: Option<Res<'w, AssetPreviewState>>,
-    scene_projection: Option<Res<'w, crate::ui::scene_source_glb::SceneProjection>>,
+    display: MeshDisplay<'w>,
     globals: Query<'w, 's, &'static GlobalTransform>,
     scene: SourceNodeLookup<'w, 's>,
     selected: Option<Res<'w, crate::SelectedPlacementViewportState>>,
     root_index: Option<Res<'w, crate::ui::placement_instances::PlacementInstanceIndex>>,
     roots: Query<'w, 's, (Entity, &'static feathrise_scene::ScenePlacementInstance)>,
     direct: Query<'w, 's, (&'static ChildOf, &'static Mesh3d), With<feathrise_scene::ScenePlacementPrimitiveVisual>>,
-    surface_groups: Query<'w, 's, (&'static crate::ui::asset_preview::surface_projection::NodeSurfaceGroup, Option<&'static ChildOf>)>,
+    surface_groups: Query<'w, 's, (&'static crate::ui::mesh_projection::NodeSurfaceGroup, Option<&'static ChildOf>)>,
 }
 
 impl SessionView<'_, '_> {
@@ -237,18 +209,11 @@ impl SessionView<'_, '_> {
             let node = source.node.as_ref()?.index;
             (object, source, hash, root, node, root, world)
         };
-        let entry = SceneNativeEntry {
-            object: object.clone(), source: source.clone(), edits: draft.source_glb_edits.clone(),
-            hash: hash.clone(), root, node, entity, world,
-        };
-        let projection = match self.scene_projection.as_deref() {
-            Some(view) if view.ready(&entry) => Projection::Ready,
-            Some(view) if view.error(&entry).is_some() => Projection::Failed(view.error(&entry)?.to_owned()),
-            Some(view) if view.waiting_for_assets(&entry) => Projection::Assets,
-            _ => Projection::Canvas,
-        };
+        let origin = NativeOrigin::Scene { object, source, edits: draft.source_glb_edits.clone(), hash };
+        let entry = SceneNativeEntry::bind(&origin, root, node, entity, world)?;
+        let projection = self.display.scene_status(&entry);
         Some(NativeFrame {
-            origin: NativeOrigin::Scene { object, source, edits: draft.source_glb_edits.clone(), hash },
+            origin,
             root, node, entity, world, busy: session.source_glb_busy, projection,
         })
     }

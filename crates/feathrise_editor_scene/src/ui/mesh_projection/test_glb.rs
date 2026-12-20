@@ -9,18 +9,38 @@ use bevy::{
     prelude::*,
     world_serialization::WorldAsset,
 };
-use std::time::{Duration, Instant};
+use feathrise_editor_animation_model::data::AnimationDocument;
+use std::{sync::Arc, time::{Duration, Instant}};
 
-pub(in crate::ui::asset_preview) fn loaded() -> (App, MeshCandidateAsset, Handle<Mesh>) {
+pub(in crate::ui) fn document() -> Arc<AnimationDocument> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_rig.glb");
+    Arc::new(AnimationDocument::load(&path).unwrap())
+}
+
+pub(in crate::ui) fn glb(value: serde_json::Value) -> Vec<u8> {
+    let mut json = serde_json::to_vec(&value).unwrap();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"glTF");
+    bytes.extend_from_slice(&2_u32.to_le_bytes());
+    bytes.extend_from_slice(&(20_u32 + json.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(b"JSON");
+    bytes.extend_from_slice(&json);
+    bytes
+}
+
+pub(in crate::ui) fn loaded() -> (App, MeshCandidateAsset, Handle<Mesh>) {
     loaded_at(None)
 }
 
-pub(super) fn loaded_at(root: Option<&std::path::Path>) -> (App, MeshCandidateAsset, Handle<Mesh>) {
+pub(in crate::ui) fn loaded_at(root: Option<&std::path::Path>) -> (App, MeshCandidateAsset, Handle<Mesh>) {
     loaded_impl(root, false)
 }
 
 /// 在同一真实 GLB 加载夹具上启用 Bevy 的 Scene0 实例化；不手工伪造节点或根。
-pub(super) fn loaded_world_at(root: &std::path::Path) -> (App, MeshCandidateAsset, Handle<Mesh>) {
+pub(in crate::ui) fn loaded_world_at(root: &std::path::Path) -> (App, MeshCandidateAsset, Handle<Mesh>) {
     loaded_impl(Some(root), true)
 }
 
@@ -32,7 +52,7 @@ pub(crate) fn install_model_assets(app: &mut App, world_instance: bool) {
         app.add_plugins((bevy::world_serialization::WorldSerializationPlugin, bevy::transform::TransformPlugin,
             bevy::camera::visibility::VisibilityPlugin));
         feathrise_scene_content::gltf_source::install_gltf_source_identity(app);
-        crate::ui::scene_source_glb::install_instance_origins(app);
+        crate::ui::mesh_projection::instance_scan::install_instance_origins(app);
         mesh_asset_versions::install_world_assets(app);
         mesh_asset_versions::install_gltf_assets(app);
     } else { app.init_asset::<WorldAsset>(); }

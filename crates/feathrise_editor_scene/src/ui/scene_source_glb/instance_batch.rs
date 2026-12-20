@@ -7,7 +7,7 @@ use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget};
 use crate::{authoring::{EditorAuthoringSession, mesh_edit::SceneNativeEntry,
         source_glbs::{SourceGlbEdits, SourceGlbGeometryProjection, SourceNodeAddress}},
     ui::{gltf_browser::main_file::{MainFile, MainSceneNode}, placement_instances::PlacementInstanceIndex}};
-use super::instance_scan::{CapturedNode, InstanceNodeScan};
+use crate::ui::mesh_projection::instance_scan::{CapturedNode, InstanceNodeScan, SceneWatch};
 
 struct CurrentRoot {
     identity: RootIdentity,
@@ -87,6 +87,7 @@ impl RootIdentity {
 
 /// 每个任务只逐帧捕获一个实例，所选实例和其他同源摆放复用这个过程。
 pub(super) struct InstanceBatch {
+    watch: SceneWatch,
     scene: SceneId,
     path: String,
     node: usize,
@@ -106,7 +107,7 @@ impl InstanceBatch {
     }
 
     pub fn new(world: &World, index: &PlacementInstanceIndex, entry: &SceneNativeEntry,
-        primitive_count: usize) -> Result<Self, String> {
+        primitive_count: usize, watch: SceneWatch) -> Result<Self, String> {
         let path = entry.source.path.clone();
         let draft = world.get_resource::<EditorAuthoringSession>().and_then(|session| session.draft.as_ref())
             .filter(|draft| draft.scene_id == entry.object.scene_id).ok_or("场景来源已变化")?;
@@ -125,7 +126,7 @@ impl InstanceBatch {
         let (node, selected_root, selected_node) = (entry.node, entry.root, entry.entity);
         let root_revision = index.root_revision(selected_root).ok_or("所选场景实例未登记")?;
         let scene = entry.object.scene_id.clone();
-        Ok(Self { scene, path, node, primitive_count, selected_root, selected_node, main,
+        Ok(Self { watch, scene, path, node, primitive_count, selected_root, selected_node, main,
             root_revision, current: None })
     }
 
@@ -170,7 +171,7 @@ impl InstanceBatch {
                 let Some(spawner) = world.get_resource::<WorldInstanceSpawner>() else { return Ok(None); };
                 if !spawner.instance_is_ready(**instance) { return Ok(None); }
                 (RootKind::World { asset: asset.0.id(), instance: **instance },
-                    InstanceNodeScan::new(root, self.node, self.primitive_count))
+                    InstanceNodeScan::new(self.watch, root, self.node, self.primitive_count))
             }
             ScenePlacementAssetTarget::Primitive { mesh, .. } | ScenePlacementAssetTarget::Mesh { mesh, .. } => {
                 let Some(main) = self.main.as_ref() else {
@@ -187,9 +188,9 @@ impl InstanceBatch {
                 }
                 let scanner = match &target {
                     ScenePlacementAssetTarget::Primitive { primitive, .. } =>
-                        InstanceNodeScan::new_direct(root, self.node, *primitive as usize, self.primitive_count),
+                        InstanceNodeScan::new_direct(self.watch, root, self.node, *primitive as usize, self.primitive_count),
                     ScenePlacementAssetTarget::Mesh { materials, .. } =>
-                        InstanceNodeScan::new_direct_mesh(root, self.node, self.primitive_count, materials.clone()),
+                        InstanceNodeScan::new_direct_mesh(self.watch, root, self.node, self.primitive_count, materials.clone()),
                     _ => unreachable!(),
                 };
                 (RootKind::Direct { target: target.clone(), node: source.clone(), context: main.clone() },
@@ -234,7 +235,7 @@ mod tests {
         let selected = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("selected",
             ScenePlacementAssetTarget::default()))).id();
         let index = app.world().resource::<PlacementInstanceIndex>();
-        let mut scan = InstanceBatch { scene: scene.clone(), path: "gltf/shared.glb".into(), node: 0,
+        let mut scan = InstanceBatch { watch: SceneWatch::Foreground, scene: scene.clone(), path: "gltf/shared.glb".into(), node: 0,
             primitive_count: 1, selected_root: selected, selected_node: selected, main: None,
             root_revision: index.root_revision(selected).unwrap(), current: None };
         assert!(scan.advance(app.world_mut(), 1).unwrap().is_none());

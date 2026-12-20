@@ -4,7 +4,7 @@ mod text;
 pub(super) use text::{DocumentShortcuts, NativeText};
 
 use super::{components::{DocumentAction, SharedDocumentTarget, TextTarget}, resources::DocumentState, types::{Document, UiDocumentCommandStatus}, ui_layout::UiLayouts};
-use super::super::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace};
+use super::super::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, gltf_tree::TreeItemBinding};
 use crate::{components::SceneEditorActionButton, types::EditorAction};
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
@@ -15,10 +15,10 @@ use crate::authoring::mesh_edit::MeshEditState;
 use feathrise_editor_ui::{EditorButtonClick, workspace_tabs::WorkspaceTabButton};
 use feathrise_editor_documents_model::history::components::HistoryAction;
 use feathrise_editor_animation_model::{
-    data::AnimationDocument, host::AnimationHost, media::AssetPreviewContent,
-    resources::{PendingAction, Session},
+    host::AnimationHost, media::AssetPreviewContent,
+    resources::{AnimationDocumentVersion, PendingAction, Session},
 };
-use std::{path::Path, sync::{Arc, Weak}};
+use std::path::Path;
 
 impl DocumentState {
     pub(crate) fn ui_layout_in_center(&self) -> bool {
@@ -143,14 +143,35 @@ fn status(documents: &DocumentState, studio: Option<&Studio>) -> Option<super::t
 }
 
 #[derive(Message)]
-pub(in crate::ui) struct RequestDocumentCommand {
+pub(crate) struct RequestDocumentCommand {
     action: EditorAction,
     target: CommandTarget,
 }
 
 enum CommandTarget {
     Text(TextTarget),
-    Glb { tab: Option<u64>, source_revision: u64, cursor: usize, document: Weak<AnimationDocument> },
+    Glb { owner: GlbOwner, source_revision: u64, version: AnimationDocumentVersion },
+}
+
+enum GlbOwner {
+    Tab(Option<u64>),
+    ConfirmedMesh(TreeItemBinding),
+}
+
+impl RequestDocumentCommand {
+    /// 确认可能更换整个 GLB。命令绑定实际入栈的版本，工作台换代后拒绝转发。
+    pub(crate) fn after_mesh(binding: &TreeItemBinding, source_revision: u64, session: &Session) -> Self {
+        Self { action: EditorAction::Save, target: CommandTarget::Glb {
+            owner: GlbOwner::ConfirmedMesh(binding.clone()), source_revision,
+            version: AnimationDocumentVersion::capture(session),
+        } }
+    }
+}
+
+pub(in crate::ui::asset_preview) fn mesh_owns_document(mesh: &MeshEditState, documents: &DocumentState,
+    media: &AssetPreviewWorkspace, tab: PresetWorkspaceTab, preview: &AssetPreviewState, session: &Session) -> bool {
+    mesh.file_binding().is_some_and(|binding| binding.matches(documents.asset_root(), media, tab, preview))
+        && mesh.owns_file_document(session)
 }
 
 /// 顶栏和网格手势结束时都按同一工作台、文件版本与历史游标判断保存资格。
@@ -161,7 +182,7 @@ pub(crate) struct GlbCommand<'a> {
     pub(crate) status: UiDocumentCommandStatus,
 }
 
-pub(crate) fn glb_status<'a>(
+fn glb_status<'a>(
     documents: &DocumentState, media: &AssetPreviewWorkspace, tab: PresetWorkspaceTab, preview: &AssetPreviewState,
     animation: &'a AnimationEditorState, sidebar: Option<&SceneEditorSidebarState>, host: Option<&AnimationHost>,
     mesh: Option<&MeshEditState>,
@@ -196,12 +217,13 @@ pub(crate) fn glb_status<'a>(
     } else { (pending_save, false, false) };
     let file_blocker = documents.file_writes.write_blocker(source);
     // 独立模型首笔修改前历史为空，仍应让顶栏绑定原标签，避免点击落到场景。
-    let editing = mesh.filter(|state| geometry && state.owns_file_command(documents, media, tab, preview, session));
+    let editing = mesh.filter(|state| geometry && mesh_owns_document(state, documents, media, tab, preview, session));
     if !author && editing.is_none() && !(geometry && media.scene_tool_active()) && !(dirty || undo || redo) && file_blocker.is_none() { return None; }
     // 当前确认正在用文件槽入栈或释放旧文档时仍可预约保存。其他文件、写盘和已排队的命令保持互斥。
     let confirming_work = editing.is_some_and(MeshEditState::awaiting_file_history)
         && animation.pending.is_none() && animation.pending_model.is_none()
-        && animation.work.as_ref().is_some_and(|work| !work.saving && work.path == source);
+        && animation.saving_source().is_none() && animation.composition_output.is_none()
+        && animation.work.as_ref().is_some_and(|work| work.path == source);
     let busy = animation.busy() && !confirming_work || file_blocker.is_some();
     // 磁盘冲突保留原几何历史，不能因此开放结构、材质历史或写盘。动画编辑沿用自己的冲突流程。
     let source_changed = (!author || editing.is_some()) && session.source_changed;
@@ -309,8 +331,8 @@ impl DocumentCommands<'_> {
         }
         if let Some(GlbCommand { tab, session, .. }) = self.glb() {
             return Some(RequestDocumentCommand { action,
-                target: CommandTarget::Glb { tab, source_revision: self.animation.as_ref()?.source_revision(),
-                    cursor: session.cursor, document: Arc::downgrade(&session.document) } });
+                target: CommandTarget::Glb { owner: GlbOwner::Tab(tab), source_revision: self.animation.as_ref()?.source_revision(),
+                    version: AnimationDocumentVersion::capture(session) } });
         }
         None
     }
@@ -326,7 +348,7 @@ pub(super) fn receive(
     mut requests: MessageReader<RequestDocumentCommand>,
     mut documents: ResMut<DocumentState>,
     studio: Option<Res<Studio>>,
-    editor: Res<SceneEditorState>,
+    mut editor: ResMut<SceneEditorState>,
     workspace: Option<Res<PresetWorkspaceState>>,
     media: Option<Res<AssetPreviewWorkspace>>,
     preview: Option<Res<AssetPreviewState>>,
@@ -339,25 +361,36 @@ pub(super) fn receive(
     replacement: Option<Res<super::search::AssetReplaceState>>,
 ) {
     for request in requests.read() {
-        if !editor.open || editor.close_requested || editor.new_scene_dialog_open
+        // 预约保存已经受理，后续关闭或失焦不能取消原命令。仍须复验已采用的文档和文件写入权。
+        let confirmed = matches!(request.target, CommandTarget::Glb { owner: GlbOwner::ConfirmedMesh(_), .. });
+        if !confirmed && (!editor.open || editor.close_requested || editor.new_scene_dialog_open
             || editor.scene_transition_in_progress || editor.pending_scene_transition.is_some()
             || editor.unsaved_changes_confirmation_open()
-            || guard.as_ref().is_some_and(|guard| guard.block_shortcuts)
+            || guard.as_ref().is_some_and(|guard| guard.block_shortcuts))
         {
             continue;
         }
         let target = match &request.target {
             CommandTarget::Text(target) => target,
-            CommandTarget::Glb { tab, source_revision, cursor, document } => {
+            CommandTarget::Glb { owner, source_revision, version } => {
                 if let (Some(media), Some(workspace), Some(preview), Some(animation)) =
                     (media.as_deref(), workspace.as_deref(), preview.as_deref(), animation.as_deref_mut())
-                    && let Some(GlbCommand { tab: active_tab, session, status, .. }) = glb_status(
+                    && let Some(GlbCommand { tab, session, mut status, .. }) = glb_status(
                         &documents, media, workspace.active_tab, preview, animation, sidebar.as_deref(), host.as_deref(), mesh.as_deref())
-                    && !status.mesh_confirming
-                    && active_tab == *tab && session.cursor == *cursor && Arc::as_ptr(&session.document) == document.as_ptr()
+                    && !status.mesh_confirming && version.matches(session)
                     && animation.source_revision() == *source_revision
-                    && status.reason(request.action).is_none()
+                    && match owner {
+                        GlbOwner::Tab(expected) => tab == *expected,
+                        GlbOwner::ConfirmedMesh(binding) =>
+                            binding.matches(documents.asset_root(), media, workspace.active_tab, preview),
+                    }
                 {
+                    // 同帧退出网格后，GLB 也不能按动画的冲突恢复规则放行网格保存。
+                    status.source_changed |= confirmed && session.source_changed;
+                    if let Some(reason) = status.reason(request.action) {
+                        if confirmed { editor.status = reason.into(); }
+                        continue;
+                    }
                     // 原动画撤销先还原临时姿势；此时不能移动已提交动作的历史游标。
                     if request.action == EditorAction::Undo && animation.revert_temporary_pose() { continue; }
                     animation.pending = match request.action {
@@ -366,6 +399,8 @@ pub(super) fn receive(
                         EditorAction::Redo => Some(PendingAction::Redo),
                         _ => None,
                     };
+                } else if confirmed {
+                    editor.status = "原 GLB 修改已保留，文件或工作台状态已变化，未执行保存".into();
                 }
                 continue;
             }
@@ -384,9 +419,11 @@ pub(super) fn receive(
     }
 }
 
-pub(super) fn install(app: &mut App) {
+pub(crate) fn install(app: &mut App) {
     app.add_message::<RequestDocumentCommand>()
         .add_systems(Update, receive
+            .after(crate::authoring::mesh_edit::MeshEditInput)
+            .before(feathrise_editor_animation_model::assembly::AnimationSystems::Drive)
             .after(crate::ui::actions::handle_editor_action_buttons)
             .after(crate::ui::actions::handle_editor_shortcuts)
             .before(super::session::sync_selection)

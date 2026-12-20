@@ -66,11 +66,7 @@ impl SurfaceInput {
         if !record.asset_target.is_builtin_mesh() && record.asset_path != path {
             return Err("该网格不是场景内嵌对象".into());
         }
-        let object = SceneObjectTarget {
-            scene_id: draft.scene_id.clone(), revision: session.revision,
-            key: SceneObjectKey::Placement { index, id: record.id.clone(), mesh: None },
-            name: record.editor.name.clone(), hidden: record.editor.hidden, locked: record.editor.locked, copyable: false,
-        };
+        let object = SceneObjectTarget::mesh_placement(&draft.scene_id, session.revision, index, &record);
         Ok(Self { before: draft.source_glb_edits.clone(), target: None, path, motion: draft.motion.clone(), record, object, index })
     }
 

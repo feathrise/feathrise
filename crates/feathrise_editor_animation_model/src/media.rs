@@ -1,6 +1,6 @@
 //! 资产预览的轻量会话状态与专用实体标记。
 
-use std::{collections::{HashMap, HashSet, VecDeque}, path::Path, sync::Arc}; // Scene0队列与GLTF材质/网格身份缓存都按当前文件会话持有。
+use std::{collections::{BTreeMap, HashMap, HashSet, VecDeque}, path::Path, sync::{Arc, Weak}}; // Scene0队列与GLTF材质/网格身份缓存都按当前文件会话持有。
 
 use bevy::asset::AssetId; // 热更与缓存比较真实资产身份，不依赖作者名称。
 use bevy::camera::primitives::Aabb; // Scene0已发布的局部边界可直接复用于单primitive取景。
@@ -376,8 +376,20 @@ pub struct AssetPreviewModelSession {
     pub scene_ready: bool, // WorldInstanceReady到达后才允许扫描或切回Scene0。
     pub scene_bounds: Option<AssetPreviewModelBounds>, // 切回Scene0复用，不重复扫描稳定层级。
     pub scene_mesh_count: usize,                       // 恢复Scene0时回显原完整网格数。
-    pub scene_nodes: HashMap<usize, AssetPreviewSceneNode>, // 随现有有界扫描登记，热更新不得沿用旧实体。
+    // 文件节点号允许稀疏。局部换代后按序续扫，不能按最大编号遍历或每帧跳过旧条目。
+    pub scene_nodes: BTreeMap<usize, AssetPreviewSceneNode>,
+    pub bounds_refresh: Option<AssetPreviewBoundsRefresh>,
     pub local_bounds: HashMap<AssetId<Mesh>, Aabb>, // Scene0扫描顺带缓存primitive局部Aabb。
+}
+
+/// 局部网格替换不重建 Scene0；重新合并范围时只认同一实例、同一版显示文档。
+#[derive(Debug)]
+pub struct AssetPreviewBoundsRefresh {
+    pub root: Entity,
+    pub generation: u64,
+    pub document: Weak<super::data::AnimationDocument>,
+    pub next_node: usize,
+    pub bounds: AssetPreviewModelBounds,
 }
 
 impl AssetPreviewModelSession {
@@ -394,7 +406,8 @@ impl AssetPreviewModelSession {
             scene_ready: false,      // 必须等待实际World实例通知。
             scene_bounds: None,      // 第一次WorldReady后有界计算。
             scene_mesh_count: 0,     // 尚未完成Scene0扫描。
-            scene_nodes: HashMap::new(),
+            scene_nodes: BTreeMap::new(),
+            bounds_refresh: None,
             local_bounds: HashMap::new(), // 热更或换文件不沿用旧几何范围。
         }
     }

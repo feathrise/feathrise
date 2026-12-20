@@ -83,7 +83,7 @@ fn wait<T>(mut poll: impl FnMut() -> Option<Result<T, String>>) -> T {
 }
 
 fn source_command(before: SourceGlbEdits, after: SourceGlbEdits) -> EditorCommand {
-    let mut paths = before.0.keys().chain(after.0.keys()).filter(|path| before.differs_at(&after, path))
+    let mut paths = before.paths().chain(after.paths()).filter(|path| before.differs_at(&after, path))
         .collect::<std::collections::BTreeSet<_>>().into_iter();
     let coupled = paths.next().zip(paths.next()).map(|(a, b)| [a.clone(), b.clone()]);
     drop(paths);
@@ -145,7 +145,7 @@ fn blender_history_keeps_live_undo_and_rejects_a_late_candidate_after_another_gl
     let Some(EditorCommand::SourceGlbsChanged { before, after, .. }) = session.undo.last() else {
         panic!("应保留后台等待期间新增的撤销");
     };
-    assert!(before.0.is_empty());
+    assert!(before.is_empty());
     current.verify_current(after).unwrap();
     let Some(EditorCommand::SourceGlbsChanged { before, after, .. }) = session.redo.last() else {
         panic!("应保留后台等待期间新增的重做");

@@ -403,6 +403,69 @@ fn shift_click_during_a_dense_pick_keeps_both_points_before_move() {
 }
 
 #[test]
+fn repeated_shift_clicks_and_move_match_sequential_picks_in_a_busy_slot() {
+    use super::super::jobs::{JobKind, Prepared};
+    use std::{sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
+
+    for (busy, repeat) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut app, _, node) = app_with_record(large_sheet());
+        enter_empty(&mut app, node);
+        let mesh = super::mesh(&app);
+        let camera = fixture::camera(&app);
+        let second = mesh.vertices.len() - 1;
+        let third = if repeat { second } else { 1 };
+        let cursors = [0, second, third].map(|i| {
+            let cursor = camera.project(mesh.vertices[i]).unwrap();
+            assert_eq!(mesh.pick(MeshElementKind::Vertex, camera, cursor), Some(i));
+            cursor
+        });
+
+        // 只占用原悬停槽，三个点击、Shift 和 G 都走真实输入系统。快组每次等待完整选区。
+        let hold = Arc::new(AtomicBool::new(busy));
+        if busy {
+            let started = Arc::new(AtomicBool::new(false));
+            let (running, block) = (started.clone(), hold.clone());
+            let deadline = Instant::now() + Duration::from_secs(6);
+            let mut state = app.world_mut().resource_mut::<MeshEditState>();
+            state.jobs.submit(JobKind::Hover, move |_| {
+                running.store(true, Ordering::Release);
+                while block.load(Ordering::Acquire) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(Prepared::Hover(None))
+            });
+            while !started.load(Ordering::Acquire) {
+                assert!(Instant::now() < deadline);
+                let _ = state.jobs.poll();
+                std::thread::yield_now();
+            }
+        }
+        for (i, cursor) in cursors.into_iter().enumerate() {
+            if i == 1 { press(&mut app, KeyCode::ShiftLeft); }
+            for down in [true, false] {
+                mouse(&mut app, down);
+                fixture::step(&mut app, node, cursor);
+            }
+            if busy {
+                assert!(app.world().resource::<MeshEditState>().pending_selection.is_some());
+            } else {
+                step_until_ready(&mut app, node, cursor);
+            }
+        }
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ShiftLeft);
+        press(&mut app, KeyCode::KeyG);
+        fixture::step(&mut app, node, cursors[2]);
+        hold.store(false, Ordering::Release);
+        step_until_ready(&mut app, node, cursors[2]);
+        let state = app.world().resource::<MeshEditState>();
+        let movement = state.movement.as_ref().expect("G 启动移动");
+        let expected = if repeat { vec![0] } else { vec![0, second, third] };
+        assert_eq!(movement.selected_elements, expected.into_iter().collect::<MeshSelection>(), "等待 {busy}，重复 {repeat}");
+        assert_eq!(movement.start_cursor, Some(cursors[2]));
+    }
+}
+
+#[test]
 fn select_all_followed_by_move_uses_the_new_pivot_and_original_pointer() {
     let (mut app, _, node) = app_with_record(large_sheet());
     enter_empty(&mut app, node);

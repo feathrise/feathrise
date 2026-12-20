@@ -53,7 +53,7 @@ pub(crate) mod sidebar; // 目录与所选资源留在侧栏，唯一预览面�
 pub(crate) use sidebar::{validation_item_fields, validation_object_info_toggle};
 mod subasset_presentation; // 同步选中场景或图元的预览操作与引用。
 mod subassets; // 根元数据有界枚举、热更新失效和单primitive加载。
-pub(crate) use subassets::scene0;
+pub(crate) use crate::ui::mesh_projection::subassets::scene0;
 pub(crate) mod types; // 预览状态、阶段和专用marker。
 mod view_math; // 二维图片数学与公共三维取景的缩略图适配。
 mod file_tabs;

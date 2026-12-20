@@ -1,7 +1,7 @@
 //! 真实预览更新遇到祖先重挂时，分批保护新所有者并恢复不相关的原图元。
 
 use super::*;
-use crate::ui::scene_source_glb::{
+use crate::ui::mesh_projection::instance_scan::{
     HierarchyWatch, begin_weight_hierarchy_watch, end_weight_hierarchy_watch,
     install_hierarchy_watch,
 };

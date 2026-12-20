@@ -414,7 +414,6 @@ fn input(
             state.work = Some(Work {
                 path,
                 generation,
-                saving: true,
                 task: IoTaskPool::get().spawn(async move {
                     TaskResult::Exported(export(&root, &destination, doc, spans, overwrite, ticket))
                 }),

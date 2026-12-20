@@ -16,7 +16,8 @@ pub(super) use crate::authoring::source_glbs::check_edit_cancel as check_cancel;
 pub(super) enum JobKind {
     Enter,
     Commit,
-    Texture,
+    Texture, // 产物会直接提交为贴图，例如新建或从工程选图。
+    SurfaceDraft, // 只改面板草稿或吸色，与同步路径一样不占原文件写入权。
     Subdivide,
     Motion,
     BoxSelection,
@@ -121,7 +122,8 @@ impl MeshEditJobs {
     pub(super) fn validation_status(&self) -> String {
         let waiting = self.waiting.map(|kind| match kind {
             JobKind::Enter => "进入", JobKind::Subdivide => "细分",
-            JobKind::Commit => "确认网格修改", JobKind::Texture => "准备材质和贴图",
+            JobKind::Commit => "确认网格修改", JobKind::Texture => "准备贴图",
+            JobKind::SurfaceDraft => "更新面板草稿",
             JobKind::Motion => "手势", JobKind::BoxSelection => "框选", JobKind::Analyze => "网格分析",
             JobKind::SelectionGeometry => "选区与支点", JobKind::Hover => "元素悬停", JobKind::Markers => "可见标记",
         });

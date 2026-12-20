@@ -1,6 +1,7 @@
 //! 共享小窗和展开视口的归一化投影，GLB、贴图和指针均以左上角为原点。
 
 use super::{DVec2, MeshSelection, Rect, UvMode, Vec2};
+use super::super::{MeshSurfaceAction, selection_geometry::PickSequence};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Projection {
@@ -30,7 +31,8 @@ pub(in crate::authoring::mesh_edit) struct UvViewport {
     pub offset: Vec2,
     pub marquee: Option<Rect>,
     pub(super) camera: Option<Projection>,
-    pub(super) pending: Option<Pick>,
+    picks: PickSequence<Pick>,
+    pub after_pick: Option<MeshSurfaceAction>,
     pub(super) problem: Option<String>,
     fitted: Option<Projection>,
     islands: usize,
@@ -40,8 +42,18 @@ pub(in crate::authoring::mesh_edit) struct UvViewport {
 impl UvViewport {
     pub fn ready(&self) -> bool { self.fitted.is_some() && self.problem.is_none() }
     pub fn error(&self) -> Option<&str> { self.problem.as_deref() }
-    pub fn cancel_pick(&mut self) { self.pending = None; }
-    pub fn picking(&self) -> bool { self.pending.is_some() }
+    pub fn cancel_pick(&mut self) {
+        self.picks = PickSequence::default();
+        self.after_pick = None;
+    }
+
+    pub(super) fn pending(&self) -> Option<Pick> { self.picks.current() }
+    pub fn picking(&self) -> bool { self.pending().is_some() }
+
+    pub(super) fn finish_pick(&mut self) -> Option<MeshSurfaceAction> {
+        if self.picks.advance().is_some() { return None; }
+        self.after_pick.take()
+    }
     pub fn island_count(&self) -> usize { self.islands }
 
     // 即使两次拖动的起点、工具和选区相同，也不能接收已结束手势的画面。
@@ -50,8 +62,9 @@ impl UvViewport {
     pub fn pick(&mut self, start: Vec2, end: Vec2, extend: bool) {
         if !self.ready() || !start.is_finite() || !end.is_finite() { return; }
         self.ticket = self.ticket.wrapping_add(1);
-        self.pending = Some(Pick { start: start.clamp(Vec2::ZERO, Vec2::ONE),
-            end: end.clamp(Vec2::ZERO, Vec2::ONE), extend, mode: self.mode, ticket: self.ticket });
+        if !extend { self.after_pick = None; }
+        self.picks.push(Pick { start: start.clamp(Vec2::ZERO, Vec2::ONE),
+            end: end.clamp(Vec2::ZERO, Vec2::ONE), extend, mode: self.mode, ticket: self.ticket }, extend);
     }
 
     pub fn fit(&mut self) {

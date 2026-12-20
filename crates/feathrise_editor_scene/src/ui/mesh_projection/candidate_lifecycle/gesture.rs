@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use feathrise_editor_animation_model::data::AnimationDocument;
 
 use super::{CandidateProgress, CandidateSlot, NodeSurfaces};
-use crate::authoring::{AuthoringRetirement, mesh_edit::MeshEditState};
+use crate::authoring::{AuthoringRetirement, source_glbs::SourcePrimitivePositionEdit};
 
 /// 写入历史的文档只能来自通过本帧校验的可见候选。临时位置仅用于绘制。
 pub(crate) enum Gesture {
@@ -123,14 +123,14 @@ impl<I: PartialEq + Clone + Send + Sync + 'static, M: Default + Send + Sync + 's
 
     /// 连续拖动只更新已有私有副本；即使票据未变，松手后也必须生成完整文档。
     pub(crate) fn prepare_gesture<F>(&mut self, world: &mut World, base: &NodeSurfaces, fallback: Entity,
-        node: usize, identity: I, morph: Option<&[f32]>, budget: usize, prepare: impl FnOnce(Arc<AtomicBool>) -> F)
+        node: usize, identity: I, edits: Option<&[SourcePrimitivePositionEdit]>,
+        morph: Option<&[f32]>, budget: usize, prepare: impl FnOnce(Arc<AtomicBool>) -> F)
     where F: Future<Output = Result<Option<(Arc<AnimationDocument>, M)>, String>> + Send + 'static {
         if self.finished(&identity) || self.retiring() { return; }
         if self.visible().is_some_and(|candidate| candidate.identity() == &identity
-            && (!candidate.is_position_preview() || world.get_resource::<MeshEditState>()
-                .is_some_and(|state| state.drag_positions().is_some()))) { return; }
+            && (!candidate.is_position_preview() || edits.is_some())) { return; }
         let positions = if self.loading().is_none() {
-            self.try_preview_positions(world, base, node, identity.clone())
+            self.try_preview_positions(world, base, node, identity.clone(), edits)
         } else { None };
         match positions.unwrap_or_else(|| self.prepare_document(world, base, node, identity.clone(), morph, budget, prepare)) {
             Ok(CandidateProgress::Ready) if self.loading().is_none() => self.receipt = Some(Receipt::Verified),
@@ -154,13 +154,13 @@ impl<I: PartialEq + Clone + Send + Sync + 'static, M: Default + Send + Sync + 's
 
     /// 仅在变换传播后执行。可见画面失效交给来源处理；新候选失败只撤销本次准备。
     pub(crate) fn adopt_gesture(&mut self, world: &mut World, base: &NodeSurfaces, fallback: Entity,
-        node: usize, identity: &I) -> Result<(), String> {
+        node: usize, identity: &I, edits: Option<&[SourcePrimitivePositionEdit]>) -> Result<(), String> {
         if self.finished(identity) || self.retiring() { return Ok(()); }
         if let Some(shown) = self.visible() {
             if !shown.readiness(world, base, true)? { return Ok(()); }
             if self.loading().is_none() && shown.is_position_preview() && shown.identity() != identity {
                 // Update 被同帧资产写入阻塞时，收口后只补现有临时组的最后一个落点。
-                if let Some(result) = self.try_preview_positions(world, base, node, identity.clone()) {
+                if let Some(result) = self.try_preview_positions(world, base, node, identity.clone(), edits) {
                     match result {
                         Ok(CandidateProgress::Ready) => self.receipt = Some(Receipt::Verified),
                         Ok(_) => {}

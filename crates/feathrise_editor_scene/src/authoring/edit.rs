@@ -1,7 +1,12 @@
 //! 显式资产与传送点放置、目标选择，以及撤销系统入口。
 
-use bevy::{asset::io::embedded::EmbeddedAssetRegistry, tasks::{AsyncComputeTaskPool, Task, futures::check_ready}};
-use crate::ui::asset_preview::surface_projection::candidate_asset::MeshCandidateAsset;
+use std::sync::{Arc, Weak};
+
+use bevy::{asset::io::embedded::EmbeddedAssetRegistry, ecs::{entity_disabling::Disabled, query::Allow},
+    tasks::{AsyncComputeTaskPool, Task, futures::check_ready}};
+use feathrise_scene_core::residency::SceneResidencyAppExt;
+use crate::ui::scene_documents::SceneDocuments;
+use crate::ui::mesh_projection::candidate_asset::MeshCandidateAsset;
 use bevy::color::LinearRgba; // 传送点作者预览使用高可见度自发光。
 use bevy::prelude::*; // ECS、GLTF、PBR预览和输入。
 use bevy::ui::RelativeCursorPosition; // 左键只在编辑视口内生效。
@@ -30,6 +35,8 @@ use crate::viewport::VegetationGroundCursor; // Clipmap普通摆放消费一次�
 
 mod undo; // 全部作者命令的撤销、重做和专用修订推进。
 #[cfg(test)]
+mod direct_mesh_tests;
+#[cfg(test)]
 pub(crate) use undo::water_snapshot::apply as apply_water_snapshot_for_tests; // 入口回归调用正式原子历史采用路径。
 
 pub(crate) use undo::apply_undo_redo; // 保持作者模块既有系统注册路径不变。
@@ -43,41 +50,63 @@ struct DirectMeshPreview {
     owner: Entity,
     record: Option<ScenePlacementRecord>,
     source: Option<Task<Result<Vec<u8>, String>>>,
+    expected: Option<DirectSurfaceRevision>,
+    loading: Option<MeshCandidateAsset>,
+}
+
+/// 同名重开或重新编辑表面都会使等待中的构建失效。普通几何手势会继续沿用同一表面。
+struct DirectSurfaceRevision {
+    session: Option<Weak<()>>,
+    surface: Weak<super::source_glbs::surface::SurfaceState>,
 }
 
 /// 临时资源与独立预览根同寿命，不能在构建完成时移除贴图依赖。
 #[derive(Component)]
 struct DirectSurfaceAsset(Option<MeshCandidateAsset>);
 
-fn retire_direct_surface(event: On<Remove<DirectSurfaceAsset>>, mut sources: Query<&mut DirectSurfaceAsset>,
+fn retire_direct_surface(event: On<Remove<DirectSurfaceAsset>>, mut sources: Query<&mut DirectSurfaceAsset, Allow<Disabled>>,
     registry: Res<EmbeddedAssetRegistry>, mut retirement: ResMut<super::AuthoringRetirement>) {
     if let Ok(mut source) = sources.get_mut(event.entity) && let Some(asset) = source.0.take() {
         retirement.push(asset.retire(&registry));
     }
 }
 
+/// 构建成功才把来源移交给根。撤销、失败、被接管和驻留销毁共用这个出口。
+fn retire_direct_preview(event: On<Remove<DirectMeshPreview>>, mut previews: Query<&mut DirectMeshPreview, Allow<Disabled>>,
+    registry: Res<EmbeddedAssetRegistry>, mut retirement: ResMut<super::AuthoringRetirement>) {
+    let Ok(mut preview) = previews.get_mut(event.entity) else { return; };
+    if let Some(task) = preview.source.take() { retirement.push(task); }
+    if let Some(asset) = preview.loading.take() { retirement.push(asset.retire(&registry)); }
+}
+
 impl DirectMeshPreview {
     /// 只替换构建器的读取路径，场景对象、保存路径和实例所有权不使用临时 URI。
-    fn prepare_surface(&mut self, commands: &mut Commands, session: &EditorAuthoringSession, server: &AssetServer,
-        registry: Option<&EmbeddedAssetRegistry>) -> Result<bool, String> {
-        let Some(record) = &mut self.record else { return Ok(true); };
+    fn prepare_surface(&mut self, session: &EditorAuthoringSession, documents: Option<&SceneDocuments>,
+        server: &AssetServer, registry: Option<&EmbeddedAssetRegistry>) -> Result<bool, String> {
+        let Some(record) = &mut self.record else {
+            return self.loading.as_ref().map_or(Ok(true), |asset| asset.file_ready(server));
+        };
         if self.source.is_none() {
             let Some(version) = session.draft.as_ref().and_then(|d| d.source_glb_edits.scene_version(&record.asset_path))
                 .filter(|version| version.surface.as_ref().is_some_and(|s| s.nodes.contains_key(&record.id))) else {
                 self.record = None;
                 return Ok(true);
             };
+            let scene = &session.draft.as_ref().expect("表面属于当前草稿").scene_id;
+            self.expected = Some(DirectSurfaceRevision {
+                session: documents.and_then(|docs| docs.session_identity(scene)).map(Arc::downgrade),
+                surface: Arc::downgrade(version.surface.as_ref().expect("已确认表面包含当前对象")),
+            });
             let version = version.clone();
             self.source = Some(AsyncComputeTaskPool::get().spawn(async move { version.surface_preview_bytes() }));
         }
         let Some(ready) = self.source.as_mut().and_then(check_ready) else { return Ok(false); };
-        let asset = MeshCandidateAsset::register(registry.ok_or("缺少内嵌资源目录")?, server, ready?);
+        self.source = None;
+        let asset = self.loading.insert(MeshCandidateAsset::register(registry.ok_or("缺少内嵌资源目录")?, server, ready?));
         record.asset_path = asset.gltf().unwrap().path().expect("候选已登记").without_label().to_string();
         self.builder = SceneDirectMeshBuilder::for_record(record).ok_or("网格图元已失效")?;
-        commands.entity(self.owner).insert(DirectSurfaceAsset(Some(asset)));
         self.record = None;
-        self.source = None;
-        Ok(true)
+        asset.file_ready(server)
     }
 }
 
@@ -101,9 +130,11 @@ fn advance_direct_mesh_previews(
     meshes: Res<Assets<Mesh>>,
     registry: Option<Res<EmbeddedAssetRegistry>>,
     mut queue: ResMut<DirectMeshPreviewQueue>,
-    mut previews: Query<&mut DirectMeshPreview>,
+    mut previews: Query<&mut DirectMeshPreview, Allow<Disabled>>,
+    disabled: Query<(), With<Disabled>>,
+    documents: Option<Res<SceneDocuments>>,
     owners: Query<(&DirectMeshPreviewPending, &ScenePlacementInstance), With<EditorPlacedAsset>>,
-    groups: Query<(&crate::ui::asset_preview::surface_projection::NodeSurfaceGroup, &ChildOf, &Visibility, &Transform)>,
+    groups: Query<(&crate::ui::mesh_projection::NodeSurfaceGroup, &ChildOf, &Visibility, &Transform)>,
     session: Res<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
 ) {
@@ -112,8 +143,13 @@ fn advance_direct_mesh_previews(
     for _ in 0..attempts {
         let group = queue.0.pop_front().expect("已计算本帧队列长度");
         let Ok(mut preview) = previews.get_mut(group) else { continue; };
+        // 场景快照携带整条队列。实体单独提前停用时也不能丢失唯一的唤醒记录。
+        if disabled.contains(group) || disabled.contains(preview.owner) {
+            queue.0.push_back(group);
+            continue;
+        }
         let current = owners.get(preview.owner).is_ok_and(|(pending, instance)|
-            direct_preview_is_current(&session, pending, instance, preview.owner))
+            direct_preview_is_current(&session, documents.as_deref(), pending, instance, &preview))
             && (group == preview.owner || groups.get(group).is_ok_and(|(marker, parent, visibility, transform)|
                 marker.node == preview.owner && parent.parent() == preview.owner
                     && *visibility == Visibility::Hidden && *transform == Transform::IDENTITY));
@@ -121,7 +157,7 @@ fn advance_direct_mesh_previews(
             commands.entity(group).remove::<DirectMeshPreview>();
             continue; // 候选已撤销或被替换，不继续请求资源，也不覆盖当前状态提示。
         }
-        let ready = preview.prepare_surface(&mut commands, &session, &asset_server, registry.as_deref());
+        let ready = preview.prepare_surface(&session, documents.as_deref(), &asset_server, registry.as_deref());
         match ready.and_then(|ready| if ready {
             preview.builder.advance(&mut commands, &asset_server, &meshes, group)
         } else { Ok(SceneDirectMeshAdvance::Waiting) }) {
@@ -139,30 +175,40 @@ fn advance_direct_mesh_previews(
 }
 
 fn direct_preview_is_current(
-    session: &EditorAuthoringSession, pending: &DirectMeshPreviewPending,
-    instance: &ScenePlacementInstance, owner: Entity,
+    session: &EditorAuthoringSession, documents: Option<&SceneDocuments>, pending: &DirectMeshPreviewPending,
+    instance: &ScenePlacementInstance, preview: &DirectMeshPreview,
 ) -> bool {
+    let Some(draft) = session.draft.as_ref() else { return false; };
     instance.asset_path() == pending.path && instance.asset_target() == pending.target && instance.is_active()
-        && session.draft.as_ref().is_some_and(|draft| &draft.scene_id == instance.scene_id())
-        && session.placement_previews.get(instance.id()) == Some(&owner)
+        && &draft.scene_id == instance.scene_id()
+        && session.placement_previews.get(instance.id()) == Some(&preview.owner)
+        && preview.expected.as_ref().is_none_or(|expected| {
+            expected.session.as_ref().is_none_or(|id| documents.and_then(|docs| docs.session_identity(&draft.scene_id))
+                .is_some_and(|current| id.ptr_eq(&Arc::downgrade(current))))
+                && draft.source_glb_edits.scene_version(&pending.path).and_then(|v| v.surface.as_ref())
+                    .is_some_and(|current| expected.surface.ptr_eq(&Arc::downgrade(current)))
+        })
 }
 
 pub(super) fn finish_direct_mesh_preview(commands: &mut Commands, group: Entity, owner: Entity) {
     commands.queue(move |world: &mut World| {
-        let valid = world.get::<DirectMeshPreview>(group).is_some_and(|preview| preview.owner == owner)
+        let valid = world.get::<DirectMeshPreview>(group).is_some_and(|preview| preview.owner == owner
             && world.get::<DirectMeshPreviewPending>(owner).is_some_and(|pending|
                 world.get::<ScenePlacementInstance>(owner).is_some_and(|instance|
                     world.get::<EditorPlacedAsset>(owner).is_some()
                         && world.get_resource::<EditorAuthoringSession>().is_some_and(|session|
-                            direct_preview_is_current(session, pending, instance, owner))))
+                            direct_preview_is_current(session, world.get_resource(), pending, instance, preview)))))
             && (group == owner || world.get::<ChildOf>(group).is_some_and(|parent| parent.parent() == owner)
-                && world.get::<crate::ui::asset_preview::surface_projection::NodeSurfaceGroup>(group)
+                && world.get::<crate::ui::mesh_projection::NodeSurfaceGroup>(group)
                     .is_some_and(|marker| marker.node == owner)
                 && world.get::<Visibility>(group) == Some(&Visibility::Hidden)
                 && world.get::<Transform>(group) == Some(&Transform::IDENTITY));
         if !valid {
             if let Ok(mut entity) = world.get_entity_mut(group) { entity.remove::<DirectMeshPreview>(); }
             return; // 根、来源或子组已被替换，迟到结果没有发布权，也不能反复排队。
+        }
+        if let Some(asset) = world.get_mut::<DirectMeshPreview>(group).unwrap().loading.take() {
+            world.entity_mut(owner).insert(DirectSurfaceAsset(Some(asset)));
         }
         let mut entity = world.entity_mut(group);
         entity.remove::<DirectMeshPreview>();
@@ -175,8 +221,10 @@ pub(super) fn finish_direct_mesh_preview(commands: &mut Commands, group: Entity,
 }
 
 pub(crate) fn install_direct_mesh_previews(app: &mut App) {
-    app.init_resource::<DirectMeshPreviewQueue>()
+    app.init_resident_resource::<DirectMeshPreviewQueue>()
+        .init_resource::<super::AuthoringRetirement>()
         .add_observer(enqueue_direct_mesh_preview)
+        .add_observer(retire_direct_preview)
         .add_observer(retire_direct_surface)
         .add_observer(super::placement_preview_ownership::retained::release_removed_owner)
         .add_observer(super::placement_preview_ownership::retained::release_removed_visual)
@@ -409,12 +457,13 @@ pub(crate) fn spawn_placement_preview(
         }
         ScenePlacementAssetTarget::Primitive { .. } | ScenePlacementAssetTarget::Mesh { .. } => {
             if let Some(builder) = SceneDirectMeshBuilder::for_record(record) {
-                let preview = DirectMeshPreview { builder, owner: root, record: Some(record.clone()), source: None };
+                let preview = DirectMeshPreview { builder, owner: root, record: Some(record.clone()),
+                    source: None, expected: None, loading: None };
                 if matches!(record.asset_target, ScenePlacementAssetTarget::Primitive { .. }) {
                     root_commands.insert(preview); // 单图元一次生成，保持原图元是源节点的直接子级。
                 } else {
                     root_commands.with_child((Name::new("未保存网格候选"), Transform::IDENTITY,
-                        crate::ui::asset_preview::surface_projection::NodeSurfaceGroup { node: root },
+                        crate::ui::mesh_projection::NodeSurfaceGroup { node: root },
                         Visibility::Hidden, preview));
                 } // 多图元逐帧准备，完整后才能一并显示。
             } else {
@@ -998,7 +1047,7 @@ mod tests {
             assert!(app.world().get::<DirectMeshPreviewPending>(root).is_some());
             let group = if grouped {
                 let group = app.world().get::<Children>(root).unwrap().iter().next().unwrap();
-                assert_eq!(app.world().get::<crate::ui::asset_preview::surface_projection::NodeSurfaceGroup>(group).unwrap().node, root);
+                assert_eq!(app.world().get::<crate::ui::mesh_projection::NodeSurfaceGroup>(group).unwrap().node, root);
                 assert_eq!(app.world().get::<Visibility>(group), Some(&Visibility::Hidden));
                 group
             } else { root };

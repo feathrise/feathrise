@@ -8,7 +8,8 @@ use bevy::{asset::AssetId, camera::primitives::Aabb, ecs::change_detection::{Det
     mesh::morph::{MAX_MORPH_WEIGHTS, MorphWeights}, prelude::*};
 use std::collections::LinkedList;
 
-pub(super) const COMPARISON_BYTES_PER_FRAME: usize = 256 * 1024;
+use crate::ui::mesh_projection::{CandidateSource, candidate_current, hide_owned_candidate, owns_candidate_group};
+pub(super) use crate::ui::mesh_projection::COMPARISON_BYTES_PER_FRAME;
 
 struct SourceComparison {
     source: Entity,
@@ -156,7 +157,7 @@ impl InstanceTransition {
     }
 
     fn owns_candidate(&self, world: &World, group: Entity) -> bool {
-        super::owns_candidate_group(world, group, self.forced_group, self.entity)
+        owns_candidate_group(world, group, self.forced_group, self.entity)
     }
 
     /// 相同候选可供多个场景实例复用；每帧按预算只复制少量绑定和图元。
@@ -178,7 +179,7 @@ impl InstanceTransition {
             ChildOf(self.entity))).id());
         if !self.owns_candidate(world, group) { return Err("候选表面组已被接管".into()); }
         if self.swap.is_none() {
-            self.original_pair = base.forced_group.as_ref().map(|group| group.entity);
+            self.original_pair = base.paired_original();
             self.swap = Some(base.swap());
         }
         if !self.owns_original(world, base.group) { return Err("原表面组已被接管".into()); }
@@ -274,7 +275,8 @@ impl InstanceTransition {
         super::group_watch::flush(world);
         let swap = self.swap.as_mut().ok_or("缺少原图元换代事务")?;
         swap.verify(world, false)?;
-        if !super::candidate_current(world, group, self.forced_group, self.entity, Visibility::Hidden, swap.count()) {
+        if !candidate_current(world, group, self.forced_group, self.entity, Visibility::Hidden,
+            swap.count(), super::group_watch::Check::Authorize) {
             return Err("候选图元在交接前已变化".into());
         }
         set_paired_visibility(world, original, Visibility::Hidden);
@@ -288,7 +290,8 @@ impl InstanceTransition {
         let group = self.group.ok_or("候选表面已失效")?;
         super::group_watch::flush(world);
         let swap = self.swap.as_mut().ok_or("换代事务已失效")?;
-        if !super::candidate_current(world, group, self.forced_group, self.entity, self.display_visibility, swap.count()) {
+        if !candidate_current(world, group, self.forced_group, self.entity, self.display_visibility,
+            swap.count(), super::group_watch::Check::Poll) {
             return Err("候选表面在换代期间已被接管".into());
         }
         self.patched = swap.apply(world, budget)?;
@@ -310,7 +313,7 @@ impl InstanceTransition {
 
     pub(crate) fn hide_candidate(&mut self, world: &mut World) {
         if let Some(group) = self.group {
-            super::hide_owned_candidate(world, group, self.forced_group, self.entity, self.display_visibility);
+            hide_owned_candidate(world, group, self.forced_group, self.entity, self.display_visibility);
         }
         self.revealed = false;
     }
@@ -326,7 +329,8 @@ impl InstanceTransition {
         super::group_watch::flush(world);
         let swap = self.swap.as_mut().ok_or("缺少原图元换代事务")?;
         swap.verify(world, true)?;
-        if !super::candidate_current(world, group, self.forced_group, self.entity, self.display_visibility, swap.count()) {
+        if !candidate_current(world, group, self.forced_group, self.entity, self.display_visibility,
+            swap.count(), super::group_watch::Check::Authorize) {
             return Err("候选图元在换代期间已变化".into());
         }
         if static_view {
@@ -336,7 +340,7 @@ impl InstanceTransition {
                 let child = item.child.ok_or("静态候选图元已失效")?;
                 let parent = world.get::<ChildOf>(child).map(ChildOf::parent);
                 if parent.is_none_or(|parent| parent != group && Some(parent) != self.forced_group)
-                    || world.get::<super::CandidateSource>(child).is_none_or(|marker|
+                    || world.get::<CandidateSource>(child).is_none_or(|marker|
                         marker.original != item.source || Some(marker.group) != parent)
                     || world.get::<Mesh3d>(child).is_none_or(|mesh| mesh.0 != item.mesh)
                 { return Err("静态候选图元归属已变化".into()); }

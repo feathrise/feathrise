@@ -90,7 +90,6 @@ pub(super) fn launch(state: &mut AnimationEditorState) {
     state.work = Some(Work {
         path: source.clone(),
         generation: Some(request.request.host_generation),
-        saving: false,
         task: IoTaskPool::get().spawn(async move {
             let result = (|| {
                 let root = root.canonicalize().map_err(|error| format!("无法打开工程资产根：{error}"))?;
@@ -215,7 +214,6 @@ pub(super) fn advance_directory_pick(
             state.work = Some(Work {
                 path,
                 generation,
-                saving: false,
                 task: IoTaskPool::get().spawn(async move {
                     match document.disk_unchanged(&source) {
                         Ok(true) => TaskResult::Unchanged,

@@ -41,6 +41,8 @@ mod operation_preview; // 不同建模操作共享冻结记录及预览参数计
 pub(crate) mod validation_pick; // 验收目标按帧预算发现，实际选择仍走公共拾取与窗口输入。
 
 pub(crate) use resources::MeshEditState;
+#[cfg(feature = "validation")]
+pub(crate) use render::VertexWireSample;
 #[cfg(any(test, feature = "validation"))]
 pub(crate) use resources::ValidationMesh;
 pub(crate) use morph::MorphSource;

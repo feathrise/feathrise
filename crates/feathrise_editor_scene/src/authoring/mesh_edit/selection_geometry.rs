@@ -10,7 +10,7 @@ use super::{
 };
 use crate::viewport::{modes::ViewportMode, placement_move::MoveCamera};
 use bevy::prelude::*;
-use std::sync::{Arc, Weak, atomic::AtomicBool};
+use std::{collections::VecDeque, sync::{Arc, Weak, atomic::AtomicBool}};
 
 #[cfg(test)]
 #[path = "selection_geometry_tests.rs"]
@@ -25,14 +25,35 @@ pub(super) struct SelectionGeometry {
     pub origin: Option<Vec3>,
 }
 
+/// 三维与 UV 的替换选择可以覆盖旧请求，Shift 增减必须按输入顺序消费，重复点选也不能合并。
+/// 队首是唯一在途的拾取，后续仅保留按下坐标或框选范围，不复制网格、选区或启动并发任务。
+pub(super) struct PickSequence<T>(VecDeque<T>);
+
+impl<T> Default for PickSequence<T> {
+    fn default() -> Self { Self(VecDeque::new()) }
+}
+
+impl<T: Copy> PickSequence<T> {
+    pub fn push(&mut self, input: T, extend: bool) {
+        if !extend { self.0.clear(); }
+        self.0.push_back(input);
+    }
+
+    pub fn current(&self) -> Option<T> { self.0.front().copied() }
+
+    pub fn advance(&mut self) -> Option<T> {
+        self.0.pop_front();
+        self.current()
+    }
+}
+
 /// 选区换代前继续显示原画面。等待期间最多保留一个后续动作和它的原始指针起点。
 pub(super) struct PendingSelection {
     before: MeshSelection,
     kind: MeshElementKind,
     pub action: Option<MeshEditAction>,
     pub pick: Option<(MoveCamera, ViewportMode)>,
-    /// Shift 增减依赖前一笔的结果。先结清在途拾取，只冻结一个后续按下点。
-    pub next_shift: Option<Vec2>,
+    pub clicks: PickSequence<Vec2>,
     pub transform: Option<SelectionTransform>,
 }
 
@@ -117,12 +138,19 @@ impl MeshEditState {
 
     /// 精确拾取和支点共用选区任务。点击后移动鼠标不改变按下点，后续变换沿用等待中的起点。
     pub(super) fn select_at(&mut self, mesh: &Arc<WorldMesh>, camera: MoveCamera, cursor: Vec2, shift: bool) {
+        let proposed = self.waiting_pick.as_ref().map_or(&self.selected, |pick| &pick.proposed).clone();
+        let mut clicks = PickSequence::default();
+        clicks.push(cursor, shift);
+        self.pending_selection = Some(PendingSelection {
+            kind: self.kind, before: proposed.clone(), pick: Some((camera, self.tool)), clicks, action: None, transform: None,
+        });
+        self.submit_pick(mesh, camera, cursor, shift, proposed);
+    }
+
+    fn submit_pick(&mut self, mesh: &Arc<WorldMesh>, camera: MoveCamera, cursor: Vec2, shift: bool,
+        mut proposed: MeshSelection) {
         let kind = self.kind;
         let mesh = mesh.clone();
-        let mut proposed = self.waiting_pick.as_ref().map_or(&self.selected, |pick| &pick.proposed).clone();
-        self.pending_selection = Some(PendingSelection {
-            kind, before: proposed.clone(), pick: Some((camera, self.tool)), next_shift: None, action: None, transform: None,
-        });
         self.jobs.submit(JobKind::SelectionGeometry, move |cancel| {
             let hit = mesh.pick_checked(kind, camera, cursor, Some(cancel));
             super::jobs::check_cancel(cancel)?;
@@ -172,7 +200,7 @@ impl MeshEditState {
             self.adopt_selection(geometry);
             return true;
         }
-        self.pending_selection = Some(PendingSelection { before, kind: old, pick: None, next_shift: None, action: None, transform: None });
+        self.pending_selection = Some(PendingSelection { before, kind: old, pick: None, clicks: default(), action: None, transform: None });
         self.jobs.submit(JobKind::SelectionGeometry, move |cancel| work(cancel).map(Prepared::SelectionGeometry));
         false
     }
@@ -190,8 +218,8 @@ impl MeshEditState {
     }
 
     pub(super) fn finish_selection(&mut self, mesh: &Arc<WorldMesh>, result: Result<Prepared, String>, waiting: bool)
-        -> Result<PendingSelection, String> {
-        let pending = self.pending_selection.take().ok_or("选区请求已取消")?;
+        -> Result<Option<PendingSelection>, String> {
+        let mut pending = self.pending_selection.take().ok_or("选区请求已取消")?;
         let Prepared::SelectionGeometry(geometry) = result? else { return Err("选区任务不匹配".into()); };
         let current = if geometry.uv_edges {
             if !self.uv_expanded() || self.surface.view.mode != super::UvMode::Edge {
@@ -205,15 +233,21 @@ impl MeshEditState {
             return Err("网格或选择已变化，已忽略过期选区".into());
         }
         if let Some((camera, _)) = pending.pick {
+            // 仅将中间结果交给下一次拾取。Esc、换代和失焦仍能完整撤销整条未完成的输入。
+            if let Some(cursor) = pending.clicks.advance() {
+                self.pending_selection = Some(pending);
+                self.submit_pick(mesh, camera, cursor, true, geometry.elements);
+                return Ok(None);
+            }
             if waiting {
                 self.defer_pick(mesh, camera, geometry.elements.clone());
             }
             #[cfg(feature = "validation")]
-            if !waiting && pending.next_shift.is_none() {
+            if !waiting {
                 self.validation_pick_press_handled = self.validation_pick_press_serial;
             }
         }
         self.adopt_selection(geometry);
-        Ok(pending)
+        Ok(Some(pending))
     }
 }

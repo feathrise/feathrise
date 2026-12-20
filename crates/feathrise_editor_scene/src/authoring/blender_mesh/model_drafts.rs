@@ -179,7 +179,7 @@ pub(super) fn poll(world: &mut World, save: &mut Save) -> Result<SaveProgress, S
                 result.as_ref().map_err(Clone::clone)?;
                 return Err("已保存的 GLB 作者版本已经变化，请重新确认草稿".into());
             }
-            if !state.work.as_ref().is_some_and(|work| work.saving && &work.path == source) {
+            if state.saving_source() != Some(source.as_path()) {
                 return Err("目标 GLB 缺少本次保存回执".into());
             }
         }
@@ -303,7 +303,7 @@ pub(super) mod tests {
         assert!(Arc::ptr_eq(&saved_bytes(&world, &target).unwrap(), &bytes));
         let released = bevy::tasks::AsyncComputeTaskPool::get_or_init(Default::default).spawn(async { TaskResult::Released });
         world.resource_mut::<AnimationEditorState>().work = Some(Work {
-            path: target.clone(), generation: None, saving: false, task: released,
+            path: target.clone(), generation: None, task: released,
         });
         assert!(matches!(poll(&mut world, &mut save), Ok(SaveProgress::Waiting)), "仍须等待活动文件的回收工作归还");
         let mut animation = world.resource_mut::<AnimationEditorState>();

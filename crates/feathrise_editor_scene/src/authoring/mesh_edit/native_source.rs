@@ -5,7 +5,7 @@ use super::{
     operation_preview::{ElementTransform, NativePositionTransform, native_positions},
     selection::MeshSelection,
     topology_ops::NativePrimitiveTopology,
-    types::NativeChange,
+    types::{MeshEditTool, NativeChange},
 };
 use crate::{
     authoring::{EditorAuthoringSession, source_glbs::{self, surface::SurfaceDraft, SourceGlbEdits, SourceGlbTarget, SourcePrimitivePositionEdit, SourcePrimitiveTopologyEdit}},
@@ -26,11 +26,7 @@ pub(crate) fn main_scene_source(session: &EditorAuthoringSession, index: usize)
     let draft = session.draft.as_ref()?;
     let record = draft.placements.placements.get(index)?;
     if record.asset_path != draft.placements_path() { return None; }
-    let object = SceneObjectTarget {
-        scene_id: draft.scene_id.clone(), revision: session.revision,
-        key: crate::ui::scene_context_menu::SceneObjectKey::Placement { index, id: record.id.clone(), mesh: None },
-        name: record.editor.name.clone(), hidden: record.editor.hidden, locked: record.editor.locked, copyable: false,
-    };
+    let object = SceneObjectTarget::mesh_placement(&draft.scene_id, session.revision, index, record);
     let source = crate::ui::scene_source_glb::resolve_source_target(&object, draft, false).ok()?;
     let hash = direct_scene_content_hash(&draft.source_glb_edits, &source.path)?;
     Some((object, source, hash))
@@ -55,13 +51,52 @@ pub(crate) struct SceneNativeEntry {
     pub world: Mat4,
 }
 
+/// 输入、投影和写回共享同一份版本定义，逐帧比较不复制名称、路径和草稿。
+pub(super) struct SceneVersion<'a> {
+    object: &'a SceneObjectTarget,
+    source: &'a SourceGlbTarget,
+    edits: &'a SourceGlbEdits,
+    hash: &'a str,
+}
+
+impl PartialEq for SceneVersion<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.object == other.object && self.source.same_address(other.source)
+            && self.hash == other.hash && self.edits.verify_current(other.edits).is_ok()
+    }
+}
+
 impl SceneNativeEntry {
     pub(super) fn from_target(target: &super::types::NativeTarget) -> Option<Self> {
-        let NativeOrigin::Scene { object, source, edits, hash } = &target.origin else { return None; };
+        Self::bind(&target.origin, target.root, target.node, target.entity, target.world)
+    }
+
+    pub(super) fn bind(origin: &NativeOrigin, root: Entity, node: usize, entity: Entity, world: Mat4) -> Option<Self> {
         // 真实实例换代间隙不认领尚未挂接的表面。
-        if target.root == Entity::PLACEHOLDER && target.entity == Entity::PLACEHOLDER { return None; }
+        if root == Entity::PLACEHOLDER && entity == Entity::PLACEHOLDER { return None; }
+        let NativeOrigin::Scene { object, source, edits, hash } = origin else { return None; };
         Some(Self { object: object.clone(), source: source.clone(), edits: edits.clone(), hash: hash.clone(),
-            root: target.root, node: target.node, entity: target.entity, world: target.world })
+            root, node, entity, world })
+    }
+
+    pub(super) fn version(&self) -> SceneVersion<'_> {
+        SceneVersion { object: &self.object, source: &self.source, edits: &self.edits, hash: &self.hash }
+    }
+
+    pub(crate) fn same_instance(&self, other: &Self) -> bool {
+        self.root == other.root && self.entity == other.entity
+    }
+
+    pub(crate) fn same_entry(&self, other: &Self) -> bool {
+        self.same_instance(other) && self.node == other.node && self.world == other.world
+            && self.version() == other.version()
+    }
+
+    /// 已确认的手势可替换草稿版本，但不能改变位置、来源地址、实际节点和姿态。
+    pub(crate) fn same_location(&self, other: &Self) -> bool {
+        self.same_instance(other) && self.node == other.node && self.world == other.world
+            && self.object.scene_id == other.object.scene_id && self.object.key == other.object.key
+            && self.source.same_address(&other.source)
     }
 }
 
@@ -75,10 +110,19 @@ pub(crate) struct NativeSurfaceCandidate {
     pub world: Mat4,
     pub ticket: u64,
     mesh: usize,
+    moving: bool,
     change: NativeChange,
 }
 
 impl NativeSurfaceCandidate {
+    /// 临时位置与手势票据一起冻结。松手即改走完整文档，投影无需再查询编辑器的活动手势。
+    pub(crate) fn drag_positions(&self) -> Option<&[SourcePrimitivePositionEdit]> {
+        match &self.change {
+            NativeChange::Positions(edits) if self.moving => Some(edits),
+            _ => None,
+        }
+    }
+
     pub(crate) async fn prepare(self, cancel: Arc<AtomicBool>)
         -> Result<Option<(Arc<AnimationDocument>, Option<Arc<AnimationDocument>>)>, String> {
         Ok(self.change.edit_document(&self.document, self.node, self.mesh, &cancel)?
@@ -93,7 +137,8 @@ pub(super) fn native_candidate(document: Arc<AnimationDocument>, target: &super:
         return None;
     }
     Some(NativeSurfaceCandidate { document, node: source.node, entity: target.entity, world: source.world,
-        ticket: movement.surface_ticket, mesh: source.mesh, change: movement.preview.change.clone()? })
+        ticket: movement.surface_ticket, mesh: source.mesh, change: movement.preview.change.clone()?,
+        moving: !movement.confirm_pending && movement.topology.is_none() && movement.tool == MeshEditTool::Move })
 }
 
 pub(crate) struct SceneNativeSurfaceCandidate {
@@ -120,6 +165,11 @@ pub(super) enum NativeOrigin {
 }
 
 impl NativeOrigin {
+    pub(super) fn scene_version(&self) -> Option<SceneVersion<'_>> {
+        let Self::Scene { object, source, edits, hash } = self else { return None; };
+        Some(SceneVersion { object, source, edits, hash })
+    }
+
     pub(super) fn file_path(&self) -> std::path::PathBuf {
         match self {
             Self::Boundary(_) => unreachable!("边界没有 GLB 文件"),
@@ -167,9 +217,7 @@ impl NativeOrigin {
                 va == vb && left.same_model(right) && Arc::ptr_eq(a, b),
             // 画面与写回都按完整场景对象核对。只有场景修订号变化时也要更新输入目标，
             // 否则投影仍在准备旧版本，而输入一直等待新版本。
-            (Self::Scene { object: oa, source: sa, edits: a, hash: ah },
-                Self::Scene { object: ob, source: sb, edits: b, hash: bh }) =>
-                oa == ob && sa.same_address(sb) && ah == bh && a.verify_current(b).is_ok(),
+            (Self::Scene { .. }, Self::Scene { .. }) => self.scene_version() == other.scene_version(),
             _ => false,
         }
     }
@@ -385,7 +433,7 @@ mod tests {
     #[test]
     fn scene_gesture_embeds_the_frozen_external_geometry_and_image() {
         use crate::{authoring::source_glbs::{SourceNodeAddress, SourceGlbOperation, surface::{MeshCommitKind, open_node_fixture}},
-            ui::asset_preview::surface_projection::candidate_asset};
+            ui::mesh_projection::candidate_asset};
         use bevy::tasks::block_on;
 
         struct Fixture(std::path::PathBuf);
@@ -436,7 +484,7 @@ mod tests {
         let scene = open_node_fixture(&fixture.0, &draft, &source).unwrap();
         let candidate = NativeSurfaceCandidate {
             document: scene.document.clone(), node: scene.node, entity: Entity::from_raw_u32(1).unwrap(),
-            world: Mat4::IDENTITY, ticket: 1, mesh, change: NativeChange::Positions(vec![SourcePrimitivePositionEdit {
+            world: Mat4::IDENTITY, ticket: 1, mesh, moving: false, change: NativeChange::Positions(vec![SourcePrimitivePositionEdit {
                 primitive: 0, expected_positions: positions.clone().into(), expected_indices: indices.clone().into(),
                 positions: moved.clone().into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(), mirrored: Default::default(), weighted: Default::default(),
             }].into()),

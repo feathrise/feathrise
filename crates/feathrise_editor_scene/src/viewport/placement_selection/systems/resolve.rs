@@ -13,7 +13,7 @@ use super::super::{
     SelectedPlacementViewportState, selected_placement_mesh_info,
     primitive_source_node,
 }; // 解析游标、稳定身份和选择快照由功能域根统一定义。
-use crate::ui::asset_preview::surface_projection::{NodeSurfaceCandidate, NodeSurfaceGroup};
+use crate::ui::mesh_projection::{NodeSurfaceCandidate, NodeSurfaceGroup};
 use crate::authoring::EditorAuthoringSession; // 当前草稿和未保存精确摆放预览根。
 use crate::resources::SceneEditorState; // 关闭F12时撤销解析与定位请求。
 use crate::types::EditorTool; // 只在选择模式应用候选悬停。

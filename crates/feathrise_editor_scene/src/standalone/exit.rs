@@ -43,7 +43,7 @@ pub fn exit_blocker(world: &World) -> Option<String> {
         || any::<authoring::WaterBrushStroke>(world, |state| state.active)
         || any::<authoring::WaterNetworkEditState>(world, |state| state.dragging())
         || any::<viewport::placement_move::PlacementMoveState>(world, |state| state.exit_pending())
-        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.moving())
+        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.gesture_in_progress())
         || ui::scene_documents::SceneMeshGate::pending_in_world(world)
     {
         return Some(pending.into());

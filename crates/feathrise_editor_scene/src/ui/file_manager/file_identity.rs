@@ -169,7 +169,7 @@ pub(crate) fn scene_save_may_write(root: &Path, draft: &EditorSceneDraft, path: 
     let matches = |relative: &str| path_key(&root.join(relative)) == path;
     draft.placement_glb_hash.is_some() && matches(&draft.placements_path())
         || draft.terrain_dirty && matches(&draft.manifest.terrain.glb_path)
-        || draft.source_glb_edits.0.keys().any(|relative| matches(relative))
+        || draft.source_glb_edits.paths().any(|relative| matches(relative))
         || draft.glb_deletions.values().any(|deletion| matches(deletion.relative()))
 }
 
@@ -741,7 +741,7 @@ mod tests {
         animation.sessions.insert(stale.clone(), Session::new(test_document()));
         animation.sessions.insert(reopened.clone(), Session::new(test_document()));
         animation.work = Some(Work {
-            path: stale.clone(), generation: None, saving: false,
+            path: stale.clone(), generation: None,
             task: bevy::tasks::AsyncComputeTaskPool::get().spawn(async {
                 TaskResult::Load(Ok(Session::new(test_document())))
             }),

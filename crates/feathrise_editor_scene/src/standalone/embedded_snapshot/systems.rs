@@ -153,10 +153,7 @@ pub(super) fn busy_reason(world: &World) -> Option<&'static str> {
         || world
             .get_resource::<crate::ui::terrain_objects::TerrainObjectsEditorState>()
             .is_some_and(|state| state.preparing() || state.brushing || state.documents_loading)
-        || world
-            .get_resource::<crate::authoring::mesh_edit::MeshEditState>()
-            .is_some_and(|state| state.moving())
-        || crate::ui::scene_documents::SceneMeshGate::pending_in_world(world)
+        || crate::ui::scene_documents::SceneMeshGate::scene_changing(world, session)
         || session.saving
         || session.vegetation_cross_busy
         || draft.terrain_documents.loading

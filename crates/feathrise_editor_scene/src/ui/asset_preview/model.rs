@@ -183,6 +183,46 @@ pub(super) fn reveal_asset_preview(
     }
 }
 
+/// 原图元组的成员可能仍处在包装下。仅合并已发布节点的局部范围，避免计入隐藏候选。
+pub(super) fn replace_node_bounds(state: &mut AssetPreviewState, index: usize, (minimum, maximum): (Vec3, Vec3)) {
+    let Some(displayed) = state.displayed_document.as_ref() else { return; };
+    let Some(model) = state.model.as_mut() else { return; };
+    let Some(node) = model.scene_nodes.get_mut(&index) else { return; };
+    node.local_bounds = Some(AssetPreviewModelBounds { minimum, maximum });
+    // 连续移动或撤销直接取代未完成的游标。完成前保留上次完整范围，不逐帧改变取景。
+    model.bounds_refresh = Some(AssetPreviewBoundsRefresh {
+        root: displayed.root, generation: displayed.generation, document: std::sync::Arc::downgrade(&displayed.document),
+        next_node: 0, bounds: AssetPreviewModelBounds {
+            minimum: Vec3::splat(f32::INFINITY), maximum: Vec3::splat(f32::NEG_INFINITY),
+        },
+    });
+}
+
+fn refresh_node_bounds(state: &mut AssetPreviewState, transforms: &Query<&GlobalTransform>) {
+    let root = state.scene_root();
+    let Some(model) = state.model.as_mut() else { return; };
+    let Some(mut scan) = model.bounds_refresh.take() else { return; };
+    if root != Some(scan.root) || model.generation != scan.generation
+        || state.displayed_document.as_ref().is_none_or(|displayed| !displayed.valid
+            || displayed.root != scan.root || displayed.generation != scan.generation
+            || scan.document.as_ptr() != std::sync::Arc::as_ptr(&displayed.document)) { return; }
+    let mut nodes = model.scene_nodes.range(scan.next_node..);
+    for (_, node) in nodes.by_ref().take(MODEL_DESCENDANTS_PER_FRAME) {
+        let Some(local) = node.local_bounds else { continue; };
+        let Ok(global) = transforms.get(node.entity) else { return; };
+        include_transformed_aabb(&mut scan.bounds.minimum, &mut scan.bounds.maximum, global,
+            &Aabb::from_min_max(local.minimum, local.maximum));
+    }
+    if let Some((&next, _)) = nodes.next() {
+        scan.next_node = next;
+        model.bounds_refresh = Some(scan);
+        return;
+    }
+    if !scan.bounds.minimum.is_finite() || !scan.bounds.maximum.is_finite() { return; }
+    model.scene_bounds = Some(scan.bounds);
+    if model.target == AssetPreviewModelTarget::Scene0 { state.model_bounds = Some(scan.bounds); }
+}
+
 /// Scene0完成后每帧只访问固定数量后代；全部专层命令落地一帧后才解除根隐藏。
 pub(super) fn advance_asset_preview_bounds(
     mut commands: Commands,
@@ -191,8 +231,12 @@ pub(super) fn advance_asset_preview_bounds(
     nodes: Query<&EmbeddedNodeIndex>,
     mesh_bounds: Query<(&GlobalTransform, &Aabb, &Mesh3d, Option<&ChildOf>, Option<&Transform>)>, // 联合世界范围时顺带缓存每个primitive的局部范围。
     mut embedded_cameras: Query<&mut Camera, Without<AssetPreviewCamera>>,
+    transforms: Query<&GlobalTransform>,
 ) {
     if state.bounds_scan.is_none() {
+        if state.model.as_ref().is_some_and(|model| model.bounds_refresh.is_some()) {
+            refresh_node_bounds(&mut state, &transforms);
+        }
         return; // 稳定预览帧不扫描层级或Aabb。
     }
     let mut scan = state
@@ -235,6 +279,7 @@ pub(super) fn advance_asset_preview_bounds(
     let size = (bounds.maximum - bounds.minimum).abs();
     state.model_bounds = Some(bounds); // 完整范围交给公共视口取景，扫描不再绑定相机实例。
     if let Some(model) = state.model.as_mut() {
+        model.bounds_refresh = None;
         model.scene_bounds = Some(bounds); // 同代切回Scene0只恢复相机，不重新遍历层级。
         model.scene_mesh_count = scan.mesh_count; // 状态栏恢复真实完整网格数。
     }

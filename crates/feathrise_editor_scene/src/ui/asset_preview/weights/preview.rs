@@ -17,7 +17,7 @@ use super::{
     systems::{Target, retire},
 };
 use crate::ui::{
-    scene_source_glb::{HierarchyWatch, WeightHierarchyTicket, begin_weight_hierarchy_watch, end_weight_hierarchy_watch},
+    mesh_projection::instance_scan::{HierarchyWatch, WeightHierarchyTicket, begin_weight_hierarchy_watch, end_weight_hierarchy_watch},
     sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
 };
 use bevy::{

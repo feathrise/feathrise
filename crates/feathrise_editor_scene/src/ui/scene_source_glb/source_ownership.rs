@@ -8,7 +8,7 @@ use feathrise_scene_content::{SceneId, SceneSourcePreviews};
 use crate::{
     authoring::{AuthoringRetirement, EditorAuthoringSession, source_glbs::{SourceGlbEdits, surface::MountedSurface}},
     components::EditorPlacedAsset, resources::SceneEditorState, ui::placement_instances::PlacementInstanceIndex,
-    ui::{asset_preview::surface_projection::candidate_asset::{FrozenSceneCandidate, MeshCandidateAsset, RetiredSceneCandidate},
+    ui::{mesh_projection::candidate_asset::{FrozenSceneCandidate, MeshCandidateAsset, RetiredSceneCandidate},
         scene_documents::SceneDocuments},
 };
 
@@ -126,7 +126,7 @@ fn sync_surfaces(world: &mut World, mut sync: Local<SurfaceSync>) {
     };
     let scene = draft.scene_id.clone();
     let edits = draft.source_glb_edits.clone();
-    if sync.input.as_ref().is_none_or(|(id, old)| !Arc::ptr_eq(id, &session) || !Arc::ptr_eq(&old.0, &edits.0)) {
+    if sync.input.as_ref().is_none_or(|(id, old)| !Arc::ptr_eq(id, &session) || old.verify_current(&edits).is_err()) {
         if let Some(old) = sync.input.replace((session.clone(), edits.clone())) {
             world.resource_mut::<AuthoringRetirement>().push(old);
         }
@@ -181,7 +181,7 @@ fn sync_surfaces(world: &mut World, mut sync: Local<SurfaceSync>) {
     for _ in 0..RETIRE_PER_FRAME {
         let bound = sync.cursor.as_ref().map_or(Unbounded, Excluded);
         let owned = world.resource::<SceneFrozenSources>().active.get(&scene);
-        let next = edits.0.range::<String, _>((bound, Unbounded)).next().map(|(path, _)| path);
+        let next = edits.next_path(sync.cursor.as_ref());
         let old = owned.and_then(|o| o.surfaces.range::<String, _>((bound, Unbounded)).next()).map(|(path, _)| path);
         let Some(path) = next.into_iter().chain(old).min().cloned() else { sync.complete = true; break; };
         sync.cursor = Some(path.clone());
@@ -374,7 +374,7 @@ mod tests {
     use super::*;
     use bevy::{asset::{AssetApp, AssetPlugin}, ecs::system::RunSystemOnce,
         gltf::GltfPlugin};
-    use crate::ui::asset_preview::surface_projection::candidate_asset::MeshCandidateAsset;
+    use crate::ui::mesh_projection::candidate_asset::MeshCandidateAsset;
     use std::time::{Duration, Instant};
 
     fn candidate(app: &mut App) -> FrozenSceneCandidate {

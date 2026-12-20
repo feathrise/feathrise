@@ -50,6 +50,8 @@ pub(crate) mod numeric_scrub_mouse_guard; // 数值拖动延迟到三键全松�
 pub(crate) mod collision_layers;
 pub(crate) mod placement_transform; // 完整摆放实例的变换、复制、删除与视口移动作者桥。
 pub(crate) mod scene_motion; // 当前场景对象的变换关键帧、时间线与原保存入口。
+pub(crate) mod mesh_projection; // 实例身份、候选表面及显示交接。
+pub(crate) mod mesh_display; // 输入、渲染和验收共用的画布状态与手势回执。
 pub(crate) mod scene_source_glb;
 pub(crate) mod placement_instances; // 视口、场景树、预览和历史共用实例索引。
 pub(crate) mod portal_list; // 当前场景源点与场景树目标落点的双完整列表和显式选择。

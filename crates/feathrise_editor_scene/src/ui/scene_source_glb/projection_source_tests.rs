@@ -309,7 +309,7 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     // 修改另一份文件时，A 的发现游标和正在准备的实例仍能沿用已冻结的 A。
     let mut pending = app.world().resource::<DisplayedIndex>().groups[&key].entry.clone();
     let mut with_other = draft.clone();
-    Arc::make_mut(&mut with_other.0).insert("other.glb".into(), draft.version(&relative).unwrap().clone());
+    with_other.stage_for_test("other.glb".into(), draft.version(&relative).unwrap().clone());
     assert!(with_other.verify_current(&draft).is_err());
     let set_edits = |world: &mut World, edits| {
         world.resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().source_glb_edits = edits;
@@ -324,7 +324,7 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     let copy = prepare();
     let mut other = copy.version(&relative).unwrap().clone();
     other.content_hash.clone_from(&draft.version(&relative).unwrap().content_hash);
-    Arc::make_mut(&mut replacement.0).insert(relative.clone(), other);
+    replacement.stage_for_test(relative.clone(), other);
     for stale in [replacement, before.clone()] {
         set_edits(app.world_mut(), stale);
         assert!(!broadcast_source_current(app.world(), &app.world().resource::<DisplayedIndex>().groups[&key]));
@@ -338,7 +338,7 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
         let mut index = app.world_mut().resource_mut::<DisplayedIndex>();
         index.groups.get_mut(&key).unwrap().cursor = roots.len();
         index.discovery = Some(BroadcastScan { key: key.clone(), root: roots[1], root_revision: 1,
-            scanner: InstanceNodeScan::new(roots[1], 2, 1) });
+            scanner: InstanceNodeScan::new(SceneWatch::Background, roots[1], 2, 1) });
     }
     assert!(next_broadcast(app.world_mut()).is_none());
     let index = app.world().resource::<DisplayedIndex>();

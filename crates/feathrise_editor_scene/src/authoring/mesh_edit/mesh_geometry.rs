@@ -21,12 +21,25 @@ use std::{collections::HashMap, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 #[cfg(test)]
 thread_local! {
     pub(super) static TRIANGLE_TESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // 在指定三角处模拟取消，避免回归依赖调度时机或硬件速度。值为零时不注入。
+    pub(super) static CANCEL_AT_TRIANGLE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) struct WorldMesh {
     pub vertices: Vec<Vec3>,
     topology: NativeTopology,
     screen: [Option<ScreenIndex>; 3],
+}
+
+/// 共用经过相机裁剪的真实命中。选面和雕刻映射到多边面，绘制仍按组成三角插值。
+pub(super) struct SurfaceHit {
+    pub triangle: usize,
+    pub ray: Ray3d,
+    distance: f32,
+}
+
+impl SurfaceHit {
+    pub fn point(&self) -> Vec3 { self.ray.get_point(self.distance) }
 }
 
 /// 一项几何点可以对应多个图元角；源角身份独立保留，不能仅凭相同坐标焊接。
@@ -398,17 +411,18 @@ impl WorldMesh {
         }
         Ok(result)
     }
-    fn nearest_triangle_within(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<(usize, f64)> {
-        self.trace(origin, direction, max_distance, false, None)
-    }
-
     fn trace(&self, origin: DVec3, direction: DVec3, max_distance: f64, occlusion: bool,
         cancel: Option<&AtomicBool>) -> Option<(usize, f64)> {
         let native = &self.topology;
         let mut nearest: Option<(usize, f64)> = None;
         let mut triangle = |face: usize| {
             #[cfg(test)]
-            TRIANGLE_TESTS.with(|count| count.set(count.get() + 1));
+            {
+                TRIANGLE_TESTS.set(TRIANGLE_TESTS.get() + 1);
+                if TRIANGLE_TESTS.get() == CANCEL_AT_TRIANGLE.get() && let Some(cancel) = cancel {
+                    cancel.store(true, Ordering::Release);
+                }
+            }
             let [a, b, c] = native.triangles[face].map(|vertex| self.vertices[vertex].as_dvec3());
             let ab = b - a;
             let ac = c - a;
@@ -434,24 +448,40 @@ impl WorldMesh {
                 || (native.face_offsets[face]..native.face_offsets[face+1]).any(&mut triangle)
         };
         if let Some(index) = &self.screen[2] {
-            index.visit_ray(origin, direction, max_distance, &mut test);
+            index.visit_ray(origin, direction, max_distance, cancel, &mut test);
         } else {
             (0..native.faces.len()).any(test);
         }
-        nearest
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) { None } else { nearest }
     }
-    fn nearest_face_within(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<(usize, f64)> {
-        let (triangle, distance) = self.nearest_triangle_within(origin, direction, max_distance)?;
-        Some((self.triangle_face(triangle)?, distance))
+
+    pub(super) fn surface_hit(&self, camera: MoveCamera, cursor: Vec2, mirror: Mat4,
+        cancel: Option<&AtomicBool>) -> Option<SurfaceHit> {
+        let mut ray = camera.ray(cursor)?;
+        if mirror != Mat4::IDENTITY {
+            ray = Ray3d::new(mirror.transform_point3(ray.origin),
+                Dir3::new(mirror.transform_vector3(*ray.direction)).ok()?);
+        }
+        let (triangle, distance) = self.trace(ray.origin.as_dvec3(), ray.direction.as_dvec3(), f64::INFINITY, false, cancel)?;
+        let hit = SurfaceHit { triangle, ray, distance: distance as f32 };
+        // 只裁剪实际命中处，保留部分可见的面。镜像是自身的逆变换，原观察位置和落笔处都须在深度范围内。
+        camera.project(hit.point())?;
+        if mirror != Mat4::IDENTITY { camera.project(mirror.transform_point3(hit.point()))?; }
+        Some(hit)
     }
+
+    /// 几何测试用无限射线作裁剪负对照。正式视口只能通过 surface_hit 查询表面。
+    #[cfg(test)]
     pub fn nearest_triangle(&self, ray: Ray3d) -> Option<(usize, f32)> {
-        self.nearest_triangle_within(ray.origin.as_dvec3(), ray.direction.as_dvec3(), f64::INFINITY)
+        self.trace(ray.origin.as_dvec3(), ray.direction.as_dvec3(), f64::INFINITY, false, None)
             .map(|(t, distance)| (t, distance as f32))
     }
+    #[cfg(test)]
     pub fn nearest_face(&self, ray: Ray3d) -> Option<(usize, f32)> {
-        self.nearest_face_within(ray.origin.as_dvec3(), ray.direction.as_dvec3(), f64::INFINITY)
-            .map(|(face, distance)| (face, distance as f32))
+        let (triangle, distance) = self.nearest_triangle(ray)?;
+        Some((self.triangle_face(triangle)?, distance))
     }
+    #[cfg(test)]
     pub fn visible(&self, camera: MoveCamera, point: Vec3) -> bool {
         self.visible_checked(camera, point, None)
     }
@@ -467,7 +497,8 @@ impl WorldMesh {
         let direction = ray.direction.as_dvec3();
         // 保留观察方向和近面起点深度，由已知几何点锚定射线，避免投影往返将轮廓角移出前方包围盒。
         let origin = point - direction * distance;
-        limit <= 0.0 || self.trace(origin, direction, limit, true, cancel).is_none_or(|(_, hit)| hit >= limit)
+        let visible = limit <= 0.0 || self.trace(origin, direction, limit, true, cancel).is_none_or(|(_, hit)| hit >= limit);
+        visible && !cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
     }
     pub fn center(&self, kind: MeshElementKind, index: usize) -> Vec3 {
         let mut sum = DVec3::ZERO;
@@ -478,30 +509,35 @@ impl WorldMesh {
         });
         (sum / f64::from(count)).as_vec3()
     }
-    /// 面标记与框选共用实际可见三角的重心；凹面均值可能落在面外。
+    #[cfg(any(test, feature = "validation"))]
     pub fn visible_representative(
         &self,
         kind: MeshElementKind,
         index: usize,
         camera: MoveCamera,
     ) -> Option<Vec3> {
+        self.visible_representative_checked(kind, index, camera, None)
+    }
+
+    /// 面标记与框选共用实际可见三角的重心；凹面均值可能落在面外。
+    fn visible_representative_checked(&self, kind: MeshElementKind, index: usize, camera: MoveCamera,
+        cancel: Option<&AtomicBool>) -> Option<Vec3> {
         if kind == MeshElementKind::Face {
             self.face_triangles(index)?
                 .iter()
                 .map(|&[a, b, c]| (self.vertices[a] + self.vertices[b] + self.vertices[c]) / 3.0)
                 .find(|&point| {
-                    let Some(ray) = camera.project(point).and_then(|screen| camera.ray(screen)) else {
+                    let Some(hit) = camera.project(point)
+                        .and_then(|screen| self.surface_hit(camera, screen, Mat4::IDENTITY, cancel)) else {
                         return false;
                     };
-                    let (distance, epsilon) = point_ray_depth(point.as_dvec3(), ray);
+                    let (distance, epsilon) = point_ray_depth(point.as_dvec3(), hit.ray);
                     // 标记必须能由正常点击命中同一处表面，侧朝视线的零面积三角不显示标记。
-                    self.nearest_face(ray).is_some_and(|(face, hit)| {
-                        face == index && (f64::from(hit) - distance).abs() <= epsilon
-                    })
+                    self.triangle_face(hit.triangle) == Some(index) && (f64::from(hit.distance) - distance).abs() <= epsilon
                 })
         } else {
             let point = self.center(kind, index);
-            self.visible(camera, point).then_some(point)
+            self.visible_checked(camera, point, cancel).then_some(point)
         }
     }
     pub fn pick(&self, kind: MeshElementKind, camera: MoveCamera, cursor: Vec2) -> Option<usize> {
@@ -513,12 +549,8 @@ impl WorldMesh {
             return None;
         }
         if kind == MeshElementKind::Face {
-            let ray = camera.ray(cursor)?;
-            let (triangle, distance) = self.trace(ray.origin.as_dvec3(), ray.direction.as_dvec3(),
-                f64::INFINITY, false, cancel)?;
-            let (face, distance) = (self.triangle_face(triangle)?, distance as f32);
-            // 只核对真实命中的远裁面，部分裁剪后仍可见的表面继续接受点击。
-            return camera.project(ray.get_point(distance)).map(|_| face);
+            let hit = self.surface_hit(camera, cursor, Mat4::IDENTITY, cancel)?;
+            return self.triangle_face(hit.triangle);
         }
         let logical = camera.size * camera.inverse_scale;
         let pointer = cursor * logical;
@@ -618,7 +650,7 @@ impl WorldMesh {
             // 点/边先筛投影框再查遮挡；大网格的小框不为框外元素发射射线。
             let in_box = |screen: Vec2| screen.cmpge(min).all() && screen.cmple(max).all();
             let match_selection = if kind == MeshElementKind::Face {
-                self.visible_representative(kind, index, camera)
+                self.visible_representative_checked(kind, index, camera, Some(cancel))
                     .and_then(|point| camera.project(point)).is_some_and(in_box)
             } else {
                 let point = self.center(kind, index);
@@ -734,7 +766,7 @@ mod native_tests {
         let mesh = native_world_mesh(&[(positions, indices)], Mat4::IDENTITY).unwrap();
         let ray = Ray3d::new(Vec3::new(42.0 * 3.0 + 0.25, 0.25, 2.0), Dir3::NEG_Z);
         assert_eq!(mesh.nearest_face(ray), Some((42, 2.0)));
-        assert!(mesh.nearest_face_within(ray.origin.as_dvec3(), ray.direction.as_dvec3(), 1.5).is_none());
+        assert!(mesh.trace(ray.origin.as_dvec3(), ray.direction.as_dvec3(), 1.5, false, None).is_none());
     }
 
     #[test]

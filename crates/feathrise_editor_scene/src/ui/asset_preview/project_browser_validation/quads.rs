@@ -3,7 +3,7 @@
 use super::*;
 use super::super::{AnimationEditorState, AssetPreviewContent, AssetPreviewPhase, AssetPreviewState,
     AssetPreviewWorkspace, AssetPreviewWorkspaceAction};
-use crate::ui::asset_preview::surface_projection::Gesture;
+use crate::ui::{mesh_display::MeshDisplayRef, mesh_projection::Gesture};
 use crate::viewport::modes::JoinAngleTrack;
 use bevy::input::mouse::{MouseButtonInput, MouseMotion};
 use feathrise_editor_animation_model::{data::{ContentKind, GlbStructure}, request::GlbTreeSelection};
@@ -191,7 +191,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             let Some(p) = edit.quad_preview() else { return Ok(None); };
             if p.counts.is_none_or(|c| c.triangles != 12 || c.quads != 6) || p.degrees != 15 { return Ok(None); }
             if session.is_some_and(|s| s.cursor != run.author.mesh_cursor) { return Err("预览写入了历史".into()); }
-            if !matches!(edit.gesture(world.get_resource(), world.get_resource()),
+            if !matches!(edit.gesture(MeshDisplayRef::from_world(world)),
                 Some(Gesture::Visible(_))) { return Ok(None); }
             if repeat {
                 key(world, window, KeyCode::Enter, Key::Enter, None);

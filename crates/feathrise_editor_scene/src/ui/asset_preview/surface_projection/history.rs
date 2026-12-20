@@ -6,7 +6,7 @@ use super::instance_transition::InstanceTransition;
 #[cfg(test)]
 use super::instance_transition::rebind_morph;
 use feathrise_editor_animation_model::{
-    media::{AssetPreviewContent, AssetPreviewModelBounds, AssetPreviewModelTarget,
+    media::{AssetPreviewContent, AssetPreviewModelTarget,
         AssetPreviewPhase, DisplayedModelDocument},
     resources::MeshGeometryTransition,
     types::EmbeddedNodeIndex,
@@ -14,7 +14,7 @@ use feathrise_editor_animation_model::{
 use bevy::{asset::AssetEvent, ecs::{change_detection::Ref, entity_disabling::Disabled, message::Messages},
     gltf::Gltf, mesh::morph::MorphWeights,
     world_serialization::{InstanceId, WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner}};
-use crate::ui::scene_source_glb::{HierarchyWatch, ModelHierarchyTicket, SceneInstance,
+use crate::ui::mesh_projection::instance_scan::{HierarchyWatch, ModelHierarchyTicket, SceneInstance,
     authored_scene_node, begin_model_hierarchy_watch, end_model_hierarchy_watch};
 
 /// 普通历史只比较目标节点。热重载后的来源重验还要对照完整 Scene0 的实例父链。
@@ -947,27 +947,12 @@ pub(super) fn adopt(world: &mut World, surface: &mut SurfaceProjection) {
         surface.baseline = Some(baseline);
     }
     let asset = history.full.take().unwrap();
-    let global = world.get::<GlobalTransform>(history.node_entity).copied();
     surface.slot.clear_gesture(world);
     let mut preview = world.resource_mut::<AssetPreviewState>();
     let model = preview.model.as_mut().unwrap();
-    let (local_min, local_max) = history.instance.bounds();
-    let local_bounds = Aabb::from_min_max(local_min, local_max);
-    if let Some(node) = model.scene_nodes.get_mut(&history.transition.node) {
-        node.local_bounds = Some(AssetPreviewModelBounds { minimum: local_min, maximum: local_max });
-    }
-    if let Some(global) = global {
-        let (mut min, mut max) = model.scene_bounds.map_or(
-            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-            |bounds| (bounds.minimum, bounds.maximum));
-        super::super::model::include_transformed_aabb(&mut min, &mut max, &global, &local_bounds);
-        model.scene_bounds = Some(AssetPreviewModelBounds { minimum: min, maximum: max });
-    }
     // 局部替换只更换原图元的 Mesh。完整目录与 Scene0 仍属于同一来源，不能伪造新根的证明。
     let gltf = model.catalog.gltf.clone();
     model.hot_reload_armed = false;
-    let scene_bounds = model.scene_bounds;
-    preview.model_bounds = scene_bounds;
     let scene = match &preview.content {
         AssetPreviewContent::Model { handle, .. } => handle.clone(),
         _ => unreachable!("历史交接前已核对模型画布"),
@@ -976,6 +961,7 @@ pub(super) fn adopt(world: &mut World, surface: &mut SurfaceProjection) {
         document: history.transition.after.clone(), root: history.transition.root.unwrap(),
         generation: history.transition.generation.unwrap(), gltf, scene, valid: true, complete_root: false,
     });
+    super::super::model::replace_node_bounds(&mut preview, history.transition.node, history.instance.bounds());
     if let Some(identity) = surface.identity.as_mut() {
         identity.document = history.transition.after.clone();
         if active { preview.modeling_surface = Some(DisplayedModelingBase { document: identity.document.clone(),
@@ -1224,10 +1210,7 @@ mod tests {
             gltf: Handle::default(), scene: default(), valid: true, complete_root: true });
         world.insert_resource(preview);
         let mut surface = SurfaceProjection {
-            base: Some(NodeSurfaces { node, direct: None, builtin: None, group: original_group, group_index: 0, group_search: 0,
-                cursor: 0, restore: default(), restore_invalid: false, single_visibility: None,
-                forced_group: None, forced_visibility: default(),
-                originals: [(0, primitive)].into_iter().collect(), requires_unskinned: false }),
+            base: Some(NodeSurfaces::for_test(node, original_group, [(0, primitive)].into(), false)),
             baseline: Some(Visible::from_visible(None, MeshCandidateAsset::test_asset(), baseline, node, None)),
             ..default()
         };
@@ -1261,7 +1244,7 @@ mod tests {
             was_active: false, published: true, failed: false, old_visible: Some(old), old_baseline: None, recovery: None };
 
         assert!(!cleanup(&mut world, &mut surface, &mut history));
-        assert_eq!(surface.slot.retiring.as_ref().and_then(Visible::group), Some(retiring_group));
+        assert_eq!(surface.slot.retiring_group(), Some(retiring_group));
         assert_eq!(history.old_visible.as_ref().and_then(Visible::group), Some(old_group));
     }
 }

@@ -5,7 +5,7 @@ use super::{
     pointer_context, request_screenshot, ui_visible, visible_text,
 };
 use crate::{
-    authoring::{BoundaryEditState, EditorAuthoringSession, EditorCommand, mesh_edit::{MeshEditState, MeshElementKind}},
+    authoring::{BoundaryEditState, EditorAuthoringSession, EditorCommand, mesh_edit::{MeshEditState, MeshElementKind, VertexWireSample}},
     components::SceneEditorViewport,
     resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     ui::{
@@ -140,6 +140,10 @@ struct GridPreview {
     positions: Vec<[f32; 3]>,
     undo_len: usize,
     vertex: usize,
+    wire_target: Vec3,
+    wire_frames: usize,
+    wire_confirming: usize,
+    wire_lines: usize,
     shortcut_sequence: Option<u64>,
 }
 
@@ -370,6 +374,21 @@ pub(super) fn advance(
     cube: &str,
     revision: &mut u64,
 ) -> Result<Option<Value>, String> {
+    // Last 紧接本帧 PostUpdate 绘制。不能为了验收等待一帧，再发首次保存快捷键。
+    if matches!(*step, Step::GridSaveKey(..) | Step::GridReleased) {
+        let mut wire = world.resource_mut::<VertexWireSample>();
+        let endpoint = wire.endpoint.take();
+        let lines = std::mem::take(&mut wire.lines);
+        let confirming = world.resource::<MeshEditState>().confirming();
+        let mut preview = world.resource_mut::<GridPreview>();
+        if endpoint.is_none_or(|point| !point.abs_diff_eq(preview.wire_target, 0.001)) {
+            return Err(format!("松手第 {} 帧顶点 {} 线框缺失或闪回，落点 {:?}，本帧 {:?}，确认中 {confirming}",
+                preview.wire_frames + 1, preview.vertex, preview.wire_target, endpoint));
+        }
+        preview.wire_frames += 1;
+        preview.wire_confirming += usize::from(confirming);
+        preview.wire_lines += lines;
+    }
     *step = match *step {
         Step::SelectObject(frame) => {
             let Some(row) = super::scene_row(world, cube, false) else { return Ok(None); };
@@ -579,6 +598,8 @@ pub(super) fn advance(
             click_control(world, button, frame)?.map_or(Step::GridDrag(0), Step::GridMove)
         }
         Step::GridDrag(frame) => {
+            // 只取本帧实际绘制的端点。窗口尚未采到落点时不要把上一帧的线框当作最终预览。
+            let endpoint = if frame == 4 { world.resource_mut::<VertexWireSample>().endpoint.take() } else { None };
             // 把最近的角点拖向中心，再越过相邻顶点。保留松手前的真实预览供重开核对。
             let origin = closest_grid_vertex(world, cube).ok_or("缺少拖动前的角点")?;
             let toward_center = object_position(world, cube).ok_or("缺少立方体中心")?.x - origin.x;
@@ -601,7 +622,9 @@ pub(super) fn advance(
             if frame >= 3 {
                 let edit = world.resource::<MeshEditState>();
                 let before = edit.local_positions().ok_or("未读取创建时的浮点图元")?;
-                let Some(parts) = edit.drag_positions() else { return Ok(None); };
+                let candidate = edit.native_surface_candidate()
+                    .or_else(|| edit.native_scene_surface_candidate().map(|surface| surface.input));
+                let Some(parts) = candidate.as_ref().and_then(|input| input.drag_positions()) else { return Ok(None); };
                 let positions: Vec<_> = parts.iter().flat_map(|part| part.positions.iter().map(|p| p.to_array())).collect();
                 // 同一控制点可以有多个法线和 UV 角。所有拆角必须一起越过正对的顶点。
                 let changes: Vec<_> = before.iter().zip(&positions).filter(|(a,b)| a != b).collect();
@@ -609,12 +632,22 @@ pub(super) fn advance(
                     a != &changes[0].0 || b != &changes[0].1 || (a[0] * b[0] < -a[0].powi(2)) != (frame == 4)) {
                     return Err(format!("角点穿透预览异常，阶段 {frame}，{changes:?}，{}", edit.validation_motion_status()));
                 }
-                if frame == 4 {
-                    let vertex = (0..8).find(|&i| edit.selected_only(MeshElementKind::Vertex, i))
-                        .ok_or("松手前未保留唯一选点")?;
+                let vertex = (0..8).find(|&i| edit.selected_only(MeshElementKind::Vertex, i))
+                    .ok_or("松手前未保留唯一选点")?;
+                if frame == 3 {
+                    world.insert_resource(VertexWireSample { vertex, ..default() });
+                } else {
+                    // 以真实交给 Gizmos 的落点为后续所有帧的对照，避免重复读取待测的提交状态。
+                    let Some(wire_target) = endpoint else { return Ok(None); };
+                    let mut wire = world.resource_mut::<VertexWireSample>();
+                    if vertex != wire.vertex || (wire_target.x - origin.x) * toward_center <= 2.0 * toward_center.powi(2) {
+                        return Err(format!("松手前顶点 {vertex} 的线框尚未穿过对端，{origin:?} → {wire_target:?}"));
+                    }
+                    wire.lines = 0;
                     let session = world.resource::<EditorAuthoringSession>();
                     world.insert_resource(GridPreview {
                         before, positions, undo_len: session.undo.len(), vertex,
+                        wire_target, wire_frames: 0, wire_confirming: 0, wire_lines: 0,
                         shortcut_sequence: super::mesh_drag_save().then_some(session.successful_save_sequence),
                     });
                 }
@@ -655,6 +688,7 @@ pub(super) fn advance(
                 return Err(format!("松手未一次提交穿过对端后的顶点位置，{}", world.resource::<SceneEditorState>().status));
             }
             *revision = session.revision;
+            world.remove_resource::<VertexWireSample>();
             request_screenshot(world, "mesh-vertex-released.png")?;
             if shortcut { Step::GridDoneCapture } else { Step::GridReleasedCapture }
         }
@@ -697,6 +731,8 @@ pub(super) fn advance(
             if !super::mesh_drag_save() { super::key(world, KeyCode::Tab, Key::Tab, None)?; }
             let preview = world.resource::<GridPreview>();
             return Ok(Some(serde_json::json!({"vertex_preview": preview.positions, "history_vertex": preview.vertex,
+                "wire_target": preview.wire_target.to_array(), "wire_frames": preview.wire_frames,
+                "wire_confirming": preview.wire_confirming, "wire_lines": preview.wire_lines,
                 "shortcut_sequence": preview.shortcut_sequence})));
         }
         Step::Module(frame) => {

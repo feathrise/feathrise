@@ -22,6 +22,19 @@ use std::sync::{Arc, Weak, atomic::{AtomicBool, Ordering}};
 #[derive(Component)]
 pub(crate) struct MeshUvPreview;
 
+/// 输入回归从真实布局取三个面内点，避免把展开算法或固定屏幕位置写进夹具。
+#[cfg(test)]
+pub(super) fn face_centers(state: &MeshEditState) -> [Vec2; 3] {
+    let mesh = state.surface_mesh().unwrap();
+    let layout = Layout::load(state.surface_source().unwrap(), mesh, state.surface_document().unwrap(),
+        &AtomicBool::new(false)).unwrap();
+    [0, 1, 2].map(|face| {
+        let triangle = &mesh.face_sources(face).unwrap()[0];
+        let [a, b, c] = layout.triangle(triangle, layout.fitted).unwrap();
+        ((a + b + c) / 3.).as_vec2()
+    })
+}
+
 #[derive(Clone)]
 struct Request {
     selected: MeshSelection,
@@ -154,10 +167,11 @@ impl Cache {
         if let Ok(Frame { layout: Some(layout), .. }) = &done {
             self.layout = Some(layout.clone());
         }
-        if request.pick.is_some() && request.pick == input.pick {
+        let compatible = request.can_display(input);
+        if request.pick.is_some() && request.pick == input.pick && (!compatible || done.is_err()) {
             state.surface.view.cancel_pick();
         }
-        if !request.can_display(input) { return; }
+        if !compatible { return; }
         let frame = match done {
             Ok(frame) => frame,
             Err(error) => {
@@ -175,6 +189,10 @@ impl Cache {
             state.selected = frame.rendered.selected.clone();
             state.surface.view.edges = frame.rendered.edges.clone();
             state.pivot = None;
+            // 后续命令经原输入入口再次核对文档，不能在绘图系统里直接写模型。
+            if let Some(action) = state.surface.view.finish_pick() {
+                state.request = Some(super::MeshEditAction::Surface(action));
+            }
         }
         self.request = Some(frame.rendered);
         self.image = images.add(frame.image);
@@ -193,11 +211,14 @@ pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<A
     if !cache.source.ptr_eq(&source) || !cache.mesh.ptr_eq(&mesh) {
         cache.bind(&mut state.surface.view, source, mesh);
     }
+    // 上一笔仍在后台时允许继续按下和框选。新手势释放前保持其起始选区与票据，避免把后续
+    // 框选的临时矩形混入前一笔画面，或在拖动中途更换选区。仍只有原先的一个后台任务。
+    if state.surface.view.picking() && state.uv_dragging() { return; }
     let done = cache.pending.as_mut().and_then(check_ready);
     if done.is_some() { cache.pending = None; }
     if let Some(((source, mesh), document)) = current {
         let graph = state.nodes_open().then(|| Arc::downgrade(&state.surface.nodes.graph)).unwrap_or_default();
-        if state.surface.view.pending.is_some_and(|p| p.mode != state.surface.view.mode || state.nodes_open() || state.moving()) {
+        if state.surface.view.pending().is_some_and(|p| p.mode != state.surface.view.mode || state.nodes_open() || state.moving()) {
             state.surface.view.cancel_pick();
         }
         // 最大边长由真实可见画布与窗口共同约束，隐藏的小窗不参与大视口分辨率计算。
@@ -209,7 +230,7 @@ pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<A
         let view = &state.surface.view;
         let mut input = Request { selected: state.selected.clone(), edges: view.edges.clone(), mode: view.mode,
             gesture: state.uv_dragging().then_some(view.ticket),
-            camera: view.camera, offset: view.offset, marquee: view.marquee, pick: view.pending,
+            camera: view.camera, offset: view.offset, marquee: view.marquee, pick: view.pending(),
             size, radius: 6. / f64::from((pixels * dpi).max(1.)), checking: state.checking_uv(), graph };
         if !cache.prepare_input(&input) {
             state.surface.view.cancel_pick();
@@ -219,7 +240,7 @@ pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<A
             cache.adopt(&mut state, images, &input, done);
             input.selected = state.selected.clone();
             input.edges = state.surface.view.edges.clone();
-            input.pick = state.surface.view.pending;
+            input.pick = state.surface.view.pending();
         }
         if cache.pending.is_none() && cache.request.as_ref().is_none_or(|r| !r.same(&input)) {
             cache.request = Some(input.clone());

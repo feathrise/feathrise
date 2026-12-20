@@ -27,8 +27,6 @@ mod properties;
 mod spaces; // 源 GLB、所在场景和世界坐标的矩阵换算与引用核对。
 mod actions;
 mod instance_batch;
-mod components;
-mod instance_scan;
 #[cfg(all(test, feathrise_model_rest_probe))]
 mod model_rest_source;
 #[cfg(all(test, feathrise_model_rest_probe))]
@@ -36,14 +34,6 @@ mod model_rest_write;
 mod projection;
 pub(crate) mod source_ownership;
 pub(crate) use projection::SceneProjection;
-pub(crate) use instance_scan::{HierarchyWatch, ModelHierarchyTicket, WeightHierarchyTicket};
-pub(crate) use instance_scan::{SceneInstance, authored_scene_node};
-#[cfg(test)]
-pub(crate) use instance_scan::install_instance_origins;
-pub(crate) use projection::{begin_model_hierarchy_watch, end_model_hierarchy_watch,
-    begin_weight_hierarchy_watch, end_weight_hierarchy_watch};
-#[cfg(test)]
-pub(crate) use projection::install_hierarchy_watch;
 pub(crate) use pose::{Inspector as SourceNodeInspector, SourcePublication, selected as selected_source_object, source_publication};
 pub(super) use pose::{AdoptNodeSnapshot, node_properties, node_scale_scrub, selected_record};
 #[cfg(feature = "validation")]
@@ -150,7 +140,6 @@ pub(crate) fn install(app: &mut App) {
 
 /// 网格工作台共用场景历史、回执与投影。场景菜单和姿态入口独立安装。
 pub(crate) fn install_mesh_edit(app: &mut App) {
-    instance_scan::install_instance_origins(app);
     app.init_resource::<Editing>()
         .init_resource::<crate::authoring::AuthoringRetirement>()
         .add_message::<SourceGlbRequest>()

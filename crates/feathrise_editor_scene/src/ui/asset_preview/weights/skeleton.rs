@@ -52,7 +52,7 @@ struct BoneFrame {
     skin: Entity,
     skin_revision: Tick,
     tree_revision: Tick,
-    hierarchy: Option<crate::ui::scene_source_glb::WeightHierarchyTicket>,
+    hierarchy: Option<crate::ui::mesh_projection::instance_scan::WeightHierarchyTicket>,
     binding_revision: Option<u64>,
     root_world: Mat4,
     camera_entity: Entity,
@@ -116,7 +116,7 @@ impl BoneFrame {
     }
 
     fn hierarchy_current(&self, preview: &WeightPreview,
-        watch: Option<&crate::ui::scene_source_glb::HierarchyWatch>) -> bool {
+        watch: Option<&crate::ui::mesh_projection::instance_scan::HierarchyWatch>) -> bool {
         self.hierarchy.is_some() && self.hierarchy == preview.hierarchy_ticket(watch)
     }
 
@@ -136,7 +136,7 @@ struct BoneReadback<'w, 's> {
     trees: Query<'w, 's, (Ref<'static, TransformTreeChanged>, &'static GlobalTransform)>,
     joints: Query<'w, 's, &'static GlobalTransform>,
     optimization: Option<Res<'w, StaticTransformOptimizations>>,
-    hierarchy: Option<Res<'w, crate::ui::scene_source_glb::HierarchyWatch>>,
+    hierarchy: Option<Res<'w, crate::ui::mesh_projection::instance_scan::HierarchyWatch>>,
 }
 
 struct Prepared {
@@ -712,7 +712,7 @@ mod tests {
 
     #[test]
     fn bone_pick_rejects_reparented_ancestor_even_after_a_new_watch_is_ready() {
-        use crate::ui::scene_source_glb::{begin_weight_hierarchy_watch, end_weight_hierarchy_watch,
+        use crate::ui::mesh_projection::instance_scan::{begin_weight_hierarchy_watch, end_weight_hierarchy_watch,
             install_hierarchy_watch, HierarchyWatch};
 
         let (mut world, session, motion, binding, _, mesh) = super::super::posed::tests::large_capture();

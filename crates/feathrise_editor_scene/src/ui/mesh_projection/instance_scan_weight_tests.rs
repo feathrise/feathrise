@@ -152,7 +152,7 @@ fn weight_ancestry_and_primitive_invalidation_are_isolated() {
             assert!(watch.watch_weight_ancestor(ticket, root));
             assert!(watch.watch_weight_ancestor(ticket, node));
             assert!(watch.watch_weight_primitive(ticket, primitive));
-            watch.watch(unrelated); // 场景前台只追踪另一棵树。
+            watch.scene_mut(SceneWatch::Foreground).watch(unrelated); // 场景前台只追踪另一棵树。
             ticket
         };
 
@@ -161,7 +161,7 @@ fn weight_ancestry_and_primitive_invalidation_are_isolated() {
         world.entity_mut(outside).insert(ChildOf(other));
         world.entity_mut(primitive).insert(Mesh3d::default());
         assert!(world.resource::<HierarchyWatch>().weight_current(ticket));
-        assert!(!world.resource::<HierarchyWatch>().invalidated());
+        assert!(!world.resource::<HierarchyWatch>().scene(SceneWatch::Foreground).invalidated());
 
         match target {
             0 => { world.entity_mut(node).insert(ChildOf(other)); }
@@ -173,7 +173,7 @@ fn weight_ancestry_and_primitive_invalidation_are_isolated() {
         assert!(!watch.weight_current(ticket), "祖先/图元换父和驻留停放必须失效");
         let changed = match target { 0 => node, 1 | 3 => primitive, _ => root };
         assert!(!watch.weight_node_unchanged(ticket, changed), "真正换父或停用的实体不能继续作为旧路径");
-        assert!(!watch.invalidated(), "不同实例的场景前台不能被权重来源误伤");
+        assert!(!watch.scene(SceneWatch::Foreground).invalidated(), "不同实例的场景前台不能被权重来源误伤");
     }
 }
 
@@ -186,20 +186,21 @@ fn scene_owned_reparent_still_invalidates_weight_lease() {
     let candidate_parent = world.spawn(ChildOf(node)).id();
     let ticket = {
         let mut watch = world.resource_mut::<HierarchyWatch>();
-        watch.watch_primitive(primitive);
-        watch.primitive_parents.insert(primitive);
+        let scene = watch.scene_mut(SceneWatch::Foreground);
+        scene.watch_primitive(primitive);
+        scene.primitive_parents.insert(primitive);
         let ticket = watch.begin_weight().unwrap();
         assert!(watch.watch_weight_ancestor(ticket, node));
         assert!(watch.watch_weight_primitive(ticket, primitive));
         ticket
     };
 
-    with_owned_primitive_reparent(&mut world, primitive, false, |world| {
+    with_owned_primitive_reparent(&mut world, SceneWatch::Foreground, primitive, false, |world| {
         world.entity_mut(primitive).insert(ChildOf(candidate_parent));
         Ok(())
     }).unwrap();
     let watch = world.resource::<HierarchyWatch>();
-    assert!(!watch.invalidated(), "场景事务的受控换父不能撤销自己的写权");
+    assert!(!watch.scene(SceneWatch::Foreground).invalidated(), "场景事务的受控换父不能撤销自己的写权");
     assert!(!watch.weight_current(ticket), "场景写权不能替权重预览豁免来源变化");
 }
 

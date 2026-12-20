@@ -26,9 +26,16 @@ impl SceneMeshGate<'_> {
         Self::awaiting_history(Some(session), self.mesh.as_deref(), self.animation.as_deref())
     }
 
-    /// 工程关闭和工程 3D 在独占系统里读同一组条件，网格计算结束后仍须等待文档回执。
+    /// 工程关闭要等待所有文档，包括已交给独立 GLB 的历史事务。
     pub(crate) fn pending_in_world(world: &World) -> bool {
         Self::awaiting_history(world.get_resource(), world.get_resource(), world.get_resource())
+    }
+
+    /// 工程 3D 只捕获当前场景版本。独立文件的手势和历史不进入这份内存快照。
+    pub(crate) fn scene_changing(world: &World, session: &EditorAuthoringSession) -> bool {
+        session.source_glb_busy || world.get_resource::<crate::authoring::mesh_edit::MeshEditState>()
+            .is_some_and(|mesh| mesh.changing_document() && mesh.command_scene().is_some_and(|scene|
+                session.draft.as_ref().is_some_and(|draft| &draft.scene_id == scene)))
     }
 
     fn awaiting_history(

@@ -9,16 +9,9 @@ pub struct StandaloneEditorMode {
     pub(super) pending: bool,
     pub(super) pending_revision: u64,
     pub(super) waiting_save_sequence: Option<u64>,
-    pub(super) waiting_file_save: Option<WaitingFileSave>,
+    pub(super) waiting_file_save: Option<feathrise_editor_animation_model::resources::DocumentSaveWait>,
     pub(super) external_play_active: bool,
     pub(super) embedded_playing: bool,
-}
-
-/// 独立 GLB 不推进场景保存序号。同名文件重开后不能替原会话完成预约的启动。
-pub(super) struct WaitingFileSave {
-    pub source: std::path::PathBuf,
-    pub version: feathrise_editor_animation_model::resources::AnimationDocumentVersion,
-    pub previous: Option<u64>,
 }
 
 impl StandaloneEditorMode {

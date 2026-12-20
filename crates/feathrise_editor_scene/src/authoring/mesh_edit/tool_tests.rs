@@ -135,7 +135,28 @@ fn combined_transform_uses_the_object_xy_plane_for_vertices_edges_and_faces() {
         assert_eq!(current(&app), &before);
         let preview = preview_mesh(&app);
         mouse(&mut app, false);
-        step_until_ready(&mut app, node, end);
+        // 不能只核对历史前后。松手、历史接管、实例重建的每一帧都应画在同一落点。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut awaiting_history = false;
+        loop {
+            fixture::step(&mut app, node, end);
+            let state = app.world().resource::<MeshEditState>();
+            let displayed = state.display_mesh().expect("松手到新网格接手之间仍要保留线框");
+            assert_eq!(state.display_selection(), (kind, &MeshSelection::single(index)));
+            for (point, expected) in displayed.vertices.iter().zip(&preview.vertices) {
+                assert!(point.abs_diff_eq(*expected, 0.001), "{kind:?} 线框闪回 {point:?}，应在 {expected:?}");
+            }
+            if state.committing() {
+                awaiting_history = true;
+                assert_eq!(&state.world_mesh.as_ref().unwrap().vertices, vertices, "提交前工作网格必须保持原件");
+            }
+            if state.input_ready() {
+                assert!(awaiting_history && state.confirmed_overlay.is_none());
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{kind:?} {}", app.world().resource::<SceneEditorState>().status);
+            std::thread::yield_now();
+        }
         assert_committed(&app, &before, &preview);
         for (i, (old, new)) in vertices.iter().zip(&mesh(&app).vertices).enumerate() {
             let expected = *old + if mask.contains(i) { delta } else { Vec3::ZERO };

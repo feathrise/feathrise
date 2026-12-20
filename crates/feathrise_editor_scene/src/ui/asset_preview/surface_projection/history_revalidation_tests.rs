@@ -170,7 +170,7 @@ fn app_with_real_root(fixture: &Fixture, layout: SceneLayout, mut late_source_re
     -> (App, Arc<AnimationDocument>, MeshCandidateAsset) {
     let (mut app, unrelated, _) = super::super::test_glb::loaded_world_at(&fixture.folder);
     feathrise_editor_animation::test_support::install_document_drive(&mut app);
-    crate::ui::scene_source_glb::install_hierarchy_watch(app.world_mut());
+    crate::ui::mesh_projection::instance_scan::install_hierarchy_watch(app.world_mut());
     app.init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<AssetPreviewNavigation>()
         .init_resource::<RevalidationTrace>()
@@ -812,4 +812,74 @@ fn changed_candidate_scene_rebuild_cannot_cover_source_primitive() {
 #[test]
 fn same_byte_reload_retries_failed_scene_after_its_real_version_changes() {
     real_same_byte_reload(Reload { external_world_change: 4, use_candidate_root: true, ..default() });
+}
+
+#[test]
+fn focus_all_uses_current_geometry_after_translation_shrink_and_undo() {
+    use bevy::ecs::system::RunSystemOnce;
+    use crate::viewport::{context::Views, components::ViewportHost};
+    use feathrise_editor_animation_model::resources::PendingAction;
+
+    // 用实际挂载的图元算真实世界范围，避免拿正在检查的节点缓存当作期望值。
+    fn verify(app: &mut App, layout: SceneLayout) {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        let mut include = |node, index| {
+            let (_, primitive, handle) = current_surface(app, node, index);
+            let transform = *app.world().get::<GlobalTransform>(primitive).unwrap();
+            for position in positions(app.world(), &handle) {
+                let point = transform.transform_point(Vec3::from_array(position));
+                min = min.min(point);
+                max = max.max(point);
+            }
+        };
+        include(0, 0);
+        match layout {
+            SceneLayout::OtherNode => include(5, 0),
+            SceneLayout::TwoPrimitives => include(0, 1),
+            SceneLayout::Single => {}
+        }
+        app.world_mut().run_system_once(|mut views: Views| views.focus(ViewportHost::Asset, false)).unwrap();
+        let view = app.world().resource::<AssetPreviewNavigation>().view;
+        let cache = app.world().resource::<AssetPreviewState>().model_bounds.unwrap();
+        assert!(view.center.abs_diff_eq((min + max) * 0.5, 0.0001)
+            && view.scene_half_extents.abs_diff_eq((max - min) * 0.5, 0.0001),
+            "实际图元 {min:?}..{max:?}，取景缓存 {:?}..{:?}，取景中心 {:?}，半宽 {:?}",
+            cache.minimum, cache.maximum, view.center, view.scene_half_extents);
+    }
+
+    for (layout, shrink) in [(SceneLayout::Single, false), (SceneLayout::Single, true),
+        (SceneLayout::OtherNode, false), (SceneLayout::TwoPrimitives, false)] {
+        let fixture = Fixture::with_layout(false, layout);
+        let (mut app, before, _unrelated) = app_with_real_root(&fixture, layout, false);
+        verify(&mut app, layout);
+        let (node, _, _) = current_surface(&app, 0, 0);
+        let preview = app.world().resource::<AssetPreviewState>();
+        let root = preview.scene_root().unwrap();
+        let generation = preview.model.as_ref().unwrap().generation;
+        let project = app.world().resource::<AnimationHost>().project_identity.clone().unwrap();
+        let owner = MeshGeometryTarget { tab: 1, entity: node, root, generation };
+        let (scale, offset) = if shrink { (Vec3::splat(0.5), Vec3::ZERO) } else { (Vec3::ONE, Vec3::Y) };
+        let after = crate::ui::asset_preview::structure_edits::transformed_candidate(&before, scale, offset);
+        app.world_mut().resource_mut::<AnimationEditorState>()
+            .queue_prepared_mesh_edit(&fixture.path, &before, 0,
+                feathrise_editor_animation_model::resources::MeshCommitKind::Geometry, owner, &project, after, || Ok(())).unwrap();
+        for cursor in [1, 0] {
+            if cursor == 0 { app.world_mut().resource_mut::<AnimationEditorState>().pending = Some(PendingAction::Undo); }
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                app.update();
+                let editor = app.world().resource::<AnimationEditorState>();
+                let session = &editor.sessions[&fixture.path];
+                let preview = app.world().resource::<AssetPreviewState>();
+                assert_eq!(preview.scene_root(), Some(root));
+                if session.cursor == cursor && !editor.busy() && editor.mesh_geometry_transition.is_none()
+                    && preview.modeling_base_document(&session.document).is_some_and(|displayed| !displayed.complete_root)
+                    && preview.model.as_ref().unwrap().bounds_refresh.is_none() { break; }
+                assert!(Instant::now() < deadline, "等待范围采用超时 {}", revalidation_diagnostic(&app, &fixture.path));
+                std::thread::yield_now();
+            }
+            verify(&mut app, layout);
+        }
+    }
 }

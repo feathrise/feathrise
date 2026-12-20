@@ -47,11 +47,18 @@ fn texture_escape_precedes_ready_result_and_asset_wait() {
 }
 
 fn start_stroke() -> (App, Entity, Vec2) {
+    press_paint(PaintAction::Brush)
+}
+
+fn press_paint(mode: PaintAction) -> (App, Entity, Vec2) {
     let (mut app, node) = paint_app();
     for action in [MeshSurfaceAction::Paint(PaintAction::Blank), MeshSurfaceAction::Color(2)] {
         tests::run_mesh_action(&mut app, node, MeshEditAction::Surface(action));
     }
     assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 2, "{}", app.world().resource::<SceneEditorState>().status);
+    if mode != PaintAction::Brush {
+        tests::run_mesh_action(&mut app, node, MeshEditAction::Surface(MeshSurfaceAction::Paint(mode)));
+    }
     // 真实可见面上的有色笔触，避免白底白笔形成空操作。
     let mesh = tests::mesh(&app);
     let camera = fixture::camera(&app);
@@ -64,11 +71,15 @@ fn start_stroke() -> (App, Entity, Vec2) {
     (app, node, cursor)
 }
 
-fn start_uv_move() -> (App, Entity, Vec2) {
+#[derive(Resource)]
+struct PauseUvPreview;
+
+fn uv_app(mode: UvMode) -> (App, Entity, Entity) {
     use crate::viewport::components::ViewportHost;
     let (mut app, node, window) = unwrapped();
-    app.init_resource::<Assets<Image>>().add_systems(PostUpdate, uv_preview::sync);
-    for action in [UvAction::Expand, UvAction::Mode(UvMode::Move)] {
+    app.init_resource::<Assets<Image>>().add_systems(PostUpdate,
+        uv_preview::sync.run_if(|pause: Option<Res<PauseUvPreview>>| pause.is_none()));
+    for action in [UvAction::Expand, UvAction::Mode(mode)] {
         tests::run_mesh_action(&mut app, node, MeshEditAction::Surface(MeshSurfaceAction::Uv(action)));
     }
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -80,11 +91,129 @@ fn start_uv_move() -> (App, Entity, Vec2) {
         ComputedNode { size: Vec2::splat(224.), inverse_scale_factor: 1., ..default() },
         UiGlobalTransform::from_xy(128., 128.), feathrise_editor_ui::UiInteraction::Pressed));
     app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(Vec2::splat(128.).into()));
+    (app, node, window)
+}
+
+fn start_uv_move() -> (App, Entity, Vec2) {
+    let (mut app, node, window) = uv_app(UvMode::Move);
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     fixture::step(&mut app, node, Vec2::ZERO);
     assert!(app.world().resource::<MeshEditState>().uv_dragging());
     app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(Vec2::new(164., 128.).into()));
     (app, node, Vec2::ZERO)
+}
+
+#[test]
+fn ordered_uv_shift_picks_finish_before_move_and_cancel_as_a_group() {
+    for (third, cancel) in [(2, false), (1, false), (2, true)] {
+        let (mut app, node, window) = uv_app(UvMode::Face);
+        let before = app.world().resource::<MeshEditState>().selected.clone();
+        let centers = uv_preview::face_centers(app.world().resource::<MeshEditState>());
+        // 暂停首笔采用，后续按下、释放和 G 走完整输入系统，最后恢复同一个后台槽。
+        for (i, face) in [0, 1, third].into_iter().enumerate() {
+            if i == 1 {
+                app.insert_resource(PauseUvPreview);
+                app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ShiftLeft);
+            }
+            let pos = Vec2::splat(128.) + (centers[face] - Vec2::splat(0.5)) * 224.;
+            app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(pos.into()));
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+            fixture::step(&mut app, node, Vec2::ZERO);
+            assert!(app.world().resource::<MeshEditState>().uv_dragging());
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+            if i == 2 {
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keys.release(KeyCode::ShiftLeft);
+                keys.press(KeyCode::KeyG);
+            }
+            fixture::step(&mut app, node, Vec2::ZERO);
+            assert!(app.world().resource::<MeshEditState>().surface.view.picking());
+        }
+        if cancel { app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape); }
+        app.world_mut().remove_resource::<PauseUvPreview>();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            fixture::step(&mut app, node, Vec2::ZERO);
+            let state = app.world().resource::<MeshEditState>();
+            assert!(Instant::now() < deadline, "UV 队列未完成");
+            if !state.surface.view.picking() && state.request.is_none() { break; }
+            std::thread::yield_now();
+        }
+        let state = app.world().resource::<MeshEditState>();
+        assert!(state.movement.is_none());
+        if cancel {
+            assert_eq!(state.surface.view.mode, UvMode::Face);
+            assert!(state.selected.same_snapshot(&before));
+        } else {
+            assert_eq!(state.surface.view.mode, UvMode::Move);
+            let expected = if third == 1 { MeshSelection::single(0) } else { MeshSelection::all(3) };
+            assert_eq!(state.selected, expected);
+        }
+        assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
+    }
+}
+
+fn assert_write_intent(app: &mut App, writing: bool) {
+    let state = app.world().resource::<MeshEditState>();
+    let draft = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap();
+    assert_eq!(state.changing_file(Some(draft)).is_some(), writing);
+    let (blocked, waiting) = host_observation(app);
+    assert_eq!((blocked.is_some(), waiting.is_some()), (writing, writing), "{blocked:?} {waiting:?}");
+}
+
+#[test]
+fn only_writing_strokes_hold_the_file_and_block_close_and_preview() {
+    for mode in [PaintAction::Brush, PaintAction::Sample] {
+        let (mut app, node, cursor) = press_paint(mode);
+        assert_write_intent(&mut app, mode == PaintAction::Brush);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        fixture::step(&mut app, node, cursor);
+        let state = app.world().resource::<MeshEditState>();
+        if mode == PaintAction::Sample {
+            assert!(state.jobs.waiting() == Some(JobKind::SurfaceDraft));
+            assert_write_intent(&mut app, false);
+        } else {
+            assert!(state.confirming() && !state.gesture_in_progress());
+            let (blocked, waiting) = host_observation(&mut app);
+            assert!(blocked.is_none() && waiting.is_some(), "确认后应等回执，不能提示松开画笔");
+        }
+    }
+}
+
+#[test]
+fn uv_move_reserves_the_file_but_view_pan_and_face_selection_do_not() {
+    for (mode, button, writing) in [(UvMode::Move, MouseButton::Left, true),
+        (UvMode::Move, MouseButton::Middle, false), (UvMode::Face, MouseButton::Left, false)] {
+        let (mut app, node, window) = uv_app(mode);
+        assert_write_intent(&mut app, false);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(button);
+        fixture::step(&mut app, node, Vec2::ZERO);
+        app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(Vec2::new(164., 128.).into()));
+        fixture::step(&mut app, node, Vec2::ZERO);
+        assert!(app.world().resource::<MeshEditState>().uv_dragging());
+        assert_write_intent(&mut app, writing);
+    }
+}
+
+#[test]
+fn node_panel_draft_never_claims_the_file_even_when_preview_forces_background_work() {
+    use crate::authoring::mesh_edit::NodeAction;
+    let results = [false, true].map(|shared| {
+        let (mut app, node, _) = unwrapped();
+        let action = |edit| MeshEditAction::Surface(MeshSurfaceAction::Nodes(edit));
+        tests::run_mesh_action(&mut app, node, action(NodeAction::Toggle));
+        // 模拟预览持有图快照。相同的参数编辑走就地更新或后台复制，均未点击烘焙。
+        let _preview = shared.then(|| app.world().resource::<MeshEditState>().surface.nodes.graph.clone());
+        app.world_mut().resource_mut::<MeshEditState>().request = Some(action(NodeAction::Adjust(1)));
+        fixture::step(&mut app, node, Vec2::ZERO);
+        let state = app.world().resource::<MeshEditState>();
+        assert_eq!(state.jobs.waiting() == Some(JobKind::SurfaceDraft), shared);
+        assert_write_intent(&mut app, false);
+        tests::step_until_ready(&mut app, node, Vec2::ZERO);
+        assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
+        serde_json::to_value(app.world().resource::<MeshEditState>().surface.nodes.graph.as_ref()).unwrap()
+    });
+    assert_eq!(results[0], results[1]);
 }
 
 #[test]

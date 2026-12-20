@@ -114,7 +114,7 @@ pub(super) fn maintain(
         let (Some(mesh), Some(preview), Some(author)) = (tools.mesh.as_deref(), tools.preview.as_deref(), animation.current())
             else { return false; };
         mesh.confirming() && mesh.viewport_host() == Some(crate::viewport::components::ViewportHost::Scene)
-            && mesh.owns_file_command(&documents, &media, workspace.active_tab, preview, author)
+            && super::super::documents::mesh_owns_document(mesh, &documents, &media, workspace.active_tab, preview, author)
     };
     let current = workspace.active_tab == PresetWorkspaceTab::Scene && editor.open && !editor.scene_transition_in_progress
         && editor.selected_scene_id.as_ref() == Some(&target.scene) && documents.asset_root() == target.asset_root

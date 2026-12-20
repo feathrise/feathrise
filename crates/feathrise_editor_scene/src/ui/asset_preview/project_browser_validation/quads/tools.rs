@@ -84,7 +84,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: To
             Repair
         }
         Preview => {
-            if !matches!(edit.gesture(world.get_resource(), world.get_resource()),
+            if !matches!(edit.gesture(MeshDisplayRef::from_world(world)),
                 Some(Gesture::Visible(_))) { return Ok(None); }
             key(world, window, KeyCode::Enter, Key::Enter, None);
             Repaired

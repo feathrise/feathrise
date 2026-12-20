@@ -126,7 +126,7 @@ pub(crate) fn refresh_gltf_browser_cache(
     // 先用旧目录确认选中的是对象本身。首次建模及其撤销会切换虚拟创建行与真实节点，
     // 旧行号不能继承，仍选中同一摆放。只读子行和其他对象继续按原目录规则重新核验。
     let source_edits = session.draft.as_ref().map(|draft| &draft.source_glb_edits);
-    let source_changed = source_edits.map_or(!state.source_glb_edits.0.is_empty(), |edits|
+    let source_changed = source_edits.map_or(!state.source_glb_edits.is_empty(), |edits|
         state.source_glb_edits.verify_current(edits).is_err());
     if source_changed && previous.is_some() && let Some(draft) = &session.draft
         && state.observation.draft_scene_id.as_deref() == Some(draft.scene_id.as_str())
@@ -164,7 +164,7 @@ pub(crate) fn refresh_gltf_browser_cache(
         released_source_pick = state.picked_file.as_ref().is_some_and(|row| row.instance.as_ref()
             .and_then(|id| state.placement_asset_paths.get(id)).and_then(|path| previous.version(path))
             .is_some_and(|version| std::sync::Arc::ptr_eq(&version.file, &row.file)));
-        if !previous.0.is_empty() { state.retirement.retire(previous); }
+        if !previous.is_empty() { state.retirement.retire(previous); }
         entries_changed = true; // 未保存节点层级与文件更改原子显示。
     }
     sync_selection_validation_demand(&session, &mut state);

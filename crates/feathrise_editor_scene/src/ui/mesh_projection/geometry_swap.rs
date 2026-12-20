@@ -122,7 +122,7 @@ impl GeometrySwap {
             return Err("原图元组尚未完成换代准备".into());
         }
         let intact = owns_group(world, self.group, self.forced_group, self.owner)
-            && super::group_watch::current(world, self.group, self.expected);
+            && super::group_watch::current(world, self.group, self.expected, super::group_watch::Check::Authorize);
         let bindings_match = match (self.expected, applied) {
             (1, false) => original_unchanged(world, self.group, &self.items[&0]),
             (1, true) => {

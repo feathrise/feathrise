@@ -1401,7 +1401,6 @@ fn source_switch_keeps_inflight_credit_and_late_edit_updates_only_its_original_s
     app.world_mut().resource_mut::<AnimationEditorState>().work = Some(Work {
         path: alpha.clone(),
         generation: None,
-        saving: false,
         task: IoTaskPool::get()
             .spawn(async move { receiver.recv().expect("测试发送真实完成结果") }),
     });
@@ -1466,7 +1465,6 @@ fn failed_save_preserves_the_exact_draft_history_and_savepoint() {
     app.world_mut().resource_mut::<AnimationEditorState>().work = Some(Work {
         path: alpha.clone(),
         generation: None,
-        saving: true,
         task: IoTaskPool::get()
             .spawn(async { TaskResult::Save { result: Err("磁盘动画文件已被外部修改".into()), published: false, origin: None } }),
     });
@@ -1510,7 +1508,6 @@ fn hot_reloaded_node_indices_reject_a_captured_old_paste_command() {
     app.world_mut().resource_mut::<AnimationEditorState>().work = Some(Work {
         path: alpha.clone(),
         generation: None,
-        saving: false,
         task: IoTaskPool::get()
             .spawn(async move { TaskResult::Load(Ok(Session::new(replacement))) }),
     });
@@ -1675,7 +1672,6 @@ fn assert_new_source_generation_survives_older_result(completed: TaskResult) {
         state.work = Some(Work {
             path: alpha.clone(),
             generation: Some(1),
-            saving: false,
             task,
         });
     }
@@ -1733,7 +1729,7 @@ fn structure_edit_rechecks_frozen_document_before_queue_and_adoption() {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !task.is_finished() { assert!(Instant::now() < deadline); std::thread::yield_now(); }
     app.world_mut().resource_mut::<AnimationEditorState>().work = Some(Work {
-        path: path.clone(), generation: Some(1), saving: false, task,
+        path: path.clone(), generation: Some(1), task,
     });
     app.add_systems(Update, drive::drive);
     app.update();
@@ -2100,7 +2096,7 @@ fn a_model_asset_notification_during_material_undo_keeps_the_document_transactio
         let mut state=app.world_mut().resource_mut::<AnimationEditorState>();
         state.sessions.insert(path.clone(),session);
         state.model_generation=Some((path.clone(),1));
-        state.work=Some(Work {path,generation:Some(1),saving:false,task});
+        state.work=Some(Work {path,generation:Some(1),task});
     }
     app.world_mut().resource_mut::<AnimationHost>().tab=PresetWorkspaceTab::AssetPreview;
     app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded=Some(ExpandedAssetPreview {
@@ -2193,7 +2189,6 @@ fn retired_documents_wait_for_the_unique_work_slot_and_drop_on_its_worker() {
         state.work = Some(Work {
             path: alpha.clone(),
             generation: None,
-            saving: false,
             task: IoTaskPool::get()
                 .spawn(async move { receiver.recv().expect("测试释放原工作槽") }),
         });

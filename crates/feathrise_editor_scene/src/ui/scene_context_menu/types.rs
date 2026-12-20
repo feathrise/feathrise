@@ -308,6 +308,16 @@ impl SceneMenuAction {
 }
 
 impl SceneObjectTarget {
+    /// 主场景建模、调权和表面编辑冻结同一摆放身份，不依赖当前菜单或目录行。
+    pub(crate) fn mesh_placement(scene_id: &SceneId, revision: u64, index: usize,
+        record: &feathrise_scene_content::ScenePlacementRecord) -> Self {
+        Self {
+            scene_id: scene_id.clone(), revision,
+            key: SceneObjectKey::Placement { index, id: record.id.clone(), mesh: None },
+            name: record.editor.name.clone(), hidden: record.editor.hidden, locked: record.editor.locked, copyable: false,
+        }
+    }
+
     pub(crate) fn validate_name(&self, name: &str) -> Result<(), &'static str> {
         if name.chars().count() > 128 || name.chars().any(char::is_control) {
             return Err("名称最多128个字符，不能包含控制字符");

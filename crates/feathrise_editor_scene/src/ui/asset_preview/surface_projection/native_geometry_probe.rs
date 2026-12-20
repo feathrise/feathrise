@@ -3,13 +3,11 @@
 use super::{
     Lease, check_effective_gpu_mesh, install_versions, mesh, wait_for_asset, wait_for_opaque_views,
 };
-use crate::ui::asset_preview::surface_projection::{
-    mesh_asset_versions::MeshAssetVersions,
-    palette_texture_probe::{
-        binned, camera, color_centroid, matrix_limits,
-        native_skin_pass_pixels::{SHADOW_SIDE, probe_pipeline, read_attachments},
-        read_target_pixels, red_centroids, start_app,
-    },
+use crate::ui::mesh_projection::mesh_asset_versions::MeshAssetVersions;
+use crate::ui::asset_preview::surface_projection::palette_texture_probe::{
+    binned, camera, color_centroid, matrix_limits,
+    native_skin_pass_pixels::{SHADOW_SIDE, probe_pipeline, read_attachments},
+    read_target_pixels, red_centroids, start_app,
 };
 use bevy::{
     camera::{

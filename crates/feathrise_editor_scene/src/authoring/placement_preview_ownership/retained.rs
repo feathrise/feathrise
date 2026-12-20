@@ -1,6 +1,6 @@
 //! 直接网格候选未就绪时，保留上一作者画面并在交接后有界回收。
 
-use bevy::prelude::*;
+use bevy::{ecs::{entity_disabling::Disabled, query::Allow}, prelude::*};
 use bevy::world_serialization::{WorldAssetRoot, WorldInstance, WorldInstanceSpawner};
 use feathrise_editor_animation_model::media::AssetPreviewRetiredRoot;
 use feathrise_scene::ScenePlacementInstance;
@@ -62,7 +62,7 @@ pub(crate) fn finish(world: &mut World, owner: Entity) {
 /// 保存清理会先移除实例身份而不是立即销毁候选；此时同样必须先隐藏旧画面。
 pub(crate) fn release_removed_owner(
     event: On<Remove<ScenePlacementInstance>>,
-    owners: Query<&RetainedVisual>,
+    owners: Query<&RetainedVisual, Allow<Disabled>>,
     mut commands: Commands,
 ) {
     let Ok(visual) = owners.get(event.entity).copied() else { return; };
@@ -78,7 +78,7 @@ pub(crate) fn release_removed_owner(
 /// 实体被直接销毁时，组件移除顺序不应影响回退的精确释放。
 pub(crate) fn release_removed_visual(
     event: On<Remove<RetainedVisual>>,
-    owners: Query<&RetainedVisual>,
+    owners: Query<&RetainedVisual, Allow<Disabled>>,
     mut commands: Commands,
 ) {
     let Ok(visual) = owners.get(event.entity).copied() else { return; };

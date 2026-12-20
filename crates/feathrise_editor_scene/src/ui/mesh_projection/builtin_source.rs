@@ -1,6 +1,6 @@
 //! 内置原件在首次候选创建前已经可交互，认领时就要冻结真实图元和资产。
 use super::{
-    instance_transition::COMPARISON_BYTES_PER_FRAME,
+    COMPARISON_BYTES_PER_FRAME,
     mesh_asset_versions::MeshAssetVersions,
     mesh_equivalence::{MeshEquivalence, MeshVersions},
 };

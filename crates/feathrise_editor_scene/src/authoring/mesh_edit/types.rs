@@ -216,6 +216,13 @@ pub(super) struct NativeTarget {
     pub pending_commit: Option<PendingCommit>,
 }
 
+/// 松手后只保留已显示的元素位置与选区，不能拿它替代待历史确认的工作网格。
+pub(super) struct ConfirmedOverlay {
+    pub mesh: Arc<WorldMesh>,
+    pub selection: Option<(MeshElementKind, MeshSelection)>,
+    pub origin: Option<Vec3>,
+}
+
 /// 选区和此次提交一起生效。只有历史确实采用该候选，才能向下一版网格迁移。
 #[derive(Clone)]
 pub(super) struct PendingCommit {

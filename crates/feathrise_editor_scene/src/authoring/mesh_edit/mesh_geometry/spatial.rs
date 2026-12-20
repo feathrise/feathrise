@@ -134,8 +134,12 @@ impl ScreenIndex {
 
     /// 同一冻结包围盒同时服务屏幕候选和三角遮挡，不为 GLB 再维护一棵索引。
     pub(super) fn visit_ray(&self, origin: DVec3, direction: DVec3, far: f64,
-        found: &mut impl FnMut(usize) -> bool) {
-        let near = |index: usize| self.nodes[index].bounds.ray_near(origin, direction, far);
+        cancel: Option<&AtomicBool>, found: &mut impl FnMut(usize) -> bool) {
+        // 即便后代包围盒全部落空，没有叶子回调，取消也能阻止继续深入。
+        let near = |index: usize| {
+            if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) { return None; }
+            self.nodes[index].bounds.ray_near(origin, direction, far)
+        };
         if near(0).is_some() { self.ray_branch(0, &near, found); }
     }
 

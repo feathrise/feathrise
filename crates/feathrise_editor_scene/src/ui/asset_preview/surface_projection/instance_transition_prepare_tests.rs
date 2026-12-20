@@ -33,7 +33,7 @@ fn multi_fixture(count: usize) -> (App, MeshCandidateAsset, NodeSurfaces, Entity
     app.update();
     let world = app.world_mut();
     super::super::group_watch::flush(world);
-    assert!(base.intact(world));
+    assert!(base.intact(world, super::super::group_watch::Check::Authorize));
     let bounds = vec![Aabb::from_min_max(Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0)); count];
     (app, asset, base, node, bounds)
 }
@@ -76,7 +76,7 @@ fn multi_candidate_publishes_across_budget_and_rejects_late_takeover() {
 
 #[test]
 fn multi_candidate_gesture_rechecks_both_groups_and_releases_aliases() {
-    use super::super::candidate_lifecycle::{CandidateLifecycle, CandidateProgress, CandidateSlot};
+    use crate::ui::mesh_projection::candidate_lifecycle::{CandidateLifecycle, CandidateProgress, CandidateSlot};
     use std::sync::Arc;
     for change in 0..4 {
         let (mut app, asset, base, node, bounds) = multi_fixture(2);
@@ -121,7 +121,7 @@ fn multi_candidate_gesture_rechecks_both_groups_and_releases_aliases() {
 
 #[test]
 fn retained_static_group_keeps_watches_after_history_retires() {
-    use super::super::candidate_lifecycle::CandidateLifecycle;
+    use crate::ui::mesh_projection::candidate_lifecycle::CandidateLifecycle;
     let (mut app, asset, base, node, bounds) = multi_fixture(2);
     let world = app.world_mut();
     let mut t = InstanceTransition::new(0, node);
@@ -143,7 +143,7 @@ fn retained_static_group_keeps_watches_after_history_retires() {
     world.resource_mut::<Assets<Mesh>>().get_mut(&mesh).unwrap()
         .insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0., 0., 0.]; 3]);
     app.update();
-    assert!(retained.watched_assets_ready(app.world()).is_err());
+    assert!(retained.watched_assets_ready(app.world(), super::super::group_watch::Check::Authorize).is_err());
 }
 
 #[test]

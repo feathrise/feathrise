@@ -36,6 +36,44 @@ fn face_pick_rejects_invisible_geometry_beyond_the_actual_orthographic_far_plane
 }
 
 #[test]
+fn orthographic_clipping_protects_texture_paint_fill_and_sample() -> Result<(), String> {
+    use super::super::{mesh_geometry::native_edit_mesh, paint::raster::{Stroke, unwrapped_boxes}};
+    use feathrise_editor_animation_model::data::GlbStructure;
+    use std::sync::atomic::AtomicBool;
+
+    let cancel = AtomicBool::new(false);
+    let (scene, _) = unwrapped_boxes()?;
+    let (expected, parts, _, editing) = crate::authoring::source_glbs::read_editable_geometry(&scene, 1, &cancel)?;
+    let visible = native_edit_mesh(&parts, None, Mat4::IDENTITY, editing.clone())?;
+    let clipped = native_edit_mesh(&parts, None, Mat4::from_translation(-100. * Vec3::Z), editing)?;
+    let camera = front_camera(true, 1.);
+    let cursor = camera.project(Vec3::new(0.125, 0.25, 0.5)).unwrap();
+    assert!(visible.pick(MeshElementKind::Face, camera, cursor).is_some());
+    assert!(clipped.vertices.iter().all(|&point| camera.project(point).is_none()));
+    assert!(clipped.nearest_triangle(camera.ray(cursor).unwrap()).is_some());
+    assert_eq!(clipped.pick(MeshElementKind::Face, camera, cursor), None);
+
+    // 同一份 GLB、同一屏幕坐标，仅将工作网格沿正交观察方向平移到远面外。
+    let mut stroke = Stroke { camera, points: vec![cursor], color: [224, 32, 24], mode: PaintAction::Brush,
+        radius: 5., node: 1, expected, mirror: None };
+    let scene = scene.edit_surface_transaction(1, |d| stroke.apply(d, &visible, &cancel))?.unwrap();
+    assert_eq!(stroke.sample(&scene, &visible, &cancel)?, stroke.color);
+    assert!(stroke.sample(&scene, &clipped, &cancel).is_err());
+    stroke.color = [12, 96, 205];
+    for mode in [PaintAction::Brush, PaintAction::Fill, PaintAction::Erase] {
+        stroke.mode = mode;
+        stroke.mirror = Some(Mat4::IDENTITY);
+        let changed = scene.edit_surface_transaction(1, |d| stroke.apply(d, &visible, &cancel))?.unwrap();
+        let reopened = GlbStructure::from_bytes(&changed.encode()?)?;
+        let expected = if mode == PaintAction::Erase { [0; 3] } else { stroke.color };
+        assert_eq!(stroke.sample(&reopened, &visible, &cancel)?, expected);
+        assert!(scene.edit_surface_transaction(1, |d| stroke.apply(d, &clipped, &cancel)).is_err(),
+            "{mode:?} 不得在远面外生成候选，开启镜像也一样");
+    }
+    Ok(())
+}
+
+#[test]
 fn real_face_click_cannot_select_a_target_outside_the_orthographic_depth_range() {
     let (mut app, root, node) = app();
     let mut before = current(&app).clone();
@@ -213,6 +251,29 @@ fn layered_mesh(count: usize) -> Arc<WorldMesh> {
         indices.extend([first, first + 1, first + 2]);
     }
     Arc::new(super::super::mesh_geometry::native_world_mesh(&[(positions, indices)], Mat4::IDENTITY).unwrap())
+}
+
+#[test]
+fn cancelled_stacked_surface_ray_stops_inside_hits_and_face_box_selection() {
+    use super::super::mesh_geometry::{CANCEL_AT_TRIANGLE, TRIANGLE_TESTS};
+    use std::sync::atomic::AtomicBool;
+    let mesh = layered_mesh(1024);
+    let camera = front_camera(true, 1.);
+    let cursor = camera.project(Vec3::new(0.25, 0.25, 0.)).unwrap();
+    for boxed in [false, true] {
+        let cancel = AtomicBool::new(false);
+        TRIANGLE_TESTS.set(0);
+        CANCEL_AT_TRIANGLE.set(4);
+        let stopped = if boxed {
+            mesh.in_box(MeshElementKind::Face, camera, Vec2::splat(-0.5), Vec2::splat(0.5), &cancel).is_err()
+        } else {
+            mesh.surface_hit(camera, cursor, Mat4::IDENTITY, Some(&cancel)).is_none()
+        };
+        CANCEL_AT_TRIANGLE.set(0);
+        assert!(stopped, "中断时不能交回已经遇到的局部命中");
+        assert_eq!(TRIANGLE_TESTS.get(), 4, "取消后不得扫完其余叠面");
+        assert_eq!(mesh.pick(MeshElementKind::Face, camera, cursor), Some(0));
+    }
 }
 
 #[test]

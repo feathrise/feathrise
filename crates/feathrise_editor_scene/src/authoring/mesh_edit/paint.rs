@@ -46,6 +46,10 @@ impl PaintPanel {
     pub fn drawing(&self) -> bool {
         self.stroke.is_some()
     }
+
+    pub fn writing(&self) -> bool {
+        self.drawing() && self.mode != PaintAction::Sample
+    }
     pub fn cancel(&mut self) {
         self.stroke = None;
     }
@@ -232,7 +236,7 @@ impl MeshEditState {
         let mesh = self.surface_mesh().cloned().ok_or("当前工作网格已失效")?;
         if sampling {
             let document = self.surface_document().cloned().ok_or("当前工作文档已失效")?;
-            self.jobs.submit(JobKind::Texture, move |cancel| {
+            self.jobs.submit(JobKind::SurfaceDraft, move |cancel| {
                 let rgb = document.inspect_structure(|draft| stroke.sample(draft, &mesh, cancel))?;
                 Ok(Prepared::PaintSample(source, rgb))
             });

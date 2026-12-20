@@ -26,6 +26,7 @@ use crate::{
 use bevy::{ecs::system::SystemParam, prelude::*};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
+use crate::ui::mesh_display::{MeshDisplay, Projection};
 
 #[cfg(test)]
 use super::native_source::direct_scene_content_hash;
@@ -49,7 +50,6 @@ mod actions;
 mod motion;
 mod picking;
 pub(super) use session::{sample, SessionFrame};
-use session::Projection;
 
 #[derive(SystemParam)]
 pub(crate) struct MeshEditExternalOwners<'w, 's> {
@@ -81,15 +81,11 @@ impl MeshEditExternalOwners<'_, '_> {
 #[derive(SystemParam)]
 pub(super) struct NativeContext<'w, 's> {
     pointer: ViewportPointer<'w, 's>,
-    media: Option<Res<'w, crate::ui::asset_preview::AssetPreviewWorkspace>>,
-    workspace: Option<Res<'w, feathrise_editor_core::PresetWorkspaceState>>,
-    preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewState>>,
-    sidebar: Option<Res<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
+    commands: Option<ResMut<'w, Messages<crate::ui::asset_preview::documents::RequestDocumentCommand>>>,
     animation: Option<ResMut<'w, crate::ui::asset_preview::AnimationEditorState>>,
     documents: Option<Res<'w, crate::ui::asset_preview::DocumentState>>,
     animation_host: Option<Res<'w, feathrise_editor_animation_model::host::AnimationHost>>,
-    scene_projection: Option<Res<'w, crate::ui::scene_source_glb::SceneProjection>>,
-    file_projection: Option<Res<'w, crate::ui::asset_preview::surface_projection::SurfaceProjection>>,
+    display: MeshDisplay<'w>,
     requests: Option<ResMut<'w, Messages<crate::ui::scene_source_glb::SourceGlbRequest>>>,
     source_mesh: Option<ResMut<'w, Messages<crate::ui::asset_preview::animation::OpenSourceMesh>>>,
     files: Option<ResMut<'w, crate::ui::file_manager::FileManagerState>>,
@@ -184,7 +180,7 @@ impl MeshEditState {
     fn cancel_tool(&mut self, world: &mut EditWorld) -> Option<&'static str> {
         let message = match self.jobs.waiting() {
             Some(JobKind::Analyze) => "已取消网格分析，保留原选择",
-            Some(JobKind::Texture) => {
+            Some(JobKind::Texture | JobKind::SurfaceDraft) => {
                 world.restore(self);
                 "已取消网格任务"
             }
@@ -232,8 +228,13 @@ impl MeshEditState {
         self.pivot = None;
     }
 
+    fn retire_overlay(&mut self, world: &mut EditWorld) {
+        if let Some(overlay) = self.confirmed_overlay.take() { world.retire(overlay); }
+    }
+
     /// 选区快照可能持有旧网格的最后一份邻接表。重读成功或退出时都交给作者后台统一释放。
     fn retire_mesh(&mut self, world: &mut EditWorld) {
+        self.retire_overlay(world);
         let pending = match &mut self.target {
             Some(EditTarget::Native(target)) => target.pending_commit.take(),
             _ => None,
@@ -439,6 +440,11 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
     let mut state = inputs.p1();
     if let Some(textures) = owners.p1().textures.as_mut() {
         for picked in textures.read() { state.surface.collect_texture(picked); }
+    }
+    // 撤销、重做或换目标可以直接替换待加载的目标。旧回执不再拥有画面。
+    if state.confirmed_overlay.is_some() && !state.committing()
+        && !matches!(&state.target, Some(EditTarget::Native(target)) if target.pending_commit.is_some()) {
+        state.retire_overlay(&mut world);
     }
     // 本网格的调色框只暂停工具。场景中改用其他输入框仍结束编辑，文档和选中对象也须继续有效。
     let context_ready = document_ready && (asset_host || !field_owns_input
@@ -701,6 +707,10 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         if changed || stale {
             let next = builtin.map(|(index, record)| (index, record.clone()));
             let pending = target.pending_commit.as_ref().filter(|commit| native_frame.is_some_and(|now| commit.matches_frame(now))).cloned();
+            // 仅同一笔采用、相同世界姿态能延续松手线框。新实例不能借用旧姿态。
+            if pending.is_none() || native_frame.is_some_and(|now| now.world != target.world) {
+                state.retire_overlay(&mut world);
+            }
             state.cancel_instance_input(&mut world);
             state.detach_mesh();
             if let Some((index, record)) = next {
@@ -726,6 +736,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
     }
     if !window_focused {
         state.surface.paint.cancel();
+        state.surface.view.cancel_pick();
         if state.waiting_pick.take().is_some() {
             state.release_capture = true;
             editor.status = "窗口失焦，已取消等待中的元素选择".into();
@@ -844,9 +855,10 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
             if matches!(frame.projection, Projection::Failed(_)) {
                 state.waiting_pick = None;
                 state.cancel_uv_drag();
+                state.surface.view.cancel_pick();
                 state.surface.paint.cancel();
             }
-            editor.status = frame.projection.message().into();
+            editor.status = frame.projection_message().into();
             return;
         }
         if frame.ready() && state.world_mesh.is_some()

@@ -124,10 +124,9 @@ impl PrimitiveEvidence {
 
 impl<I: Clone + Send + Sync + 'static, M: Default + Send + Sync + 'static> CandidateSlot<I, M> {
     /// 场景实例与独立标签共用调度预算。超出预算时继续异步准备，不限制模型大小。
-    pub(super) fn try_preview_positions(&mut self, world: &mut World, base: &NodeSurfaces, node: usize, identity: I)
-        -> Option<Result<CandidateProgress, String>> {
-        let edits = world.get_resource::<crate::authoring::mesh_edit::MeshEditState>()?.drag_positions()?;
-        let frame = PositionFrame::prepare(world, base, edits, super::super::BUDGET, 256 * 1024)?;
+    pub(super) fn try_preview_positions(&mut self, world: &mut World, base: &NodeSurfaces, node: usize, identity: I,
+        edits: Option<&[SourcePrimitivePositionEdit]>) -> Option<Result<CandidateProgress, String>> {
+        let frame = PositionFrame::prepare(world, base, edits?, super::super::BUDGET, super::super::COMPARISON_BYTES_PER_FRAME)?;
         Some(self.preview_positions(world, base, node, identity, frame))
     }
 
@@ -267,7 +266,7 @@ mod tests {
         app.update();
         let world = app.world_mut();
         use super::super::Gesture;
-        slot.adopt_gesture(world, &base, base.group, 0, &()).unwrap();
+        slot.adopt_gesture(world, &base, base.group, 0, &(), None).unwrap();
         assert!(matches!(slot.gesture(|_| true), Gesture::Displayed));
         slot.verify_gesture(world, Some((&base, &()))).unwrap();
         assert!(matches!(slot.gesture(|_| true), Gesture::Displayed),

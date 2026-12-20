@@ -67,14 +67,24 @@ pub(crate) fn queue_from_if_changed(
 #[cfg(test)]
 pub(super) fn translated_candidate(document: &feathrise_editor_animation_model::data::AnimationDocument)
     -> Arc<feathrise_editor_animation_model::data::AnimationDocument> {
-    use feathrise_editor_animation_model::data::PrimitivePositionEdit;
+    transformed_candidate(document, Vec3::ONE, Vec3::Y)
+}
+
+#[cfg(test)]
+pub(super) fn transformed_candidate(document: &feathrise_editor_animation_model::data::AnimationDocument,
+    scale: Vec3, offset: Vec3) -> Arc<feathrise_editor_animation_model::data::AnimationDocument> {
+    use feathrise_editor_animation_model::data::{PrimitivePositionEdit, PrimitivePositionTransform};
     Arc::new(document.edit_mesh_structure_if_changed(0, |structure| {
         let mesh = structure.node(0)?.mesh.ok_or("夹具节点缺少网格")?;
         let (old, indices) = structure.primitive_geometry(0, 0)?;
-        let moved = old.iter().map(|point| *point + Vec3::Y).collect::<Vec<_>>();
-        structure.replace_mesh_positions(0, mesh, &[PrimitivePositionEdit { primitive: 0,
-            expected_positions: &old, expected_indices: &indices, positions: &moved }])
-    }).unwrap().expect("平移应生成几何候选"))
+        let moved = old.iter().map(|point| scale * *point + offset).collect::<Vec<_>>();
+        // 缩放影响法线、切线和形态目标，按正式手势携带线性变换与所选顶点。
+        let affected = (0..old.len() as u32).collect::<Vec<_>>();
+        structure.replace_mesh_positions_transformed(0, mesh, &[PrimitivePositionEdit { primitive: 0,
+            expected_positions: &old, expected_indices: &indices, positions: &moved }], &[PrimitivePositionTransform {
+            primitive: 0, local_linear: Mat3::from_diagonal(scale), affected: &affected, mirrored: &[], weighted: &[],
+        }])
+    }).unwrap().expect("变换应生成几何候选"))
 }
 
 /// 场景作者配方与普通 GLB 网格共用文件工作区的冲突门和异步历史。

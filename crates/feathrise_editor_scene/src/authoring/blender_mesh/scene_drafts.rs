@@ -222,7 +222,7 @@ pub(super) fn inspect(world: &World, root: &Path, path: &Path) -> Result<Inspect
                 if inspection.capture.is_some() { return Err("多个场景文档使用同一个主 GLB".into()); }
                 inspection.capture = Some(MainCapture { owner: slot, path, placement: PlacementSaveCapture::default() });
             }
-        } else if let Some(path) = draft.source_glb_edits.0.keys()
+        } else if let Some(path) = draft.source_glb_edits.paths()
             .find(|path| matches_path(path, &relative)) {
             inspection.versions.push(FileVersion::capture(world, session, path, false));
             main_file::verify_history(session, path, false)?;
