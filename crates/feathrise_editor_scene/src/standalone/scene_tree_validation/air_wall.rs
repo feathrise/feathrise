@@ -144,7 +144,42 @@ struct GridPreview {
     wire_frames: usize,
     wire_confirming: usize,
     wire_lines: usize,
+    handle_before: Vec3,
+    handle_handoff: Option<Vec3>,
+    handle_frames: usize,
     shortcut_sequence: Option<u64>,
+}
+
+fn take_wire_frame(world: &mut World) -> VertexWireSample {
+    let mut wire = world.resource_mut::<VertexWireSample>();
+    let vertex = wire.vertex;
+    std::mem::replace(&mut *wire, VertexWireSample { vertex, ..default() })
+}
+
+/// 帧号 0 为松手前的最后一次预览。只认网格本次提交的移动手柄及其后真实追加的前景几何。
+fn vertex_handles(world: &World, wire: &VertexWireSample, frame: usize) -> Result<Vec3, String> {
+    use crate::viewport::{placement_move::transform_axis_color, tool_preview::{AuthorToolFrame, foreground::Foreground}};
+    use feathrise_author_tools::{AuthorTool, TransformPreview};
+    let tools = world.resource::<AuthorToolFrame>();
+    let item = wire.move_item.and_then(|index| tools.preview.items.get(index));
+    let Some(AuthorTool::Transform(TransformPreview::Move {
+        spatial: false, axes: 0b111, origin, axis_colors, active_axes, color_active, ..
+    })) = item else {
+        return Err(format!("顶点 {} 拖动第 {frame} 帧未提交 XYZ 移动轴，工具错误 {:?}", wire.vertex, tools.error));
+    };
+    let origin = Vec3::from_array(*origin);
+    let colors_match = MoveAxis::ALL.into_iter().all(|axis| {
+        let active = *active_axes & (1 << axis.index()) != 0;
+        let tint = if active { *color_active } else { axis_colors[axis.index()] };
+        tint == transform_axis_color(axis, active).to_linear().to_f32_array()
+    });
+    if !colors_match || tools.error.is_some() || world.resource::<Foreground>().vertex_count() <= wire.before_arrows
+        || wire.endpoint.is_none_or(|point| !point.abs_diff_eq(origin, 0.001))
+    {
+        return Err(format!("拖动第 {frame} 帧三色轴或前景异常，顶点 {:?}，手柄 {origin:?}，轴色匹配 {colors_match}",
+            wire.endpoint));
+    }
+    Ok(origin)
 }
 
 pub(super) fn walls(world: &World) -> Option<Value> {
@@ -376,18 +411,24 @@ pub(super) fn advance(
 ) -> Result<Option<Value>, String> {
     // Last 紧接本帧 PostUpdate 绘制。不能为了验收等待一帧，再发首次保存快捷键。
     if matches!(*step, Step::GridSaveKey(..) | Step::GridReleased) {
-        let mut wire = world.resource_mut::<VertexWireSample>();
-        let endpoint = wire.endpoint.take();
-        let lines = std::mem::take(&mut wire.lines);
-        let confirming = world.resource::<MeshEditState>().confirming();
-        let mut preview = world.resource_mut::<GridPreview>();
+        let wire = take_wire_frame(world);
+        let endpoint = wire.endpoint;
+        let edit = world.resource::<MeshEditState>();
+        let confirming = edit.confirming();
+        let ready = edit.input_ready();
+        let preview = world.resource::<GridPreview>();
         if endpoint.is_none_or(|point| !point.abs_diff_eq(preview.wire_target, 0.001)) {
-            return Err(format!("松手第 {} 帧顶点 {} 线框缺失或闪回，落点 {:?}，本帧 {:?}，确认中 {confirming}",
-                preview.wire_frames + 1, preview.vertex, preview.wire_target, endpoint));
+            return Err(format!("松手第 {} 帧顶点 {} 线框缺失或闪回，落点 {:?}，本帧 {:?}，确认中 {confirming}，编辑 {}，就绪 {ready}，{}，{}",
+                preview.wire_frames + 1, preview.vertex, preview.wire_target, endpoint, edit.active(),
+                edit.validation_motion_status(), world.resource::<SceneEditorState>().status));
         }
+        let origin = vertex_handles(world, &wire, preview.wire_frames + 1)?;
+        let mut preview = world.resource_mut::<GridPreview>();
+        if wire.work_mesh && ready { preview.handle_handoff = Some(origin); }
+        preview.handle_frames += 1;
         preview.wire_frames += 1;
         preview.wire_confirming += usize::from(confirming);
-        preview.wire_lines += lines;
+        preview.wire_lines += wire.lines;
     }
     *step = match *step {
         Step::SelectObject(frame) => {
@@ -599,7 +640,7 @@ pub(super) fn advance(
         }
         Step::GridDrag(frame) => {
             // 只取本帧实际绘制的端点。窗口尚未采到落点时不要把上一帧的线框当作最终预览。
-            let endpoint = if frame == 4 { world.resource_mut::<VertexWireSample>().endpoint.take() } else { None };
+            let wire = (frame == 4).then(|| take_wire_frame(world));
             // 把最近的角点拖向中心，再越过相邻顶点。保留松手前的真实预览供重开核对。
             let origin = closest_grid_vertex(world, cube).ok_or("缺少拖动前的角点")?;
             let toward_center = object_position(world, cube).ok_or("缺少立方体中心")?.x - origin.x;
@@ -634,22 +675,22 @@ pub(super) fn advance(
                 }
                 let vertex = (0..8).find(|&i| edit.selected_only(MeshElementKind::Vertex, i))
                     .ok_or("松手前未保留唯一选点")?;
-                if frame == 3 {
-                    world.insert_resource(VertexWireSample { vertex, ..default() });
-                } else {
+                if let Some(wire) = wire {
                     // 以真实交给 Gizmos 的落点为后续所有帧的对照，避免重复读取待测的提交状态。
-                    let Some(wire_target) = endpoint else { return Ok(None); };
-                    let mut wire = world.resource_mut::<VertexWireSample>();
+                    let Some(wire_target) = wire.endpoint else { return Ok(None); };
                     if vertex != wire.vertex || (wire_target.x - origin.x) * toward_center <= 2.0 * toward_center.powi(2) {
                         return Err(format!("松手前顶点 {vertex} 的线框尚未穿过对端，{origin:?} → {wire_target:?}"));
                     }
-                    wire.lines = 0;
+                    let handle_before = vertex_handles(world, &wire, 0)?;
                     let session = world.resource::<EditorAuthoringSession>();
                     world.insert_resource(GridPreview {
                         before, positions, undo_len: session.undo.len(), vertex,
                         wire_target, wire_frames: 0, wire_confirming: 0, wire_lines: 0,
+                        handle_before, handle_handoff: None, handle_frames: 1,
                         shortcut_sequence: super::mesh_drag_save().then_some(session.successful_save_sequence),
                     });
+                } else {
+                    world.insert_resource(VertexWireSample { vertex, ..default() });
                 }
             }
             drag(world, pointer, if frame < 3 { frame } else { frame - 1 });
@@ -677,13 +718,15 @@ pub(super) fn advance(
             let edit = world.resource::<MeshEditState>();
             // 保存成功会清空历史，快捷键专项由公共保存回执、落盘与重开核对这次唯一修订。
             let shortcut = preview.shortcut_sequence.is_some();
-            if edit.confirming() || !shortcut && edit.active() && !edit.input_ready() { return Ok(None); }
+            // 快捷键已在确认首帧发送。两项都继续采样到工作网格真正接手，不能只验证临时线框。
+            if edit.confirming() || edit.active() && !edit.input_ready() { return Ok(None); }
+            if preview.handle_handoff.is_none() { return Err("工作网格接手时没有提交顶点手柄".into()); }
             if session.revision != *revision + 1 || !shortcut && (session.undo.len() != preview.undo_len + 1
                 || !matches!(session.undo.last(), Some(EditorCommand::SourceGlbsChanged { before, after, .. })
                     if after.surface_change_since(before).is_some_and(|d| d.before.id == cube
-                        && d.before.asset_target.is_builtin_mesh() && !d.after.asset_target.is_builtin_mesh()))
+                        && d.before.asset_target.is_builtin_mesh() && !d.after.asset_target.is_builtin_mesh())))
                 || edit.local_positions().as_ref() != Some(&preview.positions)
-                || !edit.selected_only(MeshElementKind::Vertex, preview.vertex))
+                || !edit.selected_only(MeshElementKind::Vertex, preview.vertex)
             {
                 return Err(format!("松手未一次提交穿过对端后的顶点位置，{}", world.resource::<SceneEditorState>().status));
             }
@@ -733,6 +776,8 @@ pub(super) fn advance(
             return Ok(Some(serde_json::json!({"vertex_preview": preview.positions, "history_vertex": preview.vertex,
                 "wire_target": preview.wire_target.to_array(), "wire_frames": preview.wire_frames,
                 "wire_confirming": preview.wire_confirming, "wire_lines": preview.wire_lines,
+                "handle_before": preview.handle_before.to_array(), "handle_frames": preview.handle_frames,
+                "handle_handoff": preview.handle_handoff.map(|origin| origin.to_array()),
                 "shortcut_sequence": preview.shortcut_sequence})));
         }
         Step::Module(frame) => {

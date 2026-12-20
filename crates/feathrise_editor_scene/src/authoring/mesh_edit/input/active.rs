@@ -80,7 +80,7 @@ pub(super) fn accept_entry(state: &mut MeshEditState, session: &EditorAuthoringS
             state.world_mesh = Some(mesh);
             editor.status = EDIT_HINT.into();
         }
-        Some((JobKind::Enter, Ok(Prepared::NativeSource { source, mesh, selected, scene, kind }))) => {
+        Some((JobKind::Enter, Ok(Prepared::NativeSource { source, mesh, selection, scene }))) => {
             let stale_topology = source.editing.stale;
             // 内置配方在后台展开后才有真实节点地址。从这里起，所有普通网格都用同一个实例和版本校验。
             if let Some(EditTarget::Scene(SceneTarget { binding: SceneBinding::Builtin(Some(expected)), .. })) = &state.target
@@ -104,10 +104,9 @@ pub(super) fn accept_entry(state: &mut MeshEditState, session: &EditorAuthoringS
                     return;
                 }
             }
-            let kind = kind.unwrap_or(state.kind);
             state.retire_mesh(world);
-            state.set_elements(kind, selected);
             state.world_mesh = Some(mesh);
+            state.adopt_selection(selection);
             editor.status = if state.stale_modifiers() { "修改器配方与几何不符，已保留当前网格，可用「保留结果」清除失效配方" }
                 else if state.evaluated() { "当前显示修改器结果，点「编辑基础」继续改形" }
                 else if stale_topology { "部分多边面或 UV 接缝与模型不符，已忽略失效记录" }

@@ -27,13 +27,16 @@ pub(super) fn install(app: &mut App) {
         .before(tool_preview::configure_host));
 }
 
-/// 仅由实窗拖动夹具挂载。只记所选顶点实际提交的线段，验收端逐帧取走，不能复用上帧结果。
+/// 仅由实窗拖动夹具挂载。验收逐帧取走真实线段和本次手柄绘制的条目，不能复用上帧结果。
 #[cfg(feature = "validation")]
 #[derive(Resource, Default)]
 pub(crate) struct VertexWireSample {
     pub vertex: usize,
     pub endpoint: Option<Vec3>,
     pub lines: usize,
+    pub move_item: Option<usize>,
+    pub before_arrows: usize,
+    pub work_mesh: bool,
 }
 
 fn draw_elements(
@@ -130,23 +133,19 @@ fn draw_elements(
         }
     }
     if state.boxing() { return; } // 对象和点边面的框选区域均由文档画布绘制。
-    if state.movement.as_ref().is_some_and(|movement| movement.topology.is_some())
-        || !state.tool.transforms_placement()
-    {
-        return;
-    }
-    let origin = if let Some(movement) = &state.movement {
-        // 移动手柄采用已准备候选的中心，避免渲染重新遍历密集选区。
-        movement.visual_origin.or(Some(movement.origin))
-    } else if let Some(overlay) = &state.confirmed_overlay {
-        overlay.origin
-    } else {
-        state.cached_origin(mesh)
-    };
-    if let Some(origin) = origin {
+    if state.tool.transforms_placement() && let Some(origin) = state.display_origin(mesh) {
         let active = state.movement.as_ref().and_then(|movement| movement.active_handle());
+        #[cfg(feature = "validation")]
+        let first = tools.preview.items.len();
         draw_element_transform(camera, origin, Mat3::IDENTITY, state.transform_handles(),
             active.or(state.handle_hover), active, cursor, &mut tools, &mut foreground);
+        #[cfg(feature = "validation")]
+        if let Some(sample) = wire.as_deref_mut() && tools.error.is_none() && tools.preview.items.len() > first {
+            // 前景箭头由公共工具系统稍后绘制。记下网格独有的提交位置，防止误认对象或姿态手柄。
+            sample.move_item = Some(first);
+            sample.before_arrows = foreground.vertex_count();
+            sample.work_mesh = state.world_mesh.as_ref().is_some_and(|current| Arc::ptr_eq(current, mesh));
+        }
     }
 }
 

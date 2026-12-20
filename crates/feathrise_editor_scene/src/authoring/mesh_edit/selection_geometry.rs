@@ -6,7 +6,7 @@ use super::{
     mesh_geometry::WorldMesh,
     resources::MeshEditState,
     selection::MeshSelection,
-    types::{MeshEditAction, MeshElementKind, MoveConfirmation, MoveConstraint},
+    types::{ElementMove, MeshEditAction, MeshElementKind, MoveConfirmation, MoveConstraint},
 };
 use crate::viewport::{modes::ViewportMode, placement_move::MoveCamera};
 use bevy::prelude::*;
@@ -90,11 +90,21 @@ impl WorldMesh {
 }
 
 impl SelectionGeometry {
+    /// 边界直接采用已经量化的预览网格。纯变换保留顶点编号，复用手势的顶点集和实际落点。
+    pub(super) fn from_transform(mesh: &Arc<WorldMesh>, kind: MeshElementKind, movement: &ElementMove) -> Option<Self> {
+        if movement.topology.is_some() { return None; }
+        let origin = movement.visual_origin?;
+        Some(Self {
+            mesh: Arc::downgrade(mesh), kind, elements: movement.selected_elements.clone(),
+            vertices: movement.selected_vertices.clone(), origin: Some(origin), uv_edges: false,
+        })
+    }
+
     fn matches(&self, mesh: &WorldMesh, kind: MeshElementKind, selected: &MeshSelection) -> bool {
         std::ptr::eq(self.mesh.as_ptr(), mesh) && self.kind == kind && self.elements.same_snapshot(selected)
     }
 
-    fn build(mesh: &Arc<WorldMesh>, kind: MeshElementKind, elements: MeshSelection, uv_edges: bool,
+    pub(super) fn build(mesh: &Arc<WorldMesh>, kind: MeshElementKind, elements: MeshSelection, uv_edges: bool,
         cancel: &AtomicBool) -> Result<Self, String> {
         // 标缝只改 UV 视图的几何边集，不能替换三维选面，也无需计算变换支点。
         let vertices = if uv_edges { MeshSelection::default() } else {
@@ -205,7 +215,7 @@ impl MeshEditState {
         false
     }
 
-    fn adopt_selection(&mut self, geometry: SelectionGeometry) {
+    pub(super) fn adopt_selection(&mut self, geometry: SelectionGeometry) {
         if geometry.uv_edges {
             self.surface.view.edges = geometry.elements;
             return;

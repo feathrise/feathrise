@@ -832,6 +832,20 @@ fn wall_gesture_reuses_the_boundary_draw_pool_without_touching_placement_or_coll
     let session = app.world().resource::<EditorAuthoringSession>();
     assert_eq!(session.draft.as_ref().unwrap().boundaries.as_ref().unwrap().paths, [path]);
     assert!(session.undo.is_empty());
+
+    // 空气墙直接接手预览网格，确认当帧的手柄也应留在量化后的落点。
+    request(&mut app, MeshEditAction::Move);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    let end = Vec2::new(0.03, 0.01);
+    fixture::step(&mut app, node, end);
+    let state = app.world().resource::<MeshEditState>();
+    let landing = state.display_origin(state.display_mesh().unwrap()).unwrap();
+    request(&mut app, MeshEditAction::Confirm);
+    fixture::step(&mut app, node, end);
+    let state = app.world().resource::<MeshEditState>();
+    assert!(state.input_ready());
+    assert_eq!(state.cached_origin(state.world_mesh.as_ref().unwrap()), Some(landing));
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
 }
 
 #[test]

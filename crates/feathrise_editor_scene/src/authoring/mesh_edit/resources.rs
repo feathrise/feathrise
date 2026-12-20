@@ -449,6 +449,13 @@ impl MeshEditState {
             .or(self.world_mesh.as_ref())
     }
 
+    /// 手柄与线框用同一阶段的几何。绘制时只读已算好的支点，不重新遍历选区。
+    pub(super) fn display_origin(&self, mesh: &WorldMesh) -> Option<Vec3> {
+        if let Some(movement) = &self.movement { return movement.display_origin(); }
+        if let Some(overlay) = &self.confirmed_overlay { return overlay.origin; }
+        self.cached_origin(mesh)
+    }
+
     pub(super) fn display_selection(&self) -> (MeshElementKind, &MeshSelection) {
         self.movement.as_ref().and_then(|m| m.result_selection.as_ref())
             .or_else(|| self.confirmed_overlay.as_ref()?.selection.as_ref())

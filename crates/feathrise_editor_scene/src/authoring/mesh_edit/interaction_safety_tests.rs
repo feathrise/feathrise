@@ -486,6 +486,16 @@ fn select_all_followed_by_move_uses_the_new_pivot_and_original_pointer() {
     assert_eq!(movement.selected_vertices, mesh.all(MeshElementKind::Vertex));
     assert_eq!(Some(movement.origin), selection_center(&mesh.vertices, &movement.selected_vertices));
     assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+
+    // 全选超过即时计算预算，重读完成时必须已带有去重后的支点，无需再排一次选区任务。
+    let landing = selection_center(&preview_mesh(&app).vertices, &movement.selected_vertices).unwrap();
+    request(&mut app, MeshEditAction::Confirm);
+    step_until_ready(&mut app, node, Vec2::new(0.1, 0.1));
+    let state = app.world().resource::<MeshEditState>();
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
+    assert_eq!(state.selected, mesh.all(MeshElementKind::Face));
+    assert!(state.cached_origin(&mesh).is_none());
+    assert!(state.cached_origin(&super::mesh(&app)).is_some_and(|p| p.abs_diff_eq(landing, 0.001)));
 }
 
 #[test]

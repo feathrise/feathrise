@@ -134,6 +134,7 @@ fn combined_transform_uses_the_object_xy_plane_for_vertices_edges_and_faces() {
         step_until_ready(&mut app, node, end);
         assert_eq!(current(&app), &before);
         let preview = preview_mesh(&app);
+        let landing = selection_center(&preview.vertices, &mask).unwrap();
         mouse(&mut app, false);
         // 不能只核对历史前后。松手、历史接管、实例重建的每一帧都应画在同一落点。
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -143,6 +144,9 @@ fn combined_transform_uses_the_object_xy_plane_for_vertices_edges_and_faces() {
             let state = app.world().resource::<MeshEditState>();
             let displayed = state.display_mesh().expect("松手到新网格接手之间仍要保留线框");
             assert_eq!(state.display_selection(), (kind, &MeshSelection::single(index)));
+            let handle = state.display_origin(displayed);
+            assert!(handle.is_some_and(|point| point.abs_diff_eq(landing, 0.001)),
+                "{kind:?} 松手后手柄丢失或偏移，预期 {landing:?}，实际 {handle:?}，已就绪 {}", state.input_ready());
             for (point, expected) in displayed.vertices.iter().zip(&preview.vertices) {
                 assert!(point.abs_diff_eq(*expected, 0.001), "{kind:?} 线框闪回 {point:?}，应在 {expected:?}");
             }
@@ -152,6 +156,7 @@ fn combined_transform_uses_the_object_xy_plane_for_vertices_edges_and_faces() {
             }
             if state.input_ready() {
                 assert!(awaiting_history && state.confirmed_overlay.is_none());
+                assert_eq!(state.cached_origin(displayed), handle, "工作网格应当自带可操作的支点");
                 break;
             }
             assert!(std::time::Instant::now() < deadline, "{kind:?} {}", app.world().resource::<SceneEditorState>().status);

@@ -1,6 +1,7 @@
 //! 网格编辑后台只保留一项在途工作和最新请求。取消后旧任务结清前仍占用席位。
 
-use super::{geometry::WorldMesh, native_source::NativeSource, selection::MeshSelection, types::MeshDraft};
+use super::{geometry::WorldMesh, native_source::NativeSource, selection::{MeshSelection, SelectionTransfer},
+    selection_geometry::SelectionGeometry, types::MeshDraft};
 use crate::viewport::placement_move::MoveCamera;
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task, TaskPool, futures::check_ready}};
 use feathrise_scene_content::ScenePlacementRecord;
@@ -45,8 +46,8 @@ pub(super) enum Prepared {
     PaintSample(Arc<NativeSource>, [u8; 3]),
     MaterialNodes(Arc<NativeSource>, super::material_nodes::NodePanel),
     Texture(Arc<[u8]>),
-    NativeSource { source: Arc<NativeSource>, mesh: Arc<WorldMesh>, selected: MeshSelection,
-        kind: Option<super::types::MeshElementKind>, scene: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>> },
+    NativeSource { source: Arc<NativeSource>, mesh: Arc<WorldMesh>, selection: SelectionGeometry,
+        scene: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>> },
     AuthorSource { record: ScenePlacementRecord, source: Arc<NativeSource>, mesh: Arc<WorldMesh>, selected: MeshSelection },
     Topology {
         join: Option<super::types::JoinCounts>,
@@ -62,7 +63,7 @@ pub(super) enum Prepared {
         origin: Option<Vec3>,
         selected: Option<MeshSelection>,
     },
-    SelectionGeometry(super::selection_geometry::SelectionGeometry),
+    SelectionGeometry(SelectionGeometry),
     Selection {
         selected: MeshSelection,
         camera: MoveCamera,
@@ -70,16 +71,13 @@ pub(super) enum Prepared {
 }
 
 impl Prepared {
-    /// 选区映射和模式一起随已核验的后台结果交接，不在编辑帧扫描几何。
+    /// 新工作网格第一帧就要绘制手柄。选区映射、去重顶点和支点在同一读取任务内完成。
     pub(super) fn native_source(source: NativeSource, mesh: Arc<WorldMesh>,
         scene: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>>,
-        previous: Option<super::selection::SelectionTransfer>, cancel: &AtomicBool) -> Result<Self, String> {
-        let kind = match &previous {
-            Some(super::selection::SelectionTransfer::Elements(kind, _)) => Some(*kind),
-            _ => None,
-        };
-        let selected = previous.map(|transfer| transfer.restore(&mesh, cancel)).transpose()?.unwrap_or_default();
-        Ok(Self::NativeSource { source: Arc::new(source), mesh, selected, kind, scene })
+        previous: SelectionTransfer, cancel: &AtomicBool) -> Result<Self, String> {
+        let (kind, selected) = previous.restore(&mesh, cancel)?;
+        let selection = SelectionGeometry::build(&mesh, kind, selected, false, cancel)?;
+        Ok(Self::NativeSource { source: Arc::new(source), mesh, selection, scene })
     }
 }
 

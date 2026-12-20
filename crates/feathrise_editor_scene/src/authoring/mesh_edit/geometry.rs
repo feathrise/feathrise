@@ -6,6 +6,7 @@ use super::{selection::MeshSelection, types::MoveConstraint};
 use crate::viewport::placement_move::MoveCamera;
 use bevy::prelude::*;
 
+#[cfg(test)]
 pub(super) fn selection_center(vertices: &[Vec3], selected: &MeshSelection) -> Option<Vec3> {
     selection_center_checked(vertices, selected, &Default::default()).expect("即时支点没有取消来源")
 }

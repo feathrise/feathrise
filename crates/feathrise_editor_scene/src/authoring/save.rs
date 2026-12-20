@@ -98,7 +98,8 @@ pub(crate) struct SaveEnvironmentPublish<'w> {
 }
 
 #[derive(SystemParam)]
-pub(crate) struct GlbDeletionPublish<'w> {
+pub(crate) struct GlbSavePublish<'w> {
+    mesh: Option<ResMut<'w, super::mesh_edit::MeshEditState>>,
     documents: Option<ResMut<'w, crate::ui::asset_preview::DocumentState>>,
     writes: Option<ResMut<'w, crate::ui::file_manager::FileWriteReservations>>,
     animation: Option<ResMut<'w, crate::ui::asset_preview::AnimationEditorState>>,
@@ -128,7 +129,7 @@ pub(crate) fn poll_draft_save(
     real_time: Res<Time<Real>>,                // 文件交接截止使用F12暂停期间仍推进的真实时间。
     mut authoring_retirement: Option<ResMut<super::AuthoringRetirement>>, // 完整作者历史由唯一后台回收，不在保存完成帧析构整图。
     mut object_documents: Option<ResMut<super::terrain_documents::TerrainDocumentTask>>,
-    mut glb: GlbDeletionPublish,
+    mut glb: GlbSavePublish,
 ) {
     let asset_server = &environment_publish.asset_server;
     if water_handoff.placement_preview_cleanup_pending() {
@@ -267,6 +268,9 @@ pub(crate) fn poll_draft_save(
                     let next = draft.placement_glb_hash.as_ref().map_or_else(Default::default, |hash|
                         draft.source_glb_edits.rebase_scene(&draft.placements_path(), hash, placement_basis));
                     let saved = std::mem::replace(&mut draft.source_glb_edits, next);
+                    if let Some(mesh) = glb.mesh.as_deref_mut() {
+                        mesh.rebase_scene_commit(&saved, &draft.source_glb_edits);
+                    }
                     if let Some(retirement) = authoring_retirement.as_deref_mut() { retirement.push(saved); }
                 }
                 placements_asset_path = Some(draft.placements_path());

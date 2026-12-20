@@ -326,6 +326,12 @@ pub(super) struct ElementMove {
 }
 
 impl ElementMove {
+    /// 拖动和松手后的交接画面共用同一支点。拓扑预览没有变换手柄。
+    pub fn display_origin(&self) -> Option<Vec3> {
+        if self.topology.is_some() { return None; }
+        if self.tool == MeshEditTool::Move { self.visual_origin.or(Some(self.origin)) } else { Some(self.origin) }
+    }
+
     pub fn active_handle(&self) -> Option<MoveHandle> {
         self.handle.filter(|handle| handle_constraint(*handle) == self.constraint)
     }

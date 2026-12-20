@@ -76,19 +76,19 @@ pub(super) enum SelectionTransfer {
 }
 
 impl SelectionTransfer {
-    pub(super) fn restore(self, mesh: &WorldMesh, cancel: &AtomicBool) -> Result<MeshSelection, String> {
+    pub(super) fn restore(self, mesh: &WorldMesh, cancel: &AtomicBool) -> Result<(MeshElementKind, MeshSelection), String> {
         check_cancel(cancel)?;
-        match self {
-            Self::Elements(kind, selected) if selected.fits(mesh.count(kind)) => Ok(selected),
-            Self::Reload(old, kind, selected) => selected.after_reload(kind, &old, mesh, cancel),
-            Self::Surface(count, selected, assigned) if count == mesh.faces().len() => {
-                match assigned.get() {
-                    Some(triangles) => selected.after_surface(mesh, triangles, cancel),
-                    None => Ok(selected),
-                }
+        Ok(match self {
+            Self::Elements(kind, selected) => {
+                (kind, if selected.fits(mesh.count(kind)) { selected } else { MeshSelection::default() })
             }
-            _ => Ok(MeshSelection::default()),
-        }
+            Self::Reload(old, kind, selected) => (kind, selected.after_reload(kind, &old, mesh, cancel)?),
+            Self::Surface(count, selected, assigned) => (MeshElementKind::Face, match assigned.get() {
+                _ if count != mesh.faces().len() => MeshSelection::default(),
+                Some(triangles) => selected.after_surface(mesh, triangles, cancel)?,
+                None => selected,
+            }),
+        })
     }
 }
 
@@ -297,7 +297,8 @@ fn scene_surface_selection_follows_assigned_polygons_and_mixed_unchanged_parts()
         assert_eq!(after.len(), parts);
         assert_eq!(new.faces().len(), 6);
         let receipt = Arc::new(AssignedFaces::from(mapped));
-        assert_eq!(SelectionTransfer::Surface(6, selected, receipt).restore(&new, &Default::default())?, expected);
+        assert_eq!(SelectionTransfer::Surface(6, selected, receipt).restore(&new, &Default::default())?,
+            (MeshElementKind::Face, expected));
     }
     Ok(())
 }

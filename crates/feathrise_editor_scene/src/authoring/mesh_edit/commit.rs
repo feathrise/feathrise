@@ -2,7 +2,8 @@
 
 use super::*;
 use super::session::NativeFrame;
-use super::super::{jobs::DocumentCommit, native_source::scene_surface_candidate};
+use super::super::{jobs::DocumentCommit, native_source::scene_surface_candidate, selection_geometry::SelectionGeometry};
+use crate::authoring::source_glbs::SourceGlbEdits;
 use crate::ui::{asset_preview::structure_edits, scene_source_glb::{SourceGlbReceipt, SourceGlbRequest}};
 use crate::ui::asset_preview::documents::RequestDocumentCommand;
 use crate::ui::{mesh_display::MeshDisplayRef, mesh_projection::Gesture};
@@ -59,6 +60,17 @@ impl MeshEditState {
     pub(crate) fn awaiting_file_history(&self) -> bool {
         matches!(&self.target, Some(EditTarget::Native(target)) if matches!(
             target.pending_commit.as_ref().map(|pending| &pending.receipt), Some(CommitReceipt::PendingFile(_))))
+    }
+
+    /// 松手后立即保存可能先于新实例就绪。仅把已入栈且确实落盘的那笔回执移到新基线，
+    /// 选区和画面仍须经过原有的对象、节点、姿态和实例核验。
+    pub(in crate::authoring) fn rebase_scene_commit(&mut self, saved: &SourceGlbEdits, current: &SourceGlbEdits) {
+        let Some(EditTarget::Native(target)) = &mut self.target else { return; };
+        if let Some(PendingCommit { receipt: CommitReceipt::Scene { request: None, expected }, .. }) = &mut target.pending_commit
+            && expected.same_working_copy(saved)
+        {
+            expected.clone_from(current);
+        }
     }
 }
 
@@ -251,8 +263,8 @@ impl NativeContext<'_, '_> {
                 state.selected = selected;
             }
             if let Some(mesh) = movement.visual_mesh.take() {
+                state.pivot = SelectionGeometry::from_transform(&mesh, state.kind, movement);
                 if let Some(previous) = state.world_mesh.replace(mesh) { world.retire(previous); }
-                state.pivot = None;
             }
             return Ok(true);
         }
@@ -265,7 +277,7 @@ impl NativeContext<'_, '_> {
         // 候选已经显示，松手会释放整个拖动事务。沿用相同 Arc，让标记缓存也沿用这次落点。
         state.confirmed_overlay = movement.visual_mesh.take().map(|mesh| ConfirmedOverlay {
             mesh, selection: movement.result_selection.take(),
-            origin: movement.topology.is_none().then_some(movement.visual_origin.unwrap_or(movement.origin)),
+            origin: movement.display_origin(),
         });
         Ok(true)
     }
@@ -431,6 +443,30 @@ mod tests {
             fixture::step(app, node, Vec2::ZERO);
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn only_the_saved_working_copy_can_rebase_the_pending_mesh_receipt() {
+        let (mut app, _, node) = mesh::app();
+        mesh::enter(&mut app, node);
+        start_first_change(&mut app, node, MeshEditAction::Move);
+        wait_for_confirmation(&mut app, node);
+        let session = app.world().resource::<EditorAuthoringSession>();
+        let Some(EditorCommand::SourceGlbsChanged { before, after, .. }) = session.undo.last() else { panic!() };
+        let (before, after) = (before.clone(), after.clone());
+        let path = session.draft.as_ref().unwrap().placements_path();
+        let next = after.rebase_scene(&path, "saved", None);
+        let mut state = app.world_mut().resource_mut::<MeshEditState>();
+        let expects = |state: &MeshEditState, edits: &SourceGlbEdits| {
+            let Some(EditTarget::Native(target)) = &state.target else { panic!() };
+            matches!(&target.pending_commit, Some(PendingCommit {
+                receipt: CommitReceipt::Scene { request: None, expected }, ..
+            }) if expected.same_working_copy(edits))
+        };
+        state.rebase_scene_commit(&before, &next);
+        assert!(expects(&state, &after), "过期保存不能接管下一笔确认");
+        state.rebase_scene_commit(&after, &next);
+        assert!(expects(&state, &next));
     }
 
     #[test]

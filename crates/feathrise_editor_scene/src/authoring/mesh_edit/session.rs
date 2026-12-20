@@ -294,6 +294,7 @@ impl MeshEditState {
             }),
         };
         let root = documents.ok_or("工程文件尚未就绪")?.asset_root().to_path_buf();
+        let previous = previous.unwrap_or_else(|| SelectionTransfer::Elements(self.kind, MeshSelection::default()));
         self.jobs.submit_async_cancellable(JobKind::Enter, move |cancel| async move {
             if cancel.load(Ordering::Acquire) { return Err("网格读取已取消".into()); }
             let (origin, node, scene) = match input {

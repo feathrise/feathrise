@@ -325,9 +325,10 @@ impl Interaction<'_, '_, '_> {
                         }
                     };
                     let (mesh, visual) = prepare_preview(&mut draft, mesh)?;
-                    let origin = (frozen.tool == MeshEditTool::Move).then(|| {
-                        selection_center(&mesh.vertices, &frozen.selected_vertices)
-                    }).flatten();
+                    // 直接提交的边界还需按量化后的真实坐标计算旋转、缩放结束时的支点。
+                    let origin = if frozen.topology.is_none() && (frozen.tool == MeshEditTool::Move || !projected) {
+                        selection_center_checked(&mesh.vertices, &frozen.selected_vertices, cancel)?
+                    } else { None };
                     Ok(Prepared::Motion { draft, mesh, visual, origin, selected })
                 };
                 let immediate_move = movement.topology.is_none() && movement.tool == MeshEditTool::Move
