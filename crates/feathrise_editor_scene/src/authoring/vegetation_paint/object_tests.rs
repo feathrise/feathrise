@@ -119,6 +119,7 @@ pub(crate) fn fixture() -> App {
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<VegetationBrushStroke>()
+        .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER)
         .init_resource::<TerrainGroundCursor>()
         .init_resource::<VegetationGroundCursor>()
         .init_resource::<SparseTerrainAuthoringState>()
@@ -492,7 +493,7 @@ fn continuous_grass_long_thin_stroke_advances_bounded_prefixes_without_spot_gaps
         radius: 0.05, erase: false, amount: 1.0, exposure: 0.0 });
     let mut frames = 0;
     while let Some(current) = sample {
-        sample = path::apply(current, &layer, &mut session, &mut editor, &mut stroke);
+        sample = path::apply(&feathrise_editor_surface::VEGETATION_COMPILER, current, &layer, &mut session, &mut editor, &mut stroke);
         frames += 1;
         if frames == 1 { assert!(stroke.last_world.unwrap().x < -11.0, "一帧最多推进32枚相连圆刷"); }
         assert!(frames < 100, "有界前缀必须最终排空");
@@ -631,7 +632,7 @@ fn paint_delayed_samples(samples: impl IntoIterator<Item = path::Sample>) -> Vec
     for sample in samples {
         let mut pending = Some(sample);
         while let Some(current) = pending {
-            pending = path::apply(current, &layer, &mut session, &mut editor, &mut stroke);
+            pending = path::apply(&feathrise_editor_surface::VEGETATION_COMPILER, current, &layer, &mut session, &mut editor, &mut stroke);
         }
     }
     session.draft.as_ref().unwrap().vegetation_author_densities[&layer.id].as_ref().clone()

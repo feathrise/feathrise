@@ -1,5 +1,6 @@
 //! 资产和工程目录共用快照与后台扫描入口。每个原目录会话拥有自己的工作器。
 
+pub mod browser;
 pub mod file_operations;
 mod file_selection;
 
@@ -48,6 +49,26 @@ pub enum AssetTypeFilter {
 }
 
 impl AssetTypeFilter {
+    /// 左栏和独立文件窗共用同一菜单顺序及本地化键，行号不能随入口改变。
+    pub const ALL: [Self; 9] = [
+        Self::All, Self::Asset, Self::Glb, Self::Model, Self::Animation, Self::Skeleton,
+        Self::Image, Self::Audio, Self::Video,
+    ];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::All => "project.filter.all",
+            Self::Asset => "project.filter.assets",
+            Self::Glb => "project.filter.glb",
+            Self::Model => "project.filter.models",
+            Self::Animation => "project.filter.animations",
+            Self::Skeleton => "project.filter.skeletons",
+            Self::Image => "project.filter.images",
+            Self::Audio => "project.filter.audio",
+            Self::Video => "project.filter.video",
+        }
+    }
+
     pub fn needs_glb_metadata(self) -> bool {
         matches!(self, Self::Model | Self::Animation | Self::Skeleton)
     }
@@ -78,6 +99,11 @@ pub struct DirectorySnapshot {
 impl DirectorySnapshot {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.animations.is_empty()
+    }
+
+    /// 固定栏与浮窗只在后台对过滤排序后的最终列表定位。目录或另一层的同名文件不能命中。
+    pub fn file_index(&self, relative_path: &str) -> Option<usize> {
+        self.entries.iter().position(|entry| !entry.is_directory && entry.asset_path == relative_path)
     }
 }
 
@@ -195,6 +221,7 @@ pub trait DirectoryBackend: Send + Sync {
 
 #[derive(Resource, Clone, Copy)]
 pub struct DirectoryOperations {
+    pub browse: fn(browser::BrowserRequest) -> Result<browser::BrowserSnapshot, String>,
     pub create: fn() -> Arc<dyn DirectoryBackend>,
 }
 

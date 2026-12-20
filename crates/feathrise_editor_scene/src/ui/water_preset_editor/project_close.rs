@@ -52,7 +52,8 @@ pub(crate) fn request(world: &mut World, id: u64) -> Result<(), String> {
             .ok_or("水体草稿已关闭")?;
         let mode = tab.draft.mode.clone();
         let descriptor = tab.draft.descriptor.clone();
-        super::persistence::start_upsert(&mut state, registry, &mode, descriptor, id)
+        let ops = world.resource::<feathrise_editor_water_model::WaterOperations>();
+        super::persistence::start_upsert(ops, &mut state, registry, &mode, descriptor, id)
     })
 }
 

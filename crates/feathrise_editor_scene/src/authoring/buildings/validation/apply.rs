@@ -51,6 +51,7 @@ pub(in crate::authoring::buildings) fn poll_validation(
     let operation_valid = editor.open
         && !editor.close_requested
         && !editor.new_scene_dialog_open
+        && session.building_preset_delete.as_ref() != Some(&result.request.preset.id)
         && (!session.saving || placements_locked)
         && editor.selected_scene_id.as_ref() == Some(&result.request.identity.scene_id)
         && result

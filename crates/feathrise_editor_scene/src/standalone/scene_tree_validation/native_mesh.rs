@@ -14,7 +14,7 @@ use crate::{
     components::SceneEditorViewport,
     resources::{SceneEditorState, SceneEditorViewportState},
     standalone::validation_fixture::{canvas_sampled_cursor, key_state},
-    viewport::{modes::ViewportMode, placement_move::{MoveAxis, MoveCamera, MoveInputContext}},
+    viewport::{modes::ViewportMode, placement_move::{MoveAxis, scene_move_camera, MoveInputContext}},
 };
 use bevy::{
     ecs::system::RunSystemOnce,
@@ -1176,7 +1176,7 @@ fn pick_target(world: &mut World, witness: &mut Witness) -> Result<Option<(usize
     let (layout, node) = world.query_filtered::<(&UiGlobalTransform, &ComputedNode), With<SceneEditorViewport>>()
         .single(world).map_err(|_| "场景网格验收缺少唯一画布")?;
     let (center, size, inverse_scale) = (layout.translation, node.size(), node.inverse_scale_factor());
-    let camera = MoveCamera::new(world.resource::<SceneEditorState>(),
+    let camera = scene_move_camera(world.resource::<SceneEditorState>(),
         world.resource::<SceneEditorViewportState>(), inverse_scale).ok_or("场景网格验收相机尚未就绪")?;
     let state = world.resource::<MeshEditState>();
     if witness.pick_scan.is_none() {

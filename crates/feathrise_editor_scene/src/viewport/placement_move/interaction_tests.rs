@@ -176,7 +176,7 @@ fn app_with_record(record: ScenePlacementRecord) -> (App, Entity, Entity) {
     draft.placements.placements.push(record.clone());
     let map = draft.scene_id.clone();
     let mut app = App::new();
-    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+    app.add_plugins((MinimalPlugins, AssetPlugin::default(), feathrise_editor_viewport::ViewportPlugin))
         .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(SceneEditorState {
             open: true,
@@ -276,7 +276,7 @@ pub(crate) fn install_gizmo_camera(app: &mut App) {
 }
 
 pub(crate) fn camera(app: &App) -> MoveCamera {
-    MoveCamera::new(
+    crate::viewport::placement_move::scene_move_camera(
         app.world().resource::<SceneEditorState>(),
         app.world().resource::<SceneEditorViewportState>(),
         1.0,

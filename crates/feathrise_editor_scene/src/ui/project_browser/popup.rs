@@ -152,7 +152,7 @@ pub(super) fn control(
     if let Some(open) = popup.open.as_ref() {
         let length = match &open.kind {
             PopupKind::Filter(scope) if browser.view == scope.view
-                && files.source_context() == scope.context && files.project_root() == Some(scope.root.as_path()) => super::filter::FILTERS.len(),
+                && files.source_context() == scope.context && files.project_root() == Some(scope.root.as_path()) => AssetTypeFilter::ALL.len(),
             PopupKind::Activation if project_input.is_some() => FileActivationOption::ALL.len(),
             PopupKind::Clips(source) if source.current(&browser, &catalog) && viewport.is_current(&catalog) =>
                 catalog.animation_clips(&source.path).len(),

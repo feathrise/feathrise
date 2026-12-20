@@ -11,7 +11,7 @@ use feathrise_scene_content::{
     MAX_COURTYARD_MEMBERS_PER_PRESET, ScenePlacementRecord,
 }; // 已解析规范预设、成员预算和正式记录复用场景公共协议。
 
-use super::geometry::{instantiate_preset, transform_existing_member}; // 当前副本局部修改保留在整组变换中。
+use feathrise_editor_building_model::BuildingOperations;
 use super::state::{
     CourtyardAuthoringState, OperationIdentity, OperationResult, queue_visual_sync,
 }; // 唯一任务槽和有界世界同步。
@@ -30,6 +30,7 @@ use feathrise_scene::DynamicClipmapGroundSurface; // 新副本选择转到第一
 /// 下一次视口左键冻结当前操作；UI 框选已在 Cursor 阶段独占输入。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn request_viewport(
+    ops: Res<BuildingOperations>,
     mouse: Res<ButtonInput<MouseButton>>,
     viewport: Query<&RelativeCursorPosition, With<SceneEditorViewport>>,
     mut editor: ResMut<SceneEditorState>,
@@ -144,7 +145,7 @@ pub(super) fn request_viewport(
                     .ok_or_else(|| "所选院落模板已失效".to_owned())?;
                 let (instance_id, placement_ids) =
                     next_group_ids(&mut state, &session, preset.members.len())?;
-                let records = instantiate_preset(
+                let records = (ops.instantiate_preset)(
                     preset,
                     &placement_ids,
                     &instance_id,
@@ -161,31 +162,16 @@ pub(super) fn request_viewport(
             CourtyardViewportMode::MoveGroup | CourtyardViewportMode::CopyGroup => {
                 let source = selected_group(&state, &session, &ui.selected_placement_ids)?;
                 let copy = mode == CourtyardViewportMode::CopyGroup;
-                let (instance_id, placement_ids) = if copy {
-                    let (id, ids) = next_group_ids(&mut state, &session, source.len())?;
-                    (Some(id), Some(ids))
-                } else {
-                    (None, None)
-                };
+                let copy_ids = copy.then(|| next_group_ids(&mut state, &session, source.len())).transpose()?;
                 let yaw = source[0]
                     .1
                     .courtyard
                     .as_ref()
                     .expect("选组已校验归属")
                     .yaw_degrees;
-                let records = source
-                    .iter()
-                    .enumerate()
-                    .map(|(ordinal, (_, record))| {
-                        transform_existing_member(
-                            record,
-                            instance_id.as_deref(),
-                            point,
-                            yaw,
-                            placement_ids.as_ref().map(|ids| ids[ordinal].as_str()),
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                let records = (ops.transform_group)(
+                    &source, point, yaw, copy_ids.as_ref().map(|(id, ids)| (id.as_str(), ids.as_slice())),
+                )?;
                 (
                     source,
                     records,
@@ -229,6 +215,7 @@ pub(super) fn request_viewport(
 /// 左栏整组旋转使用同一后台规则，不先修改任一建筑的可见角度。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn request_rotation(
+    ops: Res<BuildingOperations>,
     mut requests: MessageReader<CourtyardUiRequest>,
     mut editor: ResMut<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
@@ -268,10 +255,7 @@ pub(super) fn request_rotation(
             let group = source[0].1.courtyard.as_ref().expect("选组已校验归属");
             let origin = Vec3::from_array(group.origin);
             let yaw = (group.yaw_degrees + (*quarter_turns * 90) as f32).rem_euclid(360.0);
-            let candidates = source
-                .iter()
-                .map(|(_, record)| transform_existing_member(record, None, origin, yaw, None))
-                .collect::<Result<Vec<_>, _>>()?;
+            let candidates = (ops.transform_group)(&source, origin, yaw, None)?;
             submit_operation(
                 &session,
                 courtyard_registry,
@@ -736,6 +720,9 @@ fn apply_complete_batch(
     }
     let mut new_ids = BTreeSet::new(); // 最多 256 条，在当前帧只做候选内部去重。
     for (ordinal, record) in records.iter().enumerate() {
+        if record.building_preset_id.as_ref().is_some_and(|id| session.building_preset_delete.as_ref() == Some(id)) {
+            return Err("院落引用的建筑预设正在删除，请等待目录更新".into());
+        }
         record.validated_transform(&draft.scene_id, bounds)?; // 画面同步前完整复核正式变换。
         if !creates_new {
             let (index, before) = &source[ordinal];

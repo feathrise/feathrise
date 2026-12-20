@@ -46,3 +46,30 @@ pub(super) fn influence(mesh: &WorldMesh, selected: &MeshSelection, radius: f32,
     }
     Ok((mask, weights))
 }
+
+#[cfg(test)]
+mod gesture_tests {
+    use feathrise_editor_mesh_model::{tools::{MeshEditAction, Proportional}, selection::MeshSelection};
+    use std::sync::atomic::AtomicBool;
+    use bevy::math::{Mat4, Vec3};
+
+    #[test]
+    fn radius_follows_connected_world_edges_and_uses_the_closest_source() {
+        let mesh = feathrise_editor_mesh_model::geometry::native_world_mesh(&[
+            (vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0,1,2]),
+            (vec![Vec3::Z * 0.01, Vec3::Z, Vec3::Z + Vec3::X], vec![0,1,2]),
+        ], Mat4::from_scale(Vec3::new(2.0, 1.0, 1.0))).unwrap();
+        let mut settings = Proportional { enabled: true, radius: 4.0, linear: true };
+        let selected = MeshSelection::single(0);
+        let operations = crate::OPERATIONS.brush;
+        assert!(settings.influence(operations, &mesh, &selected, &AtomicBool::new(true)).is_err());
+        let (mask, weights) = settings.influence(operations, &mesh, &selected, &Default::default()).unwrap();
+        assert_eq!(mask.len(), 3);
+        assert_eq!(weights, [1.0, 0.5, 0.75, 0.0, 0.0, 0.0]);
+        settings.adjust(MeshEditAction::ToggleLinearFalloff);
+        assert_eq!(settings.influence(operations, &mesh, &selected, &Default::default()).unwrap().1[2], 0.84375);
+        settings.adjust(MeshEditAction::ProportionalRadius(false));
+        assert_eq!(settings.influence(operations, &mesh, &selected, &Default::default()).unwrap().1[1], 0.0);
+        assert_eq!(selected.len(), 1);
+    }
+}

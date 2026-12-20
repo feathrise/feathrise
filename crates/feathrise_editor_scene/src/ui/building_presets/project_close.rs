@@ -17,7 +17,7 @@ pub(crate) fn collect(
         && world
             .get_resource::<BuildingPresetRegistry>()
             .is_some_and(|registry| registry.last_error.is_some());
-    if state.write_task.is_some() || (state.adoption.is_some() && !adoption_failed) {
+    if state.delete_preflight.is_some() || state.write_task.is_some() || (state.adoption.is_some() && !adoption_failed) {
         snapshot.pending("建筑预设任务或正式目录采用尚未完成");
     }
     if state.active_field.is_some() {
@@ -52,7 +52,8 @@ pub(crate) fn request(world: &mut World, id: u64) -> Result<(), String> {
             .ok_or("建筑草稿已关闭")?;
         let mode = tab.draft.mode.clone();
         let descriptor = tab.draft.descriptor.clone();
-        super::persistence::start_upsert(&mut state, registry, &mode, descriptor, id)
+        let ops = world.resource::<feathrise_editor_building_model::BuildingOperations>();
+        super::persistence::start_upsert(ops, &mut state, registry, &mode, descriptor, id)
     })
 }
 

@@ -755,9 +755,28 @@ fn record(world: &mut World, plan: &mut Plan, stage: &str) -> Result<(), String>
     Ok(())
 }
 
+/// 运行窗口先写入 .pending.json，再原子改名。只读取已发布的视图，避免枚举后临时文件已消失。
+fn published_view_report(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|suffix| suffix.strip_suffix(".json"))
+        .is_some_and(|digest| !digest.is_empty() && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_capture_polling_ignores_the_pending_report_during_publication() {
+        for mode in ["editing", "playing"] {
+            let prefix = format!("42-9-{mode}-author-view-");
+            let base = format!("{prefix}14cda3b5bd12a58a");
+            assert!(!published_view_report(&format!("{base}.pending.json"), &prefix));
+            assert!(!published_view_report(&format!("{base}.png"), &prefix));
+            assert!(published_view_report(&format!("{base}.json"), &prefix));
+            assert!(!published_view_report(&format!("{base}.json"), "42-8-playing-author-view-"));
+        }
+    }
 
     #[test]
     fn pause_baseline_requires_a_new_editing_heartbeat_after_the_request() {

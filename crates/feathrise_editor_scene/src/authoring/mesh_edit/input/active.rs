@@ -17,8 +17,8 @@ pub(super) struct Interaction<'a, 'w, 's> {
     pub press_cursor: Option<Vec2>,
     pub pointer_over_viewport: bool,
     pub release_was_captured: bool,
-    pub snapping: feathrise_editor_core::EditorSnapSettings,
     pub modified: bool,
+    pub snapping: feathrise_editor_core::EditorSnapSettings,
     pub request: Option<MeshEditAction>,
     pub starting_while_waiting: bool,
     pub pointer_while_waiting: bool,
@@ -28,43 +28,12 @@ pub(super) struct Interaction<'a, 'w, 's> {
     pub validation_move_key: bool,
 }
 
-/// 用户切换模式时可以取消旧选区。不同等待阶段使用同一判断，重复点选当前模式保留选区。
-#[derive(Default, Clone, Copy)]
-pub(super) struct Intent {
-    pub requested_kind: Option<MeshElementKind>,
-    pub tool_change: Option<ViewportMode>,
-    pub select_all: bool,
-    pub requested_transform: Option<ViewportMode>,
-    pub resumed_transform: Option<SelectionTransform>,
-}
+pub(super) use feathrise_editor_mesh_model::gesture::Intent;
 
-impl Intent {
-    pub(super) fn read(request: Option<MeshEditAction>, keyboard: &ButtonInput<KeyCode>, modified: bool) -> Self {
-        let requested_kind = match request {
-            Some(MeshEditAction::Kind(kind)) => Some(kind),
-            _ if !modified && keyboard.just_pressed(KeyCode::Digit1) => Some(MeshElementKind::Vertex),
-            _ if !modified && keyboard.just_pressed(KeyCode::Digit2) => Some(MeshElementKind::Edge),
-            _ if !modified && keyboard.just_pressed(KeyCode::Digit3) => Some(MeshElementKind::Face),
-            _ => None,
-        };
-        let select_all = request == Some(MeshEditAction::SelectAll) || !modified && keyboard.just_pressed(KeyCode::KeyA);
-        let tool_change = match request { Some(MeshEditAction::Tool(tool)) => Some(tool), _ => None };
-        let requested_transform = [
-            (MeshEditAction::Rotate, KeyCode::KeyR, ViewportMode::Rotate),
-            (MeshEditAction::Move, KeyCode::KeyG, ViewportMode::Move),
-            (MeshEditAction::Scale, KeyCode::KeyS, ViewportMode::Scale),
-        ].into_iter().find_map(|(action, key, mode)|
-            (request == Some(action) || !modified && keyboard.just_pressed(key)).then_some(mode));
-        Self { requested_kind, select_all, tool_change, requested_transform, resumed_transform: None }
-    }
-
-    pub(super) fn changes(&self, state: &MeshEditState) -> bool {
-        self.requested_kind.is_some_and(|kind| kind != state.kind) || self.select_all || self.tool_change.is_some()
-    }
-
-    pub(super) fn apply(&self, state: &mut MeshEditState, mesh: &Arc<WorldMesh>) {
-        state.change_selection(mesh, self.requested_kind.unwrap_or(state.kind), self.select_all);
-        if let Some(tool) = self.tool_change.filter(|tool| state.supports_tool(*tool)) { state.tool = tool; }
+impl MeshEditState {
+    pub(super) fn apply_intent(&mut self, intent: Intent, mesh: &Arc<WorldMesh>) {
+        self.change_selection(mesh, intent.requested_kind.unwrap_or(self.kind), intent.select_all);
+        if let Some(tool) = intent.tool_change.filter(|tool| self.supports_tool(*tool)) { self.tool = tool; }
     }
 }
 
@@ -125,24 +94,14 @@ impl Interaction<'_, '_, '_> {
     pub(super) fn dispatch(mut self, native: &mut NativeContext, pointer: &feathrise_editor_ui::CanvasPointer,
         uv_pointer: &super::super::uv_input::Pointer, native_frame: Option<&session::NativeFrame>,
         mut intent: Intent, mut ready: Ready) {
-        let Self { ref mut request, camera, cursor, pointer_over_viewport, modified,
+        let Self { ref mut request, camera, cursor, pointer_over_viewport,
             press_cursor, release_was_captured, .. } = self;
         let (state, editor, keyboard) = (&mut *self.state, &mut *self.editor, &mut *self.keyboard);
         let mouse = &*pointer.buttons;
         let escape = keyboard.just_pressed(KeyCode::Escape)
             || (state.moving() && mouse.just_pressed(MouseButton::Right))
             || *request == Some(MeshEditAction::Cancel);
-        let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-        let topology_shortcut = [
-            (!modified, KeyCode::KeyE, MeshEditAction::Extrude),
-            (!modified, KeyCode::Delete, MeshEditAction::Shape(ShapeEdit::Delete)),
-            (!modified, KeyCode::KeyM, MeshEditAction::Shape(ShapeEdit::Merge)),
-            (!modified, KeyCode::KeyF, MeshEditAction::Shape(ShapeEdit::Fill)),
-            (!modified, KeyCode::KeyI, MeshEditAction::Inset),
-            (!modified, KeyCode::KeyK, MeshEditAction::Knife),
-            (control, KeyCode::KeyB, MeshEditAction::Bevel),
-            (control, KeyCode::KeyR, MeshEditAction::LoopCut),
-        ].into_iter().find_map(|(enabled, key, action)| (enabled && keyboard.just_pressed(key)).then_some(action));
+        let topology_shortcut = intent.topology_shortcut;
         let viewport_cursor = cursor.filter(|_| pointer_over_viewport);
         if state.jobs.waiting() == Some(JobKind::SelectionGeometry) || matches!(ready, Some((JobKind::SelectionGeometry, _))) {
             // 普通点选替换旧请求。Shift 依赖前一笔的结果，后续变换必须等所有点击都已应用。
@@ -155,7 +114,7 @@ impl Interaction<'_, '_, '_> {
                 new_pick = None;
             }
             let cancel = escape || mouse.any_just_pressed([MouseButton::Middle, MouseButton::Right]);
-            if cancel || intent.changes(state) || new_pick.is_some() {
+            if cancel || intent.changes(state.kind) || new_pick.is_some() {
                 state.cancel_selection();
                 ready = None;
                 if cancel {
@@ -187,8 +146,8 @@ impl Interaction<'_, '_, '_> {
                         editor.status = "视口已变化，已取消等待中的变换".into();
                         return;
                     }
-                    let confirm = confirm_input(*request, keyboard, mouse, false, pointer_over_viewport && !release_was_captured);
-                    capture_deferred_input(keyboard, &mut start.constraint, &mut start.confirmation, viewport_cursor, confirm);
+                    let confirm = (self.ops.input.confirm)(*request, keyboard, mouse, false, pointer_over_viewport && !release_was_captured);
+                    (self.ops.input.capture)(keyboard, &mut start.constraint, &mut start.confirmation, viewport_cursor, confirm);
                 } else if let Some(next) = request.or(topology_shortcut.filter(|_| !uv)) {
                     pending.action = Some(next);
                 }
@@ -228,7 +187,7 @@ impl Interaction<'_, '_, '_> {
                     }
                     if let Prepared::PaintSample(source, color) = prepared { return state.accept_sample(&source, color); }
                     let Prepared::Texture(bytes) = prepared else { return Err("贴图任务已失效".into()); };
-                    state.surface_action(MeshSurfaceAction::Texture, Some(bytes), self.session, native.documents.as_deref(), None)
+                    state.surface_action(self.ops.surface, MeshSurfaceAction::Texture, Some(bytes), self.session, native.documents.as_deref(), None)
                         .map(String::from)
                 }).unwrap_or_else(|reason| reason);
             }

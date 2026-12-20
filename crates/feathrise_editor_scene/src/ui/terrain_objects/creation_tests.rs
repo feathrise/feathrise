@@ -1,5 +1,6 @@
 //! 创建后端边界、平面规格、即时禁用和公共数值框真实输入回归，不写入项目场景资产。
 use super::*;
+use feathrise_scene_content::SparseHeightSpec;
 use crate::{
     authoring::EditorAuthoringSession,
     resources::SceneEditorState,
@@ -458,6 +459,7 @@ fn creation_spacing_invalid_direct_request_never_starts_background_or_history() 
                     &mut editor,
                     &mut state,
                     Mutation::Add(SceneTerrainKind::SparseClipmap),
+                    Some(&feathrise_editor_surface::TERRAIN_TOOLS),
                 );
                 assert!(state.pending.is_none());
                 assert_eq!(session.next_serial, serial);

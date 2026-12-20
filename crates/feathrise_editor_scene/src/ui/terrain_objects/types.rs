@@ -2,10 +2,10 @@
 
 use bevy::tasks::Task;
 use feathrise_scene_content::{
-    SceneId, SceneTerrainCollection, SceneTerrainKind, SceneTerrainObject, TerrainId,
-    TerrainObjectTransform,
+    SceneId, SceneTerrainCollection, SceneTerrainKind, TerrainId,
 };
-use std::sync::Arc;
+pub(crate) use feathrise_editor_surface_model::terrain::Mutation;
+pub(super) use feathrise_editor_surface_model::terrain::Prepared;
 
 /// 创建面板的来源与放置方式只影响下一次添加，不借用当前所选对象的类型。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,12 +71,9 @@ pub(super) struct NumericTarget {
     pub creation_scope: Option<(CreationSource, CreationPlacementMode)>,
 }
 
-pub(crate) enum Mutation {
-    StitchNearest(TerrainId, std::collections::BTreeSet<TerrainId>),
-    Unstitch(TerrainId),
-    Enabled(TerrainId, bool),
-    Rename(TerrainId, String),
-    LodPolicy(TerrainId, Option<feathrise_scene_content::MeshLodPolicy>),
+/// 雕刻和体素场输入含运行时查询快照，先由场景准备新作者源，再交给同一集合事务。
+pub(crate) enum TerrainRequest {
+    Edit(Mutation),
     Brush(
         TerrainId,
         crate::authoring::terrain_editing::ObjectBrushInput,
@@ -86,22 +83,12 @@ pub(crate) enum Mutation {
         TerrainId,
         crate::authoring::terrain_editing::NativeFieldInput,
     ),
-    Transform(TerrainId, TerrainObjectTransform),
-    Add(SceneTerrainKind),
-    Remove(TerrainId),
-    Value(TerrainId, usize, f32, bool),
-    AddLod(TerrainId, bool),
-    /// 删除提交时冻结的真实层下标，不把列表选中项默认为末层。
-    RemoveLod(TerrainId, bool, usize),
 }
 
-pub(super) struct Prepared {
-    pub stitch_bytes:usize,
-    /// 相等性比较只在worker进行，主线程不扫描整个对象列表。
-    pub changed: bool,
-    pub objects: Arc<[SceneTerrainObject]>,
-    pub selected: Option<TerrainId>,
-    pub selected_index: Option<usize>,
+impl From<Mutation> for TerrainRequest {
+    fn from(mutation: Mutation) -> Self {
+        Self::Edit(mutation)
+    }
 }
 
 pub(super) enum LodNavigation {

@@ -1,114 +1,17 @@
 //! 编辑元素、操作工具、动态选区与单次变换的冻结身份。
 
 use super::{mesh_geometry::WorldMesh, native_source::{NativeOrigin, NativeSource}, selection::MeshSelection};
-use feathrise_editor_mesh_model::{SubdivisionCorner, SubdivisionOptions};
-use crate::viewport::{modes::ViewportMode, placement_move::{MoveCamera, MoveHandle}};
+use crate::viewport::{modes::ViewportMode, placement_move::MoveCamera};
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneBoundaryPath, SceneId, ScenePlacementRecord};
 use std::sync::Arc;
 
-pub(crate) use feathrise_editor_mesh_model::{JoinCounts, MeshElementKind, ShapeEdit, brush::SculptTip};
+pub(crate) use feathrise_editor_mesh_model::{JoinCounts, MeshElementKind, ShapeEdit};
+#[cfg(any(test, feature = "validation"))]
+pub(crate) use feathrise_editor_mesh_model::brush::SculptTip;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MeshEditAction {
-    Toggle,
-    Kind(MeshElementKind),
-    Tool(ViewportMode),
-    Move,
-    Rotate,
-    Scale,
-    BoxSelect,
-    Extrude,
-    Shape(ShapeEdit),
-    ToggleSymmetry,
-    ToggleProportional,
-    ProportionalRadius(bool),
-    ToggleLinearFalloff,
-    Sculpt(SculptAction),
-    Inset,
-    Bevel,
-    LoopCut,
-    SelectLoop { ring: bool },
-    Slide,
-    Inspect,
-    SelectIssue(super::quality::Issue),
-    Modifier(ModifierAction),
-    AdjustParameter(i8),
-    PointerParameter,
-    Knife,
-    Subdivide,
-    JoinTriangles,
-    JoinAngle(u8),
-    SubdivisionCutsDelta(i8),
-    SubdivisionCorner(SubdivisionCorner),
-    ToggleSubdivisionNgons,
-    Surface(MeshSurfaceAction),
-    SelectAll,
-    Cancel,
-    Confirm,
-}
-
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UvMode {
-    #[default]
-    Island,
-    Face,
-    Edge,
-    Move,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UvAction {
-    Expand,
-    Mode(UvMode),
-    Fit,
-    Zoom(i8),
-    Mark(bool),
-    UnwrapSeams,
-    Pack,
-    CommitMove,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MeshSurfaceAction {
-    Uv(UvAction),
-    Check(UvCheck),
-    Nodes(super::NodeAction),
-    Paint(PaintAction),
-    Toggle,
-    Unwrap,
-    Translate(i8, i8),
-    Rotate(i8),
-    Scale(i8),
-    StepMaterial(i8),
-    Palette,
-    Color(usize),
-    NewMaterial,
-    Assign,
-    Texture,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UvCheck {
-    Toggle,
-    Overlap,
-    Stretch,
-    Collapsed,
-    Missing,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum PaintAction {
-    Toggle,
-    #[default]
-    Brush,
-    Erase,
-    Fill,
-    Sample,
-    Radius(i8),
-    Mirror,
-    Blank,
-}
+pub(crate) use feathrise_editor_mesh_model::tools::*;
+pub(super) use feathrise_editor_mesh_model::gesture::{Gesture, MoveConfirmation, handle_constraint};
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MeshEditTool;
 
@@ -270,141 +173,25 @@ pub(super) struct WaitingSourcePick {
     pub serial: u64,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct MoveConfirmation {
-    pub cursor: Option<Vec2>,
-    pub control: bool,
-}
-
 #[derive(Clone)]
 pub(super) struct ElementMove {
+    pub gesture: Gesture,
     pub before: MeshDraft,
     pub preview: MeshDraft,
-    pub selected_vertices: MeshSelection,
-    pub selected_elements: MeshSelection,
-    pub symmetry_x: bool,
-    pub proportional: Proportional,
-    pub origin: Vec3,
-    pub start_cursor: Option<Vec2>, // 从工具栏开始时，首次真实视口指针才绑定起点，防止模型跳到按钮处。
-    pub camera: MoveCamera,
-    pub constraint: MoveConstraint,
-    pub handle: Option<MoveHandle>, // 捕获的共用手柄身份，包含平面约束。
-    pub tool: MeshEditTool,
-    pub topology: Option<TopologyOperation>,
-    /// 微调键锁住阈值或滑移比例，指针移向确认按钮时不继续改变几何。
-    pub parameter: Option<f32>,
-    /// 手柄捕获到释放时提交；G/R/S及拓扑预览采用一次点击或Enter确认的模态操作。
-    pub dragging: bool,
-    pub valid: bool,
-    pub snapping: feathrise_editor_core::EditorSnapSettings,
     pub visual_mesh: Option<Arc<WorldMesh>>,
     pub visual_origin: Option<Vec3>,
     pub result_selection: Option<(MeshElementKind, MeshSelection)>,
-    /// 仅在后台候选被采用时更新，旧画面可稳定显示到下一份候选完成。
+    /// 画面回执与同一份候选一起采用。
     pub surface_ticket: u64,
-    pub last_input: Option<(Vec2, bool, MoveConstraint)>,
-    pub confirm_pending: bool,
-    /// 快速拖动或等待来源校验时，先保存释放落点，下一次计算仍使用该位置与吸附状态。
-    pub confirmation: Option<MoveConfirmation>,
-    /// 仅等待来源事件的初始按键使用；已有手势的常规等待仍沿用原确认流程。
+    /// 仅在等待来源校验时保留最初的按键和选择。
     pub waiting_source: Option<WaitingSourceStart>,
 }
 
 impl ElementMove {
     /// 拖动和松手后的交接画面共用同一支点。拓扑预览没有变换手柄。
     pub fn display_origin(&self) -> Option<Vec3> {
-        if self.topology.is_some() { return None; }
-        if self.tool == MeshEditTool::Move { self.visual_origin.or(Some(self.origin)) } else { Some(self.origin) }
-    }
-
-    pub fn active_handle(&self) -> Option<MoveHandle> {
-        self.handle.filter(|handle| handle_constraint(*handle) == self.constraint)
-    }
-}
-
-pub(super) fn handle_constraint(handle: MoveHandle) -> MoveConstraint {
-    match handle {
-        MoveHandle::Axis(axis) | MoveHandle::AxisScale(axis) =>
-            [MoveConstraint::X, MoveConstraint::Y, MoveConstraint::Z][axis.index()],
-        MoveHandle::AnimationRotation(constraint) => constraint,
-        _ => MoveConstraint::View,
-    }
-}
-
-/// 比例编辑按相连边的世界距离衰减，每次手势启动时冻结本次参数。
-#[derive(Clone, Copy)]
-pub(crate) struct Proportional {
-    pub enabled: bool,
-    pub radius: f32,
-    pub linear: bool,
-}
-
-impl Default for Proportional {
-    fn default() -> Self { Self { enabled: false, radius: 1.0, linear: false } }
-}
-
-/// 增减细分级数和镜像开关都以原始控制网格为基准，只有显式应用才固化几何。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ModifierAction { Mirror, Subdivision(i8), ToggleBase, Apply, Remove }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SculptAction {
-    Toggle, Exit, Tip(SculptTip), Radius(bool), Strength(bool), Mask,
-}
-
-/// 半径统一使用逻辑像素，强度以百分比显示。手势中冻结按下时的工具、修饰键和遮罩。
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct SculptBrush {
-    pub active: Option<SculptTip>,
-    pub radius: f32,
-    pub strength: u8,
-    pub mask: bool,
-}
-
-impl Default for SculptBrush {
-    fn default() -> Self { Self { active: None, radius: 64.0, strength: 25, mask: false } }
-}
-
-/// 预览统计由后台针对冻结选区生成。滑块换代时清空旧计数，避免把旧候选当成当前角度的结果。
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct QuadPreview {
-    pub degrees: u8,
-    pub counts: Option<JoinCounts>,
-}
-
-impl Default for QuadPreview {
-    fn default() -> Self { Self { degrees: 15, counts: None } }
-}
-
-/// 拓扑操作与原变换共享冻结记录和一次提交；拖动期间绝不把半成品写入作者场景。
-#[derive(Debug, Clone, Copy)]
-pub(super) enum TopologyOperation {
-    Sculpt(SculptBrush),
-    Extrude { normal: Vec3 },
-    Shape(ShapeEdit),
-    Inset,
-    Bevel,
-    LoopCut,
-    Slide,
-    Knife,
-    Subdivide(SubdivisionOptions),
-    JoinTriangles(QuadPreview),
-}
-
-impl TopologyOperation {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Sculpt(_) => "雕刻",
-            Self::Extrude { .. } => "挤出",
-            Self::Shape(edit) => edit.label(),
-            Self::Inset => "内插面",
-            Self::Bevel => "倒角",
-            Self::LoopCut => "环切",
-            Self::Slide => "边环滑移",
-            Self::Knife => "切割",
-            Self::Subdivide(_) => "细分",
-            Self::JoinTriangles(_) => "三角面转四边面",
-        }
+        if self.gesture.topology.is_some() { return None; }
+        if self.gesture.tool == MeshEditTool::Move { self.visual_origin.or(Some(self.gesture.origin)) } else { Some(self.gesture.origin) }
     }
 }
 

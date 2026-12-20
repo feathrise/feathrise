@@ -3,11 +3,8 @@
 use feathrise_editor_core::PresetWorkspaceState;
 use feathrise_editor_ui::UiInteraction;
 use super::super::{components::*, constants::*, resources::*, types::*};
-use super::{
-    control,
-    math::{self, OverviewMetrics},
-    raster, systems,
-};
+use super::{control,systems};
+use feathrise_editor_documents_model::visuals::minimap::{MinimapKey, MinimapResult};
 use bevy::{
     prelude::*,
     text::{EditableText, TextLayoutInfo},
@@ -48,7 +45,7 @@ fn fixture() -> (App, Entity, Entity, Entity) {
     use crate::{resources::*, ui::vegetation_preset_editor::*};
     let doc = document();
     let mut app = App::new();
-    app.insert_resource(feathrise_editor_documents::content_operations());
+    app.add_plugins(feathrise_editor_documents::DocumentsEditorPlugin);
     app.add_plugins(MinimalPlugins)
         .add_message::<bevy::input::mouse::MouseWheel>()
         .init_resource::<ButtonInput<MouseButton>>()
@@ -122,53 +119,6 @@ fn fixture() -> (App, Entity, Entity, Entity) {
 }
 
 #[test]
-fn minimap_scenes_long_document_and_minimum_thumb_to_exact_endpoints() {
-    let metrics = OverviewMetrics::new(
-        Vec2::new(500.0, 100_000.0),
-        Vec2::new(500.0, 300.0),
-        Vec2::new(96.0, 600.0),
-        99_700.0,
-        2.0,
-    )
-    .unwrap();
-    assert_eq!(metrics.thumb_height, 24.0);
-    assert_eq!(metrics.thumb_top + metrics.thumb_height, 600.0);
-    assert_eq!(metrics.scroll_for_top(-1.0), 0.0);
-    assert_eq!(metrics.scroll_for_top(600.0), 99_700.0);
-    assert!((metrics.scroll_for_top(288.0) - 49_850.0).abs() < 0.01);
-}
-
-#[test]
-fn minimap_short_document_does_not_stretch_or_scroll() {
-    let metrics = OverviewMetrics::new(
-        Vec2::new(500.0, 100.0),
-        Vec2::new(500.0, 300.0),
-        Vec2::new(96.0, 600.0),
-        0.0,
-        1.0,
-    )
-    .unwrap();
-    assert!((metrics.height - 19.2).abs() < 0.01);
-    assert_eq!(metrics.thumb_height, metrics.height);
-    assert_eq!(metrics.scroll_for_top(600.0), 0.0);
-}
-
-#[test]
-fn minimap_rejects_missing_and_nonfinite_layout() {
-    for extent in [
-        Vec2::ZERO,
-        Vec2::new(f32::NAN, 100.0),
-        Vec2::new(100.0, f32::INFINITY),
-    ] {
-        assert!(
-            OverviewMetrics::new(extent, Vec2::splat(100.0), Vec2::splat(100.0), 0.0, 1.0)
-                .is_none()
-        );
-    }
-    assert!(math::mark(Vec2::splat(10.0), Vec2::ZERO, Vec2::splat(100.0)).is_none());
-}
-
-#[test]
 fn minimap_empty_document_finishes_with_a_transparent_outline() {
     let (mut app, source, _, _) = fixture();
     app.add_systems(Update, systems::update_outline);
@@ -181,15 +131,6 @@ fn minimap_empty_document_finishes_with_a_transparent_outline() {
         .get_mut::<TextLayoutInfo>(source)
         .unwrap()
         .size = Vec2::new(0.0, 18.0);
-    let metrics = OverviewMetrics::new(
-        Vec2::new(0.0, 18.0),
-        Vec2::new(500.0, 300.0),
-        Vec2::new(96.0, 600.0),
-        0.0,
-        1.0,
-    )
-    .unwrap();
-    assert_eq!(metrics.maximum, 0.0);
     for _ in 0..100 {
         app.update();
         if app
@@ -214,33 +155,6 @@ fn minimap_empty_document_finishes_with_a_transparent_outline() {
         .get(&picture.image)
         .unwrap();
     assert!(image.data.as_ref().unwrap().iter().all(|value| *value == 0));
-}
-
-#[test]
-fn minimap_raster_keeps_indentation_and_transparent_gaps() {
-    let mark = math::mark(
-        Vec2::new(250.0, 50.0),
-        Vec2::new(100.0, 10.0),
-        Vec2::new(500.0, 100.0),
-    )
-    .unwrap();
-    assert!(mark.min[0] > 30);
-    let key = MinimapKey {
-        source: Entity::PLACEHOLDER,
-        document: document().source_key(),
-        revision: 0,
-        extent: Vec2::new(500.0, 100.0),
-        view_width: 500.0,
-        glyphs: 1,
-    };
-    let result = raster::rasterize(key, vec![mark], [160, 150, 140, 255]);
-    assert_eq!(
-        result.pixels.len(),
-        (MINIMAP_WIDTH * MINIMAP_HEIGHT * 4) as usize
-    );
-    assert_eq!(&result.pixels[..4], &[0, 0, 0, 0]);
-    let offset = (512 * MINIMAP_WIDTH as usize + 48) * 4;
-    assert_eq!(&result.pixels[offset..offset + 4], &[160, 150, 140, 255]);
 }
 
 #[test]
@@ -397,8 +311,8 @@ fn minimap_click_drag_outside_and_release_preserve_caret_and_draft() {
 
 #[test]
 fn minimap_drag_cancels_on_focus_loss_modal_hide_and_document_change() {
-    for cancel in 0..4 {
-        let (mut app, _, _, window) = fixture();
+    for cancel in 0..5 {
+        let (mut app, _, rail, window) = fixture();
         app.add_systems(Update, control::handle_input);
         app.world_mut()
             .resource_mut::<ButtonInput<MouseButton>>()
@@ -418,6 +332,10 @@ fn minimap_drag_cancels_on_focus_loss_modal_hide_and_document_change() {
                     .new_scene_dialog_open = true
             }
             2 => app.world_mut().resource_mut::<DocumentMinimapState>().shown = false,
+            3 => {
+                // 轨道重建中只剩几何节点，缺少交互的旧轨道必须归还拖动所有权。
+                app.world_mut().entity_mut(rail).remove::<UiInteraction>();
+            }
             _ => {
                 app.world_mut()
                     .resource_mut::<DocumentState>()
@@ -646,7 +564,7 @@ fn minimap_hidden_late_task_keeps_slot_and_rejects_old_document() {
     app.world_mut().resource_mut::<DocumentMinimapState>().task =
         Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
             receiver.recv().unwrap();
-            raster::rasterize(key, vec![], [0; 4])
+            MinimapResult { key, pixels: vec![0; (MINIMAP_WIDTH * MINIMAP_HEIGHT * 4) as usize] }
         }));
     app.world_mut().resource_mut::<DocumentMinimapState>().shown = false;
     app.update();

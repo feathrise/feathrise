@@ -221,7 +221,7 @@ fn page(
         .init_resource::<BuildingPlacementControls>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>()
-        .add_plugins(EditorUiPlugin);
+        .add_plugins((EditorUiPlugin, feathrise_editor_building::BuildingEditorPlugin));
     app.add_systems(
         Update,
         (
@@ -954,7 +954,7 @@ fn header_badges_diagnostics_and_button_styles_keep_busy_and_dirty_close_protect
     );
     {
         let mut state = world.resource_mut::<BuildingPresetEditorState>();
-        state.adoption = Some(BuildingCatalogAdoption {
+        state.adoption = Some(BuildingCatalogWriteResult {
             baseline_revision: 1,
             preset_id: "house-a".into(),
             deleted: false,

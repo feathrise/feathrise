@@ -40,10 +40,10 @@ fn displayed(world: &World) -> Option<(&[[f32; 2]], bool)> {
 
 pub(super) fn ready(world: &World, run: &Run, offset: usize) -> bool {
     let animation = world.resource::<AnimationEditorState>();
-    !animation.busy() && world.resource::<MeshEditState>().input_ready()
+    !animation.busy()
         && animation.sessions.get(&run.assets.join(PATH)).is_some_and(|session| {
             session.cursor == run.author.mesh_cursor + 2 + offset
-                && modeling_document_ready(world, &session.document)
+                && modeling_document_ready(world, session)
         })
 }
 

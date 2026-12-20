@@ -62,7 +62,7 @@ fn begin_preview(app: &mut App, node: Entity) {
     fixture::step(app, node, Vec2::new(0.03, 0.01));
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().expect("实际Move输入必须持有元素手势");
-    assert!(movement.valid);
+    assert!(movement.gesture.valid);
     assert!(movement.preview.change.is_some());
     assert!(movement.visual_mesh.is_some());
     assert!(state.wall_preview.is_none(), "普通网格不能走空气墙的临时显示");

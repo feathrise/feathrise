@@ -131,7 +131,7 @@ pub(crate) fn validation_animation_drag_points(
     let (_, record) = super::input::selected_record(editor, session, browser, world.resource::<LayerCandidateState>(), viewport)?;
     let pose = world.resource::<Workbench>().pose_for(record, scene)?;
     let origin = Vec3::from_array(pose.translation);
-    let camera = MoveCamera::new(editor, viewport, node_scale)?;
+    let camera = crate::viewport::placement_move::scene_move_camera(editor, viewport, node_scale)?;
     let inside = |p: Vec2| p.abs().max_element() < 0.49;
     match mode {
         ViewportMode::Move => {

@@ -236,7 +236,7 @@ fn tick(app: &mut App) {
         .clear();
 }
 fn camera(app: &App) -> MoveCamera {
-    MoveCamera::new(
+    crate::viewport::placement_move::scene_move_camera(
         app.world().resource::<SceneEditorState>(),
         app.world().resource::<SceneEditorViewportState>(),
         1.,

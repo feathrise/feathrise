@@ -1,5 +1,6 @@
 //! 水体标量接入编辑器多功能数值框。公共控件负责键盘、左右拖动与灵敏度，本文只适配草稿。
-use super::{WaterNumericField, fields::{commit_field, number, range}, types::*};
+use feathrise_editor_water_model::WaterOperations;
+use super::{WaterNumericField, fields::{number, range}, types::*};
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::resources::SceneEditorState;
 use crate::ui::preset_numeric::{self, Fields, InputGate};
@@ -23,6 +24,7 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, tab:
 
 /// 松手/回车只提交所属标签的字段。手势中读取公共控件的候选，让样品即时更新，Esc 恢复原稿。
 pub(super) fn read_inputs(
+    ops: Res<WaterOperations>,
     mut commits: MessageReader<NumericInputCommitted>,
     fields: Query<(&WaterNumericField, &NumericInputEditState, &NumericInputValue), Without<NumericInputDisabled>>,
     owners: (Res<ActiveNumericInput>, Res<ActiveNumericInputScrub>),
@@ -46,7 +48,7 @@ pub(super) fn read_inputs(
         if active != PresetWorkspaceTab::Water(binding.tab) { continue; }
         if event.outcome == NumericInputCommitOutcome::Accepted && (event.changed || event.edited)
             && let NumericValue::F32(value) = event.value && let Some(draft) = state.active_draft_mut(active)
-            && let Err(error) = commit_field(&mut draft.descriptor, binding.field, &value.to_string()) {
+            && let Err(error) = (ops.commit_field)(&mut draft.descriptor, binding.field, &value.to_string()) {
             state.status = error;
         }
         if state.active_field == Some(binding.field) {
@@ -64,7 +66,7 @@ pub(super) fn read_inputs(
     if state.active_field == Some(WaterPresetField::Label) {
         let name = state.input_buffer.clone();
         if let Some(draft) = state.active_draft_mut(active)
-            && let Err(error) = commit_field(&mut draft.descriptor, WaterPresetField::Label, &name) {
+            && let Err(error) = (ops.commit_field)(&mut draft.descriptor, WaterPresetField::Label, &name) {
             state.status = error;
             return;
         }

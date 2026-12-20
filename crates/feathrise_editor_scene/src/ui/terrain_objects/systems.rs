@@ -72,14 +72,21 @@ pub(crate) fn start(
     session: &mut EditorAuthoringSession,
     editor: &mut SceneEditorState,
     state: &mut TerrainObjectsEditorState,
-    mutation: Mutation,
+    request: impl Into<TerrainRequest>,
+    tools: Option<&feathrise_editor_surface_model::terrain::TerrainTools>,
 ) {
     if !enabled(editor, session, state) {
         return;
     }
+    use TerrainRequest::{Brush, Edit, Field};
+    let Some(&tools) = tools else {
+        editor.status = "地形编辑插件尚未安装".into();
+        return;
+    };
+    let request = request.into();
     // 创建按钮和外部调用共用预检；不让明确无效的规格占用后台槽，也不静默放粗源格距。
-    let creation_kind = match &mutation {
-        Mutation::Add(kind) => Some(*kind),
+    let creation_kind = match &request {
+        Edit(Mutation::Add(kind)) => Some(*kind),
         _ => None,
     };
     if let Some(kind) = creation_kind {
@@ -88,37 +95,33 @@ pub(crate) fn start(
             return;
         }
     }
-    if matches!(&mutation,Mutation::StitchNearest(..)) && (session.sparse_terrain_dirty || session.draft.as_ref().is_some_and(|d|d.terrain_dirty)) {
+    if matches!(&request,Edit(Mutation::StitchNearest(..))) && (session.sparse_terrain_dirty || session.draft.as_ref().is_some_and(|d|d.terrain_dirty)) {
         editor.status="请先保存高度编辑，再从完整作者版本建立拼接".into();return;
     }
-    let target = match &mutation {
-        Mutation::StitchNearest(id, _) | Mutation::Unstitch(id) => Some(id.clone()),
-        Mutation::Enabled(id, _)
-        | Mutation::Rename(id, _)
-        | Mutation::LodPolicy(id, _)
-        | Mutation::Brush(id, _)
-        | Mutation::Field(id, _)
-        | Mutation::Transform(id, _)
-        | Mutation::Remove(id)
-        | Mutation::Value(id, ..)
-        | Mutation::AddLod(id, _)
-        | Mutation::RemoveLod(id, ..) => Some(id.clone()),
-        Mutation::Add(_) => None,
+    let target = match &request {
+        Brush(id, _) | Field(id, _) => Some(id.clone()),
+        Edit(Mutation::StitchNearest(id, _) | Mutation::Unstitch(id)
+            | Mutation::Enabled(id, _) | Mutation::Rename(id, _)
+            | Mutation::LodPolicy(id, _) | Mutation::Replace(id, _)
+            | Mutation::Transform(id, _) | Mutation::Remove(id)
+            | Mutation::Value(id, ..) | Mutation::AddLod(id, _)
+            | Mutation::RemoveLod(id, ..)) => Some(id.clone()),
+        Edit(Mutation::Add(_)) => None,
     };
     if target.as_ref().is_some_and(|id| state.locked.contains(id)) {
         editor.status = "所选网格已锁定；解锁后可以修改".into();
         return;
     }
-    if matches!(&mutation,Mutation::Unstitch(_)) && selected(session,state).is_some_and(|o|o.clipmap_stitches.iter().any(|s|state.locked.contains(&s.peer))) {
+    if matches!(&request,Edit(Mutation::Unstitch(_))) && selected(session,state).is_some_and(|o|o.clipmap_stitches.iter().any(|s|state.locked.contains(&s.peer))) {
         editor.status="拼接另一侧已锁定，请先解锁后解除关系".into();return;
     }
-    let affects_terrain = !matches!(&mutation, Mutation::Rename(_, _));
+    let affects_terrain = !matches!(&request, Edit(Mutation::Rename(_, _)));
     let draft = session.draft.as_ref().unwrap();
 
     if target.as_ref() == Some(&feathrise_scene_content::TerrainId::legacy())
         && matches!(
-            &mutation,
-            Mutation::Brush(_, _) | Mutation::Value(_, 7, _, _)
+            &request,
+            Brush(_, _) | Edit(Mutation::Value(_, 7, _, _))
         )
         && (draft.terrain_dirty || session.sparse_terrain_dirty)
     {
@@ -131,21 +134,21 @@ pub(crate) fn start(
     let map = draft.scene_id.clone();
     let creation = creation_kind.map_or(state.creation, |kind| super::creation::normalized(kind, state.creation));
     let revision = session.revision;
-    let stroke = match &mutation {
-        Mutation::Brush(_, input) => Some(input.stroke),
-        Mutation::Field(_, input) => Some(input.stroke),
+    let stroke = match &request {
+        Brush(_, input) => Some(input.stroke),
+        Field(_, input) => Some(input.stroke),
         _ => None,
     };
-    let lod_navigation = match &mutation {
-        Mutation::AddLod(_, display) => Some(LodNavigation::Added { display: *display }),
-        Mutation::RemoveLod(_, display, index) => Some(LodNavigation::Removed { display: *display, index: *index }),
+    let lod_navigation = match &request {
+        Edit(Mutation::AddLod(_, display)) => Some(LodNavigation::Added { display: *display }),
+        Edit(Mutation::RemoveLod(_, display, index)) => Some(LodNavigation::Removed { display: *display, index: *index }),
         _ => None,
     };
     session.next_serial = session.next_serial.wrapping_add(1);
     let serial = session.next_serial;
     state.pending = Some(Pending {
-        preview_stitch:matches!(&mutation,Mutation::StitchNearest(..)),
-        stitching:matches!(&mutation,Mutation::StitchNearest(..)|Mutation::Unstitch(_)),
+        preview_stitch:matches!(&request,Edit(Mutation::StitchNearest(..))),
+        stitching:matches!(&request,Edit(Mutation::StitchNearest(..))|Edit(Mutation::Unstitch(_))),
         stroke,
         target,
         affects_terrain,
@@ -153,14 +156,17 @@ pub(crate) fn start(
         scene_id: map,
         revision,
         before,
-        task: IoTaskPool::get().spawn(super::jobs::prepare(
-            owner, objects, mutation, creation, serial,
-        )),
+        task: IoTaskPool::get().spawn(async move {
+            super::jobs::prepare_at(
+                crate::authoring::workspace_asset_root(), owner, objects, request, creation, serial, tools,
+            ).await
+        }),
     });
     editor.status = "正在后台准备网格；完整校验后采用".into();
 }
 
 pub(super) fn input(
+    tools: Option<Res<feathrise_editor_surface_model::terrain::TerrainTools>>,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut state: ResMut<TerrainObjectsEditorState>,
@@ -327,7 +333,7 @@ pub(super) fn input(
             Action::Rename => None, // 名称由独立绑定器核对场景、对象和输入法状态后提交。
         };
         if let Some(mutation) = mutation {
-            start(&mut session, &mut editor, &mut state, mutation);
+            start(&mut session, &mut editor, &mut state, mutation, tools.as_deref());
             break;
         }
     }

@@ -107,6 +107,7 @@ fn page() -> (App, Entity) {
         )
             .chain(),
     );
+    app.add_plugins(feathrise_editor_building::BuildingEditorPlugin);
     crate::ui::building_presets::install(&mut app);
     crate::ui::courtyard::install(&mut app);
     super::install(&mut app);

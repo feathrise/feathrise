@@ -1,16 +1,33 @@
-//! 三种网格编辑入口共用的建模算法。宿主只注册计算能力，场景仍独占输入、预览与历史。
+//! 三种网格编辑入口共用的建模算法。宿主注册交互、预览和计算能力，场景适配文档与历史。
 mod brush;
+pub mod overlay;
+mod render;
+mod surface;
+mod toolbar;
+mod input;
 mod loops;
 mod proportional;
+mod preview;
+pub mod symmetry;
 mod quality;
 mod sculpt;
 mod topology_ops;
 mod transform;
 
+#[cfg(feature = "test-support")]
+pub use surface::test_support;
+
 use bevy::prelude::{App, Plugin};
 use feathrise_editor_mesh_model::{MeshOperations, TopologyOperations};
 
 pub const OPERATIONS: MeshOperations = MeshOperations {
+    input: &input::INPUT,
+    surface: &surface::SURFACE,
+    markers: overlay::build,
+    draw: render::draw,
+    brush_cursor: render::brush,
+    toolbar: &toolbar::TOOLBAR,
+    preview: preview::pointer_preview,
     transform: transform::native_positions,
     brush: &brush::BRUSH,
     check: quality::check,

@@ -1,307 +1,37 @@
 //! 对象与点/边/面编辑的原生视口工具栏；按钮只发布编辑意图，几何事务由网格编辑域统一处理。
 
 use feathrise_editor_ui::UiInteraction;
-use feathrise_editor_ui::InteractionButton;
 use bevy::prelude::*;
 use bevy::ui::{FocusPolicy, RelativeCursorPosition};
 use feathrise_editor_ui::{EditorButtonClick, EditorChecked};
-use feathrise_editor_ui::localization::{EditorLocale, editor_label};
+use feathrise_editor_ui::localization::EditorLocale;
 
-use crate::authoring::mesh_edit::{MeshEditAction, MeshEditState, MeshElementKind, SubdivisionCorner};
-use crate::authoring::mesh_edit::{SculptAction, SculptTip, ShapeEdit, ModifierAction, MeshIssue};
+use crate::authoring::mesh_edit::{MeshEditAction, MeshEditState, MeshElementKind};
+use crate::authoring::mesh_edit::{SculptAction, ShapeEdit, ModifierAction, MeshIssue};
 use crate::authoring::mesh_edit::{NodeAction, NodeKind};
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::ui::theme as colors;
 use crate::viewport::components::{ViewportCanvas, ViewportHost};
 use crate::authoring::mesh_edit::{MeshSurfaceAction, UvAction, UvCheck, UvMode, SWATCHES};
 
+#[cfg(test)]
+use crate::authoring::mesh_edit::SculptTip;
+use feathrise_editor_mesh_model::toolbar::*;
+pub(crate) use feathrise_editor_mesh_model::toolbar::MeshEditToolbarRoot;
+pub(super) use feathrise_editor_mesh_model::toolbar::{MeshEditButton, MeshAdvancedMenuRoot, MeshAdvancedToggle};
+
 pub(super) mod surface;
 pub(super) mod join_angle;
 mod modeling;
-
-#[derive(Component)]
-pub(crate) struct MeshEditToolbarRoot;
-
-#[derive(Component, Clone, Copy)]
-pub(super) struct MeshEditButton(pub(super) MeshEditAction);
-
-#[derive(Component)]
-pub(super) struct MeshEditToggleCaption;
-
-#[derive(Component)]
-pub(super) enum MeshEditInfo {
-    Selection,
-    JoinControls,
-    TopologyControls,
-    ModifierControls,
-    ModifierCaption,
-    InspectionControls,
-    InspectionCaption,
-    AdjustmentControls,
-    AdjustmentCaption,
-    DynamicLabel(MeshEditAction),
-    JoinDegrees,
-    JoinCounts,
-    Source,
-    SurfaceMaterial,
-    SurfaceSource,
-    UvStatus,
-    UvThumbnail,
-    UvTools,
-    UvSummary,
-    UvHint,
-    SurfacePreview,
-    NodePanel,
-    NodeStatus,
-    PaintPanel,
-    PaintStatus,
-    ToggleIcon(bool),
-}
-
-#[derive(Component)]
-pub(super) struct MeshEditOnly;
-
-#[derive(Component)]
-pub(super) struct MeshMoveOnly;
 
 #[derive(Resource, Default)]
 pub(super) struct MeshAdvancedMenuState {
     open: bool,
 }
 
-#[derive(Component)]
-pub(super) struct MeshAdvancedToggle;
-
-#[derive(Component)]
-pub(super) struct MeshAdvancedMenuRoot;
-
-#[derive(Component)]
-pub(super) struct MeshSubdivisionControls;
-
-#[derive(Component)]
-pub(super) struct MeshSubdivisionValue;
-
-pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host: ViewportHost) {
-    surface::spawn_editor(parent, font, host);
-    parent.spawn((
-        MeshEditToolbarRoot, host, UiInteraction::default(), RelativeCursorPosition::default(), FocusPolicy::Block,
-        Node {
-            position_type: PositionType::Absolute, left: px(50), right: px(8), top: px(8),
-            max_width: px(118), flex_direction: FlexDirection::Column,
-            padding: UiRect::all(px(2)), border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(2)),
-            ..default()
-        },
-        BackgroundColor(colors::PANEL_BG_STRONG), BorderColor::all(colors::COPPER_BORDER_WEAK), ZIndex(26),
-    )).with_children(|bar| {
-        // 两行各自折行。挤出、确认等条件命令进出时，点边面和计数始终留在原行。
-        let row = Node { width: percent(100), flex_wrap: FlexWrap::Wrap, align_items: AlignItems::Center,
-            column_gap: px(3), row_gap: px(3), ..default() };
-        bar.spawn(row.clone()).with_children(|modes| {
-            button(modes, font, "网格编辑 Tab", MeshEditAction::Toggle, 112.0, false, false);
-            for (label, kind) in [("点 1", MeshElementKind::Vertex), ("边 2", MeshElementKind::Edge), ("面 3", MeshElementKind::Face)] {
-                button(modes, font, label, MeshEditAction::Kind(kind), 57.0, true, false);
-            }
-            modes.spawn((
-                MeshEditInfo::Selection, Text::default(),
-                TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
-                TextColor(colors::TEXT_PRIMARY), TextLayout::no_wrap(), Pickable::IGNORE,
-                Node { display: Display::None, flex_shrink: 0.0, margin: UiRect { left: Val::Auto, right: px(6), ..default() }, ..default() },
-            ));
-        });
-        bar.spawn(row.clone()).with_children(|commands| {
-            for (label, action, width) in [
-                ("全选 A", MeshEditAction::SelectAll, 74.0),
-                ("框选 B", MeshEditAction::BoxSelect, 74.0),
-                ("挤出 E", MeshEditAction::Extrude, 74.0),
-                ("UV 与材质", MeshEditAction::Surface(MeshSurfaceAction::Toggle), 78.0),
-                ("确认", MeshEditAction::Confirm, 54.0),
-                ("取消 Esc", MeshEditAction::Cancel, 80.0),
-            ] {
-                button(commands, font, label, action, width, true,
-                    matches!(action, MeshEditAction::Confirm | MeshEditAction::Cancel));
-            }
-            commands.spawn((
-                InteractionButton, MeshAdvancedToggle, FocusPolicy::Block,
-                Node { width: px(62), height: px(26), display: Display::None, flex_shrink: 0.0,
-                    border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(2)), column_gap: px(3),
-                    align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() },
-                BackgroundColor(colors::SLOT_BG), BorderColor::all(colors::COPPER_BORDER_WEAK),
-            )).with_children(|more| {
-                more.spawn((editor_label("更多"), TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
-                    TextColor(colors::TEXT_PRIMARY), TextLayout::no_wrap(), FocusPolicy::Pass, Pickable::IGNORE));
-                icon(more, &[&[(6.,9.),(12.,15.),(18.,9.)]]);
-            });
-            if host == ViewportHost::Scene {
-                // 左上角只显示文件名，完整路径和影响范围由检查器承载。
-                commands.spawn((
-                    MeshEditInfo::Source, Text::default(),
-                    TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
-                    TextColor(colors::TEXT_ACCENT), TextLayout::no_wrap().with_justify(Justify::Right),
-                    Node { display: Display::None, flex_basis: px(102), flex_grow: 1.0, min_width: px(0),
-                        margin: UiRect::right(px(4)), overflow: Overflow::clip_x(), ..default() }, Pickable::IGNORE,
-                ));
-            }
-        });
-        bar.spawn(row.clone()).with_children(|tools| {
-            for tip in [SculptTip::Raise, SculptTip::Lower, SculptTip::Smooth, SculptTip::Flatten, SculptTip::Grab] {
-                button(tools, font, tip.label(), MeshEditAction::Sculpt(SculptAction::Tip(tip)), 65.0, true, false);
-            }
-            for (label, action) in [
-                ("仅选区", SculptAction::Mask),
-                ("笔径 −", SculptAction::Radius(false)), ("笔径 +", SculptAction::Radius(true)),
-                ("力度 −", SculptAction::Strength(false)), ("力度 +", SculptAction::Strength(true)),
-                ("退出雕刻", SculptAction::Exit),
-            ] { button(tools, font, label, MeshEditAction::Sculpt(action), 75.0, true, false); }
-        });
-        bar.spawn((
-            MeshAdvancedMenuRoot,
-            Node { display: Display::None, ..row.clone() },
-        )).with_children(|menu| {
-            menu.spawn((MeshEditInfo::TopologyControls, row.clone())).with_children(|tools| {
-                tools.spawn((editor_label("拓扑"), TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
-                    TextColor(colors::TEXT_MUTED), Pickable::IGNORE));
-                for (label, action) in [
-                    ("内插面", MeshEditAction::Inset), ("倒角", MeshEditAction::Bevel),
-                    ("环切", MeshEditAction::LoopCut), ("切割", MeshEditAction::Knife),
-                    ("细分", MeshEditAction::Subdivide),
-                ] { button(tools, font, label, action, 68.0, true, false); }
-                for (label, action) in [
-                    ("边环", MeshEditAction::SelectLoop { ring: false }),
-                    ("并排边", MeshEditAction::SelectLoop { ring: true }),
-                    ("边环滑移", MeshEditAction::Slide),
-                ] { button(tools, font, label, action, 65., true, false); }
-                button(tools, font, "三角面转四边面", MeshEditAction::JoinTriangles, 106.0, true, false);
-            });
-            button(menu, font, "X 对称", MeshEditAction::ToggleSymmetry, 68.0, true, false);
-            button(menu, font, "比例编辑", MeshEditAction::ToggleProportional, 80.0, true, false);
-            button(menu, font, "雕刻", MeshEditAction::Sculpt(SculptAction::Toggle), 68.0, true, false);
-            for (label, action) in [("半径 −", MeshEditAction::ProportionalRadius(false)),
-                ("半径 +", MeshEditAction::ProportionalRadius(true)), ("线性衰减", MeshEditAction::ToggleLinearFalloff)] {
-                button(menu, font, label, action, 68.0, true, false);
-            }
-            button(menu, font, "网格检查", MeshEditAction::Inspect, 68., true, false);
-            for edit in [ShapeEdit::SubdivisionSurface, ShapeEdit::ShadeSmooth, ShapeEdit::RecalculateNormals,
-                ShapeEdit::FlipNormals, ShapeEdit::Retopologize, ShapeEdit::RotateEdge,
-                ShapeEdit::Mirror, ShapeEdit::Merge, ShapeEdit::MergeByDistance,
-                ShapeEdit::Fill, ShapeEdit::Bridge, ShapeEdit::Delete] {
-                button(menu, font, edit.label(), MeshEditAction::Shape(edit), 68.0, true, false);
-            }
-        }); // 高级入口仍在原工具栏背景内折行，避免单行拉长或浮层溢出窄视口。
-        modeling::spawn(bar, font, &row);
-        subdivision_controls(bar, font);
-        join_angle::spawn(bar, font);
-    });
-}
-
-fn icon(parent: &mut ChildSpawnerCommands, paths: &[&[(f32, f32)]]) -> Entity {
-    let button = parent.target_entity();
-    parent.commands().spawn_scene(feathrise_editor_ui::line_icon(paths, 15.0, colors::TEXT_PRIMARY))
-        .insert(ChildOf(button)).id()
-}
-
-fn action_icon(parent: &mut ChildSpawnerCommands, action: MeshEditAction) {
-    use MeshEditAction::*;
-    let cube = &[(12.,2.), (3.,7.), (3.,17.), (12.,22.), (21.,17.), (21.,7.), (12.,2.)][..];
-    let top = &[(3.,7.), (12.,12.), (21.,7.)][..];
-    let edge = &[(12.,12.), (12.,22.)][..];
-    // 三个选择模式共用立方体轮廓，分别强调中心点、竖边和上表面。
-    match action {
-        Toggle | Kind(MeshElementKind::Face) => {
-            let face = icon(parent, &[cube, top, edge, &[(8.,7.), (16.,7.)], &[(10.,5.), (14.,5.)], &[(10.,9.), (14.,9.)]]);
-            if matches!(action, Toggle) {
-                let back = icon(parent, &[&[(8.,4.), (3.,9.), (8.,14.)], &[(3.,9.), (15.,9.), (19.,11.), (21.,15.), (21.,19.)]]);
-                parent.commands().entity(face).insert(MeshEditInfo::ToggleIcon(false));
-                parent.commands().entity(back).insert(MeshEditInfo::ToggleIcon(true));
-            }
-        }
-        Kind(MeshElementKind::Vertex) => { icon(parent, &[cube, top, edge, &[(10.,10.),(14.,10.),(14.,14.),(10.,14.),(10.,10.)]]); }
-        Kind(MeshElementKind::Edge) => { icon(parent, &[cube, top, &[(11.,12.), (11.,21.)], &[(13.,12.), (13.,21.)]]); }
-        SelectAll => { icon(parent, &[&[(3.,3.), (21.,3.), (21.,21.), (3.,21.), (3.,3.)], &[(8.,8.), (16.,8.), (16.,16.), (8.,16.), (8.,8.)]]); }
-        Surface(MeshSurfaceAction::Toggle) => { icon(parent, &[
-            &[(3.,3.), (21.,3.), (21.,21.), (3.,21.), (3.,3.)],
-            &[(12.,3.), (12.,21.)], &[(3.,12.), (21.,12.)], &[(3.,12.), (12.,3.)], &[(12.,21.), (21.,12.)],
-        ]); }
-        BoxSelect => { icon(parent, &[&[(8.,3.), (3.,3.), (3.,8.)], &[(16.,3.), (21.,3.), (21.,8.)],
-            &[(3.,16.), (3.,21.), (8.,21.)], &[(16.,21.), (21.,21.), (21.,16.)]]); }
-        Extrude => { icon(parent, &[&[(3.,13.), (12.,9.), (21.,13.), (12.,17.), (3.,13.), (3.,18.), (12.,22.), (21.,18.), (21.,13.)],
-            &[(12.,17.), (12.,22.)], &[(12.,9.), (12.,1.)], &[(8.,5.), (12.,1.), (16.,5.)]]); }
-        _ => {}
-    }
-}
-
-fn subdivision_controls(row: &mut ChildSpawnerCommands, font: &Handle<Font>) {
-    let parameter_row = Node {
-        align_items: AlignItems::Center,
-        flex_wrap: FlexWrap::Wrap,
-        column_gap: px(3),
-        row_gap: px(3),
-        ..default()
-    };
-    let parameter_font = TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() };
-    // 参数区只属于细分预览；所有按钮都走原点击入口，和确认、取消共用同一次事务。
-    row.spawn((
-        MeshSubdivisionControls,
-        Node { display: Display::None, width: percent(100), flex_direction: FlexDirection::Column,
-            row_gap: px(3), ..default() },
-    )).with_children(|settings| {
-        settings.spawn(parameter_row.clone()).with_children(|cuts| {
-            cuts.spawn((
-                feathrise_editor_ui::localization::editor_label("切割次数"), parameter_font.clone(),
-                TextColor(colors::TEXT_MUTED), TextLayout::no_wrap(), Pickable::IGNORE,
-            ));
-            button(cuts, font, "−", MeshEditAction::SubdivisionCutsDelta(-1), 26.0, false, false);
-            cuts.spawn((
-                MeshSubdivisionValue, Text::new("1"), parameter_font.clone(),
-                TextColor(colors::TEXT_PRIMARY), TextLayout::justify(Justify::Center),
-                Node { width: px(28), flex_shrink: 0.0, ..default() }, Pickable::IGNORE,
-            ));
-            button(cuts, font, "+", MeshEditAction::SubdivisionCutsDelta(1), 26.0, false, false);
-            button(cuts, font, "创建 N 边面", MeshEditAction::ToggleSubdivisionNgons, 116.0, false, false);
-        });
-        settings.spawn(parameter_row).with_children(|corners| {
-            corners.spawn((
-                feathrise_editor_ui::localization::editor_label("四边面角点"), parameter_font,
-                TextColor(colors::TEXT_MUTED), TextLayout::no_wrap(), Pickable::IGNORE,
-            ));
-            for (label, corner, width) in [
-                ("直切", SubdivisionCorner::StraightCut, 74.0),
-                ("内点", SubdivisionCorner::InnerVertex, 68.0),
-                ("沿路径", SubdivisionCorner::Path, 55.0),
-                ("扇形", SubdivisionCorner::Fan, 52.0),
-            ] {
-                button(corners, font, label, MeshEditAction::SubdivisionCorner(corner), width, false, false);
-            }
-        });
-    });
-}
-
-fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
-    action: MeshEditAction, width: f32, editing_only: bool, moving_only: bool) {
-    let surface = !editing_only && matches!(action, MeshEditAction::Surface(_));
-    let mut button = parent.spawn((
-        InteractionButton, MeshEditButton(action), FocusPolicy::Block,
-        Node {
-            min_width: px(width), height: px(26), flex_shrink: 0.0, column_gap: px(4),
-            flex_grow: if surface && !matches!(action, MeshEditAction::Surface(
-                MeshSurfaceAction::StepMaterial(_) | MeshSurfaceAction::Toggle | MeshSurfaceAction::Assign)) { 1. } else { 0. },
-            padding: UiRect::horizontal(px(4)),
-            margin: UiRect::left(px(if matches!(action, MeshEditAction::Kind(MeshElementKind::Vertex) | MeshEditAction::Extrude) { 6 } else { 0 })),
-            display: if editing_only { Display::None } else { Display::Flex },
-            border: UiRect { bottom: px(if matches!(action, MeshEditAction::Kind(_)) { 2 } else { 1 }), ..UiRect::all(px(1)) },
-            border_radius: BorderRadius::all(px(2)),
-            align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default()
-        },
-        BackgroundColor(colors::SLOT_BG), BorderColor::all(colors::COPPER_BORDER_WEAK),
-    ));
-    if matches!(action, MeshEditAction::Surface(MeshSurfaceAction::Color(_))) {
-        button.insert(feathrise_editor_ui::EditorLiteralColor);
-        return;
-    }
-    if editing_only { button.insert(MeshEditOnly); }
-    if moving_only { button.insert(MeshMoveOnly); }
-    let checked = matches!(action, MeshEditAction::ToggleSymmetry | MeshEditAction::ToggleProportional
-        | MeshEditAction::ToggleLinearFalloff | MeshEditAction::Sculpt(SculptAction::Toggle | SculptAction::Mask));
-    if checked { button.insert(EditorChecked::default()); }
+/// 统一工具提示仍由场景的提示系统拥有，按钮只携带网格命令。
+pub(super) fn attach_tooltip(event: On<Add<MeshEditButton>>, buttons: Query<&MeshEditButton>, mut commands: Commands) {
+    let Ok(&MeshEditButton(action)) = buttons.get(event.entity) else { return; };
     use crate::ui::tooltips::{EditorTooltipTarget, TooltipAction};
     let tooltip = match action {
         MeshEditAction::Subdivide => Some(TooltipAction::MeshSubdivide),
@@ -317,22 +47,8 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
         _ => None,
     };
     if let Some(tooltip) = tooltip {
-        button.insert(EditorTooltipTarget(tooltip));
+        commands.entity(event.entity).insert(EditorTooltipTarget(tooltip));
     }
-    button.with_children(|parent| {
-        action_icon(parent, action);
-        let mut caption = parent.spawn((
-            TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
-            TextColor(colors::TEXT_PRIMARY), TextLayout::no_wrap(), FocusPolicy::Pass, Pickable::IGNORE,
-        ));
-        if modeling::dynamic_label(action) { caption.insert((Text::default(), MeshEditInfo::DynamicLabel(action))); }
-        else { caption.insert(editor_label(label)); }
-        if matches!(action, MeshEditAction::Toggle) { caption.insert(MeshEditToggleCaption); }
-        if checked {
-            let button = parent.target_entity();
-            parent.commands().spawn_scene(feathrise_editor_ui::check_indicator()).insert(ChildOf(button));
-        }
-    });
 }
 
 pub(crate) fn mesh_edit_status(state: &MeshEditState, locale: EditorLocale) -> String {

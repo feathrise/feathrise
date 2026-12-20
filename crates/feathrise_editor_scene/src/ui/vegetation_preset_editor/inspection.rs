@@ -12,11 +12,11 @@ use feathrise_scene_content::{
     VegetationPresetRuntime,
 }; // 受检资产直接生成正式通用Mesh部件与LOD。
 
-use super::defaults::{new_blade_preset, new_mesh_preset}; // 新建默认值仍通过公共目录校验。
+use feathrise_editor_surface_model::vegetation::preset::VegetationPresetTools;
 use super::interaction::timestamp_millis; // 新建身份包含不复用时间戳。
 use super::types::{
     GltfInspectionWork, InspectedAsset, InspectionJob, InspectionPurpose, PendingInspection,
-    PresetDraft, PresetDraftMode, VegetationPresetEditorState,
+    PresetDraftMode, VegetationPresetEditorState,
 }; // 加载、分帧检查和草稿状态。
 
 const INSPECTION_WORK_UNITS_PER_FRAME: usize = 64; // 每帧最多处理六十四个节点或primitive，不随资产总量增长。
@@ -49,6 +49,7 @@ pub(super) fn begin_asset_inspection(
 
 /// 非阻塞推进根加载和已加载GLTF的有界节点/primitive检查。
 pub(super) fn poll_asset_inspection(
+    tools: Option<Res<VegetationPresetTools>>,
     mut state: ResMut<VegetationPresetEditorState>,
     mut workspace: ResMut<PresetWorkspaceState>,
     asset_server: Res<AssetServer>,
@@ -120,7 +121,7 @@ pub(super) fn poll_asset_inspection(
         mesh_parts: work.mesh_parts,
     };
     if let Err(error) =
-        apply_inspected_asset(&mut state, &mut workspace, registry.as_deref(), work.purpose, inspected)
+        apply_inspected_asset(&mut state, &mut workspace, registry.as_deref(), tools.as_deref(), work.purpose, inspected)
     {
         state.status = error;
     }
@@ -313,6 +314,7 @@ fn apply_inspected_asset(
     state: &mut VegetationPresetEditorState,
     workspace: &mut PresetWorkspaceState,
     registry: Option<&VegetationPresetRegistry>,
+    tools: Option<&VegetationPresetTools>,
     purpose: InspectionPurpose,
     inspected: InspectedAsset,
 ) -> Result<(), String> {
@@ -322,13 +324,15 @@ fn apply_inspected_asset(
             if let Some(error) = registry.last_error.as_deref() {
                 return Err(format!("当前预设目录无效，不能新建：{error}"));
             }
-            let descriptor = if purpose == InspectionPurpose::CreateBlade {
-                new_blade_preset(&inspected, state.known_presets(registry), timestamp_millis())?
+            let tools = tools.ok_or("植被预设编辑插件尚未安装")?;
+            let kind = if purpose == InspectionPurpose::CreateBlade {
+                feathrise_scene_content::SceneVegetationKind::Blade
             } else {
-                new_mesh_preset(&inspected, state.known_presets(registry), timestamp_millis())?
+                feathrise_scene_content::SceneVegetationKind::Mesh
             };
+            let descriptor = (tools.create)(kind, &inspected, state.known_presets(registry), timestamp_millis())?;
             let label = descriptor.label.clone();
-            state.open_draft(workspace, PresetDraft::new(PresetDraftMode::Create, descriptor));
+            state.open_draft(workspace, tools.draft(PresetDraftMode::Create, descriptor));
             state.status = format!("已从真实 GLTF 建立“{label}”中央编辑标签");
         }
         InspectionPurpose::ReplaceLod { tab_id, lod } => {

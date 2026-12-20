@@ -40,3 +40,11 @@ pub struct Token {
     pub end: u32,
     pub kind: Kind,
 }
+
+/// 按排序后的 UTF-8 不相交范围查找光标或字形所在的词元。
+pub fn token_at(tokens: &[Token], byte: usize) -> Option<Kind> {
+    tokens
+        .get(tokens.partition_point(|token| token.end as usize <= byte))
+        .filter(|token| token.start as usize <= byte)
+        .map(|token| token.kind)
+}

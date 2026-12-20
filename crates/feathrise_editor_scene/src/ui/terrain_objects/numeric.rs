@@ -172,6 +172,7 @@ pub(super) fn freeze(
 }
 
 pub(super) fn input(
+    tools: Option<Res<feathrise_editor_surface_model::terrain::TerrainTools>>,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut state: ResMut<TerrainObjectsEditorState>,
@@ -250,7 +251,7 @@ pub(super) fn input(
                 }
                 let id = object.id.clone();
                 // 只改本轴但提交完整前后姿态，撤销、保存和重开沿用既有网格集合事务。
-                systems::start(&mut session, &mut editor, &mut state, Mutation::Transform(id, transform));
+                systems::start(&mut session, &mut editor, &mut state, Mutation::Transform(id, transform), tools.as_deref());
             }
             Field::Creation(index) => {
                 if let Err(error) = super::creation::set_field(&mut state.creation, index, value) {
@@ -267,7 +268,7 @@ pub(super) fn input(
                 let mut transform = object.transform;
                 transform.scale[1] *= value / old;
                 let id = object.id.clone();
-                systems::start(&mut session, &mut editor, &mut state, Mutation::Transform(id, transform));
+                systems::start(&mut session, &mut editor, &mut state, Mutation::Transform(id, transform), tools.as_deref());
             }
             Field::Selected(_) | Field::Lod(_, _) => {
                 let Some(id) = bound.terrain else {
@@ -283,7 +284,7 @@ pub(super) fn input(
                 } else {
                     Mutation::Value(id, bound.index, value, bound.display_lods)
                 };
-                systems::start(&mut session, &mut editor, &mut state, mutation);
+                systems::start(&mut session, &mut editor, &mut state, mutation, tools.as_deref());
             }
             Field::Policy(index) => {
                 let Some(object) = systems::selected(&session, &state) else {
@@ -303,6 +304,7 @@ pub(super) fn input(
                     &mut editor,
                     &mut state,
                     Mutation::LodPolicy(id, Some(policy)),
+                    tools.as_deref(),
                 );
             }
         }

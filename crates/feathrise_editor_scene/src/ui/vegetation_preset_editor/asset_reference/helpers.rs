@@ -1,7 +1,6 @@
 //! 资产引用字段分类、冻结目标和单字段原子赋值；不进行IO或完整目录扫描。
 
 use feathrise_editor_core::PresetWorkspaceState;
-use super::super::fields::{commit_field, field_value}; // 复用现有强类型字段读写，不维护旁路值。
 use super::super::types::{
     BladeLodField, MeshPartField, PresetDraft, PresetField, PresetWorkspaceTab, ReferenceKind,
     ReferenceTarget, SubAssetChoice, VegetationPresetEditorState,
@@ -69,7 +68,7 @@ pub(super) fn freeze_target(
         section: draft.section, // 离开该分区即取消。
         lod_level,              // 数据重排后不能静默命中同一下标。
         part_id,                // 部件更换后不能静默覆盖。
-        original_path: field_value(&draft.descriptor, field)?, // 原值用于最后一步乐观检查。
+        original_path: draft.value(field)?, // 原值用于最后一步乐观检查。
         description: format!("{} · {field_name}", draft.descriptor.label), // 始终向用户回显真正目标。
     })
 }
@@ -108,7 +107,7 @@ pub(super) fn target_is_current(
     target: &ReferenceTarget,
 ) -> bool {
     target_navigation_is_current(state, active, target)
-        && field_value(&state.tabs[target.tab_index].draft.descriptor, target.field)
+        && state.tabs[target.tab_index].draft.value(target.field)
             .is_ok_and(|path| path == target.original_path) // 导航身份先验证，成功赋值前再拒绝覆盖后来值。
 }
 
@@ -140,9 +139,7 @@ pub(super) fn apply_value(
         return Err("目标字段已变化，本次资产选择已取消，原值保留".to_owned()); // 任何失败均在写入前结束。
     }
     let draft = &mut state.tabs[target.tab_index].draft; // 上方已完整验证索引和稳定ID，采用不再扫描标签集合。
-    commit_field(&mut draft.descriptor, target.field, path)?; // 唯一强类型落值，不复制整份描述。
-    draft.invalidate_dirty();
-    if matches!(target.field, PresetField::MeshPart { .. }) { draft.mesh_revision = draft.mesh_revision.wrapping_add(1); }
+    draft.write(target.field, path)?; // 与普通表单共用规范化、脏位和预览失效判定。
     state.status = format!(
         "已设置 {}：{path}；仅修改当前引用，保存预设后生效",
         target.description

@@ -14,12 +14,6 @@ use bevy::{
 };
 use feathrise_editor_ui::{InteractionButton, UiInteraction, localization::{EditorLocale, label_scene}, metrics};
 
-pub(super) const FILTERS: [AssetTypeFilter; 9] = [
-    AssetTypeFilter::All, AssetTypeFilter::Asset, AssetTypeFilter::Glb,
-    AssetTypeFilter::Model, AssetTypeFilter::Animation, AssetTypeFilter::Skeleton,
-    AssetTypeFilter::Image, AssetTypeFilter::Audio, AssetTypeFilter::Video,
-];
-
 const FILENAME_CHARS: usize = 128;
 
 #[derive(Component, Clone, Default)]
@@ -27,20 +21,6 @@ pub(crate) struct ProjectTypeFilterButton;
 
 #[derive(Component, Clone, Default)]
 pub(super) struct FilterButtonText;
-
-pub(super) fn type_label(filter: AssetTypeFilter, locale: EditorLocale) -> &'static str {
-    locale.text(match filter {
-        AssetTypeFilter::All => "project.filter.all",
-        AssetTypeFilter::Asset => "project.filter.assets",
-        AssetTypeFilter::Glb => "project.filter.glb",
-        AssetTypeFilter::Model => "project.filter.models",
-        AssetTypeFilter::Animation => "project.filter.animations",
-        AssetTypeFilter::Skeleton => "project.filter.skeletons",
-        AssetTypeFilter::Image => "project.filter.images",
-        AssetTypeFilter::Audio => "project.filter.audio",
-        AssetTypeFilter::Video => "project.filter.video",
-    })
-}
 
 pub(crate) fn filter_toolbar() -> impl Scene {
     bsn! {
@@ -134,7 +114,7 @@ pub(super) fn sync_toolbar(
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
     let selected = browser.type_filter != AssetTypeFilter::All;
-    let label = if selected { type_label(browser.type_filter, locale) } else { locale.text("project.filter.trigger") };
+    let label = if selected { locale.text(browser.type_filter.label_key()) } else { locale.text("project.filter.trigger") };
     let title = format!("{label} ▼");
     for mut text in &mut labels {
         if text.0 != title { text.0.clone_from(&title); }

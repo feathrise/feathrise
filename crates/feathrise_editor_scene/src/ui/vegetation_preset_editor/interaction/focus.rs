@@ -1,6 +1,5 @@
 //! 将植被业务字段与官方输入焦点同步；活动字段保持实体、选区与IME组合态。
 use feathrise_editor_core::PresetWorkspaceState;
-use super::super::fields::field_value; // 强类型草稿读取。
 use super::super::types::{PresetEditorFieldText, PresetField, VegetationPresetEditorState}; // 本域字段身份。
 use crate::resources::SceneEditorState; // F12生命周期。
 use crate::ui::text_input::EditorTextInput;
@@ -70,7 +69,7 @@ pub(in super::super) fn sync_text_focus(
             } // 不清除其他域焦点。
             if let Some(draft) = state.active_draft(workspace.active_tab) {
                 // 关闭标签后等待实体回收。
-                let value = field_value(&draft.descriptor, marker.0).unwrap_or_default(); // 已提交草稿仍是非活动字段的事实来源。
+                let value = draft.value(marker.0).unwrap_or_default(); // 已提交草稿仍是非活动字段的事实来源。
                 if editable.value().to_string() != value {
                     // 稳定帧不触发编辑器重建。
                     let maximum = editable.max_characters; // 保留名称/路径/备注预算。
@@ -89,7 +88,7 @@ pub(in super::super) fn sync_text_focus(
 #[cfg(test)] // 无窗口回归验证真实业务缓冲与官方组件之间的边界。
 mod tests {
     // 测试不访问剪贴板或修改作者数据。
-    use super::super::super::types::{PresetDraft, PresetDraftMode};
+    use super::super::super::types::PresetDraftMode;
     use super::*; // 直接执行正式焦点同步系统。 // 构造真实活动草稿。
 
     #[test] // 官方编辑系统验证多行和IME事务，而非模拟字符串追加。
@@ -170,7 +169,7 @@ mod tests {
         let original = descriptor.label.clone(); // 取消后的期望值。
         let mut state = VegetationPresetEditorState::default(); // 测试独立会话。
         let mut workspace = feathrise_editor_core::PresetWorkspaceState::default();
-        state.open_draft(&mut workspace, PresetDraft::new(PresetDraftMode::Create, descriptor)); // 建立真实活动标签。
+        state.open_draft(&mut workspace, feathrise_editor_surface::VEGETATION_PRESETS.draft(PresetDraftMode::Create, descriptor)); // 建立真实活动标签。
         state.active_field = Some(PresetField::Label); // 模拟已进入名称编辑。
         let mut app = App::new(); // 不启动窗口及渲染。
         app.insert_resource(workspace).insert_resource(state)

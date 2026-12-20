@@ -10,26 +10,43 @@ use feathrise_scene_content::{
     VegetationPresetRegistry,
 }; // 写入前后复用运行时同一目录校验与场景正式格式。
 
-use super::references::{preset_reference_names, references_preset, scan_scene_references};
+use super::references::{preset_reference_names, scan_scene_references};
+use crate::ui::preset_reference_check::{CatalogDelete, DeleteSources, ReferenceKind};
 use super::types::{
-    CatalogAdoption, CatalogWriteResult, PresetDraftMode, VegetationPresetEditorState,
+    CatalogAdoption, PresetDraftMode, VegetationPresetEditorState,
 }; // UI草稿身份和唯一任务槽。
 use crate::authoring::{
-    EditorAuthoringSession, atomic_write, safe_asset_path, workspace_asset_root,
+    EditorAuthoringSession, workspace_asset_root,
 }; // 当前未保存场景引用与共享安全文件边界。
 use crate::resources::SceneEditorState; // 热采用完成后更新目录选择和作者状态栏。
 
-/// 一次目录原子修改的纯拥有快照。
-#[derive(Clone, Debug)]
-enum CatalogMutation {
-    Upsert {
-        original_id: Option<String>, // None表示新建，Some表示稳定ID原位编辑。
-        descriptor: VegetationPresetDescriptor, // 完整强类型新值。
-    },
-    Delete {
-        id: String, // 删除目标在任务启动时冻结。
-    },
-}
+use feathrise_editor_assets::preset_catalog::PresetCatalog;
+#[cfg(test)]
+use feathrise_editor_core::preset_catalog::CatalogWriteResult;
+
+type CatalogMutation = feathrise_editor_core::preset_catalog::CatalogMutation<VegetationPresetDescriptor>;
+
+/// 目录发布使用公共作者事务。植被额外冻结正式输出、运行时身份和后端类型。
+const CATALOG: PresetCatalog<VegetationPresetCatalogAsset, VegetationPresetDescriptor> = PresetCatalog {
+    kind: "全局植被预设",
+    path: VEGETATION_PRESET_CATALOG_ASSET_PATH,
+    entries: |catalog| &mut catalog.presets,
+    id: |preset| &preset.id,
+    label: |preset| &preset.label,
+    validate: |catalog| ResolvedVegetationPresetCatalog::build(catalog).map(|_| ()),
+    same: |a, b| a.schema_version == b.schema_version && a.presets == b.presets,
+    validate_edit: Some(|old, new| {
+        if old.output_id != new.output_id
+            || old.runtime_layer_id != new.runtime_layer_id
+            || old.prototype_id != new.prototype_id
+            || old.kind() != new.kind()
+        {
+            return Err("编辑只能修改内容参数；稳定ID、输出ID、运行时身份和后端类型已锁定".to_owned());
+        }
+        Ok(())
+    }),
+    references: |root, preset| Ok(scan_scene_references(root, &preset_reference_names(preset), None)?.scenes),
+};
 
 /// 从已加载注册表启动新建或编辑事务。
 pub(super) fn start_upsert(
@@ -50,7 +67,7 @@ pub(super) fn start_upsert(
         descriptor: descriptor.clone(),
     };
     let baseline = baseline_catalog(registry);
-    let preview = mutate_catalog(baseline.clone(), &mutation)?;
+    let preview = CATALOG.mutate(baseline.clone(), &mutation)?;
     if preview.presets == baseline.presets {
         return Err("预设内容没有变化，无需写入".to_owned());
     }
@@ -63,7 +80,7 @@ pub(super) fn start_upsert(
     ));
     state.save_feedback_error = None;
     state.write_task = Some(IoTaskPool::get().spawn(async move {
-        write_catalog_transaction(root, baseline, mutation, baseline_revision, Some(tab_id))
+        CATALOG.write(root, baseline, mutation, baseline_revision, Some(tab_id))
     }));
     Ok(())
 }
@@ -85,26 +102,35 @@ pub(super) fn start_delete(
     preset: &VegetationPresetDescriptor,
 ) -> Result<(), String> {
     ensure_writable(state, registry)?;
-    let names = preset_reference_names(preset);
-    if let Some(draft) = session.draft.as_ref()
-        && let Some(vegetation) = draft.vegetation.as_ref()
-        && vegetation.layers.iter().any(|layer| references_preset(layer, &names))
-    {
-        return Err("当前未保存场景仍引用该预设；请先删除对应植被层并保存场景".to_owned());
-    }
-    let baseline = baseline_catalog(registry);
-    let mutation = CatalogMutation::Delete {
-        id: preset.id.clone(),
-    };
-    mutate_catalog(baseline.clone(), &mutation)?; // 启动IO前先确认目标确实存在且目录删除后仍合法。
-    let baseline_revision = registry.revision;
-    let root = workspace_asset_root();
-    state.status = "正在后台检查全部场景引用；确认无引用后才会删除…".to_owned();
+    state.delete_preflight = Some(CatalogDelete::new(
+        session, ReferenceKind::Vegetation, preset.id.clone(), registry.revision,
+    ));
     state.save_feedback_target = None;
-    state.write_task = Some(IoTaskPool::get().spawn(async move {
-        write_catalog_transaction(root, baseline, mutation, baseline_revision, None)
-    }));
+    state.status = "正在检查当前和停放场景的植被引用…".into();
     Ok(())
+}
+
+pub(super) fn advance_delete(
+    mut state: ResMut<VegetationPresetEditorState>,
+    registry: Option<Res<VegetationPresetRegistry>>,
+    mut sources: DeleteSources,
+) {
+    if state.delete_preflight.is_none() { return; }
+    let state = &mut *state;
+    let catalog = registry.as_deref().filter(|registry| registry.last_error.is_none())
+        .map(|registry| (registry, registry.revision));
+    let Some((registry, id)) = sources.ready(
+        &mut state.delete_preflight, &mut state.status, catalog,
+        |registry, name, target| registry.resolve(name).is_some_and(|preset| preset.id == target),
+    ) else { return; };
+    // 未保存的草稿与历史是额外保护，不覆盖磁盘定义。原后台事务仍须另查磁盘。
+    sources.session.vegetation_preset_delete = Some(id.clone());
+    let baseline = baseline_catalog(registry);
+    let revision = registry.revision;
+    let root = workspace_asset_root();
+    state.write_task = Some(IoTaskPool::get().spawn(async move {
+        CATALOG.write(root, baseline, CatalogMutation::Delete { id }, revision, None)
+    }));
 }
 
 /// 注册表失败快照、加载中或已有任务时不允许覆盖全局目录。
@@ -129,120 +155,9 @@ fn baseline_catalog(registry: &VegetationPresetRegistry) -> VegetationPresetCata
     }
 }
 
-/// 在纯内存目录上应用修改并执行完整公共校验。
-fn mutate_catalog(
-    mut catalog: VegetationPresetCatalogAsset,
-    mutation: &CatalogMutation,
-) -> Result<VegetationPresetCatalogAsset, String> {
-    match mutation {
-        CatalogMutation::Upsert {
-            original_id: None,
-            descriptor,
-        } => catalog.presets.push(descriptor.clone()),
-        CatalogMutation::Upsert {
-            original_id: Some(original_id),
-            descriptor,
-        } => {
-            let existing = catalog
-                .presets
-                .iter_mut()
-                .find(|preset| preset.id == *original_id)
-                .ok_or_else(|| format!("待编辑预设{original_id}已不存在"))?;
-            if descriptor.id != existing.id
-                || descriptor.output_id != existing.output_id
-                || descriptor.runtime_layer_id != existing.runtime_layer_id
-                || descriptor.prototype_id != existing.prototype_id
-                || std::mem::discriminant(&descriptor.runtime)
-                    != std::mem::discriminant(&existing.runtime)
-            {
-                return Err(
-                    "编辑只能修改内容参数；稳定ID、输出ID、运行时身份和后端类型已锁定".to_owned(),
-                );
-            }
-            *existing = descriptor.clone();
-        }
-        CatalogMutation::Delete { id } => {
-            let index = catalog
-                .presets
-                .iter()
-                .position(|preset| preset.id == *id)
-                .ok_or_else(|| format!("待删除预设{id}已不存在"))?;
-            catalog.presets.remove(index);
-        }
-    }
-    ResolvedVegetationPresetCatalog::build(&catalog)?; // 数量不限，但全部结构、路径和身份必须原子有效。
-    Ok(catalog)
-}
-
-/// 在IO线程核对磁盘基线、扫描引用并原子替换完整目录。
-fn write_catalog_transaction(
-    root: std::path::PathBuf,
-    baseline: VegetationPresetCatalogAsset,
-    mutation: CatalogMutation,
-    baseline_revision: u64,
-    tab_id: Option<u64>,
-) -> Result<CatalogWriteResult, String> {
-    // 在同一资产根的作者事务之间串行执行基线比较、引用扫描和目录发布。
-    let _author_lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?;
-    let catalog_path = safe_asset_path(&root, VEGETATION_PRESET_CATALOG_ASSET_PATH)?;
-    let bytes = std::fs::read(&catalog_path)
-        .map_err(|error| format!("读取植被预设目录{}失败：{error}", catalog_path.display()))?;
-    let disk: VegetationPresetCatalogAsset = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("解析植被预设目录{}失败：{error}", catalog_path.display()))?;
-    ResolvedVegetationPresetCatalog::build(&disk)?;
-    if disk.schema_version != baseline.schema_version || disk.presets != baseline.presets {
-        return Err("植被预设目录已被外部修改；已拒绝覆盖，请等待热加载后重试".to_owned());
-    }
-    if let CatalogMutation::Delete { id } = &mutation {
-        let preset = disk
-            .presets
-            .iter()
-            .find(|preset| preset.id == *id)
-            .ok_or_else(|| format!("待删除预设{id}已不存在"))?;
-        let references = scan_scene_references(&root, &preset_reference_names(preset), None)?.scenes;
-        if !references.is_empty() {
-            return Err(format!(
-                "不能删除预设{}：仍被{}引用",
-                preset.label,
-                references.join("、")
-            ));
-        }
-    }
-    let updated = mutate_catalog(disk, &mutation)?;
-    let mut output = serde_json::to_vec_pretty(&updated)
-        .map_err(|error| format!("序列化植被预设目录失败：{error}"))?;
-    output.push(b'\n');
-    atomic_write(&catalog_path, &output)?;
-    let (preset_id, deleted, message) = match mutation {
-        CatalogMutation::Upsert {
-            original_id: None,
-            descriptor,
-        } => (
-            descriptor.id,
-            false,
-            format!("已新建全局植被预设“{}”", descriptor.label),
-        ),
-        CatalogMutation::Upsert {
-            original_id: Some(_),
-            descriptor,
-        } => (
-            descriptor.id,
-            false,
-            format!("已更新全局植被预设“{}”", descriptor.label),
-        ),
-        CatalogMutation::Delete { id } => (id, true, "已安全删除全局植被预设".to_owned()),
-    };
-    Ok(CatalogWriteResult {
-        baseline_revision,
-        preset_id,
-        deleted,
-        tab_id,
-        message,
-    })
-}
-
 /// 非阻塞采用写入结果，并等待AssetServer注册表推进后才开放下一次写入。
 pub(super) fn poll_catalog_write(
+    mut session: Option<ResMut<EditorAuthoringSession>>,
     mut state: ResMut<VegetationPresetEditorState>,
     mut workspace: ResMut<PresetWorkspaceState>,
     registry: Option<Res<VegetationPresetRegistry>>,
@@ -266,6 +181,7 @@ pub(super) fn poll_catalog_write(
                 });
             }
             Err(error) => {
+                if let Some(session) = session.as_deref_mut() { session.vegetation_preset_delete = None; }
                 editor.status = error.clone();
                 state.status = error;
                 if let Some(target) = state.save_feedback_target.take() {
@@ -288,11 +204,16 @@ pub(super) fn poll_catalog_write(
         return;
     };
     if registry.revision <= adoption.baseline_revision {
+        if adoption.deleted && let Some(error) = registry.last_error.as_deref() {
+            ReferenceKind::Vegetation.report_delete_error(&mut editor, &mut state.status, error);
+            return;
+        }
         if registry_changed || state.save_feedback_error.is_none() {
             state.observe_save_adoption_error(&mut editor, registry.last_error.as_deref());
         }
         return;
     }
+    if adoption.deleted && let Some(session) = session.as_deref_mut() { session.vegetation_preset_delete = None; }
     let adopted = registry.resolve(&adoption.preset_id).is_some();
     if adopted == adoption.deleted {
         let message = if let Some(error) = registry.last_error.as_deref() {
@@ -391,7 +312,7 @@ mod tests {
         let mut changed_id = preset("tree");
         changed_id.output_id = "other".to_owned();
         assert!(
-            mutate_catalog(
+            CATALOG.mutate(
                 baseline.clone(),
                 &CatalogMutation::Upsert {
                     original_id: Some("tree".to_owned()),
@@ -400,7 +321,7 @@ mod tests {
             )
             .is_err()
         );
-        let deleted = mutate_catalog(
+        let deleted = CATALOG.mutate(
             baseline,
             &CatalogMutation::Delete {
                 id: "tree".to_owned(),
@@ -421,7 +342,7 @@ mod tests {
         atomic_write_json(&root.join(SCENE_CATALOG_ASSET_PATH), &SceneCatalogAsset::default()).unwrap();
         let path = root.join(VEGETATION_PRESET_CATALOG_ASSET_PATH);
         let before = std::fs::read(&path).unwrap();
-        let delete = || write_catalog_transaction(root.to_owned(), baseline.clone(),
+        let delete = || CATALOG.write(root.to_owned(), baseline.clone(),
             CatalogMutation::Delete { id: "tree".into() }, 1, None);
 
         let held = feathrise_scene_content::ContentAuthorLock::acquire(root).unwrap();
@@ -480,11 +401,86 @@ mod tests {
             let before = files.each_ref().map(|path| std::fs::read(path).unwrap());
 
             // 两种来源都没有登记场景根植被，旧扫描会成功删除目录中唯一的预设。
-            let error = write_catalog_transaction(root.to_owned(), baseline,
+            let error = CATALOG.write(root.to_owned(), baseline,
                 CatalogMutation::Delete { id: "tree".into() }, 1, None)
                 .err().expect("正式地形和未落笔的绘制组都应阻止删除");
             assert!(error.contains("仍被植被场景(EDGE-TEST)引用"), "{error}");
             assert_eq!(files.map(|path| std::fs::read(path).unwrap()), before);
+        }
+    }
+
+    #[test]
+    fn parked_vegetation_layers_templates_and_cross_canvas_history_prevent_delete() {
+        use crate::{
+            authoring::{
+                EditorCommand, terrain_documents::TerrainCanvas,
+                vegetation_paint_scope::{VegetationPaintChange, VegetationValues},
+            },
+            ui::{
+                preset_reference_check::{PresetReferenceCheck, check_vegetation_reference},
+                scene_documents::{SceneDocumentSnapshot, SceneDocuments},
+            },
+        };
+        use feathrise_scene_content::SceneId;
+
+        let mut tree = preset("tree");
+        tree.aliases.push("old-tree".into());
+        let registry = VegetationPresetRegistry {
+            catalog: default(), revision: 1, last_error: None,
+            resolved: ResolvedVegetationPresetCatalog::build(&VegetationPresetCatalogAsset {
+                schema_version: VEGETATION_PRESET_SCHEMA_VERSION, presets: vec![tree.clone()],
+            }).unwrap(),
+        };
+        assert!(check_vegetation_reference(Some("tree"), "old-tree", Some(&registry)).is_err());
+        assert!(check_vegetation_reference(Some("another"), "old-tree", Some(&registry)).is_ok());
+
+        let current = EditorAuthoringSession::default();
+        for source in 0..6 {
+            let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+            let id = SceneId::parse("PARKED-MAP").unwrap();
+            draft.scene_id = id.clone();
+            let terrain = TerrainId::parse("private").unwrap();
+            let mut layer = tree.create_scene_layer("scenes/usage");
+            layer.runtime_profile = Some("old-tree".into());
+            let vegetation = SceneVegetationAsset {
+                scene_id: id.clone(), layers: vec![layer.clone()], ..default()
+            };
+            let groups: Arc<[SceneVegetationPaintGroup]> = vec![SceneVegetationPaintGroup {
+                id: "draw-tree".into(), label: "未落笔绘制组".into(), template: layer,
+                targets: [terrain.clone()].into(), members: default(),
+            }].into();
+            let mut other = EditorAuthoringSession::default();
+            match source {
+                0 => draft.vegetation = Some(vegetation),
+                1 => draft.terrain_documents.root_vegetation = Some(Arc::new(TerrainCanvas {
+                    vegetation: Some(vegetation), ..default()
+                })),
+                2 => {
+                    draft.terrain_documents.values.insert(terrain, Arc::new(TerrainCanvas {
+                        vegetation: Some(vegetation), ..default()
+                    }));
+                }
+                3 => draft.manifest.vegetation_paint_groups = groups,
+                _ => {
+                    // 空根画布必须消耗一轮预算，下一轮继续查私有画布的后值或历史模板。
+                    let after = VegetationValues { definition: Some(vegetation), ..default() };
+                    other.undo.push(EditorCommand::VegetationPaintChanged(Box::new(VegetationPaintChange {
+                        before_groups: if source == 4 { groups } else { default() },
+                        after_groups: default(),
+                        canvases: if source == 4 { default() } else {
+                            [(None, (default(), default())), (Some(terrain), (default(), after))].into()
+                        },
+                    })));
+                }
+            }
+            other.draft = Some(draft);
+            let mut documents = SceneDocuments::default();
+            documents.parked.insert(id, SceneDocumentSnapshot::with_test_session(other));
+            let mut pending = PresetReferenceCheck::new(&current, ReferenceKind::Vegetation, "tree".into());
+            let result = (0..32).find_map(|_| pending.advance(&current, Some(&documents), 1,
+                |name, target| registry.resolve(name).is_some_and(|preset| preset.id == target)).err());
+            assert!(result.as_deref().is_some_and(|message| message.contains("仍引用该植被预设")),
+                "来源 {source} 未被保护，{result:?}");
         }
     }
 

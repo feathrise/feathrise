@@ -1,5 +1,6 @@
 //! 备注从旧来源初始化并经过完整目录原子事务往返的隔离回归。
 
+use feathrise_editor_assets::files::safe_asset_path;
 use std::path::PathBuf; // 临时资产根必须以拥有路径传入生产事务。
 use std::sync::atomic::{AtomicU64, Ordering}; // 同一测试进程中的目录名称不能碰撞。
 
@@ -92,7 +93,7 @@ fn notes_round_trip_through_the_catalog_transaction() {
     write_baseline(root.path(), &baseline); // 生产事务必须先看到完全相同的磁盘基线。
     let mut edited = original.clone(); // 只修改作者备注。
     edited.notes = Some("来源：自制白桦\n用途：远景林带".to_owned()); // 中文、多行与冒号都必须原样保留。
-    let first = write_catalog_transaction(
+    let first = CATALOG.write(
         // 运行完整读取、公共校验、漂亮序列化与原子替换。
         root.path().to_path_buf(), // 事务拥有隔离根路径。
         baseline,                  // 乐观并发基线与磁盘一致。
@@ -114,7 +115,7 @@ fn notes_round_trip_through_the_catalog_transaction() {
     assert_eq!(saved.presets[0].notes, edited.notes); // 中文和换行完整往返。
     let mut cleared = saved.presets[0].clone(); // 第二次只清空备注。
     cleared.notes = Some(String::new()); // 显式空串必须进入磁盘，不能按None省略。
-    write_catalog_transaction(
+    CATALOG.write(
         // 再次经过真实磁盘基线核对。
         root.path().to_path_buf(), // 使用同一隔离目录。
         saved.clone(),             // 第一轮结果成为精确新基线。

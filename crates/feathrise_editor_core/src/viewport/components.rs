@@ -22,3 +22,52 @@ pub struct SceneEditorCamera;
 #[derive(Component, Clone, Copy, bevy::render::extract_component::ExtractComponent)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct ViewportCamera(pub ViewportHost);
+
+/// 中央视口右上角的固定屏幕空间XYZ方向轴根节点。
+#[derive(Component, Clone, Copy, Default)]
+pub struct SceneEditorOrientationAxisRoot;
+
+/// XYZ方向轴从中心指向正方向端点的彩色线段。
+#[derive(Component, Clone, Copy, Debug)]
+pub struct SceneEditorOrientationAxisLine {
+    /// 该线段代表的单位世界轴，只允许使用`Vec3::X/Y/Z`。
+    pub world_axis: Vec3,
+}
+
+/// XYZ方向轴的正向实心端点或负向空心端点。
+#[derive(Component, Clone, Copy, Debug)]
+pub struct SceneEditorOrientationAxisEndpoint {
+    /// 该端点代表的单位世界轴，只允许使用`Vec3::X/Y/Z`。
+    pub world_axis: Vec3,
+    /// `true`表示带字母的正方向，`false`表示无文字的负方向。
+    pub positive: bool,
+}
+
+#[derive(Component)]
+pub struct OrientationProjectionToggle;
+
+// 两组都写 Node 和 Visibility，用互斥标记约束共享查询的借用范围。
+pub type OrientationLines<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static SceneEditorOrientationAxisLine,
+        Option<&'static ViewportHost>,
+        &'static mut Node,
+        &'static mut UiTransform,
+        &'static mut Visibility,
+    ),
+    (Without<SceneEditorOrientationAxisEndpoint>, Without<SceneEditorOrientationAxisRoot>),
+>;
+pub type OrientationEndpoints<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static SceneEditorOrientationAxisEndpoint,
+        Option<&'static ViewportHost>,
+        &'static mut Node,
+        &'static mut Visibility,
+        &'static mut ZIndex,
+    ),
+    (Without<SceneEditorOrientationAxisLine>, Without<SceneEditorOrientationAxisRoot>),
+>;

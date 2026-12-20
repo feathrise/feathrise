@@ -18,12 +18,12 @@ use bevy::window::{PrimaryWindow, Window}; // 字段切换时同步主窗口 IME
 use feathrise_scene_content::{VegetationPresetRegistry, VegetationPresetRuntime}; // 编辑入口克隆已校验正式描述。
 use feathrise_scene::DynamicMeshProfileRequests; // 选择已有Mesh作者层时继续触发正式多LOD原型按需加载。
 
-use super::fields::field_value; // 聚焦时从强类型描述生成无损字符缓冲。
+use feathrise_editor_surface_model::vegetation::preset::VegetationPresetTools;
 use super::inspection::begin_asset_inspection; // Asset 按钮只登记异步加载，不同步解析 GLB。
 use super::mutations; // 枚举切换和 Mesh 结构动作独立维护。
 use super::persistence::{start_delete, start_upsert}; // 保存与删除统一进入乐观并发 IO 事务。
 use super::types::{
-    BladeLodPreview, InspectionPurpose, PresetDraft, PresetDraftMode, PresetEditorAction, PresetEditorButton,
+    BladeLodPreview, InspectionPurpose, PresetDraftMode, PresetEditorAction, PresetEditorButton,
     PresetField, PresetWorkspaceTab, SaveVegetationPreset, VegetationPresetEditorState,
 }; // 局部动作、字段、标签与唯一会话状态。
 use crate::authoring::EditorAuthoringSession; // 删除前检查当前未保存场景引用。
@@ -34,6 +34,7 @@ use crate::ui::actions::{select_vegetation_preset, set_ime_enabled}; // 目录�
 /// 处理左栏和中央动态工作区的全部预设按钮。
 #[allow(clippy::too_many_arguments)] // 每个参数属于明确作者门，集中分派保证一次 Interaction 只消费一次。
 pub(super) fn handle_buttons(
+    tools: Option<Res<VegetationPresetTools>>,
     buttons: Query<(&feathrise_editor_ui::EditorButtonClick, &PresetEditorButton, Option<&SceneEditorVegetationPresetRow>), Changed<feathrise_editor_ui::EditorButtonClick>>,
     guard: Res<crate::ui::text_input::EditorTextInputGuard>, // IME同帧确认不能顺带触发按钮事务。
     mut state: ResMut<VegetationPresetEditorState>,
@@ -81,6 +82,7 @@ pub(super) fn handle_buttons(
             continue;
         }
         let result = dispatch_action(
+            tools.as_deref(),
             action,
             &mut state, &mut workspace,
             &mut editor,
@@ -134,6 +136,7 @@ pub(super) fn handle_save(
 
 #[allow(clippy::too_many_arguments)] // 分派边界显式携带各项授权资源，不隐藏全局访问。
 fn dispatch_action(
+    tools: Option<&VegetationPresetTools>,
     action: PresetEditorAction,
     state: &mut VegetationPresetEditorState,
     workspace: &mut PresetWorkspaceState,
@@ -166,7 +169,7 @@ fn dispatch_action(
             begin_create(state, editor, asset_server, InspectionPurpose::CreateMesh)
         }
         PresetEditorAction::EditSelected | PresetEditorAction::DuplicateSelected => {
-            open_selected(state, workspace, editor, registry, action == PresetEditorAction::DuplicateSelected)
+            open_selected(state, workspace, editor, registry, tools, action == PresetEditorAction::DuplicateSelected)
         }
         PresetEditorAction::DeleteSelected => begin_delete(state, editor, registry, session),
         PresetEditorAction::ActivateSceneTab => activate_tab(Some(state), workspace, PresetWorkspaceTab::Scene, windows),
@@ -211,24 +214,7 @@ fn dispatch_action(
         | PresetEditorAction::BatchChangeUsages => Ok(()), // 由各自专用系统处理。
         PresetEditorAction::ApplySelectedAsset => begin_apply_asset(state, workspace, editor, asset_server),
         PresetEditorAction::AppendMeshLod => begin_append_mesh(state, workspace, editor, asset_server),
-        PresetEditorAction::DuplicateMeshLod => mutations::duplicate_mesh_lod(state, workspace),
-        PresetEditorAction::RemoveMeshLod => mutations::remove_mesh_lod(state, workspace),
-        PresetEditorAction::AppendBladeLod => mutations::append_blade_lod(state, workspace),
-        PresetEditorAction::DuplicateBladeLod => mutations::duplicate_blade_lod(state, workspace),
-        PresetEditorAction::RemoveBladeLod => mutations::remove_blade_lod(state, workspace),
-        PresetEditorAction::DuplicateMeshPart => mutations::duplicate_mesh_part(state, workspace),
-        PresetEditorAction::RemoveMeshPart => mutations::remove_mesh_part(state, workspace),
-        PresetEditorAction::ToggleMotion => mutations::toggle_motion(state, workspace),
-        PresetEditorAction::CycleCollision => mutations::cycle_collision(state, workspace),
-        PresetEditorAction::CycleUltraBudget => mutations::cycle_ultra_budget(state, workspace),
-        PresetEditorAction::CycleBillboard => mutations::cycle_billboard(state, workspace),
-        PresetEditorAction::CycleMeshDerivation => mutations::cycle_mesh_derivation(state, workspace),
-        PresetEditorAction::CycleAlphaMode => mutations::cycle_alpha_mode(state, workspace),
-        PresetEditorAction::ToggleDoubleSided => mutations::toggle_double_sided(state, workspace),
-        PresetEditorAction::ToggleShadow => mutations::toggle_shadow(state, workspace),
-        PresetEditorAction::ToggleWind => mutations::toggle_wind(state, workspace),
-        PresetEditorAction::CycleWindPart => mutations::cycle_wind_part(state, workspace),
-        PresetEditorAction::ToggleCollisionScale => mutations::toggle_collision_scale(state, workspace),
+        PresetEditorAction::Change(change) => mutations::apply(state, workspace, change),
     }
 }
 
@@ -253,6 +239,7 @@ fn open_selected(
     workspace: &mut PresetWorkspaceState,
     editor: &SceneEditorState,
     registry: Option<&VegetationPresetRegistry>,
+    tools: Option<&VegetationPresetTools>,
     duplicate: bool,
 ) -> Result<(), String> {
     if state.busy() {
@@ -266,14 +253,15 @@ fn open_selected(
     let source = registry
         .resolve(id)
         .ok_or_else(|| format!("所选预设 {id} 已不存在"))?;
+    let tools = tools.ok_or("植被预设编辑插件尚未安装")?;
     let (mode, preset) = if duplicate {
-        let copy = super::defaults::duplicate_preset(source, state.known_presets(registry), timestamp_millis());
+        let copy = (tools.duplicate)(source, state.known_presets(registry), timestamp_millis());
         (PresetDraftMode::Create, copy)
     } else {
         (PresetDraftMode::Edit { original_id: source.id.clone() }, source.clone())
     };
     let label = preset.label.clone();
-    state.open_draft(workspace, PresetDraft::new(mode, preset));
+    state.open_draft(workspace, tools.draft(mode, preset));
     state.status = format!("已打开“{label}”。在中央标签编辑参数，完成后点击顶栏「保存」。");
     Ok(())
 }
@@ -361,7 +349,7 @@ fn close_tab(
         .ok_or_else(|| "目标预设标签已关闭".to_owned())?;
     let pending_dirty = workspace.active_tab == PresetWorkspaceTab::Vegetation(tab_id)
         && state.active_field.is_some_and(|field| {
-            field_value(&state.tabs[index].draft.descriptor, field)
+            state.tabs[index].draft.value(field)
                 .is_ok_and(|value| value != state.input_buffer)
         }); // 未按提交的备注也属于待丢弃修改，不能绕过二次关闭确认。
     let dirty = state.tabs[index].draft.needs_save() || pending_dirty;
@@ -444,13 +432,9 @@ fn focus_field(
     if state.busy() {
         return Err("预设任务进行期间不能修改表单".to_owned());
     }
-    let value = field_value(
-        &state
-            .active_draft(workspace.active_tab)
-            .ok_or_else(|| "请先打开一个预设标签".to_owned())?
-            .descriptor,
-        field,
-    )?;
+    let value = state.active_draft(workspace.active_tab)
+        .ok_or("请先打开一个预设标签")?
+        .value(field)?;
     state.active_field = Some(field);
     state.input_buffer = value;
     set_ime_enabled(windows, true);
@@ -575,12 +559,12 @@ mod tests {
         let mut editor = SceneEditorState::default();
         let mut state = VegetationPresetEditorState::default();
         let mut workspace = feathrise_editor_core::PresetWorkspaceState::default();
-        assert!(open_selected(&mut state, &mut workspace, &editor, Some(&registry), true).is_err());
+        assert!(open_selected(&mut state, &mut workspace, &editor, Some(&registry), Some(&feathrise_editor_surface::VEGETATION_PRESETS), true).is_err());
         assert!(state.tabs.is_empty());
         editor.vegetation_selected_preset_id = Some(source.id.clone());
-        open_selected(&mut state, &mut workspace, &editor, Some(&registry), false).unwrap();
+        open_selected(&mut state, &mut workspace, &editor, Some(&registry), Some(&feathrise_editor_surface::VEGETATION_PRESETS), false).unwrap();
         state.active_draft_mut(workspace.active_tab).unwrap().descriptor.label = "另一个未保存名称".into();
-        open_selected(&mut state, &mut workspace, &editor, Some(&registry), true).unwrap();
+        open_selected(&mut state, &mut workspace, &editor, Some(&registry), Some(&feathrise_editor_surface::VEGETATION_PRESETS), true).unwrap();
         let copy = state.active_draft(workspace.active_tab).unwrap();
         assert!(matches!(copy.mode, PresetDraftMode::Create) && copy.needs_save());
         assert_eq!(copy.descriptor.label, format!("{} 副本", source.label));

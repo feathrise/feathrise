@@ -1,6 +1,7 @@
 //! 删除内存预检的预算、完整来源、取消及目录事务门回归；不复制图层像素或写正式目录。
 
 use super::*;
+use feathrise_editor_water_model::WaterCatalogWriteResult;
 use super::super::tests::{catalog, registry, water};
 use crate::authoring::terrain_documents::{RootWaterCanvas, TerrainCanvas};
 use feathrise_scene_content::{SceneId, TerrainId};
@@ -135,6 +136,7 @@ fn delete_preflight_is_cancelled_before_write_and_releases_only_its_own_author_g
     assert!(session.water_preset_delete_pending && state.saved_play_pending());
     assert!(!session.saving);
     let mut app = App::new();
+    app.add_plugins(feathrise_editor_water::WaterEditorPlugin);
     app.insert_resource(session).insert_resource(registry).insert_resource(state)
         .insert_resource(SceneEditorState { open: false, ..Default::default() });
     app.world_mut().run_system_once(advance_delete_preflight).unwrap();
@@ -192,7 +194,7 @@ fn file_write_failure_and_successful_empty_adoption_release_the_reference_gate()
             app.insert_resource(WaterPresetEditorState { write_task: Some(ready_result(Err("引用冲突".into()))), ..Default::default() });
         } else {
             app.world_mut().resource_mut::<WaterPresetRegistry>().revision = 2;
-            app.insert_resource(WaterPresetEditorState { adoption: Some(WaterCatalogAdoption {
+            app.insert_resource(WaterPresetEditorState { adoption: Some(WaterCatalogWriteResult {
                 baseline_revision: 1, preset_id: "water-main".into(), deleted: true, tab_id: None, message: "已删除".into(),
             }), ..Default::default() });
         }
@@ -211,7 +213,7 @@ fn failed_delete_adoption_cancels_only_queued_intents_and_allows_close_decision(
     let mut registry = registry(&catalog());
     registry.last_error = Some("目录加载校验失败".into());
     app.insert_resource(registry);
-    app.insert_resource(WaterPresetEditorState { adoption: Some(WaterCatalogAdoption {
+    app.insert_resource(WaterPresetEditorState { adoption: Some(WaterCatalogWriteResult {
         baseline_revision: 1, preset_id: "water-main".into(), deleted: true, tab_id: None,
         message: "不应报告成功".into(),
     }), ..Default::default() });

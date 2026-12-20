@@ -1,12 +1,12 @@
-//! 浮窗与固定文件栏复用真实分类、GLB 元数据缓存和目录监听；全桌面仍只有两个目录 IO 槽。
+//! 固定栏与浮窗共享两个目录 IO 槽。窗口冻结意图并核验回执，目录投影由工程浏览器统一完成。
 
 use super::{
     browser::{
         BrowserFilter, BrowserSessions,
-        resources::{BrowserRows, BrowserScan, BrowserScanProgress, BrowserSession, BrowserSnapshot, ProjectPage},
+        resources::{BrowserScan, BrowserSession, ProjectPage},
     },
     resources::FileManagerState,
-    types::{FILE_HISTORY_LIMIT, FileEntry, FileLocation, FilePicker, FileWindow, ProjectFileFilter, TextureKind},
+    types::{FILE_HISTORY_LIMIT, FileEntry, FileLocation, FilePicker, FileWindow, ProjectFileFilter},
 };
 use crate::ui::{asset_shortcuts::AssetVisited, external_files::platform_path};
 use bevy::{
@@ -14,18 +14,11 @@ use bevy::{
     tasks::{IoTaskPool, futures::check_ready},
 };
 use feathrise_editor_project_browser_model::{
-    AssetTypeFilter, DirectoryFilters, DirectoryOperations, DirectoryQuery, DirectorySnapshot, DirectoryWorker, FolderScope,
-    file_operations::{FileDirectory, FileSources},
+    AssetTypeFilter, DirectoryFilters, DirectoryOperations,
+    browser::{BrowserRequest, BrowserRows, BrowserScanProgress, BrowserSnapshot, ScanMode},
+    file_operations::FileSources,
 };
-use std::{path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ScanMode {
-    Files,
-    AssetPicker,
-    Textures(TextureKind),
-    ProjectPicker(ProjectFileFilter),
-}
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 
 pub(super) fn start(
     mut state: ResMut<FileManagerState>,
@@ -147,16 +140,12 @@ pub(super) fn start(
             kind: session.filter.asset_type(),
             filename: window.filter.clone(),
         };
-        let mode = match (window.picker.as_ref(), session.filter) {
-            (Some(FilePicker::Project { .. }), BrowserFilter::Project(filter)) => ScanMode::ProjectPicker(filter),
-            (Some(FilePicker::Texture { target, .. }), _) => ScanMode::Textures(target.kind()),
-            (Some(_), _) => ScanMode::AssetPicker,
-            (None, _) => ScanMode::Files,
-        };
         let picker_root = window.picker_asset_root().map(std::path::Path::to_path_buf);
         // 工程选择允许跨工程浏览，即使当前打开的工程刚好覆盖该目录。
         let mut resumed_rows = None;
-        let (project, asset_root) = if let ScanMode::ProjectPicker(filter) = mode {
+        let (project, asset_root, mode) = if let (Some(FilePicker::Project { .. }), BrowserFilter::Project(filter)) =
+            (window.picker.as_ref(), session.filter)
+        {
             if let Some(page) = session.project_pages.iter_mut().find(|p| p.matches(context, window, session.filter)) {
                 page.ticket = revision;
                 resumed_rows = page.snapshot.as_ref().map(|snapshot| Arc::clone(&snapshot.files));
@@ -165,39 +154,27 @@ pub(super) fn start(
                 session.project_pages.push_back(ProjectPage { context, location: requested.clone(), filter,
                     filename: window.filter.clone(), ticket: revision, snapshot: None, complete: false });
             }
-            (None, None)
+            (None, None, ScanMode::ProjectPicker(filter.manifest_names()))
         } else {
-            (project_root.clone(), picker_root.or_else(|| browsers.asset_root.clone()))
+            let mode = match window.picker.as_ref() {
+                Some(FilePicker::Texture { target, .. }) => ScanMode::Textures(target.kind().predicate()),
+                Some(_) => ScanMode::AssetPicker,
+                None => ScanMode::Files,
+            };
+            (project_root.clone(), picker_root.or_else(|| browsers.asset_root.clone()), mode)
         };
         let cancelled = Arc::new(AtomicBool::new(false));
-        let worker_cancelled = Arc::clone(&cancelled);
-        // 工作器只保留最新的中途目录，窗口掉帧也不会积压累积快照或在后台另占扫描槽。
-        let progress = if requested.directory().is_some()
-            && matches!(mode, ScanMode::ProjectPicker(ProjectFileFilter::Feathrise | ProjectFileFilter::Rust))
-        {
-            Some(Arc::new(Mutex::new(BrowserScanProgress::default())))
-        } else {
-            None
+        // 只有递归工程清单搜索需要中途显示，普通目录和全部文件一次采用。
+        let progress = (requested.directory().is_some()
+            && matches!(mode, ScanMode::ProjectPicker(names) if !names.is_empty()))
+            .then(|| Arc::new(Mutex::new(BrowserScanProgress::default())));
+        let request = BrowserRequest {
+            location: requested.clone(), initial_fallback, project, asset_root, worker, context,
+            filters, selection, reveal, mode, refresh, cancelled: Arc::clone(&cancelled),
+            progress: progress.clone(), resumed_rows,
         };
-        let progress_out = progress.clone();
-        let location = requested.clone();
-        let task = IoTaskPool::get().spawn(async move {
-            if worker_cancelled.load(Ordering::Relaxed) {
-                return Err("目录扫描已取消".into());
-            }
-            match location {
-                FileLocation::Directory(path) => {
-                    let path = if let Some(fallback) = initial_fallback {
-                        project_start_directory(&path, &fallback)?
-                    } else {
-                        path
-                    };
-                    directory(&path, project, asset_root, worker, context, filters, selection,
-                        reveal.as_deref(), mode, refresh, &worker_cancelled, progress_out, resumed_rows)
-                }
-                FileLocation::Drives => drive_list(),
-            }
-        });
+        let browse = operations.browse;
+        let task = IoTaskPool::get().spawn(async move { browse(request) });
         browsers.tasks.push(BrowserScan { window: id, revision, context, requested, cancelled, progress, task });
     }
 }
@@ -353,168 +330,4 @@ fn apply(window: &mut FileWindow, session: &mut BrowserSession, requested: &File
 
 fn retire(data: impl Send + 'static) {
     IoTaskPool::get().spawn(async move { drop(data); }).detach();
-}
-
-fn project_start_directory(initial: &Path, fallback: &Path) -> Result<PathBuf, String> {
-    [initial, fallback, Path::new(".")].into_iter()
-        .filter(|path| !path.as_os_str().is_empty())
-        .filter_map(|path| std::path::absolute(path).ok())
-        .find_map(|path| path.ancestors().find(|directory| directory.is_dir()).map(Path::to_path_buf))
-        .ok_or_else(|| "找不到可浏览的起始目录".into())
-}
-
-#[cfg(windows)]
-fn drive_list() -> Result<BrowserSnapshot, String> {
-    // 只读取系统盘符位图，不逐盘访问介质或网络。进入某个盘符时才发起真实目录读取。
-    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
-    if mask == 0 {
-        return Err(format!("无法读取磁盘列表：{}", std::io::Error::last_os_error()));
-    }
-    let entries = (b'A'..=b'Z').enumerate()
-        .filter(|(index, _)| mask & (1 << *index) != 0)
-        .map(|(_, letter)| {
-            let name = format!("{}:\\", char::from(letter));
-            FileEntry { path: PathBuf::from(&name), name, directory: true, bytes: 0 }
-        }).collect();
-    Ok(BrowserSnapshot {
-        root: None,
-        assets: false,
-        asset_folder: None,
-        files: Arc::new(FileDirectory::new(Path::new(""), entries)),
-        entries: Default::default(),
-        animations: Default::default(),
-        selection: Default::default(),
-        reveal_index: None,
-    })
-}
-
-#[cfg(not(windows))]
-fn drive_list() -> Result<BrowserSnapshot, String> {
-    Err("当前系统没有 Windows 盘符列表".into())
-}
-
-fn directory(
-    path: &PathBuf,
-    project: Option<PathBuf>,
-    asset_root: Option<PathBuf>,
-    worker: DirectoryWorker,
-    context: u64,
-    filters: DirectoryFilters,
-    selection: FileSources,
-    reveal: Option<&str>,
-    mode: ScanMode,
-    refresh: bool,
-    cancelled: &AtomicBool,
-    progress: Option<Arc<Mutex<BrowserScanProgress>>>,
-    mut resumed_rows: Option<Arc<FileDirectory>>,
-) -> Result<BrowserSnapshot, String> {
-    if !path.is_absolute() {
-        return Err("目录地址必须为绝对路径".into());
-    }
-    let project_picker = matches!(mode, ScanMode::ProjectPicker(_));
-    let requested = if project_picker {
-        // 工程选择保留联接和映射盘符，由目录工作器解析真实路径，只做一次文件系统校验。
-        path.clone()
-    } else {
-        let metadata = std::fs::symlink_metadata(path)
-            .map_err(|error| format!("无法打开 {}：{error}", path.display()))?;
-        if metadata.file_type().is_symlink() {
-            return Err("请直接打开真实目录，文件窗口不跟随目录符号链接".into());
-        }
-        path.canonicalize().map_err(|error| error.to_string())?
-    };
-    let asset_root = asset_root.and_then(|root| root.canonicalize().ok());
-    let project = project.and_then(|root| root.canonicalize().ok());
-    let assets = asset_root
-        .as_ref()
-        .is_some_and(|root| requested.starts_with(root));
-    if matches!(mode, ScanMode::AssetPicker | ScanMode::Textures(_)) && !assets {
-        return Err("请选择当前工程资产目录内的文件".into());
-    }
-    if reveal.is_some() && !assets {
-        return Err("定位目标所在目录不属于当前工程资产根".into());
-    }
-    let root = if assets {
-        asset_root.clone().unwrap()
-    } else {
-        project
-            .filter(|root| requested.starts_with(root))
-            .unwrap_or_else(|| requested.clone())
-    };
-    let folder = requested
-        .strip_prefix(&root)
-        .map_err(|error| error.to_string())?
-        .to_string_lossy()
-        .replace('\\', "/");
-    let scan_root = if project_picker { path.clone() } else { root.clone() };
-    // 中途与最终目录共用投影，工程窗始终保留实际导航时的联接和映射盘符。
-    let browser_root = if project_picker { platform_path(path) } else { root };
-    let directory_key = if project_picker { &browser_root } else { &requested };
-    let prepare = |mut snapshot: DirectorySnapshot| -> Result<BrowserSnapshot, String> {
-        if let ScanMode::Textures(kind) = mode {
-            snapshot.entries.retain(|entry| entry.is_directory || kind.accepts(&entry.asset_path));
-        }
-        // 排序后的定位和目录索引都在同一个 IO 任务生成。
-        let reveal_index = reveal.map(|path| {
-            snapshot.entries.iter().position(|entry| !entry.is_directory && entry.asset_path == path)
-                .ok_or_else(|| format!("资产定位失败：找不到 assets/{path}"))
-        }).transpose()?;
-        let files = Arc::new(FileDirectory::with_stamps(directory_key, snapshot.entries.iter().map(|entry| {
-            (FileEntry {
-                path: platform_path(&browser_root.join(&entry.asset_path)),
-                name: entry.display_name.clone(),
-                directory: entry.is_directory,
-                bytes: entry.metadata.bytes,
-            }, entry.metadata.stamp)
-        })));
-        let selection = if let Some(index) = reveal_index {
-            let mut selected = FileSources::default();
-            selected.select(&files, index..index + 1, false);
-            selected
-        } else {
-            selection.rebind(files.clone())
-        };
-        Ok(BrowserSnapshot {
-            root: Some(browser_root.clone()),
-            assets,
-            asset_folder: (assets && !folder.is_empty()).then(|| folder.clone()),
-            files,
-            entries: snapshot.entries.into(),
-            animations: snapshot.animations,
-            selection,
-            reveal_index,
-        })
-    };
-    let query = DirectoryQuery {
-        context,
-        scope: match mode {
-            ScanMode::ProjectPicker(filter) => FolderScope::ProjectDiscovery { manifest_names: filter.manifest_names() },
-            _ if assets => FolderScope::Assets,
-            _ => FolderScope::ProjectFiles,
-        },
-        asset_root: asset_root.as_deref(),
-        filters: &filters,
-        reveal_file: reveal,
-        refresh,
-        watch_folder: false,
-        cancelled: Some(cancelled),
-    };
-    let snapshot = if let Some(progress) = progress {
-        worker.scan_with_progress(scan_root, folder.clone(), query, &mut |snapshot| {
-            if cancelled.load(Ordering::Relaxed) || resumed_rows.as_ref().is_some_and(|rows| rows.len() > snapshot.entries.len()) { return; }
-            let Ok(snapshot) = prepare(snapshot) else { return; };
-            // 恢复查找时遍历次序可能不同。新批次覆盖已显示路径后才接替旧页，此后同一轮的行只增不减。
-            if resumed_rows.as_ref().is_some_and(|rows| rows.iter().any(|row| snapshot.files.index_of(&row.path).is_none())) { return; }
-            resumed_rows = None;
-            // 只在交换所有权时持锁，释放大型快照始终在后台锁外执行。
-            let (retired, previous) = {
-                let mut progress = progress.lock().unwrap();
-                (progress.retired.take(), progress.latest.replace(snapshot))
-            };
-            drop((retired, previous));
-        })
-    } else {
-        worker.scan(scan_root, folder.clone(), query)
-    }?;
-    prepare(snapshot)
 }

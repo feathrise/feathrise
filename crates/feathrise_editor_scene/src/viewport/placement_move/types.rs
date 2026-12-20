@@ -17,89 +17,20 @@ pub(super) struct PlacementPointer {
     pub inside: bool,
 }
 
-pub(crate) use feathrise_editor_animation_model::gizmo::MoveAxis;
-use feathrise_editor_animation_model::gizmo::MoveConstraint;
+pub(crate) use feathrise_editor_animation_model::gizmo::{
+    MoveAxis, MovePlane, handles::MoveHandle, transform::TransformHandles,
+};
 
-pub(crate) use feathrise_editor_animation_model::gizmo::MovePlane;
-
-pub(crate) use feathrise_editor_animation_model::gizmo::transform::TransformHandles;
-use feathrise_editor_animation_model::gizmo::transform::TransformHandle;
-
-impl From<TransformHandle> for MoveHandle {
-    fn from(handle: TransformHandle) -> Self {
-        match handle {
-            TransformHandle::Axis(axis) => Self::Axis(axis),
-            TransformHandle::Plane(plane) => plane.into(),
-            TransformHandle::Rotate(axis) => Self::AnimationRotation(axis),
-            TransformHandle::Scale(target) => target.into(),
-        }
-    }
-}
-
-impl From<MovePlane> for MoveHandle {
-    fn from(plane: MovePlane) -> Self {
-        match plane {
-            MovePlane::Xy => Self::XyPlane,
-            MovePlane::Xz => Self::XzPlane,
-            MovePlane::Yz => Self::YzPlane,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MoveHandle {
-    Axis(MoveAxis),
-    XyPlane,
-    XzPlane,
-    YzPlane,
-    RotationY,
-    AnimationRotation(MoveConstraint),
-    AxisScale(MoveAxis),
-    PlaneScale(MovePlane),
-    UniformScale,
-    Light(super::light::LightHandle),
-}
-
-impl MoveHandle {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Axis(axis) | Self::AxisScale(axis) => axis.label(),
-            Self::XyPlane | Self::PlaneScale(MovePlane::Xy) => "XY 平面",
-            Self::XzPlane | Self::PlaneScale(MovePlane::Xz) => "XZ 平面",
-            Self::YzPlane | Self::PlaneScale(MovePlane::Yz) => "YZ 平面",
-            Self::RotationY => "Y 轴旋转",
-            Self::AnimationRotation(axis) => axis.label(),
-            Self::UniformScale => "等比缩放",
-            Self::Light(handle) => handle.label(),
-        }
-    }
-
-    pub(crate) fn moves_axis(self, axis: MoveAxis) -> bool {
-        match self {
-            Self::Axis(selected) => axis == selected,
-            Self::XyPlane => axis != MoveAxis::Z,
-            Self::XzPlane => axis != MoveAxis::Y,
-            Self::YzPlane => axis != MoveAxis::X,
-            _ => false,
-        }
-    }
-
-    pub(crate) fn scales_axis(self, axis: MoveAxis) -> bool {
-        match self {
-            Self::AxisScale(selected) => axis == selected,
-            Self::PlaneScale(plane) => axis != plane.normal(),
-            Self::UniformScale => true,
-            _ => false,
-        }
-    }
-
-    pub(crate) fn mode(self) -> ViewportMode {
-        match self {
-            Self::Axis(_) | Self::XyPlane | Self::XzPlane | Self::YzPlane => ViewportMode::Move,
-            Self::RotationY | Self::AnimationRotation(_) => ViewportMode::Rotate,
-            Self::AxisScale(_) | Self::PlaneScale(_) | Self::UniformScale => ViewportMode::Scale,
-            Self::Light(_) => ViewportMode::Select, // 灯具边界在选择和普通变换工具中均可操作。
-        }
+pub(super) fn handle_label(handle: MoveHandle) -> &'static str {
+    match handle {
+        MoveHandle::Axis(axis) | MoveHandle::AxisScale(axis) => axis.label(),
+        MoveHandle::XyPlane | MoveHandle::PlaneScale(MovePlane::Xy) => "XY 平面",
+        MoveHandle::XzPlane | MoveHandle::PlaneScale(MovePlane::Xz) => "XZ 平面",
+        MoveHandle::YzPlane | MoveHandle::PlaneScale(MovePlane::Yz) => "YZ 平面",
+        MoveHandle::RotationY => "Y 轴旋转",
+        MoveHandle::AnimationRotation(axis) => axis.label(),
+        MoveHandle::UniformScale => "等比缩放",
+        MoveHandle::Light(handle) => crate::ui::placement_transform::LightField::from(handle).label(),
     }
 }
 

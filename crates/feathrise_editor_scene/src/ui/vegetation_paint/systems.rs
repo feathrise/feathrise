@@ -337,6 +337,11 @@ fn edit_group(
                     v.layers.iter().find(|l| l.id == a.output_layer_id).cloned()
                 })
                 .ok_or("请先选择植被预设或已有作者层")?;
+            if let Some(id) = template.runtime_profile.as_deref() {
+                crate::ui::preset_reference_check::check_vegetation_reference(
+                    session.vegetation_preset_delete.as_deref(), id, presets,
+                )?;
+            }
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()

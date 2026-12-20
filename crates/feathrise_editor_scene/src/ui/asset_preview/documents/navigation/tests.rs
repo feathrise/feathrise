@@ -4,7 +4,7 @@ use super::super::{
     resources::DocumentState,
     types::{DiskIdentity, Document, SourceKey, ViewMode},
 };
-use super::{index, paint, resources::DocumentNavigation, types::*};
+use super::{index, resources::DocumentNavigation, types::*};
 use bevy::{
     prelude::*,
     text::{EditableText, FontCx, LayoutCx},
@@ -110,29 +110,6 @@ fn revision_generation_query_and_ticket_all_reject_stale_results() {
         }
         assert!(!index::current(&key, &doc, &state));
     }
-}
-
-#[test]
-fn match_intersection_handles_grapheme_ranges_and_soft_wrap_boundaries() {
-    let matches = [3..9, 15..21];
-    assert!(!paint::intersects(&matches, 0..3));
-    assert!(paint::intersects(&matches, 2..6));
-    assert!(!paint::intersects(&matches, 9..15));
-    assert!(paint::intersects(&matches, 18..24));
-    let mut row = vec![0; 16];
-    paint::fill_row(&mut row, -3.0, 25.0, 16.0);
-    assert!(row.iter().all(|pixel| *pixel == 1));
-}
-
-#[test]
-fn visible_lines_use_binary_search_instead_of_scanning_the_whole_document() {
-    let mut checks = 0;
-    let line = paint::lower_line(100_000, |i| {
-        checks += 1;
-        i < 98_765
-    });
-    assert_eq!(line, 98_765);
-    assert!(checks < 20);
 }
 
 #[test]

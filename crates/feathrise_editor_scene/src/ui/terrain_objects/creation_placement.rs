@@ -4,7 +4,7 @@ use super::{creation, resources::TerrainObjectsEditorState, systems, types::{Cre
 use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use crate::{authoring::{EditorAuthoringSession, terrain_ground::TerrainGroundSnapshot}, components::SceneEditorViewport,
     resources::{SceneEditorState, SceneEditorViewportState, SceneEditorNumericScrubMouseGuard},
-    viewport::{placement_move::MoveCamera, modes::{ViewportMode, ViewportModeState}},
+    viewport::{placement_move::scene_move_camera, modes::{ViewportMode, ViewportModeState}},
     ui::{file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations}}};
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task, futures::check_ready}, ui::RelativeCursorPosition};
 use feathrise_scene_content::{SceneId, TerrainId};
@@ -21,6 +21,7 @@ pub(super) struct PointPlacement {
 /// 模型创建复用普通摆放记录和原预览；不为导入模型分配地形ID或私有地形画布。
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct ModelCreationContext<'w, 's> {
+    terrain: Option<Res<'w, feathrise_editor_surface_model::terrain::TerrainTools>>,
     commands: Commands<'w, 's>,
     assets: Res<'w, AssetServer>,
     preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewState>>,
@@ -132,7 +133,7 @@ pub(super) fn control(
         if let (Some(path), Some(target)) = (asset.clone(), model_target) {
             let point = Vec3::from_array(state.creation[..3].try_into().unwrap());
             create_model(point, path, target, state.creation[6], &mut editor, &mut session, &mut models);
-        } else if let Some(mutation) = mutation(source) { systems::start(&mut session, &mut editor, &mut state, mutation); }
+        } else if let Some(mutation) = mutation(source) { systems::start(&mut session, &mut editor, &mut state, mutation, models.terrain.as_deref()); }
     } else {
         state.placement_ticket = state.placement_ticket.wrapping_add(1);
         state.point_placement = Some(PointPlacement { scene_id: map, revision: session.revision,
@@ -204,7 +205,7 @@ pub(super) fn point_place(
         || workspace.as_ref().is_some_and(|workspace| workspace.active_tab != PresetWorkspaceTab::Scene) { return; }
     let (Some(viewport), Ok((cursor, node))) = (viewport.as_deref(), nodes.single()) else { return; };
     if !cursor.cursor_over() || viewport.framed_scene_id.as_ref() != Some(&intent.scene_id) { return; }
-    let Some(ray) = MoveCamera::new(&editor, viewport, node.inverse_scale_factor())
+    let Some(ray) = scene_move_camera(&editor, viewport, node.inverse_scale_factor())
         .and_then(|camera| camera.ray(cursor.normalized?)) else { return; };
     let ticket = intent.ticket;
     let snap = settings.as_ref().map(|settings| settings.editor_snapping.translation_snap(
@@ -247,7 +248,7 @@ fn accept(point: Vec3, state: &mut TerrainObjectsEditorState, editor: &mut Scene
     if let Some(mode) = mode { mode.mode = ViewportMode::Select; }
     if let (Some(path), Some(target)) = (intent.asset.clone(), intent.model_target) {
         create_model(point, path, target, intent.values[6], editor, session, models);
-    } else if let Some(mutation) = mutation(intent.source) { systems::start(session, editor, state, mutation); }
+    } else if let Some(mutation) = mutation(intent.source) { systems::start(session, editor, state, mutation, models.terrain.as_deref()); }
 }
 
 fn create_model(point: Vec3, path: String, target: feathrise_scene_content::ScenePlacementAssetTarget,

@@ -53,13 +53,13 @@ fn local_light_boundaries_preview_live_and_release_only_one_history_in_selection
         let session = app.world().resource::<EditorAuthoringSession>();
         assert!(session.undo.is_empty() && draft_record(&app) == &before);
         let preview = app.world().resource::<PlacementMoveState>().light_preview(&session.draft.as_ref().unwrap().scene_id, &before.id).unwrap();
-        assert!((handle.value(preview).unwrap() - goal).abs() < 0.08, "{handle:?}: {:?}", handle.value(preview));
+        assert!((crate::ui::placement_transform::LightField::from(handle).value(preview).unwrap() - goal).abs() < 0.08, "{handle:?}: {:?}", crate::ui::placement_transform::LightField::from(handle).value(preview));
         assert!((component_value(&app, root, handle) - goal).abs() < 0.08);
         app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
         step(&mut app, node, end);
         assert!((component_value(&app, root, handle) - goal).abs() < 0.08, "松手不能让渲染组件回到拖动前");
         let after = draft_record(&app);
-        assert!((handle.value(after).unwrap() - goal).abs() < 0.08);
+        assert!((crate::ui::placement_transform::LightField::from(handle).value(after).unwrap() - goal).abs() < 0.08);
         let mut same_pose = before.clone(); same_pose.asset_target = after.asset_target.clone();
         assert_eq!(after, &same_pose);
         assert!(matches!(app.world().resource::<EditorAuthoringSession>().undo.commands_for_test(),

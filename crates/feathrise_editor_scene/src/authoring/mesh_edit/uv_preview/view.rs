@@ -1,28 +1,8 @@
 //! 共享小窗和展开视口的归一化投影，GLB、贴图和指针均以左上角为原点。
 
-use super::{DVec2, MeshSelection, Rect, UvMode, Vec2};
+use bevy::{math::DVec2, prelude::{Rect, Vec2}};
+use feathrise_editor_mesh_model::{selection::MeshSelection, surface::uv::{Pick, Projection}, tools::UvMode};
 use super::super::{MeshSurfaceAction, selection_geometry::PickSequence};
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Projection {
-    pub center: DVec2,
-    pub scale: f64,
-}
-
-impl Projection {
-    pub fn project(self, uv: Vec2) -> DVec2 {
-        (uv.as_dvec2() - self.center) * self.scale + DVec2::splat(0.5)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub(super) struct Pick {
-    pub start: Vec2,
-    pub end: Vec2,
-    pub extend: bool,
-    pub mode: UvMode,
-    ticket: u64,
-}
 
 #[derive(Default)]
 pub(in crate::authoring::mesh_edit) struct UvViewport {

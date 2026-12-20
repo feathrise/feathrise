@@ -306,7 +306,8 @@ fn drive(world: &mut World) {
             })),
             "mesh":world.get_resource::<crate::authoring::mesh_edit::MeshEditState>().map(|mesh| json!({
                 "active":mesh.active(),"moving":mesh.moving(),"selected":mesh.selected_count(),
-                "motion":mesh.validation_motion_status(),
+                "motion":mesh.validation_motion_status(), "input_ready":mesh.input_ready(),
+                "releasing":mesh.releasing_mouse(), "guards_mouse":mesh.guards_other_mouse(),
             })),
             "animation_diagnostic":super::animation::rig_animation_diagnostic(world),
         });

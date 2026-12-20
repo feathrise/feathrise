@@ -58,13 +58,4 @@ impl DocumentNavigation {
     }
 }
 
-#[derive(Resource, Default)]
-pub(super) struct NavigationPaint {
-    pub key: Option<PaintKey>,
-    pub rows: Vec<RowSlot>,
-    pub atlas: Handle<Image>,
-    pub overview: Handle<Image>,
-    pub overview_cursor: usize,
-    pub overview_pixels: Vec<u8>,
-    pub overview_ready: bool,
-}
+pub(super) use feathrise_editor_documents_model::visuals::navigation::NavigationPaint;

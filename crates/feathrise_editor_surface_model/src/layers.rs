@@ -28,17 +28,7 @@ impl SurfaceAuthoringSnapshot {
     }
 }
 
-/// 一次笔刷换算后的离散包围盒与世界步长；具名字段避免调用侧依赖长元组顺序。
-pub struct BrushBounds {
-    pub min_x: i32,
-    pub max_x: i32,
-    pub min_z: i32,
-    pub max_z: i32,
-    pub step_x: f32,
-    pub step_z: f32,
-    pub center_x: f32,
-    pub center_z: f32,
-}
+pub use feathrise_editor_core::brush::BrushBounds;
 
 /// 场景已经按统一圆刷规则裁剪实际落印范围。地表插件只借用本次写侧和原笔划的首次字节差分。
 pub struct SurfaceBrush<'a> {

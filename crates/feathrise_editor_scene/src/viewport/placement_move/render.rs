@@ -5,11 +5,10 @@ use super::super::LayerCandidateState;
 use super::{
     group_types::GroupPhase,
     input::{placement_scale_basis, selected_record, yaw_only},
-    math::{MoveCamera, move_plane_corners},
+    math::MoveCamera,
     resources::PlacementMoveState,
-    rotation::rotation_ring,
-    scale::{scale_gizmo, UNIFORM_SCALE_RADIUS, frame_scale_basis},
-    types::{MoveAxis, MoveHandle, MovePlane, TransformHandles},
+    scale::frame_scale_basis,
+    types::{MoveHandle, TransformHandles},
 };
 use crate::authoring::EditorAuthoringSession;
 use crate::viewport::components::ViewportHost;
@@ -23,10 +22,14 @@ use crate::ui::{
     sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
-use feathrise_author_tools::{AuthorTool, TransformPreview};
-use crate::viewport::tool_preview::{AuthorToolFrame, foreground::{Canvas, Foreground}};
+use crate::viewport::tool_preview::{AuthorToolFrame, ToolRenderer, foreground::{Canvas, Foreground}};
 use crate::standalone::embedded_snapshot::EmbeddedSnapshotState;
-use feathrise_editor_animation_model::{gizmo::{self, MoveConstraint}, types::PoseGizmo};
+use feathrise_editor_animation_model::{gizmo::presentation::PlacementGizmo, types::PoseGizmo};
+pub(crate) use feathrise_editor_animation_model::gizmo::presentation::{
+    active_move_color, axis_colors, handle_color, transform_axis_color, visible_axes,
+};
+#[cfg(test)]
+pub(super) use feathrise_editor_animation_model::gizmo::presentation::screen_scale_preview;
 
 #[derive(SystemParam)]
 pub(crate) struct NodeGizmoHost<'w, 's> {
@@ -40,6 +43,7 @@ pub(crate) struct NodeGizmoHost<'w, 's> {
 }
 
 pub(crate) fn draw_placement_move(
+    renderer: Res<ToolRenderer>,
     editor: Res<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
     state: Res<PlacementMoveState>,
@@ -77,7 +81,7 @@ pub(crate) fn draw_placement_move(
     let browser = &host.browser;
     if !asset && let Some(selection) = multi_selection.as_ref().filter(|selection| selection.members.len() > 1) {
         if selection.ready_for_viewport(&session) || state.group.is_some() {
-            PlacementGizmo {
+            (renderer.handles)(&PlacementGizmo {
                 camera, origin: selection.center + state.group_delta(), basis: Mat3::IDENTITY,
                 active: state.group.as_ref().map(|group| group.handle).or(state.hover),
                 guide: state.group.as_ref().filter(|group| held && group.phase == GroupPhase::Dragging).map(|group| group.handle),
@@ -85,7 +89,7 @@ pub(crate) fn draw_placement_move(
                 yaw_only: selection.terrain_patch_selected || !crate::authoring::placement_pose::placement_supports_full_rotation(),
                 yaw: state.group.as_ref().map_or(0.0, |group| group.rotation.to_euler(EulerRot::YXZ).0.to_degrees()),
                 before_yaw: None, anchor: None,
-            }.draw(mode.mode, pointer, &mut tools, &mut canvas);
+            }, mode.mode.into(), pointer, &mut tools, &mut canvas);
         }
         return; // 多选始终绘制共同中心手柄，不借用单体选择。
     }
@@ -99,12 +103,12 @@ pub(crate) fn draw_placement_move(
                 || host.sidebar.as_ref().is_some_and(|sidebar| matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging))
                 || !display.current_asset(&host.tree, animation, preview, &editor) { return; }
         } else if !display.current(browser, session.revision) { return; }
-        PlacementGizmo {
+        (renderer.handles)(&PlacementGizmo {
             camera, origin: display.origin, basis: display.basis, building: false, local,
             animated: false, yaw_only: false, active: state.hover,
             guide: state.source_drag.as_ref().filter(|_| held).map(|drag| drag.handle),
             yaw: 0.0, before_yaw: None, anchor: None,
-        }.draw(mode.mode, pointer, &mut tools, &mut canvas);
+        }, mode.mode.into(), pointer, &mut tools, &mut canvas);
         return;
     }
     let Some(viewport) = viewport else { return; };
@@ -114,12 +118,12 @@ pub(crate) fn draw_placement_move(
     {
         let active = state.wall.active_handle();
         let pose = state.wall.preview(target.index, target.path, session.boundary_revision);
-        PlacementGizmo {
+        (renderer.handles)(&PlacementGizmo {
             camera, origin, basis: target.scale_basis(), building: false, local, animated: false, yaw_only: true,
             active: active.or(state.hover), guide: active.filter(|_| held),
             yaw: target.yaw() + pose.map_or(0.0, |pose| pose.yaw),
             before_yaw: pose.map(|_| target.yaw()), anchor: None,
-        }.draw(mode.mode, pointer, &mut tools, &mut canvas);
+        }, mode.mode.into(), pointer, &mut tools, &mut canvas);
         return;
     }
     let Some((_, record)) = selected_record(&editor, &session, &browser, &candidates, &viewport)
@@ -153,7 +157,7 @@ pub(crate) fn draw_placement_move(
     if local && let Some((wind_grade, edge_fade)) = crate::authoring::wind_zones::parameters(&displayed.asset_target) {
         draw_wind_zone(camera, &mut canvas, origin, basis, Vec3::from_array(scale), wind_grade, edge_fade);
     }
-    PlacementGizmo {
+    (renderer.handles)(&PlacementGizmo {
         camera, origin, basis, building, local, animated: animated.is_some(),
         yaw_only: animated.is_none() && yaw_only(record),
         active: preview.map(|drag| drag.handle).or(state.hover),
@@ -161,11 +165,12 @@ pub(crate) fn draw_placement_move(
         yaw: preview.map_or(record.yaw_degrees, |drag| drag.preview.yaw_degrees),
         before_yaw: preview.map(|drag| drag.before.yaw_degrees),
         anchor: (building && preview.is_some()).then_some(record.translation),
-    }.draw(mode.mode, pointer, &mut tools, &mut canvas);
+    }, mode.mode.into(), pointer, &mut tools, &mut canvas);
 }
 
 /// 在角色姿态发布后加入本帧公共前景，动画模块不再维护独立的线框手柄。
 pub(crate) fn draw_pose_transform(
+    renderer: Res<ToolRenderer>,
     pose: Option<ResMut<PoseGizmo>>,
     mut tools: ResMut<AuthorToolFrame>,
     mut foreground: ResMut<Foreground>,
@@ -174,13 +179,14 @@ pub(crate) fn draw_pose_transform(
     let Some(frame) = pose.frame.as_ref() else { return; };
     let camera = MoveCamera(frame.camera);
     let before = (tools.preview.items.len(), foreground.vertex_count());
-    draw_element_transform(camera, frame.origin, frame.basis, frame.mode.into(),
+    draw_element_transform(&renderer, camera, frame.origin, frame.basis, frame.mode.into(),
         frame.active.map(Into::into), frame.guide.map(Into::into), frame.cursor, &mut tools, &mut foreground);
     pose.submitted = tools.error.is_none() && before != (tools.preview.items.len(), foreground.vertex_count());
 }
 
 /// 网格与动画只提供选区中心、局部缩放基和当前约束，统一走对象的手柄绘制。
 pub(crate) fn draw_element_transform(
+    renderer: &ToolRenderer,
     camera: MoveCamera,
     origin: Vec3,
     basis: Mat3,
@@ -193,11 +199,11 @@ pub(crate) fn draw_element_transform(
 ) {
     let size = camera.size * camera.inverse_scale;
     let mut canvas = foreground.canvas(size);
-    PlacementGizmo {
+    (renderer.handles)(&PlacementGizmo {
         camera, origin, basis, building: false, local: true,
         animated: false, yaw_only: false, active, guide,
         yaw: 0.0, before_yaw: None, anchor: None,
-    }.draw(handles, cursor.map(|point| point * size), tools, &mut canvas);
+    }, handles, cursor.map(|point| point * size), tools, &mut canvas);
 }
 
 fn draw_wind_zone(camera: MoveCamera, canvas: &mut Canvas, origin: Vec3, basis: Mat3, size: Vec3, wind_grade: f32, edge_fade: f32) {
@@ -239,184 +245,4 @@ fn draw_wind_box(camera: MoveCamera, canvas: &mut Canvas, origin: Vec3, basis: M
             }
         }
     }
-}
-
-struct PlacementGizmo {
-    camera: MoveCamera,
-    origin: Vec3,
-    basis: Mat3,
-    building: bool,
-    local: bool,
-    animated: bool,
-    yaw_only: bool,
-    active: Option<MoveHandle>,
-    guide: Option<MoveHandle>,
-    yaw: f32,
-    before_yaw: Option<f32>,
-    anchor: Option<[f32; 3]>,
-}
-
-const COPPER: Color = Color::srgba(0.745, 0.529, 0.243, 0.8);
-
-impl PlacementGizmo {
-    fn tint(&self, handle: MoveHandle, normal: Color) -> Color {
-        handle_color(normal, self.active == Some(handle))
-    }
-
-    fn draw(self, handles: impl Into<TransformHandles>, pointer: Option<Vec2>, tools: &mut AuthorToolFrame, canvas: &mut Canvas) {
-        let handles = handles.into();
-        if self.local && self.guide == Some(MoveHandle::UniformScale) {
-            // 等比拖动期间凸显中心和径向反馈，松开后恢复可选择的轴、平面和外环。
-            self.publish_scale_center(tools);
-            if let Some((center, pointer)) = canvas.point(self.camera, self.origin).zip(pointer) {
-                canvas.radial_scale_guide(center, pointer, UNIFORM_SCALE_RADIUS);
-            }
-            return;
-        }
-        if self.local && let Some(handle) = self.guide && let Some(length) = self.camera.handle_length(self.origin) {
-            // 单轴、平面与局部缩放按已捕获的约束绘制。自由旋转和等比缩放没有轴线。
-            for axis in MoveAxis::ALL {
-                let direction = axis.direction();
-                let direction = if handle.scales_axis(axis) {
-                    self.basis * direction
-                } else if handle.moves_axis(axis)
-                    || handle == MoveHandle::RotationY && axis == MoveAxis::Y
-                    || matches!(handle, MoveHandle::AnimationRotation(constraint) if constraint.axis() == Some(direction))
-                {
-                    direction
-                } else { continue; };
-                // 按参考图调成同一轴色的浅色贯穿线，长线经过模型表面时仍易识别。
-                let tint = transform_axis_color(axis, true).mix(&Color::srgb_u8(198, 198, 198), 0.5);
-                canvas.guide(self.camera, self.origin, direction, length, tint);
-            }
-        }
-        if handles.shows(ViewportMode::Move) { self.draw_move(tools, canvas); }
-        if handles.shows(ViewportMode::Rotate) { self.draw_rotate(tools, canvas); }
-        if handles.shows(ViewportMode::Scale) && !self.building {
-            self.draw_scale(handles.mode == ViewportMode::Transform, tools, canvas);
-        }
-    }
-
-    fn draw_move(&self, tools: &mut AuthorToolFrame, canvas: &mut Canvas) {
-        let Some(length) = self.camera.handle_length(self.origin) else { return; };
-        let axes = visible_axes(self.camera, self.origin, length, if self.building { 0b101 } else { 0b111 });
-        let active_axes = match self.active {
-            Some(MoveHandle::Axis(axis)) => axes & (1 << axis.index()),
-            _ => 0,
-        };
-        let plane = self.camera.plane_quad(self.origin, length).is_some();
-        tools.push(AuthorTool::Transform(TransformPreview::Move {
-            spatial: false, origin: self.origin.to_array(), length, axes, active_axes, plane,
-            plane_active: plane && self.active == Some(MoveHandle::XzPlane), plane_cross: false,
-            plane_color: transform_axis_color(MoveAxis::Y, false).to_linear().to_f32_array(),
-            color_active: active_move_color(self.active),
-            axis_colors: axis_colors(), anchor: self.anchor, marker_radius: self.anchor.map(|_| length * 0.15),
-        }));
-        if self.local && !self.building {
-            for plane in [MovePlane::Xy, MovePlane::Yz] {
-                let corners = move_plane_corners(self.origin, length, plane);
-                if let Some(points) = self.camera.project_quad(corners) {
-                    canvas.plane(points, transform_axis_color(plane.normal(), self.active == Some(MoveHandle::from(plane))));
-                }
-            }
-        }
-    }
-
-    fn draw_rotate(&self, tools: &mut AuthorToolFrame, canvas: &mut Canvas) {
-        if !self.local || self.yaw_only {
-            if !self.animated && let Some(ring) = rotation_ring(self.camera, self.origin) {
-                tools.push(AuthorTool::Transform(TransformPreview::Rotate {
-                    origin: self.origin.to_array(), radius: ring.world[0].distance(self.origin),
-                    yaw_degrees: Some(self.yaw), before_yaw_degrees: self.before_yaw,
-                    color: transform_axis_color(MoveAxis::Y, self.active == Some(MoveHandle::RotationY)).to_linear().to_f32_array(),
-                }));
-            }
-            return;
-        }
-        gizmo::rotation_segments(*self.camera, self.origin, |constraint, a, b| {
-            let active = self.active == Some(MoveHandle::AnimationRotation(constraint));
-            let color = match constraint {
-                MoveConstraint::X => transform_axis_color(MoveAxis::X, active),
-                MoveConstraint::Y => transform_axis_color(MoveAxis::Y, active),
-                MoveConstraint::Z => transform_axis_color(MoveAxis::Z, active),
-                MoveConstraint::View => handle_color(Color::WHITE, active),
-            };
-            canvas.world_line(self.camera, a, b, 3., color);
-        });
-    }
-
-    fn publish_scale_center(&self, tools: &mut AuthorToolFrame) {
-        if let Some(corners) = feathrise_editor_animation_model::gizmo::scale::center_frame(*self.camera, self.origin)
-            && let Some(preview) = screen_scale_preview(self.origin, corners, self.tint(MoveHandle::UniformScale, Color::WHITE))
-        {
-            tools.push(AuthorTool::Transform(preview));
-        }
-    }
-
-    fn draw_scale(&self, combined: bool, tools: &mut AuthorToolFrame, canvas: &mut Canvas) {
-        if !self.local { self.publish_scale_center(tools); return; }
-        use feathrise_editor_animation_model::gizmo::scale::{ScaleShape, ScaleTarget};
-        let Some(geometry) = scale_gizmo(self.camera, self.origin, self.basis, combined) else { return; };
-        geometry.shapes(|target, shape| {
-            let active = self.active == Some(MoveHandle::from(target));
-            let color = match target {
-                ScaleTarget::Axis(axis) => transform_axis_color(axis, active),
-                ScaleTarget::Plane(plane) => transform_axis_color(plane.normal(), active),
-                ScaleTarget::Uniform => self.tint(MoveHandle::UniformScale, Color::WHITE),
-            };
-            match shape {
-                ScaleShape::Center => self.publish_scale_center(tools),
-                ScaleShape::Line(a, b) => canvas.world_line(self.camera, a, b, 2., color),
-                ScaleShape::Quad(corners) => if let Some(points) = canvas.quad_points(self.camera, corners) {
-                    if matches!(target, ScaleTarget::Plane(_)) { canvas.plane(points, color); }
-                    else { canvas.quad(points, color); }
-                },
-            }
-        });
-    }
-}
-
-/// 发送前保留原相机的逐轴退化门；共享绘制端不能把不可拾取的轴重新画出来。
-pub(crate) fn visible_axes(camera: MoveCamera, origin: Vec3, length: f32, allowed: u8) -> u8 {
-    MoveAxis::ALL.into_iter().fold(0, |mask, axis| {
-        let bit = 1 << axis.index();
-        mask | if allowed & bit != 0 && camera.axis_segment(origin, axis, length).is_some() { bit } else { 0 }
-    })
-}
-
-pub(crate) fn axis_colors() -> [[f32; 4]; 3] {
-    MoveAxis::ALL.map(|axis| transform_axis_color(axis, false).to_linear().to_f32_array())
-}
-
-pub(crate) fn transform_axis_color(axis: MoveAxis, active: bool) -> Color {
-    // Blender 默认轴色。悬停和捕获只提高不透明度，轴与平面保持其方向色。
-    let color = match axis {
-        MoveAxis::X => Color::srgb_u8(255, 51, 82),
-        MoveAxis::Y => Color::srgb_u8(139, 220, 0),
-        MoveAxis::Z => Color::srgb_u8(40, 144, 255),
-    };
-    handle_color(color, active)
-}
-
-pub(crate) fn handle_color(color: Color, active: bool) -> Color {
-    color.with_alpha(if active { 1. } else { 0.6 })
-}
-
-pub(crate) fn active_move_color(handle: Option<MoveHandle>) -> [f32; 4] {
-    let tint = match handle {
-        Some(MoveHandle::Axis(axis)) => transform_axis_color(axis, true),
-        Some(MoveHandle::XzPlane) => transform_axis_color(MoveAxis::Y, true),
-        _ => COPPER,
-    };
-    tint.to_linear().to_f32_array()
-}
-
-/// 继续使用原screen_square的实际四角，只把显示转换为正交基与世界半边长。
-pub(super) fn screen_scale_preview(origin: Vec3, corners: [Vec3; 4], color: Color) -> Option<TransformPreview> {
-    let right = (corners[1] - corners[0]) * 0.5;
-    let up = (corners[3] - corners[0]) * 0.5;
-    Some(TransformPreview::Scale {
-        origin: origin.to_array(), right: right.try_normalize()?.to_array(), up: up.try_normalize()?.to_array(),
-        half_size: right.length(), color: color.to_linear().to_f32_array(), cube: false,
-    })
 }

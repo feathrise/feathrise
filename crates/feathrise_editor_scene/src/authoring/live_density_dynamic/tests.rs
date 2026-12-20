@@ -691,7 +691,8 @@ fn clipmap_ground_wait_press_release_and_delayed_segment() {
     app.init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<VegetationBrushStroke>()
-        .init_resource::<VegetationGroundCursor>(); // 完整输入资源。
+        .init_resource::<VegetationGroundCursor>()
+        .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER); // 完整输入资源。
     app.world_mut().spawn((
         crate::components::SceneEditorViewport,
         bevy::ui::RelativeCursorPosition {

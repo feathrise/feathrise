@@ -382,6 +382,7 @@ fn continuous_native_lod_structure_adoption_invalidates_late_values_on_layers_be
                     &mut editor,
                     &mut state,
                     types::Mutation::RemoveLod(id.clone(), true, 5),
+                    Some(&feathrise_editor_surface::TERRAIN_TOOLS),
                 );
             });
         });

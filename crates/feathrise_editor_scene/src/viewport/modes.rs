@@ -41,6 +41,7 @@ pub(crate) fn validation_press_mode(world: &mut World, mode: ViewportMode) -> Re
 }
 #[cfg(test)]
 pub fn install_snapshot_controls(app: &mut App) {
+    app.add_plugins(feathrise_editor_mesh::MeshEditorPlugin);
     app.init_resource::<mesh_edit_ui::MeshAdvancedMenuState>()
         .add_systems(Update, (ui::setup, ui::style, mesh_edit_ui::style).chain());
 }
@@ -225,6 +226,7 @@ pub fn block_overlay_cursor(
 }
 
 pub fn install(app: &mut App) {
+    app.add_observer(mesh_edit_ui::attach_tooltip);
     mesh_edit_ui::surface::install(app);
     mesh_edit_ui::join_angle::install(app);
     app.init_resource::<ViewportModeState>() // 独立编辑器启动即有安全默认模式。

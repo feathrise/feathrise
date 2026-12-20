@@ -87,6 +87,7 @@ fn wait(app: &mut App, ready: impl Fn(&mut World) -> bool) {
     }
 }
 
+#[track_caller]
 fn click(app: &mut App, entity: Entity) {
     assert!(!app.world().get::<ComputedNode>(entity).unwrap().is_empty(), "只点击真实布局中的控件");
     app.world_mut().resource_mut::<NextPointer>().0 = Some((entity, true));
@@ -465,8 +466,11 @@ fn production_project_browser_gpu_navigates_project_assets_and_opens_source() {
         .any(|text| text.contains("UTF-8")));
     let edit = {
         let world = app.world_mut();
-        world.query::<(Entity, &DocumentAction)>().iter(world)
-            .find_map(|(entity, action)| (*action == DocumentAction::Edit).then_some(entity)).unwrap()
+        // 隐藏的规则表单也有 Edit 动作，只有实际占用布局的中央文档按钮可以点击。
+        world.query::<(Entity, &DocumentAction, &ComputedNode)>().iter(world)
+            .find_map(|(entity, action, node)| {
+                (*action == DocumentAction::Edit && !node.is_empty()).then_some(entity)
+            }).expect("中央文档的编辑按钮应已显示")
     };
     click(&mut app, edit);
     wait(&mut app, |world| world.query_filtered::<&EditableText, With<DocumentSource>>().iter(world)

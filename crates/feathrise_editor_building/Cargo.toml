@@ -1,0 +1,13 @@
+# 建筑、院落编辑与预设事务。
+[package]
+name = "feathrise_editor_building"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_editor_assets = { workspace = true }
+serde_json = { workspace = true }
+feathrise_editor_building_model = { workspace = true }

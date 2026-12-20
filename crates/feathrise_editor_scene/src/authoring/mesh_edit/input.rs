@@ -1,8 +1,8 @@
 //! 唯一编辑状态机：元素/框选、G/R/S与拓扑预览，完整身份核对后每笔只提交一次。
 
-use feathrise_editor_mesh_model::{MeshOperations, MAX_SUBDIVISION_CUTS, SubdivisionCorner, SubdivisionOptions};
+use feathrise_editor_mesh_model::{MeshOperations, SubdivisionOptions};
 use super::{
-    geometry::*,
+    mesh_geometry::*,
     jobs::{CommitGuard, IMMEDIATE_VERTICES, JobKind, Prepared},
     native_source::{NativeOrigin, main_scene_source},
     preview::{EditWorld, make_preview_mesh},
@@ -317,36 +317,6 @@ fn native_write_blocker(writes: Option<&FileWriteReservations>, origin: &NativeO
     writes.write_blocker(&origin.file_path())
 }
 
-fn update_axis(keys: &mut ButtonInput<KeyCode>, constraint: &mut MoveConstraint, enabled: bool) {
-    for (key, axis) in [(KeyCode::KeyX, MoveConstraint::X),
-        (KeyCode::KeyY, MoveConstraint::Y), (KeyCode::KeyZ, MoveConstraint::Z)] {
-        if enabled && keys.just_pressed(key) {
-            *constraint = if *constraint == axis { MoveConstraint::View } else { axis };
-        }
-        keys.clear_just_pressed(key);
-    }
-}
-
-/// 手柄在左键抬起时确认，键盘发起的变换在下一次左键按下时确认。
-fn confirm_input(request: Option<MeshEditAction>, keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>,
-    dragging: bool, over_viewport: bool) -> bool {
-    request == Some(MeshEditAction::Confirm) || keys.just_pressed(KeyCode::Enter)
-        || over_viewport && if dragging { mouse.just_released(MouseButton::Left) }
-            else { mouse.just_pressed(MouseButton::Left) }
-}
-
-/// 等待来源或选区时，轴约束和首次确认都属于已经启动的变换。
-fn capture_deferred_input(keys: &mut ButtonInput<KeyCode>, constraint: &mut MoveConstraint,
-    confirmation: &mut Option<MoveConfirmation>, cursor: Option<Vec2>, confirm: bool) {
-    update_axis(keys, constraint, confirmation.is_none());
-    if confirmation.is_none() && (confirm || keys.just_pressed(KeyCode::Enter)) {
-        *confirmation = Some(MoveConfirmation {
-            cursor, control: keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
-        });
-    }
-    keys.clear_just_pressed(KeyCode::Enter);
-}
-
 /// 只采样当前编辑系统所需的界面输入，来源和目标由 SessionFrame 冻结。
 #[derive(SystemParam)]
 pub(super) struct Controls<'w, 's> {
@@ -497,12 +467,12 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         view.as_ref().and_then(|frame| pointer.start(frame.hovered, frame.cursor))
     } else { None };
     // 先识别本帧刚发生的确认，避免松手与保存、切模式恰好落在同帧时先取消变换。
-    let accepting = |dragging, over| confirm_input(request, &keyboard, mouse, dragging, over);
+    let accepting = |dragging, over| (operations.input.confirm)(request, &keyboard, mouse, dragging, over);
     let surface_release = window_focused && mouse.just_released(MouseButton::Left)
         && (state.releasing_uv_move(&uv_pointer, &pointer) || state.paint_open() && !state.surface.paint.selected(PaintAction::Sample)
             && (state.surface.paint.drawing() || pointer_over_viewport && press_cursor.is_some() && !release_was_captured));
     let protected = state.confirming() || surface_release || window_focused && (
-        state.movement.as_ref().is_some_and(|m| accepting(m.dragging, pointer_over_viewport))
+        state.movement.as_ref().is_some_and(|m| accepting(m.gesture.dragging, pointer_over_viewport))
         || state.pending_selection.as_ref().is_some_and(|p| p.transform.is_some())
             && accepting(false, pointer_over_viewport && !release_was_captured)
     );
@@ -792,8 +762,8 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         editor.status = "已取消等待，返回对象模式".into();
         return;
     }
-    let intent = if protected { active::Intent::default() } else { active::Intent::read(request, &keyboard, modified) };
-    let changing_selection = intent.changes(&state);
+    let intent = if protected { active::Intent::default() } else { (operations.input.read)(request, &keyboard, modified) };
+    let changing_selection = intent.changes(state.kind);
     let requested_transform = intent.requested_transform;
     if let Some(pick) = state.waiting_pick.take() {
         let current = native_frame.is_some_and(|frame| state.matches_frame(frame))
@@ -817,7 +787,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
             return;
         }
         if current && changing_selection {
-            intent.apply(&mut state, &pick.mesh);
+            state.apply_intent(intent, &pick.mesh);
             state.release_capture = true;
             editor.status = "已取消等待中的元素选择并切换工具或选区".into();
             return;
@@ -876,7 +846,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         return;
     }
     let camera = camera.expect("已检查相机");
-    if let Err(reason) = state.start_picked_texture(owners.p1().documents.as_deref()) { editor.status = reason; }
+    if let Err(reason) = state.start_picked_texture(operations.surface, owners.p1().documents.as_deref()) { editor.status = reason; }
     if state.jobs.waiting() != Some(JobKind::SelectionGeometry) {
         state.pending_selection = None;
     }

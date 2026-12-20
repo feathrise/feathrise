@@ -27,7 +27,7 @@ fsr3_frame_generation = ["dep:feathrise_fsr3_frame_generation", "feathrise_runti
 physics_debug = ["feathrise_runtime/physics_debug"]
 initial_items = ["feathrise_runtime/initial_items"]
 
-validation = ["feathrise_project/validation", "feathrise_editor_scene/validation", "feathrise_editor_surface/validation", "feathrise_runtime/validation"]
+validation = ["feathrise_project/validation", "feathrise_editor_scene/validation", "feathrise_editor_surface/validation", "feathrise_editor_viewport/validation", "feathrise_runtime/validation"]
 
 [dependencies]
 feathrise_cinematic = { workspace = true }
@@ -55,6 +55,8 @@ feathrise_editor_documents = { path = "crates/feathrise_editor_documents" }
 feathrise_editor_weights = { workspace = true }
 feathrise_editor_mesh = { workspace = true }
 feathrise_editor_viewport = { workspace = true }
+feathrise_editor_water = { workspace = true }
+feathrise_editor_building = { workspace = true }
 feathrise_editor_glb = { workspace = true }
 feathrise_editor_animation = { workspace = true }
 feathrise_editor_project_browser = { workspace = true }
@@ -128,6 +130,10 @@ feathrise_editor_project_browser = { path = "crates/feathrise_editor_project_bro
 feathrise_editor_mesh_model = { path = "crates/feathrise_editor_mesh_model" }
 feathrise_editor_mesh = { path = "crates/feathrise_editor_mesh" }
 feathrise_editor_viewport = { path = "crates/feathrise_editor_viewport" }
+feathrise_editor_water = { path = "crates/feathrise_editor_water" }
+feathrise_editor_water_model = { path = "crates/feathrise_editor_water_model" }
+feathrise_editor_building = { path = "crates/feathrise_editor_building" }
+feathrise_editor_building_model = { path = "crates/feathrise_editor_building_model" }
 feathrise_editor_glb_model = { path = "crates/feathrise_editor_glb_model" }
 feathrise_editor_glb = { path = "crates/feathrise_editor_glb" }
 feathrise_editor_documents = { path = "crates/feathrise_editor_documents" }

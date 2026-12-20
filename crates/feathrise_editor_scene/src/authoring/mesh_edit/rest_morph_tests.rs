@@ -3,7 +3,7 @@
 use feathrise_editor_mesh_model::ElementTransform;
 use feathrise_editor_mesh::OPERATIONS;
 use super::{
-    geometry::{native_world_mesh_morphed, selection_center},
+    mesh_geometry::{native_world_mesh_morphed, selection_center},
     native_source::{NativeOrigin, NativeSource},
     selection::MeshSelection,
     types::MeshElementKind,
@@ -29,7 +29,7 @@ fn camera() -> MoveCamera {
     let viewport = SceneEditorViewportState { _image: default(), camera: Entity::PLACEHOLDER,
         center: Vec3::ZERO, scene_center: Vec3::ZERO, scene_half_extents: Vec3::splat(10.0),
         extent: 8.0, yaw: 0.0, pitch: 0.0, framed_scene_id: None, render_size: UVec2::new(800, 600) };
-    MoveCamera::new(&SceneEditorState { orthographic: true, ..default() }, &viewport, 1.0).unwrap()
+    crate::viewport::placement_move::scene_move_camera(&SceneEditorState { orthographic: true, ..default() }, &viewport, 1.0).unwrap()
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn symmetric_rotation_preserves_the_independent_displaced_seam() {
     let rotation = ElementTransform::Rotate { origin: Vec3::ZERO, axis: Vec3::Z, radians: 0.5 };
     let (mut positions, mut transforms) = (OPERATIONS.transform)(&source.primitives, &mesh, &selected, source.world,
         rotation, &[], &Default::default()).unwrap();
-    super::symmetry::sync_native(&source, &mut positions, &mut transforms, &Default::default()).unwrap();
+    feathrise_editor_mesh::symmetry::sync_native(&source.preview_source(None), &mut positions, &mut transforms, &Default::default()).unwrap();
     assert_eq!(transforms[0].affected, [3]);
     assert_eq!(transforms[0].mirrored, [4]);
     assert_eq!(&positions[0][..3], &primitives[0].0[..3]);

@@ -7,6 +7,7 @@ use feathrise_editor_project_browser_model::{
 };
 use std::{path::PathBuf, sync::Arc};
 
+mod browser;
 mod filter;
 mod file_operations;
 mod scan;
@@ -29,6 +30,7 @@ pub fn file_operation_service() -> feathrise_editor_project_browser_model::file_
 pub fn directory_operations() -> DirectoryOperations {
     DirectoryOperations {
         create: || Arc::new(watch::DirectoryWorker::default()),
+        browse: browser::directory,
     }
 }
 

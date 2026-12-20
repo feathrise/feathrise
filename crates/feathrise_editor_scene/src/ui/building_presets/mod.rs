@@ -43,7 +43,8 @@ pub(crate) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            persistence::poll_catalog_write.in_set(SceneEditorSystemSet::Tasks), // 非阻塞采用后台文件结果。
+            (persistence::advance_delete, persistence::poll_catalog_write)
+                .chain().in_set(SceneEditorSystemSet::Tasks), // 非阻塞采用后台文件结果。
         )
         .add_systems(
             Update,

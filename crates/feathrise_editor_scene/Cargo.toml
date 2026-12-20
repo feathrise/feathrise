@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 
 [features]
 # 有限验收工作流不进入普通发行构建；真实作者校验仍属于常规功能。
-validation = ["feathrise_editor_mesh_model/validation", "feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation", "feathrise_scene_core/validation"]
+validation = ["feathrise_editor_mesh_model/validation", "feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation", "feathrise_editor_viewport/validation", "feathrise_scene_core/validation"]
 # 作者工具测试使用中性场景夹具。
 runtime_test_support = []
 
@@ -22,6 +22,8 @@ feathrise_author_tools = { workspace = true }
 feathrise_editor_documents_model = { workspace = true }
 feathrise_editor_weights_model = { workspace = true } # 权重页动作和静态挂载只依赖共享契约。
 feathrise_editor_mesh_model = { workspace = true } # 工作网格和参数共用一份，算法由宿主注册。
+feathrise_editor_water_model = { workspace = true }
+feathrise_editor_building_model = { workspace = true }
 feathrise_editor_glb_model = { workspace = true } # 场景只派发 GLB 请求并采用受检结果。
 feathrise_editor_assets = { workspace = true }
 feathrise_editor_surface_model = { workspace = true }
@@ -59,8 +61,10 @@ windows-sys = { version = "0.61.2", features = [
 
 [dev-dependencies]
 feathrise_editor_mesh_model = { workspace = true, features = ["test-support"] }
-feathrise_editor_mesh = { workspace = true }
+feathrise_editor_mesh = { workspace = true, features = ["test-support"] }
 feathrise_editor_viewport = { workspace = true }
+feathrise_editor_water = { workspace = true }
+feathrise_editor_building = { workspace = true }
 feathrise_editor_project_browser = { workspace = true }
 feathrise_editor_animation = { workspace = true, features = ["runtime_test_support"] }
 feathrise_runtime = { workspace = true }

@@ -26,7 +26,7 @@ pub(crate) use scene::{panel, properties_panel, scene_list_panel};
 pub(crate) use systems::poll as poll_objects;
 pub(crate) use systems::selected;
 pub(crate) use systems::start;
-pub(crate) use types::Mutation;
+pub(crate) use types::{Mutation, TerrainRequest};
 pub(crate) use types::{CreationSource, CreationPlacementMode};
 
 /// 场景树使用网格工具的出厂规格，不读取作者上次编辑的面板尺寸或位置。

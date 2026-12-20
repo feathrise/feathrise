@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 fn fixture(root: bool) -> App {
     let mut app = crate::authoring::vegetation_paint::object_tests::fixture();
-    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_millis(16)))
+    app.add_plugins(feathrise_editor_water::WaterEditorPlugin)
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_millis(16)))
         .init_resource::<WaterBrushStroke>().init_resource::<WaterMaskMaterializeTask>()
         .init_resource::<WaterPlaneCursor>()
         .init_resource::<crate::resources::SceneEditorSettingsState>()

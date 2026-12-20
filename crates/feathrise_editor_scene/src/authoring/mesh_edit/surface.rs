@@ -21,11 +21,8 @@ use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}}}
 #[path = "surface_entry.rs"]
 mod entry;
 
-/// 快捷色仅提供常用的 sRGB 初值。材质、画笔和颜色节点共同使用当前的实际 RGB。
-pub(crate) const SWATCHES: [[u8; 3]; 8] = [
-    [255, 255, 255], [245, 180, 134], [182, 66, 56], [239, 177, 71],
-    [49, 148, 123], [68, 125, 199], [113, 75, 144], [39, 48, 64],
-];
+pub(crate) use feathrise_editor_mesh_model::surface::SWATCHES;
+use feathrise_editor_mesh_model::surface::SurfaceOperations;
 
 struct TexturePick {
     ticket: u64,
@@ -163,7 +160,7 @@ impl MeshEditState {
     }
 
     /// 完整根的材质、图元数量和内嵌资源可能变化，沿用文档结构事务及整根草稿重载。
-    pub(super) fn surface_action(&mut self, action: MeshSurfaceAction, image: Option<Arc<[u8]>>,
+    pub(super) fn surface_action(&mut self, ops: &'static SurfaceOperations, action: MeshSurfaceAction, image: Option<Arc<[u8]>>,
         session: &EditorAuthoringSession, documents: Option<&DocumentState>,
         files: Option<&mut FileManagerState>) -> Result<&'static str, String>
     {
@@ -203,7 +200,7 @@ impl MeshEditState {
                 return Ok("已缩放 UV 视图");
             }
             Check(command) => return self.check_uv(command),
-            Paint(command) => return self.paint_action(command),
+            Paint(command) => return self.paint_action(ops, command),
             Nodes(command) if command != NodeAction::Apply => {
                 self.surface.picker = None;
                 let slot = self.surface.material.min(count.saturating_sub(1));
@@ -301,7 +298,7 @@ impl MeshEditState {
                     MeshSurfaceEdit::Seams { edges: corners, marked }
                 }
                 SurfaceChange::Direct(edit) => edit,
-                SurfaceChange::Bake(graph) => graph.bake(cancel)?,
+                SurfaceChange::Bake(graph) => (ops.bake)(&graph, cancel)?,
             };
             if !matches!(edit, MeshSurfaceEdit::Seams { .. }) {
                 for face in selected.iter() {
@@ -321,7 +318,7 @@ impl MeshEditState {
         Ok("正在更新所选面的 UV 与材质")
     }
 
-    pub(super) fn start_picked_texture(&mut self, documents: Option<&DocumentState>) -> Result<(), String> {
+    pub(super) fn start_picked_texture(&mut self, ops: &'static SurfaceOperations, documents: Option<&DocumentState>) -> Result<(), String> {
         let Some(TexturePick { source, selected, path: Some(path), .. }) =
             self.surface.picker.take_if(|pick| pick.path.is_some()) else { return Ok(()); };
         if self.surface_source().is_none_or(|current| !Arc::ptr_eq(&source, current)) || !selected.same_snapshot(&self.selected) {
@@ -338,9 +335,7 @@ impl MeshEditState {
             let bytes = IoTaskPool::get().spawn(async move { read_image(root, path, &io_cancel) }).await?;
             super::jobs::check_cancel(&cancel)?;
             // 解码由计算池执行，防止损坏图片进入 GLB。正式视口仍由现有加载器从原始压缩字节构建。
-            let format = image::guess_format(&bytes).map_err(|e| format!("无法识别贴图，{e}"))?;
-            if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) { return Err("仅支持 PNG 和 JPEG".into()); }
-            super::paint::raster::decode(&bytes, format, &cancel)?;
+            (ops.validate)(&bytes, &cancel)?;
             Ok(Prepared::Texture(bytes.into()))
         });
         Ok(())

@@ -9,7 +9,6 @@ use feathrise_scene_content::{
 }; // 摘要直接读取正式运行时枚举。
 use crate::ui::theme as colors; // 聚焦与交互沿用F12统一颜色。
 
-use super::fields::field_value; // 未聚焦详细字段直接读取活动强类型草稿。
 use super::components::{PresetButtonKind, PresetDocumentBadge, PresetPathValue};
 use super::types::{
     PresetDraft, PresetDraftMode, PresetEditorAction, PresetEditorButton, PresetEditorFieldButton,
@@ -64,7 +63,7 @@ pub(super) fn sync_panel(
             } else {
                 state
                     .active_draft(workspace.active_tab)
-                    .and_then(|draft| field_value(&draft.descriptor, marker.0).ok())
+                    .and_then(|draft| draft.value(marker.0).ok())
                     .unwrap_or_default()
             };
             let value = if value.is_empty() { "未指定".to_owned() } else { value };

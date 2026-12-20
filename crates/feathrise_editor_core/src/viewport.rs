@@ -4,9 +4,15 @@ use bevy::camera::{CameraProjection, OrthographicProjection, Projection, Scaling
 use bevy::prelude::*;
 
 mod components;
+mod navigation;
 mod resources;
-pub use components::{SceneEditorCamera, ViewportCamera, ViewportHost, ViewportWorkspace};
-pub use resources::ExtractedForeground;
+pub use components::{
+    OrientationEndpoints, OrientationLines, OrientationProjectionToggle, SceneEditorCamera,
+    SceneEditorOrientationAxisEndpoint, SceneEditorOrientationAxisLine, SceneEditorOrientationAxisRoot,
+    ViewportCamera, ViewportHost, ViewportWorkspace,
+};
+pub use navigation::{NavigationCanvas, NavigationCapture, NavigationFrame, ViewportDrag};
+pub use resources::{ExtractedForeground, ViewportControls, ViewportNavigationState};
 
 /// 前景三角形顶点依次为裁剪坐标、线性颜色、圆点参数和深度采样中心。
 pub type ForegroundVertex = [f32; 13];

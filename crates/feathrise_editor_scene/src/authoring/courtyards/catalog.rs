@@ -8,14 +8,14 @@ use bevy::tasks::IoTaskPool; // 磁盘读写和完整目录 JSON 校验都离开
 use bevy::tasks::futures::check_ready; // 每帧非阻塞轮询一次目录事务。
 use feathrise_scene_content::{
     BUILDING_PRESET_CATALOG_ASSET_PATH, BuildingPresetRegistry,
-    COURTYARD_PRESET_CATALOG_ASSET_PATH, CourtyardPresetCatalogAsset, CourtyardPresetDescriptor,
+    COURTYARD_PRESET_CATALOG_ASSET_PATH, CourtyardPresetCatalogAsset,
     CourtyardPresetRegistry, MAX_COURTYARD_MEMBERS_PER_PRESET, ScenePlacementCourtyardMembership,
 }; // 公共目录格式和场景成员身份保持一致。
 
-use super::geometry::preset_from_placements; // 当前所见成员生成局部模板。
+use feathrise_editor_building_model::BuildingOperations;
 use super::state::{CatalogAdoption, CatalogTask, CourtyardAuthoringState}; // 写入与热采用单一状态机。
 use crate::authoring::{
-    EditorAuthoringSession, EditorCommand, commit_owned_files, safe_asset_path, workspace_asset_root,
+    EditorAuthoringSession, EditorCommand, workspace_asset_root,
 }; // 复用全局原子文件事务和场景单步撤销。
 use crate::resources::SceneEditorState; // 状态栏与保存脏位共用既有协议。
 use crate::ui::courtyard::{CourtyardUiRequest, CourtyardUiState}; // UI 只发送稳定 ID 和名称。
@@ -23,6 +23,7 @@ use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
 
 /// UI 明确保存时冻结小型选集和作者身份，文件写入在 IO 池进行。
 pub(super) fn request_save_selection(
+    ops: Res<BuildingOperations>,
     mut requests: MessageReader<CourtyardUiRequest>,
     mut editor: ResMut<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
@@ -119,12 +120,9 @@ pub(super) fn request_save_selection(
                 .map_err(|error| format!("生成院落稳定 ID 失败：{error}"))?
                 .as_millis();
             let id = format!("courtyard-{millis}-{}", state.ticket); // 不依赖同名显示标签或数组下标。
-            let records = selected
-                .iter()
-                .map(|(_, record)| record.clone())
-                .collect::<Vec<_>>();
+            // 目录几何与采用回执借用同一次冻结的选集，避免再复制每个模型的作者记录。
             let (descriptor, origin, yaw_degrees) =
-                preset_from_placements(id.clone(), trimmed.to_owned(), &records)?;
+                (ops.preset_from_placements)(id.clone(), trimmed.to_owned(), &selected)?;
             let trial = CourtyardPresetCatalogAsset {
                 schema_version: feathrise_scene_content::COURTYARD_PRESET_SCHEMA_VERSION,
                 presets: vec![descriptor.clone()],
@@ -141,6 +139,7 @@ pub(super) fn request_save_selection(
                 yaw_degrees,
             };
             let root = workspace_asset_root(); // 任务拥有绝对 assets 根，避免进程目录变化。
+            let write_catalog = ops.write_courtyard;
             state.catalog_task = Some(CatalogTask::Writing {
                 task: IoTaskPool::get().spawn(async move { write_catalog(root, descriptor) }),
                 adoption,
@@ -154,33 +153,6 @@ pub(super) fn request_save_selection(
         ui.status = message.clone();
         editor.status = message;
     }
-}
-
-/// 后台重新读取真实目录并追加，不以可能过期的内存快照覆盖外部修改。
-fn write_catalog(
-    root: std::path::PathBuf,
-    descriptor: CourtyardPresetDescriptor,
-) -> Result<(), String> {
-    let _lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?;
-    if descriptor.members.iter().any(|member| !member.collision_layer.is_world()) {
-        let layers = feathrise_scene_content::CollisionCatalog::read(&root)?;
-        for member in &descriptor.members {
-            if layers.layer(member.collision_layer).is_none() { return Err(format!("院落成员 {} 的碰撞层已删除", member.id)); }
-        }
-    }
-    let path = safe_asset_path(&root, COURTYARD_PRESET_CATALOG_ASSET_PATH)?;
-    let bytes = std::fs::read(&path)
-        .map_err(|error| format!("读取院落目录{}失败：{error}", path.display()))?;
-    let mut catalog: CourtyardPresetCatalogAsset = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("解析院落目录{}失败：{error}", path.display()))?;
-    catalog.validate()?; // 坏磁盘文件不能被旧内存目录悄悄覆盖。
-    catalog.presets.push(descriptor); // 从最新磁盘版本追加，保留外部新增项。
-    catalog.validate()?; // 同名 ID 或容量冲突整份拒绝。
-    let mut updated = serde_json::to_vec_pretty(&catalog)
-        .map_err(|error| format!("序列化院落目录失败：{error}"))?;
-    updated.push(b'\n');
-    commit_owned_files(vec![(path, updated)])?; // 与场景保存相同的原子发布链。
-    Ok(())
 }
 
 /// 文件写成功后等待公共目录采用，随后一次建立原选中成员的院落归属。

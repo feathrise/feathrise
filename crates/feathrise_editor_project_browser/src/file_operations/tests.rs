@@ -48,6 +48,41 @@ pub(super) fn execute(request: FileOperationRequest, cancelled: bool) -> (FileOp
 }
 
 #[test]
+fn browser_reveal_and_refresh_keep_the_file_identity_used_by_copy() {
+    use feathrise_editor_project_browser_model::{
+        DirectoryFilters, DirectoryWorker, browser::{BrowserRequest, FileLocation, ScanMode},
+    };
+    let fixture = Fixture::new();
+    let root = fixture.path("source");
+    fs::write(root.join("a.txt"), b"other").unwrap();
+    fs::write(root.join("b.png"), b"original").unwrap();
+    let operations = crate::directory_operations();
+    let mut worker = DirectoryWorker::default();
+    worker.ensure(operations);
+    let browse = |selection, reveal, cancelled| (operations.browse)(BrowserRequest {
+        location: FileLocation::Directory(root.clone()), initial_fallback: None,
+        project: None, asset_root: Some(root.clone()), worker: worker.clone(), context: 1,
+        filters: DirectoryFilters::default(), selection, reveal,
+        mode: ScanMode::Textures(|name| name.ends_with(".png")), refresh: true,
+        cancelled: Arc::new(AtomicBool::new(cancelled)), progress: None, resumed_rows: None,
+    });
+    let first = browse(FileSources::default(), Some("b.png".into()), false).unwrap();
+    assert_eq!(first.reveal_index, Some(0)); // 以过滤后的行位置定位，不能错选同目录的 a.txt。
+    assert_eq!(first.files.len(), 1);
+    let refreshed = browse(first.selection, None, false).unwrap();
+    let (_, result) = execute(fixture.request(FileOperation::Copy {
+        sources: refreshed.selection.clone(), destination: fixture.path("destination"), conflict: ConflictPolicy::Fail,
+    }), false);
+    result.unwrap();
+    assert_eq!(fs::read(fixture.path("destination/b.png")).unwrap(), b"original");
+
+    fs::write(root.join("b.png"), b"replacement content").unwrap();
+    let changed = browse(refreshed.selection, None, false).unwrap();
+    assert!(changed.selection.is_empty()); // 同名新文件不能沿用旧选择。
+    assert!(browse(FileSources::default(), None, true).is_err());
+}
+
+#[test]
 fn copy_move_and_conflicts_preserve_actual_file_bytes() {
     let fixture = Fixture::new();
     fs::create_dir(fixture.path("source/nested")).unwrap();

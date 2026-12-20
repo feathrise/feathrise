@@ -3,6 +3,7 @@
 use super::super::types::{FileWindow, ProjectFileFilter};
 use bevy::prelude::*;
 use feathrise_editor_project_browser_model::AssetTypeFilter;
+use feathrise_editor_ui::localization::EditorLocale;
 
 pub(super) const POPUP_ROW_HEIGHT: f32 = 24.;
 pub(super) const POPUP_ROW_GAP: f32 = 2.;
@@ -11,18 +12,6 @@ pub(super) const POPUP_ROWS: usize = 10;
 pub(super) const POPUP_INSET: f32 = 5.;
 
 pub(super) fn first_popup_option(offset: f32) -> usize { (offset / POPUP_PITCH).floor() as usize }
-
-const ASSET_FILTERS: [BrowserFilter; 9] = [
-    BrowserFilter::Asset(AssetTypeFilter::All),
-    BrowserFilter::Asset(AssetTypeFilter::Asset),
-    BrowserFilter::Asset(AssetTypeFilter::Glb),
-    BrowserFilter::Asset(AssetTypeFilter::Model),
-    BrowserFilter::Asset(AssetTypeFilter::Animation),
-    BrowserFilter::Asset(AssetTypeFilter::Skeleton),
-    BrowserFilter::Asset(AssetTypeFilter::Image),
-    BrowserFilter::Asset(AssetTypeFilter::Audio),
-    BrowserFilter::Asset(AssetTypeFilter::Video),
-];
 
 const PROJECT_FILTERS: [BrowserFilter; 3] = [
     BrowserFilter::Project(ProjectFileFilter::Feathrise),
@@ -42,10 +31,18 @@ impl Default for BrowserFilter {
 }
 
 impl BrowserFilter {
-    pub(super) fn options(self) -> &'static [Self] {
+    pub(super) fn option_count(self) -> usize {
         match self {
-            Self::Asset(_) => &ASSET_FILTERS,
-            Self::Project(_) => &PROJECT_FILTERS,
+            Self::Asset(_) => AssetTypeFilter::ALL.len(),
+            Self::Project(_) => PROJECT_FILTERS.len(),
+        }
+    }
+
+    /// 菜单绘制和点击复核必须从同一顺序读取，不能靠旧行绑定反推分类。
+    pub(super) fn option(self, index: usize) -> Option<Self> {
+        match self {
+            Self::Asset(_) => AssetTypeFilter::ALL.get(index).copied().map(Self::Asset),
+            Self::Project(_) => PROJECT_FILTERS.get(index).copied(),
         }
     }
 
@@ -60,14 +57,12 @@ impl BrowserFilter {
         !matches!(self, Self::Asset(AssetTypeFilter::All) | Self::Project(ProjectFileFilter::All))
     }
 
-    pub(super) fn label(self, english: bool) -> &'static str {
-        match (self, english) {
-            (Self::Asset(filter), _) => type_label(filter, english),
-            (Self::Project(ProjectFileFilter::Feathrise), false) => "工程",
-            (Self::Project(ProjectFileFilter::Feathrise), true) => "Projects",
-            (Self::Project(ProjectFileFilter::Rust), false) => "Rust 项目",
-            (Self::Project(ProjectFileFilter::Rust), true) => "Rust Projects",
-            (Self::Project(ProjectFileFilter::All), _) => type_label(AssetTypeFilter::All, english),
+    pub(super) fn label(self, locale: EditorLocale) -> &'static str {
+        match self {
+            Self::Asset(filter) => locale.text(filter.label_key()),
+            Self::Project(ProjectFileFilter::All) => locale.text(AssetTypeFilter::All.label_key()),
+            Self::Project(ProjectFileFilter::Feathrise) => if locale == EditorLocale::English { "Projects" } else { "工程" },
+            Self::Project(ProjectFileFilter::Rust) => if locale == EditorLocale::English { "Rust Projects" } else { "Rust 项目" },
         }
     }
 }
@@ -115,24 +110,21 @@ impl ServiceHost {
     }
 }
 
-fn type_label(filter: AssetTypeFilter, english: bool) -> &'static str {
-    match (filter, english) {
-        (AssetTypeFilter::All, false) => "全部",
-        (AssetTypeFilter::All, true) => "All",
-        (AssetTypeFilter::Asset, false) => "资产",
-        (AssetTypeFilter::Asset, true) => "Assets",
-        (AssetTypeFilter::Glb, _) => "GLB",
-        (AssetTypeFilter::Model, false) => "模型",
-        (AssetTypeFilter::Model, true) => "Models",
-        (AssetTypeFilter::Animation, false) => "动画",
-        (AssetTypeFilter::Animation, true) => "Animation",
-        (AssetTypeFilter::Skeleton, false) => "骨架",
-        (AssetTypeFilter::Skeleton, true) => "Skeletons",
-        (AssetTypeFilter::Image, false) => "图片",
-        (AssetTypeFilter::Image, true) => "Images",
-        (AssetTypeFilter::Audio, false) => "音频",
-        (AssetTypeFilter::Audio, true) => "Audio",
-        (AssetTypeFilter::Video, false) => "视频",
-        (AssetTypeFilter::Video, true) => "Video",
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floating_filters_follow_the_sidebar_order_and_localization() {
+        let menu = BrowserFilter::default();
+        assert_eq!(menu.option_count(), AssetTypeFilter::ALL.len());
+        for (index, filter) in AssetTypeFilter::ALL.into_iter().enumerate() {
+            let option = menu.option(index).unwrap();
+            assert_eq!(option.asset_type(), filter);
+            for locale in [EditorLocale::Chinese, EditorLocale::English] {
+                assert_eq!(option.label(locale), locale.text(filter.label_key()));
+            }
+        }
+        assert!(menu.option(menu.option_count()).is_none());
     }
 }

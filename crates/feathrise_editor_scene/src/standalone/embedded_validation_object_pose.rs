@@ -3,7 +3,7 @@ use super::super::probe as author_probe;
 use crate::{authoring::EditorAuthoringSession, components::SceneEditorViewport,
     resources::{SceneEditorState,SceneEditorViewportState,SceneEditorNumericScrubMouseGuard},
     types::EditorView, ui::{gltf_browser::EditorGltfBrowserState,terrain_objects::{self,TerrainObjectsEditorState}},
-    viewport::{modes::{ViewportMode,ViewportModeState},placement_move::MoveCamera}};
+    viewport::{modes::{ViewportMode,ViewportModeState},placement_move::scene_move_camera}};
 use bevy::{prelude::*,ui::RelativeCursorPosition};
 use feathrise_scene_content::{TerrainId,TerrainObjectTransform};
 use feathrise_scene::TerrainObjectTransformPreview;
@@ -87,7 +87,7 @@ pub fn cancel(world:&mut World)->Result<(),String>{
 fn pointer(world:&mut World,state:&mut State)->Result<(),String>{
     let mut nodes=world.query_filtered::<&ComputedNode,With<SceneEditorViewport>>();
     let node=nodes.single(world).map_err(|_|"原中央视口尚未布局")?;
-    let camera=MoveCamera::new(world.resource::<SceneEditorState>(),world.resource::<SceneEditorViewportState>(),node.inverse_scale_factor())
+    let camera=scene_move_camera(world.resource::<SceneEditorState>(),world.resource::<SceneEditorViewportState>(),node.inverse_scale_factor())
         .ok_or("原地形手柄相机不可用")?;
     let origin=Vec3::from_array(state.origin.unwrap().translation);
     let length=camera.handle_length(origin).ok_or("原X手柄在相机后方")?;

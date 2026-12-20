@@ -10,7 +10,7 @@ use feathrise_scene::{
     create_water_surface_material,
 }; // 样品继续使用正式透明PBR水Shader，不复制假材质。
 
-use super::fields::commit_field; // 当前合法数值字符直接投影到临时外观而不提交草稿。
+use feathrise_editor_water_model::WaterOperations; // 当前合法数值字符直接投影到临时外观而不提交草稿。
 use super::types::{WaterPresetAction, WaterPresetButton, WaterPresetEditorState, WaterTab};
 use super::components::WaterButtonKind;
 use super::widgets::{action_button, row, text_font};
@@ -22,8 +22,6 @@ mod scene;
 pub(super) use environment::sync_live_preview_lighting;
 pub(super) use scene::setup_live_preview_scene;
 
-const PREVIEW_WIDTH_METERS: f32 = 10.0; // 扩大后的样品河面使用十米真实横向宽度。
-const PREVIEW_LENGTH_METERS: f32 = 50.0; // 扩大后的样品河面使用五十米真实纵向长度。
 const PREVIEW_FLOW_DIRECTION: Vec2 = Vec2::Y; // Vec2的Y对应世界Z，沿五十米长轴观察流动。
 const PREVIEW_FLOW_SPEED: f32 = 0.8; // 固定温和流速只帮助辨识纹理，不覆盖预设四组风浪速度。
 
@@ -126,6 +124,7 @@ fn visual_descriptor(mut descriptor: WaterPresetDescriptor) -> WaterPresetDescri
 
 /// 从活动编辑标签投影当前可用草稿；合法的未提交数值只进入预览副本。
 fn active_edit_candidate(
+    ops: &WaterOperations,
     state: &WaterPresetEditorState,
     active_tab: PresetWorkspaceTab,
     previous: Option<&WaterPresetLivePreviewSnapshot>,
@@ -133,7 +132,7 @@ fn active_edit_candidate(
     let draft = state.active_draft(active_tab)?;
     let mut descriptor = draft.descriptor.clone();
     if let Some(field) = state.active_field.filter(|field| !field.accepts_text())
-        && commit_field(&mut descriptor, field, state.input_buffer.trim()).is_err()
+        && (ops.commit_field)(&mut descriptor, field, state.input_buffer.trim()).is_err()
         && let Some(previous) = previous.filter(|old| old.target_preset_id == draft.descriptor.id)
     {
         // 半个指数、空串或越界值保留刚看到的有效样品，包括尚未按 Enter 的值。
@@ -171,6 +170,7 @@ fn preview_image_handles(
 
 /// 在本帧全部输入之后发布最新完整样品快照；场景水网不读取此资源。
 pub(super) fn sync_live_preview_draft(
+    ops: Res<WaterOperations>,
     editor: Res<SceneEditorState>,
     state: Res<WaterPresetEditorState>,
     workspace: Res<PresetWorkspaceState>,
@@ -184,7 +184,7 @@ pub(super) fn sync_live_preview_draft(
     if *last == Some(key) { return; }
     *last = Some(key);
     let next = if open {
-        active_edit_candidate(&state, workspace.active_tab, preview.snapshot.as_ref()).map(|(original_id, descriptor)| {
+        active_edit_candidate(&ops, &state, workspace.active_tab, preview.snapshot.as_ref()).map(|(original_id, descriptor)| {
             let formal = registry
                 .as_deref()
                 .and_then(|registry| registry.resolve(&original_id));

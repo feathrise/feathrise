@@ -1,128 +1,21 @@
 //! 选区、受影响顶点与世界支点来自同一工作网格快照。拾取、手柄及建模操作只消费完整结果。
 
 use super::{
-    geometry::selection_center_checked,
     jobs::{JobKind, Prepared},
     mesh_geometry::WorldMesh,
     resources::MeshEditState,
     selection::MeshSelection,
-    types::{ElementMove, MeshEditAction, MeshElementKind, MoveConfirmation, MoveConstraint},
+    types::MeshElementKind,
 };
 use crate::viewport::{modes::ViewportMode, placement_move::MoveCamera};
 use bevy::prelude::*;
-use std::{collections::VecDeque, sync::{Arc, Weak, atomic::AtomicBool}};
+use std::sync::{Arc, atomic::AtomicBool};
+pub(super) use feathrise_editor_mesh_model::{gesture::SelectionTransform,
+    selection_geometry::{PendingSelection, PickSequence, SelectionGeometry, SelectionInput}};
 
 #[cfg(test)]
 #[path = "selection_geometry_tests.rs"]
 mod tests;
-
-pub(super) struct SelectionGeometry {
-    mesh: Weak<WorldMesh>,
-    kind: MeshElementKind,
-    elements: MeshSelection,
-    uv_edges: bool,
-    pub vertices: MeshSelection,
-    pub origin: Option<Vec3>,
-}
-
-/// 三维与 UV 的替换选择可以覆盖旧请求，Shift 增减必须按输入顺序消费，重复点选也不能合并。
-/// 三维取出下一笔接续当前选区，UV 保留队首供预览绘制。都只保存输入，不复制网格或启动并发任务。
-pub(super) struct PickSequence<T>(VecDeque<T>);
-
-impl<T> Default for PickSequence<T> {
-    fn default() -> Self { Self(VecDeque::new()) }
-}
-
-impl<T: Copy> PickSequence<T> {
-    pub fn push(&mut self, input: T, extend: bool) {
-        if !extend { self.0.clear(); }
-        self.0.push_back(input);
-    }
-
-    pub fn current(&self) -> Option<T> { self.0.front().copied() }
-
-    fn pop(&mut self) -> Option<T> { self.0.pop_front() }
-
-    pub fn advance(&mut self) -> Option<T> {
-        self.pop();
-        self.current()
-    }
-}
-
-/// 框选按释放时的视图核验。全选、类型转换和环选只依赖几何，记录结果类型以区分切换模式。
-pub(super) enum SelectionInput {
-    Elements(MeshElementKind),
-    Box(MoveCamera),
-}
-
-/// 选区换代前继续显示原画面。等待期间最多保留一个后续动作和它的原始指针起点。
-pub(super) struct PendingSelection {
-    before: MeshSelection,
-    kind: MeshElementKind,
-    input: SelectionInput,
-    pick: Option<(MoveCamera, ViewportMode)>,
-    clicks: PickSequence<Vec2>,
-    pub action: Option<MeshEditAction>,
-    pub transform: Option<SelectionTransform>,
-}
-
-impl PendingSelection {
-    pub fn boxed(&self) -> bool { matches!(self.input, SelectionInput::Box(_)) }
-
-    pub fn matches_view(&self, camera: MoveCamera, tool: ViewportMode) -> bool {
-        !matches!(self.input, SelectionInput::Box(view) if view != camera)
-            && self.pick.is_none_or(|expected| expected == (camera, tool))
-    }
-
-    pub fn extend_pick(&mut self, camera: MoveCamera, tool: ViewportMode, cursor: Vec2) -> bool {
-        // 同类选区上的 Shift 必须在框选、环选或上一笔点选之后执行。跨类型的点击仍以当前可见模式为准。
-        if matches!(self.input, SelectionInput::Elements(next) if next != self.kind) { return false; }
-        self.pick.get_or_insert((camera, tool));
-        self.clicks.push(cursor, true);
-        true
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct SelectionTransform {
-    pub mode: ViewportMode,
-    pub camera: MoveCamera,
-    pub cursor: Option<Vec2>,
-    pub constraint: MoveConstraint,
-    pub confirmation: Option<MoveConfirmation>,
-}
-
-impl SelectionTransform {
-    pub fn new(mode: ViewportMode, camera: MoveCamera, cursor: Option<Vec2>) -> Self {
-        Self { mode, camera, cursor, constraint: MoveConstraint::View, confirmation: None }
-    }
-}
-
-impl SelectionGeometry {
-    /// 边界直接采用已经量化的预览网格。纯变换保留顶点编号，复用手势的顶点集和实际落点。
-    pub(super) fn from_transform(mesh: &Arc<WorldMesh>, kind: MeshElementKind, movement: &ElementMove) -> Option<Self> {
-        if movement.topology.is_some() { return None; }
-        let origin = movement.visual_origin?;
-        Some(Self {
-            mesh: Arc::downgrade(mesh), kind, elements: movement.selected_elements.clone(),
-            vertices: movement.selected_vertices.clone(), origin: Some(origin), uv_edges: false,
-        })
-    }
-
-    fn matches(&self, mesh: &WorldMesh, kind: MeshElementKind, selected: &MeshSelection) -> bool {
-        std::ptr::eq(self.mesh.as_ptr(), mesh) && self.kind == kind && self.elements.same_snapshot(selected)
-    }
-
-    pub(super) fn build(mesh: &Arc<WorldMesh>, kind: MeshElementKind, elements: MeshSelection, uv_edges: bool,
-        cancel: &AtomicBool) -> Result<Self, String> {
-        // 标缝只改 UV 视图的几何边集，不能替换三维选面，也无需计算变换支点。
-        let vertices = if uv_edges { MeshSelection::default() } else {
-            mesh.selected_vertices_checked(kind, &elements, cancel)?
-        };
-        let origin = selection_center_checked(&mesh.vertices, &vertices, cancel)?;
-        Ok(Self { mesh: Arc::downgrade(mesh), kind, elements, vertices, origin, uv_edges })
-    }
-}
 
 impl MeshEditState {
     pub(super) fn cached_origin(&self, mesh: &WorldMesh) -> Option<Vec3> {
@@ -158,10 +51,8 @@ impl MeshEditState {
     /// 精确拾取和支点共用选区任务。点击后移动鼠标不改变按下点，后续变换沿用等待中的起点。
     pub(super) fn select_at(&mut self, mesh: &Arc<WorldMesh>, camera: MoveCamera, cursor: Vec2, shift: bool) {
         let proposed = self.waiting_pick.as_ref().map_or(&self.selected, |pick| &pick.proposed).clone();
-        self.pending_selection = Some(PendingSelection {
-            kind: self.kind, before: proposed.clone(), input: SelectionInput::Elements(self.kind),
-            pick: Some((camera, self.tool)), clicks: default(), action: None, transform: None,
-        });
+        self.pending_selection = Some(PendingSelection::new(proposed.clone(), self.kind,
+            SelectionInput::Elements(self.kind), Some((camera, self.tool))));
         self.submit_pick(mesh, camera, cursor, shift, proposed);
     }
 
@@ -223,9 +114,7 @@ impl MeshEditState {
             self.adopt_selection(geometry);
             return true;
         }
-        self.pending_selection = Some(PendingSelection {
-            before, kind: self.kind, input, pick: None, clicks: default(), action: None, transform: None,
-        });
+        self.pending_selection = Some(PendingSelection::new(before, self.kind, input, None));
         self.jobs.submit(JobKind::SelectionGeometry, move |cancel| work(cancel).map(Prepared::SelectionGeometry));
         false
     }
@@ -254,12 +143,12 @@ impl MeshEditState {
         } else {
             self.waiting_pick.as_ref().map_or(&self.selected, |pick| &pick.proposed)
         };
-        if !std::ptr::eq(geometry.mesh.as_ptr(), mesh.as_ref()) || pending.kind != self.kind || !current.same_snapshot(&pending.before) {
+        if !pending.accepts(&geometry, mesh, self.kind, current) {
             return Err("网格或选择已变化，已忽略过期选区".into());
         }
-        if let Some((camera, _)) = pending.pick {
+        if let Some(camera) = pending.pick_camera() {
             // 仅将中间结果交给下一次拾取。Esc、换代和失焦仍能完整撤销整条未完成的输入。
-            if let Some(cursor) = pending.clicks.pop() {
+            if let Some(cursor) = pending.next_click() {
                 self.pending_selection = Some(pending);
                 self.submit_pick(mesh, camera, cursor, true, geometry.elements);
                 return Ok(None);

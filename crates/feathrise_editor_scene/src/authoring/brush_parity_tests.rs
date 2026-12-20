@@ -36,7 +36,8 @@ fn integrated_brush_records_shared_parity_fixture() {
                 assert_eq!(count as usize, brush_path_dab_count(previous, point, radius),
                     "共同轨迹须落在旧生产每帧32枚刷印预算内，不能截断后冒充完整结果");
                 for dab in 1..=count {
-                    paint_density_neighborhood_with_flow(&mut density, [32, 32], pair("world_min"), pair("world_max"),
+                    paint_density_neighborhood_with_flow(&feathrise_editor_surface::VEGETATION_COMPILER,
+                        &mut density, [32, 32], pair("world_min"), pair("world_max"),
                         previous.lerp(point, dab as f32 / count as f32), radius, case["erase"].as_bool().unwrap(),
                         amount, exposure, &mut before);
                 }

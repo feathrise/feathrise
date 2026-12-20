@@ -33,6 +33,7 @@ impl WaterDeletePreflight {
 }
 
 pub(in super::super) fn advance_delete_preflight(
+    ops: Res<WaterOperations>,
     mut state: ResMut<WaterPresetEditorState>,
     registry: Option<Res<WaterPresetRegistry>>,
     mut session: ResMut<EditorAuthoringSession>,
@@ -57,6 +58,7 @@ pub(in super::super) fn advance_delete_preflight(
             let mutation = WaterCatalogMutation::Delete { id: pending.check.id };
             let root = workspace_asset_root();
             state.status = "正在后台扫描全部场景水域引用；确认无引用后才会删除…".into();
+            let write_catalog_transaction = ops.write_catalog;
             state.write_task = Some(IoTaskPool::get().spawn(async move {
                 write_catalog_transaction(root, baseline, mutation, baseline_revision, None)
             }));

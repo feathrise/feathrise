@@ -2,29 +2,19 @@
 
 use super::{math::MoveCamera, types::{MoveAxis, MoveHandle}};
 use bevy::prelude::*;
-use feathrise_editor_animation_model::gizmo::scale::{self, ScaleGesture, ScaleGizmo, ScaleMode, ScaleTarget};
+use feathrise_editor_animation_model::gizmo::scale;
+pub(crate) use feathrise_editor_animation_model::gizmo::handles::scale_drag_factor;
+#[cfg(any(test, feature = "validation"))]
+pub(super) use feathrise_editor_animation_model::gizmo::handles::scale_gizmo;
 use feathrise_scene_content::{MAX_SCENE_PLACEMENT_SCALE, MIN_SCENE_PLACEMENT_SCALE};
 
+#[cfg(test)]
 pub(super) use scale::UNIFORM_SCALE_RADIUS;
 pub(crate) use feathrise_editor_animation_model::gizmo::group_scale_factor;
 
 pub(super) fn frame_scale_basis(degrees: [f32; 3]) -> Mat3 {
     let [x, y, z] = degrees.map(f32::to_radians);
     Mat3::from_quat(Quat::from_euler(EulerRot::XYZ, x, y, z))
-}
-
-impl From<ScaleTarget> for MoveHandle {
-    fn from(target: ScaleTarget) -> Self {
-        match target {
-            ScaleTarget::Uniform => Self::UniformScale,
-            ScaleTarget::Axis(axis) => Self::AxisScale(axis),
-            ScaleTarget::Plane(plane) => Self::PlaneScale(plane),
-        }
-    }
-}
-
-pub(super) fn scale_gizmo(camera: MoveCamera, origin: Vec3, basis: Mat3, combined: bool) -> Option<ScaleGizmo> {
-    ScaleGizmo::new(*camera, origin, basis, if combined { ScaleMode::Combined } else { ScaleMode::Full })
 }
 
 #[cfg(any(test, feature = "validation"))]
@@ -58,15 +48,4 @@ pub(super) fn scale_values(
         result[axis.index()] = (result[axis.index()] * factor).clamp(MIN_SCENE_PLACEMENT_SCALE, MAX_SCENE_PLACEMENT_SCALE);
     } // 同一平面上的两轴共享倍率，其他轴逐位保留。
     Some(result)
-}
-
-pub(crate) fn scale_drag_factor(camera: MoveCamera, origin: Vec3, basis: Mat3, start: Vec2, cursor: Vec2,
-    handle: MoveHandle, step: f32, bounds: (f32, f32)) -> Option<f32> {
-    let target = match handle {
-        MoveHandle::UniformScale => ScaleTarget::Uniform,
-        MoveHandle::AxisScale(axis) => ScaleTarget::Axis(axis),
-        MoveHandle::PlaneScale(plane) => ScaleTarget::Plane(plane),
-        _ => return None,
-    };
-    scale::drag_factor(*camera, origin, basis, start, cursor, ScaleGesture::Handle(target), step, bounds)
 }

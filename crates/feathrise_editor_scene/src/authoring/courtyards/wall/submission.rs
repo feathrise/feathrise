@@ -50,6 +50,8 @@ impl WallSubmission {
     pub(in crate::authoring::courtyards) fn matches(&self, session: &EditorAuthoringSession) -> bool {
         self.pose_revision == session.placement_derived_pose_revision && self.document.matches(&session.placement_deletions)
             && session.draft.as_ref().is_some_and(|draft| self.source == PlacementSource::of(draft))
+            && !self.ready.as_ref().zip(session.building_preset_delete.as_ref())
+                .is_some_and(|(wall, id)| wall.presets.contains(id))
     }
 
     pub(in crate::authoring::courtyards) fn capture(&mut self, draft: &EditorSceneDraft) -> Result<bool, String> {
@@ -69,12 +71,18 @@ impl WallSubmission {
         records.extend_from_slice(&history.added);
         let updates = history.added.iter().cloned().enumerate().map(|(i, record)| (self.source.len + i, record, true));
         let visuals = PendingVisualSync::prepare(id.scene_id.clone(), id.structure_revision.wrapping_add(1), updates);
-        self.ready = Some(WallAddition { records, history, visuals });
+        // 在原后台任务汇总规范 ID，长墙采用帧只查一次待删除目标。
+        let mut presets = std::collections::BTreeSet::new();
+        for preset in history.added.iter().filter_map(|record| record.building_preset_id.as_ref()) {
+            if !presets.contains(preset) { presets.insert(preset.clone()); }
+        }
+        self.ready = Some(WallAddition { records, history, visuals, presets });
         Ok(())
     }
 }
 
 pub(in crate::authoring::courtyards) struct WallAddition {
+    presets: std::collections::BTreeSet<String>,
     records: Vec<ScenePlacementRecord>,
     history: Arc<CourtyardBatchChange>,
     visuals: PendingVisualSync,

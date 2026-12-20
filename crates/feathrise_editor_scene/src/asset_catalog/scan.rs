@@ -64,21 +64,10 @@ pub(super) fn finish_asset_scan(
 
 fn finish_asset_snapshot(request: AssetScanRequest, snapshot: Result<DirectorySnapshot, String>) -> AssetScanResult {
     let result = snapshot.and_then(|snapshot| {
-        let reveal_index = if let Some(file_path) = request.reveal_file.as_deref() {
-            Some(
-                snapshot.entries
-                    .iter()
-                    .position(|entry| !entry.is_directory && entry.asset_path == file_path)
-                    .ok_or_else(|| {
-                        format!(
-                            "在 assets/{} 中找不到文件 assets/{file_path}",
-                            request.folder
-                        )
-                    })?,
-            ) // 必须完整路径一致，不能匹配别处同名文件。
-        } else {
-            None // 普通浏览不需要全表定位。
-        };
+        let reveal_index = request.reveal_file.as_deref().map(|path| {
+            snapshot.file_index(path)
+                .ok_or_else(|| format!("在 assets/{} 中找不到文件 assets/{path}", request.folder))
+        }).transpose()?;
         Ok(AssetScanContents {
             snapshot,    // 目录条目与片段索引一起原子采用。
             reveal_index, // 页码由现有十二行容量在采用点计算。

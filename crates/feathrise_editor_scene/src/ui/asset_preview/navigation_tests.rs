@@ -25,6 +25,7 @@ struct Fixture {
 /// 用真实资源和查询初始化系统，顺便覆盖B0001访问冲突。
 fn fixture(image: bool) -> Fixture {
     let mut app = App::new(); // 不添加Winit或Render插件。
+    app.add_plugins(feathrise_editor_viewport::ViewportPlugin);
     app.init_resource::<SceneEditorState>() // 只读作者会话。
         .init_resource::<SceneEditorSidebarState>() // 资产页显隐。
         .init_resource::<SceneEditorNumericScrubMouseGuard>() // 真实和弦释放门。

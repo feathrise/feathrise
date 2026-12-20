@@ -37,7 +37,8 @@ fn canvas(size: f32) -> impl Bundle {
 }
 
 /// 只替换当前文档中央工作区，右栏仍然操作同一个 SurfacePanel。大小视图共用图像和命中逻辑。
-pub(super) fn spawn_editor(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host: ViewportHost) {
+pub(in crate::viewport::modes) fn spawn_editor(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host: ViewportHost,
+    toolbar: &feathrise_editor_mesh_model::toolbar::Toolbar) {
     parent.spawn((UvEditor, host, RelativeCursorPosition::default(), FocusPolicy::Block, ZIndex(60),
         BackgroundColor(colors::PANEL_BG_STRONG),
         Node { position_type: PositionType::Absolute, display: Display::None, width: percent(100), height: percent(100),
@@ -55,7 +56,7 @@ pub(super) fn spawn_editor(parent: &mut ChildSpawnerCommands, font: &Handle<Font
                     ("全选 A", MeshEditAction::SelectAll, 62.),
                     ("−", uv(UvAction::Zoom(-1)), 28.), ("+", uv(UvAction::Zoom(1)), 28.),
                     ("适配", uv(UvAction::Fit), 48.),
-                ] { button(bar, font, label, action, width, true, false); }
+                ] { (toolbar.button)(bar, font, label, action, width, true, false); }
             });
             editor.spawn((UvArea, BackgroundColor(colors::SLOT_BG), Node { width: percent(100), flex_grow: 1.,
                 flex_basis: px(0.), min_height: px(0.), justify_content: JustifyContent::Center,
@@ -84,12 +85,12 @@ fn sync_editor(state: Res<MeshEditState>, host: super::super::ui::WorkbenchHost,
     }
 }
 
-fn mount(mut commands: Commands, assets: Res<AssetServer>,
+fn mount(mut commands: Commands, assets: Res<AssetServer>, ops: Res<feathrise_editor_mesh_model::MeshOperations>,
     pages: Query<(Entity, &SceneEditorSidebarPage), Added<SceneEditorSidebarPage>>) {
     for (entity, page) in &pages {
         if page.0 == EditorSidebarTab::Right(Page::Surface) {
             let font = feathrise_editor_core::editor_font(&assets, crate::ui::scene::FONT_PATH);
-            commands.entity(entity).with_children(|root| controls(root, &font));
+            commands.entity(entity).with_children(|root| controls(root, &font, ops.toolbar));
         }
     }
 }
@@ -110,12 +111,12 @@ fn follow(state: Res<MeshEditState>, mut sidebar: ResMut<SceneEditorSidebarState
     }
 }
 
-fn controls(root: &mut ChildSpawnerCommands, font: &Handle<Font>) {
+fn controls(root: &mut ChildSpawnerCommands, font: &Handle<Font>, toolbar: &feathrise_editor_mesh_model::toolbar::Toolbar) {
     use MeshEditInfo as Info;
     let line = Node { width: percent(100), min_width: px(0), align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap,
         column_gap: px(3), row_gap: px(3), flex_shrink: 0., ..default() };
     let add = |row: &mut ChildSpawnerCommands, label: &str, action, width|
-        button(row, font, label, MeshEditAction::Surface(action), width, false, false);
+        (toolbar.button)(row, font, label, MeshEditAction::Surface(action), width, false, false);
     let text = |row: &mut ChildSpawnerCommands, item, full| {
         row.spawn((item, Text::default(), Pickable::IGNORE,
             TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },

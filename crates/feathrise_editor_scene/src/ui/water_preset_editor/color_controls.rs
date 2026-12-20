@@ -8,9 +8,9 @@ use bevy::{
 };
 use crate::ui::color_picker::{ColorSlider, Picker, PickerUi};
 
+use feathrise_editor_water_model::WaterOperations;
 use super::{
     components::WaterButtonKind,
-    fields::commit_field,
     interaction::commit_pending_input,
     live_preview::WaterPresetLivePreview,
     types::*,
@@ -74,6 +74,7 @@ pub(super) fn spawn(
 /// 控件只接受所属活动标签的输入。键入的数值与拖动走同一字段校验，随后由原样品系统采用。
 pub(super) fn change(
     event: On<ValueChange<f32>>,
+    ops: Res<WaterOperations>,
     controls: Query<&ColorSlider>,
     mut state: ResMut<WaterPresetEditorState>,
     workspace: Res<PresetWorkspaceState>,
@@ -104,9 +105,9 @@ pub(super) fn change(
     if state.active_field == Some(field) {
         state.input_buffer = event.value.to_string(); // 拖动当前分量也可直接修正半个数值。
     }
-    let result = commit_pending_input(&mut state, active, &mut windows).and_then(|()| {
+    let result = commit_pending_input(&ops, &mut state, active, &mut windows).and_then(|()| {
         let draft = state.active_draft_mut(active).ok_or("水体标签已关闭")?;
-        commit_field(&mut draft.descriptor, field, &event.value.to_string())
+        (ops.commit_field)(&mut draft.descriptor, field, &event.value.to_string())
     });
     if let Err(error) = result {
         state.status = error;

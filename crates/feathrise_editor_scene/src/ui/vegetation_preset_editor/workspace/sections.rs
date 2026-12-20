@@ -43,46 +43,46 @@ fn spawn_basics(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, draft: &
         "稳定 ID 与后端锁定；作者内容参数可编辑",
     );
     let descriptor = &draft.descriptor;
-    spawn_field(parent, font, descriptor, "显示名称", PresetField::Label);
+    spawn_field(parent, font, draft, "显示名称", PresetField::Label);
     spawn_field(
         parent,
         font,
-        descriptor,
+        draft,
         "画布宽度/px",
         PresetField::ResolutionX,
     );
     spawn_field(
         parent,
         font,
-        descriptor,
+        draft,
         "画布高度/px",
         PresetField::ResolutionY,
     );
     spawn_field(
         parent,
         font,
-        descriptor,
+        draft,
         "满密候选间距/m",
         PresetField::Spacing,
     );
     spawn_field(
         parent,
         font,
-        descriptor,
+        draft,
         "随机缩放下限",
         PresetField::ScaleMin,
     );
     spawn_field(
         parent,
         font,
-        descriptor,
+        draft,
         "随机缩放上限",
         PresetField::ScaleMax,
     );
     spawn_field(
         parent,
         font,
-        descriptor,
+        draft,
         "散布种子",
         PresetField::Seed,
     );
@@ -120,6 +120,6 @@ fn spawn_basics(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, draft: &
         spawn_readonly(parent, font, "作者来源（只读）", &descriptor.author_asset_path);
     }
     if !model || mesh_workbench::group(parent, font, draft, super::super::types::MeshGroup::Notes, "作者备注") {
-        spawn_notes(parent, font, descriptor);
+        spawn_notes(parent, font, draft);
     }
 }

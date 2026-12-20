@@ -68,12 +68,12 @@ fn apply_fixture_sample(
     sample: PendingWaterBrushSample,
 ) -> WaterSegmentOutcome {
     paint_water_segment(
+        &feathrise_editor_water::OPERATIONS,
         session.draft.as_mut().expect("测试草稿存在"),
         layer,
         sample.from,
         sample.to,
         sample.radius,
-        stroke.water_level.expect("测试水位已冻结"),
         sample.erase,
         sample.amount,
         sample.cursor,
@@ -101,7 +101,7 @@ fn shared_r8_quick_click_retries_the_frozen_full_strength_sample_after_release()
 
     assert!(matches!(
         apply_fixture_sample(&mut session, &layer, &mut stroke, sample),
-        WaterSegmentOutcome::Progressed { changed, complete: true, .. } if changed.any()
+        WaterSegmentOutcome::Progressed { changed, complete: true, .. } if changed.mask_changed
     ));
     stroke.pending_sample = None;
     finish_water_stroke(&mut SceneEditorState::default(), &mut session, &mut stroke);

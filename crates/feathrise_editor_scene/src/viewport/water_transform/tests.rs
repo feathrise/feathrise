@@ -240,7 +240,14 @@ fn water_move_is_registered_by_real_editor_plugin_and_runs_in_its_production_ord
     use bevy::ecs::{schedule::{ApplyDeferred, ScheduleCleanupPolicy}, system::IntoSystem};
     let (mut app, node, origin) = app(EditorSnapSettings::default());
     app.edit_schedule(Update, |schedule| *schedule = Schedule::new(Update));
-    app.add_plugins((feathrise_editor_mesh::MeshEditorPlugin, crate::SceneEditorPlugin, feathrise_editor_glb::GlbEditorPlugin)); // 用正式入口验证水位系统安装。
+    // 通用对象夹具已经安装 ViewportPlugin，此处补齐正式水位系统依赖的领域插件。
+    app.add_plugins((
+        feathrise_editor_mesh::MeshEditorPlugin,
+        feathrise_editor_water::WaterEditorPlugin,
+        feathrise_editor_building::BuildingEditorPlugin,
+        crate::SceneEditorPlugin,
+        feathrise_editor_glb::GlbEditorPlugin,
+    ));
     let keep = [
         IntoSystem::into_system(input).system_type(),
         IntoSystem::into_system(continue_selection).system_type(),

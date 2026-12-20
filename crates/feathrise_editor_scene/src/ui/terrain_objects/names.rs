@@ -118,6 +118,7 @@ pub(super) fn focus(
 }
 
 pub(super) fn input(
+    tools: Option<Res<feathrise_editor_surface_model::terrain::TerrainTools>>,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut state: ResMut<TerrainObjectsEditorState>,
@@ -160,7 +161,7 @@ pub(super) fn input(
         return;
     }
     let mutation = Mutation::Rename(object.id.clone(), text.value().to_string());
-    systems::start(&mut session, &mut editor, &mut state, mutation);
+    systems::start(&mut session, &mut editor, &mut state, mutation, tools.as_deref());
 }
 
 pub(super) fn sync(

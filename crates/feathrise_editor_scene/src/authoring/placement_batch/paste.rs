@@ -15,7 +15,7 @@ use crate::{
     resources::SceneEditorState,
     viewport::{
         multi_select::PlacementSelectionSet,
-        placement_move::{MoveCamera, MoveInputContext},
+        placement_move::{scene_move_camera, MoveInputContext},
     },
 };
 use bevy::prelude::*;
@@ -107,7 +107,7 @@ pub(super) fn advance(
         .ok()
         .zip(env.viewport.as_deref())
         .and_then(|((cursor, node), viewport)| {
-            MoveCamera::new(editor, viewport, node.inverse_scale_factor())
+            scene_move_camera(editor, viewport, node.inverse_scale_factor())
                 .map(|camera| (cursor, node, camera))
         });
     if paste.clicked.is_some_and(|key| {
@@ -510,13 +510,18 @@ fn adopt_preview(
         return;
     }
     let prepared = paste.prepared.take().unwrap();
-    for (root, record) in paste.roots.iter().zip(&prepared.apply).filter(|(_, record)| record.terrain_patch.is_some()) {
-        // 所有模型都已在隐藏容器内就绪；此帧才交给真实地形父，保留源局部TRS和保存联合接管身份。
-        env.commands.entity(*root).insert(ChildOf(paste.parent));
-        if let Err(error) = crate::authoring::attach_patch_preview(
-            &mut env.commands, session.draft.as_ref().unwrap(), &env.terrain_queries, *root, record,
-        ) {
-            editor.status = format!("目标地形尚未就绪，整批粘贴未应用：{error}");
+    for (root, record) in paste.roots.iter().zip(&prepared.apply) {
+        // 整批发布时复核规范建筑身份，分帧安装模型的中途也可能开始删除。
+        let result = if record.building_preset_id.as_ref().is_some_and(|id| session.building_preset_delete.as_ref() == Some(id)) {
+            Err("建筑预设正在删除".to_owned())
+        } else if record.terrain_patch.is_some() {
+            env.commands.entity(*root).insert(ChildOf(paste.parent));
+            crate::authoring::attach_patch_preview(
+                &mut env.commands, session.draft.as_ref().unwrap(), &env.terrain_queries, *root, record,
+            )
+        } else { continue; };
+        if let Err(error) = result {
+            editor.status = format!("整批粘贴未应用：{error}");
             state.cleaning.push(paste.parent);
             state.cleaning.append(&mut paste.roots);
             state.cleaning.extend(paste.frames.iter().flatten().copied());

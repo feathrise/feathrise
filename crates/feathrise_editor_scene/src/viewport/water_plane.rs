@@ -107,7 +107,7 @@ pub(crate) fn sync_water_plane_cursor(
         && windows.iter().all(|window| window.focused);
     if !available { cursor.authority = cursor.authority.wrapping_add(1); return; }
     let Some(viewport) = viewport else { return; };
-    let Some(camera) = MoveCamera::new(&editor, &viewport, 1.0) else { return; };
+    let Some(camera) = crate::viewport::placement_move::scene_move_camera(&editor, &viewport, 1.0) else { return; };
     let draft = session.draft.as_ref().unwrap();
     let Some(layer) = draft.water.as_ref().and_then(|water| water.layers.get(editor.selected_water_layer)) else { return; };
     let (min, max) = water_canvas::layer_bounds(draft, layer);

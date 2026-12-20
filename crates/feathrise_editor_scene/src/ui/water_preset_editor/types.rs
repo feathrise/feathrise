@@ -2,6 +2,8 @@
 
 use bevy::prelude::*;
 use bevy::tasks::Task;
+pub(crate) use feathrise_editor_water_model::fields::WaterPresetField;
+pub(super) use feathrise_editor_water_model::WaterCatalogWriteResult;
 use feathrise_scene_content::WaterPresetDescriptor;
 
 use crate::ui::vegetation_preset_editor::PresetWorkspaceTab;
@@ -77,31 +79,6 @@ pub(crate) enum WaterSection {
     Material,
 }
 
-/// 中央表单中的一个可编辑标量或名称。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WaterPresetField {
-    Label,
-    BaseColor(usize),
-    Roughness,
-    Reflectance,
-    TroughDarkening,
-    ShoreWaveAttenuation,
-    WaveDirection { wave: usize, component: usize },
-    WaveAmplitude(usize),
-    WaveWavelength(usize),
-    WaveSpeed(usize),
-    WaveSteepness(usize),
-    NormalTile(usize),
-    NormalVelocity { layer: usize, component: usize },
-    NormalStrength(usize),
-}
-
-impl WaterPresetField {
-    pub(super) const fn accepts_text(self) -> bool {
-        matches!(self, Self::Label)
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WaterPresetAction {
     SelectPreset(usize),
@@ -144,24 +121,6 @@ pub(crate) struct WaterPresetSummaryText;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct WaterPresetStatusText;
 
-#[derive(Debug)]
-pub(super) struct WaterCatalogWriteResult {
-    pub(super) baseline_revision: u64,
-    pub(super) preset_id: String,
-    pub(super) deleted: bool,
-    pub(super) tab_id: Option<u64>,
-    pub(super) message: String,
-}
-
-#[derive(Debug)]
-pub(super) struct WaterCatalogAdoption {
-    pub(super) baseline_revision: u64,
-    pub(super) preset_id: String,
-    pub(super) deleted: bool,
-    pub(super) tab_id: Option<u64>,
-    pub(super) message: String,
-}
-
 #[derive(Resource)]
 pub(crate) struct WaterPresetEditorState {
     pub(super) tabs: Vec<WaterTab>,
@@ -172,7 +131,7 @@ pub(crate) struct WaterPresetEditorState {
     pub(super) input_buffer: String,
     pub(super) delete_preflight: Option<super::persistence::WaterDeletePreflight>,
     pub(super) write_task: Option<Task<Result<WaterCatalogWriteResult, String>>>,
-    pub(super) adoption: Option<WaterCatalogAdoption>,
+    pub(super) adoption: Option<WaterCatalogWriteResult>,
     pub(super) save_feedback_target: Option<crate::types::EditorStatusTarget>,
     pub(super) save_feedback_error: Option<std::sync::Arc<str>>,
     pub(super) status: String,

@@ -63,32 +63,6 @@ pub(super) struct RevealTarget {
     pub selection: Range<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct PaintKey {
-    pub source: Entity,
-    pub index: IndexKey,
-    pub extent: Vec2,
-    pub width: f32,
-    pub scale: f32,
-    pub lines: usize,
-}
-
-/// 一行只保存固定1024个横向像素；分帧续算用原生run/cluster索引，不反复扫描行首。
-pub(super) struct RowPaint {
-    pub line: usize,
-    pub run: usize,
-    pub cluster: usize,
-    pub x: f32,
-    pub ready: bool,
-    pub pixels: Vec<u8>,
-}
-
-pub(super) struct RowSlot {
-    pub number: Entity,
-    pub highlight: Entity,
-    pub paint: Option<RowPaint>,
-}
-
 // 系统集只共享调度顺序，不把导航资源或业务系统公开给小场景。
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub(in super::super) enum NavigationSystemSet {

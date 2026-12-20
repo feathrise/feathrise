@@ -48,10 +48,11 @@ fn member(id: &str, x: f32) -> ScenePlacementRecord {
 fn app() -> (App, CourtyardPresetDescriptor) {
     let mut draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
     let records = vec![member("plain-a", 3.0), member("plain-b", 7.0)];
-    let (preset, origin, yaw_degrees) = super::super::geometry::preset_from_placements(
+    let selected = records.iter().cloned().enumerate().collect::<Vec<_>>();
+    let (preset, origin, yaw_degrees) = (feathrise_editor_building::OPERATIONS.preset_from_placements)(
         "yard-pending".into(),
         "普通模型小院".into(),
-        &records,
+        &selected,
     )
     .unwrap();
     let adoption = CatalogAdoption {
@@ -60,7 +61,7 @@ fn app() -> (App, CourtyardPresetDescriptor) {
         scene_id: draft.scene_id.clone(),
         author_revision: 7,
         structure_revision: 0,
-        selected: records.iter().cloned().enumerate().collect(),
+        selected,
         origin,
         yaw_degrees,
     };

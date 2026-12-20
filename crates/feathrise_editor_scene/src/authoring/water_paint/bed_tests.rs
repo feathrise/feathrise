@@ -3,6 +3,9 @@
 use std::sync::Arc;
 
 use super::*;
+use feathrise_editor_water_model::paint::{
+    MAX_WATER_GRID_VISITS_PER_FRAME, MAX_WATER_STROKE_SAMPLES, WaterDabChanges,
+};
 use feathrise_scene_content::{SceneStillWaterKind, SceneWaterLayer};
 
 fn layer() -> SceneWaterLayer {
@@ -73,12 +76,12 @@ fn transformed_water_uses_its_source_bounds_and_world_radius_without_moving_pixe
     assert!(
         completed(
             paint_water_segment(
+                &feathrise_editor_water::OPERATIONS,
                 &mut draft,
                 &layer,
                 center,
                 center,
                 2.0,
-                0.0,
                 false,
                 1.0,
                 0,
@@ -115,12 +118,12 @@ fn coverage_changes_never_modify_or_clone_shared_terrain() {
         let mut stroke = WaterBrushStroke::default(); // Independent whole-stroke history.
         let changes = completed(
             paint_water_segment(
+                &feathrise_editor_water::OPERATIONS,
                 &mut draft,
                 &layer,
                 Vec3::new(5.0, layer.water_level, 5.0),
                 Vec3::new(5.0, layer.water_level, 5.0),
                 2.0,
-                layer.water_level,
                 erase,
                 0.5,
                 0,
@@ -147,12 +150,12 @@ fn coverage_does_not_require_editable_terrain_or_height_range() {
     let mut stroke = WaterBrushStroke::default(); // R8-only history.
     let changes = completed(
         paint_water_segment(
+            &feathrise_editor_water::OPERATIONS,
             &mut draft,
             &layer,
             Vec3::new(5.0, 0.0, 5.0),
             Vec3::new(5.0, 0.0, 5.0),
             2.0,
-            layer.water_level,
             false,
             1.0,
             0,
@@ -170,12 +173,12 @@ fn shared_mask_defers_without_copying_or_touching_terrain() {
     let observer = draft.water_masks[&layer.id].clone(); // Keep the actual write source shared.
     let mut stroke = WaterBrushStroke::default(); // History should stay empty when deferred.
     let outcome = paint_water_segment(
+        &feathrise_editor_water::OPERATIONS,
         &mut draft,
         &layer,
         Vec3::new(5.0, 0.0, 5.0),
         Vec3::new(5.0, 0.0, 5.0),
         2.0,
-        layer.water_level,
         false,
         1.0,
         0,
@@ -206,12 +209,12 @@ fn large_coverage_stroke_keeps_frame_budget_and_checkpoint_progress() {
             complete,
             checkpoint_required,
         } = paint_water_segment(
+            &feathrise_editor_water::OPERATIONS,
             &mut draft,
             &layer,
             Vec3::new(5.0, 0.0, 5.0),
             Vec3::new(5.0, 0.0, 5.0),
             20.0,
-            layer.water_level,
             false,
             1.0,
             cursor,

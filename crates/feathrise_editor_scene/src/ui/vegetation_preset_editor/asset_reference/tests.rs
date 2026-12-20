@@ -1,6 +1,5 @@
 //! 引用编辑回归：目标身份、单字段写入、真实子资产编号、类型检查和预算。
 
-use super::super::fields::field_value; // 测试不用复制字段映射规则。
 use super::super::types::*;
 use super::enumeration::{WORK_PER_FRAME, collect_choices}; // 真实有界枚举函数。
 use super::helpers::{apply_value, choice_path, freeze_target, reference_kind, target_is_current}; // 唯一生产赋值边界。
@@ -39,7 +38,7 @@ pub(super) fn state(mesh: bool) -> VegetationPresetEditorState {
         .find(|preset| matches!(preset.runtime, VegetationPresetRuntime::Mesh { .. }) == mesh)
         .unwrap(); // 分别覆盖Blade与Mesh后端。
     let mut state = VegetationPresetEditorState::default(); // 独立会话，不访问运行时注册表。
-    state.open_draft(&mut Default::default(), PresetDraft::new(PresetDraftMode::Create, descriptor)); // 和生产打开标签使用同一身份生成。
+    state.open_draft(&mut Default::default(), feathrise_editor_surface::VEGETATION_PRESETS.draft(PresetDraftMode::Create, descriptor)); // 和生产打开标签使用同一身份生成。
     state
 }
 
@@ -151,7 +150,7 @@ fn stale_target_rejects_tab_lod_part_and_value_changes() {
     lods[0].parts[0].material_path = "newer.glb#Material2/std".to_owned(); // 后来的作者值优先。
     assert!(apply_value(&mut state, &mut workspace, &target, "old.glb#Material0/std").is_err()); // 迟到结果必须零写入。
     assert_eq!(
-        field_value(&state.tabs[0].draft.descriptor, field).unwrap(),
+        state.tabs[0].draft.value(field).unwrap(),
         "newer.glb#Material2/std"
     ); // 保留后来值。
 }

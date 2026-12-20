@@ -90,11 +90,7 @@ impl SurfaceEditorHost for Host<'_, '_> {
         }
     }
     fn report_delete_adoption_failure(&mut self, message: String) {
-        // 落盘后的旧目录仍可见；取消被引用门拦下的保存与切换，允许处理失败后的工程关闭。
-        self.editor.save_requested = false;
-        self.editor.pending_scene_transition = None;
-        self.editor.scene_switch_confirmation = None;
-        self.editor.status = message;
+        crate::ui::preset_reference_check::report_delete_adoption_failure(&mut self.editor, message);
     }
     fn record_operation_result(
         &mut self,

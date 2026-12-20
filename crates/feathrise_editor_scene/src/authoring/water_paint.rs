@@ -10,7 +10,7 @@ use bevy::tasks::futures::check_ready; // Update只非阻塞轮询唯一物化�
 use bevy::ui::RelativeCursorPosition; // 笔刷只在中央编辑视口内生效。
 use feathrise_scene_content::SceneWaterLayer; // 待补刷段继续绑定按下时稳定层规格。
 
-mod bed; // 纯R8/GLB顶点局部算法与可见半径回归测试独立维护。
+mod bed; // 场景画布与 R8 遮罩写侧适配。
 #[cfg(test)]
 pub(crate) use bed::paint_roundtrip_fixture;
 mod history; // 撤销检查点与收口转换独立维护，入口文件保持单一输入职责。
@@ -18,7 +18,8 @@ mod snapshot; // 整笔Arc版本与共享GLB后台写侧。
 mod object_press; // 水位平面起笔冻结同次按压、源画布、水位及输入所有权。
 pub(crate) use snapshot::{poll_terrain_materialization, start_terrain_materialization_if_shared}; // 地形笔刷和旧高度历史也必须兼容长期快照共享。
 
-use self::bed::{WaterSegmentOutcome, paint_water_segment}; // 固定访问预算只处理水域覆盖。
+use feathrise_editor_water_model::{WaterOperations, paint::WaterSegmentOutcome};
+use self::bed::paint_water_segment; // 固定访问预算只处理水域覆盖。
 use super::paint::{PAINT_RESPONSE_PER_SECOND, hovered}; // 复用统一时间响应和视口命中。
 use super::resources::{
     EditorAuthoringSession, PendingWaterBrushSample, WaterBrushStroke, WaterMaskMaterializeTask,
@@ -145,6 +146,7 @@ fn queue_water_tail(
 }
 
 fn apply_frozen_water_sample(
+    ops: &WaterOperations,
     editor: &mut SceneEditorState,
     session: &mut EditorAuthoringSession,
     stroke: &mut WaterBrushStroke,
@@ -160,9 +162,7 @@ fn apply_frozen_water_sample(
         );
         return Ok(WaterSampleProgress::Waiting);
     }
-    let water_level = stroke
-        // 长期历史Arc不能用等待读者释放代替后台写侧准备。
-        .water_level
+    stroke.water_level
         .ok_or_else(|| "河水笔划缺少按下时冻结的水位".to_owned())?;
     let outcome = session
         .draft
@@ -170,12 +170,12 @@ fn apply_frozen_water_sample(
         .ok_or_else(|| "场景作者数据尚未就绪".to_owned())
         .and_then(|draft| {
             paint_water_segment(
+                ops,
                 draft,
                 layer,
                 sample.from,
                 sample.to,
                 sample.radius,
-                water_level,
                 sample.erase,
                 sample.amount,
                 sample.cursor,
@@ -223,6 +223,7 @@ fn apply_frozen_water_sample(
 /// 左键绘制当前R8水域，Shift+左键擦除；两者都不修改GLB顶点。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_water_brush(
+    ops: Res<WaterOperations>,
     mouse: Res<ButtonInput<MouseButton>>, // 左键形成连续复合笔划。
     keyboard: Res<ButtonInput<KeyCode>>,  // Shift切换为只擦R8。
     time: Res<Time<Real>>,                // 连续按住按真实时间向固定目标收敛。
@@ -330,6 +331,7 @@ pub(crate) fn apply_water_brush(
             } // 离开后重新进入不跨空窗补线；已有尾段先排空，继续保持一个有界尾段。
         }
         let progress = apply_frozen_water_sample(
+            &ops,
             &mut editor,
             &mut session,
             &mut stroke,
@@ -459,6 +461,7 @@ pub(crate) fn apply_water_brush(
         stroke.segment_start = Some(from); // 同帧完成时覆盖与R8写入使用同一段。
         stroke.pending_sample = Some(sample); // 先冻结再尝试，任何共享等待或同帧松键都不会丢段。
         let progress = apply_frozen_water_sample(
+            &ops,
             &mut editor,
             &mut session,
             &mut stroke,

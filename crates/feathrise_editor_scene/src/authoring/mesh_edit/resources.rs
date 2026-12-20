@@ -161,7 +161,7 @@ impl MeshEditState {
     /// 只有已经进入历史事务时才由提交轮询接管，之前仍需推进原手势。
     pub(crate) fn confirming(&self) -> bool {
         self.committing()
-            || self.movement.as_ref().is_some_and(|m| m.confirm_pending || m.confirmation.is_some())
+            || self.movement.as_ref().is_some_and(|m| m.gesture.confirm_pending || m.gesture.confirmation.is_some())
             || self.pending_selection.as_ref().and_then(|p| p.transform).is_some_and(|t| t.confirmation.is_some())
     }
 
@@ -323,8 +323,8 @@ impl MeshEditState {
                 _ => (None, None),
             };
             format!("起点 {:?}，末输入 {:?}，有效 {}，手势票据 {}，点改动 {:?}，拓扑改动 {:?}",
-                movement.start_cursor, movement.last_input.map(|(point, control, _)| (point, control)),
-                movement.valid, movement.surface_ticket, scene_edits, topology_edits)
+                movement.gesture.start_cursor, movement.gesture.last_input.map(|(point, control, _)| (point, control)),
+                movement.gesture.valid, movement.surface_ticket, scene_edits, topology_edits)
         });
         format!("手势 {:?}，候选请求 {:?}，后台 [{}]", motion, candidate, self.jobs.validation_status())
     }
@@ -476,14 +476,14 @@ impl MeshEditState {
 
 
     pub(crate) fn quad_preview(&self) -> Option<QuadPreview> {
-        match self.movement.as_ref()?.topology? {
+        match self.movement.as_ref()?.gesture.topology? {
             TopologyOperation::JoinTriangles(preview) => Some(preview),
             _ => None,
         }
     }
 
     pub(crate) fn subdivision_options(&self) -> Option<SubdivisionOptions> {
-        match self.movement.as_ref()?.topology? {
+        match self.movement.as_ref()?.gesture.topology? {
             TopologyOperation::Subdivide(options) => Some(options),
             _ => None,
         }
@@ -493,7 +493,7 @@ impl MeshEditState {
     pub(crate) fn subdivision_preview_for_validation(&self) -> Option<(SubdivisionOptions, ValidationMesh, bool)> {
         let options = self.subdivision_options()?;
         let movement = self.movement.as_ref()?;
-        Some((options, ValidationMesh(movement.visual_mesh.clone()?), movement.valid))
+        Some((options, ValidationMesh(movement.visual_mesh.clone()?), movement.gesture.valid))
     }
 
     /// 选区与模式需要成对切换，不能复用前一个选区的支点。

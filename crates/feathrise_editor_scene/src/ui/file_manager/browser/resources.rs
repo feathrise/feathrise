@@ -9,6 +9,7 @@ use bevy::{prelude::*, tasks::Task};
 use feathrise_editor_core::AssetBrowserViewMode;
 use feathrise_editor_project_browser_model::{
     AnimationClipInfo, DirectoryAnimations, DirectoryWorker, EditorAssetEntry,
+    browser::{BrowserScanProgress, BrowserSnapshot},
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -84,7 +85,7 @@ impl BrowserSessions {
     pub(in crate::ui::file_manager) fn picker_texture<'a>(&'a self, window: &FileWindow) -> Option<&'a str> {
         let kind = window.texture_target()?.kind();
         let (_, path) = self.picker_asset(window)?;
-        kind.accepts(path).then_some(path)
+        (kind.predicate())(path).then_some(path)
     }
 
     pub(in crate::ui::file_manager) fn picker_replacement<'a>(&'a self, window: &FileWindow) -> Option<&'a str> {
@@ -237,16 +238,6 @@ pub(in crate::ui::file_manager) struct BrowserScan {
     pub task: Task<Result<BrowserSnapshot, String>>,
 }
 
-/// 一次只保留最新待发快照和一个换出的目录。换出的数据由原工作器释放。
-#[derive(Default)]
-pub(in crate::ui::file_manager) struct BrowserScanProgress {
-    pub latest: Option<BrowserSnapshot>,
-    pub retired: Option<(Option<BrowserRows>, Option<BrowserSnapshot>)>,
-}
-
-pub(in crate::ui::file_manager) type BrowserRows = (Arc<feathrise_editor_project_browser_model::file_operations::FileDirectory>,
-    Arc<[EditorAssetEntry]>, DirectoryAnimations);
-
 /// 目录页记住实际展示过的行和产生它们的任务。导航只切换前台页，同一查询可接回仍在运行的任务。
 pub(in crate::ui::file_manager) struct ProjectPage {
     pub context: u64,
@@ -264,16 +255,4 @@ impl ProjectPage {
             && (self.location == window.requested || self.snapshot.as_ref().and_then(|s| s.root.as_deref())
                 .is_some_and(|root| window.requested.directory() == Some(root)))
     }
-}
-
-#[derive(Clone)] // 工程页的两份行索引共享 Arc，动画表为空，切换目录无需遍历文件行。
-pub(in crate::ui::file_manager) struct BrowserSnapshot {
-    pub root: Option<PathBuf>,
-    pub assets: bool,
-    pub asset_folder: Option<String>,
-    pub files: Arc<feathrise_editor_project_browser_model::file_operations::FileDirectory>,
-    pub entries: Arc<[EditorAssetEntry]>,
-    pub animations: DirectoryAnimations,
-    pub selection: feathrise_editor_project_browser_model::file_operations::FileSources,
-    pub reveal_index: Option<usize>,
 }

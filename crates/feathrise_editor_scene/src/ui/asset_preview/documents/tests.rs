@@ -1108,12 +1108,9 @@ pub(super) fn gpu_click_action<A: Component + PartialEq>(
     });
 }
 
-/// 像素断言和快照写入必须指向本轮同一目录，避免读取上次验收文件。
-pub(super) fn gpu_snapshot_dir() -> PathBuf {
-    std::env::var_os("RPG_EDITOR_VALIDATION_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/validation"))
-}
+#[path = "../../../../../feathrise_editor_ui/tests/support/snapshot.rs"]
+mod snapshot;
+pub(super) use snapshot::gpu_snapshot_dir;
 
 fn gpu_document_sidebar(
     path: &str,

@@ -62,16 +62,10 @@ pub(super) struct DiskIdentity {
     pub crlf: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum ViewMode {
-    #[default]
-    Preview,
-    Edit,
-}
-
-pub(super) use feathrise_editor_documents_model::types::{
-    BlockKind, Block, PreviewPage,
-};
+pub(super) use feathrise_editor_documents_model::visuals::syntax::ViewMode;
+pub(super) use feathrise_editor_documents_model::types::PreviewPage;
+#[cfg(test)]
+pub(super) use feathrise_editor_documents_model::types::BlockKind;
 #[cfg(test)]
 pub(super) use feathrise_editor_documents_model::types::{InlineStyle, ParsedPreview};
 
@@ -105,46 +99,13 @@ pub(super) struct NativeDocumentInput {
 
 pub(super) use feathrise_editor_documents_model::types::SourceKey;
 
-/// 轮廓固定真实输入实体、文件代次、内容修订和物理排版范围；光标闪烁不换代。
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct MinimapKey {
-    pub source: bevy::prelude::Entity,
-    pub document: SourceKey,
-    pub revision: u64,
-    pub extent: bevy::prelude::Vec2,
-    pub view_width: f32,
-    pub glyphs: usize,
-}
-
-/// 栅格化前已量化到固定纹理的字形轮廓；每项8字节，不拷贝字串或字体图集。
-#[derive(Clone, Copy, Debug)]
-pub(super) struct MinimapMark {
-    pub min: [u16; 2],
-    pub max: [u16; 2],
-}
-
-pub(super) struct MinimapCollection {
-    pub key: MinimapKey,
-    pub cursor: usize,
-    pub marks: Vec<MinimapMark>,
-}
-
-pub(super) struct MinimapResult {
-    pub key: MinimapKey,
-    pub pixels: Vec<u8>,
-}
-
-pub(super) struct MinimapPicture {
-    pub key: MinimapKey,
-    pub image: bevy::prelude::Handle<bevy::prelude::Image>,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct MinimapDrag {
-    pub document: SourceKey,
-    pub source: bevy::prelude::Entity,
-    pub revision: u64,
-    pub grab_ratio: f32,
+impl Document {
+    /// 画面只借用当前代次和修订。只有后台任务和持久控件需要拥有路径。
+    pub(super) fn view_revision(&self) -> feathrise_editor_documents_model::visuals::Revision<'_> {
+        feathrise_editor_documents_model::visuals::Revision {
+            path: &self.path, generation: self.generation, revision: self.revision,
+        }
+    }
 }
 
 pub(super) struct SourceContents {
@@ -177,26 +138,4 @@ pub(super) struct PreviewResult {
     pub revision: u64,
     pub pages: Arc<Vec<PreviewPage>>,
     pub clipped: bool,
-}
-
-/// 排版分块仅用于后台快照和固定预算构造；正文没有页码或换页身份。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PreviewIdentity {
-    pub path: String,
-    pub generation: u64,
-    pub revision: u64,
-}
-
-pub(super) struct RenderedPreview {
-    pub identity: PreviewIdentity,
-    pub root: bevy::prelude::Entity,
-}
-
-pub(super) struct PreviewBuild {
-    pub identity: PreviewIdentity,
-    pub root: bevy::prelude::Entity,
-    pub literal: Option<bevy::prelude::Entity>,
-    pub pages: Arc<Vec<PreviewPage>>,
-    pub page: usize,
-    pub block: usize,
 }

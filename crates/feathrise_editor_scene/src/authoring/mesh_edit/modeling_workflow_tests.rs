@@ -157,7 +157,7 @@ fn distance_step_rejects_the_previous_weld_until_the_threshold_is_restored() {
     action(&mut app, node, AdjustParameter(-1));
     let state = app.world().resource::<MeshEditState>();
     assert_eq!(state.adjustment(), Some((false, 0.0009, true)));
-    assert!(!state.movement.as_ref().unwrap().valid);
+    assert!(!state.movement.as_ref().unwrap().gesture.valid);
     action(&mut app, node, Confirm);
     assert!(app.world().resource::<MeshEditState>().moving());
     assert_eq!(current(&app), &before);

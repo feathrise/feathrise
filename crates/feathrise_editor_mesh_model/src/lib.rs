@@ -1,9 +1,17 @@
 //! 共享网格快照和计算契约。文档适配、输入与结果采用由宿主的场景会话负责。
 
 pub mod brush;
+pub mod jobs;
+pub mod overlay;
+pub mod surface;
 pub mod geometry;
+pub mod gesture;
+pub mod preview;
+pub mod tools;
+pub mod toolbar;
 pub mod quality;
 pub mod selection;
+pub mod selection_geometry;
 pub mod source;
 pub mod topology;
 mod operations;

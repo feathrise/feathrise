@@ -149,6 +149,9 @@ fn apply_vegetation_authoring_action_inner(
         canvas.as_ref().and_then(NewLayerCanvas::surface_preset)
             .or(editor.vegetation_selected_preset_id.as_deref())
             .map(|preset_id| {
+                crate::ui::preset_reference_check::check_vegetation_reference(
+                    session.vegetation_preset_delete.as_deref(), preset_id, preset_registry,
+                )?;
                 ensure_preset_output(preset_id, &folder, &mut after_outputs, preset_registry)
             })
             .transpose()?
@@ -156,6 +159,9 @@ fn apply_vegetation_authoring_action_inner(
         None // 非新建动作绝不借目录热更改写场景正式输出集合。
     };
     let mutation = if let Some(preset) = replacement {
+        if session.vegetation_preset_delete.as_ref() == Some(&preset.id) {
+            return Err("植被预设正在删除，不能新增引用".into());
+        }
         let index = editor.selected_vegetation_layer; // 已按原场景、画布和作者ID复核，不能退回相邻层。
         if replace_preset_outputs(preset, &folder, &mut after_outputs, &mut after, [index])? == 0 {
             unchanged(Some(index), "所选图层已使用该预设")

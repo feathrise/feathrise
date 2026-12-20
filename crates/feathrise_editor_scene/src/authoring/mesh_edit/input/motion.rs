@@ -1,5 +1,6 @@
 //! 冻结和推进同一笔变换。计算、显示与文档确认分阶段推进，等待期间不再改写落点。
 use super::*;
+use feathrise_editor_mesh_model::gesture::{Step, StepInput};
 use super::active::{Interaction, Intent, Ready};
 use crate::ui::mesh_projection::Gesture;
 
@@ -21,10 +22,10 @@ fn apply_preview(
     world: &mut EditWorld,
     session: &EditorAuthoringSession,
 ) -> Result<(), String> {
-    movement.valid = false;
+    movement.gesture.valid = false;
     let (draft, mesh, visual, selected, origin) = match result? {
         Prepared::Topology { draft, selected, mesh, visual, join } => {
-            if let (Some(TopologyOperation::JoinTriangles(preview)), Some(counts)) = (&mut movement.topology, join) {
+            if let (Some(TopologyOperation::JoinTriangles(preview)), Some(counts)) = (&mut movement.gesture.topology, join) {
                 preview.counts = Some(counts);
                 if counts.quads == 0 {
                     // 降低夹角后可能没有可合并的面；还原原画面，保留参数面板，不能提交上一角度的结果。
@@ -40,7 +41,7 @@ fn apply_preview(
         Prepared::Motion { draft, mesh, visual, origin, selected } => (draft, mesh, visual, selected, origin),
         Prepared::NativeSource { .. } | Prepared::AuthorSource { .. }
             | Prepared::SelectionGeometry(_) | Prepared::Texture(_) | Prepared::PaintSample(..)
-            | Prepared::Hover(_) | Prepared::Markers(_) | Prepared::Checked(_) | Prepared::Commit(..) | Prepared::MaterialNodes(..) => unreachable!("只有网格候选进入预览"),
+            | Prepared::Checked(_) | Prepared::Commit(..) | Prepared::MaterialNodes(..) => unreachable!("只有网格候选进入预览"),
     };
     if let Some(visual) = visual {
         if let Err(error) = draft.scene().and_then(|record| world.show_prepared(state, session, record, visual)) {
@@ -52,14 +53,14 @@ fn apply_preview(
     movement.visual_origin = origin;
     // 预览高亮、计数、本地确认和 GLB 重载必须按同一元素类型解释这份编号。
     movement.result_selection = selected.map(|selection| {
-        let kind = match movement.topology {
+        let kind = match movement.gesture.topology {
             Some(TopologyOperation::Knife | TopologyOperation::Bevel) => MeshElementKind::Face,
             _ => state.kind,
         };
         (kind, selection)
     });
     movement.surface_ticket = state.jobs.ticket();
-    movement.valid = true;
+    movement.gesture.valid = true;
     Ok(())
 }
 
@@ -73,9 +74,9 @@ pub(super) fn refresh_topology(
     session: &EditorAuthoringSession,
 ) -> String {
     // 冻结源和选择随任务共享；大操作等待结果时保留上一有效画面，旧票据不可采用。
-    movement.valid = false;
-    movement.topology = Some(operation);
-    let (before, kind, selected) = (movement.before.clone(), state.kind, movement.selected_elements.clone());
+    movement.gesture.valid = false;
+    movement.gesture.topology = Some(operation);
+    let (before, kind, selected) = (movement.before.clone(), state.kind, movement.gesture.selected_elements.clone());
 
     let source_mesh = state.world_mesh.clone().expect("拓扑操作需要已准备的工作网格");
     let work = move |cancel: &AtomicBool| {
@@ -154,7 +155,7 @@ impl Interaction<'_, '_, '_> {
             return;
         }
         let mut movement = state.movement.take().expect("移动状态已检查");
-        let current_camera = movement.camera == camera;
+        let current_camera = movement.gesture.camera == camera;
         if !current_camera || mouse.pressed(MouseButton::Middle) {
             world.restore(state);
             state.jobs.cancel();
@@ -163,7 +164,7 @@ impl Interaction<'_, '_, '_> {
             editor.status = "视口或导航状态变化，已取消元素变换".into();
             return;
         }
-        if movement.dragging && !movement.confirm_pending && movement.confirmation.is_none()
+        if movement.gesture.dragging && !movement.gesture.confirm_pending && movement.gesture.confirmation.is_none()
             && (!pointer.primary_active()
                 || (mouse.just_released(MouseButton::Left) && !pointer_over_viewport))
         {
@@ -176,22 +177,22 @@ impl Interaction<'_, '_, '_> {
         }
         if let Some(waiting) = movement.waiting_source.take() {
             let same_target = native_frame.is_some_and(|frame| state.matches_frame(frame));
-            let original = waiting.pick.as_ref().map_or(&movement.selected_elements, |pick| &pick.original);
+            let original = waiting.pick.as_ref().map_or(&movement.gesture.selected_elements, |pick| &pick.original);
             let selection_changed = state.kind != waiting.kind || state.tool != waiting.tool
                 || !state.selected.same_snapshot(original) || !Arc::ptr_eq(&mesh, &waiting.mesh);
-            if !same_target || selection_changed || intent.changes(state) {
+            if !same_target || selection_changed || intent.changes(state.kind) {
                 world.restore(state);
                 state.jobs.cancel();
                 // 切换是新的用户请求：取消旧意图后仍沿用公共选区转换和工具能力。
-                if same_target { intent.apply(state, &mesh); }
+                if same_target { state.apply_intent(intent, &mesh); }
                 state.release_capture = true;
                 world.retire((movement, ready));
                 editor.status = "来源、选区或工具已变化，已取消等待中的元素变换".into();
                 return;
             }
             if native_frame.is_some_and(|frame| frame.waiting()) {
-                let confirm = confirm_input(request, keyboard, mouse, movement.dragging, pointer_over_viewport);
-                capture_deferred_input(keyboard, &mut movement.constraint, &mut movement.confirmation,
+                let confirm = (ops.input.confirm)(request, keyboard, mouse, movement.gesture.dragging, pointer_over_viewport);
+                (ops.input.capture)(keyboard, &mut movement.gesture.constraint, &mut movement.gesture.confirmation,
                     viewport_cursor, confirm);
                 movement.waiting_source = Some(waiting);
                 state.movement = Some(movement);
@@ -200,19 +201,19 @@ impl Interaction<'_, '_, '_> {
             }
             if let Some(pick) = waiting.pick { pick.apply(state); }
         }
-        let deferred_confirmation = movement.confirmation.take();
-        update_axis(keyboard, &mut movement.constraint,
-            deferred_confirmation.is_none() && !movement.confirm_pending && movement.topology.is_none());
-        let parameter_preview = matches!(movement.topology, Some(TopologyOperation::Subdivide(_) | TopologyOperation::JoinTriangles(_)));
-        let sculpting = matches!(movement.topology, Some(TopologyOperation::Sculpt(_)));
-        let fixed_shape = matches!(movement.topology, Some(TopologyOperation::Shape(edit)) if edit != ShapeEdit::MergeByDistance);
+        let deferred_confirmation = movement.gesture.confirmation.take();
+        (ops.input.update_axis)(keyboard, &mut movement.gesture.constraint,
+            deferred_confirmation.is_none() && !movement.gesture.confirm_pending && movement.gesture.topology.is_none());
+        let parameter_preview = matches!(movement.gesture.topology, Some(TopologyOperation::Subdivide(_) | TopologyOperation::JoinTriangles(_)));
+        let sculpting = matches!(movement.gesture.topology, Some(TopologyOperation::Sculpt(_)));
+        let fixed_shape = matches!(movement.gesture.topology, Some(TopologyOperation::Shape(edit)) if edit != ShapeEdit::MergeByDistance);
         if let Some((_, result)) = ready {
             match apply_preview(result, &mut movement, state, world, session) {
                 Ok(()) => {
-                    if let Some(TopologyOperation::Subdivide(options)) = movement.topology {
+                    if let Some(TopologyOperation::Subdivide(options)) = movement.gesture.topology {
                         editor.status = subdivision_status(options);
-                    } else if let Some(TopologyOperation::JoinTriangles(preview)) = movement.topology {
-                        editor.status = if movement.valid {
+                    } else if let Some(TopologyOperation::JoinTriangles(preview)) = movement.gesture.topology {
+                        editor.status = if movement.gesture.valid {
                             format!("三角面转四边面 · 最大面夹角 {}°，Enter 确认，Esc 取消", preview.degrees)
                         } else {
                             "没有可合并的相邻三角面，请调整夹角或按 Esc 重新选面".into()
@@ -223,85 +224,32 @@ impl Interaction<'_, '_, '_> {
                     // 没有可调参数的操作失败后，立即允许用户补选或改选，不需要先取消空预览。
                     world.restore(state);
                     state.release_capture = true;
-                    editor.status = format!("{}未执行，{error}", super::super::operation_preview::operation_label(&movement));
+                    editor.status = format!("{}未执行，{error}", movement.gesture.label());
                     world.retire(movement);
                     return;
                 }
                 Err(error) => {
-                    if matches!(movement.topology, Some(TopologyOperation::Slide | TopologyOperation::Shape(ShapeEdit::MergeByDistance))) {
+                    if matches!(movement.gesture.topology, Some(TopologyOperation::Slide | TopologyOperation::Shape(ShapeEdit::MergeByDistance))) {
                         // 微调失败时旧结果已不对应当前参数，退回初态再允许作者继续调节。
                         world.restore(state);
                         movement.replace_preview(world, movement.before.clone(), None);
                         movement.surface_ticket = 0;
                     }
-                    editor.status = format!("{}预览无效：{error}", super::super::operation_preview::operation_label(&movement));
+                    editor.status = format!("{}预览无效：{error}", movement.gesture.label());
                 }
             }
         }
-        // 无拖动参数的拓扑命令只计算一次。即使指针仍在工具栏上，也可直接预览并用 Enter 确认。
-        movement.adjust_parameter(request);
-        let mut pointer_input = if fixed_shape || movement.parameter.is_some() {
-            Some((Vec2::ZERO, false))
-        } else if let Some(confirmation) = deferred_confirmation {
-            confirmation.cursor.map(|cursor| (cursor, confirmation.control))
-        } else if pointer_over_viewport {
-            cursor.map(|cursor| (cursor, keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])))
-        } else { None };
-        if sculpting {
-            // 一笔内串行采用增量，以队尾最新指针覆盖中间采样。松开时冻结终点，等最后一段完成才提交。
-            if !movement.confirm_pending && let Some((point, _)) = pointer_input {
-                state.sculpt_pending = Some(point);
+        let input = StepInput {
+            request, deferred_confirmation, cursor, pointer_over_viewport,
+            control: keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
+            busy: state.jobs.waiting().is_some(),
+        };
+        match (ops.input.advance)(&mut movement.gesture, input, &mut state.sculpt_pending) {
+            Step::Idle => {}
+            Step::Refresh(action) => {
+                editor.status = refresh_topology(ops.topology, &mut movement, action, &mesh, state, world, session);
             }
-            pointer_input = if state.jobs.waiting().is_none() {
-                state.sculpt_pending.take().map(|point| (point, false))
-            } else { None };
-        }
-        if let Some(TopologyOperation::Subdivide(options)) = movement.topology && !movement.confirm_pending {
-            let mut next = options;
-            match request {
-                Some(MeshEditAction::SubdivisionCutsDelta(delta)) => {
-                    next.cuts = options
-                        .cuts
-                        .saturating_add_signed(delta)
-                        .clamp(1, MAX_SUBDIVISION_CUTS);
-                }
-                Some(MeshEditAction::SubdivisionCorner(corner)) => next.corner = corner,
-                Some(MeshEditAction::ToggleSubdivisionNgons) => {
-                    next.create_ngons = !options.create_ngons;
-                }
-                _ => {}
-            }
-            if !next.create_ngons && next.corner == SubdivisionCorner::StraightCut {
-                next.corner = SubdivisionCorner::InnerVertex;
-            }
-            if next != options {
-                editor.status = refresh_topology(ops.topology, &mut movement, TopologyOperation::Subdivide(next), &mesh, state, world, session);
-            }
-        } else if let Some(TopologyOperation::JoinTriangles(preview)) = movement.topology {
-            if !movement.confirm_pending && let Some(MeshEditAction::JoinAngle(degrees)) = request
-                && degrees <= 180 && degrees != preview.degrees
-            {
-                let operation = TopologyOperation::JoinTriangles(QuadPreview { degrees, counts: None });
-                editor.status = refresh_topology(ops.topology, &mut movement, operation, &mesh, state, world, session);
-            }
-        } else if (!movement.confirm_pending || sculpting) && let Some((cursor, control)) = pointer_input {
-            let start = *movement.start_cursor.get_or_insert(cursor);
-            if !movement.dragging && movement.topology.is_none() && movement.tool == MeshEditTool::Rotate
-                && rotation_delta(camera, start, start, movement.origin, movement.constraint).is_err()
-            {
-                // R 可从轴心启动，等待首个能确定旋转方向的指针。
-                movement.start_cursor = rotation_delta(camera, cursor, cursor, movement.origin, movement.constraint)
-                    .ok().map(|_| cursor);
-                movement.last_input = None;
-            }
-            let input = (cursor, control, movement.constraint);
-            if movement.last_input != Some(input) {
-                let accumulate = sculpting && !matches!(movement.topology,
-                    Some(TopologyOperation::Sculpt(SculptBrush { active: Some(SculptTip::Grab), .. })));
-                if accumulate && let Some((previous, _, _)) = movement.last_input {
-                    movement.start_cursor = Some(previous);
-                }
-                movement.last_input = movement.start_cursor.map(|_| input);
+            Step::Preview { cursor, control, accumulate } => {
                 let mut frozen = movement.clone();
                 // 连续笔触只读取最近已采用的候选。抓取和其他手势始终相对最初的冻结网格。
                 let source = if accumulate {
@@ -314,7 +262,7 @@ impl Interaction<'_, '_, '_> {
                 frozen.result_selection = None;
                 let kind = state.kind;
                 let projected = !matches!(&frozen.before.source.origin, NativeOrigin::Boundary(_));
-                let sliding = matches!(frozen.topology, Some(TopologyOperation::Slide));
+                let sliding = matches!(frozen.gesture.topology, Some(TopologyOperation::Slide));
                 let work = move |cancel: &AtomicBool| {
                     let (mut draft, prepared) = super::super::operation_preview::pointer_preview(ops, &frozen, &source, kind, cursor, control, cancel)?;
                     let (mesh, selected) = match prepared {
@@ -327,37 +275,31 @@ impl Interaction<'_, '_, '_> {
                         (ops.brush.validate_displacement)(&source, &mesh, cancel)?;
                     }
                     // 直接提交的边界还需按量化后的真实坐标计算旋转、缩放结束时的支点。
-                    let origin = if frozen.topology.is_none() && (frozen.tool == MeshEditTool::Move || !projected) {
-                        selection_center_checked(&mesh.vertices, &frozen.selected_vertices, cancel)?
+                    let origin = if frozen.gesture.topology.is_none() && (frozen.gesture.tool == MeshEditTool::Move || !projected) {
+                        selection_center_checked(&mesh.vertices, &frozen.gesture.selected_vertices, cancel)?
                     } else { None };
                     Ok(Prepared::Motion { draft, mesh, visual, origin, selected })
                 };
-                let immediate_move = movement.topology.is_none() && movement.tool == MeshEditTool::Move
-                    && movement.before.source.small_motion();
-                if (projected && !immediate_move) || sculpting || sliding || matches!(movement.topology, Some(TopologyOperation::Shape(_))) || movement.symmetry_x
-                    || movement.proportional.enabled
-                    || matches!(movement.topology, Some(TopologyOperation::Extrude { .. })) && movement.selected_elements.len() > 1
-                    || mesh.vertices.len() > IMMEDIATE_VERTICES
-                    || movement.topology.is_some() && mesh.vertices.len() > IMMEDIATE_VERTICES / 2
-                {
-                    movement.valid = false;
+                let small_source = projected && movement.before.source.small_motion();
+                if (ops.input.background)(&movement.gesture, projected, small_source, mesh.vertices.len()) {
+                    movement.gesture.valid = false;
                     state.jobs.submit(JobKind::Motion, work);
-                    editor.status = format!("正在计算{}预览", super::super::operation_preview::operation_label(&movement));
+                    editor.status = format!("正在计算{}预览", movement.gesture.label());
                 } else {
                     // 同步落点也要换票，否则下一帧可能复用上一位置的表面回执。
                     state.jobs.cancel();
                     #[cfg(feature = "validation")]
                     let started = std::time::Instant::now();
                     if let Err(error) = apply_preview(work(&AtomicBool::new(false)), &mut movement, state, world, session) {
-                        editor.status = format!("{}预览无效：{error}", super::super::operation_preview::operation_label(&movement));
+                        editor.status = format!("{}预览无效：{error}", movement.gesture.label());
                     }
                     #[cfg(feature = "validation")]
                     { state.validation_motion_time = started.elapsed(); }
                 }
             }
         }
-        let confirm = deferred_confirmation.is_some() || movement.confirm_pending
-            || confirm_input(request, keyboard, mouse, movement.dragging, pointer_over_viewport);
+        let confirm = deferred_confirmation.is_some() || movement.gesture.confirm_pending
+            || (ops.input.confirm)(request, keyboard, mouse, movement.gesture.dragging, pointer_over_viewport);
         keyboard.clear_just_pressed(KeyCode::Enter);
         keyboard.clear_just_pressed(KeyCode::KeyG);
         keyboard.clear_just_pressed(KeyCode::KeyR);
@@ -369,23 +311,23 @@ impl Interaction<'_, '_, '_> {
         if confirm {
             if native_frame.is_some_and(|frame| frame.waiting()) {
                 // 已采集本次落点和约束，但来源事件尚未收口时不能提交或用旧候选冒充新结果。
-                movement.confirm_pending = true;
+                movement.gesture.confirm_pending = true;
                 state.movement = Some(movement);
                 editor.status = "正在等待网格资源校验，再确认元素变换".into();
                 return;
             }
             if state.jobs.waiting().is_some() {
                 // 无论是松手还是在参数面板按确认，都只采用本次输入对应的候选。
-                movement.confirm_pending = true;
+                movement.gesture.confirm_pending = true;
                 state.movement = Some(movement);
                 return;
             }
             // valid 只描述最新落点。手柄越过几何边界时，画面仍停在本次拖动最后成功的
             // preview、visual_mesh 和 surface_ticket。沿用整组结果，继续核对显示和来源再提交一次。
-            let keep_preview = !movement.valid && movement.dragging && movement.topology.is_none()
+            let keep_preview = !movement.gesture.valid && movement.gesture.dragging && movement.gesture.topology.is_none()
                 && movement.visual_mesh.is_some();
-            if !movement.valid && !keep_preview {
-                if movement.dragging {
+            if !movement.gesture.valid && !keep_preview {
+                if movement.gesture.dragging {
                     world.restore(state);
                     state.release_capture = true;
                     if !sculpting { editor.status = "没有有效的变换位置，网格未改变".into(); }
@@ -395,7 +337,7 @@ impl Interaction<'_, '_, '_> {
                 if !parameter_preview {
                     editor.status = "当前几何无效，不能确认；请继续移动或 Esc 取消".into();
                 }
-                movement.confirm_pending = false; // 无效落点必须允许继续调整，不能被等待态永久锁住。
+                movement.gesture.confirm_pending = false; // 无效落点必须允许继续调整，不能被等待态永久锁住。
                 state.movement = Some(movement);
                 return;
             }
@@ -407,12 +349,12 @@ impl Interaction<'_, '_, '_> {
                 }
                 Some(Gesture::Failed(error)) => {
                     editor.status = format!("GLB 表面预览失败：{error}");
-                    movement.confirm_pending = false;
+                    movement.gesture.confirm_pending = false;
                     state.movement = Some(movement);
                     return;
                 }
                 Some(Gesture::Pending | Gesture::Displayed) => {
-                    movement.confirm_pending = true;
+                    movement.gesture.confirm_pending = true;
                     state.movement = Some(movement);
                     editor.status = "正在显示 GLB 表面预览".into();
                     return;
@@ -430,12 +372,12 @@ impl Interaction<'_, '_, '_> {
                         "松手位置无效，保留最后一次有效变换".into()
                     } else if changed && matches!(state.target, Some(EditTarget::Native(_))) {
                         "正在提交 GLB 网格修改".into()
-                    } else if changed && let Some(TopologyOperation::Shape(edit)) = movement.topology {
+                    } else if changed && let Some(TopologyOperation::Shape(edit)) = movement.gesture.topology {
                         format!("已完成{}，可一次撤销", edit.label())
                     } else if changed {
                         format!(
                             "已{}所选元素；一次撤销恢复完整网格",
-                            super::super::operation_preview::operation_label(&movement)
+                            movement.gesture.label()
                         )
                     } else {
                         "元素位置未改变".into()
@@ -446,24 +388,24 @@ impl Interaction<'_, '_, '_> {
             }
             world.retire(movement);
         } else {
-            if sculpting && movement.valid {
+            if sculpting && movement.gesture.valid {
                 editor.status = "雕刻中，松开确认整笔，Esc 取消".into();
-            } else if movement.valid && movement.topology.is_some() && !parameter_preview && state.jobs.waiting().is_none() {
-                let mut message = super::super::operation_preview::operation_label(&movement).to_owned();
-                if matches!(movement.topology, Some(TopologyOperation::Shape(ShapeEdit::MergeByDistance)))
-                    && let Some((cursor, control, _)) = movement.last_input
-                    && let Ok(distance) = super::super::operation_preview::merge_distance(&movement, cursor, control)
+            } else if movement.gesture.valid && movement.gesture.topology.is_some() && !parameter_preview && state.jobs.waiting().is_none() {
+                let mut message = movement.gesture.label().to_owned();
+                if matches!(movement.gesture.topology, Some(TopologyOperation::Shape(ShapeEdit::MergeByDistance)))
+                    && let Some((cursor, control, _)) = movement.gesture.last_input
+                    && let Ok(distance) = feathrise_editor_mesh_model::gesture::merge_distance(&movement.gesture, cursor, control)
                 {
                     message.push_str(&format!(" · {distance:.6} 米"));
-                    if movement.parameter.is_none() { message.push_str("，左右移动调节"); }
+                    if movement.gesture.parameter.is_none() { message.push_str("，左右移动调节"); }
                 }
                 editor.status = format!("{message} · 左键/Enter 确认，Esc 取消");
-            } else if movement.valid && !parameter_preview && state.jobs.waiting().is_none() {
+            } else if movement.gesture.valid && !parameter_preview && state.jobs.waiting().is_none() {
                 editor.status = format!(
                     "正在{} · {}；XYZ 约束，{}，Esc/右键取消",
-                    super::super::operation_preview::operation_label(&movement),
-                    movement.constraint.label(),
-                    if movement.dragging {
+                    movement.gesture.label(),
+                    movement.gesture.constraint.label(),
+                    if movement.gesture.dragging {
                         "松开/Enter 确认"
                     } else {
                         "左键/Enter 确认"

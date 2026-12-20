@@ -32,6 +32,7 @@ fn spatial_controls_wrap_with_real_chinese_font_in_narrow_and_scaled_viewports()
         let (mut app, viewport) = super::tests::app();
         app.world_mut().entity_mut(viewport).insert((DocumentCanvas, ViewportCanvas(ViewportHost::Scene)));
         app.add_plugins((
+            feathrise_editor_mesh::MeshEditorPlugin,
             AssetPlugin {
                 file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into(),
                 ..default()

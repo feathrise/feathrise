@@ -7,7 +7,7 @@ use feathrise_scene_content::{
 };
 
 use super::super::super::types::{
-    CollisionField, MeshGroup, MeshLodField, MeshPartField, PresetDraft, PresetEditorAction, PresetField,
+    CollisionField, MeshGroup, MeshLodField, MeshPartField, PresetChange, PresetDraft, PresetEditorAction, PresetField,
 };
 use super::super::widgets::{
     spawn_action_row, spawn_field, spawn_group_title, spawn_readonly,
@@ -23,7 +23,7 @@ pub(super) fn spawn_lod(
     let field = |field| PresetField::MeshLod { lod: index, field };
     for (label, name) in [("淡入起点/m", MeshLodField::StartBegin), ("完全可见/m", MeshLodField::StartFull),
         ("淡出起点/m", MeshLodField::EndBegin), ("完全隐藏/m", MeshLodField::EndHidden)] {
-        spawn_field(parent, font, &draft.descriptor, label, field(name));
+        spawn_field(parent, font, draft, label, field(name));
     }
 }
 
@@ -39,8 +39,8 @@ pub(super) fn spawn_part(
         parent,
         font,
         &[
-            ("复制为新部件", PresetEditorAction::DuplicateMeshPart, 105.0),
-            ("删除当前部件", PresetEditorAction::RemoveMeshPart, 105.0),
+            ("复制为新部件", PresetEditorAction::Change(PresetChange::DuplicateMeshPart), 105.0),
+            ("删除当前部件", PresetEditorAction::Change(PresetChange::RemoveMeshPart), 105.0),
         ],
     ); // 先选择距离档和部件，再执行结构动作；不把增删藏在风参数中。
     let part_index = draft.selected_part.min(lod.parts.len().saturating_sub(1));
@@ -56,21 +56,21 @@ pub(super) fn spawn_part(
     spawn_field(
         parent,
         font,
-        &draft.descriptor,
+        draft,
         "稳定部件 ID",
         field(MeshPartField::PartId),
     );
     spawn_field(
         parent,
         font,
-        &draft.descriptor,
+        draft,
         "Mesh 子资产路径",
         field(MeshPartField::MeshPath),
     );
     spawn_field(
         parent,
         font,
-        &draft.descriptor,
+        draft,
         "材质子资产路径",
         field(MeshPartField::MaterialPath),
     );
@@ -84,7 +84,7 @@ pub(super) fn spawn_part(
             ("局部缩放 Y", MeshPartField::ScaleY),
             ("局部缩放 Z", MeshPartField::ScaleZ),
         ] {
-            spawn_field(parent, font, &draft.descriptor, label, field(field_name));
+            spawn_field(parent, font, draft, label, field(field_name));
         }
     }
     if super::mesh_workbench::group(parent, font, draft, MeshGroup::Geometry, "几何与材质") {
@@ -98,7 +98,7 @@ pub(super) fn spawn_part(
             spawn_field(
                 parent,
                 font,
-                &draft.descriptor,
+                draft,
                 "派生几何预算",
                 field(MeshPartField::DerivationBudget),
             );
@@ -116,7 +116,7 @@ pub(super) fn spawn_part(
             spawn_field(
                 parent,
                 font,
-                &draft.descriptor,
+                draft,
                 "Alpha Mask 阈值",
                 field(MeshPartField::AlphaCutoff),
             );
@@ -148,13 +148,13 @@ pub(super) fn spawn_part(
             &[
                 (
                     "切换网格取得",
-                    PresetEditorAction::CycleMeshDerivation,
+                    PresetEditorAction::Change(PresetChange::CycleMeshDerivation),
                     130.0,
                 ),
-                ("切换 Alpha", PresetEditorAction::CycleAlphaMode, 112.0),
-                ("切换双面", PresetEditorAction::ToggleDoubleSided, 112.0),
-                ("切换阴影", PresetEditorAction::ToggleShadow, 112.0),
-                ("切换公告板", PresetEditorAction::CycleBillboard, 120.0),
+                ("切换 Alpha", PresetEditorAction::Change(PresetChange::CycleAlphaMode), 112.0),
+                ("切换双面", PresetEditorAction::Change(PresetChange::ToggleDoubleSided), 112.0),
+                ("切换阴影", PresetEditorAction::Change(PresetChange::ToggleShadow), 112.0),
+                ("切换公告板", PresetEditorAction::Change(PresetChange::CycleBillboard), 120.0),
             ],
         );
     }
@@ -173,7 +173,7 @@ pub(super) fn spawn_part(
             parent,
             font,
             &[
-                ("开关部件风", PresetEditorAction::ToggleWind, 120.0),
+                ("开关部件风", PresetEditorAction::Change(PresetChange::ToggleWind), 120.0),
             ],
         );
         if let Some(wind) = part.wind.as_ref() {
@@ -183,7 +183,7 @@ pub(super) fn spawn_part(
                 font,
                 &[(
                     "切换树干 / 叶簇角色",
-                    PresetEditorAction::CycleWindPart,
+                    PresetEditorAction::Change(PresetChange::CycleWindPart),
                     185.0,
                 )],
             );
@@ -193,7 +193,7 @@ pub(super) fn spawn_part(
                 ("弯曲幅度倍率", MeshPartField::WindStrength),
                 ("摆动速度倍率", MeshPartField::WindFrequency),
             ] {
-                spawn_field(parent, font, &draft.descriptor, label, field(field_name));
+                spawn_field(parent, font, draft, label, field(field_name));
             }
         }
     }
@@ -224,7 +224,7 @@ pub(super) fn spawn_collision(
     spawn_field(
         parent,
         font,
-        &draft.descriptor,
+        draft,
         "地表下扎深度/m",
         PresetField::MeshGroundEmbed,
     );
@@ -234,10 +234,10 @@ pub(super) fn spawn_collision(
         parent,
         font,
         &[
-            ("循环碰撞策略", PresetEditorAction::CycleCollision, 140.0),
+            ("循环碰撞策略", PresetEditorAction::Change(PresetChange::CycleCollision), 140.0),
             (
                 "切换随实例缩放",
-                PresetEditorAction::ToggleCollisionScale,
+                PresetEditorAction::Change(PresetChange::ToggleCollisionScale),
                 150.0,
             ),
         ],
@@ -251,21 +251,21 @@ pub(super) fn spawn_collision(
             spawn_field(
                 parent,
                 font,
-                &draft.descriptor,
+                draft,
                 "圆柱半径/m",
                 PresetField::Collision(CollisionField::CylinderRadius),
             );
             spawn_field(
                 parent,
                 font,
-                &draft.descriptor,
+                draft,
                 "圆柱完整高度/m",
                 PresetField::Collision(CollisionField::CylinderHeight),
             );
             spawn_field(
                 parent,
                 font,
-                &draft.descriptor,
+                draft,
                 "圆柱中心 Y/m",
                 PresetField::Collision(CollisionField::CylinderCenterY),
             );
@@ -286,7 +286,7 @@ pub(super) fn spawn_collision(
                 spawn_field(
                     parent,
                     font,
-                    &draft.descriptor,
+                    draft,
                     label,
                     PresetField::Collision(field),
                 );
@@ -311,14 +311,14 @@ fn spawn_collision_common(
     spawn_field(
         parent,
         font,
-        &draft.descriptor,
+        draft,
         "进入创建距离/m",
         PresetField::Collision(CollisionField::EnterDistance),
     );
     spawn_field(
         parent,
         font,
-        &draft.descriptor,
+        draft,
         "离开回收距离/m",
         PresetField::Collision(CollisionField::ExitDistance),
     );

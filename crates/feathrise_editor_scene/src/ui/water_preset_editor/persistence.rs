@@ -1,43 +1,23 @@
-//! 水体预设目录的乐观并发、全场景引用保护、原子写入与热采用。
-
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+//! 水体预设目录的单一写任务与热采用。插件完成后台磁盘校验和原子发布。
 
 use bevy::prelude::*;
 use bevy::tasks::IoTaskPool;
 use bevy::tasks::futures::check_ready;
-use feathrise_editor_assets::files::{read_scene_catalog, read_scene_manifest_for_reference_check, scene_terrain_document_paths};
+use feathrise_editor_water_model::{WaterCatalogMutation, WaterOperations};
 use feathrise_scene_content::{
-    SCENE_SCHEMA_VERSION, SCENE_WATER_FILE_NAME,
-    SceneTerrainKind, SceneWaterAsset,
-    ResolvedWaterPresetCatalog, WATER_PRESET_CATALOG_ASSET_PATH, WATER_PRESET_SCHEMA_VERSION,
-    WaterPresetCatalogAsset, WaterPresetDescriptor, WaterPresetRegistry,
+    WATER_PRESET_CATALOG_ASSET_PATH, WATER_PRESET_SCHEMA_VERSION, WaterPresetCatalogAsset,
+    WaterPresetDescriptor, WaterPresetRegistry,
 };
-
-use super::types::{
-    WaterCatalogAdoption, WaterCatalogWriteResult, WaterDraftMode, WaterPresetEditorState,
-};
-use crate::authoring::{
-    EditorAuthoringSession, commit_owned_files, safe_asset_path, workspace_asset_root,
-};
+use super::types::{WaterDraftMode, WaterPresetEditorState};
+use crate::authoring::{EditorAuthoringSession, workspace_asset_root};
 use crate::resources::SceneEditorState;
 use feathrise_editor_core::PresetWorkspaceState;
 
 mod delete_preflight;
 pub(super) use delete_preflight::{WaterDeletePreflight, advance_delete_preflight};
 
-#[derive(Clone, Debug)]
-enum WaterCatalogMutation {
-    Upsert {
-        original_id: Option<String>,
-        descriptor: WaterPresetDescriptor,
-    },
-    Delete {
-        id: String,
-    },
-}
-
 pub(super) fn start_upsert(
+    ops: &WaterOperations,
     state: &mut WaterPresetEditorState,
     registry: &WaterPresetRegistry,
     mode: &WaterDraftMode,
@@ -54,12 +34,13 @@ pub(super) fn start_upsert(
         descriptor,
     };
     let baseline = baseline_catalog(registry);
-    mutate_catalog(baseline.clone(), &mutation)?;
+    (ops.mutate_catalog)(baseline.clone(), &mutation)?;
     let baseline_revision = registry.revision;
     let root = workspace_asset_root();
     state.status = "正在后台校验并原子保存水体预设目录…".to_owned();
     state.save_feedback_target = Some(feedback_target);
     state.save_feedback_error = None;
+    let write_catalog_transaction = ops.write_catalog;
     state.write_task = Some(IoTaskPool::get().spawn(async move {
         write_catalog_transaction(root, baseline, mutation, baseline_revision, Some(tab_id))
     }));
@@ -107,156 +88,6 @@ fn baseline_catalog(registry: &WaterPresetRegistry) -> WaterPresetCatalogAsset {
     }
 }
 
-fn mutate_catalog(
-    mut catalog: WaterPresetCatalogAsset,
-    mutation: &WaterCatalogMutation,
-) -> Result<WaterPresetCatalogAsset, String> {
-    match mutation {
-        WaterCatalogMutation::Upsert {
-            original_id: None,
-            descriptor,
-        } => {
-            catalog.presets.push(descriptor.clone());
-        }
-        WaterCatalogMutation::Upsert {
-            original_id: Some(original_id),
-            descriptor,
-        } => {
-            let existing = catalog
-                .presets
-                .iter_mut()
-                .find(|preset| preset.id == *original_id)
-                .ok_or_else(|| format!("待编辑水体预设{original_id}已不存在"))?;
-            if descriptor.id != existing.id {
-                return Err("编辑不能修改稳定 ID；场景始终按该身份引用预设".to_owned());
-            }
-            *existing = descriptor.clone();
-        }
-        WaterCatalogMutation::Delete { id } => {
-            let index = catalog
-                .presets
-                .iter()
-                .position(|preset| preset.id == *id)
-                .ok_or_else(|| format!("待删除水体预设{id}已不存在"))?;
-            catalog.presets.remove(index);
-        }
-    }
-    ResolvedWaterPresetCatalog::build(&catalog)?;
-    Ok(catalog)
-}
-
-fn write_catalog_transaction(
-    root: PathBuf,
-    baseline: WaterPresetCatalogAsset,
-    mutation: WaterCatalogMutation,
-    baseline_revision: u64,
-    tab_id: Option<u64>,
-) -> Result<WaterCatalogWriteResult, String> {
-    // 场景不能在预设引用扫描之后、目录发布之前写入新的水体引用。
-    let _author_lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?;
-    let catalog_path = safe_asset_path(&root, WATER_PRESET_CATALOG_ASSET_PATH)?;
-    let bytes = std::fs::read(&catalog_path)
-        .map_err(|error| format!("读取水体预设目录{}失败：{error}", catalog_path.display()))?;
-    let disk: WaterPresetCatalogAsset = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("解析水体预设目录{}失败：{error}", catalog_path.display()))?;
-    ResolvedWaterPresetCatalog::build(&disk)?;
-    if disk != baseline {
-        return Err("水体预设目录已被外部修改；已拒绝覆盖，请等待热加载后重试".to_owned());
-    }
-    if let WaterCatalogMutation::Delete { id } = &mutation {
-        let preset = disk
-            .presets
-            .iter()
-            .find(|preset| preset.id == *id)
-            .ok_or_else(|| format!("待删除水体预设{id}已不存在"))?;
-        let references = scan_scene_references(&root, preset)?;
-        if !references.is_empty() {
-            return Err(format!(
-                "不能删除水体预设{}：仍被{}引用",
-                preset.label,
-                references.join("、")
-            ));
-        }
-    }
-    let updated = mutate_catalog(disk, &mutation)?;
-    let mut catalog_bytes = serde_json::to_vec_pretty(&updated)
-        .map_err(|error| format!("序列化水体预设目录失败：{error}"))?;
-    catalog_bytes.push(b'\n');
-    commit_owned_files(vec![(catalog_path, catalog_bytes)])?;
-    let (preset_id, deleted, message) = match mutation {
-        WaterCatalogMutation::Upsert {
-            original_id: None,
-            descriptor,
-        } => (
-            descriptor.id,
-            false,
-            format!("已新建水体预设“{}”", descriptor.label),
-        ),
-        WaterCatalogMutation::Upsert {
-            original_id: Some(_),
-            descriptor,
-        } => (
-            descriptor.id,
-            false,
-            format!("已更新水体预设“{}”", descriptor.label),
-        ),
-        WaterCatalogMutation::Delete { id } => (id, true, "已安全删除水体预设".to_owned()),
-    };
-    Ok(WaterCatalogWriteResult {
-        baseline_revision,
-        preset_id,
-        deleted,
-        tab_id,
-        message,
-    })
-}
-
-fn scan_scene_references(root: &Path, preset: &WaterPresetDescriptor) -> Result<Vec<String>, String> {
-    let catalog = read_scene_catalog(root)?;
-    let names = preset_reference_names(preset);
-    let mut references = Vec::new();
-    for entry in catalog.scenes {
-        // 全部读取在现有 IoTaskPool 事务内执行；任何来源不明都不能作为“无引用”。
-        let manifest = read_scene_manifest_for_reference_check(root, &entry)?;
-        let optional_legacy = (entry.water_path.is_none()
-            && matches!(manifest.terrain.kind, SceneTerrainKind::Empty | SceneTerrainKind::SparseClipmap))
-            .then(|| format!("{}/{}", entry.folder.trim_end_matches('/'), SCENE_WATER_FILE_NAME));
-        // 与正式后台装载相同：未登记根水只允许确切 NotFound，当坏文件存在时不能漏过引用。
-        let required_paths = scene_terrain_document_paths(entry.water_path.as_deref(), &manifest,
-            |object| object.water_path.as_deref());
-        let paths = required_paths.iter().copied()
-            .chain(optional_legacy.as_deref())
-            .collect::<BTreeSet<_>>();
-        let mut referenced = false;
-        for relative in paths {
-            let path = safe_asset_path(root, relative)?;
-            let bytes = match std::fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(error) if optional_legacy.as_deref() == Some(relative)
-                    && !required_paths.contains(relative)
-                    && error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(format!("读取场景{}水域文件{relative}失败：{error}", entry.id)),
-            };
-            let water: SceneWaterAsset = serde_json::from_slice(&bytes)
-                .map_err(|error| format!("解析场景{}水域文件{relative}失败：{error}", entry.id))?;
-            if water.schema_version != SCENE_SCHEMA_VERSION || water.scene_id != entry.id {
-                return Err(format!("场景{}水域版本或身份不一致，不能安全删除预设", entry.id));
-            }
-            referenced |= water.layers.iter().any(|layer| names.contains(layer.preset_id.as_str()));
-        }
-        if referenced {
-            references.push(format!("{}({})", entry.display_name, entry.id));
-        }
-    }
-    Ok(references)
-}
-
-fn preset_reference_names(preset: &WaterPresetDescriptor) -> BTreeSet<&str> {
-    std::iter::once(preset.id.as_str())
-        .chain(preset.aliases.iter().map(String::as_str))
-        .collect()
-}
-
 pub(super) fn poll_catalog_write(
     mut state: ResMut<WaterPresetEditorState>,
     registry: Option<Res<WaterPresetRegistry>>,
@@ -273,13 +104,7 @@ pub(super) fn poll_catalog_write(
             Ok(result) => {
                 asset_server.reload(WATER_PRESET_CATALOG_ASSET_PATH);
                 state.status = "目录已发布，正在等待运行时原子采用并重建水面…".to_owned();
-                state.adoption = Some(WaterCatalogAdoption {
-                    baseline_revision: result.baseline_revision,
-                    preset_id: result.preset_id,
-                    deleted: result.deleted,
-                    tab_id: result.tab_id,
-                    message: result.message,
-                });
+                state.adoption = Some(result); // 同一回执保留到 AssetServer 确认新修订。
             }
             Err(error) => {
                 if let Some(session) = session.as_deref_mut() { session.water_preset_delete_pending = false; }
@@ -306,14 +131,8 @@ pub(super) fn poll_catalog_write(
     };
     if registry.revision <= adoption.baseline_revision {
         if adoption.deleted && let Some(error) = registry.last_error.as_deref() {
-            // 写者已收口，但目录尚未采用：保留引用门和错误回执，不伪装成功。
-            // 只取消门后尚未启动的意图；否则它们会令关闭快照永久 pending，连放弃退出也不可用。
-            editor.save_requested = false;
-            editor.pending_scene_transition = None;
-            editor.scene_switch_confirmation = None;
-            let message = format!("水体预设已写盘，但新目录采用失败：{error}；已取消尚未开始的保存和切换场景，可修复后等待重载，或关闭工程放弃现场");
-            editor.status = message.clone();
-            state.status = message;
+            crate::ui::preset_reference_check::ReferenceKind::Water
+                .report_delete_error(&mut editor, &mut state.status, error);
             state.save_feedback_error = Some(error.into());
             return;
         }

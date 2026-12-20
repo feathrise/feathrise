@@ -20,7 +20,7 @@ fn camera(view: EditorView, orthographic: bool, size: UVec2, inverse_scale: f32)
         ..default()
     };
     let (yaw, pitch) = orbit_angles_from_view(view);
-    MoveCamera::new(
+    crate::viewport::placement_move::scene_move_camera(
         &editor,
         &SceneEditorViewportState {
             _image: Handle::default(),

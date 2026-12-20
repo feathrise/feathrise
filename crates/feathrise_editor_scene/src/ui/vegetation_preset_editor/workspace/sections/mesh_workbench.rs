@@ -2,7 +2,7 @@
 use super::super::super::{
     PresetLodThumbnail,
     components::PresetButtonKind,
-    types::{MeshGroup, PresetDraft, PresetEditorAction as Action, PresetEditorSection as Section},
+    types::{MeshGroup, PresetChange, PresetDraft, PresetEditorAction as Action, PresetEditorSection as Section},
 };
 use super::super::widgets::{spawn_button, spawn_readonly, spawn_row, spawn_selector_row};
 use super::{
@@ -31,8 +31,8 @@ pub(super) fn spawn(
         if draft.section == Section::MeshLod {
             for (text, action) in [
                 ("从选中GLB新增LOD", Action::AppendMeshLod),
-                ("复制当前档", Action::DuplicateMeshLod),
-                ("删除当前档", Action::RemoveMeshLod),
+                ("复制当前档", Action::Change(PresetChange::DuplicateMeshLod)),
+                ("删除当前档", Action::Change(PresetChange::RemoveMeshLod)),
             ] {
                 spawn_button(row, font, text, action, PresetButtonKind::Ordinary, false);
             }

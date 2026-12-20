@@ -91,13 +91,9 @@ fn asset_continuous_insert_uses_dominant_newlines_and_preserves_existing_bytes()
     }
 }
 
-#[test]
-fn asset_continuous_preview_builds_with_a_fixed_budget_and_retires_old_tree() {
-    let fixture = Fixture::new();
-    let source = format!("{}最后一行", "连续正文\n".repeat(5_000));
-    fixture.write(&source);
-    let mut app = app(&fixture);
-    app.add_plugins(AssetPlugin::default())
+fn preview_app(fixture: &Fixture) -> (App, Entity) {
+    let mut app = app(fixture);
+    app.add_plugins((AssetPlugin::default(), feathrise_editor_documents::DocumentsEditorPlugin))
         .init_asset::<Font>()
         .init_resource::<PreviewRenderState>()
         .add_systems(Update, render::sync);
@@ -105,6 +101,15 @@ fn asset_continuous_preview_builds_with_a_fixed_budget_and_retires_old_tree() {
         .world_mut()
         .spawn((DocumentPreviewBody, Node::default()))
         .id();
+    (app, body)
+}
+
+#[test]
+fn asset_continuous_preview_builds_with_a_fixed_budget_and_retires_old_tree() {
+    let fixture = Fixture::new();
+    let source = format!("{}最后一行", "连续正文\n".repeat(5_000));
+    fixture.write(&source);
+    let (mut app, body) = preview_app(&fixture);
     {
         let mut state = app.world_mut().resource_mut::<DocumentState>();
         state.visible = true;
@@ -182,15 +187,7 @@ fn asset_continuous_preview_builds_with_a_fixed_budget_and_retires_old_tree() {
 fn asset_continuous_preview_cancels_stale_build_and_restores_recreated_ui() {
     let fixture = Fixture::new();
     fixture.write("初始完整正文");
-    let mut app = app(&fixture);
-    app.add_plugins(AssetPlugin::default())
-        .init_asset::<Font>()
-        .init_resource::<PreviewRenderState>()
-        .add_systems(Update, render::sync);
-    let body = app
-        .world_mut()
-        .spawn((DocumentPreviewBody, Node::default()))
-        .id();
+    let (mut app, body) = preview_app(&fixture);
     let set_preview = |app: &mut App, value: &str| {
         let mut state = app.world_mut().resource_mut::<DocumentState>();
         state.visible = true;

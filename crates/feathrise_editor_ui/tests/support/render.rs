@@ -9,6 +9,9 @@ use bevy::{
 };
 use std::time::{Duration, Instant};
 
+#[path = "snapshot.rs"]
+mod snapshot;
+
 pub fn app(width: u32, height: u32) -> (App, Entity, Handle<Font>) {
     let mut app = App::new();
     app.add_plugins((
@@ -150,8 +153,7 @@ pub fn snapshot(app: &mut App, name: &str) {
         TextureFormat::Rgba8UnormSrgb,
         default(),
     );
-    let output =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/validation");
+    let output = snapshot::gpu_snapshot_dir();
     std::fs::create_dir_all(&output).unwrap();
     image
         .try_into_dynamic()

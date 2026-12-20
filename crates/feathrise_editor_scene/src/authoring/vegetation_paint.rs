@@ -40,7 +40,9 @@ pub(crate) fn apply_vegetation_brush(
     mut object_press: Local<Option<ObjectVegetationPress>>, // 异步起笔只保留本次按压的固定身份。
     mut path: Local<VegetationPaintPath>,
     scope: Option<Res<super::vegetation_paint_scope::VegetationPaintSettings>>,
+    compiler: Option<Res<feathrise_editor_surface_model::vegetation::VegetationCompiler>>,
 ) {
+    let Some(compiler) = compiler.as_deref() else { return; };
     let closing = editor.save_requested || editor.close_requested || editor.undo_requested || editor.redo_requested;
     let draining = stroke.active && path.pending.is_some() && (closing || !mouse.pressed(MouseButton::Left));
     let selecting_layer =
@@ -175,7 +177,7 @@ pub(crate) fn apply_vegetation_brush(
             .and_then(|authoring| authoring.layers.iter().find(|layer| Some(&layer.id) == stroke.layer_id.as_ref()))
             .cloned();
         if let Some(layer) = layer {
-            path.pending = path::apply(sample, &layer, &mut session, &mut editor, &mut stroke)
+            path.pending = path::apply(compiler, sample, &layer, &mut session, &mut editor, &mut stroke)
                 .or_else(|| path.tail.pop_front());
             path.record_revision(&session);
         } else { path.pending = None; path.tail.clear(); path.release = true; }
@@ -267,7 +269,7 @@ pub(crate) fn apply_vegetation_brush(
             previous
         }; // 有界缺页矩形检测失败即断开，绝不跨空洞补画。 // 首帧退化为同一点。
         stroke.segment_start = Some(from); // 覆盖系统可回显完整相邻刷段。
-        path.pending = path::apply(Sample { from, to: world, radius: editor.brush_radius,
+        path.pending = path::apply(compiler, Sample { from, to: world, radius: editor.brush_radius,
             erase, amount, exposure: flow_exposure }, &layer, &mut session, &mut editor, &mut stroke);
         path.record_revision(&session);
     }

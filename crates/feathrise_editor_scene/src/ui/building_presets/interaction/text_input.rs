@@ -5,6 +5,7 @@ use super::*; // 复用父模块的字段、输入法、草稿与工作区协议
 /// 只处理官方文本框的提交、取消和组合态。
 #[allow(clippy::too_many_arguments)] // 输入所有权需要同时核对模态、官方焦点、草稿和窗口。
 pub(in crate::ui::building_presets) fn handle_text_input(
+    ops: Res<BuildingOperations>,
     mut keyboard_inputs: MessageReader<KeyboardInput>,
     fields: Query<(Entity, &EditableText, &BuildingPresetButton)>, // 当前活动名称或连接技术字段。
     modal_browser: Option<Res<crate::resources::SceneBrowserState>>, // 文件夹模态独占快捷键。
@@ -60,7 +61,7 @@ pub(in crate::ui::building_presets) fn handle_text_input(
     {
         match input.logical_key {
             Key::Enter | Key::Tab => {
-                match commit_pending_input(&mut state, &mut workspace, &mut windows) {
+                match commit_pending_input(&ops, &mut state, &mut workspace, &mut windows) {
                     Ok(()) => {
                         input_focus.clear();
                         state.status = "建筑字段已提交到当前草稿".to_owned();
@@ -83,6 +84,7 @@ pub(in crate::ui::building_presets) fn handle_text_input(
 
 /// 按钮和数值框获取焦点前，先提交原文本。数值输入由公共控件在失焦时独立提交。
 pub(in crate::ui::building_presets) fn commit_pending_input(
+    ops: &BuildingOperations,
     state: &mut BuildingPresetEditorState,
     workspace: &mut PresetWorkspaceState,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
@@ -97,7 +99,7 @@ pub(in crate::ui::building_presets) fn commit_pending_input(
     let draft = state
         .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "活动建筑预设标签已不存在".to_owned())?;
-    commit_text(&mut draft.descriptor, field, &input)?;
+    (ops.commit_text)(&mut draft.descriptor, field, &input)?;
     clear_input(state, windows);
     touch(state, workspace);
     Ok(())

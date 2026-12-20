@@ -106,6 +106,7 @@ fn page_with_render(render: bool, standalone_tree_input: bool) -> (App, Entity) 
     ));
     if render { app.add_plugins(bevy::ui_render::UiRenderPlugin); }
     app.add_plugins(feathrise_editor_ui::EditorUiPlugin);
+    app.insert_resource(feathrise_editor_surface::TERRAIN_TOOLS);
     if !render {
         // GPU夹具保留正式插件安装的默认图像和句柄分配器；再次init_asset会重置它们。
         app.init_asset::<Image>()

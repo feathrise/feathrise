@@ -99,7 +99,7 @@ fn input(
         keys.clear_just_pressed(KeyCode::F12); // 移动工具随后消费键盘边沿，关闭意图必须先明确收口。
     }
     let camera_cursor = viewport.as_deref().zip(nodes.single().ok()).and_then(|(viewport, (node, cursor))| {
-        MoveCamera::new(&editor, viewport, node.inverse_scale_factor())
+        crate::viewport::placement_move::scene_move_camera(&editor, viewport, node.inverse_scale_factor())
             .map(|camera| (camera, cursor, node.size(), viewport.framed_scene_id.as_ref()))
     });
     let available = context.pointer_available(&editor) && mode.mode == ViewportMode::Move
@@ -225,7 +225,7 @@ fn draw(
         point
     };
     let (Some(viewport), Ok(node)) = (viewport, nodes.single()) else { return; };
-    let Some(camera) = MoveCamera::new(&editor, &viewport, node.inverse_scale_factor()) else { return; };
+    let Some(camera) = crate::viewport::placement_move::scene_move_camera(&editor, &viewport, node.inverse_scale_factor()) else { return; };
     let Some(length) = camera.handle_length(point) else { return; };
     if camera.axis_segment(point, MoveAxis::Y, length).is_some() {
         tools.push(AuthorTool::Transform(TransformPreview::Move {

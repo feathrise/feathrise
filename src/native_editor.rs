@@ -26,6 +26,24 @@ use bevy_hanabi::HanabiPlugin;
 use feathrise_editor_core::{EditorProjectPaths, bind_editor_project_paths};
 use std::path::PathBuf;
 
+/// 独立编辑器与生产调度测试安装同一批作者插件，防止手写的测试清单漏掉新增的资源。
+pub(crate) fn install_authoring(app: &mut App) {
+    app.add_plugins((
+        feathrise_editor_mesh::MeshEditorPlugin,
+        feathrise_editor_viewport::ViewportPlugin,
+        feathrise_editor_water::WaterEditorPlugin,
+        feathrise_editor_building::BuildingEditorPlugin,
+        feathrise_editor_scene::SceneEditorPlugin,
+        feathrise_editor_animation::AnimationEditorPlugin,
+        feathrise_editor_project_browser::ProjectBrowserPlugin,
+        feathrise_editor_surface::SurfaceEditorPlugin,
+        feathrise_editor_documents::DocumentsEditorPlugin,
+        feathrise_editor_weights::WeightPanelPlugin,
+        feathrise_editor_glb::GlbEditorPlugin,
+    ))
+    .add_plugins(feathrise_editor_scene::standalone::StandaloneEditorPlugin);
+}
+
 /// 启动工程独占的完整原编辑器；正常入口由持续存在的主窗口呈现，项目数据不写入SDK。
 pub(crate) fn run(project: crate::project::Project, target: PathBuf, mode: crate::resource_paths::ResourceMode) -> Result<(), String> {
     #[cfg(all(feature = "validation", windows))]
@@ -134,21 +152,9 @@ pub(crate) fn run(project: crate::project::Project, target: PathBuf, mode: crate
     .add_plugins(feathrise_runtime::project::author_visuals::AuthorVisualsPlugin)
     .add_plugins(feathrise_fps_display::FpsDisplayPlugin) // 作者保留原FPS/F3诊断，公共场景及空工程不隐式安装。
     .add_plugins(feathrise_runtime::app::scene_loading::ProjectSceneAssetsPlugin)
-    .add_plugins(crate::branding::EditorBrandingPlugin)
-    // 安装原完整插件，而非共享工作台只读投影；文档、撤销和作者任务均使用原资源。
-    .add_plugins((
-        feathrise_editor_mesh::MeshEditorPlugin,
-        feathrise_editor_viewport::ViewportPlugin,
-        feathrise_editor_scene::SceneEditorPlugin,
-        feathrise_editor_animation::AnimationEditorPlugin,
-        feathrise_editor_project_browser::ProjectBrowserPlugin,
-        feathrise_editor_surface::SurfaceEditorPlugin,
-        feathrise_editor_documents::DocumentsEditorPlugin,
-        feathrise_editor_weights::WeightPanelPlugin,
-        feathrise_editor_glb::GlbEditorPlugin,
-    ))
-    .add_plugins(feathrise_editor_scene::standalone::StandaloneEditorPlugin)
-    .add_plugins(crate::project_log::ProjectLogPlugin::new(&project))
+    .add_plugins(crate::branding::EditorBrandingPlugin);
+    install_authoring(&mut app);
+    app.add_plugins(crate::project_log::ProjectLogPlugin::new(&project))
     .add_plugins(crate::native_project_close::NativeProjectClosePlugin)
     .add_plugins(crate::native_project_menu::NativeProjectMenuPlugin::new(
         project.clone(),

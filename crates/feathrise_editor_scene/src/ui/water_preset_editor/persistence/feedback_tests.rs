@@ -1,6 +1,8 @@
 //! 水体保存回执与原目录采用门的适配回归，不运行文件发布或创建水面。
 
 use super::*;
+use feathrise_editor_water_model::WaterCatalogWriteResult;
+use feathrise_scene_content::ResolvedWaterPresetCatalog;
 use crate::types::{EditorStatusKind, EditorStatusOperation, EditorStatusTarget};
 use crate::ui::status_bar::feedback_tests::{asset_app, ready_result, snapshot};
 use bevy::ecs::system::RunSystemOnce;
@@ -101,7 +103,7 @@ fn feedback_target_mismatch_is_error_but_original_delete_is_not_a_save_receipt()
         .revision = 2;
     app.insert_resource(WaterPresetEditorState {
         save_feedback_target: Some(EditorStatusTarget::new("missing", "缺失水体")),
-        adoption: Some(WaterCatalogAdoption {
+        adoption: Some(WaterCatalogWriteResult {
             baseline_revision: 1,
             preset_id: "missing".into(),
             deleted: false,
@@ -118,7 +120,7 @@ fn feedback_target_mismatch_is_error_but_original_delete_is_not_a_save_receipt()
     assert_eq!(receipt.kind, EditorStatusKind::Error);
     let sequence = receipt.sequence;
     app.insert_resource(WaterPresetEditorState {
-        adoption: Some(WaterCatalogAdoption {
+        adoption: Some(WaterCatalogWriteResult {
             baseline_revision: 1,
             preset_id: "missing".into(),
             deleted: true,

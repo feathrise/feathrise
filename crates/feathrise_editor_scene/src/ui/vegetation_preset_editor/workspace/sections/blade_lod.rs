@@ -5,7 +5,7 @@ use feathrise_scene_content::{BladePresetLod, VegetationPresetRuntime};
 
 use super::super::super::{
     components::PresetButtonKind,
-    types::{BladeLodField, BladeLodPreview, PresetDraft, PresetEditorAction, PresetField},
+    types::{BladeLodField, BladeLodPreview, PresetChange, PresetDraft, PresetEditorAction, PresetField},
 };
 use super::super::widgets::{spawn_button, spawn_field, spawn_group_title, spawn_readonly, spawn_row, spawn_selector_row};
 use super::blade_coverage as coverage;
@@ -22,9 +22,9 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, draf
     spawn_row(parent, |row| {
         title(row, font, "LOD 层级");
         for (label, action) in [
-            ("新增层", PresetEditorAction::AppendBladeLod),
-            ("复制当前层", PresetEditorAction::DuplicateBladeLod),
-            ("删除当前层", PresetEditorAction::RemoveBladeLod),
+            ("新增层", PresetEditorAction::Change(PresetChange::AppendBladeLod)),
+            ("复制当前层", PresetEditorAction::Change(PresetChange::DuplicateBladeLod)),
+            ("删除当前层", PresetEditorAction::Change(PresetChange::RemoveBladeLod)),
         ] {
             spawn_button(row, font, label, action, PresetButtonKind::Ordinary, false);
         }
@@ -70,7 +70,7 @@ fn spawn_parameters(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, draf
         spawn_group_title(parent, font, group, "");
         spawn_row(parent, |row| {
             for &(label, field) in fields {
-                spawn_field(row, font, &draft.descriptor, label, PresetField::BladeLod { lod: index, field });
+                spawn_field(row, font, draft, label, PresetField::BladeLod { lod: index, field });
             }
             if group == "网格采样" {
                 spawn_readonly(row, font, "候选窗口边长", &coverage::meters(lod.patch_extent()));

@@ -25,6 +25,7 @@ fn viewport_state() -> SceneEditorViewportState {
 
 fn fixture(view: EditorView) -> App {
     let mut app = App::new();
+    app.add_plugins(feathrise_editor_viewport::ViewportPlugin);
     let mut editor = SceneEditorState {
         open: true,
         ..default()

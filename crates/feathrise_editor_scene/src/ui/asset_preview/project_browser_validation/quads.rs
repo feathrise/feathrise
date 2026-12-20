@@ -57,9 +57,8 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
     let animation = world.resource::<AnimationEditorState>();
     let preview = world.resource::<AssetPreviewState>();
     let session = animation.sessions.get(&source);
-    let ready = |counts: [usize; 3], offset| edit.input_ready() && !edit.releasing_mouse()
-        && edit.mesh_counts() == Some(counts) && !animation.busy()
-        && session.is_some_and(|s| s.cursor == run.author.mesh_cursor + offset && modeling_document_ready(world, &s.document));
+    let ready = |counts: [usize; 3], offset| edit.mesh_counts() == Some(counts) && !animation.busy()
+        && session.is_some_and(|s| s.cursor == run.author.mesh_cursor + offset && modeling_document_ready(world, s));
     let next = match step {
         Model(tool) => return tools::advance(world, run, window, tool).map(|next| next.map(Stage::Quads)),
         Materials(phase) => return materials::advance(world, run, window, phase).map(|next| next.map(Stage::Quads)),

@@ -1,16 +1,9 @@
 //! 三角面转四边面的预览参数，滑动只更新编辑意图，确认与取消走同一工具栏。
 
 use super::*;
-use bevy::ui_widgets::{Slider, SliderPrecision, SliderStep, SliderThumb, SliderValue, TrackClick, ValueChange};
-use feathrise_editor_ui::{SliderVisual, spawn_slider_with_visual};
-
-#[derive(Component)]
-#[require(Slider { track_click: TrackClick::Snap, ..default() }, SliderStep(1. / 180.), SliderPrecision(4))]
-pub(crate) struct AngleTrack;
-
-#[derive(Component)]
-#[require(SliderThumb)]
-struct AngleThumb;
+use bevy::ui_widgets::{SliderValue, ValueChange};
+pub(crate) use feathrise_editor_mesh_model::toolbar::AngleTrack;
+use feathrise_editor_mesh_model::toolbar::AngleThumb;
 
 pub(in crate::viewport::modes) fn install(app: &mut App) {
     app.add_observer(change_angle)
@@ -38,27 +31,6 @@ pub(crate) fn quick_angle_drag(app: &mut App) -> Option<MeshEditAction> {
     world.commands().trigger(PointerDrag { entity, pointer: pointer(Vec2::X), button, delta: Vec2::X, distance: Vec2::X });
     world.flush();
     world.resource_mut::<MeshEditState>().request.take()
-}
-
-pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>) {
-    let style = TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() };
-    parent.spawn((
-        MeshEditInfo::JoinControls,
-        Node { display: Display::None, width: percent(100), align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap,
-            column_gap: px(6), row_gap: px(4), padding: UiRect::all(px(5)), ..default() },
-    )).with_children(|panel| {
-        panel.spawn((editor_label("三角面转四边面"), style.clone(), TextColor(colors::TEXT_ACCENT), Pickable::IGNORE));
-        panel.spawn((editor_label("最大面夹角"), style.clone(), TextColor(colors::TEXT_MUTED), Pickable::IGNORE));
-        panel.spawn((MeshEditInfo::JoinDegrees, Text::default(), style.clone(), TextColor(colors::TEXT_VALUE),
-            Node { width: px(34), ..default() }, Pickable::IGNORE));
-        panel.spawn(Node { max_width: percent(100), flex_basis: px(140), flex_grow: 1.,
-            margin: UiRect::top(px(6)), ..default() }).with_children(|track| {
-            spawn_slider_with_visual(track, AngleTrack, AngleThumb, font.clone(), 0., &[],
-                SliderVisual { track_width: 190., track_height: 8., thumb_width: 10., thumb_height: 16., ..default() });
-        });
-        panel.spawn((MeshEditInfo::JoinCounts, Text::default(), style, TextColor(colors::TEXT_PRIMARY),
-            Node { width: percent(100), ..default() }, Pickable::IGNORE));
-    });
 }
 
 fn change_angle(event: On<ValueChange<f32>>, tracks: Query<&InheritedVisibility, With<AngleTrack>>,

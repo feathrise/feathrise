@@ -13,7 +13,8 @@ use feathrise_scene_content::{
     BuildingPresetDescriptor, BuildingPresetRegistry, MAX_BUILDING_CONNECTION_POINTS,
 }; // 交互只编辑公共强类型目录格式。
 
-use super::fields::{commit_text, text_value}; // 字段解析与范围校验只有一个实现。
+use feathrise_editor_building_model::BuildingOperations;
+use super::fields::text_value;
 use super::persistence::{start_delete, start_upsert}; // 目录修改统一走乐观并发与原子发布。
 use super::types::*; // 本域动作、草稿、资源与文字 marker。
 use crate::authoring::EditorAuthoringSession; // 删除时同时保护当前未保存场景引用。
@@ -34,6 +35,7 @@ pub(super) use text_input::handle_text_input; // 保持建筑插件原有系统�
 /// 处理建筑列表、标签、字段和摆放控制按钮。
 #[allow(clippy::too_many_arguments)] // 每个资源分别证明资产、目录、场景和工作区身份仍有效。
 pub(super) fn handle_buttons(
+    ops: Res<BuildingOperations>,
     buttons: Query<(Entity, &feathrise_editor_ui::EditorButtonClick, &BuildingPresetButton), Changed<feathrise_editor_ui::EditorButtonClick>>,
     fields: Query<(&EditableText, &BuildingPresetButton)>, // 当前名称或连接技术字段的官方文本源。
     guard: Res<EditorTextInputGuard>,                      // 输入法组合与确认期间阻止提前保存。
@@ -98,6 +100,7 @@ pub(super) fn handle_buttons(
             action,
             BuildingPresetAction::Cancel | BuildingPresetAction::CloseTab(_)
         ) && let Err(error) = commit_pending_input(
+            &ops,
             &mut state,
             &mut workspace,
             &mut windows,
@@ -110,6 +113,7 @@ pub(super) fn handle_buttons(
             input_focus.clear(); // 离开中文字段后释放官方选择和光标。
         }
         if let Err(error) = dispatch_action(
+            &ops,
             action,
             &mut state,
             &mut workspace,

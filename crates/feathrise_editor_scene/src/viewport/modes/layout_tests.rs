@@ -22,7 +22,8 @@ pub(super) fn bind_font(world: &mut World) {
 fn page(width: f32, scale: f32, dpi: f32) -> App {
     let mut app = App::new();
     let height = 600.0;
-    app.add_plugins((
+    app.add_plugins(feathrise_editor_mesh::MeshEditorPlugin)
+        .add_plugins((
         MinimalPlugins,
         AssetPlugin {
             file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into(),

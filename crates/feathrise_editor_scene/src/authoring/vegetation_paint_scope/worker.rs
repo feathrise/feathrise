@@ -147,6 +147,7 @@ pub(super) fn paint(mut transaction: Transaction, dabs: VecDeque<Dab>) -> Result
                 let local = inverse.transform_point3(center) * scale;
                 let mut edits = BTreeMap::new();
                 paint_density_neighborhood_with_flow(
+                    &transaction.compiler,
                     density,
                     layer.resolution,
                     min,

@@ -185,6 +185,9 @@ pub struct EditorAuthoringSession {
     pub(crate) water_preset_delete_pending: bool,
     /// 地表预设冻结的规范 ID 和草稿游标；文件和目录收口前不能恢复或新建该引用。
     pub(crate) surface_preset_delete: Option<crate::ui::preset_reference_check::PresetReferenceCheck>,
+    /// 分帧预检通过后，在原文件发布与目录热采用之间只拦截被删除的规范 ID。
+    pub(crate) building_preset_delete: Option<String>,
+    pub(crate) vegetation_preset_delete: Option<String>,
     /// 只在高度变化时递增，避免摆放模型触发无关全地形重建。
     pub terrain_revision: u64,
     /// 新图稀疏高度块尚未写回清单；它不能借用旧GLB的terrain_dirty保存分支。
@@ -208,9 +211,10 @@ pub struct EditorAuthoringSession {
 }
 
 impl EditorAuthoringSession {
-    /// 两类预设共用作者来源门，各自只限制本域的新引用。
+    /// 全局预设共用作者来源门，各自只限制本域的新引用。
     pub(crate) fn preset_delete_pending(&self) -> bool {
         self.water_preset_delete_pending || self.surface_preset_delete.is_some()
+            || self.building_preset_delete.is_some() || self.vegetation_preset_delete.is_some()
     }
 
     /// 二维层和三维洞面共用规范预设身份；目录不可用时暂停新增引用。

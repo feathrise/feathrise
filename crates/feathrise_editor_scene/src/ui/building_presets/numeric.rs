@@ -1,7 +1,8 @@
 //! 建筑字段与公共数值框之间的适配。字符、拖动、灵敏度和提交时机均由公共控件处理。
 
+use feathrise_editor_building_model::BuildingOperations;
 use super::{
-    fields::{MAX_LOCAL_DISTANCE, commit_number, number},
+    fields::{MAX_LOCAL_DISTANCE, number},
     interaction::commit_pending_input,
     types::*,
 };
@@ -59,6 +60,7 @@ pub(super) fn spawn(
 }
 
 pub(super) fn read_inputs(
+    ops: Res<BuildingOperations>,
     mut commits: MessageReader<NumericInputCommitted>,
     mut fields: Query<
         (
@@ -105,7 +107,7 @@ pub(super) fn read_inputs(
         if let Some(entity) = target
             && let Ok((binding, _, _)) = fields.get(entity)
             && tab == PresetWorkspaceTab::Building(binding.tab)
-            && let Err(error) = commit_pending_input(&mut state, &mut workspace, &mut windows)
+            && let Err(error) = commit_pending_input(&ops, &mut state, &mut workspace, &mut windows)
         {
             state.status = error;
             if let Some(draft) = state.active_draft(tab) {
@@ -140,7 +142,7 @@ pub(super) fn read_inputs(
         let previous = number(&draft.descriptor, binding.field);
         let result = match event.outcome {
             NumericInputCommitOutcome::Accepted if event.edited || event.changed => {
-                commit_number(&mut draft.descriptor, binding.field, input)
+                (ops.commit_number)(&mut draft.descriptor, binding.field, input)
             }
             NumericInputCommitOutcome::Rejected => {
                 Err("建筑参数数值格式无效，请修正或按 Esc 取消".to_owned())

@@ -447,7 +447,7 @@ pub(super) fn control(
                 PopupKind::Filters => {
                     let Some(session) = browsers.sessions.get_mut(&choice.window) else { continue; };
                     let Some(filter) = choice.filter.filter(|filter|
-                        session.filter.options().get(first + choice.slot) == Some(filter)
+                        session.filter.option(first + choice.slot) == Some(*filter)
                     ) else { continue; };
                     if session.filter != filter && let Some(window) = files.active_mut(choice.window) {
                         session.filter = filter;

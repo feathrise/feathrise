@@ -1,5 +1,8 @@
 //! 三维纹理绘制使用工作台已冻结的 GLB、拾取网格与局部 X 轴。松手才创建一笔可撤销提交。
-pub(super) mod raster;
+#[cfg(test)]
+pub(super) mod tests;
+
+use feathrise_editor_mesh_model::surface::{Stroke, SurfaceOperations};
 
 use super::{MeshEditState, PaintAction, SWATCHES};
 use super::{
@@ -107,6 +110,7 @@ impl MeshEditState {
 impl MeshEditState {
     pub(super) fn paint_action(
         &mut self,
+        ops: &'static SurfaceOperations,
         action: PaintAction,
     ) -> Result<&'static str, String> {
         use PaintAction::*;
@@ -128,8 +132,8 @@ impl MeshEditState {
                 if self.selected.is_empty() {
                     return Err("请先在 UV 与材质选面，可按 A 全选".into());
                 }
-                self.jobs.submit(JobKind::Texture, |cancel| {
-                    Ok(Prepared::Texture(raster::blank(cancel)?.into()))
+                self.jobs.submit(JobKind::Texture, move |cancel| {
+                    Ok(Prepared::Texture((ops.blank)(cancel)?.into()))
                 });
                 Ok("正在为选面生成白色 512 × 512 基础色贴图")
             }
@@ -180,6 +184,7 @@ impl MeshEditState {
     /// 帧上只收集当前手势的指针轨迹，松手后在同一个文档任务中拾取、栅格化和编码。
     pub(super) fn paint_pointer(
         &mut self,
+        ops: &'static SurfaceOperations,
         mouse: &ButtonInput<MouseButton>,
         start: Option<Vec2>,
         cursor: Option<Vec2>,
@@ -222,7 +227,7 @@ impl MeshEditState {
         }
         let node = source.node;
         let expected = source.mesh;
-        let stroke = raster::Stroke {
+        let stroke = Stroke {
             camera,
             points: gesture.points,
             radius: panel.radius,
@@ -237,12 +242,12 @@ impl MeshEditState {
         if sampling {
             let document = self.surface_document().cloned().ok_or("当前工作文档已失效")?;
             self.jobs.submit(JobKind::SurfaceDraft, move |cancel| {
-                let rgb = document.inspect_structure(|draft| stroke.sample(draft, &mesh, cancel))?;
+                let rgb = document.inspect_structure(|draft| (ops.sample)(&stroke, draft, &mesh, cancel))?;
                 Ok(Prepared::PaintSample(source, rgb))
             });
             return Ok(Some("正在读取基础色"));
         }
-        self.queue_surface_edit(session, documents, move |draft, cancel, _| stroke.apply(draft, &mesh, cancel))?;
+        self.queue_surface_edit(session, documents, move |draft, cancel, _| (ops.paint)(&stroke, draft, &mesh, cancel))?;
         Ok(Some("正在更新基础色贴图"))
     }
 }

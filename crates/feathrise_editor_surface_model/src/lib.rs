@@ -8,6 +8,7 @@ pub mod resources;
 pub mod scene;
 pub mod system_params;
 mod tabs;
+pub mod terrain;
 pub mod types;
 pub mod vegetation;
 pub use extensions::{SurfaceEditorExtension, SurfaceLayerWrites};

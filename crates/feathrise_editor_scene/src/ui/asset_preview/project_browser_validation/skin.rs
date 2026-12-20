@@ -269,7 +269,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             // 取消后旧手势的表面可能还在交接。与静态网格一样，等文档重新接管画面再按 G。
             let animation = world.resource::<super::AnimationEditorState>();
             if animation.busy() || animation.sessions.get(&run.assets.join(PATH)).is_none_or(|session|
-                session.cursor != run.skin.history || !author::modeling_document_ready(world, &session.document))
+                session.cursor != run.skin.history || !author::modeling_document_ready(world, session))
             { return Ok(None); }
             Stage::Restart
         }
@@ -283,7 +283,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
             let preview = world.resource::<super::AssetPreviewState>();
             // 建模期间由局部表面接管画面，沿用普通 GLB 验收的文档与手势交接条件。
-            let ready = super::author::modeling_document_ready(world, &session.document);
+            let ready = super::author::modeling_document_ready(world, session);
             let visible = surface(world);
             // 画面交接失败时记录真实历史、显示和编辑器反馈，区分事务与渲染票据。
             run.steps.insert("standalone_glb_skin_commit_diagnostic".into(), json!({
@@ -316,7 +316,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             let animation = world.resource::<super::AnimationEditorState>();
             let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
             if animation.busy() || session.cursor != run.skin.history
-                || !super::author::modeling_document_ready(world, &session.document)
+                || !super::author::modeling_document_ready(world, session)
                 || surface(world).is_none_or(|surface| surface.positions != run.skin.before
                     || !surface.original_skin_hidden || !surface.visible_unskinned) { return Ok(None); }
             key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
@@ -332,7 +332,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             let animation = world.resource::<super::AnimationEditorState>();
             let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
             if animation.busy() || session.cursor != run.skin.history + 1
-                || !super::author::modeling_document_ready(world, &session.document)
+                || !super::author::modeling_document_ready(world, session)
                 || surface(world).is_none_or(|surface| surface.positions != run.skin.after
                     || !surface.original_skin_hidden || !surface.visible_unskinned) { return Ok(None); }
             Stage::CheckDisk

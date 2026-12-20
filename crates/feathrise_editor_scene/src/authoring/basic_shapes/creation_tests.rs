@@ -265,7 +265,7 @@ fn empty_scene_creation_uses_the_current_frame_camera_and_cursor_instead_of_old_
             cursor.normalized = Some(normalized);
         }
         let expected = super::placement::plane_hit(
-            crate::viewport::placement_move::MoveCamera::new(
+            crate::viewport::placement_move::scene_move_camera(
                 app.world().resource::<SceneEditorState>(),
                 app.world()
                     .resource::<crate::resources::SceneEditorViewportState>(),

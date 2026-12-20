@@ -5,7 +5,8 @@ use feathrise_editor_project_browser_model::{is_windows_drive_root, matches_file
 use feathrise_editor_project_browser_model::file_operations::{FileDirectory, FileSources};
 pub(crate) use feathrise_editor_project_browser_model::file_operations::FileEntry;
 use feathrise_editor_surface_model::types::SurfaceTextureTarget;
-use std::{borrow::Cow, path::{Component, Path, PathBuf}, sync::Arc};
+pub(super) use feathrise_editor_project_browser_model::browser::FileLocation;
+use std::{path::{Component, Path, PathBuf}, sync::Arc};
 
 pub(super) const FILE_ROW_SLOTS: usize = 64;
 pub(super) const FILE_HISTORY_LIMIT: usize = 128;
@@ -15,35 +16,6 @@ pub(super) const FILE_RESIZE_EDGE: f32 = 5.;
 pub(super) const FILE_LIST_FRAME_HEIGHT: f32 = 36. + 38. + 34. + 26. + 2.;
 // 标题、地址、工具、状态栏和边框占去正文空间，另留出末行底部间距。
 pub(super) const FILE_LIST_CHROME_HEIGHT: f32 = FILE_LIST_FRAME_HEIGHT + 6.;
-
-/// 磁盘列表是导航位置，和真实路径一起进历史，但不能被解释成文件系统目录。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum FileLocation {
-    Directory(PathBuf),
-    Drives,
-}
-
-impl FileLocation {
-    pub(super) fn directory(&self) -> Option<&Path> {
-        match self {
-            Self::Directory(path) => Some(path),
-            Self::Drives => None,
-        }
-    }
-
-    pub(super) fn title(&self, english: bool) -> Cow<'_, str> {
-        match self {
-            Self::Directory(path) => path.file_name().unwrap_or(path.as_os_str()).to_string_lossy(),
-            Self::Drives => Cow::Borrowed(if english { "This PC" } else { "此电脑" }),
-        }
-    }
-
-    pub(super) fn address(&self, english: bool) -> String {
-        self.directory().map_or_else(|| self.title(english).into_owned(), |path| {
-            crate::ui::external_files::platform_path(path).to_string_lossy().into_owned()
-        })
-    }
-}
 
 pub(crate) struct FileWindow {
     pub(crate) id: u64,
@@ -309,10 +281,10 @@ impl TextureTarget {
 
 impl TextureKind {
     /// 后台目录和确认按钮用相同的文件规则，派生 IBL 不能成为新的主路径。
-    pub(super) fn accepts(self, path: &str) -> bool {
+    pub(super) fn predicate(self) -> fn(&str) -> bool {
         match self {
-            Self::Surface => feathrise_editor_surface_model::types::is_surface_texture_path(Path::new(path)),
-            Self::Skybox => {
+            Self::Surface => |path| feathrise_editor_surface_model::types::is_surface_texture_path(Path::new(path)),
+            Self::Skybox => |path| {
                 let path = path.to_ascii_lowercase();
                 path.ends_with(".ktx2") && !path.ends_with("_diffuse.ktx2")
                     && !path.ends_with("_specular.ktx2") && !path.contains("..")

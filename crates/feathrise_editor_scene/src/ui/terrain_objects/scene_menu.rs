@@ -45,6 +45,7 @@ pub(super) fn bind_rows(
 }
 
 pub(super) fn input(
+    tools: Option<Res<feathrise_editor_surface_model::terrain::TerrainTools>>,
     menu: Option<Res<SceneContextMenuState>>,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
@@ -68,12 +69,14 @@ pub(super) fn input(
             &mut editor,
             &mut state,
             Mutation::Rename(id.clone(), request.name.clone()),
+            tools.as_deref(),
         ),
         SceneMenuAction::Delete => systems::start(
             &mut session,
             &mut editor,
             &mut state,
             Mutation::Remove(id.clone()),
+            tools.as_deref(),
         ),
         SceneMenuAction::Visibility => systems::set_hidden(&mut editor, &mut state, id, !request.target.hidden),
         SceneMenuAction::Lock => {

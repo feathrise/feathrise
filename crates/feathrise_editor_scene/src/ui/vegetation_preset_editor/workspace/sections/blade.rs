@@ -7,7 +7,7 @@ use feathrise_scene_content::{
 
 use super::super::super::types::{
     BladeAppearanceGroup, BladeBoundsField, BladeMotionField, BladeViewGroup,
-    PresetDraft, PresetEditorAction, PresetField,
+    PresetChange, PresetDraft, PresetEditorAction, PresetField,
 };
 use super::super::widgets::{
     spawn_action_row, spawn_field, spawn_group_title, spawn_readonly,
@@ -35,21 +35,21 @@ pub(super) fn spawn_appearance(
     spawn_field(
         parent,
         font,
-        &draft.descriptor,
+        draft,
         "综合色纹理(留空白图)",
         PresetField::BladeBaseColorPath,
     );
     spawn_field(
         parent,
         font,
-        &draft.descriptor,
+        draft,
         "密度图概率增益",
         PresetField::BladeDensityGain,
     );
     spawn_field(
         parent,
         font,
-        &draft.descriptor,
+        draft,
         "超远额外水平覆盖/m",
         PresetField::BladeUltraSweep,
     );
@@ -62,7 +62,7 @@ pub(super) fn spawn_appearance(
     spawn_action_row(
         parent,
         font,
-        &[("循环超远预算", PresetEditorAction::CycleUltraBudget, 130.0)],
+        &[("循环超远预算", PresetEditorAction::Change(PresetChange::CycleUltraBudget), 130.0)],
     );
     for (label, field) in [
         ("最高叶尖/m", BladeBoundsField::MaxHeight),
@@ -73,7 +73,7 @@ pub(super) fn spawn_appearance(
         spawn_field(
             parent,
             font,
-            &draft.descriptor,
+            draft,
             label,
             PresetField::BladeBounds(field),
         );
@@ -96,7 +96,7 @@ pub(super) fn spawn_appearance(
             spawn_field(
                 parent,
                 font,
-                &draft.descriptor,
+                draft,
                 &format!("分量 {}", ["x", "y", "z", "w"][component]),
                 PresetField::BladeAppearance { group, component },
             );
@@ -156,7 +156,7 @@ pub(super) fn spawn_view(
         spawn_field(
             parent,
             font,
-            &draft.descriptor,
+            draft,
             &format!("常驻半径 LOD{component}/m"),
             PresetField::BladeView {
                 group: BladeViewGroup::ResidencyRadii,
@@ -175,7 +175,7 @@ pub(super) fn spawn_view(
         spawn_field(
             parent,
             font,
-            &draft.descriptor,
+            draft,
             &format!("祖先交接宽度 {component}/m"),
             PresetField::BladeView {
                 group: BladeViewGroup::ResidencyTransitionWidths,
@@ -205,7 +205,7 @@ pub(super) fn spawn_motion(
     spawn_action_row(
         parent,
         font,
-        &[("切换风 / 水流", PresetEditorAction::ToggleMotion, 150.0)],
+        &[("切换风 / 水流", PresetEditorAction::Change(PresetChange::ToggleMotion), 150.0)],
     );
     let fields: &[(&str, BladeMotionField)] = match motion {
         BladePresetMotion::Wind { .. } => &[
@@ -224,7 +224,7 @@ pub(super) fn spawn_motion(
         spawn_field(
             parent,
             font,
-            &draft.descriptor,
+            draft,
             label,
             PresetField::BladeMotion(field),
         );
@@ -243,7 +243,7 @@ fn spawn_view_pair(
         spawn_field(
             parent,
             font,
-            &draft.descriptor,
+            draft,
             &format!("{label} {suffix}"),
             PresetField::BladeView { group, component },
         );
@@ -260,7 +260,7 @@ fn spawn_view_scalar(
     spawn_field(
         parent,
         font,
-        &draft.descriptor,
+        draft,
         label,
         PresetField::BladeView {
             group,
@@ -277,7 +277,6 @@ fn spawn_wrong_backend(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, m
 mod tests {
     use super::*;
     use crate::ui::vegetation_preset_editor::{
-        fields::field_value,
         types::{PresetDraftMode, PresetNumericField},
     };
     use bevy::ecs::world::CommandQueue;
@@ -303,7 +302,7 @@ mod tests {
             view_lod.pixel_thresholds = vec![[1.0, 2.0]; count - 1];
             view_lod.residency_radii = vec![40.0; count];
             view_lod.residency_transition_widths = vec![4.0; count - 1];
-            let draft = PresetDraft::new(PresetDraftMode::Create, descriptor);
+            let draft = feathrise_editor_surface::VEGETATION_PRESETS.draft(PresetDraftMode::Create, descriptor);
             let mut world = World::new();
             let mut queue = CommandQueue::default();
             Commands::new(&mut queue, &world)
@@ -319,7 +318,7 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(fields.len(), 4 * count + 2); // 2(N-1)阈值、N半径、N-1宽度及五个共有标量。
             for field in &fields {
-                field_value(&draft.descriptor, *field).expect("已显示控件必须指向存在的参数");
+                draft.value(*field).expect("已显示控件必须指向存在的参数");
             }
             for index in 0..count - 1 {
                 for component in 0..2 {

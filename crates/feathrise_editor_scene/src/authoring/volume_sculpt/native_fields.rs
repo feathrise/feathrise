@@ -3,7 +3,7 @@ use crate::{
     authoring::{EditorAuthoringSession, terrain_editing::NativeFieldInput},
     resources::{SceneCursorHit, SceneEditorState},
     types::EditorTool,
-    ui::terrain_objects::{Mutation, TerrainObjectsEditorState, selected, start},
+    ui::terrain_objects::{TerrainRequest, TerrainObjectsEditorState, selected, start},
 };
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneId, SceneTerrainKind, TerrainId};
@@ -18,6 +18,7 @@ pub(super) struct NativeFieldGesture {
 }
 
 pub(super) fn input(
+    tools: Option<Res<feathrise_editor_surface_model::terrain::TerrainTools>>,
     mut editor: ResMut<SceneEditorState>,
     cursor_hit: Res<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>,
@@ -194,7 +195,8 @@ pub(super) fn input(
         &mut session,
         &mut editor,
         &mut selection,
-        Mutation::Field(id, input),
+        TerrainRequest::Field(id, input),
+        tools.as_deref(),
     );
     selection.brushing = true;
     gesture.elapsed = 0.;

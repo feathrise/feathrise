@@ -9,7 +9,7 @@ use super::{
     animation::AnimationDrag,
     math::{MoveCamera, MoveSample, handle_point},
     resources::PlacementMoveState,
-    rotation::{pick_rotation, rotation_yaw},
+    rotation::rotation_yaw,
     scale::scale_values,
     transaction::{MoveWorld, update_preview, update_world_rotation},
     types::{MoveDrag, MoveHandle, PendingBuildingMove, PlacementPointer},
@@ -299,17 +299,7 @@ fn drag_is_current(
         })
 } // 派生变换可能不推进作者revision，仍核对常数大小的姿态字段，不能用旧预览覆盖它。
 
-pub(crate) fn pick_placement_handle(
-    handles: impl Into<super::types::TransformHandles>, camera: MoveCamera, origin: Vec3, basis: Mat3, cursor: Vec2,
-    building: bool, yaw_only: bool, local: bool,
-) -> Option<MoveHandle> {
-    let handles = handles.into();
-    if let Some(handle) = handles.pick(*camera, origin, basis, cursor, building, yaw_only, local) {
-        return Some(handle.into());
-    }
-    ((yaw_only || !local) && handles.shows(ViewportMode::Rotate) && pick_rotation(camera, origin, cursor))
-        .then_some(MoveHandle::RotationY)
-}
+pub(crate) use feathrise_editor_animation_model::gizmo::handles::pick_placement_handle;
 
 pub(super) fn placement_scale_basis(frame: feathrise_scene_content::TerrainObjectTransform, record: &feathrise_scene_content::ScenePlacementRecord) -> Mat3 {
     Mat3::from_quat(frame.rotation() * placement_rotation(record))
@@ -372,7 +362,7 @@ pub(crate) fn handle_placement_move(
     let available = available && !placements_locked;
     let light_available = light_available && !placements_locked;
     let sample = nodes.single().ok().and_then(|(cursor, node)| {
-        let camera = MoveCamera::new(&editor, viewport.as_deref()?, node.inverse_scale_factor())?;
+        let camera = crate::viewport::placement_move::scene_move_camera(&editor, viewport.as_deref()?, node.inverse_scale_factor())?;
         let inside = cursor.cursor_over();
         let position = pointer.position(cursor.normalized).filter(|p| p.is_finite());
         let handle = if !(available || light_available) || guard.blocked() || state.owns_mouse || context.pointer_over_ui() {
@@ -548,8 +538,8 @@ pub(crate) fn handle_placement_move(
             valid: true,
             preview_applied: false,
         });
-        editor.status = if matches!(handle, MoveHandle::Light(_)) { format!("正在拖动 {}；Esc 取消", handle.label()) }
-            else { format!("正在拖动 {}；Ctrl 吸附，Esc 取消", handle.label()) };
+        editor.status = if matches!(handle, MoveHandle::Light(_)) { format!("正在拖动 {}；Esc 取消", super::types::handle_label(handle)) }
+            else { format!("正在拖动 {}；Ctrl 吸附，Esc 取消", super::types::handle_label(handle)) };
         keyboard.clear();
         // 同帧按下、拖动并释放也走下方的正式事务，不能等到下一帧丢掉松手事件。
         if !mouse.just_released(MouseButton::Left) { return; }
@@ -758,7 +748,7 @@ pub(crate) fn handle_placement_move(
                 "移动预览"
             };
             let detail = match drag.handle {
-                MoveHandle::Light(handle) => handle.value(&drag.preview).map_or_else(String::new, |v| format!("{v:.2}")),
+                MoveHandle::Light(handle) => crate::ui::placement_transform::LightField::from(handle).value(&drag.preview).map_or_else(String::new, |v| format!("{v:.2}")),
                 MoveHandle::RotationY => format!("{:.1}°", drag.preview.yaw_degrees),
                 MoveHandle::AnimationRotation(_) => {
                     let (x, y, z) = placement_rotation(&drag.preview).to_euler(EulerRot::XYZ);
@@ -770,7 +760,7 @@ pub(crate) fn handle_placement_move(
                 }
                 _ => format!("({x:.3}, {y:.3}, {z:.3})"),
             };
-            editor.status = format!("{label} {}：{detail}；Esc 取消", drag.handle.label());
+            editor.status = format!("{label} {}：{detail}；Esc 取消", super::types::handle_label(drag.handle));
         } // 高度页到达后恢复有效预览时必须清除旧等待提示，不能仍告知用户“松手将取消”。
         if !mouse.pressed(MouseButton::Left) {
             if !mouse.just_released(MouseButton::Left) || !drag.valid {

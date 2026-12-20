@@ -337,7 +337,7 @@ pub(super) fn read(
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if !name.starts_with(&prefix) || !name.ends_with(".json") {
+        if !super::published_view_report(&name, &prefix) {
             continue;
         }
         let mut bytes = Vec::new();

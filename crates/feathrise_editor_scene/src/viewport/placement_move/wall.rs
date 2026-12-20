@@ -141,7 +141,7 @@ impl WallMoveState {
             scale_basis: target.scale_basis(),
             scale: target.path.surface.as_ref().map_or(Vec3::ONE, |surface| surface.scale),
         });
-        editor.status = format!("正在拖动 {}；Ctrl 吸附，Esc 取消", handle.label());
+        editor.status = format!("正在拖动 {}；Ctrl 吸附，Esc 取消", super::types::handle_label(handle));
     }
 }
 

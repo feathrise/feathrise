@@ -8,7 +8,7 @@ use crate::{
     viewport::{
         components::{DocumentCanvas, ViewportCamera, ViewportCanvas, ViewportHost},
         modes::{MeshEditToolbarRoot, ViewportMode, ViewportModeState, install_snapshot_controls},
-        placement_move::MoveCamera,
+        placement_move::scene_move_camera,
     },
 };
 use bevy::{
@@ -187,6 +187,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
             .disable::<WinitPlugin>()
             .disable::<bevy::log::LogPlugin>(),
     )
+    .add_plugins(feathrise_editor_viewport::ViewportPlugin)
     .add_plugins(feathrise_editor_ui::EditorThemePlugin)
     .insert_resource(ClearColor(Color::srgb(0.075, 0.09, 0.11)))
     .insert_resource(SceneEditorState {
@@ -376,7 +377,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
         let pixel = {
             let editor = app.world().resource::<SceneEditorState>();
             let viewport = app.world().resource::<SceneEditorViewportState>();
-            let camera = MoveCamera::new(editor, viewport, 1.0).unwrap();
+            let camera = scene_move_camera(editor, viewport, 1.0).unwrap();
             (camera.project(point).unwrap() + Vec2::splat(0.5))
                 * Vec2::new(WIDTH as f32, HEIGHT as f32)
         };
@@ -386,7 +387,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
             let boundary = {
                 let editor = app.world().resource::<SceneEditorState>();
                 let viewport = app.world().resource::<SceneEditorViewportState>();
-                let camera = MoveCamera::new(editor, viewport, 1.0).unwrap();
+                let camera = scene_move_camera(editor, viewport, 1.0).unwrap();
                 (camera.project((vertices[6] + vertices[7]) * 0.5).unwrap() + Vec2::splat(0.5))
                     * Vec2::new(WIDTH as f32, HEIGHT as f32)
             };
@@ -431,7 +432,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
             state.selection_origin(&work).unwrap()
         };
         frames(&mut app, 5);
-        let camera = MoveCamera::new(
+        let camera = scene_move_camera(
             app.world().resource::<SceneEditorState>(),
             app.world().resource::<SceneEditorViewportState>(),
             1.0,

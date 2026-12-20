@@ -312,10 +312,10 @@ fn move_tool_drags_only_selected_vertex_and_release_commits_one_complete_history
             .movement
             .as_ref()
             .unwrap();
-        assert!(movement.dragging);
-        assert_eq!(movement.tool, MeshEditTool::Move);
-        assert_eq!(movement.selected_vertices, MeshSelection::single(corner));
-        assert_eq!(movement.constraint, MoveConstraint::X);
+        assert!(movement.gesture.dragging);
+        assert_eq!(movement.gesture.tool, MeshEditTool::Move);
+        assert_eq!(movement.gesture.selected_vertices, MeshSelection::single(corner));
+        assert_eq!(movement.gesture.constraint, MoveConstraint::X);
     }
     let end = fixture::camera(&app)
         .project(start_world + Vec3::X * 0.125)
@@ -360,7 +360,7 @@ fn modal_r_rotates_four_top_vertices_about_mean_and_cancel_discards_later_previe
             .movement
             .as_ref()
             .unwrap()
-            .dragging
+            .gesture.dragging
     );
     press(&mut app, KeyCode::KeyZ);
     step_until_ready(&mut app, node, end);
@@ -412,9 +412,9 @@ fn modal_r_from_selection_center_waits_for_valid_pointer_then_commits_one_rotati
             .movement
             .as_ref()
             .unwrap();
-        assert!(!movement.dragging);
-        assert!(!movement.valid);
-        assert!(movement.start_cursor.is_none());
+        assert!(!movement.gesture.dragging);
+        assert!(!movement.gesture.valid);
+        assert!(movement.gesture.start_cursor.is_none());
     }
     press(&mut app, KeyCode::KeyZ);
     step_until_ready(&mut app, node, start);
@@ -425,8 +425,8 @@ fn modal_r_from_selection_center_waits_for_valid_pointer_then_commits_one_rotati
             .movement
             .as_ref()
             .unwrap();
-        assert!(movement.valid);
-        assert_eq!(movement.start_cursor, Some(start));
+        assert!(movement.gesture.valid);
+        assert_eq!(movement.gesture.start_cursor, Some(start));
         assert_eq!(preview_mesh(&app).vertices, *points); // 第一个有效方向只建立基准，模型不能跳转。
     }
     step_until_ready(&mut app, node, end);
@@ -501,7 +501,7 @@ fn invalid_handle_release_keeps_the_last_valid_vertex_preview_once() {
         step_until_ready(&mut app, node, at(-0.25));
         step_until_ready(&mut app, node, at(-2.5));
         let last = preview_mesh(&app);
-        assert!(app.world().resource::<MeshEditState>().movement.as_ref().unwrap().valid);
+        assert!(app.world().resource::<MeshEditState>().movement.as_ref().unwrap().gesture.valid);
         assert!((last.vertices[corner] - pivot + Vec3::X * 2.5).length() < 0.001);
         assert_eq!(current(&app), &before);
         // 同步路径先停在无效位置，后台路径在松手当帧才收到无效落点。
@@ -560,7 +560,7 @@ fn invalid_first_sample_or_outside_handle_release_keeps_original_without_history
                 .movement
                 .as_ref()
                 .unwrap()
-                .valid,
+                .gesture.valid,
             outside
         );
         if outside {

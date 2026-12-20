@@ -26,7 +26,7 @@ use bevy::{
     },
     ui::{FocusPolicy, widget::ViewportNode},
 };
-use feathrise_editor_core::{EditorApplicationViewLayers, viewport::ViewportView};
+use feathrise_editor_core::{EditorApplicationViewLayers, viewport::{ViewportControls, ViewportView}};
 
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<super::navigation::ViewportNavigationState>()
@@ -241,6 +241,7 @@ pub(crate) fn setup_editor_viewport(
 
 /// 场景和 GLB 均由这一系统应用公共快照，不再有第二个模型相机写入方。
 pub(crate) fn sync_viewport_cameras(
+    controls: Res<ViewportControls>,
     mut views: Views,
     canvases: Query<(&ViewportCanvas, &ComputedNode)>,
     mut cameras: Query<(&mut Transform, &mut Projection), With<ViewportCamera>>,
@@ -279,23 +280,8 @@ pub(crate) fn sync_viewport_cameras(
                 }
             }
         }
-        if let Ok((mut transform, mut projection)) = cameras.get_mut(camera) {
-            // 稳定画面不发布 Changed，避免骨骼、权重与渲染监听被空刷新；镜头内容覆盖仍可在下帧归还。
-            let mut next_transform = *transform;
-            let mut next_projection = projection.clone();
-            view.apply(
-                node.size().x / node.size().y.max(1.0),
-                &mut next_transform,
-                &mut next_projection,
-            );
-            transform.set_if_neq(next_transform);
-            // Bevy 的无限反向 Z 透视矩阵不包含远平面，视锥裁剪另读 far。
-            if std::mem::discriminant(&*projection) != std::mem::discriminant(&next_projection)
-                || projection.far() != next_projection.far()
-                || projection.get_clip_from_view() != next_projection.get_clip_from_view()
-            {
-                *projection = next_projection;
-            }
+        if let Ok((transform, projection)) = cameras.get_mut(camera) {
+            (controls.project)(view, node.size(), transform, projection);
         }
         views.set_view(host, view);
     }

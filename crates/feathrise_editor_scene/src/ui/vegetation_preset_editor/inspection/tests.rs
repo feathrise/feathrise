@@ -31,7 +31,7 @@ fn draft_state(mesh: bool) -> VegetationPresetEditorState {
         .find(|preset| matches!(preset.runtime, VegetationPresetRuntime::Mesh { .. }) == mesh)
         .unwrap(); // 选择对应后端基线。
     let mut state = VegetationPresetEditorState::default(); // 独立工作区会话。
-    state.open_draft(&mut Default::default(), PresetDraft::new(PresetDraftMode::Create, preset)); // 和真实新建/编辑相同目标身份。
+    state.open_draft(&mut Default::default(), feathrise_editor_surface::VEGETATION_PRESETS.draft(PresetDraftMode::Create, preset)); // 和真实新建/编辑相同目标身份。
     state
 }
 
@@ -62,7 +62,7 @@ fn whole_lod_replacement_preserves_source_and_other_lod_settings() {
         };
         apply_inspected_asset(
             &mut state, &mut workspace,
-            None,
+            None, None,
             InspectionPurpose::ReplaceLod {
                 tab_id: owner,
                 lod: 0,

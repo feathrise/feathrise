@@ -19,14 +19,14 @@ pub(super) fn drive(
         .filter(|doc| documents.visible && Language::from_path(&doc.path).is_some());
     if let Some(result) = state.task.as_mut().and_then(check_ready) {
         state.task = None;
-        if doc.is_some_and(|doc| result.key.current(doc)) {
+        if doc.is_some_and(|doc| result.key.current(doc.view_revision())) {
             state.result = Some(result);
         }
     }
     if state
         .result
         .as_ref()
-        .is_some_and(|result| doc.is_none_or(|doc| !result.key.current(doc)))
+        .is_some_and(|result| doc.is_none_or(|doc| !result.key.current(doc.view_revision())))
     {
         state.result = None;
     }
@@ -36,7 +36,7 @@ pub(super) fn drive(
     if state.task.is_some() || state.result.is_some() {
         return;
     }
-    let key = SyntaxKey::new(doc);
+    let key = SyntaxKey::new(doc.view_revision());
     let source = Arc::clone(&doc.source); // 启动帧只共享不可变草稿；不复制全文，也不取消并重启占槽任务。
     let tokenize = operations.tokenize;
     state.task = Some(AsyncComputeTaskPool::get().spawn(async move {

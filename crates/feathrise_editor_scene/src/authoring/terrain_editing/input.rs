@@ -1,10 +1,11 @@
 //! 独立地形只响应明确的所选对象；一帧至多提交一份参数，不克隆源数组。
 use bevy::prelude::*;
 use crate::{authoring::{EditorAuthoringSession, terrain_documents}, resources::{SceneCursorHit, SceneEditorState}, types::EditorTool,
-    ui::terrain_objects::{TerrainObjectsEditorState, Mutation, selected, start},
+    ui::terrain_objects::{TerrainObjectsEditorState, TerrainRequest, selected, start},
     viewport::{modes::{ViewportMode, ViewportModeState}, placement_move::MoveInputContext}};
 use super::{ObjectBrushInput, resources::BrushGesture};
 pub(super) fn brush(mut editor: ResMut<SceneEditorState>,
+    tools: Option<Res<feathrise_editor_surface_model::terrain::TerrainTools>>,
     cursor_hit: Res<SceneCursorHit>, mut session: ResMut<EditorAuthoringSession>,
     mut selection: ResMut<TerrainObjectsEditorState>, mut gesture: ResMut<BrushGesture>,
     modes: Res<ViewportModeState>, context: MoveInputContext,
@@ -68,6 +69,6 @@ pub(super) fn brush(mut editor: ResMut<SceneEditorState>,
         strength: editor.brush_strength, speed: editor.terrain_sculpt_speed, delta_seconds: time.delta_secs().min(0.05),
         plane_point: *plane_point, shape: editor.volume_brush_shape, half_height: editor.volume_brush_half_height };
     selection.brushing = false; // 只有本域可在保持整笔所有权时提交下一份有界事务。
-    start(&mut session, &mut editor, &mut selection, Mutation::Brush(id, input));
+    start(&mut session, &mut editor, &mut selection, TerrainRequest::Brush(id, input), tools.as_deref());
     selection.brushing = true;
 }

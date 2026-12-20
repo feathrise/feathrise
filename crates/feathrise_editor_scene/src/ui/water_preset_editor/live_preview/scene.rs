@@ -2,31 +2,14 @@
 use bevy::{camera::{primitives::Aabb, visibility::{NoFrustumCulling, RenderLayers}}, light::NotShadowCaster, mesh::MeshBuilder, prelude::*};
 use feathrise_editor_core::{WorkspacePreviewModel, constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER, viewport::ViewportView};
 use feathrise_scene::DynamicWaterMaterial;
-use super::{PREVIEW_LENGTH_METERS, PREVIEW_WIDTH_METERS, WaterPresetLivePreviewRuntime, WaterPresetLivePreviewSurface,
+use feathrise_editor_water_model::{PREVIEW_LENGTH_METERS, PREVIEW_WIDTH_METERS, WaterOperations};
+use super::{WaterPresetLivePreviewRuntime, WaterPresetLivePreviewSurface,
     PresetWorkspaceState, WaterPresetEditorState, SceneEditorState};
 use crate::{components::SceneEditorOwnedEntity, ui::asset_preview::EmbeddedPreviewView};
 
-/// 构造固定米制细分水面；顶点色是正式水Shader的波谷与岸带输入契约。
-pub(super) fn build_preview_water_mesh() -> Mesh {
-    let mut mesh = Plane3d::default()
-        .mesh()
-        .size(PREVIEW_WIDTH_METERS, PREVIEW_LENGTH_METERS)
-        .subdivisions_x(100) // 保持约零点一米的横向细分，避免放大后GPU波浪形成粗折面。
-        .subdivisions_z(500) // 保持约零点一米的纵向细分，使五十米长轴仍连续起伏。
-        .build();
-    // 和正式水面一样，用顶点 alpha 表示岸带权重。距两侧河岸一米内逐渐恢复完整波幅。
-    let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-    else { unreachable!("平面网格必须提供三维顶点坐标") };
-    let colors: Vec<_> = positions.iter().map(|p| {
-        let shore_weight = (PREVIEW_WIDTH_METERS * 0.5 - p[0].abs()).clamp(0.0, 1.0);
-        [1.0, 1.0, 1.0, shore_weight]
-    }).collect();
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    mesh
-}
-
 /// 只有活动水体标签借用公共模型实例。折叠保留来源身份，由公共窗口按可见区域停渲。
 pub(in crate::ui::water_preset_editor) fn setup_live_preview_scene(
+    ops: Res<WaterOperations>,
     mut commands: Commands,
     editor: Res<SceneEditorState>,
     workspace: Res<PresetWorkspaceState>,
@@ -52,7 +35,10 @@ pub(in crate::ui::water_preset_editor) fn setup_live_preview_scene(
     if !visible { return; }
 
     // 五万余顶点只构建一次；切页时允许后台任务完成，下一次挂载复用同一结果。
-    let task = building.get_or_insert_with(|| bevy::tasks::AsyncComputeTaskPool::get().spawn(async { build_preview_water_mesh() }));
+    let task = building.get_or_insert_with(|| {
+        let build = ops.preview_mesh;
+        bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { build() })
+    });
     let Some(water_mesh) = bevy::tasks::futures::check_ready(task) else { return; };
     *building = None;
 

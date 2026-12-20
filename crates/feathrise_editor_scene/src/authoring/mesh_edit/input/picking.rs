@@ -8,9 +8,9 @@ impl Interaction<'_, '_, '_> {
             snapping, request, starting_while_waiting, pointer_while_waiting,
             #[cfg(feature = "validation")] validation_move_key,
             #[cfg(feature = "validation")] validation_pick_press, .. } = self;
-        let Intent { requested_kind, tool_change, select_all, requested_transform, resumed_transform } = intent;
+        let Intent { requested_kind, tool_change, select_all, requested_transform, resumed_transform, .. } = intent;
         let viewport_cursor = cursor.filter(|_| pointer_over_viewport);
-        if intent.changes(state) { intent.apply(state, &mesh); }
+        if intent.changes(state.kind) { state.apply_intent(intent, &mesh); }
         if tool_change.is_some() {
             state.release_capture = true; // 工具按钮的释放不能拾取背后的网格元素。
             return;
@@ -30,7 +30,7 @@ impl Interaction<'_, '_, '_> {
         let remember_transform = |state: &mut MeshEditState, mode: Option<ViewportMode>, keys: &mut ButtonInput<KeyCode>| {
             if let Some(mode) = mode {
                 let mut start = SelectionTransform::new(mode, camera, viewport_cursor);
-                capture_deferred_input(keys, &mut start.constraint, &mut start.confirmation, viewport_cursor, false);
+                (self.ops.input.capture)(keys, &mut start.constraint, &mut start.confirmation, viewport_cursor, false);
                 state.pending_selection.as_mut().expect("已派发选区计算").transform = Some(start);
             }
         };
@@ -143,29 +143,31 @@ impl Interaction<'_, '_, '_> {
             state.movement = Some(ElementMove {
                 preview: before.clone(),
                 before,
-                selected_vertices: mask,
-                selected_elements,
-                symmetry_x: state.symmetry_x,
-                proportional: state.proportional,
-                origin,
-                start_cursor,
-                camera,
-                constraint: resumed_transform.map_or_else(|| drag_handle.map_or(MoveConstraint::View, handle_constraint),
-                    |start| start.constraint),
-                handle: drag_handle,
-                tool,
-                topology: None,
-                parameter: None,
-                dragging: drag_handle.is_some(),
-                valid: true,
-                snapping,
+                gesture: Gesture {
+                    selected_vertices: mask,
+                    selected_elements,
+                    symmetry_x: state.symmetry_x,
+                    proportional: state.proportional,
+                    origin,
+                    start_cursor,
+                    camera,
+                    constraint: resumed_transform.map_or_else(|| drag_handle.map_or(MoveConstraint::View, handle_constraint),
+                        |start| start.constraint),
+                    handle: drag_handle,
+                    tool,
+                    topology: None,
+                    parameter: None,
+                    dragging: drag_handle.is_some(),
+                    valid: true,
+                    snapping,
+                    last_input: None,
+                    confirm_pending: false,
+                    confirmation,
+                },
                 visual_mesh: None,
                 visual_origin: None,
                 result_selection: None,
                 surface_ticket: 0,
-                last_input: None,
-                confirm_pending: false,
-                confirmation,
                 waiting_source,
             });
             #[cfg(feature = "validation")]

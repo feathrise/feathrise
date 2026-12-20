@@ -192,7 +192,7 @@ mod tests {
         let viewport = SceneEditorViewportState { _image: default(), camera: Entity::PLACEHOLDER,
             center: Vec3::ZERO, scene_center: Vec3::ZERO, scene_half_extents: Vec3::splat(10.0),
             extent: 8.0, yaw: 0.0, pitch: 0.0, framed_scene_id: None, render_size: UVec2::new(800, 600) };
-        let camera = MoveCamera::new(&SceneEditorState { orthographic: true, ..default() }, &viewport, 1.0).unwrap();
+        let camera = crate::viewport::placement_move::scene_move_camera(&SceneEditorState { orthographic: true, ..default() }, &viewport, 1.0).unwrap();
         (state, camera)
     }
 

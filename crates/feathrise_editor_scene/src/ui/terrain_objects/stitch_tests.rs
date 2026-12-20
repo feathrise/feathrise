@@ -313,15 +313,11 @@ fn stitch_preparation_reads_only_reference_author_source_in_isolated_directory()
     document.save_dirty().unwrap();
     let path = root.join(objects[1].terrain.height_path.as_ref().unwrap());
     let before = std::fs::read(&path).unwrap();
-    let result = bevy::tasks::block_on(super::super::stitches::prepare_at(
-        root.clone(),
-        draft.scene_id.clone(),
-        objects.clone().into(),
-        objects[0].id.clone(),
-        BTreeSet::new(),
-        1,
-    ))
-    .unwrap();
+    let result = bevy::tasks::block_on(super::super::jobs::prepare_at(
+        root.clone(), draft.manifest.clone(), objects.clone().into(),
+        types::Mutation::StitchNearest(objects[0].id.clone(), BTreeSet::new()).into(),
+        [0.0; 8], 1, feathrise_editor_surface::TERRAIN_TOOLS,
+    )).unwrap().objects;
     assert!(result[0].transform.translation[0].abs() < 0.0001);
     assert_eq!(result[0].clipmap_stitches.len(), 1);
     assert_eq!(result[1].clipmap_stitches.len(), 1);

@@ -1,41 +1,22 @@
-//! 全局建筑预设目录的乐观并发、引用保护、原子发布和热采用门。
-
-use std::collections::BTreeSet; // 规范 ID 与历史别名共同构成引用集合。
-use std::path::{Path, PathBuf}; // 后台任务只持有工作区资产根。
+//! 建筑预设目录预检、未保存草稿保护和热采用。磁盘事务由建筑插件在原任务内执行。
 
 use bevy::prelude::*; // AssetServer、Res 与系统参数。
 use bevy::tasks::IoTaskPool; // 文件读取、全图引用扫描和写入离开帧关键路径。
 use bevy::tasks::futures::check_ready; // 主线程只非阻塞轮询单任务。
-use feathrise_editor_assets::files::read_scene_catalog;
+use feathrise_editor_building_model::{BuildingCatalogMutation, BuildingOperations};
+use crate::ui::preset_reference_check::{CatalogDelete, DeleteSources, ReferenceKind};
 use feathrise_scene_content::{
     BUILDING_PRESET_CATALOG_ASSET_PATH, BUILDING_PRESET_SCHEMA_VERSION, BuildingPresetCatalogAsset,
-    BuildingPresetDescriptor, BuildingPresetRegistry, SCENE_SCHEMA_VERSION, ResolvedBuildingPresetCatalog,
-}; // 目录与场景引用统一复用公共严格格式。
-
-use super::types::{
-    BuildingCatalogAdoption, BuildingCatalogWriteResult, BuildingDraftMode,
-    BuildingPresetEditorState,
-}; // 编辑会话只保存轻量任务和采用状态。
-use crate::authoring::{
-    EditorAuthoringSession, commit_owned_files, safe_asset_path, workspace_asset_root,
-}; // 文件事务沿用场景编辑器经过验证的同卷原子替换。
+    BuildingPresetDescriptor, BuildingPresetRegistry,
+};
+use super::types::{BuildingDraftMode, BuildingPresetEditorState};
+use crate::authoring::{EditorAuthoringSession, workspace_asset_root};
 use crate::resources::SceneEditorState; // 成功采用后规范化当前选择并回显状态。
 use feathrise_editor_core::PresetWorkspaceState; // 中央共享标签修订。
 
-/// 一次全局目录修改；后台重新读取磁盘基线后再应用。
-#[derive(Clone, Debug)]
-enum BuildingCatalogMutation {
-    Upsert {
-        original_id: Option<String>,          // 新建为 None，编辑冻结原规范 ID。
-        descriptor: BuildingPresetDescriptor, // 完整强类型草稿。
-    },
-    Delete {
-        id: String, // 只有无任何场景引用时才删除。
-    },
-}
-
 /// 启动新建或编辑事务。
 pub(super) fn start_upsert(
+    ops: &BuildingOperations,
     state: &mut BuildingPresetEditorState, // 唯一写任务槽。
     registry: &BuildingPresetRegistry,     // 当前有效内存基线。
     mode: &BuildingDraftMode,              // 决定追加或替换。
@@ -51,10 +32,11 @@ pub(super) fn start_upsert(
         descriptor, // 完整值移入后台任务。
     };
     let baseline = baseline_catalog(registry); // O(n) 复制只发生在显式保存点击。
-    mutate_catalog(baseline.clone(), &mutation)?; // 主线程先纯校验，错误不启动 IO。
+    (ops.mutate_catalog)(baseline.clone(), &mutation)?; // 主线程先纯校验，错误不启动 IO。
     let baseline_revision = registry.revision; // 热采用必须观察到更高修订。
     let root = workspace_asset_root(); // 后台任务不依赖当前进程目录变化。
     state.status = "正在后台校验并原子保存建筑预设目录…".to_owned(); // 明确任务阶段。
+    let write_catalog_transaction = ops.write_catalog;
     state.write_task = Some(IoTaskPool::get().spawn(async move {
         write_catalog_transaction(root, baseline, mutation, baseline_revision, Some(tab_id))
     })); // single-flight 任务拥有完整输入快照。
@@ -69,29 +51,36 @@ pub(super) fn start_delete(
     preset: &BuildingPresetDescriptor,     // 删除目标及全部历史别名。
 ) -> Result<(), String> {
     ensure_writable(state, registry)?; // 不覆盖坏目录或另一个事务。
-    let names = preset_reference_names(preset); // 当前 ID 与别名同等视为引用。
-    if session.draft.as_ref().is_some_and(|draft| {
-        draft.placements.placements.iter().any(|record| {
-            record
-                .building_preset_id
-                .as_deref()
-                .is_some_and(|id| names.contains(id))
-        })
-    }) {
-        return Err("当前未保存场景仍引用该建筑预设；请先替换或删除对应建筑".to_owned()); // 不让后台只看旧磁盘漏引用。
-    }
-    let baseline = baseline_catalog(registry); // 冻结当前完整目录供磁盘乐观比较。
-    let mutation = BuildingCatalogMutation::Delete {
-        id: preset.id.clone(), // 后台重新定位规范项。
-    };
-    mutate_catalog(baseline.clone(), &mutation)?; // 提前证明目录删除后仍合法。
-    let baseline_revision = registry.revision; // 采用门拒绝旧事件。
-    let root = workspace_asset_root(); // 全场景扫描在 IO 池执行。
-    state.status = "正在后台扫描全部场景建筑引用；确认无引用后删除…".to_owned();
-    state.write_task = Some(IoTaskPool::get().spawn(async move {
-        write_catalog_transaction(root, baseline, mutation, baseline_revision, None)
-    }));
+    state.delete_preflight = Some(CatalogDelete::new(
+        session, ReferenceKind::Building, preset.id.clone(), registry.revision,
+    ));
+    state.status = "正在检查当前和停放场景的建筑引用…".into();
     Ok(())
+}
+
+pub(super) fn advance_delete(
+    mut state: ResMut<BuildingPresetEditorState>,
+    registry: Option<Res<BuildingPresetRegistry>>,
+    ops: Res<BuildingOperations>,
+    mut sources: DeleteSources,
+) {
+    if state.delete_preflight.is_none() { return; }
+    let state = &mut *state;
+    let catalog = registry.as_deref().filter(|registry| registry.last_error.is_none())
+        .map(|registry| (registry, registry.revision));
+    let Some((registry, id)) = sources.ready(
+        &mut state.delete_preflight, &mut state.status, catalog,
+        |registry, name, target| registry.resolve(name).is_some_and(|preset| preset.id == target),
+    ) else { return; };
+    // 仅冻结目标预设，目录合法性、场景落盘引用和外部改动在原后台事务内再次核对。
+    sources.session.building_preset_delete = Some(id.clone());
+    let baseline = baseline_catalog(registry);
+    let revision = registry.revision;
+    let root = workspace_asset_root();
+    let write = ops.write_catalog;
+    state.write_task = Some(IoTaskPool::get().spawn(async move {
+        write(root, baseline, BuildingCatalogMutation::Delete { id }, revision, None)
+    }));
 }
 
 /// 拒绝在目录无有效基线、已报错或已有任务时写入。
@@ -119,157 +108,9 @@ fn baseline_catalog(registry: &BuildingPresetRegistry) -> BuildingPresetCatalogA
     }
 }
 
-/// 对拥有型目录应用纯修改并执行整份公共校验。
-fn mutate_catalog(
-    mut catalog: BuildingPresetCatalogAsset,
-    mutation: &BuildingCatalogMutation,
-) -> Result<BuildingPresetCatalogAsset, String> {
-    match mutation {
-        BuildingCatalogMutation::Upsert {
-            original_id: None,
-            descriptor,
-        } => catalog.presets.push(descriptor.clone()), // 新项保持创建顺序。
-        BuildingCatalogMutation::Upsert {
-            original_id: Some(original_id),
-            descriptor,
-        } => {
-            let existing = catalog
-                .presets
-                .iter_mut()
-                .find(|preset| preset.id == *original_id)
-                .ok_or_else(|| format!("待编辑建筑预设{original_id}已不存在"))?;
-            if descriptor.id != existing.id {
-                return Err("编辑不能修改建筑稳定 ID；场景始终按该身份引用".to_owned()); // 重命名应通过 aliases 做显式迁移。
-            }
-            *existing = descriptor.clone(); // 通过规范身份原位替换且保留目录顺序。
-        }
-        BuildingCatalogMutation::Delete { id } => {
-            let index = catalog
-                .presets
-                .iter()
-                .position(|preset| preset.id == *id)
-                .ok_or_else(|| format!("待删除建筑预设{id}已不存在"))?;
-            catalog.presets.remove(index); // 引用扫描由后台磁盘阶段完成。
-        }
-    }
-    ResolvedBuildingPresetCatalog::build(&catalog)?; // 任一字段错误拒绝整份新目录。
-    Ok(catalog)
-}
-
-/// 后台重新读取、比较、引用扫描并原子发布目录。
-fn write_catalog_transaction(
-    root: PathBuf,
-    baseline: BuildingPresetCatalogAsset,
-    mutation: BuildingCatalogMutation,
-    baseline_revision: u64,
-    tab_id: Option<u64>,
-) -> Result<BuildingCatalogWriteResult, String> {
-    // 用场景保存的同一把锁保护基线比较、摆放引用扫描与目录发布。
-    let _author_lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?;
-    let catalog_path = safe_asset_path(&root, BUILDING_PRESET_CATALOG_ASSET_PATH)?; // 拒绝逃逸 assets 根。
-    let bytes = std::fs::read(&catalog_path)
-        .map_err(|error| format!("读取建筑预设目录{}失败：{error}", catalog_path.display()))?;
-    let disk: BuildingPresetCatalogAsset = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("解析建筑预设目录{}失败：{error}", catalog_path.display()))?;
-    ResolvedBuildingPresetCatalog::build(&disk)?; // 坏磁盘文件不能被旧内存快照覆盖。
-    if disk != baseline {
-        return Err("建筑预设目录已被外部修改；已拒绝覆盖，请等待热加载后重试".to_owned()); // 乐观并发失败。
-    }
-    if let BuildingCatalogMutation::Delete { id } = &mutation {
-        let preset = disk
-            .presets
-            .iter()
-            .find(|preset| preset.id == *id)
-            .ok_or_else(|| format!("待删除建筑预设{id}已不存在"))?;
-        let references = scan_scene_references(&root, preset)?; // 全图 IO 不进入主线程。
-        if !references.is_empty() {
-            return Err(format!(
-                "不能删除建筑预设{}：仍被{}",
-                preset.label,
-                references.join("、"),
-            )); // 明确列出引用场景。
-        }
-    }
-    let updated = mutate_catalog(disk, &mutation)?; // 对刚读取的相同基线应用唯一修改。
-    let mut catalog_bytes = serde_json::to_vec_pretty(&updated)
-        .map_err(|error| format!("序列化建筑预设目录失败：{error}"))?;
-    catalog_bytes.push(b'\n'); // 仓库 JSON 保持末尾换行。
-    commit_owned_files(vec![(catalog_path, catalog_bytes)])?; // 公共事务执行同卷临时文件与原子替换。
-    let (preset_id, deleted, message) = match mutation {
-        BuildingCatalogMutation::Upsert {
-            original_id: None,
-            descriptor,
-        } => (
-            descriptor.id, // 采用后应存在该规范项。
-            false,         // 新建不是删除。
-            format!("已新建建筑预设“{}”", descriptor.label),
-        ),
-        BuildingCatalogMutation::Upsert {
-            original_id: Some(_),
-            descriptor,
-        } => (
-            descriptor.id, // 编辑保持稳定身份。
-            false,         // 编辑后仍应存在。
-            format!("已更新建筑预设“{}”", descriptor.label),
-        ),
-        BuildingCatalogMutation::Delete { id } => (
-            id,   // 采用后应不再解析。
-            true, // 删除存在条件相反。
-            "已安全删除无场景引用的建筑预设".to_owned(),
-        ),
-    };
-    Ok(BuildingCatalogWriteResult {
-        baseline_revision, // 主线程等待更高修订。
-        preset_id,         // 核对最终存在性。
-        deleted,           // 决定选择清理。
-        tab_id,            // 保存草稿回写目标。
-        message,           // 热采用后回显。
-    })
-}
-
-/// 后台扫描所有场景 placements 文件中的规范 ID 或历史别名引用。
-fn scan_scene_references(
-    root: &Path,
-    preset: &BuildingPresetDescriptor,
-) -> Result<Vec<String>, String> {
-    let catalog = read_scene_catalog(root)?; // 全局场景目录是唯一枚举来源。
-    let names = preset_reference_names(preset); // 旧场景别名仍阻止删除。
-    let mut references = Vec::new(); // 只收集有引用场景的短摘要。
-    for entry in catalog.scenes {
-        let relative = entry.placements_path(); // placements 路径由公共目录规则派生。
-        let path = safe_asset_path(root, &relative)?; // 每条仍拒绝目录逃逸。
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("读取场景{}摆放文件失败：{error}", entry.id))?;
-        let placements = feathrise_scene_content::read_scene_placements(&bytes, &relative)
-            .map_err(|error| format!("解析场景{}摆放文件失败：{error}", entry.id))?;
-        if placements.schema_version != SCENE_SCHEMA_VERSION || placements.scene_id != entry.id {
-            return Err(format!(
-                "场景{}摆放版本或身份不一致，不能安全删除预设",
-                entry.id
-            )); // 文件串图失败关闭。
-        }
-        let referenced = placements.placements.iter().any(|record| {
-            record
-                .building_preset_id
-                .as_deref()
-                .is_some_and(|id| names.contains(id))
-        }); // 普通资产 None 不参与。
-        if referenced {
-            references.push(format!("{}({})", entry.display_name, entry.id)); // 作者可直接定位场景。
-        }
-    }
-    Ok(references)
-}
-
-/// 返回当前规范 ID 与全部历史别名的借用集合。
-fn preset_reference_names(preset: &BuildingPresetDescriptor) -> BTreeSet<&str> {
-    std::iter::once(preset.id.as_str())
-        .chain(preset.aliases.iter().map(String::as_str))
-        .collect() // 删除保护不遗漏重命名前场景。
-}
-
 /// 非阻塞轮询文件任务，并等待 AssetServer 发布完整有效新快照。
 pub(super) fn poll_catalog_write(
+    mut session: Option<ResMut<EditorAuthoringSession>>,
     mut state: ResMut<BuildingPresetEditorState>, // 任务和采用状态。
     registry: Option<Res<BuildingPresetRegistry>>, // 新修订来源。
     asset_server: Res<AssetServer>,               // 文件发布后显式请求目录重载。
@@ -284,15 +125,10 @@ pub(super) fn poll_catalog_write(
             Ok(result) => {
                 asset_server.reload(BUILDING_PRESET_CATALOG_ASSET_PATH); // 进入公共加载和严格校验链。
                 state.status = "文件已原子发布，正在等待运行时采用新建筑目录…".to_owned();
-                state.adoption = Some(BuildingCatalogAdoption {
-                    baseline_revision: result.baseline_revision, // 旧事件不算成功。
-                    preset_id: result.preset_id,                 // 核对目标存在性。
-                    deleted: result.deleted,                     // 删除应消失。
-                    tab_id: result.tab_id,                       // 保存应回写草稿。
-                    message: result.message,                     // 最终成功文案。
-                });
+                state.adoption = Some(result); // 同一回执保留到 AssetServer 确认新修订。
             }
             Err(error) => {
+                if let Some(session) = session.as_deref_mut() { session.building_preset_delete = None; }
                 editor.status = error.clone(); // 底栏显示具体 IO 或引用错误。
                 state.status = error; // 左栏同步显示。
             }
@@ -305,8 +141,12 @@ pub(super) fn poll_catalog_write(
         return; // SceneContent 暂未提供注册表继续等待。
     };
     if registry.revision <= adoption.baseline_revision {
+        if adoption.deleted && let Some(error) = registry.last_error.as_deref() {
+            ReferenceKind::Building.report_delete_error(&mut editor, &mut state.status, error);
+        }
         return; // 旧有效快照不能证明本次文件已采用。
     }
+    if adoption.deleted && let Some(session) = session.as_deref_mut() { session.building_preset_delete = None; }
     let adopted = registry.resolve(&adoption.preset_id).is_some(); // 别名也会解析，但目标写的是规范 ID。
     if adopted == adoption.deleted {
         let message = registry.last_error.as_deref().map_or_else(
@@ -347,78 +187,117 @@ pub(super) fn poll_catalog_write(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use feathrise_editor_assets::files::atomic_write_json;
-    use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, ScenePlacementAssetTarget};
+    use crate::{
+        authoring::{EditorCommand, test_heightfield_draft},
+        ui::{
+            preset_reference_check::CHECKS_PER_FRAME,
+            scene_documents::{SceneDocumentSnapshot, SceneDocuments},
+        },
+        viewport::placement_move::interaction_tests::record,
+    };
+    use feathrise_scene_content::{ResolvedBuildingPresetCatalog, SceneId};
+    use std::sync::Arc;
 
-    /// 构造一个完整合法建筑预设。
-    fn preset(id: &str) -> BuildingPresetDescriptor {
-        BuildingPresetDescriptor::from_asset(
-            id.to_owned(),                        // 规范身份由测试控制。
-            format!("建筑{id}"),                  // 名称保持非空。
-            "gltf/buildings/test.glb".to_owned(), // 公共校验接受的相对 GLB。
-            ScenePlacementAssetTarget::Scene0,      // 基线使用完整场景。
-        )
-    }
-
-    #[test]
-    fn editing_preserves_identity_and_delete_removes_only_target() {
-        let baseline = BuildingPresetCatalogAsset {
-            schema_version: BUILDING_PRESET_SCHEMA_VERSION, // 当前首版协议。
-            presets: vec![preset("house-a"), preset("house-b")], // 两项验证原位语义。
+    fn deletion_app(history: bool) -> App {
+        let mut preset = BuildingPresetDescriptor::from_asset(
+            "house".into(), "建筑".into(), "gltf/house.glb".into(), default(),
+        );
+        preset.aliases.push("old-house".into());
+        let registry = BuildingPresetRegistry {
+            catalog: default(), revision: 1, last_error: None,
+            resolved: ResolvedBuildingPresetCatalog::build(&BuildingPresetCatalogAsset {
+                schema_version: BUILDING_PRESET_SCHEMA_VERSION, presets: vec![preset.clone()],
+            }).unwrap(),
         };
-        let mut renamed = preset("other"); // 制造非法稳定 ID 变化。
-        renamed.label = "新名称".to_owned(); // 显示名本身合法。
-        assert!(
-            mutate_catalog(
-                baseline.clone(),
-                &BuildingCatalogMutation::Upsert {
-                    original_id: Some("house-a".to_owned()),
-                    descriptor: renamed,
-                },
-            )
-            .is_err()
-        ); // 编辑不得偷换场景引用身份。
-        let deleted = mutate_catalog(
-            baseline,
-            &BuildingCatalogMutation::Delete {
-                id: "house-a".to_owned(),
-            },
-        )
-        .expect("删除一个无引用项后目录仍应合法");
-        assert_eq!(deleted.presets.len(), 1); // 只保留另一项。
-        assert_eq!(deleted.presets[0].id, "house-b"); // 作者顺序保持稳定。
-    }
-
-    #[test]
-    fn catalog_delete_can_retry_after_the_content_author_lock_is_released() {
-        let root = std::env::temp_dir().join(format!("feathrise-building-catalog-lock-{}", std::process::id()));
-        std::fs::create_dir(&root).expect("创建独占的建筑预设回归目录");
-        struct FixtureRoot(PathBuf);
-        impl Drop for FixtureRoot {
-            fn drop(&mut self) {
-                // 只清理本次 create_dir 成功认领的临时根。
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
+        let session = || EditorAuthoringSession {
+            draft: Some(test_heightfield_draft(Arc::new(vec![0; 121]))), ..default()
+        };
+        let mut active = session();
+        // 普通摆放也要消耗预算，不能把第一条空预设误当作来源结束。
+        active.draft.as_mut().unwrap().placements.placements = vec![record(); CHECKS_PER_FRAME + 1];
+        let mut other = session();
+        let id = SceneId::parse("PARKED-MAP").unwrap();
+        other.draft.as_mut().unwrap().scene_id = id.clone();
+        let mut house = record();
+        house.building_preset_id = Some("old-house".into());
+        if history {
+            other.redo.push(EditorCommand::PlacementAdded(house));
+        } else {
+            other.draft.as_mut().unwrap().placements.placements.push(house);
         }
-        let root = FixtureRoot(root);
-        let baseline = BuildingPresetCatalogAsset {
-            schema_version: BUILDING_PRESET_SCHEMA_VERSION,
-            presets: vec![preset("house-a"), preset("house-b")],
-        };
-        let path = root.0.join(BUILDING_PRESET_CATALOG_ASSET_PATH);
-        atomic_write_json(&path, &baseline).unwrap();
-        atomic_write_json(&root.0.join(SCENE_CATALOG_ASSET_PATH), &SceneCatalogAsset::default()).unwrap();
-        let before = std::fs::read(&path).unwrap();
-        let delete = || write_catalog_transaction(root.0.clone(), baseline.clone(),
-            BuildingCatalogMutation::Delete { id: "house-a".into() }, 1, None);
+        let mut documents = SceneDocuments::default();
+        documents.parked.insert(id, SceneDocumentSnapshot::with_test_session(other));
+        let mut state = BuildingPresetEditorState::default();
+        start_delete(&mut state, &registry, &active, &preset).unwrap();
+        let mut ops = feathrise_editor_building::OPERATIONS;
+        ops.write_catalog = |_, _, _, _, _| Err("预检被拒绝时不应进入磁盘事务".into());
+        let mut app = App::new();
+        app.insert_resource(SceneEditorState { open: true, ..default() })
+            .insert_resource(active).insert_resource(documents).insert_resource(state)
+            .insert_resource(registry).insert_resource(ops).add_systems(Update, advance_delete);
+        app.update();
+        assert!(app.world().resource::<BuildingPresetEditorState>().delete_preflight.is_some());
+        assert!(!app.world().resource::<EditorAuthoringSession>().preset_delete_pending());
+        app
+    }
 
-        let held = feathrise_scene_content::ContentAuthorLock::acquire(&root.0).unwrap();
-        let error = delete().unwrap_err();
-        assert!(error.contains("另一作者正在修改"), "{error}");
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        drop(held);
-        assert!(delete().unwrap().deleted);
-        let disk: BuildingPresetCatalogAsset = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(disk.presets, baseline.presets[1..]);
+    #[test]
+    fn failed_building_delete_adoption_keeps_target_guard_until_registry_recovers() {
+        use bevy::ecs::system::RunSystemOnce;
+        use feathrise_editor_building_model::BuildingCatalogWriteResult;
+        let mut app = crate::ui::status_bar::feedback_tests::asset_app();
+        app.insert_resource(EditorAuthoringSession { building_preset_delete: Some("house".into()), ..default() })
+            .insert_resource(BuildingPresetEditorState { adoption: Some(BuildingCatalogWriteResult {
+                baseline_revision: 1, preset_id: "house".into(), deleted: true, tab_id: None,
+                message: "建筑预设已删除".into(),
+            }), ..default() })
+            .insert_resource(BuildingPresetRegistry {
+                catalog: default(), revision: 1, resolved: default(), last_error: Some("目录错误".into()),
+            });
+        let world = app.world_mut();
+        world.resource_mut::<SceneEditorState>().save_requested = true;
+        world.run_system_once(poll_catalog_write).unwrap();
+        assert!(!world.resource::<SceneEditorState>().save_requested);
+        assert!(world.resource::<BuildingPresetEditorState>().adoption.is_some());
+        assert!(world.resource::<EditorAuthoringSession>().preset_delete_pending());
+        let mut registry = world.resource_mut::<BuildingPresetRegistry>();
+        registry.last_error = None;
+        registry.revision += 1;
+        world.run_system_once(poll_catalog_write).unwrap();
+        assert!(!world.resource::<EditorAuthoringSession>().preset_delete_pending());
+        assert!(world.resource::<BuildingPresetEditorState>().adoption.is_none());
+    }
+
+    #[test]
+    fn parked_placement_and_redo_alias_each_prevent_building_delete() {
+        for history in [false, true] {
+            let mut app = deletion_app(history);
+            app.update();
+            let state = app.world().resource::<BuildingPresetEditorState>();
+            assert!(state.status.contains("仍引用该建筑预设"), "{}", state.status);
+            assert!(state.delete_preflight.is_none() && state.write_task.is_none());
+            assert!(!app.world().resource::<EditorAuthoringSession>().preset_delete_pending());
+        }
+    }
+
+    #[test]
+    fn building_delete_rejects_registry_or_scene_changes_between_frames() {
+        for change in 0..3 {
+            let mut app = deletion_app(false);
+            let world = app.world_mut();
+            match change {
+                0 => world.resource_mut::<BuildingPresetRegistry>().revision += 1,
+                1 => world.resource_mut::<EditorAuthoringSession>().placement_structure_revision += 1,
+                _ => {
+                    let mut docs = world.resource_mut::<SceneDocuments>();
+                    let id = SceneId::parse("PARKED-MAP").unwrap();
+                    docs.parked.get_mut(&id).unwrap().session.revision += 1;
+                }
+            }
+            app.update();
+            let state = app.world().resource::<BuildingPresetEditorState>();
+            assert!(!state.status.contains("仍引用"), "{}", state.status);
+            assert!(state.delete_preflight.is_none() && state.write_task.is_none());
+        }
     }
 }

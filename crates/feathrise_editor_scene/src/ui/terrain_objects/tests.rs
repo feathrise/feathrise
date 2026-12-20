@@ -31,6 +31,7 @@ fn app() -> App {
         ..default()
     })
     .init_resource::<TerrainObjectsEditorState>()
+    .insert_resource(feathrise_editor_surface::TERRAIN_TOOLS)
     .init_resource::<crate::viewport::LayerCandidateState>()
     .init_resource::<feathrise_scene::TerrainObjectTransformPreview>()
     .add_systems(Update, systems::poll);
@@ -96,11 +97,12 @@ fn scene_context_menu_terrain_uses_original_name_delete_and_session_protection_p
     }
 }
 fn begin(app: &mut App, mutation: Mutation) {
+    let tools = app.world().get_resource::<feathrise_editor_surface_model::terrain::TerrainTools>().copied();
     app.world_mut()
         .resource_scope(|world, mut session: Mut<EditorAuthoringSession>| {
             world.resource_scope(|world, mut state: Mut<TerrainObjectsEditorState>| {
                 let mut editor = world.resource_mut::<SceneEditorState>();
-                systems::start(&mut session, &mut editor, &mut state, mutation);
+                systems::start(&mut session, &mut editor, &mut state, mutation, tools.as_ref());
             });
         });
 }
@@ -115,6 +117,22 @@ fn complete(app: &mut App) {
         assert!(started.elapsed().as_secs() < 10, "对象后台事务没有完成");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+}
+
+#[test]
+fn missing_terrain_tools_keeps_the_original_collection_and_task_slot_free() {
+    let mut app = app();
+    select_first(&mut app);
+    app.world_mut().remove_resource::<feathrise_editor_surface_model::terrain::TerrainTools>();
+    let before = app.world().resource::<EditorAuthoringSession>().next_serial;
+    let id = app.world().resource::<TerrainObjectsEditorState>().selected.clone().unwrap();
+    begin(&mut app, Mutation::Remove(id.clone()));
+    let session = app.world().resource::<EditorAuthoringSession>();
+    assert_eq!(session.draft.as_ref().unwrap().manifest.terrains.as_ref().unwrap()[0].id, id);
+    assert_eq!(session.next_serial, before);
+    assert!(session.undo.is_empty());
+    assert!(!app.world().resource::<TerrainObjectsEditorState>().busy());
+    assert!(app.world().resource::<SceneEditorState>().status.contains("地形编辑插件"));
 }
 
 #[test]
@@ -146,7 +164,8 @@ fn non_divisible_clipmap_creation_in_empty_container_adopts_the_full_background_
             preview_stitch: false, stitching: false, stroke: None, target: None,
             affects_terrain: true, lod_navigation: None, scene_id: map.clone(), revision, before,
             task: bevy::tasks::IoTaskPool::get().spawn(jobs::prepare_at(
-                root.clone(), owner, objects, Mutation::Add(SceneTerrainKind::SparseClipmap), creation, 1,
+                root.clone(), owner, objects, Mutation::Add(SceneTerrainKind::SparseClipmap).into(), creation, 1,
+                feathrise_editor_surface::TERRAIN_TOOLS,
             )),
         });
     }

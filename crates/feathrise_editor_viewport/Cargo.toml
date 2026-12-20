@@ -5,6 +5,13 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
+[features]
+validation = ["feathrise_editor_animation_model/validation"]
+
 [dependencies]
+feathrise_editor_ui = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_author_tools = { workspace = true }
+feathrise_scene = { workspace = true, features = ["author_view"] }
 bevy = { workspace = true }
 feathrise_editor_core = { workspace = true }

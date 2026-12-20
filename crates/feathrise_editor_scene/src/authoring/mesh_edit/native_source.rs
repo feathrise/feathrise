@@ -2,7 +2,7 @@
 
 use feathrise_editor_mesh_model::{NativePositionTransform, quality::SourceGeometry, topology::NativePrimitiveTopology};
 use super::{
-    geometry::{WorldMesh, native_edit_mesh_checked},
+    mesh_geometry::{WorldMesh, native_edit_mesh_checked},
     types::{MeshEditTool, NativeChange},
 };
 use crate::{
@@ -136,7 +136,7 @@ pub(super) fn native_candidate(document: Arc<AnimationDocument>, target: &super:
     }
     Some(NativeSurfaceCandidate { document, node: source.node, entity: target.entity, world: source.world,
         ticket: movement.surface_ticket, mesh: source.mesh, change: movement.preview.change.clone()?,
-        moving: !movement.confirm_pending && movement.topology.is_none() && movement.tool == MeshEditTool::Move })
+        moving: !movement.gesture.confirm_pending && movement.gesture.topology.is_none() && movement.gesture.tool == MeshEditTool::Move })
 }
 
 pub(crate) struct SceneNativeSurfaceCandidate {
@@ -381,7 +381,7 @@ fn validate_topology(primitives: &[Primitive], output: &[NativePrimitiveTopology
 }
 
 #[cfg(test)]
-use super::{geometry::native_world_mesh_morphed, selection::MeshSelection};
+use super::{mesh_geometry::native_world_mesh_morphed, selection::MeshSelection};
 #[cfg(test)]
 #[path = "partitioned_modeling_tests.rs"]
 mod partitioned_modeling_tests;

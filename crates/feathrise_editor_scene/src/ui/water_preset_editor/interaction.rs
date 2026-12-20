@@ -9,7 +9,8 @@ use bevy::window::{PrimaryWindow, Window};
 use feathrise_scene_content::WaterPresetRegistry;
 
 use super::assets::set_texture;
-use super::fields::{commit_field, field_value};
+use feathrise_editor_water_model::WaterOperations;
+use super::fields::field_value;
 use super::ids::unique_id;
 use super::persistence::{start_delete, start_upsert};
 use super::types::{
@@ -24,6 +25,7 @@ use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_buttons(
+    ops: Res<WaterOperations>,
     buttons: Query<(Entity, &feathrise_editor_ui::EditorButtonClick, &WaterPresetButton), Changed<feathrise_editor_ui::EditorButtonClick>>, // 点击目标就是官方输入实体。
     fields: Query<&EditableText, With<WaterPresetButton>>, // 检查当前真实候选状态。
     guard: Res<EditorTextInputGuard>,                      // 候选确认所在帧不允许按钮提前保存。
@@ -95,6 +97,7 @@ pub(super) fn handle_buttons(
             action,
             WaterPresetAction::CloseTab(_)
         ) && let Err(error) = commit_pending_input(
+            &ops,
             &mut state,
             workspace.active_tab,
             &mut windows,
@@ -172,6 +175,7 @@ fn dispatch_action(
 
 /// 公共保存接收时复核标签。合法的待提交字段与当前草稿一起进入原目录写入事务。
 pub(super) fn handle_save(
+    ops: Res<WaterOperations>,
     mut requests: MessageReader<super::SaveWaterPreset>,
     numeric: (Option<Res<feathrise_editor_ui::ActiveNumericInput>>, Query<&super::WaterNumericField>,
         Option<ResMut<Messages<feathrise_editor_ui::NumericInputSetValue>>>),
@@ -194,10 +198,10 @@ pub(super) fn handle_save(
         state.input_buffer = field.value().to_string();
     }
     state.delete_confirmation_id = None;
-    let result = commit_pending_input(&mut state, active, &mut windows)
+    let result = commit_pending_input(&ops, &mut state, active, &mut windows)
         .and_then(|()| {
             if name.is_some_and(|(entity, _)| focus.get() == Some(entity)) { focus.clear(); }
-            save_draft(&mut state, &workspace, registry.as_deref())
+            save_draft(&ops, &mut state, &workspace, registry.as_deref())
         });
     // Ctrl+S 可在公共数值框仍持有精确输入时发生。成功后归还该控件，避免重开旧缓冲。
     let (owner, bindings, updates) = numeric;
@@ -467,6 +471,7 @@ fn focus_name(
 }
 
 fn save_draft(
+    ops: &WaterOperations,
     state: &mut WaterPresetEditorState,
     workspace: &PresetWorkspaceState,
     registry: Option<&WaterPresetRegistry>,
@@ -479,6 +484,7 @@ fn save_draft(
         .active_draft(workspace.active_tab)
         .ok_or_else(|| "活动水体预设标签已不存在".to_owned())?;
     start_upsert(
+        ops,
         state,
         registry,
         &draft.mode.clone(),
@@ -488,6 +494,7 @@ fn save_draft(
 }
 
 pub(super) fn handle_text_input(
+    ops: Res<WaterOperations>,
     mut keyboard_inputs: MessageReader<KeyboardInput>,
     fields: Query<(Entity, &EditableText), With<WaterPresetButton>>,
     modal_browser: Option<Res<crate::resources::SceneBrowserState>>,
@@ -551,6 +558,7 @@ pub(super) fn handle_text_input(
     if submit {
         // 先验证业务值，再结束输入。
         match commit_pending_input(
+            &ops,
             &mut state,
             workspace.active_tab,
             &mut windows,
@@ -572,6 +580,7 @@ pub(super) fn handle_text_input(
 } // 官方文本业务同步结束。
 
 pub(super) fn commit_pending_input(
+    ops: &WaterOperations,
     state: &mut WaterPresetEditorState,
     active: PresetWorkspaceTab,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
@@ -583,7 +592,7 @@ pub(super) fn commit_pending_input(
     let draft = state
         .active_draft_mut(active)
         .ok_or_else(|| "活动水体预设标签已不存在".to_owned())?;
-    commit_field(&mut draft.descriptor, field, input.trim())?;
+    (ops.commit_field)(&mut draft.descriptor, field, input.trim())?;
     clear_input(state, windows);
     state.touch_ui();
     Ok(())

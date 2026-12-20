@@ -265,7 +265,7 @@ impl NativeContext<'_, '_> {
                 state.selected = selected;
             }
             if let Some(mesh) = movement.visual_mesh.take() {
-                state.pivot = SelectionGeometry::from_transform(&mesh, state.kind, movement);
+                state.pivot = SelectionGeometry::from_transform(&mesh, state.kind, &movement.gesture, movement.visual_origin);
                 if let Some(previous) = state.world_mesh.replace(mesh) { world.retire(previous); }
             }
             return Ok(true);

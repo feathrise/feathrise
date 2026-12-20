@@ -397,14 +397,14 @@ fn shift_click_during_a_dense_pick_keeps_both_points_before_move() {
     step_until_ready(&mut app, node, second);
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().unwrap();
-    assert_eq!(movement.start_cursor, Some(second));
-    assert_eq!(movement.selected_elements, points.into_iter().collect::<MeshSelection>());
+    assert_eq!(movement.gesture.start_cursor, Some(second));
+    assert_eq!(movement.gesture.selected_elements, points.into_iter().collect::<MeshSelection>());
     assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
 }
 
 /// 占用现有悬停工作槽，只延迟真实选区计算，不代替计算或输入回执。
 fn hold_hover_slot(app: &mut App, hold: Arc<std::sync::atomic::AtomicBool>) {
-    use super::super::jobs::{JobKind, Prepared};
+    use super::super::jobs::JobKind;
     use std::{sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
     let started = Arc::new(AtomicBool::new(false));
     let running = started.clone();
@@ -415,7 +415,7 @@ fn hold_hover_slot(app: &mut App, hold: Arc<std::sync::atomic::AtomicBool>) {
         while hold.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
-        Ok(Prepared::Hover(None))
+        Err("测试占位已结束".into())
     });
     while !started.load(Ordering::Acquire) {
         assert!(Instant::now() < deadline);
@@ -464,8 +464,8 @@ fn repeated_shift_clicks_and_move_match_sequential_picks_in_a_busy_slot() {
         let state = app.world().resource::<MeshEditState>();
         let movement = state.movement.as_ref().expect("G 启动移动");
         let expected = if repeat { vec![0] } else { vec![0, second, third] };
-        assert_eq!(movement.selected_elements, expected.into_iter().collect::<MeshSelection>(), "等待 {busy}，重复 {repeat}");
-        assert_eq!(movement.start_cursor, Some(cursors[2]));
+        assert_eq!(movement.gesture.selected_elements, expected.into_iter().collect::<MeshSelection>(), "等待 {busy}，重复 {repeat}");
+        assert_eq!(movement.gesture.start_cursor, Some(cursors[2]));
     }
 }
 
@@ -531,12 +531,12 @@ fn assert_next_transform((mut app, node, expected): (App, Entity, MeshSelection)
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().expect("后续变换必须在选区发布时启动");
     let vertices = mesh.selected_vertices(state.kind, &expected);
-    assert_eq!(movement.tool, tool);
-    assert_eq!(movement.start_cursor, Some(start));
-    assert_eq!(movement.selected_elements, expected);
-    assert_eq!(movement.selected_vertices, vertices);
-    assert_eq!(Some(movement.origin), selection_center(&mesh.vertices, &vertices));
-    assert_eq!(state.cached_origin(&mesh), Some(movement.origin));
+    assert_eq!(movement.gesture.tool, tool);
+    assert_eq!(movement.gesture.start_cursor, Some(start));
+    assert_eq!(movement.gesture.selected_elements, expected);
+    assert_eq!(movement.gesture.selected_vertices, vertices);
+    assert_eq!(Some(movement.gesture.origin), selection_center(&mesh.vertices, &vertices));
+    assert_eq!(state.cached_origin(&mesh), Some(movement.gesture.origin));
     assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
 }
 
@@ -586,8 +586,8 @@ fn shift_after_box_or_loop_extends_the_new_selection_before_move() {
         expected.pick(Some(hit), true);
         let state = app.world().resource::<MeshEditState>();
         let movement = state.movement.as_ref().expect("Shift 后应启动移动");
-        assert_eq!(movement.selected_elements, expected, "框选 {boxed}");
-        assert_eq!(movement.selected_vertices, mesh.selected_vertices(MeshElementKind::Edge, &expected));
+        assert_eq!(movement.gesture.selected_elements, expected, "框选 {boxed}");
+        assert_eq!(movement.gesture.selected_vertices, mesh.selected_vertices(MeshElementKind::Edge, &expected));
     }
 }
 
@@ -710,14 +710,14 @@ fn select_all_followed_by_move_uses_the_new_pivot_and_original_pointer() {
     step_until_ready(&mut app, node, Vec2::new(0.1, 0.1));
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().unwrap();
-    assert_eq!(movement.start_cursor, Some(start));
-    assert_eq!(movement.selected_elements, mesh.all(MeshElementKind::Face));
-    assert_eq!(movement.selected_vertices, mesh.all(MeshElementKind::Vertex));
-    assert_eq!(Some(movement.origin), selection_center(&mesh.vertices, &movement.selected_vertices));
+    assert_eq!(movement.gesture.start_cursor, Some(start));
+    assert_eq!(movement.gesture.selected_elements, mesh.all(MeshElementKind::Face));
+    assert_eq!(movement.gesture.selected_vertices, mesh.all(MeshElementKind::Vertex));
+    assert_eq!(Some(movement.gesture.origin), selection_center(&mesh.vertices, &movement.gesture.selected_vertices));
     assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
 
     // 全选超过即时计算预算，重读完成时必须已带有去重后的支点，无需再排一次选区任务。
-    let landing = selection_center(&preview_mesh(&app).vertices, &movement.selected_vertices).unwrap();
+    let landing = selection_center(&preview_mesh(&app).vertices, &movement.gesture.selected_vertices).unwrap();
     request(&mut app, MeshEditAction::Confirm);
     step_until_ready(&mut app, node, Vec2::new(0.1, 0.1));
     let state = app.world().resource::<MeshEditState>();
@@ -739,7 +739,7 @@ fn loop_cut_previews_and_commits_only_the_new_ring_without_reusing_the_seed_inde
     fixture::step(&mut app, node, Vec2::ZERO);
     step_until_ready(&mut app, node, Vec2::ZERO);
     let state = app.world().resource::<MeshEditState>();
-    assert!(state.movement.as_ref().unwrap().valid);
+    assert!(state.movement.as_ref().unwrap().gesture.valid);
     let mesh = preview_mesh(&app);
     assert_eq!(mesh.faces().len(), 10);
     let ring: MeshSelection = mesh.edges().iter().enumerate()
@@ -780,7 +780,7 @@ fn toolbar_subdivide_previews_immediately_and_confirms_without_entering_viewport
     request(&mut app, MeshEditAction::Subdivide);
     step_until_ready(&mut app, node, Vec2::ZERO);
     let state = app.world().resource::<MeshEditState>();
-    assert!(state.movement.as_ref().unwrap().valid, "无参数细分无需进入视口就应生成可确认候选");
+    assert!(state.movement.as_ref().unwrap().gesture.valid, "无参数细分无需进入视口就应生成可确认候选");
     let candidate = preview_mesh(&app);
     assert_eq!(candidate.faces().len(), 24);
     assert_eq!(current(&app), &before);
@@ -835,7 +835,7 @@ fn repaired_neighbor_keeps_the_new_edge_point_pickable_and_movable_along_its_edg
     press(&mut app, key);
     step_until_ready(&mut app, node, target_cursor);
     let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
-    assert!(movement.valid, "沿边移动新增点必须仍得到有效闭壳");
+    assert!(movement.gesture.valid, "沿边移动新增点必须仍得到有效闭壳");
     request(&mut app, MeshEditAction::Confirm);
     step_until_ready(&mut app, node, target_cursor);
     let mesh = super::mesh(&app);
@@ -920,7 +920,7 @@ fn extrusion_new_element_selection_move_and_box_continue_one_authoring_session()
     fixture::step(&mut app, node, start);
     press(&mut app, KeyCode::KeyX);
     step_until_ready(&mut app, node, end);
-    assert!(app.world().resource::<MeshEditState>().movement.as_ref().unwrap().valid);
+    assert!(app.world().resource::<MeshEditState>().movement.as_ref().unwrap().gesture.valid);
     let candidate = preview_mesh(&app);
     assert_eq!(current(&app), &extruded);
     assert_eq!(

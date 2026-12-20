@@ -10,9 +10,9 @@ validation = []
 test-support = []
 
 [dependencies]
+feathrise_editor_core = { workspace = true }
+serde = { workspace = true }
 bevy = { workspace = true }
 feathrise_editor_animation_model = { workspace = true }
 feathrise_scene_content = { workspace = true }
-
-[dev-dependencies]
 serde_json = { workspace = true }

@@ -3422,6 +3422,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "feathrise_editor_building"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "feathrise_editor_assets",
+ "feathrise_editor_building_model",
+ "feathrise_scene_content",
+ "serde_json",
+]
+
+[[package]]
+name = "feathrise_editor_building_model"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "feathrise_editor_core",
+ "feathrise_scene_content",
+]
+
+[[package]]
 name = "feathrise_editor_core"
 version = "0.1.0"
 dependencies = [
@@ -3488,8 +3508,12 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "feathrise_editor_animation_model",
+ "feathrise_editor_assets",
+ "feathrise_editor_core",
  "feathrise_editor_mesh_model",
+ "feathrise_editor_ui",
  "feathrise_scene_content",
+ "image",
  "serde_json",
 ]
 
@@ -3499,7 +3523,9 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "feathrise_editor_animation_model",
+ "feathrise_editor_core",
  "feathrise_scene_content",
+ "serde",
  "serde_json",
 ]
 
@@ -3555,6 +3581,8 @@ dependencies = [
  "feathrise_editor_animation",
  "feathrise_editor_animation_model",
  "feathrise_editor_assets",
+ "feathrise_editor_building",
+ "feathrise_editor_building_model",
  "feathrise_editor_core",
  "feathrise_editor_documents",
  "feathrise_editor_documents_model",
@@ -3568,6 +3596,8 @@ dependencies = [
  "feathrise_editor_surface_model",
  "feathrise_editor_ui",
  "feathrise_editor_viewport",
+ "feathrise_editor_water",
+ "feathrise_editor_water_model",
  "feathrise_editor_weights",
  "feathrise_editor_weights_model",
  "feathrise_environment",
@@ -3606,6 +3636,7 @@ dependencies = [
  "feathrise_editor_ui",
  "feathrise_environment",
  "feathrise_scene_content",
+ "feathrise_terrain",
  "image",
  "serde_json",
  "sha2",
@@ -3637,7 +3668,32 @@ name = "feathrise_editor_viewport"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "feathrise_author_tools",
+ "feathrise_editor_animation_model",
  "feathrise_editor_core",
+ "feathrise_editor_ui",
+ "feathrise_scene",
+]
+
+[[package]]
+name = "feathrise_editor_water"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "feathrise_editor_assets",
+ "feathrise_editor_core",
+ "feathrise_editor_water_model",
+ "feathrise_scene_content",
+ "serde_json",
+]
+
+[[package]]
+name = "feathrise_editor_water_model"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "feathrise_editor_core",
+ "feathrise_scene_content",
 ]
 
 [[package]]
@@ -3803,6 +3859,7 @@ dependencies = [
  "feathrise_cinematic_author",
  "feathrise_editor_animation",
  "feathrise_editor_assets",
+ "feathrise_editor_building",
  "feathrise_editor_core",
  "feathrise_editor_documents",
  "feathrise_editor_documents_model",
@@ -3815,6 +3872,7 @@ dependencies = [
  "feathrise_editor_surface_model",
  "feathrise_editor_ui",
  "feathrise_editor_viewport",
+ "feathrise_editor_water",
  "feathrise_editor_weights",
  "feathrise_fps_display",
  "feathrise_frame_generation",

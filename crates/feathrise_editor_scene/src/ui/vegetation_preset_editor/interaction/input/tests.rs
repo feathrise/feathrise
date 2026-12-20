@@ -5,7 +5,7 @@ use super::*; // 子模块直接验证生产输入辅助函数，不复制另一
 #[test] // 原生焦点本帧已经切走时仍必须提交旧实体的最后一次官方编辑。
 fn switching_fields_reads_the_previous_official_value_before_commit() {
     // 不启动窗口或读取剪贴板。
-    use super::super::super::types::{PresetDraft, PresetDraftMode}; // 真实业务草稿。
+    use super::super::super::types::PresetDraftMode; // 真实业务草稿。
     use bevy::input_focus::{FocusCause, InputFocus}; // 与生产相同的焦点切换。
     let catalog: feathrise_scene_content::VegetationPresetCatalogAsset =
         serde_json::from_str(include_str!(concat!(
@@ -15,7 +15,7 @@ fn switching_fields_reads_the_previous_official_value_before_commit() {
         .unwrap(); // 完整正式预设夹具。
     let mut state = VegetationPresetEditorState::default(); // 单次独立编辑会话。
     let mut workspace = PresetWorkspaceState::default();
-    state.open_draft(&mut workspace, PresetDraft::new(
+    state.open_draft(&mut workspace, feathrise_editor_surface::VEGETATION_PRESETS.draft(
         PresetDraftMode::Create,
         catalog.presets.into_iter().next().unwrap(),
     )); // 进入真实活动标签。

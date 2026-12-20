@@ -1,5 +1,9 @@
 //! 场景摆放、网格元素与动画骨骼共用的手柄几何、命中与冻结视角约束。
 
+pub mod foreground;
+pub mod handles;
+pub mod presentation;
+pub mod resources;
 pub mod scale;
 pub mod transform;
 pub use scale::{MovePlane, ScaleHandle};

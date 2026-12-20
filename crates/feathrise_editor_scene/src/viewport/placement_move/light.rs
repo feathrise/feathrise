@@ -12,23 +12,23 @@ const CIRCLE: LazyLock<[(f32, f32); SEGMENTS + 1]> = LazyLock::new(|| {
 });
 const PICK: f32 = super::constants::PICK_LOGICAL_PIXELS;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LightHandle { Range, Inner, Outer }
+pub(crate) use feathrise_editor_animation_model::gizmo::handles::LightHandle;
 
-impl LightHandle {
-    pub(crate) const fn field(self) -> LightField {
-        match self { Self::Range => LightField::Range, Self::Inner => LightField::InnerAngle, Self::Outer => LightField::OuterAngle }
-    }
-
-    pub(crate) fn value(self, record: &ScenePlacementRecord) -> Option<f32> { self.field().value(record) }
-    pub(super) fn label(self) -> &'static str { self.field().label() }
-
-    fn color(self) -> Color {
-        match self {
-            Self::Range => Color::srgb_u8(255, 193, 82),
-            Self::Outer => Color::srgb_u8(246, 146, 53),
-            Self::Inner => Color::srgb_u8(83, 222, 231),
+impl From<LightHandle> for LightField {
+    fn from(handle: LightHandle) -> Self {
+        match handle {
+            LightHandle::Range => Self::Range,
+            LightHandle::Inner => Self::InnerAngle,
+            LightHandle::Outer => Self::OuterAngle,
         }
+    }
+}
+
+fn handle_color(handle: LightHandle) -> Color {
+    match handle {
+        LightHandle::Range => Color::srgb_u8(255, 193, 82),
+        LightHandle::Outer => Color::srgb_u8(246, 146, 53),
+        LightHandle::Inner => Color::srgb_u8(83, 222, 231),
     }
 }
 
@@ -115,12 +115,12 @@ impl LightGuide {
     pub(super) fn draw(self, camera: MoveCamera, canvas: &mut Canvas, active: Option<MoveHandle>) {
         self.edges(|handle, a, b| {
             let selected = handle.is_some_and(|handle| active == Some(MoveHandle::Light(handle)));
-            let color = if selected { Color::WHITE } else { handle.map_or_else(|| LightHandle::Outer.color(), LightHandle::color) };
+            let color = if selected { Color::WHITE } else { handle.map_or_else(|| handle_color(LightHandle::Outer), handle_color) };
             canvas.world_line(camera, a, b, if selected { 2.5 } else { 1.5 }, color);
         });
         if !matches!(self.shape, Shape::Point) && let Some(p) = canvas.point(camera, self.origin - self.basis.z_axis * self.range) {
             let d = 4.0;
-            canvas.quad([p - Vec2::Y*d, p + Vec2::X*d, p + Vec2::Y*d, p - Vec2::X*d], LightHandle::Range.color());
+            canvas.quad([p - Vec2::Y*d, p + Vec2::X*d, p + Vec2::Y*d, p - Vec2::X*d], handle_color(LightHandle::Range));
         }
     }
 

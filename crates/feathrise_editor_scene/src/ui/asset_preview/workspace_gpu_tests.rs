@@ -138,6 +138,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     app.world_mut()
         .resource_mut::<SceneEditorSidebarState>()
         .right = EditorRightSidebarTab::Assets;
+    app.add_plugins(feathrise_editor_viewport::ViewportPlugin);
     app.finish();
     app.cleanup();
     let target = app.world_mut().resource_mut::<Assets<Image>>().add({

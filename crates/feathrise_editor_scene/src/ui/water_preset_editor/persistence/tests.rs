@@ -1,7 +1,13 @@
 //! 水体目录真实文件事务回归：空目录、规范/历史引用与拒绝覆盖均使用自建临时根。
 
 use super::*;
+use std::path::PathBuf;
+use feathrise_editor_assets::files::safe_asset_path;
+use feathrise_editor_water::OPERATIONS;
+use feathrise_editor_water_model::WaterCatalogWriteResult;
 use feathrise_scene_content::{
+    ResolvedWaterPresetCatalog, SCENE_SCHEMA_VERSION, SCENE_WATER_FILE_NAME,
+    SceneTerrainKind, SceneWaterAsset,
     SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, SceneCatalogEntry, SceneId,
     SceneManifestAsset, SceneWaterLayer, TerrainId,
 };
@@ -70,7 +76,7 @@ impl TestRoot {
     }
 
     fn delete(&self, baseline: WaterPresetCatalogAsset) -> Result<WaterCatalogWriteResult, String> {
-        write_catalog_transaction(self.0.clone(), baseline,
+        (OPERATIONS.write_catalog)(self.0.clone(), baseline,
             WaterCatalogMutation::Delete { id: "water-main".into() }, 1, None)
     }
 
@@ -106,13 +112,13 @@ impl Drop for TestRoot {
 fn editing_preserves_stable_id_but_allows_label_changes() {
     let mut edited = preset();
     edited.label = "作者新名称".into();
-    let updated = mutate_catalog(catalog(), &WaterCatalogMutation::Upsert {
+    let updated = (OPERATIONS.mutate_catalog)(catalog(), &WaterCatalogMutation::Upsert {
         original_id: Some("water-main".into()), descriptor: edited.clone(),
     }).unwrap();
     assert_eq!(updated.presets[0].id, "water-main");
     assert_eq!(updated.presets[0].label, "作者新名称");
     edited.id = "changed-id".into();
-    assert!(mutate_catalog(catalog(), &WaterCatalogMutation::Upsert {
+    assert!((OPERATIONS.mutate_catalog)(catalog(), &WaterCatalogMutation::Upsert {
         original_id: Some("water-main".into()), descriptor: edited,
     }).unwrap_err().contains("稳定 ID"));
 }
@@ -132,7 +138,7 @@ fn deleting_unreferenced_last_preset_publishes_empty_catalog_and_allows_recreati
     let empty: WaterPresetCatalogAsset = serde_json::from_slice(&root.catalog_bytes()).unwrap();
     assert!(empty.presets.is_empty());
     assert!(ResolvedWaterPresetCatalog::build(&empty).unwrap().presets().is_empty());
-    write_catalog_transaction(root.0.clone(), empty, WaterCatalogMutation::Upsert {
+    (OPERATIONS.write_catalog)(root.0.clone(), empty, WaterCatalogMutation::Upsert {
         original_id: None, descriptor: preset(),
     }, 2, Some(1)).unwrap();
     assert_eq!(serde_json::from_slice::<WaterPresetCatalogAsset>(&root.catalog_bytes()).unwrap(), catalog());

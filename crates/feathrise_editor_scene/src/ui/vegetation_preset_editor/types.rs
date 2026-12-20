@@ -13,117 +13,15 @@ pub use ui::{PresetWorkspaceTabHost, PresetWorkspaceEditorHost};
 pub(crate) use ui::*;
 
 use std::collections::{HashSet, VecDeque}; // GLTF 树按预算遍历，访问集阻止损坏层级形成循环。
-use std::sync::OnceLock;
+pub(super) use feathrise_editor_surface_model::vegetation::preset::{InspectedAsset, PresetDraft, PresetDraftMode};
+pub(crate) use feathrise_editor_surface_model::vegetation::preset::PresetEditorTabState;
+use feathrise_editor_surface_model::vegetation::preset::KnownPresets;
 
 use bevy::asset::AssetId; // 节点访问身份不依赖句柄内存地址。
 use bevy::gltf::{Gltf, GltfMesh, GltfNode}; // 根资产与分帧节点、网格检查任务。
 use bevy::prelude::*; // Component、Handle、Resource、Task 与 Transform。
 use bevy::tasks::Task; // 全局目录写入始终占用唯一 IO 任务槽。
-use feathrise_scene_content::{BladePresetLod, MeshPresetPart, VegetationPresetDescriptor, VegetationPresetRegistry, VegetationPresetRuntime}; // 草稿直接复用正式数据格式。
-
-/// 新建或编辑的身份模式；编辑永远冻结原稳定 ID。
-#[derive(Clone, Debug)]
-pub(super) enum PresetDraftMode {
-    Create,
-    Edit { original_id: String },
-}
-
-/// 一个标签拥有的完整强类型草稿和局部导航状态。
-#[derive(Clone, Debug)]
-pub(super) struct PresetDraft {
-    pub(super) mode: PresetDraftMode,
-    pub(super) descriptor: VegetationPresetDescriptor,
-    pub(super) baseline: VegetationPresetDescriptor,
-    dirty: OnceLock<bool>,
-    pub(super) section: PresetEditorSection,
-    pub(super) selected_lod: usize,
-    pub(super) selected_part: usize,
-    pub(super) mesh_wire: bool,
-    pub(super) mesh_solo: bool,
-    pub(super) mesh_groups: [bool; 5],
-    pub(super) mesh_revision: u64, // 几何、材质或实例尺寸改变时，组合预览与缩略图同时失效。
-    pub(super) blade_preview: BladeLodPreview,
-}
-
-impl PresetDraft {
-    /// 从正式描述创建一个独立草稿标签。
-    pub(super) fn new(mode: PresetDraftMode, descriptor: VegetationPresetDescriptor) -> Self {
-        let section = match descriptor.runtime {
-            VegetationPresetRuntime::Mesh { .. } => PresetEditorSection::MeshLod,
-            VegetationPresetRuntime::Blade { .. } => PresetEditorSection::Basics,
-        };
-        Self {
-            baseline: descriptor.clone(), // 脏状态只比较强类型数据，不依赖文本格式。
-            dirty: OnceLock::new(),
-            descriptor,
-            mode,
-            section,
-            mesh_wire: false,
-            mesh_solo: false,
-            mesh_groups: [false; 5],
-            mesh_revision: 0,
-            selected_lod: 0,
-            selected_part: 0,
-            blade_preview: BladeLodPreview::default(),
-        }
-    }
-
-    /// 当前草稿是否包含尚未热采用的内容变化。
-    pub(super) fn dirty(&self) -> bool {
-        if let Some(&dirty) = self.dirty.get() {
-            return dirty; // 公共顶栏每帧读脏位，稳定帧不再逐项比较 LOD、部件和备注。
-        }
-        let dirty = self.descriptor != self.baseline;
-        let _ = self.dirty.set(dirty);
-        dirty
-    }
-
-    pub(super) fn invalidate_dirty(&mut self) {
-        self.dirty.take();
-    }
-
-    /// 新建草稿在首次保存之前始终需要保存，即使作者尚未改动副本内容。
-    pub(super) fn needs_save(&self) -> bool {
-        matches!(self.mode, PresetDraftMode::Create) || self.dirty()
-    }
-
-    pub(super) fn blade_lod(&self) -> Option<(usize, &BladePresetLod)> {
-        let VegetationPresetRuntime::Blade { lods, .. } = &self.descriptor.runtime else {
-            return None;
-        };
-        let index = self.selected_lod.min(lods.len().saturating_sub(1));
-        Some((index, lods.get(index)?))
-    }
-}
-
-/// 一个可关闭的浏览器式预设标签。
-#[derive(Clone, Debug)]
-pub(crate) struct PresetEditorTabState {
-    pub(crate) id: u64,
-    pub(super) draft: PresetDraft,
-    pub(super) close_confirmation: bool,
-}
-
-impl feathrise_editor_core::workspace_tabs::PresetTab for PresetEditorTabState {
-    const KIND: fn(u64) -> feathrise_editor_core::PresetWorkspaceTab = feathrise_editor_core::PresetWorkspaceTab::Vegetation;
-    fn id(&self) -> u64 { self.id }
-    fn confirmation(&mut self) -> &mut bool { &mut self.close_confirmation }
-    fn original_id(&self) -> Option<&str> {
-        match &self.draft.mode {
-            PresetDraftMode::Edit { original_id } => Some(original_id),
-            _ => None,
-        }
-    }
-}
-
-/// GLTF 检查完成后可直接写入正式描述的资产事实。
-#[derive(Clone, Debug)]
-pub(super) struct InspectedAsset {
-    pub(super) source_path: String,
-    pub(super) blade_mesh_paths: Vec<String>,
-    pub(super) blade_error: Option<String>,
-    pub(super) mesh_parts: Vec<MeshPresetPart>,
-}
+use feathrise_scene_content::{MeshPresetPart, VegetationPresetRegistry};
 
 /// 一次 GLTF 检查完成后的目标；目标标签和 LOD 在请求时冻结。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,15 +65,7 @@ pub(super) struct GltfInspectionWork {
     pub(super) mesh_parts: Vec<MeshPresetPart>,
 }
 
-/// 全局目录写入成功后的热采用门。
-#[derive(Debug)]
-pub(super) struct CatalogWriteResult {
-    pub(super) baseline_revision: u64,
-    pub(super) preset_id: String,
-    pub(super) deleted: bool,
-    pub(super) tab_id: Option<u64>,
-    pub(super) message: String,
-}
+use feathrise_editor_core::preset_catalog::CatalogWriteResult;
 
 /// 文件已原子替换、等待 AssetServer 采用完整新目录的状态。
 #[derive(Debug)]
@@ -199,6 +89,7 @@ pub struct VegetationPresetEditorState {
     pub(super) inspection_work: Option<GltfInspectionWork>,
     pub(super) asset_reference: Option<AssetReferenceRequest>, // 同一时刻仅一个字段资产选择/验证，取消不改草稿。
     pub(super) next_reference_ticket: u64,                     // 旧选择按钮不能操作后续新请求。
+    pub(super) delete_preflight: Option<crate::ui::preset_reference_check::CatalogDelete>,
     pub(super) write_task: Option<Task<Result<CatalogWriteResult, String>>>,
     pub(super) adoption: Option<CatalogAdoption>,
     pub(super) save_feedback_target: Option<crate::types::EditorStatusTarget>,
@@ -218,6 +109,7 @@ impl Default for VegetationPresetEditorState {
             inspection_work: None,
             asset_reference: None,    // 首次打开没有待赋值目标。
             next_reference_ticket: 1, // 零号保留为未初始化身份。
+            delete_preflight: None,
             write_task: None,
             adoption: None,
             save_feedback_target: None,
@@ -243,7 +135,7 @@ impl VegetationPresetEditorState {
 
     /// 已保存试玩只等待实际文件提交/采用，不因草稿脏位、只读模型检查或字段焦点阻止启动。
     pub(crate) fn saved_play_pending(&self) -> bool {
-        self.write_task.is_some() || self.adoption.is_some()
+        self.delete_preflight.is_some() || self.write_task.is_some() || self.adoption.is_some()
     }
 
     /// 原生窗口退出只读全部标签；切到场景页不能遗漏停放的预设草稿。
@@ -328,8 +220,7 @@ impl VegetationPresetEditorState {
         self.pending_inspection.is_some()
             || self.inspection_work.is_some()
             || self.asset_reference.is_some() // 选择期间冻结草稿结构，防止LOD和部件下标漂移。
-            || self.write_task.is_some()
-            || self.adoption.is_some()
+            || self.saved_play_pending()
     }
 
     /// 关闭最后一份其他预设时沿用原返回规则，只查询仍打开的植被标签，不借用其草稿控制工作区。
@@ -356,10 +247,8 @@ impl VegetationPresetEditorState {
     }
 
     /// 新建与复制同时避开已保存项和各标签预留的身份，连续打开的草稿可按任意顺序保存。
-    pub(super) fn known_presets<'a>(&'a self, registry: &'a VegetationPresetRegistry)
-        -> impl Iterator<Item = &'a VegetationPresetDescriptor> + Clone
-    {
-        registry.presets().iter().chain(self.tabs.iter().map(|tab| &tab.draft.descriptor))
+    pub(super) fn known_presets<'a>(&'a self, registry: &'a VegetationPresetRegistry) -> KnownPresets<'a> {
+        KnownPresets { registry, tabs: &self.tabs }
     }
 
     /// 返回活动预设草稿的可变引用。

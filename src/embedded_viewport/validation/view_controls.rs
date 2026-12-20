@@ -150,7 +150,7 @@ fn read(directory:&Path,pid:u32,world_id:u64,revision:u64,expected:&Value,author
     for (index,entry) in fs::read_dir(directory).map_err(|error|error.to_string())?.enumerate() {
         if index>=2048 {return Err("显示控件验收证据目录超预算".into())}
         let entry=entry.map_err(|error|error.to_string())?;let name=entry.file_name();let name=name.to_string_lossy();
-        if !name.starts_with(&prefix)||!name.ends_with(".json") {continue}
+        if !super::published_view_report(&name, &prefix) {continue}
         let mut bytes=Vec::new();fs::File::open(entry.path()).map_err(|error|error.to_string())?.take(128*1024+1)
             .read_to_end(&mut bytes).map_err(|error|error.to_string())?;
         if bytes.len()>128*1024 {return Err("显示控件回执超预算".into())}

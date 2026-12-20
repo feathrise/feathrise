@@ -5,8 +5,6 @@
 
 mod asset_reference; // 路径定位、单字段赋值和显式GLTF子资产选择，不重写其他LOD参数。
 mod components; // 文档层级与控件视觉身份，不进入正式预设数据。
-mod defaults; // 从真实GLTF事实生成可通过公共校验的Blade/Mesh默认规格。
-mod fields; // 中央详细字段与正式强类型描述之间的唯一读写映射。
 mod inspection; // 根Asset异步加载与节点/primitive固定预算分帧检查。
 mod interaction; // 局部按钮、官方文字输入和公共数值提交。
 mod mutations; // 枚举切换与Mesh LOD/部件结构修改。
@@ -148,6 +146,7 @@ pub(crate) fn install(app: &mut App) {
                 inspection::poll_asset_inspection, // 根加载与大GLTF检查均非阻塞推进。
                 asset_reference::invalidate_changed_assets, // 模型热更后不能选择旧编号候选。
                 asset_reference::poll_reference,   // 有界枚举及真实类型验证完成后才改一条引用。
+                persistence::advance_delete,
                 persistence::poll_catalog_write,   // 文件结果采用后显式触发全局目录热加载。
             )
                 .chain()

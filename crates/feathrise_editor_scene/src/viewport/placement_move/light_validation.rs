@@ -13,7 +13,7 @@ pub(crate) fn validation_drag_points(world: &mut World, handle: LightHandle, tar
     let editor = world.resource::<SceneEditorState>();
     let view = world.resource::<SceneEditorViewportState>();
     let session = world.resource::<EditorAuthoringSession>();
-    let camera = MoveCamera::new(editor, view, node.inverse_scale_factor())?;
+    let camera = crate::viewport::placement_move::scene_move_camera(editor, view, node.inverse_scale_factor())?;
     let (_, record) = input::selected_record(editor, session, world.resource::<EditorGltfBrowserState>(), world.resource::<LayerCandidateState>(), view)?;
     let frame = placement_record_frame(session.draft.as_ref()?, record).ok()?;
     let origin = frame.as_transform().transform_point(record.translation.into());

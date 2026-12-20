@@ -83,6 +83,7 @@ fn state(section: WaterSection, saved: bool) -> WaterPresetEditorState {
 
 fn page(width: f32, scale: f32, dpi: f32, state: WaterPresetEditorState) -> (App, Entity) {
     let mut app = App::new();
+    app.add_plugins(feathrise_editor_water::WaterEditorPlugin);
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
@@ -178,6 +179,7 @@ fn page(width: f32, scale: f32, dpi: f32, state: WaterPresetEditorState) -> (App
 
 pub(super) fn interaction_app(state: WaterPresetEditorState) -> App {
     let mut app = App::new();
+    app.add_plugins(feathrise_editor_water::WaterEditorPlugin);
     let mut shared = PresetWorkspaceState::default();
     shared.active_tab = PresetWorkspaceTab::Water(1);
     app.insert_resource(state)
@@ -613,7 +615,7 @@ fn header_shows_save_diagnostics_and_busy_state_without_duplicate_commands() {
     assert!(!world.query::<&Text>().iter(world).any(|text| matches!(text.as_str(), "保存水体" | "关闭标签")));
     app.world_mut()
         .resource_mut::<WaterPresetEditorState>()
-        .adoption = Some(WaterCatalogAdoption {
+        .adoption = Some(WaterCatalogWriteResult {
         baseline_revision: 1,
         preset_id: "water-fixture".into(),
         deleted: false,
@@ -660,7 +662,7 @@ fn close_retains_busy_gate_and_dirty_discard_confirmation() {
         workspace::draft_badge(&state.tabs[0].draft, true, false),
         "未保存"
     );
-    state.adoption = Some(WaterCatalogAdoption {
+    state.adoption = Some(WaterCatalogWriteResult {
         baseline_revision: 1,
         preset_id: "water-fixture".into(),
         deleted: false,

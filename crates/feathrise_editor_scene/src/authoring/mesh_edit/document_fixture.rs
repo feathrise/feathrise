@@ -165,7 +165,7 @@ pub(in crate::authoring::mesh_edit) fn step_until_ready(app: &mut App, node: Ent
         fixture::step(app, node, cursor);
         let state = app.world().resource::<MeshEditState>();
         if state.jobs.waiting().is_none() && !state.committing()
-            && !state.movement.as_ref().is_some_and(|m| m.confirm_pending)
+            && !state.movement.as_ref().is_some_and(|m| m.gesture.confirm_pending)
             // 收到历史回执后旧画面可能还在，必须等新文档接管选区和工作网格。
             && (!state.active() || state.input_ready() || state.moving() && state.world_mesh.is_some()) { return; }
         if Instant::now() >= deadline {

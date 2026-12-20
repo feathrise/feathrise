@@ -464,7 +464,8 @@ pub(crate) fn install_top_down_cursor_viewport(app: &mut bevy::prelude::App) {
     viewport.extent = 16.0;
     viewport.pitch = std::f32::consts::FRAC_PI_2;
     viewport.render_size = size;
-    app.init_resource::<crate::resources::SceneCursorHit>()
+    app.add_plugins(feathrise_editor_viewport::ViewportPlugin)
+        .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(viewport).add_systems(
         Update,
         sync_viewport_cameras.before(sync_editor_viewport_camera),

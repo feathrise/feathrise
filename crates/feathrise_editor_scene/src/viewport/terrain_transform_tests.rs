@@ -63,6 +63,7 @@ fn embedded_object_pose_original_terrain_handle_projects_middle_and_escape_autho
 
 fn app(snapping: EditorSnapSettings) -> (App, Entity, Vec3) {
     let (mut app, _, node) = crate::viewport::placement_move::interaction_tests::app();
+    app.insert_resource(feathrise_editor_surface::TERRAIN_TOOLS);
     let origin = Vec3::new(5.3, 4.0, 5.0); // 非整数起点同时区分世界网格和相对步长。
     let (map, id) = {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();

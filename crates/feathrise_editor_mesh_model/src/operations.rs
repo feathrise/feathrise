@@ -7,6 +7,32 @@ use crate::{
 use bevy::prelude::{Mat3, Mat4, Resource, Vec3};
 use std::sync::atomic::AtomicBool;
 
+use std::sync::Arc;
+use feathrise_editor_animation_model::data::PrimitivePositionTransform;
+
+/// 按原图元身份冻结位置和拓扑，供场景、独立 GLB 使用同一原生网格事务。
+#[derive(Clone)]
+pub struct SourcePrimitivePositionEdit {
+    pub primitive: usize,
+    pub expected_positions: Arc<[Vec3]>,
+    pub expected_indices: Arc<[u32]>,
+    pub positions: Arc<[Vec3]>,
+    pub local_linear: Mat3,
+    pub affected: Arc<[u32]>,
+    pub mirrored: Arc<[u32]>,
+    pub weighted: Arc<[(u32, Mat3)]>,
+}
+
+impl SourcePrimitivePositionEdit {
+    /// 预览和写入必须以同一组局部变换更新法线、切线和形态偏移。
+    pub fn transform(&self) -> PrimitivePositionTransform<'_> {
+        PrimitivePositionTransform {
+            primitive: self.primitive, local_linear: self.local_linear,
+            affected: &self.affected, mirrored: &self.mirrored, weighted: &self.weighted,
+        }
+    }
+}
+
 type Parts = [(Vec<Vec3>, Vec<u32>)];
 type Offsets<'a> = Option<&'a [Option<Vec<Vec3>>]>;
 type Preview = Result<Option<NativeSubdivision>, String>;
@@ -54,6 +80,14 @@ pub struct TopologyOperations {
 /// 场景与文件编辑器从同一个资源取得实现。后台作业只复制静态入口，仍由原任务槽管理取消和采用。
 #[derive(Resource, Clone, Copy)]
 pub struct MeshOperations {
+    pub surface: &'static crate::surface::SurfaceOperations,
+    pub markers: crate::overlay::BuildMarkers,
+    pub draw: crate::overlay::DrawOverlay,
+    pub brush_cursor: crate::overlay::DrawBrushCursor,
+    pub toolbar: &'static crate::toolbar::Toolbar,
+    pub input: &'static crate::gesture::InputOperations,
+    pub preview: fn(&crate::preview::PreviewSource<'_>, &crate::gesture::Gesture, &WorldMesh, MeshElementKind,
+        bevy::math::Vec2, bool, &AtomicBool) -> Result<crate::preview::PreviewChange, String>,
     pub transform: fn(&Parts, &WorldMesh, &MeshSelection, Mat4, ElementTransform, &[f32], &AtomicBool)
         -> Result<(Vec<Vec<Vec3>>, Vec<NativePositionTransform>), String>,
     pub topology: &'static TopologyOperations,

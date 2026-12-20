@@ -61,6 +61,7 @@ impl VegetationPaintPath {
 
 /// 沿真实世界弧长推进前缀，禁止为满足预算把整段拉成32枚相离的圆印。
 pub(super) fn apply(
+    compiler: &feathrise_editor_surface_model::vegetation::VegetationCompiler,
     sample: Sample,
     layer: &feathrise_scene_content::SceneVegetationAuthorLayer,
     session: &mut EditorAuthoringSession,
@@ -90,6 +91,7 @@ pub(super) fn apply(
     let mut changed = false;
     for dab in 1..=dab_count {
         changed |= paint_density_neighborhood_with_flow(
+            compiler,
             density,
             layer.resolution,
             world_min,

@@ -14,3 +14,10 @@ pub(super) fn boundary_record(before: &ScenePlacementRecord, draft: &super::type
         }
     }
 }
+
+pub(super) use feathrise_editor_mesh_model::selection_geometry::selection_center_checked;
+
+#[cfg(test)]
+pub(super) fn selection_center(vertices: &[bevy::prelude::Vec3], selected: &super::selection::MeshSelection) -> Option<bevy::prelude::Vec3> {
+    selection_center_checked(vertices, selected, &Default::default()).expect("即时支点没有取消来源")
+}

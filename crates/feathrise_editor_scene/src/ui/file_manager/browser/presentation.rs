@@ -365,7 +365,7 @@ pub(super) fn sync_toolbar(
         &mut Node,
     )>,
 ) {
-    let english = locale.as_deref().copied() == Some(EditorLocale::English);
+    let locale = locale.as_deref().copied().unwrap_or_default();
     for (parent, marker, mut text) in &mut labels {
         if marker.0 != BrowserAction::Filter {
             continue;
@@ -373,9 +373,9 @@ pub(super) fn sync_toolbar(
         if let Ok(button) = buttons.get(parent.parent()) {
             let filter = browsers.filter(button.window);
             let label = if matches!(filter, BrowserFilter::Project(_)) {
-                if english { "Filter" } else { "筛选" }
+                locale.text("project.filter.trigger")
             } else {
-                filter.label(english)
+                filter.label(locale)
             };
             text.set_if_neq(Text::new(format!("{label} ▼")));
         }
@@ -439,9 +439,8 @@ pub(super) fn sync_popup(
     mut labels: Query<&mut Text, With<ChoiceLabel>>,
     anchors: Query<(&UiGlobalTransform, &ComputedNode)>,
 ) {
-    let english = locale.as_deref().copied() == Some(EditorLocale::English);
+    let locale = locale.as_deref().copied().unwrap_or_default();
     let active_filter = browsers.popup.as_ref().map(|popup| browsers.filter(popup.window));
-    let filter_options = active_filter.map_or(&[][..], BrowserFilter::options);
     let clip_options = browsers.popup.as_ref().and_then(|popup| match &popup.kind {
         PopupKind::Filters => None,
         PopupKind::Clips { path, .. } => browsers.sessions.get(&popup.window)?.animations.get(path),
@@ -451,7 +450,7 @@ pub(super) fn sync_popup(
         let (transform, computed) = anchors.get(popup.anchor).ok()?;
         if computed.is_empty() { return None; }
         let total = match &popup.kind {
-            PopupKind::Filters => filter_options.len(),
+            PopupKind::Filters => active_filter?.option_count(),
             PopupKind::Clips { .. } => clip_options?.len(),
         };
         let capacity = (((window.rect.height() - 150.).max(POPUP_ROW_HEIGHT) / POPUP_PITCH).floor() as usize)
@@ -505,9 +504,8 @@ pub(super) fn sync_popup(
             .map(|(popup, ..)| *popup)
             .filter(|popup| popup.window == choice.window && visible.contains(&index));
         let value = open.and_then(|open| match &open.kind {
-                PopupKind::Filters => filter_options
-                    .get(index)
-                    .map(|filter| (filter.label(english), Some(*filter), None)),
+                PopupKind::Filters => active_filter?.option(index)
+                    .map(|filter| (filter.label(locale), Some(filter), None)),
                 PopupKind::Clips { .. } => clip_options
                     .and_then(|clips| clips.get(index))
                     .map(|clip| (clip.label.as_str(), None, Some(clip.index))),

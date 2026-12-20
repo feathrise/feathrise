@@ -14,9 +14,11 @@ pub use preview::SurfaceTexturePreview;
 mod project_close;
 pub use project_close::request_project_save;
 mod presentation;
+mod terrain;
+pub use terrain::TERRAIN_TOOLS;
 mod types;
 mod vegetation;
-pub use vegetation::VEGETATION_COMPILER;
+pub use vegetation::{VEGETATION_COMPILER, VEGETATION_PRESETS};
 mod widgets;
 mod workspace;
 use bevy::prelude::*;
@@ -34,7 +36,9 @@ impl Plugin for SurfaceEditorPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SurfacePresetEditorState>()
             .insert_resource(LAYER_WRITES)
+            .insert_resource(TERRAIN_TOOLS)
             .insert_resource(VEGETATION_COMPILER)
+            .insert_resource(VEGETATION_PRESETS)
             .insert_resource(extension());
         preview_scene::register(app);
     }

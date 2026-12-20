@@ -2,6 +2,8 @@
 
 use bevy::prelude::*; // Component、Resource 与 Entity。
 use bevy::tasks::Task; // 全局目录只允许一个后台写任务。
+pub(crate) use feathrise_editor_building_model::fields::BuildingPresetField;
+pub(super) use feathrise_editor_building_model::BuildingCatalogWriteResult;
 use feathrise_scene_content::BuildingPresetDescriptor; // 草稿直接复用正式公共格式。
 
 use crate::ui::vegetation_preset_editor::PresetWorkspaceTab; // 全部预设共享中央标签身份。
@@ -80,48 +82,6 @@ impl feathrise_editor_core::workspace_tabs::PresetTab for BuildingTab {
     }
 }
 
-/// 中央表单可精确输入的文字或数值字段。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BuildingPresetField {
-    Label,                 // 中文显示名称。
-    ConnectionId(usize),   // 连接点在预设内的稳定技术ID。
-    ConnectionKind(usize), // 完全相同才兼容的显式类型。
-    ConnectionX(usize),    // 地基平面局部X位置。
-    ConnectionZ(usize),    // 地基平面局部Z位置。
-    ConnectionYaw(usize),  // 局部朝外九十度档位。
-    FootprintCenterX,      // 占地局部中心 X。
-    FootprintCenterZ,      // 占地局部中心 Z。
-    FootprintHalfX,        // 占地半宽。
-    FootprintHalfZ,        // 占地半深。
-    EntranceX,             // 门槛局部 X。
-    EntranceY,             // 门槛局部 Y。
-    EntranceZ,             // 门槛局部 Z。
-    EntranceYaw,           // 门口相对局部 +Z 的朝外角。
-    EntranceHalfWidth,     // 门前净空横向半尺寸。
-    EntranceHalfDepth,     // 门前净空纵向半尺寸。
-    FoundationBaseY,       // 模型地基基准 Y。
-    FoundationMaxDelta,    // 五点地形最大允许坡差。
-    VegetationCenterX,     // 植被净空中心 X。
-    VegetationCenterZ,     // 植被净空中心 Z。
-    VegetationHalfX,       // 植被净空半宽。
-    VegetationHalfZ,       // 植被净空半深。
-}
-
-impl BuildingPresetField {
-    /// 返回字段是否交给官方可编辑文字组件；数值仍使用有界ASCII缓冲。
-    pub(super) const fn accepts_text(self) -> bool {
-        matches!(
-            self,
-            Self::Label | Self::ConnectionId(_) | Self::ConnectionKind(_)
-        ) // 其余字段使用有限浮点语法。
-    }
-
-    /// 只有面向作者的中文显示名称启用输入法；技术ID保持ASCII。
-    pub(super) const fn accepts_ime(self) -> bool {
-        matches!(self, Self::Label) // 连接点ID和类型使用跨场景稳定技术字符集。
-    }
-}
-
 /// 建筑目录、标签、字段和摆放控制的结构化动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuildingPresetAction {
@@ -185,26 +145,6 @@ pub(crate) struct BuildingPresetStatusText;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct BuildingPlacementControlText;
 
-/// 文件事务成功后的轻量完成值。
-#[derive(Debug)]
-pub(super) struct BuildingCatalogWriteResult {
-    pub(super) baseline_revision: u64, // 发布前运行时目录修订。
-    pub(super) preset_id: String,      // 目标规范身份。
-    pub(super) deleted: bool,          // 采用后应存在还是消失。
-    pub(super) tab_id: Option<u64>,    // 保存草稿需要回写基线。
-    pub(super) message: String,        // 用户可见成功摘要。
-}
-
-/// 文件已替换、等待 AssetServer 完整采用的状态。
-#[derive(Debug)]
-pub(super) struct BuildingCatalogAdoption {
-    pub(super) baseline_revision: u64, // 必须观察到更高目录修订。
-    pub(super) preset_id: String,      // 核对最终存在性。
-    pub(super) deleted: bool,          // 删除与保存使用相反存在条件。
-    pub(super) tab_id: Option<u64>,    // 保存后更新对应标签。
-    pub(super) message: String,        // 完整采用后才显示成功。
-}
-
 /// 建筑预设编辑器的唯一作者会话。
 #[derive(Resource)]
 pub(crate) struct BuildingPresetEditorState {
@@ -214,8 +154,9 @@ pub(crate) struct BuildingPresetEditorState {
     pub(super) delete_confirmation_id: Option<String>, // 两次删除必须指向同一规范项。
     pub(super) active_field: Option<BuildingPresetField>, // 当前文本或数值控件，供退出保护和页签徽记使用。
     pub(super) input_buffer: String,   // 官方文本值或公共数字框上次编辑内容，供拒绝后继续修正。
+    pub(super) delete_preflight: Option<crate::ui::preset_reference_check::CatalogDelete>,
     pub(super) write_task: Option<Task<Result<BuildingCatalogWriteResult, String>>>, // 单在途 IO。
-    pub(super) adoption: Option<BuildingCatalogAdoption>, // 文件成功后继续等待热采用。
+    pub(super) adoption: Option<BuildingCatalogWriteResult>, // 文件成功后继续等待热采用。
     pub(super) status: String,         // 左栏和底栏共享明确反馈。
 }
 
@@ -228,6 +169,7 @@ impl Default for BuildingPresetEditorState {
             delete_confirmation_id: None, // 尚无危险动作。
             active_field: None,           // 尚无键盘输入归属。
             input_buffer: String::new(),  // 缓冲随焦点建立。
+            delete_preflight: None,
             write_task: None,             // 尚无文件任务。
             adoption: None,               // 尚无待热采用结果。
             status: String::new(), // 建筑预设教程集中到分组?帮助，初始状态不重复通知。
@@ -238,7 +180,7 @@ impl Default for BuildingPresetEditorState {
 impl BuildingPresetEditorState {
     /// 只读原文件提交门；未保存草稿本身仍允许按磁盘版本试玩。
     pub(crate) fn saved_play_pending(&self) -> bool {
-        self.write_task.is_some() || self.adoption.is_some()
+        self.busy()
     }
 
     /// 新建但尚未落盘的标签也属于作者现场，不能以初始值等于基线为由静默丢失。
@@ -261,7 +203,7 @@ impl BuildingPresetEditorState {
 
     /// 目录写入或热采用期间拒绝覆盖另一个请求。
     pub(super) fn busy(&self) -> bool {
-        self.write_task.is_some() || self.adoption.is_some() // 文件事务保持 single-flight。
+        self.delete_preflight.is_some() || self.write_task.is_some() || self.adoption.is_some() // 文件事务保持 single-flight。
     }
 
     /// 返回共享工作区当前活动的建筑草稿。

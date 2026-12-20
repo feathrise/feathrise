@@ -65,6 +65,7 @@ pub(super) fn install(app: &mut App) {
 }
 #[allow(clippy::too_many_arguments)]
 fn input(
+    tools: Option<Res<feathrise_editor_surface_model::terrain::TerrainTools>>,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut selection: ResMut<TerrainObjectsEditorState>,
@@ -95,7 +96,7 @@ fn input(
             .as_deref()
             .zip(nodes.single().ok())
             .and_then(|(viewport, (node, cursor))| {
-                MoveCamera::new(&editor, viewport, node.inverse_scale_factor())
+                crate::viewport::placement_move::scene_move_camera(&editor, viewport, node.inverse_scale_factor())
                     .map(|camera| (camera, cursor, node.size()))
             });
     let available = editor.open
@@ -205,6 +206,7 @@ fn input(
                     &mut editor,
                     &mut selection,
                     Mutation::Transform(drag.id, drag.after),
+                    tools.as_deref(),
                 );
             }
             state.releasing = true;
@@ -316,7 +318,7 @@ fn draw(
     let (Some(viewport), Ok(node)) = (viewport, nodes.single()) else {
         return;
     };
-    let Some(camera) = MoveCamera::new(&editor, &viewport, node.inverse_scale_factor()) else {
+    let Some(camera) = crate::viewport::placement_move::scene_move_camera(&editor, &viewport, node.inverse_scale_factor()) else {
         return;
     };
     let Some(length) = camera.handle_length(origin) else {

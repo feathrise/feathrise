@@ -13,7 +13,8 @@ fn app() -> App {
 
 fn app_with_toolbar(global: bool) -> App {
     let mut app = App::new();
-    app.add_plugins((
+    app.add_plugins(feathrise_editor_mesh::MeshEditorPlugin)
+        .add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
         bevy::text::TextPlugin,

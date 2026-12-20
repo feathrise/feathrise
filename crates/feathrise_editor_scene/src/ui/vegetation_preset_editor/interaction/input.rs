@@ -13,7 +13,6 @@ use feathrise_editor_ui::{
     NumericInputCommitted, NumericInputConfig, NumericInputDisabled, format_numeric_value,
 };
 
-use super::super::fields::{commit_field, field_value}; // 唯一强类型字段读写入口。
 use super::super::types::{PresetField, VegetationPresetEditorState}; // 沿用所有预设的单缓冲状态。
 use crate::resources::{SceneBrowserState, SceneEditorState}; // F12关闭后停止输入并清除焦点。
 use crate::ui::actions::set_ime_enabled; // 不另建输入法开关。
@@ -214,13 +213,7 @@ pub(super) fn commit_draft_value(
     let draft = state
         .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "活动预设标签已不存在".to_owned())?; // 不猜另一标签。
-    let previous_geometry = matches!(field, PresetField::ScaleMin | PresetField::ScaleMax | PresetField::MeshGroundEmbed | PresetField::MeshPart { .. })
-        .then(|| field_value(&draft.descriptor, field).ok()).flatten();
-    commit_field(&mut draft.descriptor, field, input)?;
-    // 规范化后的值仍相同时保留预览身份，避免同值重输导致模型重载。
-    if previous_geometry.is_some_and(|before| field_value(&draft.descriptor, field).is_ok_and(|after| before != after)) {
-        draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
-    }
+    draft.write(field, input)?;
     workspace.touch_ui(); // 采用后刷新草稿脏标记。
     Ok(()) // 此处没有磁盘写入。
 }

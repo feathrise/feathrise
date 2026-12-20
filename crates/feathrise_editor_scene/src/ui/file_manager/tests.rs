@@ -1,6 +1,7 @@
 //! 文件窗状态的边界回归；真实按钮、后台文件和 GPU 由显式 validation 场景验证。
 
-use super::{browser::{BrowserSessions, resources::{BrowserScan, BrowserScanProgress, BrowserSnapshot}}, resources::{FileManagerState, clamp_rect}, types::{FileDrag, FileEntry, FileLocation}};
+use feathrise_editor_project_browser_model::browser::{BrowserScanProgress, BrowserSnapshot};
+use super::{browser::{BrowserSessions, resources::BrowserScan}, resources::{FileManagerState, clamp_rect}, types::{FileDrag, FileEntry, FileLocation}};
 use bevy::prelude::*;
 use feathrise_editor_project_browser_model::file_operations::FileDirectory;
 use std::{path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
@@ -318,7 +319,10 @@ fn project_picker_reuses_finished_and_inflight_directories_until_explicit_refres
         *probe.pause_next.lock().unwrap() = Some(gate);
         release
     };
-    let mut app = project_navigation_app(DirectoryOperations { create: || PROBE.get().unwrap().clone() });
+    let mut app = project_navigation_app(DirectoryOperations {
+        create: || PROBE.get().unwrap().clone(),
+        ..feathrise_editor_project_browser::directory_operations()
+    });
     let parent = crate::ui::external_files::platform_path(&std::env::temp_dir());
     let child = parent.join("AppData");
     let mut picker = SystemState::<ProjectPathPicker>::new(app.world_mut());

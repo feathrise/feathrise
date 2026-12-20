@@ -8,7 +8,7 @@ use crate::{
         VegetationGroundCursor,
         brush_cursor::{SCENE_EDITOR_BRUSH_RENDER_LAYER, spatial_volume_brush_preview},
         placement_move::{
-            MoveAxis, MoveCamera, MoveHandle, MoveInputContext, handle_point, handle_translation,
+            MoveAxis, scene_move_camera, MoveHandle, MoveInputContext, handle_point, handle_translation,
             visible_axes,
         },
     },
@@ -56,7 +56,7 @@ pub(super) fn handles(
     state.hover = None;
     let node = nodes.single().ok();
     let camera = viewport.as_ref().and_then(|v| {
-        node.and_then(|(_, n)| MoveCamera::new(&editor, v, n.inverse_scale_factor()))
+        node.and_then(|(_, n)| scene_move_camera(&editor, v, n.inverse_scale_factor()))
     });
     let identity = Identity::capture(&editor, &session);
     let available = state.enabled
@@ -357,7 +357,7 @@ pub(super) fn draw(
         nodes
             .single()
             .ok()
-            .and_then(|n| MoveCamera::new(&editor, v, n.inverse_scale_factor()))
+            .and_then(|n| scene_move_camera(&editor, v, n.inverse_scale_factor()))
     }) else {
         return;
     };

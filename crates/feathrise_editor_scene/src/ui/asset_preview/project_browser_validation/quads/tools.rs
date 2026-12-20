@@ -39,8 +39,8 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: To
     let edit = world.resource::<MeshEditState>();
     let animation = world.resource::<AnimationEditorState>();
     let session = animation.sessions.get(&source);
-    if step != Preview && (!edit.input_ready() || edit.releasing_mouse() || animation.busy()
-        || session.is_none_or(|s| !modeling_document_ready(world, &s.document))) { return Ok(None); }
+    if step != Preview && (animation.busy()
+        || session.is_none_or(|s| !modeling_document_ready(world, s))) { return Ok(None); }
     let next = match step {
         MoreCheck | Repaired => {
             if step == Repaired && session.is_none_or(|s| s.cursor != run.author.mesh_cursor + 1) { return Ok(None); }

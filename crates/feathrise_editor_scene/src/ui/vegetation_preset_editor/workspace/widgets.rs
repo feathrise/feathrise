@@ -5,12 +5,10 @@ use feathrise_editor_ui::metrics as ui_metrics;
 use crate::ui::{preset_numeric, theme as colors};
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
-use feathrise_scene_content::VegetationPresetDescriptor;
 
 use super::super::components::{PresetButtonKind, PresetEditorNavigation, PresetPathValue};
-use super::super::fields::{field_value, numeric_field};
 use super::super::types::{
-    BladeLodField, MeshPartField, PresetEditorAction, PresetEditorButton, PresetEditorFieldButton,
+    PresetDraft, BladeLodField, MeshPartField, PresetEditorAction, PresetEditorButton, PresetEditorFieldButton,
     PresetEditorFieldText, PresetEditorSection, PresetField, PresetNumericField,
 };
 
@@ -198,12 +196,12 @@ pub(super) fn is_asset_path(field: PresetField) -> bool {
 pub(super) fn spawn_field(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
-    descriptor: &VegetationPresetDescriptor,
+    draft: &PresetDraft,
     label: &str,
     field: PresetField,
 ) {
     if !field.accepts_text() {
-        let Some((property, value)) = numeric_field(descriptor, field, label) else { return; };
+        let Some((property, value)) = draft.numeric(field, label) else { return; };
         // 完整 64 位十进制值可能有 20 位，给种子和预算保留一整行的展示宽度。
         let wide = matches!(field, PresetField::Seed | PresetField::MeshPart { field: MeshPartField::DerivationBudget, .. });
         parent.spawn(field_column_node(wide)).with_children(|column| {
@@ -214,13 +212,13 @@ pub(super) fn spawn_field(
                 );
                 if field == PresetField::Seed {
                     spawn_button(row, font, "自动", PresetEditorAction::ResetSeed,
-                        PresetButtonKind::Ordinary, descriptor.seed.is_none());
+                        PresetButtonKind::Ordinary, draft.descriptor.seed.is_none());
                 }
             });
         });
         return;
     }
-    let value = field_value(descriptor, field).unwrap_or_else(|_| "—".to_owned());
+    let value = draft.value(field).unwrap_or_else(|_| "—".to_owned());
     parent
         .spawn(field_column_node(true))
         .with_children(|column| {
@@ -258,7 +256,7 @@ pub(super) fn spawn_field(
                 super::super::asset_reference::spawn_field_actions(row, font, field);
                 if field == PresetField::Seed {
                     spawn_button(row, font, "自动", PresetEditorAction::ResetSeed,
-                        PresetButtonKind::Ordinary, descriptor.seed.is_none());
+                        PresetButtonKind::Ordinary, draft.descriptor.seed.is_none());
                 }
                 });
             });

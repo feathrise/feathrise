@@ -146,25 +146,9 @@ pub(crate) struct SceneEditorBrushSlider(pub(crate) SceneEditorBrushSliderKind);
 
 pub(crate) use feathrise_editor_core::viewport::SceneEditorCamera;
 
-/// 中央视口右上角的固定屏幕空间XYZ方向轴根节点。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorOrientationAxisRoot;
-
-/// XYZ方向轴从中心指向正方向端点的彩色线段。
-#[derive(Component, Clone, Copy, Debug)]
-pub(crate) struct SceneEditorOrientationAxisLine {
-    /// 该线段代表的单位世界轴，只允许使用`Vec3::X/Y/Z`。
-    pub(crate) world_axis: Vec3,
-}
-
-/// XYZ方向轴的正向实心端点或负向空心端点。
-#[derive(Component, Clone, Copy, Debug)]
-pub(crate) struct SceneEditorOrientationAxisEndpoint {
-    /// 该端点代表的单位世界轴，只允许使用`Vec3::X/Y/Z`。
-    pub(crate) world_axis: Vec3,
-    /// `true`表示带字母的正方向，`false`表示无文字的负方向。
-    pub(crate) positive: bool,
-}
+pub(crate) use feathrise_editor_core::viewport::{
+    SceneEditorOrientationAxisEndpoint, SceneEditorOrientationAxisLine, SceneEditorOrientationAxisRoot,
+};
 
 /// 左侧场景列表动态内容容器。
 #[derive(Component, Clone, Copy, Default)]

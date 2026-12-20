@@ -58,7 +58,7 @@ fn input(mut editor: ResMut<SceneEditorState>, mut session: ResMut<EditorAuthori
     if state.releasing { if !any_mouse { state.releasing = false; } return; }
     let ui_size = nodes.single().map_or(Vec2::ZERO, |(node, _)| node.size());
     let camera_and_cursor = viewport.as_deref().zip(nodes.single().ok()).and_then(|(viewport, (node, cursor))|
-        MoveCamera::new(&editor, viewport, node.inverse_scale_factor()).map(|camera| (camera, cursor)));
+        crate::viewport::placement_move::scene_move_camera(&editor, viewport, node.inverse_scale_factor()).map(|camera| (camera, cursor)));
     let available = context.pointer_available(&editor) && !session.saving &&
         !selection.busy() && matches!(mode.mode, ViewportMode::Move | ViewportMode::Rotate) && editor.placement_transform_enabled;
     if let Some(mut drag) = state.drag.take() {
@@ -126,7 +126,7 @@ fn draw(editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>, sel
     let pose = state.preview(&session).map_or(record.transform, |references| references[index].transform);
     let origin = Vec3::from_array(pose.translation);
     let (Some(viewport), Ok(node)) = (viewport, nodes.single()) else { return; };
-    let Some(camera) = MoveCamera::new(&editor, &viewport, node.inverse_scale_factor()) else { return; };
+    let Some(camera) = crate::viewport::placement_move::scene_move_camera(&editor, &viewport, node.inverse_scale_factor()) else { return; };
     let Some(length) = camera.handle_length(origin) else { return; };
     let copper = Color::srgb(0.745, 0.529, 0.243);
     let active = state.drag.as_ref().map(|drag| drag.handle).or(state.hover);

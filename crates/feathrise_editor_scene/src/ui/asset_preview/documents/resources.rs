@@ -104,32 +104,5 @@ pub(super) struct DocumentInputs {
     pub sessions: Vec<NativeDocumentInput>,
 }
 
-/// 完整预览只有一个采用树、一个构造树与一个退役树，快速切文件不会无限排队。
-#[derive(Resource, Default)]
-pub(super) struct PreviewRenderState {
-    pub active: Option<RenderedPreview>,
-    pub building: Option<PreviewBuild>,
-    pub retiring: Option<Entity>,
-}
-
-/// 唯一代码小场景：一个有界快照/后台槽和当前纹理；失效任务完成前仍占槽。
-#[derive(Resource, Default)]
-pub(crate) struct DocumentMinimapState {
-    pub(super) picture: Option<MinimapPicture>,
-    pub(super) collecting: Option<MinimapCollection>,
-    pub(super) task: Option<Task<MinimapResult>>,
-    pub(super) rejected: Option<MinimapKey>,
-    pub(super) shown: bool,
-    pub(super) drag: Option<MinimapDrag>,
-    pub(super) mouse_owned: bool,
-    pub(super) wheel_owned: bool,
-}
-
-impl DocumentMinimapState {
-    pub(crate) fn owns_mouse(&self) -> bool {
-        self.mouse_owned || self.drag.is_some()
-    }
-    pub(crate) fn owns_wheel(&self) -> bool {
-        self.wheel_owned
-    }
-}
+pub(super) use feathrise_editor_documents_model::visuals::preview::PreviewRenderState;
+pub(crate) use feathrise_editor_documents_model::visuals::minimap::DocumentMinimapState;

@@ -177,7 +177,7 @@ fn read(
         if index >= 2048 { return Err("预览工具条证据目录超过固定预算".into()); }
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name(); let name = name.to_string_lossy();
-        if !name.starts_with(&prefix) || !name.ends_with(".json") { continue; }
+        if !super::published_view_report(&name, &prefix) { continue; }
         let Some(mut capture) = read_json(&entry.path())? else { continue; };
         if capture["pid"] != pid || capture["world_id"] != world_id || capture["revision"] != revision
             || capture["mode"] != "playing" || capture["source"] != "real-project-world" {

@@ -15,7 +15,7 @@ use crate::{
         tooltips::{EditorTooltipTarget, TooltipAction},
     },
     types::EditorAction,
-    viewport::{modes::{ViewportMode, ViewportModeState}, placement_move::{MoveAxis, MoveCamera, MoveHandle}},
+    viewport::{modes::{ViewportMode, ViewportModeState}, placement_move::{MoveAxis, scene_move_camera, MoveHandle}},
 };
 use bevy::{input::{ButtonState, keyboard::Key}, math::DVec2, prelude::*, window::WindowFocused};
 use feathrise_editor_core::{EditorSelectionColor, EditorSettings};
@@ -251,7 +251,7 @@ pub(super) fn axis_drag(
     let canvas = world.query_filtered::<Entity, With<SceneEditorViewport>>().single(world).ok()?;
     let (window, center) = pointer_context(world, canvas).ok()?;
     let node = world.get::<ComputedNode>(canvas)?;
-    let camera = MoveCamera::new(world.resource::<SceneEditorState>(),
+    let camera = scene_move_camera(world.resource::<SceneEditorState>(),
         world.resource::<SceneEditorViewportState>(), node.inverse_scale_factor())?;
     let handle = MoveHandle::Axis(axis);
     let direction = axis.direction();

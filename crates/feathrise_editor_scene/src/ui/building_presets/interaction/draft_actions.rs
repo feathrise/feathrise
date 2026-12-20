@@ -8,6 +8,7 @@ use super::*; // 复用父模块的建筑草稿、目录、窗口与编辑器协
 /// 分派一个已经收口旧输入的建筑动作。
 #[allow(clippy::too_many_arguments)] // 纯分派显式携带所有身份来源，避免隐藏全局状态。
 pub(super) fn dispatch_action(
+    ops: &BuildingOperations,
     action: BuildingPresetAction,
     state: &mut BuildingPresetEditorState,
     workspace: &mut PresetWorkspaceState,
@@ -68,7 +69,7 @@ pub(super) fn dispatch_action(
         BuildingPresetAction::RemoveConnectionPoint(index) => {
             remove_connection_point(state, workspace, index)
         }
-        BuildingPresetAction::Save => save_draft(state, workspace, registry),
+        BuildingPresetAction::Save => save_draft(ops, state, workspace, registry),
         BuildingPresetAction::Reset => reset_draft(state, workspace, windows),
         BuildingPresetAction::Cancel => {
             let PresetWorkspaceTab::Building(id) = workspace.active_tab else {
@@ -457,6 +458,7 @@ fn remove_connection_point(
 
 /// 保存当前建筑草稿；目录层会再次执行完整公共校验。
 fn save_draft(
+    ops: &BuildingOperations,
     state: &mut BuildingPresetEditorState,
     workspace: &PresetWorkspaceState,
     registry: Option<&BuildingPresetRegistry>,
@@ -470,7 +472,7 @@ fn save_draft(
         .ok_or_else(|| "活动建筑预设标签已不存在".to_owned())?;
     let mode = draft.mode.clone(); // 先冻结值，随后可变借用任务槽。
     let descriptor = draft.descriptor.clone(); // 显式保存允许一次小型描述复制。
-    start_upsert(state, registry, &mode, descriptor, tab_id)
+    start_upsert(ops, state, registry, &mode, descriptor, tab_id)
 }
 
 /// 恢复当前标签最近一次热采用基线。

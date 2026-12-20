@@ -757,7 +757,7 @@ fn mesh_handles(world: &World) -> bool {
 
 /// 表单先于静置网格异步发布。只接受同版模型、可拾取顶点和真实窗口同时就绪的画面。
 fn morph_corners(world: &mut World) -> Result<Option<Vec<Vec2>>, String> {
-    use crate::viewport::{placement_move::MoveCamera, tool_preview::foreground::Foreground};
+    use crate::viewport::{placement_move::scene_move_camera, tool_preview::foreground::Foreground};
     let state = world.resource::<MeshEditState>();
     let Some(base) = state.native_model_base() else { return Ok(None); };
     let preview = world.resource::<AssetPreviewState>();
@@ -770,7 +770,7 @@ fn morph_corners(world: &mut World) -> Result<Option<Vec<Vec2>>, String> {
     let (canvas, layout) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<SceneEditorViewport>>()
         .single(world).map_err(|_| "形态键验收缺少唯一场景画布")?;
     let (size, center, inverse_scale) = (canvas.size(), layout.translation, canvas.inverse_scale_factor());
-    let Some(camera) = MoveCamera::new(world.resource::<SceneEditorState>(),
+    let Some(camera) = scene_move_camera(world.resource::<SceneEditorState>(),
         world.resource::<SceneEditorViewportState>(), inverse_scale) else { return Ok(None); };
     let corners: Vec<_> = vertices.iter().filter_map(|p| camera.project(base.world.transform_point3(Vec3::from(*p))))
         .filter(|p| p.abs().max_element() < 0.5).map(|p| center + p * size).collect();

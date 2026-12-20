@@ -19,6 +19,7 @@ pub(crate) fn collect(
             .is_some_and(|registry| registry.last_error.is_some());
     if state.pending_inspection.is_some()
         || state.inspection_work.is_some()
+        || state.delete_preflight.is_some()
         || state.write_task.is_some()
         || (state.adoption.is_some() && !adoption_failed)
     {

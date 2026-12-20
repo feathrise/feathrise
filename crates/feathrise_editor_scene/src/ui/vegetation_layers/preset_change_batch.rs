@@ -305,6 +305,7 @@ pub(in crate::ui) fn poll_batch_change(
         && sidebar.tool_page_visible(EditorLeftSidebarTab::Vegetation)
         && request.candidate.as_ref() == Some(&pending.preset)
         && request.candidate(registry.as_deref()).is_some()
+        && session.vegetation_preset_delete.as_ref() != Some(&pending.preset.0)
         && session.revision == pending.revision
         && session.terrain_revision == pending.terrain_revision
         && !session.saving

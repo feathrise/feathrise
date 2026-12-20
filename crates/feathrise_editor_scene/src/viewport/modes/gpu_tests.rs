@@ -87,7 +87,8 @@ fn snapshot(app: &mut App, target: Handle<Image>, name: &str) {
 #[ignore = "需要真实GPU；核对170%缩放的竖向图标、正式鼠标命中与菜单像素，不启动原生窗口"]
 fn viewport_mode_rail_gpu_actual_clicks_and_context_snapshot() {
     let mut app = App::new();
-    app.add_plugins(
+    app.add_plugins(feathrise_editor_mesh::MeshEditorPlugin)
+        .add_plugins(
         DefaultPlugins
             .set(WindowPlugin {
                 primary_window: None,
@@ -102,6 +103,7 @@ fn viewport_mode_rail_gpu_actual_clicks_and_context_snapshot() {
             .disable::<WinitPlugin>()
             .disable::<bevy::log::LogPlugin>(),
     )
+    .add_plugins(feathrise_editor_viewport::ViewportPlugin)
     .add_plugins(feathrise_editor_ui::EditorThemePlugin)
     .add_plugins(feathrise_editor_ui::EditorButtonInputPlugin)
     .insert_resource(UiScale(1.7))

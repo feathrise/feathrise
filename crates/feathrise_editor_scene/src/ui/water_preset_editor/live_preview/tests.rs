@@ -1,9 +1,7 @@
 //! 水体预设独立样品的无窗口回归测试。
 
-use bevy::mesh::VertexAttributeValues; // 核对样品真实米制范围与正式水Shader顶点色。
 use feathrise_scene_content::{WaterMacroWave, WaterMicroNormalLayer}; // 构造合法完整水体描述。
 
-use super::scene::build_preview_water_mesh; // 测试正式创建入口而非复制夹具。
 use crate::resources::SceneEditorLayoutState;
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
 use crate::ui::water_preset_editor::types::WaterDraftMode;
@@ -81,7 +79,7 @@ fn valid_numeric_buffer_previews_without_committing_the_draft() {
     state.active_field = Some(WaterPresetField::WaveAmplitude(0)); // 模拟第一组波浪数值框。
     state.input_buffer = "0.75".to_owned(); // 合法但尚未提交的字符缓冲。
 
-    let (_, preview) = active_edit_candidate(&state, PresetWorkspaceTab::Water(tab_id), None)
+    let (_, preview) = active_edit_candidate(&feathrise_editor_water::OPERATIONS, &state, PresetWorkspaceTab::Water(tab_id), None)
         .expect("编辑标签应产生样品候选");
 
     assert_eq!(preview.macro_waves[0].amplitude_meters, 0.75); // 样品立即显示合法字符值。
@@ -95,7 +93,7 @@ fn invalid_numeric_buffer_keeps_the_last_complete_draft_value() {
     state.active_field = Some(WaterPresetField::WaveAmplitude(0)); // 模拟第一组波浪数值框。
     state.input_buffer = "99".to_owned(); // 超出正式范围的中间字符。
 
-    let (_, preview) = active_edit_candidate(&state, PresetWorkspaceTab::Water(tab_id), None)
+    let (_, preview) = active_edit_candidate(&feathrise_editor_water::OPERATIONS, &state, PresetWorkspaceTab::Water(tab_id), None)
         .expect("无效中间态应保留上一完整样品候选");
 
     assert_eq!(preview.macro_waves[0].amplitude_meters, 0.1); // 样品不采用半套非法值。
@@ -226,50 +224,12 @@ fn workbench_section_switch_keeps_sample_identity_and_manual_sidebar_choice() {
 }
 
 #[test]
-fn sample_mesh_is_exactly_ten_by_fifty_meters_and_has_vertex_colors() {
-    let mesh = build_preview_water_mesh(); // 使用运行时同一网格入口。
-    let Some(VertexAttributeValues::Float32x3(positions)) =
-        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-    else {
-        panic!("样品水面必须使用Float32x3位置"); // 正式水Shader依赖三维位置。
-    };
-    let min_x = positions
-        .iter()
-        .map(|position| position[0])
-        .fold(f32::INFINITY, f32::min); // 求真实X下界。
-    let max_x = positions
-        .iter()
-        .map(|position| position[0])
-        .fold(f32::NEG_INFINITY, f32::max); // 求真实X上界。
-    let min_z = positions
-        .iter()
-        .map(|position| position[2])
-        .fold(f32::INFINITY, f32::min); // 求真实Z下界。
-    let max_z = positions
-        .iter()
-        .map(|position| position[2])
-        .fold(f32::NEG_INFINITY, f32::max); // 求真实Z上界。
-    assert_eq!((min_x, max_x), (-5.0, 5.0)); // X轴严格覆盖十米真实河宽。
-    assert_eq!((min_z, max_z), (-25.0, 25.0)); // Z轴严格覆盖五十米真实河长。
-
-    let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
-    else {
-        panic!("样品水面必须提供Float32x4顶点色"); // 水Shader读取岸带与波谷权重。
-    };
-    assert_eq!(colors.len(), positions.len()); // 每个顶点都有完整颜色输入。
-    assert!(colors.iter().any(|c| c[3] == 0.0)); // 岸边不再保留整幅波浪。
-    assert!(colors.iter().any(|c| c[3] > 0.0 && c[3] < 1.0));
-    assert!(colors.iter().zip(positions).all(|(c, p)|
-        c[..3] == [1.0; 3] && (c[3] - (5.0 - p[0].abs()).clamp(0.0, 1.0)).abs() < 1e-5));
-}
-
-#[test]
 fn paused_sample_keeps_its_phase_and_new_drafts_have_a_preview() {
     let mut state = WaterPresetEditorState::default();
     let id = state.open_draft(WaterDraft::new(WaterDraftMode::Create, descriptor()));
     let mut app = super::super::workbench_tests::interaction_app(state);
     let active = PresetWorkspaceTab::Water(id);
-    assert!(active_edit_candidate(app.world().resource::<WaterPresetEditorState>(), active, None).is_some());
+    assert!(active_edit_candidate(&feathrise_editor_water::OPERATIONS, app.world().resource::<WaterPresetEditorState>(), active, None).is_some());
     app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_secs(3));
     super::super::workbench_tests::press(&mut app, WaterPresetAction::TogglePlayback);
     let tab = &app.world().resource::<WaterPresetEditorState>().tabs[0];

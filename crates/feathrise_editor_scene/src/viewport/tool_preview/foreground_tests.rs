@@ -1,6 +1,9 @@
 //! 用离屏作者相机回读立方体，验证前景工具及网格圆点的深度行为。
 
-use super::{Foreground, MoveAxis, MoveCamera, TransformPreview, draw_move, install};
+use super::Foreground;
+use crate::viewport::{components::ViewportHost, placement_move::{MoveAxis, MoveCamera}};
+use feathrise_author_tools::TransformPreview;
+use feathrise_editor_viewport::{ViewportPlugin, draw_move, draw_scale_center};
 use crate::components::SceneEditorCamera;
 use crate::viewport::{SCENE_EDITOR_BRUSH_RENDER_LAYER, SceneEditorBrushGizmos, configure_scene_editor_brush_gizmos};
 use bevy::{
@@ -27,21 +30,6 @@ fn draw_marker_edges(mut gizmos: Gizmos<SceneEditorBrushGizmos>, corner: Option<
     let Some(corner) = corner else { return; };
     for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
         gizmos.line(corner.0, corner.0 - axis * 4., Color::srgb(0.88, 0.20, 0.88));
-    }
-}
-
-impl Foreground {
-    /// 按实际提交的三角形采样，允许交互夹具检验特定前景笔画是否出现。
-    pub(crate) fn covers_white_at(&self, canvas_size: Vec2, point: Vec2) -> bool {
-        let point = point / canvas_size * Vec2::new(2., -2.);
-        self.vertices.chunks_exact(3).any(|triangle| {
-            if triangle[0][5] <= 0. || triangle[0][2..5].iter().any(|&channel| channel < 0.75) {
-                return false;
-            }
-            let [a, b, c] = [0, 1, 2].map(|index| Vec2::new(triangle[index][0], triangle[index][1]));
-            let sides = [(a, b), (b, c), (c, a)].map(|(a, b)| (b - a).perp_dot(point - a));
-            sides.iter().all(|&side| side >= 0.) || sides.iter().all(|&side| side <= 0.)
-        })
     }
 }
 
@@ -110,9 +98,9 @@ fn constraint_guide_crosses_both_viewport_edges() {
     // 约束起点偏向一边，短箭头仍应生成贯穿视口两端的 2px 直线。
     frame.canvas(SIZE).guide(camera, Vec3::X, Vec3::X, 0.5, Color::WHITE);
     assert_eq!(frame.vertex_count(), 6);
-    assert!(frame.vertices.iter().any(|vertex| vertex[0] < -1.));
-    assert!(frame.vertices.iter().any(|vertex| vertex[0] > 1.));
-    assert!(frame.vertices.iter().all(|vertex| (vertex[1].abs() * SIZE.y * 0.5 - 1.).abs() < 0.001));
+    assert!(frame.vertices().iter().any(|vertex| vertex[0] < -1.));
+    assert!(frame.vertices().iter().any(|vertex| vertex[0] > 1.));
+    assert!(frame.vertices().iter().all(|vertex| (vertex[1].abs() * SIZE.y * 0.5 - 1.).abs() < 0.001));
 }
 
 #[test]
@@ -143,7 +131,7 @@ fn radial_scale_guide_has_gaps_and_opposing_arrowheads() {
     }
 }
 
-fn opaque_cube(install_tools: fn(&mut App)) -> (App, Handle<Image>, Entity, MoveCamera, Transform) {
+fn opaque_cube(install_tools: bool) -> (App, Handle<Image>, Entity, MoveCamera, Transform) {
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.build()
         .set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() })
@@ -154,7 +142,8 @@ fn opaque_cube(install_tools: fn(&mut App)) -> (App, Handle<Image>, Entity, Move
         .init_gizmo_group::<SceneEditorBrushGizmos>()
         .add_systems(Startup, configure_scene_editor_brush_gizmos)
         .add_systems(Update, draw_marker_edges);
-    install_tools(&mut app);
+    app.add_plugins(ViewportPlugin);
+    if install_tools { super::super::install(&mut app); }
     app.finish();
     app.cleanup();
 
@@ -182,7 +171,7 @@ fn opaque_cube(install_tools: fn(&mut App)) -> (App, Handle<Image>, Entity, Move
 #[test]
 #[ignore = "需要真实 GPU。通过正式作者工具调度检查动画共用的实心箭头、三个平面和侧视旋转环"]
 fn gpu_pose_uses_shared_foreground_handles() {
-    use crate::viewport::components::{DocumentCanvas, ViewportCamera, ViewportCanvas, ViewportHost};
+    use crate::viewport::components::{DocumentCanvas, ViewportCamera, ViewportCanvas};
     use feathrise_editor_animation_model::{
         gizmo::{MoveArrow, MovePlane, rotation_rings, scale::{ScaleGizmo, ScaleMode}, transform::move_plane_corners},
         media::AssetPreviewState,
@@ -190,7 +179,7 @@ fn gpu_pose_uses_shared_foreground_handles() {
     };
 
     // 只交给视口当前动画姿势的投影。前景选择、手柄发布和遮挡合成都走正式系统。
-    let (mut app, target, view, camera, _) = opaque_cube(super::super::install);
+    let (mut app, target, view, camera, _) = opaque_cube(true);
     let world = app.world_mut();
     world.entity_mut(view).insert(ViewportCamera(ViewportHost::Asset));
     world.spawn((
@@ -267,7 +256,7 @@ fn gpu_pose_uses_shared_foreground_handles() {
 #[test]
 #[ignore = "需要真实 GPU。启动离屏作者相机，回读实体遮挡处的前景像素"]
 fn gpu_move_foreground_fills_handles_over_opaque_mesh() {
-    let (mut app, target, view, camera, pose) = opaque_cube(install);
+    let (mut app, target, view, camera, pose) = opaque_cube(false);
     let origin = Vec3::ZERO;
     let length = camera.handle_length(origin).unwrap();
     assert!(length < 2., "箭杆、箭头与平面应完全位于立方体内部");
@@ -304,9 +293,9 @@ fn gpu_move_foreground_fills_handles_over_opaque_mesh() {
     };
     sampled_colors(&mut app, &target, points, handles_visible);
     // 不改动顶点，只切换宿主。场景相机不能合成资产手柄，切回后同一份画面应再次可见。
-    app.world_mut().resource_mut::<Foreground>().set_host(super::ViewportHost::Asset);
+    app.world_mut().resource_mut::<Foreground>().set_host(ViewportHost::Asset);
     sampled_colors(&mut app, &target, points, |colors| colors == baseline);
-    app.world_mut().resource_mut::<Foreground>().set_host(super::ViewportHost::Scene);
+    app.world_mut().resource_mut::<Foreground>().set_host(ViewportHost::Scene);
     sampled_colors(&mut app, &target, points, handles_visible);
     app.world_mut().resource_mut::<Foreground>().clear();
     sampled_colors(&mut app, &target, points, |colors| colors == baseline);
@@ -325,7 +314,7 @@ fn gpu_move_foreground_fills_handles_over_opaque_mesh() {
         let mut foreground = app.world_mut().resource_mut::<Foreground>();
         let pivot = center + Vec2::splat(0.5);
         foreground.canvas(SIZE).radial_scale_guide(pivot, pivot + Vec2::X * 60.0, radius);
-        super::draw_scale_center(&mut foreground, camera, &TransformPreview::Scale {
+        draw_scale_center(&mut foreground, camera, &TransformPreview::Scale {
             origin: origin.to_array(), right: (b - a).normalize().to_array(),
             up: (d - a).normalize().to_array(), half_size: (b - a).length() * 0.5,
             color: [1.; 4], cube: false,

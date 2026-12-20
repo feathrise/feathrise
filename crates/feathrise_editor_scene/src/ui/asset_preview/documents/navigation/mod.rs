@@ -3,7 +3,6 @@
 use bevy::prelude::*;
 
 pub(super) mod components;
-mod constants;
 mod control;
 mod index;
 mod paint;

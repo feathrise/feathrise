@@ -5,7 +5,7 @@ use crate::resources::SceneEditorViewportState;
 use crate::viewport::placement_move::MoveCamera;
 
 fn front_camera(orthographic: bool, inverse_scale: f32) -> MoveCamera {
-    MoveCamera::new(
+    crate::viewport::placement_move::scene_move_camera(
         &SceneEditorState { orthographic, ..default() },
         &SceneEditorViewportState {
             _image: default(), camera: Entity::PLACEHOLDER,
@@ -37,7 +37,9 @@ fn face_pick_rejects_invisible_geometry_beyond_the_actual_orthographic_far_plane
 
 #[test]
 fn orthographic_clipping_protects_texture_paint_fill_and_sample() -> Result<(), String> {
-    use super::super::{mesh_geometry::native_edit_mesh, paint::raster::{Stroke, unwrapped_boxes}};
+    use super::super::{mesh_geometry::native_edit_mesh, paint::tests::unwrapped_boxes};
+    use feathrise_editor_mesh_model::surface::Stroke;
+    let ops = feathrise_editor_mesh::OPERATIONS.surface;
     use feathrise_editor_animation_model::data::GlbStructure;
     use std::sync::atomic::AtomicBool;
 
@@ -56,18 +58,18 @@ fn orthographic_clipping_protects_texture_paint_fill_and_sample() -> Result<(), 
     // 同一份 GLB、同一屏幕坐标，仅将工作网格沿正交观察方向平移到远面外。
     let mut stroke = Stroke { camera, points: vec![cursor], color: [224, 32, 24], mode: PaintAction::Brush,
         radius: 5., node: 1, expected, mirror: None };
-    let scene = scene.edit_surface_transaction(1, |d| stroke.apply(d, &visible, &cancel))?.unwrap();
-    assert_eq!(stroke.sample(&scene, &visible, &cancel)?, stroke.color);
-    assert!(stroke.sample(&scene, &clipped, &cancel).is_err());
+    let scene = scene.edit_surface_transaction(1, |d| (ops.paint)(&stroke, d, &visible, &cancel))?.unwrap();
+    assert_eq!((ops.sample)(&stroke, &scene, &visible, &cancel)?, stroke.color);
+    assert!((ops.sample)(&stroke, &scene, &clipped, &cancel).is_err());
     stroke.color = [12, 96, 205];
     for mode in [PaintAction::Brush, PaintAction::Fill, PaintAction::Erase] {
         stroke.mode = mode;
         stroke.mirror = Some(Mat4::IDENTITY);
-        let changed = scene.edit_surface_transaction(1, |d| stroke.apply(d, &visible, &cancel))?.unwrap();
+        let changed = scene.edit_surface_transaction(1, |d| (ops.paint)(&stroke, d, &visible, &cancel))?.unwrap();
         let reopened = GlbStructure::from_bytes(&changed.encode()?)?;
         let expected = if mode == PaintAction::Erase { [0; 3] } else { stroke.color };
-        assert_eq!(stroke.sample(&reopened, &visible, &cancel)?, expected);
-        assert!(scene.edit_surface_transaction(1, |d| stroke.apply(d, &clipped, &cancel)).is_err(),
+        assert_eq!((ops.sample)(&stroke, &reopened, &visible, &cancel)?, expected);
+        assert!(scene.edit_surface_transaction(1, |d| (ops.paint)(&stroke, d, &clipped, &cancel)).is_err(),
             "{mode:?} 不得在远面外生成候选，开启镜像也一样");
     }
     Ok(())

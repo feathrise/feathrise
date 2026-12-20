@@ -22,7 +22,7 @@ mod tests {
     use feathrise_editor_mesh::OPERATIONS;
     use crate::{
         authoring::mesh_edit::{
-            geometry::{WorldMesh, selection_center}, native_source::{NativeOrigin, NativeSource},
+            mesh_geometry::{WorldMesh, selection_center}, native_source::{NativeOrigin, NativeSource},
             selection::MeshSelection,
             types::{MeshEditTool, MeshElementKind},
         },
@@ -54,7 +54,7 @@ mod tests {
     }
 
     fn camera() -> MoveCamera {
-        MoveCamera::new(
+        crate::viewport::placement_move::scene_move_camera(
             &SceneEditorState {
                 orthographic: true,
                 ..default()

@@ -1,6 +1,6 @@
 //! 用真实角色夹具确认首笔镜像和撤销，另以一次橡皮擦和连通填充测试图像回读。
 use super::*;
-use crate::authoring::mesh_edit::{PaintAction, paint::raster::Stroke};
+use crate::authoring::mesh_edit::PaintAction;
 use feathrise_editor_animation_model::resources::{Edit, StructureOrigin};
 use std::{fs, io::Write};
 
@@ -33,7 +33,8 @@ fn texture_paint_reloads_mirrored_shirt_undo_and_erase() -> Result<(), String> {
     }
     let _fixture = Fixture(&path);
 
-    author(&path, feathrise_editor_mesh::OPERATIONS.topology)?;
+    let ops = feathrise_editor_mesh::OPERATIONS.surface;
+    author(&path, &feathrise_editor_mesh::OPERATIONS)?;
     let report = verify(&path, false)?;
     assert!(report["painted_texels"].as_u64().unwrap() > 1);
     let allocations = || {
@@ -59,14 +60,14 @@ fn texture_paint_reloads_mirrored_shirt_undo_and_erase() -> Result<(), String> {
         // 从对侧读取，防止只有原笔触生效。抹去一侧后另一侧不变。
         let clicked = stroke.points[0];
         stroke.points = vec![Vec2::new(-clicked.x, clicked.y)];
-        assert_eq!(stroke.sample(draft, &mesh, &cancel)?, THREAD);
+        assert_eq!((ops.sample)(&stroke, draft, &mesh, &cancel)?, THREAD);
         stroke.mirror = None;
         stroke.mode = PaintAction::Erase;
         Ok((stroke, mesh))
     })?;
     let erased = Arc::new(before.edit_structure(|draft| {
-        assert!(stroke.apply(draft, &mesh, &cancel)?);
-        assert_eq!(stroke.sample(draft, &mesh, &cancel)?, [0; 3]);
+        assert!((ops.paint)(&stroke, draft, &mesh, &cancel)?);
+        assert_eq!((ops.sample)(&stroke, draft, &mesh, &cancel)?, [0; 3]);
         Ok(())
     })?);
     let mut restored = erased.save_rebased(&path)?;
@@ -77,7 +78,7 @@ fn texture_paint_reloads_mirrored_shirt_undo_and_erase() -> Result<(), String> {
     };
     edit.apply(&mut restored, false)?;
     assert_eq!(
-        restored.inspect_structure(|d| stroke.sample(d, &mesh, &cancel))?,
+        restored.inspect_structure(|d| (ops.sample)(&stroke, d, &mesh, &cancel))?,
         THREAD
     );
     edit.apply(&mut restored, true)?;
@@ -87,8 +88,8 @@ fn texture_paint_reloads_mirrored_shirt_undo_and_erase() -> Result<(), String> {
         ..stroke
     };
     let filled_doc = restored.edit_structure(|draft| {
-        assert!(filled.apply(draft, &mesh, &cancel)?);
-        assert!(!filled.apply(draft, &mesh, &cancel)?, "重复填充不能增加无效历史");
+        assert!((ops.paint)(&filled, draft, &mesh, &cancel)?);
+        assert!(!(ops.paint)(&filled, draft, &mesh, &cancel)?, "重复填充不能增加无效历史");
         Ok(())
     })?;
     filled_doc.save_rebased(&path)?;
@@ -97,7 +98,7 @@ fn texture_paint_reloads_mirrored_shirt_undo_and_erase() -> Result<(), String> {
     verify(&path, false)?;
     let saved = AnimationDocument::load(&path)?;
     assert_eq!(
-        saved.inspect_structure(|d| filled.sample(d, &mesh, &cancel))?,
+        saved.inspect_structure(|d| (ops.sample)(&filled, d, &mesh, &cancel))?,
         filled.color
     );
     Ok(())

@@ -45,13 +45,13 @@ fn pending_scene_assets_preserve_confirmation_until_escape_focus_or_source_chang
         let confirmed = Vec2::new(0.04, 0.01);
         fixture::step(&mut app, node, confirmed);
         let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
-        assert!(movement.confirm_pending, "收口前的确认必须排队");
-        assert_eq!(movement.last_input.map(|input| input.0), Some(confirmed));
+        assert!(movement.gesture.confirm_pending, "收口前的确认必须排队");
+        assert_eq!(movement.gesture.last_input.map(|input| input.0), Some(confirmed));
         assert_no_extra_history(&app);
 
         fixture::step(&mut app, node, Vec2::new(0.08, 0.03));
         let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
-        assert_eq!(movement.last_input.map(|input| input.0), Some(confirmed), "确认后不能采用更晚的落点");
+        assert_eq!(movement.gesture.last_input.map(|input| input.0), Some(confirmed), "确认后不能采用更晚的落点");
         match cancel {
             0 => app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape),
             1 => app.world_mut().resource_mut::<ProjectionStep>().pause = Some(Projection::Canvas),
@@ -114,7 +114,7 @@ fn start(app: &mut App, node: Entity, point: Vec2) {
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().expect("等待资产时必须保留 G 手势");
     assert!(movement.waiting_source.is_some());
-    assert_eq!(movement.start_cursor, Some(point));
+    assert_eq!(movement.gesture.start_cursor, Some(point));
     assert!(state.jobs.waiting().is_none(), "未收口前不能计算或发布候选");
 }
 
@@ -633,18 +633,18 @@ fn waiting_start_keeps_origin_constraint_and_confirmed_cursor() {
     fixture::step(&mut app, node, confirmed);
     fixture::step(&mut app, node, Vec2::new(0.2, 0.2));
     let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
-    let queued = movement.confirmation.unwrap();
+    let queued = movement.gesture.confirmation.unwrap();
     assert_eq!(queued.cursor, Some(confirmed));
-    assert_eq!(movement.constraint, MoveConstraint::X);
+    assert_eq!(movement.gesture.constraint, MoveConstraint::X);
     assert_no_extra_history(&app);
 
     ready(&mut app);
     fixture::step(&mut app, node, Vec2::new(0.3, 0.3));
     let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
     assert!(movement.waiting_source.is_none());
-    assert_eq!(movement.start_cursor, Some(initial));
-    assert_eq!(movement.last_input.map(|input| input.0), Some(confirmed));
-    assert!(movement.confirm_pending, "确认应等待对应的真实候选，不能直接提交旧网格");
+    assert_eq!(movement.gesture.start_cursor, Some(initial));
+    assert_eq!(movement.gesture.last_input.map(|input| input.0), Some(confirmed));
+    assert!(movement.gesture.confirm_pending, "确认应等待对应的真实候选，不能直接提交旧网格");
     assert_no_extra_history(&app);
 }
 
@@ -700,8 +700,8 @@ fn real_preupdate_asset_write_keeps_g_until_postupdate_flush() {
     fixture::step(&mut app, node, Vec2::new(0.04, 0.0));
     let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
     assert!(movement.waiting_source.is_none(), "PostUpdate 实际冲刷后必须恢复原手势");
-    assert_eq!(movement.start_cursor, Some(Vec2::new(-0.05, 0.0)));
-    assert_eq!(movement.last_input.map(|input| input.0), Some(Vec2::new(0.04, 0.0)));
+    assert_eq!(movement.gesture.start_cursor, Some(Vec2::new(-0.05, 0.0)));
+    assert_eq!(movement.gesture.last_input.map(|input| input.0), Some(Vec2::new(0.04, 0.0)));
 }
 
 #[test]
@@ -824,11 +824,11 @@ fn queued_edge_click_then_transform_uses_the_clicked_edge() {
         fixture::step(&mut app, node, start + Vec2::X * 0.04);
         let state = app.world().resource::<MeshEditState>();
         let movement = state.movement.as_ref().unwrap();
-        assert_eq!(movement.selected_elements, MeshSelection::single(edge));
+        assert_eq!(movement.gesture.selected_elements, MeshSelection::single(edge));
         let mesh = state.world_mesh.as_ref().unwrap();
-        assert_eq!(movement.selected_vertices, mesh.selected_vertices(state.kind, &movement.selected_elements));
-        assert_eq!(state.selected, movement.selected_elements);
-        assert_eq!(movement.start_cursor, Some(start));
+        assert_eq!(movement.gesture.selected_vertices, mesh.selected_vertices(state.kind, &movement.gesture.selected_elements));
+        assert_eq!(state.selected, movement.gesture.selected_elements);
+        assert_eq!(movement.gesture.start_cursor, Some(start));
         assert!(state.waiting_pick.is_none());
     }
 }
@@ -841,12 +841,12 @@ fn same_frame_click_and_g_do_not_treat_the_click_as_confirmation() {
     click(&mut app, node, cursor);
     let state = app.world().resource::<MeshEditState>();
     assert!(state.selected.is_empty());
-    assert!(state.movement.as_ref().unwrap().confirmation.is_none());
+    assert!(state.movement.as_ref().unwrap().gesture.confirmation.is_none());
     ready(&mut app);
     fixture::step(&mut app, node, cursor + Vec2::X * 0.03);
     let state = app.world().resource::<MeshEditState>();
     assert_eq!(state.selected, MeshSelection::single(edge));
-    assert!(!state.movement.as_ref().unwrap().confirm_pending);
+    assert!(!state.movement.as_ref().unwrap().gesture.confirm_pending);
 }
 
 #[test]
@@ -870,10 +870,10 @@ fn quick_shift_clicks_then_g_keep_both_edges_and_the_confirmed_cursor() {
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().unwrap();
     assert_eq!(state.selected, [a, b].into_iter().collect::<MeshSelection>());
-    assert_eq!(movement.selected_elements, state.selected);
-    assert_eq!(movement.constraint, MoveConstraint::X);
-    assert_eq!(movement.last_input.unwrap().0, stop);
-    assert!(movement.confirm_pending);
+    assert_eq!(movement.gesture.selected_elements, state.selected);
+    assert_eq!(movement.gesture.constraint, MoveConstraint::X);
+    assert_eq!(movement.gesture.last_input.unwrap().0, stop);
+    assert!(movement.gesture.confirm_pending);
 }
 
 #[test]
@@ -961,13 +961,13 @@ fn waiting_handle_release_and_escape_do_not_publish_a_transform() {
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     fixture::step(&mut app, node, cursor);
     let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
-    assert!(movement.dragging && movement.waiting_source.is_some());
-    assert!(movement.confirmation.is_none());
+    assert!(movement.gesture.dragging && movement.waiting_source.is_some());
+    assert!(movement.gesture.confirmation.is_none());
     let released = cursor + Vec2::splat(0.01);
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
     fixture::step(&mut app, node, released);
     let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
-    assert_eq!(movement.confirmation.unwrap().cursor, Some(released));
+    assert_eq!(movement.gesture.confirmation.unwrap().cursor, Some(released));
     fixture::step(&mut app, node, released); // 释放后的安静帧不能丢失已排队的确认。
     assert!(app.world().resource::<MeshEditState>().movement.is_some());
     app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
@@ -990,9 +990,9 @@ fn waiting_handle_release_resumes_with_its_original_cursor() {
     fixture::step(&mut app, node, released + Vec2::splat(0.02));
     let movement = app.world().resource::<MeshEditState>().movement.as_ref().unwrap();
     assert!(movement.waiting_source.is_none());
-    assert_eq!(movement.start_cursor, Some(cursor));
-    assert_eq!(movement.last_input.map(|input| input.0), Some(released));
-    assert!(movement.confirm_pending, "释放应等待对应预览，不能采用更晚鼠标位置");
+    assert_eq!(movement.gesture.start_cursor, Some(cursor));
+    assert_eq!(movement.gesture.last_input.map(|input| input.0), Some(released));
+    assert!(movement.gesture.confirm_pending, "释放应等待对应预览，不能采用更晚鼠标位置");
 }
 
 #[test]

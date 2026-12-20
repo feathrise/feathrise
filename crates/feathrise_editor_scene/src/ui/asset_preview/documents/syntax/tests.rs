@@ -1,6 +1,7 @@
 //! 分词、UTF-8范围和文档身份回归；真实字形与输入行为由资产离屏GPU验收覆盖。
 
-use super::{paint::token_at, types::*};
+use super::types::*;
+use feathrise_editor_documents_model::syntax::token_at;
 
 fn tokens(language: Language, source: &str) -> Vec<(String, Kind)> {
     let result = scan(language, source);
@@ -247,7 +248,7 @@ fn late_syntax_identity_rejects_other_paths_generations_and_drafts() {
     use super::super::types::Document;
     let doc = document();
     let original = key("code.rs");
-    assert!(original.current(&doc));
+    assert!(original.current(doc.view_revision()));
     for changed in [
         Document {
             path: "other.rs".into(),
@@ -262,7 +263,7 @@ fn late_syntax_identity_rejects_other_paths_generations_and_drafts() {
             ..doc.clone()
         },
     ] {
-        assert!(!original.current(&changed));
+        assert!(!original.current(changed.view_revision()));
     }
 }
 
@@ -340,100 +341,11 @@ fn invalidated_background_job_keeps_its_slot_then_adopts_only_latest_draft() {
         .as_ref()
         .unwrap();
     let doc = app.world().resource::<DocumentState>().current().unwrap();
-    assert!(result.key.current(doc));
+    assert!(result.key.current(doc.view_revision()));
     assert_eq!(result.tokens, scan(Language::Rust, &doc.source));
     app.world_mut().resource_mut::<DocumentState>().visible = false;
     app.update();
     assert!(app.world().resource::<SyntaxIndex>().result.is_none());
-}
-
-#[test]
-fn extract_colors_original_glyph_indices_and_preserves_native_selection() {
-    use super::{extract::apply, resources::*};
-    use bevy::{
-        ecs::entity::EntityIndexMap,
-        prelude::*,
-        render::sync_world::MainEntity,
-        ui_render::{ExtractedGlyph, ExtractedUiItem, ExtractedUiNode, ExtractedUiNodes},
-    };
-    let source = Entity::from_raw_u32(7).unwrap();
-    let other = Entity::from_raw_u32(8).unwrap();
-    let plain = crate::ui::theme::TEXT_PRIMARY.to_linear();
-    let selected = LinearRgba::WHITE;
-    let main = MainEntity::from(source);
-    let other_main = MainEntity::from(other);
-    let draw = |color| ExtractedUiNode {
-        z_order: 1.0,
-        image: default(),
-        clip: None,
-        item: ExtractedUiItem::Glyphs {
-            glyphs: vec![ExtractedGlyph {
-                color,
-                translation: Vec2::ZERO,
-                rect: Rect::default(),
-            }],
-        },
-        transform: default(),
-    };
-    let shadow = Entity::from_raw_u32(9).unwrap();
-    let first = Entity::from_raw_u32(10).unwrap();
-    let second = Entity::from_raw_u32(11).unwrap();
-    let mut draws = EntityIndexMap::default();
-    draws.insert(shadow, draw(plain));
-    draws.insert(first, draw(plain));
-    draws.insert(second, draw(selected));
-    let mut untouched = EntityIndexMap::default();
-    untouched.insert(first, draw(plain));
-    let mut nodes = ExtractedUiNodes::default();
-    nodes.uinodes.insert(main, (other, draws));
-    nodes.uinodes.insert(other_main, (other, untouched));
-    nodes.changed.insert(main);
-    let paint = SyntaxPaint {
-        visible: Some(VisibleColors {
-            key: GlyphKey {
-                source,
-                syntax: key("code.rs"),
-                generation: None,
-                preview_tick: 0,
-                lines: 0..1,
-                extent: Vec2::ONE,
-                width: 1.0,
-                scale: 1.0,
-                glyphs: 2,
-            },
-            colors: vec![
-                GlyphColor {
-                    glyph: 0,
-                    start: 0,
-                    end: 3,
-                    kind: Kind::Keyword,
-                },
-                GlyphColor {
-                    glyph: 1,
-                    start: 4,
-                    end: 5,
-                    kind: Kind::Number,
-                },
-            ],
-        }),
-        selection: 4..5,
-        selected_color: true,
-    };
-    let mut extraction = SyntaxExtraction { text_start: 1, ..default() };
-    apply(&mut nodes, &paint, &mut extraction);
-    let color = |main: MainEntity, render: Entity| {
-        let ExtractedUiItem::Glyphs { glyphs } = &nodes.uinodes[&main].1[&render].item else {
-            panic!("预期字形绘制项");
-        };
-        glyphs[0].color
-    };
-    assert_eq!(
-        color(main, first),
-        crate::ui::theme::SYNTAX_KEYWORD.to_linear()
-    );
-    assert_eq!(color(main, second), selected);
-    assert_eq!(color(main, shadow), plain);
-    assert_eq!(color(other_main, first), plain);
 }
 
 /// 正式离屏预览/编辑共用断言；只检查字形映射和不变性，不通过另一份Text覆盖输入。
@@ -455,10 +367,10 @@ pub(in super::super) fn gpu_assert_syntax(app: &mut bevy::prelude::App, path: &s
         .result
         .as_ref()
         .expect("后台分词未完成");
-    assert!(index.key.current(doc));
+    assert!(index.key.current(doc.view_revision()));
     let paint = app.world().resource::<SyntaxPaint>();
     let visible = paint.visible.as_ref().expect("当前视区没有原生语法映射");
-    assert!(visible.key.syntax.current(doc));
+    assert!(visible.key.syntax.current(doc.view_revision()));
     assert!(!visible.colors.is_empty(), "可见源码应包含语法颜色");
     let layout = app
         .world()
@@ -528,7 +440,7 @@ pub(in super::super) fn gpu_assert_syntax(app: &mut bevy::prelude::App, path: &s
     } else {
         assert!(
             app.world()
-                .get::<super::components::SyntaxPreview>(visible.key.source)
+                .get::<feathrise_editor_documents_model::visuals::syntax::SyntaxPreview>(visible.key.source)
                 .is_some()
         );
     }
@@ -655,7 +567,7 @@ pub(in super::super) fn gpu_assert_input(
             .as_ref()
             .unwrap()
             .key
-            .current(doc)
+            .current(doc.view_revision())
     );
     assert!(
         app.world()
@@ -665,7 +577,7 @@ pub(in super::super) fn gpu_assert_input(
             .unwrap()
             .key
             .syntax
-            .current(doc)
+            .current(doc.view_revision())
     );
 
     // 原生组件当前没有Undo/Redo接口；删除测试提交后再验证正式保存，不能伪称已验证撤销。

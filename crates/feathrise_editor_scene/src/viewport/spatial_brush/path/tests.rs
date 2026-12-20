@@ -201,7 +201,7 @@ fn editor_path_visible_nodes_are_selectable_without_editing_the_terrain() {
     use bevy::ui::RelativeCursorPosition;
     let (mut app, viewport) = super::super::tests::app();
     let nodes: Arc<[[f32; 3]]> = Arc::from([[2., -1., 2.], [12., -1., 2.]]);
-    let camera = crate::viewport::placement_move::MoveCamera::new(
+    let camera = crate::viewport::placement_move::scene_move_camera(
         app.world().resource::<SceneEditorState>(),
         app.world().resource::<SceneEditorViewportState>(),
         1.,

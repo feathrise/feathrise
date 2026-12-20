@@ -1,6 +1,7 @@
 //! 退化源三角、真实四边面、共享边、拖动预览与过期请求的定向回归。
 
 use super::*;
+use feathrise_editor_mesh::test_support::{build, draw, select};
 use feathrise_editor_animation_model::data::{EditFace, MeshEditingData};
 
 fn fixture() -> (WorldMesh, Layout, Request) {
@@ -12,7 +13,7 @@ fn fixture() -> (WorldMesh, Layout, Request) {
         seams: vec![(0, 3)], ..default()
     };
     let mesh = super::super::mesh_geometry::native_edit_mesh(&parts, None, Mat4::IDENTITY, Arc::new(editing)).unwrap();
-    let layout = Layout::build(&mesh, vec![Some(uv)], vec![vec![(0, 0)], vec![(0, 1), (0, 2), (0, 3)]],
+    let layout = build(&mesh, vec![Some(uv)], vec![vec![(0, 0)], vec![(0, 1), (0, 2), (0, 3)]],
         &AtomicBool::new(false)).unwrap();
     let input = Request { selected: default(), edges: default(), mode: UvMode::Island, camera: None,
         offset: Vec2::ZERO, marquee: None, pick: None, gesture: None, size: 128, radius: 0.025, checking: false, graph: default() };
@@ -23,26 +24,26 @@ fn fixture() -> (WorldMesh, Layout, Request) {
 fn pick_uses_source_corners_skips_diagonal_and_toggles_whole_islands() {
     let (mesh, layout, mut input) = fixture();
     assert_eq!(layout.count, 1);
-    let select = |input: &Request, mode, a, b, extend| {
+    let pick = |input: &Request, mode, a, b, extend| {
         let mut view = UvViewport::default();
         view.mode = mode;
         view.bind(layout.fitted, layout.count);
         view.pick(layout.fitted.project(a).as_vec2(), layout.fitted.project(b).as_vec2(), extend);
-        pick::select(&layout, &mesh, layout.fitted, input, view.pending().unwrap(), &AtomicBool::new(false)).unwrap()
+        select(&layout, &mesh, layout.fitted, input, view.pending().unwrap(), &AtomicBool::new(false)).unwrap()
     };
     let center = Vec2::new(0.3, 0.5);
-    assert!(select(&input, UvMode::Edge, center, center, false).is_empty());
+    assert!(pick(&input, UvMode::Edge, center, center, false).is_empty());
     let seam = Vec2::new(0.3, 0.1);
-    assert_eq!(select(&input, UvMode::Edge, seam, seam, false), layout.seams);
+    assert_eq!(pick(&input, UvMode::Edge, seam, seam, false), layout.seams);
     for point in [Vec2::new(0.4, 0.25), Vec2::new(0.2, 0.8)] {
-        assert_eq!(select(&input, UvMode::Face, point, point, false), MeshSelection::single(0));
+        assert_eq!(pick(&input, UvMode::Face, point, point, false), MeshSelection::single(0));
     }
     let (min, max) = (Vec2::new(0.64, 0.45), Vec2::new(0.74, 0.55));
-    assert_eq!(select(&input, UvMode::Face, min, max, false), MeshSelection::single(1));
+    assert_eq!(pick(&input, UvMode::Face, min, max, false), MeshSelection::single(1));
     input.selected = MeshSelection::single(0);
-    input.selected = select(&input, UvMode::Island, min, max, true);
+    input.selected = pick(&input, UvMode::Island, min, max, true);
     assert_eq!(input.selected, MeshSelection::all(2));
-    assert!(select(&input, UvMode::Island, center, center, true).is_empty());
+    assert!(pick(&input, UvMode::Island, center, center, true).is_empty());
 }
 
 #[test]
@@ -67,7 +68,7 @@ fn zoom_keeps_anchor_pan_and_drag_use_the_same_uv_scale() {
 fn offset_affects_only_selected_faces_and_extreme_zoom_stays_in_bounds() {
     let (mesh, layout, mut input) = fixture();
     input.selected = MeshSelection::single(0);
-    let render = |input: &Request, camera| draw::draw(&layout, &mesh, camera, input, None, &AtomicBool::new(false))
+    let render = |input: &Request, camera| draw(&layout, &mesh, camera, input, None, &AtomicBool::new(false))
         .unwrap().data.unwrap();
     let before = render(&input, layout.fitted);
     input.offset = Vec2::new(-0.45, 0.);
@@ -78,7 +79,7 @@ fn offset_affects_only_selected_faces_and_extreme_zoom_stays_in_bounds() {
     let magnified = render(&input, Projection { center: DVec2::splat(0.5), scale: 1e30 });
     assert_eq!(magnified.len(), 128 * 128 * 4);
     assert!(magnified.chunks_exact(4).all(|p| p[3] == 255));
-    assert!(draw::draw(&layout, &mesh, layout.fitted, &input, None, &AtomicBool::new(true)).is_err());
+    assert!(draw(&layout, &mesh, layout.fitted, &input, None, &AtomicBool::new(true)).is_err());
 }
 
 #[test]
@@ -177,7 +178,7 @@ fn restarted_drag_rejects_a_late_image_of_the_cancelled_gesture() {
     view.begin_drag();
     let next = Request { gesture: Some(view.ticket), offset: -Vec2::X * 0.2, ..old.clone() };
     assert!(cache.prepare_input(&next));
-    let image = draw::draw(&layout, &mesh, layout.fitted, &old, None, &AtomicBool::new(false)).unwrap();
+    let image = draw(&layout, &mesh, layout.fitted, &old, None, &AtomicBool::new(false)).unwrap();
     let mut images = Assets::<Image>::default();
     cache.adopt(&mut state, &mut images, &next, Ok(Frame { image, layout: None, report: None, rendered: old }));
     assert_eq!(cache.image, Handle::default());

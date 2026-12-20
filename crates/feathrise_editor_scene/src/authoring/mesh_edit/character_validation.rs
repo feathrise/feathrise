@@ -3,8 +3,8 @@
 use super::{
     selection::MeshSelection,
     mesh_geometry::{WorldMesh, native_edit_mesh},
-    paint::raster::Stroke,
 };
+use feathrise_editor_mesh_model::{MeshOperations, surface::Stroke};
 use crate::{authoring::source_glbs, ui::terrain_objects::tree_shape_target};
 use bevy::prelude::*;
 use feathrise_editor_animation_model::data::{
@@ -53,7 +53,7 @@ fn change_ring(
     Ok(())
 }
 
-fn model(ops: &feathrise_editor_mesh_model::TopologyOperations, document: &mut GlbStructure) -> Result<(), String> {
+fn model(ops: &MeshOperations, document: &mut GlbStructure) -> Result<(), String> {
     let parent = document.ensure_scene_zero()?;
     if !document.children(parent)?.is_empty() { return Err("只能从空 GLB 开始制作人物".into()); }
     source_glbs::append_primitive(document, parent, tree_shape_target(false)?, Vec3::ZERO)?;
@@ -80,7 +80,7 @@ fn model(ops: &feathrise_editor_mesh_model::TopologyOperations, document: &mut G
         let parts = [document.primitive_geometry(id, 0)?];
         let work = native_edit_mesh(&parts, None, Mat4::IDENTITY, Default::default())?;
         let result = match operation {
-            Cut(axis, offset) => (ops.knife)(&parts, &work, Mat4::IDENTITY, axis * offset, axis, None, &Default::default()),
+            Cut(axis, offset) => (ops.topology.knife)(&parts, &work, Mat4::IDENTITY, axis * offset, axis, None, &Default::default()),
             Extrude(_, _, distance) | Legs(_, distance) => {
                 let selected: MeshSelection = work.source_faces().iter().enumerate()
                     .filter_map(|(i, face)| {
@@ -95,7 +95,7 @@ fn model(ops: &feathrise_editor_mesh_model::TopologyOperations, document: &mut G
                         (on_cap && (!matches!(operation, Legs(..)) || points.iter().all(|p| p.x.signum() == points[0].x.signum()))).then_some(i)
                     }).collect();
                 if selected.len() < 2 { return Err(format!("第 {step} 步未选中完整截面")); }
-                (ops.extrude)(&parts, &work, Mat4::IDENTITY, &selected, distance, None, &Default::default())
+                (ops.topology.extrude)(&parts, &work, Mat4::IDENTITY, &selected, distance, None, &Default::default())
             }
         }.map_err(|e| format!("第 {step} 步建模失败，{e}"))?.ok_or("拓扑操作无变化")?;
         let part = &result.primitives[0];
@@ -137,10 +137,10 @@ fn model(ops: &feathrise_editor_mesh_model::TopologyOperations, document: &mut G
     })?;
     let pants = faces(document, &|_| true)?;
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    document.edit_mesh_surface(id, mesh, &pants, super::material_nodes::Graph::trousers()?.bake(&cancel)?)?;
+    document.edit_mesh_surface(id, mesh, &pants, (ops.surface.bake)(&super::material_nodes::Graph::trousers()?, &cancel)?)?;
     // 在衣襟上画一对金线。按建模视口投射真实三维笔触，校验分材质后仍使用原始面角。
     let (stroke, picked) = shirt(document, id, mesh, BLOCK_SEAM)?;
-    if !stroke.apply(document, &picked, &cancel)? || stroke.sample(document, &picked, &cancel)? != THREAD {
+    if !(ops.surface.paint)(&stroke, document, &picked, &cancel)? || (ops.surface.sample)(&stroke, document, &picked, &cancel)? != THREAD {
         return Err("角色衣襟未写入画笔颜色".into());
     }
     Ok(())
@@ -188,7 +188,7 @@ fn shirt(document: &GlbStructure, id: usize, mesh: usize, seam: [(f32, f32); 4])
     Ok((stroke, editable(document, id)?))
 }
 
-pub(crate) fn author(path: &Path, ops: &feathrise_editor_mesh_model::TopologyOperations) -> Result<(), String> {
+pub(crate) fn author(path: &Path, ops: &MeshOperations) -> Result<(), String> {
     let empty = AnimationDocument::load(path)?;
     let model = empty.edit_structure(|doc| model(ops, doc))?;
     model.save_rebased(path)?;

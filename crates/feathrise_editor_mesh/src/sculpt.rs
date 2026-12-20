@@ -193,3 +193,17 @@ mod tests {
         assert!(validate_displacement(&original, &mesh(Vec3::X), &Default::default()).is_err());
     }
 }
+
+#[cfg(test)]
+mod gesture_tests {
+    use feathrise_editor_mesh_model::{tools::{SculptAction, SculptBrush}, brush::SculptTip};
+
+    #[test]
+    fn modifiers_are_frozen_for_the_whole_stroke() {
+        let mut brush = SculptBrush::default();
+        brush.adjust(SculptAction::Toggle);
+        assert_eq!(brush.freeze(true, false).active, Some(SculptTip::Lower));
+        assert_eq!(brush.freeze(true, true).active, Some(SculptTip::Smooth));
+        assert_eq!(brush.active, Some(SculptTip::Raise));
+    }
+}

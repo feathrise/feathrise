@@ -3,6 +3,7 @@
 use super::*;
 use crate::{components::SceneEditorViewport, viewport::placement_move::{LightHandle, MoveHandle, PlacementMoveState, validation_drag_points}};
 use feathrise_scene_content::ScenePlacementRecord;
+use crate::ui::placement_transform::LightField;
 
 #[derive(Resource)]
 struct Stroke {
@@ -43,7 +44,7 @@ fn points(world: &mut World, handle: LightHandle, goal: f32) -> Option<(Vec2, Ve
 }
 
 fn input_shows(world: &mut World, handle: LightHandle, expected: f32) -> bool {
-    let field = Field::Light(handle.field());
+    let field = Field::Light(handle.into());
     world.query::<(&Field, &NumericInputValue)>().iter(world).any(|(f, value)| *f == field &&
         matches!(value.0, NumericValue::F32(actual) if (actual - expected).abs() < 0.08))
 }
@@ -79,7 +80,7 @@ pub(super) fn advance(world: &mut World, kind: Kind, index: usize, phase: u8, re
     let stroke = world.resource::<Stroke>();
     let (window, start, end) = (stroke.window, stroke.start, stroke.end);
     let id = stroke.before.id.clone();
-    let before = handle.value(&stroke.before).ok_or("拖动前缺少光学值")?;
+    let before = LightField::from(handle).value(&stroke.before).ok_or("拖动前缺少光学值")?;
     let session = world.resource::<EditorAuthoringSession>();
     match phase {
         1 => {
@@ -105,7 +106,7 @@ pub(super) fn advance(world: &mut World, kind: Kind, index: usize, phase: u8, re
                 return Err(format!("{handle:?} 拖动期间提前改写了作者草稿或修订"));
             }
             let movement = world.resource::<PlacementMoveState>();
-            let preview = movement.light_preview(scene, &id).and_then(|record| handle.value(record));
+            let preview = movement.light_preview(scene, &id).and_then(|record| LightField::from(handle).value(record));
             if !movement.owns_mouse() || movement.active_or_hovered_handle() != Some(MoveHandle::Light(handle)) || preview.is_none() {
                 return Err(format!("{id} 的 {handle:?} 在松手前丢失了鼠标或临时光域"));
             }
@@ -123,7 +124,7 @@ pub(super) fn advance(world: &mut World, kind: Kind, index: usize, phase: u8, re
         4..=6 => {
             if session.revision == *revision { return Ok(Step::Handles(index, phase)); }
             let expected = if phase == 5 { before } else { goal };
-            if session.revision != revision.wrapping_add(1) || !handle.value(selected(world)?).is_some_and(|v| (v - expected).abs() < 0.08) {
+            if session.revision != revision.wrapping_add(1) || !LightField::from(handle).value(selected(world)?).is_some_and(|v| (v - expected).abs() < 0.08) {
                 return Err(format!("{handle:?} 松手、撤销或重做未形成单笔作者历史"));
             }
             if !input_shows(world, handle, expected) || !scene_light_shows(world, &id, handle, expected) { return Ok(Step::Handles(index, phase)); }

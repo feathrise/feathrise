@@ -97,6 +97,26 @@ fn feedback_keeps_written_catalog_pending_and_only_original_adoption_publishes_s
 }
 
 #[test]
+fn failed_vegetation_delete_adoption_cancels_queued_scene_switch_without_releasing_the_target() {
+    let mut app = asset_app();
+    app.insert_resource(EditorAuthoringSession { vegetation_preset_delete: Some("tree".into()), ..default() });
+    let world = app.world_mut();
+    let mut registry = world.resource_mut::<VegetationPresetRegistry>();
+    registry.revision = 1;
+    registry.last_error = Some("目录错误".into());
+    world.resource_mut::<VegetationPresetEditorState>().adoption = Some(CatalogAdoption {
+        baseline_revision: 1, preset_id: "tree".into(), deleted: true, tab_id: None,
+        message: "植被预设已删除".into(),
+    });
+    world.resource_mut::<SceneEditorState>().pending_scene_transition =
+        Some(feathrise_scene_content::SceneId::parse("NEXT-MAP").unwrap());
+    world.run_system_once(poll_catalog_write).unwrap();
+    assert!(world.resource::<SceneEditorState>().pending_scene_transition.is_none());
+    assert!(world.resource::<EditorAuthoringSession>().preset_delete_pending());
+    assert!(world.resource::<VegetationPresetEditorState>().adoption.is_some());
+}
+
+#[test]
 fn feedback_marks_original_target_mismatch_but_not_preset_delete_or_inspection() {
     let mut app = asset_app();
     app.world_mut()

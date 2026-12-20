@@ -9,7 +9,7 @@ use crate::{
     components::SceneEditorViewport,
     resources::{SceneEditorNumericScrubMouseGuard, SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     types::EditorTool,
-    viewport::placement_move::MoveCamera,
+    viewport::placement_move::scene_move_camera,
 };
 
 pub(crate) fn is_cuboid_selection(editor: &SceneEditorState) -> bool {
@@ -155,7 +155,7 @@ pub(super) fn update_preview(
             return None;
         }
         if work_plane_is_available(&session) {
-            let ray = MoveCamera::new(&editor, viewport, node.inverse_scale_factor())?
+            let ray = scene_move_camera(&editor, viewport, node.inverse_scale_factor())?
                 .ray(cursor.normalized?)?;
             let point = plane_hit(ray)?;
             let snap = settings.editor_snapping.translation_snap(

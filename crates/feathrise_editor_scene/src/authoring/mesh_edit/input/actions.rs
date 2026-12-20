@@ -27,7 +27,7 @@ impl Interaction<'_, '_, '_> {
         if let Some(action @ (MeshEditAction::Surface(_) | MeshEditAction::Modifier(_))) = request {
             editor.status = match action {
                 MeshEditAction::Modifier(edit) => state.modifier_action(self.ops.topology, edit, session, native.documents.as_deref()),
-                MeshEditAction::Surface(edit) => state.surface_action(edit, None, session, native.documents.as_deref(),
+                MeshEditAction::Surface(edit) => state.surface_action(self.ops.surface, edit, None, session, native.documents.as_deref(),
                     native.files.as_deref_mut()).map(String::from),
                 _ => unreachable!(),
             }.unwrap_or_else(|reason| reason);
@@ -65,7 +65,7 @@ impl Interaction<'_, '_, '_> {
             || pointer_over_viewport && press_cursor.is_some() && !release_was_captured)
         {
 
-            let result = state.paint_pointer(mouse, press_cursor, cursor.filter(|_| pointer_over_viewport), camera,
+            let result = state.paint_pointer(self.ops.surface, mouse, press_cursor, cursor.filter(|_| pointer_over_viewport), camera,
                 session, native.documents.as_deref());
             match result {
                 Ok(Some(message)) => editor.status = message.into(),
@@ -209,33 +209,35 @@ impl Interaction<'_, '_, '_> {
         let mut movement = ElementMove {
             preview: before.clone(),
             before,
-            selected_vertices: mask,
-            selected_elements: state.selected.clone(),
-            symmetry_x: state.symmetry_x,
-            proportional: state.proportional,
-            origin,
-            start_cursor: if stroke.is_some() { press_cursor } else { cursor.filter(|_| pointer_over_viewport) },
-            camera,
-            constraint: MoveConstraint::View,
-            handle: None,
-            tool: MeshEditTool::Select,
-            topology: Some(operation),
-            parameter: None,
-            dragging: stroke.is_some(),
-            valid: false,
-            snapping,
+            gesture: Gesture {
+                selected_vertices: mask,
+                selected_elements: state.selected.clone(),
+                symmetry_x: state.symmetry_x,
+                proportional: state.proportional,
+                origin,
+                start_cursor: if stroke.is_some() { press_cursor } else { cursor.filter(|_| pointer_over_viewport) },
+                camera,
+                constraint: MoveConstraint::View,
+                handle: None,
+                tool: MeshEditTool::Select,
+                topology: Some(operation),
+                parameter: None,
+                dragging: stroke.is_some(),
+                valid: false,
+                snapping,
+                last_input: None,
+                confirm_pending: false,
+                confirmation: stroke.and(quick_release),
+            },
             visual_mesh: None,
             visual_origin: None,
             result_selection: None,
             surface_ticket: 0,
-            last_input: None,
-            confirm_pending: false,
-            confirmation: stroke.and(quick_release),
             waiting_source: None,
         };
         if matches!(operation, TopologyOperation::Subdivide(_) | TopologyOperation::JoinTriangles(_)) {
             editor.status = super::motion::refresh_topology(ops.topology, &mut movement, operation, &mesh, state, world, session);
-            if !movement.valid && state.jobs.waiting().is_none() {
+            if !movement.gesture.valid && state.jobs.waiting().is_none() {
                 state.release_capture = true;
                 return;
             }

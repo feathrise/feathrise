@@ -1,5 +1,7 @@
 //! 地形植被的作者画布编译与贡献查询契约。预设交互、选区和画布会话由各自的编辑器持有。
 
+pub mod preset;
+
 use bevy::prelude::{Resource, Vec2};
 use feathrise_scene_content::SceneVegetationAsset;
 use std::collections::{BTreeMap, BTreeSet}; // 正式输出、非零身份和冲突图按稳定ID保存，结果采用顺序确定。
@@ -41,9 +43,22 @@ pub struct CompiledVegetation {
     pub conflicts: BTreeMap<String, CompiledDensityImage>,
 }
 
-/// 只在后台使用。整图编译和单点拾取共用组竞争、跨组覆盖与重采样规则。
+/// 规则圆刷已按当前地形变换裁剪，前值差分由原笔划或跨画布事务持有。
+pub struct DensityBrush<'a> {
+    pub density: &'a mut [u8],
+    pub width: u32,
+    pub bounds: crate::layers::BrushBounds,
+    pub radius: f32,
+    pub erase: bool,
+    pub amount: f32,
+    pub flow_exposure: f32,
+    pub before: &'a mut BTreeMap<usize, u8>,
+}
+
+/// 局部笔刷只操作已裁剪的范围。整图编译和单点拾取在后台共用竞争、覆盖与重采样规则。
 #[derive(Resource, Clone, Copy)]
 pub struct VegetationCompiler {
+    pub paint: fn(DensityBrush<'_>) -> bool,
     pub compile: fn(&SceneVegetationAsset, &BTreeMap<String, Arc<Vec<u8>>>, [f32; 2], [f32; 2])
         -> Result<CompiledVegetation, String>,
     pub contributors: fn(&SceneVegetationAsset, &BTreeMap<String, Arc<Vec<u8>>>, [f32; 2], [f32; 2], Vec2)

@@ -14,27 +14,31 @@ use feathrise_scene_content::{
     SurfacePresetRegistry, authoring_io::{bytes_hash, read_json_file},
 };
 use sha2::{Digest, Sha256};
+use feathrise_editor_assets::preset_catalog::PresetCatalog;
 use feathrise_editor_assets::files::{read_scene_catalog, read_scene_manifest_for_reference_check, scene_terrain_document_paths};
 
 use super::types::{
     SurfaceCatalogAdoption, SurfaceCatalogWriteResult, SurfaceDraftMode, SurfacePresetEditorState,
 };
 use crate::helpers::{
-    Rgba8ArrayKind, commit_owned_files, encode_rgba8_array, safe_asset_path, workspace_asset_root,
+    Rgba8ArrayKind, encode_rgba8_array, safe_asset_path, workspace_asset_root,
 };
 use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_surface_model::{host::SurfaceEditorHost, system_params::*};
 
-#[derive(Clone, Debug)]
-enum SurfaceCatalogMutation {
-    Upsert {
-        original_id: Option<String>,
-        descriptor: SurfacePresetDescriptor,
-    },
-    Delete {
-        id: String,
-    },
-}
+type SurfaceCatalogMutation = feathrise_editor_core::preset_catalog::CatalogMutation<SurfacePresetDescriptor>;
+
+const CATALOG: PresetCatalog<SurfacePresetCatalogAsset, SurfacePresetDescriptor> = PresetCatalog {
+    kind: "地表预设",
+    path: SURFACE_PRESET_CATALOG_ASSET_PATH,
+    entries: |catalog| &mut catalog.presets,
+    id: |preset| &preset.id,
+    label: |preset| &preset.label,
+    validate: |catalog| ResolvedSurfacePresetCatalog::build(catalog).map(|_| ()),
+    same: PartialEq::eq,
+    validate_edit: None,
+    references: scan_scene_references,
+};
 
 /// 公共保存与工程保存全部通过这一个入口冻结地表文档，再交给原后台事务。
 pub(super) fn save_draft(
@@ -67,7 +71,7 @@ fn start_upsert(
         descriptor,
     };
     let baseline = baseline_catalog(registry);
-    mutate_catalog(baseline.clone(), &mutation)?; // 提前验证结构；贴图校验与烘焙都留在后台。
+    CATALOG.mutate(baseline.clone(), &mutation)?; // 提前验证结构；贴图校验与烘焙都留在后台。
     let baseline_revision = registry.revision;
     let root = workspace_asset_root();
     state.status = "正在后台校验贴图并保存地表预设…".to_owned();
@@ -153,42 +157,6 @@ fn baseline_catalog(registry: &SurfacePresetRegistry) -> SurfacePresetCatalogAss
     }
 }
 
-fn mutate_catalog(
-    mut catalog: SurfacePresetCatalogAsset,
-    mutation: &SurfaceCatalogMutation,
-) -> Result<SurfacePresetCatalogAsset, String> {
-    match mutation {
-        SurfaceCatalogMutation::Upsert {
-            original_id: None,
-            descriptor,
-        } => catalog.presets.push(descriptor.clone()),
-        SurfaceCatalogMutation::Upsert {
-            original_id: Some(original_id),
-            descriptor,
-        } => {
-            let existing = catalog
-                .presets
-                .iter_mut()
-                .find(|preset| preset.id == *original_id)
-                .ok_or_else(|| format!("待编辑地表预设{original_id}已不存在"))?;
-            if descriptor.id != existing.id {
-                return Err("编辑不能修改稳定 ID；场景始终按该身份引用预设".to_owned());
-            }
-            *existing = descriptor.clone();
-        }
-        SurfaceCatalogMutation::Delete { id } => {
-            let index = catalog
-                .presets
-                .iter()
-                .position(|preset| preset.id == *id)
-                .ok_or_else(|| format!("待删除地表预设{id}已不存在"))?;
-            catalog.presets.remove(index);
-        }
-    }
-    ResolvedSurfacePresetCatalog::build(&catalog)?;
-    Ok(catalog)
-}
-
 fn write_catalog_transaction(
     root: PathBuf,
     baseline: SurfacePresetCatalogAsset,
@@ -196,45 +164,15 @@ fn write_catalog_transaction(
     baseline_revision: u64,
     tab_id: Option<u64>,
 ) -> Result<SurfaceCatalogWriteResult, String> {
-    // 与场景保存共用资产根作者锁，保护磁盘基线比较、引用扫描和发布的完整区间。
-    let _author_lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?;
-    let catalog_path = safe_asset_path(&root, SURFACE_PRESET_CATALOG_ASSET_PATH)?;
-    let bytes = std::fs::read(&catalog_path)
-        .map_err(|error| format!("读取地表预设目录{}失败：{error}", catalog_path.display()))?;
-    let disk: SurfacePresetCatalogAsset = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("解析地表预设目录{}失败：{error}", catalog_path.display()))?;
-    ResolvedSurfacePresetCatalog::build(&disk)?;
-    if disk != baseline {
-        return Err("地表预设目录已被外部修改；已拒绝覆盖，请等待热加载后重试".to_owned());
-    }
-    if let SurfaceCatalogMutation::Delete { id } = &mutation {
-        let preset = disk
-            .presets
-            .iter()
-            .find(|preset| preset.id == *id)
-            .ok_or_else(|| format!("待删除地表预设{id}已不存在"))?;
-        let references = scan_scene_references(&root, preset)?;
-        if !references.is_empty() {
-            return Err(format!(
-                "不能删除地表预设{}：仍被{}引用",
-                preset.label,
-                references.join("、")
-            ));
+    // 公共事务在作者锁内核对磁盘和引用，数组与烘焙回执先写，目录最后切换。
+    CATALOG.publish(&root, &baseline, &mutation, |updated| {
+        // 纯参数调整复用已证实的数组，未改动草稿的显式保存仍允许重建贴图。
+        if *updated != baseline && bake_receipt::can_reuse(&root, &baseline, updated) {
+            Ok(Vec::new())
+        } else {
+            prepare_baked_arrays(&root, updated)
         }
-    }
-    let mut updated = mutate_catalog(disk, &mutation)?;
-    // 纯参数变更复用已证实的数组。草稿未改时，显式保存仍可手动重建派生贴图。
-    let mut files = if updated != baseline && bake_receipt::can_reuse(&root, &baseline, &updated) {
-        Vec::new()
-    } else {
-        prepare_baked_arrays(&root, &mut updated)?
-    };
-    let mut catalog_bytes = serde_json::to_vec_pretty(&updated)
-        .map_err(|error| format!("序列化地表预设目录失败：{error}"))?;
-    catalog_bytes.push(b'\n');
-    // 完整烘焙时数组和回执先发布，目录始终最后切换。失败由原公共事务回滚。
-    files.push((catalog_path, catalog_bytes));
-    commit_owned_files(files)?;
+    })?;
     #[cfg(feature = "validation")]
     let published_at = std::time::Instant::now(); // 计时以目录文件真正发布成功为界。
     let (preset_id, deleted, message) = match mutation {
@@ -900,7 +838,7 @@ mod tests {
         let mut renamed = preset("other");
         renamed.label = "新名称".to_owned();
         assert!(
-            mutate_catalog(
+            CATALOG.mutate(
                 catalog(vec![preset("soil")]),
                 &SurfaceCatalogMutation::Upsert {
                     original_id: Some("soil".to_owned()),
@@ -921,7 +859,7 @@ mod tests {
         let mutation = SurfaceCatalogMutation::Delete { id: "soil".into() };
 
         // 空目录是新工程的有效格式。删除事务还须满足正式派生数组的发布条件。
-        assert!(mutate_catalog(baseline.clone(), &mutation).unwrap().presets.is_empty());
+        assert!(CATALOG.mutate(baseline.clone(), &mutation).unwrap().presets.is_empty());
         let error = write_catalog_transaction(root.0.clone(), baseline, mutation, 1, None)
             .err().expect("真实删除事务不能发布零切片派生数组");
         assert!(error.contains("纹理数组至少需要一个切片"), "{error}");

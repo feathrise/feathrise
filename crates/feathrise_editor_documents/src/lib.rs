@@ -22,10 +22,12 @@ mod minimap;
 mod navigation;
 mod scene;
 mod search;
+mod visuals;
 pub struct DocumentsEditorPlugin;
 impl Plugin for DocumentsEditorPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(scenes()).insert_resource(content_operations());
+        visuals::install(app);
     }
 }
 /// 测试与根程序共用实际工厂，所有返回场景保留原字体依赖注册和实体树。

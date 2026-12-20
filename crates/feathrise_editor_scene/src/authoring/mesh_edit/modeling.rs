@@ -1,10 +1,9 @@
 //! 角色建模共用的只读网格分析、选区定位与精确微调。解析和遍历只在有界队列中执行。
 use super::{
-    MeshEditAction, MeshEditState, MeshElementKind, MeshIssue, ShapeEdit,
-    jobs::{JobKind, Prepared}, mesh_geometry::WorldMesh, operation_preview, quality,
-    selection_geometry::{SelectionGeometry, SelectionInput}, types::{ElementMove, TopologyOperation},
+    MeshEditState, MeshElementKind, MeshIssue,
+    jobs::{JobKind, Prepared}, mesh_geometry::WorldMesh, quality,
+    selection_geometry::{SelectionGeometry, SelectionInput},
 };
-use bevy::math::Vec2;
 use std::sync::{Arc, Weak};
 
 pub(super) struct Inspection {
@@ -77,37 +76,8 @@ impl MeshEditState {
     /// 按钮与当前指针预览使用相同的实际参数，单位转换只发生在显示和微调时。
     pub(crate) fn adjustment(&self) -> Option<(bool, f32, bool)> {
         let movement = self.movement.as_ref()?;
-        if movement.confirm_pending { return None; }
-        let (slide, value) = movement.adjustment()?;
-        Some((slide, value, movement.parameter.is_some()))
-    }
-}
-
-impl ElementMove {
-    fn adjustment(&self) -> Option<(bool, f32)> {
-        let (cursor, control) = self.last_input.map_or((Vec2::ZERO, false), |(p, c, _)| (p, c));
-        match self.topology? {
-            TopologyOperation::Slide => Some((true, operation_preview::slide_factor(self, cursor, control))),
-            TopologyOperation::Shape(ShapeEdit::MergeByDistance) =>
-                Some((false, operation_preview::merge_distance(self, cursor, control).unwrap_or_default())),
-            _ => None,
-        }
-    }
-
-    pub(super) fn adjust_parameter(&mut self, request: Option<MeshEditAction>) {
-        if self.confirm_pending { return; }
-        match request {
-            Some(MeshEditAction::AdjustParameter(step)) => {
-                let Some((slide, value)) = self.adjustment() else { return; };
-                // 指针可在网格外操作工具栏。按按钮时锁定数值，避免移向「确认」又改变距离。
-                let unit = if slide { 100. } else { 10000. };
-                let ticks = (value * unit).round() + f32::from(step);
-                self.parameter = Some(if slide { ticks.clamp(-99., 99.) } else { ticks.max(0.) } / unit);
-            }
-            Some(MeshEditAction::PointerParameter) if self.parameter.take().is_some() => self.start_cursor = None,
-            _ => return,
-        }
-        self.last_input = None;
-        self.valid = false;
+        if movement.gesture.confirm_pending { return None; }
+        let (slide, value) = movement.gesture.adjustment()?;
+        Some((slide, value, movement.gesture.parameter.is_some()))
     }
 }

@@ -5,11 +5,9 @@ use crate::ui::theme as colors;
 use bevy::prelude::*;
 use bevy::text::LineHeight;
 use bevy::ui::{FocusPolicy, RelativeCursorPosition};
-use feathrise_scene_content::VegetationPresetDescriptor;
 
-use super::super::fields::field_value;
 use super::super::types::{
-    PresetEditorAction, PresetEditorButton, PresetEditorFieldButton, PresetEditorFieldText,
+    PresetDraft, PresetEditorAction, PresetEditorButton, PresetEditorFieldButton, PresetEditorFieldText,
     PresetField, PresetNotesScroll,
 };
 use super::widgets::text_font;
@@ -35,7 +33,7 @@ fn notes_control_node() -> Node {
 pub(super) fn spawn_notes(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
-    descriptor: &VegetationPresetDescriptor,
+    draft: &PresetDraft,
 ) {
     parent
         .spawn(Node {
@@ -82,7 +80,7 @@ pub(super) fn spawn_notes(
                     PresetNotesScroll,
                     RelativeCursorPosition::default(),
                     super::super::interaction::text_bundle(
-                        &field_value(descriptor, PresetField::Notes).unwrap_or_default(),
+                        &draft.value(PresetField::Notes).unwrap_or_default(),
                         PresetField::Notes,
                     ),
                     text_font(font, 11.0),

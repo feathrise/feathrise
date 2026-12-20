@@ -1,0 +1,11 @@
+# 建筑、院落编辑的输入和结果契约。
+[package]
+name = "feathrise_editor_building_model"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_scene_content = { workspace = true }

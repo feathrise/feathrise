@@ -130,7 +130,7 @@ fn sculpt_drag_uses_visible_mask_cancels_and_commits_once_on_release() {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             fixture::step(&mut app, node, start);
-            if app.world().resource::<MeshEditState>().movement.as_ref().is_some_and(|m| m.valid) { break; }
+            if app.world().resource::<MeshEditState>().movement.as_ref().is_some_and(|m| m.gesture.valid) { break; }
             assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
             std::thread::yield_now();
         }

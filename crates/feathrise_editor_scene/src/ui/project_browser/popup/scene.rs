@@ -4,7 +4,7 @@ use super::{Choices, FileActivationOption, FileActivationTrigger, PopupKind, Pro
 use crate::{
     asset_catalog::{AssetTypeFilter, EditorAssetCatalog},
     components::{AssetRowBinding, SceneEditorRoot},
-    ui::{asset_preview::PickProjectAnimationClip, continuous_list::content_height, menu_style::anchored_dropdown_rect as menu_rect, project_browser::{ProjectBrowserState, filter}, scene::FONT_PATH, theme as colors},
+    ui::{asset_preview::PickProjectAnimationClip, continuous_list::content_height, menu_style::anchored_dropdown_rect as menu_rect, project_browser::ProjectBrowserState, scene::FONT_PATH, theme as colors},
 };
 use bevy::{prelude::*, text::FontSourceTemplate, ui::{FocusPolicy, RelativeCursorPosition}};
 use feathrise_editor_core::{AssetBrowserViewMode, EditorSettings, ProjectInputSettings};
@@ -74,7 +74,7 @@ pub(in crate::ui::project_browser) fn mount(
                                 viewport.spawn((ChoiceContent, Node {
                                     width: percent(100), height: px(0), flex_shrink: 0.0, ..default()
                                 })).with_children(|content| {
-                                    for kind in filter::FILTERS { spawn_option(content, ProjectTypeFilterOption(kind), &font); }
+                                    for kind in AssetTypeFilter::ALL { spawn_option(content, ProjectTypeFilterOption(kind), &font); }
                                     for choice in FileActivationOption::ALL { spawn_option(content, choice, &font); }
                                     // 半行偏移时同屏可多出现一个部分裁切的片段。
                                     for slot in 0..=CLIP_SLOTS {
@@ -181,7 +181,7 @@ pub(in crate::ui::project_browser) fn show(
         let anchor = Rect::from_center_size((button_transform.affine().translation - origin) * scale, button.size() * scale);
         let viewport = root.size() * scale;
         let (desired_width, length, slots) = match &open.kind {
-            PopupKind::Filter(_) => (142.0, filter::FILTERS.len(), filter::FILTERS.len()),
+            PopupKind::Filter(_) => (142.0, AssetTypeFilter::ALL.len(), AssetTypeFilter::ALL.len()),
             PopupKind::Activation => (152.0, FileActivationOption::ALL.len(), FileActivationOption::ALL.len()),
             PopupKind::Clips(source) if source.current(&browser, &catalog) => (260.0, catalog.animation_clips(&source.path).len(), CLIP_SLOTS),
             PopupKind::Clips(_) => return None,
@@ -214,9 +214,9 @@ pub(in crate::ui::project_browser) fn show(
         let mut selected = false;
         let entry = active.as_ref().and_then(|(open, rows)| match (&open.kind, filter, clip.as_ref(), activation) {
             (PopupKind::Filter(_), Some(filter), _, _) => {
-                let row = filter::FILTERS.iter().position(|kind| *kind == filter.0)?;
+                let row = AssetTypeFilter::ALL.iter().position(|kind| *kind == filter.0)?;
                 selected = filter.0 == browser.type_filter;
-                rows.contains(&row).then(|| (row, filter::type_label(filter.0, locale)))
+                rows.contains(&row).then(|| (row, locale.text(filter.0.label_key())))
             }
             (PopupKind::Activation, _, _, Some(choice)) => {
                 let row = FileActivationOption::ALL.iter().position(|item| item == choice)?;

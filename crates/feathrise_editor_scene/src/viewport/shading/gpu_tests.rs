@@ -244,6 +244,7 @@ fn shading_modes_and_axis_use_real_release_clicks_and_keep_game_camera_material_
         )
             .chain(),
     );
+    app.add_plugins(feathrise_editor_viewport::ViewportPlugin);
     app.finish();
     app.cleanup();
     let ui_target = image_target(&mut app, 640, 360);

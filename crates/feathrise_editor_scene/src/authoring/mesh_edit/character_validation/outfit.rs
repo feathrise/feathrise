@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
 // 面部 UV 沿中线分成两岛。用镜像画笔跨图元的真实投影落笔，避免直接向贴图写固定坐标。
-fn portrait(doc: &mut GlbStructure, id: usize, mesh: usize, picked: &WorldMesh, cancel: &AtomicBool) -> Result<(), String> {
+fn portrait(ops: &MeshOperations, doc: &mut GlbStructure, id: usize, mesh: usize, picked: &WorldMesh, cancel: &AtomicBool) -> Result<(), String> {
     let ink = [36, 26, 32];
     let strokes: &[(&[(f32, f32)], [u8; 3], f32)] = &[
         (&[(0.015, 1.696), (0.035, 1.703), (0.050, 1.701)], ink, 5.5),
@@ -18,7 +18,7 @@ fn portrait(doc: &mut GlbStructure, id: usize, mesh: usize, picked: &WorldMesh, 
     ];
     for &(points, color, radius) in strokes {
         let stroke = brush(id, mesh, Vec3::new(0., 1.675, 0.45), points, color, radius)?;
-        if !stroke.apply(doc, picked, cancel)? || stroke.sample(doc, picked, cancel)? != color {
+        if !(ops.surface.paint)(&stroke, doc, picked, cancel)? || (ops.surface.sample)(&stroke, doc, picked, cancel)? != color {
             return Err(format!("角色面部绘制未生效，起笔位置 {:?}", points[0]));
         }
     }
@@ -60,7 +60,7 @@ fn select(doc: &GlbStructure, id: usize, target: Region) -> Result<Vec<(usize,us
     Ok(faces)
 }
 
-pub(crate) fn author(path: &Path, ops: &feathrise_editor_mesh_model::TopologyOperations) -> Result<AnimationDocument, String> {
+pub(crate) fn author(path: &Path, ops: &MeshOperations) -> Result<AnimationDocument, String> {
     let source = AnimationDocument::load(path)?;
     let id = body(&source)?;
     let draft = source.edit_structure(|doc| {
@@ -68,7 +68,7 @@ pub(crate) fn author(path: &Path, ops: &feathrise_editor_mesh_model::TopologyOpe
         let (mesh, parts, _, editing) = source_glbs::read_editable_geometry(doc, id, &cancel)?;
         if parts.len() != 1 { return Err("试装需要本轮创建的单图元人形".into()); }
         let world = native_edit_mesh(&parts, None, Mat4::IDENTITY, editing)?;
-        let (counts, joined) = (ops.join)(&world, &parts, &MeshSelection::all(world.faces().len()), 15, &cancel)?;
+        let (counts, joined) = (ops.topology.join)(&world, &parts, &MeshSelection::all(world.faces().len()), 15, &cancel)?;
         let quads = counts.quads;
         let joined = joined.ok_or("角色没有可合并的三角面")?;
         if quads == 0 || joined.primitives[0].indices != parts[0].1
@@ -95,17 +95,17 @@ pub(crate) fn author(path: &Path, ops: &feathrise_editor_mesh_model::TopologyOpe
             (Sash, solid([0.42, 0.026, 0.025, 1.])),
             (Boots, solid([0.05, 0.025, 0.018, 1.])),
             (Trim, solid([0.9, 0.44, 0.065, 1.])),
-            (Pants, Graph::trousers()?.bake(&cancel)?),
+            (Pants, (ops.surface.bake)(&Graph::trousers()?, &cancel)?),
         ] {
             let faces = select(doc, id, area)?;
             doc.edit_mesh_surface(id, mesh, &faces, material)?;
         }
         let seam = [(0.098, 1.51), (0., 1.34), (0., 1.115), (0.126, 1.115)];
         let (stroke, picked) = shirt(doc, id, mesh, seam)?;
-        if !stroke.apply(doc, &picked, &cancel)? || stroke.sample(doc, &picked, &cancel)? != THREAD {
+        if !(ops.surface.paint)(&stroke, doc, &picked, &cancel)? || (ops.surface.sample)(&stroke, doc, &picked, &cancel)? != THREAD {
             return Err("上衣的镜像金线未写入命中的实际三角面".into());
         }
-        portrait(doc, id, mesh, &picked, &cancel)?;
+        portrait(ops, doc, id, mesh, &picked, &cancel)?;
         if count_quads(&picked) != quads { return Err("改形或更换材质丢失了四边面".into()); }
         Ok(())
     })?;

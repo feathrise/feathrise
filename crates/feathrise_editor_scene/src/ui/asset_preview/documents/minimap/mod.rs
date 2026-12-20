@@ -3,8 +3,6 @@
 use bevy::prelude::*;
 
 mod control;
-mod math;
-mod raster;
 mod systems;
 #[cfg(test)]
 mod tests;

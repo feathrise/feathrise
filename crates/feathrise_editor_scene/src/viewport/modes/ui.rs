@@ -150,6 +150,7 @@ pub(super) struct BatchRow; // 编辑笔刷模式不显示只能用于对象选�
 pub(super) fn setup(
     mut commands: Commands,   // 视口首次出现时创建五种模式与七类筛选按钮。
     assets: Res<AssetServer>, // 共用项目中文字体。
+    ops: Res<feathrise_editor_mesh_model::MeshOperations>,
     viewports: Query<(Entity, &ViewportCanvas), Added<DocumentCanvas>>,
     global_toolbar: Query<(), With<GlobalModeToolbar>>,
 ) {
@@ -159,7 +160,8 @@ pub(super) fn setup(
         let font: Handle<Font> = feathrise_editor_core::editor_font(&assets, crate::ui::scene::FONT_PATH); // 显式中文字体避免空白按钮。
         commands.entity(viewport).with_children(|parent| {
             parent.commands().spawn_scene(mode_tools(host)).insert(ChildOf(viewport));
-            super::mesh_edit_ui::spawn(parent, &font, host);
+            super::mesh_edit_ui::surface::spawn_editor(parent, &font, host, ops.toolbar);
+            (ops.toolbar.spawn)(parent, &font, host);
             // 场景专用的筛选和批量操作跟随文档显隐，切换时无需重新生成。
             let mut controls = parent.spawn((
                     ControlsRoot,                      // 根区域统一占用指针。

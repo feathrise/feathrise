@@ -1,7 +1,7 @@
 //! 固定几何的遮挡/约束与真实 ECS 输入、草稿隔离、确认和取消回归。
 
 use feathrise_editor_ui::UiInteraction;
-use super::{geometry::*, input::handle_input, resources::MeshEditState, selection::MeshSelection, types::*};
+use super::{mesh_geometry::*, input::handle_input, resources::MeshEditState, selection::MeshSelection, types::*};
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand},
     resources::SceneEditorState,
@@ -93,7 +93,7 @@ fn symmetry_toolbar_pairs_extrusion_faces_only_for_the_current_edit_session() {
     fixture::step(&mut app, node, Vec2::ZERO);
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().unwrap();
-    let paired = super::symmetry::extrusion_selection(movement, state.world_mesh.as_ref().unwrap(), &Default::default()).unwrap();
+    let paired = feathrise_editor_mesh::symmetry::extrusion_selection(&movement.before.source.preview_source(None), &movement.gesture, state.world_mesh.as_ref().unwrap(), &Default::default()).unwrap();
     assert_eq!(paired.len(), 2);
     assert!(paired.contains(right));
     request(&mut app, MeshEditAction::Cancel);
@@ -160,7 +160,7 @@ pub(super) fn preview_shape(app: &mut App, node: Entity, edit: ShapeEdit) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         fixture::step(app, node, Vec2::ZERO);
-        if app.world().resource::<MeshEditState>().movement.as_ref().is_some_and(|m| m.valid) { break; }
+        if app.world().resource::<MeshEditState>().movement.as_ref().is_some_and(|m| m.gesture.valid) { break; }
         assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
         std::thread::yield_now();
     }
@@ -198,7 +198,7 @@ fn join_triangles_preview_recomputes_from_the_original_and_commits_once() {
             if let Some(QuadPreview { degrees: actual, counts: Some(counts) }) = state.quad_preview() {
                 assert_eq!(actual, degrees);
                 assert_eq!(counts, JoinCounts { triangles: 2, quads });
-                assert_eq!(state.movement.as_ref().unwrap().valid, quads > 0);
+                assert_eq!(state.movement.as_ref().unwrap().gesture.valid, quads > 0);
                 break;
             }
             assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
@@ -1026,7 +1026,7 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
             .movement
             .as_ref()
             .unwrap()
-            .start_cursor
+            .gesture.start_cursor
             .is_none()
     );
     fixture::step(&mut app, node, Vec2::new(-0.3, -0.3));
@@ -1077,7 +1077,7 @@ fn moving_edges_and_faces_can_continue_past_a_collapsed_position() {
         press(&mut app, KeyCode::ControlLeft);
         fixture::step(&mut app, node, at(1.0));
         fixture::step(&mut app, node, at(2.0));
-        assert!(!app.world().resource::<MeshEditState>().movement.as_ref().unwrap().valid);
+        assert!(!app.world().resource::<MeshEditState>().movement.as_ref().unwrap().gesture.valid);
         request(&mut app, MeshEditAction::Confirm);
         fixture::step(&mut app, node, at(2.0));
         assert!(app.world().resource::<MeshEditState>().moving());

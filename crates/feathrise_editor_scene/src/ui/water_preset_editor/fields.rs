@@ -1,5 +1,6 @@
-//! 水体表单字段与正式描述符之间的唯一读写映射。
+//! 水体预设表单的只读回显。输入与预览统一使用水域插件的写入校验。
 
+pub(super) use feathrise_editor_water_model::fields::range;
 use feathrise_scene_content::WaterPresetDescriptor;
 
 use super::types::WaterPresetField;
@@ -29,161 +30,10 @@ pub(super) fn number(d: &WaterPresetDescriptor, field: WaterPresetField) -> Opti
     })
 }
 
-/// 表单校验和公共拖动控件使用同一物理范围。方向分量与滚动速度允许负数。
-pub(super) fn range(field: WaterPresetField) -> (f32, f32) {
-    use WaterPresetField::*;
-    match field {
-        BaseColor(_) | Roughness | Reflectance | TroughDarkening | WaveSteepness(_) => (0.0, 1.0),
-        ShoreWaveAttenuation => (0.1, 8.0),
-        WaveAmplitude(_) => (0.0, 10.0),
-        WaveWavelength(_) => (0.1, 100_000.0),
-        WaveSpeed(_) => (0.0, 1_000.0),
-        NormalTile(_) => (0.01, 100_000.0),
-        NormalStrength(_) => (0.0, 4.0),
-        NormalVelocity { .. } | WaveDirection { .. } => (f32::MIN, f32::MAX),
-        Label => unreachable!("名称由文字控件处理"),
-    }
-}
-
-pub(super) fn commit_field(
-    descriptor: &mut WaterPresetDescriptor,
-    field: WaterPresetField,
-    value: &str,
-) -> Result<(), String> {
-    if field == WaterPresetField::Label {
-        if value.trim().is_empty() {
-            return Err("显示名称不能为空".to_owned());
-        }
-        descriptor.label = value.trim().to_owned();
-        return Ok(());
-    }
-    let number = value
-        .parse::<f32>()
-        .map_err(|error| format!("数值格式无效：{error}"))?;
-    if !number.is_finite() {
-        return Err("水体参数必须是有限数".to_owned());
-    }
-    let (min, max) = range(field);
-    if !(min..=max).contains(&number) { return Err("数值超出该字段允许范围".to_owned()); }
-    match field {
-        WaterPresetField::BaseColor(component) => {
-            *descriptor
-                .base_color_srgba
-                .get_mut(component)
-                .ok_or_else(|| "水色通道索引无效".to_owned())? = number;
-        }
-        WaterPresetField::Roughness => {
-            descriptor.perceptual_roughness = number;
-        }
-        WaterPresetField::Reflectance => {
-            descriptor.reflectance = number;
-        }
-        WaterPresetField::TroughDarkening => {
-            descriptor.trough_darkening = number;
-        }
-        WaterPresetField::ShoreWaveAttenuation => {
-            descriptor.shore_wave_attenuation = number;
-        }
-        WaterPresetField::WaveDirection { wave, component } => {
-            *descriptor
-                .macro_waves
-                .get_mut(wave)
-                .and_then(|wave| wave.direction.get_mut(component))
-                .ok_or_else(|| "宏观波方向索引无效".to_owned())? = number;
-        }
-        WaterPresetField::WaveAmplitude(wave) => {
-            descriptor
-                .macro_waves
-                .get_mut(wave)
-                .ok_or_else(|| "宏观波索引无效".to_owned())?
-                .amplitude_meters = number;
-        }
-        WaterPresetField::WaveWavelength(wave) => {
-            descriptor
-                .macro_waves
-                .get_mut(wave)
-                .ok_or_else(|| "宏观波索引无效".to_owned())?
-                .wavelength_meters = number;
-        }
-        WaterPresetField::WaveSpeed(wave) => {
-            descriptor
-                .macro_waves
-                .get_mut(wave)
-                .ok_or_else(|| "宏观波索引无效".to_owned())?
-                .speed_meters_per_second = number;
-        }
-        WaterPresetField::WaveSteepness(wave) => {
-            descriptor
-                .macro_waves
-                .get_mut(wave)
-                .ok_or_else(|| "宏观波索引无效".to_owned())?
-                .steepness = number;
-        }
-        WaterPresetField::NormalTile(layer) => {
-            descriptor
-                .micro_normals
-                .get_mut(layer)
-                .ok_or_else(|| "微法线索引无效".to_owned())?
-                .tile_meters = number;
-        }
-        WaterPresetField::NormalVelocity { layer, component } => {
-            *descriptor
-                .micro_normals
-                .get_mut(layer)
-                .and_then(|normal| normal.velocity_meters_per_second.get_mut(component))
-                .ok_or_else(|| "微法线速度索引无效".to_owned())? = number;
-        }
-        WaterPresetField::NormalStrength(layer) => {
-            descriptor
-                .micro_normals
-                .get_mut(layer)
-                .ok_or_else(|| "微法线索引无效".to_owned())?
-                .strength = number;
-        }
-        WaterPresetField::Label => unreachable!(),
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use feathrise_scene_content::{WaterMacroWave, WaterMicroNormalLayer};
 
-    fn descriptor() -> WaterPresetDescriptor {
-        WaterPresetDescriptor {
-            id: "lake".to_owned(),
-            aliases: Vec::new(),
-            label: "湖".to_owned(),
-            base_color_srgba: [0.0; 4],
-            perceptual_roughness: 0.1,
-            reflectance: 0.5,
-            trough_darkening: 0.1,
-            shore_wave_attenuation: 1.0,
-            macro_waves: [WaterMacroWave {
-                direction: [1.0, 0.0],
-                amplitude_meters: 0.1,
-                wavelength_meters: 4.0,
-                speed_meters_per_second: 1.0,
-                steepness: 0.2,
-            }; 4],
-            micro_normals: std::array::from_fn(|_| WaterMicroNormalLayer {
-                texture_path: None,
-                tile_meters: 1.0,
-                velocity_meters_per_second: [0.0, 0.0],
-                strength: 0.0,
-            }),
-        }
-    }
-
-    #[test]
-    fn edits_each_wave_without_conflating_flow_or_other_layers() {
-        let mut value = descriptor();
-        commit_field(&mut value, WaterPresetField::WaveAmplitude(2), "0.45").unwrap();
-        assert_eq!(value.macro_waves[2].amplitude_meters, 0.45);
-        assert_eq!(value.macro_waves[1].amplitude_meters, 0.1);
-        assert!(commit_field(&mut value, WaterPresetField::WaveSteepness(0), "2").is_err());
-    }
     #[test] // 水体名称输入同样不能在每帧打字时重建表单。
     fn official_water_name_edit_preserves_workspace_revision() {
         // 使用现有完整水体夹具检查同步边界。
@@ -198,14 +48,17 @@ mod tests {
         use bevy::prelude::*; // 构造最小业务 App。
         use bevy::text::EditableText; // 官方已确认文字来源。 // 官方组合事件保护。
         let mut state = WaterPresetEditorState::default(); // 构造水体编辑会话。
-        let id = state.open_draft(WaterDraft::new(WaterDraftMode::Create, descriptor())); // 使用已有有效描述符夹具。
+        let mut descriptor = super::super::defaults::new_descriptor();
+        descriptor.label = "湖".into();
+        let id = state.open_draft(WaterDraft::new(WaterDraftMode::Create, descriptor)); // 使用已有有效描述符夹具。
         state.active_field = Some(WaterPresetField::Label); // 模拟名称已经聚焦。
         let revision = state.ui_revision; // 输入变化唤醒局部徽章与数值显示。
         let mut workspace = PresetWorkspaceState::default(); // 设置水体为活动正文。
         workspace.active_tab = PresetWorkspaceTab::Water(id); // 使用真实稳定标签 ID。
         let tree_revision = workspace.ui_revision;
         let mut app = App::new(); // 无渲染业务回归。
-        app.insert_resource(state)
+        app.add_plugins(feathrise_editor_water::WaterEditorPlugin)
+            .insert_resource(state)
             .insert_resource(workspace)
             .insert_resource(crate::resources::SceneEditorState {
                 open: true,

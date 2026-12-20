@@ -4,37 +4,12 @@ pub(crate) mod foreground;
 
 use super::{components::ViewportHost, context::{ActiveDocument, ViewportPointer}};
 use bevy::{camera::visibility::RenderLayers, gizmos::config::{GizmoConfigGroup, GizmoConfigStore}, prelude::*};
-use feathrise_author_tools::{AuthorTool, AuthorToolPreview, TransformPreview, MAX_AUTHOR_BRUSHES, MAX_AUTHOR_TRANSFORMS, MAX_AUTHOR_SELECTIONS};
-
-#[derive(Resource, Default)]
-pub(crate) struct AuthorToolFrame {
-    pub(crate) preview: AuthorToolPreview,
-    pub(crate) error: Option<String>,
-    brushes: usize,
-    transforms: usize,
-    selections: usize,
-}
-
-impl AuthorToolFrame {
-    pub(crate) fn push(&mut self, item: AuthorTool) {
-        if self.error.is_some() { return; }
-        let (count, limit) = match &item {
-            AuthorTool::Brush(_) => (&mut self.brushes, MAX_AUTHOR_BRUSHES),
-            AuthorTool::Transform(_) => (&mut self.transforms, MAX_AUTHOR_TRANSFORMS),
-            AuthorTool::Selection(_) => (&mut self.selections, MAX_AUTHOR_SELECTIONS),
-        };
-        *count += 1;
-        if *count > limit {
-            self.preview.items.clear();
-            self.error = Some("作者工具预览超过分类预算，本帧预览已清空".into());
-            return; // 超限不发送部分选择，下一帧重新收集完整结果。
-        }
-        self.preview.items.push(item);
-    }
-}
-
-#[derive(Default, Reflect, GizmoConfigGroup)]
-pub(crate) struct AuthorToolGizmos;
+pub(crate) use feathrise_editor_animation_model::gizmo::{
+    presentation::AuthorToolGizmos, resources::{AuthorToolFrame, ToolRenderer},
+};
+use feathrise_editor_animation_model::gizmo::{
+    presentation::{AuthorSpatialToolGizmos, AuthorTransformGizmos},
+};
 
 #[cfg(feature = "validation")]
 pub(crate) fn line_count<T: GizmoConfigGroup>(world: &World) -> Option<usize> {
@@ -45,14 +20,7 @@ pub(crate) fn line_count<T: GizmoConfigGroup>(world: &World) -> Option<usize> {
     Some(mesh.buffer().buffer().list_positions.len() / 2)
 }
 
-#[derive(Default, Reflect, GizmoConfigGroup)]
-struct AuthorSpatialToolGizmos;
-
-#[derive(Default, Reflect, GizmoConfigGroup)]
-struct AuthorTransformGizmos;
-
 pub(crate) fn install(app: &mut App) {
-    foreground::install(app);
     app.init_resource::<AuthorToolFrame>()
         .init_gizmo_group::<AuthorToolGizmos>()
         .init_gizmo_group::<AuthorSpatialToolGizmos>()
@@ -64,11 +32,7 @@ pub(crate) fn install(app: &mut App) {
 }
 
 fn clear(mut frame: ResMut<AuthorToolFrame>, mut foreground: ResMut<foreground::Foreground>) {
-    frame.preview.items.clear();
-    frame.error = None;
-    frame.brushes = 0;
-    frame.transforms = 0;
-    frame.selections = 0;
+    frame.clear();
     foreground.clear();
 }
 
@@ -168,47 +132,20 @@ fn configure(mut store: ResMut<GizmoConfigStore>) {
 }
 
 fn draw(
+    renderer: Res<ToolRenderer>,
     frame: Res<AuthorToolFrame>,
     pointer: ViewportPointer,
     snapshot: Option<Res<crate::standalone::embedded_snapshot::EmbeddedSnapshotState>>,
-    mut gizmos: Gizmos<AuthorToolGizmos>,
-    mut spatial: Gizmos<AuthorSpatialToolGizmos>,
-    mut transforms: Gizmos<AuthorTransformGizmos>,
+    gizmos: Gizmos<AuthorToolGizmos>,
+    spatial: Gizmos<AuthorSpatialToolGizmos>,
+    transforms: Gizmos<AuthorTransformGizmos>,
     mut foreground: ResMut<foreground::Foreground>,
 ) {
     if frame.error.is_some() || snapshot.is_some_and(|state| state.enabled) {
         foreground.clear();
         return;
     }
-    let camera = pointer.document_host().filter(|_| frame.transforms > 0)
+    let camera = pointer.document_host().filter(|_| frame.has_transforms())
         .and_then(|host| pointer.current_frame(host)).map(|view| view.camera);
-    use feathrise_scene::author_view::tools::{draw_brush, draw_selection, draw_transform};
-    for (index, item) in frame.preview.items.iter().enumerate() {
-        match item {
-            AuthorTool::Brush(brush) if brush.spatial => draw_brush(&mut spatial, brush),
-            AuthorTool::Brush(brush) => draw_brush(&mut gizmos, brush),
-            AuthorTool::Selection(selection) => draw_selection(&mut gizmos, selection),
-            AuthorTool::Transform(handle @ TransformPreview::Move { spatial: true, .. }) => draw_transform(&mut spatial, handle),
-            AuthorTool::Transform(handle @ TransformPreview::Move { .. }) => match camera {
-                Some(camera) => foreground::draw_move(&mut foreground, camera, handle, index),
-                None => draw_transform(&mut transforms, handle),
-            },
-            AuthorTool::Transform(handle @ TransformPreview::Scale { cube: false, .. }) if let Some(camera) = camera => {
-                foreground::draw_scale_center(&mut foreground, camera, handle);
-            }
-            AuthorTool::Transform(TransformPreview::Rotate { origin, radius, yaw_degrees, before_yaw_degrees, color })
-                if let Some(camera) = camera => {
-                // 建筑、地形的水平朝向使用同一旋转环，额外两条射线标记当前和按下前朝向。
-                use feathrise_editor_animation_model::gizmo::{MoveConstraint, RotationRing};
-                let origin = Vec3::from_array(*origin);
-                let Some(ring) = RotationRing::new(*camera, origin, MoveConstraint::Y, *radius, 0.0) else { continue; };
-                let color = Color::from(LinearRgba::from_f32_array(*color));
-                for edge in ring.world.windows(2) { transforms.line(edge[0], edge[1], color); }
-                let tip = |degrees: f32| origin + Quat::from_rotation_y(degrees.to_radians()) * Vec3::X * *radius;
-                if let Some(yaw) = yaw_degrees { transforms.arrow(origin, tip(*yaw), color).with_tip_length(*radius * 0.12); }
-                if let Some(yaw) = before_yaw_degrees { transforms.line(origin, tip(*yaw), Color::srgba(0.745, 0.529, 0.243, 0.45)); }
-            }
-            AuthorTool::Transform(handle) => draw_transform(&mut transforms, handle),
-        }
-    }
+    (renderer.draw)(&frame, camera, gizmos, spatial, transforms, &mut foreground);
 }

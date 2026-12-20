@@ -1,10 +1,6 @@
 //! UV 小窗和展开视口共用一份布局、诊断与后台槽。任务只消费冻结快照，采用时核对来源、选区和拾取票据。
 
 mod checks;
-mod draw;
-mod heatmap;
-mod layout;
-mod pick;
 mod view;
 #[cfg(test)]
 mod tests;
@@ -12,12 +8,17 @@ mod tests;
 pub(super) use checks::Inspection;
 pub(super) use view::UvViewport;
 
-use self::{layout::Layout, view::{Pick, Projection}};
-use super::{MeshEditState, jobs::check_cancel, material_nodes::Graph, mesh_geometry::{NativeFaceSource, WorldMesh, uv::Report},
-    native_source::NativeSource, selection::MeshSelection, types::UvMode};
-use bevy::{math::DVec2, prelude::*, tasks::{AsyncComputeTaskPool, Task, futures::check_ready}, window::PrimaryWindow};
-use feathrise_editor_animation_model::data::AnimationDocument;
+use super::{MeshEditState, mesh_geometry::{WorldMesh, uv::Report}, native_source::NativeSource};
+use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task, futures::check_ready}, window::PrimaryWindow};
+use feathrise_editor_mesh_model::{MeshOperations, surface::uv::{Frame, Layout, Request, Source}};
 use std::sync::{Arc, Weak, atomic::{AtomicBool, Ordering}};
+
+#[cfg(test)]
+use super::{material_nodes::Graph, selection::MeshSelection, types::UvMode};
+#[cfg(test)]
+use feathrise_editor_mesh_model::surface::uv::Projection;
+#[cfg(test)]
+use bevy::math::DVec2;
 
 #[derive(Component)]
 pub(crate) struct MeshUvPreview;
@@ -26,89 +27,13 @@ pub(crate) struct MeshUvPreview;
 #[cfg(test)]
 pub(super) fn face_centers(state: &MeshEditState) -> [Vec2; 3] {
     let mesh = state.surface_mesh().unwrap();
-    let layout = Layout::load(state.surface_source().unwrap(), mesh, state.surface_document().unwrap(),
+    let layout = feathrise_editor_mesh::test_support::load(state.surface_source().unwrap().node, mesh, state.surface_document().unwrap(),
         &AtomicBool::new(false)).unwrap();
     [0, 1, 2].map(|face| {
         let triangle = &mesh.face_sources(face).unwrap()[0];
         let [a, b, c] = layout.triangle(triangle, layout.fitted).unwrap();
         ((a + b + c) / 3.).as_vec2()
     })
-}
-
-#[derive(Clone)]
-struct Request {
-    selected: MeshSelection,
-    edges: MeshSelection,
-    mode: UvMode,
-    camera: Option<Projection>,
-    offset: Vec2,
-    marquee: Option<Rect>,
-    pick: Option<Pick>,
-    gesture: Option<u64>,
-    size: usize,
-    radius: f64,
-    checking: bool,
-    graph: Weak<Graph>,
-}
-
-impl Request {
-    fn same_content(&self, other: &Self) -> bool {
-        self.checking == other.checking && self.graph.ptr_eq(&other.graph)
-    }
-
-    fn same_context(&self, other: &Self) -> bool {
-        self.same_content(other) && self.selected.same_snapshot(&other.selected)
-            && self.edges.same_snapshot(&other.edges)
-            && self.size == other.size && self.radius == other.radius && self.mode == other.mode
-            && self.pick == other.pick && self.gesture == other.gesture
-    }
-
-    fn same(&self, other: &Self) -> bool {
-        self.same_context(other) && self.camera == other.camera
-            && self.offset == other.offset && self.marquee == other.marquee
-    }
-
-    // 单槽确保完成顺序单调。拖动较快时显示同一手势最近完成的位置，再渲染最新输入。
-    // 框选、移动或手动视图结束后，旧预览和迟到的拾取均不得覆盖当前画面。
-    fn can_display(&self, current: &Self) -> bool {
-        if self.pick.is_some() { return self.same(current); }
-        self.same_context(current) && self.camera.is_some() == current.camera.is_some()
-            && self.marquee.is_some() == current.marquee.is_some()
-            && (self.offset == Vec2::ZERO) == (current.offset == Vec2::ZERO)
-    }
-
-    fn render(mut self, source: &NativeSource, mesh: &WorldMesh, document: &AnimationDocument,
-        layout: Option<Arc<Layout>>, existing: Option<Arc<Report>>, cancel: &AtomicBool)
-        -> Result<Frame, String> {
-        check_cancel(cancel)?;
-        if !self.graph.ptr_eq(&Weak::new()) {
-            let graph = self.graph.upgrade().ok_or("材质节点已切换")?;
-            return Ok(Frame { image: graph.preview(cancel)?, layout: None, report: None, rendered: self });
-        }
-        let layout = match layout {
-            Some(data) => data,
-            None => Arc::new(Layout::load(source, mesh, document, cancel)?),
-        };
-        let projection = self.camera.unwrap_or(layout.fitted);
-        if let Some(pick) = self.pick.take() {
-            let selected = pick::select(&layout, mesh, projection, &self, pick, cancel)?;
-            if pick.mode == UvMode::Edge { self.edges = selected; } else { self.selected = selected; }
-        }
-        let report = match (self.checking, existing) {
-            (false, _) => None,
-            (true, Some(report)) => Some(report),
-            (true, None) => Some(Arc::new(Report::analyze(mesh, &source.primitives, &layout.uv, cancel)?)),
-        };
-        let image = draw::draw(&layout, mesh, projection, &self, report.as_deref(), cancel)?;
-        Ok(Frame { image, layout: Some(layout), report, rendered: self })
-    }
-}
-
-struct Frame {
-    image: Image,
-    layout: Option<Arc<Layout>>,
-    report: Option<Arc<Report>>,
-    rendered: Request,
 }
 
 #[derive(Default)]
@@ -199,7 +124,7 @@ impl Cache {
     }
 }
 
-pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<Assets<Image>>>,
+pub(super) fn sync(operations: Res<MeshOperations>, mut state: ResMut<MeshEditState>, mut images: Option<ResMut<Assets<Image>>>,
     mut views: Query<(&mut ImageNode, &ComputedNode, &InheritedVisibility), With<MeshUvPreview>>,
     window: Query<&Window, With<PrimaryWindow>>, mut cache: Local<Cache>)
 {
@@ -248,8 +173,12 @@ pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<A
             let existing = state.uv_result().and_then(|report| report.as_ref().ok()).cloned();
             cache.cancel = Arc::new(AtomicBool::new(false));
             let cancel = cache.cancel.clone();
+            let render = operations.surface.render;
             cache.pending = Some(AsyncComputeTaskPool::get().spawn(async move {
-                input.render(&source, &mesh, &document, layout, existing, &cancel)
+                render(input, Source {
+                    node: source.node, primitives: &source.primitives, mesh: &mesh, document: &document,
+                    layout, existing,
+                }, &cancel)
             }));
         }
     }
