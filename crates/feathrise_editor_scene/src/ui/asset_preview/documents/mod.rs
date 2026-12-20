@@ -46,6 +46,8 @@ pub(crate) mod validation; // 仅显式有限验收访问固定文本会话，�
 pub(crate) use resources::{DocumentState, DocumentMinimapState};
 pub(crate) use types::UiDocumentCommandStatus;
 pub(crate) use commands::glb_status;
+#[cfg(test)]
+pub(super) use commands::install_test_controls;
 pub(in crate::ui) use components::SharedDocumentTarget;
 pub(in crate::ui) use commands::{DocumentCommands, RequestDocumentCommand};
 pub(crate) use project_files::OpenProjectDocument;

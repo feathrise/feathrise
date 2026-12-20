@@ -43,7 +43,38 @@ pub(crate) struct EditorActionInputs<'w> {
     embedded_input: Option<Res<'w, EmbeddedAuthorInput>>,
 }
 
+#[derive(Default)]
+pub(crate) struct MeshShortcuts {
+    pub save: Option<KeyCode>,
+    pub history: [Option<KeyCode>; 2],
+    pub can_defer: bool,
+}
+
 impl EditorActionInputs<'_> {
+    /// 网格输入可能在本帧松手或收完回执。只对原文档预判这次确认，
+    /// 模态、字段、文件竞争与工作区仍使用顶栏和普通快捷键的资格。
+    pub(crate) fn mesh_shortcuts(&self, editor: &SceneEditorState,
+        gate: &crate::ui::input_ownership::ShortcutGate, bindings: &feathrise_editor_core::EditorKeyBindings,
+        keys: &ButtonInput<KeyCode>, events: Option<&Messages<bevy::input::keyboard::KeyboardInput>>) -> MeshShortcuts {
+        use feathrise_editor_core::EditorShortcutAction::{Save, Undo, Redo};
+        let pressed = |action| bindings.pressed_key(action, keys, events);
+        let mut result = MeshShortcuts { save: pressed(Save), history: [pressed(Undo), pressed(Redo)], can_defer: false };
+        if result.save.is_none() && result.history.iter().all(Option::is_none) { return result; }
+        let tab = self.workspace.as_ref().map_or(PresetWorkspaceTab::Scene, |workspace| workspace.active_tab);
+        if gate.allowed(editor, tab).is_none() { return result; }
+        let mut availability = self.snapshot(editor, None);
+        if let Some(doc) = &mut availability.document {
+            if !self.documents.glb().is_some_and(|glb| glb.mesh_owned) { return result; }
+            doc.mesh_confirming = true;
+        } else {
+            if gate.local_owner() { return result; }
+            availability.scene_mesh_committing = self.documents.mesh_edit.as_ref()
+                .is_some_and(|mesh| mesh.owns_scene_command(editor));
+        }
+        result.can_defer = availability.confirming_mesh() && availability.reason(crate::types::EditorAction::Save).is_none();
+        result
+    }
+
     pub(in crate::ui) fn snapshot(
         &self,
         editor: &SceneEditorState,
@@ -58,6 +89,10 @@ impl EditorActionInputs<'_> {
         let mouse_captured = self.guard.as_ref().is_some_and(|guard| guard.blocked());
         let mesh = self.documents.mesh_edit.as_deref();
         let mesh_captured = mouse_captured && mesh.is_some_and(|state| state.guards_other_mouse());
+        let document = self.documents.status();
+        let scene_mesh_committing = mesh.is_some_and(|state| state.confirming() && state.owns_scene_command(editor));
+        let current_mesh = mesh.filter(|state| !state.confirming()
+            || document.map_or(scene_mesh_committing, |doc| doc.mesh_confirming));
         EditorActionAvailability {
             environment_save_only: mouse_captured && environment_dragging,
             blocked: self.modals.blocks_background(editor)
@@ -70,11 +105,12 @@ impl EditorActionInputs<'_> {
                 .as_ref()
                 .is_some_and(|workspace| workspace.active_tab != PresetWorkspaceTab::Scene),
             weights: self.weights.status(),
-            document: self.documents.status(),
+            document,
             preset: self.preset_save_status(),
             mesh_editing: mesh.is_some_and(|state| state.active()),
-            mesh_busy: mesh_captured || mesh.is_some_and(|state| state.moving()),
-            scene_mesh_committing: mesh.is_some_and(|state| state.confirming() && state.owns_scene_command(editor)),
+            mesh_busy: current_mesh.is_some_and(|state| mesh_captured || state.moving()),
+            mesh_reloading: current_mesh.is_some_and(|state| state.reloading()),
+            scene_mesh_committing,
             current_scene: self.world.ready() && draft.is_some(),
             // 和场景保存入口读取同一组脏位。摆放和名称等普通编辑只推进编辑器脏位。
             scene_dirty: environment_dragging || editor.dirty || self.session.has_scene_data_changes()

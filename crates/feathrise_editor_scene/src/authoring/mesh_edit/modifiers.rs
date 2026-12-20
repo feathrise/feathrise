@@ -2,8 +2,8 @@
 #[cfg(test)]
 mod tests;
 
-use super::{MeshEditState, MeshElementKind, ModifierAction, ShapeEdit, mesh_geometry::native_edit_mesh,
-    native_source::apply_topology, topology_ops::shape_native_checked};
+use super::{MeshEditState, MeshElementKind, ModifierAction, ShapeEdit, mesh_geometry::native_edit_mesh_checked,
+    native_source::apply_topology, selection::MeshSelection, topology_ops::shape_native_checked};
 use crate::{authoring::{EditorAuthoringSession, source_glbs}, ui::asset_preview::DocumentState};
 use bevy::math::Mat4;
 use feathrise_editor_animation_model::data::{GlbStructure, MeshModifierEdit, MeshModifiers};
@@ -61,6 +61,7 @@ impl MeshEditState {
             draft.edit_mesh_modifiers_cancellable(node, index, edit, cancel, |next, mesh, settings|
                 evaluate(next, node, mesh, world, settings, cancel))
         })?;
+        self.jobs.guard_commit(Some(super::jobs::CommitGuard::Modifier));
         self.sculpt.active = None;
         Ok("正在更新修改器，Esc 取消".into())
     }
@@ -75,11 +76,12 @@ fn evaluate(draft: &mut GlbStructure, node: usize, index: usize, world: Mat4, se
         let (mesh_id, parts, offsets, editing) = source_glbs::read_editable_geometry(draft, node, cancel)?;
         if mesh_id != index { return Err("修改器网格身份已变化".into()); }
         let morph = offsets.iter().any(Option::is_some).then_some(offsets.as_slice());
-        let mesh = native_edit_mesh(&parts, morph, world, editing)?;
+        let mesh = native_edit_mesh_checked(&parts, morph, world, editing, cancel)?;
         let kind = MeshElementKind::Face;
-        let output = shape_native_checked(&parts, &mesh, world, edit, kind, &mesh.all(kind), 0., morph, cancel)?;
+        let selected = MeshSelection::all_checked(mesh.count(kind), cancel)?;
+        let output = shape_native_checked(&parts, &mesh, world, edit, kind, &selected, 0., morph, cancel)?;
         if cancel.load(Ordering::Acquire) { return Err("已取消修改器求值".into()); }
-        apply_topology(draft, node, index, &parts, &output.primitives)?;
+        apply_topology(draft, node, index, &parts, output.primitives, cancel)?;
     }
     Ok(())
 }

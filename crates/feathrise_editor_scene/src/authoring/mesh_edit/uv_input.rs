@@ -62,6 +62,18 @@ impl MeshEditState {
 
     pub(crate) fn uv_dragging(&self) -> bool { self.surface.canvas.drag.is_some() }
 
+    pub(super) fn releasing_uv_move(&self, pointer: &Pointer, input: &feathrise_editor_ui::CanvasPointer) -> bool {
+        if self.surface.view.mode != UvMode::Move || self.selected.is_empty() || !self.surface_open()
+            || self.paint_open() || self.nodes_open() { return false; }
+        if let Some(drag) = &self.surface.canvas.drag { return !drag.pan; }
+        // 按下和松开在同一帧时还没有拖动状态。只有原始按下命中本画布才提前保护确认。
+        let owner = if self.uv_expanded() { self.viewport_host() } else { None };
+        input.buttons.just_pressed(MouseButton::Left) && input.primary_active()
+            && pointer.images.iter().any(|(entity, _, _, visible, host, _)|
+                visible.get() && host.copied() == owner
+                    && input.start_on(Some(entity), PointerButton::Primary, None).is_some())
+    }
+
     pub(super) fn cancel_uv_drag(&mut self) {
         self.surface.canvas.drag = None;
         self.surface.view.marquee = None;
@@ -75,15 +87,6 @@ impl MeshEditState {
         let mouse = &input.buttons;
         if !self.surface_open() || self.paint_open() || self.nodes_open() { return false; }
         let expanded = self.uv_expanded();
-        if (self.uv_dragging() || self.surface.view.picking())
-            && (keyboard.just_pressed(KeyCode::Escape) || mouse.just_pressed(MouseButton::Right)) {
-            self.surface.view.cancel_pick();
-            self.cancel_uv_drag();
-            keyboard.clear_just_pressed(KeyCode::Escape);
-            self.release_capture = true;
-            *status = "已取消 UV 手势".into();
-            return true;
-        }
         if expanded && keyboard.just_pressed(KeyCode::Escape) {
             keyboard.clear_just_pressed(KeyCode::Escape);
             self.surface.canvas.expanded = false;

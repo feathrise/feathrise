@@ -5,6 +5,9 @@ use super::super::tests;
 use crate::viewport::placement_move::interaction_tests as fixture;
 use std::time::{Duration, Instant};
 
+#[path = "input_surface_tests.rs"]
+mod surface;
+
 /// 只在生产采样之后延迟输入或注入失败。就绪、来源、实例和文档全部来自实际系统。
 #[derive(Resource, Default)]
 struct ProjectionStep {
@@ -181,6 +184,95 @@ fn escape_leaves_an_edit_when_its_visible_instance_is_missing() {
     fixture::step(&mut app, node, Vec2::ZERO);
     assert!(!app.world().resource::<MeshEditState>().active());
     assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+}
+
+#[test]
+fn successive_pose_changes_keep_the_selection_and_allow_same_frame_tab() {
+    for builtin in [true, false] {
+        let (mut app, root, node, _) = if builtin { builtin_app() } else { waiting_app() };
+        ready(&mut app);
+        let selected = app.world().resource::<MeshEditState>().selected.clone();
+        let history = app.world().resource::<EditorAuthoringSession>().undo.len();
+        assert!(!selected.is_empty());
+        let shift = |app: &mut App| {
+            let mut pose = *app.world().get::<Transform>(root).unwrap();
+            pose.translation.x += 0.1;
+            app.world_mut().entity_mut(root).insert((pose, GlobalTransform::from(pose)));
+        };
+        // 不在两次变化之间等待后台读取，最后一次必须取回原选区和最新世界姿态。
+        for _ in 0..2 {
+            shift(&mut app);
+            fixture::step(&mut app, node, Vec2::ZERO);
+            assert!(app.world().resource::<MeshEditState>().jobs.waiting() == Some(JobKind::Enter));
+        }
+        tests::step_until_ready(&mut app, node, Vec2::ZERO);
+        let edit = app.world().resource::<MeshEditState>();
+        assert!(edit.input_ready() && edit.reload_selection.is_none());
+        assert_eq!(edit.selected, selected);
+        assert_eq!(edit.surface_source().unwrap().world, app.world().get::<GlobalTransform>(root).unwrap().to_matrix());
+
+        shift(&mut app);
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(KeyCode::Tab);
+        keys.press(KeyCode::Tab);
+        fixture::step(&mut app, node, Vec2::ZERO);
+        assert!(!app.world().resource::<MeshEditState>().active());
+        assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), history);
+    }
+}
+
+#[test]
+fn duplicate_active_roots_report_the_failure_and_cancel_the_old_gesture() {
+    let (mut app, root, node, _) = builtin_app();
+    app.world_mut().resource_mut::<MeshEditState>().request = Some(MeshEditAction::Move);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().movement.is_some());
+    // 两个同 ID 的正式根必须报告冲突。解决冲突后可以恢复编辑，但不能恢复原手势。
+    app.world_mut().resource_mut::<EditorAuthoringSession>().placement_previews.clear();
+    let instance = app.world().get::<feathrise_scene::ScenePlacementInstance>(root).unwrap().clone();
+    let duplicate = app.world_mut().spawn((instance, Transform::IDENTITY, GlobalTransform::IDENTITY, Visibility::Inherited)).id();
+    for _ in 0..2 {
+        fixture::step(&mut app, node, Vec2::ZERO);
+        assert!(app.world().resource::<SceneEditorState>().status.contains("多个活动实例根"));
+        assert!(!app.world().resource::<MeshEditState>().moving());
+    }
+    app.world_mut().despawn(duplicate);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(!app.world().resource::<SceneEditorState>().status.contains("多个活动实例根"));
+    assert!(app.world().resource::<MeshEditState>().input_ready());
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+}
+
+#[test]
+fn same_root_primitive_replacement_renews_the_witness_even_without_an_outline() {
+    // 对照正常轮廓和刚超过 64 图元缓存的情况。只替换子图元，不更换根或作者版本。
+    for count in [2, 65] {
+        let (mut app, root, node) = tests::base_app(tests::record());
+        let scene = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
+        let id = tests::current(&app).id.clone();
+        let add = |app: &mut App| {
+            app.world_mut().spawn((ChildOf(root), Mesh3d::default(), feathrise_scene::ScenePlacementPrimitiveVisual));
+        };
+        let witness = |app: &mut App| {
+            for _ in 0..3 { fixture::step(app, node, Vec2::ZERO); }
+            let (actual, entity) = app.world().resource::<crate::SelectedPlacementViewportState>()
+                .direct_mesh_witness(&scene, &id).expect("已解析同一个活动根");
+            assert_eq!(actual, root);
+            assert!(app.world().get::<Mesh3d>(entity).is_some());
+            entity
+        };
+        for _ in 1..count { add(&mut app); }
+        let old = witness(&mut app);
+        assert!(app.world_mut().despawn(old));
+        add(&mut app);
+        let current = witness(&mut app);
+        assert_ne!(current, old);
+        // 另一根接管原实体时，不能因为 Mesh3d 仍在就继续把它当成本根的图元。
+        let other = app.world_mut().spawn_empty().id();
+        app.world_mut().entity_mut(current).insert(ChildOf(other));
+        add(&mut app);
+        assert_ne!(witness(&mut app), current);
+    }
 }
 
 #[test]

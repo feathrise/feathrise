@@ -20,6 +20,12 @@ pub(crate) enum SceneDocumentButton {
     Close(SceneId),
 }
 
+/// 原操作取得回执前不切换画布。关闭意图仍由 SceneDocuments 的原关闭流程持有。
+pub(super) struct PendingMeshTab {
+    pub source: Option<SceneId>,
+    pub target: SceneId,
+}
+
 /// 仅记忆作者明确选择和工具参数；鼠标事务、焦点、模态及一帧请求不能跨场景恢复。
 pub(crate) struct SceneDocumentUi {
     tool: EditorTool,

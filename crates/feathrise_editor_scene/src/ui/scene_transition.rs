@@ -83,7 +83,7 @@ pub(crate) fn drive_pending_scene_transition(
     puddles: Option<Res<crate::authoring::PuddleAuthoringState>>, // 切换场景等待同场景整笔后台完成。
     mut documents: super::scene_documents::SceneDocumentTransition,
     mut coordinates: Option<ResMut<super::subscenes::SceneReferenceCoordinates>>,
-    mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
+    mesh: super::scene_documents::SceneMeshGate,
 ) {
     if authoring.session.preset_delete_pending() { return; } // 保留切换场景请求；全局预设文件事务不能跨作者来源提交。
     let preparing = documents
@@ -99,7 +99,7 @@ pub(crate) fn drive_pending_scene_transition(
     if documents.documents.as_deref().is_some_and(|documents| documents.session_identity(&scene_id).is_none()) {
         let _ = documents.documents.as_mut().unwrap().begin_open_session(&scene_id); // 先建立文档会话，再等待清单和三维根。
     }
-    if authoring.session.source_glb_busy || mesh.as_ref().is_some_and(|mesh| mesh.confirming()) {
+    if mesh.pending(&authoring.session) {
         editor.status = "正在完成已确认的网格或源 GLB 修改，完成后继续检查场景切换".into();
         return; // 先接收原草稿事务，再由原未保存检查决定是否切换。
     }

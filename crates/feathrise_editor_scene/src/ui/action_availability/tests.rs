@@ -691,6 +691,23 @@ fn mesh_edit_keeps_confirmed_save_available_and_disables_object_commands_in_plac
 }
 
 #[test]
+fn mesh_reload_keeps_confirmed_save_available_to_toolbar_and_keyboard() {
+    use crate::authoring::mesh_edit::MeshEditState;
+    for keyboard in [false, true] {
+        let mut app = app(true);
+        app.init_resource::<MeshEditState>();
+        let save = button(&mut app, EditorAction::Save);
+        app.world_mut().resource_mut::<SceneEditorState>().dirty = true;
+        app.world_mut().resource_mut::<MeshEditState>().activate_for_test();
+        app.update();
+        app.world_mut().resource_mut::<MeshEditState>().start_entry_job_for_test();
+        if keyboard { press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyS]); }
+        else { click(&mut app, save); }
+        assert!(app.world().resource::<SceneEditorState>().save_requested);
+    }
+}
+
+#[test]
 fn mesh_reload_blocks_repeated_history_from_both_toolbar_and_keyboard() {
     use crate::authoring::mesh_edit::MeshEditState;
     for (action, shortcut) in [(EditorAction::Undo, EditorShortcutAction::Undo), (EditorAction::Redo, EditorShortcutAction::Redo)] {
@@ -725,7 +742,7 @@ fn scene_mesh_receipt_only_blocks_history_of_its_scene() {
     assert_eq!(state.reason(EditorAction::Save), None);
     assert_eq!(state.reason(EditorAction::Close), None);
     state.document = Some(crate::ui::asset_preview::documents::UiDocumentCommandStatus {
-        mesh_confirming: false,
+        mesh_confirming: false, source_changed: false,
         dirty: true, undo: true, redo: true, saving: false, blocked: None,
     });
     for action in [EditorAction::Undo, EditorAction::Redo] {
@@ -751,7 +768,7 @@ fn central_ui_document_commands_use_document_save_point_and_history_without_a_sc
     let mut state = EditorActionAvailability {
         other_workspace: true,
         document: Some(crate::ui::asset_preview::documents::UiDocumentCommandStatus {
-            mesh_confirming: false,
+            mesh_confirming: false, source_changed: false,
             dirty: true, undo: true, redo: false, saving: false, blocked: None,
         }),
         ..default()

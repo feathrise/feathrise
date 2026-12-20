@@ -180,12 +180,11 @@ pub(super) struct DirectInstance {
     pub world: Mat4,
 }
 
-/// 空气墙直接编辑作者记录。撤销回配方时先保留选区，看到真实实例后才按世界姿态读取。
+/// 空气墙直接编辑作者记录。内置配方等真实实例出现后才按其世界姿态读取。
 #[derive(Clone)]
 pub(super) enum SceneBinding {
     Boundary(Arc<SceneBoundaryPath>),
-    Waiting(Option<super::selection::SelectionTransfer>),
-    Reading(DirectInstance),
+    Builtin(Option<DirectInstance>),
 }
 
 #[derive(Clone)]

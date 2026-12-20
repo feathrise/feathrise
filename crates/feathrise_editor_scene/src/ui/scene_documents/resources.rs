@@ -114,6 +114,7 @@ pub(crate) struct SceneDocuments {
     pub(crate) retiring_preview_storage: BTreeMap<SceneId, SceneAuthorPreviewHandles>, // 实体回收完毕才从Assets移出大预览源。
     pub(crate) pending_selection: Option<(SceneId, SceneDocumentUi)>,
     pub(crate) close_requested: Option<SceneId>,
+    pub(super) mesh_tab: Option<super::types::PendingMeshTab>,
     pub(crate) closing: Option<SceneId>,
     pub(crate) close_ready: bool,
     pub(crate) active_metadata: Option<(SceneId, String, bool)>, // 鼠标游标逐帧变化不触发标签线性查找。
@@ -123,6 +124,15 @@ pub(crate) struct SceneDocuments {
 }
 
 impl SceneDocuments {
+    /// 只消费本次等待中的标签动作；失败提示可以保留，不能据此拦截用户后来重新发起的关闭。
+    pub(crate) fn cancel_mesh_tab(&mut self) -> bool {
+        let Some(waiting) = self.mesh_tab.take() else { return false; };
+        if self.close_requested.as_ref() == Some(&waiting.target) && self.closing.is_none() {
+            self.close_requested = None;
+        }
+        true
+    }
+
     /// 冷打开请求首次进入准备时分配身份；切回仍打开的标签继续使用原身份。
     pub(crate) fn begin_open_session(&mut self, scene: &SceneId) -> Arc<()> {
         if let Some(identity) = self.sessions.get(scene) { return identity.clone(); }
@@ -139,6 +149,9 @@ impl SceneDocuments {
 
     /// 只有明确关闭标签才撤销已打开文档；其他标签切换保留身份与草稿。
     pub(crate) fn end_session(&mut self, scene: &SceneId) -> Option<Arc<()>> {
+        if self.mesh_tab.as_ref().is_some_and(|waiting| waiting.source.as_ref() == Some(scene) || &waiting.target == scene) {
+            self.cancel_mesh_tab(); // 同名标签重开后不能认领旧动作。
+        }
         if self.opening.as_ref().is_some_and(|(opening, _)| opening == scene) { self.opening = None; }
         self.sessions.remove(scene)
     }

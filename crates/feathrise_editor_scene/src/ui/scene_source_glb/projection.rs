@@ -7,7 +7,7 @@ use bevy::{asset::{AssetId, io::embedded::EmbeddedAssetRegistry}, camera::{primi
     ecs::change_detection::DetectChanges, prelude::*,
     tasks::{AsyncComputeTaskPool, IoTaskPool, Task, futures::check_ready},
     transform::TransformSystems};
-use feathrise_editor_animation_model::data::{AnimationDocument, GlbExternalSnapshot};
+use feathrise_editor_animation_model::data::{AnimationDocument, GlbExternalSnapshot, GlbStructure};
 use feathrise_scene::{ScenePlacementGateEpoch, ScenePlacementGateTicket};
 
 use crate::{
@@ -239,6 +239,8 @@ struct FrozenSource {
     baseline_bytes: Arc<Vec<u8>>,
     baseline_external: GlbExternalSnapshot,
     baseline_hash: String,
+    // 首次从未保存表面构建的实物，读取成功后把当时的结构交给这组原图元。
+    mounted: Option<Arc<GlbStructure>>,
 }
 
 /// 对象模式保留真实图元及其作者版本，重新进入时以实际显示内容为比较基线。
@@ -262,12 +264,13 @@ struct SourceMesh {
     group: MeshWatchGroup,
     version: MeshGroupVersion,
     baseline_hash: String,
+    mounted: Option<Arc<GlbStructure>>,
 }
 
 impl SourceMesh {
-    fn new(versions: &mut MeshAssetVersions, baseline_hash: String) -> Self {
+    fn new(versions: &mut MeshAssetVersions, baseline_hash: String, mounted: Option<Arc<GlbStructure>>) -> Self {
         let group = versions.new_group();
-        Self { meshes: default(), group, version: versions.group_version(group).unwrap(), baseline_hash }
+        Self { meshes: default(), group, version: versions.group_version(group).unwrap(), baseline_hash, mounted }
     }
 
     fn capture(&mut self, versions: &mut MeshAssetVersions, index: usize, mesh: &Handle<Mesh>) -> Result<(), String> {
@@ -292,8 +295,10 @@ impl SourceMesh {
 }
 
 /// 只有当前任务和对象模式标记持有来源。最后一个所有者交回的监听按原预算分帧释放。
-fn retire_sources(mut index: ResMut<DisplayedIndex>, mut versions: ResMut<MeshAssetVersions>) {
+fn retire_sources(mut index: ResMut<DisplayedIndex>, mut versions: ResMut<MeshAssetVersions>,
+    mut retirement: ResMut<AuthoringRetirement>) {
     if let Some(source) = index.retiring_sources.front_mut() && source.retire(&mut versions) {
+        if let Some(mounted) = source.mounted.take() { retirement.push(mounted); }
         index.retiring_sources.pop_front();
     }
 }
@@ -313,7 +318,7 @@ impl DisplayedSource {
         }
     }
 
-    fn structure(&self) -> Result<Arc<feathrise_editor_animation_model::data::GlbStructure>, String> {
+    fn structure(&self) -> Result<Arc<GlbStructure>, String> {
         match self {
             Self::Baseline { bytes, external, .. } => external.open_structure(bytes).map(Arc::new),
             Self::Surface { document, .. } => document.structure_snapshot(),
@@ -343,7 +348,7 @@ struct PreparedSources {
     draft: Option<PreparedMeshAsset>,
 }
 
-/// 仅失效来源需要重比；磁盘基线候选不复用已显示的草稿字节。
+/// 重比首次加载的原件，后续手势生成的显示候选不参与来源证明。
 struct SourceCheck {
     asset: MeshCandidateAsset,
     next: usize,
@@ -541,7 +546,9 @@ fn prepare_sources(root: std::path::PathBuf, entry: &SceneNativeEntry, displayed
         // IO 冻结成功后直接交给计算池。整个准备工作共用一个任务槽，过期时仍等它结束再释放。
         AsyncComputeTaskPool::get().spawn(async move {
             if cancel.load(Ordering::Acquire) { return Err("场景网格投影已取消".into()); }
-            let baseline = candidate_asset::prepare(displayed.structure()?.as_ref(), node, false, &cancel)?;
+            let structure = displayed.structure()?;
+            let baseline = candidate_asset::prepare(&structure, node, false, &cancel)?;
+            let mounted = matches!(displayed, DisplayedSource::Surface { .. }).then_some(structure);
             if baseline.bounds.is_empty() { return Err("所选源节点没有可编辑图元".into()); }
             let draft = needs_projection.then(|| {
                 candidate_asset::prepare(desired.structure()?.as_ref(), node, false, &cancel)
@@ -549,7 +556,7 @@ fn prepare_sources(root: std::path::PathBuf, entry: &SceneNativeEntry, displayed
             if draft.as_ref().is_some_and(|draft| draft.bounds.len() != baseline.bounds.len()) {
                 return Err("场景草稿图元数量与已认领来源不一致".into());
             }
-            let frozen = FrozenSource { baseline_bytes, baseline_external, baseline_hash };
+            let frozen = FrozenSource { baseline_bytes, baseline_external, baseline_hash, mounted };
             Ok(PreparedSources { frozen, desired_hash: hash, baseline, draft })
         }).await
     })
@@ -1721,7 +1728,7 @@ fn advance_source_check(world: &mut World, job: &mut Job) -> Result<(), String> 
     if !world.resource::<MeshAssetVersions>().caught_up(tick) { return Ok(()); }
     let version = world.resource::<MeshAssetVersions>().group_version(original.group).ok_or("场景来源监听已失效")?;
     // 新基线登记和上一批的回收也会改变资产版本。屏障换代后撤销整批进度，
-    // 仍从首个真实图元重比磁盘基线，不能沿用之前通过的部分或直接判定文件已变化。
+    // 仍从首个真实图元重比加载来源，不能沿用之前通过的部分或直接判定文件已变化。
     if check.version.replace(version).is_some_and(|previous| previous != version) {
         check.clear_comparison(world, job.asset_group);
         check.next = 0;
@@ -1746,7 +1753,7 @@ fn advance_source_check(world: &mut World, job: &mut Job) -> Result<(), String> 
             Ok(proof) => proof,
             Err(error) => {
                 world.resource_mut::<MeshAssetVersions>().unwatch_group(job.asset_group, baseline.id());
-                return Err(format!("场景原始来源与磁盘基线不同：{error}"));
+                return Err(format!("场景原始图元与加载来源不同：{error}"));
             }
         };
         check.comparison = Some(SourceComparison { mesh: baseline, expected, proof });
@@ -1758,7 +1765,11 @@ fn advance_source_check(world: &mut World, job: &mut Job) -> Result<(), String> 
     if original.meshes.range(check.next..).next().is_some() { return Ok(()); }
     let source = job.source_mesh.as_mut().unwrap();
     source.version = version;
-    source.baseline_hash = job.frozen.as_ref().ok_or("场景磁盘基线已失效")?.baseline_hash.clone();
+    let hash = &job.frozen.as_ref().ok_or("场景磁盘基线已失效")?.baseline_hash;
+    if source.baseline_hash != *hash {
+        source.baseline_hash.clone_from(hash);
+        if let Some(mounted) = source.mounted.take() { world.resource_mut::<AuthoringRetirement>().push(mounted); }
+    }
     let check = job.source_check.take().unwrap();
     let retired = check.asset.retire(world.resource::<EmbeddedAssetRegistry>());
     world.resource_mut::<AuthoringRetirement>().push(retired);
@@ -1802,7 +1813,7 @@ fn restart_comparison(world: &mut World, job: &mut Job, error: String) -> Result
 }
 
 fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
-    // 旧来源票据失效后只允许准备和比较磁盘基线，绝不能用它发布交互画面。
+    // 旧来源票据失效后只允许重新核对加载来源，绝不能用它发布交互画面。
     let preparing_source = matches!(job.phase, Phase::Prepare(_) | Phase::CheckSource
         | Phase::PrepareSource(_) | Phase::CompareSource | Phase::RetryComparison);
     if !preparing_source { match asset_proof_current(world, job) {
@@ -1841,14 +1852,20 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
                     job.phase = Phase::Scan(InstanceBatch::new(world, index, &job.entry, count)?);
                 }
                 _ => {
-                    let frozen = job.frozen.as_ref().ok_or("场景磁盘基线已失效")?;
+                    // 首次转换可能已改拓扑，原实例来自当时挂载的表面。只有磁盘或外链
+                    // 换代后才改用新基线，不能拿后续手势的草稿来证明旧图元。
+                    let mounted = job.source_mesh.as_ref().filter(|_| !baseline_changed)
+                        .and_then(|source| source.mounted.clone());
                     let bytes = frozen.baseline_bytes.clone();
                     let external = frozen.baseline_external.clone();
                     let node = job.entry.node;
-                    // 保存后的重验必须读取磁盘原版，不能用旧草稿显示资产冒充来源。
                     let cancel = job.cancel.clone();
                     job.phase = Phase::PrepareSource(AsyncComputeTaskPool::get().spawn(async move {
-                        candidate_asset::prepare(&external.open_structure(&bytes)?, node, false, &cancel)
+                        let structure = match mounted {
+                            Some(structure) => structure,
+                            None => Arc::new(external.open_structure(&bytes)?),
+                        };
+                        candidate_asset::prepare(&structure, node, false, &cancel)
                     }));
                 }
             }
@@ -1935,8 +1952,10 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
                             .ok_or("场景网格资产尚未收口")?;
                         // 共享来源缺少该图元时 capture 会拒绝接管，已登记的两个监听仍要随任务释放。
                         job.watched.extend([original, source]);
-                        let originals = job.source_mesh.get_or_insert_with(|| SourceMesh::new(&mut versions,
-                            job.frozen.as_ref().expect("比较前已冻结来源").baseline_hash.clone()));
+                        let originals = job.source_mesh.get_or_insert_with(|| {
+                            let frozen = job.frozen.as_mut().expect("比较前已冻结来源");
+                            SourceMesh::new(&mut versions, frozen.baseline_hash.clone(), frozen.mounted.take())
+                        });
                         originals.capture(&mut versions, index, &primitive.mesh)?;
                         current.pending_mesh = Some(mesh.clone());
                     } else if current.pending_mesh.as_ref().is_none_or(|previous| previous.id() != source) {
@@ -2143,7 +2162,7 @@ mod tests {
         assert!(matches!(asset_proof_current(app.world(), &job), Ok(true)));
         {
             let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
-            let mut source = SourceMesh::new(&mut versions, "baseline".into());
+            let mut source = SourceMesh::new(&mut versions, "baseline".into(), None);
             source.capture(&mut versions, 0, &a).unwrap();
             job.source_mesh = Some(source);
         }
@@ -2210,7 +2229,7 @@ mod tests {
                 group
             };
             let expected = app.world().resource::<MeshAssetVersions>().group_version(group).unwrap();
-            let mut source = SourceMesh::new(&mut app.world_mut().resource_mut::<MeshAssetVersions>(), "baseline".into());
+            let mut source = SourceMesh::new(&mut app.world_mut().resource_mut::<MeshAssetVersions>(), "baseline".into(), None);
             source.capture(&mut app.world_mut().resource_mut::<MeshAssetVersions>(), 0, original).unwrap();
             let mut promoted = Job { entry: entry.clone(), root_revision, outer_activity_revision, cancel: Arc::default(),
                 gate_ticket: app.world().resource::<ScenePlacementGateEpoch>().ticket(),

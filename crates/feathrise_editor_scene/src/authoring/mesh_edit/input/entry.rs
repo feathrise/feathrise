@@ -151,7 +151,7 @@ impl MeshEditState {
                 animation.stop_rig_preview();
                 animation.playing = false;
             }
-            frame.target()
+            frame.target(None)
         } else if let Some(target) = dynamic {
             if target.hidden || target.locked || !target.current(editor, session) {
                 editor.status = "GLB 目标已变化、隐藏或锁定".into();
@@ -173,7 +173,7 @@ impl MeshEditState {
                     editor.status = "该对象使用独立的作者工具".into();
                     return;
                 }
-                (index, record.clone(), SceneBinding::Reading(frame.builtin.expect("已核对内置网格实例")))
+                (index, record.clone(), SceneBinding::Builtin(frame.builtin))
             };
             scene_target(session, index, record, binding)
         };

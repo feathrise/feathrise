@@ -79,9 +79,10 @@ pub(super) enum PlacementMeshResolution {
     WaitingForWorld, // 根已存在但World实例仍在加载或换代。
     Resolving,       // 按固定预算遍历当前实例层级。
     Ready,           // 全部匹配primitive已经原子发布到缓存。
+    ReadyWithoutOutline(Entity), // 超出轮廓缓存时仍保留一个已核验图元供编辑复查。
     Missing,         // 当前完整实例中没有稳定身份对应的primitive。
     Invalid,         // Outliner明确判定歧义或缺名。
-    Failed(String),  // 超预算或损坏层级不发布部分高亮。
+    Failed(String),  // 层级损坏或实例不唯一。
 }
 
 /// 固定预算DFS的一层父节点游标。
@@ -185,7 +186,6 @@ pub(crate) struct SelectedPlacementViewportState {
     pub(super) lookup: Option<PlacementMeshLookup>, // 每帧只推进固定层级操作数。
     pub(super) source_entities: Vec<Entity>, // 最多64个完整匹配primitive。
     pub(super) exact_object_node: Option<Entity>, // 完整扫描确认的唯一源节点，独立于视觉覆盖预算。
-    pub(super) exact_node_witness: Option<Entity>, // 同节点一个已验证图元，用于复核实际父子关系。
     pub(super) resolution: PlacementMeshResolution, // 状态栏和定位请求共享同一完成结论。
     pub(super) frame: Option<PlacementSelectionFrame>, // 范围提示和双击定位读取同一联合范围。
     pub(crate) outline_sources: Vec<Entity>,
@@ -193,23 +193,27 @@ pub(crate) struct SelectedPlacementViewportState {
 }
 
 impl SelectedPlacementViewportState {
+    /// 可编辑性取决于真实图元仍然有效，轮廓缓存上限只决定复核全部图元还是单个见证。
+    fn resolved_primitives(&self) -> Option<&[Entity]> {
+        match &self.resolution {
+            PlacementMeshResolution::Ready => Some(&self.source_entities),
+            PlacementMeshResolution::ReadyWithoutOutline(entity) => Some(std::slice::from_ref(entity)),
+            _ => None,
+        }
+    }
+
     /// 多图元摆放用任一已解析的真实图元见证根身份；完整图元清单由后续分帧认领。
     pub(crate) fn direct_mesh_witness(&self, scene: &SceneId, id: &str) -> Option<(Entity, Entity)> {
         let identity = self.resolved_identity.as_ref()?;
         if self.previewing || !identity.whole_instance || &identity.scene_id != scene
             || identity.placement_id != id { return None; }
-        let witness = match self.resolution {
-            PlacementMeshResolution::Ready => *self.source_entities.first()?,
-            PlacementMeshResolution::Failed(_) => self.exact_node_witness?,
-            _ => return None,
-        };
-        Some((self.root_entity?, witness))
+        Some((self.root_entity?, *self.resolved_primitives()?.first()?))
     }
 
     /// 只有本次目标的最终解析失败才结束等待。临时悬停及仅超出高亮缓存预算不影响建模。
     pub(crate) fn mesh_entry_error(&self, scene: &SceneId, id: &str, mesh: Option<&EditorGltfMeshSelection>) -> Option<&str> {
         let current = self.resolved_identity.as_ref()?;
-        if self.previewing || self.exact_node_witness.is_some() || &current.scene_id != scene || current.placement_id != id
+        if self.previewing || &current.scene_id != scene || current.placement_id != id
             || current.whole_instance != mesh.is_none() || mesh.is_some_and(|selected|
                 current.node_path != selected.node_path || current.mesh_name != selected.mesh_name
                 || current.unnamed_mesh.is_some_and(|address| selected.node_index.zip(selected.mesh_index) != Some(address)))
@@ -241,7 +245,7 @@ impl SelectedPlacementViewportState {
             return None;
         }
         self.exact_object_node?;
-        self.exact_node_witness
+        self.resolved_primitives()?.first().copied()
     }
 
     /// 节点票据与高亮分离；调用方仍需核对见证图元父节点和节点索引。
@@ -298,7 +302,6 @@ impl SelectedPlacementViewportState {
         self.lookup = None; // 丢弃轻量跨帧游标，不发布其中半成品。
         self.source_entities.clear(); // 表现系统不再读取上一组网格。
         self.exact_object_node = None;
-        self.exact_node_witness = None; // 选择或实例换代不得继承旧节点票据。
         self.resolution = resolution;
         self.feedback = None;
         self.frame = None; // Gizmo与相机不得继续读取旧范围。

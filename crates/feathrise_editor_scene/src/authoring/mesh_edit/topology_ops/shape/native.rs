@@ -1,6 +1,6 @@
 //! 原生 GLB 适配。共享几何计划只决定增删关系，图元属性由既有拓扑事务逐角重建。
 
-use super::{HashMap, HashSet, MeshElementKind, MeshSelection, ShapeEdit, changes};
+use super::{HashMap, HashSet, MeshElementKind, MeshSelection, ShapeEdit, changes, check_cancel};
 use super::super::native::{self, NativeSubdivision};
 use crate::authoring::mesh_edit::geometry::WorldMesh;
 use bevy::math::{DMat4, DVec3, Mat4, Vec3};
@@ -35,7 +35,7 @@ pub(in super::super::super) fn shape_native_checked(
         return Ok(NativeSubdivision { primitives: Arc::new(output), mesh, selected: selected.clone() });
     }
     let transform = DMat4::from_cols_array(&world.to_cols_array().map(f64::from));
-    let changes = changes(&work, action, kind, selected, distance, |v| transform.transform_vector3(v))?;
+    let changes = changes(&work, action, kind, selected, distance, |v| transform.transform_vector3(v), cancel)?;
     let faces = mesh.source_faces();
     let mut output = native::original_topology(primitives);
     mesh.write_face_groups(&mut output)?;
@@ -56,6 +56,7 @@ pub(in super::super::super) fn shape_native_checked(
     }
     let mut copies = HashMap::new();
     for id in changes.mirrored {
+        check_cancel(cancel)?;
         let range = mesh.face_triangle_range(id).ok_or("镜像面已失效")?;
         let p = faces[range.start].primitive;
         let part = &mut output[p];

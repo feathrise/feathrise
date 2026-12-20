@@ -141,6 +141,7 @@ pub(super) fn boundary_record(before: &ScenePlacementRecord, draft: &super::type
 /// 原生图元只适配数据和空间变换；拾取、选区及工具始终走场景的同一套工作台。
 /// 调用者需在后台冻结图元，且按 source_vertices 映射将编辑顶点路由回原图元。
 /// 静置形态只改变显示与拾取坐标；源角仍按基础 POSITION 路由回原图元。
+#[cfg(any(test, feature = "validation"))]
 pub(super) fn native_edit_mesh(primitives: &[(Vec<Vec3>, Vec<u32>)],
     offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4, editing: Arc<MeshEditingData>) -> Result<WorldMesh, String> {
     native_edit_mesh_checked(primitives, offsets, world, editing, &AtomicBool::new(false))

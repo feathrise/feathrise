@@ -442,13 +442,19 @@ fn invalid_handle_release_keeps_the_last_valid_vertex_preview_once() {
         fixture::step(&mut app, node, Vec2::ZERO);
         super::workflows::install_history(&mut app);
         // 不离开编辑模式就撤销和重做，应能沿用原选点继续拖动。
-        for (undo, expected, geometry) in [(true, &before, &original), (false, &committed, &last)] {
+        for (undo, wait) in [(true, true), (false, true), (true, false), (false, true)] {
             let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
             editor.undo_requested = undo;
             editor.redo_requested = !undo;
             crate::authoring::drive_undo_redo_to_completion(&mut app);
-            step_until_ready(&mut app, node, Vec2::ZERO);
+            let (expected, geometry) = if undo { (&before, &original) } else { (&committed, &last) };
             assert_eq!(current(&app), expected);
+            // 第二轮在撤销后立即重做，真实实例和工作网格来不及在两次历史操作间恢复。
+            if !wait {
+                assert!(app.world().resource::<MeshEditState>().world_mesh.is_none());
+                continue;
+            }
+            step_until_ready(&mut app, node, Vec2::ZERO);
             let edit = app.world().resource::<MeshEditState>();
             assert!(edit.active(), "历史操作不应退出当前网格");
             assert_eq!(edit.selected, MeshSelection::single(corner));

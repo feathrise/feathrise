@@ -73,6 +73,8 @@ pub(crate) struct MeshEditState {
     pub(super) scene_document: Option<Arc<crate::authoring::source_glbs::surface::SurfaceDraft>>,
     pub(super) inspection: Option<super::modeling::Inspection>,
     pub(super) world_mesh: Option<Arc<WorldMesh>>,
+    /// 新实例就绪前保留最后一份可核对的网格与选择。连续换根或撤销重做不会取走这份快照。
+    pub(super) reload_selection: Option<super::selection::SelectionTransfer>,
     pub(super) jobs: MeshEditJobs,
     pub(super) after_confirmation: Option<AfterConfirmation>,
     pub(super) pivot: Option<super::selection_geometry::SelectionGeometry>,
@@ -384,6 +386,11 @@ impl MeshEditState {
     pub(crate) fn guards_other_mouse(&self) -> bool {
         self.owns_mouse() && (self.release_capture || self.uv_dragging() || self.movement.is_some() || self.boxing()
             || self.jobs.waiting().is_some_and(|kind| kind != JobKind::Enter))
+    }
+
+    /// 重读只重建选区和工作网格，不再修改已确认的作者文档。
+    pub(crate) fn reloading(&self) -> bool {
+        self.jobs.waiting() == Some(JobKind::Enter)
     }
 
     pub(crate) fn moving(&self) -> bool {

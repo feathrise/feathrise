@@ -106,6 +106,8 @@ pub(crate) fn sync_selected_placement_viewport(
             PlacementMeshResolution::Missing => label("实例中未找到", "Missing from instance"),
             PlacementMeshResolution::Invalid => label("引用无效，无法高亮", "Invalid reference, cannot highlight"),
             PlacementMeshResolution::Failed(_) => label("解析失败", "Resolution failed"),
+            PlacementMeshResolution::ReadyWithoutOutline(_) =>
+                label("图元超过高亮缓存上限，未显示轮廓", "Too many primitives to outline"),
             PlacementMeshResolution::Ready if matches!(result, Err(Unavailable::Invalid)) => label("图元渲染组件不完整", "Incomplete primitive components"),
             PlacementMeshResolution::Ready if matches!(result, Err(Unavailable::Hidden)) => label("网格不可见", "Mesh hidden"),
             PlacementMeshResolution::Ready if frame.is_none() && selection.outline_sources.is_empty() =>
@@ -171,6 +173,10 @@ pub(crate) fn sync_selected_placement_viewport(
         (PlacementMeshResolution::Ready, None, _) => {
             selection.focus_request = None; // 终局缺范围时结束请求，避免永久等待。
             editor.status = format!("{target} · {}", label("不可见或缺少包围盒，暂不能定位", "Hidden or missing bounds, cannot frame"));
+        }
+        (PlacementMeshResolution::ReadyWithoutOutline(_), _, _) => {
+            selection.focus_request = None;
+            editor.status = format!("{target} · {status}");
         }
         (PlacementMeshResolution::Missing, _, _) => {
             selection.focus_request = None;

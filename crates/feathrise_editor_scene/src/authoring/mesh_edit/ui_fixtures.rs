@@ -56,7 +56,7 @@ impl MeshEditState {
             author_revision: 0,
             structure_revision: 0,
             record,
-            binding: SceneBinding::Waiting(None), source: None,
+            binding: SceneBinding::Builtin(None), source: None,
         }));
         self.change_selection(&mesh, self.kind, true);
         self.world_mesh = Some(mesh);

@@ -1,6 +1,6 @@
 //! 用真实场景 GLB 验证修改器逐级求值、控制网格往返和开口桥接的首次转换。
-use super::{apply_topology, evaluate, native_edit_mesh, shape_native_checked, source_glbs};
-use crate::authoring::mesh_edit::{MeshElementKind, ShapeEdit};
+use super::{apply_topology, evaluate, shape_native_checked, source_glbs};
+use crate::authoring::mesh_edit::{MeshElementKind, ShapeEdit, mesh_geometry::native_edit_mesh};
 use bevy::math::Mat4;
 use feathrise_editor_animation_model::data::{GlbStructure, MeshModifierEdit, MeshModifiers};
 use feathrise_scene_content::{EditableMeshGeometry, MeshFace, ScenePlacementAssetTarget, ScenePlacementRecord,
@@ -34,6 +34,42 @@ fn read(document: &GlbStructure) -> (usize,usize,usize) {
 }
 
 #[test]
+fn escape_cancels_modifier_before_and_after_builtin_conversion() {
+    use crate::authoring::{EditorAuthoringSession, mesh_edit::{MeshEditAction, MeshEditState, ModifierAction, jobs::CommitGuard, tests}};
+    use crate::viewport::placement_move::interaction_tests::step;
+    use bevy::prelude::{ButtonInput, KeyCode, Vec2};
+
+    let action = MeshEditAction::Modifier(ModifierAction::Subdivision(1));
+    for converted in [false, true] {
+        let (mut app, _, node) = tests::app();
+        tests::enter(&mut app, node);
+        if converted {
+            tests::run_mesh_action(&mut app, node, action);
+            assert_eq!(app.world().resource::<MeshEditState>().modifiers().unwrap().subdivisions, 1);
+        }
+        let before = tests::current(&app).clone();
+        let mesh = tests::mesh(&app);
+        let selected = app.world().resource::<MeshEditState>().selected.clone();
+        let session = app.world().resource::<EditorAuthoringSession>();
+        let history = (session.revision, session.undo.len());
+
+        app.world_mut().resource_mut::<MeshEditState>().request = Some(action);
+        step(&mut app, node, Vec2::ZERO);
+        assert!(app.world().resource::<MeshEditState>().jobs.commit_guard() == Some(CommitGuard::Modifier));
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+        tests::step_until_ready(&mut app, node, Vec2::ZERO);
+
+        let state = app.world().resource::<MeshEditState>();
+        assert!(state.active() && state.jobs.commit_guard().is_none());
+        assert!(state.selected.same_snapshot(&selected));
+        assert!(std::sync::Arc::ptr_eq(&mesh, &tests::mesh(&app)));
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert_eq!((session.revision, session.undo.len()), history);
+        assert_eq!(tests::current(&app), &before);
+    }
+}
+
+#[test]
 fn mirror_then_subdivide_reopens_and_uses_the_edited_base() {
     let half = EditableMeshGeometry::from_open_surface(
         vec![[0,0,0],[0,0,2000],[2000,0,2000],[2000,0,0]], vec![MeshFace::new(&[0,1,2,3]).unwrap()]).unwrap();
@@ -55,10 +91,11 @@ fn mirror_then_subdivide_reopens_and_uses_the_edited_base() {
     let (id, parts, _, data) = source_glbs::read_editable_geometry(&base, 1, &AtomicBool::new(false)).unwrap();
     let mesh = native_edit_mesh(&parts, None, Mat4::IDENTITY, data).unwrap();
     let kind = MeshElementKind::Face;
+    let cancel = AtomicBool::new(false);
     let result = shape_native_checked(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::SubdivisionSurface, kind,
-        &mesh.all(kind), 0., None, &AtomicBool::new(false)).unwrap();
+        &mesh.all(kind), 0., None, &cancel).unwrap();
     // 真实编辑通过场景事务同步作者摘要。单独写图元会让同场景其他内置配方失效。
-    let edited = base.edit_surface_transaction(1, |draft| apply_topology(draft, 1, id, &parts, &result.primitives))
+    let edited = base.edit_surface_transaction(1, |draft| apply_topology(draft, 1, id, &parts, result.primitives, &cancel))
         .unwrap().unwrap();
     assert_eq!(read(&edited), (9,12,4));
     // 基础网格的边缘细分后向内收缩，镜像副本可能只在中线处相触。只检查不覆盖新控制面。
@@ -96,7 +133,7 @@ fn bridge_open_recipe_matches_edges_across_split_corners_before_commit() {
             .filter(|&i| mesh.edge_faces(i).count() == 1).collect();
         assert_eq!(selected.len(), 8);
         let output = shape_native_checked(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge, kind, &selected, 0., None, &cancel)?;
-        apply_topology(glb, 1, id, &parts, &output.primitives)
+        apply_topology(glb, 1, id, &parts, output.primitives, &cancel)
     }).unwrap().unwrap();
     assert_eq!(read(&after), (16,32,16));
     assert!(read_scene_placements(&before.encode().unwrap(), "scene.glb").unwrap().placements[0].asset_target.is_builtin_mesh());

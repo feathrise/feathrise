@@ -327,8 +327,6 @@ pub(crate) struct EditorShortcutInputContext<'w, 's> {
     gate: ShortcutGate<'w, 's>,
     workbench: crate::viewport::modes::WorkbenchHost<'w>,
     key_events: Option<Res<'w, bevy::ecs::message::Messages<bevy::input::keyboard::KeyboardInput>>>,
-    tool_labels: Option<Res<'w, crate::game_authoring::DomainToolLabels>>,
-    sidebar: Option<Res<'w, super::sidebars::SceneEditorSidebarState>>,
     settings: ResMut<'w, EditorSettings>,
     mouse: Option<Res<'w, ButtonInput<MouseButton>>>,
     mode: Option<ResMut<'w, crate::viewport::modes::ViewportModeState>>,
@@ -370,7 +368,6 @@ impl ShortcutViewportInput<'_, '_> {
 pub(crate) fn handle_editor_shortcuts(
     keyboard: Res<ButtonInput<KeyCode>>,
     workspace: Res<PresetWorkspaceState>, // 全局预设字段输入期间屏蔽方括号、负号和Ctrl快捷键泄漏。
-    documents: Option<Res<super::asset_preview::DocumentState>>, // 文档预览/编辑页的Ctrl+S只能保存当前文档，不能保存隐藏场景。
     mut dispatch: ParamSet<((ResMut<SceneEditorState>, EditorShortcutInputContext), (Views, NavigationGate))>,
     viewport_input: ShortcutViewportInput,
 ) {
@@ -401,12 +398,7 @@ pub(crate) fn handle_editor_shortcuts(
                 } else if timeline_owns_action {
                     CommandOrigin::AnimationTimeline
                 } else {
-                    let local_owner = documents.as_ref().is_some_and(|state| state.owns_shortcuts())
-                        || input.sidebar.as_ref().zip(input.tool_labels.as_ref()).is_some_and(|(sidebar, labels)| {
-                            matches!(sidebar.left, super::sidebars::EditorLeftSidebarTab::Domain(id)
-                                if labels.0.contains_key(id) && sidebar.tool_page_visible(sidebar.left))
-                        });
-                    CommandOrigin::Shortcut { local_owner }
+                    CommandOrigin::Shortcut { local_owner: input.gate.local_owner() }
                 };
                 input.commands.dispatch(&mut editor, command, origin);
                 continue;
@@ -414,7 +406,7 @@ pub(crate) fn handle_editor_shortcuts(
             if matches!(action, EditorShortcutAction::FocusSelected | EditorShortcutAction::FrameScene) {
                 if viewport_input.blocked()
                     || input.mouse.as_ref().is_some_and(|mouse| mouse.any_pressed([MouseButton::Left, MouseButton::Right, MouseButton::Middle]))
-                    || documents.as_ref().is_some_and(|state| state.owns_shortcuts())
+                    || input.gate.document_owns_shortcuts()
                 { continue; }
                 let Some(host) = viewport_input.target(workspace.active_tab) else { continue; };
                 if host == ViewportHost::Scene {
@@ -427,7 +419,7 @@ pub(crate) fn handle_editor_shortcuts(
             // 元素快捷键由网格编辑域消费，已确认几何仍可通过上面的公共命令保存或撤销。
             if input.commands.mesh_active() { continue; }
             if action != EditorShortcutAction::AddObjectMenu
-                && documents.as_ref().is_some_and(|state| state.owns_shortcuts()) {
+                && input.gate.document_owns_shortcuts() {
                 continue; // 文档仍优先消费自己的快捷键。
             }
             // W/E/R 与左侧工具栏共用画布归属。独立 GLB 可以变换，侧栏预览和其他文档不接管工具。

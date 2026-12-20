@@ -19,6 +19,7 @@ pub(in crate::ui) struct EditorActionAvailability {
     pub(super) environment_save_only: bool,
     pub(in crate::ui) mesh_editing: bool,
     pub(super) mesh_busy: bool,
+    pub(super) mesh_reloading: bool,
     pub(super) scene_mesh_committing: bool,
     pub(in crate::ui) other_workspace: bool,
     pub(super) weights: Option<WeightCommandStatus>,
@@ -109,7 +110,10 @@ impl EditorActionAvailability {
         if self.deletion_busy && !self.other_workspace {
             return Some("场景回收事务尚未完成");
         }
-        if self.blocked || self.mesh_busy && !(self.confirming_mesh() && action.is_document_command())
+        // 工作网格重读期间，历史必须等选区换代，保存可以直接使用已采用的草稿。
+        let mesh_allows = self.mesh_reloading && action == EditorAction::Save
+            || self.confirming_mesh() && action.is_document_command();
+        if self.blocked || self.mesh_busy && !mesh_allows
             || (self.environment_save_only && (action != EditorAction::Save
             || self.other_workspace || self.preset.is_some() || self.document.is_some() || self.weights.is_some())) {
             return Some("请先结束当前弹窗或编辑操作");

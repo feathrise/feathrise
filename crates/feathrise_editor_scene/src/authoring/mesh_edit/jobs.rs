@@ -81,10 +81,18 @@ impl Prepared {
 type Work = Box<dyn FnOnce(Arc<AtomicBool>) -> Pin<Box<dyn Future<Output = Result<Prepared, String>> + Send>> + Send + Sync>;
 type Output = (u64, JobKind, Result<Prepared, String>);
 
+/// 候选交给历史之前仍有两类可撤回的计算。标记随任务票据换代。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CommitGuard {
+    Modifier,
+    SurfaceProjection,
+}
+
 #[derive(Default)]
 pub(super) struct MeshEditJobs {
     ticket: u64,
     waiting: Option<JobKind>,
+    guard: Option<CommitGuard>,
     next: Option<(u64, JobKind, Work)>,
     running: Option<Task<Output>>,
     running_cancel: Option<Arc<AtomicBool>>,
@@ -111,6 +119,15 @@ impl MeshEditJobs {
         self.waiting
     }
 
+    pub(super) fn guard_commit(&mut self, guard: Option<CommitGuard>) {
+        debug_assert!(self.waiting == Some(JobKind::Commit));
+        self.guard = guard;
+    }
+
+    pub(super) fn commit_guard(&self) -> Option<CommitGuard> {
+        self.guard.filter(|_| self.waiting == Some(JobKind::Commit))
+    }
+
     pub(super) fn cancel(&mut self) {
         self.ticket = self.ticket.wrapping_add(1);
         if let Some(cancel) = &self.running_cancel { cancel.store(true, Ordering::Release); }
@@ -135,6 +152,7 @@ impl MeshEditJobs {
         self.ticket = self.ticket.wrapping_add(1);
         if let Some(cancel) = &self.running_cancel { cancel.store(true, Ordering::Release); }
         self.waiting = Some(kind);
+        self.guard = None;
         self.next = Some((self.ticket, kind, Box::new(move |cancel| Box::pin(async move {
             check_cancel(&cancel)?;
             work(cancel).await
@@ -177,6 +195,16 @@ impl MeshEditJobs {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn replacing_modifier_keeps_an_ordinary_commit_protected() {
+        let mut jobs = MeshEditJobs::default();
+        jobs.submit(JobKind::Commit, |_| Ok(Prepared::Commit(None)));
+        jobs.guard_commit(Some(CommitGuard::Modifier));
+        assert!(jobs.commit_guard() == Some(CommitGuard::Modifier));
+        jobs.submit(JobKind::Commit, |_| Ok(Prepared::Commit(None)));
+        assert!(jobs.commit_guard().is_none());
+    }
 
     #[test]
     fn replacing_work_stops_the_old_task_before_starting_the_latest_request() {

@@ -1,9 +1,9 @@
 //! 标签动作、完整历史交接和显式关闭；所有保存沿用原事务及成功回执。
 
 use feathrise_editor_ui::EditorButtonClick;
-use super::{resources::SceneDocuments, session::SceneDocumentTransition, types::SceneDocumentButton};
+use super::{resources::SceneDocuments, session::{SceneDocumentTransition, SceneMeshGate}, types::{PendingMeshTab, SceneDocumentButton}};
 use crate::authoring::{EditorAuthoringSession, GlobalEnvironmentAuthoringState};
-use crate::resources::{SceneBrowserDragState, SceneDeletionTask, SceneEditorState};
+use crate::resources::{SceneBrowserDragState, SceneEditorState};
 use crate::types::{SceneSwitchConfirmation, SceneSwitchStage};
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use bevy::{
@@ -139,24 +139,19 @@ pub(crate) fn handle_scene_document_buttons(
     mut editor: ResMut<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
     mut workspace: ResMut<PresetWorkspaceState>,
-    deletion: Res<SceneDeletionTask>,
+    modals: crate::ui::input_ownership::EditorModals,
     mut drag: ResMut<SceneBrowserDragState>,
     mut focus: Option<ResMut<bevy::input_focus::InputFocus>>,
-    settings: Res<crate::resources::SceneEditorSettingsState>,
+    gate: SceneMeshGate,
     numeric: Res<crate::resources::SceneEditorNumericScrubMouseGuard>,
 ) {
     if session.preset_delete_pending() { return; } // 不在整笔后台采用前移动源文档。
-    if !editor.open
-        || editor.scene_transition_in_progress
-        || editor.pending_scene_transition.is_some()
-        || editor.unsaved_changes_confirmation_open()
-        || editor.new_scene_dialog_open
-        || editor.close_requested
-        || deletion.busy()
+    // 只接受原按钮内释放的点击；网格已冻结后可以预约离开，实际拖动及其他输入占用仍不可穿透。
+    if modals.blocks_scene_edit(&editor) || documents.mesh_tab.is_some()
         || session.saving
         || editor.save_requested
-        || settings.open
-        || numeric.blocked()
+        || numeric.blocked() && (numeric.floating_panel_hovered || drag.blocks_other_mouse()
+            || !gate.mesh.as_ref().is_some_and(|mesh| mesh.confirming()))
     {
         return;
     }
@@ -168,22 +163,31 @@ pub(crate) fn handle_scene_document_buttons(
         if !documents.contains(map) {
             continue;
         } // 整树重建前的旧按钮不能重新打开已关闭文档。
+        if matches!(button, SceneDocumentButton::Close(_)) {
+            documents.close_requested = Some(map.clone()); // 后台标签先采用自己的草稿，再用原保存链关闭。
+        }
+        if gate.pending(&session) {
+            // 冻结中的手势仍需原画布采样；此时不能抢走焦点或设置场景拖动占用。
+            documents.mesh_tab = Some(PendingMeshTab { source: editor.selected_scene_id.clone(), target: map.clone() });
+            return;
+        }
         drag.press = None;
         drag.blocked = true;
         editor.suppress_world_pick_this_frame = true;
         if let Some(focus) = focus.as_mut() {
             focus.clear();
         }
-        if matches!(button, SceneDocumentButton::Close(_)) {
-            documents.close_requested = Some(map.clone()); // 后台标签先采用自己的草稿，再用原保存链关闭。
-        }
-        if editor.selected_scene_id.as_ref() != Some(map) {
-            editor.queue_scene_transition(map.clone(), "正在切换场景标签；原文档修改会保留");
-        } else {
-            workspace.active_tab = PresetWorkspaceTab::Scene;
-            workspace.touch_ui();
-        }
+        activate_tab(map, &mut editor, &mut workspace);
         return; // 一帧只消费一个标签动作。
+    }
+}
+
+fn activate_tab(map: &feathrise_scene_content::SceneId, editor: &mut SceneEditorState, workspace: &mut PresetWorkspaceState) {
+    if editor.selected_scene_id.as_ref() != Some(map) {
+        editor.queue_scene_transition(map.clone(), "正在切换场景标签；原文档修改会保留");
+    } else {
+        workspace.active_tab = PresetWorkspaceTab::Scene;
+        workspace.touch_ui();
     }
 }
 
@@ -269,8 +273,22 @@ pub(crate) fn finish_scene_document_close(
     global: Res<GlobalEnvironmentAuthoringState>,
     mut workspace: ResMut<PresetWorkspaceState>,
     mut next_scene: ResMut<NextState<feathrise_scene_core::state::ScenePhase>>,
+    gate: SceneMeshGate,
 ) {
-    if session.preset_delete_pending() { return; }
+    if session.preset_delete_pending() || gate.pending(&session) { return; }
+    if let Some(docs) = state.documents.as_mut() && let Some(waiting) = &docs.mesh_tab {
+        // 只接续原会话当时的点击。采用后再读取最新修订和脏位，失败由对应事务撤销意图。
+        if !editor.open || editor.close_requested || editor.scene_transition_in_progress
+            || editor.pending_scene_transition.is_some() || editor.selected_scene_id != waiting.source
+            || docs.session_identity(&waiting.target).is_none()
+        {
+            docs.cancel_mesh_tab();
+            return;
+        }
+        if editor.save_requested || session.saving { return; }
+        activate_tab(&waiting.target, &mut editor, &mut workspace);
+        docs.mesh_tab = None;
+    }
     let Some(map) = state
         .documents
         .as_ref()

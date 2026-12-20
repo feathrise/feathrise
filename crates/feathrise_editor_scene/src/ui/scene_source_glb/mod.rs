@@ -163,9 +163,13 @@ fn receipt_target_current(guard: &ReceiptGuard, editor: &SceneEditorState, sessi
         && resolve_source_target(&guard.target, draft, false).is_ok_and(|current| current.same_confirmed_address(&guard.source))
 }
 
-pub(crate) fn preserve_confirmed_failure(editor: &mut SceneEditorState, reason: &str) {
-    if editor.close_requested { editor.cancel_close_request("网格修改未完成，已取消关闭"); }
+fn cancel_source_leave(editor: &mut SceneEditorState) {
+    if editor.close_requested { editor.cancel_close_request("源修改未完成，已取消关闭"); }
     if editor.pending_scene_transition.is_some() { editor.cancel_pending_scene_transition(); }
+}
+
+pub(crate) fn preserve_confirmed_failure(editor: &mut SceneEditorState, reason: &str) {
+    cancel_source_leave(editor);
     editor.status = format!("未采用网格修改：{reason}");
 }
 
@@ -173,6 +177,8 @@ pub(crate) fn preserve_confirmed_failure(editor: &mut SceneEditorState, reason: 
 fn reject_receipt(guard: ReceiptGuard, reason: &str, receipts: &mut MessageWriter<SourceGlbReceipt>,
     editing: &mut Editing, editor: &mut SceneEditorState) {
     receipts.write(SourceGlbReceipt { id: guard.id, result: Err(reason.into()) });
+    // 原请求仍需销账，迟到的拒收不接管新场景的关闭、切换和错误提示。
+    if editor.selected_scene_id.as_ref().is_some_and(|scene| scene != &guard.target.scene_id) { return; }
     editing.finish_mesh_commit(Some(reason));
     preserve_confirmed_failure(editor, reason);
 }
@@ -345,7 +351,7 @@ mod receipt_tests {
             editor.pending_scene_transition = Some(SceneId::parse("NEXT").unwrap());
         }
         let receipt = SourceGlbReceipt::next_id();
-        app.world_mut().write_message(mesh_request(target, receipt));
+        app.world_mut().write_message(mesh_request(target.clone(), receipt));
         app.update(); // 使用真实源事务系统消费请求，不能直接伪造失败回执。
         let result = app.world_mut().resource_mut::<Messages<SourceGlbReceipt>>().drain().next().unwrap();
         assert_eq!(result.id, receipt);
@@ -354,6 +360,15 @@ mod receipt_tests {
         assert!(app.world().resource::<SceneEditorState>().pending_scene_transition.is_none());
         assert!(crate::standalone::project_close_snapshot(app.world()).blocked.is_some());
 
+        // 另一场景已提出自己的关闭。迟到拒收和旧工作槽收尾都不能再取消它。
+        let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+        editor.selected_scene_id = Some(SceneId::parse("NEXT").unwrap());
+        editor.request_close();
+        let late = SourceGlbReceipt::next_id();
+        app.world_mut().write_message(mesh_request(target, late));
+        app.update();
+        assert_eq!(app.world_mut().resource_mut::<Messages<SourceGlbReceipt>>().drain().next().unwrap().id, late);
+        assert!(app.world().resource::<SceneEditorState>().close_requested);
         release.send(()).unwrap();
         for _ in 0..5_000 {
             app.update();
@@ -361,8 +376,45 @@ mod receipt_tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(!app.world().resource::<EditorAuthoringSession>().source_glb_busy);
-        assert!(!app.world().resource::<SceneEditorState>().close_requested, "旧任务结束不能自动恢复被取消的关闭");
+        assert!(app.world().resource::<SceneEditorState>().close_requested);
         assert!(crate::standalone::project_close_snapshot(app.world()).blocked.is_some());
+    }
+
+    #[test]
+    fn failed_source_edit_releases_only_waiting_scene_tab() {
+        use bevy::{ecs::system::RunSystemOnce, tasks::TaskPool};
+        use crate::ui::scene_documents::{SceneDocuments, SceneDocumentButton, handle_scene_document_buttons};
+        use std::time::{Duration, Instant};
+
+        let draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
+        let scene = draft.scene_id.clone();
+        let task = IoTaskPool::get_or_init(TaskPool::new).spawn(async { Err("来源冲突".to_owned()) });
+        let mut app = App::new();
+        app.init_resource::<SceneDocuments>().init_resource::<crate::resources::SceneBrowserDragState>()
+            .init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
+            .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
+            .init_resource::<crate::authoring::AuthoringRetirement>()
+            .insert_resource(Editing(Some(Pending { scene: scene.clone(), revision: 0,
+                before: draft.source_glb_edits.clone(), paths: default(), coupled: None,
+                task, cleaning_materials: false, receipt: None }), None))
+            .insert_resource(EditorAuthoringSession { draft: Some(draft), source_glb_busy: true, ..default() })
+            .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(scene.clone()), ..default() })
+            .add_message::<SourceGlbRequest>().add_message::<SourceGlbReceipt>()
+            .add_systems(Update, advance);
+        let world = app.world_mut();
+        world.resource_mut::<SceneDocuments>().upsert(scene.clone(), "场景".into(), false);
+        world.spawn((SceneDocumentButton::Close(scene.clone()), feathrise_editor_ui::EditorButtonClick::triggered()));
+        world.run_system_once(handle_scene_document_buttons).unwrap();
+        assert_eq!(world.resource::<SceneDocuments>().close_requested.as_ref(), Some(&scene));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.world().resource::<EditorAuthoringSession>().source_glb_busy {
+            app.update();
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let tabs = app.world().resource::<SceneDocuments>();
+        assert!(tabs.contains(&scene) && tabs.close_requested.is_none());
+        assert_eq!(app.world().resource::<SceneEditorState>().status, "来源冲突");
     }
 }
 
@@ -377,6 +429,7 @@ fn advance(
     mut retirement: ResMut<crate::authoring::AuthoringRetirement>,
     writes: Option<Res<FileWriteReservations>>,
     documents: Option<Res<crate::ui::asset_preview::DocumentState>>,
+    mut scene_tabs: Option<ResMut<crate::ui::scene_documents::SceneDocuments>>,
 ) {
     let mut request = None;
     let mut rejected_confirmed = false;
@@ -395,11 +448,18 @@ fn advance(
         };
         let pending = editing.0.take().expect("已就绪的任务仍由该槽持有");
         session.source_glb_busy = false;
+        // 普通源编辑没有网格回执，须在事务拒收时释放等待本笔的标签、关闭和切换请求。
+        let mut reject_source = |editor: &mut SceneEditorState, reason: String| {
+            if editor.selected_scene_id.as_ref() != Some(&pending.scene) { return; }
+            if let Some(tabs) = &mut scene_tabs { tabs.cancel_mesh_tab(); }
+            cancel_source_leave(editor);
+            editor.status = reason;
+        };
         // 文件任务或外部编辑可能在候选准备期间取得路径，不能让旧候选进入作者历史。
         if let Some(reason) = source_write_blocker(writes.as_deref(), &pending.paths) {
             if let Some(guard) = pending.receipt {
                 reject_receipt(guard, reason, &mut receipts, &mut editing, &mut editor);
-            } else { editor.status = reason.into(); }
+            } else { reject_source(&mut editor, reason.into()); }
             retirement.push(result);
             return;
         }
@@ -418,7 +478,7 @@ fn advance(
             retirement.push(result);
             if let Some(guard) = pending.receipt {
                 reject_receipt(guard, "场景、源节点或草稿已变化", &mut receipts, &mut editing, &mut editor);
-            } else { editor.status = "场景或源 GLB 草稿已变化，已取消这次源编辑".into(); }
+            } else { reject_source(&mut editor, "场景或源 GLB 草稿已变化，已取消这次源编辑".into()); }
         } else {
             match result {
                 Ok(Some((after, bytes))) => {
@@ -456,12 +516,13 @@ fn advance(
                 Err(error) => {
                     if let Some(guard) = pending.receipt {
                         reject_receipt(guard, &error, &mut receipts, &mut editing, &mut editor);
-                    } else { editor.status = error; }
+                    } else { reject_source(&mut editor, error); }
                 }
             }
         }
-        if let Some(reason) = editing.1.as_deref() {
-            preserve_confirmed_failure(&mut editor, reason); // 在途旧事务的状态不能覆盖新手势的失败提示。
+        if let Some(reason) = editing.1.as_deref() && editor.selected_scene_id.as_ref() == Some(&pending.scene) {
+            // 在途旧事务只恢复新手势的失败提示，不得重复取消用户刚重新发起的请求。
+            editor.status = format!("未采用网格修改：{reason}");
         }
         return;
     }

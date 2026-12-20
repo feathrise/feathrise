@@ -5,7 +5,7 @@ mod inputs;
 mod types;
 
 pub(in crate::ui) use commands::{CommandOrigin, EditorCommands};
-pub(crate) use inputs::EditorActionInputs;
+pub(crate) use inputs::{EditorActionInputs, MeshShortcuts};
 pub(in crate::ui) use types::EditorActionAvailability;
 
 #[cfg(test)]

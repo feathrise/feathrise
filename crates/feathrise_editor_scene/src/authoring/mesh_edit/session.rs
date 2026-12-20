@@ -50,9 +50,9 @@ impl NativeFrame {
     pub(super) fn ready(&self) -> bool { self.projection == Projection::Ready }
     pub(super) fn waiting(&self) -> bool { self.projection == Projection::Assets }
 
-    pub(super) fn target(&self) -> EditTarget {
+    pub(super) fn target(&self, pending_commit: Option<PendingCommit>) -> EditTarget {
         EditTarget::Native(NativeTarget { origin: self.origin.clone(), root: self.root, node: self.node,
-            entity: self.entity, world: self.world, source: None, pending_commit: None })
+            entity: self.entity, world: self.world, source: None, pending_commit })
     }
 
     pub(super) fn matches_target(&self, target: &NativeTarget) -> bool {
@@ -94,6 +94,7 @@ impl FileSelection {
 #[derive(Default)]
 pub(in crate::authoring::mesh_edit) struct SessionFrame {
     pub(super) asset_host: bool,
+    pub(super) shortcuts: crate::ui::action_availability::MeshShortcuts,
     pub(super) file: Option<FileSelection>,
     pub(super) scene_choice: Option<entry::SceneChoice>,
     pub(super) entry_error: Option<String>,
@@ -255,14 +256,18 @@ impl SessionView<'_, '_> {
 
 pub(in crate::authoring::mesh_edit) fn sample(mut native: SessionView,
     context: MoveInputContext, editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>,
-    state: Res<MeshEditState>, viewport: Option<Res<SceneEditorViewportState>>, keys: Res<ButtonInput<KeyCode>>) -> SessionFrame {
-    if let Some(file) = native.file_frame(&editor, &state) { return file; }
-    if state.editing_wall() {
-        return SessionFrame::default();
+    state: Res<MeshEditState>, viewport: Option<Res<SceneEditorViewportState>>, keys: Res<ButtonInput<KeyCode>>,
+    commands: crate::ui::action_availability::EditorActionInputs, gate: crate::ui::input_ownership::ShortcutGate,
+    events: Option<Res<Messages<bevy::input::keyboard::KeyboardInput>>>) -> SessionFrame {
+    let mut result = native.file_frame(&editor, &state).unwrap_or_default();
+    if state.active() {
+        let defaults = feathrise_editor_core::EditorKeyBindings::default();
+        let bindings = context.preferences.as_ref().map_or(&defaults, |settings| &settings.editor_keybindings);
+        result.shortcuts = commands.mesh_shortcuts(&editor, &gate, bindings, &keys, events.as_deref());
     }
+    if result.asset_host || state.editing_wall() { return result; }
     let placement = viewport.as_deref().and_then(|view|
         selected_record(&editor, &session, &context.browser, &context.candidates, view));
-    let mut result = SessionFrame::default();
     if let Some((index, record)) = placement.filter(|(_, record)| is_builtin_mesh(&record.asset_target)) {
         result.builtin_index = Some(index);
         // 只采样当前画面。已冻结的实例必须留到输入阶段与新帧比较，禁止移动中的手势跨根。
@@ -279,7 +284,10 @@ pub(in crate::authoring::mesh_edit) fn sample(mut native: SessionView,
     } else {
         result.native = native.scene_frame(&context.browser, &editor, &session, viewport.as_deref(), placement);
     }
-    if !state.active() && (state.entering() || state.request == Some(MeshEditAction::Toggle) || keys.just_pressed(KeyCode::Tab)) {
+    // 已进入后也可能失去实例。沿用进入时的解析诊断，避免把确定的失败当作仍在加载。
+    let inspect_selection = if state.active() { result.native.is_none() && result.builtin.is_none() }
+        else { state.entering() || state.request == Some(MeshEditAction::Toggle) || keys.just_pressed(KeyCode::Tab) };
+    if inspect_selection {
         match entry::scene_choice(&context, &editor, &session, &native.scene, native.selected.as_deref()) {
             Some(Ok(choice)) => result.scene_choice = Some(choice),
             Some(Err(error)) => result.entry_error = Some(error),
@@ -310,7 +318,7 @@ impl MeshEditState {
         }
         let (world, input) = match self.target.as_ref().ok_or("未选择网格")? {
             EditTarget::Scene(target) => {
-                let SceneBinding::Reading(instance) = target.binding else { return Err("网格显示实例尚未就绪".into()); };
+                let SceneBinding::Builtin(Some(instance)) = target.binding else { return Err("网格显示实例尚未就绪".into()); };
                 (instance.world, Input::Scene(SurfaceInput::new(session, target.index)?, None))
             }
             EditTarget::Native(target) => (target.world, match &target.origin {

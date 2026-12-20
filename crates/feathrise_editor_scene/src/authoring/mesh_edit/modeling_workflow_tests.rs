@@ -85,8 +85,7 @@ fn menu_selects_ring_and_loop_then_slide_locks_cancels_and_undoes_one_commit() {
     assert_eq!(history.redo.len(), 1);
 }
 
-#[test]
-fn distance_step_rejects_the_previous_weld_until_the_threshold_is_restored() {
+fn weld_preview() -> (App, Entity, ScenePlacementRecord) {
     use MeshEditAction::*;
     // 底边长恰好 1 mm，0.9 mm 不能采用刚才有效的 1 mm 预览。
     let geometry = EditableMeshGeometry::from_open_surface(
@@ -103,6 +102,48 @@ fn distance_step_rejects_the_previous_weld_until_the_threshold_is_restored() {
     selection(&mut app, node, MeshElementKind::Vertex, bottom);
     action(&mut app, node, Shape(ShapeEdit::MergeByDistance));
     action(&mut app, node, AdjustParameter(10));
+    (app, node, before)
+}
+
+#[test]
+fn first_weld_rechecks_the_converted_surface_after_a_same_value_mesh_write() {
+    use crate::ui::scene_source_glb::SceneProjection;
+    use std::time::{Duration, Instant};
+
+    let (mut app, node, before) = weld_preview();
+    let after = preview_mesh(&app);
+    assert_eq!(after.vertices.len(), 3);
+    request(&mut app, MeshEditAction::Confirm);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (mut rewritten, mut retried) = (false, false);
+    loop {
+        fixture::step(&mut app, node, Vec2::ZERO);
+        let state = app.world().resource::<MeshEditState>();
+        let projection = app.world().resource::<SceneProjection>();
+        if let Some(entry) = state.native_scene_base() && let Some(reason) = projection.error(&entry) {
+            panic!("焊接后的三角面必须按首次转换的表面重验，不能退回磁盘四边面：{reason}");
+        }
+        retried |= projection.retrying_comparison();
+        if state.input_ready() && state.jobs.waiting().is_none() && !state.committing() { break; }
+        if !rewritten && let Some(handle) = projection.compared_source_mesh() {
+            // 第一次比较通过、包装前用原值写回真实资产，让 Bevy 发出正常的 Modified 事件。
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            let same = meshes.get(&handle).unwrap().clone();
+            meshes.insert(handle.id(), same).unwrap();
+            rewritten = true;
+        }
+        assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+        std::thread::yield_now();
+    }
+    assert!(rewritten && retried, "应在认领新根前撤销第一份比较并重新核验");
+    assert_committed(&app, &before, &after);
+}
+
+#[test]
+fn distance_step_rejects_the_previous_weld_until_the_threshold_is_restored() {
+    use MeshEditAction::*;
+    let (mut app, node, before) = weld_preview();
+    let center = Vec3::from_array(before.translation);
     let after = preview_mesh(&app);
     assert_eq!(after.vertices.len(), 3);
     assert_eq!(after.faces().len(), 1);

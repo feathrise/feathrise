@@ -45,6 +45,8 @@ pub(in crate::authoring::mesh_edit) fn base_app(record: ScenePlacementRecord) ->
         .add_observer(crate::ui::placement_instances::unregister_placement_instance_root)
         .insert_non_send(project)
         .insert_resource(documents)
+        .insert_resource(State::new(feathrise_scene_core::state::ScenePhase::Active))
+        .insert_resource(feathrise_scene_content::ActiveDynamicScene { scene_id: Some(map.clone()) })
         .init_resource::<AssetPreviewState>()
         .init_resource::<feathrise_editor_core::EditorSettings>()
         .init_resource::<MeshEditState>();

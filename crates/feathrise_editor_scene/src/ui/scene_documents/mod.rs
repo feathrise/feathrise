@@ -17,7 +17,7 @@ pub(crate) use resources::{SceneDocumentSceneTarget, SceneDocuments};
 pub(crate) use history::SceneHistoryOrder;
 #[cfg(test)]
 pub(crate) use resources::SceneDocumentSnapshot;
-pub(crate) use session::{SceneDocumentLoad, SceneDocumentTransition, park_document, restore_document};
+pub(crate) use session::{SceneDocumentLoad, SceneDocumentTransition, SceneMeshGate, park_document, restore_document};
 pub(crate) use systems::{
     finish_scene_document_close, handle_scene_document_buttons, poll_scene_document_history,
     preserve_document_on_external_scene_change, restore_scene_document_selection, sync_scene_documents,
@@ -28,10 +28,7 @@ use feathrise_editor_ui::workspace_tabs::{TabKey, TabWriter};
 #[cfg(test)]
 use bevy::prelude::*;
 use feathrise_scene_content::SceneId;
-#[cfg(feature = "validation")]
-pub(crate) use types::SceneDocumentButton; // 显式验收只读查找真实场景标签，不生成旧版通用切页动作。
-#[cfg(not(feature = "validation"))]
-use types::SceneDocumentButton;
+pub(crate) use types::SceneDocumentButton; // 用例和显式验收查找真实场景标签，不生成旧版通用切页动作。
 
 pub(crate) fn spawn_scene_tabs(
     tabs: &mut TabWriter,

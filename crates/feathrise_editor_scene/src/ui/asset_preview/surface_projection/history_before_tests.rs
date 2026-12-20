@@ -159,6 +159,42 @@ fn history_scene(fixture: &Fixture, static_view: bool) -> HistoryScene {
     HistoryScene { app, before, root, primitive, source, gltf, _assets: (asset, _initial_asset, _initial_mesh) }
 }
 
+/// 真实改盘后由顶栏分派到作者历史。重做恢复脏位时仍不得开放保存。
+fn conflicted_header_history(app: &mut App, fixture: &Fixture, disk: &[u8], deadline: Instant) {
+    use crate::{components::SceneEditorActionButton, resources::SceneEditorState, types::EditorAction,
+        ui::asset_preview::documents::{self, DocumentState}};
+    use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
+
+    let mut docs = DocumentState::default();
+    docs.set_asset_root_for_tests(fixture.folder.clone());
+    app.insert_resource(docs).insert_resource(SceneEditorState { open: true, ..default() });
+    documents::install_test_controls(app);
+    app.world_mut().resource_mut::<feathrise_editor_core::PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
+    let header = |action| (SceneEditorActionButton(action), EditorButtonClick::default(),
+        UiInteraction::Hovered, BackgroundColor::default());
+    let save = app.world_mut().spawn(header(EditorAction::Save)).id();
+    for (action, cursor) in [(EditorAction::Redo, 1), (EditorAction::Undo, 0)] {
+        let button = app.world_mut().spawn(header(action)).id();
+        app.update(); // 按下前先让公共绑定系统取得原文件与当前历史游标。
+        assert!(app.world().get::<bevy::ui::InteractionDisabled>(button).is_none());
+        assert!(app.world().get::<bevy::ui::InteractionDisabled>(save).is_some());
+        app.world_mut().entity_mut(button).insert(EditorButtonClick::triggered());
+        loop {
+            app.update();
+            let editor = app.world().resource::<AnimationEditorState>();
+            if !editor.busy() {
+                let session = &editor.sessions[&fixture.path];
+                assert_eq!(session.cursor, cursor, "{}", editor.status);
+                assert!(session.source_changed && session.mesh_visual_conflict);
+                break;
+            }
+            assert!(Instant::now() < deadline, "冲突中的几何历史未完成");
+            std::thread::yield_now();
+        }
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), disk);
+    }
+}
+
 fn run_history(external_change: bool, promote: bool, change_while_waiting: bool, static_view: bool, delayed: u8, recover_undo: bool) {
     let fixture = Fixture::new(static_view);
     let disk_before = std::fs::read(&fixture.path).unwrap();
@@ -494,6 +530,7 @@ fn run_history(external_change: bool, promote: bool, change_while_waiting: bool,
                     assert!(session.mesh_visual_conflict && session.source_changed && session.external_change_confirmed);
                     assert!(session.conflicted_mesh_history(&PendingAction::Redo));
                     assert_eq!(std::fs::read(&fixture.path).unwrap(), external_disk, "自动复验不能覆盖外部文件");
+                    conflicted_header_history(&mut app, &fixture, &external_disk, deadline);
                     // 测试中的外部工具恢复原文件后，既有磁盘冲突门解除；Mesh 冲突仍独立存在。
                     std::fs::write(&fixture.path, &disk_before).unwrap();
                     app.world().resource::<AssetServer>().reload("fixture.glb");

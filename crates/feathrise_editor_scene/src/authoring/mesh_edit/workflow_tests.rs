@@ -267,7 +267,7 @@ fn e_extrusion_preview_isolated_then_commits_serializes_and_real_undo_restores_o
     crate::authoring::drive_undo_redo_to_completion(&mut app);
     // 此处只撤销了作者记录，尚未运行下一帧的实例解析，禁止用记录中的局部姿态派发读取。
     let edit = app.world().resource::<MeshEditState>();
-    assert!(matches!(&edit.target, Some(EditTarget::Scene(SceneTarget { binding: SceneBinding::Waiting(_), .. }))));
+    assert!(matches!(&edit.target, Some(EditTarget::Scene(SceneTarget { binding: SceneBinding::Builtin(None), .. }))));
     assert!(edit.world_mesh.is_none() && edit.jobs.waiting().is_none());
     step_until_ready(&mut app, node, end);
     let edit = app.world().resource::<MeshEditState>();

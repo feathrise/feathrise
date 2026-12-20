@@ -50,8 +50,7 @@ pub(crate) struct AuthoringCloseGate<'w, 's> {
     surface_task: Option<Res<'w, crate::authoring::SurfaceLayerEditTask>>, // 合并地表关闭条件，避免系统参数超过Bevy上限。
     surface_stroke: Option<Res<'w, crate::authoring::SurfaceBrushStroke>>, // 保留尚未完成的地表笔划关闭门。
     vegetation_cross: Option<Res<'w, crate::authoring::vegetation_paint_scope::VegetationPaintState>>,
-    mesh: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>, // 确认消息尚未进入后台时也保留关闭请求。
-    animation: Option<Res<'w, feathrise_editor_animation_model::resources::AnimationEditorState>>,
+    mesh: super::scene_documents::SceneMeshGate<'w>,
     content_bindings:Option<Res<'w,crate::authoring::content_bindings::ContentTerrainFollowState>>,
 }
 
@@ -157,9 +156,7 @@ pub(crate) fn finish_scene_editor_close(
     if !editor.open || !editor.close_requested {
         return; // 没有关闭请求时稳定帧不读取草稿细节。
     }
-    if session.source_glb_busy || close_gate.mesh.as_ref().is_some_and(|mesh| mesh.confirming())
-        || close_gate.animation.as_ref().is_some_and(|animation|
-            animation.mesh_geometry_work.is_some() && animation.work.is_some()) {
+    if close_gate.mesh.pending(&session) {
         editor.status = "正在完成已确认的网格或源 GLB 修改，完成后继续关闭".into();
         return; // 先让原事务进入场景草稿，再按既有关闭流程处理未保存内容。
     }

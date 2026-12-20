@@ -14,6 +14,20 @@ use crate::ui::gltf_browser::EditorGltfBrowserState;
 use bevy::{ecs::system::SystemParam, prelude::*, tasks::AsyncComputeTaskPool};
 use feathrise_scene_content::{SceneAuthorPreview, SparseHeightLiveOverride};
 
+/// F12、切场景和关闭标签在同一处判断整笔确认是否完成。工作网格重读不再占用作者历史。
+#[derive(SystemParam)]
+pub(crate) struct SceneMeshGate<'w> {
+    pub(super) mesh: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
+    animation: Option<Res<'w, feathrise_editor_animation_model::resources::AnimationEditorState>>,
+}
+
+impl SceneMeshGate<'_> {
+    pub(crate) fn pending(&self, session: &EditorAuthoringSession) -> bool {
+        session.source_glb_busy || self.mesh.as_ref().is_some_and(|mesh| mesh.confirming())
+            || self.animation.as_ref().is_some_and(|state| state.mesh_geometry_work.is_some() && state.work.is_some())
+    }
+}
+
 /// 独立旧入口未装配文档功能时保持兼容；正式F12由Plugin初始化全部资源。
 #[derive(SystemParam)]
 pub(crate) struct SceneDocumentTransition<'w> {

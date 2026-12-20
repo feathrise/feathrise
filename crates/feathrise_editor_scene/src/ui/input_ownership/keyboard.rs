@@ -103,6 +103,9 @@ pub(crate) struct ShortcutGate<'w, 's> {
     fields: FieldFocus<'w, 's>,
     mouse: Res<'w, SceneEditorNumericScrubMouseGuard>,
     files: Option<Res<'w, FileManagerState>>,
+    documents: Option<Res<'w, crate::ui::asset_preview::DocumentState>>,
+    tool_labels: Option<Res<'w, crate::game_authoring::DomainToolLabels>>,
+    sidebar: Option<Res<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
     network: Option<Res<'w, WaterNetworkEditState>>,
     water_numbers: Query<'w, 's, &'static WaterNumericField>,
     water_fields: Query<'w, 's, (), With<WaterPresetButton>>,
@@ -120,6 +123,18 @@ impl Shortcuts {
 }
 
 impl ShortcutGate<'_, '_> {
+    pub(crate) fn document_owns_shortcuts(&self) -> bool {
+        self.documents.as_ref().is_some_and(|state| state.owns_shortcuts())
+    }
+
+    pub(crate) fn local_owner(&self) -> bool {
+        self.document_owns_shortcuts()
+            || self.sidebar.as_ref().zip(self.tool_labels.as_ref()).is_some_and(|(sidebar, labels)| {
+                matches!(sidebar.left, crate::ui::sidebars::EditorLeftSidebarTab::Domain(id)
+                    if labels.0.contains_key(id) && sidebar.tool_page_visible(sidebar.left))
+            })
+    }
+
     pub(crate) fn allowed(&self, editor: &SceneEditorState, tab: PresetWorkspaceTab) -> Option<Shortcuts> {
         if self.modals.blocks_background(editor) || self.modals.deletion_busy()
             || self.files.as_ref().is_some_and(|state| state.owns_keyboard())

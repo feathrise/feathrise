@@ -11,13 +11,6 @@ impl Interaction<'_, '_, '_> {
         let mouse = &*pointer.buttons;
         let mut request = self.request;
         if state.uv_input(uv_pointer, pointer, keyboard, &mut request, modified, &mut editor.status) { return; }
-        if escape && state.surface.paint.drawing() {
-            state.surface.paint.cancel();
-            state.release_capture = true;
-            keyboard.clear_just_pressed(KeyCode::Escape);
-            editor.status = "已取消本次笔触".into();
-            return;
-        }
         if escape {
             if state.sculpt.active.take().is_some() {
                 keyboard.clear_just_pressed(KeyCode::Escape);

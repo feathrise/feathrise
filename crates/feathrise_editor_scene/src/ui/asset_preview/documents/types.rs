@@ -7,6 +7,7 @@ use std::{path::PathBuf, sync::Arc};
 #[derive(Clone, Copy)]
 pub(crate) struct UiDocumentCommandStatus {
     pub mesh_confirming: bool,
+    pub source_changed: bool,
     pub dirty: bool,
     pub undo: bool,
     pub redo: bool,
@@ -18,10 +19,13 @@ impl UiDocumentCommandStatus {
     pub(crate) fn reason(self, action: crate::types::EditorAction) -> Option<&'static str> {
         use crate::types::EditorAction;
         self.blocked.or(match action {
+            EditorAction::Undo if self.undo => None,
+            EditorAction::Redo if self.redo => None,
+            _ if self.source_changed => Some("GLB 源文件已变化，请先处理磁盘更新"),
             EditorAction::Save if self.saving => Some("文件任务进行中，请完成后再保存"),
             EditorAction::Save if !self.dirty && !self.mesh_confirming => Some("文档没有未保存改动"),
-            EditorAction::Undo if !self.undo => Some("文档没有可撤销操作"),
-            EditorAction::Redo if !self.redo => Some("文档没有可重做操作"),
+            EditorAction::Undo => Some("文档没有可撤销操作"),
+            EditorAction::Redo => Some("文档没有可重做操作"),
             _ => None,
         })
     }

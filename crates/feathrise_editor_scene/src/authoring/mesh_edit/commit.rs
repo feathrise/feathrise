@@ -100,6 +100,7 @@ impl NativeContext<'_, '_> {
                 world.restore(state);
                 // 原场景的保存已在输入阶段收进本次确认，失败时随队列丢弃。迟到失败不能取消新场景的操作。
                 if state.file_binding().is_some() || state.owns_scene_command(editor) {
+                    if let Some(tabs) = self.scene_tabs.as_mut() { tabs.cancel_mesh_tab(); }
                     if let Some(editing) = &mut self.editing { editing.finish_mesh_commit(Some(&reason)); }
                     crate::ui::scene_source_glb::preserve_confirmed_failure(editor, &reason);
                 }
@@ -225,6 +226,8 @@ impl NativeContext<'_, '_> {
             }
         };
         target.pending_commit = Some(PendingCommit { receipt, selection });
+        // 交给历史之后 Esc 不能再撤回，及时替换修改器的可取消提示。
+        editor.status = "正在提交网格修改，等待原文档确认".into();
         Ok(())
     }
 
@@ -362,24 +365,22 @@ mod tests {
             ui::actions::{handle_editor_action_buttons, sync_editor_action_button_styles}};
         use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
         for action in [MeshEditAction::Move, MeshEditAction::Surface(MeshSurfaceAction::NewMaterial)] {
-            for button in [false, true] {
+            for (button, overlay) in [(false, false), (true, false), (false, true), (true, true)] {
                 let (mut app, _, node) = mesh::app();
                 mesh::enter(&mut app, node);
                 start_first_change(&mut app, node, action);
+                crate::ui::action_availability::install_test_commands(&mut app);
+                app.insert_resource(feathrise_editor_core::EditorHostOverlay { active: overlay });
                 if button {
                     // 首笔尚无脏位，按生产顺序核对按钮样式和分派，不能先把保存传给旧版场景。
-                    crate::ui::action_availability::install_test_commands(&mut app);
                     let world = app.world_mut();
-                    let scene_id = world.resource::<SceneEditorState>().selected_scene_id.clone();
-                    world.insert_resource(State::new(feathrise_scene_core::state::ScenePhase::Active));
-                    world.insert_resource(feathrise_scene_content::ActiveDynamicScene { scene_id });
                     let save = world.spawn((SceneEditorActionButton(EditorAction::Save), UiInteraction::Pressed,
                         BackgroundColor::default(), EditorButtonClick::triggered(), bevy::ui::InteractionDisabled)).id();
                     world.run_system_once(sync_editor_action_button_styles).unwrap();
-                    assert!(world.get::<bevy::ui::InteractionDisabled>(save).is_none());
+                    assert_eq!(world.get::<bevy::ui::InteractionDisabled>(save).is_some(), overlay);
                     world.run_system_once(handle_editor_action_buttons).unwrap();
                     world.entity_mut(save).insert(EditorButtonClick::default());
-                    assert!(world.resource::<MeshEditState>().after_confirmation.as_ref().is_some_and(|next| next.save));
+                    assert_eq!(world.resource::<MeshEditState>().after_confirmation.as_ref().is_some_and(|next| next.save), !overlay);
                     assert!(!world.resource::<SceneEditorState>().save_requested);
                 } else {
                     let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
@@ -390,9 +391,65 @@ mod tests {
                 wait_for_confirmation(&mut app, node);
                 let editor = app.world().resource::<SceneEditorState>();
                 assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1, "{}", editor.status);
-                assert!(editor.save_requested, "首笔已入历史，但保存未发出。{}", editor.status);
+                assert_eq!(editor.save_requested, !overlay, "按钮 {button}，宿主模态 {overlay}，{}", editor.status);
                 assert!(app.world().resource::<MeshEditState>().after_confirmation.is_none());
             }
+        }
+    }
+
+    #[test]
+    fn scene_tab_close_awaits_second_source_receipt_and_uses_new_revision() {
+        use bevy::ecs::system::RunSystemOnce;
+        use crate::ui::scene_documents::{
+            SceneDocumentButton, SceneDocuments, finish_scene_document_close, handle_scene_document_buttons,
+        };
+        use feathrise_editor_ui::EditorButtonClick;
+
+        for stale in [false, true] {
+            let (mut app, _, node) = mesh::app();
+            mesh::enter(&mut app, node);
+            // 首笔转换生成场景 GLB。第二笔离开网格计算槽后，还要等来源事务入栈。
+            let cursor = confirm_translation(&mut app, node);
+            mesh::step_until_ready(&mut app, node, cursor);
+            mesh::run_mesh_action(&mut app, node, MeshEditAction::SelectAll);
+            let cursor = confirm_translation(&mut app, node);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !app.world().resource::<EditorAuthoringSession>().source_glb_busy {
+                fixture::step(&mut app, node, cursor);
+                assert!(Instant::now() < deadline, "未进入来源事务");
+            }
+            let state = app.world().resource::<MeshEditState>();
+            assert!(state.committing_scene() && !state.moving());
+            app.init_resource::<SceneDocuments>()
+                .init_resource::<crate::authoring::GlobalEnvironmentAuthoringState>()
+                .init_resource::<NextState<feathrise_scene_core::state::ScenePhase>>();
+            let world = app.world_mut();
+            let map = world.resource::<SceneEditorState>().selected_scene_id.clone().unwrap();
+            let revision = world.resource::<EditorAuthoringSession>().revision;
+            world.resource_mut::<SceneDocuments>().upsert(map.clone(), "场景".into(), true);
+            let close = world.spawn((SceneDocumentButton::Close(map.clone()), EditorButtonClick::triggered())).id();
+            world.run_system_once(handle_scene_document_buttons).unwrap();
+            assert_eq!(world.resource::<SceneDocuments>().close_requested.as_ref(), Some(&map));
+            world.run_system_once(finish_scene_document_close).unwrap();
+            assert!(world.resource::<SceneDocuments>().contains(&map));
+            assert!(world.resource::<SceneEditorState>().scene_switch_confirmation.is_none());
+            if stale { world.resource_mut::<EditorAuthoringSession>().revision += 1; }
+            wait_for_confirmation(&mut app, node);
+            let world = app.world_mut();
+            world.run_system_once(finish_scene_document_close).unwrap();
+            if stale {
+                // 拒收只撤掉这次点击；旧错误仍可提示，但不能吞掉再次点击。
+                assert!(world.resource::<SceneDocuments>().close_requested.is_none());
+                assert!(world.resource::<SceneEditorState>().scene_switch_confirmation.is_none());
+                world.entity_mut(close).insert(EditorButtonClick::triggered());
+                world.run_system_once(handle_scene_document_buttons).unwrap();
+                world.run_system_once(finish_scene_document_close).unwrap();
+            }
+            let session = world.resource::<EditorAuthoringSession>();
+            assert_eq!(session.undo.len(), if stale { 1 } else { 2 });
+            let request = world.resource::<SceneEditorState>().scene_switch_confirmation.as_ref().unwrap();
+            assert!(request.source_revision > revision);
+            assert_eq!(request.source_revision, session.revision);
         }
     }
 
@@ -492,6 +549,7 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(app.world().resource::<AnimationEditorState>().busy());
+        assert!(app.world().resource::<SceneEditorState>().status.contains("正在提交"));
         request_file_save(app.world_mut());
         assert!(app.world().resource::<MeshEditState>().after_confirmation.as_ref().unwrap().save);
         feathrise_editor_animation::test_support::install_document_drive(&mut app);

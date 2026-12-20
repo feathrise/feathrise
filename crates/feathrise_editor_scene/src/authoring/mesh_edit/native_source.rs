@@ -305,10 +305,11 @@ fn topology_change(primitives: &[Primitive], output: Vec<NativePrimitiveTopology
 }
 
 pub(super) fn apply_topology(structure: &mut GlbStructure, node: usize, mesh: usize, primitives: &[Primitive],
-    output: &[NativePrimitiveTopology]) -> Result<bool, String> {
+    output: Arc<Vec<NativePrimitiveTopology>>, cancel: &AtomicBool) -> Result<bool, String> {
     verify_scene_mesh_node_edit(structure, node)?;
-    source_glbs::verify_native_mesh_partition(structure, node, &AtomicBool::new(false))?;
-    let NativeChange::Topology(edits) = topology_change(primitives, output.to_vec())? else { unreachable!() };
+    source_glbs::verify_native_mesh_partition(structure, node, cancel)?;
+    let NativeChange::Topology(edits) = topology_change(primitives, Arc::unwrap_or_clone(output))? else { unreachable!() };
+    source_glbs::check_edit_cancel(cancel)?;
     source_glbs::apply_topology(structure, node, mesh, &edits)
 }
 
@@ -367,7 +368,7 @@ mod tests {
         assert_eq!(world.faces().len(), 2);
         let joined = JoinPlan::build(&world, &MeshSelection::all(2), 15, &cancel).unwrap()
             .native(&world, &primitives, &cancel).unwrap();
-        let change = |next: &mut GlbStructure| apply_topology(next, 0, mesh, &primitives, &joined.primitives);
+        let change = |next: &mut GlbStructure| apply_topology(next, 0, mesh, &primitives, joined.primitives.clone(), &cancel);
         let mut after = document.edit_mesh_structure_if_changed(0, change).unwrap().expect("面分组改变必须写入历史");
         let saved = after.encode().unwrap();
         GlbStructure::verify_mesh_geometry_transition(&bytes, &saved, 0).unwrap();

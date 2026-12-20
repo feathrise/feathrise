@@ -43,6 +43,7 @@ impl DocumentState {
         let doc = self.current().unwrap();
         Some(super::types::UiDocumentCommandStatus {
             mesh_confirming: false,
+            source_changed: false,
             dirty: doc.dirty(),
             undo: doc.history.can_undo(),
             redo: doc.history.can_redo(),
@@ -132,6 +133,7 @@ fn status(documents: &DocumentState, studio: Option<&Studio>) -> Option<super::t
     };
     Some(super::types::UiDocumentCommandStatus {
         mesh_confirming: false,
+        source_changed: false,
         saving,
         blocked,
         dirty: doc.dirty(),
@@ -201,14 +203,17 @@ pub(crate) fn glb_status<'a>(
         && animation.pending.is_none() && animation.pending_model.is_none()
         && animation.work.as_ref().is_some_and(|work| !work.saving && work.path == source);
     let busy = animation.busy() && !confirming_work || file_blocker.is_some();
+    // 磁盘冲突保留原几何历史，不能因此开放结构、材质历史或写盘。动画编辑沿用自己的冲突流程。
+    let source_changed = (!author || editing.is_some()) && session.source_changed;
+    let undo = undo && (!source_changed || session.conflicted_mesh_history(&PendingAction::Undo));
+    let redo = redo && (!source_changed || session.conflicted_mesh_history(&PendingAction::Redo));
     let blocked = if let Some(reason) = file_blocker { Some(reason) }
         else if busy { Some("GLB 文件操作尚未完成") }
         else if animation.owns_mouse() { Some("请先结束当前动画操作") }
         else if !author && pose { Some("请先插入或还原当前临时姿势") }
-        else if (!author || editing.is_some()) && session.source_changed { Some("GLB 源文件已变化，请先处理磁盘更新") }
         else { None };
     Some(GlbCommand { tab: animation_target.map(|(id, _)| id), session, mesh_owned: editing.is_some(),
-        status: UiDocumentCommandStatus { dirty, undo, redo, saving: busy, blocked,
+        status: UiDocumentCommandStatus { dirty, undo, redo, saving: busy, blocked, source_changed,
             mesh_confirming: editing.is_some_and(MeshEditState::confirming) } })
 }
 
@@ -277,7 +282,8 @@ impl DocumentCommands<'_> {
         let documents = self.documents.as_deref()?;
         let mut status = if self.cinematic_active() {
             status(documents, self.studio.as_deref()).unwrap_or(UiDocumentCommandStatus {
-                dirty: false, undo: false, redo: false, saving: false, mesh_confirming: false, blocked: Some("剧情演出尚未载入"),
+                dirty: false, undo: false, redo: false, saving: false, mesh_confirming: false, source_changed: false,
+                blocked: Some("剧情演出尚未载入"),
             })
         } else if self.workspace.as_ref().is_none_or(|workspace| workspace.active_tab == PresetWorkspaceTab::Document) {
             status(documents, self.studio.as_deref())
@@ -309,7 +315,7 @@ impl DocumentCommands<'_> {
         None
     }
 
-    fn glb(&self) -> Option<GlbCommand<'_>> {
+    pub(in crate::ui) fn glb(&self) -> Option<GlbCommand<'_>> {
         glb_status(self.documents.as_deref()?, self.media.as_deref()?, self.workspace.as_ref()?.active_tab,
             self.preview.as_deref()?, self.animation.as_deref()?, self.sidebar.as_deref(), self.host.as_deref(),
             self.mesh_edit.as_deref())
@@ -388,7 +394,7 @@ pub(super) fn install(app: &mut App) {
 }
 
 #[cfg(test)]
-pub(super) fn install_test_controls(app: &mut App) {
+pub(in crate::ui::asset_preview) fn install_test_controls(app: &mut App) {
     crate::ui::action_availability::install_test_commands(app);
     app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Document;
     install(app);

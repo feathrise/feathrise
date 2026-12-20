@@ -8,6 +8,19 @@ use feathrise_editor_animation_model::data::GlbStructure;
 use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION, write_scene_placements_glb};
 use serde_json::json;
 
+impl SceneProjection {
+    /// 只读取首次完成比较、尚未包装的真实图元，不改动投影阶段或回执。
+    pub(crate) fn compared_source_mesh(&self) -> Option<Handle<Mesh>> {
+        let job = self.job.as_ref()?;
+        if !matches!(job.phase, Phase::Compared(_)) || !can_retry_unpublished(job) { return None; }
+        job.source_mesh.as_ref()?.meshes.values().next().cloned()
+    }
+
+    pub(crate) fn retrying_comparison(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| matches!(job.phase, Phase::RetryComparison))
+    }
+}
+
 #[test]
 fn ready_primitives_share_frame_bytes_and_stop_at_the_first_pending_proof() {
     use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology};
@@ -52,7 +65,7 @@ fn persistent_source_proof_waits_for_backlog_and_rejects_changed_global_barrier(
     app.update();
     let mut source = {
         let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
-        let mut proof = SourceMesh::new(&mut versions, "baseline".into());
+        let mut proof = SourceMesh::new(&mut versions, "baseline".into(), None);
         proof.capture(&mut versions, 0, &source).unwrap();
         versions.unwatch(source.id());
         proof
@@ -84,7 +97,7 @@ fn source_recheck_restarts_at_the_first_primitive_and_rejects_changed_geometry()
     };
     let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
     let group = versions.new_group();
-    let mut source = SourceMesh::new(&mut versions, "baseline".into());
+    let mut source = SourceMesh::new(&mut versions, "baseline".into(), None);
     source.capture(&mut versions, 0, &first).unwrap();
     source.capture(&mut versions, 1, &second).unwrap();
     let mut job = tests::compared_job(Entity::PLACEHOLDER, group);
@@ -137,7 +150,7 @@ fn saved_source_rechecks_full_mesh_and_rejects_a_late_real_change() {
     app.update();
     let mut previous = {
         let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
-        let mut proof = SourceMesh::new(&mut versions, "old-disk-and-external".into());
+        let mut proof = SourceMesh::new(&mut versions, "old-disk-and-external".into(), None);
         proof.capture(&mut versions, 0, &source).unwrap();
         proof
     };
@@ -274,7 +287,7 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
             source: target.clone(), edits: draft.clone(), hash: draft.version(&relative).unwrap().content_hash.clone(),
             root, node: 2, entity: node, world: Mat4::IDENTITY };
         let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
-        let mut source_mesh = SourceMesh::new(&mut versions, "baseline".into());
+        let mut source_mesh = SourceMesh::new(&mut versions, "baseline".into(), None);
         source_mesh.capture(&mut versions, 0, source).unwrap();
         versions.unwatch(source.id());
         app.world_mut().entity_mut(node).insert(SceneDisplayedMesh { entry, primitive, mesh: source.clone(),

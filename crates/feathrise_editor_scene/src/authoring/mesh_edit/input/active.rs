@@ -83,7 +83,7 @@ pub(super) fn accept_entry(state: &mut MeshEditState, session: &EditorAuthoringS
         Some((JobKind::Enter, Ok(Prepared::NativeSource { source, mesh, selected, scene, kind }))) => {
             let stale_topology = source.editing.stale;
             // 内置配方在后台展开后才有真实节点地址。从这里起，所有普通网格都用同一个实例和版本校验。
-            if let Some(EditTarget::Scene(SceneTarget { binding: SceneBinding::Reading(expected), .. })) = &state.target
+            if let Some(EditTarget::Scene(SceneTarget { binding: SceneBinding::Builtin(Some(expected)), .. })) = &state.target
                 && let Some(instance) = instance.filter(|now| now == expected)
                 && scene.as_ref().is_some_and(|d| d.input.builtin().is_some())
             {
@@ -105,6 +105,7 @@ pub(super) fn accept_entry(state: &mut MeshEditState, session: &EditorAuthoringS
                 }
             }
             let kind = kind.unwrap_or(state.kind);
+            state.retire_mesh(world);
             state.set_elements(kind, selected);
             state.world_mesh = Some(mesh);
             editor.status = if state.stale_modifiers() { "修改器配方与几何不符，已保留当前网格，可用「保留结果」清除失效配方" }
@@ -195,22 +196,13 @@ impl Interaction<'_, '_, '_> {
             }
         }
         if state.jobs.waiting() == Some(JobKind::Analyze) || matches!(ready, Some((JobKind::Analyze, _))) {
-            if escape {
-                state.jobs.cancel();
-                keyboard.clear_just_pressed(KeyCode::Escape);
-                editor.status = "已取消网格分析，保留原选择".into();
-            } else if let Some((_, result)) = ready {
+            if let Some((_, result)) = ready {
                 editor.status = result.and_then(|r| state.accept_analysis(r)).unwrap_or_else(|e| e);
             }
             return;
         }
         if state.jobs.waiting() == Some(JobKind::Texture) || matches!(ready, Some((JobKind::Texture, _))) {
-            if escape {
-                state.jobs.cancel();
-                keyboard.clear_just_pressed(KeyCode::Escape);
-                self.world.restore(state);
-                editor.status = "已取消网格任务".into();
-            } else if let Some((_, result)) = ready {
+            if let Some((_, result)) = ready {
                 self.world.restore(state);
 
                 editor.status = result.and_then(|prepared| {

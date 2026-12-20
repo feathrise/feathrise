@@ -765,6 +765,12 @@ fn closing_last_clean_scene_returns_to_empty_workspace_and_active_stroke_delays_
             .is_some()
     );
     app.world_mut().resource_mut::<WaterBrushStroke>().active = false;
+    // 即使还没有脏位，来源尚未返回时也不能退役最后一个标签的草稿。
+    app.world_mut().resource_mut::<EditorAuthoringSession>().source_glb_busy = true;
+    app.world_mut().run_system_once(finish_scene_document_close).unwrap();
+    assert!(app.world().resource::<SceneDocuments>().contains(&map));
+    assert!(app.world().resource::<EditorAuthoringSession>().draft.is_some());
+    app.world_mut().resource_mut::<EditorAuthoringSession>().source_glb_busy = false;
     app.world_mut().resource_mut::<SceneEditorState>().empty_workspace_closed = true;
     app.world_mut()
         .run_system_once(finish_scene_document_close)
@@ -784,6 +790,56 @@ fn closing_last_clean_scene_returns_to_empty_workspace_and_active_stroke_delays_
     );
     assert!(app.world().contains_resource::<feathrise_scene_core::state::EditorStartup>());
     assert!(!app.world().resource::<SceneEditorState>().empty_workspace_closed); // 最后场景关闭建立新的空工作台入口。
+}
+
+#[test]
+fn scene_tab_activation_waits_for_source_and_expires_on_reopen() {
+    use crate::resources::{SceneBrowserDragState, SceneEditorNumericScrubMouseGuard};
+    use feathrise_editor_ui::{EditorButtonInputPlugin, InteractionButton, UiInteraction, update_editor_button_clicks};
+    let source = SceneId::parse("MAP-from").unwrap();
+    let target = SceneId::parse("MAP-to").unwrap();
+    let mut app = document_app();
+    app.add_plugins(EditorButtonInputPlugin)
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<NextState<feathrise_scene_core::state::ScenePhase>>()
+        .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
+        .init_resource::<SceneEditorNumericScrubMouseGuard>()
+        .init_resource::<SceneBrowserDragState>()
+        .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(source.clone()), ..default() })
+        .insert_resource(EditorAuthoringSession { draft: Some(draft(&source)), ..default() });
+    let world = app.world_mut();
+    world.resource_mut::<SceneDocuments>().upsert(source, "当前场景".into(), true);
+    let title = world.spawn((SceneDocumentButton::Activate(target.clone()), InteractionButton,
+        InheritedVisibility::VISIBLE, ComputedNode { size: Vec2::splat(20.), ..default() },
+        bevy::ui::RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) })).id();
+    for reopen in [true, false] {
+        world.resource_mut::<SceneDocuments>().upsert(target.clone(), "后台场景".into(), false);
+        world.resource_mut::<EditorAuthoringSession>().source_glb_busy = true;
+        world.entity_mut(title).insert(UiInteraction::Pressed);
+        let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+        mouse.clear();
+        mouse.press(MouseButton::Left);
+        world.run_system_once(update_editor_button_clicks).unwrap();
+        world.run_system_once(handle_scene_document_buttons).unwrap();
+        assert!(world.resource::<SceneDocuments>().mesh_tab.is_none());
+        world.entity_mut(title).insert(UiInteraction::Hovered);
+        let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+        mouse.clear();
+        mouse.release(MouseButton::Left);
+        world.run_system_once(update_editor_button_clicks).unwrap();
+        world.run_system_once(handle_scene_document_buttons).unwrap();
+        world.run_system_once(finish_scene_document_close).unwrap();
+        assert!(world.resource::<SceneDocuments>().mesh_tab.is_some());
+        assert!(world.resource::<SceneEditorState>().pending_scene_transition.is_none());
+        if reopen {
+            let mut docs = world.resource_mut::<SceneDocuments>();
+            docs.end_session(&target);
+            docs.upsert(target.clone(), "同名新会话".into(), false);
+        }
+        world.resource_mut::<EditorAuthoringSession>().source_glb_busy = false;
+        world.run_system_once(finish_scene_document_close).unwrap();
+        assert_eq!(world.resource::<SceneEditorState>().pending_scene_transition.as_ref(), (!reopen).then_some(&target));
+    }
 }
 
 #[test]

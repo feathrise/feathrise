@@ -203,14 +203,11 @@ fn advance_lookup(
 /// 完整扫描后分别发布精确节点身份和受预算约束的旧版视觉覆盖。
 fn adopt_lookup(state: &mut SelectedPlacementViewportState, lookup: PlacementMeshLookup) {
     state.exact_object_node = lookup.matched_object_node;
-    state.exact_node_witness = lookup.matches.first().copied();
     state.lookup = None;
     state.frame = None;
     if lookup.presentation_overflow {
         state.source_entities.clear(); // 不把截断的图元列表冒充完整视觉覆盖。
-        state.resolution = PlacementMeshResolution::Failed(format!(
-            "图元超过高亮缓存上限{}，未显示轮廓", MAX_SELECTED_PRIMITIVES
-        ));
+        state.resolution = PlacementMeshResolution::ReadyWithoutOutline(lookup.matches[0]);
     } else {
         state.source_entities = lookup.matches;
         state.resolution = PlacementMeshResolution::Ready;
@@ -323,17 +320,21 @@ pub(crate) fn resolve_selected_placement_mesh(
         )); // 新一代从根开始按预算构造私有完整结果。
     }
 
-    if state.resolution == PlacementMeshResolution::Ready {
-        let cached_valid = !state.source_entities.is_empty()
-            && state.source_entities.iter().all(|&entity| {
-                primitives.get(entity).is_ok_and(|primitive| matches_primitive(&info.identity, primitive, &nodes, &groups))
-            }); // 稳定帧最多核验64个已发布primitive，不扫描层级或Mesh顶点。
+    if let Some(cached) = state.resolved_primitives() {
+        // 超出轮廓预算的节点同样复查首个图元。原根下更换图元时通过已有分帧查找重新认领。
+        // 实体仍在但已移到另一节点时也要重查。整份 Scene0 可以包含多个源节点。
+        let expected = state.exact_object_node.or((!scene_instance).then_some(root));
+        let cached_valid = !cached.is_empty() && cached.iter().all(|&entity| {
+            primitives.get(entity).is_ok_and(|primitive @ (_, parent, _)| {
+                expected.is_none_or(|node| primitive_source_node(parent.parent(), &groups) == Some(node))
+                    && matches_primitive(&info.identity, primitive, &nodes, &groups)
+            })
+        });
         if cached_valid {
             return;
         }
         state.source_entities.clear(); // 当前票据内异常失效也必须撤销旧覆盖信用。
         state.exact_object_node = None;
-        state.exact_node_witness = None;
         state.frame = None;
         state.resolution = PlacementMeshResolution::Resolving;
         state.lookup = Some(PlacementMeshLookup::new(
@@ -641,7 +642,7 @@ mod tests {
         assert!(lookup.presentation_overflow);
         assert_eq!(lookup.matched_object_node, Some(object));
         adopt_lookup(&mut state, lookup);
-        assert!(matches!(state.resolution, PlacementMeshResolution::Failed(_)));
+        assert!(matches!(state.resolution, PlacementMeshResolution::ReadyWithoutOutline(_)));
         assert!(state.source_entities.is_empty()); // 不完整的高亮列表不得对外发布。
         assert_eq!(state.exact_node(&identity.scene_id, &selection), Some(object));
         assert_eq!(state.exact_primitive(&identity.scene_id, &selection), Some(expected[0]));

@@ -5,14 +5,14 @@ mod weld;
 
 use super::mesh::{MeshWork, chosen, edge};
 use crate::authoring::mesh_edit::{
-    selection::MeshSelection, types::{MeshElementKind, ShapeEdit},
+    jobs::check_cancel, selection::MeshSelection, types::{MeshElementKind, ShapeEdit},
 };
 use bevy::math::DVec3;
 #[cfg(test)]
 use bevy::math::Mat4;
 #[cfg(test)]
 use feathrise_scene_content::ScenePlacementRecord;
-use std::collections::{HashMap, HashSet};
+use std::{collections::{HashMap, HashSet}, sync::atomic::AtomicBool};
 
 pub(in super::super) use native::shape_native_checked;
 
@@ -26,7 +26,7 @@ struct Changes {
 }
 
 fn changes(work: &MeshWork, action: ShapeEdit, kind: MeshElementKind, selected: &MeshSelection,
-    distance: f32, world_vector: impl Fn(DVec3) -> DVec3) -> Result<Changes, String> {
+    distance: f32, world_vector: impl Fn(DVec3) -> DVec3, cancel: &AtomicBool) -> Result<Changes, String> {
     use MeshElementKind::*;
     let count = match kind { Vertex => work.points.len(), Edge => work.edges.len(), Face => work.faces.len() };
     let ids = chosen(selected, count)?;
@@ -50,8 +50,14 @@ fn changes(work: &MeshWork, action: ShapeEdit, kind: MeshElementKind, selected: 
             }
         }
         ShapeEdit::Mirror => {
-            let keys = work.faces.iter().map(|face| face_key(face, work, false)).collect::<HashSet<_>>();
+            // 镜像查重会先读取全网格，即使只选了一个面也要能中断。
+            let mut keys = HashSet::with_capacity(work.faces.len());
+            for face in &work.faces {
+                check_cancel(cancel)?;
+                keys.insert(face_key(face, work, false));
+            }
             for id in ids {
+                check_cancel(cancel)?;
                 let face = &work.faces[id];
                 let left = face.iter().any(|&v| work.points[v].x < 0.0);
                 let right = face.iter().any(|&v| work.points[v].x > 0.0);
