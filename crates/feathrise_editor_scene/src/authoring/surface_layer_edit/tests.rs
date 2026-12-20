@@ -5,13 +5,11 @@ use super::helpers::{
     // 引入地表作者层事务所需类型和纯助手。
     apply_surface_authoring_change,
     definitions_match,
-    materialize_snapshot,
-    remap_texel, // 回归检查当前作者定义、像素或生命周期不变量。
-    remove_layer,
     snapshot, // 回归检查当前作者定义、像素或生命周期不变量。
 }; // 纯算法与正式历史采用边界。
 use super::systems::{adopt_result, finish_result, start_surface_materialization_if_shared}; // 完成值和失败闩锁共享生产代码。
 use super::types::{SurfaceEditKind, SurfaceEditResult}; // 测试显式构造当前、迟到和失败完成值。
+use feathrise_editor_surface::LAYER_WRITES;
 use crate::authoring::{
     // 引入地表作者层事务所需类型和纯助手。
     EditorAuthoringSession,
@@ -95,7 +93,7 @@ fn deletion_result(session: &EditorAuthoringSession, index: usize) -> SurfaceEdi
     // 地表作者操作在受检输入下执行当前步骤。
     // 测试同步计算只用于小型纯夹具，生产路径使用后台池。
     let before = snapshot(session.draft.as_ref().expect("夹具草稿存在")).expect("夹具地表配对完整"); // Arc浅快照保留原始输入。
-    let result = remove_layer(&before, index, |_| (true, false)); // 同一正式算法生成完整候选或真实错误。
+    let result = (LAYER_WRITES.remove_layer)(&before, index, &|_| (true, false)); // 同一正式算法生成完整候选或真实错误。
     SurfaceEditResult {
         // 回归检查当前作者定义、像素或生命周期不变量。
         ticket: 7,                                  // 任务票据必须属于当前唯一后台槽。
@@ -107,51 +105,6 @@ fn deletion_result(session: &EditorAuthoringSession, index: usize) -> SurfaceEdi
     } // 原子采用再次检查全部身份。
 } // 删除结果夹具结束。
 
-#[test] // 删除第一项需要把所有后继层向前压缩。
-fn first_layer_deletion_compacts_all_later_indices_and_normalizes() {
-    // 地表作者操作在受检输入下执行当前步骤。
-    // 原第一层移除后，原第二层成为新保底。
-    let (indices, weights) = // 回归检查当前作者定义、像素或生命周期不变量。
-        remap_texel([0, 1, 2, 3], [55, 100, 50, 50], 0, 4, &[], Some(0)).expect("四槽输入有效"); // 剩余比例为2:1:1。
-    assert_eq!(indices, [0, 1, 2, 0]); // 后继层依次左移，空槽回到合法索引零。
-    assert_eq!(weights, [127, 64, 64, 0]); // 最大余数分配严格保持总权重255。
-} // 首层删除回归结束。
-
-#[test] // 删除中间层只改变其后的局部索引身份。
-fn middle_layer_deletion_preserves_earlier_indices_and_merges_duplicates() {
-    // 地表作者操作在受检输入下执行当前步骤。
-    // 重复剩余索引先合并再归一化。
-    let (indices, weights) = // 回归检查当前作者定义、像素或生命周期不变量。
-        remap_texel([0, 2, 3, 3], [51, 51, 51, 102], 2, 4, &[], Some(0)).expect("重复索引按正式四槽语义聚合"); // 原第三层被删除。
-    assert_eq!(indices, [0, 2, 0, 0]); // 原零层保持，原三层压缩到二层。
-    assert_eq!(weights, [64, 191, 0, 0]); // 剩余51:153按整数守恒归一化为255。
-} // 中间层和重复身份回归结束。
-
-#[test] // 被删层独占的像素必须保持合法完整地表。
-fn removed_only_texels_fall_back_to_first_remaining_layer() {
-    // 地表作者操作在受检输入下执行当前步骤。
-    // 删除首层和中间层都遵守删除后的局部零层回退。
-    for removed in [0, 2] {
-        // 依据完整作者条件选择有限处理分支。
-        // 分别覆盖新保底来自原第二层和原第一层。
-        assert_eq!(
-            // 回归检查当前作者定义、像素或生命周期不变量。
-            remap_texel([removed; 4], [100, 75, 80, 0], removed, 4, &[], Some(0)).expect("纯目标像素有效"), // 前置身份和长度检查已保证该测试或作者值存在。
-            ([0; 4], [255, 0, 0, 0]) // 回归检查当前作者定义、像素或生命周期不变量。
-        ); // 不留下零总权重或失效索引。
-    } // 两种删除位置回退回归结束。
-} // 纯目标像素回归结束。
-
-#[test] // 清空后重新绘制留下的裸地区不能因删除其他层而被填满。
-fn empty_surface_texels_remain_empty_when_other_layers_are_deleted() {
-    // 保持无覆盖像素的零权重语义。
-    assert_eq!(
-        remap_texel([0, 1, 2, 0], [0; 4], 1, 3, &[], Some(0)).expect("合法无覆盖像素"),
-        ([0; 4], [0; 4])
-    ); // 删除中间层不制造基础层覆盖。
-    assert!(remap_texel([0, 9, 0, 0], [0; 4], 1, 3, &[], Some(0)).is_err()); // 原空白像素的坏索引仍需报告。
-} // 裸地保持回归结束。
-
 #[test]
 fn deletion_preserves_locked_slots_and_falls_back_to_a_writable_layer() {
     let draft = draft_with_pixels(4, &[
@@ -159,7 +112,7 @@ fn deletion_preserves_locked_slots_and_falls_back_to_a_writable_layer() {
         ([0; 4], [255, 0, 0, 0]),
     ]);
     let before = snapshot(&draft).expect("完整地表");
-    let after = remove_layer(&before, 0, |id| match id {
+    let after = (LAYER_WRITES.remove_layer)(&before, 0, &|id| match id {
         "author-1" => (true, true),
         "author-2" => (false, false),
         _ => (true, false),
@@ -180,7 +133,7 @@ fn deletion_without_a_writable_fallback_keeps_locked_coverage_and_bare_texels() 
         ([0; 4], [255, 0, 0, 0]),
     ]);
     let before = snapshot(&draft).expect("完整地表");
-    let after = remove_layer(&before, 0, |id| (true, id == "author-1"))
+    let after = (LAYER_WRITES.remove_layer)(&before, 0, &|id| (true, id == "author-1"))
         .expect("没有可写层时仍可删除");
 
     assert_eq!(after.surface.layers[0].id, "author-1");
@@ -192,12 +145,11 @@ fn deletion_without_a_writable_fallback_keeps_locked_coverage_and_bare_texels() 
 fn invalid_indices_are_rejected_without_changing_source() {
     // 地表作者操作在受检输入下执行当前步骤。
     // 失败前后比较精确原始字节。
-    assert!(remap_texel([0, 1, 9, 0], [255, 0, 0, 0], 1, 3, &[], Some(0)).is_err()); // 零权重槽越界也必须拒绝。
     let draft = draft_with_pixels(1, &[([0, 0, 9, 0], [255, 0, 0, 0])]); // 唯一层也必须拒绝损坏索引，不能借清空掩盖坏数据。
     let before = snapshot(&draft).expect("像素身份交给后台逐项校验"); // 输入冻结不在主线程扫描整图。
     assert!(
         // 回归检查当前作者定义、像素或生命周期不变量。
-        remove_layer(&before, 0, |_| (true, false)) // 回归检查当前作者定义、像素或生命周期不变量。
+        (LAYER_WRITES.remove_layer)(&before, 0, &|_| (true, false)) // 回归检查当前作者定义、像素或生命周期不变量。
             .err() // 回归检查当前作者定义、像素或生命周期不变量。
             .expect("损坏索引拒绝删除") // 即使最后一层，真实坏输入仍保留原版本。
             .contains("索引") // 错误明确指出作者源损坏。
@@ -302,8 +254,8 @@ fn last_surface_layer_delete_clears_selection_and_round_trips_exact_history() {
     assert!(after.surface.layers.is_empty()); // 不暗中制造或保留基础作者层。
     assert_eq!(after.weights.as_slice(), &[0; 8]); // 两个像素四槽覆盖全部为零。
     assert_eq!(after.indices.as_slice(), &[0; 32]); // 两个像素小端局部索引全部为零。
-    assert!(materialize_snapshot(&after).is_ok()); // 重新绘制所需后台写侧允许空层画布。
-    assert!(remove_layer(&after, 0, |_| (true, false)).is_err()); // 空列表本身没有可再次删除的目标。
+    assert!((LAYER_WRITES.materialize)(&after).is_ok()); // 重新绘制所需后台写侧允许空层画布。
+    assert!((LAYER_WRITES.remove_layer)(&after, 0, &|_| (true, false)).is_err()); // 空列表本身没有可再次删除的目标。
     let command = session.undo.pop().expect("删除历史存在");
     let EditorCommand::SurfaceAuthoringChanged(change) = command.as_ref()
     else {
@@ -434,7 +386,7 @@ fn surface_materialization_is_atomic_and_read_only_until_adopted() {
     // 复制输出在采用前不会改动当前原Arc。
     let (mut editor, mut session) = context(); // 当前两张作者源仍是权威。
     let before = snapshot(session.draft.as_ref().expect("草稿存在")).expect("完整地表"); // 持有原输入以模拟历史共享。
-    let after = materialize_snapshot(&before).expect("小型后台写侧分配成功"); // 纯测试同步执行正式后台复制助手。
+    let after = (LAYER_WRITES.materialize)(&before).expect("小型后台写侧分配成功"); // 纯测试同步执行正式后台复制助手。
     assert_eq!(after.weights, before.weights); // 物化不能量化或重映射像素。
     assert!(!Arc::ptr_eq(&after.weights, &before.weights)); // 后台结果是独立权重写侧。
     assert!(!Arc::ptr_eq(&after.indices, &before.indices)); // 索引同样独立物化。
@@ -469,7 +421,7 @@ fn surface_materialization_failure_is_consumed_once_without_automatic_retry() {
         session.surface_revision,  // 地表专用修订对应当前定义和两张图。
         "测试分配失败".to_owned(), // 回归检查当前作者定义、像素或生命周期不变量。
     )); // 模拟轮询记录的真实失败。
-    assert!(start_surface_materialization_if_shared(&session, &mut task).is_err()); // 上层收到Err后会结束当前待补笔划或清理撤销请求。
+    assert!(start_surface_materialization_if_shared(&session, &mut task, Some(&LAYER_WRITES)).is_err()); // 上层收到Err后会结束当前待补笔划或清理撤销请求。
     assert!(!task.is_pending()); // 错误消费不能偷偷再启动整图任务。
     assert!(task.materialize_failure.is_none()); // 只消费一次，后续明确的新用户动作仍可重试。
 } // 写侧失败停止重试回归结束。
@@ -530,7 +482,7 @@ fn materialization_failure_latches_current_input_and_preserves_original_images()
     editor.save_requested = true; // 保存同样等待待补样本完成。
     finish_result(&mut editor, &mut session, &mut task, output); // 正式轮询结果处理登记同输入错误。
     assert!(task.materialize_failure.is_some()); // 下一次笔刷/撤销准备将收到具体失败。
-    assert!(start_surface_materialization_if_shared(&session, &mut task).is_err()); // 上层收到Err后收口或清请求，不再自动重试。
+    assert!(start_surface_materialization_if_shared(&session, &mut task, Some(&LAYER_WRITES)).is_err()); // 上层收到Err后收口或清请求，不再自动重试。
     assert!(!task.is_pending() && !editor.close_requested && !editor.save_requested); // 不残留隐藏CPU任务或永久等待的生命周期门。
     let draft = session.draft.as_ref().expect("草稿存在"); // 失败后仍保留上一完整权威地表。
     assert!(Arc::ptr_eq(

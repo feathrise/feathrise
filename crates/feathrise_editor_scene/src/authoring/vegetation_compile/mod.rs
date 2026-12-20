@@ -1,18 +1,16 @@
-//! 植被作者图层的有界后台编译、迟到拒收和原子采用。
-pub(crate) use compiler::author_layers_at_world; // 选择候选复用正式编译的单点贡献判定。
+//! 地形植被画布的单任务调度、迟到拒收与同修订原子采用。编译与贡献查询由地表插件提供。
 
-mod budget; // 正式输出与单组临时整图的显式内存上限。
-mod compiler; // 纯CPU组解析、稳定覆盖和不同分辨率合并。
-mod resources; // single-flight任务槽与完整完成值。
+mod resources;
 #[cfg(test)]
-mod tests; // 南北规则差异、固定运行时层数与保细节降采样回归。
+mod tests;
 
 use bevy::prelude::*; // AsyncComputeTaskPool、ECS资源和日志。
 use bevy::tasks::AsyncComputeTaskPool; // 整图多层编译不得阻塞帧主线程。
 use bevy::tasks::futures::check_ready; // Update只非阻塞探测任务完成值。
 
-pub(crate) use compiler::compile_vegetation_authoring; // 跨网格事务也在唯一后台槽复用同一编译规则。
-pub(crate) use resources::{CompiledDensityImage, CompiledDensityStats, VegetationCompileSource, VegetationCompileState, density_canvas_is_active}; // 来源身份和载体资格供图片准备、停放和预览共用。
+pub(crate) use feathrise_editor_surface_model::vegetation::{CompiledDensityImage, CompiledDensityStats};
+use feathrise_editor_surface_model::vegetation::VegetationCompiler;
+pub(crate) use resources::{VegetationCompileSource, VegetationCompileState, density_canvas_is_active};
 
 use super::resources::{EditorAuthoringSession, VegetationBrushStroke}; // 当前草稿、笔划和作者/编译修订身份。
 use crate::resources::SceneEditorState; // 失败、完成和等待状态回显。
@@ -21,6 +19,7 @@ use crate::resources::SceneEditorState; // 失败、完成和等待状态回显�
 pub(crate) fn start_vegetation_compile(
     session: Res<EditorAuthoringSession>,
     editor: Res<SceneEditorState>,
+    compiler: Option<Res<VegetationCompiler>>,
     mut state: ResMut<VegetationCompileState>,
 ) {
     let Some(draft) = session.draft.as_ref() else {
@@ -54,8 +53,11 @@ pub(crate) fn start_vegetation_compile(
     let revision = session.vegetation_revision; // 任务输入修订。
     let world_min = draft.terrain_manifest().world_min;
     let world_max = draft.terrain_manifest().world_max;
+    let compiler = compiler.as_deref().copied();
     state.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-        let mut result = compile_vegetation_authoring(&vegetation, &densities, world_min, world_max);
+        // 只有实际请求编译的场景需要插件。缺失时按本修订失败处理，让保存和关闭能收到回执。
+        let Some(compiler) = compiler else { return (source, revision, Err("缺少地形植被编译插件".into())); };
+        let mut result = (compiler.compile)(&vegetation, &densities, world_min, world_max);
         if let (Ok(compiled), Some(previous)) = (&mut result, baseline) {
             for (id, output) in &mut compiled.outputs {
                 if let Some(old) = previous.get(id) && old == output {

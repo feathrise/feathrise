@@ -19,10 +19,11 @@ use feathrise_scene_content::{
 
 use super::{PresetChangeSelection, Targets, batch_canvas_locked, validate_target};
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
+use feathrise_editor_surface_model::vegetation::VegetationCompiler;
 use crate::{
     authoring::{
         AuthoringRetirement, EditorAuthoringSession, EditorCommand, VegetationBrushStroke,
-        compile_vegetation_authoring, density_canvas_is_active,
+        density_canvas_is_active,
         terrain_documents::{TerrainCanvas, TerrainDocumentIdentity, load_vegetation_canvas},
         vegetation_paint_scope::{
             self, VegetationPaintChange, VegetationPaintState, VegetationValues,
@@ -63,6 +64,7 @@ impl PresetChangeWork {
         editor: &mut SceneEditorState,
         session: &EditorAuthoringSession,
         registry: Option<&VegetationPresetRegistry>,
+        compiler: Option<VegetationCompiler>,
     ) -> Result<(), String> {
         if self.0.is_some() {
             return Err("正在完成上一批植被预设处理，请稍候".into());
@@ -156,6 +158,7 @@ impl PresetChangeWork {
                         cold,
                         &source,
                         &destination,
+                        compiler,
                     )
                 })
                 .await
@@ -180,6 +183,7 @@ fn prepare(
     cold: BTreeMap<TerrainId, Arc<TerrainCanvas>>,
     source: &VegetationPresetDescriptor,
     destination: &VegetationPresetDescriptor,
+    compiler: Option<VegetationCompiler>,
 ) -> Result<Prepared, String> {
     let mut change = VegetationPaintChange {
         before_groups: manifest.vegetation_paint_groups.clone(),
@@ -245,7 +249,8 @@ fn prepare(
                 .identity
                 .as_ref()
                 .map_or(manifest, |identity| &identity.manifest);
-            let compiled = compile_vegetation_authoring(
+            let compiler = compiler.ok_or("缺少地形植被编译插件")?;
+            let compiled = (compiler.compile)(
                 definition,
                 &after.authors,
                 bounds.world_min,

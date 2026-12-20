@@ -2,6 +2,7 @@
 
 use std::{future::Future, pin::Pin};
 
+pub mod geometry;
 pub mod rigging;
 pub mod joint_palette;
 pub mod weights;

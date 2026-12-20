@@ -80,7 +80,6 @@ mod terrain; // 有限网格算法的历史回归夹具，不安装旧Heightfiel
 mod terrain_external; // 保留既有宿主/模态资源合同；普通模型热更新由场景加载链负责。
 mod terrain_live; // 只读宿主采用合同与有限Mesh/Trimesh测试夹具。
 mod vegetation_compile; // 多张作者R8按组规则后台编译为原有固定正式运行时层。
-pub(crate) use vegetation_compile::author_layers_at_world; // 统一视口后台候选只复用纯采样接口。
 mod vegetation_defaults; // 新场景和旧草稿迁移共用六个正式密度层定义。
 pub(crate) use vegetation_defaults::migrated_author_layer_id;
 mod vegetation_layers; // 作者层选择到正式profile、所属组和R8画布的唯一映射入口。
@@ -211,7 +210,7 @@ pub(crate) use vegetation_compile::{
 };
 #[cfg(test)]
 pub(crate) use vegetation_compile::VegetationCompileSource; // 空图捕获回归核对真实编译来源门，不公开内部编译模块。
-pub(crate) use vegetation_compile::{compile_vegetation_authoring, density_canvas_is_active}; // 批量作者操作和预览共用正式编译及二维载体资格。
+pub(crate) use vegetation_compile::density_canvas_is_active; // 批量作者操作和预览共用二维载体资格。
 pub(crate) use vegetation_layers::selected_vegetation_layer;
 pub(crate) use vegetation_paint::apply_vegetation_brush;
 pub(crate) use water_defaults::{default_water_asset, default_water_layer};

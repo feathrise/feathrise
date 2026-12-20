@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::authoring::source_glbs::{SourceNodeAddress, surface::{MeshCommitKind, open_node_fixture}};
-use crate::authoring::mesh_edit::{topology_ops::{SubdivisionOptions, subdivide_native}, types::MeshElementKind};
+use crate::authoring::mesh_edit::types::MeshElementKind;
+use feathrise_editor_mesh_model::{ElementTransform, SubdivisionOptions};
 use bevy::gltf::gltf;
 use feathrise_editor_animation_model::data::{GlbSkinPart, GlbSkinPartition, GlbSkinRemap, GlbWeightUpdate, GlbWideWeights,
     tests::skin_partition_fixture};
@@ -169,7 +170,7 @@ fn explicit_rejection(error: &str) {
 fn point_candidate(primitives: &[Primitive]) -> (Vec<Vec<Vec3>>, Vec<NativePositionTransform>) {
     let mesh = native_world_mesh_morphed(primitives, None, Mat4::IDENTITY).unwrap();
     let vertex = mesh.source_vertices()[0];
-    native_positions(primitives, &mesh, &MeshSelection::single(vertex), Mat4::IDENTITY,
+    (feathrise_editor_mesh::OPERATIONS.transform)(primitives, &mesh, &MeshSelection::single(vertex), Mat4::IDENTITY,
         ElementTransform::Move(Vec3::Z * 0.25), &[], &Default::default()).unwrap()
 }
 
@@ -304,7 +305,7 @@ fn partitioned_standalone_topology_preserves_other_faces_and_animation_or_reject
         Err(error) => { explicit_rejection(&error); assert_eq!(disk.reopen(), bytes); return; }
     };
     let world_mesh = native_world_mesh_morphed(&primitives, None, Mat4::IDENTITY).unwrap();
-    let result = subdivide_native(&primitives, &world_mesh, Mat4::IDENTITY, MeshElementKind::Face,
+    let result = (feathrise_editor_mesh::OPERATIONS.topology.subdivide)(&primitives, &world_mesh, Mat4::IDENTITY, MeshElementKind::Face,
         &MeshSelection::single(0), SubdivisionOptions::default(), None, &Default::default()).unwrap();
     let change = topology_change(&primitives, result.primitives.to_vec()).unwrap();
     let changed = match change.edit_document(&document, 0, mesh, &AtomicBool::new(false)) {
@@ -378,7 +379,7 @@ fn partitioned_scene_topology_transaction_preserves_other_faces_or_rejects() {
             assert!(draft.version(&relative).is_none()); return; }
     };
     let world_mesh = native_world_mesh_morphed(&primitives, None, Mat4::IDENTITY).unwrap();
-    let result = subdivide_native(&primitives, &world_mesh, Mat4::IDENTITY, MeshElementKind::Face,
+    let result = (feathrise_editor_mesh::OPERATIONS.topology.subdivide)(&primitives, &world_mesh, Mat4::IDENTITY, MeshElementKind::Face,
         &MeshSelection::single(0), SubdivisionOptions::default(), None, &Default::default()).unwrap();
     let change = topology_change(&primitives, result.primitives.to_vec()).unwrap();
     let scene = open_node_fixture(&root, &draft, &target).unwrap();
@@ -407,7 +408,7 @@ fn partitioned_scene_topology_transaction_preserves_other_faces_or_rejects() {
 fn shared_edit(primitives: &[Primitive], topology: bool) -> (NativeChange, Primitive) {
     if topology {
         let mesh = native_world_mesh_morphed(primitives, None, Mat4::IDENTITY).unwrap();
-        let result = subdivide_native(primitives, &mesh, Mat4::IDENTITY, MeshElementKind::Face,
+        let result = (feathrise_editor_mesh::OPERATIONS.topology.subdivide)(primitives, &mesh, Mat4::IDENTITY, MeshElementKind::Face,
             &MeshSelection::single(0), SubdivisionOptions::default(), None, &Default::default()).unwrap();
         let expected = (result.primitives[0].positions.clone(), result.primitives[0].indices.clone());
         (topology_change(primitives, Arc::unwrap_or_clone(result.primitives)).unwrap(), expected)

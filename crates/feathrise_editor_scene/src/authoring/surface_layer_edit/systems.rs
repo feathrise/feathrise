@@ -2,15 +2,8 @@
 
 use super::super::layer_categories;
 use super::super::resources::{EditorAuthoringSession, EditorCommand}; // 删除复用统一撤销与地表脏修订。
-use super::helpers::{
-    // 引入地表作者层事务所需类型和纯助手。
-    definitions_match,
-    install_snapshot,
-    materialize_snapshot,
-    remove_layer,
-    snapshot,          // 完成当前地表作者事务的受检参数或值转换。
-    validate_snapshot, // 完成当前地表作者事务的受检参数或值转换。
-}; // 所有整图操作留在纯助手后台调用中。
+use super::helpers::{definitions_match, install_snapshot, snapshot};
+use feathrise_editor_surface_model::{SurfaceLayerWrites, layers::{SurfaceAuthoringSnapshot, surface_source_layer_state}};
 use super::resources::SurfaceLayerEditTask; // 删除和物化共用唯一在途槽。
 use super::types::{SurfaceAuthoringChange, SurfaceEditKind, SurfaceEditResult}; // 引入地表作者层事务所需类型和纯助手。
 use crate::resources::SceneEditorState; // 状态、场景选择与F12生命周期共同约束采用。
@@ -18,11 +11,32 @@ use bevy::prelude::ResMut; // 主世界系统独占当前作者会话和任务�
 use bevy::tasks::{AsyncComputeTaskPool, futures::check_ready}; // CPU任务只异步调度，主线程不阻塞等待。
 use std::sync::Arc; // 大型输入只浅复制，采用前用指针验证同一个权威像素版本。 // 完整输入身份与结果同任务传递。
 
+/// 删层和物化共用唯一任务槽，票据、作者修订和原始像素身份必须在同一处冻结。
+fn start_edit(
+    session: &EditorAuthoringSession,
+    task: &mut SurfaceLayerEditTask,
+    before: SurfaceAuthoringSnapshot,
+    kind: SurfaceEditKind,
+    edit: impl FnOnce(&SurfaceAuthoringSnapshot) -> Result<SurfaceAuthoringSnapshot, String> + Send + 'static,
+) {
+    task.ticket = task.ticket.wrapping_add(1);
+    let ticket = task.ticket;
+    let revision = session.revision;
+    let surface_revision = session.surface_revision;
+    // 只有改变作者语义的删层需要阻止保存和关闭。复制只为后续笔刷或撤销准备独立写侧。
+    task.deleting = matches!(kind, SurfaceEditKind::Delete { .. });
+    task.task = Some(AsyncComputeTaskPool::get().spawn(async move {
+        let result = edit(&before);
+        SurfaceEditResult { ticket, revision, surface_revision, before, kind, result }
+    }));
+}
+
 pub(crate) fn start_surface_layer_delete(
     // 地表作者操作在受检输入下执行当前步骤。
     editor: &mut SceneEditorState, // 当前F12场景选择、保存关闭意图与状态。
     session: &EditorAuthoringSession, // 完整作者修订共同防止迟到结果回写。
     task: &mut SurfaceLayerEditTask, // 地表删除和写侧准备共用single-flight任务槽。
+    writes: Option<&SurfaceLayerWrites>,
     layer_index: usize,          // 冻结场景局部层位置，防止删除或绘制其他作者层。
     layer_id: &str,              // 稳定作者层和预设引用保持真实对应关系。
 ) -> Result<(), String> {
@@ -48,7 +62,7 @@ pub(crate) fn start_surface_layer_delete(
         return Err("当前地表作者层所属场景已变化，请重新选择".to_owned()); // 旧行点击不能跨场景删除。
     } // 场景身份校验结束。
     let source = snapshot(draft)?; // 大型像素只冻结Arc句柄。
-    validate_snapshot(&source)?; // 不完整作者图不会排入后台删除。
+    source.validate()?; // 不完整作者图不会排入后台删除。
     let layer =
         source // 保持当前地表操作的数据和原子采用边界。
             .surface // 地表局部层表是唯一作者索引依据。
@@ -63,27 +77,10 @@ pub(crate) fn start_surface_layer_delete(
     // 冻结当前网格的清单状态。锁定变化推进作者修订，旧候选会在采用前失效。
     let manifest = draft.manifest.clone();
     let owner = layer_categories::active_surface_owner(draft).cloned();
-    task.ticket = task.ticket.wrapping_add(1); // 单任务槽每次启动获得独立票据。
-    let ticket = task.ticket; // 后台结果必须回报相同票据。
-    let revision = session.revision; // 任一场景或全局作者动作都可取消旧删除采用。
-    let surface_revision = session.surface_revision; // 额外冻结地表专用身份。
-    task.deleting = true; // 保存与关闭开始等待该完整作者事务。
-    task.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-        // 完成当前地表作者事务的受检参数或值转换。
-        // 一次删除仅占一个CPU worker。
-        let result = remove_layer(&source, layer_index, |id| {
-            layer_categories::surface_source_layer_state(&manifest, owner.as_ref(), id)
-        });
-        SurfaceEditResult {
-            // 保持当前地表操作的数据和原子采用边界。
-            ticket,           // 任务票据必须属于当前唯一后台槽。
-            revision,         // 完整作者修订共同防止迟到结果回写。
-            surface_revision, // 地表专用修订对应当前定义和两张图。
-            before: source,   // 只读输入保留操作前的完整作者版本。
-            kind: SurfaceEditKind::Delete { index: layer_index }, // 冻结场景局部层位置，防止删除或绘制其他作者层。
-            result, // 完整输出成功后才允许作为单一版本采用。
-        } // 原输入和完整结果一起交还主世界。
-    })); // 调度后立即返回，当前画面继续使用上一完整地表。
+    let remove_layer = writes.ok_or("缺少地表画布编辑插件")?.remove_layer;
+    start_edit(session, task, source, SurfaceEditKind::Delete { index: layer_index }, move |source| {
+        remove_layer(source, layer_index, &|id| surface_source_layer_state(&manifest, owner.as_ref(), id))
+    });
     editor.status = format!("正在后台删除地表作者层“{label}”并重新分配覆盖；完成后可撤销"); // 明确显示尚未采用状态。
     Ok(()) // 成功仅表示任务已经排入，dirty在完整采用时才变化。
 } // 删层请求结束。
@@ -92,6 +89,7 @@ pub(crate) fn start_surface_materialization_if_shared(
     // 地表作者操作在受检输入下执行当前步骤。
     session: &EditorAuthoringSession, // 完整作者修订共同防止迟到结果回写。
     task: &mut SurfaceLayerEditTask,  // 地表删除和写侧准备共用single-flight任务槽。
+    writes: Option<&SurfaceLayerWrites>,
 ) -> Result<bool, String> {
     // 当前受检分支或参数组结束。
     // 笔刷或局部撤销需要写侧时调用。
@@ -126,26 +124,8 @@ pub(crate) fn start_surface_materialization_if_shared(
         // 唯一拥有者可直接局部写入。
         return Ok(false); // 没有整图复制，也无需任何任务调度。
     } // 独占所有权检查结束。
-    let source = snapshot(draft)?; // 历史或预览仍持有旧像素时只浅克隆输入。
-    task.ticket = task.ticket.wrapping_add(1); // 写侧任务同样需要票据，防止旧结果误用。
-    let ticket = task.ticket; // 冻结当前任务身份。
-    let revision = session.revision; // 完整作者修订换代时旧副本拒收。
-    let surface_revision = session.surface_revision; // 地表修订额外保护当前图版本。
-    task.deleting = false; // 复制不改变语义，不增加保存或关闭等待责任。
-    task.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-        // 完成当前地表作者事务的受检参数或值转换。
-        // 两张图共享一个后台CPU任务。
-        let result = materialize_snapshot(&source); // 分配与逐字节复制仅在后台执行。
-        SurfaceEditResult {
-            // 保持当前地表操作的数据和原子采用边界。
-            ticket,                             // 任务票据必须属于当前唯一后台槽。
-            revision,                           // 完整作者修订共同防止迟到结果回写。
-            surface_revision,                   // 地表专用修订对应当前定义和两张图。
-            before: source,                     // 只读输入保留操作前的完整作者版本。
-            kind: SurfaceEditKind::Materialize, // 完成当前地表作者事务的受检参数或值转换。
-            result,                             // 完整输出成功后才允许作为单一版本采用。
-        } // 整套候选成功后才能安装。
-    })); // 输入帧立即返回，不能等待未来完成值。
+    let materialize = writes.ok_or("缺少地表画布编辑插件")?.materialize;
+    start_edit(session, task, snapshot(draft)?, SurfaceEditKind::Materialize, materialize);
     Ok(true) // 上层冻结笔刷样本或撤销请求，避免共享等待漏掉单击。
 } // 后台写侧请求结束。
 
@@ -186,7 +166,7 @@ pub(super) fn adopt_result(
         return Ok(false); // 即使结果包含错误，也不能污染新会话状态。
     } // 迟到完成值过滤结束。
     let after = output.result?; // 只有当前任务的真实失败才向用户报告。
-    validate_snapshot(&after)?; // 两图齐全之前不得修改草稿任一字段。
+    after.validate()?; // 两图齐全之前不得修改草稿任一字段。
     let draft = session.draft.as_mut().expect("刚验证当前草稿身份"); // 当前独占系统内身份不会中途变化。
     match output.kind {
         // 依据完整作者条件选择有限处理分支。

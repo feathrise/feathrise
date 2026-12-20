@@ -1,7 +1,7 @@
 //! 模式键、全选与直接启动变换共用生产选区及其网格快照。
 
 use super::*;
-use super::super::geometry::selection_center;
+use super::super::{geometry::selection_center, jobs::IMMEDIATE_VERTICES};
 use crate::authoring::mesh_edit::mesh_geometry::native_edit_mesh;
 use std::time::{Duration, Instant};
 

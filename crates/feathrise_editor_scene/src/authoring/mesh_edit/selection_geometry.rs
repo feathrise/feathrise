@@ -2,7 +2,7 @@
 
 use super::{
     geometry::selection_center_checked,
-    jobs::{IMMEDIATE_VERTICES, JobKind, Prepared},
+    jobs::{JobKind, Prepared},
     mesh_geometry::WorldMesh,
     resources::MeshEditState,
     selection::MeshSelection,
@@ -98,23 +98,6 @@ impl SelectionTransform {
     }
 }
 
-impl WorldMesh {
-    /// 沿用现有 64 顶点同步预算，按实际读取的边界角计费；单击一个高编号元素仍是局部计算。
-    pub(super) fn local_selection(&self, kind: MeshElementKind, indices: impl Iterator<Item = usize>) -> bool {
-        let mut remaining = IMMEDIATE_VERTICES;
-        for index in indices {
-            let count = match kind {
-                MeshElementKind::Vertex => 1,
-                MeshElementKind::Edge => 2,
-                MeshElementKind::Face => self.faces().get(index).map_or(1, |face| face.indices().len()),
-            };
-            let Some(left) = remaining.checked_sub(count) else { return false; };
-            remaining = left;
-        }
-        true
-    }
-}
-
 impl SelectionGeometry {
     /// 边界直接采用已经量化的预览网格。纯变换保留顶点编号，复用手势的顶点集和实际落点。
     pub(super) fn from_transform(mesh: &Arc<WorldMesh>, kind: MeshElementKind, movement: &ElementMove) -> Option<Self> {
@@ -187,7 +170,7 @@ impl MeshEditState {
         let kind = self.kind;
         let mesh = mesh.clone();
         self.jobs.submit(JobKind::SelectionGeometry, move |cancel| {
-            let hit = mesh.pick_checked(kind, camera, cursor, Some(cancel));
+            let hit = mesh.pick_checked(kind, *camera, cursor, Some(cancel));
             super::jobs::check_cancel(cancel)?;
             proposed.pick(hit, shift);
             SelectionGeometry::build(&mesh, kind, proposed, false, cancel).map(Prepared::SelectionGeometry)

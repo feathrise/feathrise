@@ -6,9 +6,10 @@ use super::{
     byte_changes,
     hovered,
     interpolated_dab_count,     // 完成当前地表作者事务的受检参数或值转换。
-    paint_surface_neighborhood, // 完成当前地表作者事务的受检参数或值转换。
-}; // 复用原四槽局部算法和连续采样公式。
-use crate::authoring::layer_categories::{active_surface_owner, surface_source_layer_state};
+    brush_bounds,
+}; // 圆刷边界和采样距离与其他作者工具共用。
+use crate::authoring::layer_categories::active_surface_owner;
+use feathrise_editor_surface_model::{SurfaceLayerWrites, layers::SurfaceBrush};
 use crate::authoring::resources::{EditorAuthoringSession, EditorCommand, SurfaceBrushStroke}; // 作者历史和两张像素图属于同一会话。
 use crate::authoring::surface_layer::ensure_selected_surface_layer; // 首次真实落笔才创建场景局部引用。
 use crate::authoring::surface_layer_edit::{
@@ -98,12 +99,13 @@ fn apply_sample(
     session: &mut EditorAuthoringSession, // 完整作者修订共同防止迟到结果回写。
     stroke: &mut SurfaceBrushStroke, // 完成当前地表作者事务的受检参数或值转换。
     task: &mut SurfaceLayerEditTask, // 地表删除和写侧准备共用single-flight任务槽。
+    writes: &SurfaceLayerWrites,
     sample: PendingSurfaceBrushSample, // 完成当前地表作者事务的受检参数或值转换。
     trail: &mut SurfaceStrokeTrail, // 成功局部写入后发布轻量轨迹。
 ) -> Result<SurfaceSampleProgress, String> {
     // 当前受检分支或参数组结束。
     // Waiting不推进端点；Applied只消费当前预算内真正完成的前缀。
-    if start_surface_materialization_if_shared(session, task)? {
+    if start_surface_materialization_if_shared(session, task, Some(writes))? {
         // 依据完整作者条件选择有限处理分支。
         // 结构历史或预览持有原Arc时在后台复制。
         editor.status = "正在后台准备地表独立画布；当前落点将在完成后继续，松开也会补画".to_owned(); // 用户知道该笔已经被接收。
@@ -129,14 +131,7 @@ fn apply_sample(
         .surface // 地表局部层表是唯一作者索引依据。
         .as_ref() // 只读借用当前完整作者值。
         .ok_or_else(|| "当前场景没有地表层定义".to_owned())?; // 当前局部层表是笔刷唯一身份来源。
-    let layer_count = // 保持当前地表操作的数据和原子采用边界。
-        u32::try_from(surface.layers.len()).map_err(|_| "地表层数量超出u32索引范围".to_owned())?; // 不增加产品层数限制。
     let owner = active_surface_owner(draft).cloned();
-    let manifest = &draft.manifest;
-    // 只检查笔刷实际触及的局部索引，所有插值点借用当前网格的清单状态。
-    let layer_state = |index: u32| {
-        surface_source_layer_state(manifest, owner.as_ref(), &surface.layers[index as usize].id)
-    };
     let weights = draft // 保持当前地表操作的数据和原子采用边界。
         .surface_weights // 读取或传递同版本RGBA8权重作者源。
         .as_mut() // 独占借用当前作者字段，尚未写入任何像素。
@@ -150,26 +145,16 @@ fn apply_sample(
     let dab_count = interpolated_dab_count(from, to, sample.radius); // 保留原每帧最多32个插值dab预算。
     let mut changed = false; // 没有真实变化时不推进作者修订。
     for dab in 1..=dab_count {
-        // 依据完整作者条件选择有限处理分支。
-        // 逐局部邻域绘制，整图物化已经完全留在后台。
-        changed |= paint_surface_neighborhood(
-            // 完成当前地表作者事务的受检参数或值转换。
-            // 四槽索引与权重在同一次局部算法调用中更新。
-            indices,                                      // 已独占的局部索引作者源。
-            weights,                                      // 已独占的归一化权重作者源。
-            surface.resolution,                           // 两张作者图使用同一分辨率。
-            source_min,                                   // 当前对象源坐标下界。
-            source_max,                                   // 当前对象源坐标上界。
-            from.lerp(to, dab as f32 / dab_count as f32), // 世界米制空间中按真实距离连续补点。
-            sample.radius,                                // 当前冻结段的米制半径。
-            stroke.layer_index as u32,                    // 整笔绑定的真实场景局部层。
-            layer_count,                                  // 正式u32局部索引范围。
-            sample.erase,                                 // 等待期间不重解释Shift语义。
-            sample.amount,                                // 单击或累计后的有限强度。
-            &layer_state,
-            &mut stroke.before_indices,                   // 首次触碰索引字节形成一条局部撤销。
-            &mut stroke.before_weights,                   // 首次触碰权重字节与索引共同收口。
-        ); // 当前dab原子完成。
+        let center = from.lerp(to, dab as f32 / dab_count as f32);
+        let Some(bounds) = brush_bounds(center, sample.radius, surface.resolution, source_min, source_max)
+        else { continue; };
+        // 跨插件只提交本次有效圆印。两张画布和整笔的首次字节记录都由当前会话独占。
+        changed |= (writes.paint)(SurfaceBrush {
+            bounds, radius: sample.radius, layer: stroke.layer_index as u32,
+            erase: sample.erase, amount: sample.amount, surface,
+            manifest: &draft.manifest, owner: owner.as_ref(), indices, weights,
+            before_indices: &mut stroke.before_indices, before_weights: &mut stroke.before_weights,
+        })?;
     } // 完整冻结段完成。
     stroke.last_world = Some(sample.to); // 只有成功应用全部dab才推进下一个连续段起点。
     if changed {
@@ -272,7 +257,7 @@ pub(crate) fn apply_surface_brush(
     mut session: ResMut<EditorAuthoringSession>, // 当前定义、配对像素和统一历史。
     mut stroke: ResMut<SurfaceBrushStroke>, // 待补段及首次字节差分。
     surface_presets: Option<Res<SurfacePresetRegistry>>, // 当前原子全局预设目录。
-    mut task: ResMut<SurfaceLayerEditTask>, // 与删层共用single-flight写侧准备槽。
+    (mut task, writes): (ResMut<SurfaceLayerEditTask>, Option<Res<SurfaceLayerWrites>>),
     mut trail: ResMut<SurfaceStrokeTrail>, // 即时辅助线与PBR采用之间的固定容量缓存。
     surface: Option<feathrise_scene::TerrainObjectClipmapGround>, // 冻结二维样本也必须绑定同代作者高度内容。
     ground: Option<Res<VegetationGroundCursor>>,            // 独立GLB笔刷回归不要求安装场景插件。
@@ -284,6 +269,7 @@ pub(crate) fn apply_surface_brush(
     // 当前受检分支或参数组结束。
     // 输入系统不得调用任何整图复制。
     trail.reconcile(&session); // 先清除外部作者换代，随后本笔合法修订由record接续。
+    let Some(writes) = writes.as_deref() else { return; }; // 纯场景宿主未装地表插件时不能先创建半笔作者记录。
     if stroke.active // 依据完整作者条件选择有限处理分支。
         && (mouse.just_released(MouseButton::Left) // 依据完整作者条件选择有限处理分支。
             || editor.close_requested // 依据完整作者条件选择有限处理分支。
@@ -478,6 +464,7 @@ pub(crate) fn apply_surface_brush(
             &mut session,
             &mut stroke,
             &mut task,
+            writes,
             sample,
             &mut trail,
         ) {
@@ -627,6 +614,7 @@ pub(crate) fn apply_surface_brush(
             &mut session,
             &mut stroke,
             &mut task,
+            writes,
             sample,
             &mut trail,
         ) {

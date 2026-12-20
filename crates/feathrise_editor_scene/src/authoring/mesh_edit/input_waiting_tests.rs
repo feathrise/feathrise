@@ -603,8 +603,8 @@ fn pickable_edges(app: &App) -> Vec<(usize, Vec2)> {
     let state = app.world().resource::<MeshEditState>();
     let mesh = state.world_mesh.as_ref().unwrap();
     (0..mesh.count(MeshElementKind::Edge)).filter_map(|index| {
-        let cursor = camera.project(mesh.visible_representative(MeshElementKind::Edge, index, camera)?)?;
-        (mesh.pick(MeshElementKind::Edge, camera, cursor) == Some(index)).then_some((index, cursor))
+        let cursor = camera.project(mesh.visible_representative(MeshElementKind::Edge, index, *camera)?)?;
+        (mesh.pick(MeshElementKind::Edge, *camera, cursor) == Some(index)).then_some((index, cursor))
     }).collect()
 }
 

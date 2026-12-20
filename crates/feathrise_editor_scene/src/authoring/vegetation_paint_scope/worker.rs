@@ -2,7 +2,6 @@
 use super::super::{
     paint::{interpolated_dab_count, brush_path_dab_count, MAX_INTERPOLATED_DABS_PER_FRAME, paint_density_neighborhood_with_flow},
     terrain_documents::{TerrainCanvas, load_vegetation_canvas},
-    vegetation_compile::compile_vegetation_authoring,
 };
 use super::types::*;
 use bevy::{prelude::*, tasks::AsyncComputeTaskPool};
@@ -199,7 +198,7 @@ pub(super) fn paint(mut transaction: Transaction, dabs: VecDeque<Dab>) -> Result
             continue;
         } // 整个局部候选丢弃，未命中不留下空成员或正式输出。
         let definition = canvas.vegetation.as_ref().ok_or("植被定义丢失")?;
-        let compiled = compile_vegetation_authoring(
+        let compiled = (transaction.compiler.compile)(
             definition,
             &canvas.vegetation_author_densities,
             object.world_min,

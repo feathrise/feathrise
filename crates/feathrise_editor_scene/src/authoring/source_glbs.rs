@@ -774,32 +774,7 @@ fn verify_whole_mesh_source(document: &GlbStructure, baseline: Option<&GlbStruct
 }
 
 /// 文件和场景来源共用同一套冻结几何，静置形态逐目标合并，避免完整保留全部形态副本。
-pub(crate) fn read_native_mesh_geometry(document: &GlbStructure, node: usize, cancel: &AtomicBool)
-    -> Result<(usize, Vec<(Vec<Vec3>, Vec<u32>)>, Vec<Option<Vec<Vec3>>>), String>
-{
-    verify_native_mesh_partition(document, node, cancel)?;
-    let mesh = document.node(node)?.mesh.ok_or("所选节点没有网格")?;
-    let weights = document.default_morph_weights(node, mesh)?;
-    let mut primitives = Vec::new();
-    let mut offsets = Vec::new();
-    for primitive in 0..document.primitive_count(node)? {
-        if cancel.load(Ordering::Acquire) { return Err("网格读取已取消".into()); }
-        primitives.push(document.primitive_geometry(node, primitive)?);
-        offsets.push(document.primitive_morph_offsets(mesh, primitive, &weights, cancel)?);
-    }
-    Ok((mesh, primitives, offsets))
-}
-
-/// 【需求设计】完整作者网格重投影接入前，不能把已验证分片中的任一绘制节点当成独立网格改写。
-/// 过期关联继续按标准 GLB 读取；不限制关节总数，也不阻止同文件的无关节点。
-pub(crate) fn verify_native_mesh_partition(document: &GlbStructure, node: usize, cancel: &AtomicBool)
-    -> Result<(), String> {
-    let view = document.authoring_view(cancel)?;
-    if view.drawing(node).is_some() {
-        return Err("此节点属于蒙皮作者分片，完整网格编辑尚未就绪；原草稿已保留".into());
-    }
-    Ok(())
-}
+pub(crate) use feathrise_editor_mesh_model::source::{read_native_mesh_geometry, verify_native_mesh_partition};
 
 /// 读取与写入核对相同的节点。创建参数由文档负责展开，只有经过校验的转换才能更新基线。
 /// 不能把旧草稿中失效的参数当作已经完成转换，绕过仍有效的原配方。
@@ -819,10 +794,7 @@ fn checked_mesh_node(document: &GlbStructure, baseline: Option<&GlbStructure>, s
     Ok(node)
 }
 
-pub(super) fn check_edit_cancel(cancel: &AtomicBool) -> Result<(), String> {
-    if cancel.load(Ordering::Acquire) { Err("场景网格候选已取消".into()) }
-    else { Ok(()) }
-}
+pub(super) use feathrise_editor_mesh_model::check_cancel as check_edit_cancel;
 
 /// 在后台冻结源节点的全部图元；优先读取场景草稿，并核对源文件和节点身份。
 /// 选区、手势、UV 和修改器必须读同一份完整文档；磁盘仅用于核对基线与外链。

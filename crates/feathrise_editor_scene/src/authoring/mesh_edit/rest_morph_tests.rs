@@ -1,9 +1,10 @@
 //! 非零静置形态的公共拾取与手势回归；基础坐标和显示坐标始终分别核对。
 
+use feathrise_editor_mesh_model::ElementTransform;
+use feathrise_editor_mesh::OPERATIONS;
 use super::{
     geometry::{native_world_mesh_morphed, selection_center},
     native_source::{NativeOrigin, NativeSource},
-    operation_preview::{ElementTransform, native_positions},
     selection::MeshSelection,
     types::MeshElementKind,
 };
@@ -51,9 +52,9 @@ fn default_morph_positions_drive_vertices_edges_faces_and_handle_origin() {
         indices.contains(&source[0]) && indices.contains(&source[2])
     }).unwrap();
     for (kind, index) in [(MeshElementKind::Vertex, vertex), (MeshElementKind::Edge, edge), (MeshElementKind::Face, 0)] {
-        let point = mesh.visible_representative(kind, index, camera()).unwrap();
+        let point = mesh.visible_representative(kind, index, *camera()).unwrap();
         let cursor = camera().project(point).unwrap();
-        assert_eq!(mesh.pick(kind, camera(), cursor), Some(index));
+        assert_eq!(mesh.pick(kind, *camera(), cursor), Some(index));
     }
 }
 
@@ -79,7 +80,8 @@ fn symmetric_rotation_preserves_the_independent_displaced_seam() {
     let source = fixture(Mat4::IDENTITY, &primitives, &offsets);
     let selected = MeshSelection::single(mesh.source_vertices()[3]);
     let rotation = ElementTransform::Rotate { origin: Vec3::ZERO, axis: Vec3::Z, radians: 0.5 };
-    let (mut positions, mut transforms) = source.transform(&mesh, &selected, rotation, &[], &Default::default()).unwrap();
+    let (mut positions, mut transforms) = (OPERATIONS.transform)(&source.primitives, &mesh, &selected, source.world,
+        rotation, &[], &Default::default()).unwrap();
     super::symmetry::sync_native(&source, &mut positions, &mut transforms, &Default::default()).unwrap();
     assert_eq!(transforms[0].affected, [3]);
     assert_eq!(transforms[0].mirrored, [4]);
@@ -104,7 +106,8 @@ fn world_gestures_transform_base_and_default_offset_once() {
     for transform in [ElementTransform::Move(delta),
         ElementTransform::Rotate { origin, axis: Vec3::Z, radians: 0.6 },
         ElementTransform::Scale { origin, axes: Vec3::new(1.0, 0.0, 1.0), factor: 1.4 }] {
-        let (positions, transforms) = native_positions(&primitives, &mesh, &selected, world, transform, &[], &Default::default()).unwrap();
+        let (positions, transforms) = (OPERATIONS.transform)(&primitives, &mesh, &selected, world,
+            transform, &[], &Default::default()).unwrap();
         let preview = source.preview_mesh(Some(&source.position_change(positions.clone(), transforms.clone()).unwrap()), &Default::default()).unwrap();
         assert_eq!(transforms[0].affected.len(), 6);
         for index in 0..6 {
@@ -129,7 +132,7 @@ fn selecting_one_displaced_corner_does_not_move_the_other_seam_side() {
     let (primitives, offsets) = geometry();
     let mesh = native_world_mesh_morphed(&primitives, Some(&offsets), Mat4::IDENTITY).unwrap();
     let selected = MeshSelection::single(mesh.source_vertices()[0]);
-    let (positions, transforms) = native_positions(&primitives, &mesh, &selected, Mat4::IDENTITY,
+    let (positions, transforms) = (OPERATIONS.transform)(&primitives, &mesh, &selected, Mat4::IDENTITY,
         ElementTransform::Move(Vec3::new(0.25, 0.5, 0.0)), &[], &Default::default()).unwrap();
     assert_eq!(transforms[0].affected, [0]);
     assert_eq!(positions[0][0], primitives[0].0[0] + Vec3::new(0.25, 0.5, 0.0));

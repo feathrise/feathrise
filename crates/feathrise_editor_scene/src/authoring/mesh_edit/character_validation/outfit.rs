@@ -1,6 +1,6 @@
 //! 在面板生成的 A 姿势角色上执行正式网格、材质和纹理操作。只由验收后台任务调用。
 use super::*;
-use super::super::{MeshElementKind, material_nodes::Graph, topology_ops::join_triangles::JoinPlan};
+use super::super::{MeshElementKind, material_nodes::Graph};
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
@@ -60,7 +60,7 @@ fn select(doc: &GlbStructure, id: usize, target: Region) -> Result<Vec<(usize,us
     Ok(faces)
 }
 
-pub(crate) fn author(path: &Path) -> Result<AnimationDocument, String> {
+pub(crate) fn author(path: &Path, ops: &feathrise_editor_mesh_model::TopologyOperations) -> Result<AnimationDocument, String> {
     let source = AnimationDocument::load(path)?;
     let id = body(&source)?;
     let draft = source.edit_structure(|doc| {
@@ -68,9 +68,9 @@ pub(crate) fn author(path: &Path) -> Result<AnimationDocument, String> {
         let (mesh, parts, _, editing) = source_glbs::read_editable_geometry(doc, id, &cancel)?;
         if parts.len() != 1 { return Err("试装需要本轮创建的单图元人形".into()); }
         let world = native_edit_mesh(&parts, None, Mat4::IDENTITY, editing)?;
-        let plan = JoinPlan::build(&world, &MeshSelection::all(world.faces().len()), 15, &cancel)?;
-        let quads = plan.counts.quads;
-        let joined = plan.native(&world, &parts, &Default::default())?;
+        let (counts, joined) = (ops.join)(&world, &parts, &MeshSelection::all(world.faces().len()), 15, &cancel)?;
+        let quads = counts.quads;
+        let joined = joined.ok_or("角色没有可合并的三角面")?;
         if quads == 0 || joined.primitives[0].indices != parts[0].1
             || !doc.set_edit_faces(id, &joined.primitives[0].faces)? {
             return Err("合并编辑面未保留原有三角化".into());

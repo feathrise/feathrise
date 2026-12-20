@@ -7,7 +7,7 @@ mod geometry;
 #[cfg(feature = "validation")]
 pub(crate) mod character_validation;
 
-mod mesh_geometry; // 所有入口共用工作网格的拓扑、拾取和框选。
+mod mesh_geometry; // 对接公共工作网格，空气墙只在草稿写回时量化。
 mod morph; // 形态键沿用原生网格的选区和文件事务。
 mod surface; // 所选三角 UV 与材质使用完整文档事务，允许拆分图元和新增图片。
 mod material_nodes;
@@ -21,11 +21,12 @@ mod input;
 mod preview;
 mod render;
 mod resources;
-mod selection;
+use feathrise_editor_mesh_model::selection;
+#[cfg(test)]
+mod selection_tests;
 mod selection_geometry;
 mod box_selection;
-mod loops;
-mod quality;
+use feathrise_editor_mesh_model::quality;
 mod modeling;
 mod modifiers;
 pub(crate) use quality::Issue as MeshIssue;
@@ -35,7 +36,6 @@ mod sculpt; // 网格雕刻共用视口手势、手势投影与历史，后台�
 mod proportional; // 沿模型相连边传播，场景与 GLB 的点、边、面共用世界米制衰减。
 mod jobs;
 mod types;
-mod topology_ops; // 受检局部拓扑操作，不改变完整实例姿态或原有历史合同。
 mod operation_preview; // 不同建模操作共享冻结记录及预览参数计算。
 #[cfg(feature = "validation")]
 pub(crate) mod validation_pick; // 验收目标按帧预算发现，实际选择仍走公共拾取与窗口输入。
@@ -50,7 +50,7 @@ pub(crate) use native_source::{NativeSurfaceCandidate, SceneNativeEntry};
 #[cfg(test)]
 pub(in crate::authoring) use native_source::main_scene_source;
 pub(in crate::authoring) use preview::EditWorld;
-pub(crate) use topology_ops::SubdivisionCorner;
+pub(crate) use feathrise_editor_mesh_model::SubdivisionCorner;
 pub(crate) use types::{SculptAction, SculptTip};
 pub(crate) use types::{MeshEditAction, MeshElementKind, ShapeEdit, MeshSurfaceAction};
 pub(crate) use surface::SWATCHES;

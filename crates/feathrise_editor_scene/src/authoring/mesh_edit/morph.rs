@@ -1,8 +1,8 @@
 //! 形态键使用工作台的原生网格选区，后台把几何点映射回指定图元的源顶点。
 
 use super::{
-    MeshEditState, MeshElementKind, mesh_geometry::WorldMesh, native_source::NativeOrigin,
-    selection::MeshSelection, types::{EditTarget, EntrySource},
+    MeshEditState, mesh_geometry::primitive_vertices, native_source::NativeOrigin,
+    types::{EditTarget, EntrySource},
 };
 use crate::{
     authoring::EditorAuthoringSession,
@@ -64,46 +64,10 @@ impl MorphSource {
     }
 }
 
-pub(super) fn primitive_vertices(mesh: &WorldMesh, primitives: &[(Vec<Vec3>, Vec<u32>)], primitive: usize,
-    kind: MeshElementKind, selected: &MeshSelection) -> Result<Vec<usize>, String>
-{
-    let belongs = |face: usize| mesh.face_sources(face).is_some_and(|values| values.iter().all(|s| s.primitive == primitive));
-    let outside = "请仅选择当前图元内的点、边或面";
-    if kind == MeshElementKind::Face {
-        // 面有明确的原三角角号，不能连带写入相邻面上同位置的 UV 拆点。
-        let mut result = Vec::new();
-        for face in selected.iter() {
-            if !belongs(face) { return Err(outside.into()); }
-            for source in mesh.face_sources(face).ok_or("图元面映射已失效")? { result.extend(source.corners); }
-        }
-        result.sort_unstable();
-        result.dedup();
-        return Ok(result);
-    }
-    if kind == MeshElementKind::Edge && !selected.iter().all(|edge| mesh.edge_faces(edge).any(belongs)) {
-        return Err(outside.into());
-    }
-    // 共享点、边可以对应多个源角，限于选中的图元。其他图元由 GLB 写入器补零。
-    let count = primitives.get(primitive).ok_or("所选图元已变化")?.0.len();
-    let start: usize = primitives[..primitive].iter().map(|(positions, _)| positions.len()).sum();
-    let indices = mesh.source_vertices().get(start..start + count).ok_or("图元顶点映射已失效")?;
-    let vertices = mesh.selected_vertices(kind, selected);
-    let mut covered = MeshSelection::default();
-    let mut result = Vec::new();
-    for (index, &vertex) in indices.iter().enumerate() {
-        if vertices.contains(vertex) {
-            covered.insert(vertex);
-            result.push(index);
-        }
-    }
-    if covered != vertices || result.is_empty() { return Err(outside.into()); }
-    Ok(result)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authoring::mesh_edit::mesh_geometry::native_world_mesh;
+    use crate::authoring::mesh_edit::{MeshElementKind, mesh_geometry::native_world_mesh, selection::MeshSelection};
 
     #[test]
     fn morph_selection_maps_shared_edges_and_rejects_other_primitives() {

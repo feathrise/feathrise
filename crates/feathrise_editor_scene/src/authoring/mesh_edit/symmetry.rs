@@ -1,6 +1,7 @@
 //! 沿模型局部 X=0 同步选区。只匹配本次手势开始时已存在的对称点，不吸附附近的无关几何。
 
-use super::{jobs::check_cancel, geometry::{WorldMesh, point_key}, native_source::NativeSource, operation_preview::NativePositionTransform,
+use feathrise_editor_mesh_model::NativePositionTransform;
+use super::{jobs::check_cancel, geometry::{WorldMesh, point_key}, native_source::NativeSource,
     selection::MeshSelection, types::{ElementMove, MeshElementKind}};
 use bevy::math::Vec3;
 use std::{collections::{HashMap, HashSet}, sync::atomic::AtomicBool};

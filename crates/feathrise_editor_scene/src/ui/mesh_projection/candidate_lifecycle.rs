@@ -34,12 +34,13 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateSlot<I, M> {
             let cancel = Arc::new(AtomicBool::new(false));
             let task_cancel = cancel.clone();
             let unskinned = base.requires_unskinned;
+            let geometry = world.get_resource().copied();
             let input = prepare(task_cancel.clone());
             let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
                 let Some((document, metadata)) = input.await? else { return Ok(None); };
                 if task_cancel.load(Ordering::Acquire) { return Err("网格候选已取消".into()); }
                 let structure = document.structure_snapshot()?;
-                let prepared = super::candidate_asset::prepare(&structure, node, unskinned, &task_cancel)?;
+                let prepared = super::candidate_asset::prepare(geometry, &structure, node, unskinned, &task_cancel)?;
                 Ok(Some((prepared, metadata)))
             });
             self.loading = Some(CandidateLifecycle::new_cancellable(identity, task, cancel));

@@ -1,8 +1,10 @@
-//! 独立地表预设实现：输入、中央表单和目录写入与场景宿主并列装配。
+//! 独立地表编辑实现，预设编辑和作者画布写入与场景宿主并列装配。
 mod components;
 mod fields;
 mod helpers;
 mod interaction;
+mod layers;
+mod paint;
 mod persistence;
 mod preview;
 mod preview_sample;
@@ -13,14 +15,26 @@ mod project_close;
 pub use project_close::request_project_save;
 mod presentation;
 mod types;
+mod vegetation;
+pub use vegetation::VEGETATION_COMPILER;
 mod widgets;
 mod workspace;
 use bevy::prelude::*;
-use feathrise_editor_surface_model::{SurfaceEditorExtension, SurfacePresetEditorState};
+use feathrise_editor_surface_model::{SurfaceEditorExtension, SurfaceLayerWrites, SurfacePresetEditorState};
+
+/// 独立插件和只安装画布编辑的测试均使用同一套四槽算法。
+pub const LAYER_WRITES: SurfaceLayerWrites = SurfaceLayerWrites {
+    remove_layer: layers::remove_layer,
+    materialize: layers::materialize_snapshot,
+    paint: paint::paint_surface_neighborhood,
+};
+
 pub struct SurfaceEditorPlugin;
 impl Plugin for SurfaceEditorPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SurfacePresetEditorState>()
+            .insert_resource(LAYER_WRITES)
+            .insert_resource(VEGETATION_COMPILER)
             .insert_resource(extension());
         preview_scene::register(app);
     }

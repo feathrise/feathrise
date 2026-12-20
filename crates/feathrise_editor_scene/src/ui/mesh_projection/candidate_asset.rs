@@ -10,11 +10,12 @@ use bevy::{
     world_serialization::WorldAsset,
 };
 
-use super::primitive_copy;
-
-mod geometry;
 use crate::authoring::AuthoringRetirement;
 use feathrise_editor_animation_model::data::GlbStructure;
+use feathrise_editor_glb_model::geometry::{GeometryOperations, NodeGeometry};
+
+#[cfg(test)]
+mod geometry_tests;
 
 static NEXT_CANDIDATE: AtomicU64 = AtomicU64::new(1);
 
@@ -24,11 +25,11 @@ pub(crate) struct PreparedMeshAsset {
     pub bounds: Vec<Aabb>,
 }
 
-pub(crate) fn prepare(structure: &GlbStructure, node: usize, unskinned: bool, cancel: &AtomicBool)
-    -> Result<PreparedMeshAsset, String> {
-    let meshes = geometry::meshes(structure, node, unskinned, cancel)?;
-    if cancel.load(Ordering::Acquire) { return Err("网格候选已取消".into()); }
-    let bounds = primitive_copy::bounds_from_meshes(&meshes, cancel)?;
+/// 派发前只复制并列插件安装的函数指针。解码和范围计算仍在同一后台任务，资产分帧登记留在场景侧。
+pub(crate) fn prepare(geometry: Option<GeometryOperations>, structure: &GlbStructure, node: usize, unskinned: bool,
+    cancel: &AtomicBool) -> Result<PreparedMeshAsset, String> {
+    let decode = geometry.ok_or("GLB 图元解码未安装")?.decode;
+    let NodeGeometry { meshes, bounds } = decode(structure, node, unskinned, cancel)?;
     let handles = Vec::with_capacity(meshes.len());
     let asset = MeshCandidateAsset::Node(Arc::new(NodeAsset { node, pending: meshes.into_iter(), handles }));
     Ok(PreparedMeshAsset { asset, bounds })

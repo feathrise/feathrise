@@ -258,6 +258,7 @@ fn held_object_grass_publishes_continuously_and_retains_last_density_after_f12_c
         .clone();
     app.init_asset::<Image>()
         .init_resource::<VegetationCompileState>()
+        .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER)
         .init_resource::<LiveBladeDensityState>()
         .init_resource::<feathrise_scene::DynamicBladeDraft>()
         .insert_resource(ActiveDynamicScene {

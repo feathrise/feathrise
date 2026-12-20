@@ -8,6 +8,7 @@ use bevy::{asset::{AssetId, io::embedded::EmbeddedAssetRegistry}, camera::{primi
     tasks::{AsyncComputeTaskPool, IoTaskPool, Task, futures::check_ready},
     transform::TransformSystems};
 use feathrise_editor_animation_model::data::{AnimationDocument, GlbExternalSnapshot, GlbStructure};
+use feathrise_editor_glb_model::geometry::GeometryOperations;
 use feathrise_scene::{ScenePlacementGateEpoch, ScenePlacementGateTicket};
 
 use crate::{
@@ -505,7 +506,8 @@ fn can_retry_unpublished(job: &Job) -> bool {
         && !job.candidates.retiring()
 }
 
-fn prepare_sources(root: std::path::PathBuf, entry: &SceneNativeEntry, displayed: Option<DisplayedSource>, cancel: Arc<AtomicBool>) -> Task<Result<PreparedSources, String>> {
+fn prepare_sources(geometry: Option<GeometryOperations>, root: std::path::PathBuf, entry: &SceneNativeEntry,
+    displayed: Option<DisplayedSource>, cancel: Arc<AtomicBool>) -> Task<Result<PreparedSources, String>> {
     let (edits, path, expected) = (entry.edits.clone(), entry.source.path.clone(), entry.hash.clone());
     let node = entry.node;
     IoTaskPool::get().spawn(async move {
@@ -532,11 +534,11 @@ fn prepare_sources(root: std::path::PathBuf, entry: &SceneNativeEntry, displayed
         AsyncComputeTaskPool::get().spawn(async move {
             if cancel.load(Ordering::Acquire) { return Err("场景网格投影已取消".into()); }
             let structure = displayed.structure()?;
-            let baseline = candidate_asset::prepare(&structure, node, false, &cancel)?;
+            let baseline = candidate_asset::prepare(geometry, &structure, node, false, &cancel)?;
             let mounted = matches!(displayed, DisplayedSource::Surface { .. }).then_some(structure);
             if baseline.bounds.is_empty() { return Err("所选源节点没有可编辑图元".into()); }
             let draft = needs_projection.then(|| {
-                candidate_asset::prepare(desired.structure()?.as_ref(), node, false, &cancel)
+                candidate_asset::prepare(geometry, desired.structure()?.as_ref(), node, false, &cancel)
             }).transpose()?;
             if draft.as_ref().is_some_and(|draft| draft.bounds.len() != baseline.bounds.len()) {
                 return Err("场景草稿图元数量与已认领来源不一致".into());
@@ -1465,7 +1467,9 @@ fn new_job(world: &mut World, entry: SceneNativeEntry, watch: SceneWatch) -> Opt
     let cancel = Arc::new(AtomicBool::new(false));
     let root = world.get_resource::<crate::ui::asset_preview::DocumentState>()
         .map_or_else(feathrise_editor_core::workspace_asset_root, |documents| documents.asset_root().to_owned());
-    Some(Job { watch, phase: Phase::Prepare(prepare_sources(root, &entry, marker.map(|value| value.source), cancel.clone())), cancel, entry, root_revision,
+    let geometry = world.get_resource().copied();
+    let phase = Phase::Prepare(prepare_sources(geometry, root, &entry, marker.map(|value| value.source), cancel.clone()));
+    Some(Job { watch, phase, cancel, entry, root_revision,
         outer_activity_revision, gate_ticket,
         frozen: None, asset: None, draft: None, watched: LinkedList::new(), displayed_watch: BTreeMap::new(), transfer: None,
         source_mesh, source_check: None, asset_group, asset_barrier: None, primitive_count: None,
@@ -1785,12 +1789,13 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
                     let external = frozen.baseline_external.clone();
                     let node = job.entry.node;
                     let cancel = job.cancel.clone();
+                    let geometry = world.get_resource().copied();
                     job.phase = Phase::PrepareSource(AsyncComputeTaskPool::get().spawn(async move {
                         let structure = match mounted {
                             Some(structure) => structure,
                             None => Arc::new(external.open_structure(&bytes)?),
                         };
-                        candidate_asset::prepare(&structure, node, false, &cancel)
+                        candidate_asset::prepare(geometry, &structure, node, false, &cancel)
                     }));
                 }
             }

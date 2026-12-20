@@ -520,7 +520,8 @@ fn clipmap_brush_erase_compile_and_closed_editor_publish_same_density() {
         app.init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<VegetationBrushStroke>()
-            .init_resource::<VegetationCompileState>(); // 正式输入与编译状态。
+            .init_resource::<VegetationCompileState>()
+            .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER); // 正式输入与编译状态。
         app.init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
             .init_resource::<VegetationBlankLayerAllocation>()
             .init_resource::<crate::ui::sidebars::SceneEditorSidebarState>()

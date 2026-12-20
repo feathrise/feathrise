@@ -7,7 +7,7 @@ use bevy::{
     prelude::*, tasks::{AsyncComputeTaskPool, Task, TaskPool, futures::check_ready},
 };
 use feathrise_editor_animation_model::surface::{CandidateSource, SurfaceChange};
-use std::{collections::LinkedList, sync::atomic::{AtomicBool, Ordering}};
+use std::collections::LinkedList;
 
 enum JointCopy {
     Gathering { copied: usize, chunks: LinkedList<Vec<Entity>> },
@@ -160,27 +160,6 @@ impl PrimitiveCopy {
         Ok(entity)
     }
 
-}
-
-/// 从实际显示顶点计算范围，避免重复解析访问器或在可见性系统首次使用时遍历整张网格。
-pub(super) fn bounds_from_meshes(meshes: &[Mesh], cancel: &AtomicBool) -> Result<Vec<Aabb>, String> {
-    meshes.iter().map(|mesh| {
-        let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-            else { return Err("候选图元缺少位置属性".into()); };
-        let mut min = Vec3::splat(f32::INFINITY);
-        let mut max = Vec3::splat(f32::NEG_INFINITY);
-        for (index, &position) in positions.iter().enumerate() {
-            let position = Vec3::from_array(position);
-            if index % 4096 == 0 && cancel.load(Ordering::Acquire) {
-                return Err("网格候选已取消".into());
-            }
-            if !position.is_finite() { return Err("候选顶点位置无效".into()); }
-            min = min.min(position);
-            max = max.max(position);
-        }
-        if !min.is_finite() || !max.is_finite() { return Err("候选图元没有有效顶点".into()); }
-        Ok(Aabb::from_min_max(min, max))
-    }).collect()
 }
 
 #[cfg(test)]

@@ -53,6 +53,8 @@ feathrise_editor_assets = { path = "crates/feathrise_editor_assets" }
 feathrise_editor_scene = { path = "crates/feathrise_editor_scene" }
 feathrise_editor_documents = { path = "crates/feathrise_editor_documents" }
 feathrise_editor_weights = { workspace = true }
+feathrise_editor_mesh = { workspace = true }
+feathrise_editor_viewport = { workspace = true }
 feathrise_editor_glb = { workspace = true }
 feathrise_editor_animation = { workspace = true }
 feathrise_editor_project_browser = { workspace = true }
@@ -123,6 +125,9 @@ feathrise_editor_animation_model = { path = "crates/feathrise_editor_animation_m
 feathrise_editor_animation = { path = "crates/feathrise_editor_animation" }
 feathrise_editor_project_browser_model = { path = "crates/feathrise_editor_project_browser_model" }
 feathrise_editor_project_browser = { path = "crates/feathrise_editor_project_browser" }
+feathrise_editor_mesh_model = { path = "crates/feathrise_editor_mesh_model" }
+feathrise_editor_mesh = { path = "crates/feathrise_editor_mesh" }
+feathrise_editor_viewport = { path = "crates/feathrise_editor_viewport" }
 feathrise_editor_glb_model = { path = "crates/feathrise_editor_glb_model" }
 feathrise_editor_glb = { path = "crates/feathrise_editor_glb" }
 feathrise_editor_documents = { path = "crates/feathrise_editor_documents" }

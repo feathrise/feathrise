@@ -103,6 +103,7 @@ fn fixture() -> (crate::authoring::EditorSceneDraft, Transaction) {
         .values
         .insert(objects[1].id.clone(), documents[&objects[1].id].clone());
     let transaction = Transaction {
+        compiler: feathrise_editor_surface::VEGETATION_COMPILER,
         scene_id: draft.scene_id.clone(),
         group,
         groups_before: groups,
@@ -429,6 +430,7 @@ fn input_app() -> App {
     let (draft, _) = fixture();
     let map = draft.scene_id.clone();
     let group = draft.manifest.vegetation_paint_groups[0].id.clone();
+    app.insert_resource(feathrise_editor_surface::VEGETATION_COMPILER);
     app.insert_resource(EditorAuthoringSession {
         draft: Some(draft),
         ..default()

@@ -23,7 +23,6 @@ trait LegacyLayerCategories {
     fn set_still_water_preview_state(_world: &mut World, _draft: Option<&Self>, _hidden: WaterLayerEyes) {}
     fn supports_surface_layers(&self) -> bool { false }
     fn surface_layer_owner(terrain: Option<&TerrainId>) -> Option<&TerrainId> { terrain }
-    fn surface_layer_state(&self, _terrain: Option<&TerrainId>, _id: &str) -> (bool, bool) { (true, false) }
     fn surface_disabled_layers(&self, _terrain: Option<&TerrainId>) -> Option<&Arc<BTreeSet<String>>> { None }
     fn set_surface_layer_state(&mut self, _terrain: Option<&TerrainId>, _id: &str, _enabled: bool, _locked: bool) {}
     fn set_surface_layer_preview_state(_world: &mut World, _draft: Option<&Self>, _hidden: LayerEyes) {}
@@ -77,12 +76,7 @@ pub(crate) fn surface_layer_owner(terrain: Option<&TerrainId>) -> Option<&Terrai
 }
 
 pub(crate) fn surface_layer_state(draft: &EditorSceneDraft, terrain: Option<&TerrainId>, id: &str) -> (bool, bool) {
-    surface_source_layer_state(&draft.manifest, terrain, id)
-}
-
-/// 笔刷写像素时只读清单，避免为查四个槽位克隆画布或层表。
-pub(crate) fn surface_source_layer_state(manifest: &SceneManifestAsset, terrain: Option<&TerrainId>, id: &str) -> (bool, bool) {
-    manifest.surface_layer_state(terrain, id)
+    feathrise_editor_surface_model::layers::surface_source_layer_state(&draft.manifest, terrain, id)
 }
 
 /// 即使选择的是冷树行，参与和锁定也由当前场景清单直接持有。

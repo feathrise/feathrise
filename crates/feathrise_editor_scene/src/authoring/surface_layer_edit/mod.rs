@@ -1,9 +1,9 @@
 //! 地表作者层删除、整图索引重映射与共享画布写侧的单任务事务入口。
 
-mod helpers; // 纯像素重映射、快照校验与历史恢复算法。
+mod helpers; // 场景的快照、历史和读侧适配。四槽写入统一由地表插件提供。
 mod resources; // 删除与写侧物化共用一个后台任务槽。
 mod systems; // 冻结输入、非阻塞轮询与同修订原子采用。
-mod types; // 完整地表前后快照与后台结果普通类型。
+mod types; // 历史、笔划与完成值的会话身份。
 
 pub(super) use helpers::apply_surface_authoring_change; // 统一撤销系统恢复同一份定义和两张作者图。
 pub(crate) use helpers::surface_layer_weights; // 选层覆盖和植被建层读取同一份四槽作者权重。

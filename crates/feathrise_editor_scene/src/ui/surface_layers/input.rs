@@ -22,7 +22,7 @@ pub(super) fn handle_input(
     mut session: ResMut<EditorAuthoringSession>,       // 显式创建仅追加元数据，删除像素仍在后台。
     stroke: Res<SurfaceBrushStroke>,                   // 不能在尚未收口的笔划中切换或删除目标层。
     registry: Option<Res<SurfacePresetRegistry>>,      // 解析当前选择的规范ID和历史别名。
-    mut task: ResMut<SurfaceLayerEditTask>,            // 整图删除共享一个single-flight后台槽。
+    (mut task, writes): (ResMut<SurfaceLayerEditTask>, Option<Res<feathrise_editor_surface_model::SurfaceLayerWrites>>),
     mut candidates: Option<ResMut<crate::viewport::LayerCandidateState>>,
     mut visibility: Option<ResMut<crate::ui::scene_layers::LayerCategoryVisibility>>,
     property_context: (Option<Res<crate::ui::sidebars::SceneEditorSidebarState>>,
@@ -120,7 +120,7 @@ pub(super) fn handle_input(
             continue; // 本次按钮边沿被消费，不在后续帧自动补删。
         } // 后台入口再次冻结同一稳定身份。
         if let Err(error) =
-            start_surface_layer_delete(&mut editor, &session, &mut task, index, &layer.id)
+            start_surface_layer_delete(&mut editor, &session, &mut task, writes.as_deref(), index, &layer.id)
         {
             editor.status = error; // 保存冲突和实际资源失败都明确显示。
         } // 后台完成后才原子采用像素、定义与撤销命令。

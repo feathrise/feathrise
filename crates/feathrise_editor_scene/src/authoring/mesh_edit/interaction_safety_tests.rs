@@ -99,7 +99,7 @@ fn mesh_quick_drag_keeps_both_box_corners() {
         assert!(!state.boxing());
         assert!(state.selected_count() > 1);
         assert_eq!(state.selected, super::mesh(&app).in_box(
-            MeshElementKind::Vertex, fixture::camera(&app), start, end, &Default::default()).unwrap());
+            MeshElementKind::Vertex, *fixture::camera(&app), start, end, &Default::default()).unwrap());
     }
 }
 
@@ -200,7 +200,7 @@ fn boxing_confirm_uses_last_rectangle_and_without_rectangle_exits_without_change
                 state.selected,
                 mesh.in_box(
                     MeshElementKind::Vertex,
-                    fixture::camera(&app),
+                    *fixture::camera(&app),
                     Vec2::splat(-0.3),
                     Vec2::splat(0.3),
                     &Default::default(),
@@ -269,7 +269,7 @@ fn face_markers_and_small_box_selection_share_real_visible_surface_points() {
         let mesh = world_mesh(&record).unwrap();
         let mut visible = 0;
         for face in 0..mesh.faces().len() {
-            let Some(marker) = mesh.visible_representative(MeshElementKind::Face, face, camera)
+            let Some(marker) = mesh.visible_representative(MeshElementKind::Face, face, *camera)
             else {
                 continue;
             };
@@ -282,7 +282,7 @@ fn face_markers_and_small_box_selection_share_real_visible_surface_points() {
             );
             let chosen = mesh.in_box(
                 MeshElementKind::Face,
-                camera,
+                *camera,
                 screen - Vec2::splat(0.0001),
                 screen + Vec2::splat(0.0001),
                 &Default::default(),
@@ -382,7 +382,7 @@ fn shift_click_during_a_dense_pick_keeps_both_points_before_move() {
     let points = [0, mesh.vertices.len() - 1];
     let [first, second] = points.map(|index| {
         let cursor = camera.project(mesh.vertices[index]).unwrap();
-        assert_eq!(mesh.pick(MeshElementKind::Vertex, camera, cursor), Some(index));
+        assert_eq!(mesh.pick(MeshElementKind::Vertex, *camera, cursor), Some(index));
         cursor
     });
     // 第一笔已派发但输入系统尚未轮询它，后续 Shift 按下与 G 走真实输入顺序。
@@ -437,7 +437,7 @@ fn repeated_shift_clicks_and_move_match_sequential_picks_in_a_busy_slot() {
         let third = if repeat { second } else { 1 };
         let cursors = [0, second, third].map(|i| {
             let cursor = camera.project(mesh.vertices[i]).unwrap();
-            assert_eq!(mesh.pick(MeshElementKind::Vertex, camera, cursor), Some(i));
+            assert_eq!(mesh.pick(MeshElementKind::Vertex, *camera, cursor), Some(i));
             cursor
         });
 
@@ -487,7 +487,7 @@ fn release_box(big: bool, kind: MeshElementKind, hold: Option<Arc<std::sync::ato
     assert!(!state.boxing());
     assert_eq!(state.pending_selection.is_some(), big);
     let mesh = super::mesh(&app);
-    let expected = mesh.in_box(kind, fixture::camera(&app), -extent, extent, &Default::default()).unwrap();
+    let expected = mesh.in_box(kind, *fixture::camera(&app), -extent, extent, &Default::default()).unwrap();
     assert!(expected.len() > 1);
     if !big {
         assert_eq!(state.selected, expected);
@@ -504,7 +504,7 @@ fn start_loop_selection(ring: bool, hold: Option<Arc<std::sync::atomic::AtomicBo
     let mesh = super::mesh(&app);
     let edge = if ring { 0 } else { (0..mesh.edges().len()).find(|&i| mesh.edge_faces(i).count() == 1).unwrap() };
     let seeds = MeshSelection::single(edge);
-    let expected = super::super::loops::select(&mesh, &seeds, ring, &Default::default()).unwrap();
+    let expected = (feathrise_editor_mesh::OPERATIONS.brush.select)(&mesh, &seeds, ring, &Default::default()).unwrap();
     assert!(expected.len() > 1);
     app.world_mut().resource_mut::<MeshEditState>().selected = seeds;
     if let Some(hold) = hold { hold_hover_slot(&mut app, hold); }
@@ -568,7 +568,7 @@ fn shift_after_box_or_loop_extends_the_new_selection_before_move() {
         let camera = fixture::camera(&app);
         let (cursor, hit) = mesh.edges().iter().find_map(|&[a, b]| {
             let cursor = camera.project((mesh.vertices[a] + mesh.vertices[b]) * 0.5)?;
-            let hit = mesh.pick(MeshElementKind::Edge, camera, cursor)?;
+            let hit = mesh.pick(MeshElementKind::Edge, *camera, cursor)?;
             Some((cursor, hit))
         }).unwrap();
         // 松手捕获结束后，真实 Shift 点击要接在前一个未完成的结果上。
@@ -798,7 +798,7 @@ fn repaired_neighbor_keeps_the_new_edge_point_pickable_and_movable_along_its_edg
     let (edge_index, start, end) = mesh.edges().iter().enumerate().find_map(|(index, &[a, b])| {
         let [start, end] = [mesh.vertices[a], mesh.vertices[b]];
         let midpoint = start.lerp(end, 0.5);
-        (mesh.visible(camera, midpoint) && camera.project(midpoint).is_some()).then_some((index, start, end))
+        (mesh.visible(*camera, midpoint) && camera.project(midpoint).is_some()).then_some((index, start, end))
     }).expect("斜视夹具需要一条可见外边");
     let cursor = camera.project(start.lerp(end, 0.5)).unwrap();
     request(&mut app, MeshEditAction::Kind(MeshElementKind::Edge));
@@ -965,7 +965,7 @@ fn extrusion_new_element_selection_move_and_box_continue_one_authoring_session()
     mouse(&mut app, false);
     step_until_ready(&mut app, node, end);
     let expected: MeshSelection = mesh.vertices.iter().enumerate()
-        .filter_map(|(index, &point)| mesh.visible(camera, point).then_some(index)).collect();
+        .filter_map(|(index, &point)| mesh.visible(*camera, point).then_some(index)).collect();
     let state = app.world().resource::<MeshEditState>();
     assert!(state.active() && !state.moving());
     assert_eq!(state.selected, expected);

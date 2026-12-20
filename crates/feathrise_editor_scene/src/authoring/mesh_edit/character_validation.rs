@@ -2,7 +2,6 @@
 //! 所有操作在验收后台执行，只接受文件服务刚创建的空 GLB，不导入现成模型或骨架。
 use super::{
     selection::MeshSelection,
-    topology_ops::{extrude_native, knife_native},
     mesh_geometry::{WorldMesh, native_edit_mesh},
     paint::raster::Stroke,
 };
@@ -54,7 +53,7 @@ fn change_ring(
     Ok(())
 }
 
-fn model(document: &mut GlbStructure) -> Result<(), String> {
+fn model(ops: &feathrise_editor_mesh_model::TopologyOperations, document: &mut GlbStructure) -> Result<(), String> {
     let parent = document.ensure_scene_zero()?;
     if !document.children(parent)?.is_empty() { return Err("只能从空 GLB 开始制作人物".into()); }
     source_glbs::append_primitive(document, parent, tree_shape_target(false)?, Vec3::ZERO)?;
@@ -81,7 +80,7 @@ fn model(document: &mut GlbStructure) -> Result<(), String> {
         let parts = [document.primitive_geometry(id, 0)?];
         let work = native_edit_mesh(&parts, None, Mat4::IDENTITY, Default::default())?;
         let result = match operation {
-            Cut(axis, offset) => knife_native(&parts, &work, Mat4::IDENTITY, axis * offset, axis, None, &Default::default()),
+            Cut(axis, offset) => (ops.knife)(&parts, &work, Mat4::IDENTITY, axis * offset, axis, None, &Default::default()),
             Extrude(_, _, distance) | Legs(_, distance) => {
                 let selected: MeshSelection = work.source_faces().iter().enumerate()
                     .filter_map(|(i, face)| {
@@ -96,7 +95,7 @@ fn model(document: &mut GlbStructure) -> Result<(), String> {
                         (on_cap && (!matches!(operation, Legs(..)) || points.iter().all(|p| p.x.signum() == points[0].x.signum()))).then_some(i)
                     }).collect();
                 if selected.len() < 2 { return Err(format!("第 {step} 步未选中完整截面")); }
-                extrude_native(&parts, &work, Mat4::IDENTITY, &selected, distance, None, &Default::default())
+                (ops.extrude)(&parts, &work, Mat4::IDENTITY, &selected, distance, None, &Default::default())
             }
         }.map_err(|e| format!("第 {step} 步建模失败，{e}"))?.ok_or("拓扑操作无变化")?;
         let part = &result.primitives[0];
@@ -189,9 +188,9 @@ fn shirt(document: &GlbStructure, id: usize, mesh: usize, seam: [(f32, f32); 4])
     Ok((stroke, editable(document, id)?))
 }
 
-pub(crate) fn author(path: &Path) -> Result<(), String> {
+pub(crate) fn author(path: &Path, ops: &feathrise_editor_mesh_model::TopologyOperations) -> Result<(), String> {
     let empty = AnimationDocument::load(path)?;
-    let model = empty.edit_structure(model)?;
+    let model = empty.edit_structure(|doc| model(ops, doc))?;
     model.save_rebased(path)?;
     verify(path, false).map(|_| ())
 }

@@ -34,6 +34,7 @@ pub(in crate::authoring::mesh_edit) fn base_app(record: ScenePlacementRecord) ->
 
 fn scene_app(project: SaveTransactionTestDirectory, initial: Option<ScenePlacementRecord>) -> (App, Entity, Entity) {
     let (mut app, root, node) = fixture::app();
+    app.add_plugins(feathrise_editor_mesh::MeshEditorPlugin);
     fixture::install_gizmo_camera(&mut app);
     let mut documents = DocumentState::default();
     documents.set_asset_root_for_tests(project.path.clone());

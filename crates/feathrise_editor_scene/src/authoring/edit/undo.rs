@@ -141,7 +141,7 @@ pub(crate) fn apply_undo_redo(
     mut courtyard_state: ResMut<crate::authoring::courtyards::CourtyardAuthoringState>, // 整组根画面交给每帧固定预算的院落同步队列。
     mut global_environment: ResMut<GlobalEnvironmentAuthoringState>, // 全局命令与场景命令共享同一线性撤销栈。
     mut materialize: ResMut<WaterMaskMaterializeTask>,
-    mut surface_task: ResMut<SurfaceLayerEditTask>, // 删除与地表撤销共享一个后台CPU槽，避免无界并发复制。
+    (mut surface_task, surface_writes): (ResMut<SurfaceLayerEditTask>, Option<Res<feathrise_editor_surface_model::SurfaceLayerWrites>>),
     surface_stroke: Res<SurfaceBrushStroke>,        // 地表待补样本完成后才能消费最新一条命令。
     stroke: Res<WaterBrushStroke>,
     root_index: Res<PlacementInstanceIndex>, // 撤销/重做不能扫描最多8192个placement根。
@@ -330,7 +330,7 @@ pub(crate) fn apply_undo_redo(
     if matches!(candidate, EditorCommand::SurfaceChanged { .. }) {
         // 依据完整作者条件选择有限处理分支。
         // 只有局部差分需要可写像素，完整快照历史直接换Arc。
-        match start_surface_materialization_if_shared(&session, &mut surface_task) {
+        match start_surface_materialization_if_shared(&session, &mut surface_task, surface_writes.as_deref()) {
             // 依据完整作者条件选择有限处理分支。
             // 共享历史和预览的整图副本只在后台准备。
             Ok(true) => {

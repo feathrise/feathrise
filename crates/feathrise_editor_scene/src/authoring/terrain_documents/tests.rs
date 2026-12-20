@@ -1,6 +1,7 @@
 //! 对象作者槽必须同时交换像素、来源和脏责任；历史始终绑定最初绘制的对象。
 use super::*;
 use crate::authoring::EditorCommand;
+use crate::authoring::test_support::vegetation_fixture;
 use feathrise_scene_content::TerrainId;
 use std::sync::Arc;
 
@@ -53,59 +54,6 @@ fn cross_mesh_partial_canvas_focus_load_preserves_unsaved_grass_instead_of_rerea
     let loaded=bevy::tasks::block_on(super::load::load(identity,Some(Arc::new(canvas)),false,false)).unwrap();
     assert!(!loaded.vegetation_only);
     for (id,source) in pixels {assert!(Arc::ptr_eq(&loaded.vegetation_author_densities[&id],&source));}
-}
-
-fn vegetation_fixture(
-    draft: &crate::authoring::EditorSceneDraft,
-) -> feathrise_scene_content::SceneVegetationAsset {
-    use feathrise_scene_content::*;
-    let folder = draft.terrain_folder();
-    SceneVegetationAsset {
-        schema_version: SCENE_SCHEMA_VERSION,
-        scene_id: draft.scene_id.clone(),
-        layers: vec![SceneVegetationLayer {
-            id: "grass".into(),
-            label: "草".into(),
-            kind: SceneVegetationKind::Blade,
-            runtime_profile: Some("ordinary_grass".into()),
-            runtime_layer_id: Some(1),
-            prototype_id: None,
-            asset_path: "grass.glb".into(),
-            density_source_path: format!("{folder}/vegetation/grass.r8"),
-            density_texture_path: format!("{folder}/vegetation/grass.ktx2"),
-            resolution: [4, 4],
-            spacing_meters: 1.0,
-            scale_range: [1.0, 1.0],
-            max_instances: 16,
-            seed: 1,
-        }],
-        authoring: Some(SceneVegetationAuthoring {
-            groups: vec![SceneVegetationAuthorGroup {
-                id: "base".into(),
-                label: "基础组".into(),
-                mode: SceneVegetationAuthorGroupMode::Additive,
-                output_merge: SceneVegetationOutputMergeMode::Maximum,
-                capacity: 1.0,
-                claim_threshold: 0.0,
-                selection_seed: 1,
-                selection_cell_meters: 1.0,
-                enabled: true,
-            }],
-            layers: vec![SceneVegetationAuthorLayer {
-                id: "author".into(),
-                label: "作者草".into(),
-                group_id: "base".into(),
-                output_layer_id: "grass".into(),
-                density_source_path: format!("{folder}/vegetation/author.r8"),
-                resolution: [4, 4],
-                enabled: true,
-                locked: false,
-                opacity: 1.0,
-                priority: 0,
-                weight: 1.0,
-            }],
-        }),
-    }
 }
 
 #[derive(bevy::prelude::Resource)]
@@ -183,6 +131,7 @@ fn painted_canvas_cannot_park_until_real_compile_publishes_its_formal_output() {
     .init_resource::<crate::resources::SceneEditorState>()
     .init_resource::<VegetationBrushStroke>()
     .init_resource::<VegetationCompileState>()
+    .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER)
     .insert_resource(ParkProbe {
         target: Arc::new(second),
         parked: false,

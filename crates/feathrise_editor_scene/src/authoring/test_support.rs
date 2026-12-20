@@ -8,6 +8,61 @@ use feathrise_scene_content::{
 use feathrise_terrain::{TerrainMeshInput, build_terrain_editing_index};
 use std::sync::Arc;
 
+/// 画布停放及编译回执回归共用同一张四乘四的地形植被作者图。
+#[cfg(test)]
+pub(crate) fn vegetation_fixture(
+    draft: &crate::authoring::EditorSceneDraft,
+) -> feathrise_scene_content::SceneVegetationAsset {
+    use feathrise_scene_content::*;
+    let folder = draft.terrain_folder();
+    SceneVegetationAsset {
+        schema_version: SCENE_SCHEMA_VERSION,
+        scene_id: draft.scene_id.clone(),
+        layers: vec![SceneVegetationLayer {
+            id: "grass".into(),
+            label: "草".into(),
+            kind: SceneVegetationKind::Blade,
+            runtime_profile: Some("ordinary_grass".into()),
+            runtime_layer_id: Some(1),
+            prototype_id: None,
+            asset_path: "grass.glb".into(),
+            density_source_path: format!("{folder}/vegetation/grass.r8"),
+            density_texture_path: format!("{folder}/vegetation/grass.ktx2"),
+            resolution: [4, 4],
+            spacing_meters: 1.0,
+            scale_range: [1.0, 1.0],
+            max_instances: 16,
+            seed: 1,
+        }],
+        authoring: Some(SceneVegetationAuthoring {
+            groups: vec![SceneVegetationAuthorGroup {
+                id: "base".into(),
+                label: "基础组".into(),
+                mode: SceneVegetationAuthorGroupMode::Additive,
+                output_merge: SceneVegetationOutputMergeMode::Maximum,
+                capacity: 1.0,
+                claim_threshold: 0.0,
+                selection_seed: 1,
+                selection_cell_meters: 1.0,
+                enabled: true,
+            }],
+            layers: vec![SceneVegetationAuthorLayer {
+                id: "author".into(),
+                label: "作者草".into(),
+                group_id: "base".into(),
+                output_layer_id: "grass".into(),
+                density_source_path: format!("{folder}/vegetation/author.r8"),
+                resolution: [4, 4],
+                enabled: true,
+                locked: false,
+                opacity: 1.0,
+                priority: 0,
+                weight: 1.0,
+            }],
+        }),
+    }
+}
+
 /// 共用正式 serde 清单的可选字段默认值，测试只补自己的地形规格。
 pub(crate) fn test_gltf_scene_manifest(id: &SceneId, name: &str, terrain_path: &str) -> SceneManifestAsset {
     let mut manifest: SceneManifestAsset = serde_json::from_value(serde_json::json!({

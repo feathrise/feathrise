@@ -63,7 +63,7 @@ fn press_paint(mode: PaintAction) -> (App, Entity, Vec2) {
     let mesh = tests::mesh(&app);
     let camera = fixture::camera(&app);
     let cursor = (0..mesh.count(MeshElementKind::Face)).find_map(|index|
-        camera.project(mesh.visible_representative(MeshElementKind::Face, index, camera)?)).unwrap();
+        camera.project(mesh.visible_representative(MeshElementKind::Face, index, *camera)?)).unwrap();
     fixture::step(&mut app, node, cursor);
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     fixture::step(&mut app, node, cursor);

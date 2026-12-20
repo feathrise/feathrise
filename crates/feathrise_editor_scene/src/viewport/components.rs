@@ -2,15 +2,7 @@
 
 use bevy::prelude::*;
 
-/// 场景和资产可以同屏展示，实例状态分开，构造、导航和渲染系统共用。
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ViewportHost {
-    #[default]
-    Scene,
-    Asset,
-}
-
-pub(crate) use feathrise_editor_core::viewport::ViewportWorkspace;
+pub(crate) use feathrise_editor_core::viewport::{ViewportCamera, ViewportHost, ViewportWorkspace};
 
 pub(crate) use feathrise_editor_ui::DocumentCanvas;
 
@@ -23,7 +15,3 @@ pub(crate) struct ViewportCanvas(pub ViewportHost);
 
 #[derive(Component, Clone, Copy)]
 pub(crate) struct ViewportSurface(pub ViewportHost);
-
-#[derive(Component, Clone, Copy, bevy::render::extract_component::ExtractComponent)]
-#[extract_app(bevy::render::RenderApp)]
-pub(crate) struct ViewportCamera(pub ViewportHost);

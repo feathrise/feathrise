@@ -167,7 +167,7 @@ impl MarkerRequest {
         let mesh = self.mesh.upgrade().ok_or("标记网格已换代")?;
         let selected = self.selected.upgrade().ok_or("标记选区已换代")?;
         let mut markers = Markers::default();
-        let visible = |point| mesh.visible_checked(self.camera, point, Some(cancel));
+        let visible = |point| mesh.visible_checked(*self.camera, point, Some(cancel));
         overlay_edges(&mesh, self.kind, self.hover, &selected, cancel, |[a, b], chosen, hover| {
             if visible((mesh.vertices[a] + mesh.vertices[b]) * 0.5) {
                 markers.edges.push(([a, b], chosen, hover));

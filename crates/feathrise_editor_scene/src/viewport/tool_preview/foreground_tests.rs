@@ -1,6 +1,7 @@
 //! 用离屏作者相机回读立方体，验证前景工具及网格圆点的深度行为。
 
-use super::{Foreground, MoveAxis, MoveCamera, SceneEditorCamera, TransformPreview, draw_move, install};
+use super::{Foreground, MoveAxis, MoveCamera, TransformPreview, draw_move, install};
+use crate::components::SceneEditorCamera;
 use crate::viewport::{SCENE_EDITOR_BRUSH_RENDER_LAYER, SceneEditorBrushGizmos, configure_scene_editor_brush_gizmos};
 use bevy::{
     camera::{Hdr, RenderTarget, visibility::RenderLayers},
@@ -296,11 +297,17 @@ fn gpu_move_foreground_fills_handles_over_opaque_mesh() {
             && (0..3).filter(|channel| *channel != main)
                 .all(|channel| pixel[channel] > 12 && pixel[channel].saturating_add(8) < previous[channel])
     };
-    sampled_colors(&mut app, &target, points, |colors| {
+    let handles_visible = |colors: [[u8; 3]; 5]| {
         (0..3).all(|index| blended(colors[index], baseline[index], 0))
             && blended(colors[3], baseline[3], 1)
             && colors[4] == baseline[4]
-    });
+    };
+    sampled_colors(&mut app, &target, points, handles_visible);
+    // 不改动顶点，只切换宿主。场景相机不能合成资产手柄，切回后同一份画面应再次可见。
+    app.world_mut().resource_mut::<Foreground>().set_host(super::ViewportHost::Asset);
+    sampled_colors(&mut app, &target, points, |colors| colors == baseline);
+    app.world_mut().resource_mut::<Foreground>().set_host(super::ViewportHost::Scene);
+    sampled_colors(&mut app, &target, points, handles_visible);
     app.world_mut().resource_mut::<Foreground>().clear();
     sampled_colors(&mut app, &target, points, |colors| colors == baseline);
 

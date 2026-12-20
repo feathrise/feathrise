@@ -63,6 +63,7 @@ pub(super) fn input(
     time: Res<Time<Real>>,
     cursor: Res<TerrainGroundCursor>,
     settings: Res<VegetationPaintSettings>,
+    compiler: Option<Res<feathrise_editor_surface_model::vegetation::VegetationCompiler>>,
     mut state: ResMut<VegetationPaintState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
@@ -108,6 +109,10 @@ pub(super) fn input(
         }
     }
     if context && mouse.just_pressed(MouseButton::Left) && !state.busy() {
+        let Some(compiler) = compiler.as_deref().copied() else {
+            editor.status = "缺少地形植被编译插件".into();
+            return;
+        };
         let captured = (|| -> Option<(Press, Transaction, Vec<Target>)> {
             let draft = session.draft.as_ref()?;
             if draft.terrain_documents.loading {
@@ -188,6 +193,7 @@ pub(super) fn input(
                 locked: editor.terrain_locked.clone(),
             };
             let transaction = Transaction {
+                compiler,
                 scene_id: draft.scene_id.clone(),
                 group,
                 groups_before: groups,

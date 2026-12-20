@@ -1,5 +1,5 @@
 //! 用真实场景 GLB 验证修改器逐级求值、控制网格往返和开口桥接的首次转换。
-use super::{apply_topology, evaluate, shape_native_checked, source_glbs};
+use super::{apply_topology, evaluate, source_glbs};
 use crate::authoring::mesh_edit::{MeshElementKind, ShapeEdit, mesh_geometry::native_edit_mesh};
 use bevy::math::Mat4;
 use feathrise_editor_animation_model::data::{GlbStructure, MeshModifierEdit, MeshModifiers};
@@ -77,7 +77,7 @@ fn mirror_then_subdivide_reopens_and_uses_the_edited_base() {
     let revise = |before: &GlbStructure, command| {
         let next = before.edit_surface_transaction(1, |draft| {
             draft.edit_mesh_modifiers(1, draft.node(1)?.mesh.unwrap(), command, |glb, mesh, options|
-                evaluate(glb, 1, mesh, Mat4::IDENTITY, options, &AtomicBool::new(false)))
+                evaluate(feathrise_editor_mesh::OPERATIONS.topology, glb, 1, mesh, Mat4::IDENTITY, options, &AtomicBool::new(false)))
         }).unwrap().unwrap();
         GlbStructure::from_bytes(&next.encode().unwrap()).unwrap()
     };
@@ -92,7 +92,7 @@ fn mirror_then_subdivide_reopens_and_uses_the_edited_base() {
     let mesh = native_edit_mesh(&parts, None, Mat4::IDENTITY, data).unwrap();
     let kind = MeshElementKind::Face;
     let cancel = AtomicBool::new(false);
-    let result = shape_native_checked(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::SubdivisionSurface, kind,
+    let result = (feathrise_editor_mesh::OPERATIONS.topology.shape)(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::SubdivisionSurface, kind,
         &mesh.all(kind), 0., None, &cancel).unwrap();
     // 真实编辑通过场景事务同步作者摘要。单独写图元会让同场景其他内置配方失效。
     let edited = base.edit_surface_transaction(1, |draft| apply_topology(draft, 1, id, &parts, result.primitives, &cancel))
@@ -132,7 +132,7 @@ fn bridge_open_recipe_matches_edges_across_split_corners_before_commit() {
         let selected: super::super::selection::MeshSelection = (0..mesh.edges().len())
             .filter(|&i| mesh.edge_faces(i).count() == 1).collect();
         assert_eq!(selected.len(), 8);
-        let output = shape_native_checked(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge, kind, &selected, 0., None, &cancel)?;
+        let output = (feathrise_editor_mesh::OPERATIONS.topology.shape)(&parts, &mesh, Mat4::IDENTITY, ShapeEdit::Bridge, kind, &selected, 0., None, &cancel)?;
         apply_topology(glb, 1, id, &parts, output.primitives, &cancel)
     }).unwrap().unwrap();
     assert_eq!(read(&after), (16,32,16));

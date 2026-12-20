@@ -913,7 +913,7 @@ mod tests {
     fn official_editor_input_schedule_initializes_without_conflicts() {
         let mut app = App::new(); // 不启动窗口或渲染，只构造真实插件系统图。
         app.add_plugins((MinimalPlugins, AssetPlugin::default())); // 正式编辑器安装会登记资产类型，夹具需要资产服务和任务池。
-        app.add_plugins((SceneEditorPlugin, feathrise_editor_glb::GlbEditorPlugin));
+        app.add_plugins((feathrise_editor_mesh::MeshEditorPlugin, SceneEditorPlugin, feathrise_editor_glb::GlbEditorPlugin));
         let mut schedule = app
             .world_mut()
             .resource_mut::<bevy::ecs::schedule::Schedules>()
@@ -936,7 +936,7 @@ mod tests {
         app.init_asset::<Shader>()
             .init_asset::<Image>()
             .init_asset::<Mesh>(); // 场景内置材质注册需要这些宿主资产。
-        app.add_plugins((feathrise_scene::GameScenePlugin, SceneEditorPlugin, feathrise_editor_glb::GlbEditorPlugin)); // 验证生产系统的顺序关系。
+        app.add_plugins((feathrise_editor_mesh::MeshEditorPlugin, feathrise_scene::GameScenePlugin, SceneEditorPlugin, feathrise_editor_glb::GlbEditorPlugin)); // 验证生产系统的顺序关系。
         for label in [First.intern(), Update.intern(), PostUpdate.intern()] {
             // 同时覆盖光标采用和贴地覆盖显示。
             let mut schedule = app

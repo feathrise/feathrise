@@ -331,6 +331,7 @@ pub(crate) fn handle_vegetation_authoring_buttons(
     mut sidebar: ResMut<SceneEditorSidebarState>,
     mut scrolls: Query<(&SceneEditorSidebarPage, &mut ScrollPosition)>,
     mut batch: Option<ResMut<PresetChangeWork>>,
+    compiler: Option<Res<feathrise_editor_surface_model::vegetation::VegetationCompiler>>,
 ) {
     if editor.vegetation_preset_change.as_ref().is_some_and(|request| {
         !request.matches(&editor, &session) || !sidebar.tool_page_visible(EditorLeftSidebarTab::Vegetation)
@@ -415,7 +416,7 @@ pub(crate) fn handle_vegetation_authoring_buttons(
             if session.saving || session.vegetation_cross_busy {
                 editor.status = "请等当前植被笔划或保存完成后再更换预设".into();
             } else if let Some(batch) = batch.as_deref_mut()
-                && let Err(error) = batch.start(&mut editor, &session, preset_registry.as_deref())
+                && let Err(error) = batch.start(&mut editor, &session, preset_registry.as_deref(), compiler.as_deref().copied())
             {
                 editor.status = error;
             }

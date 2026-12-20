@@ -1,5 +1,6 @@
 //! 唯一编辑状态机：元素/框选、G/R/S与拓扑预览，完整身份核对后每笔只提交一次。
 
+use feathrise_editor_mesh_model::{MeshOperations, MAX_SUBDIVISION_CUTS, SubdivisionCorner, SubdivisionOptions};
 use super::{
     geometry::*,
     jobs::{CommitGuard, IMMEDIATE_VERTICES, JobKind, Prepared},
@@ -8,9 +9,6 @@ use super::{
     resources::MeshEditState,
     selection::{MeshSelection, SelectionTransfer},
     selection_geometry::SelectionTransform,
-    topology_ops::{
-        MAX_SUBDIVISION_CUTS, SubdivisionCorner, SubdivisionOptions,
-    },
     types::*,
 };
 use crate::{
@@ -352,6 +350,7 @@ fn capture_deferred_input(keys: &mut ButtonInput<KeyCode>, constraint: &mut Move
 /// 只采样当前编辑系统所需的界面输入，来源和目标由 SessionFrame 冻结。
 #[derive(SystemParam)]
 pub(super) struct Controls<'w, 's> {
+    operations: Res<'w, MeshOperations>,
     keyboard: ResMut<'w, ButtonInput<KeyCode>>,
     pointer: feathrise_editor_ui::CanvasPointer<'w, 's>,
     uv_pointer: super::uv_input::Pointer<'w, 's>,
@@ -388,7 +387,7 @@ pub(super) fn handle_input(
 fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<MeshEditState>)>,
     editor: &mut SceneEditorState, mut session: ResMut<EditorAuthoringSession>, controls: Controls,
     owners: &mut ParamSet<(MeshEditExternalOwners, NativeContext)>, mut world: EditWorld) {
-    let Controls { mut keyboard, pointer, uv_pointer, viewport, mode, batch, selection, guard, standalone, writes } = controls;
+    let Controls { operations, mut keyboard, pointer, uv_pointer, viewport, mode, batch, selection, guard, standalone, writes } = controls;
     // 公共对象上下文也只读编辑模式状态；先提取常量大小的身份/门，再取得状态写权，避免读写冲突。
     let mouse = &*pointer.buttons;
     let (external_owns_mouse, menu_or_navigation) = {
@@ -887,6 +886,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         return;
     };
     active::Interaction {
+        ops: *operations,
         state: &mut state, world: &mut world, session: &mut session, editor, keyboard: &mut keyboard,
         camera, mesh, cursor, press_cursor, pointer_over_viewport, release_was_captured, modified, snapping,
         request, starting_while_waiting, pointer_while_waiting,

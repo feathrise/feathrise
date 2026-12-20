@@ -2,13 +2,15 @@
 pub mod components;
 pub mod extensions;
 pub mod host;
+pub mod layers;
 mod material;
 pub mod resources;
 pub mod scene;
 pub mod system_params;
 mod tabs;
 pub mod types;
-pub use extensions::SurfaceEditorExtension;
+pub mod vegetation;
+pub use extensions::{SurfaceEditorExtension, SurfaceLayerWrites};
 pub use host::SurfaceEditorHost;
 pub use material::indexed_surface_layer;
 pub use resources::SurfacePresetEditorState;

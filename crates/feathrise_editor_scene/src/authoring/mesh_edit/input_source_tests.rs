@@ -181,7 +181,8 @@ fn scene_entry_and_save_reject_a_changed_source_node_address() {
 
 #[test]
 fn recipe_file_enters_native_geometry_before_any_gesture_and_keeps_submillimeter_edits() {
-    use super::super::operation_preview::ElementTransform;
+    use feathrise_editor_mesh_model::ElementTransform;
+    use feathrise_editor_mesh::OPERATIONS;
     use feathrise_editor_animation_model::data::{AnimationDocument, GlbStructure};
     use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset, ScenePlacementAssetTarget,
         read_scene_placements, write_scene_placements_glb};
@@ -201,7 +202,8 @@ fn recipe_file_enters_native_geometry_before_any_gesture_and_keeps_submillimeter
     assert_eq!((mesh.vertices.len(), mesh.edges().len(), mesh.faces().len()), (8,12,6));
     assert_eq!(mesh.source_faces().len(), 12);
     let edit = |delta| {
-        let (points, transforms) = source.transform(&mesh, &MeshSelection::single(0), ElementTransform::Move(delta), &[], &Default::default()).unwrap();
+        let (points, transforms) = (OPERATIONS.transform)(&source.primitives, &mesh, &MeshSelection::single(0), source.world,
+            ElementTransform::Move(delta), &[], &Default::default()).unwrap();
         let change = source.position_change(points, transforms).unwrap();
         change.edit_document(&document, 1, source.mesh, &cancel).unwrap()
     };

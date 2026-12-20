@@ -144,10 +144,7 @@ pub(crate) enum SceneEditorBrushSliderKind {
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct SceneEditorBrushSlider(pub(crate) SceneEditorBrushSliderKind);
 
-/// 编辑器独立三维相机。
-#[derive(Component, Clone, Copy, Default, bevy::render::extract_component::ExtractComponent)]
-#[extract_app(bevy::render::RenderApp)]
-pub(crate) struct SceneEditorCamera;
+pub(crate) use feathrise_editor_core::viewport::SceneEditorCamera;
 
 /// 中央视口右上角的固定屏幕空间XYZ方向轴根节点。
 #[derive(Component, Clone, Copy, Default)]

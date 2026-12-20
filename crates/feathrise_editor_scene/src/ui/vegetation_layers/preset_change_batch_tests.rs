@@ -113,7 +113,7 @@ fn vegetation_batch_preset_change_rejects_partial_edits_and_restores_all_canvase
                     .unwrap();
                     request.choose(registry.resolve(&destination).unwrap(), registry.revision);
                     editor.vegetation_preset_change = Some(request);
-                    work.start(&mut editor, &session, Some(&registry)).unwrap();
+                    work.start(&mut editor, &session, Some(&registry), Some(feathrise_editor_surface::VEGETATION_COMPILER)).unwrap();
                     if stale {
                         session.revision += 1;
                     }

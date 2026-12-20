@@ -33,7 +33,7 @@ fn texture_paint_reloads_mirrored_shirt_undo_and_erase() -> Result<(), String> {
     }
     let _fixture = Fixture(&path);
 
-    author(&path)?;
+    author(&path, feathrise_editor_mesh::OPERATIONS.topology)?;
     let report = verify(&path, false)?;
     assert!(report["painted_texels"].as_u64().unwrap() > 1);
     let allocations = || {

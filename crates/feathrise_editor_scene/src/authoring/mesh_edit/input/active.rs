@@ -5,6 +5,7 @@ use crate::viewport::placement_move::MoveCamera;
 pub(super) type Ready = Option<(JobKind, Result<Prepared, String>)>;
 
 pub(super) struct Interaction<'a, 'w, 's> {
+    pub ops: MeshOperations,
     pub state: &'a mut MeshEditState,
     pub world: &'a mut EditWorld<'w, 's>,
     pub editor: &'a mut SceneEditorState,

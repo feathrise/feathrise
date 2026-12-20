@@ -7,8 +7,7 @@ use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task, TaskPool, futures::ch
 use feathrise_scene_content::ScenePlacementRecord;
 use std::{future::Future, pin::Pin, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
-/// 原有 64 点路径经过定向测量，沿用该同步小预算；作者网格的容量由几何数据契约决定。
-pub(super) const IMMEDIATE_VERTICES: usize = 64;
+pub(super) use feathrise_editor_mesh_model::IMMEDIATE_VERTICES;
 
 /// 取消只中断计算，结果能否采用仍由任务票据和文档版本决定。
 pub(super) use crate::authoring::source_glbs::check_edit_cancel as check_cancel;
@@ -138,11 +137,11 @@ impl MeshEditJobs {
         }
         // 候选和遮挡三角都要有界。超过即时预算的点击由同一选区任务冻结，悬停则只保留最新坐标。
         let local = mesh.immediate_pick(kind);
-        let hit = local.then(|| mesh.pick(kind, camera, cursor));
+        let hit = local.then(|| mesh.pick(kind, *camera, cursor));
         if !local && !click && self.waiting().is_none() {
             let mesh = mesh.clone();
             self.submit(JobKind::Hover, move |cancel| {
-                let hit = mesh.pick_checked(kind, camera, cursor, Some(cancel));
+                let hit = mesh.pick_checked(kind, *camera, cursor, Some(cancel));
                 check_cancel(cancel)?;
                 Ok(Prepared::Hover(hit))
             });

@@ -1,7 +1,7 @@
 //! 在共享不可变作者数据上计算跨类型命中；大场景角色搜索不进入点击帧。
 
 use super::layers::*; // 完整请求与结果身份。
-use crate::authoring::author_layers_at_world; // 使用与编译完全一致的贡献规则。
+use feathrise_editor_surface_model::vegetation::VegetationCompiler;
 use crate::authoring::{EditorAuthoringSession, layer_categories};
 use crate::game_authoring::scene_interaction::{SceneInteractionState, SceneInteractionSnapshot}; // 外部作者层选择端口。
 use crate::resources::SceneEditorState; // 全局编辑生命周期门。
@@ -119,6 +119,7 @@ pub(crate) fn poll_layer_candidates(
     subscenes: super::subscenes::PickInputs,
     mut terrains: Option<ResMut<crate::ui::terrain_objects::TerrainObjectsEditorState>>,
     documents: Option<Res<crate::authoring::terrain_documents::TerrainDocumentTask>>,
+    compiler: Option<Res<VegetationCompiler>>,
 ) {
     // 唯一single-flight调度出口。
     let filter = modes.selection_filter(&editor); // 保留选择时使用的类别身份。
@@ -318,6 +319,7 @@ pub(crate) fn poll_layer_candidates(
         return; // 新文档尚未发布交互快照时等待，不能把旧域内容绑定到新请求身份。
     }
     state.task_identity = Some(key.clone());
+    let compiler = compiler.as_deref().copied(); // 只把地形画布的计算契约随当前拾取票据交给后台。
     state.task = Some(AsyncComputeTaskPool::get().spawn(async move {
         let mut request = request;
         let mut canvas = canvas;
@@ -344,7 +346,7 @@ pub(crate) fn poll_layer_candidates(
         } else { Vec::new() };
         // 一个worker负责该点击完整候选。
         let candidates = collect_candidates(
-            &key, &request, surfaces, author_matches.then_some(canvas.vegetation).flatten(), canvas.densities,
+            &key, &request, surfaces, author_matches.then_some(canvas.vegetation).flatten().zip(compiler), canvas.densities,
             asset, canvas.min, canvas.max, vegetation_world,
         ); // 跨规模迭代只在后台。
         (key, request, candidates) // 不借用Commands/Assets/World。
@@ -355,7 +357,7 @@ fn collect_candidates(
     key: &Identity,
     request: &Request,
     mut candidates: Vec<LayerCandidate>,
-    vegetation: Option<SceneVegetationAsset>,
+    vegetation: Option<(SceneVegetationAsset, VegetationCompiler)>,
     densities: BTreeMap<String, Arc<Vec<u8>>>,
     domain: Option<Arc<SceneInteractionSnapshot>>,
     min: [f32; 2],
@@ -407,12 +409,12 @@ fn collect_candidates(
         SelectionFilter::All | SelectionFilter::Vegetation
     ) {
         // 实际贡献的草地是同深度地表的覆盖层；没有贡献、隐藏或被竞争淘汰的作者层不列出。
-        if let Some((vegetation, world)) = vegetation.as_ref().zip(vegetation_world) {
+        if let Some(((vegetation, compiler), world)) = vegetation.as_ref().zip(vegetation_world) {
             // 植被作者画布只接受真实地面落点。
             if let Some(authoring) = vegetation.authoring.as_ref() {
                 // 原正式层不伪装唯一作者来源。
                 let contributors: std::collections::HashSet<_> =
-                    author_layers_at_world(vegetation, &densities, min, max, world)
+                    (compiler.contributors)(vegetation, &densities, min, max, world)
                         .into_iter()
                         .collect(); // 后台解析真实贡献后常数查询。
                 for (index, layer) in authoring.layers.iter().enumerate() {

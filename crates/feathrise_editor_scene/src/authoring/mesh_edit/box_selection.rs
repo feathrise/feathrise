@@ -64,7 +64,7 @@ impl MeshEditState {
         // 拾取与支点分别按射线候选和实际边界角预算，阈值只影响调度。
         let local = source.immediate_pick(kind) && source.local_selection(kind, 0..source.count(kind));
         let ready = self.resolve_selection(selection.before.clone(), SelectionInput::Box(camera), local, move |cancel| {
-            let hits = source.in_box(kind, camera, start, end, cancel)?;
+            let hits = source.in_box(kind, *camera, start, end, cancel)?;
             let selected = if selection.subtract || selection.add {
                 let mut result = selection.before;
                 result.combine(&hits, selection.subtract, cancel)?;

@@ -1,0 +1,18 @@
+# 网格编辑的工作网格、选区快照和操作契约。
+[package]
+name = "feathrise_editor_mesh_model"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+validation = []
+test-support = []
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_scene_content = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

@@ -1,7 +1,7 @@
 //! 角色建模共用的只读网格分析、选区定位与精确微调。解析和遍历只在有界队列中执行。
 use super::{
     MeshEditAction, MeshEditState, MeshElementKind, MeshIssue, ShapeEdit,
-    jobs::{JobKind, Prepared}, loops, mesh_geometry::WorldMesh, operation_preview, quality,
+    jobs::{JobKind, Prepared}, mesh_geometry::WorldMesh, operation_preview, quality,
     selection_geometry::{SelectionGeometry, SelectionInput}, types::{ElementMove, TopologyOperation},
 };
 use bevy::math::Vec2;
@@ -24,23 +24,24 @@ impl MeshEditState {
         self.inspection().map_or(0, |report| report.count(issue))
     }
 
-    pub(super) fn inspect(&mut self, mesh: Arc<WorldMesh>) -> &'static str {
+    pub(super) fn inspect(&mut self, ops: feathrise_editor_mesh_model::MeshOperations, mesh: Arc<WorldMesh>) -> &'static str {
         if self.inspection.take().is_some_and(|i| i.owner.ptr_eq(&Arc::downgrade(&mesh))) {
             return "已关闭网格检查";
         }
         let source = self.surface_source().cloned();
         self.jobs.submit(JobKind::Analyze, move |cancel| {
-            let report = quality::check(&mesh, source.as_deref(), cancel)?;
+            let report = (ops.check)(&mesh, source.as_deref().map(super::native_source::NativeSource::inspection_geometry), cancel)?;
             Ok(Prepared::Checked(Inspection { owner: Arc::downgrade(&mesh), report }))
         });
         "正在检查拓扑和法线"
     }
 
-    pub(super) fn select_loop(&mut self, mesh: Arc<WorldMesh>, ring: bool) -> &'static str {
+    pub(super) fn select_loop(&mut self, ops: &'static feathrise_editor_mesh_model::brush::BrushOperations,
+        mesh: Arc<WorldMesh>, ring: bool) -> &'static str {
         if self.kind != MeshElementKind::Edge || self.selected.is_empty() { return "请先选择一条或多条边"; }
         let seeds = self.selected.clone();
         self.resolve_selection(seeds.clone(), SelectionInput::Elements(MeshElementKind::Edge), false, move |cancel| {
-            let selected = loops::select(&mesh, &seeds, ring, cancel)?;
+            let selected = (ops.select)(&mesh, &seeds, ring, cancel)?;
             SelectionGeometry::build(&mesh, MeshElementKind::Edge, selected, false, cancel)
         });
         "正在沿网格扩选"

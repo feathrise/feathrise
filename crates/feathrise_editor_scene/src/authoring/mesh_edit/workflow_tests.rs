@@ -102,7 +102,8 @@ fn surface_tools_check_the_final_triangles_without_blocking_free_movement() {
         step_until_ready(&mut app, node, camera.project(target).unwrap());
         let result = preview_mesh(&app);
         assert!(result.vertices[corner].abs_diff_eq(target, 0.001));
-        assert_eq!(super::super::sculpt::validate_displacement(&original, &result, &Default::default()).is_ok(), valid);
+        let validate = feathrise_editor_mesh::OPERATIONS.brush.validate_displacement;
+        assert_eq!(validate(&original, &result, &Default::default()).is_ok(), valid);
     }
 }
 
@@ -115,7 +116,7 @@ fn sculpt_drag_uses_visible_mask_cancels_and_commits_once_on_release() {
     let original = mesh(&app);
     let points = &original.vertices;
     let camera = fixture::camera(&app);
-    let chosen = points.iter().position(|&p| original.visible(camera, p)).unwrap();
+    let chosen = points.iter().position(|&p| original.visible(*camera, p)).unwrap();
     let start = camera.project(points[chosen]).unwrap() * 0.95;
     selection(&mut app, node, MeshElementKind::Vertex, 1 << chosen);
     for action in [SculptAction::Toggle, SculptAction::Mask, SculptAction::Radius(true), SculptAction::Strength(true)] {
@@ -159,7 +160,7 @@ fn sculpt_grab_commits_the_release_point_even_if_a_segment_is_still_running() {
     let original = mesh(&app);
     let points = &original.vertices;
     let camera = fixture::camera(&app);
-    let index = points.iter().position(|&p| original.visible(camera, p)).unwrap();
+    let index = points.iter().position(|&p| original.visible(*camera, p)).unwrap();
     let projected = camera.project(points[index]).unwrap();
     let start = projected * 0.95;
     let delta = Vec2::new(3.0, 0.0) / (camera.size * camera.inverse_scale);
@@ -257,7 +258,7 @@ fn b_box_selects_visible_elements_without_history_and_escape_or_outside_release_
         let state = app.world().resource::<MeshEditState>(); assert!(!state.boxing());
         if ending == 0 {
             let expected: MeshSelection = vertices.iter().enumerate()
-                .filter_map(|(i,&point)| original.visible(camera, point).then_some(i)).collect();
+                .filter_map(|(i,&point)| original.visible(*camera, point).then_some(i)).collect();
             assert_eq!(state.selected,expected); assert_eq!(state.selected.len(),4);
         } else { assert_eq!(state.selected,1<<7); }
         assert_eq!(current(&app),&before); assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());

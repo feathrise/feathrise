@@ -199,8 +199,9 @@ fn delete_protects_parked_surface_documents_and_history_then_allows_unused_prese
         .run_system_once(
             |mut editor: ResMut<SceneEditorState>,
              session: Res<EditorAuthoringSession>,
-             mut task: ResMut<SurfaceLayerEditTask>| {
-                start_surface_layer_delete(&mut editor, &session, &mut task, 0, "author-layer")
+             mut task: ResMut<SurfaceLayerEditTask>,
+             writes: Res<feathrise_editor_surface_model::SurfaceLayerWrites>| {
+                start_surface_layer_delete(&mut editor, &session, &mut task, Some(&writes), 0, "author-layer")
                     .unwrap();
             },
         )

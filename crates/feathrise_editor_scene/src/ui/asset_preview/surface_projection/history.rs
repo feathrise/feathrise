@@ -774,6 +774,7 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
         let unskinned = base.requires_unskinned && history.was_active;
         history.static_view = unskinned;
         let recover_scene = history.recovery.is_some();
+        let geometry = world.get_resource().copied();
         let cancel = Arc::new(AtomicBool::new(false));
         let task_cancel = cancel.clone();
         let task = AsyncComputeTaskPool::get().spawn(async move {
@@ -782,11 +783,11 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
                 PreparedBefore::Scene(draft_projection::check_self_contained(before.encode_self_contained_preview()?)?)
             } else {
                 let snapshot = before.structure_snapshot()?;
-                PreparedBefore::Node(candidate_asset::prepare(&snapshot, node, false, &task_cancel)?.asset)
+                PreparedBefore::Node(candidate_asset::prepare(geometry, &snapshot, node, false, &task_cancel)?.asset)
             };
             let snapshot = document.structure_snapshot()?;
-            let full = candidate_asset::prepare(&snapshot, node, false, &task_cancel)?;
-            let base = unskinned.then(|| candidate_asset::prepare(&snapshot, node, true, &task_cancel)).transpose()?;
+            let full = candidate_asset::prepare(geometry, &snapshot, node, false, &task_cancel)?;
+            let base = unskinned.then(|| candidate_asset::prepare(geometry, &snapshot, node, true, &task_cancel)).transpose()?;
             Ok((before, full, base))
         });
         history.task = Some((task, cancel));

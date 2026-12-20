@@ -384,14 +384,15 @@ fn world_delta_uses_inverse_root_transform_and_zero_delta_keeps_parametric_form(
     let mut before = record();
     before.yaw_degrees = 90.0;
     before.scale = [2.0, 3.0, 4.0];
-    use super::operation_preview::ElementTransform;
+    use feathrise_editor_mesh_model::ElementTransform;
+    use feathrise_editor_mesh::OPERATIONS;
     let (mut app, _, node) = app_with_record(before.clone());
     enter_empty(&mut app, node);
     let mesh = mesh(&app);
     let state = app.world().resource::<MeshEditState>();
     let source = state.target.as_ref().unwrap().draft().source;
     let move_by = |delta| {
-        let (points, transforms) = source.transform(&mesh, &MeshSelection::single(7),
+        let (points, transforms) = (OPERATIONS.transform)(&source.primitives, &mesh, &MeshSelection::single(7), source.world,
             ElementTransform::Move(delta), &[], &Default::default()).unwrap();
         source.position_change(points, transforms).unwrap().edit_document(
             &state.scene_document.as_ref().unwrap().document, source.node, source.mesh,
@@ -416,8 +417,8 @@ fn back_vertices_and_edges_are_occluded_by_nearest_real_face() {
     let center = camera.project(Vec3::from_array(record().translation)).unwrap();
     let (face, distance) = mesh.nearest_face(camera.ray(center).unwrap()).unwrap();
     assert!(distance > 0.0);
-    assert_eq!(mesh.vertices.iter().filter(|&&p| mesh.visible(camera, p)).count(), 4);
-    assert_eq!(mesh.pick(MeshElementKind::Face, camera, center), Some(face));
+    assert_eq!(mesh.vertices.iter().filter(|&&p| mesh.visible(*camera, p)).count(), 4);
+    assert_eq!(mesh.pick(MeshElementKind::Face, *camera, center), Some(face));
 }
 
 #[test]
@@ -746,7 +747,7 @@ fn real_element_click_and_shift_click_select_shared_vertices_without_object_hist
     let mesh = mesh(&app);
     let vertices = &mesh.vertices;
     let visible = (0..vertices.len())
-        .filter(|&i| mesh.visible(camera, vertices[i]))
+        .filter(|&i| mesh.visible(*camera, vertices[i]))
         .collect::<Vec<_>>();
     assert!(visible.len() >= 2);
     for (ordinal, &index) in visible.iter().take(2).enumerate() {
@@ -773,26 +774,25 @@ fn real_element_click_and_shift_click_select_shared_vertices_without_object_hist
     assert!(!app.world().resource::<SceneEditorState>().dirty);
 }
 
-#[test]
-fn wall_gesture_reuses_the_boundary_draw_pool_without_touching_placement_or_collision() {
+fn select_wall(app: &mut App, surface: Option<feathrise_scene_content::SceneBoundarySurface>)
+    -> feathrise_scene_content::SceneBoundaryPath {
     use crate::{
         authoring::{BoundaryEditState, boundary::draw_scene_boundaries},
         viewport::{LayerCandidateState, LayerTarget, SceneEditorBrushGizmos, selection_outline::WallOutline},
     };
     use feathrise_scene_content::{SceneBoundariesAsset, SceneBoundaryPath, SceneBoundaryRole, SCENE_SCHEMA_VERSION};
 
-    let (mut app, root, node) = app();
     app.init_resource::<Assets<bevy::gizmos::GizmoAsset>>()
         .init_resource::<bevy::gizmos::config::GizmoConfigStore>()
         .init_gizmo_group::<SceneEditorBrushGizmos>()
         .init_resource::<BoundaryEditState>()
         .init_resource::<WallOutline>()
         .add_systems(Update, draw_scene_boundaries.after(super::MeshEditInput));
-    let before = current(&app).clone();
     let path = SceneBoundaryPath {
         id: "wall".into(), label: "空气墙".into(), role: SceneBoundaryRole::Internal,
-        enabled: true, visible: true, closed: false, points: vec![[4.0, 5.0], [6.0, 5.0]],
-        bottom_y: 3.0, top_y: 5.0, surface: None,
+        enabled: true, visible: true, closed: false,
+        points: if surface.is_some() { Vec::new() } else { vec![[4.0, 5.0], [6.0, 5.0]] },
+        bottom_y: 3.0, top_y: 5.0, surface,
     };
     {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
@@ -805,6 +805,59 @@ fn wall_gesture_reuses_the_boundary_draw_pool_without_touching_placement_or_coll
         selected.selected = Some(LayerTarget::Boundary(path.id.clone()));
         selected.selected_author_index = Some(0);
     }
+    path
+}
+
+#[test]
+fn wall_sculpt_checks_orientation_after_half_millimeter_rounding() {
+    use feathrise_scene_content::{EditableMeshGeometry, MeshFace, SceneBoundarySurface};
+    let (mut app, _, node) = app();
+    app.world_mut().resource_mut::<SceneEditorState>().orthographic = true;
+    let origin = Vec3::new(5., 3.5, 5.);
+    let before = select_wall(&mut app, Some(SceneBoundarySurface {
+        origin, yaw_degrees: 0., scale: Vec3::ONE,
+        geometry: EditableMeshGeometry::from_open_surface(
+            vec![[0, 0, 0], [1000, 500, 0], [0, 1000, 0]], vec![MeshFace::new(&[0, 1, 2]).unwrap()],
+        ).unwrap(),
+    }));
+    enter_empty(&mut app, node);
+    let camera = fixture::camera(&app);
+    let vertex = mesh(&app).vertices[2];
+    // 在顶点内侧按下，避免把测试结果交给射线恰好擦边的舍入误差。
+    let start = camera.project(vertex + Vec3::new(0.001, -0.001, 0.)).unwrap();
+    app.world_mut().resource_mut::<MeshEditState>().selected = MeshSelection::single(2);
+    for action in [SculptAction::Tip(SculptTip::Grab), SculptAction::Mask] {
+        request(&mut app, MeshEditAction::Sculpt(action));
+        fixture::step(&mut app, node, start);
+    }
+    let power = f32::from(app.world().resource::<MeshEditState>().sculpt.strength) * 0.01;
+    // 按半毫米计，两次浮点落点都在 y=x/2 上方。取整到 (401,200) 时翻面，(401,201) 仍合法。
+    for (y, valid) in [(200.4, false), (200.7, true)] {
+        let target = origin + Vec3::new(400.6, y, 0.) * 0.0005;
+        let end = start + (camera.project(target).unwrap() - camera.project(vertex).unwrap()) / power;
+        fixture::step(&mut app, node, start);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        fixture::step(&mut app, node, start);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        step_until_ready(&mut app, node, end);
+        let session = app.world().resource::<EditorAuthoringSession>();
+        let wall = &session.draft.as_ref().unwrap().boundaries.as_ref().unwrap().paths[0];
+        let status = &app.world().resource::<SceneEditorState>().status;
+        assert_eq!(session.undo.len(), usize::from(valid), "{status}");
+        if valid {
+            assert_eq!(wall.surface.as_ref().unwrap().geometry.vertices()[2], [401, 201, 0]);
+        } else {
+            assert!(status.contains("翻转"), "{status}");
+            assert_eq!(wall, &before);
+        }
+    }
+}
+
+#[test]
+fn wall_gesture_reuses_the_boundary_draw_pool_without_touching_placement_or_collision() {
+    let (mut app, root, node) = app();
+    let before = current(&app).clone();
+    let path = select_wall(&mut app, None);
     enter(&mut app, node);
     request(&mut app, MeshEditAction::Move);
     fixture::step(&mut app, node, Vec2::ZERO);

@@ -40,6 +40,7 @@ fn save_app(draft: EditorSceneDraft) -> App {
         .init_resource::<GlobalEnvironmentAuthoringState>()
         .init_resource::<GlobalEnvironmentSaveTask>()
         .init_resource::<VegetationCompileState>()
+        .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER)
         .init_resource::<SceneDeletionTask>()
         .init_resource::<ActiveDynamicScene>()
         .init_resource::<DynamicWaterStatus>()

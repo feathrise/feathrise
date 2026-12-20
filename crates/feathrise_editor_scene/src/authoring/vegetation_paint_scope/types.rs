@@ -70,6 +70,8 @@ pub(super) struct Dab {
 }
 #[derive(Clone)]
 pub(super) struct Transaction {
+    // 一次跨网格按压的加载、刷段与末次编译使用同一个地形画布编译器。
+    pub compiler: feathrise_editor_surface_model::vegetation::VegetationCompiler,
     pub scene_id: SceneId,
     pub group: SceneVegetationPaintGroup,
     pub groups_before: Arc<[SceneVegetationPaintGroup]>,

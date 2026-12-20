@@ -63,6 +63,7 @@ fn tree_fixture() -> (App, TreeLayers) {
     }
     app.init_asset::<Image>()
         .init_resource::<VegetationCompileState>()
+        .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER)
         .init_resource::<LiveBladeDensityState>()
         .init_resource::<DynamicBladeDraft>()
         .insert_resource(ActiveDynamicScene { scene_id: Some(ids.scene_id.clone()) })

@@ -164,6 +164,7 @@ fn fixture() -> App {
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<SurfaceBrushStroke>()
         .init_resource::<SurfaceLayerEditTask>()
+        .insert_resource(feathrise_editor_surface::LAYER_WRITES)
         .init_resource::<SurfaceStrokeTrail>()
         .init_resource::<VegetationGroundCursor>()
         .init_resource::<TerrainGroundCursor>()

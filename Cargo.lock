@@ -3483,6 +3483,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "feathrise_editor_mesh"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "feathrise_editor_animation_model",
+ "feathrise_editor_mesh_model",
+ "feathrise_scene_content",
+ "serde_json",
+]
+
+[[package]]
+name = "feathrise_editor_mesh_model"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "feathrise_editor_animation_model",
+ "feathrise_scene_content",
+ "serde_json",
+]
+
+[[package]]
 name = "feathrise_editor_project_browser"
 version = "0.1.0"
 dependencies = [
@@ -3539,11 +3560,14 @@ dependencies = [
  "feathrise_editor_documents_model",
  "feathrise_editor_glb",
  "feathrise_editor_glb_model",
+ "feathrise_editor_mesh",
+ "feathrise_editor_mesh_model",
  "feathrise_editor_project_browser",
  "feathrise_editor_project_browser_model",
  "feathrise_editor_surface",
  "feathrise_editor_surface_model",
  "feathrise_editor_ui",
+ "feathrise_editor_viewport",
  "feathrise_editor_weights",
  "feathrise_editor_weights_model",
  "feathrise_environment",
@@ -3606,6 +3630,14 @@ dependencies = [
  "feathrise_editor_core",
  "feathrise_runtime",
  "feathrise_ui_widgets",
+]
+
+[[package]]
+name = "feathrise_editor_viewport"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "feathrise_editor_core",
 ]
 
 [[package]]
@@ -3775,12 +3807,14 @@ dependencies = [
  "feathrise_editor_documents",
  "feathrise_editor_documents_model",
  "feathrise_editor_glb",
+ "feathrise_editor_mesh",
  "feathrise_editor_project_browser",
  "feathrise_editor_protocol",
  "feathrise_editor_scene",
  "feathrise_editor_surface",
  "feathrise_editor_surface_model",
  "feathrise_editor_ui",
+ "feathrise_editor_viewport",
  "feathrise_editor_weights",
  "feathrise_fps_display",
  "feathrise_frame_generation",

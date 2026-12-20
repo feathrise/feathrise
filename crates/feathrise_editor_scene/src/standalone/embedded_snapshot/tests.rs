@@ -202,6 +202,7 @@ fn install_vegetation_compiler(app: &mut App) {
     };
     app.init_resource::<crate::resources::SceneEditorState>()
         .init_resource::<VegetationCompileState>()
+        .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER)
         .add_systems(
             Update,
             (start_vegetation_compile, poll_vegetation_compile)

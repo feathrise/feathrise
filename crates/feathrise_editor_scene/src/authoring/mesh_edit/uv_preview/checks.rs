@@ -15,15 +15,13 @@ pub(super) struct Published {
     pub result: Result<Arc<Report>, String>,
 }
 
-impl Report {
-    fn faces(&self, action: UvCheck) -> Option<&MeshSelection> {
-        match action {
-            UvCheck::Overlap => Some(&self.overlap),
-            UvCheck::Stretch => Some(&self.stretch),
-            UvCheck::Collapsed => Some(&self.collapsed),
-            UvCheck::Missing => Some(&self.missing),
-            UvCheck::Toggle => None,
-        }
+fn faces(report: &Report, action: UvCheck) -> Option<&MeshSelection> {
+    match action {
+        UvCheck::Overlap => Some(&report.overlap),
+        UvCheck::Stretch => Some(&report.stretch),
+        UvCheck::Collapsed => Some(&report.collapsed),
+        UvCheck::Missing => Some(&report.missing),
+        UvCheck::Toggle => None,
     }
 }
 
@@ -48,7 +46,7 @@ impl MeshEditState {
                 || self
                     .uv_result()
                     .and_then(|r| r.as_ref().ok())
-                    .and_then(|report| report.faces(action))
+                    .and_then(|report| faces(report, action))
                     .is_some_and(|faces| faces.same_snapshot(&self.selected)))
     }
 
@@ -74,7 +72,7 @@ impl MeshEditState {
             .ok_or("正在检查当前网格的 UV")?
             .as_ref()
             .map_err(Clone::clone)?;
-        let faces = report.faces(action).ok_or("请选择要定位的 UV 问题")?;
+        let faces = faces(report, action).ok_or("请选择要定位的 UV 问题")?;
         if faces.is_empty() {
             return Err("当前网格没有这类 UV 问题，保留原选区".into());
         }

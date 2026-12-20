@@ -1,8 +1,7 @@
 //! 地表层事务的完整快照、稳定输入身份与后台完成值。
 
 use bevy::prelude::Vec3; // 引入地表作者层事务所需类型和纯助手。
-use feathrise_scene_content::SceneSurfaceAsset; // 完整定义包含局部层顺序、路径与共同分辨率。
-use std::sync::Arc; // 两张整图作者源只在后台复制，输入和历史共享原像素。 // 等待独立写侧的笔刷保留原世界空间端点。
+pub(super) use feathrise_editor_surface_model::layers::SurfaceAuthoringSnapshot;
 
 #[derive(Clone, Copy)] // 有界队列只保留固定大小标量段，内存不随等待时长增长。
 pub(crate) struct PendingSurfaceBrushSample {
@@ -14,15 +13,6 @@ pub(crate) struct PendingSurfaceBrushSample {
     pub(crate) erase: bool, // 冻结Shift擦除语义，之后松键不能改写旧段。
     pub(crate) amount: f32, // 仅同点静止段可按渐近公式累计曝光，不能加深之前的移动路径。
 } // 冻结样本结束。
-
-#[derive(Clone)] // 克隆只复制小型地表定义及两个Arc句柄。
-pub(crate) struct SurfaceAuthoringSnapshot {
-    // 完成当前地表作者事务的受检参数或值转换。
-    // 定义、索引和权重必须作为一个版本发布。
-    pub(super) surface: SceneSurfaceAsset, // 完整地表作者文档。
-    pub(super) weights: Arc<Vec<u8>>,    // RGBA8权重源的只读共享快照。
-    pub(super) indices: Arc<Vec<u8>>,    // RGBA32_UINT小端局部层索引源。
-} // 完整快照结束。
 
 #[derive(Clone)] // 撤销栈转移不复制整图像素。
 /// 外部作者只携带该历史值；内容和创建仍由普通编辑器自己的受检事务掌握。

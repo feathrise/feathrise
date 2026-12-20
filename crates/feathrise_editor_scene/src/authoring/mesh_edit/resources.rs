@@ -1,6 +1,7 @@
 //! 编辑模式唯一状态，UI 和快捷键均发布同一种请求。
 
-use super::{jobs::{JobKind, MeshEditJobs}, mesh_geometry::WorldMesh, selection::MeshSelection, topology_ops::SubdivisionOptions, types::*};
+use feathrise_editor_mesh_model::SubdivisionOptions;
+use super::{jobs::{JobKind, MeshEditJobs}, mesh_geometry::WorldMesh, selection::MeshSelection, types::*};
 use crate::viewport::{components::ViewportHost, modes::ViewportMode, placement_move::{MoveHandle, TransformHandles}};
 use bevy::prelude::*;
 use std::sync::Arc;

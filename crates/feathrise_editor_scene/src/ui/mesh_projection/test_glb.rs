@@ -44,9 +44,16 @@ pub(in crate::ui) fn loaded_world_at(root: &std::path::Path) -> (App, MeshCandid
     loaded_impl(Some(root), true)
 }
 
+/// 只测文档解码的夹具也使用正式插件的函数表，无需加载渲染资源。
+pub(crate) fn geometry_operations() -> feathrise_editor_glb_model::geometry::GeometryOperations {
+    let mut app = App::new();
+    app.add_plugins(feathrise_editor_glb::GlbEditorPlugin);
+    *app.world().resource()
+}
+
 /// 文档交互和表面生命周期测试共用真实的 glTF 加载、依赖解析和资产事件。
 pub(crate) fn install_model_assets(app: &mut App, world_instance: bool) {
-    app.add_plugins((MeshPlugin, GltfPlugin::default()));
+    app.add_plugins((MeshPlugin, GltfPlugin::default(), feathrise_editor_glb::GlbEditorPlugin));
     if world_instance {
         // 与真实编辑器一致地注册 Mesh3d 的显示组件和可见性调度。
         app.add_plugins((bevy::world_serialization::WorldSerializationPlugin, bevy::transform::TransformPlugin,

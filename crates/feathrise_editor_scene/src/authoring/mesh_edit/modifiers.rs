@@ -3,7 +3,7 @@
 mod tests;
 
 use super::{MeshEditState, MeshElementKind, ModifierAction, ShapeEdit, mesh_geometry::native_edit_mesh_checked,
-    native_source::apply_topology, selection::MeshSelection, topology_ops::shape_native_checked};
+    native_source::apply_topology, selection::MeshSelection};
 use crate::{authoring::{EditorAuthoringSession, source_glbs}, ui::asset_preview::DocumentState};
 use bevy::math::Mat4;
 use feathrise_editor_animation_model::data::{GlbStructure, MeshModifierEdit, MeshModifiers};
@@ -35,7 +35,8 @@ impl MeshEditState {
         }
     }
 
-    pub(super) fn modifier_action(&mut self, action: ModifierAction, session: &EditorAuthoringSession,
+    pub(super) fn modifier_action(&mut self, ops: &'static feathrise_editor_mesh_model::TopologyOperations,
+        action: ModifierAction, session: &EditorAuthoringSession,
         documents: Option<&DocumentState>) -> Result<String, String> {
         if !self.modifier_available(action) { return Err("当前网格没有可操作的修改器".into()); }
         let source = self.surface_source().cloned().ok_or("修改器来源尚未就绪")?;
@@ -59,7 +60,7 @@ impl MeshEditState {
             // 内置配方转换及共享网格写时复制可能已分配新的 mesh，身份以本次事务绑定的节点为准。
             let index = draft.node(node)?.mesh.ok_or("修改器目标缺少网格")?;
             draft.edit_mesh_modifiers_cancellable(node, index, edit, cancel, |next, mesh, settings|
-                evaluate(next, node, mesh, world, settings, cancel))
+                evaluate(ops, next, node, mesh, world, settings, cancel))
         })?;
         self.jobs.guard_commit(Some(super::jobs::CommitGuard::Modifier));
         self.sculpt.active = None;
@@ -67,7 +68,7 @@ impl MeshEditState {
     }
 }
 
-fn evaluate(draft: &mut GlbStructure, node: usize, index: usize, world: Mat4, settings: MeshModifiers,
+fn evaluate(ops: &feathrise_editor_mesh_model::TopologyOperations, draft: &mut GlbStructure, node: usize, index: usize, world: Mat4, settings: MeshModifiers,
     cancel: &AtomicBool) -> Result<(), String> {
     let mirror = settings.mirror_x.then_some(ShapeEdit::Mirror);
     for edit in mirror.into_iter().chain(std::iter::repeat_n(ShapeEdit::SubdivisionSurface, settings.subdivisions as usize)) {
@@ -79,7 +80,7 @@ fn evaluate(draft: &mut GlbStructure, node: usize, index: usize, world: Mat4, se
         let mesh = native_edit_mesh_checked(&parts, morph, world, editing, cancel)?;
         let kind = MeshElementKind::Face;
         let selected = MeshSelection::all_checked(mesh.count(kind), cancel)?;
-        let output = shape_native_checked(&parts, &mesh, world, edit, kind, &selected, 0., morph, cancel)?;
+        let output = (ops.shape)(&parts, &mesh, world, edit, kind, &selected, 0., morph, cancel)?;
         if cancel.load(Ordering::Acquire) { return Err("已取消修改器求值".into()); }
         apply_topology(draft, node, index, &parts, output.primitives, cancel)?;
     }

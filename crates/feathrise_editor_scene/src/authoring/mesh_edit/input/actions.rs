@@ -26,7 +26,7 @@ impl Interaction<'_, '_, '_> {
         }
         if let Some(action @ (MeshEditAction::Surface(_) | MeshEditAction::Modifier(_))) = request {
             editor.status = match action {
-                MeshEditAction::Modifier(edit) => state.modifier_action(edit, session, native.documents.as_deref()),
+                MeshEditAction::Modifier(edit) => state.modifier_action(self.ops.topology, edit, session, native.documents.as_deref()),
                 MeshEditAction::Surface(edit) => state.surface_action(edit, None, session, native.documents.as_deref(),
                     native.files.as_deref_mut()).map(String::from),
                 _ => unreachable!(),
@@ -38,9 +38,9 @@ impl Interaction<'_, '_, '_> {
             state.release_capture = true;
             state.sculpt.active = None;
             editor.status = match action {
-                MeshEditAction::Inspect => state.inspect(self.mesh).into(),
+                MeshEditAction::Inspect => state.inspect(self.ops, self.mesh).into(),
                 MeshEditAction::SelectIssue(issue) => state.locate_issue(issue).unwrap_or_else(|e| e),
-                MeshEditAction::SelectLoop { ring } => state.select_loop(self.mesh, ring).into(),
+                MeshEditAction::SelectLoop { ring } => state.select_loop(self.ops.brush, self.mesh, ring).into(),
                 _ => unreachable!(),
             };
             return;
@@ -126,7 +126,7 @@ impl Interaction<'_, '_, '_> {
 
     fn topology(self, action: MeshEditAction, stroke: Option<SculptBrush>, quick_release: Option<MoveConfirmation>) {
         let Self { state, editor, keyboard, mesh, camera, cursor, pointer_over_viewport, press_cursor,
-            world, session, snapping, .. } = self;
+            world, session, snapping, ops, .. } = self;
         if state.evaluated() {
             editor.status = "要修改网格，请先编辑基础或应用修改器".into();
             return;
@@ -161,7 +161,7 @@ impl Interaction<'_, '_, '_> {
                 // 首面只确定手势在屏幕上的正方向。各相连区域的实际法线由后台任务按面积计算。
                 let face = state.selected.iter().next().expect("选区非空");
                 let source = &before.source;
-                match super::super::topology_ops::extrusion_normal_native(&source.primitives, &mesh, source.world, face,
+                match (ops.topology.extrusion_normal)(&source.primitives, &mesh, source.world, face,
                     source.morph_offsets.as_deref().map(Vec::as_slice)) {
                     Ok(normal) => TopologyOperation::Extrude { normal },
                     Err(error) => {
@@ -234,7 +234,7 @@ impl Interaction<'_, '_, '_> {
             waiting_source: None,
         };
         if matches!(operation, TopologyOperation::Subdivide(_) | TopologyOperation::JoinTriangles(_)) {
-            editor.status = super::motion::refresh_topology(&mut movement, operation, &mesh, state, world, session);
+            editor.status = super::motion::refresh_topology(ops.topology, &mut movement, operation, &mesh, state, world, session);
             if !movement.valid && state.jobs.waiting().is_none() {
                 state.release_capture = true;
                 return;

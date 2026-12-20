@@ -64,6 +64,7 @@ fn apply_preview(
 }
 
 pub(super) fn refresh_topology(
+    ops: &'static feathrise_editor_mesh_model::TopologyOperations,
     movement: &mut ElementMove,
     operation: TopologyOperation,
     mesh: &WorldMesh,
@@ -78,28 +79,27 @@ pub(super) fn refresh_topology(
 
     let source_mesh = state.world_mesh.clone().expect("拓扑操作需要已准备的工作网格");
     let work = move |cancel: &AtomicBool| {
-        let pairs = if let TopologyOperation::JoinTriangles(preview) = operation {
-            let plan = super::super::topology_ops::join_triangles::JoinPlan::build(
-                &source_mesh, &selected, preview.degrees, cancel)?;
-            if plan.counts.quads == 0 {
-                return Ok(Prepared::Topology { draft: before, selected, mesh: source_mesh,
-                    visual: None, join: Some(plan.counts) });
+        let source = &before.source;
+        let (result, join) = match operation {
+            TopologyOperation::JoinTriangles(preview) => {
+                let (counts, joined) = (ops.join)(&source_mesh, &source.primitives, &selected, preview.degrees, cancel)?;
+                let Some(result) = joined else {
+                    return Ok(Prepared::Topology { draft: before, selected, mesh: source_mesh,
+                        visual: None, join: Some(counts) });
+                };
+                (result, Some(counts))
             }
-            Some(plan)
-        } else { None };
-        let join = pairs.as_ref().map(|plan| plan.counts);
-        let source = before.source;
-        if selected.is_empty() { return Err("请先选择需要细分的元素".into()); }
-        let result = match (operation, pairs) {
-            (_, Some(plan)) => plan.native(&source_mesh, &source.primitives, cancel)?,
-            (TopologyOperation::Subdivide(options), _) => super::super::topology_ops::subdivide_native(
-                &source.primitives, &source_mesh, source.world, kind, &selected, options,
-                source.morph_offsets.as_deref().map(Vec::as_slice), cancel)?,
+            TopologyOperation::Subdivide(options) => {
+                if selected.is_empty() { return Err("请先选择需要细分的元素".into()); }
+                let result = (ops.subdivide)(&source.primitives, &source_mesh, source.world, kind, &selected, options,
+                    source.morph_offsets.as_deref().map(Vec::as_slice), cancel)?;
+                (result, None)
+            }
             _ => unreachable!("只处理参数面板操作"),
         };
         let change = source.topology_change(result.primitives)?;
-        let mut draft = MeshDraft::new(source, Some(change));
-        let (mesh, visual) = prepare_preview(&mut draft, result.mesh)?;
+        let mut draft = MeshDraft::new(before.source, Some(change));
+        let (mesh, visual) = prepare_preview(&mut draft, result.mesh, cancel)?;
         Ok(Prepared::Topology { draft, selected: result.selected, mesh, visual, join })
     };
     let TopologyOperation::Subdivide(options) = operation else {
@@ -122,10 +122,13 @@ pub(super) fn refresh_topology(
     }
 }
 
-fn prepare_preview(draft: &mut MeshDraft, mesh: Arc<WorldMesh>) -> Result<(Arc<WorldMesh>, Option<Mesh>), String> {
+fn prepare_preview(draft: &mut MeshDraft, mesh: Arc<WorldMesh>, cancel: &AtomicBool)
+    -> Result<(Arc<WorldMesh>, Option<Mesh>), String> {
     if let NativeOrigin::Boundary(before) = &draft.source.origin {
+        super::super::jobs::check_cancel(cancel)?;
         let record = super::super::mesh_geometry::boundary_record(before, draft, &mesh)?;
-        let (source, mesh) = super::super::native_source::NativeSource::from_boundary(&record)?;
+        let (source, mesh) = super::super::native_source::NativeSource::from_boundary(&record, cancel)?;
+        super::super::jobs::check_cancel(cancel)?;
         draft.boundary = Some(Arc::new(source));
         return Ok((mesh, Some(make_preview_mesh(&record)?)));
     }
@@ -139,7 +142,7 @@ fn subdivision_status(options: SubdivisionOptions) -> String {
 impl Interaction<'_, '_, '_> {
     pub(super) fn motion(self, native: &mut NativeContext, pointer: &feathrise_editor_ui::CanvasPointer,
         native_frame: Option<&session::NativeFrame>, intent: Intent, ready: Ready, escape: bool) {
-        let Self { state, editor, session, world, keyboard, camera, mesh, cursor, pointer_over_viewport, request, .. } = self;
+        let Self { ops, state, editor, session, world, keyboard, camera, mesh, cursor, pointer_over_viewport, request, .. } = self;
         let mouse = &*pointer.buttons;
         let viewport_cursor = cursor.filter(|_| pointer_over_viewport);
         if escape || keyboard.just_pressed(KeyCode::Tab) {
@@ -272,14 +275,14 @@ impl Interaction<'_, '_, '_> {
                 next.corner = SubdivisionCorner::InnerVertex;
             }
             if next != options {
-                editor.status = refresh_topology(&mut movement, TopologyOperation::Subdivide(next), &mesh, state, world, session);
+                editor.status = refresh_topology(ops.topology, &mut movement, TopologyOperation::Subdivide(next), &mesh, state, world, session);
             }
         } else if let Some(TopologyOperation::JoinTriangles(preview)) = movement.topology {
             if !movement.confirm_pending && let Some(MeshEditAction::JoinAngle(degrees)) = request
                 && degrees <= 180 && degrees != preview.degrees
             {
                 let operation = TopologyOperation::JoinTriangles(QuadPreview { degrees, counts: None });
-                editor.status = refresh_topology(&mut movement, operation, &mesh, state, world, session);
+                editor.status = refresh_topology(ops.topology, &mut movement, operation, &mesh, state, world, session);
             }
         } else if (!movement.confirm_pending || sculpting) && let Some((cursor, control)) = pointer_input {
             let start = *movement.start_cursor.get_or_insert(cursor);
@@ -313,18 +316,16 @@ impl Interaction<'_, '_, '_> {
                 let projected = !matches!(&frozen.before.source.origin, NativeOrigin::Boundary(_));
                 let sliding = matches!(frozen.topology, Some(TopologyOperation::Slide));
                 let work = move |cancel: &AtomicBool| {
-                    let (mut draft, prepared) = super::super::operation_preview::pointer_preview(&frozen, &source, kind, cursor, control, cancel)?;
+                    let (mut draft, prepared) = super::super::operation_preview::pointer_preview(ops, &frozen, &source, kind, cursor, control, cancel)?;
                     let (mesh, selected) = match prepared {
                         Some((mesh, selected)) => (mesh, Some(selected)),
-                        None => {
-                            let mesh = Arc::new(draft.source.preview_mesh(draft.change.as_ref(), cancel)?);
-                            if sculpting || sliding {
-                                super::super::sculpt::validate_displacement(&source, &mesh, cancel)?;
-                            }
-                            (mesh, None)
-                        }
+                        None => (Arc::new(draft.source.preview_mesh(draft.change.as_ref(), cancel)?), None),
                     };
-                    let (mesh, visual) = prepare_preview(&mut draft, mesh)?;
+                    let (mesh, visual) = prepare_preview(&mut draft, mesh, cancel)?;
+                    // 空气墙按半毫米取整后才是实际落点。只对依赖连续表面的手势核验最终三角。
+                    if sculpting || sliding {
+                        (ops.brush.validate_displacement)(&source, &mesh, cancel)?;
+                    }
                     // 直接提交的边界还需按量化后的真实坐标计算旋转、缩放结束时的支点。
                     let origin = if frozen.topology.is_none() && (frozen.tool == MeshEditTool::Move || !projected) {
                         selection_center_checked(&mesh.vertices, &frozen.selected_vertices, cancel)?

@@ -74,7 +74,8 @@ fn deleted_surface_app() -> App {
         ..Default::default()
     }; // 初始历史为空，删除后必须只有一条结构命令。
     let mut task = SurfaceLayerEditTask::default(); // 删除和后续写侧物化共享同一个任务资源。
-    start_surface_layer_delete(&mut editor, &session, &mut task, 1, "layer-1")
+    app.insert_resource(feathrise_editor_surface::LAYER_WRITES);
+    start_surface_layer_delete(&mut editor, &session, &mut task, Some(&feathrise_editor_surface::LAYER_WRITES), 1, "layer-1")
         .expect("当前中间作者层可以删除"); // 使用正式入口启动真实CPU重映射。
     app.insert_resource(editor); // 安装同一个可见场景选择与状态。
     app.insert_resource(SceneCursorHit { brush_cursor_world: Some(Vec3::new(5.0, 0.0, 5.0)), ..Default::default() });
@@ -503,7 +504,7 @@ fn surface_long_drag_advances_a_bounded_prefix_without_skipping_the_middle_and_u
         while let Some(sample) = pending.take() {
             frames += 1;
             let SurfaceSampleProgress::Applied(remaining) = apply_sample(&mut editor, &mut session,
-                &mut stroke, &mut task, sample, &mut trail).unwrap() else { panic!("独占画布不应触发后台复制"); };
+                &mut stroke, &mut task, &feathrise_editor_surface::LAYER_WRITES, sample, &mut trail).unwrap() else { panic!("独占画布不应触发后台复制"); };
             let endpoint = stroke.last_world.unwrap();
             assert!(endpoint.distance(sample.from) <= 32.0 * 0.75 * 0.35 + 0.001,
                 "每帧仍最多32个原密度刷印，不能放大局部输入预算");

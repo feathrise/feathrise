@@ -9,10 +9,10 @@ use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 use super::{
     EditorAuthoringSession, EditorSceneDraft,
     live_density_dynamic::{PreparedDensityImages, prepare_density_images},
-    vegetation_compile::compile_vegetation_authoring,
     vegetation_layers::hide_layers_in_preview,
 };
 use crate::resources::SceneEditorState;
+use feathrise_editor_surface_model::vegetation::VegetationCompiler;
 
 type Canvas = (SceneId, Option<TerrainId>);
 type Destinations<'w, 's> = ParamSet<'w, 's, (
@@ -112,6 +112,7 @@ mod tests {
     fn vegetation_editor_visibility_keeps_shared_output_and_restores_formal_snapshot() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
+            .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER)
             .init_resource::<Assets<Image>>()
             .init_resource::<DynamicBladeDraft>()
             .init_resource::<EditorAuthoringSession>()
@@ -134,7 +135,7 @@ mod tests {
             for (author, pixels) in authors.iter().zip([128, 64, 255]) {
                 draft.vegetation_author_densities.insert(author.id.clone(), Arc::new(vec![pixels; 4]));
             }
-            let compiled = compile_vegetation_authoring(definition, &draft.vegetation_author_densities,
+            let compiled = (feathrise_editor_surface::VEGETATION_COMPILER.compile)(definition, &draft.vegetation_author_densities,
                 draft.manifest.world_min, draft.manifest.world_max).unwrap();
             let prepared = prepare_density_images(definition, &compiled.outputs).unwrap();
             draft.vegetation_densities = compiled.outputs;
@@ -211,6 +212,7 @@ fn restore(destinations: &mut Destinations, canvas: &Canvas, overlay: &Overlay) 
 /// 独立于正式编译，单飞计算一个画布的临时显示。完整结果仍走运行时原有原子发布。
 pub(super) fn sync(
     mut state: Local<VisibilityState>,
+    compiler: Option<Res<VegetationCompiler>>,
     session: Res<EditorAuthoringSession>,
     editor: Res<SceneEditorState>,
     active: Res<ActiveDynamicScene>,
@@ -308,7 +310,7 @@ pub(super) fn sync(
         }
     }
     if state.task.is_some() || session.vegetation_cross_busy || !state.needs_schedule { return; }
-    let (Some(draft), Some(masks)) = (draft, masks) else { return };
+    let (Some(draft), Some(masks), Some(compiler)) = (draft, masks, compiler.as_deref().copied()) else { return };
     state.needs_schedule = false;
     for (terrain, hidden) in masks {
         let Some(source) = source(draft, terrain.as_ref()) else { continue };
@@ -325,7 +327,7 @@ pub(super) fn sync(
             let filtered = hide_layers_in_preview(&mut definition, &ticket.hidden);
             let removed = hide_single_owner_outputs(&mut definition, &ticket.hidden);
             if !filtered && !removed { return (ticket, Ok(None)); }
-            let result = compile_vegetation_authoring(&definition, &pixels, min, max)
+            let result = (compiler.compile)(&definition, &pixels, min, max)
                 .and_then(|compiled| prepare_density_images(&definition, &compiled.outputs))
                 .map(|images| Some(Prepared { definition, images, handles: BTreeMap::new() }));
             (ticket, result)

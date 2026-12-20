@@ -352,7 +352,7 @@ impl MeshEditState {
             }
             record.asset_target.validate().map_err(|error| error.to_string())?;
             if cancel.load(Ordering::Acquire) { return Err("空气墙网格准备已取消".into()); }
-            let (source, mesh) = NativeSource::from_boundary(&record)?;
+            let (source, mesh) = NativeSource::from_boundary(&record, cancel)?;
             Ok(Prepared::AuthorSource { record, source: Arc::new(source), mesh, selected: MeshSelection::default() })
         };
         if count > IMMEDIATE_VERTICES {

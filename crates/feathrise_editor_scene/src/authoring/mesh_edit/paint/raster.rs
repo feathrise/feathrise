@@ -246,7 +246,7 @@ impl Stroke {
         cancel: &AtomicBool,
     ) -> Result<[u8; 3], String> {
         check_cancel(cancel)?;
-        let hit = mesh.surface_hit(self.camera, self.points[0], Mat4::IDENTITY, Some(cancel));
+        let hit = mesh.surface_hit(*self.camera, self.points[0], Mat4::IDENTITY, Some(cancel));
         check_cancel(cancel)?;
         let hit = hit.ok_or("没有命中模型")?;
         let (face, point) = (hit.triangle, hit.point());
@@ -281,7 +281,7 @@ impl Stroke {
         let mut dab = |cursor| -> Result<(), String> {
             for mirror in std::iter::once(Mat4::IDENTITY).chain(reflection) {
                 check_cancel(cancel)?;
-                let Some(hit) = mesh.surface_hit(self.camera, cursor, mirror, Some(cancel)) else {
+                let Some(hit) = mesh.surface_hit(*self.camera, cursor, mirror, Some(cancel)) else {
                     check_cancel(cancel)?;
                     continue;
                 };
@@ -311,7 +311,7 @@ impl Stroke {
                 let extent = Vec2::splat(self.radius) / size;
                 mesh.visit_while(
                     MeshElementKind::Face,
-                    self.camera,
+                    *self.camera,
                     center - extent,
                     center + extent,
                     |polygon| {
@@ -322,11 +322,11 @@ impl Stroke {
                             if faces[candidate].primitive != part { continue; }
                             canvas.stamp(canvas.triangle(mesh, candidate), point, radius, color, cancel, |world| {
                                 if mirror == Mat4::IDENTITY {
-                                    return mesh.visible_checked(self.camera, world, Some(cancel));
+                                    return mesh.visible_checked(*self.camera, world, Some(cancel));
                                 }
                                 self.camera
                                     .project(mirror.transform_point3(world))
-                                    .and_then(|cursor| mesh.surface_hit(self.camera, cursor, mirror, Some(cancel)))
+                                    .and_then(|cursor| mesh.surface_hit(*self.camera, cursor, mirror, Some(cancel)))
                                     .is_some_and(|hit| hit.triangle == candidate)
                             });
                         }
@@ -407,7 +407,7 @@ fn scene_surface_brush_reuses_owned_png_across_both_triangles_of_a_quad() -> Res
         let [a, b, c] = mesh.native_triangle(i).unwrap().map(|j| mesh.vertices[j]);
         if [a, b, c].iter().all(|v| v.z > 0.) {
             let point = camera.project((a + b + c) / 3.).unwrap();
-            assert_eq!(mesh.surface_hit(camera, point, Mat4::IDENTITY, Some(&cancel)).unwrap().triangle, i);
+            assert_eq!(mesh.surface_hit(*camera, point, Mat4::IDENTITY, Some(&cancel)).unwrap().triangle, i);
             points.push(point);
         }
     }

@@ -3,9 +3,13 @@
 use bevy::camera::{CameraProjection, OrthographicProjection, Projection, ScalingMode};
 use bevy::prelude::*;
 
-/// 唯一的三维文档工作台，时间线与视口共享它的可用尺寸。
-#[derive(Component, Default, Clone)]
-pub struct ViewportWorkspace;
+mod components;
+mod resources;
+pub use components::{SceneEditorCamera, ViewportCamera, ViewportHost, ViewportWorkspace};
+pub use resources::ExtractedForeground;
+
+/// 前景三角形顶点依次为裁剪坐标、线性颜色、圆点参数和深度采样中心。
+pub type ForegroundVertex = [f32; 13];
 
 /// 观察模式随视图保存，不修改模型的原始材质。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

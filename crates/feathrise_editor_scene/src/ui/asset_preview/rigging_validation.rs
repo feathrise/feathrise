@@ -515,8 +515,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             if run.generate {
                 Phase::Open
             } else {
+                let topology = world.resource::<feathrise_editor_mesh_model::MeshOperations>().topology;
                 run.verify = Some(IoTaskPool::get().spawn(async move {
-                    character_validation::author(&path)?;
+                    character_validation::author(&path, topology)?;
                     Ok(Value::Null)
                 }));
                 Phase::Model
@@ -1113,13 +1114,14 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 } else { None };
                 let playback = run.motion.take();
                 let outfit = run.outfit;
+                let topology = world.resource::<feathrise_editor_mesh_model::MeshOperations>().topology;
                 let operations = *world.resource::<feathrise_editor_glb_model::weights::WeightOperations>();
                 run.verify = Some(IoTaskPool::get().spawn(async move {
                     let path = assets.join(OUTPUT);
                     let adjustment = if outfit && !reopen {
                         // 先核对面板保存的原骨架和曲线，再用同一文件走网格编辑与跨图元调权。
                         humanoid::verify(&assets, expected.clone())?;
-                        let clothed = character_validation::outfit::author(&path)?;
+                        let clothed = character_validation::outfit::author(&path, topology)?;
                         Some(character_motion::adjust_and_save(&path, clothed, operations).await?)
                     } else { None };
                     let mut proof = humanoid::verify(&assets, expected)?;

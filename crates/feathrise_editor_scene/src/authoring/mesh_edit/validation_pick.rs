@@ -132,12 +132,12 @@ impl ValidationPickScan {
             if self.checked >= count { return Err("没有找到可被视口拾取的目标元素".into()); }
             self.checked += 1;
             self.next = if index >= count - reverse.step { index - (count - reverse.step) } else { index + reverse.step };
-            let Some(point) = self.mesh.visible_representative(self.kind, index, camera) else { continue; };
+            let Some(point) = self.mesh.visible_representative(self.kind, index, *camera) else { continue; };
             let Some(projected) = camera.project(point).filter(|screen| screen.abs().max_element() < 0.48) else { continue; };
             // 真窗口把光标取整到物理像素；密集网格必须验证取整后的实际命中。
             let pixel = (viewport_center + projected * viewport_size).round();
             let screen = (pixel - viewport_center) / viewport_size;
-            let Some(actual) = self.mesh.pick(self.kind, camera, screen) else { continue; };
+            let Some(actual) = self.mesh.pick(self.kind, *camera, screen) else { continue; };
             if (self.unsampled && actual % stride == 0)
                 || (self.unsampled || self.kind == MeshElementKind::Vertex) && self.selection.contains(actual) { continue; }
             let vertices: Vec<usize> = match self.kind {
@@ -227,7 +227,7 @@ mod tests {
                 PickProgress::Waiting => panic!("验收拾取任务未完成"),
                 PickProgress::Found { index, cursor, affected } => {
                     let mesh = state.world_mesh.as_ref().unwrap();
-                    assert_eq!(mesh.pick(state.kind, camera, cursor), Some(index));
+                    assert_eq!(mesh.pick(state.kind, *camera, cursor), Some(index));
                     let pixel = center + cursor * size;
                     assert!(pixel.distance(pixel.round()) < 0.0001);
                     let expected: Vec<_> = mesh.source_vertices().iter().enumerate()

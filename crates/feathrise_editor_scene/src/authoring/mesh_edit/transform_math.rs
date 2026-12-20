@@ -18,10 +18,12 @@ pub(crate) fn rotation_delta(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feathrise_editor_mesh_model::ElementTransform;
+    use feathrise_editor_mesh::OPERATIONS;
     use crate::{
         authoring::mesh_edit::{
             geometry::{WorldMesh, selection_center}, native_source::{NativeOrigin, NativeSource},
-            operation_preview::{ElementTransform, native_positions}, selection::MeshSelection,
+            selection::MeshSelection,
             types::{MeshEditTool, MeshElementKind},
         },
         resources::{SceneEditorState, SceneEditorViewportState},
@@ -95,7 +97,8 @@ mod tests {
                     ElementTransform::Rotate { origin, axis: Vec3::Y, radians: 0.12 },
                     ElementTransform::Scale { origin, axes: Vec3::X, factor: 1.15 },
                 ] {
-                    let (points, frames) = source.transform(&mesh, &selected, transform, &[], &Default::default()).unwrap();
+                    let (points, frames) = (OPERATIONS.transform)(&source.primitives, &mesh, &selected, source.world,
+                        transform, &[], &Default::default()).unwrap();
                     let change = source.position_change(points, frames).unwrap();
                     let preview = source.preview_mesh(Some(&change), &Default::default()).unwrap();
                     let edited = change.edit_document(&document, 1, source.mesh, &cancel).unwrap().unwrap();
@@ -133,16 +136,19 @@ mod tests {
         let origin = mesh.vertices[0];
         let scale = |factor| ElementTransform::Scale { origin, axes: Vec3::ONE, factor };
         for transform in [scale(1.0), ElementTransform::Rotate { origin, axis: Vec3::Z, radians: 0.0 }] {
-            let (points, frames) = source.transform(&mesh, &selected, transform, &[], &Default::default()).unwrap();
+            let (points, frames) = (OPERATIONS.transform)(&source.primitives, &mesh, &selected, source.world,
+                transform, &[], &Default::default()).unwrap();
             let change = source.position_change(points, frames).unwrap();
             assert!(change.edit_document(&document, 1, source.mesh, &AtomicBool::new(false)).unwrap().is_none());
             assert!(document.scene_author_mesh_node(1).unwrap().is_some());
         }
         for factor in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            assert!(source.transform(&mesh, &selected, scale(factor), &[], &Default::default()).is_err());
+            assert!((OPERATIONS.transform)(&source.primitives, &mesh, &selected, source.world,
+                scale(factor), &[], &Default::default()).is_err());
         }
         let invalid = ElementTransform::Rotate { origin, axis: Vec3::ZERO, radians: 1.2 };
-        assert!(source.transform(&mesh, &selected, invalid, &[], &Default::default()).is_err());
+        assert!((OPERATIONS.transform)(&source.primitives, &mesh, &selected, source.world,
+            invalid, &[], &Default::default()).is_err());
     }
 
     #[test]
@@ -170,7 +176,8 @@ mod tests {
             let scales = [Vec3::ONE, Vec3::X, Vec3::Y, Vec3::Z].into_iter().flat_map(|axes|
                 [0.5, 2.0].map(|factor| ElementTransform::Scale { origin, axes, factor }));
             for transform in scales.chain([rotation]) {
-                let (points, _) = source.transform(&mesh, &mask, transform, &[], &Default::default()).unwrap();
+                let (points, _) = (OPERATIONS.transform)(&source.primitives, &mesh, &mask, source.world,
+                    transform, &[], &Default::default()).unwrap();
                 for (changed, (original, _)) in points.iter().zip(source.primitives.iter()) {
                     assert_eq!(changed, original, "单点绕自身变换不应产生位置偏移");
                 }
@@ -183,7 +190,7 @@ mod tests {
         let (_, source, mesh) = cube(&record(), Mat4::IDENTITY);
         let selected = MeshSelection::single(0);
         let scale = ElementTransform::Scale { origin: mesh.vertices[0], axes: Vec3::ONE, factor: 2.0 };
-        let apply = |world| native_positions(&source.primitives, &mesh, &selected, world, scale, &[], &Default::default());
+        let apply = |world| (OPERATIONS.transform)(&source.primitives, &mesh, &selected, world, scale, &[], &Default::default());
         assert!(apply(Mat4::from_scale(Vec3::new(-1., 1., 1.))).is_ok());
         for value in [0.0, f32::NAN, f32::INFINITY] {
             assert!(apply(Mat4::from_scale(Vec3::new(value, 1., 1.))).is_err());

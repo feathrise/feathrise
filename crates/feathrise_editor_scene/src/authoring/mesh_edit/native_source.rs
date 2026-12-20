@@ -1,10 +1,8 @@
 //! 原生网格的数据适配：后台冻结完整草稿，确认时采用已显示的内存版本。
 
+use feathrise_editor_mesh_model::{NativePositionTransform, quality::SourceGeometry, topology::NativePrimitiveTopology};
 use super::{
     geometry::{WorldMesh, native_edit_mesh_checked},
-    operation_preview::{ElementTransform, NativePositionTransform, native_positions},
-    selection::MeshSelection,
-    topology_ops::NativePrimitiveTopology,
     types::{MeshEditTool, NativeChange},
 };
 use crate::{
@@ -237,12 +235,20 @@ pub(super) struct NativeSource {
 }
 
 impl NativeSource {
-    pub fn from_boundary(record: &feathrise_scene_content::ScenePlacementRecord)
+    pub(super) fn inspection_geometry(&self) -> SourceGeometry<'_> {
+        SourceGeometry {
+            primitives: &self.primitives,
+            offsets: self.morph_offsets.as_deref().map(Vec::as_slice),
+            bad_normals: &self.editing.bad_normals,
+        }
+    }
+
+    pub fn from_boundary(record: &feathrise_scene_content::ScenePlacementRecord, cancel: &AtomicBool)
         -> Result<(Self, Arc<WorldMesh>), String> {
         let (parts, editing) = super::mesh_geometry::record_parts(record).ok_or("缺少边界面角")?;
         let world = Mat4::from_scale_rotation_translation(Vec3::from_array(record.scale),
             crate::authoring::placement_pose::placement_rotation(record), Vec3::from_array(record.translation));
-        Self::from_parts(NativeOrigin::Boundary(Arc::new(record.clone())), 0, world, (0, parts, vec![None], editing), &Default::default())
+        Self::from_parts(NativeOrigin::Boundary(Arc::new(record.clone())), 0, world, (0, parts, vec![None], editing), cancel)
     }
 
     /// 不能只看焊接后的点数。限制本帧实际遍历的源顶点和三角面角，再决定是否走内置网格的小任务预算。
@@ -319,18 +325,6 @@ impl NativeSource {
     pub fn topology_change(&self, output: Arc<Vec<NativePrimitiveTopology>>) -> Result<NativeChange, String> {
         topology_change(&self.primitives, Arc::unwrap_or_clone(output))
     }
-
-    /// 候选从冻结的原始数据重算，拖动不会累计浮点舍入，也不修改作者草稿。
-    pub fn transform(
-        &self,
-        mesh: &WorldMesh,
-        selected: &MeshSelection,
-        transform: ElementTransform,
-        weights: &[f32], cancel: &AtomicBool,
-    ) -> Result<(Vec<Vec<Vec3>>, Vec<NativePositionTransform>), String> {
-        native_positions(&self.primitives, mesh, selected, self.world, transform, weights, cancel)
-    }
-
 }
 
 fn position_change(primitives: &[Primitive], positions: Vec<Vec<Vec3>>, transforms: Vec<NativePositionTransform>)
@@ -387,7 +381,7 @@ fn validate_topology(primitives: &[Primitive], output: &[NativePrimitiveTopology
 }
 
 #[cfg(test)]
-use super::geometry::native_world_mesh_morphed;
+use super::{geometry::native_world_mesh_morphed, selection::MeshSelection};
 #[cfg(test)]
 #[path = "partitioned_modeling_tests.rs"]
 mod partitioned_modeling_tests;
@@ -400,7 +394,6 @@ mod tests {
 
     #[test]
     fn join_triangles_on_skinned_glb_records_and_replays_a_metadata_only_edit() {
-        use super::super::topology_ops::join_triangles::JoinPlan;
         use feathrise_editor_animation_model::{data::tests::skin_partition_fixture, resources::Edit};
 
         let bytes = skin_partition_fixture::original();
@@ -414,8 +407,8 @@ mod tests {
         };
         let world = read(&source);
         assert_eq!(world.faces().len(), 2);
-        let joined = JoinPlan::build(&world, &MeshSelection::all(2), 15, &cancel).unwrap()
-            .native(&world, &primitives, &cancel).unwrap();
+        let (_, joined) = (feathrise_editor_mesh::OPERATIONS.topology.join)(&world, &primitives, &MeshSelection::all(2), 15, &cancel).unwrap();
+        let joined = joined.unwrap();
         let change = |next: &mut GlbStructure| apply_topology(next, 0, mesh, &primitives, joined.primitives.clone(), &cancel);
         let mut after = document.edit_mesh_structure_if_changed(0, change).unwrap().expect("面分组改变必须写入历史");
         let saved = after.encode().unwrap();
@@ -499,7 +492,8 @@ mod tests {
         let (preview, metadata) = block_on(candidate.prepare(Arc::new(AtomicBool::new(false)))).unwrap().unwrap();
         assert!(Arc::ptr_eq(&preview, &metadata.unwrap()));
         let geometry_snapshot = preview.structure_snapshot().unwrap();
-        candidate_asset::prepare(&geometry_snapshot, 0, false, &cancel).unwrap();
+        let geometry_ops = crate::ui::mesh_projection::test_glb::geometry_operations();
+        candidate_asset::prepare(Some(geometry_ops), &geometry_snapshot, 0, false, &cancel).unwrap();
         assert_eq!(geometry_snapshot.primitive_geometry(0, 0).unwrap().0, moved);
         let confirm = || block_on(scene.commit_document(&fixture.0, &cancel, preview.clone(), MeshCommitKind::Geometry));
         assert!(confirm().err().unwrap().contains("外部修改"));
